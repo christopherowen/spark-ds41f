@@ -7645,6 +7645,7 @@ class MoeExpertsV41Plan:
         if (
             not self._has_l2_ticket_w2
             or self._l2_ticket_bands != 1
+            or rows <= 4096
             or rows * self.topk <= _CHUNK
         ):
             return False

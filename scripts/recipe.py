@@ -444,7 +444,18 @@ def _with_engram_on_disk(cluster: dict, on_disk: bool) -> None:
 
 _KEEP_TAU = object()
 CED_KEYS = frozenset({"replay_window", "prefix_extend"})
-SCHEDULER_KEYS = frozenset({"idle_burst_coalesce_ms", "idle_burst_quiet_ms", "late_admission_layer"})
+SCHEDULER_KEYS = frozenset({
+    "idle_burst_coalesce_ms",
+    "idle_burst_quiet_ms",
+    "late_admission_layer",
+    "prefill_layer_segments",
+})
+PREFILL_LAYER_SEGMENTS_KEYS = frozenset({
+    "enabled",
+    "min_tokens",
+    "boundaries",
+    "max_interleave_steps",
+})
 L2_PREFETCH_KEYS = frozenset({"enabled", "wo_mb", "ffn_mb", "next_mb", "grid", "wo_bands"})
 EXPERT_OFFLOAD_KEYS = frozenset({
     "slots",
@@ -523,6 +534,55 @@ def _validate_ced(ced: object) -> dict[str, object]:
     return {"replay_window": replay_window, "prefix_extend": prefix_extend}
 
 
+def _validate_prefill_layer_segments(cfg: object) -> dict[str, object] | None:
+    if cfg is None:
+        return None
+    if not isinstance(cfg, dict):
+        raise SystemExit("scheduler.prefill_layer_segments must be an object or null")
+    unknown = sorted(set(cfg) - PREFILL_LAYER_SEGMENTS_KEYS)
+    if unknown:
+        raise SystemExit(
+            f"scheduler.prefill_layer_segments has unsupported keys: {', '.join(unknown)}"
+        )
+    if not cfg:
+        return None
+    enabled = cfg.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise SystemExit(
+            f"scheduler.prefill_layer_segments.enabled must be true or false, got {enabled!r}"
+        )
+    out: dict[str, object] = {"enabled": enabled}
+    if "min_tokens" in cfg:
+        val = cfg["min_tokens"]
+        if not _is_int(val) or val <= 0:
+            raise SystemExit(
+                f"scheduler.prefill_layer_segments.min_tokens must be a positive integer, got {val!r}"
+            )
+        out["min_tokens"] = val
+    if "boundaries" in cfg:
+        val = cfg["boundaries"]
+        if (
+            not isinstance(val, list)
+            or not val
+            or not all(_is_int(x) and x > 0 for x in val)
+            or val != sorted(set(val))
+        ):
+            raise SystemExit(
+                "scheduler.prefill_layer_segments.boundaries must be a non-empty list of "
+                f"strictly increasing positive integers, got {val!r}"
+            )
+        out["boundaries"] = list(val)
+    if "max_interleave_steps" in cfg:
+        val = cfg["max_interleave_steps"]
+        if not _is_int(val) or val < 0:
+            raise SystemExit(
+                "scheduler.prefill_layer_segments.max_interleave_steps must be an integer >= 0, "
+                f"got {val!r}"
+            )
+        out["max_interleave_steps"] = val
+    return out
+
+
 def _validate_scheduler(scheduler: object) -> dict[str, object]:
     if not isinstance(scheduler, dict):
         raise SystemExit("scheduler must be an object")
@@ -544,6 +604,10 @@ def _validate_scheduler(scheduler: object) -> dict[str, object]:
                     f"scheduler.late_admission_layer must be an integer >= 0 or null, got {layer!r}"
                 )
             out["late_admission_layer"] = layer
+    if "prefill_layer_segments" in scheduler:
+        seg = _validate_prefill_layer_segments(scheduler["prefill_layer_segments"])
+        if seg is not None:
+            out["prefill_layer_segments"] = seg
     return out
 
 
@@ -867,6 +931,17 @@ def _with_pipeline_parallel(cluster: dict, pp: int, nodes: int) -> None:
     cluster["serve_args"] = args
 
 
+def _renderer_num_workers(sizing: dict) -> int:
+    raw = sizing.get("renderer_num_workers", 8)
+    if raw == "auto":
+        return min(8, max(1, int(sizing["max_num_seqs"]) // 4))
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise SystemExit(
+            f"sizing.renderer_num_workers must be a positive integer or 'auto', got {raw!r}"
+        )
+    return raw
+
+
 def values(recipe: dict, shape: dict) -> dict[str, str]:
     """The placeholders of ``serve_args`` for one shape."""
     sizing = shape["sizing"]
@@ -894,7 +969,7 @@ def values(recipe: dict, shape: dict) -> dict[str, str]:
         "drafts": drafts,
         "engram_on_disk": str(on_disk).lower(),
         "engram_table_memory": "disk" if on_disk else "device",
-        "renderer_num_workers": sizing.get("renderer_num_workers", 8),
+        "renderer_num_workers": _renderer_num_workers(sizing),
     }
     return {key: str(value) for key, value in {**sizing, **derived}.items()}
 

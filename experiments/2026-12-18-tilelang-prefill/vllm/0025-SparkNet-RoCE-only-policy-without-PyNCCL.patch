@@ -169,7 +169,7 @@ diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/d
      @property
      def supports_sharded_sequential_sampling(self) -> bool:
 -        return self.pynccl_comm is not None and not self.pynccl_comm.disabled
-+        return self._roce_only_policy or (
++        return getattr(self, "_roce_only_policy", False) or (
 +            self.pynccl_comm is not None and not self.pynccl_comm.disabled
 +        )
  
@@ -179,7 +179,7 @@ diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/d
              return
          if self.roce_ar_comm is None or self.roce_ar_comm.disabled:
              raise RuntimeError("SparkNet RoCE policy lost its RoCE communicator")
-+        if self._roce_only_policy:
++        if getattr(self, "_roce_only_policy", False):
 +            mesh = getattr(self.roce_ar_comm, "direct_mesh", None)
 +            if mesh is None or getattr(mesh, "failed", False):
 +                raise RuntimeError("SparkNet RoCE-only policy lost its DirectMesh")
@@ -197,7 +197,7 @@ diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/d
              if out is None:
                  raise RuntimeError("SparkNet RoCE all-reduce returned None")
              return out
-+        if self._roce_only_policy:
++        if getattr(self, "_roce_only_policy", False):
 +            raise RuntimeError(
 +                f"SparkNet RoCE-only policy cannot all-reduce {tuple(input_.shape)} {input_.dtype}"
 +            )
@@ -208,7 +208,7 @@ diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/d
              and roce_comm.should_all_gather(input_, dim)
          ):
              return roce_comm.all_gather(input_, dim)
-+        if self._roce_only_policy:
++        if getattr(self, "_roce_only_policy", False):
 +            raise RuntimeError(
 +                f"SparkNet RoCE-only policy cannot all-gather {tuple(input_.shape)} "
 +                f"{input_.dtype} along dim {dim}"
@@ -231,7 +231,7 @@ diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/d
          ):
              assert rs is not None
              return rs(input_, dim)
-+        if self._roce_only_policy:
++        if getattr(self, "_roce_only_policy", False):
 +            raise RuntimeError(
 +                f"SparkNet RoCE-only policy cannot reduce-scatter {tuple(input_.shape)} "
 +                f"{input_.dtype} along dim {dim}"
@@ -248,7 +248,7 @@ diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/d
          sizes: list[int] | None,
          output: torch.Tensor | None = None,
      ) -> torch.Tensor:
-+        if self._roce_only_policy:
++        if getattr(self, "_roce_only_policy", False):
 +            if sizes is None or all(s == sizes[0] for s in sizes):
 +                res = self.reduce_scatter(input_, dim)
 +                if output is not None:
@@ -266,7 +266,7 @@ diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/d
          if sizes is not None and all(s == sizes[0] for s in sizes):
              sizes = None
 +
-+        if self._roce_only_policy:
++        if getattr(self, "_roce_only_policy", False):
 +            if sizes is not None:
 +                raise RuntimeError(
 +                    "SparkNet RoCE-only policy does not support variable-size all_gatherv"
@@ -281,7 +281,7 @@ diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/d
      def send(self, tensor: torch.Tensor, dst: int | None = None) -> None:
          """Sends a tensor to the destination rank in a blocking way."""
          """NOTE: `dst` is the local rank of the destination rank."""
-+        if self._roce_only_policy:
++        if getattr(self, "_roce_only_policy", False):
 +            raise RuntimeError("SparkNet RoCE-only policy does not use PyNCCL send")
          if dst is None:
              dst = (self.rank_in_group + 1) % self.world_size
@@ -290,7 +290,7 @@ diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/d
      ) -> torch.Tensor:
          """Receives a tensor from the source rank."""
          """NOTE: `src` is the local rank of the source rank."""
-+        if self._roce_only_policy:
++        if getattr(self, "_roce_only_policy", False):
 +            raise RuntimeError("SparkNet RoCE-only policy does not use PyNCCL recv")
          if src is None:
              src = (self.rank_in_group - 1) % self.world_size
@@ -309,7 +309,7 @@ diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/d
          if sizes is not None and all(s == sizes[0] for s in sizes):
              sizes = None
  
-+        if self._roce_only_policy:
++        if getattr(self, "_roce_only_policy", False):
 +            if sizes is not None:
 +                raise RuntimeError(
 +                    "SparkNet RoCE-only policy does not support variable-size all_gatherv"
@@ -325,7 +325,7 @@ diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/d
  
      def batch_isend_irecv(self, p2p_ops: list):
          self._require_roce_policy()
-+        if self._roce_only_policy:
++        if getattr(self, "_roce_only_policy", False):
 +            raise RuntimeError(
 +                "SparkNet RoCE-only policy does not use PyNCCL batch_isend_irecv"
 +            )
@@ -336,7 +336,7 @@ diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/d
          ):
              assert a2a is not None
              return a2a(input_, rows)
-+        if self._roce_only_policy:
++        if getattr(self, "_roce_only_policy", False):
 +            raise RuntimeError(
 +                f"SparkNet RoCE-only policy cannot all_to_all_rows {tuple(input_.shape)} "
 +                f"{input_.dtype} (rows={rows})"

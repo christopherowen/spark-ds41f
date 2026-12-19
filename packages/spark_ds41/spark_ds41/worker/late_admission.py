@@ -20,6 +20,7 @@ cannot change.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Any
 
 import torch
@@ -77,17 +78,65 @@ class LayerProgress:
                 f"{len(layers)} decoder layers"
             )
         self.layer = layer
+        self._layers = layers
         self.event = (
             event_factory()
             if event_factory is not None
             else torch.cuda.Event(blocking=True, external=True)
         )
+        # Dedicated non-external event for layer-segmented prefill steps so an
+        # overlapped resumed segment never overwrites an in-flight decode's
+        # CUDA-graph event before WorkerProc's output thread resolves it.
+        self._segment_event = (
+            event_factory()
+            if event_factory is not None
+            else torch.cuda.Event(blocking=True)
+        )
+        self._suppress_hook: bool = False
         self._handle = layers[layer].register_forward_pre_hook(self._record)
 
     def _record(self, module: nn.Module, args) -> None:
-        if getattr(module, "_skip_late_admission_record", False):
+        if self._suppress_hook or getattr(
+            module, "_skip_late_admission_record", False
+        ):
             return
         self.event.record()
+
+    def record_segment_end(self) -> None:
+        """Record the segment admission event at the end of a prefill layer
+        segment that did not reach ``self.layer`` (or on any non-final segment)."""
+        self._segment_event.record()
+
+    @contextmanager
+    def segment_wakeup(self, wake_layer: int):
+        """Record the segment admission event at the start of ``wake_layer``
+        (typically ``seg_end - 1``) so the engine core prepares the next step
+        while the segment's last layer executes on GPU. Uses ``_segment_event``
+        so it never collides with an in-flight decode step's ``self.event``.
+        Falls back to recording on exit if ``wake_layer`` was not reached."""
+        prev_suppress = self._suppress_hook
+        self._suppress_hook = True
+        recorded = False
+        handle = None
+        if 0 <= wake_layer < len(self._layers):
+
+            def _record_once(module: nn.Module, args) -> None:
+                nonlocal recorded
+                if not recorded and not getattr(
+                    module, "_skip_late_admission_record", False
+                ):
+                    recorded = True
+                    self._segment_event.record()
+
+            handle = self._layers[wake_layer].register_forward_pre_hook(_record_once)
+        try:
+            yield
+        finally:
+            if handle is not None:
+                handle.remove()
+            self._suppress_hook = prev_suppress
+            if not recorded:
+                self._segment_event.record()
 
     @classmethod
     def from_vllm_config(
@@ -104,3 +153,7 @@ class LayerProgress:
     def reply(self) -> StepReachedLayer:
         """The ``execute_model`` reply of a step whose forward was launched."""
         return StepReachedLayer(self.event)
+
+    def segment_reply(self) -> StepReachedLayer:
+        """The ``execute_model`` reply of a layer-segmented prefill step."""
+        return StepReachedLayer(self._segment_event)

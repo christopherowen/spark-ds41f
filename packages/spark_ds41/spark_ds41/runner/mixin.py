@@ -189,6 +189,142 @@ class SparkModelRunnerMixin:
         )
         bind_routed_experts_capturer(self.model, self.routed_experts_capturer)
 
+    def _spark_invalidate_segment_prep_cache(self) -> None:
+        """Drop any cached prefill-segment input/attention preparation."""
+        if getattr(self, "_spark_cached_segment_prep", None) is not None:
+            self._spark_cached_segment_prep = None
+
+    def _spark_segment_prep_cache_key(
+        self,
+        scheduler_output: SchedulerOutput,
+        batch_desc: Any,
+        num_active_loras: int,
+    ) -> tuple[Any, ...] | None:
+        """Build a strict invariance key for reusing segment 0's prepared
+        ``input_batch``, ``block_tables``, ``slot_mappings``, and
+        ``attn_metadata`` across consecutive segments of the same chunk."""
+        seg = getattr(scheduler_output, "prefill_layer_segment", None)
+        if seg is None:
+            return None
+        if (
+            getattr(self, "dcp_size", 1) != 1
+            or getattr(self, "pcp_manager", None) is not None
+            or getattr(batch_desc, "num_ubatches", 1) != 1
+            or getattr(self, "lora_config", None)
+        ):
+            return None
+        req_ids = list(scheduler_output.num_scheduled_tokens.keys())
+        if len(req_ids) != 1:
+            return None
+        req_id = req_ids[0]
+        num_tokens = int(scheduler_output.num_scheduled_tokens[req_id])
+        req_states = getattr(self, "req_states", None)
+        req_idx = (
+            req_states.req_id_to_index.get(req_id)
+            if req_states is not None
+            else None
+        )
+        if req_idx is None:
+            return None
+        num_computed_np = getattr(req_states, "num_computed_tokens_np", None)
+        if num_computed_np is None:
+            return None
+        num_computed = int(num_computed_np[req_idx])
+        return (
+            req_id,
+            req_idx,
+            num_tokens,
+            num_computed,
+            batch_desc,
+            int(num_active_loras),
+        )
+
+    def _spark_try_reuse_segment_prep(
+        self,
+        scheduler_output: SchedulerOutput,
+        batch_desc: Any,
+        num_active_loras: int,
+    ) -> tuple[Any, Any, Any, Any, Any] | None:
+        """Return cached ``(input_batch, block_tables, slot_mappings,
+        slot_mappings_by_layer, attn_metadata)`` when resuming a paused
+        prefill chunk with no intervening step or state mutation."""
+        cached = getattr(self, "_spark_cached_segment_prep", None)
+        if cached is None:
+            return None
+        seg = getattr(scheduler_output, "prefill_layer_segment", None)
+        if (
+            seg is None
+            or seg[0] <= 0
+            or scheduler_output.finished_req_ids
+            or getattr(scheduler_output, "preempted_req_ids", None)
+            or scheduler_output.scheduled_new_reqs
+            or scheduler_output.scheduled_encoder_inputs
+            or getattr(scheduler_output, "encoder_input_updates", None)
+        ):
+            self._spark_cached_segment_prep = None
+            return None
+        key = self._spark_segment_prep_cache_key(
+            scheduler_output, batch_desc, num_active_loras
+        )
+        if key is None or cached[0] != key:
+            self._spark_cached_segment_prep = None
+            return None
+        return cached[1]
+
+    def _spark_store_segment_prep(
+        self,
+        scheduler_output: SchedulerOutput,
+        batch_desc: Any,
+        num_active_loras: int,
+        prep: tuple[Any, Any, Any, Any, Any],
+    ) -> None:
+        """Cache prepared segment state for consecutive resumed segments."""
+        if getattr(scheduler_output, "prefill_segment_final", True):
+            self._spark_cached_segment_prep = None
+            return
+        key = self._spark_segment_prep_cache_key(
+            scheduler_output, batch_desc, num_active_loras
+        )
+        if key is None:
+            self._spark_cached_segment_prep = None
+            return
+        self._spark_cached_segment_prep = (key, prep)
+
+    def _spark_clear_paused_prefill(self, req_ids: Any) -> None:
+        """Drop any GPU carry held for finished or preempted paused prefills."""
+        if not req_ids:
+            return
+        self._spark_invalidate_segment_prep_cache()
+        clear_fn = getattr(self.model, "clear_paused_prefill", None)
+        if callable(clear_fn):
+            clear_fn(req_ids)
+
+    def _spark_begin_prefill_layer_segment(
+        self, scheduler_output: SchedulerOutput
+    ) -> bool:
+        """Configure the model's active half-open layer slice before forward."""
+        seg = getattr(scheduler_output, "prefill_layer_segment", None)
+        if seg is None:
+            return False
+        req_ids = list(scheduler_output.num_scheduled_tokens.keys())
+        if len(req_ids) != 1:
+            raise ValueError(
+                "prefill_layer_segment requires a single scheduled prefill "
+                f"request, got {len(req_ids)}: {req_ids}"
+            )
+        set_seg = getattr(self.model, "set_prefill_layer_segment", None)
+        if not callable(set_seg):
+            raise RuntimeError(
+                f"Model {type(self.model).__name__} does not implement "
+                "set_prefill_layer_segment"
+            )
+        set_seg(
+            req_ids[0],
+            seg,
+            is_final=bool(getattr(scheduler_output, "prefill_segment_final", True)),
+        )
+        return True
+
 
     # get_kv_cache_spec is provided by canonical GPUModelRunner
 

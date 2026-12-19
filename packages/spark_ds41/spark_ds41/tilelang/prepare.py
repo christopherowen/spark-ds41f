@@ -1118,3 +1118,81 @@ def bind_declared(registry: JitWarmupRegistry) -> None:
             bind()
     finally:
         _BOUND_CACHE = None
+
+
+def purge_compile_state(registry: JitWarmupRegistry | None = None) -> int:
+    """Release post-bind TileLang/TVM IR and source strings kept only for
+    compilation or debugging, clear in-memory compile caches, and return freed
+    host heap pages to the OS.
+
+    Safe after ``freeze`` and ``bind_declared``: every bound ``JITKernel`` has
+    already finalized its runtime ``torch_function`` closure and loaded its
+    shared library executable, so ``prim_func``, ``ir_module``, and source
+    strings are no longer read on the serving path.
+    """
+    stripped = 0
+    seen_kernels: set[int] = set()
+
+    def _strip_kernel(kernel: Any) -> None:
+        nonlocal stripped
+        if kernel is None or id(kernel) in seen_kernels:
+            return
+        seen_kernels.add(id(kernel))
+        if getattr(kernel, "torch_function", None) is None:
+            return
+        adapter = getattr(kernel, "adapter", None)
+        if adapter is not None:
+            for attr in (
+                "ir_module",
+                "wrapped_source",
+                "kernel_global_source",
+                "host_kernel_source",
+                "device_kernel_source",
+            ):
+                if getattr(adapter, attr, None) is not None:
+                    setattr(adapter, attr, None)
+        if getattr(kernel, "prim_func", None) is not None:
+            kernel.prim_func = None
+        stripped += 1
+
+    try:
+        import tilelang.cache as tl_cache
+
+        for map_name in ("_dispatch_map", "_ascend_dispatch_map", "_pto_dispatch_map"):
+            dispatch_map = getattr(tl_cache, map_name, None)
+            if not isinstance(dispatch_map, dict):
+                continue
+            for kc in dispatch_map.values():
+                lock = getattr(kc, "_lock", None)
+                mem = getattr(kc, "_memory_cache", None)
+                if not isinstance(mem, dict):
+                    continue
+                if lock is not None:
+                    with lock:
+                        kernels = list(mem.values())
+                else:
+                    kernels = list(mem.values())
+                for kernel in kernels:
+                    _strip_kernel(kernel)
+    except Exception:
+        pass
+
+    if registry is not None and hasattr(registry, "registrations"):
+        seen_impls: set[int] = set()
+        for entry in declared_calls(registry):
+            fn = entry[0]
+            impl = getattr(fn, "__wrapped__", fn)
+            for candidate in (fn, impl):
+                if id(candidate) in seen_impls:
+                    continue
+                seen_impls.add(id(candidate))
+                kcache = getattr(candidate, "_kernel_cache", None)
+                if isinstance(kcache, dict):
+                    for kernel in list(kcache.values()):
+                        _strip_kernel(kernel)
+                cf_cache = getattr(candidate, "_call_form_cache", None)
+                if isinstance(cf_cache, dict):
+                    cf_cache.clear()
+
+    release_host_memory()
+    return stripped

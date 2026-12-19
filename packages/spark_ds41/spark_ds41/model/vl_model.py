@@ -418,6 +418,25 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
     ) -> tuple[torch.Tensor, list[torch.Tensor]] | None:
         return self.language_model.get_graph_output_buffers()
 
+    def set_prefill_layer_segment(
+        self,
+        req_id: str | None,
+        segment: tuple[int, int] | None,
+        *,
+        is_final: bool = True,
+    ) -> None:
+        self.language_model.set_prefill_layer_segment(
+            req_id, segment, is_final=is_final
+        )
+
+    def clear_paused_prefill(
+        self, req_ids: Iterable[str] | None = None
+    ) -> bool:
+        return self.language_model.clear_paused_prefill(req_ids)
+
+    def has_paused_prefill(self) -> bool:
+        return self.language_model.has_paused_prefill()
+
     @staticmethod
     def get_model_state_cls():
         from .model_state import DeepseekV41ModelState

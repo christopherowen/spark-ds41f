@@ -883,6 +883,42 @@ class SPRows:
                 return session.recv_buf
         return session.finish()
 
+    def _roce_exchange_list(self, roce_comm, send, recv) -> bool:
+        """Pad uneven per-peer tensor lists along the last dim so SparkNet RoCE
+        exchanges them without PyNCCL (TP3/TP5/TP6/TP7)."""
+        if (
+            roce_comm is None
+            or not isinstance(send, (list, tuple))
+            or not isinstance(recv, (list, tuple))
+            or len(send) != self.world_size
+            or len(recv) != self.world_size
+        ):
+            return False
+        ref = next((t for t in send if isinstance(t, torch.Tensor)), None)
+        if ref is None or not ref.is_cuda:
+            return False
+        max_cols = max(
+            max(int(t.shape[-1]) for t in send if isinstance(t, torch.Tensor)),
+            max(int(t.shape[-1]) for t in recv if isinstance(t, torch.Tensor)),
+        )
+        lead = ref.shape[:-1]
+        pad_send = torch.empty(
+            (self.world_size, *lead, max_cols), dtype=ref.dtype, device=ref.device
+        )
+        pad_recv = torch.empty_like(pad_send)
+        for peer in range(self.world_size):
+            if peer != self.rank:
+                src = send[peer]
+                pad_send[peer][..., : src.shape[-1]].copy_(src)
+        if not _roce_should_exchange(roce_comm, pad_send, pad_recv):
+            return False
+        roce_comm.exchange_into(pad_send, pad_recv)
+        for peer in range(self.world_size):
+            if peer != self.rank:
+                dst = recv[peer]
+                dst.copy_(pad_recv[peer][..., : dst.shape[-1]])
+        return True
+
     def exchange_into(self, send: torch.Tensor, recv) -> None:
         """Exchange ``send[peer]`` into ``recv[peer]`` for every peer ``!= rank``."""
         from spark_ds41.tilelang.collectives import exchange_into
@@ -897,9 +933,21 @@ class SPRows:
         ):
             roce_comm.exchange_into(send, recv)
             return
+        if self._roce_exchange_list(roce_comm, send, recv):
+            return
         if comm is None or getattr(comm, "disabled", False):
+            shape_desc = (
+                tuple(send.shape)
+                if isinstance(send, torch.Tensor)
+                else [tuple(t.shape) for t in send]
+            )
+            dtype_desc = (
+                send.dtype
+                if isinstance(send, torch.Tensor)
+                else (send[0].dtype if send else None)
+            )
             raise RuntimeError(
-                f"SparkNet RoCE-only policy cannot exchange {tuple(send.shape)} {send.dtype}"
+                f"SparkNet RoCE-only policy cannot exchange {shape_desc} {dtype_desc}"
             )
         exchange_into(comm, send, recv, self.rank, self.world_size)
 
@@ -929,6 +977,8 @@ class SPRows:
                 and _roce_should_exchange(roce_comm, send, recv)
             ):
                 roce_comm.exchange_into(send, recv)
+            elif self._roce_exchange_list(roce_comm, send, recv):
+                pass
             else:
                 nccl_pairs.append((send, recv))
         if not nccl_pairs:

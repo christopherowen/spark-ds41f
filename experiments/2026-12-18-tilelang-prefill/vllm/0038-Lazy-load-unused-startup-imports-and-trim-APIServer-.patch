@@ -1,0 +1,700 @@
+From b081569c426626be95cf5eb1754b883918b608c4 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopherowen@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 12:44:01 +0100
+Subject: [PATCH 38/38] Lazy-load unused startup imports and trim APIServer
+ host heap
+
+Upstream base: vllm@f07ca06331e1
+Rationale: Importing vllm.entrypoints.openai.api_server and vllm.v1.engine.core
+eagerly pulls in ~360 MiB/process of unused heavy dependencies (torchvision,
+torch._dynamo, torch._inductor, triton, sympy, torchcodec, cv2, deep_gemm,
+and fused_moe) via top-level imports in config, multimodal, attention utils,
+ubatch_utils, gpu_sync_debug, and aux_output_connector. Deferring those
+imports to first use (and reading local processor/preprocessor JSON files
+directly) reclaims ~720 MiB on the head node and ~200 MiB/worker across all
+cluster shapes with no behavioral change when any deferred feature is used.
+Also invoke freeze_gc_heap() (which trims glibc/mimalloc host heaps) after
+APIServer init_app_state(), matching EngineCore.
+Quality implications: None; every deferred import loads identically on first
+use, and local image-processor JSON resolution matches transformers priority.
+Tests: Import RSS verification + full GPU pytest suite + multimodal & wide
+determinism checks.
+Upstream status: Local patch; candidate for upstream vLLM PR.
+---
+ vllm/compilation/cuda_graph.py                |  7 +-
+ vllm/compilation/cuda_graph_stat.py           | 12 +++
+ vllm/config/model.py                          |  9 +-
+ .../aux_output_connector/connector.py         |  7 +-
+ .../entrypoints/launchers/api_server/entry.py |  4 +
+ vllm/multimodal/image.py                      | 21 +++--
+ vllm/multimodal/media/audio.py                | 35 ++++---
+ vllm/multimodal/processing/context.py         |  3 +-
+ vllm/multimodal/video.py                      | 19 +++-
+ vllm/renderers/chat_utils/item_tracker.py     |  3 +-
+ vllm/renderers/hf.py                          |  3 +-
+ vllm/transformers_utils/config.py             | 33 ++++++-
+ vllm/utils/gpu_sync_debug.py                  |  3 +-
+ vllm/v1/attention/backends/_triton_kernels.py | 85 +++++++++++++++++
+ vllm/v1/attention/backends/utils.py           | 94 +++----------------
+ vllm/v1/core/sched/scheduler.py               |  2 +-
+ vllm/v1/metrics/stats.py                      |  2 +-
+ vllm/v1/outputs.py                            |  2 +-
+ vllm/v1/worker/ubatch_utils.py                |  3 +-
+ 19 files changed, 224 insertions(+), 123 deletions(-)
+ create mode 100644 vllm/compilation/cuda_graph_stat.py
+ create mode 100644 vllm/v1/attention/backends/_triton_kernels.py
+
+diff --git a/vllm/compilation/cuda_graph.py b/vllm/compilation/cuda_graph.py
+index f07b99d84..277b975d2 100644
+--- a/vllm/compilation/cuda_graph.py
++++ b/vllm/compilation/cuda_graph.py
+@@ -44,12 +44,7 @@ def _new_cudagraph(*, keep_graph: bool = False) -> torch.cuda.CUDAGraph:
+         return torch.cuda.CUDAGraph()
+ 
+ 
+-@dataclasses.dataclass(frozen=True, slots=True)
+-class CUDAGraphStat:
+-    num_unpadded_tokens: int
+-    num_padded_tokens: int
+-    num_paddings: int
+-    runtime_mode: str
++from vllm.compilation.cuda_graph_stat import CUDAGraphStat
+ 
+ 
+ class CUDAGraphLogging:
+diff --git a/vllm/compilation/cuda_graph_stat.py b/vllm/compilation/cuda_graph_stat.py
+new file mode 100644
+index 000000000..ef4dad081
+--- /dev/null
++++ b/vllm/compilation/cuda_graph_stat.py
+@@ -0,0 +1,12 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++
++import dataclasses
++
++
++@dataclasses.dataclass(frozen=True, slots=True)
++class CUDAGraphStat:
++    num_unpadded_tokens: int
++    num_padded_tokens: int
++    num_paddings: int
++    runtime_mode: str
+diff --git a/vllm/config/model.py b/vllm/config/model.py
+index b6fab90a7..44f208a99 100644
+--- a/vllm/config/model.py
++++ b/vllm/config/model.py
+@@ -53,7 +53,6 @@ from vllm.transformers_utils.model_arch_config_convertor import (
+     MODEL_ARCH_CONFIG_CONVERTORS,
+     ModelArchConfigConvertorBase,
+ )
+-from vllm.transformers_utils.processor import processor_has_attr
+ from vllm.transformers_utils.repo_utils import resolve_revision
+ from vllm.transformers_utils.runai_utils import ObjectStorageModel, is_runai_obj_uri
+ from vllm.transformers_utils.utils import maybe_model_redirect
+@@ -83,6 +82,12 @@ else:
+ 
+ logger = init_logger(__name__)
+ 
++
++def _lazy_processor_has_attr(*args, **kwargs) -> bool:
++    from vllm.transformers_utils.processor import processor_has_attr
++
++    return processor_has_attr(*args, **kwargs)
++
+ # Default size of the renderer thread pool when --renderer-num-workers is not set.
+ DEFAULT_RENDERER_NUM_WORKERS = 4
+ 
+@@ -1234,7 +1239,7 @@ class ModelConfig:
+                 cls += "EmbeddingModel"
+             elif task == "classify":
+                 cls += "ForSequenceClassification"
+-        elif cls == "TransformersMultiModal" and processor_has_attr(
++        elif cls == "TransformersMultiModal" and _lazy_processor_has_attr(
+             self.model,
+             self.hf_config.model_type,
+             "apply_transcription_request",
+diff --git a/vllm/distributed/aux_output_connector/connector.py b/vllm/distributed/aux_output_connector/connector.py
+index 284f39f19..409f9f1b5 100644
+--- a/vllm/distributed/aux_output_connector/connector.py
++++ b/vllm/distributed/aux_output_connector/connector.py
+@@ -20,9 +20,6 @@ from vllm.distributed.aux_output_connector.object_store import (
+     client_cache_salt,
+ )
+ from vllm.logger import init_logger
+-from vllm.model_executor.layers.fused_moe.routed_experts_capturer import (
+-    get_routed_experts_bytes_per_token,
+-)
+ from vllm.utils.math_utils import cdiv, round_up
+ from vllm.v1.core.kv_cache_utils import (
+     maybe_convert_block_hash,
+@@ -89,6 +86,10 @@ def retained_objects(
+     )
+     max_bytes = vllm_config.aux_output_config.max_bytes
+     if max_bytes is not None:
++        from vllm.model_executor.layers.fused_moe.routed_experts_capturer import (
++            get_routed_experts_bytes_per_token,
++        )
++
+         object_nbytes = hash_block_size * get_routed_experts_bytes_per_token(
+             vllm_config
+         )
+diff --git a/vllm/entrypoints/launchers/api_server/entry.py b/vllm/entrypoints/launchers/api_server/entry.py
+index 522758cfc..e9d445be5 100644
+--- a/vllm/entrypoints/launchers/api_server/entry.py
++++ b/vllm/entrypoints/launchers/api_server/entry.py
+@@ -136,6 +136,10 @@ async def build_and_serve(
+     app = build_app(args, supported_tasks, model_config)
+     await init_app_state(engine_client, app.state, args, supported_tasks)
+ 
++    from vllm.utils.gc_utils import freeze_gc_heap
++
++    freeze_gc_heap()
++
+     logger.info("Starting vLLM server on %s", listen_address)
+ 
+     return await serve_http(
+diff --git a/vllm/multimodal/image.py b/vllm/multimodal/image.py
+index 34f4d6514..1d7346006 100644
+--- a/vllm/multimodal/image.py
++++ b/vllm/multimodal/image.py
+@@ -11,12 +11,21 @@ from PIL import Image, ImageOps
+ from vllm.logger import init_logger
+ from vllm.utils.import_utils import PlaceholderModule, has_torchcodec_image_decoding
+ 
+-if has_torchcodec_image_decoding():
+-    from torchcodec.decoders import decode_image as torchcodec_decode_image
+-else:
+-    torchcodec_decode_image = PlaceholderModule("torchcodec").placeholder_attr(  # type: ignore[assignment]
+-        "decoders.decode_image"
+-    )
++_TORCHCODEC_DECODE_UNSET = object()
++_torchcodec_decode_image: Any = _TORCHCODEC_DECODE_UNSET
++
++
++def torchcodec_decode_image(data: Any, *args: Any, **kwargs: Any) -> Any:
++    global _torchcodec_decode_image
++    if _torchcodec_decode_image is _TORCHCODEC_DECODE_UNSET:
++        if has_torchcodec_image_decoding():
++            from torchcodec.decoders import decode_image
++            _torchcodec_decode_image = decode_image
++        else:
++            _torchcodec_decode_image = PlaceholderModule("torchcodec").placeholder_attr(
++                "decoders.decode_image"
++            )
++    return _torchcodec_decode_image(data, *args, **kwargs)
+ 
+ logger = init_logger(__name__)
+ 
+diff --git a/vllm/multimodal/media/audio.py b/vllm/multimodal/media/audio.py
+index c9814fd6f..1d1374a1e 100644
+--- a/vllm/multimodal/media/audio.py
++++ b/vllm/multimodal/media/audio.py
+@@ -37,16 +37,26 @@ try:
+ except ImportError:
+     soundfile = PlaceholderModule("soundfile")  # type: ignore[assignment]
+ 
+-try:
+-    from torchcodec.decoders import AudioDecoder
+-except (ImportError, RuntimeError, OSError) as exc:
+-    # torchcodec may fail to import when it is not installed (ImportError),
+-    # the system ffmpeg is missing (RuntimeError), or its native library
+-    # cannot be loaded (OSError).
+-    AudioDecoder = None  # type: ignore[assignment]
+-    _torchcodec_import_exc: BaseException | None = exc
+-else:
+-    _torchcodec_import_exc = None
++_TORCHCODEC_UNSET = object()
++_torchcodec_audio_decoder: object = _TORCHCODEC_UNSET
++_torchcodec_import_exc: BaseException | None = None
++
++
++def _get_torchcodec_audio_decoder():
++    global _torchcodec_audio_decoder, _torchcodec_import_exc
++    if _torchcodec_audio_decoder is _TORCHCODEC_UNSET:
++        try:
++            from torchcodec.decoders import AudioDecoder
++        except (ImportError, RuntimeError, OSError) as exc:
++            # torchcodec may fail to import when it is not installed
++            # (ImportError), the system ffmpeg is missing (RuntimeError), or
++            # its native library cannot be loaded (OSError).
++            _torchcodec_audio_decoder = None
++            _torchcodec_import_exc = exc
++        else:
++            _torchcodec_audio_decoder = AudioDecoder
++            _torchcodec_import_exc = None
++    return _torchcodec_audio_decoder
+ 
+ 
+ # Public libsndfile error codes exposed via `soundfile.LibsndfileError.code`,
+@@ -325,7 +335,8 @@ def load_audio_torchcodec(
+         max_duration_s, max_decode_bytes
+     )
+ 
+-    if AudioDecoder is None:
++    audio_decoder_cls = _get_torchcodec_audio_decoder()
++    if audio_decoder_cls is None:
+         # Unify "torchcodec not installed" and "system ffmpeg missing" into
+         # ImportError so `load_audio(backend="auto")` falls back cleanly.
+         raise ImportError(_TORCHCODEC_UNAVAILABLE_MSG) from _torchcodec_import_exc
+@@ -336,7 +347,7 @@ def load_audio_torchcodec(
+     # Opening the source and reading container metadata both touch untrusted
+     # input; torchcodec signals corrupt/unsupported data with RuntimeError.
+     try:
+-        decoder = AudioDecoder(path, sample_rate=sample_rate)
++        decoder = audio_decoder_cls(path, sample_rate=sample_rate)
+         metadata = decoder.metadata
+     except RuntimeError as e:
+         # torchcodec loads its ffmpeg-backed core lazily at construction, so
+diff --git a/vllm/multimodal/processing/context.py b/vllm/multimodal/processing/context.py
+index 727dea2e0..581a9e985 100644
+--- a/vllm/multimodal/processing/context.py
++++ b/vllm/multimodal/processing/context.py
+@@ -24,7 +24,6 @@ from vllm.multimodal.parse import (
+     MultiModalDataParser,
+ )
+ from vllm.tokenizers import TokenizerLike
+-from vllm.transformers_utils.processor import cached_processor_from_config
+ from vllm.utils.func_utils import get_allowed_kwarg_only_overrides
+ from vllm.utils.jsontree import JSONTree, json_map_leaves
+ from vllm.utils.mistral import is_mistral_tokenizer
+@@ -391,6 +390,8 @@ class InputProcessingContext:
+         merged_kwargs = self.get_merged_mm_kwargs(kwargs)
+         merged_kwargs.pop("tokenizer", None)
+ 
++        from vllm.transformers_utils.processor import cached_processor_from_config
++
+         return cached_processor_from_config(
+             self.model_config,
+             processor_cls=typ,
+diff --git a/vllm/multimodal/video.py b/vllm/multimodal/video.py
+index 0896f5f0e..3aa34b093 100644
+--- a/vllm/multimodal/video.py
++++ b/vllm/multimodal/video.py
+@@ -21,10 +21,21 @@ from vllm.multimodal.video_decoders import (
+ from vllm.utils.import_utils import PlaceholderModule
+ from vllm.utils.registry import ExtensionManager
+ 
+-try:
+-    import cv2
+-except ImportError:
+-    cv2 = PlaceholderModule("cv2")
++class _LazyCv2:
++    _mod: Any = None
++
++    def __getattr__(self, name: str) -> Any:
++        mod = self._mod
++        if mod is None:
++            try:
++                import cv2 as mod
++            except ImportError:
++                mod = PlaceholderModule("cv2")
++            self._mod = mod
++        return getattr(mod, name)
++
++
++cv2: Any = _LazyCv2()
+ 
+ 
+ logger = init_logger(__name__)
+diff --git a/vllm/renderers/chat_utils/item_tracker.py b/vllm/renderers/chat_utils/item_tracker.py
+index 4a0a419ea..76b04119d 100644
+--- a/vllm/renderers/chat_utils/item_tracker.py
++++ b/vllm/renderers/chat_utils/item_tracker.py
+@@ -35,7 +35,6 @@ from vllm.multimodal.inputs import (
+ )
+ from vllm.multimodal.media.base import MediaDecodedBudget
+ from vllm.multimodal.processing import BaseMultiModalProcessor
+-from vllm.transformers_utils.processor import get_video_processor_cls_name
+ from vllm.utils import random_uuid
+ from vllm.utils.collection_utils import is_list_of, is_list_of_numbers
+ from vllm.utils.import_utils import LazyLoader
+@@ -296,6 +295,8 @@ class BaseMultiModalItemTracker(ABC, Generic[_T]):
+ 
+     @property
+     def video_processor_name(self) -> str | None:
++        from vllm.transformers_utils.processor import get_video_processor_cls_name
++
+         return get_video_processor_cls_name(self.model_config)
+ 
+     def add(self, modality: ModalityStr, item: _T) -> str | None:
+diff --git a/vllm/renderers/hf.py b/vllm/renderers/hf.py
+index 560996ffd..b68d4dcba 100644
+--- a/vllm/renderers/hf.py
++++ b/vllm/renderers/hf.py
+@@ -57,7 +57,6 @@ from vllm.transformers_utils.chat_templates import (
+     get_chat_template_fallback_path,
+     get_chat_template_override_path,
+ )
+-from vllm.transformers_utils.processor import cached_get_processor
+ from vllm.utils.async_utils import make_async
+ from vllm.utils.func_utils import supports_kw
+ 
+@@ -289,6 +288,8 @@ def _try_get_processor_chat_template(
+     from transformers import ProcessorMixin, PythonBackend, TokenizersBackend
+ 
+     try:
++        from vllm.transformers_utils.processor import cached_get_processor
++
+         processor = cached_get_processor(
+             tokenizer.name_or_path,
+             processor_cls=(PythonBackend, TokenizersBackend, ProcessorMixin),
+diff --git a/vllm/transformers_utils/config.py b/vllm/transformers_utils/config.py
+index 42188f38c..b42a01384 100644
+--- a/vllm/transformers_utils/config.py
++++ b/vllm/transformers_utils/config.py
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ 
++import json
+ import os
+ from collections.abc import Callable, Generator, Iterator, Sequence
+ from contextlib import contextmanager
+@@ -19,7 +20,6 @@ from huggingface_hub.utils import HFValidationError, validate_repo_id
+ from safetensors.torch import _TYPES as _SAFETENSORS_TO_TORCH_DTYPE
+ from transformers import GenerationConfig, PreTrainedConfig
+ from transformers.configuration_utils import ALLOWED_LAYER_TYPES
+-from transformers.models.auto.image_processing_auto import get_image_processor_config
+ from transformers.models.auto.modeling_auto import (
+     MODEL_MAPPING_NAMES,
+ )
+@@ -1366,6 +1366,37 @@ def get_hf_image_processor_config(
+     # ModelScope does not provide an interface for image_processor
+     if envs.VLLM_USE_MODELSCOPE:
+         return dict()
++    # Avoid importing transformers.models.auto.image_processing_auto (which
++    # eagerly imports torchvision -> torch._dynamo -> triton) when reading a
++    # local checkpoint directory.
++    if not kwargs.get("force_download") and os.path.isdir(model):
++        base = Path(model)
++        subfolder = kwargs.get("subfolder")
++        if subfolder:
++            base = base / subfolder
++        for filename, nested_key in (
++            ("processor_config.json", "image_processor"),
++            ("preprocessor_config.json", None),
++        ):
++            cfg_path = base / filename
++            if not cfg_path.is_file():
++                continue
++            try:
++                data = json.loads(cfg_path.read_text(encoding="utf-8"))
++            except (OSError, ValueError):
++                continue
++            if not isinstance(data, dict):
++                continue
++            if nested_key is not None:
++                if nested_key in data:
++                    return data[nested_key] or {}
++            else:
++                return data or {}
++        return {}
++    from transformers.models.auto.image_processing_auto import (
++        get_image_processor_config,
++    )
++
+     return get_image_processor_config(
+         model, token=hf_token, revision=revision, **kwargs
+     )
+diff --git a/vllm/utils/gpu_sync_debug.py b/vllm/utils/gpu_sync_debug.py
+index 8d0e7ae18..0cedfe8cc 100644
+--- a/vllm/utils/gpu_sync_debug.py
++++ b/vllm/utils/gpu_sync_debug.py
+@@ -230,7 +230,6 @@ _torch_copy_ = torch.Tensor.copy_
+ # through this module global instead of as a recognized tensor method. Put the
+ # descriptor behind a weak-referenceable Python callable so ``allow_in_graph``
+ # can admit it and the downstream compiler can lower the original operation.
+-@torch.compiler.allow_in_graph
+ def _torch_to_in_graph(self, *args, **kwargs):
+     return _torch_to(self, *args, **kwargs)
+ 
+@@ -358,9 +357,11 @@ def _install_copy_checkers() -> None:
+     issued from C++ (e.g. inside compiled graphs) bypass it.
+     """
+     global _copy_checkers_installed
++    global _torch_to_in_graph
+     if _copy_checkers_installed:
+         return
+     _copy_checkers_installed = True
++    _torch_to_in_graph = torch.compiler.allow_in_graph(_torch_to_in_graph)
+     torch.Tensor.to = _checked_to  # type: ignore[method-assign]
+     torch.Tensor.cuda = _checked_cuda  # type: ignore[method-assign]
+     torch.Tensor.copy_ = _checked_copy_  # type: ignore[method-assign]
+diff --git a/vllm/v1/attention/backends/_triton_kernels.py b/vllm/v1/attention/backends/_triton_kernels.py
+new file mode 100644
+index 000000000..d0f9e977e
+--- /dev/null
++++ b/vllm/v1/attention/backends/_triton_kernels.py
+@@ -0,0 +1,85 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++
++from vllm.triton_utils import tl, triton
++
++
++@triton.jit
++def dcp_local_to_global_index(local, dcp_rank, dcp_size, cp_kv_cache_interleave_size):
++    """Global position of a KV slot held locally by `dcp_rank`.
++
++    Describes the same interleaving as `get_dcp_local_seq_lens` and must
++    stay consistent with it.
++    """
++    return (
++        local // cp_kv_cache_interleave_size * (dcp_size * cp_kv_cache_interleave_size)
++        + dcp_rank * cp_kv_cache_interleave_size
++        + local % cp_kv_cache_interleave_size
++    )
++
++
++@triton.jit(
++    do_not_specialize_on_alignment=["out_ptr", "block_table_ptr", "seq_lens_ptr"]
++)
++def _mamba_align_block_table_kernel(
++    out_ptr,
++    block_table_ptr,
++    block_table_stride_0: tl.int64,
++    block_table_stride_1,
++    seq_lens_ptr,
++    seq_lens_stride,
++    block_size,
++    n_out,
++    BLOCK: tl.constexpr,
++):
++    """Gather the last `n_out` block-table entries of each request.
++
++    One program per request. This replaces a five-statement PyTorch expression
++    that expanded to seven kernels over a `(num_reqs,)` tensor -- one element
++    in a single-request decode -- so almost all of its cost was launch
++    overhead rather than work.
++
++    Both block-table strides are passed explicitly. The expression this replaces
++    was `torch.gather(block_table, 1, ...)`, which honours any layout, and
++    this is a shared utility -- `gdn_attn`, `mamba_attn`, `short_conv_attn`
++    and `linear_attn` all call it -- so assuming a column stride of 1 would
++    silently read the wrong slots for a caller holding a non-contiguous view.
++    `kimi_k3/nvidia/kda_metadata.py` passes both strides for the same reason.
++
++    Two annotations above are load-bearing and easy to drop by accident:
++
++    `block_table_stride_0: tl.int64`
++        Without it `req_idx * block_table_stride_0` is computed in i32 --
++        `program_id` is i32 and Triton specializes a stride below 2^31 to
++        i32 -- so the product wraps once a row offset reaches 2^31 elements
++        (a 4096 x 625000 table faults from row 3436 on MI355X).
++        `torch.gather`, which this replaces, indexes in 64-bit and has no
++        such limit, so narrowing it would be a regression.
++        `mamba_utils.py:43` annotates its row stride the same way.
++
++    `do_not_specialize_on_alignment` on the three pointers
++        Triton puts pointer alignment in the specialization key. A view of
++        `seq_lens` or `block_table_tensor` starting at a request index that
++        is not a multiple of 4 is differently aligned, so a fresh variant
++        JIT-compiles mid-step -- 25-28 ms cold, ~1.5 ms warm, and an error under
++        `jit_monitor_mode=error`. The torch expression this replaced never
++        compiled anything, so that recompile would be a regression introduced
++        by this change.
++    """
++    req_idx = tl.program_id(0)
++    seq_len = tl.load(seq_lens_ptr + req_idx * seq_lens_stride)
++    # A zero-length request in a CUDA graph has an invalid block table; clamp
++    # to 0 so it reads a valid row, exactly as the previous clamp_ did.
++    start = tl.maximum((seq_len - 1) // block_size, 0)
++    offs = tl.arange(0, BLOCK)
++    mask = offs < n_out
++    vals = tl.load(
++        block_table_ptr
++        + req_idx * block_table_stride_0
++        + (start + offs) * block_table_stride_1,
++        mask=mask,
++        other=0,
++    )
++    # `out` is freshly allocated by the caller and therefore contiguous, so its
++    # row stride is exactly n_out.
++    tl.store(out_ptr + req_idx * n_out + offs, vals, mask=mask)
+diff --git a/vllm/v1/attention/backends/utils.py b/vllm/v1/attention/backends/utils.py
+index cb5169ca5..213b38a50 100644
+--- a/vllm/v1/attention/backends/utils.py
++++ b/vllm/v1/attention/backends/utils.py
+@@ -19,7 +19,6 @@ from typing_extensions import runtime_checkable
+ 
+ from vllm.config import CacheConfig, VllmConfig, get_layers_from_vllm_config
+ from vllm.config.cache import _layout_from_name
+-from vllm.triton_utils import tl, triton
+ from vllm.utils.gpu_sync_debug import gpu_sync_allowed
+ from vllm.utils.math_utils import cdiv, round_down
+ from vllm.utils.torch_utils import PIN_MEMORY, async_tensor_h2d, np_to_pinned_tensor
+@@ -1290,86 +1289,6 @@ def get_dcp_local_seq_lens(
+     return dcp_local_seq_lens
+ 
+ 
+-@triton.jit
+-def dcp_local_to_global_index(local, dcp_rank, dcp_size, cp_kv_cache_interleave_size):
+-    """Global position of a KV slot held locally by `dcp_rank`.
+-
+-    Describes the same interleaving as `get_dcp_local_seq_lens` and must
+-    stay consistent with it.
+-    """
+-    return (
+-        local // cp_kv_cache_interleave_size * (dcp_size * cp_kv_cache_interleave_size)
+-        + dcp_rank * cp_kv_cache_interleave_size
+-        + local % cp_kv_cache_interleave_size
+-    )
+-
+-
+-@triton.jit(
+-    do_not_specialize_on_alignment=["out_ptr", "block_table_ptr", "seq_lens_ptr"]
+-)
+-def _mamba_align_block_table_kernel(
+-    out_ptr,
+-    block_table_ptr,
+-    block_table_stride_0: tl.int64,
+-    block_table_stride_1,
+-    seq_lens_ptr,
+-    seq_lens_stride,
+-    block_size,
+-    n_out,
+-    BLOCK: tl.constexpr,
+-):
+-    """Gather the last `n_out` block-table entries of each request.
+-
+-    One program per request. This replaces a five-statement PyTorch expression
+-    that expanded to seven kernels over a `(num_reqs,)` tensor -- one element
+-    in a single-request decode -- so almost all of its cost was launch
+-    overhead rather than work.
+-
+-    Both block-table strides are passed explicitly. The expression this replaces
+-    was `torch.gather(block_table, 1, ...)`, which honours any layout, and
+-    this is a shared utility -- `gdn_attn`, `mamba_attn`, `short_conv_attn`
+-    and `linear_attn` all call it -- so assuming a column stride of 1 would
+-    silently read the wrong slots for a caller holding a non-contiguous view.
+-    `kimi_k3/nvidia/kda_metadata.py` passes both strides for the same reason.
+-
+-    Two annotations above are load-bearing and easy to drop by accident:
+-
+-    `block_table_stride_0: tl.int64`
+-        Without it `req_idx * block_table_stride_0` is computed in i32 --
+-        `program_id` is i32 and Triton specializes a stride below 2^31 to
+-        i32 -- so the product wraps once a row offset reaches 2^31 elements
+-        (a 4096 x 625000 table faults from row 3436 on MI355X).
+-        `torch.gather`, which this replaces, indexes in 64-bit and has no
+-        such limit, so narrowing it would be a regression.
+-        `mamba_utils.py:43` annotates its row stride the same way.
+-
+-    `do_not_specialize_on_alignment` on the three pointers
+-        Triton puts pointer alignment in the specialization key. A view of
+-        `seq_lens` or `block_table_tensor` starting at a request index that
+-        is not a multiple of 4 is differently aligned, so a fresh variant
+-        JIT-compiles mid-step -- 25-28 ms cold, ~1.5 ms warm, and an error under
+-        `jit_monitor_mode=error`. The torch expression this replaced never
+-        compiled anything, so that recompile would be a regression introduced
+-        by this change.
+-    """
+-    req_idx = tl.program_id(0)
+-    seq_len = tl.load(seq_lens_ptr + req_idx * seq_lens_stride)
+-    # A zero-length request in a CUDA graph has an invalid block table; clamp
+-    # to 0 so it reads a valid row, exactly as the previous clamp_ did.
+-    start = tl.maximum((seq_len - 1) // block_size, 0)
+-    offs = tl.arange(0, BLOCK)
+-    mask = offs < n_out
+-    vals = tl.load(
+-        block_table_ptr
+-        + req_idx * block_table_stride_0
+-        + (start + offs) * block_table_stride_1,
+-        mask=mask,
+-        other=0,
+-    )
+-    # `out` is freshly allocated by the caller and therefore contiguous, so its
+-    # row stride is exactly n_out.
+-    tl.store(out_ptr + req_idx * n_out + offs, vals, mask=mask)
+-
+ 
+ def get_attn_type_from_layers(vllm_config: VllmConfig, layer_names: list[str]) -> str:
+     """The `AttentionType` shared by the given attention layers."""
+@@ -1449,6 +1368,11 @@ def mamba_get_block_table_tensor(
+         out = block_table.new_empty((num_reqs, n_out))
+         if num_reqs == 0:
+             return out
++        from vllm.triton_utils import triton
++        from vllm.v1.attention.backends._triton_kernels import (
++            _mamba_align_block_table_kernel,
++        )
++
+         _mamba_align_block_table_kernel[(num_reqs,)](
+             out,
+             block_table,
+@@ -1461,3 +1385,11 @@ def mamba_get_block_table_tensor(
+             BLOCK=triton.next_power_of_2(n_out),
+         )
+         return out
++
++
++def __getattr__(name: str):
++    if name in ("dcp_local_to_global_index", "_mamba_align_block_table_kernel"):
++        from vllm.v1.attention.backends import _triton_kernels
++
++        return getattr(_triton_kernels, name)
++    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
+index 39db9c6d6..6f3cdf5dc 100644
+--- a/vllm/v1/core/sched/scheduler.py
++++ b/vllm/v1/core/sched/scheduler.py
+@@ -8,7 +8,7 @@ from dataclasses import replace
+ from math import lcm
+ from typing import Any
+ 
+-from vllm.compilation.cuda_graph import CUDAGraphStat
++from vllm.compilation.cuda_graph_stat import CUDAGraphStat
+ from vllm.config import KVEventsConfig, VllmConfig
+ from vllm.distributed.aux_output_connector.connector import (
+     create_aux_output_scheduler_connector,
+diff --git a/vllm/v1/metrics/stats.py b/vllm/v1/metrics/stats.py
+index 2498fc740..b87a4f88a 100644
+--- a/vllm/v1/metrics/stats.py
++++ b/vllm/v1/metrics/stats.py
+@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
+ from typing import TYPE_CHECKING, Any
+ 
+ import vllm.envs as envs
+-from vllm.compilation.cuda_graph import CUDAGraphStat
++from vllm.compilation.cuda_graph_stat import CUDAGraphStat
+ from vllm.logger import init_logger
+ from vllm.v1.metrics.cache_hit_source import CacheHitSource
+ from vllm.v1.metrics.iteration_workload import QueuedWorkload, ScheduledWorkload
+diff --git a/vllm/v1/outputs.py b/vllm/v1/outputs.py
+index d36dea7bb..3245fdf6f 100644
+--- a/vllm/v1/outputs.py
++++ b/vllm/v1/outputs.py
+@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias
+ import numpy as np
+ import torch
+ 
+-from vllm.compilation.cuda_graph import CUDAGraphStat
++from vllm.compilation.cuda_graph_stat import CUDAGraphStat
+ from vllm.utils.torch_utils import PIN_MEMORY
+ from vllm.v1.core.sched.output import SchedulerOutput
+ 
+diff --git a/vllm/v1/worker/ubatch_utils.py b/vllm/v1/worker/ubatch_utils.py
+index 307e4f85e..0ddc76bd9 100644
+--- a/vllm/v1/worker/ubatch_utils.py
++++ b/vllm/v1/worker/ubatch_utils.py
+@@ -11,7 +11,6 @@ import vllm.envs as envs
+ from vllm.config import ParallelConfig
+ from vllm.distributed import get_ep_group
+ from vllm.platforms import current_platform
+-from vllm.utils.deep_gemm import set_num_sms as deep_gemm_set_num_sms
+ from vllm.utils.import_utils import has_deep_gemm
+ from vllm.utils.platform_utils import num_compute_units
+ 
+@@ -116,6 +115,8 @@ def create_sm_control_context(
+     # TODO(lucas): support other kernels besides DeepGEMM
+     set_compute_sms = lambda sms: None
+     if has_deep_gemm() and comm_sms > 0:
++        from vllm.utils.deep_gemm import set_num_sms as deep_gemm_set_num_sms
++
+         set_compute_sms = lambda sms: deep_gemm_set_num_sms(sms)
+ 
+     return SMControlContextManager(
+-- 
+2.43.0
+

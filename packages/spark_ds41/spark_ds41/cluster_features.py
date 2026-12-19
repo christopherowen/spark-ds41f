@@ -189,6 +189,108 @@ def get_late_admission_layer(vllm_config: Any = None) -> int:
 
 
 @dataclass(frozen=True, slots=True)
+class PrefillLayerSegmentsConfig:
+    enabled: bool = False
+    min_tokens: int = 4096
+    boundaries: tuple[int, ...] = (2, 8, 14, 20)
+    max_interleave_steps: int = 4
+
+
+_PREFILL_LAYER_SEGMENTS_KEYS = frozenset(
+    {"enabled", "min_tokens", "boundaries", "max_interleave_steps"}
+)
+
+
+def _require_strict_bool(value: Any, name: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be a boolean, got {value!r}")
+    return value
+
+
+def _require_strict_positive_int(value: Any, name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{name} must be a positive integer, got {value!r}")
+    return value
+
+
+def get_prefill_layer_segments_config(
+    vllm_config: Any = None,
+) -> PrefillLayerSegmentsConfig:
+    """Resolve and strictly validate ``additional_config['scheduler']['prefill_layer_segments']``."""
+    sched_cfg = get_additional_config(vllm_config).get("scheduler")
+    if sched_cfg is None:
+        return PrefillLayerSegmentsConfig()
+    if not isinstance(sched_cfg, Mapping):
+        raise ValueError(
+            f"additional_config['scheduler'] must be a mapping, got {type(sched_cfg).__name__}"
+        )
+    raw = sched_cfg.get("prefill_layer_segments")
+    if raw is None:
+        return PrefillLayerSegmentsConfig()
+    if not isinstance(raw, Mapping):
+        raise ValueError(
+            "scheduler.prefill_layer_segments must be a mapping, "
+            f"got {type(raw).__name__}"
+        )
+    unknown = sorted(set(raw) - _PREFILL_LAYER_SEGMENTS_KEYS)
+    if unknown:
+        raise ValueError(
+            "scheduler.prefill_layer_segments has unsupported keys: "
+            + ", ".join(unknown)
+        )
+    defaults = PrefillLayerSegmentsConfig()
+    enabled = (
+        defaults.enabled
+        if raw.get("enabled") is None
+        else _require_strict_bool(
+            raw["enabled"], "scheduler.prefill_layer_segments.enabled"
+        )
+    )
+    min_tokens = (
+        defaults.min_tokens
+        if raw.get("min_tokens") is None
+        else _require_strict_positive_int(
+            raw["min_tokens"], "scheduler.prefill_layer_segments.min_tokens"
+        )
+    )
+    if raw.get("boundaries") is None:
+        boundaries = defaults.boundaries
+    else:
+        raw_boundaries = raw["boundaries"]
+        if not isinstance(raw_boundaries, (list, tuple)) or len(raw_boundaries) == 0:
+            raise ValueError(
+                "scheduler.prefill_layer_segments.boundaries must be a non-empty "
+                f"sequence of strictly increasing positive integers, got {raw_boundaries!r}"
+            )
+        parsed: list[int] = []
+        for idx, item in enumerate(raw_boundaries):
+            val = _require_strict_positive_int(
+                item, f"scheduler.prefill_layer_segments.boundaries[{idx}]"
+            )
+            if parsed and val <= parsed[-1]:
+                raise ValueError(
+                    "scheduler.prefill_layer_segments.boundaries must be strictly "
+                    f"increasing positive integers, got {raw_boundaries!r}"
+                )
+            parsed.append(val)
+        boundaries = tuple(parsed)
+    max_interleave_steps = (
+        defaults.max_interleave_steps
+        if raw.get("max_interleave_steps") is None
+        else _require_strict_positive_int(
+            raw["max_interleave_steps"],
+            "scheduler.prefill_layer_segments.max_interleave_steps",
+        )
+    )
+    return PrefillLayerSegmentsConfig(
+        enabled=enabled,
+        min_tokens=min_tokens,
+        boundaries=boundaries,
+        max_interleave_steps=max_interleave_steps,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class SinkFeatureConfig:
     enabled: bool | None = None
     rejection: bool | None = None
@@ -423,8 +525,9 @@ def configure_cluster_features(vllm_config: Any) -> None:
     add_cfg = dict(raw) if isinstance(raw, Mapping) else {}
     _ACTIVE_ADDITIONAL_CONFIG = add_cfg
 
-    # 1. Scheduler (idle burst coalescing + late admission seam for EngineCore/GPUModelRunner)
+    # 1. Scheduler (idle burst coalescing + late admission seam + prefill layer segments)
     sched = get_scheduler_features(vllm_config)
+    get_prefill_layer_segments_config(vllm_config)
     if sched.late_admission_layer is not None:
         os.environ["VLLM_LATE_ADMISSION_LAYER"] = str(sched.late_admission_layer)
     from spark_ds41.scheduler import burst as burst_mod
@@ -479,6 +582,7 @@ def provenance_fingerprint(vllm_config: Any = None) -> str:
 
 __all__ = [
     "ExpertOffloadConfig",
+    "PrefillLayerSegmentsConfig",
     "SchedulerFeatureConfig",
     "SinkFeatureConfig",
     "ced_prefix_extend_enabled",
@@ -490,6 +594,7 @@ __all__ = [
     "get_expert_offload_config",
     "get_late_admission_layer",
     "get_pp_sparknet_p2p",
+    "get_prefill_layer_segments_config",
     "get_roce_aux_efficiency_cores",
     "get_scheduler_features",
     "get_sink_feature_config",

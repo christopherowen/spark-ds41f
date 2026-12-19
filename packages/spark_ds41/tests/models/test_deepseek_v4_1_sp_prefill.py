@@ -916,6 +916,7 @@ class _Embedding:
 
     def __init__(self, table, world):
         self.table, self.world = table, world
+        self.tp_size = world.size
 
     def forward_reduce_scatter(self, ids, padded_rows):
         owned = (ids % self.world.size == self.world.rank)[:, None]

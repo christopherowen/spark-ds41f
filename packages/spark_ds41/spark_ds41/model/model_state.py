@@ -314,6 +314,11 @@ class DeepseekV41ModelState(DefaultModelState):
         steered_ids = getattr(self, "_steered_req_ids", None)
         if steered_ids is not None:
             steered_ids.discard(req_id)
+        clear_paused = getattr(
+            getattr(self, "model", None), "clear_paused_prefill", None
+        )
+        if callable(clear_paused):
+            clear_paused((req_id,))
 
     def compacts_short_queries(self, batch) -> bool:
         """Whether CED compacts a request whose chunk fits the graphs' query bound
@@ -478,23 +483,69 @@ class DeepseekV41ModelState(DefaultModelState):
             from spark_ds41.tilelang.lookback import gather_lookback
 
             # Queue disk Engram reads before super().prepare_inputs so NVMe I/O
-            # overlaps host input prep and Layer 0.
-            gather_lookback(
-                window,
-                input_batch.idx_mapping,
-                req_states.num_computed_tokens.gpu,
-                req_states.all_token_ids.gpu,
-            )
+            # overlaps host input prep and Layer 0. On segmented prefill steps
+            # whose layer slice contains no Engram layer (e.g. [2, 8), [8, 14),
+            # [20, 40)), skip the GPU lookback gather completely.
+            per_model_seg_layers: list[tuple[Any, tuple[int, ...] | None, bool]] = []
+            needs_engram_lookback = False
             for model in self.disk_engram_models:
+                seg_engram_layers = (
+                    model.active_segment_engram_layer_indices()
+                    if hasattr(model, "active_segment_engram_layer_indices")
+                    else None
+                )
+                active_segment = getattr(model, "_active_prefill_segment", None)
+                seg_is_final = (
+                    True if active_segment is None else bool(active_segment[2])
+                )
+                per_model_seg_layers.append((model, seg_engram_layers, seg_is_final))
+                if seg_engram_layers is None or seg_engram_layers:
+                    needs_engram_lookback = True
+            if needs_engram_lookback:
+                gather_lookback(
+                    window,
+                    input_batch.idx_mapping,
+                    req_states.num_computed_tokens.gpu,
+                    req_states.all_token_ids.gpu,
+                )
+            for model, seg_engram_layers, seg_is_final in per_model_seg_layers:
+                if seg_engram_layers is not None and not seg_engram_layers:
+                    model._pending_engram_prefetch = None
+                    continue
+                carry = getattr(model, "_paused_prefill_carry", None)
+                has_saved_l14 = bool(
+                    seg_engram_layers == (1,)
+                    and carry is not None
+                    and any(
+                        idx in carry.saved_engram_early
+                        and carry.saved_engram_early[idx] is not None
+                        for idx, layer in enumerate(
+                            model.layers[model.start_layer : model.end_layer],
+                            start=model.start_layer,
+                        )
+                        if getattr(layer, "engram", None) is not None
+                        and getattr(layer.engram, "layer_hash_index", -1) == 1
+                    )
+                )
+                early = (
+                    None
+                    if has_saved_l14
+                    else self._early_engram_ids(
+                        model, input_batch, active_layers=seg_engram_layers
+                    )
+                )
                 model.prepare_disk_engram(
                     input_batch.input_ids,
                     input_batch.query_start_loc,
                     window,
-                    self._early_engram_ids(model, input_batch),
+                    early,
                 )
-                model._pending_engram_prefetch = self._make_engram_prefetch(
-                    model, input_batch
-                )
+                if seg_engram_layers is None or 1 in seg_engram_layers:
+                    model._pending_engram_prefetch = self._make_engram_prefetch(
+                        model, input_batch
+                    )
+                else:
+                    model._pending_engram_prefetch = None
         model_inputs = super().prepare_inputs(input_batch, req_states)
         if self.ced_state is not None:
             if self._ced_batch is not input_batch:
@@ -554,12 +605,20 @@ class DeepseekV41ModelState(DefaultModelState):
                 columns = next(iter(masks))
         return columns
 
-    def _early_engram_ids(self, model, input_batch: InputBatch):
+    def _early_engram_ids(
+        self,
+        model,
+        input_batch: InputBatch,
+        *,
+        active_layers: tuple[int, ...] | None = None,
+    ):
         """The step's Engram row IDs the host can hash now, ``[tokens, layers, 24]``
         or ``(early_0, early_1_or_fn)`` (``host_hash.UNKNOWN`` for rows of tokens the
         GPU samples, -1 for padding), or None when the step has no prefill chunk to
         hash."""
         if not input_batch.has_prefill:
+            return None
+        if active_layers is not None and not active_layers:
             return None
         from spark_ds41.engram_rows.host_hash import (
             HostEngramHash,
@@ -571,8 +630,11 @@ class DeepseekV41ModelState(DefaultModelState):
         starts = input_batch.query_start_loc_np
         drafts = input_batch.num_draft_tokens_per_req
         num_tokens = int(input_batch.input_ids.shape[0])
-        cached = getattr(self, "_prefetched_engram_ids", None)
-        self._prefetched_engram_ids = None
+        if active_layers != (1,):
+            cached = getattr(self, "_prefetched_engram_ids", None)
+            self._prefetched_engram_ids = None
+        else:
+            cached = None
         if cached is not None:
             cached_key, cached_ids = cached
             cur_reqs = []
@@ -607,7 +669,7 @@ class DeepseekV41ModelState(DefaultModelState):
                 if cached_ids.shape[1] == 2:
                     early_0 = _pad_plane(cached_ids[:, 0], num_tokens)
                     early_1 = cached_ids[:, 1]
-                    if num_tokens > 1024:
+                    if num_tokens > 1024 or active_layers == (0,):
                         return (early_0, lambda: _pad_plane(early_1, num_tokens))
                     return (early_0, _pad_plane(early_1, num_tokens))
                 if cached_ids.shape[0] < num_tokens:
@@ -635,7 +697,15 @@ class DeepseekV41ModelState(DefaultModelState):
         requests = placed_by_host(requests, drafts)
         if not any(len(positions) for *_, positions in requests):
             return None
-        if num_tokens > 1024 and self._host_engram_hash.layers == 2:
+        if active_layers == (1,) and self._host_engram_hash.layers == 2:
+            early_1 = self._host_engram_hash.step_ids(
+                num_tokens,
+                requests,
+                columns=columns,
+                layer=1,
+            )
+            return (None, early_1)
+        if (num_tokens > 1024 or active_layers == (0,)) and self._host_engram_hash.layers == 2:
             early_0 = self._host_engram_hash.step_ids(
                 num_tokens,
                 requests,
