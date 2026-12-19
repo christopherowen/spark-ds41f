@@ -74,6 +74,31 @@ class CaptureTest(unittest.TestCase):
         self.assertIn("response", second["attempts"][0])
         self.assertNotIn("response", second["attempts"][1])
 
+    def test_existing_directories_and_symlinks_are_rejected(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            regular = root / "existing.json.gz"
+            regular.write_bytes(b"keep")
+            directory = root / "directory.json.gz"
+            directory.mkdir()
+            link = root / "link.json.gz"
+            target = root / "target.json.gz"
+            try:
+                link.symlink_to(target)
+            except (OSError, NotImplementedError):
+                link = None
+            paths = [regular, directory] + ([link] if link is not None else [])
+            for path in paths:
+                with self.subTest(path=path.name):
+                    self.out = path
+                    with self.assertRaisesRegex(SystemExit, "already exists"):
+                        self.capture("repeat_inside_16", [])
+            self.assertEqual(regular.read_bytes(), b"keep")
+            self.assertTrue(directory.is_dir())
+            if link is not None:
+                self.assertTrue(link.is_symlink())
+                self.assertFalse(target.exists())
+
     def test_concurrent_run_cannot_claim_same_receipt_path(self):
         models = {"data": [{"id": probe.DEFAULT_MODEL}]}
         replies = [self.response(1552, 0), self.response(1552, 1536)]

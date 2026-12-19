@@ -450,11 +450,15 @@ def cmd_run(args: argparse.Namespace) -> int:
     cases = _select_cases(args.cases)
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
+    if out.exists() or out.is_symlink():
+        raise SystemExit(f"Receipt already exists: {out}. Choose a new --out path.")
     try:
         # Reserve the path before any request so concurrent runs cannot share it.
         os.close(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
-    except FileExistsError:
-        raise SystemExit(f"Receipt already exists: {out}. Choose a new --out path.") from None
+    except (FileExistsError, IsADirectoryError, PermissionError):
+        if out.exists() or out.is_symlink():
+            raise SystemExit(f"Receipt already exists: {out}. Choose a new --out path.") from None
+        raise
     receipt = {
         "schema_version": 1,
         "run_id": args.run_id,
