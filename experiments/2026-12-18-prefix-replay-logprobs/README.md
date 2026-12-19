@@ -31,12 +31,16 @@ control returns a nonzero exit status.
 
 ## Interrupted or failed captures
 
-Use a new `--out` path for each attempt. The probe saves each completion
-response before checking it, including donor requests. While the run is
-in progress the receipt has `status: in_progress`. If a request or validation
-fails, the probe marks it `failed`, records the error and exits unsuccessfully.
-The `attempts` list identifies the case, variant, arm and prompt digest.
-A request that never returned JSON has no response entry.
+Use a new `--out` path for each attempt. The probe reserves the path
+exclusively and writes the starting `in_progress` receipt before making any
+request, so a second run cannot claim the same file. It records each attempt
+with `status: in_progress` before sending the
+request, then saves each completion response and marks that attempt `complete`
+before checking it, including donor requests. While the run is in progress the
+receipt has `status: in_progress`. If a request or validation fails, the probe
+marks the receipt `failed`, records the error and exits unsuccessfully. The
+`attempts` list identifies the case, variant, arm and prompt digest; an
+interrupted request has no response entry and stays `in_progress`.
 
 Review partial receipts for private data before sharing them. Keep them
 as evidence of the failed run. `compare` rejects them even if all expected

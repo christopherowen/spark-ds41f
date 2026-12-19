@@ -1,6 +1,7 @@
 """Offline checks for the saved crossover and its failure modes."""
 
 import io
+import threading
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -30,18 +31,90 @@ class CaptureTest(unittest.TestCase):
                       "prompt_tokens_details": {"cached_tokens": cached}},
         }
 
-    def capture(self, case, replies):
-        def prompt(prefix, seed, *, shared_prefix, tail_tokens, role_tag):
-            tail = 2 if role_tag == "Donor" else 1
-            return role_tag, [0] * shared_prefix + [tail] * tail_tokens
+    @staticmethod
+    def prompt(prefix, seed, *, shared_prefix, tail_tokens, role_tag):
+        tail = 2 if role_tag == "Donor" else 1
+        return role_tag, [0] * shared_prefix + [tail] * tail_tokens
 
+    def run_args(self, case):
+        return ["run", "http://localhost", "--boot", "1", "--run-id", "test",
+                "--out", str(self.out), "--max-tokens", "1", "--cases", case]
+
+    def capture(self, case, replies):
         models = {"data": [{"id": probe.DEFAULT_MODEL}]}
         with patch.object(probe.EndpointClient, "build_exact_prefix", return_value="prefix"), \
-                patch.object(probe.EndpointClient, "build_exact_prompt", side_effect=prompt), \
+                patch.object(probe.EndpointClient, "build_exact_prompt", side_effect=self.prompt), \
                 patch.object(probe, "_http_json", side_effect=[models, *replies]), \
                 redirect_stdout(io.StringIO()):
-            return probe.main(["run", "http://localhost", "--boot", "1", "--run-id", "test",
-                               "--out", str(self.out), "--max-tokens", "1", "--cases", case])
+            return probe.main(self.run_args(case))
+
+    def test_attempt_is_saved_before_request_and_marked_complete(self):
+        models = {"data": [{"id": probe.DEFAULT_MODEL}]}
+        replies = [self.response(1552, 0), self.response(1552, 1536)]
+        checkpoints = []
+
+        def http(url, payload=None, **kwargs):
+            if url.endswith("/v1/models"):
+                initial = probe._read_json(self.out)
+                self.assertEqual((initial["status"], initial["records"], initial["attempts"]),
+                                 ("in_progress", [], []))
+                return models
+            checkpoints.append(probe._read_json(self.out))
+            return replies.pop(0)
+
+        with patch.object(probe.EndpointClient, "build_exact_prefix", return_value="prefix"), \
+                patch.object(probe.EndpointClient, "build_exact_prompt", side_effect=self.prompt), \
+                patch.object(probe, "_http_json", side_effect=http), redirect_stdout(io.StringIO()):
+            self.assertEqual(probe.main(self.run_args("repeat_inside_16")), 0)
+        first, second = checkpoints
+        self.assertEqual(first["status"], "in_progress")
+        self.assertEqual([a["status"] for a in first["attempts"]], ["in_progress"])
+        self.assertNotIn("response", first["attempts"][0])
+        self.assertEqual([a["status"] for a in second["attempts"]], ["complete", "in_progress"])
+        self.assertIn("response", second["attempts"][0])
+        self.assertNotIn("response", second["attempts"][1])
+
+    def test_concurrent_run_cannot_claim_same_receipt_path(self):
+        models = {"data": [{"id": probe.DEFAULT_MODEL}]}
+        replies = [self.response(1552, 0), self.response(1552, 1536)]
+        started = threading.Event()
+        release = threading.Event()
+
+        def http(url, payload=None, **kwargs):
+            if url.endswith("/v1/models"):
+                if threading.current_thread() is threading.main_thread():
+                    raise AssertionError("second run reached the endpoint")
+                started.set()
+                if not release.wait(5):
+                    raise TimeoutError("test timeout")
+                return models
+            return replies.pop(0)
+
+        errors = []
+
+        def first():
+            try:
+                probe.main(self.run_args("repeat_inside_16"))
+            except BaseException as exc:
+                errors.append(exc)
+
+        with patch.object(probe.EndpointClient, "build_exact_prefix", return_value="prefix"), \
+                patch.object(probe.EndpointClient, "build_exact_prompt", side_effect=self.prompt), \
+                patch.object(probe, "_http_json", side_effect=http), redirect_stdout(io.StringIO()):
+            thread = threading.Thread(target=first)
+            thread.start()
+            try:
+                self.assertTrue(started.wait(5))
+                with self.assertRaisesRegex(SystemExit, "already exists"):
+                    probe.main(self.run_args("repeat_inside_16"))
+            finally:
+                release.set()
+                thread.join(5)
+        self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])
+        receipt = probe._read_json(self.out)
+        self.assertNotIn("attempts", receipt)
+        self.assertEqual(len(receipt["records"]), 2)
 
     def test_donor_miss_keeps_cold_donor_and_failing_target(self):
         replies = [self.response(1664, 0), self.response(1552, 0, donor=True), self.response(1664, 0)]
@@ -75,7 +148,9 @@ class CaptureTest(unittest.TestCase):
         self.assertEqual(receipt["status"], "failed")
         self.assertNotIn("localhost", receipt["error"])
         self.assertEqual(receipt["attempts"][0]["response"], cold)
+        self.assertEqual(receipt["attempts"][0]["status"], "complete")
         self.assertEqual(receipt["attempts"][1]["arm"], "warm")
+        self.assertEqual(receipt["attempts"][1]["status"], "in_progress")
         self.assertNotIn("response", receipt["attempts"][1])
 
     def test_final_validation_failure_retains_all_records(self):

@@ -13,6 +13,7 @@ import gzip
 import hashlib
 import json
 import math
+import os
 import statistics
 import sys
 import time
@@ -448,15 +449,12 @@ def _prompt_digest(tokens: list[int]) -> str:
 def cmd_run(args: argparse.Namespace) -> int:
     cases = _select_cases(args.cases)
     out = Path(args.out)
-    if out.exists():
-        raise SystemExit(f"Receipt already exists: {out}. Choose a new --out path.")
     out.parent.mkdir(parents=True, exist_ok=True)
-    client = EndpointClient(
-        args.url,
-        args.model,
-        thinking=args.thinking,
-        timeout=args.timeout,
-    )
+    try:
+        # Reserve the path before any request so concurrent runs cannot share it.
+        os.close(os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))
+    except FileExistsError:
+        raise SystemExit(f"Receipt already exists: {out}. Choose a new --out path.") from None
     receipt = {
         "schema_version": 1,
         "run_id": args.run_id,
@@ -480,13 +478,23 @@ def cmd_run(args: argparse.Namespace) -> int:
             _write_json(tmp, {**receipt, **extra})
             tmp.replace(out)
 
+    save(status="in_progress", attempts=attempts)
+    client = EndpointClient(
+        args.url,
+        args.model,
+        thinking=args.thinking,
+        timeout=args.timeout,
+    )
+
     def complete(spec: CaseSpec, variant: str, arm: str, text: str, tokens: list[int]) -> dict:
         attempt = {"case_id": spec.case_id, "variant": variant, "arm": arm,
-                   "prompt_sha256_16": _prompt_digest(tokens)}
+                   "prompt_sha256_16": _prompt_digest(tokens), "status": "in_progress"}
         attempts.append(attempt)
+        save(status="in_progress", attempts=attempts)
 
         def checkpoint(response: dict) -> None:
             attempt["response"] = response
+            attempt["status"] = "complete"
             save(status="in_progress", attempts=attempts)
 
         return client.complete(
