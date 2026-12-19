@@ -105,6 +105,8 @@ def test_dflash_uses_draft_group_dcp_slot_parameters(
         draft_tokens=torch.zeros((1, 1), dtype=torch.int64),
         _build_uniform_attn_metadata=lambda **_kwargs: {},
         _prepare_eplb_forward=lambda *_args: None,
+        _resolve_propose_spec_steps=lambda *_args, **_kwargs: 1,
+        _has_native_query_depth=lambda *_args, **_kwargs: False,
         _generate_draft=lambda *_args, **_kwargs: query_runs.append("eager"),
     )
     input_batch = SimpleNamespace(

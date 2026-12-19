@@ -2307,9 +2307,13 @@ def test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact(
                             b * band_h : (b + 1) * band_h,
                         ] = send_buf[r]
             else:
+                band_buf = torch.empty(
+                    (rows_sw, band_h), dtype=torch.bfloat16, device="cuda"
+                )
                 for b in range(bands):
                     combine_band = rb(b)
-                    combine_band(0, rows_sw, assembled[:, b * band_h : (b + 1) * band_h])
+                    combine_band(0, rows_sw, band_buf)
+                    assembled[:, b * band_h : (b + 1) * band_h] = band_buf
             torch.cuda.synchronize()
             assert torch.equal(ref_asc.view(torch.int16), assembled.view(torch.int16))
     finally:

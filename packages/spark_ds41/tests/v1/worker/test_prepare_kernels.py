@@ -312,10 +312,6 @@ def test_bounded_moe_and_router_declarations_omit_unreachable_cold_boot_kernels(
         "swiglu",
         "late_gate_up",
         "late_down",
-        "decode_w13_1bit",
-        "decode_w2_1bit",
-        "decode_mega_1bit",
-        "decode_mega_1bit_m1",
     }
     drafter_dispatches = drafter._dispatches()
     assert len(drafter_dispatches) == 1
@@ -350,7 +346,6 @@ def test_bounded_moe_and_router_declarations_omit_unreachable_cold_boot_kernels(
         "count",
         "layout",
         "scatter",
-        "scatter_rank",
         "combine_kernels",
         "fold_kernels",
     }
@@ -422,3 +417,65 @@ def test_tilelang_backend_initializes_logits_processor_and_sp_prefill(
         lambda: SimpleNamespace(device_communicator=dev_comm_roce),
     )
     assert sp_prefill._prefill_sp_capacity_bytes() == 2097152
+
+
+def test_purge_compile_state_strips_dead_ir_and_preserves_bound_callable(monkeypatch):
+    """purge_compile_state strips dead IR/source attrs and preserves torch_function."""
+    import sys
+    import threading
+    from types import ModuleType
+
+    from spark_ds41.tilelang import prepare
+
+    called: list[int] = []
+
+    def runtime_fn(x: int) -> int:
+        called.append(x)
+        return x + 1
+
+    adapter = SimpleNamespace(
+        ir_module="fake-ir-module",
+        wrapped_source="/* wrapped */",
+        kernel_global_source="/* global */",
+        host_kernel_source="/* host */",
+        device_kernel_source="/* device */",
+    )
+    kernel = SimpleNamespace(
+        prim_func="fake-prim-func",
+        adapter=adapter,
+        torch_function=runtime_fn,
+    )
+    unbound_kernel = SimpleNamespace(
+        prim_func="keep-prim-func",
+        adapter=SimpleNamespace(ir_module="keep-ir"),
+        torch_function=None,
+    )
+    fake_kc = SimpleNamespace(
+        _lock=threading.Lock(),
+        _memory_cache={"k1": kernel, "k2": unbound_kernel},
+    )
+    fake_tl_cache = ModuleType("tilelang.cache")
+    fake_tl_cache._dispatch_map = {"cuda": fake_kc}
+    fake_tl = ModuleType("tilelang")
+    fake_tl.cache = fake_tl_cache
+
+    released: list[bool] = []
+    monkeypatch.setitem(sys.modules, "tilelang", fake_tl)
+    monkeypatch.setitem(sys.modules, "tilelang.cache", fake_tl_cache)
+    monkeypatch.setattr(prepare, "release_host_memory", lambda: released.append(True))
+
+    stripped = prepare.purge_compile_state()
+    assert stripped == 1
+    assert released == [True]
+    assert fake_kc._memory_cache["k1"] is kernel
+    assert fake_kc._memory_cache["k2"] is unbound_kernel
+    assert kernel.prim_func is None
+    assert adapter.ir_module is None
+    assert adapter.wrapped_source is None
+    assert adapter.kernel_global_source is None
+    assert adapter.host_kernel_source is None
+    assert adapter.device_kernel_source is None
+    assert unbound_kernel.prim_func == "keep-prim-func"
+    assert unbound_kernel.adapter.ir_module == "keep-ir"
+    assert kernel.torch_function(41) == 42
+    assert called == [41]

@@ -609,7 +609,7 @@ def _build_synthetic_model(
         monkeypatch.setattr(
             sp_prefill,
             "unreduced_parts",
-            lambda packed: _StubRankOrderParts(packed),
+            lambda packed, addend=None: _StubRankOrderParts(packed),
         )
         monkeypatch.setattr(
             native.kernels,

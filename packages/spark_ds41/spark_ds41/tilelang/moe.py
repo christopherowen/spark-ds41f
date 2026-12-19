@@ -2803,7 +2803,7 @@ __device__ __forceinline__ uint32_t tl_w2_atomic_inc_u32(uint32_t* p) {
 
 __device__ __forceinline__ uint32_t tl_w2_ld_acq_u32(const uint32_t* p) {
   uint32_t v;
-  asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p));
+  asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
   return v;
 }
 
@@ -2832,7 +2832,7 @@ __device__ __forceinline__ float4 tl_w2_ldg_cg_f4_nh(const float4* p) {
   float4 v;
   asm volatile("ld.global.cg.v4.f32 {%0,%1,%2,%3}, [%4];"
                : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w)
-               : "l"(p));
+               : "l"(p) : "memory");
   return v;
 }
 
@@ -2845,7 +2845,7 @@ __device__ __forceinline__ float4 tl_w2_ldg_cg_f4_hint(const float4* p, uint64_t
   float4 v;
   asm volatile("ld.global.cg.L2::cache_hint.v4.f32 {%0,%1,%2,%3}, [%4], %5;"
                : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w)
-               : "l"(p), "l"(pol));
+               : "l"(p), "l"(pol) : "memory");
   return v;
 }
 
@@ -2952,6 +2952,15 @@ __device__ __forceinline__ void tl_w2_l2_ticket_combine_direct(
       continue;
     }
     empty = 0;
+    // Only lanes 0..R_PER_WARP-1 executed ld.acquire.gpu above; under PTX 8.x
+    // memory consistency, __ballot_sync is CTA-scope and does not propagate
+    // GPU-scope acquire semantics to lanes 4..31 before their band_fp32 reads.
+    const bool need_acq = __any_sync(
+        0xFFFFFFFFu,
+        lane < R_PER_WARP && ((ready_mask >> lane) & 1u) && (tk_base + my_slot != 0u));
+    if (need_acq) {
+      asm volatile("fence.acq_rel.gpu;" ::: "memory");
+    }
     rem_mask &= ~ready_mask;
     uint32_t rel_mask = 0u;
 
@@ -3053,10 +3062,10 @@ __device__ __forceinline__ void tl_w2_l2_ticket_combine_direct(
                      :: "l"(dst_row + dst_col + 4 * lane), "r"(out0.x), "r"(out0.y), "l"(pol_ef) : "memory");
         asm volatile("st.global.L2::cache_hint.v2.u32 [%0], {%1,%2}, %3;"
                      :: "l"(dst_row + dst_col + 128 + 4 * lane), "r"(out1.x), "r"(out1.y), "l"(pol_ef) : "memory");
-        __syncwarp();
-        if (lane < 8) asm volatile("discard.global.L2 [%0], 128;" :: "l"(acc_f4 + lane * 8) : "memory");
         if (is_last_sub) {
-          if (lane == 0) tickets[tok] = 0u;
+          __syncwarp();
+          if (lane < 8) asm volatile("discard.global.L2 [%0], 128;" :: "l"(acc_f4 + lane * 8) : "memory");
+          if (lane == 0) tl_w2_st_rel_u32(tickets + tok, 0u);
         } else {
           rel_mask |= (1u << rs);
         }
@@ -4229,7 +4238,7 @@ __device__ __forceinline__ int tl_w2_fused_combine_epilogue(
 _MEGA_DECODE_HELPER_HEADER = r"""
 __device__ __forceinline__ uint32_t tl_m_ld_acq_u32(const uint32_t* p) {
   uint32_t v;
-  asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p));
+  asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
   return v;
 }
 
@@ -4237,9 +4246,13 @@ __device__ __forceinline__ void tl_m_st_rel_u32(uint32_t* p, uint32_t v) {
   asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(p), "r"(v) : "memory");
 }
 
+__device__ __forceinline__ void tl_m_fence_gpu() {
+  asm volatile("fence.acq_rel.gpu;" ::: "memory");
+}
+
 __device__ __forceinline__ uint32_t tl_m_ld_cg_u32(const uint32_t* p) {
   uint32_t v;
-  asm volatile("ld.global.cg.u32 %0, [%1];" : "=r"(v) : "l"(p));
+  asm volatile("ld.global.cg.u32 %0, [%1];" : "=r"(v) : "l"(p) : "memory");
   return v;
 }
 
@@ -6070,6 +6083,7 @@ def _mega_decode_moe_1bit_impl(
                                 ready_pos,
                             )
                         T.sync_threads()
+                        T.call_extern("handle", "tl_m_fence_gpu")
                         t = t_ready_s[0]
                         raw_te2 = TileExpert[t]
                         if (not slot_map) or (raw_te2 >= 0):

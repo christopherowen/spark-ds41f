@@ -884,39 +884,127 @@ class SPRows:
         return session.finish()
 
     def _roce_exchange_list(self, roce_comm, send, recv) -> bool:
-        """Pad uneven per-peer tensor lists along the last dim so SparkNet RoCE
-        exchanges them without PyNCCL (TP3/TP5/TP6/TP7)."""
-        if (
-            roce_comm is None
-            or not isinstance(send, (list, tuple))
-            or not isinstance(recv, (list, tuple))
-            or len(send) != self.world_size
-            or len(recv) != self.world_size
-        ):
+        """Pad/chunk uneven or oversized per-peer exchanges so SparkNet RoCE
+        exchanges them without PyNCCL (TP3/TP5/TP6/TP7 and large payloads)."""
+        if roce_comm is None:
             return False
-        ref = next((t for t in send if isinstance(t, torch.Tensor)), None)
+        send_is_seq = isinstance(send, (list, tuple))
+        recv_is_seq = isinstance(recv, (list, tuple))
+        send_is_tensor = isinstance(send, torch.Tensor)
+        recv_is_tensor = isinstance(recv, torch.Tensor)
+        if not (send_is_seq or send_is_tensor) or not (recv_is_seq or recv_is_tensor):
+            return False
+        if len(send) != self.world_size or len(recv) != self.world_size:
+            return False
+        ref = (
+            send
+            if send_is_tensor
+            else next((t for t in send if isinstance(t, torch.Tensor)), None)
+        )
         if ref is None or not ref.is_cuda:
             return False
-        max_cols = max(
-            max(int(t.shape[-1]) for t in send if isinstance(t, torch.Tensor)),
-            max(int(t.shape[-1]) for t in recv if isinstance(t, torch.Tensor)),
-        )
-        lead = ref.shape[:-1]
+        elem_size = int(ref.element_size())
+        if elem_size <= 0:
+            return False
+        send_cols = [
+            int(send.shape[-1])
+            if send_is_tensor
+            else int(send[p].shape[-1])
+            for p in range(self.world_size)
+            if p != self.rank
+        ]
+        recv_cols = [
+            int(recv.shape[-1])
+            if recv_is_tensor
+            else int(recv[p].shape[-1])
+            for p in range(self.world_size)
+            if p != self.rank
+        ]
+        raw_cols = max(max(send_cols, default=0), max(recv_cols, default=0))
+        if raw_cols == 0:
+            return True
+        lead = send.shape[1:-1] if send_is_tensor else ref.shape[:-1]
+        rows = int(lead[0]) if lead else 1
+        inner = 1
+        for d in lead[1:]:
+            inner *= int(d)
+        # Ensure per-peer chunk_bytes is 16-byte aligned for one-shot RoCE.
+        align_elems = max(1, 16 // elem_size)
+        pad_cols = ((raw_cols + align_elems - 1) // align_elems) * align_elems
+        row_bytes = self.world_size * inner * pad_cols * elem_size
+        max_bytes = 0
+        max_fn = getattr(roce_comm, "_max_collective_bytes", None)
+        if callable(max_fn):
+            try:
+                max_bytes = int(max_fn())
+            except Exception:
+                max_bytes = 0
+        chunk_rows = rows
+        if max_bytes > 0 and rows > 0 and rows * row_bytes > max_bytes:
+            # Keep DirectMesh fast path if it handles the full padded tensor.
+            full_try_send = torch.empty(
+                (self.world_size, *lead, pad_cols), dtype=ref.dtype, device=ref.device
+            )
+            full_try_recv = torch.empty_like(full_try_send)
+            if _roce_should_exchange(roce_comm, full_try_send, full_try_recv):
+                for peer in range(self.world_size):
+                    if peer != self.rank:
+                        src = send[peer]
+                        full_try_send[peer][..., : src.shape[-1]].copy_(src)
+                roce_comm.exchange_into(full_try_send, full_try_recv)
+                for peer in range(self.world_size):
+                    if peer != self.rank:
+                        dst = recv[peer]
+                        dst.copy_(full_try_recv[peer][..., : dst.shape[-1]])
+                return True
+            del full_try_send, full_try_recv
+            chunk_rows = max(1, max_bytes // max(1, row_bytes))
+        if not lead:
+            pad_send = torch.empty(
+                (self.world_size, pad_cols), dtype=ref.dtype, device=ref.device
+            )
+            pad_recv = torch.empty_like(pad_send)
+            for peer in range(self.world_size):
+                if peer != self.rank:
+                    src = send[peer]
+                    pad_send[peer, : src.shape[-1]].copy_(src)
+            if not _roce_should_exchange(roce_comm, pad_send, pad_recv):
+                return False
+            roce_comm.exchange_into(pad_send, pad_recv)
+            for peer in range(self.world_size):
+                if peer != self.rank:
+                    dst = recv[peer]
+                    dst.copy_(pad_recv[peer, : dst.shape[-1]])
+            return True
         pad_send = torch.empty(
-            (self.world_size, *lead, max_cols), dtype=ref.dtype, device=ref.device
+            (self.world_size, min(rows, chunk_rows), *lead[1:], pad_cols),
+            dtype=ref.dtype,
+            device=ref.device,
         )
         pad_recv = torch.empty_like(pad_send)
-        for peer in range(self.world_size):
-            if peer != self.rank:
-                src = send[peer]
-                pad_send[peer][..., : src.shape[-1]].copy_(src)
-        if not _roce_should_exchange(roce_comm, pad_send, pad_recv):
-            return False
-        roce_comm.exchange_into(pad_send, pad_recv)
-        for peer in range(self.world_size):
-            if peer != self.rank:
-                dst = recv[peer]
-                dst.copy_(pad_recv[peer][..., : dst.shape[-1]])
+        for r0 in range(0, rows, chunk_rows):
+            r1 = min(rows, r0 + chunk_rows)
+            n = r1 - r0
+            s_buf = pad_send[:, :n]
+            r_buf = pad_recv[:, :n]
+            if not s_buf.is_contiguous():
+                s_buf = torch.empty(
+                    (self.world_size, n, *lead[1:], pad_cols),
+                    dtype=ref.dtype,
+                    device=ref.device,
+                )
+                r_buf = torch.empty_like(s_buf)
+            for peer in range(self.world_size):
+                if peer != self.rank:
+                    src = send[peer][r0:r1]
+                    s_buf[peer][..., : src.shape[-1]].copy_(src)
+            if not _roce_should_exchange(roce_comm, s_buf, r_buf):
+                return False
+            roce_comm.exchange_into(s_buf, r_buf)
+            for peer in range(self.world_size):
+                if peer != self.rank:
+                    dst = recv[peer][r0:r1]
+                    dst.copy_(r_buf[peer][..., : dst.shape[-1]])
         return True
 
     def exchange_into(self, send: torch.Tensor, recv) -> None:

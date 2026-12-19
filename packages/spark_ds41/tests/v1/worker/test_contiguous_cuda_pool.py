@@ -705,48 +705,69 @@ def test_hot_tier_reservation_places_drafter_ahead_of_target_moe():
         torch.cuda.empty_cache()
 
 
-def test_preallocate_and_desired_pool_activates_for_sub_16gib_offload_shapes(monkeypatch):
-    """TP1 (13.5 GiB) and TP2 (10.5 GiB) offload shapes must activate the
-    pre-allocated Order-13 contiguous pool rather than falling back to a retained
-    buddy hugepage sponge during GlobalExpertSlotPool allocation."""
+def test_preallocate_skips_under_expert_offload_without_expandable_segments(monkeypatch):
+    """Expert-offloaded shapes (TP1/TP2) keep routed MoE weights in host-pinned
+    slot cache rather than PyTorch's caching allocator. Skipping the monolithic
+    contiguous CUDA pool avoids pinning multi-GiB unreturnable slack in Segment #1
+    (and rank-0/rank-1 asymmetry) while keeping native cudaMalloc (no
+    expandable_segments fallback) so direct_loader's buddy hugepage sponge places
+    target and draft weights into exact-fit contiguous blocks."""
+    import os
+
+    monkeypatch.setenv("PYTORCH_CUDA_ALLOC_CONF", "garbage_collection_threshold:0.6")
     monkeypatch.setenv("VLLM_DS41_EXPERT_SLOTS", "auto")
     monkeypatch.setenv("VLLM_DS41_EXPERT_GLOBAL_POOL", "1")
     monkeypatch.setenv("VLLM_DS41_OFFLOAD_DSPARK", "1")
 
-    worker = _make_worker(requested_gib=20.0, kv_gib=3.0, tp_size=1, has_speculator=True)
-    worker.model_config = SimpleNamespace(
-        hf_text_config=SimpleNamespace(
-            num_hidden_layers=40,
-            hidden_size=5120,
-            n_routed_experts=384,
-            moe_intermediate_size=1536,
-            vocab_size=129280,
-            engram_num_embeddings=(),
-            engram_head_dim=0,
-        )
-    )
+    worker_tp1 = _make_worker(requested_gib=20.0, kv_gib=3.0, tp_size=1, has_speculator=True)
+    worker_tp1.vllm_config = SimpleNamespace()
     _patch_uma_64k(monkeypatch, o13_count=205, avail_gib=116.5, o12_unmov=1)
+    monkeypatch.setattr(worker_tp1, "_is_uvm_memory_saver_loaded", lambda: True)
     alloc_sizes: list[int] = []
     monkeypatch.setattr(
         torch, "empty", lambda shape, **kw: (alloc_sizes.append(int(shape[0])) or _FakeBuf())
     )
     monkeypatch.setattr("vllm.v1.worker.gpu_worker.torch.accelerator.empty_cache", lambda: None)
     try:
-        got = worker._preallocate_contiguous_cuda_pool()
-        assert got == int(4.0 * (1024**3))
-        assert worker._contiguous_pool_max_bytes == int(17.0 * (1024**3))
-        # Exact TP1 fit: 10.75 GiB target + 1.05 GiB ws + 1.50 GiB offloaded DSpark = 13.30 -> 13.50 GiB
-        desired_tp1 = worker._compute_desired_pool_bytes(
-            int(10.75 * (1024**3)), int(0.09 * (1024**3))
-        )
-        assert desired_tp1 == int(13.5 * (1024**3))
-        # Exact TP2 fit: 5.55 GiB target + 1.05 GiB ws + 3.60 GiB resident DSpark = 10.20 -> 10.50 GiB
+        assert worker_tp1._configure_allocator_before_cuda_init() is False
+        assert worker_tp1._preallocate_contiguous_cuda_pool() == 0
+        assert worker_tp1._contiguous_pool_anchor is None
+        assert direct_loader._PREALLOCATED_CUDA_POOL_BYTES == 0
+        assert alloc_sizes == []
+        assert "expandable_segments" not in os.environ["PYTORCH_CUDA_ALLOC_CONF"]
+
+        # TP2 (resident DSpark, offloaded target MoE) also skips cleanly without expandable_segments.
         monkeypatch.setenv("VLLM_DS41_OFFLOAD_DSPARK", "0")
         worker_tp2 = _make_worker(requested_gib=16.0, kv_gib=3.0, tp_size=2, has_speculator=True)
-        desired_tp2 = worker_tp2._compute_desired_pool_bytes(
-            int(5.55 * (1024**3)), int(0.05 * (1024**3))
+        worker_tp2.vllm_config = SimpleNamespace()
+        monkeypatch.setattr(worker_tp2, "_is_uvm_memory_saver_loaded", lambda: True)
+        assert worker_tp2._preallocate_contiguous_cuda_pool() == 0
+        assert worker_tp2._contiguous_pool_anchor is None
+        assert direct_loader._PREALLOCATED_CUDA_POOL_BYTES == 0
+        assert alloc_sizes == []
+        assert "expandable_segments" not in os.environ["PYTORCH_CUDA_ALLOC_CONF"]
+
+        # Explicit positive VLLM_CUDA_PREALLOC_POOL_MIB override still works under expert offload.
+        monkeypatch.setenv("VLLM_CUDA_PREALLOC_POOL_MIB", "4096")
+        got = worker_tp2._preallocate_contiguous_cuda_pool()
+        assert got == int(4.0 * (1024**3))
+        assert worker_tp2._contiguous_pool_anchor is not None
+
+        # Typed additional_config.expert_offload (without legacy env vars) also skips cleanly.
+        monkeypatch.delenv("VLLM_CUDA_PREALLOC_POOL_MIB", raising=False)
+        monkeypatch.delenv("VLLM_DS41_EXPERT_SLOTS", raising=False)
+        monkeypatch.delenv("VLLM_DS41_EXPERT_GLOBAL_POOL", raising=False)
+        monkeypatch.delenv("VLLM_DS41_OFFLOAD_DSPARK", raising=False)
+        worker_typed = _make_worker(requested_gib=16.0, kv_gib=3.0, tp_size=2, has_speculator=True)
+        worker_typed.vllm_config = SimpleNamespace(
+            additional_config={
+                "expert_offload": {"slots": 240, "global_pool": True, "global_slots": 10840}
+            }
         )
-        assert desired_tp2 == int(10.5 * (1024**3))
+        monkeypatch.setattr(worker_typed, "_is_uvm_memory_saver_loaded", lambda: True)
+        assert worker_typed._preallocate_contiguous_cuda_pool() == 0
+        assert worker_typed._contiguous_pool_anchor is None
+        assert "expandable_segments" not in os.environ["PYTORCH_CUDA_ALLOC_CONF"]
     finally:
         direct_loader.set_preallocated_cuda_pool_bytes(0)
 

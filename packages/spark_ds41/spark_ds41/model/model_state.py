@@ -540,7 +540,7 @@ class DeepseekV41ModelState(DefaultModelState):
                     window,
                     early,
                 )
-                if seg_engram_layers is None or 1 in seg_engram_layers:
+                if seg_engram_layers is None or seg_is_final:
                     model._pending_engram_prefetch = self._make_engram_prefetch(
                         model, input_batch
                     )
