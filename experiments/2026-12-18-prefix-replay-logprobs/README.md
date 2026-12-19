@@ -29,6 +29,20 @@ captures and the comparison. A missing record, a wrong cache boundary or
 a truncated decode invalidates the comparison. Drift in a pair or a cold
 control returns a nonzero exit status.
 
+## Interrupted or failed captures
+
+Use a new `--out` path for each attempt. The probe saves each completion
+response before checking it, including donor requests. While the run is
+in progress the receipt has `status: in_progress`. If a request or validation
+fails, the probe marks it `failed`, records the error and exits unsuccessfully.
+The `attempts` list identifies the case, variant, arm and prompt digest.
+A request that never returned JSON has no response entry.
+
+Review partial receipts for private data before sharing them. Keep them
+as evidence of the failed run. `compare` rejects them even if all expected
+records are present. A successful run replaces its checkpoint with the
+same compact format used by the two saved boots.
+
 ## Design
 
 The variable is the cache state of the same tokenized target. Each cold

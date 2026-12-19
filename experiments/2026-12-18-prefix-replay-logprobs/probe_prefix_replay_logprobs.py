@@ -19,9 +19,11 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 DEFAULT_MODEL = "deepseek-v4.1-flash"
@@ -359,6 +361,7 @@ class EndpointClient:
         *,
         max_tokens: int,
         top_logprobs: int,
+        on_response: Callable[[dict], None] | None = None,
     ) -> dict[str, Any]:
         payload = {
             "model": self.model,
@@ -374,6 +377,8 @@ class EndpointClient:
         t0 = time.monotonic()
         resp = _http_json(f"{self.base_url}/v1/chat/completions", payload, timeout=self.timeout)
         elapsed_s = time.monotonic() - t0
+        if on_response is not None:
+            on_response(resp)
         choices = resp.get("choices") or []
         if not choices:
             raise RuntimeError(f"Empty choices in completion response: {resp!r}")
@@ -441,19 +446,78 @@ def _prompt_digest(tokens: list[int]) -> str:
 
 
 def cmd_run(args: argparse.Namespace) -> int:
+    cases = _select_cases(args.cases)
+    out = Path(args.out)
+    if out.exists():
+        raise SystemExit(f"Receipt already exists: {out}. Choose a new --out path.")
+    out.parent.mkdir(parents=True, exist_ok=True)
     client = EndpointClient(
         args.url,
         args.model,
         thinking=args.thinking,
         timeout=args.timeout,
     )
-    served = client.list_models()
-    if args.model not in served:
-        raise SystemExit(f"Model {args.model!r} not in /v1/models ({served})")
+    receipt = {
+        "schema_version": 1,
+        "run_id": args.run_id,
+        "boot": args.boot,
+        "label": args.label,
+        "model": args.model,
+        "thinking": args.thinking,
+        "max_tokens": args.max_tokens,
+        "top_logprobs": args.top_logprobs,
+        "block_size_assumed": BLOCK_SIZE,
+        "replay_window_assumed": REPLAY_WINDOW,
+        "records": [],
+    }
+    attempts = []
 
-    cases = _select_cases(args.cases)
-    records: list[dict[str, Any]] = []
+    def save(**extra: Any) -> None:
+        # Replace only a fully written checkpoint, including the gzip footer.
+        receipt["captured_utc"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with TemporaryDirectory(dir=out.parent) as directory:
+            tmp = Path(directory) / out.name
+            _write_json(tmp, {**receipt, **extra})
+            tmp.replace(out)
 
+    def complete(spec: CaseSpec, variant: str, arm: str, text: str, tokens: list[int]) -> dict:
+        attempt = {"case_id": spec.case_id, "variant": variant, "arm": arm,
+                   "prompt_sha256_16": _prompt_digest(tokens)}
+        attempts.append(attempt)
+
+        def checkpoint(response: dict) -> None:
+            attempt["response"] = response
+            save(status="in_progress", attempts=attempts)
+
+        return client.complete(
+            text, max_tokens=4 if arm == "donor" else args.max_tokens,
+            top_logprobs=1 if arm == "donor" else args.top_logprobs, on_response=checkpoint,
+        )
+
+    try:
+        served = client.list_models()
+        receipt["served_models"] = served
+        if args.model not in served:
+            raise SystemExit(f"Model {args.model!r} not in /v1/models ({served})")
+        _run_cases(args, cases, client, complete, receipt["records"])
+        _index_boot(receipt, cases)
+    except (Exception, SystemExit, KeyboardInterrupt) as exc:
+        # Do not put the private endpoint URL from HTTP errors in a receipt.
+        error = str(exc).replace(client.base_url, "<endpoint>")
+        save(status="failed", attempts=attempts, error=f"{type(exc).__name__}: {error}")
+        raise
+    save()
+    print(f"Wrote {out}", flush=True)
+    return 0
+
+
+def _run_cases(
+    args: argparse.Namespace,
+    cases: list[CaseSpec],
+    client: EndpointClient,
+    complete: Callable[[CaseSpec, str, str, str, list[int]], dict],
+    records: list[dict],
+) -> None:
     print(
         f"Running boot {args.boot} (run_id={args.run_id}, model={args.model}, "
         f"max_tokens={args.max_tokens}, top_logprobs={args.top_logprobs}, cases={len(cases)})",
@@ -474,9 +538,7 @@ def cmd_run(args: argparse.Namespace) -> int:
             )
             prompt_hash = _prompt_digest(prompt_tokens)
 
-            cold = client.complete(
-                prompt_text, max_tokens=args.max_tokens, top_logprobs=args.top_logprobs
-            )
+            cold = complete(spec, variant, "cold", prompt_text, prompt_tokens)
             if cold["prompt_tokens"] != len(prompt_tokens):
                 raise RuntimeError(
                     f"{spec.case_id} cold prompt_tokens={cold['prompt_tokens']} != /tokenize {len(prompt_tokens)}"
@@ -487,9 +549,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                     f"(use a fresh --run-id or restart the cluster)"
                 )
 
-            warm = client.complete(
-                prompt_text, max_tokens=args.max_tokens, top_logprobs=args.top_logprobs
-            )
+            warm = complete(spec, variant, "warm", prompt_text, prompt_tokens)
             if warm["cached_tokens"] != spec.shared_prefix or warm["prompt_tokens"] != len(prompt_tokens):
                 raise RuntimeError(
                     f"{spec.case_id} expected repeat hit of {spec.shared_prefix} / {len(prompt_tokens)}, "
@@ -550,9 +610,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
             if arm == "warm":
                 # Keep donor generation short; we only need its prompt KV cached.
-                donor_obs = client.complete(
-                    donor_text, max_tokens=4, top_logprobs=1
-                )
+                donor_obs = complete(spec, variant, "donor", donor_text, donor_tokens)
                 if donor_obs["prompt_tokens"] != len(donor_tokens):
                     raise RuntimeError(f"{spec.case_id}[{variant}] donor length differs from /tokenize")
                 if donor_obs["cached_tokens"] != 0:
@@ -561,9 +619,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                         f"(restart the cluster before boot {args.boot} or pick a new --run-id)"
                     )
 
-            obs = client.complete(
-                target_text, max_tokens=args.max_tokens, top_logprobs=args.top_logprobs
-            )
+            obs = complete(spec, variant, arm, target_text, target_tokens)
             if obs["prompt_tokens"] != len(target_tokens):
                 raise RuntimeError(
                     f"{spec.case_id}[{variant}] prompt_tokens={obs['prompt_tokens']} != /tokenize {len(target_tokens)}"
@@ -599,27 +655,6 @@ def cmd_run(args: argparse.Namespace) -> int:
                 f"cached={obs['cached_tokens']} uncached={obs['prompt_tokens'] - obs['cached_tokens']}",
                 flush=True,
             )
-
-    out_path = Path(args.out)
-    receipt = {
-        "schema_version": 1,
-        "captured_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "run_id": args.run_id,
-        "boot": args.boot,
-        "label": args.label,
-        "model": args.model,
-        "served_models": served,
-        "thinking": args.thinking,
-        "max_tokens": args.max_tokens,
-        "top_logprobs": args.top_logprobs,
-        "block_size_assumed": BLOCK_SIZE,
-        "replay_window_assumed": REPLAY_WINDOW,
-        "records": records,
-    }
-    _index_boot(receipt, cases)
-    _write_json(out_path, receipt)
-    print(f"Wrote {out_path}", flush=True)
-    return 0
 
 
 def _ranked_logprobs(step: dict[str, Any]) -> dict:
@@ -742,7 +777,11 @@ def _index_boot(receipt: dict, cases: list[CaseSpec]) -> dict:
 
 
 def cmd_compare(args: argparse.Namespace) -> int:
-    receipts = sorted((_read_json(Path(p)) for p in args.receipts), key=lambda r: r["boot"])
+    receipts = [_read_json(Path(p)) for p in args.receipts]
+    for receipt in receipts:
+        if receipt.get("status", "complete") != "complete":
+            raise SystemExit(f"Cannot compare incomplete receipt ({receipt['status']})")
+    receipts.sort(key=lambda r: r["boot"])
     if [r["boot"] for r in receipts] != [1, 2]:
         raise SystemExit("Expected one receipt each for boots 1 and 2")
     first, second = receipts

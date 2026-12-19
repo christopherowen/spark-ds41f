@@ -13,6 +13,103 @@ import probe_prefix_replay_logprobs as probe
 ROOT = Path(__file__).resolve().parent
 
 
+class CaptureTest(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out = Path(tmp.name) / "boot1.json.gz"
+
+    @staticmethod
+    def response(length, cached, donor=False):
+        size, width = (4, 1) if donor else (1, 20)
+        token = {"token": "a", "logprob": -0.5}
+        step = {**token, "top_logprobs": [token] * width}
+        return {
+            "choices": [{"token_ids": [1] * size, "logprobs": {"content": [step] * size}}],
+            "usage": {"prompt_tokens": length, "completion_tokens": size,
+                      "prompt_tokens_details": {"cached_tokens": cached}},
+        }
+
+    def capture(self, case, replies):
+        def prompt(prefix, seed, *, shared_prefix, tail_tokens, role_tag):
+            tail = 2 if role_tag == "Donor" else 1
+            return role_tag, [0] * shared_prefix + [tail] * tail_tokens
+
+        models = {"data": [{"id": probe.DEFAULT_MODEL}]}
+        with patch.object(probe.EndpointClient, "build_exact_prefix", return_value="prefix"), \
+                patch.object(probe.EndpointClient, "build_exact_prompt", side_effect=prompt), \
+                patch.object(probe, "_http_json", side_effect=[models, *replies]), \
+                redirect_stdout(io.StringIO()):
+            return probe.main(["run", "http://localhost", "--boot", "1", "--run-id", "test",
+                               "--out", str(self.out), "--max-tokens", "1", "--cases", case])
+
+    def test_donor_miss_keeps_cold_donor_and_failing_target(self):
+        replies = [self.response(1664, 0), self.response(1552, 0, donor=True), self.response(1664, 0)]
+        with self.assertRaisesRegex(RuntimeError, "after donor"):
+            self.capture("multiturn_boundary_128", replies)
+        receipt = probe._read_json(self.out)
+        self.assertEqual(receipt["status"], "failed")
+        self.assertEqual([a["arm"] for a in receipt["attempts"]], ["cold", "donor", "warm"])
+        self.assertEqual([a["response"] for a in receipt["attempts"]], replies)
+        self.assertEqual(receipt["records"][0]["arm"], "cold")
+
+    def test_bad_donor_keeps_its_response(self):
+        donor = self.response(1552, 256, donor=True)
+        with self.assertRaisesRegex(RuntimeError, "donor cached_tokens"):
+            self.capture("multiturn_boundary_128", [self.response(1664, 0), donor])
+        self.assertEqual(probe._read_json(self.out)["attempts"][-1]["response"], donor)
+
+    def test_repeat_keeps_response_before_parsing(self):
+        replies = [self.response(1552, 0), {"choices": []}]
+        with self.assertRaisesRegex(RuntimeError, "Empty choices"):
+            self.capture("repeat_inside_16", replies)
+        receipt = probe._read_json(self.out)
+        self.assertEqual([a["response"] for a in receipt["attempts"]], replies)
+        self.assertEqual(receipt["status"], "failed")
+
+    def test_request_failure_keeps_previous_checkpoint(self):
+        cold = self.response(1552, 0)
+        with self.assertRaises(TimeoutError):
+            self.capture("repeat_inside_16", [cold, TimeoutError("timeout at http://localhost")])
+        receipt = probe._read_json(self.out)
+        self.assertEqual(receipt["status"], "failed")
+        self.assertNotIn("localhost", receipt["error"])
+        self.assertEqual(receipt["attempts"][0]["response"], cold)
+        self.assertEqual(receipt["attempts"][1]["arm"], "warm")
+        self.assertNotIn("response", receipt["attempts"][1])
+
+    def test_final_validation_failure_retains_all_records(self):
+        def reject(receipt, cases):
+            checkpoint = probe._read_json(self.out)
+            self.assertEqual(checkpoint["status"], "in_progress")
+            self.assertEqual(len(checkpoint["attempts"]), 2)
+            raise SystemExit("invalid boot")
+
+        with patch.object(probe, "_index_boot", side_effect=reject):
+            with self.assertRaisesRegex(SystemExit, "invalid boot"):
+                self.capture("repeat_inside_16", [self.response(1552, 0), self.response(1552, 1536)])
+        receipt = probe._read_json(self.out)
+        self.assertEqual(receipt["status"], "failed")
+        self.assertEqual(len(receipt["records"]), 2)
+
+    def test_retry_does_not_replace_a_failed_capture(self):
+        self.out = self.out.with_suffix("")
+        with self.assertRaisesRegex(RuntimeError, "expected repeat hit"):
+            self.capture("repeat_inside_16", [self.response(1552, 0), self.response(1552, 0)])
+        receipt = probe._read_json(self.out)
+        self.assertEqual(receipt["attempts"][-1]["response"]["usage"]["prompt_tokens_details"]["cached_tokens"], 0)
+        with self.assertRaisesRegex(SystemExit, "already exists"):
+            self.capture("repeat_inside_16", [])
+        self.assertEqual(probe._read_json(self.out), receipt)
+
+    def test_success_keeps_compact_receipt(self):
+        self.assertEqual(self.capture("repeat_inside_16", [
+            self.response(1552, 0), self.response(1552, 1536)]), 0)
+        receipt = probe._read_json(self.out)
+        self.assertNotIn("attempts", receipt)
+        self.assertEqual(len(receipt["records"]), 2)
+
+
 class ReplayComparisonTest(unittest.TestCase):
     def test_missing_cache_count_is_not_cold(self):
         client = probe.EndpointClient("http://localhost", "test")
@@ -45,6 +142,12 @@ class ReplayComparisonTest(unittest.TestCase):
         self.boots[1] = self.boots[0]
         with self.assertRaisesRegex(SystemExit, "boots 1 and 2"):
             self.compare()
+
+    def test_incomplete_status_rejected_even_with_complete_records(self):
+        for status in ("failed", "in_progress"):
+            self.boots[0]["status"] = status
+            with self.subTest(status=status), self.assertRaisesRegex(SystemExit, "incomplete"):
+                self.compare()
 
     def test_missing_case_on_both_boots(self):
         for boot in self.boots:
