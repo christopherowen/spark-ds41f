@@ -7,6 +7,7 @@ recipe after the release. No test names a release: these checks read the manifes
 import html
 import json
 import re
+import struct
 import sys
 import tempfile
 import unittest
@@ -233,6 +234,12 @@ class ReleaseTest(unittest.TestCase):
             self.assertIn('<div class="og-h">tokens<br>are <em>love</em></div>', love_page)
             for name in ("og.png", "heart.png"):
                 self.assertEqual((site_dir / "love" / name).read_bytes(), (ROOT / "docs/love" / name).read_bytes())
+            # The image is 1800x945, as the page declares, and well under a megabyte.
+            image = (ROOT / "docs/love/og.png").read_bytes()
+            self.assertEqual(struct.unpack(">II", image[16:24]), (1800, 945))
+            self.assertIn('<meta property="og:image:width" content="1800">', love_page)
+            self.assertIn('<meta property="og:image:height" content="945">', love_page)
+            self.assertLess(len(image), 900_000)
             self.assertIn('<script src="love.js" defer></script>', home_page)
             self.assertIn('href="love/"', home_page)
             for name in linked:

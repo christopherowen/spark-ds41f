@@ -14,12 +14,14 @@
   <meta property="og:site_name" content="switchless">
   <meta property="og:image" content="https://switchle.ss/love/og.png?v=__LOVE_CARD_VERSION__">
   <meta property="og:image:type" content="image/png">
-  <meta property="og:image:width" content="2400">
-  <meta property="og:image:height" content="1260">
+  <meta property="og:image:width" content="1800">
+  <meta property="og:image:height" content="945">
+  <meta property="og:image:alt" content="tokens are love, beside the switchless wire heart.">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Community love · switchless*">
   <meta name="twitter:description" content="Posts from people running DeepSeek V4.1 Flash on their own DGX Sparks with spark-ds41f and sharing their results on X.">
   <meta name="twitter:image" content="https://switchle.ss/love/og.png?v=__LOVE_CARD_VERSION__">
+  <meta name="twitter:image:alt" content="tokens are love, beside the switchless wire heart.">
   <meta name="theme-color" content="#0f0d0b">
   <link rel="icon" type="image/png" href="../logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -32,7 +34,8 @@
       if (t !== "light" && t !== "dark") {
         t = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
       }
-      // ?card shows only the 1200x630 link-preview card; scripts/render-og photographs it on each deploy.
+      // ?card shows only the 1200x630 link-preview card; scripts/render-og photographs it on each deploy,
+      // at 1800x945 so the file stays well under a megabyte.
       if (/[?&]card\b/.test(location.search)) { t = "dark"; document.documentElement.className = "og-mode"; }
       document.documentElement.setAttribute("data-theme", t);
     })();
