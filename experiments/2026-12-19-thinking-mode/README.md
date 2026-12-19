@@ -9,12 +9,17 @@ Patch 0025 translates an explicit mode for both consumers. The pinned
 `chat_template.jinja` checks the mode before the boolean aliases or
 `reasoning_effort`. An explicit `"thinking"` with effort `"none"` uses
 the template's default budget. Requests without the mode keep the existing
-vLLM rules. No V4 parser or shared request defaults change.
+vLLM rules. The renderer validates the raw mode before applying startup
+defaults. The shared merge drops `null` and `"auto"` as unset, but both
+are invalid explicit values in the checkpoint template.
 
 The acceptance test compares rendered text and token IDs with the shipped
 template, checks where the answer lands in full and streamed replies, and
-requires invalid modes to raise `ValueError`. Conflicting controls are the
-main compatibility risk for clients that sent an ignored field.
+requires invalid modes to raise `ValueError`. The in-process HTTP test
+uses the chat router, exception handlers and serving parser with a stop at
+prompt rendering. Each bad mode must yield HTTP 400 before that point.
+Conflicting controls are the main compatibility risk for clients that sent
+an ignored field.
 
 ## Reproduce
 
@@ -55,8 +60,13 @@ docker run --rm --network none --cpus 2 --memory 6g \
 
 The recorded run supplied the same test and patch over stdin to the
 image ID in `base.json` and checked their hashes in the container.
-[Comparison output](runs/comparison.txt) includes the three source hashes
-in tokenizer, parser and encoding order before and after applying the patch.
+[Final comparison](runs/client-comparison.txt) includes the tokenizer,
+parser, encoder and renderer hashes before and after applying the patch.
+[The earlier comparison](runs/comparison.txt) used the three-file patch
+and 18-case test at `5fb54732e`. To isolate the missed cases, run the
+final test file against that first patch with `-k test_http_rejection`.
+The original HTTP probe covered streaming requests only. The final test
+also checks regular requests and explicitly fails on reaching rendering.
 
 [Live requests](runs/live.jsonl) are the unmodified service control. Replay
 each `kwargs` object as `chat_template_kwargs` on `POST /v1/chat/completions`

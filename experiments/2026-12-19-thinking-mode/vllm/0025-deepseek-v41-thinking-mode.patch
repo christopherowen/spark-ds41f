@@ -1,6 +1,6 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: mjcryptocloud <121734700+mjcryptocloud@users.noreply.github.com>
-Date: Sat, 19 Dec 2026 02:15:23 -0600
+Date: Sat, 19 Dec 2026 02:32:45 -0600
 Subject: [PATCH] Honor DeepSeek V4.1 thinking_mode in prompt and output
  parsing
 
@@ -13,9 +13,10 @@ Tests: experiments/2026-12-19-thinking-mode/test_thinking_mode.py
 Upstream status: local patch against the Spark V4.1 integration.
 ---
  vllm/parser/deepseek_v41.py              |  3 +++
+ vllm/renderers/deepseek_v41.py           |  5 +++++
  vllm/tokenizers/deepseek_v41.py          |  2 ++
- vllm/tokenizers/deepseek_v41_encoding.py | 17 +++++++++++++++++
- 3 files changed, 22 insertions(+)
+ vllm/tokenizers/deepseek_v41_encoding.py | 21 +++++++++++++++++++++
+ 4 files changed, 31 insertions(+)
 
 diff --git a/vllm/parser/deepseek_v41.py b/vllm/parser/deepseek_v41.py
 index 53727c9a2..13851e995 100644
@@ -38,6 +39,29 @@ index 53727c9a2..13851e995 100644
          super().__init__(tokenizer, tools, **kwargs)
          self._arg_value_extender = self._extend_open_value
          self._v41_forced_tool_choice = False
+diff --git a/vllm/renderers/deepseek_v41.py b/vllm/renderers/deepseek_v41.py
+index 879f86d3d..52052a94a 100644
+--- a/vllm/renderers/deepseek_v41.py
++++ b/vllm/renderers/deepseek_v41.py
+@@ -12,6 +12,7 @@ from vllm.tokenizers.deepseek_v41_encoding import (
+     chat_template_kwargs_for_api,
+     order_tool_results,
+     response_schema_for_prompt,
++    validate_thinking_mode,
+ )
+ 
+ from .deepseek_v4 import DeepseekV4Renderer
+@@ -60,6 +61,10 @@ class DeepseekV41Renderer(DeepseekV4Renderer):
+     renders_tool_reference = True
+ 
+     def resolve_chat_params(self, chat_params: ChatParams, **kwargs) -> ChatParams:
++        # Merging startup defaults treats None and "auto" as absent. Both
++        # are invalid when a client explicitly selects a V4.1 mode.
++        if "thinking_mode" in chat_params.chat_template_kwargs:
++            validate_thinking_mode(chat_params.chat_template_kwargs["thinking_mode"])
+         had_effort = chat_params.reasoning_effort is not None
+         resolved = super().resolve_chat_params(chat_params, **kwargs)
+         if (
 diff --git a/vllm/tokenizers/deepseek_v41.py b/vllm/tokenizers/deepseek_v41.py
 index ab990ccc5..2166bb21a 100644
 --- a/vllm/tokenizers/deepseek_v41.py
@@ -59,20 +83,24 @@ index ab990ccc5..2166bb21a 100644
              if "thinking" not in kwargs and "enable_thinking" not in kwargs:
                  thinking = True
 diff --git a/vllm/tokenizers/deepseek_v41_encoding.py b/vllm/tokenizers/deepseek_v41_encoding.py
-index 935f842c6..783dd20e4 100644
+index 935f842c6..6df25c520 100644
 --- a/vllm/tokenizers/deepseek_v41_encoding.py
 +++ b/vllm/tokenizers/deepseek_v41_encoding.py
-@@ -223,6 +223,23 @@ def _reject_strict_response_schema(schema: Any, *, top: bool) -> None:
+@@ -223,6 +223,27 @@ def _reject_strict_response_schema(schema: Any, *, top: bool) -> None:
                  _reject_strict_response_schema(child, top=False)
  
  
++def validate_thinking_mode(mode: Any) -> None:
++    if mode not in ("chat", "thinking"):
++        raise ValueError('DeepSeek V4.1 thinking_mode must be "chat" or "thinking"')
++
++
 +def with_thinking_mode(kwargs: Dict[str, Any]) -> Dict[str, Any]:
 +    """Translate the V4.1 template switch for both prompt and output parsing."""
 +    if "thinking_mode" not in kwargs:
 +        return kwargs
 +    mode = kwargs["thinking_mode"]
-+    if mode not in ("chat", "thinking"):
-+        raise ValueError('DeepSeek V4.1 thinking_mode must be "chat" or "thinking"')
++    validate_thinking_mode(mode)
 +
 +    # The checkpoint template consults aliases and effort only when the mode
 +    # is absent. An explicit mode with effort "none" uses the default budget.
