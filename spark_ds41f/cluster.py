@@ -1077,6 +1077,7 @@ def restore_containers(
 # The label naming the profile a container was started from, so a later plan can show
 # the live engine's own profile and the command that stops it.
 PROFILE_LABEL = "spark.cluster-config"
+LAUNCH_LABEL = "spark.launch-id"
 # What "the engine's shape" means: a start that changes any of these is a different
 # deployment, not a restart.
 SHAPE_FLAGS = (("nodes", "--nnodes"), ("tp", "--tensor-parallel-size"),
@@ -1174,10 +1175,11 @@ def start_refusal(live: dict | None, planned: dict[str, str | None], change_shap
     return None
 
 
-def launch_command(cluster: dict, node: dict, config_relative: str) -> list[str]:
-    """The rank's docker run, labelled with the profile it was started from."""
+def launch_command(cluster: dict, node: dict, config_relative: str, launch_id: str = "LAUNCH_ID") -> list[str]:
+    """All ranks in one coordinated start share a launch ID, including the head."""
     command = rendered_docker_command(cluster, node)
-    return [*command[:5], "--label", f"{PROFILE_LABEL}={config_relative}", *command[5:]]
+    return [*command[:5], "--label", f"{PROFILE_LABEL}={config_relative}",
+            "--label", f"{LAUNCH_LABEL}={launch_id}", *command[5:]]
 
 
 def command_cluster_start(args: argparse.Namespace) -> int:
@@ -1299,6 +1301,8 @@ def command_cluster_start(args: argparse.Namespace) -> int:
         stage = "launch"
         if defragment_before_start(cluster):
             defragment_buddy_memory(nodes, order)
+        launch_id = uuid.uuid4().hex
+
         def launch_node(node: dict) -> tuple[dict | None, str | None, str | None]:
             start_memguard(cluster, nodes, node, "startup", prelaunch=True)
             if not memguard_is_active(cluster, nodes, node):
@@ -1308,7 +1312,7 @@ def command_cluster_start(args: argparse.Namespace) -> int:
                     f"{node['name']}: pre-armed startup memguard is not active; "
                     "refusing launch",
                 )
-            result = run_ssh(nodes, node, *launch_command(cluster, node, config_relative))
+            result = run_ssh(nodes, node, *launch_command(cluster, node, config_relative, launch_id))
             if result.returncode:
                 detail = result.stderr.strip() or result.stdout.strip()
                 return None, None, (
@@ -1385,6 +1389,9 @@ def command_cluster_start(args: argparse.Namespace) -> int:
 def command_cluster_stop(args: argparse.Namespace) -> int:
     require_named_profile(args)
     cluster, nodes, _ = configuration(args)
+    if getattr(args, "orphaned", False) or getattr(args, "watch_orphans", False):
+        from .orphan_workers import cleanup
+        return cleanup(args, cluster, nodes)
     name = cluster["container"]["name"]
     action = "stop and remove" if args.remove else "stop"
     covered = engine_shape(expected_command(cluster, head_node(nodes)))["nodes"]

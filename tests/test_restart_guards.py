@@ -240,7 +240,8 @@ class LaunchLabelTest(unittest.TestCase):
     def test_containers_record_the_profile_they_started_from(self) -> None:
         with mock.patch.object(spark, "rendered_docker_command",
                                return_value=["docker", "run", "-d", "--name", "c", "--network=host", "img"]):
-            command = spark.launch_command(CLUSTER, NODES3["nodes"][0], "config/cluster-tp4.json")
+            command = spark.launch_command(CLUSTER, NODES3["nodes"][0], "config/cluster-tp4.json", "abc")
+        self.assertEqual(command[7:9], ["--label", "spark.launch-id=abc"])
         self.assertEqual(command[:7], ["docker", "run", "-d", "--name", "c", "--label",
                                        "spark.cluster-config=config/cluster-tp4.json"])
 
@@ -547,7 +548,7 @@ class BuddyDefragmentationBeforeLaunchTest(unittest.TestCase):
             mock.patch.object(spark, "memguard_is_active", side_effect=lambda _c, _n, _nd: bool(events)),
             mock.patch.object(spark, "start_memguard", side_effect=lambda _c, _n, nd, *a, **kw: events.append(("memguard", nd["name"]))),
             mock.patch.object(spark, "defragment_buddy_memory", side_effect=lambda _n, order: events.append(("defrag", [x["name"] for x in order]))),
-            mock.patch.object(spark, "launch_command", return_value=["docker", "run", "-d", "img"]),
+            mock.patch.object(spark, "launch_command", return_value=["docker", "run", "-d", "img"]) as launch,
             mock.patch.object(spark, "wait_for_api"),
             mock.patch.object(spark, "start_memguards"),
             mock.patch.object(spark, "run_ssh", side_effect=fake_ssh),
@@ -555,6 +556,9 @@ class BuddyDefragmentationBeforeLaunchTest(unittest.TestCase):
         ):
             code = spark.command_cluster_start(args)
         self.assertEqual(code, 0)
+        launch_ids = {call.args[3] for call in launch.call_args_list}
+        self.assertEqual(len(launch_ids), 1)
+        self.assertRegex(launch_ids.pop(), r"^[0-9a-f]{32}$")
         return events, out.getvalue()
 
     def test_cluster_start_defragments_after_stop_and_before_launch(self) -> None:
