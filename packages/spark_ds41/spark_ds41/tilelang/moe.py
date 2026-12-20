@@ -8989,6 +8989,7 @@ class MoeExpertsV41Plan:
 
         if (
             2 <= rows <= 16
+            and not callable(shared)
             and self.has_mega_decode_1bit
             and hasattr(self, "decode_mega_1bit")
         ):
