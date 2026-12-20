@@ -8207,7 +8207,7 @@ class MoeExpertsV41Plan:
             else 0
         )
         ws_n_blocks = (2 * inter) // ws_bn if ws_bn > 0 else 0
-        ws_tall_swizzle = 6
+        ws_tall_swizzle = 12
         kernels = {}
         for prefix, block_M, late, swizzle in tiers:
             down_stages = (
@@ -8534,7 +8534,7 @@ class MoeExpertsV41Plan:
                 num_stages=w2_decode_stages,
                 slot_map=self.slot_map,
             )
-            mega_ctas = 2 * self._decode_num_sms
+            mega_ctas = max(self._decode_num_sms, (3 * self._decode_num_sms) // 2)
             if self.has_mega_decode_1bit:
                 kernels["decode_mega_1bit"] = prepare.call(
                     mega_decode_moe_1bit,
@@ -9074,8 +9074,7 @@ class MoeExpertsV41Plan:
             exc_data2 = dummy_exc
 
         if (
-            2 <= rows <= 16
-            and not callable(shared)
+            (2 <= rows <= 3 or (2 <= rows <= 16 and not callable(shared)))
             and self.has_mega_decode_1bit
             and hasattr(self, "decode_mega_1bit")
         ):
@@ -9088,7 +9087,9 @@ class MoeExpertsV41Plan:
                 from .roce_direct import direct_spec_from_handle
 
                 spec = direct_spec_from_handle(direct_roce)
-                mega_ctas = 2 * self._decode_num_sms
+                mega_ctas = max(
+                    self._decode_num_sms, (3 * self._decode_num_sms) // 2
+                )
                 bound_spec = getattr(self, "_decode_roce_spec", None)
                 if bound_spec == spec and hasattr(self, "decode_mega_1bit_roce"):
                     mega_kernel = self.decode_mega_1bit_roce

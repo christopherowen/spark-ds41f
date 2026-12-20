@@ -1197,6 +1197,12 @@ class DeepseekV4MoE(nn.Module):
             # Expose the router to TileLangExperts.process_weights_after_loading
             # without registering a duplicate nn.Module child.
             object.__setattr__(self.experts.routed_experts, "_router_ref", router)
+        # Upgrade shared_experts overlap stream to high priority so small-M
+        # shared GEMMs preempt routed MoE wave-2 CTAs without stalling combine.
+        _se = getattr(self.experts, "_shared_experts", None)
+        _se_stream = getattr(_se, "_stream", None)
+        if _se_stream is not None and torch.cuda.is_available():
+            _se._stream = torch.cuda.Stream(device=_se_stream.device, priority=-1)
         self.n_local_physical_experts = self.experts.routed_experts.local_num_experts
         self.n_local_experts = self.n_local_physical_experts
         from spark_ds41.model.placement import resolve_moe_shard_rank

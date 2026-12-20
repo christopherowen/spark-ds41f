@@ -815,11 +815,17 @@ class DSparkSpeculator(DFlashSpeculator):
             if sampler.get_logprobs_dims(idx_np) is not None:
                 use_coupled = False
         if not use_coupled:
-            self._coupled_temperature.zero_()
-            self._has_coupled_temp = False
+            if self._has_coupled_temp:
+                self._coupled_temperature.zero_()
+                self._has_coupled_temp = False
             return
         n = min(self._coupled_temperature.shape[0], temp_gpu.shape[0])
         temp_np = getattr(getattr(states, "temperature", None), "np", None)
+        if temp_np is not None and idx_np is not None and not bool(np.any(temp_np[idx_np] > 0.0)):
+            if self._has_coupled_temp:
+                self._coupled_temperature.zero_()
+                self._has_coupled_temp = False
+            return
         ctrl_flags = (
             getattr(
                 sampler,
