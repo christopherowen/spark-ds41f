@@ -1815,7 +1815,6 @@ class SparkModelRunnerMixin:
             if (
                 tcfg.enabled
                 and tcfg.speculative.relax_acceptance
-                and hasattr(head, "tilelang_vocab_greedy")
                 and hasattr(head, "packed_bf16_exponent_base")
             ):
                 from spark_ds41.sampling.turbo_greedy import (
