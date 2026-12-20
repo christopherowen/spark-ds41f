@@ -192,12 +192,12 @@ class ReleaseTest(unittest.TestCase):
             )
             # The community page is one card per post in site/love.json, newest first, each a link to
             # the post holding its author, text, date and pictures; the pictures are addresses on X's
-            # picture host, never files here. The home page's carousel is the newest posts, without
-            # pictures, turned by love.js.
+            # picture host, never files here. The home page's carousel is the newest post of each
+            # author, newest first, without pictures, turned by love.js.
             love_page = (site_dir / "love" / "index.html").read_text()
             home_page = (site_dir / "index.html").read_text()
             posts = render_docs.love_posts()
-            self.assertGreaterEqual(len(posts), render_docs.SITE_LOVE_FEATURED)
+            self.assertGreaterEqual(len({post["url"].split("/")[3].lower() for post in posts}), render_docs.SITE_LOVE_FEATURED)
             ids = [int(post["url"].rsplit("/", 1)[1]) for post in posts]
             self.assertEqual(ids, sorted(ids, reverse=True))
             self.assertEqual(re.findall(r'<a class="love-card" [^>]*data-post="(\d+)"', love_page), [str(i) for i in ids])
@@ -207,10 +207,19 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual((site_dir / "love.js").read_text(), (ROOT / "site/love.js").read_text())
             self.assertFalse((site_dir / "love" / "posts.json").exists())
             self.assertEqual(home_page.count('<a class="love-card" '), render_docs.SITE_LOVE_FEATURED)
-            for n, post in enumerate(posts):
+            featured, authors = [], set()
+            for post in posts:
+                author = post["url"].split("/")[3].lower()
+                if author not in authors and len(featured) < render_docs.SITE_LOVE_FEATURED:
+                    featured.append(post["url"])
+                authors.add(author)
+            self.assertEqual(
+                re.findall(r'<a class="love-card" href="([^"]+)"', home_page),
+                featured,
+            )
+            for post in posts:
                 link = f'<a class="love-card" href="{post["url"]}" rel="noopener"'
                 self.assertEqual(love_page.count(link), 1, post["url"])
-                self.assertEqual(link in home_page, n < render_docs.SITE_LOVE_FEATURED, post["url"])
                 for picture in post.get("media", []):
                     self.assertIn(html.escape(picture, quote=True), love_page)
                     self.assertNotIn(html.escape(picture, quote=True), home_page)
