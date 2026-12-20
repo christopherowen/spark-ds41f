@@ -1,0 +1,17 @@
+{
+  "notes": "1-variable decode+prefill A/B on r13u: re-enable dynamic 5<->7 DSpark drafting (drafts=7) + defer_stores_during_expert_io + leaf_first eviction on tp4-ring.",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp4.json"
+  },
+  "set": {
+    "drafts": 7,
+    "kv_offload": {
+      "enabled": true,
+      "backend": "spark_nvme",
+      "capacity_gb": 64,
+      "min_offload_tokens": 4096,
+      "defer_stores_during_expert_io": true,
+      "eviction_policy": "leaf_first"
+    }
+  }
+}
