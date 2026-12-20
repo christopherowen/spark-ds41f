@@ -32,11 +32,11 @@ import torch
 from spark_ds41.tilelang import pdl
 
 DIRECT_ROCE_MAX_ROWS = 192
-# On 4-node ring4 topologies, 2-hop host-relayed waits hold 40 project_streams
-# CTAs spinning for ~25 us below M=48 (starving concurrent L2 prefetch and
-# adding ~1.6 us/collective vs 8-CTA oneshot_allreduce), while saving from M=48
-# upward (up to -3.0 ms/step at M=128). Switched topologies win from M=1 upward.
-DIRECT_ROCE_RING4_MIN_ROWS = 48
+# On 4-node ring4 topologies, 2-hop host-relayed waits use a 1-CTA waiter
+# kernel (leaving 47/48 SMs free for L2 prefetch and Sinkhorn during RDMA
+# flight) PDL-chained into the full 40-CTA fused consumer, so DirectRocePending
+# wins from M=1 upward on both ring4 and switched topologies.
+DIRECT_ROCE_RING4_MIN_ROWS = 1
 DIRECT_ROCE_RING4_MIN_BYTES = DIRECT_ROCE_RING4_MIN_ROWS * 5120 * 2
 _PACK_BYTES = 16
 
@@ -310,6 +310,66 @@ def oneshot_wait_reduce_bf16_kernel(spec: DirectRoceSpec, threads: int = 256):
     return roce_wait_reduce_bf16
 
 
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+        tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+    }
+)
+def roce_wait_only_kernel(spec: DirectRoceSpec):
+    """Single-CTA Stage-B waiter for 2-hop host-relayed rings: occupies only 1 SM
+    while waiting for RDMA peer flags (leaving 47/48 SMs free for L2 prefetch
+    and async Sinkhorn), then PDL-triggers the full 40-CTA consumer."""
+    source = render_direct_source(spec)
+    threads = max(32, ((spec.world * spec.lanes + 31) // 32) * 32)
+    n_counters = T.dynamic("n_counters")
+
+    @T.prim_func
+    def roce_wait_only(
+        counters: T.Tensor((n_counters,), T.int32),
+        region_base: T.int64,
+        nbytes: T.int32,
+        flag_off: T.int32,
+        ctrl_off: T.int32,
+        rung_index: T.int32,
+        arrival_index: T.int32,
+        poller_index: T.int32,
+    ):
+        with T.Kernel(1, threads=threads):
+            T.import_source(source)
+            pdl.wait()
+            tx = T.get_thread_binding()
+            s_leader = T.alloc_shared((1,), T.uint32)
+            seq = roce_read_seq(counters)
+            T.call_extern(
+                "roce_wait_peers_anygrid",
+                tx,
+                T.address_of(s_leader[0]),
+                T.address_of(counters[poller_index]),
+                T.cast(1, T.uint32),
+                T.call_extern(
+                    "roce_ptr",
+                    region_base + T.cast(flag_off, T.int64),
+                    dtype="handle",
+                ),
+                seq,
+                T.call_extern(
+                    "roce_ptr",
+                    region_base + T.cast(ctrl_off, T.int64),
+                    dtype="handle",
+                ),
+                T.address_of(counters[rung_index]),
+                T.address_of(counters[arrival_index]),
+                T.cast(nbytes, T.uint32),
+                dtype="handle",
+            )
+            T.sync_threads()
+            pdl.trigger()
+
+    return roce_wait_only
+
+
 @cache
 def _wait_reduce_bf16(spec: DirectRoceSpec):
     return oneshot_wait_reduce_bf16_kernel(spec)
@@ -439,6 +499,7 @@ __all__ = [
     "roce_send_slot_offset",
     "roce_stage_epilogue",
     "roce_stage_pack_from_ptr",
+    "roce_wait_only_kernel",
     "tp_direct_handle",
     "tp_roce_comm",
 ]

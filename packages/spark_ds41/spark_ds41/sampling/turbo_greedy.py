@@ -712,8 +712,8 @@ def declare_turbo_greedy_kernels(
                 int(tp_size),
                 int(k),
                 idx_dt,
-                dead,
-                alt,
+                dead_rows=dead,
+                num_alternates=alt,
             )
             for w in widths
             for drafts_dt in ("int32", "int64")
