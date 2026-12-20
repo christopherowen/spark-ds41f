@@ -640,7 +640,7 @@ def test_tilelang_experts_defer_only_a_folded_combine(monkeypatch):
     monkeypatch.setattr(tilelang_experts, "_provided_mxfp8", lambda rows: rows)
     runs = []
 
-    def run(x, ids, weights, gemm_weights, out, workspace, shared):
+    def run(x, ids, weights, gemm_weights, out, workspace, shared, **_kwargs):
         runs.append((out, shared))
         return "combine" if out is None else out
 

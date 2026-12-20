@@ -1,0 +1,9 @@
+{
+  "notes": "Temporary torch profiler overlay for dgx1..dgx4 (r13o1b 16K vs 32K prefill and c1 decode kernel breakdown).",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp4.json"
+  },
+  "add_serve_options": {
+    "--profiler-config": "{\"profiler\":\"torch\",\"torch_profiler_dir\":\"/tmp/vllm_prof\"}"
+  }
+}
