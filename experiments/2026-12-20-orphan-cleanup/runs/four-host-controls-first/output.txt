@@ -1,0 +1,111 @@
+unreserved
+2026-12-20T20:19:15Z
+controller_sha256=cd21e100454847b062f1132a252bf1878e239c488ff469e97d8761e80d1b48eb
+{"event": "source", "module": "orphan_workers", "sha256": "ee59a43ee574013dd7d63378638852071e676aa82fcb21cb84184a001148b198", "t": 0.0}
+{"event": "source", "module": "orphan_watch", "sha256": "c1a524a72de81d590c50feda8c1a4f88c3823774e802374b5458020a5c5ca42c", "t": 0.001}
+run_id=8ebf0c2f58fb4279a93dd0b26df839a2
+{"containers": 4, "event": "serving_unchanged", "guards": 4, "stock_listed": true, "t": 2.757}
+{"case": "control", "event": "begin", "t": 2.757}
+{"event": "started", "launch_matches": true, "rank": 0, "t": 2.928, "test_id": "ab40c42d7707"}
+{"event": "started", "launch_matches": true, "rank": 1, "t": 4.19, "test_id": "15fc8c7a2c14"}
+{"event": "started", "launch_matches": false, "rank": 3, "t": 4.215, "test_id": "2389df950170"}
+{"event": "started", "launch_matches": true, "rank": 2, "t": 4.252, "test_id": "96736e57c480"}
+ERROR: orphan cleanup: ranks belong to different launches, images or GLP configurations
+{"event": "mismatch_refused", "t": 6.474}
+{"event": "removed", "rank": 3, "t": 7.97, "test_id": "2389df950170"}
+{"event": "started", "launch_matches": true, "rank": 3, "t": 9.487, "test_id": "f138d1643169"}
+{"event": "guard_active", "t": 10.999}
+{"event": "delivery", "replies": [1, 2, 3], "sequence": 1, "t": 13.085}
+live:    running: 4 nodes, TP4, context default, KV default, launch 41d5e5a455c6471c9b9f14630f3e822f
+shape:   unchanged
+plan only; --apply watches this launch and stops surviving workers on a confirmed head crash
+{"bytes_by_rank": [[49676288, 27918336, 4194304], [33095680, 27852800, 4194304], [33030144, 27852800, 4194304], [33030144, 27787264, 4194304]], "columns": ["memory.current", "anon", "shmem"], "event": "cgroup_sample", "t": 13.927}
+{"event": "delivery", "replies": [1, 2, 3], "sequence": 2, "t": 15.993}
+live:    running: 4 nodes, TP4, context default, KV default, launch 41d5e5a455c6471c9b9f14630f3e822f
+shape:   unchanged
+watching this launch only; Ctrl-C cancels the wait
+{"case": "control", "event": "armed", "t": 16.073}
+{"event": "delivery", "replies": [1, 3], "sequence": 3, "t": 16.791}
+{"event": "delivery", "replies": [1, 3], "sequence": 4, "t": 26.411}
+WARN: cannot confirm head API; still waiting for head exit
+{"event": "outage_survived", "live": 4, "t": 30.366, "worker_stops": 0}
+{"event": "delivery", "replies": [1, 2, 3], "sequence": 5, "t": 37.681}
+head API responding again
+{"event": "delivery", "replies": [1, 2, 3], "sequence": 6, "t": 40.754}
+{"event": "recovered", "t": 41.041}
+{"event": "head_instructed_to_exit", "exit_code": 0, "t": 41.358}
+head exited cleanly; leaving workers untouched
+{"event": "listener_closed", "t": 41.414}
+{"case": "control", "event": "decision", "hold": false, "status": ["exited", "running", "running", "running"], "t": 41.71, "watch_rc": [0], "worker_stops": []}
+{"case": "control", "event": "scenario_pass", "t": 41.71}
+{"event": "removed", "rank": 0, "t": 41.749, "test_id": "ab40c42d7707"}
+{"event": "removed", "rank": 1, "t": 43.135, "test_id": "15fc8c7a2c14"}
+{"event": "removed", "rank": 3, "t": 43.152, "test_id": "f138d1643169"}
+{"event": "removed", "rank": 2, "t": 43.174, "test_id": "96736e57c480"}
+{"containers": 4, "event": "serving_unchanged", "guards": 4, "stock_listed": true, "t": 44.575}
+{"case": "control", "event": "case_clean", "t": 44.575}
+{"case": "inhibited", "event": "begin", "t": 44.575}
+{"event": "started", "launch_matches": true, "rank": 0, "t": 44.733, "test_id": "fd897e35adc3"}
+{"event": "started", "launch_matches": true, "rank": 1, "t": 46.069, "test_id": "8a1453269c8b"}
+{"event": "started", "launch_matches": true, "rank": 2, "t": 46.088, "test_id": "2e8a4a0f443e"}
+{"event": "started", "launch_matches": true, "rank": 3, "t": 46.095, "test_id": "c9d4c3d145ab"}
+{"event": "guard_active", "t": 47.601}
+{"event": "delivery", "replies": [1, 2, 3], "sequence": 1, "t": 49.689}
+live:    running: 4 nodes, TP4, context default, KV default, launch d98ecf1d4f9b45c98d302ef20c97d5ff
+shape:   unchanged
+plan only; --apply watches this launch and stops surviving workers on a confirmed head crash
+{"bytes_by_rank": [[72351744, 27852800, 4194304], [33095680, 27852800, 4194304], [33030144, 27852800, 4194304], [32964608, 27787264, 4194304]], "columns": ["memory.current", "anon", "shmem"], "event": "cgroup_sample", "t": 50.572}
+{"event": "delivery", "replies": [1, 2, 3], "sequence": 2, "t": 52.716}
+live:    running: 4 nodes, TP4, context default, KV default, launch d98ecf1d4f9b45c98d302ef20c97d5ff
+shape:   unchanged
+watching this launch only; Ctrl-C cancels the wait
+{"case": "inhibited", "event": "armed", "t": 52.809}
+{"event": "head_instructed_to_exit", "exit_code": 23, "t": 53.16}
+ERROR: orphan cleanup: hold or pending request on head
+{"event": "listener_closed", "t": 53.223}
+{"case": "inhibited", "event": "decision", "hold": false, "status": ["exited", "running", "running", "running"], "t": 53.506, "watch_rc": [1], "worker_stops": []}
+{"case": "inhibited", "event": "scenario_pass", "t": 53.506}
+{"event": "removed", "rank": 0, "t": 53.552, "test_id": "fd897e35adc3"}
+{"event": "removed", "rank": 1, "t": 54.947, "test_id": "8a1453269c8b"}
+{"event": "removed", "rank": 3, "t": 54.966, "test_id": "c9d4c3d145ab"}
+{"event": "removed", "rank": 2, "t": 54.984, "test_id": "2e8a4a0f443e"}
+{"containers": 4, "event": "serving_unchanged", "guards": 4, "stock_listed": true, "t": 56.393}
+{"case": "inhibited", "event": "case_clean", "t": 56.393}
+{"case": "crash", "event": "begin", "t": 56.393}
+{"event": "started", "launch_matches": true, "rank": 0, "t": 56.585, "test_id": "bad46c6ac3e8"}
+{"event": "started", "launch_matches": true, "rank": 3, "t": 57.836, "test_id": "ea2288a12886"}
+{"event": "started", "launch_matches": true, "rank": 1, "t": 57.846, "test_id": "83f13d8c19ae"}
+{"event": "started", "launch_matches": true, "rank": 2, "t": 57.94, "test_id": "a99966999c8d"}
+{"event": "guard_active", "t": 59.448}
+{"event": "delivery", "replies": [1, 2, 3], "sequence": 1, "t": 62.077}
+live:    running: 4 nodes, TP4, context default, KV default, launch 5e637fa922104c368b5f7a99ebabe963
+shape:   unchanged
+plan only; --apply watches this launch and stops surviving workers on a confirmed head crash
+{"bytes_by_rank": [[49807360, 27852800, 4194304], [33030144, 27852800, 4194304], [33095680, 27918336, 4194304], [33095680, 27852800, 4194304]], "columns": ["memory.current", "anon", "shmem"], "event": "cgroup_sample", "t": 62.954}
+{"event": "delivery", "replies": [1, 2, 3], "sequence": 2, "t": 65.038}
+live:    running: 4 nodes, TP4, context default, KV default, launch 5e637fa922104c368b5f7a99ebabe963
+shape:   unchanged
+watching this launch only; Ctrl-C cancels the wait
+{"case": "crash", "event": "armed", "t": 65.084}
+{"event": "head_instructed_to_exit", "exit_code": 23, "t": 65.425}
+{"event": "listener_closed", "t": 65.483}
+live:    head exit=23, 3 running workers, 4 nodes, TP4, context default, KV default
+shape:   unchanged
+dgx2: stop and retain orphaned rank 1
+dgx3: stop and retain orphaned rank 2
+dgx4: stop and retain orphaned rank 3
+{"event": "candidate_stop", "rank": 1, "t": 71.742, "test_id": "83f13d8c19ae"}
+{"event": "candidate_stop", "rank": 2, "t": 71.745, "test_id": "a99966999c8d"}
+{"event": "candidate_stop", "rank": 3, "t": 71.777, "test_id": "ea2288a12886"}
+all ranks stopped; containers retained
+{"case": "crash", "event": "decision", "hold": false, "status": ["exited", "exited", "exited", "exited"], "t": 73.245, "watch_rc": [0], "worker_stops": [1, 2, 3]}
+{"count": 4, "event": "test_cgroups_gone", "t": 73.512}
+{"case": "crash", "event": "scenario_pass", "t": 73.512}
+{"event": "removed", "rank": 0, "t": 73.554, "test_id": "bad46c6ac3e8"}
+{"event": "removed", "rank": 1, "t": 74.658, "test_id": "83f13d8c19ae"}
+{"event": "removed", "rank": 3, "t": 74.662, "test_id": "ea2288a12886"}
+{"event": "removed", "rank": 2, "t": 74.697, "test_id": "a99966999c8d"}
+{"containers": 4, "event": "serving_unchanged", "guards": 4, "stock_listed": true, "t": 76.137}
+{"case": "crash", "event": "case_clean", "t": 76.138}
+{"event": "all_passed", "t": 76.138}
+fourlab2_complete

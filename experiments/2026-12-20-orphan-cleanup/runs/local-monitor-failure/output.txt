@@ -1,0 +1,17 @@
+{"file": "shm_broadcast.py", "sha256": "9f9cc6f75c6c8769aeeaef9bfe1d602dc6522e1406602da51d111f5f8191635f"}
+{"file": "multiproc_executor.py", "sha256": "3d37e4b7b5ae49c7fd7af138a231223213bff29ba6413ea57ff267c08c1593e3"}
+{"grace_s": 1.0, "libzmq": "4.3.5", "python": "3.12.3", "pyzmq": "26.4.0", "window_s": 2.0}
+{"case": "stock", "stage": "begin"}
+{"case": "stock", "messages_per_reader": 2, "stage": "idle_control_passed"}
+{"case": "stock", "elapsed_s": 2.001, "readers_waiting": [true, true, true], "writer_exit": -9}
+{"case": "stock", "stage": "complete"}
+{"case": "monitored", "stage": "begin"}
+{"case": "monitored", "messages_per_reader": 2, "stage": "idle_control_passed"}
+{"case": "monitored", "delay_ms": 1003.15, "event1": "disconnect", "event2": "expired", "writer_alive": false}
+Traceback (most recent call last):
+  File "<checkout>/queue_probe.py", line 188, in <module>
+    run(case)
+  File "<checkout>/queue_probe.py", line 166, in run
+    assert p.exitcode==42
+           ^^^^^^^^^^^^^^
+AssertionError

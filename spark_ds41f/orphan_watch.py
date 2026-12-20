@@ -1,6 +1,7 @@
 """Foreground observation of one explicitly authorized serving launch."""
 from __future__ import annotations
 
+import math
 import re
 import subprocess
 import sys
@@ -21,11 +22,25 @@ def guard_invocation(name, container_id):
     if local("docker", "inspect", "--type", "container", "--format", "{{.Id}}", name) != container_id:
         raise RuntimeError("local Docker does not match the configured head")
     unit = name + "-memguard.service"
-    local("systemctl", "is-active", "--quiet", unit)
-    invocation = local("systemctl", "show", "--property=InvocationID", "--value", unit)
-    if not re.fullmatch("[0-9a-f]{32}", invocation) or invocation == "0" * 32:
+    # Read the invocation and phase together, so the watch cannot authorize the
+    # startup guard that a completed start replaces with the steady guard.
+    properties = local("systemctl", "show", "--property=InvocationID",
+                       "--property=ActiveState", "--property=Environment", unit)
+    values = dict(line.split("=", 1) for line in properties.splitlines() if "=" in line)
+    invocation = values.get("InvocationID", "")
+    if (values.get("ActiveState") != "active"
+            or not re.fullmatch("[0-9a-f]{32}", invocation) or invocation == "0" * 32):
         raise RuntimeError("missing head guard invocation ID")
-    return invocation
+    environment = dict(item.split("=", 1) for item in values.get("Environment", "").split() if "=" in item)
+    if environment.get("MEMGUARD_PHASE") != "steady":
+        raise RuntimeError("head guard is not the steady guard")
+    try:
+        interval = float(environment["INTERVAL"])
+    except (KeyError, ValueError):
+        raise RuntimeError("missing head guard interval") from None
+    if not math.isfinite(interval) or interval <= 0:
+        raise RuntimeError("invalid head guard interval")
+    return invocation, interval
 
 
 def unavailable(config, nodes, armed):
@@ -74,14 +89,15 @@ def wait_for_exit(container_id, health):
     return int(output.strip())
 
 
-def confirm_guard(name, invocation, head):
+def confirm_guard(name, invocation, head, interval):
     # A coordinated stop disarms the steady guard first. Match the guard
     # invocation that saw this launch, not merely a name or an exit code.
+    # The guard polls every interval, so allow its next sample plus a margin.
     if not head.finished or head.finished.startswith("0001-"):
         raise RuntimeError("missing head finish time")
     expected = (f"unexpected exit of {name} during steady serving (container exit={head.exit_code})"
                 f" oom={str(head.oom).lower()} finished={head.finished} image_id={head.image}")
-    for attempt in range(6):
+    for attempt in range(6 + math.ceil(interval)):
         if attempt:
             time.sleep(1)
         lines = local("journalctl", "-q", "-b", "--no-pager", "-n", "50", "-o", "cat",
@@ -95,7 +111,7 @@ def watch(args, config, nodes, profile, shape):
     armed = orphan_workers.survey(config, nodes, profile, arming=True)
     name = config["container"]["name"]
     head_id = armed[0].container_id
-    invocation = guard_invocation(name, head_id)
+    invocation, interval = guard_invocation(name, head_id)
     print(f"live:    running: {spark.engine_text(shape)}, launch {armed[0].launch}")
     print("shape:   unchanged")
     if not args.apply:
@@ -124,5 +140,5 @@ def watch(args, config, nodes, profile, shape):
                                      finished=after.finished, oom=after.oom)
         if after != before:
             raise RuntimeError(f"watched rank {rank} changed; cleanup cancelled")
-    confirm_guard(name, invocation, head)
+    confirm_guard(name, invocation, head, interval)
     return current

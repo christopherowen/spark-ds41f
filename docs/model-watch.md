@@ -123,10 +123,12 @@ checks cannot detect every data-plane fault or prove an inference completes.
 
 Only a nonzero exit can lead to cleanup. The head's original steady memory
 guard must have logged the same unexpected exit in this boot's journal.
-The watcher checks the guard invocation, exit code, OOM flag, finish time
-and image ID. It allows five seconds for that evidence to appear. The
-serving port must refuse a local connection. It then repeats the group and
-reservation checks before using the same worker cleanup described above.
+The watcher checks the guard invocation, phase, exit code, OOM flag, finish
+time and image ID. It refuses to arm while the startup guard is still active.
+It allows the steady guard's polling interval plus five seconds for that
+evidence to appear. The serving port must refuse a local connection. It then
+repeats the group and reservation checks before using the same worker cleanup
+described above.
 
 An intentional stop disarms the guard. A missing journal record, a guard
 that kills its own container under memory pressure, a lost head host or

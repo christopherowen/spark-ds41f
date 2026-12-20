@@ -232,9 +232,12 @@ class WatchTest(GroupFixture):
         self.api.return_value = None
         self.guard = "a" * 32
         self.head_id = self.items[0]["Id"]
+        self.environment = "MEMGUARD_PHASE=steady INTERVAL=2"
         self.message = (f"unexpected exit of {self.config['container']['name']} during steady serving "
                         f"(container exit=137) oom=false finished=end image_id={self.items[0]['Image']}")
         self.journal = self.message
+        self.journal_calls = 0
+        self.journal_delay = 0
         self.on_exit = lambda: None
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
@@ -245,12 +248,17 @@ class WatchTest(GroupFixture):
     def local(self, *cmd):
         if cmd[0] == "docker":
             return self.head_id
-        if cmd[:2] == ("systemctl", "is-active"):
-            return ""
         if cmd[:2] == ("systemctl", "show"):
-            return self.guard
+            self.assertIn("--property=InvocationID", cmd)
+            self.assertIn("--property=ActiveState", cmd)
+            self.assertIn("--property=Environment", cmd)
+            return (f"InvocationID={self.guard}\nActiveState=active\n"
+                    f"Environment={self.environment}")
         self.assertEqual(cmd[0], "journalctl")
         self.assertIn("_SYSTEMD_INVOCATION_ID=" + self.guard, cmd)
+        self.journal_calls += 1
+        if self.journal_calls <= self.journal_delay:
+            return ""
         return self.journal
 
     def exit(self, cid, health):
@@ -286,10 +294,27 @@ class WatchTest(GroupFixture):
         self.api.return_value = "timeout"
         self.assertEqual(self.watch("--apply"), 1)
         self.api.return_value = None
-        self.guard = ""
-        self.assertEqual(self.watch("--apply"), 1)
+        for guard in ("", "0" * 32):
+            with self.subTest(guard=guard):
+                self.guard = guard
+                self.assertEqual(self.watch("--apply"), 1)
+        self.guard = "a" * 32
+        for environment in ("MEMGUARD_PHASE=startup INTERVAL=0.25",
+                            "MEMGUARD_PHASE=steady", "MEMGUARD_PHASE=steady INTERVAL=0",
+                            "MEMGUARD_PHASE=steady INTERVAL=bad"):
+            with self.subTest(environment=environment):
+                self.environment = environment
+                self.assertEqual(self.watch("--apply"), 1)
         self.wait.assert_not_called()
         self.assertEqual(self.actions, [])
+
+    def test_guard_polling_interval_is_part_of_confirmation_deadline(self):
+        self.environment = "MEMGUARD_PHASE=steady INTERVAL=30"
+        self.journal_delay = 24
+        self.assertEqual(self.watch("--apply"), 0)
+        self.assertEqual(self.journal_calls, 25)
+        self.assertCountEqual(self.actions, [1, 2, 3])
+        self.assertFalse(lab.HOLD.exists())
 
     def test_refuse_coordinated_stop_and_stale_journal(self):
         for message in ("", self.message.replace("finished=end", "finished=previous"),

@@ -22,6 +22,8 @@ docker run --rm --pull=never --runtime=runc --network=none --read-only \
   'import signal,sys; signal.alarm(55); __file__="<stdin>"; exec(compile(sys.stdin.buffer.read(),__file__,"exec"))' < queue_probe.py
 ```
 
+Raw receipts are indexed in [runs/](runs/README.md).
+
 The four independent runs agreed (Python 3.14.10, PyZMQ 27.3.0,
 libzmq 4.3.5). Each case delivered a message before and after an idle
 interval longer than the one-second grace period.
