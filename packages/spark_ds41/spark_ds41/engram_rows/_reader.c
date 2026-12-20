@@ -748,6 +748,8 @@ static int ple_register_files(ple_plan_t *plan, void *owner) {
 /* Read the rows of ``count`` lookups whose IDs are ``ids`` into compacted
  * ``dst_weights`` and ``dst_scales`` (indexed by owned slot); an ID outside this
  * rank's shard (or -1, or UNKNOWN_ID) leaves its slot untouched. */
+static volatile uint32_t g_engram_demand_io = 0u;
+
 static failure_t read_rows_into(reader_t *reader, const char *ids, uint32_t count,
                                 bool ids_compact, char *dst_weights, char *dst_scales,
                                 bool dst_is_cached) {
@@ -767,7 +769,11 @@ static failure_t read_rows_into(reader_t *reader, const char *ids, uint32_t coun
                             dst_is_cached);
     uint64_t plan_elapsed = now_ns() - planning;
     reader->step_plan_ns += plan_elapsed ? plan_elapsed : 1;
-    if (planned && reader->plan.job_count) ple_uring_run(reader);
+    if (planned && reader->plan.job_count) {
+        __atomic_add_fetch(&g_engram_demand_io, 1u, __ATOMIC_ACQ_REL);
+        ple_uring_run(reader);
+        __atomic_sub_fetch(&g_engram_demand_io, 1u, __ATOMIC_ACQ_REL);
+    }
     pthread_mutex_lock(&reader->mutex);
     reader->total_read_calls += reader->plan.read_calls;
     reader->total_unique_blocks += reader->plan.unique_blocks;
@@ -1985,6 +1991,12 @@ static PyObject *py_timeline(PyObject *self, PyObject *capsule) {
     return result;
 }
 
+static PyObject *py_demand_io_flag_ptr(PyObject *self, PyObject *args) {
+    (void)self;
+    (void)args;
+    return PyLong_FromUnsignedLongLong((unsigned long long)(uintptr_t)&g_engram_demand_io);
+}
+
 static PyMethodDef methods[] = {
     {"reader", py_reader, METH_VARARGS, NULL},
     {"add", py_add, METH_VARARGS, NULL},
@@ -1995,6 +2007,7 @@ static PyMethodDef methods[] = {
     {"prefetch", py_prefetch, METH_VARARGS, NULL},
     {"status", py_status, METH_O, NULL},
     {"timeline", py_timeline, METH_O, NULL},
+    {"demand_io_flag_ptr", py_demand_io_flag_ptr, METH_NOARGS, NULL},
     {NULL, NULL, 0, NULL},
 };
 

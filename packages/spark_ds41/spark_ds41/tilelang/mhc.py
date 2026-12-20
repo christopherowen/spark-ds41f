@@ -164,6 +164,96 @@ __device__ __forceinline__ void dsv41_mhc_prefetch_l2(const void* global_ptr) {
 #endif
 """
 
+_MHC_FUSED_NORM_HEADER = r"""
+#ifndef DSV41_MHC_FUSED_NORM_H_
+#define DSV41_MHC_FUSED_NORM_H_
+#include <cuda_bf16.h>
+#include <cuda_fp8.h>
+#include <stdint.h>
+
+__device__ __forceinline__ void tl_mhc_grid_barrier_seq(
+    uint32_t* __restrict__ ctrl, uint32_t expected) {
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    __threadfence();
+    uint32_t gen = atomicAdd(&ctrl[0], 1u);
+    uint32_t cur_epoch = gen / expected;
+    uint32_t next_epoch = cur_epoch + 1u;
+    if ((gen % expected) + 1u == expected) {
+      asm volatile("st.release.gpu.global.u32 [%0], %1;"
+                   :: "l"(&ctrl[1]), "r"(next_epoch) : "memory");
+    } else {
+      uint32_t v;
+      do {
+        asm volatile("ld.acquire.gpu.global.u32 %0, [%1];"
+                     : "=r"(v) : "l"(&ctrl[1]) : "memory");
+      } while (static_cast<int32_t>(v - next_epoch) < 0);
+    }
+    __threadfence();
+  }
+  __syncthreads();
+}
+
+__device__ __forceinline__ __nv_fp8x2_storage_t dsv41_mhc_cvt_bf16x2_to_e4m3x2(
+    __nv_bfloat162 x) {
+  const unsigned int u = *reinterpret_cast<const unsigned int*>(&x);
+#if (__CUDACC_VER_MAJOR__ > 13) || (__CUDACC_VER_MAJOR__ == 13 && __CUDACC_VER_MINOR__ >= 1)
+  __nv_fp8x2_storage_t tmp;
+  asm("{cvt.rn.satfinite.e4m3x2.bf16x2 %0, %1;}\n" : "=h"(tmp) : "r"(u));
+  return tmp;
+#else
+  const float2 f2 = make_float2(
+      __uint_as_float(u << 16), __uint_as_float(u & 0xffff0000u));
+  return __nv_cvt_float2_to_fp8x2(f2, __NV_SATFINITE, __NV_E4M3);
+#endif
+}
+
+__device__ __forceinline__ unsigned char vllm_cast_block_mxfp8_16(
+    const void* src_bf16_ptr,
+    void* dst_fp8_ptr) {
+  const __nv_bfloat162* bf2 = reinterpret_cast<const __nv_bfloat162*>(src_bf16_ptr);
+  const __nv_bfloat162 a0 = __hmax2(__habs2(bf2[0]), __habs2(bf2[1]));
+  const __nv_bfloat162 a1 = __hmax2(__habs2(bf2[2]), __habs2(bf2[3]));
+  const __nv_bfloat162 a2 = __hmax2(__habs2(bf2[4]), __habs2(bf2[5]));
+  const __nv_bfloat162 a3 = __hmax2(__habs2(bf2[6]), __habs2(bf2[7]));
+  const __nv_bfloat162 amax2 = __hmax2(__hmax2(a0, a1), __hmax2(a2, a3));
+  float amax = __bfloat162float(__hmax(amax2.x, amax2.y));
+  amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, 1));
+
+  const float scale_inv = fmaxf(amax, 1e-4f) * (1.0f / 448.0f);
+  const unsigned int bits = __float_as_uint(scale_inv);
+  const unsigned int ue8m0_byte = ((bits - 1u) >> 23) + 1u;
+  const unsigned int inv_bf16_bits = (254u - ue8m0_byte) << 7;
+  const unsigned int inv_bf16x2_bits = inv_bf16_bits | (inv_bf16_bits << 16);
+  const __nv_bfloat162 inv_bf2 =
+      *reinterpret_cast<const __nv_bfloat162*>(&inv_bf16x2_bits);
+
+  const __nv_fp8x2_storage_t p0 =
+      dsv41_mhc_cvt_bf16x2_to_e4m3x2(__hmul2(bf2[0], inv_bf2));
+  const __nv_fp8x2_storage_t p1 =
+      dsv41_mhc_cvt_bf16x2_to_e4m3x2(__hmul2(bf2[1], inv_bf2));
+  const __nv_fp8x2_storage_t p2 =
+      dsv41_mhc_cvt_bf16x2_to_e4m3x2(__hmul2(bf2[2], inv_bf2));
+  const __nv_fp8x2_storage_t p3 =
+      dsv41_mhc_cvt_bf16x2_to_e4m3x2(__hmul2(bf2[3], inv_bf2));
+  const __nv_fp8x2_storage_t p4 =
+      dsv41_mhc_cvt_bf16x2_to_e4m3x2(__hmul2(bf2[4], inv_bf2));
+  const __nv_fp8x2_storage_t p5 =
+      dsv41_mhc_cvt_bf16x2_to_e4m3x2(__hmul2(bf2[5], inv_bf2));
+  const __nv_fp8x2_storage_t p6 =
+      dsv41_mhc_cvt_bf16x2_to_e4m3x2(__hmul2(bf2[6], inv_bf2));
+  const __nv_fp8x2_storage_t p7 =
+      dsv41_mhc_cvt_bf16x2_to_e4m3x2(__hmul2(bf2[7], inv_bf2));
+  *reinterpret_cast<uint4*>(dst_fp8_ptr) = make_uint4(
+      (unsigned int)p0 | ((unsigned int)p1 << 16),
+      (unsigned int)p2 | ((unsigned int)p3 << 16),
+      (unsigned int)p4 | ((unsigned int)p5 << 16),
+      (unsigned int)p6 | ((unsigned int)p7 << 16));
+  return (unsigned char)ue8m0_byte;
+}
+#endif
+"""
+
 
 def _l2_persist_supported(dev_idx: int) -> bool:
     supported = _L2_PERSIST_SUPPORTED.get(dev_idx)
@@ -1256,6 +1346,305 @@ def project_streams(
             )
 
     return mhc_project_streams
+
+
+@tilelang.jit(pass_configs=_PASS_CONFIGS)
+def project_streams_fused_norm(
+    hidden_size: int,
+    mode: str,
+    norm_eps: float,
+    write_bf16: bool = False,
+    block_M: int = 16,
+    block_H: int = BLOCK_H,
+):
+    """Fused ``project_streams`` + ``finalize_norm`` + MXFP8 cast for small
+    decode batches (``1 <= M <= block_M``) using a cooperative monotonic
+    grid barrier across the ``hidden_size // block_H`` co-resident CTAs.
+
+    Eliminates the ``C`` BF16 round-trip and standalone ``mhc_finalize_norm``
+    launch while producing bit-identical ``R_out, P, S, (y,) yq, ysf``.
+    """
+    assert hidden_size % block_H == 0 and mode in ("post_pre", "pre")
+    splits = hidden_size // block_H
+    K = MULT * hidden_size
+    N = 32
+    LANES = 8
+    COLS = block_H // LANES
+    assert COLS == 16
+    threads = block_M * LANES
+    H = hidden_size
+    sf_width = 4 * scale_words(hidden_size)
+    g_iters = (splits + LANES - 1) // LANES
+    chunks_per_row = block_H // 4
+    total_fn_chunks = MIXES * chunks_per_row
+    use_fn_pipe = (
+        block_M == 16
+        and block_H % 4 == 0
+        and total_fn_chunks % threads == 0
+    )
+    fn_chunks_per_thread = total_fn_chunks // threads if use_fn_pipe else 0
+    combined_header = (
+        _MHC_CP_ASYNC_EF_HEADER + "\n" + _MHC_FUSED_NORM_HEADER
+        if use_fn_pipe
+        else _MHC_FUSED_NORM_HEADER
+    )
+    M, Mq = T.dynamic("M, Mq")
+
+    @T.macro
+    def issue_fn_async(Fn, Fn_stage, k0, stage_idx, tx):
+        for c in T.unroll(fn_chunks_per_thread):
+            ch = c * threads + tx
+            i = ch // chunks_per_row
+            j4 = (ch % chunks_per_row) * 4
+            T.call_extern(
+                "handle",
+                "tl::dsv41_mhc_cp16_ef",
+                T.address_of(Fn_stage[stage_idx, i, j4]),
+                T.address_of(Fn[i, k0 + j4]),
+            )
+        T.ptx_commit_group()
+
+    @T.macro
+    def split_fn_stage(Fn_stage, stage_idx, F_shared, F_mid, F_low, tx):
+        for c in T.unroll(fn_chunks_per_thread):
+            ch = c * threads + tx
+            i = ch // chunks_per_row
+            j4 = (ch % chunks_per_row) * 4
+            for v in T.unroll(4):
+                f = Fn_stage[stage_idx, i, j4 + v]
+                high = T.reinterpret(
+                    T.reinterpret(f, T.uint32) & 0xFFFFE000, T.float32
+                )
+                rest = f - high
+                middle = T.reinterpret(
+                    T.reinterpret(rest, T.uint32) & 0xFFFFE000, T.float32
+                )
+                F_shared[i, j4 + v] = high
+                F_mid[i, j4 + v] = middle
+                F_low[i, j4 + v] = rest - middle
+
+    @T.macro
+    def load_split_tf32(Fn, k0, F_shared, F_mid, F_low):
+        for i, j in T.Parallel(MIXES, block_H):
+            f = Fn[i, k0 + j]
+            high = T.reinterpret(T.reinterpret(f, T.uint32) & 0xFFFFE000, T.float32)
+            rest = f - high
+            middle = T.reinterpret(
+                T.reinterpret(rest, T.uint32) & 0xFFFFE000, T.float32
+            )
+            F_shared[i, j] = high
+            F_mid[i, j] = middle
+            F_low[i, j] = rest - middle
+
+    @T.macro
+    def _fused_body(X, R, post, comb, pre_in, Fn, weight, R_out, P, S, Q, y, yq, ysf, ctrl, sp):
+        pdl.chain()
+        T.import_source(combined_header)
+        h0 = sp * block_H
+        A_shared = T.alloc_shared((block_M, block_H), T.float32)
+        F_shared = T.alloc_shared((N, block_H), T.float32)
+        F_mid = T.alloc_shared((N, block_H), T.float32)
+        F_low = T.alloc_shared((N, block_H), T.float32)
+        if use_fn_pipe:
+            Fn_stage = T.alloc_shared((2, MIXES, block_H), T.float32)
+        q_sh = T.alloc_shared((block_M, splits), T.float32)
+        rms_sh = T.alloc_shared((block_M,), T.float32)
+        C_local = T.alloc_fragment((block_M, N), T.float32)
+        xv = T.alloc_local((COLS,), T.bfloat16)
+        rv = T.alloc_local((MULT * COLS,), T.bfloat16)
+        nv = T.alloc_local((COLS,), T.bfloat16)
+        wv = T.alloc_local((COLS,), T.bfloat16)
+        av = T.alloc_local((COLS,), T.float32)
+        sq = T.alloc_local((COLS,), T.float32)
+        col = T.alloc_local((COLS,), T.float32)
+        coef = T.alloc_local((2 * MULT + MULT * MULT,), T.float32)
+        red = T.alloc_local((1,), T.float32)
+        xq = T.alloc_local((COLS,), T.float8_e4m3fn)
+        tx = T.get_thread_binding()
+        row = tx // LANES
+        lane = tx % LANES
+        c0 = lane * COLS
+        src = T.min(row, M - 1)
+        if use_fn_pipe:
+            issue_fn_async(Fn, Fn_stage, h0, 0, tx)
+        T.clear(C_local)
+        for i, j in T.Parallel(N - MIXES, block_H):
+            F_shared[MIXES + i, j] = 0.0
+            F_mid[MIXES + i, j] = 0.0
+            F_low[MIXES + i, j] = 0.0
+        for k in T.unroll(MULT):
+            coef[k] = pre_in[src, k]
+        if mode == "post_pre":
+            for k in T.unroll(MULT):
+                coef[MULT + k] = post[src, k]
+            for k in T.unroll(MULT * MULT):
+                coef[2 * MULT + k] = comb[src, k // MULT, k % MULT]
+        for m in T.unroll(MULT):
+            for v in T.vectorized(COLS):
+                rv[m * COLS + v] = R[src, m * H + h0 + c0 + v]
+        if mode == "post_pre":
+            for v in T.vectorized(COLS):
+                xv[v] = X[0, src, h0 + c0 + v]
+        for v in T.vectorized(COLS):
+            wv[v] = weight[h0 + c0 + v]
+        for v in T.unroll(COLS):
+            sq[v] = 0.0
+            col[v] = 0.0
+        for n in T.unroll(MULT):
+            if use_fn_pipe:
+                if n + 1 < MULT:
+                    issue_fn_async(Fn, Fn_stage, (n + 1) * H + h0, (n + 1) & 1, tx)
+                    T.ptx_wait_group(1)
+                else:
+                    T.ptx_wait_group(0)
+                split_fn_stage(Fn_stage, n & 1, F_shared, F_mid, F_low, tx)
+            else:
+                load_split_tf32(Fn, n * H + h0, F_shared, F_mid, F_low)
+            if mode == "post_pre":
+                for v in T.unroll(COLS):
+                    av[v] = coef[2 * MULT + n] * T.Cast(T.float32, rv[v])
+                    av[v] = T.fma(coef[MULT + n], T.Cast(T.float32, xv[v]), av[v])
+                    for m in T.unroll(1, MULT):
+                        av[v] = T.fma(
+                            coef[2 * MULT + m * MULT + n],
+                            T.Cast(T.float32, rv[m * COLS + v]),
+                            av[v],
+                        )
+                    nv[v] = T.Cast(T.bfloat16, av[v])
+                if row < M:
+                    for v in T.vectorized(COLS):
+                        R_out[row, n * H + h0 + c0 + v] = nv[v]
+            else:
+                for v in T.unroll(COLS):
+                    nv[v] = rv[n * COLS + v]
+            for v in T.unroll(COLS):
+                av[v] = T.Cast(T.float32, nv[v])
+                sq[v] += av[v] * av[v]
+                col[v] += coef[n] * av[v]
+            for v4 in T.unroll(COLS // 4):
+                for j in T.vectorized(4):
+                    A_shared[row, c0 + v4 * 4 + j] = av[v4 * 4 + j]
+            T.sync_threads()
+            T.gemm(A_shared, F_shared, C_local, transpose_B=True)
+            T.gemm(A_shared, F_mid, C_local, transpose_B=True)
+            T.gemm(A_shared, F_low, C_local, transpose_B=True)
+            T.sync_threads()
+        for v in T.unroll(COLS):
+            nv[v] = T.Cast(T.bfloat16, col[v])
+        red[0] = 0.0
+        for v in T.unroll(COLS):
+            red[0] += T.Cast(T.float32, nv[v]) * T.Cast(T.float32, nv[v])
+        red[0] += T.shfl_xor(red[0], 4)
+        red[0] += T.shfl_xor(red[0], 2)
+        red[0] += T.shfl_xor(red[0], 1)
+        if lane == 0 and row < M:
+            Q[sp, row] = red[0]
+        red[0] = 0.0
+        for v in T.unroll(COLS):
+            red[0] += sq[v]
+        red[0] += T.shfl_xor(red[0], 4)
+        red[0] += T.shfl_xor(red[0], 2)
+        red[0] += T.shfl_xor(red[0], 1)
+        if lane == 0 and row < M:
+            S[sp, row, 0] = red[0]
+        for i, j in T.Parallel(block_M, MIXES):
+            if i < M:
+                P[sp, i, 0, j] = C_local[i, j]
+        T.call_extern(
+            "handle",
+            "tl_mhc_grid_barrier_seq",
+            T.address_of(ctrl[0]),
+            T.uint32(splits),
+        )
+        for g in T.unroll(g_iters):
+            s_i = g * LANES + lane
+            if row < M and s_i < splits:
+                q_sh[row, s_i] = Q[s_i, row]
+        T.sync_threads()
+        if lane == 0:
+            if row < M:
+                t_sum = T.alloc_var(T.float32, init=0.0)
+                for s_i in T.unroll(splits):
+                    t_sum += q_sh[row, s_i]
+                rms_sh[row] = T.rsqrt(t_sum / H + norm_eps)
+            else:
+                rms_sh[row] = 0.0
+        T.sync_threads()
+        inv_r = rms_sh[row]
+        for v in T.unroll(COLS):
+            nv[v] = T.Cast(
+                T.bfloat16,
+                T.Cast(T.float32, nv[v]) * inv_r * T.Cast(T.float32, wv[v]),
+            )
+        if write_bf16:
+            if row < M:
+                for v in T.vectorized(COLS):
+                    y[row, h0 + c0 + v] = nv[v]
+        ue8m0 = T.alloc_var(
+            T.uint8,
+            init=T.call_extern(
+                T.uint8,
+                "vllm_cast_block_mxfp8_16",
+                T.address_of(nv[0]),
+                T.address_of(xq[0]),
+            ),
+        )
+        if row < M:
+            for v in T.vectorized(COLS):
+                yq[row, h0 + c0 + v] = xq[v]
+            if (lane & 1) == 0:
+                ysf[row, (h0 + c0) // 32] = ue8m0
+
+    if write_bf16:
+
+        @T.prim_func
+        def mhc_project_streams_fused_norm(
+            X: T.Tensor((1, M, H), T.bfloat16),
+            R: T.Tensor((M, K), T.bfloat16),
+            post: T.Tensor((M, MULT), T.float32),
+            comb: T.Tensor((M, MULT, MULT), T.float32),
+            pre_in: T.Tensor((M, MULT), T.float32),
+            Fn: T.Tensor((MIXES, K), T.float32),
+            weight: T.Tensor((H,), T.bfloat16),
+            R_out: T.Tensor((M, K), T.bfloat16),
+            P: T.Tensor((splits, M, 1, MIXES), T.float32),
+            S: T.Tensor((splits, M, 1), T.float32),
+            Q: T.Tensor((splits, M), T.float32),
+            y: T.Tensor((M, H), T.bfloat16),
+            yq: T.Tensor((Mq, H), T.float8_e4m3fn),
+            ysf: T.Tensor((Mq, sf_width), T.uint8),
+            ctrl: T.Tensor((2,), T.uint32),
+        ):
+            with T.Kernel(splits, 1, threads=threads) as (sp, _):
+                _fused_body(
+                    X, R, post, comb, pre_in, Fn, weight, R_out, P, S, Q, y, yq, ysf, ctrl, sp
+                )
+
+        return mhc_project_streams_fused_norm
+
+    @T.prim_func
+    def mhc_project_streams_fused_norm(
+        X: T.Tensor((1, M, H), T.bfloat16),
+        R: T.Tensor((M, K), T.bfloat16),
+        post: T.Tensor((M, MULT), T.float32),
+        comb: T.Tensor((M, MULT, MULT), T.float32),
+        pre_in: T.Tensor((M, MULT), T.float32),
+        Fn: T.Tensor((MIXES, K), T.float32),
+        weight: T.Tensor((H,), T.bfloat16),
+        R_out: T.Tensor((M, K), T.bfloat16),
+        P: T.Tensor((splits, M, 1, MIXES), T.float32),
+        S: T.Tensor((splits, M, 1), T.float32),
+        Q: T.Tensor((splits, M), T.float32),
+        yq: T.Tensor((Mq, H), T.float8_e4m3fn),
+        ysf: T.Tensor((Mq, sf_width), T.uint8),
+        ctrl: T.Tensor((2,), T.uint32),
+    ):
+        with T.Kernel(splits, 1, threads=threads) as (sp, _):
+            _fused_body(
+                X, R, post, comb, pre_in, Fn, weight, R_out, P, S, Q, R_out, yq, ysf, ctrl, sp
+            )
+
+    return mhc_project_streams_fused_norm
 
 
 @tilelang.jit(pass_configs=_PREFILL_CHUNK_PASS_CONFIGS)
@@ -2761,6 +3150,51 @@ def _project_roce(
     return _make(_project_roce_call(hidden, direct_roce_spec, with_aux))
 
 
+def _project_fused_norm_call(
+    hidden: int, mode: str, rms_eps: float, write_bf16: bool = False
+) -> prepare.TileLangCall:
+    return prepare.call(
+        project_streams_fused_norm,
+        hidden,
+        mode,
+        rms_eps,
+        write_bf16=write_bf16,
+    )
+
+
+@cache
+def _project_fused_norm(
+    hidden: int, mode: str, rms_eps: float, write_bf16: bool = False
+):
+    return _make(_project_fused_norm_call(hidden, mode, rms_eps, write_bf16))
+
+
+_FUSED_NORM_CTRL: dict[torch.device, torch.Tensor] = {}
+_DEVICE_SM_COUNTS: dict[torch.device, int] = {}
+
+
+def _device_sm_count(device: torch.device) -> int:
+    dev = _normalize_device(device)
+    cnt = _DEVICE_SM_COUNTS.get(dev)
+    if cnt is None:
+        cnt = int(torch.cuda.get_device_properties(dev).multi_processor_count)
+        _DEVICE_SM_COUNTS[dev] = cnt
+    return cnt
+
+
+def _fused_norm_ctrl(device: torch.device) -> torch.Tensor:
+    dev = _normalize_device(device)
+    ctrl = _FUSED_NORM_CTRL.get(dev)
+    if ctrl is None:
+        if torch.cuda.is_current_stream_capturing():
+            raise RuntimeError(
+                "mHC fused-norm barrier control buffer must be pre-allocated before capture"
+            )
+        ctrl = torch.zeros((2,), dtype=torch.uint32, device=dev)
+        _FUSED_NORM_CTRL[dev] = ctrl
+    return ctrl
+
+
 def _finalize_norm_call(
     hidden: int, rms_eps: float, write_bf16: bool = True
 ) -> prepare.TileLangCall:
@@ -3263,6 +3697,99 @@ def _mhc_pre(
         and residual.is_cuda
         and tokens <= _ASYNC_SINKHORN_MAX_ROWS
     )
+    use_fused_norm = (
+        use_async
+        and roce_pending is None
+        and world == 1
+        and bands == 1
+        and not with_aux
+        and not with_addend
+        and mode in ("post_pre", "pre")
+        and tokens <= BLOCK_M
+        and hidden % BLOCK_H == 0
+        and splits <= _device_sm_count(residual.device)
+    )
+    if use_fused_norm:
+        if use_async:
+            P, S = _sinkhorn_scratch(splits, tokens, residual.device)
+            retain_cuda_graph_capture_resource((P, S))
+            (Q,) = current_workspace_manager().get_simultaneous(
+                ((splits, tokens), torch.float32),
+            )
+            retain_cuda_graph_capture_resource((Q,))
+        else:
+            P, S, Q = current_workspace_manager().get_simultaneous(
+                ((splits, tokens, 1, MIXES), torch.float32),
+                ((splits, tokens, 1), torch.float32),
+                ((splits, tokens), torch.float32),
+            )
+            retain_cuda_graph_capture_resource((P, S, Q))
+        ctrl = _fused_norm_ctrl(residual.device)
+        retain_cuda_graph_capture_resource((ctrl,))
+        x_in = x if x.ndim in (3, 4) else x.unsqueeze(0)
+        r_out_2d = updated.view(tokens, streams)
+        if finish_tail is not None:
+            finish_tail()
+        kf = _project_fused_norm(hidden, mode, rms_eps, write_bf16)
+        if write_bf16:
+            kf(
+                x_in,
+                source,
+                mix_post,
+                mix_comb,
+                pre,
+                fn,
+                norm,
+                r_out_2d,
+                P,
+                S,
+                Q,
+                y,
+                y_q,
+                y_sf,
+                ctrl,
+            )
+        else:
+            kf(
+                x_in,
+                source,
+                mix_post,
+                mix_comb,
+                pre,
+                fn,
+                norm,
+                r_out_2d,
+                P,
+                S,
+                Q,
+                y_q,
+                y_sf,
+                ctrl,
+            )
+        if use_async:
+            if not torch.cuda.is_current_stream_capturing():
+                logger.info_once(
+                    "[mhc] async Sinkhorn split active (max_rows=%d)",
+                    _ASYNC_SINKHORN_MAX_ROWS,
+                )
+            sh_stream = _sinkhorn_stream(residual.device)
+            cur_stream = torch.cuda.current_stream(residual.device)
+            fork_ev, done_ev = _sinkhorn_events(residual.device)
+            fork_ev.record(cur_stream)
+            sh_stream.wait_event(fork_ev)
+            for tensor in (P, S, post, comb, pre_out):
+                tensor.record_stream(sh_stream)
+            with torch.cuda.stream(sh_stream):
+                _finalize_sinkhorn(hidden, k, rms_eps, hc_eps, iterations)(
+                    P, S, scale, base, post, comb, pre_out
+                )
+                done_ev.record(sh_stream)
+            _SINKHORN_PENDING[_normalize_device(residual.device)] = True
+        else:
+            _finalize_sinkhorn(hidden, k, rms_eps, hc_eps, iterations)(
+                P, S, scale, base, post, comb, pre_out
+            )
+        return
     if use_async:
         P, S = _sinkhorn_scratch(splits, tokens, residual.device)
         retain_cuda_graph_capture_resource((P, S))
@@ -3714,6 +4241,13 @@ class TileLangMHC(nn.Module):
                 ),
                 _finalize_norm_call(hidden, self.rms_eps),
                 _finalize_norm_call(hidden, self.rms_eps, write_bf16=False),
+                *(
+                    _project_fused_norm_call(hidden, mode, self.rms_eps, write_bf16=wb)
+                    for mode in ("post_pre", "pre")
+                    for wb in (True, False)
+                    if hidden % BLOCK_H == 0
+                    and (hidden // BLOCK_H) <= 48
+                ),
                 *(_finalize_sinkhorn_call(hidden, k, *mix) for k in widths),
                 *(_post_call(hidden, w) for w in post_worlds),
                 _collapse_call(hidden),
@@ -3756,12 +4290,17 @@ class TileLangMHC(nn.Module):
                 _finalize_prefill(hidden, k, *mix, False)
             _finalize_norm(hidden, self.rms_eps)
             _finalize_norm(hidden, self.rms_eps, False)
+            device = torch.device("cuda", torch.cuda.current_device())
+            if hidden % BLOCK_H == 0 and (hidden // BLOCK_H) <= _device_sm_count(device):
+                for mode in ("post_pre", "pre"):
+                    for wb in (True, False):
+                        _project_fused_norm(hidden, mode, self.rms_eps, wb)
+                _fused_norm_ctrl(device)
             for w in post_worlds:
                 _post(hidden, w)
                 _post_collapse(hidden, w)
                 _post_collapse_norm(hidden, self.rms_eps, w)
             _collapse(hidden)
-            device = torch.device("cuda", torch.cuda.current_device())
             # The constant mixes, before any graph captures.
             _constant_mixes(
                 get_current_vllm_config().scheduler_config.max_num_batched_tokens,

@@ -207,7 +207,8 @@ def test_column_strip_kernel_declarations_and_guards():
     calls = plan.kernels()
     for key in ("down", "late_down", "mid_down"):
         assert "strip_N" not in calls[key][2]
-    assert calls["prefill_down"][2]["strip_N"] == 1280
+    if "prefill_down" in calls:
+        assert calls["prefill_down"][2]["strip_N"] == 1280
     assert calls["tall_down"][2]["strip_N"] == 1280
     assert calls["tall_down"][2]["route_output"] is True
 

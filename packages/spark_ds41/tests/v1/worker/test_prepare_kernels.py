@@ -352,16 +352,18 @@ def test_bounded_moe_and_router_declarations_omit_unreachable_cold_boot_kernels(
     assert target._has_prefill_tiles()
     target_dispatches = target._dispatches()
     assert len(target_dispatches) == 3
-    assert set(target_dispatches[0].kernels()) == {
+    expected0 = {
         "fused",
         "count",
         "layout",
         "scatter",
-        "scatter_rank",
         "combine_kernels",
         "fold_kernels",
         "accum_kernels",
     }
+    if target_dispatches[0].dual_scatter:
+        expected0.add("scatter_rank")
+    assert set(target_dispatches[0].kernels()) == expected0
     assert not target_dispatches[0].kernels()["accum_kernels"]
     for disp in target_dispatches[1:]:
         expected = {

@@ -69,6 +69,20 @@ def _native_expert_demand_flag_ptr() -> int:
     fn = getattr(mod, "demand_io_flag_ptr", None) if mod is not None else None
     return int(fn()) if callable(fn) else 0
 
+
+def _native_engram_demand_flag_ptr() -> int:
+    """Return the C address of ``engram_rows/_reader.c``'s atomic demand-I/O flag."""
+    try:
+        from spark_ds41.engram_rows import _native as engram_native
+    except Exception:  # noqa: BLE001
+        return 0
+    try:
+        mod = engram_native.load()
+    except Exception:  # noqa: BLE001
+        return 0
+    fn = getattr(mod, "demand_io_flag_ptr", None)
+    return int(fn()) if callable(fn) else 0
+
 # 64-byte integrity trailer placed at the end of each 4 KiB-aligned NVMe slab.
 # Layout matches ``kv_slab_trailer_t`` in ``_kv_uring.c`` byte-for-byte.
 TRAILER_MAGIC = 0x53504B5634315F31  # "SPKV41_1"
@@ -410,6 +424,13 @@ class _NativeEngineAdapter:
         fn(self.handle, int(flag_ptr))
         return True
 
+    def set_engram_demand_flag(self, flag_ptr: int) -> bool:
+        fn = getattr(self.module, "set_engram_demand_flag", None)
+        if not callable(fn):
+            return False
+        fn(self.handle, int(flag_ptr))
+        return True
+
     def close(self) -> None:
         self.module.close(self.handle)
 
@@ -457,6 +478,7 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
             expert_io_busy_fn if expert_io_busy_fn is not None else _default_expert_io_busy
         )
         self._native_demand_flag_wired: bool = False
+        self._native_engram_flag_wired: bool = False
         self._deferred_stores: deque[
             tuple[int, DevicePointers, NVMeLoadStoreSpec, int]
         ] = deque()
@@ -520,15 +542,19 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
 
     def _maybe_bind_native_expert_demand_flag(self) -> bool:
         if (
-            self._native_demand_flag_wired
-            or not self._defer_stores_during_expert_io
+            not self._defer_stores_during_expert_io
             or self._has_custom_busy_fn
             or not isinstance(self._engine, _NativeEngineAdapter)
         ):
             return self._native_demand_flag_wired
-        flag_ptr = _native_expert_demand_flag_ptr()
-        if flag_ptr != 0 and self._engine.set_expert_demand_flag(flag_ptr):
-            self._native_demand_flag_wired = True
+        if not self._native_engram_flag_wired:
+            engram_ptr = _native_engram_demand_flag_ptr()
+            if engram_ptr != 0 and self._engine.set_engram_demand_flag(engram_ptr):
+                self._native_engram_flag_wired = True
+        if not self._native_demand_flag_wired:
+            flag_ptr = _native_expert_demand_flag_ptr()
+            if flag_ptr != 0 and self._engine.set_expert_demand_flag(flag_ptr):
+                self._native_demand_flag_wired = True
         return self._native_demand_flag_wired
 
     def _check_transfer_args(

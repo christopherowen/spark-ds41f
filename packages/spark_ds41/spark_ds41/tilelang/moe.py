@@ -1275,7 +1275,7 @@ class MoeDispatchV41Plan:
         self.weighted = weighted
         self.slot_map = slot_map
         self.sort_descending = sort_descending
-        self.dual_scatter = dual_scatter
+        self.dual_scatter = dual_scatter or (slot_map and not sort_descending)
         self.strip_hidden = strip_hidden
 
     def kernels(self) -> dict:
@@ -1307,11 +1307,6 @@ class MoeDispatchV41Plan:
                     tl_idx,
                     slot_map=True,
                     sort_descending=self.sort_descending,
-                    **(
-                        {"rank_by_expert": not self.sort_descending}
-                        if part == "fused" and not self.sort_descending
-                        else {}
-                    ),
                 )
                 if self.slot_map and part in ("fused", "layout")
                 else prepare.call(
@@ -1334,6 +1329,21 @@ class MoeDispatchV41Plan:
             )
             for part in parts
         }
+        if "fused" in kernels and self.slot_map and not self.sort_descending:
+            # Slot-mapped plans need slot-ordered ``fused`` for multi-pass
+            # ``run_routed`` merges (hit/miss masks with -1 holes) AND
+            # ascending-expert-ranked ``fused_rank`` for single-pass ``run()``.
+            kernels["fused_rank"] = prepare.call(
+                moe_dispatch_v41,
+                num_experts,
+                topk,
+                block_M,
+                "fused",
+                tl_idx,
+                slot_map=True,
+                sort_descending=self.sort_descending,
+                rank_by_expert=True,
+            )
         if "scatter" in kernels:
             sm_kw = {"slot_map": True} if self.slot_map else {}
             if self.dual_scatter:
@@ -1490,7 +1500,12 @@ class MoeDispatchV41Plan:
         if self.slot_map and expert_to_slot is None:
             raise ValueError("slot_map dispatch requires expert_to_slot")
         if rows * self.topk <= _CHUNK:
-            self.fused(
+            fused_fn = (
+                self.fused_rank
+                if (rank_by_expert and hasattr(self, "fused_rank"))
+                else self.fused
+            )
+            fused_fn(
                 topk_idx,
                 topk_weights,
                 *(layout[name] for name in self._LAYOUT),
@@ -3362,7 +3377,16 @@ __device__ __forceinline__ void tl_w2_l2_ticket_combine_direct(
         0xFFFFFFFFu,
         lane < R_PER_WARP && ((ready_mask >> lane) & 1u) && (tk_base + my_slot != 0u));
     if (need_acq) {
-      asm volatile("fence.acq_rel.gpu;" ::: "memory");
+      #pragma unroll
+      for (int rs = 0; rs < R_PER_WARP; ++rs) {
+        if ((ready_mask & (1u << rs)) != 0u) {
+          const int tok_a = __shfl_sync(0xFFFFFFFFu, my_tok, rs);
+          const uint32_t sl_a = __shfl_sync(0xFFFFFFFFu, my_slot, rs);
+          if (tk_base + sl_a != 0u) {
+            (void)tl_w2_ld_acq_u32(tickets + tok_a);
+          }
+        }
+      }
     }
     rem_mask &= ~ready_mask;
     uint32_t rel_mask = 0u;
@@ -3465,9 +3489,9 @@ __device__ __forceinline__ void tl_w2_l2_ticket_combine_direct(
                      :: "l"(dst_row + dst_col + 4 * lane), "r"(out0.x), "r"(out0.y), "l"(pol_ef) : "memory");
         asm volatile("st.global.L2::cache_hint.v2.u32 [%0], {%1,%2}, %3;"
                      :: "l"(dst_row + dst_col + 128 + 4 * lane), "r"(out1.x), "r"(out1.y), "l"(pol_ef) : "memory");
+        __syncwarp();
+        if (lane < 8) asm volatile("discard.global.L2 [%0], 128;" :: "l"(acc_f4 + lane * 8) : "memory");
         if (is_last_sub) {
-          __syncwarp();
-          if (lane < 8) asm volatile("discard.global.L2 [%0], 128;" :: "l"(acc_f4 + lane * 8) : "memory");
           if (lane == 0) tl_w2_st_rel_u32(tickets + tok, 0u);
         } else {
           rel_mask |= (1u << rs);
@@ -8782,12 +8806,24 @@ class MoeExpertsV41Plan:
             prev_unstripped_rows = (self.prefill_min_routes - 1) // self.topk
             if prev_unstripped_rows > 0:
                 prev_u_dispatch = self._dispatch_for(prev_unstripped_rows, idx_dtype)
-                prev_u_layout = (
-                    prev_unstripped_rows * self.topk
-                    if prev_u_dispatch.route_output
-                    else prev_u_dispatch.tiles(prev_unstripped_rows)
-                    * prev_u_dispatch.block_M
-                )
+                if prev_u_dispatch.route_output:
+                    prev_u_64_dispatch = (
+                        self.dispatch[idx_dtype]
+                        if TALL_PREFILL_ROWS * self.topk <= self.prefill_min_routes
+                        else self.prefill_dispatch[idx_dtype]
+                    )
+                    prev_u_64_rows = (
+                        prev_u_64_dispatch.tiles(TALL_PREFILL_ROWS - 1)
+                        * prev_u_64_dispatch.block_M
+                    )
+                    prev_u_layout = max(
+                        prev_unstripped_rows * self.topk, prev_u_64_rows
+                    )
+                else:
+                    prev_u_layout = (
+                        prev_u_dispatch.tiles(prev_unstripped_rows)
+                        * prev_u_dispatch.block_M
+                    )
                 prev_u_cols = (
                     hidden
                     if self._is_fused_rows(prev_unstripped_rows)
@@ -8938,6 +8974,7 @@ class MoeExpertsV41Plan:
             workspace=workspace,
             expert_to_slot=expert_to_slot,
             wait_w2=wait_w2,
+            rank_by_expert=not self._dispatch_for(rows, topk_ids.dtype).sort_descending,
         )
         if skip_shared:
             if out is not None:
@@ -9044,10 +9081,19 @@ class MoeExpertsV41Plan:
         count = len(disp_specs)
         layout = (
             dispatch.dispatch(
-                topk_ids, topk_weights, buffers[:count], expert_to_slot=expert_to_slot
+                topk_ids,
+                topk_weights,
+                buffers[:count],
+                expert_to_slot=expert_to_slot,
+                rank_by_expert=False,
             )
             if self.slot_map
-            else dispatch.dispatch(topk_ids, topk_weights, buffers[:count])
+            else dispatch.dispatch(
+                topk_ids,
+                topk_weights,
+                buffers[:count],
+                rank_by_expert=not dispatch.sort_descending,
+            )
         )
         order = layout["order"]
         tile_expert = layout["tile_expert"]
@@ -9497,10 +9543,19 @@ class MoeExpertsV41Plan:
         dn_args = self._present_weight(down, dev)
         layout = (
             dispatch.dispatch(
-                topk_ids, topk_weights, buffers[:count], expert_to_slot=expert_to_slot
+                topk_ids,
+                topk_weights,
+                buffers[:count],
+                expert_to_slot=expert_to_slot,
+                rank_by_expert=False,
             )
             if self.slot_map
-            else dispatch.dispatch(topk_ids, topk_weights, buffers[:count])
+            else dispatch.dispatch(
+                topk_ids,
+                topk_weights,
+                buffers[:count],
+                rank_by_expert=not dispatch.sort_descending,
+            )
         )
         order, tile_expert = layout["order"], layout["tile_expert"]
         x_words = x.scales.view(torch.uint32)
@@ -9652,10 +9707,19 @@ class MoeExpertsV41Plan:
         dn_args = self._present_weight(down, dev)
         layout = (
             dispatch.dispatch(
-                topk_ids, topk_weights, buffers[:count], expert_to_slot=expert_to_slot
+                topk_ids,
+                topk_weights,
+                buffers[:count],
+                expert_to_slot=expert_to_slot,
+                rank_by_expert=False,
             )
             if self.slot_map
-            else dispatch.dispatch(topk_ids, topk_weights, buffers[:count])
+            else dispatch.dispatch(
+                topk_ids,
+                topk_weights,
+                buffers[:count],
+                rank_by_expert=not dispatch.sort_descending,
+            )
         )
         order, tile_expert = layout["order"], layout["tile_expert"]
         x_words = x.scales.view(torch.uint32)
@@ -9749,10 +9813,19 @@ class MoeExpertsV41Plan:
         dn_args = self._present_weight(down, dev)
         layout = (
             dispatch.dispatch(
-                topk_ids, topk_weights, buffers[:count], expert_to_slot=expert_to_slot
+                topk_ids,
+                topk_weights,
+                buffers[:count],
+                expert_to_slot=expert_to_slot,
+                rank_by_expert=False,
             )
             if self.slot_map
-            else dispatch.dispatch(topk_ids, topk_weights, buffers[:count])
+            else dispatch.dispatch(
+                topk_ids,
+                topk_weights,
+                buffers[:count],
+                rank_by_expert=not dispatch.sort_descending,
+            )
         )
         order, tile_expert = layout["order"], layout["tile_expert"]
         x_words = x.scales.view(torch.uint32)
@@ -9811,6 +9884,7 @@ class MoeExpertsV41Plan:
         *,
         expert_to_slot=None,
         wait_w2=None,
+        rank_by_expert: bool = False,
     ):
         """Run dispatch, gate_up/swiglu, and down without combining routes.
 
@@ -9838,10 +9912,19 @@ class MoeExpertsV41Plan:
         dn_args = self._present_weight(down, dev)
         layout = (
             dispatch.dispatch(
-                topk_ids, topk_weights, buffers[:count], expert_to_slot=expert_to_slot
+                topk_ids,
+                topk_weights,
+                buffers[:count],
+                expert_to_slot=expert_to_slot,
+                rank_by_expert=rank_by_expert,
             )
             if self.slot_map
-            else dispatch.dispatch(topk_ids, topk_weights, buffers[:count])
+            else dispatch.dispatch(
+                topk_ids,
+                topk_weights,
+                buffers[:count],
+                rank_by_expert=rank_by_expert,
+            )
         )
         order, tile_expert = layout["order"], layout["tile_expert"]
         # The gather reads the live rows only; padding rows past them are not read.

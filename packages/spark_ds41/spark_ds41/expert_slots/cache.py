@@ -80,6 +80,56 @@ _TYPESTR = {
 }
 
 
+def _make_combine_route_pos(
+    topk_ids: torch.Tensor,
+    valid_ids: torch.Tensor,
+    arange_routes: torch.Tensor,
+    plan,
+    num_experts: int,
+) -> torch.Tensor:
+    """Build ``combine_route_pos`` matching ``plan``'s reduction order (ascending
+    expert ID when ``sort_descending`` is False, else slot order) so multi-pass
+    offload merges are 0-ULP bit-identical to single-pass ``ref_plan.run``."""
+    rows, topk = topk_ids.shape
+    dispatch = plan._dispatch_for(rows, topk_ids.dtype)
+    if getattr(dispatch, "sort_descending", True):
+        return torch.where(valid_ids, arange_routes.view(rows, topk), -1)
+    sort_key = torch.where(valid_ids, topk_ids, num_experts)
+    order_k = torch.argsort(sort_key, dim=-1, stable=True)
+    sorted_valid = torch.gather(valid_ids, 1, order_k)
+    row_base = (
+        torch.arange(rows, device=topk_ids.device, dtype=torch.int32).unsqueeze(1)
+        * topk
+    )
+    return torch.where(sorted_valid, row_base + order_k.to(torch.int32), -1)
+
+
+def _fill_combine_pos_np(
+    out_flat: np.ndarray,
+    topk_2d: np.ndarray,
+    arange_flat: np.ndarray,
+    plan,
+    num_experts: int,
+    dtype: torch.dtype,
+) -> None:
+    """Host-pinned equivalent of ``_make_combine_route_pos`` for zero-copy decode."""
+    rows, topk = topk_2d.shape
+    n_elem = rows * topk
+    dispatch = plan._dispatch_for(rows, dtype)
+    if getattr(dispatch, "sort_descending", True):
+        flat = topk_2d.reshape(-1)
+        out_flat[:n_elem] = np.where(flat >= 0, arange_flat[:n_elem], -1)
+        return
+    valid = topk_2d >= 0
+    sort_key = np.where(valid, topk_2d, num_experts)
+    order_k = np.argsort(sort_key, axis=-1, kind="stable")
+    sorted_valid = np.take_along_axis(valid, order_k, axis=-1)
+    row_base = (np.arange(rows, dtype=np.int32)[:, None]) * topk
+    out_flat[:n_elem] = np.where(
+        sorted_valid, row_base + order_k.astype(np.int32, copy=False), -1
+    ).reshape(-1)
+
+
 def _scatter_valid_routes_bf16(
     y: torch.Tensor,
     route_pos: torch.Tensor,
@@ -2744,10 +2794,12 @@ class ExpertSlotCache:
         )
         # Materialize combine_route_pos upfront so it finishes well before
         # moe_combine_v41's pre-PDL-barrier preamble reads RoutePos.
-        combine_route_pos = torch.where(
+        combine_route_pos = _make_combine_route_pos(
+            topk_ids,
             valid_ids,
-            self._arange_routes(rows * topk).view(rows, topk),
-            -1,
+            self._arange_routes(rows * topk),
+            plan,
+            self.num_experts,
         )
         # Stage per-route BF16 down-projection outputs in (token, k) order so
         # the final TileLang combine reduces routes in exact k=0..topk-1 order,
@@ -2964,10 +3016,12 @@ class ExpertSlotCache:
         miss_ids = torch.where(valid_ids & (~is_hit), topk_ids, -1)
         # Materialize combine_route_pos upfront before Pass 0 / Pass 1 so it is
         # ready before moe_combine_v41's pre-PDL-barrier RoutePos read.
-        combine_route_pos = torch.where(
+        combine_route_pos = _make_combine_route_pos(
+            topk_ids,
             valid_ids,
-            self._arange_routes(rows * topk).view(rows, topk),
-            -1,
+            self._arange_routes(rows * topk),
+            plan,
+            self.num_experts,
         )
 
         uniq_list = uniq.tolist()
@@ -6737,10 +6791,12 @@ class PooledLayerSlotView:
             use_stripped = plan._uses_column_strips(rows)
             # Materialize combine_route_pos upfront before routed GEMM passes so
             # moe_combine_v41's pre-PDL-barrier preamble never overlaps torch.where.
-            combine_route_pos = torch.where(
+            combine_route_pos = _make_combine_route_pos(
+                topk_ids,
                 valid_ids,
-                p.arange_routes(rows * topk).view(rows, topk),
-                -1,
+                p.arange_routes(rows * topk),
+                plan,
+                self.num_experts,
             )
             y_strips = None
             y_all = None
@@ -7546,6 +7602,15 @@ class PooledLayerSlotView:
         else:
             hit_ids = self._hit_i32_gpu[:n_elem].view(rows, topk)
             miss_ids = self._miss_i32_gpu[:n_elem].view(rows, topk)
+        if not getattr(plan._dispatch_for(rows, topk_ids.dtype), "sort_descending", True):
+            _fill_combine_pos_np(
+                self._combine_pos_np,
+                stage_host.numpy()[:n_elem].reshape(rows, topk),
+                self._arange_pos_np,
+                plan,
+                self.num_experts,
+                topk_ids.dtype,
+            )
         combine_route_pos = self._combine_pos_gpu[:n_elem].view(rows, topk)
 
         hit_slots_list = np.frombuffer(hit_bytes, dtype=np.int32).tolist()
@@ -7932,8 +7997,13 @@ class PooledLayerSlotView:
                 )
                 hit_ids = self._hit_i64_gpu[:n_elem].view(rows, topk)
                 miss_ids = self._miss_i64_gpu[:n_elem].view(rows, topk)
-            self._combine_pos_np[:n_elem] = np.where(
-                valid_np, self._arange_pos_np[:n_elem], -1
+            _fill_combine_pos_np(
+                self._combine_pos_np,
+                topk_np,
+                self._arange_pos_np,
+                plan,
+                self.num_experts,
+                topk_ids.dtype,
             )
             combine_route_pos = self._combine_pos_gpu[:n_elem].view(rows, topk)
         else:
@@ -7945,10 +8015,12 @@ class PooledLayerSlotView:
             is_hit = valid_ids & self._batch_mask_gpu[safe_ids]
             hit_ids = torch.where(is_hit, topk_ids, -1)
             miss_ids = torch.where(valid_ids & (~is_hit), topk_ids, -1)
-            combine_route_pos = torch.where(
+            combine_route_pos = _make_combine_route_pos(
+                topk_ids,
                 valid_ids,
-                p.arange_routes(n_elem).view(rows, topk),
-                -1,
+                p.arange_routes(n_elem),
+                plan,
+                self.num_experts,
             )
 
         hit_slots = slots[hit_mask]

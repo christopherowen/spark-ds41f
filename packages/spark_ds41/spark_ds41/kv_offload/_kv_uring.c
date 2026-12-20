@@ -159,6 +159,7 @@ typedef struct {
     kv_done_t *done_head;
     kv_done_t *done_tail;
     const volatile uint32_t *expert_demand_flag;
+    const volatile uint32_t *engram_demand_flag;
     uint32_t waiting_callers;
 } kv_uring_engine_t;
 
@@ -590,21 +591,26 @@ static bool execute_store_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *b
                 break;
             }
 
-            /* Pace background KV WRITE_FIXED SQEs around live expert_slots
-             * ROLE_W13/ROLE_W2 NVMe demand bursts (bounded to 25 ms max hold
-             * and bypassed immediately if any caller is blocked in wait_jobs). */
+            /* Pace background KV WRITE_FIXED SQEs around live expert_slots or
+             * Disk Engram NVMe demand bursts (bounded to 50 ms max hold and
+             * bypassed immediately if any caller is blocked in wait_jobs). */
             const volatile uint32_t *demand_flag =
                 __atomic_load_n(&eng->expert_demand_flag, __ATOMIC_ACQUIRE);
+            const volatile uint32_t *engram_flag =
+                __atomic_load_n(&eng->engram_demand_flag, __ATOMIC_ACQUIRE);
+            bool demand_active =
+                (demand_flag != NULL && __atomic_load_n(demand_flag, __ATOMIC_ACQUIRE) != 0u) ||
+                (engram_flag != NULL && __atomic_load_n(engram_flag, __ATOMIC_ACQUIRE) != 0u);
             if (inflight == 0u &&
                 newly_queued == 0u &&
-                demand_flag != NULL &&
-                __atomic_load_n(&eng->waiting_callers, __ATOMIC_ACQUIRE) == 0u &&
-                __atomic_load_n(demand_flag, __ATOMIC_ACQUIRE) != 0u) {
+                demand_active &&
+                __atomic_load_n(&eng->waiting_callers, __ATOMIC_ACQUIRE) == 0u) {
                 uint64_t hold_t0 = monotonic_ns();
                 while (!eng->stopping &&
                        __atomic_load_n(&eng->waiting_callers, __ATOMIC_ACQUIRE) == 0u &&
-                       __atomic_load_n(demand_flag, __ATOMIC_ACQUIRE) != 0u &&
-                       (monotonic_ns() - hold_t0) < 25000000ULL) {
+                       ((demand_flag != NULL && __atomic_load_n(demand_flag, __ATOMIC_ACQUIRE) != 0u) ||
+                        (engram_flag != NULL && __atomic_load_n(engram_flag, __ATOMIC_ACQUIRE) != 0u)) &&
+                       (monotonic_ns() - hold_t0) < 50000000ULL) {
                     struct timespec req_ts;
                     req_ts.tv_sec = 0;
                     req_ts.tv_nsec = 200000L; /* 200 us */
@@ -1567,6 +1573,20 @@ static PyObject *py_set_expert_demand_flag(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
+static PyObject *py_set_engram_demand_flag(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap = NULL;
+    unsigned long long flag_ptr = 0ULL;
+    if (!PyArg_ParseTuple(args, "OK", &cap, &flag_ptr)) return NULL;
+    kv_uring_engine_t *eng =
+        (kv_uring_engine_t *)PyCapsule_GetPointer(cap, ENGINE_CAPSULE);
+    if (!eng) return NULL;
+    const volatile uint32_t *ptr =
+        (flag_ptr != 0ULL) ? (const volatile uint32_t *)(uintptr_t)flag_ptr : NULL;
+    __atomic_store_n(&eng->engram_demand_flag, ptr, __ATOMIC_RELEASE);
+    Py_RETURN_NONE;
+}
+
 static PyObject *py_close(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *cap = NULL;
@@ -1596,6 +1616,7 @@ static PyMethodDef module_methods[] = {
     {"poll_finished", py_poll_finished, METH_VARARGS, "Drain completed job tuples."},
     {"wait_jobs", py_wait_jobs, METH_VARARGS, "Wait until specified job IDs complete."},
     {"set_expert_demand_flag", py_set_expert_demand_flag, METH_VARARGS, "Bind atomic expert_slots demand-I/O flag address for write SQE pacing."},
+    {"set_engram_demand_flag", py_set_engram_demand_flag, METH_VARARGS, "Bind atomic engram_rows demand-I/O flag address for write SQE pacing."},
     {"close", py_close, METH_VARARGS, "Close the engine and release resources."},
     {"crc32_mode", py_crc32_mode, METH_NOARGS, "Return active CRC32 backend name."},
     {NULL, NULL, 0, NULL}
