@@ -472,6 +472,7 @@ def render_case(case: dict[str, Any], ref, encoder) -> dict[str, Any]:
     except Exception as exc:
         enc_result = {"status": "error", "error_type": type(exc).__name__, "error": str(exc)}
 
+    token_match = ref_ids is not None and enc_ids is not None and ref_ids == enc_ids
     if ref_result["status"] == "error" and enc_result["status"] == "error":
         status = "BOTH_ERROR"
     elif ref_result["status"] == "error":
@@ -479,7 +480,10 @@ def render_case(case: dict[str, Any], ref, encoder) -> dict[str, Any]:
     elif enc_result["status"] == "error":
         status = "ONE_ERROR_ENCODER"
     elif ref_result["text"] == enc_result["text"]:
-        status = "MATCH" if ref_ids == enc_ids else "TOKEN_DIFF"
+        if ref_ids is None or enc_ids is None:
+            status = "TOKEN_ERROR"
+        else:
+            status = "MATCH" if token_match else "TOKEN_DIFF"
     else:
         status = "DIFF"
     error_type_match = (
@@ -512,7 +516,7 @@ def render_case(case: dict[str, Any], ref, encoder) -> dict[str, Any]:
         if ref_text != enc_text:
             first = next((i for i, (a, b) in enumerate(zip(ref_text, enc_text)) if a != b), min(len(ref_text), len(enc_text)))
             record["first_text_diff"] = {"index": first, "reference": ref_text[first:first + 120], "encoder": enc_text[first:first + 120]}
-        record["token_ids"] = {"match": ref_ids == enc_ids, "reference_count": None if ref_ids is None else len(ref_ids), "encoder_count": None if enc_ids is None else len(enc_ids)}
+        record["token_ids"] = {"match": token_match, "reference_count": None if ref_ids is None else len(ref_ids), "encoder_count": None if enc_ids is None else len(enc_ids)}
         if ref_ids is not None and enc_ids is not None and ref_ids != enc_ids:
             first = next((i for i, (a, b) in enumerate(zip(ref_ids, enc_ids)) if a != b), min(len(ref_ids), len(enc_ids)))
             record["first_token_diff"] = {"index": first, "reference": ref_ids[first:first + 12], "encoder": enc_ids[first:first + 12]}
@@ -533,9 +537,7 @@ def compact_record(record: dict[str, Any]) -> dict[str, Any]:
     """Keep normalized results small; full rendered outputs stay in runs/cases.jsonl."""
     compact = copy.deepcopy(record)
     for side in ("reference", "encoder"):
-        result = compact[side]
-        result.pop("text", None)
-        result.pop("token_error", None)
+        compact[side].pop("text", None)
     return compact
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 import probe_encoder_template_parity as probe
 
@@ -98,6 +99,39 @@ class HelperTest(unittest.TestCase):
         self.assertNotIn("text", compact["reference"])
         self.assertIn("text_length", compact["reference"])
         self.assertIn("text", record["reference"])
+
+
+class RenderCaseTokenizationTest(unittest.TestCase):
+    def render(self, reference_ids, encoder_ids, encoder_text="same"):
+        ref, enc = Mock(), Mock()
+        ref.apply_chat_template.side_effect = ["same", reference_ids]
+        enc.apply_chat_template.side_effect = [encoder_text, encoder_ids]
+        return probe.render_case(probe.build_cases()[0], ref, enc)
+
+    def test_tokenization_failures_never_match(self):
+        for sides in ({"reference"}, {"encoder"}, {"reference", "encoder"}):
+            with self.subTest(failed=sides):
+                record = self.render(
+                    ValueError("reference") if "reference" in sides else [1],
+                    ValueError("encoder") if "encoder" in sides else [1],
+                )
+                compact = probe.compact_record(record)
+                self.assertEqual(compact["status"], "TOKEN_ERROR")
+                self.assertFalse(compact["token_ids"]["match"])
+                for side in sides:
+                    self.assertIsNone(compact["token_ids"][side + "_count"])
+                    self.assertEqual(compact[side]["token_error"], {"type": "ValueError", "message": side})
+
+    def test_successful_empty_lists_match(self):
+        record = self.render([], [])
+        self.assertEqual(record["status"], "MATCH")
+        self.assertTrue(record["token_ids"]["match"])
+
+    def test_differences_remain_distinct_from_token_errors(self):
+        self.assertEqual(self.render([1], [2])["status"], "TOKEN_DIFF")
+        record = self.render(ValueError("reference"), [1], encoder_text="different")
+        self.assertEqual(record["status"], "DIFF")
+        self.assertFalse(record["token_ids"]["match"])
 
 
 class SavedEvidenceTest(unittest.TestCase):
