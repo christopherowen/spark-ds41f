@@ -1,0 +1,71 @@
+{
+  "notes": "Pure-TileLang stack r13 on tp3-triangle-4k (stock 4 KiB-page kernel without Memory Saver): fail-closed SparkNet RoCE-only (DirectMesh 192 MiB, VLLM_DISABLE_PYNCCL=1), dyn-draft7, page-aligned 4K prefill (mnbt=4160, lptt=4096), two-tier BOS-cosine sink gate, ced.prefix_extend, turbo selector.",
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp3-triangle-4k"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
+    "environment": {
+      "SPARKNET_ROCE_DIRECT_MESH_MB": "192",
+      "VLLM_DISABLE_PYNCCL": "1",
+      "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
+      "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "4194304",
+      "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "4194304",
+      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "4194304"
+    },
+    "container": {
+      "image": "spark-ds41f:exp-tilelang-prefill-r13z4",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "620803f7c61fd430fbda243dd7ae5bafcf8b56770acb061ead5ad7fd8f5241fa",
+        "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
+        "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
+        "local.spark-ds41f.vllm.tree": "b0122e7f309f1de6787af129ca44d980e2c34e45",
+        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217"
+      }
+    },
+    "l2_prefetch": {
+      "wo_mb": 12,
+      "ffn_mb": 10,
+      "next_mb": 10,
+      "grid": 4
+    },
+    "drafts": 5,
+    "scheduler": {
+      "prefill_layer_segments": {
+        "enabled": true,
+        "min_tokens": 2048,
+        "boundaries": [
+          2,
+          5,
+          8,
+          11,
+          14,
+          17,
+          20
+        ],
+        "max_interleave_steps": 1
+      }
+    },
+    "sizing": {
+      "renderer_num_workers": "auto",
+      "max_num_batched_tokens": 4144
+    },
+    "sink": {
+      "enabled": true,
+      "threshold": 70000.0,
+      "low_threshold": 40000.0,
+      "bos_cos_threshold": 0.7
+    },
+    "turbo": true,
+    "ced": {
+      "prefix_extend": true
+    },
+    "speculative": {
+      "copy_drafts_max_drafts": 30,
+      "adaptive_verification_c1_concave": true,
+      "adaptive_verification_single_req_row_cost_scale": 6.0,
+      "dead_rows_tau": 0.35
+    }
+  }
+}

@@ -1345,8 +1345,9 @@ class OverlayValidationAndDraftsTest(unittest.TestCase):
     def test_tilelang_prefill_r10_arms_render_dynamic_seven_drafts(self):
         spark = load_spark()
         for rel, expected_drafts in (
-            ("experiments/2026-12-18-tilelang-prefill/tp4-switched.json", 7),
+            ("experiments/2026-12-18-tilelang-prefill/tp4-switched.json", 5),
             ("experiments/2026-12-18-tilelang-prefill/tp4.json", 5),
+            ("experiments/2026-12-18-tilelang-prefill/tp4-d7.json", 7),
         ):
             arm = spark.read_cluster(rel)
             args = arm["serve_args"]

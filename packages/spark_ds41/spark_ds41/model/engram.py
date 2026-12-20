@@ -787,12 +787,20 @@ class ParallelEngramEmbedding(nn.Module):
             raise ValueError(
                 "Disk Engram needs the table's weight and scale planes, once each"
             )
+        rows_timeout_s = ENGRAM_ROWS_TIMEOUT_S
+        try:
+            from spark_ds41.expert_slots import get_expert_offload_config
+
+            if get_expert_offload_config().enabled:
+                rows_timeout_s = max(60.0, float(rows_timeout_s))
+        except Exception:  # noqa: BLE001
+            pass
         rows = EngramDiskRows(
             device=self.caps.device,
             table_rows=self.table_rows,
             **self._disk_shard(),
             ids_timeout_s=ENGRAM_IDS_TIMEOUT_S,
-            rows_timeout_s=ENGRAM_ROWS_TIMEOUT_S,
+            rows_timeout_s=rows_timeout_s,
             delay_s=ENGRAM_READ_DELAY_S,
             check_early=ENGRAM_CHECK_EARLY_IDS,
             timeline=ENGRAM_TIMELINE,

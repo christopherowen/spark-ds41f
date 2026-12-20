@@ -1,0 +1,11 @@
+{
+  "notes": "Dev-mode (VLLM_SERVER_DEV_MODE=1) release-bench overlay extending tp6-switched.json.",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp6-switched.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}

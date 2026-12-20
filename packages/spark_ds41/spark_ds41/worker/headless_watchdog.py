@@ -25,7 +25,7 @@ from typing import Any, Callable
 logger = logging.getLogger(__name__)
 
 ENV_HEADLESS_DISCONNECT_GRACE_S = "SPARK_HEADLESS_DISCONNECT_GRACE_S"
-DEFAULT_DISCONNECT_GRACE_S = 15.0
+DEFAULT_DISCONNECT_GRACE_S = 30.0
 
 _INSTALLED = False
 _INSTALL_LOCK = threading.Lock()

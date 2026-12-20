@@ -1,5 +1,5 @@
 {
-  "notes": "Pure-TileLang stack r11 on tp8-switched (Spaceports sp1..sp8): fail-closed SparkNet RoCE-only (DirectMesh 800 MiB, VLLM_DISABLE_PYNCCL=1, preserving TP8 ALLREDUCE_DISPATCH_MAX_BYTES=1048576) + dynamic 5<->7 DSpark fill-in depth (num_speculative_tokens=7) + r11 TP8 universal kernels (including wo.py fused split-K fast path).",
+  "notes": "Pure-TileLang stack r13 on tp8-switched (Spaceports sp1..sp8): fail-closed SparkNet RoCE-only (DirectMesh 800 MiB, VLLM_DISABLE_PYNCCL=1, ALLREDUCE_DISPATCH_MAX_BYTES=4194304 for >=128-row CUDA graph capture) + dynamic 5<->7 DSpark fill-in depth (num_speculative_tokens=7) + universal kernels.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp8-switched"
@@ -12,15 +12,16 @@
       "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
       "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "16777216",
       "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "4194304",
-      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "1048576"
+      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "4194304"
     },
     "container": {
-      "image": "spark-ds41f:exp-tilelang-prefill-r13z2",
+      "image": "spark-ds41f:exp-tilelang-prefill-r13z4",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "d655760e5fa324973e01ccaf334daa981091d16f9873aa5da2971f2561b8e402",
+        "local.spark-ds41f.spark_ds41.tree": "620803f7c61fd430fbda243dd7ae5bafcf8b56770acb061ead5ad7fd8f5241fa",
         "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
         "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
-        "local.spark-ds41f.vllm.tree": "71a025b428d3b5456872afc316da9dc77b875ce1"
+        "local.spark-ds41f.vllm.tree": "b0122e7f309f1de6787af129ca44d980e2c34e45",
+        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217"
       }
     },
     "l2_prefetch": {
@@ -29,7 +30,7 @@
       "next_mb": 10,
       "grid": 4
     },
-    "drafts": 7,
+    "drafts": 5,
     "scheduler": {
       "prefill_layer_segments": {
         "enabled": true,
@@ -48,7 +49,7 @@
     },
     "sizing": {
       "renderer_num_workers": "auto",
-      "max_num_batched_tokens": 33024
+      "max_num_batched_tokens": 32960
     },
     "sink": {
       "enabled": true,
@@ -66,6 +67,12 @@
     "ced": {
       "prefix_extend": true
     },
-    "ultra": true
+    "ultra": true,
+    "speculative": {
+      "copy_drafts_max_drafts": 30,
+      "adaptive_verification_c1_concave": true,
+      "adaptive_verification_single_req_row_cost_scale": 6.0,
+      "dead_rows_tau": 0.35
+    }
   }
 }

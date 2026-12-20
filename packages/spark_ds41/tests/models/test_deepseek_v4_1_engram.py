@@ -1676,6 +1676,7 @@ def test_device_engram_prepare_inputs_populates_lookback_without_disk_models(
     state.lookback_token_ids = torch.full((2, 3), -1, dtype=torch.int32)
     state.disk_engram_models = ()
     state.ced_state = None
+    state.steering = None
 
     input_batch = SimpleNamespace(idx_mapping=torch.tensor([0], dtype=torch.int32))
     req_states = SimpleNamespace(
@@ -1684,6 +1685,6 @@ def test_device_engram_prepare_inputs_populates_lookback_without_disk_models(
     )
 
     out = state.prepare_inputs(input_batch, req_states)
-    assert out == {"ok": None}
+    assert out["ok"] is None
     assert len(gathered) == 1
     assert state.lookback_token_ids[0].tolist() == [11, 22, 33]

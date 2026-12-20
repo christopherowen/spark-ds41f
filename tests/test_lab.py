@@ -184,6 +184,86 @@ class PlanTest(unittest.TestCase):
         self.assertIs(seen.get("fan_control"), False)
 
 
+class KernelBundleTransferTest(unittest.TestCase):
+    def run_kernel_bundles(self, rsync_code=0, remote_verdict=None, launch_code=0,
+                           after_transfer=None):
+        launched = []
+        cluster = json.loads((ROOT / "config/cluster.json").read_text())
+        nodes = json.loads((ROOT / "config/nodes.example.json").read_text())
+        step = {"kind": "kernel", "out": "results/private/lab/r",
+                "bundles": [{"bundle": "bundles/mhc", "node": "dgx2"}]}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = root / "bundles" / "mhc"
+            bundle.mkdir(parents=True)
+            (bundle / "candidate.json").write_text(json.dumps({"sync": []}))
+            (bundle / "manifest.json").write_text("{}")
+            if callable(remote_verdict):
+                payload = remote_verdict(bundle)
+            else:
+                payload = remote_verdict or {}
+
+            def run_ssh(nodes_arg, node, *args):
+                if args[:1] == ("bash",):
+                    launched.append(args[-1])
+                    return subprocess.CompletedProcess(args, launch_code, "", "")
+                if args[:1] == ("cat",):
+                    return subprocess.CompletedProcess(args, 0, json.dumps(payload), "")
+                return subprocess.CompletedProcess(args, 0, "", "")
+
+            def fake_run(command, **kwargs):
+                if rsync_code == 0 and after_transfer is not None:
+                    after_transfer(bundle)
+                return subprocess.CompletedProcess(command, rsync_code, "", "rsync failed")
+
+            with mock.patch.object(lab, "ROOT", root), \
+                    mock.patch.object(lab.spark, "repository_path", return_value="/opt/vllm"), \
+                    mock.patch.object(lab, "production_configuration", return_value=(cluster, nodes, None)), \
+                    mock.patch.object(lab.spark, "cool_nodes", return_value=[]), \
+                    mock.patch.object(lab.spark, "run_ssh", side_effect=run_ssh), \
+                    mock.patch.object(lab.subprocess, "run", side_effect=fake_run):
+                verdicts = lab.run_kernel_bundles(step)
+        return verdicts, launched
+
+    def test_transfer_failure_does_not_launch_an_old_bundle(self):
+        verdicts, launched = self.run_kernel_bundles(rsync_code=1)
+        self.assertEqual(launched, [])
+        self.assertFalse(verdicts[0]["passed"])
+        self.assertIn("failed", verdicts[0]["errors"][0])
+
+    def test_verdict_inputs_must_match_the_submitted_bundle(self):
+        mismatch = lambda bundle: {"passed": True, "inputs_sha256": {"candidate.json": "0" * 64}}
+        verdicts, _ = self.run_kernel_bundles(remote_verdict=mismatch)
+        self.assertFalse(verdicts[0]["passed"])
+        self.assertTrue(any("differ" in error for error in verdicts[0]["errors"]))
+        missing = lambda bundle: {"passed": True}
+        verdicts, _ = self.run_kernel_bundles(remote_verdict=missing)
+        self.assertFalse(verdicts[0]["passed"])
+        self.assertTrue(any("inputs_sha256" in error for error in verdicts[0]["errors"]))
+        matching = lambda bundle: {"passed": True, "inputs_sha256": lab.bundle_hashes(bundle)}
+        verdicts, _ = self.run_kernel_bundles(remote_verdict=matching)
+        self.assertTrue(verdicts[0]["passed"])
+
+    def test_later_local_edit_does_not_invalidate_the_transferred_bundle_verdict(self):
+        def edit_after_transfer(bundle: Path) -> None:
+            (bundle / "manifest.json").write_text('{"changed": true}')
+            (bundle / "added.py").write_text("print('added after transfer')\n")
+
+        transferred = lambda bundle: {"passed": True, "inputs_sha256": lab.bundle_hashes(bundle)}
+        verdicts, launched = self.run_kernel_bundles(
+            remote_verdict=transferred, after_transfer=edit_after_transfer)
+        self.assertEqual(len(launched), 1)
+        self.assertTrue(verdicts[0]["passed"], verdicts[0])
+
+    def test_nonzero_launch_cannot_keep_an_old_passing_verdict(self):
+        old = lambda bundle: {"passed": True, "exit": 0, "inputs_sha256": lab.bundle_hashes(bundle)}
+        verdicts, launched = self.run_kernel_bundles(remote_verdict=old, launch_code=1)
+        self.assertEqual(len(launched), 1)
+        self.assertFalse(verdicts[0]["passed"])
+        self.assertEqual(verdicts[0]["exit"], 1)
+        self.assertEqual(verdicts[0]["errors"], ["kernel-local exited 1"])
+
+
 class HeadUrlTest(unittest.TestCase):
     NODES = {"nodes": [{"name": "dgx2", "head": False, "management_ip": "10.0.0.2"},
                        {"name": "dgx1", "head": True, "management_ip": "10.0.0.1"}]}

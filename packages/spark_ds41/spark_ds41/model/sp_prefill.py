@@ -233,6 +233,46 @@ class SPRows:
         x = materialize(x)
         if x.shape[0] != self.local_rows:
             raise ValueError(f"SP gather expects {self.local_rows} rows, got {x.shape}")
+        if self.local_rows == 0 or self.world_size <= 1:
+            return x[: self.num_tokens]
+        roce_comm = None
+        if model_parallel_is_initialized():
+            dev_comm = getattr(get_tp_group(), "device_communicator", None)
+            cand = getattr(dev_comm, "roce_ar_comm", None)
+            if cand is not None and not getattr(cand, "disabled", False):
+                roce_comm = cand
+        if roce_comm is not None and not roce_comm.should_all_gather(x, 0):
+            # Chunk along dim 0 when the gathered tensor exceeds DirectMesh /
+            # one-shot all-gather capacity (e.g., 4-stream residual gather under
+            # VLLM_DISABLE_PYNCCL=1 or 32K prompt_logprobs).
+            row_bytes = (x.numel() // self.local_rows) * x.element_size()
+            max_gather = int(getattr(roce_comm, "max_gather_bytes", 0))
+            if max_gather <= 0:
+                max_gather = int(getattr(roce_comm, "max_size", 0)) // max(
+                    1, self.world_size
+                )
+            chunk_rows = (
+                max(1, max_gather // max(1, row_bytes))
+                if max_gather > 0
+                else self.local_rows
+            )
+            if chunk_rows < self.local_rows:
+                out = torch.empty(
+                    (self.padded_rows, *x.shape[1:]),
+                    dtype=x.dtype,
+                    device=x.device,
+                )
+                for start in range(0, self.local_rows, chunk_rows):
+                    stop = min(self.local_rows, start + chunk_rows)
+                    sub = x[start:stop].contiguous()
+                    gathered = tensor_model_parallel_all_gather(sub, dim=0)
+                    c_len = stop - start
+                    for r in range(self.world_size):
+                        dst0 = r * self.local_rows + start
+                        out[dst0 : dst0 + c_len].copy_(
+                            gathered[r * c_len : (r + 1) * c_len]
+                        )
+                return out[: self.num_tokens]
         return tensor_model_parallel_all_gather(x, dim=0)[: self.num_tokens]
 
     def can_gather_async(self, device: torch.device | None = None) -> bool:

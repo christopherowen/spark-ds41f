@@ -1294,7 +1294,9 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
                 self.assertIsNotNone(out.sink_alternates)
                 self.assertEqual(tuple(out.sink_alternates.tokens.shape), (n_reqs, 0))
 
-            # 3. Verify _batch_verifies_coupled skips pure-stock batches and _coupled_turbo_greedy_mask
+            # 3. Verify _batch_verifies_coupled enables lossless Coupled Gumbel-Max
+            # (scale=1.0, CERT=2, relax=False) for stock T > 0 batches while keeping
+            # pure greedy (T == 0) batches on greedy verification, and _coupled_turbo_greedy_mask
             # marks ONLY (turbo == 1 and T == 0.0) slots!
             dummy_runner = object.__new__(SparkModelRunnerMixin)
             dummy_runner.device = torch.device("cpu")
@@ -1308,10 +1310,16 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
                 _turbo_cfg=turbo.get_turbo_config(),
                 _turbo_req_ids={"req-turbo-1", "req-turbo-2"},
             )
-            # Pure stock batch -> False (stays on untouched stock path)
-            self.assertFalse(
+            # Pure stock T > 0 batch -> True (lossless Coupled Gumbel-Max, scale=1.0, relax=False)
+            self.assertTrue(
                 dummy_runner._batch_verifies_coupled(
                     np.array([0], dtype=np.int32), ["req-stock-0"], 1, 5, False
+                )
+            )
+            # Pure stock T == 0 batch -> False (stays on greedy verification)
+            self.assertFalse(
+                dummy_runner._batch_verifies_coupled(
+                    np.array([2], dtype=np.int32), ["req-stock-2"], 1, 5, False
                 )
             )
             # Mixed stock T=0.8 + turbo T=0.0 -> True!

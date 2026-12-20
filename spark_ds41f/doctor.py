@@ -1349,6 +1349,52 @@ def nvme_pcie_link_warnings(node_name: str, facts: dict[str, str]) -> list[str]:
     return warnings
 
 
+def model_loop_device_query(host_dir: str) -> str:
+    """Return a shell command reporting the backing block source and loop DIO flag for ``host_dir``."""
+    quoted = shlex.quote(host_dir)
+    return (
+        f"src=$(findmnt -n -o SOURCE -T {quoted} 2>/dev/null || df -P {quoted} 2>/dev/null | awk 'NR==2 {{print $1}}')\n"
+        'dio=""\n'
+        'case "$src" in\n'
+        '  /dev/loop*) blk=${src#/dev/}; blk=${blk%%p*}; dio=$(cat "/sys/block/$blk/loop/dio" 2>/dev/null || true) ;;\n'
+        'esac\n'
+        'printf \'source=%s|dio=%s\\n\' "$src" "$dio"\n'
+    )
+
+
+def model_loop_device_warnings(node_name: str, host_dir: str, probe_stdout: str) -> list[str]:
+    """Warn when ``model.host_dir`` resides on a ``/dev/loop*`` device (#1458).
+
+    Loop-mounted ext4 images serialize or buffer ``O_DIRECT`` ``io_uring`` reads
+    through the host page cache (especially without ``LO_FLAGS_DIRECT_IO``),
+    raising tail latency for Disk Engram and TP1/TP2 expert offloading.
+    """
+    source = ""
+    dio = ""
+    for line in (probe_stdout or "").splitlines():
+        if line.startswith("source="):
+            for part in line.split("|"):
+                if part.startswith("source="):
+                    source = part.removeprefix("source=").strip()
+                elif part.startswith("dio="):
+                    dio = part.removeprefix("dio=").strip()
+            break
+    if not source.startswith("/dev/loop"):
+        return []
+    dio_note = (
+        " without LO_FLAGS_DIRECT_IO"
+        if dio == "0"
+        else (" (LO_FLAGS_DIRECT_IO=1)" if dio == "1" else "")
+    )
+    return [
+        Warn(
+            f"{node_name}: model.host_dir ({host_dir}) is mounted on loop device "
+            f"{source}{dio_note}; native ext4/XFS on NVMe is strongly recommended "
+            "for O_DIRECT io_uring workloads (Disk Engram and expert/KV offloading)"
+        )
+    ]
+
+
 HARDWARE_CLOCK_FIX = "sudo scripts/configure-time-sync"
 
 
@@ -2045,6 +2091,10 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         gids = remote_shell(nodes, node, roce_gid_query(hcas))
         problems.extend(roce_gid_findings(cluster, node, gids.stdout, hcas=hcas))
         problems.extend(node_model_problems(cluster, nodes, node))
+        if "models" in cluster:
+            model_host_dir = host_path(cluster, cluster_recipe.model_snapshot(cluster))
+            loop_probe = remote_shell(nodes, node, model_loop_device_query(model_host_dir))
+            problems.extend(model_loop_device_warnings(node["name"], model_host_dir, loop_probe.stdout))
         glp_problems_here = node_glp_problems(cluster, nodes, node)
         problems.extend(glp_problems_here)
         if not glp_problems_here and not missing:

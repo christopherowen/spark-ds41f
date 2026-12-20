@@ -1954,13 +1954,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 lora_allows_sp = not lora_step_active or (
                     first_lora_layer is not None
                     and loop_start < first_lora_layer
-                    and (
-                        ced_indices is None
-                        or (
-                            self.ced_decoder_start is not None
-                            and self.ced_decoder_start <= first_lora_layer
-                        )
-                    )
+                    and ced_indices is not None
+                    and self.ced_decoder_start is not None
+                    and self.ced_decoder_start <= first_lora_layer
                 )
                 if (
                     self.prefill_sp_min_rows

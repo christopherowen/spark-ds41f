@@ -4886,6 +4886,7 @@ def w13_fused_swiglu_1bit(
     threads: int = 128,
     swiglu_limit: float | None = 10.0,
     slot_map: bool = False,
+    packed_b: bool = False,
 ):
     """Decode W13 + fused SwiGLU MXFP8 epilogue (early PDL) with lossless 1-bit + CSR scale codes."""
     block_K = FP4_TMA_K
@@ -5004,7 +5005,10 @@ def w13_fused_swiglu_1bit(
             T.import_source(_COMBINED_2K_W13_1BIT_HEADER)
             pdl.chain()
             A_shared = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
-            B_shared = T.alloc_shared((stages, block_N, block_K), T.float4_e2m1fn)
+            B_shared = T.alloc_shared(
+                (stages, block_N, block_K),
+                T.float4_e2m1fn if packed_b else T.float4_e2m1_unpacked,
+            )
             C_shared = T.alloc_shared((block_M, slab_N), T.bfloat16)
             SFA_shared = T.alloc_shared((stages, block_M, 1), T.uint32)
             SFB_shared = T.alloc_shared((stages, block_N, 1), T.uint32)
@@ -7230,6 +7234,7 @@ def mega_decode_moe_1bit(
     w2_slabs_per_task: int = 2,
     swiglu_limit: float | None = 10.0,
     slot_map: bool = False,
+    packed_b: bool = False,
 ):
     """Single-launch persistent decode MoE fusing W13+SwiGLU -> ready queue -> W2+Combine
     with lossless 1-bit + CSR scale codes, dynamic compile-time mbarrier phase parities,
@@ -7262,6 +7267,7 @@ def mega_decode_moe_1bit_roce(
     w2_slabs_per_task: int = 2,
     swiglu_limit: float | None = 10.0,
     slot_map: bool = False,
+    packed_b: bool = False,
 ):
     """Persistent decode MoE (W13+SwiGLU -> W2+Combine) writing directly to SparkNet's send[seq & 1] slot + doorbell."""
     return _mega_decode_moe_1bit_impl(
@@ -8508,10 +8514,22 @@ class MoeExpertsV41Plan:
                     slot_map=self.slot_map,
                 )
         if self.has_decode_1bit:
-            # 2-stage TMA pipelining fits 2 CTAs/SM on SM121 (vs 1 CTA/SM at 3
-            # stages), matching s=3 at M=1..3 while cutting 40-layer latency by
-            # -5.7 to -23.8 ms on TP4 (M=6..16) and -23 to -92 ms on TP1 (M=4..16).
+            # 3-stage unpacked FP4 TMA pipelining hides cold-LPDDR5X latency on
+            # low-row decode (M=2..15), while 2-stage packed FP4 fits 2 CTAs/SM
+            # on M==1 and M>=16 where occupancy wins.
             kernels["decode_w13_1bit"] = prepare.call(
+                w13_fused_swiglu_1bit,
+                2 * inter,
+                hidden,
+                topk=topk,
+                block_M=self.decode_block_M,
+                block_N=self.block_N,
+                num_stages=self.num_stages,
+                swiglu_limit=self.swiglu_limit,
+                slot_map=self.slot_map,
+                packed_b=False,
+            )
+            kernels["decode_w13_1bit_m1"] = prepare.call(
                 w13_fused_swiglu_1bit,
                 2 * inter,
                 hidden,
@@ -8521,8 +8539,8 @@ class MoeExpertsV41Plan:
                 num_stages=2,
                 swiglu_limit=self.swiglu_limit,
                 slot_map=self.slot_map,
+                packed_b=True,
             )
-            kernels["decode_w13_1bit_m1"] = kernels["decode_w13_1bit"]
             # Long-K TP1 (I=2304, 18 full 128-K blocks) benefits from 3-stage TMA
             # pipelining in w2_fused_combine_1bit (0 spills, 0-ULP); shorter-K ranks
             # (TP2..TP8) stay on 2 stages.
@@ -9120,7 +9138,6 @@ class MoeExpertsV41Plan:
 
         if (
             2 <= rows <= 3
-            and not callable(shared)
             and self.has_mega_decode_1bit
             and hasattr(self, "decode_mega_1bit")
         ):
@@ -9222,7 +9239,11 @@ class MoeExpertsV41Plan:
             )
             return out
 
-        w13_kernel = self.decode_w13_1bit
+        w13_kernel = (
+            self.decode_w13_1bit_m1
+            if (rows == 1 or rows >= 16) and hasattr(self, "decode_w13_1bit_m1")
+            else self.decode_w13_1bit
+        )
         w13_kernel(
             x_vals,
             x_words,

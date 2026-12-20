@@ -386,7 +386,7 @@ def ssh_options() -> list[str]:
     ]
 
 
-def run_ssh(nodes: dict, node: dict, *command: str) -> subprocess.CompletedProcess[str]:
+def run_ssh(nodes: dict, node: dict, *command: str, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             "ssh",
@@ -394,6 +394,7 @@ def run_ssh(nodes: dict, node: dict, *command: str) -> subprocess.CompletedProce
             ssh_target(nodes, node),
             shlex.join(command),
         ],
+        timeout=timeout,
         text=True,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

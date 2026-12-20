@@ -984,6 +984,9 @@ class DSparkDeepseekV4Model(nn.Module):
         if (
             len(self.layers) == 3
             and len(kv_raws) == 3
+            and all(
+                getattr(layer.attn, "n_local_heads", 1) > 0 for layer in self.layers
+            )
             and all(s is not None and s.dtype == slot_list[0].dtype for s in slot_list)
             and all(
                 hasattr(layer.attn, "insert_raw_context_kv")
@@ -1037,6 +1040,8 @@ class DSparkDeepseekV4Model(nn.Module):
             if slot_mapping is None:
                 continue
             attn = self.layers[idx].attn
+            if getattr(attn, "n_local_heads", 1) <= 0:
+                continue
             if hasattr(attn, "insert_raw_context_kv"):
                 attn.insert_raw_context_kv(kv_raw, context_positions, slot_mapping)
             else:
@@ -1845,7 +1850,6 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
         active_kv_layers = [
             (idx, _context_kv_projection(layer.attn))
             for idx, layer in enumerate(self.model.layers)
-            if getattr(layer.attn, "n_local_heads", 1) > 0
         ]
         self.model._context_kv_layer_indices = tuple(
             idx for idx, _ in active_kv_layers

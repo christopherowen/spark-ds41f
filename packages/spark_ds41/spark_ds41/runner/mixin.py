@@ -1560,19 +1560,10 @@ class SparkModelRunnerMixin:
     def _coupled_verification_available(self) -> bool:
         cached = getattr(self, "_coupled_verification", None)
         if cached is None:
-            from spark_ds41.turbo import get_turbo_config
+            from spark_ds41.tilelang.vocab import is_cert_sampled_enabled
 
-            tcfg = get_turbo_config(getattr(self, "vllm_config", None))
-            want_coupled = bool(
-                tcfg.enabled
-                and (
-                    tcfg.speculative.cert_sampled
-                    or tcfg.speculative.gcouple_scale is not None
-                )
-            )
             cached = bool(
-                want_coupled
-                and self._greedy_verification_available()
+                self._greedy_verification_available()
                 and self.rejection_sampler is not None
                 and hasattr(self.speculator, "_coupled_temperature")
                 and getattr(self.speculator, "draft_logits", None) is None
@@ -1580,12 +1571,11 @@ class SparkModelRunnerMixin:
                 and not getattr(self.sampler, "use_fp64_gumbel", False)
             )
             self._coupled_verification = cached
-            if want_coupled:
-                logger.info(
-                    "Coupled Gumbel-Max verification from vocabulary shards (CERT=2=%s): %s",
-                    "on" if tcfg.speculative.cert_sampled else "off",
-                    "on" if cached else "off",
-                )
+            logger.info(
+                "Coupled Gumbel-Max verification from vocabulary shards (CERT=2=%s): %s",
+                "on" if is_cert_sampled_enabled() else "off",
+                "on" if cached else "off",
+            )
         return cached
 
     def declare_step_kernels(self) -> None:
@@ -2444,25 +2434,16 @@ class SparkModelRunnerMixin:
         num_draft_tokens: int,
         has_structured_output: bool,
     ) -> bool:
-        """Whether a batch with at least one ``turbo`` request and at least one
-        ``T > 0`` request qualifies for Coupled Gumbel-Max / ``CERT=2`` screened
-        verification (clean fallback on ``top_p < 1``, ``top_k > 0``, ``min_p > 0``,
-        penalties, grammar, or logprobs; pure stock batches stay on stock paths)."""
+        """Whether a batch routes through Coupled Gumbel-Max verification
+        (lossless scale=1.0, CERT=2, relax=False for stock T > 0 batches;
+        turbo T > 0 uses configured gcouple_scale while turbo T == 0 in mixed
+        batches retains guarded near-tie relaxation; requires no top_p/top_k/
+        penalties, grammar, or logprobs)."""
         if (
             has_structured_output
             or num_reqs == 0
             or num_draft_tokens == 0
             or not self._coupled_verification_available()
-        ):
-            return False
-        ms = getattr(self, "model_state", None)
-        tcfg = getattr(ms, "_turbo_cfg", None)
-        turbo_ids = getattr(ms, "_turbo_req_ids", None)
-        if (
-            tcfg is None
-            or not tcfg.enabled
-            or not turbo_ids
-            or turbo_ids.isdisjoint(req_ids)
         ):
             return False
         assert self.sampler is not None

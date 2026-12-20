@@ -41,12 +41,12 @@ from .gemm import bf16_gemm, bf16_gemm_decode
 
 def is_cert_sampled_enabled() -> bool:
     """Whether ``CERT=2`` Cauchy-Schwarz ``W_q`` screening for Coupled Gumbel-Max is
-    enabled via typed ``turbo.speculative.cert_sampled`` (default off when ``turbo``
-    is disabled)."""
+    enabled (lossless 0-ULP default on for stock ``T > 0`` batches; configurable
+    via typed ``turbo.speculative.cert_sampled`` when ``turbo`` is enabled)."""
     from spark_ds41.turbo import get_turbo_config
 
     tcfg = get_turbo_config()
-    return bool(tcfg.enabled and tcfg.speculative.cert_sampled)
+    return bool(tcfg.speculative.cert_sampled) if tcfg.enabled else True
 
 
 def cert_max_rows() -> int:

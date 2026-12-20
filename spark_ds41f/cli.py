@@ -129,8 +129,17 @@ def parser() -> argparse.ArgumentParser:
     cluster_stop = cluster_commands.add_parser(
         "stop", help="stop the exact promoted container on every node"
     )
-    cluster_stop.add_argument(
+    stop_mode = cluster_stop.add_mutually_exclusive_group()
+    stop_mode.add_argument(
         "--remove", action="store_true", help="remove stopped containers as well"
+    )
+    stop_mode.add_argument(
+        "--orphaned", action="store_true",
+        help="stop only surviving workers of a confirmed failed head, keeping all containers",
+    )
+    stop_mode.add_argument(
+        "--watch-orphans", action="store_true",
+        help="with --apply, watch one healthy launch in the foreground and clean up on a confirmed head crash",
     )
     cluster_stop.add_argument(
         "--apply", action="store_true", help="perform the planned coordinated stop"

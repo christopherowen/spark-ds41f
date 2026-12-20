@@ -1,5 +1,5 @@
 {
-  "notes": "Pure-TileLang stack r13 on tp2-direct (dgx1..dgx2): fail-closed SparkNet RoCE-only (VLLM_DISABLE_PYNCCL=1, 160 MiB DirectMesh, 4 MiB max collective), dyn-draft7 (5<->7), page-aligned 8K prefill (mnbt=8224, lptt=8192), ced.prefix_extend, turbo+ultra selectors, kv_offload spark_nvme, c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=10920, half_life=128, lookahead_topk=4, c86 adaptive verification.",
+  "notes": "Pure-TileLang stack r13 on tp2-direct (dgx1..dgx2): 1M-context (1,048,576 tokens) 8-stream profile, fail-closed SparkNet RoCE-only (VLLM_DISABLE_PYNCCL=1, 320 MiB DirectMesh, 16 MiB max collective), dyn-draft7 (5<->7), page-aligned 16K prefill (mnbt=16448, lptt=16384), 3.00 GiB/rank GPU KV + 128 GiB/rank leaf-first NVMe KV ring, ced.prefix_extend, turbo+ultra selectors, c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=10800, half_life=128, lookahead_topk=4, prefill_protect_rows=64, c86 adaptive verification.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp2-direct"
@@ -7,9 +7,10 @@
   "set": {
     "upstreams_config": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
     "expert_offload": {
-      "global_slots": 10920,
+      "global_slots": 10800,
       "half_life": 128,
-      "lookahead_topk": 4
+      "lookahead_topk": 4,
+      "prefill_protect_rows": 64
     },
     "speculative": {
       "adaptive_verification_row_cost": 0.1,
@@ -18,20 +19,21 @@
       "dead_rows_tau": 0.25
     },
     "environment": {
-      "SPARKNET_ROCE_DIRECT_MESH_MB": "160",
+      "SPARKNET_ROCE_DIRECT_MESH_MB": "320",
       "VLLM_DISABLE_PYNCCL": "1",
       "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
-      "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "4194304",
+      "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "16777216",
       "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "4194304",
       "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "2097152"
     },
     "container": {
-      "image": "spark-ds41f:exp-tilelang-prefill-r13z2",
+      "image": "spark-ds41f:exp-tilelang-prefill-r13z4",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "d655760e5fa324973e01ccaf334daa981091d16f9873aa5da2971f2561b8e402",
+        "local.spark-ds41f.spark_ds41.tree": "620803f7c61fd430fbda243dd7ae5bafcf8b56770acb061ead5ad7fd8f5241fa",
         "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
         "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
-        "local.spark-ds41f.vllm.tree": "71a025b428d3b5456872afc316da9dc77b875ce1"
+        "local.spark-ds41f.vllm.tree": "b0122e7f309f1de6787af129ca44d980e2c34e45",
+        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217"
       }
     },
     "l2_prefetch": {
@@ -58,8 +60,12 @@
       }
     },
     "sizing": {
-      "renderer_num_workers": "auto",
-      "max_num_batched_tokens": 8224
+      "max_model_len": 1048576,
+      "max_num_seqs": 8,
+      "max_num_batched_tokens": 16448,
+      "kv_cache_memory_bytes": 3221225472,
+      "prefix_cache_retention_interval": 1024,
+      "renderer_num_workers": "auto"
     },
     "host": {
       "display_carveout_weights": true
@@ -73,8 +79,12 @@
     "kv_offload": {
       "enabled": true,
       "backend": "spark_nvme",
-      "capacity_gb": 64,
-      "min_offload_tokens": 4096
+      "capacity_gb": 128,
+      "min_offload_tokens": 1024,
+      "read_qd": 32,
+      "write_qd": 2,
+      "eviction_policy": "leaf_first",
+      "defer_stores_during_expert_io": true
     },
     "turbo": true,
     "ced": {

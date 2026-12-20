@@ -2762,6 +2762,7 @@ class ExpertSlotCache:
         out: torch.Tensor | None,
         workspace: torch.Tensor | None,
         shared,
+        direct_roce=None,
     ):
         """Single-pass LBA-sorted expert-outer prefill streaming.
 
@@ -2949,7 +2950,13 @@ class ExpertSlotCache:
 
             return combine_stripped
         if out is not None:
-            return last_dispatch.combine(y_all, combine_layout, out, shared=shared)
+            return last_dispatch.combine(
+                y_all,
+                combine_layout,
+                out,
+                shared=shared,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
+            )
 
         def combine(start: int, stop: int, rows_out: torch.Tensor) -> None:
             last_dispatch.combine(
@@ -2968,6 +2975,7 @@ class ExpertSlotCache:
         out: torch.Tensor | None,
         workspace: torch.Tensor | None,
         shared,
+        direct_roce=None,
     ):
         """Overlap resident hit experts and ``shared`` on the GPU with ``w13``
         NVMe DMA for cold/in-flight misses, with zero D2H synchronizations and
@@ -3003,6 +3011,7 @@ class ExpertSlotCache:
                 shared=shared,
                 expert_to_slot=self.expert_to_slot_gpu,
                 wait_w2=wait_w2,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
 
         # Write _batch_mask_host once (safe: topk_ids.cpu() already synced GPU).
@@ -3134,7 +3143,13 @@ class ExpertSlotCache:
             "layout_weights": layout1["layout_weights"],
         }
         if out is not None:
-            return dispatch1.combine(y_all, combine_layout, out, shared=shared)
+            return dispatch1.combine(
+                y_all,
+                combine_layout,
+                out,
+                shared=shared,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
+            )
 
         def combine(start: int, stop: int, rows_out: torch.Tensor) -> None:
             dispatch1.combine(
@@ -3233,6 +3248,7 @@ class ExpertSlotCache:
                     shared=shared,
                     expert_to_slot=self.expert_to_slot_gpu,
                     wait_w2=None,
+                    **({"direct_roce": direct_roce} if direct_roce is not None else {}),
                 )
                 if not is_prefill:
                     self._submit_next_lookahead(
@@ -3246,7 +3262,15 @@ class ExpertSlotCache:
             if non_static_count <= self.dynamic_slots:
                 if not is_prefill and getattr(self, "_resident_first_decode", False):
                     res = self._run_resident_first_decode(
-                        plan, x, topk_ids, topk_weights, uniq, out, workspace, shared
+                        plan,
+                        x,
+                        topk_ids,
+                        topk_weights,
+                        uniq,
+                        out,
+                        workspace,
+                        shared,
+                        direct_roce=direct_roce,
                     )
                 else:
                     wait_w2 = self.ensure_active(uniq.tolist(), is_prefill=is_prefill)
@@ -3312,7 +3336,15 @@ class ExpertSlotCache:
                 return res
             if getattr(self, "_expert_centric_prefill", False):
                 return self._run_expert_centric_prefill(
-                    plan, x, topk_ids, topk_weights, uniq, out, workspace, shared
+                    plan,
+                    x,
+                    topk_ids,
+                    topk_weights,
+                    uniq,
+                    out,
+                    workspace,
+                    shared,
+                    direct_roce=direct_roce,
                 )
 
         windows = self._partition_windows(topk_ids_np)
@@ -7176,6 +7208,9 @@ class PooledLayerSlotView:
             }
             if use_stripped:
                 assert y_strips is not None
+                assert direct_roce is None, (
+                    "multi-strip combine cannot ring direct_roce num_strips times"
+                )
                 if out is not None:
                     for strip_idx in range(plan.num_strips):
                         last_dispatch.combine(
@@ -7184,11 +7219,6 @@ class PooledLayerSlotView:
                             out,
                             shared=shared,
                             col_offset=strip_idx * plan.strip_cols,
-                            **(
-                                {"direct_roce": direct_roce}
-                                if direct_roce is not None
-                                else {}
-                            ),
                         )
                     return out
 

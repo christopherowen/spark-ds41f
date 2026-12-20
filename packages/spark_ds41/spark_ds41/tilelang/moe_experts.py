@@ -744,6 +744,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                 direct_handle is not None
                 and not self.defer_combine
                 and not getattr(slot_cache, "nowait_decode", False)
+                and not self._plan._uses_column_strips(int(topk_ids.shape[0]))
             )
             if (
                 not self.defer_combine
