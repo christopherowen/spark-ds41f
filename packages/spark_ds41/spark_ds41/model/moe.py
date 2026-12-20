@@ -1198,47 +1198,11 @@ class DeepseekV4MoE(nn.Module):
             # without registering a duplicate nn.Module child.
             object.__setattr__(self.experts.routed_experts, "_router_ref", router)
         # Upgrade shared_experts overlap stream to high priority so small-M
-        # shared GEMMs preempt routed MoE wave-2 CTAs without stalling combine,
-        # and attach a 1-word GPU readiness flag so mega_decode_moe_1bit can
-        # overlap W13+SwiGLU with shared_experts and poll only in the W2 combine.
+        # shared GEMMs preempt routed MoE wave-2 CTAs without stalling combine.
         _se = getattr(self.experts, "_shared_experts", None)
         _se_stream = getattr(_se, "_stream", None)
         if _se_stream is not None and torch.cuda.is_available():
-            import types
-            from spark_ds41.tilelang.moe import _signal_u32_release
-
             _se._stream = torch.cuda.Stream(device=_se_stream.device, priority=-1)
-            _se._spark_ready_flag = torch.zeros(
-                (1,), dtype=torch.uint32, device=_se_stream.device
-            )
-            _se._spark_flag_armed = False
-            _se._spark_consumed_by_mega = False
-            _orig_maybe_async = _se.maybe_forward_async
-            _orig_wait = _se.wait
-
-            def _wrapped_maybe_forward_async(self_se, shared_experts_input):
-                self_se._spark_consumed_by_mega = False
-                self_se._spark_flag_armed = False
-                started = _orig_maybe_async(shared_experts_input)
-                if started:
-                    idx = self_se._output_idx
-                    with torch.cuda.stream(self_se._stream):
-                        _signal_u32_release()(self_se._spark_ready_flag)
-                        self_se._output_ready_event[idx].record(self_se._stream)
-                    self_se._spark_flag_armed = True
-                return started
-
-            def _wrapped_wait(self_se):
-                _orig_wait()
-                if self_se._spark_flag_armed and not self_se._spark_consumed_by_mega:
-                    self_se._spark_ready_flag.zero_()
-                self_se._spark_flag_armed = False
-                self_se._spark_consumed_by_mega = False
-
-            _se.maybe_forward_async = types.MethodType(
-                _wrapped_maybe_forward_async, _se
-            )
-            _se.wait = types.MethodType(_wrapped_wait, _se)
         self.n_local_physical_experts = self.experts.routed_experts.local_num_experts
         self.n_local_experts = self.n_local_physical_experts
         from spark_ds41.model.placement import resolve_moe_shard_rank

@@ -4494,9 +4494,7 @@ __device__ __forceinline__ int tl_w2_write_dead_rows(
     int M,
     int bx,
     int hidden,
-    int has_shared,
-    const uint32_t* __restrict__ shared_ready = nullptr,
-    int wait_shared = 0) {
+    int has_shared) {
   const int tx = (int)threadIdx.x;
   const int col = bx * 128 + tx;
   const uint16_t* sh = reinterpret_cast<const uint16_t*>(shared_bf16);
@@ -4523,18 +4521,6 @@ __device__ __forceinline__ int tl_w2_write_dead_rows(
     __syncthreads();
     const int n_dead = sm_buf[0];
     total_dead += n_dead;
-    if (n_dead > 0 && has_shared && wait_shared && shared_ready != nullptr) {
-      if (tx == 0) {
-        uint32_t ready_v = 0u;
-        do {
-          asm volatile("ld.acquire.gpu.u32 %0, [%1];"
-                       : "=r"(ready_v)
-                       : "l"(shared_ready)
-                       : "memory");
-        } while (ready_v == 0u);
-      }
-      __syncthreads();
-    }
     for (int i = 0; i < n_dead; ++i) {
       const int dtok = sm_buf[1 + i];
       if (has_shared) {
@@ -4564,9 +4550,7 @@ __device__ __forceinline__ int tl_w2_fused_combine_epilogue(
     int bx,
     int n_slabs,
     int hidden,
-    int has_shared,
-    const uint32_t* __restrict__ shared_ready = nullptr,
-    int wait_shared = 0) {
+    int has_shared) {
   const int tx = (int)threadIdx.x;
   const uint16_t* c_sm = reinterpret_cast<const uint16_t*>(c_smem_bf16);
   uint16_t* scr = reinterpret_cast<uint16_t*>(scratch_bf16);
@@ -4622,18 +4606,6 @@ __device__ __forceinline__ int tl_w2_fused_combine_epilogue(
   int any_last = 0;
   for (int r = 0; r < n_valid; ++r) any_last |= sm_last_mask[r];
   if (any_last) {
-    if (has_shared && wait_shared && shared_ready != nullptr) {
-      if (tx == 0) {
-        uint32_t ready_v = 0u;
-        do {
-          asm volatile("ld.acquire.gpu.u32 %0, [%1];"
-                       : "=r"(ready_v)
-                       : "l"(shared_ready)
-                       : "memory");
-        } while (ready_v == 0u);
-      }
-      __syncthreads();
-    }
     asm volatile("fence.acq_rel.gpu;" ::: "memory");
   }
 
@@ -4782,9 +4754,7 @@ __device__ __forceinline__ void tl_m_cleanup_if_last(
     uint32_t* exp_done,
     uint32_t* ready_q,
     int num_tiles,
-    int grid_size,
-    uint32_t* shared_ready = nullptr,
-    int wait_shared = 0) {
+    int grid_size) {
   __syncthreads();
   __shared__ int is_last;
   const int tx = (int)threadIdx.x;
@@ -4795,9 +4765,6 @@ __device__ __forceinline__ void tl_m_cleanup_if_last(
   __syncthreads();
   if (is_last) {
     if (tx < 4) ctrl[tx] = 0u;
-    if (wait_shared && shared_ready != nullptr && tx == 0) {
-      asm volatile("st.release.gpu.u32 [%0], 0;" :: "l"(shared_ready) : "memory");
-    }
     for (int i = tx; i < num_tiles; i += 128) {
       exp_done[i] = 0u;
       ready_q[i] = 0u;
@@ -4838,9 +4805,7 @@ __device__ __forceinline__ uint32_t tl_m_cleanup_and_roce_doorbell(
     roce_byte* roce_ctrl,
     uint32_t nbytes,
     uint32_t seq,
-    int* rung,
-    uint32_t* shared_ready = nullptr,
-    int wait_shared = 0) {
+    int* rung) {
   __syncthreads();
   __shared__ int is_last;
   const int tx = (int)threadIdx.x;
@@ -4855,9 +4820,6 @@ __device__ __forceinline__ uint32_t tl_m_cleanup_and_roce_doorbell(
   __syncthreads();
   if (is_last) {
     if (tx < 4) ctrl[tx] = 0u;
-    if (wait_shared && shared_ready != nullptr && tx == 0) {
-      asm volatile("st.release.gpu.u32 [%0], 0;" :: "l"(shared_ready) : "memory");
-    }
     for (int i = tx; i < num_tiles; i += 128) {
       exp_done[i] = 0u;
       ready_q[i] = 0u;
@@ -6110,8 +6072,6 @@ def _mega_decode_moe_1bit_impl(
         Shared,
         Out,
         has_shared,
-        SharedReady,
-        wait_shared,
         counters,
         region_base,
         send_off,
@@ -6846,8 +6806,6 @@ def _mega_decode_moe_1bit_impl(
                                         n_slabs_2,
                                         H,
                                         has_shared,
-                                        T.address_of(SharedReady[0]),
-                                        wait_shared,
                                     )
                                 else:
                                     T.call_extern(
@@ -6865,8 +6823,6 @@ def _mega_decode_moe_1bit_impl(
                                         n_slabs_2,
                                         H,
                                         has_shared,
-                                        T.address_of(SharedReady[0]),
-                                        wait_shared,
                                     )
 
                 # Write any dead rows (all topk_ids == -1) across all H slabs.
@@ -6892,8 +6848,6 @@ def _mega_decode_moe_1bit_impl(
                                 bx_d,
                                 H,
                                 has_shared,
-                                T.address_of(SharedReady[0]),
-                                wait_shared,
                             )
                         else:
                             T.call_extern(
@@ -6907,8 +6861,6 @@ def _mega_decode_moe_1bit_impl(
                                 bx_d,
                                 H,
                                 has_shared,
-                                T.address_of(SharedReady[0]),
-                                wait_shared,
                             )
 
                 # Last exiting CTA fires RDMA doorbell immediately, then resets Ctrl, ExpDone, ReadyQ.
@@ -6931,8 +6883,6 @@ def _mega_decode_moe_1bit_impl(
                         T.cast(M * H * 2, T.uint32),
                         s_seq[0],
                         T.address_of(counters[rung_index]),
-                        T.address_of(SharedReady[0]),
-                        wait_shared,
                     )
                     if last_m != T.uint32(0):
                         pdl.trigger()
@@ -6945,8 +6895,6 @@ def _mega_decode_moe_1bit_impl(
                         T.address_of(ReadyQ[0]),
                         num_tiles,
                         num_sms,
-                        T.address_of(SharedReady[0]),
-                        wait_shared,
                     )
 
     if use_roce:
@@ -6982,8 +6930,6 @@ def _mega_decode_moe_1bit_impl(
                 ReadyQ: T.Tensor((tiles,), T.uint32),
                 Shared: T.Tensor((M, H), T.bfloat16),
                 has_shared: T.int32,
-                SharedReady: T.Tensor((1,), T.uint32),
-                wait_shared: T.int32,
                 counters: T.Tensor((n_counters,), T.int32),
                 region_base: T.int64,
                 send_off: T.int32,
@@ -7022,8 +6968,6 @@ def _mega_decode_moe_1bit_impl(
                     Shared,
                     None,
                     has_shared,
-                    SharedReady,
-                    wait_shared,
                     counters,
                     region_base,
                     send_off,
@@ -7064,8 +7008,6 @@ def _mega_decode_moe_1bit_impl(
                 ReadyQ: T.Tensor((tiles,), T.uint32),
                 Shared: T.Tensor((M, H), T.bfloat16),
                 has_shared: T.int32,
-                SharedReady: T.Tensor((1,), T.uint32),
-                wait_shared: T.int32,
                 counters: T.Tensor((n_counters,), T.int32),
                 region_base: T.int64,
                 send_off: T.int32,
@@ -7104,8 +7046,6 @@ def _mega_decode_moe_1bit_impl(
                     Shared,
                     None,
                     has_shared,
-                    SharedReady,
-                    wait_shared,
                     counters,
                     region_base,
                     send_off,
@@ -7150,8 +7090,6 @@ def _mega_decode_moe_1bit_impl(
             Shared: T.Tensor((M, H), T.bfloat16),
             Out: T.Tensor((M, H), T.bfloat16),
             has_shared: T.int32,
-            SharedReady: T.Tensor((1,), T.uint32),
-            wait_shared: T.int32,
         ):
             body(
                 A,
@@ -7183,8 +7121,6 @@ def _mega_decode_moe_1bit_impl(
                 Shared,
                 Out,
                 has_shared,
-                SharedReady,
-                wait_shared,
                 None,
                 None,
                 None,
@@ -7226,8 +7162,6 @@ def _mega_decode_moe_1bit_impl(
             Shared: T.Tensor((M, H), T.bfloat16),
             Out: T.Tensor((M, H), T.bfloat16),
             has_shared: T.int32,
-            SharedReady: T.Tensor((1,), T.uint32),
-            wait_shared: T.int32,
         ):
             body(
                 A,
@@ -7259,8 +7193,6 @@ def _mega_decode_moe_1bit_impl(
                 Shared,
                 Out,
                 has_shared,
-                SharedReady,
-                wait_shared,
                 None,
                 None,
                 None,
@@ -7271,39 +7203,6 @@ def _mega_decode_moe_1bit_impl(
             )
 
     return moe_mega_decode_1bit
-
-
-@tilelang.jit(
-    pass_configs={
-        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
-        tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
-        tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
-    },
-)
-def signal_u32_release_kernel():
-    """1-thread GPU-scope release store setting ``flag[0] = 1`` for cross-stream readiness."""
-    header = r"""
-__device__ __forceinline__ void tl_signal_u32_release_one(uint32_t* ptr) {
-  asm volatile("st.release.gpu.u32 [%0], 1;" :: "l"(ptr) : "memory");
-}
-"""
-
-    @T.prim_func
-    def signal_u32_release(flag: T.Tensor((1,), T.uint32)):
-        with T.Kernel(1, threads=32) as _:
-            T.import_source(header)
-            tx = T.get_thread_binding()
-            if tx == 0:
-                T.call_extern(
-                    "handle", "tl_signal_u32_release_one", T.address_of(flag[0])
-                )
-
-    return signal_u32_release
-
-
-@cache
-def _signal_u32_release():
-    return signal_u32_release_kernel()
 
 
 @tilelang.jit(
@@ -8308,7 +8207,7 @@ class MoeExpertsV41Plan:
             else 0
         )
         ws_n_blocks = (2 * inter) // ws_bn if ws_bn > 0 else 0
-        ws_tall_swizzle = 6
+        ws_tall_swizzle = 12
         kernels = {}
         for prefix, block_M, late, swizzle in tiers:
             down_stages = (
@@ -8733,8 +8632,6 @@ class MoeExpertsV41Plan:
                 from spark_ds41.tilelang.expert_offload import expert_offload_calls
 
                 out.extend(expert_offload_calls())
-            if self.has_mega_decode_1bit:
-                out.append(prepare.call(signal_u32_release_kernel))
             return out
 
         def bind() -> None:
@@ -8752,7 +8649,7 @@ class MoeExpertsV41Plan:
                 dev = torch.device("cuda", torch.cuda.current_device())
                 self._ensure_decode_1bit_buffers(
                     self._default_decode_rows_cap(),
-                    layout_tiles(16, self.topk, self.decode_block_M, self.num_experts),
+                    layout_tiles(3, self.topk, self.decode_block_M, self.num_experts),
                     dev,
                 )
 
@@ -9177,28 +9074,12 @@ class MoeExpertsV41Plan:
             exc_data2 = dummy_exc
 
         if (
-            2 <= rows <= 16
+            (2 <= rows <= 3 or (2 <= rows <= 16 and not callable(shared)))
             and self.has_mega_decode_1bit
             and hasattr(self, "decode_mega_1bit")
         ):
-            wait_sh = 0
-            sh_ready = self._decode_dummy_exc
             if callable(shared):
-                se_owner = getattr(shared, "__self__", None)
-                se_flag = getattr(se_owner, "_spark_ready_flag", None)
-                if se_flag is not None and getattr(se_owner, "_spark_flag_armed", False):
-                    se_out = se_owner.peek_output()
-                    if se_out is not None:
-                        se_out.record_stream(torch.cuda.current_stream(dev))
-                        se_owner._spark_consumed_by_mega = True
-                        se_owner._spark_flag_armed = False
-                        shared = se_out
-                        sh_ready = se_flag
-                        wait_sh = 1
-                    else:
-                        shared = shared()
-                else:
-                    shared = shared()
+                shared = shared()
             has_sh = 1 if shared is not None else 0
             sh_buf = shared[:rows] if shared is not None else out[:rows]
             w2_tail_args = (bt2,) if bt2 is not None else ()
@@ -9252,8 +9133,6 @@ class MoeExpertsV41Plan:
                     self._decode_ready_q[:tiles],
                     sh_buf,
                     has_sh,
-                    sh_ready,
-                    wait_sh,
                     direct_roce.counters,
                     int(direct_roce.region_base),
                     int(direct_roce.send_off),
@@ -9294,8 +9173,6 @@ class MoeExpertsV41Plan:
                 sh_buf,
                 out,
                 has_sh,
-                sh_ready,
-                wait_sh,
             )
             return out
 
