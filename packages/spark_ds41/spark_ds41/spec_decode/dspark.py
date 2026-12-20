@@ -302,7 +302,9 @@ class DSparkSpeculator(DFlashSpeculator):
         self._base_draft_steps = min(
             _DYNAMIC_BASE_DRAFT_STEPS, self.num_speculative_steps
         )
-        self._coupled_temperature = torch.zeros_like(self.temperature)
+        self._coupled_temperature = torch.zeros(
+            self.max_num_reqs, dtype=torch.float32, device=device
+        )
         self._dynamic_max_wide_reqs = min(_DYNAMIC_MAX_WIDE_REQS, self.max_num_reqs)
         self._slot_accept_streak = np.zeros(self.max_num_reqs, dtype=np.int32)
         self._slot_wide_draft = np.zeros(self.max_num_reqs, dtype=np.bool_)

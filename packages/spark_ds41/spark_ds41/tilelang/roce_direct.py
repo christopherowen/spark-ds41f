@@ -88,19 +88,48 @@ def direct_spec_from_handle(handle: Any) -> DirectRoceSpec:
     )
 
 
+_ROCE_STAGE_EPILOGUE_HELPER = r"""
+static __device__ __forceinline__ uint32_t tl_roce_stage_epilogue_last(
+    void* counters_base_v,
+    int stage_index,
+    int rung_index,
+    uint32_t total_ctas,
+    int64_t ctrl_addr,
+    uint32_t nbytes,
+    uint32_t seq) {
+  uint32_t* counters = reinterpret_cast<uint32_t*>(counters_base_v);
+  uint32_t* stage_counter = counters + stage_index;
+  uint32_t* rung = counters + rung_index;
+  roce_fence_acq_rel_gpu();
+  if (total_ctas > 1u) {
+    const uint32_t target = total_ctas - 1u;
+    const uint32_t prior = roce_atomic_inc_acq_rel_gpu_u32(stage_counter, target);
+    if (prior != target) return 0u;
+  }
+  roce_doorbell_anygrid(
+      stage_counter, 1u, roce_ptr(ctrl_addr), nbytes, seq, rung);
+  return 1u;
+}
+"""
+
+
 def render_direct_source(spec: DirectRoceSpec) -> str:
     """Render SparkNet's one-shot device header for ``spec``."""
     from sparknet.oneshot._device import render_source
 
-    return render_source(
-        world_size=spec.world,
-        rank=spec.rank,
-        slots=spec.slots,
-        flag_stride=spec.flag_stride,
-        hca_count=spec.lanes,
-        neighbor_lanes=spec.neighbor_lanes,
-        ring4=spec.ring4,
-        single_lane_max_bytes=spec.single_lane_max_bytes,
+    return (
+        render_source(
+            world_size=spec.world,
+            rank=spec.rank,
+            slots=spec.slots,
+            flag_stride=spec.flag_stride,
+            hca_count=spec.lanes,
+            neighbor_lanes=spec.neighbor_lanes,
+            ring4=spec.ring4,
+            single_lane_max_bytes=spec.single_lane_max_bytes,
+        )
+        + "\n"
+        + _ROCE_STAGE_EPILOGUE_HELPER
     )
 
 
@@ -163,47 +192,21 @@ def roce_stage_epilogue(
     """
     T.sync_threads()
     if tx == 0:
-        T.call_extern("roce_fence_acq_rel_gpu", dtype="handle")
-        if total_ctas <= 1:
+        if (
             T.call_extern(
-                "roce_doorbell_anygrid",
-                T.address_of(counters[stage_index]),
-                T.uint32(1),
-                T.call_extern(
-                    "roce_ptr",
-                    region_base + T.cast(ctrl_off, T.int64),
-                    dtype="handle",
-                ),
+                "tl_roce_stage_epilogue_last",
+                T.address_of(counters[0]),
+                stage_index,
+                rung_index,
+                T.cast(total_ctas, T.uint32),
+                region_base + T.cast(ctrl_off, T.int64),
                 T.cast(nbytes, T.uint32),
                 seq,
-                T.address_of(counters[rung_index]),
                 dtype=T.uint32,
             )
+            != T.uint32(0)
+        ):
             pdl.trigger()
-        else:
-            prior = T.alloc_var(T.uint32)
-            prior = T.call_extern(
-                "roce_atomic_inc_acq_rel_gpu_u32",
-                T.address_of(counters[stage_index]),
-                T.cast(total_ctas - 1, T.uint32),
-                dtype=T.uint32,
-            )
-            if prior == T.cast(total_ctas - 1, T.uint32):
-                T.call_extern(
-                    "roce_doorbell_anygrid",
-                    T.address_of(counters[stage_index]),
-                    T.uint32(1),
-                    T.call_extern(
-                        "roce_ptr",
-                        region_base + T.cast(ctrl_off, T.int64),
-                        dtype="handle",
-                    ),
-                    T.cast(nbytes, T.uint32),
-                    seq,
-                    T.address_of(counters[rung_index]),
-                    dtype=T.uint32,
-                )
-                pdl.trigger()
 
 
 @tilelang.jit(
