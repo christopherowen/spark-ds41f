@@ -7837,14 +7837,20 @@ class MoeExpertsV41Plan:
             and self.prefill_block_M > self.block_M
             and self._has_prefill_tiles()
             and self._has_swiglu_fusion()
-            and tall_min_routes > prefill_min_routes
+            and tall_min_routes > mid_min_routes
             and (max_routes is None or max_routes >= tall_min_routes)
         )
+        if has_tall and tall_min_routes <= prefill_min_routes:
+            mid_max_routes = (
+                tall_min_routes - 1
+                if mid_max_routes is None
+                else min(mid_max_routes, tall_min_routes - 1)
+            )
         prefill_max_routes = (
             (
-                tall_min_routes - 1
+                max(prefill_min_routes, tall_min_routes - 1)
                 if max_routes is None
-                else min(max_routes, tall_min_routes - 1)
+                else min(max_routes, max(prefill_min_routes, tall_min_routes - 1))
             )
             if has_tall
             else max_routes
@@ -8727,7 +8733,11 @@ class MoeExpertsV41Plan:
             else:
                 prev_unstripped_equiv = 0
             if dispatch.route_output:
-                prev_dispatch = self.prefill_dispatch[idx_dtype]
+                prev_dispatch = (
+                    self.dispatch[idx_dtype]
+                    if TALL_PREFILL_ROWS * self.topk <= self.prefill_min_routes
+                    else self.prefill_dispatch[idx_dtype]
+                )
                 prev_64_rows = (
                     prev_dispatch.tiles(TALL_PREFILL_ROWS - 1) * prev_dispatch.block_M
                 )
@@ -8739,10 +8749,13 @@ class MoeExpertsV41Plan:
             bf16_rows = layout_rows
             if dispatch.route_output:
                 assert fused
-                # Size the BF16 output buffer to also accommodate 8,191-row padded
-                # 64-row prefill calls when max_num_tokens sits near the 8,192 tier
-                # transition; at >= 12,214 rows this floor vanishes completely.
-                prev_dispatch = self.prefill_dispatch[idx_dtype]
+                # Size the BF16 output buffer to also accommodate padded calls
+                # right below TALL_PREFILL_ROWS.
+                prev_dispatch = (
+                    self.dispatch[idx_dtype]
+                    if TALL_PREFILL_ROWS * self.topk <= self.prefill_min_routes
+                    else self.prefill_dispatch[idx_dtype]
+                )
                 prev_64_rows = (
                     prev_dispatch.tiles(TALL_PREFILL_ROWS - 1) * prev_dispatch.block_M
                 )
