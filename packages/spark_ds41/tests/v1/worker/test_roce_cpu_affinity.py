@@ -147,7 +147,7 @@ def test_partition_gb10_multi_node_default_isolates_cluster1_l3(
     assert plan.engine_core_cpus == (17,)
     assert plan.ipc_cpus == (15,)
     assert plan.pp_proxy_cpus == ()
-    assert plan.engram_cpus == (5,)
+    assert plan.engram_cpus == (5, 6, 7, 8)
     assert plan.api_server_cpus == (6, 7, 8, 9)
     assert plan.nccl_proxy_cpus == (0, 1, 2, 3, 4)
     assert plan.worker_aux_cpus == (0, 1, 2, 3, 4)
@@ -158,10 +158,16 @@ def test_partition_gb10_multi_node_default_isolates_cluster1_l3(
         set(plan.worker_main_cpus),
         set(plan.engine_core_cpus),
         set(plan.ipc_cpus),
-        set(plan.engram_cpus),
         set(plan.api_server_cpus),
         set(plan.worker_aux_cpus),
     ]
+    assert set(plan.engram_cpus).isdisjoint(
+        set(plan.proxy_cpus)
+        | set(plan.worker_main_cpus)
+        | set(plan.engine_core_cpus)
+        | set(plan.ipc_cpus)
+        | set(plan.worker_aux_cpus)
+    )
     for i, a in enumerate(disjoint_roles):
         for j, b in enumerate(disjoint_roles):
             if i != j:
@@ -189,7 +195,7 @@ def test_partition_gb10_multi_node_default_isolates_cluster1_l3(
     assert plan_10.proxy_cpus == (19,)
     assert plan_10.worker_main_cpus == (18,)
     assert plan_10.engine_core_cpus == (17,)
-    assert plan_10.engram_cpus == (5,)
+    assert plan_10.engram_cpus == (5, 7, 8, 9)
     assert plan_10.worker_aux_cpus == (6,)
     assert plan_10.api_server_cpus == (7, 8, 9)
 
@@ -277,13 +283,13 @@ def test_pp2_dual_roce_proxy_reserves_dedicated_cluster1_core(
     assert plan.worker_main_cpus == (18,)
     assert plan.engine_core_cpus == (17,)
     assert plan.pp_proxy_cpus == (16,)
-    assert plan.engram_cpus == (5,)
+    assert plan.engram_cpus == (5, 6, 7, 8)
     assert plan.api_server_cpus == (6, 7, 8, 9)
     assert plan.worker_aux_cpus == (0, 1, 2, 3, 4)
     assert plan.compile_cpus == (5, 6, 7, 8, 9, 15, 18)
     assert cpu_affinity.os.environ[cpu_affinity.ENV_SPARKNET_PROXY_CPU] == "19"
     assert cpu_affinity.os.environ[cpu_affinity.ENV_SPARKNET_PP_PROXY_CPU] == "16"
-    assert cpu_affinity.os.environ[cpu_affinity.ENV_ENGRAM_CPU_AFFINITY] == "5"
+    assert cpu_affinity.os.environ[cpu_affinity.ENV_ENGRAM_CPU_AFFINITY] == "5-8"
 
     task_dir = tmp_path / "pp2_tasks"
     for tid, comm in [
@@ -305,7 +311,7 @@ def test_pp2_dual_roce_proxy_reserves_dedicated_cluster1_core(
     assert calls[300] == {18}
     assert calls[301] == {19}
     assert calls[302] == {16}
-    assert calls[303] == {5}
+    assert calls[303] == {5, 6, 7, 8}
     assert calls[304] == {0, 1, 2, 3, 4}
     assert calls[305] == {0, 1, 2, 3, 4}
     assert applied["sparknet-p2p:302"] == (16,)
@@ -331,7 +337,7 @@ def test_tp1_local_uniproc_claims_prime_core_19_and_isolates_16mb_l3(
     assert plan.proxy_cpus == ()
     assert plan.worker_main_cpus == (19,)
     assert plan.engine_core_cpus == (18,)
-    assert plan.engram_cpus == (5,)
+    assert plan.engram_cpus == (5, 7, 8, 9)
     assert plan.worker_aux_cpus == (6,)
     assert plan.api_server_cpus == (7, 8, 9)
     assert plan.compile_cpus == (5, 6, 7, 8, 9, 15, 16, 17, 19)

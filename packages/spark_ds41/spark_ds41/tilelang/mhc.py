@@ -1265,7 +1265,6 @@ def project_streams_roce(
     block_M: int = 16,
     block_H: int = BLOCK_H,
     with_aux: bool = False,
-    splits_per_cta: int = 1,
 ):
     """Fused Stage B ``post_pre`` stream projection consuming SparkNet's pinned
     ``send[slot]`` + ``recv[peer, slot]`` directly behind ``roce_wait_peers_anygrid``.
@@ -1275,16 +1274,11 @@ def project_streams_roce(
     reduces self + peers in exact FP32 rank order ``0..world-1`` with a single
     BF16 round (0-ULP vs ``oneshot_allreduce`` + ``project_streams``), runs the
     exact same post/collapse/TF32-GEMM body, and advances ``counters[0]`` via
-    ``roce_tail_anygrid``. When ``splits_per_cta > 1``, each CTA handles
-    ``splits_per_cta`` hidden splits sequentially (e.g. 5 splits/CTA = 8 CTAs on
-    4-node ring4 small-M decode so RDMA spin-waits match ``oneshot_allreduce``'s
-    8-CTA footprint without starving L2 prefetch or shared experts).
+    ``roce_tail_anygrid``.
     """
     assert hidden_size % block_H == 0
     assert 2 <= direct_roce_spec.world <= MAX_RANK_ORDER_WORLD
     splits = hidden_size // block_H
-    assert splits_per_cta >= 1 and splits % splits_per_cta == 0
-    n_cta_x = splits // splits_per_cta
     K = MULT * hidden_size
     N = 32
     LANES = 8
@@ -1376,14 +1370,13 @@ def project_streams_roce(
         rung_index,
         arrival_index,
         poller_index,
-        bx,
+        sp,
         by,
         m_tiles,
     ):
         T.import_source(combined_header)
         pdl.wait()
-        sp0 = bx * splits_per_cta
-        h0_0 = sp0 * block_H
+        h0 = sp * block_H
         A_shared = T.alloc_shared((block_M, block_H), T.float32)
         F_shared = T.alloc_shared((N, block_H), T.float32)
         F_mid = T.alloc_shared((N, block_H), T.float32)
@@ -1408,11 +1401,11 @@ def project_streams_roce(
         src = T.min(token, M - 1)
         seq = roce_read_seq(counters)
 
-        # 1. Overlap first split's Fn (streams 0+1 cp.async, streams 2+3 L2
-        #    prefetch), coef, and all 4 R streams behind RDMA flight!
+        # 1. Overlap Fn (streams 0+1 cp.async, streams 2+3 L2 prefetch), coef,
+        #    and all 4 R streams behind RDMA flight!
         if use_fn_pipe:
-            issue_fn_async(Fn, Fn_stage, h0_0, 0, tx)
-            issue_fn_async(Fn, Fn_stage, H + h0_0, 1, tx)
+            issue_fn_async(Fn, Fn_stage, h0, 0, tx)
+            issue_fn_async(Fn, Fn_stage, H + h0, 1, tx)
             if block_H % 32 == 0:
                 lines_per_row = block_H // 32
                 total_lines = MIXES * lines_per_row
@@ -1422,13 +1415,14 @@ def project_streams_roce(
                     T.call_extern(
                         "handle",
                         "tl::dsv41_mhc_prefetch_l2",
-                        T.address_of(Fn[pi, 2 * H + h0_0 + pj]),
+                        T.address_of(Fn[pi, 2 * H + h0 + pj]),
                     )
                     T.call_extern(
                         "handle",
                         "tl::dsv41_mhc_prefetch_l2",
-                        T.address_of(Fn[pi, 3 * H + h0_0 + pj]),
+                        T.address_of(Fn[pi, 3 * H + h0 + pj]),
                     )
+        T.clear(C_local)
         for i, j in T.Parallel(N - MIXES, block_H):
             F_shared[MIXES + i, j] = 0.0
             F_mid[MIXES + i, j] = 0.0
@@ -1441,15 +1435,15 @@ def project_streams_roce(
             coef[2 * MULT + k] = comb[src, k // MULT, k % MULT]
         for m in T.unroll(MULT):
             for v in T.vectorized(COLS):
-                rv[m * COLS + v] = R[src, m * H + h0_0 + c0 + v]
+                rv[m * COLS + v] = R[src, m * H + h0 + c0 + v]
         if use_fn_pipe:
             T.ptx_wait_group(1)
             split_fn_stage(Fn_stage, 0, F_shared, F_mid, F_low, tx)
         else:
-            load_split_tf32(Fn, h0_0, F_shared, F_mid, F_low)
+            load_split_tf32(Fn, h0, F_shared, F_mid, F_low)
 
         # 2. Wait for all peers' RDMA flags (first scheduled CTA polls flags).
-        total_ctas = n_cta_x * m_tiles
+        total_ctas = splits * m_tiles
         T.call_extern(
             "roce_wait_peers_anygrid",
             tx,
@@ -1475,182 +1469,147 @@ def project_streams_roce(
         T.sync_threads()
         pdl.trigger()
 
-        for s_idx in T.serial(splits_per_cta):
-            sp = sp0 + s_idx
-            h0 = sp * block_H
-            if s_idx > 0:
-                T.sync_threads()
-                if use_fn_pipe:
-                    issue_fn_async(Fn, Fn_stage, h0, 0, tx)
-                    issue_fn_async(Fn, Fn_stage, H + h0, 1, tx)
-                    if block_H % 32 == 0:
-                        lines_per_row = block_H // 32
-                        total_lines = MIXES * lines_per_row
-                        if tx < total_lines:
-                            pi = tx // lines_per_row
-                            pj = (tx % lines_per_row) * 32
-                            T.call_extern(
-                                "handle",
-                                "tl::dsv41_mhc_prefetch_l2",
-                                T.address_of(Fn[pi, 2 * H + h0 + pj]),
-                            )
-                            T.call_extern(
-                                "handle",
-                                "tl::dsv41_mhc_prefetch_l2",
-                                T.address_of(Fn[pi, 3 * H + h0 + pj]),
-                            )
-                for m in T.unroll(MULT):
-                    for v in T.vectorized(COLS):
-                        rv[m * COLS + v] = R[src, m * H + h0 + c0 + v]
-                if use_fn_pipe:
-                    T.ptx_wait_group(1)
-                    split_fn_stage(Fn_stage, 0, F_shared, F_mid, F_low, tx)
-                else:
-                    load_split_tf32(Fn, h0, F_shared, F_mid, F_low)
-
-            T.clear(C_local)
-
-            # 3. Coalesced 8-lane warp-shuffle reduce for valid rows (block_H == 128,
-            #    COLS == 16): zero smem, zero __syncthreads(), zero padded-row sys loads.
-            if COLS == 16 and LANES == 8:
+        # 3. Coalesced 8-lane warp-shuffle reduce for valid rows (block_H == 128,
+        #    COLS == 16): zero smem, zero __syncthreads(), zero padded-row sys loads.
+        if COLS == 16 and LANES == 8:
+            T.call_extern(
+                "roce_reduce_pair_bf16_shfl8",
                 T.call_extern(
-                    "roce_reduce_pair_bf16_shfl8",
-                    T.call_extern(
-                        "roce_ptr",
-                        region_base + T.cast(send_off, T.int64),
-                        dtype="handle",
-                    ),
-                    T.call_extern(
-                        "roce_ptr",
-                        region_base + T.cast(recv_off, T.int64),
-                        dtype="handle",
-                    ),
-                    T.cast(slot_bytes, T.int64),
-                    seq,
-                    T.address_of(xv[0]),
-                    (T.cast(src, T.int64) * H + T.cast(h0, T.int64)) * 2,
-                    tx % LANES,
-                    T.if_then_else(token < M, 1, 0),
+                    "roce_ptr",
+                    region_base + T.cast(send_off, T.int64),
                     dtype="handle",
-                )
-            else:
-                if token < M:
-                    for p in T.unroll(COLS // 8):
-                        T.call_extern(
-                            "roce_reduce_pack_bf16_to_ptr",
-                            T.call_extern(
-                                "roce_ptr",
-                                region_base + T.cast(send_off, T.int64),
-                                dtype="handle",
-                            ),
-                            T.call_extern(
-                                "roce_ptr",
-                                region_base + T.cast(recv_off, T.int64),
-                                dtype="handle",
-                            ),
-                            T.cast(slot_bytes, T.int64),
-                            seq,
-                            T.address_of(xv[p * 8]),
-                            (
-                                T.cast(src, T.int64) * H
-                                + T.cast(h0 + c0 + p * 8, T.int64)
-                            )
-                            * 2,
-                            dtype="handle",
-                        )
-                else:
-                    for v in T.unroll(COLS):
-                        xv[v] = T.bfloat16(0.0)
-
-            for v in T.unroll(COLS):
-                sq[v] = 0.0
-                col[v] = 0.0
-                if with_aux:
-                    aux_col[v] = 0.0
-
-            # 4. Exact post + R_out + collapse + TF32 projection GEMMs.
-            for n in T.unroll(MULT):
-                if n > 0:
-                    if use_fn_pipe:
-                        if n + 1 < MULT:
-                            issue_fn_async(
-                                Fn, Fn_stage, (n + 1) * H + h0, (n + 1) & 1, tx
-                            )
-                            T.ptx_wait_group(1)
-                        else:
-                            T.ptx_wait_group(0)
-                        split_fn_stage(Fn_stage, n & 1, F_shared, F_mid, F_low, tx)
-                    else:
-                        load_split_tf32(Fn, n * H + h0, F_shared, F_mid, F_low)
-                for v in T.unroll(COLS):
-                    av[v] = coef[2 * MULT + n] * T.Cast(T.float32, rv[v])
-                    av[v] = T.fma(coef[MULT + n], T.Cast(T.float32, xv[v]), av[v])
-                    for m in T.unroll(1, MULT):
-                        av[v] = T.fma(
-                            coef[2 * MULT + m * MULT + n],
-                            T.Cast(T.float32, rv[m * COLS + v]),
-                            av[v],
-                        )
-                    nv[v] = T.Cast(T.bfloat16, av[v])
-                if token < M:
-                    for v in T.vectorized(COLS):
-                        R_out[token, n * H + h0 + c0 + v] = nv[v]
-                for v in T.unroll(COLS):
-                    av[v] = T.Cast(T.float32, nv[v])
-                    sq[v] += av[v] * av[v]
-                    col[v] += coef[n] * av[v]
-                    if with_aux:
-                        aux_col[v] = T.fma(T.float32(0.25), av[v], aux_col[v])
-                for v4 in T.unroll(COLS // 4):
-                    for j in T.vectorized(4):
-                        A_shared[row, c0 + v4 * 4 + j] = av[v4 * 4 + j]
-                T.sync_threads()
-                if s_idx == splits_per_cta - 1 and n == 0 and tx == 0:
+                ),
+                T.call_extern(
+                    "roce_ptr",
+                    region_base + T.cast(recv_off, T.int64),
+                    dtype="handle",
+                ),
+                T.cast(slot_bytes, T.int64),
+                seq,
+                T.address_of(xv[0]),
+                (T.cast(src, T.int64) * H + T.cast(h0, T.int64)) * 2,
+                tx % LANES,
+                T.if_then_else(token < M, 1, 0),
+                dtype="handle",
+            )
+        else:
+            if token < M:
+                for p in T.unroll(COLS // 8):
                     T.call_extern(
-                        "roce_tail_anygrid",
-                        T.address_of(counters[tail_index]),
-                        T.cast(total_ctas, T.uint32),
-                        T.address_of(counters[0]),
+                        "roce_reduce_pack_bf16_to_ptr",
+                        T.call_extern(
+                            "roce_ptr",
+                            region_base + T.cast(send_off, T.int64),
+                            dtype="handle",
+                        ),
+                        T.call_extern(
+                            "roce_ptr",
+                            region_base + T.cast(recv_off, T.int64),
+                            dtype="handle",
+                        ),
+                        T.cast(slot_bytes, T.int64),
                         seq,
-                        dtype=T.uint32,
+                        T.address_of(xv[p * 8]),
+                        (
+                            T.cast(src, T.int64) * H
+                            + T.cast(h0 + c0 + p * 8, T.int64)
+                        )
+                        * 2,
+                        dtype="handle",
                     )
-                T.gemm(A_shared, F_shared, C_local, transpose_B=True)
-                T.gemm(A_shared, F_mid, C_local, transpose_B=True)
-                T.gemm(A_shared, F_low, C_local, transpose_B=True)
-                if n + 1 < MULT:
-                    T.sync_threads()
-
-            if with_aux:
+            else:
                 for v in T.unroll(COLS):
-                    nv[v] = T.Cast(T.bfloat16, aux_col[v])
-                if token < M:
-                    for v in T.vectorized(COLS):
-                        Aux[token, h0 + c0 + v] = nv[v]
+                    xv[v] = T.bfloat16(0.0)
 
+        for v in T.unroll(COLS):
+            sq[v] = 0.0
+            col[v] = 0.0
+            if with_aux:
+                aux_col[v] = 0.0
+
+        # 4. Exact post + R_out + collapse + TF32 projection GEMMs.
+        for n in T.unroll(MULT):
+            if n > 0:
+                if use_fn_pipe:
+                    if n + 1 < MULT:
+                        issue_fn_async(
+                            Fn, Fn_stage, (n + 1) * H + h0, (n + 1) & 1, tx
+                        )
+                        T.ptx_wait_group(1)
+                    else:
+                        T.ptx_wait_group(0)
+                    split_fn_stage(Fn_stage, n & 1, F_shared, F_mid, F_low, tx)
+                else:
+                    load_split_tf32(Fn, n * H + h0, F_shared, F_mid, F_low)
             for v in T.unroll(COLS):
-                nv[v] = T.Cast(T.bfloat16, col[v])
+                av[v] = coef[2 * MULT + n] * T.Cast(T.float32, rv[v])
+                av[v] = T.fma(coef[MULT + n], T.Cast(T.float32, xv[v]), av[v])
+                for m in T.unroll(1, MULT):
+                    av[v] = T.fma(
+                        coef[2 * MULT + m * MULT + n],
+                        T.Cast(T.float32, rv[m * COLS + v]),
+                        av[v],
+                    )
+                nv[v] = T.Cast(T.bfloat16, av[v])
             if token < M:
                 for v in T.vectorized(COLS):
-                    C[token, h0 + c0 + v] = nv[v]
-            red[0] = 0.0
+                    R_out[token, n * H + h0 + c0 + v] = nv[v]
             for v in T.unroll(COLS):
-                red[0] += T.Cast(T.float32, nv[v]) * T.Cast(T.float32, nv[v])
-            red[0] += T.shfl_xor(red[0], 4)
-            red[0] += T.shfl_xor(red[0], 2)
-            red[0] += T.shfl_xor(red[0], 1)
-            if tx % LANES == 0 and token < M:
-                Q[sp, token] = red[0]
-            red[0] = 0.0
+                av[v] = T.Cast(T.float32, nv[v])
+                sq[v] += av[v] * av[v]
+                col[v] += coef[n] * av[v]
+                if with_aux:
+                    aux_col[v] = T.fma(T.float32(0.25), av[v], aux_col[v])
+            for v4 in T.unroll(COLS // 4):
+                for j in T.vectorized(4):
+                    A_shared[row, c0 + v4 * 4 + j] = av[v4 * 4 + j]
+            T.sync_threads()
+            if n == 0 and tx == 0:
+                T.call_extern(
+                    "roce_tail_anygrid",
+                    T.address_of(counters[tail_index]),
+                    T.cast(total_ctas, T.uint32),
+                    T.address_of(counters[0]),
+                    seq,
+                    dtype=T.uint32,
+                )
+            T.gemm(A_shared, F_shared, C_local, transpose_B=True)
+            T.gemm(A_shared, F_mid, C_local, transpose_B=True)
+            T.gemm(A_shared, F_low, C_local, transpose_B=True)
+            if n + 1 < MULT:
+                T.sync_threads()
+
+        if with_aux:
             for v in T.unroll(COLS):
-                red[0] += sq[v]
-            red[0] += T.shfl_xor(red[0], 4)
-            red[0] += T.shfl_xor(red[0], 2)
-            red[0] += T.shfl_xor(red[0], 1)
-            if tx % LANES == 0 and token < M:
-                S[sp, token, 0] = red[0]
-            for i, j in T.Parallel(block_M, MIXES):
-                if by * block_M + i < M:
-                    P[sp, by * block_M + i, 0, j] = C_local[i, j]
+                nv[v] = T.Cast(T.bfloat16, aux_col[v])
+            if token < M:
+                for v in T.vectorized(COLS):
+                    Aux[token, h0 + c0 + v] = nv[v]
+
+        for v in T.unroll(COLS):
+            nv[v] = T.Cast(T.bfloat16, col[v])
+        if token < M:
+            for v in T.vectorized(COLS):
+                C[token, h0 + c0 + v] = nv[v]
+        red[0] = 0.0
+        for v in T.unroll(COLS):
+            red[0] += T.Cast(T.float32, nv[v]) * T.Cast(T.float32, nv[v])
+        red[0] += T.shfl_xor(red[0], 4)
+        red[0] += T.shfl_xor(red[0], 2)
+        red[0] += T.shfl_xor(red[0], 1)
+        if tx % LANES == 0 and token < M:
+            Q[sp, token] = red[0]
+        red[0] = 0.0
+        for v in T.unroll(COLS):
+            red[0] += sq[v]
+        red[0] += T.shfl_xor(red[0], 4)
+        red[0] += T.shfl_xor(red[0], 2)
+        red[0] += T.shfl_xor(red[0], 1)
+        if tx % LANES == 0 and token < M:
+            S[sp, token, 0] = red[0]
+        for i, j in T.Parallel(block_M, MIXES):
+            if by * block_M + i < M:
+                P[sp, by * block_M + i, 0, j] = C_local[i, j]
 
     if with_aux:
 
@@ -1680,7 +1639,7 @@ def project_streams_roce(
             poller_index: T.int32,
         ):
             m_tiles = T.ceildiv(M, block_M)
-            with T.Kernel(n_cta_x, m_tiles, threads=threads) as (bx, by):
+            with T.Kernel(splits, m_tiles, threads=threads) as (sp, by):
                 _roce_project_body(
                     R,
                     post,
@@ -1704,7 +1663,7 @@ def project_streams_roce(
                     rung_index,
                     arrival_index,
                     poller_index,
-                    bx,
+                    sp,
                     by,
                     m_tiles,
                 )
@@ -1736,7 +1695,7 @@ def project_streams_roce(
         poller_index: T.int32,
     ):
         m_tiles = T.ceildiv(M, block_M)
-        with T.Kernel(n_cta_x, m_tiles, threads=threads) as (bx, by):
+        with T.Kernel(splits, m_tiles, threads=threads) as (sp, by):
             _roce_project_body(
                 R,
                 post,
@@ -1760,7 +1719,7 @@ def project_streams_roce(
                 rung_index,
                 arrival_index,
                 poller_index,
-                bx,
+                sp,
                 by,
                 m_tiles,
             )
@@ -2786,13 +2745,10 @@ def _project_roce_call(
     hidden: int,
     direct_roce_spec: DirectRoceSpec,
     with_aux: bool = False,
-    splits_per_cta: int = 1,
 ) -> prepare.TileLangCall:
     kwargs: dict = {"block_M": BLOCK_M}
     if with_aux:
         kwargs["with_aux"] = True
-    if splits_per_cta != 1:
-        kwargs["splits_per_cta"] = int(splits_per_cta)
     return prepare.call(project_streams_roce, hidden, direct_roce_spec, **kwargs)
 
 
@@ -2801,9 +2757,8 @@ def _project_roce(
     hidden: int,
     direct_roce_spec: DirectRoceSpec,
     with_aux: bool = False,
-    splits_per_cta: int = 1,
 ):
-    return _make(_project_roce_call(hidden, direct_roce_spec, with_aux, splits_per_cta))
+    return _make(_project_roce_call(hidden, direct_roce_spec, with_aux))
 
 
 def _finalize_norm_call(
@@ -3331,8 +3286,7 @@ def _mhc_pre(
         spec = direct_spec_from_handle(h)
         r_out_2d = updated.view(tokens, streams)
         extra_aux = (aux_out.view(tokens, hidden),) if with_aux else ()
-        spc = 5 if (spec.ring4 and tokens < 48 and splits % 5 == 0) else 1
-        _project_roce(hidden, spec, with_aux, spc)(
+        _project_roce(hidden, spec, with_aux)(
             source,
             mix_post,
             mix_comb,
@@ -3681,14 +3635,6 @@ class TileLangMHC(nn.Module):
                     [
                         _project_roce_call(hidden, roce_spec, False),
                         _project_roce_call(hidden, roce_spec, True),
-                        *(
-                            [
-                                _project_roce_call(hidden, roce_spec, False, 5),
-                                _project_roce_call(hidden, roce_spec, True, 5),
-                            ]
-                            if roce_spec.ring4 and (hidden // BLOCK_H) % 5 == 0
-                            else []
-                        ),
                     ]
                     if roce_spec is not None
                     else []
@@ -3783,9 +3729,6 @@ class TileLangMHC(nn.Module):
             if roce_spec is not None:
                 _project_roce(hidden, roce_spec, False)
                 _project_roce(hidden, roce_spec, True)
-                if roce_spec.ring4 and (hidden // BLOCK_H) % 5 == 0:
-                    _project_roce(hidden, roce_spec, False, 5)
-                    _project_roce(hidden, roce_spec, True, 5)
             add_opts = (False, True) if _SP_LOCAL_SHARED_USED else (False,)
             for mode, world in entries:
                 _project(hidden, mode, world)

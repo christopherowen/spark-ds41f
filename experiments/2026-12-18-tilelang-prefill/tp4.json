@@ -7,24 +7,24 @@
   "set": {
     "upstreams_config": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
     "environment": {
-      "SPARKNET_ROCE_DIRECT_MESH_MB": "416",
+      "SPARKNET_ROCE_DIRECT_MESH_MB": "640",
       "VLLM_DISABLE_PYNCCL": "1",
       "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
-      "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "16777216",
+      "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "33554432",
       "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "4194304",
       "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "4194304"
     },
     "sizing": {
-      "max_num_batched_tokens": 16640,
+      "max_num_batched_tokens": 33024,
       "renderer_num_workers": "auto"
     },
     "l2_prefetch": {
       "grid": 4
     },
     "container": {
-      "image": "spark-ds41f:exp-tilelang-prefill-r13n",
+      "image": "spark-ds41f:exp-tilelang-prefill-r13o1",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "1ba1684bb5777b7e95fe0a3b879a212d5ee3bc19340d44e5800dc541350c29ee",
+        "local.spark-ds41f.spark_ds41.tree": "0b8a590314b16721eaddfdf61e81fb65924486b0e7137b5dc3f3042dec06c119",
         "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
         "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
         "local.spark-ds41f.vllm.tree": "752363268b387633edd516ab1cbefae72fb3c562"

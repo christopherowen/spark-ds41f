@@ -562,11 +562,12 @@ def partition_cpu_affinity(
             # - ipc_cpus -> dedicated Cluster-1 X925 (15,), sharing the 16 MiB L3
             #   with Worker_TP* (18) and EngineCore (17) for WorkerAsyncOutp & ZMQbg/IO
             # - worker_aux_cpus -> Cluster-0 A725 efficiency cores (0..4)
-            # - engram_cpus -> dedicated Cluster-0 X925 (5,)
+            # - engram_cpus -> 4 Cluster-0 X925 P-cores (5..8) for the 4 parallel
+            #   engram-reader io_uring lanes (completely outside Cluster 1's L3!)
             # - api_server_cpus -> dedicated Cluster-0 X925 (6..9), keeping all 4
             #   threads on 3.9 GHz P-cores and completely outside Cluster 1's 16 MiB L3!
             worker_aux_cpus = tuple(aux_eff_cpus)
-            engram_cpus = cluster0_fast_cpus[:1]
+            engram_cpus = cluster0_fast_cpus[:4]
             if len(cluster0_fast_cpus) >= 2:
                 api_server_cpus = cluster0_fast_cpus[1:]
                 if cluster1_extra:
@@ -578,10 +579,10 @@ def partition_cpu_affinity(
             # Keep Cluster 1's 16 MiB L3 isolated for serving (`worker_main`,
             # `engine_core`, `proxy`, and `ipc_cpus` on spare Cluster-1 core 15) and
             # partition Cluster-0 X925 (5..9) cleanly into:
-            # - engram_cpus = (5,)
+            # - engram_cpus = (5, 7, 8, 9) (4 parallel io_uring lanes, off worker_aux)
             # - worker_aux_cpus = (6,)
             # - api_server_cpus = (7, 8, 9)
-            engram_cpus = (cluster0_fast_cpus[0],)
+            engram_cpus = (cluster0_fast_cpus[0],) + cluster0_fast_cpus[2:5]
             worker_aux_cpus = (cluster0_fast_cpus[1],)
             api_server_cpus = cluster0_fast_cpus[2:]
             if cluster1_extra:
