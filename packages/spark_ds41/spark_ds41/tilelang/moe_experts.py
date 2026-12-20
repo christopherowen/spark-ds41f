@@ -799,31 +799,12 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     self._direct_roce_fired = True
                 combine = None
             else:
+                # Never enable rank-local banded exchange under expert_offload:
+                # single-wave (cold_exps <= prefill_wave -> project_exchange_banded)
+                # vs multi-wave (combine_stripped -> project_reduce_scatter) depends
+                # on each rank's independent slot cache residency and can deadlock
+                # RoCE collective sequence numbers across TP ranks.
                 use_banded_slot = False
-                if self.defer_combine:
-                    from spark_ds41.model import sp_prefill
-
-                    from spark_ds41.tilelang.moe import DECODE_1BIT_MAX_ROWS
-
-                    bands_s = _kernels().default_moe_bands(int(output.shape[-1]))
-                    rows_s = int(topk_ids.shape[0])
-                    hidden_s = int(output.shape[-1])
-                    prefer_1bit_s = (
-                        bool(getattr(self._plan, "has_decode_1bit", False))
-                        and rows_s <= DECODE_1BIT_MAX_ROWS
-                        and hasattr(self._plan, "decode_w13_1bit")
-                    )
-                    use_banded_slot = (
-                        not prefer_1bit_s
-                        and sp_prefill.can_project_exchange_banded_current(
-                            bands_s, hidden_s, output.dtype
-                        )
-                        and bool(
-                            getattr(self._plan, "can_run_banded", lambda *_: False)(
-                                rows_s, bands_s
-                            )
-                        )
-                    )
                 combine = slot_cache.run(
                     self._plan,
                     _provided_mxfp8(hidden_states),

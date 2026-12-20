@@ -1651,3 +1651,38 @@ def test_disk_engram_prefetched_hit_defers_layer14_stage_and_chunk0_prefetches()
     assert np.array_equal(early_0_seg, cached_ids[:, 0])
     assert callable(early_1_fn)
     assert np.array_equal(early_1_fn(), cached_ids[:, 1])
+
+
+def test_device_engram_prepare_inputs_populates_lookback_without_disk_models(
+    monkeypatch,
+):
+    """In-memory Engram shapes (table_memory='device', disk_engram_models=())
+    must still run gather_lookback so cross-step n-gram history is populated."""
+    import spark_ds41.tilelang.lookback as lookback_mod
+    from vllm.v1.worker.gpu.model_states.default import DefaultModelState
+
+    gathered: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] = []
+
+    def fake_gather(window, idx_mapping, num_computed, all_token_ids):
+        gathered.append((window, idx_mapping, num_computed, all_token_ids))
+        window[0] = torch.tensor([11, 22, 33], dtype=window.dtype)
+
+    monkeypatch.setattr(lookback_mod, "gather_lookback", fake_gather)
+    monkeypatch.setattr(
+        DefaultModelState, "prepare_inputs", lambda self, ib, rs: {"ok": None}
+    )
+
+    state = DeepseekV41ModelState.__new__(DeepseekV41ModelState)
+    state.lookback_token_ids = torch.full((2, 3), -1, dtype=torch.int32)
+    state.disk_engram_models = ()
+
+    input_batch = SimpleNamespace(idx_mapping=torch.tensor([0], dtype=torch.int32))
+    req_states = SimpleNamespace(
+        num_computed_tokens=SimpleNamespace(gpu=torch.tensor([5], dtype=torch.int32)),
+        all_token_ids=SimpleNamespace(gpu=torch.zeros((2, 8), dtype=torch.int32)),
+    )
+
+    out = state.prepare_inputs(input_batch, req_states)
+    assert out == {"ok": None}
+    assert len(gathered) == 1
+    assert state.lookback_token_ids[0].tolist() == [11, 22, 33]

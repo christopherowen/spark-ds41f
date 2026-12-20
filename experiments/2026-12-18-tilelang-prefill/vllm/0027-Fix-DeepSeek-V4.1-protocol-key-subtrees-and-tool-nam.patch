@@ -308,7 +308,7 @@ index ab990cc..933cf3b 100644
 -                        else self._protect_arguments(
 +                    self._protect(fk, pattern=self.pattern): (
 +                        self._protect_arguments(
-                             fv, pattern=self.assistant_pattern
+                             fv, pattern=self.pattern
                          )
                          if fk == "arguments"
 @@ -411,6 +412,39 @@ class _ControlSpellings:

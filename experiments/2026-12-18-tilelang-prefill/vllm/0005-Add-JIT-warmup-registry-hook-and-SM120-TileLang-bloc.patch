@@ -773,7 +773,7 @@ index 8ce2229f..22718c91 100644
                  self.block_tables.cp_rank,
                  self.block_tables.cp_interleave,
              )
-+        prepare_draft = getattr(self.model_state, "prepare_draft_attn_metadata", None)
++        prepare_draft = getattr(getattr(self, "model_state", None), "prepare_draft_attn_metadata", None)
 +        model_specific_attn_metadata = (
 +            prepare_draft(
 +                idx_mapping=self.idx_mapping,

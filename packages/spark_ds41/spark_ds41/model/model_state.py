@@ -642,7 +642,7 @@ class DeepseekV41ModelState(DefaultModelState):
             # whose layer slice contains no Engram layer (e.g. [2, 8), [8, 14),
             # [20, 40)), skip the GPU lookback gather completely.
             per_model_seg_layers: list[tuple[Any, tuple[int, ...] | None, bool]] = []
-            needs_engram_lookback = False
+            needs_engram_lookback = not self.disk_engram_models
             for model in self.disk_engram_models:
                 seg_engram_layers = (
                     model.active_segment_engram_layer_indices()

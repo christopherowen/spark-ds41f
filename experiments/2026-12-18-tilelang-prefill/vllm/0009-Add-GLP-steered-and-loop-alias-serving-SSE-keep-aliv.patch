@@ -5332,7 +5332,7 @@ index 63717166..ab990ccc 100644
 +                out[key] = item
 +            elif k == "arguments":
 +                out[key] = self._protect_arguments(
-+                    item, pattern=self.assistant_pattern
++                    item, pattern=self.pattern
 +                )
 +            elif k == "function" and isinstance(item, Mapping):
 +                out[key] = {
@@ -5344,7 +5344,7 @@ index 63717166..ab990ccc 100644
 +                        fv
 +                        if fk in _PROTOCOL_KEYS
 +                        else self._protect_arguments(
-+                            fv, pattern=self.assistant_pattern
++                            fv, pattern=self.pattern
 +                        )
 +                        if fk == "arguments"
 +                        else self._protect(fv, fk, pattern=self.pattern)

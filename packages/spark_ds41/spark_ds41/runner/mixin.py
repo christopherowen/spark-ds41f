@@ -328,7 +328,7 @@ class SparkModelRunnerMixin:
         if not req_ids:
             return
         self._spark_invalidate_segment_prep_cache()
-        clear_fn = getattr(self.model, "clear_paused_prefill", None)
+        clear_fn = getattr(getattr(self, "model", None), "clear_paused_prefill", None)
         if callable(clear_fn):
             clear_fn(req_ids)
 
