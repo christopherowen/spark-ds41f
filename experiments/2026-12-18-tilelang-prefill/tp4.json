@@ -7,15 +7,15 @@
   "set": {
     "upstreams_config": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
     "environment": {
-      "SPARKNET_ROCE_DIRECT_MESH_MB": "832",
+      "SPARKNET_ROCE_DIRECT_MESH_MB": "544",
       "VLLM_DISABLE_PYNCCL": "1",
       "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
-      "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "33554432",
+      "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "16777216",
       "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "4194304",
       "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "4194304"
     },
     "sizing": {
-      "max_num_batched_tokens": 33024,
+      "max_num_batched_tokens": 20736,
       "renderer_num_workers": "auto"
     },
     "l2_prefetch": {
