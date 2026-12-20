@@ -1412,9 +1412,17 @@ def render_love_page() -> str:
     return template.replace(SITE_LOVE_MARKER, "\n".join(_love_card(post, " " * 10, True) for post in love_posts()))
 
 
+def love_featured() -> list[dict[str, Any]]:
+    """The home page's posts: the newest post of each author, newest first, so no author fills the row."""
+    newest: dict[str, dict[str, Any]] = {}
+    for post in love_posts():
+        newest.setdefault(_LOVE_POST_URL.fullmatch(post["url"]).group(1).lower(), post)
+    return list(newest.values())[:SITE_LOVE_FEATURED]
+
+
 def render_love_featured() -> str:
-    """The home page's carousel: the newest posts, without their pictures so the cards stay short."""
-    return "\n".join(_love_card(post, " " * 10, False) for post in love_posts()[:SITE_LOVE_FEATURED])
+    """The home page's carousel: one post per author, without their pictures so the cards stay short."""
+    return "\n".join(_love_card(post, " " * 10, False) for post in love_featured())
 
 
 def _render_site(data: dict[str, Any]) -> tuple[str, str]:
