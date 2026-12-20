@@ -4051,12 +4051,14 @@ def _mhc_pre(
                 and 0 < ready_bands < bands
                 and tokens > _L2_CHUNK_ROWS
             ):
-                # Overlap 3 chunks (1,536 rows x ready_bands) behind the final
-                # band's RDMA exchange without pinning the 3-chunk slab in L2;
-                # steady-state chunks below keep the 1-chunk L2 persist window.
-                ov_rows = min(3 * _L2_CHUNK_ROWS, tokens)
+                # Overlap 4 chunks (2,048 rows x ready_bands) behind the final
+                # band's RDMA exchange (~1.26 ms on TP4 18K chunks) so the
+                # 9-band projection completely hides band-10 arrival without
+                # pinning the overlap slab in L2; steady-state chunks below
+                # keep the 1-chunk L2 persist window.
+                ov_rows = min(4 * _L2_CHUNK_ROWS, tokens)
                 _, _, P_ov, S_ov, C_ov, Q_ov = _l2_chunk_buffers(
-                    dev, hidden, ov_rows, chunks=3
+                    dev, hidden, ov_rows, chunks=4
                 )
                 proj_c(
                     x_in,

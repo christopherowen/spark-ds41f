@@ -15,9 +15,9 @@
       "dead_rows_tau": 0.35
     },
     "container": {
-      "image": "spark-ds41f:exp-tilelang-prefill-r13u",
+      "image": "spark-ds41f:exp-tilelang-prefill-r13v",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "d9b91841980c6ac2fe7804cf6cbd5ae4cf29b73de8672341cc0aad0178bef8e5",
+        "local.spark-ds41f.spark_ds41.tree": "f03ed7999903b8d2712714e32b7ecd89775cd3a714b409b243378d50e9c0c5f1",
         "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
         "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
         "local.spark-ds41f.vllm.tree": "16ce490d0e2db9ef179fa5fc46be0a16d6a1a241"
@@ -30,7 +30,7 @@
     "scheduler": {
       "prefill_layer_segments": {
         "enabled": true,
-        "min_tokens": 4096,
+        "min_tokens": 2048,
         "boundaries": [
           2,
           5,

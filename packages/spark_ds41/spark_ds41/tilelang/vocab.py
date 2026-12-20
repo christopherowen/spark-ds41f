@@ -1466,6 +1466,10 @@ __device__ __forceinline__ void vllm_vocab_finish_active_argmax(
       if (lane == 0) {
         pairs[row * PAIR_WIDTH + 0] = best_v;
         pairs[row * PAIR_WIDTH + 1] = (float)((long long)best_i + (long long)vocab_start);
+        if constexpr (PAIR_WIDTH >= 4) {
+          pairs[row * PAIR_WIDTH + 2] = -CUDART_INF_F;
+          pairs[row * PAIR_WIDTH + 3] = (float)(1 << 30);
+        }
       }
     }
     return;
@@ -5586,11 +5590,18 @@ def project_head_greedy_pairs(
         cut_tensor = default_cut_cols
     else:
         cut_tensor = cut_cols if cut_cols.is_contiguous() else cut_cols.contiguous()
-    row_topk = (
-        torch.empty((rows, 2 * top_k), dtype=torch.float32, device=x.device)
-        if top_k > 1
-        else None
-    )
+    if top_k > 1:
+        rtk_key = (int(rows), int(top_k), str(x.device))
+        rtk_cache = getattr(layer, "_vocab_row_topk_cache", None)
+        if rtk_cache is None:
+            rtk_cache = {}
+            layer._vocab_row_topk_cache = rtk_cache
+        row_topk = rtk_cache.get(rtk_key)
+        if row_topk is None:
+            row_topk = torch.zeros((rows, 2 * top_k), dtype=torch.float32, device=x.device)
+            rtk_cache[rtk_key] = row_topk
+    else:
+        row_topk = None
     xnorm_kernel(x, x_norm, active_count, default_cut_cols)
     screen_kernel(
         x,

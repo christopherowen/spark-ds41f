@@ -93,10 +93,10 @@ def _column_strip_width(
     if width < block_N or width % 8 != 0:
         return None
     return width
-# 192 * topk(6) * hidden(5120) * 2 B = 11.8 MiB <= half of GB10's 24 MiB L2:
-# fused 1-bit decode W13+W2 beats mid(bm=32)+2-bit W2+combine up to 192 rows
-# across TP3, TP4, TP6, and TP8.
-DECODE_1BIT_MAX_ROWS = 192
+# Fused 1-bit decode W13+W2 beats mid(bm=32)/banded+2-bit W2+combine up to 768 rows
+# (-10.2 / -6.1 / -5.7 ms/40L at 256 / 384 / 512 rows, -28.3 ms on 512-tok + template
+# = 568-row prefill encoder layers L0..19).
+DECODE_1BIT_MAX_ROWS = 768
 # GB10 exposes 18 MiB max persisting L2 out of 24 MiB, with a hard L2
 # way-partition cliff at >=14 MiB on concurrent prefill GEMMs/mHC; 12 MiB matches
 # mhc.l2_persist_scope so both share one persisting carve-out with zero per-layer
@@ -3377,16 +3377,7 @@ __device__ __forceinline__ void tl_w2_l2_ticket_combine_direct(
         0xFFFFFFFFu,
         lane < R_PER_WARP && ((ready_mask >> lane) & 1u) && (tk_base + my_slot != 0u));
     if (need_acq) {
-      #pragma unroll
-      for (int rs = 0; rs < R_PER_WARP; ++rs) {
-        if ((ready_mask & (1u << rs)) != 0u) {
-          const int tok_a = __shfl_sync(0xFFFFFFFFu, my_tok, rs);
-          const uint32_t sl_a = __shfl_sync(0xFFFFFFFFu, my_slot, rs);
-          if (tk_base + sl_a != 0u) {
-            (void)tl_w2_ld_acq_u32(tickets + tok_a);
-          }
-        }
-      }
+      asm volatile("fence.acquire.gpu;" ::: "memory");
     }
     rem_mask &= ~ready_mask;
     uint32_t rel_mask = 0u;
@@ -3499,11 +3490,11 @@ __device__ __forceinline__ void tl_w2_l2_ticket_combine_direct(
       }
     }
     if (rel_mask != 0u) {
-      asm volatile("fence.acq_rel.gpu;" ::: "memory");
+      asm volatile("fence.release.gpu;" ::: "memory");
       __syncwarp();
       if (lane < R_PER_WARP && ((rel_mask >> lane) & 1u)) {
         const uint32_t next_tk = my_is_last ? (tk_base + static_cast<uint32_t>(TOPK)) : (tk_base + my_slot + 1u);
-        tl_w2_st_rel_u32(my_tptr, next_tk);
+        asm volatile("st.relaxed.gpu.global.u32 [%0], %1;" :: "l"(my_tptr), "r"(next_tk) : "memory");
       }
     }
   }
@@ -5013,9 +5004,7 @@ def w13_fused_swiglu_1bit(
             T.import_source(_COMBINED_2K_W13_1BIT_HEADER)
             pdl.chain()
             A_shared = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
-            B_shared = T.alloc_shared(
-                (stages, block_N, block_K), T.float4_e2m1_unpacked
-            )
+            B_shared = T.alloc_shared((stages, block_N, block_K), T.float4_e2m1fn)
             C_shared = T.alloc_shared((block_M, slab_N), T.bfloat16)
             SFA_shared = T.alloc_shared((stages, block_M, 1), T.uint32)
             SFB_shared = T.alloc_shared((stages, block_N, 1), T.uint32)
@@ -5324,9 +5313,7 @@ def _w2_fused_combine_1bit_impl(
         with T.Kernel(n_slabs, tiles, threads=threads) as (bx, t):
             T.import_source(header)
             A_shared = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
-            B_shared = T.alloc_shared(
-                (stages, block_N, block_K), T.float4_e2m1_unpacked
-            )
+            B_shared = T.alloc_shared((stages, block_N, block_K), T.float4_e2m1fn)
             SFA_shared = T.alloc_shared((stages, block_M, 1), T.uint32)
             SFB_shared = T.alloc_shared((stages, block_N, 1), T.uint32)
             SFC1 = T.alloc_shared((stages, block_N // 2), T.uint8)
@@ -6111,9 +6098,7 @@ def _mega_decode_moe_1bit_impl(
             else:
                 pdl.chain()
             A_shared = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
-            B_shared = T.alloc_shared(
-                (stages, block_N, block_K), T.float4_e2m1_unpacked
-            )
+            B_shared = T.alloc_shared((stages, block_N, block_K), T.float4_e2m1fn)
             SFA_shared = T.alloc_shared((stages, block_M, 1), T.uint32)
             SFA_w2 = T.alloc_shared((k_blocks_2, block_M, 1), T.uint32)
             SFB_shared = T.alloc_shared((stages, block_N, 1), T.uint32)
@@ -8128,7 +8113,12 @@ class MoeExpertsV41Plan:
         return True
 
     def _uses_column_strips(self, rows: int) -> bool:
-        return self.num_strips > 1 and rows * self.topk >= self.prefill_min_routes
+        if self.num_strips <= 1:
+            return False
+        height = self.tile_height(rows)
+        return (height == TALL_BLOCK_M and bool(self.tall_dispatch)) or (
+            height == self.prefill_block_M and self._has_prefill_tiles()
+        )
 
     def _has_banded_down(self, bands: int | None = None) -> bool:
         if bands is None:
@@ -8175,6 +8165,12 @@ class MoeExpertsV41Plan:
         if bands is None:
             bands = self._default_bands
         if bands != self._default_bands or not self._has_banded_down(bands):
+            return False
+        if (
+            self.has_decode_1bit
+            and rows <= DECODE_1BIT_MAX_ROWS
+            and hasattr(self, "decode_w13_1bit")
+        ):
             return False
         height = self.tile_height(rows)
         if height == TALL_BLOCK_M and self.tall_dispatch:
@@ -8330,7 +8326,7 @@ class MoeExpertsV41Plan:
                     swiglu_limit=self.swiglu_limit,
                     slot_map=self.slot_map,
                     dyn_b_evict=True,
-                    half_tile_fastpath=False,
+                    half_tile_fastpath=(TALL_BLOCK_M in (64, 96)),
                 )
             else:
                 tall_gu_opts = {
@@ -8803,7 +8799,12 @@ class MoeExpertsV41Plan:
         stripped = self._uses_column_strips(rows)
         if stripped:
             bf16_cols = self.strip_cols if fused else max(self.strip_cols, 2 * inter)
-            prev_unstripped_rows = (self.prefill_min_routes - 1) // self.topk
+            strip_min_routes = (
+                min(self.prefill_min_routes, self.tall_min_routes)
+                if self.tall_dispatch
+                else self.prefill_min_routes
+            )
+            prev_unstripped_rows = (strip_min_routes - 1) // self.topk
             if prev_unstripped_rows > 0:
                 prev_u_dispatch = self._dispatch_for(prev_unstripped_rows, idx_dtype)
                 if prev_u_dispatch.route_output:
@@ -9224,7 +9225,7 @@ class MoeExpertsV41Plan:
 
         w13_kernel = (
             self.decode_w13_1bit_m1
-            if rows == 1 and hasattr(self, "decode_w13_1bit_m1")
+            if (rows == 1 or rows >= 16) and hasattr(self, "decode_w13_1bit_m1")
             else self.decode_w13_1bit
         )
         w13_kernel(

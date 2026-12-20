@@ -18,6 +18,7 @@ _AB_FFN_STATE: ContextVar[tuple[int, object | None]] = ContextVar(
 )
 _AB_SCRATCH: dict[int, dict[str, torch.Tensor | int]] = {}
 _AB_EVENTS: dict[int, torch.cuda.Event] = {}
+_AB_BG_STREAMS: dict[int, torch.cuda.Stream] = {}
 _AB_FFN_LOGGED: list[bool] = []
 
 
@@ -100,6 +101,18 @@ def _get_ab_shb_event(device: torch.device) -> torch.cuda.Event:
             ev = torch.cuda.Event()
         _AB_EVENTS[idx] = ev
     return ev
+
+
+def _get_ab_bg_stream(device: torch.device) -> torch.cuda.Stream:
+    """Normal-priority stream for overlapped Half-B shared_experts so its GEMM
+    does not preempt main-stream moe_dispatch (unlike sp_prefill's high-priority
+    RoCE side stream)."""
+    idx = device.index or 0
+    st = _AB_BG_STREAMS.get(idx)
+    if st is None:
+        st = torch.cuda.Stream(device, priority=0)
+        _AB_BG_STREAMS[idx] = st
+    return st
 
 
 class _HalfSPRows:
@@ -305,7 +318,7 @@ def run_ab_ffn_sp(
 
     _run_log_once()
     main = torch.cuda.current_stream(device)
-    side = sp_prefill._side_stream(device)
+    side = _get_ab_bg_stream(device)
     ev_shb = _get_ab_shb_event(device)
     rank_start = rank * local
 

@@ -172,15 +172,15 @@ __device__ __forceinline__ void smla4_load_q_swiz(
     int tx) {
   const uint4* src = reinterpret_cast<const uint4*>(Q_row_v);
   uint4* dst = reinterpret_cast<uint4*>(Qs_v);
+  const int blk = tx >> 5;
+  const int lane = tx & 31;
+  const int r_in = lane >> 3;
+  const int c8 = lane & 7;
   #pragma unroll
   for (int it = 0; it < 8; ++it) {
-    const int idx = it * 256 + tx;
-    const int r = idx >> 6;
-    const int c64 = idx & 63;
-    const int blk = c64 >> 3;
-    const int c8 = c64 & 7;
+    const int r = it * 4 + r_in;
     const int swz = c8 ^ (r & 7);
-    dst[blk * 256 + r * 8 + swz] = src[idx];
+    dst[blk * 256 + r * 8 + swz] = src[r * 64 + blk * 8 + c8];
   }
 }
 
@@ -307,8 +307,8 @@ __device__ __forceinline__ void smla4_qk_softmax(
     m_bot = fmaxf(m_bot, __shfl_xor_sync(0xFFFFFFFFu, m_bot, 2));
     m_bot = fmaxf(m_bot, __shfl_xor_sync(0xFFFFFFFFu, m_bot, 1));
     if (c4 == 0) {
-      red_sh[rt * 16 + wn] = m_top;
-      red_sh[rb * 16 + wn] = m_bot;
+      red_sh[rt * 20 + wn] = m_top;
+      red_sh[rb * 20 + wn] = m_bot;
     }
   }
   __syncthreads();
@@ -317,8 +317,8 @@ __device__ __forceinline__ void smla4_qk_softmax(
   float a_rt = 0.f, a_rb = 0.f;
   if (tx < 128) {
     uint16_t* Ps = reinterpret_cast<uint16_t*>(P_smem_v);
-    float m_top = fmaxf(red_sh[rt * 16 + 0], red_sh[rt * 16 + 1]);
-    float m_bot = fmaxf(red_sh[rb * 16 + 0], red_sh[rb * 16 + 1]);
+    float m_top = fmaxf(red_sh[rt * 20 + 0], red_sh[rt * 20 + 1]);
+    float m_bot = fmaxf(red_sh[rb * 20 + 0], red_sh[rb * 20 + 1]);
     if (is_first) {
       mt_new = m_top; mb_new = m_bot;
     } else {
@@ -352,22 +352,22 @@ __device__ __forceinline__ void smla4_qk_softmax(
     *reinterpret_cast<__nv_bfloat162*>(Ps + rb * 32 + swiz_c8(rb, c8_1) * 8 + tid) = __floats2bfloat162_rn(d12, d13);
 
     if (wn == 0) {
-      red_sh[rt * 16 + 2 + c4] = (d00 + d01) + (d10 + d11);
-      red_sh[rb * 16 + 2 + c4] = (d02 + d03) + (d12 + d13);
+      red_sh[rt * 20 + 2 + c4] = (d00 + d01) + (d10 + d11);
+      red_sh[rb * 20 + 2 + c4] = (d02 + d03) + (d12 + d13);
     } else {
-      red_sh[rt * 16 + 6 + c4] = (d00 + d01);
-      red_sh[rt * 16 + 10 + c4] = (d10 + d11);
-      red_sh[rb * 16 + 6 + c4] = (d02 + d03);
-      red_sh[rb * 16 + 10 + c4] = (d12 + d13);
+      red_sh[rt * 20 + 6 + c4] = (d00 + d01);
+      red_sh[rt * 20 + 10 + c4] = (d10 + d11);
+      red_sh[rb * 20 + 6 + c4] = (d02 + d03);
+      red_sh[rb * 20 + 10 + c4] = (d12 + d13);
     }
   }
   __syncthreads();
 
   if (tx < 128 && wn == 0) {
-    float rt_s = (red_sh[rt * 16 + 2 + c4] + red_sh[rt * 16 + 6 + c4]) + red_sh[rt * 16 + 10 + c4];
+    float rt_s = (red_sh[rt * 20 + 2 + c4] + red_sh[rt * 20 + 6 + c4]) + red_sh[rt * 20 + 10 + c4];
     rt_s = rt_s + __shfl_xor_sync(0xFFFFFFFFu, rt_s, 2);
     rt_s = rt_s + __shfl_xor_sync(0xFFFFFFFFu, rt_s, 1);
-    float rb_s = (red_sh[rb * 16 + 2 + c4] + red_sh[rb * 16 + 6 + c4]) + red_sh[rb * 16 + 10 + c4];
+    float rb_s = (red_sh[rb * 20 + 2 + c4] + red_sh[rb * 20 + 6 + c4]) + red_sh[rb * 20 + 10 + c4];
     rb_s = rb_s + __shfl_xor_sync(0xFFFFFFFFu, rb_s, 2);
     rb_s = rb_s + __shfl_xor_sync(0xFFFFFFFFu, rb_s, 1);
     if (c4 == 0) {
@@ -1181,9 +1181,20 @@ def sparse_mla_fwd_v41(
             KV_shared = T.alloc_shared([BI, D], dtype)
             P_shared = T.alloc_shared([block_H, BI], dtype)
             cs_shared = T.alloc_shared([ROPE_DIM], accum_dtype)
-            # Raw records: SWA uses 528-byte rows; indexed views the same buffer
-            # as 288-byte rows so cp.async writes use linear 16-byte offsets.
-            staged_swa = T.alloc_shared([swa_rows, SWA_RECORD_BYTES], T.uint8)
+            # Raw records: SWA uses 576-byte padded rows when aliased with 2-stage
+            # indexed staging (32 * 576 == 64 * 288 = 18432 B, zero extra SMEM)
+            # so dequant_swa hits 32 distinct SMEM banks per warp; indexed views
+            # the same buffer as 288-byte rows.
+            swa_smem_stride = (
+                576
+                if (
+                    use_fast_extend
+                    and swa_rows == BI
+                    and idx_rows * IDX_RECORD_BYTES >= swa_rows * 576
+                )
+                else SWA_RECORD_BYTES
+            )
+            staged_swa = T.alloc_shared([swa_rows, swa_smem_stride], T.uint8)
             staged_swa_fp8 = T.view(staged_swa, dtype=T.float8_e4m3fn)
             staged_idx = T.view(staged_swa, [idx_rows, IDX_RECORD_BYTES], T.uint8)
             staged_idx_fp8 = T.view(
@@ -1195,7 +1206,7 @@ def sparse_mla_fwd_v41(
             slots = T.alloc_shared([slot_count], T.int32)
             if use_smla4_qk:
                 T.import_source(_SMLA_4W_QK_HEADER)
-                red_max_sh = T.alloc_shared([block_H, 16], accum_dtype)
+                red_max_sh = T.alloc_shared([block_H, 20], accum_dtype)
                 red_sum_sh = T.alloc_shared([3, block_H], accum_dtype)
             elif use_fast_extend:
                 # Stride 20 (BI // 2 + 4): 8 rows x 4 cols per warp map to all 32
@@ -1470,12 +1481,13 @@ def sparse_mla_fwd_v41(
                 # WO-A's input, staged in Q_shared once every warp is done with Q.
                 T.sync_threads()
                 for h, d in T.Parallel(block_H, D):
-                    Q_shared[h, d] = T.fmul(acc_o[h, d], L[h])
+                    Q_shared[h, d ^ ((h & 7) << 3)] = T.fmul(acc_o[h, d], L[h])
                 T.sync_threads()
                 for h, i in T.Parallel(block_H, half_rope):
                     if h0 + h < heads:
-                        first = T.Cast(T.float32, Q_shared[h, NOPE_DIM + 2 * i])
-                        second = T.Cast(T.float32, Q_shared[h, NOPE_DIM + 2 * i + 1])
+                        c0 = (((NOPE_DIM + 2 * i) // 8) ^ (h & 7)) * 8 + ((2 * i) % 8)
+                        first = T.Cast(T.float32, Q_shared[h, c0])
+                        second = T.Cast(T.float32, Q_shared[h, c0 + 1])
                         cosine = cs_shared[i]
                         sine = cs_shared[half_rope + i]
                         r0 = T.Cast(
@@ -1484,19 +1496,18 @@ def sparse_mla_fwd_v41(
                         r1 = T.Cast(
                             T.bfloat16, T.ieee_fmaf(first, -sine, second * cosine)
                         )
-                        Q_shared[h, NOPE_DIM + 2 * i] = r0
-                        Q_shared[h, NOPE_DIM + 2 * i + 1] = r1
+                        Q_shared[h, c0] = r0
+                        Q_shared[h, c0 + 1] = r1
                 T.sync_threads()
                 for h_step in T.serial(block_H // h_chunk):
                     h_base = h_step * h_chunk
                     if h0 + h_base < heads:
                         for r, e in T.Parallel(h_chunk * blocks_per_head, 32):
+                            hh_l = h_base + r // blocks_per_head
+                            blk8 = (((r % blocks_per_head) * 4 + (e // 8)) ^ (hh_l & 7)) * 8
                             X[r, e] = T.Cast(
                                 T.float32,
-                                Q_shared[
-                                    h_base + r // blocks_per_head,
-                                    (r % blocks_per_head) * 32 + e,
-                                ],
+                                Q_shared[hh_l, blk8 + (e % 8)],
                             )
                         T.reduce_absmax(X, amax, dim=1)
                         for r in T.Parallel(h_chunk * blocks_per_head):
