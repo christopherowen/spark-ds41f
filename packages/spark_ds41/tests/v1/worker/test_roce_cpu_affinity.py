@@ -412,7 +412,7 @@ def test_startup_to_serving_lifecycle_torch_threads_and_helpers(
     )
     assert calls[500] == {5, 6, 7, 8, 9, 15, 16, 18}
     assert calls[501] == {19}
-    assert calls[502] == {5}
+    assert calls[502] == {5, 6, 7, 8}
     assert calls[503] == {6}
     assert calls[504] == {0, 1, 2, 3, 4}
     assert calls[505] == {15}
@@ -530,7 +530,7 @@ def test_asymmetric_l3_inverted_clusters_select_largest_l3(
     assert plan_inv.proxy_cpus == (9,)
     assert plan_inv.worker_main_cpus == (8,)
     assert plan_inv.engine_core_cpus == (7,)
-    assert plan_inv.engram_cpus == (15,)
+    assert plan_inv.engram_cpus == (15, 16, 17, 18)
     assert plan_inv.api_server_cpus == (16, 17, 18, 19)
     assert plan_inv.worker_aux_cpus == (10, 11, 12, 13, 14)
 
