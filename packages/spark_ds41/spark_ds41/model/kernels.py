@@ -32,7 +32,7 @@ def ab_ffn_split(local_rows: int) -> int:
     """
     if local_rows >= 2048:
         if (local_rows % 1024) == 0:
-            return local_rows // 2
+            return (local_rows * 9) // 16
         qa = ((local_rows * 4 // 7) + 32) & ~63
         if 64 <= qa <= local_rows - 64:
             return qa

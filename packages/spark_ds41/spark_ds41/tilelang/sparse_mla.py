@@ -3192,7 +3192,11 @@ class SparseMlaV41Plan:
             chunks = tilelang.cdiv(swa_width, 64) + tilelang.cdiv(idx_width, 64)
             segments = tilelang.cdiv(chunks, 2)
             if decode_max_rows is None:
-                decode_max_rows = 0 if segments <= 1 else (2 * sms // segments)
+                if segments <= 1:
+                    decode_max_rows = 0
+                else:
+                    base = 24 if segments <= 5 else 32
+                    decode_max_rows = max(1, round(base * sms / 48))
             decode_max_rows = min(decode_max_rows, max_rows)
             split_max_rows = 0
             tp8_cfg = dict(

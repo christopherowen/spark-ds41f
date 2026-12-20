@@ -74,7 +74,7 @@ _CHUNK = 512
 # more than it saves on the routed chain, and fused SwiGLU + late PDL trigger wins
 # under multi-layer cold-L2 (8 rows on TP3 target, 11 on TP4, 16 on TP6 / TP3 drafter).
 LATE_TRIGGER_WAVES = 28
-TALL_PREFILL_ROWS = 8192
+TALL_PREFILL_ROWS = 512
 TALL_BLOCK_M = 96
 # Hidden-column strip count for prefill/tall down-projection + combine.
 # Streaming down + combine across disjoint hidden-column strips shrinks
@@ -8148,7 +8148,7 @@ class MoeExpertsV41Plan:
             else 0
         )
         ws_n_blocks = (2 * inter) // ws_bn if ws_bn > 0 else 0
-        ws_tall_swizzle = 8
+        ws_tall_swizzle = 4
         kernels = {}
         for prefix, block_M, late, swizzle in tiers:
             down_stages = (
@@ -8514,9 +8514,9 @@ class MoeExpertsV41Plan:
         warp-specialized 32-row W1/W3, else ``decode_block_M * num_experts``), else
         ``decode_block_M``."""
         routes = rows * self.topk
+        if self.tall_dispatch and rows >= TALL_PREFILL_ROWS:
+            return TALL_BLOCK_M
         if routes >= self.prefill_min_routes:
-            if self.tall_dispatch and rows >= TALL_PREFILL_ROWS:
-                return TALL_BLOCK_M
             return self.prefill_block_M
         if routes >= self.mid_min_routes:
             return self.block_M
