@@ -3076,6 +3076,69 @@ def _mhc_pre(
         start_off = 0
         l2_enabled = False
         try:
+            if (
+                bands > 1
+                and finish_tail is not None
+                and 0 < ready_bands < bands
+                and tokens > _L2_CHUNK_ROWS
+            ):
+                # Overlap 3 chunks (1,536 rows x ready_bands) behind the final
+                # band's RDMA exchange without pinning the 3-chunk slab in L2;
+                # steady-state chunks below keep the 1-chunk L2 persist window.
+                ov_rows = min(3 * _L2_CHUNK_ROWS, tokens)
+                _, _, P_ov, S_ov, C_ov, Q_ov = _l2_chunk_buffers(
+                    dev, hidden, ov_rows, chunks=3
+                )
+                proj_c(
+                    x_in,
+                    source,
+                    mix_post,
+                    mix_comb,
+                    pre,
+                    fn,
+                    r_out_2d,
+                    P_ov,
+                    S_ov,
+                    C_ov,
+                    Q_ov,
+                    0,
+                    0,
+                    int(ready_bands),
+                )
+                finish_tail()
+                tail_done = True
+                proj_c(
+                    x_in,
+                    source,
+                    mix_post,
+                    mix_comb,
+                    pre,
+                    fn,
+                    r_out_2d,
+                    P_ov,
+                    S_ov,
+                    C_ov,
+                    Q_ov,
+                    0,
+                    int(ready_bands),
+                    int(bands - ready_bands),
+                )
+                fin_c(
+                    P_ov,
+                    S_ov,
+                    C_ov,
+                    Q_ov,
+                    scale,
+                    base,
+                    norm,
+                    post[:ov_rows],
+                    comb[:ov_rows],
+                    pre_out[:ov_rows],
+                    y[:ov_rows],
+                    y_q[:ov_rows],
+                    y_sf[:ov_rows],
+                )
+                start_off = ov_rows
             if start_off < tokens:
                 slab, slab_bytes, P_full, S_full, C_full, Q_full = _l2_chunk_buffers(
                     dev, hidden, _L2_CHUNK_ROWS

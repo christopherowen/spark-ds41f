@@ -3186,6 +3186,7 @@ class SparseMlaV41Plan:
             and segment_chunks == SEGMENT_CHUNKS
             and swa_width % 64 == 0
             and idx_width % 64 == 0
+            and idx_width <= 1024
             and (split_max_rows is None or split_max_rows == 0)
         )
         if use_tp8_transposed:
