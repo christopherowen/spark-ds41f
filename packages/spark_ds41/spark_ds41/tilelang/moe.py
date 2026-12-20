@@ -4822,7 +4822,8 @@ __device__ __forceinline__ void tl_m_cleanup_and_roce_doorbell(
       if (shared_target != 0u && shared_seq != nullptr) {
         uint32_t v;
         do {
-          v = tl_m_ld_acq_u32(shared_seq + 1);
+          asm volatile("ld.acquire.gpu.global.u32 %0, [%1];"
+                       : "=r"(v) : "l"(shared_seq + 1) : "memory");
         } while ((int32_t)(v - shared_target) < 0);
         shared_seq[0] = shared_target;
       }
