@@ -1,5 +1,5 @@
 {
-  "notes": "Pure-TileLang stack r13 on tp1 (dgx4 or Spaceport sp8): local single-node transport, dyn-draft7 (5<->7), page-aligned 8K prefill (mnbt=8224, lptt=8192), ced.prefix_extend, turbo selector, c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=5480, lookahead_topk=4, c86 adaptive verification.",
+  "notes": "Pure-TileLang stack r13 on tp1 (dgx4 or Spaceport sp8): local single-node transport, dyn-draft7 (5<->7), page-aligned 8K prefill (mnbt=8224, lptt=8192), ced.prefix_extend, turbo+ultra selectors, kv_offload spark_nvme, c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=5320, lookahead_topk=4, c86 adaptive verification.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp1"
@@ -7,7 +7,7 @@
   "set": {
     "upstreams_config": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
     "expert_offload": {
-      "global_slots": 5480,
+      "global_slots": 5320,
       "lookahead_topk": 4
     },
     "speculative": {

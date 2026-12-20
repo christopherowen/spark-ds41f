@@ -1,5 +1,5 @@
 {
-  "notes": "Pure-TileLang stack r13 on tp2-direct (dgx1..dgx2): fail-closed SparkNet RoCE-only (VLLM_DISABLE_PYNCCL=1, 160 MiB DirectMesh, 4 MiB max collective), dyn-draft7 (5<->7), page-aligned 8K prefill (mnbt=8224, lptt=8192), ced.prefix_extend, turbo selector, c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=11280 (+40 over c86 11240), half_life=128, lookahead_topk=4, c86 adaptive verification.",
+  "notes": "Pure-TileLang stack r13 on tp2-direct (dgx1..dgx2): fail-closed SparkNet RoCE-only (VLLM_DISABLE_PYNCCL=1, 160 MiB DirectMesh, 4 MiB max collective), dyn-draft7 (5<->7), page-aligned 8K prefill (mnbt=8224, lptt=8192), ced.prefix_extend, turbo+ultra selectors, kv_offload spark_nvme, c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=10920, half_life=128, lookahead_topk=4, c86 adaptive verification.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp2-direct"
@@ -7,7 +7,7 @@
   "set": {
     "upstreams_config": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
     "expert_offload": {
-      "global_slots": 11280,
+      "global_slots": 10920,
       "half_life": 128,
       "lookahead_topk": 4
     },
