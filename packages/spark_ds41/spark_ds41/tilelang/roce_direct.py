@@ -32,11 +32,11 @@ import torch
 from spark_ds41.tilelang import pdl
 
 DIRECT_ROCE_MAX_ROWS = 192
-# On 4-node ring4 topologies, multi-wave direct-RDMA producer doorbells and
-# 16-flag peer waits add +7..15 us/layer below M=32..48 while saving -1.4..-37.5
-# us/layer from M=48 upward (up to -3.0 ms/step at M=128). Switched topologies
-# win at all decode row counts from M=1 upward.
-DIRECT_ROCE_RING4_MIN_ROWS = 48
+# Final-CTA-only PDL triggering and GPU-scope arrival counting eliminate both
+# premature Stage B SM contention and per-CTA fence.acq_rel.sys stalls, so
+# direct-RDMA producer/consumer fusion wins from M=1 upward on ring4 and
+# switched topologies alike.
+DIRECT_ROCE_RING4_MIN_ROWS = 1
 DIRECT_ROCE_RING4_MIN_BYTES = DIRECT_ROCE_RING4_MIN_ROWS * 5120 * 2
 _PACK_BYTES = 16
 
@@ -153,30 +153,57 @@ def roce_stage_epilogue(
     seq,
     tx,
 ):
-    """Reusable Stage A epilogue: CTA barrier, ``roce_doorbell_anygrid``, and PDL trigger.
+    """Reusable Stage A epilogue: CTA barrier, GPU-scope arrival counter,
+    single final-CTA ``fence.acq_rel.sys`` + NIC doorbell, and final-CTA PDL
+    trigger.
 
-    Shared by ``wo_b``, ``moe_combine_v41``, and 1-bit decode MoE combines
-    (``w2_fused_combine_1bit`` / ``mega_decode_moe_1bit``) so every direct
-    producer follows the identical ``fence.acq_rel.sys`` + ``atomicInc`` +
-    ``rung = seq`` + ``pdl.trigger()`` protocol.
+    Shared by ``wo_b`` and ``moe_combine_v41`` so every direct producer keeps
+    all trailing waves uncontended until the final CTA rings the NIC doorbell
+    (``ctrl[0] = seq``, ``rung = seq``) and immediately triggers Stage B.
     """
     T.sync_threads()
     if tx == 0:
-        T.call_extern(
-            "roce_doorbell_anygrid",
-            T.address_of(counters[stage_index]),
-            T.cast(total_ctas, T.uint32),
+        T.call_extern("roce_fence_acq_rel_gpu", dtype="handle")
+        if total_ctas <= 1:
             T.call_extern(
-                "roce_ptr",
-                region_base + T.cast(ctrl_off, T.int64),
-                dtype="handle",
-            ),
-            T.cast(nbytes, T.uint32),
-            seq,
-            T.address_of(counters[rung_index]),
-            dtype=T.uint32,
-        )
-    pdl.trigger()
+                "roce_doorbell_anygrid",
+                T.address_of(counters[stage_index]),
+                T.uint32(1),
+                T.call_extern(
+                    "roce_ptr",
+                    region_base + T.cast(ctrl_off, T.int64),
+                    dtype="handle",
+                ),
+                T.cast(nbytes, T.uint32),
+                seq,
+                T.address_of(counters[rung_index]),
+                dtype=T.uint32,
+            )
+            pdl.trigger()
+        else:
+            prior = T.alloc_var(T.uint32)
+            prior = T.call_extern(
+                "roce_atomic_inc_acq_rel_gpu_u32",
+                T.address_of(counters[stage_index]),
+                T.cast(total_ctas - 1, T.uint32),
+                dtype=T.uint32,
+            )
+            if prior == T.cast(total_ctas - 1, T.uint32):
+                T.call_extern(
+                    "roce_doorbell_anygrid",
+                    T.address_of(counters[stage_index]),
+                    T.uint32(1),
+                    T.call_extern(
+                        "roce_ptr",
+                        region_base + T.cast(ctrl_off, T.int64),
+                        dtype="handle",
+                    ),
+                    T.cast(nbytes, T.uint32),
+                    seq,
+                    T.address_of(counters[rung_index]),
+                    dtype=T.uint32,
+                )
+                pdl.trigger()
 
 
 @tilelang.jit(

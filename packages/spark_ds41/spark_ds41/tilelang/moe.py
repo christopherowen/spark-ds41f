@@ -4748,7 +4748,7 @@ __device__ __forceinline__ uint32_t tl_roce_doorbell_weighted(
   return roce_doorbell_anygrid(stage_counter, 1u, ctrl, nbytes, seq, rung);
 }
 
-__device__ __forceinline__ void tl_m_cleanup_and_roce_doorbell(
+__device__ __forceinline__ uint32_t tl_m_cleanup_and_roce_doorbell(
     uint32_t* ctrl,
     uint32_t* exp_done,
     uint32_t* ready_q,
@@ -4778,6 +4778,7 @@ __device__ __forceinline__ void tl_m_cleanup_and_roce_doorbell(
       ready_q[i] = 0u;
     }
   }
+  return (tx == 0 && is_last) ? 1u : 0u;
 }
 """
 
@@ -5356,7 +5357,8 @@ def _w2_fused_combine_1bit_impl(
                         if n_dead_d > 0:
                             T.sync_threads()
                             if tx == 0:
-                                T.call_extern(
+                                last_d = T.alloc_var(T.uint32)
+                                last_d = T.call_extern(
                                     "uint32",
                                     "tl_roce_doorbell_weighted",
                                     T.address_of(counters[stage_index]),
@@ -5371,7 +5373,8 @@ def _w2_fused_combine_1bit_impl(
                                     seq_d,
                                     T.address_of(counters[rung_index]),
                                 )
-                        pdl.trigger()
+                                if last_d != T.uint32(0):
+                                    pdl.trigger()
                     else:
                         T.call_extern(
                             "handle",
@@ -5598,7 +5601,8 @@ def _w2_fused_combine_1bit_impl(
                     if w_tot > 0:
                         T.sync_threads()
                         if tx == 0:
-                            T.call_extern(
+                            last_w = T.alloc_var(T.uint32)
+                            last_w = T.call_extern(
                                 "uint32",
                                 "tl_roce_doorbell_weighted",
                                 T.address_of(counters[stage_index]),
@@ -5613,7 +5617,8 @@ def _w2_fused_combine_1bit_impl(
                                 seq,
                                 T.address_of(counters[rung_index]),
                             )
-                    pdl.trigger()
+                            if last_w != T.uint32(0):
+                                pdl.trigger()
                 else:
                     T.call_extern(
                         "handle",
@@ -6813,8 +6818,9 @@ def _mega_decode_moe_1bit_impl(
 
                 # Last exiting CTA fires RDMA doorbell immediately, then resets Ctrl, ExpDone, ReadyQ.
                 if use_roce:
-                    T.call_extern(
-                        "handle",
+                    last_m = T.alloc_var(T.uint32)
+                    last_m = T.call_extern(
+                        "uint32",
                         "tl_m_cleanup_and_roce_doorbell",
                         T.address_of(Ctrl[0]),
                         T.address_of(ExpDone[0]),
@@ -6831,7 +6837,8 @@ def _mega_decode_moe_1bit_impl(
                         s_seq[0],
                         T.address_of(counters[rung_index]),
                     )
-                    pdl.trigger()
+                    if last_m != T.uint32(0):
+                        pdl.trigger()
                 else:
                     T.call_extern(
                         "handle",
