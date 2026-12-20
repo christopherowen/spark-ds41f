@@ -256,8 +256,12 @@ def turbo_greedy_rejection_kernel(
     dead_rows: bool = False,
     num_alternates: int = 0,
 ):
-    rows, num_reqs, offsets_len, max_reqs = T.dynamic(
-        "rows, num_reqs, offsets_len, max_reqs"
+    rows, num_reqs, offsets_len = T.dynamic("rows, num_reqs, offsets_len")
+    drafts_len, seq_lens_len, idx_len, cut_len = T.dynamic(
+        "drafts_len, seq_lens_len, idx_len, cut_len"
+    )
+    prefill_len_n, turbo_marks_n, total_lens_n = T.dynamic(
+        "prefill_len_n, turbo_marks_n, total_lens_n"
     )
     history_rows = T.dynamic("history_rows")
     history_cols = T.dynamic("history_cols")
@@ -275,17 +279,17 @@ def turbo_greedy_rejection_kernel(
         num_rejected: T.Tensor((num_reqs,), T.int32),
         alternates: T.Tensor((num_reqs, alt_cols), T.int64),
         row_topk: T.Tensor((rows, ranks * pair_width), T.float32),
-        draft_sampled: T.Tensor((rows,), drafts_dtype),
+        draft_sampled: T.Tensor((drafts_len,), drafts_dtype),
         cu_num_logits: T.Tensor((offsets_len,), T.int32),
-        seq_lens: T.Tensor((num_reqs,), T.int32),
-        idx_mapping: T.Tensor((num_reqs,), idx_dtype),
-        prefill_len: T.Tensor((max_reqs,), T.int32),
-        dead_cut: T.Tensor((num_reqs,), T.int32),
-        turbo_marks: T.Tensor((max_reqs,), T.int32),
+        seq_lens: T.Tensor((seq_lens_len,), T.int32),
+        idx_mapping: T.Tensor((idx_len,), idx_dtype),
+        prefill_len: T.Tensor((prefill_len_n,), T.int32),
+        dead_cut: T.Tensor((cut_len,), T.int32),
+        turbo_marks: T.Tensor((turbo_marks_n,), T.int32),
         all_token_ids: T.StridedTensor(
             (history_rows, history_cols), (history_stride, 1), T.int32
         ),
-        total_lens: T.Tensor((max_reqs,), T.int32),
+        total_lens: T.Tensor((total_lens_n,), T.int32),
         relax_top_k: T.int32,
         relax_max_gap: T.float32,
         think_relax_max_gap: T.float32,

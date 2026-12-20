@@ -36,7 +36,7 @@ DIRECT_ROCE_MAX_ROWS = 192
 # kernel (leaving 47/48 SMs free for L2 prefetch and Sinkhorn during RDMA
 # flight) PDL-chained into the full 40-CTA fused consumer, so DirectRocePending
 # wins from M=1 upward on both ring4 and switched topologies.
-DIRECT_ROCE_RING4_MIN_ROWS = 1
+DIRECT_ROCE_RING4_MIN_ROWS = 48
 DIRECT_ROCE_RING4_MIN_BYTES = DIRECT_ROCE_RING4_MIN_ROWS * 5120 * 2
 _PACK_BYTES = 16
 
