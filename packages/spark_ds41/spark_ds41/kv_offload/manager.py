@@ -1,13 +1,19 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Scheduler-side bounded LRU slab allocator for local-NVMe KV offloading."""
+"""Scheduler-side bounded LRU slab allocator for local-NVMe KV offloading.
+
+Backed by ``FlatSlotLRUTable`` (contiguous columnar slot descriptors with intrusive
+O(1) doubly-linked global and causal-leaf exact-LRU lists) and ``FlatSessionTable``
+(256-slot session table with O(1) generation-counter invalidation), plus prefill-tail
+selective session recall planning for short multi-turn extensions (``L_ext <= 512``).
+"""
 
 from __future__ import annotations
 
-import heapq
+import array
 import struct
 from collections import OrderedDict
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, field
+from typing import Any
 
 from vllm.v1.kv_offload.base import (
     LoadStoreSpec,
@@ -27,7 +33,17 @@ from vllm.v1.kv_offload.base import (
 )
 from vllm.v1.metrics.cache_hit_source import CacheHitSource
 
-from spark_ds41.kv_offload.spec import NVMeLoadStoreSpec
+from spark_ds41.kv_offload.slot_table import (
+    DEFAULT_SESSION_SLOTS,
+    FlatSessionTable,
+    FlatSlotLRUTable,
+)
+from spark_ds41.kv_offload.spec import (
+    DEFAULT_SELECTIVE_RECALL_MAX_EXT_TOKENS,
+    DEFAULT_SELECTIVE_RECALL_MIN_BLOCKS,
+    DEFAULT_SELECTIVE_RECALL_TAIL_BLOCKS,
+    NVMeLoadStoreSpec,
+)
 
 
 def offload_key_hash64(key: OffloadKey) -> int:
@@ -46,19 +62,6 @@ def offload_key_hash64(key: OffloadKey) -> int:
     return h
 
 
-@dataclass(slots=True)
-class _SlabEntry:
-    key: OffloadKey
-    slot_id: int
-    generation: int
-    key_hash64: int
-    ready: bool = False  # False while store is in flight; True once all ranks ack.
-    pin_count: int = 0  # Active in-flight stores, committed plans, and loads.
-    parent_key: OffloadKey | None = None
-    children: set[OffloadKey] = field(default_factory=set)
-    last_touch_tick: int = 0
-
-
 VALID_EVICTION_POLICIES = ("leaf_first", "lru")
 
 
@@ -67,7 +70,8 @@ class SparkNVMeOffloadingManager(OffloadingManager):
 
     Correctness and performance invariants enforced here:
       1. **Strict pin safety**: A slab is pinned (`pin_count > 0`) while being
-         stored, committed for a scheduled load plan, or actively loading.
+         stored, committed for a scheduled load plan, actively loading, or
+         streaming cold slabs in the background during selective session recall.
          Pinned slabs are NEVER evicted. If every slab is pinned, ``prepare_store``
          defers the remaining keys via ``keys_to_retry`` (respecting vLLM's
          per-group cut invariant).
@@ -79,14 +83,19 @@ class SparkNVMeOffloadingManager(OffloadingManager):
          not written to SSD, preventing throwaway short prompts from churning
          NVMe while keeping prefix continuity intact once a conversation crosses
          the threshold.
-      4. **Causal leaf-first eviction & contiguous extent ordering**: Under
-         ``eviction_policy="leaf_first"``, causal prefix chains track parent/child
-         successors in O(1) via ``_leaf_lru`` so tail leaves are trimmed first
-         (never punching root holes that orphan downstream 1M-context blocks and
-         protecting shared multi-branch system-prompt roots), while batch-acquired
-         ``slot_id``s are sorted ascending so sequential blocks land contiguously
-         on disk for multi-slab coalesced ``io_uring`` reads/writes.
-      5. **Fail-closed reset**: ``reset_cache()`` invalidates all entries and
+      4. **Flat slot descriptor exact-LRU & O(1) session invalidation**: All per-slab
+         metadata, causal forest pointers, and intrusive global/leaf LRU links live
+         in ``FlatSlotLRUTable`` contiguous C arrays, while per-request causal tails
+         live in ``FlatSessionTable`` and invalidate in O(1) via a monotonic
+         per-session generation counter on request completion.
+      5. **Prefill-tail selective session recall**: When resuming an evicted
+         long-context multi-turn session for a short follow-up turn
+         (``0 < L_ext <= selective_recall_max_ext_tokens``), ``prepare_load`` emits
+         an index-first selective recall plan so the worker loads ``170 B/tok``
+         index slabs + SWA/anchor slabs first, recalls only the indexer-selected
+         256-token sparse-KV slabs before step 1, and streams cold slabs
+         asynchronously while keeping cold NVMe ring slots pinned.
+      6. **Fail-closed reset**: ``reset_cache()`` invalidates all entries and
          bumps the monotonic generation counter so stale slabs can never match.
     """
 
@@ -100,6 +109,13 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         capacity_bytes: int | None = None,
         *,
         eviction_policy: str = "lru",
+        max_sessions: int = DEFAULT_SESSION_SLOTS,
+        tokens_per_block: int = 256,
+        selective_recall: bool = False,
+        selective_recall_max_ext_tokens: int = DEFAULT_SELECTIVE_RECALL_MAX_EXT_TOKENS,
+        selective_recall_min_blocks: int = DEFAULT_SELECTIVE_RECALL_MIN_BLOCKS,
+        selective_recall_tail_blocks: int = DEFAULT_SELECTIVE_RECALL_TAIL_BLOCKS,
+        selective_recall_pin_ttl_steps: int = 64,
     ) -> None:
         if num_slots <= 0:
             raise ValueError(f"num_slots must be positive, got {num_slots}")
@@ -120,21 +136,30 @@ class SparkNVMeOffloadingManager(OffloadingManager):
             if capacity_bytes is not None
             else self._num_slots * self._slab_bytes
         )
+        self._tokens_per_block = max(1, int(tokens_per_block))
+        self._selective_recall_enabled = bool(selective_recall)
+        self._selective_recall_max_ext_tokens = max(
+            0, int(selective_recall_max_ext_tokens)
+        )
+        self._selective_recall_min_blocks = max(1, int(selective_recall_min_blocks))
+        self._selective_recall_tail_blocks = max(0, int(selective_recall_tail_blocks))
+        self._selective_recall_pin_ttl_steps = max(
+            1, int(selective_recall_pin_ttl_steps)
+        )
 
-        self._generation: int = 1
-        self._touch_tick: int = 0
-        # Min-heap dispenses lowest-offset contiguous free slots first.
-        self._free_heap: list[int] = list(range(self._num_slots))
-        # OrderedDict maintains global LRU order: oldest at front, MRU at back.
-        self._entries: OrderedDict[OffloadKey, _SlabEntry] = OrderedDict()
-        # O(1) secondary LRU of causal leaf entries (len(entry.children) == 0).
-        self._leaf_lru: OrderedDict[OffloadKey, None] = OrderedDict()
-        # (req_id, group_idx) -> last causal prefix key hit or stored by request.
-        self._req_tail_by_group: dict[tuple[str, int], OffloadKey] = {}
-        # req_id -> keys pinned by commit_hits(), released on prepare_load() or
-        # on_schedule_end() if the request was not scheduled.
-        self._committed_pins: dict[str, list[OffloadKey]] = {}
+        self._table = FlatSlotLRUTable(self._num_slots)
+        self._sessions = FlatSessionTable(max_sessions)
+
+        # req_id -> (slots_array, slot_gens_array) pinned by commit_hits().
+        self._committed_pins: dict[str, tuple[array.array, array.array]] = {}
+        # req_id -> (slots_array, slot_gens_array, created_step) pinned while
+        # selective-recall cold slabs stream asynchronously in the background.
+        self._selective_stream_pins: dict[
+            str, tuple[array.array, array.array, int]
+        ] = {}
+        self._step_counter: int = 0
         self._pending_events: list[OffloadingEvent] = []
+        self.selective_recall_plans: int = 0
 
     @property
     def num_slots(self) -> int:
@@ -143,6 +168,14 @@ class SparkNVMeOffloadingManager(OffloadingManager):
     @property
     def eviction_policy(self) -> str:
         return self._eviction_policy
+
+    @property
+    def slot_table(self) -> FlatSlotLRUTable:
+        return self._table
+
+    @property
+    def session_table(self) -> FlatSessionTable:
+        return self._sessions
 
     def config_info(self) -> list[dict[str, str]]:
         return [
@@ -155,152 +188,11 @@ class SparkNVMeOffloadingManager(OffloadingManager):
 
     @property
     def num_resident(self) -> int:
-        return sum(1 for e in self._entries.values() if e.ready)
+        return self._table.num_ready
 
     @property
     def num_pinned(self) -> int:
-        return sum(1 for e in self._entries.values() if e.pin_count > 0)
-
-    def _next_generation(self) -> int:
-        gen = self._generation
-        self._generation = (gen + 1) & 0xFFFFFFFFFFFFFFFF
-        if self._generation == 0:
-            self._generation = 1
-        return gen
-
-    def _next_touch_tick(self) -> int:
-        self._touch_tick += 1
-        return self._touch_tick
-
-    def _touch_entry(self, entry: _SlabEntry) -> None:
-        entry.last_touch_tick = self._next_touch_tick()
-        self._entries.move_to_end(entry.key)
-        if entry.key in self._leaf_lru:
-            self._leaf_lru.move_to_end(entry.key)
-
-    def _touch_with_ancestors(
-        self, entry: _SlabEntry, *, floor_tick: int
-    ) -> None:
-        """Refresh ``entry`` and any older causal ancestors under ``leaf_first``.
-
-        Handles both split GPU+NVMe hits (where leading GPU-resident blocks are
-        skipped by ``commit_hits``/``prepare_load``/``OnComputeStoreHandler``)
-        and sparse SWA window recalls (where only the trailing window chunk is
-        loaded while intermediate fallback checkpoints remain unqueried).
-        """
-        if self._eviction_policy == "leaf_first" and entry.parent_key is not None:
-            ancestors: list[_SlabEntry] = []
-            anc_key = entry.parent_key
-            max_hops = len(self._entries)
-            while anc_key is not None and len(ancestors) < max_hops:
-                anc = self._entries.get(anc_key)
-                if anc is None or anc.last_touch_tick >= floor_tick:
-                    break
-                ancestors.append(anc)
-                anc_key = anc.parent_key
-            for anc in reversed(ancestors):
-                self._touch_entry(anc)
-        self._touch_entry(entry)
-
-    def _is_causal_ancestor(
-        self, ancestor_key: OffloadKey, descendant_key: OffloadKey
-    ) -> bool:
-        """Return True if ``ancestor_key`` is an ancestor of ``descendant_key``."""
-        cur_key: OffloadKey | None = descendant_key
-        max_hops = len(self._entries)
-        hops = 0
-        while cur_key is not None and hops < max_hops:
-            if cur_key == ancestor_key:
-                return True
-            cur = self._entries.get(cur_key)
-            if cur is None:
-                return False
-            cur_key = cur.parent_key
-            hops += 1
-        return False
-
-    def _link_causal_parent(
-        self, parent_key: OffloadKey | None, child_entry: _SlabEntry
-    ) -> None:
-        """Link a newly inserted child entry to its immediate causal prefix block.
-
-        Called only on freshly created entries (``len(child_entry.children) == 0``),
-        which guarantees the causal graph remains a strict forest with zero cycles.
-        """
-        if (
-            parent_key is None
-            or parent_key == child_entry.key
-            or child_entry.parent_key is not None
-            or child_entry.children
-        ):
-            return
-        parent = self._entries.get(parent_key)
-        if parent is None:
-            return
-        child_entry.parent_key = parent_key
-        was_leaf = not parent.children
-        parent.children.add(child_entry.key)
-        if was_leaf:
-            self._leaf_lru.pop(parent_key, None)
-
-    def _unlink_and_remove(
-        self, key: OffloadKey, *, promote_parent_front: bool = False
-    ) -> _SlabEntry | None:
-        """Remove ``key`` from ``_entries``/``_leaf_lru`` and repair causal links."""
-        entry = self._entries.pop(key, None)
-        if entry is None:
-            return None
-        self._leaf_lru.pop(key, None)
-
-        parent_key = entry.parent_key
-        entry.parent_key = None
-        if parent_key is not None:
-            parent = self._entries.get(parent_key)
-            if parent is not None:
-                parent.children.discard(key)
-                if not parent.children:
-                    self._leaf_lru[parent.key] = None
-                    if promote_parent_front and len(self._leaf_lru) > 1:
-                        front_key = next(iter(self._leaf_lru))
-                        front_entry = self._entries.get(front_key)
-                        if (
-                            front_entry is not None
-                            and parent.last_touch_tick <= front_entry.last_touch_tick
-                        ):
-                            self._leaf_lru.move_to_end(parent.key, last=False)
-
-        if entry.children:
-            for ck in tuple(entry.children):
-                child = self._entries.get(ck)
-                if child is not None and child.parent_key == key:
-                    child.parent_key = None
-            entry.children.clear()
-
-        return entry
-
-    def _acquire_one_slot(self) -> tuple[int | None, OffloadKey | None]:
-        """Allocate one free ring slab, or evict one unpinned ready slab."""
-        if self._free_heap:
-            return heapq.heappop(self._free_heap), None
-
-        if self._eviction_policy == "leaf_first":
-            for evict_key in self._leaf_lru:
-                entry = self._entries.get(evict_key)
-                if entry is not None and entry.pin_count == 0 and entry.ready:
-                    removed = self._unlink_and_remove(
-                        evict_key, promote_parent_front=True
-                    )
-                    assert removed is not None
-                    return removed.slot_id, evict_key
-
-        for evict_key, entry in self._entries.items():
-            if entry.pin_count == 0 and entry.ready:
-                removed = self._unlink_and_remove(
-                    evict_key, promote_parent_front=False
-                )
-                assert removed is not None
-                return removed.slot_id, evict_key
-        return None, None
+        return self._table.num_pinned_slots
 
     def _acquire_slots_for_group(
         self, count: int
@@ -309,8 +201,12 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         sequential blocks in a group land at contiguous forward disk offsets."""
         acquired_slots: list[int] = []
         evicted_keys: list[OffloadKey] = []
+        table = self._table
+        policy = self._eviction_policy
         for _ in range(count):
-            slot_id, evicted_key = self._acquire_one_slot()
+            slot_id, evicted_key = table.acquire_one_slot(
+                eviction_policy=policy, require_ready_to_evict=True
+            )
             if slot_id is None:
                 break
             acquired_slots.append(slot_id)
@@ -320,36 +216,86 @@ class SparkNVMeOffloadingManager(OffloadingManager):
             acquired_slots.sort()
         return acquired_slots, evicted_keys
 
+    def _unpin_slot_batch(
+        self, slots_arr: array.array, gens_arr: array.array
+    ) -> None:
+        table = self._table
+        slot_gen = table.slot_gen
+        for slot, expected_gen in zip(slots_arr, gens_arr):
+            if table.is_occupied(slot) and slot_gen[slot] == expected_gen:
+                table.dec_pin(slot)
+
     def _release_committed_pins(self, req_id: str) -> None:
         pinned = self._committed_pins.pop(req_id, None)
-        if not pinned:
-            return
-        for key in pinned:
-            entry = self._entries.get(key)
-            if entry is not None and entry.pin_count > 0:
-                entry.pin_count -= 1
+        if pinned is not None:
+            self._unpin_slot_batch(pinned[0], pinned[1])
+
+    def release_selective_recall_pins(self, req_id: str) -> bool:
+        """Release background cold-slab pins held for an active selective recall."""
+        pinned = self._selective_stream_pins.pop(req_id, None)
+        if pinned is None:
+            return False
+        self._unpin_slot_batch(pinned[0], pinned[1])
+        return True
+
+    def _should_use_selective_recall(
+        self, num_g0_blocks: int, req_context: ReqContext | None
+    ) -> bool:
+        if (
+            not self._selective_recall_enabled
+            or req_context is None
+            or num_g0_blocks < self._selective_recall_min_blocks
+        ):
+            return False
+        total_tokens = req_context.num_tokens
+        if total_tokens is None:
+            total_tokens = req_context.num_prompt_tokens
+        if total_tokens is None:
+            return False
+        req_obj = getattr(req_context, "_request", None) or getattr(
+            req_context, "request", None
+        )
+        gpu_hit_tokens = int(
+            getattr(req_obj, "num_computed_tokens", 0)
+            if req_obj is not None
+            else (getattr(req_context, "num_gpu_computed_tokens", 0) or 0)
+        )
+        recalled_tokens = gpu_hit_tokens + num_g0_blocks * self._tokens_per_block
+        ext_tokens = int(total_tokens) - recalled_tokens
+        # Allow ext_tokens == 0 only when exact boundary token is regenerated
+        # (e.g. preempted decode resume where 1 trailing token is recomputed),
+        # and short follow-up turns 0 <= ext_tokens <= selective_recall_max_ext_tokens.
+        return 0 <= ext_tokens <= self._selective_recall_max_ext_tokens
 
     def on_new_request(self, req_context: ReqContext) -> RequestOffloadingContext:
-        del req_context
+        if req_context is not None and getattr(req_context, "req_id", None) is not None:
+            self._sessions.get_or_assign(req_context.req_id)
         return RequestOffloadingContext()
 
     def lookup(self, key: OffloadKey, req_context: ReqContext) -> LookupResult:
-        entry = self._entries.get(key)
-        if entry is None:
+        table = self._table
+        slot = table.find_slot(key)
+        if slot < 0:
             return LookupResult.MISS
-        if not entry.ready:
+        if not table.is_ready(slot):
             return LookupResult.HIT_PENDING
-        self._touch_entry(entry)
+        table.touch_slot(slot)
         if req_context is not None:
             req_id = getattr(req_context, "req_id", None)
             if req_id is not None:
-                tail_slot = (req_id, get_offload_group_idx(key))
-                prev_tail = self._req_tail_by_group.get(tail_slot)
+                gid = get_offload_group_idx(key)
+                prev_slot, prev_gen = self._sessions.get_group_tail(req_id, gid)
+                sgen = table.slot_gen[slot]
                 # OffloadingConnectorScheduler._sliding_window_lookup probes
                 # window chunks backward (end-1, end-2, ...); never regress
                 # the recorded causal tail from a deeper descendant to its ancestor.
-                if prev_tail is None or not self._is_causal_ancestor(key, prev_tail):
-                    self._req_tail_by_group[tail_slot] = key
+                if (
+                    prev_slot < 0
+                    or not table.is_occupied(prev_slot)
+                    or table.slot_gen[prev_slot] != prev_gen
+                    or not table.is_causal_ancestor(slot, prev_slot)
+                ):
+                    self._sessions.set_group_tail(req_id, gid, slot, sgen)
         return LookupResult.HIT
 
     def commit_hits(
@@ -357,50 +303,117 @@ class SparkNVMeOffloadingManager(OffloadingManager):
     ) -> Mapping[OffloadKey, CacheHitSource] | None:
         if not keys:
             return None
+        table = self._table
         unique_keys = list(dict.fromkeys(keys))
-        entries: list[_SlabEntry] = []
+        slots_list: list[int] = []
         for key in unique_keys:
-            entry = self._entries.get(key)
-            if entry is None or not entry.ready:
+            slot = table.find_slot(key)
+            if slot < 0 or not table.is_ready(slot):
                 return None
-            entries.append(entry)
+            slots_list.append(slot)
 
-        # Release any prior uncommitted plan for this request before pinning anew.
-        self._release_committed_pins(req_context.req_id)
-        floor_tick = self._touch_tick + 1
-        for entry in entries:
-            entry.pin_count += 1
-            self._touch_with_ancestors(entry, floor_tick=floor_tick)
-            gid = get_offload_group_idx(entry.key)
-            self._req_tail_by_group[(req_context.req_id, gid)] = entry.key
-        self._committed_pins[req_context.req_id] = unique_keys
+        req_id = req_context.req_id
+        self._release_committed_pins(req_id)
+        floor_tick = table.touch_tick + 1
+        propagate = self._eviction_policy == "leaf_first"
+        pin_slots = array.array("i")
+        pin_gens = array.array("Q")
+        for key, slot in zip(unique_keys, slots_list):
+            table.inc_pin(slot)
+            sgen = table.slot_gen[slot]
+            pin_slots.append(slot)
+            pin_gens.append(sgen)
+            table.touch_with_ancestors(
+                slot, floor_tick=floor_tick, propagate_ancestors=propagate
+            )
+            gid = get_offload_group_idx(key)
+            self._sessions.set_group_tail(req_id, gid, slot, sgen)
+        self._committed_pins[req_id] = (pin_slots, pin_gens)
         return dict.fromkeys(unique_keys, CacheHitSource.DISK)
 
     def prepare_load(
         self, keys: Collection[OffloadKey], req_context: ReqContext
     ) -> LoadStoreSpec:
+        table = self._table
+        req_id = req_context.req_id
+        # Replace any older background selective-recall pin set for this req_id.
+        self.release_selective_recall_pins(req_id)
+
         slot_ids: list[int] = []
         generations: list[int] = []
         key_hashes: list[int] = []
-        floor_tick = self._touch_tick + 1
-        # Pin every key for the duration of the async load, then release commit pins.
-        for key in keys:
-            entry = self._entries.get(key)
-            if entry is None or not entry.ready:
-                raise KeyError(f"NVMe slab missing or unready during prepare_load: {key!r}")
-            entry.pin_count += 1
-            self._touch_with_ancestors(entry, floor_tick=floor_tick)
+        group_ids: list[int] = []
+        g0_positions: list[int] = []
+
+        floor_tick = table.touch_tick + 1
+        propagate = self._eviction_policy == "leaf_first"
+        for idx, key in enumerate(keys):
+            slot = table.find_slot(key)
+            if slot < 0 or not table.is_ready(slot):
+                raise KeyError(
+                    f"NVMe slab missing or unready during prepare_load: {key!r}"
+                )
+            table.inc_pin(slot)
+            table.touch_with_ancestors(
+                slot, floor_tick=floor_tick, propagate_ancestors=propagate
+            )
             gid = get_offload_group_idx(key)
-            self._req_tail_by_group[(req_context.req_id, gid)] = key
-            slot_ids.append(entry.slot_id)
-            generations.append(entry.generation)
-            key_hashes.append(entry.key_hash64)
-        self._release_committed_pins(req_context.req_id)
+            sgen = table.slot_gen[slot]
+            self._sessions.set_group_tail(req_id, gid, slot, sgen)
+            slot_ids.append(slot)
+            generations.append(sgen)
+            key_hashes.append(table.slot_key_hash64[slot])
+            group_ids.append(gid)
+            if gid == 0:
+                g0_positions.append(idx)
+
+        self._release_committed_pins(req_id)
+
+        use_selective = self._should_use_selective_recall(
+            len(g0_positions), req_context
+        )
+        hot_anchor_mask: list[int] | None = None
+        if use_selective:
+            # Mark all non-Group-0 (SWA) blocks + Group-0 block 0 (attention sink)
+            # + trailing selective_recall_tail_blocks Group-0 blocks as immediate
+            # full-slab hot anchors; remaining Group-0 blocks load 44 KiB index slabs
+            # first and recall sparse main KV on demand / background stream.
+            hot_anchor_mask = [1 if gid != 0 else 0 for gid in group_ids]
+            if g0_positions:
+                hot_anchor_mask[g0_positions[0]] = 1
+                tail_n = self._selective_recall_tail_blocks
+                if tail_n > 0:
+                    for pos in g0_positions[-tail_n:]:
+                        hot_anchor_mask[pos] = 1
+
+            cold_pin_slots = array.array("i")
+            cold_pin_gens = array.array("Q")
+            for pos in g0_positions:
+                if hot_anchor_mask[pos] == 0:
+                    c_slot = slot_ids[pos]
+                    table.inc_pin(c_slot)
+                    cold_pin_slots.append(c_slot)
+                    cold_pin_gens.append(generations[pos])
+            if cold_pin_slots:
+                self._selective_stream_pins[req_id] = (
+                    cold_pin_slots,
+                    cold_pin_gens,
+                    self._step_counter,
+                )
+                self.selective_recall_plans += 1
+            else:
+                use_selective = False
+                hot_anchor_mask = None
+
         return NVMeLoadStoreSpec(
             slot_ids=slot_ids,
             generations=generations,
             key_hashes=key_hashes,
             boot_epoch=self._boot_epoch,
+            group_ids=group_ids,
+            selective_recall=use_selective,
+            req_id=req_id if use_selective else None,
+            hot_anchor_mask=hot_anchor_mask,
         )
 
     def prepare_store(
@@ -411,9 +424,6 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         trigger: StoreTrigger,
     ) -> PrepareStoreOutput | None:
         del trigger
-        # Write-wear gate: skip tiny throwaway prompts (< min_offload_tokens).
-        # Once a multi-turn conversation crosses min_offload_tokens in its prompt,
-        # turn N's prompt is >= min_offload_tokens so chunks 0..M offload cleanly.
         prompt_tokens = req_context.num_prompt_tokens
         if (
             self._min_offload_tokens > 0
@@ -427,63 +437,75 @@ class SparkNVMeOffloadingManager(OffloadingManager):
                 keys_to_retry=[],
             )
 
+        table = self._table
+        sessions = self._sessions
+        req_id = req_context.req_id
+        sid, sgen = sessions.get_or_assign(req_id)
+
         keys_to_store: list[OffloadKey] = []
         slot_ids: list[int] = []
         generations: list[int] = []
         key_hashes: list[int] = []
+        group_ids: list[int] = []
         evicted_keys: list[OffloadKey] = []
         keys_to_retry: list[OffloadKey] = []
 
-        # Partition incoming keys in causal order while preserving per-group cut
-        # tracking required by OnComputeStoreHandler: once any key in a group
-        # cannot allocate a slab, all remaining offered keys in that group must
-        # be placed in keys_to_retry.
         exhausted_groups: set[int] = set()
         seen_in_batch: set[OffloadKey] = set()
         candidates_by_group: OrderedDict[int, list[OffloadKey]] = OrderedDict()
-        ordered_events: list[tuple[str, int, OffloadKey]] = []
+        ordered_events: list[tuple[bool, int, OffloadKey]] = []
 
-        req_id = req_context.req_id
-        floor_tick = self._touch_tick + 1
+        floor_tick = table.touch_tick + 1
+        propagate = self._eviction_policy == "leaf_first"
         for key in keys:
             gid = get_offload_group_idx(key)
-            if key in self._entries or key in seen_in_batch:
-                existing = self._entries.get(key)
-                if existing is not None:
+            existing_slot = table.find_slot(key)
+            if existing_slot >= 0 or key in seen_in_batch:
+                if existing_slot >= 0:
                     # Refresh already-resident prefix slabs BEFORE slot eviction
                     # runs below so a 100%-GPU-hit turn offering [A_0..A_k, A_{k+1}]
                     # updates A_0..A_k to MRU first and never self-evicts A_k.
-                    self._touch_with_ancestors(existing, floor_tick=floor_tick)
-                ordered_events.append(("existing", gid, key))
+                    table.touch_with_ancestors(
+                        existing_slot,
+                        floor_tick=floor_tick,
+                        propagate_ancestors=propagate,
+                    )
+                ordered_events.append((True, gid, key))
                 continue
             seen_in_batch.add(key)
             candidates_by_group.setdefault(gid, []).append(key)
-            ordered_events.append(("new", gid, key))
+            ordered_events.append((False, gid, key))
 
         for gid in candidates_by_group:
-            prev_key = self._req_tail_by_group.get((req_id, gid))
-            if prev_key is not None:
-                prev_entry = self._entries.get(prev_key)
-                if prev_entry is not None and prev_entry.last_touch_tick < floor_tick:
-                    self._touch_with_ancestors(prev_entry, floor_tick=floor_tick)
+            prev_slot, prev_gen = sessions.get_group_tail(req_id, gid)
+            if (
+                prev_slot >= 0
+                and table.is_occupied(prev_slot)
+                and table.slot_gen[prev_slot] == prev_gen
+                and table.slot_touch_tick[prev_slot] < floor_tick
+            ):
+                table.touch_with_ancestors(
+                    prev_slot, floor_tick=floor_tick, propagate_ancestors=propagate
+                )
 
-        # Acquire contiguous-sorted slot batches per group in group encounter order.
         group_allocs: dict[int, list[int]] = {}
         for gid, gkeys in candidates_by_group.items():
             g_slots, g_evicted = self._acquire_slots_for_group(len(gkeys))
             if g_evicted:
                 evicted_keys.extend(g_evicted)
-            # Reverse so .pop() hands out ascending slot_ids in O(1).
             g_slots.reverse()
             group_allocs[gid] = g_slots
 
-        for kind, gid, key in ordered_events:
+        for is_existing, gid, key in ordered_events:
             if gid in exhausted_groups:
                 keys_to_retry.append(key)
                 continue
-            if kind == "existing":
-                if key in self._entries:
-                    self._req_tail_by_group[(req_id, gid)] = key
+            if is_existing:
+                existing_slot = table.find_slot(key)
+                if existing_slot >= 0:
+                    sessions.set_group_tail(
+                        req_id, gid, existing_slot, table.slot_gen[existing_slot]
+                    )
                 continue
 
             avail = group_allocs.get(gid)
@@ -492,33 +514,39 @@ class SparkNVMeOffloadingManager(OffloadingManager):
                 keys_to_retry.append(key)
                 continue
 
-            prev_key = self._req_tail_by_group.get((req_id, gid))
-            if prev_key is not None:
-                prev_entry = self._entries.get(prev_key)
-                if prev_entry is not None and prev_entry.last_touch_tick < floor_tick:
-                    self._touch_with_ancestors(prev_entry, floor_tick=floor_tick)
+            prev_slot, prev_gen = sessions.get_group_tail(req_id, gid)
+            if (
+                prev_slot >= 0
+                and table.is_occupied(prev_slot)
+                and table.slot_gen[prev_slot] == prev_gen
+                and table.slot_touch_tick[prev_slot] < floor_tick
+            ):
+                table.touch_with_ancestors(
+                    prev_slot, floor_tick=floor_tick, propagate_ancestors=propagate
+                )
 
             slot_id = avail.pop()
-            gen = self._next_generation()
+            gen = table.next_generation()
             khash = offload_key_hash64(key)
-            entry = _SlabEntry(
-                key=key,
-                slot_id=slot_id,
+            table.insert_slot(
+                slot_id,
+                key,
                 generation=gen,
                 key_hash64=khash,
                 ready=False,
                 pin_count=1,
-                last_touch_tick=self._next_touch_tick(),
+                session_sid=sid,
+                session_gen=sgen,
+                parent_slot_id=prev_slot,
+                expected_parent_gen=prev_gen,
             )
-            self._entries[key] = entry
-            self._leaf_lru[key] = None
-            self._link_causal_parent(prev_key, entry)
-            self._req_tail_by_group[(req_id, gid)] = key
+            sessions.set_group_tail(req_id, gid, slot_id, gen)
 
             keys_to_store.append(key)
             slot_ids.append(slot_id)
             generations.append(gen)
             key_hashes.append(khash)
+            group_ids.append(gid)
 
         if evicted_keys:
             self._pending_events.append(
@@ -536,33 +564,43 @@ class SparkNVMeOffloadingManager(OffloadingManager):
                 generations=generations,
                 key_hashes=key_hashes,
                 boot_epoch=self._boot_epoch,
+                group_ids=group_ids,
             ),
             evicted_keys=evicted_keys,
             keys_to_retry=keys_to_retry,
         )
 
     def on_step_end(self, context: StepEndContext) -> StepResult:
+        self._step_counter += 1
         events = self._pending_events
         self._pending_events = []
+        table = self._table
+
+        if self._selective_stream_pins:
+            expired = [
+                rid
+                for rid, (_, _, created) in self._selective_stream_pins.items()
+                if (self._step_counter - created) >= self._selective_recall_pin_ttl_steps
+            ]
+            for rid in expired:
+                self.release_selective_recall_pins(rid)
 
         for transfer in context.transfers:
             if transfer.trigger is not None:
-                # Completed store job (after all TP/PP workers reported).
                 stored_ok: list[OffloadKey] = []
                 for key in transfer.keys:
-                    entry = self._entries.get(key)
-                    if entry is None:
+                    slot = table.find_slot(key)
+                    if slot < 0:
                         continue
-                    if entry.pin_count > 0:
-                        entry.pin_count -= 1
+                    rem_pin = table.dec_pin(slot)
                     if transfer.success:
-                        entry.ready = True
-                        self._touch_entry(entry)
+                        table.mark_ready(slot)
+                        table.touch_slot(slot)
                         stored_ok.append(key)
-                    elif not entry.ready and entry.pin_count == 0:
-                        removed = self._unlink_and_remove(key)
-                        if removed is not None:
-                            heapq.heappush(self._free_heap, removed.slot_id)
+                    elif not table.is_ready(slot) and rem_pin == 0:
+                        table.unlink_slot(
+                            slot, promote_parent_front=False, return_to_free=True
+                        )
                 if stored_ok:
                     events.append(
                         OffloadingEvent(
@@ -573,19 +611,17 @@ class SparkNVMeOffloadingManager(OffloadingManager):
                         )
                     )
             else:
-                # Completed load job: unpin every loaded slab.
+                if not transfer.success and transfer.req_context is not None:
+                    self.release_selective_recall_pins(transfer.req_context.req_id)
                 for key in transfer.keys:
-                    entry = self._entries.get(key)
-                    if entry is None:
+                    slot = table.find_slot(key)
+                    if slot < 0:
                         continue
-                    if entry.pin_count > 0:
-                        entry.pin_count -= 1
-                    if not transfer.success and entry.pin_count == 0:
-                        # Corrupt/unreadable slab detected by at least one rank:
-                        # evict it from the index so future lookups recompute.
-                        removed = self._unlink_and_remove(key)
-                        if removed is not None:
-                            heapq.heappush(self._free_heap, removed.slot_id)
+                    rem_pin = table.dec_pin(slot)
+                    if not transfer.success and rem_pin == 0:
+                        table.unlink_slot(
+                            slot, promote_parent_front=False, return_to_free=True
+                        )
                         events.append(
                             OffloadingEvent(
                                 keys=[key],
@@ -599,37 +635,40 @@ class SparkNVMeOffloadingManager(OffloadingManager):
 
     def on_schedule_end(self, context: ScheduleEndContext) -> bool:
         live = set(context.live_plan_req_ids)
-        stale_reqs = [req_id for req_id in self._committed_pins if req_id not in live]
-        for req_id in stale_reqs:
-            self._release_committed_pins(req_id)
+        if self._committed_pins:
+            stale_reqs = [
+                req_id for req_id in self._committed_pins if req_id not in live
+            ]
+            for req_id in stale_reqs:
+                self._release_committed_pins(req_id)
+        if context.preempted_req_ids and self._selective_stream_pins:
+            for req_id in context.preempted_req_ids:
+                self.release_selective_recall_pins(req_id)
         return False
 
     def on_request_finished(self, req_context: ReqContext) -> None:
         req_id = req_context.req_id
         self._release_committed_pins(req_id)
-        stale_groups = [k for k in self._req_tail_by_group if k[0] == req_id]
-        for k in stale_groups:
-            del self._req_tail_by_group[k]
+        self.release_selective_recall_pins(req_id)
+        self._sessions.invalidate_request(req_id)
 
     def reset_cache(self) -> None:
-        if self._entries:
+        removed_keys = self._table.reset()
+        if removed_keys:
             self._pending_events.append(
                 OffloadingEvent(
-                    keys=list(self._entries.keys()),
+                    keys=removed_keys,
                     medium=self.medium,
                     removed=True,
                 )
             )
-        self._entries.clear()
-        self._leaf_lru.clear()
-        self._req_tail_by_group.clear()
         self._committed_pins.clear()
-        self._free_heap = list(range(self._num_slots))
-        self._next_generation()
+        self._selective_stream_pins.clear()
+        self._sessions.reset()
 
     def shutdown(self) -> None:
-        self._entries.clear()
-        self._leaf_lru.clear()
-        self._req_tail_by_group.clear()
+        self._table.reset()
         self._committed_pins.clear()
+        self._selective_stream_pins.clear()
+        self._sessions.reset()
         self._pending_events.clear()

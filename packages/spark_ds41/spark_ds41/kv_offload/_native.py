@@ -26,7 +26,7 @@ _LOCK = threading.Lock()
 _SOURCE = Path(__file__).with_name("_kv_uring.c")
 _NAME = "_kv_uring_engine"
 _DEFAULT_PREBUILT_ROOT = Path("/opt/spark-ds41f/native")
-ABI_VERSION = 2
+ABI_VERSION = 3
 
 
 def _pkg_config(*args: str) -> str:

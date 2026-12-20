@@ -57,7 +57,7 @@ static void system_error(failure_t *failure, const char *operation) {
 #include "_row_plan.h"
 
 #define READER_CAPSULE "vllm.engram_rows.reader"
-#define ABI_VERSION 5
+#define ABI_VERSION 6
 
 /* Control block: 32-bit words in mapped host memory, one 64-byte line per writer. */
 #define CTRL_IDS_SEQ 0      /* the GPU stream: the step whose row IDs are on the host */
@@ -130,7 +130,7 @@ typedef struct {
     uint64_t step_plan_ns; /* debug (timeline): the served step's planning time, worker only */
     /* Serving: started (sources fixed) and closing are set once; pending (steps
      * queued or being read) is guarded by the queue's mutex, the rest by mutex. */
-    bool started, closing;
+    bool started, closing, counted_active;
     unsigned pending;
     pthread_mutex_t mutex;
     uint64_t ids_timeout_ns, delay_ns;
@@ -749,6 +749,7 @@ static int ple_register_files(ple_plan_t *plan, void *owner) {
  * ``dst_weights`` and ``dst_scales`` (indexed by owned slot); an ID outside this
  * rank's shard (or -1, or UNKNOWN_ID) leaves its slot untouched. */
 static volatile uint32_t g_engram_demand_io = 0u;
+static volatile uint32_t g_engram_active_readers = 0u;
 
 static failure_t read_rows_into(reader_t *reader, const char *ids, uint32_t count,
                                 bool ids_compact, char *dst_weights, char *dst_scales,
@@ -835,34 +836,34 @@ static bool read_early(reader_t *reader, step_t step, failure_t *failure, double
      * when the control block's 0 has reached it already). */
     uint32_t previous = step.sequence == 1 ? 0xFFFFFFFFu : step.sequence - 1;
     bool early_match = false;
-    if (reader->prefetched_count > 0 && reader->prefetched_count <= step.count &&
-        reader->prefetched_early) {
+    uint32_t match_limit = 0;
+    if (reader->prefetched_count > 0 && reader->prefetched_early && step.early) {
         early_match = true;
+        bool in_tail_pad = false;
         unsigned col_cursor = 0;
         size_t slot = 0;
-        for (uint32_t i = 0; i < reader->prefetched_count; i++) {
+        for (uint32_t i = 0; i < step.count; i++) {
             unsigned c = col_cursor;
             if (++col_cursor == PLE_COLUMNS) col_cursor = 0;
             if (reader->plan.col_to_slot[c] < 0) continue;
-            if (reader->prefetched_early[slot++] != step.early[i]) {
+            if (!in_tail_pad && i < reader->prefetched_count &&
+                reader->prefetched_early[slot] == step.early[i]) {
+                slot++;
+                match_limit = i + 1u;
+                continue;
+            }
+            in_tail_pad = true;
+            if (step.early[i] != -1) {
                 early_match = false;
                 break;
             }
         }
-        if (early_match) {
-            for (uint32_t i = reader->prefetched_count; i < step.count; i++) {
-                unsigned c = col_cursor;
-                if (++col_cursor == PLE_COLUMNS) col_cursor = 0;
-                if (reader->plan.col_to_slot[c] < 0) continue;
-                if (step.early[i] != -1) {
-                    early_match = false;
-                    break;
-                }
-            }
+        if (match_limit == 0) {
+            early_match = false;
         }
     }
     if (early_match) {
-        uint32_t copy_count = reader->prefetched_count;
+        uint32_t copy_count = match_limit;
         reader->prefetched_count = 0;
         pthread_mutex_lock(&reader->mutex);
         reader->early_prefetched_steps++;
@@ -900,6 +901,9 @@ static bool read_early(reader_t *reader, step_t step, failure_t *failure, double
                    reader->early_weights + dst_slot * 256u, 256u);
             memcpy(reader->scales + dst_slot * 8u,
                    reader->early_scales + dst_slot * 8u, 8u);
+        }
+        for (uint32_t i = copy_count; i < step.count; i++) {
+            if (step.early[i] != UNKNOWN_ID) (*early_count)++;
         }
         *early_read = (double)(now_ns() - copy_start) * 1e-9;
         return true;
@@ -1311,6 +1315,10 @@ static void release(reader_t *reader) {
     __atomic_store_n(&reader->closing, true, __ATOMIC_RELAXED);
     while (reader->pending) pthread_cond_wait(&queue.idle, &queue.mutex);
     pthread_mutex_unlock(&queue.mutex);
+    if (reader->counted_active) {
+        reader->counted_active = false;
+        __atomic_sub_fetch(&g_engram_active_readers, 1u, __ATOMIC_ACQ_REL);
+    }
     if (reader->ring_ready) io_uring_queue_exit(&reader->ring);
     free(reader->iovecs);
     free(reader->late);
@@ -1466,6 +1474,10 @@ static PyObject *py_add(PyObject *self, PyObject *args) {
         reader->plan.failure.message[0] = 0;
         error = ple_add_source(&reader->plan, 0, path, offset, scale != 0, ple_register_files, reader);
         failure = reader->plan.failure;
+        if (!error && !failure.message[0] && !reader->counted_active) {
+            reader->counted_active = true;
+            __atomic_add_fetch(&g_engram_active_readers, 1u, __ATOMIC_ACQ_REL);
+        }
     }
     pthread_mutex_unlock(&reader->mutex);
     Py_END_ALLOW_THREADS
@@ -1526,6 +1538,10 @@ static PyObject *py_add_packed(PyObject *self, PyObject *args) {
                                       has_delta ? col_delta : NULL,
                                       ple_register_files, reader);
         failure = reader->plan.failure;
+        if (!error && !failure.message[0] && !reader->counted_active) {
+            reader->counted_active = true;
+            __atomic_add_fetch(&g_engram_active_readers, 1u, __ATOMIC_ACQ_REL);
+        }
     }
     pthread_mutex_unlock(&reader->mutex);
     Py_END_ALLOW_THREADS
@@ -1997,6 +2013,26 @@ static PyObject *py_demand_io_flag_ptr(PyObject *self, PyObject *args) {
     return PyLong_FromUnsignedLongLong((unsigned long long)(uintptr_t)&g_engram_demand_io);
 }
 
+static PyObject *py_active_readers_flag_ptr(PyObject *self, PyObject *args) {
+    (void)self;
+    (void)args;
+    return PyLong_FromUnsignedLongLong((unsigned long long)(uintptr_t)&g_engram_active_readers);
+}
+
+static PyObject *py_has_active_demand_io(PyObject *self, PyObject *args) {
+    (void)self;
+    (void)args;
+    return PyBool_FromLong(__atomic_load_n(&g_engram_demand_io, __ATOMIC_ACQUIRE) != 0u);
+}
+
+static PyObject *py_active_reader_count(PyObject *self, PyObject *args) {
+    (void)self;
+    (void)args;
+    return PyLong_FromUnsignedLong(
+        (unsigned long)__atomic_load_n(&g_engram_active_readers, __ATOMIC_ACQUIRE)
+    );
+}
+
 static PyMethodDef methods[] = {
     {"reader", py_reader, METH_VARARGS, NULL},
     {"add", py_add, METH_VARARGS, NULL},
@@ -2008,6 +2044,9 @@ static PyMethodDef methods[] = {
     {"status", py_status, METH_O, NULL},
     {"timeline", py_timeline, METH_O, NULL},
     {"demand_io_flag_ptr", py_demand_io_flag_ptr, METH_NOARGS, NULL},
+    {"active_readers_flag_ptr", py_active_readers_flag_ptr, METH_NOARGS, NULL},
+    {"has_active_demand_io", py_has_active_demand_io, METH_NOARGS, NULL},
+    {"active_reader_count", py_active_reader_count, METH_NOARGS, NULL},
     {NULL, NULL, 0, NULL},
 };
 

@@ -1313,6 +1313,12 @@ __device__ __forceinline__ void vllm_vocab_finish_argmax(
     if (lane == 0) {
       pairs[row * PAIR_WIDTH + 0] = best_v;
       pairs[row * PAIR_WIDTH + 1] = (float)(best_i + vocab_start);
+      if constexpr (PAIR_WIDTH > 2) {
+        #pragma unroll
+        for (int pw = 2; pw < PAIR_WIDTH; ++pw) {
+          pairs[row * PAIR_WIDTH + pw] = 0.0f;
+        }
+      }
     }
   }
 }
@@ -4196,6 +4202,9 @@ __device__ __forceinline__ void vllm_vocab_logits_greedy_pairs_row(
         pairs[(size_t)row * pair_width + 0] = best_v;
         pairs[(size_t)row * pair_width + 1] =
             (float)((long long)best_i + (long long)vocab_start);
+        for (int pw = 2; pw < pair_width; ++pw) {
+          pairs[(size_t)row * pair_width + pw] = 0.0f;
+        }
       }
     }
     return;
@@ -4282,6 +4291,9 @@ __device__ __forceinline__ void vllm_vocab_logits_greedy_pairs_row(
             pairs[(size_t)row * pair_width + 0] = best_v;
             pairs[(size_t)row * pair_width + 1] =
                 (float)((long long)best_i + (long long)vocab_start);
+            for (int pw = 2; pw < pair_width; ++pw) {
+              pairs[(size_t)row * pair_width + pw] = 0.0f;
+            }
           }
           row_topk[topk_base + r] =
               (r == 0) ? best_v : ((best_v != best_v) ? -CUDART_INF_F : best_v);
@@ -4372,6 +4384,9 @@ __device__ __forceinline__ void vllm_vocab_logits_greedy_pairs_row(
           pairs[(size_t)row * pair_width + 0] = best_v;
           pairs[(size_t)row * pair_width + 1] =
               (float)((long long)best_i + (long long)vocab_start);
+          for (int pw = 2; pw < pair_width; ++pw) {
+            pairs[(size_t)row * pair_width + pw] = 0.0f;
+          }
         }
         row_topk[topk_base + r] =
             (r == 0) ? best_v : ((best_v != best_v) ? -CUDART_INF_F : best_v);

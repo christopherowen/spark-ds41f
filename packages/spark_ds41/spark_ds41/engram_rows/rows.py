@@ -21,6 +21,7 @@ the Python side is.
 import math
 import os
 import sys
+import threading
 from contextlib import suppress
 
 import numpy as np
@@ -211,6 +212,32 @@ class EngramDiskRows:
     whose early ID differs from the GPU's.
     """
 
+    _active_lock = threading.Lock()
+    _active_source_readers = 0
+
+    @classmethod
+    def has_active_demand_io(cls) -> bool:
+        """Return True while any native Engram reader has NVMe io_uring reads in flight."""
+        try:
+            mod = load()
+        except Exception:  # noqa: BLE001
+            return False
+        fn = getattr(mod, "has_active_demand_io", None)
+        return bool(fn()) if callable(fn) else False
+
+    @classmethod
+    def has_active_readers(cls) -> bool:
+        """Return True while any Disk Engram reader has registered disk table sources."""
+        with cls._active_lock:
+            if cls._active_source_readers > 0:
+                return True
+        try:
+            mod = load()
+        except Exception:  # noqa: BLE001
+            return False
+        fn = getattr(mod, "active_reader_count", None)
+        return bool(int(fn()) > 0) if callable(fn) else False
+
     def __init__(self, *, device, table_rows: int, shard_start: int, shard_end: int,
                  max_lookups: int, columns: int = ALL_COLUMNS, queue_depth: int = 512,
                  ids_timeout_s: float = 20.0,
@@ -234,6 +261,7 @@ class EngramDiskRows:
         self._reader = None
         self._ids_mlocked = False
         self._closed = False
+        self._counted_active = False
         self._allocations = []
         try:
             self.ids = torch.empty(self.max_lookups, dtype=torch.int64, pin_memory=True)
@@ -262,10 +290,17 @@ class EngramDiskRows:
         self._allocations.append(allocation)
         return allocation
 
+    def _mark_source_registered(self) -> None:
+        if not self._counted_active:
+            self._counted_active = True
+            with type(self)._active_lock:
+                type(self)._active_source_readers += 1
+
     def add_source(self, path: str, offset: int, *, scale: bool) -> None:
         """Register the table's E4M3 rows (``scale=False``) or E8M0 scale rows, which
         start at ``offset`` in the immutable file ``path``."""
         self.native.add(self._reader, str(path), int(offset), bool(scale))
+        self._mark_source_registered()
 
     def add_packed_source(
         self,
@@ -292,6 +327,7 @@ class EngramDiskRows:
         self.native.add_packed(
             self._reader, str(path), int(offset), col_start, col_end, col_delta
         )
+        self._mark_source_registered()
 
     def stage(
         self,
@@ -406,6 +442,12 @@ class EngramDiskRows:
         if getattr(self, "_closed", False):
             return
         self._closed = True
+        if getattr(self, "_counted_active", False):
+            self._counted_active = False
+            with type(self)._active_lock:
+                type(self)._active_source_readers = max(
+                    0, type(self)._active_source_readers - 1
+                )
         self._reader = None
         if torch.cuda.is_initialized():
             torch.cuda.synchronize(self.device)

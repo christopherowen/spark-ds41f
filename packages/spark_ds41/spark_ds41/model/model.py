@@ -1601,6 +1601,12 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 getattr(self, "_deferred_engram_early", None) or {}
             )
             all_engrams = _local_engrams_with_layer_idx(self)
+            max_engram_idx = max((idx for idx, _ in all_engrams), default=-1)
+            post_engram_prefetch_idx = (
+                max(loop_start, max_engram_idx + 1)
+                if max_engram_idx >= 0
+                else loop_start
+            )
             seg_engrams = tuple(
                 (idx, engram)
                 for idx, engram in all_engrams
@@ -1722,15 +1728,16 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         if decoder_compacted and ced_indices is not None
                         else full_lora_rows
                     )
+                turbo_moe = getattr(self, "turbo_moe", None)
                 if (
-                    self.turbo_moe is not None
+                    turbo_moe is not None
                     and decoder_compacted
                     and ced_indices is not None
-                    and self.turbo_moe.should_launch()
+                    and turbo_moe.should_launch()
                 ):
-                    self.turbo_moe.set_active_rows(
+                    turbo_moe.set_active_rows(
                         gather_rows(
-                            self.turbo_moe.step_rows(full_num_tokens),
+                            turbo_moe.step_rows(full_num_tokens),
                             ced_indices,
                         )
                     )
@@ -2028,10 +2035,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         input_ids = gather_rows(input_ids, ced_indices)
                     if steer_rows is not None and full_steer_rows is not None:
                         steer_rows = gather_rows(full_steer_rows, ced_indices)
-                    if self.turbo_moe is not None and self.turbo_moe.should_launch():
-                        self.turbo_moe.set_active_rows(
+                    turbo_moe = getattr(self, "turbo_moe", None)
+                    if turbo_moe is not None and turbo_moe.should_launch():
+                        turbo_moe.set_active_rows(
                             gather_rows(
-                                self.turbo_moe.step_rows(full_num_tokens),
+                                turbo_moe.step_rows(full_num_tokens),
                                 ced_indices,
                             )
                         )
@@ -2053,15 +2061,16 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         if decoder_compacted and ced_indices is not None
                         else full_lora_rows
                     )
+                turbo_moe = getattr(self, "turbo_moe", None)
                 if (
-                    self.turbo_moe is not None
+                    turbo_moe is not None
                     and decoder_compacted
                     and ced_indices is not None
-                    and self.turbo_moe.should_launch()
+                    and turbo_moe.should_launch()
                 ):
-                    self.turbo_moe.set_active_rows(
+                    turbo_moe.set_active_rows(
                         gather_rows(
-                            self.turbo_moe.step_rows(full_num_tokens),
+                            turbo_moe.step_rows(full_num_tokens),
                             ced_indices,
                         )
                     )
@@ -2303,14 +2312,6 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             self._pending_engram_stage = None
                             stage_fn()
                         elif (
-                            getattr(layer.engram, "layer_hash_index", 0) == 1
-                            and getattr(self, "_pending_engram_prefetch", None)
-                            is not None
-                        ):
-                            prefetch_fn = self._pending_engram_prefetch
-                            self._pending_engram_prefetch = None
-                            prefetch_fn()
-                        elif (
                             getattr(layer.engram, "layer_hash_index", 0) == 0
                             and deferred_engram_prefetch_targets
                         ):
@@ -2318,6 +2319,13 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                                 deferred_engram_prefetch_targets,
                                 saved_engram_early,
                             )
+                    if (
+                        idx >= post_engram_prefetch_idx
+                        and getattr(self, "_pending_engram_prefetch", None) is not None
+                    ):
+                        prefetch_fn = self._pending_engram_prefetch
+                        self._pending_engram_prefetch = None
+                        prefetch_fn()
                     if boundary_indices is not None:
                         sp = None  # The boundary returns replicated compact decoder rows.
                     if pending_aux_out is not None:
@@ -2332,8 +2340,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         aux_hidden_states.append(aux_hidden_state)
                     if boundary_encoder_only:
                         if (
-                            seg_is_final
-                            and getattr(self, "_pending_engram_prefetch", None)
+                            getattr(self, "_pending_engram_prefetch", None)
                             is not None
                         ):
                             prefetch_fn = self._pending_engram_prefetch
@@ -2357,10 +2364,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         positions = ced_positions
                         input_ids = ced_input_ids
                         decoder_compacted = True
-                        if self.turbo_moe is not None and self.turbo_moe.should_launch():
-                            self.turbo_moe.set_active_rows(
+                        turbo_moe = getattr(self, "turbo_moe", None)
+                        if turbo_moe is not None and turbo_moe.should_launch():
+                            turbo_moe.set_active_rows(
                                 gather_rows(
-                                    self.turbo_moe.step_rows(full_num_tokens),
+                                    turbo_moe.step_rows(full_num_tokens),
                                     boundary_indices,
                                 )
                             )
@@ -2466,14 +2474,23 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     deferred_engram_prefetch_targets,
                     saved_engram_early,
                 )
-            if (
-                not is_non_final_exit
-                and seg_is_final
-                and getattr(self, "_pending_engram_prefetch", None) is not None
-            ):
+            if getattr(self, "_pending_engram_prefetch", None) is not None:
                 prefetch_fn = self._pending_engram_prefetch
                 self._pending_engram_prefetch = None
                 prefetch_fn()
+            if (
+                not is_non_final_exit
+                and not torch.cuda.is_current_stream_capturing()
+            ):
+                from spark_ds41.kv_offload.sparse_pool import GlobalSparseKVPool
+                from spark_ds41.kv_offload.worker import SparkNVMeOffloadingWorker
+
+                _sparse_pool = GlobalSparseKVPool.get_active_pool()
+                if _sparse_pool is not None:
+                    _sparse_pool.end_step()
+                _kv_worker = SparkNVMeOffloadingWorker.get_active_worker()
+                if _kv_worker is not None and _kv_worker.has_pending_selective_recall:
+                    _kv_worker.pump_background_cold_slabs()
 
             if is_non_final_exit:
                 if isinstance(hidden_states, DirectRocePending):

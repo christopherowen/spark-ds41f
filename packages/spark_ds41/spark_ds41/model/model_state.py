@@ -614,10 +614,14 @@ class DeepseekV41ModelState(DefaultModelState):
                     req_states.all_token_ids.gpu,
                 )
             for model, seg_engram_layers, seg_is_final in per_model_seg_layers:
+                active_segment = getattr(model, "_active_prefill_segment", None)
+                can_prefetch_next = self._segment_has_post_engram_window(
+                    model, active_segment, seg_is_final
+                )
                 if seg_engram_layers is not None and not seg_engram_layers:
                     model._pending_engram_prefetch = (
                         self._make_engram_prefetch(model, input_batch)
-                        if seg_is_final
+                        if can_prefetch_next
                         else None
                     )
                     continue
@@ -649,7 +653,7 @@ class DeepseekV41ModelState(DefaultModelState):
                     window,
                     early,
                 )
-                if seg_engram_layers is None or seg_is_final:
+                if seg_engram_layers is None or can_prefetch_next:
                     model._pending_engram_prefetch = self._make_engram_prefetch(
                         model, input_batch
                     )
@@ -749,6 +753,35 @@ class DeepseekV41ModelState(DefaultModelState):
                 columns = next(iter(masks))
         return columns
 
+    @staticmethod
+    def _max_disk_engram_layer_idx(model) -> int:
+        max_idx = -1
+        for idx, layer in enumerate(
+            model.layers[model.start_layer : model.end_layer],
+            start=model.start_layer,
+        ):
+            engram = getattr(layer, "engram", None)
+            if (
+                engram is not None
+                and getattr(getattr(engram, "embed_tokens", None), "disk_rows", None)
+                is not None
+            ):
+                max_idx = idx
+        return max_idx
+
+    @classmethod
+    def _segment_has_post_engram_window(
+        cls, model, active_segment: Any, seg_is_final: bool
+    ) -> bool:
+        if active_segment is None or seg_is_final:
+            return True
+        try:
+            _, (_, seg_end), _ = active_segment
+        except Exception:  # noqa: BLE001
+            return seg_is_final
+        last_idx = cls._max_disk_engram_layer_idx(model)
+        return last_idx >= 0 and int(seg_end) > last_idx + 1
+
     def _early_engram_ids(
         self,
         model,
@@ -782,7 +815,7 @@ class DeepseekV41ModelState(DefaultModelState):
         if cached is not None:
             cached_key, cached_ids = cached
             cur_reqs = []
-            match = columns == cached_key[0] and num_tokens >= cached_key[1]
+            match = columns == cached_key[0]
             if match:
                 for i, req_id in enumerate(input_batch.req_ids):
                     if not input_batch.is_prefilling_np[i] or (
@@ -802,7 +835,39 @@ class DeepseekV41ModelState(DefaultModelState):
                         match = False
                         break
                     cur_reqs.append((req_id, first, rows, start, stop))
-            if match and tuple(cur_reqs) == cached_key[2]:
+            used_ids = None
+            if match and tuple(cur_reqs) == cached_key[2] and num_tokens >= cached_key[1]:
+                used_ids = cached_ids
+            elif (
+                match
+                and len(cur_reqs) == len(cached_key[2])
+                and len(cur_reqs) > 0
+            ):
+                prefix_ok = True
+                used_rows = 0
+                for req_idx, (actual_req, cached_req) in enumerate(
+                    zip(cur_reqs, cached_key[2])
+                ):
+                    a_id, a_first, a_rows, a_start, a_stop = actual_req
+                    c_id, c_first, c_rows, c_start, c_stop = cached_req
+                    is_last = req_idx == len(cur_reqs) - 1
+                    rows_ok = (
+                        (0 < a_rows <= c_rows and a_stop <= c_stop)
+                        if is_last
+                        else (a_rows == c_rows and a_stop == c_stop)
+                    )
+                    if (
+                        a_id != c_id
+                        or a_first != c_first
+                        or a_start != c_start
+                        or not rows_ok
+                    ):
+                        prefix_ok = False
+                        break
+                    used_rows = a_first + a_rows
+                if prefix_ok and 0 < used_rows <= cached_ids.shape[0] and num_tokens >= used_rows:
+                    used_ids = cached_ids[:used_rows]
+            if used_ids is not None:
                 def _pad_plane(plane: np.ndarray, total_rows: int) -> np.ndarray:
                     if plane.shape[0] >= total_rows:
                         return plane
@@ -810,23 +875,23 @@ class DeepseekV41ModelState(DefaultModelState):
                     out[: plane.shape[0]] = plane
                     return out
 
-                if cached_ids.shape[1] == 2:
-                    early_0 = _pad_plane(cached_ids[:, 0], num_tokens)
-                    early_1 = cached_ids[:, 1]
-                    if num_tokens > 1024 or active_layers == (0,):
+                if used_ids.shape[1] == 2:
+                    early_0 = _pad_plane(used_ids[:, 0], num_tokens)
+                    early_1 = used_ids[:, 1]
+                    if active_layers == (0,):
                         return (early_0, lambda: _pad_plane(early_1, num_tokens))
                     return (early_0, _pad_plane(early_1, num_tokens))
-                if cached_ids.shape[0] < num_tokens:
+                if used_ids.shape[0] < num_tokens:
                     padded_planes = np.full(
-                        (cached_ids.shape[1], num_tokens, cached_ids.shape[2]),
+                        (used_ids.shape[1], num_tokens, used_ids.shape[2]),
                         -1,
-                        dtype=cached_ids.dtype,
+                        dtype=used_ids.dtype,
                     )
-                    padded_planes[:, : cached_ids.shape[0], :] = cached_ids.transpose(
+                    padded_planes[:, : used_ids.shape[0], :] = used_ids.transpose(
                         1, 0, 2
                     )
-                    cached_ids = padded_planes.transpose(1, 0, 2)
-                return cached_ids
+                    used_ids = padded_planes.transpose(1, 0, 2)
+                return used_ids
         requests = []
         for i, req_id in enumerate(input_batch.req_ids):
             first, rows = int(starts[i]), int(input_batch.num_scheduled_tokens[i])
@@ -878,6 +943,19 @@ class DeepseekV41ModelState(DefaultModelState):
         if not input_batch.has_prefill or self._host_engram_hash is None:
             return None
         max_tokens = model.engram_layout.caps[0].max_tokens
+        sched_cfg = getattr(
+            getattr(self, "vllm_config", None), "scheduler_config", None
+        )
+        base_threshold = (
+            int(getattr(sched_cfg, "long_prefill_token_threshold", 0) or 0)
+            if sched_cfg is not None
+            else 0
+        )
+        align_chunks = bool(
+            getattr(sched_cfg, "align_prefill_chunks", False)
+            if sched_cfg is not None
+            else False
+        )
         next_requests = []
         next_key_reqs = []
         total_next_rows = 0
@@ -897,7 +975,14 @@ class DeepseekV41ModelState(DefaultModelState):
             budget = max_tokens - total_next_rows
             if budget <= 0:
                 break
-            next_rows = min(rows, len(tokens) - next_start, budget)
+            if base_threshold > 0:
+                if align_chunks:
+                    chunk_cap = base_threshold - (next_start % base_threshold)
+                else:
+                    chunk_cap = max(rows, base_threshold)
+            else:
+                chunk_cap = rows
+            next_rows = min(chunk_cap, len(tokens) - next_start, budget)
             next_positions = np.arange(
                 next_start, next_start + next_rows, dtype=np.int64
             )
@@ -919,6 +1004,9 @@ class DeepseekV41ModelState(DefaultModelState):
             return None
         host_hash = self._host_engram_hash
         next_key = (columns, total_next_rows, tuple(next_key_reqs))
+        existing_prefetch = getattr(self, "_prefetched_engram_ids", None)
+        if existing_prefetch is not None and existing_prefetch[0] == next_key:
+            return None
 
         def _prefetch() -> None:
             next_ids = host_hash.step_ids(
@@ -979,6 +1067,19 @@ class DeepseekV41ModelState(DefaultModelState):
             self.turbo_moe.capture_enabled = None
 
     def cudagraph_dispatch_case(self, batch_req_state: Any) -> int:
+        sparse_cls = getattr(self, "_sparse_kv_pool_cls", None)
+        if sparse_cls is None:
+            from spark_ds41.kv_offload.sparse_pool import GlobalSparseKVPool
+            from spark_ds41.kv_offload.worker import SparkNVMeOffloadingWorker
+
+            sparse_cls = GlobalSparseKVPool
+            self._sparse_kv_pool_cls = sparse_cls
+            self._nvme_worker_cls = SparkNVMeOffloadingWorker
+        if sparse_cls.get_active_pool() is not None:
+            return -1
+        worker = self._nvme_worker_cls.get_active_worker()
+        if worker is not None and worker.has_pending_selective_recall:
+            return -1
         if batch_req_state is None:
             return 0
         req_ids = getattr(batch_req_state, "req_ids", ())

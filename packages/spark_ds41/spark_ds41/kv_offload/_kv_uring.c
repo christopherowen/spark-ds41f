@@ -52,11 +52,16 @@
 #endif
 
 #define ENGINE_CAPSULE "spark_ds41.kv_offload.uring_engine"
-#define ABI_VERSION 2
+#define ABI_VERSION 3
 #define PAGE_ALIGN 4096u
 #define RING_ENTRIES 256u
 #define TRAILER_MAGIC 0x53504B5634315F31ULL /* "SPKV41_1" */
 #define TRAILER_FLAG_CRC32 1u
+#define COTENANT_MAX_WRITE_EXTENT_BYTES (1024u * 1024u)
+
+#define KV_SEG_MODE_FULL 0
+#define KV_SEG_MODE_PACKED_2SEG 1
+#define KV_SEG_MODE_SCATTER_2SEG 2
 
 typedef struct __attribute__((packed)) {
     uint64_t magic;
@@ -80,6 +85,11 @@ typedef struct kv_job {
     int32_t *slot_ids;
     uint64_t *generations;
     uint64_t *key_hashes;
+    int seg_mode;
+    size_t seg0_off;
+    size_t seg0_len;
+    size_t seg1_off;
+    size_t seg1_len;
     cudaEvent_t ready_event;
     bool has_ready_event;
     uint64_t start_ns;
@@ -160,6 +170,8 @@ typedef struct {
     kv_done_t *done_tail;
     const volatile uint32_t *expert_demand_flag;
     const volatile uint32_t *engram_demand_flag;
+    const volatile uint32_t *engram_active_flag;
+    uint32_t cotenant_active_mask;
     uint32_t waiting_callers;
 } kv_uring_engine_t;
 
@@ -472,6 +484,201 @@ static void stamp_store_slab(
     memcpy(buf + eng->slab_bytes - sizeof(kv_slab_trailer_t), &tr, sizeof(tr));
 }
 
+static inline void query_cotenant_state(
+    const kv_uring_engine_t *eng,
+    bool *cotenant_active_out,
+    bool *both_active_out,
+    bool *demand_active_out
+) {
+    const volatile uint32_t *expert_flag =
+        __atomic_load_n(&eng->expert_demand_flag, __ATOMIC_ACQUIRE);
+    const volatile uint32_t *engram_dflag =
+        __atomic_load_n(&eng->engram_demand_flag, __ATOMIC_ACQUIRE);
+    const volatile uint32_t *engram_aflag =
+        __atomic_load_n(&eng->engram_active_flag, __ATOMIC_ACQUIRE);
+    uint32_t mask =
+        __atomic_load_n(&eng->cotenant_active_mask, __ATOMIC_ACQUIRE);
+    bool expert_demand =
+        (expert_flag != NULL && __atomic_load_n(expert_flag, __ATOMIC_ACQUIRE) != 0u);
+    bool engram_demand =
+        (engram_dflag != NULL && __atomic_load_n(engram_dflag, __ATOMIC_ACQUIRE) != 0u);
+    bool expert_active = (expert_flag != NULL) || ((mask & 1u) != 0u);
+    bool engram_active =
+        (engram_aflag != NULL && __atomic_load_n(engram_aflag, __ATOMIC_ACQUIRE) != 0u) ||
+        ((mask & 2u) != 0u) ||
+        engram_demand;
+    *cotenant_active_out = expert_active || engram_active;
+    *both_active_out = expert_active && engram_active;
+    *demand_active_out = expert_demand || engram_demand;
+}
+
+static inline void compute_store_limits(
+    const kv_uring_engine_t *eng,
+    size_t base_max_inflight,
+    bool cotenant_active,
+    bool both_active,
+    bool demand_active,
+    size_t *effective_qd_out,
+    unsigned *max_run_slabs_out
+) {
+    size_t eff_qd = base_max_inflight;
+    unsigned max_run = eng->slabs_per_bounce > 0u ? eng->slabs_per_bounce : 1u;
+    if (cotenant_active) {
+        size_t cap_qd = (both_active || demand_active) ? 1u : 2u;
+        if (eff_qd > cap_qd) {
+            eff_qd = cap_qd;
+        }
+        size_t extent_slabs = COTENANT_MAX_WRITE_EXTENT_BYTES / eng->slab_bytes;
+        if (extent_slabs < 1u) {
+            extent_slabs = 1u;
+        }
+        if ((size_t)max_run > extent_slabs) {
+            max_run = (unsigned)extent_slabs;
+        }
+    }
+    if (eff_qd < 1u) {
+        eff_qd = 1u;
+    }
+    *effective_qd_out = eff_qd;
+    *max_run_slabs_out = max_run;
+}
+
+static inline bool job_block_size_valid(
+    const kv_uring_engine_t *eng,
+    const kv_job_t *job,
+    uint64_t sz
+) {
+    if (job->seg_mode == KV_SEG_MODE_FULL) {
+        return sz == (uint64_t)eng->payload_bytes;
+    }
+    size_t min_span = job->seg0_off + job->seg0_len;
+    if (job->seg1_len > 0u) {
+        size_t end1 = job->seg1_off + job->seg1_len;
+        if (end1 > min_span) {
+            min_span = end1;
+        }
+    }
+    return sz >= (uint64_t)min_span;
+}
+
+static inline bool stage_store_slab_d2h(
+    kv_uring_engine_t *eng,
+    const kv_job_t *job,
+    size_t j,
+    char *dst
+) {
+    if (job->seg_mode == KV_SEG_MODE_FULL) {
+        return cudaMemcpyAsync(
+                   dst,
+                   (const void *)(uintptr_t)job->ptrs[j],
+                   eng->payload_bytes,
+                   cudaMemcpyDeviceToHost,
+                   eng->copy_stream
+               ) == cudaSuccess;
+    }
+    if (job->seg_mode == KV_SEG_MODE_PACKED_2SEG) {
+        if (job->seg0_len > 0u) {
+            if (cudaMemcpyAsync(
+                    dst,
+                    (const void *)(uintptr_t)(job->ptrs[j] + (uint64_t)job->seg0_off),
+                    job->seg0_len,
+                    cudaMemcpyDeviceToHost,
+                    eng->copy_stream
+                ) != cudaSuccess) {
+                return false;
+            }
+        }
+        if (job->seg1_len > 0u) {
+            if (cudaMemcpyAsync(
+                    dst + job->seg0_len,
+                    (const void *)(uintptr_t)(job->ptrs[j] + (uint64_t)job->seg1_off),
+                    job->seg1_len,
+                    cudaMemcpyDeviceToHost,
+                    eng->copy_stream
+                ) != cudaSuccess) {
+                return false;
+            }
+        }
+        return true;
+    }
+    return false;
+}
+
+static inline bool stage_load_slab_h2d(
+    kv_uring_engine_t *eng,
+    const kv_job_t *job,
+    size_t j,
+    const char *buf,
+    uint64_t *bytes_out
+) {
+    if (job->seg_mode == KV_SEG_MODE_FULL) {
+        if (cudaMemcpyAsync(
+                (void *)(uintptr_t)job->ptrs[j],
+                buf,
+                eng->payload_bytes,
+                cudaMemcpyHostToDevice,
+                eng->copy_stream
+            ) != cudaSuccess) {
+            return false;
+        }
+        *bytes_out += (uint64_t)eng->payload_bytes;
+        return true;
+    }
+    if (job->seg_mode == KV_SEG_MODE_PACKED_2SEG) {
+        if (job->seg0_len > 0u) {
+            if (cudaMemcpyAsync(
+                    (void *)(uintptr_t)(job->ptrs[j] + (uint64_t)job->seg0_off),
+                    buf,
+                    job->seg0_len,
+                    cudaMemcpyHostToDevice,
+                    eng->copy_stream
+                ) != cudaSuccess) {
+                return false;
+            }
+        }
+        if (job->seg1_len > 0u) {
+            if (cudaMemcpyAsync(
+                    (void *)(uintptr_t)(job->ptrs[j] + (uint64_t)job->seg1_off),
+                    buf + job->seg0_len,
+                    job->seg1_len,
+                    cudaMemcpyHostToDevice,
+                    eng->copy_stream
+                ) != cudaSuccess) {
+                return false;
+            }
+        }
+        *bytes_out += (uint64_t)(job->seg0_len + job->seg1_len);
+        return true;
+    }
+    if (job->seg_mode == KV_SEG_MODE_SCATTER_2SEG) {
+        if (job->seg0_len > 0u) {
+            if (cudaMemcpyAsync(
+                    (void *)(uintptr_t)(job->ptrs[j] + (uint64_t)job->seg0_off),
+                    buf + job->seg0_off,
+                    job->seg0_len,
+                    cudaMemcpyHostToDevice,
+                    eng->copy_stream
+                ) != cudaSuccess) {
+                return false;
+            }
+        }
+        if (job->seg1_len > 0u) {
+            if (cudaMemcpyAsync(
+                    (void *)(uintptr_t)(job->ptrs[j] + (uint64_t)job->seg1_off),
+                    buf + job->seg1_off,
+                    job->seg1_len,
+                    cudaMemcpyHostToDevice,
+                    eng->copy_stream
+                ) != cudaSuccess) {
+                return false;
+            }
+        }
+        *bytes_out += (uint64_t)(job->seg0_len + job->seg1_len);
+        return true;
+    }
+    return false;
+}
+
 static bool execute_store_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *bytes_out) {
     *bytes_out = 0;
     if (job->count == 0) {
@@ -530,7 +737,7 @@ static bool execute_store_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *b
             size_t staged = 0;
             for (size_t k = 0; k < want; k++) {
                 size_t j = next_d2h;
-                if (job->sizes[j] != eng->payload_bytes ||
+                if (!job_block_size_valid(eng, job, job->sizes[j]) ||
                     job->slot_ids[j] < 0 ||
                     (size_t)job->slot_ids[j] >= eng->num_slots) {
                     ok = false;
@@ -538,13 +745,7 @@ static bool execute_store_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *b
                 }
                 size_t bslab = eng->free_stack[--free_top];
                 char *dst = bounce_slab_ptr(eng, bslab, NULL);
-                if (cudaMemcpyAsync(
-                        dst,
-                        (const void *)(uintptr_t)job->ptrs[j],
-                        eng->payload_bytes,
-                        cudaMemcpyDeviceToHost,
-                        eng->copy_stream
-                    ) != cudaSuccess) {
+                if (!stage_store_slab_d2h(eng, job, j, dst)) {
                     eng->free_stack[free_top++] = bslab;
                     ok = false;
                     break;
@@ -570,9 +771,50 @@ static bool execute_store_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *b
             }
         }
 
-        /* 3. Stamp CRC32 + submit WRITE_FIXED for every D2H batch that landed. */
+        /* 3. Stamp CRC32 + submit WRITE_FIXED for every D2H batch that landed.
+         * Dynamically cap write_qd to 1-2 extents (<= 1 MiB per SQE) whenever
+         * Disk Engram or GlobalExpertSlotPool is active, and stop queueing new
+         * writes immediately (draining in-flight CQEs first) while demand reads
+         * are in flight. */
+        bool cotenant_active = false, both_active = false, demand_active = false;
+        query_cotenant_state(eng, &cotenant_active, &both_active, &demand_active);
+        size_t effective_max_inflight = max_inflight;
+        unsigned max_run_slabs = eng->slabs_per_bounce > 0u ? eng->slabs_per_bounce : 1u;
+        compute_store_limits(
+            eng,
+            max_inflight,
+            cotenant_active,
+            both_active,
+            demand_active,
+            &effective_max_inflight,
+            &max_run_slabs
+        );
+
         unsigned newly_queued = 0;
-        while (ok && d2h_count > 0 && inflight < max_inflight) {
+        bool paused_for_demand = false;
+        while (ok && d2h_count > 0 && inflight < effective_max_inflight) {
+            query_cotenant_state(eng, &cotenant_active, &both_active, &demand_active);
+            compute_store_limits(
+                eng,
+                max_inflight,
+                cotenant_active,
+                both_active,
+                demand_active,
+                &effective_max_inflight,
+                &max_run_slabs
+            );
+            if (inflight >= effective_max_inflight) {
+                break;
+            }
+            if (demand_active &&
+                __atomic_load_n(&eng->waiting_callers, __ATOMIC_ACQUIRE) == 0u) {
+                if (inflight > 0u || newly_queued > 0u) {
+                    /* Drain in-flight write SQEs before holding or issuing more. */
+                    paused_for_demand = true;
+                    break;
+                }
+            }
+
             /* Find the event protecting the current head batch. */
             unsigned ev_idx = eng->copy_ring[d2h_head].event_idx;
             cudaError_t qerr = cudaEventQuery(eng->copy_events[ev_idx]);
@@ -591,37 +833,64 @@ static bool execute_store_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *b
                 break;
             }
 
-            /* Pace background KV WRITE_FIXED SQEs around live expert_slots or
-             * Disk Engram NVMe demand bursts (bounded to 50 ms max hold and
-             * bypassed immediately if any caller is blocked in wait_jobs). */
-            const volatile uint32_t *demand_flag =
-                __atomic_load_n(&eng->expert_demand_flag, __ATOMIC_ACQUIRE);
-            const volatile uint32_t *engram_flag =
-                __atomic_load_n(&eng->engram_demand_flag, __ATOMIC_ACQUIRE);
-            bool demand_active =
-                (demand_flag != NULL && __atomic_load_n(demand_flag, __ATOMIC_ACQUIRE) != 0u) ||
-                (engram_flag != NULL && __atomic_load_n(engram_flag, __ATOMIC_ACQUIRE) != 0u);
-            if (inflight == 0u &&
-                newly_queued == 0u &&
-                demand_active &&
+            /* Re-check demand bursts after D2H sync: if demand reads are active
+             * and inflight == 0, hold up to 50 ms (bypassed immediately if any
+             * synchronous caller enters wait_jobs). */
+            query_cotenant_state(eng, &cotenant_active, &both_active, &demand_active);
+            if (demand_active &&
                 __atomic_load_n(&eng->waiting_callers, __ATOMIC_ACQUIRE) == 0u) {
+                if (inflight > 0u || newly_queued > 0u) {
+                    paused_for_demand = true;
+                    break;
+                }
                 uint64_t hold_t0 = monotonic_ns();
                 while (!eng->stopping &&
                        __atomic_load_n(&eng->waiting_callers, __ATOMIC_ACQUIRE) == 0u &&
-                       ((demand_flag != NULL && __atomic_load_n(demand_flag, __ATOMIC_ACQUIRE) != 0u) ||
-                        (engram_flag != NULL && __atomic_load_n(engram_flag, __ATOMIC_ACQUIRE) != 0u)) &&
                        (monotonic_ns() - hold_t0) < 50000000ULL) {
+                    query_cotenant_state(
+                        eng, &cotenant_active, &both_active, &demand_active
+                    );
+                    if (!demand_active) {
+                        break;
+                    }
                     struct timespec req_ts;
                     req_ts.tv_sec = 0;
                     req_ts.tv_nsec = 200000L; /* 200 us */
                     nanosleep(&req_ts, NULL);
                 }
+                query_cotenant_state(eng, &cotenant_active, &both_active, &demand_active);
+                compute_store_limits(
+                    eng,
+                    max_inflight,
+                    cotenant_active,
+                    both_active,
+                    demand_active,
+                    &effective_max_inflight,
+                    &max_run_slabs
+                );
+                if (demand_active &&
+                    __atomic_load_n(&eng->waiting_callers, __ATOMIC_ACQUIRE) == 0u) {
+                    /* 50 ms starvation bound reached under continuous demand I/O:
+                     * trickle at most one single slab (QD=1) to preserve progress. */
+                    effective_max_inflight = 1u;
+                    max_run_slabs = 1u;
+                }
             }
 
             /* All slabs in this D2H batch (sharing ev_idx) are now on host.
              * Coalesce contiguous (bslab, disk slot_id) runs inside one bounce slot. */
-            while (ok && d2h_count > 0 && inflight < max_inflight &&
+            while (ok && d2h_count > 0 && inflight < effective_max_inflight &&
                    eng->copy_ring[d2h_head].event_idx == ev_idx) {
+                if (inflight > 0u || newly_queued > 0u) {
+                    query_cotenant_state(
+                        eng, &cotenant_active, &both_active, &demand_active
+                    );
+                    if (demand_active &&
+                        __atomic_load_n(&eng->waiting_callers, __ATOMIC_ACQUIRE) == 0u) {
+                        paused_for_demand = true;
+                        break;
+                    }
+                }
                 struct io_uring_sqe *sqe = io_uring_get_sqe(&eng->ring);
                 if (!sqe) {
                     break;
@@ -635,7 +904,7 @@ static bool execute_store_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *b
                 stamp_store_slab(eng, job, rec0.job_idx, buf0);
 
                 unsigned run = 1u;
-                while (run < eng->slabs_per_bounce &&
+                while (run < max_run_slabs &&
                        d2h_count > 0 &&
                        eng->copy_ring[d2h_head].event_idx == ev_idx) {
                     kv_copy_inflight_t cand = eng->copy_ring[d2h_head];
@@ -683,10 +952,12 @@ static bool execute_store_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *b
             }
         }
 
-        /* 4. Wait for at least one NVMe write CQE when queue is full or draining. */
+        /* 4. Wait for at least one NVMe write CQE when queue is full, paused for
+         * demand reads, or draining. */
         if (inflight > 0) {
             bool need_wait = (!ok) ||
-                             (inflight >= max_inflight) ||
+                             paused_for_demand ||
+                             (inflight >= effective_max_inflight) ||
                              (next_d2h >= job->count && d2h_count == 0) ||
                              (free_top == 0 && d2h_count == 0);
             if (need_wait) {
@@ -791,7 +1062,7 @@ static bool execute_load_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *by
          * (bslab, disk slot_id) runs inside a single bounce buffer slot. */
         unsigned newly_queued = 0;
         while (ok && next_submit < job->count && inflight < max_inflight && free_top > 0) {
-            if (job->sizes[next_submit] != eng->payload_bytes ||
+            if (!job_block_size_valid(eng, job, job->sizes[next_submit]) ||
                 job->slot_ids[next_submit] < 0 ||
                 (size_t)job->slot_ids[next_submit] >= eng->num_slots) {
                 ok = false;
@@ -814,7 +1085,7 @@ static bool execute_load_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *by
                 size_t cand_j = next_submit + (size_t)run;
                 if (cand_bslab != bslab0 + (size_t)run ||
                     (unsigned)(cand_bslab / eng->slabs_per_bounce) != bslot0 ||
-                    job->sizes[cand_j] != eng->payload_bytes ||
+                    !job_block_size_valid(eng, job, job->sizes[cand_j]) ||
                     job->slot_ids[cand_j] != slot0 + (int32_t)run ||
                     job->slot_ids[cand_j] < 0 ||
                     (size_t)job->slot_ids[cand_j] >= eng->num_slots) {
@@ -918,19 +1189,10 @@ static bool execute_load_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *by
                     }
                     if (!valid) {
                         ok = false;
+                    } else if (!stage_load_slab_h2d(eng, job, j, buf, bytes_out)) {
+                        ok = false;
                     } else {
-                        if (cudaMemcpyAsync(
-                                (void *)(uintptr_t)job->ptrs[j],
-                                buf,
-                                eng->payload_bytes,
-                                cudaMemcpyHostToDevice,
-                                eng->copy_stream
-                            ) != cudaSuccess) {
-                            ok = false;
-                        } else {
-                            *bytes_out += (uint64_t)eng->payload_bytes;
-                            copied = true;
-                        }
+                        copied = true;
                     }
                 }
                 if (copied) {
@@ -1302,10 +1564,12 @@ static PyObject *py_submit_job(PyObject *self, PyObject *args) {
     Py_buffer ptrs_buf, sizes_buf, slots_buf, gens_buf, hashes_buf;
     int expedited = 0;
     unsigned long long cuda_stream_handle = 0;
+    int seg_mode = KV_SEG_MODE_FULL;
+    unsigned long long seg0_off = 0, seg0_len = 0, seg1_off = 0, seg1_len = 0;
 
     if (!PyArg_ParseTuple(
             args,
-            "OLpy*y*y*y*y*pK",
+            "OLpy*y*y*y*y*pK|iKKKK",
             &cap,
             &job_id,
             &is_store,
@@ -1315,7 +1579,12 @@ static PyObject *py_submit_job(PyObject *self, PyObject *args) {
             &gens_buf,
             &hashes_buf,
             &expedited,
-            &cuda_stream_handle
+            &cuda_stream_handle,
+            &seg_mode,
+            &seg0_off,
+            &seg0_len,
+            &seg1_off,
+            &seg1_len
         )) {
         return NULL;
     }
@@ -1354,6 +1623,31 @@ static PyObject *py_submit_job(PyObject *self, PyObject *args) {
         return NULL;
     }
 
+    bool seg_valid = false;
+    if (seg_mode == KV_SEG_MODE_FULL) {
+        seg_valid = (seg0_off == 0ULL && seg0_len == 0ULL &&
+                     seg1_off == 0ULL && seg1_len == 0ULL);
+    } else if (seg_mode == KV_SEG_MODE_PACKED_2SEG) {
+        seg_valid = (seg0_len <= eng->payload_bytes &&
+                     seg1_len == eng->payload_bytes - (size_t)seg0_len);
+    } else if (seg_mode == KV_SEG_MODE_SCATTER_2SEG) {
+        seg_valid = (is_store == 0 &&
+                     (seg0_len > 0ULL || seg1_len > 0ULL) &&
+                     seg0_off <= eng->payload_bytes &&
+                     seg0_len <= eng->payload_bytes - (size_t)seg0_off &&
+                     seg1_off <= eng->payload_bytes &&
+                     seg1_len <= eng->payload_bytes - (size_t)seg1_off);
+    }
+    if (!seg_valid) {
+        PyBuffer_Release(&ptrs_buf);
+        PyBuffer_Release(&sizes_buf);
+        PyBuffer_Release(&slots_buf);
+        PyBuffer_Release(&gens_buf);
+        PyBuffer_Release(&hashes_buf);
+        PyErr_SetString(PyExc_ValueError, "invalid segment mode or sub-range bounds in submit_job");
+        return NULL;
+    }
+
     kv_job_t *job = calloc(1, sizeof(*job));
     if (!job) {
         PyBuffer_Release(&ptrs_buf);
@@ -1367,6 +1661,11 @@ static PyObject *py_submit_job(PyObject *self, PyObject *args) {
     job->is_store = is_store != 0;
     job->expedited = expedited != 0;
     job->count = count;
+    job->seg_mode = seg_mode;
+    job->seg0_off = (size_t)seg0_off;
+    job->seg0_len = (size_t)seg0_len;
+    job->seg1_off = (size_t)seg1_off;
+    job->seg1_len = (size_t)seg1_len;
     job->start_ns = monotonic_ns();
 
     if (count > 0) {
@@ -1587,6 +1886,33 @@ static PyObject *py_set_engram_demand_flag(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
+static PyObject *py_set_engram_active_flag(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap = NULL;
+    unsigned long long flag_ptr = 0ULL;
+    if (!PyArg_ParseTuple(args, "OK", &cap, &flag_ptr)) return NULL;
+    kv_uring_engine_t *eng =
+        (kv_uring_engine_t *)PyCapsule_GetPointer(cap, ENGINE_CAPSULE);
+    if (!eng) return NULL;
+    const volatile uint32_t *ptr =
+        (flag_ptr != 0ULL) ? (const volatile uint32_t *)(uintptr_t)flag_ptr : NULL;
+    __atomic_store_n(&eng->engram_active_flag, ptr, __ATOMIC_RELEASE);
+    Py_RETURN_NONE;
+}
+
+static PyObject *py_set_cotenant_flags(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *cap = NULL;
+    int expert_active = 0, engram_active = 0;
+    if (!PyArg_ParseTuple(args, "Opp", &cap, &expert_active, &engram_active)) return NULL;
+    kv_uring_engine_t *eng =
+        (kv_uring_engine_t *)PyCapsule_GetPointer(cap, ENGINE_CAPSULE);
+    if (!eng) return NULL;
+    uint32_t mask = (expert_active ? 1u : 0u) | (engram_active ? 2u : 0u);
+    __atomic_store_n(&eng->cotenant_active_mask, mask, __ATOMIC_RELEASE);
+    Py_RETURN_NONE;
+}
+
 static PyObject *py_close(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *cap = NULL;
@@ -1617,6 +1943,8 @@ static PyMethodDef module_methods[] = {
     {"wait_jobs", py_wait_jobs, METH_VARARGS, "Wait until specified job IDs complete."},
     {"set_expert_demand_flag", py_set_expert_demand_flag, METH_VARARGS, "Bind atomic expert_slots demand-I/O flag address for write SQE pacing."},
     {"set_engram_demand_flag", py_set_engram_demand_flag, METH_VARARGS, "Bind atomic engram_rows demand-I/O flag address for write SQE pacing."},
+    {"set_engram_active_flag", py_set_engram_active_flag, METH_VARARGS, "Bind atomic engram_rows active-reader count address for write_qd capping."},
+    {"set_cotenant_flags", py_set_cotenant_flags, METH_VARARGS, "Explicitly mark expert_slots / Disk Engram co-tenancy for write_qd capping."},
     {"close", py_close, METH_VARARGS, "Close the engine and release resources."},
     {"crc32_mode", py_crc32_mode, METH_NOARGS, "Return active CRC32 backend name."},
     {NULL, NULL, 0, NULL}
@@ -1637,7 +1965,10 @@ static struct PyModuleDef module_def = {
 PyMODINIT_FUNC PyInit__kv_uring_engine(void) {
     PyObject *m = PyModule_Create(&module_def);
     if (!m) return NULL;
-    if (PyModule_AddIntConstant(m, "ABI_VERSION", ABI_VERSION) < 0) {
+    if (PyModule_AddIntConstant(m, "ABI_VERSION", ABI_VERSION) < 0 ||
+        PyModule_AddIntConstant(m, "SEG_MODE_FULL", KV_SEG_MODE_FULL) < 0 ||
+        PyModule_AddIntConstant(m, "SEG_MODE_PACKED_2SEG", KV_SEG_MODE_PACKED_2SEG) < 0 ||
+        PyModule_AddIntConstant(m, "SEG_MODE_SCATTER_2SEG", KV_SEG_MODE_SCATTER_2SEG) < 0) {
         Py_DECREF(m);
         return NULL;
     }

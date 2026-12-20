@@ -8514,7 +8514,7 @@ class MoeExpertsV41Plan:
                     num_sms=num_sms,
                     block_M=TALL_BLOCK_M,
                     a_evict="evict_first",
-                    persist_l2=True,
+                    persist_l2=False,
                     slot_map=self.slot_map,
                 )
         if self.has_decode_1bit:

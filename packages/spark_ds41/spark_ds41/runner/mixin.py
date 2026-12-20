@@ -168,6 +168,35 @@ class SparkModelRunnerMixin:
             _wrapped_sample_tokens.__wrapped__ = orig_sample_tokens  # type: ignore[attr-defined]
             cls.sample_tokens = _wrapped_sample_tokens  # type: ignore[assignment]
 
+        orig_execute_model = cls.__dict__.get("execute_model")
+        if callable(orig_execute_model) and not getattr(
+            orig_execute_model, "_spark_wrapped", False
+        ):
+
+            def _wrapped_execute_model(
+                self, scheduler_output: SchedulerOutput, *args: Any, **kwargs: Any
+            ):
+                from spark_ds41.kv_offload.worker import SparkNVMeOffloadingWorker
+
+                kv_worker = SparkNVMeOffloadingWorker.get_active_worker()
+                if kv_worker is not None and kv_worker.has_pending_selective_recall:
+                    finished = getattr(scheduler_output, "finished_req_ids", None) or ()
+                    preempted = (
+                        getattr(scheduler_output, "preempted_req_ids", None) or ()
+                    )
+                    if finished or preempted:
+                        kv_worker.cancel_selective_recall(
+                            (*finished, *preempted)
+                        )
+                out = orig_execute_model(self, scheduler_output, *args, **kwargs)
+                if kv_worker is not None and kv_worker.has_pending_selective_recall:
+                    kv_worker.pump_background_cold_slabs()
+                return out
+
+            _wrapped_execute_model._spark_wrapped = True  # type: ignore[attr-defined]
+            _wrapped_execute_model.__wrapped__ = orig_execute_model  # type: ignore[attr-defined]
+            cls.execute_model = _wrapped_execute_model  # type: ignore[assignment]
+
     _REAL_CONTEXT_ALIGN = 256
     _REAL_CONTEXT_CHUNK = 4096
     _filling_real_context: bool = False

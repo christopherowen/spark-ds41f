@@ -354,6 +354,121 @@ def get_sink_feature_config(vllm_config: Any = None) -> SinkFeatureConfig:
 
 
 @dataclass(frozen=True, slots=True)
+class SparseKVPoolConfig:
+    enabled: bool = False
+    l20_gpu_slots: int = 8192
+    enc_gpu_slots: int = 12288
+    nvme_capacity_gb: float = 48.0
+    ring_dir: str = "/cache/ds41_kv_nvme"
+    read_qd: int = 64
+    write_qd: int = 2
+    verify_crc: bool = True
+    swa_block_size: int = 64
+
+
+_SPARSE_KV_POOL_KEYS = frozenset(
+    {
+        "enabled",
+        "l20_gpu_slots",
+        "enc_gpu_slots",
+        "nvme_capacity_gb",
+        "ring_dir",
+        "read_qd",
+        "write_qd",
+        "verify_crc",
+        "swa_block_size",
+    }
+)
+
+
+def get_sparse_kv_pool_config(vllm_config: Any = None) -> SparseKVPoolConfig:
+    """Resolve and strictly validate ``additional_config['sparse_kv_pool']``."""
+    raw = get_additional_config(vllm_config).get("sparse_kv_pool")
+    if raw is None or raw is False:
+        return SparseKVPoolConfig()
+    if not isinstance(raw, Mapping):
+        raise ValueError(
+            f"additional_config['sparse_kv_pool'] must be a mapping, got {type(raw).__name__}"
+        )
+    unknown = sorted(set(raw) - _SPARSE_KV_POOL_KEYS)
+    if unknown:
+        raise ValueError(
+            "sparse_kv_pool has unsupported keys: " + ", ".join(unknown)
+        )
+    defaults = SparseKVPoolConfig()
+    enabled = (
+        True
+        if raw.get("enabled") is None
+        else _require_strict_bool(raw["enabled"], "sparse_kv_pool.enabled")
+    )
+    if not enabled:
+        return SparseKVPoolConfig(enabled=False)
+    l20_slots = (
+        defaults.l20_gpu_slots
+        if raw.get("l20_gpu_slots") is None
+        else _require_strict_positive_int(
+            raw["l20_gpu_slots"], "sparse_kv_pool.l20_gpu_slots"
+        )
+    )
+    enc_slots = (
+        defaults.enc_gpu_slots
+        if raw.get("enc_gpu_slots") is None
+        else _require_strict_positive_int(
+            raw["enc_gpu_slots"], "sparse_kv_pool.enc_gpu_slots"
+        )
+    )
+    cap_raw = raw.get("nvme_capacity_gb")
+    if cap_raw is None:
+        cap_gb = defaults.nvme_capacity_gb
+    else:
+        if isinstance(cap_raw, bool) or not isinstance(cap_raw, (int, float)) or float(cap_raw) <= 0:
+            raise ValueError(
+                f"sparse_kv_pool.nvme_capacity_gb must be positive, got {cap_raw!r}"
+            )
+        cap_gb = float(cap_raw)
+    ring_dir = (
+        defaults.ring_dir
+        if raw.get("ring_dir") is None
+        else str(raw["ring_dir"]).strip()
+    )
+    if not ring_dir:
+        raise ValueError("sparse_kv_pool.ring_dir must be non-empty")
+    read_qd = (
+        defaults.read_qd
+        if raw.get("read_qd") is None
+        else _require_strict_positive_int(raw["read_qd"], "sparse_kv_pool.read_qd")
+    )
+    write_qd = (
+        defaults.write_qd
+        if raw.get("write_qd") is None
+        else _require_strict_positive_int(raw["write_qd"], "sparse_kv_pool.write_qd")
+    )
+    verify_crc = (
+        defaults.verify_crc
+        if raw.get("verify_crc") is None
+        else _require_strict_bool(raw["verify_crc"], "sparse_kv_pool.verify_crc")
+    )
+    swa_bs = (
+        defaults.swa_block_size
+        if raw.get("swa_block_size") is None
+        else _require_strict_positive_int(
+            raw["swa_block_size"], "sparse_kv_pool.swa_block_size"
+        )
+    )
+    return SparseKVPoolConfig(
+        enabled=True,
+        l20_gpu_slots=l20_slots,
+        enc_gpu_slots=enc_slots,
+        nvme_capacity_gb=cap_gb,
+        ring_dir=ring_dir,
+        read_qd=read_qd,
+        write_qd=write_qd,
+        verify_crc=verify_crc,
+        swa_block_size=swa_bs,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class ExpertOffloadConfig:
     slots: int = 0
     global_pool: bool = True
@@ -574,10 +689,11 @@ def configure_cluster_features(vllm_config: Any) -> None:
     if ced_mod is not None:
         ced_mod.configure_from_vllm_config(vllm_config)
 
-    # 7. L2 weight prefetch
+    # 7. L2 weight prefetch & sparse KV pool validation
     l2pf_mod = sys.modules.get("spark_ds41.model.l2_prefetch")
     if l2pf_mod is not None:
         l2pf_mod.configure_from_vllm_config(vllm_config)
+    get_sparse_kv_pool_config(vllm_config)
 
     # 8. Turbo model selector policy
     from spark_ds41 import turbo as turbo_mod
@@ -599,7 +715,15 @@ def provenance_fingerprint(vllm_config: Any = None) -> str:
         return ""
     relevant = {
         k: add_cfg[k]
-        for k in ("ced", "dead_rows_tau", "l2_prefetch", "expert_offload", "sink", "turbo")
+        for k in (
+            "ced",
+            "dead_rows_tau",
+            "l2_prefetch",
+            "expert_offload",
+            "sink",
+            "sparse_kv_pool",
+            "turbo",
+        )
         if k in add_cfg
     }
     if not relevant:
@@ -612,6 +736,7 @@ __all__ = [
     "PrefillLayerSegmentsConfig",
     "SchedulerFeatureConfig",
     "SinkFeatureConfig",
+    "SparseKVPoolConfig",
     "ced_prefix_extend_enabled",
     "configure_cluster_features",
     "configure_expert_offload",
@@ -625,6 +750,7 @@ __all__ = [
     "get_roce_aux_efficiency_cores",
     "get_scheduler_features",
     "get_sink_feature_config",
+    "get_sparse_kv_pool_config",
     "get_turbo_feature_config",
     "provenance_fingerprint",
 ]

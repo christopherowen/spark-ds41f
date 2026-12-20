@@ -1,0 +1,20 @@
+{
+  "notes": "NVMe write-queue co-tenant isolation, L15..L39 next-chunk Disk Engram pre-submission, flat slot descriptor exact-LRU + O(1) session generation invalidation, and prefill-tail selective sparse-KV session recall (L_ext <= 512) on tp4-ring.",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp4.json"
+  },
+  "set": {
+    "kv_offload": {
+      "enabled": true,
+      "backend": "spark_nvme",
+      "capacity_gb": 64,
+      "min_offload_tokens": 4096,
+      "eviction_policy": "leaf_first",
+      "defer_stores_during_expert_io": true,
+      "selective_recall": true,
+      "selective_recall_max_ext_tokens": 512,
+      "selective_recall_min_blocks": 64,
+      "selective_recall_tail_blocks": 2
+    }
+  }
+}

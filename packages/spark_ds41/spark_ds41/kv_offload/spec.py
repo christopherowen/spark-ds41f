@@ -38,11 +38,34 @@ DEFAULT_READ_QD = 64
 DEFAULT_WRITE_QD = 4  # Low write QD protects TP1/TP2 expert_slots read tail latency.
 DEFAULT_EVICTION_POLICY = "leaf_first"
 DEFAULT_DEFER_STORES_DURING_EXPERT_IO = True
+DEFAULT_SELECTIVE_RECALL = True
+DEFAULT_SELECTIVE_RECALL_MAX_EXT_TOKENS = 512
+DEFAULT_SELECTIVE_RECALL_MIN_BLOCKS = 64
+DEFAULT_SELECTIVE_RECALL_TAIL_BLOCKS = 2
 PAGE_ALIGN_BYTES = 4096
 
 
 def align_up(value: int, alignment: int = PAGE_ALIGN_BYTES) -> int:
     return ((value + alignment - 1) // alignment) * alignment
+
+
+# DeepSeek-V4.1-Flash Group-0 packed BLHNC sub-plane byte offsets (256 tokens/block):
+#   [0 .. 110,592):       L2, L8, L14 main FP4 KV (3 x 36,864 B = 110,592 B)
+#   [110,592 .. 136,704): L2, L8, L14 indexer MXFP4 k_cache (3 x 8,704 B = 26,112 B)
+#   [136,704 .. 210,432): L20 main FP4 KV (73,728 B, shared across L20..L39)
+#   [210,432 .. 227,840): L20 indexer MXFP4 k_cache (17,408 B, shared across L20..L39)
+DS41_G0_BLOCK_BYTES = 227840
+DS41_G0_MAIN_SEG0_OFF = 0
+DS41_G0_MAIN_SEG0_LEN = 110592
+DS41_G0_INDEX_SEG0_OFF = 110592
+DS41_G0_INDEX_SEG0_LEN = 26112
+DS41_G0_MAIN_SEG1_OFF = 136704
+DS41_G0_MAIN_SEG1_LEN = 73728
+DS41_G0_INDEX_SEG1_OFF = 210432
+DS41_G0_INDEX_SEG1_LEN = 17408
+DS41_G0_MAIN_PAYLOAD_BYTES = DS41_G0_MAIN_SEG0_LEN + DS41_G0_MAIN_SEG1_LEN  # 184,320 B
+DS41_G0_INDEX_PAYLOAD_BYTES = DS41_G0_INDEX_SEG0_LEN + DS41_G0_INDEX_SEG1_LEN  # 43,520 B
+DS41_G0_INDEX_SLAB_BYTES = align_up(DS41_G0_INDEX_PAYLOAD_BYTES + 64, PAGE_ALIGN_BYTES)  # 45,056 B
 
 
 class NVMeLoadStoreSpec(BlockIDsLoadStoreSpec):
@@ -61,20 +84,60 @@ class NVMeLoadStoreSpec(BlockIDsLoadStoreSpec):
         generations: list[int],
         key_hashes: list[int],
         boot_epoch: int,
+        *,
+        group_ids: list[int] | None = None,
+        selective_recall: bool = False,
+        req_id: str | None = None,
+        hot_anchor_mask: list[int] | bytes | None = None,
     ) -> None:
         super().__init__(slot_ids)
         if _np is not None:
             self.generations = _np.asarray(generations, dtype=_np.uint64)
             self.key_hashes = _np.asarray(key_hashes, dtype=_np.uint64)
+            self.group_ids = (
+                _np.asarray(group_ids, dtype=_np.int32)
+                if group_ids is not None
+                else None
+            )
+            self.hot_anchor_mask = (
+                _np.asarray(
+                    list(hot_anchor_mask)
+                    if isinstance(hot_anchor_mask, (bytes, bytearray))
+                    else hot_anchor_mask,
+                    dtype=_np.uint8,
+                )
+                if hot_anchor_mask is not None
+                else None
+            )
         else:
             self.generations = array.array("Q", generations)
             self.key_hashes = array.array("Q", key_hashes)
+            self.group_ids = (
+                array.array("i", group_ids) if group_ids is not None else None
+            )
+            self.hot_anchor_mask = (
+                array.array("B", hot_anchor_mask)
+                if hot_anchor_mask is not None
+                else None
+            )
         self.boot_epoch = int(boot_epoch)
-        if not (len(self.block_ids) == len(self.generations) == len(self.key_hashes)):
+        self.selective_recall = bool(selective_recall)
+        self.req_id = req_id
+        n = len(self.block_ids)
+        if not (n == len(self.generations) == len(self.key_hashes)):
             raise ValueError(
                 "NVMeLoadStoreSpec length mismatch: "
-                f"slots={len(self.block_ids)} gens={len(self.generations)} "
+                f"slots={n} gens={len(self.generations)} "
                 f"hashes={len(self.key_hashes)}"
+            )
+        if self.group_ids is not None and len(self.group_ids) != n:
+            raise ValueError(
+                f"NVMeLoadStoreSpec group_ids length {len(self.group_ids)} != {n}"
+            )
+        if self.hot_anchor_mask is not None and len(self.hot_anchor_mask) != n:
+            raise ValueError(
+                "NVMeLoadStoreSpec hot_anchor_mask length "
+                f"{len(self.hot_anchor_mask)} != {n}"
             )
 
     @property
@@ -168,6 +231,34 @@ class SparkNVMeOffloadingSpec(OffloadingSpec):
                 DEFAULT_DEFER_STORES_DURING_EXPERT_IO,
             )
         )
+        raw_selective = self.extra_config.get("nvme_selective_recall")
+        self.selective_recall_max_ext_tokens: int = max(
+            0,
+            int(
+                self.extra_config.get(
+                    "nvme_selective_recall_max_ext_tokens",
+                    DEFAULT_SELECTIVE_RECALL_MAX_EXT_TOKENS,
+                )
+            ),
+        )
+        self.selective_recall_min_blocks: int = max(
+            1,
+            int(
+                self.extra_config.get(
+                    "nvme_selective_recall_min_blocks",
+                    DEFAULT_SELECTIVE_RECALL_MIN_BLOCKS,
+                )
+            ),
+        )
+        self.selective_recall_tail_blocks: int = max(
+            0,
+            int(
+                self.extra_config.get(
+                    "nvme_selective_recall_tail_blocks",
+                    DEFAULT_SELECTIVE_RECALL_TAIL_BLOCKS,
+                )
+            ),
+        )
 
         # Worker block stride is sized by the largest stage block in config.
         bytes_per_block = int(config.worker_kv_bytes_per_block)
@@ -186,6 +277,16 @@ class SparkNVMeOffloadingSpec(OffloadingSpec):
                 f"NVMe ring capacity ({self.capacity_bytes} B) holds only "
                 f"{self.num_slots} slabs of {self.slab_bytes} B; need at least 64."
             )
+        self.selective_recall: bool = (
+            bool(raw_selective)
+            if raw_selective is not None
+            else (
+                DEFAULT_SELECTIVE_RECALL
+                and bytes_per_block == DS41_G0_BLOCK_BYTES
+                and bool(self.tokens_per_block)
+                and int(self.tokens_per_block[0]) == 256
+            )
+        )
 
         # Deterministic boot epoch derived from engine_id so scheduler and every
         # worker share the exact same 64-bit integrity epoch without extra RPCs.
@@ -205,10 +306,15 @@ class SparkNVMeOffloadingSpec(OffloadingSpec):
         r = self.config.parallel.rank if rank is None else int(rank)
         return os.path.join(self.ring_dir, f"kv_ring_r{r}.bin")
 
+    def get_index_ring_file_path(self, rank: int | None = None) -> str:
+        r = self.config.parallel.rank if rank is None else int(rank)
+        return os.path.join(self.ring_dir, f"kv_index_r{r}.bin")
+
     def get_manager(self) -> OffloadingManager:
         if self._manager is None:
             from spark_ds41.kv_offload.manager import SparkNVMeOffloadingManager
 
+            g0_tokens = int(self.tokens_per_block[0]) if self.tokens_per_block else 256
             self._manager = SparkNVMeOffloadingManager(
                 num_slots=self.num_slots,
                 slab_bytes=self.slab_bytes,
@@ -217,6 +323,11 @@ class SparkNVMeOffloadingSpec(OffloadingSpec):
                 ring_dir=self.ring_dir,
                 capacity_bytes=self.capacity_bytes,
                 eviction_policy=self.eviction_policy,
+                tokens_per_block=g0_tokens,
+                selective_recall=self.selective_recall,
+                selective_recall_max_ext_tokens=self.selective_recall_max_ext_tokens,
+                selective_recall_min_blocks=self.selective_recall_min_blocks,
+                selective_recall_tail_blocks=self.selective_recall_tail_blocks,
             )
         return self._manager
 
@@ -227,6 +338,9 @@ class SparkNVMeOffloadingSpec(OffloadingSpec):
             self._worker = SparkNVMeOffloadingWorker(
                 kv_caches=kv_caches,
                 ring_path=self.get_ring_file_path(),
+                index_ring_path=(
+                    self.get_index_ring_file_path() if self.selective_recall else None
+                ),
                 num_slots=self.num_slots,
                 boot_epoch=self.boot_epoch,
                 bounce_slots=self.bounce_slots,

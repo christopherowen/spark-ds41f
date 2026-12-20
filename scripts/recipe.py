@@ -137,7 +137,16 @@ TURBO_FORBIDDEN_ENV_PREFIXES = (
 )
 SIZING_KEYS = ("max_model_len", "max_num_seqs", "max_num_batched_tokens", "kv_cache_memory_bytes",
                "prefix_cache_retention_interval")
-ADDITIONAL_FEATURE_KEYS = ("ced", "scheduler", "l2_prefetch", "expert_offload", "pipeline_parallel", "sink", "turbo")
+ADDITIONAL_FEATURE_KEYS = (
+    "ced",
+    "scheduler",
+    "l2_prefetch",
+    "expert_offload",
+    "pipeline_parallel",
+    "sink",
+    "sparse_kv_pool",
+    "turbo",
+)
 TYPED_FEATURE_KEYS = (*ADDITIONAL_FEATURE_KEYS, "kv_offload")
 # Keys a shape may set beside its sizing; anything else belongs to every shape.
 SHAPE_KEYS = {"extends", "nodes", "pipeline_parallel_size", "nodes_config", "fabric", "sizing",
@@ -535,6 +544,21 @@ KV_OFFLOAD_KEYS = frozenset({
     "failure_policy",
     "eviction_policy",
     "defer_stores_during_expert_io",
+    "selective_recall",
+    "selective_recall_max_ext_tokens",
+    "selective_recall_min_blocks",
+    "selective_recall_tail_blocks",
+})
+SPARSE_KV_POOL_KEYS = frozenset({
+    "enabled",
+    "l20_gpu_slots",
+    "enc_gpu_slots",
+    "nvme_capacity_gb",
+    "ring_dir",
+    "read_qd",
+    "write_qd",
+    "verify_crc",
+    "swa_block_size",
 })
 
 
@@ -1257,6 +1281,87 @@ def _validate_kv_offload(kv_cfg: object) -> dict[str, object] | None:
                 f"got {val!r}"
             )
         out["defer_stores_during_expert_io"] = val
+    if "selective_recall" in kv_cfg:
+        val = kv_cfg["selective_recall"]
+        if not isinstance(val, bool):
+            raise SystemExit(
+                f"kv_offload.selective_recall must be true or false, got {val!r}"
+            )
+        out["selective_recall"] = val
+    if "selective_recall_max_ext_tokens" in kv_cfg:
+        val = kv_cfg["selective_recall_max_ext_tokens"]
+        if not _is_int(val) or val < 0:
+            raise SystemExit(
+                "kv_offload.selective_recall_max_ext_tokens must be an integer >= 0, "
+                f"got {val!r}"
+            )
+        out["selective_recall_max_ext_tokens"] = val
+    if "selective_recall_min_blocks" in kv_cfg:
+        val = kv_cfg["selective_recall_min_blocks"]
+        if not _is_int(val) or val < 1:
+            raise SystemExit(
+                "kv_offload.selective_recall_min_blocks must be an integer >= 1, "
+                f"got {val!r}"
+            )
+        out["selective_recall_min_blocks"] = val
+    if "selective_recall_tail_blocks" in kv_cfg:
+        val = kv_cfg["selective_recall_tail_blocks"]
+        if not _is_int(val) or val < 0:
+            raise SystemExit(
+                "kv_offload.selective_recall_tail_blocks must be an integer >= 0, "
+                f"got {val!r}"
+            )
+        out["selective_recall_tail_blocks"] = val
+    return out
+
+
+def _validate_sparse_kv_pool(raw: object) -> dict[str, object] | None:
+    if raw is None or raw is False:
+        return None
+    if not isinstance(raw, dict):
+        raise SystemExit("sparse_kv_pool must be an object, false, or null")
+    unknown = sorted(set(raw) - SPARSE_KV_POOL_KEYS)
+    if unknown:
+        raise SystemExit(
+            f"sparse_kv_pool has unsupported keys: {', '.join(unknown)}"
+        )
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise SystemExit(
+            f"sparse_kv_pool.enabled must be true or false, got {enabled!r}"
+        )
+    if not enabled:
+        return None
+    out: dict[str, object] = {"enabled": True}
+    for key in ("l20_gpu_slots", "enc_gpu_slots", "read_qd", "write_qd", "swa_block_size"):
+        if key in raw and raw[key] is not None:
+            val = raw[key]
+            if not _is_int(val) or val < 1:
+                raise SystemExit(
+                    f"sparse_kv_pool.{key} must be an integer >= 1, got {val!r}"
+                )
+            out[key] = val
+    if "nvme_capacity_gb" in raw and raw["nvme_capacity_gb"] is not None:
+        val = raw["nvme_capacity_gb"]
+        if not _is_finite_number(val) or float(val) <= 0:
+            raise SystemExit(
+                f"sparse_kv_pool.nvme_capacity_gb must be a positive finite number, got {val!r}"
+            )
+        out["nvme_capacity_gb"] = val
+    if "ring_dir" in raw and raw["ring_dir"] is not None:
+        val = raw["ring_dir"]
+        if not isinstance(val, str) or not val.strip():
+            raise SystemExit(
+                f"sparse_kv_pool.ring_dir must be a non-empty string, got {val!r}"
+            )
+        out["ring_dir"] = val
+    if "verify_crc" in raw and raw["verify_crc"] is not None:
+        val = raw["verify_crc"]
+        if not isinstance(val, bool):
+            raise SystemExit(
+                f"sparse_kv_pool.verify_crc must be true or false, got {val!r}"
+            )
+        out["verify_crc"] = val
     return out
 
 
@@ -1283,6 +1388,20 @@ def _with_kv_offload(cluster: dict, *, had_managed_kv_offload: bool = False) -> 
         if "defer_stores_during_expert_io" in cfg:
             extra["nvme_defer_stores_during_expert_io"] = cfg[
                 "defer_stores_during_expert_io"
+            ]
+        if "selective_recall" in cfg:
+            extra["nvme_selective_recall"] = cfg["selective_recall"]
+        if "selective_recall_max_ext_tokens" in cfg:
+            extra["nvme_selective_recall_max_ext_tokens"] = cfg[
+                "selective_recall_max_ext_tokens"
+            ]
+        if "selective_recall_min_blocks" in cfg:
+            extra["nvme_selective_recall_min_blocks"] = cfg[
+                "selective_recall_min_blocks"
+            ]
+        if "selective_recall_tail_blocks" in cfg:
+            extra["nvme_selective_recall_tail_blocks"] = cfg[
+                "selective_recall_tail_blocks"
             ]
         payload = json.dumps(
             {
@@ -1372,6 +1491,10 @@ def _with_additional_config(
         turbo_out = _validate_turbo(cluster["turbo"])
         if turbo_out is not None:
             additional["turbo"] = turbo_out
+    if "sparse_kv_pool" in cluster and cluster["sparse_kv_pool"] is not None:
+        sparse_out = _validate_sparse_kv_pool(cluster["sparse_kv_pool"])
+        if sparse_out is not None:
+            additional["sparse_kv_pool"] = sparse_out
 
     host = cluster.get("host")
     if isinstance(host, dict):
@@ -1822,6 +1945,8 @@ def overlay(arm: dict, base: dict) -> dict:
         cluster.pop("kv_offload", None)
     if "turbo" in sets and sets["turbo"] in (None, False):
         cluster.pop("turbo", None)
+    if "sparse_kv_pool" in sets and sets["sparse_kv_pool"] in (None, False):
+        cluster.pop("sparse_kv_pool", None)
     if "models" in cluster and ("model" in sets or "mounts" in sets.get("container", {})):
         # The arm serves its model (another of the recipe's, or the one it extends)
         # whatever mounts it lists: a mount list replaces the base's, which held the

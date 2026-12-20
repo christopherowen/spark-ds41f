@@ -1,0 +1,18 @@
+{
+  "notes": "Global cross-session exact-LRU sparse-KV pool on tp2-direct leveraging frozen L20 2,048-block candidate superset (bounding 100% of L20..L39) with GPU-resident 170 B/tok index keys (43,520 B/block stride) and 64-token SWA blocks.",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp2-direct.json"
+  },
+  "set": {
+    "kv_offload": false,
+    "sparse_kv_pool": {
+      "enabled": true,
+      "l20_gpu_slots": 12288,
+      "enc_gpu_slots": 16384,
+      "nvme_capacity_gb": 64,
+      "write_qd": 1,
+      "verify_crc": true,
+      "swa_block_size": 64
+    }
+  }
+}
