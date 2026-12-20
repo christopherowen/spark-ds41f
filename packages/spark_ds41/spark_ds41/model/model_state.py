@@ -7,7 +7,7 @@ import torch
 import torch.nn as nn
 
 from spark_ds41 import turbo
-from spark_ds41.direct_io import weightless
+from spark_ds41.direct_io import lora_endpoint, weightless
 from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
 from vllm.config import VllmConfig, get_layers_from_vllm_config
 from vllm.config.compilation import CUDAGraphMode
@@ -190,6 +190,40 @@ class DeepseekV41ModelState(DefaultModelState):
 
             prepare.declare(lambda: [prepare.call(glp_rows.mark_rows_kernel, "int64")])
 
+        self.lora_runtime = next(
+            (
+                module.lora_runtime
+                for module in model.modules()
+                if isinstance(module, DeepseekV4Model)
+                and getattr(module, "lora_runtime", None) is not None
+            ),
+            None,
+        )
+        self._lora_has_local_layers: bool = bool(
+            self.lora_runtime is not None
+            and any(
+                module.lora_runtime.has_local_layers(
+                    module.start_layer, module.end_layer
+                )
+                for module in model.modules()
+                if isinstance(module, DeepseekV4Model)
+                and getattr(module, "lora_runtime", None) is not None
+            )
+        )
+        self.lora_requests: UvaBackedTensor | None = None
+        self._lora_req_ids: set[str] = set()
+        self._lora_rows_dirty_len: int = 0
+        if self.lora_runtime is not None:
+            self.lora_requests = UvaBackedTensor(self.max_num_reqs, torch.int32)
+            self.lora_requests.np.fill(0)
+            self.lora_requests.copy_to_uva()
+            if self.steering is None:
+                from spark_ds41.tilelang import glp_rows, prepare
+
+                prepare.declare(
+                    lambda: [prepare.call(glp_rows.mark_rows_kernel, "int64")]
+                )
+
         self._turbo_cfg = turbo.get_turbo_config(vllm_config)
         rcfg = getattr(vllm_config, "reasoning_config", None)
         r_starts = getattr(rcfg, "reasoning_start_token_ids", None) or ()
@@ -335,6 +369,16 @@ class DeepseekV41ModelState(DefaultModelState):
                     steered_ids.add(new_req_data.req_id)
                 else:
                     steered_ids.discard(new_req_data.req_id)
+        lora_reqs = getattr(self, "lora_requests", None)
+        if lora_reqs is not None:
+            lora_marked = lora_endpoint.is_marked(sampling)
+            lora_reqs.np[req_index] = 1 if lora_marked else 0
+            lora_ids = getattr(self, "_lora_req_ids", None)
+            if lora_ids is not None:
+                if lora_marked:
+                    lora_ids.add(new_req_data.req_id)
+                else:
+                    lora_ids.discard(new_req_data.req_id)
         if getattr(self, "turbo_requests", None) is not None:
             is_turbo = turbo.is_marked(sampling)
             self.turbo_requests.np[req_index] = 1 if is_turbo else 0
@@ -409,6 +453,9 @@ class DeepseekV41ModelState(DefaultModelState):
         steered_ids = getattr(self, "_steered_req_ids", None)
         if steered_ids is not None:
             steered_ids.discard(req_id)
+        lora_ids = getattr(self, "_lora_req_ids", None)
+        if lora_ids is not None:
+            lora_ids.discard(req_id)
         turbo_ids = getattr(self, "_turbo_req_ids", None)
         if turbo_ids is not None:
             turbo_ids.discard(req_id)
@@ -440,6 +487,9 @@ class DeepseekV41ModelState(DefaultModelState):
         )
 
     def can_use_single_request_prefill_graph(self, num_reqs, num_tokens, req_ids):
+        lora_ids = getattr(self, "_lora_req_ids", None)
+        if lora_ids and not lora_ids.isdisjoint(req_ids):
+            return False
         return (
             self.single_request_prefill_cudagraph_tokens > 0
             and num_reqs == 1
@@ -728,6 +778,34 @@ class DeepseekV41ModelState(DefaultModelState):
                 if t_dirty > 0:
                     self.turbo_moe.rows[:t_dirty].zero_()
                     self._turbo_rows_dirty_len = 0
+        lora_rt = getattr(self, "lora_runtime", None)
+        if lora_rt is not None:
+            num_reqs = input_batch.num_reqs
+            num_tokens_padded = input_batch.num_tokens_after_padding
+            lora_ids = self._lora_req_ids
+            has_lora = bool(lora_ids) and not lora_ids.isdisjoint(
+                input_batch.req_ids[:num_reqs]
+            )
+            lora_rt.step_active = has_lora
+            if has_lora:
+                from spark_ds41.tilelang.glp_rows import mark_rows
+
+                assert self.lora_requests is not None
+                mark_rows(
+                    lora_rt.step_rows(num_tokens_padded),
+                    input_batch.idx_mapping[:num_reqs],
+                    input_batch.query_start_loc[: num_reqs + 1],
+                    self.lora_requests.copy_to_uva(),
+                )
+                self._lora_rows_dirty_len = max(
+                    getattr(self, "_lora_rows_dirty_len", 0),
+                    num_tokens_padded,
+                )
+            else:
+                l_dirty = getattr(self, "_lora_rows_dirty_len", 0)
+                if l_dirty > 0:
+                    lora_rt.rows[:l_dirty].zero_()
+                    self._lora_rows_dirty_len = 0
         if window is not None:
             model_inputs["lookback_token_ids"] = window
         return model_inputs
@@ -1024,17 +1102,47 @@ class DeepseekV41ModelState(DefaultModelState):
         (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 160, 192)
     )
 
+    def _has_local_steering(self) -> bool:
+        return bool(
+            self.steering is not None
+            and getattr(self, "_steering_has_local_layers", True)
+        )
+
+    def _has_local_turbo_moe(self) -> bool:
+        return bool(
+            getattr(self, "turbo_moe", None) is not None
+            and getattr(self, "_turbo_moe_has_local_layers", True)
+        )
+
+    def _has_local_lora(self) -> bool:
+        return bool(
+            getattr(self, "lora_runtime", None) is not None
+            and getattr(self, "_lora_has_local_layers", True)
+        )
+
+    def _decode_cudagraph_case(self, case_id: int) -> tuple[bool, bool]:
+        """Decode ``case_id`` into ``(steer_or_turbo_on, lora_on)`` so pure stock (0),
+        steered/turbo-only, and LoRA/ultra-only batches each run without launching
+        unrelated secondary kernels."""
+        has_st = self._has_local_steering() or self._has_local_turbo_moe()
+        has_lora = self._has_local_lora()
+        if has_st and has_lora:
+            return bool(case_id & 1), bool(case_id & 2)
+        if has_st:
+            return bool(case_id > 0), False
+        if has_lora:
+            return False, bool(case_id > 0)
+        return False, False
+
     @property
     def cudagraph_capture_cases(self) -> list[int]:
-        """Capture pure-stock (0) and secondary steered/turbo (1) CUDA graphs when
-        GLP steering or turbo MoE pruning covers layers on this pipeline stage."""
-        has_steer = self.steering is not None and getattr(
-            self, "_steering_has_local_layers", True
-        )
-        has_turbo_moe = getattr(self, "turbo_moe", None) is not None and getattr(
-            self, "_turbo_moe_has_local_layers", True
-        )
-        if has_steer or has_turbo_moe:
+        """Capture pure-stock (0) and isolated secondary CUDA graphs for local
+        GLP/turbo and/or TileLang LoRA combinations on this pipeline stage."""
+        has_st = self._has_local_steering() or self._has_local_turbo_moe()
+        has_lora = self._has_local_lora()
+        if has_st and has_lora:
+            return [0, 1, 2, 3]
+        if has_st or has_lora:
             return [0, 1]
         return [0]
 
@@ -1042,8 +1150,7 @@ class DeepseekV41ModelState(DefaultModelState):
         self, sizes: list[int], case_id: int
     ) -> list[int]:
         """Keep all exact sizes for unsteered stock graphs (case 0) and a
-        compact geometric ladder covering ``1..max(sizes)`` for steered/turbo graphs
-        (case 1)."""
+        compact geometric ladder covering ``1..max(sizes)`` for secondary graphs."""
         if case_id <= 0 or len(sizes) <= 2:
             return sizes
         allowed = self._STEERED_SECONDARY_TOKENS
@@ -1054,17 +1161,23 @@ class DeepseekV41ModelState(DefaultModelState):
         self, case_id: int, num_reqs: int, num_tokens: int
     ) -> None:
         del num_reqs, num_tokens
-        active = bool(case_id > 0)
+        st_on, lora_on = self._decode_cudagraph_case(case_id)
         if self.steering is not None:
-            self.steering.capture_enabled = active
+            self.steering.capture_enabled = st_on
         if getattr(self, "turbo_moe", None) is not None:
-            self.turbo_moe.capture_enabled = active
+            self.turbo_moe.capture_enabled = st_on
+        lora_rt = getattr(self, "lora_runtime", None)
+        if lora_rt is not None:
+            lora_rt.capture_enabled = lora_on
 
     def reset_cudagraph_capture_hook(self) -> None:
         if self.steering is not None:
             self.steering.capture_enabled = None
         if getattr(self, "turbo_moe", None) is not None:
             self.turbo_moe.capture_enabled = None
+        lora_rt = getattr(self, "lora_runtime", None)
+        if lora_rt is not None:
+            lora_rt.capture_enabled = None
 
     def requires_eager_execution(self, batch_req_state: Any) -> bool:
         del batch_req_state
@@ -1086,22 +1199,32 @@ class DeepseekV41ModelState(DefaultModelState):
     def cudagraph_dispatch_case(self, batch_req_state: Any) -> int:
         if batch_req_state is None:
             return 0
+        has_steer = self._has_local_steering()
+        has_turbo = self._has_local_turbo_moe()
+        has_st = has_steer or has_turbo
+        has_lora = self._has_local_lora()
+        if not has_st and not has_lora:
+            return 0
         req_ids = getattr(batch_req_state, "req_ids", ())
-        if (
-            self.steering is not None
-            and getattr(self, "_steering_has_local_layers", True)
-        ):
+        st_active = False
+        if has_steer:
             steered_ids = getattr(self, "_steered_req_ids", None)
             if steered_ids and not steered_ids.isdisjoint(req_ids):
-                return 1
-        if (
-            getattr(self, "turbo_moe", None) is not None
-            and getattr(self, "_turbo_moe_has_local_layers", True)
-        ):
+                st_active = True
+        if not st_active and has_turbo:
             turbo_ids = getattr(self, "_turbo_req_ids", None)
             if turbo_ids and not turbo_ids.isdisjoint(req_ids):
-                return 1
-        return 0
+                st_active = True
+        lora_active = False
+        if has_lora:
+            lora_ids = getattr(self, "_lora_req_ids", None)
+            if lora_ids and not lora_ids.isdisjoint(req_ids):
+                lora_active = True
+        if has_st and has_lora:
+            return int(st_active) | (int(lora_active) << 1)
+        if has_st:
+            return int(st_active)
+        return int(lora_active)
 
     def prepare_dummy_inputs(self, num_reqs: int, num_tokens: int) -> dict[str, Any]:
         model_inputs = super().prepare_dummy_inputs(num_reqs, num_tokens)
@@ -1127,6 +1250,13 @@ class DeepseekV41ModelState(DefaultModelState):
             tcap = self.turbo_moe.capture_enabled
             self.turbo_moe.step_active = True if tcap is None else bool(tcap)
             self._turbo_rows_dirty_len = 0
+        lora_rt = getattr(self, "lora_runtime", None)
+        if lora_rt is not None:
+            # Captured unmarked; a replay reads the step's marks in place.
+            lora_rt.rows.zero_()
+            lcap = lora_rt.capture_enabled
+            lora_rt.step_active = True if lcap is None else bool(lcap)
+            self._lora_rows_dirty_len = 0
         if self.lookback_token_ids is not None:
             # The captured graph reads this buffer; replays refill it in place.
             self.lookback_token_ids.fill_(-1)

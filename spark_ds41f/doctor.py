@@ -142,6 +142,106 @@ def glp_line(profile: dict, missing: list[str], verified: list[str], total: int)
     return f"GLP: {name} with the pinned sha256 on {where}"
 
 
+def without_missing_lora(cluster: dict, nodes: dict) -> tuple[dict, list[str]]:
+    """The profile as it can be served here, and a warning when that is without LoRA.
+
+    The ``lora`` block serves an adapter variant beside the stock model (and GLP / turbo when
+    present), from an adapter directory that every node mounts at ``/lora``. A site that
+    has not installed it yet still starts and serves: when any node lacks the directory,
+    every rank starts without the block (ranks must not differ). An installed directory
+    whose ``adapter_model.safetensors`` fails ``lora.sha256`` stays a hard error
+    (``node_lora_problems``).
+    """
+    path, missing = lora_missing(cluster, nodes)
+    if not missing:
+        return cluster, []
+    return cluster_recipe.without_lora(cluster), [lora_not_installed(cluster, path, missing)]
+
+
+def lora_not_installed(cluster: dict, path: str, missing: list[str]) -> str:
+    """The one finding for a site that serves without the LoRA adapter directory."""
+    adapter = cluster["lora"]["served_model_name"]
+    remaining = ", ".join(name for name in served_model_names(cluster) if name != adapter)
+    download = cluster_recipe.lora_download(cluster)
+    install = (
+        f"run `bin/spark doctor --download` (or on each of those nodes run {download})"
+        if download
+        else f"place the adapter directory at {path} on each of those nodes"
+    )
+    return Warn(
+        f"LoRA adapter directory is not installed on {', '.join(missing)} ({path}): the cluster serves "
+        f"{remaining} only, and a request for {adapter} is refused as an unknown model. To serve it "
+        f"too, {install}, then start again"
+    )
+
+
+def lora_missing(cluster: dict, nodes: dict) -> tuple[str, list[str]]:
+    """The ``lora`` directory's path on a node and the nodes that lack it; none without
+    the block. A node that cannot be reached is left to the checks that report it."""
+    source = cluster_recipe.lora_dir(cluster)
+    if source is None or not nodes.get("nodes"):
+        return "", []
+    path = host_path(cluster, source)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
+        results = list(pool.map(lambda node: run_ssh(nodes, node, "test", "-d", path), nodes["nodes"]))
+    return path, [node["name"] for node, result in zip(nodes["nodes"], results) if result.returncode == 1]
+
+
+def engine_lora(cluster: dict, nodes: dict) -> bool:
+    """Whether the running engine was started with the profile's ``lora`` block: every
+    running serving container carries ``VLLM_DS41_LORA_DIR``. Ranks that differ are not
+    such an engine, and the comparison with the profile reports them."""
+    def loaded(node: dict) -> bool | None:
+        result = run_ssh(nodes, node, "docker", "inspect", "--format",
+                         "{{.State.Running}} {{json .Config.Env}}", cluster["container"]["name"])
+        running, _, environment = result.stdout.strip().partition(" ")
+        if result.returncode or running != "true":
+            return None
+        try:
+            variables = json.loads(environment) or []
+        except ValueError:
+            return None
+        return any(str(variable).startswith(cluster_recipe.LORA_DIR + "=") for variable in variables)
+
+    found = [answer for answer in map(loaded, nodes["nodes"]) if answer is not None]
+    return bool(found) and all(found)
+
+
+def lora_without_dir(cluster: dict, path: str, missing: list[str]) -> str:
+    """The one finding for a LoRA adapter directory that went missing under an engine that loaded it."""
+    adapter = cluster["lora"]["served_model_name"]
+    remaining = ", ".join(name for name in served_model_names(cluster) if name != adapter)
+    download = cluster_recipe.lora_download(cluster)
+    install = (
+        f"run `bin/spark doctor --download` (or on each of those nodes run {download})"
+        if download
+        else f"place the adapter directory at {path} on each of those nodes"
+    )
+    return Warn(
+        f"LoRA adapter directory is no longer on {', '.join(missing)} ({path}), and the running engine "
+        f"was started with it: the adapter is loaded and {adapter} is still served beside {remaining}, "
+        f"so nothing is wrong with the engine. The next start would serve {remaining} only. To keep "
+        f"{adapter}, {install} before that start"
+    )
+
+
+def lora_line(profile: dict, missing: list[str], verified: list[str], total: int) -> str | None:
+    """One line for ``doctor --live`` on the profile's LoRA adapter where it is in place.
+    None without a ``lora`` block, and where a node lacks the directory: the warning for that
+    names the nodes and the fix, and a line beside it would say the same again."""
+    lora = profile.get("lora")
+    if not isinstance(lora, dict) or not lora or missing or not verified:
+        return None
+    label = (
+        f"{lora['repo']}@{str(lora['revision'])[:12]}"
+        if lora.get("repo") and lora.get("revision")
+        else str(lora.get("path") or lora.get("served_model_name", ""))
+    )
+    detail = "with the pinned sha256" if lora.get("sha256") else "verified"
+    where = f"all {total} nodes" if len(verified) == total else ", ".join(verified)
+    return f"LoRA: {label} ({lora['served_model_name']}) {detail} on {where}"
+
+
 def fan_control_enabled(cluster: dict) -> bool:
     """Whether the site runs the fan-floor control (host.fan_control, default true).
 
@@ -409,6 +509,9 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
             # A site without the GLP file serves the stock name alone (without_missing_glp
             # says so once); the steered name and its variables are then not drift.
             ref = cluster_recipe.without_glp(ref)
+        if ref is not None and ref.get("lora") and not cluster.get("lora"):
+            # Likewise for an optional LoRA adapter directory (without_missing_lora).
+            ref = cluster_recipe.without_lora(ref)
         if ref is not None:
             # The socket interface names are the site's own (config/site.json), not drift.
             ignored = _RENDERED_ENV_KEYS | checked_keys | set(cluster_recipe.SITE_ENVIRONMENT_KEYS)
@@ -642,6 +745,7 @@ def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
             problems.append(f"deployment artifact differs from manifest: {relative}")
     problems.extend(glp_problems(cluster))
     problems.extend(turbo_problems(cluster))
+    problems.extend(lora_problems(cluster))
     problems.extend(tracked_secret_problems())
     return problems
 
@@ -1872,8 +1976,19 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         if not steered:
             serving = cluster_recipe.without_glp(serving)
         problems.append((steered_without_file if steered else glp_not_installed)(profile, path, missing))
+    lora_path, missing_lora = lora_missing(profile, nodes)
+    lora_loaded = bool(missing_lora) and engine_lora(profile, nodes)
+    if missing_lora:
+        before_lora = cluster
+        cluster = cluster_recipe.without_lora(cluster)
+        if lora_loaded:
+            problems.append(lora_without_dir(serving, lora_path, missing_lora))
+        else:
+            serving = cluster_recipe.without_lora(serving)
+            problems.append(lora_not_installed(before_lora, lora_path, missing_lora))
     kernels: dict[str, tuple[str, int | None]] = {}
     glp_verified: list[str] = []
+    lora_verified: list[str] = []
     running_images = {}
     trial_path = kernel_policy_path(cluster)
     trial = json.loads(trial_path.read_text()) if trial_path.exists() else None
@@ -1934,6 +2049,10 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         problems.extend(glp_problems_here)
         if not glp_problems_here and not missing:
             glp_verified.append(node["name"])
+        lora_problems_here = node_lora_problems(cluster, nodes, node)
+        problems.extend(lora_problems_here)
+        if not lora_problems_here and not missing_lora:
+            lora_verified.append(node["name"])
         result = run_ssh(nodes, node, "docker", "inspect", name)
         if result.returncode:
             detail = docker_error_detail(node["name"], result.stderr)
@@ -2006,6 +2125,9 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         if kernels:
             notes.append(uniform_kernel_line(kernels, kernel_profile))
         line = glp_line(profile, missing, glp_verified, len(nodes["nodes"]))
+        if line:
+            notes.append(line)
+        line = lora_line(profile, missing_lora, lora_verified, len(nodes["nodes"]))
         if line:
             notes.append(line)
     return problems
@@ -2387,6 +2509,33 @@ def download_pinned_artifacts(cluster: dict, nodes: dict) -> list[str]:
                     if err:
                         problems.append(err)
                     problems.extend(g_probs)
+
+        # 3. Optional LoRA adapter (downloaded only when pinned to a Hugging Face repo + revision)
+        if cluster.get("lora"):
+            dl_cmd = cluster_recipe.lora_download(cluster)
+            if dl_cmd:
+                lora = cluster["lora"]
+                l_probs = node_lora_problems(cluster, nodes, node)
+                has_lora_invalid = any(
+                    "cannot validate the LoRA" in p or "has sha256" in p for p in l_probs
+                )
+                if l_probs and not has_lora_invalid:
+                    err = _run_node_hf_download(
+                        cluster, nodes, node, shlex.split(dl_cmd),
+                        min_free_gib=2.0, label=f"LoRA adapter ({lora['repo']})",
+                    )
+                    if err:
+                        problems.append(err)
+                    l_probs = node_lora_problems(cluster, nodes, node)
+                problems.extend(l_probs)
+                if not l_probs:
+                    sha_note = f", sha256 {lora['sha256'][:12]}..." if lora.get("sha256") else ""
+                    print(f"{node['name']}: LoRA verified ({lora['repo']}@{lora['revision'][:12]}{sha_note})")
+            else:
+                l_probs = node_lora_problems(cluster, nodes, node)
+                problems.extend(l_probs)
+                if not l_probs:
+                    print(f"{node['name']}: LoRA verified ({cluster_recipe.lora_dir(cluster)})")
     return problems
 
 

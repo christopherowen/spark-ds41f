@@ -1644,5 +1644,236 @@ class TurboRecipeTest(unittest.TestCase):
         self.assertTrue(any("served_model_name" in p for p in spark.turbo_problems(tampered)))
 
 
+class UltraAndLoRARecipeTest(unittest.TestCase):
+    REV = "51d564197d509291d07c404eba56d9143664ee7b"
+    SHA = "7ba2fd567fc7762c1901c3928c497668542931a15713c1f4b2b6ed0a77693b1a1"[:64]
+    TINYERC2_SHA = "7ba2fd567fc7762c1901c3928c497668542931a5713c1f4b2b6ed0a77693b1a1"
+    GLP_BLOCK = {
+        "served_model_name": "deepseek-v4.1-flash-weightless",
+        "repo": "example-org/ds41-glp",
+        "revision": "a" * 40,
+        "file": "vector.gguf",
+        "sha256": "c" * 64,
+    }
+
+    @staticmethod
+    def _served_names(cluster: dict) -> list[str]:
+        args = cluster["serve_args"]
+        start = args.index("--served-model-name") + 1
+        end = start
+        while end < len(args) and not args[end].startswith("--"):
+            end += 1
+        return args[start:end]
+
+    def test_ultra_preset_in_recipe_shape_and_overlay(self):
+        base_recipe = load("config/cluster.json")
+        base_recipe["ultra"] = True
+        resolved = recipe.resolve(base_recipe, "tp4-ring")
+        self.assertNotIn("ultra", resolved)
+        self.assertEqual(resolved["lora"], recipe.DEFAULT_ULTRA_LORA)
+        self.assertEqual(resolved["lora"]["repo"], "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2")
+        self.assertEqual(resolved["lora"]["revision"], self.REV)
+        self.assertEqual(resolved["lora"]["sha256"], self.TINYERC2_SHA)
+        self.assertEqual(
+            self._served_names(resolved),
+            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-ultra"],
+        )
+        self.assertEqual(resolved["environment"][recipe.LORA_DIR], "/lora")
+        self.assertEqual(resolved["environment"][recipe.LORA_MODEL], "deepseek-v4.1-flash-ultra")
+        self.assertNotIn(recipe.LORA_GEN_DEFAULTS, resolved["environment"])
+        self.assertIn(
+            [
+                f"{{home}}/.cache/huggingface/hub/models--JordiHugging--DeepSeek-V4.1-Flash-1214-TinyERC2/snapshots/{self.REV}",
+                "/lora",
+                "ro",
+            ],
+            resolved["container"]["mounts"],
+        )
+
+        # Per-shape override can disable or customize ultra.
+        per_shape = load("config/cluster.json")
+        per_shape["ultra"] = True
+        per_shape["shapes"]["tp1"]["ultra"] = False
+        per_shape["shapes"]["tp3-triangle"]["ultra"] = {
+            "generation_defaults": {"temperature": 0.7, "top_p": 0.95}
+        }
+        tp1 = recipe.resolve(per_shape, "tp1")
+        self.assertNotIn("lora", tp1)
+        self.assertEqual(self._served_names(tp1), ["deepseek-v4.1-flash"])
+        tp3 = recipe.resolve(per_shape, "tp3-triangle")
+        self.assertEqual(
+            json.loads(tp3["environment"][recipe.LORA_GEN_DEFAULTS]),
+            {"temperature": 0.7, "top_p": 0.95},
+        )
+
+        # Overlay preset customization: local path drops default repo/revision/sha256,
+        # and new repo/revision drops TinyERC2's sha256 unless explicitly pinned.
+        local_ultra = recipe.overlay(
+            {"extends": {}, "set": {"ultra": {"path": "{home}/adapters/custom"}}},
+            tp1,
+        )
+        self.assertEqual(
+            local_ultra["lora"],
+            {"served_model_name": "deepseek-v4.1-flash-ultra", "path": "{home}/adapters/custom"},
+        )
+        other_rev = "b" * 40
+        other_hf = recipe.overlay(
+            {"extends": {}, "set": {"ultra": {"revision": other_rev}}},
+            tp1,
+        )
+        self.assertEqual(other_hf["lora"]["revision"], other_rev)
+        self.assertNotIn("sha256", other_hf["lora"])
+
+        # Disabling via ultra: false, ultra: null, ultra.enabled: false, or unset: ["ultra"].
+        for disabler in (
+            {"extends": {}, "set": {"ultra": False}},
+            {"extends": {}, "set": {"ultra": None}},
+            {"extends": {}, "set": {"ultra": {"enabled": False}}},
+            {"extends": {}, "unset": ["ultra"]},
+        ):
+            with self.subTest(disabler=disabler):
+                cleared = recipe.overlay(disabler, resolved)
+                self.assertNotIn("lora", cleared)
+                self.assertEqual(self._served_names(cleared), ["deepseek-v4.1-flash"])
+                self.assertNotIn(recipe.LORA_DIR, cleared["environment"])
+                self.assertNotIn(recipe.LORA_MODEL, cleared["environment"])
+                self.assertNotIn("/lora", [m[1] for m in cleared["container"]["mounts"]])
+
+    def test_four_endpoint_isolation_and_independent_stripping(self):
+        rec = load("config/cluster.json")
+        rec["glp"] = self.GLP_BLOCK
+        rec["turbo"] = True
+        rec["ultra"] = True
+        four = recipe.resolve(rec, "tp4-ring")
+        expected_four = [
+            "deepseek-v4.1-flash",
+            "deepseek-v4.1-flash-weightless",
+            "deepseek-v4.1-flash-turbo",
+            "deepseek-v4.1-flash-ultra",
+        ]
+        self.assertEqual(self._served_names(four), expected_four)
+
+        # Replacing container.mounts in a child overlay preserves model, /glp/vector.gguf, and /lora mounts
+        # and keeps canonical --served-model-name ordering.
+        remounted = recipe.overlay(
+            {"extends": {}, "set": {"container": {"mounts": [["{checkout}/cache", "/cache", "rw"]]}}},
+            four,
+        )
+        self.assertEqual(self._served_names(remounted), expected_four)
+        mount_targets = [m[1] for m in remounted["container"]["mounts"]]
+        self.assertIn(recipe.GLP_TARGET, mount_targets)
+        self.assertIn(recipe.LORA_TARGET, mount_targets)
+
+        no_glp = recipe.without_glp(four)
+        self.assertEqual(
+            self._served_names(no_glp),
+            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-turbo", "deepseek-v4.1-flash-ultra"],
+        )
+        no_turbo = recipe.without_turbo(four)
+        self.assertEqual(
+            self._served_names(no_turbo),
+            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless", "deepseek-v4.1-flash-ultra"],
+        )
+        no_lora = recipe.without_lora(four)
+        self.assertEqual(
+            self._served_names(no_lora),
+            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless", "deepseek-v4.1-flash-turbo"],
+        )
+
+    def test_ultra_rejects_conflicts_collisions_handwritten_env_and_bad_fields(self):
+        rec = load("config/cluster.json")
+        rec["glp"] = self.GLP_BLOCK
+        rec["turbo"] = True
+        base = recipe.resolve(rec, "tp4-ring")
+
+        # Cannot set both ultra and lora in the same block.
+        both = load("config/cluster.json")
+        both["ultra"] = True
+        both["lora"] = {"served_model_name": "x", "path": "/a"}
+        with self.assertRaisesRegex(SystemExit, "both ultra and lora"):
+            recipe.resolve(both, "tp4-ring")
+        with self.assertRaisesRegex(SystemExit, "both ultra and lora"):
+            recipe.overlay(
+                {"extends": {}, "set": {"ultra": True, "lora": {"served_model_name": "x", "path": "/a"}}},
+                base,
+            )
+
+        # Handwritten LoRA env vars or /lora mount rejected.
+        for key in (recipe.LORA_DIR, recipe.LORA_MODEL, recipe.LORA_GEN_DEFAULTS):
+            with self.subTest(env=key), self.assertRaisesRegex(SystemExit, "does not set them itself"):
+                recipe.overlay({"extends": {}, "set": {"environment": {key: "/lora"}}}, base)
+        with self.assertRaisesRegex(SystemExit, "does not set them itself"):
+            recipe.overlay(
+                {"extends": {}, "set": {"container": {"mounts": [["/host/a", "/lora", "ro"]]}}},
+                base,
+            )
+
+        # Collisions with stock, glp, or turbo names rejected.
+        for colliding in (
+            "deepseek-v4.1-flash",
+            "deepseek-v4.1-flash-weightless",
+            "deepseek-v4.1-flash-turbo",
+        ):
+            with self.subTest(colliding=colliding), self.assertRaisesRegex(SystemExit, "collides"):
+                recipe.overlay(
+                    {"extends": {}, "set": {"ultra": {"served_model_name": colliding}}},
+                    base,
+                )
+
+        bad_sets = (
+            {"ultra": "yes"},
+            {"ultra": {"enabled": "true"}},
+            {"ultra": {"unknown_key": 1}},
+            {"lora": {"served_model_name": "", "path": "/a"}},
+            {"lora": {"served_model_name": "--bad", "path": "/a"}},
+            {"lora": {"served_model_name": "has space", "path": "/a"}},
+            {"lora": {"served_model_name": "a"}},
+            {"lora": {"served_model_name": "a", "path": "/a", "repo": "o/r", "revision": self.REV}},
+            {"lora": {"served_model_name": "a", "repo": "no-slash", "revision": self.REV}},
+            {"lora": {"served_model_name": "a", "repo": "o/r", "revision": "short"}},
+            {"lora": {"served_model_name": "a", "path": "/a", "sha256": "short"}},
+            {"lora": {"served_model_name": "a", "path": "/a", "sha256": "Z" * 64}},
+            {"lora": {"served_model_name": "a", "path": "/a", "generation_defaults": {"temperature": -0.1}}},
+            {"lora": {"served_model_name": "a", "path": "/a", "generation_defaults": {"top_p": 1.5}}},
+            {"lora": {"served_model_name": "a", "path": "/a", "generation_defaults": {"min_p": -0.1}}},
+            {"lora": {"served_model_name": "a", "path": "/a", "generation_defaults": {"bad_key": 1}}},
+        )
+        for bad_set in bad_sets:
+            with self.subTest(bad_set=bad_set), self.assertRaises(SystemExit):
+                recipe.overlay({"extends": {}, "set": bad_set}, base)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config").mkdir()
+            (root / recipe.SITE_FILE).write_text(
+                json.dumps({"shape": "tp4-ring", "set": {"ultra": True}})
+            )
+            with self.assertRaises(SystemExit):
+                recipe.site_settings(root)
+
+    def test_ultra_candidate_profiles_resolve_and_pass_doctor_checks(self):
+        spark = load_spark()
+        for rel in (
+            "experiments/2026-12-20-ultra-model-selector/tp4.json",
+            "experiments/2026-12-20-ultra-model-selector/tp4-switched.json",
+            "experiments/2026-12-20-ultra-model-selector/tp3-triangle.json",
+            "experiments/2026-12-20-ultra-model-selector/tp3.json",
+            "experiments/2026-12-20-ultra-model-selector/tp2-direct.json",
+            "experiments/2026-12-20-ultra-model-selector/tp1.json",
+        ):
+            with self.subTest(profile=rel):
+                cluster = spark.read_cluster(rel)
+                self.assertEqual(
+                    self._served_names(cluster),
+                    [
+                        "deepseek-v4.1-flash",
+                        "deepseek-v4.1-flash-turbo",
+                        "deepseek-v4.1-flash-ultra",
+                    ],
+                )
+                self.assertEqual(spark.turbo_problems(cluster), [])
+                self.assertEqual(spark.lora_problems(cluster), [])
+
+
 if __name__ == "__main__":
     unittest.main()

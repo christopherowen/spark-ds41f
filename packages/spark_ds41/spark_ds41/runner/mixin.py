@@ -1293,6 +1293,22 @@ class SparkModelRunnerMixin:
                         reserve(self.max_num_tokens)
                     else:
                         reserve()
+        target_model = self.get_model()
+        lora_rt = None
+        for cand in (
+            target_model,
+            getattr(target_model, "model", None),
+            getattr(getattr(target_model, "language_model", None), "model", None),
+        ):
+            lora_rt = getattr(cand, "lora_runtime", None) if cand is not None else None
+            if lora_rt is not None:
+                break
+        if lora_rt is None:
+            from spark_ds41.model import lora as lora_mod
+
+            lora_rt = lora_mod.get_active_lora_runtime()
+        if lora_rt is not None:
+            lora_rt.reserve_profile_scratch(self.max_num_tokens)
         try:
             mgr = current_workspace_manager()
         except AssertionError:

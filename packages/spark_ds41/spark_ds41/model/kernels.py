@@ -179,6 +179,12 @@ def can_ab_ffn_sp(sp_rows, mhc_mod, ffn: nn.Module, residual: torch.Tensor) -> b
     if (
         se is None
         or se_layer is None
+        or (
+            getattr(se_layer, "_dsv41_lora_active", False)
+            and getattr(
+                getattr(se_layer, "_dsv41_lora_runtime", None), "step_active", False
+            )
+        )
         or getattr(se, "_deferred_input", None) is not None
         or getattr(se, "_output", [None])[getattr(se, "_output_idx", 0)] is not None
         or not hasattr(se_layer, "gate_up_proj")

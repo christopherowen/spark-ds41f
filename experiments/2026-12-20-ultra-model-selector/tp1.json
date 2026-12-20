@@ -1,0 +1,23 @@
+{
+  "notes": "Ultra model selector candidate on tp1 over 2026-12-18-tilelang-prefill (r13w): serves deepseek-v4.1-flash-ultra (TinyERC2 L30-37 LoRA) isolated alongside stock, steered, and turbo endpoints.",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp1.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-20-ultra-model-selector/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-ultra-model-selector-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "3b773059392faedd96ec5837e102a236ade37ff9b87944fe8fc5c49d2a5ae3f3",
+        "local.spark-ds41f.vllm.tree": "99a60a954f747278ef975a52fdbb6726d355d46a"
+      }
+    },
+    "ultra": true,
+    "turbo": {
+      "enabled": true,
+      "speculative": {
+        "dead_rows_tau": 0.4
+      }
+    }
+  }
+}

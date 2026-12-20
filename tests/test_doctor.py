@@ -2216,5 +2216,213 @@ class ArtifactDownloadTest(unittest.TestCase):
         self.assertEqual(spark.report_doctor(errors, warnings, live=False), 1)
 
 
+class LoRADoctorTest(unittest.TestCase):
+    """LoRA / ultra block validation, container validator command, host checks, and --download."""
+
+    REV = "51d564197d509291d07c404eba56d9143664ee7b"
+    PINNED_SHA = "7ba2fd567fc7762c1901c3928c497668542931a5713c1f4b2b6ed0a77693b1a1"
+    IMAGE = "spark-ds41f:exp-ultra-model-selector-r1"
+
+    def _cluster_with_lora(self, lora_cfg: dict, *, with_glp: bool = False, with_turbo: bool = True) -> dict:
+        base = spark.read_cluster("experiments/2026-12-20-ultra-model-selector/tp4.json")
+        if not with_turbo:
+            base = spark.cluster_recipe.without_turbo(base)
+        sets: dict[str, object] = {"lora": lora_cfg}
+        if with_glp:
+            sets["glp"] = {
+                "served_model_name": "deepseek-v4.1-flash-weightless",
+                "repo": "example-org/ds41-glp",
+                "revision": "a" * 40,
+                "file": "vector.gguf",
+                "sha256": "c" * 64,
+            }
+        cluster = spark.cluster_recipe.overlay({"extends": {}, "set": sets}, base)
+        cluster["host"]["home"] = "/home/swank"
+        return cluster
+
+    def test_lora_problems_validates_fields_ordering_and_handwritten_env(self) -> None:
+        import copy
+
+        local = self._cluster_with_lora(
+            {
+                "served_model_name": "deepseek-v4.1-flash-ultra",
+                "path": "{home}/adapters/clean",
+                "generation_defaults": {"temperature": 0.5, "top_p": 0.9},
+            },
+            with_glp=True,
+            with_turbo=True,
+        )
+        self.assertEqual(spark.lora_problems(local), [])
+
+        hf = self._cluster_with_lora(
+            {
+                "served_model_name": "deepseek-v4.1-flash-ultra",
+                "repo": "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2",
+                "revision": self.REV,
+                "sha256": self.PINNED_SHA,
+            }
+        )
+        self.assertEqual(spark.lora_problems(hf), [])
+
+        # Without a lora block, stock profile passes, but hand-written env or /lora mount fails.
+        stock = spark.cluster_recipe.without_lora(hf)
+        self.assertEqual(spark.lora_problems(stock), [])
+        stock["environment"]["VLLM_DS41_LORA_DIR"] = "/lora"
+        self.assertIn("without a lora block", spark.lora_problems(stock)[0])
+        stock["environment"].pop("VLLM_DS41_LORA_DIR")
+        stock["container"]["mounts"].append(["/host/lora", "/lora", "ro"])
+        self.assertIn("without a lora block", spark.lora_problems(stock)[0])
+
+        # Wrong ordering relative to stock, glp, or turbo is reported.
+        bad_order = copy.deepcopy(local)
+        args = bad_order["serve_args"]
+        at = args.index("--served-model-name") + 1
+        args[at : at + 4] = [
+            "deepseek-v4.1-flash",
+            "deepseek-v4.1-flash-ultra",
+            "deepseek-v4.1-flash-weightless",
+            "deepseek-v4.1-flash-turbo",
+        ]
+        self.assertIn("must follow glp.served_model_name", spark.lora_problems(bad_order)[0])
+
+        args[at : at + 4] = [
+            "deepseek-v4.1-flash",
+            "deepseek-v4.1-flash-weightless",
+            "deepseek-v4.1-flash-ultra",
+            "deepseek-v4.1-flash-turbo",
+        ]
+        self.assertIn("must follow turbo.served_model_name", spark.lora_problems(bad_order)[0])
+
+        args[at : at + 4] = [
+            "deepseek-v4.1-flash-ultra",
+            "deepseek-v4.1-flash",
+            "deepseek-v4.1-flash-weightless",
+            "deepseek-v4.1-flash-turbo",
+        ]
+        self.assertIn("after the stock name", spark.lora_problems(bad_order)[0])
+
+        # Malformed repo/revision/sha256.
+        bad_fields = copy.deepcopy(hf)
+        bad_fields["lora"].update(repo="no-slash", revision="not-hex", sha256="bad-sha")
+        problems = spark.lora_problems(bad_fields)
+        self.assertTrue(any("lora.repo" in p for p in problems))
+        self.assertTrue(any("lora.revision" in p for p in problems))
+        self.assertTrue(any("lora.sha256" in p for p in problems))
+
+    def test_node_lora_problems_verifies_pinned_sha256_and_downloads(self) -> None:
+        import contextlib
+        import io
+        import subprocess
+        from unittest import mock
+
+        cluster = self._cluster_with_lora(
+            {
+                "served_model_name": "deepseek-v4.1-flash-ultra",
+                "repo": "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2",
+                "revision": self.REV,
+                "sha256": self.PINNED_SHA,
+            }
+        )
+        expected_dir = (
+            f"/home/swank/.cache/huggingface/hub/"
+            f"models--JordiHugging--DeepSeek-V4.1-Flash-1214-TinyERC2/snapshots/{self.REV}"
+        )
+        expected_weights = f"{expected_dir}/adapter_model.safetensors"
+        cmd = spark.lora_reader_command(cluster, expected_dir)
+        self.assertEqual(
+            cmd,
+            [
+                "docker", "run", "--rm", "--pull=never", "--network=none",
+                "--entrypoint=/usr/bin/timeout",
+                "--volume", f"{expected_dir}:/lora:ro",
+                self.IMAGE,
+                "--signal=TERM", "--kill-after=10s", "120s",
+                "python3", "-m", "spark_ds41.model.lora", "/lora",
+            ],
+        )
+
+        calls: list[tuple[str, ...]] = []
+
+        def good_ssh(_nodes, _node, *argv):
+            calls.append(argv)
+            if argv[0] == "sha256sum":
+                return subprocess.CompletedProcess(argv, 0, f"{self.PINNED_SHA}  {expected_weights}\n", "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with mock.patch.object(spark, "run_ssh", good_ssh):
+            self.assertEqual(spark.node_lora_problems(cluster, {}, {"name": "dgx1", "head": True}), [])
+            self.assertEqual(
+                calls,
+                [("test", "-d", expected_dir), ("sha256sum", expected_weights), tuple(cmd)],
+            )
+            calls.clear()
+            self.assertEqual(spark.node_lora_problems(cluster, {}, {"name": "dgx2", "head": False}), [])
+            self.assertEqual(
+                calls,
+                [("test", "-d", expected_dir), ("sha256sum", expected_weights)],
+            )
+
+        # Mismatched sha256 on any rank is a hard error and download_pinned_artifacts refuses to overwrite it.
+        wrong_sha = "0" * 64
+
+        def mismatch_ssh(_nodes, _node, *argv):
+            if argv[0] == "test":
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if argv[0] == "sha256sum":
+                return subprocess.CompletedProcess(argv, 0, f"{wrong_sha}  {expected_weights}\n", "")
+            raise AssertionError("reader should not run after sha256 mismatch")
+
+        with mock.patch.object(spark, "run_ssh", mismatch_ssh):
+            probs = spark.node_lora_problems(cluster, {}, {"name": "dgx2", "head": False})
+            self.assertEqual(len(probs), 1)
+            self.assertIn(f"has sha256 {wrong_sha}, not lora.sha256 {self.PINNED_SHA}", probs[0])
+            self.assertIn(f"remove {expected_dir} and run hf download", probs[0])
+
+        single_node = {"ssh_user": "swank", "nodes": [{"name": "dgx1", "rank": 0, "head": True}]}
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "node_model_problems", return_value=[]),
+            mock.patch.object(spark, "node_glp_problems", return_value=[]),
+            mock.patch.object(spark, "run_ssh", mismatch_ssh),
+            mock.patch.object(
+                spark, "_run_node_hf_download", side_effect=AssertionError("must not download on sha256 mismatch")
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            dl_probs = spark.download_pinned_artifacts(cluster, single_node)
+        self.assertEqual(len(dl_probs), 1)
+        self.assertIn(f"has sha256 {wrong_sha}", dl_probs[0])
+
+        # Missing adapter directory triggers hf download and verifies cleanly afterward.
+        state = {"present": False}
+        downloaded: list[list[str]] = []
+
+        def dl_ssh(_nodes, _node, *argv):
+            if argv[:2] == ("test", "-d"):
+                return subprocess.CompletedProcess(argv, 0 if state["present"] else 1, "", "")
+            if argv[0] == "sha256sum":
+                return subprocess.CompletedProcess(argv, 0, f"{self.PINNED_SHA}  {expected_weights}\n", "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        def fake_dl(_c, _n, _node, hf_args, *, min_free_gib, label):
+            downloaded.append(list(hf_args))
+            state["present"] = True
+            return None
+
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "node_model_problems", return_value=[]),
+            mock.patch.object(spark, "node_glp_problems", return_value=[]),
+            mock.patch.object(spark, "run_ssh", dl_ssh),
+            mock.patch.object(spark, "_run_node_hf_download", fake_dl),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(spark.download_pinned_artifacts(cluster, single_node), [])
+        self.assertEqual(
+            downloaded,
+            [["hf", "download", "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2", "--revision", self.REV]],
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

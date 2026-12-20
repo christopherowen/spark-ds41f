@@ -63,7 +63,7 @@ from spark_ds41.sampling.sink import SinkConfig
 from vllm.v1.worker.ubatching import dbo_current_ubatch_id
 from vllm.v1.worker.workspace import current_workspace_manager
 
-from spark_ds41.model import kernels, l2_prefetch, sp_prefill
+from spark_ds41.model import kernels, l2_prefetch, lora as lora_mod, sp_prefill
 from spark_ds41.tilelang.roce_direct import (
     DIRECT_ROCE_MAX_ROWS,
     DirectRocePending,
@@ -277,6 +277,13 @@ class DeepseekV4DecoderLayer(nn.Module):
             declare()
         hidden_size = self.hidden_size
         prepare.declare(warm=lambda: _warm_casts(hidden_size))
+        if getattr(self, "_lora_needs_shexp_cast", False):
+            shared = getattr(self.ffn, "shared_experts", None)
+            if shared is None and hasattr(self.ffn, "gate_up_proj"):
+                shared = self.ffn
+            if shared is not None:
+                shared_width = shared.gate_up_proj.output_size_per_partition // 2
+                prepare.declare(warm=lambda w=shared_width: _warm_casts(w))
 
     def build_l2_prefetch(self, nxt: "DeepseekV4DecoderLayer | None") -> str:
         """Install this layer's L2 prefetch windows; see ``l2_prefetch``."""
@@ -443,6 +450,15 @@ class DeepseekV4DecoderLayer(nn.Module):
         if (
             ced_indices is None
             and isinstance(self.attn, DeepseekV4Attention)
+            and not (
+                getattr(self.attn, "_dsv41_lora_active", False)
+                and getattr(self, "_lora_needs_bf16_attn_in", False)
+                and getattr(
+                    getattr(self.attn, "_dsv41_lora_runtime", None),
+                    "step_active",
+                    False,
+                )
+            )
             and (
                 sp_rows is None
                 or getattr(self.attn.fused_wqa_wkv, "replicated_sp_prefill", False)
@@ -1125,6 +1141,32 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             config.hc_mult,
             vllm_config.scheduler_config.max_num_batched_tokens,
         )
+        # Per-request row-masked TileLang LoRA adapter (lora.py): None when
+        # unconfigured, leaving stock, weightless, and turbo forward passes unchanged.
+        self.lora_runtime: lora_mod.LoRARuntime | None = lora_mod.create_lora_runtime(
+            config.num_hidden_layers,
+            config.hidden_size,
+            vllm_config.scheduler_config.max_num_batched_tokens,
+            logger=logger,
+        )
+        self._lora_tp_verified: bool = False
+        self._lora_tp_signature: tuple[typing.Any, ...] = lora_mod.lora_tp_signature(
+            self.lora_runtime
+        )
+        lora_mod.set_active_lora_runtime(self.lora_runtime)
+        if self.lora_runtime is not None:
+            for lid, raw_lora in self.lora_runtime.bundle.layers.items():
+                if self.start_layer <= lid < self.end_layer:
+                    layer = self.layers[lid]
+                    layer._lora_adapted = True
+                    layer._lora_needs_shexp_cast = (
+                        raw_lora.w1 is not None or raw_lora.w3 is not None
+                    )
+                    layer._lora_needs_bf16_attn_in = (
+                        raw_lora.wq_a is not None or raw_lora.wkv is not None
+                    )
+                    layer.attn._lora_adapted = raw_lora.has_attn_lora()
+                    layer.attn._lora_needs_bf16_wo_a = raw_lora.wo_a is not None
         from spark_ds41.model.turbo_moe import build_turbo_moe_pruning
 
         moe_layer_indices = [
@@ -1179,6 +1221,50 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 hidden,
                 [torch.empty_like(hidden) for _ in self.aux_hidden_state_layers],
             )
+
+    def bind_lora_weights(self) -> None:
+        tp_world = get_tensor_model_parallel_world_size()
+        sync_tp = tp_world > 1 and torch.distributed.is_initialized()
+        if not getattr(self, "_lora_tp_verified", False):
+            if sync_tp:
+                from vllm.distributed import get_tp_group
+
+                cpu_group = getattr(get_tp_group(), "cpu_group", None)
+                if cpu_group is not None:
+                    gathered: list[typing.Any] = [None] * tp_world
+                    torch.distributed.all_gather_object(
+                        gathered,
+                        getattr(self, "_lora_tp_signature", None),
+                        group=cpu_group,
+                    )
+                    lora_mod.validate_tp_signatures(gathered)
+            self._lora_tp_verified = True
+        lora_rt = getattr(self, "lora_runtime", None)
+        if lora_rt is None or lora_rt.weights_bound:
+            return
+        if sync_tp:
+            from vllm.distributed import get_tp_group
+
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            cpu_group = getattr(get_tp_group(), "cpu_group", None)
+            if cpu_group is not None:
+                torch.distributed.barrier(group=cpu_group)
+        msg = lora_rt.bind_to_model(
+            self,
+            get_tensor_model_parallel_rank(),
+            tp_world,
+        )
+        if msg:
+            logger.info("%s", msg)
+        if sync_tp:
+            from vllm.distributed import get_tp_group
+
+            if torch.cuda.is_available():
+                torch.cuda.synchronize()
+            cpu_group = getattr(get_tp_group(), "cpu_group", None)
+            if cpu_group is not None:
+                torch.distributed.barrier(group=cpu_group)
 
     def _graph_out(self, index: int | None, rows: int) -> torch.Tensor | None:
         """Rows of a captured forward's output buffer (``index`` None: the hidden
@@ -1682,6 +1768,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     and not torch.cuda.is_current_stream_capturing()
                 )
                 lora_step_active = carry.lora_step_active
+                first_lora_layer = (
+                    lora_rt.first_adapted_layer
+                    if (lora_step_active and lora_rt is not None)
+                    else None
+                )
                 sp = carry.sp_rows
                 if sp is not None:
                     expected_sp = sp_prefill.plan_rows(
@@ -1844,19 +1935,37 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 if active_segment is not None:
                     self._paused_prefill_carry = None
                 lora_step_active = bool(lora_rt is not None and lora_rt.step_active)
+                first_lora_layer = (
+                    lora_rt.first_adapted_layer
+                    if (lora_step_active and lora_rt is not None)
+                    else None
+                )
                 sp = None
                 # With CED the encoder layers (before ced_decoder_start) still run on
                 # every row; the boundary gathers global KV latents and compact carries.
-                # Disable SP prefill on steps with active LoRA rows so every adapted
-                # attention and MLP projection sees the exact full/compacted row mask.
+                # Late-layer LoRAs (e.g. L30-37) keep SP prefill across frozen prefix
+                # layers L0..first_lora_layer-1: CED already gathers to sp=None at
+                # ced_decoder_start (L20 < L30), and non-CED prefills gather once upon
+                # entering first_lora_layer.
                 sp_layers_available = ced_indices is None or (
                     self.ced_decoder_start is not None
                     and self.start_layer < self.ced_decoder_start
                 )
+                lora_allows_sp = not lora_step_active or (
+                    first_lora_layer is not None
+                    and loop_start < first_lora_layer
+                    and (
+                        ced_indices is None
+                        or (
+                            self.ced_decoder_start is not None
+                            and self.ced_decoder_start <= first_lora_layer
+                        )
+                    )
+                )
                 if (
                     self.prefill_sp_min_rows
                     and sp_layers_available
-                    and not lora_step_active
+                    and lora_allows_sp
                 ):
                     sp = sp_prefill.plan_rows(
                         full_num_tokens,
@@ -2170,6 +2279,26 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     )
                     if (
                         sp is not None
+                        and first_lora_layer is not None
+                        and idx >= first_lora_layer
+                    ):
+                        if residual is not None and residual.is_cuda:
+                            kernels.wait_sinkhorn(residual.device)
+                        hidden_states, residual, post_mix, res_mix, pre_mix = (
+                            None if t is None else sp.gather(t)
+                            for t in (
+                                hidden_states,
+                                residual,
+                                post_mix,
+                                res_mix,
+                                pre_mix,
+                            )
+                        )
+                        if steer_rows is not None and full_steer_rows is not None:
+                            steer_rows = full_steer_rows
+                        sp = None
+                    if (
+                        sp is not None
                         and boundary_indices is not None
                         and not boundary_encoder_only
                         and not layer.attn.ced_sp_saves_bytes(
@@ -2253,6 +2382,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     _next_is_ced = (
                         ced_indices is not None and idx + 1 == self.ced_decoder_start
                     )
+                    _next_exits_sp_for_lora = (
+                        sp is not None
+                        and first_lora_layer is not None
+                        and idx + 1 == first_lora_layer
+                    )
                     _aux_ok = (idx + 1 not in self.aux_hidden_state_layers) or (
                         _next_layer is not None
                         and getattr(_next_layer.mhc, "supports_fused_aux", False)
@@ -2278,6 +2412,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         and not _glp_active
                         and not _next_is_engram
                         and not _next_is_ced
+                        and not _next_exits_sp_for_lora
                         and _aux_ok
                         and _ffn_rows <= DIRECT_ROCE_MAX_ROWS
                     )
@@ -2417,6 +2552,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             and (
                                 ced_indices is None
                                 or idx + 1 != self.ced_decoder_start
+                            )
+                            and (
+                                sp is None
+                                or first_lora_layer is None
+                                or idx + 1 != first_lora_layer
                             )
                         )
                         if can_fuse_into_next_pre:
@@ -3452,4 +3592,5 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
             if isinstance(module, Engram):
                 module.process_weights_after_loading()
         self.model.finalize_expert_slot_cache()
+        self.model.bind_lora_weights()
         self._already_called_process_weights_after_loading = True

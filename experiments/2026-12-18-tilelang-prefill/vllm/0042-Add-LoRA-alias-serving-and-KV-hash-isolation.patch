@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 18:10:00 +0100
+Subject: [PATCH] Add LoRA alias serving and KV hash isolation
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: Route requests addressed to the configured LoRA / ultra served-model
+alias (VLLM_DS41_LORA_MODEL) across OpenAI chat, completion, responses,
+tokenize, and Anthropic endpoints: enforce BaseServing endpoint and beam-search
+guards, apply per-model LoRA sampling defaults without inheriting turbo or
+weightless overrides, enforce mutually exclusive server-owned request marks
+(stripping caller-supplied extra_args marks across stock, weightless, turbo, and
+LoRA aliases), report the requested alias on responses, and salt block 0 of LoRA
+requests with lora_endpoint.BLOCK_HASH_KEY so GPU and NVMe-offloaded KV blocks
+never alias stock, weightless, or turbo requests.
+Quality impact: Exact prefix-cache and KV-offload isolation and per-alias
+sampling defaults for LoRA (ultra) requests; zero numerical, prefix-cache, or
+sampling change on stock, weightless, or turbo requests.
+Tests: packages/spark_ds41/tests/test_lora_endpoint.py
+Upstream status: Local integration with patches 0009, 0028, and 0041.
+---
+ vllm/entrypoints/serve/engine/serving.py | 29 ++++++++++++++++++------
+ vllm/v1/core/kv_cache_utils.py           |  4 +++-
+ 2 files changed, 25 insertions(+), 8 deletions(-)
+
+diff --git a/vllm/entrypoints/serve/engine/serving.py b/vllm/entrypoints/serve/engine/serving.py
+index b98bb3047..b746e9fb8 100644
+--- a/vllm/entrypoints/serve/engine/serving.py
++++ b/vllm/entrypoints/serve/engine/serving.py
+@@ -5,7 +5,7 @@ from http import HTTPStatus
+ from typing import Any, ClassVar
+ 
+ from spark_ds41 import turbo
+-from spark_ds41.direct_io import weightless
++from spark_ds41.direct_io import lora_endpoint, weightless
+ 
+ from fastapi import Request
+ 
+@@ -63,6 +63,7 @@ class BaseServing:
+         if (
+             weightless.is_steered_model(effective_model)
+             or turbo.is_turbo_model(effective_model)
++            or lora_endpoint.is_lora_model(effective_model)
+         ) and (
+             not self.serves_steered_model or getattr(request, "use_beam_search", False)
+         ):
+@@ -113,6 +114,10 @@ class BaseServing:
+ 
+     def _default_sampling_params_for(self, request: AnyRequest) -> dict[str, Any]:
+         model_name = self._requested_model_name(request)
++        if lora_endpoint.is_lora_model(model_name):
++            return lora_endpoint.sampling_defaults(
++                model_name, self.default_sampling_params
++            )
+         defaults = weightless.sampling_defaults(
+             model_name, self.default_sampling_params
+         )
+@@ -126,13 +131,16 @@ class BaseServing:
+     def _mark_steering(
+         self, request: AnyRequest, sampling_params: SamplingParams | BeamSearchParams
+     ) -> None:
+-        """Mark a request to a steered model alias in its sampling
+-        parameters, and clear any caller-supplied marks."""
++        """Mark a request to a steered, turbo, or LoRA model alias in its
++        sampling parameters, and clear any caller-supplied marks."""
+         if not isinstance(sampling_params, SamplingParams):
+             return
+         model_name = self._requested_model_name(request)
+-        is_steered = weightless.is_steered_model(model_name)
+-        is_turbo = turbo.is_turbo_model(model_name)
++        is_lora = lora_endpoint.is_lora_model(model_name)
++        is_turbo = not is_lora and turbo.is_turbo_model(model_name)
++        is_steered = (
++            not is_lora and not is_turbo and weightless.is_steered_model(model_name)
++        )
+         extra_args = sampling_params.extra_args
+         if is_steered or (
+             extra_args is not None and weightless.EXTRA_ARGS_KEY in extra_args
+@@ -142,6 +150,10 @@ class BaseServing:
+             extra_args is not None and turbo.EXTRA_ARGS_KEY in extra_args
+         ):
+             extra_args = turbo.mark(extra_args, is_turbo)
++        if is_lora or (
++            extra_args is not None and lora_endpoint.EXTRA_ARGS_KEY in extra_args
++        ):
++            extra_args = lora_endpoint.mark(extra_args, is_lora)
+         sampling_params.extra_args = extra_args
+ 
+     def _served_model_name(
+@@ -149,8 +161,10 @@ class BaseServing:
+     ) -> str:
+         effective_model = self._requested_model_name(request)
+         if lora_request is None:
+-            if weightless.is_steered_model(effective_model) or turbo.is_turbo_model(
+-                effective_model
++            if (
++                weightless.is_steered_model(effective_model)
++                or turbo.is_turbo_model(effective_model)
++                or lora_endpoint.is_lora_model(effective_model)
+             ):
+                 return effective_model
+             req_model = getattr(request, "model", None)
+@@ -160,6 +174,7 @@ class BaseServing:
+                 and (
+                     weightless.is_steered_model(default_model)
+                     or turbo.is_turbo_model(default_model)
++                    or lora_endpoint.is_lora_model(default_model)
+                 )
+                 and self.models.is_base_model(req_model)
+             ):
+diff --git a/vllm/v1/core/kv_cache_utils.py b/vllm/v1/core/kv_cache_utils.py
+index 0be8fb3c2..d5186ba6a 100644
+--- a/vllm/v1/core/kv_cache_utils.py
++++ b/vllm/v1/core/kv_cache_utils.py
+@@ -21,7 +21,7 @@ from typing import (
+ )
+ 
+ from spark_ds41 import turbo
+-from spark_ds41.direct_io import weightless
++from spark_ds41.direct_io import lora_endpoint, weightless
+ from vllm import envs
+ from vllm.config import VllmConfig
+ from vllm.logger import init_logger
+@@ -713,6 +713,8 @@ def generate_block_hash_extra_keys(
+             steering_keys.append(weightless.BLOCK_HASH_KEY)
+         if turbo.is_marked(request.sampling_params):
+             steering_keys.append(turbo.BLOCK_HASH_KEY)
++        if lora_endpoint.is_marked(request.sampling_params):
++            steering_keys.append(lora_endpoint.BLOCK_HASH_KEY)
+     extra_keys: list[Any] = (
+         lora_extra_keys
+         + mm_extra_keys
+-- 
+2.43.0
+

@@ -698,6 +698,195 @@ def node_glp_problems(cluster: dict, nodes: dict, node: dict) -> list[str]:
     return glp_reader_problems(cluster, nodes, node, path) if node.get("head") else []
 
 
+# LoRA adapter serving: the recipe's optional ``lora`` block (and its ``ultra`` preset,
+# which scripts/recipe.py normalizes into ``lora``), the adapter model alias and the host
+# directory mounted at /lora, validated by the profile image's own LoRA reader
+# (spark_ds41.model.lora) on the head node.
+LORA_REPO_RE = cluster_recipe.LORA_REPO_RE
+LORA_REVISION_RE = cluster_recipe.LORA_REVISION_RE
+LORA_SHA256_RE = cluster_recipe.LORA_SHA256_RE
+LORA_READER = ["python3", "-m", "spark_ds41.model.lora", cluster_recipe.LORA_TARGET]
+LORA_READER_TIMEOUT = "120s"
+
+
+def lora_problems(cluster: dict) -> list[str]:
+    """The profile's ``lora`` block: its fields well formed, and the adapter name served
+    once, after the stock name (and after ``glp`` / ``turbo`` if present). LoRA variables
+    or mounts set by hand, without the block, are refused."""
+    problems: list[str] = []
+    if "ultra" in cluster:
+        problems.append("ultra is a recipe/overlay preset and must resolve into a lora block")
+    lora = cluster.get("lora")
+    environment = cluster.get("environment", {})
+    mounts = cluster.get("container", {}).get("mounts", [])
+    lora_env = (
+        cluster_recipe.LORA_DIR,
+        cluster_recipe.LORA_MODEL,
+        cluster_recipe.LORA_GEN_DEFAULTS,
+    )
+    if not lora:
+        written = [key for key in lora_env if key in environment]
+        if written:
+            problems.append(
+                f"{', '.join(written)} set without a lora block, which configures LoRA serving"
+            )
+        if any(
+            isinstance(mount, (list, tuple)) and len(mount) >= 2 and mount[1] == cluster_recipe.LORA_TARGET
+            for mount in mounts
+        ):
+            problems.append(
+                f"{cluster_recipe.LORA_TARGET} mount set without a lora block, which configures LoRA serving"
+            )
+        return problems
+    if not isinstance(lora, dict):
+        problems.append("lora must be an object")
+        return problems
+    unknown = sorted(set(lora) - cluster_recipe.LORA_ALLOWED_KEYS)
+    if unknown:
+        problems.append(f"lora has unsupported keys: {', '.join(unknown)}")
+    has_path = lora.get("path") is not None
+    has_repo = lora.get("repo") is not None
+    has_rev = lora.get("revision") is not None
+    if has_path and (has_repo or has_rev):
+        problems.append("lora must set either path or repo+revision, not both")
+    elif has_path:
+        if not isinstance(lora["path"], str) or not lora["path"].strip():
+            problems.append(f"lora.path is {lora.get('path')!r}, must be a non-empty string")
+    elif has_repo or has_rev:
+        if not LORA_REPO_RE.fullmatch(str(lora.get("repo", ""))):
+            problems.append(f"lora.repo is {lora.get('repo')!r}, not an owner/name repository")
+        if not LORA_REVISION_RE.fullmatch(str(lora.get("revision", ""))):
+            problems.append(f"lora.revision is {lora.get('revision')!r}, not a 40-hex commit SHA")
+    else:
+        problems.append("lora must set either path or repo and revision")
+    sha = lora.get("sha256")
+    if sha is not None and (not isinstance(sha, str) or not LORA_SHA256_RE.fullmatch(sha)):
+        problems.append(f"lora.sha256 is {sha!r}, not a 64-hex SHA-256 digest")
+    gen_defaults = lora.get("generation_defaults")
+    if gen_defaults is not None:
+        problems.extend(cluster_recipe.generation_defaults_problems(gen_defaults, "lora"))
+    name = lora.get("served_model_name")
+    names = served_model_names(cluster)
+    glp = cluster.get("glp")
+    glp_name = glp.get("served_model_name") if isinstance(glp, dict) else None
+    turbo_name = cluster_recipe._turbo_served_name(cluster.get("turbo"))
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or any(ch.isspace() for ch in name)
+        or name.startswith("--")
+    ):
+        problems.append(
+            f"lora.served_model_name is {name!r}, must be a non-empty model identifier without whitespace or '--' prefix"
+        )
+    else:
+        if glp_name and name == glp_name:
+            problems.append(
+                f"lora.served_model_name {name!r} must be distinct from glp.served_model_name {glp_name!r}"
+            )
+        if turbo_name and name == turbo_name:
+            problems.append(
+                f"lora.served_model_name {name!r} must be distinct from turbo.served_model_name {turbo_name!r}"
+            )
+        if names.count(name) != 1 or names.index(name) == 0:
+            problems.append(
+                f"lora.served_model_name {name!r} must be served once, after the stock name "
+                f"(--served-model-name {' '.join(names)}): the first is the stock model every tool "
+                "and probe uses"
+            )
+        elif glp_name and glp_name in names and names.index(name) < names.index(glp_name):
+            problems.append(
+                f"lora.served_model_name {name!r} must follow glp.served_model_name {glp_name!r} "
+                f"(--served-model-name {' '.join(names)})"
+            )
+        elif turbo_name and turbo_name in names and names.index(name) < names.index(turbo_name):
+            problems.append(
+                f"lora.served_model_name {name!r} must follow turbo.served_model_name {turbo_name!r} "
+                f"(--served-model-name {' '.join(names)})"
+            )
+    if environment.get(cluster_recipe.LORA_DIR) != cluster_recipe.LORA_TARGET:
+        problems.append(
+            f"{cluster_recipe.LORA_DIR} is {environment.get(cluster_recipe.LORA_DIR)!r}, "
+            f"expected {cluster_recipe.LORA_TARGET!r}"
+        )
+    if isinstance(name, str) and name.strip() and environment.get(cluster_recipe.LORA_MODEL) != name:
+        problems.append(
+            f"{cluster_recipe.LORA_MODEL} is {environment.get(cluster_recipe.LORA_MODEL)!r}, "
+            f"expected {name!r}"
+        )
+    return problems
+
+
+def lora_reader_command(cluster: dict, path: str) -> list[str]:
+    """The ``docker run`` of the profile image's LoRA validator on the host directory
+    ``path``: never pulled, without GPU or network."""
+    return [
+        "docker", "run", "--rm", "--pull=never", "--network=none",
+        "--entrypoint=/usr/bin/timeout",
+        "--volume", f"{path}:{cluster_recipe.LORA_TARGET}:ro",
+        cluster["container"]["image"],
+        "--signal=TERM", "--kill-after=10s", LORA_READER_TIMEOUT,
+        *LORA_READER,
+    ]
+
+
+def lora_reader_problems(cluster: dict, nodes: dict, node: dict, path: str) -> list[str]:
+    """The profile image's LoRA validator on the node's adapter directory. An image the node
+    lacks, or a Docker the node's user cannot reach, is left to the image checks that follow."""
+    image = cluster["container"]["image"]
+    result = run_ssh(nodes, node, *lora_reader_command(cluster, path))
+    if result.returncode == 0:
+        return []
+    detail = result.stderr.strip() or result.stdout.strip()
+    lines = detail.splitlines() or [f"exit status {result.returncode}"]
+    first, last = lines[0], lines[-1]
+    if (result.returncode == 125 and "no such image" in detail.lower()) or "docker.sock" in detail:
+        return []
+    if result.returncode == 255:
+        return [f"{node['name']}: cannot check the LoRA adapter directory with {image}'s validator: {first}"]
+    if result.returncode in (125, 126, 127):
+        return [f"{node['name']}: cannot run {image}'s LoRA validator: {first}"]
+    if result.returncode == 124:
+        return [f"{node['name']}: {image}'s LoRA validator did not finish within {LORA_READER_TIMEOUT}"]
+    return [
+        f"{node['name']}: {image} cannot validate the LoRA adapter directory {path}: {last}; "
+        "the engine loads the adapter at startup, so it would not start"
+    ]
+
+
+def node_lora_problems(cluster: dict, nodes: dict, node: dict) -> list[str]:
+    """The ``lora`` adapter directory on one node: present as a directory, matching
+    ``lora.sha256`` when pinned, and, on the head, one the profile image's own LoRA
+    validator accepts."""
+    source = cluster_recipe.lora_dir(cluster)
+    if source is None:
+        return []
+    path = host_path(cluster, source)
+    result = run_ssh(nodes, node, "test", "-d", path)
+    if result.returncode == 255:
+        return [f"{node['name']}: cannot check the LoRA adapter directory: {result.stderr.strip()}"]
+    download = cluster_recipe.lora_download(cluster)
+    fix = f"run {download}" if download else f"place the adapter directory at {path}"
+    if result.returncode:
+        return [f"{node['name']}: LoRA adapter directory is missing or not a directory: {path}; {fix}"]
+    expected_sha = (cluster.get("lora") or {}).get("sha256")
+    if expected_sha:
+        weights_path = f"{path}/{cluster_recipe.LORA_WEIGHTS_FILE}"
+        sha_result = run_ssh(nodes, node, "sha256sum", weights_path)
+        if sha_result.returncode == 255:
+            return [f"{node['name']}: cannot check the LoRA adapter file: {sha_result.stderr.strip()}"]
+        if sha_result.returncode:
+            return [f"{node['name']}: LoRA adapter file is missing or unreadable: {weights_path}; {fix}"]
+        digest = sha_result.stdout.split()[0] if sha_result.stdout.split() else ""
+        if digest != expected_sha:
+            repair = f"remove {path} and {fix}" if download else f"replace {weights_path}"
+            return [
+                f"{node['name']}: LoRA adapter file {weights_path} has sha256 {digest}, "
+                f"not lora.sha256 {expected_sha}; {repair}"
+            ]
+    return lora_reader_problems(cluster, nodes, node, path) if node.get("head") else []
+
+
 _NODE_MODEL_CHECK = """
 import json, os, sys
 root = sys.argv[1]
