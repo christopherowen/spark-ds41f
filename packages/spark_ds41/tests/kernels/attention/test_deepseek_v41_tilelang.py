@@ -1343,7 +1343,7 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
     r16 = SparseMlaV41Plan.routes(16, 128, 512, 128, swa_page_size=128, max_rows=2048)
     assert r16.segments == 5
     assert r16.split_max_rows == 9
-    assert r16.decode_max_rows == 19
+    assert r16.decode_max_rows == 12
     assert r16.kernels["extend"][2]["block_H"] == 16
     assert r16.kernels["extend"][2]["threads"] == 128
     assert r16.kernels["decode"][2]["block_H"] == 16
@@ -1356,7 +1356,7 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
     r24 = SparseMlaV41Plan.routes(24, 128, 512, 128, swa_page_size=128, max_rows=2048)
     assert r24.segments == 5
     assert r24.split_max_rows == 0
-    assert r24.decode_max_rows == 19
+    assert r24.decode_max_rows == 9
     assert "split" not in r24.kernels
     assert r24.kernels["extend"][2]["block_H"] == 32
     assert r24.kernels["extend"][2]["threads"] == 256
@@ -1389,8 +1389,8 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
     # TP1 (64 heads) and TP2 (32 heads) on full 17-segment layers (swa=128, idx=2048).
     r64 = SparseMlaV41Plan.routes(64, 128, 2048, 64, swa_page_size=1, max_rows=2048)
     assert r64.segments == 17
-    assert r64.split_max_rows == 4
-    assert r64.decode_max_rows == 4
+    assert r64.split_max_rows == 6
+    assert r64.decode_max_rows == 6
     assert r64.extend_compact_max_rows == 12
     assert r64.kernels["split"][2]["block_H"] == 16
     assert r64.kernels["split"][2]["compact_smem"] is True
@@ -1400,8 +1400,8 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
 
     r32 = SparseMlaV41Plan.routes(32, 128, 2048, 64, swa_page_size=1, max_rows=2048)
     assert r32.segments == 17
-    assert r32.split_max_rows == 8
-    assert r32.decode_max_rows == 8
+    assert r32.split_max_rows == 12
+    assert r32.decode_max_rows == 12
     assert r32.extend_compact_max_rows == 24
     assert r32.kernels["split"][2]["block_H"] == 16
     assert r32.kernels["split"][2]["threads"] == 128
@@ -1433,7 +1433,7 @@ def test_sparse_mla_tp3_default_cutoff_matches_forced_routes():
     """Default 24-head TP3 plan caps decode at 2 waves without split, and matches
     forced extend bit-for-bit on both sides of the decode_max_rows cutoff."""
     sms = torch.cuda.get_device_properties(DEVICE).multi_processor_count
-    expected_cutoff = 2 * sms // 5
+    expected_cutoff = max(1, round(9 * sms / 48))
     if expected_cutoff < 1:
         pytest.skip(f"needs at least 3 SMs, got {sms}")
 

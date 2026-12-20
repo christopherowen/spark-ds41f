@@ -4209,6 +4209,7 @@ class GlobalExpertSlotPool:
             from spark_ds41.tilelang import prepare as _tl_prepare
 
             if not _tl_prepare.is_frozen():
+                self._y_all_decode_buf[:1].zero_()
                 _tilelang_offload.copy_valid_routes(
                     self._y_all_decode_buf[:1],
                     self._arange_routes_gpu[:1],

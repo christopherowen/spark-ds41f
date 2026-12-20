@@ -522,26 +522,55 @@ def moe_dispatch_v41(
                     scan[tx] = offset
                 T.sync_threads()
                 if tx < routes:
+                    tok = tx // topk
+                    slot = tx % topk
+                    if rank_by_expert:
+                        asc_rank = T.alloc_var(T.int32)
+                        asc_rank = 0
+                        if expert >= 0:
+                            for k_i in T.unroll(topk):
+                                other = T.cast(TopkIdx[tok, k_i], T.int32)
+                                asc_rank += T.if_then_else(
+                                    (other >= 0)
+                                    & (
+                                        (other < expert)
+                                        | ((other == expert) & (k_i < slot))
+                                    ),
+                                    1,
+                                    0,
+                                )
+                        else:
+                            for k_i in T.unroll(topk):
+                                other = T.cast(TopkIdx[tok, k_i], T.int32)
+                                asc_rank += T.if_then_else(
+                                    (other >= 0) | (k_i < slot), 1, 0
+                                )
+                    else:
+                        asc_rank = slot
                     if expert >= 0:
                         if ExpertToSlot is not None:
                             if ExpertToSlot[expert] >= 0:
-                                Order[scan[expert] + rank] = tx
+                                Order[scan[expert] + rank] = (
+                                    tok * topk + asc_rank if rank_by_expert else tx
+                                )
                                 LayoutWeights[scan[expert] + rank] = TopkWeights[
-                                    tx // topk, tx % topk
+                                    tok, slot
                                 ]
-                                RoutePos[tx // topk, tx % topk] = scan[expert] + rank
+                                RoutePos[tok, asc_rank] = scan[expert] + rank
                             else:
                                 Order[scan[expert] + rank] = -1
                                 LayoutWeights[scan[expert] + rank] = 0
-                                RoutePos[tx // topk, tx % topk] = -1
+                                RoutePos[tok, asc_rank] = -1
                         else:
-                            Order[scan[expert] + rank] = tx
+                            Order[scan[expert] + rank] = (
+                                tok * topk + asc_rank if rank_by_expert else tx
+                            )
                             LayoutWeights[scan[expert] + rank] = TopkWeights[
-                                tx // topk, tx % topk
+                                tok, slot
                             ]
-                            RoutePos[tx // topk, tx % topk] = scan[expert] + rank
+                            RoutePos[tok, asc_rank] = scan[expert] + rank
                     else:
-                        RoutePos[tx // topk, tx % topk] = -1
+                        RoutePos[tok, asc_rank] = -1
 
         if slot_map:
 
@@ -745,21 +774,37 @@ def moe_dispatch_v41(
                 tok = r // topk
                 slot = r % topk
                 expert = T.cast(TopkIdx[tok, slot], T.int32)
+                if rank_by_expert:
+                    asc_rank = T.alloc_var(T.int32)
+                    asc_rank = 0
+                    if expert >= 0:
+                        for k_i in T.unroll(topk):
+                            other = T.cast(TopkIdx[tok, k_i], T.int32)
+                            asc_rank += T.if_then_else(
+                                (other >= 0)
+                                & (
+                                    (other < expert)
+                                    | ((other == expert) & (k_i < slot))
+                                ),
+                                1,
+                                0,
+                            )
+                    else:
+                        for k_i in T.unroll(topk):
+                            other = T.cast(TopkIdx[tok, k_i], T.int32)
+                            asc_rank += T.if_then_else(
+                                (other >= 0) | (k_i < slot), 1, 0
+                            )
+                else:
+                    asc_rank = slot
                 if expert >= 0:
                     pos = ExpertOffset[expert] + ChunkCount[c, expert] + Rank[r]
                     if ExpertToSlot is not None:
                         if ExpertToSlot[expert] >= 0:
                             if rank_by_expert:
-                                asc_rank = T.alloc_var(T.int32)
-                                asc_rank = 0
-                                for k_i in T.unroll(topk):
-                                    other = T.cast(TopkIdx[tok, k_i], T.int32)
-                                    asc_rank += T.if_then_else(
-                                        (other >= 0) & (other < expert), 1, 0
-                                    )
                                 route_id = tok * topk + asc_rank
                                 Order[pos] = route_id
-                                RoutePos[tok, slot] = route_id if route_output else pos
+                                RoutePos[tok, asc_rank] = route_id if route_output else pos
                             else:
                                 Order[pos] = r
                                 RoutePos[tok, slot] = r if route_output else pos
@@ -767,19 +812,12 @@ def moe_dispatch_v41(
                         else:
                             Order[pos] = -1
                             LayoutWeights[pos] = 0
-                            RoutePos[tok, slot] = -1
+                            RoutePos[tok, asc_rank] = -1
                     else:
                         if rank_by_expert:
-                            asc_rank = T.alloc_var(T.int32)
-                            asc_rank = 0
-                            for k_i in T.unroll(topk):
-                                other = T.cast(TopkIdx[tok, k_i], T.int32)
-                                asc_rank += T.if_then_else(
-                                    (other >= 0) & (other < expert), 1, 0
-                                )
                             route_id = tok * topk + asc_rank
                             Order[pos] = route_id
-                            RoutePos[tok, slot] = route_id if route_output else pos
+                            RoutePos[tok, asc_rank] = route_id if route_output else pos
                         else:
                             Order[pos] = r
                             # Order still feeds both padded matrix multiplies; only the
@@ -787,7 +825,7 @@ def moe_dispatch_v41(
                             RoutePos[tok, slot] = r if route_output else pos
                         LayoutWeights[pos] = TopkWeights[tok, slot]
                 else:
-                    RoutePos[tok, slot] = -1
+                    RoutePos[tok, asc_rank] = -1
 
     if slot_map:
 
@@ -1269,6 +1307,11 @@ class MoeDispatchV41Plan:
                     tl_idx,
                     slot_map=True,
                     sort_descending=self.sort_descending,
+                    **(
+                        {"rank_by_expert": not self.sort_descending}
+                        if part == "fused" and not self.sort_descending
+                        else {}
+                    ),
                 )
                 if self.slot_map and part in ("fused", "layout")
                 else prepare.call(
@@ -1281,7 +1324,11 @@ class MoeDispatchV41Plan:
                     **(
                         {"sort_descending": self.sort_descending}
                         if part == "layout"
-                        else {}
+                        else (
+                            {"rank_by_expert": not self.sort_descending}
+                            if part == "fused" and not self.sort_descending
+                            else {}
+                        )
                     ),
                 )
             )
@@ -7896,9 +7943,7 @@ class MoeExpertsV41Plan:
             {"strip_hidden": self.strip_cols} if self.num_strips > 1 else {}
         )
         dispatch_kw = {"slot_map": True} if self.slot_map else {}
-        asc_kw = (
-            {"sort_descending": False, "dual_scatter": True} if has_l2_ticket else {}
-        )
+        asc_kw = {"sort_descending": False} if has_l2_ticket else {}
         decode_asc_kw = asc_kw
         self.has_decode_1bit = (
             self.narrow_codes
@@ -9029,7 +9074,8 @@ class MoeExpertsV41Plan:
             exc_data2 = dummy_exc
 
         if (
-            (2 <= rows <= 3 or (2 <= rows <= 16 and not callable(shared)))
+            2 <= rows <= 16
+            and not callable(shared)
             and self.has_mega_decode_1bit
             and hasattr(self, "decode_mega_1bit")
         ):
