@@ -2249,6 +2249,7 @@ class SparkModelRunnerMixin:
             input_batch.idx_mapping_np
         )
         dead_row_cut = getattr(self, "_dead_row_cut", None)
+        coupled = hasattr(self.speculator, "_coupled_temperature")
         sink_alternates = None
         if rejection and self.sink is not None and self.sink.num_alternates > 0:
             sampled, num_sampled, alt_tokens = (
@@ -2271,6 +2272,7 @@ class SparkModelRunnerMixin:
                     dead_row_cut=dead_row_cut,
                     kernel_steps=kernel_steps,
                     apply_temperature=apply_temperature,
+                    coupled=coupled,
                 )
             )
             sink_alternates = SinkAlternates(alt_tokens)
@@ -2293,6 +2295,7 @@ class SparkModelRunnerMixin:
                 dead_row_cut=dead_row_cut,
                 kernel_steps=kernel_steps,
                 apply_temperature=apply_temperature,
+                coupled=coupled,
             )
             if rejection:
                 assert self.sink is not None

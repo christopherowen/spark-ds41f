@@ -32,11 +32,10 @@ import torch
 from spark_ds41.tilelang import pdl
 
 DIRECT_ROCE_MAX_ROWS = 192
-# On 4-node ring4 topologies, 2-hop host-relayed waits hold 40 project_streams
-# CTAs spinning for ~25 us below M=48 (starving concurrent L2 prefetch and
-# adding ~1.6 us/collective vs 8-CTA oneshot_allreduce), while saving from M=48
-# upward (up to -3.0 ms/step at M=128). Switched topologies win from M=1 upward.
-DIRECT_ROCE_RING4_MIN_ROWS = 48
+# On 4-node ring4 topologies, compact 20-CTA project_streams_roce
+# (splits_per_cta=2) below M=48 leaves 28 SMs free for concurrent L2 prefetch
+# while eliminating standalone oneshot_allreduce launches from M=1 upward.
+DIRECT_ROCE_RING4_MIN_ROWS = 1
 DIRECT_ROCE_RING4_MIN_BYTES = DIRECT_ROCE_RING4_MIN_ROWS * 5120 * 2
 _PACK_BYTES = 16
 

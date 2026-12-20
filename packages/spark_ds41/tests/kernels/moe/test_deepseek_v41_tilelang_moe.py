@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """DeepSeek-V4.1 TileLang routed experts against an FP32 torch reference."""
 
+import math
+
 import pytest
 import torch
 
@@ -542,31 +544,30 @@ def test_moe_swiglu_cast_equals_the_reference(
 
 
 def test_tile_height_follows_routes_per_expert():
-    """A call steps from 16-row decode tiles to 32-row fused mid tiles at 1,024
-    rows, to 64-row prefill tiles at 1,536 rows (covering nominal 2K prompts of
-    ~2,000 tokens), and to 128-row compact-output tall tiles at 8,192 rows;
-    decode steps and bounded drafters keep 16-row decode tiles, and the 8,192+
-    compact workspace stays large enough for 8,191-row 64-tile calls."""
+    """A call steps from 16-row decode tiles to 32-row fused mid tiles at 86
+    rows, and to 96-row compact-output tall tiles at TALL_PREFILL_ROWS (512)
+    rows; decode steps and bounded drafters keep 16-row decode tiles, and the
+    512+ compact workspace stays large enough for 511-row calls."""
     assert layout_tiles(0, 6, 16, 384) == 0
     assert layout_tiles(1, 6, 16, 384) == 6
     assert layout_tiles(96, 6, 16, 384) == 384 + (96 * 6 - 384) // 16
 
     plan = MoeExpertsV41Plan(384, 6, 5120, 768, swiglu_limit=LIMIT)
     assert plan.tile_height(16) == plan.tile_height(85) == 16
-    assert plan.tile_height(86) == plan.tile_height(1535) == 32
+    assert plan.tile_height(86) == plan.tile_height(511) == 32
     assert (
-        plan.tile_height(1536)
+        plan.tile_height(512)
         == plan.tile_height(2000)
         == plan.tile_height(8191)
-        == 64
+        == plan.tile_height(8192)
+        == plan.tile_height(24576)
+        == 96
     )
-    assert plan.tile_height(8192) == plan.tile_height(24576) == 96
 
     drafter = MoeExpertsV41Plan(128, 3, 5120, 768, swiglu_limit=LIMIT)
     assert drafter.tile_height(96) == drafter.tile_height(170) == 16
-    assert drafter.tile_height(171) == drafter.tile_height(1023) == 32
-    assert drafter.tile_height(1024) == drafter.tile_height(8191) == 64
-    assert drafter.tile_height(8192) == 96
+    assert drafter.tile_height(171) == drafter.tile_height(511) == 32
+    assert drafter.tile_height(512) == drafter.tile_height(8192) == 96
 
     slot_plan = MoeExpertsV41Plan(
         384, 6, 5120, 768, num_slots=256, narrow_codes=False, slot_map=True
@@ -596,21 +597,22 @@ def test_tile_height_follows_routes_per_expert():
     assert calls["tall_down"][2]["threads"] == 256
     assert calls["tall_down"][2]["num_stages"] == 2
 
-    prev_64_rows = layout_tiles(8191, 6, 64, 384) * 64
-    prev_mid_rows = layout_tiles(1535, 6, 32, 384) * 32
-    prev_mid_equiv = prev_mid_rows * (5120 // plan.strip_cols)
+    prev_tall_rows = layout_tiles(511, 6, 32, 384) * 32
+    prev_mid_rows = 1535 * 6
+    prev_mid_equiv = math.ceil(prev_mid_rows * 5120 / plan.strip_cols)
     for rows, height in (
         (12, 16),
         (16, 16),
         (85, 16),
         (86, 32),
-        (512, 32),
-        (1535, 32),
-        (1536, 64),
-        (2000, 64),
-        (4095, 64),
-        (4096, 64),
-        (8191, 64),
+        (511, 32),
+        (512, 96),
+        (1535, 96),
+        (1536, 96),
+        (2000, 96),
+        (4095, 96),
+        (4096, 96),
+        (8191, 96),
         (8192, 96),
         (16384, 96),
     ):
@@ -621,20 +623,19 @@ def test_tile_height_follows_routes_per_expert():
         tiles = active + (routes - active) // height
         assert layout_rows == tiles * height, (rows, layout_rows)
         if rows >= 1536:
-            want_bf16_rows = (
-                max(routes, prev_64_rows, prev_mid_equiv)
-                if rows >= 8192
-                else max(layout_rows, prev_mid_equiv)
-            )
+            want_bf16_rows = max(routes, prev_tall_rows, prev_mid_equiv)
             want_bf16_cols = plan.strip_cols
+        elif rows >= 512:
+            want_bf16_rows = max(routes, prev_tall_rows)
+            want_bf16_cols = 5120
         else:
             want_bf16_rows = layout_rows
             want_bf16_cols = 5120
         assert specs[-1] == ((want_bf16_rows, want_bf16_cols), torch.bfloat16)
         assert (((layout_rows, 2 * 768), torch.bfloat16) not in specs)
     assert workspace_bytes(
-        plan.workspace_specs(8192, torch.int32)
-    ) >= workspace_bytes(plan.workspace_specs(8191, torch.int32))
+        plan.workspace_specs(512, torch.int32)
+    ) >= workspace_bytes(plan.workspace_specs(511, torch.int32))
     assert plan.workspace_specs(16384, torch.int32)[-1] == (
         (16384 * 6, plan.strip_cols),
         torch.bfloat16,
@@ -672,7 +673,7 @@ def test_prefill_tiles_give_the_decode_tiles_bits(
         outs[height] = torch.empty_like(x)
         plan.run(tokens, ids, route_weights, weights, outs[height])
     tiered = _plan(num_experts, topk, hidden, intermediate, swiglu_limit=LIMIT)
-    want_height = 64 if rows >= 128 else (32 if rows >= 86 else 16)
+    want_height = 96 if rows >= 512 else (64 if rows >= 128 else (32 if rows >= 86 else 16))
     assert tiered.tile_height(rows) == want_height
     tiered_out = torch.empty_like(x)
     tiered.run(

@@ -8719,7 +8719,9 @@ class MoeExpertsV41Plan:
             if prev_unstripped_rows > 0:
                 prev_u_dispatch = self._dispatch_for(prev_unstripped_rows, idx_dtype)
                 prev_u_layout = (
-                    prev_u_dispatch.tiles(prev_unstripped_rows)
+                    prev_unstripped_rows * self.topk
+                    if prev_u_dispatch.route_output
+                    else prev_u_dispatch.tiles(prev_unstripped_rows)
                     * prev_u_dispatch.block_M
                 )
                 prev_u_cols = (
