@@ -2691,3 +2691,35 @@ def test_banded_moe_down_and_combine_matches_full_width():
         banded_out[:, b * band_h : (b + 1) * band_h].copy_(part)
 
     assert torch.equal(banded_out.view(torch.int16), ref.view(torch.int16))
+
+
+@pytest.mark.parametrize("world", [2, 3, 6, 8])
+def test_exchange_many_ring4_phased_returns_none_for_non_tp4(world):
+    """Non-TP4 shapes (TP2/TP3/TP6/TP8) safely fall back from ring4 phased exchange."""
+    sp = sp_prefill.SPRows(num_tokens=1024, world_size=world, rank=0)
+    send = torch.zeros((world, 16, 4), dtype=torch.bfloat16)
+    recv = torch.zeros_like(send)
+    assert sp.exchange_many_ring4_phased(None, (send, recv)) is None
+
+def test_exchange_many_ring4_phased_returns_none_when_pynccl_disabled(monkeypatch):
+    """Under RoCE-only (pynccl disabled), TP4 safely returns None."""
+    from spark_ds41.tilelang import collectives
+
+    class _DisabledComm:
+        disabled = True
+
+    class _DevComm:
+        pynccl_comm = _DisabledComm()
+
+    class _Group:
+        device_communicator = _DevComm()
+
+    monkeypatch.setattr(sp_prefill, "model_parallel_is_initialized", lambda: True)
+    monkeypatch.setattr(sp_prefill, "get_tp_group", lambda: _Group())
+    monkeypatch.setattr(sp_prefill, "_tp_roce_comm", lambda: None)
+    monkeypatch.setattr(collectives, "ring4_relay", lambda: True)
+
+    sp = sp_prefill.SPRows(num_tokens=1024, world_size=4, rank=0)
+    send = torch.zeros((4, 16, 4), dtype=torch.bfloat16)
+    recv = torch.zeros_like(send)
+    assert sp.exchange_many_ring4_phased(None, (send, recv)) is None

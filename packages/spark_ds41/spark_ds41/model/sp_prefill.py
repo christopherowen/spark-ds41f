@@ -1093,6 +1093,42 @@ class SPRows:
                     collectives._recv(comm, recv[peer], peer)
         comm.group_end()
 
+    def exchange_many_ring4_phased(
+        self, side: torch.cuda.Stream, *pairs
+    ) -> torch.cuda.Event | None:
+        """Run grouped 2-phase ring4_relay on ``side`` and return an event recorded
+        after Phase 1 (when recv[nxt] and recv[prv] are ready), or None if fallback."""
+        if (
+            self.world_size != 4
+            or not model_parallel_is_initialized()
+            or not all(isinstance(recv, torch.Tensor) for _, recv in pairs)
+        ):
+            return None
+        from spark_ds41.tilelang import collectives
+
+        if not collectives.ring4_relay():
+            return None
+        roce_comm = _tp_roce_comm()
+        if roce_comm is not None and any(
+            _roce_should_exchange(roce_comm, send, recv) for send, recv in pairs
+        ):
+            return None
+        dev_comm = get_tp_group().device_communicator
+        comm = dev_comm.pynccl_comm
+        if comm is None or getattr(comm, "disabled", False) or not hasattr(comm, "group_start"):
+            return None
+        ev_p1 = torch.cuda.Event(enable_timing=False)
+        with torch.cuda.stream(side):
+            collectives.exchange_many_into_ring4(
+                comm,
+                pairs,
+                self.rank,
+                self.world_size,
+                phase1_event=ev_p1,
+                stream=side,
+            )
+        return ev_p1
+
 
 _DEFAULT_GATHER_MXFP8 = SPRows.gather_mxfp8
 _DEFAULT_EXCHANGE_INTO = SPRows.exchange_into
