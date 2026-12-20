@@ -1,0 +1,23 @@
+{
+  "notes": "1-variable c1 decode pruning A/B on r13u: match c1 single_req_row_cost_scale=6.0 & dead_rows_tau=0.35 to true decode_1bit +3.9ms/row marginal cost (c2..c32 unchanged, 0-ULP exact) + defer_stores_during_expert_io + leaf_first.",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp4.json"
+  },
+  "set": {
+    "drafts": 5,
+    "speculative": {
+      "copy_drafts_max_drafts": 30,
+      "adaptive_verification_c1_concave": true,
+      "adaptive_verification_single_req_row_cost_scale": 6.0,
+      "dead_rows_tau": 0.35
+    },
+    "kv_offload": {
+      "enabled": true,
+      "backend": "spark_nvme",
+      "capacity_gb": 64,
+      "min_offload_tokens": 4096,
+      "defer_stores_during_expert_io": true,
+      "eviction_policy": "leaf_first"
+    }
+  }
+}
