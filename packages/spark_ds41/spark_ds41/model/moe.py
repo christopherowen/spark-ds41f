@@ -1211,31 +1211,34 @@ class DeepseekV4MoE(nn.Module):
             _se._spark_ready_flag = torch.zeros(
                 (1,), dtype=torch.uint32, device=_se_stream.device
             )
+            _se._spark_flag_armed = False
             _se._spark_consumed_by_mega = False
             _orig_maybe_async = _se.maybe_forward_async
-            _orig_output = _se.output
+            _orig_wait = _se.wait
 
             def _wrapped_maybe_forward_async(self_se, shared_experts_input):
                 self_se._spark_consumed_by_mega = False
+                self_se._spark_flag_armed = False
                 started = _orig_maybe_async(shared_experts_input)
                 if started:
                     idx = self_se._output_idx
                     with torch.cuda.stream(self_se._stream):
                         _signal_u32_release()(self_se._spark_ready_flag)
                         self_se._output_ready_event[idx].record(self_se._stream)
+                    self_se._spark_flag_armed = True
                 return started
 
-            def _wrapped_output(self_se):
-                out_se = _orig_output()
-                if not self_se._spark_consumed_by_mega:
+            def _wrapped_wait(self_se):
+                _orig_wait()
+                if self_se._spark_flag_armed and not self_se._spark_consumed_by_mega:
                     self_se._spark_ready_flag.zero_()
+                self_se._spark_flag_armed = False
                 self_se._spark_consumed_by_mega = False
-                return out_se
 
             _se.maybe_forward_async = types.MethodType(
                 _wrapped_maybe_forward_async, _se
             )
-            _se.output = types.MethodType(_wrapped_output, _se)
+            _se.wait = types.MethodType(_wrapped_wait, _se)
         self.n_local_physical_experts = self.experts.routed_experts.local_num_experts
         self.n_local_experts = self.n_local_physical_experts
         from spark_ds41.model.placement import resolve_moe_shard_rank

@@ -9186,11 +9186,12 @@ class MoeExpertsV41Plan:
             if callable(shared):
                 se_owner = getattr(shared, "__self__", None)
                 se_flag = getattr(se_owner, "_spark_ready_flag", None)
-                if se_flag is not None:
+                if se_flag is not None and getattr(se_owner, "_spark_flag_armed", False):
                     se_out = se_owner.peek_output()
                     if se_out is not None:
                         se_out.record_stream(torch.cuda.current_stream(dev))
                         se_owner._spark_consumed_by_mega = True
+                        se_owner._spark_flag_armed = False
                         shared = se_out
                         sh_ready = se_flag
                         wait_sh = 1
