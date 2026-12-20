@@ -815,6 +815,187 @@ class TestDS41NVMeKVOffload(unittest.TestCase):
         for rk in root:
             self.assertEqual(mgr.lookup(rk, ctx_gpu_hit), LookupResult.HIT)
 
+        # Split GPU+NVMe hit & sparse SWA window recall:
+        # 1. Store Session A (A_0..A_4, 5 blocks) at t1.
+        # 2. Store idle Session B (B_0..B_2, 3 blocks) at t2 -> ring full (8/8).
+        # 3. At t3, Session A hits A_0..A_2 in GPU RAM and recalls ONLY A_3..A_4
+        #    from NVMe (or recalls only the trailing SWA window chunk).
+        #    Ancestor warmth propagation MUST refresh A_0..A_2 to t3 so that
+        #    evicting 5 slabs trims A's tail (or B's older idle chain B_2..B_0
+        #    first!) and NEVER evicts A_0..A_2 ahead of idle B_0..B_2!
+        mgr.reset_cache()
+        sess_a = [make_offload_key(f"SA_{i}".encode(), 0) for i in range(5)]
+        sess_b = [make_offload_key(f"SB_{i}".encode(), 0) for i in range(3)]
+        ctx_sa1 = _TestReqContext(req_id="sa1", num_prompt_tokens=1280, num_tokens=1280)
+        ctx_sb1 = _TestReqContext(req_id="sb1", num_prompt_tokens=768, num_tokens=768)
+        _ = mgr.prepare_store(sess_a, ctx_sa1, trigger=StoreTrigger.ON_COMPUTE)
+        mgr.on_step_end(
+            StepEndContext(
+                transfers=(
+                    CompletedTransfer(
+                        keys=tuple(sess_a),
+                        req_context=ctx_sa1,
+                        trigger=StoreTrigger.ON_COMPUTE,
+                        success=True,
+                    ),
+                )
+            )
+        )
+        mgr.on_request_finished(ctx_sa1)
+
+        _ = mgr.prepare_store(sess_b, ctx_sb1, trigger=StoreTrigger.ON_COMPUTE)
+        mgr.on_step_end(
+            StepEndContext(
+                transfers=(
+                    CompletedTransfer(
+                        keys=tuple(sess_b),
+                        req_context=ctx_sb1,
+                        trigger=StoreTrigger.ON_COMPUTE,
+                        success=True,
+                    ),
+                )
+            )
+        )
+        mgr.on_request_finished(ctx_sb1)
+
+        # Now Session A returns: A_0..A_2 hit in GPU RAM, only A_3..A_4 are
+        # committed and loaded from NVMe.
+        ctx_sa2 = _TestReqContext(req_id="sa2", num_prompt_tokens=1280, num_tokens=1280)
+        self.assertIsNotNone(mgr.commit_hits(sess_a[3:], ctx_sa2))
+        _ = mgr.prepare_load(sess_a[3:], ctx_sa2)
+        mgr.on_step_end(
+            StepEndContext(
+                transfers=(
+                    CompletedTransfer(
+                        keys=tuple(sess_a[3:]),
+                        req_context=ctx_sa2,
+                        trigger=None,
+                        success=True,
+                    ),
+                )
+            )
+        )
+        mgr.on_request_finished(ctx_sa2)
+
+        # Evict 3 slabs: idle Session B (B_2, B_1, B_0) is now OLDER than
+        # recently-used Session A, so B_2..B_0 MUST be evicted first while ALL
+        # 5 blocks of Session A (including GPU-hit A_0..A_2) stay warm on NVMe!
+        ctx_c = _TestReqContext(req_id="sc", num_prompt_tokens=768, num_tokens=768)
+        sess_c = [make_offload_key(f"SC_{i}".encode(), 0) for i in range(3)]
+        out_c = mgr.prepare_store(sess_c, ctx_c, trigger=StoreTrigger.ON_COMPUTE)
+        assert out_c is not None
+        self.assertEqual(out_c.evicted_keys, [sess_b[2], sess_b[1], sess_b[0]])
+        for ak in sess_a:
+            self.assertEqual(mgr.lookup(ak, ctx_sa2), LookupResult.HIT)
+
+        # Backward SWA window lookup (end-1, then end-2) must not regress causal
+        # tail pointer away from end-1 when a new suffix block is appended.
+        mgr.reset_cache()
+        swa = [make_offload_key(f"SWA_{i}".encode(), 2) for i in range(3)]
+        ctx_swa1 = _TestReqContext(req_id="swa1", num_prompt_tokens=768, num_tokens=768)
+        _ = mgr.prepare_store(swa, ctx_swa1, trigger=StoreTrigger.ON_COMPUTE)
+        mgr.on_step_end(
+            StepEndContext(
+                transfers=(
+                    CompletedTransfer(
+                        keys=tuple(swa),
+                        req_context=ctx_swa1,
+                        trigger=StoreTrigger.ON_COMPUTE,
+                        success=True,
+                    ),
+                )
+            )
+        )
+        mgr.on_request_finished(ctx_swa1)
+
+        ctx_swa2 = _TestReqContext(req_id="swa2", num_prompt_tokens=1024, num_tokens=1024)
+        # Backward probe: SWA_2 first, then SWA_1
+        self.assertEqual(mgr.lookup(swa[2], ctx_swa2), LookupResult.HIT)
+        self.assertEqual(mgr.lookup(swa[1], ctx_swa2), LookupResult.HIT)
+        swa_ext = make_offload_key(b"SWA_3", 2)
+        _ = mgr.prepare_store([swa_ext], ctx_swa2, trigger=StoreTrigger.ON_COMPUTE)
+        mgr.on_step_end(
+            StepEndContext(
+                transfers=(
+                    CompletedTransfer(
+                        keys=(swa_ext,),
+                        req_context=ctx_swa2,
+                        trigger=StoreTrigger.ON_COMPUTE,
+                        success=True,
+                    ),
+                )
+            )
+        )
+        # SWA_2 must be non-leaf (parent of SWA_3), so filling + evicting 1 slab
+        # trims SWA_3 first, never SWA_2!
+        fill_keys = [make_offload_key(f"FILL_{i}".encode(), 2) for i in range(5)]
+        ctx_fill = _TestReqContext(req_id="fill", num_prompt_tokens=1280, num_tokens=1280)
+        out_fill = mgr.prepare_store(fill_keys, ctx_fill, trigger=StoreTrigger.ON_COMPUTE)
+        assert out_fill is not None
+        self.assertEqual(out_fill.evicted_keys, [swa_ext])
+        self.assertEqual(mgr.lookup(swa[2], ctx_swa2), LookupResult.HIT)
+
+        # 100%-GPU-hit extension when NVMe ring is full:
+        # OnComputeStoreHandler offers [A_0..A_4, A_5] in a single prepare_store
+        # without calling lookup/commit_hits/prepare_load first. Existing A_0..A_4
+        # MUST be refreshed before slot eviction so idle B_2 is evicted, NEVER A_4!
+        mgr.reset_cache()
+        ga = [make_offload_key(f"GA_{i}".encode(), 0) for i in range(5)]
+        gb = [make_offload_key(f"GB_{i}".encode(), 0) for i in range(3)]
+        ctx_ga1 = _TestReqContext(req_id="ga1", num_prompt_tokens=1280, num_tokens=1280)
+        ctx_gb1 = _TestReqContext(req_id="gb1", num_prompt_tokens=768, num_tokens=768)
+        _ = mgr.prepare_store(ga, ctx_ga1, trigger=StoreTrigger.ON_COMPUTE)
+        mgr.on_step_end(
+            StepEndContext(
+                transfers=(
+                    CompletedTransfer(
+                        keys=tuple(ga),
+                        req_context=ctx_ga1,
+                        trigger=StoreTrigger.ON_COMPUTE,
+                        success=True,
+                    ),
+                )
+            )
+        )
+        mgr.on_request_finished(ctx_ga1)
+        _ = mgr.prepare_store(gb, ctx_gb1, trigger=StoreTrigger.ON_COMPUTE)
+        mgr.on_step_end(
+            StepEndContext(
+                transfers=(
+                    CompletedTransfer(
+                        keys=tuple(gb),
+                        req_context=ctx_gb1,
+                        trigger=StoreTrigger.ON_COMPUTE,
+                        success=True,
+                    ),
+                )
+            )
+        )
+        mgr.on_request_finished(ctx_gb1)
+
+        ga_ext = make_offload_key(b"GA_5", 0)
+        ctx_ga2 = _TestReqContext(req_id="ga2", num_prompt_tokens=1536, num_tokens=1536)
+        out_ga2 = mgr.prepare_store(
+            ga + [ga_ext], ctx_ga2, trigger=StoreTrigger.ON_COMPUTE
+        )
+        assert out_ga2 is not None
+        self.assertEqual(out_ga2.keys_to_store, [ga_ext])
+        self.assertEqual(out_ga2.evicted_keys, [gb[2]])
+        mgr.on_step_end(
+            StepEndContext(
+                transfers=(
+                    CompletedTransfer(
+                        keys=(ga_ext,),
+                        req_context=ctx_ga2,
+                        trigger=StoreTrigger.ON_COMPUTE,
+                        success=True,
+                    ),
+                )
+            )
+        )
+        for ak in ga + [ga_ext]:
+            self.assertEqual(mgr.lookup(ak, ctx_ga2), LookupResult.HIT)
+
     def test_worker_coalesced_io_and_expert_demand_store_deferral(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             num_blocks = 16

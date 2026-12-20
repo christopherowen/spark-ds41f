@@ -178,6 +178,47 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         if entry.key in self._leaf_lru:
             self._leaf_lru.move_to_end(entry.key)
 
+    def _touch_with_ancestors(
+        self, entry: _SlabEntry, *, floor_tick: int
+    ) -> None:
+        """Refresh ``entry`` and any older causal ancestors under ``leaf_first``.
+
+        Handles both split GPU+NVMe hits (where leading GPU-resident blocks are
+        skipped by ``commit_hits``/``prepare_load``/``OnComputeStoreHandler``)
+        and sparse SWA window recalls (where only the trailing window chunk is
+        loaded while intermediate fallback checkpoints remain unqueried).
+        """
+        if self._eviction_policy == "leaf_first" and entry.parent_key is not None:
+            ancestors: list[_SlabEntry] = []
+            anc_key = entry.parent_key
+            max_hops = len(self._entries)
+            while anc_key is not None and len(ancestors) < max_hops:
+                anc = self._entries.get(anc_key)
+                if anc is None or anc.last_touch_tick >= floor_tick:
+                    break
+                ancestors.append(anc)
+                anc_key = anc.parent_key
+            for anc in reversed(ancestors):
+                self._touch_entry(anc)
+        self._touch_entry(entry)
+
+    def _is_causal_ancestor(
+        self, ancestor_key: OffloadKey, descendant_key: OffloadKey
+    ) -> bool:
+        """Return True if ``ancestor_key`` is an ancestor of ``descendant_key``."""
+        cur_key: OffloadKey | None = descendant_key
+        max_hops = len(self._entries)
+        hops = 0
+        while cur_key is not None and hops < max_hops:
+            if cur_key == ancestor_key:
+                return True
+            cur = self._entries.get(cur_key)
+            if cur is None:
+                return False
+            cur_key = cur.parent_key
+            hops += 1
+        return False
+
     def _link_causal_parent(
         self, parent_key: OffloadKey | None, child_entry: _SlabEntry
     ) -> None:
@@ -302,7 +343,13 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         if req_context is not None:
             req_id = getattr(req_context, "req_id", None)
             if req_id is not None:
-                self._req_tail_by_group[(req_id, get_offload_group_idx(key))] = key
+                tail_slot = (req_id, get_offload_group_idx(key))
+                prev_tail = self._req_tail_by_group.get(tail_slot)
+                # OffloadingConnectorScheduler._sliding_window_lookup probes
+                # window chunks backward (end-1, end-2, ...); never regress
+                # the recorded causal tail from a deeper descendant to its ancestor.
+                if prev_tail is None or not self._is_causal_ancestor(key, prev_tail):
+                    self._req_tail_by_group[tail_slot] = key
         return LookupResult.HIT
 
     def commit_hits(
@@ -320,9 +367,10 @@ class SparkNVMeOffloadingManager(OffloadingManager):
 
         # Release any prior uncommitted plan for this request before pinning anew.
         self._release_committed_pins(req_context.req_id)
+        floor_tick = self._touch_tick + 1
         for entry in entries:
             entry.pin_count += 1
-            self._touch_entry(entry)
+            self._touch_with_ancestors(entry, floor_tick=floor_tick)
             gid = get_offload_group_idx(entry.key)
             self._req_tail_by_group[(req_context.req_id, gid)] = entry.key
         self._committed_pins[req_context.req_id] = unique_keys
@@ -334,13 +382,14 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         slot_ids: list[int] = []
         generations: list[int] = []
         key_hashes: list[int] = []
+        floor_tick = self._touch_tick + 1
         # Pin every key for the duration of the async load, then release commit pins.
         for key in keys:
             entry = self._entries.get(key)
             if entry is None or not entry.ready:
                 raise KeyError(f"NVMe slab missing or unready during prepare_load: {key!r}")
             entry.pin_count += 1
-            self._touch_entry(entry)
+            self._touch_with_ancestors(entry, floor_tick=floor_tick)
             gid = get_offload_group_idx(key)
             self._req_tail_by_group[(req_context.req_id, gid)] = key
             slot_ids.append(entry.slot_id)
@@ -394,14 +443,29 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         candidates_by_group: OrderedDict[int, list[OffloadKey]] = OrderedDict()
         ordered_events: list[tuple[str, int, OffloadKey]] = []
 
+        req_id = req_context.req_id
+        floor_tick = self._touch_tick + 1
         for key in keys:
             gid = get_offload_group_idx(key)
             if key in self._entries or key in seen_in_batch:
+                existing = self._entries.get(key)
+                if existing is not None:
+                    # Refresh already-resident prefix slabs BEFORE slot eviction
+                    # runs below so a 100%-GPU-hit turn offering [A_0..A_k, A_{k+1}]
+                    # updates A_0..A_k to MRU first and never self-evicts A_k.
+                    self._touch_with_ancestors(existing, floor_tick=floor_tick)
                 ordered_events.append(("existing", gid, key))
                 continue
             seen_in_batch.add(key)
             candidates_by_group.setdefault(gid, []).append(key)
             ordered_events.append(("new", gid, key))
+
+        for gid in candidates_by_group:
+            prev_key = self._req_tail_by_group.get((req_id, gid))
+            if prev_key is not None:
+                prev_entry = self._entries.get(prev_key)
+                if prev_entry is not None and prev_entry.last_touch_tick < floor_tick:
+                    self._touch_with_ancestors(prev_entry, floor_tick=floor_tick)
 
         # Acquire contiguous-sorted slot batches per group in group encounter order.
         group_allocs: dict[int, list[int]] = {}
@@ -413,15 +477,12 @@ class SparkNVMeOffloadingManager(OffloadingManager):
             g_slots.reverse()
             group_allocs[gid] = g_slots
 
-        req_id = req_context.req_id
         for kind, gid, key in ordered_events:
             if gid in exhausted_groups:
                 keys_to_retry.append(key)
                 continue
             if kind == "existing":
-                existing = self._entries.get(key)
-                if existing is not None:
-                    self._touch_entry(existing)
+                if key in self._entries:
                     self._req_tail_by_group[(req_id, gid)] = key
                 continue
 
@@ -430,6 +491,12 @@ class SparkNVMeOffloadingManager(OffloadingManager):
                 exhausted_groups.add(gid)
                 keys_to_retry.append(key)
                 continue
+
+            prev_key = self._req_tail_by_group.get((req_id, gid))
+            if prev_key is not None:
+                prev_entry = self._entries.get(prev_key)
+                if prev_entry is not None and prev_entry.last_touch_tick < floor_tick:
+                    self._touch_with_ancestors(prev_entry, floor_tick=floor_tick)
 
             slot_id = avail.pop()
             gen = self._next_generation()
@@ -445,7 +512,6 @@ class SparkNVMeOffloadingManager(OffloadingManager):
             )
             self._entries[key] = entry
             self._leaf_lru[key] = None
-            prev_key = self._req_tail_by_group.get((req_id, gid))
             self._link_causal_parent(prev_key, entry)
             self._req_tail_by_group[(req_id, gid)] = key
 

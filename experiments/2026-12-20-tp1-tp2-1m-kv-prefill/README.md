@@ -16,7 +16,7 @@
 
 - **Base deployment commit:** `031f1fd812c` (`exp/2026-12-18-tilelang-prefill`, pure-TileLang `r12x` stack with `SparkNVMeKVConnector`, 2048/4096-row query-tiled `PIECEWISE` `extend` attention, and prefill-segment-final KV connector gating `vllm/0039`).
 - **Branch:** `exp/2026-12-20-tp1-tp2-1m-kv-prefill`
-- **Pinned `spark_ds41.tree`:** `c3129c4b99c70b294ed72087559dcdbf3c9bb6424c7f07fdf4105707ab7bad85`
+- **Pinned `spark_ds41.tree`:** `4d2a5e3c3a8bdab0637ebb2e387df8bb8590688d3df90145c113df6e6da822a4`
 - **Reference baselines (do not re-measure released baselines):**
   - `manifests/benchmarks/2026-12-09-spark-ds41f-1209-tp1.json` (`prose-c1` `13.65 tok/s`, `code-c1` `14.94 tok/s`, `source` 32K prefill `888 tok/s`)
   - `manifests/benchmarks/2026-12-09-spark-ds41f-1209-direct2.json` (`prose-c1` `32.5 tok/s`, `code-c1` `39.9 tok/s`, `prose-c4` `79.6 tok/s`, `source` 32K prefill `1,636 tok/s`)
