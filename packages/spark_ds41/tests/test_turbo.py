@@ -365,7 +365,9 @@ class TurboPolicyStdlibTest(unittest.TestCase):
         from pathlib import Path
         from typing import Any
 
-        pkg_dir = Path(__file__).resolve().parents[1] / "spark_ds41"
+        import spark_ds41
+
+        pkg_dir = Path(spark_ds41.__file__).resolve().parent
 
         # 1. Verify sampled_rejection_sample*_from_shards defaults coupled=False.
         gv_tree = ast.parse((pkg_dir / "sampling" / "greedy_verification.py").read_text())
@@ -993,7 +995,12 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
             pruning.declare_kernels()
         self.assertEqual(len(declared_builders), 1)
         calls = declared_builders[0]()
-        mark_args = {tuple(c[1]) for c in calls if c[0].__name__ == "mark_turbo_rows_kernel"}
+        mark_args = {
+            tuple(c[1])
+            for c in calls
+            if getattr(c[0], "__name__", getattr(getattr(c[0], "func", None), "__name__", ""))
+            == "mark_turbo_rows_kernel"
+        }
         self.assertEqual(
             mark_args,
             {
@@ -1285,7 +1292,7 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
                 ):
                     out = verify_runner._verify_coupled(hs, v_batch, sink_flags=sink_flags)
                 self.assertIsNotNone(out.sink_alternates)
-                self.assertEqual(tuple(out.sink_alternates.token_ids.shape), (n_reqs, 0))
+                self.assertEqual(tuple(out.sink_alternates.tokens.shape), (n_reqs, 0))
 
             # 3. Verify _batch_verifies_coupled skips pure-stock batches and _coupled_turbo_greedy_mask
             # marks ONLY (turbo == 1 and T == 0.0) slots!
@@ -1605,7 +1612,7 @@ class TurboTileLangCudaEquivalenceTest(unittest.TestCase):
         packed = pack_bf16_weight(raw_w)
 
         layer = nn.Module()
-        layer.register_buffer("weight", packed.packed)
+        layer.register_buffer("weight", packed.values)
         layer.register_buffer("weight_exception_rows", packed.exception_rows)
         layer.register_buffer("weight_exception_entries", packed.exception_entries)
         layer.register_buffer("weight_row_offsets", packed.row_offsets)

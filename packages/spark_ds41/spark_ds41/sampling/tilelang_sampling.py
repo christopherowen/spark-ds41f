@@ -6685,12 +6685,9 @@ def coupled_shard_pair_and_topk(
         raise ValueError("vocabulary indices must stay exact in FP32")
     if pairs is None:
         pairs = torch.empty((rows, 4), dtype=torch.float32, device=logits.device)
-    if top_k > 1:
-        row_topk = torch.empty(
-            (rows, 2 * top_k), dtype=torch.float32, device=logits.device
-        )
-    else:
-        row_topk = pairs[:, :2]
+    row_topk = torch.empty(
+        (rows, 2 * max(1, top_k)), dtype=torch.float32, device=logits.device
+    )
     if rows > 0:
         has_cut = cut_cols is not None
         cut_arg = (
