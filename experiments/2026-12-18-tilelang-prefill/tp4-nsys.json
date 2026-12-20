@@ -34,7 +34,9 @@
       "enabled": true,
       "backend": "spark_nvme",
       "capacity_gb": 64,
-      "min_offload_tokens": 4096
+      "min_offload_tokens": 4096,
+      "defer_stores_during_expert_io": true,
+      "eviction_policy": "leaf_first"
     }
   }
 }
