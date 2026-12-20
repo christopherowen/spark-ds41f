@@ -1,5 +1,5 @@
 {
-  "notes": "Two-Spark switched-fabric (tp2-switched) 1M-context (1,048,576 tokens) 8-stream profile: 16,384-token prefill chunks, 3.00 GiB/rank GPU KV + 128 GiB/rank leaf-first NVMe KV ring, global_slots=11060 (76.8% target residency), half_life=128, prefill_protect_rows=64 (8x8 wide decode), dyn-draft7.",
+  "notes": "Two-Spark switched-fabric (tp2-switched) 1M-context (1,048,576 tokens) 8-stream profile: 16,384-token prefill chunks (320 MiB DirectMesh, 16 MiB max collective), 3.00 GiB/rank GPU KV + 128 GiB/rank leaf-first NVMe KV ring, global_slots=11040 (76.7% target residency), half_life=128, prefill_protect_rows=64 (8x8 wide decode), dyn-draft7.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp2-switched"
@@ -7,7 +7,7 @@
   "set": {
     "upstreams_config": "experiments/2026-12-20-tp1-tp2-1m-kv-prefill/upstreams.lock.json",
     "expert_offload": {
-      "global_slots": 11060,
+      "global_slots": 11040,
       "half_life": 128,
       "lookahead_topk": 4,
       "prefill_protect_rows": 64
@@ -19,18 +19,18 @@
       "dead_rows_tau": 0.25
     },
     "environment": {
-      "SPARKNET_ROCE_DIRECT_MESH_MB": "160",
+      "SPARKNET_ROCE_DIRECT_MESH_MB": "320",
       "VLLM_DISABLE_PYNCCL": "1",
       "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
-      "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "4194304",
+      "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "16777216",
       "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "4194304",
       "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "2097152"
     },
     "container": {
-      "image": "spark-ds41f:exp-tp1-tp2-1m-kv-prefill",
+      "image": "spark-ds41f:exp-tilelang-prefill-r13a",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "4d2a5e3c3a8bdab0637ebb2e387df8bb8590688d3df90145c113df6e6da822a4",
-        "local.spark-ds41f.sparknet.tree": "dca52a9283fdf5d7f6fff297df574c1b7be7e5f6",
+        "local.spark-ds41f.spark_ds41.tree": "848399432f16ddb0f79f395d70309c416c590cd82731429c3950e16de35af39f",
+        "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
         "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
         "local.spark-ds41f.vllm.tree": "752363268b387633edd516ab1cbefae72fb3c562"
       }
