@@ -4033,10 +4033,14 @@ def finish_argmax_kernel(output: str, per_lane: int = 1):
                 _warp_first_argmax(best, best_index, other, other_index)
                 if tx == 0:
                     if pair:
-                        out[T.cast(row, T.int64) * out_stride] = best[0]
-                        out[T.cast(row, T.int64) * out_stride + 1] = T.cast(
+                        base_out = T.cast(row, T.int64) * out_stride
+                        out[base_out] = best[0]
+                        out[base_out + 1] = T.cast(
                             best_index[0] + vocab_start, T.float32
                         )
+                        if out_stride > 2:
+                            out[base_out + 2] = T.float32(0.0)
+                            out[base_out + 3] = T.float32(0.0)
                     else:
                         out[T.cast(row, T.int64) * out_stride] = T.cast(
                             best_index[0], out_dtype

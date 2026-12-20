@@ -8113,12 +8113,7 @@ class MoeExpertsV41Plan:
         return True
 
     def _uses_column_strips(self, rows: int) -> bool:
-        if self.num_strips <= 1:
-            return False
-        height = self.tile_height(rows)
-        return (height == TALL_BLOCK_M and bool(self.tall_dispatch)) or (
-            height == self.prefill_block_M and self._has_prefill_tiles()
-        )
+        return self.num_strips > 1 and rows * self.topk >= self.prefill_min_routes
 
     def _has_banded_down(self, bands: int | None = None) -> bool:
         if bands is None:
@@ -8165,12 +8160,6 @@ class MoeExpertsV41Plan:
         if bands is None:
             bands = self._default_bands
         if bands != self._default_bands or not self._has_banded_down(bands):
-            return False
-        if (
-            self.has_decode_1bit
-            and rows <= DECODE_1BIT_MAX_ROWS
-            and hasattr(self, "decode_w13_1bit")
-        ):
             return False
         height = self.tile_height(rows)
         if height == TALL_BLOCK_M and self.tall_dispatch:
@@ -8227,7 +8216,7 @@ class MoeExpertsV41Plan:
             else 0
         )
         ws_n_blocks = (2 * inter) // ws_bn if ws_bn > 0 else 0
-        ws_tall_swizzle = 4 if ws_n_blocks == 3 else 8
+        ws_tall_swizzle = 3 if ws_n_blocks == 3 else 8
         kernels = {}
         for prefix, block_M, late, swizzle in tiers:
             down_stages = (
@@ -8514,6 +8503,9 @@ class MoeExpertsV41Plan:
                     slot_map=self.slot_map,
                 )
         if self.has_decode_1bit:
+            # 2-stage TMA pipelining fits 2 CTAs/SM on SM121 (vs 1 CTA/SM at 3
+            # stages), matching s=3 at M=1..3 while cutting 40-layer latency by
+            # -5.7 to -23.8 ms on TP4 (M=6..16) and -23 to -92 ms on TP1 (M=4..16).
             kernels["decode_w13_1bit"] = prepare.call(
                 w13_fused_swiglu_1bit,
                 2 * inter,
@@ -8521,25 +8513,11 @@ class MoeExpertsV41Plan:
                 topk=topk,
                 block_M=self.decode_block_M,
                 block_N=self.block_N,
-                num_stages=self.num_stages,
+                num_stages=2,
                 swiglu_limit=self.swiglu_limit,
                 slot_map=self.slot_map,
             )
-            kernels["decode_w13_1bit_m1"] = (
-                prepare.call(
-                    w13_fused_swiglu_1bit,
-                    2 * inter,
-                    hidden,
-                    topk=topk,
-                    block_M=self.decode_block_M,
-                    block_N=self.block_N,
-                    num_stages=2,
-                    swiglu_limit=self.swiglu_limit,
-                    slot_map=self.slot_map,
-                )
-                if self.num_stages != 2
-                else kernels["decode_w13_1bit"]
-            )
+            kernels["decode_w13_1bit_m1"] = kernels["decode_w13_1bit"]
             # Long-K TP1 (I=2304, 18 full 128-K blocks) benefits from 3-stage TMA
             # pipelining in w2_fused_combine_1bit (0 spills, 0-ULP); shorter-K ranks
             # (TP2..TP8) stay on 2 stages.
@@ -8799,12 +8777,7 @@ class MoeExpertsV41Plan:
         stripped = self._uses_column_strips(rows)
         if stripped:
             bf16_cols = self.strip_cols if fused else max(self.strip_cols, 2 * inter)
-            strip_min_routes = (
-                min(self.prefill_min_routes, TALL_PREFILL_ROWS * self.topk)
-                if self.tall_dispatch
-                else self.prefill_min_routes
-            )
-            prev_unstripped_rows = (strip_min_routes - 1) // self.topk
+            prev_unstripped_rows = (self.prefill_min_routes - 1) // self.topk
             if prev_unstripped_rows > 0:
                 prev_u_dispatch = self._dispatch_for(prev_unstripped_rows, idx_dtype)
                 if prev_u_dispatch.route_output:
@@ -8952,7 +8925,11 @@ class MoeExpertsV41Plan:
                 direct_roce=None if skip_shared else direct_roce,
                 expert_to_slot=expert_to_slot,
             )
-        if self._uses_column_strips(rows):
+        if self._uses_column_strips(rows) or (
+            self.num_strips > 1
+            and self.tile_height(rows) == TALL_BLOCK_M
+            and bool(self.tall_dispatch)
+        ):
             return self._run_stripped(
                 x,
                 topk_ids,
@@ -9086,7 +9063,7 @@ class MoeExpertsV41Plan:
                 topk_weights,
                 buffers[:count],
                 expert_to_slot=expert_to_slot,
-                rank_by_expert=False,
+                rank_by_expert=not dispatch.sort_descending,
             )
             if self.slot_map
             else dispatch.dispatch(
@@ -9121,7 +9098,7 @@ class MoeExpertsV41Plan:
             exc_data2 = dummy_exc
 
         if (
-            (2 <= rows <= 3 or (2 <= rows <= 16 and not callable(shared)))
+            2 <= rows <= 3
             and self.has_mega_decode_1bit
             and hasattr(self, "decode_mega_1bit")
         ):
@@ -9223,11 +9200,7 @@ class MoeExpertsV41Plan:
             )
             return out
 
-        w13_kernel = (
-            self.decode_w13_1bit_m1
-            if (rows == 1 or rows >= 16) and hasattr(self, "decode_w13_1bit_m1")
-            else self.decode_w13_1bit
-        )
+        w13_kernel = self.decode_w13_1bit
         w13_kernel(
             x_vals,
             x_words,
@@ -9548,7 +9521,7 @@ class MoeExpertsV41Plan:
                 topk_weights,
                 buffers[:count],
                 expert_to_slot=expert_to_slot,
-                rank_by_expert=False,
+                rank_by_expert=not dispatch.sort_descending,
             )
             if self.slot_map
             else dispatch.dispatch(
@@ -9575,7 +9548,9 @@ class MoeExpertsV41Plan:
                 hq,
                 h_sf,
             )
-            y = y_buf[:y_rows]
+            y = y_buf.view(-1)[: y_rows * self.strip_cols].view(
+                y_rows, self.strip_cols
+            )
         else:
             flat_hy = y_buf.view(-1)
             h = flat_hy[: layout_rows * (2 * self.intermediate)].view(
@@ -9712,7 +9687,7 @@ class MoeExpertsV41Plan:
                 topk_weights,
                 buffers[:count],
                 expert_to_slot=expert_to_slot,
-                rank_by_expert=False,
+                rank_by_expert=not dispatch.sort_descending,
             )
             if self.slot_map
             else dispatch.dispatch(
@@ -9739,7 +9714,9 @@ class MoeExpertsV41Plan:
                 hq,
                 h_sf,
             )
-            y = y_buf[:y_rows]
+            y = y_buf.view(-1)[: y_rows * self.strip_cols].view(
+                y_rows, self.strip_cols
+            )
         else:
             flat_hy = y_buf.view(-1)
             h = flat_hy[: layout_rows * (2 * self.intermediate)].view(
@@ -9818,7 +9795,7 @@ class MoeExpertsV41Plan:
                 topk_weights,
                 buffers[:count],
                 expert_to_slot=expert_to_slot,
-                rank_by_expert=False,
+                rank_by_expert=not dispatch.sort_descending,
             )
             if self.slot_map
             else dispatch.dispatch(
@@ -9845,7 +9822,9 @@ class MoeExpertsV41Plan:
                 hq,
                 h_sf,
             )
-            y = y_buf[:y_rows]
+            y = y_buf.view(-1)[: y_rows * self.strip_cols].view(
+                y_rows, self.strip_cols
+            )
         else:
             flat_hy = y_buf.view(-1)
             h = flat_hy[: layout_rows * (2 * self.intermediate)].view(
@@ -9893,7 +9872,11 @@ class MoeExpertsV41Plan:
         down-projection rows addressed by ``layout["route_pos"]``.
         """
         rows = topk_ids.shape[0]
-        if self._uses_column_strips(rows):
+        if self._uses_column_strips(rows) or (
+            self.num_strips > 1
+            and self.tile_height(rows) == TALL_BLOCK_M
+            and bool(self.tall_dispatch)
+        ):
             raise ValueError(
                 "column-stripped prefill calls stream down+combine per strip; "
                 "use plan.run() instead of plan.run_routed()"

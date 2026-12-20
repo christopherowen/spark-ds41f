@@ -803,14 +803,25 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                 if self.defer_combine:
                     from spark_ds41.model import sp_prefill
 
+                    from spark_ds41.tilelang.moe import DECODE_1BIT_MAX_ROWS
+
                     bands_s = _kernels().default_moe_bands(int(output.shape[-1]))
                     rows_s = int(topk_ids.shape[0])
                     hidden_s = int(output.shape[-1])
-                    use_banded_slot = sp_prefill.can_project_exchange_banded_current(
-                        bands_s, hidden_s, output.dtype
-                    ) and bool(
-                        getattr(self._plan, "can_run_banded", lambda *_: False)(
-                            rows_s, bands_s
+                    prefer_1bit_s = (
+                        bool(getattr(self._plan, "has_decode_1bit", False))
+                        and rows_s <= DECODE_1BIT_MAX_ROWS
+                        and hasattr(self._plan, "decode_w13_1bit")
+                    )
+                    use_banded_slot = (
+                        not prefer_1bit_s
+                        and sp_prefill.can_project_exchange_banded_current(
+                            bands_s, hidden_s, output.dtype
+                        )
+                        and bool(
+                            getattr(self._plan, "can_run_banded", lambda *_: False)(
+                                rows_s, bands_s
+                            )
                         )
                     )
                 combine = slot_cache.run(
@@ -846,12 +857,25 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
             if self.defer_combine:
                 from spark_ds41.model import sp_prefill
 
+                from spark_ds41.tilelang.moe import DECODE_1BIT_MAX_ROWS
+
                 rows = int(topk_ids.shape[0])
                 hidden = int(output.shape[-1])
-                use_banded = sp_prefill.can_project_exchange_banded_current(
-                    bands, hidden, output.dtype
-                ) and bool(
-                    getattr(self._plan, "can_run_banded", lambda *_: False)(rows, bands)
+                prefer_1bit = (
+                    bool(getattr(self._plan, "has_decode_1bit", False))
+                    and rows <= DECODE_1BIT_MAX_ROWS
+                    and hasattr(self._plan, "decode_w13_1bit")
+                )
+                use_banded = (
+                    not prefer_1bit
+                    and sp_prefill.can_project_exchange_banded_current(
+                        bands, hidden, output.dtype
+                    )
+                    and bool(
+                        getattr(self._plan, "can_run_banded", lambda *_: False)(
+                            rows, bands
+                        )
+                    )
                 )
             if use_banded:
                 run_band = self._plan.run_banded(

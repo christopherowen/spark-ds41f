@@ -597,7 +597,7 @@ def test_tile_height_follows_routes_per_expert():
     assert calls["tall_down"][2]["num_stages"] == 2
 
     prev_tall_rows = layout_tiles(511, 6, 32, 384) * 32
-    prev_mid_rows = 1535 * 6
+    prev_mid_rows = max(1535 * 6, prev_tall_rows)
     prev_mid_equiv = math.ceil(prev_mid_rows * 5120 / plan.strip_cols)
     for rows, height in (
         (12, 16),
@@ -941,7 +941,7 @@ def test_grouped_gemm_emits_requested_prefill_swizzle(intermediate, stage):
             factory, args, kwargs = calls[f"{prefix}{stage}"]
             source = factory(*args, **kwargs).get_kernel_source()
             if stage == "gate_up" and prefix == "tall_":
-                want = 4 if ws_n_blocks == 3 else 8
+                want = 3 if ws_n_blocks == 3 else 8
             elif stage == "gate_up" and prefix == "prefill_" and ws_n_blocks == 3:
                 want = 8
             else:
