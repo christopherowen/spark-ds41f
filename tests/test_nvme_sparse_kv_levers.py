@@ -778,6 +778,101 @@ class TestNVMeSparseKVLevers(unittest.TestCase):
                 base,
             )
 
+    def test_model_state_requires_eager_execution_and_cudagraph_case(self) -> None:
+        try:
+            from spark_ds41.kv_offload.sparse_pool import GlobalSparseKVPool
+            from spark_ds41.kv_offload.worker import SparkNVMeOffloadingWorker
+            from spark_ds41.model.model_state import DeepseekV41ModelState
+        except ImportError as exc:
+            self.skipTest(f"model_state requires runtime deps: {exc}")
+
+        fake_state = object.__new__(DeepseekV41ModelState)
+        fake_state.steering = None
+        fake_state.turbo_moe = object()
+        fake_state._turbo_moe_has_local_layers = True
+        fake_state._turbo_req_ids = {"req-turbo"}
+        batch = types.SimpleNamespace(req_ids=["req-turbo"])
+
+        prev_pool = GlobalSparseKVPool._active_pool
+        prev_worker = SparkNVMeOffloadingWorker._active_worker
+        try:
+            GlobalSparseKVPool._active_pool = None
+            SparkNVMeOffloadingWorker._active_worker = None
+            self.assertFalse(fake_state.requires_eager_execution(batch))
+            self.assertEqual(fake_state.cudagraph_dispatch_case(batch), 1)
+
+            # Active selective recall forces eager via requires_eager_execution(),
+            # never via cudagraph_dispatch_case returning -1 (which maps to case 0).
+            fake_worker = types.SimpleNamespace(has_pending_selective_recall=True)
+            SparkNVMeOffloadingWorker._active_worker = fake_worker  # type: ignore[assignment]
+            self.assertTrue(fake_state.requires_eager_execution(batch))
+            self.assertEqual(fake_state.cudagraph_dispatch_case(batch), 1)
+
+            # Active sparse KV pool also forces eager without returning -1.
+            SparkNVMeOffloadingWorker._active_worker = None
+            GlobalSparseKVPool._active_pool = object()  # type: ignore[assignment]
+            self.assertTrue(fake_state.requires_eager_execution(batch))
+            self.assertEqual(fake_state.cudagraph_dispatch_case(batch), 1)
+        finally:
+            GlobalSparseKVPool._active_pool = prev_pool
+            SparkNVMeOffloadingWorker._active_worker = prev_worker
+
+    def test_cancel_selective_recall_drains_inflight_cold_dma_and_aborted_pins(
+        self,
+    ) -> None:
+        from spark_ds41.kv_offload.manager import SparkNVMeOffloadingManager
+        from spark_ds41.kv_offload.worker import SparkNVMeOffloadingWorker
+
+        # 1. Worker cancel_selective_recall must synchronously drain matching
+        #    in-flight background cold-slab DMA jobs even when _index_only_blocks is empty.
+        worker = object.__new__(SparkNVMeOffloadingWorker)
+        worker._index_only_blocks = {}
+        worker._inflight_cold_jobs = {-10: [5, 6], -11: [7]}
+        worker._inflight_cold_job_reqs = {-10: {"req-a"}, -11: {"req-b"}}
+        worker._inflight_cold_blocks = {5: -10, 6: -10, 7: -11}
+        waited: list[set[int]] = []
+        worker._drain_engine_completions = lambda: None  # type: ignore[method-assign]
+
+        def _fake_wait(jids: set[int]):
+            waited.append(set(jids))
+            for jid in jids:
+                blks = worker._inflight_cold_jobs.pop(jid, [])
+                worker._inflight_cold_job_reqs.pop(jid, None)
+                for b in blks:
+                    worker._inflight_cold_blocks.pop(b, None)
+            return []
+
+        worker._wait_internal_main_jobs = _fake_wait  # type: ignore[method-assign]
+        worker.cancel_selective_recall(["req-a"])
+        self.assertEqual(waited, [{-10}])
+        self.assertNotIn(-10, worker._inflight_cold_jobs)
+        self.assertIn(-11, worker._inflight_cold_jobs)
+
+        # 2. Manager on_schedule_end releases selective pins for requests aborted
+        #    before execution (created == _step_counter and not in live) while
+        #    preserving pins for active requests created on an earlier step.
+        mgr = object.__new__(SparkNVMeOffloadingManager)
+        mgr._step_counter = 5
+        mgr._committed_pins = {}
+        mgr._selective_stream_pins = {
+            "req-aborted": (array.array("i", [1]), array.array("Q", [1]), 5),
+            "req-scheduled": (array.array("i", [2]), array.array("Q", [1]), 5),
+            "req-earlier-live": (array.array("i", [3]), array.array("Q", [1]), 3),
+        }
+        released: list[str] = []
+        mgr.release_selective_recall_pins = lambda rid: (  # type: ignore[method-assign]
+            released.append(rid),
+            mgr._selective_stream_pins.pop(rid, None),
+        )
+        ctx = types.SimpleNamespace(
+            live_plan_req_ids=["req-scheduled"],
+            preempted_req_ids=[],
+        )
+        mgr.on_schedule_end(ctx)  # type: ignore[arg-type]
+        self.assertEqual(released, ["req-aborted"])
+        self.assertIn("req-scheduled", mgr._selective_stream_pins)
+        self.assertIn("req-earlier-live", mgr._selective_stream_pins)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -290,7 +290,11 @@ class DeepseekV41TileLangAttention(DeepseekV4Attention):
             *(
                 specs
                 for mode, plan in index.items()
-                for specs in plan.peak_scratch_specs(chunks[mode])
+                for specs in (
+                    plan.peak_scratch_specs(chunks[mode])
+                    if hasattr(plan, "peak_scratch_specs")
+                    else (plan.scratch_specs(chunks[mode]),)
+                )
             ),
             *((overlap_specs,) if overlap_specs else ()),
             *mla_reservations,

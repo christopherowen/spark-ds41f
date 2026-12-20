@@ -162,12 +162,19 @@ def test_column_strip_workspace_monotone_and_decode_untouched(
         late_rows=16,
         column_strips=1,
     )
+    from spark_ds41.tilelang.moe import TALL_PREFILL_ROWS
+
     prefill_start = (plan.prefill_min_routes + topk - 1) // topk
+    strip_start = (
+        min(prefill_start, TALL_PREFILL_ROWS) if plan.tall_dispatch else prefill_start
+    )
     check_rows = sorted(
         {
             1,
             16,
             192,
+            strip_start - 1,
+            strip_start,
             767,
             768,
             1023,
@@ -192,7 +199,7 @@ def test_column_strip_workspace_monotone_and_decode_untouched(
             f"workspace shrunk from {prev_bytes} to {nbytes} at rows={r}"
         )
         prev_bytes = nbytes
-        if r < prefill_start:
+        if r < strip_start:
             assert not plan._uses_column_strips(r)
             assert specs == unstripped.workspace_specs(r, torch.int32)
         else:
@@ -916,3 +923,131 @@ def test_run_banded_on_stripped_slot_map_plan_when_bf16_rows_exceeds_layout_rows
         parts.append(buf)
     out_stitched = torch.cat(parts, dim=1)
     assert torch.equal(out_stitched.view(torch.int16), out_ref.view(torch.int16))
+
+
+def test_multi_wave_run_stripped_scatter_no_overwrite_and_tall_512_agreement():
+    """Regression tests for P0 #3:
+    1) _uses_column_strips(rows) agrees with tall_dispatch across 512..1535 rows
+       and workspace_specs(rows) covers decode_1bit up to DECODE_1BIT_MAX_ROWS.
+    2) Multi-wave run_stripped_scatter with masked (-1) waves keeps route slots
+       in exact k=0..topk-1 positions (rank_by_expert=False) so Wave 2 never
+       overwrites Wave 1's scattered rows and matches single-pass run() 0-ULP."""
+    _require_sm120()
+    from spark_ds41.tilelang.moe import DECODE_1BIT_MAX_ROWS, TALL_PREFILL_ROWS
+
+    # Part 1: 512..1535 rows agreement & decode_1bit workspace sizing
+    plan_384 = MoeExpertsV41Plan(
+        384, 6, 5120, 576, swiglu_limit=LIMIT, narrow_codes=True, late_rows=16
+    )
+    assert plan_384.tall_dispatch
+    for r in (TALL_PREFILL_ROWS, 768, 1024, 1535):
+        assert plan_384._uses_column_strips(r), f"rows={r} must use column strips"
+    for r in (1, 16, 256, 512, DECODE_1BIT_MAX_ROWS):
+        d_disp = plan_384.decode_dispatch[torch.int32]
+        d_layout_rows = d_disp.tiles(r) * plan_384.decode_block_M
+        from spark_ds41.tilelang.gemm import scale_words
+
+        d_specs = (
+            *d_disp.workspace_specs(r),
+            ((d_layout_rows, plan_384.intermediate), torch.float8_e4m3fn),
+            ((d_layout_rows, 4 * scale_words(plan_384.intermediate)), torch.uint8),
+            ((r * plan_384.topk, plan_384.hidden), torch.bfloat16),
+        )
+        assert workspace_bytes(plan_384.workspace_specs(r, torch.int32)) >= workspace_bytes(
+            d_specs
+        ), f"workspace_specs({r}) smaller than _run_decode_1bit"
+
+    # Part 2: Multi-wave run_stripped_scatter with slot_map=True (TP1/TP2 offload)
+    num_experts, topk, hidden, intermediate, rows = 32, 6, 5120, 256, 160
+    w13_packed, w13_sf = _experts(num_experts, 2 * intermediate, hidden, 71)
+    w2_packed, w2_sf = _experts(num_experts, hidden, intermediate, 72)
+    x = (
+        torch.randn((rows, hidden), generator=torch.Generator("cuda").manual_seed(73), device="cuda")
+        * 0.5
+    ).bfloat16()
+    shared = torch.randn(
+        (rows, hidden), generator=torch.Generator("cuda").manual_seed(74), device="cuda"
+    ).bfloat16()
+    ids, route_weights = _routes(rows, num_experts, topk, 75, torch.int32)
+    tokens = cast_mxfp8(x)
+    expert_to_slot = torch.arange(num_experts, dtype=torch.int32, device="cuda")
+
+    plan = _bound_plan(
+        num_experts,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=LIMIT,
+        out_dtype=torch.bfloat16,
+        idx_dtypes=(torch.int32,),
+        num_slots=num_experts,
+        narrow_codes=True,
+        slot_map=True,
+        late_rows=16,
+    )
+    assert plan._uses_column_strips(rows)
+    weights = plan.prepare_weights(w13_packed, w13_sf, w2_packed, w2_sf)
+    out_ref = torch.empty((rows, hidden), dtype=torch.bfloat16, device="cuda")
+    plan.run(
+        tokens,
+        ids,
+        route_weights,
+        weights,
+        out_ref,
+        shared=shared,
+        expert_to_slot=expert_to_slot,
+    )
+
+    # Split experts into two disjoint waves with -1 masks (as cache.py does on TP1/TP2).
+    mid = num_experts // 2
+    wave1_ids = torch.where(ids < mid, ids, torch.full_like(ids, -1))
+    wave2_ids = torch.where(ids >= mid, ids, torch.full_like(ids, -1))
+    y_strips = [
+        torch.full(
+            (rows * topk, plan.strip_cols),
+            float("nan"),
+            dtype=torch.bfloat16,
+            device="cuda",
+        )
+        for _ in range(plan.num_strips)
+    ]
+
+    def _scatter(y, route_pos, dst, _cols):
+        flat_rp = route_pos.reshape(-1)
+        valid = torch.nonzero(flat_rp >= 0, as_tuple=False).reshape(-1)
+        if valid.numel():
+            dst.index_copy_(0, valid, y.index_select(0, flat_rp.index_select(0, valid).long()))
+
+    disp1, _ = plan.run_stripped_scatter(
+        tokens,
+        wave1_ids,
+        route_weights,
+        weights,
+        y_strips,
+        _scatter,
+        expert_to_slot=expert_to_slot,
+    )
+    disp2, _ = plan.run_stripped_scatter(
+        tokens,
+        wave2_ids,
+        route_weights,
+        weights,
+        y_strips,
+        _scatter,
+        expert_to_slot=expert_to_slot,
+    )
+    assert disp1 is disp2
+    out_waves = torch.empty((rows, hidden), dtype=torch.bfloat16, device="cuda")
+    identity_rp = torch.arange(rows * topk, dtype=torch.int32, device="cuda").view(
+        rows, topk
+    )
+    combine_layout = {"route_pos": identity_rp, "layout_weights": route_weights.reshape(-1)}
+    for strip_idx in range(plan.num_strips):
+        disp2.combine(
+            y_strips[strip_idx],
+            combine_layout,
+            out_waves,
+            shared=shared,
+            col_offset=strip_idx * plan.strip_cols,
+        )
+    assert torch.equal(out_waves.view(torch.int16), out_ref.view(torch.int16))

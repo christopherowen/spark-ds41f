@@ -1390,10 +1390,17 @@ def test_l14_background_prefetch_on_segment_0_and_next_chunk_prefetch_on_final_s
     state.prepare_inputs(fake_batch, fake_reqs)
     assert h.model._pending_engram_prefetch is None
 
-    # Non-final segment [14, 20) (contains L14, but not final): stays None.
-    h.model.set_prefill_layer_segment("req-ms", (14, 20), is_final=False)
+    # Non-final segment [14, 15) (ends right after L14, no post-Engram window): stays None.
+    h.model.set_prefill_layer_segment("req-ms", (14, 15), is_final=False)
     state.prepare_inputs(fake_batch, fake_reqs)
     assert h.model._pending_engram_prefetch is None
+    l14.fifo.clear()
+
+    # Non-final segment [14, 20) (includes post-L14 layers 15..19): arms next-chunk prefetch.
+    h.model.set_prefill_layer_segment("req-ms", (14, 20), is_final=False)
+    state.prepare_inputs(fake_batch, fake_reqs)
+    assert h.model._pending_engram_prefetch is _sentinel_prefetch
+    h.model._pending_engram_prefetch = None
     l14.fifo.clear()
 
     # Final segment [14, 21) (contains L14, final): next-chunk prefetch enabled!

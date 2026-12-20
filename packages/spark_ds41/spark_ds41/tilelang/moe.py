@@ -8113,7 +8113,11 @@ class MoeExpertsV41Plan:
         return True
 
     def _uses_column_strips(self, rows: int) -> bool:
-        return self.num_strips > 1 and rows * self.topk >= self.prefill_min_routes
+        if self.num_strips <= 1:
+            return False
+        return rows * self.topk >= self.prefill_min_routes or (
+            self.tile_height(rows) == TALL_BLOCK_M and bool(self.tall_dispatch)
+        )
 
     def _has_banded_down(self, bands: int | None = None) -> bool:
         if bands is None:
@@ -8777,7 +8781,12 @@ class MoeExpertsV41Plan:
         stripped = self._uses_column_strips(rows)
         if stripped:
             bf16_cols = self.strip_cols if fused else max(self.strip_cols, 2 * inter)
-            prev_unstripped_rows = (self.prefill_min_routes - 1) // self.topk
+            eff_strip_routes = (
+                min(self.prefill_min_routes, TALL_PREFILL_ROWS * self.topk)
+                if self.tall_dispatch
+                else self.prefill_min_routes
+            )
+            prev_unstripped_rows = (eff_strip_routes - 1) // self.topk
             if prev_unstripped_rows > 0:
                 prev_u_dispatch = self._dispatch_for(prev_unstripped_rows, idx_dtype)
                 if prev_u_dispatch.route_output:
@@ -8842,6 +8851,21 @@ class MoeExpertsV41Plan:
             ((layout_rows, 4 * scale_words(inter)), torch.uint8),
             ((bf16_rows, bf16_cols), torch.bfloat16),  # down output (aliases gate/up output)
         ]
+        if self.has_decode_1bit and rows <= DECODE_1BIT_MAX_ROWS:
+            d_disp = self.decode_dispatch[idx_dtype]
+            d_layout_rows = d_disp.tiles(rows) * self.decode_block_M
+            d_specs = (
+                *d_disp.workspace_specs(rows),
+                ((d_layout_rows, inter), torch.float8_e4m3fn),
+                ((d_layout_rows, 4 * scale_words(inter)), torch.uint8),
+                ((rows * self.topk, hidden), torch.bfloat16),
+            )
+            need_bytes = workspace_bytes(d_specs)
+            cur_bytes = workspace_bytes(specs)
+            if need_bytes > cur_bytes:
+                extra_elems = math.ceil((need_bytes - cur_bytes) / 2)
+                bf16_rows += math.ceil(extra_elems / bf16_cols)
+                specs[-1] = ((bf16_rows, bf16_cols), torch.bfloat16)
         return tuple(specs)
 
     def run(
@@ -8925,11 +8949,7 @@ class MoeExpertsV41Plan:
                 direct_roce=None if skip_shared else direct_roce,
                 expert_to_slot=expert_to_slot,
             )
-        if self._uses_column_strips(rows) or (
-            self.num_strips > 1
-            and self.tile_height(rows) == TALL_BLOCK_M
-            and bool(self.tall_dispatch)
-        ):
+        if self._uses_column_strips(rows):
             return self._run_stripped(
                 x,
                 topk_ids,
@@ -9099,6 +9119,7 @@ class MoeExpertsV41Plan:
 
         if (
             2 <= rows <= 3
+            and not callable(shared)
             and self.has_mega_decode_1bit
             and hasattr(self, "decode_mega_1bit")
         ):
@@ -9795,14 +9816,14 @@ class MoeExpertsV41Plan:
                 topk_weights,
                 buffers[:count],
                 expert_to_slot=expert_to_slot,
-                rank_by_expert=not dispatch.sort_descending,
+                rank_by_expert=False,
             )
             if self.slot_map
             else dispatch.dispatch(
                 topk_ids,
                 topk_weights,
                 buffers[:count],
-                rank_by_expert=not dispatch.sort_descending,
+                rank_by_expert=False,
             )
         )
         order, tile_expert = layout["order"], layout["tile_expert"]
@@ -9872,11 +9893,7 @@ class MoeExpertsV41Plan:
         down-projection rows addressed by ``layout["route_pos"]``.
         """
         rows = topk_ids.shape[0]
-        if self._uses_column_strips(rows) or (
-            self.num_strips > 1
-            and self.tile_height(rows) == TALL_BLOCK_M
-            and bool(self.tall_dispatch)
-        ):
+        if self._uses_column_strips(rows):
             raise ValueError(
                 "column-stripped prefill calls stream down+combine per strip; "
                 "use plan.run() instead of plan.run_routed()"

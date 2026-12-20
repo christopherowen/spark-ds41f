@@ -867,6 +867,7 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
         self._index_only_blocks: dict[int, _ColdBlockEntry] = {}
         self._cold_stream_queue: deque[int] = deque()
         self._inflight_cold_jobs: dict[int, list[int]] = {}
+        self._inflight_cold_job_reqs: dict[int, set[str]] = {}
         self._inflight_cold_blocks: dict[int, int] = {}
         self.selective_index_blocks_loaded: int = 0
         self.selective_hot_anchor_blocks_loaded: int = 0
@@ -1078,6 +1079,7 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
             return
         cold_blks = self._inflight_cold_jobs.pop(jid, None)
         if cold_blks is not None:
+            self._inflight_cold_job_reqs.pop(jid, None)
             for b in cold_blks:
                 if self._inflight_cold_blocks.get(b) == jid:
                     del self._inflight_cold_blocks[b]
@@ -1474,6 +1476,7 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
         cold_jid = self._alloc_internal_jid()
         blk_ids = [e.gpu_block_id for e in batch]
         self._inflight_cold_jobs[cold_jid] = blk_ids
+        self._inflight_cold_job_reqs[cold_jid] = {e.req_id for e in batch}
         for b in blk_ids:
             self._inflight_cold_blocks[b] = cold_jid
         if not self._engine.submit(
@@ -1493,29 +1496,49 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
             seg1_len=DS41_G0_MAIN_SEG1_LEN,
         ):
             self._inflight_cold_jobs.pop(cold_jid, None)
+            self._inflight_cold_job_reqs.pop(cold_jid, None)
             for b in blk_ids:
                 self._inflight_cold_blocks.pop(b, None)
             return 0
         return len(batch)
 
     def cancel_selective_recall(self, req_ids: Iterable[str]) -> int:
-        """Cancel pending cold-slab streaming for finished or preempted requests."""
+        """Cancel pending cold-slab streaming for finished or preempted requests.
+
+        Also synchronously drains any in-flight background cold-slab DMA jobs
+        targeting those requests so freed GPU blocks cannot be reallocated and
+        overwritten concurrently by ``copy_stream`` on the next step.
+        """
         targets = set(req_ids)
-        if not targets or not self._index_only_blocks:
+        if not targets:
             return 0
-        drop_blocks = [
-            b for b, entry in self._index_only_blocks.items() if entry.req_id in targets
-        ]
-        for b in drop_blocks:
-            self._index_only_blocks.pop(b, None)
-        return len(drop_blocks)
+        dropped = 0
+        if self._index_only_blocks:
+            drop_blocks = [
+                b
+                for b, entry in self._index_only_blocks.items()
+                if entry.req_id in targets
+            ]
+            for b in drop_blocks:
+                self._index_only_blocks.pop(b, None)
+            dropped = len(drop_blocks)
+        if self._inflight_cold_job_reqs:
+            self._drain_engine_completions()
+            matching_jids = {
+                jid
+                for jid, rids in self._inflight_cold_job_reqs.items()
+                if not rids.isdisjoint(targets)
+            }
+            if matching_jids:
+                self._wait_internal_main_jobs(matching_jids)
+        return dropped
 
     def on_step_finished(
         self,
         finished_req_ids: Iterable[str] = (),
         preempted_req_ids: Iterable[str] = (),
     ) -> None:
-        if self._index_only_blocks:
+        if self._index_only_blocks or self._inflight_cold_job_reqs:
             if finished_req_ids:
                 self.cancel_selective_recall(finished_req_ids)
             if preempted_req_ids:
@@ -1657,6 +1680,7 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
             self._index_only_blocks.clear()
             self._cold_stream_queue.clear()
             self._inflight_cold_jobs.clear()
+            self._inflight_cold_job_reqs.clear()
             self._inflight_cold_blocks.clear()
             self._engine.close()
             if self._index_engine is not None:

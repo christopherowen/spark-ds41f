@@ -22,6 +22,7 @@ def _tilelang_layer(layer_id):
     module._main_page = module._index_page = 64
     module._main_width = module._index_width = 16
     module.is_ced_decoder, module.is_index_source = False, True
+    module.is_kv_source = True
     module.topk_indices_buffer = None
     module.indexer = SimpleNamespace(heads=32)
     module.compressor = None
@@ -415,9 +416,13 @@ def test_attention_forward_releases_intermediates_before_o_proj(monkeypatch):
         for name in names:
             assert refs[name]() is None, f"{name} is still alive"
 
-    def check_forward_mqa(q, kv, pos, output, *, index_query=None):
+    def check_forward_mqa(q, kv, pos, output, *, index_query=None, defer_wo_prefetch=False):
         assert_dead("qr_kv", "q_cast", "qr", "iq", "hidden")
-        output.zero_()
+        if isinstance(output, tuple):
+            output[0].zero_()
+            output[1].zero_()
+        else:
+            output.zero_()
 
     def check_o_proj(output, sp_rows=None):
         assert_dead("qr_kv", "q_cast", "qr", "iq", "hidden", "q", "kv")
@@ -829,9 +834,13 @@ def test_sp_prefill_with_sharded_fused_wqa_wkv_gathers_mxfp8(monkeypatch):
     module._quantize_index_query = lambda mode, iq, data, scale, positions=None: None
     seen_index_weights = []
 
-    def check_forward_mqa(q, kv, pos, output, *, index_query=None):
+    def check_forward_mqa(q, kv, pos, output, *, index_query=None, defer_wo_prefetch=False):
         seen_index_weights.append(index_query[2])
-        output.zero_()
+        if isinstance(output, tuple):
+            output[0].zero_()
+            output[1].zero_()
+        else:
+            output.zero_()
 
     module.forward_mqa = check_forward_mqa
     module._o_proj = lambda output, sp_rows=None: torch.zeros((4, 32), dtype=torch.bfloat16)
@@ -1379,7 +1388,7 @@ def test_sp_wo_local_exchange_matches_full_row_parts_and_rank_order_sum(
             def a_call(x, xq, sf, partials=None):
                 m = x.shape[0]
                 wo_a_calls[r].append(m)
-                vals = x[:, :cols_r].to(torch.float8_e4m3fn)
+                vals = x.reshape(m, -1)[:, :cols_r].to(torch.float8_e4m3fn)
                 xq.copy_(vals)
                 sf.fill_(127 + (r % 2))
 
@@ -1816,7 +1825,10 @@ def test_decode_two_stream_overlap_schedules_disjoint_workspaces(monkeypatch):
     monkeypatch.setattr(
         cls,
         "_attend",
-        lambda self, mode, q, output, **kw: (events.append(("attend", active_stream[0].name)), output.zero_()),
+        lambda self, mode, q, output, **kw: (
+            events.append(("attend", active_stream[0].name)),
+            (output[0].zero_(), output[1].zero_()) if isinstance(output, tuple) else output.zero_(),
+        ),
     )
     from spark_ds41.tilelang import metadata as tl_metadata
 
@@ -1838,7 +1850,7 @@ def test_decode_two_stream_overlap_schedules_disjoint_workspaces(monkeypatch):
         q_cast,
     )
     module.wq_b = lambda qr: torch.zeros(4, 2 * 512, dtype=torch.bfloat16)
-    module._o_proj = lambda out, sp_rows=None: out.view(4, -1)
+    module._o_proj = lambda out, sp_rows=None: (out[0] if isinstance(out, tuple) else out).view(4, -1).to(torch.bfloat16)
 
     swa_meta = SimpleNamespace(
         is_decode=True,
@@ -2119,10 +2131,14 @@ def test_sp_prefill_with_replicated_fused_wqa_wkv_gathers_mxfp8_and_swa_records(
     module._quantize_index_query = lambda mode, iq, data, scale, positions=None: None
     seen_index_query = []
 
-    def check_forward_mqa(q, kv, pos, output, *, index_query=None):
+    def check_forward_mqa(q, kv, pos, output, *, index_query=None, defer_wo_prefetch=False):
         assert kv is None
         seen_index_query.append(index_query)
-        output.zero_()
+        if isinstance(output, tuple):
+            output[0].zero_()
+            output[1].zero_()
+        else:
+            output.zero_()
 
     module.forward_mqa = check_forward_mqa
     module._o_proj = lambda output, sp_rows=None: torch.zeros(
@@ -2359,7 +2375,9 @@ def test_sp_full_heads_wo_matches_native_tilelang_project_sp_on_sm12x(monkeypatc
         }
         from spark_ds41.tilelang.gemm import TILE_CONTIGUOUS_FP8, pack_weight_tiles
 
-        if (hidden, cols) in TILE_CONTIGUOUS_FP8:
+        if (hidden, cols) in TILE_CONTIGUOUS_FP8 and not getattr(
+            proj.b, "tilelang_weight_packed", False
+        ):
             proj.b.tilelang_weight = pack_weight_tiles(proj.b.weight)
         proj.b.tilelang_prefill = p_calls[cols]
         proj.b.tilelang_decode_rows = 0
@@ -2368,12 +2386,34 @@ def test_sp_full_heads_wo_matches_native_tilelang_project_sp_on_sm12x(monkeypatc
     full_calls = projections[0]._sp_full_head_calls()
     assert full_calls is not None
     full_a_kernel = full_calls[0][0](*full_calls[0][1], **full_calls[0][2])
-    full_b_kernel = full_calls[1][0](*full_calls[1][1], **full_calls[1][2])
-    full_a_w = torch.cat([p.a.weight for p in projections], dim=0).contiguous()
+    full_a_small_kernel = full_calls[1][0](*full_calls[1][1], **full_calls[1][2])
+    full_b_kernel = full_calls[2][0](*full_calls[2][1], **full_calls[2][2])
+    from spark_ds41.tilelang.gemm import TILE_WEIGHT_N, unpack_weight_tiles
+
+    full_a_w = torch.cat(
+        [
+            unpack_weight_tiles(p.a.tilelang_weight, *p.a.weight.shape)
+            if getattr(p.a, "tilelang_weight_packed", False)
+            else p.a.weight
+            for p in projections
+        ],
+        dim=0,
+    ).contiguous()
     full_a_sf = torch.cat(
         [p.a.tilelang_weight_sf for p in projections], dim=0
     ).contiguous()
-    full_b_w = torch.cat([p.b.weight for p in projections], dim=1).contiguous()
+    full_b_w_raw = torch.cat(
+        [
+            unpack_weight_tiles(p.b.tilelang_weight, *p.b.weight.shape)
+            if getattr(p.b, "tilelang_weight_packed", False)
+            else p.b.weight
+            for p in projections
+        ],
+        dim=1,
+    ).contiguous()
+    full_b_w = (
+        pack_weight_tiles(full_b_w_raw) if hidden % TILE_WEIGHT_N == 0 else full_b_w_raw
+    )
     full_b_sf = torch.cat(
         [p.b.tilelang_weight_sf for p in projections], dim=1
     ).contiguous()
@@ -2381,6 +2421,7 @@ def test_sp_full_heads_wo_matches_native_tilelang_project_sp_on_sm12x(monkeypatc
         proj.sp_full_a_weight = full_a_w
         proj.sp_full_a_sf = full_a_sf
         proj.sp_full_a_kernel = full_a_kernel
+        proj.sp_full_a_kernel_small = full_a_small_kernel
         proj.sp_full_b_weight = full_b_w
         proj.sp_full_b_sf = full_b_sf
         proj.sp_full_b_kernel = full_b_kernel
@@ -2524,7 +2565,8 @@ def test_sp_full_heads_forward_gathers_only_swa_records_and_handles_edge_cases(
             return True
 
         def project_sp_full_heads(self, o_local, sp_rows, *, then=None):
-            events.append(("project_sp_full_heads", tuple(o_local.shape)))
+            o_shape = tuple(o_local[0].shape) if isinstance(o_local, tuple) else tuple(o_local.shape)
+            events.append(("project_sp_full_heads", o_shape))
             if then is not None:
                 then()
             return torch.zeros((sp_rows.local_rows, 64), dtype=torch.bfloat16)
@@ -2679,7 +2721,10 @@ def test_sp_full_heads_forward_gathers_only_swa_records_and_handles_edge_cases(
     if expect_real > 0:
         assert ("gather_many", [(sp.local_rows, 528)]) in events
         assert ("sp_wq_b", (expect_real, 64 * 512)) in events
-        assert ("rope", (expect_real, 64, 512)) in events
+        if getattr(module, "_sp_mla_fuses_q_rope", False):
+            assert not any(ev[0] == "rope" for ev in events)
+        else:
+            assert ("rope", (expect_real, 64, 512)) in events
         assert ("meta", sp.start, expect_real) in events
         assert ("attend", (expect_real, 64, 512), True, (expect_real, 512)) in events
         assert ("project_sp_full_heads", (expect_real, 64, 512)) in events

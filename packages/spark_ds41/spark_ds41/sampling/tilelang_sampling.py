@@ -4038,9 +4038,6 @@ def finish_argmax_kernel(output: str, per_lane: int = 1):
                         out[base_out + 1] = T.cast(
                             best_index[0] + vocab_start, T.float32
                         )
-                        if out_stride > 2:
-                            out[base_out + 2] = T.float32(0.0)
-                            out[base_out + 3] = T.float32(0.0)
                     else:
                         out[T.cast(row, T.int64) * out_stride] = T.cast(
                             best_index[0], out_dtype

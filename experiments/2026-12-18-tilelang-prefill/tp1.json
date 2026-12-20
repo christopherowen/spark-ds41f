@@ -1,5 +1,5 @@
 {
-  "notes": "Pure-TileLang stack r12d on tp1 (dgx4 or Spaceport sp8): local single-node transport, dyn-draft7 (5<->7), c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=5660 (+120 over c86 5480), lookahead_topk=4, c86 adaptive verification.",
+  "notes": "Pure-TileLang stack r13 on tp1 (dgx4 or Spaceport sp8): local single-node transport, dyn-draft7 (5<->7), page-aligned 8K prefill (mnbt=8224, lptt=8192), ced.prefix_extend, turbo selector, c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=5480, lookahead_topk=4, c86 adaptive verification.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp1"
@@ -44,7 +44,8 @@
       }
     },
     "sizing": {
-      "renderer_num_workers": "auto"
+      "renderer_num_workers": "auto",
+      "max_num_batched_tokens": 8224
     },
     "host": {
       "display_carveout_weights": true
@@ -60,6 +61,10 @@
       "backend": "spark_nvme",
       "capacity_gb": 64,
       "min_offload_tokens": 4096
+    },
+    "turbo": true,
+    "ced": {
+      "prefix_extend": true
     }
   }
 }

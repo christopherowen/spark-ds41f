@@ -822,7 +822,9 @@ def test_base_serving_default_sampling_params_for(monkeypatch):
         "WEIGHTLESS_STEER_GENERATION_DEFAULTS",
         '{"temperature": 0.3, "top_p": 0.95}',
     )
-    dummy = SimpleNamespace(default_sampling_params={"temperature": 1.0, "top_p": 1.0})
+    dummy = BaseServing.__new__(BaseServing)
+    dummy.default_sampling_params = {"temperature": 1.0, "top_p": 1.0}
+    dummy.models = SimpleNamespace(model_name=lambda _: "deepseek-v4.1-flash")
     assert BaseServing._default_sampling_params_for(
         dummy, SimpleNamespace(model="deepseek-v4.1-flash")
     ) == {"temperature": 1.0, "top_p": 1.0}

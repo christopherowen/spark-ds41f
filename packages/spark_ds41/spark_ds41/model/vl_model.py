@@ -215,6 +215,12 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
                 )
             )
             span_offset += span_len
+        if patches.is_cuda and not torch.cuda.is_current_stream_capturing():
+            # Drain vision-encoder work on the stream before GPUModelRunner calls
+            # model_state.prepare_inputs() and queues Disk Engram's step() clock
+            # (#1419: 20+-image turns exceed Engram's 60 s ids_timeout_s if queued
+            # ahead of uncompleted ViT GPU work). Zero cost on text-only steps.
+            torch.cuda.current_stream(patches.device).synchronize()
         return tuple(embeds)
 
     # The span's delimiter rows, in the order _build_image_span indexes them.

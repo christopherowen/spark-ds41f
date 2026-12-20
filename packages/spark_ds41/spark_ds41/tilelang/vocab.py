@@ -1313,12 +1313,6 @@ __device__ __forceinline__ void vllm_vocab_finish_argmax(
     if (lane == 0) {
       pairs[row * PAIR_WIDTH + 0] = best_v;
       pairs[row * PAIR_WIDTH + 1] = (float)(best_i + vocab_start);
-      if constexpr (PAIR_WIDTH > 2) {
-        #pragma unroll
-        for (int pw = 2; pw < PAIR_WIDTH; ++pw) {
-          pairs[row * PAIR_WIDTH + pw] = 0.0f;
-        }
-      }
     }
   }
 }

@@ -1,5 +1,5 @@
 {
-  "notes": "Pure-TileLang stack r11 on tp4-ring: fail-closed SparkNet RoCE-only (DirectMesh 416 MiB, VLLM_DISABLE_PYNCCL=1) + dynamic 5<->7 DSpark fill-in depth (num_speculative_tokens=7) + r11 prefill/decode/universal TileLang kernels.",
+  "notes": "Pure-TileLang stack r13 on tp4-ring: fail-closed SparkNet RoCE-only (DirectMesh 544 MiB, VLLM_DISABLE_PYNCCL=1), drafts=5, page- & SP-tile-aligned 18K prefill (mnbt=18624, lptt=18432, SP=4608), ced.prefix_extend, turbo selector, NVMe KV offload with selective recall.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp4-ring"
@@ -15,7 +15,7 @@
       "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "4194304"
     },
     "sizing": {
-      "max_num_batched_tokens": 18560,
+      "max_num_batched_tokens": 18624,
       "renderer_num_workers": "auto"
     },
     "l2_prefetch": {
@@ -61,6 +61,9 @@
       "eviction_policy": "leaf_first",
       "defer_stores_during_expert_io": true
     },
-    "turbo": true
+    "turbo": true,
+    "ced": {
+      "prefix_extend": true
+    }
   }
 }

@@ -641,9 +641,17 @@ class SparkNVMeOffloadingManager(OffloadingManager):
             ]
             for req_id in stale_reqs:
                 self._release_committed_pins(req_id)
-        if context.preempted_req_ids and self._selective_stream_pins:
-            for req_id in context.preempted_req_ids:
+        if self._selective_stream_pins:
+            aborted_reqs = [
+                req_id
+                for req_id, (_, _, created) in self._selective_stream_pins.items()
+                if created == self._step_counter and req_id not in live
+            ]
+            for req_id in aborted_reqs:
                 self.release_selective_recall_pins(req_id)
+            if context.preempted_req_ids:
+                for req_id in context.preempted_req_ids:
+                    self.release_selective_recall_pins(req_id)
         return False
 
     def on_request_finished(self, req_context: ReqContext) -> None:

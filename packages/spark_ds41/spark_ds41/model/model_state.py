@@ -1066,7 +1066,8 @@ class DeepseekV41ModelState(DefaultModelState):
         if getattr(self, "turbo_moe", None) is not None:
             self.turbo_moe.capture_enabled = None
 
-    def cudagraph_dispatch_case(self, batch_req_state: Any) -> int:
+    def requires_eager_execution(self, batch_req_state: Any) -> bool:
+        del batch_req_state
         sparse_cls = getattr(self, "_sparse_kv_pool_cls", None)
         if sparse_cls is None:
             from spark_ds41.kv_offload.sparse_pool import GlobalSparseKVPool
@@ -1076,10 +1077,13 @@ class DeepseekV41ModelState(DefaultModelState):
             self._sparse_kv_pool_cls = sparse_cls
             self._nvme_worker_cls = SparkNVMeOffloadingWorker
         if sparse_cls.get_active_pool() is not None:
-            return -1
+            return True
         worker = self._nvme_worker_cls.get_active_worker()
         if worker is not None and worker.has_pending_selective_recall:
-            return -1
+            return True
+        return False
+
+    def cudagraph_dispatch_case(self, batch_req_state: Any) -> int:
         if batch_req_state is None:
             return 0
         req_ids = getattr(batch_req_state, "req_ids", ())

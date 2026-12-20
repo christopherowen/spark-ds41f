@@ -58,7 +58,8 @@
       }
     },
     "sizing": {
-      "renderer_num_workers": "auto"
+      "renderer_num_workers": "auto",
+      "max_num_batched_tokens": 8224
     },
     "host": {
       "display_carveout_weights": true
@@ -74,6 +75,10 @@
       "backend": "spark_nvme",
       "capacity_gb": 64,
       "min_offload_tokens": 4096
+    },
+    "turbo": true,
+    "ced": {
+      "prefix_extend": true
     }
   }
 }

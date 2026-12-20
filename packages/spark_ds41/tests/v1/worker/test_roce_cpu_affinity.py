@@ -147,8 +147,8 @@ def test_partition_gb10_multi_node_default_isolates_cluster1_l3(
     assert plan.engine_core_cpus == (17,)
     assert plan.ipc_cpus == (15,)
     assert plan.pp_proxy_cpus == ()
-    assert plan.engram_cpus == (5, 6, 7, 8)
-    assert plan.api_server_cpus == (6, 7, 8, 9)
+    assert plan.engram_cpus == (5, 6)
+    assert plan.api_server_cpus == (7, 8, 9)
     assert plan.nccl_proxy_cpus == (0, 1, 2, 3, 4)
     assert plan.worker_aux_cpus == (0, 1, 2, 3, 4)
     assert plan.compile_cpus == (5, 6, 7, 8, 9, 15, 16, 18)
@@ -158,6 +158,7 @@ def test_partition_gb10_multi_node_default_isolates_cluster1_l3(
         set(plan.worker_main_cpus),
         set(plan.engine_core_cpus),
         set(plan.ipc_cpus),
+        set(plan.engram_cpus),
         set(plan.api_server_cpus),
         set(plan.worker_aux_cpus),
     ]
@@ -181,12 +182,13 @@ def test_partition_gb10_multi_node_default_isolates_cluster1_l3(
         sysfs_root=tmp_path,
         proxy_cpu_spec="big",
     )
-    assert plan_20.api_server_cpus == (6, 7, 8, 9)
+    assert plan_20.engram_cpus == (5, 6)
+    assert plan_20.api_server_cpus == (7, 8, 9)
     assert plan_20.worker_aux_cpus == (0, 1, 2, 3, 4)
     assert set(plan_20.worker_aux_cpus).isdisjoint({10, 11, 12, 13, 14})
 
     # 3. Fast-only multi-node cpuset (5-9,15-19) partitions Cluster 0 cleanly into
-    # engram=(5,), worker_aux=(6,), api_server=(7, 8, 9), leaving 15..16 idle.
+    # engram=(5, 7), worker_aux=(6,), api_server=(8, 9), leaving 15..16 idle.
     plan_10 = cpu_affinity.partition_cpu_affinity(
         allowed={5, 6, 7, 8, 9, 15, 16, 17, 18, 19},
         sysfs_root=tmp_path,
@@ -195,9 +197,9 @@ def test_partition_gb10_multi_node_default_isolates_cluster1_l3(
     assert plan_10.proxy_cpus == (19,)
     assert plan_10.worker_main_cpus == (18,)
     assert plan_10.engine_core_cpus == (17,)
-    assert plan_10.engram_cpus == (5, 7, 8, 9)
+    assert plan_10.engram_cpus == (5, 7)
     assert plan_10.worker_aux_cpus == (6,)
-    assert plan_10.api_server_cpus == (7, 8, 9)
+    assert plan_10.api_server_cpus == (8, 9)
 
 
 def test_opt_out_aux_efficiency_preserves_nccl_proxy_threads_on_a725(
@@ -283,13 +285,13 @@ def test_pp2_dual_roce_proxy_reserves_dedicated_cluster1_core(
     assert plan.worker_main_cpus == (18,)
     assert plan.engine_core_cpus == (17,)
     assert plan.pp_proxy_cpus == (16,)
-    assert plan.engram_cpus == (5, 6, 7, 8)
-    assert plan.api_server_cpus == (6, 7, 8, 9)
+    assert plan.engram_cpus == (5, 6)
+    assert plan.api_server_cpus == (7, 8, 9)
     assert plan.worker_aux_cpus == (0, 1, 2, 3, 4)
     assert plan.compile_cpus == (5, 6, 7, 8, 9, 15, 18)
     assert cpu_affinity.os.environ[cpu_affinity.ENV_SPARKNET_PROXY_CPU] == "19"
     assert cpu_affinity.os.environ[cpu_affinity.ENV_SPARKNET_PP_PROXY_CPU] == "16"
-    assert cpu_affinity.os.environ[cpu_affinity.ENV_ENGRAM_CPU_AFFINITY] == "5-8"
+    assert cpu_affinity.os.environ[cpu_affinity.ENV_ENGRAM_CPU_AFFINITY] == "5-6"
 
     task_dir = tmp_path / "pp2_tasks"
     for tid, comm in [
@@ -311,7 +313,7 @@ def test_pp2_dual_roce_proxy_reserves_dedicated_cluster1_core(
     assert calls[300] == {18}
     assert calls[301] == {19}
     assert calls[302] == {16}
-    assert calls[303] == {5, 6, 7, 8}
+    assert calls[303] == {5, 6}
     assert calls[304] == {0, 1, 2, 3, 4}
     assert calls[305] == {0, 1, 2, 3, 4}
     assert applied["sparknet-p2p:302"] == (16,)
@@ -337,9 +339,9 @@ def test_tp1_local_uniproc_claims_prime_core_19_and_isolates_16mb_l3(
     assert plan.proxy_cpus == ()
     assert plan.worker_main_cpus == (19,)
     assert plan.engine_core_cpus == (18,)
-    assert plan.engram_cpus == (5, 7, 8, 9)
+    assert plan.engram_cpus == (5, 7)
     assert plan.worker_aux_cpus == (6,)
-    assert plan.api_server_cpus == (7, 8, 9)
+    assert plan.api_server_cpus == (8, 9)
     assert plan.compile_cpus == (5, 6, 7, 8, 9, 15, 16, 17, 19)
 
 
@@ -412,7 +414,7 @@ def test_startup_to_serving_lifecycle_torch_threads_and_helpers(
     )
     assert calls[500] == {5, 6, 7, 8, 9, 15, 16, 18}
     assert calls[501] == {19}
-    assert calls[502] == {5, 6, 7, 8}
+    assert calls[502] == {5, 6}
     assert calls[503] == {6}
     assert calls[504] == {0, 1, 2, 3, 4}
     assert calls[505] == {15}
@@ -463,10 +465,10 @@ def test_startup_to_serving_lifecycle_torch_threads_and_helpers(
         cpu_affinity.apply_role_cpu_affinity(
             "api_server", sysfs_root=sysfs, task_root=tmp_path / "no-task"
         )
-        == (6, 7, 8, 9)
+        == (7, 8, 9)
     )
-    assert torch_thread_calls[-1] == 4
-    assert cpu_affinity.os.environ["OMP_NUM_THREADS"] == "4"
+    assert torch_thread_calls[-1] == 3
+    assert cpu_affinity.os.environ["OMP_NUM_THREADS"] == "3"
 
     assert (
         cpu_affinity.apply_role_cpu_affinity(
@@ -530,8 +532,8 @@ def test_asymmetric_l3_inverted_clusters_select_largest_l3(
     assert plan_inv.proxy_cpus == (9,)
     assert plan_inv.worker_main_cpus == (8,)
     assert plan_inv.engine_core_cpus == (7,)
-    assert plan_inv.engram_cpus == (15, 16, 17, 18)
-    assert plan_inv.api_server_cpus == (16, 17, 18, 19)
+    assert plan_inv.engram_cpus == (15, 16)
+    assert plan_inv.api_server_cpus == (17, 18, 19)
     assert plan_inv.worker_aux_cpus == (10, 11, 12, 13, 14)
 
 
@@ -590,8 +592,8 @@ def test_openmp_wait_policy_and_thread_counts_are_right_sized(
     assert cpu_affinity.os.environ["OMP_NUM_THREADS"] == "1"
 
     # 2. Inherited container OMP_NUM_THREADS=8 is clamped down per role so
-    # EngineCore (1 core), APIServer (4 cores), and Supervisor never spawn 8 threads.
-    for role, expected in (("engine_core", "1"), ("api_server", "4"), ("supervisor", "1")):
+    # EngineCore (1 core), APIServer (3 cores), and Supervisor never spawn 8 threads.
+    for role, expected in (("engine_core", "1"), ("api_server", "3"), ("supervisor", "1")):
         cpu_affinity._AUTO_OMP_NUM_THREADS = None
         monkeypatch.setenv("OMP_NUM_THREADS", "8")
         monkeypatch.delenv("OMP_WAIT_POLICY", raising=False)
@@ -610,7 +612,7 @@ def test_openmp_wait_policy_and_thread_counts_are_right_sized(
         "api_server", sysfs_root=sysfs, task_root=tmp_path / "no-task"
     )
     assert cpu_affinity.os.environ["OMP_WAIT_POLICY"] == "ACTIVE"
-    assert cpu_affinity.os.environ["OMP_NUM_THREADS"] == "4"
+    assert cpu_affinity.os.environ["OMP_NUM_THREADS"] == "3"
 
     cpu_affinity._AUTO_OMP_NUM_THREADS = None
     monkeypatch.setenv("OMP_NUM_THREADS", "2")

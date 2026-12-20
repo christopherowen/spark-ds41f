@@ -7,7 +7,7 @@
   "set": {
     "upstreams_config": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
     "environment": {
-      "SPARKNET_ROCE_DIRECT_MESH_MB": "224",
+      "SPARKNET_ROCE_DIRECT_MESH_MB": "416",
       "VLLM_DISABLE_PYNCCL": "1",
       "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
       "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "16777216",
@@ -47,7 +47,8 @@
       }
     },
     "sizing": {
-      "renderer_num_workers": "auto"
+      "renderer_num_workers": "auto",
+      "max_num_batched_tokens": 15488
     },
     "sink": {
       "enabled": true,
@@ -60,6 +61,10 @@
       "backend": "spark_nvme",
       "capacity_gb": 64,
       "min_offload_tokens": 4096
+    },
+    "turbo": true,
+    "ced": {
+      "prefix_extend": true
     }
   }
 }

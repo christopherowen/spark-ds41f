@@ -611,7 +611,7 @@ class DSparkSpeculator(DFlashSpeculator):
         # (value, index) and two slack columns (used for shard runner-up
         # (second_value, second_index) when top-2 branch tracking is enabled):
         # 16-byte rows, which the one-shot all-gather writes in place.
-        self._greedy_shard_pairs = torch.empty(
+        self._greedy_shard_pairs = torch.zeros(
             (self.max_num_reqs, 4), dtype=torch.float32, device=device
         )
         self.draft_runner_up_tokens = torch.zeros_like(self.draft_tokens)

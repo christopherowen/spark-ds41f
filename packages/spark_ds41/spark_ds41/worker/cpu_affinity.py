@@ -562,29 +562,40 @@ def partition_cpu_affinity(
             # - ipc_cpus -> dedicated Cluster-1 X925 (15,), sharing the 16 MiB L3
             #   with Worker_TP* (18) and EngineCore (17) for WorkerAsyncOutp & ZMQbg/IO
             # - worker_aux_cpus -> Cluster-0 A725 efficiency cores (0..4)
-            # - engram_cpus -> 4 Cluster-0 X925 P-cores (5..8) for the 4 parallel
-            #   engram-reader io_uring lanes (completely outside Cluster 1's L3!)
-            # - api_server_cpus -> dedicated Cluster-0 X925 (6..9), keeping all 4
-            #   threads on 3.9 GHz P-cores and completely outside Cluster 1's 16 MiB L3!
+            # - engram_cpus -> disjoint Cluster-0 X925 P-cores (5..6) for Disk
+            #   Engram io_uring lanes (completely outside Cluster 1's L3!)
+            # - api_server_cpus -> disjoint Cluster-0 X925 P-cores (7..9) for
+            #   API server & renderer workers, avoiding c=32 TTFT jitter when
+            #   Disk Engram is active.
             worker_aux_cpus = tuple(aux_eff_cpus)
-            engram_cpus = cluster0_fast_cpus[:4]
-            if len(cluster0_fast_cpus) >= 2:
+            if len(cluster0_fast_cpus) >= 5:
+                engram_cpus = cluster0_fast_cpus[:2]
+                api_server_cpus = cluster0_fast_cpus[2:]
+                if cluster1_extra:
+                    ipc_cpus = (cluster1_extra[0],)
+            elif len(cluster0_fast_cpus) >= 2:
+                engram_cpus = cluster0_fast_cpus[:1]
                 api_server_cpus = cluster0_fast_cpus[1:]
                 if cluster1_extra:
                     ipc_cpus = (cluster1_extra[0],)
             else:
+                engram_cpus = cluster0_fast_cpus[:1]
                 api_server_cpus = cluster1_extra or cluster0_fast_cpus
         elif use_eff_aux and not aux_eff_cpus and len(cluster0_fast_cpus) >= 3:
             # Fast-only container (`tp1` or `--cpuset-cpus=5-9,15-19`):
             # Keep Cluster 1's 16 MiB L3 isolated for serving (`worker_main`,
             # `engine_core`, `proxy`, and `ipc_cpus` on spare Cluster-1 core 15) and
-            # partition Cluster-0 X925 (5..9) cleanly into:
-            # - engram_cpus = (5, 7, 8, 9) (4 parallel io_uring lanes, off worker_aux)
+            # partition Cluster-0 X925 (5..9) into disjoint roles:
+            # - engram_cpus = (5, 7) (or (5,) if < 5 Cluster-0 P-cores)
             # - worker_aux_cpus = (6,)
-            # - api_server_cpus = (7, 8, 9)
-            engram_cpus = (cluster0_fast_cpus[0],) + cluster0_fast_cpus[2:5]
+            # - api_server_cpus = (8, 9) (or (7, ...) if < 5 Cluster-0 P-cores)
             worker_aux_cpus = (cluster0_fast_cpus[1],)
-            api_server_cpus = cluster0_fast_cpus[2:]
+            if len(cluster0_fast_cpus) >= 5:
+                engram_cpus = (cluster0_fast_cpus[0], cluster0_fast_cpus[2])
+                api_server_cpus = cluster0_fast_cpus[3:]
+            else:
+                engram_cpus = (cluster0_fast_cpus[0],)
+                api_server_cpus = cluster0_fast_cpus[2:]
             if cluster1_extra:
                 ipc_cpus = (cluster1_extra[0],)
         else:
