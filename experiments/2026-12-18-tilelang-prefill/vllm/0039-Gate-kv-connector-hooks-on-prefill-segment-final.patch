@@ -115,7 +115,7 @@ index 7a1d245d1..d8c4128f4 100644
                          if ubatch_state is not None:
                              assert self.ubatch_runner is not None
                              model_output = self.ubatch_runner.run(
-@@ -2998,7 +3007,15 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -2998,7 +3007,19 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
              ):
                  self.layer_progress._suppress_hook = False
  
@@ -126,6 +126,10 @@ index 7a1d245d1..d8c4128f4 100644
 +            if getattr(self.kv_connector, "_pending_load_kwargs", None) is not None:
 +                self.kv_connector._start_load_kv()
 +            self.kv_connector.finish_forward()
++            base_conn = getattr(self.kv_connector, "kv_connector", None)
++            if base_conn is not None and hasattr(base_conn, "clear_connector_metadata"):
++                base_conn.clear_connector_metadata()
++        elif kv_meta is not None:
 +            base_conn = getattr(self.kv_connector, "kv_connector", None)
 +            if base_conn is not None and hasattr(base_conn, "clear_connector_metadata"):
 +                base_conn.clear_connector_metadata()

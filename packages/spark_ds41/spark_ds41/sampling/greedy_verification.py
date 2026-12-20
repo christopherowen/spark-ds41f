@@ -268,7 +268,7 @@ def sampled_rejection_sample_from_shards(
     dead_row_cut: torch.Tensor | None = None,
     kernel_steps: int | None = None,
     apply_temperature: bool = False,
-    coupled: bool = True,
+    coupled: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Shard-local block verification and resampling for batches containing
     sampled (``temperature > 0``) requests without gathering full-vocabulary
@@ -324,7 +324,7 @@ def sampled_rejection_sample_and_alternates_from_shards(
     dead_row_cut: torch.Tensor | None = None,
     kernel_steps: int | None = None,
     apply_temperature: bool = False,
-    coupled: bool = True,
+    coupled: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Single-collective shard-local block verification, resampling, and
     without-replacement sink alternates."""

@@ -5,7 +5,7 @@
     "shape": "tp1"
   },
   "set": {
-    "upstreams_config": "experiments/2026-12-20-tp1-tp2-1m-kv-prefill/upstreams.lock.json",
+    "upstreams_config": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
     "expert_offload": {
       "global_slots": 5660,
       "lookahead_topk": 4
@@ -15,9 +15,9 @@
       "dead_rows_tau": 0.35
     },
     "container": {
-      "image": "spark-ds41f:exp-tilelang-prefill-r13f2",
+      "image": "spark-ds41f:exp-tilelang-prefill-r13i",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "b7dde33ce4f853ddedeb34c60438a83db0b326ce577ab14a382359efaf610e02",
+        "local.spark-ds41f.spark_ds41.tree": "b8e17238c31132cc55bedde4958fa421307cc893abdd1fb3171e1565e784cc9a",
         "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
         "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
         "local.spark-ds41f.vllm.tree": "752363268b387633edd516ab1cbefae72fb3c562"

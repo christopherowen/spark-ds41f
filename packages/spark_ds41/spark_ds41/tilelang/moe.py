@@ -8029,6 +8029,14 @@ class MoeExpertsV41Plan:
             or self.max_rows * self.topk >= self.prefill_min_routes
         )
 
+    def _prefill_tier_reachable(self) -> bool:
+        if not self._has_prefill_tiles():
+            return False
+        return not (
+            bool(self.tall_dispatch)
+            and TALL_PREFILL_ROWS * self.topk <= self.prefill_min_routes
+        )
+
     def _has_swiglu_fusion(self) -> bool:
         return (
             self.narrow_codes
@@ -8114,7 +8122,7 @@ class MoeExpertsV41Plan:
         out = list(self.decode_dispatch.values())
         if self._has_mid_tiles():
             out.extend(self.dispatch.values())
-        if self._has_prefill_tiles():
+        if self._prefill_tier_reachable():
             out.extend(self.prefill_dispatch.values())
         out.extend(self.tall_dispatch.values())
         return tuple(out)
@@ -8144,7 +8152,7 @@ class MoeExpertsV41Plan:
             tiers.append(("late_", self.decode_block_M, True, 0))
         if self._has_mid_tiles():
             tiers.append(("mid_", self.block_M, True, mid_swizzle))
-        if self._has_prefill_tiles():
+        if self._prefill_tier_reachable():
             tiers.append(
                 ("prefill_", self.prefill_block_M, True, self.prefill_swizzle_panel)
             )
@@ -8279,19 +8287,30 @@ class MoeExpertsV41Plan:
                     TALL_BLOCK_M,
                     **tall_gu_opts,
                 )
-            fn, args, opts = kernels["prefill_down"]
-            assert args[-1] == self.prefill_block_M
             tall_down_opts = {
-                **opts,
+                **config,
+                **(
+                    {"swizzle_panel": self.prefill_swizzle_panel}
+                    if self.prefill_swizzle_panel
+                    else {}
+                ),
+                **({"strip_N": self.strip_cols} if self.num_strips > 1 else {}),
                 "num_stages": 2,
                 "threads": 256,
                 "route_output": True,
+                "trigger_after_loop": True,
             }
             if self._tall_down_block_N == 256:
                 tall_down_opts["block_N"] = 256
                 tall_down_opts["eviction_policy"] = "evict_first"
             kernels["tall_down"] = prepare.call(
-                fn, *args[:-1], TALL_BLOCK_M, **tall_down_opts
+                _grouped_fp8_fp4_gemm,
+                hidden,
+                inter,
+                1,
+                False,
+                TALL_BLOCK_M,
+                **tall_down_opts,
             )
         bands = self._default_bands
         l2_bands = self._l2_ticket_bands
@@ -8317,7 +8336,7 @@ class MoeExpertsV41Plan:
                     kernels["mid_down_banded"] = prepare.call(
                         fn, *args, **{**opts, "n_bands": bands}
                     )
-            if self._has_prefill_tiles():
+            if self._prefill_tier_reachable():
                 fn, args, opts = kernels["prefill_down"]
                 banded_opts = {k: v for k, v in opts.items() if k != "strip_N"}
                 kernels["prefill_down_banded"] = prepare.call(
@@ -8375,7 +8394,7 @@ class MoeExpertsV41Plan:
                     a_evict=None,
                     slot_map=self.slot_map,
                 )
-            if self._has_prefill_tiles() and self.prefill_block_M in (
+            if self._prefill_tier_reachable() and self.prefill_block_M in (
                 16,
                 32,
                 48,
@@ -9010,8 +9029,7 @@ class MoeExpertsV41Plan:
             exc_data2 = dummy_exc
 
         if (
-            2 <= rows <= 16
-            and not callable(shared)
+            (2 <= rows <= 3 or (2 <= rows <= 16 and not callable(shared)))
             and self.has_mega_decode_1bit
             and hasattr(self, "decode_mega_1bit")
         ):
@@ -9954,7 +9972,13 @@ class MoeExpertsV41Plan:
             sh_buf = (
                 shared
                 if shared is not None
-                else y_buf.view(-1)[: rows * self.hidden].view(rows, self.hidden)
+                else (
+                    y_buf.view(-1)[: rows * self.hidden].view(rows, self.hidden)
+                    if y_buf.numel() >= rows * self.hidden
+                    else torch.empty(
+                        (rows, self.hidden), dtype=y_buf.dtype, device=dev
+                    )
+                )
             )
 
             dev_idx = dev.index if dev.index is not None else torch.cuda.current_device()

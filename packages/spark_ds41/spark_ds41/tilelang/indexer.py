@@ -5355,6 +5355,23 @@ class IndexerV41Plan:
             )
         )
 
+    def peak_scratch_specs(self, max_rows: int) -> tuple[tuple, ...]:
+        """Scratch spec tuples covering both ``max_rows`` and, when ``max_rows``
+        crosses into BlockMax pruning, the largest un-pruned row count below it
+        so ``WorkspaceManager`` never grows after memory profiling."""
+        out = [self.scratch_specs(max_rows)]
+        if self._should_use_blockmax(max_rows) and max_rows > 1:
+            r_prev = min(
+                max_rows - 1,
+                max(
+                    _BLOCKMAX_DECODE_MIN_ROWS - 1,
+                    (_BLOCKMAX_DECODE_MIN_CELLS - 1) // self.width,
+                ),
+            )
+            if r_prev >= 1 and not self._should_use_blockmax(r_prev):
+                out.append(self.scratch_specs(r_prev))
+        return tuple(out)
+
     def scratch_specs(self, rows):
         if self._should_use_blockmax(rows):
             specs = [

@@ -586,9 +586,8 @@ def test_tile_height_follows_routes_per_expert():
     assert calls["mid_gate_up"][2]["block_M"] == 32
     assert calls["mid_gate_up"][2]["block_N"] == 384
     assert "prefill_swiglu" not in calls
-    assert calls["prefill_gate_up"][0].__name__ == "moe_ws_gate_up_fused_96"
-    assert calls["prefill_gate_up"][2]["block_M"] == 64
-    assert calls["prefill_gate_up"][2]["block_N"] == 384
+    assert "prefill_gate_up" not in calls
+    assert "prefill_down" not in calls
     assert calls["tall_gate_up"][0].__name__ == "moe_ws_gate_up_fused_96"
     assert calls["tall_gate_up"][2]["block_M"] == 96
     assert calls["tall_gate_up"][2]["block_N"] == 384

@@ -287,7 +287,11 @@ class DeepseekV41TileLangAttention(DeepseekV4Attention):
             )
         overlap_specs = self._decode_overlap_workspace_specs(self.DECODE_CHUNK)
         self._scratch_reservations = (
-            *(plan.scratch_specs(chunks[mode]) for mode, plan in index.items()),
+            *(
+                specs
+                for mode, plan in index.items()
+                for specs in plan.peak_scratch_specs(chunks[mode])
+            ),
             *((overlap_specs,) if overlap_specs else ()),
             *mla_reservations,
         )

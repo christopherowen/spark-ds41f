@@ -2578,6 +2578,7 @@ class SparkModelRunnerMixin:
                 <= step_draft_steps
             ):
                 kernel_steps = step_draft_steps
+            fast_coupled = hasattr(self.speculator, "_coupled_temperature")
             fast_sampled, fast_num_sampled = sampled_rejection_sample_from_shards(
                 local_logits=fast_local,
                 draft_sampled=fast_draft_sampled,
@@ -2596,6 +2597,7 @@ class SparkModelRunnerMixin:
                 dead_row_cut=fast_dead_cut,
                 kernel_steps=kernel_steps,
                 apply_temperature=fast_apply_temp,
+                coupled=fast_coupled,
             )
             fast_num_sampled, fast_num_rejected = get_num_sampled_and_rejected(
                 fast_num_sampled,
@@ -3141,6 +3143,7 @@ class SparkModelRunnerMixin:
                 if sink_obj is not None and getattr(sink_obj, "rejection", False)
                 else 0
             )
+            dummy_coupled = hasattr(self.speculator, "_coupled_temperature")
             for steps in dict.fromkeys(
                 (num_draft_steps, self.rejection_sampler.num_speculative_steps)
                 if num_draft_steps > 0
@@ -3163,6 +3166,7 @@ class SparkModelRunnerMixin:
                     tp_size,
                     kernel_steps=steps,
                     apply_temperature=True,
+                    coupled=dummy_coupled,
                 )
                 if sink_alts > 0:
                     sampled_rejection_sample_and_alternates_from_shards(
@@ -3183,6 +3187,7 @@ class SparkModelRunnerMixin:
                         num_alternates=sink_alts,
                         kernel_steps=steps,
                         apply_temperature=True,
+                        coupled=dummy_coupled,
                     )
             sample_tokens_from_shards(
                 local_logits,

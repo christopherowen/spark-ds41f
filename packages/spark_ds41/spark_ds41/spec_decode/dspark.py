@@ -305,6 +305,10 @@ class DSparkSpeculator(DFlashSpeculator):
         self._coupled_temperature = torch.zeros(
             self.max_num_reqs, dtype=torch.float32, device=device
         )
+        self._coupled_temperature_cpu = torch.zeros(
+            self.max_num_reqs, dtype=torch.float32, pin_memory=True
+        )
+        self._has_coupled_temp = False
         self._dynamic_max_wide_reqs = min(_DYNAMIC_MAX_WIDE_REQS, self.max_num_reqs)
         self._slot_accept_streak = np.zeros(self.max_num_reqs, dtype=np.int32)
         self._slot_wide_draft = np.zeros(self.max_num_reqs, dtype=np.bool_)
@@ -799,6 +803,7 @@ class DSparkSpeculator(DFlashSpeculator):
         temp_gpu = getattr(getattr(states, "temperature", None), "gpu", None)
         if temp_gpu is None:
             self._coupled_temperature.zero_()
+            self._has_coupled_temp = False
             return
         use_coupled = (
             not isinstance(sampler, GPUWatermarkSampler)
@@ -811,25 +816,42 @@ class DSparkSpeculator(DFlashSpeculator):
                 use_coupled = False
         if not use_coupled:
             self._coupled_temperature.zero_()
+            self._has_coupled_temp = False
             return
         n = min(self._coupled_temperature.shape[0], temp_gpu.shape[0])
-        self._coupled_temperature[:n].copy_(temp_gpu[:n])
-        if idx_np is not None:
-            ctrl_flags = getattr(
+        temp_np = getattr(getattr(states, "temperature", None), "np", None)
+        ctrl_flags = (
+            getattr(
                 sampler,
                 "needs_full_vocab_logits_processing",
                 getattr(sampler, "needs_non_temperature_logits_processing", None),
             )
-            if ctrl_flags is not None:
-                ctrl_mask = ctrl_flags[idx_np]
-                if np.any(ctrl_mask):
-                    ctrl_slots = idx_np[ctrl_mask]
-                    ctrl_gpu = torch.as_tensor(
-                        ctrl_slots,
-                        dtype=torch.int64,
-                        device=self._coupled_temperature.device,
-                    )
-                    self._coupled_temperature.index_fill_(0, ctrl_gpu, 0.0)
+            if idx_np is not None
+            else None
+        )
+        has_ctrl = ctrl_flags is not None and bool(np.any(ctrl_flags[idx_np]))
+        if temp_np is not None and has_ctrl:
+            masked = np.array(temp_np[:n], dtype=np.float32, copy=True)
+            masked[idx_np[ctrl_flags[idx_np]]] = 0.0
+            self._coupled_temperature_cpu[:n].copy_(torch.from_numpy(masked))
+            self._coupled_temperature[:n].copy_(
+                self._coupled_temperature_cpu[:n], non_blocking=True
+            )
+            self._has_coupled_temp = bool(np.any(masked[idx_np] > 0.0))
+        else:
+            self._coupled_temperature[:n].copy_(temp_gpu[:n])
+            if has_ctrl:
+                ctrl_slots = idx_np[ctrl_flags[idx_np]]
+                ctrl_gpu = torch.as_tensor(
+                    ctrl_slots,
+                    dtype=torch.int64,
+                    device=self._coupled_temperature.device,
+                )
+                self._coupled_temperature.index_fill_(0, ctrl_gpu, 0.0)
+            if temp_np is not None and idx_np is not None:
+                self._has_coupled_temp = bool(np.any(temp_np[idx_np] > 0.0))
+            else:
+                self._has_coupled_temp = True
 
     @property
     def tp_invariant_confidence(self) -> bool:
@@ -1247,7 +1269,9 @@ class DSparkSpeculator(DFlashSpeculator):
                             self._markov_conf_weight if has_embed else None,
                             self.draft_runner_up_tokens[:num_reqs, i],
                             margins_buf[:, i],
-                            self._top2_branch_margin,
+                            0.0
+                            if getattr(self, "_has_coupled_temp", False)
+                            else self._top2_branch_margin,
                             self._top2_branch_weight,
                         )
                         if use_top2
