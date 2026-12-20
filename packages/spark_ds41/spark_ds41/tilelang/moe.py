@@ -8800,7 +8800,7 @@ class MoeExpertsV41Plan:
         if stripped:
             bf16_cols = self.strip_cols if fused else max(self.strip_cols, 2 * inter)
             strip_min_routes = (
-                min(self.prefill_min_routes, self.tall_min_routes)
+                min(self.prefill_min_routes, TALL_PREFILL_ROWS * self.topk)
                 if self.tall_dispatch
                 else self.prefill_min_routes
             )

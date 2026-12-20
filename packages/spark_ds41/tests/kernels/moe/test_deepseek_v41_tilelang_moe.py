@@ -941,7 +941,7 @@ def test_grouped_gemm_emits_requested_prefill_swizzle(intermediate, stage):
             factory, args, kwargs = calls[f"{prefix}{stage}"]
             source = factory(*args, **kwargs).get_kernel_source()
             if stage == "gate_up" and prefix == "tall_":
-                want = 6
+                want = 4 if ws_n_blocks == 3 else 8
             elif stage == "gate_up" and prefix == "prefill_" and ws_n_blocks == 3:
                 want = 8
             else:
