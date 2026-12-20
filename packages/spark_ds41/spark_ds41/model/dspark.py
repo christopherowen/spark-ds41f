@@ -1488,10 +1488,15 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
         *,
         top2: bool = False,
         reverse: bool = False,
+        idx_map: torch.Tensor | None = None,
+        sample_pos: torch.Tensor | None = None,
+        temperature: torch.Tensor | None = None,
+        seeds: torch.Tensor | None = None,
     ) -> None:
         """Screen ``approx_base_step + markov_embed @ mxfp8(markov_w2)^T`` and
         dual-exact rescore top-16 candidates against 12-bit packed BF16
-        ``lm_head`` + ``markov_w2`` into ``pairs``."""
+        ``lm_head`` + ``markov_w2`` into ``pairs``. When sampling state is
+        supplied, nonzero-temperature requests use coupled keyed Gumbel-Max."""
         assert self.lm_head is not None
         from spark_ds41.tilelang.vocab import (
             drafter_mxfp8_markov_rescore_greedy_pairs,
@@ -1509,6 +1514,10 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
             out=pairs,
             top2=top2,
             reverse=reverse,
+            idx_map=idx_map,
+            sample_pos=sample_pos,
+            temperature=temperature,
+            seeds=seeds,
         )
 
     def apply_markov_bias_topk(

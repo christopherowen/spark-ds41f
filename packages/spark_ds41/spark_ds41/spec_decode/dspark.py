@@ -302,6 +302,7 @@ class DSparkSpeculator(DFlashSpeculator):
         self._base_draft_steps = min(
             _DYNAMIC_BASE_DRAFT_STEPS, self.num_speculative_steps
         )
+        self._coupled_temperature = torch.zeros_like(self.temperature)
         self._dynamic_max_wide_reqs = min(_DYNAMIC_MAX_WIDE_REQS, self.max_num_reqs)
         self._slot_accept_streak = np.zeros(self.max_num_reqs, dtype=np.int32)
         self._slot_wide_draft = np.zeros(self.max_num_reqs, dtype=np.bool_)
@@ -774,10 +775,59 @@ class DSparkSpeculator(DFlashSpeculator):
             sink_events=sink_events,
         )
         self._observe_dynamic_draft_streak(input_batch, num_sampled)
+        self._update_coupled_temperature(input_batch, sampler)
         if isinstance(sampler, GPUWatermarkSampler):
             self.prepare_watermarking(sampler, input_batch.idx_mapping)
         if self.draft_logits is not None:
             self.draft_logits.prepare_propose()
+
+    def _update_coupled_temperature(self, input_batch: Any, sampler: Any) -> None:
+        """Populate ``self._coupled_temperature`` for coupled keyed Gumbel-Max drafting.
+
+        Pure-temperature requests carry their temperature so DSpark shares the
+        exact per-(seed, pos, vocab) Philox Gumbel noise with target shard
+        verification (KL=0). Greedy (T=0) and requests with non-temperature
+        controls (top_p/top_k/penalties/logprobs/watermarks/fp64) stay at 0.0.
+        """
+        if not hasattr(self, "_coupled_temperature"):
+            return
+        from vllm.v1.watermarking.gpu_sampler import GPUWatermarkSampler
+
+        states = getattr(sampler, "sampling_states", None)
+        temp_gpu = getattr(getattr(states, "temperature", None), "gpu", None)
+        if temp_gpu is None:
+            self._coupled_temperature.zero_()
+            return
+        use_coupled = (
+            not isinstance(sampler, GPUWatermarkSampler)
+            and not getattr(sampler, "use_fp64_gumbel", False)
+            and self.draft_logits is None
+        )
+        idx_np = getattr(input_batch, "idx_mapping_np", None)
+        if use_coupled and idx_np is not None and hasattr(sampler, "get_logprobs_dims"):
+            if sampler.get_logprobs_dims(idx_np) is not None:
+                use_coupled = False
+        if not use_coupled:
+            self._coupled_temperature.zero_()
+            return
+        n = min(self._coupled_temperature.shape[0], temp_gpu.shape[0])
+        self._coupled_temperature[:n].copy_(temp_gpu[:n])
+        if idx_np is not None:
+            ctrl_flags = getattr(
+                sampler,
+                "needs_full_vocab_logits_processing",
+                getattr(sampler, "needs_non_temperature_logits_processing", None),
+            )
+            if ctrl_flags is not None:
+                ctrl_mask = ctrl_flags[idx_np]
+                if np.any(ctrl_mask):
+                    ctrl_slots = idx_np[ctrl_mask]
+                    ctrl_gpu = torch.as_tensor(
+                        ctrl_slots,
+                        dtype=torch.int64,
+                        device=self._coupled_temperature.device,
+                    )
+                    self._coupled_temperature.index_fill_(0, ctrl_gpu, 0.0)
 
     @property
     def tp_invariant_confidence(self) -> bool:
@@ -1137,6 +1187,7 @@ class DSparkSpeculator(DFlashSpeculator):
                 use_top2 = self._enable_top2_branch
                 pairs = self._greedy_shard_pairs[:num_reqs]
                 if use_accel_markov:
+                    coupled_temp = getattr(self, "_coupled_temperature", None)
                     self.model.accelerated_markov_greedy_pairs_local(
                         markov_embed,
                         accel_norm_3d[:, i],
@@ -1144,6 +1195,10 @@ class DSparkSpeculator(DFlashSpeculator):
                         pairs,
                         top2=use_top2,
                         reverse=bool(i & 1),
+                        idx_map=idx_map[:, i] if coupled_temp is not None else None,
+                        sample_pos=sample_pos[:, i] if coupled_temp is not None else None,
+                        temperature=coupled_temp,
+                        seeds=self.seeds if coupled_temp is not None else None,
                     )
                 elif use_screened_markov:
                     self.model.screened_markov_greedy_pairs_local(

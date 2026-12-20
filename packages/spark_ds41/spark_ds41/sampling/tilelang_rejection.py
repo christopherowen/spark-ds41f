@@ -1998,6 +1998,7 @@ def prepare_shard_packet_streaming_kernel(
         num_speculative_steps: T.int32,
         apply_temperature: T.int32,
         vocab_start: T.int32,
+        coupled: T.int32,
     ):
         with T.Kernel(rows, blocks, threads=_THREADS) as (t, blk):
             T.import_source(_HEADER)
@@ -2268,9 +2269,9 @@ def prepare_shard_packet_streaming_kernel(
                                     T.sync_threads()
                 else:
                     # Sampled path (temp != 0):
-                    # Pass 1: block maximum (only needed on active verification rows).
+                    # Pass 1: block maximum (only needed for classical 1-hot rejection).
                     m_blk = T.alloc_var(T.float32, init=-T.infinity(T.float32))
-                    if row_active != 0:
+                    if (row_active != 0) & (coupled == 0):
                         for r in T.unroll(n_chunks):
                             idx0 = r * (_THREADS * run) + run * tx
                             col0 = blk * STATS_BLOCK + idx0
@@ -2313,7 +2314,8 @@ def prepare_shard_packet_streaming_kernel(
                         (t == end - 1) | (draft < 0), local_pos, dead_row_cut, lo, cut
                     )
                     masked_draft = T.alloc_var(
-                        T.int64, init=T.if_then_else(~ended, draft, T.int64(-1))
+                        T.int64,
+                        init=T.if_then_else((~ended) & (coupled == 0), draft, T.int64(-1)),
                     )
                     seed_val = T.alloc_var(
                         T.int64,
@@ -2355,7 +2357,7 @@ def prepare_shard_packet_streaming_kernel(
                                 val = T.call_extern(
                                     "float32", "vllm_div_full", val, temp
                                 )
-                            if row_active != 0:
+                            if (row_active != 0) & (coupled == 0):
                                 total[0] = T.call_extern(
                                     "float32",
                                     "vllm_add",
@@ -2446,7 +2448,7 @@ def prepare_shard_packet_streaming_kernel(
                                         cv = nv
                                         ci = ni
 
-                    if row_active != 0:
+                    if (row_active != 0) & (coupled == 0):
                         _block_reduce(total, partial_sum, tx, "vllm_add")
                         _block_reduce(ties, partial_ties, tx, "vllm_add")
                         if tx == 0:
@@ -2702,6 +2704,7 @@ def prepare_shard_packet_kernel(
         num_speculative_steps: T.int32,
         apply_temperature: T.int32,
         vocab_start: T.int32,
+        coupled: T.int32,
     ):
         with T.Kernel(rows, blocks, threads=_THREADS) as (t, blk):
             T.import_source(_HEADER)
@@ -2922,7 +2925,9 @@ def prepare_shard_packet_kernel(
                 masked_draft = T.alloc_var(
                     T.int64,
                     init=T.if_then_else(
-                        (temp != T.float32(0)) & (~ended), draft, T.int64(-1)
+                        (temp != T.float32(0)) & (~ended) & (coupled == 0),
+                        draft,
+                        T.int64(-1),
                     ),
                 )
                 if temp != T.float32(0):
@@ -3038,6 +3043,7 @@ def prepare_shard_packet(
     num_candidates: int,
     dead_row_cut: torch.Tensor | None = None,
     apply_temperature: bool = False,
+    coupled: bool = False,
 ) -> None:
     if logits.shape[0] == 0 or cu_num_logits.shape[0] <= 1:
         return
@@ -3074,6 +3080,7 @@ def prepare_shard_packet(
         int(num_speculative_steps),
         int(apply_temperature),
         int(vocab_start),
+        1 if coupled else 0,
     )
 
 
@@ -3125,6 +3132,7 @@ def verify_and_finish_shard_kernel(
         pos: T.Tensor((pos_len,), pos_dtype),
         dead_row_cut: T.Tensor((cut_len,), T.int32),
         vocab: T.int32,
+        coupled: T.int32,
     ):
         with T.Kernel(reqs, threads=threads) as req:
             T.import_source(_HEADER)
@@ -3235,17 +3243,26 @@ def verify_and_finish_shard_kernel(
                 ),
             )
 
-            best[0] = T.if_then_else(T.isnan(maximum), -T.infinity(T.float32), maximum)
+            use_coupled_row = (coupled != 0) & (temp != T.float32(0))
+            cand0_val = T.alloc_var(T.float32, init=-T.infinity(T.float32))
+            if in_row & use_coupled_row:
+                cand0_val = gathered_packet[row, b_clamped * block_stride + 4]
+            match_val = T.if_then_else(use_coupled_row, cand0_val, maximum)
+            best[0] = T.if_then_else(T.isnan(match_val), -T.infinity(T.float32), match_val)
             best_index[0] = block
             for distance in _distances(lanes):
                 _exchange(best, best_index, other, other_index, distance)
             target = T.alloc_var(T.int64, init=T.int64(0))
-            if live & (temp == T.float32(0)):
-                target = T.cast(
-                    gathered_packet[
-                        row, T.min(best_index[0], blocks - 1) * block_stride + 2
-                    ],
-                    T.int64,
+            if live & ((temp == T.float32(0)) | (coupled != 0)):
+                tok_col = T.if_then_else(
+                    use_coupled_row,
+                    T.min(best_index[0], blocks - 1) * block_stride + 4 + num_candidates,
+                    T.min(best_index[0], blocks - 1) * block_stride + 2,
+                )
+                target = T.if_then_else(
+                    best[0] == -T.infinity(T.float32),
+                    T.int64(0),
+                    T.cast(gathered_packet[row, tok_col], T.int64),
                 )
 
             word = _randint_at(
@@ -3290,7 +3307,8 @@ def verify_and_finish_shard_kernel(
 
             if tx == 0:
                 greedy = T.alloc_var(
-                    T.int32, init=T.cast(temp == T.float32(0), T.int32)
+                    T.int32,
+                    init=T.cast((temp == T.float32(0)) | (coupled != 0), T.int32),
                 )
                 accepted = T.alloc_var(T.int64, init=T.int64(0))
                 verifying = T.alloc_var(T.int32, init=1)
@@ -3600,6 +3618,7 @@ def _run_verify_and_resample_from_shards(
     sampled: torch.Tensor | None = None,
     num_sampled: torch.Tensor | None = None,
     alternates: torch.Tensor | None = None,
+    coupled: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
     num_reqs = cu_num_logits.shape[0] - 1
     num_logits, shard_vocab = target_logits.shape
@@ -3640,6 +3659,7 @@ def _run_verify_and_resample_from_shards(
         num_candidates=num_candidates,
         dead_row_cut=dead_row_cut,
         apply_temperature=apply_temperature,
+        coupled=coupled,
     )
 
     if tp_size > 1 and all_gather_fn is not None:
@@ -3693,6 +3713,7 @@ def _run_verify_and_resample_from_shards(
             pos.contiguous(),
             num_sampled if dead_row_cut is None else dead_row_cut.contiguous(),
             int(vocab_size),
+            1 if coupled else 0,
         )
     return sampled, num_sampled, alternates
 
@@ -3721,6 +3742,7 @@ def verify_and_resample_from_shards(
     local_pairs: torch.Tensor | None = None,
     sampled: torch.Tensor | None = None,
     num_sampled: torch.Tensor | None = None,
+    coupled: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Shard-local block verification and resampling in a single collective
     round-trip without all-gathering full-vocabulary logits."""
@@ -3751,6 +3773,7 @@ def verify_and_resample_from_shards(
         num_alternates=0,
         sampled=sampled,
         num_sampled=num_sampled,
+        coupled=coupled,
     )
     return out_sampled, out_num_sampled
 
@@ -3774,6 +3797,7 @@ def verify_resample_and_alternates_from_shards(
     dead_row_cut: torch.Tensor | None = None,
     kernel_steps: int | None = None,
     apply_temperature: bool = False,
+    coupled: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Single-collective shard-local block verification, resampling, and
     without-replacement sink alternates."""
@@ -3797,6 +3821,7 @@ def verify_resample_and_alternates_from_shards(
         kernel_steps=kernel_steps,
         apply_temperature=apply_temperature,
         num_alternates=num_alternates,
+        coupled=coupled,
     )
     assert out_alternates is not None
     return out_sampled, out_num_sampled, out_alternates

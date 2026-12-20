@@ -6953,6 +6953,11 @@ __device__ __forceinline__ void vllm_drafter_rescore_1cand(
     const int* __restrict__ off_mw,
     const int* __restrict__ cand_idx_buf,
     float* __restrict__ exact_score_buf,
+    const int* __restrict__ idx_map, int64_t idx_stride,
+    const int64_t* __restrict__ sample_pos, int64_t pos_stride,
+    const float* __restrict__ temperature,
+    const int64_t* __restrict__ seeds,
+    int vocab_start,
     int row, int k, int lane) {
   const int col = __ldg(cand_idx_buf + (long long)row * TOPK + k);
   float total = -INFINITY;
@@ -6970,6 +6975,16 @@ __device__ __forceinline__ void vllm_drafter_rescore_1cand(
         total = __bfloat162float(__float2bfloat16(s_lm + s_mw));
       } else {
         total = s_lm + s_mw;
+      }
+      const int st = __ldg(idx_map + (long long)row * idx_stride);
+      if (st >= 0) {
+        const float t_val = __ldg(temperature + st);
+        if (t_val != 0.0f) {
+          const long long sd = __ldg(seeds + st);
+          const long long p = __ldg(sample_pos + (long long)row * pos_stride) - 1LL;
+          const unsigned int wseed = vllm_randint64(sd, p);
+          total = vllm_drafter_apply_gumbel(total, t_val, wseed, vocab_start + col);
+        }
       }
     }
   }
@@ -7389,6 +7404,44 @@ def drafter_mxfp4_lm_head_pp256_kernel(
     return vocab_drafter_mxfp4_lm_pp256
 
 
+def _drafter_gumbel_header() -> str:
+    """Shared Philox + exact PTX Gumbel-Max noise helper matching target verification."""
+    from spark_ds41.sampling.tilelang_sampling import _HEADER as _SAMPLING_HEADER
+
+    return (
+        _SAMPLING_HEADER
+        + r"""
+__device__ __forceinline__ float vllm_drafter_apply_gumbel(
+    float logit, float temp, unsigned int word_seed, int global_col) {
+  if (temp == 0.0f) return logit;
+  if (temp != 1.0f) logit = vllm_div_full(logit, temp);
+  const unsigned int w = vllm_randint32(word_seed, global_col);
+  return vllm_gumbel_score(logit, w);
+}
+"""
+    )
+
+
+def _drafter_default_gumbel_inputs(
+    markov_w2: nn.Module,
+    rows: int,
+    device: torch.device,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Inert sampling tensors (idx_map=-1 -> temp=0) when callers omit Gumbel state."""
+    bufs = getattr(markov_w2, "_drafter_default_gumbel_bufs", None)
+    if bufs is None or bufs[0].device != device or bufs[0].shape[0] < rows:
+        cap = max(rows, 256)
+        bufs = (
+            torch.full((cap,), -1, dtype=torch.int32, device=device),
+            torch.zeros((cap,), dtype=torch.int64, device=device),
+            torch.zeros((1,), dtype=torch.float32, device=device),
+            torch.zeros((1,), dtype=torch.int64, device=device),
+        )
+        markov_w2._drafter_default_gumbel_bufs = bufs
+    retain_cuda_graph_capture_resource(bufs)
+    return bufs[0][:rows], bufs[1][:rows], bufs[2], bufs[3]
+
+
 @tilelang.jit(
     pass_configs={
         tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
@@ -7405,8 +7458,7 @@ def drafter_mxfp8_markov_partials_kernel(
     tiles_per_cta: int = 4,
 ):
     """Fused in-CTA BF16->MXFP8 cast + MXFP8 Markov W2 GEMM + approx-base add +
-    register tile-argmax partials, amortizing the activation cast across
-    ``tiles_per_cta`` output tiles with tile-major scales and L2 ping-pong (0 spills)."""
+    optional coupled keyed Gumbel-Max noise + register tile-argmax partials."""
     assert K == 256 and block_K == 128 and N_pad % block_N == 0
     sf_words = K // 128
     num_tiles = N_pad // block_N
@@ -7415,7 +7467,10 @@ def drafter_mxfp8_markov_partials_kernel(
     warps_n = (threads // 32) // (1 if block_M == 16 else 2)
     M = T.dynamic("M")
     N_base = T.dynamic("N_base")
+    temp_len, seed_len = T.dynamic("temp_len, seed_len")
     base_stride = T.dynamic("base_stride", "int64")
+    idx_stride, pos_stride = T.dynamic("idx_stride, pos_stride", "int64")
+    gumbel_header = _drafter_gumbel_header()
 
     @T.prim_func
     def vocab_drafter_mxfp8_markov_partials(
@@ -7425,13 +7480,20 @@ def drafter_mxfp8_markov_partials_kernel(
         Base: T.StridedTensor((M, N_base), (base_stride, 1), T.bfloat16),
         partial_vals: T.Tensor((M, num_tiles), T.float32),
         partial_idxs: T.Tensor((M, num_tiles), T.int32),
+        idx_map: T.StridedTensor((M,), (idx_stride,), T.int32),
+        sample_pos: T.StridedTensor((M,), (pos_stride,), T.int64),
+        temperature: T.Tensor((temp_len,), T.float32),
+        seeds: T.Tensor((seed_len,), T.int64),
         vocab: T.int32,
+        vocab_start: T.int32,
         reverse: T.int32,
     ):
         with T.Kernel(grid_x, T.ceildiv(M, block_M), threads=threads) as (gx_raw, by):
             pdl.chain()
             gx = T.if_then_else(reverse != 0, grid_x - 1 - gx_raw, gx_raw)
-            T.import_source(_GREEDY_HEADER + "\n" + _DRAFTER_IN_CTA_CAST_HEADER)
+            T.import_source(
+                gumbel_header + "\n" + _GREEDY_HEADER + "\n" + _DRAFTER_IN_CTA_CAST_HEADER
+            )
             A_lin = T.alloc_shared((block_M, K), T.float8_e4m3fn)
             SFA_all = T.alloc_shared((block_M, sf_words), T.uint32)
             A0_shared = T.alloc_shared((block_M, block_K), T.float8_e4m3fn)
@@ -7442,8 +7504,19 @@ def drafter_mxfp8_markov_partials_kernel(
             SFB_shared = T.alloc_shared((block_N, 1), T.uint32)
             smem_v = T.alloc_shared((block_M * warps_n,), T.float32)
             smem_i = T.alloc_shared((block_M * warps_n,), T.int32)
+            s_temp = T.alloc_shared((block_M,), T.float32)
+            s_wseed = T.alloc_shared((block_M,), T.uint32)
             C_local = T.alloc_fragment((block_M, block_N), T.float32)
             tx = T.get_thread_binding()
+
+            if tx < block_M:
+                r_row = T.min(by * block_M + tx, M - 1)
+                st = idx_map[r_row]
+                st_safe = T.max(st, 0)
+                s_temp[tx] = T.if_then_else(st >= 0, temperature[st_safe], T.float32(0))
+                sd = T.if_then_else(st >= 0, seeds[st_safe], T.int64(0))
+                p_val = sample_pos[r_row] - T.int64(1)
+                s_wseed[tx] = T.call_extern("uint32", "vllm_randint64", sd, p_val)
 
             T.call_extern(
                 "handle",
@@ -7487,7 +7560,15 @@ def drafter_mxfp8_markov_partials_kernel(
                     for i, j in T.Parallel(block_M, block_N):
                         row = T.min(by * block_M + i, M - 1)
                         col = T.min(bx * block_N + j, N_base - 1)
-                        C_local[i, j] = T.Cast(T.float32, Base[row, col]) + C_local[i, j]
+                        val = T.Cast(T.float32, Base[row, col]) + C_local[i, j]
+                        C_local[i, j] = T.call_extern(
+                            "float32",
+                            "vllm_drafter_apply_gumbel",
+                            val,
+                            s_temp[i],
+                            s_wseed[i],
+                            vocab_start + col,
+                        )
                     T.call_extern(
                         "handle",
                         "vllm_vocab_tile_argmax_clocal",
@@ -7549,9 +7630,12 @@ def drafter_dual_exact_rescore_cand_kernel(
     M = T.dynamic("M")
     E_lm = T.dynamic("E_lm")
     E_mw = T.dynamic("E_mw")
+    temp_len, seed_len = T.dynamic("temp_len, seed_len")
     x_stride = T.dynamic("x_stride", "int64")
+    idx_stride, pos_stride = T.dynamic("idx_stride, pos_stride", "int64")
     lm_bytes = K_lm + K_lm // 2
     mw_bytes = K_mw + K_mw // 2
+    rescore_header = _drafter_gumbel_header() + "\n" + _DRAFTER_DUAL_EXACT_RESCORE_HEADER
 
     @T.prim_func
     def vocab_drafter_rescore_cand(
@@ -7565,10 +7649,15 @@ def drafter_dual_exact_rescore_cand_kernel(
         off_mw: T.Tensor((N + 1,), T.int32),
         cand_idx: T.Tensor((M, topk), T.int32),
         exact_score: T.Tensor((M, topk), T.float32),
+        idx_map: T.StridedTensor((M,), (idx_stride,), T.int32),
+        sample_pos: T.StridedTensor((M,), (pos_stride,), T.int64),
+        temperature: T.Tensor((temp_len,), T.float32),
+        seeds: T.Tensor((seed_len,), T.int64),
+        vocab_start: T.int32,
     ):
         with T.Kernel(topk, M, threads=32) as (k, row):
             pdl.chain()
-            T.import_source(_DRAFTER_DUAL_EXACT_RESCORE_HEADER)
+            T.import_source(rescore_header)
             tx = T.get_thread_binding()
             T.call_extern(
                 "handle",
@@ -7579,6 +7668,11 @@ def drafter_dual_exact_rescore_cand_kernel(
                 T.address_of(W_mw[0, 0]), T.address_of(exc_mw[0]), T.address_of(off_mw[0]),
                 T.address_of(cand_idx[0, 0]),
                 T.address_of(exact_score[0, 0]),
+                T.address_of(idx_map[0]), idx_stride,
+                T.address_of(sample_pos[0]), pos_stride,
+                T.address_of(temperature[0]),
+                T.address_of(seeds[0]),
+                vocab_start,
                 row, k, tx,
             )
 
@@ -7837,9 +7931,18 @@ def drafter_mxfp8_markov_rescore_greedy_pairs(
     out: torch.Tensor | None = None,
     top2: bool = False,
     reverse: bool = False,
+    idx_map: torch.Tensor | None = None,
+    sample_pos: torch.Tensor | None = None,
+    temperature: torch.Tensor | None = None,
+    seeds: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Drafter-only MXFP8 Markov screening + Dual-Exact Top-16 packed-BF16
-    rescore into ``pairs`` ``(top1_val, global_top1_idx[, top2_val, global_top2_idx])``."""
+    rescore into ``pairs`` ``(top1_val, global_top1_idx[, top2_val, global_top2_idx])``.
+
+    When ``idx_map`` / ``sample_pos`` / ``temperature`` / ``seeds`` are passed,
+    nonzero-temperature requests add keyed Gumbel-Max noise matching target
+    verification (greedy ``temp == 0`` stays bit-exact).
+    """
     if not markov_embed.is_contiguous():
         markov_embed = markov_embed.contiguous()
     if x_step.stride(-1) != 1:
@@ -7848,6 +7951,15 @@ def drafter_mxfp8_markov_rescore_greedy_pairs(
         approx_base_step = approx_base_step.contiguous()
     w_mw_q, w_mw_sf, num_tiles = markov_w2._drafter_mxfp8_mw_weights
     rows = markov_embed.shape[0]
+    if (
+        idx_map is None
+        or sample_pos is None
+        or temperature is None
+        or seeds is None
+    ):
+        idx_map, sample_pos, temperature, seeds = _drafter_default_gumbel_inputs(
+            markov_w2, rows, markov_embed.device
+        )
     pair_width = 4 if top2 else 2
     partial_vals, partial_idxs, pairs = _vocab_greedy_buffers(
         markov_w2,
@@ -7865,7 +7977,12 @@ def drafter_mxfp8_markov_rescore_greedy_pairs(
         approx_base_step,
         partial_vals,
         partial_idxs,
+        idx_map,
+        sample_pos,
+        temperature,
+        seeds,
         int(vocab),
+        int(vocab_start),
         1 if reverse else 0,
     )
     cand_idx, exact_score = _drafter_rescore_buffers(
@@ -7887,6 +8004,11 @@ def drafter_mxfp8_markov_rescore_greedy_pairs(
         markov_w2.weight_row_offsets,
         cand_idx,
         exact_score,
+        idx_map,
+        sample_pos,
+        temperature,
+        seeds,
+        int(vocab_start),
     )
     markov_w2.tilelang_drafter_pick_top2(
         cand_idx,

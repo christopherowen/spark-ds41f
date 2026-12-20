@@ -300,6 +300,7 @@ def sampled_rejection_sample_from_shards(
         dead_row_cut=dead_row_cut,
         kernel_steps=kernel_steps,
         apply_temperature=apply_temperature,
+        coupled=True,
     )
 
 
@@ -354,6 +355,7 @@ def sampled_rejection_sample_and_alternates_from_shards(
         dead_row_cut=dead_row_cut,
         kernel_steps=kernel_steps,
         apply_temperature=apply_temperature,
+        coupled=True,
     )
 
 
