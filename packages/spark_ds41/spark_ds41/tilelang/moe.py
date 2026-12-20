@@ -5243,6 +5243,7 @@ def _w2_fused_combine_1bit_impl(
     threads: int = 128,
     direct_roce_spec=None,
     slot_map: bool = False,
+    packed_b: bool = False,
 ):
     """Shared implementation for ``w2_fused_combine_1bit`` and ``w2_fused_combine_1bit_roce``."""
     block_K = FP4_TMA_K
@@ -5317,7 +5318,10 @@ def _w2_fused_combine_1bit_impl(
         with T.Kernel(n_slabs, tiles, threads=threads) as (bx, t):
             T.import_source(header)
             A_shared = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
-            B_shared = T.alloc_shared((stages, block_N, block_K), T.float4_e2m1fn)
+            B_shared = T.alloc_shared(
+                (stages, block_N, block_K),
+                T.float4_e2m1fn if packed_b else T.float4_e2m1_unpacked,
+            )
             SFA_shared = T.alloc_shared((stages, block_M, 1), T.uint32)
             SFB_shared = T.alloc_shared((stages, block_N, 1), T.uint32)
             SFC1 = T.alloc_shared((stages, block_N // 2), T.uint8)
@@ -5933,6 +5937,7 @@ def w2_fused_combine_1bit(
     num_stages: int = 2,
     threads: int = 128,
     slot_map: bool = False,
+    packed_b: bool = False,
 ):
     """Decode W2 + deterministic 0-ULP fused combine + lossless 1-bit & CSR scale codes (2 CTAs/SM)."""
     return _w2_fused_combine_1bit_impl(
@@ -5945,6 +5950,7 @@ def w2_fused_combine_1bit(
         threads,
         direct_roce_spec=None,
         slot_map=slot_map,
+        packed_b=packed_b,
     )
 
 
@@ -5965,6 +5971,7 @@ def w2_fused_combine_1bit_roce(
     num_stages: int = 2,
     threads: int = 128,
     slot_map: bool = False,
+    packed_b: bool = False,
 ):
     """Decode W2 + deterministic 0-ULP fused combine writing directly to SparkNet's send[seq & 1] slot + doorbell."""
     return _w2_fused_combine_1bit_impl(
@@ -5977,6 +5984,7 @@ def w2_fused_combine_1bit_roce(
         threads,
         direct_roce_spec=direct_roce_spec,
         slot_map=slot_map,
+        packed_b=packed_b,
     )
 
 
@@ -5989,6 +5997,7 @@ def _mega_decode_moe_1bit_impl(
     swiglu_limit: float | None = 10.0,
     direct_roce_spec=None,
     slot_map: bool = False,
+    packed_b: bool = False,
 ):
     """Shared implementation for ``mega_decode_moe_1bit`` and ``mega_decode_moe_1bit_roce``."""
     block_M = 16
@@ -6103,7 +6112,10 @@ def _mega_decode_moe_1bit_impl(
             else:
                 pdl.chain()
             A_shared = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
-            B_shared = T.alloc_shared((stages, block_N, block_K), T.float4_e2m1fn)
+            B_shared = T.alloc_shared(
+                (stages, block_N, block_K),
+                T.float4_e2m1fn if packed_b else T.float4_e2m1_unpacked,
+            )
             SFA_shared = T.alloc_shared((stages, block_M, 1), T.uint32)
             SFA_w2 = T.alloc_shared((k_blocks_2, block_M, 1), T.uint32)
             SFB_shared = T.alloc_shared((stages, block_N, 1), T.uint32)
@@ -7248,6 +7260,7 @@ def mega_decode_moe_1bit(
         swiglu_limit,
         direct_roce_spec=None,
         slot_map=slot_map,
+        packed_b=packed_b,
     )
 
 
@@ -7279,6 +7292,7 @@ def mega_decode_moe_1bit_roce(
         swiglu_limit,
         direct_roce_spec=direct_roce_spec,
         slot_map=slot_map,
+        packed_b=packed_b,
     )
 
 

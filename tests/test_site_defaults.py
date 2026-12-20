@@ -195,7 +195,12 @@ class MissingLoraTest(unittest.TestCase):
         cluster = self.profile()
         self.assertEqual(
             spark.served_model_names(cluster),
-            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-turbo", "deepseek-v4.1-flash-ultra"],
+            [
+                "deepseek-v4.1-flash",
+                "deepseek-v4.1-flash-weightless",
+                "deepseek-v4.1-flash-turbo",
+                "deepseek-v4.1-flash-ultra",
+            ],
         )
 
     def test_with_the_directory_everywhere_nothing_changes(self) -> None:
@@ -209,13 +214,13 @@ class MissingLoraTest(unittest.TestCase):
         served, (warning,) = self.served(cluster, {"dgx2", "dgx3"})
         self.assertIsInstance(warning, spark.Warn)
         self.assertIn("LoRA adapter directory is not installed on dgx2, dgx3", warning)
-        self.assertIn("serves deepseek-v4.1-flash, deepseek-v4.1-flash-turbo only", warning)
+        self.assertIn("serves deepseek-v4.1-flash, deepseek-v4.1-flash-weightless, deepseek-v4.1-flash-turbo only", warning)
         self.assertIn("bin/spark doctor --download", warning)
         self.assertIn("hf download JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2", warning)
         self.assertNotIn("lora", served)
         self.assertEqual(
             spark.served_model_names(served),
-            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-turbo"],
+            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless", "deepseek-v4.1-flash-turbo"],
         )
         self.assertFalse(
             {"VLLM_DS41_LORA_DIR", "VLLM_DS41_LORA_MODEL", "VLLM_DS41_LORA_GENERATION_DEFAULTS"}

@@ -57,7 +57,7 @@ static void system_error(failure_t *failure, const char *operation) {
 #include "_row_plan.h"
 
 #define READER_CAPSULE "vllm.engram_rows.reader"
-#define ABI_VERSION 6
+#define ABI_VERSION 7
 
 /* Control block: 32-bit words in mapped host memory, one 64-byte line per writer. */
 #define CTRL_IDS_SEQ 0      /* the GPU stream: the step whose row IDs are on the host */
@@ -132,6 +132,7 @@ typedef struct {
      * queued or being read) is guarded by the queue's mutex, the rest by mutex. */
     bool started, closing, counted_active;
     unsigned pending;
+    uint32_t timeout_pause_depth; /* atomic: > 0 suspends wait_for_gpu's timeout clock */
     pthread_mutex_t mutex;
     uint64_t ids_timeout_ns, delay_ns;
     failure_t failure; /* the first failure; no step is read after it */
@@ -790,10 +791,14 @@ static failure_t read_rows(reader_t *reader, const char *ids, uint32_t count, bo
 /* --- worker ------------------------------------------------------------------ */
 
 /* Wait until the GPU has written ``target`` (or later) into control word ``word``: spin
- * for 200 us (a step the GPU is already on answers within it), then poll every 10 us. */
+ * for 200 us (a step the GPU is already on answers within it), then poll every 10 us.
+ * Elapsed time while ``timeout_pause_depth > 0`` (e.g. host or vision input preparation)
+ * does not count against ``ids_timeout_ns``. */
 static bool wait_for_gpu(reader_t *reader, int word, uint32_t target, failure_t *failure,
                          const char *what, const char *hint) {
     uint64_t start = now_ns();
+    uint64_t last = start;
+    uint64_t active_ns = 0;
     for (;;) {
         if (reached(__atomic_load_n(&reader->control[word], __ATOMIC_ACQUIRE), target))
             return true;
@@ -802,12 +807,17 @@ static bool wait_for_gpu(reader_t *reader, int word, uint32_t target, failure_t 
                      target);
             return false;
         }
-        if (now_ns() - start > reader->ids_timeout_ns) {
+        uint64_t now = now_ns();
+        if (__atomic_load_n(&reader->timeout_pause_depth, __ATOMIC_ACQUIRE) == 0 && now > last) {
+            active_ns += now - last;
+        }
+        last = now;
+        if (active_ns > reader->ids_timeout_ns) {
             snprintf(failure->message, sizeof(failure->message), "%s %u did not come within %.1f s: %s", what,
                      target, (double)reader->ids_timeout_ns * 1e-9, hint);
             return false;
         }
-        if (now_ns() - start > 200000) {
+        if (now - start > 200000) {
             struct timespec pause = {0, 10000};
             nanosleep(&pause, NULL);
         } else {
@@ -2033,6 +2043,29 @@ static PyObject *py_active_reader_count(PyObject *self, PyObject *args) {
     );
 }
 
+/* pause_timeout(reader): suspend wait_for_gpu's timeout clock (nestable). */
+static PyObject *py_pause_timeout(PyObject *self, PyObject *capsule) {
+    (void)self;
+    reader_t *reader = get_reader(capsule);
+    if (!reader) return NULL;
+    __atomic_add_fetch(&reader->timeout_pause_depth, 1u, __ATOMIC_ACQ_REL);
+    Py_RETURN_NONE;
+}
+
+/* resume_timeout(reader): resume wait_for_gpu's timeout clock after pause_timeout. */
+static PyObject *py_resume_timeout(PyObject *self, PyObject *capsule) {
+    (void)self;
+    reader_t *reader = get_reader(capsule);
+    if (!reader) return NULL;
+    uint32_t cur = __atomic_load_n(&reader->timeout_pause_depth, __ATOMIC_ACQUIRE);
+    while (cur > 0u) {
+        if (__atomic_compare_exchange_n(&reader->timeout_pause_depth, &cur, cur - 1u, false,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            break;
+    }
+    Py_RETURN_NONE;
+}
+
 static PyMethodDef methods[] = {
     {"reader", py_reader, METH_VARARGS, NULL},
     {"add", py_add, METH_VARARGS, NULL},
@@ -2041,6 +2074,8 @@ static PyMethodDef methods[] = {
     {"has_unknown", py_has_unknown, METH_O, NULL},
     {"submit", py_submit, METH_VARARGS, NULL},
     {"prefetch", py_prefetch, METH_VARARGS, NULL},
+    {"pause_timeout", py_pause_timeout, METH_O, NULL},
+    {"resume_timeout", py_resume_timeout, METH_O, NULL},
     {"status", py_status, METH_O, NULL},
     {"timeline", py_timeline, METH_O, NULL},
     {"demand_io_flag_ptr", py_demand_io_flag_ptr, METH_NOARGS, NULL},

@@ -7,8 +7,7 @@
   "set": {
     "upstreams_config": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
     "environment": {
-      "SPARKNET_ROCE_DIRECT_MESH_MB": "640",
-      "VLLM_DISABLE_PYNCCL": "1",
+      "VLLM_DISABLE_PYNCCL": "0",
       "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
       "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "16777216",
       "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "4194304",
@@ -51,6 +50,24 @@
     "ced": {
       "prefix_extend": true
     },
-    "ultra": true
+    "ultra": true,
+    "scheduler": {
+      "prefill_layer_segments": {
+        "enabled": false
+      }
+    },
+    "glp": {
+      "served_model_name": "deepseek-v4.1-flash-weightless",
+      "alpha": 0.75,
+      "repo": "msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40",
+      "revision": "551591433fca0920816fa1b7508518a468fa4f03",
+      "file": "glp.dsv41-flash-1214-GLP-40-L1-39.gguf",
+      "sha256": "b2864d11bd33bed2eb77109e8fc3cff7c463812d772dea4f22cfbaff618b4113",
+      "notes": "msuiche GLP spec-3 vector for v41-flash-1214 (39 layers L1-39, alpha_default 1.0). Served at alpha 0.75 after 7-point candidate-85 sweep (0.65..2.0): strongest dose with zero tool_gate derailments across T=0.0/0.3/1.0 and zero loop_cases DSML leaks.",
+      "generation_defaults": {
+        "temperature": 0.3,
+        "top_p": 0.95
+      }
+    }
   }
 }

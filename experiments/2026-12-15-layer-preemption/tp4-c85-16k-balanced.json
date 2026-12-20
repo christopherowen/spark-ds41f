@@ -1,0 +1,19 @@
+{
+  "notes": "candidate-85 16K balanced 3-segment preemption (boundaries=[8,14], max_interleave_steps=1)",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-85/tp4.json"
+  },
+  "set": {
+    "scheduler": {
+      "prefill_layer_segments": {
+        "enabled": true,
+        "min_tokens": 4096,
+        "boundaries": [
+          8,
+          14
+        ],
+        "max_interleave_steps": 1
+      }
+    }
+  }
+}

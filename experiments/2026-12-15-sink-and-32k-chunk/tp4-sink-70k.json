@@ -1,0 +1,13 @@
+{
+  "notes": "Issue #1420: sink rejection enabled on 1214 at threshold=70000 over candidate-84-r3",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-84/tp4.json"
+  },
+  "set": {
+    "sink": {
+      "enabled": true,
+      "rejection": true,
+      "threshold": 70000.0
+    }
+  }
+}

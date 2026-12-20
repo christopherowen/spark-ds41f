@@ -197,7 +197,7 @@ class TestNVMeSparseKVLevers(unittest.TestCase):
         self.assertIn("KV_SEG_MODE_SCATTER_2SEG", kv_c)
         self.assertIn("set_engram_active_flag", kv_c)
 
-        self.assertIn("#define ABI_VERSION 6", engram_c)
+        self.assertIn("#define ABI_VERSION 7", engram_c)
         self.assertIn("g_engram_active_readers", engram_c)
         self.assertIn("active_readers_flag_ptr", engram_c)
         self.assertIn("in_tail_pad", engram_c)

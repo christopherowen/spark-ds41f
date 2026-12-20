@@ -49,6 +49,9 @@ def _configure_tcp_keepalive(sock: Any) -> None:
         ("TCP_KEEPALIVE_IDLE", 10),
         ("TCP_KEEPALIVE_INTVL", 5),
         ("TCP_KEEPALIVE_CNT", 3),
+        ("HEARTBEAT_IVL", 5000),
+        ("HEARTBEAT_TIMEOUT", 30000),
+        ("HEARTBEAT_TTL", 30000),
     ):
         opt = getattr(zmq, opt_name, None)
         if opt is not None:
@@ -161,6 +164,17 @@ def install_headless_mq_watchdog() -> bool:
         if not callable(orig) or getattr(orig, "_spark_watchdog_wrapped", False):
             _INSTALLED = True
             return True
+
+        orig_init = getattr(MessageQueue, "__init__", None)
+        if callable(orig_init) and not getattr(orig_init, "_spark_heartbeat_wrapped", False):
+            def _wrapped_init(self, *args: Any, **kwargs: Any):
+                orig_init(self, *args, **kwargs)
+                rs = getattr(self, "remote_socket", None)
+                if rs is not None:
+                    _configure_tcp_keepalive(rs)
+
+            _wrapped_init._spark_heartbeat_wrapped = True  # type: ignore[attr-defined]
+            MessageQueue.__init__ = _wrapped_init  # type: ignore[method-assign]
 
         @classmethod  # type: ignore[misc]
         def _wrapped_create_from_handle(cls, *args: Any, **kwargs: Any):

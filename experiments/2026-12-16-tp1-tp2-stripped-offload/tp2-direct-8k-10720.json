@@ -1,0 +1,11 @@
+{
+  "notes": "candidate-85-r9 tp2-direct at 8K with 2-strip zero-skip slot-cache prefill, global_slots=10720 (+80 slots, 69.8% resident, >= 3.0 GiB floor), and fine3 layer preemption",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-85/tp2-direct.json"
+  },
+  "set": {
+    "expert_offload": {
+      "global_slots": 10720
+    }
+  }
+}

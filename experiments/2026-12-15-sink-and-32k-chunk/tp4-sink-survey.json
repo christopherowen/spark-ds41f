@@ -1,0 +1,13 @@
+{
+  "notes": "Issue #1420: detector-only survey on 1214 (threshold=20000, rejection=false) over candidate-84-r3",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-84/tp4.json"
+  },
+  "set": {
+    "sink": {
+      "enabled": true,
+      "rejection": false,
+      "threshold": 20000.0
+    }
+  }
+}

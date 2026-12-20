@@ -1,0 +1,20 @@
+{
+  "notes": "Layer-boundary prefill preemption A/B baseline: candidate-85 on tp4-ring at 16K batched tokens with scheduler.prefill_layer_segments.enabled=false",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-85/tp4.json"
+  },
+  "serve_options": {
+    "--max-num-batched-tokens": "16384",
+    "--long-prefill-token-threshold": "16192"
+  },
+  "set": {
+    "sp_prefill": {
+      "moe_slice_tokens": 32768
+    },
+    "scheduler": {
+      "prefill_layer_segments": {
+        "enabled": false
+      }
+    }
+  }
+}

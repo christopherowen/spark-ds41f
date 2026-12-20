@@ -1,0 +1,19 @@
+{
+  "notes": "tp2-direct config-only tuning (A1+A3+A4) on spark-ds41f:1214: row_cost=0.075, single_req_scale=1.45, dead_rows_tau=0.20, copy_drafts_max_drafts=23, lookahead_topk=4, global_slots=10240.",
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp2-direct"
+  },
+  "set": {
+    "speculative": {
+      "adaptive_verification_row_cost": 0.075,
+      "adaptive_verification_single_req_row_cost_scale": 1.45,
+      "copy_drafts_max_drafts": 23,
+      "dead_rows_tau": 0.2
+    },
+    "expert_offload": {
+      "global_slots": 10240,
+      "lookahead_topk": 4
+    }
+  }
+}

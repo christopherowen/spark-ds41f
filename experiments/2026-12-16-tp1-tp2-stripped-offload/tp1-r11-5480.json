@@ -1,0 +1,12 @@
+{
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-85/cluster.json",
+    "shape": "tp1"
+  },
+  "notes": "Candidate-85 r11 on tp1: 8K batched, fine3 preemption, memory trims, 5,480 global expert slots (+200 over r9, 35.7% resident).",
+  "set": {
+    "expert_offload": {
+      "global_slots": 5480
+    }
+  }
+}

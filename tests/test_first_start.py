@@ -396,16 +396,16 @@ class MissingLoraLiveTests(unittest.TestCase):
         (finding,), notes = self.live(self.without_lora, {"dgx3"})
         self.assertIsInstance(finding, spark.Warn)
         self.assertIn("LoRA adapter directory is not installed on dgx3", finding)
-        self.assertIn("serves deepseek-v4.1-flash, deepseek-v4.1-flash-turbo only", finding)
+        self.assertIn("serves deepseek-v4.1-flash, deepseek-v4.1-flash-weightless, deepseek-v4.1-flash-turbo only", finding)
         self.assertIn("bin/spark doctor --download", finding)
-        self.assertEqual([note.split(":")[0] for note in notes], ["kernel"])
+        self.assertEqual([note.split(":")[0] for note in notes], ["kernel", "GLP"])
 
     def test_an_engine_that_loaded_lora_before_dir_went_missing_is_one_warning(self):
         (finding,), notes = self.live(self.profile, {"dgx3"})
         self.assertIsInstance(finding, spark.Warn)
         self.assertIn("LoRA adapter directory is no longer on dgx3", finding)
         self.assertIn("nothing is wrong with the engine", finding)
-        self.assertEqual([note.split(":")[0] for note in notes], ["kernel"])
+        self.assertEqual([note.split(":")[0] for note in notes], ["kernel", "GLP"])
 
 
 class OutputOrderTests(unittest.TestCase):

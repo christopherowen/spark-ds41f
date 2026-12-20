@@ -1,0 +1,34 @@
+{
+  "notes": "candidate-85 unified 32K 2-layer preemption (boundaries=[2,4,6,8,10,12,14,16,18,20], max_interleave_steps=1, moe_slice_tokens=16384)",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-85/tp4.json"
+  },
+  "serve_options": {
+    "--max-num-batched-tokens": "32768",
+    "--long-prefill-token-threshold": "32576"
+  },
+  "set": {
+    "sp_prefill": {
+      "moe_slice_tokens": 16384
+    },
+    "scheduler": {
+      "prefill_layer_segments": {
+        "enabled": true,
+        "min_tokens": 4096,
+        "boundaries": [
+          2,
+          4,
+          6,
+          8,
+          10,
+          12,
+          14,
+          16,
+          18,
+          20
+        ],
+        "max_interleave_steps": 1
+      }
+    }
+  }
+}

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+from contextlib import contextmanager
 from typing import Any
 
 import numpy as np
@@ -160,6 +161,8 @@ class DeepseekV41ModelState(DefaultModelState):
         self._prefill_tokens: dict[str, np.ndarray] = {}
         self._host_engram_hash = None
         self._prefetched_engram_ids: tuple[tuple[Any, ...], np.ndarray] | None = None
+        self._mm_admit_in_step: bool = False
+        self._mm_admit_drain_before_stage: bool = False
         # GLP steering of the requests made to the steered model name: each
         # request state's mark, and the steering whose rows a step marks from them.
         self.steering = next(
@@ -355,10 +358,13 @@ class DeepseekV41ModelState(DefaultModelState):
 
     def add_request(self, req_index: int, new_req_data: NewRequestData) -> None:
         super().add_request(req_index, new_req_data)
-        if self.disk_engram_models and new_req_data.prefill_token_ids is not None:
-            tokens = np.asarray(new_req_data.prefill_token_ids, dtype=np.int32)
-            self._prefill_tokens[new_req_data.req_id] = tokens
-            self._prefetch_chunk0_engram(tokens, new_req_data.num_computed_tokens)
+        if self.disk_engram_models:
+            if new_req_data.prefill_token_ids is not None:
+                tokens = np.asarray(new_req_data.prefill_token_ids, dtype=np.int32)
+                self._prefill_tokens[new_req_data.req_id] = tokens
+                self._prefetch_chunk0_engram(tokens, new_req_data.num_computed_tokens)
+            if getattr(new_req_data, "mm_features", None):
+                self._mm_admit_in_step = True
         sampling = new_req_data.sampling_params
         if self.steered_requests is not None:
             steered = weightless.is_marked(sampling)
@@ -630,12 +636,85 @@ class DeepseekV41ModelState(DefaultModelState):
                         value.decoder.routing_mask = routing_mask
         return metadata
 
+    def _disk_engram_readers(self) -> list[Any]:
+        readers: list[Any] = []
+        for model in getattr(self, "disk_engram_models", ()):
+            for layer in model.layers[model.start_layer : model.end_layer]:
+                engram = getattr(layer, "engram", None)
+                if engram is None:
+                    continue
+                embed_tokens = getattr(engram, "embed_tokens", None)
+                disk_rows = getattr(embed_tokens, "disk_rows", None)
+                if disk_rows is not None:
+                    readers.append(disk_rows)
+        return readers
+
+    @contextmanager
+    def _suspend_disk_engram_timeouts(self):
+        readers = self._disk_engram_readers()
+        paused = []
+        try:
+            for reader in readers:
+                pause = getattr(reader, "pause_timeout", None)
+                if callable(pause):
+                    pause()
+                    paused.append(reader)
+            yield
+        finally:
+            for reader in reversed(paused):
+                resume = getattr(reader, "resume_timeout", None)
+                if callable(resume):
+                    resume()
+
+    def prepare_inputs_embeds(
+        self,
+        scheduled_encoder_inputs: dict[str, list[int]],
+        input_batch: InputBatch,
+        req_states: RequestState,
+    ) -> torch.Tensor:
+        if not getattr(self, "disk_engram_models", ()) or not scheduled_encoder_inputs:
+            return super().prepare_inputs_embeds(
+                scheduled_encoder_inputs, input_batch, req_states
+            )
+        with self._suspend_disk_engram_timeouts():
+            inputs_embeds = super().prepare_inputs_embeds(
+                scheduled_encoder_inputs, input_batch, req_states
+            )
+            # Retire vision-encoder GPU work (and any in-flight prior-step
+            # Engram gather) before prepare_inputs stages this step's Engram
+            # rows, so multi-image ViT execution is never charged against the
+            # reader's inter-step gather timeout (#1419).
+            if (
+                torch.cuda.is_initialized()
+                and not torch.cuda.is_current_stream_capturing()
+            ):
+                torch.cuda.current_stream(getattr(self, "device", None)).synchronize()
+            return inputs_embeds
+
     def prepare_inputs(
         self, input_batch: InputBatch, req_states: RequestState
     ) -> dict[str, torch.Tensor | None]:
         window = self.lookback_token_ids
         if window is not None:
             from spark_ds41.tilelang.lookback import gather_lookback
+
+            # When a prior step admitted a new multimodal request, drain its
+            # forward before staging the next step's Engram rows so slow peer
+            # payload delivery cannot trip the reader's inter-step gather bound.
+            if getattr(self, "_mm_admit_drain_before_stage", False):
+                self._mm_admit_drain_before_stage = False
+                if (
+                    self.disk_engram_models
+                    and torch.cuda.is_initialized()
+                    and not torch.cuda.is_current_stream_capturing()
+                ):
+                    with self._suspend_disk_engram_timeouts():
+                        torch.cuda.current_stream(
+                            getattr(self, "device", None)
+                        ).synchronize()
+            if getattr(self, "_mm_admit_in_step", False):
+                self._mm_admit_in_step = False
+                self._mm_admit_drain_before_stage = True
 
             # Queue disk Engram reads before super().prepare_inputs so NVMe I/O
             # overlaps host input prep and Layer 0. On segmented prefill steps
@@ -1262,6 +1341,8 @@ class DeepseekV41ModelState(DefaultModelState):
             self.lookback_token_ids.fill_(-1)
             model_inputs["lookback_token_ids"] = self.lookback_token_ids
         self._prefetched_engram_ids = None
+        self._mm_admit_in_step = False
+        self._mm_admit_drain_before_stage = False
         for model in self.disk_engram_models:
             model.prepare_dummy_engram(num_tokens)
         return model_inputs

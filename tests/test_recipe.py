@@ -1871,6 +1871,7 @@ class UltraAndLoRARecipeTest(unittest.TestCase):
                     self._served_names(cluster),
                     [
                         "deepseek-v4.1-flash",
+                        "deepseek-v4.1-flash-weightless",
                         "deepseek-v4.1-flash-turbo",
                         "deepseek-v4.1-flash-ultra",
                     ],

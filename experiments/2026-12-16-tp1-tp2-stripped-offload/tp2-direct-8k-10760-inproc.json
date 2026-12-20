@@ -1,0 +1,18 @@
+{
+  "notes": "candidate-85-r9 tp2-direct at 8K with global_slots=10760 + head-node RAM trim (VLLM_ENABLE_V1_MULTIPROCESSING=0, MALLOC_ARENA_MAX=2, renderer-num-workers=1)",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-85/tp2-direct.json"
+  },
+  "serve_options": {
+    "--renderer-num-workers": "1"
+  },
+  "set": {
+    "environment": {
+      "VLLM_ENABLE_V1_MULTIPROCESSING": "0",
+      "MALLOC_ARENA_MAX": "2"
+    },
+    "expert_offload": {
+      "global_slots": 10760
+    }
+  }
+}

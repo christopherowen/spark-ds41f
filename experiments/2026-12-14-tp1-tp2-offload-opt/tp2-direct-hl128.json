@@ -1,0 +1,11 @@
+{
+  "notes": "tp2-direct A/B arm: half_life=128 (vs 32) on spark-ds41f:tp1-tp2-opt-r8 to retain both prose and code hot working sets across domain switches.",
+  "extends": {
+    "config": "experiments/2026-12-14-tp1-tp2-offload-opt/tp2-direct-opt.json"
+  },
+  "set": {
+    "expert_offload": {
+      "half_life": 128
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "notes": "candidate-84 3-endpoint live LoRA smoke overlay (stock + weightless a=0.75 + synthetic non-looping PEFT LoRA)",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-84/tp4.json"
+  },
+  "set": {
+    "lora": {
+      "served_model_name": "deepseek-v4.1-flash-lora",
+      "path": "{home}/spark-lab/c84-test-lora"
+    }
+  }
+}

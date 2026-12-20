@@ -1,0 +1,11 @@
+{
+  "notes": "Issue #1423 A/B baseline: tp4-ring max_num_batched_tokens=16384 over candidate-84-r3",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-84/tp4.json"
+  },
+  "set": {
+    "sizing": {
+      "max_num_batched_tokens": 16384
+    }
+  }
+}
