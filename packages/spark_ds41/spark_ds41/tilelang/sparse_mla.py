@@ -3256,14 +3256,26 @@ class SparseMlaV41Plan:
             # Single-segment layers (e.g. SWA-only) have no K/V segments to split:
             # decode/split would write FP32 Partial to DRAM and launch a merge kernel
             # for one segment, which is strictly slower than single-kernel extend.
-            # Wide ranks (TP1 64 heads, TP2 32 heads) use compact 16-head split up
-            # to the 6-wave crossover (TP1 M<=4, TP2 M<=8), then single-wave compact
-            # 16-head extend (TP1 M=5..12, TP2 M=9..24) with zero Partial scratch
-            # before handing off to 32-head extend. Single-block TP3/TP4 ranks
-            # (heads 24/16) cross over to single-kernel fast extend at 2 waves
-            # (rows <= 19 on 48-SM GB10), saving 26-45% at M=20..28 with 0-ULP parity.
+            # For multi-segment layers, split-K decode stays strictly faster than
+            # extend up to higher row counts as segment count grows (since extend
+            # leaves most SMs idle while scanning all segments serially). These
+            # measured 0-ULP crossover schedules keep c1/c2 decode (M=6..16 on
+            # TP4/TP3) on split-K decode across topk=512..4096 while handing wide
+            # ranks (TP1 64H, TP2 32H) off to single-wave compact 16H extend.
             if segments <= 1:
                 decode_max_rows = 0
+            elif heads == 16 and head_blocks == 1:
+                base = 12 if segments <= 9 else (16 if segments <= 24 else 20)
+                decode_max_rows = max(1, round(base * sms / 48))
+            elif heads == 24 and head_blocks == 1:
+                base = 9 if segments <= 5 else 12
+                decode_max_rows = max(1, round(base * sms / 48))
+            elif use_extend_compact and heads == 32:
+                base = 8 if segments <= 5 else (10 if segments <= 12 else 12)
+                decode_max_rows = max(1, round(base * sms / 48))
+            elif use_extend_compact and heads == 64:
+                base = 4 if segments <= 5 else (5 if segments <= 12 else 6)
+                decode_max_rows = max(1, round(base * sms / 48))
             elif use_extend_compact:
                 decode_max_rows = (
                     6 * sms // (segments * tilelang.cdiv(heads, split_block_H))

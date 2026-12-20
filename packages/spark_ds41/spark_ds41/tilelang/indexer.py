@@ -249,7 +249,9 @@ def _make(kernel_call):
 
 
 _DECODE_SCORE_MAX_ROWS = 96
-_BLOCKMAX_MIN_ROWS = _DECODE_SCORE_MAX_ROWS + 1  # keep <=96 decode on R=3/4
+_BLOCKMAX_MIN_ROWS = _DECODE_SCORE_MAX_ROWS + 1  # keep short-context <=96 decode on R=3/4
+_BLOCKMAX_DECODE_MIN_ROWS = 6
+_BLOCKMAX_DECODE_MIN_CELLS = 4_194_304  # >=4M cells (e.g. M>=16@262K, M>=8@524K, M>=6@1M)
 _DECODE_SCORE_ROW_GROUP = 3
 _DECODE_SCORE_ROW_GROUP_ALT = 4
 _PREFILL_SCORE_ROW_GROUP = 4
@@ -5344,8 +5346,17 @@ class IndexerV41Plan:
             )
         return calls
 
+    def _should_use_blockmax(self, rows: int) -> bool:
+        return self._blockmax and (
+            rows >= _BLOCKMAX_MIN_ROWS
+            or (
+                rows >= _BLOCKMAX_DECODE_MIN_ROWS
+                and rows * self.width >= _BLOCKMAX_DECODE_MIN_CELLS
+            )
+        )
+
     def scratch_specs(self, rows):
-        if self._blockmax and rows >= _BLOCKMAX_MIN_ROWS:
+        if self._should_use_blockmax(rows):
             specs = [
                 ((rows, self.width), torch.bfloat16),  # scores
                 ((rows, self.topk), torch.bfloat16),  # selected values
@@ -5414,7 +5425,7 @@ class IndexerV41Plan:
             lengths,
             active,
         )
-        if self._blockmax and rows >= _BLOCKMAX_MIN_ROWS:
+        if self._should_use_blockmax(rows):
             block_max, super_blocks, super_values = buffers[2:5]
             bm_sel_n = len(self._bm_select.scratch_specs(rows))
             bm_sel_buffers = buffers[5 : 5 + bm_sel_n]

@@ -6682,7 +6682,7 @@ class PooledLayerSlotView:
             min(
                 96,
                 p.total_slots,
-                fair_share,
+                max(1, fair_share // 2),
             ),
         )
 
