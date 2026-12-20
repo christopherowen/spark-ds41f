@@ -1,0 +1,11 @@
+{
+  "notes": "Dev-mode (VLLM_SERVER_DEV_MODE=1) release-bench overlay extending tp4-switched-c64.json.",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp4-switched-c64.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}

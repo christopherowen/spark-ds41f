@@ -1,5 +1,5 @@
 {
-  "notes": "Pure-TileLang stack r13 on tp4-ring (dgx1..dgx4): fail-closed SparkNet RoCE-only (DirectMesh 544 MiB, VLLM_DISABLE_PYNCCL=1, 16 MiB max collective), drafts=5, page-aligned 18K prefill (mnbt=18624, lptt=18432), 64 GiB spark_nvme KV offload, two-tier BOS-cosine sink gate, ced.prefix_extend, turbo+ultra selectors.",
+  "notes": "Pure-TileLang stack r13 on tp4-ring (dgx1..dgx4): fail-closed SparkNet RoCE-only (DirectMesh 544 MiB, VLLM_DISABLE_PYNCCL=1, 16 MiB max collective), drafts=5, page-aligned 18K prefill (mnbt=18624, lptt=18432), 64 GiB spark_nvme KV offload, two-tier BOS-cosine sink gate, ced.prefix_extend, weightless+turbo+ultra selectors.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp4-ring"
@@ -22,9 +22,9 @@
       "grid": 4
     },
     "container": {
-      "image": "spark-ds41f:exp-tilelang-prefill-r13z4",
+      "image": "spark-ds41f:exp-tilelang-prefill-r13z6",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "620803f7c61fd430fbda243dd7ae5bafcf8b56770acb061ead5ad7fd8f5241fa",
+        "local.spark-ds41f.spark_ds41.tree": "fe5c13c6e9290b424f94c1a5ac7f38838d1ada0fc8e23cf76045d26b61906d4e",
         "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
         "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
         "local.spark-ds41f.vllm.tree": "b0122e7f309f1de6787af129ca44d980e2c34e45",

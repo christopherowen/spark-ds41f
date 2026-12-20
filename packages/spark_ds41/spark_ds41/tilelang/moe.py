@@ -2064,7 +2064,8 @@ def _grouped_fp8_fp4_gemm(
     block_K = FP4_TMA_K
     tail = K % block_K
     k_full = K // block_K
-    assert tail in (0, 64) and k_full >= 1, "K must be a multiple of 64, at least 128"
+    assert tail in (0, 64) and k_full >= 1
+    assert not (packed_b and tail > 0), "packed_b tail cp.async is not implemented", "K must be a multiple of 64, at least 128"
     assert N % block_N == 0, "N must be a multiple of block_N"
     assert threads >= 32 and threads % 32 == 0
     assert not route_output or (not gather and not fuse_swiglu)
@@ -5252,6 +5253,7 @@ def _w2_fused_combine_1bit_impl(
     tail = K % block_K
     k_full = K // block_K
     assert tail in (0, 64) and k_full >= 1
+    assert not (packed_b and tail > 0), "packed_b tail cp.async is not implemented"
     k_blocks = k_full + (tail > 0)
     n_slabs = N // slab_N
     sf_words = scale_words(K)
@@ -6015,6 +6017,7 @@ def _mega_decode_moe_1bit_impl(
     k_full_2 = I // block_K
     tail_2 = I % block_K
     assert k_blocks_13 >= 2 and k_full_2 >= 2 and tail_2 in (0, 64)
+    assert not (packed_b and tail_2 > 0), "packed_b tail cp.async is not implemented"
     k_blocks_2 = k_full_2 + (tail_2 > 0)
     sf_words_13 = scale_words(H)
     sf_words_2 = scale_words(I)
@@ -8528,9 +8531,10 @@ class MoeExpertsV41Plan:
                     slot_map=self.slot_map,
                 )
         if self.has_decode_1bit:
-            # 3-stage unpacked FP4 TMA pipelining hides cold-LPDDR5X latency on
-            # low-row decode (M=2..15), while 2-stage packed FP4 fits 2 CTAs/SM
-            # on M==1 and M>=16 where occupancy wins.
+            # 3-stage unpacked FP4 TMA pipelining (60.3 KiB, 1 CTA/SM) hides
+            # cold-LPDDR5X latency on low-row decode (M=2..15), while 2-stage
+            # unpacked FP4 (41.0 KiB, 2 CTAs/SM) wins on M==1 and M>=16 without
+            # packed-FP4 SMEM unpack overhead.
             kernels["decode_w13_1bit"] = prepare.call(
                 w13_fused_swiglu_1bit,
                 2 * inter,
@@ -8553,7 +8557,7 @@ class MoeExpertsV41Plan:
                 num_stages=2,
                 swiglu_limit=self.swiglu_limit,
                 slot_map=self.slot_map,
-                packed_b=True,
+                packed_b=False,
             )
             # Long-K TP1 (I=2304, 18 full 128-K blocks) benefits from 3-stage TMA
             # pipelining in w2_fused_combine_1bit (0 spills, 0-ULP); shorter-K ranks

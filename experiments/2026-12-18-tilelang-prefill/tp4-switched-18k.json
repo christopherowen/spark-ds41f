@@ -1,0 +1,14 @@
+{
+  "notes": "18K L2-aligned prefill chunk overlay (mnbt=18624, lptt=18432, DirectMesh 544 MiB) extending tp4-switched.json.",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp4-switched.json"
+  },
+  "set": {
+    "environment": {
+      "SPARKNET_ROCE_DIRECT_MESH_MB": "544"
+    },
+    "sizing": {
+      "max_num_batched_tokens": 18624
+    }
+  }
+}
