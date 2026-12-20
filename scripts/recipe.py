@@ -107,6 +107,9 @@ TURBO_SPECULATIVE_KEYS = frozenset({
     "think_relax_max_gap",
     "anti_repeat_window",
     "dead_rows_tau",
+    "gcouple_scale",
+    "cert_sampled",
+    "cert_max_rows",
 })
 TURBO_MOE_KEYS = frozenset({
     "enabled",
@@ -126,7 +129,12 @@ TURBO_KEYS = frozenset({
     "speculative",
     "moe",
 })
-TURBO_FORBIDDEN_ENV_PREFIXES = ("VLLM_DS41_TURBO", "SPARK_DS41F_TURBO")
+TURBO_FORBIDDEN_ENV_PREFIXES = (
+    "VLLM_DS41_TURBO",
+    "SPARK_DS41F_TURBO",
+    "SPARK_DS41F_GCOUPLE",
+    "SPARK_DS41F_CERT_",
+)
 SIZING_KEYS = ("max_model_len", "max_num_seqs", "max_num_batched_tokens", "kv_cache_memory_bytes",
                "prefix_cache_retention_interval")
 ADDITIONAL_FEATURE_KEYS = ("ced", "scheduler", "l2_prefetch", "expert_offload", "pipeline_parallel", "sink", "turbo")
@@ -874,6 +882,8 @@ def _validate_turbo_speculative(spec_cfg: object) -> dict[str, object]:
         spec_dict: dict[str, object] = {
             "relax_acceptance": spec_cfg,
             "dead_rows_tau": 0.30 if spec_cfg else None,
+            "gcouple_scale": 0.8 if spec_cfg else None,
+            "cert_sampled": spec_cfg,
         }
     elif isinstance(spec_cfg, dict):
         unknown = sorted(set(spec_cfg) - TURBO_SPECULATIVE_KEYS)
@@ -931,15 +941,44 @@ def _validate_turbo_speculative(spec_cfg: object) -> dict[str, object]:
         tau_val = float(raw_tau)
         tau = None if tau_val == 0.0 else tau_val
 
+    raw_gcouple = spec_dict.get("gcouple_scale", 0.8)
+    if raw_gcouple is None:
+        gcouple_scale: float | None = None
+    else:
+        if not _is_finite_number(raw_gcouple) or not (0.0 <= float(raw_gcouple) <= 2.0):
+            raise SystemExit(
+                "turbo.speculative.gcouple_scale must be a finite number in [0, 2.0] or null, "
+                f"got {raw_gcouple!r}"
+            )
+        gc_val = float(raw_gcouple)
+        gcouple_scale = None if gc_val == 0.0 else gc_val
+
+    cert_sampled = spec_dict.get("cert_sampled", True)
+    if not isinstance(cert_sampled, bool):
+        raise SystemExit(
+            "turbo.speculative.cert_sampled must be true or false, "
+            f"got {cert_sampled!r}"
+        )
+    cert_max_rows = spec_dict.get("cert_max_rows", 16)
+    if not _is_int(cert_max_rows) or not (1 <= cert_max_rows <= 128):
+        raise SystemExit(
+            "turbo.speculative.cert_max_rows must be an integer in [1, 128], "
+            f"got {cert_max_rows!r}"
+        )
+
     out: dict[str, object] = {
         "relax_acceptance": relax_acceptance,
         "relax_top_k": int(relax_top_k),
         "relax_max_gap": float(relax_max_gap),
         "think_relax_max_gap": float(think_relax_max_gap),
         "anti_repeat_window": int(anti_repeat_window),
+        "cert_sampled": cert_sampled,
+        "cert_max_rows": int(cert_max_rows),
     }
     if tau is not None:
         out["dead_rows_tau"] = tau
+    if gcouple_scale is not None:
+        out["gcouple_scale"] = gcouple_scale
     return out
 
 

@@ -14,8 +14,10 @@ requests.
   and `--additional-config["turbo"]`), request authentication and KV-cache block-hash
   isolation (`0041`), reduced default reasoning effort with zero-overhead host-gated
   `</think>` budget wrap-up, CUDA-graph-specialized decode MoE tail-expert pruning,
-  per-request speculative `dead_rows_tau` elevation, and guarded near-tie greedy
-  speculative verification.
+  per-request speculative `dead_rows_tau` elevation, guarded near-tie greedy
+  speculative verification, and `CERT=2` Cauchy-Schwarz screened Coupled Gumbel-Max
+  verification with `gcouple_scale` drafter temperature coupling for `T > 0` and
+  mixed `T == 0` / `T > 0` batches.
 
 ## Non-Disruption & Isolation Guarantees for Stock and Steered Models
 
@@ -47,10 +49,11 @@ requests.
   - Defaults `reasoning_effort` to `"low"` (or `"none"` -> `thinking=False` when
     configured) on chat and responses requests whenever the caller omitted explicit
     `reasoning_effort`, `thinking`, or template thinking flags.
-  - Enforces `thinking_token_budget` (default `512`) via host-gated 2-step pulsing of
+  - Enforces `thinking_token_budget` (default `512`) only when reasoning is active via
+    host-gated `max(2, len(reasoning_end_token_ids))`-step pulsing of
     `Sampler.set_forced_thinking_end` once generated tokens reach budget, keeping
-    `needs_logits_processing = False` (`0.0 us` sampler overhead) before budget and
-    immediately after `</think>` wrap-up.
+    `needs_logits_processing = False` (`0.0 us` sampler overhead) before budget, on
+    `reasoning_effort = "none"` requests, and immediately after `</think>` wrap-up.
 - **Decode MoE tail-expert pruning (`tilelang/turbo_moe.py`):**
   - Preserves all prefill chunks, early layers (`0..2`), and the final layer (`39`)
     at full top-6 routing.
@@ -68,6 +71,16 @@ requests.
     `<think>` or `relax_max_gap = 0.75` in answer text, is neither EOS nor inside a
     DSML tool call, and passes device-side 32-token bigram and 512-token trigram
     anti-repetition checks.
+- **Certified `CERT=2` Coupled Gumbel-Max screening & drafter coupling (`T > 0` & mixed batches):**
+  - Scales coupled drafter temperature on `turbo` `T > 0` slots by `1 / gcouple_scale`
+    (`gcouple_scale = 0.8`, leaving stock slots at `1.0`) so the 1-layer drafter's
+    coupled Philox Gumbel draws align with the 40-layer target while keeping exact
+    `KL = 0` target verification.
+  - Verifies mixed `T == 0` and `T > 0` batches containing `turbo` requests via
+    `CERT=2` Cauchy-Schwarz `W_q` vocabulary screening (`cert_sampled = true`,
+    `cert_max_rows = 16`), avoiding full-vocabulary 12-bit packed-BF16 target
+    `lm_head` materialization (`0` mismatches vs exact Coupled Gumbel-Max) and
+    preserving guarded near-tie relaxation on `T == 0` turbo rows in mixed batches.
 
 ## Configuration Schema (`scripts/recipe.py`)
 
@@ -84,7 +97,10 @@ requests.
     "relax_max_gap": 0.75,
     "think_relax_max_gap": 0.35,
     "anti_repeat_window": 512,
-    "dead_rows_tau": 0.3
+    "dead_rows_tau": 0.3,
+    "gcouple_scale": 0.8,
+    "cert_sampled": true,
+    "cert_max_rows": 16
   },
   "moe": {
     "enabled": true,
@@ -99,8 +115,9 @@ requests.
 ```
 
 `"turbo": true` enables all defaults above; `"turbo": false` or `"turbo": null`
-disables the selector. Legacy `VLLM_DS41_TURBO*` and `SPARK_DS41F_TURBO*` environment
-variables are rejected fail-closed.
+disables the selector. Legacy `VLLM_DS41_TURBO*`, `SPARK_DS41F_TURBO*`,
+`SPARK_DS41F_GCOUPLE*`, and `SPARK_DS41F_CERT_*` environment variables are rejected
+fail-closed.
 
 ## Qualification Commands (When Cluster Window Is Available)
 

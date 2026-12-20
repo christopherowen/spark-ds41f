@@ -38,6 +38,25 @@ from vllm.v1.worker.workspace import (
 from . import pdl, prepare
 from .gemm import bf16_gemm, bf16_gemm_decode
 
+
+def is_cert_sampled_enabled() -> bool:
+    """Whether ``CERT=2`` Cauchy-Schwarz ``W_q`` screening for Coupled Gumbel-Max is
+    enabled via typed ``turbo.speculative.cert_sampled`` (default off when ``turbo``
+    is disabled)."""
+    from spark_ds41.turbo import get_turbo_config
+
+    tcfg = get_turbo_config()
+    return bool(tcfg.enabled and tcfg.speculative.cert_sampled)
+
+
+def cert_max_rows() -> int:
+    """Maximum verification rows routed through ``CERT=2`` coupled screening
+    via typed ``turbo.speculative.cert_max_rows`` (default ``16``)."""
+    from spark_ds41.turbo import get_turbo_config
+
+    tcfg = get_turbo_config()
+    return max(1, int(tcfg.speculative.cert_max_rows)) if tcfg.enabled else 16
+
 GROUP = 128  # columns per code group
 HALF = GROUP // 2  # one code byte holds a column of each half
 WINDOW = 15  # exponents encoded per tensor (codes 1..15; code 0 is exponent 0)
@@ -5093,6 +5112,8 @@ def prepare_packed_head(
                 _vocab_markov_bias_buf(layer, 16, n, layer.weight.device)
 
         prepare.declare(markov_refine_calls, bind=bind_markov_refine)
+    if is_cert_sampled_enabled() and not getattr(layer, "tilelang_markov_head", False):
+        _declare_coupled_screen(layer, out_dtype)
 
 
 
@@ -8019,6 +8040,1653 @@ def drafter_mxfp8_markov_rescore_greedy_pairs(
     )
     return pairs
 
+
+# --- CERT=2: Certified Cauchy-Schwarz W_q screening for Coupled Gumbel-Max ---
+
+
+_COUPLED_SCREEN_HEADER = r"""
+constexpr float kVllmCertFltEps = 1.1920928955078125e-7f;
+
+template <int THREADS, int K, typename IdxT>
+__device__ __forceinline__ void vllm_vocab_coupled_x_norm(
+    const void* __restrict__ A_ptr,
+    const IdxT* __restrict__ idx_mapping,
+    const float* __restrict__ temperature,
+    const int64_t* __restrict__ seeds,
+    const int64_t* __restrict__ pos,
+    float* __restrict__ x_norm,
+    float* __restrict__ row_temp,
+    unsigned int* __restrict__ row_word_seed,
+    int* __restrict__ active_count,
+    int* __restrict__ default_cut_cols,
+    int row, int tx, float* __restrict__ smem) {
+  if (row == 0 && tx == 0) {
+    active_count[0] = 0;
+  }
+  if (tx == 0) {
+    default_cut_cols[row] = -1;
+    const int slot = static_cast<int>(idx_mapping[row]);
+    const float temp = (slot >= 0) ? temperature[slot] : 0.0f;
+    const long long seed = (slot >= 0) ? (long long)seeds[slot] : 0LL;
+    row_temp[row] = temp;
+    row_word_seed[row] = vllm_randint64(seed, (long long)pos[row]);
+  }
+  float sum_sq = 0.0f;
+  const __nv_bfloat162* A2 = reinterpret_cast<const __nv_bfloat162*>(
+      reinterpret_cast<const __nv_bfloat16*>(A_ptr) + (size_t)row * K);
+  for (int k2 = tx; k2 < K / 2; k2 += THREADS) {
+    const float2 f2 = __bfloat1622float2(A2[k2]);
+    sum_sq = fmaf(f2.x, f2.x, sum_sq);
+    sum_sq = fmaf(f2.y, f2.y, sum_sq);
+  }
+  const int lane = tx & 31;
+  const int warp_id = tx >> 5;
+  constexpr int WARPS = THREADS >> 5;
+  #pragma unroll
+  for (int offset = 16; offset > 0; offset >>= 1) {
+    sum_sq += __shfl_xor_sync(0xffffffffu, sum_sq, offset);
+  }
+  if (lane == 0) smem[warp_id] = sum_sq;
+  __syncthreads();
+  if (warp_id == 0) {
+    sum_sq = (lane < WARPS) ? smem[lane] : 0.0f;
+    #pragma unroll
+    for (int offset = (WARPS >> 1); offset > 0; offset >>= 1) {
+      sum_sq += __shfl_xor_sync(0xffffffffu, sum_sq, offset);
+    }
+    if (lane == 0) {
+      x_norm[row] = sqrtf(sum_sq) * 1.0001f + 1e-12f;
+    }
+  }
+}
+
+template <int OUT_BF16>
+__device__ __forceinline__ float vllm_vocab_coupled_upper_bound(
+    float v0,
+    float rb0,
+    float xn,
+    float temp,
+    unsigned int word_seed,
+    int gcol,
+    float& v_est) {
+  if (temp > 0.0f) {
+    const unsigned int word = vllm_randint32(word_seed, gcol);
+    const float noise = vllm_gumbel_noise(word);
+    if (!(rb0 < CUDART_INF_F) || v0 != v0 || xn != xn || noise != noise) {
+      v_est = -CUDART_INF_F;
+      return CUDART_INF_F;
+    }
+    float hi_raw = v0 + xn * rb0;
+    if constexpr (OUT_BF16 != 0) {
+      hi_raw = __bfloat162float(__float2bfloat16_rn(hi_raw))
+               + fabsf(hi_raw) * (1.0f / 256.0f) + 1e-5f;
+    }
+    const float hi_div = vllm_div_full(hi_raw, temp);
+    const float eps_div =
+        fmaxf(1e-5f, 4.0f * kVllmCertFltEps * fmaxf(fabsf(hi_raw), fabsf(hi_div)));
+    const float u = hi_div + noise + eps_div + 4.0f * kVllmCertFltEps * fabsf(noise);
+    v_est = vllm_gumbel_score(vllm_div_full(v0, temp), word);
+    return (u != u) ? CUDART_INF_F : u;
+  } else {
+    if (!(rb0 < CUDART_INF_F) || v0 != v0 || xn != xn) {
+      v_est = -CUDART_INF_F;
+      return CUDART_INF_F;
+    }
+    float u = v0 + xn * rb0;
+    if constexpr (OUT_BF16 != 0) {
+      u = __bfloat162float(__float2bfloat16_rn(u));
+    }
+    v_est = v0;
+    return (u != u) ? CUDART_INF_F : u;
+  }
+}
+
+template <int BM, int BN, int THREADS, int OUT_BF16>
+__device__ __forceinline__ void vllm_vocab_coupled_screen_tile_epilogue(
+    const float* __restrict__ c_frag,
+    const float* __restrict__ row_scale,
+    const float* __restrict__ row_bound,
+    const float* __restrict__ x_norm,
+    const float* __restrict__ row_temp,
+    const unsigned int* __restrict__ row_word_seed,
+    const int* __restrict__ cut_cols,
+    float* __restrict__ u_buf,
+    float* __restrict__ smem_v,
+    int* __restrict__ smem_i,
+    float* __restrict__ smem_u,
+    float* __restrict__ partial_vals,
+    int* __restrict__ partial_idxs,
+    float* __restrict__ tile_max_u,
+    int by, int bx, int M, int N, int vocab, int vocab_start, int num_tiles, int tx) {
+  constexpr int WARPS = THREADS >> 5;
+  constexpr int WARPS_M = (BM == 16) ? 1 : 2;
+  constexpr int WARPS_N = WARPS / WARPS_M;
+  constexpr int MMA_M = BM / (WARPS_M * 16);
+  constexpr int MMA_N = BN / (WARPS_N * 8);
+  const int warp_id = tx >> 5;
+  const int lane = tx & 31;
+  const int warp_m = (BM == 16) ? 0 : (warp_id & 1);
+  const int warp_n = (BM == 16) ? warp_id : (warp_id >> 1);
+  const int lane_row = lane >> 2;
+  const int lane_col = (lane & 3) * 2;
+  const int base_col = bx * BN + warp_n * (MMA_N * 8) + lane_col;
+
+  #pragma unroll
+  for (int m_tile = 0; m_tile < MMA_M; ++m_tile) {
+    #pragma unroll
+    for (int r_half = 0; r_half < 2; ++r_half) {
+      const int r = warp_m * (MMA_M * 16) + m_tile * 16 + r_half * 8 + lane_row;
+      const int row = by * BM + r;
+      const float xn = (row < M) ? x_norm[row] : 0.0f;
+      const float temp = (row < M) ? row_temp[row] : 0.0f;
+      const unsigned int wseed = (row < M) ? row_word_seed[row] : 0u;
+      const int cut_col = (row < M) ? cut_cols[row] : -1;
+      float best_v = -CUDART_INF_F;
+      int best_i = 2147483647;
+      float max_u = -CUDART_INF_F;
+      #pragma unroll
+      for (int n_tile = 0; n_tile < MMA_N; ++n_tile) {
+        const int col0 = base_col + n_tile * 8;
+        const int idx0 = ((m_tile * MMA_N + n_tile) * 2 + r_half) * 2;
+        if (row < M && col0 < vocab) {
+          float u0 = -CUDART_INF_F;
+          if (col0 != cut_col) {
+            const float v0 = c_frag[idx0] * row_scale[col0];
+            const float rb0 = row_bound[col0];
+            float v_est0 = -CUDART_INF_F;
+            u0 = vllm_vocab_coupled_upper_bound<OUT_BF16>(
+                v0, rb0, xn, temp, wseed, vocab_start + col0, v_est0);
+            if (rb0 < CUDART_INF_F && vllm_vocab_first_argmax_keep(v_est0, col0, best_v, best_i)) {
+              best_v = v_est0;
+              best_i = col0;
+            }
+          }
+          u_buf[(size_t)row * N + col0] = u0;
+          if (!(u0 < max_u)) max_u = u0;
+        }
+        const int col1 = col0 + 1;
+        if (row < M && col1 < vocab) {
+          float u1 = -CUDART_INF_F;
+          if (col1 != cut_col) {
+            const float v1 = c_frag[idx0 + 1] * row_scale[col1];
+            const float rb1 = row_bound[col1];
+            float v_est1 = -CUDART_INF_F;
+            u1 = vllm_vocab_coupled_upper_bound<OUT_BF16>(
+                v1, rb1, xn, temp, wseed, vocab_start + col1, v_est1);
+            if (rb1 < CUDART_INF_F && vllm_vocab_first_argmax_keep(v_est1, col1, best_v, best_i)) {
+              best_v = v_est1;
+              best_i = col1;
+            }
+          }
+          u_buf[(size_t)row * N + col1] = u1;
+          if (!(u1 < max_u)) max_u = u1;
+        }
+      }
+      #pragma unroll
+      for (int offset = 2; offset > 0; offset >>= 1) {
+        const float ov = __shfl_xor_sync(0xffffffffu, best_v, offset);
+        const int oi = __shfl_xor_sync(0xffffffffu, best_i, offset);
+        const float ou = __shfl_xor_sync(0xffffffffu, max_u, offset);
+        if (vllm_vocab_first_argmax_keep(ov, oi, best_v, best_i)) {
+          best_v = ov;
+          best_i = oi;
+        }
+        if (!(ou < max_u)) max_u = ou;
+      }
+      if (WARPS_N == 1) {
+        if ((lane & 3) == 0 && row < M) {
+          const int slot = row * num_tiles + bx;
+          partial_vals[slot] = best_v;
+          partial_idxs[slot] = best_i;
+          tile_max_u[slot] = max_u;
+        }
+      } else {
+        if ((lane & 3) == 0) {
+          smem_v[r * WARPS_N + warp_n] = best_v;
+          smem_i[r * WARPS_N + warp_n] = best_i;
+          smem_u[r * WARPS_N + warp_n] = max_u;
+        }
+      }
+    }
+  }
+  if (WARPS_N > 1) {
+    __syncthreads();
+    for (int r = tx; r < BM; r += THREADS) {
+      const int row = by * BM + r;
+      if (row < M) {
+        float best_v = smem_v[r * WARPS_N];
+        int best_i = smem_i[r * WARPS_N];
+        float max_u = smem_u[r * WARPS_N];
+        #pragma unroll
+        for (int wn = 1; wn < WARPS_N; ++wn) {
+          const float v = smem_v[r * WARPS_N + wn];
+          const int i = smem_i[r * WARPS_N + wn];
+          const float u = smem_u[r * WARPS_N + wn];
+          if (vllm_vocab_first_argmax_keep(v, i, best_v, best_i)) {
+            best_v = v;
+            best_i = i;
+          }
+          if (!(u < max_u)) max_u = u;
+        }
+        const int slot = row * num_tiles + bx;
+        partial_vals[slot] = best_v;
+        partial_idxs[slot] = best_i;
+        tile_max_u[slot] = max_u;
+      }
+    }
+  }
+}
+#define vllm_vocab_coupled_screen_epilogue_clocal(BM, BN, THREADS, OUT_BF16, rscale, rbound, xnorm, rtemp, rwseed, cutcols, ubuf, smem_v, smem_i, smem_u, pvals, pidxs, tmaxu, by, bx, M, N, vocab, vstart, num_tiles, tx) \
+  vllm_vocab_coupled_screen_tile_epilogue<BM, BN, THREADS, OUT_BF16>(C_local, rscale, rbound, xnorm, rtemp, rwseed, cutcols, ubuf, smem_v, smem_i, smem_u, pvals, pidxs, tmaxu, by, bx, M, N, vocab, vstart, num_tiles, tx)
+
+template <int THREADS, int K, int BASE_MINUS_ONE, int OUT_BF16>
+__device__ __forceinline__ void vllm_vocab_coupled_row_thresholds(
+    const void* __restrict__ A_ptr,
+    const unsigned char* __restrict__ W,
+    const int* __restrict__ exception_entries,
+    const int* __restrict__ row_offsets,
+    const float* __restrict__ x_norm,
+    const float* __restrict__ row_mma_tol,
+    const float* __restrict__ row_temp,
+    const unsigned int* __restrict__ row_word_seed,
+    const float* __restrict__ partial_vals,
+    const int* __restrict__ partial_idxs,
+    float* __restrict__ local_top_lo,
+    float* __restrict__ smem_v,
+    int* __restrict__ smem_i,
+    int* __restrict__ smem_chosen,
+    int m, int vocab, int vocab_start, int num_tiles, int E, int top_k, int lo_width, int tx) {
+  constexpr int WARPS = THREADS >> 5;
+  const int warp_id = tx >> 5;
+  const int lane = tx & 31;
+  for (int j = tx; j < lo_width; j += THREADS) {
+    local_top_lo[(size_t)m * lo_width + j] = -CUDART_INF_F;
+  }
+  __syncthreads();
+  if (top_k > 16) {
+    return;
+  }
+  const int n_sel = (top_k < 1) ? 1 : top_k;
+  const int base = m * num_tiles;
+  constexpr int ROW_BYTES = K + K / 2;
+  constexpr int GROUPS = K / 128;
+  constexpr int TOTAL_SLICES = GROUPS * 4;
+  const __nv_bfloat16* a_row = reinterpret_cast<const __nv_bfloat16*>(A_ptr) + (size_t)m * K;
+  const float temp = row_temp[m];
+  const unsigned int wseed = row_word_seed[m];
+
+  for (int k_idx = 0; k_idx < n_sel; ++k_idx) {
+    float best_v = -CUDART_INF_F;
+    int best_i = 2147483647;
+    for (int t = tx; t < num_tiles; t += THREADS) {
+      const int idx = partial_idxs[base + t];
+      bool already = false;
+      for (int q = 0; q < k_idx; ++q) {
+        if (idx == smem_chosen[q]) {
+          already = true;
+          break;
+        }
+      }
+      if (!already) {
+        const float v = partial_vals[base + t];
+        if (vllm_vocab_first_argmax_keep(v, idx, best_v, best_i)) {
+          best_v = v;
+          best_i = idx;
+        }
+      }
+    }
+    #pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+      const float ov = __shfl_xor_sync(0xffffffffu, best_v, offset);
+      const int oi = __shfl_xor_sync(0xffffffffu, best_i, offset);
+      if (vllm_vocab_first_argmax_keep(ov, oi, best_v, best_i)) {
+        best_v = ov;
+        best_i = oi;
+      }
+    }
+    if (lane == 0) {
+      smem_v[warp_id] = best_v;
+      smem_i[warp_id] = best_i;
+    }
+    __syncthreads();
+    if (warp_id == 0) {
+      best_v = (lane < WARPS) ? smem_v[lane] : -CUDART_INF_F;
+      best_i = (lane < WARPS) ? smem_i[lane] : 2147483647;
+      #pragma unroll
+      for (int offset = (WARPS >> 1); offset > 0; offset >>= 1) {
+        const float ov = __shfl_xor_sync(0xffffffffu, best_v, offset);
+        const int oi = __shfl_xor_sync(0xffffffffu, best_i, offset);
+        if (vllm_vocab_first_argmax_keep(ov, oi, best_v, best_i)) {
+          best_v = ov;
+          best_i = oi;
+        }
+      }
+      if (lane == 0) {
+        smem_chosen[k_idx] = best_i;
+      }
+    }
+    __syncthreads();
+    const int v_hat = smem_chosen[k_idx];
+    if (v_hat < 0 || v_hat >= vocab) {
+      break;
+    }
+    const unsigned char* w_row = W + (size_t)v_hat * ROW_BYTES;
+    float dot = 0.0f;
+    for (int s_idx = tx; s_idx < TOTAL_SLICES; s_idx += THREADS) {
+      const int g = s_idx >> 2;
+      const int c = (s_idx & 3) * 16;
+      alignas(16) __nv_bfloat16 out_a[16];
+      alignas(16) __nv_bfloat16 out_b[16];
+      vllm_vocab_decode_vec16<BASE_MINUS_ONE>(
+          w_row + g * 128 + c,
+          w_row + g * 128 + 64 + c,
+          w_row + K + g * 64 + c,
+          out_a,
+          out_b);
+      const __nv_bfloat162* a_va = reinterpret_cast<const __nv_bfloat162*>(a_row + g * 128 + c);
+      const __nv_bfloat162* a_vb = reinterpret_cast<const __nv_bfloat162*>(a_row + g * 128 + 64 + c);
+      const __nv_bfloat162* w_va = reinterpret_cast<const __nv_bfloat162*>(out_a);
+      const __nv_bfloat162* w_vb = reinterpret_cast<const __nv_bfloat162*>(out_b);
+      #pragma unroll
+      for (int v = 0; v < 8; ++v) {
+        const float2 af_a = __bfloat1622float2(a_va[v]);
+        const float2 wf_a = __bfloat1622float2(w_va[v]);
+        dot = fmaf(af_a.x, wf_a.x, dot);
+        dot = fmaf(af_a.y, wf_a.y, dot);
+        const float2 af_b = __bfloat1622float2(a_vb[v]);
+        const float2 wf_b = __bfloat1622float2(w_vb[v]);
+        dot = fmaf(af_b.x, wf_b.x, dot);
+        dot = fmaf(af_b.y, wf_b.y, dot);
+      }
+    }
+    #pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+      dot += __shfl_xor_sync(0xffffffffu, dot, offset);
+    }
+    if (lane == 0) {
+      smem_v[warp_id] = dot;
+    }
+    __syncthreads();
+    if (warp_id == 0) {
+      dot = (lane < WARPS) ? smem_v[lane] : 0.0f;
+      #pragma unroll
+      for (int offset = (WARPS >> 1); offset > 0; offset >>= 1) {
+        dot += __shfl_xor_sync(0xffffffffu, dot, offset);
+      }
+      if (lane == 0) {
+        if (E > 0) {
+          const int start = row_offsets[v_hat];
+          const int end = row_offsets[v_hat + 1];
+          for (int index = start; index < end; ++index) {
+            const int entry = exception_entries[index];
+            const unsigned short bits = (unsigned short)(entry & 0xFFFF);
+            const float val = __bfloat162float(*reinterpret_cast<const __nv_bfloat16*>(&bits));
+            const int exc_col = entry >> 16;
+            dot += val * __bfloat162float(a_row[exc_col]);
+          }
+        }
+        const float tol = x_norm[m] * row_mma_tol[v_hat];
+        float lo_raw = dot - tol;
+        if constexpr (OUT_BF16 != 0) {
+          lo_raw = lo_raw - fabsf(lo_raw) * (1.0f / 128.0f) - 1e-5f;
+        }
+        float lo_val;
+        if (temp > 0.0f) {
+          const unsigned int word = vllm_randint32(wseed, vocab_start + v_hat);
+          const float noise = vllm_gumbel_noise(word);
+          const float lo_div = vllm_div_full(lo_raw, temp);
+          const float eps_div =
+              fmaxf(1e-5f, 4.0f * kVllmCertFltEps * fmaxf(fabsf(lo_raw), fabsf(lo_div)));
+          lo_val = lo_div + noise - eps_div - 4.0f * kVllmCertFltEps * fabsf(noise);
+        } else {
+          lo_val = lo_raw;
+        }
+        if (lo_val != lo_val) {
+          lo_val = -CUDART_INF_F;
+        }
+        local_top_lo[(size_t)m * lo_width + k_idx] = lo_val;
+      }
+    }
+    __syncthreads();
+  }
+}
+
+__device__ __forceinline__ void vllm_vocab_global_topk_threshold(
+    const float* __restrict__ gathered_lo,
+    float* __restrict__ row_thresh,
+    int m, int total_cols, int top_k, int tx) {
+  if (tx != 0) return;
+  if (top_k < 1 || top_k > 16) {
+    row_thresh[m] = -CUDART_INF_F;
+    return;
+  }
+  float top[16];
+  #pragma unroll
+  for (int i = 0; i < 16; ++i) top[i] = -CUDART_INF_F;
+  const float* row_ptr = gathered_lo + (size_t)m * total_cols;
+  for (int c = 0; c < total_cols; ++c) {
+    const float v = row_ptr[c];
+    if (v != v) continue;
+    if (v > top[top_k - 1]) {
+      int pos = top_k - 1;
+      while (pos > 0 && v > top[pos - 1]) {
+        top[pos] = top[pos - 1];
+        --pos;
+      }
+      top[pos] = v;
+    }
+  }
+  row_thresh[m] = top[top_k - 1];
+}
+
+template <int BM, int BN, int THREADS, int K, int OUT_BF16>
+__device__ __forceinline__ void vllm_vocab_coupled_refine_tile_argmax(
+    const float* __restrict__ c_frag,
+    const void* __restrict__ A_ptr,
+    const int* __restrict__ exception_entries,
+    const int* __restrict__ row_offsets,
+    const int* __restrict__ cols_shared,
+    const int* __restrict__ cut_cols,
+    const float* __restrict__ row_temp,
+    const unsigned int* __restrict__ row_word_seed,
+    float* __restrict__ smem_v,
+    int* __restrict__ smem_i,
+    float* __restrict__ refined_vals,
+    float* __restrict__ partial_vals,
+    int* __restrict__ partial_idxs,
+    int by, int bx, int M, int N, int vocab_start, int num_active, int num_tiles, int E, int tx) {
+  constexpr int WARPS = THREADS >> 5;
+  constexpr int WARPS_M = (BM == 16) ? 1 : 2;
+  constexpr int WARPS_N = WARPS / WARPS_M;
+  constexpr int MMA_M = BM / (WARPS_M * 16);
+  constexpr int MMA_N = BN / (WARPS_N * 8);
+  const int warp_id = tx >> 5;
+  const int lane = tx & 31;
+  const int warp_m = (BM == 16) ? 0 : (warp_id & 1);
+  const int warp_n = (BM == 16) ? warp_id : (warp_id >> 1);
+  const int lane_row = lane >> 2;
+  const int lane_col = (lane & 3) * 2;
+  const int local_base_col = warp_n * (MMA_N * 8) + lane_col;
+  const __nv_bfloat16* A_bf16 = reinterpret_cast<const __nv_bfloat16*>(A_ptr);
+
+  #pragma unroll
+  for (int m_tile = 0; m_tile < MMA_M; ++m_tile) {
+    #pragma unroll
+    for (int r_half = 0; r_half < 2; ++r_half) {
+      const int r = warp_m * (MMA_M * 16) + m_tile * 16 + r_half * 8 + lane_row;
+      const int row = by * BM + r;
+      const int cut_col = (row < M) ? cut_cols[row] : -1;
+      const float temp = (row < M) ? row_temp[row] : 0.0f;
+      const unsigned int wseed = (row < M) ? row_word_seed[row] : 0u;
+      const int token = (row < M) ? row : (M - 1);
+      const __nv_bfloat16* a_row = A_bf16 + (size_t)token * K;
+      float best_v = -CUDART_INF_F;
+      int best_i = 2147483647;
+      #pragma unroll
+      for (int n_tile = 0; n_tile < MMA_N; ++n_tile) {
+        const int j0 = local_base_col + n_tile * 8;
+        const int slot0 = bx * BN + j0;
+        const int idx0 = ((m_tile * MMA_N + n_tile) * 2 + r_half) * 2;
+        if (row < M && slot0 < num_active) {
+          const int col0 = cols_shared[j0];
+          float v0;
+          if (col0 == cut_col) {
+            v0 = -CUDART_INF_F;
+          } else {
+            v0 = c_frag[idx0];
+            if (E > 0) {
+              const int start = row_offsets[col0];
+              const int end = row_offsets[col0 + 1];
+              for (int index = start; index < end; ++index) {
+                const int entry = exception_entries[index];
+                const unsigned short bits = (unsigned short)(entry & 0xFFFF);
+                const float val = __bfloat162float(*reinterpret_cast<const __nv_bfloat16*>(&bits));
+                const int exc_col = entry >> 16;
+                v0 += val * __bfloat162float(a_row[exc_col]);
+              }
+            }
+            if constexpr (OUT_BF16 != 0) {
+              v0 = __bfloat162float(__float2bfloat16_rn(v0));
+            }
+            if (temp > 0.0f) {
+              const unsigned int word = vllm_randint32(wseed, vocab_start + col0);
+              v0 = vllm_gumbel_score(vllm_div_full(v0, temp), word);
+            }
+          }
+          refined_vals[(size_t)row * N + slot0] = v0;
+          if (vllm_vocab_first_argmax_keep(v0, col0, best_v, best_i)) {
+            best_v = v0;
+            best_i = col0;
+          }
+        }
+        const int j1 = j0 + 1;
+        const int slot1 = slot0 + 1;
+        if (row < M && slot1 < num_active) {
+          const int col1 = cols_shared[j1];
+          float v1;
+          if (col1 == cut_col) {
+            v1 = -CUDART_INF_F;
+          } else {
+            v1 = c_frag[idx0 + 1];
+            if (E > 0) {
+              const int start = row_offsets[col1];
+              const int end = row_offsets[col1 + 1];
+              for (int index = start; index < end; ++index) {
+                const int entry = exception_entries[index];
+                const unsigned short bits = (unsigned short)(entry & 0xFFFF);
+                const float val = __bfloat162float(*reinterpret_cast<const __nv_bfloat16*>(&bits));
+                const int exc_col = entry >> 16;
+                v1 += val * __bfloat162float(a_row[exc_col]);
+              }
+            }
+            if constexpr (OUT_BF16 != 0) {
+              v1 = __bfloat162float(__float2bfloat16_rn(v1));
+            }
+            if (temp > 0.0f) {
+              const unsigned int word = vllm_randint32(wseed, vocab_start + col1);
+              v1 = vllm_gumbel_score(vllm_div_full(v1, temp), word);
+            }
+          }
+          refined_vals[(size_t)row * N + slot1] = v1;
+          if (vllm_vocab_first_argmax_keep(v1, col1, best_v, best_i)) {
+            best_v = v1;
+            best_i = col1;
+          }
+        }
+      }
+      #pragma unroll
+      for (int offset = 2; offset > 0; offset >>= 1) {
+        const float ov = __shfl_xor_sync(0xffffffffu, best_v, offset);
+        const int oi = __shfl_xor_sync(0xffffffffu, best_i, offset);
+        if (vllm_vocab_first_argmax_keep(ov, oi, best_v, best_i)) {
+          best_v = ov;
+          best_i = oi;
+        }
+      }
+      if (WARPS_N == 1) {
+        if ((lane & 3) == 0 && row < M) {
+          const int slot = row * num_tiles + bx;
+          partial_vals[slot] = best_v;
+          partial_idxs[slot] = best_i;
+        }
+      } else {
+        if ((lane & 3) == 0) {
+          smem_v[r * WARPS_N + warp_n] = best_v;
+          smem_i[r * WARPS_N + warp_n] = best_i;
+        }
+      }
+    }
+  }
+  if (WARPS_N > 1) {
+    __syncthreads();
+    for (int r = tx; r < BM; r += THREADS) {
+      const int row = by * BM + r;
+      if (row < M) {
+        float best_v = smem_v[r * WARPS_N];
+        int best_i = smem_i[r * WARPS_N];
+        #pragma unroll
+        for (int wn = 1; wn < WARPS_N; ++wn) {
+          const float v = smem_v[r * WARPS_N + wn];
+          const int i = smem_i[r * WARPS_N + wn];
+          if (vllm_vocab_first_argmax_keep(v, i, best_v, best_i)) {
+            best_v = v;
+            best_i = i;
+          }
+        }
+        const int slot = row * num_tiles + bx;
+        partial_vals[slot] = best_v;
+        partial_idxs[slot] = best_i;
+      }
+    }
+  }
+}
+#define vllm_vocab_coupled_refine_tile_argmax_clocal(BM, BN, THREADS, K, OUT_BF16, A_ptr, exc_entries, row_offs, cols_sh, cutcols, rtemp, rwseed, smem_v, smem_i, rvals, pvals, pidxs, by, bx, M, N, vstart, num_active, num_tiles, E, tx) \
+  vllm_vocab_coupled_refine_tile_argmax<BM, BN, THREADS, K, OUT_BF16>(C_local, A_ptr, exc_entries, row_offs, cols_sh, cutcols, rtemp, rwseed, smem_v, smem_i, rvals, pvals, pidxs, by, bx, M, N, vstart, num_active, num_tiles, E, tx)
+
+template <int THREADS, int PAIR_WIDTH>
+__device__ __forceinline__ void vllm_vocab_finish_active_coupled_argmax(
+    const float* __restrict__ partial_vals,
+    const int* __restrict__ partial_idxs,
+    const float* __restrict__ refined_vals,
+    const int* __restrict__ active_cols,
+    const int* __restrict__ active_count,
+    int block_N, int N, int top_k,
+    float* __restrict__ pairs,
+    float* __restrict__ row_topk,
+    int row, int num_tiles, int vocab_start, int tx,
+    float* __restrict__ smem_v, int* __restrict__ smem_i, int* __restrict__ smem_chosen) {
+  constexpr int WARPS = THREADS >> 5;
+  const int warp_id = tx >> 5;
+  const int lane = tx & 31;
+  const int cnt = active_count[0];
+  const float masked_idx = (float)(1 << 30);
+
+  if (cnt <= 0) {
+    if (tx == 0) {
+      pairs[row * PAIR_WIDTH + 0] = -CUDART_INF_F;
+      pairs[row * PAIR_WIDTH + 1] = masked_idx;
+      if constexpr (PAIR_WIDTH >= 4) {
+        pairs[row * PAIR_WIDTH + 2] = -CUDART_INF_F;
+        pairs[row * PAIR_WIDTH + 3] = masked_idx;
+      }
+      if (top_k > 1) {
+        const size_t topk_base = (size_t)row * (2 * top_k);
+        for (int r = 0; r < top_k; ++r) {
+          row_topk[topk_base + r] = -CUDART_INF_F;
+          row_topk[topk_base + top_k + r] = masked_idx;
+        }
+      }
+    }
+    return;
+  }
+
+  if (top_k <= 1) {
+    int active_tiles = (cnt + block_N - 1) / block_N;
+    if (active_tiles > num_tiles) active_tiles = num_tiles;
+    float best_v = -CUDART_INF_F;
+    int best_i = 2147483647;
+    const int base = row * num_tiles;
+    for (int t = tx; t < active_tiles; t += THREADS) {
+      const float v = partial_vals[base + t];
+      const int idx = partial_idxs[base + t];
+      if (vllm_vocab_first_argmax_keep(v, idx, best_v, best_i)) {
+        best_v = v;
+        best_i = idx;
+      }
+    }
+    #pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+      const float ov = __shfl_xor_sync(0xffffffffu, best_v, offset);
+      const int oi = __shfl_xor_sync(0xffffffffu, best_i, offset);
+      if (vllm_vocab_first_argmax_keep(ov, oi, best_v, best_i)) {
+        best_v = ov;
+        best_i = oi;
+      }
+    }
+    if (lane == 0) {
+      smem_v[warp_id] = best_v;
+      smem_i[warp_id] = best_i;
+    }
+    __syncthreads();
+    if (warp_id == 0) {
+      best_v = (lane < WARPS) ? smem_v[lane] : -CUDART_INF_F;
+      best_i = (lane < WARPS) ? smem_i[lane] : 2147483647;
+      #pragma unroll
+      for (int offset = (WARPS >> 1); offset > 0; offset >>= 1) {
+        const float ov = __shfl_xor_sync(0xffffffffu, best_v, offset);
+        const int oi = __shfl_xor_sync(0xffffffffu, best_i, offset);
+        if (vllm_vocab_first_argmax_keep(ov, oi, best_v, best_i)) {
+          best_v = ov;
+          best_i = oi;
+        }
+      }
+      if (lane == 0) {
+        pairs[row * PAIR_WIDTH + 0] = best_v;
+        pairs[row * PAIR_WIDTH + 1] =
+            (best_i < 2147483647) ? (float)((long long)best_i + (long long)vocab_start) : masked_idx;
+        if constexpr (PAIR_WIDTH >= 4) {
+          pairs[row * PAIR_WIDTH + 2] = -CUDART_INF_F;
+          pairs[row * PAIR_WIDTH + 3] = masked_idx;
+        }
+      }
+    }
+    return;
+  }
+
+  const int k_sel = (top_k > 16) ? 16 : top_k;
+  const size_t val_base = (size_t)row * N;
+  const size_t topk_base = (size_t)row * (2 * top_k);
+  for (int r = 0; r < k_sel; ++r) {
+    float best_v = -CUDART_INF_F;
+    int best_i = 2147483647;
+    for (int s = tx; s < cnt; s += THREADS) {
+      const int col = active_cols[s];
+      bool already = false;
+      for (int q = 0; q < r; ++q) {
+        if (col == smem_chosen[q]) {
+          already = true;
+          break;
+        }
+      }
+      if (!already) {
+        const float v = refined_vals[val_base + s];
+        if (vllm_vocab_first_argmax_keep(v, col, best_v, best_i)) {
+          best_v = v;
+          best_i = col;
+        }
+      }
+    }
+    #pragma unroll
+    for (int offset = 16; offset > 0; offset >>= 1) {
+      const float ov = __shfl_xor_sync(0xffffffffu, best_v, offset);
+      const int oi = __shfl_xor_sync(0xffffffffu, best_i, offset);
+      if (vllm_vocab_first_argmax_keep(ov, oi, best_v, best_i)) {
+        best_v = ov;
+        best_i = oi;
+      }
+    }
+    if (lane == 0) {
+      smem_v[warp_id] = best_v;
+      smem_i[warp_id] = best_i;
+    }
+    __syncthreads();
+    if (warp_id == 0) {
+      best_v = (lane < WARPS) ? smem_v[lane] : -CUDART_INF_F;
+      best_i = (lane < WARPS) ? smem_i[lane] : 2147483647;
+      #pragma unroll
+      for (int offset = (WARPS >> 1); offset > 0; offset >>= 1) {
+        const float ov = __shfl_xor_sync(0xffffffffu, best_v, offset);
+        const int oi = __shfl_xor_sync(0xffffffffu, best_i, offset);
+        if (vllm_vocab_first_argmax_keep(ov, oi, best_v, best_i)) {
+          best_v = ov;
+          best_i = oi;
+        }
+      }
+      if (lane == 0) {
+        smem_chosen[r] = best_i;
+        const float g_idx =
+            (best_i < 2147483647) ? (float)((long long)best_i + (long long)vocab_start) : masked_idx;
+        if (r == 0) {
+          pairs[row * PAIR_WIDTH + 0] = best_v;
+          pairs[row * PAIR_WIDTH + 1] = g_idx;
+          if constexpr (PAIR_WIDTH >= 4) {
+            pairs[row * PAIR_WIDTH + 2] = -CUDART_INF_F;
+            pairs[row * PAIR_WIDTH + 3] = masked_idx;
+          }
+        }
+        row_topk[topk_base + r] =
+            (r == 0) ? best_v : ((best_v != best_v) ? -CUDART_INF_F : best_v);
+        row_topk[topk_base + top_k + r] = g_idx;
+      }
+    }
+    __syncthreads();
+  }
+}
+"""
+
+
+def _coupled_full_header() -> str:
+    from spark_ds41.sampling.tilelang_sampling import _HEADER as _GUMBEL_HEADER
+
+    return _GREEDY_HEADER + "\n" + _GUMBEL_HEADER + "\n" + _COUPLED_SCREEN_HEADER
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+    }
+)
+def coupled_x_norm_kernel(
+    K: int, idx_dtype: str = "int64", threads: int = 256
+):
+    """Row L2 norm + per-row Philox word_seed + temperature setup for CERT=2."""
+    if idx_dtype not in ("int32", "int64"):
+        raise ValueError(f"idx_dtype must be 'int32' or 'int64', got {idx_dtype!r}")
+    idx_c_type = "int64_t" if idx_dtype == "int64" else "int"
+    idx_tl_dtype = T.int64 if idx_dtype == "int64" else T.int32
+    M, idx_len, temp_len, seed_len, pos_len = T.dynamic(
+        "M, idx_len, temp_len, seed_len, pos_len"
+    )
+    warps = threads // 32
+    hdr = _coupled_full_header()
+
+    @T.prim_func
+    def vocab_coupled_x_norm(
+        A: T.Tensor((M, K), T.bfloat16),
+        idx_mapping: T.Tensor((idx_len,), idx_tl_dtype),
+        temperature: T.Tensor((temp_len,), T.float32),
+        seeds: T.Tensor((seed_len,), T.int64),
+        pos: T.Tensor((pos_len,), T.int64),
+        x_norm: T.Tensor((M,), T.float32),
+        row_temp: T.Tensor((M,), T.float32),
+        row_word_seed: T.Tensor((M,), T.uint32),
+        active_count: T.Tensor((1,), T.int32),
+        default_cut_cols: T.Tensor((M,), T.int32),
+    ):
+        with T.Kernel(M, threads=threads) as (row,):
+            pdl.chain()
+            T.import_source(hdr)
+            smem = T.alloc_shared((warps,), T.float32)
+            tx = T.get_thread_binding()
+            T.call_extern(
+                "handle",
+                f"vllm_vocab_coupled_x_norm<{threads}, {K}, {idx_c_type}>",
+                T.address_of(A[0, 0]),
+                T.address_of(idx_mapping[0]),
+                T.address_of(temperature[0]),
+                T.address_of(seeds[0]),
+                T.address_of(pos[0]),
+                T.address_of(x_norm[0]),
+                T.address_of(row_temp[0]),
+                T.address_of(row_word_seed[0]),
+                T.address_of(active_count[0]),
+                T.address_of(default_cut_cols[0]),
+                row,
+                tx,
+                T.address_of(smem[0]),
+            )
+
+    return vocab_coupled_x_norm
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+    }
+)
+def screen_vocab_coupled_partials(
+    N: int,
+    K: int,
+    block_M: int = 16,
+    block_N: int = 32,
+    num_stages: int = 4,
+    threads: int = 128,
+    step_groups: int = 2,
+    act_stages: int | None = None,
+    out_dtype: T.dtype = T.bfloat16,
+):
+    """CERT=2 Pass 1: 8-bit W_q MMA GEMM + Cauchy-Schwarz + Gumbel upper bound."""
+    steps = K // (GROUP * step_groups)
+    STEP = GROUP * step_groups
+    slices = HALF // VEC
+    items = block_N * step_groups * slices
+    num_tiles = (N + block_N - 1) // block_N
+    warps_n = (threads // 32) // (1 if block_M == 16 else 2)
+    M = T.dynamic("M")
+    hdr = _coupled_full_header() + (
+        _EVICT_FIRST_16B_HEADER
+        if (block_M == 16 and N * K > _SINGLE_TILE_EVICT_MIN_ELEMS)
+        else ""
+    )
+
+    @T.prim_func
+    def vocab_screen_coupled_partials(
+        A: T.Tensor((M, K), T.bfloat16),
+        W_q: T.Tensor((N, K), T.uint8),
+        row_scale: T.Tensor((N,), T.float32),
+        row_bound: T.Tensor((N,), T.float32),
+        x_norm: T.Tensor((M,), T.float32),
+        row_temp: T.Tensor((M,), T.float32),
+        row_word_seed: T.Tensor((M,), T.uint32),
+        cut_cols: T.Tensor((M,), T.int32),
+        partial_vals: T.Tensor((M, num_tiles), T.float32),
+        partial_idxs: T.Tensor((M, num_tiles), T.int32),
+        tile_max_u: T.Tensor((M, num_tiles), T.float32),
+        u_buf: T.Tensor((M, N), T.float32),
+        vocab: T.int32,
+        vocab_start: T.int32,
+    ):
+        with T.Kernel(
+            T.ceildiv(N, block_N), T.ceildiv(M, block_M), threads=threads
+        ) as (bx, by):
+            pdl.chain()
+            T.import_source(hdr)
+            A_shared = T.alloc_shared((block_M, STEP), T.bfloat16)
+            q_shared = T.alloc_shared((block_N, STEP), T.uint8)
+            B_shared = T.alloc_shared((block_N, STEP), T.bfloat16)
+            smem_v = T.alloc_shared((block_M * warps_n,), T.float32)
+            smem_i = T.alloc_shared((block_M * warps_n,), T.int32)
+            smem_u = T.alloc_shared((block_M * warps_n,), T.float32)
+            C_local = T.alloc_fragment((block_M, block_N), T.float32)
+            low_a = T.alloc_local((VEC,), T.uint8)
+            low_b = T.alloc_local((VEC,), T.uint8)
+            out_a = T.alloc_local((VEC,), T.bfloat16)
+            out_b = T.alloc_local((VEC,), T.bfloat16)
+            tx = T.get_thread_binding()
+            T.clear(C_local)
+            last = num_stages - 1
+            act_stage = 0 if act_stages is None else last - act_stages + 1
+            for s in (
+                T.serial(steps)
+                if num_stages <= 1
+                else T.Pipelined(
+                    steps, order=[0, 1, 2, 3], stage=[act_stage, 0, last, last]
+                )
+            ):
+                T.copy(A[by * block_M, s * STEP], A_shared)
+                T.copy(W_q[bx * block_N, s * STEP], q_shared)
+                for step in T.serial(T.ceildiv(items, threads)):
+                    item = step * threads + tx
+                    if items % threads == 0 or item < items:
+                        j = item // (step_groups * slices)
+                        g = item // slices % step_groups
+                        c = item % slices * VEC
+                        for v in T.vectorized(VEC):
+                            low_a[v] = q_shared[j, g * GROUP + c + v]
+                        for v in T.vectorized(VEC):
+                            low_b[v] = q_shared[j, g * GROUP + HALF + c + v]
+                        T.call_extern(
+                            "handle",
+                            "vllm_vocab_decode_q8_vec16",
+                            T.address_of(low_a[0]),
+                            T.address_of(low_b[0]),
+                            T.address_of(out_a[0]),
+                            T.address_of(out_b[0]),
+                        )
+                        for v in T.vectorized(VEC):
+                            B_shared[j, g * GROUP + c + v] = out_a[v]
+                        for v in T.vectorized(VEC):
+                            B_shared[j, g * GROUP + HALF + c + v] = out_b[v]
+                T.gemm(A_shared, B_shared, C_local, transpose_B=True)
+            T.call_extern(
+                "handle",
+                "vllm_vocab_coupled_screen_epilogue_clocal",
+                block_M,
+                block_N,
+                threads,
+                1 if out_dtype != T.float32 else 0,
+                T.address_of(row_scale[0]),
+                T.address_of(row_bound[0]),
+                T.address_of(x_norm[0]),
+                T.address_of(row_temp[0]),
+                T.address_of(row_word_seed[0]),
+                T.address_of(cut_cols[0]),
+                T.address_of(u_buf[0, 0]),
+                T.address_of(smem_v[0]),
+                T.address_of(smem_i[0]),
+                T.address_of(smem_u[0]),
+                T.address_of(partial_vals[0, 0]),
+                T.address_of(partial_idxs[0, 0]),
+                T.address_of(tile_max_u[0, 0]),
+                by,
+                bx,
+                M,
+                N,
+                vocab,
+                vocab_start,
+                num_tiles,
+                tx,
+            )
+
+    return vocab_screen_coupled_partials
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+    }
+)
+def coupled_row_thresholds_kernel(
+    N: int,
+    K: int,
+    exponent_base: int,
+    block_N: int = 32,
+    threads: int = 256,
+    out_dtype: T.dtype = T.bfloat16,
+):
+    """CERT=2 Pass 2a: exact 12-bit dot + exceptions + Gumbel lower bounds on
+    this shard's top-``top_k`` distinct tile winners into ``local_top_lo``."""
+    row_bytes = K + K // 2
+    num_tiles = (N + block_N - 1) // block_N
+    base_minus_one = exponent_base - 1
+    out_bf16 = 1 if out_dtype != T.float32 else 0
+    warps = threads // 32
+    M, E, lo_width = T.dynamic("M, E, lo_width")
+    hdr = _coupled_full_header()
+
+    @T.prim_func
+    def vocab_coupled_row_thresholds(
+        A: T.Tensor((M, K), T.bfloat16),
+        W: T.Tensor((N, row_bytes), T.uint8),
+        exception_entries: T.Tensor((E,), T.int32),
+        row_offsets: T.Tensor((N + 1,), T.int32),
+        x_norm: T.Tensor((M,), T.float32),
+        row_mma_tol: T.Tensor((N,), T.float32),
+        row_temp: T.Tensor((M,), T.float32),
+        row_word_seed: T.Tensor((M,), T.uint32),
+        partial_vals: T.Tensor((M, num_tiles), T.float32),
+        partial_idxs: T.Tensor((M, num_tiles), T.int32),
+        local_top_lo: T.Tensor((M, lo_width), T.float32),
+        vocab: T.int32,
+        vocab_start: T.int32,
+        top_k: T.int32,
+    ):
+        with T.Kernel(M, threads=threads) as (m,):
+            pdl.chain()
+            T.import_source(hdr)
+            smem_v = T.alloc_shared((warps,), T.float32)
+            smem_i = T.alloc_shared((warps,), T.int32)
+            smem_chosen = T.alloc_shared((16,), T.int32)
+            tx = T.get_thread_binding()
+            T.call_extern(
+                "handle",
+                f"vllm_vocab_coupled_row_thresholds<{threads}, {K}, {base_minus_one}, {out_bf16}>",
+                T.address_of(A[0, 0]),
+                T.address_of(W[0, 0]),
+                T.address_of(exception_entries[0]),
+                T.address_of(row_offsets[0]),
+                T.address_of(x_norm[0]),
+                T.address_of(row_mma_tol[0]),
+                T.address_of(row_temp[0]),
+                T.address_of(row_word_seed[0]),
+                T.address_of(partial_vals[0, 0]),
+                T.address_of(partial_idxs[0, 0]),
+                T.address_of(local_top_lo[0, 0]),
+                T.address_of(smem_v[0]),
+                T.address_of(smem_i[0]),
+                T.address_of(smem_chosen[0]),
+                m,
+                vocab,
+                vocab_start,
+                num_tiles,
+                E,
+                top_k,
+                lo_width,
+                tx,
+            )
+
+    return vocab_coupled_row_thresholds
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+    }
+)
+def global_topk_threshold_kernel():
+    """CERT=2 Pass 2b: pick the ``top_k``-th largest exact lower bound globally
+    from the TP-all-gathered ``gathered_lo [M, total_cols]`` into ``row_thresh``."""
+    M, total_cols = T.dynamic("M, total_cols")
+    hdr = _coupled_full_header()
+
+    @T.prim_func
+    def vocab_global_topk_threshold(
+        gathered_lo: T.Tensor((M, total_cols), T.float32),
+        row_thresh: T.Tensor((M,), T.float32),
+        top_k: T.int32,
+    ):
+        with T.Kernel(M, threads=32) as (m,):
+            pdl.chain()
+            T.import_source(hdr)
+            tx = T.get_thread_binding()
+            T.call_extern(
+                "handle",
+                "vllm_vocab_global_topk_threshold",
+                T.address_of(gathered_lo[0, 0]),
+                T.address_of(row_thresh[0]),
+                m,
+                total_cols,
+                top_k,
+                tx,
+            )
+
+    return vocab_global_topk_threshold
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+    }
+)
+def refine_vocab_coupled_partials(
+    N: int,
+    K: int,
+    exponent_base: int,
+    block_M: int = 16,
+    block_N: int = 32,
+    threads: int = 128,
+    step_groups: int = 2,
+    out_dtype: T.dtype = T.bfloat16,
+    *,
+    grid_x: int = 0,
+):
+    """CERT=2 Pass 4: exact 12-bit MMA + exceptions + Coupled Gumbel-Max score
+    on surviving columns ONLY (returns immediately when ``active_count[0] <= 0``)."""
+    steps = K // (GROUP * step_groups)
+    STEP = GROUP * step_groups
+    row_bytes = K + K // 2
+    base_minus_one = exponent_base - 1
+    out_bf16 = 1 if out_dtype != T.float32 else 0
+    slices = HALF // VEC
+    items = block_N * step_groups * slices
+    num_tiles = (N + block_N - 1) // block_N
+    launch_x = min(grid_x, num_tiles) if grid_x > 0 else num_tiles
+    warps_n = (threads // 32) // (1 if block_M == 16 else 2)
+    M, E = T.dynamic("M, E")
+    hdr = _coupled_full_header()
+
+    @T.prim_func
+    def vocab_packed_coupled_refine_partials(
+        A: T.Tensor((M, K), T.bfloat16),
+        W: T.Tensor((N, row_bytes), T.uint8),
+        exception_entries: T.Tensor((E,), T.int32),
+        row_offsets: T.Tensor((N + 1,), T.int32),
+        active_cols: T.Tensor((N,), T.int32),
+        active_count: T.Tensor((1,), T.int32),
+        cut_cols: T.Tensor((M,), T.int32),
+        row_temp: T.Tensor((M,), T.float32),
+        row_word_seed: T.Tensor((M,), T.uint32),
+        refined_vals: T.Tensor((M, N), T.float32),
+        partial_vals: T.Tensor((M, num_tiles), T.float32),
+        partial_idxs: T.Tensor((M, num_tiles), T.int32),
+        vocab_start: T.int32,
+    ):
+        with T.Kernel(
+            launch_x, T.ceildiv(M, block_M), threads=threads
+        ) as (bx_grid, by):
+            pdl.chain()
+            T.import_source(hdr)
+            A_shared = T.alloc_shared((block_M, STEP), T.bfloat16)
+            B_shared = T.alloc_shared((block_N, STEP), T.bfloat16)
+            cols_shared = T.alloc_shared((block_N,), T.int32)
+            smem_v = T.alloc_shared((block_M * warps_n,), T.float32)
+            smem_i = T.alloc_shared((block_M * warps_n,), T.int32)
+            C_local = T.alloc_fragment((block_M, block_N), T.float32)
+            low_a = T.alloc_local((VEC,), T.uint8)
+            low_b = T.alloc_local((VEC,), T.uint8)
+            codes = T.alloc_local((VEC,), T.uint8)
+            out_a = T.alloc_local((VEC,), T.bfloat16)
+            out_b = T.alloc_local((VEC,), T.bfloat16)
+            tx = T.get_thread_binding()
+            num_active = T.alloc_var(T.int32, init=active_count[0])
+            if num_active > 0:
+                active_tiles = T.ceildiv(num_active, block_N)
+                rem_tiles = T.max(active_tiles - bx_grid, 0)
+                iters = T.ceildiv(rem_tiles, launch_x) if grid_x > 0 else 1
+                for tile_it in T.serial(iters):
+                    bx = bx_grid + tile_it * launch_x if grid_x > 0 else bx_grid
+                    if grid_x > 0 or bx * block_N < num_active:
+                        for j_init in T.serial(T.ceildiv(block_N, threads)):
+                            j_idx = j_init * threads + tx
+                            if j_idx < block_N:
+                                slot = T.min(bx * block_N + j_idx, num_active - 1)
+                                cols_shared[j_idx] = active_cols[slot]
+                        T.clear(C_local)
+                        for s in T.serial(steps):
+                            T.copy(A[by * block_M, s * STEP], A_shared)
+                            for step in T.serial(T.ceildiv(items, threads)):
+                                item = step * threads + tx
+                                if items % threads == 0 or item < items:
+                                    j = item // (step_groups * slices)
+                                    g = item // slices % step_groups
+                                    c = item % slices * VEC
+                                    w_row = cols_shared[j]
+                                    for v in T.vectorized(VEC):
+                                        low_a[v] = W[w_row, s * STEP + g * GROUP + c + v]
+                                    for v in T.vectorized(VEC):
+                                        low_b[v] = W[
+                                            w_row, s * STEP + g * GROUP + HALF + c + v
+                                        ]
+                                    for v in T.vectorized(VEC):
+                                        codes[v] = W[
+                                            w_row, K + s * (STEP // 2) + g * HALF + c + v
+                                        ]
+                                    T.call_extern(
+                                        "handle",
+                                        f"vllm_vocab_decode_vec16<{base_minus_one}>",
+                                        T.address_of(low_a[0]),
+                                        T.address_of(low_b[0]),
+                                        T.address_of(codes[0]),
+                                        T.address_of(out_a[0]),
+                                        T.address_of(out_b[0]),
+                                    )
+                                    for v in T.vectorized(VEC):
+                                        B_shared[j, g * GROUP + c + v] = out_a[v]
+                                    for v in T.vectorized(VEC):
+                                        B_shared[j, g * GROUP + HALF + c + v] = out_b[v]
+                            T.gemm(A_shared, B_shared, C_local, transpose_B=True)
+                        T.call_extern(
+                            "handle",
+                            "vllm_vocab_coupled_refine_tile_argmax_clocal",
+                            block_M,
+                            block_N,
+                            threads,
+                            K,
+                            out_bf16,
+                            T.address_of(A[0, 0]),
+                            T.address_of(exception_entries[0]),
+                            T.address_of(row_offsets[0]),
+                            T.address_of(cols_shared[0]),
+                            T.address_of(cut_cols[0]),
+                            T.address_of(row_temp[0]),
+                            T.address_of(row_word_seed[0]),
+                            T.address_of(smem_v[0]),
+                            T.address_of(smem_i[0]),
+                            T.address_of(refined_vals[0, 0]),
+                            T.address_of(partial_vals[0, 0]),
+                            T.address_of(partial_idxs[0, 0]),
+                            by,
+                            bx,
+                            M,
+                            N,
+                            vocab_start,
+                            num_active,
+                            num_tiles,
+                            E,
+                            tx,
+                        )
+                        if grid_x > 0:
+                            T.sync_threads()
+
+    return vocab_packed_coupled_refine_partials
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+    }
+)
+def finish_active_vocab_coupled_pairs(
+    N: int,
+    num_tiles: int,
+    block_N: int = 32,
+    pair_width: int = 4,
+    threads: int = 256,
+):
+    """CERT=2 Pass 5: finish active coupled pairs and optional ``row_topk``,
+    cleanly emitting ``(-inf, float(1<<30))`` when ``active_count[0] <= 0``."""
+    warps = threads // 32
+    M, topk_elems = T.dynamic("M, topk_elems")
+    hdr = _coupled_full_header()
+
+    @T.prim_func
+    def vocab_active_coupled_finish(
+        partial_vals: T.Tensor((M, num_tiles), T.float32),
+        partial_idxs: T.Tensor((M, num_tiles), T.int32),
+        refined_vals: T.Tensor((M, N), T.float32),
+        active_cols: T.Tensor((N,), T.int32),
+        active_count: T.Tensor((1,), T.int32),
+        pairs: T.Tensor((M, pair_width), T.float32),
+        row_topk: T.Tensor((topk_elems,), T.float32),
+        vocab_start: T.int32,
+        top_k: T.int32,
+    ):
+        with T.Kernel(M, threads=threads) as (row,):
+            pdl.chain()
+            T.import_source(hdr)
+            smem_v = T.alloc_shared((warps,), T.float32)
+            smem_i = T.alloc_shared((warps,), T.int32)
+            smem_chosen = T.alloc_shared((16,), T.int32)
+            tx = T.get_thread_binding()
+            T.call_extern(
+                "handle",
+                f"vllm_vocab_finish_active_coupled_argmax<{threads}, {pair_width}>",
+                T.address_of(partial_vals[0, 0]),
+                T.address_of(partial_idxs[0, 0]),
+                T.address_of(refined_vals[0, 0]),
+                T.address_of(active_cols[0]),
+                T.address_of(active_count[0]),
+                block_N,
+                N,
+                top_k,
+                T.address_of(pairs[0, 0]),
+                T.address_of(row_topk[0]),
+                row,
+                num_tiles,
+                vocab_start,
+                tx,
+                T.address_of(smem_v[0]),
+                T.address_of(smem_i[0]),
+                T.address_of(smem_chosen[0]),
+            )
+
+    return vocab_active_coupled_finish
+
+
+def _packed_head_coupled_kernels(layer: nn.Module, out_dtype: torch.dtype) -> dict:
+    n, k = int(layer.weight.shape[0]), layer.packed_bf16_in_features
+    exponent_base = layer.packed_bf16_exponent_base
+    out = _OUT[out_dtype]
+    max_r = cert_max_rows()
+    tiles = tuple(
+        bm for bm in _head_row_tiles(layer) if bm <= max(16, row_tile(max_r))
+    ) or (16,)
+    xnorm_calls = {
+        "int32": prepare.call(coupled_x_norm_kernel, k, "int32"),
+        "int64": prepare.call(coupled_x_norm_kernel, k, "int64"),
+    }
+    thresh_call = prepare.call(
+        coupled_row_thresholds_kernel,
+        n,
+        k,
+        exponent_base,
+        block_N=32,
+        out_dtype=out,
+    )
+    global_thresh_call = prepare.call(global_topk_threshold_kernel)
+    compact_call = prepare.call(compact_tiles_kernel, n, block_N=32)
+    num_tiles = (n + 32 - 1) // 32
+    screens = {}
+    refines = {}
+    finishes = {}
+    refine_num_tiles_map = {}
+    for block_M in tiles:
+        cfg = screen_tile_config(block_M, k)
+        screens[block_M] = prepare.call(
+            screen_vocab_coupled_partials,
+            n,
+            k,
+            block_M=block_M,
+            out_dtype=out,
+            **cfg,
+        )
+        r_bn, r_th, r_sg = _refine_tile_config(n, k, block_M, cfg)
+        r_grid_x = 40 if (r_bn == 8 and n >= 1024) else 0
+        r_nt = (n + r_bn - 1) // r_bn
+        refine_num_tiles_map[block_M] = r_nt
+        refines[block_M] = prepare.call(
+            refine_vocab_coupled_partials,
+            n,
+            k,
+            exponent_base,
+            block_M=block_M,
+            block_N=r_bn,
+            threads=r_th,
+            step_groups=r_sg,
+            out_dtype=out,
+            grid_x=r_grid_x,
+        )
+        if r_nt not in finishes:
+            finishes[r_nt] = prepare.call(
+                finish_active_vocab_coupled_pairs, n, r_nt, block_N=r_bn
+            )
+    return {
+        "xnorms": xnorm_calls,
+        "thresh": thresh_call,
+        "global_thresh": global_thresh_call,
+        "compact": compact_call,
+        "screens": screens,
+        "refines": refines,
+        "finishes": finishes,
+        "num_tiles": num_tiles,
+        "refine_num_tiles_map": refine_num_tiles_map,
+    }
+
+
+def _bind_coupled_kernels(layer: nn.Module, coupled: dict) -> None:
+    thresh_fn, thresh_args, thresh_kw = coupled["thresh"]
+    gth_fn, gth_args, gth_kw = coupled["global_thresh"]
+    compact_fn, compact_args, compact_kw = coupled["compact"]
+    compiled_xnorms = {
+        dt: x_call[0](*x_call[1], **x_call[2])
+        for dt, x_call in coupled["xnorms"].items()
+    }
+    compiled_thresh = thresh_fn(*thresh_args, **thresh_kw)
+    compiled_gth = gth_fn(*gth_args, **gth_kw)
+    compiled_compact = compact_fn(*compact_args, **compact_kw)
+    compiled_finishes = {
+        r_nt: f_call[0](*f_call[1], **f_call[2])
+        for r_nt, f_call in coupled["finishes"].items()
+    }
+    screens = coupled["screens"]
+    refines = coupled["refines"]
+    num_tiles = coupled["num_tiles"]
+    refine_num_tiles_map = coupled["refine_num_tiles_map"]
+    layer.tilelang_vocab_coupled = {
+        block_M: (
+            compiled_xnorms,
+            scr_fn(*scr_args, **scr_kw),
+            compiled_thresh,
+            compiled_gth,
+            compiled_compact,
+            refines[block_M][0](*refines[block_M][1], **refines[block_M][2]),
+            compiled_finishes[refine_num_tiles_map[block_M]],
+            num_tiles,
+        )
+        for block_M, (scr_fn, scr_args, scr_kw) in screens.items()
+    }
+    layer._tilelang_vocab_coupled_refine_num_tiles = dict(refine_num_tiles_map)
+
+
+def _declare_coupled_screen(layer: nn.Module, out_dtype: torch.dtype) -> None:
+    coupled = _packed_head_coupled_kernels(layer, out_dtype)
+
+    def _calls():
+        return (
+            list(coupled["xnorms"].values())
+            + [
+                coupled["thresh"],
+                coupled["global_thresh"],
+                coupled["compact"],
+            ]
+            + list(coupled["finishes"].values())
+            + list(coupled["screens"].values())
+            + list(coupled["refines"].values())
+        )
+
+    prepare.declare(_calls, bind=lambda: _bind_coupled_kernels(layer, coupled))
+
+
+def project_head_coupled_pairs(
+    layer: nn.Module,
+    x: torch.Tensor,
+    *,
+    vocab: int | None = None,
+    vocab_start: int = 0,
+    expanded_idx_mapping: torch.Tensor,
+    temperature: torch.Tensor,
+    seeds: torch.Tensor,
+    pos: torch.Tensor,
+    tp_size: int = 1,
+    pair_width: int = 4,
+    scratch_pairs: bool = False,
+    cut_cols: torch.Tensor | None = None,
+    top_k: int = 1,
+    all_gather_fn=None,
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+    """``CERT=2``: certified Cauchy-Schwarz ``W_q`` screening + exact 12-bit
+    refinement for Coupled Gumbel-Max (mixed ``T == 0`` and ``T > 0`` rows),
+    with cross-TP ``all_gather`` of ``local_top_lo`` so non-winning shards
+    prune to ``active_count == 0``.
+
+    Returns ``pairs [rows, pair_width]`` FP32 (or ``(pairs, row_topk)`` when
+    ``top_k > 1``).
+    """
+    if not x.is_contiguous():
+        x = x.contiguous()
+    rows = x.shape[0]
+    n = int(layer.weight.shape[0])
+    if vocab is None:
+        vocab = n
+    if top_k < 1 or top_k > 16:
+        raise ValueError(f"top_k must be in [1, 16], got {top_k}")
+    rt = row_tile(rows)
+    coupled_map = getattr(layer, "tilelang_vocab_coupled", None)
+    if coupled_map is None or rt not in coupled_map:
+        out_dtype = getattr(layer, "tilelang_vocab_dtype", torch.bfloat16)
+        coupled_spec = _packed_head_coupled_kernels(layer, out_dtype)
+        _bind_coupled_kernels(layer, coupled_spec)
+        coupled_map = layer.tilelang_vocab_coupled
+    if rt not in coupled_map:
+        rt = max(coupled_map.keys())
+    (
+        xnorm_kernels,
+        screen_kernel,
+        thresh_kernel,
+        global_thresh_kernel,
+        compact_kernel,
+        refine_kernel,
+        finish_kernel,
+        num_tiles,
+    ) = coupled_map[rt]
+    W_q, row_scale, row_bound, row_mma_tol = _ensure_screen_weights(layer)
+    refine_num_tiles = getattr(
+        layer, "_tilelang_vocab_coupled_refine_num_tiles", {}
+    ).get(rt, num_tiles)
+    (
+        partial_vals,
+        partial_idxs,
+        pairs,
+        tile_max_u,
+        u_buf,
+        x_norm,
+        row_thresh,
+        active_cols,
+        active_count,
+        default_cut_cols,
+        ref_partial_vals,
+        ref_partial_idxs,
+    ) = _vocab_screen_buffers(
+        layer,
+        rows,
+        n,
+        num_tiles,
+        pair_width,
+        x.device,
+        scratch_pairs=scratch_pairs,
+        refine_num_tiles=refine_num_tiles,
+    )
+    lo_width = max(4, ((top_k + 3) // 4) * 4)
+    topk_elems = rows * 2 * top_k if top_k > 1 else 0
+    c_scratch = getattr(layer, "_tilelang_vocab_coupled_scratch", None)
+    if (
+        c_scratch is None
+        or len(c_scratch) < 4
+        or c_scratch[0].device != x.device
+        or c_scratch[0].numel() < rows
+        or c_scratch[2].numel() < rows * lo_width
+        or c_scratch[3].numel() < topk_elems
+    ):
+        cap_r = max(rows, c_scratch[0].numel() if c_scratch is not None else 0)
+        cap_lo = max(
+            rows * lo_width, c_scratch[2].numel() if c_scratch is not None else 0
+        )
+        cap_topk = max(
+            topk_elems,
+            c_scratch[3].numel()
+            if c_scratch is not None and len(c_scratch) >= 4
+            else 0,
+        )
+        c_scratch = (
+            torch.empty(cap_r, dtype=torch.float32, device=x.device),
+            torch.empty(cap_r, dtype=torch.uint32, device=x.device),
+            torch.empty(cap_lo, dtype=torch.float32, device=x.device),
+            torch.empty(cap_topk, dtype=torch.float32, device=x.device),
+        )
+        layer._tilelang_vocab_coupled_scratch = c_scratch
+    retain_cuda_graph_capture_resource(c_scratch)
+    row_temp = c_scratch[0][:rows]
+    row_word_seed = c_scratch[1][:rows]
+    local_top_lo = c_scratch[2][: rows * lo_width].view(rows, lo_width)
+    row_topk = (
+        c_scratch[3][:topk_elems].view(rows, 2 * top_k) if top_k > 1 else None
+    )
+
+    cut_tensor = (
+        default_cut_cols
+        if cut_cols is None
+        else (cut_cols if cut_cols.is_contiguous() else cut_cols.contiguous())
+    )
+    if expanded_idx_mapping.dtype == torch.int64:
+        idx_key = "int64"
+        idx_tensor = (
+            expanded_idx_mapping
+            if expanded_idx_mapping.is_contiguous()
+            else expanded_idx_mapping.contiguous()
+        )
+    elif expanded_idx_mapping.dtype == torch.int32:
+        idx_key = "int32"
+        idx_tensor = (
+            expanded_idx_mapping
+            if expanded_idx_mapping.is_contiguous()
+            else expanded_idx_mapping.contiguous()
+        )
+    else:
+        idx_key = "int64"
+        idx_tensor = expanded_idx_mapping.to(torch.int64).contiguous()
+    xnorm_kernel = (
+        xnorm_kernels[idx_key]
+        if isinstance(xnorm_kernels, dict)
+        else xnorm_kernels
+    )
+    pos_i64 = (
+        pos
+        if pos.dtype == torch.int64 and pos.is_contiguous()
+        else pos.to(torch.int64).contiguous()
+    )
+
+    xnorm_kernel(
+        x,
+        idx_tensor,
+        temperature.contiguous(),
+        seeds.contiguous(),
+        pos_i64,
+        x_norm,
+        row_temp,
+        row_word_seed,
+        active_count,
+        default_cut_cols,
+    )
+    screen_kernel(
+        x,
+        W_q,
+        row_scale,
+        row_bound,
+        x_norm,
+        row_temp,
+        row_word_seed,
+        cut_tensor,
+        partial_vals,
+        partial_idxs,
+        tile_max_u,
+        u_buf,
+        vocab,
+        vocab_start,
+    )
+    thresh_kernel(
+        x,
+        layer.weight,
+        _nonempty_exc_entries(layer),
+        layer.weight_row_offsets,
+        x_norm,
+        row_mma_tol,
+        row_temp,
+        row_word_seed,
+        partial_vals,
+        partial_idxs,
+        local_top_lo,
+        vocab,
+        vocab_start,
+        top_k,
+    )
+    if tp_size > 1:
+        if all_gather_fn is not None:
+            gathered_lo = all_gather_fn(local_top_lo)
+        else:
+            from vllm.distributed import tensor_model_parallel_all_gather
+
+            gathered_lo = tensor_model_parallel_all_gather(local_top_lo, dim=-1)
+    else:
+        gathered_lo = local_top_lo
+    global_thresh_kernel(gathered_lo.contiguous(), row_thresh, top_k)
+    compact_kernel(
+        row_thresh,
+        tile_max_u,
+        u_buf,
+        active_cols,
+        active_count,
+        vocab,
+    )
+    refine_kernel(
+        x,
+        layer.weight,
+        _nonempty_exc_entries(layer),
+        layer.weight_row_offsets,
+        active_cols,
+        active_count,
+        cut_tensor,
+        row_temp,
+        row_word_seed,
+        u_buf,
+        ref_partial_vals,
+        ref_partial_idxs,
+        vocab_start,
+    )
+    finish_kernel(
+        ref_partial_vals,
+        ref_partial_idxs,
+        u_buf,
+        active_cols,
+        active_count,
+        pairs,
+        row_topk.view(-1) if row_topk is not None else pairs.view(-1),
+        vocab_start,
+        top_k,
+    )
+    if row_topk is not None:
+        return pairs, row_topk
+    return pairs
+
 __all__ = [
     "BF16_HEAD_CONFIGS",
     "GREEDY_PART",
@@ -8028,6 +9696,9 @@ __all__ = [
     "TILE_CONFIGS",
     "WINDOW",
     "bf16_vocab_markov_greedy_partials",
+    "cert_max_rows",
+    "coupled_row_thresholds_kernel",
+    "coupled_x_norm_kernel",
     "drafter_dual_exact_pick_top2_kernel",
     "drafter_dual_exact_rescore_cand_kernel",
     "drafter_dual_exact_select_top16_kernel",
@@ -8036,7 +9707,10 @@ __all__ = [
     "drafter_mxfp4_project_base",
     "drafter_mxfp8_markov_partials_kernel",
     "drafter_mxfp8_markov_rescore_greedy_pairs",
+    "finish_active_vocab_coupled_pairs",
     "finish_vocab_greedy_pairs",
+    "global_topk_threshold_kernel",
+    "is_cert_sampled_enabled",
     "pack",
     "pack_bf16_weight",
     "packed_bf16_exception_count",
@@ -8052,10 +9726,13 @@ __all__ = [
     "prepare_drafter_accelerated_heads",
     "prepare_packed_head",
     "project_head",
+    "project_head_coupled_pairs",
     "project_head_greedy_pairs",
     "project_head_markov_greedy_pairs",
     "project_head_screened_markov_greedy_pairs",
+    "refine_vocab_coupled_partials",
     "screen_head_base",
+    "screen_vocab_coupled_partials",
     "row_tile",
     "shared_memory_bytes",
     "tile_config",

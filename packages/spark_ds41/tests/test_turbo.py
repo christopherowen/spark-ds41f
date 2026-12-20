@@ -71,6 +71,9 @@ class TurboPolicyStdlibTest(unittest.TestCase):
         self.assertAlmostEqual(cfg.speculative.think_relax_max_gap, 0.35)
         self.assertEqual(cfg.speculative.anti_repeat_window, 512)
         self.assertAlmostEqual(cfg.speculative.dead_rows_tau or 0.0, 0.30)
+        self.assertAlmostEqual(cfg.speculative.gcouple_scale or 0.0, 0.80)
+        self.assertTrue(cfg.speculative.cert_sampled)
+        self.assertEqual(cfg.speculative.cert_max_rows, 16)
         self.assertTrue(cfg.moe.enabled)
         self.assertEqual(
             (cfg.moe.anchor_top_k, cfg.moe.draft_top_k, cfg.moe.min_top_k),
@@ -91,6 +94,9 @@ class TurboPolicyStdlibTest(unittest.TestCase):
                 "relax_max_gap": 0.5,
                 "think_relax_max_gap": 0.25,
                 "anti_repeat_window": 256,
+                "gcouple_scale": None,
+                "cert_sampled": False,
+                "cert_max_rows": 24,
             },
             "moe": {
                 "enabled": True,
@@ -108,6 +114,15 @@ class TurboPolicyStdlibTest(unittest.TestCase):
         self.assertIsNone(parsed_cleared.thinking_token_budget)
         self.assertEqual(parsed_cleared.generation_defaults, ())
         self.assertIsNone(parsed_cleared.speculative.dead_rows_tau)
+        self.assertIsNone(parsed_cleared.speculative.gcouple_scale)
+        self.assertFalse(parsed_cleared.speculative.cert_sampled)
+        self.assertEqual(parsed_cleared.speculative.cert_max_rows, 24)
+
+        spec_off = turbo.parse_turbo_config({"speculative": False})
+        self.assertFalse(spec_off.speculative.relax_acceptance)
+        self.assertIsNone(spec_off.speculative.dead_rows_tau)
+        self.assertIsNone(spec_off.speculative.gcouple_scale)
+        self.assertFalse(spec_off.speculative.cert_sampled)
 
     def test_parse_rejects_invalid_configs(self) -> None:
         bad_payloads = (
@@ -127,6 +142,12 @@ class TurboPolicyStdlibTest(unittest.TestCase):
             {"speculative": {"relax_top_k": 17}},
             {"speculative": {"relax_max_gap": 0.3, "think_relax_max_gap": 0.5}},
             {"speculative": {"anti_repeat_window": 4096}},
+            {"speculative": {"gcouple_scale": -0.1}},
+            {"speculative": {"gcouple_scale": 2.5}},
+            {"speculative": {"gcouple_scale": True}},
+            {"speculative": {"cert_sampled": 1}},
+            {"speculative": {"cert_max_rows": 0}},
+            {"speculative": {"cert_max_rows": 256}},
             {"moe": {"anchor_top_k": 3, "draft_top_k": 4}},
             {"moe": {"draft_top_k": 2, "min_top_k": 3}},
             {"moe": {"min_weight_share": 0.7}},
@@ -211,6 +232,360 @@ class TurboPolicyStdlibTest(unittest.TestCase):
         )
         self.assertEqual(effort_none, "none")
         self.assertEqual(extra_none, {"thinking": False, "enable_thinking": False})
+
+    def test_cert2_cauchy_schwarz_and_philox_stdlib_reference(self) -> None:
+        import math
+        import random
+        import struct
+
+        def bf16_f(val: float) -> float:
+            bits = struct.unpack("<I", struct.pack("<f", val))[0]
+            lsb = (bits >> 16) & 1
+            rounded = (bits + 0x7FFF + lsb) & 0xFFFF0000
+            return struct.unpack("<f", struct.pack("<I", rounded & 0xFFFFFFFF))[0]
+
+        def philox10(c0: int, c1: int, c2: int, c3: int, k0: int, k1: int) -> int:
+            for _ in range(10):
+                a, b = c0, c2
+                c0 = (((0xCD9E8D57 * b) >> 32) ^ c1 ^ k0) & 0xFFFFFFFF
+                c2 = (((0xD2511F53 * a) >> 32) ^ c3 ^ k1) & 0xFFFFFFFF
+                c1 = (0xCD9E8D57 * b) & 0xFFFFFFFF
+                c3 = (0xD2511F53 * a) & 0xFFFFFFFF
+                k0 = (k0 + 0x9E3779B9) & 0xFFFFFFFF
+                k1 = (k1 + 0xBB67AE85) & 0xFFFFFFFF
+            return c0
+
+        def randint64(seed: int, offset: int) -> int:
+            key = seed & 0xFFFFFFFFFFFFFFFF
+            off = offset & 0xFFFFFFFFFFFFFFFF
+            return philox10(off & 0xFFFFFFFF, off >> 32, 0, 0, key & 0xFFFFFFFF, key >> 32)
+
+        def randint32(wseed: int, col: int) -> int:
+            return philox10(col & 0xFFFFFFFF, 0, 0, 0, wseed & 0xFFFFFFFF, 0)
+
+        # 1. Verify TP=4 Philox shard-offset invariance (target pos vs drafter sample_pos - 1).
+        seed = 20261220
+        target_pos = 17
+        drafter_pos = 18
+        wseed_tgt = randint64(seed, target_pos)
+        wseed_drf = randint64(seed, drafter_pos - 1)
+        self.assertEqual(wseed_tgt, wseed_drf)
+        for rank in range(4):
+            vstart = rank * 64
+            for local_c in range(64):
+                gcol = vstart + local_c
+                self.assertEqual(randint32(wseed_tgt, gcol), randint32(wseed_drf, vstart + local_c))
+
+        # 2. Verify CERT=2 Cauchy-Schwarz pruning soundness across TP=4 shards (0 mismatches).
+        rng = random.Random(1442)
+        k_dim, v_total, tp_size = 32, 128, 4
+        n_shard = v_total // tp_size
+        flt_eps = 1.1920928955078125e-7
+        w_bf16 = [[bf16_f(rng.gauss(0.0, 0.2)) for _ in range(k_dim)] for _ in range(v_total)]
+        # Peaked hidden vector aligned with row 3 on shard 0 -> non-winning shards prune to 0!
+        x_vec = [bf16_f(w_bf16[3][j] * 8.0 + rng.gauss(0.0, 0.04)) for j in range(k_dim)]
+        x_norm = math.sqrt(sum(v * v for v in x_vec)) * 1.0001 + 1e-12
+
+        row_scale, w_approx, row_mma_tol, row_bound = [], [], [], []
+        for row in w_bf16:
+            amax = max(abs(v) for v in row)
+            sc = (amax / 127.0) if amax > 0.0 else 1.0
+            row_scale.append(sc)
+            ap = [max(-127, min(127, round(v / sc))) * sc for v in row]
+            w_approx.append(ap)
+            resid = math.sqrt(sum((a - b) ** 2 for a, b in zip(row, ap)))
+            wn = math.sqrt(sum(a * a for a in row))
+            tol = wn * 2e-3 + 1e-4
+            row_mma_tol.append(tol)
+            row_bound.append(resid * 1.001 + tol)
+
+        for temp in (0.0, 0.7, 1.2):
+            noise = [
+                -math.log(-math.log1p(-rng.uniform(1e-5, 1.0 - 1e-5))) if temp > 0.0 else 0.0
+                for _ in range(v_total)
+            ]
+            exact_scores = []
+            for c in range(v_total):
+                dot = bf16_f(sum(x_vec[j] * w_bf16[c][j] for j in range(k_dim)))
+                exact_scores.append((dot / temp + noise[c]) if temp > 0.0 else dot)
+
+            u_all = []
+            lo_all = []
+            for rk in range(tp_size):
+                vs = rk * n_shard
+                best_est, best_vh = -math.inf, -1
+                u_s = []
+                for lc in range(n_shard):
+                    gc = vs + lc
+                    v0 = sum(x_vec[j] * w_approx[gc][j] for j in range(k_dim))
+                    hi_raw = v0 + x_norm * row_bound[gc]
+                    if temp > 0.0:
+                        hi_raw = bf16_f(hi_raw) + abs(hi_raw) / 256.0 + 1e-5
+                        hi_div = hi_raw / temp
+                        eps_d = max(1e-5, 4.0 * flt_eps * max(abs(hi_raw), abs(hi_div)))
+                        u_val = hi_div + noise[gc] + eps_d + 4.0 * flt_eps * abs(noise[gc])
+                        v_est = v0 / temp + noise[gc]
+                    else:
+                        u_val = bf16_f(hi_raw)
+                        v_est = v0
+                    u_s.append(u_val)
+                    if v_est > best_est:
+                        best_est, best_vh = v_est, gc
+                u_all.append(u_s)
+                dot_hat = sum(x_vec[j] * w_bf16[best_vh][j] for j in range(k_dim))
+                lo_raw = dot_hat - x_norm * row_mma_tol[best_vh]
+                lo_raw = lo_raw - abs(lo_raw) / 128.0 - 1e-5
+                if temp > 0.0:
+                    lo_div = lo_raw / temp
+                    eps_d = max(1e-5, 4.0 * flt_eps * max(abs(lo_raw), abs(lo_div)))
+                    lo_all.append(lo_div + noise[best_vh] - eps_d - 4.0 * flt_eps * abs(noise[best_vh]))
+                else:
+                    lo_all.append(lo_raw)
+
+            thresh = max(lo_all)
+            survivors = []
+            shard_active = []
+            for rk in range(tp_size):
+                vs = rk * n_shard
+                cnt = 0
+                for lc, u_val in enumerate(u_all[rk]):
+                    if not (u_val < thresh):
+                        survivors.append(vs + lc)
+                        cnt += 1
+                shard_active.append(cnt)
+            best_ref = max(range(v_total), key=lambda c: (exact_scores[c], -c))
+            best_cert = max(survivors, key=lambda c: (exact_scores[c], -c))
+            self.assertEqual(best_cert, best_ref)
+            if temp == 0.0:
+                self.assertEqual(min(shard_active[1:]), 0)
+
+    def test_p1_p2_regression_guards_stdlib(self) -> None:
+        import ast
+        import math
+        from pathlib import Path
+        from typing import Any
+
+        pkg_dir = Path(__file__).resolve().parents[1] / "spark_ds41"
+
+        # 1. Verify sampled_rejection_sample*_from_shards defaults coupled=False.
+        gv_tree = ast.parse((pkg_dir / "sampling" / "greedy_verification.py").read_text())
+        for fn_name in (
+            "sampled_rejection_sample_from_shards",
+            "sampled_rejection_sample_and_alternates_from_shards",
+        ):
+            fn_node = next(
+                n for n in gv_tree.body if isinstance(n, ast.FunctionDef) and n.name == fn_name
+            )
+            kw_defaults = dict(
+                zip(
+                    [a.arg for a in fn_node.args.args[-len(fn_node.args.defaults) :]],
+                    fn_node.args.defaults,
+                )
+            )
+            self.assertIn("coupled", kw_defaults)
+            self.assertIs(ast.literal_eval(kw_defaults["coupled"]), False)
+
+        # 2. Extract and execute _should_auto_budget_turbo_request directly from model_state.py.
+        ms_tree = ast.parse((pkg_dir / "model" / "model_state.py").read_text())
+        ms_cls = next(
+            n for n in ms_tree.body if isinstance(n, ast.ClassDef) and n.name == "DeepseekV41ModelState"
+        )
+        budget_fn_node = next(
+            n for n in ms_cls.body if isinstance(n, ast.FunctionDef) and n.name == "_should_auto_budget_turbo_request"
+        )
+        mod_budget = ast.Module(body=[budget_fn_node], type_ignores=[])
+        ns_budget: dict[str, Any] = {"Any": Any}
+        exec(compile(mod_budget, "model_state.py", "exec"), ns_budget)
+        should_budget = ns_budget["_should_auto_budget_turbo_request"]
+        fake_ms = SimpleNamespace(_think_start_id=128798, _think_end_id=128799)
+        self.assertFalse(should_budget(fake_ms, [10, 128798, 271, 128799, 271], "none"))
+        self.assertFalse(should_budget(fake_ms, [10, 20, 30], "none"))
+        self.assertFalse(should_budget(fake_ms, None, "none"))
+        self.assertTrue(should_budget(fake_ms, [10, 128798, 201], "none"))
+        self.assertTrue(should_budget(fake_ms, [10, 128798, 201], "low"))
+        self.assertTrue(should_budget(fake_ms, [10, 20, 30], "low"))
+        self.assertFalse(should_budget(fake_ms, [10, 128798, 271, 128799, 271], "low"))
+
+        # 3. Extract and execute _turbo_thinking_pulse_steps + _sync_turbo_thinking_budget from mixin.py.
+        mixin_src = (pkg_dir / "runner" / "mixin.py").read_text()
+        mixin_tree = ast.parse(mixin_src)
+        mixin_cls = next(
+            n for n in mixin_tree.body if isinstance(n, ast.ClassDef) and n.name == "SparkModelRunnerMixin"
+        )
+        pulse_node = next(
+            n for n in mixin_cls.body if isinstance(n, ast.FunctionDef) and n.name == "_turbo_thinking_pulse_steps"
+        )
+        sync_node = next(
+            n for n in mixin_cls.body if isinstance(n, ast.FunctionDef) and n.name == "_sync_turbo_thinking_budget"
+        )
+        mod_sync = ast.Module(body=[pulse_node, sync_node], type_ignores=[])
+
+        class _MixinStub:
+            pass
+
+        ns_sync: dict[str, Any] = {"Any": Any, "InputBatch": Any, "SparkModelRunnerMixin": _MixinStub}
+        exec(compile(mod_sync, "mixin.py", "exec"), ns_sync)
+        _MixinStub._turbo_thinking_pulse_steps = ns_sync["_turbo_thinking_pulse_steps"]
+        sync_fn = ns_sync["_sync_turbo_thinking_budget"]
+
+        history: list[set[int]] = []
+        fake_sampler = SimpleNamespace(
+            thinking_budget_state=SimpleNamespace(
+                _forced_reqs=set(),
+                reasoning_end_token_ids=(201, 128799, 271),
+            ),
+            set_forced_thinking_end=lambda s: history.append(set(s)),
+        )
+        # Note: _forced_reqs must track s so clearing triggers on exit step.
+        def _set_forced(s: set[int]) -> None:
+            history.append(set(s))
+            fake_sampler.thinking_budget_state._forced_reqs = set(s)
+
+        fake_sampler.set_forced_thinking_end = _set_forced
+        fake_runner = SimpleNamespace(
+            model_state=SimpleNamespace(
+                _turbo_cfg=turbo.parse_turbo_config({"enabled": True, "thinking_token_budget": 64}),
+                _turbo_auto_budget_slots={1},
+                _turbo_budget_pulse_steps={},
+                _turbo_budget_done_slots=set(),
+            ),
+            sampler=fake_sampler,
+            req_states=SimpleNamespace(
+                num_computed_tokens_np=[0, 74],
+                prompt_len=SimpleNamespace(np=[10, 10]),
+            ),
+        )
+        fake_batch = SimpleNamespace(idx_mapping_np=[0, 1], num_reqs=2)
+        for _ in range(5):
+            sync_fn(fake_runner, fake_batch)
+        self.assertEqual(history, [{1}, {1}, {1}, set()])
+
+        # 4. Verify TurboMoEPruning.declare_kernels declares int32 & int64 idx_dtypes
+        # and CERT=2 coupled_x_norm_kernel templates IdxT with default idx_dtype="int64".
+        tmoe_src = (pkg_dir / "model" / "turbo_moe.py").read_text()
+        for pair in (
+            '("int32", "int32")',
+            '("int32", "int64")',
+            '("int64", "int32")',
+            '("int64", "int64")',
+        ):
+            self.assertIn(f"mark_turbo_rows_kernel, {pair[1:-1]}", tmoe_src)
+        vocab_src = (pkg_dir / "tilelang" / "vocab.py").read_text()
+        self.assertIn("template <int THREADS, int K, typename IdxT>", vocab_src)
+        self.assertIn('idx_dtype: str = "int64"', vocab_src)
+        self.assertIn("self.sink.num_alternates == 0", mixin_src)
+
+        # 5. Verify NaN first-index winner symmetry between top_k == 1 and top_k > 1 at tp_size > 1:
+        # r == 0 preserves NaN so cross-shard winner selection matches top_k == 1, while
+        # secondary NaNs (r > 0) map to -inf so finite sink alternates are preserved.
+        coupled_finish_idx = vocab_src.index("vllm_vocab_finish_active_coupled_argmax(")
+        self.assertIn(
+            "(r == 0) ? best_v : ((best_v != best_v) ? -CUDART_INF_F : best_v);",
+            vocab_src[coupled_finish_idx:],
+        )
+        tl_sampling_src = (pkg_dir / "sampling" / "tilelang_sampling.py").read_text()
+        coupled_tl_idx = tl_sampling_src.index("def coupled_shard_pair_and_topk_kernel(")
+        self.assertIn("best[0]\n                            if rank == 0", tl_sampling_src[coupled_tl_idx:])
+
+        def first_argmax_keep(av: float, ai: int, bv: float, bi: int) -> bool:
+            a_nan = math.isnan(av)
+            b_nan = math.isnan(bv)
+            return (a_nan and (not b_nan or ai < bi)) or (
+                not a_nan and not b_nan and (av > bv or (av == bv and ai < bi))
+            )
+
+        def sim_shard_coupled(
+            scores: list[float], vocab_start: int, top_k: int, cut_col: int = -1
+        ) -> tuple[tuple[float, float], list[float]]:
+            masked = [
+                float("-inf") if c == cut_col else s for c, s in enumerate(scores)
+            ]
+            if top_k == 1:
+                bv, bi = float("-inf"), 2147483647
+                for col, v in enumerate(masked):
+                    if first_argmax_keep(v, col, bv, bi):
+                        bv, bi = v, col
+                g_idx = float(vocab_start + bi) if bi < 2147483647 else float(1 << 30)
+                return (bv, g_idx), []
+            chosen: list[int] = []
+            tk_vals: list[float] = []
+            tk_idxs: list[float] = []
+            pair0 = (float("-inf"), float(1 << 30))
+            for r in range(top_k):
+                bv, bi = float("-inf"), 2147483647
+                for col, v in enumerate(masked):
+                    if col not in chosen and first_argmax_keep(v, col, bv, bi):
+                        bv, bi = v, col
+                chosen.append(bi)
+                g_idx = float(vocab_start + bi) if bi < 2147483647 else float(1 << 30)
+                if r == 0:
+                    pair0 = (bv, g_idx)
+                tk_vals.append(bv if r == 0 else (float("-inf") if math.isnan(bv) else bv))
+                tk_idxs.append(g_idx)
+            return pair0, tk_vals + tk_idxs
+
+        def cross_rank_winner(rank_pairs: list[tuple[float, float]]) -> int:
+            bv, bi = rank_pairs[0][0], int(rank_pairs[0][1])
+            for pv, pi_f in rank_pairs[1:]:
+                pi = int(pi_f)
+                if first_argmax_keep(pv, pi, bv, bi):
+                    bv, bi = pv, pi
+            return bi
+
+        nan = float("nan")
+        shard_cases = [
+            # Shard 1 has two NaNs (133, 140) + finite 8.0; Shard 2 has NaN (260); Shard 3 has 25.0 (400)
+            (
+                [
+                    ([1.0, 12.0, 3.0, 2.0, 0.5, -1.0], -1),
+                    ([-2.0, nan, nan, 8.0, 1.0, 0.0], -1),
+                    ([nan, 4.0, 3.0, 2.0, 1.0, 0.0], -1),
+                    ([5.0, 25.0, 7.0, 6.0, 1.0, 0.0], -1),
+                ],
+                7,  # shard 1 (vocab_start=6) + col 1 -> global index 7
+            ),
+            # Only Shard 3 has NaN while Shard 0 has higher finite 50.0
+            (
+                [
+                    ([50.0, 10.0, 9.0, 8.0, 7.0, 6.0], -1),
+                    ([40.0, 10.0, 9.0, 8.0, 7.0, 6.0], -1),
+                    ([30.0, 10.0, 9.0, 8.0, 7.0, 6.0], -1),
+                    ([1.0, 2.0, nan, 4.0, 3.0, 0.0], -1),
+                ],
+                20,  # shard 3 (vocab_start=18) + col 2 -> global index 20
+            ),
+            # Entire row NaN across all 4 shards with cut_col=0 on Shard 0 -> global index 1 wins!
+            (
+                [
+                    ([nan, nan, nan, nan, nan, nan], 0),
+                    ([nan, nan, nan, nan, nan, nan], -1),
+                    ([nan, nan, nan, nan, nan, nan], -1),
+                    ([nan, nan, nan, nan, nan, nan], -1),
+                ],
+                1,
+            ),
+        ]
+        for shards, expected_winner in shard_cases:
+            pairs_k1 = [
+                sim_shard_coupled(sc, rk * 6, top_k=1, cut_col=cc)[0]
+                for rk, (sc, cc) in enumerate(shards)
+            ]
+            tks_k4 = [
+                sim_shard_coupled(sc, rk * 6, top_k=4, cut_col=cc)[1]
+                for rk, (sc, cc) in enumerate(shards)
+            ]
+            # greedy_verification.py derives pairs[..., 0] = rt[..., 0], pairs[..., 1] = rt[..., top_k]
+            pairs_from_k4 = [(tk[0], tk[4]) for tk in tks_k4]
+            self.assertEqual(cross_rank_winner(pairs_k1), expected_winner)
+            self.assertEqual(cross_rank_winner(pairs_from_k4), expected_winner)
+            for (v1, i1), (v4, i4) in zip(pairs_k1, pairs_from_k4):
+                self.assertEqual(i1, i4)
+                self.assertEqual(math.isnan(v1), math.isnan(v4))
+                if not math.isnan(v1):
+                    self.assertEqual(v1, v4)
+            # Secondary slots r > 0 never carry NaN
+            for tk in tks_k4:
+                self.assertTrue(all(not math.isnan(v) for v in tk[1:4]))
 
 
 @unittest.skipUnless(torch is not None and np is not None, "requires torch and numpy")
@@ -462,6 +837,43 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
         self.assertEqual(int(num_sampled_eos[0].item()), 1)
         self.assertEqual(int(sampled_eos[0, 0].item()), DEFAULT_EOS_TOKEN_ID)
 
+        # NaN on Shard 1 (r == 0 preserved in row_topk) beats finite 25.0 on Shard 0,
+        # disables near-tie relaxation, and excludes NaN from fused sink alternates.
+        nan_val = float("nan")
+        neg_inf = float("-inf")
+        nan_row_topk = torch.tensor(
+            [
+                make_row(
+                    [(25.0, 10), (19.0, 11), (18.0, 12), (17.0, 13)],
+                    [(nan_val, 300), (neg_inf, 301), (22.0, 302), (15.0, 303)],
+                ),
+                make_row(
+                    [(25.0, 10), (19.0, 11), (18.0, 12), (17.0, 13)],
+                    [(nan_val, 300), (neg_inf, 301), (22.0, 302), (15.0, 303)],
+                ),
+            ],
+            dtype=torch.float32,
+        )
+        s_nan, ns_nan, _, alts_nan = turbo_greedy_verify_reference(
+            nan_row_topk,
+            torch.tensor([0, 10], dtype=torch.int32),
+            torch.tensor([0, 2], dtype=torch.int32),
+            1,
+            torch.tensor([20], dtype=torch.int32),
+            torch.tensor([1], dtype=torch.int64),
+            prefill_len,
+            turbo_marks,
+            all_token_ids,
+            total_lens,
+            k=4,
+            num_alternates=3,
+        )
+        self.assertEqual(int(ns_nan[0].item()), 1)
+        self.assertEqual(int(s_nan[0, 0].item()), 300)
+        assert alts_nan is not None
+        self.assertEqual(alts_nan[0].tolist(), [10, 302, 11])
+
+    @unittest.skipUnless(HAS_VLLM, "requires vllm runtime environment")
     def test_host_gated_thinking_budget_pulses_two_steps_then_restores_fast_path(self) -> None:
         from spark_ds41.runner.mixin import SparkModelRunnerMixin
 
@@ -509,6 +921,414 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
         SparkModelRunnerMixin._sync_turbo_thinking_budget(runner, batch)
         self.assertEqual(forced_history, [{2}, {2}, set()])
         self.assertIn(2, runner.model_state._turbo_budget_done_slots)
+
+        # 3-token reasoning_end_token_ids (e.g. [\n, </think>, \n\n]) pulses dynamically
+        # for 3 steps so 1-token/step speculative rejection finishes closing reasoning.
+        forced_history.clear()
+        runner.sampler.thinking_budget_state.reasoning_end_token_ids = torch.tensor(
+            [201, 128799, 271], dtype=torch.int32
+        )
+        runner.model_state._turbo_budget_done_slots.clear()
+        runner.model_state._turbo_budget_pulse_steps.clear()
+        for _ in range(5):
+            SparkModelRunnerMixin._sync_turbo_thinking_budget(runner, batch)
+        self.assertEqual(forced_history, [{2}, {2}, {2}, set()])
+        self.assertIn(2, runner.model_state._turbo_budget_done_slots)
+
+    @unittest.skipUnless(HAS_VLLM, "requires vllm runtime environment")
+    def test_auto_budget_skips_non_thinking_and_declare_kernels_covers_int32_int64(self) -> None:
+        import inspect
+        from unittest.mock import patch
+
+        from spark_ds41.model.model_state import DeepseekV41ModelState
+        from spark_ds41.model.turbo_moe import TurboMoEPruning
+        from spark_ds41.sampling.greedy_verification import (
+            sampled_rejection_sample_and_alternates_from_shards,
+            sampled_rejection_sample_from_shards,
+        )
+
+        # P1 #1 guard: sampled_rejection_sample*_from_shards must default coupled=False.
+        self.assertIs(
+            inspect.signature(sampled_rejection_sample_from_shards)
+            .parameters["coupled"]
+            .default,
+            False,
+        )
+        self.assertIs(
+            inspect.signature(sampled_rejection_sample_and_alternates_from_shards)
+            .parameters["coupled"]
+            .default,
+            False,
+        )
+
+        # P1 #2 guard: _should_auto_budget_turbo_request skips reasoning_effort="none"
+        # and already-closed <think>...</think> prefixes, while keeping unclosed <think>.
+        fake_ms = SimpleNamespace(_think_start_id=128798, _think_end_id=128799)
+        check_budget = lambda ids, effort: (
+            DeepseekV41ModelState._should_auto_budget_turbo_request(fake_ms, ids, effort)
+        )
+        self.assertFalse(check_budget([10, 128798, 271, 128799, 271], "none"))
+        self.assertFalse(check_budget([10, 20, 30], "none"))
+        self.assertFalse(check_budget(None, "none"))
+        self.assertTrue(check_budget([10, 128798, 201], "none"))
+        self.assertTrue(check_budget([10, 128798, 201], "low"))
+        self.assertTrue(check_budget([10, 20, 30], "low"))
+        self.assertFalse(check_budget([10, 128798, 271, 128799, 271], "low"))
+
+        # P2 #4 guard: TurboMoEPruning.declare_kernels declares int32 and int64 idx_dtypes.
+        pruning = TurboMoEPruning(
+            layers=[4, 5],
+            max_tokens=16,
+            top_k=6,
+            anchor_top_k=4,
+            draft_top_k=3,
+            min_top_k=2,
+            min_weight_share=0.08,
+        )
+        declared_builders = []
+        with patch(
+            "spark_ds41.tilelang.prepare.declare",
+            side_effect=lambda fn, **kw: declared_builders.append(fn),
+        ):
+            pruning.declare_kernels()
+        self.assertEqual(len(declared_builders), 1)
+        calls = declared_builders[0]()
+        mark_args = {tuple(c[1]) for c in calls if c[0].__name__ == "mark_turbo_rows_kernel"}
+        self.assertEqual(
+            mark_args,
+            {
+                ("int32", "int32"),
+                ("int32", "int64"),
+                ("int64", "int32"),
+                ("int64", "int64"),
+            },
+        )
+
+    def test_cert2_cauchy_schwarz_soundness_and_per_slot_gcouple_isolation(self) -> None:
+        # 1. Verify CERT=2 Cauchy-Schwarz upper/lower bound soundness across TP=4 shards
+        # on mixed T == 0 and T > 0 batches with top_k in {1, 4} and cut_cols.
+        rng = np.random.default_rng(4242)
+        m_rows, k_dim, v_total, tp_size = 6, 128, 512, 4
+        n_shard = v_total // tp_size
+        flt_eps = float(np.finfo(np.float32).eps)
+
+        def bf16_round(arr: np.ndarray) -> np.ndarray:
+            return torch.from_numpy(arr.astype(np.float32)).to(torch.bfloat16).float().numpy()
+
+        w_bf16 = bf16_round(rng.standard_normal((v_total, k_dim)) * 0.18)
+        x_peaked = bf16_round(
+            np.tile(w_bf16[5:6] * 10.0, (m_rows, 1))
+            + rng.standard_normal((m_rows, k_dim)) * 0.05
+        )
+        x_random = bf16_round(rng.standard_normal((m_rows, k_dim)) * 0.5)
+
+        w_abs_max = np.max(np.abs(w_bf16), axis=1).astype(np.float32)
+        row_scale = np.where(w_abs_max > 0, w_abs_max / 127.0, 1.0).astype(np.float32)
+        w_q = np.clip(np.round(w_bf16 / row_scale[:, None]), -127, 127).astype(np.float32)
+        w_approx = w_q * row_scale[:, None]
+        resid_norm = np.linalg.norm(w_bf16 - w_approx, axis=1).astype(np.float32)
+        w_norm = np.linalg.norm(w_bf16, axis=1).astype(np.float32)
+        row_mma_tol = (w_norm * 2e-3 + 1e-4).astype(np.float32)
+        row_bound = (resid_norm * 1.001 + row_mma_tol).astype(np.float32)
+
+        for regime, x_mat in (("random", x_random), ("peaked", x_peaked)):
+            x_norm = (np.linalg.norm(x_mat, axis=1) * 1.0001 + 1e-12).astype(np.float32)
+            temps = np.array([0.0, 0.6, 1.0, 1.5, 0.0, 0.8], dtype=np.float32)
+            u_noise = rng.uniform(1e-6, 1.0 - 1e-6, size=(m_rows, v_total)).astype(np.float32)
+            noise = (-np.log(-np.log1p(-u_noise))).astype(np.float32)
+            cut_cols = np.array([-1, -1, 5, -1, -1, -1], dtype=np.int32)
+
+            exact_logits = bf16_round(x_mat @ w_bf16.T)
+            exact_scores = np.empty_like(exact_logits)
+            for m in range(m_rows):
+                exact_scores[m] = (
+                    exact_logits[m] / temps[m] + noise[m]
+                    if temps[m] > 0.0
+                    else exact_logits[m]
+                )
+                if cut_cols[m] >= 0:
+                    exact_scores[m, cut_cols[m]] = -np.inf
+
+            for top_k in (1, 4):
+                u_shards = []
+                lo_shards = []
+                for rk in range(tp_size):
+                    vs = rk * n_shard
+                    v0_mat = x_mat @ w_approx[vs : vs + n_shard].T
+                    rb_s = row_bound[vs : vs + n_shard]
+                    tol_s = row_mma_tol[vs : vs + n_shard]
+                    u_s = np.empty((m_rows, n_shard), dtype=np.float32)
+                    vest_s = np.empty((m_rows, n_shard), dtype=np.float32)
+                    for m in range(m_rows):
+                        hi_raw = v0_mat[m] + x_norm[m] * rb_s
+                        if temps[m] > 0.0:
+                            hi_raw = bf16_round(hi_raw) + np.abs(hi_raw) / 256.0 + 1e-5
+                            hi_div = hi_raw / temps[m]
+                            eps_div = np.maximum(
+                                1e-5, 4.0 * flt_eps * np.maximum(np.abs(hi_raw), np.abs(hi_div))
+                            )
+                            n_s = noise[m, vs : vs + n_shard]
+                            u_s[m] = hi_div + n_s + eps_div + 4.0 * flt_eps * np.abs(n_s)
+                            vest_s[m] = v0_mat[m] / temps[m] + n_s
+                        else:
+                            u_s[m] = bf16_round(hi_raw)
+                            vest_s[m] = v0_mat[m]
+                        if vs <= cut_cols[m] < vs + n_shard:
+                            u_s[m, cut_cols[m] - vs] = -np.inf
+                            vest_s[m, cut_cols[m] - vs] = -np.inf
+                    u_shards.append(u_s)
+
+                    lo_w = max(4, ((top_k + 3) // 4) * 4)
+                    local_lo = np.full((m_rows, lo_w), -np.inf, dtype=np.float32)
+                    for m in range(m_rows):
+                        order = np.argsort(-vest_s[m], kind="stable")[:top_k]
+                        for ki, vh in enumerate(order):
+                            if vest_s[m, vh] == -np.inf:
+                                continue
+                            dot = float(np.dot(x_mat[m], w_bf16[vs + vh]))
+                            lo_raw = dot - float(x_norm[m] * tol_s[vh])
+                            lo_raw = lo_raw - abs(lo_raw) / 128.0 - 1e-5
+                            if temps[m] > 0.0:
+                                lo_div = lo_raw / temps[m]
+                                eps_div = max(1e-5, 4.0 * flt_eps * max(abs(lo_raw), abs(lo_div)))
+                                n_v = float(noise[m, vs + vh])
+                                local_lo[m, ki] = lo_div + n_v - eps_div - 4.0 * flt_eps * abs(n_v)
+                            else:
+                                local_lo[m, ki] = lo_raw
+                    lo_shards.append(local_lo)
+
+                gathered_lo = np.concatenate(lo_shards, axis=1)
+                row_thresh = np.sort(gathered_lo, axis=1)[:, ::-1][:, top_k - 1]
+                active_counts = []
+                shard_cands: list[list[list[tuple[float, int]]]] = [
+                    [[] for _ in range(m_rows)] for _ in range(tp_size)
+                ]
+                for rk in range(tp_size):
+                    vs = rk * n_shard
+                    alive = np.any(~(u_shards[rk] < row_thresh[:, None]), axis=0)
+                    act_cols = np.flatnonzero(alive)
+                    active_counts.append(int(act_cols.size))
+                    if act_cols.size > 0:
+                        sub = exact_scores[:, vs + act_cols]
+                        for m in range(m_rows):
+                            ord_m = np.argsort(-sub[m], kind="stable")[: min(top_k, act_cols.size)]
+                            for idx_o in ord_m:
+                                shard_cands[rk][m].append(
+                                    (float(sub[m, idx_o]), int(vs + act_cols[idx_o]))
+                                )
+                for m in range(m_rows):
+                    merged = [c for rk in range(tp_size) for c in shard_cands[rk][m]]
+                    merged.sort(key=lambda pair: (-pair[0], pair[1]))
+                    ref_top = [int(i) for i in np.argsort(-exact_scores[m], kind="stable")[:top_k]]
+                    self.assertEqual([pair[1] for pair in merged[:top_k]], ref_top)
+                if regime == "peaked" and top_k == 1:
+                    self.assertEqual(min(active_counts[1:]), 0)
+
+        if not HAS_VLLM:
+            return
+        from spark_ds41.runner.mixin import SparkModelRunnerMixin
+        from spark_ds41.spec_decode.dspark import DSparkSpeculator
+
+        # 2. Verify per-slot gcouple_scale isolation in DSparkSpeculator._update_coupled_temperature:
+        # stock T>0 stays at 1.0*T, turbo T>0 scales to T/0.8, T==0 stays 0.0.
+        turbo.configure_from_vllm_config(_vllm_cfg(True))
+        try:
+            spec = object.__new__(DSparkSpeculator)
+            spec.draft_logits = None
+            spec._coupled_temperature = torch.zeros(4, dtype=torch.float32)
+            spec._turbo_slot_mask = np.array([False, True, True, True], dtype=np.bool_)
+            spec._coupled_host_ring = None
+            spec._coupled_ring_idx = 0
+            temps_arr = np.array([0.8, 0.8, 0.0, 1.0], dtype=np.float32)
+            sampler = SimpleNamespace(
+                use_fp64_gumbel=False,
+                sampling_states=SimpleNamespace(
+                    temperature=SimpleNamespace(
+                        gpu=torch.from_numpy(temps_arr),
+                        np=temps_arr,
+                    )
+                ),
+                needs_full_vocab_logits_processing=np.array(
+                    [False, False, False, True], dtype=np.bool_
+                ),
+                get_logprobs_dims=lambda idx_np: None,
+            )
+            batch = SimpleNamespace(idx_mapping_np=np.array([0, 1, 2, 3], dtype=np.int32))
+            spec._update_coupled_temperature(batch, sampler)
+            coupled_t = spec._coupled_temperature.tolist()
+            self.assertAlmostEqual(coupled_t[0], 0.8, places=6)  # stock T=0.8 untouched!
+            self.assertAlmostEqual(coupled_t[1], 1.0, places=6)  # turbo T=0.8 / 0.8 = 1.0!
+            self.assertEqual(coupled_t[2], 0.0)  # turbo T=0.0 -> 0.0
+            self.assertEqual(coupled_t[3], 0.0)  # turbo with top_p/penalties -> 0.0
+            self.assertTrue(spec._has_coupled_temp)
+
+            # When only slot 2 (T=0.0) and slot 3 (masked by ctrl_flags) are scheduled,
+            # _has_coupled_temp is False so top2_branch_margin is preserved.
+            spec._update_coupled_temperature(
+                SimpleNamespace(idx_mapping_np=np.array([2, 3], dtype=np.int32)),
+                sampler,
+            )
+            self.assertFalse(spec._has_coupled_temp)
+
+            # Non-DSpark speculator without _coupled_temperature disables coupled verification.
+            non_dspark_runner = object.__new__(SparkModelRunnerMixin)
+            non_dspark_runner.vllm_config = _vllm_cfg(True)
+            non_dspark_runner._greedy_verification = True
+            non_dspark_runner.rejection_sampler = SimpleNamespace()
+            non_dspark_runner.speculator = SimpleNamespace(draft_logits=None)
+            non_dspark_runner.sampler = SimpleNamespace(use_fp64_gumbel=False)
+            self.assertFalse(non_dspark_runner._coupled_verification_available())
+
+            # P1 #3 guard: _verify_coupled populates an empty (num_reqs, 0) SinkAlternates
+            # when sink.rejection is True and sink.num_alternates == 0.
+            from unittest.mock import patch
+
+            verify_runner = object.__new__(SparkModelRunnerMixin)
+            verify_runner.device = torch.device("cpu")
+            verify_runner.rejection_sampler = SimpleNamespace(num_speculative_steps=1)
+            verify_runner.sampler = SimpleNamespace(
+                sampling_states=SimpleNamespace(
+                    temperature=SimpleNamespace(
+                        gpu=torch.tensor([0.8, 0.0], dtype=torch.float32),
+                        np=np.array([0.8, 0.0], dtype=np.float32),
+                    ),
+                    seeds=SimpleNamespace(gpu=torch.tensor([1, 2], dtype=torch.int64)),
+                ),
+                req_states=SimpleNamespace(
+                    prefill_len=SimpleNamespace(gpu=torch.tensor([4, 4], dtype=torch.int32))
+                ),
+                any_shard_min_tokens_mask=lambda idx_np: False,
+            )
+            verify_runner.req_states = SimpleNamespace(
+                all_token_ids=SimpleNamespace(gpu=torch.zeros((2, 16), dtype=torch.int32)),
+                total_len=SimpleNamespace(gpu=torch.tensor([6, 6], dtype=torch.int32)),
+            )
+            verify_runner.sink = SimpleNamespace(
+                rejection=True,
+                num_alternates=0,
+                num_candidates=1,
+                cut=lambda *a, **kw: None,
+                cut_cols=lambda *a, **kw: torch.full((4,), -1, dtype=torch.int32),
+            )
+            verify_runner.model = SimpleNamespace(
+                compute_logits_local=lambda hs: torch.zeros((hs.shape[0], 32), dtype=torch.float32)
+            )
+            fake_head = SimpleNamespace(
+                shard_indices=SimpleNamespace(org_vocab_start_index=0, num_org_elements=32)
+            )
+            verify_runner._language_model = lambda: SimpleNamespace(lm_head=fake_head)
+            verify_runner.model_state = SimpleNamespace(
+                _turbo_cfg=turbo.get_turbo_config(),
+                turbo_requests=SimpleNamespace(
+                    np=np.array([1, 1], dtype=np.int32),
+                    gpu=torch.tensor([1, 1], dtype=torch.int32),
+                ),
+                sync_turbo_requests_device=lambda: None,
+            )
+            for idx_arr, n_reqs in (
+                (np.array([0], dtype=np.int32), 1),
+                (np.array([0, 1], dtype=np.int32), 2),
+            ):
+                n_rows = 2 * n_reqs
+                v_batch = SimpleNamespace(
+                    num_reqs=n_reqs,
+                    num_draft_tokens=n_reqs,
+                    num_draft_tokens_per_req=np.ones(n_reqs, dtype=np.int32),
+                    idx_mapping_np=idx_arr,
+                    idx_mapping=torch.from_numpy(idx_arr).to(torch.int64),
+                    expanded_idx_mapping=torch.from_numpy(
+                        np.repeat(idx_arr, 2)
+                    ).to(torch.int64),
+                    cu_num_logits=torch.arange(0, n_rows + 1, 2, dtype=torch.int32),
+                    seq_lens=torch.full((n_reqs,), 6, dtype=torch.int32),
+                )
+                hs = torch.zeros((n_rows, 16), dtype=torch.float32)
+                sink_flags = torch.ones((n_reqs,), dtype=torch.int32)
+                fake_pairs = torch.zeros((n_rows, 4), dtype=torch.float32)
+                fake_topk = torch.zeros((n_rows, 8), dtype=torch.float32)
+                with (
+                    patch(
+                        "spark_ds41.runner.mixin.get_tensor_model_parallel_world_size",
+                        return_value=1,
+                    ),
+                    patch(
+                        "spark_ds41.runner.mixin.logits_rows",
+                        return_value=(
+                            torch.zeros((n_rows,), dtype=torch.int32),
+                            torch.arange(n_rows, dtype=torch.int64),
+                        ),
+                    ),
+                    patch(
+                        "spark_ds41.runner.mixin.vocab_parallel_coupled_pairs",
+                        side_effect=lambda *a, **kw: (
+                            (fake_pairs, fake_topk) if kw.get("top_k", 1) > 1 else fake_pairs
+                        ),
+                    ),
+                    patch(
+                        "spark_ds41.runner.mixin.greedy_rejection_sample_fused",
+                        return_value=(
+                            torch.zeros((n_reqs, 2), dtype=torch.int64),
+                            torch.ones((n_reqs,), dtype=torch.int32),
+                            torch.zeros((n_reqs,), dtype=torch.int32),
+                            None,
+                        ),
+                    ),
+                    patch(
+                        "spark_ds41.sampling.turbo_greedy.turbo_greedy_rejection_sample_fused",
+                        return_value=(
+                            torch.zeros((n_reqs, 2), dtype=torch.int64),
+                            torch.ones((n_reqs,), dtype=torch.int32),
+                            torch.zeros((n_reqs,), dtype=torch.int32),
+                            None,
+                        ),
+                    ),
+                ):
+                    out = verify_runner._verify_coupled(hs, v_batch, sink_flags=sink_flags)
+                self.assertIsNotNone(out.sink_alternates)
+                self.assertEqual(tuple(out.sink_alternates.token_ids.shape), (n_reqs, 0))
+
+            # 3. Verify _batch_verifies_coupled skips pure-stock batches and _coupled_turbo_greedy_mask
+            # marks ONLY (turbo == 1 and T == 0.0) slots!
+            dummy_runner = object.__new__(SparkModelRunnerMixin)
+            dummy_runner.device = torch.device("cpu")
+            dummy_runner._coupled_verification = True
+            dummy_runner.sampler = SimpleNamespace(
+                sampling_states=sampler.sampling_states,
+                any_full_vocab_logits_processing=lambda idx_np: False,
+                get_logprobs_dims=lambda idx_np: None,
+            )
+            dummy_runner.model_state = SimpleNamespace(
+                _turbo_cfg=turbo.get_turbo_config(),
+                _turbo_req_ids={"req-turbo-1", "req-turbo-2"},
+            )
+            # Pure stock batch -> False (stays on untouched stock path)
+            self.assertFalse(
+                dummy_runner._batch_verifies_coupled(
+                    np.array([0], dtype=np.int32), ["req-stock-0"], 1, 5, False
+                )
+            )
+            # Mixed stock T=0.8 + turbo T=0.0 -> True!
+            self.assertTrue(
+                dummy_runner._batch_verifies_coupled(
+                    np.array([0, 2], dtype=np.int32),
+                    ["req-stock-0", "req-turbo-2"],
+                    2,
+                    5,
+                    False,
+                )
+            )
+            has_relax, mask_gpu = dummy_runner._coupled_turbo_greedy_mask(
+                np.array([0, 1, 2], dtype=np.int32),
+                3,
+                np.array([0, 1, 1, 1], dtype=np.int32),
+                temps_arr,
+            )
+            self.assertTrue(has_relax)
+            assert mask_gpu is not None
+            # Slot 0 (stock T=0.8) -> 0; Slot 1 (turbo T=0.8) -> 0; Slot 2 (turbo T=0.0) -> 1!
+            self.assertEqual(mask_gpu.tolist(), [0, 0, 1, 0])
+        finally:
+            turbo.configure_from_vllm_config(_vllm_cfg(None))
 
 
 @unittest.skipUnless(HAS_VLLM, "requires vllm runtime environment")
@@ -661,6 +1481,17 @@ class TurboTileLangCudaEquivalenceTest(unittest.TestCase):
         input_ids = torch.tensor([10, 11, 12, 13, 14, 15], dtype=torch.int32, device=dev)
         mark_turbo_rows(rows, idx_mapping, qsl, marks, computed, prefill, input_ids)
         self.assertEqual(rows.cpu().tolist(), [0, 0, 0, 0, 1, 2])
+        rows_i32 = torch.zeros_like(rows)
+        mark_turbo_rows(
+            rows_i32,
+            idx_mapping.to(torch.int32),
+            qsl,
+            marks,
+            computed,
+            prefill,
+            input_ids,
+        )
+        self.assertEqual(rows_i32.cpu().tolist(), [0, 0, 0, 0, 1, 2])
 
         ids = torch.tensor(
             [
@@ -756,6 +1587,159 @@ class TurboTileLangCudaEquivalenceTest(unittest.TestCase):
         for r in range(2):
             n_r = int(ref_ns[r].item())
             self.assertEqual(gpu_s[r, :n_r].cpu().tolist(), ref_s[r, :n_r].tolist())
+
+    def test_tilelang_cert2_coupled_screen_matches_unscreened_shard_reduction(self) -> None:
+        from torch import nn
+
+        from spark_ds41.sampling.tilelang_sampling import coupled_shard_pair_and_topk
+        from spark_ds41.tilelang.vocab import (
+            pack_bf16_weight,
+            project_head,
+            project_head_coupled_pairs,
+        )
+
+        dev = torch.device("cuda")
+        torch.manual_seed(1442)
+        n_vocab, k_dim, rows = 256, 256, 6
+        raw_w = (torch.randn(n_vocab, k_dim, device=dev) * 0.15).to(torch.bfloat16)
+        packed = pack_bf16_weight(raw_w)
+
+        layer = nn.Module()
+        layer.register_buffer("weight", packed.packed)
+        layer.register_buffer("weight_exception_rows", packed.exception_rows)
+        layer.register_buffer("weight_exception_entries", packed.exception_entries)
+        layer.register_buffer("weight_row_offsets", packed.row_offsets)
+        layer.packed_bf16_in_features = k_dim
+        layer.packed_bf16_exponent_base = packed.exponent_base
+        layer.tilelang_vocab_dtype = torch.bfloat16
+
+        x = (torch.randn(rows, k_dim, device=dev) * 0.5).to(torch.bfloat16)
+        idx_map = torch.tensor([0, 1, 2, 0, 1, 2], dtype=torch.int32, device=dev)
+        temps = torch.tensor([0.0, 0.7, 1.1], dtype=torch.float32, device=dev)
+        seeds = torch.tensor([101, 20202, 99991], dtype=torch.int64, device=dev)
+        pos = torch.arange(10, 10 + rows, dtype=torch.int64, device=dev)
+        cut_cols = torch.tensor([-1, -1, 7, -1, -1, -1], dtype=torch.int32, device=dev)
+
+        # Unscreened exact 12-bit packed-BF16 logits + coupled_shard_pair_and_topk reference
+        from spark_ds41.tilelang.vocab import _bf16_head_kernels, _packed_head_kernels
+
+        del _bf16_head_kernels
+        p_kernels = _packed_head_kernels(layer, torch.bfloat16)
+        layer.tilelang_vocab = {
+            bm: fn(*args, **kw) for bm, (fn, args, kw) in p_kernels.items()
+        }
+        exact_logits = project_head(layer, x)
+
+        for idx_dtype in (torch.int64, torch.int32):
+            idx_arg = idx_map.to(idx_dtype)
+            for top_k in (1, 4):
+                ref_out = coupled_shard_pair_and_topk(
+                    exact_logits,
+                    n_vocab,
+                    1000,
+                    idx_arg,
+                    temps,
+                    seeds,
+                    pos,
+                    top_k=top_k,
+                    cut_cols=cut_cols,
+                )
+                cert_out = project_head_coupled_pairs(
+                    layer,
+                    x,
+                    vocab=n_vocab,
+                    vocab_start=1000,
+                    expanded_idx_mapping=idx_arg,
+                    temperature=temps,
+                    seeds=seeds,
+                    pos=pos,
+                    tp_size=1,
+                    cut_cols=cut_cols,
+                    top_k=top_k,
+                )
+                if top_k == 1:
+                    self.assertTrue(torch.equal(cert_out[:, 1], ref_out[:, 1]))
+                    self.assertTrue(
+                        torch.allclose(cert_out[:, 0], ref_out[:, 0], atol=1e-4, rtol=1e-4)
+                    )
+                else:
+                    _, ref_tk = ref_out
+                    _, cert_tk = cert_out
+                    self.assertTrue(torch.equal(cert_tk[:, top_k:], ref_tk[:, top_k:]))
+                    self.assertTrue(
+                        torch.allclose(
+                            cert_tk[:, :top_k], ref_tk[:, :top_k], atol=1e-4, rtol=1e-4
+                        )
+                    )
+                    self.assertEqual(
+                        cert_tk.data_ptr(),
+                        layer._tilelang_vocab_coupled_scratch[3].data_ptr(),
+                    )
+
+        # Verify TP=4 NaN winner symmetry across top_k == 1 and top_k == 4 on GPU
+        # for both coupled_shard_pair_and_topk and CERT=2 project_head_coupled_pairs:
+        # Shard 0 is finite, Shard 1 has NaNs, Shard 2 has higher finite logits.
+        x_nan = x[:2].clone()
+        x_nan[1, 0] = float("nan")
+        logits_s0 = exact_logits[:2].clone()
+        logits_s1 = exact_logits[:2].clone()
+        logits_s1[0, 5] = float("nan")
+        logits_s1[0, 19] = float("nan")
+        idx_2 = idx_map[:2].to(torch.int64)
+        pos_2 = pos[:2]
+        cut_2 = torch.tensor([-1, 0], dtype=torch.int32, device=dev)
+
+        s0_p1 = coupled_shard_pair_and_topk(
+            logits_s0, n_vocab, 0, idx_2, temps, seeds, pos_2, top_k=1, cut_cols=cut_2
+        )
+        s1_p1 = coupled_shard_pair_and_topk(
+            logits_s1, n_vocab, n_vocab, idx_2, temps, seeds, pos_2, top_k=1, cut_cols=cut_2
+        )
+        _, s0_tk4 = coupled_shard_pair_and_topk(
+            logits_s0, n_vocab, 0, idx_2, temps, seeds, pos_2, top_k=4, cut_cols=cut_2
+        )
+        _, s1_tk4 = coupled_shard_pair_and_topk(
+            logits_s1, n_vocab, n_vocab, idx_2, temps, seeds, pos_2, top_k=4, cut_cols=cut_2
+        )
+        self.assertTrue(torch.isnan(s1_p1[0, 0]).item())
+        self.assertTrue(torch.isnan(s1_tk4[0, 0]).item())
+        self.assertEqual(float(s1_p1[0, 1].item()), float(n_vocab + 5))
+        self.assertEqual(float(s1_tk4[0, 4].item()), float(n_vocab + 5))
+        # Secondary NaN slot (r == 1) is mapped to -inf while r == 0 preserves NaN.
+        self.assertEqual(float(s1_tk4[0, 1].item()), float("-inf"))
+
+        cert_nan_p1 = project_head_coupled_pairs(
+            layer,
+            x_nan,
+            vocab=n_vocab,
+            vocab_start=0,
+            expanded_idx_mapping=idx_2,
+            temperature=temps,
+            seeds=seeds,
+            pos=pos_2,
+            tp_size=1,
+            cut_cols=cut_2,
+            top_k=1,
+        )
+        _, cert_nan_tk4 = project_head_coupled_pairs(
+            layer,
+            x_nan,
+            vocab=n_vocab,
+            vocab_start=0,
+            expanded_idx_mapping=idx_2,
+            temperature=temps,
+            seeds=seeds,
+            pos=pos_2,
+            tp_size=1,
+            cut_cols=cut_2,
+            top_k=4,
+        )
+        # Row 1 of x_nan is all-NaN with cut_col=0 -> first unmasked index 1 wins on both top_k=1 and top_k=4!
+        self.assertTrue(torch.isnan(cert_nan_p1[1, 0]).item())
+        self.assertTrue(torch.isnan(cert_nan_tk4[1, 0]).item())
+        self.assertEqual(float(cert_nan_p1[1, 1].item()), 1.0)
+        self.assertEqual(float(cert_nan_tk4[1, 4].item()), 1.0)
+        self.assertTrue(torch.all(cert_nan_tk4[1, 1:4] == float("-inf")).item())
 
 
 if __name__ == "__main__":

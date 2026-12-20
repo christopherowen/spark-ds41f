@@ -305,13 +305,17 @@ class DSparkSpeculator(DFlashSpeculator):
         self._coupled_temperature = torch.zeros(
             self.max_num_reqs, dtype=torch.float32, device=device
         )
-        self._coupled_temperature_cpu = torch.zeros(
-            self.max_num_reqs, dtype=torch.float32, pin_memory=True
-        )
         self._has_coupled_temp = False
         self._dynamic_max_wide_reqs = min(_DYNAMIC_MAX_WIDE_REQS, self.max_num_reqs)
         self._slot_accept_streak = np.zeros(self.max_num_reqs, dtype=np.int32)
         self._slot_wide_draft = np.zeros(self.max_num_reqs, dtype=np.bool_)
+        self._turbo_slot_mask = np.zeros(self.max_num_reqs, dtype=np.bool_)
+        self._coupled_host_ring: torch.Tensor | None = (
+            torch.zeros((4, self.max_num_reqs), dtype=torch.float32, pin_memory=True)
+            if device.type == "cuda"
+            else None
+        )
+        self._coupled_ring_idx: int = 0
         self._slot_draft_depth = np.full(
             self.max_num_reqs, self._base_draft_steps, dtype=np.int32
         )
@@ -339,6 +343,12 @@ class DSparkSpeculator(DFlashSpeculator):
 
     def add_request(self, req_index: int, new_req_data: Any) -> None:
         super().add_request(req_index, new_req_data)
+        if hasattr(self, "_turbo_slot_mask"):
+            from spark_ds41 import turbo
+
+            self._turbo_slot_mask[req_index] = turbo.is_marked(
+                getattr(new_req_data, "sampling_params", None)
+            )
         if hasattr(self, "_slot_wide_draft"):
             self._slot_accept_streak[req_index] = 0
             self._slot_wide_draft[req_index] = False
@@ -349,6 +359,8 @@ class DSparkSpeculator(DFlashSpeculator):
 
     def reset_state(self) -> None:
         super().reset_state()
+        if hasattr(self, "_turbo_slot_mask"):
+            self._turbo_slot_mask.fill(False)
         if hasattr(self, "_slot_wide_draft"):
             self._slot_accept_streak.fill(0)
             self._slot_wide_draft.fill(False)
@@ -835,29 +847,94 @@ class DSparkSpeculator(DFlashSpeculator):
             if idx_np is not None
             else None
         )
-        has_ctrl = ctrl_flags is not None and bool(np.any(ctrl_flags[idx_np]))
-        if temp_np is not None and has_ctrl:
-            masked = np.array(temp_np[:n], dtype=np.float32, copy=True)
-            masked[idx_np[ctrl_flags[idx_np]]] = 0.0
-            self._coupled_temperature_cpu[:n].copy_(torch.from_numpy(masked))
-            self._coupled_temperature[:n].copy_(
-                self._coupled_temperature_cpu[:n], non_blocking=True
+        has_ctrl = (
+            ctrl_flags is not None
+            and idx_np is not None
+            and len(idx_np) > 0
+            and bool(np.any(ctrl_flags[idx_np]))
+        )
+        turbo_mask = getattr(self, "_turbo_slot_mask", None)
+        gc_scale: float | None = None
+        if (
+            idx_np is not None
+            and len(idx_np) > 0
+            and temp_np is not None
+            and turbo_mask is not None
+        ):
+            from spark_ds41.turbo import get_turbo_config
+
+            tcfg = get_turbo_config()
+            if (
+                tcfg.enabled
+                and tcfg.speculative.gcouple_scale is not None
+                and tcfg.speculative.gcouple_scale > 0.0
+                and tcfg.speculative.gcouple_scale != 1.0
+                and bool(np.any(turbo_mask[idx_np]))
+            ):
+                gc_scale = float(tcfg.speculative.gcouple_scale)
+
+        if has_ctrl or gc_scale is not None:
+            if (
+                self._coupled_temperature.is_cuda
+                and torch.cuda.is_current_stream_capturing()
+            ):
+                return
+            if temp_np is None and self._coupled_temperature.is_cuda:
+                self._coupled_temperature.zero_()
+                self._has_coupled_temp = False
+                return
+            cap = int(self._coupled_temperature.shape[0])
+            src_np = (
+                temp_np
+                if temp_np is not None
+                else temp_gpu[:n].detach().to("cpu").numpy()
             )
-            self._has_coupled_temp = bool(np.any(masked[idx_np] > 0.0))
-        else:
-            self._coupled_temperature[:n].copy_(temp_gpu[:n])
-            if has_ctrl:
-                ctrl_slots = idx_np[ctrl_flags[idx_np]]
-                ctrl_gpu = torch.as_tensor(
-                    ctrl_slots,
-                    dtype=torch.int64,
-                    device=self._coupled_temperature.device,
-                )
-                self._coupled_temperature.index_fill_(0, ctrl_gpu, 0.0)
-            if temp_np is not None and idx_np is not None:
-                self._has_coupled_temp = bool(np.any(temp_np[idx_np] > 0.0))
+            if self._coupled_temperature.is_cuda:
+                ring = getattr(self, "_coupled_host_ring", None)
+                if ring is None or ring.shape[1] < cap:
+                    ring = torch.zeros((4, cap), dtype=torch.float32, pin_memory=True)
+                    self._coupled_host_ring = ring
+                    self._coupled_ring_idx = 0
+                rslot = (getattr(self, "_coupled_ring_idx", 0) + 1) & 3
+                self._coupled_ring_idx = rslot
+                host_np = ring.numpy()[rslot, :cap]
             else:
-                self._has_coupled_temp = True
+                host_np = np.empty(cap, dtype=np.float32)
+
+            host_np[:n] = src_np[:n]
+            if n < cap:
+                host_np[n:] = 0.0
+            if has_ctrl and idx_np is not None and ctrl_flags is not None:
+                host_np[idx_np[ctrl_flags[idx_np]]] = 0.0
+            if gc_scale is not None and idx_np is not None and turbo_mask is not None:
+                inv_gc = np.float32(1.0 / gc_scale)
+                for raw_slot in idx_np:
+                    s = int(raw_slot)
+                    if 0 <= s < n and bool(turbo_mask[s]) and host_np[s] > 0.0:
+                        host_np[s] = np.float32(host_np[s] * inv_gc)
+
+            if self._coupled_temperature.is_cuda:
+                assert self._coupled_host_ring is not None
+                self._coupled_temperature.copy_(
+                    self._coupled_host_ring[self._coupled_ring_idx, :cap],
+                    non_blocking=True,
+                )
+            else:
+                self._coupled_temperature.copy_(torch.from_numpy(host_np))
+            self._has_coupled_temp = bool(
+                idx_np is not None and len(idx_np) > 0 and np.any(host_np[idx_np] > 0.0)
+            )
+            return
+
+        self._coupled_temperature[:n].copy_(temp_gpu[:n])
+        if n < self._coupled_temperature.shape[0]:
+            self._coupled_temperature[n:].zero_()
+        if temp_np is not None and idx_np is not None:
+            self._has_coupled_temp = bool(
+                len(idx_np) > 0 and np.any(temp_np[idx_np] > 0.0)
+            )
+        else:
+            self._has_coupled_temp = True
 
     @property
     def tp_invariant_confidence(self) -> bool:

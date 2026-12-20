@@ -1470,6 +1470,9 @@ class TurboRecipeTest(unittest.TestCase):
                     "think_relax_max_gap": 0.35,
                     "anti_repeat_window": 512,
                     "dead_rows_tau": 0.3,
+                    "gcouple_scale": 0.8,
+                    "cert_sampled": True,
+                    "cert_max_rows": 16,
                 },
                 "moe": {
                     "enabled": True,
@@ -1497,7 +1500,13 @@ class TurboRecipeTest(unittest.TestCase):
                         "served_model_name": "ds41-fast",
                         "reasoning_effort": "none",
                         "thinking_token_budget": None,
-                        "speculative": {"relax_top_k": 2, "dead_rows_tau": None},
+                        "speculative": {
+                            "relax_top_k": 2,
+                            "dead_rows_tau": None,
+                            "gcouple_scale": None,
+                            "cert_sampled": False,
+                            "cert_max_rows": 32,
+                        },
                         "moe": {"anchor_top_k": 5, "draft_top_k": 4},
                     }
                 },
@@ -1514,6 +1523,9 @@ class TurboRecipeTest(unittest.TestCase):
         self.assertNotIn("thinking_token_budget", tuned_turbo)
         self.assertEqual(tuned_turbo["speculative"]["relax_top_k"], 2)
         self.assertNotIn("dead_rows_tau", tuned_turbo["speculative"])
+        self.assertNotIn("gcouple_scale", tuned_turbo["speculative"])
+        self.assertIs(tuned_turbo["speculative"]["cert_sampled"], False)
+        self.assertEqual(tuned_turbo["speculative"]["cert_max_rows"], 32)
         self.assertEqual(tuned_turbo["moe"]["anchor_top_k"], 5)
         self.assertEqual(tuned_turbo["moe"]["draft_top_k"], 4)
 
@@ -1575,6 +1587,12 @@ class TurboRecipeTest(unittest.TestCase):
             {"turbo": {"speculative": {"relax_max_gap": 0.2, "think_relax_max_gap": 0.5}}},
             {"turbo": {"speculative": {"anti_repeat_window": 4096}}},
             {"turbo": {"speculative": {"dead_rows_tau": -0.1}}},
+            {"turbo": {"speculative": {"gcouple_scale": -0.1}}},
+            {"turbo": {"speculative": {"gcouple_scale": 2.5}}},
+            {"turbo": {"speculative": {"gcouple_scale": True}}},
+            {"turbo": {"speculative": {"cert_sampled": 1}}},
+            {"turbo": {"speculative": {"cert_max_rows": 0}}},
+            {"turbo": {"speculative": {"cert_max_rows": 256}}},
             {"turbo": {"speculative": {"unknown": 1}}},
             {"turbo": {"moe": {"anchor_top_k": 0}}},
             {"turbo": {"moe": {"anchor_top_k": 7}}},
@@ -1587,6 +1605,9 @@ class TurboRecipeTest(unittest.TestCase):
             {"environment": {"VLLM_DS41_TURBO_MODEL": "fast"}},
             {"environment": {"SPARK_DS41F_TURBO": "1"}},
             {"environment": {"SPARK_DS41F_TURBO_MODEL": "fast"}},
+            {"environment": {"SPARK_DS41F_GCOUPLE": "0.8"}},
+            {"environment": {"SPARK_DS41F_CERT_SAMPLED": "1"}},
+            {"environment": {"SPARK_DS41F_CERT_MAX_ROWS": "16"}},
         )
         for bad_set in invalid_sets:
             with self.subTest(bad_set=bad_set), self.assertRaises(SystemExit):

@@ -6410,3 +6410,341 @@ def compact_sampling_mask_calls(
             for dtype in dict.fromkeys(logits_dtypes)
         ]
     )
+
+
+# --- Coupled Gumbel-Max target shard reduction -------------------------------
+
+
+@tilelang.jit(pass_configs=_PASS)
+def coupled_shard_pair_and_topk_kernel(
+    logits_dtype: str,
+    idx_dtype: str,
+    pos_dtype: str = "int64",
+    top_k: int = 1,
+    has_cut_cols: bool = False,
+):
+    """Target-side Coupled Gumbel-Max shard reduction (mixed ``T == 0`` greedy
+    and ``T > 0`` coupled Gumbel-Max in one launch), optionally returning per-row
+    top-``top_k`` Gumbel-Top-k candidates in ``row_topk[rows, 2 * top_k]``.
+
+    Philox alignment: uses ``vllm_randint64(seeds[slot], int64(pos[row]))``
+    (unsalted) and ``vllm_randint32(word_seed, vocab_start + col)`` (global vocab
+    column), matching ``gumbel_sample_kernel`` (``is_drafting=False``) and the
+    drafter's ``sample_pos - 1`` bit-for-bit across any TP rank split.
+    """
+    assert top_k >= 1
+    rows, cols, idx_len, pos_len, temp_len, seed_len = T.dynamic(
+        "rows, cols, idx_len, pos_len, temp_len, seed_len"
+    )
+    cut_len = T.dynamic("cut_len")
+    logits_stride = T.dynamic("logits_stride", "int64")
+    threads = _SINK_TOP_THREADS
+
+    @T.prim_func
+    def coupled_shard_pair_and_topk(
+        logits: T.StridedTensor((rows, cols), (logits_stride, 1), logits_dtype),
+        idx_mapping: T.Tensor((idx_len,), idx_dtype),
+        temperature: T.Tensor((temp_len,), T.float32),
+        seeds: T.Tensor((seed_len,), T.int64),
+        pos: T.Tensor((pos_len,), pos_dtype),
+        cut_cols: T.Tensor((cut_len,), T.int32),
+        pairs: T.Tensor((rows, 4), T.float32),
+        row_topk: T.Tensor((rows, 2 * top_k), T.float32),
+        vocab_cols: T.int32,
+        vocab_start: T.int32,
+    ):
+        with T.Kernel(rows, threads=threads) as row:
+            pdl.chain()
+            T.import_source(_HEADER)
+            tx = T.get_thread_binding()
+            slot = T.alloc_var(T.int64, init=T.cast(idx_mapping[row], T.int64))
+            temp = T.alloc_var(T.float32, init=T.float32(0.0))
+            seed = T.alloc_var(T.int64, init=T.int64(0))
+            if slot >= 0:
+                temp = temperature[slot]
+                seed = seeds[slot]
+            pos64 = T.alloc_var(T.int64, init=T.cast(pos[row], T.int64))
+            word_seed = T.alloc_var(
+                T.uint32,
+                init=T.call_extern("uint32", "vllm_randint64", seed, pos64),
+            )
+            cut_col = T.alloc_var(
+                T.int32, init=cut_cols[row] if has_cut_cols else T.int32(-1)
+            )
+            take = T.alloc_local((1,), T.bool)
+            best = T.alloc_local((1,), T.float32)
+            best_index = T.alloc_local((1,), T.int32)
+            partial = T.alloc_shared((threads // 32,), T.float32)
+            partial_index = T.alloc_shared((threads // 32,), T.int32)
+
+            if top_k == 1:
+                best[0] = -T.infinity(T.float32)
+                best_index[0] = _NO_INDEX
+                score = T.alloc_var(T.float32, init=-T.infinity(T.float32))
+                if temp > T.float32(0.0):
+                    for step in T.serial(T.ceildiv(vocab_cols, threads)):
+                        col = step * threads + tx
+                        if col < vocab_cols:
+                            if has_cut_cols and (col == cut_col):
+                                score = -T.infinity(T.float32)
+                            else:
+                                raw = T.cast(logits[row, col], T.float32)
+                                word = T.alloc_var(
+                                    T.uint32,
+                                    init=T.call_extern(
+                                        "uint32",
+                                        "vllm_randint32",
+                                        word_seed,
+                                        vocab_start + col,
+                                    ),
+                                )
+                                scaled = T.call_extern(
+                                    "float32", "vllm_div_full", raw, temp
+                                )
+                                score = T.call_extern(
+                                    "float32", "vllm_gumbel_score", scaled, word
+                                )
+                            _ranks_above(best[0], best_index[0], score, col, take)
+                            if take[0]:
+                                best[0] = score
+                                best_index[0] = col
+                else:
+                    for step in T.serial(T.ceildiv(vocab_cols, threads)):
+                        col = step * threads + tx
+                        if col < vocab_cols:
+                            if has_cut_cols and (col == cut_col):
+                                score = -T.infinity(T.float32)
+                            else:
+                                score = T.cast(logits[row, col], T.float32)
+                            _ranks_above(best[0], best_index[0], score, col, take)
+                            if take[0]:
+                                best[0] = score
+                                best_index[0] = col
+                _block_best(best, best_index, take, partial, partial_index, tx, threads)
+                if tx == 0:
+                    pairs[row, 0] = best[0]
+                    pairs[row, 1] = T.if_then_else(
+                        best_index[0] < _NO_INDEX,
+                        T.cast(
+                            T.cast(best_index[0], T.int64) + T.cast(vocab_start, T.int64),
+                            T.float32,
+                        ),
+                        T.float32(_MASKED_INDEX),
+                    )
+                    pairs[row, 2] = -T.infinity(T.float32)
+                    pairs[row, 3] = T.float32(_MASKED_INDEX)
+            else:
+                values = T.alloc_local((top_k,), T.float32)
+                indices = T.alloc_local((top_k,), T.int32)
+                head = T.alloc_var(T.int32, init=0)
+                value = T.alloc_var(T.float32, init=-T.infinity(T.float32))
+                for j in T.unroll(top_k):
+                    values[j] = -T.infinity(T.float32)
+                    indices[j] = _NO_INDEX
+                if temp > T.float32(0.0):
+                    for step in T.serial(T.ceildiv(vocab_cols, threads)):
+                        col = step * threads + tx
+                        if col < vocab_cols:
+                            if has_cut_cols and (col == cut_col):
+                                value = -T.infinity(T.float32)
+                            else:
+                                raw = T.cast(logits[row, col], T.float32)
+                                word = T.alloc_var(
+                                    T.uint32,
+                                    init=T.call_extern(
+                                        "uint32",
+                                        "vllm_randint32",
+                                        word_seed,
+                                        vocab_start + col,
+                                    ),
+                                )
+                                scaled = T.call_extern(
+                                    "float32", "vllm_div_full", raw, temp
+                                )
+                                value = T.call_extern(
+                                    "float32", "vllm_gumbel_score", scaled, word
+                                )
+                            _ranks_above(
+                                values[top_k - 1], indices[top_k - 1], value, col, take
+                            )
+                            if take[0]:
+                                placed = T.alloc_var(T.int32, init=0)
+                                for t in T.unroll(top_k - 1):
+                                    if placed == 0:
+                                        _ranks_above(
+                                            values[top_k - 2 - t],
+                                            indices[top_k - 2 - t],
+                                            value,
+                                            col,
+                                            take,
+                                        )
+                                        if take[0]:
+                                            values[top_k - 1 - t] = values[top_k - 2 - t]
+                                            indices[top_k - 1 - t] = indices[top_k - 2 - t]
+                                        else:
+                                            values[top_k - 1 - t] = value
+                                            indices[top_k - 1 - t] = col
+                                            placed = 1
+                                if placed == 0:
+                                    values[0] = value
+                                    indices[0] = col
+                else:
+                    for step in T.serial(T.ceildiv(vocab_cols, threads)):
+                        col = step * threads + tx
+                        if col < vocab_cols:
+                            if has_cut_cols and (col == cut_col):
+                                value = -T.infinity(T.float32)
+                            else:
+                                value = T.cast(logits[row, col], T.float32)
+                            _ranks_above(
+                                values[top_k - 1], indices[top_k - 1], value, col, take
+                            )
+                            if take[0]:
+                                placed = T.alloc_var(T.int32, init=0)
+                                for t in T.unroll(top_k - 1):
+                                    if placed == 0:
+                                        _ranks_above(
+                                            values[top_k - 2 - t],
+                                            indices[top_k - 2 - t],
+                                            value,
+                                            col,
+                                            take,
+                                        )
+                                        if take[0]:
+                                            values[top_k - 1 - t] = values[top_k - 2 - t]
+                                            indices[top_k - 1 - t] = indices[top_k - 2 - t]
+                                        else:
+                                            values[top_k - 1 - t] = value
+                                            indices[top_k - 1 - t] = col
+                                            placed = 1
+                                if placed == 0:
+                                    values[0] = value
+                                    indices[0] = col
+                for rank in T.unroll(top_k):
+                    best[0] = T.if_then_else(
+                        head < top_k,
+                        values[T.min(head, top_k - 1)],
+                        -T.infinity(T.float32),
+                    )
+                    best_index[0] = T.if_then_else(
+                        head < top_k,
+                        indices[T.min(head, top_k - 1)],
+                        _NO_INDEX,
+                    )
+                    _block_best(best, best_index, take, partial, partial_index, tx, threads)
+                    if (head < top_k) & (
+                        indices[T.min(head, top_k - 1)] == best_index[0]
+                    ):
+                        head = head + 1
+                    if tx == 0:
+                        g_idx = T.if_then_else(
+                            best_index[0] < _NO_INDEX,
+                            T.cast(
+                                T.cast(best_index[0], T.int64)
+                                + T.cast(vocab_start, T.int64),
+                                T.float32,
+                            ),
+                            T.float32(_MASKED_INDEX),
+                        )
+                        if rank == 0:
+                            pairs[row, 0] = best[0]
+                            pairs[row, 1] = g_idx
+                            pairs[row, 2] = -T.infinity(T.float32)
+                            pairs[row, 3] = T.float32(_MASKED_INDEX)
+                        row_topk[row, rank] = (
+                            best[0]
+                            if rank == 0
+                            else T.if_then_else(
+                                T.isnan(best[0]), -T.infinity(T.float32), best[0]
+                            )
+                        )
+                        row_topk[row, top_k + rank] = g_idx
+
+    return coupled_shard_pair_and_topk
+
+
+def coupled_shard_pair_and_topk(
+    logits: torch.Tensor,
+    vocab_cols: int,
+    vocab_start: int,
+    expanded_idx_mapping: torch.Tensor,
+    temperature: torch.Tensor,
+    seeds: torch.Tensor,
+    pos: torch.Tensor,
+    *,
+    pairs: torch.Tensor | None = None,
+    top_k: int = 1,
+    cut_cols: torch.Tensor | None = None,
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+    """Compute per-row coupled Gumbel-Max / greedy shard pairs ``[rows, 4]``
+    and, when ``top_k > 1``, per-row top-``top_k`` candidates ``[rows, 2*top_k]``."""
+    rows = logits.shape[0]
+    if vocab_cols > logits.shape[1]:
+        raise ValueError("the shard's real vocabulary exceeds its logits")
+    if vocab_start + vocab_cols > 1 << 24:
+        raise ValueError("vocabulary indices must stay exact in FP32")
+    if pairs is None:
+        pairs = torch.empty((rows, 4), dtype=torch.float32, device=logits.device)
+    if top_k > 1:
+        row_topk = torch.empty(
+            (rows, 2 * top_k), dtype=torch.float32, device=logits.device
+        )
+    else:
+        row_topk = pairs[:, :2]
+    if rows > 0:
+        has_cut = cut_cols is not None
+        cut_arg = (
+            cut_cols
+            if has_cut
+            else torch.empty((1,), dtype=torch.int32, device=logits.device)
+        )
+        kernel = _kernel(
+            coupled_shard_pair_and_topk_kernel,
+            _DTYPES[logits.dtype],
+            _DTYPES[expanded_idx_mapping.dtype],
+            _DTYPES[pos.dtype],
+            int(top_k),
+            has_cut,
+        )
+        kernel(
+            logits,
+            expanded_idx_mapping.contiguous(),
+            temperature.contiguous(),
+            seeds.contiguous(),
+            pos.contiguous(),
+            cut_arg.contiguous(),
+            pairs,
+            row_topk,
+            int(vocab_cols),
+            int(vocab_start),
+        )
+    if top_k > 1:
+        return pairs, row_topk
+    return pairs
+
+
+def coupled_target_calls(
+    *,
+    logits_dtypes: Sequence[torch.dtype] = (torch.bfloat16, torch.float32),
+    idx_dtypes: Sequence[torch.dtype] = (torch.int32, torch.int64),
+    pos_dtypes: Sequence[torch.dtype] = (torch.int64,),
+    top_ks: Sequence[int] = (1,),
+    cut_cols: Sequence[bool] = (False, True),
+) -> list:
+    return _unique(
+        [
+            _call(
+                coupled_shard_pair_and_topk_kernel,
+                _DTYPES[ld],
+                _DTYPES[id_],
+                _DTYPES[pd],
+                int(k),
+                bool(hc),
+            )
+            for ld in dict.fromkeys(logits_dtypes)
+            for id_ in dict.fromkeys(idx_dtypes)
+            for pd in dict.fromkeys(pos_dtypes)
+            for k in dict.fromkeys(top_ks)
+            for hc in dict.fromkeys(cut_cols)
+        ]
+    )

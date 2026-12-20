@@ -49,6 +49,9 @@ _SPECULATIVE_KEYS = frozenset(
         "think_relax_max_gap",
         "anti_repeat_window",
         "dead_rows_tau",
+        "gcouple_scale",
+        "cert_sampled",
+        "cert_max_rows",
     }
 )
 _MOE_KEYS = frozenset(
@@ -87,6 +90,9 @@ class TurboSpeculativeConfig:
     think_relax_max_gap: float = 0.35
     anti_repeat_window: int = 512
     dead_rows_tau: float | None = 0.30
+    gcouple_scale: float | None = 0.8
+    cert_sampled: bool = True
+    cert_max_rows: int = 16
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,6 +175,8 @@ def _parse_speculative(raw: Any) -> TurboSpeculativeConfig:
         return TurboSpeculativeConfig(
             relax_acceptance=raw,
             dead_rows_tau=0.30 if raw else None,
+            gcouple_scale=0.8 if raw else None,
+            cert_sampled=raw,
         )
     if not isinstance(raw, Mapping):
         raise ValueError(
@@ -225,6 +233,33 @@ def _parse_speculative(raw: Any) -> TurboSpeculativeConfig:
     else:
         tau = defaults.dead_rows_tau
 
+    if "gcouple_scale" in raw:
+        raw_gc = raw["gcouple_scale"]
+        if raw_gc is None:
+            gcouple_scale: float | None = None
+        elif not _is_finite_number(raw_gc) or not (0.0 <= float(raw_gc) <= 2.0):
+            raise ValueError(
+                "turbo.speculative.gcouple_scale must be in [0, 2.0] or null, "
+                f"got {raw_gc!r}"
+            )
+        else:
+            gc_val = float(raw_gc)
+            gcouple_scale = None if gc_val == 0.0 else gc_val
+    else:
+        gcouple_scale = defaults.gcouple_scale
+
+    cert_sampled = raw.get("cert_sampled", defaults.cert_sampled)
+    if not isinstance(cert_sampled, bool):
+        raise ValueError(
+            f"turbo.speculative.cert_sampled must be a boolean, got {cert_sampled!r}"
+        )
+    cert_max_rows = raw.get("cert_max_rows", defaults.cert_max_rows)
+    if not _is_int(cert_max_rows) or not (1 <= cert_max_rows <= 128):
+        raise ValueError(
+            "turbo.speculative.cert_max_rows must be an integer in [1, 128], "
+            f"got {cert_max_rows!r}"
+        )
+
     return TurboSpeculativeConfig(
         relax_acceptance=relax_acceptance,
         relax_top_k=int(relax_top_k),
@@ -232,6 +267,9 @@ def _parse_speculative(raw: Any) -> TurboSpeculativeConfig:
         think_relax_max_gap=float(think_relax_max_gap),
         anti_repeat_window=int(anti_repeat_window),
         dead_rows_tau=tau,
+        gcouple_scale=gcouple_scale,
+        cert_sampled=cert_sampled,
+        cert_max_rows=int(cert_max_rows),
     )
 
 
