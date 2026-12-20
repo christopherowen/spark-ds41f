@@ -5391,61 +5391,62 @@ def _w2_fused_combine_1bit_impl(
                 else:
                     pdl.chain()
                 if expert < 0:
-                    if use_roce:
-                        seq_d = roce_read_seq(counters)
-                        send_slot_d = roce_send_slot_offset(
-                            send_off, slot_bytes, seq_d
-                        )
-                        n_dead_d = T.call_extern(
-                            "int32",
-                            f"tl_w2_write_dead_rows<{topk}>",
-                            T.address_of(RoutePos[0, 0]),
-                            T.address_of(Shared[0, 0]),
+                    if t == 0:
+                        if use_roce:
+                            seq_d = roce_read_seq(counters)
+                            send_slot_d = roce_send_slot_offset(
+                                send_off, slot_bytes, seq_d
+                            )
+                            n_dead_d = T.call_extern(
+                                "int32",
+                                f"tl_w2_write_dead_rows<{topk}>",
+                                T.address_of(RoutePos[0, 0]),
+                                T.address_of(Shared[0, 0]),
+                                T.call_extern(
+                                    "roce_ptr",
+                                    region_base + send_slot_d,
+                                    dtype="handle",
+                                ),
+                                T.address_of(C_smem[0, 0]),
+                                M,
+                                bx,
+                                N,
+                                has_shared,
+                            )
+                            if n_dead_d > 0:
+                                T.sync_threads()
+                                if tx == 0:
+                                    last_d = T.alloc_var(T.uint32)
+                                    last_d = T.call_extern(
+                                        "uint32",
+                                        "tl_roce_doorbell_weighted",
+                                        T.address_of(counters[stage_index]),
+                                        T.cast(M * n_slabs, T.uint32),
+                                        T.cast(n_dead_d, T.uint32),
+                                        T.call_extern(
+                                            "roce_ptr",
+                                            region_base + T.cast(ctrl_off, T.int64),
+                                            dtype="handle",
+                                        ),
+                                        T.cast(M * N * 2, T.uint32),
+                                        seq_d,
+                                        T.address_of(counters[rung_index]),
+                                    )
+                                    if last_d != T.uint32(0):
+                                        pdl.trigger()
+                        else:
                             T.call_extern(
-                                "roce_ptr",
-                                region_base + send_slot_d,
-                                dtype="handle",
-                            ),
-                            T.address_of(C_smem[0, 0]),
-                            M,
-                            bx,
-                            N,
-                            has_shared,
-                        )
-                        if n_dead_d > 0:
-                            T.sync_threads()
-                            if tx == 0:
-                                last_d = T.alloc_var(T.uint32)
-                                last_d = T.call_extern(
-                                    "uint32",
-                                    "tl_roce_doorbell_weighted",
-                                    T.address_of(counters[stage_index]),
-                                    T.cast(M * n_slabs, T.uint32),
-                                    T.cast(n_dead_d, T.uint32),
-                                    T.call_extern(
-                                        "roce_ptr",
-                                        region_base + T.cast(ctrl_off, T.int64),
-                                        dtype="handle",
-                                    ),
-                                    T.cast(M * N * 2, T.uint32),
-                                    seq_d,
-                                    T.address_of(counters[rung_index]),
-                                )
-                                if last_d != T.uint32(0):
-                                    pdl.trigger()
-                    else:
-                        T.call_extern(
-                            "handle",
-                            f"tl_w2_write_dead_rows<{topk}>",
-                            T.address_of(RoutePos[0, 0]),
-                            T.address_of(Shared[0, 0]),
-                            T.address_of(Out[0, 0]),
-                            T.address_of(C_smem[0, 0]),
-                            M,
-                            bx,
-                            N,
-                            has_shared,
-                        )
+                                "handle",
+                                f"tl_w2_write_dead_rows<{topk}>",
+                                T.address_of(RoutePos[0, 0]),
+                                T.address_of(Shared[0, 0]),
+                                T.address_of(Out[0, 0]),
+                                T.address_of(C_smem[0, 0]),
+                                M,
+                                bx,
+                                N,
+                                has_shared,
+                            )
                     T.thread_return()
                 for c in T.unroll(a_copies):
                     a_row[c] = rows_shared[

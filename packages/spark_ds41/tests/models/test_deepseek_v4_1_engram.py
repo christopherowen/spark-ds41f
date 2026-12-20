@@ -1675,6 +1675,7 @@ def test_device_engram_prepare_inputs_populates_lookback_without_disk_models(
     state = DeepseekV41ModelState.__new__(DeepseekV41ModelState)
     state.lookback_token_ids = torch.full((2, 3), -1, dtype=torch.int32)
     state.disk_engram_models = ()
+    state.ced_state = None
 
     input_batch = SimpleNamespace(idx_mapping=torch.tensor([0], dtype=torch.int32))
     req_states = SimpleNamespace(

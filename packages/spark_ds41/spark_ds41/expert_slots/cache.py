@@ -3253,6 +3253,7 @@ class ExpertSlotCache:
                     if (
                         is_prefill
                         and out is not None
+                        and direct_roce is None
                         and out.dtype == torch.bfloat16
                         and getattr(plan, "can_run_l2_ticket_direct", lambda *_: False)(
                             rows
@@ -3298,6 +3299,11 @@ class ExpertSlotCache:
                             shared=shared,
                             expert_to_slot=self.expert_to_slot_gpu,
                             wait_w2=wait_w2,
+                            **(
+                                {"direct_roce": direct_roce}
+                                if direct_roce is not None
+                                else {}
+                            ),
                         )
                 if not is_prefill:
                     self._submit_next_lookahead(
@@ -3323,6 +3329,7 @@ class ExpertSlotCache:
                 shared=shared,
                 expert_to_slot=self.expert_to_slot_gpu,
                 wait_w2=wait_w2,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
             if not is_prefill:
                 self._submit_next_lookahead(
@@ -7878,6 +7885,7 @@ class PooledLayerSlotView:
                     shared=shared,
                     expert_to_slot=self.expert_to_slot_gpu,
                     wait_w2=wait_w2,
+                    **({"direct_roce": direct_roce} if direct_roce is not None else {}),
                 )
                 la_sub = 0
                 if la_ticket is not None:
@@ -7961,6 +7969,7 @@ class PooledLayerSlotView:
                 shared=shared,
                 expert_to_slot=self.expert_to_slot_gpu,
                 wait_w2=wait_w2,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
             if p.priority_io and next_lookahead is None and not p._w2_pending:
                 p.drain_deferred_nowait_if_idle(
@@ -8209,7 +8218,13 @@ class PooledLayerSlotView:
             "layout_weights": layout1["layout_weights"],
         }
         if out is not None:
-            res = dispatch1.combine(y_all, combine_layout, out, shared=shared)
+            res = dispatch1.combine(
+                y_all,
+                combine_layout,
+                out,
+                shared=shared,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
+            )
             if p.priority_io and next_lookahead is None and not p._w2_pending:
                 p.drain_deferred_nowait_if_idle(
                     max_inflight=2,
