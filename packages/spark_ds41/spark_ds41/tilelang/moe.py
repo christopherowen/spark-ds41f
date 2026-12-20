@@ -8207,7 +8207,7 @@ class MoeExpertsV41Plan:
             else 0
         )
         ws_n_blocks = (2 * inter) // ws_bn if ws_bn > 0 else 0
-        ws_tall_swizzle = 12
+        ws_tall_swizzle = 8
         kernels = {}
         for prefix, block_M, late, swizzle in tiers:
             down_stages = (
@@ -8306,7 +8306,7 @@ class MoeExpertsV41Plan:
                     swiglu_limit=self.swiglu_limit,
                     slot_map=self.slot_map,
                     dyn_b_evict=True,
-                    half_tile_fastpath=False,
+                    half_tile_fastpath=True,
                 )
             else:
                 tall_gu_opts = {

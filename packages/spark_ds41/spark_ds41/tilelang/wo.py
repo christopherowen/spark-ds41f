@@ -507,7 +507,7 @@ class TileLangWOProjection:
                 block_K=128,
                 num_stages=2,
                 threads=256,
-                swizzle_panel=8,
+                swizzle_panel=0,
                 group_outer=True,
                 tile_contiguous=False,
                 prod_regs=32,

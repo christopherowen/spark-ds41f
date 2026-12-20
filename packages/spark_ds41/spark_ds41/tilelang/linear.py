@@ -677,9 +677,16 @@ def _block32_kernels(
     wide_prefill_wqb = (
         groups == 1
         and not tile_kw
-        and part >= 16384
-        and part % 128 == 0
+        and part >= 3072
+        and part % 256 == 0
         and k == 1536
+    )
+    wide_prefill_medk = (
+        groups == 1
+        and not tile_kw
+        and part >= 2048
+        and part % 256 == 0
+        and k in (1280, 2048)
     )
     wide_prefill = (
         groups == 1
@@ -689,14 +696,17 @@ def _block32_kernels(
         and k <= 1024
         and k % 64 == 0
     )
-    if wide_prefill or wide_prefill_wqb:
+    if wide_prefill or wide_prefill_wqb or wide_prefill_medk:
         wide_k = pick_block_K(k, 128)
+        use_128x256 = wide_prefill_medk or (
+            wide_prefill_wqb and part != 12288
+        )
         prefill_call = prepare.call(
             mxfp8_gemm_prefill_wide,
             part,
             k,
-            block_M=256,
-            block_N=128,
+            block_M=128 if use_128x256 else 256,
+            block_N=256 if use_128x256 else 128,
             block_K=wide_k,
             num_stages=2 if wide_k == 128 else 3,
             threads=256,

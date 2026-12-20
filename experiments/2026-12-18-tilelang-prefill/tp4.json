@@ -15,16 +15,16 @@
       "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "4194304"
     },
     "sizing": {
-      "max_num_batched_tokens": 20736,
+      "max_num_batched_tokens": 18560,
       "renderer_num_workers": "auto"
     },
     "l2_prefetch": {
       "grid": 4
     },
     "container": {
-      "image": "spark-ds41f:exp-tilelang-prefill-r13o1",
+      "image": "spark-ds41f:exp-tilelang-prefill-r13p",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "0b8a590314b16721eaddfdf61e81fb65924486b0e7137b5dc3f3042dec06c119",
+        "local.spark-ds41f.spark_ds41.tree": "9a49ad6cce379c384c8798e6f79ef80af63050193cdb9505a101970588ea2670",
         "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
         "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
         "local.spark-ds41f.vllm.tree": "752363268b387633edd516ab1cbefae72fb3c562"

@@ -364,15 +364,17 @@ def test_bounded_moe_and_router_declarations_omit_unreachable_cold_boot_kernels(
     }
     assert not target_dispatches[0].kernels()["accum_kernels"]
     for disp in target_dispatches[1:]:
-        assert set(disp.kernels()) == {
+        expected = {
             "count",
             "layout",
             "scatter",
-            "scatter_rank",
             "combine_kernels",
             "fold_kernels",
             "accum_kernels",
         }
+        if disp.dual_scatter:
+            expected.add("scatter_rank")
+        assert set(disp.kernels()) == expected
         assert not disp.kernels()["accum_kernels"]
 
     drafter_gate = SimpleNamespace(
