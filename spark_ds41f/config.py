@@ -804,10 +804,12 @@ def lora_problems(cluster: dict) -> list[str]:
                 f"lora.served_model_name {name!r} must follow turbo.served_model_name {turbo_name!r} "
                 f"(--served-model-name {' '.join(names)})"
             )
-    if environment.get(cluster_recipe.LORA_DIR) != cluster_recipe.LORA_TARGET:
+    mount_info = cluster_recipe.lora_mount(cluster)
+    expected_lora_dir = mount_info[1] if mount_info is not None else cluster_recipe.LORA_TARGET
+    if environment.get(cluster_recipe.LORA_DIR) != expected_lora_dir:
         problems.append(
             f"{cluster_recipe.LORA_DIR} is {environment.get(cluster_recipe.LORA_DIR)!r}, "
-            f"expected {cluster_recipe.LORA_TARGET!r}"
+            f"expected {expected_lora_dir!r}"
         )
     if isinstance(name, str) and name.strip() and environment.get(cluster_recipe.LORA_MODEL) != name:
         problems.append(
@@ -820,13 +822,18 @@ def lora_problems(cluster: dict) -> list[str]:
 def lora_reader_command(cluster: dict, path: str) -> list[str]:
     """The ``docker run`` of the profile image's LoRA validator on the host directory
     ``path``: never pulled, without GPU or network."""
+    mount_info = cluster_recipe.lora_mount(cluster)
+    if mount_info is not None:
+        mount_src, container_dir = host_path(cluster, mount_info[0]), mount_info[1]
+    else:
+        mount_src, container_dir = path, cluster_recipe.LORA_TARGET
     return [
         "docker", "run", "--rm", "--pull=never", "--network=none",
         "--entrypoint=/usr/bin/timeout",
-        "--volume", f"{path}:{cluster_recipe.LORA_TARGET}:ro",
+        "--volume", f"{mount_src}:{cluster_recipe.LORA_TARGET}:ro",
         cluster["container"]["image"],
         "--signal=TERM", "--kill-after=10s", LORA_READER_TIMEOUT,
-        *LORA_READER,
+        "python3", "-m", "spark_ds41.model.lora", container_dir,
     ]
 
 

@@ -2323,10 +2323,9 @@ class LoRADoctorTest(unittest.TestCase):
                 "sha256": self.PINNED_SHA,
             }
         )
-        expected_dir = (
-            f"/home/swank/.cache/huggingface/hub/"
-            f"models--JordiHugging--DeepSeek-V4.1-Flash-1214-TinyERC2/snapshots/{self.REV}"
-        )
+        expected_hub = "/home/swank/.cache/huggingface/hub"
+        expected_rel = f"models--JordiHugging--DeepSeek-V4.1-Flash-1214-TinyERC2/snapshots/{self.REV}"
+        expected_dir = f"{expected_hub}/{expected_rel}"
         expected_weights = f"{expected_dir}/adapter_model.safetensors"
         cmd = spark.lora_reader_command(cluster, expected_dir)
         self.assertEqual(
@@ -2334,10 +2333,10 @@ class LoRADoctorTest(unittest.TestCase):
             [
                 "docker", "run", "--rm", "--pull=never", "--network=none",
                 "--entrypoint=/usr/bin/timeout",
-                "--volume", f"{expected_dir}:/lora:ro",
+                "--volume", f"{expected_hub}:/lora:ro",
                 self.IMAGE,
                 "--signal=TERM", "--kill-after=10s", "120s",
-                "python3", "-m", "spark_ds41.model.lora", "/lora",
+                "python3", "-m", "spark_ds41.model.lora", f"/lora/{expected_rel}",
             ],
         )
 

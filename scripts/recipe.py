@@ -563,6 +563,25 @@ def _normalize_ultra_to_lora(
     return merged
 
 
+def lora_mount(cluster: dict) -> tuple[str, str] | None:
+    """The host mount source (``{home}`` / ``{checkout}`` unexpanded) and the container
+    adapter path inside ``/lora`` for the ``lora`` block. A Hugging Face cache snapshot
+    mounts the Hugging Face hub root (``{home}/.cache/huggingface/hub``) at ``/lora`` so
+    both ``snapshots/<rev>/../../blobs/*`` and HF Hub v1 shared ``../../blobs/<xx>/*``
+    symlinks resolve inside the mount."""
+    lora = cluster.get("lora")
+    if not lora or not isinstance(lora, dict):
+        return None
+    path = lora.get("path")
+    if path is not None:
+        return path, LORA_TARGET
+    repo, revision = lora.get("repo"), lora.get("revision")
+    if repo and revision and "/" in str(repo):
+        owner, name = str(repo).split("/", 1)
+        return LORA_HUB, f"{LORA_TARGET}/models--{owner}--{name}/snapshots/{revision}"
+    return None
+
+
 def lora_dir(cluster: dict) -> str | None:
     """The host path (``{home}`` / ``{checkout}`` unexpanded) of the ``lora`` block's
     adapter directory: either its explicit ``path`` or its pinned Hugging Face snapshot."""
@@ -625,21 +644,22 @@ def _lora_rendering(lora: dict) -> tuple[dict[str, str], list[str]]:
         path = lora["path"]
         if not isinstance(path, str) or not path.strip():
             raise SystemExit(f"lora.path must be a non-empty string, got {path!r}")
-        host_dir = path
+        mount_src, container_dir = path, LORA_TARGET
     elif has_repo or has_rev:
         repo, revision = lora.get("repo"), lora.get("revision")
         if not isinstance(repo, str) or not LORA_REPO_RE.fullmatch(repo):
             raise SystemExit(f"lora.repo is {repo!r}; expected owner/name")
         if not isinstance(revision, str) or not LORA_REVISION_RE.fullmatch(revision):
             raise SystemExit(f"lora.revision is {revision!r}; expected a 40-hex commit SHA")
-        host_dir = lora_dir({"lora": lora})
-        assert host_dir is not None
+        mount_info = lora_mount({"lora": lora})
+        assert mount_info is not None
+        mount_src, container_dir = mount_info
     else:
         raise SystemExit("lora must set either path or repo and revision")
     sha = lora.get("sha256")
     if sha is not None and (not isinstance(sha, str) or not LORA_SHA256_RE.fullmatch(sha)):
         raise SystemExit(f"lora.sha256 is {sha!r}; expected a 64-hex SHA-256 digest")
-    environment = {LORA_DIR: LORA_TARGET, LORA_MODEL: name}
+    environment = {LORA_DIR: container_dir, LORA_MODEL: name}
     gen_defaults = lora.get("generation_defaults")
     if gen_defaults is not None:
         problems = generation_defaults_problems(gen_defaults, "lora")
@@ -647,7 +667,7 @@ def _lora_rendering(lora: dict) -> tuple[dict[str, str], list[str]]:
             raise SystemExit(problems[0])
         if gen_defaults:
             environment[LORA_GEN_DEFAULTS] = json.dumps(gen_defaults, separators=(",", ":"))
-    return environment, [host_dir, LORA_TARGET, "ro"]
+    return environment, [mount_src, LORA_TARGET, "ro"]
 
 
 def _strip_previous_lora(cluster: dict, previous: object) -> None:

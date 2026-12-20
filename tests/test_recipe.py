@@ -1678,12 +1678,15 @@ class UltraAndLoRARecipeTest(unittest.TestCase):
             self._served_names(resolved),
             ["deepseek-v4.1-flash", "deepseek-v4.1-flash-ultra"],
         )
-        self.assertEqual(resolved["environment"][recipe.LORA_DIR], "/lora")
+        self.assertEqual(
+            resolved["environment"][recipe.LORA_DIR],
+            f"/lora/models--JordiHugging--DeepSeek-V4.1-Flash-1214-TinyERC2/snapshots/{self.REV}",
+        )
         self.assertEqual(resolved["environment"][recipe.LORA_MODEL], "deepseek-v4.1-flash-ultra")
         self.assertNotIn(recipe.LORA_GEN_DEFAULTS, resolved["environment"])
         self.assertIn(
             [
-                f"{{home}}/.cache/huggingface/hub/models--JordiHugging--DeepSeek-V4.1-Flash-1214-TinyERC2/snapshots/{self.REV}",
+                "{home}/.cache/huggingface/hub",
                 "/lora",
                 "ro",
             ],
