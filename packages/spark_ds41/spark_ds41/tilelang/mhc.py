@@ -103,7 +103,7 @@ _PREFILL_PROJECT_CHUNK_PASS_CONFIGS = {
     tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
 }
 _L2_CHUNK_ROWS = 512
-_L2_PERSIST_LIMIT_BYTES = 16 * 1024 * 1024
+_L2_PERSIST_LIMIT_BYTES = 12 * 1024 * 1024
 
 
 class _AccessPolicyWindow(ctypes.Structure):
@@ -3082,19 +3082,13 @@ def _mhc_pre(
                 and 0 < ready_bands < bands
                 and tokens > _L2_CHUNK_ROWS
             ):
-                # Overlap 2 chunks (1,024 rows x ready_bands, 14.06 MiB <= 16 MiB
-                # L2 persist limit) behind the final band's RDMA exchange with
-                # L2 pinning so P/S/C/Q stay L2-resident across both proj_c passes
-                # and fin_c; steady-state chunks below keep the 1-chunk window.
-                ov_rows = min(2 * _L2_CHUNK_ROWS, tokens)
-                ov_slab, ov_slab_bytes, P_ov, S_ov, C_ov, Q_ov = _l2_chunk_buffers(
-                    dev, hidden, ov_rows, chunks=2
+                # Overlap 3 chunks (1,536 rows x ready_bands) behind the final
+                # band's RDMA exchange without pinning the 3-chunk slab in L2;
+                # steady-state chunks below keep the 1-chunk L2 persist window.
+                ov_rows = min(3 * _L2_CHUNK_ROWS, tokens)
+                _, _, P_ov, S_ov, C_ov, Q_ov = _l2_chunk_buffers(
+                    dev, hidden, ov_rows, chunks=3
                 )
-                if use_l2 and ov_slab_bytes <= _L2_PERSIST_LIMIT_BYTES:
-                    _set_l2_persist_window(
-                        stream_ptr, ov_slab.data_ptr(), ov_slab_bytes, True
-                    )
-                    l2_enabled = True
                 proj_c(
                     x_in,
                     source,

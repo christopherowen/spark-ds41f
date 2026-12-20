@@ -922,6 +922,26 @@ def sparse_mla_fwd_v41(
                         KV_shared[i, d + j] = (
                             T.cast(staged_idx_fp4[row_off + i, d + j], dtype) * scale
                         )
+        elif BI == 32 and D == 512 and threads == 128:
+            # Same 8-row x 4-group bank-conflict-free mapping for 4-warp TP4
+            # extend CTAs (each warp covers 2 x 64-col halves = 128 cols).
+            for tx in T.thread_binding(threads, thread="threadIdx.x"):
+                wid = tx // 32
+                lane = tx % 32
+                r_off = lane // 4
+                c_off = (lane % 4) * 16
+                for half in T.unroll(2):
+                    d = (wid * 2 + half) * 64 + c_off
+                    for k in T.unroll(4):
+                        i = k * 8 + r_off
+                        scale = T.cast(
+                            staged_idx_fp8[row_off + i, D // 2 + d // IDX_GROUP], dtype
+                        )
+                        for j in T.vectorized(16):
+                            KV_shared[i, d + j] = (
+                                T.cast(staged_idx_fp4[row_off + i, d + j], dtype)
+                                * scale
+                            )
         else:
             for tx in T.thread_binding(threads, thread="threadIdx.x"):
                 for k in T.unroll(BI * D // (threads * 16)):

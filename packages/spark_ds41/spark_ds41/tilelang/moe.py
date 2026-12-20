@@ -3566,7 +3566,7 @@ def _build_moe_ws_gate_up_fused_96(
             has_next_same_exp = T.alloc_var(T.int32)
             has_next_same_exp = 0
             if dyn_b_evict:
-                if (a_rows > (24 * 1024 * 1024) // K) & ((t + 1) < tiles):
+                if (a_rows > (56 * 1024 * 1024) // K) & ((t + 1) < tiles):
                     if TileExpert[t + 1] == raw_te:
                         has_next_same_exp = 1
 
@@ -8162,7 +8162,7 @@ class MoeExpertsV41Plan:
             else 0
         )
         ws_n_blocks = (2 * inter) // ws_bn if ws_bn > 0 else 0
-        ws_tall_swizzle = 4
+        ws_tall_swizzle = 6
         kernels = {}
         for prefix, block_M, late, swizzle in tiers:
             down_stages = (

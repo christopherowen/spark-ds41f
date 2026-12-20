@@ -934,21 +934,24 @@ def test_grouped_gemm_emits_requested_prefill_swizzle(intermediate, stage):
         for key in ("mid_gate_up", "mid_down"):
             _, _, m_kwargs = calls[key]
             assert m_kwargs.get("swizzle_panel", 0) == want_mid
-        for prefix in ("prefill_", "tall_"):
+        prefixes = (
+            ("prefill_", "tall_") if plan._prefill_tier_reachable() else ("tall_",)
+        )
+        for prefix in prefixes:
             factory, args, kwargs = calls[f"{prefix}{stage}"]
             source = factory(*args, **kwargs).get_kernel_source()
             if stage == "gate_up" and prefix == "tall_":
-                want = 4
+                want = 6
             elif stage == "gate_up" and prefix == "prefill_" and ws_n_blocks == 3:
                 want = 8
             else:
                 want = 4 if panel is None else panel
-            for p_cand in (2, 3, 4, 8, 12, 24):
+            for p_cand in (2, 3, 4, 6, 8, 12, 24):
                 assert (f"rasterization2DRow<{p_cand}>" in source) == (want == p_cand)
-            if prefix == "prefill_":
+            if prefix == prefixes[0]:
                 sources[panel] = source
     assert sources[None] == sources[4]
-    if not (stage == "gate_up" and ws_n_blocks == 3):
+    if not (stage == "gate_up" and (prefixes[0] == "tall_" or ws_n_blocks == 3)):
         assert sources[0] != sources[4]
 
 
@@ -960,10 +963,10 @@ def test_grouped_fp8_fp4_gemm_defers_barrier_init_and_down_stages():
     calls = plan.kernels()
     assert calls["gate_up"][2]["num_stages"] == 3
     assert calls["late_gate_up"][2]["num_stages"] == 3
-    assert calls["prefill_gate_up"][2]["num_stages"] == 2
+    assert calls["tall_gate_up"][2]["num_stages"] == 2
     assert calls["down"][2]["num_stages"] == 2
     assert calls["late_down"][2]["num_stages"] == 2
-    assert calls["prefill_down"][2]["num_stages"] == 3
+    assert calls["tall_down"][2]["num_stages"] == 2
 
     full_plan = MoeExpertsV41Plan(384, 6, 5120, 768, swiglu_limit=LIMIT)
     full_calls = full_plan.kernels()
