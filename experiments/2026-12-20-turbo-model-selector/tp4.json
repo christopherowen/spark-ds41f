@@ -1,0 +1,42 @@
+{
+  "notes": "Turbo model selector candidate on tp4-ring over 2026-12-18-tilelang-prefill (r13j): serves deepseek-v4.1-flash-turbo alongside bit-exact deepseek-v4.1-flash and deepseek-v4.1-flash-weightless.",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp4.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-20-turbo-model-selector/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-turbo-model-selector-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "d55f6103ce3c0b72c9eb08a61c6c341a53a07e8d52a5a707f8e1110e8313f887",
+        "local.spark-ds41f.vllm.tree": "16ce490d0e2db9ef179fa5fc46be0a16d6a1a241"
+      }
+    },
+    "turbo": {
+      "enabled": true,
+      "served_model_name": "deepseek-v4.1-flash-turbo",
+      "reasoning_effort": "low",
+      "thinking_token_budget": 512,
+      "generation_defaults": {
+        "temperature": 0.0
+      },
+      "speculative": {
+        "relax_acceptance": true,
+        "relax_top_k": 4,
+        "relax_max_gap": 0.75,
+        "think_relax_max_gap": 0.35,
+        "anti_repeat_window": 512,
+        "dead_rows_tau": 0.3
+      },
+      "moe": {
+        "enabled": true,
+        "anchor_top_k": 4,
+        "draft_top_k": 3,
+        "min_top_k": 2,
+        "min_weight_share": 0.08,
+        "preserve_first_layers": 3,
+        "preserve_last_layers": 1
+      }
+    }
+  }
+}

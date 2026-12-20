@@ -1292,6 +1292,7 @@ class TileLangGateRouter(TileLangRouter):
         )
         object.__setattr__(gate, "tilelang_router", self)
         self._mask_variants = _routing_mask_variants(vllm_config)
+        self._turbo_moe: tuple[object, int] | None = None
 
     def _partials_kernels(self) -> dict[tuple, prepare.TileLangCall]:
         """``route_partials`` for each (input ids' dtype, routing mask) a decode
@@ -1442,13 +1443,17 @@ class TileLangGateRouter(TileLangRouter):
             logits, _ = gate(x)
             if post_gate is not None:
                 post_gate()
-            return super()._compute_routing(
+            topk_weights, topk_ids = super()._compute_routing(
                 hidden_states,
                 logits,
                 indices_type,
                 input_ids=input_ids,
                 sp_rows=sp_rows,
             )
+            if sp_rows is None and self._turbo_moe is not None:
+                hook, layer_idx = self._turbo_moe
+                hook.maybe_prune(layer_idx, topk_ids, topk_weights)
+            return topk_weights, topk_ids
         if indices_type not in (None, torch.int64):
             raise ValueError(
                 f"TileLang routing writes int64 expert ids, not {indices_type}"
@@ -1512,4 +1517,7 @@ class TileLangGateRouter(TileLangRouter):
             topk_weights,
             self.routed_scaling_factor,
         )
+        if sp_rows is None and self._turbo_moe is not None:
+            hook, layer_idx = self._turbo_moe
+            hook.maybe_prune(layer_idx, topk_ids, topk_weights)
         return topk_weights, topk_ids

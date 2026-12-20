@@ -1125,6 +1125,31 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             config.hc_mult,
             vllm_config.scheduler_config.max_num_batched_tokens,
         )
+        from spark_ds41.model.turbo_moe import build_turbo_moe_pruning
+
+        moe_layer_indices = [
+            idx
+            for idx in range(config.num_hidden_layers)
+            if idx < len(self.layers)
+            and hasattr(getattr(self.layers[idx], "ffn", None), "experts")
+        ]
+        self.turbo_moe = build_turbo_moe_pruning(
+            num_layers=config.num_hidden_layers,
+            moe_layer_indices=moe_layer_indices,
+            max_tokens=vllm_config.scheduler_config.max_num_batched_tokens,
+            top_k=int(getattr(config, "num_experts_per_tok", 6)),
+            vllm_config=vllm_config,
+        )
+        if self.turbo_moe is not None:
+            for idx in range(self.start_layer, self.end_layer):
+                if idx in self.turbo_moe.layers:
+                    ffn = getattr(self.layers[idx], "ffn", None)
+                    experts = getattr(ffn, "experts", None)
+                    router = getattr(experts, "router", None)
+                    if router is not None:
+                        object.__setattr__(
+                            router, "_turbo_moe", (self.turbo_moe, idx)
+                        )
         # A captured forward's outputs, written in place: the hidden states and one
         # row block per auxiliary layer (set with them), for the CUDA graph sizes.
         # The graph manager adopts them rather than copying every replay's outputs.
@@ -1697,6 +1722,18 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         if decoder_compacted and ced_indices is not None
                         else full_lora_rows
                     )
+                if (
+                    self.turbo_moe is not None
+                    and decoder_compacted
+                    and ced_indices is not None
+                    and self.turbo_moe.should_launch()
+                ):
+                    self.turbo_moe.set_active_rows(
+                        gather_rows(
+                            self.turbo_moe.step_rows(full_num_tokens),
+                            ced_indices,
+                        )
+                    )
                 saved_engram_early = {
                     idx: val
                     for idx, val in carry.saved_engram_early.items()
@@ -1991,6 +2028,13 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         input_ids = gather_rows(input_ids, ced_indices)
                     if steer_rows is not None and full_steer_rows is not None:
                         steer_rows = gather_rows(full_steer_rows, ced_indices)
+                    if self.turbo_moe is not None and self.turbo_moe.should_launch():
+                        self.turbo_moe.set_active_rows(
+                            gather_rows(
+                                self.turbo_moe.step_rows(full_num_tokens),
+                                ced_indices,
+                            )
+                        )
                     decoder_compacted = True
                 aux_hidden_states: list[torch.Tensor] = []
                 pending_aux_out: torch.Tensor | None = None
@@ -2008,6 +2052,18 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         gather_rows(full_lora_rows, ced_indices)
                         if decoder_compacted and ced_indices is not None
                         else full_lora_rows
+                    )
+                if (
+                    self.turbo_moe is not None
+                    and decoder_compacted
+                    and ced_indices is not None
+                    and self.turbo_moe.should_launch()
+                ):
+                    self.turbo_moe.set_active_rows(
+                        gather_rows(
+                            self.turbo_moe.step_rows(full_num_tokens),
+                            ced_indices,
+                        )
                     )
 
             deferred_engram_prefetch_targets: list[tuple[int, typing.Any]] = []
@@ -2301,6 +2357,13 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         positions = ced_positions
                         input_ids = ced_input_ids
                         decoder_compacted = True
+                        if self.turbo_moe is not None and self.turbo_moe.should_launch():
+                            self.turbo_moe.set_active_rows(
+                                gather_rows(
+                                    self.turbo_moe.step_rows(full_num_tokens),
+                                    boundary_indices,
+                                )
+                            )
                     if self.glp is not None:
                         glp_layers = getattr(self.glp, "layers", None)
                         if glp_layers is None or idx in glp_layers:
@@ -2659,6 +2722,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         finally:
             if lora_rt is not None:
                 lora_rt._active_rows = None
+            if getattr(self, "turbo_moe", None) is not None:
+                self.turbo_moe.set_active_rows(None)
             if hasattr(self, "_active_prefill_segment"):
                 self._active_prefill_segment = None
             if hasattr(self, "_staged_engram_layers_for_step"):

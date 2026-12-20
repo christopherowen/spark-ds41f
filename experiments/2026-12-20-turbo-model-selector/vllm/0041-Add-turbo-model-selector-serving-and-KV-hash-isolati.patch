@@ -1,0 +1,218 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Sun, 20 Dec 2026 04:45:00 +0100
+Subject: [PATCH] Add turbo model selector serving and KV hash isolation
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: Wire the turbo served-model selector across OpenAI chat, batch chat,
+completion, responses, and Anthropic endpoints: initialize cluster_features in
+API server app state, authenticate and strip extra_args["spark_turbo"] in
+BaseServing, merge per-model turbo sampling and reasoning defaults when callers
+omit them, report the requested turbo alias on responses, and salt block 0 of
+turbo requests with turbo.BLOCK_HASH_KEY so approximated KV blocks never cross
+into stock or steered requests.
+Quality impact: Zero numerical, prefix-cache, or prompt-template change on
+non-turbo requests; explicit caller reasoning and sampling overrides win on
+turbo requests.
+Tests: packages/spark_ds41/tests/test_turbo.py
+Upstream status: Local integration with spark_ds41.turbo serving hooks.
+---
+ .../launchers/api_server/app_state.py         |  3 ++
+ .../openai/chat_completion/protocol.py        | 16 +++++++++-
+ vllm/entrypoints/openai/responses/protocol.py | 15 ++++++++-
+ vllm/entrypoints/serve/engine/serving.py      | 31 ++++++++++++++++---
+ vllm/v1/core/kv_cache_utils.py                | 12 ++++---
+ 5 files changed, 66 insertions(+), 11 deletions(-)
+
+diff --git a/vllm/entrypoints/launchers/api_server/app_state.py b/vllm/entrypoints/launchers/api_server/app_state.py
+index 5b8787e76..49f703f75 100644
+--- a/vllm/entrypoints/launchers/api_server/app_state.py
++++ b/vllm/entrypoints/launchers/api_server/app_state.py
+@@ -29,6 +29,9 @@ async def init_app_state(
+     supported_tasks: tuple["SupportedTask", ...] | None = None,
+ ) -> None:
+     vllm_config = engine_client.vllm_config
++    from spark_ds41.cluster_features import configure_cluster_features
++
++    configure_cluster_features(vllm_config)
+ 
+     if args.tool_call_parser is not None:
+         from vllm.parser.metrics import init_parser_metrics
+diff --git a/vllm/entrypoints/openai/chat_completion/protocol.py b/vllm/entrypoints/openai/chat_completion/protocol.py
+index 9f11106b4..a96d8d6ab 100644
+--- a/vllm/entrypoints/openai/chat_completion/protocol.py
++++ b/vllm/entrypoints/openai/chat_completion/protocol.py
+@@ -726,6 +726,20 @@ class ChatCompletionRequest(OpenAIBaseModel):
+                 extra_kwargs["thinking"] = enabled
+                 extra_kwargs["enable_thinking"] = enabled
+ 
++        from spark_ds41 import turbo
++
++        extra_kwargs, effective_reasoning_effort = (
++            turbo.apply_chat_reasoning_defaults(
++                self.model,
++                extra_kwargs,
++                user_kwargs,
++                reasoning_effort=self.reasoning_effort,
++                has_explicit_thinking=(
++                    self.thinking is not None or bool(self.continue_final_message)
++                ),
++            )
++        )
++
+         return ChatParams(
+             chat_template=self.chat_template,
+             chat_template_kwargs=merge_kwargs(
+@@ -733,7 +747,7 @@ class ChatCompletionRequest(OpenAIBaseModel):
+                 extra_kwargs,
+             ),
+             media_io_kwargs=self.media_io_kwargs,
+-            reasoning_effort=self.reasoning_effort,
++            reasoning_effort=effective_reasoning_effort,
+             # No-tools requests default to tool_choice="none" at the API
+             # layer. Collapse that default before rendering, so K3 emits a
+             # model-visible tool-choice instruction only for requests with a
+diff --git a/vllm/entrypoints/openai/responses/protocol.py b/vllm/entrypoints/openai/responses/protocol.py
+index ec3bcb996..31e899500 100644
+--- a/vllm/entrypoints/openai/responses/protocol.py
++++ b/vllm/entrypoints/openai/responses/protocol.py
+@@ -754,13 +754,26 @@ class ResponsesRequest(OpenAIBaseModel):
+             continue_final_message=continue_final,
+         )
+ 
++        from spark_ds41 import turbo
++
++        explicit_effort = reasoning.effort if reasoning is not None else None
++        extra_kwargs, effective_reasoning_effort = (
++            turbo.apply_chat_reasoning_defaults(
++                self.model,
++                extra_kwargs,
++                self.chat_template_kwargs or {},
++                reasoning_effort=explicit_effort,
++                has_explicit_thinking=(reasoning is not None or bool(continue_final)),
++            )
++        )
++
+         return ChatParams(
+             chat_template_kwargs=merge_kwargs(
+                 self.chat_template_kwargs,
+                 extra_kwargs,
+             ),
+             media_io_kwargs=self.media_io_kwargs,
+-            reasoning_effort=reasoning.effort if reasoning is not None else None,
++            reasoning_effort=effective_reasoning_effort,
+             tool_choice=self.tool_choice if self.tools else None,
+             parallel_tool_calls=self.parallel_tool_calls is not False,
+         )
+diff --git a/vllm/entrypoints/serve/engine/serving.py b/vllm/entrypoints/serve/engine/serving.py
+index 5cde63775..b98bb3047 100644
+--- a/vllm/entrypoints/serve/engine/serving.py
++++ b/vllm/entrypoints/serve/engine/serving.py
+@@ -4,6 +4,7 @@ from collections.abc import Mapping
+ from http import HTTPStatus
+ from typing import Any, ClassVar
+ 
++from spark_ds41 import turbo
+ from spark_ds41.direct_io import weightless
+ 
+ from fastapi import Request
+@@ -59,7 +60,10 @@ class BaseServing:
+ 
+         error_response = None
+         effective_model = self._requested_model_name(request)
+-        if weightless.is_steered_model(effective_model) and (
++        if (
++            weightless.is_steered_model(effective_model)
++            or turbo.is_turbo_model(effective_model)
++        ) and (
+             not self.serves_steered_model or getattr(request, "use_beam_search", False)
+         ):
+             return self.create_error_response(
+@@ -109,7 +113,15 @@ class BaseServing:
+ 
+     def _default_sampling_params_for(self, request: AnyRequest) -> dict[str, Any]:
+         model_name = self._requested_model_name(request)
+-        return weightless.sampling_defaults(model_name, self.default_sampling_params)
++        defaults = weightless.sampling_defaults(
++            model_name, self.default_sampling_params
++        )
++        req_n = getattr(request, "n", None)
++        return turbo.sampling_defaults(
++            model_name,
++            defaults,
++            n=1 if req_n is None else int(req_n),
++        )
+ 
+     def _mark_steering(
+         self, request: AnyRequest, sampling_params: SamplingParams | BeamSearchParams
+@@ -120,11 +132,16 @@ class BaseServing:
+             return
+         model_name = self._requested_model_name(request)
+         is_steered = weightless.is_steered_model(model_name)
++        is_turbo = turbo.is_turbo_model(model_name)
+         extra_args = sampling_params.extra_args
+         if is_steered or (
+             extra_args is not None and weightless.EXTRA_ARGS_KEY in extra_args
+         ):
+             extra_args = weightless.mark(extra_args, is_steered)
++        if is_turbo or (
++            extra_args is not None and turbo.EXTRA_ARGS_KEY in extra_args
++        ):
++            extra_args = turbo.mark(extra_args, is_turbo)
+         sampling_params.extra_args = extra_args
+ 
+     def _served_model_name(
+@@ -132,12 +149,18 @@ class BaseServing:
+     ) -> str:
+         effective_model = self._requested_model_name(request)
+         if lora_request is None:
+-            if weightless.is_steered_model(effective_model):
++            if weightless.is_steered_model(effective_model) or turbo.is_turbo_model(
++                effective_model
++            ):
+                 return effective_model
+             req_model = getattr(request, "model", None)
++            default_model = self.models.model_name(None)
+             if (
+                 req_model
+-                and weightless.is_steered_model(self.models.model_name(None))
++                and (
++                    weightless.is_steered_model(default_model)
++                    or turbo.is_turbo_model(default_model)
++                )
+                 and self.models.is_base_model(req_model)
+             ):
+                 return req_model
+diff --git a/vllm/v1/core/kv_cache_utils.py b/vllm/v1/core/kv_cache_utils.py
+index 7972e3c0e..0be8fb3c2 100644
+--- a/vllm/v1/core/kv_cache_utils.py
++++ b/vllm/v1/core/kv_cache_utils.py
+@@ -20,6 +20,7 @@ from typing import (
+     overload,
+ )
+ 
++from spark_ds41 import turbo
+ from spark_ds41.direct_io import weightless
+ from vllm import envs
+ from vllm.config import VllmConfig
+@@ -706,11 +707,12 @@ def generate_block_hash_extra_keys(
+         request, start_token_idx, end_token_idx
+     )
+ 
+-    steering_keys: list[Any] = (
+-        [weightless.BLOCK_HASH_KEY]
+-        if start_token_idx == 0 and weightless.is_marked(request.sampling_params)
+-        else []
+-    )
++    steering_keys: list[Any] = []
++    if start_token_idx == 0:
++        if weightless.is_marked(request.sampling_params):
++            steering_keys.append(weightless.BLOCK_HASH_KEY)
++        if turbo.is_marked(request.sampling_params):
++            steering_keys.append(turbo.BLOCK_HASH_KEY)
+     extra_keys: list[Any] = (
+         lora_extra_keys
+         + mm_extra_keys
+-- 
+2.43.0
+

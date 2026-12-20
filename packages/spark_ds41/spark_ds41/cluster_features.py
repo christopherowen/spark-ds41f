@@ -579,6 +579,18 @@ def configure_cluster_features(vllm_config: Any) -> None:
     if l2pf_mod is not None:
         l2pf_mod.configure_from_vllm_config(vllm_config)
 
+    # 8. Turbo model selector policy
+    from spark_ds41 import turbo as turbo_mod
+
+    turbo_mod.configure_from_vllm_config(vllm_config)
+
+
+def get_turbo_feature_config(vllm_config: Any = None):
+    """Resolve ``additional_config['turbo']`` into ``TurboFeatureConfig``."""
+    from spark_ds41.turbo import get_turbo_config
+
+    return get_turbo_config(vllm_config)
+
 
 def provenance_fingerprint(vllm_config: Any = None) -> str:
     """Deterministic JSON digest of codegen-affecting ``additional_config`` entries."""
@@ -587,7 +599,7 @@ def provenance_fingerprint(vllm_config: Any = None) -> str:
         return ""
     relevant = {
         k: add_cfg[k]
-        for k in ("ced", "dead_rows_tau", "l2_prefetch", "expert_offload", "sink")
+        for k in ("ced", "dead_rows_tau", "l2_prefetch", "expert_offload", "sink", "turbo")
         if k in add_cfg
     }
     if not relevant:
@@ -613,5 +625,6 @@ __all__ = [
     "get_roce_aux_efficiency_cores",
     "get_scheduler_features",
     "get_sink_feature_config",
+    "get_turbo_feature_config",
     "provenance_fingerprint",
 ]

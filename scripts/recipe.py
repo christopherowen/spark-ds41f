@@ -97,9 +97,39 @@ STEER_GEN_DEFAULTS = "WEIGHTLESS_STEER_GENERATION_DEFAULTS"
 GLP_GEN_DEFAULT_KEYS = frozenset({"temperature", "top_p", "top_k", "min_p"})
 GLP_HUB = "{home}/.cache/huggingface/hub"
 GLP_KEYS = ("served_model_name", "repo", "revision", "file", "sha256")
+DEFAULT_TURBO_SERVED_MODEL_NAME = "deepseek-v4.1-flash-turbo"
+TURBO_REASONING_EFFORTS = frozenset({"none", "low", "medium", "high"})
+TURBO_GEN_DEFAULT_KEYS = frozenset({"temperature", "top_p", "top_k", "min_p"})
+TURBO_SPECULATIVE_KEYS = frozenset({
+    "relax_acceptance",
+    "relax_top_k",
+    "relax_max_gap",
+    "think_relax_max_gap",
+    "anti_repeat_window",
+    "dead_rows_tau",
+})
+TURBO_MOE_KEYS = frozenset({
+    "enabled",
+    "anchor_top_k",
+    "draft_top_k",
+    "min_top_k",
+    "min_weight_share",
+    "preserve_first_layers",
+    "preserve_last_layers",
+})
+TURBO_KEYS = frozenset({
+    "enabled",
+    "served_model_name",
+    "reasoning_effort",
+    "thinking_token_budget",
+    "generation_defaults",
+    "speculative",
+    "moe",
+})
+TURBO_FORBIDDEN_ENV_PREFIXES = ("VLLM_DS41_TURBO", "SPARK_DS41F_TURBO")
 SIZING_KEYS = ("max_model_len", "max_num_seqs", "max_num_batched_tokens", "kv_cache_memory_bytes",
                "prefix_cache_retention_interval")
-ADDITIONAL_FEATURE_KEYS = ("ced", "scheduler", "l2_prefetch", "expert_offload", "pipeline_parallel", "sink")
+ADDITIONAL_FEATURE_KEYS = ("ced", "scheduler", "l2_prefetch", "expert_offload", "pipeline_parallel", "sink", "turbo")
 TYPED_FEATURE_KEYS = (*ADDITIONAL_FEATURE_KEYS, "kv_offload")
 # Keys a shape may set beside its sizing; anything else belongs to every shape.
 SHAPE_KEYS = {"extends", "nodes", "pipeline_parallel_size", "nodes_config", "fabric", "sizing",
@@ -530,8 +560,18 @@ def _existing_dead_rows_tau(args: list[str]) -> float | None:
     return None
 
 
+def _has_legacy_turbo_env(cluster: dict) -> bool:
+    env = cluster.get("environment")
+    return isinstance(env, dict) and any(
+        isinstance(key, str) and key.startswith(TURBO_FORBIDDEN_ENV_PREFIXES)
+        for key in env
+    )
+
+
 def _has_typed_features(cluster: dict) -> bool:
     if any(key in cluster for key in ADDITIONAL_FEATURE_KEYS):
+        return True
+    if _has_legacy_turbo_env(cluster):
         return True
     host = cluster.get("host")
     return isinstance(host, dict) and (
@@ -788,6 +828,330 @@ def _validate_sink(sink_cfg: object) -> dict[str, object]:
     return out
 
 
+def _validate_turbo_generation_defaults(gen_defaults: object) -> dict[str, int | float]:
+    if gen_defaults is None:
+        return {}
+    if not isinstance(gen_defaults, dict):
+        raise SystemExit("turbo.generation_defaults must be an object or null")
+    unknown = sorted(set(gen_defaults) - TURBO_GEN_DEFAULT_KEYS)
+    if unknown:
+        raise SystemExit(
+            f"turbo.generation_defaults has unsupported keys: {', '.join(unknown)}"
+        )
+    out: dict[str, int | float] = {}
+    for key in sorted(gen_defaults):
+        value = gen_defaults[key]
+        if key == "top_k":
+            if not _is_int(value) or value < -1:
+                raise SystemExit(
+                    f"turbo.generation_defaults.top_k must be an integer >= -1, got {value!r}"
+                )
+            out[key] = int(value)
+            continue
+        if not _is_finite_number(value):
+            raise SystemExit(
+                f"turbo.generation_defaults.{key} must be a finite number, got {value!r}"
+            )
+        val = float(value)
+        if key == "temperature" and val < 0.0:
+            raise SystemExit(
+                f"turbo.generation_defaults.temperature must be >= 0, got {value!r}"
+            )
+        if key == "top_p" and not (0.0 < val <= 1.0):
+            raise SystemExit(
+                f"turbo.generation_defaults.top_p must be in (0, 1], got {value!r}"
+            )
+        if key == "min_p" and not (0.0 <= val <= 1.0):
+            raise SystemExit(
+                f"turbo.generation_defaults.min_p must be in [0, 1], got {value!r}"
+            )
+        out[key] = val
+    return out
+
+
+def _validate_turbo_speculative(spec_cfg: object) -> dict[str, object]:
+    if isinstance(spec_cfg, bool):
+        spec_dict: dict[str, object] = {
+            "relax_acceptance": spec_cfg,
+            "dead_rows_tau": 0.30 if spec_cfg else None,
+        }
+    elif isinstance(spec_cfg, dict):
+        unknown = sorted(set(spec_cfg) - TURBO_SPECULATIVE_KEYS)
+        if unknown:
+            raise SystemExit(
+                f"turbo.speculative has unsupported keys: {', '.join(unknown)}"
+            )
+        spec_dict = spec_cfg
+    else:
+        raise SystemExit("turbo.speculative must be a boolean or an object")
+
+    relax_acceptance = spec_dict.get("relax_acceptance", True)
+    if not isinstance(relax_acceptance, bool):
+        raise SystemExit(
+            "turbo.speculative.relax_acceptance must be true or false, "
+            f"got {relax_acceptance!r}"
+        )
+    relax_top_k = spec_dict.get("relax_top_k", 4)
+    if not _is_int(relax_top_k) or not (2 <= relax_top_k <= 16):
+        raise SystemExit(
+            "turbo.speculative.relax_top_k must be an integer in [2, 16], "
+            f"got {relax_top_k!r}"
+        )
+    relax_max_gap = spec_dict.get("relax_max_gap", 0.75)
+    if not _is_finite_number(relax_max_gap) or float(relax_max_gap) < 0.0:
+        raise SystemExit(
+            "turbo.speculative.relax_max_gap must be a finite number >= 0, "
+            f"got {relax_max_gap!r}"
+        )
+    think_relax_max_gap = spec_dict.get("think_relax_max_gap", 0.35)
+    if not _is_finite_number(think_relax_max_gap) or float(think_relax_max_gap) < 0.0:
+        raise SystemExit(
+            "turbo.speculative.think_relax_max_gap must be a finite number >= 0, "
+            f"got {think_relax_max_gap!r}"
+        )
+    if float(think_relax_max_gap) > float(relax_max_gap):
+        raise SystemExit(
+            "turbo.speculative.think_relax_max_gap must be <= turbo.speculative.relax_max_gap"
+        )
+    anti_repeat_window = spec_dict.get("anti_repeat_window", 512)
+    if not _is_int(anti_repeat_window) or not (0 <= anti_repeat_window <= 2048):
+        raise SystemExit(
+            "turbo.speculative.anti_repeat_window must be an integer in [0, 2048], "
+            f"got {anti_repeat_window!r}"
+        )
+    raw_tau = spec_dict.get("dead_rows_tau", 0.30)
+    if raw_tau is None:
+        tau: float | None = None
+    else:
+        if not _is_finite_number(raw_tau) or float(raw_tau) < 0.0:
+            raise SystemExit(
+                "turbo.speculative.dead_rows_tau must be a finite number >= 0 or null, "
+                f"got {raw_tau!r}"
+            )
+        tau_val = float(raw_tau)
+        tau = None if tau_val == 0.0 else tau_val
+
+    out: dict[str, object] = {
+        "relax_acceptance": relax_acceptance,
+        "relax_top_k": int(relax_top_k),
+        "relax_max_gap": float(relax_max_gap),
+        "think_relax_max_gap": float(think_relax_max_gap),
+        "anti_repeat_window": int(anti_repeat_window),
+    }
+    if tau is not None:
+        out["dead_rows_tau"] = tau
+    return out
+
+
+def _validate_turbo_moe(moe_cfg: object) -> dict[str, object]:
+    if isinstance(moe_cfg, bool):
+        moe_dict: dict[str, object] = {"enabled": moe_cfg}
+    elif isinstance(moe_cfg, dict):
+        unknown = sorted(set(moe_cfg) - TURBO_MOE_KEYS)
+        if unknown:
+            raise SystemExit(
+                f"turbo.moe has unsupported keys: {', '.join(unknown)}"
+            )
+        moe_dict = moe_cfg
+    else:
+        raise SystemExit("turbo.moe must be a boolean or an object")
+
+    enabled = moe_dict.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise SystemExit(f"turbo.moe.enabled must be true or false, got {enabled!r}")
+    anchor_top_k = moe_dict.get("anchor_top_k", 4)
+    if not _is_int(anchor_top_k) or not (1 <= anchor_top_k <= 6):
+        raise SystemExit(
+            f"turbo.moe.anchor_top_k must be an integer in [1, 6], got {anchor_top_k!r}"
+        )
+    draft_top_k = moe_dict.get("draft_top_k", min(3, int(anchor_top_k)))
+    if not _is_int(draft_top_k) or not (1 <= draft_top_k <= 6):
+        raise SystemExit(
+            f"turbo.moe.draft_top_k must be an integer in [1, 6], got {draft_top_k!r}"
+        )
+    min_top_k = moe_dict.get("min_top_k", min(2, int(draft_top_k)))
+    if not _is_int(min_top_k) or not (1 <= min_top_k <= 6):
+        raise SystemExit(
+            f"turbo.moe.min_top_k must be an integer in [1, 6], got {min_top_k!r}"
+        )
+    if not (int(min_top_k) <= int(draft_top_k) <= int(anchor_top_k)):
+        raise SystemExit(
+            "turbo.moe requires min_top_k <= draft_top_k <= anchor_top_k "
+            f"(got {min_top_k}, {draft_top_k}, {anchor_top_k})"
+        )
+    min_weight_share = moe_dict.get("min_weight_share", 0.08)
+    if not _is_finite_number(min_weight_share) or not (0.0 <= float(min_weight_share) <= 0.5):
+        raise SystemExit(
+            "turbo.moe.min_weight_share must be a finite number in [0, 0.5], "
+            f"got {min_weight_share!r}"
+        )
+    preserve_first = moe_dict.get("preserve_first_layers", 3)
+    if not _is_int(preserve_first) or not (0 <= preserve_first <= 40):
+        raise SystemExit(
+            "turbo.moe.preserve_first_layers must be an integer in [0, 40], "
+            f"got {preserve_first!r}"
+        )
+    preserve_last = moe_dict.get("preserve_last_layers", 1)
+    if not _is_int(preserve_last) or not (0 <= preserve_last <= 40):
+        raise SystemExit(
+            "turbo.moe.preserve_last_layers must be an integer in [0, 40], "
+            f"got {preserve_last!r}"
+        )
+    if int(preserve_first) + int(preserve_last) > 40:
+        raise SystemExit(
+            "turbo.moe preserve_first_layers + preserve_last_layers must be <= 40"
+        )
+    return {
+        "enabled": enabled,
+        "anchor_top_k": int(anchor_top_k),
+        "draft_top_k": int(draft_top_k),
+        "min_top_k": int(min_top_k),
+        "min_weight_share": float(min_weight_share),
+        "preserve_first_layers": int(preserve_first),
+        "preserve_last_layers": int(preserve_last),
+    }
+
+
+def _validate_turbo(turbo_cfg: object) -> dict[str, object] | None:
+    if turbo_cfg is None or turbo_cfg is False:
+        return None
+    if turbo_cfg is True:
+        cfg_dict: dict[str, object] = {}
+    elif isinstance(turbo_cfg, dict):
+        unknown = sorted(set(turbo_cfg) - TURBO_KEYS)
+        if unknown:
+            raise SystemExit(f"turbo has unsupported keys: {', '.join(unknown)}")
+        cfg_dict = turbo_cfg
+    else:
+        raise SystemExit("turbo must be a boolean, an object, or null")
+
+    enabled = cfg_dict.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise SystemExit(f"turbo.enabled must be true or false, got {enabled!r}")
+    if not enabled:
+        return None
+
+    served_name = cfg_dict.get("served_model_name", DEFAULT_TURBO_SERVED_MODEL_NAME)
+    if (
+        not isinstance(served_name, str)
+        or not served_name.strip()
+        or any(ch.isspace() for ch in served_name)
+        or served_name.startswith("--")
+    ):
+        raise SystemExit(
+            "turbo.served_model_name must be a non-empty model identifier without whitespace "
+            f"or '--' prefix, got {served_name!r}"
+        )
+
+    if "reasoning_effort" in cfg_dict:
+        effort = cfg_dict["reasoning_effort"]
+        if effort is not None and effort not in TURBO_REASONING_EFFORTS:
+            raise SystemExit(
+                "turbo.reasoning_effort must be one of 'none', 'low', 'medium', 'high', "
+                f"or null, got {effort!r}"
+            )
+    else:
+        effort = "low"
+
+    if "thinking_token_budget" in cfg_dict:
+        budget = cfg_dict["thinking_token_budget"]
+        if budget is not None and (not _is_int(budget) or budget < 16):
+            raise SystemExit(
+                "turbo.thinking_token_budget must be an integer >= 16 or null, "
+                f"got {budget!r}"
+            )
+    else:
+        budget = 512
+
+    if "generation_defaults" in cfg_dict:
+        gen_defaults = _validate_turbo_generation_defaults(cfg_dict["generation_defaults"])
+    else:
+        gen_defaults = {"temperature": 0.0}
+
+    speculative = _validate_turbo_speculative(cfg_dict.get("speculative", {}))
+    moe = _validate_turbo_moe(cfg_dict.get("moe", {}))
+
+    out: dict[str, object] = {
+        "enabled": True,
+        "served_model_name": served_name,
+        "speculative": speculative,
+        "moe": moe,
+    }
+    if effort is not None:
+        out["reasoning_effort"] = effort
+    if budget is not None:
+        out["thinking_token_budget"] = int(budget)
+    if gen_defaults:
+        out["generation_defaults"] = gen_defaults
+    return out
+
+
+def _turbo_served_name(turbo_cfg: object) -> str | None:
+    if turbo_cfg is None or turbo_cfg is False:
+        return None
+    if turbo_cfg is True:
+        return DEFAULT_TURBO_SERVED_MODEL_NAME
+    if isinstance(turbo_cfg, dict):
+        if turbo_cfg.get("enabled", True) is False:
+            return None
+        name = turbo_cfg.get("served_model_name", DEFAULT_TURBO_SERVED_MODEL_NAME)
+        return name if isinstance(name, str) and name else None
+    return None
+
+
+def _with_turbo(cluster: dict, previous: object = None) -> None:
+    """Render ``turbo``'s ``served_model_name`` onto ``--served-model-name`` in ``serve_args``."""
+    args = list(cluster.get("serve_args", []))
+    prev_name = _turbo_served_name(previous)
+    if prev_name and "--served-model-name" in args:
+        start = args.index("--served-model-name") + 1
+        end = start
+        while end < len(args) and not args[end].startswith("--"):
+            end += 1
+        kept = [
+            name
+            for idx, name in enumerate(args[start:end])
+            if not (idx > 0 and name == prev_name)
+        ]
+        args[start:end] = kept
+
+    cfg = _validate_turbo(cluster.get("turbo")) if "turbo" in cluster else None
+    if cfg is None:
+        cluster["serve_args"] = args
+        return
+
+    if "--served-model-name" not in args:
+        raise SystemExit(
+            "turbo needs --served-model-name in serve_args: the stock name it serves beside"
+        )
+    start = args.index("--served-model-name") + 1
+    end = start
+    while end < len(args) and not args[end].startswith("--"):
+        end += 1
+    existing = args[start:end]
+    if not existing:
+        raise SystemExit(
+            "turbo needs --served-model-name in serve_args: the stock name it serves beside"
+        )
+    served_name = str(cfg["served_model_name"])
+    if served_name in existing:
+        raise SystemExit(
+            f"turbo.served_model_name {served_name!r} collides with an existing --served-model-name"
+        )
+    args.insert(end, served_name)
+    cluster["serve_args"] = args
+
+
+def without_turbo(cluster: dict) -> dict:
+    """A copy of ``cluster`` without the ``turbo`` block or its rendered serve_args entries."""
+    result = copy.deepcopy(cluster)
+    prev = result.pop("turbo", None)
+    if prev is not None:
+        _with_turbo(result, previous=prev)
+        _with_additional_config(result, had_managed_additional=True)
+    return result
+
+
 def _validate_kv_offload(kv_cfg: object) -> dict[str, object] | None:
     if kv_cfg is None or kv_cfg is False:
         return None
@@ -965,6 +1329,10 @@ def _with_additional_config(
             "VLLM_SINK_DETECTOR_THRESHOLD",
             "VLLM_SINK_REJECTION_MAX_RETRIES",
         ))
+    if "turbo" in cluster:
+        turbo_out = _validate_turbo(cluster["turbo"])
+        if turbo_out is not None:
+            additional["turbo"] = turbo_out
 
     host = cluster.get("host")
     if isinstance(host, dict):
@@ -992,10 +1360,12 @@ def _with_additional_config(
         forbidden_env.add("SPARK_DS41F_DSPARK_DEAD_ROWS_TAU")
 
     env = cluster.get("environment")
-    if isinstance(env, dict) and (forbidden_env or forbid_expert_prefix):
+    if isinstance(env, dict):
         conflicts = sorted(
             key for key in env
-            if key in forbidden_env or (forbid_expert_prefix and key.startswith("VLLM_DS41_EXPERT_"))
+            if key in forbidden_env
+            or (forbid_expert_prefix and key.startswith("VLLM_DS41_EXPERT_"))
+            or key.startswith(TURBO_FORBIDDEN_ENV_PREFIXES)
         )
         if conflicts:
             raise SystemExit(
@@ -1165,7 +1535,10 @@ def resolve(recipe: dict, name: str) -> dict:
             if feature_key == "kv_offload" and shape_val in (None, False):
                 cluster.pop("kv_offload", None)
                 continue
-            if feature_key == "l2_prefetch" and base_val is True and isinstance(shape_val, dict):
+            if feature_key == "turbo" and shape_val in (None, False):
+                cluster.pop("turbo", None)
+                continue
+            if feature_key in ("l2_prefetch", "turbo") and base_val is True and isinstance(shape_val, dict):
                 base_val = {"enabled": True}
             if isinstance(shape_val, dict) and isinstance(base_val, dict):
                 cluster[feature_key] = _merge(base_val, shape_val)
@@ -1214,6 +1587,8 @@ def resolve(recipe: dict, name: str) -> dict:
         _with_generation_defaults(cluster)
     if "glp" in recipe:
         _with_glp(cluster)
+    if "turbo" in cluster:
+        _with_turbo(cluster)
     _with_additional_config(cluster, dead_rows_tau=effective_tau)
     _with_kv_offload(cluster)
     return cluster
@@ -1406,6 +1781,8 @@ def overlay(arm: dict, base: dict) -> dict:
         cluster.pop("sink", None)
     if "kv_offload" in sets and sets["kv_offload"] in (None, False):
         cluster.pop("kv_offload", None)
+    if "turbo" in sets and sets["turbo"] in (None, False):
+        cluster.pop("turbo", None)
     if "models" in cluster and ("model" in sets or "mounts" in sets.get("container", {})):
         # The arm serves its model (another of the recipe's, or the one it extends)
         # whatever mounts it lists: a mount list replaces the base's, which held the
@@ -1495,6 +1872,8 @@ def overlay(arm: dict, base: dict) -> dict:
         # Rendered again whatever the arm changed: a serve_args or mount list it sets
         # replaces the base's, which held the rendering.
         _with_glp(cluster, previous=base.get("glp"))
+    if "turbo" in base or "turbo" in cluster:
+        _with_turbo(cluster, previous=base.get("turbo"))
     if had_managed_additional or _has_typed_features(cluster) or overlay_tau is not _KEEP_TAU:
         _with_additional_config(
             cluster,

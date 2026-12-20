@@ -1388,6 +1388,9 @@ class SparkModelRunnerMixin:
         spec = getattr(self, "speculator", None)
         if av is None:
             return
+        ms = getattr(self, "model_state", None)
+        if ms is not None and getattr(ms, "_turbo_req_ids", None) is not None:
+            av._turbo_req_ids = ms._turbo_req_ids
         if (
             spec is not None
             and getattr(av, "_draft_depth_provider", None) is None
@@ -1752,6 +1755,16 @@ class SparkModelRunnerMixin:
                 if sink_obj is not None and getattr(sink_obj, "rejection", False)
                 else 0
             )
+            greedy_step_widths = tuple(
+                dict.fromkeys(
+                    (
+                        num_draft_steps,
+                        self.rejection_sampler.num_speculative_steps,
+                    )
+                    if num_draft_steps > 0
+                    else (self.rejection_sampler.num_speculative_steps,)
+                )
+            )
             register_greedy_verification_warmups(
                 logits_dtype=(processor.head_dtype or head.weight.dtype),
                 logits_stride=head.num_embeddings_per_partition,
@@ -1759,18 +1772,34 @@ class SparkModelRunnerMixin:
                 vocab_start=shard.org_vocab_start_index,
                 tp_size=get_tensor_model_parallel_world_size(),
                 num_speculative_steps=self.rejection_sampler.num_speculative_steps,
-                step_widths=tuple(
-                    dict.fromkeys(
-                        (
-                            num_draft_steps,
-                            self.rejection_sampler.num_speculative_steps,
-                        )
-                        if num_draft_steps > 0
-                        else (self.rejection_sampler.num_speculative_steps,)
-                    )
-                ),
+                step_widths=greedy_step_widths,
                 num_alternates=greedy_num_alts,
             )
+            from spark_ds41.turbo import get_turbo_config
+
+            tcfg = get_turbo_config(getattr(self, "vllm_config", None))
+            if (
+                tcfg.enabled
+                and tcfg.speculative.relax_acceptance
+                and hasattr(head, "tilelang_vocab_greedy")
+                and hasattr(head, "packed_bf16_exponent_base")
+            ):
+                from spark_ds41.sampling.turbo_greedy import (
+                    declare_turbo_greedy_kernels,
+                )
+
+                turbo_top_k = max(
+                    int(tcfg.speculative.relax_top_k),
+                    int(sink_obj.num_candidates)
+                    if sink_obj is not None and getattr(sink_obj, "rejection", False)
+                    else 2,
+                )
+                declare_turbo_greedy_kernels(
+                    step_widths=greedy_step_widths,
+                    tp_size=get_tensor_model_parallel_world_size(),
+                    k=turbo_top_k,
+                    num_alternates=greedy_num_alts,
+                )
         if (
             self.rejection_sampler is not None
             and getattr(self, "_sampled_verification_available", lambda: False)()
@@ -1924,6 +1953,128 @@ class SparkModelRunnerMixin:
             grammar_output is not None,
         )
 
+    def _turbo_special_token_ids(self) -> tuple[int, int, int, int, int]:
+        from spark_ds41.sampling.turbo_greedy import (
+            DEFAULT_DSML_TOKEN_ID,
+            DEFAULT_EOS_TOKEN_ID,
+            DEFAULT_SPECIAL_ID_FLOOR,
+            DEFAULT_THINK_END_ID,
+            DEFAULT_THINK_START_ID,
+        )
+
+        cached = getattr(self, "_cached_turbo_special_ids", None)
+        if cached is not None:
+            return cached
+        rcfg = getattr(getattr(self, "vllm_config", None), "reasoning_config", None)
+        start_ids = getattr(rcfg, "reasoning_start_token_ids", None) or ()
+        nat_end_ids = getattr(rcfg, "natural_reasoning_end_token_ids", None) or ()
+        end_ids = getattr(rcfg, "reasoning_end_token_ids", None) or ()
+        think_start = int(start_ids[0]) if start_ids else DEFAULT_THINK_START_ID
+        if nat_end_ids:
+            think_end = int(nat_end_ids[-1])
+        elif DEFAULT_THINK_END_ID in end_ids:
+            think_end = DEFAULT_THINK_END_ID
+        elif end_ids:
+            think_end = int(end_ids[-1])
+        else:
+            think_end = DEFAULT_THINK_END_ID
+        hf_cfg = getattr(getattr(self, "model_config", None), "hf_config", None)
+        raw_eos = getattr(hf_cfg, "eos_token_id", None)
+        if isinstance(raw_eos, (list, tuple)):
+            eos_id = int(raw_eos[0]) if raw_eos else DEFAULT_EOS_TOKEN_ID
+        elif isinstance(raw_eos, int):
+            eos_id = int(raw_eos)
+        else:
+            eos_id = DEFAULT_EOS_TOKEN_ID
+        special_floor = min(think_start, DEFAULT_SPECIAL_ID_FLOOR)
+        ids = (
+            think_start,
+            think_end,
+            DEFAULT_DSML_TOKEN_ID,
+            eos_id,
+            special_floor,
+        )
+        self._cached_turbo_special_ids = ids
+        return ids
+
+    def _turbo_thinking_pulse_steps(self, sampler: Any) -> int:
+        tbs = getattr(sampler, "thinking_budget_state", None)
+        end_ids_obj = getattr(tbs, "reasoning_end_token_ids", None)
+        if end_ids_obj is not None and hasattr(end_ids_obj, "numel"):
+            return max(2, int(end_ids_obj.numel()))
+        if isinstance(end_ids_obj, (list, tuple)):
+            return max(2, len(end_ids_obj))
+        rcfg = getattr(getattr(self, "vllm_config", None), "reasoning_config", None)
+        rcfg_end = getattr(rcfg, "reasoning_end_token_ids", None) or ()
+        return max(2, len(rcfg_end))
+
+    def _sync_turbo_thinking_budget(self, input_batch: InputBatch) -> None:
+        """Pulse ``sampler.set_forced_thinking_end`` for ``max(2, len(end_ids))`` decode
+        steps when a ``turbo`` slot reaches ``turbo.thinking_token_budget`` without an
+        explicit budget."""
+        ms = getattr(self, "model_state", None)
+        sampler = getattr(self, "sampler", None)
+        if ms is None or sampler is None:
+            return
+        auto_slots = getattr(ms, "_turbo_auto_budget_slots", None)
+        pulse_steps = getattr(ms, "_turbo_budget_pulse_steps", None)
+        if not auto_slots and not pulse_steps:
+            return
+        tcfg = getattr(ms, "_turbo_cfg", None)
+        budget = getattr(tcfg, "thinking_token_budget", None) if tcfg is not None else None
+        if budget is None or budget <= 0:
+            if pulse_steps:
+                pulse_steps.clear()
+                sampler.set_forced_thinking_end(set())
+            return
+        done_slots = ms._turbo_budget_done_slots
+        req_states = getattr(self, "req_states", None)
+        if req_states is None:
+            return
+        computed_np = getattr(req_states, "num_computed_tokens_np", None)
+        prompt_len_obj = getattr(req_states, "prompt_len", None)
+        prompt_np = getattr(prompt_len_obj, "np", None)
+        if computed_np is None or prompt_np is None:
+            return
+
+        pulse_fn = getattr(self, "_turbo_thinking_pulse_steps", None)
+        pulse_len = (
+            pulse_fn(sampler)
+            if callable(pulse_fn)
+            else SparkModelRunnerMixin._turbo_thinking_pulse_steps(self, sampler)
+        )
+        active_forced: set[int] = set()
+        batch_slots = input_batch.idx_mapping_np[: input_batch.num_reqs]
+        for raw_slot in batch_slots:
+            slot = int(raw_slot)
+            if slot not in auto_slots or slot in done_slots:
+                continue
+            gen_tokens = int(computed_np[slot]) - int(prompt_np[slot])
+            if gen_tokens < budget:
+                continue
+            step_num = int(pulse_steps.get(slot, 0))
+            if step_num < pulse_len:
+                active_forced.add(slot)
+                pulse_steps[slot] = step_num + 1
+            else:
+                pulse_steps.pop(slot, None)
+                done_slots.add(slot)
+
+        # Preserve any non-scheduled slot mid-pulse until its next decode step.
+        batch_slot_set = {int(s) for s in batch_slots}
+        for slot, step_num in list(pulse_steps.items()):
+            if (
+                slot not in batch_slot_set
+                and 0 < step_num < pulse_len
+                and slot in auto_slots
+            ):
+                active_forced.add(slot)
+
+        if active_forced or getattr(
+            sampler.thinking_budget_state, "_forced_reqs", None
+        ):
+            sampler.set_forced_thinking_end(active_forced)
+
     def _verify_greedily(
         self,
         sample_hidden_states: torch.Tensor,
@@ -1933,7 +2084,8 @@ class SparkModelRunnerMixin:
         cut_cols: torch.Tensor | None = None,
     ) -> SamplerOutput:
         """The rejection sampler's output for an all-greedy step, without the
-        logits all-gather: the same committed tokens, bit for bit."""
+        logits all-gather: exact argmax for stock requests, and guarded near-tie
+        top-K acceptance for marked ``turbo`` requests."""
         assert self.rejection_sampler is not None and self.sampler is not None
         head = self._language_model().lm_head
         shard = head.shard_indices
@@ -1944,10 +2096,53 @@ class SparkModelRunnerMixin:
         has_min_tokens = bool(
             callable(any_min_tokens) and any_min_tokens(input_batch.idx_mapping_np)
         )
+        ms = getattr(self, "model_state", None)
+        tcfg = getattr(ms, "_turbo_cfg", None)
+        turbo_ids = getattr(ms, "_turbo_req_ids", None)
+        turbo_reqs_buf = getattr(ms, "turbo_requests", None)
+        has_turbo_relax = bool(
+            tcfg is not None
+            and tcfg.enabled
+            and tcfg.speculative.relax_acceptance
+            and turbo_ids
+            and turbo_reqs_buf is not None
+            and not turbo_ids.isdisjoint(input_batch.req_ids)
+            and not has_min_tokens
+            and hasattr(head, "tilelang_vocab_greedy")
+            and hasattr(head, "packed_bf16_exponent_base")
+            and (not rejection or self.sink.num_candidates <= 16)
+        )
         local_logits: torch.Tensor | None = None
         row_topk: torch.Tensor | None = None
         pairs: torch.Tensor | None = None
-        if (
+        turbo_top_k: int = 0
+        if has_turbo_relax:
+            assert tcfg is not None
+            turbo_top_k = max(
+                int(tcfg.speculative.relax_top_k),
+                int(self.sink.num_candidates) if rejection and self.sink is not None else 2,
+            )
+            if rejection:
+                assert self.sink is not None and sink_flags is not None
+                if cut_cols is None:
+                    cut_cols = self.sink.cut_cols(
+                        sink_flags,
+                        drafts,
+                        input_batch.cu_num_logits,
+                        input_batch.num_reqs,
+                        shard.org_vocab_start_index,
+                        shard.num_org_elements,
+                    )
+            row_topk = vocab_parallel_topk_from_head(
+                head,
+                sample_hidden_states,
+                shard.num_org_elements,
+                shard.org_vocab_start_index,
+                tp_size,
+                cut_cols=cut_cols if rejection else None,
+                top_k=turbo_top_k,
+            )
+        elif (
             not has_min_tokens
             and hasattr(head, "tilelang_vocab_greedy")
             and (
@@ -2031,7 +2226,44 @@ class SparkModelRunnerMixin:
         )
         dead_row_cut = getattr(self, "_dead_row_cut", None)
         fused_alts: torch.Tensor | None = None
-        if row_topk is not None:
+        if has_turbo_relax and row_topk is not None:
+            from spark_ds41.sampling.turbo_greedy import (
+                turbo_greedy_rejection_sample_fused,
+            )
+
+            assert tcfg is not None and turbo_reqs_buf is not None
+            ts_id, te_id, dsml_id, eos_id, sp_floor = self._turbo_special_token_ids()
+            sampled, num_sampled, num_rejected, fused_alts = (
+                turbo_greedy_rejection_sample_fused(
+                    row_topk,
+                    drafts,
+                    input_batch.cu_num_logits,
+                    greedy_steps,
+                    input_batch.seq_lens,
+                    input_batch.idx_mapping,
+                    self.sampler.req_states.prefill_len.gpu,
+                    turbo_reqs_buf.gpu,
+                    self.req_states.all_token_ids.gpu,
+                    self.req_states.total_len.gpu,
+                    k=turbo_top_k,
+                    relax_top_k=tcfg.speculative.relax_top_k,
+                    relax_max_gap=tcfg.speculative.relax_max_gap,
+                    think_relax_max_gap=tcfg.speculative.think_relax_max_gap,
+                    anti_repeat_window=tcfg.speculative.anti_repeat_window,
+                    think_start_id=ts_id,
+                    think_end_id=te_id,
+                    dsml_token_id=dsml_id,
+                    eos_token_id=eos_id,
+                    special_id_floor=sp_floor,
+                    dead_row_cut=dead_row_cut,
+                    num_alternates=(
+                        int(self.sink.num_alternates)
+                        if rejection and self.sink is not None
+                        else 0
+                    ),
+                )
+            )
+        elif row_topk is not None:
             assert self.sink is not None
             sampled, num_sampled, num_rejected, fused_alts = (
                 greedy_rejection_sample_fused(
@@ -2070,7 +2302,15 @@ class SparkModelRunnerMixin:
         )
         if rejection:
             assert self.sink is not None
-            if fused_alts is not None:
+            if self.sink.num_alternates == 0:
+                output.sink_alternates = SinkAlternates(
+                    torch.empty(
+                        (input_batch.num_reqs, 0),
+                        dtype=torch.int64,
+                        device=sample_hidden_states.device,
+                    )
+                )
+            elif fused_alts is not None:
                 output.sink_alternates = SinkAlternates(fused_alts)
             elif row_topk is not None:
                 output.sink_alternates = SinkAlternates(
@@ -3112,6 +3352,65 @@ class SparkModelRunnerMixin:
                         dummy_input_batch.idx_mapping,
                         self.sampler.req_states.prefill_len.gpu,
                     )
+            from spark_ds41.turbo import get_turbo_config
+
+            tcfg_warm = get_turbo_config(getattr(self, "vllm_config", None))
+            ms_warm = getattr(self, "model_state", None)
+            turbo_buf_warm = getattr(ms_warm, "turbo_requests", None)
+            if (
+                tcfg_warm.enabled
+                and tcfg_warm.speculative.relax_acceptance
+                and self.sampler is not None
+                and turbo_buf_warm is not None
+                and hasattr(head, "tilelang_vocab_greedy")
+                and hasattr(head, "packed_bf16_exponent_base")
+            ):
+                from spark_ds41.sampling.turbo_greedy import (
+                    turbo_greedy_rejection_sample_fused,
+                )
+
+                warm_top_k = max(
+                    int(tcfg_warm.speculative.relax_top_k),
+                    int(self.sink.num_candidates)
+                    if self.sink is not None and self.sink.rejection
+                    else 2,
+                )
+                warm_topk = vocab_parallel_topk_from_head(
+                    head,
+                    hidden_states,
+                    shard.num_org_elements,
+                    shard.org_vocab_start_index,
+                    tp_size,
+                    top_k=warm_top_k,
+                )
+                warm_alts = (
+                    int(self.sink.num_alternates)
+                    if self.sink is not None and self.sink.rejection
+                    else 0
+                )
+                for steps in dict.fromkeys(
+                    (num_draft_steps, self.rejection_sampler.num_speculative_steps)
+                    if num_draft_steps > 0
+                    else (self.rejection_sampler.num_speculative_steps,)
+                ):
+                    turbo_greedy_rejection_sample_fused(
+                        warm_topk,
+                        self.input_buffers.input_ids[:num_reqs],
+                        dummy_input_batch.cu_num_logits,
+                        steps,
+                        dummy_input_batch.seq_lens,
+                        dummy_input_batch.idx_mapping,
+                        self.sampler.req_states.prefill_len.gpu,
+                        turbo_buf_warm.gpu,
+                        self.req_states.all_token_ids.gpu,
+                        self.req_states.total_len.gpu,
+                        k=warm_top_k,
+                        relax_top_k=tcfg_warm.speculative.relax_top_k,
+                        relax_max_gap=tcfg_warm.speculative.relax_max_gap,
+                        think_relax_max_gap=tcfg_warm.speculative.think_relax_max_gap,
+                        anti_repeat_window=tcfg_warm.speculative.anti_repeat_window,
+                        num_alternates=warm_alts,
+                    )
         if self._sampled_verification_available():
             assert self.rejection_sampler is not None and self.sampler is not None
             head = self._language_model().lm_head
@@ -3365,6 +3664,7 @@ class SparkModelRunnerMixin:
             return None
         if input_batch.num_reqs == 0:
             return None
+        self._sync_turbo_thinking_budget(input_batch)
         # Skip throwaway LM-head projection and vocab all-gather on pure
         # intermediate prefill chunks where every request still has remaining
         # prompt tokens to process (zero sampled tokens will be emitted).

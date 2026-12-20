@@ -6,6 +6,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from spark_ds41 import turbo
 from spark_ds41.direct_io import weightless
 from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
 from vllm.config import VllmConfig, get_layers_from_vllm_config
@@ -189,6 +190,52 @@ class DeepseekV41ModelState(DefaultModelState):
 
             prepare.declare(lambda: [prepare.call(glp_rows.mark_rows_kernel, "int64")])
 
+        self._turbo_cfg = turbo.get_turbo_config(vllm_config)
+        rcfg = getattr(vllm_config, "reasoning_config", None)
+        r_starts = getattr(rcfg, "reasoning_start_token_ids", None) or ()
+        r_nat_ends = getattr(rcfg, "natural_reasoning_end_token_ids", None) or ()
+        r_ends = getattr(rcfg, "reasoning_end_token_ids", None) or ()
+        self._think_start_id: int = int(r_starts[0]) if r_starts else 128798
+        if r_nat_ends:
+            self._think_end_id: int = int(r_nat_ends[-1])
+        elif 128799 in r_ends:
+            self._think_end_id = 128799
+        elif r_ends:
+            self._think_end_id = int(r_ends[-1])
+        else:
+            self._think_end_id = 128799
+        self.turbo_moe = next(
+            (
+                module.turbo_moe
+                for module in model.modules()
+                if isinstance(module, DeepseekV4Model)
+                and getattr(module, "turbo_moe", None) is not None
+            ),
+            None,
+        )
+        self._turbo_moe_has_local_layers: bool = bool(
+            self.turbo_moe is not None
+            and any(
+                module.start_layer <= layer < module.end_layer
+                for module in model.modules()
+                if isinstance(module, DeepseekV4Model)
+                and getattr(module, "turbo_moe", None) is not None
+                for layer in module.turbo_moe.layers
+            )
+        )
+        self.turbo_requests: UvaBackedTensor | None = None
+        self._turbo_requests_dirty: bool = False
+        self._turbo_req_ids: set[str] = set()
+        self._turbo_req_id_to_slot: dict[str, int] = {}
+        self._turbo_rows_dirty_len: int = 0
+        self._turbo_auto_budget_slots: set[int] = set()
+        self._turbo_budget_pulse_steps: dict[int, int] = {}
+        self._turbo_budget_done_slots: set[int] = set()
+        if self._turbo_cfg.enabled or self.turbo_moe is not None:
+            self.turbo_requests = UvaBackedTensor(self.max_num_reqs, torch.int32)
+            self.turbo_requests.np.fill(0)
+            self.turbo_requests.copy_to_uva()
+
     def prepare_streaming_update(self, req_id: str) -> None:
         """Keep decoder history when the runner refreshes a live request."""
         self._ced_streaming_prefix_start = (
@@ -252,6 +299,26 @@ class DeepseekV41ModelState(DefaultModelState):
             )
             engram_0.embed_tokens.disk_rows.prefetch(ids_0)
 
+    def _should_auto_budget_turbo_request(
+        self, prefill_ids: Any, reasoning_effort: str | None
+    ) -> bool:
+        """Auto-budget a ``turbo`` request only when its prompt leaves an open
+        ``<think>`` span or when ``reasoning_effort != "none"`` without an
+        already-closed trailing ``<think>...</think>`` assistant prefix."""
+        if prefill_ids is not None:
+            start_id = self._think_start_id
+            end_id = self._think_end_id
+            n = len(prefill_ids)
+            for idx in range(n - 1, -1, -1):
+                tok = int(prefill_ids[idx])
+                if tok == start_id:
+                    return True
+                if tok == end_id:
+                    if n - 1 - idx <= 8:
+                        return False
+                    return reasoning_effort != "none"
+        return reasoning_effort != "none"
+
     def add_request(self, req_index: int, new_req_data: NewRequestData) -> None:
         super().add_request(req_index, new_req_data)
         if self.disk_engram_models and new_req_data.prefill_token_ids is not None:
@@ -268,6 +335,34 @@ class DeepseekV41ModelState(DefaultModelState):
                     steered_ids.add(new_req_data.req_id)
                 else:
                     steered_ids.discard(new_req_data.req_id)
+        if getattr(self, "turbo_requests", None) is not None:
+            is_turbo = turbo.is_marked(sampling)
+            self.turbo_requests.np[req_index] = 1 if is_turbo else 0
+            self._turbo_requests_dirty = True
+            turbo_ids = getattr(self, "_turbo_req_ids", None)
+            if turbo_ids is not None:
+                if is_turbo:
+                    turbo_ids.add(new_req_data.req_id)
+                    self._turbo_req_id_to_slot[new_req_data.req_id] = req_index
+                else:
+                    turbo_ids.discard(new_req_data.req_id)
+                    self._turbo_req_id_to_slot.pop(new_req_data.req_id, None)
+            self._turbo_budget_pulse_steps.pop(req_index, None)
+            self._turbo_budget_done_slots.discard(req_index)
+            tcfg = getattr(self, "_turbo_cfg", None)
+            if (
+                is_turbo
+                and tcfg is not None
+                and tcfg.thinking_token_budget is not None
+                and (sampling is None or sampling.thinking_token_budget is None)
+                and self._should_auto_budget_turbo_request(
+                    getattr(new_req_data, "prefill_token_ids", None),
+                    tcfg.reasoning_effort,
+                )
+            ):
+                self._turbo_auto_budget_slots.add(req_index)
+            else:
+                self._turbo_auto_budget_slots.discard(req_index)
         if sampling is not None and sampling.prompt_logprobs is not None:
             self._ced_prompt_logprobs.add(new_req_data.req_id)
         else:
@@ -314,6 +409,16 @@ class DeepseekV41ModelState(DefaultModelState):
         steered_ids = getattr(self, "_steered_req_ids", None)
         if steered_ids is not None:
             steered_ids.discard(req_id)
+        turbo_ids = getattr(self, "_turbo_req_ids", None)
+        if turbo_ids is not None:
+            turbo_ids.discard(req_id)
+        slot_map = getattr(self, "_turbo_req_id_to_slot", None)
+        if slot_map is not None:
+            old_slot = slot_map.pop(req_id, None)
+            if old_slot is not None:
+                self._turbo_auto_budget_slots.discard(old_slot)
+                self._turbo_budget_pulse_steps.pop(old_slot, None)
+                self._turbo_budget_done_slots.discard(old_slot)
         clear_paused = getattr(
             getattr(self, "model", None), "clear_paused_prefill", None
         )
@@ -584,6 +689,41 @@ class DeepseekV41ModelState(DefaultModelState):
                 if dirty_len > 0:
                     self.steering.rows[:dirty_len].zero_()
                     self._steering_rows_dirty_len = 0
+        if getattr(self, "turbo_requests", None) is not None and getattr(
+            self, "_turbo_requests_dirty", False
+        ):
+            self.turbo_requests.copy_to_uva()
+            self._turbo_requests_dirty = False
+        if getattr(self, "turbo_moe", None) is not None:
+            num_reqs = input_batch.num_reqs
+            num_tokens_padded = input_batch.num_tokens_after_padding
+            turbo_ids = self._turbo_req_ids
+            has_turbo = bool(turbo_ids) and not turbo_ids.isdisjoint(
+                input_batch.req_ids
+            )
+            self.turbo_moe.step_active = has_turbo
+            if has_turbo:
+                from spark_ds41.tilelang.turbo_moe import mark_turbo_rows
+
+                assert self.turbo_requests is not None
+                mark_turbo_rows(
+                    self.turbo_moe.step_rows(num_tokens_padded),
+                    input_batch.idx_mapping[:num_reqs],
+                    input_batch.query_start_loc[: num_reqs + 1],
+                    self.turbo_requests.gpu,
+                    req_states.num_computed_tokens.gpu,
+                    req_states.prefill_len.gpu,
+                    input_batch.input_ids[:num_tokens_padded],
+                )
+                self._turbo_rows_dirty_len = max(
+                    getattr(self, "_turbo_rows_dirty_len", 0),
+                    num_tokens_padded,
+                )
+            else:
+                t_dirty = getattr(self, "_turbo_rows_dirty_len", 0)
+                if t_dirty > 0:
+                    self.turbo_moe.rows[:t_dirty].zero_()
+                    self._turbo_rows_dirty_len = 0
         if window is not None:
             model_inputs["lookback_token_ids"] = window
         return model_inputs
@@ -798,11 +938,15 @@ class DeepseekV41ModelState(DefaultModelState):
 
     @property
     def cudagraph_capture_cases(self) -> list[int]:
-        """Capture unsteered (0) and steered (1) CUDA graphs when GLP covers
-        layers on this pipeline stage."""
-        if self.steering is not None and getattr(
+        """Capture pure-stock (0) and secondary steered/turbo (1) CUDA graphs when
+        GLP steering or turbo MoE pruning covers layers on this pipeline stage."""
+        has_steer = self.steering is not None and getattr(
             self, "_steering_has_local_layers", True
-        ):
+        )
+        has_turbo_moe = getattr(self, "turbo_moe", None) is not None and getattr(
+            self, "_turbo_moe_has_local_layers", True
+        )
+        if has_steer or has_turbo_moe:
             return [0, 1]
         return [0]
 
@@ -810,7 +954,7 @@ class DeepseekV41ModelState(DefaultModelState):
         self, sizes: list[int], case_id: int
     ) -> list[int]:
         """Keep all exact sizes for unsteered stock graphs (case 0) and a
-        compact geometric ladder covering ``1..max(sizes)`` for steered graphs
+        compact geometric ladder covering ``1..max(sizes)`` for steered/turbo graphs
         (case 1)."""
         if case_id <= 0 or len(sizes) <= 2:
             return sizes
@@ -822,25 +966,37 @@ class DeepseekV41ModelState(DefaultModelState):
         self, case_id: int, num_reqs: int, num_tokens: int
     ) -> None:
         del num_reqs, num_tokens
+        active = bool(case_id > 0)
         if self.steering is not None:
-            self.steering.capture_enabled = bool(case_id > 0)
+            self.steering.capture_enabled = active
+        if getattr(self, "turbo_moe", None) is not None:
+            self.turbo_moe.capture_enabled = active
 
     def reset_cudagraph_capture_hook(self) -> None:
         if self.steering is not None:
             self.steering.capture_enabled = None
+        if getattr(self, "turbo_moe", None) is not None:
+            self.turbo_moe.capture_enabled = None
 
     def cudagraph_dispatch_case(self, batch_req_state: Any) -> int:
-        if (
-            self.steering is None
-            or not getattr(self, "_steering_has_local_layers", True)
-            or batch_req_state is None
-        ):
-            return 0
-        steered_ids = getattr(self, "_steered_req_ids", None)
-        if not steered_ids:
+        if batch_req_state is None:
             return 0
         req_ids = getattr(batch_req_state, "req_ids", ())
-        return int(not steered_ids.isdisjoint(req_ids))
+        if (
+            self.steering is not None
+            and getattr(self, "_steering_has_local_layers", True)
+        ):
+            steered_ids = getattr(self, "_steered_req_ids", None)
+            if steered_ids and not steered_ids.isdisjoint(req_ids):
+                return 1
+        if (
+            getattr(self, "turbo_moe", None) is not None
+            and getattr(self, "_turbo_moe_has_local_layers", True)
+        ):
+            turbo_ids = getattr(self, "_turbo_req_ids", None)
+            if turbo_ids and not turbo_ids.isdisjoint(req_ids):
+                return 1
+        return 0
 
     def prepare_dummy_inputs(self, num_reqs: int, num_tokens: int) -> dict[str, Any]:
         model_inputs = super().prepare_dummy_inputs(num_reqs, num_tokens)
@@ -861,6 +1017,11 @@ class DeepseekV41ModelState(DefaultModelState):
             cap = self.steering.capture_enabled
             self.steering.step_active = True if cap is None else bool(cap)
             self._steering_rows_dirty_len = 0
+        if getattr(self, "turbo_moe", None) is not None:
+            self.turbo_moe.rows.zero_()
+            tcap = self.turbo_moe.capture_enabled
+            self.turbo_moe.step_active = True if tcap is None else bool(tcap)
+            self._turbo_rows_dirty_len = 0
         if self.lookback_token_ids is not None:
             # The captured graph reads this buffer; replays refill it in place.
             self.lookback_token_ids.fill_(-1)

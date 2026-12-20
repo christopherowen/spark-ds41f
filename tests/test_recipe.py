@@ -1425,5 +1425,203 @@ class OverlayValidationAndDraftsTest(unittest.TestCase):
                 recipe.overlay({"extends": {}, "set": {"kv_offload": bad}}, base)
 
 
+class TurboRecipeTest(unittest.TestCase):
+    """``turbo`` renders the co-served fast model selector and typed --additional-config."""
+
+    GLP_CANDIDATE = "experiments/2026-10-28-glp-dual-serving/cluster.json"
+    TURBO_NAME = "deepseek-v4.1-flash-turbo"
+    STEERED_NAME = "deepseek-v4.1-flash-weightless"
+
+    def _served_names(self, cluster: dict) -> list[str]:
+        args = cluster["serve_args"]
+        start = args.index("--served-model-name") + 1
+        end = start
+        while end < len(args) and not args[end].startswith("--"):
+            end += 1
+        return args[start:end]
+
+    def _additional(self, cluster: dict) -> dict:
+        if "--additional-config" not in cluster["serve_args"]:
+            return {}
+        return json.loads(argument(cluster, "--additional-config"))
+
+    def test_turbo_true_and_typed_overlay_render_beside_stock_and_glp(self):
+        base = recipe.resolve(load(self.GLP_CANDIDATE), "tp4-ring")
+        self.assertEqual(self._served_names(base), ["deepseek-v4.1-flash", self.STEERED_NAME])
+        self.assertNotIn("turbo", self._additional(base))
+
+        enabled = recipe.overlay({"extends": {}, "set": {"turbo": True}}, base)
+        self.assertEqual(
+            self._served_names(enabled),
+            ["deepseek-v4.1-flash", self.STEERED_NAME, self.TURBO_NAME],
+        )
+        self.assertEqual(
+            self._additional(enabled)["turbo"],
+            {
+                "enabled": True,
+                "served_model_name": self.TURBO_NAME,
+                "reasoning_effort": "low",
+                "thinking_token_budget": 512,
+                "generation_defaults": {"temperature": 0.0},
+                "speculative": {
+                    "relax_acceptance": True,
+                    "relax_top_k": 4,
+                    "relax_max_gap": 0.75,
+                    "think_relax_max_gap": 0.35,
+                    "anti_repeat_window": 512,
+                    "dead_rows_tau": 0.3,
+                },
+                "moe": {
+                    "enabled": True,
+                    "anchor_top_k": 4,
+                    "draft_top_k": 3,
+                    "min_top_k": 2,
+                    "min_weight_share": 0.08,
+                    "preserve_first_layers": 3,
+                    "preserve_last_layers": 1,
+                },
+            },
+        )
+
+        # Stripping optional GLP keeps stock + turbo intact without touching turbo config.
+        no_glp = recipe.without_glp(enabled)
+        self.assertEqual(self._served_names(no_glp), ["deepseek-v4.1-flash", self.TURBO_NAME])
+        self.assertEqual(self._additional(no_glp)["turbo"], self._additional(enabled)["turbo"])
+
+        # Customizing fields and clearing optional budget/tau preserves remaining defaults.
+        tuned = recipe.overlay(
+            {
+                "extends": {},
+                "set": {
+                    "turbo": {
+                        "served_model_name": "ds41-fast",
+                        "reasoning_effort": "none",
+                        "thinking_token_budget": None,
+                        "speculative": {"relax_top_k": 2, "dead_rows_tau": None},
+                        "moe": {"anchor_top_k": 5, "draft_top_k": 4},
+                    }
+                },
+            },
+            enabled,
+        )
+        self.assertEqual(
+            self._served_names(tuned),
+            ["deepseek-v4.1-flash", self.STEERED_NAME, "ds41-fast"],
+        )
+        tuned_turbo = self._additional(tuned)["turbo"]
+        self.assertEqual(tuned_turbo["served_model_name"], "ds41-fast")
+        self.assertEqual(tuned_turbo["reasoning_effort"], "none")
+        self.assertNotIn("thinking_token_budget", tuned_turbo)
+        self.assertEqual(tuned_turbo["speculative"]["relax_top_k"], 2)
+        self.assertNotIn("dead_rows_tau", tuned_turbo["speculative"])
+        self.assertEqual(tuned_turbo["moe"]["anchor_top_k"], 5)
+        self.assertEqual(tuned_turbo["moe"]["draft_top_k"], 4)
+
+        # Disabling via false, null, enabled=false, unset, or without_turbo removes all served/runtime traces.
+        for disabled, drops_key in (
+            (recipe.overlay({"extends": {}, "set": {"turbo": False}}, tuned), False),
+            (recipe.overlay({"extends": {}, "set": {"turbo": None}}, tuned), False),
+            (recipe.overlay({"extends": {}, "set": {"turbo": {"enabled": False}}}, tuned), False),
+            (recipe.overlay({"extends": {}, "unset": ["turbo"]}, tuned), True),
+            (recipe.without_turbo(tuned), True),
+        ):
+            if drops_key:
+                self.assertNotIn("turbo", disabled)
+            self.assertEqual(self._served_names(disabled), ["deepseek-v4.1-flash", self.STEERED_NAME])
+            self.assertNotIn("turbo", self._additional(disabled))
+
+    def test_turbo_resolves_per_shape_and_rejects_invalid_configs_and_legacy_env(self):
+        raw = json.loads(json.dumps(load("config/cluster.json")))
+        raw["glp"] = load(self.GLP_CANDIDATE)["glp"]
+        raw["turbo"] = True
+        raw["shapes"]["tp3-triangle"]["turbo"] = {
+            "reasoning_effort": "none",
+            "thinking_token_budget": 256,
+            "moe": {"anchor_top_k": 5, "draft_top_k": 3},
+        }
+        raw["shapes"]["tp1"]["turbo"] = False
+
+        tp4 = recipe.resolve(raw, "tp4-ring")
+        tp3 = recipe.resolve(raw, "tp3-triangle")
+        tp1 = recipe.resolve(raw, "tp1")
+
+        self.assertIn(self.TURBO_NAME, self._served_names(tp4))
+        self.assertEqual(self._additional(tp4)["turbo"]["reasoning_effort"], "low")
+        self.assertEqual(self._additional(tp3)["turbo"]["reasoning_effort"], "none")
+        self.assertEqual(self._additional(tp3)["turbo"]["thinking_token_budget"], 256)
+        self.assertEqual(self._additional(tp3)["turbo"]["moe"]["anchor_top_k"], 5)
+        self.assertNotIn(self.TURBO_NAME, self._served_names(tp1))
+        self.assertNotIn("turbo", self._additional(tp1))
+
+        invalid_sets = (
+            {"turbo": "fast"},
+            {"turbo": 1},
+            {"turbo": {"unknown": 1}},
+            {"turbo": {"enabled": 1}},
+            {"turbo": {"served_model_name": ""}},
+            {"turbo": {"served_model_name": "--bad"}},
+            {"turbo": {"served_model_name": "deepseek-v4.1-flash"}},
+            {"turbo": {"served_model_name": self.STEERED_NAME}},
+            {"turbo": {"reasoning_effort": "extreme"}},
+            {"turbo": {"thinking_token_budget": 8}},
+            {"turbo": {"thinking_token_budget": True}},
+            {"turbo": {"generation_defaults": {"temperature": -0.1}}},
+            {"turbo": {"generation_defaults": {"top_p": 0.0}}},
+            {"turbo": {"generation_defaults": {"top_k": -2}}},
+            {"turbo": {"generation_defaults": {"unknown": 1}}},
+            {"turbo": {"speculative": {"relax_top_k": 1}}},
+            {"turbo": {"speculative": {"relax_top_k": 17}}},
+            {"turbo": {"speculative": {"relax_max_gap": -0.1}}},
+            {"turbo": {"speculative": {"relax_max_gap": 0.2, "think_relax_max_gap": 0.5}}},
+            {"turbo": {"speculative": {"anti_repeat_window": 4096}}},
+            {"turbo": {"speculative": {"dead_rows_tau": -0.1}}},
+            {"turbo": {"speculative": {"unknown": 1}}},
+            {"turbo": {"moe": {"anchor_top_k": 0}}},
+            {"turbo": {"moe": {"anchor_top_k": 7}}},
+            {"turbo": {"moe": {"anchor_top_k": 3, "draft_top_k": 4}}},
+            {"turbo": {"moe": {"min_top_k": 4, "draft_top_k": 3, "anchor_top_k": 4}}},
+            {"turbo": {"moe": {"min_weight_share": 0.8}}},
+            {"turbo": {"moe": {"preserve_first_layers": 21, "preserve_last_layers": 20}}},
+            {"turbo": {"moe": {"unknown": 1}}},
+            {"environment": {"VLLM_DS41_TURBO": "1"}},
+            {"environment": {"VLLM_DS41_TURBO_MODEL": "fast"}},
+            {"environment": {"SPARK_DS41F_TURBO": "1"}},
+            {"environment": {"SPARK_DS41F_TURBO_MODEL": "fast"}},
+        )
+        for bad_set in invalid_sets:
+            with self.subTest(bad_set=bad_set), self.assertRaises(SystemExit):
+                recipe.overlay({"extends": {}, "set": bad_set}, tp4)
+
+        # Site settings must not accept model-selector blocks.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config").mkdir()
+            (root / recipe.SITE_FILE).write_text(
+                json.dumps({"shape": "tp4-ring", "set": {"turbo": True}})
+            )
+            with self.assertRaises(SystemExit):
+                recipe.site_settings(root)
+
+    def test_doctor_validates_turbo_consistency_and_candidate_profiles(self):
+        spark = load_spark()
+        for rel in (
+            "experiments/2026-12-20-turbo-model-selector/tp4.json",
+            "experiments/2026-12-20-turbo-model-selector/tp4-switched.json",
+            "experiments/2026-12-20-turbo-model-selector/tp3-triangle.json",
+            "experiments/2026-12-20-turbo-model-selector/tp3.json",
+            "experiments/2026-12-20-turbo-model-selector/tp1.json",
+        ):
+            with self.subTest(profile=rel):
+                cluster = spark.read_cluster(rel)
+                self.assertIn(self.TURBO_NAME, self._served_names(cluster))
+                self.assertEqual(spark.turbo_problems(cluster), [])
+
+        tampered = json.loads(
+            json.dumps(spark.read_cluster("experiments/2026-12-20-turbo-model-selector/tp4.json"))
+        )
+        tampered["serve_args"].remove(self.TURBO_NAME)
+        self.assertTrue(any("served_model_name" in p for p in spark.turbo_problems(tampered)))
+
+
 if __name__ == "__main__":
     unittest.main()

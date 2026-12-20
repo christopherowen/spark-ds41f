@@ -509,6 +509,65 @@ def glp_problems(cluster: dict) -> list[str]:
     return problems
 
 
+def turbo_problems(cluster: dict) -> list[str]:
+    """Validate the profile's ``turbo`` block and its rendered ``serve_args``."""
+    environment = cluster.get("environment", {})
+    legacy_env = sorted(
+        key for key in environment
+        if isinstance(key, str) and key.startswith(cluster_recipe.TURBO_FORBIDDEN_ENV_PREFIXES)
+    )
+    problems: list[str] = []
+    if legacy_env:
+        problems.append(
+            f"typed feature config conflicts with legacy environment variables: {', '.join(legacy_env)}"
+        )
+
+    args = cluster.get("serve_args", [])
+    raw_add = cluster_recipe._argument(args, "--additional-config")
+    add_turbo = None
+    if raw_add:
+        try:
+            parsed_add = json.loads(raw_add)
+        except ValueError:
+            parsed_add = None
+        if isinstance(parsed_add, dict) and "turbo" in parsed_add:
+            add_turbo = parsed_add["turbo"]
+
+    if "turbo" not in cluster:
+        if add_turbo is not None:
+            problems.append(
+                "--additional-config sets turbo without a turbo block in the cluster profile"
+            )
+        return problems
+
+    try:
+        cfg = cluster_recipe._validate_turbo(cluster.get("turbo"))
+    except SystemExit as exc:
+        problems.append(str(exc))
+        return problems
+
+    if cfg is None:
+        if add_turbo is not None:
+            problems.append(
+                "--additional-config sets turbo while the profile's turbo block is disabled"
+            )
+        return problems
+
+    name = str(cfg["served_model_name"])
+    names = served_model_names(cluster)
+    if names.count(name) != 1 or names.index(name) == 0:
+        problems.append(
+            f"turbo.served_model_name {name!r} must be served once, after the stock name "
+            f"(--served-model-name {' '.join(names)}): the first is the stock model every tool "
+            "and probe uses"
+        )
+    if add_turbo != cfg:
+        problems.append(
+            "--additional-config turbo payload does not match the profile's turbo block"
+        )
+    return problems
+
+
 # The profile image's own GLP reader (vllm/models/deepseek_v4_1/glp.py: "Check a GLP file
 # against this runtime's reader without serving"), run against the file mounted where the
 # engine reads it. The engine reads the file while it builds the model, so a vector its
