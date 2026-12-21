@@ -767,6 +767,7 @@ class PausedPrefillCarry:
     pre_mix: torch.Tensor
     is_unreduced_parts: bool = False
     parts_cls: type | None = None
+    hidden_addend: torch.Tensor | None = None
     sp_rows: sp_prefill.SPRows | None = None
     decoder_compacted: bool = False
     encoder_only: bool = False
@@ -1800,11 +1801,18 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         carried_topk_source_layer = carry.saved_topk_source_layer
                 residual = carry.residual
                 if carry.is_unreduced_parts:
-                    hidden_states = (
-                        carry.parts_cls(carry.hidden_states)
-                        if carry.parts_cls is not None
-                        else sp_prefill.unreduced_parts(carry.hidden_states)
-                    )
+                    if carry.parts_cls is not None:
+                        hidden_states = (
+                            carry.parts_cls(
+                                carry.hidden_states, addend=carry.hidden_addend
+                            )
+                            if carry.hidden_addend is not None
+                            else carry.parts_cls(carry.hidden_states)
+                        )
+                    else:
+                        hidden_states = sp_prefill.unreduced_parts(
+                            carry.hidden_states, addend=carry.hidden_addend
+                        )
                 else:
                     hidden_states = carry.hidden_states
                 post_mix = carry.post_mix
@@ -2712,6 +2720,20 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     self,
                     _ranges=reusable_ranges,
                 )
+                raw_addend = (
+                    getattr(hidden_states, "addend", None)
+                    if is_unreduced
+                    else None
+                )
+                saved_hidden_addend = (
+                    _clone_if_workspace_backed(
+                        raw_addend,
+                        self,
+                        _ranges=reusable_ranges,
+                    )
+                    if isinstance(raw_addend, torch.Tensor)
+                    else None
+                )
                 saved_residual = _clone_if_workspace_backed(
                     residual,
                     self,
@@ -2771,6 +2793,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     pre_mix=saved_pre_mix,
                     is_unreduced_parts=is_unreduced,
                     parts_cls=type(hidden_states) if is_unreduced else None,
+                    hidden_addend=saved_hidden_addend,
                     sp_rows=sp,
                     decoder_compacted=decoder_compacted,
                     encoder_only=encoder_only,

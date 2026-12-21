@@ -820,6 +820,7 @@ class SPRows:
         from . import kernels as _ds41_kernels
 
         ab_remap, wait_sh_b = _ds41_kernels.current_ab_ffn_state()
+        await_side_mesh_event(device)
         mesh = _tp_direct_mesh()
         assert mesh is not None
         local, world, tokens = self.local_rows, self.world_size, self.num_tokens
@@ -1345,6 +1346,62 @@ def _tp_direct_mesh():
     if mesh is None or getattr(mesh, "failed", False):
         return None
     return mesh
+
+
+_PENDING_SIDE_MESH_EVENTS: dict[torch.device, torch.cuda.Event] = {}
+
+
+def _norm_cuda_dev(device: torch.device) -> torch.device:
+    if device.type == "cuda" and device.index is None:
+        return torch.device("cuda", torch.cuda.current_device())
+    return device
+
+
+def record_side_mesh_event(device: torch.device, event: torch.cuda.Event) -> None:
+    """Track a side-stream event whose work may use DirectMesh's exchange arena."""
+    if device.type == "cuda":
+        _PENDING_SIDE_MESH_EVENTS[_norm_cuda_dev(device)] = event
+
+
+def clear_side_mesh_event(
+    device: torch.device, event: torch.cuda.Event | None = None
+) -> None:
+    """Clear a tracked side-stream DirectMesh event once main has awaited it."""
+    if device.type != "cuda":
+        return
+    key = _norm_cuda_dev(device)
+    if event is None or _PENDING_SIDE_MESH_EVENTS.get(key) is event:
+        _PENDING_SIDE_MESH_EVENTS.pop(key, None)
+
+
+def await_side_mesh_event(device: torch.device) -> None:
+    """Ensure any prior side-stream DirectMesh exchange has retired before reusing
+    DirectMesh's exchange arena on the current stream."""
+    if device.type != "cuda" or not torch.cuda.is_available():
+        return
+    key = _norm_cuda_dev(device)
+    ev = _PENDING_SIDE_MESH_EVENTS.pop(key, None)
+    if ev is not None:
+        torch.cuda.current_stream(key).wait_event(ev)
+
+
+def detach_from_direct_mesh_slab(tensor: torch.Tensor) -> torch.Tensor:
+    """Clone ``tensor`` when its backing memory aliases DirectMesh's reusable UMA slab."""
+    if not isinstance(tensor, torch.Tensor) or tensor.numel() == 0:
+        return tensor
+    mesh = _tp_direct_mesh()
+    if mesh is None:
+        return tensor
+    slab = getattr(mesh, "slab_tensor", None)
+    if not isinstance(slab, torch.Tensor) or slab.numel() == 0:
+        return tensor
+    s_lo = slab.data_ptr()
+    s_hi = s_lo + slab.numel() * slab.element_size()
+    t_ptr = tensor.data_ptr()
+    t_storage = tensor.untyped_storage().data_ptr()
+    if (s_lo <= t_ptr < s_hi) or (s_lo <= t_storage < s_hi):
+        return tensor.clone()
+    return tensor
 
 
 def _tp_pynccl_comm():

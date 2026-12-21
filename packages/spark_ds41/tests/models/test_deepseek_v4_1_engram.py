@@ -1688,3 +1688,131 @@ def test_device_engram_prepare_inputs_populates_lookback_without_disk_models(
     assert out["ok"] is None
     assert len(gathered) == 1
     assert state.lookback_token_ids[0].tolist() == [11, 22, 33]
+
+
+def test_engram_forward_detaches_direct_mesh_previous_output_before_collective(
+    monkeypatch,
+):
+    """Regression test for issue #1471 Bug 1:
+    When Layer 1 / Layer 13 MoE FFN passes an unconsumed ``RankOrderParts``
+    whose ``packed`` tensor aliases ``DirectMesh.slab_tensor`` (such as
+    ``BandedExchange.recv_buf``) into ``Engram.forward(previous_output=...)``,
+    ``Engram.forward`` must finish and detach/sum ``previous_output`` BEFORE
+    ``interleaved_sp_rows`` reuses ``DirectMesh``'s exchange arena (which occurs
+    at >4,096 tokens on TP=3 when staged_rows exceeds 16 MiB)."""
+    import spark_ds41.tilelang.engram as tl_engram
+    from spark_ds41.model import sp_prefill
+    from spark_ds41.tilelang.collectives import RankOrderParts
+
+    num_tokens, world, hidden = 9, 3, 20
+    bands, band_h = 2, hidden // 2
+    sp = sp_prefill.SPRows(num_tokens=num_tokens, world_size=world, rank=0)
+    local_rows = sp.local_rows
+
+    # Simulate DirectMesh UMA slab backing previous_output.packed.
+    slab = torch.zeros(4096, dtype=torch.float32)
+    monkeypatch.setattr(
+        sp_prefill, "_tp_direct_mesh", lambda: SimpleNamespace(slab_tensor=slab)
+    )
+
+    class _FakePaddedWKV(engram_module._PaddedColumnParallelLinear):
+        def __init__(self):
+            nn.Module.__init__(self)
+            self.sp_shards = True
+
+        def local_sp_product(self, rows, n_local):
+            return torch.zeros((world, n_local, hidden), dtype=rows.dtype)
+
+    eng = Engram.__new__(Engram)
+    nn.Module.__init__(eng)
+    eng.embed_tokens = SimpleNamespace(
+        table_memory="disk",
+        columns=(0, 3),
+        gather_rows=lambda dst: dst.fill_(1.0),
+    )
+    eng.staged_rows = torch.zeros((num_tokens, 8), dtype=torch.float32)
+    eng._disk_prepared = True
+    eng._disk_prepared_tokens = num_tokens
+    eng._prefetched_sp_rows = None
+    eng.wkv = _FakePaddedWKV()
+    eng.l2_prefetch_after_projection = None
+    eng.norm_weights = torch.ones((4, hidden), dtype=torch.float32)
+    eng.eps = 1e-6
+    eng.hc_mult = 4
+
+    def _clobbering_interleaved_sp_rows(staged, sp_rows_arg):
+        # Simulates >16 MiB all_to_all_rows falling through to DirectMesh.exchange_into!
+        slab.fill_(-999.0)
+        return torch.ones((sp_rows_arg.local_rows, 8), dtype=staged.dtype)
+
+    seen_prev: list[torch.Tensor] = []
+
+    def _fake_post_gate_blocked(
+        prev_out, res_in, p_mix, r_mix, kv, norm_w, mask, mix_out, eps, hc_mult
+    ):
+        seen_prev.append(prev_out.clone())
+        mix_out.zero_()
+
+    monkeypatch.setattr(
+        engram_module, "interleaved_sp_rows", _clobbering_interleaved_sp_rows
+    )
+    monkeypatch.setattr(
+        tl_engram, "engram_post_gate_blocked", _fake_post_gate_blocked
+    )
+
+    hash_ids = torch.zeros((num_tokens, 8), dtype=torch.int64)
+    hidden_states = torch.ones((local_rows, 4, hidden), dtype=torch.float32)
+    post_mix = torch.ones((local_rows, 4), dtype=torch.float32)
+    res_mix = torch.eye(4, dtype=torch.float32).unsqueeze(0).expand(local_rows, 4, 4)
+
+    # Case 1: 4D BandedExchange RankOrderParts with deferred tail finish.
+    n_4d = bands * world * local_rows * band_h
+    banded_view = slab[128 : 128 + n_4d].view(bands, world, local_rows, band_h)
+    banded_view[0].fill_(2.0)
+    banded_view[1].zero_()
+    tail_finished = [False]
+
+    def _finish_band1():
+        tail_finished[0] = True
+        banded_view[1].fill_(3.0)
+
+    prev_4d = RankOrderParts(
+        packed=banded_view, ready_bands=1, finish_tail=_finish_band1
+    )
+    expected_4d_sum = torch.cat(
+        [
+            torch.full((local_rows, band_h), 2.0 * world),
+            torch.full((local_rows, band_h), 3.0 * world),
+        ],
+        dim=1,
+    )
+    eng.forward(
+        hidden_states,
+        hash_ids,
+        sp_rows=sp,
+        previous_output=prev_4d,
+        post_mix=post_mix,
+        res_mix=res_mix,
+    )
+    assert tail_finished[0] is True
+    assert len(seen_prev) == 1
+    torch.testing.assert_close(seen_prev[0], expected_4d_sum, rtol=0, atol=0)
+
+    # Case 2: 3D DirectMesh slab-backed RankOrderParts.
+    seen_prev.clear()
+    n_3d = world * local_rows * hidden
+    view_3d = slab[256 : 256 + n_3d].view(world, local_rows, hidden)
+    view_3d.copy_(
+        torch.arange(1, n_3d + 1, dtype=torch.float32).view(world, local_rows, hidden)
+    )
+    expected_3d = view_3d.clone()
+    eng.forward(
+        hidden_states,
+        hash_ids,
+        sp_rows=sp,
+        previous_output=RankOrderParts(packed=view_3d),
+        post_mix=post_mix,
+        res_mix=res_mix,
+    )
+    assert len(seen_prev) == 1
+    torch.testing.assert_close(seen_prev[0], expected_3d, rtol=0, atol=0)

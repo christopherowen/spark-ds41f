@@ -839,10 +839,26 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             self._extend_capacity = self._decode_capacity
         else:
             local_heads = int(getattr(self, "n_local_heads", 16) or 16)
-            if local_heads > 16:
-                # Keep Q/O working set bounded on TP1 (64 heads -> 2048 rows)
-                # and TP2 (32 heads -> 4096 rows) to match TP4's 16-head budget.
-                head_tile = max(2048, (self.EXTEND_TILE * 16) // local_heads)
+            tp_world = (
+                get_tensor_model_parallel_world_size()
+                if model_parallel_is_initialized()
+                else 1
+            )
+            total_heads = int(getattr(self, "n_heads", 0) or 0)
+            padded_heads = int(
+                getattr(self, "_padded_local_groups", 0) or 0
+            ) * int(getattr(self, "_heads_per_group", 0) or 0)
+            rank_max_heads = max(local_heads, padded_heads)
+            if tp_world > 1 and total_heads > 0:
+                rank_max_heads = max(
+                    rank_max_heads, -(-total_heads // tp_world)
+                )
+            if rank_max_heads > 16:
+                # Keep Q/O working set bounded on TP1 (64 heads -> 2048 rows),
+                # TP2 (32 heads -> 4096 rows), and uneven TP shards such as TP3
+                # (24/24/16 heads -> 5376 rows across all 3 ranks so every rank
+                # enters tiled SP WO overlap in lockstep).
+                head_tile = max(2048, (self.EXTEND_TILE * 16) // rank_max_heads)
                 head_tile = max(2048, (head_tile // 256) * 256)
                 extend_tile = min(self.EXTEND_TILE, head_tile)
             else:

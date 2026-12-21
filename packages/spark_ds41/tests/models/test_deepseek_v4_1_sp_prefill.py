@@ -2723,3 +2723,25 @@ def test_exchange_many_ring4_phased_returns_none_when_pynccl_disabled(monkeypatc
     send = torch.zeros((4, 16, 4), dtype=torch.bfloat16)
     recv = torch.zeros_like(send)
     assert sp.exchange_many_ring4_phased(None, (send, recv)) is None
+
+
+def test_detach_from_direct_mesh_slab_clones_aliased_views(monkeypatch):
+    """Views into DirectMesh's reusable UMA slab must be cloned before subsequent
+    DirectMesh exchange_into calls overwrite the exchange arena (#1471 Bug 1)."""
+    slab = torch.arange(256, dtype=torch.float32)
+    monkeypatch.setattr(
+        sp_prefill, "_tp_direct_mesh", lambda: SimpleNamespace(slab_tensor=slab)
+    )
+
+    # Sub-view inside slab (simulating BandedExchange session.recv_buf) -> cloned.
+    aliased_view = slab[64:192].view(2, 8, 8)
+    expected = aliased_view.clone()
+    detached = sp_prefill.detach_from_direct_mesh_slab(aliased_view)
+    assert detached is not aliased_view
+    assert detached.data_ptr() != aliased_view.data_ptr()
+    slab.fill_(-999.0)
+    assert torch.equal(detached, expected)
+
+    # Independent tensor outside slab -> returned zero-copy.
+    independent = torch.ones((2, 8, 8), dtype=torch.float32)
+    assert sp_prefill.detach_from_direct_mesh_slab(independent) is independent

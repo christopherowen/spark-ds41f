@@ -139,7 +139,7 @@ class _StubRankOrderParts:
 
 
 def _materialize_parts(x):
-    return x.sum() if isinstance(x, _StubRankOrderParts) else x
+    return x.sum() if hasattr(x, "packed") else x
 
 
 class _SyntheticMHC:
@@ -1836,3 +1836,65 @@ def test_non_final_segment_exit_awaits_rank_order_parts_finish_tail(monkeypatch)
     assert carry.is_unreduced_parts is True
     assert torch.all(carry.hidden_states == 7.25)
     assert carry.hidden_states.data_ptr() != h.scratch.sp_parts_buffer.data_ptr()
+
+
+def test_paused_prefill_carry_preserves_unreduced_parts_addend(monkeypatch):
+    """When a layer returns ``RankOrderParts(packed=..., addend=local_shared)``
+    at a non-final segment cut, ``PausedPrefillCarry`` must clone and restore
+    ``addend`` alongside ``packed`` across intervening decode clobbers."""
+    from spark_ds41.tilelang.collectives import RankOrderParts
+
+    num_tokens = 8
+    h = _build_synthetic_model(
+        monkeypatch,
+        num_layers=4,
+        hidden_size=16,
+        max_tokens=32,
+        ced_decoder_start=4,
+        aux_layers=(),
+        with_engram=False,
+        with_sink=False,
+        sp_min_rows=4,
+        sp_world_size=2,
+        sp_rank=0,
+        sp_unreduced=True,
+        dtype=torch.float32,
+        device=torch.device("cpu"),
+    )
+    orig_l1 = h.model.layers[1].forward
+
+    def _wrapped_l1(*args, **kwargs):
+        hidden, residual, post_mix, res_mix, pre_mix = orig_l1(*args, **kwargs)
+        rows = residual.shape[0]
+        packed = h.scratch.sp_parts_buffer[:2, :rows]
+        packed.fill_(1.5)
+        addend = h.scratch.moe_output_buffer[:rows]
+        addend.fill_(2.25)
+        return (
+            RankOrderParts(packed, addend=addend),
+            residual,
+            post_mix,
+            res_mix,
+            pre_mix,
+        )
+
+    h.model.layers[1].forward = _wrapped_l1
+    ids = torch.arange(1, num_tokens + 1, dtype=torch.long)
+    pos = torch.arange(num_tokens, dtype=torch.long)
+
+    # Full unsegmented reference output.
+    ref_out = h.model.forward(ids, pos, None).clone()
+
+    # Segmented [0, 2) -> clobber BOTH sp_parts_buffer and moe_output_buffer -> [2, 4).
+    h.model.set_prefill_layer_segment("req-addend", (0, 2), is_final=False)
+    h.model.forward(ids, pos, None)
+    carry = h.model._paused_prefill_carry
+    assert carry is not None
+    assert carry.hidden_addend is not None
+    assert carry.hidden_addend.data_ptr() != h.scratch.moe_output_buffer.data_ptr()
+
+    h.scratch.clobber(-50.0)
+
+    h.model.set_prefill_layer_segment("req-addend", (2, 4), is_final=True)
+    seg_out = h.model.forward(ids, pos, None)
+    torch.testing.assert_close(seg_out, ref_out, rtol=0, atol=0)

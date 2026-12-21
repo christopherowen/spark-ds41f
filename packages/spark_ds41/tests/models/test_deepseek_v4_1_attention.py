@@ -2737,3 +2737,42 @@ def test_sp_full_heads_forward_gathers_only_swa_records_and_handles_edge_cases(
         assert ("write_swa", (tokens, 528)) in events
         assert not any(e[0] in ("sp_front", "sp_wq_b", "rope", "meta", "attend") for e in events)
         assert ("project_sp_full_heads", (0, 64, 512)) in events
+
+
+def test_attention_extend_capacity_stays_symmetric_across_uneven_tp3_ranks(
+    monkeypatch,
+):
+    """On TP=3 (n_heads=72 padded from 64, trimmed to 24/24/16 local heads across
+    ranks 0, 1, 2), ``_extend_capacity`` must match across every TP rank (5,376)
+    so ranks 0/1 and rank 2 never diverge between tiled SP WO overlap and full MQA."""
+    from spark_ds41.model import attention
+
+    monkeypatch.setattr(attention, "model_parallel_is_initialized", lambda: True)
+    monkeypatch.setattr(
+        attention, "get_tensor_model_parallel_world_size", lambda: 3
+    )
+
+    capacities = []
+    for rank, local_heads in ((0, 24), (1, 24), (2, 16)):
+        mod = _tilelang_layer(layer_id=2)
+        mod.capacity = 16384
+        mod.n_heads = 72
+        mod.n_local_heads = local_heads
+        if rank == 2:
+            mod._padded_local_groups = 3
+            mod._heads_per_group = 8
+        mod._attention_geometry()
+        capacities.append(mod._extend_capacity)
+
+    assert capacities == [5376, 5376, 5376]
+
+    # Even TP4 (64 heads -> 16/rank) keeps full 8,192 EXTEND_TILE.
+    monkeypatch.setattr(
+        attention, "get_tensor_model_parallel_world_size", lambda: 4
+    )
+    mod_tp4 = _tilelang_layer(layer_id=2)
+    mod_tp4.capacity = 16384
+    mod_tp4.n_heads = 64
+    mod_tp4.n_local_heads = 16
+    mod_tp4._attention_geometry()
+    assert mod_tp4._extend_capacity == 8192
