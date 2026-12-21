@@ -40,6 +40,20 @@ class StartupProgressTests(unittest.TestCase):
         with mock.patch.object(spark, "run_ssh", return_value=completed("")):
             self.assertIn("no log line yet", spark.startup_progress({}, {"name": "dgx1"}, "c", 60))
 
+    def test_live_node_map_includes_head_mem_available(self):
+        head = {"name": "dgx1"}
+        nodes = {"nodes": [head]}
+        with mock.patch.object(
+            spark,
+            "run_ssh",
+            side_effect=[completed("packing NVMe expert slots\n"), completed("41.2 GiB")],
+        ):
+            line = spark.startup_progress(nodes, head, "spark-ds41f", 300)
+        self.assertEqual(
+            line,
+            "still starting after 5m00s; dgx1 (MemAvailable 41.2 GiB): packing NVMe expert slots",
+        )
+
 
 class CheckoutMountTests(unittest.TestCase):
     def cluster(self, mounts: list[list[str]]) -> dict:

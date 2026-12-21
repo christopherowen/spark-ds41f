@@ -363,9 +363,11 @@ def _cluster_shape(cluster: dict) -> str | None:
 def _qualified_reference(cluster: dict, shape: str, stem: str) -> dict | None:
     upstreams_cfg = cluster.get("upstreams_config")
     if isinstance(upstreams_cfg, str) and upstreams_cfg:
-        ref_rel = Path(upstreams_cfg).parent / f"{stem}.json"
-        if (ROOT / ref_rel).is_file():
-            return read_cluster(str(ref_rel))
+        parent = Path(upstreams_cfg).parent
+        for candidate_stem in dict.fromkeys((stem, shape)):
+            ref_rel = parent / f"{candidate_stem}.json"
+            if (ROOT / ref_rel).is_file():
+                return read_cluster(str(ref_rel))
         return None
     prod = read_json(DEFAULT_CLUSTER_CONFIG)
     if (
@@ -433,6 +435,9 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
     )
     l2pf_enabled = str(env.get("VLLM_DS41_L2_PREFETCH", "1")) != "0"
 
+    ref = _qualified_reference(cluster, shape_str, stem) if (shape_str and stem) else None
+    ref_l2 = ref.get("l2_prefetch") if isinstance(ref, dict) and isinstance(ref.get("l2_prefetch"), dict) else {}
+
     if "l2_prefetch" in cluster:
         l2pf = cluster["l2_prefetch"]
         if isinstance(l2pf, bool):
@@ -446,7 +451,10 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
             l2pf_dict = {}
         if typed_l2pf_enabled:
             overlay_sane = _overlay_has_sane_l2_defaults(cluster)
-            for field, expected in (("wo_mb", 15), ("ffn_mb", 12), ("next_mb", 12)):
+            for field, default_expected in (("wo_mb", 15), ("ffn_mb", 12), ("next_mb", 12)):
+                expected = ref_l2.get(field, default_expected)
+                if isinstance(expected, bool) or not isinstance(expected, int):
+                    expected = default_expected
                 checked_l2_keys.add(field)
                 if field not in l2pf_dict:
                     if not overlay_sane:
@@ -457,7 +465,7 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
                     warnings.append(Warn(
                         f"l2_prefetch.{field}={l2pf_dict[field]!r}, expected qualified {expected}"
                     ))
-            expected_band = _expected_wo_band(shape_str)
+            expected_band = ref_l2.get("wo_bands") if isinstance(ref_l2.get("wo_bands"), str) else _expected_wo_band(shape_str)
             if expected_band is not None:
                 checked_l2_keys.add("wo_bands")
                 actual_band = l2pf_dict.get("wo_bands")
@@ -493,9 +501,16 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
                         f"expected qualified {expected_band!r} for {shape_str}"
                     ))
 
-    if has_roce_cutoff and shape_str in _ROCE_MAX_COLLECTIVE_BY_SHAPE:
+    ref_cutoff = (
+        str(ref["environment"]["SPARKNET_ROCE_MAX_COLLECTIVE_BYTES"])
+        if isinstance(ref, dict)
+        and isinstance(ref.get("environment"), dict)
+        and "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES" in ref["environment"]
+        else None
+    )
+    if has_roce_cutoff and (ref_cutoff is not None or shape_str in _ROCE_MAX_COLLECTIVE_BY_SHAPE):
         checked_keys.add("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES")
-        expected_cutoff = _ROCE_MAX_COLLECTIVE_BY_SHAPE[shape_str]
+        expected_cutoff = ref_cutoff if ref_cutoff is not None else _ROCE_MAX_COLLECTIVE_BY_SHAPE[shape_str]
         actual_cutoff = env.get("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES")
         if actual_cutoff != expected_cutoff:
             warnings.append(Warn(
@@ -504,7 +519,6 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
             ))
 
     if shape_str and stem:
-        ref = _qualified_reference(cluster, shape_str, stem)
         if ref is not None and ref.get("glp") and not cluster.get("glp"):
             # A site without the GLP file serves the stock name alone (without_missing_glp
             # says so once); the steered name and its variables are then not drift.
@@ -2565,22 +2579,67 @@ def download_pinned_artifacts(cluster: dict, nodes: dict) -> list[str]:
             dl_cmd = cluster_recipe.lora_download(cluster)
             if dl_cmd:
                 lora = cluster["lora"]
+                lora_source = cluster_recipe.lora_dir(cluster)
+                lora_path = host_path(cluster, lora_source) if lora_source else None
+
+                def lora_blocked() -> bool:
+                    if not lora_path:
+                        return True
+                    probe = run_ssh(
+                        nodes,
+                        node,
+                        "python3",
+                        "-c",
+                        (
+                            "import errno, os, sys\n"
+                            "try:\n"
+                            "    os.lstat(sys.argv[1])\n"
+                            "    sys.exit(0 if os.path.isdir(sys.argv[1]) else 3)\n"
+                            "except OSError as exc:\n"
+                            "    sys.exit(0 if exc.errno in (errno.ENOENT, errno.ENOTDIR) else 3)\n"
+                        ),
+                        lora_path,
+                    )
+                    return probe.returncode != 0
+
                 l_probs = node_lora_problems(cluster, nodes, node)
-                has_lora_invalid = any(
-                    "cannot validate the LoRA" in p or "has sha256" in p for p in l_probs
+                is_lora_missing = bool(l_probs) and all(
+                    "LoRA adapter directory is missing" in p for p in l_probs
                 )
-                if l_probs and not has_lora_invalid:
+                if not l_probs:
+                    sha_note = f", sha256 {lora['sha256'][:12]}..." if lora.get("sha256") else ""
+                    print(f"{node['name']}: LoRA verified ({lora['repo']}@{lora['revision'][:12]}{sha_note})")
+                elif not is_lora_missing or lora_blocked():
+                    problems.extend(l_probs)
+                else:
                     err = _run_node_hf_download(
                         cluster, nodes, node, shlex.split(dl_cmd),
                         min_free_gib=2.0, label=f"LoRA adapter ({lora['repo']})",
                     )
-                    if err:
-                        problems.append(err)
                     l_probs = node_lora_problems(cluster, nodes, node)
-                problems.extend(l_probs)
-                if not l_probs:
-                    sha_note = f", sha256 {lora['sha256'][:12]}..." if lora.get("sha256") else ""
-                    print(f"{node['name']}: LoRA verified ({lora['repo']}@{lora['revision'][:12]}{sha_note})")
+                    still_missing = bool(l_probs) and all(
+                        "LoRA adapter directory is missing" in p for p in l_probs
+                    )
+                    if not l_probs:
+                        if err:
+                            problems.append(Warn(err))
+                        else:
+                            sha_note = f", sha256 {lora['sha256'][:12]}..." if lora.get("sha256") else ""
+                            print(f"{node['name']}: LoRA verified ({lora['repo']}@{lora['revision'][:12]}{sha_note})")
+                    elif still_missing and not lora_blocked():
+                        if err:
+                            problems.append(
+                                Warn(
+                                    f"{err}; LoRA adapter is optional (the cluster still serves the remaining "
+                                    'models, or set "unset": ["lora"] in a site overlay)'
+                                )
+                            )
+                        else:
+                            problems.extend(Warn(p) for p in l_probs)
+                    else:
+                        if err:
+                            problems.append(err)
+                        problems.extend(l_probs)
             else:
                 l_probs = node_lora_problems(cluster, nodes, node)
                 problems.extend(l_probs)

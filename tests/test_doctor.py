@@ -2422,6 +2422,27 @@ class LoRADoctorTest(unittest.TestCase):
             [["hf", "download", "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2", "--revision", self.REV]],
         )
 
+        # Failed download of an absent optional LoRA downgrades to Warn (matching GLP).
+        def absent_ssh(_nodes, _node, *argv):
+            if argv[:2] == ("test", "-d"):
+                return subprocess.CompletedProcess(argv, 1, "", "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "node_model_problems", return_value=[]),
+            mock.patch.object(spark, "node_glp_problems", return_value=[]),
+            mock.patch.object(spark, "run_ssh", absent_ssh),
+            mock.patch.object(
+                spark, "_run_node_hf_download", return_value="dgx1: failed to download LoRA adapter: offline"
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            warn_findings = spark.download_pinned_artifacts(cluster, single_node)
+        self.assertEqual(len(warn_findings), 1)
+        self.assertIsInstance(warn_findings[0], spark.Warn)
+        self.assertIn("LoRA adapter is optional", warn_findings[0])
+
 
 if __name__ == "__main__":
     unittest.main()

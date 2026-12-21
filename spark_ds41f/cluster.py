@@ -842,12 +842,18 @@ STARTUP_REPORT_SECONDS = 60
 
 
 def startup_progress(nodes: dict, head: dict, name: str, elapsed: int) -> str:
-    """One line for a start that is still running: the time so far and the head rank's
+    """One line for a start that is still running: the time so far, optional live host
+    MemAvailable (so silent NVMe slot packing shows live progress), and the head rank's
     latest log line, so a long kernel compilation does not read as a hang."""
     logs = run_ssh(nodes, head, "docker", "logs", "--tail", "1", name)
     lines = (logs.stdout or logs.stderr).strip().splitlines()
     latest = lines[-1].strip()[:160] if lines else "no log line yet"
-    return f"still starting after {elapsed // 60}m{elapsed % 60:02d}s; {head['name']}: {latest}"
+    mem_note = ""
+    if nodes.get("nodes"):
+        mem = run_ssh(nodes, head, "awk", "/^MemAvailable:/{printf \"%.1f GiB\", $2/1048576}", "/proc/meminfo")
+        if mem.returncode == 0 and mem.stdout.strip():
+            mem_note = f" (MemAvailable {mem.stdout.strip()})"
+    return f"still starting after {elapsed // 60}m{elapsed % 60:02d}s; {head['name']}{mem_note}: {latest}"
 
 
 def wait_for_api(cluster: dict, nodes: dict) -> None:
