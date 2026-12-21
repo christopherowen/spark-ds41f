@@ -2430,6 +2430,72 @@ def _node_free_gib(cluster: dict, nodes: dict, node: dict) -> float | None:
     return int(raw) / float(1 << 30) if raw.isdigit() else None
 
 
+_GATED_HF_MARKERS = (
+    "gatedrepo",
+    "gated repo",
+    "401",
+    "403",
+    "is restricted",
+    "access denied",
+    "requires approval",
+    "not in the authorized list",
+    "please log in",
+    "localtokennotfounderror",
+)
+
+_PRIORITY_HF_MARKERS = (
+    "cannot access gated repo",
+    "access to model",
+    "access denied",
+    "gatedrepoerror",
+    "repositorynotfound",
+    "revisionnotfound",
+    "entrynotfound",
+    "401 client error",
+    "403 client error",
+    "error:",
+)
+
+
+def _gated_hf_hint(text: str, repo: str | None) -> str:
+    lower = text.lower()
+    if not any(marker in lower for marker in _GATED_HF_MARKERS):
+        return ""
+    if "https://huggingface.co/" in text and "hf auth login" in lower:
+        return ""
+    if repo:
+        cache_dir = f"~/.cache/huggingface/hub/models--{repo.replace('/', '--')}"
+        return (
+            f" ({repo} is a gated Hugging Face repository: accept its Responsible Use Agreement / "
+            f"terms at https://huggingface.co/{repo} in a browser and run 'hf auth login' on the node, "
+            f"or copy {cache_dir} from an authenticated node)"
+        )
+    return (
+        " (gated Hugging Face repository: accept its terms on https://huggingface.co "
+        "and run 'hf auth login' on the node)"
+    )
+
+
+def _summarize_hf_download_failure(
+    stderr: str,
+    stdout: str,
+    returncode: int,
+    *,
+    repo: str | None = None,
+) -> str:
+    combined = "\n".join(part for part in (stderr.strip(), stdout.strip()) if part)
+    lines = [line.strip() for line in combined.splitlines() if line.strip()]
+    if not lines:
+        return f"exit {returncode}"
+    chosen = lines[-1]
+    for line in lines:
+        low = line.lower()
+        if any(marker in low for marker in _PRIORITY_HF_MARKERS):
+            chosen = line
+            break
+    return chosen + _gated_hf_hint(combined, repo)
+
+
 def _run_node_hf_download(
     cluster: dict,
     nodes: dict,
@@ -2450,9 +2516,14 @@ def _run_node_hf_download(
             f"{min_free_gib:.1f} GiB before downloading {label}"
         )
     assert hf_args and hf_args[0] == "hf"
+    repo = (
+        hf_args[2]
+        if len(hf_args) >= 3 and hf_args[1] == "download" and not hf_args[2].startswith("-")
+        else None
+    )
     subargs = shlex.join(hf_args[1:])
     hf_cache = host_path(cluster, "{home}/.cache/huggingface")
-    image = cluster.get("container", {}).get("image", "spark-ds41f:1209")
+    image = cluster.get("container", {}).get("image", "spark-ds41f:1221")
     script = (
         "set -euo pipefail\n"
         f"mkdir -p {shlex.quote(hf_cache)}\n"
@@ -2478,9 +2549,47 @@ def _run_node_hf_download(
     print(f"{node['name']}: downloading {label} ({shlex.join(hf_args)})...")
     result = remote_shell(nodes, node, script)
     if result.returncode:
-        detail = (result.stderr.strip() or result.stdout.strip() or f"exit {result.returncode}").splitlines()[-1]
+        detail = _summarize_hf_download_failure(
+            result.stderr, result.stdout, result.returncode, repo=repo
+        )
         return f"{node['name']}: failed to download {label}: {detail}"
     return None
+
+
+def _copy_hf_repo_from_peer(
+    cluster: dict,
+    nodes: dict,
+    src_node: dict,
+    dst_node: dict,
+    repo: str,
+) -> bool:
+    """Copy a small verified Hugging Face cache directory (such as a gated 603 KB GLP vector)
+    from ``src_node`` to ``dst_node`` without touching credentials or tokens."""
+    if not cluster_recipe.GLP_REPO_RE.match(repo):
+        return False
+    hub_dir = host_path(cluster, "{home}/.cache/huggingface/hub")
+    repo_dir = f"models--{repo.replace('/', '--')}"
+    pull_b64 = remote_shell(
+        nodes,
+        src_node,
+        f"tar -C {shlex.quote(hub_dir)} -czf - {shlex.quote(repo_dir)} | base64",
+    )
+    if pull_b64.returncode or not pull_b64.stdout.strip():
+        return False
+    payload = pull_b64.stdout
+    push_cmd = (
+        f"mkdir -p {shlex.quote(hub_dir)} && "
+        f"base64 -d | tar -C {shlex.quote(hub_dir)} -xzf -"
+    )
+    push = subprocess.run(
+        ["ssh", *ssh_options(), ssh_target(nodes, dst_node), shlex.join(["bash", "-c", push_cmd])],
+        input=payload,
+        text=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=False,
+    )
+    return push.returncode == 0
 
 
 def download_pinned_artifacts(cluster: dict, nodes: dict) -> list[str]:
@@ -2490,6 +2599,12 @@ def download_pinned_artifacts(cluster: dict, nodes: dict) -> list[str]:
     if site_problems:
         return site_problems
     problems: list[str] = []
+    verified_glp_node: dict | None = None
+    if cluster.get("glp"):
+        for candidate_node in nodes["nodes"]:
+            if not node_glp_problems(cluster, nodes, candidate_node):
+                verified_glp_node = candidate_node
+                break
     for node in nodes["nodes"]:
         # 1. Configured model snapshot
         if "models" in cluster:
@@ -2542,6 +2657,7 @@ def download_pinned_artifacts(cluster: dict, nodes: dict) -> list[str]:
             g_probs = node_glp_problems(cluster, nodes, node)
             is_glp_missing = bool(g_probs) and all("GLP steering file is missing" in p for p in g_probs)
             if not g_probs:
+                verified_glp_node = verified_glp_node or node
                 print(f"{node['name']}: GLP verified ({glp['file']}, sha256 {glp['sha256'][:12]}...)")
             elif not is_glp_missing or not glp_absent():
                 # Non-missing failure, existing unreadable path, or SSH failure: fail closed to match launch preflight.
@@ -2553,18 +2669,35 @@ def download_pinned_artifacts(cluster: dict, nodes: dict) -> list[str]:
                     min_free_gib=1.0, label=f"GLP vector ({glp['file']})",
                 )
                 g_probs = node_glp_problems(cluster, nodes, node)
+                if (
+                    g_probs
+                    and verified_glp_node is not None
+                    and verified_glp_node["name"] != node["name"]
+                    and glp.get("repo")
+                ):
+                    if _copy_hf_repo_from_peer(cluster, nodes, verified_glp_node, node, glp["repo"]):
+                        g_probs = node_glp_problems(cluster, nodes, node)
+                        if not g_probs:
+                            err = None
+                            print(
+                                f"{node['name']}: copied verified GLP vector ({glp['file']}) "
+                                f"from {verified_glp_node['name']}"
+                            )
                 still_missing = bool(g_probs) and all("GLP steering file is missing" in p for p in g_probs)
                 if not g_probs:
+                    verified_glp_node = verified_glp_node or node
                     if err:
                         problems.append(Warn(err))
                     else:
                         print(f"{node['name']}: GLP verified ({glp['file']}, sha256 {glp['sha256'][:12]}...)")
                 elif still_missing and glp_absent():
                     if err:
+                        hint = _gated_hf_hint(err, glp.get("repo"))
                         problems.append(
                             Warn(
-                                f"{err}; GLP steering is optional (the cluster still serves stock weights, "
-                                'or set "unset": ["glp"] in a site overlay)'
+                                f"{err}{hint}; GLP steering is optional (cluster start automatically omits "
+                                f"{glp.get('served_model_name', 'deepseek-v4.1-flash-weightless')} and "
+                                "serves the remaining models when any node lacks the file)"
                             )
                         )
                     else:

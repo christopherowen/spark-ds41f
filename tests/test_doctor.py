@@ -2060,7 +2060,97 @@ class ArtifactDownloadTest(unittest.TestCase):
         self.assertEqual(len(warnings), 3)
         for warning in warnings:
             self.assertIn("GLP steering is optional", warning)
+            self.assertIn("Responsible Use Agreement", warning)
+            self.assertIn("hf auth login", warning)
         self.assertEqual(spark.report_doctor(errors, warnings, live=False), 0)
+
+    def test_run_node_hf_download_explains_gated_repo_traceback(self) -> None:
+        import subprocess
+        from unittest import mock
+
+        cluster = {"container": {"image": "spark-ds41f:1221"}, "host": {"home": "/home/swank"}}
+        nodes = {"ssh_user": "swank", "nodes": [{"name": "dgx2", "rank": 1}]}
+        gated_stderr = (
+            "Traceback (most recent call last):\n"
+            "  File \"/usr/lib/hf.py\", line 10, in <module>\n"
+            "huggingface_hub.errors.GatedRepoError: 401 Client Error.\n"
+            "Cannot access gated repo for url https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40/resolve/55159143/glp.gguf.\n"
+            "Access to model msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40 is restricted. Please log in.\n"
+            "  raise GatedRepoError(message, response)\n"
+        )
+        with (
+            mock.patch.object(spark, "_node_free_gib", return_value=500.0),
+            mock.patch.object(
+                spark,
+                "remote_shell",
+                return_value=subprocess.CompletedProcess(["ssh"], 1, "", gated_stderr),
+            ),
+        ):
+            err = spark._run_node_hf_download(
+                cluster,
+                nodes,
+                nodes["nodes"][0],
+                [
+                    "hf",
+                    "download",
+                    "msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40",
+                    "glp.dsv41-flash-1214-GLP-40-L1-39.gguf",
+                    "--revision",
+                    "551591433fca0920816fa1b7508518a468fa4f03",
+                ],
+                min_free_gib=1.0,
+                label="GLP vector (glp.dsv41-flash-1214-GLP-40-L1-39.gguf)",
+            )
+        assert err is not None
+        self.assertIn("GatedRepoError", err)
+        self.assertIn("Responsible Use Agreement", err)
+        self.assertIn("https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40", err)
+        self.assertIn("hf auth login", err)
+
+    def test_download_pinned_artifacts_copies_verified_glp_from_head_to_unauthenticated_peer(self) -> None:
+        import subprocess
+        from unittest import mock
+
+        base_glp = spark.cluster_recipe.resolve(spark.read_json("config/cluster.json"), "tp4-ring")
+        base_glp = spark.cluster_recipe.without_lora(base_glp)
+        two_nodes = {
+            "ssh_user": "swank",
+            "nodes": [
+                {"name": "dgx1", "rank": 0, "head": True},
+                {"name": "dgx2", "rank": 1},
+            ],
+        }
+        has_glp = {"dgx1"}
+
+        def fake_glp_probs(_c, _n, node):
+            if node["name"] in has_glp:
+                return []
+            return [f"{node['name']}: GLP steering file is missing or unreadable: /glp"]
+
+        def fake_dl(_c, _n, node, _hf_args, *, min_free_gib, label):
+            return f"{node['name']}: failed to download {label}: 401 Client Error: GatedRepo"
+
+        def fake_copy(_c, _n, src, dst, _repo):
+            if src["name"] == "dgx1":
+                has_glp.add(dst["name"])
+                return True
+            return False
+
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "node_model_problems", return_value=[]),
+            mock.patch.object(spark, "node_glp_problems", side_effect=fake_glp_probs),
+            mock.patch.object(
+                spark,
+                "run_ssh",
+                side_effect=lambda _n, _node, *cmd: subprocess.CompletedProcess(cmd, 2, "", ""),
+            ),
+            mock.patch.object(spark, "_run_node_hf_download", side_effect=fake_dl),
+            mock.patch.object(spark, "_copy_hf_repo_from_peer", side_effect=fake_copy),
+        ):
+            findings = spark.download_pinned_artifacts(base_glp, two_nodes)
+        self.assertEqual(findings, [])
+        self.assertEqual(has_glp, {"dgx1", "dgx2"})
 
     def test_download_pinned_artifacts_errors_on_glp_sha256_mismatch(self) -> None:
         from unittest import mock
