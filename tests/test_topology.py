@@ -360,5 +360,52 @@ class TopologyTest(unittest.TestCase):
         two_direct_cand = topology.candidate(direct_base, two_direct, "config/nodes.json")
         self.assertEqual(topology.problems(two_direct_cand, two_direct), [])
 
+    def test_tp3_chain_carved_from_ring4_validates_and_renders(self):
+        chain_example = spark.read_json("config/examples/nodes-chain3.json")
+        derived = topology.chain3_node_map(self.four)
+        self.assertEqual(derived, chain_example)
+        rotated = topology.chain3_node_map(self.four, keep=(1, 2, 3))
+        self.assertEqual([n["name"] for n in rotated["nodes"]], ["dgx2", "dgx3", "dgx4"])
+        self.assertEqual([n["rank"] for n in rotated["nodes"]], [0, 1, 2])
+        self.assertEqual([n["head"] for n in rotated["nodes"]], [True, False, False])
+        with self.assertRaises(ValueError):
+            topology.chain3_node_map(self.four, keep=(0, 2, 3))
+
+        cluster = spark.read_cluster("experiments/2026-12-20-tp3-chain/tp3-chain.json")
+        cluster["distributed"]["master_addr"] = chain_example["nodes"][0]["management_ip"]
+        self.assertEqual(topology.transport(cluster), "oneshot-chain3")
+        self.assertEqual(spark.doctor._cluster_shape(cluster), "tp3-chain")
+        self.assertNotIn("NCCL_SWITCHLESS_BIDIRECTIONAL", cluster["environment"])
+        self.assertEqual(topology.problems(cluster, chain_example), [])
+
+        for node in chain_example["nodes"]:
+            env = topology.node_environment(cluster, node)
+            self.assertEqual(env["SPARKNET_ROCE_TOPOLOGY"], "chain3")
+            self.assertEqual(env["NCCL_RUNTIME_CONNECT"], "1")
+            expected_peers = {"1"} if node["rank"] in (0, 2) else {"0", "2"}
+            self.assertEqual(set(json.loads(env["SPARKNET_ROCE_PEER_HCAS"])), expected_peers)
+            expected_hca_count = 2 if node["rank"] in (0, 2) else 4
+            self.assertEqual(len(env["NCCL_IB_HCA"].lstrip("=").split(",")), expected_hca_count)
+
+        cand = topology.candidate(self.base, chain_example, "config/examples/nodes-chain3.json")
+        self.assertEqual(topology.transport(cand), "oneshot-chain3")
+        self.assertEqual(topology.problems(cand, chain_example), [])
+
+        bad_edge = copy.deepcopy(chain_example)
+        bad_edge["nodes"][0]["roce_peer_hcas"]["2"] = ["rocep1s0f1", "roceP2p1s0f1"]
+        self.assertTrue(any("chain order 0-1-2" in p for p in topology.problems(cluster, bad_edge)))
+
+        bad_stripe = copy.deepcopy(chain_example)
+        bad_stripe["nodes"][0]["roce_peer_hcas"]["1"].reverse()
+        self.assertTrue(any("same stripe position" in p for p in topology.problems(cluster, bad_stripe)))
+
+        bad_env = copy.deepcopy(cluster)
+        bad_env["environment"]["NCCL_SWITCHLESS_BIDIRECTIONAL"] = "1"
+        self.assertTrue(any("NCCL_SWITCHLESS_BIDIRECTIONAL" in p for p in topology.problems(bad_env, chain_example)))
+
+        bad_disabled = copy.deepcopy(cluster)
+        bad_disabled["serve_args"].append("--disable-custom-all-reduce")
+        self.assertTrue(any("custom all-reduce enabled" in p for p in topology.problems(bad_disabled, chain_example)))
+
 if __name__ == "__main__":
     unittest.main()

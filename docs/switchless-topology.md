@@ -2,7 +2,7 @@
 
 The deployment tools accept one to four Sparks without a switch, all as shapes of one recipe,
 [config/cluster.json](../config/cluster.json): `tp1` (single-node `local` executor, `262,144` context, `4` sequences, `3.00 GiB` KV, unified `GlobalExpertSlotPool` + graphed DSpark offload), `tp2-direct` (two Sparks cabled directly over ConnectX-7, `262,144` context, `4` sequences, `3.00 GiB` KV, using the zero-copy `io_uring` `GlobalExpertSlotPool` and RM carve-out), `tp3-triangle-4k` (stock `4 KiB` pages without Memory Saver, `262,144` context, `8` sequences, `2.20 GiB` KV), `tp3-triangle` (`1,048,576` context, `16` sequences, `4.90625 GiB` KV), `tp4-ring` for the four-node ring (`1,048,576` context, `32` sequences, `16.50 GiB` KV), and `pp2-tp2-ring` (`PP=2, TP=2` over the four-node ring, `1,048,576` context, `32` sequences, `24.00 GiB` KV), each with the TileLang kernel family and sparknet's
-one-shot collectives ([r6 record](../experiments/2026-10-05-tilelang-r6/README.md)).
+one-shot collectives ([r6 record](../experiments/2026-10-05-tilelang-r6/README.md)). Three adjacent nodes of a four-node ring (`0—1—2`) can also run TP=3 with zero recabling via `oneshot-chain3` ([experiments/2026-12-20-tp3-chain/tp3-chain.json](../experiments/2026-12-20-tp3-chain/tp3-chain.json), `config/nodes-chain3.local.json`, [config/examples/nodes-chain3.json](../config/examples/nodes-chain3.json)).
 The site names its cabling with `bin/spark site shape NAME --apply`. The
 `tp4-ring` shape reads the site's ring map from `config/nodes-ring4.local.json`
 ([config/examples/nodes-ring4.json](../config/examples/nodes-ring4.json)); `tp2-direct` reads `config/nodes-direct2.local.json` ([config/examples/nodes-direct2.json](../config/examples/nodes-direct2.json)), and `tp1` reads `config/nodes-tp1.local.json` ([config/examples/nodes-tp1.json](../config/examples/nodes-tp1.json)).
@@ -29,6 +29,7 @@ sequence-parallel and compact MoE tail handling.
 | Fabric | TP transport | Peer map |
 | --- | --- | --- |
 | Three-node triangle, promoted (TileLang) | sparknet one-shot small collectives (`oneshot-direct`) plus NCCL | Both other ranks |
+| Three-node open chain (`tp3-chain`, zero recabling from a 4-node ring) | sparknet chain3 one-shot collectives (`oneshot-chain3`) with rank-1 host relay plus neighbour-only runtime-connect NCCL | Immediate chain neighbours only (`0—1—2`) |
 | Four-node ring, promoted (TileLang) | sparknet ring4 one-shot small collectives (`oneshot-ring4`) plus NCCL ring | Previous and next ranks only |
 | Four-node ring, NCCL only (`nccl-ring`) | NCCL ring for TP collectives | Previous and next ranks only |
 

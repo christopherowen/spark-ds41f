@@ -22,6 +22,7 @@ import recipe  # noqa: E402
 NODES_FILE = "config/nodes.json"
 EXAMPLES = {
     NODES_FILE: "config/nodes.example.json",
+    "config/nodes-chain3.local.json": "config/examples/nodes-chain3.json",
     "config/nodes-direct2.local.json": "config/examples/nodes-direct2.json",
     "config/nodes-pp2-tp2.local.json": "config/examples/nodes-pp2-tp2.json",
     "config/nodes-ring4.local.json": "config/examples/nodes-ring4.json",

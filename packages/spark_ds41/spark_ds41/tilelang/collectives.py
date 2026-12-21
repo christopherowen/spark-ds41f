@@ -23,6 +23,7 @@ exchange directly.
 # No `from __future__ import annotations`: TileLang reads the prim_func
 # annotations eagerly, and the symbolic shape must resolve.
 import math
+import os
 from dataclasses import dataclass
 from functools import cache
 
@@ -32,6 +33,11 @@ import torch
 
 from vllm.distributed.device_communicators.pynccl import ring4_relay
 from spark_ds41.tilelang import prepare
+
+
+def chain3_relay() -> bool:
+    """Three-node switchless open chain (0 - 1 - 2): end ranks 0 and 2 relay through rank 1."""
+    return os.environ.get("SPARKNET_ROCE_TOPOLOGY") == "chain3"
 
 _VEC = 8  # BF16 per thread: one 16-byte access
 MAX_RANK_ORDER_WORLD = 8
@@ -653,6 +659,43 @@ def exchange_into(
         _recv(comm, parts[opp, :half], prv)
         _recv(comm, parts[opp, half:], nxt)
         comm.group_end()
+    elif world == 3 and chain3_relay():
+        # Open chain 0 - 1 - 2: only neighbours (0<->1 and 1<->2) open QPs.
+        # Round 1 delivers direct chunks and stages 0->2 and 2->0 at rank 1;
+        # round 2 forwards the staged chunks from rank 1 to their end ranks.
+        if rank == 1:
+            relay_0to2 = torch.empty_like(chunks[0])
+            relay_2to0 = torch.empty_like(chunks[0])
+            comm.group_start()
+            _send(comm, chunks[0], 0)
+            _send(comm, chunks[2], 2)
+            _recv(comm, parts[0], 0)
+            _recv(comm, relay_0to2, 0)
+            _recv(comm, parts[2], 2)
+            _recv(comm, relay_2to0, 2)
+            comm.group_end()
+            comm.group_start()
+            _send(comm, relay_0to2, 2)
+            _send(comm, relay_2to0, 0)
+            comm.group_end()
+        elif rank == 0:
+            comm.group_start()
+            _send(comm, chunks[1], 1)
+            _send(comm, chunks[2], 1)
+            _recv(comm, parts[1], 1)
+            comm.group_end()
+            comm.group_start()
+            _recv(comm, parts[2], 1)
+            comm.group_end()
+        else:  # rank == 2
+            comm.group_start()
+            _send(comm, chunks[1], 1)
+            _send(comm, chunks[0], 1)
+            _recv(comm, parts[1], 1)
+            comm.group_end()
+            comm.group_start()
+            _recv(comm, parts[0], 1)
+            comm.group_end()
     else:
         comm.group_start()
         for peer in range(world):
@@ -660,6 +703,52 @@ def exchange_into(
                 _send(comm, chunks[peer], peer)
                 _recv(comm, parts[peer], peer)
         comm.group_end()
+
+
+def all_gather_chain3(
+    comm,
+    dst: torch.Tensor,
+    src: torch.Tensor,
+    rank: int,
+    stream: torch.cuda.Stream | None = None,
+) -> None:
+    """Two-round neighbour-only PyNCCL all-gather on a 3-node open chain (0 - 1 - 2).
+
+    Round 1 exchanges direct neighbours (0<->1 and 1<->2); round 2 forwards rank 0's
+    shard to rank 2 and rank 2's shard to rank 0 through rank 1 so no QP is ever
+    opened between ranks 0 and 2.
+    """
+    shards = dst.view(3, *src.shape)
+    if stream is not None:
+        with torch.cuda.stream(stream):
+            shards[rank].copy_(src)
+    else:
+        shards[rank].copy_(src)
+    if not src.numel():
+        return
+    kw = {} if stream is None else {"stream": stream}
+    comm.group_start()
+    if rank == 1:
+        comm.send(src, 0, **kw)
+        comm.send(src, 2, **kw)
+        comm.recv(shards[0], 0, **kw)
+        comm.recv(shards[2], 2, **kw)
+    elif rank == 0:
+        comm.send(src, 1, **kw)
+        comm.recv(shards[1], 1, **kw)
+    else:  # rank == 2
+        comm.send(src, 1, **kw)
+        comm.recv(shards[1], 1, **kw)
+    comm.group_end()
+    comm.group_start()
+    if rank == 1:
+        comm.send(shards[0], 2, **kw)
+        comm.send(shards[2], 0, **kw)
+    elif rank == 0:
+        comm.recv(shards[2], 1, **kw)
+    else:  # rank == 2
+        comm.recv(shards[0], 1, **kw)
+    comm.group_end()
 
 
 def exchange_rank_order(
@@ -755,7 +844,10 @@ def all_reduce_rank_order(
         gathered = roce_comm.all_gather(own, 0)
     else:
         gathered = torch.empty_like(buffer)
-        comm.all_gather(gathered, own)
+        if world == 3 and chain3_relay():
+            all_gather_chain3(comm, gathered, own, rank)
+        else:
+            comm.all_gather(gathered, own)
     return gathered[:rows].view(input_tensor.shape)
 
 
@@ -772,7 +864,9 @@ def _recv(comm, tensor: torch.Tensor, peer: int) -> None:
 __all__ = [
     "MAX_RANK_ORDER_WORLD",
     "RankOrderParts",
+    "all_gather_chain3",
     "all_reduce_rank_order",
+    "chain3_relay",
     "exchange_into",
     "exchange_rank_order",
     "rank_order_sum",

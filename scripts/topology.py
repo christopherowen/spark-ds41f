@@ -48,9 +48,11 @@ def transport(cluster: dict) -> str | None:
 LOCAL = "local"
 SOCKET = "nccl-socket"
 PP2_RING4 = "oneshot-pp2-ring4"
+CHAIN3 = "oneshot-chain3"
 ONE_SHOT = {
     "oneshot-direct": "direct",
     "oneshot-ring4": "ring4",
+    CHAIN3: "chain3",
     PP2_RING4: "direct",
     "oneshot-switched": "direct",
 }
@@ -63,6 +65,11 @@ def switched(mode: str | None) -> bool:
 def pp2_ring4(mode: str | None) -> bool:
     """Four-node switchless ring split into PP=2 x TP=2 (direct TP pairs 0-1, 2-3; direct PP pairs 0-2, 1-3)."""
     return mode == PP2_RING4
+
+
+def chain3(mode: str | None) -> bool:
+    """Three adjacent nodes of a four-node switchless ring (0 - 1 - 2, rank-1 host relay)."""
+    return mode == CHAIN3
 
 
 def one_shot_topology(mode: str | None) -> str | None:
@@ -308,11 +315,223 @@ def _pp2_ring4_problems(cluster: dict, nodes: dict) -> list[str]:
     return errors
 
 
+def _chain3_hcas(node: dict) -> list[str]:
+    """All local RDMA HCAs of a node in a 3-node switchless open chain (0 - 1 - 2)."""
+    peers = node.get("roce_peer_hcas") or {}
+    seen: list[str] = []
+    for peer in sorted(peers, key=lambda key: int(key) if str(key).isdigit() else str(key)):
+        for hca in peers[peer]:
+            if hca not in seen:
+                seen.append(hca)
+    return sorted(seen)
+
+
+def chain3_node_map(ring4_nodes: dict, keep: tuple[int, int, int] = (0, 1, 2)) -> dict:
+    """Derive a 3-node open-chain node map (0 - 1 - 2) from a 4-node ring map.
+
+    Keeps three adjacent ring ranks in cable order (default 0, 1, 2), renumbers them
+    to 0..2 with rank 0 as head, and drops cables to the excluded fourth node so a
+    4-node ring can run TP=3 with zero physical recabling.
+    """
+    entries = ring4_nodes.get("nodes", [])
+    if len(entries) != 4:
+        raise ValueError(f"chain3_node_map requires a 4-node ring map, got {len(entries)} nodes")
+    if len(keep) != 3 or len(set(keep)) != 3 or any(r not in (0, 1, 2, 3) for r in keep):
+        raise ValueError(f"keep must name 3 distinct ring ranks in 0..3, got {keep!r}")
+    if (keep[1] - keep[0]) % 4 not in (1, 3) or (keep[2] - keep[1]) % 4 not in (1, 3):
+        raise ValueError(f"keep ranks {keep!r} must be three adjacent nodes in ring order")
+    by_rank = {int(entry["rank"]): entry for entry in entries}
+    remap = {old: new for new, old in enumerate(keep)}
+    kept_nodes = []
+    for new_rank, old_rank in enumerate(keep):
+        node = json.loads(json.dumps(by_rank[old_rank]))
+        node["rank"] = new_rank
+        node["head"] = new_rank == 0
+        expected_old = []
+        if new_rank > 0:
+            expected_old.append(keep[new_rank - 1])
+        if new_rank < 2:
+            expected_old.append(keep[new_rank + 1])
+        old_peers = node.get("roce_peer_hcas") or {}
+        new_peers = {
+            str(remap[p]): list(old_peers[str(p)])
+            for p in expected_old
+            if str(p) in old_peers
+        }
+        node["roce_peer_hcas"] = new_peers
+        kept_hcas = {h for route in new_peers.values() for h in route}
+        if "roce_subnets" in node:
+            node["roce_subnets"] = {
+                h: net for h, net in node["roce_subnets"].items() if h in kept_hcas
+            }
+        kept_nodes.append(node)
+    out = {k: json.loads(json.dumps(v)) for k, v in ring4_nodes.items() if k != "nodes"}
+    out["nodes"] = kept_nodes
+    return out
+
+
+def _chain3_node_environment(cluster: dict, node: dict, base: dict[str, str]) -> dict[str, str]:
+    """Per-node fabric environment for a 3-node switchless open chain (0 - 1 - 2)."""
+    sparknet = fabric(cluster)
+    pinned = gid_pinned(cluster)
+    env = dict(base)
+    for key in ("SPARKNET_ROCE_PEER_HCAS", "SPARKNET_ROCE_TOPOLOGY", "SPARKNET_ROCE_HCA",
+                "SPARKNET_ROCE_SUBNETS", "SPARKNET_ROCE_TRAFFIC_CLASS"):
+        env.pop(key, None)
+    if not pinned:
+        for key in GID_PINS:
+            env.pop(key, None)
+    env.update(sparknet.render.RING_ENV)
+    local_hcas = _chain3_hcas(node)
+    env["NCCL_IB_HCA"] = "=" + ",".join(local_hcas)
+    env["SPARKNET_ROCE_TOPOLOGY"] = "chain3"
+    peers = node.get("roce_peer_hcas") or {}
+    env["SPARKNET_ROCE_PEER_HCAS"] = json.dumps(peers, separators=(",", ":"))
+    if pinned:
+        if "NCCL_IB_GID_INDEX" in base:
+            env["NCCL_IB_GID_INDEX"] = base["NCCL_IB_GID_INDEX"]
+        if "SPARKNET_ROCE_GID_INDEX" in base:
+            env["SPARKNET_ROCE_GID_INDEX"] = base["SPARKNET_ROCE_GID_INDEX"]
+        if "roce_gid_index" in node:
+            env["NCCL_IB_GID_INDEX"] = str(node["roce_gid_index"])
+            env["SPARKNET_ROCE_GID_INDEX"] = str(node["roce_gid_index"])
+    else:
+        declared = node.get("roce_subnets", {})
+        subnets = {h: declared[h] for h in local_hcas if h in declared}
+        if subnets:
+            env["SPARKNET_ROCE_SUBNETS"] = json.dumps(subnets, separators=(",", ":"))
+    iface = node.get("management_interface")
+    if iface:
+        env.update(NCCL_SOCKET_IFNAME="=" + iface, GLOO_SOCKET_IFNAME=iface, TP_SOCKET_IFNAME=iface)
+    return env
+
+
+def _chain3_problems(cluster: dict, nodes: dict) -> list[str]:
+    """Validate a 3-node switchless open chain (0 - 1 - 2) with rank-1 host relay."""
+    errors: list[str] = []
+    entries = nodes.get("nodes", [])
+    if len(entries) != 3:
+        return [f"{CHAIN3} requires 3 nodes, got {len(entries)}"]
+    by_rank: dict[int, dict] = {}
+    heads = 0
+    for node in entries:
+        rank = node.get("rank")
+        if type(rank) is not int or rank not in (0, 1, 2) or rank in by_rank:
+            errors.append(f"{node.get('name')}: {CHAIN3} requires unique integer ranks 0..2")
+            continue
+        by_rank[rank] = node
+        if node.get("head"):
+            heads += 1
+            if rank != 0:
+                errors.append(f"{node.get('name')}: {CHAIN3} requires head=true on rank 0")
+    if heads != 1:
+        errors.append(f"{CHAIN3} requires exactly one head node (rank 0)")
+    if len(by_rank) != 3:
+        return errors
+    expected_map = {0: {"1"}, 1: {"0", "2"}, 2: {"1"}}
+    stripe_counts: set[int] = set()
+    subnet_owners: dict[str, list[tuple[int, str]]] = {}
+    for rank, node in sorted(by_rank.items()):
+        name = node.get("name", f"rank {rank}")
+        peers = node.get("roce_peer_hcas")
+        if not isinstance(peers, dict):
+            errors.append(f"{name}: roce_peer_hcas is required for {CHAIN3}")
+            continue
+        expected_peers = expected_map[rank]
+        if set(peers) != expected_peers:
+            errors.append(
+                f"{name} (rank {rank}): {CHAIN3} requires direct neighbour peers "
+                f"{sorted(expected_peers)} in chain order 0-1-2, got {sorted(peers)}"
+            )
+            continue
+        seen_local: set[str] = set()
+        subnets = node.get("roce_subnets", {})
+        for peer_key in sorted(expected_peers):
+            route = peers[peer_key]
+            if not isinstance(route, list) or not 1 <= len(route) <= 2 or len(set(route)) != len(route):
+                errors.append(f"{name}: peer {peer_key} must list 1 or 2 unique HCAs")
+                continue
+            stripe_counts.add(len(route))
+            for hca in route:
+                if hca in seen_local:
+                    errors.append(f"{name}: HCA {hca} cannot belong to more than one peer")
+                seen_local.add(hca)
+                if hca not in subnets:
+                    errors.append(f"{name}: HCA {hca} lacks a roce_subnets entry")
+                else:
+                    try:
+                        net = ipaddress.IPv4Network(subnets[hca], strict=True)
+                        if net.prefixlen != 24:
+                            errors.append(f"{name}: {hca} subnet {subnets[hca]} must be a /24 network")
+                        subnet_owners.setdefault(str(net), []).append((rank, hca))
+                    except ValueError:
+                        errors.append(f"{name}: {hca} invalid IPv4 subnet {subnets[hca]!r}")
+    if len(stripe_counts) > 1:
+        errors.append(f"{CHAIN3} requires uniform stripe counts across edges, got {sorted(stripe_counts)}")
+    for a, b in ((0, 1), (1, 2)):
+        pa = (by_rank[a].get("roce_peer_hcas") or {}).get(str(b), [])
+        pb = (by_rank[b].get("roce_peer_hcas") or {}).get(str(a), [])
+        if len(pa) != len(pb):
+            errors.append(f"rank {a}<->{b}: asymmetric stripe count ({len(pa)} vs {len(pb)})")
+            continue
+        sa = by_rank[a].get("roce_subnets", {})
+        sb = by_rank[b].get("roce_subnets", {})
+        for idx, (ha, hb) in enumerate(zip(pa, pb)):
+            if ha in sa and hb in sb and sa[ha] != sb[hb]:
+                errors.append(
+                    f"rank {a}<->{b}: stripe {idx} must match the same cable subnet "
+                    f"at the same stripe position ({sa[ha]} vs {sb[hb]})"
+                )
+    for net, owners in sorted(subnet_owners.items()):
+        if len(owners) != 2 or owners[0][0] == owners[1][0]:
+            errors.append(f"subnet {net} must belong to exactly the two endpoints of one cable")
+    settings = cluster.get("environment", {})
+    sparknet = fabric(cluster)
+    pinned = gid_pinned(cluster)
+    check_settings = {k: v for k, v in settings.items() if k not in GID_PINS} if pinned else settings
+    if hasattr(sparknet.render, "base_problems"):
+        errors.extend(sparknet.render.base_problems(check_settings))
+    for key, value in {**sparknet.render.RING_ENV, **VLLM_RING_ENV}.items():
+        actual = settings.get(key, "0") if key == "VLLM_ENABLE_PCIE_ALLREDUCE" else settings.get(key)
+        if str(actual) != value:
+            errors.append(f"{CHAIN3} requires {key}={value}")
+    for key in (*sparknet.render.FORBIDDEN_RING_KEYS, "NCCL_SWITCHLESS_BIDIRECTIONAL"):
+        if key in settings:
+            errors.append(f"{CHAIN3} forbids {key}")
+    if settings.get("SPARKNET_ROCE_TOPOLOGY") not in (None, "chain3"):
+        errors.append(f"{CHAIN3} requires SPARKNET_ROCE_TOPOLOGY=chain3")
+    if "--disable-custom-all-reduce" in cluster.get("serve_args", []):
+        errors.append(f"{CHAIN3} requires custom all-reduce enabled")
+    if "--enable-expert-parallel" in cluster.get("serve_args", []):
+        errors.append(f"{CHAIN3} does not support expert-parallel all-to-all")
+    for flag in ("--pipeline-parallel-size", "--data-parallel-size",
+                 "--decode-context-parallel-size", "--prefill-context-parallel-size"):
+        if argument(cluster, flag) not in (None, "1"):
+            errors.append(f"{CHAIN3} requires {flag}=1 (one TP group in chain order)")
+    return errors
+
+
+def _is_chain3_map(nodes: dict) -> bool:
+    entries = nodes.get("nodes", [])
+    if len(entries) != 3:
+        return False
+    by_rank = {n.get("rank"): n for n in entries if isinstance(n.get("rank"), int)}
+    if set(by_rank) != {0, 1, 2}:
+        return False
+    return (
+        set((by_rank[0].get("roce_peer_hcas") or {})) == {"1"}
+        and set((by_rank[1].get("roce_peer_hcas") or {})) == {"0", "2"}
+        and set((by_rank[2].get("roce_peer_hcas") or {})) == {"1"}
+    )
+
+
 def node_environment(cluster: dict, node: dict) -> dict[str, str]:
     base = {key: str(value) for key, value in cluster["environment"].items()}
     mode = transport(cluster)
     if pp2_ring4(mode):
         env = _pp2_ring4_node_environment(cluster, node, base)
+    elif chain3(mode):
+        env = _chain3_node_environment(cluster, node, base)
     elif mode == SOCKET:
         env = {
             k: v
@@ -370,6 +589,8 @@ def hcas(cluster: dict, node: dict) -> list[str]:
         return []
     if pp2_ring4(mode):
         return _pp2_ring4_hcas(node)
+    if chain3(mode):
+        return _chain3_hcas(node)
     return fabric(cluster).nodes.nccl_hcas(fabric_node(node), mode)
 
 
@@ -428,6 +649,8 @@ def problems(cluster: dict, nodes: dict) -> list[str]:
             errors.append(f"{SOCKET} runs plain NCCL over Ethernet; it requires --disable-custom-all-reduce")
     elif pp2_ring4(mode):
         errors.extend(_pp2_ring4_problems(cluster, nodes))
+    elif chain3(mode):
+        errors.extend(_chain3_problems(cluster, nodes))
     else:
         sparknet = fabric(cluster)
         errors.extend(sparknet.nodes.problems(fabric_map(nodes, strip_gid_index=True), mode))
@@ -611,6 +834,18 @@ def candidate(base: dict, nodes: dict, nodes_path: str) -> dict:
             "NCCL_CUMEM_ENABLE": "0",
             "NCCL_MAX_NCHANNELS": "8",
             "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
+        })
+        if "--disable-custom-all-reduce" in result["serve_args"]:
+            result["serve_args"].remove("--disable-custom-all-reduce")
+    elif count == 3 and _is_chain3_map(nodes) and not switched(transport(result)):
+        result["fabric"] = {"transport": CHAIN3}
+        result.pop("benchmark_reference", None)
+        result["environment"].pop("NCCL_SWITCHLESS_BIDIRECTIONAL", None)
+        result["environment"].update({
+            **fabric(result).render.RING_ENV,
+            **VLLM_RING_ENV,
+            "NCCL_MIN_NCHANNELS": "4",
+            "NCCL_MAX_NCHANNELS": "4",
         })
         if "--disable-custom-all-reduce" in result["serve_args"]:
             result["serve_args"].remove("--disable-custom-all-reduce")
