@@ -2152,6 +2152,92 @@ class ArtifactDownloadTest(unittest.TestCase):
         self.assertEqual(findings, [])
         self.assertEqual(has_glp, {"dgx1", "dgx2"})
 
+    def test_hf_gate_checks_distinguish_unaccepted_agreement_no_token_and_authorized(self) -> None:
+        import subprocess
+        from unittest import mock
+
+        cluster = spark.cluster_recipe.resolve(spark.read_json("config/cluster.json"), "tp4-ring")
+        nodes = {"ssh_user": "swank", "nodes": [{"name": "dgx1", "rank": 0, "head": True, "management_ip": "10.0.1.71"}]}
+
+        # 1. Logged in (has_token=True), Responsible Use Agreement NOT clicked (HTTP 403 GatedRepo):
+        #    download_pinned_artifacts skips spawning hf download and warns to tick the agreement.
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "node_model_problems", return_value=[]),
+            mock.patch.object(spark, "node_lora_problems", return_value=[]),
+            mock.patch.object(
+                spark,
+                "node_glp_problems",
+                return_value=["dgx1: GLP steering file is missing or unreadable: /glp"],
+            ),
+            mock.patch.object(
+                spark,
+                "run_ssh",
+                side_effect=lambda _n, _node, *cmd: subprocess.CompletedProcess(cmd, 2, "", ""),
+            ),
+            mock.patch.object(
+                spark,
+                "probe_hf_repo_gate",
+                return_value={
+                    "status": "agreement_not_accepted",
+                    "http_status": 403,
+                    "has_token": True,
+                    "error_code": "GatedRepo",
+                },
+            ),
+            mock.patch.object(
+                spark,
+                "_run_node_hf_download",
+                side_effect=AssertionError("hf download must not run when gate agreement is unaccepted"),
+            ),
+        ):
+            findings = spark.download_pinned_artifacts(cluster, nodes)
+        errors, warnings = spark.split_findings(findings)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("logged in, but the gated agreement", warnings[0])
+        self.assertIn("Responsible Use Agreement", warnings[0])
+        self.assertIn("https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40", warnings[0])
+
+        # 2. Explicit check_pinned_hf_gates (--check-gates) reports model+LoRA OK and warns on unclicked GLP gate.
+        def fake_gate(_c, _n, _node, repo):
+            if "msuiche" in repo:
+                return {"status": "agreement_not_accepted", "http_status": 403, "has_token": True}
+            return {"status": "authorized", "http_status": 200, "has_token": True}
+
+        buf = io.StringIO()
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(
+                spark,
+                "run_ssh",
+                side_effect=lambda _n, _node, *cmd: subprocess.CompletedProcess(cmd, 0, "", ""),
+            ),
+            mock.patch.object(spark, "probe_hf_repo_gate", side_effect=fake_gate),
+            contextlib.redirect_stdout(buf),
+        ):
+            gate_findings = spark.check_pinned_hf_gates(cluster, nodes)
+        gate_errors, gate_warnings = spark.split_findings(gate_findings)
+        self.assertEqual(gate_errors, [])
+        self.assertEqual(len(gate_warnings), 1)
+        self.assertIn("logged in, but the gated agreement", gate_warnings[0])
+        self.assertIn("Hugging Face gate OK for model", buf.getvalue())
+        self.assertIn("Hugging Face gate OK for LoRA adapter", buf.getvalue())
+
+        # 3. Missing token (no_token) vs rejected token (invalid_token) messages.
+        no_tok = spark.format_hf_gate_problem(
+            "dgx1", "msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40", "GLP vector",
+            {"status": "no_token", "http_status": 401, "has_token": False},
+        )
+        assert no_tok is not None
+        self.assertIn("no Hugging Face token is configured on dgx1", no_tok)
+        bad_tok = spark.format_hf_gate_problem(
+            "dgx1", "msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40", "GLP vector",
+            {"status": "invalid_token", "http_status": 401, "has_token": True},
+        )
+        assert bad_tok is not None
+        self.assertIn("was rejected (HTTP 401)", bad_tok)
+
     def test_download_pinned_artifacts_errors_on_glp_sha256_mismatch(self) -> None:
         from unittest import mock
 

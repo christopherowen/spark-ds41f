@@ -19,6 +19,8 @@ bin/spark --shape tp3-triangle doctor  # the recipe at another shape
 | `bin/spark doctor` | any checkout (CI runs it) | nothing outside the repository | [configuration](#configuration-checks) |
 | `bin/spark doctor --live` | the head node | SSH to every node as `ssh_user`, passwordless `sudo -n` there | configuration first; if it is clean, every [live check](#live-checks) on every node, then [checkpoint fragmentation](#checkpoint-fragmentation) |
 | `bin/spark doctor --live --stream-rate` | the head node | as `--live`, the profile's image on every node, and GPUs you may use | every live check, then the [memory read rate](#memory) of every node whose GPU is idle |
+| `bin/spark doctor --check-gates` | head node or local checkout | internet access to `huggingface.co` (uses local or head-node HF token without transmitting it) | verifies Hugging Face repository access and gated **Responsible Use Agreement** acceptance for the configured model, GLP vector, and LoRA adapter |
+| `bin/spark doctor --download` | the head node | SSH to every node + `hf` CLI (or container image fallback) | checks Hugging Face gates, downloads and sha256-verifies the pinned model snapshot, optional GLP vector (copying from an authenticated head node to peers if needed), and optional LoRA adapter |
 | `bin/spark doctor --fragmentation-commands` | the head node | SSH | prints `e4defrag` commands for fragmented checkpoint shards; never runs them |
 
 Output is one line per finding, then a summary. With `--live`, two lines come

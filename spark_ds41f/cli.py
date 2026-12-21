@@ -78,6 +78,11 @@ def parser() -> argparse.ArgumentParser:
         help="download and verify the configured model snapshot and optional GLP steering vector "
              "into each configured node's Hugging Face hub cache",
     )
+    doctor.add_argument(
+        "--check-gates", action="store_true",
+        help="check Hugging Face repository access and gated-agreement acceptance for the profile's "
+             "configured model, GLP vector, and LoRA adapter",
+    )
     doctor.set_defaults(func=command_doctor)
     fabric = commands.add_parser("topology", help="prepare a three- or four-node switchless configuration")
     fabric_commands = fabric.add_subparsers(dest="topology_command", required=True)

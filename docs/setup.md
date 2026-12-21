@@ -724,8 +724,10 @@ batches:
      --revision 51d564197d509291d07c404eba56d9143664ee7b
    ```
 
-`bin/spark doctor --download` fetches and verifies the checkpoint plus both optional
-artifacts (`glp` and `lora`). Both `glp` and `lora` degrade gracefully when absent: if a
+`bin/spark doctor --check-gates` checks whether your Hugging Face account has accepted the
+gated GLP agreement (`msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40`) before
+downloading, and `bin/spark doctor --download` fetches and verifies the checkpoint plus both
+optional artifacts (`glp` and `lora`). Both `glp` and `lora` degrade gracefully when absent: if a
 node lacks either file or an offline `--download` cannot reach it, `doctor` and
 `cluster start` emit a `WARN`, omit that optional block on every rank so ranks stay
 uniform, and serve the remaining model names; a present file whose `sha256` does not match

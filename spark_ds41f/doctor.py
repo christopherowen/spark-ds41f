@@ -2035,7 +2035,23 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         cluster = cluster_recipe.without_glp(cluster)
         if not steered:
             serving = cluster_recipe.without_glp(serving)
-        problems.append((steered_without_file if steered else glp_not_installed)(profile, path, missing))
+        glp_warning = (steered_without_file if steered else glp_not_installed)(profile, path, missing)
+        glp_repo = profile.get("glp", {}).get("repo")
+        if glp_repo and nodes.get("nodes"):
+            probe_node = next((n for n in nodes["nodes"] if n.get("head")), nodes["nodes"][0])
+            gate_probe = probe_hf_repo_gate(profile, nodes, probe_node, glp_repo)
+            if gate_probe.get("status") == "authorized":
+                glp_warning = Warn(
+                    f"{glp_warning} (Hugging Face gate check on {probe_node['name']}: "
+                    "Responsible Use Agreement accepted; run 'bin/spark doctor --download')"
+                )
+            else:
+                gate_msg = format_hf_gate_problem(
+                    probe_node["name"], glp_repo, "GLP vector", gate_probe
+                )
+                if gate_msg:
+                    glp_warning = Warn(f"{glp_warning} ({gate_msg})")
+        problems.append(glp_warning)
     lora_path, missing_lora = lora_missing(profile, nodes)
     lora_loaded = bool(missing_lora) and engine_lora(profile, nodes)
     if missing_lora:
@@ -2556,6 +2572,186 @@ def _run_node_hf_download(
     return None
 
 
+_HF_GATE_PROBE_PY = """\
+import json, os, pathlib, sys, urllib.error, urllib.request
+
+repo = sys.argv[1]
+hf_cache = pathlib.Path(sys.argv[2]).expanduser()
+token = (os.environ.get("HF_TOKEN") or os.environ.get("HUGGING_FACE_HUB_TOKEN") or "").strip()
+if not token:
+    candidates = []
+    if os.environ.get("HF_TOKEN_PATH"):
+        candidates.append(pathlib.Path(os.environ["HF_TOKEN_PATH"]).expanduser())
+    if os.environ.get("HF_HOME"):
+        candidates.append(pathlib.Path(os.environ["HF_HOME"]).expanduser() / "token")
+    candidates.append(hf_cache / "token")
+    candidates.append(pathlib.Path.home() / ".cache" / "huggingface" / "token")
+    for path in candidates:
+        try:
+            if path.is_file():
+                raw = path.read_text(encoding="utf-8").strip()
+                if raw:
+                    token = raw
+                    break
+        except OSError:
+            pass
+
+has_token = bool(token)
+endpoint = (os.environ.get("HF_ENDPOINT") or "https://huggingface.co").rstrip("/")
+url = f"{endpoint}/api/models/{repo}/auth-check"
+headers = {"User-Agent": "spark-ds41f-doctor/1.0"}
+if has_token:
+    headers["Authorization"] = f"Bearer {token}"
+
+req = urllib.request.Request(url, method="HEAD", headers=headers)
+try:
+    with urllib.request.urlopen(req, timeout=5) as resp:
+        code = int(getattr(resp, "status", 200))
+        print(json.dumps({"status": "authorized", "http_status": code, "has_token": has_token}))
+except urllib.error.HTTPError as exc:
+    code = int(exc.code)
+    err_code = (exc.headers.get("x-error-code") or "").strip()
+    err_msg = (exc.headers.get("x-error-message") or "").strip()
+    low = f"{err_code} {err_msg}".lower()
+    is_gated = "gated" in low or "restricted" in low or "authorized list" in low
+    if code == 403 and is_gated:
+        status = "agreement_not_accepted" if has_token else "no_token"
+    elif code == 401 and not has_token and is_gated:
+        status = "no_token"
+    elif code == 401 and has_token:
+        status = "invalid_token"
+    elif code == 404:
+        status = "not_found"
+    else:
+        status = "http_error"
+    print(json.dumps({
+        "status": status,
+        "http_status": code,
+        "has_token": has_token,
+        "error_code": err_code,
+    }))
+except Exception:
+    print(json.dumps({"status": "unreachable", "has_token": has_token}))
+"""
+
+
+def probe_hf_repo_gate(
+    cluster: dict,
+    nodes: dict,
+    node: dict | None,
+    repo: str,
+) -> dict[str, object]:
+    """Probe Hugging Face ``/api/models/<repo>/auth-check`` on ``node`` (or locally when
+    ``node`` is None) without ever reading or transmitting the token value off the node."""
+    if not cluster_recipe.LORA_REPO_RE.match(repo):
+        return {"status": "unknown"}
+    hf_cache = host_path(cluster, "{home}/.cache/huggingface") if node is not None else str(
+        Path.home() / ".cache" / "huggingface"
+    )
+    if node is not None:
+        cmd = (
+            f"python3 -c {shlex.quote(_HF_GATE_PROBE_PY)} "
+            f"{shlex.quote(repo)} {shlex.quote(hf_cache)}"
+        )
+        result = remote_shell(nodes, node, cmd)
+    else:
+        result = subprocess.run(
+            [sys.executable, "-c", _HF_GATE_PROBE_PY, repo, hf_cache],
+            text=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            check=False,
+        )
+    if result.returncode != 0 or not result.stdout.strip():
+        return {"status": "unknown"}
+    last_line = result.stdout.strip().splitlines()[-1]
+    try:
+        parsed = json.loads(last_line)
+    except ValueError:
+        return {"status": "unknown"}
+    return parsed if isinstance(parsed, dict) and "status" in parsed else {"status": "unknown"}
+
+
+def format_hf_gate_problem(
+    where: str,
+    repo: str,
+    label: str,
+    probe: dict[str, object],
+) -> str | None:
+    """Format an actionable message when a Hugging Face gate check detects an unaccepted
+    Responsible Use Agreement, missing token, or invalid token."""
+    status = probe.get("status")
+    url = f"https://huggingface.co/{repo}"
+    if status == "agreement_not_accepted":
+        return (
+            f"{where}: Hugging Face account is logged in, but the gated agreement for {label} "
+            f"({repo}) has not been accepted — open {url} in a browser, tick the Responsible Use "
+            "Agreement / terms checkbox, and re-run 'bin/spark doctor --download'"
+        )
+    if status == "no_token":
+        return (
+            f"{where}: {label} ({repo}) is a gated Hugging Face repository and no Hugging Face "
+            f"token is configured on {where} (~/.cache/huggingface/token or HF_TOKEN) — accept "
+            f"the Responsible Use Agreement / terms at {url} in a browser and run 'hf auth login'"
+        )
+    if status == "invalid_token":
+        return (
+            f"{where}: Hugging Face token on {where} was rejected (HTTP 401) while checking "
+            f"{label} ({repo}) — run 'hf auth login' with a valid token and ensure the "
+            f"Responsible Use Agreement / terms are accepted at {url}"
+        )
+    return None
+
+
+def _configured_hf_repos(cluster: dict) -> list[tuple[str, str, bool]]:
+    """Return ``(label, repo, optional)`` for every Hugging Face repository in ``cluster``."""
+    repos: list[tuple[str, str, bool]] = []
+    if "models" in cluster:
+        dl = cluster_recipe.model_download(cluster)
+        if dl:
+            parts = shlex.split(dl)
+            if len(parts) >= 3 and parts[:2] == ["hf", "download"] and not parts[2].startswith("-"):
+                repos.append((f"model ({cluster.get('model', 'default')})", parts[2], False))
+    if isinstance(cluster.get("glp"), dict) and cluster["glp"].get("repo"):
+        repos.append((f"GLP vector ({cluster['glp'].get('file', 'glp')})", cluster["glp"]["repo"], True))
+    if isinstance(cluster.get("lora"), dict) and cluster["lora"].get("repo"):
+        repos.append((f"LoRA adapter ({cluster['lora']['repo']})", cluster["lora"]["repo"], True))
+    return repos
+
+
+def check_pinned_hf_gates(cluster: dict, nodes: dict) -> list[str]:
+    """Explicit ``bin/spark doctor --check-gates`` check for every configured Hugging Face
+    repository (model, GLP vector, LoRA adapter), probing the head node over SSH when site
+    addresses are configured and falling back to local check otherwise."""
+    target_node: dict | None = None
+    where = "local"
+    if nodes.get("nodes") and not site_node_problems(cluster, nodes):
+        cand = next((n for n in nodes["nodes"] if n.get("head")), nodes["nodes"][0])
+        ping = run_ssh(nodes, cand, "true")
+        if ping.returncode == 0:
+            target_node = cand
+            where = cand["name"]
+    findings: list[str] = []
+    for label, repo, optional in _configured_hf_repos(cluster):
+        probe = probe_hf_repo_gate(cluster, nodes, target_node, repo)
+        status = probe.get("status")
+        if status == "authorized":
+            auth_note = "authenticated" if probe.get("has_token") else "public"
+            print(f"{where}: Hugging Face gate OK for {label} ({repo}, {auth_note})")
+            continue
+        msg = format_hf_gate_problem(where, repo, label, probe)
+        if msg is None:
+            if status == "not_found":
+                msg = (
+                    f"{where}: Hugging Face repository {repo} ({label}) returned HTTP 404 "
+                    "(not found or private without access)"
+                )
+            else:
+                msg = f"{where}: could not reach Hugging Face gate check for {label} ({repo})"
+        findings.append(Warn(msg) if optional else msg)
+    return findings
+
+
 def _copy_hf_repo_from_peer(
     cluster: dict,
     nodes: dict,
@@ -2565,7 +2761,7 @@ def _copy_hf_repo_from_peer(
 ) -> bool:
     """Copy a small verified Hugging Face cache directory (such as a gated 603 KB GLP vector)
     from ``src_node`` to ``dst_node`` without touching credentials or tokens."""
-    if not cluster_recipe.GLP_REPO_RE.match(repo):
+    if not cluster_recipe.LORA_REPO_RE.match(repo):
         return False
     hub_dir = host_path(cluster, "{home}/.cache/huggingface/hub")
     repo_dir = f"models--{repo.replace('/', '--')}"
@@ -2663,11 +2859,28 @@ def download_pinned_artifacts(cluster: dict, nodes: dict) -> list[str]:
                 # Non-missing failure, existing unreadable path, or SSH failure: fail closed to match launch preflight.
                 problems.extend(g_probs)
             else:
-                err = _run_node_hf_download(
-                    cluster, nodes, node,
-                    ["hf", "download", glp["repo"], glp["file"], "--revision", glp["revision"]],
-                    min_free_gib=1.0, label=f"GLP vector ({glp['file']})",
+                gate_probe = (
+                    probe_hf_repo_gate(cluster, nodes, node, glp["repo"])
+                    if glp.get("repo")
+                    else {"status": "unknown"}
                 )
+                gate_err = (
+                    format_hf_gate_problem(
+                        node["name"], glp["repo"], f"GLP vector ({glp['file']})", gate_probe
+                    )
+                    if glp.get("repo")
+                    else None
+                )
+                if gate_err is not None:
+                    err = gate_err
+                else:
+                    if gate_probe.get("status") == "authorized":
+                        print(f"{node['name']}: Hugging Face gate OK ({glp['repo']}: agreement accepted)")
+                    err = _run_node_hf_download(
+                        cluster, nodes, node,
+                        ["hf", "download", glp["repo"], glp["file"], "--revision", glp["revision"]],
+                        min_free_gib=1.0, label=f"GLP vector ({glp['file']})",
+                    )
                 g_probs = node_glp_problems(cluster, nodes, node)
                 if (
                     g_probs
@@ -2797,6 +3010,8 @@ def command_doctor(args: argparse.Namespace) -> int:
     if getattr(args, "stream_rate", False) and not args.live:
         raise SystemExit("--stream-rate measures the nodes: use it with --live")
     findings = local_doctor(cluster, nodes, upstreams)
+    if getattr(args, "check_gates", False) and not split_findings(findings)[0]:
+        findings.extend(check_pinned_hf_gates(cluster, nodes))
     if getattr(args, "download", False) and not split_findings(findings)[0]:
         findings.extend(download_pinned_artifacts(cluster, nodes))
     if args.live and not split_findings(findings)[0]:
