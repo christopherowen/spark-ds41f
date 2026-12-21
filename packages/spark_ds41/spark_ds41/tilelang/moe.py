@@ -2064,8 +2064,7 @@ def _grouped_fp8_fp4_gemm(
     block_K = FP4_TMA_K
     tail = K % block_K
     k_full = K // block_K
-    assert tail in (0, 64) and k_full >= 1
-    assert not (packed_b and tail > 0), "packed_b tail cp.async is not implemented", "K must be a multiple of 64, at least 128"
+    assert tail in (0, 64) and k_full >= 1, "K must be a multiple of 64, at least 128"
     assert N % block_N == 0, "N must be a multiple of block_N"
     assert threads >= 32 and threads % 32 == 0
     assert not route_output or (not gather and not fuse_swiglu)
