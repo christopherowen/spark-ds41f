@@ -428,7 +428,9 @@ def _benchmark_shape(stem: str, ident: dict[str, Any]) -> str | None:
         return "tp1"
     if nodes == 2 or stem.endswith(("-direct2", "-switched2")):
         return "tp2-switched" if (transport == "oneshot-switched" or "switched" in stem) else "tp2-direct"
-    if nodes == 3 or stem.endswith(("-tp3", "-tp34k", "-switched3")):
+    if nodes == 3 or stem.endswith(("-tp3", "-tp34k", "-switched3", "-chain3")):
+        if transport == "oneshot-chain3" or "chain" in stem:
+            return "tp3-chain"
         if transport == "oneshot-switched" or "switched" in stem:
             return "tp3-switched"
         if "4k" in stem or "4k" in cfg:

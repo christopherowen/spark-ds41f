@@ -300,13 +300,19 @@ class SPRows:
                 stream.wait_event(ready_event)
             else:
                 stream.wait_stream(main)
-        comm.group_start()
-        for dst, src in pairs:
-            if stream is None:
-                comm.all_gather(dst, src)
-            else:
-                comm.all_gather(dst, src, stream=stream)
-        comm.group_end()
+        from spark_ds41.tilelang import collectives
+
+        if self.world_size == 3 and collectives.chain3_relay():
+            for dst, src in pairs:
+                collectives.all_gather_chain3(comm, dst, src, self.rank, stream=stream)
+        else:
+            comm.group_start()
+            for dst, src in pairs:
+                if stream is None:
+                    comm.all_gather(dst, src)
+                else:
+                    comm.all_gather(dst, src, stream=stream)
+            comm.group_end()
         if stream is not None and done_event is not None:
             done_event.record(stream)
         return tuple(outs)
@@ -731,6 +737,7 @@ class SPRows:
         if (
             len(nccl_pairs) == 1
             or (self.world_size == 4 and collectives.ring4_relay())
+            or (self.world_size == 3 and collectives.chain3_relay())
             or not hasattr(comm, "group_start")
         ):
             for send, recv in nccl_pairs:

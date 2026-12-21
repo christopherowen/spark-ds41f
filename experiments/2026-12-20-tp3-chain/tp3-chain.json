@@ -1,0 +1,22 @@
+{
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp3-triangle"
+  },
+  "set": {
+    "nodes_config": "config/nodes-chain3.local.json",
+    "fabric": {
+      "transport": "oneshot-chain3"
+    },
+    "environment": {
+      "NCCL_ALGO": "Ring",
+      "NCCL_CUMEM_ENABLE": "1",
+      "NCCL_CUMEM_HOST_ENABLE": "0",
+      "NCCL_IB_SUBNET_PREFIX_LEN": "24",
+      "NCCL_MAX_NCHANNELS": "4",
+      "NCCL_MIN_NCHANNELS": "4",
+      "NCCL_RUNTIME_CONNECT": "1"
+    }
+  },
+  "notes": "Three adjacent nodes of a four-node switchless ring (0-1-2, zero recabling): oneshot-chain3 rank-1 host relay plus neighbour-only runtime-connect NCCL over tp3-triangle's 16-stream, 4.91 GiB KV sizing."
+}

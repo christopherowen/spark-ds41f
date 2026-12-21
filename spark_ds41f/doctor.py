@@ -268,6 +268,8 @@ def _cluster_shape(cluster: dict) -> str | None:
         return "tp4-ring"
     if tp == 2 and transport in ("oneshot-direct", "nccl-direct"):
         return "tp2-direct"
+    if tp == 3 and transport == topology.CHAIN3:
+        return "tp3-chain"
     if tp == 3 and transport in ("oneshot-direct", "nccl-direct"):
         max_len = topology.argument(cluster, "--max-model-len")
         return "tp3-triangle-4k" if str(max_len) == "262144" else "tp3-triangle"
