@@ -8,11 +8,23 @@
     "container": {
       "image": "spark-ds41f:exp-ultra-model-selector-r1",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "83bec3aa8473145853fe1b0ed708493ccc09412a011f3a779df7d6165332b872",
+        "local.spark-ds41f.spark_ds41.tree": "5000387ef5a5135c3fb62bf1e5e6e8b292bdc1539178ac17714a94212a101287",
         "local.spark-ds41f.vllm.tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008"
       }
     },
     "ultra": true,
-    "lite": true
+    "lite": {
+      "enabled": true,
+      "served_model_name": "deepseek-v4.1-flash-lite",
+      "reasoning_effort": "low",
+      "thinking_token_budget": 512,
+      "generation_defaults": {
+        "temperature": 0.0
+      },
+      "moe": true,
+      "relax_acceptance": true,
+      "dead_rows_tau": true,
+      "gcouple_scale": true
+    }
   }
 }

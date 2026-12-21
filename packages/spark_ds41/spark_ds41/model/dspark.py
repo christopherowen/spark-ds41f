@@ -1442,9 +1442,13 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
         weights and Dual-Exact Top-16 rescore kernels on ``markov_w2``.
 
         Target ``self.lm_head`` remains untouched 12-bit packed BF16 (0-ULP).
+        Gated by ``speculative.draft_quantization`` (default ``True``).
         """
+        from spark_ds41.cluster_features import draft_quantization_enabled
+
         if not (
-            self.fuses_markov_greedy
+            draft_quantization_enabled()
+            and self.fuses_markov_greedy
             and self.vocab_parallel_greedy
             and self.lm_head is not None
         ):

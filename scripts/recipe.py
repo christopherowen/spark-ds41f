@@ -123,6 +123,11 @@ DEFAULT_ULTRA_LORA: dict[str, object] = {
 DEFAULT_LITE_SERVED_MODEL_NAME = "deepseek-v4.1-flash-lite"
 LITE_REASONING_EFFORTS = frozenset({"none", "low", "medium", "high"})
 LITE_GEN_DEFAULT_KEYS = frozenset({"temperature", "top_p", "top_k", "min_p"})
+LITE_SPEC_SWITCH_KEYS = frozenset({
+    "relax_acceptance",
+    "dead_rows_tau",
+    "gcouple_scale",
+})
 LITE_SPECULATIVE_KEYS = frozenset({
     "relax_acceptance",
     "relax_top_k",
@@ -131,8 +136,6 @@ LITE_SPECULATIVE_KEYS = frozenset({
     "anti_repeat_window",
     "dead_rows_tau",
     "gcouple_scale",
-    "cert_sampled",
-    "cert_max_rows",
 })
 LITE_MOE_KEYS = frozenset({
     "enabled",
@@ -151,6 +154,7 @@ LITE_KEYS = frozenset({
     "generation_defaults",
     "speculative",
     "moe",
+    *LITE_SPEC_SWITCH_KEYS,
 })
 LITE_FORBIDDEN_ENV_PREFIXES = (
     "VLLM_DS41_LITE",
@@ -784,6 +788,8 @@ def _with_engram_on_disk(cluster: dict, on_disk: bool) -> None:
 
 
 _KEEP_TAU = object()
+_KEEP_DRAFT_QUANT = object()
+DRAFT_QUANTIZATION_KEYS = frozenset({"enabled", "lm_head", "markov_head"})
 CED_KEYS = frozenset({"replay_window", "prefix_extend"})
 SCHEDULER_KEYS = frozenset({
     "idle_burst_coalesce_ms",
@@ -882,6 +888,53 @@ def _existing_dead_rows_tau(args: list[str]) -> float | None:
         return None
     if isinstance(payload, dict) and "dead_rows_tau" in payload:
         return _validate_dead_rows_tau(payload["dead_rows_tau"])
+    return None
+
+
+def _validate_draft_quantization(raw: object) -> bool | None:
+    if raw is None:
+        return None
+    if isinstance(raw, bool):
+        return raw
+    if not isinstance(raw, dict):
+        raise SystemExit(
+            f"speculative.draft_quantization must be a boolean, an object, or null, got {raw!r}"
+        )
+    unknown = sorted(set(raw) - DRAFT_QUANTIZATION_KEYS)
+    if unknown:
+        raise SystemExit(
+            f"speculative.draft_quantization has unsupported keys: {', '.join(unknown)}"
+        )
+    enabled = raw.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise SystemExit(
+            f"speculative.draft_quantization.enabled must be true or false, got {enabled!r}"
+        )
+    if "lm_head" in raw and raw["lm_head"] is not None and raw["lm_head"] != "mxfp4":
+        raise SystemExit(
+            f"speculative.draft_quantization.lm_head must be 'mxfp4', got {raw['lm_head']!r}"
+        )
+    if (
+        "markov_head" in raw
+        and raw["markov_head"] is not None
+        and raw["markov_head"] != "mxfp8"
+    ):
+        raise SystemExit(
+            f"speculative.draft_quantization.markov_head must be 'mxfp8', got {raw['markov_head']!r}"
+        )
+    return enabled
+
+
+def _existing_draft_quantization(args: list[str]) -> bool | None:
+    raw = _argument(args, "--additional-config")
+    if not raw:
+        return None
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return None
+    if isinstance(payload, dict) and "draft_quantization" in payload:
+        return _validate_draft_quantization(payload["draft_quantization"])
     return None
 
 
@@ -1194,13 +1247,56 @@ def _validate_lite_generation_defaults(gen_defaults: object) -> dict[str, int | 
     return out
 
 
-def _validate_lite_speculative(spec_cfg: object) -> dict[str, object]:
+def _validate_lite_tau_switch(raw_tau: object, field: str) -> float | None:
+    if raw_tau is None or raw_tau is False:
+        return None
+    if raw_tau is True:
+        return 0.30
+    if not _is_finite_number(raw_tau) or float(raw_tau) < 0.0:
+        raise SystemExit(
+            f"{field} must be a boolean, a finite number >= 0, or null, got {raw_tau!r}"
+        )
+    tau_val = float(raw_tau)
+    return None if tau_val == 0.0 else tau_val
+
+
+def _validate_lite_gcouple_switch(raw_gcouple: object, field: str) -> float | None:
+    if raw_gcouple is None or raw_gcouple is False:
+        return None
+    if raw_gcouple is True:
+        return 0.8
+    if not _is_finite_number(raw_gcouple) or not (0.0 <= float(raw_gcouple) <= 2.0):
+        raise SystemExit(
+            f"{field} must be a boolean, a finite number in [0, 2.0], or null, got {raw_gcouple!r}"
+        )
+    gc_val = float(raw_gcouple)
+    return None if gc_val == 0.0 else gc_val
+
+
+def _merge_lite_dict(base_lite: dict, over_lite: dict) -> dict:
+    merged = _merge(base_lite, over_lite)
+    if "speculative" in over_lite:
+        over_spec = over_lite["speculative"]
+        if isinstance(over_spec, bool):
+            for k in LITE_SPEC_SWITCH_KEYS:
+                if k not in over_lite:
+                    merged.pop(k, None)
+        elif isinstance(over_spec, dict):
+            for k in LITE_SPEC_SWITCH_KEYS:
+                if k in over_spec and k not in over_lite:
+                    merged.pop(k, None)
+    for k in LITE_SPEC_SWITCH_KEYS:
+        if k in over_lite and "speculative" not in over_lite and isinstance(merged.get("speculative"), dict):
+            merged["speculative"].pop(k, None)
+    return merged
+
+
+def _validate_lite_speculative(spec_cfg: object) -> tuple[dict[str, object], bool]:
     if isinstance(spec_cfg, bool):
         spec_dict: dict[str, object] = {
             "relax_acceptance": spec_cfg,
             "dead_rows_tau": 0.30 if spec_cfg else None,
             "gcouple_scale": 0.8 if spec_cfg else None,
-            "cert_sampled": spec_cfg,
         }
     elif isinstance(spec_cfg, dict):
         unknown = sorted(set(spec_cfg) - LITE_SPECULATIVE_KEYS)
@@ -1246,57 +1342,29 @@ def _validate_lite_speculative(spec_cfg: object) -> dict[str, object]:
             "lite.speculative.anti_repeat_window must be an integer in [0, 2048], "
             f"got {anti_repeat_window!r}"
         )
-    raw_tau = spec_dict.get("dead_rows_tau", 0.30)
-    if raw_tau is None:
-        tau: float | None = None
-    else:
-        if not _is_finite_number(raw_tau) or float(raw_tau) < 0.0:
-            raise SystemExit(
-                "lite.speculative.dead_rows_tau must be a finite number >= 0 or null, "
-                f"got {raw_tau!r}"
-            )
-        tau_val = float(raw_tau)
-        tau = None if tau_val == 0.0 else tau_val
+    tau = _validate_lite_tau_switch(
+        spec_dict.get("dead_rows_tau", 0.30), "lite.speculative.dead_rows_tau"
+    )
+    gcouple_scale = _validate_lite_gcouple_switch(
+        spec_dict.get("gcouple_scale", 0.8), "lite.speculative.gcouple_scale"
+    )
 
-    raw_gcouple = spec_dict.get("gcouple_scale", 0.8)
-    if raw_gcouple is None:
-        gcouple_scale: float | None = None
-    else:
-        if not _is_finite_number(raw_gcouple) or not (0.0 <= float(raw_gcouple) <= 2.0):
-            raise SystemExit(
-                "lite.speculative.gcouple_scale must be a finite number in [0, 2.0] or null, "
-                f"got {raw_gcouple!r}"
-            )
-        gc_val = float(raw_gcouple)
-        gcouple_scale = None if gc_val == 0.0 else gc_val
-
-    cert_sampled = spec_dict.get("cert_sampled", True)
-    if not isinstance(cert_sampled, bool):
-        raise SystemExit(
-            "lite.speculative.cert_sampled must be true or false, "
-            f"got {cert_sampled!r}"
-        )
-    cert_max_rows = spec_dict.get("cert_max_rows", 16)
-    if not _is_int(cert_max_rows) or not (1 <= cert_max_rows <= 128):
-        raise SystemExit(
-            "lite.speculative.cert_max_rows must be an integer in [1, 128], "
-            f"got {cert_max_rows!r}"
-        )
-
+    has_custom_thresholds = (
+        int(relax_top_k) != 4
+        or float(relax_max_gap) != 0.75
+        or float(think_relax_max_gap) != 0.35
+        or int(anti_repeat_window) != 512
+    )
     out: dict[str, object] = {
         "relax_acceptance": relax_acceptance,
         "relax_top_k": int(relax_top_k),
         "relax_max_gap": float(relax_max_gap),
         "think_relax_max_gap": float(think_relax_max_gap),
         "anti_repeat_window": int(anti_repeat_window),
-        "cert_sampled": cert_sampled,
-        "cert_max_rows": int(cert_max_rows),
+        "dead_rows_tau": tau,
+        "gcouple_scale": gcouple_scale,
     }
-    if tau is not None:
-        out["dead_rows_tau"] = tau
-    if gcouple_scale is not None:
-        out["gcouple_scale"] = gcouple_scale
-    return out
+    return out, has_custom_thresholds
 
 
 def _validate_lite_moe(moe_cfg: object) -> dict[str, object]:
@@ -1424,15 +1492,66 @@ def _validate_lite(lite_cfg: object) -> dict[str, object] | None:
     else:
         gen_defaults = {"temperature": 0.0}
 
-    speculative = _validate_lite_speculative(cfg_dict.get("speculative", {}))
+    top_spec = {k: cfg_dict[k] for k in LITE_SPEC_SWITCH_KEYS if k in cfg_dict}
+    raw_spec = cfg_dict.get("speculative")
+    if top_spec:
+        if isinstance(raw_spec, bool):
+            raise SystemExit(
+                "lite cannot set both boolean lite.speculative and top-level "
+                f"speculative switches ({', '.join(sorted(top_spec))})"
+            )
+        if raw_spec is None:
+            raw_spec = top_spec
+        elif isinstance(raw_spec, dict):
+            conflicts = [
+                k for k in sorted(top_spec)
+                if k in raw_spec and raw_spec[k] != top_spec[k]
+            ]
+            if conflicts:
+                raise SystemExit(
+                    "lite top-level speculative switches conflict with lite.speculative: "
+                    f"{', '.join(conflicts)}"
+                )
+            raw_spec = {**raw_spec, **top_spec}
+        else:
+            raise SystemExit("lite.speculative must be a boolean or an object")
+
+    speculative, has_custom_spec = _validate_lite_speculative(
+        {} if raw_spec is None else raw_spec
+    )
     moe = _validate_lite_moe(cfg_dict.get("moe", {}))
+    has_custom_moe = (
+        moe["anchor_top_k"] != 4
+        or moe["draft_top_k"] != 3
+        or moe["min_top_k"] != 2
+        or moe["min_weight_share"] != 0.08
+        or moe["preserve_first_layers"] != 3
+        or moe["preserve_last_layers"] != 1
+    )
+    moe_rendered: object = moe if has_custom_moe else bool(moe["enabled"])
 
     out: dict[str, object] = {
         "enabled": True,
         "served_model_name": served_name,
-        "speculative": speculative,
-        "moe": moe,
+        "moe": moe_rendered,
     }
+    if has_custom_spec:
+        spec_out = dict(speculative)
+        if spec_out["dead_rows_tau"] is None:
+            spec_out.pop("dead_rows_tau")
+        if spec_out["gcouple_scale"] is None:
+            spec_out.pop("gcouple_scale")
+        out["speculative"] = spec_out
+    else:
+        tau_val = speculative["dead_rows_tau"]
+        gc_val = speculative["gcouple_scale"]
+        out["relax_acceptance"] = bool(speculative["relax_acceptance"])
+        out["dead_rows_tau"] = (
+            True if tau_val == 0.30 else (False if tau_val is None else tau_val)
+        )
+        out["gcouple_scale"] = (
+            True if gc_val == 0.8 else (False if gc_val is None else gc_val)
+        )
     if effort is not None:
         out["reasoning_effort"] = effort
     if budget is not None:
@@ -1734,6 +1853,7 @@ def _with_additional_config(
     cluster: dict,
     *,
     dead_rows_tau: object = _KEEP_TAU,
+    draft_quantization: object = _KEEP_DRAFT_QUANT,
     had_managed_additional: bool = False,
 ) -> None:
     """Validate typed cluster feature blocks and render ``--additional-config`` in ``serve_args``."""
@@ -1823,6 +1943,16 @@ def _with_additional_config(
     elif dead_rows_tau is not _KEEP_TAU:
         forbidden_env.add("SPARK_DS41F_DSPARK_DEAD_ROWS_TAU")
 
+    dq = (
+        _existing_draft_quantization(args)
+        if draft_quantization is _KEEP_DRAFT_QUANT
+        else draft_quantization
+    )
+    if "--speculative-config" not in args and draft_quantization is _KEEP_DRAFT_QUANT:
+        dq = None
+    if dq is not None:
+        additional["draft_quantization"] = bool(dq)
+
     env = cluster.get("environment")
     if isinstance(env, dict):
         conflicts = sorted(
@@ -1868,30 +1998,33 @@ def _pp_shape_sets_late_admission(recipe: dict, name: str) -> bool:
     return False
 
 
-def _with_speculative(cluster: dict, shape: dict) -> object:
+def _with_speculative(cluster: dict, shape: dict) -> tuple[object, object]:
     """Apply per-shape ``--speculative-config`` overrides (None removes a key; False strips the flag).
 
-    Extracts ``dead_rows_tau`` (which vLLM's ``SpeculativeConfig`` rejects) and returns the
-    validated float, ``None`` to clear it, or ``_KEEP_TAU`` when untouched.
+    Extracts ``dead_rows_tau`` and ``draft_quantization`` (which vLLM's ``SpeculativeConfig``
+    rejects) and returns ``(tau_update, draft_quant_update)``.
     """
     overrides = shape.get("speculative")
     if overrides is None:
-        return _KEEP_TAU
+        return _KEEP_TAU, _KEEP_DRAFT_QUANT
     args = list(cluster["serve_args"])
     if overrides is False:
         if "--speculative-config" in args:
             at = args.index("--speculative-config")
             del args[at : at + 2]
         cluster["serve_args"] = args
-        return _KEEP_TAU
+        return None, None
     if not isinstance(overrides, dict):
         raise SystemExit("shape.speculative must be an object or false")
     if not overrides:
-        return _KEEP_TAU
+        return _KEEP_TAU, _KEEP_DRAFT_QUANT
     spec_overrides = dict(overrides)
     tau_update: object = _KEEP_TAU
+    dq_update: object = _KEEP_DRAFT_QUANT
     if "dead_rows_tau" in spec_overrides:
         tau_update = _validate_dead_rows_tau(spec_overrides.pop("dead_rows_tau"))
+    if "draft_quantization" in spec_overrides:
+        dq_update = _validate_draft_quantization(spec_overrides.pop("draft_quantization"))
     if spec_overrides and "--speculative-config" in args:
         at = args.index("--speculative-config") + 1
         if at < len(args):
@@ -1903,7 +2036,7 @@ def _with_speculative(cluster: dict, shape: dict) -> object:
                     speculative[key] = value
             args[at] = json.dumps(speculative, separators=(",", ":"))
             cluster["serve_args"] = args
-    return tau_update
+    return tau_update, dq_update
 
 
 def _with_pipeline_parallel(cluster: dict, pp: int, nodes: int) -> None:
@@ -1994,9 +2127,10 @@ def resolve(recipe: dict, name: str) -> dict:
     pp_size = int(fill["pipeline_parallel_size"])
     _with_pipeline_parallel(cluster, pp_size, int(fill["nnodes"]))
     _with_engram_on_disk(cluster, engram_on_disk(recipe, shape))
-    recipe_tau = _with_speculative(cluster, recipe)
-    shape_tau = _with_speculative(cluster, shape)
+    recipe_tau, recipe_dq = _with_speculative(cluster, recipe)
+    shape_tau, shape_dq = _with_speculative(cluster, shape)
     effective_tau = recipe_tau if shape_tau is _KEEP_TAU else shape_tau
+    effective_dq = recipe_dq if shape_dq is _KEEP_DRAFT_QUANT else shape_dq
     for feature_key in TYPED_FEATURE_KEYS:
         if feature_key in shape:
             shape_val = shape[feature_key]
@@ -2013,7 +2147,11 @@ def resolve(recipe: dict, name: str) -> dict:
             if feature_key in ("l2_prefetch", "lite") and base_val is True and isinstance(shape_val, dict):
                 base_val = {"enabled": True}
             if isinstance(shape_val, dict) and isinstance(base_val, dict):
-                cluster[feature_key] = _merge(base_val, shape_val)
+                cluster[feature_key] = (
+                    _merge_lite_dict(base_val, shape_val)
+                    if feature_key == "lite"
+                    else _merge(base_val, shape_val)
+                )
             else:
                 cluster[feature_key] = copy.deepcopy(shape_val)
     shape_env = shape.get("environment", {})
@@ -2076,7 +2214,11 @@ def resolve(recipe: dict, name: str) -> dict:
     if "lite" in cluster:
         _with_lite(cluster)
     _with_lora(cluster)
-    _with_additional_config(cluster, dead_rows_tau=effective_tau)
+    _with_additional_config(
+        cluster,
+        dead_rows_tau=effective_tau,
+        draft_quantization=effective_dq,
+    )
     _with_kv_offload(cluster)
     return cluster
 
@@ -2181,9 +2323,14 @@ def overlay(arm: dict, base: dict) -> dict:
         raise SystemExit("an arm overlay's set cannot set both ultra and lora; ultra is a preset for lora")
     _forbid_handwritten_lora(sets.get("environment", {}), sets.get("container", {}).get("mounts", []))
     base_tau = _existing_dead_rows_tau(base.get("serve_args", []))
-    had_managed_additional = _has_typed_features(base) or base_tau is not None
+    base_dq = _existing_draft_quantization(base.get("serve_args", []))
+    had_managed_additional = (
+        _has_typed_features(base) or base_tau is not None or base_dq is not None
+    )
     had_managed_kv_offload = "kv_offload" in base
     cluster = _merge(base, sets)
+    if isinstance(base.get("lite"), dict) and isinstance(sets.get("lite"), dict):
+        cluster["lite"] = _merge_lite_dict(base["lite"], sets["lite"])
     for flag, value in arm.get("serve_options", {}).items():
         args = cluster["serve_args"]
         if args.count(flag) != 1 or args.index(flag) + 1 == len(args) or args[args.index(flag) + 1].startswith("--"):
@@ -2323,12 +2470,18 @@ def overlay(arm: dict, base: dict) -> dict:
         if "--speculative-config" in cluster["serve_args"]:
             _with_speculative(cluster, {"speculative": {"draft_tensor_parallel_size": tp}})
     overlay_tau: object = _KEEP_TAU
+    overlay_dq: object = _KEEP_DRAFT_QUANT
     if "speculative" in sets:
-        overlay_tau = _with_speculative(cluster, {"speculative": cluster.pop("speculative")})
+        overlay_tau, overlay_dq = _with_speculative(
+            cluster, {"speculative": cluster.pop("speculative")}
+        )
         if sets["speculative"] is False and refresh_capture_drafts is not None:
             refresh_capture_drafts = 0
-    elif "serve_args" in sets and base_tau is not None and "--speculative-config" in cluster.get("serve_args", []):
-        overlay_tau = base_tau
+    elif "serve_args" in sets and "--speculative-config" in cluster.get("serve_args", []):
+        if base_tau is not None:
+            overlay_tau = base_tau
+        if base_dq is not None:
+            overlay_dq = base_dq
     if refresh_capture_drafts is not None and "serve_args" not in sets:
         _refresh_derived_capture_args(
             cluster,
@@ -2391,10 +2544,16 @@ def overlay(arm: dict, base: dict) -> dict:
         _with_lite(cluster)
     if base.get("lora") or cluster.get("lora"):
         _with_lora(cluster)
-    if had_managed_additional or _has_typed_features(cluster) or overlay_tau is not _KEEP_TAU:
+    if (
+        had_managed_additional
+        or _has_typed_features(cluster)
+        or overlay_tau is not _KEEP_TAU
+        or overlay_dq is not _KEEP_DRAFT_QUANT
+    ):
         _with_additional_config(
             cluster,
             dead_rows_tau=overlay_tau,
+            draft_quantization=overlay_dq,
             had_managed_additional=had_managed_additional,
         )
     if had_managed_kv_offload or "kv_offload" in cluster or "kv_offload" in sets:

@@ -356,16 +356,16 @@ static void ple_uring_run_single(reader_t *reader) {
     }
 }
 
-/* --- Parallel multi-ring io_uring pool for large prefill miss bursts ---------
+/* --- Parallel multi-ring io_uring pool for multi-stream decode & prefill ------
  * On Gen5 x4 NVMe, one CPU core saturates around ~660-770K random 4 KiB IOPS
  * (130-150 ms per 16K cold prefill layer), whereas 4 threads with per-thread
  * SINGLE_ISSUER|DEFER_TASKRUN rings reach ~1.5M IOPS (~65 ms/layer, 2.3x).
- * Initialized lazily on the first step with >= PLE_PAR_MIN_JOBS so decode-only
- * workloads and tiny tests spawn zero extra threads and allocate zero buffers. */
+ * Initialized lazily on the first step with >= PLE_PAR_MIN_JOBS so c1 decode
+ * and tiny unit tests spawn zero extra threads and allocate zero buffers. */
 #define PLE_PAR_LANES 4u
 #define PLE_PAR_HELPERS (PLE_PAR_LANES - 1u)
 #define PLE_PAR_QD 256u
-#define PLE_PAR_MIN_JOBS 1024u
+#define PLE_PAR_MIN_JOBS 64u
 
 typedef struct {
     struct io_uring ring;
@@ -513,13 +513,14 @@ static void ple_lane_run(ple_lane_t *lane) {
         return;
     }
 
-    /* Register reader fds for this burst, unregister on exit so reader close
-     * never observes lingering kernel file references on helper rings. */
+    /* Register reader fds only on large prefill bursts (>= 512 jobs/lane) so
+     * multi-stream decode bursts avoid per-step io_uring_unregister_files RCU
+     * synchronization while reader close never observes lingering helper refs. */
     bool fixed_files = false;
     int stack_fds[64];
     int *fds = stack_fds;
     size_t nf = reader->plan.file_count;
-    if (nf > 0) {
+    if (nf > 0 && (lane->job_end - lane->job_begin) >= 512u) {
         if (nf > 64) fds = malloc(nf * sizeof(int));
         if (fds) {
             for (size_t i = 0; i < nf; i++) fds[i] = reader->plan.files[i].fd;
@@ -559,7 +560,8 @@ static void ple_lane_run(ple_lane_t *lane) {
             }
         } else {
             unsigned inflight = outstanding + prepared;
-            unsigned wait_n = inflight < 32u ? inflight : 32u;
+            unsigned cap = (end - lane->job_begin) >= 256u ? 32u : 8u;
+            unsigned wait_n = inflight < cap ? inflight : cap;
             lane->submit_calls++;
             int r = io_uring_submit_and_wait(&lane->ring, wait_n);
             if (r < 0) {
@@ -1013,7 +1015,7 @@ static uint64_t drop_plan_page_cache(reader_t *reader) {
         return 0;
     }
     uint64_t bytes = 0;
-    if (reader->plan.job_count <= 64) {
+    if (reader->plan.job_count <= 4096) {
         for (size_t i = 0; i < reader->plan.job_count; i++) {
             ple_job_t *job = &reader->plan.jobs[i];
             int fd = reader->plan.files[job->file].fd;

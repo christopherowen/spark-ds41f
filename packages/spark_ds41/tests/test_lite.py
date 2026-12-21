@@ -72,8 +72,6 @@ class LitePolicyStdlibTest(unittest.TestCase):
         self.assertEqual(cfg.speculative.anti_repeat_window, 512)
         self.assertAlmostEqual(cfg.speculative.dead_rows_tau or 0.0, 0.30)
         self.assertAlmostEqual(cfg.speculative.gcouple_scale or 0.0, 0.80)
-        self.assertTrue(cfg.speculative.cert_sampled)
-        self.assertEqual(cfg.speculative.cert_max_rows, 16)
         self.assertTrue(cfg.moe.enabled)
         self.assertEqual(
             (cfg.moe.anchor_top_k, cfg.moe.draft_top_k, cfg.moe.min_top_k),
@@ -94,9 +92,6 @@ class LitePolicyStdlibTest(unittest.TestCase):
                 "relax_max_gap": 0.5,
                 "think_relax_max_gap": 0.25,
                 "anti_repeat_window": 256,
-                "gcouple_scale": None,
-                "cert_sampled": False,
-                "cert_max_rows": 24,
             },
             "moe": {
                 "enabled": True,
@@ -115,14 +110,30 @@ class LitePolicyStdlibTest(unittest.TestCase):
         self.assertEqual(parsed_cleared.generation_defaults, ())
         self.assertIsNone(parsed_cleared.speculative.dead_rows_tau)
         self.assertIsNone(parsed_cleared.speculative.gcouple_scale)
-        self.assertFalse(parsed_cleared.speculative.cert_sampled)
-        self.assertEqual(parsed_cleared.speculative.cert_max_rows, 24)
+
+        # Flat technique switches parse cleanly in both on and off states.
+        flat_switches = lite.parse_lite_config(
+            {
+                "enabled": True,
+                "served_model_name": LITE,
+                "moe": False,
+                "relax_acceptance": False,
+                "dead_rows_tau": False,
+                "gcouple_scale": False,
+            }
+        )
+        self.assertFalse(flat_switches.moe.enabled)
+        self.assertFalse(flat_switches.speculative.relax_acceptance)
+        self.assertIsNone(flat_switches.speculative.dead_rows_tau)
+        self.assertIsNone(flat_switches.speculative.gcouple_scale)
+        self.assertIsNone(flat_switches.reasoning_effort)
+        self.assertIsNone(flat_switches.thinking_token_budget)
+        self.assertEqual(flat_switches.generation_defaults, ())
 
         spec_off = lite.parse_lite_config({"speculative": False})
         self.assertFalse(spec_off.speculative.relax_acceptance)
         self.assertIsNone(spec_off.speculative.dead_rows_tau)
         self.assertIsNone(spec_off.speculative.gcouple_scale)
-        self.assertFalse(spec_off.speculative.cert_sampled)
 
     def test_parse_rejects_invalid_configs(self) -> None:
         bad_payloads = (
@@ -144,10 +155,10 @@ class LitePolicyStdlibTest(unittest.TestCase):
             {"speculative": {"anti_repeat_window": 4096}},
             {"speculative": {"gcouple_scale": -0.1}},
             {"speculative": {"gcouple_scale": 2.5}},
-            {"speculative": {"gcouple_scale": True}},
-            {"speculative": {"cert_sampled": 1}},
-            {"speculative": {"cert_max_rows": 0}},
-            {"speculative": {"cert_max_rows": 256}},
+            {"speculative": {"cert_sampled": True}},
+            {"speculative": {"cert_max_rows": 16}},
+            {"speculative": False, "relax_acceptance": True},
+            {"relax_acceptance": False, "speculative": {"relax_acceptance": True}},
             {"moe": {"anchor_top_k": 3, "draft_top_k": 4}},
             {"moe": {"draft_top_k": 2, "min_top_k": 3}},
             {"moe": {"min_weight_share": 0.7}},

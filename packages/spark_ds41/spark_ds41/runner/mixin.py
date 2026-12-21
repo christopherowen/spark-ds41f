@@ -2528,10 +2528,9 @@ class SparkModelRunnerMixin:
         sink_flags: torch.Tensor | None = None,
     ) -> SamplerOutput:
         """Exact Coupled Gumbel-Max verification across mixed ``T == 0`` and
-        ``T > 0`` batches containing ``lite`` requests, using ``CERT=2`` ``W_q``
-        Cauchy-Schwarz screening when ``lite.speculative.cert_sampled`` is true
-        and ``rows <= lite.speculative.cert_max_rows``, while preserving guarded
-        near-tie top-K relaxation on ``T == 0`` lite rows."""
+        ``T > 0`` batches containing ``lite`` requests, using lossless ``CERT=2``
+        ``W_q`` Cauchy-Schwarz screening when ``rows <= cert_max_rows()``, while
+        preserving guarded near-tie top-K relaxation on ``T == 0`` lite rows."""
         from spark_ds41.tilelang.vocab import cert_max_rows, is_cert_sampled_enabled
 
         assert self.rejection_sampler is not None and self.sampler is not None

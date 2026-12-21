@@ -380,6 +380,7 @@ def test_kill_switch_restores_previous_parser_and_fails_fixed(
 import json, sys
 sys.path.insert(0, {str(Path(__file__).resolve().parents[2])!r})
 import tests.conftest  # noqa: F401
+from vllm.exceptions import GenerationError
 from vllm.tokenizers import get_tokenizer
 from tests.parser.test_deepseek_v41_structural_closers import (
     CASES, UNCHANGED, FIXED, _run_nonstream, _run_stream, _calls_of,
@@ -387,10 +388,15 @@ from tests.parser.test_deepseek_v41_structural_closers import (
 tok = get_tokenizer({tokenizer_path!r}, tokenizer_mode="deepseek_v41")
 out = {{}}
 for k in sorted(UNCHANGED | set(FIXED)):
-    out[k] = {{
-        "ns": _run_nonstream(tok, CASES[k]),
-        "s1": _run_stream(tok, CASES[k], 1),
-    }}
+    ns = _run_nonstream(tok, CASES[k])
+    if k in FIXED:
+        try:
+            s1 = _run_stream(tok, CASES[k], 1)
+        except GenerationError as exc:
+            s1 = {{"generation_error": str(exc)}}
+    else:
+        s1 = _run_stream(tok, CASES[k], 1)
+    out[k] = {{"ns": ns, "s1": s1}}
 print(json.dumps(out))
 """
     env = dict(os.environ, VLLM_DSV41_STRUCTURAL_DSML="0")

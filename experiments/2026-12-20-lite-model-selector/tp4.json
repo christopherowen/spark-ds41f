@@ -8,7 +8,7 @@
     "container": {
       "image": "spark-ds41f:exp-lite-model-selector-r1",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "83bec3aa8473145853fe1b0ed708493ccc09412a011f3a779df7d6165332b872",
+        "local.spark-ds41f.spark_ds41.tree": "5000387ef5a5135c3fb62bf1e5e6e8b292bdc1539178ac17714a94212a101287",
         "local.spark-ds41f.vllm.tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008"
       }
     },
@@ -20,26 +20,10 @@
       "generation_defaults": {
         "temperature": 0.0
       },
-      "speculative": {
-        "relax_acceptance": true,
-        "relax_top_k": 4,
-        "relax_max_gap": 0.75,
-        "think_relax_max_gap": 0.35,
-        "anti_repeat_window": 512,
-        "dead_rows_tau": 0.3,
-        "gcouple_scale": 0.8,
-        "cert_sampled": true,
-        "cert_max_rows": 16
-      },
-      "moe": {
-        "enabled": true,
-        "anchor_top_k": 4,
-        "draft_top_k": 3,
-        "min_top_k": 2,
-        "min_weight_share": 0.08,
-        "preserve_first_layers": 3,
-        "preserve_last_layers": 1
-      }
+      "moe": true,
+      "relax_acceptance": true,
+      "dead_rows_tau": true,
+      "gcouple_scale": true
     }
   }
 }

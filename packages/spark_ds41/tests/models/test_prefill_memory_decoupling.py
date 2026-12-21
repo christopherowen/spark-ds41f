@@ -20,10 +20,12 @@ from __future__ import annotations
 
 import ast
 from contextvars import ContextVar
+import inspect
 from math import prod
 from pathlib import Path
 import re
 import sys
+import textwrap
 from types import ModuleType, SimpleNamespace
 import unittest
 
@@ -39,18 +41,15 @@ except ImportError:
     _HAS_VLLM = False
 
 
+_PKG_ROOT = Path(__file__).resolve().parents[2]
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 _PATCH_0006 = (
     _REPO_ROOT
     / "experiments/2026-12-18-tilelang-prefill/vllm"
     / "0006-Add-worker-mixin-RoCE-fail-stop-guard-KV-cache-zeroi.patch"
 )
-_ATTENTION_PY = (
-    _REPO_ROOT / "packages/spark_ds41/spark_ds41/model/attention.py"
-)
-_DSPARK_PY = (
-    _REPO_ROOT / "packages/spark_ds41/spark_ds41/spec_decode/dspark.py"
-)
+_ATTENTION_PY = _PKG_ROOT / "spark_ds41/model/attention.py"
+_DSPARK_PY = _PKG_ROOT / "spark_ds41/spec_decode/dspark.py"
 
 
 def _extract_patch_method(patch_path: Path, def_prefix: str) -> str:
@@ -155,42 +154,48 @@ class TestHostPrefillMemoryDecoupling(unittest.TestCase):
                     self.assertEqual(lo, tiles[idx - 1][1])
 
     def test_0006_patch_hunks_and_get_moe_output_buffer_sizing(self):
-        # 1. Verify every hunk in 0006 has exact line counts.
-        lines = _PATCH_0006.read_text().splitlines()
-        hunk_re = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
-        i = 0
-        hunk_count = 0
-        while i < len(lines):
-            m = hunk_re.match(lines[i])
-            if not m:
+        if _PATCH_0006.is_file():
+            # 1. Verify every hunk in 0006 has exact line counts.
+            lines = _PATCH_0006.read_text().splitlines()
+            hunk_re = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+            i = 0
+            hunk_count = 0
+            while i < len(lines):
+                m = hunk_re.match(lines[i])
+                if not m:
+                    i += 1
+                    continue
+                hunk_count += 1
+                old_n = int(m.group(2) or "1")
+                new_n = int(m.group(4) or "1")
                 i += 1
-                continue
-            hunk_count += 1
-            old_n = int(m.group(2) or "1")
-            new_n = int(m.group(4) or "1")
-            i += 1
-            o = n = 0
-            while i < len(lines) and not lines[i].startswith(
-                ("@@ ", "diff --git ", "-- ")
-            ):
-                ch = lines[i][:1]
-                if ch == " ":
-                    o += 1
-                    n += 1
-                elif ch == "-":
-                    o += 1
-                elif ch == "+":
-                    n += 1
-                elif lines[i].startswith("\\ No newline"):
-                    pass
-                else:
-                    break
-                i += 1
-            self.assertEqual((o, n), (old_n, new_n), f"0006 hunk {hunk_count}")
-        self.assertGreater(hunk_count, 0)
+                o = n = 0
+                while i < len(lines) and not lines[i].startswith(
+                    ("@@ ", "diff --git ", "-- ")
+                ):
+                    ch = lines[i][:1]
+                    if ch == " ":
+                        o += 1
+                        n += 1
+                    elif ch == "-":
+                        o += 1
+                    elif ch == "+":
+                        n += 1
+                    elif lines[i].startswith("\\ No newline"):
+                        pass
+                    else:
+                        break
+                    i += 1
+                self.assertEqual((o, n), (old_n, new_n), f"0006 hunk {hunk_count}")
+            self.assertGreater(hunk_count, 0)
 
-        # 2. Execute the exact get_moe_output_buffer body from 0006.
-        src = _extract_patch_method(_PATCH_0006, "get_moe_output_buffer")
+            # 2. Execute the exact get_moe_output_buffer body from 0006.
+            src = _extract_patch_method(_PATCH_0006, "get_moe_output_buffer")
+        else:
+            self.assertTrue(_HAS_VLLM, f"Missing {_PATCH_0006} without installed vllm")
+            from vllm.v1.worker.workspace import WorkspaceManager
+
+            src = textwrap.dedent(inspect.getsource(WorkspaceManager.get_moe_output_buffer))
         bf16 = _FakeDtype(2, "bfloat16")
         u8 = _FakeDtype(1, "uint8")
         lane_var: ContextVar[int] = ContextVar("_test_workspace_lane", default=0)

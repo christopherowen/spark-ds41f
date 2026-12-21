@@ -188,15 +188,51 @@ def test_unclosed_headless_parameter_stream_terminates_within_cap():
 
 def test_held_closer_whitespace_overflow_terminates_within_cap():
     cap = v41mod.MAX_SILENT_TOOL_BUFFER_CHARS
-    prefix = (
+    spaces = " " * (cap + 1)
+    tail_text = "after-long-whitespace"
+    expected_content = f"partial</{ATOM} invoke>{spaces}{tail_text}"
+    blocks = [
         f"<{G} calls>\n<{G} invoke name=\"write\">\n"
+        f"<{G} parameter name=\"path\" string=\"true\">a.txt</{G} parameter>\n"
         f"<{G} parameter name=\"content\" string=\"true\">partial"
-        f"</{G} invoke>"
-    )
-    filler = " \n" * (cap + 128)
-    exc, fed_chars = _stream_until_error([prefix, filler])
-    assert "TOOL_ARGS_HELD" in str(exc)
-    assert fed_chars <= len(prefix.replace(G, ATOM)) + cap + 128
+        f"</{G} invoke>",
+        spaces,
+        tail_text,
+        f"</{G} parameter>\n</{G} invoke>\n</{G} calls>",
+    ]
+    tok, tokens = _tokenize_blocks(blocks)
+    parser = _parser_for(tok, thinking=False)
+    req = _test_request(tools=WRITE_TOOLS)
+    deltas = []
+    emitted_during_spaces = False
+    seen_chars = 0
+    spaces_end = len(blocks[0].replace(G, ATOM)) + len(spaces)
+    for idx, (tid, piece) in enumerate(tokens):
+        seen_chars += len(piece)
+        d = parser.parse_delta(
+            piece,
+            [tid],
+            req,
+            prompt_token_ids=[51],
+            finished=(idx == len(tokens) - 1),
+        )
+        if d is not None:
+            deltas.append(d)
+            if (
+                seen_chars <= spaces_end
+                and d.tool_calls
+                and d.tool_calls[0].function
+                and d.tool_calls[0].function.arguments
+                and "invoke>" in d.tool_calls[0].function.arguments
+            ):
+                emitted_during_spaces = True
+    assert emitted_during_spaces
+    out = collect_output(deltas)
+    assert len(out.tool_calls) == 1
+    assert json.loads(out.tool_calls[0]["arguments"]) == {
+        "path": "a.txt",
+        "content": expected_content,
+    }
 
 
 def test_unclosed_bare_parameter_in_tool_args_terminates_within_cap():

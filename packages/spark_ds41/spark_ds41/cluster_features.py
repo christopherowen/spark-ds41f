@@ -86,6 +86,49 @@ def ced_prefix_extend_enabled(vllm_config: Any = None) -> bool:
     return False
 
 
+_DRAFT_QUANTIZATION_KEYS = frozenset({"enabled", "lm_head", "markov_head"})
+
+
+def draft_quantization_enabled(vllm_config: Any = None) -> bool:
+    """Return whether DSpark drafter head screening quantization (MXFP4 ``lm_head``
+    + MXFP8 ``markov_w2`` with Dual-Exact Top-16 ``packed_bf16`` rescoring) is
+    enabled. Defaults to ``True`` when omitted from ``additional_config``."""
+    add_cfg = get_additional_config(vllm_config)
+    if "draft_quantization" not in add_cfg or add_cfg["draft_quantization"] is None:
+        return True
+    raw = add_cfg["draft_quantization"]
+    if isinstance(raw, bool):
+        return raw
+    if not isinstance(raw, Mapping):
+        raise ValueError(
+            "additional_config['draft_quantization'] must be a boolean or mapping, "
+            f"got {type(raw).__name__}"
+        )
+    unknown = sorted(set(raw) - _DRAFT_QUANTIZATION_KEYS)
+    if unknown:
+        raise ValueError(
+            "draft_quantization has unsupported keys: " + ", ".join(unknown)
+        )
+    enabled = (
+        True
+        if raw.get("enabled") is None
+        else _require_strict_bool(raw["enabled"], "draft_quantization.enabled")
+    )
+    if "lm_head" in raw and raw["lm_head"] is not None and raw["lm_head"] != "mxfp4":
+        raise ValueError(
+            f"draft_quantization.lm_head must be 'mxfp4', got {raw['lm_head']!r}"
+        )
+    if (
+        "markov_head" in raw
+        and raw["markov_head"] is not None
+        and raw["markov_head"] != "mxfp8"
+    ):
+        raise ValueError(
+            f"draft_quantization.markov_head must be 'mxfp8', got {raw['markov_head']!r}"
+        )
+    return enabled
+
+
 def get_dead_rows_tau(vllm_config: Any = None) -> float:
     """Return ``dead_rows_tau`` from ``additional_config``, or legacy env fallback."""
     add_cfg = get_additional_config(vllm_config)
@@ -695,7 +738,8 @@ def configure_cluster_features(vllm_config: Any) -> None:
         l2pf_mod.configure_from_vllm_config(vllm_config)
     get_sparse_kv_pool_config(vllm_config)
 
-    # 8. Lite model selector policy
+    # 8. Draft head quantization & Lite model selector policy
+    draft_quantization_enabled(vllm_config)
     from spark_ds41 import lite as lite_mod
 
     lite_mod.configure_from_vllm_config(vllm_config)
@@ -718,6 +762,7 @@ def provenance_fingerprint(vllm_config: Any = None) -> str:
         for k in (
             "ced",
             "dead_rows_tau",
+            "draft_quantization",
             "l2_prefetch",
             "expert_offload",
             "sink",
@@ -740,6 +785,7 @@ __all__ = [
     "ced_prefix_extend_enabled",
     "configure_cluster_features",
     "configure_expert_offload",
+    "draft_quantization_enabled",
     "get_additional_config",
     "get_dead_rows_tau",
     "get_display_carveout_weights",

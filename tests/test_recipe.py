@@ -1464,28 +1464,39 @@ class LiteRecipeTest(unittest.TestCase):
                 "reasoning_effort": "low",
                 "thinking_token_budget": 512,
                 "generation_defaults": {"temperature": 0.0},
-                "speculative": {
-                    "relax_acceptance": True,
-                    "relax_top_k": 4,
-                    "relax_max_gap": 0.75,
-                    "think_relax_max_gap": 0.35,
-                    "anti_repeat_window": 512,
-                    "dead_rows_tau": 0.3,
-                    "gcouple_scale": 0.8,
-                    "cert_sampled": True,
-                    "cert_max_rows": 16,
-                },
-                "moe": {
-                    "enabled": True,
-                    "anchor_top_k": 4,
-                    "draft_top_k": 3,
-                    "min_top_k": 2,
-                    "min_weight_share": 0.08,
-                    "preserve_first_layers": 3,
-                    "preserve_last_layers": 1,
-                },
+                "moe": True,
+                "relax_acceptance": True,
+                "dead_rows_tau": True,
+                "gcouple_scale": True,
             },
         )
+
+        # Speculative drafter quantization is configurable and stripped from --speculative-config.
+        dq_off = recipe.overlay(
+            {"extends": {}, "set": {"speculative": {"draft_quantization": False}}},
+            enabled,
+        )
+        self.assertIs(self._additional(dq_off)["draft_quantization"], False)
+        self.assertNotIn(
+            "draft_quantization",
+            json.loads(argument(dq_off, "--speculative-config")),
+        )
+        dq_obj = recipe.overlay(
+            {
+                "extends": {},
+                "set": {
+                    "speculative": {
+                        "draft_quantization": {
+                            "enabled": True,
+                            "lm_head": "mxfp4",
+                            "markov_head": "mxfp8",
+                        }
+                    }
+                },
+            },
+            dq_off,
+        )
+        self.assertIs(self._additional(dq_obj)["draft_quantization"], True)
 
         # Stripping optional GLP keeps stock + lite intact without touching lite config.
         no_glp = recipe.without_glp(enabled)
@@ -1505,8 +1516,6 @@ class LiteRecipeTest(unittest.TestCase):
                             "relax_top_k": 2,
                             "dead_rows_tau": None,
                             "gcouple_scale": None,
-                            "cert_sampled": False,
-                            "cert_max_rows": 32,
                         },
                         "moe": {"anchor_top_k": 5, "draft_top_k": 4},
                     }
@@ -1525,8 +1534,6 @@ class LiteRecipeTest(unittest.TestCase):
         self.assertEqual(tuned_lite["speculative"]["relax_top_k"], 2)
         self.assertNotIn("dead_rows_tau", tuned_lite["speculative"])
         self.assertNotIn("gcouple_scale", tuned_lite["speculative"])
-        self.assertIs(tuned_lite["speculative"]["cert_sampled"], False)
-        self.assertEqual(tuned_lite["speculative"]["cert_max_rows"], 32)
         self.assertEqual(tuned_lite["moe"]["anchor_top_k"], 5)
         self.assertEqual(tuned_lite["moe"]["draft_top_k"], 4)
 
@@ -1590,11 +1597,15 @@ class LiteRecipeTest(unittest.TestCase):
             {"lite": {"speculative": {"dead_rows_tau": -0.1}}},
             {"lite": {"speculative": {"gcouple_scale": -0.1}}},
             {"lite": {"speculative": {"gcouple_scale": 2.5}}},
-            {"lite": {"speculative": {"gcouple_scale": True}}},
-            {"lite": {"speculative": {"cert_sampled": 1}}},
-            {"lite": {"speculative": {"cert_max_rows": 0}}},
-            {"lite": {"speculative": {"cert_max_rows": 256}}},
+            {"lite": {"speculative": {"cert_sampled": True}}},
+            {"lite": {"speculative": {"cert_max_rows": 16}}},
             {"lite": {"speculative": {"unknown": 1}}},
+            {"lite": {"speculative": False, "relax_acceptance": True}},
+            {"lite": {"relax_acceptance": False, "speculative": {"relax_acceptance": True}}},
+            {"speculative": {"draft_quantization": "bad"}},
+            {"speculative": {"draft_quantization": {"lm_head": "fp8"}}},
+            {"speculative": {"draft_quantization": {"markov_head": "fp4"}}},
+            {"speculative": {"draft_quantization": {"unknown": 1}}},
             {"lite": {"moe": {"anchor_top_k": 0}}},
             {"lite": {"moe": {"anchor_top_k": 7}}},
             {"lite": {"moe": {"anchor_top_k": 3, "draft_top_k": 4}}},

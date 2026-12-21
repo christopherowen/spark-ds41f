@@ -16,9 +16,9 @@
       "SPARKNET_ROCE_TIMEOUT_MS": "60000"
     },
     "container": {
-      "image": "spark-ds41f:exp-tilelang-prefill-r13z9",
+      "image": "spark-ds41f:exp-tilelang-prefill-r13z10",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "83bec3aa8473145853fe1b0ed708493ccc09412a011f3a779df7d6165332b872",
+        "local.spark-ds41f.spark_ds41.tree": "5000387ef5a5135c3fb62bf1e5e6e8b292bdc1539178ac17714a94212a101287",
         "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
         "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
         "local.spark-ds41f.vllm.tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008",
@@ -58,11 +58,24 @@
       "low_threshold": 40000.0,
       "bos_cos_threshold": 0.7
     },
-    "lite": true,
+    "lite": {
+      "enabled": true,
+      "served_model_name": "deepseek-v4.1-flash-lite",
+      "reasoning_effort": "low",
+      "thinking_token_budget": 512,
+      "generation_defaults": {
+        "temperature": 0.0
+      },
+      "moe": true,
+      "relax_acceptance": true,
+      "dead_rows_tau": true,
+      "gcouple_scale": true
+    },
     "ced": {
       "prefix_extend": true
     },
     "speculative": {
+      "draft_quantization": true,
       "copy_drafts_max_drafts": 30,
       "adaptive_verification_c1_concave": true,
       "dead_rows_tau": 0.2

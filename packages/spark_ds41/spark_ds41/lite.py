@@ -30,6 +30,9 @@ DEFAULT_SERVED_MODEL_NAME = "deepseek-v4.1-flash-lite"
 
 _REASONING_EFFORTS = frozenset({"none", "low", "medium", "high"})
 _ALLOWED_GEN_DEFAULT_KEYS = frozenset({"temperature", "top_p", "top_k", "min_p"})
+_LITE_SPEC_SWITCH_KEYS = frozenset(
+    {"relax_acceptance", "dead_rows_tau", "gcouple_scale"}
+)
 _LITE_KEYS = frozenset(
     {
         "enabled",
@@ -39,6 +42,7 @@ _LITE_KEYS = frozenset(
         "generation_defaults",
         "speculative",
         "moe",
+        *_LITE_SPEC_SWITCH_KEYS,
     }
 )
 _SPECULATIVE_KEYS = frozenset(
@@ -50,8 +54,6 @@ _SPECULATIVE_KEYS = frozenset(
         "anti_repeat_window",
         "dead_rows_tau",
         "gcouple_scale",
-        "cert_sampled",
-        "cert_max_rows",
     }
 )
 _MOE_KEYS = frozenset(
@@ -91,8 +93,6 @@ class LiteSpeculativeConfig:
     anti_repeat_window: int = 512
     dead_rows_tau: float | None = 0.30
     gcouple_scale: float | None = 0.8
-    cert_sampled: bool = True
-    cert_max_rows: int = 16
 
 
 @dataclass(frozen=True, slots=True)
@@ -168,6 +168,30 @@ def _parse_generation_defaults(raw: Any) -> tuple[tuple[str, int | float], ...]:
     return tuple(items)
 
 
+def _parse_dead_rows_tau_value(raw_tau: Any, field: str) -> float | None:
+    if raw_tau is None or raw_tau is False:
+        return None
+    if raw_tau is True:
+        return LiteSpeculativeConfig.dead_rows_tau
+    if not _is_finite_number(raw_tau) or float(raw_tau) < 0.0:
+        raise ValueError(f"{field} must be a boolean, >= 0, or null, got {raw_tau!r}")
+    tau_val = float(raw_tau)
+    return None if tau_val == 0.0 else tau_val
+
+
+def _parse_gcouple_scale_value(raw_gc: Any, field: str) -> float | None:
+    if raw_gc is None or raw_gc is False:
+        return None
+    if raw_gc is True:
+        return LiteSpeculativeConfig.gcouple_scale
+    if not _is_finite_number(raw_gc) or not (0.0 <= float(raw_gc) <= 2.0):
+        raise ValueError(
+            f"{field} must be a boolean, in [0, 2.0], or null, got {raw_gc!r}"
+        )
+    gc_val = float(raw_gc)
+    return None if gc_val == 0.0 else gc_val
+
+
 def _parse_speculative(raw: Any) -> LiteSpeculativeConfig:
     if raw is None:
         return LiteSpeculativeConfig()
@@ -176,7 +200,6 @@ def _parse_speculative(raw: Any) -> LiteSpeculativeConfig:
             relax_acceptance=raw,
             dead_rows_tau=0.30 if raw else None,
             gcouple_scale=0.8 if raw else None,
-            cert_sampled=raw,
         )
     if not isinstance(raw, Mapping):
         raise ValueError(
@@ -220,45 +243,18 @@ def _parse_speculative(raw: Any) -> LiteSpeculativeConfig:
             f"got {anti_repeat_window!r}"
         )
     if "dead_rows_tau" in raw:
-        raw_tau = raw["dead_rows_tau"]
-        if raw_tau is None:
-            tau = None
-        elif not _is_finite_number(raw_tau) or float(raw_tau) < 0.0:
-            raise ValueError(
-                f"lite.speculative.dead_rows_tau must be >= 0 or null, got {raw_tau!r}"
-            )
-        else:
-            tau_val = float(raw_tau)
-            tau = None if tau_val == 0.0 else tau_val
+        tau = _parse_dead_rows_tau_value(
+            raw["dead_rows_tau"], "lite.speculative.dead_rows_tau"
+        )
     else:
         tau = defaults.dead_rows_tau
 
     if "gcouple_scale" in raw:
-        raw_gc = raw["gcouple_scale"]
-        if raw_gc is None:
-            gcouple_scale: float | None = None
-        elif not _is_finite_number(raw_gc) or not (0.0 <= float(raw_gc) <= 2.0):
-            raise ValueError(
-                "lite.speculative.gcouple_scale must be in [0, 2.0] or null, "
-                f"got {raw_gc!r}"
-            )
-        else:
-            gc_val = float(raw_gc)
-            gcouple_scale = None if gc_val == 0.0 else gc_val
+        gcouple_scale = _parse_gcouple_scale_value(
+            raw["gcouple_scale"], "lite.speculative.gcouple_scale"
+        )
     else:
         gcouple_scale = defaults.gcouple_scale
-
-    cert_sampled = raw.get("cert_sampled", defaults.cert_sampled)
-    if not isinstance(cert_sampled, bool):
-        raise ValueError(
-            f"lite.speculative.cert_sampled must be a boolean, got {cert_sampled!r}"
-        )
-    cert_max_rows = raw.get("cert_max_rows", defaults.cert_max_rows)
-    if not _is_int(cert_max_rows) or not (1 <= cert_max_rows <= 128):
-        raise ValueError(
-            "lite.speculative.cert_max_rows must be an integer in [1, 128], "
-            f"got {cert_max_rows!r}"
-        )
 
     return LiteSpeculativeConfig(
         relax_acceptance=relax_acceptance,
@@ -268,8 +264,6 @@ def _parse_speculative(raw: Any) -> LiteSpeculativeConfig:
         anti_repeat_window=int(anti_repeat_window),
         dead_rows_tau=tau,
         gcouple_scale=gcouple_scale,
-        cert_sampled=cert_sampled,
-        cert_max_rows=int(cert_max_rows),
     )
 
 
@@ -361,7 +355,9 @@ def parse_lite_config(raw: Any) -> LiteFeatureConfig:
         # absent alongside `"enabled": True, "served_model_name": ...`. Keep
         # explicit None handling while preserving direct dict callers too.
         explicit_from_rendered = (
-            "served_model_name" in cfg and "speculative" in cfg and "moe" in cfg
+            "served_model_name" in cfg
+            and "moe" in cfg
+            and ("speculative" in cfg or "relax_acceptance" in cfg)
         )
     else:
         raise ValueError(
@@ -412,13 +408,40 @@ def parse_lite_config(raw: Any) -> LiteFeatureConfig:
     else:
         gen_defaults = () if explicit_from_rendered else (("temperature", 0.0),)
 
+    top_spec_switches = {
+        k: cfg[k] for k in _LITE_SPEC_SWITCH_KEYS if k in cfg
+    }
     spec_raw = cfg.get("speculative")
+    if top_spec_switches:
+        if isinstance(spec_raw, bool):
+            raise ValueError(
+                "lite cannot set both boolean lite.speculative and top-level "
+                f"speculative switches ({', '.join(sorted(top_spec_switches))})"
+            )
+        if spec_raw is None:
+            spec_raw = top_spec_switches
+        elif isinstance(spec_raw, Mapping):
+            conflicts = [
+                k for k in sorted(top_spec_switches)
+                if k in spec_raw and spec_raw[k] != top_spec_switches[k]
+            ]
+            if conflicts:
+                raise ValueError(
+                    "lite top-level speculative switches conflict with lite.speculative: "
+                    + ", ".join(conflicts)
+                )
+            spec_raw = {**spec_raw, **top_spec_switches}
     if (
         explicit_from_rendered
         and isinstance(spec_raw, Mapping)
-        and "dead_rows_tau" not in spec_raw
+        and "speculative" in cfg
     ):
-        spec_raw = {**spec_raw, "dead_rows_tau": None}
+        patched_spec = dict(spec_raw)
+        if "dead_rows_tau" not in patched_spec and "dead_rows_tau" not in top_spec_switches:
+            patched_spec["dead_rows_tau"] = None
+        if "gcouple_scale" not in patched_spec and "gcouple_scale" not in top_spec_switches:
+            patched_spec["gcouple_scale"] = None
+        spec_raw = patched_spec
 
     return LiteFeatureConfig(
         enabled=True,
