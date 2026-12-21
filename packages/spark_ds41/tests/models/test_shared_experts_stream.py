@@ -7,14 +7,28 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import torch
+import torch.nn as nn
 
 import spark_ds41.model.moe as ds41_moe
 
 
 class _FakeStream:
     def __init__(self, device=None, priority: int = 0) -> None:
-        self.device = torch.device(device) if device is not None else torch.device("cuda", 0)
+        self.device = (
+            torch.device(device)
+            if device is not None
+            else torch.device("cuda", 0)
+        )
         self.priority = priority
+
+
+class _FakeExpertsModule(nn.Module):
+    def __init__(self, device: torch.device) -> None:
+        super().__init__()
+        self.routed_experts = SimpleNamespace(local_num_experts=64)
+        self._shared_experts = SimpleNamespace(
+            _stream=_FakeStream(device=device, priority=0)
+        )
 
 
 def test_shared_experts_high_priority_stream_caches_one_stream_per_device(
@@ -45,13 +59,18 @@ def test_shared_experts_high_priority_stream_caches_one_stream_per_device(
     assert all(s is created[0] for s in layer_streams)
 
     # Indexless "cuda" and None normalize to current_device() (cuda:0) and hit cache.
-    assert ds41_moe._shared_experts_high_priority_stream(torch.device("cuda")) is created[0]
+    assert (
+        ds41_moe._shared_experts_high_priority_stream(torch.device("cuda"))
+        is created[0]
+    )
     assert ds41_moe._shared_experts_high_priority_stream("cuda") is created[0]
     assert ds41_moe._shared_experts_high_priority_stream(None) is created[0]
     assert len(created) == 1
 
     # A second device gets its own cached high-priority stream.
-    dev1_stream = ds41_moe._shared_experts_high_priority_stream(torch.device("cuda", 1))
+    dev1_stream = ds41_moe._shared_experts_high_priority_stream(
+        torch.device("cuda", 1)
+    )
     assert dev1_stream is not created[0]
     assert dev1_stream.device == torch.device("cuda", 1)
     assert dev1_stream.priority == -1
@@ -74,28 +93,22 @@ def test_deepseek_v4_moe_reuses_cached_shared_experts_stream(monkeypatch) -> Non
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     monkeypatch.setattr(torch.cuda, "Stream", fake_stream_ctor)
-
-    def fake_create(cls, **kwargs):
-        return SimpleNamespace(
-            routed_experts=SimpleNamespace(local_num_experts=64),
-            _shared_experts=SimpleNamespace(
-                _stream=_FakeStream(device=torch.device("cuda", 0), priority=0)
-            ),
-        )
-
+    monkeypatch.setattr(ds41_moe, "get_tensor_model_parallel_rank", lambda: 0)
     monkeypatch.setattr(
-        ds41_moe.FusedMoEFactory,
-        "create",
-        classmethod(fake_create),
+        ds41_moe,
+        "FusedMoEFactory",
+        lambda **kwargs: _FakeExpertsModule(torch.device("cuda", 0)),
     )
 
     def make_stub_moe(layer_idx: int) -> ds41_moe.DeepseekV4MoE:
         moe = ds41_moe.DeepseekV4MoE.__new__(ds41_moe.DeepseekV4MoE)
+        nn.Module.__init__(moe)
         moe.routed_scaling_factor = 1.0
         moe.n_routed_experts = 256
-        moe.top_k = 8
-        moe.n_group = 8
-        moe.topk_group = 4
+        moe.n_activated_experts = 8
+        moe.router_cls = None
+        moe.shared_experts = None
+        moe.scoring_func = "sigmoid"
         moe.gate = SimpleNamespace(
             e_score_correction_bias=None,
             tid2eid=None,
@@ -105,10 +118,11 @@ def test_deepseek_v4_moe_reuses_cached_shared_experts_stream(monkeypatch) -> Non
         moe.swiglu_limit = None
         moe.use_sequence_parallel = False
         moe.tp_size = 1
-        moe.tp_rank = 0
         cfg = SimpleNamespace(
             hidden_size=5120,
             moe_intermediate_size=1536,
+            n_shared_experts=1,
+            norm_topk_prob=True,
         )
         vllm_cfg = SimpleNamespace(
             parallel_config=SimpleNamespace(
@@ -117,14 +131,10 @@ def test_deepseek_v4_moe_reuses_cached_shared_experts_stream(monkeypatch) -> Non
             )
         )
         moe._init_fused_moe_experts(
-            hidden_size=5120,
-            intermediate_size=1536,
+            vllm_config=vllm_cfg,
+            config=cfg,
             quant_config=None,
             prefix=f"model.layers.{layer_idx}.mlp",
-            router=None,
-            shared_experts=object(),
-            config=cfg,
-            vllm_config=vllm_cfg,
         )
         return moe
 
