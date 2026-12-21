@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Render the site's link-preview image: a 2400x1260 photograph of the page's card view.
+# Render the site's link-preview image: a photograph of the page's card view, 2400x1260 unless
+# SCALE says otherwise.
 #
 # Usage: scripts/render-og <index.html> <og.png> [<shape>]
 #
@@ -7,11 +8,14 @@
 # preview card when opened with ?card. This opens it in a headless Chrome and saves the
 # screenshot, so the image carries the same manifest numbers as the page. With <shape>, the
 # card is that shape's (?card&shape=<shape>), for the shape's own address; without it, the
-# default shape's. The output is replaced only when the render succeeds; on any failure the
+# default shape's. The community page (site/love.html) has a card view of its own, photographed
+# the same way. The output is replaced only when the render succeeds; on any failure the
 # existing file is kept.
 #
 # CHROME names the browser binary; otherwise the first of google-chrome, chromium,
-# chromium-browser and chrome on PATH is used.
+# chromium-browser and chrome on PATH is used. SCALE is the number of image pixels per pixel
+# of the 1200x630 card (default 2); the community page's card is taken at 1.5, 1800x945, which
+# keeps its file well under a megabyte.
 set -euo pipefail
 
 if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
@@ -30,6 +34,15 @@ if [ "$#" -eq 3 ]; then
   esac
   query="card&shape=$3"
 fi
+
+scale=${SCALE:-2}
+case $scale in
+  1 | 1.5 | 2) ;;
+  *)
+    echo "render-og: SCALE must be 1, 1.5 or 2, not '$scale'" >&2
+    exit 2
+    ;;
+esac
 
 chrome=${CHROME:-}
 if [ -z "$chrome" ]; then
@@ -52,7 +65,7 @@ trap 'rm -rf "$work" 2>/dev/null || true' EXIT
 # A browser that has not exited after 90 seconds is killed, so a deploy never waits on it.
 "$chrome" --headless --no-sandbox --disable-gpu --hide-scrollbars \
   --user-data-dir="$work/profile" \
-  --window-size=1200,630 --force-device-scale-factor=2 \
+  --window-size=1200,630 --force-device-scale-factor="$scale" \
   --virtual-time-budget=8000 \
   --screenshot="$work/og.png" "file://$page?$query" >"$work/log" 2>&1 &
 pid=$!

@@ -17,6 +17,8 @@ on:
       - 'scripts/recipe.py'
       - 'scripts/kv_capacity.py'
       - 'docs/index.html'
+      - 'docs/love/**'
+      - 'docs/love.js'
       - 'docs/logo.png'
       - 'docs/og.png'
       - '.github/workflows/pages.yml'
@@ -46,8 +48,8 @@ jobs:
           python3 scripts/render_docs.py --check
           python3 scripts/render_docs.py --site-dir _site
       - name: Render the link-preview images from the page
-        # _site already holds the committed docs/og.png, and a copy of it as each shape's
-        # og/<shape>.png; a failed render keeps the copy.
+        # _site already holds the committed docs/og.png, a copy of it as each shape's
+        # og/<shape>.png, and the community page's docs/love/og.png; a failed render keeps the copy.
         continue-on-error: true
         run: |
           status=0
@@ -55,6 +57,7 @@ jobs:
           for card in _site/og/*.png; do
             scripts/render-og _site/index.html "$card" "$(basename "$card" .png)" || status=1
           done
+          SCALE=1.5 scripts/render-og _site/love/index.html _site/love/og.png || status=1
           exit "$status"
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
