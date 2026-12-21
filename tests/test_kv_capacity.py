@@ -14,6 +14,7 @@ import kv_capacity  # noqa: E402
 
 RECIPE = json.loads((ROOT / "config/cluster.json").read_text())
 RECIPE_1107 = json.loads((ROOT / "releases/spark-ds41f-1107/cluster.json").read_text())
+RECIPE_1120 = json.loads((ROOT / "releases/spark-ds41f-1120/cluster.json").read_text())
 MODEL = json.loads((ROOT / "state/config.json").read_text())["text_config"]
 
 
@@ -94,16 +95,19 @@ class CapacityTest(unittest.TestCase):
     def test_budget_override(self):
         rows_1107 = kv_capacity.report(RECIPE_1107, MODEL, ["tp4-ring"], budget=16384)
         self.assertEqual(rows_1107["tp4-ring"]["reported_tokens"], 6_512_700)
-        # Promoted 1120 tp4-ring: 16.50 GiB KV pool and 32 concurrent streams.
-        ring_1120 = row("tp4-ring", RECIPE)
+        # Promoted 1120 tp4-ring: 16.50 GiB KV pool and 32 concurrent streams at 16,384 batched tokens.
+        ring_1120 = row("tp4-ring", RECIPE_1120)
         self.assertEqual(ring_1120["pool_blocks"], 77_759)
         self.assertEqual(ring_1120["reported_tokens"], 10_234_243)
         self.assertEqual(ring_1120["full_contexts"], 17)
         self.assertEqual(ring_1120["every_sequence_tokens"], 579_840)
         self.assertEqual(ring_1120["vllm_capacity_tokens"], 18_711_942)
         self.assertAlmostEqual(ring_1120["vllm_capacity_contexts"], 17.85, 2)
-        rows_1120 = kv_capacity.report(RECIPE, MODEL, ["tp4-ring"], budget=16384)
-        self.assertEqual(rows_1120["tp4-ring"]["reported_tokens"], 10_234_243)
+        # Promoted 1221 tp4-ring defaults to 18,624 batched tokens; budget=16384 overrides back to 1120's figure.
+        ring_1221 = row("tp4-ring", RECIPE)
+        self.assertEqual(ring_1221["reported_tokens"], 9_601_533)
+        rows_override = kv_capacity.report(RECIPE, MODEL, ["tp4-ring"], budget=16384)
+        self.assertEqual(rows_override["tp4-ring"]["reported_tokens"], 10_234_243)
 
 
 if __name__ == "__main__":

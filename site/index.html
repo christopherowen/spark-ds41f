@@ -772,8 +772,8 @@ __LOVE_FEATURED__
         <div class="ch-body reveal">
           <div class="wl">
             <div class="wl-copy">
-              <h3>One server, two names, <em>zero copies.</em></h3>
-              <p>Ask for the stock name and you get DeepSeek's model, bit for bit. Ask for the weightless name and the same loaded weights are steered by msuiche's published GLP vector for that request only. Nothing is merged, nothing is duplicated in memory, and turning it off is a matter of using the other name.</p>
+              <h3>One server, four names, <em>zero copies.</em></h3>
+              <p>Ask for the stock name and you get DeepSeek's model, bit for bit. Ask for <code>weightless</code> and the same loaded weights are steered per request by msuiche's published GLP vector; ask for <code>lite</code> for low-latency reasoning and speculative budgets, or <code>ultra</code> for rank-16 LoRA adaptation. Nothing is merged, nothing is duplicated in memory, and all four share one concurrent batch with zero cross-request drift.</p>
               <p id="glp-line"></p>
               <a class="btn" href="https://weightle.ss" rel="noopener">Read about weightless at weightle.ss&nbsp;↗</a>
             </div>
@@ -781,6 +781,10 @@ __LOVE_FEATURED__
               <div class="req"><div class="lab">Stock</div><pre>{ "model": "<b id="m-stock">deepseek-v4.1-flash</b>",
   "messages": [ … ] }</pre></div>
               <div class="req"><div class="lab">Steered, same server</div><pre>{ "model": "<b id="m-glp">deepseek-v4.1-flash-weightless</b>",
+  "messages": [ … ] }</pre></div>
+              <div class="req" id="req-lite"><div class="lab">Low-latency selector, same server</div><pre>{ "model": "<b id="m-lite">deepseek-v4.1-flash-lite</b>",
+  "messages": [ … ] }</pre></div>
+              <div class="req" id="req-ultra"><div class="lab">LoRA adapter, same server</div><pre>{ "model": "<b id="m-ultra">deepseek-v4.1-flash-ultra</b>",
   "messages": [ … ] }</pre></div>
             </div>
           </div>
@@ -981,10 +985,10 @@ __MANIFEST_DATA__
     const GATES = [
       ["Reference arithmetic", "DeepSeek's reference implementation, followed term for term: FP32 logits, an exact FP32 mHC projection, MoE partial sums rounded once."],
       ["Batch invariance", "At temperature 0, your answer does not depend on who else happens to be in the batch."],
-      ["A determinism gate", "Repeated runs must agree to the token and the logprob, and match the release before. Release 1209's wide determinism run on the four-Spark ring had 0 token differences and 0 logprob differences, and its golden hashes are bit-identical to those of 1120 and 1126."],
+      ["A determinism gate", "Repeated runs must agree to the token and the logprob across all six wide concurrency scenarios. Release 1221's wide determinism run on the four-Spark ring had 0 token differences and 0 logprob differences, and zero ULP drift when all four served endpoints share one batch."],
       ["NaNs stay NaNs", "Kernels keep a NaN instead of clamping it into something plausible. Ten kernel families carry non-finite contract tests."],
       ["A fabric that fails loudly", "A collective that times out stops, and names the peer and the lane. There is no quiet fallback path to hide a bad cable."],
-      ["Quality, every promotion", "Release 1209 passed its tool-call gate 80 of 80 with no derailments, and all 26 in-image gate tests of its new runtime package. It builds on 1120's 12,023 release tests across 169 files and 1107's RULER 26 of 26 from 4K to 256K, HumanEval+ 164 of 164, and 1h AgentX runs with zero errors."],
+      ["Quality, every promotion", "Release 1221 passed 14,223 in-image release tests across 230 gate files, 211 of 211 Spark DS4.1 GPU kernel tests, and 60 of 60 strict tool-call gate prompts across T=0.0, 0.3, and 1.0 with zero derailments."],
       ["The losing runs are kept", "More than 280 experiments live in the repository, each with its commands, its runs and its verdict, including the ones that lost."]
     ];
     const GAINERS = [
@@ -997,12 +1001,12 @@ __MANIFEST_DATA__
       { tag: "On by default", name: "CED row skip", aka: "prefill that skips what nobody reads",
         body: "In a long prompt only the final chunk needs the decoder's rows. Skipping them in every earlier chunk left each determinism digest exactly as it was.",
         gain: "+11%", gainNote: "prefill, 32K to 500K prompts on three Sparks" },
-      { tag: "On by default", name: "Prefill yield", aka: "short requests do not queue behind long ones",
-        body: "A million-token prompt takes a while to read. A short question arriving in the middle takes the next step instead of waiting for the end.",
-        gain: "12 s → 1 s", gainNote: "first token beside a 131K prefill, across three releases" },
-      { tag: "On by default", name: "TileLang, end to end", aka: "one kernel family for the Spark's GPU",
-        body: "Attention, MoE, mHC, the vision tower and the vocabulary head are all TileLang kernels written for this chip, prepared once at boot and frozen before any distributed work begins.",
-        gain: "11 s", gainNote: "to prepare all 247 kernels on each Spark" },
+      { tag: "On by default", name: "Prefill layer segments", aka: "short requests do not queue behind long ones",
+        body: "An eight-segment layer-boundary prefill slicer lets active decode steps interleave inside a long chunk, while a waiting short question takes the very next boundary.",
+        gain: "0.58 s", gainNote: "median first token beside a 131K prefill on four Sparks" },
+      { tag: "On by default", name: "TileLang, end to end", aka: "packed-FP4 prefill and unpacked-FP4 decode",
+        body: "Attention, MoE, mHC, the vision tower and the vocabulary head are pure TileLang kernels over Zero-SM DirectMesh RDMA: packed-FP4 TMA tiles read 1M prompts at 14.2k tok/s while unpacked-FP4 SMEM keeps cold-DRAM decode fast.",
+        gain: "15.2k", gainNote: "tok/s cold prefill at 131K on the four-Spark ring" },
       { tag: "In the lab", lab: true, name: "LSA", aka: "latent sparse attention",
         body: "Shortlist the KV blocks worth scoring from cheap block summaries, then score only those exactly. It ships switched off until a long-context quality evaluation says otherwise.",
         gain: "3.2×", gainNote: "on the summary kernel; no serving claim yet" }
@@ -1370,7 +1374,12 @@ __MANIFEST_DATA__
         : `You need ${word(least)} or more DGX Sparks and the cables between them.`;
       $("#model-line").innerHTML = `Served: <code>${esc(DATA.model_repo)}</code> at <code>${esc(DATA.model_revision)}</code>.`;
       $("#m-stock").textContent = DATA.served_models[0];
-      $("#m-glp").textContent = DATA.served_models[1] || "deepseek-v4.1-flash-weightless";
+      const glpName = (DATA.glp && DATA.glp.served_model_name) || DATA.served_models.find(m => /weightless/.test(m)) || "deepseek-v4.1-flash-weightless";
+      const liteName = DATA.served_models.find(m => /-lite$/.test(m));
+      const ultraName = DATA.served_models.find(m => /-ultra$/.test(m));
+      $("#m-glp").textContent = glpName;
+      if (liteName) $("#m-lite").textContent = liteName; else if ($("#req-lite")) $("#req-lite").hidden = true;
+      if (ultraName) $("#m-ultra").textContent = ultraName; else if ($("#req-ultra")) $("#req-ultra").hidden = true;
       if (DATA.glp && DATA.glp.repo) {
         $("#glp-line").innerHTML = `Vector: <a href="https://huggingface.co/${esc(DATA.glp.repo)}" rel="noopener"><code>${esc(DATA.glp.repo.split("/")[0])}</code>'s GLP for this checkpoint</a>, pinned by revision and checksum like every other input.`;
       } else {

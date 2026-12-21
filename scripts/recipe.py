@@ -177,8 +177,8 @@ ADDITIONAL_FEATURE_KEYS = (
 TYPED_FEATURE_KEYS = (*ADDITIONAL_FEATURE_KEYS, "kv_offload")
 # Keys a shape may set beside its sizing; anything else belongs to every shape.
 SHAPE_KEYS = {"extends", "nodes", "pipeline_parallel_size", "nodes_config", "fabric", "sizing",
-              "cudagraph_mode", "speculative", "environment", "host", "engram_on_disk",
-              *TYPED_FEATURE_KEYS, "lora", "ultra", "benchmark_reference", "notes"}
+              "cudagraph_mode", "drafts", "speculative", "environment", "host", "engram_on_disk",
+              *TYPED_FEATURE_KEYS, "glp", "lora", "ultra", "benchmark_reference", "notes"}
 # Top-level keys an arm overlay's ``set`` block may name (fail-closed against silent no-ops).
 OVERLAY_SET_KEYS = frozenset({
     "build", "container", "deployment", "distributed", "drafter", "drafters",
@@ -328,6 +328,11 @@ def shape_entry(recipe: dict, name: str) -> dict:
             continue
         if isinstance(value, dict) and isinstance(merged.get(key), dict):
             merged[key] = _merge(merged[key], value)
+            if (
+                key == "scheduler"
+                and value.get("prefill_layer_segments") == {"enabled": False}
+            ):
+                merged["scheduler"]["prefill_layer_segments"] = {"enabled": False}
         else:
             merged[key] = copy.deepcopy(value)
     if (merged.get("fabric", {}).get("topology") == "switched"
@@ -1677,24 +1682,27 @@ def _validate_kv_offload(kv_cfg: object) -> dict[str, object] | None:
         "failure_policy": failure_policy,
     }
     for key in ("read_qd", "write_qd"):
-        if key in kv_cfg:
+        if key in kv_cfg and kv_cfg[key] is not None:
             val = kv_cfg[key]
             if not _is_int(val) or val < 1:
                 raise SystemExit(f"kv_offload.{key} must be an integer >= 1, got {val!r}")
             out[key] = val
-    if "verify_crc" in kv_cfg:
+    if "verify_crc" in kv_cfg and kv_cfg["verify_crc"] is not None:
         val = kv_cfg["verify_crc"]
         if not isinstance(val, bool):
             raise SystemExit(f"kv_offload.verify_crc must be true or false, got {val!r}")
         out["verify_crc"] = val
-    if "eviction_policy" in kv_cfg:
+    if "eviction_policy" in kv_cfg and kv_cfg["eviction_policy"] is not None:
         val = kv_cfg["eviction_policy"]
         if val not in ("leaf_first", "lru"):
             raise SystemExit(
                 f"kv_offload.eviction_policy must be 'leaf_first' or 'lru', got {val!r}"
             )
         out["eviction_policy"] = val
-    if "defer_stores_during_expert_io" in kv_cfg:
+    if (
+        "defer_stores_during_expert_io" in kv_cfg
+        and kv_cfg["defer_stores_during_expert_io"] is not None
+    ):
         val = kv_cfg["defer_stores_during_expert_io"]
         if not isinstance(val, bool):
             raise SystemExit(
@@ -1702,14 +1710,17 @@ def _validate_kv_offload(kv_cfg: object) -> dict[str, object] | None:
                 f"got {val!r}"
             )
         out["defer_stores_during_expert_io"] = val
-    if "selective_recall" in kv_cfg:
+    if "selective_recall" in kv_cfg and kv_cfg["selective_recall"] is not None:
         val = kv_cfg["selective_recall"]
         if not isinstance(val, bool):
             raise SystemExit(
                 f"kv_offload.selective_recall must be true or false, got {val!r}"
             )
         out["selective_recall"] = val
-    if "selective_recall_max_ext_tokens" in kv_cfg:
+    if (
+        "selective_recall_max_ext_tokens" in kv_cfg
+        and kv_cfg["selective_recall_max_ext_tokens"] is not None
+    ):
         val = kv_cfg["selective_recall_max_ext_tokens"]
         if not _is_int(val) or val < 0:
             raise SystemExit(
@@ -1717,7 +1728,10 @@ def _validate_kv_offload(kv_cfg: object) -> dict[str, object] | None:
                 f"got {val!r}"
             )
         out["selective_recall_max_ext_tokens"] = val
-    if "selective_recall_min_blocks" in kv_cfg:
+    if (
+        "selective_recall_min_blocks" in kv_cfg
+        and kv_cfg["selective_recall_min_blocks"] is not None
+    ):
         val = kv_cfg["selective_recall_min_blocks"]
         if not _is_int(val) or val < 1:
             raise SystemExit(
@@ -1725,7 +1739,10 @@ def _validate_kv_offload(kv_cfg: object) -> dict[str, object] | None:
                 f"got {val!r}"
             )
         out["selective_recall_min_blocks"] = val
-    if "selective_recall_tail_blocks" in kv_cfg:
+    if (
+        "selective_recall_tail_blocks" in kv_cfg
+        and kv_cfg["selective_recall_tail_blocks"] is not None
+    ):
         val = kv_cfg["selective_recall_tail_blocks"]
         if not _is_int(val) or val < 0:
             raise SystemExit(
@@ -1789,6 +1806,8 @@ def _validate_sparse_kv_pool(raw: object) -> dict[str, object] | None:
 def _with_kv_offload(cluster: dict, *, had_managed_kv_offload: bool = False) -> None:
     """Validate ``kv_offload`` and render ``--kv-transfer-config`` in ``serve_args``."""
     cfg = _validate_kv_offload(cluster.get("kv_offload")) if "kv_offload" in cluster else None
+    if isinstance(cluster.get("kv_offload"), dict):
+        cluster["kv_offload"] = {k: v for k, v in cluster["kv_offload"].items() if v is not None}
     args = list(cluster.get("serve_args", []))
     if cfg is not None:
         extra: dict[str, object] = {
@@ -2083,7 +2102,10 @@ def values(recipe: dict, shape: dict) -> dict[str, str]:
     if pp < 1 or nodes % pp != 0:
         raise SystemExit(f"nodes ({nodes}) must be divisible by pipeline_parallel_size ({pp})")
     tp = nodes // pp
-    drafts = 0 if shape.get("speculative") is False else int(recipe["drafts"])
+    raw_drafts = shape.get("drafts", recipe["drafts"])
+    if not _is_int(raw_drafts) or raw_drafts < 0:
+        raise SystemExit(f"shape drafts must be a non-negative integer, got {raw_drafts!r}")
+    drafts = 0 if shape.get("speculative") is False else int(raw_drafts)
     rows = int(sizing["max_num_seqs"]) * (1 + drafts)
     on_disk = engram_on_disk(recipe, shape)
     transport = shape["fabric"].get("transport") if isinstance(shape.get("fabric"), dict) else None
@@ -2209,7 +2231,14 @@ def resolve(recipe: dict, name: str) -> dict:
             cluster["lora"] = _merge_lora_override(cluster["lora"], shape_lora_raw)
         else:
             cluster["lora"] = copy.deepcopy(shape_lora_raw)
-    if "glp" in recipe:
+    if "glp" in shape:
+        if shape["glp"] in (None, False):
+            cluster.pop("glp", None)
+        elif isinstance(shape["glp"], dict) and isinstance(cluster.get("glp"), dict):
+            cluster["glp"] = _merge(cluster["glp"], shape["glp"])
+        else:
+            cluster["glp"] = copy.deepcopy(shape["glp"])
+    if cluster.get("glp"):
         _with_glp(cluster)
     if "lite" in cluster:
         _with_lite(cluster)

@@ -53,6 +53,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import kv_capacity  # noqa: E402
 import recipe  # noqa: E402
 from spark_ds41f import build as spark_build  # noqa: E402
+from spark_ds41f import config as spark_config  # noqa: E402
 from spark_ds41f import sonar  # noqa: E402
 
 sb_prompts = sonar.module("prompts")
@@ -761,6 +762,8 @@ def collect_manifest_data() -> dict[str, Any]:
             }
         )
 
+    default_resolved = recipe.resolve(cluster, cluster["default_shape"])
+    served_models = spark_config.served_model_names(default_resolved) or ["deepseek-v4.1-flash"]
     return {
         "promoted_baseline": promoted_stem,
         "promoted_short": _short_release_name(promoted_stem),
@@ -774,15 +777,10 @@ def collect_manifest_data() -> dict[str, Any]:
         "model_key": cluster["model"],
         "model_repo": src_id.get("model_repository", "deepseek-ai/DeepSeek-V4.1-Flash-1017"),
         "model_revision": src_id.get("model_revision", "")[:8],
-        "served_models": [
-            "deepseek-v4.1-flash",
-            *(
-                [cluster["glp"]["served_model_name"]]
-                if isinstance(cluster.get("glp"), dict) and cluster["glp"].get("served_model_name")
-                else []
-            ),
-        ],
+        "served_models": served_models,
         "glp": cluster.get("glp"),
+        "lite": default_resolved.get("lite"),
+        "lora": default_resolved.get("lora"),
         "max_request_images": json.loads(
             cluster["serve_args"][cluster["serve_args"].index("--limit-mm-per-prompt") + 1]
         )["image"],
@@ -998,8 +996,23 @@ def render_current_state_active_settings(data: dict[str, Any]) -> str:
         (
             "Served models",
             (
-                f"`{data['served_models'][0]}` (`{data['model_repo']}`, revision `{data['model_revision']}`) and per-request GLP-steered `{data['served_models'][1]}` (`{data['glp']['repo']}`, revision `{data['glp']['revision'][:8]}`)"
-                if data.get("glp") and len(data["served_models"]) > 1
+                f"`{data['served_models'][0]}` (`{data['model_repo']}`, revision `{data['model_revision']}`)"
+                + (
+                    f", per-request GLP-steered `{data['glp']['served_model_name']}` (`{data['glp']['repo']}`, revision `{data['glp']['revision'][:8]}`, `alpha={data['glp'].get('alpha', 1.0)}`)"
+                    if isinstance(data.get("glp"), dict) and data["glp"].get("served_model_name")
+                    else ""
+                )
+                + (
+                    f", low-latency `{data['lite']['served_model_name']}` (`reasoning_effort={data['lite'].get('reasoning_effort', 'low')}`)"
+                    if isinstance(data.get("lite"), dict) and data["lite"].get("served_model_name")
+                    else ""
+                )
+                + (
+                    f", and LoRA-adapted `{data['lora']['served_model_name']}` (`{data['lora']['repo']}`, revision `{data['lora']['revision'][:8]}`)"
+                    if isinstance(data.get("lora"), dict) and data["lora"].get("served_model_name") and data["lora"].get("repo")
+                    else ""
+                )
+                if len(data["served_models"]) > 1
                 else f"`{data['served_models'][0]}` (`{data['model_repo']}`, revision `{data['model_revision']}`; GLP steering disabled until a matching steering vector is qualified)"
             ),
         ),

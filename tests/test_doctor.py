@@ -1839,7 +1839,7 @@ class QualifiedRecipeProblemsTest(unittest.TestCase):
             wrong_tp4["serve_args"] = wrong_tp4["serve_args"] + ["--disable-log-requests"]
             warnings = spark.qualified_recipe_problems(wrong_tp4, self._nodes("tp4-ring"), cur_lock)
             self.assertEqual(len(warnings), 2)
-            self.assertTrue(any("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES='4194304', expected qualified '2097152'" in w for w in warnings))
+            self.assertTrue(any("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES='4194304', expected qualified '16777216'" in w for w in warnings))
             self.assertTrue(any("serve_args differ from qualified profile" in w for w in warnings))
 
         # sparknet >= 0.7.0 upstreams the poll-busy cutoff with 0 local patches.
@@ -1850,7 +1850,7 @@ class QualifiedRecipeProblemsTest(unittest.TestCase):
         wrong_tp4_v070 = copy.deepcopy(spark.read_cluster("config/cluster.json", "tp4-ring"))
         wrong_tp4_v070["environment"]["SPARKNET_ROCE_MAX_COLLECTIVE_BYTES"] = "4194304"
         warnings = spark.qualified_recipe_problems(wrong_tp4_v070, self._nodes("tp4-ring"), v070_lock)
-        self.assertTrue(any("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES='4194304', expected qualified '2097152'" in w for w in warnings))
+        self.assertTrue(any("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES='4194304', expected qualified '16777216'" in w for w in warnings))
 
     def test_profiler_arm_is_not_serve_args_drift(self) -> None:
         import copy
@@ -1923,7 +1923,10 @@ class ArtifactDownloadTest(unittest.TestCase):
         from unittest import mock
 
         base_glp = spark.cluster_recipe.resolve(spark.read_json("releases/spark-ds41f-1209/cluster.json"), "tp4-ring")
-        base_stock = spark.cluster_recipe.resolve(spark.read_json("config/cluster.json"), "tp4-ring")
+        base_1221 = spark.cluster_recipe.resolve(spark.read_json("config/cluster.json"), "tp4-ring")
+        self.assertIn("glp", base_1221)
+        self.assertIn("lora", base_1221)
+        base_stock = spark.cluster_recipe.without_lora(spark.cluster_recipe.without_glp(base_1221))
         downloaded: list[tuple[str, list[str]]] = []
         state = {"model_ok": False, "glp_ok": False}
 

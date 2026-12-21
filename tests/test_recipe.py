@@ -152,7 +152,8 @@ class RecipeTest(unittest.TestCase):
 
     def test_the_recipe_keeps_no_old_live_name(self):
         """No old name is left."""
-        text = json.dumps(self.recipe)
+        # Exempt the upstream Hugging Face GLP GGUF filename (glp.dsv41-flash-1214-GLP-40-L1-39.gguf).
+        text = json.dumps(self.recipe).replace("glp.dsv41-flash-1214-", "glp.ds41-flash-1214-")
         for old in ("spark3", "SPARK3_", "kkref", "karmic", "dsv41-", "vllm-r5o", "PYTHONPATH"):
             self.assertNotIn(old, text)
         self.assertEqual(self.recipe["container"]["name"], "spark-ds41f")
@@ -358,8 +359,7 @@ class RecipeTest(unittest.TestCase):
         different = {key for key in set(tp3["environment"]) | set(tp4["environment"])
                      if tp3["environment"].get(key) != tp4["environment"].get(key)}
         allowed = {key for key in different if key.startswith("NCCL_")} | {
-            "SPARKNET_ROCE_ALLGATHER_MAX_BYTES",
-            "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES",
+            "SPARKNET_ROCE_DIRECT_MESH_MB",
         }
         self.assertEqual(different, allowed)
         for name, entry in self.recipe["shapes"].items():
@@ -370,7 +370,7 @@ class RecipeTest(unittest.TestCase):
         self.assertEqual(recipe.capture_sizes(96)[-6:], [56, 64, 72, 80, 88, 96])
         values = recipe.values(self.recipe, recipe.shape_entry(self.recipe, "tp4-ring"))
         self.assertEqual(values["max_cudagraph_capture_size"], "192")
-        self.assertEqual(values["long_prefill_token_threshold"], "16192")
+        self.assertEqual(values["long_prefill_token_threshold"], "18432")
         self.assertEqual(values["tensor_parallel_size"], "4")
         self.assertEqual(values["engram_on_disk"], "true")
         self.assertEqual(values["engram_table_memory"], "disk")
@@ -425,26 +425,28 @@ class RecipeTest(unittest.TestCase):
             return [size for size in ladder if size <= max_size]
 
         piecewise_24 = [1, 2, 3, 4, 6, 8, 12, 16, 20, 24]
-        triangle = piecewise_24 + [28, 32, 40, 48]
+        piecewise_32 = piecewise_24 + [28, 32]
+        triangle = piecewise_32 + [40, 48]
+        piecewise_64 = triangle + [56, 64]
         triangle_16 = triangle + list(range(56, 97, 8))
         tp4_ladder = triangle + list(range(56, 193, 8))
         expected = {
-            "tp4-ring": ("32", "192", tp4_ladder, "16192", "FULL_AND_PIECEWISE"),
-            "tp4-switched": ("32", "192", tp4_ladder, "16192", "FULL_AND_PIECEWISE"),
-            "tp5-switched": ("32", "192", tp4_ladder, "32576", "FULL_AND_PIECEWISE"),
-            "tp6-switched": ("32", "192", tp4_ladder, "24384", "FULL_AND_PIECEWISE"),
-            "tp7-switched": ("32", "192", tp4_ladder, "32576", "FULL_AND_PIECEWISE"),
-            "tp8-switched": ("32", "192", tp4_ladder, "32576", "FULL_AND_PIECEWISE"),
-            "tp3-triangle": ("16", "96", triangle_16, "6048", "FULL_AND_PIECEWISE"),
-            "tp3-switched": ("16", "96", triangle_16, "6048", "FULL_AND_PIECEWISE"),
-            "tp3-triangle-4k": ("8", "48", triangle, "4048", "FULL_AND_PIECEWISE"),
-            "tp2-direct": ("4", "24", piecewise_24, "8168", "PIECEWISE"),
-            "tp2-switched": ("4", "24", piecewise_24, "8168", "PIECEWISE"),
-            "tp1": ("4", "24", piecewise_24, "8168", "PIECEWISE"),
-            "pp2-tp2-ring": ("32", "192", tp4_ladder, "16192", "FULL_AND_PIECEWISE"),
-            "pp2-tp2-switched": ("32", "192", tp4_ladder, "16192", "FULL_AND_PIECEWISE"),
-            "pp2-tp3-switched": ("32", "192", tp4_ladder, "24384", "FULL_AND_PIECEWISE"),
-            "pp2-tp4-switched": ("32", "192", tp4_ladder, "32576", "FULL_AND_PIECEWISE"),
+            "tp4-ring": ("32", "192", tp4_ladder, "18432", "FULL_AND_PIECEWISE"),
+            "tp4-switched": ("32", "192", tp4_ladder, "16384", "FULL_AND_PIECEWISE"),
+            "tp5-switched": ("32", "192", tp4_ladder, "32768", "FULL_AND_PIECEWISE"),
+            "tp6-switched": ("32", "192", tp4_ladder, "24576", "FULL_AND_PIECEWISE"),
+            "tp7-switched": ("32", "192", tp4_ladder, "32768", "FULL_AND_PIECEWISE"),
+            "tp8-switched": ("32", "192", tp4_ladder, "32768", "FULL_AND_PIECEWISE"),
+            "tp3-triangle": ("16", "96", triangle_16, "15360", "FULL_AND_PIECEWISE"),
+            "tp3-switched": ("16", "96", triangle_16, "15360", "FULL_AND_PIECEWISE"),
+            "tp3-triangle-4k": ("8", "48", triangle, "4096", "FULL_AND_PIECEWISE"),
+            "tp2-direct": ("8", "64", piecewise_64, "16384", "PIECEWISE"),
+            "tp2-switched": ("8", "64", piecewise_64, "16384", "PIECEWISE"),
+            "tp1": ("4", "32", piecewise_32, "4096", "PIECEWISE"),
+            "pp2-tp2-ring": ("32", "192", tp4_ladder, "16384", "FULL_AND_PIECEWISE"),
+            "pp2-tp2-switched": ("32", "192", tp4_ladder, "16384", "FULL_AND_PIECEWISE"),
+            "pp2-tp3-switched": ("32", "192", tp4_ladder, "24576", "FULL_AND_PIECEWISE"),
+            "pp2-tp4-switched": ("32", "192", tp4_ladder, "32768", "FULL_AND_PIECEWISE"),
         }
         self.assertEqual(set(self.recipe["shapes"]), set(expected))
         for name, (streams, largest, ladder, threshold, mode) in expected.items():
@@ -474,7 +476,7 @@ class RecipeTest(unittest.TestCase):
             self.assertEqual(argument(resolved, "--max-cudagraph-capture-size"), "36", name)
             self.assertEqual(ladder, [1, 2, 3, 4, 6, 8, 12, 16, 20, 24, 28, 32, 36], name)
             self.assertEqual(argument(resolved, "--long-prefill-token-threshold"),
-                             {"tp3-triangle": "6108", "tp3-triangle-4k": "4060"}[name], name)
+                             {"tp3-triangle": "15420", "tp3-triangle-4k": "4108"}[name], name)
             self.assertEqual(recipe.capture_problems(resolved), ([], []), name)
         # Every stream count from 1 to 32, at every draft count up to 7, ends where it should.
         for drafts in range(8):
@@ -536,15 +538,15 @@ class RecipeTest(unittest.TestCase):
     def test_each_shape_pins_its_prefill_budget(self):
         """Each shape's long-prefill budget is its own sweep's answer: changing one must not move
         another. The threshold is the budget less streams x (1 + drafts)."""
-        expected = {"tp4-ring": ("16384", "16192"), "tp4-switched": ("16384", "16192"),
-                    "tp5-switched": ("32768", "32576"), "tp6-switched": ("24576", "24384"),
-                    "tp7-switched": ("32768", "32576"), "tp8-switched": ("32768", "32576"),
-                    "tp3-triangle": ("6144", "6048"), "tp3-switched": ("6144", "6048"),
-                    "tp3-triangle-4k": ("4096", "4048"),
-                    "tp2-direct": ("8192", "8168"), "tp2-switched": ("8192", "8168"),
-                    "tp1": ("8192", "8168"),
-                    "pp2-tp2-ring": ("16384", "16192"), "pp2-tp2-switched": ("16384", "16192"),
-                    "pp2-tp3-switched": ("24576", "24384"), "pp2-tp4-switched": ("32768", "32576")}
+        expected = {"tp4-ring": ("18624", "18432"), "tp4-switched": ("16576", "16384"),
+                    "tp5-switched": ("32960", "32768"), "tp6-switched": ("24768", "24576"),
+                    "tp7-switched": ("32960", "32768"), "tp8-switched": ("32960", "32768"),
+                    "tp3-triangle": ("15456", "15360"), "tp3-switched": ("15456", "15360"),
+                    "tp3-triangle-4k": ("4144", "4096"),
+                    "tp2-direct": ("16448", "16384"), "tp2-switched": ("16448", "16384"),
+                    "tp1": ("4128", "4096"),
+                    "pp2-tp2-ring": ("16576", "16384"), "pp2-tp2-switched": ("16576", "16384"),
+                    "pp2-tp3-switched": ("24768", "24576"), "pp2-tp4-switched": ("32960", "32768")}
         self.assertEqual(set(self.recipe["shapes"]), set(expected))
         for name, budget in expected.items():
             values = recipe.values(self.recipe, recipe.shape_entry(self.recipe, name))
@@ -685,22 +687,26 @@ class RecipeTest(unittest.TestCase):
             "NCCL_RMA_DISABLE": "1",
             "NCCL_RUNTIME_CONNECT": "1",
             "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
-            "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "4194304",
+            "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "16777216",
         }
-        for base_switched in ("tp3-switched", "tp4-switched"):
-            self.assertEqual(
-                self.recipe["shapes"][base_switched].get("environment"),
-                switched_base_env,
-                base_switched,
-            )
+        self.assertEqual(
+            self.recipe["shapes"]["tp3-switched"].get("environment"),
+            switched_base_env,
+            "tp3-switched",
+        )
+        self.assertEqual(
+            self.recipe["shapes"]["tp4-switched"].get("environment"),
+            {**switched_base_env, "SPARKNET_ROCE_DIRECT_MESH_MB": "416"},
+            "tp4-switched",
+        )
         self.assertEqual(
             self.recipe["shapes"]["tp2-switched"].get("environment"),
             switched_base_env,
             "tp2-switched",
         )
         self.assertEqual(
-            self.recipe["shapes"]["tp2-switched"]["expert_offload"]["global_slots"],
-            9600,
+            recipe.shape_entry(self.recipe, "tp2-switched")["expert_offload"]["global_slots"],
+            10240,
         )
         switched_shapes = (
             "tp2-switched",
@@ -730,24 +736,31 @@ class RecipeTest(unittest.TestCase):
                 else:
                     self.assertNotIn(key, env, (name, key))
         tp4_env = resolved_envs["tp4-switched"]
-        for name in ("tp5-switched", "tp6-switched", "tp7-switched"):
-            self.assertEqual(resolved_envs[name], tp4_env, name)
-        self.assertEqual(
-            resolved_envs["tp8-switched"],
-            {
-                **tp4_env,
-                "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "1048576",
-            },
-            "tp8-switched",
-        )
+        expected_mesh = {
+            "tp5-switched": "640",
+            "tp6-switched": "608",
+            "tp7-switched": "704",
+            "tp8-switched": "800",
+        }
+        for name, mesh_mb in expected_mesh.items():
+            self.assertEqual(
+                resolved_envs[name],
+                {**tp4_env, "SPARKNET_ROCE_DIRECT_MESH_MB": mesh_mb},
+                name,
+            )
         self.assertEqual(resolved_envs["tp3-switched"], tp4_env)
         tp2_resolved = recipe.resolve(self.recipe, "tp2-switched")
         tp2_additional = json.loads(
             tp2_resolved["serve_args"][tp2_resolved["serve_args"].index("--additional-config") + 1]
         )
-        self.assertAlmostEqual(tp2_additional["dead_rows_tau"], 0.30)
+        self.assertAlmostEqual(tp2_additional["dead_rows_tau"], 0.25)
         self.assertEqual(resolved_envs["tp2-switched"]["VLLM_USE_BREAKABLE_CUDAGRAPH"], "1")
-        tp2_diff = {"SPARK_DS41F_DSPARK_DEAD_ROWS_TAU", "VLLM_USE_BREAKABLE_CUDAGRAPH"}
+        tp2_diff = {
+            "SPARK_DS41F_DSPARK_DEAD_ROWS_TAU",
+            "VLLM_USE_BREAKABLE_CUDAGRAPH",
+            "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES",
+            "SPARKNET_ROCE_DIRECT_MESH_MB",
+        }
         self.assertEqual(
             {k: v for k, v in resolved_envs["tp2-switched"].items()
              if not k.startswith("VLLM_DS41_EXPERT_") and k not in tp2_diff},
@@ -1357,7 +1370,9 @@ class OverlayValidationAndDraftsTest(unittest.TestCase):
             self.assertEqual(recipe.capture_problems(arm), ([], []))
 
     def test_kv_offload_renders_transfer_config_and_fails_closed(self):
-        base = recipe.resolve(load("config/cluster.json"), "tp4-ring")
+        promoted = recipe.resolve(load("config/cluster.json"), "tp4-ring")
+        self.assertIn("--kv-transfer-config", promoted["serve_args"])
+        base = recipe.overlay({"extends": {}, "set": {"kv_offload": False}}, promoted)
         self.assertNotIn("--kv-transfer-config", base["serve_args"])
 
         # Enable via overlay with defaults.
@@ -1679,7 +1694,9 @@ class UltraAndLoRARecipeTest(unittest.TestCase):
 
     def test_ultra_preset_in_recipe_shape_and_overlay(self):
         base_recipe = load("config/cluster.json")
-        base_recipe["ultra"] = True
+        self.assertIs(base_recipe["ultra"], True)
+        base_recipe.pop("glp", None)
+        base_recipe.pop("lite", None)
         resolved = recipe.resolve(base_recipe, "tp4-ring")
         self.assertNotIn("ultra", resolved)
         self.assertEqual(resolved["lora"], recipe.DEFAULT_ULTRA_LORA)
@@ -1707,6 +1724,8 @@ class UltraAndLoRARecipeTest(unittest.TestCase):
 
         # Per-shape override can disable or customize ultra.
         per_shape = load("config/cluster.json")
+        per_shape.pop("glp", None)
+        per_shape.pop("lite", None)
         per_shape["ultra"] = True
         per_shape["shapes"]["tp1"]["ultra"] = False
         per_shape["shapes"]["tp3-triangle"]["ultra"] = {
@@ -1799,6 +1818,7 @@ class UltraAndLoRARecipeTest(unittest.TestCase):
         rec = load("config/cluster.json")
         rec["glp"] = self.GLP_BLOCK
         rec["lite"] = True
+        rec.pop("ultra", None)
         base = recipe.resolve(rec, "tp4-ring")
 
         # Cannot set both ultra and lora in the same block.

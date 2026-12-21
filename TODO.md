@@ -134,7 +134,7 @@ before tuning anything on this basis.
 ## Next release
 
 <!-- BEGIN GENERATED: next-release-status -->
-Production is **spark-ds41f-1214** (`manifests/baselines/2026-12-14-spark-ds41f-1214.json`, image `spark-ds41f:1214`), promoted 2026-12-14 on `tp4-ring` ([release record](experiments/2026-10-26-spark-ds41f-candidate/README.md), [suite reference](manifests/suites/2026-12-09-spark-ds41f-1209-tp4/)). `tp3-triangle`'s current qualified reference is **spark-ds41f-1209** ([suite reference](manifests/suites/2026-12-09-spark-ds41f-1209-tp3/)); qualifying `spark-ds41f-1214`'s image on the triangle at its 6,144-token prefill budget is queued once the three-node triangle is cabled (#668).
+Production is **spark-ds41f-1221** (`manifests/baselines/2026-12-21-spark-ds41f-1221.json`, image `spark-ds41f:1221`), promoted 2026-12-21 on `tp4-ring` ([release record](experiments/2026-10-26-spark-ds41f-candidate/README.md), [suite reference](manifests/suites/2026-12-21-spark-ds41f-1221-tp4/)). `tp3-triangle`'s current qualified reference is **spark-ds41f-1209** ([suite reference](manifests/suites/2026-12-09-spark-ds41f-1209-tp3/)); qualifying `spark-ds41f-1221`'s image on the triangle at its 15,456-token prefill budget is queued once the three-node triangle is cabled (#668).
 <!-- END GENERATED: next-release-status -->
 
 Open after `1120`:
@@ -314,25 +314,25 @@ After the two profiler fixes, prioritize the [eight-session replay](#mixed-prefi
 ## Current reference
 
 <!-- BEGIN GENERATED: current-reference -->
-Active baseline manifest: [`manifests/baselines/2026-12-14-spark-ds41f-1214.json`](manifests/baselines/2026-12-14-spark-ds41f-1214.json) (`spark-ds41f-1214`). Releases are judged by the release, single-stream and sampled suites, measured with Sonar (`docs/release-benchmark.md`, `scripts/sonar_table.py`). Current benchmark references are [`manifests/suites/2026-12-09-spark-ds41f-1209-tp4`](manifests/suites/2026-12-09-spark-ds41f-1209-tp4/) for `tp4-ring` and [`manifests/suites/2026-12-09-spark-ds41f-1209-tp3`](manifests/suites/2026-12-09-spark-ds41f-1209-tp3/) for `tp3-triangle`:
+Active baseline manifest: [`manifests/baselines/2026-12-21-spark-ds41f-1221.json`](manifests/baselines/2026-12-21-spark-ds41f-1221.json) (`spark-ds41f-1221`). Releases are judged by the release, single-stream and sampled suites, measured with Sonar (`docs/release-benchmark.md`, `scripts/sonar_table.py`). Current benchmark references are [`manifests/suites/2026-12-21-spark-ds41f-1221-tp4`](manifests/suites/2026-12-21-spark-ds41f-1221-tp4/) for `tp4-ring` and [`manifests/suites/2026-12-09-spark-ds41f-1209-tp3`](manifests/suites/2026-12-09-spark-ds41f-1209-tp3/) for `tp3-triangle`:
 
-| Measure | `tp4-ring` (`spark-ds41f-1209`, 1M, 32 seqs, 16K batch) | `tp3-triangle` (`spark-ds41f-1209`, 1M, 16 seqs, 6K batch) |
+| Measure | `tp4-ring` (`spark-ds41f-1221`, 1M, 32 seqs, 16K batch) | `tp3-triangle` (`spark-ds41f-1209`, 1M, 16 seqs, 6K batch) |
 | --- | ---: | ---: |
-| Decode grid geometric mean (20 TP4 / 15 TP3 shapes) | 18.78 ms | 18.52 ms |
-| Decode `c32`, 32 streams (output tok/s) | 375.5 | — |
-| Decode `c24`, 24 streams (output tok/s) | 330.8 | — |
-| Decode `c16`, 16 streams (output tok/s) | 282.1 | — |
-| Decode `c8`, 8 streams (output tok/s) | 215.1 | 171.8 |
+| Decode grid geometric mean (20 TP4 / 15 TP3 shapes) | 17.95 ms | 18.52 ms |
+| Decode `c32`, 32 streams (output tok/s) | 288.6 | — |
+| Decode `c24`, 24 streams (output tok/s) | 265.5 | — |
+| Decode `c16`, 16 streams (output tok/s) | 242.7 | — |
+| Decode `c8`, 8 streams (output tok/s) | 198.6 | 171.8 |
 | Decode `c4`, 4 streams (output tok/s) | — | 133.2 |
-| Single-stream `c1` (output tok/s) | 90.1 | 71.5 |
-| Sampled `c32` / `c16` / `c8` / `c1` (`temp=1.0`, output tok/s) | 370.6 / 277.3 / 211.0 / 88.5 | — / 219.9 / 168.8 / 69.3 |
-| Poisson arrivals (0.7 / 1.0 TP4 or 0.42 TP3 req/s, output tok/s) | 180.2 / 254.1 | 119.7 |
-| Source-text prefill 32K (tok/s) | 9,702 | 7,523 |
-| Prefill 131K (tok/s) | 10,221 | 7,720 |
-| Prefill 262K (tok/s) | 10,227 | 7,686 |
-| Prefill 524K (TP4) / 500K (TP3) (tok/s) | 10,044 | 7,542 |
-| Prefill 1M (tok/s) | 9,671 | 7,259 |
-| Short-request TTFT p50 during 131K prefill (3 / 11 / 23 TP4 or 3 / 6 TP3 streams) | 1.58 s / 1.32 s / 1.32 s | 0.80 s / 0.58 s |
+| Single-stream `c1` (output tok/s) | 90.0 | 71.5 |
+| Sampled `c32` / `c16` / `c8` / `c1` (`temp=1.0`, output tok/s) | 283.8 / 235.9 / 194.5 / 85.9 | — / 219.9 / 168.8 / 69.3 |
+| Poisson arrivals (0.7 / 1.0 TP4 or 0.42 TP3 req/s, output tok/s) | 179.9 / 255.2 | 119.7 |
+| Source-text prefill 32K (tok/s) | 14,060 | 7,523 |
+| Prefill 131K (tok/s) | 15,230 | 7,720 |
+| Prefill 262K (tok/s) | 15,199 | 7,686 |
+| Prefill 524K (TP4) / 500K (TP3) (tok/s) | 14,926 | 7,542 |
+| Prefill 1M (tok/s) | 14,227 | 7,259 |
+| Short-request TTFT p50 during 131K prefill (3 / 11 / 23 TP4 or 3 / 6 TP3 streams) | 0.58 s / 0.70 s / 0.75 s | 0.80 s / 0.58 s |
 <!-- END GENERATED: current-reference -->
 
 A step-time saving is a fixed cost per step. At one stream it converts almost

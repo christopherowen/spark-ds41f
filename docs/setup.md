@@ -712,11 +712,12 @@ batches:
    `"speculative": {"draft_quantization": true}`.
 4. **`deepseek-v4.1-flash-ultra`** *(optional `lora` / `ultra` block)* — per-request rank-16
    `TinyERC2` LoRA adapter (`JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2`, revision
-   `a239f1e9c2841664d6d1b642da9c42e88a234e41`):
+   `51d564197d509291d07c404eba56d9143664ee7b`, sha256
+   `7ba2fd567fc7762c1901c3928c497668542931a5713c1f4b2b6ed0a77693b1a1`):
 
    ```sh
    hf download JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2 \
-     --revision a239f1e9c2841664d6d1b642da9c42e88a234e41
+     --revision 51d564197d509291d07c404eba56d9143664ee7b
    ```
 
 `bin/spark doctor --download` fetches and verifies the checkpoint plus both optional

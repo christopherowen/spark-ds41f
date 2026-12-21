@@ -9,6 +9,9 @@
       "/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/8108c1f477ea07125394e8be834696f6f9b13cfe",
       "--served-model-name",
       "deepseek-v4.1-flash",
+      "deepseek-v4.1-flash-weightless",
+      "deepseek-v4.1-flash-lite",
+      "deepseek-v4.1-flash-ultra",
       "--host",
       "0.0.0.0",
       "--port",
@@ -36,7 +39,7 @@
       "--gpu-memory-utilization",
       "0.82",
       "--max-num-batched-tokens",
-      "16384",
+      "18624",
       "--kv-cache-memory-bytes",
       "17716740096",
       "--max-cudagraph-capture-size",
@@ -62,7 +65,7 @@
       "--prefix-cache-retention-interval",
       "8192",
       "--long-prefill-token-threshold",
-      "16192",
+      "18432",
       "--async-scheduling",
       "--reasoning-parser",
       "deepseek_v41",
@@ -86,7 +89,9 @@
       "--renderer-num-workers",
       "8",
       "--additional-config",
-      "{\"ced\":{\"prefix_extend\":false,\"replay_window\":128},\"dead_rows_tau\":0.2,\"display_carveout_weights\":false,\"l2_prefetch\":{\"enabled\":true,\"ffn_mb\":12,\"grid\":2,\"next_mb\":12,\"wo_bands\":\"17-32=10\",\"wo_mb\":15},\"scheduler\":{\"idle_burst_coalesce_ms\":20,\"idle_burst_quiet_ms\":0.4,\"late_admission_layer\":30},\"sink\":{\"enabled\":true}}"
+      "{\"ced\":{\"prefix_extend\":true,\"replay_window\":128},\"dead_rows_tau\":0.2,\"display_carveout_weights\":false,\"draft_quantization\":true,\"l2_prefetch\":{\"enabled\":true,\"ffn_mb\":12,\"grid\":4,\"next_mb\":12,\"wo_bands\":\"17-32=10\",\"wo_mb\":15},\"lite\":{\"dead_rows_tau\":true,\"enabled\":true,\"gcouple_scale\":true,\"generation_defaults\":{\"temperature\":0.0},\"moe\":true,\"reasoning_effort\":\"low\",\"relax_acceptance\":true,\"served_model_name\":\"deepseek-v4.1-flash-lite\",\"thinking_token_budget\":512},\"scheduler\":{\"idle_burst_coalesce_ms\":20,\"idle_burst_quiet_ms\":0.4,\"late_admission_layer\":30,\"prefill_layer_segments\":{\"boundaries\":[2,5,8,11,14,17,20],\"enabled\":true,\"max_interleave_steps\":1,\"min_tokens\":4096}},\"sink\":{\"bos_cos_threshold\":0.7,\"enabled\":true,\"low_threshold\":40000.0,\"threshold\":70000.0}}",
+      "--kv-transfer-config",
+      "{\"kv_connector\":\"SparkNVMeKVConnector\",\"kv_connector_extra_config\":{\"min_offload_tokens\":4096,\"nvme_capacity_gb\":64,\"nvme_defer_stores_during_expert_io\":true,\"nvme_eviction_policy\":\"leaf_first\",\"nvme_ring_dir\":\"/cache/ds41_kv_nvme\",\"spec_module_path\":\"spark_ds41.kv_offload.spec\",\"spec_name\":\"SparkNVMeOffloadingSpec\"},\"kv_connector_module_path\":\"spark_ds41.kv_offload.connector\",\"kv_load_failure_policy\":\"recompute\",\"kv_role\":\"kv_both\"}"
     ],
     "deployment": {
       "ready_url": "http://127.0.0.1:8001/v1/models"

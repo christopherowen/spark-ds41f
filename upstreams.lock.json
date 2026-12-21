@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-12-14",
-  "generated_from_baseline": "2026-12-14-spark-ds41f-1214",
+  "captured_at": "2026-12-21",
+  "generated_from_baseline": "2026-12-21-spark-ds41f-1221",
   "sources": {
     "vllm": {
       "kind": "git",
@@ -10,13 +10,14 @@
       "tracking_ref": "refs/heads/main",
       "revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
       "revision_url": "https://github.com/vllm-project/vllm/commit/f07ca06331e194be6b7ef56504f38a0f258535ee",
-      "role": "serving source: canonical vllm-project/vllm at CUDA 13.5 nightly f07ca06331e1 (v0.35.0 superset) with 24 thin integration seam patches; Spark runtime code lives in packages/spark_ds41",
-      "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-83/vllm/series",
+      "role": "serving source: canonical vllm-project/vllm at CUDA 13.5 nightly f07ca06331e1 (v0.35.0 superset) with 44 thin integration seam patches; Spark runtime code lives in packages/spark_ds41",
+      "patch_series": "experiments/2026-12-18-tilelang-prefill/vllm/series",
       "prebuilt_native": true,
-      "patch_count": 24,
-      "patch_head": "596a7f5a16e8106e23e978ea86c2fafc021f5857",
-      "expected_tree": "4b234236702cb607293b7613234dc31927a754f3",
-      "patchset_sha256": "e862c22ae7aaa674f041b6a8824a808dd3a7f935778cbac3f8061fc7cee74318"
+      "patch_count": 44,
+      "patchset_sha256": "edc3995cc29245f5c9744d90930dacf533ff039b5e020582b6553ef3d1f4e3d0",
+      "patch_head": "1d2eabf5f387a5524505feb0e0aca2fde49d378e",
+      "expected_tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008",
+      "tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008"
     },
     "vllm_base_image": {
       "kind": "oci",
@@ -30,11 +31,11 @@
       "kind": "local",
       "path": "packages/spark_ds41",
       "version": "0.1.0",
-      "expected_tree": "7ba33681207a315e07f04cf5c46897880a66fdd52bc98314350d59d88ac02f7b",
+      "expected_tree": "52cdb5433360d3c73891611b2534dd114f3f1d000a28fce19bd2c3022c2d656f",
       "role": "standalone Spark DS4.1 runtime wheel (TileLang kernels, DSpark, direct io_uring loader, O13 pool, display carve-out, GLP, scheduler, sampling)",
       "upstream": "https://github.com/christopherowen/spark-ds41f.git",
-      "tree_digest": "7ba33681207a315e07f04cf5c46897880a66fdd52bc98314350d59d88ac02f7b",
-      "tree": "7ba33681207a315e07f04cf5c46897880a66fdd52bc98314350d59d88ac02f7b"
+      "tree_digest": "811ee7405e37ba02d2b2ca1d23d22e4ff2a096923d2cba16c243be1757855d6f",
+      "tree": "811ee7405e37ba02d2b2ca1d23d22e4ff2a096923d2cba16c243be1757855d6f"
     },
     "nccl": {
       "kind": "git",
@@ -66,29 +67,30 @@
       "tracking_ref": "refs/tags/v0.1.16",
       "revision": "640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
       "revision_url": "https://github.com/tile-ai/tilelang/commit/640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
-      "version": "0.1.16+snapshot.b3c346747ec63de0886d906edb2b761e77de68b9",
+      "version": "0.1.16+snapshot.1e7d47837dc5bf181377bfacafa17f873293ffd0",
       "submodules": true,
-      "role": "TileLang v0.1.16 (640fdcae3cd9) with 13 local SM120/SM121/prepare/IKET/sync patches (0001..0012 plus 0013 warp-specialized cp.async mbarrier double-arrive fix) and 0014 snapshot VERSION namespace",
-      "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-83/tilelang/series",
-      "patch_count": 14,
-      "expected_tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
-      "patchset_sha256": "f43b01d298c3e5d2ab7312c691977ad8dc3262c3cfd960981c114997f1cb0980",
-      "patch_head": "04c7647a40f100074d48f6926c676f8d1e6b58fd"
+      "role": "TileLang v0.1.16 (640fdcae3cd9) with 20 functional patches (0001..0014, 0016..0021 including synchronous mbarrier.arrive for WS SIMT/sync producers) and 0015 snapshot VERSION namespace",
+      "patch_series": "experiments/2026-12-18-tilelang-prefill/tilelang/series",
+      "patch_count": 21,
+      "expected_tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
+      "patchset_sha256": "d3e7b69311e62eb6dbdef64306b0640fbee87aa40e5dcb3e903d795bf6b6116e",
+      "patch_head": "a68050d3c5ebde2ac4645f637e186323ae8bf781"
     },
     "sparknet": {
       "kind": "git",
       "upstream": "https://github.com/christopherowen/dgx-spark-networking.git",
       "contribution_remote": null,
-      "tracking_ref": "refs/tags/v0.6.0",
-      "revision": "b01f350d061a6434c2186df73fa568ab4a9e4aa0",
-      "revision_url": "https://github.com/christopherowen/dgx-spark-networking/commit/b01f350d061a6434c2186df73fa568ab4a9e4aa0",
-      "version": "0.6.0",
-      "role": "sparknet 0.6.0 with event-driven futex RoCE proxy parking and host wake-on-work (0.0 idle wakeups/s; active RDMA path untouched)",
-      "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-83/sparknet/series",
-      "patch_count": 2,
-      "patch_head": "fb9d648dc2fc0695a71a871a06bcd9b58ea1a825",
-      "expected_tree": "515b443891a95eed8dad98b58ec87005c45ecd34",
-      "patchset_sha256": "f67a9ac840abb93c7ebbac5c1d8bab8850c14a54c35efe928866c0ab0b5da01b"
+      "tracking_ref": "refs/heads/main",
+      "revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
+      "revision_url": "https://github.com/christopherowen/dgx-spark-networking/commit/6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
+      "version": "0.9.4",
+      "role": "sparknet 0.9.4 + 5 patches (switched/TP8 inline-828 & cyclic DirectMesh; capture-invariant direct RDMA handle, anygrid atomicInc, single-CTA system fence, and 128ns poll backoff)",
+      "patch_series": "experiments/2026-12-18-tilelang-prefill/sparknet/series",
+      "expected_tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
+      "patch_head": "30c876bbd0403f310c86e67d082d5c5c52836a13",
+      "patch_count": 5,
+      "patchset_sha256": "1b20319ae609ad306dd2879aa94974a1cec866554070bd658e5cacbb67dd8ba3",
+      "tree": "252987a9963576dc3f83dd6deb49fadb2b75361b"
     }
   },
   "references": {
@@ -398,6 +400,6 @@
       "role": "CuTe DSL kernels and RoCE transport this deployment ran until 1120; DS4.1 kernel, collective and memory ideas, not a build source"
     }
   },
-  "source_manifest": "manifests/sources/2026-12-14-spark-ds41f-1214-source.json",
-  "updated_at": "2026-12-14"
+  "source_manifest": "experiments/2026-12-18-tilelang-prefill/source-manifest.json",
+  "updated_at": "2026-12-18"
 }
