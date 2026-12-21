@@ -836,7 +836,9 @@ class PlanProblemsTest(unittest.TestCase):
         self.assertNotIn("--corpus", benches[3]["argv"])
         self.assertEqual(benches[3]["telemetry_out"], "results/private/determinism/s/suite-base-single-stream")
         tables = [s for s in steps if s["kind"] == "table"]
-        self.assertEqual([t["argv"][1] for t in tables], ["s", "s-single-stream"])
+        self.assertEqual([t["argv"][:3] for t in tables],
+                         [["scripts/sonar_table.py", "--report-only", "s"],
+                          ["scripts/sonar_table.py", "--report-only", "s-single-stream"]])
         self.assertEqual([t["out"] for t in tables],
                          ["results/private/lab/s-table.txt", "results/private/lab/s-single-stream-table.txt"])
 

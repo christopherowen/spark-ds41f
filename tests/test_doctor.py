@@ -1852,6 +1852,14 @@ class QualifiedRecipeProblemsTest(unittest.TestCase):
         warnings = spark.qualified_recipe_problems(wrong_tp4_v070, self._nodes("tp4-ring"), v070_lock)
         self.assertTrue(any("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES='4194304', expected qualified '16777216'" in w for w in warnings))
 
+        # Overlay profile extending the promoted baseline with an experiment upstreams_config
+        # and a non-shape stem (e.g. candidate.json) resolves the promoted shape reference.
+        cand_lock = spark.read_json("experiments/2026-12-21-1221-stabilization/upstreams.lock.json")
+        cand_tp4 = spark.read_cluster("experiments/2026-12-21-1221-stabilization/candidate.json")
+        self.assertEqual(spark.qualified_recipe_problems(cand_tp4, self._nodes("tp4-ring"), cand_lock), [])
+        cand_dev_tp4 = spark.read_cluster("experiments/2026-12-21-1221-stabilization/candidate-dev.json")
+        self.assertEqual(spark.qualified_recipe_problems(cand_dev_tp4, self._nodes("tp4-ring"), cand_lock), [])
+
     def test_profiler_arm_is_not_serve_args_drift(self) -> None:
         import copy
 

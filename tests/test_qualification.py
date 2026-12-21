@@ -80,3 +80,7 @@ class QualificationTest(unittest.TestCase):
             receipt["steps"][0]["exit"] = 1
             (path / "suite.json").write_text(json.dumps(receipt))
             self.assertTrue(any("failed or skipped" in problem for problem in errors()))
+
+
+if __name__ == "__main__":
+    unittest.main()

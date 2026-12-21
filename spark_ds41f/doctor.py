@@ -368,6 +368,9 @@ def _qualified_reference(cluster: dict, shape: str, stem: str) -> dict | None:
             ref_rel = parent / f"{candidate_stem}.json"
             if (ROOT / ref_rel).is_file():
                 return read_cluster(str(ref_rel))
+        prod = read_json(DEFAULT_CLUSTER_CONFIG)
+        if shape in prod.get("shapes", {}) and cluster.get("promoted_baseline") == prod.get("promoted_baseline"):
+            return cluster_recipe.resolve(prod, shape)
         return None
     prod = read_json(DEFAULT_CLUSTER_CONFIG)
     if (
