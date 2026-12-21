@@ -276,79 +276,45 @@ static unsigned ple_prepare_wave(reader_t *reader, unsigned free_count, size_t *
     return prepared;
 }
 
-/* Batched single-ring execution on the reader's primary ring (used for decode
- * and small steps < PLE_PAR_MIN_JOBS, or as fallback if helper rings fail). */
+/* Streaming single-ring execution on the reader's primary ring (used for decode
+ * and steps < PLE_PAR_MIN_JOBS, or as fallback if helper rings fail): submits
+ * the full wave on pre-registered fixed files and wakes on each ready CQE batch
+ * so row scatter overlaps in-flight NVMe DMA. */
 static void ple_uring_run_single(reader_t *reader) {
     unsigned outstanding = 0;
     size_t next = 0;
-    const unsigned batch_wait = reader->plan.job_count >= 64 ? 32u : 1u;
     for (unsigned i = 0; i < reader->slots_count; i++) reader->free_slots[i] = i;
-    unsigned prepared = ple_prepare_wave(reader, reader->slots_count, &next);
-    while (outstanding + prepared > 0) {
-        if (reader->poisoned || reader->plan.failure.message[0]) {
-            /* Do not submit new SQEs after an error; drain remaining outstanding CQEs. */
-            prepared = 0;
-            if (!outstanding) break;
-            struct io_uring_cqe *cqe = NULL;
-            int r = io_uring_wait_cqe(&reader->ring, &cqe);
-            if (r < 0) {
-                if (r != -EINTR && r != -EAGAIN) {
-                    ple_error(reader, "io_uring completion wait", -r);
-                    reader->poisoned = true;
-                }
-                continue;
+    ple_flush(reader, ple_prepare_wave(reader, reader->slots_count, &next), &outstanding);
+    while (outstanding) {
+        struct io_uring_cqe *cqe = NULL;
+        /* wait/peek do not submit pending SQEs when draining a failed submit. */
+        int result = io_uring_wait_cqe(&reader->ring, &cqe);
+        if (result < 0) {
+            if (result != -EINTR && result != -EAGAIN) {
+                ple_error(reader, "io_uring completion wait", -result);
+                reader->poisoned = true;
             }
-        } else {
-            unsigned inflight = outstanding + prepared;
-            unsigned wait_n = batch_wait < inflight ? batch_wait : inflight;
-            if (wait_n < 1u) wait_n = 1u;
-            if (prepared > 0 || wait_n > 1u) {
-                reader->plan.submit_calls++;
-                int r = io_uring_submit_and_wait(&reader->ring, wait_n);
-                if (r < 0) {
-                    if (r == -EINTR || r == -EAGAIN) continue;
-                    ple_error(reader, "io_uring submit", -r);
-                    reader->poisoned = true;
-                    prepared = 0;
-                    continue;
-                }
-                outstanding += (unsigned)r;
-                if ((unsigned)r <= prepared) prepared -= (unsigned)r;
-                else prepared = 0;
-                /* If short submit left SQEs pending, flush them before waiting again. */
-                if (prepared > 0) {
-                    ple_flush(reader, prepared, &outstanding);
-                    prepared = 0;
-                }
-            } else {
-                struct io_uring_cqe *cqe = NULL;
-                int r = io_uring_wait_cqe(&reader->ring, &cqe);
-                if (r < 0) {
-                    if (r != -EINTR && r != -EAGAIN) {
-                        ple_error(reader, "io_uring completion wait", -r);
-                        reader->poisoned = true;
-                    }
-                    continue;
-                }
-            }
+            continue;
         }
         unsigned seen = 0, free_count = 0, continued = 0, head;
-        struct io_uring_cqe *cqe = NULL;
         io_uring_for_each_cqe(&reader->ring, head, cqe) {
             unsigned slot = (unsigned)io_uring_cqe_get_data64(cqe);
             int status = cqe->res;
             seen++;
-            if (outstanding) outstanding--;
+            outstanding--;
             if (ple_complete(reader, slot, status, &continued))
                 reader->free_slots[free_count++] = slot;
             if (!outstanding) break;
         }
         io_uring_cq_advance(&reader->ring, seen);
-        prepared += continued;
+        /* Do not prepare refill SQEs until every collected completion has been
+         * checked. An I/O error therefore leaves no speculative refill entries. */
+        unsigned prepared = continued;
         if (!reader->plan.failure.message[0] && !reader->poisoned &&
             next < reader->plan.job_count) {
             prepared += ple_prepare_wave(reader, free_count, &next);
         }
+        ple_flush(reader, prepared, &outstanding);
     }
     if (reader->poisoned) {
         io_uring_queue_exit(&reader->ring);
@@ -356,16 +322,17 @@ static void ple_uring_run_single(reader_t *reader) {
     }
 }
 
-/* --- Parallel multi-ring io_uring pool for multi-stream decode & prefill ------
+/* --- Parallel multi-ring io_uring pool for large prefill miss bursts ---------
  * On Gen5 x4 NVMe, one CPU core saturates around ~660-770K random 4 KiB IOPS
  * (130-150 ms per 16K cold prefill layer), whereas 4 threads with per-thread
  * SINGLE_ISSUER|DEFER_TASKRUN rings reach ~1.5M IOPS (~65 ms/layer, 2.3x).
- * Initialized lazily on the first step with >= PLE_PAR_MIN_JOBS so c1 decode
- * and tiny unit tests spawn zero extra threads and allocate zero buffers. */
+ * Initialized lazily on the first step with >= PLE_PAR_MIN_JOBS (4 lanes x 512
+ * jobs/lane, where IOSQE_FIXED_FILE registration activates) so c1..c64 decode
+ * stays on the zero-contention pre-registered primary ring. */
 #define PLE_PAR_LANES 4u
 #define PLE_PAR_HELPERS (PLE_PAR_LANES - 1u)
 #define PLE_PAR_QD 256u
-#define PLE_PAR_MIN_JOBS 64u
+#define PLE_PAR_MIN_JOBS 2048u
 
 typedef struct {
     struct io_uring ring;
@@ -1430,10 +1397,6 @@ static PyObject *py_reader(PyObject *self, PyObject *args) {
     }
     for (unsigned i = 0; i < reader->slots_count; i++)
         reader->slots[i].buffer = reader->buffers + (size_t)i * PLE_READ_MAX;
-#ifdef IORING_SETUP_COOP_TASKRUN
-    error = io_uring_queue_init(reader->slots_count, &reader->ring, IORING_SETUP_COOP_TASKRUN);
-    if (error < 0)
-#endif
     error = io_uring_queue_init(reader->slots_count, &reader->ring, 0);
     if (error < 0) {
         release(reader);

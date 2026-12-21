@@ -1,0 +1,19 @@
+{
+  "notes": "Single-ring streaming Disk-Engram decode io_uring candidate (PLE_PAR_MIN_JOBS=2048, flags=0 primary ring) on tp4-ring over spark-ds41f-1221.",
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp4-ring"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-21-engram-decode-ring/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-engram-decode-ring-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "a2802b8a667df7666fa0a282f9777bffb61183bd6204b5a52c87045dec9dc630",
+        "local.spark-ds41f.vllm.tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008",
+        "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
+        "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b"
+      }
+    }
+  }
+}
