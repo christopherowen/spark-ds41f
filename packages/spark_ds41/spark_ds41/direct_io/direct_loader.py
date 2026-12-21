@@ -1248,22 +1248,33 @@ def bind_weight_arena(
     return arena
 
 
-def _sync_tp_after_direct_weight_load() -> None:
+def _sync_tp_after_direct_weight_load(error: str | None = None) -> None:
     """Align TP ranks over the CPU/Gloo group after ``O_DIRECT`` weight I/O so
     heterogeneous NVMe read speeds across nodes never burn fail-closed RDMA
     collective timeouts during ``process_weights_after_loading`` (e.g.
-    ``Engram.wkv.gather_sp_shards``)."""
+    ``Engram.wkv.gather_sp_shards``). Exchanges per-rank error status so a rank
+    that fails during weight I/O releases its peers immediately instead of
+    stranding them on a one-sided barrier."""
     import torch.distributed as dist
     from vllm.distributed import get_tp_group, model_parallel_is_initialized
 
     if not model_parallel_is_initialized() or not dist.is_initialized():
         return
     tp_group = get_tp_group()
-    if getattr(tp_group, "world_size", 1) <= 1:
+    world_size = int(getattr(tp_group, "world_size", 1) or 1)
+    if world_size <= 1:
         return
     cpu_group = getattr(tp_group, "cpu_group", None)
-    if cpu_group is not None:
-        dist.barrier(group=cpu_group)
+    if cpu_group is None:
+        return
+    outcomes: list[str | None] = [None] * world_size
+    dist.all_gather_object(outcomes, error, group=cpu_group)
+    if error is None:
+        failures = [f"rank {idx}: {msg}" for idx, msg in enumerate(outcomes) if msg]
+        if failures:
+            raise RuntimeError(
+                "peer TP rank failed during direct weight load: " + "; ".join(failures)
+            )
 
 
 class DirectModelLoader(DefaultModelLoader):
@@ -1467,17 +1478,22 @@ class DirectModelLoader(DefaultModelLoader):
         try:
             self._init_ep_weight_filter(model, model_config)
             self._init_mm_encoder_only_weight_filter(model, model_config)
-            loaded_weights = model.load_weights(
-                self.get_all_weights(model_config, model)
-            )
-            finish_weight_transfers()
+            try:
+                loaded_weights = model.load_weights(
+                    self.get_all_weights(model_config, model)
+                )
+                finish_weight_transfers()
+            except BaseException as exc:
+                if not isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                    _sync_tp_after_direct_weight_load(f"{type(exc).__name__}: {exc}")
+                raise
             self.counter_after_loading_weights = time.perf_counter()
             logger.info_once(
                 "Loading weights took %.2f seconds",
                 self.counter_after_loading_weights
                 - self.counter_before_loading_weights,
             )
-            _sync_tp_after_direct_weight_load()
+            _sync_tp_after_direct_weight_load(None)
             default_enable_weights_track = (
                 model_config.quantization is None and loaded_weights is not None
             )
