@@ -469,6 +469,11 @@ class DeepseekV41ModelState(DefaultModelState):
         if slot_map is not None:
             old_slot = slot_map.pop(req_id, None)
             if old_slot is not None:
+                if getattr(self, "lite_requests", None) is not None and 0 <= old_slot < len(
+                    self.lite_requests.np
+                ):
+                    self.lite_requests.np[old_slot] = 0
+                    self._lite_requests_dirty = True
                 self._lite_auto_budget_slots.discard(old_slot)
                 self._lite_budget_pulse_steps.pop(old_slot, None)
                 self._lite_budget_done_slots.discard(old_slot)
@@ -477,6 +482,14 @@ class DeepseekV41ModelState(DefaultModelState):
         )
         if callable(clear_paused):
             clear_paused((req_id,))
+
+    def sync_lite_requests_device(self) -> None:
+        """Flush dirty ``lite_requests`` host flags to UVA before coupled or MoE device reads."""
+        if getattr(self, "lite_requests", None) is not None and getattr(
+            self, "_lite_requests_dirty", False
+        ):
+            self.lite_requests.copy_to_uva()
+            self._lite_requests_dirty = False
 
     def compacts_short_queries(self, batch) -> bool:
         """Whether CED compacts a request whose chunk fits the graphs' query bound
@@ -848,11 +861,7 @@ class DeepseekV41ModelState(DefaultModelState):
                 if dirty_len > 0:
                     self.steering.rows[:dirty_len].zero_()
                     self._steering_rows_dirty_len = 0
-        if getattr(self, "lite_requests", None) is not None and getattr(
-            self, "_lite_requests_dirty", False
-        ):
-            self.lite_requests.copy_to_uva()
-            self._lite_requests_dirty = False
+        self.sync_lite_requests_device()
         if getattr(self, "lite_moe", None) is not None:
             num_reqs = input_batch.num_reqs
             num_tokens_padded = input_batch.num_tokens_after_padding

@@ -1248,6 +1248,24 @@ def bind_weight_arena(
     return arena
 
 
+def _sync_tp_after_direct_weight_load() -> None:
+    """Align TP ranks over the CPU/Gloo group after ``O_DIRECT`` weight I/O so
+    heterogeneous NVMe read speeds across nodes never burn fail-closed RDMA
+    collective timeouts during ``process_weights_after_loading`` (e.g.
+    ``Engram.wkv.gather_sp_shards``)."""
+    import torch.distributed as dist
+    from vllm.distributed import get_tp_group, model_parallel_is_initialized
+
+    if not model_parallel_is_initialized() or not dist.is_initialized():
+        return
+    tp_group = get_tp_group()
+    if getattr(tp_group, "world_size", 1) <= 1:
+        return
+    cpu_group = getattr(tp_group, "cpu_group", None)
+    if cpu_group is not None:
+        dist.barrier(group=cpu_group)
+
+
 class DirectModelLoader(DefaultModelLoader):
     """Route checkpoint views through an asynchronous O_DIRECT read ring."""
 
@@ -1459,6 +1477,7 @@ class DirectModelLoader(DefaultModelLoader):
                 self.counter_after_loading_weights
                 - self.counter_before_loading_weights,
             )
+            _sync_tp_after_direct_weight_load()
             default_enable_weights_track = (
                 model_config.quantization is None and loaded_weights is not None
             )

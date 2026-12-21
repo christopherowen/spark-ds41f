@@ -1255,14 +1255,18 @@ class LiteKernelReferenceAndIsolationTest(unittest.TestCase):
                 shard_indices=SimpleNamespace(org_vocab_start_index=0, num_org_elements=32)
             )
             verify_runner._language_model = lambda: SimpleNamespace(lm_head=fake_head)
-            verify_runner.model_state = SimpleNamespace(
-                _lite_cfg=lite.get_lite_config(),
-                lite_requests=SimpleNamespace(
-                    np=np.array([1, 1], dtype=np.int32),
-                    gpu=torch.tensor([1, 1], dtype=torch.int32),
-                ),
-                sync_lite_requests_device=lambda: None,
+            from spark_ds41.model.model_state import DeepseekV41ModelState
+
+            real_ms = object.__new__(DeepseekV41ModelState)
+            real_ms._lite_cfg = lite.get_lite_config()
+            real_ms._lite_requests_dirty = True
+            copy_calls = []
+            real_ms.lite_requests = SimpleNamespace(
+                np=np.array([1, 1], dtype=np.int32),
+                gpu=torch.tensor([1, 1], dtype=torch.int32),
+                copy_to_uva=lambda: copy_calls.append(1),
             )
+            verify_runner.model_state = real_ms
             for idx_arr, n_reqs in (
                 (np.array([0], dtype=np.int32), 1),
                 (np.array([0, 1], dtype=np.int32), 2),
@@ -1324,6 +1328,8 @@ class LiteKernelReferenceAndIsolationTest(unittest.TestCase):
                     out = verify_runner._verify_coupled(hs, v_batch, sink_flags=sink_flags)
                 self.assertIsNotNone(out.sink_alternates)
                 self.assertEqual(tuple(out.sink_alternates.tokens.shape), (n_reqs, 0))
+            self.assertEqual(len(copy_calls), 1)
+            self.assertFalse(real_ms._lite_requests_dirty)
 
             # 3. Verify _batch_verifies_coupled enables lossless Coupled Gumbel-Max
             # (scale=1.0, CERT=2, relax=False) for stock T > 0 batches while keeping
@@ -1498,6 +1504,87 @@ class LiteVllmSeamTest(unittest.TestCase):
         self.assertNotEqual(lite_keys, salted_keys)
         # Only block 0 needs the extra key (chaining isolates every subsequent block).
         self.assertEqual(generate_block_hash_extra_keys(lite_req, 16, 32, 0), (None, 0))
+
+    @unittest.skipUnless(
+        HAS_VLLM and torch is not None and torch.cuda.is_available(),
+        "requires CUDA + TileLang runtime",
+    )
+    def test_model_state_sync_lite_requests_device_and_remove_clears_slot(self) -> None:
+        from spark_ds41.model.model_state import DeepseekV41ModelState
+
+        ms = object.__new__(DeepseekV41ModelState)
+        flushes: list[np.ndarray] = []
+        arr = np.array([0, 1, 0, 0], dtype=np.int32)
+        ms.lite_requests = SimpleNamespace(
+            np=arr,
+            gpu=torch.from_numpy(arr.copy()),
+            copy_to_uva=lambda: flushes.append(arr.copy()),
+        )
+        ms._lite_requests_dirty = True
+        ms._prefill_tokens = {}
+        ms._ced_prompt_logprobs = set()
+        ms._ced_prefix_start = {}
+        ms._ced_recovery_prompt_end = {}
+        ms._prefetched_engram_ids = None
+        ms._steered_req_ids = set()
+        ms._lora_req_ids = set()
+        ms._lite_req_ids = {"req-lite"}
+        ms._lite_req_id_to_slot = {"req-lite": 1}
+        ms._lite_auto_budget_slots = {1}
+        ms._lite_budget_pulse_steps = {1: 3}
+        ms._lite_budget_done_slots = {1}
+        ms.prompt_embeds_state = None
+        ms.model = None
+
+        ms.sync_lite_requests_device()
+        self.assertEqual(len(flushes), 1)
+        self.assertEqual(flushes[-1].tolist(), [0, 1, 0, 0])
+        self.assertFalse(ms._lite_requests_dirty)
+
+        # Clean second call is a no-op.
+        ms.sync_lite_requests_device()
+        self.assertEqual(len(flushes), 1)
+
+        # Removing the lite request zeroes its slot and marks lite_requests dirty for the next sync.
+        ms.remove_request("req-lite")
+        self.assertEqual(int(ms.lite_requests.np[1]), 0)
+        self.assertTrue(ms._lite_requests_dirty)
+        ms.sync_lite_requests_device()
+        self.assertEqual(len(flushes), 2)
+        self.assertEqual(flushes[-1].tolist(), [0, 0, 0, 0])
+        self.assertFalse(ms._lite_requests_dirty)
+
+    def test_direct_loader_sync_tp_after_direct_weight_load(self) -> None:
+        from unittest.mock import patch
+
+        from spark_ds41.direct_io.direct_loader import _sync_tp_after_direct_weight_load
+
+        barriers: list[object] = []
+        sentinel_cpu_group = object()
+        with (
+            patch("vllm.distributed.model_parallel_is_initialized", return_value=True),
+            patch("torch.distributed.is_initialized", return_value=True),
+            patch(
+                "vllm.distributed.get_tp_group",
+                return_value=SimpleNamespace(world_size=3, cpu_group=sentinel_cpu_group),
+            ),
+            patch("torch.distributed.barrier", side_effect=lambda group=None: barriers.append(group)),
+        ):
+            _sync_tp_after_direct_weight_load()
+        self.assertEqual(barriers, [sentinel_cpu_group])
+
+        barriers.clear()
+        with (
+            patch("vllm.distributed.model_parallel_is_initialized", return_value=True),
+            patch("torch.distributed.is_initialized", return_value=True),
+            patch(
+                "vllm.distributed.get_tp_group",
+                return_value=SimpleNamespace(world_size=1, cpu_group=sentinel_cpu_group),
+            ),
+            patch("torch.distributed.barrier", side_effect=lambda group=None: barriers.append(group)),
+        ):
+            _sync_tp_after_direct_weight_load()
+        self.assertEqual(barriers, [])
 
 
 @unittest.skipUnless(
