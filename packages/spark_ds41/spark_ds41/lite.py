@@ -84,6 +84,10 @@ def _is_finite_number(value: Any) -> bool:
     )
 
 
+_DEFAULT_DEAD_ROWS_TAU = 0.30
+_DEFAULT_GCOUPLE_SCALE = 0.8
+
+
 @dataclass(frozen=True, slots=True)
 class LiteSpeculativeConfig:
     relax_acceptance: bool = True
@@ -91,8 +95,8 @@ class LiteSpeculativeConfig:
     relax_max_gap: float = 0.75
     think_relax_max_gap: float = 0.35
     anti_repeat_window: int = 512
-    dead_rows_tau: float | None = 0.30
-    gcouple_scale: float | None = 0.8
+    dead_rows_tau: float | None = _DEFAULT_DEAD_ROWS_TAU
+    gcouple_scale: float | None = _DEFAULT_GCOUPLE_SCALE
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,7 +176,7 @@ def _parse_dead_rows_tau_value(raw_tau: Any, field: str) -> float | None:
     if raw_tau is None or raw_tau is False:
         return None
     if raw_tau is True:
-        return LiteSpeculativeConfig.dead_rows_tau
+        return _DEFAULT_DEAD_ROWS_TAU
     if not _is_finite_number(raw_tau) or float(raw_tau) < 0.0:
         raise ValueError(f"{field} must be a boolean, >= 0, or null, got {raw_tau!r}")
     tau_val = float(raw_tau)
@@ -183,7 +187,7 @@ def _parse_gcouple_scale_value(raw_gc: Any, field: str) -> float | None:
     if raw_gc is None or raw_gc is False:
         return None
     if raw_gc is True:
-        return LiteSpeculativeConfig.gcouple_scale
+        return _DEFAULT_GCOUPLE_SCALE
     if not _is_finite_number(raw_gc) or not (0.0 <= float(raw_gc) <= 2.0):
         raise ValueError(
             f"{field} must be a boolean, in [0, 2.0], or null, got {raw_gc!r}"

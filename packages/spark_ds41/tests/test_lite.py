@@ -130,6 +130,26 @@ class LitePolicyStdlibTest(unittest.TestCase):
         self.assertIsNone(flat_switches.thinking_token_budget)
         self.assertEqual(flat_switches.generation_defaults, ())
 
+        flat_on = lite.parse_lite_config(
+            {
+                "enabled": True,
+                "served_model_name": LITE,
+                "reasoning_effort": "low",
+                "thinking_token_budget": 512,
+                "generation_defaults": {"temperature": 0.0},
+                "moe": True,
+                "relax_acceptance": True,
+                "dead_rows_tau": True,
+                "gcouple_scale": True,
+            }
+        )
+        self.assertTrue(flat_on.moe.enabled)
+        self.assertTrue(flat_on.speculative.relax_acceptance)
+        self.assertIsInstance(flat_on.speculative.dead_rows_tau, float)
+        self.assertIsInstance(flat_on.speculative.gcouple_scale, float)
+        self.assertAlmostEqual(float(flat_on.speculative.dead_rows_tau), 0.30)
+        self.assertAlmostEqual(float(flat_on.speculative.gcouple_scale), 0.80)
+
         spec_off = lite.parse_lite_config({"speculative": False})
         self.assertFalse(spec_off.speculative.relax_acceptance)
         self.assertIsNone(spec_off.speculative.dead_rows_tau)
