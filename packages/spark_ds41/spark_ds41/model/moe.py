@@ -61,6 +61,31 @@ class _LocalSPShared(NamedTuple):
 
 
 _LOCAL_SP_SHARED: list[_LocalSPShared] = []
+_SHARED_EXPERTS_HI_STREAMS: dict[torch.device, torch.cuda.Stream] = {}
+
+
+def _shared_experts_high_priority_stream(
+    device: torch.device | str | int | None,
+) -> torch.cuda.Stream:
+    """Return one cached high-priority overlap stream per CUDA device.
+
+    Sharing a single ``priority=-1`` stream across all ``DeepseekV4MoE`` layers
+    preserves small-M shared-expert preemption over routed MoE wave-2 CTAs
+    without fragmenting ``CUDACachingAllocator`` across per-layer stream pools
+    on mixed prefill+decode steps (``M >= 103`` rows).
+    """
+    dev = (
+        torch.device("cuda", torch.cuda.current_device())
+        if device is None
+        else torch.device(device)
+    )
+    if dev.type == "cuda" and dev.index is None:
+        dev = torch.device("cuda", torch.cuda.current_device())
+    stream = _SHARED_EXPERTS_HI_STREAMS.get(dev)
+    if stream is None:
+        stream = torch.cuda.Stream(device=dev, priority=-1)
+        _SHARED_EXPERTS_HI_STREAMS[dev] = stream
+    return stream
 
 
 @contextlib.contextmanager
@@ -1306,12 +1331,13 @@ class DeepseekV4MoE(nn.Module):
             # Expose the router to TileLangExperts.process_weights_after_loading
             # without registering a duplicate nn.Module child.
             object.__setattr__(self.experts.routed_experts, "_router_ref", router)
-        # Upgrade shared_experts overlap stream to high priority so small-M
-        # shared GEMMs preempt routed MoE wave-2 CTAs without stalling combine.
+        # Upgrade shared_experts overlap stream to one cached high-priority
+        # stream per device so small-M shared GEMMs preempt routed MoE wave-2
+        # CTAs without fragmenting CUDACachingAllocator across per-layer pools.
         _se = getattr(self.experts, "_shared_experts", None)
         _se_stream = getattr(_se, "_stream", None)
         if _se_stream is not None and torch.cuda.is_available():
-            _se._stream = torch.cuda.Stream(device=_se_stream.device, priority=-1)
+            _se._stream = _shared_experts_high_priority_stream(_se_stream.device)
         self.n_local_physical_experts = self.experts.routed_experts.local_num_experts
         self.n_local_experts = self.n_local_physical_experts
         from spark_ds41.model.placement import resolve_moe_shard_rank

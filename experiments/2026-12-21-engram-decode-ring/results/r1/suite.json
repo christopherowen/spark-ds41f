@@ -1,0 +1,729 @@
+{
+ "schema": "sonar-suite/1",
+ "suite": {
+  "name": "engram-ring-screen",
+  "version": 1,
+  "description": "Fast thermal-guarded c32/c16/c8/prefill screen for single-ring Disk-Engram decode.",
+  "steps": [
+   {
+    "id": "c32",
+    "command": "run",
+    "args": {
+     "mode": "closed",
+     "concurrency": 32,
+     "warmup": 30,
+     "duration": 90,
+     "extra_body": {
+      "chat_template_kwargs": {
+       "thinking": false
+      }
+     }
+    }
+   },
+   {
+    "id": "c16",
+    "command": "run",
+    "args": {
+     "mode": "closed",
+     "concurrency": 16,
+     "warmup": 20,
+     "duration": 60,
+     "extra_body": {
+      "chat_template_kwargs": {
+       "thinking": false
+      }
+     }
+    }
+   },
+   {
+    "id": "c8",
+    "command": "run",
+    "args": {
+     "mode": "closed",
+     "concurrency": 8,
+     "warmup": 15,
+     "duration": 45,
+     "extra_body": {
+      "chat_template_kwargs": {
+       "thinking": false
+      }
+     }
+    }
+   },
+   {
+    "id": "prefill",
+    "command": "prefill",
+    "args": {
+     "sizes": [
+      32768,
+      131072
+     ],
+     "repeats": 2
+    }
+   }
+  ]
+ },
+ "suite_sha256": "19bc7f1ae94f282b12b316f5185f57d890588183c22b6a2deb556a91690c641a",
+ "label": "r1-screen",
+ "corpus": null,
+ "started_utc": "2026-12-21T13:09:12+00:00",
+ "steps": [
+  {
+   "id": "c32",
+   "command": "run",
+   "output": "c32.json",
+   "exit": 0,
+   "seconds": 132.5
+  },
+  {
+   "id": "c16",
+   "command": "run",
+   "output": "c16.json",
+   "exit": 0,
+   "seconds": 88.4
+  },
+  {
+   "id": "c8",
+   "command": "run",
+   "output": "c8.json",
+   "exit": 0,
+   "seconds": 63.6
+  },
+  {
+   "id": "prefill",
+   "command": "prefill",
+   "output": "prefill.json",
+   "exit": 0,
+   "seconds": 199.1
+  }
+ ],
+ "metadata": {
+  "identity": {
+   "cluster_config": "experiments/2026-12-21-engram-decode-ring/tp4-dev.json",
+   "cluster_config_sha256": "e9e072f4e9398bb6797d031cc7b147d1cba5703389196f4310f1f513bbfb591a",
+   "nodes_config": "config/nodes-ring4.local.json",
+   "topology": {
+    "schema_version": 1,
+    "ssh_user": "swank",
+    "nodes": [
+     {
+      "name": "dgx1",
+      "rank": 0,
+      "head": true,
+      "management_ip": "10.0.1.71",
+      "roce_peer_hcas": {
+       "1": [
+        "rocep1s0f0",
+        "roceP2p1s0f0"
+       ],
+       "3": [
+        "rocep1s0f1",
+        "roceP2p1s0f1"
+       ]
+      },
+      "roce_subnets": {
+       "rocep1s0f0": "10.12.1.0/24",
+       "roceP2p1s0f0": "10.12.2.0/24",
+       "rocep1s0f1": "10.14.1.0/24",
+       "roceP2p1s0f1": "10.14.2.0/24"
+      },
+      "mesh_ports": {
+       "rocep1s0f0": {
+        "netdev": "enp1s0f0np0",
+        "pci": "0000:01:00.0",
+        "mac": "4c:bb:47:7e:80:91",
+        "address": "10.12.1.1/24"
+       },
+       "roceP2p1s0f0": {
+        "netdev": "enP2p1s0f0np0",
+        "pci": "0002:01:00.0",
+        "mac": "4c:bb:47:7e:80:95",
+        "address": "10.12.2.1/24"
+       },
+       "rocep1s0f1": {
+        "netdev": "enp1s0f1np1",
+        "pci": "0000:01:00.1",
+        "mac": "4c:bb:47:7e:80:92",
+        "address": "10.14.1.1/24"
+       },
+       "roceP2p1s0f1": {
+        "netdev": "enP2p1s0f1np1",
+        "pci": "0002:01:00.1",
+        "mac": "4c:bb:47:7e:80:96",
+        "address": "10.14.2.1/24"
+       }
+      },
+      "mesh_hairpin_queue_size": 1024
+     },
+     {
+      "name": "dgx2",
+      "rank": 1,
+      "head": false,
+      "management_ip": "10.0.1.72",
+      "roce_peer_hcas": {
+       "2": [
+        "rocep1s0f0",
+        "roceP2p1s0f0"
+       ],
+       "0": [
+        "rocep1s0f1",
+        "roceP2p1s0f1"
+       ]
+      },
+      "roce_subnets": {
+       "rocep1s0f0": "10.23.1.0/24",
+       "roceP2p1s0f0": "10.23.2.0/24",
+       "rocep1s0f1": "10.12.1.0/24",
+       "roceP2p1s0f1": "10.12.2.0/24"
+      },
+      "mesh_ports": {
+       "rocep1s0f0": {
+        "netdev": "enp1s0f0np0",
+        "pci": "0000:01:00.0",
+        "mac": "4c:bb:47:2e:bc:c3",
+        "address": "10.23.1.2/24"
+       },
+       "roceP2p1s0f0": {
+        "netdev": "enP2p1s0f0np0",
+        "pci": "0002:01:00.0",
+        "mac": "4c:bb:47:2e:bc:c7",
+        "address": "10.23.2.2/24"
+       },
+       "rocep1s0f1": {
+        "netdev": "enp1s0f1np1",
+        "pci": "0000:01:00.1",
+        "mac": "4c:bb:47:2e:bc:c4",
+        "address": "10.12.1.2/24"
+       },
+       "roceP2p1s0f1": {
+        "netdev": "enP2p1s0f1np1",
+        "pci": "0002:01:00.1",
+        "mac": "4c:bb:47:2e:bc:c8",
+        "address": "10.12.2.2/24"
+       }
+      },
+      "mesh_hairpin_queue_size": 1024,
+      "transfer_host": "dgx2-internal"
+     },
+     {
+      "name": "dgx3",
+      "rank": 2,
+      "head": false,
+      "management_ip": "10.0.1.73",
+      "roce_peer_hcas": {
+       "3": [
+        "rocep1s0f0",
+        "roceP2p1s0f0"
+       ],
+       "1": [
+        "rocep1s0f1",
+        "roceP2p1s0f1"
+       ]
+      },
+      "roce_subnets": {
+       "rocep1s0f0": "10.34.1.0/24",
+       "roceP2p1s0f0": "10.34.2.0/24",
+       "rocep1s0f1": "10.23.1.0/24",
+       "roceP2p1s0f1": "10.23.2.0/24"
+      },
+      "mesh_ports": {
+       "rocep1s0f0": {
+        "netdev": "enp1s0f0np0",
+        "pci": "0000:01:00.0",
+        "mac": "4c:bb:47:e9:7f:2b",
+        "address": "10.34.1.3/24"
+       },
+       "roceP2p1s0f0": {
+        "netdev": "enP2p1s0f0np0",
+        "pci": "0002:01:00.0",
+        "mac": "4c:bb:47:e9:7f:2f",
+        "address": "10.34.2.3/24"
+       },
+       "rocep1s0f1": {
+        "netdev": "enp1s0f1np1",
+        "pci": "0000:01:00.1",
+        "mac": "4c:bb:47:e9:7f:2c",
+        "address": "10.23.1.3/24"
+       },
+       "roceP2p1s0f1": {
+        "netdev": "enP2p1s0f1np1",
+        "pci": "0002:01:00.1",
+        "mac": "4c:bb:47:e9:7f:30",
+        "address": "10.23.2.3/24"
+       }
+      },
+      "mesh_hairpin_queue_size": 1024
+     },
+     {
+      "name": "dgx4",
+      "rank": 3,
+      "head": false,
+      "management_ip": "10.0.1.74",
+      "roce_peer_hcas": {
+       "0": [
+        "rocep1s0f0",
+        "roceP2p1s0f0"
+       ],
+       "2": [
+        "rocep1s0f1",
+        "roceP2p1s0f1"
+       ]
+      },
+      "roce_subnets": {
+       "rocep1s0f0": "10.14.1.0/24",
+       "roceP2p1s0f0": "10.14.2.0/24",
+       "rocep1s0f1": "10.34.1.0/24",
+       "roceP2p1s0f1": "10.34.2.0/24"
+      },
+      "mesh_ports": {
+       "rocep1s0f0": {
+        "netdev": "enp1s0f0np0",
+        "pci": "0000:01:00.0",
+        "mac": "4c:bb:47:eb:1e:0d",
+        "address": "10.14.1.4/24"
+       },
+       "roceP2p1s0f0": {
+        "netdev": "enP2p1s0f0np0",
+        "pci": "0002:01:00.0",
+        "mac": "4c:bb:47:eb:1e:11",
+        "address": "10.14.2.4/24"
+       },
+       "rocep1s0f1": {
+        "netdev": "enp1s0f1np1",
+        "pci": "0000:01:00.1",
+        "mac": "4c:bb:47:eb:1e:0e",
+        "address": "10.34.1.4/24"
+       },
+       "roceP2p1s0f1": {
+        "netdev": "enP2p1s0f1np1",
+        "pci": "0002:01:00.1",
+        "mac": "4c:bb:47:eb:1e:12",
+        "address": "10.34.2.4/24"
+       }
+      },
+      "mesh_hairpin_queue_size": 1024,
+      "transfer_host": "dgx4-internal"
+     }
+    ]
+   },
+   "transport": "oneshot-ring4",
+   "kernel_backend": "tilelang",
+   "promoted_baseline": "2026-12-21-spark-ds41f-1221",
+   "image": "spark-ds41f:exp-engram-decode-ring-r1",
+   "client_commit": "c9a9571df1da903ed2de756f4b7105778865997d",
+   "client_dirty": false,
+   "client_host": "dgx1",
+   "client_stream_policy": "current",
+   "sonar": {
+    "revision": "d430736ed3af6821bf131b711add441b155a8d68",
+    "pinned": true,
+    "dirty": false
+   },
+   "nodes": {
+    "dgx1": {
+     "image_id": "sha256:3d4f8649752ec19875f40c916e18345b9b4e777df335e3be44ab2752dd97f828",
+     "container_started_at": "2026-12-21T13:02:59.56634074Z",
+     "checkout": "c9a9571df1da903ed2de756f4b7105778865997d",
+     "image_layers": [
+      "sha256:107ffca6dcd3fc87a7bed8c062f5ddc0d6a4b107205c82c0b49efdb7c1aff967",
+      "sha256:dc6f595091c9c22913165bf1daf78a35e9fde3e1762a147a0e4f199959db0233",
+      "sha256:b1adddf2fb22347fac375c7367cba5dca83cf9b77366b391b5f5fad2cdf69b87",
+      "sha256:fdd12d55290a0b5e3b805a372d335f0842e4062dd27548c79317dfa596701674",
+      "sha256:b8b35307df030d59b597262b04971a7a35eaf84f0f49f004dafaf2c9e63f8fb8",
+      "sha256:39bcf01c92e9c131c7b2c2c8aa41abd44897d57d70f66411dd706c7fb68a0b5c",
+      "sha256:ff6d3af3fb481b59af492fc508077a38b158491ade238d37e1e30a541852be9a",
+      "sha256:aa9ce09f34d1a1c63e16aad8584197015d57c6e003dcaaa3cdc047907141edfb",
+      "sha256:bbaf02426b897ed65a57b501a6cb1505aeb6d436cf884fc4ca49b1c5f0c3cac5",
+      "sha256:7d0ef818aee98fccf2610682d67fe50c803c512c9849a1d2a38f07f123b19057",
+      "sha256:4c9dd9779432bd6a2da3710e3d0e4c9913da270b3bf085a71029ddd06a993492",
+      "sha256:e71c5a08a0f58782877413d00e711f9358d5d6db54ef0a3fe14560707f71aacc",
+      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+      "sha256:a04ae66703c81db4ba8c2e77ee8d220ec23a1c74dc3ee43753b301594f03c1e3",
+      "sha256:b1c4d236399ef53001d75290977d355877e36bdc2a87bbad2216c6f38daa8240",
+      "sha256:0a73f7222e336b4b11877bb9591a04f065f1faa9b6835736ea0ceda9d0dc426d",
+      "sha256:00d26ceef2f390abcee1c0ac3fdf9658a7f0475303157b0a76975700cc254c14",
+      "sha256:8ab2456d43bceb485ba42a78822fbeeb3a62b177473102f6e8c030323e4f2b84",
+      "sha256:8ab2456d43bceb485ba42a78822fbeeb3a62b177473102f6e8c030323e4f2b84",
+      "sha256:8a2794c5e618ea252c604a906c4a968a9e7e5bd98e060ff504efeab1dbb8e545",
+      "sha256:79b98bc3c75d6e17d65833d714d65ddb6665b7bbf124c86991cbcd2109ee8012",
+      "sha256:4e2a92140e1a3e5a7eff40bace2f632c0d2c3cf66b5320ff8211bc3cd189c98b",
+      "sha256:ff264386706e10c5e3dbbc3b96795acde0c885044ccb2f596e3d8b797137e3db",
+      "sha256:919db857f86ab1c1077ce8a11b66bb10a7e62ef9ea5dfaceef81e794d1eab700",
+      "sha256:65e7063774ce472254f09b370cd3d84f11d9118e92b74e54e2ff119a4b2c1d1e",
+      "sha256:095e326efef9ee85b038996f2985f60d428430049998bbe227ecbecb75d897bb",
+      "sha256:b904c292b713c8c2ca42d7a526dbaee6fd47062ea01190babd47b3fd90aaf91f",
+      "sha256:ebc64701495f1b6add129fe05103ebe9d630c5c6eeca21ce6c7a56d4c47483cf",
+      "sha256:11d974790b23d3f73ad15a909c106a74561772379f3975599507c91afa8aa492",
+      "sha256:b44de8e92ffe22ebbb619e4ea880a951a0e0f8018061c04026e2072dc4429868",
+      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+      "sha256:3642851cb9471be64cf89b106ac855bf5e1495f277c9628254cca38dc1bfa1e5",
+      "sha256:1181d24c764e7f1039a41624abb69a33a7adbee2fa2ffa2029343612418b1b7b",
+      "sha256:ccde763720913c06c556cccf5d95368b305469dffe211e2f01c24280647697e3",
+      "sha256:b7e1afa1a4c847b51063a1fae70245f333d928f6120c5696290f112bab9489a7",
+      "sha256:04e3ae548d25b6046f62dd800ac63febdb217805f9f3ee742596bc7c08f586fb",
+      "sha256:b9b069b1a71fa735e55cf8da41617caaa3038051d7222e812c420a6bc87d7144",
+      "sha256:ee876a11f5f00a743cd5d10ed77e9d494dc16a4859ff080395afed3a50e86fbd",
+      "sha256:50cc6ed418995331ed0fa78c07167339c0f98f3ccf5940d34d0ef603210414fa",
+      "sha256:c6b327beb240dc12d11452ca5f20337b00f3dad440fda469aa798abdd4ebc03a",
+      "sha256:d8b3f8832f4213e564c3481bf201721a046dc2278a0a983c687cb34f20f5f7ed",
+      "sha256:5beab6e278d019077c7cf689d71c0764c0922da6e6b470609bb89d0b0981adb6",
+      "sha256:d590146cbf847f04edc852043cac8fceb546886592569da9ffc3306ad5e78419",
+      "sha256:7728750b0e5fd4dc1297c0d7df5d7f4daf1c0ede7b2204252060cc1a8b1c073a",
+      "sha256:c2067683dc707517b7d25cb1150cfa1db8c25111e182ffd61b63707b7267c2d0",
+      "sha256:4d0bba22235f9324914991507bd3c9e4b607c5988ed675d1ea5cd9f561d3aaf6",
+      "sha256:1e21673cae8026b34309ffa48eed0d525d8e8c37b2337e6df0fc546e73140b90",
+      "sha256:7906f823b3a0a417acbec04dde3af750a529d53b15ceaa397e663e701098f187",
+      "sha256:602da99ce70aca145a3103d1b0af6e19cef7965a51321a009d20c68b4796f2b3",
+      "sha256:8a3b8f9b4ddf522b6cbece53e4d7beeb6301e5f36c9c56da047122169bf432b0",
+      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+      "sha256:55df6c847d8bbde9fe2938bdec78f669deb64335aae029ad713d9d9fd9270c03",
+      "sha256:21838057852d93fd90ef5a1fbaf81e8fa47776b5470df976df0de50a00e3b313"
+     ],
+     "image_content_sha256": "33763df79e4cb61a894a09c0437d8ce8f1c3bd686804ceef15d9ac6288c0b8dc",
+     "image_labels": {
+      "ai.vllm.build.commit": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "ai.vllm.build.pipeline": "019d130e-464e-4ff7-b84b-492992c0c06b",
+      "ai.vllm.build.url": "https://buildkite.com/vllm/release-v2/builds/12529",
+      "ai.vllm.image.tag": "vllm/vllm-openai:cu135-nightly-f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "local.spark-ds41f.nccl.patch-head": "cf042e6608b67dde9f22d5893879a54b33639c03",
+      "local.spark-ds41f.nccl.ref": "refs/tags/v2.32.3-1",
+      "local.spark-ds41f.nccl.revision": "12df1a11afad322be5a204a2db890161cbf8131d",
+      "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+      "local.spark-ds41f.nccl.upstream": "https://github.com/NVIDIA/nccl",
+      "local.spark-ds41f.spark_ds41.tree": "a2802b8a667df7666fa0a282f9777bffb61183bd6204b5a52c87045dec9dc630",
+      "local.spark-ds41f.spark_ds41.version": "0.1.0",
+      "local.spark-ds41f.sparknet.patch-head": "30c876bbd0403f310c86e67d082d5c5c52836a13",
+      "local.spark-ds41f.sparknet.ref": "main",
+      "local.spark-ds41f.sparknet.revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
+      "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
+      "local.spark-ds41f.sparknet.upstream": "https://github.com/christopherowen/dgx-spark-networking",
+      "local.spark-ds41f.tilelang.patch-head": "a68050d3c5ebde2ac4645f637e186323ae8bf781",
+      "local.spark-ds41f.tilelang.ref": "refs/tags/v0.1.16",
+      "local.spark-ds41f.tilelang.revision": "640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
+      "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
+      "local.spark-ds41f.tilelang.upstream": "https://github.com/tile-ai/tilelang",
+      "local.spark-ds41f.vllm.patch-head": "1d2eabf5f387a5524505feb0e0aca2fde49d378e",
+      "local.spark-ds41f.vllm.ref": "main",
+      "local.spark-ds41f.vllm.revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "local.spark-ds41f.vllm.tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008",
+      "local.spark-ds41f.vllm.upstream": "https://github.com/vllm-project/vllm",
+      "maintainer": "NVIDIA CORPORATION <cudatools@nvidia.com>",
+      "org.opencontainers.image.base.digest": "sha256:3b2e7471d4c251342621a6bb03a58854cf66f5a596d04490a759485262d3b816",
+      "org.opencontainers.image.base.name": "docker.io/vllm/vllm-openai",
+      "org.opencontainers.image.revision": "c9a9571df1da903ed2de756f4b7105778865997d",
+      "org.opencontainers.image.source": "https://github.com/christopherowen/spark-ds41f",
+      "org.opencontainers.image.url": "https://buildkite.com/vllm/release-v2/builds/12529",
+      "org.opencontainers.image.version": "vllm/vllm-openai:cu135-nightly-f07ca06331e194be6b7ef56504f38a0f258535ee"
+     }
+    },
+    "dgx2": {
+     "image_id": "sha256:3d4f8649752ec19875f40c916e18345b9b4e777df335e3be44ab2752dd97f828",
+     "container_started_at": "2026-12-21T13:02:58.707988811Z",
+     "checkout": "c9a9571df1da903ed2de756f4b7105778865997d",
+     "image_layers": [
+      "sha256:107ffca6dcd3fc87a7bed8c062f5ddc0d6a4b107205c82c0b49efdb7c1aff967",
+      "sha256:dc6f595091c9c22913165bf1daf78a35e9fde3e1762a147a0e4f199959db0233",
+      "sha256:b1adddf2fb22347fac375c7367cba5dca83cf9b77366b391b5f5fad2cdf69b87",
+      "sha256:fdd12d55290a0b5e3b805a372d335f0842e4062dd27548c79317dfa596701674",
+      "sha256:b8b35307df030d59b597262b04971a7a35eaf84f0f49f004dafaf2c9e63f8fb8",
+      "sha256:39bcf01c92e9c131c7b2c2c8aa41abd44897d57d70f66411dd706c7fb68a0b5c",
+      "sha256:ff6d3af3fb481b59af492fc508077a38b158491ade238d37e1e30a541852be9a",
+      "sha256:aa9ce09f34d1a1c63e16aad8584197015d57c6e003dcaaa3cdc047907141edfb",
+      "sha256:bbaf02426b897ed65a57b501a6cb1505aeb6d436cf884fc4ca49b1c5f0c3cac5",
+      "sha256:7d0ef818aee98fccf2610682d67fe50c803c512c9849a1d2a38f07f123b19057",
+      "sha256:4c9dd9779432bd6a2da3710e3d0e4c9913da270b3bf085a71029ddd06a993492",
+      "sha256:e71c5a08a0f58782877413d00e711f9358d5d6db54ef0a3fe14560707f71aacc",
+      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+      "sha256:a04ae66703c81db4ba8c2e77ee8d220ec23a1c74dc3ee43753b301594f03c1e3",
+      "sha256:b1c4d236399ef53001d75290977d355877e36bdc2a87bbad2216c6f38daa8240",
+      "sha256:0a73f7222e336b4b11877bb9591a04f065f1faa9b6835736ea0ceda9d0dc426d",
+      "sha256:00d26ceef2f390abcee1c0ac3fdf9658a7f0475303157b0a76975700cc254c14",
+      "sha256:8ab2456d43bceb485ba42a78822fbeeb3a62b177473102f6e8c030323e4f2b84",
+      "sha256:8ab2456d43bceb485ba42a78822fbeeb3a62b177473102f6e8c030323e4f2b84",
+      "sha256:8a2794c5e618ea252c604a906c4a968a9e7e5bd98e060ff504efeab1dbb8e545",
+      "sha256:79b98bc3c75d6e17d65833d714d65ddb6665b7bbf124c86991cbcd2109ee8012",
+      "sha256:4e2a92140e1a3e5a7eff40bace2f632c0d2c3cf66b5320ff8211bc3cd189c98b",
+      "sha256:ff264386706e10c5e3dbbc3b96795acde0c885044ccb2f596e3d8b797137e3db",
+      "sha256:919db857f86ab1c1077ce8a11b66bb10a7e62ef9ea5dfaceef81e794d1eab700",
+      "sha256:65e7063774ce472254f09b370cd3d84f11d9118e92b74e54e2ff119a4b2c1d1e",
+      "sha256:095e326efef9ee85b038996f2985f60d428430049998bbe227ecbecb75d897bb",
+      "sha256:b904c292b713c8c2ca42d7a526dbaee6fd47062ea01190babd47b3fd90aaf91f",
+      "sha256:ebc64701495f1b6add129fe05103ebe9d630c5c6eeca21ce6c7a56d4c47483cf",
+      "sha256:11d974790b23d3f73ad15a909c106a74561772379f3975599507c91afa8aa492",
+      "sha256:b44de8e92ffe22ebbb619e4ea880a951a0e0f8018061c04026e2072dc4429868",
+      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+      "sha256:3642851cb9471be64cf89b106ac855bf5e1495f277c9628254cca38dc1bfa1e5",
+      "sha256:1181d24c764e7f1039a41624abb69a33a7adbee2fa2ffa2029343612418b1b7b",
+      "sha256:ccde763720913c06c556cccf5d95368b305469dffe211e2f01c24280647697e3",
+      "sha256:b7e1afa1a4c847b51063a1fae70245f333d928f6120c5696290f112bab9489a7",
+      "sha256:04e3ae548d25b6046f62dd800ac63febdb217805f9f3ee742596bc7c08f586fb",
+      "sha256:b9b069b1a71fa735e55cf8da41617caaa3038051d7222e812c420a6bc87d7144",
+      "sha256:ee876a11f5f00a743cd5d10ed77e9d494dc16a4859ff080395afed3a50e86fbd",
+      "sha256:50cc6ed418995331ed0fa78c07167339c0f98f3ccf5940d34d0ef603210414fa",
+      "sha256:c6b327beb240dc12d11452ca5f20337b00f3dad440fda469aa798abdd4ebc03a",
+      "sha256:d8b3f8832f4213e564c3481bf201721a046dc2278a0a983c687cb34f20f5f7ed",
+      "sha256:5beab6e278d019077c7cf689d71c0764c0922da6e6b470609bb89d0b0981adb6",
+      "sha256:d590146cbf847f04edc852043cac8fceb546886592569da9ffc3306ad5e78419",
+      "sha256:7728750b0e5fd4dc1297c0d7df5d7f4daf1c0ede7b2204252060cc1a8b1c073a",
+      "sha256:c2067683dc707517b7d25cb1150cfa1db8c25111e182ffd61b63707b7267c2d0",
+      "sha256:4d0bba22235f9324914991507bd3c9e4b607c5988ed675d1ea5cd9f561d3aaf6",
+      "sha256:1e21673cae8026b34309ffa48eed0d525d8e8c37b2337e6df0fc546e73140b90",
+      "sha256:7906f823b3a0a417acbec04dde3af750a529d53b15ceaa397e663e701098f187",
+      "sha256:602da99ce70aca145a3103d1b0af6e19cef7965a51321a009d20c68b4796f2b3",
+      "sha256:8a3b8f9b4ddf522b6cbece53e4d7beeb6301e5f36c9c56da047122169bf432b0",
+      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+      "sha256:55df6c847d8bbde9fe2938bdec78f669deb64335aae029ad713d9d9fd9270c03",
+      "sha256:21838057852d93fd90ef5a1fbaf81e8fa47776b5470df976df0de50a00e3b313"
+     ],
+     "image_content_sha256": "33763df79e4cb61a894a09c0437d8ce8f1c3bd686804ceef15d9ac6288c0b8dc",
+     "image_labels": {
+      "ai.vllm.build.commit": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "ai.vllm.build.pipeline": "019d130e-464e-4ff7-b84b-492992c0c06b",
+      "ai.vllm.build.url": "https://buildkite.com/vllm/release-v2/builds/12529",
+      "ai.vllm.image.tag": "vllm/vllm-openai:cu135-nightly-f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "local.spark-ds41f.nccl.patch-head": "cf042e6608b67dde9f22d5893879a54b33639c03",
+      "local.spark-ds41f.nccl.ref": "refs/tags/v2.32.3-1",
+      "local.spark-ds41f.nccl.revision": "12df1a11afad322be5a204a2db890161cbf8131d",
+      "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+      "local.spark-ds41f.nccl.upstream": "https://github.com/NVIDIA/nccl",
+      "local.spark-ds41f.spark_ds41.tree": "a2802b8a667df7666fa0a282f9777bffb61183bd6204b5a52c87045dec9dc630",
+      "local.spark-ds41f.spark_ds41.version": "0.1.0",
+      "local.spark-ds41f.sparknet.patch-head": "30c876bbd0403f310c86e67d082d5c5c52836a13",
+      "local.spark-ds41f.sparknet.ref": "main",
+      "local.spark-ds41f.sparknet.revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
+      "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
+      "local.spark-ds41f.sparknet.upstream": "https://github.com/christopherowen/dgx-spark-networking",
+      "local.spark-ds41f.tilelang.patch-head": "a68050d3c5ebde2ac4645f637e186323ae8bf781",
+      "local.spark-ds41f.tilelang.ref": "refs/tags/v0.1.16",
+      "local.spark-ds41f.tilelang.revision": "640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
+      "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
+      "local.spark-ds41f.tilelang.upstream": "https://github.com/tile-ai/tilelang",
+      "local.spark-ds41f.vllm.patch-head": "1d2eabf5f387a5524505feb0e0aca2fde49d378e",
+      "local.spark-ds41f.vllm.ref": "main",
+      "local.spark-ds41f.vllm.revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "local.spark-ds41f.vllm.tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008",
+      "local.spark-ds41f.vllm.upstream": "https://github.com/vllm-project/vllm",
+      "maintainer": "NVIDIA CORPORATION <cudatools@nvidia.com>",
+      "org.opencontainers.image.base.digest": "sha256:3b2e7471d4c251342621a6bb03a58854cf66f5a596d04490a759485262d3b816",
+      "org.opencontainers.image.base.name": "docker.io/vllm/vllm-openai",
+      "org.opencontainers.image.revision": "c9a9571df1da903ed2de756f4b7105778865997d",
+      "org.opencontainers.image.source": "https://github.com/christopherowen/spark-ds41f",
+      "org.opencontainers.image.url": "https://buildkite.com/vllm/release-v2/builds/12529",
+      "org.opencontainers.image.version": "vllm/vllm-openai:cu135-nightly-f07ca06331e194be6b7ef56504f38a0f258535ee"
+     }
+    },
+    "dgx3": {
+     "image_id": "sha256:3d4f8649752ec19875f40c916e18345b9b4e777df335e3be44ab2752dd97f828",
+     "container_started_at": "2026-12-21T13:02:58.841096106Z",
+     "checkout": "c9a9571df1da903ed2de756f4b7105778865997d",
+     "image_layers": [
+      "sha256:107ffca6dcd3fc87a7bed8c062f5ddc0d6a4b107205c82c0b49efdb7c1aff967",
+      "sha256:dc6f595091c9c22913165bf1daf78a35e9fde3e1762a147a0e4f199959db0233",
+      "sha256:b1adddf2fb22347fac375c7367cba5dca83cf9b77366b391b5f5fad2cdf69b87",
+      "sha256:fdd12d55290a0b5e3b805a372d335f0842e4062dd27548c79317dfa596701674",
+      "sha256:b8b35307df030d59b597262b04971a7a35eaf84f0f49f004dafaf2c9e63f8fb8",
+      "sha256:39bcf01c92e9c131c7b2c2c8aa41abd44897d57d70f66411dd706c7fb68a0b5c",
+      "sha256:ff6d3af3fb481b59af492fc508077a38b158491ade238d37e1e30a541852be9a",
+      "sha256:aa9ce09f34d1a1c63e16aad8584197015d57c6e003dcaaa3cdc047907141edfb",
+      "sha256:bbaf02426b897ed65a57b501a6cb1505aeb6d436cf884fc4ca49b1c5f0c3cac5",
+      "sha256:7d0ef818aee98fccf2610682d67fe50c803c512c9849a1d2a38f07f123b19057",
+      "sha256:4c9dd9779432bd6a2da3710e3d0e4c9913da270b3bf085a71029ddd06a993492",
+      "sha256:e71c5a08a0f58782877413d00e711f9358d5d6db54ef0a3fe14560707f71aacc",
+      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+      "sha256:a04ae66703c81db4ba8c2e77ee8d220ec23a1c74dc3ee43753b301594f03c1e3",
+      "sha256:b1c4d236399ef53001d75290977d355877e36bdc2a87bbad2216c6f38daa8240",
+      "sha256:0a73f7222e336b4b11877bb9591a04f065f1faa9b6835736ea0ceda9d0dc426d",
+      "sha256:00d26ceef2f390abcee1c0ac3fdf9658a7f0475303157b0a76975700cc254c14",
+      "sha256:8ab2456d43bceb485ba42a78822fbeeb3a62b177473102f6e8c030323e4f2b84",
+      "sha256:8ab2456d43bceb485ba42a78822fbeeb3a62b177473102f6e8c030323e4f2b84",
+      "sha256:8a2794c5e618ea252c604a906c4a968a9e7e5bd98e060ff504efeab1dbb8e545",
+      "sha256:79b98bc3c75d6e17d65833d714d65ddb6665b7bbf124c86991cbcd2109ee8012",
+      "sha256:4e2a92140e1a3e5a7eff40bace2f632c0d2c3cf66b5320ff8211bc3cd189c98b",
+      "sha256:ff264386706e10c5e3dbbc3b96795acde0c885044ccb2f596e3d8b797137e3db",
+      "sha256:919db857f86ab1c1077ce8a11b66bb10a7e62ef9ea5dfaceef81e794d1eab700",
+      "sha256:65e7063774ce472254f09b370cd3d84f11d9118e92b74e54e2ff119a4b2c1d1e",
+      "sha256:095e326efef9ee85b038996f2985f60d428430049998bbe227ecbecb75d897bb",
+      "sha256:b904c292b713c8c2ca42d7a526dbaee6fd47062ea01190babd47b3fd90aaf91f",
+      "sha256:ebc64701495f1b6add129fe05103ebe9d630c5c6eeca21ce6c7a56d4c47483cf",
+      "sha256:11d974790b23d3f73ad15a909c106a74561772379f3975599507c91afa8aa492",
+      "sha256:b44de8e92ffe22ebbb619e4ea880a951a0e0f8018061c04026e2072dc4429868",
+      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+      "sha256:3642851cb9471be64cf89b106ac855bf5e1495f277c9628254cca38dc1bfa1e5",
+      "sha256:1181d24c764e7f1039a41624abb69a33a7adbee2fa2ffa2029343612418b1b7b",
+      "sha256:ccde763720913c06c556cccf5d95368b305469dffe211e2f01c24280647697e3",
+      "sha256:b7e1afa1a4c847b51063a1fae70245f333d928f6120c5696290f112bab9489a7",
+      "sha256:04e3ae548d25b6046f62dd800ac63febdb217805f9f3ee742596bc7c08f586fb",
+      "sha256:b9b069b1a71fa735e55cf8da41617caaa3038051d7222e812c420a6bc87d7144",
+      "sha256:ee876a11f5f00a743cd5d10ed77e9d494dc16a4859ff080395afed3a50e86fbd",
+      "sha256:50cc6ed418995331ed0fa78c07167339c0f98f3ccf5940d34d0ef603210414fa",
+      "sha256:c6b327beb240dc12d11452ca5f20337b00f3dad440fda469aa798abdd4ebc03a",
+      "sha256:d8b3f8832f4213e564c3481bf201721a046dc2278a0a983c687cb34f20f5f7ed",
+      "sha256:5beab6e278d019077c7cf689d71c0764c0922da6e6b470609bb89d0b0981adb6",
+      "sha256:d590146cbf847f04edc852043cac8fceb546886592569da9ffc3306ad5e78419",
+      "sha256:7728750b0e5fd4dc1297c0d7df5d7f4daf1c0ede7b2204252060cc1a8b1c073a",
+      "sha256:c2067683dc707517b7d25cb1150cfa1db8c25111e182ffd61b63707b7267c2d0",
+      "sha256:4d0bba22235f9324914991507bd3c9e4b607c5988ed675d1ea5cd9f561d3aaf6",
+      "sha256:1e21673cae8026b34309ffa48eed0d525d8e8c37b2337e6df0fc546e73140b90",
+      "sha256:7906f823b3a0a417acbec04dde3af750a529d53b15ceaa397e663e701098f187",
+      "sha256:602da99ce70aca145a3103d1b0af6e19cef7965a51321a009d20c68b4796f2b3",
+      "sha256:8a3b8f9b4ddf522b6cbece53e4d7beeb6301e5f36c9c56da047122169bf432b0",
+      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+      "sha256:55df6c847d8bbde9fe2938bdec78f669deb64335aae029ad713d9d9fd9270c03",
+      "sha256:21838057852d93fd90ef5a1fbaf81e8fa47776b5470df976df0de50a00e3b313"
+     ],
+     "image_content_sha256": "33763df79e4cb61a894a09c0437d8ce8f1c3bd686804ceef15d9ac6288c0b8dc",
+     "image_labels": {
+      "ai.vllm.build.commit": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "ai.vllm.build.pipeline": "019d130e-464e-4ff7-b84b-492992c0c06b",
+      "ai.vllm.build.url": "https://buildkite.com/vllm/release-v2/builds/12529",
+      "ai.vllm.image.tag": "vllm/vllm-openai:cu135-nightly-f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "local.spark-ds41f.nccl.patch-head": "cf042e6608b67dde9f22d5893879a54b33639c03",
+      "local.spark-ds41f.nccl.ref": "refs/tags/v2.32.3-1",
+      "local.spark-ds41f.nccl.revision": "12df1a11afad322be5a204a2db890161cbf8131d",
+      "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+      "local.spark-ds41f.nccl.upstream": "https://github.com/NVIDIA/nccl",
+      "local.spark-ds41f.spark_ds41.tree": "a2802b8a667df7666fa0a282f9777bffb61183bd6204b5a52c87045dec9dc630",
+      "local.spark-ds41f.spark_ds41.version": "0.1.0",
+      "local.spark-ds41f.sparknet.patch-head": "30c876bbd0403f310c86e67d082d5c5c52836a13",
+      "local.spark-ds41f.sparknet.ref": "main",
+      "local.spark-ds41f.sparknet.revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
+      "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
+      "local.spark-ds41f.sparknet.upstream": "https://github.com/christopherowen/dgx-spark-networking",
+      "local.spark-ds41f.tilelang.patch-head": "a68050d3c5ebde2ac4645f637e186323ae8bf781",
+      "local.spark-ds41f.tilelang.ref": "refs/tags/v0.1.16",
+      "local.spark-ds41f.tilelang.revision": "640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
+      "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
+      "local.spark-ds41f.tilelang.upstream": "https://github.com/tile-ai/tilelang",
+      "local.spark-ds41f.vllm.patch-head": "1d2eabf5f387a5524505feb0e0aca2fde49d378e",
+      "local.spark-ds41f.vllm.ref": "main",
+      "local.spark-ds41f.vllm.revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "local.spark-ds41f.vllm.tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008",
+      "local.spark-ds41f.vllm.upstream": "https://github.com/vllm-project/vllm",
+      "maintainer": "NVIDIA CORPORATION <cudatools@nvidia.com>",
+      "org.opencontainers.image.base.digest": "sha256:3b2e7471d4c251342621a6bb03a58854cf66f5a596d04490a759485262d3b816",
+      "org.opencontainers.image.base.name": "docker.io/vllm/vllm-openai",
+      "org.opencontainers.image.revision": "c9a9571df1da903ed2de756f4b7105778865997d",
+      "org.opencontainers.image.source": "https://github.com/christopherowen/spark-ds41f",
+      "org.opencontainers.image.url": "https://buildkite.com/vllm/release-v2/builds/12529",
+      "org.opencontainers.image.version": "vllm/vllm-openai:cu135-nightly-f07ca06331e194be6b7ef56504f38a0f258535ee"
+     }
+    },
+    "dgx4": {
+     "image_id": "sha256:3d4f8649752ec19875f40c916e18345b9b4e777df335e3be44ab2752dd97f828",
+     "container_started_at": "2026-12-21T13:02:58.82983586Z",
+     "checkout": "c9a9571df1da903ed2de756f4b7105778865997d",
+     "image_layers": [
+      "sha256:107ffca6dcd3fc87a7bed8c062f5ddc0d6a4b107205c82c0b49efdb7c1aff967",
+      "sha256:dc6f595091c9c22913165bf1daf78a35e9fde3e1762a147a0e4f199959db0233",
+      "sha256:b1adddf2fb22347fac375c7367cba5dca83cf9b77366b391b5f5fad2cdf69b87",
+      "sha256:fdd12d55290a0b5e3b805a372d335f0842e4062dd27548c79317dfa596701674",
+      "sha256:b8b35307df030d59b597262b04971a7a35eaf84f0f49f004dafaf2c9e63f8fb8",
+      "sha256:39bcf01c92e9c131c7b2c2c8aa41abd44897d57d70f66411dd706c7fb68a0b5c",
+      "sha256:ff6d3af3fb481b59af492fc508077a38b158491ade238d37e1e30a541852be9a",
+      "sha256:aa9ce09f34d1a1c63e16aad8584197015d57c6e003dcaaa3cdc047907141edfb",
+      "sha256:bbaf02426b897ed65a57b501a6cb1505aeb6d436cf884fc4ca49b1c5f0c3cac5",
+      "sha256:7d0ef818aee98fccf2610682d67fe50c803c512c9849a1d2a38f07f123b19057",
+      "sha256:4c9dd9779432bd6a2da3710e3d0e4c9913da270b3bf085a71029ddd06a993492",
+      "sha256:e71c5a08a0f58782877413d00e711f9358d5d6db54ef0a3fe14560707f71aacc",
+      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+      "sha256:a04ae66703c81db4ba8c2e77ee8d220ec23a1c74dc3ee43753b301594f03c1e3",
+      "sha256:b1c4d236399ef53001d75290977d355877e36bdc2a87bbad2216c6f38daa8240",
+      "sha256:0a73f7222e336b4b11877bb9591a04f065f1faa9b6835736ea0ceda9d0dc426d",
+      "sha256:00d26ceef2f390abcee1c0ac3fdf9658a7f0475303157b0a76975700cc254c14",
+      "sha256:8ab2456d43bceb485ba42a78822fbeeb3a62b177473102f6e8c030323e4f2b84",
+      "sha256:8ab2456d43bceb485ba42a78822fbeeb3a62b177473102f6e8c030323e4f2b84",
+      "sha256:8a2794c5e618ea252c604a906c4a968a9e7e5bd98e060ff504efeab1dbb8e545",
+      "sha256:79b98bc3c75d6e17d65833d714d65ddb6665b7bbf124c86991cbcd2109ee8012",
+      "sha256:4e2a92140e1a3e5a7eff40bace2f632c0d2c3cf66b5320ff8211bc3cd189c98b",
+      "sha256:ff264386706e10c5e3dbbc3b96795acde0c885044ccb2f596e3d8b797137e3db",
+      "sha256:919db857f86ab1c1077ce8a11b66bb10a7e62ef9ea5dfaceef81e794d1eab700",
+      "sha256:65e7063774ce472254f09b370cd3d84f11d9118e92b74e54e2ff119a4b2c1d1e",
+      "sha256:095e326efef9ee85b038996f2985f60d428430049998bbe227ecbecb75d897bb",
+      "sha256:b904c292b713c8c2ca42d7a526dbaee6fd47062ea01190babd47b3fd90aaf91f",
+      "sha256:ebc64701495f1b6add129fe05103ebe9d630c5c6eeca21ce6c7a56d4c47483cf",
+      "sha256:11d974790b23d3f73ad15a909c106a74561772379f3975599507c91afa8aa492",
+      "sha256:b44de8e92ffe22ebbb619e4ea880a951a0e0f8018061c04026e2072dc4429868",
+      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+      "sha256:3642851cb9471be64cf89b106ac855bf5e1495f277c9628254cca38dc1bfa1e5",
+      "sha256:1181d24c764e7f1039a41624abb69a33a7adbee2fa2ffa2029343612418b1b7b",
+      "sha256:ccde763720913c06c556cccf5d95368b305469dffe211e2f01c24280647697e3",
+      "sha256:b7e1afa1a4c847b51063a1fae70245f333d928f6120c5696290f112bab9489a7",
+      "sha256:04e3ae548d25b6046f62dd800ac63febdb217805f9f3ee742596bc7c08f586fb",
+      "sha256:b9b069b1a71fa735e55cf8da41617caaa3038051d7222e812c420a6bc87d7144",
+      "sha256:ee876a11f5f00a743cd5d10ed77e9d494dc16a4859ff080395afed3a50e86fbd",
+      "sha256:50cc6ed418995331ed0fa78c07167339c0f98f3ccf5940d34d0ef603210414fa",
+      "sha256:c6b327beb240dc12d11452ca5f20337b00f3dad440fda469aa798abdd4ebc03a",
+      "sha256:d8b3f8832f4213e564c3481bf201721a046dc2278a0a983c687cb34f20f5f7ed",
+      "sha256:5beab6e278d019077c7cf689d71c0764c0922da6e6b470609bb89d0b0981adb6",
+      "sha256:d590146cbf847f04edc852043cac8fceb546886592569da9ffc3306ad5e78419",
+      "sha256:7728750b0e5fd4dc1297c0d7df5d7f4daf1c0ede7b2204252060cc1a8b1c073a",
+      "sha256:c2067683dc707517b7d25cb1150cfa1db8c25111e182ffd61b63707b7267c2d0",
+      "sha256:4d0bba22235f9324914991507bd3c9e4b607c5988ed675d1ea5cd9f561d3aaf6",
+      "sha256:1e21673cae8026b34309ffa48eed0d525d8e8c37b2337e6df0fc546e73140b90",
+      "sha256:7906f823b3a0a417acbec04dde3af750a529d53b15ceaa397e663e701098f187",
+      "sha256:602da99ce70aca145a3103d1b0af6e19cef7965a51321a009d20c68b4796f2b3",
+      "sha256:8a3b8f9b4ddf522b6cbece53e4d7beeb6301e5f36c9c56da047122169bf432b0",
+      "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+      "sha256:55df6c847d8bbde9fe2938bdec78f669deb64335aae029ad713d9d9fd9270c03",
+      "sha256:21838057852d93fd90ef5a1fbaf81e8fa47776b5470df976df0de50a00e3b313"
+     ],
+     "image_content_sha256": "33763df79e4cb61a894a09c0437d8ce8f1c3bd686804ceef15d9ac6288c0b8dc",
+     "image_labels": {
+      "ai.vllm.build.commit": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "ai.vllm.build.pipeline": "019d130e-464e-4ff7-b84b-492992c0c06b",
+      "ai.vllm.build.url": "https://buildkite.com/vllm/release-v2/builds/12529",
+      "ai.vllm.image.tag": "vllm/vllm-openai:cu135-nightly-f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "local.spark-ds41f.nccl.patch-head": "cf042e6608b67dde9f22d5893879a54b33639c03",
+      "local.spark-ds41f.nccl.ref": "refs/tags/v2.32.3-1",
+      "local.spark-ds41f.nccl.revision": "12df1a11afad322be5a204a2db890161cbf8131d",
+      "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+      "local.spark-ds41f.nccl.upstream": "https://github.com/NVIDIA/nccl",
+      "local.spark-ds41f.spark_ds41.tree": "a2802b8a667df7666fa0a282f9777bffb61183bd6204b5a52c87045dec9dc630",
+      "local.spark-ds41f.spark_ds41.version": "0.1.0",
+      "local.spark-ds41f.sparknet.patch-head": "30c876bbd0403f310c86e67d082d5c5c52836a13",
+      "local.spark-ds41f.sparknet.ref": "main",
+      "local.spark-ds41f.sparknet.revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
+      "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
+      "local.spark-ds41f.sparknet.upstream": "https://github.com/christopherowen/dgx-spark-networking",
+      "local.spark-ds41f.tilelang.patch-head": "a68050d3c5ebde2ac4645f637e186323ae8bf781",
+      "local.spark-ds41f.tilelang.ref": "refs/tags/v0.1.16",
+      "local.spark-ds41f.tilelang.revision": "640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
+      "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
+      "local.spark-ds41f.tilelang.upstream": "https://github.com/tile-ai/tilelang",
+      "local.spark-ds41f.vllm.patch-head": "1d2eabf5f387a5524505feb0e0aca2fde49d378e",
+      "local.spark-ds41f.vllm.ref": "main",
+      "local.spark-ds41f.vllm.revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "local.spark-ds41f.vllm.tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008",
+      "local.spark-ds41f.vllm.upstream": "https://github.com/vllm-project/vllm",
+      "maintainer": "NVIDIA CORPORATION <cudatools@nvidia.com>",
+      "org.opencontainers.image.base.digest": "sha256:3b2e7471d4c251342621a6bb03a58854cf66f5a596d04490a759485262d3b816",
+      "org.opencontainers.image.base.name": "docker.io/vllm/vllm-openai",
+      "org.opencontainers.image.revision": "c9a9571df1da903ed2de756f4b7105778865997d",
+      "org.opencontainers.image.source": "https://github.com/christopherowen/spark-ds41f",
+      "org.opencontainers.image.url": "https://buildkite.com/vllm/release-v2/builds/12529",
+      "org.opencontainers.image.version": "vllm/vllm-openai:cu135-nightly-f07ca06331e194be6b7ef56504f38a0f258535ee"
+     }
+    }
+   },
+   "glp": {
+    "served_model_name": "deepseek-v4.1-flash-weightless",
+    "repo": "msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40",
+    "revision": "551591433fca0920816fa1b7508518a468fa4f03",
+    "file": "glp.dsv41-flash-1214-GLP-40-L1-39.gguf",
+    "sha256": "b2864d11bd33bed2eb77109e8fc3cff7c463812d772dea4f22cfbaff618b4113",
+    "alpha": 0.75,
+    "generation_defaults": {
+     "temperature": 0.3,
+     "top_p": 0.95
+    },
+    "boot_lines": [
+     "(Worker_TP0 pid=106) INFO 12-21 13:03:25 [glp.py:887] GLP file /glp/vector.gguf: sha256=b2864d11bd33bed2 content_sha256=1fc949f3800575cb spec_version=3 rank=1 directions=39 layers=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39] hook=hc_fold_pre_engram stream=mean clamp=none oblique=False biases=False alpha_default=1.0 base=DeepSeek-V4.1-Flash-1214@1589ebaad349c28fa53ee02584ff0b48c1728522 salt=5f560f0da3d94bb7",
+     "(Worker_TP0 pid=106) INFO 12-21 13:03:25 [glp.py:1400] GLP steering on (hc_fold_pre_engram, spec_version=3, rank=1, stream=mean, clamp=none, oblique=False): alpha=0.75 (alpha_default=1.0, source=override), layers=39 [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39], file_sha256=b2864d11bd33bed2, content_sha256=1fc949f3800575cb, salt=5f560f0da3d94bb7, requests to 'deepseek-v4.1-flash-weightless'"
+    ]
+   },
+   "live_problems": [],
+   "live_warnings": []
+  }
+ },
+ "finished_utc": "2026-12-21T13:20:42+00:00"
+}

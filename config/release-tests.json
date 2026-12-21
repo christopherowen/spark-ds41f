@@ -226,6 +226,7 @@
     "packages/spark_ds41/tests/models/test_deepseek_v4_1_sp_prefill.py": "sequence-parallel prefill layout, collectives and lockstep model run",
     "packages/spark_ds41/tests/models/test_engram_vision_timeout.py": "Disk Engram timeout suspension during multi-image ViT preparation (#1419)",
     "packages/spark_ds41/tests/models/test_prefill_memory_decoupling.py": "32K 4-strip/2-strip prefill memory decoupling and owned Engram compaction",
+    "packages/spark_ds41/tests/models/test_shared_experts_stream.py": "Per-device high-priority shared-experts overlap stream caching across MoE layers",
     "packages/spark_ds41/tests/models/test_tilelang_l2_prefetch.py": "side-stream TileLang L2 weight prefetch kernel launch and scheduling invariants",
     "packages/spark_ds41/tests/multimodal/test_prefix_cache_fastpath.py": "parallel blake3 image hashing, lazy PIL metadata caching, and prefix-cache multimodal stripping and self-healing (added by 0812)",
     "packages/spark_ds41/tests/parser/engine/test_deepseek_v41_dsml_provenance.py": "DSML structure only from the DSML token, streaming and whole (#955)",
@@ -383,7 +384,7 @@
     "tests/v1/worker/test_utils.py": "worker KV cache binding, clearing, and block-copy helpers (covers modified vllm/v1/worker/utils.py)",
     "tests/v1/worker/test_workspace.py": "workspace lanes and reservations; the TileLang attention scratch reserved in its model's lane, so the drafter's lane does not take the target's (changed by the series)"
   },
-  "notes": "The DeepSeek V4.1 Flash deployment's two-tree release test classification (docs/testing.md): packages/spark_ds41/tests/ (155 package and seam test files) plus canonical vllm/tests/ (64 stack and seam-mirror test files). gate: exact paths, every test must pass or skip; excluded: paths or globs, with the reason; deselect: tests of gate files left out where DS4.1 intentionally diverges from upstream's contract or does not serve that hardware/parallelism feature, with the reason. scripts/release_tests.py check refuses any selected file this does not classify unambiguously.",
+  "notes": "The DeepSeek V4.1 Flash deployment's two-tree release test classification (docs/testing.md): packages/spark_ds41/tests/ (156 package and seam test files) plus canonical vllm/tests/ (64 stack and seam-mirror test files). gate: exact paths, every test must pass or skip; excluded: paths or globs, with the reason; deselect: tests of gate files left out where DS4.1 intentionally diverges from upstream's contract or does not serve that hardware/parallelism feature, with the reason. scripts/release_tests.py check refuses any selected file this does not classify unambiguously.",
   "periodic": {},
   "schema_version": 1
 }
