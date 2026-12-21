@@ -35,6 +35,7 @@ from vllm.distributed import (
     get_tensor_model_parallel_world_size,
     tensor_model_parallel_all_gather,
 )
+from vllm.distributed.parallel_state import get_tp_group
 from vllm.logger import init_logger
 from vllm.utils.gpu_sync_debug import gpu_sync_allowed
 from vllm.v1.worker.gpu.async_utils import stream as async_stream
@@ -327,6 +328,17 @@ class DSparkSpeculator(DFlashSpeculator):
         self._accept_slot_resets: list[list[int]] = [
             [] for _ in range(_ACCEPT_RING_SIZE)
         ]
+        # A rank-local streak can dispatch different numbers of Markov
+        # collectives. Keep rank zero's counts separate from sampler output.
+        parallel = getattr(getattr(self, "vllm_config", None), "parallel_config", None)
+        self._share_accept_counts = getattr(parallel, "tensor_parallel_size", 1) > 1
+        self._accept_device_ring: torch.Tensor | None = None
+        if self.num_speculative_steps > _DYNAMIC_BASE_DRAFT_STEPS:
+            # One fixed, aligned message per observation, including small batches.
+            width = (self.max_num_reqs + 3) // 4 * 4
+            self._accept_device_ring = torch.zeros(
+                (_ACCEPT_RING_SIZE, width), dtype=torch.int32, device=device
+            )
         self._accept_host_ring: torch.Tensor | None = None
         self._accept_copy_events: list[torch.cuda.Event] | None = None
         self._accept_copy_stream: torch.cuda.Stream | None = None
@@ -362,6 +374,10 @@ class DSparkSpeculator(DFlashSpeculator):
         if hasattr(self, "_lite_slot_mask"):
             self._lite_slot_mask.fill(False)
         if hasattr(self, "_slot_wide_draft"):
+            # Rewinding the ring discards the usual per-slot event wait.
+            if self._accept_copy_stream is not None and any(self._accept_pending_n):
+                with gpu_sync_allowed():
+                    self._accept_copy_stream.synchronize()
             self._slot_accept_streak.fill(0)
             self._slot_wide_draft.fill(False)
             self._slot_draft_depth.fill(self._base_draft_steps)
@@ -390,8 +406,7 @@ class DSparkSpeculator(DFlashSpeculator):
     def _observe_dynamic_draft_streak(
         self, input_batch: Any, num_sampled: torch.Tensor
     ) -> None:
-        """Track per-slot all-base-accepted streaks asynchronously (zero GPU stall,
-        100% TP-rank-identical from deterministic TP-agreed ``num_sampled``)."""
+        """Track all-base-accepted streaks from a common TP observation."""
         if not hasattr(
             self, "_slot_wide_draft"
         ) or not self._supports_dynamic_draft_depth():
@@ -399,6 +414,15 @@ class DSparkSpeculator(DFlashSpeculator):
         num_reqs = int(getattr(input_batch, "num_reqs", 0))
         idx_np = getattr(input_batch, "idx_mapping_np", None)
         threshold = self._base_draft_steps + 1  # 1 bonus + >= 5 accepted drafts
+        write_idx = self._accept_ring_idx
+        assert self._accept_device_ring is not None
+        snapshot = self._accept_device_ring[write_idx]
+        if num_reqs > 0 and idx_np is not None:
+            # Copy on the producer stream. The side stream may still be
+            # reading these counts when the sampler reuses its output.
+            snapshot[:num_reqs].copy_(num_sampled[:num_reqs])
+            if self._share_accept_counts:
+                get_tp_group().broadcast(snapshot, src=0)
         if (
             self._accept_host_ring is None
             or self._accept_copy_events is None
@@ -406,7 +430,7 @@ class DSparkSpeculator(DFlashSpeculator):
             or not num_sampled.is_cuda
         ):
             if num_reqs > 0 and idx_np is not None:
-                ns_np = num_sampled[:num_reqs].detach().to("cpu").numpy()
+                ns_np = snapshot[:num_reqs].cpu().numpy()
                 slots = np.asarray(idx_np[:num_reqs], dtype=np.intp)
                 self._apply_dynamic_draft_observations(slots, ns_np, threshold)
             return
@@ -415,7 +439,6 @@ class DSparkSpeculator(DFlashSpeculator):
         # holds step t - 2, which completed before EngineCore scheduled step t
         # under async_scheduling=True (pipeline depth 2), so synchronize() never
         # stalls on in-flight GPU work.
-        write_idx = self._accept_ring_idx
         ready_idx = (write_idx + 1) % _ACCEPT_RING_SIZE
         pending_n = self._accept_pending_n[ready_idx]
         if pending_n > 0:
@@ -439,7 +462,7 @@ class DSparkSpeculator(DFlashSpeculator):
             self._accept_copy_stream.wait_stream(current_stream)
             with async_stream(self._accept_copy_stream, current_stream):
                 self._accept_host_ring[write_idx, :num_reqs].copy_(
-                    num_sampled[:num_reqs], non_blocking=True
+                    snapshot[:num_reqs], non_blocking=True
                 )
                 self._accept_copy_events[write_idx].record()
             self._accept_pending_n[write_idx] = num_reqs

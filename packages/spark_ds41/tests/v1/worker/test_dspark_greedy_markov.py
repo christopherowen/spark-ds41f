@@ -1239,8 +1239,7 @@ def test_dspark_cudagraph_capture_and_replay_5_and_7_gpu(monkeypatch):
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 def test_dspark_dynamic_streak_async_d2h_ring_cuda():
-    """CUDA 2-slot async pinned D2H ring tracks per-slot all-5-accepted streaks
-    with 1-step pipelining (zero current-step GPU stall) across ring wrap."""
+    """The three-slot D2H ring survives reuse of the sampler's output."""
     import numpy as np
     from spark_ds41.spec_decode.dspark import DSparkSpeculator
 
@@ -1279,6 +1278,7 @@ def test_dspark_dynamic_streak_async_d2h_ring_cuda():
         )
         ns = torch.tensor(sampled_vals, dtype=torch.int32, device=device)
         spec._observe_dynamic_draft_streak(ib, ns)
+        ns.zero_()
         got = spec._resolve_propose_spec_steps(ib, 7, dummy_run=False)
         assert got == want_depth, f"slots={slots} sampled={sampled_vals}: got {got}, want {want_depth}"
 
@@ -1354,6 +1354,40 @@ def test_tilelang_copy_apply_block7_respects_5_draft_sentinel_gpu():
     assert out_drafts[0, :5].tolist() == [11, 12, 501, 502, 503]
     assert torch.all(out_drafts[0, 5:] == -1)
     assert torch.all(out_conf[0, 5:] == 0.0)
+
+
+def test_dynamic_depth_uses_leader_counts_without_mutating_sampler(monkeypatch):
+    import numpy as np
+    from spark_ds41.spec_decode import dspark
+
+    spec = object.__new__(dspark.DSparkSpeculator)
+    spec.num_speculative_steps = 7
+    spec.max_num_reqs = 3
+    spec.draft_logits = None
+    spec.vllm_config = SimpleNamespace(
+        parallel_config=SimpleNamespace(tensor_parallel_size=2)
+    )
+    spec._init_dynamic_draft_depth_state(torch.device("cpu"))
+    batch = SimpleNamespace(num_reqs=1, idx_mapping_np=np.array([2]))
+    local = torch.tensor([1], dtype=torch.int32)
+    counts = iter([6, 6, 1])
+
+    def broadcast(snapshot, src):
+        assert src == 0 and snapshot.shape == (4,)
+        assert snapshot[0].item() == 1
+        snapshot[0] = next(counts)
+
+    group = SimpleNamespace(broadcast=broadcast)
+    monkeypatch.setattr(dspark, "get_tp_group", lambda: group)
+    for expected in [5, 7, 5]:
+        spec._observe_dynamic_draft_streak(batch, local)
+        assert spec._resolve_propose_spec_steps(batch, 7) == expected
+        assert local.item() == 1
+
+    # Fixed-depth deployments never submit an acceptance collective.
+    spec.num_speculative_steps = 5
+    spec._observe_dynamic_draft_streak(batch, local)
+    assert spec._resolve_propose_spec_steps(batch, 5) == 5
 
 
 def test_dspark_dynamic_5_to_7_fillin_switching_and_graph_dispatch(monkeypatch):

@@ -97,16 +97,22 @@ def test_confidence_snapshot_agrees_before_cpu_and_gpu_budgeting(
     manager._pending_resets = []
 
     class CopyBuffer:
-        """Synchronous CPU double for a confidence snapshot transfer buffer."""
+        """Hold the D2H source until the producer has reused its buffer."""
 
         def __init__(self):
-            """Allocate independent source and destination snapshot storage."""
             self.np = np.ones((1, 1), dtype=np.float32)
             self.gpu = torch.empty_like(local)
+            self.cpu = self
 
-        def copy_to_cpu(self):
-            """Copy the synchronized snapshot into the CPU selection buffer."""
-            self.np[:] = self.gpu.numpy()
+        def __getitem__(self, _):
+            return self
+
+        def copy_(self, source, non_blocking):
+            assert non_blocking
+            self.pending = source
+
+        def finish(self):
+            self.np[:] = self.pending.numpy()
 
     manager._stale_confidences = [CopyBuffer(), CopyBuffer()]
     manager._copy_events = [
@@ -136,11 +142,14 @@ def test_confidence_snapshot_agrees_before_cpu_and_gpu_budgeting(
     monkeypatch.setattr(adaptive_module.tilelang_inputs, "scatter_rows", scatter_rows)
     batch = SimpleNamespace(num_reqs=1, idx_mapping=torch.tensor([0]))
 
-    # Two records expose the completed previous-step snapshot to CPU selection.
-    for _ in range(2):
-        manager.record_confidences(local, batch)
+    # Delay each DMA read until after the next producer write.
+    manager.record_confidences(local, batch)
+    first = manager._stale_confidences[manager._last_write_idx]
     expected = leader if world_size > 1 else local
     torch.testing.assert_close(manager._confidence_probs, expected, rtol=0, atol=0)
+    manager.record_confidences(local, batch)
+    manager._planned_probs.zero_()
+    first.finish()
     np.testing.assert_array_equal(
         manager._stale_confidences[manager._stale_idx].np, expected.numpy()
     )
@@ -1583,6 +1592,45 @@ def test_pp_adaptive_verification_validation_and_apply_confidences():
     np.testing.assert_allclose(
         mgr._stale_confidences[mgr._stale_idx].np, conf_slice[0].numpy()
     )
+
+
+def test_pp_confidence_dma_owns_source_and_defers_slot_reset(monkeypatch):
+    manager = make_manager(np.ones((2, 1), dtype=np.float32), row_cost=0.1)
+    manager.req_states.device = torch.device("cpu")
+    manager._confidence_buffer = torch.zeros((1, 2, 1))
+    manager._confidence_probs = manager._planned_probs = manager._confidence_buffer[0]
+    manager._pending_resets = [0]
+    manager._new_rows = []
+    manager._copy_stream = SimpleNamespace(wait_stream=lambda _: None)
+    manager._stale_idx = 2
+    manager._stale_confidences = []
+    manager._copy_events = []
+    for _ in range(3):
+        cpu = torch.zeros((2, 1))
+        slot = SimpleNamespace(cpu=cpu, np=cpu.numpy(), gpu=torch.empty_like(cpu))
+        manager._stale_confidences.append(slot)
+        manager._copy_events.append(
+            SimpleNamespace(record=lambda _: None, synchronize=lambda: None)
+        )
+    monkeypatch.setattr(adaptive_module, "gpu_sync_allowed", nullcontext)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda _: None)
+    monkeypatch.setattr(torch.cuda, "stream", lambda _: nullcontext())
+    monkeypatch.setattr(
+        adaptive_module.tilelang_inputs, "scatter_rows",
+        lambda _, src, dst: dst.copy_(src),
+    )
+    manager.apply_pp_confidences(
+        SimpleNamespace(is_cuda=True), np.array([0, 1]),
+        torch.tensor([[[0.75], [0.25]]]), torch.tensor([0]),
+    )
+    manager._planned_probs.zero_()
+    assert manager._stale_idx == 0
+    slot = manager._stale_confidences[0]
+    assert slot.gpu.tolist() == [[0.75], [0.25]]
+    manager.add_request(1)
+    assert slot.np[1, 0] == 0.25
+    manager._ensure_stale_synced()
+    assert slot.np.tolist() == [[0.75], [1.0]]
 
 
 def test_c1_concave_preserves_short_rows_and_unblocks_wide_copy():

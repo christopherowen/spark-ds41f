@@ -415,10 +415,6 @@ class AdaptiveVerificationManager:
     def _ensure_stale_synced(self) -> None:
         """Complete any deferred D2H copy for ``self._stale_idx`` before CPU
         budgeting reads it."""
-        if getattr(self, "_pp_async_copy_pending", False):
-            with gpu_sync_allowed():
-                self._copy_events[self._stale_idx].synchronize()
-            self._pp_async_copy_pending = False
         sync_idx = getattr(self, "_pending_sync_idx", None)
         if sync_idx is None:
             return
@@ -608,19 +604,18 @@ class AdaptiveVerificationManager:
             )
         else:
             copy_rows = total_rows
-        if write_cpu is not None:
-            self._copy_stream.wait_stream(current_stream)
-            with stream(self._copy_stream, current_stream):
+        # The next step can scatter into _planned_probs before the side
+        # stream finishes reading it. Freeze this slot on the producer stream.
+        write_slot.gpu[:copy_rows].copy_(self._planned_probs[:copy_rows])
+        self._copy_stream.wait_stream(current_stream)
+        with stream(self._copy_stream, current_stream):
+            if write_cpu is not None:
                 write_cpu[:copy_rows].copy_(
-                    self._planned_probs[:copy_rows], non_blocking=True
+                    write_slot.gpu[:copy_rows], non_blocking=True
                 )
-                self._copy_events[write_idx].record()
-        else:
-            write_slot.gpu[:copy_rows].copy_(self._planned_probs[:copy_rows])
-            self._copy_stream.wait_stream(current_stream)
-            with stream(self._copy_stream, current_stream):
+            else:
                 write_slot.copy_to_cpu()
-                self._copy_events[write_idx].record()
+            self._copy_events[write_idx].record()
         in_flight[write_idx] = True
         self._last_write_idx = write_idx
 
@@ -692,16 +687,25 @@ class AdaptiveVerificationManager:
             with gpu_sync_allowed():
                 self._pp_calibrated_override = bool(int(is_calibrated_tensor.item()))
         if idx_mapping.is_cuda and getattr(self, "_copy_stream", None) is not None:
-            write_idx = 1 - self._stale_idx
+            ring_len, in_flight, slot_resets = self._ring_state()
+            write_idx = (self._stale_idx + 1) % ring_len
+            if in_flight[write_idx]:
+                with gpu_sync_allowed():
+                    self._copy_events[write_idx].synchronize()
+            slot_resets[write_idx].clear()
+            # PP consumes the current step, so pre-scatter resets are
+            # already reflected in this snapshot. Only later resets apply.
+            self._pending_resets.clear()
+            slot = self._stale_confidences[write_idx]
             current_stream = torch.cuda.current_stream(self.req_states.device)
+            slot.gpu.copy_(self._planned_probs)
             self._copy_stream.wait_stream(current_stream)
             with torch.cuda.stream(self._copy_stream):
-                self._stale_confidences[write_idx].cpu.copy_(
-                    self._planned_probs, non_blocking=True
-                )
+                slot.cpu.copy_(slot.gpu, non_blocking=True)
                 self._copy_events[write_idx].record(self._copy_stream)
+            in_flight[write_idx] = True
             self._stale_idx = write_idx
-            self._pp_async_copy_pending = True
+            self._pending_sync_idx = write_idx
         else:
             with gpu_sync_allowed():
                 planned_np = conf_slice[-1].detach().cpu().numpy()
