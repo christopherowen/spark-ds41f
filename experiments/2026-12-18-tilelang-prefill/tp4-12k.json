@@ -8,6 +8,9 @@
     "--long-prefill-token-threshold": "12288"
   },
   "set": {
-    "ultra": true
+    "ultra": true,
+    "environment": {
+      "SPARKNET_ROCE_TIMEOUT_MS": "60000"
+    }
   }
 }

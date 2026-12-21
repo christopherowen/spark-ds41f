@@ -18,6 +18,9 @@
       "min_offload_tokens": 4096,
       "defer_stores_during_expert_io": true,
       "eviction_policy": "leaf_first"
+    },
+    "environment": {
+      "SPARKNET_ROCE_TIMEOUT_MS": "60000"
     }
   }
 }
