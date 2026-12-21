@@ -1717,3 +1717,133 @@ def test_disk_rows_timeout_with_expert_offload(monkeypatch, offload, timeout, ex
     )
     with pytest.raises(ReaderStarted):
         ParallelEngramEmbedding.open_disk_rows(embedding)
+
+
+def _make_engram_sync_fixture(
+    monkeypatch,
+    *,
+    table_memory: str,
+    events: list[tuple[str, object]],
+    open_exc: BaseException | None = None,
+    peer_outcomes: list[str | None] | None = None,
+):
+    import torch.distributed as dist
+    import vllm.distributed as vllm_dist
+
+    cpu_group = object()
+    monkeypatch.setattr(engram_module, "model_parallel_is_initialized", lambda: True)
+    monkeypatch.setattr(
+        engram_module, "get_tensor_model_parallel_world_size", lambda: 4
+    )
+    monkeypatch.setattr(dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(
+        vllm_dist,
+        "get_tp_group",
+        lambda: SimpleNamespace(world_size=4, cpu_group=cpu_group),
+    )
+
+    def fake_all_gather_object(out_list, obj, group=None):
+        assert group is cpu_group
+        events.append(("sync", obj))
+        if peer_outcomes is not None:
+            for idx, val in enumerate(peer_outcomes):
+                out_list[idx] = val
+        else:
+            out_list[0] = obj
+
+    monkeypatch.setattr(dist, "all_gather_object", fake_all_gather_object)
+
+    engram = Engram.__new__(Engram)
+    nn.Module.__init__(engram)
+    engram.norm_weights = torch.zeros(4, dtype=torch.float32)
+    engram.q_weight = torch.ones((1, 4), dtype=torch.float32)
+    engram.k_weight = torch.ones((1, 4), dtype=torch.float32)
+    engram.prefill_sp_min_rows = 1
+
+    def open_disk_rows():
+        events.append(("open_disk_rows", table_memory))
+        if open_exc is not None:
+            raise open_exc
+
+    engram.embed_tokens = SimpleNamespace(
+        table_memory=table_memory,
+        caps=SimpleNamespace(max_tokens=16),
+        open_disk_rows=open_disk_rows,
+    )
+
+    wkv = engram_module._PaddedColumnParallelLinear.__new__(
+        engram_module._PaddedColumnParallelLinear
+    )
+    nn.Module.__init__(wkv)
+    wkv.gather_sp_shards = lambda: events.append(("gather_sp_shards", None))
+    engram.wkv = wkv
+    return engram
+
+
+def test_process_weights_after_loading_syncs_tp_between_disk_open_and_gather(
+    monkeypatch,
+):
+    """Disk Engram setup must align TP ranks over Gloo after ``open_disk_rows``
+    before ``gather_sp_shards`` enters RDMA collectives."""
+    events: list[tuple[str, object]] = []
+    engram = _make_engram_sync_fixture(
+        monkeypatch, table_memory="disk", events=events
+    )
+
+    engram.process_weights_after_loading()
+    assert events == [
+        ("open_disk_rows", "disk"),
+        ("sync", None),
+        ("gather_sp_shards", None),
+    ]
+
+
+def test_process_weights_after_loading_propagates_disk_open_error_to_peers(
+    monkeypatch,
+):
+    """Failures inside ``open_disk_rows`` must be exchanged on Gloo so peers
+    fail fast instead of blocking indefinitely before ``gather_sp_shards``."""
+    local_events: list[tuple[str, object]] = []
+    failing = _make_engram_sync_fixture(
+        monkeypatch,
+        table_memory="disk",
+        events=local_events,
+        open_exc=OSError("disk full"),
+    )
+    with pytest.raises(OSError, match="disk full"):
+        failing.process_weights_after_loading()
+    assert local_events == [
+        ("open_disk_rows", "disk"),
+        ("sync", "OSError: disk full"),
+    ]
+
+    peer_events: list[tuple[str, object]] = []
+    peer = _make_engram_sync_fixture(
+        monkeypatch,
+        table_memory="disk",
+        events=peer_events,
+        peer_outcomes=[None, None, "OSError: disk full", None],
+    )
+    with pytest.raises(RuntimeError, match="rank 2: OSError: disk full"):
+        peer.process_weights_after_loading()
+    assert peer_events == [
+        ("open_disk_rows", "disk"),
+        ("sync", None),
+    ]
+
+
+def test_process_weights_after_loading_skips_disk_sync_for_device_engram(
+    monkeypatch,
+):
+    """In-memory Engram tables do not pack on disk and must skip the disk-open
+    CPU barrier."""
+    events: list[tuple[str, object]] = []
+    engram = _make_engram_sync_fixture(
+        monkeypatch, table_memory="device", events=events
+    )
+
+    engram.process_weights_after_loading()
+    assert events == [
+        ("open_disk_rows", "device"),
+        ("gather_sp_shards", None),
+    ]

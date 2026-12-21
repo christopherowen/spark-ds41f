@@ -970,6 +970,35 @@ class ParallelEngramEmbedding(nn.Module):
         self.lookup_native(indices, out, clear_tail=clear_tail)
 
 
+def _sync_tp_after_engram_disk_open(error: str | None = None) -> None:
+    """Align TP ranks over Gloo after disk Engram table opening/packing so
+    asymmetric cold-pack vs cache-reuse latency cannot trip RDMA timeouts
+    in ``wkv.gather_sp_shards()``."""
+    import torch.distributed as dist
+    from vllm.distributed import get_tp_group
+
+    if not model_parallel_is_initialized() or not dist.is_initialized():
+        return
+    tp_group = get_tp_group()
+    world_size = int(getattr(tp_group, "world_size", 1) or 1)
+    if world_size <= 1:
+        return
+    cpu_group = getattr(tp_group, "cpu_group", None)
+    if cpu_group is None:
+        return
+    outcomes: list[str | None] = [None] * world_size
+    dist.all_gather_object(outcomes, error, group=cpu_group)
+    if error is None:
+        failures = [
+            f"rank {idx}: {msg}" for idx, msg in enumerate(outcomes) if msg
+        ]
+        if failures:
+            raise RuntimeError(
+                "peer TP rank failed during Engram disk setup: "
+                + "; ".join(failures)
+            )
+
+
 class Engram(nn.Module):
     supports_fused_post = True
 
@@ -1152,7 +1181,16 @@ class Engram(nn.Module):
         self.norm_weights.copy_(
             (self.q_weight.float() * self.k_weight.float()).flatten()
         )
-        self.embed_tokens.open_disk_rows()
+        sync_disk = getattr(self.embed_tokens, "table_memory", None) == "disk"
+        try:
+            self.embed_tokens.open_disk_rows()
+        except BaseException as exc:
+            if sync_disk and not isinstance(exc, (KeyboardInterrupt, SystemExit)):
+                with suppress(Exception):
+                    _sync_tp_after_engram_disk_open(f"{type(exc).__name__}: {exc}")
+            raise
+        if sync_disk:
+            _sync_tp_after_engram_disk_open(None)
         sequence_parallel = (
             0 < self.prefill_sp_min_rows <= self.embed_tokens.caps.max_tokens
         )
