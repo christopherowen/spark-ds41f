@@ -227,7 +227,7 @@ def test_direct_roce_passthrough_through_slot_cache_and_tp2_sp_gate(monkeypatch)
         fold_shared=False,
         combine_addend=None,
         _slot_cache=_FakeSlotCache(),
-        _plan=SimpleNamespace(_uses_column_strips=False),
+        _plan=SimpleNamespace(_uses_column_strips=lambda _m: False),
         _next_lookahead=None,
         _direct_roce_handle=dummy_handle,
         _direct_roce_fired=False,
