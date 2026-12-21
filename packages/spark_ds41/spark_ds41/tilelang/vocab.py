@@ -42,19 +42,19 @@ from .gemm import bf16_gemm, bf16_gemm_decode
 def is_cert_sampled_enabled() -> bool:
     """Whether ``CERT=2`` Cauchy-Schwarz ``W_q`` screening for Coupled Gumbel-Max is
     enabled (lossless 0-ULP default on for stock ``T > 0`` batches; configurable
-    via typed ``turbo.speculative.cert_sampled`` when ``turbo`` is enabled)."""
-    from spark_ds41.turbo import get_turbo_config
+    via typed ``lite.speculative.cert_sampled`` when ``lite`` is enabled)."""
+    from spark_ds41.lite import get_lite_config
 
-    tcfg = get_turbo_config()
+    tcfg = get_lite_config()
     return bool(tcfg.speculative.cert_sampled) if tcfg.enabled else True
 
 
 def cert_max_rows() -> int:
     """Maximum verification rows routed through ``CERT=2`` coupled screening
-    via typed ``turbo.speculative.cert_max_rows`` (default ``16``)."""
-    from spark_ds41.turbo import get_turbo_config
+    via typed ``lite.speculative.cert_max_rows`` (default ``16``)."""
+    from spark_ds41.lite import get_lite_config
 
-    tcfg = get_turbo_config()
+    tcfg = get_lite_config()
     return max(1, int(tcfg.speculative.cert_max_rows)) if tcfg.enabled else 16
 
 GROUP = 128  # columns per code group

@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Runtime configuration and request policy for the ``turbo`` model selector.
+"""Runtime configuration and request policy for the ``lite`` model selector.
 
-When ``additional_config['turbo']`` is enabled, one engine serves the stock
+When ``additional_config['lite']`` is enabled, one engine serves the stock
 bit-exact model alongside a distinct ``served_model_name`` (by default
-``deepseek-v4.1-flash-turbo``). Requests targeting the turbo selector receive:
+``deepseek-v4.1-flash-lite``). Requests targeting the lite selector receive:
 
-- server-owned ``extra_args['spark_turbo'] = True`` (stripped from non-turbo
+- server-owned ``extra_args['spark_lite'] = True`` (stripped from non-lite
   requests so callers cannot spoof it);
 - isolated prefix-cache / KV-cache block hashes via ``BLOCK_HASH_KEY`` so
   approximated KV states never pollute stock or steered requests;
@@ -23,14 +23,14 @@ from dataclasses import dataclass
 import math
 from typing import Any
 
-EXTRA_ARGS_KEY = "spark_turbo"
+EXTRA_ARGS_KEY = "spark_lite"
 # Tuple extra key so no string cache_salt or LoRA adapter name can collide with it.
-BLOCK_HASH_KEY = ("spark_turbo",)
-DEFAULT_SERVED_MODEL_NAME = "deepseek-v4.1-flash-turbo"
+BLOCK_HASH_KEY = ("spark_lite",)
+DEFAULT_SERVED_MODEL_NAME = "deepseek-v4.1-flash-lite"
 
 _REASONING_EFFORTS = frozenset({"none", "low", "medium", "high"})
 _ALLOWED_GEN_DEFAULT_KEYS = frozenset({"temperature", "top_p", "top_k", "min_p"})
-_TURBO_KEYS = frozenset(
+_LITE_KEYS = frozenset(
     {
         "enabled",
         "served_model_name",
@@ -83,7 +83,7 @@ def _is_finite_number(value: Any) -> bool:
 
 
 @dataclass(frozen=True, slots=True)
-class TurboSpeculativeConfig:
+class LiteSpeculativeConfig:
     relax_acceptance: bool = True
     relax_top_k: int = 4
     relax_max_gap: float = 0.75
@@ -96,7 +96,7 @@ class TurboSpeculativeConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class TurboMoEConfig:
+class LiteMoEConfig:
     enabled: bool = True
     anchor_top_k: int = 4
     draft_top_k: int = 3
@@ -107,22 +107,22 @@ class TurboMoEConfig:
 
 
 @dataclass(frozen=True, slots=True)
-class TurboFeatureConfig:
+class LiteFeatureConfig:
     enabled: bool = False
     served_model_name: str = DEFAULT_SERVED_MODEL_NAME
     reasoning_effort: str | None = "low"
     thinking_token_budget: int | None = 512
     generation_defaults: tuple[tuple[str, int | float], ...] = (("temperature", 0.0),)
-    speculative: TurboSpeculativeConfig = TurboSpeculativeConfig()
-    moe: TurboMoEConfig = TurboMoEConfig()
+    speculative: LiteSpeculativeConfig = LiteSpeculativeConfig()
+    moe: LiteMoEConfig = LiteMoEConfig()
 
     @property
     def generation_defaults_dict(self) -> dict[str, int | float]:
         return dict(self.generation_defaults)
 
 
-_DISABLED_TURBO = TurboFeatureConfig(enabled=False)
-_CONFIGURED_TURBO: TurboFeatureConfig | None = None
+_DISABLED_LITE = LiteFeatureConfig(enabled=False)
+_CONFIGURED_LITE: LiteFeatureConfig | None = None
 
 
 def _parse_generation_defaults(raw: Any) -> tuple[tuple[str, int | float], ...]:
@@ -130,12 +130,12 @@ def _parse_generation_defaults(raw: Any) -> tuple[tuple[str, int | float], ...]:
         return ()
     if not isinstance(raw, Mapping):
         raise ValueError(
-            f"turbo.generation_defaults must be a mapping or null, got {type(raw).__name__}"
+            f"lite.generation_defaults must be a mapping or null, got {type(raw).__name__}"
         )
     unknown = sorted(set(raw) - _ALLOWED_GEN_DEFAULT_KEYS)
     if unknown:
         raise ValueError(
-            f"turbo.generation_defaults has unsupported keys: {', '.join(unknown)}"
+            f"lite.generation_defaults has unsupported keys: {', '.join(unknown)}"
         )
     items: list[tuple[str, int | float]] = []
     for key in sorted(raw):
@@ -143,36 +143,36 @@ def _parse_generation_defaults(raw: Any) -> tuple[tuple[str, int | float], ...]:
         if key == "top_k":
             if not _is_int(val) or val < -1:
                 raise ValueError(
-                    f"turbo.generation_defaults.top_k must be an integer >= -1, got {val!r}"
+                    f"lite.generation_defaults.top_k must be an integer >= -1, got {val!r}"
                 )
             items.append((key, int(val)))
             continue
         if not _is_finite_number(val):
             raise ValueError(
-                f"turbo.generation_defaults.{key} must be a finite number, got {val!r}"
+                f"lite.generation_defaults.{key} must be a finite number, got {val!r}"
             )
         fval = float(val)
         if key == "temperature" and fval < 0.0:
             raise ValueError(
-                f"turbo.generation_defaults.temperature must be >= 0, got {val!r}"
+                f"lite.generation_defaults.temperature must be >= 0, got {val!r}"
             )
         if key == "top_p" and not (0.0 < fval <= 1.0):
             raise ValueError(
-                f"turbo.generation_defaults.top_p must be in (0, 1], got {val!r}"
+                f"lite.generation_defaults.top_p must be in (0, 1], got {val!r}"
             )
         if key == "min_p" and not (0.0 <= fval <= 1.0):
             raise ValueError(
-                f"turbo.generation_defaults.min_p must be in [0, 1], got {val!r}"
+                f"lite.generation_defaults.min_p must be in [0, 1], got {val!r}"
             )
         items.append((key, fval))
     return tuple(items)
 
 
-def _parse_speculative(raw: Any) -> TurboSpeculativeConfig:
+def _parse_speculative(raw: Any) -> LiteSpeculativeConfig:
     if raw is None:
-        return TurboSpeculativeConfig()
+        return LiteSpeculativeConfig()
     if isinstance(raw, bool):
-        return TurboSpeculativeConfig(
+        return LiteSpeculativeConfig(
             relax_acceptance=raw,
             dead_rows_tau=0.30 if raw else None,
             gcouple_scale=0.8 if raw else None,
@@ -180,43 +180,43 @@ def _parse_speculative(raw: Any) -> TurboSpeculativeConfig:
         )
     if not isinstance(raw, Mapping):
         raise ValueError(
-            f"turbo.speculative must be a boolean or mapping, got {type(raw).__name__}"
+            f"lite.speculative must be a boolean or mapping, got {type(raw).__name__}"
         )
     unknown = sorted(set(raw) - _SPECULATIVE_KEYS)
     if unknown:
         raise ValueError(
-            f"turbo.speculative has unsupported keys: {', '.join(unknown)}"
+            f"lite.speculative has unsupported keys: {', '.join(unknown)}"
         )
-    defaults = TurboSpeculativeConfig()
+    defaults = LiteSpeculativeConfig()
     relax_acceptance = raw.get("relax_acceptance", defaults.relax_acceptance)
     if not isinstance(relax_acceptance, bool):
         raise ValueError(
-            f"turbo.speculative.relax_acceptance must be a boolean, got {relax_acceptance!r}"
+            f"lite.speculative.relax_acceptance must be a boolean, got {relax_acceptance!r}"
         )
     relax_top_k = raw.get("relax_top_k", defaults.relax_top_k)
     if not _is_int(relax_top_k) or not (2 <= relax_top_k <= 16):
         raise ValueError(
-            f"turbo.speculative.relax_top_k must be an integer in [2, 16], got {relax_top_k!r}"
+            f"lite.speculative.relax_top_k must be an integer in [2, 16], got {relax_top_k!r}"
         )
     relax_max_gap = raw.get("relax_max_gap", defaults.relax_max_gap)
     if not _is_finite_number(relax_max_gap) or float(relax_max_gap) < 0.0:
         raise ValueError(
-            f"turbo.speculative.relax_max_gap must be >= 0, got {relax_max_gap!r}"
+            f"lite.speculative.relax_max_gap must be >= 0, got {relax_max_gap!r}"
         )
     think_relax_max_gap = raw.get("think_relax_max_gap", defaults.think_relax_max_gap)
     if not _is_finite_number(think_relax_max_gap) or float(think_relax_max_gap) < 0.0:
         raise ValueError(
-            "turbo.speculative.think_relax_max_gap must be >= 0, "
+            "lite.speculative.think_relax_max_gap must be >= 0, "
             f"got {think_relax_max_gap!r}"
         )
     if float(think_relax_max_gap) > float(relax_max_gap):
         raise ValueError(
-            "turbo.speculative.think_relax_max_gap must be <= turbo.speculative.relax_max_gap"
+            "lite.speculative.think_relax_max_gap must be <= lite.speculative.relax_max_gap"
         )
     anti_repeat_window = raw.get("anti_repeat_window", defaults.anti_repeat_window)
     if not _is_int(anti_repeat_window) or not (0 <= anti_repeat_window <= 2048):
         raise ValueError(
-            "turbo.speculative.anti_repeat_window must be an integer in [0, 2048], "
+            "lite.speculative.anti_repeat_window must be an integer in [0, 2048], "
             f"got {anti_repeat_window!r}"
         )
     if "dead_rows_tau" in raw:
@@ -225,7 +225,7 @@ def _parse_speculative(raw: Any) -> TurboSpeculativeConfig:
             tau = None
         elif not _is_finite_number(raw_tau) or float(raw_tau) < 0.0:
             raise ValueError(
-                f"turbo.speculative.dead_rows_tau must be >= 0 or null, got {raw_tau!r}"
+                f"lite.speculative.dead_rows_tau must be >= 0 or null, got {raw_tau!r}"
             )
         else:
             tau_val = float(raw_tau)
@@ -239,7 +239,7 @@ def _parse_speculative(raw: Any) -> TurboSpeculativeConfig:
             gcouple_scale: float | None = None
         elif not _is_finite_number(raw_gc) or not (0.0 <= float(raw_gc) <= 2.0):
             raise ValueError(
-                "turbo.speculative.gcouple_scale must be in [0, 2.0] or null, "
+                "lite.speculative.gcouple_scale must be in [0, 2.0] or null, "
                 f"got {raw_gc!r}"
             )
         else:
@@ -251,16 +251,16 @@ def _parse_speculative(raw: Any) -> TurboSpeculativeConfig:
     cert_sampled = raw.get("cert_sampled", defaults.cert_sampled)
     if not isinstance(cert_sampled, bool):
         raise ValueError(
-            f"turbo.speculative.cert_sampled must be a boolean, got {cert_sampled!r}"
+            f"lite.speculative.cert_sampled must be a boolean, got {cert_sampled!r}"
         )
     cert_max_rows = raw.get("cert_max_rows", defaults.cert_max_rows)
     if not _is_int(cert_max_rows) or not (1 <= cert_max_rows <= 128):
         raise ValueError(
-            "turbo.speculative.cert_max_rows must be an integer in [1, 128], "
+            "lite.speculative.cert_max_rows must be an integer in [1, 128], "
             f"got {cert_max_rows!r}"
         )
 
-    return TurboSpeculativeConfig(
+    return LiteSpeculativeConfig(
         relax_acceptance=relax_acceptance,
         relax_top_k=int(relax_top_k),
         relax_max_gap=float(relax_max_gap),
@@ -273,40 +273,40 @@ def _parse_speculative(raw: Any) -> TurboSpeculativeConfig:
     )
 
 
-def _parse_moe(raw: Any) -> TurboMoEConfig:
+def _parse_moe(raw: Any) -> LiteMoEConfig:
     if raw is None:
-        return TurboMoEConfig()
+        return LiteMoEConfig()
     if isinstance(raw, bool):
-        return TurboMoEConfig(enabled=raw)
+        return LiteMoEConfig(enabled=raw)
     if not isinstance(raw, Mapping):
         raise ValueError(
-            f"turbo.moe must be a boolean or mapping, got {type(raw).__name__}"
+            f"lite.moe must be a boolean or mapping, got {type(raw).__name__}"
         )
     unknown = sorted(set(raw) - _MOE_KEYS)
     if unknown:
-        raise ValueError(f"turbo.moe has unsupported keys: {', '.join(unknown)}")
-    defaults = TurboMoEConfig()
+        raise ValueError(f"lite.moe has unsupported keys: {', '.join(unknown)}")
+    defaults = LiteMoEConfig()
     enabled = raw.get("enabled", defaults.enabled)
     if not isinstance(enabled, bool):
-        raise ValueError(f"turbo.moe.enabled must be a boolean, got {enabled!r}")
+        raise ValueError(f"lite.moe.enabled must be a boolean, got {enabled!r}")
     anchor_top_k = raw.get("anchor_top_k", defaults.anchor_top_k)
     if not _is_int(anchor_top_k) or not (1 <= anchor_top_k <= 6):
         raise ValueError(
-            f"turbo.moe.anchor_top_k must be an integer in [1, 6], got {anchor_top_k!r}"
+            f"lite.moe.anchor_top_k must be an integer in [1, 6], got {anchor_top_k!r}"
         )
     draft_top_k = raw.get("draft_top_k", min(defaults.draft_top_k, int(anchor_top_k)))
     if not _is_int(draft_top_k) or not (1 <= draft_top_k <= 6):
         raise ValueError(
-            f"turbo.moe.draft_top_k must be an integer in [1, 6], got {draft_top_k!r}"
+            f"lite.moe.draft_top_k must be an integer in [1, 6], got {draft_top_k!r}"
         )
     min_top_k = raw.get("min_top_k", min(defaults.min_top_k, int(draft_top_k)))
     if not _is_int(min_top_k) or not (1 <= min_top_k <= 6):
         raise ValueError(
-            f"turbo.moe.min_top_k must be an integer in [1, 6], got {min_top_k!r}"
+            f"lite.moe.min_top_k must be an integer in [1, 6], got {min_top_k!r}"
         )
     if not (int(min_top_k) <= int(draft_top_k) <= int(anchor_top_k)):
         raise ValueError(
-            "turbo.moe requires min_top_k <= draft_top_k <= anchor_top_k "
+            "lite.moe requires min_top_k <= draft_top_k <= anchor_top_k "
             f"(got {min_top_k}, {draft_top_k}, {anchor_top_k})"
         )
     min_weight_share = raw.get("min_weight_share", defaults.min_weight_share)
@@ -314,26 +314,26 @@ def _parse_moe(raw: Any) -> TurboMoEConfig:
         0.0 <= float(min_weight_share) <= 0.5
     ):
         raise ValueError(
-            "turbo.moe.min_weight_share must be in [0, 0.5], "
+            "lite.moe.min_weight_share must be in [0, 0.5], "
             f"got {min_weight_share!r}"
         )
     preserve_first = raw.get("preserve_first_layers", defaults.preserve_first_layers)
     if not _is_int(preserve_first) or not (0 <= preserve_first <= 40):
         raise ValueError(
-            "turbo.moe.preserve_first_layers must be an integer in [0, 40], "
+            "lite.moe.preserve_first_layers must be an integer in [0, 40], "
             f"got {preserve_first!r}"
         )
     preserve_last = raw.get("preserve_last_layers", defaults.preserve_last_layers)
     if not _is_int(preserve_last) or not (0 <= preserve_last <= 40):
         raise ValueError(
-            "turbo.moe.preserve_last_layers must be an integer in [0, 40], "
+            "lite.moe.preserve_last_layers must be an integer in [0, 40], "
             f"got {preserve_last!r}"
         )
     if int(preserve_first) + int(preserve_last) > 40:
         raise ValueError(
-            "turbo.moe preserve_first_layers + preserve_last_layers must be <= 40"
+            "lite.moe preserve_first_layers + preserve_last_layers must be <= 40"
         )
-    return TurboMoEConfig(
+    return LiteMoEConfig(
         enabled=enabled,
         anchor_top_k=int(anchor_top_k),
         draft_top_k=int(draft_top_k),
@@ -344,17 +344,17 @@ def _parse_moe(raw: Any) -> TurboMoEConfig:
     )
 
 
-def parse_turbo_config(raw: Any) -> TurboFeatureConfig:
-    """Parse and strictly validate ``additional_config.get('turbo')``."""
+def parse_lite_config(raw: Any) -> LiteFeatureConfig:
+    """Parse and strictly validate ``additional_config.get('lite')``."""
     if raw is None or raw is False:
-        return _DISABLED_TURBO
+        return _DISABLED_LITE
     if raw is True:
         cfg: Mapping[str, Any] = {}
         explicit_from_rendered = False
     elif isinstance(raw, Mapping):
-        unknown = sorted(set(raw) - _TURBO_KEYS)
+        unknown = sorted(set(raw) - _LITE_KEYS)
         if unknown:
-            raise ValueError(f"turbo has unsupported keys: {', '.join(unknown)}")
+            raise ValueError(f"lite has unsupported keys: {', '.join(unknown)}")
         cfg = raw
         # When rendered by recipe.py, omitted optional keys (such as a cleared
         # reasoning_effort, thinking_token_budget, or generation_defaults) are
@@ -365,14 +365,14 @@ def parse_turbo_config(raw: Any) -> TurboFeatureConfig:
         )
     else:
         raise ValueError(
-            f"turbo must be a boolean, mapping, or null, got {type(raw).__name__}"
+            f"lite must be a boolean, mapping, or null, got {type(raw).__name__}"
         )
 
     enabled = cfg.get("enabled", True)
     if not isinstance(enabled, bool):
-        raise ValueError(f"turbo.enabled must be a boolean, got {enabled!r}")
+        raise ValueError(f"lite.enabled must be a boolean, got {enabled!r}")
     if not enabled:
-        return _DISABLED_TURBO
+        return _DISABLED_LITE
 
     served_name = cfg.get("served_model_name", DEFAULT_SERVED_MODEL_NAME)
     if (
@@ -382,7 +382,7 @@ def parse_turbo_config(raw: Any) -> TurboFeatureConfig:
         or served_name.startswith("--")
     ):
         raise ValueError(
-            "turbo.served_model_name must be a non-empty model identifier without "
+            "lite.served_model_name must be a non-empty model identifier without "
             f"whitespace or '--' prefix, got {served_name!r}"
         )
 
@@ -390,7 +390,7 @@ def parse_turbo_config(raw: Any) -> TurboFeatureConfig:
         effort = cfg["reasoning_effort"]
         if effort is not None and effort not in _REASONING_EFFORTS:
             raise ValueError(
-                "turbo.reasoning_effort must be one of 'none', 'low', 'medium', "
+                "lite.reasoning_effort must be one of 'none', 'low', 'medium', "
                 f"'high', or null, got {effort!r}"
             )
     else:
@@ -400,7 +400,7 @@ def parse_turbo_config(raw: Any) -> TurboFeatureConfig:
         budget = cfg["thinking_token_budget"]
         if budget is not None and (not _is_int(budget) or budget < 16):
             raise ValueError(
-                "turbo.thinking_token_budget must be an integer >= 16 or null, "
+                "lite.thinking_token_budget must be an integer >= 16 or null, "
                 f"got {budget!r}"
             )
         budget = None if budget is None else int(budget)
@@ -420,7 +420,7 @@ def parse_turbo_config(raw: Any) -> TurboFeatureConfig:
     ):
         spec_raw = {**spec_raw, "dead_rows_tau": None}
 
-    return TurboFeatureConfig(
+    return LiteFeatureConfig(
         enabled=True,
         served_model_name=served_name,
         reasoning_effort=effort,
@@ -431,54 +431,54 @@ def parse_turbo_config(raw: Any) -> TurboFeatureConfig:
     )
 
 
-def configure_from_vllm_config(vllm_config: Any) -> TurboFeatureConfig:
-    """Cache validated ``TurboFeatureConfig`` for the active process."""
-    global _CONFIGURED_TURBO
+def configure_from_vllm_config(vllm_config: Any) -> LiteFeatureConfig:
+    """Cache validated ``LiteFeatureConfig`` for the active process."""
+    global _CONFIGURED_LITE
     from spark_ds41.cluster_features import get_additional_config
 
-    raw = get_additional_config(vllm_config).get("turbo")
-    cfg = parse_turbo_config(raw)
-    _CONFIGURED_TURBO = cfg
+    raw = get_additional_config(vllm_config).get("lite")
+    cfg = parse_lite_config(raw)
+    _CONFIGURED_LITE = cfg
     return cfg
 
 
-def get_turbo_config(vllm_config: Any = None) -> TurboFeatureConfig:
-    """Return active ``TurboFeatureConfig`` for ``vllm_config`` (or current process)."""
+def get_lite_config(vllm_config: Any = None) -> LiteFeatureConfig:
+    """Return active ``LiteFeatureConfig`` for ``vllm_config`` (or current process)."""
     from spark_ds41.cluster_features import (
         _current_vllm_config_or_none,
         get_additional_config,
     )
 
     if vllm_config is not None:
-        return parse_turbo_config(get_additional_config(vllm_config).get("turbo"))
+        return parse_lite_config(get_additional_config(vllm_config).get("lite"))
     cur = _current_vllm_config_or_none()
     if cur is not None:
-        return parse_turbo_config(get_additional_config(cur).get("turbo"))
-    if _CONFIGURED_TURBO is not None:
-        return _CONFIGURED_TURBO
-    return parse_turbo_config(get_additional_config(None).get("turbo"))
+        return parse_lite_config(get_additional_config(cur).get("lite"))
+    if _CONFIGURED_LITE is not None:
+        return _CONFIGURED_LITE
+    return parse_lite_config(get_additional_config(None).get("lite"))
 
 
-def turbo_model(vllm_config: Any = None) -> str | None:
-    """Return the active turbo served model name, or ``None`` when disabled."""
-    cfg = get_turbo_config(vllm_config)
+def lite_model(vllm_config: Any = None) -> str | None:
+    """Return the active lite served model name, or ``None`` when disabled."""
+    cfg = get_lite_config(vllm_config)
     return cfg.served_model_name if cfg.enabled else None
 
 
-def is_turbo_model(model_name: str | None, vllm_config: Any = None) -> bool:
-    """Whether ``model_name`` selects the configured turbo model variant."""
+def is_lite_model(model_name: str | None, vllm_config: Any = None) -> bool:
+    """Whether ``model_name`` selects the configured lite model variant."""
     if not model_name:
         return False
-    name = turbo_model(vllm_config)
+    name = lite_model(vllm_config)
     return name is not None and model_name == name
 
 
 def mark(
-    extra_args: Mapping[str, Any] | None, is_turbo: bool
+    extra_args: Mapping[str, Any] | None, is_lite: bool
 ) -> dict[str, Any] | None:
     """Set or strip ``EXTRA_ARGS_KEY`` so only server-authenticated requests carry it."""
     extra = dict(extra_args or {})
-    if is_turbo:
+    if is_lite:
         extra[EXTRA_ARGS_KEY] = True
     else:
         extra.pop(EXTRA_ARGS_KEY, None)
@@ -486,7 +486,7 @@ def mark(
 
 
 def is_marked(sampling_params: Any) -> bool:
-    """Whether ``sampling_params`` belongs to a server-marked turbo request."""
+    """Whether ``sampling_params`` belongs to a server-marked lite request."""
     extra = getattr(sampling_params, "extra_args", None)
     return bool(extra and extra.get(EXTRA_ARGS_KEY))
 
@@ -499,9 +499,9 @@ def sampling_defaults(
     vllm_config: Any = None,
 ) -> dict[str, Any]:
     """Return sampling defaults for ``model_name`` without mutating ``base_defaults``."""
-    if not is_turbo_model(model_name, vllm_config):
+    if not is_lite_model(model_name, vllm_config):
         return base_defaults
-    cfg = get_turbo_config(vllm_config)
+    cfg = get_lite_config(vllm_config)
     if not cfg.generation_defaults:
         return base_defaults
     overrides = cfg.generation_defaults_dict
@@ -521,17 +521,17 @@ def apply_chat_reasoning_defaults(
     has_explicit_thinking: bool = False,
     vllm_config: Any = None,
 ) -> tuple[dict[str, Any], str | None]:
-    """Apply default ``reasoning_effort`` for ``turbo`` chat/responses requests when
+    """Apply default ``reasoning_effort`` for ``lite`` chat/responses requests when
     the caller did not specify ``thinking``, ``reasoning_effort``, or template thinking flags.
     """
     out_extra = dict(extra_kwargs)
-    if not is_turbo_model(model_name, vllm_config):
+    if not is_lite_model(model_name, vllm_config):
         return out_extra, reasoning_effort
     if has_explicit_thinking or reasoning_effort is not None:
         return out_extra, reasoning_effort
     if user_kwargs and (_EXPLICIT_TEMPLATE_REASONING_KEYS & set(user_kwargs.keys())):
         return out_extra, reasoning_effort
-    cfg = get_turbo_config(vllm_config)
+    cfg = get_lite_config(vllm_config)
     default_effort = cfg.reasoning_effort
     if default_effort is None:
         return out_extra, reasoning_effort
@@ -546,16 +546,16 @@ __all__ = [
     "BLOCK_HASH_KEY",
     "DEFAULT_SERVED_MODEL_NAME",
     "EXTRA_ARGS_KEY",
-    "TurboFeatureConfig",
-    "TurboMoEConfig",
-    "TurboSpeculativeConfig",
+    "LiteFeatureConfig",
+    "LiteMoEConfig",
+    "LiteSpeculativeConfig",
     "apply_chat_reasoning_defaults",
     "configure_from_vllm_config",
-    "get_turbo_config",
+    "get_lite_config",
     "is_marked",
-    "is_turbo_model",
+    "is_lite_model",
     "mark",
-    "parse_turbo_config",
+    "parse_lite_config",
     "sampling_defaults",
-    "turbo_model",
+    "lite_model",
 ]

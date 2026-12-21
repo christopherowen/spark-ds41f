@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
-"""TileLang row-marking and tail-expert route pruning kernels for ``turbo`` decode.
+"""TileLang row-marking and tail-expert route pruning kernels for ``lite`` decode.
 
-``mark_turbo_rows`` populates ``rows[t]`` per forward token:
+``mark_lite_rows`` populates ``rows[t]`` per forward token:
 - ``0``: stock or steered request, prefill chunk, graph padding, or special/image/DSML
   token (``>= IMAGE_SENTINEL_BASE_ID``) — left 0-ULP untouched;
-- ``1``: ``turbo`` decode anchor token (``t == query_start_loc[r]``);
-- ``2``: ``turbo`` speculative verification draft token (``t > query_start_loc[r]``).
+- ``1``: ``lite`` decode anchor token (``t == query_start_loc[r]``);
+- ``2``: ``lite`` speculative verification draft token (``t > query_start_loc[r]``).
 
-``prune_turbo_routes`` runs on covered intermediate MoE layers only in Case-1
-specialized CUDA graphs or active eager turbo steps. For rows with ``rows[t] > 0``
+``prune_lite_routes`` runs on covered intermediate MoE layers only in Case-1
+specialized CUDA graphs or active eager lite steps. For rows with ``rows[t] > 0``
 and live routes (``topk_ids[t, 0] >= 0``), it sorts the selected experts by
 descending unbiased routing weight, caps the active slots to ``anchor_top_k``
 (mode ``1``) or ``draft_top_k`` (mode ``2``), drops tail slots beyond ``min_top_k``
@@ -32,14 +32,14 @@ _SPECIAL_TOKEN_FLOOR = 128800
 
 
 @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True})
-def mark_turbo_rows_kernel(idx_dtype: str, input_dtype: str):
+def mark_lite_rows_kernel(idx_dtype: str, input_dtype: str):
     tokens = T.dynamic("tokens")
     num_reqs = T.dynamic("num_reqs")
     starts_len = T.dynamic("starts_len")
     max_reqs = T.dynamic("max_reqs")
 
     @T.prim_func
-    def mark_turbo_rows(
+    def mark_lite_rows(
         rows: T.Tensor((tokens,), T.int32),
         idx_mapping: T.Tensor((num_reqs,), idx_dtype),
         query_start_loc: T.Tensor((starts_len,), T.int32),
@@ -65,15 +65,15 @@ def mark_turbo_rows_kernel(idx_dtype: str, input_dtype: str):
                                 mode = T.if_then_else(t == q0, 1, 2)
                 rows[t] = mode
 
-    return mark_turbo_rows
+    return mark_lite_rows
 
 
 @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True})
-def prune_turbo_routes_kernel(top_k: int = 6):
+def prune_lite_routes_kernel(top_k: int = 6):
     tokens = T.dynamic("tokens")
 
     @T.prim_func
-    def prune_turbo_routes(
+    def prune_lite_routes(
         topk_ids: T.Tensor((tokens, top_k), T.int64),
         topk_weights: T.Tensor((tokens, top_k), T.float32),
         row_modes: T.Tensor((tokens,), T.int32),
@@ -143,20 +143,20 @@ def prune_turbo_routes_kernel(top_k: int = 6):
                                     topk_ids[t, k] = T.int64(-1)
                                     topk_weights[t, k] = T.float32(0.0)
 
-    return prune_turbo_routes
+    return prune_lite_routes
 
 
 @cache
 def _bound_mark(idx_dtype: str, input_dtype: str):
-    return mark_turbo_rows_kernel(idx_dtype, input_dtype)
+    return mark_lite_rows_kernel(idx_dtype, input_dtype)
 
 
 @cache
 def _bound_prune(top_k: int):
-    return prune_turbo_routes_kernel(top_k)
+    return prune_lite_routes_kernel(top_k)
 
 
-def mark_turbo_rows(
+def mark_lite_rows(
     rows: torch.Tensor,
     idx_mapping: torch.Tensor,
     query_start_loc: torch.Tensor,
@@ -184,7 +184,7 @@ def mark_turbo_rows(
     )
 
 
-def prune_turbo_routes(
+def prune_lite_routes(
     topk_ids: torch.Tensor,
     topk_weights: torch.Tensor,
     row_modes: torch.Tensor,
@@ -194,7 +194,7 @@ def prune_turbo_routes(
     min_top_k: int,
     min_weight_share: float,
 ) -> None:
-    """Prune tail MoE routes in place for marked turbo decode rows."""
+    """Prune tail MoE routes in place for marked lite decode rows."""
     tokens = topk_ids.shape[0]
     if tokens == 0:
         return
@@ -211,8 +211,8 @@ def prune_turbo_routes(
 
 
 __all__ = [
-    "mark_turbo_rows",
-    "mark_turbo_rows_kernel",
-    "prune_turbo_routes",
-    "prune_turbo_routes_kernel",
+    "mark_lite_rows",
+    "mark_lite_rows_kernel",
+    "prune_lite_routes",
+    "prune_lite_routes_kernel",
 ]

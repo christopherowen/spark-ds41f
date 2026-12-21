@@ -1,5 +1,5 @@
 {
-  "notes": "Pure-TileLang stack r13 on pp2-tp4-switched (PP=2, TP=4 switched): fail-closed SparkNet RoCE-only (DirectMesh 640 MiB, VLLM_DISABLE_PYNCCL=0, 4 MiB AR dispatch), drafts=5 (192-row graphs), page-aligned 32K prefill (mnbt=32960, lptt=32768), 64 GiB spark_nvme KV offload, two-tier BOS-cosine sink gate, ced.prefix_extend, weightless+turbo+ultra selectors.",
+  "notes": "Pure-TileLang stack r13 on pp2-tp4-switched (PP=2, TP=4 switched): fail-closed SparkNet RoCE-only (DirectMesh 640 MiB, VLLM_DISABLE_PYNCCL=0, 4 MiB AR dispatch), drafts=5 (192-row graphs), page-aligned 32K prefill (mnbt=32960, lptt=32768), 64 GiB spark_nvme KV offload, two-tier BOS-cosine sink gate, ced.prefix_extend, weightless+lite+ultra selectors.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "pp2-tp4-switched"
@@ -15,12 +15,12 @@
       "SPARKNET_ROCE_TIMEOUT_MS": "60000"
     },
     "container": {
-      "image": "spark-ds41f:exp-tilelang-prefill-r13z8",
+      "image": "spark-ds41f:exp-tilelang-prefill-r13z9",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "85a9677d44cadf2cd4930d42b522976e71147f9fff1e424d308ef18f3f30bd0f",
+        "local.spark-ds41f.spark_ds41.tree": "83bec3aa8473145853fe1b0ed708493ccc09412a011f3a779df7d6165332b872",
         "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
         "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
-        "local.spark-ds41f.vllm.tree": "b0122e7f309f1de6787af129ca44d980e2c34e45",
+        "local.spark-ds41f.vllm.tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217"
       }
     },
@@ -47,7 +47,7 @@
       "capacity_gb": 64,
       "min_offload_tokens": 4096
     },
-    "turbo": true,
+    "lite": true,
     "ced": {
       "prefix_extend": true
     },

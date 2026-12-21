@@ -1,20 +1,20 @@
 {
-  "notes": "Turbo model selector candidate on tp4-ring over 2026-12-18-tilelang-prefill (r13j): serves deepseek-v4.1-flash-turbo alongside bit-exact deepseek-v4.1-flash and deepseek-v4.1-flash-weightless.",
+  "notes": "Lite model selector candidate on tp4-ring over 2026-12-18-tilelang-prefill (r13j): serves deepseek-v4.1-flash-lite alongside bit-exact deepseek-v4.1-flash and deepseek-v4.1-flash-weightless.",
   "extends": {
     "config": "experiments/2026-12-18-tilelang-prefill/tp4.json"
   },
   "set": {
-    "upstreams_config": "experiments/2026-12-20-turbo-model-selector/upstreams.lock.json",
+    "upstreams_config": "experiments/2026-12-20-lite-model-selector/upstreams.lock.json",
     "container": {
-      "image": "spark-ds41f:exp-turbo-model-selector-r1",
+      "image": "spark-ds41f:exp-lite-model-selector-r1",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "85a9677d44cadf2cd4930d42b522976e71147f9fff1e424d308ef18f3f30bd0f",
-        "local.spark-ds41f.vllm.tree": "b0122e7f309f1de6787af129ca44d980e2c34e45"
+        "local.spark-ds41f.spark_ds41.tree": "83bec3aa8473145853fe1b0ed708493ccc09412a011f3a779df7d6165332b872",
+        "local.spark-ds41f.vllm.tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008"
       }
     },
-    "turbo": {
+    "lite": {
       "enabled": true,
-      "served_model_name": "deepseek-v4.1-flash-turbo",
+      "served_model_name": "deepseek-v4.1-flash-lite",
       "reasoning_effort": "low",
       "thinking_token_budget": 512,
       "generation_defaults": {

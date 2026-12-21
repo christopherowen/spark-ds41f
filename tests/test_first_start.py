@@ -396,7 +396,7 @@ class MissingLoraLiveTests(unittest.TestCase):
         (finding,), notes = self.live(self.without_lora, {"dgx3"})
         self.assertIsInstance(finding, spark.Warn)
         self.assertIn("LoRA adapter directory is not installed on dgx3", finding)
-        self.assertIn("serves deepseek-v4.1-flash, deepseek-v4.1-flash-weightless, deepseek-v4.1-flash-turbo only", finding)
+        self.assertIn("serves deepseek-v4.1-flash, deepseek-v4.1-flash-weightless, deepseek-v4.1-flash-lite only", finding)
         self.assertIn("bin/spark doctor --download", finding)
         self.assertEqual([note.split(":")[0] for note in notes], ["kernel", "GLP"])
 

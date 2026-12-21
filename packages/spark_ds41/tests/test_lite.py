@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Unit tests for the ``turbo`` model selector policy, vLLM serving seams,
+"""Unit tests for the ``lite`` model selector policy, vLLM serving seams,
 KV-cache block-hash isolation, decode MoE tail-expert pruning, host-gated
 ``</think>`` wrap-up pulsing, and guarded near-tie greedy verification."""
 
@@ -9,7 +9,7 @@ import asyncio
 from types import SimpleNamespace
 import unittest
 
-from spark_ds41 import cluster_features, turbo
+from spark_ds41 import cluster_features, lite
 
 try:
     import pytest
@@ -38,30 +38,30 @@ except Exception:  # pragma: no cover - host runs without vllm installed
 
 STOCK = "deepseek-v4.1-flash"
 STEERED = "deepseek-v4.1-flash-weightless"
-TURBO = "deepseek-v4.1-flash-turbo"
+LITE = "deepseek-v4.1-flash-lite"
 
 
-def _vllm_cfg(turbo_block: object = True) -> SimpleNamespace:
+def _vllm_cfg(lite_block: object = True) -> SimpleNamespace:
     add: dict[str, object] = {}
-    if turbo_block is not None:
-        add["turbo"] = turbo_block
+    if lite_block is not None:
+        add["lite"] = lite_block
     return SimpleNamespace(additional_config=add)
 
 
-class TurboPolicyStdlibTest(unittest.TestCase):
+class LitePolicyStdlibTest(unittest.TestCase):
     """Pure-Python policy and schema tests (runnable with stdlib unittest and pytest)."""
 
     def tearDown(self) -> None:
-        turbo.configure_from_vllm_config(_vllm_cfg(None))
+        lite.configure_from_vllm_config(_vllm_cfg(None))
 
     def test_parse_defaults_and_rendered_roundtrip(self) -> None:
-        disabled = turbo.parse_turbo_config(None)
+        disabled = lite.parse_lite_config(None)
         self.assertFalse(disabled.enabled)
-        self.assertIsNone(turbo.turbo_model(_vllm_cfg(False)))
+        self.assertIsNone(lite.lite_model(_vllm_cfg(False)))
 
-        cfg = turbo.parse_turbo_config(True)
+        cfg = lite.parse_lite_config(True)
         self.assertTrue(cfg.enabled)
-        self.assertEqual(cfg.served_model_name, TURBO)
+        self.assertEqual(cfg.served_model_name, LITE)
         self.assertEqual(cfg.reasoning_effort, "low")
         self.assertEqual(cfg.thinking_token_budget, 512)
         self.assertEqual(cfg.generation_defaults_dict, {"temperature": 0.0})
@@ -87,7 +87,7 @@ class TurboPolicyStdlibTest(unittest.TestCase):
         # Rendered recipe dict with cleared optional fields keeps them cleared.
         rendered_cleared = {
             "enabled": True,
-            "served_model_name": "custom-turbo",
+            "served_model_name": "custom-lite",
             "speculative": {
                 "relax_acceptance": True,
                 "relax_top_k": 3,
@@ -108,8 +108,8 @@ class TurboPolicyStdlibTest(unittest.TestCase):
                 "preserve_last_layers": 2,
             },
         }
-        parsed_cleared = turbo.parse_turbo_config(rendered_cleared)
-        self.assertEqual(parsed_cleared.served_model_name, "custom-turbo")
+        parsed_cleared = lite.parse_lite_config(rendered_cleared)
+        self.assertEqual(parsed_cleared.served_model_name, "custom-lite")
         self.assertIsNone(parsed_cleared.reasoning_effort)
         self.assertIsNone(parsed_cleared.thinking_token_budget)
         self.assertEqual(parsed_cleared.generation_defaults, ())
@@ -118,7 +118,7 @@ class TurboPolicyStdlibTest(unittest.TestCase):
         self.assertFalse(parsed_cleared.speculative.cert_sampled)
         self.assertEqual(parsed_cleared.speculative.cert_max_rows, 24)
 
-        spec_off = turbo.parse_turbo_config({"speculative": False})
+        spec_off = lite.parse_lite_config({"speculative": False})
         self.assertFalse(spec_off.speculative.relax_acceptance)
         self.assertIsNone(spec_off.speculative.dead_rows_tau)
         self.assertIsNone(spec_off.speculative.gcouple_scale)
@@ -155,62 +155,62 @@ class TurboPolicyStdlibTest(unittest.TestCase):
         )
         for bad in bad_payloads:
             with self.subTest(bad=bad), self.assertRaises(ValueError):
-                turbo.parse_turbo_config(bad)
+                lite.parse_lite_config(bad)
 
     def test_mark_anti_spoofing_sampling_and_reasoning_defaults(self) -> None:
         vcfg = _vllm_cfg(True)
-        turbo.configure_from_vllm_config(vcfg)
-        self.assertIn("turbo", cluster_features.provenance_fingerprint(vcfg))
+        lite.configure_from_vllm_config(vcfg)
+        self.assertIn("lite", cluster_features.provenance_fingerprint(vcfg))
 
-        # Server mark sets and strips extra_args["spark_turbo"].
-        self.assertEqual(turbo.mark(None, True), {turbo.EXTRA_ARGS_KEY: True})
+        # Server mark sets and strips extra_args["spark_lite"].
+        self.assertEqual(lite.mark(None, True), {lite.EXTRA_ARGS_KEY: True})
         self.assertEqual(
-            turbo.mark({"user_k": 7, turbo.EXTRA_ARGS_KEY: True}, False),
+            lite.mark({"user_k": 7, lite.EXTRA_ARGS_KEY: True}, False),
             {"user_k": 7},
         )
-        self.assertIsNone(turbo.mark({turbo.EXTRA_ARGS_KEY: True}, False))
+        self.assertIsNone(lite.mark({lite.EXTRA_ARGS_KEY: True}, False))
         self.assertTrue(
-            turbo.is_marked(SimpleNamespace(extra_args={turbo.EXTRA_ARGS_KEY: True}))
+            lite.is_marked(SimpleNamespace(extra_args={lite.EXTRA_ARGS_KEY: True}))
         )
-        self.assertFalse(turbo.is_marked(SimpleNamespace(extra_args=None)))
+        self.assertFalse(lite.is_marked(SimpleNamespace(extra_args=None)))
 
-        # Stock sampling defaults remain untouched; turbo gets greedy default for n=1
+        # Stock sampling defaults remain untouched; lite gets greedy default for n=1
         # and drops temperature=0.0 when n > 1.
         base_defaults = {"temperature": 1.0, "top_p": 1.0}
         self.assertEqual(
-            turbo.sampling_defaults(STOCK, base_defaults),
+            lite.sampling_defaults(STOCK, base_defaults),
             {"temperature": 1.0, "top_p": 1.0},
         )
         self.assertEqual(
-            turbo.sampling_defaults(TURBO, base_defaults, n=1),
+            lite.sampling_defaults(LITE, base_defaults, n=1),
             {"temperature": 0.0, "top_p": 1.0},
         )
         self.assertEqual(
-            turbo.sampling_defaults(TURBO, base_defaults, n=4),
+            lite.sampling_defaults(LITE, base_defaults, n=4),
             {"temperature": 1.0, "top_p": 1.0},
         )
 
-        # Chat reasoning defaults apply only to turbo and yield to explicit caller args.
-        extra, effort = turbo.apply_chat_reasoning_defaults(
+        # Chat reasoning defaults apply only to lite and yield to explicit caller args.
+        extra, effort = lite.apply_chat_reasoning_defaults(
             STOCK, {}, {}, reasoning_effort=None
         )
         self.assertEqual((extra, effort), ({}, None))
 
-        extra, effort = turbo.apply_chat_reasoning_defaults(
-            TURBO, {}, {}, reasoning_effort=None
+        extra, effort = lite.apply_chat_reasoning_defaults(
+            LITE, {}, {}, reasoning_effort=None
         )
         self.assertEqual((extra, effort), ({}, "low"))
 
         # Explicit caller overrides always win.
         self.assertEqual(
-            turbo.apply_chat_reasoning_defaults(
-                TURBO, {}, {}, reasoning_effort="high"
+            lite.apply_chat_reasoning_defaults(
+                LITE, {}, {}, reasoning_effort="high"
             ),
             ({}, "high"),
         )
         self.assertEqual(
-            turbo.apply_chat_reasoning_defaults(
-                TURBO,
+            lite.apply_chat_reasoning_defaults(
+                LITE,
                 {"thinking": True},
                 {},
                 reasoning_effort=None,
@@ -219,16 +219,16 @@ class TurboPolicyStdlibTest(unittest.TestCase):
             ({"thinking": True}, None),
         )
         self.assertEqual(
-            turbo.apply_chat_reasoning_defaults(
-                TURBO, {}, {"enable_thinking": True}, reasoning_effort=None
+            lite.apply_chat_reasoning_defaults(
+                LITE, {}, {"enable_thinking": True}, reasoning_effort=None
             ),
             ({}, None),
         )
 
         # reasoning_effort="none" disables thinking in template kwargs when omitted.
         none_cfg = _vllm_cfg({"enabled": True, "reasoning_effort": "none"})
-        extra_none, effort_none = turbo.apply_chat_reasoning_defaults(
-            TURBO, {}, {}, reasoning_effort=None, vllm_config=none_cfg
+        extra_none, effort_none = lite.apply_chat_reasoning_defaults(
+            LITE, {}, {}, reasoning_effort=None, vllm_config=none_cfg
         )
         self.assertEqual(effort_none, "none")
         self.assertEqual(extra_none, {"thinking": False, "enable_thinking": False})
@@ -387,18 +387,18 @@ class TurboPolicyStdlibTest(unittest.TestCase):
             self.assertIn("coupled", kw_defaults)
             self.assertIs(ast.literal_eval(kw_defaults["coupled"]), False)
 
-        # 2. Extract and execute _should_auto_budget_turbo_request directly from model_state.py.
+        # 2. Extract and execute _should_auto_budget_lite_request directly from model_state.py.
         ms_tree = ast.parse((pkg_dir / "model" / "model_state.py").read_text())
         ms_cls = next(
             n for n in ms_tree.body if isinstance(n, ast.ClassDef) and n.name == "DeepseekV41ModelState"
         )
         budget_fn_node = next(
-            n for n in ms_cls.body if isinstance(n, ast.FunctionDef) and n.name == "_should_auto_budget_turbo_request"
+            n for n in ms_cls.body if isinstance(n, ast.FunctionDef) and n.name == "_should_auto_budget_lite_request"
         )
         mod_budget = ast.Module(body=[budget_fn_node], type_ignores=[])
         ns_budget: dict[str, Any] = {"Any": Any}
         exec(compile(mod_budget, "model_state.py", "exec"), ns_budget)
-        should_budget = ns_budget["_should_auto_budget_turbo_request"]
+        should_budget = ns_budget["_should_auto_budget_lite_request"]
         fake_ms = SimpleNamespace(_think_start_id=128798, _think_end_id=128799)
         self.assertFalse(should_budget(fake_ms, [10, 128798, 271, 128799, 271], "none"))
         self.assertFalse(should_budget(fake_ms, [10, 20, 30], "none"))
@@ -408,17 +408,17 @@ class TurboPolicyStdlibTest(unittest.TestCase):
         self.assertTrue(should_budget(fake_ms, [10, 20, 30], "low"))
         self.assertFalse(should_budget(fake_ms, [10, 128798, 271, 128799, 271], "low"))
 
-        # 3. Extract and execute _turbo_thinking_pulse_steps + _sync_turbo_thinking_budget from mixin.py.
+        # 3. Extract and execute _lite_thinking_pulse_steps + _sync_lite_thinking_budget from mixin.py.
         mixin_src = (pkg_dir / "runner" / "mixin.py").read_text()
         mixin_tree = ast.parse(mixin_src)
         mixin_cls = next(
             n for n in mixin_tree.body if isinstance(n, ast.ClassDef) and n.name == "SparkModelRunnerMixin"
         )
         pulse_node = next(
-            n for n in mixin_cls.body if isinstance(n, ast.FunctionDef) and n.name == "_turbo_thinking_pulse_steps"
+            n for n in mixin_cls.body if isinstance(n, ast.FunctionDef) and n.name == "_lite_thinking_pulse_steps"
         )
         sync_node = next(
-            n for n in mixin_cls.body if isinstance(n, ast.FunctionDef) and n.name == "_sync_turbo_thinking_budget"
+            n for n in mixin_cls.body if isinstance(n, ast.FunctionDef) and n.name == "_sync_lite_thinking_budget"
         )
         mod_sync = ast.Module(body=[pulse_node, sync_node], type_ignores=[])
 
@@ -427,8 +427,8 @@ class TurboPolicyStdlibTest(unittest.TestCase):
 
         ns_sync: dict[str, Any] = {"Any": Any, "InputBatch": Any, "SparkModelRunnerMixin": _MixinStub}
         exec(compile(mod_sync, "mixin.py", "exec"), ns_sync)
-        _MixinStub._turbo_thinking_pulse_steps = ns_sync["_turbo_thinking_pulse_steps"]
-        sync_fn = ns_sync["_sync_turbo_thinking_budget"]
+        _MixinStub._lite_thinking_pulse_steps = ns_sync["_lite_thinking_pulse_steps"]
+        sync_fn = ns_sync["_sync_lite_thinking_budget"]
 
         history: list[set[int]] = []
         fake_sampler = SimpleNamespace(
@@ -446,10 +446,10 @@ class TurboPolicyStdlibTest(unittest.TestCase):
         fake_sampler.set_forced_thinking_end = _set_forced
         fake_runner = SimpleNamespace(
             model_state=SimpleNamespace(
-                _turbo_cfg=turbo.parse_turbo_config({"enabled": True, "thinking_token_budget": 64}),
-                _turbo_auto_budget_slots={1},
-                _turbo_budget_pulse_steps={},
-                _turbo_budget_done_slots=set(),
+                _lite_cfg=lite.parse_lite_config({"enabled": True, "thinking_token_budget": 64}),
+                _lite_auto_budget_slots={1},
+                _lite_budget_pulse_steps={},
+                _lite_budget_done_slots=set(),
             ),
             sampler=fake_sampler,
             req_states=SimpleNamespace(
@@ -462,16 +462,16 @@ class TurboPolicyStdlibTest(unittest.TestCase):
             sync_fn(fake_runner, fake_batch)
         self.assertEqual(history, [{1}, {1}, {1}, set()])
 
-        # 4. Verify TurboMoEPruning.declare_kernels declares int32 & int64 idx_dtypes
+        # 4. Verify LiteMoEPruning.declare_kernels declares int32 & int64 idx_dtypes
         # and CERT=2 coupled_x_norm_kernel templates IdxT with default idx_dtype="int64".
-        tmoe_src = (pkg_dir / "model" / "turbo_moe.py").read_text()
+        tmoe_src = (pkg_dir / "model" / "lite_moe.py").read_text()
         for pair in (
             '("int32", "int32")',
             '("int32", "int64")',
             '("int64", "int32")',
             '("int64", "int64")',
         ):
-            self.assertIn(f"mark_turbo_rows_kernel, {pair[1:-1]}", tmoe_src)
+            self.assertIn(f"mark_lite_rows_kernel, {pair[1:-1]}", tmoe_src)
         vocab_src = (pkg_dir / "tilelang" / "vocab.py").read_text()
         self.assertIn("template <int THREADS, int K, typename IdxT>", vocab_src)
         self.assertIn('idx_dtype: str = "int64"', vocab_src)
@@ -591,22 +591,22 @@ class TurboPolicyStdlibTest(unittest.TestCase):
 
 
 @unittest.skipUnless(torch is not None and np is not None, "requires torch and numpy")
-class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
+class LiteKernelReferenceAndIsolationTest(unittest.TestCase):
     """Tests for MoE route pruning, guarded near-tie verification, and budget pulsing."""
 
-    def test_moe_pruning_preserves_stock_prefill_dead_and_renormalizes_turbo(self) -> None:
-        from spark_ds41.model.turbo_moe import (
-            build_turbo_moe_pruning,
-            prune_turbo_routes_reference,
+    def test_moe_pruning_preserves_stock_prefill_dead_and_renormalizes_lite(self) -> None:
+        from spark_ds41.model.lite_moe import (
+            build_lite_moe_pruning,
+            prune_lite_routes_reference,
         )
 
         # Layer protection: L0 is dense, L1..L2 and L39 preserved, L3..L38 covered.
-        pruner = build_turbo_moe_pruning(
+        pruner = build_lite_moe_pruning(
             num_layers=40,
             moe_layer_indices=range(1, 40),
             max_tokens=32,
             top_k=6,
-            turbo_cfg=turbo.parse_turbo_config(True),
+            lite_cfg=lite.parse_lite_config(True),
         )
         assert pruner is not None
         self.assertNotIn(0, pruner.layers)
@@ -618,9 +618,9 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
 
         # Mixed 4-row batch:
         # row 0: stock decode (mode 0) -> 0-ULP untouched
-        # row 1: turbo anchor (mode 1) -> unsorted weights, keeps top-4 >= 8% share, renormalizes to 2.5
-        # row 2: turbo draft (mode 2) -> keeps top-3 >= 8% share (drops tiny 3rd slot < 8%), renormalizes to 2.5
-        # row 3: turbo dead draft row (topk_ids[3, 0] == -1, mode 2) -> untouched (-1, 0.0)
+        # row 1: lite anchor (mode 1) -> unsorted weights, keeps top-4 >= 8% share, renormalizes to 2.5
+        # row 2: lite draft (mode 2) -> keeps top-3 >= 8% share (drops tiny 3rd slot < 8%), renormalizes to 2.5
+        # row 3: lite dead draft row (topk_ids[3, 0] == -1, mode 2) -> untouched (-1, 0.0)
         orig_ids = torch.tensor(
             [
                 [10, 20, 30, 40, 50, 60],
@@ -641,7 +641,7 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
             dtype=torch.float32,
         )
         modes = torch.tensor([0, 1, 2, 2], dtype=torch.int32)
-        out_ids, out_w = prune_turbo_routes_reference(
+        out_ids, out_w = prune_lite_routes_reference(
             orig_ids,
             orig_w,
             modes,
@@ -655,12 +655,12 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
         self.assertTrue(torch.equal(out_ids[0], orig_ids[0]))
         self.assertTrue(torch.equal(out_w[0], orig_w[0]))
 
-        # Row 1 (turbo anchor): top 4 by weight are experts [22, 44, 55, 66] (all >= 0.20 = 8% of 2.50).
+        # Row 1 (lite anchor): top 4 by weight are experts [22, 44, 55, 66] (all >= 0.20 = 8% of 2.50).
         self.assertEqual(out_ids[1].tolist(), [22, 44, 55, 66, -1, -1])
         self.assertAlmostEqual(float(out_w[1, :4].sum().item()), 2.50, places=5)
         self.assertEqual(out_w[1, 4:].tolist(), [0.0, 0.0])
 
-        # Row 2 (turbo draft): 3rd weight 0.10 is 4% (< 8% share), so pruned to min_top_k=2 ([12, 23]).
+        # Row 2 (lite draft): 3rd weight 0.10 is 4% (< 8% share), so pruned to min_top_k=2 ([12, 23]).
         self.assertEqual(out_ids[2].tolist(), [12, 23, -1, -1, -1, -1])
         self.assertAlmostEqual(float(out_w[2, :2].sum().item()), 2.50, places=5)
         self.assertEqual(out_w[2, 2:].tolist(), [0.0, 0.0, 0.0, 0.0])
@@ -680,12 +680,12 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
         self.assertTrue(torch.equal(w_case0, orig_w))
 
     def test_guarded_near_tie_greedy_verification_mixed_batch_and_guards(self) -> None:
-        from spark_ds41.sampling.turbo_greedy import (
+        from spark_ds41.sampling.lite_greedy import (
             DEFAULT_DSML_TOKEN_ID,
             DEFAULT_EOS_TOKEN_ID,
             DEFAULT_THINK_END_ID,
             DEFAULT_THINK_START_ID,
-            turbo_greedy_verify_reference,
+            lite_greedy_verify_reference,
         )
 
         # 2 TP ranks, k=4 -> row_topk has width 2 * (2 * 4) = 16 columns per row:
@@ -699,10 +699,10 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
 
         # Build a mixed 4-request verification batch (2 drafts + 1 bonus = 3 rows each):
         # Req 0 (slot 0, STOCK): draft0=101 has gap 0.10 (< 0.75) vs target 100 -> MUST REJECT (stock is strict!).
-        # Req 1 (slot 1, TURBO answer): draft0=201 has gap 0.50 (<= 0.75, rank 2) -> ACCEPT;
+        # Req 1 (slot 1, LITE answer): draft0=201 has gap 0.50 (<= 0.75, rank 2) -> ACCEPT;
         #                               draft1=202 has gap 0.90 (> 0.75) -> REJECT and commit target 200.
-        # Req 2 (slot 2, TURBO inside <think>): draft0=301 has gap 0.50 (> think_gap 0.35!) -> REJECT!
-        # Req 3 (slot 3, TURBO answer with repeated bigram (500, 501) in recent history):
+        # Req 2 (slot 2, LITE inside <think>): draft0=301 has gap 0.50 (> think_gap 0.35!) -> REJECT!
+        # Req 3 (slot 3, LITE answer with repeated bigram (500, 501) in recent history):
         #                               draft0=501 has gap 0.10 (<= 0.75) -> REJECT due to 32-token bigram guard!
         r_near = make_row(
             [(10.0, 100), (9.90, 101), (8.0, 102), (7.0, 103)],
@@ -727,9 +727,9 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
         row_topk = torch.tensor(
             [
                 r_near, r_near, r_near,      # req 0 (stock)
-                r_ans0, r_ans1, r_ans0,      # req 1 (turbo answer)
-                r_think0, r_think0, r_think0,# req 2 (turbo <think>)
-                r_rep0, r_rep0, r_rep0,      # req 3 (turbo bigram repeat)
+                r_ans0, r_ans1, r_ans0,      # req 1 (lite answer)
+                r_think0, r_think0, r_think0,# req 2 (lite <think>)
+                r_rep0, r_rep0, r_rep0,      # req 3 (lite bigram repeat)
             ],
             dtype=torch.float32,
         )
@@ -747,7 +747,7 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
         seq_lens = torch.tensor([20, 20, 20, 20], dtype=torch.int32)
         idx_mapping = torch.tensor([0, 1, 2, 3], dtype=torch.int64)
         prefill_len = torch.tensor([10, 10, 10, 10], dtype=torch.int32)
-        turbo_marks = torch.tensor([0, 1, 1, 1], dtype=torch.int32)
+        lite_marks = torch.tensor([0, 1, 1, 1], dtype=torch.int32)
 
         all_token_ids = torch.full((4, 32), 42, dtype=torch.int32)
         # Slot 1: closed </think>, now in answer span.
@@ -763,7 +763,7 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
         all_token_ids[3, 19] = 500
         total_lens = torch.tensor([20, 20, 20, 20], dtype=torch.int32)
 
-        sampled, num_sampled, num_rejected, _ = turbo_greedy_verify_reference(
+        sampled, num_sampled, num_rejected, _ = lite_greedy_verify_reference(
             row_topk,
             draft_sampled,
             cu_num_logits,
@@ -771,7 +771,7 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
             seq_lens,
             idx_mapping,
             prefill_len,
-            turbo_marks,
+            lite_marks,
             all_token_ids,
             total_lens,
             k=4,
@@ -785,23 +785,23 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
         self.assertEqual(int(num_sampled[0].item()), 1)
         self.assertEqual(int(sampled[0, 0].item()), 100)
 
-        # Req 1 (TURBO answer): accepted near-tie 201, rejected wide-gap 202 -> committed [201, 200], num_sampled=2!
+        # Req 1 (LITE answer): accepted near-tie 201, rejected wide-gap 202 -> committed [201, 200], num_sampled=2!
         self.assertEqual(int(num_sampled[1].item()), 2)
         self.assertEqual(sampled[1, :2].tolist(), [201, 200])
         self.assertEqual(int(num_rejected[1].item()), 1)
 
-        # Req 2 (TURBO <think>): gap 0.50 > 0.35 -> rejected 301, committed exact 300!
+        # Req 2 (LITE <think>): gap 0.50 > 0.35 -> rejected 301, committed exact 300!
         self.assertEqual(int(num_sampled[2].item()), 1)
         self.assertEqual(int(sampled[2, 0].item()), 300)
 
-        # Req 3 (TURBO anti-repeat): (500, 501) repeated within 32 tokens -> rejected 501, committed exact 502!
+        # Req 3 (LITE anti-repeat): (500, 501) repeated within 32 tokens -> rejected 501, committed exact 502!
         self.assertEqual(int(num_sampled[3].item()), 1)
         self.assertEqual(int(sampled[3, 0].item()), 502)
 
         # DSML tool-call span and EOS guard: inside DSML, near-tie 201 is rejected strictly!
         all_token_ids_dsml = all_token_ids.clone()
         all_token_ids_dsml[1, 15] = DEFAULT_DSML_TOKEN_ID
-        sampled_dsml, num_sampled_dsml, _, _ = turbo_greedy_verify_reference(
+        sampled_dsml, num_sampled_dsml, _, _ = lite_greedy_verify_reference(
             row_topk,
             draft_sampled,
             cu_num_logits,
@@ -809,7 +809,7 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
             seq_lens,
             idx_mapping,
             prefill_len,
-            turbo_marks,
+            lite_marks,
             all_token_ids_dsml,
             total_lens,
             k=4,
@@ -823,7 +823,7 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
             [(9.0, 206), (8.5, 207), (6.0, 208), (5.0, 209)],
         )
         eos_topk = torch.tensor([r_eos, r_eos, r_eos], dtype=torch.float32)
-        sampled_eos, num_sampled_eos, _, _ = turbo_greedy_verify_reference(
+        sampled_eos, num_sampled_eos, _, _ = lite_greedy_verify_reference(
             eos_topk,
             torch.tensor([0, 201, 201], dtype=torch.int32),
             torch.tensor([0, 3], dtype=torch.int32),
@@ -831,7 +831,7 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
             torch.tensor([20], dtype=torch.int32),
             torch.tensor([1], dtype=torch.int64),
             prefill_len,
-            turbo_marks,
+            lite_marks,
             all_token_ids,
             total_lens,
             k=4,
@@ -856,7 +856,7 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
             ],
             dtype=torch.float32,
         )
-        s_nan, ns_nan, _, alts_nan = turbo_greedy_verify_reference(
+        s_nan, ns_nan, _, alts_nan = lite_greedy_verify_reference(
             nan_row_topk,
             torch.tensor([0, 10], dtype=torch.int32),
             torch.tensor([0, 2], dtype=torch.int32),
@@ -864,7 +864,7 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
             torch.tensor([20], dtype=torch.int32),
             torch.tensor([1], dtype=torch.int64),
             prefill_len,
-            turbo_marks,
+            lite_marks,
             all_token_ids,
             total_lens,
             k=4,
@@ -892,12 +892,12 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
 
         runner = SimpleNamespace(
             model_state=SimpleNamespace(
-                _turbo_cfg=turbo.parse_turbo_config(
+                _lite_cfg=lite.parse_lite_config(
                     {"enabled": True, "thinking_token_budget": 64}
                 ),
-                _turbo_auto_budget_slots={2},
-                _turbo_budget_pulse_steps={},
-                _turbo_budget_done_slots=set(),
+                _lite_auto_budget_slots={2},
+                _lite_budget_pulse_steps={},
+                _lite_budget_done_slots=set(),
             ),
             sampler=_FakeSampler(),
             req_states=SimpleNamespace(
@@ -911,18 +911,18 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
         )
 
         # Below budget (50 - 10 = 40 < 64): zero calls to set_forced_thinking_end!
-        SparkModelRunnerMixin._sync_turbo_thinking_budget(runner, batch)
+        SparkModelRunnerMixin._sync_lite_thinking_budget(runner, batch)
         self.assertEqual(forced_history, [])
 
         # Reach budget (74 - 10 = 64 >= 64): pulses slot 2 for step 1 and step 2,
         # then clears back to set() on step 3 and never pulses again!
         runner.req_states.num_computed_tokens_np[2] = 74
-        SparkModelRunnerMixin._sync_turbo_thinking_budget(runner, batch)
-        SparkModelRunnerMixin._sync_turbo_thinking_budget(runner, batch)
-        SparkModelRunnerMixin._sync_turbo_thinking_budget(runner, batch)
-        SparkModelRunnerMixin._sync_turbo_thinking_budget(runner, batch)
+        SparkModelRunnerMixin._sync_lite_thinking_budget(runner, batch)
+        SparkModelRunnerMixin._sync_lite_thinking_budget(runner, batch)
+        SparkModelRunnerMixin._sync_lite_thinking_budget(runner, batch)
+        SparkModelRunnerMixin._sync_lite_thinking_budget(runner, batch)
         self.assertEqual(forced_history, [{2}, {2}, set()])
-        self.assertIn(2, runner.model_state._turbo_budget_done_slots)
+        self.assertIn(2, runner.model_state._lite_budget_done_slots)
 
         # 3-token reasoning_end_token_ids (e.g. [\n, </think>, \n\n]) pulses dynamically
         # for 3 steps so 1-token/step speculative rejection finishes closing reasoning.
@@ -930,12 +930,12 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
         runner.sampler.thinking_budget_state.reasoning_end_token_ids = torch.tensor(
             [201, 128799, 271], dtype=torch.int32
         )
-        runner.model_state._turbo_budget_done_slots.clear()
-        runner.model_state._turbo_budget_pulse_steps.clear()
+        runner.model_state._lite_budget_done_slots.clear()
+        runner.model_state._lite_budget_pulse_steps.clear()
         for _ in range(5):
-            SparkModelRunnerMixin._sync_turbo_thinking_budget(runner, batch)
+            SparkModelRunnerMixin._sync_lite_thinking_budget(runner, batch)
         self.assertEqual(forced_history, [{2}, {2}, {2}, set()])
-        self.assertIn(2, runner.model_state._turbo_budget_done_slots)
+        self.assertIn(2, runner.model_state._lite_budget_done_slots)
 
     @unittest.skipUnless(HAS_VLLM, "requires vllm runtime environment")
     def test_auto_budget_skips_non_thinking_and_declare_kernels_covers_int32_int64(self) -> None:
@@ -943,7 +943,7 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
         from unittest.mock import patch
 
         from spark_ds41.model.model_state import DeepseekV41ModelState
-        from spark_ds41.model.turbo_moe import TurboMoEPruning
+        from spark_ds41.model.lite_moe import LiteMoEPruning
         from spark_ds41.sampling.greedy_verification import (
             sampled_rejection_sample_and_alternates_from_shards,
             sampled_rejection_sample_from_shards,
@@ -963,11 +963,11 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
             False,
         )
 
-        # P1 #2 guard: _should_auto_budget_turbo_request skips reasoning_effort="none"
+        # P1 #2 guard: _should_auto_budget_lite_request skips reasoning_effort="none"
         # and already-closed <think>...</think> prefixes, while keeping unclosed <think>.
         fake_ms = SimpleNamespace(_think_start_id=128798, _think_end_id=128799)
         check_budget = lambda ids, effort: (
-            DeepseekV41ModelState._should_auto_budget_turbo_request(fake_ms, ids, effort)
+            DeepseekV41ModelState._should_auto_budget_lite_request(fake_ms, ids, effort)
         )
         self.assertFalse(check_budget([10, 128798, 271, 128799, 271], "none"))
         self.assertFalse(check_budget([10, 20, 30], "none"))
@@ -977,8 +977,8 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
         self.assertTrue(check_budget([10, 20, 30], "low"))
         self.assertFalse(check_budget([10, 128798, 271, 128799, 271], "low"))
 
-        # P2 #4 guard: TurboMoEPruning.declare_kernels declares int32 and int64 idx_dtypes.
-        pruning = TurboMoEPruning(
+        # P2 #4 guard: LiteMoEPruning.declare_kernels declares int32 and int64 idx_dtypes.
+        pruning = LiteMoEPruning(
             layers=[4, 5],
             max_tokens=16,
             top_k=6,
@@ -999,7 +999,7 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
             tuple(c[1])
             for c in calls
             if getattr(c[0], "__name__", getattr(getattr(c[0], "func", None), "__name__", ""))
-            == "mark_turbo_rows_kernel"
+            == "mark_lite_rows_kernel"
         }
         self.assertEqual(
             mark_args,
@@ -1137,13 +1137,13 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
         from spark_ds41.spec_decode.dspark import DSparkSpeculator
 
         # 2. Verify per-slot gcouple_scale isolation in DSparkSpeculator._update_coupled_temperature:
-        # stock T>0 stays at 1.0*T, turbo T>0 scales to T/0.8, T==0 stays 0.0.
-        turbo.configure_from_vllm_config(_vllm_cfg(True))
+        # stock T>0 stays at 1.0*T, lite T>0 scales to T/0.8, T==0 stays 0.0.
+        lite.configure_from_vllm_config(_vllm_cfg(True))
         try:
             spec = object.__new__(DSparkSpeculator)
             spec.draft_logits = None
             spec._coupled_temperature = torch.zeros(4, dtype=torch.float32)
-            spec._turbo_slot_mask = np.array([False, True, True, True], dtype=np.bool_)
+            spec._lite_slot_mask = np.array([False, True, True, True], dtype=np.bool_)
             spec._coupled_host_ring = None
             spec._coupled_ring_idx = 0
             temps_arr = np.array([0.8, 0.8, 0.0, 1.0], dtype=np.float32)
@@ -1164,9 +1164,9 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
             spec._update_coupled_temperature(batch, sampler)
             coupled_t = spec._coupled_temperature.tolist()
             self.assertAlmostEqual(coupled_t[0], 0.8, places=6)  # stock T=0.8 untouched!
-            self.assertAlmostEqual(coupled_t[1], 1.0, places=6)  # turbo T=0.8 / 0.8 = 1.0!
-            self.assertEqual(coupled_t[2], 0.0)  # turbo T=0.0 -> 0.0
-            self.assertEqual(coupled_t[3], 0.0)  # turbo with top_p/penalties -> 0.0
+            self.assertAlmostEqual(coupled_t[1], 1.0, places=6)  # lite T=0.8 / 0.8 = 1.0!
+            self.assertEqual(coupled_t[2], 0.0)  # lite T=0.0 -> 0.0
+            self.assertEqual(coupled_t[3], 0.0)  # lite with top_p/penalties -> 0.0
             self.assertTrue(spec._has_coupled_temp)
 
             # When only slot 2 (T=0.0) and slot 3 (masked by ctrl_flags) are scheduled,
@@ -1225,12 +1225,12 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
             )
             verify_runner._language_model = lambda: SimpleNamespace(lm_head=fake_head)
             verify_runner.model_state = SimpleNamespace(
-                _turbo_cfg=turbo.get_turbo_config(),
-                turbo_requests=SimpleNamespace(
+                _lite_cfg=lite.get_lite_config(),
+                lite_requests=SimpleNamespace(
                     np=np.array([1, 1], dtype=np.int32),
                     gpu=torch.tensor([1, 1], dtype=torch.int32),
                 ),
-                sync_turbo_requests_device=lambda: None,
+                sync_lite_requests_device=lambda: None,
             )
             for idx_arr, n_reqs in (
                 (np.array([0], dtype=np.int32), 1),
@@ -1281,7 +1281,7 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
                         ),
                     ),
                     patch(
-                        "spark_ds41.sampling.turbo_greedy.turbo_greedy_rejection_sample_fused",
+                        "spark_ds41.sampling.lite_greedy.lite_greedy_rejection_sample_fused",
                         return_value=(
                             torch.zeros((n_reqs, 2), dtype=torch.int64),
                             torch.ones((n_reqs,), dtype=torch.int32),
@@ -1296,8 +1296,8 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
 
             # 3. Verify _batch_verifies_coupled enables lossless Coupled Gumbel-Max
             # (scale=1.0, CERT=2, relax=False) for stock T > 0 batches while keeping
-            # pure greedy (T == 0) batches on greedy verification, and _coupled_turbo_greedy_mask
-            # marks ONLY (turbo == 1 and T == 0.0) slots!
+            # pure greedy (T == 0) batches on greedy verification, and _coupled_lite_greedy_mask
+            # marks ONLY (lite == 1 and T == 0.0) slots!
             dummy_runner = object.__new__(SparkModelRunnerMixin)
             dummy_runner.device = torch.device("cpu")
             dummy_runner._coupled_verification = True
@@ -1307,8 +1307,8 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
                 get_logprobs_dims=lambda idx_np: None,
             )
             dummy_runner.model_state = SimpleNamespace(
-                _turbo_cfg=turbo.get_turbo_config(),
-                _turbo_req_ids={"req-turbo-1", "req-turbo-2"},
+                _lite_cfg=lite.get_lite_config(),
+                _lite_req_ids={"req-lite-1", "req-lite-2"},
             )
             # Pure stock T > 0 batch -> True (lossless Coupled Gumbel-Max, scale=1.0, relax=False)
             self.assertTrue(
@@ -1322,17 +1322,17 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
                     np.array([2], dtype=np.int32), ["req-stock-2"], 1, 5, False
                 )
             )
-            # Mixed stock T=0.8 + turbo T=0.0 -> True!
+            # Mixed stock T=0.8 + lite T=0.0 -> True!
             self.assertTrue(
                 dummy_runner._batch_verifies_coupled(
                     np.array([0, 2], dtype=np.int32),
-                    ["req-stock-0", "req-turbo-2"],
+                    ["req-stock-0", "req-lite-2"],
                     2,
                     5,
                     False,
                 )
             )
-            has_relax, mask_gpu = dummy_runner._coupled_turbo_greedy_mask(
+            has_relax, mask_gpu = dummy_runner._coupled_lite_greedy_mask(
                 np.array([0, 1, 2], dtype=np.int32),
                 3,
                 np.array([0, 1, 1, 1], dtype=np.int32),
@@ -1340,14 +1340,14 @@ class TurboKernelReferenceAndIsolationTest(unittest.TestCase):
             )
             self.assertTrue(has_relax)
             assert mask_gpu is not None
-            # Slot 0 (stock T=0.8) -> 0; Slot 1 (turbo T=0.8) -> 0; Slot 2 (turbo T=0.0) -> 1!
+            # Slot 0 (stock T=0.8) -> 0; Slot 1 (lite T=0.8) -> 0; Slot 2 (lite T=0.0) -> 1!
             self.assertEqual(mask_gpu.tolist(), [0, 0, 1, 0])
         finally:
-            turbo.configure_from_vllm_config(_vllm_cfg(None))
+            lite.configure_from_vllm_config(_vllm_cfg(None))
 
 
 @unittest.skipUnless(HAS_VLLM, "requires vllm runtime environment")
-class TurboVllmSeamTest(unittest.TestCase):
+class LiteVllmSeamTest(unittest.TestCase):
     """Tests for vLLM BaseServing, Chat/Responses protocols, and KV block-hash isolation."""
 
     def setUp(self) -> None:
@@ -1361,7 +1361,7 @@ class TurboVllmSeamTest(unittest.TestCase):
             lora_requests: dict = {}
 
             def is_base_model(self, name: str | None) -> bool:
-                return name in (STOCK, STEERED, TURBO)
+                return name in (STOCK, STEERED, LITE)
 
             def model_name(self, lora_request=None) -> str:
                 return STOCK if lora_request is None else lora_request.lora_name
@@ -1371,31 +1371,31 @@ class TurboVllmSeamTest(unittest.TestCase):
         srv.default_sampling_params = {"temperature": 1.0, "top_p": 1.0}
         return srv
 
-    def test_base_serving_marks_turbo_strips_spoof_and_preserves_stock(self) -> None:
+    def test_base_serving_marks_lite_strips_spoof_and_preserves_stock(self) -> None:
         srv = self._server(True)
 
-        # Turbo request is marked and echoes turbo model name.
+        # Lite request is marked and echoes lite model name.
         t_params = SamplingParams(extra_args={"caller_tag": 1})
-        req_turbo = SimpleNamespace(model=TURBO, n=1)
-        srv._mark_steering(req_turbo, t_params)
-        self.assertTrue(turbo.is_marked(t_params))
+        req_lite = SimpleNamespace(model=LITE, n=1)
+        srv._mark_steering(req_lite, t_params)
+        self.assertTrue(lite.is_marked(t_params))
         self.assertFalse(weightless.is_marked(t_params))
-        self.assertEqual(t_params.extra_args, {"caller_tag": 1, turbo.EXTRA_ARGS_KEY: True})
-        self.assertEqual(srv._served_model_name(req_turbo, None), TURBO)
+        self.assertEqual(t_params.extra_args, {"caller_tag": 1, lite.EXTRA_ARGS_KEY: True})
+        self.assertEqual(srv._served_model_name(req_lite, None), LITE)
         self.assertEqual(
-            srv._default_sampling_params_for(req_turbo),
+            srv._default_sampling_params_for(req_lite),
             {"temperature": 0.0, "top_p": 1.0},
         )
         self.assertEqual(
-            srv._default_sampling_params_for(SimpleNamespace(model=TURBO, n=3)),
+            srv._default_sampling_params_for(SimpleNamespace(model=LITE, n=3)),
             {"temperature": 1.0, "top_p": 1.0},
         )
 
-        # Stock request strips caller-spoofed spark_turbo mark and keeps stock defaults.
-        s_params = SamplingParams(extra_args={turbo.EXTRA_ARGS_KEY: True})
+        # Stock request strips caller-spoofed spark_lite mark and keeps stock defaults.
+        s_params = SamplingParams(extra_args={lite.EXTRA_ARGS_KEY: True})
         req_stock = SimpleNamespace(model=STOCK, n=1)
         srv._mark_steering(req_stock, s_params)
-        self.assertFalse(turbo.is_marked(s_params))
+        self.assertFalse(lite.is_marked(s_params))
         self.assertIsNone(s_params.extra_args)
         self.assertEqual(srv._served_model_name(req_stock, None), STOCK)
         self.assertEqual(
@@ -1403,46 +1403,46 @@ class TurboVllmSeamTest(unittest.TestCase):
             {"temperature": 1.0, "top_p": 1.0},
         )
 
-        # Pooling servers and beam search reject turbo cleanly.
+        # Pooling servers and beam search reject lite cleanly.
         pooling_srv = self._server(False)
-        refused = asyncio.run(pooling_srv._check_model(req_turbo))
+        refused = asyncio.run(pooling_srv._check_model(req_lite))
         self.assertIsNotNone(refused)
         self.assertIsNone(asyncio.run(pooling_srv._check_model(req_stock)))
         beam_refused = asyncio.run(
-            srv._check_model(SimpleNamespace(model=TURBO, use_beam_search=True))
+            srv._check_model(SimpleNamespace(model=LITE, use_beam_search=True))
         )
         self.assertIsNotNone(beam_refused)
         beam_params = BeamSearchParams(beam_width=2, max_tokens=4)
-        srv._mark_steering(req_turbo, beam_params)
+        srv._mark_steering(req_lite, beam_params)
 
-    def test_chat_and_responses_protocols_reduce_reasoning_only_on_turbo(self) -> None:
+    def test_chat_and_responses_protocols_reduce_reasoning_only_on_lite(self) -> None:
         stock_chat = ChatCompletionRequest(
             model=STOCK,
             messages=[{"role": "user", "content": "Hello"}],
         )
         self.assertIsNone(stock_chat.build_chat_params().reasoning_effort)
 
-        turbo_chat = ChatCompletionRequest(
-            model=TURBO,
+        lite_chat = ChatCompletionRequest(
+            model=LITE,
             messages=[{"role": "user", "content": "Hello"}],
         )
-        self.assertEqual(turbo_chat.build_chat_params().reasoning_effort, "low")
+        self.assertEqual(lite_chat.build_chat_params().reasoning_effort, "low")
 
-        # Explicit caller override wins on turbo.
-        turbo_high = ChatCompletionRequest(
-            model=TURBO,
+        # Explicit caller override wins on lite.
+        lite_high = ChatCompletionRequest(
+            model=LITE,
             messages=[{"role": "user", "content": "Hello"}],
             reasoning_effort="high",
         )
-        self.assertEqual(turbo_high.build_chat_params().reasoning_effort, "high")
+        self.assertEqual(lite_high.build_chat_params().reasoning_effort, "high")
 
         # Responses API applies the same rule.
         stock_resp = ResponsesRequest(model=STOCK, input="Hello")
         self.assertIsNone(stock_resp.build_chat_params().reasoning_effort)
-        turbo_resp = ResponsesRequest(model=TURBO, input="Hello")
-        self.assertEqual(turbo_resp.build_chat_params().reasoning_effort, "low")
+        lite_resp = ResponsesRequest(model=LITE, input="Hello")
+        self.assertEqual(lite_resp.build_chat_params().reasoning_effort, "low")
 
-    def test_kv_block_hash_isolates_turbo_from_stock_steered_and_cache_salt(self) -> None:
+    def test_kv_block_hash_isolates_lite_from_stock_steered_and_cache_salt(self) -> None:
         def _req(params: SamplingParams, cache_salt: str | None = None) -> SimpleNamespace:
             return SimpleNamespace(
                 sampling_params=params,
@@ -1454,50 +1454,50 @@ class TurboVllmSeamTest(unittest.TestCase):
 
         stock_req = _req(SamplingParams())
         steered_req = _req(SamplingParams(extra_args={weightless.EXTRA_ARGS_KEY: True}))
-        turbo_req = _req(SamplingParams(extra_args={turbo.EXTRA_ARGS_KEY: True}))
-        salted_req = _req(SamplingParams(), cache_salt="spark_turbo")
+        lite_req = _req(SamplingParams(extra_args={lite.EXTRA_ARGS_KEY: True}))
+        salted_req = _req(SamplingParams(), cache_salt="spark_lite")
 
         self.assertEqual(generate_block_hash_extra_keys(stock_req, 0, 16, 0), (None, 0))
-        turbo_keys, _ = generate_block_hash_extra_keys(turbo_req, 0, 16, 0)
+        lite_keys, _ = generate_block_hash_extra_keys(lite_req, 0, 16, 0)
         steered_keys, _ = generate_block_hash_extra_keys(steered_req, 0, 16, 0)
         salted_keys, _ = generate_block_hash_extra_keys(salted_req, 0, 16, 0)
 
-        self.assertEqual(turbo_keys, (turbo.BLOCK_HASH_KEY,))
-        self.assertNotEqual(turbo_keys, steered_keys)
-        self.assertNotEqual(turbo_keys, salted_keys)
+        self.assertEqual(lite_keys, (lite.BLOCK_HASH_KEY,))
+        self.assertNotEqual(lite_keys, steered_keys)
+        self.assertNotEqual(lite_keys, salted_keys)
         # Only block 0 needs the extra key (chaining isolates every subsequent block).
-        self.assertEqual(generate_block_hash_extra_keys(turbo_req, 16, 32, 0), (None, 0))
+        self.assertEqual(generate_block_hash_extra_keys(lite_req, 16, 32, 0), (None, 0))
 
 
 @unittest.skipUnless(
     HAS_VLLM and torch is not None and torch.cuda.is_available(),
     "requires CUDA + TileLang runtime",
 )
-class TurboTileLangCudaEquivalenceTest(unittest.TestCase):
-    """Bit-for-bit GPU equivalence of TileLang turbo kernels against PyTorch references."""
+class LiteTileLangCudaEquivalenceTest(unittest.TestCase):
+    """Bit-for-bit GPU equivalence of TileLang lite kernels against PyTorch references."""
 
-    def test_tilelang_turbo_moe_and_greedy_kernels_match_reference(self) -> None:
-        from spark_ds41.model.turbo_moe import prune_turbo_routes_reference
-        from spark_ds41.sampling.turbo_greedy import (
-            turbo_greedy_rejection_sample_fused,
-            turbo_greedy_verify_reference,
+    def test_tilelang_lite_moe_and_greedy_kernels_match_reference(self) -> None:
+        from spark_ds41.model.lite_moe import prune_lite_routes_reference
+        from spark_ds41.sampling.lite_greedy import (
+            lite_greedy_rejection_sample_fused,
+            lite_greedy_verify_reference,
         )
-        from spark_ds41.tilelang.turbo_moe import mark_turbo_rows, prune_turbo_routes
+        from spark_ds41.tilelang.lite_moe import mark_lite_rows, prune_lite_routes
 
         dev = torch.device("cuda")
         rows = torch.zeros(6, dtype=torch.int32, device=dev)
         idx_mapping = torch.tensor([0, 1, 2], dtype=torch.int64, device=dev)
         qsl = torch.tensor([0, 2, 4, 6], dtype=torch.int32, device=dev)
         marks = torch.tensor([0, 1, 1], dtype=torch.int32, device=dev)
-        # Slot 0: stock decode; Slot 1: turbo prefill (computed 4 < prefill 8 -> mode 0);
-        # Slot 2: turbo decode (computed 8 >= prefill 8 -> row 4 mode 1, row 5 mode 2).
+        # Slot 0: stock decode; Slot 1: lite prefill (computed 4 < prefill 8 -> mode 0);
+        # Slot 2: lite decode (computed 8 >= prefill 8 -> row 4 mode 1, row 5 mode 2).
         computed = torch.tensor([8, 4, 8], dtype=torch.int32, device=dev)
         prefill = torch.tensor([8, 8, 8], dtype=torch.int32, device=dev)
         input_ids = torch.tensor([10, 11, 12, 13, 14, 15], dtype=torch.int32, device=dev)
-        mark_turbo_rows(rows, idx_mapping, qsl, marks, computed, prefill, input_ids)
+        mark_lite_rows(rows, idx_mapping, qsl, marks, computed, prefill, input_ids)
         self.assertEqual(rows.cpu().tolist(), [0, 0, 0, 0, 1, 2])
         rows_i32 = torch.zeros_like(rows)
-        mark_turbo_rows(
+        mark_lite_rows(
             rows_i32,
             idx_mapping.to(torch.int32),
             qsl,
@@ -1532,7 +1532,7 @@ class TurboTileLangCudaEquivalenceTest(unittest.TestCase):
             dtype=torch.float32,
             device=dev,
         )
-        ref_ids, ref_w = prune_turbo_routes_reference(
+        ref_ids, ref_w = prune_lite_routes_reference(
             ids.cpu(),
             weights.cpu(),
             rows.cpu(),
@@ -1541,7 +1541,7 @@ class TurboTileLangCudaEquivalenceTest(unittest.TestCase):
             min_top_k=2,
             min_weight_share=0.08,
         )
-        prune_turbo_routes(
+        prune_lite_routes(
             ids,
             weights,
             rows,
@@ -1553,7 +1553,7 @@ class TurboTileLangCudaEquivalenceTest(unittest.TestCase):
         self.assertTrue(torch.equal(ids.cpu(), ref_ids))
         self.assertTrue(torch.allclose(weights.cpu(), ref_w, atol=1e-6, rtol=1e-6))
 
-        # Compare GPU turbo_greedy_rejection_sample_fused vs CPU reference.
+        # Compare GPU lite_greedy_rejection_sample_fused vs CPU reference.
         row_topk = torch.tensor(
             [
                 [10.0, 9.9, 8.0, 7.0, 100.0, 101.0, 102.0, 103.0, 9.5, 8.5, 6.0, 5.0, 104.0, 105.0, 106.0, 107.0],
@@ -1571,7 +1571,7 @@ class TurboTileLangCudaEquivalenceTest(unittest.TestCase):
         all_ids = torch.full((3, 32), 50, dtype=torch.int32, device=dev)
         tot_lens = torch.tensor([16, 16, 16], dtype=torch.int32, device=dev)
 
-        gpu_s, gpu_ns, gpu_nr, _ = turbo_greedy_rejection_sample_fused(
+        gpu_s, gpu_ns, gpu_nr, _ = lite_greedy_rejection_sample_fused(
             row_topk,
             drafts,
             cu,
@@ -1584,7 +1584,7 @@ class TurboTileLangCudaEquivalenceTest(unittest.TestCase):
             tot_lens,
             k=4,
         )
-        ref_s, ref_ns, ref_nr, _ = turbo_greedy_verify_reference(
+        ref_s, ref_ns, ref_nr, _ = lite_greedy_verify_reference(
             row_topk.cpu(),
             drafts.cpu(),
             cu.cpu(),

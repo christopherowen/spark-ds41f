@@ -1426,11 +1426,11 @@ class OverlayValidationAndDraftsTest(unittest.TestCase):
                 recipe.overlay({"extends": {}, "set": {"kv_offload": bad}}, base)
 
 
-class TurboRecipeTest(unittest.TestCase):
-    """``turbo`` renders the co-served fast model selector and typed --additional-config."""
+class LiteRecipeTest(unittest.TestCase):
+    """``lite`` renders the co-served fast model selector and typed --additional-config."""
 
     GLP_CANDIDATE = "experiments/2026-10-28-glp-dual-serving/cluster.json"
-    TURBO_NAME = "deepseek-v4.1-flash-turbo"
+    LITE_NAME = "deepseek-v4.1-flash-lite"
     STEERED_NAME = "deepseek-v4.1-flash-weightless"
 
     def _served_names(self, cluster: dict) -> list[str]:
@@ -1446,21 +1446,21 @@ class TurboRecipeTest(unittest.TestCase):
             return {}
         return json.loads(argument(cluster, "--additional-config"))
 
-    def test_turbo_true_and_typed_overlay_render_beside_stock_and_glp(self):
+    def test_lite_true_and_typed_overlay_render_beside_stock_and_glp(self):
         base = recipe.resolve(load(self.GLP_CANDIDATE), "tp4-ring")
         self.assertEqual(self._served_names(base), ["deepseek-v4.1-flash", self.STEERED_NAME])
-        self.assertNotIn("turbo", self._additional(base))
+        self.assertNotIn("lite", self._additional(base))
 
-        enabled = recipe.overlay({"extends": {}, "set": {"turbo": True}}, base)
+        enabled = recipe.overlay({"extends": {}, "set": {"lite": True}}, base)
         self.assertEqual(
             self._served_names(enabled),
-            ["deepseek-v4.1-flash", self.STEERED_NAME, self.TURBO_NAME],
+            ["deepseek-v4.1-flash", self.STEERED_NAME, self.LITE_NAME],
         )
         self.assertEqual(
-            self._additional(enabled)["turbo"],
+            self._additional(enabled)["lite"],
             {
                 "enabled": True,
-                "served_model_name": self.TURBO_NAME,
+                "served_model_name": self.LITE_NAME,
                 "reasoning_effort": "low",
                 "thinking_token_budget": 512,
                 "generation_defaults": {"temperature": 0.0},
@@ -1487,17 +1487,17 @@ class TurboRecipeTest(unittest.TestCase):
             },
         )
 
-        # Stripping optional GLP keeps stock + turbo intact without touching turbo config.
+        # Stripping optional GLP keeps stock + lite intact without touching lite config.
         no_glp = recipe.without_glp(enabled)
-        self.assertEqual(self._served_names(no_glp), ["deepseek-v4.1-flash", self.TURBO_NAME])
-        self.assertEqual(self._additional(no_glp)["turbo"], self._additional(enabled)["turbo"])
+        self.assertEqual(self._served_names(no_glp), ["deepseek-v4.1-flash", self.LITE_NAME])
+        self.assertEqual(self._additional(no_glp)["lite"], self._additional(enabled)["lite"])
 
         # Customizing fields and clearing optional budget/tau preserves remaining defaults.
         tuned = recipe.overlay(
             {
                 "extends": {},
                 "set": {
-                    "turbo": {
+                    "lite": {
                         "served_model_name": "ds41-fast",
                         "reasoning_effort": "none",
                         "thinking_token_budget": None,
@@ -1518,94 +1518,94 @@ class TurboRecipeTest(unittest.TestCase):
             self._served_names(tuned),
             ["deepseek-v4.1-flash", self.STEERED_NAME, "ds41-fast"],
         )
-        tuned_turbo = self._additional(tuned)["turbo"]
-        self.assertEqual(tuned_turbo["served_model_name"], "ds41-fast")
-        self.assertEqual(tuned_turbo["reasoning_effort"], "none")
-        self.assertNotIn("thinking_token_budget", tuned_turbo)
-        self.assertEqual(tuned_turbo["speculative"]["relax_top_k"], 2)
-        self.assertNotIn("dead_rows_tau", tuned_turbo["speculative"])
-        self.assertNotIn("gcouple_scale", tuned_turbo["speculative"])
-        self.assertIs(tuned_turbo["speculative"]["cert_sampled"], False)
-        self.assertEqual(tuned_turbo["speculative"]["cert_max_rows"], 32)
-        self.assertEqual(tuned_turbo["moe"]["anchor_top_k"], 5)
-        self.assertEqual(tuned_turbo["moe"]["draft_top_k"], 4)
+        tuned_lite = self._additional(tuned)["lite"]
+        self.assertEqual(tuned_lite["served_model_name"], "ds41-fast")
+        self.assertEqual(tuned_lite["reasoning_effort"], "none")
+        self.assertNotIn("thinking_token_budget", tuned_lite)
+        self.assertEqual(tuned_lite["speculative"]["relax_top_k"], 2)
+        self.assertNotIn("dead_rows_tau", tuned_lite["speculative"])
+        self.assertNotIn("gcouple_scale", tuned_lite["speculative"])
+        self.assertIs(tuned_lite["speculative"]["cert_sampled"], False)
+        self.assertEqual(tuned_lite["speculative"]["cert_max_rows"], 32)
+        self.assertEqual(tuned_lite["moe"]["anchor_top_k"], 5)
+        self.assertEqual(tuned_lite["moe"]["draft_top_k"], 4)
 
-        # Disabling via false, null, enabled=false, unset, or without_turbo removes all served/runtime traces.
+        # Disabling via false, null, enabled=false, unset, or without_lite removes all served/runtime traces.
         for disabled, drops_key in (
-            (recipe.overlay({"extends": {}, "set": {"turbo": False}}, tuned), False),
-            (recipe.overlay({"extends": {}, "set": {"turbo": None}}, tuned), False),
-            (recipe.overlay({"extends": {}, "set": {"turbo": {"enabled": False}}}, tuned), False),
-            (recipe.overlay({"extends": {}, "unset": ["turbo"]}, tuned), True),
-            (recipe.without_turbo(tuned), True),
+            (recipe.overlay({"extends": {}, "set": {"lite": False}}, tuned), False),
+            (recipe.overlay({"extends": {}, "set": {"lite": None}}, tuned), False),
+            (recipe.overlay({"extends": {}, "set": {"lite": {"enabled": False}}}, tuned), False),
+            (recipe.overlay({"extends": {}, "unset": ["lite"]}, tuned), True),
+            (recipe.without_lite(tuned), True),
         ):
             if drops_key:
-                self.assertNotIn("turbo", disabled)
+                self.assertNotIn("lite", disabled)
             self.assertEqual(self._served_names(disabled), ["deepseek-v4.1-flash", self.STEERED_NAME])
-            self.assertNotIn("turbo", self._additional(disabled))
+            self.assertNotIn("lite", self._additional(disabled))
 
-    def test_turbo_resolves_per_shape_and_rejects_invalid_configs_and_legacy_env(self):
+    def test_lite_resolves_per_shape_and_rejects_invalid_configs_and_legacy_env(self):
         raw = json.loads(json.dumps(load("config/cluster.json")))
         raw["glp"] = load(self.GLP_CANDIDATE)["glp"]
-        raw["turbo"] = True
-        raw["shapes"]["tp3-triangle"]["turbo"] = {
+        raw["lite"] = True
+        raw["shapes"]["tp3-triangle"]["lite"] = {
             "reasoning_effort": "none",
             "thinking_token_budget": 256,
             "moe": {"anchor_top_k": 5, "draft_top_k": 3},
         }
-        raw["shapes"]["tp1"]["turbo"] = False
+        raw["shapes"]["tp1"]["lite"] = False
 
         tp4 = recipe.resolve(raw, "tp4-ring")
         tp3 = recipe.resolve(raw, "tp3-triangle")
         tp1 = recipe.resolve(raw, "tp1")
 
-        self.assertIn(self.TURBO_NAME, self._served_names(tp4))
-        self.assertEqual(self._additional(tp4)["turbo"]["reasoning_effort"], "low")
-        self.assertEqual(self._additional(tp3)["turbo"]["reasoning_effort"], "none")
-        self.assertEqual(self._additional(tp3)["turbo"]["thinking_token_budget"], 256)
-        self.assertEqual(self._additional(tp3)["turbo"]["moe"]["anchor_top_k"], 5)
-        self.assertNotIn(self.TURBO_NAME, self._served_names(tp1))
-        self.assertNotIn("turbo", self._additional(tp1))
+        self.assertIn(self.LITE_NAME, self._served_names(tp4))
+        self.assertEqual(self._additional(tp4)["lite"]["reasoning_effort"], "low")
+        self.assertEqual(self._additional(tp3)["lite"]["reasoning_effort"], "none")
+        self.assertEqual(self._additional(tp3)["lite"]["thinking_token_budget"], 256)
+        self.assertEqual(self._additional(tp3)["lite"]["moe"]["anchor_top_k"], 5)
+        self.assertNotIn(self.LITE_NAME, self._served_names(tp1))
+        self.assertNotIn("lite", self._additional(tp1))
 
         invalid_sets = (
-            {"turbo": "fast"},
-            {"turbo": 1},
-            {"turbo": {"unknown": 1}},
-            {"turbo": {"enabled": 1}},
-            {"turbo": {"served_model_name": ""}},
-            {"turbo": {"served_model_name": "--bad"}},
-            {"turbo": {"served_model_name": "deepseek-v4.1-flash"}},
-            {"turbo": {"served_model_name": self.STEERED_NAME}},
-            {"turbo": {"reasoning_effort": "extreme"}},
-            {"turbo": {"thinking_token_budget": 8}},
-            {"turbo": {"thinking_token_budget": True}},
-            {"turbo": {"generation_defaults": {"temperature": -0.1}}},
-            {"turbo": {"generation_defaults": {"top_p": 0.0}}},
-            {"turbo": {"generation_defaults": {"top_k": -2}}},
-            {"turbo": {"generation_defaults": {"unknown": 1}}},
-            {"turbo": {"speculative": {"relax_top_k": 1}}},
-            {"turbo": {"speculative": {"relax_top_k": 17}}},
-            {"turbo": {"speculative": {"relax_max_gap": -0.1}}},
-            {"turbo": {"speculative": {"relax_max_gap": 0.2, "think_relax_max_gap": 0.5}}},
-            {"turbo": {"speculative": {"anti_repeat_window": 4096}}},
-            {"turbo": {"speculative": {"dead_rows_tau": -0.1}}},
-            {"turbo": {"speculative": {"gcouple_scale": -0.1}}},
-            {"turbo": {"speculative": {"gcouple_scale": 2.5}}},
-            {"turbo": {"speculative": {"gcouple_scale": True}}},
-            {"turbo": {"speculative": {"cert_sampled": 1}}},
-            {"turbo": {"speculative": {"cert_max_rows": 0}}},
-            {"turbo": {"speculative": {"cert_max_rows": 256}}},
-            {"turbo": {"speculative": {"unknown": 1}}},
-            {"turbo": {"moe": {"anchor_top_k": 0}}},
-            {"turbo": {"moe": {"anchor_top_k": 7}}},
-            {"turbo": {"moe": {"anchor_top_k": 3, "draft_top_k": 4}}},
-            {"turbo": {"moe": {"min_top_k": 4, "draft_top_k": 3, "anchor_top_k": 4}}},
-            {"turbo": {"moe": {"min_weight_share": 0.8}}},
-            {"turbo": {"moe": {"preserve_first_layers": 21, "preserve_last_layers": 20}}},
-            {"turbo": {"moe": {"unknown": 1}}},
-            {"environment": {"VLLM_DS41_TURBO": "1"}},
-            {"environment": {"VLLM_DS41_TURBO_MODEL": "fast"}},
-            {"environment": {"SPARK_DS41F_TURBO": "1"}},
-            {"environment": {"SPARK_DS41F_TURBO_MODEL": "fast"}},
+            {"lite": "fast"},
+            {"lite": 1},
+            {"lite": {"unknown": 1}},
+            {"lite": {"enabled": 1}},
+            {"lite": {"served_model_name": ""}},
+            {"lite": {"served_model_name": "--bad"}},
+            {"lite": {"served_model_name": "deepseek-v4.1-flash"}},
+            {"lite": {"served_model_name": self.STEERED_NAME}},
+            {"lite": {"reasoning_effort": "extreme"}},
+            {"lite": {"thinking_token_budget": 8}},
+            {"lite": {"thinking_token_budget": True}},
+            {"lite": {"generation_defaults": {"temperature": -0.1}}},
+            {"lite": {"generation_defaults": {"top_p": 0.0}}},
+            {"lite": {"generation_defaults": {"top_k": -2}}},
+            {"lite": {"generation_defaults": {"unknown": 1}}},
+            {"lite": {"speculative": {"relax_top_k": 1}}},
+            {"lite": {"speculative": {"relax_top_k": 17}}},
+            {"lite": {"speculative": {"relax_max_gap": -0.1}}},
+            {"lite": {"speculative": {"relax_max_gap": 0.2, "think_relax_max_gap": 0.5}}},
+            {"lite": {"speculative": {"anti_repeat_window": 4096}}},
+            {"lite": {"speculative": {"dead_rows_tau": -0.1}}},
+            {"lite": {"speculative": {"gcouple_scale": -0.1}}},
+            {"lite": {"speculative": {"gcouple_scale": 2.5}}},
+            {"lite": {"speculative": {"gcouple_scale": True}}},
+            {"lite": {"speculative": {"cert_sampled": 1}}},
+            {"lite": {"speculative": {"cert_max_rows": 0}}},
+            {"lite": {"speculative": {"cert_max_rows": 256}}},
+            {"lite": {"speculative": {"unknown": 1}}},
+            {"lite": {"moe": {"anchor_top_k": 0}}},
+            {"lite": {"moe": {"anchor_top_k": 7}}},
+            {"lite": {"moe": {"anchor_top_k": 3, "draft_top_k": 4}}},
+            {"lite": {"moe": {"min_top_k": 4, "draft_top_k": 3, "anchor_top_k": 4}}},
+            {"lite": {"moe": {"min_weight_share": 0.8}}},
+            {"lite": {"moe": {"preserve_first_layers": 21, "preserve_last_layers": 20}}},
+            {"lite": {"moe": {"unknown": 1}}},
+            {"environment": {"VLLM_DS41_LITE": "1"}},
+            {"environment": {"VLLM_DS41_LITE_MODEL": "fast"}},
+            {"environment": {"SPARK_DS41F_LITE": "1"}},
+            {"environment": {"SPARK_DS41F_LITE_MODEL": "fast"}},
             {"environment": {"SPARK_DS41F_GCOUPLE": "0.8"}},
             {"environment": {"SPARK_DS41F_CERT_SAMPLED": "1"}},
             {"environment": {"SPARK_DS41F_CERT_MAX_ROWS": "16"}},
@@ -1619,30 +1619,30 @@ class TurboRecipeTest(unittest.TestCase):
             root = Path(directory)
             (root / "config").mkdir()
             (root / recipe.SITE_FILE).write_text(
-                json.dumps({"shape": "tp4-ring", "set": {"turbo": True}})
+                json.dumps({"shape": "tp4-ring", "set": {"lite": True}})
             )
             with self.assertRaises(SystemExit):
                 recipe.site_settings(root)
 
-    def test_doctor_validates_turbo_consistency_and_candidate_profiles(self):
+    def test_doctor_validates_lite_consistency_and_candidate_profiles(self):
         spark = load_spark()
         for rel in (
-            "experiments/2026-12-20-turbo-model-selector/tp4.json",
-            "experiments/2026-12-20-turbo-model-selector/tp4-switched.json",
-            "experiments/2026-12-20-turbo-model-selector/tp3-triangle.json",
-            "experiments/2026-12-20-turbo-model-selector/tp3.json",
-            "experiments/2026-12-20-turbo-model-selector/tp1.json",
+            "experiments/2026-12-20-lite-model-selector/tp4.json",
+            "experiments/2026-12-20-lite-model-selector/tp4-switched.json",
+            "experiments/2026-12-20-lite-model-selector/tp3-triangle.json",
+            "experiments/2026-12-20-lite-model-selector/tp3.json",
+            "experiments/2026-12-20-lite-model-selector/tp1.json",
         ):
             with self.subTest(profile=rel):
                 cluster = spark.read_cluster(rel)
-                self.assertIn(self.TURBO_NAME, self._served_names(cluster))
-                self.assertEqual(spark.turbo_problems(cluster), [])
+                self.assertIn(self.LITE_NAME, self._served_names(cluster))
+                self.assertEqual(spark.lite_problems(cluster), [])
 
         tampered = json.loads(
-            json.dumps(spark.read_cluster("experiments/2026-12-20-turbo-model-selector/tp4.json"))
+            json.dumps(spark.read_cluster("experiments/2026-12-20-lite-model-selector/tp4.json"))
         )
-        tampered["serve_args"].remove(self.TURBO_NAME)
-        self.assertTrue(any("served_model_name" in p for p in spark.turbo_problems(tampered)))
+        tampered["serve_args"].remove(self.LITE_NAME)
+        self.assertTrue(any("served_model_name" in p for p in spark.lite_problems(tampered)))
 
 
 class UltraAndLoRARecipeTest(unittest.TestCase):
@@ -1746,13 +1746,13 @@ class UltraAndLoRARecipeTest(unittest.TestCase):
     def test_four_endpoint_isolation_and_independent_stripping(self):
         rec = load("config/cluster.json")
         rec["glp"] = self.GLP_BLOCK
-        rec["turbo"] = True
+        rec["lite"] = True
         rec["ultra"] = True
         four = recipe.resolve(rec, "tp4-ring")
         expected_four = [
             "deepseek-v4.1-flash",
             "deepseek-v4.1-flash-weightless",
-            "deepseek-v4.1-flash-turbo",
+            "deepseek-v4.1-flash-lite",
             "deepseek-v4.1-flash-ultra",
         ]
         self.assertEqual(self._served_names(four), expected_four)
@@ -1771,23 +1771,23 @@ class UltraAndLoRARecipeTest(unittest.TestCase):
         no_glp = recipe.without_glp(four)
         self.assertEqual(
             self._served_names(no_glp),
-            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-turbo", "deepseek-v4.1-flash-ultra"],
+            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-lite", "deepseek-v4.1-flash-ultra"],
         )
-        no_turbo = recipe.without_turbo(four)
+        no_lite = recipe.without_lite(four)
         self.assertEqual(
-            self._served_names(no_turbo),
+            self._served_names(no_lite),
             ["deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless", "deepseek-v4.1-flash-ultra"],
         )
         no_lora = recipe.without_lora(four)
         self.assertEqual(
             self._served_names(no_lora),
-            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless", "deepseek-v4.1-flash-turbo"],
+            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless", "deepseek-v4.1-flash-lite"],
         )
 
     def test_ultra_rejects_conflicts_collisions_handwritten_env_and_bad_fields(self):
         rec = load("config/cluster.json")
         rec["glp"] = self.GLP_BLOCK
-        rec["turbo"] = True
+        rec["lite"] = True
         base = recipe.resolve(rec, "tp4-ring")
 
         # Cannot set both ultra and lora in the same block.
@@ -1812,11 +1812,11 @@ class UltraAndLoRARecipeTest(unittest.TestCase):
                 base,
             )
 
-        # Collisions with stock, glp, or turbo names rejected.
+        # Collisions with stock, glp, or lite names rejected.
         for colliding in (
             "deepseek-v4.1-flash",
             "deepseek-v4.1-flash-weightless",
-            "deepseek-v4.1-flash-turbo",
+            "deepseek-v4.1-flash-lite",
         ):
             with self.subTest(colliding=colliding), self.assertRaisesRegex(SystemExit, "collides"):
                 recipe.overlay(
@@ -1872,11 +1872,11 @@ class UltraAndLoRARecipeTest(unittest.TestCase):
                     [
                         "deepseek-v4.1-flash",
                         "deepseek-v4.1-flash-weightless",
-                        "deepseek-v4.1-flash-turbo",
+                        "deepseek-v4.1-flash-lite",
                         "deepseek-v4.1-flash-ultra",
                     ],
                 )
-                self.assertEqual(spark.turbo_problems(cluster), [])
+                self.assertEqual(spark.lite_problems(cluster), [])
                 self.assertEqual(spark.lora_problems(cluster), [])
 
 

@@ -7,15 +7,15 @@ Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
 Rationale: Route requests addressed to the configured LoRA / ultra served-model
 alias (VLLM_DS41_LORA_MODEL) across OpenAI chat, completion, responses,
 tokenize, and Anthropic endpoints: enforce BaseServing endpoint and beam-search
-guards, apply per-model LoRA sampling defaults without inheriting turbo or
+guards, apply per-model LoRA sampling defaults without inheriting lite or
 weightless overrides, enforce mutually exclusive server-owned request marks
-(stripping caller-supplied extra_args marks across stock, weightless, turbo, and
+(stripping caller-supplied extra_args marks across stock, weightless, lite, and
 LoRA aliases), report the requested alias on responses, and salt block 0 of LoRA
 requests with lora_endpoint.BLOCK_HASH_KEY so GPU and NVMe-offloaded KV blocks
-never alias stock, weightless, or turbo requests.
+never alias stock, weightless, or lite requests.
 Quality impact: Exact prefix-cache and KV-offload isolation and per-alias
 sampling defaults for LoRA (ultra) requests; zero numerical, prefix-cache, or
-sampling change on stock, weightless, or turbo requests.
+sampling change on stock, weightless, or lite requests.
 Tests: packages/spark_ds41/tests/test_lora_endpoint.py
 Upstream status: Local integration with patches 0009, 0028, and 0041.
 ---
@@ -30,7 +30,7 @@ index b98bb3047..b746e9fb8 100644
 @@ -5,7 +5,7 @@ from http import HTTPStatus
  from typing import Any, ClassVar
  
- from spark_ds41 import turbo
+ from spark_ds41 import lite
 -from spark_ds41.direct_io import weightless
 +from spark_ds41.direct_io import lora_endpoint, weightless
  
@@ -39,7 +39,7 @@ index b98bb3047..b746e9fb8 100644
 @@ -63,6 +63,7 @@ class BaseServing:
          if (
              weightless.is_steered_model(effective_model)
-             or turbo.is_turbo_model(effective_model)
+             or lite.is_lite_model(effective_model)
 +            or lora_endpoint.is_lora_model(effective_model)
          ) and (
              not self.serves_steered_model or getattr(request, "use_beam_search", False)
@@ -61,25 +61,25 @@ index b98bb3047..b746e9fb8 100644
      ) -> None:
 -        """Mark a request to a steered model alias in its sampling
 -        parameters, and clear any caller-supplied marks."""
-+        """Mark a request to a steered, turbo, or LoRA model alias in its
++        """Mark a request to a steered, lite, or LoRA model alias in its
 +        sampling parameters, and clear any caller-supplied marks."""
          if not isinstance(sampling_params, SamplingParams):
              return
          model_name = self._requested_model_name(request)
 -        is_steered = weightless.is_steered_model(model_name)
--        is_turbo = turbo.is_turbo_model(model_name)
+-        is_lite = lite.is_lite_model(model_name)
 +        is_lora = lora_endpoint.is_lora_model(model_name)
-+        is_turbo = not is_lora and turbo.is_turbo_model(model_name)
++        is_lite = not is_lora and lite.is_lite_model(model_name)
 +        is_steered = (
-+            not is_lora and not is_turbo and weightless.is_steered_model(model_name)
++            not is_lora and not is_lite and weightless.is_steered_model(model_name)
 +        )
          extra_args = sampling_params.extra_args
          if is_steered or (
              extra_args is not None and weightless.EXTRA_ARGS_KEY in extra_args
 @@ -142,6 +150,10 @@ class BaseServing:
-             extra_args is not None and turbo.EXTRA_ARGS_KEY in extra_args
+             extra_args is not None and lite.EXTRA_ARGS_KEY in extra_args
          ):
-             extra_args = turbo.mark(extra_args, is_turbo)
+             extra_args = lite.mark(extra_args, is_lite)
 +        if is_lora or (
 +            extra_args is not None and lora_endpoint.EXTRA_ARGS_KEY in extra_args
 +        ):
@@ -91,11 +91,11 @@ index b98bb3047..b746e9fb8 100644
      ) -> str:
          effective_model = self._requested_model_name(request)
          if lora_request is None:
--            if weightless.is_steered_model(effective_model) or turbo.is_turbo_model(
+-            if weightless.is_steered_model(effective_model) or lite.is_lite_model(
 -                effective_model
 +            if (
 +                weightless.is_steered_model(effective_model)
-+                or turbo.is_turbo_model(effective_model)
++                or lite.is_lite_model(effective_model)
 +                or lora_endpoint.is_lora_model(effective_model)
              ):
                  return effective_model
@@ -103,7 +103,7 @@ index b98bb3047..b746e9fb8 100644
 @@ -160,6 +174,7 @@ class BaseServing:
                  and (
                      weightless.is_steered_model(default_model)
-                     or turbo.is_turbo_model(default_model)
+                     or lite.is_lite_model(default_model)
 +                    or lora_endpoint.is_lora_model(default_model)
                  )
                  and self.models.is_base_model(req_model)
@@ -115,7 +115,7 @@ index 0be8fb3c2..d5186ba6a 100644
 @@ -21,7 +21,7 @@ from typing import (
  )
  
- from spark_ds41 import turbo
+ from spark_ds41 import lite
 -from spark_ds41.direct_io import weightless
 +from spark_ds41.direct_io import lora_endpoint, weightless
  from vllm import envs
@@ -123,8 +123,8 @@ index 0be8fb3c2..d5186ba6a 100644
  from vllm.logger import init_logger
 @@ -713,6 +713,8 @@ def generate_block_hash_extra_keys(
              steering_keys.append(weightless.BLOCK_HASH_KEY)
-         if turbo.is_marked(request.sampling_params):
-             steering_keys.append(turbo.BLOCK_HASH_KEY)
+         if lite.is_marked(request.sampling_params):
+             steering_keys.append(lite.BLOCK_HASH_KEY)
 +        if lora_endpoint.is_marked(request.sampling_params):
 +            steering_keys.append(lora_endpoint.BLOCK_HASH_KEY)
      extra_keys: list[Any] = (

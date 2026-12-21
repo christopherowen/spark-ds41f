@@ -55,9 +55,9 @@ def configure_from_vllm_config(vllm_config: Any = None) -> float:
 
 def dead_rows_enabled(vllm_config: Any = None) -> bool:
     """Whether an adaptive verification manager marks dead verification rows."""
-    from spark_ds41.turbo import get_turbo_config
+    from spark_ds41.lite import get_lite_config
 
-    tcfg = get_turbo_config(vllm_config)
+    tcfg = get_lite_config(vllm_config)
     if tcfg.enabled and (tcfg.speculative.dead_rows_tau or 0.0) > 0.0:
         return True
     if vllm_config is not None:
@@ -269,7 +269,7 @@ class AdaptiveVerificationManager:
         copy_admitted_drafts_to_host: bool = False,
         pp_size: int = 1,
         dead_rows_tau: float | None = None,
-        turbo_dead_rows_tau: float | None = None,
+        lite_dead_rows_tau: float | None = None,
     ):
         self.req_states = req_states
         self.num_speculative_steps = req_states.num_speculative_steps
@@ -310,10 +310,10 @@ class AdaptiveVerificationManager:
         self.dead_rows_tau = float(
             _DEAD_ROWS_TAU if dead_rows_tau is None else dead_rows_tau
         )
-        self.turbo_dead_rows_tau = (
-            None if turbo_dead_rows_tau is None else float(turbo_dead_rows_tau)
+        self.lite_dead_rows_tau = (
+            None if lite_dead_rows_tau is None else float(lite_dead_rows_tau)
         )
-        self._turbo_req_ids: set[str] | None = None
+        self._lite_req_ids: set[str] | None = None
         self._has_admitted_drafts = False
         self._step_dead_rows_tau: float | None = None
         self._step_dead_rows_rc: float | None = None
@@ -1011,20 +1011,20 @@ class AdaptiveVerificationManager:
         if getattr(self, "pp_size", 1) > 1:
             eff_reqs = max(eff_reqs, len(self.req_states.req_id_to_index))
         tau = self.effective_dead_rows_tau(num_reqs=eff_reqs)
-        turbo_ids = getattr(self, "_turbo_req_ids", None)
-        raw_turbo_tau = getattr(self, "turbo_dead_rows_tau", None)
-        turbo_tau = float(raw_turbo_tau) if raw_turbo_tau is not None else 0.0
-        req_is_turbo = (
-            np.array([rid in turbo_ids for rid in req_ids], dtype=bool)
-            if (turbo_ids and turbo_tau > tau)
+        lite_ids = getattr(self, "_lite_req_ids", None)
+        raw_lite_tau = getattr(self, "lite_dead_rows_tau", None)
+        lite_tau = float(raw_lite_tau) if raw_lite_tau is not None else 0.0
+        req_is_lite = (
+            np.array([rid in lite_ids for rid in req_ids], dtype=bool)
+            if (lite_ids and lite_tau > tau)
             else None
         )
-        all_verifying_turbo = bool(
-            req_is_turbo is not None
+        all_verifying_lite = bool(
+            req_is_lite is not None
             and num_verification_reqs > 0
-            and np.all(req_is_turbo[verifying_mask])
+            and np.all(req_is_lite[verifying_mask])
         )
-        step_base_tau = max(tau, turbo_tau) if all_verifying_turbo else tau
+        step_base_tau = max(tau, lite_tau) if all_verifying_lite else tau
         idle = getattr(self, "_steps_without_drafts", 0)
         dspark_verifying = verifying_mask & (eligible_drafts <= num_draft_steps)
         self._ensure_stale_synced()
@@ -1045,7 +1045,7 @@ class AdaptiveVerificationManager:
             if (
                 getattr(self, "utility_dead_rows", False)
                 and self.row_cost > 0.0
-                and not all_verifying_turbo
+                and not all_verifying_lite
             ):
                 self._step_dead_rows_rc = float(self._calibrated_row_cost(num_reqs=1))
                 self._step_dead_rows_tau = None
@@ -1078,8 +1078,8 @@ class AdaptiveVerificationManager:
             survival_probability = np.cumprod(stale_f64, axis=1)
             steps = np.arange(step_steps)
             valid = steps[None, :] < eligible_drafts[:, None]
-            if req_is_turbo is not None:
-                per_req_tau = np.where(req_is_turbo, max(tau, turbo_tau), tau)
+            if req_is_lite is not None:
+                per_req_tau = np.where(req_is_lite, max(tau, lite_tau), tau)
                 valid &= survival_probability >= per_req_tau[:, None]
             elif tau > 0:
                 # Never admit draft slots on the host that the device dead-row
@@ -1590,10 +1590,10 @@ def maybe_create_adaptive_verification_manager(
     online_row_cost = expert_slots > 0 and tp_size == 1 and pp_size == 1
     utility_dead_rows = expert_slots != 0
     tau = configure_from_vllm_config(vllm_config)
-    from spark_ds41.turbo import get_turbo_config
+    from spark_ds41.lite import get_lite_config
 
-    tcfg = get_turbo_config(vllm_config)
-    turbo_tau = tcfg.speculative.dead_rows_tau if tcfg.enabled else None
+    tcfg = get_lite_config(vllm_config)
+    lite_tau = tcfg.speculative.dead_rows_tau if tcfg.enabled else None
 
     return AdaptiveVerificationManager(
         req_states,
@@ -1634,5 +1634,5 @@ def maybe_create_adaptive_verification_manager(
         copy_admitted_drafts_to_host=copy_admitted_drafts_to_host,
         pp_size=pp_size,
         dead_rows_tau=tau,
-        turbo_dead_rows_tau=turbo_tau,
+        lite_dead_rows_tau=lite_tau,
     )

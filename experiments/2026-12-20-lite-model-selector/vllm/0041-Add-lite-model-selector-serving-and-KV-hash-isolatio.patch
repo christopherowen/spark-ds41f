@@ -1,21 +1,21 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 20 Dec 2026 04:45:00 +0100
-Subject: [PATCH] Add turbo model selector serving and KV hash isolation
+Subject: [PATCH] Add lite model selector serving and KV hash isolation
 
 Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
-Rationale: Wire the turbo served-model selector across OpenAI chat, batch chat,
+Rationale: Wire the lite served-model selector across OpenAI chat, batch chat,
 completion, responses, and Anthropic endpoints: initialize cluster_features in
-API server app state, authenticate and strip extra_args["spark_turbo"] in
-BaseServing, merge per-model turbo sampling and reasoning defaults when callers
-omit them, report the requested turbo alias on responses, and salt block 0 of
-turbo requests with turbo.BLOCK_HASH_KEY so approximated KV blocks never cross
+API server app state, authenticate and strip extra_args["spark_lite"] in
+BaseServing, merge per-model lite sampling and reasoning defaults when callers
+omit them, report the requested lite alias on responses, and salt block 0 of
+lite requests with lite.BLOCK_HASH_KEY so approximated KV blocks never cross
 into stock or steered requests.
 Quality impact: Zero numerical, prefix-cache, or prompt-template change on
-non-turbo requests; explicit caller reasoning and sampling overrides win on
-turbo requests.
-Tests: packages/spark_ds41/tests/test_turbo.py
-Upstream status: Local integration with spark_ds41.turbo serving hooks.
+non-lite requests; explicit caller reasoning and sampling overrides win on
+lite requests.
+Tests: packages/spark_ds41/tests/test_lite.py
+Upstream status: Local integration with spark_ds41.lite serving hooks.
 ---
  .../launchers/api_server/app_state.py         |  3 ++
  .../openai/chat_completion/protocol.py        | 16 +++++++++-
@@ -46,10 +46,10 @@ index 9f11106b4..a96d8d6ab 100644
                  extra_kwargs["thinking"] = enabled
                  extra_kwargs["enable_thinking"] = enabled
  
-+        from spark_ds41 import turbo
++        from spark_ds41 import lite
 +
 +        extra_kwargs, effective_reasoning_effort = (
-+            turbo.apply_chat_reasoning_defaults(
++            lite.apply_chat_reasoning_defaults(
 +                self.model,
 +                extra_kwargs,
 +                user_kwargs,
@@ -80,11 +80,11 @@ index ec3bcb996..31e899500 100644
              continue_final_message=continue_final,
          )
  
-+        from spark_ds41 import turbo
++        from spark_ds41 import lite
 +
 +        explicit_effort = reasoning.effort if reasoning is not None else None
 +        extra_kwargs, effective_reasoning_effort = (
-+            turbo.apply_chat_reasoning_defaults(
++            lite.apply_chat_reasoning_defaults(
 +                self.model,
 +                extra_kwargs,
 +                self.chat_template_kwargs or {},
@@ -112,7 +112,7 @@ index 5cde63775..b98bb3047 100644
  from http import HTTPStatus
  from typing import Any, ClassVar
  
-+from spark_ds41 import turbo
++from spark_ds41 import lite
  from spark_ds41.direct_io import weightless
  
  from fastapi import Request
@@ -123,7 +123,7 @@ index 5cde63775..b98bb3047 100644
 -        if weightless.is_steered_model(effective_model) and (
 +        if (
 +            weightless.is_steered_model(effective_model)
-+            or turbo.is_turbo_model(effective_model)
++            or lite.is_lite_model(effective_model)
 +        ) and (
              not self.serves_steered_model or getattr(request, "use_beam_search", False)
          ):
@@ -137,7 +137,7 @@ index 5cde63775..b98bb3047 100644
 +            model_name, self.default_sampling_params
 +        )
 +        req_n = getattr(request, "n", None)
-+        return turbo.sampling_defaults(
++        return lite.sampling_defaults(
 +            model_name,
 +            defaults,
 +            n=1 if req_n is None else int(req_n),
@@ -149,16 +149,16 @@ index 5cde63775..b98bb3047 100644
              return
          model_name = self._requested_model_name(request)
          is_steered = weightless.is_steered_model(model_name)
-+        is_turbo = turbo.is_turbo_model(model_name)
++        is_lite = lite.is_lite_model(model_name)
          extra_args = sampling_params.extra_args
          if is_steered or (
              extra_args is not None and weightless.EXTRA_ARGS_KEY in extra_args
          ):
              extra_args = weightless.mark(extra_args, is_steered)
-+        if is_turbo or (
-+            extra_args is not None and turbo.EXTRA_ARGS_KEY in extra_args
++        if is_lite or (
++            extra_args is not None and lite.EXTRA_ARGS_KEY in extra_args
 +        ):
-+            extra_args = turbo.mark(extra_args, is_turbo)
++            extra_args = lite.mark(extra_args, is_lite)
          sampling_params.extra_args = extra_args
  
      def _served_model_name(
@@ -167,7 +167,7 @@ index 5cde63775..b98bb3047 100644
          effective_model = self._requested_model_name(request)
          if lora_request is None:
 -            if weightless.is_steered_model(effective_model):
-+            if weightless.is_steered_model(effective_model) or turbo.is_turbo_model(
++            if weightless.is_steered_model(effective_model) or lite.is_lite_model(
 +                effective_model
 +            ):
                  return effective_model
@@ -178,7 +178,7 @@ index 5cde63775..b98bb3047 100644
 -                and weightless.is_steered_model(self.models.model_name(None))
 +                and (
 +                    weightless.is_steered_model(default_model)
-+                    or turbo.is_turbo_model(default_model)
++                    or lite.is_lite_model(default_model)
 +                )
                  and self.models.is_base_model(req_model)
              ):
@@ -191,7 +191,7 @@ index 7972e3c0e..0be8fb3c2 100644
      overload,
  )
  
-+from spark_ds41 import turbo
++from spark_ds41 import lite
  from spark_ds41.direct_io import weightless
  from vllm import envs
  from vllm.config import VllmConfig
@@ -208,8 +208,8 @@ index 7972e3c0e..0be8fb3c2 100644
 +    if start_token_idx == 0:
 +        if weightless.is_marked(request.sampling_params):
 +            steering_keys.append(weightless.BLOCK_HASH_KEY)
-+        if turbo.is_marked(request.sampling_params):
-+            steering_keys.append(turbo.BLOCK_HASH_KEY)
++        if lite.is_marked(request.sampling_params):
++            steering_keys.append(lite.BLOCK_HASH_KEY)
      extra_keys: list[Any] = (
          lora_extra_keys
          + mm_extra_keys

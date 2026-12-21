@@ -510,12 +510,12 @@ def glp_problems(cluster: dict) -> list[str]:
     return problems
 
 
-def turbo_problems(cluster: dict) -> list[str]:
-    """Validate the profile's ``turbo`` block and its rendered ``serve_args``."""
+def lite_problems(cluster: dict) -> list[str]:
+    """Validate the profile's ``lite`` block and its rendered ``serve_args``."""
     environment = cluster.get("environment", {})
     legacy_env = sorted(
         key for key in environment
-        if isinstance(key, str) and key.startswith(cluster_recipe.TURBO_FORBIDDEN_ENV_PREFIXES)
+        if isinstance(key, str) and key.startswith(cluster_recipe.LITE_FORBIDDEN_ENV_PREFIXES)
     )
     problems: list[str] = []
     if legacy_env:
@@ -525,32 +525,32 @@ def turbo_problems(cluster: dict) -> list[str]:
 
     args = cluster.get("serve_args", [])
     raw_add = cluster_recipe._argument(args, "--additional-config")
-    add_turbo = None
+    add_lite = None
     if raw_add:
         try:
             parsed_add = json.loads(raw_add)
         except ValueError:
             parsed_add = None
-        if isinstance(parsed_add, dict) and "turbo" in parsed_add:
-            add_turbo = parsed_add["turbo"]
+        if isinstance(parsed_add, dict) and "lite" in parsed_add:
+            add_lite = parsed_add["lite"]
 
-    if "turbo" not in cluster:
-        if add_turbo is not None:
+    if "lite" not in cluster:
+        if add_lite is not None:
             problems.append(
-                "--additional-config sets turbo without a turbo block in the cluster profile"
+                "--additional-config sets lite without a lite block in the cluster profile"
             )
         return problems
 
     try:
-        cfg = cluster_recipe._validate_turbo(cluster.get("turbo"))
+        cfg = cluster_recipe._validate_lite(cluster.get("lite"))
     except SystemExit as exc:
         problems.append(str(exc))
         return problems
 
     if cfg is None:
-        if add_turbo is not None:
+        if add_lite is not None:
             problems.append(
-                "--additional-config sets turbo while the profile's turbo block is disabled"
+                "--additional-config sets lite while the profile's lite block is disabled"
             )
         return problems
 
@@ -558,13 +558,13 @@ def turbo_problems(cluster: dict) -> list[str]:
     names = served_model_names(cluster)
     if names.count(name) != 1 or names.index(name) == 0:
         problems.append(
-            f"turbo.served_model_name {name!r} must be served once, after the stock name "
+            f"lite.served_model_name {name!r} must be served once, after the stock name "
             f"(--served-model-name {' '.join(names)}): the first is the stock model every tool "
             "and probe uses"
         )
-    if add_turbo != cfg:
+    if add_lite != cfg:
         problems.append(
-            "--additional-config turbo payload does not match the profile's turbo block"
+            "--additional-config lite payload does not match the profile's lite block"
         )
     return problems
 
@@ -712,7 +712,7 @@ LORA_READER_TIMEOUT = "120s"
 
 def lora_problems(cluster: dict) -> list[str]:
     """The profile's ``lora`` block: its fields well formed, and the adapter name served
-    once, after the stock name (and after ``glp`` / ``turbo`` if present). LoRA variables
+    once, after the stock name (and after ``glp`` / ``lite`` if present). LoRA variables
     or mounts set by hand, without the block, are refused."""
     problems: list[str] = []
     if "ultra" in cluster:
@@ -770,7 +770,7 @@ def lora_problems(cluster: dict) -> list[str]:
     names = served_model_names(cluster)
     glp = cluster.get("glp")
     glp_name = glp.get("served_model_name") if isinstance(glp, dict) else None
-    turbo_name = cluster_recipe._turbo_served_name(cluster.get("turbo"))
+    lite_name = cluster_recipe._lite_served_name(cluster.get("lite"))
     if (
         not isinstance(name, str)
         or not name.strip()
@@ -785,9 +785,9 @@ def lora_problems(cluster: dict) -> list[str]:
             problems.append(
                 f"lora.served_model_name {name!r} must be distinct from glp.served_model_name {glp_name!r}"
             )
-        if turbo_name and name == turbo_name:
+        if lite_name and name == lite_name:
             problems.append(
-                f"lora.served_model_name {name!r} must be distinct from turbo.served_model_name {turbo_name!r}"
+                f"lora.served_model_name {name!r} must be distinct from lite.served_model_name {lite_name!r}"
             )
         if names.count(name) != 1 or names.index(name) == 0:
             problems.append(
@@ -800,9 +800,9 @@ def lora_problems(cluster: dict) -> list[str]:
                 f"lora.served_model_name {name!r} must follow glp.served_model_name {glp_name!r} "
                 f"(--served-model-name {' '.join(names)})"
             )
-        elif turbo_name and turbo_name in names and names.index(name) < names.index(turbo_name):
+        elif lite_name and lite_name in names and names.index(name) < names.index(lite_name):
             problems.append(
-                f"lora.served_model_name {name!r} must follow turbo.served_model_name {turbo_name!r} "
+                f"lora.served_model_name {name!r} must follow lite.served_model_name {lite_name!r} "
                 f"(--served-model-name {' '.join(names)})"
             )
     mount_info = cluster_recipe.lora_mount(cluster)

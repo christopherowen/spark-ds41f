@@ -3,7 +3,7 @@
   "captured_at": "2026-12-20",
   "vllm": {
     "base_revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
-    "patch_series": "experiments/2026-12-20-turbo-model-selector/vllm/series",
+    "patch_series": "experiments/2026-12-20-lite-model-selector/vllm/series",
     "verification": "bin/spark build prepare applies the 41 seam patches to canonical vllm-project/vllm f07ca06331e1 and checks patch head and tree; image label local.spark-ds41f.vllm.tree matches",
     "capabilities": [
       "packed-bf16-lm-head",
@@ -171,12 +171,12 @@
       "late-admission-on-continuing-prefill-yield",
       "glp-specialized-unsteered-cudagraphs",
       "sink-sampled-shard-candidates",
-      "turbo-model-selector"
+      "lite-model-selector"
     ],
-    "patchset_sha256": "3c734e8dfe6a996201de544c3ce379539e82d41c1d0fdb00f1155f561c156a4a",
+    "patchset_sha256": "8842c4800cd505ef048aaae0dc32d7f1230cbf829274f0f797f0e650647bef0c",
     "patch_count": 44,
-    "patch_head": "bd3c034d57a21c27923e9576e1e1455b83baf67e",
-    "expected_tree": "b0122e7f309f1de6787af129ca44d980e2c34e45"
+    "patch_head": "1d2eabf5f387a5524505feb0e0aca2fde49d378e",
+    "expected_tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008"
   },
   "nccl": {
     "base_revision": "12df1a11afad322be5a204a2db890161cbf8131d",

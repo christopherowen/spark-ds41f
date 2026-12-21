@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Guarded near-tie greedy speculative verification for ``turbo`` requests.
+"""Guarded near-tie greedy speculative verification for ``lite`` requests.
 
 Consumes the single-collective ``row_topk`` tensor (``[rows, tp_size * 2 * k]`` FP32)
 from ``vocab_parallel_topk_from_head``:
 
-- Stock or steered requests in the same batch (``turbo_marks[slot] == 0``) verify
+- Stock or steered requests in the same batch (``lite_marks[slot] == 0``) verify
   with strict ``draft == target_argmax`` (0-ULP bit-exact).
-- Marked ``turbo`` requests (``turbo_marks[slot] != 0``) accept ``draft`` when
+- Marked ``lite`` requests (``lite_marks[slot] != 0``) accept ``draft`` when
   ``draft == target_argmax`` OR all four quality guards hold:
   1. ``draft`` is in the exact global top-``relax_top_k`` across all TP shards;
   2. ``z_max - z_draft <= gap_limit`` (``think_relax_max_gap`` inside ``<think>``,
@@ -39,7 +39,7 @@ DEFAULT_SPECIAL_ID_FLOOR = 128798
 DEFAULT_EOS_TOKEN_ID = 1
 
 
-def turbo_greedy_verify_reference(
+def lite_greedy_verify_reference(
     row_topk: torch.Tensor,
     draft_sampled: torch.Tensor,
     cu_num_logits: torch.Tensor,
@@ -47,7 +47,7 @@ def turbo_greedy_verify_reference(
     seq_lens: torch.Tensor,
     idx_mapping: torch.Tensor,
     prefill_len: torch.Tensor,
-    turbo_marks: torch.Tensor,
+    lite_marks: torch.Tensor,
     all_token_ids: torch.Tensor,
     total_lens: torch.Tensor,
     *,
@@ -64,7 +64,7 @@ def turbo_greedy_verify_reference(
     dead_row_cut: torch.Tensor | None = None,
     num_alternates: int = 0,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
-    """Pure-PyTorch reference matching ``turbo_greedy_rejection_kernel``."""
+    """Pure-PyTorch reference matching ``lite_greedy_rejection_kernel``."""
     device = row_topk.device
     num_reqs = int(cu_num_logits.shape[0]) - 1
     sampled = torch.zeros(
@@ -90,7 +90,7 @@ def turbo_greedy_verify_reference(
         num_rows = min(max(end - start, 0), num_speculative_steps + 1)
         num_drafts = max(num_rows - 1, 0)
         slot = int(idx_mapping[req].item())
-        is_turbo = int(turbo_marks[slot].item()) != 0
+        is_lite = int(lite_marks[slot].item()) != 0
         hist_len = max(int(total_lens[slot].item()), 0)
         scan_start = max(0, hist_len - _MAX_SCAN_WINDOW)
         hist = [int(x) for x in all_token_ids[slot, scan_start:hist_len].tolist()]
@@ -137,7 +137,7 @@ def turbo_greedy_verify_reference(
             if draft >= 0 and draft == target_id:
                 take_draft = True
             elif (
-                is_turbo
+                is_lite
                 and not in_dsml
                 and draft >= 0
                 and draft != eos_token_id
@@ -247,7 +247,7 @@ def turbo_greedy_verify_reference(
 
 
 @tilelang.jit(pass_configs=_PASS)
-def turbo_greedy_rejection_kernel(
+def lite_greedy_rejection_kernel(
     width: int,
     drafts_dtype: str,
     ranks: int,
@@ -260,8 +260,8 @@ def turbo_greedy_rejection_kernel(
     drafts_len, seq_lens_len, idx_len, cut_len = T.dynamic(
         "drafts_len, seq_lens_len, idx_len, cut_len"
     )
-    prefill_len_n, turbo_marks_n, total_lens_n = T.dynamic(
-        "prefill_len_n, turbo_marks_n, total_lens_n"
+    prefill_len_n, lite_marks_n, total_lens_n = T.dynamic(
+        "prefill_len_n, lite_marks_n, total_lens_n"
     )
     history_rows = T.dynamic("history_rows")
     history_cols = T.dynamic("history_cols")
@@ -273,7 +273,7 @@ def turbo_greedy_rejection_kernel(
     alt_cols = max(num_alternates, 1)
 
     @T.prim_func
-    def turbo_greedy_rejection(
+    def lite_greedy_rejection(
         sampled: T.Tensor((num_reqs, width), T.int64),
         num_sampled: T.Tensor((num_reqs,), T.int32),
         num_rejected: T.Tensor((num_reqs,), T.int32),
@@ -285,7 +285,7 @@ def turbo_greedy_rejection_kernel(
         idx_mapping: T.Tensor((idx_len,), idx_dtype),
         prefill_len: T.Tensor((prefill_len_n,), T.int32),
         dead_cut: T.Tensor((cut_len,), T.int32),
-        turbo_marks: T.Tensor((turbo_marks_n,), T.int32),
+        lite_marks: T.Tensor((lite_marks_n,), T.int32),
         all_token_ids: T.StridedTensor(
             (history_rows, history_cols), (history_stride, 1), T.int32
         ),
@@ -316,7 +316,7 @@ def turbo_greedy_rejection_kernel(
             num_rows = T.min(T.max(end - start, T.int64(0)), T.int64(width))
             num_drafts = T.max(num_rows - T.int64(1), T.int64(0))
             state_slot = idx_mapping[req]
-            is_turbo = turbo_marks[state_slot] != 0
+            is_lite = lite_marks[state_slot] != 0
             hist_len = T.max(total_lens[state_slot], 0)
             scan_start = T.max(0, hist_len - _MAX_SCAN_WINDOW)
             scan_count = hist_len - scan_start
@@ -326,7 +326,7 @@ def turbo_greedy_rejection_kernel(
             local_ts = T.alloc_var(T.int32, init=-1)
             local_te = T.alloc_var(T.int32, init=-1)
             local_dsml = T.alloc_var(T.int32, init=-1)
-            if is_turbo:
+            if is_lite:
                 for step_h in T.serial(T.ceildiv(_MAX_SCAN_WINDOW, 32)):
                     off = step_h * 32 + tx
                     if off < scan_count:
@@ -375,7 +375,7 @@ def turbo_greedy_rejection_kernel(
                 last_ts = T.alloc_var(T.int32, init=-1)
                 last_te = T.alloc_var(T.int32, init=-1)
                 last_ds = T.alloc_var(T.int32, init=-1)
-                if is_turbo:
+                if is_lite:
                     for lane in T.unroll(32):
                         if s_last_think_start[lane] > last_ts:
                             last_ts = s_last_think_start[lane]
@@ -403,7 +403,7 @@ def turbo_greedy_rejection_kernel(
                         if (d_tok >= 0) & (d_tok == t_tok):
                             take_d = 1
                         elif (
-                            is_turbo
+                            is_lite
                             & (in_dsml == 0)
                             & (d_tok >= 0)
                             & (d_tok != T.cast(eos_token_id, T.int64))
@@ -653,10 +653,10 @@ def turbo_greedy_rejection_kernel(
                             )
                     T.sync_threads()
 
-    return turbo_greedy_rejection
+    return lite_greedy_rejection
 
 
-def turbo_greedy_key(
+def lite_greedy_key(
     width: int,
     drafts_dtype: torch.dtype,
     ranks: int,
@@ -677,7 +677,7 @@ def turbo_greedy_key(
 
 
 @cache
-def _bound_turbo_greedy(
+def _bound_lite_greedy(
     width: int,
     drafts_dtype_str: str,
     ranks: int,
@@ -686,7 +686,7 @@ def _bound_turbo_greedy(
     dead_rows: bool,
     num_alternates: int,
 ):
-    return turbo_greedy_rejection_kernel(
+    return lite_greedy_rejection_kernel(
         width,
         drafts_dtype_str,
         ranks,
@@ -697,20 +697,20 @@ def _bound_turbo_greedy(
     )
 
 
-def declare_turbo_greedy_kernels(
+def declare_lite_greedy_kernels(
     *,
     step_widths: Sequence[int],
     tp_size: int,
     k: int,
     num_alternates: int = 0,
 ) -> None:
-    """Declare ``turbo_greedy_rejection_kernel`` variants for boot JIT warmup."""
+    """Declare ``lite_greedy_rejection_kernel`` variants for boot JIT warmup."""
     widths = tuple(dict.fromkeys(int(s) + 1 for s in step_widths))
     alts = (0, int(num_alternates)) if num_alternates > 0 else (0,)
     prepare.declare(
         lambda: [
             prepare.call(
-                turbo_greedy_rejection_kernel,
+                lite_greedy_rejection_kernel,
                 w,
                 drafts_dt,
                 int(tp_size),
@@ -728,7 +728,7 @@ def declare_turbo_greedy_kernels(
     )
 
 
-def turbo_greedy_rejection_sample_fused(
+def lite_greedy_rejection_sample_fused(
     row_topk: torch.Tensor,
     draft_sampled: torch.Tensor,
     cu_num_logits: torch.Tensor,
@@ -736,7 +736,7 @@ def turbo_greedy_rejection_sample_fused(
     seq_lens: torch.Tensor,
     idx_mapping: torch.Tensor,
     prefill_len: torch.Tensor,
-    turbo_marks: torch.Tensor,
+    lite_marks: torch.Tensor,
     all_token_ids: torch.Tensor,
     total_lens: torch.Tensor,
     *,
@@ -755,7 +755,7 @@ def turbo_greedy_rejection_sample_fused(
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
     """Run guarded near-tie greedy verification over gathered ``row_topk``."""
     if not row_topk.is_cuda:
-        return turbo_greedy_verify_reference(
+        return lite_greedy_verify_reference(
             row_topk,
             draft_sampled,
             cu_num_logits,
@@ -763,7 +763,7 @@ def turbo_greedy_rejection_sample_fused(
             seq_lens,
             idx_mapping,
             prefill_len,
-            turbo_marks,
+            lite_marks,
             all_token_ids,
             total_lens,
             k=k,
@@ -801,7 +801,7 @@ def turbo_greedy_rejection_sample_fused(
             f"{row_topk.shape[1]} top-k columns are not divisible by 2 * k ({pair_width})"
         )
     ranks = int(row_topk.shape[1]) // pair_width
-    key = turbo_greedy_key(
+    key = lite_greedy_key(
         num_speculative_steps + 1,
         draft_sampled.dtype,
         ranks,
@@ -810,7 +810,7 @@ def turbo_greedy_rejection_sample_fused(
         dead_row_cut is not None,
         num_alternates if with_alts else 0,
     )
-    kernel = _bound_turbo_greedy(*key)
+    kernel = _bound_lite_greedy(*key)
     kernel(
         sampled,
         num_sampled,
@@ -825,7 +825,7 @@ def turbo_greedy_rejection_sample_fused(
         idx_mapping,
         prefill_len,
         dead_row_cut if dead_row_cut is not None else num_sampled,
-        turbo_marks,
+        lite_marks,
         all_token_ids,
         total_lens,
         int(relax_top_k),
@@ -847,9 +847,9 @@ __all__ = [
     "DEFAULT_SPECIAL_ID_FLOOR",
     "DEFAULT_THINK_END_ID",
     "DEFAULT_THINK_START_ID",
-    "declare_turbo_greedy_kernels",
-    "turbo_greedy_key",
-    "turbo_greedy_rejection_kernel",
-    "turbo_greedy_rejection_sample_fused",
-    "turbo_greedy_verify_reference",
+    "declare_lite_greedy_kernels",
+    "lite_greedy_key",
+    "lite_greedy_rejection_kernel",
+    "lite_greedy_rejection_sample_fused",
+    "lite_greedy_verify_reference",
 ]

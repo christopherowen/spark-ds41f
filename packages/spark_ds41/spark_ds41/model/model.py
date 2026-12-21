@@ -1163,7 +1163,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             vllm_config.scheduler_config.max_num_batched_tokens,
         )
         # Per-request row-masked TileLang LoRA adapter (lora.py): None when
-        # unconfigured, leaving stock, weightless, and turbo forward passes unchanged.
+        # unconfigured, leaving stock, weightless, and lite forward passes unchanged.
         self.lora_runtime: lora_mod.LoRARuntime | None = lora_mod.create_lora_runtime(
             config.num_hidden_layers,
             config.hidden_size,
@@ -1188,7 +1188,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     )
                     layer.attn._lora_adapted = raw_lora.has_attn_lora()
                     layer.attn._lora_needs_bf16_wo_a = raw_lora.wo_a is not None
-        from spark_ds41.model.turbo_moe import build_turbo_moe_pruning
+        from spark_ds41.model.lite_moe import build_lite_moe_pruning
 
         moe_layer_indices = [
             idx
@@ -1196,22 +1196,22 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             if idx < len(self.layers)
             and hasattr(getattr(self.layers[idx], "ffn", None), "experts")
         ]
-        self.turbo_moe = build_turbo_moe_pruning(
+        self.lite_moe = build_lite_moe_pruning(
             num_layers=config.num_hidden_layers,
             moe_layer_indices=moe_layer_indices,
             max_tokens=vllm_config.scheduler_config.max_num_batched_tokens,
             top_k=int(getattr(config, "num_experts_per_tok", 6)),
             vllm_config=vllm_config,
         )
-        if self.turbo_moe is not None:
+        if self.lite_moe is not None:
             for idx in range(self.start_layer, self.end_layer):
-                if idx in self.turbo_moe.layers:
+                if idx in self.lite_moe.layers:
                     ffn = getattr(self.layers[idx], "ffn", None)
                     experts = getattr(ffn, "experts", None)
                     router = getattr(experts, "router", None)
                     if router is not None:
                         object.__setattr__(
-                            router, "_turbo_moe", (self.turbo_moe, idx)
+                            router, "_lite_moe", (self.lite_moe, idx)
                         )
         # A captured forward's outputs, written in place: the hidden states and one
         # row block per auxiliary layer (set with them), for the CUDA graph sizes.
@@ -1666,6 +1666,36 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         layers = list(islice(self.layers, self.start_layer, self.end_layer))
         self._l2pf_ready = build_l2_prefetch_plans(layers, self.start_layer)
 
+    def will_use_sp_prefill(self, full_num_tokens: int) -> bool:
+        """Return True only when ``forward`` is guaranteed to enter ``sp != None``
+        for a fresh ``full_num_tokens``-row text step starting at ``start_layer``."""
+        if (
+            not self.prefill_sp_min_rows
+            or full_num_tokens < self.prefill_sp_min_rows
+            or self.start_layer != 0
+            or not get_pp_group().is_first_rank
+            or get_tensor_model_parallel_world_size() <= 1
+            or torch.cuda.is_current_stream_capturing()
+        ):
+            return False
+        ced_has_indices = getattr(self, "_step_ced_has_indices", None)
+        if ced_has_indices is True and (
+            self.ced_decoder_start is None or self.start_layer >= self.ced_decoder_start
+        ):
+            return False
+        lora_rt = getattr(self, "lora_runtime", None)
+        if lora_rt is not None and lora_rt.step_active:
+            first_lora_layer = lora_rt.first_adapted_layer
+            if (
+                first_lora_layer is None
+                or self.start_layer >= first_lora_layer
+                or ced_has_indices is not True
+                or self.ced_decoder_start is None
+                or self.ced_decoder_start > first_lora_layer
+            ):
+                return False
+        return True
+
     def forward(
         self,
         input_ids: torch.Tensor,
@@ -1840,16 +1870,16 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         if decoder_compacted and ced_indices is not None
                         else full_lora_rows
                     )
-                turbo_moe = getattr(self, "turbo_moe", None)
+                lite_moe = getattr(self, "lite_moe", None)
                 if (
-                    turbo_moe is not None
+                    lite_moe is not None
                     and decoder_compacted
                     and ced_indices is not None
-                    and turbo_moe.should_launch()
+                    and lite_moe.should_launch()
                 ):
-                    turbo_moe.set_active_rows(
+                    lite_moe.set_active_rows(
                         gather_rows(
-                            turbo_moe.step_rows(full_num_tokens),
+                            lite_moe.step_rows(full_num_tokens),
                             ced_indices,
                         )
                     )
@@ -1965,9 +1995,10 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 # With CED the encoder layers (before ced_decoder_start) still run on
                 # every row; the boundary gathers global KV latents and compact carries.
                 # Late-layer LoRAs (e.g. L30-37) keep SP prefill across frozen prefix
-                # layers L0..first_lora_layer-1: CED already gathers to sp=None at
-                # ced_decoder_start (L20 < L30), and non-CED prefills gather once upon
-                # entering first_lora_layer.
+                # layers L0..first_lora_layer-1 when CED compacts before first_lora_layer
+                # (ced_decoder_start <= first_lora_layer). Non-CED prefills (such as
+                # prompt_logprobs) run replicated across all layers so layer-20 indexer
+                # topk_indices_buffer covers every row.
                 sp_layers_available = ced_indices is None or (
                     self.ced_decoder_start is not None
                     and self.start_layer < self.ced_decoder_start
@@ -2161,11 +2192,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         input_ids = gather_rows(input_ids, ced_indices)
                     if steer_rows is not None and full_steer_rows is not None:
                         steer_rows = gather_rows(full_steer_rows, ced_indices)
-                    turbo_moe = getattr(self, "turbo_moe", None)
-                    if turbo_moe is not None and turbo_moe.should_launch():
-                        turbo_moe.set_active_rows(
+                    lite_moe = getattr(self, "lite_moe", None)
+                    if lite_moe is not None and lite_moe.should_launch():
+                        lite_moe.set_active_rows(
                             gather_rows(
-                                turbo_moe.step_rows(full_num_tokens),
+                                lite_moe.step_rows(full_num_tokens),
                                 ced_indices,
                             )
                         )
@@ -2187,16 +2218,16 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         if decoder_compacted and ced_indices is not None
                         else full_lora_rows
                     )
-                turbo_moe = getattr(self, "turbo_moe", None)
+                lite_moe = getattr(self, "lite_moe", None)
                 if (
-                    turbo_moe is not None
+                    lite_moe is not None
                     and decoder_compacted
                     and ced_indices is not None
-                    and turbo_moe.should_launch()
+                    and lite_moe.should_launch()
                 ):
-                    turbo_moe.set_active_rows(
+                    lite_moe.set_active_rows(
                         gather_rows(
-                            turbo_moe.step_rows(full_num_tokens),
+                            lite_moe.step_rows(full_num_tokens),
                             ced_indices,
                         )
                     )
@@ -2514,11 +2545,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         positions = ced_positions
                         input_ids = ced_input_ids
                         decoder_compacted = True
-                        turbo_moe = getattr(self, "turbo_moe", None)
-                        if turbo_moe is not None and turbo_moe.should_launch():
-                            turbo_moe.set_active_rows(
+                        lite_moe = getattr(self, "lite_moe", None)
+                        if lite_moe is not None and lite_moe.should_launch():
+                            lite_moe.set_active_rows(
                                 gather_rows(
-                                    turbo_moe.step_rows(full_num_tokens),
+                                    lite_moe.step_rows(full_num_tokens),
                                     boundary_indices,
                                 )
                             )
@@ -2906,14 +2937,16 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         finally:
             if lora_rt is not None:
                 lora_rt._active_rows = None
-            if getattr(self, "turbo_moe", None) is not None:
-                self.turbo_moe.set_active_rows(None)
+            if getattr(self, "lite_moe", None) is not None:
+                self.lite_moe.set_active_rows(None)
             if hasattr(self, "_active_prefill_segment"):
                 self._active_prefill_segment = None
             if hasattr(self, "_staged_engram_layers_for_step"):
                 self._staged_engram_layers_for_step = None
             if hasattr(self, "_deferred_engram_early"):
                 self._deferred_engram_early = {}
+            if hasattr(self, "_step_ced_has_indices"):
+                self._step_ced_has_indices = None
             self._pending_engram_stage = None
             self._pending_engram_prefetch = None
 

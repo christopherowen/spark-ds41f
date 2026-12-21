@@ -11,13 +11,13 @@
       "revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
       "revision_url": "https://github.com/vllm-project/vllm/commit/f07ca06331e194be6b7ef56504f38a0f258535ee",
       "role": "serving source: canonical vllm-project/vllm at CUDA 13.5 nightly f07ca06331e1 (v0.35.0 superset) with 24 thin integration seam patches; Spark runtime code lives in packages/spark_ds41",
-      "patch_series": "experiments/2026-12-20-turbo-model-selector/vllm/series",
+      "patch_series": "experiments/2026-12-20-lite-model-selector/vllm/series",
       "prebuilt_native": true,
       "patch_count": 44,
-      "patchset_sha256": "3c734e8dfe6a996201de544c3ce379539e82d41c1d0fdb00f1155f561c156a4a",
-      "patch_head": "bd3c034d57a21c27923e9576e1e1455b83baf67e",
-      "expected_tree": "b0122e7f309f1de6787af129ca44d980e2c34e45",
-      "tree": "b0122e7f309f1de6787af129ca44d980e2c34e45"
+      "patchset_sha256": "8842c4800cd505ef048aaae0dc32d7f1230cbf829274f0f797f0e650647bef0c",
+      "patch_head": "1d2eabf5f387a5524505feb0e0aca2fde49d378e",
+      "expected_tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008",
+      "tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008"
     },
     "vllm_base_image": {
       "kind": "oci",
@@ -31,7 +31,7 @@
       "kind": "local",
       "path": "packages/spark_ds41",
       "version": "0.1.0",
-      "expected_tree": "85a9677d44cadf2cd4930d42b522976e71147f9fff1e424d308ef18f3f30bd0f",
+      "expected_tree": "83bec3aa8473145853fe1b0ed708493ccc09412a011f3a779df7d6165332b872",
       "role": "standalone Spark DS4.1 runtime wheel (TileLang kernels, DSpark, direct io_uring loader, O13 pool, display carve-out, GLP, scheduler, sampling)",
       "upstream": "https://github.com/christopherowen/spark-ds41f.git",
       "tree_digest": "811ee7405e37ba02d2b2ca1d23d22e4ff2a096923d2cba16c243be1757855d6f",
@@ -400,6 +400,6 @@
       "role": "CuTe DSL kernels and RoCE transport this deployment ran until 1120; DS4.1 kernel, collective and memory ideas, not a build source"
     }
   },
-  "source_manifest": "experiments/2026-12-20-turbo-model-selector/source-manifest.json",
+  "source_manifest": "experiments/2026-12-20-lite-model-selector/source-manifest.json",
   "updated_at": "2026-12-20"
 }

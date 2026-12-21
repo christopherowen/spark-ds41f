@@ -6,13 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from spark_ds41 import turbo
+from spark_ds41 import lite
 from spark_ds41.direct_io import lora_endpoint, weightless
 from vllm.sampling_params import SamplingParams
 
 STOCK = "ds41"
 STEERED = "ds41-weightless"
-TURBO = "ds41-turbo"
+LITE = "ds41-lite"
 LORA = "ds41-ultra"
 
 
@@ -66,27 +66,27 @@ def test_orthogonality_with_weightless():
     assert not weightless.is_marked(SamplingParams(extra_args=only_lora))
 
 
-def test_orthogonality_with_turbo():
-    assert lora_endpoint.BLOCK_HASH_KEY != turbo.BLOCK_HASH_KEY
+def test_orthogonality_with_lite():
+    assert lora_endpoint.BLOCK_HASH_KEY != lite.BLOCK_HASH_KEY
     assert lora_endpoint.BLOCK_HASH_KEY != weightless.BLOCK_HASH_KEY
-    assert lora_endpoint.EXTRA_ARGS_KEY != turbo.EXTRA_ARGS_KEY
+    assert lora_endpoint.EXTRA_ARGS_KEY != lite.EXTRA_ARGS_KEY
 
-    spoofed_all = {"spark_turbo": True, "weightless_steer": True, "ds41_lora": True}
-    # Marking ultra and scrubbing turbo + weightless isolates ultra exclusively.
-    ultra_only = turbo.mark(weightless.mark(lora_endpoint.mark(spoofed_all, True), False), False)
+    spoofed_all = {"spark_lite": True, "weightless_steer": True, "ds41_lora": True}
+    # Marking ultra and scrubbing lite + weightless isolates ultra exclusively.
+    ultra_only = lite.mark(weightless.mark(lora_endpoint.mark(spoofed_all, True), False), False)
     assert ultra_only == {"ds41_lora": True}
     sp_ultra = SamplingParams(extra_args=ultra_only)
     assert lora_endpoint.is_marked(sp_ultra)
-    assert not turbo.is_marked(sp_ultra)
+    assert not lite.is_marked(sp_ultra)
     assert not weightless.is_marked(sp_ultra)
 
-    # Marking turbo and scrubbing ultra + weightless isolates turbo exclusively.
-    turbo_only = lora_endpoint.mark(weightless.mark(turbo.mark(spoofed_all, True), False), False)
-    assert turbo_only == {"spark_turbo": True}
-    sp_turbo = SamplingParams(extra_args=turbo_only)
-    assert turbo.is_marked(sp_turbo)
-    assert not lora_endpoint.is_marked(sp_turbo)
-    assert not weightless.is_marked(sp_turbo)
+    # Marking lite and scrubbing ultra + weightless isolates lite exclusively.
+    lite_only = lora_endpoint.mark(weightless.mark(lite.mark(spoofed_all, True), False), False)
+    assert lite_only == {"spark_lite": True}
+    sp_lite = SamplingParams(extra_args=lite_only)
+    assert lite.is_marked(sp_lite)
+    assert not lora_endpoint.is_marked(sp_lite)
+    assert not weightless.is_marked(sp_lite)
 
 
 def test_lora_model_and_dir_detection_with_standalone_env_fallback(monkeypatch):
@@ -172,11 +172,11 @@ def test_vllm_four_endpoint_isolation_and_kv_block_hash(monkeypatch):
     from vllm.entrypoints.serve.engine.serving import BaseServing
     from vllm.sampling_params import BeamSearchParams, SamplingParams
     from vllm.v1.core.kv_cache_utils import generate_block_hash_extra_keys
-    from spark_ds41 import cluster_features, turbo
+    from spark_ds41 import cluster_features, lite
 
     stock_name = "deepseek-v4.1-flash"
     steered_name = "deepseek-v4.1-flash-weightless"
-    turbo_name = "deepseek-v4.1-flash-turbo"
+    lite_name = "deepseek-v4.1-flash-lite"
     ultra_name = "deepseek-v4.1-flash-ultra"
 
     monkeypatch.setenv("WEIGHTLESS_STEER_MODEL", steered_name)
@@ -185,7 +185,7 @@ def test_vllm_four_endpoint_isolation_and_kv_block_hash(monkeypatch):
     monkeypatch.delenv("VLLM_DS41_LORA_GENERATION_DEFAULTS", raising=False)
 
     cfg = SimpleNamespace(
-        additional_config={"turbo": {"enabled": True, "served_model_name": turbo_name}}
+        additional_config={"lite": {"enabled": True, "served_model_name": lite_name}}
     )
     cluster_features.configure_cluster_features(cfg)
     try:
@@ -193,7 +193,7 @@ def test_vllm_four_endpoint_isolation_and_kv_block_hash(monkeypatch):
             lora_requests: dict = {}
 
             def is_base_model(self, name: str | None) -> bool:
-                return name in (stock_name, steered_name, turbo_name, ultra_name)
+                return name in (stock_name, steered_name, lite_name, ultra_name)
 
             def model_name(self, lora_request=None) -> str:
                 return stock_name if lora_request is None else lora_request.lora_name
@@ -202,25 +202,25 @@ def test_vllm_four_endpoint_isolation_and_kv_block_hash(monkeypatch):
         srv.serves_steered_model = True
         srv.default_sampling_params = {"temperature": 1.0, "top_p": 0.95}
 
-        # 1. Ultra request: marked exclusively with ds41_lora, strips spoofed turbo/weightless marks,
-        # keeps stock T=1.0 & high reasoning defaults (never inherits turbo T=0.0 or effort="low").
+        # 1. Ultra request: marked exclusively with ds41_lora, strips spoofed lite/weightless marks,
+        # keeps stock T=1.0 & high reasoning defaults (never inherits lite T=0.0 or effort="low").
         u_params = SamplingParams(
             extra_args={
                 "caller_tag": 7,
-                turbo.EXTRA_ARGS_KEY: True,
+                lite.EXTRA_ARGS_KEY: True,
                 weightless.EXTRA_ARGS_KEY: True,
             }
         )
         req_ultra = SimpleNamespace(model=ultra_name, n=1)
         srv._mark_steering(req_ultra, u_params)
         assert lora_endpoint.is_marked(u_params) is True
-        assert turbo.is_marked(u_params) is False
+        assert lite.is_marked(u_params) is False
         assert weightless.is_marked(u_params) is False
         assert u_params.extra_args == {"caller_tag": 7, lora_endpoint.EXTRA_ARGS_KEY: True}
         assert srv._served_model_name(req_ultra, None) == ultra_name
         assert srv._default_sampling_params_for(req_ultra) == {"temperature": 1.0, "top_p": 0.95}
 
-        # Optional ultra generation_defaults only affects ultra, never stock/steered/turbo.
+        # Optional ultra generation_defaults only affects ultra, never stock/steered/lite.
         monkeypatch.setenv("VLLM_DS41_LORA_GENERATION_DEFAULTS", '{"temperature": 0.8}')
         assert srv._default_sampling_params_for(req_ultra) == {"temperature": 0.8, "top_p": 0.95}
         assert srv._default_sampling_params_for(SimpleNamespace(model=stock_name, n=1)) == {
@@ -231,25 +231,25 @@ def test_vllm_four_endpoint_isolation_and_kv_block_hash(monkeypatch):
             "temperature": 0.4,
             "top_p": 0.95,
         }
-        assert srv._default_sampling_params_for(SimpleNamespace(model=turbo_name, n=1)) == {
+        assert srv._default_sampling_params_for(SimpleNamespace(model=lite_name, n=1)) == {
             "temperature": 0.0,
             "top_p": 0.95,
         }
 
-        # 2. Stock, steered, and turbo requests strip caller-spoofed ds41_lora mark.
-        for other_model, expect_turbo, expect_steer in (
+        # 2. Stock, steered, and lite requests strip caller-spoofed ds41_lora mark.
+        for other_model, expect_lite, expect_steer in (
             (stock_name, False, False),
             (steered_name, False, True),
-            (turbo_name, True, False),
+            (lite_name, True, False),
         ):
             p = SamplingParams(extra_args={lora_endpoint.EXTRA_ARGS_KEY: True})
             srv._mark_steering(SimpleNamespace(model=other_model, n=1), p)
             assert lora_endpoint.is_marked(p) is False
-            assert turbo.is_marked(p) is expect_turbo
+            assert lite.is_marked(p) is expect_lite
             assert weightless.is_marked(p) is expect_steer
 
         # 3. Chat & Responses protocols leave ultra reasoning_effort untouched (None -> stock 75/high),
-        # while turbo reduces default reasoning_effort to "low".
+        # while lite reduces default reasoning_effort to "low".
         ultra_chat = ChatCompletionRequest(
             model=ultra_name,
             messages=[{"role": "user", "content": "Solve this"}],
@@ -283,8 +283,8 @@ def test_vllm_four_endpoint_isolation_and_kv_block_hash(monkeypatch):
         k_steer, _ = generate_block_hash_extra_keys(
             _kv_req(SamplingParams(extra_args={weightless.EXTRA_ARGS_KEY: True})), 0, 16, 0
         )
-        k_turbo, _ = generate_block_hash_extra_keys(
-            _kv_req(SamplingParams(extra_args={turbo.EXTRA_ARGS_KEY: True})), 0, 16, 0
+        k_lite, _ = generate_block_hash_extra_keys(
+            _kv_req(SamplingParams(extra_args={lite.EXTRA_ARGS_KEY: True})), 0, 16, 0
         )
         k_ultra, _ = generate_block_hash_extra_keys(
             _kv_req(SamplingParams(extra_args={lora_endpoint.EXTRA_ARGS_KEY: True})), 0, 16, 0
@@ -293,7 +293,7 @@ def test_vllm_four_endpoint_isolation_and_kv_block_hash(monkeypatch):
             _kv_req(SamplingParams(), cache_salt="ds41_lora"), 0, 16, 0
         )
         assert k_stock is None
-        assert len({k_stock, k_steer, k_turbo, k_ultra, k_salt}) == 5
+        assert len({k_stock, k_steer, k_lite, k_ultra, k_salt}) == 5
         assert k_ultra == (lora_endpoint.BLOCK_HASH_KEY,)
         # Block > 0 adds no redundant per-block key (chained from block 0).
         assert generate_block_hash_extra_keys(

@@ -309,7 +309,7 @@ class DSparkSpeculator(DFlashSpeculator):
         self._dynamic_max_wide_reqs = min(_DYNAMIC_MAX_WIDE_REQS, self.max_num_reqs)
         self._slot_accept_streak = np.zeros(self.max_num_reqs, dtype=np.int32)
         self._slot_wide_draft = np.zeros(self.max_num_reqs, dtype=np.bool_)
-        self._turbo_slot_mask = np.zeros(self.max_num_reqs, dtype=np.bool_)
+        self._lite_slot_mask = np.zeros(self.max_num_reqs, dtype=np.bool_)
         self._coupled_host_ring: torch.Tensor | None = (
             torch.zeros((4, self.max_num_reqs), dtype=torch.float32, pin_memory=True)
             if device.type == "cuda"
@@ -343,10 +343,10 @@ class DSparkSpeculator(DFlashSpeculator):
 
     def add_request(self, req_index: int, new_req_data: Any) -> None:
         super().add_request(req_index, new_req_data)
-        if hasattr(self, "_turbo_slot_mask"):
-            from spark_ds41 import turbo
+        if hasattr(self, "_lite_slot_mask"):
+            from spark_ds41 import lite
 
-            self._turbo_slot_mask[req_index] = turbo.is_marked(
+            self._lite_slot_mask[req_index] = lite.is_marked(
                 getattr(new_req_data, "sampling_params", None)
             )
         if hasattr(self, "_slot_wide_draft"):
@@ -359,8 +359,8 @@ class DSparkSpeculator(DFlashSpeculator):
 
     def reset_state(self) -> None:
         super().reset_state()
-        if hasattr(self, "_turbo_slot_mask"):
-            self._turbo_slot_mask.fill(False)
+        if hasattr(self, "_lite_slot_mask"):
+            self._lite_slot_mask.fill(False)
         if hasattr(self, "_slot_wide_draft"):
             self._slot_accept_streak.fill(0)
             self._slot_wide_draft.fill(False)
@@ -853,23 +853,23 @@ class DSparkSpeculator(DFlashSpeculator):
             and len(idx_np) > 0
             and bool(np.any(ctrl_flags[idx_np]))
         )
-        turbo_mask = getattr(self, "_turbo_slot_mask", None)
+        lite_mask = getattr(self, "_lite_slot_mask", None)
         gc_scale: float | None = None
         if (
             idx_np is not None
             and len(idx_np) > 0
             and temp_np is not None
-            and turbo_mask is not None
+            and lite_mask is not None
         ):
-            from spark_ds41.turbo import get_turbo_config
+            from spark_ds41.lite import get_lite_config
 
-            tcfg = get_turbo_config()
+            tcfg = get_lite_config()
             if (
                 tcfg.enabled
                 and tcfg.speculative.gcouple_scale is not None
                 and tcfg.speculative.gcouple_scale > 0.0
                 and tcfg.speculative.gcouple_scale != 1.0
-                and bool(np.any(turbo_mask[idx_np]))
+                and bool(np.any(lite_mask[idx_np]))
             ):
                 gc_scale = float(tcfg.speculative.gcouple_scale)
 
@@ -906,11 +906,11 @@ class DSparkSpeculator(DFlashSpeculator):
                 host_np[n:] = 0.0
             if has_ctrl and idx_np is not None and ctrl_flags is not None:
                 host_np[idx_np[ctrl_flags[idx_np]]] = 0.0
-            if gc_scale is not None and idx_np is not None and turbo_mask is not None:
+            if gc_scale is not None and idx_np is not None and lite_mask is not None:
                 inv_gc = np.float32(1.0 / gc_scale)
                 for raw_slot in idx_np:
                     s = int(raw_slot)
-                    if 0 <= s < n and bool(turbo_mask[s]) and host_np[s] > 0.0:
+                    if 0 <= s < n and bool(lite_mask[s]) and host_np[s] > 0.0:
                         host_np[s] = np.float32(host_np[s] * inv_gc)
 
             if self._coupled_temperature.is_cuda:

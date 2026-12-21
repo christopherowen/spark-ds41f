@@ -7,7 +7,7 @@ pure-TileLang serving stack (`2026-12-18-tilelang-prefill`, `r13w`), backed by J
 Posthumus's `TinyERC2` late-layer LoRA adapter (`JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2`,
 layers `L30–37`, `r = 32`, `alpha = 64`), and strictly isolated from the co-served
 stock (`deepseek-v4.1-flash`), steered (`deepseek-v4.1-flash-weightless`), and fast
-(`deepseek-v4.1-flash-turbo`) endpoints on a single engine.
+(`deepseek-v4.1-flash-lite`) endpoints on a single engine.
 
 - **Base deployment commit:** `f660522e154dd50e5c13cb99a87651692ced0747`
   (`exp/2026-12-18-tilelang-prefill`, `r13w`).
@@ -15,7 +15,7 @@ stock (`deepseek-v4.1-flash`), steered (`deepseek-v4.1-flash-weightless`), and f
   plumbing (`scripts/recipe.py`, `spark_ds41f/config.py`, `spark_ds41f/doctor.py`,
   `spark_ds41f/cluster.py`), per-request TileLang LoRA kernels (`spark_ds41/model/lora.py`,
   `spark_ds41/tilelang/lora.py`) with frozen-layer SP-prefill preservation (`L0–29`),
-  4-way CUDA-graph specialization (`stock`, `steered/turbo`, `ultra`, `mixed`), and
+  4-way CUDA-graph specialization (`stock`, `steered/lite`, `ultra`, `mixed`), and
   endpoint authentication + block-0 KV-cache / NVMe-offload hash isolation (`0042`).
 
 ## Pinned Adapter Identity (`TinyERC2`)
@@ -33,37 +33,37 @@ stock (`deepseek-v4.1-flash`), steered (`deepseek-v4.1-flash-weightless`), and f
   `thinking_token_budget` overrides unless explicitly passed by the caller or set via
   `ultra.generation_defaults`.
 
-## Endpoint Isolation Guarantees (`stock` vs `weightless` vs `turbo` vs `ultra`)
+## Endpoint Isolation Guarantees (`stock` vs `weightless` vs `lite` vs `ultra`)
 
 1. **Mutually exclusive server-owned request authentication (`0042`):**
    `BaseServing._mark_steering` authenticates `extra_args["ds41_lora"] = True`
    exclusively when the requested model resolves to `VLLM_DS41_LORA_MODEL`
-   (`deepseek-v4.1-flash-ultra`), clears `"spark_turbo"` and `"weightless_steer"` on
+   (`deepseek-v4.1-flash-ultra`), clears `"spark_lite"` and `"weightless_steer"` on
    `ultra` requests, and strips any caller-supplied `"ds41_lora"` mark on `stock`,
-   `weightless`, and `turbo` requests.
+   `weightless`, and `lite` requests.
 2. **Sampling & reasoning parameter isolation:**
    - `BaseServing._default_sampling_params_for` short-circuits on `ultra` requests to
      `lora_endpoint.sampling_defaults(...)`, never passing through `weightless` or
-     `turbo` (`temperature = 0.0`) defaults.
-   - `turbo.apply_chat_reasoning_defaults` matches `turbo.served_model_name` only, so
-     `ultra` requests never inherit `turbo`'s `reasoning_effort = "low"` or 512-token
+     `lite` (`temperature = 0.0`) defaults.
+   - `lite.apply_chat_reasoning_defaults` matches `lite.served_model_name` only, so
+     `ultra` requests never inherit `lite`'s `reasoning_effort = "low"` or 512-token
      `</think>` budget cap.
-   - Speculative verification (`turbo_greedy.py`, `CERT=2` screening, `gcouple_scale`,
-     and `turbo_moe` tail-expert pruning) keys strictly off `turbo.is_marked`, keeping
+   - Speculative verification (`lite_greedy.py`, `CERT=2` screening, `gcouple_scale`,
+     and `lite_moe` tail-expert pruning) keys strictly off `lite.is_marked`, keeping
      `ultra` requests on exact 0-ULP verification and full top-6 MoE routing.
 3. **GPU prefix-cache & 64 GiB NVMe KV-offload hash isolation (`0042`):**
    `generate_block_hash_extra_keys` appends `lora_endpoint.BLOCK_HASH_KEY`
    (`("ds41_lora",)`) on block `0` of marked `ultra` requests. Because block hashes
    chain forward from block `0` and `SparkNVMeKVConnector` indexes blocks by vLLM's
-   `block_hash` bytes, `ultra` KV blocks never alias `stock`, `weightless`, or `turbo`
+   `block_hash` bytes, `ultra` KV blocks never alias `stock`, `weightless`, or `lite`
    blocks in either GPU HBM or NVMe ring storage.
 4. **4-way CUDA-graph specialization & row-masked mixed batches (`model_state.py`):**
    `DeepseekV41ModelState` specializes CUDA graphs across a 2-bit key
-   (`0 = stock`, `1 = weightless / turbo`, `2 = ultra`, `3 = mixed`):
-   - Pure `stock` (`0`) and pure `turbo` / `weightless` (`1`) steps capture with
+   (`0 = stock`, `1 = weightless / lite`, `2 = ultra`, `3 = mixed`):
+   - Pure `stock` (`0`) and pure `lite` / `weightless` (`1`) steps capture with
      `lora_runtime.capture_enabled = False`, launching **zero** LoRA kernels.
-   - Pure `ultra` (`2`) steps capture with `turbo_moe.capture_enabled = False` and
-     `steer_State.capture_enabled = False`, launching **zero** `turbo` or `GLP` kernels.
+   - Pure `ultra` (`2`) steps capture with `lite_moe.capture_enabled = False` and
+     `steer_State.capture_enabled = False`, launching **zero** `lite` or `GLP` kernels.
    - Inside mixed batches (`3`), every TileLang LoRA kernel (`tilelang/lora.py`)
      checks `row_mask[row] == 0` first and exits immediately on non-`ultra` rows
      without reading activations or touching outputs (0-ULP exact on non-`ultra` rows).
@@ -90,7 +90,7 @@ stock (`deepseek-v4.1-flash`), steered (`deepseek-v4.1-flash-weightless`), and f
     64-hex `sha256` on every rank, refusing to silently overwrite a corrupted digest.
   - When a site has not yet downloaded the adapter directory on every rank,
     `without_missing_lora` degrades gracefully with a single warning to serve
-    `deepseek-v4.1-flash` (+ `weightless` / `turbo`) rather than blocking cluster boot;
+    `deepseek-v4.1-flash` (+ `weightless` / `lite`) rather than blocking cluster boot;
     an installed file with a mismatched `sha256` remains a hard error.
 
 ## Configuration Schema (`scripts/recipe.py`)
@@ -123,7 +123,7 @@ Or explicit `"lora"` block for custom checkpoints:
 ```
 
 Canonical `--served-model-name` order when all four endpoints are enabled:
-`deepseek-v4.1-flash`, `deepseek-v4.1-flash-weightless`, `deepseek-v4.1-flash-turbo`,
+`deepseek-v4.1-flash`, `deepseek-v4.1-flash-weightless`, `deepseek-v4.1-flash-lite`,
 `deepseek-v4.1-flash-ultra`.
 
 ## Qualification Commands (When Cluster Window Is Available)
@@ -134,7 +134,7 @@ bin/spark doctor --download --cluster-config experiments/2026-12-20-ultra-model-
 bin/spark --cluster-config experiments/2026-12-20-ultra-model-selector/tp4.json build prepare
 bin/spark --cluster-config experiments/2026-12-20-ultra-model-selector/tp4.json build image --apply
 # Inside an authorized lab window (scripts/lab.py):
-# 1. Verify stock determinism (--wide, 6/6 scenarios, 0/0) while ultra and turbo are co-served.
-# 2. Verify KV-cache / NVMe-offload isolation on identical prompts across stock, turbo, and ultra.
-# 3. Measure stock, turbo, and ultra throughput and quality across 2 boots.
+# 1. Verify stock determinism (--wide, 6/6 scenarios, 0/0) while ultra and lite are co-served.
+# 2. Verify KV-cache / NVMe-offload isolation on identical prompts across stock, lite, and ultra.
+# 3. Measure stock, lite, and ultra throughput and quality across 2 boots.
 ```

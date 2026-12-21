@@ -1437,8 +1437,8 @@ class SparkModelRunnerMixin:
         if av is None:
             return
         ms = getattr(self, "model_state", None)
-        if ms is not None and getattr(ms, "_turbo_req_ids", None) is not None:
-            av._turbo_req_ids = ms._turbo_req_ids
+        if ms is not None and getattr(ms, "_lite_req_ids", None) is not None:
+            av._lite_req_ids = ms._lite_req_ids
         if (
             spec is not None
             and getattr(av, "_draft_depth_provider", None) is None
@@ -1844,28 +1844,28 @@ class SparkModelRunnerMixin:
                 step_widths=greedy_step_widths,
                 num_alternates=greedy_num_alts,
             )
-            from spark_ds41.turbo import get_turbo_config
+            from spark_ds41.lite import get_lite_config
 
-            tcfg = get_turbo_config(getattr(self, "vllm_config", None))
+            tcfg = get_lite_config(getattr(self, "vllm_config", None))
             if (
                 tcfg.enabled
                 and tcfg.speculative.relax_acceptance
                 and hasattr(head, "packed_bf16_exponent_base")
             ):
-                from spark_ds41.sampling.turbo_greedy import (
-                    declare_turbo_greedy_kernels,
+                from spark_ds41.sampling.lite_greedy import (
+                    declare_lite_greedy_kernels,
                 )
 
-                turbo_top_k = max(
+                lite_top_k = max(
                     int(tcfg.speculative.relax_top_k),
                     int(sink_obj.num_candidates)
                     if sink_obj is not None and getattr(sink_obj, "rejection", False)
                     else 2,
                 )
-                declare_turbo_greedy_kernels(
+                declare_lite_greedy_kernels(
                     step_widths=greedy_step_widths,
                     tp_size=get_tensor_model_parallel_world_size(),
-                    k=turbo_top_k,
+                    k=lite_top_k,
                     num_alternates=greedy_num_alts,
                 )
             if self._coupled_verification_available():
@@ -2042,8 +2042,8 @@ class SparkModelRunnerMixin:
             grammar_output is not None,
         )
 
-    def _turbo_special_token_ids(self) -> tuple[int, int, int, int, int]:
-        from spark_ds41.sampling.turbo_greedy import (
+    def _lite_special_token_ids(self) -> tuple[int, int, int, int, int]:
+        from spark_ds41.sampling.lite_greedy import (
             DEFAULT_DSML_TOKEN_ID,
             DEFAULT_EOS_TOKEN_ID,
             DEFAULT_SPECIAL_ID_FLOOR,
@@ -2051,7 +2051,7 @@ class SparkModelRunnerMixin:
             DEFAULT_THINK_START_ID,
         )
 
-        cached = getattr(self, "_cached_turbo_special_ids", None)
+        cached = getattr(self, "_cached_lite_special_ids", None)
         if cached is not None:
             return cached
         rcfg = getattr(getattr(self, "vllm_config", None), "reasoning_config", None)
@@ -2083,10 +2083,10 @@ class SparkModelRunnerMixin:
             eos_id,
             special_floor,
         )
-        self._cached_turbo_special_ids = ids
+        self._cached_lite_special_ids = ids
         return ids
 
-    def _turbo_thinking_pulse_steps(self, sampler: Any) -> int:
+    def _lite_thinking_pulse_steps(self, sampler: Any) -> int:
         tbs = getattr(sampler, "thinking_budget_state", None)
         end_ids_obj = getattr(tbs, "reasoning_end_token_ids", None)
         if end_ids_obj is not None and hasattr(end_ids_obj, "numel"):
@@ -2097,26 +2097,26 @@ class SparkModelRunnerMixin:
         rcfg_end = getattr(rcfg, "reasoning_end_token_ids", None) or ()
         return max(2, len(rcfg_end))
 
-    def _sync_turbo_thinking_budget(self, input_batch: InputBatch) -> None:
+    def _sync_lite_thinking_budget(self, input_batch: InputBatch) -> None:
         """Pulse ``sampler.set_forced_thinking_end`` for ``max(2, len(end_ids))`` decode
-        steps when a ``turbo`` slot reaches ``turbo.thinking_token_budget`` without an
+        steps when a ``lite`` slot reaches ``lite.thinking_token_budget`` without an
         explicit budget."""
         ms = getattr(self, "model_state", None)
         sampler = getattr(self, "sampler", None)
         if ms is None or sampler is None:
             return
-        auto_slots = getattr(ms, "_turbo_auto_budget_slots", None)
-        pulse_steps = getattr(ms, "_turbo_budget_pulse_steps", None)
+        auto_slots = getattr(ms, "_lite_auto_budget_slots", None)
+        pulse_steps = getattr(ms, "_lite_budget_pulse_steps", None)
         if not auto_slots and not pulse_steps:
             return
-        tcfg = getattr(ms, "_turbo_cfg", None)
+        tcfg = getattr(ms, "_lite_cfg", None)
         budget = getattr(tcfg, "thinking_token_budget", None) if tcfg is not None else None
         if budget is None or budget <= 0:
             if pulse_steps:
                 pulse_steps.clear()
                 sampler.set_forced_thinking_end(set())
             return
-        done_slots = ms._turbo_budget_done_slots
+        done_slots = ms._lite_budget_done_slots
         req_states = getattr(self, "req_states", None)
         if req_states is None:
             return
@@ -2126,11 +2126,11 @@ class SparkModelRunnerMixin:
         if computed_np is None or prompt_np is None:
             return
 
-        pulse_fn = getattr(self, "_turbo_thinking_pulse_steps", None)
+        pulse_fn = getattr(self, "_lite_thinking_pulse_steps", None)
         pulse_len = (
             pulse_fn(sampler)
             if callable(pulse_fn)
-            else SparkModelRunnerMixin._turbo_thinking_pulse_steps(self, sampler)
+            else SparkModelRunnerMixin._lite_thinking_pulse_steps(self, sampler)
         )
         active_forced: set[int] = set()
         batch_slots = input_batch.idx_mapping_np[: input_batch.num_reqs]
@@ -2174,7 +2174,7 @@ class SparkModelRunnerMixin:
     ) -> SamplerOutput:
         """The rejection sampler's output for an all-greedy step, without the
         logits all-gather: exact argmax for stock requests, and guarded near-tie
-        top-K acceptance for marked ``turbo`` requests."""
+        top-K acceptance for marked ``lite`` requests."""
         assert self.rejection_sampler is not None and self.sampler is not None
         head = self._language_model().lm_head
         shard = head.shard_indices
@@ -2186,16 +2186,16 @@ class SparkModelRunnerMixin:
             callable(any_min_tokens) and any_min_tokens(input_batch.idx_mapping_np)
         )
         ms = getattr(self, "model_state", None)
-        tcfg = getattr(ms, "_turbo_cfg", None)
-        turbo_ids = getattr(ms, "_turbo_req_ids", None)
-        turbo_reqs_buf = getattr(ms, "turbo_requests", None)
-        has_turbo_relax = bool(
+        tcfg = getattr(ms, "_lite_cfg", None)
+        lite_ids = getattr(ms, "_lite_req_ids", None)
+        lite_reqs_buf = getattr(ms, "lite_requests", None)
+        has_lite_relax = bool(
             tcfg is not None
             and tcfg.enabled
             and tcfg.speculative.relax_acceptance
-            and turbo_ids
-            and turbo_reqs_buf is not None
-            and not turbo_ids.isdisjoint(input_batch.req_ids)
+            and lite_ids
+            and lite_reqs_buf is not None
+            and not lite_ids.isdisjoint(input_batch.req_ids)
             and not has_min_tokens
             and hasattr(head, "tilelang_vocab_greedy")
             and hasattr(head, "packed_bf16_exponent_base")
@@ -2204,10 +2204,10 @@ class SparkModelRunnerMixin:
         local_logits: torch.Tensor | None = None
         row_topk: torch.Tensor | None = None
         pairs: torch.Tensor | None = None
-        turbo_top_k: int = 0
-        if has_turbo_relax:
+        lite_top_k: int = 0
+        if has_lite_relax:
             assert tcfg is not None
-            turbo_top_k = max(
+            lite_top_k = max(
                 int(tcfg.speculative.relax_top_k),
                 int(self.sink.num_candidates) if rejection and self.sink is not None else 2,
             )
@@ -2229,7 +2229,7 @@ class SparkModelRunnerMixin:
                 shard.org_vocab_start_index,
                 tp_size,
                 cut_cols=cut_cols if rejection else None,
-                top_k=turbo_top_k,
+                top_k=lite_top_k,
             )
         elif (
             not has_min_tokens
@@ -2315,15 +2315,15 @@ class SparkModelRunnerMixin:
         )
         dead_row_cut = getattr(self, "_dead_row_cut", None)
         fused_alts: torch.Tensor | None = None
-        if has_turbo_relax and row_topk is not None:
-            from spark_ds41.sampling.turbo_greedy import (
-                turbo_greedy_rejection_sample_fused,
+        if has_lite_relax and row_topk is not None:
+            from spark_ds41.sampling.lite_greedy import (
+                lite_greedy_rejection_sample_fused,
             )
 
-            assert tcfg is not None and turbo_reqs_buf is not None
-            ts_id, te_id, dsml_id, eos_id, sp_floor = self._turbo_special_token_ids()
+            assert tcfg is not None and lite_reqs_buf is not None
+            ts_id, te_id, dsml_id, eos_id, sp_floor = self._lite_special_token_ids()
             sampled, num_sampled, num_rejected, fused_alts = (
-                turbo_greedy_rejection_sample_fused(
+                lite_greedy_rejection_sample_fused(
                     row_topk,
                     drafts,
                     input_batch.cu_num_logits,
@@ -2331,10 +2331,10 @@ class SparkModelRunnerMixin:
                     input_batch.seq_lens,
                     input_batch.idx_mapping,
                     self.sampler.req_states.prefill_len.gpu,
-                    turbo_reqs_buf.gpu,
+                    lite_reqs_buf.gpu,
                     self.req_states.all_token_ids.gpu,
                     self.req_states.total_len.gpu,
-                    k=turbo_top_k,
+                    k=lite_top_k,
                     relax_top_k=tcfg.speculative.relax_top_k,
                     relax_max_gap=tcfg.speculative.relax_max_gap,
                     think_relax_max_gap=tcfg.speculative.think_relax_max_gap,
@@ -2436,7 +2436,7 @@ class SparkModelRunnerMixin:
     ) -> bool:
         """Whether a batch routes through Coupled Gumbel-Max verification
         (lossless scale=1.0, CERT=2, relax=False for stock T > 0 batches;
-        turbo T > 0 uses configured gcouple_scale while turbo T == 0 in mixed
+        lite T > 0 uses configured gcouple_scale while lite T == 0 in mixed
         batches retains guarded near-tie relaxation; requires no top_p/top_k/
         penalties, grammar, or logprobs)."""
         if (
@@ -2473,50 +2473,50 @@ class SparkModelRunnerMixin:
             grammar_output is not None,
         )
 
-    def _coupled_turbo_greedy_mask(
+    def _coupled_lite_greedy_mask(
         self,
         idx_mapping_np: np.ndarray,
         num_reqs: int,
-        turbo_np: np.ndarray,
+        lite_np: np.ndarray,
         temps_np: np.ndarray,
     ) -> tuple[bool, torch.Tensor | None]:
         """Build a CUDA-graph-safe per-slot int32 mask that is ``1`` ONLY on
-        ``(turbo == 1 and T == 0.0)`` slots so ``T == 0`` turbo requests keep
+        ``(lite == 1 and T == 0.0)`` slots so ``T == 0`` lite requests keep
         guarded near-tie relaxation in mixed ``T > 0`` batches while all ``T > 0``
         requests and all stock requests verify with 0-ULP exactness."""
         batch_slots = idx_mapping_np[:num_reqs]
-        has_greedy_turbo = False
+        has_greedy_lite = False
         for raw_slot in batch_slots:
             s = int(raw_slot)
-            if 0 <= s < len(turbo_np) and turbo_np[s] != 0 and float(temps_np[s]) == 0.0:
-                has_greedy_turbo = True
+            if 0 <= s < len(lite_np) and lite_np[s] != 0 and float(temps_np[s]) == 0.0:
+                has_greedy_lite = True
                 break
-        if not has_greedy_turbo:
+        if not has_greedy_lite:
             return False, None
-        cap = int(len(turbo_np))
-        gpu_buf = getattr(self, "_coupled_turbo_greedy_gpu", None)
+        cap = int(len(lite_np))
+        gpu_buf = getattr(self, "_coupled_lite_greedy_gpu", None)
         if gpu_buf is None or gpu_buf.shape[0] < cap or gpu_buf.device != self.device:
             gpu_buf = torch.zeros(cap, dtype=torch.int32, device=self.device)
-            self._coupled_turbo_greedy_gpu = gpu_buf
+            self._coupled_lite_greedy_gpu = gpu_buf
         if gpu_buf.is_cuda:
-            ring = getattr(self, "_coupled_turbo_greedy_ring", None)
+            ring = getattr(self, "_coupled_lite_greedy_ring", None)
             if ring is None or ring.shape[1] < cap:
                 ring = torch.zeros((4, cap), dtype=torch.int32, pin_memory=True)
-                self._coupled_turbo_greedy_ring = ring
-                self._coupled_turbo_greedy_ring_idx = 0
-            rslot = (getattr(self, "_coupled_turbo_greedy_ring_idx", 0) + 1) & 3
-            self._coupled_turbo_greedy_ring_idx = rslot
+                self._coupled_lite_greedy_ring = ring
+                self._coupled_lite_greedy_ring_idx = 0
+            rslot = (getattr(self, "_coupled_lite_greedy_ring_idx", 0) + 1) & 3
+            self._coupled_lite_greedy_ring_idx = rslot
             host_np = ring.numpy()[rslot, :cap]
             host_np.fill(0)
         else:
             host_np = np.zeros(cap, dtype=np.int32)
         for raw_slot in batch_slots:
             s = int(raw_slot)
-            if 0 <= s < cap and turbo_np[s] != 0 and float(temps_np[s]) == 0.0:
+            if 0 <= s < cap and lite_np[s] != 0 and float(temps_np[s]) == 0.0:
                 host_np[s] = 1
         if gpu_buf.is_cuda:
-            ring = self._coupled_turbo_greedy_ring
-            gpu_buf[:cap].copy_(ring[self._coupled_turbo_greedy_ring_idx, :cap], non_blocking=True)
+            ring = self._coupled_lite_greedy_ring
+            gpu_buf[:cap].copy_(ring[self._coupled_lite_greedy_ring_idx, :cap], non_blocking=True)
         else:
             gpu_buf[:cap].copy_(torch.from_numpy(host_np))
         return True, gpu_buf
@@ -2528,10 +2528,10 @@ class SparkModelRunnerMixin:
         sink_flags: torch.Tensor | None = None,
     ) -> SamplerOutput:
         """Exact Coupled Gumbel-Max verification across mixed ``T == 0`` and
-        ``T > 0`` batches containing ``turbo`` requests, using ``CERT=2`` ``W_q``
-        Cauchy-Schwarz screening when ``turbo.speculative.cert_sampled`` is true
-        and ``rows <= turbo.speculative.cert_max_rows``, while preserving guarded
-        near-tie top-K relaxation on ``T == 0`` turbo rows."""
+        ``T > 0`` batches containing ``lite`` requests, using ``CERT=2`` ``W_q``
+        Cauchy-Schwarz screening when ``lite.speculative.cert_sampled`` is true
+        and ``rows <= lite.speculative.cert_max_rows``, while preserving guarded
+        near-tie top-K relaxation on ``T == 0`` lite rows."""
         from spark_ds41.tilelang.vocab import cert_max_rows, is_cert_sampled_enabled
 
         assert self.rejection_sampler is not None and self.sampler is not None
@@ -2551,28 +2551,28 @@ class SparkModelRunnerMixin:
             callable(any_min_tokens) and any_min_tokens(input_batch.idx_mapping_np)
         )
         ms = getattr(self, "model_state", None)
-        tcfg = getattr(ms, "_turbo_cfg", None)
-        turbo_reqs_buf = getattr(ms, "turbo_requests", None)
-        has_turbo_greedy_relax = False
-        coupled_turbo_mask_gpu: torch.Tensor | None = None
+        tcfg = getattr(ms, "_lite_cfg", None)
+        lite_reqs_buf = getattr(ms, "lite_requests", None)
+        has_lite_greedy_relax = False
+        coupled_lite_mask_gpu: torch.Tensor | None = None
         if (
             tcfg is not None
             and tcfg.enabled
             and tcfg.speculative.relax_acceptance
-            and turbo_reqs_buf is not None
+            and lite_reqs_buf is not None
             and not has_min_tokens
             and (not rejection or self.sink.num_candidates <= 16)
         ):
-            has_turbo_greedy_relax, coupled_turbo_mask_gpu = (
-                self._coupled_turbo_greedy_mask(
+            has_lite_greedy_relax, coupled_lite_mask_gpu = (
+                self._coupled_lite_greedy_mask(
                     input_batch.idx_mapping_np,
                     input_batch.num_reqs,
-                    turbo_reqs_buf.np,
+                    lite_reqs_buf.np,
                     self.sampler.sampling_states.temperature.np,
                 )
             )
 
-        if has_turbo_greedy_relax:
+        if has_lite_greedy_relax:
             assert tcfg is not None
             top_k = max(
                 int(tcfg.speculative.relax_top_k),
@@ -2677,22 +2677,22 @@ class SparkModelRunnerMixin:
 
         dead_row_cut = getattr(self, "_dead_row_cut", None)
         fused_alts: torch.Tensor | None = None
-        if has_turbo_greedy_relax:
-            from spark_ds41.sampling.turbo_greedy import (
-                turbo_greedy_rejection_sample_fused,
+        if has_lite_greedy_relax:
+            from spark_ds41.sampling.lite_greedy import (
+                lite_greedy_rejection_sample_fused,
             )
 
             assert (
                 tcfg is not None
                 and row_topk is not None
-                and coupled_turbo_mask_gpu is not None
+                and coupled_lite_mask_gpu is not None
             )
             think_start, think_end, dsml_id, eos_id, special_floor = (
-                self._turbo_special_token_ids()
+                self._lite_special_token_ids()
             )
-            ms.sync_turbo_requests_device()
+            ms.sync_lite_requests_device()
             sampled, num_sampled, num_rejected, fused_alts = (
-                turbo_greedy_rejection_sample_fused(
+                lite_greedy_rejection_sample_fused(
                     row_topk,
                     drafts,
                     input_batch.cu_num_logits,
@@ -2700,7 +2700,7 @@ class SparkModelRunnerMixin:
                     input_batch.seq_lens,
                     input_batch.idx_mapping,
                     self.sampler.req_states.prefill_len.gpu,
-                    coupled_turbo_mask_gpu,
+                    coupled_lite_mask_gpu,
                     self.req_states.all_token_ids.gpu,
                     self.req_states.total_len.gpu,
                     k=top_k,
@@ -3809,21 +3809,21 @@ class SparkModelRunnerMixin:
                         dummy_input_batch.idx_mapping,
                         self.sampler.req_states.prefill_len.gpu,
                     )
-            from spark_ds41.turbo import get_turbo_config
+            from spark_ds41.lite import get_lite_config
 
-            tcfg_warm = get_turbo_config(getattr(self, "vllm_config", None))
+            tcfg_warm = get_lite_config(getattr(self, "vllm_config", None))
             ms_warm = getattr(self, "model_state", None)
-            turbo_buf_warm = getattr(ms_warm, "turbo_requests", None)
+            lite_buf_warm = getattr(ms_warm, "lite_requests", None)
             if (
                 tcfg_warm.enabled
                 and tcfg_warm.speculative.relax_acceptance
                 and self.sampler is not None
-                and turbo_buf_warm is not None
+                and lite_buf_warm is not None
                 and hasattr(head, "tilelang_vocab_greedy")
                 and hasattr(head, "packed_bf16_exponent_base")
             ):
-                from spark_ds41.sampling.turbo_greedy import (
-                    turbo_greedy_rejection_sample_fused,
+                from spark_ds41.sampling.lite_greedy import (
+                    lite_greedy_rejection_sample_fused,
                 )
 
                 warm_top_k = max(
@@ -3850,7 +3850,7 @@ class SparkModelRunnerMixin:
                     if num_draft_steps > 0
                     else (self.rejection_sampler.num_speculative_steps,)
                 ):
-                    turbo_greedy_rejection_sample_fused(
+                    lite_greedy_rejection_sample_fused(
                         warm_topk,
                         self.input_buffers.input_ids[:num_reqs],
                         dummy_input_batch.cu_num_logits,
@@ -3858,7 +3858,7 @@ class SparkModelRunnerMixin:
                         dummy_input_batch.seq_lens,
                         dummy_input_batch.idx_mapping,
                         self.sampler.req_states.prefill_len.gpu,
-                        turbo_buf_warm.gpu,
+                        lite_buf_warm.gpu,
                         self.req_states.all_token_ids.gpu,
                         self.req_states.total_len.gpu,
                         k=warm_top_k,
@@ -4171,7 +4171,7 @@ class SparkModelRunnerMixin:
             return None
         if input_batch.num_reqs == 0:
             return None
-        self._sync_turbo_thinking_budget(input_batch)
+        self._sync_lite_thinking_budget(input_batch)
         # Skip throwaway LM-head projection and vocab all-gather on pure
         # intermediate prefill chunks where every request still has remaining
         # prompt tokens to process (zero sampled tokens will be emitted).

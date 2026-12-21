@@ -7,7 +7,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from spark_ds41 import turbo
+from spark_ds41 import lite
 from spark_ds41.direct_io import lora_endpoint, weightless
 from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
 from vllm.config import VllmConfig, get_layers_from_vllm_config
@@ -227,7 +227,7 @@ class DeepseekV41ModelState(DefaultModelState):
                     lambda: [prepare.call(glp_rows.mark_rows_kernel, "int64")]
                 )
 
-        self._turbo_cfg = turbo.get_turbo_config(vllm_config)
+        self._lite_cfg = lite.get_lite_config(vllm_config)
         rcfg = getattr(vllm_config, "reasoning_config", None)
         r_starts = getattr(rcfg, "reasoning_start_token_ids", None) or ()
         r_nat_ends = getattr(rcfg, "natural_reasoning_end_token_ids", None) or ()
@@ -241,37 +241,37 @@ class DeepseekV41ModelState(DefaultModelState):
             self._think_end_id = int(r_ends[-1])
         else:
             self._think_end_id = 128799
-        self.turbo_moe = next(
+        self.lite_moe = next(
             (
-                module.turbo_moe
+                module.lite_moe
                 for module in model.modules()
                 if isinstance(module, DeepseekV4Model)
-                and getattr(module, "turbo_moe", None) is not None
+                and getattr(module, "lite_moe", None) is not None
             ),
             None,
         )
-        self._turbo_moe_has_local_layers: bool = bool(
-            self.turbo_moe is not None
+        self._lite_moe_has_local_layers: bool = bool(
+            self.lite_moe is not None
             and any(
                 module.start_layer <= layer < module.end_layer
                 for module in model.modules()
                 if isinstance(module, DeepseekV4Model)
-                and getattr(module, "turbo_moe", None) is not None
-                for layer in module.turbo_moe.layers
+                and getattr(module, "lite_moe", None) is not None
+                for layer in module.lite_moe.layers
             )
         )
-        self.turbo_requests: UvaBackedTensor | None = None
-        self._turbo_requests_dirty: bool = False
-        self._turbo_req_ids: set[str] = set()
-        self._turbo_req_id_to_slot: dict[str, int] = {}
-        self._turbo_rows_dirty_len: int = 0
-        self._turbo_auto_budget_slots: set[int] = set()
-        self._turbo_budget_pulse_steps: dict[int, int] = {}
-        self._turbo_budget_done_slots: set[int] = set()
-        if self._turbo_cfg.enabled or self.turbo_moe is not None:
-            self.turbo_requests = UvaBackedTensor(self.max_num_reqs, torch.int32)
-            self.turbo_requests.np.fill(0)
-            self.turbo_requests.copy_to_uva()
+        self.lite_requests: UvaBackedTensor | None = None
+        self._lite_requests_dirty: bool = False
+        self._lite_req_ids: set[str] = set()
+        self._lite_req_id_to_slot: dict[str, int] = {}
+        self._lite_rows_dirty_len: int = 0
+        self._lite_auto_budget_slots: set[int] = set()
+        self._lite_budget_pulse_steps: dict[int, int] = {}
+        self._lite_budget_done_slots: set[int] = set()
+        if self._lite_cfg.enabled or self.lite_moe is not None:
+            self.lite_requests = UvaBackedTensor(self.max_num_reqs, torch.int32)
+            self.lite_requests.np.fill(0)
+            self.lite_requests.copy_to_uva()
 
     def prepare_streaming_update(self, req_id: str) -> None:
         """Keep decoder history when the runner refreshes a live request."""
@@ -336,10 +336,10 @@ class DeepseekV41ModelState(DefaultModelState):
             )
             engram_0.embed_tokens.disk_rows.prefetch(ids_0)
 
-    def _should_auto_budget_turbo_request(
+    def _should_auto_budget_lite_request(
         self, prefill_ids: Any, reasoning_effort: str | None
     ) -> bool:
-        """Auto-budget a ``turbo`` request only when its prompt leaves an open
+        """Auto-budget a ``lite`` request only when its prompt leaves an open
         ``<think>`` span or when ``reasoning_effort != "none"`` without an
         already-closed trailing ``<think>...</think>`` assistant prefix."""
         if prefill_ids is not None:
@@ -385,34 +385,34 @@ class DeepseekV41ModelState(DefaultModelState):
                     lora_ids.add(new_req_data.req_id)
                 else:
                     lora_ids.discard(new_req_data.req_id)
-        if getattr(self, "turbo_requests", None) is not None:
-            is_turbo = turbo.is_marked(sampling)
-            self.turbo_requests.np[req_index] = 1 if is_turbo else 0
-            self._turbo_requests_dirty = True
-            turbo_ids = getattr(self, "_turbo_req_ids", None)
-            if turbo_ids is not None:
-                if is_turbo:
-                    turbo_ids.add(new_req_data.req_id)
-                    self._turbo_req_id_to_slot[new_req_data.req_id] = req_index
+        if getattr(self, "lite_requests", None) is not None:
+            is_lite = lite.is_marked(sampling)
+            self.lite_requests.np[req_index] = 1 if is_lite else 0
+            self._lite_requests_dirty = True
+            lite_ids = getattr(self, "_lite_req_ids", None)
+            if lite_ids is not None:
+                if is_lite:
+                    lite_ids.add(new_req_data.req_id)
+                    self._lite_req_id_to_slot[new_req_data.req_id] = req_index
                 else:
-                    turbo_ids.discard(new_req_data.req_id)
-                    self._turbo_req_id_to_slot.pop(new_req_data.req_id, None)
-            self._turbo_budget_pulse_steps.pop(req_index, None)
-            self._turbo_budget_done_slots.discard(req_index)
-            tcfg = getattr(self, "_turbo_cfg", None)
+                    lite_ids.discard(new_req_data.req_id)
+                    self._lite_req_id_to_slot.pop(new_req_data.req_id, None)
+            self._lite_budget_pulse_steps.pop(req_index, None)
+            self._lite_budget_done_slots.discard(req_index)
+            tcfg = getattr(self, "_lite_cfg", None)
             if (
-                is_turbo
+                is_lite
                 and tcfg is not None
                 and tcfg.thinking_token_budget is not None
                 and (sampling is None or sampling.thinking_token_budget is None)
-                and self._should_auto_budget_turbo_request(
+                and self._should_auto_budget_lite_request(
                     getattr(new_req_data, "prefill_token_ids", None),
                     tcfg.reasoning_effort,
                 )
             ):
-                self._turbo_auto_budget_slots.add(req_index)
+                self._lite_auto_budget_slots.add(req_index)
             else:
-                self._turbo_auto_budget_slots.discard(req_index)
+                self._lite_auto_budget_slots.discard(req_index)
         if sampling is not None and sampling.prompt_logprobs is not None:
             self._ced_prompt_logprobs.add(new_req_data.req_id)
         else:
@@ -462,16 +462,16 @@ class DeepseekV41ModelState(DefaultModelState):
         lora_ids = getattr(self, "_lora_req_ids", None)
         if lora_ids is not None:
             lora_ids.discard(req_id)
-        turbo_ids = getattr(self, "_turbo_req_ids", None)
-        if turbo_ids is not None:
-            turbo_ids.discard(req_id)
-        slot_map = getattr(self, "_turbo_req_id_to_slot", None)
+        lite_ids = getattr(self, "_lite_req_ids", None)
+        if lite_ids is not None:
+            lite_ids.discard(req_id)
+        slot_map = getattr(self, "_lite_req_id_to_slot", None)
         if slot_map is not None:
             old_slot = slot_map.pop(req_id, None)
             if old_slot is not None:
-                self._turbo_auto_budget_slots.discard(old_slot)
-                self._turbo_budget_pulse_steps.pop(old_slot, None)
-                self._turbo_budget_done_slots.discard(old_slot)
+                self._lite_auto_budget_slots.discard(old_slot)
+                self._lite_budget_pulse_steps.pop(old_slot, None)
+                self._lite_budget_done_slots.discard(old_slot)
         clear_paused = getattr(
             getattr(self, "model", None), "clear_paused_prefill", None
         )
@@ -666,12 +666,38 @@ class DeepseekV41ModelState(DefaultModelState):
                 if callable(resume):
                     resume()
 
+    def _sync_pre_embed_sp_gates(self, input_batch: InputBatch) -> None:
+        """Synchronize ``lora_runtime.step_active`` and ``_step_ced_has_indices``
+        before ``vl_model.embed_input_ids`` decides whether ``inputs_embeds`` can
+        populate only this rank's local SP slice."""
+        if self.ced_state is not None and self._ced_batch is not input_batch:
+            self._stage_ced(input_batch)
+        ced_has_indices = (
+            self.get_ced_indices() is not None if self.ced_state is not None else False
+        )
+        lora_rt = getattr(self, "lora_runtime", None)
+        if lora_rt is not None:
+            num_reqs = input_batch.num_reqs
+            lora_ids = self._lora_req_ids
+            lora_rt.step_active = bool(lora_ids) and not lora_ids.isdisjoint(
+                input_batch.req_ids[:num_reqs]
+            )
+        lm = getattr(self.model, "language_model", None)
+        inner = (
+            getattr(lm, "model", None)
+            if lm is not None
+            else getattr(self.model, "model", None)
+        )
+        if inner is not None:
+            inner._step_ced_has_indices = ced_has_indices
+
     def prepare_inputs_embeds(
         self,
         scheduled_encoder_inputs: dict[str, list[int]],
         input_batch: InputBatch,
         req_states: RequestState,
     ) -> torch.Tensor:
+        self._sync_pre_embed_sp_gates(input_batch)
         if not getattr(self, "disk_engram_models", ()) or not scheduled_encoder_inputs:
             return super().prepare_inputs_embeds(
                 scheduled_encoder_inputs, input_batch, req_states
@@ -822,41 +848,41 @@ class DeepseekV41ModelState(DefaultModelState):
                 if dirty_len > 0:
                     self.steering.rows[:dirty_len].zero_()
                     self._steering_rows_dirty_len = 0
-        if getattr(self, "turbo_requests", None) is not None and getattr(
-            self, "_turbo_requests_dirty", False
+        if getattr(self, "lite_requests", None) is not None and getattr(
+            self, "_lite_requests_dirty", False
         ):
-            self.turbo_requests.copy_to_uva()
-            self._turbo_requests_dirty = False
-        if getattr(self, "turbo_moe", None) is not None:
+            self.lite_requests.copy_to_uva()
+            self._lite_requests_dirty = False
+        if getattr(self, "lite_moe", None) is not None:
             num_reqs = input_batch.num_reqs
             num_tokens_padded = input_batch.num_tokens_after_padding
-            turbo_ids = self._turbo_req_ids
-            has_turbo = bool(turbo_ids) and not turbo_ids.isdisjoint(
+            lite_ids = self._lite_req_ids
+            has_lite = bool(lite_ids) and not lite_ids.isdisjoint(
                 input_batch.req_ids
             )
-            self.turbo_moe.step_active = has_turbo
-            if has_turbo:
-                from spark_ds41.tilelang.turbo_moe import mark_turbo_rows
+            self.lite_moe.step_active = has_lite
+            if has_lite:
+                from spark_ds41.tilelang.lite_moe import mark_lite_rows
 
-                assert self.turbo_requests is not None
-                mark_turbo_rows(
-                    self.turbo_moe.step_rows(num_tokens_padded),
+                assert self.lite_requests is not None
+                mark_lite_rows(
+                    self.lite_moe.step_rows(num_tokens_padded),
                     input_batch.idx_mapping[:num_reqs],
                     input_batch.query_start_loc[: num_reqs + 1],
-                    self.turbo_requests.gpu,
+                    self.lite_requests.gpu,
                     req_states.num_computed_tokens.gpu,
                     req_states.prefill_len.gpu,
                     input_batch.input_ids[:num_tokens_padded],
                 )
-                self._turbo_rows_dirty_len = max(
-                    getattr(self, "_turbo_rows_dirty_len", 0),
+                self._lite_rows_dirty_len = max(
+                    getattr(self, "_lite_rows_dirty_len", 0),
                     num_tokens_padded,
                 )
             else:
-                t_dirty = getattr(self, "_turbo_rows_dirty_len", 0)
+                t_dirty = getattr(self, "_lite_rows_dirty_len", 0)
                 if t_dirty > 0:
-                    self.turbo_moe.rows[:t_dirty].zero_()
-                    self._turbo_rows_dirty_len = 0
+                    self.lite_moe.rows[:t_dirty].zero_()
+                    self._lite_rows_dirty_len = 0
         lora_rt = getattr(self, "lora_runtime", None)
         if lora_rt is not None:
             num_reqs = input_batch.num_reqs
@@ -1187,10 +1213,10 @@ class DeepseekV41ModelState(DefaultModelState):
             and getattr(self, "_steering_has_local_layers", True)
         )
 
-    def _has_local_turbo_moe(self) -> bool:
+    def _has_local_lite_moe(self) -> bool:
         return bool(
-            getattr(self, "turbo_moe", None) is not None
-            and getattr(self, "_turbo_moe_has_local_layers", True)
+            getattr(self, "lite_moe", None) is not None
+            and getattr(self, "_lite_moe_has_local_layers", True)
         )
 
     def _has_local_lora(self) -> bool:
@@ -1200,10 +1226,10 @@ class DeepseekV41ModelState(DefaultModelState):
         )
 
     def _decode_cudagraph_case(self, case_id: int) -> tuple[bool, bool]:
-        """Decode ``case_id`` into ``(steer_or_turbo_on, lora_on)`` so pure stock (0),
-        steered/turbo-only, and LoRA/ultra-only batches each run without launching
+        """Decode ``case_id`` into ``(steer_or_lite_on, lora_on)`` so pure stock (0),
+        steered/lite-only, and LoRA/ultra-only batches each run without launching
         unrelated secondary kernels."""
-        has_st = self._has_local_steering() or self._has_local_turbo_moe()
+        has_st = self._has_local_steering() or self._has_local_lite_moe()
         has_lora = self._has_local_lora()
         if has_st and has_lora:
             return bool(case_id & 1), bool(case_id & 2)
@@ -1216,8 +1242,8 @@ class DeepseekV41ModelState(DefaultModelState):
     @property
     def cudagraph_capture_cases(self) -> list[int]:
         """Capture pure-stock (0) and isolated secondary CUDA graphs for local
-        GLP/turbo and/or TileLang LoRA combinations on this pipeline stage."""
-        has_st = self._has_local_steering() or self._has_local_turbo_moe()
+        GLP/lite and/or TileLang LoRA combinations on this pipeline stage."""
+        has_st = self._has_local_steering() or self._has_local_lite_moe()
         has_lora = self._has_local_lora()
         if has_st and has_lora:
             return [0, 1, 2, 3]
@@ -1243,8 +1269,8 @@ class DeepseekV41ModelState(DefaultModelState):
         st_on, lora_on = self._decode_cudagraph_case(case_id)
         if self.steering is not None:
             self.steering.capture_enabled = st_on
-        if getattr(self, "turbo_moe", None) is not None:
-            self.turbo_moe.capture_enabled = st_on
+        if getattr(self, "lite_moe", None) is not None:
+            self.lite_moe.capture_enabled = st_on
         lora_rt = getattr(self, "lora_runtime", None)
         if lora_rt is not None:
             lora_rt.capture_enabled = lora_on
@@ -1252,8 +1278,8 @@ class DeepseekV41ModelState(DefaultModelState):
     def reset_cudagraph_capture_hook(self) -> None:
         if self.steering is not None:
             self.steering.capture_enabled = None
-        if getattr(self, "turbo_moe", None) is not None:
-            self.turbo_moe.capture_enabled = None
+        if getattr(self, "lite_moe", None) is not None:
+            self.lite_moe.capture_enabled = None
         lora_rt = getattr(self, "lora_runtime", None)
         if lora_rt is not None:
             lora_rt.capture_enabled = None
@@ -1279,8 +1305,8 @@ class DeepseekV41ModelState(DefaultModelState):
         if batch_req_state is None:
             return 0
         has_steer = self._has_local_steering()
-        has_turbo = self._has_local_turbo_moe()
-        has_st = has_steer or has_turbo
+        has_lite = self._has_local_lite_moe()
+        has_st = has_steer or has_lite
         has_lora = self._has_local_lora()
         if not has_st and not has_lora:
             return 0
@@ -1290,9 +1316,9 @@ class DeepseekV41ModelState(DefaultModelState):
             steered_ids = getattr(self, "_steered_req_ids", None)
             if steered_ids and not steered_ids.isdisjoint(req_ids):
                 st_active = True
-        if not st_active and has_turbo:
-            turbo_ids = getattr(self, "_turbo_req_ids", None)
-            if turbo_ids and not turbo_ids.isdisjoint(req_ids):
+        if not st_active and has_lite:
+            lite_ids = getattr(self, "_lite_req_ids", None)
+            if lite_ids and not lite_ids.isdisjoint(req_ids):
                 st_active = True
         lora_active = False
         if has_lora:
@@ -1324,11 +1350,11 @@ class DeepseekV41ModelState(DefaultModelState):
             cap = self.steering.capture_enabled
             self.steering.step_active = True if cap is None else bool(cap)
             self._steering_rows_dirty_len = 0
-        if getattr(self, "turbo_moe", None) is not None:
-            self.turbo_moe.rows.zero_()
-            tcap = self.turbo_moe.capture_enabled
-            self.turbo_moe.step_active = True if tcap is None else bool(tcap)
-            self._turbo_rows_dirty_len = 0
+        if getattr(self, "lite_moe", None) is not None:
+            self.lite_moe.rows.zero_()
+            tcap = self.lite_moe.capture_enabled
+            self.lite_moe.step_active = True if tcap is None else bool(tcap)
+            self._lite_rows_dirty_len = 0
         lora_rt = getattr(self, "lora_runtime", None)
         if lora_rt is not None:
             # Captured unmarked; a replay reads the step's marks in place.

@@ -303,14 +303,18 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
 
                 tp_world = int(get_tensor_model_parallel_world_size())
                 tp_size = int(getattr(embed_mod, "tp_size", 1))
-                if (
-                    embed_mod is not None
-                    and tp_world > 1
-                    and sp_min > 0
-                    and rows >= sp_min
-                    and getattr(inner, "start_layer", 0) == 0
-                    and get_pp_group().is_first_rank
-                ):
+                can_sp = (
+                    bool(inner.will_use_sp_prefill(rows))
+                    if callable(getattr(inner, "will_use_sp_prefill", None))
+                    else (
+                        tp_world > 1
+                        and sp_min > 0
+                        and rows >= sp_min
+                        and getattr(inner, "start_layer", 0) == 0
+                        and get_pp_group().is_first_rank
+                    )
+                )
+                if embed_mod is not None and can_sp:
                     padded = -(-rows // tp_world) * tp_world
                     local = padded // tp_world
                     rank = int(get_tensor_model_parallel_rank())

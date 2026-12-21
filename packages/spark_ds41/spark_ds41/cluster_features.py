@@ -695,17 +695,17 @@ def configure_cluster_features(vllm_config: Any) -> None:
         l2pf_mod.configure_from_vllm_config(vllm_config)
     get_sparse_kv_pool_config(vllm_config)
 
-    # 8. Turbo model selector policy
-    from spark_ds41 import turbo as turbo_mod
+    # 8. Lite model selector policy
+    from spark_ds41 import lite as lite_mod
 
-    turbo_mod.configure_from_vllm_config(vllm_config)
+    lite_mod.configure_from_vllm_config(vllm_config)
 
 
-def get_turbo_feature_config(vllm_config: Any = None):
-    """Resolve ``additional_config['turbo']`` into ``TurboFeatureConfig``."""
-    from spark_ds41.turbo import get_turbo_config
+def get_lite_feature_config(vllm_config: Any = None):
+    """Resolve ``additional_config['lite']`` into ``LiteFeatureConfig``."""
+    from spark_ds41.lite import get_lite_config
 
-    return get_turbo_config(vllm_config)
+    return get_lite_config(vllm_config)
 
 
 def provenance_fingerprint(vllm_config: Any = None) -> str:
@@ -722,7 +722,7 @@ def provenance_fingerprint(vllm_config: Any = None) -> str:
             "expert_offload",
             "sink",
             "sparse_kv_pool",
-            "turbo",
+            "lite",
         )
         if k in add_cfg
     }
@@ -751,6 +751,6 @@ __all__ = [
     "get_scheduler_features",
     "get_sink_feature_config",
     "get_sparse_kv_pool_config",
-    "get_turbo_feature_config",
+    "get_lite_feature_config",
     "provenance_fingerprint",
 ]

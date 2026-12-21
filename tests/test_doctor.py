@@ -2223,10 +2223,10 @@ class LoRADoctorTest(unittest.TestCase):
     PINNED_SHA = "7ba2fd567fc7762c1901c3928c497668542931a5713c1f4b2b6ed0a77693b1a1"
     IMAGE = "spark-ds41f:exp-ultra-model-selector-r1"
 
-    def _cluster_with_lora(self, lora_cfg: dict, *, with_glp: bool = False, with_turbo: bool = True) -> dict:
+    def _cluster_with_lora(self, lora_cfg: dict, *, with_glp: bool = False, with_lite: bool = True) -> dict:
         base = spark.read_cluster("experiments/2026-12-20-ultra-model-selector/tp4.json")
-        if not with_turbo:
-            base = spark.cluster_recipe.without_turbo(base)
+        if not with_lite:
+            base = spark.cluster_recipe.without_lite(base)
         sets: dict[str, object] = {"lora": lora_cfg}
         if with_glp:
             sets["glp"] = {
@@ -2250,7 +2250,7 @@ class LoRADoctorTest(unittest.TestCase):
                 "generation_defaults": {"temperature": 0.5, "top_p": 0.9},
             },
             with_glp=True,
-            with_turbo=True,
+            with_lite=True,
         )
         self.assertEqual(spark.lora_problems(local), [])
 
@@ -2273,7 +2273,7 @@ class LoRADoctorTest(unittest.TestCase):
         stock["container"]["mounts"].append(["/host/lora", "/lora", "ro"])
         self.assertIn("without a lora block", spark.lora_problems(stock)[0])
 
-        # Wrong ordering relative to stock, glp, or turbo is reported.
+        # Wrong ordering relative to stock, glp, or lite is reported.
         bad_order = copy.deepcopy(local)
         args = bad_order["serve_args"]
         at = args.index("--served-model-name") + 1
@@ -2281,7 +2281,7 @@ class LoRADoctorTest(unittest.TestCase):
             "deepseek-v4.1-flash",
             "deepseek-v4.1-flash-ultra",
             "deepseek-v4.1-flash-weightless",
-            "deepseek-v4.1-flash-turbo",
+            "deepseek-v4.1-flash-lite",
         ]
         self.assertIn("must follow glp.served_model_name", spark.lora_problems(bad_order)[0])
 
@@ -2289,15 +2289,15 @@ class LoRADoctorTest(unittest.TestCase):
             "deepseek-v4.1-flash",
             "deepseek-v4.1-flash-weightless",
             "deepseek-v4.1-flash-ultra",
-            "deepseek-v4.1-flash-turbo",
+            "deepseek-v4.1-flash-lite",
         ]
-        self.assertIn("must follow turbo.served_model_name", spark.lora_problems(bad_order)[0])
+        self.assertIn("must follow lite.served_model_name", spark.lora_problems(bad_order)[0])
 
         args[at : at + 4] = [
             "deepseek-v4.1-flash-ultra",
             "deepseek-v4.1-flash",
             "deepseek-v4.1-flash-weightless",
-            "deepseek-v4.1-flash-turbo",
+            "deepseek-v4.1-flash-lite",
         ]
         self.assertIn("after the stock name", spark.lora_problems(bad_order)[0])
 

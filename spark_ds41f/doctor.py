@@ -145,7 +145,7 @@ def glp_line(profile: dict, missing: list[str], verified: list[str], total: int)
 def without_missing_lora(cluster: dict, nodes: dict) -> tuple[dict, list[str]]:
     """The profile as it can be served here, and a warning when that is without LoRA.
 
-    The ``lora`` block serves an adapter variant beside the stock model (and GLP / turbo when
+    The ``lora`` block serves an adapter variant beside the stock model (and GLP / lite when
     present), from an adapter directory that every node mounts at ``/lora``. A site that
     has not installed it yet still starts and serves: when any node lacks the directory,
     every rank starts without the block (ranks must not differ). An installed directory
@@ -744,7 +744,7 @@ def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
         elif sha256(candidate) != wanted:
             problems.append(f"deployment artifact differs from manifest: {relative}")
     problems.extend(glp_problems(cluster))
-    problems.extend(turbo_problems(cluster))
+    problems.extend(lite_problems(cluster))
     problems.extend(lora_problems(cluster))
     problems.extend(tracked_secret_problems())
     return problems

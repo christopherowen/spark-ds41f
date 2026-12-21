@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Decode MoE tail-expert pruning state and pure-PyTorch reference for ``turbo``.
+"""Decode MoE tail-expert pruning state and pure-PyTorch reference for ``lite``.
 
-When ``turbo.moe`` is enabled, intermediate MoE layers attach a ``TurboMoEPruning``
+When ``lite.moe`` is enabled, intermediate MoE layers attach a ``LiteMoEPruning``
 module to ``DeepseekV4Model`` (with non-persistent ``rows`` buffer so checkpoint
 loading is unaffected and CUDA-graph Case 1 captures the GPU buffer address).
 Case 0 CUDA graphs (pure stock batches) capture with ``capture_enabled = False``,
@@ -15,12 +15,12 @@ from collections.abc import Iterable
 import torch
 from torch import nn
 
-from spark_ds41.turbo import TurboFeatureConfig, get_turbo_config
+from spark_ds41.lite import LiteFeatureConfig, get_lite_config
 
 SPECIAL_TOKEN_FLOOR = 128800
 
 
-def prune_turbo_routes_reference(
+def prune_lite_routes_reference(
     topk_ids: torch.Tensor,
     topk_weights: torch.Tensor,
     row_modes: torch.Tensor,
@@ -30,7 +30,7 @@ def prune_turbo_routes_reference(
     min_top_k: int = 2,
     min_weight_share: float = 0.08,
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Reference implementation matching ``tilelang.turbo_moe.prune_turbo_routes``."""
+    """Reference implementation matching ``tilelang.lite_moe.prune_lite_routes``."""
     out_ids = topk_ids.clone()
     out_w = topk_weights.clone()
     tokens, top_k = out_ids.shape
@@ -67,8 +67,8 @@ def prune_turbo_routes_reference(
     return out_ids, out_w
 
 
-class TurboMoEPruning(nn.Module):
-    """Per-model decode MoE tail-expert pruning state for ``turbo`` requests."""
+class LiteMoEPruning(nn.Module):
+    """Per-model decode MoE tail-expert pruning state for ``lite`` requests."""
 
     def __init__(
         self,
@@ -103,7 +103,7 @@ class TurboMoEPruning(nn.Module):
     def step_rows(self, num_tokens: int) -> torch.Tensor:
         if num_tokens > self.rows.shape[0]:
             raise ValueError(
-                f"step has {num_tokens} tokens, above turbo_moe buffer {self.rows.shape[0]}"
+                f"step has {num_tokens} tokens, above lite_moe buffer {self.rows.shape[0]}"
             )
         return self.rows[:num_tokens]
 
@@ -121,16 +121,16 @@ class TurboMoEPruning(nn.Module):
     def declare_kernels(self) -> None:
         if self._noop:
             return
-        from spark_ds41.tilelang import prepare, turbo_moe as tl_turbo_moe
+        from spark_ds41.tilelang import prepare, lite_moe as tl_lite_moe
 
         top_k = self.top_k
         prepare.declare(
             lambda: [
-                prepare.call(tl_turbo_moe.prune_turbo_routes_kernel, top_k),
-                prepare.call(tl_turbo_moe.mark_turbo_rows_kernel, "int32", "int32"),
-                prepare.call(tl_turbo_moe.mark_turbo_rows_kernel, "int32", "int64"),
-                prepare.call(tl_turbo_moe.mark_turbo_rows_kernel, "int64", "int32"),
-                prepare.call(tl_turbo_moe.mark_turbo_rows_kernel, "int64", "int64"),
+                prepare.call(tl_lite_moe.prune_lite_routes_kernel, top_k),
+                prepare.call(tl_lite_moe.mark_lite_rows_kernel, "int32", "int32"),
+                prepare.call(tl_lite_moe.mark_lite_rows_kernel, "int32", "int64"),
+                prepare.call(tl_lite_moe.mark_lite_rows_kernel, "int64", "int32"),
+                prepare.call(tl_lite_moe.mark_lite_rows_kernel, "int64", "int64"),
             ]
         )
 
@@ -148,9 +148,9 @@ class TurboMoEPruning(nn.Module):
             return
         row_modes = active[:tokens]
         if topk_ids.is_cuda:
-            from spark_ds41.tilelang.turbo_moe import prune_turbo_routes
+            from spark_ds41.tilelang.lite_moe import prune_lite_routes
 
-            prune_turbo_routes(
+            prune_lite_routes(
                 topk_ids,
                 topk_weights,
                 row_modes,
@@ -160,7 +160,7 @@ class TurboMoEPruning(nn.Module):
                 min_weight_share=self.min_weight_share,
             )
             return
-        ref_ids, ref_w = prune_turbo_routes_reference(
+        ref_ids, ref_w = prune_lite_routes_reference(
             topk_ids,
             topk_weights,
             row_modes,
@@ -173,19 +173,19 @@ class TurboMoEPruning(nn.Module):
         topk_weights.copy_(ref_w)
 
 
-def build_turbo_moe_pruning(
+def build_lite_moe_pruning(
     *,
     num_layers: int,
     moe_layer_indices: Iterable[int],
     max_tokens: int,
     top_k: int = 6,
-    turbo_cfg: TurboFeatureConfig | None = None,
+    lite_cfg: LiteFeatureConfig | None = None,
     vllm_config=None,
-) -> TurboMoEPruning | None:
-    """Return ``TurboMoEPruning`` when ``turbo.moe`` is active on multi-layer target models."""
+) -> LiteMoEPruning | None:
+    """Return ``LiteMoEPruning`` when ``lite.moe`` is active on multi-layer target models."""
     if num_layers <= 1:
         return None
-    cfg = get_turbo_config(vllm_config) if turbo_cfg is None else turbo_cfg
+    cfg = get_lite_config(vllm_config) if lite_cfg is None else lite_cfg
     if not cfg.enabled or not cfg.moe.enabled:
         return None
     moe_cfg = cfg.moe
@@ -200,7 +200,7 @@ def build_turbo_moe_pruning(
     covered = sorted(idx for idx in moe_layer_indices if lo <= int(idx) < hi)
     if not covered:
         return None
-    return TurboMoEPruning(
+    return LiteMoEPruning(
         layers=covered,
         max_tokens=max_tokens,
         top_k=top_k,
@@ -213,7 +213,7 @@ def build_turbo_moe_pruning(
 
 __all__ = [
     "SPECIAL_TOKEN_FLOOR",
-    "TurboMoEPruning",
-    "build_turbo_moe_pruning",
-    "prune_turbo_routes_reference",
+    "LiteMoEPruning",
+    "build_lite_moe_pruning",
+    "prune_lite_routes_reference",
 ]

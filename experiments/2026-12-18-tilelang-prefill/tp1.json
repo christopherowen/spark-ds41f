@@ -1,5 +1,5 @@
 {
-  "notes": "Pure-TileLang stack r13 on tp1 (dgx4 or Spaceport sp8): 1M-context (1,048,576 tokens) 4-stream profile, local single-node transport, dyn-draft7 (5<->7), page-aligned 4K prefill (mnbt=4128, lptt=4096), 1.50 GiB GPU KV + 128 GiB leaf-first NVMe KV ring, ced.prefix_extend, weightless+turbo+ultra selectors, c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=5480, dspark_slots=64, half_life=128, lookahead_topk=4, prefill_protect_rows=32, c86 adaptive verification.",
+  "notes": "Pure-TileLang stack r13 on tp1 (dgx4 or Spaceport sp8): 1M-context (1,048,576 tokens) 4-stream profile, local single-node transport, dyn-draft7 (5<->7), page-aligned 4K prefill (mnbt=4128, lptt=4096), 1.50 GiB GPU KV + 128 GiB leaf-first NVMe KV ring, ced.prefix_extend, weightless+lite+ultra selectors, c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=5480, dspark_slots=64, half_life=128, lookahead_topk=4, prefill_protect_rows=32, c86 adaptive verification.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp1"
@@ -18,12 +18,12 @@
       "dead_rows_tau": 0.3
     },
     "container": {
-      "image": "spark-ds41f:exp-tilelang-prefill-r13z8",
+      "image": "spark-ds41f:exp-tilelang-prefill-r13z9",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "85a9677d44cadf2cd4930d42b522976e71147f9fff1e424d308ef18f3f30bd0f",
+        "local.spark-ds41f.spark_ds41.tree": "83bec3aa8473145853fe1b0ed708493ccc09412a011f3a779df7d6165332b872",
         "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
         "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
-        "local.spark-ds41f.vllm.tree": "b0122e7f309f1de6787af129ca44d980e2c34e45",
+        "local.spark-ds41f.vllm.tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217"
       }
     },
@@ -74,7 +74,7 @@
       "eviction_policy": "leaf_first",
       "defer_stores_during_expert_io": true
     },
-    "turbo": true,
+    "lite": true,
     "ced": {
       "prefix_extend": true
     },

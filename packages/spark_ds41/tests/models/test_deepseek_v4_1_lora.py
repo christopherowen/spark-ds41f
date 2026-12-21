@@ -683,7 +683,7 @@ def test_model_state_cudagraph_specialization_with_lora_and_steering():
         def get_active_worker():
             return None
 
-    def _make_state(has_steer: bool, has_lora: bool, has_turbo: bool = False):
+    def _make_state(has_steer: bool, has_lora: bool, has_lite: bool = False):
         st = DeepseekV41ModelState.__new__(DeepseekV41ModelState)
         st._sparse_kv_pool_cls = _NoPool
         st._nvme_worker_cls = _NoWorker
@@ -694,13 +694,13 @@ def test_model_state_cudagraph_specialization_with_lora_and_steering():
         )
         st._steering_has_local_layers = has_steer
         st._steered_req_ids = {"s1"} if has_steer else set()
-        st.turbo_moe = (
+        st.lite_moe = (
             SimpleNamespace(capture_enabled=None, step_active=False, rows=torch.zeros(8, dtype=torch.int32))
-            if has_turbo
+            if has_lite
             else None
         )
-        st._turbo_moe_has_local_layers = has_turbo
-        st._turbo_req_ids = {"t1"} if has_turbo else set()
+        st._lite_moe_has_local_layers = has_lite
+        st._lite_req_ids = {"t1"} if has_lite else set()
         st.lora_runtime = (
             SimpleNamespace(capture_enabled=None, step_active=False, rows=torch.zeros(8, dtype=torch.int32))
             if has_lora
@@ -749,20 +749,100 @@ def test_model_state_cudagraph_specialization_with_lora_and_steering():
     assert s_both.steering.capture_enabled is None
     assert s_both.lora_runtime.capture_enabled is None
 
-    # Both turbo and LoRA (ultra) -> cases [0, 1, 2, 3]: turbo-only (1) disables LoRA,
-    # ultra-only (2) disables turbo MoE pruning, and mixed (3) enables both row-masked.
-    s_turbo_ultra = _make_state(False, True, has_turbo=True)
-    assert s_turbo_ultra.cudagraph_capture_cases == [0, 1, 2, 3]
-    assert s_turbo_ultra.cudagraph_dispatch_case(SimpleNamespace(req_ids=["r0"])) == 0
-    assert s_turbo_ultra.cudagraph_dispatch_case(SimpleNamespace(req_ids=["t1"])) == 1
-    assert s_turbo_ultra.cudagraph_dispatch_case(SimpleNamespace(req_ids=["l1"])) == 2
-    assert s_turbo_ultra.cudagraph_dispatch_case(SimpleNamespace(req_ids=["t1", "l1"])) == 3
+    # Both lite and LoRA (ultra) -> cases [0, 1, 2, 3]: lite-only (1) disables LoRA,
+    # ultra-only (2) disables lite MoE pruning, and mixed (3) enables both row-masked.
+    s_lite_ultra = _make_state(False, True, has_lite=True)
+    assert s_lite_ultra.cudagraph_capture_cases == [0, 1, 2, 3]
+    assert s_lite_ultra.cudagraph_dispatch_case(SimpleNamespace(req_ids=["r0"])) == 0
+    assert s_lite_ultra.cudagraph_dispatch_case(SimpleNamespace(req_ids=["t1"])) == 1
+    assert s_lite_ultra.cudagraph_dispatch_case(SimpleNamespace(req_ids=["l1"])) == 2
+    assert s_lite_ultra.cudagraph_dispatch_case(SimpleNamespace(req_ids=["t1", "l1"])) == 3
     for cid, (exp_t, exp_l) in enumerate(
         [(False, False), (True, False), (False, True), (True, True)]
     ):
-        s_turbo_ultra.cudagraph_capture_hook(cid, 1, 1)
-        assert s_turbo_ultra.turbo_moe.capture_enabled is exp_t
-        assert s_turbo_ultra.lora_runtime.capture_enabled is exp_l
-    s_turbo_ultra.reset_cudagraph_capture_hook()
-    assert s_turbo_ultra.turbo_moe.capture_enabled is None
-    assert s_turbo_ultra.lora_runtime.capture_enabled is None
+        s_lite_ultra.cudagraph_capture_hook(cid, 1, 1)
+        assert s_lite_ultra.lite_moe.capture_enabled is exp_t
+        assert s_lite_ultra.lora_runtime.capture_enabled is exp_l
+    s_lite_ultra.reset_cudagraph_capture_hook()
+    assert s_lite_ultra.lite_moe.capture_enabled is None
+    assert s_lite_ultra.lora_runtime.capture_enabled is None
+
+
+def test_lora_non_ced_prefill_disables_partial_sp_embedding(monkeypatch):
+    """Non-CED LoRA prefills (e.g. ``prompt_logprobs=1`` where ``ced_indices`` is
+    ``None``) run ``sp=None`` across all layers, so ``will_use_sp_prefill`` must
+    return ``False`` and ``_sync_pre_embed_sp_gates`` must refresh ``step_active``
+    and ``_step_ced_has_indices`` before ``vl_model.embed_input_ids`` runs."""
+    import spark_ds41.model.model as ds_model
+    from spark_ds41.model.model_state import DeepseekV41ModelState
+
+    monkeypatch.setattr(
+        ds_model,
+        "get_pp_group",
+        lambda: SimpleNamespace(is_first_rank=True),
+    )
+    monkeypatch.setattr(ds_model, "get_tensor_model_parallel_world_size", lambda: 4)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+
+    fake_inner = SimpleNamespace(
+        prefill_sp_min_rows=409,
+        start_layer=0,
+        ced_decoder_start=20,
+        _step_ced_has_indices=None,
+        lora_runtime=SimpleNamespace(step_active=False, first_adapted_layer=30),
+    )
+
+    # Stock / weightless / lite (>= 409 rows): SP allowed with or without CED.
+    assert ds_model.DeepseekV4Model.will_use_sp_prefill(fake_inner, 408) is False
+    assert ds_model.DeepseekV4Model.will_use_sp_prefill(fake_inner, 512) is True
+    fake_inner._step_ced_has_indices = False
+    assert ds_model.DeepseekV4Model.will_use_sp_prefill(fake_inner, 512) is True
+
+    # Active late-layer LoRA (L30-37): SP allowed ONLY when CED compacts at L20<=30.
+    fake_inner.lora_runtime.step_active = True
+    fake_inner._step_ced_has_indices = False
+    assert ds_model.DeepseekV4Model.will_use_sp_prefill(fake_inner, 512) is False
+    fake_inner._step_ced_has_indices = None
+    assert ds_model.DeepseekV4Model.will_use_sp_prefill(fake_inner, 512) is False
+    fake_inner._step_ced_has_indices = True
+    assert ds_model.DeepseekV4Model.will_use_sp_prefill(fake_inner, 512) is True
+
+    # Early-layer LoRA (< ced_decoder_start) never enters SP.
+    fake_inner.lora_runtime.first_adapted_layer = 10
+    assert ds_model.DeepseekV4Model.will_use_sp_prefill(fake_inner, 512) is False
+    fake_inner.lora_runtime.first_adapted_layer = 30
+
+    # Verify _sync_pre_embed_sp_gates updates lora_runtime.step_active and
+    # _step_ced_has_indices before prepare_inputs runs (including clearing stale
+    # step_active=True after a preceding LoRA decode step).
+    staged_indices = {"val": None}
+    fake_state = SimpleNamespace(
+        ced_state=SimpleNamespace(get_indices=lambda: staged_indices["val"]),
+        _ced_batch=None,
+        _stage_ced=lambda batch: None,
+        get_ced_indices=lambda: staged_indices["val"],
+        lora_runtime=fake_inner.lora_runtime,
+        _lora_req_ids={"ultra-req"},
+        model=SimpleNamespace(language_model=SimpleNamespace(model=fake_inner)),
+    )
+
+    # 1. Ultra prompt_logprobs=1 batch (ced_indices is None) -> SP disabled.
+    batch_ultra_plp = SimpleNamespace(num_reqs=1, req_ids=["ultra-req"])
+    DeepseekV41ModelState._sync_pre_embed_sp_gates(fake_state, batch_ultra_plp)
+    assert fake_inner.lora_runtime.step_active is True
+    assert fake_inner._step_ced_has_indices is False
+    assert ds_model.DeepseekV4Model.will_use_sp_prefill(fake_inner, 512) is False
+
+    # 2. Subsequent stock prefill batch -> clears stale step_active, re-enables SP.
+    batch_stock = SimpleNamespace(num_reqs=1, req_ids=["stock-req"])
+    DeepseekV41ModelState._sync_pre_embed_sp_gates(fake_state, batch_stock)
+    assert fake_inner.lora_runtime.step_active is False
+    assert ds_model.DeepseekV4Model.will_use_sp_prefill(fake_inner, 512) is True
+
+    # 3. Normal ultra prefill with CED indices -> SP enabled across L0..19.
+    staged_indices["val"] = torch.tensor([511], dtype=torch.int64)
+    batch_ultra_ced = SimpleNamespace(num_reqs=1, req_ids=["ultra-req"])
+    DeepseekV41ModelState._sync_pre_embed_sp_gates(fake_state, batch_ultra_ced)
+    assert fake_inner.lora_runtime.step_active is True
+    assert fake_inner._step_ced_has_indices is True
+    assert ds_model.DeepseekV4Model.will_use_sp_prefill(fake_inner, 512) is True

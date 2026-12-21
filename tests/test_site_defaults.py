@@ -191,14 +191,14 @@ class MissingLoraTest(unittest.TestCase):
         with patch.object(spark, "run_ssh", side_effect=run_ssh):
             return spark.without_missing_lora(cluster, self.NODES)
 
-    def test_the_profile_renders_stock_turbo_and_ultra_lora(self) -> None:
+    def test_the_profile_renders_stock_lite_and_ultra_lora(self) -> None:
         cluster = self.profile()
         self.assertEqual(
             spark.served_model_names(cluster),
             [
                 "deepseek-v4.1-flash",
                 "deepseek-v4.1-flash-weightless",
-                "deepseek-v4.1-flash-turbo",
+                "deepseek-v4.1-flash-lite",
                 "deepseek-v4.1-flash-ultra",
             ],
         )
@@ -209,18 +209,18 @@ class MissingLoraTest(unittest.TestCase):
         self.assertIs(served, cluster)
         self.assertEqual(warnings, [])
 
-    def test_a_node_without_the_directory_serves_stock_and_turbo_with_a_warning(self) -> None:
+    def test_a_node_without_the_directory_serves_stock_and_lite_with_a_warning(self) -> None:
         cluster = self.profile()
         served, (warning,) = self.served(cluster, {"dgx2", "dgx3"})
         self.assertIsInstance(warning, spark.Warn)
         self.assertIn("LoRA adapter directory is not installed on dgx2, dgx3", warning)
-        self.assertIn("serves deepseek-v4.1-flash, deepseek-v4.1-flash-weightless, deepseek-v4.1-flash-turbo only", warning)
+        self.assertIn("serves deepseek-v4.1-flash, deepseek-v4.1-flash-weightless, deepseek-v4.1-flash-lite only", warning)
         self.assertIn("bin/spark doctor --download", warning)
         self.assertIn("hf download JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2", warning)
         self.assertNotIn("lora", served)
         self.assertEqual(
             spark.served_model_names(served),
-            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless", "deepseek-v4.1-flash-turbo"],
+            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless", "deepseek-v4.1-flash-lite"],
         )
         self.assertFalse(
             {"VLLM_DS41_LORA_DIR", "VLLM_DS41_LORA_MODEL", "VLLM_DS41_LORA_GENERATION_DEFAULTS"}
@@ -228,7 +228,7 @@ class MissingLoraTest(unittest.TestCase):
         )
         self.assertFalse([mount for mount in served["container"]["mounts"] if mount[1] == "/lora"])
         self.assertEqual(spark.lora_problems(served), [])
-        self.assertEqual(spark.turbo_problems(served), [])
+        self.assertEqual(spark.lite_problems(served), [])
         upstreams = spark.read_json(served["upstreams_config"])
         # Note: r13w sets SPARKNET_ROCE_MAX_COLLECTIVE_BYTES=16777216 intentionally; ensure no serve_args or env drift against tp3.json!
         drift = [

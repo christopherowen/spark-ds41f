@@ -788,10 +788,10 @@ class TestNVMeSparseKVLevers(unittest.TestCase):
 
         fake_state = object.__new__(DeepseekV41ModelState)
         fake_state.steering = None
-        fake_state.turbo_moe = object()
-        fake_state._turbo_moe_has_local_layers = True
-        fake_state._turbo_req_ids = {"req-turbo"}
-        batch = types.SimpleNamespace(req_ids=["req-turbo"])
+        fake_state.lite_moe = object()
+        fake_state._lite_moe_has_local_layers = True
+        fake_state._lite_req_ids = {"req-lite"}
+        batch = types.SimpleNamespace(req_ids=["req-lite"])
 
         prev_pool = GlobalSparseKVPool._active_pool
         prev_worker = SparkNVMeOffloadingWorker._active_worker
