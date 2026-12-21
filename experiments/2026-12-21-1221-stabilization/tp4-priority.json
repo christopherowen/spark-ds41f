@@ -1,0 +1,9 @@
+{
+  "notes": "Force priority scheduling for the running encoder eviction test only.",
+  "extends": {
+    "config": "experiments/2026-12-21-1221-stabilization/candidate.json"
+  },
+  "add_serve_options": {
+    "--scheduling-policy": "priority"
+  }
+}

@@ -2,6 +2,8 @@
 
 This is an unmeasured candidate based on the 1221 release tag. The original profiles, recorded suites, release artifacts and upstream series stay frozen. Use the profiles in this directory for the candidate. A build from the promoted lock would omit patches 0045 and 0046.
 
+Start with the [patch test plan](test-plan.md). It separates the functional checks, the TP2 containment comparison and the TP4 recovery decision. The shared-experts stream change is a separate candidate.
+
 ## Changes shared by the profiles
 
 - Mixed greedy lite and sampled requests pass the computed per-slot mask directly to the verifier. Only eligible greedy lite slots use relaxed acceptance.
@@ -18,6 +20,9 @@ The two-boot comparisons isolate the tuning controls below. The shared correctne
 | File | Shape | Change to isolate |
 | --- | --- | --- |
 | candidate.json | TP4 ring | Shared fixes with shipped tuning |
+| candidate-dev.json | TP4 ring | Same control with the engine grid RPC enabled for isolated benchmarking |
+| tp4-priority.json | TP4 ring | Exercise priority encoder eviction under patch 0045 |
+| pp2-tp2-ring.json | Two pipeline stages, two ranks each | Exercise stage-to-stage confidence delivery and slot reset |
 | tp4-l2.json | TP4 ring | Raise the prefetch and persisting-L2 reset boundary from 64 to 256 rows |
 | tp4-collectives.json | TP4 ring | Use ordinary SparkNet reductions for attention and feed-forward output instead of the fused producers |
 | tp4-c1.json | TP4 ring | Restore the calibrated Dinkelbach threshold on eligible single-request DSpark steps |
@@ -43,7 +48,7 @@ git apply --numstat "$arm"/vllm/*.patch
 git diff --check spark-ds41f-1221
 ```
 
-All eight profile checks completed. The TP4 release sets the collective limit to 16 MiB and the doctor expects 2 MiB. The fixed TP2 arm changes the launch arguments. The settings remain visible for review. Python syntax, JSON syntax, patch structure and source context were inspected locally. No GPU work, release tests, benchmarks or memory measurements have run on this branch.
+All eight original profile checks completed. The three additional test profiles above still need the host preflight in the test plan. The TP4 release sets the collective limit to 16 MiB and the doctor expects 2 MiB. The fixed TP2 arm changes the launch arguments. The settings remain visible for review. Python syntax, JSON syntax, patch structure and source context were inspected locally. No GPU work, release tests, benchmarks or memory measurements have run on this branch.
 
 ## Pending validation on a published revision
 
@@ -60,7 +65,7 @@ Follow the [release procedure](../../docs/release-benchmark.md) for a clean, pub
 
 For TP2, replay long contexts past the reported failure range with both draft profiles. Include greedy, sampled, lite and mixed requests, stock and ultra traffic, prefix reuse, copy drafts, slot reuse and prefill transitions. Switched TP2 needs separate evidence. Compare per-rank accepted counts, selected depth, graph width, first bad row and collective sequence. Check answer quality and watchdogs. Treat five drafts as containment until the dynamic path passes repeated boots.
 
-For TP4, `qualify-tp4.json` describes two boots of the control and the release, single-stream, sampled and C32 suites against the immutable 1221 receipts. For each one-variable profile, use its own run name and the same profile for both boots. Retain the full request tables. Compare C8, C16, C24, C32 and sampled throughput, replacement-request first-token latency, steps per second and tokens per step. Check an initial burst separately from one 20–24 token prompt joining a settled batch. Record graph mode, actual and padded rows, L2 resets, collective waits, reader job counts and verifier time. Check long-prefill throughput, stalls, determinism and model quality before selecting any profile.
+For TP4, `gate-tp4.json` exercises both determinism modes on the serving profile. Then `qualify-tp4.json` uses the benchmark-only `candidate-dev.json` for two starts and four suites against immutable 1221 receipts. The engine grid requires the dev RPC. See the [test plan](test-plan.md) for the separate clean reboot requirement, measurement controls and acceptance criteria.
 
 A pass against 1221 alone cannot establish recovery. Compare the same two boots with the earlier TP4 reference used in release qualification. The following commands read existing measurements only.
 
