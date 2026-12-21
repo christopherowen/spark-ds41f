@@ -186,6 +186,24 @@ baseline. The promoted ring (`oneshot-ring4`) keeps one-shot collectives for
 small messages; the NCCL-only profile does not. Record a new baseline only
 after four-node serving and measurements pass and the owner accepts promotion.
 
+## Four serving nodes on a five-Spark ring
+
+[Issue #1410](https://github.com/christopherowen/spark-ds41f/issues/1410) records
+an operator's five-Spark cabling with four TP ranks. The fifth Spark forwards
+Ethernet frames between its two ConnectX-7 PCIe domains using hardware hairpin
+queues. The serving shape remains `tp4-ring`.
+
+The reported forwarding host used RoCE disabled on the forwarding ports,
+16 hairpin queues of size 8192, MTU 9000, static FDB entries and hardware-only
+`tc flower skip_sw` redirects. The adjacent peers used permanent ARP entries.
+The operator set `NCCL_IB_ECE_ENABLE=0` in the site overlay to avoid an NCCL
+ring startup stall across the hairpin hop. This observation applies to that
+site and transport. Keep the directly cabled four-node defaults unchanged.
+
+Treat the forwarding host as part of the active fabric. Schedule its reboots,
+network reconfiguration and device reloads for a maintenance window. Validate
+link health, hardware forwarding and collective progress before serving.
+
 ## When to use `PP=2` vs `TP`
 
 | Cluster size | Recommended default | When `PP=2` wins |

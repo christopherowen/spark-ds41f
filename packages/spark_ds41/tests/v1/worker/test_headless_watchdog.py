@@ -120,3 +120,72 @@ def test_remote_heartbeat_precedes_bind_and_connect(monkeypatch):
             reader.shutdown()
     finally:
         writer.shutdown()
+
+
+def test_remote_shutdown_wakes_indefinite_receive(monkeypatch):
+    from vllm.distributed.device_communicators.shm_broadcast import MessageQueue
+
+    monkeypatch.setenv("SPARK_HEADLESS_DISCONNECT_GRACE_S", "0")
+    writer = MessageQueue(n_reader=1, n_local_reader=0, connect_ip="127.0.0.1")
+    reader = MessageQueue.create_from_handle(writer.export_handle(), rank=1)
+    pending = threading.Event()
+    errors = []
+
+    def wait():
+        pending.set()
+        try:
+            reader.dequeue(indefinite=True)
+        except RuntimeError as exc:
+            errors.append(str(exc))
+
+    try:
+        writer.wait_until_ready()
+        reader.wait_until_ready()
+        thread = threading.Thread(target=wait, daemon=True)
+        thread.start()
+        assert pending.wait(timeout=2)
+        reader.shutdown()
+        thread.join(timeout=2)
+        assert not thread.is_alive()
+        assert errors == ["cancelled"]
+    finally:
+        reader.shutdown()
+        writer.shutdown()
+
+
+def test_remote_idle_and_buffered_message_before_disconnect(monkeypatch):
+    from spark_ds41.worker import headless_watchdog
+    from vllm.distributed.device_communicators.shm_broadcast import MessageQueue
+
+    fired = threading.Event()
+    original = headless_watchdog.configure_remote_socket
+
+    def short_heartbeats(sock):
+        original(sock)
+        sock.setsockopt(zmq.HEARTBEAT_IVL, 100)
+        sock.setsockopt(zmq.HEARTBEAT_TIMEOUT, 500)
+        sock.setsockopt(zmq.HEARTBEAT_TTL, 500)
+
+    monkeypatch.setattr(headless_watchdog, "configure_remote_socket", short_heartbeats)
+    monkeypatch.setattr(
+        headless_watchdog, "attach_remote_mq_watchdog",
+        lambda mq: attach_remote_mq_watchdog(
+            mq, grace_s=0.25, on_orphan=lambda _: fired.set()
+        ),
+    )
+    writer = MessageQueue(n_reader=1, n_local_reader=0, connect_ip="127.0.0.1")
+    reader = MessageQueue.create_from_handle(writer.export_handle(), rank=1)
+    try:
+        writer.wait_until_ready()
+        reader.wait_until_ready()
+        with pytest.raises(TimeoutError):
+            reader.dequeue(timeout=1.0)
+        assert not fired.is_set()
+        writer.enqueue("last")
+        assert reader.remote_socket.poll(timeout=2000)
+        writer.remote_socket.close(linger=0)
+        assert reader.dequeue(timeout=2) == "last"
+        assert fired.wait(timeout=3)
+    finally:
+        reader.shutdown()
+        writer.shutdown()

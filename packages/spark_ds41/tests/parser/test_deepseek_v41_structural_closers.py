@@ -630,3 +630,42 @@ def test_headless_parameter_recovery_and_forced_tool_choice(tokenizer, chunk) ->
         fr, fc, fcalls = _run_serving(tokenizer, forced_ids, tool_choice=tc, chunk=chunk)
         assert fr == f"Mention {S} in reasoning." and fc == ""
         assert fcalls == [("set_cfg", {"n": 11})]
+
+
+@pytest.mark.parametrize("mode", [None, "auto", "fast", "", "CHAT", 1, False, []])
+def test_explicit_invalid_thinking_mode_is_rejected(mode):
+    from vllm.tokenizers.deepseek_v41_encoding import with_thinking_mode
+
+    with pytest.raises(ValueError, match="thinking_mode"):
+        with_thinking_mode({"thinking_mode": mode})
+
+
+@pytest.mark.parametrize("mode,enabled", [("chat", False), ("thinking", True)])
+def test_explicit_thinking_mode_overrides_aliases_without_mutation(mode, enabled):
+    from vllm.tokenizers.deepseek_v41_encoding import with_thinking_mode
+
+    options = dict(thinking_mode=mode, thinking=not enabled, enable_thinking=not enabled,
+                   reasoning_effort="none")
+    original = options.copy()
+    resolved = with_thinking_mode(options)
+    assert resolved["thinking"] is enabled
+    assert resolved["enable_thinking"] is enabled
+    assert "reasoning_effort" not in resolved
+    assert options == original
+    assert with_thinking_mode({"thinking": False}) == {"thinking": False}
+
+
+@pytest.mark.parametrize("mode", ["chat", "thinking"])
+def test_prompt_and_reply_agree_on_explicit_thinking_mode(tokenizer, mode):
+    enabled = mode == "thinking"
+    controls = dict(thinking_mode=mode, thinking=not enabled, enable_thinking=not enabled)
+    prompt = tokenizer.apply_chat_template(
+        [{"role": "user", "content": "question"}],
+        tokenize=False, add_generation_prompt=True, **controls,
+    )
+    assert prompt.endswith("<think>" if enabled else "</think>")
+    parser = DeepSeekV41ParserReasoningAdapter(tokenizer, chat_template_kwargs=controls)
+    raw = "plan</think>answer" if enabled else "answer"
+    reasoning, content = parser.extract_reasoning(raw, _req())
+    assert (reasoning or "").strip() == ("plan" if enabled else "")
+    assert content.strip() == "answer"

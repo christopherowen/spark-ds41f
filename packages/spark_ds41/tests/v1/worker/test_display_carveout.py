@@ -541,3 +541,203 @@ def test_best_effort_0acum028_probe_and_drafter_heads_tracking(required, monkeyp
     root.markov_w2._drafter_mxfp4_lm_weights = (w_lm_q, w_lm_sf.view(torch.uint32), 1024, 5120)
     root.markov_w2._drafter_mxfp8_mw_weights = (w_mw_q, torch.empty(1, device="cuda"), 16)
     display_carveout.confirm_streamed_weights(root, torch.device("cuda"))
+
+
+@needs_cuda
+@pytest.mark.parametrize("compact_embedding", [True, False])
+def test_deferred_lm_head_after_compaction(required, monkeypatch, compact_embedding):
+    """TP1 promotes a packed head when it fits and verifies genuine overflow."""
+    from types import SimpleNamespace
+
+    from spark_ds41.worker.packed_bf16 import PackedBf16LmHeadMethod
+
+    # Scaled pool: limit=240 MiB, embed=128->96 MiB, lm_head=128->96 MiB,
+    # markov_w1=16 MiB, markov_w2=16->12 MiB (pre=288 > 240, post=220 <= 240).
+    pool_limit = (240 if compact_embedding else 200) << 20
+    pool_used = [0]
+
+    class _FakeCarveout:
+        def __init__(
+            self, nbytes: int, *, device_index: int = 0, cacheable: bool = True
+        ):
+            if pool_used[0] + nbytes > pool_limit:
+                raise OSError(errno.ENOMEM, "fake scanout pool full")
+            self.nbytes = nbytes
+            self.device_index = device_index
+            self.cacheable = cacheable
+            self._closed = False
+            self._buf = torch.empty(
+                (nbytes,), dtype=torch.uint8, device=f"cuda:{device_index}"
+            )
+            self.pointer = ctypes.c_ulonglong(self._buf.data_ptr())
+            pool_used[0] += nbytes
+
+        def close(self) -> None:
+            if not self._closed:
+                self._closed = True
+                pool_used[0] -= self.nbytes
+                self._buf = None
+
+        @property
+        def __cuda_array_interface__(self):
+            return {
+                "shape": (self.nbytes,),
+                "typestr": "|i1",
+                "data": (self.pointer.value, False),
+                "version": 3,
+                "strides": None,
+            }
+
+    def _fake_pack_bf16(weight: torch.Tensor, *, in_place: bool = True):
+        assert in_place
+        rows, cols = weight.shape
+        packed_cols = cols + cols // 2
+        packed_nbytes = rows * packed_cols
+        raw = weight.view(torch.uint8).reshape(-1)[:packed_nbytes].view(rows, packed_cols)
+        raw.copy_(
+            torch.arange(packed_cols, dtype=torch.uint8, device=weight.device)
+            .unsqueeze(0)
+            .expand(rows, packed_cols)
+        )
+        return SimpleNamespace(
+            values=raw,
+            exception_rows=torch.empty((0,), dtype=torch.int32, device=weight.device),
+            exception_entries=torch.empty((0,), dtype=torch.int32, device=weight.device),
+            row_offsets=torch.zeros((rows + 1,), dtype=torch.int32, device=weight.device),
+            exponent_base=120,
+            exceptions=0,
+        )
+
+    monkeypatch.setattr(display_carveout, "_Carveout", _FakeCarveout)
+    monkeypatch.setattr(display_carveout, "_MAX_TOTAL_BYTES", pool_limit)
+    monkeypatch.setattr(display_carveout, "_MIN_WEIGHT_BYTES", 16 << 20)
+    monkeypatch.setattr(display_carveout, "_probe_carveout_capacity", lambda _: pool_limit)
+    monkeypatch.setitem(
+        sys.modules,
+        "spark_ds41.tilelang.vocab",
+        SimpleNamespace(pack_bf16_weight=_fake_pack_bf16),
+    )
+
+    class _VocabModule(torch.nn.Module):
+        pass
+
+    monkeypatch.setattr(display_carveout, "VocabParallelEmbedding", _VocabModule)
+
+    method = object.__new__(PackedBf16LmHeadMethod)
+    method.tilelang = False
+
+    # The two uncompressed tables exceed either capacity.
+    model = torch.nn.Module()
+    model.embed_tokens = _VocabModule()
+    embed_data = display_carveout.allocate((16384, 4096), torch.bfloat16, "cuda:0")
+    assert embed_data is not None
+    model.embed_tokens.weight = torch.nn.Parameter(embed_data, requires_grad=False)
+    assert display_carveout.total_bytes() == 128 << 20
+
+    model.lm_head = _VocabModule()
+    with torch.device("cuda:0"):
+        method.create_weights(
+            model.lm_head,
+            input_size_per_partition=4096,
+            output_partition_sizes=[16384],
+            input_size=4096,
+            output_size=16384,
+            params_dtype=torch.bfloat16,
+        )
+    assert not display_carveout.holds(model.lm_head.weight)
+    assert getattr(model.lm_head.weight, "_display_carveout_deferred", False)
+    assert display_carveout.total_bytes() == 128 << 20
+
+    if not compact_embedding:
+        # Keep the original embedding. The compact head still exceeds the
+        # remaining capacity, but a smaller screen table must fit.
+        method.process_weights_after_loading(model.lm_head)
+        assert not display_carveout.holds(model.lm_head.weight)
+        wq = display_carveout.allocate(
+            (16384, 4096), torch.uint8, "cuda:0", optional=True, cacheable=False
+        )
+        assert wq is not None
+        model.lm_head._carveout_screen_wq = wq
+        assert display_carveout.total_bytes() == 192 << 20
+        display_carveout.confirm_streamed_weights(model, torch.device("cuda:0"))
+        model.extra_small = _VocabModule()
+        model.extra_small.weight = torch.nn.Parameter(
+            torch.empty((2048, 1024), dtype=torch.bfloat16, device="cuda:0"),
+            requires_grad=False,
+        )
+        monkeypatch.setattr(display_carveout, "_MIN_WEIGHT_BYTES", 2 << 20)
+        with pytest.raises(RuntimeError, match="extra_small.weight"):
+            display_carveout.confirm_streamed_weights(model, torch.device("cuda:0"))
+        return
+
+    # 2) embed_tokens compacts 128 -> 96 MiB, freeing 32 MiB back to the pool.
+    packed_embed = _fake_pack_bf16(model.embed_tokens.weight.data, in_place=True)
+    compacted_embed = display_carveout.compact(packed_embed.values)
+    model.embed_tokens.weight = torch.nn.Parameter(compacted_embed, requires_grad=False)
+    assert display_carveout.holds(model.embed_tokens.weight)
+    assert display_carveout.total_bytes() == 96 << 20
+
+    # 3) lm_head packs 128 -> 96 MiB and promotes into a cacheable carve-out buffer.
+    method.process_weights_after_loading(model.lm_head)
+    assert display_carveout.holds(model.lm_head.weight)
+    assert display_carveout._carveouts[-1].cacheable is True
+    assert display_carveout.total_bytes() == 192 << 20
+    expected_row = torch.arange(6144, dtype=torch.uint8, device="cuda:0")
+    assert torch.equal(model.lm_head.weight[0], expected_row)
+
+    # 4) Drafter markov_w1 (16 MiB) and markov_w2 (16 -> 12 MiB) fit directly.
+    drafter = torch.nn.Module()
+    w1_data = display_carveout.allocate((16384, 512), torch.bfloat16, "cuda:0")
+    assert w1_data is not None
+    drafter.markov_w1 = torch.nn.Embedding(16384, 512, _weight=w1_data, _freeze=True)
+    drafter.markov_w1._display_carveout_required = True
+    drafter.markov_w2 = _VocabModule()
+    with torch.device("cuda:0"):
+        method.create_weights(
+            drafter.markov_w2,
+            input_size_per_partition=512,
+            output_partition_sizes=[16384],
+            input_size=512,
+            output_size=16384,
+            params_dtype=torch.bfloat16,
+        )
+    assert display_carveout.holds(drafter.markov_w2.weight)
+    method.process_weights_after_loading(drafter.markov_w2)
+    assert display_carveout.holds(drafter.markov_w2.weight)
+    assert display_carveout.total_bytes() == 220 << 20
+    assert len(display_carveout._carveouts) == 4
+
+    # 5) Confirmation succeeds with all 4 tables held in carve-out buffers.
+    display_carveout.confirm_streamed_weights(model, torch.device("cuda:0"), drafter)
+
+
+def test_allow_deferred_respects_required_flag_and_fails_loud_on_broken_rm(
+    tables, monkeypatch
+):
+    """allow_deferred=True must stay off when _REQUIRED=False and still fail
+    loud on non-ENOMEM RM errors when _REQUIRED=True."""
+    monkeypatch.setattr(display_carveout, "_REQUIRED", False)
+    monkeypatch.setattr(display_carveout, "_RM_NODE", "/nonexistent/nvidiactl")
+    assert (
+        display_carveout.allocate(
+            (8192, 4096), torch.bfloat16, "cuda:0", allow_deferred=True
+        )
+        is None
+    )
+
+    monkeypatch.setattr(display_carveout, "_REQUIRED", True)
+    monkeypatch.setattr(
+        display_carveout,
+        "_probe_carveout_capacity",
+        lambda _idx: (_ for _ in ()).throw(
+            OSError(errno.ENOENT, "No such file or directory")
+        ),
+    )
+    # Even when exceeding _MAX_TOTAL_BYTES, a broken RM node fails loud.
+    with pytest.raises(RuntimeError, match="display carve-out cannot hold"):
+        display_carveout.allocate(
+            (display_carveout._MAX_TOTAL_BYTES + (2 << 20),),
+            torch.uint8,
+            "cuda:0",
+            allow_deferred=True,
+        )
