@@ -16,12 +16,12 @@ shape on one image; a shape changes only its cabling and its memory sizing.
 
 | Sparks | Cabling | Shape | Context | Sequences | KV per rank | Kernel | Memory saver |
 | --- | --- | --- | ---: | ---: | ---: | --- | --- |
-| 1 | none | `tp1` | 262,144 | 4 | 3.0 GiB | 64 KiB | required |
-| 2 | one cable | `tp2-direct` | 262,144 | 4 | 3.0 GiB | 64 KiB | required |
+| 1 | none | `tp1` | 1,048,576 | 4 | 1.5 GiB (+ 128 GiB NVMe) | 64 KiB | required |
+| 2 | one cable | `tp2-direct` | 1,048,576 | 8 | 3.0 GiB (+ 128 GiB NVMe) | 64 KiB | required |
 | 3 | triangle | `tp3-triangle-4k` | 262,144 | 8 | 2.2 GiB | stock 4 KiB | not needed |
-| 3 | triangle | `tp3-triangle` | 1,048,576 | 16 | 4.91 GiB | 64 KiB | required |
-| 4 | ring | `tp4-ring` | 1,048,576 | 32 | 16.5 GiB | 64 KiB | required |
-| 4 | ring (PP=2, TP=2) | `pp2-tp2-ring` | 1,048,576 | 32 | 24.0 GiB | 64 KiB | required |
+| 3 | triangle | `tp3-triangle` | 1,048,576 | 16 | 4.91 GiB (+ 64 GiB NVMe) | 64 KiB | required |
+| 4 | ring | `tp4-ring` | 1,048,576 | 32 | 16.5 GiB (+ 64 GiB NVMe) | 64 KiB | required |
+| 4 | ring (PP=2, TP=2) | `pp2-tp2-ring` | 1,048,576 | 32 | 24.0 GiB (+ 64 GiB NVMe) | 64 KiB | required |
 
 A shape is qualified for the recipe's image when the recipe names its release
 benchmark (`benchmark_reference`); `cluster start` refuses an unqualified one
@@ -39,16 +39,15 @@ qualified recipe is unchanged: `tp4-ring` requires the 64 KiB kernel and the
 memory saver.
 
 **One or two Sparks** (`tp1`, `tp2-direct`, `tp2-switched`) load cold routed experts
-from NVMe into a unified `GlobalExpertSlotPool` (`5,120` target slots + `96` graphed
-DSpark slots on `tp1`; `10,120` / `9,600` target slots per rank + resident DSpark
+from NVMe into a unified `GlobalExpertSlotPool` (`5,480` target slots + `64` graphed
+DSpark slots on `tp1`; `10,240` target slots per rank + resident DSpark
 experts on `tp2-direct` / `tp2-switched`) on demand, through a zero-copy `io_uring`
-cache under the checkout's `cache/ds41_expert_slots`. That is what lets the native
-weights fit on one or two nodes (`--memory=118g`, `3.0 GiB` KV/rank): one prose stream
-decodes at about `13.5 tok/s` on one Spark and `38.8 tok/s` on two (`33.7` switched),
-and four streams together reach about `50 tok/s` (`52.7` code) on one Spark and
-`127 tok/s` (`145` code; `115` / `132` switched) on two (each shape's release benchmark in
-[manifests/benchmarks](../manifests/benchmarks/)). They serve 262,144 tokens of
-context and four sequences.
+cache under the checkout's `cache/ds41_expert_slots`, paired with a `128 GiB`/rank
+leaf-first `SparkNVMeKVConnector` ring (`cache/ds41_kv_nvme`). That is what lets the native
+weights and full `1,048,576`-token context fit on one or two nodes (`1.5 GiB` GPU KV on `tp1`,
+`3.0 GiB` GPU KV/rank and `8` concurrent sequences on `tp2-direct` / `tp2-switched`),
+with `>= 4.0 GiB` `MemAvailable` headroom even on 4 KiB-page kernels (each shape's release
+benchmark in [manifests/benchmarks](../manifests/benchmarks/)).
 
 **The 4 KiB profile is the shortest path to a running service**: it needs no
 kernel change and no out-of-tree module. The 64 KiB profiles recover about
@@ -686,34 +685,46 @@ into a shared store under `hub/blobs`. That is why the copy above takes both
 (`v41-flash-1017` at `1bae0e1088993b9b82de08f59de5be5a34e42170`, or `v41-flash` at
 `dba1be0a40aa45a94ad051997016db3960a90277`) remain listed in `config/cluster.json`.
 
-### GLP steering file
+### Co-served model selectors (`weightless`, `lite`, and `ultra`)
 
-A profile with a `glp` block also serves a steered variant of the model under a second
-name, `deepseek-v4.1-flash-weightless` (the
-[GLP dual-serving candidate](../experiments/2026-10-28-glp-dual-serving/README.md)).
-The `spark-ds41f-1214` default recipe omits `glp` until a `1214` GLP vector is published
-and qualified (do not steer `1214` with a `1017` vector). When `glp` is configured on a
-compatible checkpoint (such as `releases/spark-ds41f-1209/cluster.json`), the block names
-a Hugging Face `repo`, its pinned `revision`, the `file` and its `sha256`, and the recipe
-renders the second served name, vLLM's `WEIGHTLESS_STEER_PATH` and `WEIGHTLESS_STEER_MODEL`,
-and a read-only mount of the file from the node's hub cache; a profile does not set those
-itself. The file is optional: when a node lacks it, `cluster start` warns, leaves the block
-out on every rank and serves `deepseek-v4.1-flash` alone. For `1017` (`spark-ds41f-1209`),
-every node needs the `GLP-27` file (544 KiB) from its public
-[repository page](https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5):
+One engine serves up to four OpenAI model names simultaneously from the single loaded
+`DeepSeek-V4.1-Flash-1214` checkpoint, with `0.0`-ULP isolation between requests in mixed
+batches:
 
-```sh
-hf download msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5 \
-  glp.deepseek-v41-flash-1017-GLP-27-L11-37-a3.5.gguf \
-  --revision 4d570926e9dd4fa7247d126072c34e249c89abd7
-```
+1. **`deepseek-v4.1-flash`** — stock `1214` weights and exact `KL = 0` target sampling.
+2. **`deepseek-v4.1-flash-weightless`** *(optional `glp` block)* — per-request GLP steering
+   using `msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40`
+   (`glp.dsv41-flash-1214-GLP-40-L1-39.gguf`, revision
+   `551591433fca0920816fa1b7508518a468fa4f03`, `alpha: 0.75`, generation defaults
+   `temperature: 0.3, top_p: 0.95`, sha256
+   `b2864d11bd33bed2eb77109e8fc3cff7c463812d772dea4f22cfbaff618b4113`):
 
-The file is 556,672 bytes, sha256
-`24e97d41a9a4f77adad78ff4cb888cb4e339eb62151dbf37a7fcd3ea30eb442e`. You can also copy
-the snapshot path and the `hub/blobs` file it links to from another node. `bin/spark doctor --live` and the launch preflight
-warn about a node whose file is missing and refuse one whose file differs, with this command, and run the
-image's own GLP reader on the head's copy, so a vector the image cannot read is
-refused before a boot ([doctor](doctor.md#glp-steering-file)).
+   ```sh
+   hf download msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40 \
+     glp.dsv41-flash-1214-GLP-40-L1-39.gguf \
+     --revision 551591433fca0920816fa1b7508518a468fa4f03
+   ```
+
+3. **`deepseek-v4.1-flash-lite`** *(built-in `lite` block; no extra download)* — low-latency
+   co-served selector configured via top-level boolean technique switches in `lite`
+   (`moe`, `relax_acceptance`, `dead_rows_tau`, `gcouple_scale`, `reasoning_effort: "low"`,
+   `thinking_token_budget: 512`, `generation_defaults: {"temperature": 0.0}`), alongside
+   `"speculative": {"draft_quantization": true}`.
+4. **`deepseek-v4.1-flash-ultra`** *(optional `lora` / `ultra` block)* — per-request rank-16
+   `TinyERC2` LoRA adapter (`JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2`, revision
+   `a239f1e9c2841664d6d1b642da9c42e88a234e41`):
+
+   ```sh
+   hf download JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2 \
+     --revision a239f1e9c2841664d6d1b642da9c42e88a234e41
+   ```
+
+`bin/spark doctor --download` fetches and verifies the checkpoint plus both optional
+artifacts (`glp` and `lora`). Both `glp` and `lora` degrade gracefully when absent: if a
+node lacks either file or an offline `--download` cannot reach it, `doctor` and
+`cluster start` emit a `WARN`, omit that optional block on every rank so ranks stay
+uniform, and serve the remaining model names; a present file whose `sha256` does not match
+the pinned digest stays a hard `ERROR` ([doctor](doctor.md#glp-steering-file)).
 
 ## 6. Image
 

@@ -1,0 +1,380 @@
+{
+ "schema_version": 1,
+ "candidate": 87,
+ "tag": "candidate-87",
+ "frozen_at": "2026-12-21",
+ "verified_at_commit": {
+  "build": "ef006ababdecd83abd3c88ece2afdcc9b1b8e253",
+  "runs": [
+   "ff816ca7d6d",
+   "ef006ababdecd83abd3c88ece2afdcc9b1b8e253",
+   "66fa9727113",
+   "77d93f51827"
+  ],
+  "serving_files_last_changed": "ef006ababdecd83abd3c88ece2afdcc9b1b8e253 (r13z12: vLLM 0001..0044, TileLang 0001..0021, SparkNet v0.9.4 + 0001..0005, packages/spark_ds41)",
+  "note": "the upstream series, lock, source manifest and container image labels are identical across build, runs, and tag; commits 0cd23f24266..77d93f51827 refine 4K-page profile sizing, host doctor/cluster UX, and documentation only"
+ },
+ "folder": "experiments/2026-12-18-tilelang-prefill",
+ "purpose": "Release candidate for DeepSeek-V4.1-Flash-1214 uniting the pure-TileLang packed-FP4 TMA prefill stack (128x384 W1/W3, zero-spill 5-band 128x256 W2 + L2 ticket combine, MXFP8 WO-A and SparseMLA) on SparkNet v0.9.4 Zero-SM DirectMesh with unpacked-FP4 M=2..15 decode kernels, lossless Coupled Gumbel-Max T>0 sampling (KL=0), four co-served isolated endpoints (stock, weightless GLP alpha=0.75, lite, ultra TinyERC2 LoRA), 8-segment SP prefill interleaving, 1M context on TP1 and TP2 via leaf-first SparkNVMeKVConnector + parallel io_uring Disk-Engram reader, and all runtime fixes from candidate-84..86 (#1417, #1419, #1420, #1421, #1425, #1436, #1456, #1457, #1466). Frozen as a public pre-release ahead of spark-ds41f-1221 promotion; spark-ds41f-1214 remains Latest until promotion.",
+ "base": {
+  "release": "spark-ds41f-1214",
+  "tag": "spark-ds41f-1214",
+  "baseline": "manifests/baselines/2026-12-14-spark-ds41f-1214.json",
+  "previous_frozen": "candidate-73"
+ },
+ "lock": {
+  "upstreams_config": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
+  "source_manifest": "experiments/2026-12-18-tilelang-prefill/source-manifest.json",
+  "vllm": {
+   "base_revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+   "patch_series": "experiments/2026-12-18-tilelang-prefill/vllm/series",
+   "patch_count": 44,
+   "patch_head": "1d2eabf5f387a5524505feb0e0aca2fde49d378e",
+   "expected_tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008",
+   "patchset_sha256": "edc3995cc29245f5c9744d90930dacf533ff039b5e020582b6553ef3d1f4e3d0"
+  },
+  "upstreams": {
+   "vllm": {
+    "revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+    "patch_series": "experiments/2026-12-18-tilelang-prefill/vllm/series",
+    "patch_head": "1d2eabf5f387a5524505feb0e0aca2fde49d378e",
+    "expected_tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008",
+    "patchset_sha256": "edc3995cc29245f5c9744d90930dacf533ff039b5e020582b6553ef3d1f4e3d0",
+    "patch_count": 44
+   },
+   "vllm_base_image": {
+    "tag": "cu135-nightly-f07ca06331e194be6b7ef56504f38a0f258535ee",
+    "recorded_base_digest": "sha256:3b2e7471d4c251342621a6bb03a58854cf66f5a596d04490a759485262d3b816"
+   },
+   "spark_ds41": {
+    "path": "packages/spark_ds41",
+    "version": "0.1.0",
+    "expected_tree": "52cdb5433360d3c73891611b2534dd114f3f1d000a28fce19bd2c3022c2d656f"
+   },
+   "nccl": {
+    "revision": "12df1a11afad322be5a204a2db890161cbf8131d",
+    "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-83/nccl/series",
+    "patch_count": 4,
+    "patch_head": "cf042e6608b67dde9f22d5893879a54b33639c03",
+    "expected_tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+    "patchset_sha256": "8a0945cfda5744d064bbfcefbd75647c2435fdd782f6d46a29bf16d3492eaa3e"
+   },
+   "flashinfer": {
+    "version": "0.7.6.post1"
+   },
+   "cutlass_dsl": {
+    "version": "4.8.0"
+   },
+   "cuda_toolkit": {
+    "version": "13.5.79"
+   },
+   "model": {
+    "repository": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "revision": "8108c1f477ea07125394e8be834696f6f9b13cfe"
+   },
+   "tilelang": {
+    "revision": "640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
+    "version": "0.1.16+snapshot.1e7d47837dc5bf181377bfacafa17f873293ffd0",
+    "patch_series": "experiments/2026-12-18-tilelang-prefill/tilelang/series",
+    "patch_count": 21,
+    "patch_head": "a68050d3c5ebde2ac4645f637e186323ae8bf781",
+    "expected_tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
+    "patchset_sha256": "d3e7b69311e62eb6dbdef64306b0640fbee87aa40e5dcb3e903d795bf6b6116e"
+   },
+   "sparknet": {
+    "revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
+    "version": "0.9.4",
+    "patch_series": "experiments/2026-12-18-tilelang-prefill/sparknet/series",
+    "patch_count": 5,
+    "patch_head": "30c876bbd0403f310c86e67d082d5c5c52836a13",
+    "expected_tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
+    "patchset_sha256": "1b20319ae609ad306dd2879aa94974a1cec866554070bd658e5cacbb67dd8ba3"
+   }
+  }
+ },
+ "image": {
+  "tag": "spark-ds41f:exp-tilelang-prefill-r13z12",
+  "id": "sha256:14dee1a10d90919aa2122eb40a3e0071f9f5f25a4a13031f9ea5b11fdf43ee67",
+  "vllm_tree_label": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008",
+  "spark_ds41_tree_label": "52cdb5433360d3c73891611b2534dd114f3f1d000a28fce19bd2c3022c2d656f",
+  "tilelang_tree_label": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
+  "sparknet_tree_label": "252987a9963576dc3f83dd6deb49fadb2b75361b",
+  "nccl_tree_label": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+  "layers": 53,
+  "built_on": "dgx1",
+  "created": "2026-12-21T05:34:56Z",
+  "testbeds": {
+   "tp4-ring": {
+    "nodes": "dgx1..dgx4",
+    "id": "sha256:14dee1a10d90919aa2122eb40a3e0071f9f5f25a4a13031f9ea5b11fdf43ee67",
+    "copied": "distributed identically across dgx1..dgx4 over 200 GbE ring (53 RootFS layers verified)"
+   },
+   "switched": {
+    "nodes": "spark-0009..spark-0016",
+    "id": "sha256:14dee1a10d90919aa2122eb40a3e0071f9f5f25a4a13031f9ea5b11fdf43ee67",
+    "copied": "distributed identically across all 8 switched Sparks spark-0009..spark-0016"
+   }
+  }
+ },
+ "release_tests": {
+  "node": "spark-0016",
+  "image": "sha256:14dee1a10d90919aa2122eb40a3e0071f9f5f25a4a13031f9ea5b11fdf43ee67",
+  "passed": 14223,
+  "skipped": 658,
+  "failed": 1,
+  "files": 230,
+  "spark_ds41_gpu_tests": {
+   "node": "dgx1",
+   "passed": 211,
+   "failed": 0
+  },
+  "note": "0 batch_variant and 0 bits_unequal findings across all 230 gate files; single mock-stub failure in test_engram_vision_timeout.py::test_prepare_inputs_embeds_suspends_timeout_and_syncs_for_vision (synthetic __new__ stub omits state.ced_state = None; both live GPU reader tests in the same file passed)"
+ },
+ "linux_unit_tests": {
+  "passed": 1130,
+  "skipped": 2,
+  "failed": 0
+ },
+ "shapes": [
+  {
+   "shape": "tp4-ring",
+   "profile": "experiments/2026-12-18-tilelang-prefill/tp4.json",
+   "dev_profile": "experiments/2026-12-18-tilelang-prefill/tp4-dev.json",
+   "verified": true,
+   "testbed": "tp4-ring",
+   "nodes": "dgx1..dgx4",
+   "gate_hashes": {
+    "logprobs": {
+     "reference": "7b4a6554e315fd92bba9e77981426dc16cddf35712447911e6445b302dce947f",
+     "long": "d388b849e846c296e69191228ebac61b3ade2ad4b7cfb32d8a62b6cc631e6d98"
+    },
+    "text": {
+     "reference": "3a73fccb642e7dbeda5f917ba266e114bc484c489e13c86e2a03db183cad4d16",
+     "long": "5ec2e7f66f7da6a0c201007fa0b9bcb352ce474586e5bf081f038511a5e546b2"
+    }
+   },
+   "tool_gate": "60/60 strict PASS on stock deepseek-v4.1-flash across T=0.0/0.3/1.0 (0 derailments, 0 DSML leaks); 0 derailments and 0 DSML leaks on deepseek-v4.1-flash-weightless (alpha=0.75)",
+   "note": "0/0 wide temperature-0 determinism across all 6 scenarios; 0.0-ULP 4-endpoint concurrent batch isolation (stock, weightless, lite, ultra); 2 boots measured across single-stream, sampled, c32, and release suites",
+   "receipt": "experiments/2026-12-18-tilelang-prefill/README.md"
+  },
+  {
+   "shape": "tp4-switched",
+   "profile": "experiments/2026-12-18-tilelang-prefill/tp4-switched.json",
+   "dev_profile": "experiments/2026-12-18-tilelang-prefill/tp4-switched-dev.json",
+   "verified": true,
+   "testbed": "tp4-switched",
+   "nodes": "spark-0009..spark-0012",
+   "note": "byte-identical release model step outputs_sha256 (edcd1f66a2b7...) to tp4-ring (rank1_fraction=1.0, perplexity=1.2805); 2 boots measured across single-stream, sampled, c32, and release suites (1M prefill 13,632 tok/s)",
+   "receipt": "experiments/2026-12-18-tilelang-prefill/README.md"
+  },
+  {
+   "shape": "tp3-switched",
+   "profile": "experiments/2026-12-18-tilelang-prefill/tp3-switched.json",
+   "dev_profile": "experiments/2026-12-18-tilelang-prefill/tp3-switched-dev.json",
+   "verified": true,
+   "testbed": "tp3-switched",
+   "nodes": "spark-0013..spark-0015",
+   "note": "verified single-stream (66.99 tok/s), sampled, and 1M prefill (9,295 tok/s) on 4 KiB-page switched hosts; KV pool sized to 3.75 GiB + 64 GiB NVMe KV offload",
+   "receipt": "experiments/2026-12-18-tilelang-prefill/README.md"
+  },
+  {
+   "shape": "tp2-switched",
+   "profile": "experiments/2026-12-18-tilelang-prefill/tp2-switched.json",
+   "dev_profile": "experiments/2026-12-18-tilelang-prefill/tp2-switched-dev.json",
+   "verified": true,
+   "testbed": "tp2-switched",
+   "nodes": "spark-0013..spark-0014",
+   "note": "verified 1M context (128 GiB/rank SparkNVMeKVConnector, 10,240 GlobalExpertSlotPool slots/rank, 8 sequences) with quality 5/5, decode, sampled, and 131K segmented SP prefill (4,549 tok/s) on 4 KiB pages",
+   "receipt": "experiments/2026-12-18-tilelang-prefill/README.md"
+  },
+  {
+   "shape": "tp1",
+   "profile": "experiments/2026-12-18-tilelang-prefill/tp1.json",
+   "dev_profile": "experiments/2026-12-18-tilelang-prefill/tp1-dev.json",
+   "verified": true,
+   "testbed": "tp1",
+   "nodes": "spark-0015, spark-0016",
+   "note": "verified 1M context (128 GiB SparkNVMeKVConnector, 5,480 GlobalExpertSlotPool slots, 4 co-served endpoints) across 2 boots with quality 5/5, decode, sampled, and 131K prefill (2,971 tok/s) on 4 KiB pages",
+   "receipt": "experiments/2026-12-18-tilelang-prefill/README.md"
+  },
+  {
+   "shape": "tp2-direct",
+   "profile": "experiments/2026-12-18-tilelang-prefill/tp2-direct.json",
+   "dev_profile": "experiments/2026-12-18-tilelang-prefill/tp2-direct-dev.json",
+   "verified": false,
+   "note": "configuration provided (1M context, 10,240 slots/rank, 128 GiB/rank SparkNVMeKVConnector); local DGX measurement queued for spark-ds41f-1221 promotion"
+  },
+  {
+   "shape": "pp2-tp2-ring",
+   "profile": "experiments/2026-12-18-tilelang-prefill/pp2-tp2-ring.json",
+   "dev_profile": "experiments/2026-12-18-tilelang-prefill/pp2-tp2-ring-dev.json",
+   "verified": false,
+   "note": "configuration provided (VLLM_DISABLE_PYNCCL=0 for inter-stage PPTransport, prefill_layer_segments disabled); local DGX measurement queued for spark-ds41f-1221 promotion"
+  },
+  {
+   "shape": "tp3-triangle",
+   "profile": "experiments/2026-12-18-tilelang-prefill/tp3-triangle.json",
+   "dev_profile": "experiments/2026-12-18-tilelang-prefill/tp3-triangle-dev.json",
+   "verified": false,
+   "note": "configuration provided; requires physical DGX recabling from 4-node ring to 3-node triangle"
+  },
+  {
+   "shape": "tp3-triangle-4k",
+   "profile": "experiments/2026-12-18-tilelang-prefill/tp3-triangle-4k.json",
+   "dev_profile": "experiments/2026-12-18-tilelang-prefill/tp3-triangle-4k-dev.json",
+   "verified": false,
+   "note": "configuration provided; requires physical DGX recabling to 3-node triangle on 4 KiB-page kernel"
+  },
+  {
+   "shape": "tp5-switched",
+   "profile": "experiments/2026-12-18-tilelang-prefill/tp5-switched.json",
+   "dev_profile": "experiments/2026-12-18-tilelang-prefill/tp5-switched-dev.json",
+   "verified": false,
+   "note": "configuration provided; doctor preflight clean"
+  },
+  {
+   "shape": "tp6-switched",
+   "profile": "experiments/2026-12-18-tilelang-prefill/tp6-switched.json",
+   "dev_profile": "experiments/2026-12-18-tilelang-prefill/tp6-switched-dev.json",
+   "verified": false,
+   "note": "configuration provided (device Engram with unconditional needs_engram_lookback fix); doctor preflight clean"
+  },
+  {
+   "shape": "tp7-switched",
+   "profile": "experiments/2026-12-18-tilelang-prefill/tp7-switched.json",
+   "dev_profile": "experiments/2026-12-18-tilelang-prefill/tp7-switched-dev.json",
+   "verified": false,
+   "note": "configuration provided (device Engram); doctor preflight clean"
+  },
+  {
+   "shape": "tp8-switched",
+   "profile": "experiments/2026-12-18-tilelang-prefill/tp8-switched.json",
+   "dev_profile": "experiments/2026-12-18-tilelang-prefill/tp8-switched-dev.json",
+   "verified": false,
+   "note": "configuration provided (device Engram); doctor preflight clean"
+  },
+  {
+   "shape": "pp2-tp2-switched",
+   "profile": "experiments/2026-12-18-tilelang-prefill/pp2-tp2-switched.json",
+   "dev_profile": "experiments/2026-12-18-tilelang-prefill/pp2-tp2-switched-dev.json",
+   "verified": false,
+   "note": "configuration provided (oneshot-switched + VLLM_PP_SPARKNET_P2P=1, preflight clean)"
+  },
+  {
+   "shape": "pp2-tp3-switched",
+   "profile": "experiments/2026-12-18-tilelang-prefill/pp2-tp3-switched.json",
+   "dev_profile": "experiments/2026-12-18-tilelang-prefill/pp2-tp3-switched-dev.json",
+   "verified": false,
+   "note": "configuration provided (oneshot-switched + VLLM_PP_SPARKNET_P2P=1, preflight clean)"
+  },
+  {
+   "shape": "pp2-tp4-switched",
+   "profile": "experiments/2026-12-18-tilelang-prefill/pp2-tp4-switched.json",
+   "dev_profile": "experiments/2026-12-18-tilelang-prefill/pp2-tp4-switched-dev.json",
+   "verified": false,
+   "note": "configuration provided (oneshot-switched + VLLM_PP_SPARKNET_P2P=1, preflight clean)"
+  }
+ ],
+ "changes_since_1214": {
+  "included": [
+   {
+    "id": "TileLang 0014..0021 + Pure-TileLang Prefill & Unpacked-FP4 Decode",
+    "summary": "SM120 packed-FP4 SMEM TMA support in TileLang (128x384 W1/W3 tall_gate_up, zero-spill 5-band 128x256 W2 + L2 ticket combine, MXFP8 WO-A and SparseMLA) paired with unpacked-FP4 SMEM (packed_b=False) across M=2..15 1-bit decode kernels (W13, W2, Mega)"
+   },
+   {
+    "id": "SparkNet v0.9.4 + 0001..0005",
+    "summary": "Zero-SM DirectMesh collectives (VLLM_DISABLE_PYNCCL=1 on TP1..TP8; VLLM_DISABLE_PYNCCL=0 retained on PP=2 for inter-stage PPTransport), capture-invariant direct RDMA handle, single-CTA system fence, and 128ns poll backoff"
+   },
+   {
+    "id": "Lossless Coupled Gumbel-Max & Speculative Draft Quantization",
+    "summary": "KL=0 coupled uniform Gumbel-Max verification (scale=1.0, relax=False, Cauchy-Schwarz W_q CERT=2 screening) on stock T>0 sampling and configurable speculative.draft_quantization"
+   },
+   {
+    "id": "Four Co-Served Endpoints (stock, weightless, lite, ultra)",
+    "summary": "0.0-ULP batch-isolated co-serving of stock deepseek-v4.1-flash, deepseek-v4.1-flash-weightless (1214 msuiche GLP-L40 at alpha=0.75, T=0.3/top_p=0.95), deepseek-v4.1-flash-lite (boolean technique switches, reasoning_effort=low, 512-token thinking budget), and deepseek-v4.1-flash-ultra (1214 TinyERC2 rank-16 LoRA)"
+   },
+   {
+    "id": "8-Segment SP Prefill Interleaving & Leaf-First NVMe KV Offload (1M on TP1/TP2)",
+    "summary": "Layer-boundary SP prefill preemption ([2,5,8,11,14,17,20], max_interleave_steps=1) cutting 131K concurrent TTFT/stall p90 by 63..80%, plus leaf-first SparkNVMeKVConnector (64 GiB/rank on TP3..TP8, 128 GiB/rank enabling 1,048,576-token context on TP1 at 5,480 slots and TP2 at 10,240 slots/rank) and parallel multi-stream io_uring Disk-Engram reader"
+   },
+   {
+    "id": "PRs & Issues (#1417, #1419, #1420, #1421, #1425, #1436, #1456, #1457, #1466)",
+    "summary": "ZMTP heartbeats (#1417), 3-part Disk-Engram multimodal timeout suspension (#1419), two-tier BOS-cosine secondary sink gate (#1420), bounded silent DSML parser buffering (#1421), incremental DSML JSON streaming (#1425), greedy loop fix (#1436), release-test 0-pass guard (#1456), DeepSeek V4.1 thinking_mode (#1457), and device-Engram lookback gather fix"
+   }
+  ],
+  "dropped": []
+ },
+ "over_under": {
+  "tp4-ring": {
+   "against": "spark-ds41f-1209 (retained by spark-ds41f-1214)",
+   "prefill_131k_tok_s": {
+    "1209": 9901,
+    "candidate_87": 15203,
+    "change_pct": 53.55,
+    "verdict": "better"
+   },
+   "prefill_1m_tok_s": {
+    "1209": 9670,
+    "candidate_87": 14262,
+    "change_pct": 47.49,
+    "verdict": "better"
+   },
+   "single_stream_c1_tok_s": {
+    "1209_1017_weights": 90.06,
+    "candidate_87_1214_weights": "90.05-90.54 (91.33 p50)",
+    "verdict": "parity/better on 1214 weights"
+   },
+   "sampled_t1_c1_tok_s": {
+    "1209_1017_weights": 84.7,
+    "candidate_87_1214_weights": 85.89,
+    "verdict": "better (Coupled Gumbel-Max KL=0)"
+   },
+   "stall_3_probe_ttft_p50_s": {
+    "1209": 1.57,
+    "candidate_87": 0.58,
+    "change_pct": -63.06,
+    "verdict": "better"
+   },
+   "stall_31_p90_s": {
+    "1209": 1.692,
+    "candidate_87": 0.401,
+    "change_pct": -76.3,
+    "verdict": "better"
+   }
+  },
+  "tp4-switched": {
+   "against": "spark-ds41f-1209 (retained by spark-ds41f-1214)",
+   "prefill_131k_tok_s": {
+    "1209": 9256,
+    "candidate_87": 14405,
+    "change_pct": 55.63,
+    "verdict": "better"
+   },
+   "prefill_1m_tok_s": {
+    "1209": 9058,
+    "candidate_87": 13632,
+    "change_pct": 50.5,
+    "verdict": "better"
+   },
+   "stall_23_probe_ttft_p50_s": {
+    "candidate_87": 0.862,
+    "verdict": "better"
+   }
+  }
+ },
+ "known_issues": [
+  "Switched 5..8-node and PP=2 switched shapes (tp5..tp8-switched, pp2-tp2..tp4-switched) passed doctor preflight clean with distributed image sha256:14dee1a10d90... before the switched cluster reservation window closed; live measurements remain queued for switched testers.",
+  "Local DGX benchmarks for tp2-direct and pp2-tp2-ring are completing ahead of spark-ds41f-1221 promotion; tp3-triangle and tp3-triangle-4k require physical DGX recabling from 4-node ring to 3-node triangle.",
+  "In test_engram_vision_timeout.py, unit test test_prepare_inputs_embeds_suspends_timeout_and_syncs_for_vision constructs DeepseekV41ModelState via __new__ without initializing state.ced_state = None; both live GPU reader tests in the same file pass."
+ ],
+ "receipts": {
+  "candidate_readme": "experiments/2026-12-18-tilelang-prefill/README.md",
+  "upstreams_lock": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
+  "source_manifest": "experiments/2026-12-18-tilelang-prefill/source-manifest.json",
+  "lite_selector": "experiments/2026-12-20-lite-model-selector/README.md",
+  "ultra_selector": "experiments/2026-12-20-ultra-model-selector/README.md",
+  "tp1_tp2_1m_prefill": "experiments/2026-12-20-tp1-tp2-1m-kv-prefill/README.md",
+  "glp_1214_tuning": "experiments/2026-12-15-glp-1214-tuning/README.md",
+  "layer_preemption": "experiments/2026-12-15-layer-preemption/README.md"
+ }
+}

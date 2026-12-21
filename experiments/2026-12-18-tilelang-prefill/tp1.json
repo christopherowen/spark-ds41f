@@ -1,7 +1,7 @@
 {
   "notes": "Pure-TileLang stack r13 on tp1 (dgx4 or Spaceport sp8): 1M-context (1,048,576 tokens) 4-stream profile, local single-node transport, dyn-draft7 (5<->7), page-aligned 4K prefill (mnbt=4128, lptt=4096), 1.50 GiB GPU KV + 128 GiB leaf-first NVMe KV ring, ced.prefix_extend, weightless+lite+ultra selectors, c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=5480, dspark_slots=64, half_life=128, lookahead_topk=4, prefill_protect_rows=32, c86 adaptive verification.",
   "extends": {
-    "config": "config/cluster.json",
+    "config": "releases/spark-ds41f-1214/cluster.json",
     "shape": "tp1"
   },
   "set": {

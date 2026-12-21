@@ -1,7 +1,7 @@
 {
   "notes": "Pure-TileLang stack r13 on tp2-switched (Spaceports sp5..sp6): 1M-context (1,048,576 tokens) 8-stream profile, fail-closed SparkNet RoCE-only (VLLM_DISABLE_PYNCCL=1, 320 MiB DirectMesh, 16 MiB max collective), dyn-draft7 (5<->7), page-aligned 16K prefill (mnbt=16448, lptt=16384), 3.00 GiB/rank GPU KV + 128 GiB/rank leaf-first NVMe KV ring, ced.prefix_extend, weightless+lite+ultra selectors, c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=10240, half_life=128, lookahead_topk=4, prefill_protect_rows=64, c86 adaptive verification.",
   "extends": {
-    "config": "config/cluster.json",
+    "config": "releases/spark-ds41f-1214/cluster.json",
     "shape": "tp2-switched"
   },
   "set": {

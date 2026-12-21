@@ -1,7 +1,7 @@
 {
   "notes": "Pure-TileLang stack r13 on tp4-ring (dgx1..dgx4): fail-closed SparkNet RoCE-only (DirectMesh 544 MiB, VLLM_DISABLE_PYNCCL=1, 16 MiB max collective), drafts=5, page-aligned 18K prefill (mnbt=18624, lptt=18432), 64 GiB spark_nvme KV offload, two-tier BOS-cosine sink gate, ced.prefix_extend, weightless+lite+ultra selectors.",
   "extends": {
-    "config": "config/cluster.json",
+    "config": "releases/spark-ds41f-1214/cluster.json",
     "shape": "tp4-ring"
   },
   "set": {
