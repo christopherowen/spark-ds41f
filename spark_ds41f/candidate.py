@@ -1782,12 +1782,18 @@ def resolve_entries(ssh: Ssh, testbed: Testbed, reference: str) -> list[Entry]:
 def command_verdicts(args: argparse.Namespace, ssh: Ssh | None = None) -> int:
     ssh = ssh or Ssh()
     testbed = testbeds_of([args.testbed])[0]
+    from .qualification import verdict_problems
+
     entries = resolve_entries(ssh, testbed, args.reference)
+    failed = False
     for entry in entries:
         run = entry.spec.get("run", "?")
+        if entry.state != "done":
+            failed = True
         segments = read_segments(ssh, testbed, entry.name)
         say(f"== {entry.name} ({entry.state}), run {run}")
         if not segments:
+            failed = True
             say(f"  no window-log segment under {LAB}/*.log (was it run by the queue?)")
             continue
         lines = [line for segment in segments for line in segment.lines]
@@ -1796,9 +1802,22 @@ def command_verdicts(args: argparse.Namespace, ssh: Ssh | None = None) -> int:
         for number, ending in tracebacks(lines):
             say(f"  traceback at segment line {number}: {ending[:200]}")
         blocks = verdict_blocks(lines)
+        expected = set()
+        for job in entry.spec.get("jobs", []):
+            suites = job.get("suite") or []
+            expected.update([suites] if isinstance(suites, str) else suites)
+        missing = expected.difference(suite for suite, _ in blocks)
+        if missing:
+            failed = True
+            say(f"  missing verdicts for {', '.join(sorted(missing))}")
         if not blocks:
+            failed = True
             say("  no verdict block (a job without a suite table, or one that has not reached its table)")
+        if any(line.startswith(("Qualification failed.", "Report only.")) for line in lines):
+            failed = True
         for suite, block in blocks:
+            if verdict_problems(block):
+                failed = True
             say("")
             say(f"[{suite or 'table'}]")
             for line in block:
@@ -1812,7 +1831,7 @@ def command_verdicts(args: argparse.Namespace, ssh: Ssh | None = None) -> int:
         for line in ready_comparison(arms):
             say(line)
         say("")
-    return 0
+    return int(failed)
 
 
 # ---------------------------------------------------------------- receipts
@@ -2531,7 +2550,7 @@ def add_parser(commands) -> None:
                       help="text hashes (reference_text_sha256/long_text_sha256)")
     gate.set_defaults(func=guarded(command_gate))
 
-    verdicts = sub.add_parser("verdicts", help="each table's verdict block and arm headlines, from the window log")
+    verdicts = sub.add_parser("verdicts", help="show each verdict block and fail on incomplete or worse results")
     verdicts.add_argument("testbed", choices=sorted(TESTBEDS))
     verdicts.add_argument("reference", metavar="run|queue-entry")
     verdicts.set_defaults(func=guarded(command_verdicts))

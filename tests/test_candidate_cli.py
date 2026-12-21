@@ -349,6 +349,19 @@ class VerdictsTest(unittest.TestCase):
         self.assertTrue(segments[0].lines[-1].endswith(f"QUEUE job {self.screen} done"))
         self.assertNotIn("candidate-51-candidate-tp4.json started", "\n".join(segments[0].lines))
 
+    def test_verdict_status_propagates_missing_and_worse_results(self):
+        args = argparse.Namespace(testbed="tp4-switched", reference=self.screen)
+        entry = candidate.Entry("done", self.screen, self.spec)
+        for verdict, expected in [("same", 0), ("better", 0), ("worse", 1), ("", 1)]:
+            lines = ["verdicts: base -> candidate",
+                     f"c16: output tok/s  -1.11%  0.23%  +0.17%  -  0.40%  {verdict}",
+                     "", "suite screen (abc)"] if verdict else []
+            segment = argparse.Namespace(log="log", start=1, end=4, lines=lines)
+            with unittest.mock.patch.object(candidate, "resolve_entries", return_value=[entry]), \
+                    unittest.mock.patch.object(candidate, "read_segments", return_value=[segment]):
+                code, out = quiet(candidate.command_verdicts, args, ssh=object())
+            self.assertEqual(code, expected, out)
+
     def test_verdict_block_ends_at_the_blank_line(self):
         lines = candidate.cut_segments(self.text, self.screen)[0].lines
         blocks = candidate.verdict_blocks(lines)

@@ -795,7 +795,7 @@ class PlanProblemsTest(unittest.TestCase):
                           "--label", "cand"])
         self.assertEqual(benches[1]["argv"][-2:], ["--corpus", "results/private/suites/s/cand/model.json.gz"])
         self.assertEqual(benches[0]["telemetry_out"], "results/private/determinism/s/suite-cand")
-        self.assertEqual(steps[-1]["argv"], ["scripts/sonar_table.py", "s", "cand", "base"])
+        self.assertEqual(steps[-1]["argv"], ["scripts/sonar_table.py", "--report-only", "s", "cand", "base"])
         self.assertTrue(all("fail_on_suite_error" not in step for step in benches))
         spec["jobs"][0]["fail_on_suite_error"] = True
         required = [step for step in lab.plan(spec) if step["kind"] == "cli"]

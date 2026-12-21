@@ -1298,6 +1298,9 @@ def suite_steps(spec: dict, job: dict, arms: list[dict]) -> list[dict]:
                 again = job["reference_repeat"] if name == suites[0] else f"{job['reference_repeat']}-{name}"
                 table["argv"][1:1] = ["--reference-repeat", again]
                 table["reference_repeat"] = again
+        elif len(labels) < 3 and not name.startswith("release"):
+            # A single arm or a two-arm exploratory comparison has no repeat.
+            table["argv"].insert(1, "--report-only")
         steps.append(table)
     return steps
 
@@ -2324,6 +2327,7 @@ def execute(spec: dict, dry: bool, keep_open: bool, close_on_failure: bool = Tru
     validated = False
     restart = False
     booted = None  # the arm serving now: its container is the one sampled and whose logs are kept
+    failed_tables = []
     failed_points = []  # agentx points that failed; the job goes on to the next point's boot
     for step in steps:
         hold = read_hold()
@@ -2458,8 +2462,13 @@ def execute(spec: dict, dry: bool, keep_open: bool, close_on_failure: bool = Tru
                 save_curves(step)
             elif step["kind"] == "table":
                 if (ROOT / step["argv"][0]).exists():
-                    run_script(step)
+                    code = run_script(step)
+                    if code and step["argv"][0] == "scripts/sonar_table.py":
+                        # Keep all companion tables even if the first one fails.
+                        failed_tables.append(step["out"])
                     table = (ROOT / step["out"]).read_text()
+                elif step["argv"][0] == "scripts/sonar_table.py":
+                    raise FileNotFoundError(step["argv"][0])
                 else:  # an experiment without tables_arms.py: each workload's summary line per arm
                     table = summary_lines(step.get("summaries", []))
                     (ROOT / step["out"]).parent.mkdir(parents=True, exist_ok=True)
@@ -2502,6 +2511,8 @@ def execute(spec: dict, dry: bool, keep_open: bool, close_on_failure: bool = Tru
             break
     stop_beating.set()
     beater.join()
+    if failed_tables and not failed:
+        failed = f"suite qualification failed in {', '.join(failed_tables)}"
     if failed_points and not failed:
         failed = f"agentx points failed: {', '.join(failed_points)}"
     if restart:

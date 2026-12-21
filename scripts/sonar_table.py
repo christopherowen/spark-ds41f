@@ -2,7 +2,11 @@
 """The lab table for a suite job: Sonar's verdict table over its arms' suite runs.
 
 usage: scripts/sonar_table.py [--suites-dir DIR] [--reference-repeat LABEL | --no-reference-repeat]
-                              RUN LABEL [LABEL...]
+                              [--report-only] RUN LABEL [LABEL...]
+
+Qualification requires distinct boots of the same candidate and complete
+evidence. The command exits nonzero for missing or worse headline verdicts.
+Use --report-only for exploratory comparisons.
 
 Arms run candidate first (heat soak), then the reference, then the candidate again. With
 two or more arms, the second arm is the reference: it is compared against every other arm,
@@ -32,7 +36,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from spark_ds41f import sonar  # noqa: E402
+from spark_ds41f import qualification, sonar  # noqa: E402
 
 # The 95% bound of one boot against another, in % (1.96 x the sd of A/A changes), by
 # suite step: the "X -> X-again" pairs of 2026-10-15 to 10-25 (release, single-stream and
@@ -178,6 +182,14 @@ def name(label: str) -> str:
     return f"{Path(label).name} (recorded)" if is_recorded(label) else label
 
 
+def display_names(labels: list[str], second: str | None) -> dict[str, str]:
+    """Sonar keys accounting by display name. Preserve every distinct run."""
+    runs = list(dict.fromkeys(labels + ([second] if second else [])))
+    short = [name(label) for label in runs]
+    return {label: (name(label) if short.count(name(label)) == 1 else label)
+            for label in runs}
+
+
 def suite_index(path: str) -> dict | None:
     try:
         return json.loads((Path(path) / "suite.json").read_text())
@@ -248,31 +260,73 @@ def verdicts(run: str, labels: list[str], suites_dir: Path | None = None, repeat
     at = lambda label: directory(run, label, suites_dir)
     floors, note = floors_for(suite_index(at(labels[0])) or {})
     second, warning = resolved_repeat(run, labels, suites_dir, repeat_of_reference, average_reference)
-    text = verdict.verdicts([at(label) for label in labels], [name(label) for label in labels], floors,
+    names = display_names(labels, second)
+    text = verdict.verdicts([at(label) for label in labels], [names[label] for label in labels], floors,
                             main.compare_results, main.read_json,
-                            reference_repeat=(at(second), name(second)) if second else None, floors_note=note)
+                            reference_repeat=(at(second), names[second]) if second else None, floors_note=note)
     if warning:
         text = text.replace("\n", f"\n{warning}\n", 1)
     return text
 
 
 def table(run: str, labels: list[str], suites_dir: Path | None = None, repeat_of_reference: str | None = None,
-          average_reference: bool = True) -> None:
-    """The whole table: verdicts, rows a step, and every pair's comparison."""
+          average_reference: bool = True, *, report_only: bool = False) -> list[str]:
+    """Print the entire comparison before returning any qualification failures."""
     main = sonar.module("sonar.__main__")
     verdict = sonar.module("sonar.verdict")
     at = lambda label: directory(run, label, suites_dir)
     floors, note = floors_for(suite_index(at(labels[0])) or {}) if labels else ({}, None)
     second, warning = resolved_repeat(run, labels, suites_dir, repeat_of_reference, average_reference)
-    verdict.table([at(label) for label in labels], [name(label) for label in labels], floors,
-                  main.compare_results, main.read_json, main.main,
-                  reference_repeat=(at(second), name(second)) if second else None, floors_note=note, warning=warning)
+    names = display_names(labels, second)
+    block = []
+
+    def emit(text, **kwargs):
+        if text.startswith("verdicts:"):
+            block.extend(text.splitlines())
+        print(text, **kwargs)
+
+    verdict.table([at(label) for label in labels], [names[label] for label in labels], floors,
+                  main.compare_results, main.read_json, main.main, emit=emit,
+                  reference_repeat=(at(second), names[second]) if second else None, floors_note=note, warning=warning)
+    if report_only:
+        print("Report only. No release qualification.")
+        return []
+    if len(labels) < 3:
+        return ["qualification requires a candidate, a reference and a repeat boot"]
+    problems = [warning] if warning else []
+    if repeat_of_reference and second != repeat_of_reference:
+        problems.append("could not use the requested reference repeat")
+    runs = [*labels, *([second] if second and second not in labels else [])]
+    if len({Path(at(label)).resolve() for label in runs}) != len(runs):
+        problems.append("duplicate run directories")
+    indexes = {label: suite_index(at(label)) for label in runs}
+    for label, index in indexes.items():
+        if not index:
+            problems.append(f"{label} missing suite.json")
+    if any(not index for index in indexes.values()):
+        return problems
+    candidate = indexes[labels[0]]
+    definition = candidate["suite"]
+    digest = sonar.module("suite").digest(definition)
+    for label, index in indexes.items():
+        if index["suite"] != definition:
+            problems.append(f"{label} suite definition differs")
+        recorded = is_recorded(label) and label in (labels[1], second)
+        problems.extend(f"{label} {error}" for error in qualification.receipt_problems(
+            Path(at(label)), index, digest, recorded_reference=recorded))
+    problems.extend(qualification.repeat_problems(candidate, indexes[labels[-1]], "candidate"))
+    if second:
+        problems.extend(qualification.repeat_problems(indexes[labels[1]], indexes[second], "reference"))
+    problems.extend(qualification.verdict_problems(block, definition["steps"], floors))
+    return problems
 
 
 def parse(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("run")
-    parser.add_argument("labels", nargs="*")
+    parser.add_argument("labels", nargs="+")
+    parser.add_argument("--report-only", action="store_true",
+                        help="exploratory report without a qualification verdict")
     parser.add_argument("--suites-dir", type=Path,
                         help="where RUN/LABEL suite runs live (default results/private/suites); for re-reading receipts")
     group = parser.add_mutually_exclusive_group()
@@ -286,4 +340,12 @@ if __name__ == "__main__":
     args = parse(sys.argv[1:])
     import os
     os.environ.update(sonar.environment())
-    table(args.run, args.labels, args.suites_dir, args.reference_repeat, not args.no_reference_repeat)
+    errors = table(args.run, args.labels, args.suites_dir, args.reference_repeat,
+                   not args.no_reference_repeat, report_only=args.report_only)
+    sys.stdout.flush()
+    if errors:
+        for error in errors:
+            print(f"Qualification failed. {error}", file=sys.stderr)
+        raise SystemExit(1)
+    if not args.report_only:
+        print("Qualification passed.")
