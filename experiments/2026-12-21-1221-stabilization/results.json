@@ -1,0 +1,26 @@
+{
+  "status": "unmeasured",
+  "runs": [],
+  "memory_observations": [],
+  "configuration_checks": {
+    "initial": [
+      "The linked worktree lacked a site map.",
+      "The copied ring map used retired roce_gid_index fields. Only the scratch maps were normalized."
+    ],
+    "passed": [
+      "tp1",
+      "tp2-direct"
+    ],
+    "warnings": {
+      "tp2-five": "Intentional serve_args change from the qualified TP2 profile.",
+      "candidate, tp4-l2, tp4-collectives, tp4-c1, tp4-sp": "The release sets SPARKNET_ROCE_MAX_COLLECTIVE_BYTES to 16777216. Doctor expects 2097152."
+    }
+  },
+  "pending": [
+    "Fresh upstream series and source lock",
+    "Build and release tests",
+    "TP2 long context",
+    "Two boots per measured arm",
+    "TP4 qualification"
+  ]
+}
