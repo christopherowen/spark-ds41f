@@ -65,6 +65,7 @@ from spark_ds41.tilelang.roce_direct import (
     DirectRocePending,
     DirectRoceSpec,
     direct_spec_from_handle,
+    oneshot_wait_reduce_bf16_kernel,
     render_direct_source,
     roce_read_seq,
     roce_wait_only_kernel,
@@ -3620,6 +3621,10 @@ def _project(
     return _make(_project_call(hidden, mode, world, with_aux, with_addend, bands))
 
 
+def _roce_wait_reduce_call(direct_roce_spec: DirectRoceSpec) -> prepare.TileLangCall:
+    return prepare.call(oneshot_wait_reduce_bf16_kernel, direct_roce_spec)
+
+
 def _roce_wait_only_call(direct_roce_spec: DirectRoceSpec) -> prepare.TileLangCall:
     return prepare.call(roce_wait_only_kernel, direct_roce_spec)
 
@@ -4821,6 +4826,7 @@ class TileLangMHC(nn.Module):
                 *(_project_call(hidden, mode, world) for mode, world in entries),
                 *(
                     [
+                        _roce_wait_reduce_call(roce_spec),
                         *(
                             [_roce_wait_only_call(roce_spec)]
                             if roce_spec.ring4

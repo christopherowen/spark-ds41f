@@ -1364,3 +1364,26 @@ def test_v4_prefix_cache_salt_depends_on_all_behavioural_fields(tmp_path):
     assert salt({"glp.clamp": "none", "glp.clamp_tau": None}) != ref
     assert salt({"glp.clamp_tau": 0.05}) != ref
     assert salt({"glp.stream_convention": "per_stream"}) != ref
+
+
+def test_glp_steers_layer_preserves_direct_roce_on_unsteered_graphs(monkeypatch):
+    from spark_ds41.model import model as native
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+
+    post_fold = steering(layers=(1, 5), hook_point=glp.HOOK_POINT)
+    post_fold.step_active = False
+    post_fold.capture_enabled = False
+    assert native._glp_steers_layer(post_fold, 1, attn=False) is False
+    assert native._glp_steers_layer(post_fold, 1, attn=True) is False
+
+    post_fold.capture_enabled = True
+    assert native._glp_steers_layer(post_fold, 0, attn=False) is False
+    assert native._glp_steers_layer(post_fold, 1, attn=False) is True
+    assert native._glp_steers_layer(post_fold, 1, attn=True) is False
+
+    pre_engram = steering(layers=(1, 5), hook_point=glp.FOLD_HOOK_POINT)
+    pre_engram.capture_enabled = True
+    assert native._glp_steers_layer(pre_engram, 1, attn=True) is True
+    assert native._glp_steers_layer(pre_engram, 0, attn=True) is False

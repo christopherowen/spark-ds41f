@@ -96,6 +96,26 @@ def _mhc_accepts_write_bf16(mhc: object) -> bool:
     return cached
 
 
+def _glp_should_launch(glp: object | None) -> bool:
+    if glp is None:
+        return False
+    should_launch = getattr(glp, "_should_launch", None)
+    if callable(should_launch):
+        return bool(should_launch())
+    return bool(getattr(glp, "step_active", True))
+
+
+def _glp_steers_layer(
+    glp: object | None, layer_idx: int, *, attn: bool = False
+) -> bool:
+    if not _glp_should_launch(glp):
+        return False
+    if attn and not bool(getattr(glp, "steer_attn_enabled", True)):
+        return False
+    layers = getattr(glp, "layers", None)
+    return layers is None or layer_idx in layers
+
+
 def _select_dsv4_attn_cls(vllm_config):
     if vllm_config.attention_config.backend not in (
         None,
@@ -535,7 +555,7 @@ class DeepseekV4DecoderLayer(nn.Module):
             allow_attn_direct = (
                 not encoder_only
                 and getattr(self.mhc, "supports_direct_roce", False)
-                and not (glp is not None and getattr(glp, "step_active", True))
+                and not _glp_steers_layer(glp, layer_idx, attn=True)
                 and int(residual.shape[0]) <= DIRECT_ROCE_MAX_ROWS
             )
             with kernels.mxfp8_inputs(x_q), allow_direct_roce(allow_attn_direct):
@@ -560,11 +580,12 @@ class DeepseekV4DecoderLayer(nn.Module):
                 x = sp_prefill.unreduced_parts(x)
         del x_q
         if glp is not None:
-            if isinstance(x, DirectRocePending) and (
-                steer_rows is not None or getattr(glp, "step_active", True)
-            ):
-                x = x.materialize()
-            glp.steer_attn(layer_idx, x, steer_rows)
+            if isinstance(x, DirectRocePending):
+                if _glp_steers_layer(glp, layer_idx, attn=True):
+                    x = x.materialize()
+                    glp.steer_attn(layer_idx, x, steer_rows)
+            else:
+                glp.steer_attn(layer_idx, x, steer_rows)
         if ab_enabled and isinstance(x, torch.Tensor) and x.ndim == 2:
             x, residual, post_mix, res_mix, ffn_pre = kernels.run_ab_ffn_sp(
                 sp_rows,
@@ -2367,9 +2388,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     _next_layer = (
                         self.layers[idx + 1] if idx + 1 < loop_end else None
                     )
-                    _glp_active = self.glp is not None and getattr(
-                        self.glp, "step_active", True
-                    )
+                    _glp_active = _glp_steers_layer(self.glp, idx)
                     _next_is_engram = (
                         _next_layer is not None
                         and getattr(_next_layer, "engram", None) is not None
@@ -2507,17 +2526,29 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         glp_layers = getattr(self.glp, "layers", None)
                         if glp_layers is None or idx in glp_layers:
                             if isinstance(hidden_states, DirectRocePending):
-                                hidden_states = hidden_states.materialize()
-                            if residual is not None and residual.is_cuda:
-                                kernels.wait_sinkhorn(residual.device)
-                            self.glp.steer(
-                                idx,
-                                hidden_states,
-                                residual,
-                                post_mix,
-                                res_mix,
-                                steer_rows,
-                            )
+                                if _glp_steers_layer(self.glp, idx):
+                                    hidden_states = hidden_states.materialize()
+                                    if residual is not None and residual.is_cuda:
+                                        kernels.wait_sinkhorn(residual.device)
+                                    self.glp.steer(
+                                        idx,
+                                        hidden_states,
+                                        residual,
+                                        post_mix,
+                                        res_mix,
+                                        steer_rows,
+                                    )
+                            else:
+                                if residual is not None and residual.is_cuda:
+                                    kernels.wait_sinkhorn(residual.device)
+                                self.glp.steer(
+                                    idx,
+                                    hidden_states,
+                                    residual,
+                                    post_mix,
+                                    res_mix,
+                                    steer_rows,
+                                )
                     if idx + 1 in self.aux_hidden_state_layers:
                         # Reconstruct the aux hidden state for draft models
                         aux_out = (
