@@ -120,6 +120,8 @@ REFUSALS = (
      "DeepSeek V4.1 runs only the TileLang MoE backend"),
     ("is not supported for quantization method deepseek_v4_fp8",
      "DeepSeek V4.1's FP8 quantization refuses unsupported stand-in dtypes such as float32"),
+    ("is not supported for quantization method deepseek_v41_fp8",
+     "DeepSeek V4.1's FP8 quantization refuses unsupported stand-in dtypes such as float32"),
     ("Chunked MM input disabled but max_tokens_per_mm_item",
      "DeepSeek V4.1's multimodal budget exceeds the stand-in test's unchunked step limit"),
     ("requires a tokenizer and cannot be initialized when `skip_tokenizer_init=True`",
@@ -136,7 +138,31 @@ try:
 except ImportError:  # imported outside pytest (the unit tests)
     pytest = None
 
+_ALLOC_ENV_VARS = ("PYTORCH_CUDA_ALLOC_CONF", "PYTORCH_ALLOC_CONF")
+
+
+def _snapshot_alloc_env() -> dict[str, str | None]:
+    return {name: os.environ.get(name) for name in _ALLOC_ENV_VARS}
+
+
+def _restore_alloc_env(saved: dict[str, str | None]) -> None:
+    for name, value in saved.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+
+
 if pytest is not None and hasattr(pytest, "hookimpl"):
+    @pytest.hookimpl(hookwrapper=True)
+    def pytest_runtest_protocol(item, nextitem):
+        del item, nextitem
+        saved = _snapshot_alloc_env()
+        try:
+            yield
+        finally:
+            _restore_alloc_env(saved)
+
     @pytest.hookimpl(hookwrapper=True)
     def pytest_runtest_makereport(item, call):
         outcome = yield

@@ -192,6 +192,7 @@ class DeepseekModelsTest(unittest.TestCase):
         self.assertIn("DSpark", refusal("ValidationError: DeepSeek V4.1 has no classic-MTP draft: ..."))
         self.assertIn("TileLang", refusal("ValidationError: Value error, DeepSeek V4.1 requires the tilelang MoE backend"))
         self.assertIn("FP8", refusal("ValidationError: Value error, torch.float32 is not supported for quantization method deepseek_v4_fp8."))
+        self.assertIn("FP8", refusal("ValidationError: Value error, torch.float32 is not supported for quantization method deepseek_v41_fp8."))
         self.assertIn("multimodal budget", refusal("ValueError: Chunked MM input disabled but max_tokens_per_mm_item (1024) is larger than max_num_batched_tokens (512)."))
         self.assertIn("tokenizer", refusal(
             "ValueError: DeepseekV4VLMultiModalProcessor requires a tokenizer and cannot be "
@@ -224,6 +225,20 @@ class DeepseekModelsTest(unittest.TestCase):
                     os.environ.pop(name, None)
                     if value is not None:
                         os.environ[name] = value
+
+    def test_alloc_env_snapshot_and_restore(self):
+        saved_outer = deepseek_models._snapshot_alloc_env()
+        try:
+            os.environ.pop("PYTORCH_CUDA_ALLOC_CONF", None)
+            os.environ["PYTORCH_ALLOC_CONF"] = "max_split_size_mb:20"
+            snap = deepseek_models._snapshot_alloc_env()
+            os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
+            os.environ.pop("PYTORCH_ALLOC_CONF", None)
+            deepseek_models._restore_alloc_env(snap)
+            self.assertNotIn("PYTORCH_CUDA_ALLOC_CONF", os.environ)
+            self.assertEqual(os.environ.get("PYTORCH_ALLOC_CONF"), "max_split_size_mb:20")
+        finally:
+            deepseek_models._restore_alloc_env(saved_outer)
 
 
 class OfflineSkipTest(unittest.TestCase):
