@@ -1121,10 +1121,12 @@ class GpuClocksTest(unittest.TestCase):
 class QueueFailureTest(unittest.TestCase):
     """A failed job costs only itself in the queue; the window still ends on its own reasons."""
 
-    def _execute(self, close_on_failure: bool, should_close=None):
+    def _execute(self, close_on_failure: bool, should_close=None, verdicts=None):
         closed = []
         spec = {"run": "r", "experiment": "experiments/x", "jobs": []}
-        step = {"kind": "kernel", "bundles": [], "out": "results/private/lab/r"}
+        step = {"kind": "kernel", "bundles": [
+            {"bundle": "release", "node": n} for n in ("n1", "n2")
+        ], "out": "results/private/lab/r"}
         with mock.patch.object(lab, "plan", return_value=[step]), \
                 mock.patch.object(lab, "read_hold", return_value={"holder": "spark-lab: queue"}), \
                 mock.patch.object(lab, "hold_is_ours", return_value=True), \
@@ -1132,10 +1134,17 @@ class QueueFailureTest(unittest.TestCase):
                 mock.patch.object(lab, "production_configuration",
                                   return_value=({"host": {"home": "/h"}}, [], None)), \
                 mock.patch.object(lab, "beat"), mock.patch.object(lab, "log"), \
-                mock.patch.object(lab, "run_kernel_bundles", side_effect=RuntimeError("boom")), \
+                mock.patch.object(lab, "run_kernel_bundles", return_value=verdicts,
+                                  side_effect=RuntimeError("boom") if verdicts is None else None), \
                 mock.patch.object(lab, "window_close", side_effect=lambda reason, dry=False: closed.append(reason)):
             code = lab.execute(spec, dry=False, keep_open=True, close_on_failure=close_on_failure)
         return code, closed
+
+    def test_matching_failures_and_incomplete_verdicts_fail_the_job(self) -> None:
+        good = [{"bundle": "release", "node": n, "passed": True} for n in ("n1", "n2")]
+        self.assertEqual(self._execute(False, verdicts=good), (0, []))
+        for results in ([], good[:1], [dict(v, passed=False, failed=["vision"]) for v in good]):
+            self.assertEqual(self._execute(False, verdicts=results), (1, []))
 
     def test_queue_job_failure_keeps_the_window(self) -> None:
         code, closed = self._execute(close_on_failure=False)
@@ -1341,7 +1350,7 @@ class KernelLabTest(unittest.TestCase):
         verdict = lab.verdict_from_lines(failed, suite)
         self.assertFalse(verdict["passed"])
         self.assertEqual(verdict["failed"], ["tests/kernels/moe/test_x.py::test_a[1]"])
-        for lines in ([], ["===== 3 skipped in 1.0s ====="], ["===== 2 passed, 1 error in 3.0s ====="]):
+        for lines in ([], ["0 passed"], ["===== 3 skipped in 1.0s ====="], ["===== 2 passed, 1 error in 3.0s ====="]):
             with self.subTest(lines=lines):
                 self.assertFalse(lab.verdict_from_lines(lines, suite)["passed"])
         a = dict(lab.verdict_from_lines(failed, suite), bundle="b")

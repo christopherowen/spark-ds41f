@@ -2327,7 +2327,7 @@ def execute(spec: dict, dry: bool, keep_open: bool, close_on_failure: bool = Tru
     validated = False
     restart = False
     booted = None  # the arm serving now: its container is the one sampled and whose logs are kept
-    failed_tables = []
+    failed_checks = []
     failed_points = []  # agentx points that failed; the job goes on to the next point's boot
     for step in steps:
         hold = read_hold()
@@ -2465,7 +2465,7 @@ def execute(spec: dict, dry: bool, keep_open: bool, close_on_failure: bool = Tru
                     code = run_script(step)
                     if code and step["argv"][0] == "scripts/sonar_table.py":
                         # Keep all companion tables even if the first one fails.
-                        failed_tables.append(step["out"])
+                        failed_checks.append(step["out"])
                     table = (ROOT / step["out"]).read_text()
                 elif step["argv"][0] == "scripts/sonar_table.py":
                     raise FileNotFoundError(step["argv"][0])
@@ -2504,15 +2504,21 @@ def execute(spec: dict, dry: bool, keep_open: bool, close_on_failure: bool = Tru
                 for verdict in verdicts:
                     log(f"kernel {verdict['bundle']}@{verdict['node']}: "
                         f"{'pass' if verdict.get('passed') else 'FAIL'} ({verdict.get('seconds', '?')} s)")
-                log(f"kernel verdicts {'agree' if verdicts_agree(verdicts) else 'DISAGREE'} across nodes")
+                agree = verdicts_agree(verdicts)
+                log(f"kernel verdicts {'agree' if agree else 'DISAGREE'} across nodes")
+                # Two nodes can agree on the same failed test. Preserve every
+                # result in the round and propagate failure to the queue.
+                if (not agree or not verdicts or len(verdicts) != len(step["bundles"])
+                        or any(v.get("passed") is not True for v in verdicts)):
+                    failed_checks.append(f"{step['out']}/verdicts.json")
         except Exception as error:  # a step that raises fails the run; the window still closes
             log("".join(traceback.format_exception(error)).rstrip())
             failed = f"{describe_step(step)} raised {type(error).__name__}: {error}"
             break
     stop_beating.set()
     beater.join()
-    if failed_tables and not failed:
-        failed = f"suite qualification failed in {', '.join(failed_tables)}"
+    if failed_checks and not failed:
+        failed = f"qualification failed in {', '.join(failed_checks)}"
     if failed_points and not failed:
         failed = f"agentx points failed: {', '.join(failed_points)}"
     if restart:
@@ -2702,7 +2708,7 @@ def suite_verdict(lines: list[str]) -> dict:
     summary = next((line.strip("= \n") for line in reversed(lines)
                     if re.search(r"\b\d+ (passed|failed|errors?|skipped)\b", line)), "")
     verdict = {
-        "passed": not failed and re.search(r"\b\d+ passed\b", summary) is not None
+        "passed": not failed and re.search(r"\b[1-9]\d* passed\b", summary) is not None
                   and re.search(r"\b\d+ (failed|errors?)\b", summary) is None,
         "summary": summary,
         "failed": failed,
