@@ -2689,7 +2689,6 @@ class SparkModelRunnerMixin:
             think_start, think_end, dsml_id, eos_id, special_floor = (
                 self._lite_special_token_ids()
             )
-            ms.sync_lite_requests_device()
             sampled, num_sampled, num_rejected, fused_alts = (
                 lite_greedy_rejection_sample_fused(
                     row_topk,

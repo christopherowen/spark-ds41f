@@ -1255,17 +1255,19 @@ class LiteKernelReferenceAndIsolationTest(unittest.TestCase):
                 shard_indices=SimpleNamespace(org_vocab_start_index=0, num_org_elements=32)
             )
             verify_runner._language_model = lambda: SimpleNamespace(lm_head=fake_head)
-            verify_runner.model_state = SimpleNamespace(
-                _lite_cfg=lite.get_lite_config(),
-                lite_requests=SimpleNamespace(
-                    np=np.array([1, 1], dtype=np.int32),
-                    gpu=torch.tensor([1, 1], dtype=torch.int32),
-                ),
-                sync_lite_requests_device=lambda: None,
+            from spark_ds41.model.model_state import DeepseekV41ModelState
+
+            state = object.__new__(DeepseekV41ModelState)
+            state._lite_cfg = lite.get_lite_config()
+            state.lite_requests = SimpleNamespace(
+                np=np.array([0, 1], dtype=np.int32),
+                gpu=torch.tensor([0, 1], dtype=torch.int32),
             )
+            verify_runner.model_state = state
             for idx_arr, n_reqs in (
                 (np.array([0], dtype=np.int32), 1),
                 (np.array([0, 1], dtype=np.int32), 2),
+                (np.array([1, 0], dtype=np.int32), 2),
             ):
                 n_rows = 2 * n_reqs
                 v_batch = SimpleNamespace(
@@ -1319,9 +1321,14 @@ class LiteKernelReferenceAndIsolationTest(unittest.TestCase):
                             torch.zeros((n_reqs,), dtype=torch.int32),
                             None,
                         ),
-                    ),
+                    ) as lite_verify,
                 ):
                     out = verify_runner._verify_coupled(hs, v_batch, sink_flags=sink_flags)
+                if n_reqs == 2:
+                    lite_verify.assert_called_once()
+                    self.assertEqual(lite_verify.call_args.args[7].tolist(), [0, 1])
+                else:
+                    lite_verify.assert_not_called()
                 self.assertIsNotNone(out.sink_alternates)
                 self.assertEqual(tuple(out.sink_alternates.tokens.shape), (n_reqs, 0))
 

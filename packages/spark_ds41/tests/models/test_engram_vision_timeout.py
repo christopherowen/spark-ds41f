@@ -60,6 +60,8 @@ def test_prepare_inputs_embeds_suspends_timeout_and_syncs_for_vision(monkeypatch
 
     state = DeepseekV41ModelState.__new__(DeepseekV41ModelState)
     state.disk_engram_models = (_make_dummy_model(RecordingReader()),)
+    state.ced_state = None
+    state.model = state.disk_engram_models[0]
     state.device = torch.device("cpu")
 
     def fake_super_embeds(self, scheduled_encoder_inputs, input_batch, req_states):

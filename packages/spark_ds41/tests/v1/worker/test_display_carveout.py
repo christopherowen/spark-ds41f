@@ -171,6 +171,34 @@ def test_selects_large_tables_once(tables):
     assert names == ["embed_tokens.weight", "lm_head.weight"]
 
 
+@pytest.mark.parametrize(
+    "deferred,code", [(True, errno.ENOMEM), (False, errno.ENOMEM), (True, errno.EIO)]
+)
+def test_allocation_failure_after_probe(required, monkeypatch, deferred, code):
+    def fail_allocation(*args, **kwargs):
+        raise OSError(code, "allocation failed")
+
+    monkeypatch.setattr(display_carveout, "_best_effort_carveout", False)
+    monkeypatch.setattr(display_carveout, "_Carveout", fail_allocation)
+    monkeypatch.setattr(
+        display_carveout, "_probe_carveout_capacity",
+        lambda device_index: display_carveout._MAX_TOTAL_BYTES,
+    )
+
+    def allocate():
+        return display_carveout.allocate(
+            (display_carveout._MIN_WEIGHT_BYTES,), torch.uint8, "cuda:0",
+            allow_deferred=deferred,
+        )
+
+    if deferred and code == errno.ENOMEM:
+        assert allocate() is None
+    else:
+        with pytest.raises(RuntimeError) as exc:
+            allocate()
+        assert exc.value.__cause__.errno == code
+
+
 @needs_cuda
 def test_missing_rm_node_refuses(required, monkeypatch):
     monkeypatch.setattr(display_carveout, "_RM_NODE", "/nonexistent/nvidiactl")

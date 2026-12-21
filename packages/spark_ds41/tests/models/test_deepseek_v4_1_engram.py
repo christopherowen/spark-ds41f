@@ -1688,3 +1688,32 @@ def test_device_engram_prepare_inputs_populates_lookback_without_disk_models(
     assert out["ok"] is None
     assert len(gathered) == 1
     assert state.lookback_token_ids[0].tolist() == [11, 22, 33]
+
+
+@pytest.mark.parametrize(
+    "offload,timeout,expected", [(False, 30, 30), (True, 30, 60), (True, 90, 90)]
+)
+def test_disk_rows_timeout_with_expert_offload(monkeypatch, offload, timeout, expected):
+    from spark_ds41 import cluster_features
+
+    class ReaderStarted(Exception):
+        pass
+
+    def capture_reader(**kwargs):
+        assert kwargs["rows_timeout_s"] == expected
+        assert kwargs["ids_timeout_s"] == engram_module.ENGRAM_IDS_TIMEOUT_S
+        raise ReaderStarted
+
+    monkeypatch.setattr(engram_module, "EngramDiskRows", capture_reader)
+    monkeypatch.setattr(engram_module, "ENGRAM_ROWS_TIMEOUT_S", timeout)
+    monkeypatch.setattr(
+        cluster_features, "get_expert_offload_config",
+        lambda: SimpleNamespace(enabled=offload),
+    )
+    embedding = SimpleNamespace(
+        table_memory="disk", disk_rows=None, table_rows=8,
+        _disk_sources=[("weight", 0, False), ("scale", 0, True)],
+        caps=SimpleNamespace(device=torch.device("cpu")), _disk_shard=lambda: {},
+    )
+    with pytest.raises(ReaderStarted):
+        ParallelEngramEmbedding.open_disk_rows(embedding)

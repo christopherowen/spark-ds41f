@@ -745,7 +745,11 @@ def allocate(
     try:
         carveout = _Carveout(rounded, device_index=device_index, cacheable=cacheable)
     except OSError as error:
-        if optional or _best_effort_carveout:
+        # A successful probe cannot reserve space for this allocation.
+        # Deferred callers can retry promotion after weight compaction.
+        if optional or _best_effort_carveout or (
+            allow_deferred and error.errno == errno.ENOMEM
+        ):
             return None
         raise RuntimeError(
             f"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but the display carve-out cannot "
