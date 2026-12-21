@@ -873,6 +873,369 @@ class TestNVMeSparseKVLevers(unittest.TestCase):
         self.assertIn("req-scheduled", mgr._selective_stream_pins)
         self.assertIn("req-earlier-live", mgr._selective_stream_pins)
 
+    def test_selective_recall_early_finish_and_restore_hydrate_stale_main_kv(
+        self,
+    ) -> None:
+        """Regression test for issue #1471 Bug 2:
+        Early request completion (or NVMe re-store) before background cold-slab
+        streaming finishes must synchronously hydrate remaining INDEX_ONLY GPU
+        blocks so vLLM's prefix-cache BlockPool and NVMe ring slabs never retain
+        stale previous-session main-KV bytes (0xCC)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            num_g0 = 16
+            num_swa = 7
+            total_gpu_blocks = num_g0 + num_swa + 2
+            rng = random.Random(147102)
+            raw_init = rng.randbytes(total_gpu_blocks * DS41_BLOCK_BYTES)
+            gpu_pool = (ctypes.c_uint8 * len(raw_init)).from_buffer_copy(raw_init)
+            golden = bytes(gpu_pool)
+
+            kv_caches = CanonicalKVCaches(
+                tensors=[
+                    CanonicalKVCacheTensor(_FakeTensor(gpu_pool), DS41_BLOCK_BYTES)
+                ],
+                group_data_refs=[
+                    [CanonicalKVCacheRef(0, DS41_BLOCK_BYTES)] for _ in range(8)
+                ],
+            )
+            ring_path = os.path.join(tmp, "kv_ring_r0.bin")
+            idx_ring_path = os.path.join(tmp, "kv_index_r0.bin")
+            boot_epoch = 0x1471BEEFCAFE0002
+
+            # Ring capacity exactly matches 23 initial blocks + 1 extra slot for
+            # testing re-store and proving retiring selective pins prevent eviction!
+            mgr = SparkNVMeOffloadingManager(
+                num_slots=24,
+                slab_bytes=DS41_SLAB_BYTES,
+                boot_epoch=boot_epoch,
+                min_offload_tokens=0,
+                eviction_policy="leaf_first",
+                tokens_per_block=256,
+                selective_recall=True,
+                selective_recall_max_ext_tokens=512,
+                selective_recall_min_blocks=8,
+                selective_recall_tail_blocks=2,
+            )
+            expert_busy = True
+            worker = SparkNVMeOffloadingWorker(
+                kv_caches=kv_caches,
+                ring_path=ring_path,
+                index_ring_path=idx_ring_path,
+                num_slots=24,
+                boot_epoch=boot_epoch,
+                verify_crc=True,
+                defer_stores_during_expert_io=True,
+                max_deferred_store_blocks=32,
+                selective_cold_stream_batch=2,
+                expert_io_busy_fn=lambda: expert_busy,
+                use_native=False,
+            )
+            try:
+                phys_blocks = list(range(1, 1 + num_g0 + num_swa))
+                g0_keys = [
+                    make_offload_key(f"s1_g0_{i}".encode(), 0)
+                    for i in range(num_g0)
+                ]
+                swa_keys = [
+                    make_offload_key(f"s1_swa_{g}".encode(), g)
+                    for g in range(1, 1 + num_swa)
+                ]
+                all_keys = g0_keys + swa_keys
+                base_ptr = ctypes.addressof(gpu_pool)
+                ptrs = array.array(
+                    "Q", (base_ptr + b * DS41_BLOCK_BYTES for b in phys_blocks)
+                )
+                sizes = array.array("Q", [DS41_BLOCK_BYTES] * len(phys_blocks))
+                dptrs = DevicePointers(
+                    ptrs=ptrs,
+                    sizes=sizes,
+                    group_block_counts=(num_g0,) + (1,) * num_swa,
+                    group_data_ref_counts=(1,) * 8,
+                    block_indices=(0,) * 8,
+                )
+
+                # Turn 1: store full 23-block session to NVMe.
+                expert_busy = False
+                ctx_t1 = _TestReqContext(
+                    "sess1-t1",
+                    num_prompt_tokens=num_g0 * 256,
+                    num_tokens=num_g0 * 256,
+                )
+                store_out = mgr.prepare_store(
+                    all_keys, ctx_t1, trigger=StoreTrigger.ON_COMPUTE
+                )
+                assert store_out is not None
+                self.assertTrue(worker.submit_store(1, dptrs, store_out.store_spec))
+                worker.wait({1})
+                res1 = worker.get_finished()
+                self.assertTrue(res1 and res1[0].success)
+                mgr.on_step_end(
+                    StepEndContext(
+                        transfers=(
+                            CompletedTransfer(
+                                keys=tuple(all_keys),
+                                req_context=ctx_t1,
+                                trigger=StoreTrigger.ON_COMPUTE,
+                                success=True,
+                            ),
+                        )
+                    )
+                )
+                mgr.on_request_finished(ctx_t1)
+
+                # Simulate GPU eviction + another session filling GPU blocks with 0xCC.
+                ctypes.memset(
+                    base_ptr + DS41_BLOCK_BYTES,
+                    0xCC,
+                    len(phys_blocks) * DS41_BLOCK_BYTES,
+                )
+
+                # Turn 2: selective recall loads 44 KiB index planes for 13 interior
+                # Group-0 blocks while leaving 0xCC in their 180 KiB main-KV planes.
+                ctx_t2 = _TestReqContext(
+                    "sess1-t2-early",
+                    num_prompt_tokens=num_g0 * 256 + 32,
+                    num_tokens=num_g0 * 256 + 32,
+                )
+                self.assertIsNotNone(mgr.commit_hits(all_keys, ctx_t2))
+                sel_spec = mgr.prepare_load(all_keys, ctx_t2)
+                self.assertTrue(sel_spec.selective_recall)
+                self.assertTrue(
+                    worker.submit_load(2, sel_spec, dptrs, expedited=True)
+                )
+                worker.wait({2})
+                res2 = worker.get_finished()
+                self.assertTrue(res2 and res2[0].success)
+                mgr.on_step_end(
+                    StepEndContext(
+                        transfers=(
+                            CompletedTransfer(
+                                keys=tuple(all_keys),
+                                req_context=ctx_t2,
+                                trigger=None,
+                                success=True,
+                            ),
+                        )
+                    )
+                )
+                self.assertEqual(worker.num_index_only_blocks, 13)
+                self.assertEqual(mgr.num_pinned, 13)
+
+                # Sub-test A: Deferred store of an INDEX_ONLY GPU block (g0_idx=5)
+                # while expert_busy=True MUST hydrate main KV synchronously before
+                # queueing/writing so NVMe never receives a hybrid [index + 0xCC] slab.
+                expert_busy = True
+                dup_key = [make_offload_key(b"re_offload_g0_5", 0)]
+                ctx_dup = _TestReqContext(
+                    "re-store", num_prompt_tokens=4096, num_tokens=4096
+                )
+                dup_out = mgr.prepare_store(
+                    dup_key, ctx_dup, trigger=StoreTrigger.ON_HANDOFF
+                )
+                assert dup_out is not None
+                self.assertEqual(len(dup_out.keys_to_store), 1)
+                phys_b5 = phys_blocks[5]
+                off_b5 = phys_b5 * DS41_BLOCK_BYTES
+                # Confirm main KV is still 0xCC right before submit_store.
+                self.assertEqual(
+                    bytes(gpu_pool)[off_b5 : off_b5 + DS41_G0_MAIN_SEG0_LEN],
+                    b"\xCC" * DS41_G0_MAIN_SEG0_LEN,
+                )
+                dptrs_b5 = DevicePointers(
+                    ptrs=array.array("Q", [base_ptr + off_b5]),
+                    sizes=array.array("Q", [DS41_BLOCK_BYTES]),
+                    group_block_counts=(1,),
+                    group_data_ref_counts=(1,),
+                    block_indices=(0,),
+                )
+                self.assertTrue(worker.submit_store(3, dptrs_b5, dup_out.store_spec))
+                self.assertEqual(worker.num_deferred_stores, 1)
+                # Even while store is deferred, phys_b5 is already 0-ULP hydrated!
+                self.assertEqual(
+                    bytes(gpu_pool)[off_b5 : off_b5 + DS41_BLOCK_BYTES],
+                    golden[off_b5 : off_b5 + DS41_BLOCK_BYTES],
+                )
+                self.assertEqual(worker.num_index_only_blocks, 12)
+
+                expert_busy = False
+                worker.wait({3})
+                res3 = worker.get_finished()
+                self.assertTrue(res3 and res3[0].success)
+                mgr.on_step_end(
+                    StepEndContext(
+                        transfers=(
+                            CompletedTransfer(
+                                keys=tuple(dup_key),
+                                req_context=ctx_dup,
+                                trigger=StoreTrigger.ON_HANDOFF,
+                                success=True,
+                            ),
+                        )
+                    )
+                )
+
+                # Reload dup_key into scratch GPU block (total_gpu_blocks - 1) and
+                # prove the stored NVMe slab is 100% 0-ULP golden (zero 0xCC!).
+                scratch_off = (total_gpu_blocks - 1) * DS41_BLOCK_BYTES
+                ctypes.memset(base_ptr + scratch_off, 0xEE, DS41_BLOCK_BYTES)
+                self.assertIsNotNone(mgr.commit_hits(dup_key, ctx_dup))
+                dup_load_spec = mgr.prepare_load(dup_key, ctx_dup)
+                dptrs_scratch = DevicePointers(
+                    ptrs=array.array("Q", [base_ptr + scratch_off]),
+                    sizes=array.array("Q", [DS41_BLOCK_BYTES]),
+                    group_block_counts=(1,),
+                    group_data_ref_counts=(1,),
+                    block_indices=(0,),
+                )
+                self.assertTrue(
+                    worker.submit_load(4, dup_load_spec, dptrs_scratch, expedited=True)
+                )
+                worker.wait({4})
+                res4 = worker.get_finished()
+                self.assertTrue(res4 and res4[0].success)
+                mgr.on_step_end(
+                    StepEndContext(
+                        transfers=(
+                            CompletedTransfer(
+                                keys=tuple(dup_key),
+                                req_context=ctx_dup,
+                                trigger=None,
+                                success=True,
+                            ),
+                        )
+                    )
+                )
+                self.assertEqual(
+                    bytes(gpu_pool)[scratch_off : scratch_off + DS41_BLOCK_BYTES],
+                    golden[off_b5 : off_b5 + DS41_BLOCK_BYTES],
+                )
+
+                # Sub-test B: Early request completion (max_tokens=1) before background
+                # cold stream runs! Scheduler calls on_request_finished first, then a
+                # new request attempts prepare_store on the full 24-slot ring before
+                # the worker processes finished_req_ids on the next step.
+                mgr.on_request_finished(ctx_t2)
+                # Retiring grace period MUST keep all 13 cold slots pinned so a store
+                # scheduled before the worker hydrates cannot overwrite them!
+                self.assertEqual(mgr.num_pinned, 13)
+                intruder_keys = [
+                    make_offload_key(f"intruder_{i}".encode(), 0) for i in range(16)
+                ]
+                ctx_intruder = _TestReqContext(
+                    "intruder", num_prompt_tokens=4096, num_tokens=4096
+                )
+                intruder_out = mgr.prepare_store(
+                    intruder_keys, ctx_intruder, trigger=StoreTrigger.ON_COMPUTE
+                )
+                assert intruder_out is not None
+                # Only the 11 unpinned slots (24 - 13) can be evicted; the 13 pinned
+                # cold slots remain untouched for worker hydration!
+                self.assertEqual(len(intruder_out.keys_to_store), 11)
+                self.assertEqual(len(intruder_out.keys_to_retry), 5)
+
+                # Worker receives finished_req_ids on next step -> synchronously
+                # hydrates all 12 remaining INDEX_ONLY blocks so vLLM's prefix-cached
+                # GPU BlockPool holds 0-ULP golden KV for Turn-3 GPU prefix-cache hits!
+                worker.on_step_finished(finished_req_ids=["sess1-t2-early"])
+                self.assertFalse(worker.has_pending_selective_recall)
+                self.assertEqual(worker.num_index_only_blocks, 0)
+                for b in phys_blocks:
+                    off = b * DS41_BLOCK_BYTES
+                    self.assertEqual(
+                        bytes(gpu_pool)[off : off + DS41_BLOCK_BYTES],
+                        golden[off : off + DS41_BLOCK_BYTES],
+                    )
+
+                # Complete intruder store + advance 2 steps -> retiring pins release.
+                mgr.on_step_end(
+                    StepEndContext(
+                        transfers=(
+                            CompletedTransfer(
+                                keys=tuple(intruder_out.keys_to_store),
+                                req_context=ctx_intruder,
+                                trigger=StoreTrigger.ON_COMPUTE,
+                                success=True,
+                            ),
+                        )
+                    )
+                )
+                mgr.on_step_end(StepEndContext())
+                self.assertEqual(mgr.num_pinned, 0)
+            finally:
+                worker.shutdown()
+
+    def test_selective_recall_large_context_dynamic_pin_ttl(self) -> None:
+        """Large selective-recall plans (e.g. 1,400 blocks = ~358K tokens, 44 cold
+        batches) must scale pin TTL beyond 64 steps so cold NVMe slots never expire
+        mid-stream."""
+        boot_epoch = 0x1471000064
+        num_g0 = 1400
+        mgr = SparkNVMeOffloadingManager(
+            num_slots=2048,
+            slab_bytes=DS41_SLAB_BYTES,
+            boot_epoch=boot_epoch,
+            min_offload_tokens=0,
+            tokens_per_block=256,
+            selective_recall=True,
+            selective_recall_min_blocks=64,
+            selective_recall_tail_blocks=2,
+            selective_recall_pin_ttl_steps=64,
+        )
+        keys = [make_offload_key(f"lg_{i}".encode(), 0) for i in range(num_g0)]
+        ctx1 = _TestReqContext(
+            "lg-t1", num_prompt_tokens=num_g0 * 256, num_tokens=num_g0 * 256
+        )
+        out1 = mgr.prepare_store(keys, ctx1, trigger=StoreTrigger.ON_COMPUTE)
+        assert out1 is not None
+        mgr.on_step_end(
+            StepEndContext(
+                transfers=(
+                    CompletedTransfer(
+                        keys=tuple(keys),
+                        req_context=ctx1,
+                        trigger=StoreTrigger.ON_COMPUTE,
+                        success=True,
+                    ),
+                )
+            )
+        )
+        mgr.on_request_finished(ctx1)
+
+        ctx2 = _TestReqContext(
+            "lg-t2",
+            num_prompt_tokens=num_g0 * 256 + 64,
+            num_tokens=num_g0 * 256 + 64,
+        )
+        self.assertIsNotNone(mgr.commit_hits(keys, ctx2))
+        spec2 = mgr.prepare_load(keys, ctx2)
+        self.assertTrue(spec2.selective_recall)
+        mgr.on_step_end(
+            StepEndContext(
+                transfers=(
+                    CompletedTransfer(
+                        keys=tuple(keys),
+                        req_context=ctx2,
+                        trigger=None,
+                        success=True,
+                    ),
+                )
+            )
+        )
+        expected_cold = num_g0 - 3  # 1 sink + 2 tail hot anchors
+        self.assertEqual(mgr.num_pinned, expected_cold)
+
+        # Advance 100 decode steps (> old fixed 64-step TTL): pins MUST remain held!
+        for _ in range(100):
+            mgr.on_step_end(StepEndContext())
+        self.assertIn("lg-t2", mgr._selective_stream_pins)
+        self.assertEqual(mgr.num_pinned, expected_cold)
+
+        # Advance past scaled TTL (64 + ceil(1397/32)*4 - 4 = 236 steps total) -> released.
+        for _ in range(150):
+            mgr.on_step_end(StepEndContext())
+        self.assertNotIn("lg-t2", mgr._selective_stream_pins)
+        self.assertEqual(mgr.num_pinned, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

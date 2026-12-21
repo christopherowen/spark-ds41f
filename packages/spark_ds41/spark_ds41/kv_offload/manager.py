@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import array
 import struct
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from collections.abc import Collection, Mapping
 from typing import Any
 
@@ -39,6 +39,7 @@ from spark_ds41.kv_offload.slot_table import (
     FlatSlotLRUTable,
 )
 from spark_ds41.kv_offload.spec import (
+    DEFAULT_SELECTIVE_COLD_STREAM_BATCH,
     DEFAULT_SELECTIVE_RECALL_MAX_EXT_TOKENS,
     DEFAULT_SELECTIVE_RECALL_MIN_BLOCKS,
     DEFAULT_SELECTIVE_RECALL_TAIL_BLOCKS,
@@ -157,6 +158,11 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         self._selective_stream_pins: dict[
             str, tuple[array.array, array.array, int]
         ] = {}
+        # (slots_array, slot_gens_array, retire_at_step) held briefly after
+        # request completion/preemption while workers hydrate remaining INDEX_ONLY blocks.
+        self._retiring_selective_pins: deque[
+            tuple[array.array, array.array, int]
+        ] = deque()
         self._step_counter: int = 0
         self._pending_events: list[OffloadingEvent] = []
         self.selective_recall_plans: int = 0
@@ -236,6 +242,33 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         if pinned is None:
             return False
         self._unpin_slot_batch(pinned[0], pinned[1])
+        return True
+
+    def _effective_selective_pin_ttl(self, num_cold_blocks: int) -> int:
+        base_ttl = getattr(self, "_selective_recall_pin_ttl_steps", 64)
+        batch_steps = (
+            (max(0, int(num_cold_blocks)) + DEFAULT_SELECTIVE_COLD_STREAM_BATCH - 1)
+            // DEFAULT_SELECTIVE_COLD_STREAM_BATCH
+        ) * 4
+        return max(base_ttl, base_ttl + batch_steps - 4)
+
+    def _retire_selective_recall_pins(
+        self, req_id: str, grace_steps: int = 2
+    ) -> bool:
+        """Defer unpinning cold slabs for ``grace_steps`` engine steps after
+        request finish/preemption so workers can synchronously hydrate remaining
+        INDEX_ONLY GPU blocks before ``prepare_store`` can recycle the NVMe slots."""
+        pinned = self._selective_stream_pins.pop(req_id, None)
+        if pinned is None:
+            return False
+        if grace_steps <= 0:
+            self._unpin_slot_batch(pinned[0], pinned[1])
+            return True
+        retiring = getattr(self, "_retiring_selective_pins", None)
+        if retiring is None:
+            retiring = deque()
+            self._retiring_selective_pins = retiring
+        retiring.append((pinned[0], pinned[1], self._step_counter + int(grace_steps)))
         return True
 
     def _should_use_selective_recall(
@@ -576,11 +609,23 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         self._pending_events = []
         table = self._table
 
+        retiring = getattr(self, "_retiring_selective_pins", None)
+        if retiring:
+            kept_retiring: deque[tuple[array.array, array.array, int]] = deque()
+            while retiring:
+                r_slots, r_gens, retire_step = retiring.popleft()
+                if self._step_counter >= retire_step:
+                    self._unpin_slot_batch(r_slots, r_gens)
+                else:
+                    kept_retiring.append((r_slots, r_gens, retire_step))
+            self._retiring_selective_pins = kept_retiring
+
         if self._selective_stream_pins:
             expired = [
                 rid
-                for rid, (_, _, created) in self._selective_stream_pins.items()
-                if (self._step_counter - created) >= self._selective_recall_pin_ttl_steps
+                for rid, (slots, _, created) in self._selective_stream_pins.items()
+                if (self._step_counter - created)
+                >= self._effective_selective_pin_ttl(len(slots))
             ]
             for rid in expired:
                 self.release_selective_recall_pins(rid)
@@ -651,13 +696,13 @@ class SparkNVMeOffloadingManager(OffloadingManager):
                 self.release_selective_recall_pins(req_id)
             if context.preempted_req_ids:
                 for req_id in context.preempted_req_ids:
-                    self.release_selective_recall_pins(req_id)
+                    self._retire_selective_recall_pins(req_id)
         return False
 
     def on_request_finished(self, req_context: ReqContext) -> None:
         req_id = req_context.req_id
         self._release_committed_pins(req_id)
-        self.release_selective_recall_pins(req_id)
+        self._retire_selective_recall_pins(req_id)
         self._sessions.invalidate_request(req_id)
 
     def reset_cache(self) -> None:
@@ -672,11 +717,17 @@ class SparkNVMeOffloadingManager(OffloadingManager):
             )
         self._committed_pins.clear()
         self._selective_stream_pins.clear()
+        retiring = getattr(self, "_retiring_selective_pins", None)
+        if retiring is not None:
+            retiring.clear()
         self._sessions.reset()
 
     def shutdown(self) -> None:
         self._table.reset()
         self._committed_pins.clear()
         self._selective_stream_pins.clear()
+        retiring = getattr(self, "_retiring_selective_pins", None)
+        if retiring is not None:
+            retiring.clear()
         self._sessions.reset()
         self._pending_events.clear()

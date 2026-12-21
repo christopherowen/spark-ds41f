@@ -36,6 +36,7 @@ from spark_ds41.kv_offload.spec import (
     DEFAULT_BOUNCE_SLOTS,
     DEFAULT_DEFER_STORES_DURING_EXPERT_IO,
     DEFAULT_READ_QD,
+    DEFAULT_SELECTIVE_COLD_STREAM_BATCH,
     DEFAULT_WRITE_QD,
     DS41_G0_BLOCK_BYTES,
     DS41_G0_INDEX_PAYLOAD_BYTES,
@@ -787,6 +788,7 @@ class _CompositeTransfer:
     index_sub_id: int | None
     count_index_bytes: bool
     start_time: float
+    cold_block_ids: tuple[int, ...] = ()
     main_result: TransferResult | None = None
     index_result: TransferResult | None = None
 
@@ -819,7 +821,7 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
         verify_crc: bool = True,
         defer_stores_during_expert_io: bool = DEFAULT_DEFER_STORES_DURING_EXPERT_IO,
         max_deferred_store_blocks: int = DEFAULT_MAX_DEFERRED_STORE_BLOCKS,
-        selective_cold_stream_batch: int = 32,
+        selective_cold_stream_batch: int = DEFAULT_SELECTIVE_COLD_STREAM_BATCH,
         expert_io_busy_fn: Callable[[], bool] | None = None,
         use_native: bool | None = None,
     ) -> None:
@@ -1061,6 +1063,14 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
                     (comp.main_result is None or comp.main_result.success)
                     and (comp.index_result is None or comp.index_result.success)
                 )
+                if not ok and comp.cold_block_ids:
+                    for b in comp.cold_block_ids:
+                        self._index_only_blocks.pop(b, None)
+                    q = getattr(self, "_cold_stream_queue", None)
+                    if q:
+                        self._cold_stream_queue = deque(
+                            b for b in q if b in self._index_only_blocks
+                        )
                 nbytes = int(
                     (comp.main_result.transfer_size or 0)
                     if comp.main_result is not None
@@ -1115,18 +1125,53 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
         if not (self._index_only_blocks or self._inflight_cold_blocks):
             return
         wait_cold: set[int] = set()
+        popped = False
         for i, ptr in enumerate(ptrs):
             if group_ids is not None and int(group_ids[i]) != 0:
                 continue
             b = self._ptr_to_gpu_block_id(int(ptr))
             if b < 0:
                 continue
-            self._index_only_blocks.pop(b, None)
+            if self._index_only_blocks.pop(b, None) is not None:
+                popped = True
             cold_jid = self._inflight_cold_blocks.get(b)
             if cold_jid is not None:
                 wait_cold.add(cold_jid)
+        if popped:
+            q = getattr(self, "_cold_stream_queue", None)
+            if q:
+                self._cold_stream_queue = deque(
+                    b for b in q if b in self._index_only_blocks
+                )
         if wait_cold:
             _ = self._wait_internal_main_jobs(wait_cold)
+
+    def _hydrate_blocks_before_store(
+        self, ptrs: Any, group_ids: Any | None
+    ) -> int:
+        """Synchronously hydrate any Group-0 GPU block that is still INDEX_ONLY
+        (or has an in-flight background cold-slab scatter) before reading the
+        full 224 KiB slab back out to NVMe."""
+        if not (self._index_only_blocks or self._inflight_cold_blocks):
+            return 0
+        need_hydrate: list[int] = []
+        for i, ptr in enumerate(ptrs):
+            if group_ids is not None and int(group_ids[i]) != 0:
+                continue
+            b = self._ptr_to_gpu_block_id(int(ptr))
+            if b < 0:
+                continue
+            if b in self._index_only_blocks or b in self._inflight_cold_blocks:
+                need_hydrate.append(b)
+        if not need_hydrate:
+            return 0
+        recalled = self.recall_selected_blocks_sync(need_hydrate)
+        q = getattr(self, "_cold_stream_queue", None)
+        if q:
+            self._cold_stream_queue = deque(
+                b for b in q if b in self._index_only_blocks
+            )
+        return recalled
 
     def _submit_transfer_now(
         self,
@@ -1142,7 +1187,7 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
         group_ids = checked_spec.group_ids
 
         if is_store:
-            self._prepare_blocks_for_full_overwrite(device_ptrs.ptrs, group_ids)
+            self._hydrate_blocks_before_store(device_ptrs.ptrs, group_ids)
             if self._index_engine is None or n_ops == 0:
                 return self._engine.submit(
                     job_id=job_id,
@@ -1315,6 +1360,7 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
             index_sub_id=sub_idx,
             count_index_bytes=True,
             start_time=time.perf_counter(),
+            cold_block_ids=tuple(e.gpu_block_id for e in cold_entries),
         )
         self._composite_jobs[int(job_id)] = comp
         if sub_main is not None:
@@ -1502,26 +1548,41 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
             return 0
         return len(batch)
 
-    def cancel_selective_recall(self, req_ids: Iterable[str]) -> int:
-        """Cancel pending cold-slab streaming for finished or preempted requests.
+    def cancel_selective_recall(
+        self, req_ids: Iterable[str], *, hydrate: bool = True
+    ) -> int:
+        """Finalize pending cold-slab selective recall for finished or preempted requests.
 
-        Also synchronously drains any in-flight background cold-slab DMA jobs
-        targeting those requests so freed GPU blocks cannot be reallocated and
-        overwritten concurrently by ``copy_stream`` on the next step.
+        Physical Group-0 blocks loaded in Phase 1 are already live in vLLM's
+        prefix-cache ``BlockPool`` with only their 44 KiB index sub-planes
+        populated; dropping ``_index_only_blocks`` unhydrated would leave stale
+        previous-session main-KV bytes in GPU prefix cache and poison subsequent
+        prefix-cache hits or NVMe re-stores. By default (``hydrate=True``), any
+        remaining ``_index_only_blocks`` for ``req_ids`` are synchronously
+        hydrated from NVMe and in-flight cold-slab DMA jobs are drained.
         """
         targets = set(req_ids)
         if not targets:
             return 0
-        dropped = 0
+        handled = 0
         if self._index_only_blocks:
-            drop_blocks = [
+            target_blocks = [
                 b
                 for b, entry in self._index_only_blocks.items()
                 if entry.req_id in targets
             ]
-            for b in drop_blocks:
-                self._index_only_blocks.pop(b, None)
-            dropped = len(drop_blocks)
+            if target_blocks:
+                if hydrate:
+                    self.recall_selected_blocks_sync(target_blocks)
+                else:
+                    for b in target_blocks:
+                        self._index_only_blocks.pop(b, None)
+                handled = len(target_blocks)
+                q = getattr(self, "_cold_stream_queue", None)
+                if q:
+                    self._cold_stream_queue = deque(
+                        b for b in q if b in self._index_only_blocks
+                    )
         if self._inflight_cold_job_reqs:
             self._drain_engine_completions()
             matching_jids = {
@@ -1530,8 +1591,12 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
                 if not rids.isdisjoint(targets)
             }
             if matching_jids:
-                self._wait_internal_main_jobs(matching_jids)
-        return dropped
+                cold_results = self._wait_internal_main_jobs(matching_jids)
+                if hydrate and any(not r.success for r in cold_results):
+                    raise RuntimeError(
+                        "Background selective sparse-KV cold stream failed CRC32/trailer check"
+                    )
+        return handled
 
     def on_step_finished(
         self,
@@ -1587,6 +1652,10 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
     ) -> bool:
         checked_spec, n_ops = self._check_transfer_args(device_ptrs, nvme_spec)
         stream_handle = self._current_cuda_stream_handle() if n_ops > 0 else 0
+        if is_store and n_ops > 0:
+            self._hydrate_blocks_before_store(
+                device_ptrs.ptrs, checked_spec.group_ids
+            )
         if is_store and self._defer_stores_during_expert_io:
             self._maybe_bind_native_expert_demand_flag()
         if (
