@@ -168,6 +168,9 @@ ADDITIONAL_FEATURE_KEYS = (
     "ced",
     "scheduler",
     "l2_prefetch",
+    "sp_prefill",
+    "c1_dinkelbach",
+    "direct_roce",
     "expert_offload",
     "pipeline_parallel",
     "sink",
@@ -808,7 +811,7 @@ PREFILL_LAYER_SEGMENTS_KEYS = frozenset({
     "boundaries",
     "max_interleave_steps",
 })
-L2_PREFETCH_KEYS = frozenset({"enabled", "wo_mb", "ffn_mb", "next_mb", "grid", "wo_bands"})
+L2_PREFETCH_KEYS = frozenset({"enabled", "wo_mb", "ffn_mb", "next_mb", "grid", "wo_bands", "max_tokens"})
 EXPERT_OFFLOAD_KEYS = frozenset({
     "slots",
     "global_pool",
@@ -1074,11 +1077,12 @@ def _validate_l2_prefetch(l2: object) -> dict[str, object]:
             if not _is_finite_number(val) or val <= 0:
                 raise SystemExit(f"l2_prefetch.{key} must be a positive finite number, got {val!r}")
             out[key] = val
-    if "grid" in l2:
-        grid = l2["grid"]
-        if not _is_int(grid) or grid < 1:
-            raise SystemExit(f"l2_prefetch.grid must be an integer >= 1, got {grid!r}")
-        out["grid"] = grid
+    for key in ("grid", "max_tokens"):
+        if key in l2:
+            val = l2[key]
+            if not _is_int(val) or val < 1:
+                raise SystemExit(f"l2_prefetch.{key} must be an integer >= 1, got {val!r}")
+            out[key] = val
     if "wo_bands" in l2:
         bands = l2["wo_bands"]
         if bands is not None:
@@ -1892,6 +1896,20 @@ def _with_additional_config(
             "VLLM_IDLE_BURST_QUIET_MS",
             "VLLM_LATE_ADMISSION_LAYER",
         ))
+    for key in ("c1_dinkelbach", "direct_roce"):
+        if key in cluster:
+            if not isinstance(cluster[key], bool):
+                raise SystemExit(f"{key} must be true or false")
+            additional[key] = cluster[key]
+    if cluster.get("sp_prefill") is not None:
+        sp = cluster["sp_prefill"]
+        if not isinstance(sp, dict) or set(sp) - {"moe_slice_tokens"}:
+            raise SystemExit("sp_prefill must be an object with only moe_slice_tokens")
+        tokens = sp.get("moe_slice_tokens")
+        if tokens is not None:
+            if not _is_int(tokens) or tokens < 1:
+                raise SystemExit("sp_prefill.moe_slice_tokens must be an integer >= 1")
+            additional["sp_prefill"] = {"moe_slice_tokens": tokens}
     if "l2_prefetch" in cluster:
         additional["l2_prefetch"] = _validate_l2_prefetch(cluster["l2_prefetch"])
         forbidden_env.update((

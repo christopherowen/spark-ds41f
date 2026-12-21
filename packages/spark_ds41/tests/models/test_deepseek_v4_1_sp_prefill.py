@@ -2723,3 +2723,15 @@ def test_exchange_many_ring4_phased_returns_none_when_pynccl_disabled(monkeypatc
     send = torch.zeros((4, 16, 4), dtype=torch.bfloat16)
     recv = torch.zeros_like(send)
     assert sp.exchange_many_ring4_phased(None, (send, recv)) is None
+
+
+def test_unbanded_moe_slices_use_the_active_profile(monkeypatch):
+    from spark_ds41 import cluster_features
+
+    config = {}
+    monkeypatch.setattr(cluster_features, "get_additional_config", lambda _: config)
+    assert sp_prefill.moe_slices(16384) == 4
+    config["sp_prefill"] = {"moe_slice_tokens": 16384}
+    assert sp_prefill.moe_slices(4096) == 1
+    assert sp_prefill.moe_slices(16384) == 1
+    assert sp_prefill.moe_slices(32768) == 2

@@ -138,8 +138,13 @@ class DeepseekV4DecoderLayer(nn.Module):
     ):
         super().__init__()
 
+        from spark_ds41.cluster_features import get_additional_config
+
         config = vllm_config.model_config.hf_config
         self.hidden_size = config.hidden_size
+        # Disable only the fused producer/consumer path when comparing
+        # against regular SparkNet collectives. Keep the same transport.
+        self._direct_roce = get_additional_config(vllm_config).get("direct_roce", True)
 
         self.engram: Engram | None = None
         if engram_layout is not None:
@@ -553,7 +558,8 @@ class DeepseekV4DecoderLayer(nn.Module):
         deferred_wob = None
         if sp_rows is None:
             allow_attn_direct = (
-                not encoder_only
+                getattr(self, "_direct_roce", True)
+                and not encoder_only
                 and getattr(self.mhc, "supports_direct_roce", False)
                 and not _glp_steers_layer(glp, layer_idx, attn=True)
                 and int(residual.shape[0]) <= DIRECT_ROCE_MAX_ROWS
@@ -621,7 +627,8 @@ class DeepseekV4DecoderLayer(nn.Module):
         del attn_pre
         if sp_rows is None:
             allow_ffn_direct = (
-                direct_roce_ffn
+                getattr(self, "_direct_roce", True)
+                and direct_roce_ffn
                 and not (glp is not None and getattr(glp, "step_active", True))
                 and int(residual.shape[0]) <= DIRECT_ROCE_MAX_ROWS
             )

@@ -355,3 +355,18 @@ def test_suppress_for_step_blocks_ced_tail_prefetches(monkeypatch):
     # Suppression clears on exit and leaves short eager batches enabled.
     l2_prefetch.issue(plan, 1)
     assert [(p.name, r) for p, r in launched] == [("tail", 1)]
+
+
+def test_persisting_l2_uses_configured_prefetch_boundary(monkeypatch):
+    cfg = SimpleNamespace(additional_config={"l2_prefetch": {"max_tokens": 256}})
+    monkeypatch.setattr(l2_prefetch, "_persist_dirty", True)
+    monkeypatch.setattr(l2_prefetch, "reset_persisting_l2", lambda: True)
+    try:
+        l2_prefetch.configure_from_vllm_config(cfg)
+        monkeypatch.setattr(l2_prefetch, "ENABLED", True)
+        assert not l2_prefetch.maybe_reset_persisting_l2(65)
+        assert not l2_prefetch.maybe_reset_persisting_l2(256)
+        assert l2_prefetch.maybe_reset_persisting_l2(257)
+    finally:
+        l2_prefetch.configure_from_vllm_config(SimpleNamespace(additional_config={}))
+    assert l2_prefetch._l2pf._MAX_TOKENS == 64

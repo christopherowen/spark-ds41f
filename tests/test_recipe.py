@@ -1032,6 +1032,17 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
         )
         self.assertEqual(self._additional(pp_overlay_explicit)["scheduler"]["late_admission_layer"], 22)
 
+    def test_stabilization_controls_preserve_unrelated_settings(self):
+        base = recipe.resolve(load("releases/spark-ds41f-1221/cluster.json"), "tp4-ring")
+        overrides = {"l2_prefetch": {"max_tokens": 256}, "c1_dinkelbach": True,
+                     "direct_roce": False, "sp_prefill": {"moe_slice_tokens": 16384}}
+        expected = self._additional(base)
+        expected["l2_prefetch"]["max_tokens"] = 256
+        expected.update({k: v for k, v in overrides.items() if k != "l2_prefetch"})
+        arm = recipe.overlay({"extends": {}, "set": overrides}, base)
+        self.assertEqual(self._additional(arm), expected)
+        self.assertNotIn("max_tokens", self._additional(base)["l2_prefetch"])
+
     def test_overlay_and_unset_update_additional_config_cleanly(self):
         c82 = load(self.CANDIDATE_82)
         tp2 = recipe.resolve(c82, "tp2-direct")
@@ -1133,6 +1144,12 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             {"l2_prefetch": {"enabled": 1}},
             {"l2_prefetch": {"wo_mb": 0}},
             {"l2_prefetch": {"grid": 0}},
+            {"l2_prefetch": {"max_tokens": 0}},
+            {"l2_prefetch": {"max_tokens": True}},
+            {"sp_prefill": {"moe_slice_tokens": -1}},
+            {"sp_prefill": {"bad_key": 16}},
+            {"c1_dinkelbach": 1},
+            {"direct_roce": "no"},
             {"l2_prefetch": {"wo_bands": ""}},
             {"l2_prefetch": {"extra": 1}},
             {"expert_offload": True},

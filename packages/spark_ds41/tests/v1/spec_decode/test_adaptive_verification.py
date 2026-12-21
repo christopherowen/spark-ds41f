@@ -2120,6 +2120,7 @@ def test_dynamic_draft_depth_provider_fillin_binding_and_c1_dinkelbach():
     mgr.calibrated_confidence = True
     mgr.dead_rows_tau = 0.20
     mgr._draft_depth_provider = spec.get_slot_draft_depths
+    mgr.c1_dinkelbach = True
 
     # Reference 5-step manager with identical leading 5 confidences.
     mgr5 = make_manager(confs[:, :5].copy(), row_cost=0.035)
@@ -2127,12 +2128,15 @@ def test_dynamic_draft_depth_provider_fillin_binding_and_c1_dinkelbach():
     mgr5.req_states.req_id_to_index = {"r0": 0, "r1": 1}
     mgr5.calibrated_confidence = True
     mgr5.dead_rows_tau = 0.20
+    mgr5.c1_dinkelbach = True
 
     # Base 5-draft step: must budget 6 rows (not 8) and match 5-step calibrated tau exactly.
     assert mgr.get_num_tokens({"r0": 8}, {"r0": list(range(7))}) == 6
     assert mgr5.get_num_tokens({"r0": 6}, {"r0": list(range(5))}) == 6
     assert mgr._batch_budget[2] == 5
     assert mgr._step_dead_rows_tau == pytest.approx(mgr5._step_dead_rows_tau)
+    assert mgr._c1_dinkelbach_rate > 0
+    assert mgr._c1_dinkelbach_rate == pytest.approx(mgr5._c1_dinkelbach_rate)
 
     # Wide 7-draft step: _record_proposed_draft_depth widens slot 0 to 7 -> 8 target rows.
     spec._record_proposed_draft_depth(

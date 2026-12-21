@@ -51,6 +51,7 @@ plan its row count selects, so a captured graph holds its own row count's plan.
 
 Configuration (``vllm_config.additional_config["l2_prefetch"]``):
   enabled     enable L2 prefetch on SM121 (GB10)
+  max_tokens  largest row count eligible for prefetch (default: 64)
   wo_mb       WO / COMP window budget in MB (default: 15)
   ffn_mb      FFN window budget in MB (default: 12)
   next_mb     NEXT / ENGRAM window budget in MB (default: 12)
@@ -305,6 +306,13 @@ def configure_from_vllm_config(vllm_config: Any = None) -> None:
     global ENABLED, BUDGET_WO, BUDGET_FFN, BUDGET_NEXT, WO_BANDS
     global _CONFIGURED_FROM_VLLM_CONFIG
     cfg = get_additional_config(vllm_config).get("l2_prefetch")
+    # Keep issue and the persisting-L2 reset on the same row boundary.
+    limit = _l2pf.DEFAULT_MAX_TOKENS
+    if isinstance(cfg, Mapping):
+        limit = cfg.get("max_tokens", limit)
+        if type(limit) is not int or limit < 1:
+            raise ValueError("l2_prefetch.max_tokens must be a positive integer")
+    _l2pf._MAX_TOKENS = limit
     if isinstance(cfg, Mapping):
         if "enabled" in cfg and cfg["enabled"] is not None:
             ENABLED = _parse_bool(cfg["enabled"], True) and torch.cuda.is_available()

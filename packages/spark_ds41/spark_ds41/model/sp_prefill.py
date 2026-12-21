@@ -102,7 +102,7 @@ rank's block straight into its slot, the other ranks' first, and the exchange of
 each slice runs under the combine of this rank's block and of the next slice.
 """
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -1203,9 +1203,22 @@ def engram_slices(num_tokens: int) -> int:
 MOE_SLICE_TOKENS = 4096
 
 
+def get_moe_slice_tokens(vllm_config: object = None) -> int:
+    """Token budget per slice of an unbanded SP MoE exchange."""
+    from spark_ds41.cluster_features import get_additional_config
+
+    config = get_additional_config(vllm_config).get("sp_prefill")
+    if isinstance(config, Mapping) and config.get("moe_slice_tokens") is not None:
+        tokens = config["moe_slice_tokens"]
+        if type(tokens) is not int or tokens < 1:
+            raise ValueError("sp_prefill.moe_slice_tokens must be a positive integer")
+        return tokens
+    return MOE_SLICE_TOKENS
+
+
 def moe_slices(num_tokens: int) -> int:
     """Slices of a sequence-parallel MoE output exchange of ``num_tokens`` tokens."""
-    return max(1, num_tokens // MOE_SLICE_TOKENS)
+    return max(1, num_tokens // get_moe_slice_tokens())
 
 
 # Results of sequence-parallel steps stay unreduced where the TP group's

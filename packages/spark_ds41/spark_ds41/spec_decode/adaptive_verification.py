@@ -263,6 +263,7 @@ class AdaptiveVerificationManager:
         wide_row_cost_knee: int = WIDE_ROW_COST_KNEE,
         calibrated_wide_row_cost_scale: float = CALIBRATED_WIDE_ROW_COST_SCALE,
         c1_concave: bool = False,
+        c1_dinkelbach: bool = False,
         online_row_cost: bool = False,
         utility_dead_rows: bool = False,
         max_cudagraph_tokens: int = 0,
@@ -300,6 +301,7 @@ class AdaptiveVerificationManager:
         self.wide_row_cost_knee = int(wide_row_cost_knee)
         self.calibrated_wide_row_cost_scale = float(calibrated_wide_row_cost_scale)
         self.c1_concave = bool(c1_concave)
+        self.c1_dinkelbach = c1_dinkelbach
         self._online_cost: OnlineStepCostModel | None = (
             OnlineStepCostModel(row_cost) if online_row_cost and row_cost > 0.0 else None
         )
@@ -1056,6 +1058,15 @@ class AdaptiveVerificationManager:
             else:
                 self._step_dead_rows_rc = None
                 self._step_dead_rows_tau = step_base_tau
+                if (
+                    getattr(self, "c1_dinkelbach", False)
+                    and self.row_cost > 0.0
+                    and not all_verifying_lite
+                    and eligible_drafts[0] > 0
+                ):
+                    self._step_dead_rows_tau = self._c1_dinkelbach_tau(
+                        stale_confidences[0, : int(eligible_drafts[0])], step_base_tau
+                    )
         else:
             self._step_dead_rows_rc = None
             stale_f64 = stale_confidences.astype(np.float64, copy=True)
@@ -1625,6 +1636,7 @@ def maybe_create_adaptive_verification_manager(
             adaptive_verification_wide_row_cost_scale
         ),
         c1_concave=c1_concave,
+        c1_dinkelbach=get_additional_config(vllm_config).get("c1_dinkelbach", False),
         online_row_cost=online_row_cost,
         utility_dead_rows=utility_dead_rows,
         max_cudagraph_tokens=int(
