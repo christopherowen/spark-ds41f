@@ -389,6 +389,31 @@ def test_unexpected_kv_completion_does_not_free_active_request(direction):
     assert not scheduler.finished_recving_kv_req_ids
 
 
+def test_priority_running_encoder_eviction_before_allocation(monkeypatch):
+    scheduler = create_scheduler()
+    scheduler.policy = type(scheduler.policy).PRIORITY
+    scheduler.encoder_cache_manager = EncoderCacheManager(cache_size=8192)
+    request = create_requests(
+        num_requests=1, num_tokens=250,
+        mm_positions=[[PlaceholderRange(offset=50, length=100)]],
+    )[0]
+    request.status = RequestStatus.RUNNING
+    scheduler.requests[request.request_id] = request
+    scheduler.running.append(request)
+    planned = []
+
+    def plan(req, computed, tokens, budget, **kwargs):
+        planned.append(req.request_id)
+        # A zero-token step reaches the eviction bookkeeping before any
+        # successful allocation can initialize a local request_id.
+        return [], 0, budget, [], [], [("evicted-image", 1)]
+
+    monkeypatch.setattr(scheduler, "_plan_encoder_inputs", plan)
+    output = scheduler.schedule()
+    assert planned and set(planned) == {request.request_id}
+    assert request.request_id not in output.num_scheduled_tokens
+
+
 def test_free_encoder_inputs_defers_for_eagle_lookahead():
     """With EAGLE speculative decoding, the encoder input is retained one extra
     position so the drafter's +1 look-ahead mm-embedding gather (which reads one

@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 14:45:00 +0100
+Subject: [PATCH] Set remote queue heartbeats before bind and connect
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee + 1221 seam series
+Rationale: TCP keepalive and ZMTP heartbeat settings must precede
+connection establishment. Attach a single monitor to remote readers.
+Quality: transport liveness only. No local queue or model changes.
+Tests: packages/spark_ds41/tests/v1/worker/test_headless_watchdog.py
+Upstream status: local integration patch.
+---
+diff --git a/vllm/distributed/device_communicators/shm_broadcast.py b/vllm/distributed/device_communicators/shm_broadcast.py
+--- a/vllm/distributed/device_communicators/shm_broadcast.py
++++ b/vllm/distributed/device_communicators/shm_broadcast.py
+@@ -627,6 +627,9 @@ class MessageQueue:
+                 connect_ip = get_ip()
+             self.remote_socket = context.socket(XPUB)
+             self.remote_socket.setsockopt(XPUB_VERBOSE, True)
++            from spark_ds41.worker.headless_watchdog import configure_remote_socket
++
++            configure_remote_socket(self.remote_socket)
+             if is_valid_ipv6_address(connect_ip):
+                 self.remote_socket.setsockopt(IPV6, 1)
+                 remote_addr_ipv6 = True
+@@ -741,10 +744,13 @@ class MessageQueue:
+ 
+             self.remote_socket = context.socket(SUB)
+             self.remote_socket.setsockopt_string(SUBSCRIBE, "")
++            from spark_ds41.worker.headless_watchdog import configure_remote_socket
++
++            configure_remote_socket(self.remote_socket)
+             if handle.remote_addr_ipv6:
+                 self.remote_socket.setsockopt(IPV6, 1)
+             socket_addr = handle.remote_subscribe_addr
+             logger.debug("Connecting to %s", socket_addr)
+             self.remote_socket.connect(socket_addr)
+             self._spin_condition = None
+ 
+@@ -751,6 +757,10 @@ class MessageQueue:
+         self.shutting_down = False
+         self._pending_overflow = False
+         self._close_zmq_on_collect(context)
++        if self._is_remote_reader:
++            from spark_ds41.worker.headless_watchdog import attach_remote_mq_watchdog
++
++            attach_remote_mq_watchdog(self)
+         return self
+ 
+     def wait_until_ready(self):

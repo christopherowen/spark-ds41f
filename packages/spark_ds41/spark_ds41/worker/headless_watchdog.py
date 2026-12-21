@@ -27,8 +27,6 @@ logger = logging.getLogger(__name__)
 ENV_HEADLESS_DISCONNECT_GRACE_S = "SPARK_HEADLESS_DISCONNECT_GRACE_S"
 DEFAULT_DISCONNECT_GRACE_S = 30.0
 
-_INSTALLED = False
-_INSTALL_LOCK = threading.Lock()
 
 
 def _disconnect_grace_seconds() -> float:
@@ -41,7 +39,8 @@ def _disconnect_grace_seconds() -> float:
         return DEFAULT_DISCONNECT_GRACE_S
 
 
-def _configure_tcp_keepalive(sock: Any) -> None:
+def configure_remote_socket(sock: Any) -> None:
+    """Apply socket options before forming any remote connection."""
     import zmq
 
     for opt_name, val in (
@@ -80,7 +79,6 @@ def attach_remote_mq_watchdog(
     import zmq
     from zmq.utils.monitor import recv_monitor_message
 
-    _configure_tcp_keepalive(remote_socket)
     events = zmq.EVENT_DISCONNECTED | zmq.EVENT_CONNECTED | zmq.EVENT_MONITOR_STOPPED
     try:
         monitor = remote_socket.get_monitor_socket(events=events)
@@ -146,43 +144,3 @@ def attach_remote_mq_watchdog(
     mq._spark_disconnect_watchdog = thread
     thread.start()
     return thread
-
-
-def install_headless_mq_watchdog() -> bool:
-    """Wrap ``MessageQueue.create_from_handle`` to monitor remote readers (#1417)."""
-    global _INSTALLED
-    if _INSTALLED:
-        return True
-    with _INSTALL_LOCK:
-        if _INSTALLED:
-            return True
-        try:
-            from vllm.distributed.device_communicators.shm_broadcast import MessageQueue
-        except Exception:  # noqa: BLE001
-            return False
-        orig = getattr(MessageQueue, "create_from_handle", None)
-        if not callable(orig) or getattr(orig, "_spark_watchdog_wrapped", False):
-            _INSTALLED = True
-            return True
-
-        orig_init = getattr(MessageQueue, "__init__", None)
-        if callable(orig_init) and not getattr(orig_init, "_spark_heartbeat_wrapped", False):
-            def _wrapped_init(self, *args: Any, **kwargs: Any):
-                orig_init(self, *args, **kwargs)
-                rs = getattr(self, "remote_socket", None)
-                if rs is not None:
-                    _configure_tcp_keepalive(rs)
-
-            _wrapped_init._spark_heartbeat_wrapped = True  # type: ignore[attr-defined]
-            MessageQueue.__init__ = _wrapped_init  # type: ignore[method-assign]
-
-        @classmethod  # type: ignore[misc]
-        def _wrapped_create_from_handle(cls, *args: Any, **kwargs: Any):
-            mq = orig.__func__(cls, *args, **kwargs) if hasattr(orig, "__func__") else orig(*args, **kwargs)
-            attach_remote_mq_watchdog(mq)
-            return mq
-
-        _wrapped_create_from_handle._spark_watchdog_wrapped = True  # type: ignore[attr-defined]
-        MessageQueue.create_from_handle = _wrapped_create_from_handle  # type: ignore[method-assign]
-        _INSTALLED = True
-        return True

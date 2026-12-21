@@ -202,9 +202,3 @@ def install_sparse_grammar_output_wire(target_cls: type[Any] | None = None) -> b
 
 _configure_logging()
 install_sparse_grammar_output_wire()
-try:
-    from spark_ds41.worker.headless_watchdog import install_headless_mq_watchdog
-
-    install_headless_mq_watchdog()
-except Exception:  # noqa: BLE001
-    pass

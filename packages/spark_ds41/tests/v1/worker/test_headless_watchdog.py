@@ -89,3 +89,34 @@ def test_headless_watchdog_ignores_local_and_clean_shutdown():
         if not pub.closed:
             pub.close(linger=0)
         ctx.term()
+
+
+def test_remote_heartbeat_precedes_bind_and_connect(monkeypatch):
+    from vllm.distributed.device_communicators.shm_broadcast import MessageQueue
+
+    monkeypatch.setenv("SPARK_HEADLESS_DISCONNECT_GRACE_S", "0")
+    observed = []
+
+    def record(method):
+        original = getattr(zmq.Socket, method)
+
+        def wrapped(sock, address):
+            if str(address).startswith("tcp://"):
+                observed.append((method, sock.getsockopt(zmq.TCP_KEEPALIVE),
+                                 sock.getsockopt(zmq.HEARTBEAT_IVL)))
+            return original(sock, address)
+
+        monkeypatch.setattr(zmq.Socket, method, wrapped)
+
+    record("bind")
+    record("connect")
+    writer = MessageQueue(n_reader=1, n_local_reader=0, connect_ip="127.0.0.1")
+    try:
+        reader = MessageQueue.create_from_handle(writer.export_handle(), rank=1)
+        try:
+            assert observed == [("bind", 1, 5000), ("connect", 1, 5000)]
+            assert getattr(reader, "_spark_disconnect_watchdog", None) is None
+        finally:
+            reader.shutdown()
+    finally:
+        writer.shutdown()
