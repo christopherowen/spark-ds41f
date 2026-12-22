@@ -65,7 +65,7 @@ earlier) remain reproducible from their frozen `releases/` manifests.
 | `flashinfer` | `flashinfer-ai/flashinfer` | not created yet | supplied by the runtime base image; tracked for upstream review only |
 | `model` | `deepseek-ai/DeepSeek-V4.1-Flash` (`1017` revision) | not applicable | unchanged native FP8/FP4/BF16 model weights and tokenizer |
 
-Three additional pinned dependencies live outside the image build lock because they are
+Four additional pinned dependencies live outside the image build lock because they are
 host-side tools or optional runtime weights rather than container image inputs:
 
 - [Sonar](https://github.com/christopherowen/Sonar) (`christopherowen/Sonar`, `main`): the
@@ -73,6 +73,11 @@ host-side tools or optional runtime weights rather than container image inputs:
   first use under `.work/sonar/<revision>`, and shared across every arm a run compares. To
   move the pin, merge the change into Sonar, set the new revision in `config/sonar.json`,
   and record which outputs (suite digests, request payloads, result formats) stay unchanged.
+- [dsv41-train](https://github.com/exploitintel/dsv41-train) (`exploitintel/dsv41-train`, `main`,
+  MIT): the LoRA trainer behind `bin/spark train` ([training.md](training.md)), pinned in
+  `config/trainer.json` by URL, full revision and the tree our
+  [patches](../patches/dsv41-train/README.md) produce, and checked out on every node under
+  `.work/trainer/` when a session starts. It runs inside the serving image and is not part of it.
 - [dgx-spark-memory-saver](https://github.com/christopherowen/dgx-spark-memory-saver): the
   signed DKMS kernel module required on 64 KiB DGX Spark profiles for UVM leaf-table packing
   ([setup.md](setup.md#2-kernel-64-kib-profiles)).
