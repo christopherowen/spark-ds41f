@@ -1,0 +1,40 @@
+{
+  "experiment": "experiments/2026-12-22-longer-next-prefetch",
+  "run": "longer-next-prefetch",
+  "jobs": [
+    {
+      "kind": "sync"
+    },
+    {
+      "kind": "measure",
+      "suite": "experiments/2026-11-17-dspark-turn-learning/model-grid-suite.json",
+      "fail_on_suite_error": true,
+      "arms": [
+        {
+          "config": "experiments/2026-12-22-candidate-88-performance/tp4-dev.json",
+          "label": "control"
+        },
+        {
+          "config": "experiments/2026-12-22-longer-next-prefetch/next15/tp4.json",
+          "label": "next15"
+        },
+        {
+          "config": "experiments/2026-12-22-longer-next-prefetch/next18/tp4.json",
+          "label": "next18"
+        },
+        {
+          "config": "experiments/2026-12-22-longer-next-prefetch/next18/tp4.json",
+          "label": "next18-again"
+        },
+        {
+          "config": "experiments/2026-12-22-longer-next-prefetch/next15/tp4.json",
+          "label": "next15-again"
+        },
+        {
+          "config": "experiments/2026-12-22-candidate-88-performance/tp4-dev.json",
+          "label": "control-again"
+        }
+      ]
+    }
+  ]
+}
