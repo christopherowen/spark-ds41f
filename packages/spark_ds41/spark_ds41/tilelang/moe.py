@@ -9258,7 +9258,7 @@ class MoeExpertsV41Plan:
 
         w13_kernel = (
             self.decode_w13_1bit_m1
-            if rows == 1 and hasattr(self, "decode_w13_1bit_m1")
+            if (rows == 1 or rows >= 16) and hasattr(self, "decode_w13_1bit_m1")
             else self.decode_w13_1bit
         )
         w13_kernel(
