@@ -6,6 +6,7 @@ stay together. The first shard holds the warm-up and bench.py skips it. The copi
 GPU: take no timing from this boot.
 """
 
+import atexit
 import importlib.abc
 import importlib.util
 import os
@@ -13,7 +14,7 @@ import sys
 
 TARGET = "spark_ds41.tilelang.vocab"
 DIRECTORY = os.environ.get("HEAD_CAPTURE_DIR")
-EVERY, SHARD_CALLS, SHARDS = 8, 256, 40
+EVERY, SHARD_CALLS, SHARDS = 2, 128, 40
 MAX_ROWS = 127
 
 
@@ -21,6 +22,18 @@ def _wrap(module):
     import torch
 
     kept, seen, shard = [], 0, 0
+
+    def flush():
+        nonlocal kept, shard
+        if not kept or shard >= SHARDS:
+            return
+        os.makedirs(DIRECTORY, exist_ok=True)
+        path = os.path.join(DIRECTORY, f"head-inputs-{shard:02d}.pt")
+        torch.save({"shard": shard, "calls": [t.cpu() for t in kept]}, path + ".tmp")
+        os.replace(path + ".tmp", path)
+        kept, shard = [], shard + 1
+
+    atexit.register(flush)
 
     def keep(layer, x):
         nonlocal kept, seen, shard
@@ -37,11 +50,7 @@ def _wrap(module):
             return
         kept.append(x.detach().clone())
         if len(kept) == SHARD_CALLS:
-            os.makedirs(DIRECTORY, exist_ok=True)
-            path = os.path.join(DIRECTORY, f"head-inputs-{shard:02d}.pt")
-            torch.save({"shard": shard, "calls": [t.cpu() for t in kept]}, path + ".tmp")
-            os.replace(path + ".tmp", path)
-            kept, shard = [], shard + 1
+            flush()
 
     for name in ("project_head_greedy_pairs", "project_head_coupled_pairs"):
         original = getattr(module, name)

@@ -1,19 +1,39 @@
 {
   "experiment": "experiments/2026-12-22-head-screen-4bit",
-  "run": "head-screen-4bit",
+  "run": "head-screen-4bit-r2",
   "jobs": [
     {
       "kind": "measure",
-      "suite": [
-        "single-stream",
-        "screen"
-      ],
-      "fail_on_suite_error": true,
+      "bench": false,
       "arms": [
         {
           "config": "tp4.json",
           "label": "capture"
         }
+      ],
+      "extras": [
+        [
+          "scripts/sonar_determinism.py",
+          [
+            "--tokens",
+            "192",
+            "--long-lines",
+            "700",
+            "--wide",
+            "--no-logprobs"
+          ],
+          "greedy"
+        ],
+        [
+          "scripts/batch_invariance_gate.py",
+          [
+            "--repeats",
+            "3",
+            "--scenarios",
+            "plain_nothink,shared_prefix,mixed_sampled"
+          ],
+          "invariance"
+        ]
       ]
     },
     {
