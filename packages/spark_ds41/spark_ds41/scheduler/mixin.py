@@ -126,6 +126,7 @@ class SparkSchedulerMixin:
     _spark_pass_open: bool = True
     # The long prompt gave a step away and no prefill has started since.
     _spark_gave_way: bool = False
+    _PREFILL_SEGMENT_SHORT_DEFER_MULTIPLIER: int = 2
     _prefill_segments_cfg: Any = None
     _paused_prefill: _PausedPrefill | None = None
     _prefill_segment_defer_steps: int = 0
@@ -307,7 +308,14 @@ class SparkSchedulerMixin:
             self._spark_waiting_hits = (step, memo)
         hit = memo.get(req.request_id)
         if hit is None:
-            hit = manager.get_num_cached_tokens(req)
+            if hasattr(manager, "get_num_cached_tokens"):
+                hit = manager.get_num_cached_tokens(req)
+            elif getattr(self, "connector", None) is None and hasattr(
+                manager, "get_computed_blocks"
+            ):
+                hit = manager.get_computed_blocks(req)[1]
+            else:
+                return 0
             # Tokens admission replays that the coordinator has not taken off.
             replay = getattr(self, "prefix_replay_tokens", 0) - getattr(
                 getattr(manager, "coordinator", None), "prefix_replay_tokens", 0
@@ -373,13 +381,49 @@ class SparkSchedulerMixin:
                     return True
         return False
 
+    def _spark_prefill_segment_min_tokens(self) -> int:
+        return int(
+            getattr(getattr(self, "_prefill_segments_cfg", None), "min_tokens", 0)
+            or 0
+        )
+
+    def _spark_has_queued_long_prefill(
+        self, min_tokens: int, scan: int = 64
+    ) -> bool:
+        """Whether any waiting/preempted request in the first ``scan`` entries
+        still needs ``>= min_tokens`` prefill tokens."""
+        from vllm.v1.request import RequestStatus
+
+        checked = 0
+        for queue in (
+            getattr(self, "kv_holding_waiting", ()),
+            getattr(self, "skipped_waiting", ()),
+            self.waiting,
+        ):
+            for req in queue:
+                if checked >= scan:
+                    return False
+                checked += 1
+                if req.status not in (
+                    RequestStatus.WAITING,
+                    RequestStatus.PREEMPTED,
+                ):
+                    continue
+                if getattr(req, "num_stale_output_tokens", 0) and not getattr(
+                    req, "drop_stale_output", False
+                ):
+                    continue
+                if req.num_tokens < min_tokens:
+                    continue
+                computed = self._spark_waiting_computed_tokens(req)
+                if req.num_tokens - computed >= min_tokens:
+                    return True
+        return False
+
     def _spark_has_long_prefill_candidate(self) -> bool:
         """Whether a running or waiting request has a long prefill chunk
         (``>= min_tokens``) ready to start segment 0."""
-        from vllm.v1.request import RequestStatus
-
-        cfg = self._prefill_segments_cfg
-        min_tokens = int(getattr(cfg, "min_tokens", 0) or 0)
+        min_tokens = self._spark_prefill_segment_min_tokens()
         for req in self.running:
             if not req.is_prefill_chunk:
                 continue
@@ -394,29 +438,35 @@ class SparkSchedulerMixin:
         )
         if not unpaused or num_active >= max_active:
             return False
-        checked = 0
-        for queue in (
-            getattr(self, "kv_holding_waiting", ()),
-            getattr(self, "skipped_waiting", ()),
-            self.waiting,
-        ):
-            for req in queue:
-                if checked >= 16:
-                    return False
-                checked += 1
-                if req.status not in (
-                    RequestStatus.WAITING,
-                    RequestStatus.PREEMPTED,
-                ):
-                    continue
-                if getattr(req, "num_stale_output_tokens", 0) and not getattr(
-                    req, "drop_stale_output", False
-                ):
-                    continue
-                computed = self._spark_waiting_computed_tokens(req)
-                if req.num_tokens - computed >= min_tokens:
-                    return True
-        return False
+        return self._spark_has_queued_long_prefill(min_tokens, scan=64)
+
+    def _spark_has_any_long_prefill(self, scan: int = 64) -> bool:
+        """Whether any running or waiting request still needs a long prefill
+        (>= min_tokens), regardless of temporary max_active saturation."""
+        min_tokens = self._spark_prefill_segment_min_tokens()
+        if min_tokens <= 0:
+            return False
+        for req in self.running:
+            if not req.is_prefill_chunk:
+                continue
+            if self._needs_no_more_steps(req):
+                continue
+            if req.num_tokens - req.num_computed_tokens >= min_tokens:
+                return True
+        return self._spark_has_queued_long_prefill(min_tokens, scan=scan)
+
+    def _spark_should_defer_short_for_force_start(
+        self, num_tokens_to_schedule: int
+    ) -> bool:
+        """When forcing segment 0 of a long prefill, avoid admitting short
+        prompts ahead of it in the same step so has_other_scheduled stays False."""
+        min_tokens = self._spark_prefill_segment_min_tokens()
+        if not self._prefill_segments_enabled() or min_tokens <= 0:
+            return False
+        return (
+            num_tokens_to_schedule < min_tokens
+            and self._spark_has_long_prefill_candidate()
+        )
 
     def _spark_begin_prefill_segment_step(self, token_budget: int) -> str:
         """Decide layer-boundary prefill preemption mode for this step."""
@@ -487,15 +537,23 @@ class SparkSchedulerMixin:
     def _spark_should_force_start_prefill_segment(self, seg_mode: str) -> bool:
         if seg_mode != "normal":
             return False
-        if self._spark_has_waiting_short_for_segments():
+        if not self._spark_has_long_prefill_candidate():
             return False
         max_interleave = int(
             getattr(self._prefill_segments_cfg, "max_interleave_steps", 0) or 0
         )
-        return (
-            self._prefill_segment_defer_steps >= max_interleave
-            and self._spark_has_long_prefill_candidate()
-        )
+        if self._spark_has_waiting_short_for_segments():
+            max_short_defer = (
+                max(
+                    max_interleave
+                    * self._PREFILL_SEGMENT_SHORT_DEFER_MULTIPLIER,
+                    max_interleave + 4,
+                )
+                if max_interleave > 0
+                else 0
+            )
+            return self._prefill_segment_defer_steps >= max_short_defer
+        return self._prefill_segment_defer_steps >= max_interleave
 
     def _spark_has_concurrent_work_for_segments(
         self,
