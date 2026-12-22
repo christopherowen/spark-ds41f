@@ -1,6 +1,6 @@
 # A longer prefetch window over the expert wait
 
-**Status: not measured.** Base commit: `31c4a3e2690`, on candidate-88's r4 image.
+**Status: measured & confirmed (`Qualification passed.`), keep `next_mb = 15` MB.** Base commit: `7d346e6faa0`, on candidate-88's `r5` image.
 
 **One variable:** `l2_prefetch.next_mb`, 12 MB to 15 MB or 18 MB, at `tp4-ring`.
 
@@ -37,3 +37,18 @@ Measured across 6 boots (`control`, `next15`, `next18`, `next18-again`, `next15-
 - **`next18` (`next_mb = 18` MB) vs `control` (`12` MB) — 2-boot mean vs 2-boot mean:**
   - `grid` decode geometric mean (20 cells): `-0.27% ± 0.09%` (`repeat +0.25%`, margin `0.32%`, `verdict: same`), with `16x48 @4K` `+2.15%` and `16x32 @4K` `+0.59%` slower due to L2 over-eviction.
 - **Step 1 verdict:** `next15` passes the `>= 0.30%` ABCCBA rule (`-0.55%`); proceeding to full `screen` confirmation (`screen-next15.json`).
+
+## Full `screen` Confirmation (`longer-next-prefetch-screen` on `r5`, 3-boot ABA)
+
+Measured `next15`, `control` (`12` MB), and `next15-again` on the full `screen` suite (`model`, `grid`, `c16`, `prefill`):
+
+- **Model parity:** `128/128` greedy responses identical on both boots (`outputs_sha256: 638fc70409ad...`), `KL = 0.000e+00`, `perplexity = 1.27923 -> 1.27923 (+0.000%)`.
+- **`grid` decode geometric mean (20 cells):**
+  - Boot 1 (`control -> next15`): **`-0.53% ± 0.08%`** (`better`; `4x12`: `-1.25%`, `8x24`: `-0.94%`, `16x48`: `-0.94%`, `4x24`: `-1.03%`, `8x48`: `-1.28%`, `8x24 @64K`: `-1.21%`)
+  - Boot 2 (`control -> next15-again`): **`-0.13% ± 0.09%`** (`better`; `4x24`: `-0.78%`, `8x48`: `-0.92%`, `8x24 @256K`: `-0.48%`)
+- **`c16` closed-loop (`334` paired requests):**
+  - `output tok/s`: `286.860 -> 287.053` (`+0.07%`) / `287.260` (`+0.14%`)
+  - `decode tok/s, paired`: `17.923 -> 17.931` (`+0.02%`, `same`) / `17.940` (`+0.15% ± 0.06%`, `better`)
+  - `TPOT p50`: `55.383 -> 55.222 / 55.250 ms` (`-0.29% / -0.24%`)
+- **Cold `prefill`:** `32,768` `15,937 -> 16,038 / 15,972 tok/s` (`+0.63% / +0.22%`, `same`); `262,144` `16,755 -> 16,740 / 16,677 tok/s` (`-0.09% / -0.47%`, `same`).
+- **`sonar_table.py` verdict:** **`Qualification passed.` — promote `l2_prefetch.next_mb: 15` into `candidate-88` (`tp4-ring` / `tp4-switched`).**
