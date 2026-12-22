@@ -1,0 +1,11 @@
+{
+  "notes": "Dev-mode (VLLM_SERVER_DEV_MODE=1) release-bench overlay extending tp3-triangle.json.",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp3-triangle.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}
