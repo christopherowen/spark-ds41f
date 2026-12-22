@@ -1971,6 +1971,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                                 engram_hashes[:, engram.layer_hash_index].copy_(
                                     carry.saved_engram_hashes[idx]
                                 )
+                            # The lookup writes zeros past this count, and a decode
+                            # step between the segments left its own row count here.
+                            self.engram_hash.num_tokens.fill_(full_num_tokens)
                         else:
                             query_start_loc, lookback_ids = (
                                 _resolve_engram_query_start_loc(
