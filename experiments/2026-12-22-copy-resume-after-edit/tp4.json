@@ -1,0 +1,16 @@
+{
+  "notes": "Copies resume after an edit, inside DSpark's block. On candidate-88 with the merged performance changes.",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp4.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-22-copy-resume-after-edit/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-copy-resume-after-edit-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "4081bbfcef25408e095b4e5407ccf484a3428a2aa8ceb826e2a03237056552d8",
+        "local.spark-ds41f.vllm.tree": "7c936f42956b4448aaabf86cb058ea7de738ac9a"
+      }
+    }
+  }
+}

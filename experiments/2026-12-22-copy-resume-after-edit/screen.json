@@ -1,0 +1,28 @@
+{
+  "experiment": "experiments/2026-12-22-copy-resume-after-edit",
+  "run": "copy-resume-after-edit-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "suite": [
+        "screen",
+        "single-stream"
+      ],
+      "fail_on_suite_error": true,
+      "arms": [
+        {
+          "config": "experiments/2026-12-22-candidate-88-performance/tp4-dev.json",
+          "label": "control"
+        },
+        {
+          "config": "tp4-dev.json",
+          "label": "copy-resume"
+        },
+        {
+          "config": "tp4-dev.json",
+          "label": "copy-resume-again"
+        }
+      ]
+    }
+  ]
+}

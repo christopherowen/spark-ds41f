@@ -10,7 +10,8 @@ of DSpark's drafts, up to its cap; every other request keeps DSpark's. The copy'
 confidences (the request's acceptance estimate at every draft) enter adaptive
 verification's budget beside DSpark's, which decides how many rows a step
 verifies; verification commits only the target's own tokens, so drafts change
-the speed, never the text.
+the speed, never the text. Where a copy breaks off at an edit, ``propose`` finds
+where its source continues and splices those tokens into DSpark's block.
 
 Everything is the request's own: the history is its row of the request state
 up to its length, and its copy state (cap, acceptance estimate, pending
@@ -347,5 +348,7 @@ class CopyDrafter:
             drafts,
             confidences,
             planned,
+            total_len=self.req_states.total_len.gpu,
+            indexed_upto=self.indexed_upto,
         )
         return drafts, confidences, planned
