@@ -1,0 +1,20 @@
+{
+  "notes": "candidate-88 r6 on tp8-switched with correct in-memory Engram rows and the shared sparse attention kernel in place of the eight-node one.",
+  "extends": {
+    "config": "releases/spark-ds41f-1221/cluster.json",
+    "shape": "tp8-switched"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-22-one-attention-kernel/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-one-attention-kernel-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "43fc60082e8c62558b601173ded890df330bbfcabf794aa486b5bab3a9827d56",
+        "local.spark-ds41f.sparknet.tree": "0680e525992ff5a5336d2ea384078c13c40ed867",
+        "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
+        "local.spark-ds41f.vllm.tree": "7c936f42956b4448aaabf86cb058ea7de738ac9a",
+        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217"
+      }
+    }
+  }
+}
