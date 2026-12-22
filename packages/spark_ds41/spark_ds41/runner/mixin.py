@@ -2633,6 +2633,7 @@ class SparkModelRunnerMixin:
             and tcfg.speculative.relax_acceptance
             and lite_reqs_buf is not None
             and not has_min_tokens
+            and hasattr(head, "packed_bf16_exponent_base")
             and (not rejection or self.sink.num_candidates <= 16)
         ):
             has_lite_greedy_relax, coupled_lite_mask_gpu = (
@@ -3892,6 +3893,11 @@ class SparkModelRunnerMixin:
                 and lite_buf_warm is not None
                 and hasattr(head, "tilelang_vocab_greedy")
                 and hasattr(head, "packed_bf16_exponent_base")
+                and (
+                    self.sink is None
+                    or not self.sink.rejection
+                    or self.sink.num_candidates <= 16
+                )
             ):
                 from spark_ds41.sampling.lite_greedy import (
                     lite_greedy_rejection_sample_fused,
@@ -3976,6 +3982,7 @@ class SparkModelRunnerMixin:
                         is_cert_sampled_enabled()
                         and hidden_states.shape[0] <= cert_max_rows()
                         and hasattr(head, "packed_bf16_exponent_base")
+                        and c_tk <= 16
                     ):
                         vocab_parallel_coupled_pairs_from_head(
                             head,
