@@ -32,3 +32,10 @@ NVIDIA's PTX manual lists the form we need for this GPU's architecture. TileLang
 `kernel.json` runs the bundle on dgx1 and dgx4. It needs no build.
 
 **Pass:** no wrong byte on either node, and gather at least as fast as the copies in both speed cases. Then run [the gate/up test](../2026-12-22-gate-up-gather/README.md). Otherwise stop here.
+
+## Results (`r5`, `dgx1` & `dgx4`)
+
+- **Byte parity:** `0` wrong bytes across all `1,152` tiles × `10` runs for both `routed` (ascending) and `random` (with repeats) row lists at `18,432` and `2,048` rows (`dgx1` and `dgx4` agree).
+- **Cold DRAM (`18,432` rows):** `copies = 2,415.3 us` (`234.4 GB/s`) -> **`gather = 1,751.8 us` (`323.2 GB/s`, `+37.9%` faster)**.
+- **Warm L2 (`2,048` rows):** `copies = 534.3 us` (`1,059.8 GB/s`) -> **`gather = 374.6 us` (`1,511.6 GB/s`, `+42.6%` faster)**.
+- **Conclusion: passed; proceed to `2026-12-22-gate-up-gather`.**

@@ -66,6 +66,7 @@ _GATHERS = """\
                                 )
 """
 GATHER = (
+    ("with T.sblock(\"ws_gemm\"):", "if True:"),
     ("a_row = T.alloc_local((a_copies,), T.int32)", "a_row = T.alloc_local((4,), T.int32)"),
     # An empty tile row loads row 0. Its scale is zero and no output row is written for it.
     (

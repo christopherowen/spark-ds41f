@@ -40,3 +40,13 @@ Production code is untouched: the bundle mounts the kernel into the r4 image.
 `kernel.json` runs the bundle on dgx1 and dgx4. It needs no build.
 
 **Pass:** every run writes the same bytes as `today`, and `pipeline` is at least 10% faster at 18,432 rows on both nodes. That is worth about 2% of prefill. Otherwise drop it.
+
+## Results (`r5`, `dgx1` & `dgx4`)
+
+- Initial 4-stage run (`gate-up-pipeline`) failed launch with `169,216` bytes dynamic shared memory (`> 99 KiB` GB10 block limit).
+- 2-stage resident run (`gate-up-pipeline-r2`): `0` byte differences at all row counts (`512..18,432`), but slower than `today` due to persistent plain-order tile claiming vs 3-tile panel swizzle:
+  - `18,432` rows: `today = 10,137.3 us`, `pipeline = 10,939.1 us` (**`-7.33%`**)
+  - `9,216` rows: `today = 7,243.5 us`, `pipeline = 7,771.9 us` (**`-6.80%`**)
+  - `4,608` rows: `today = 5,409.4 us`, `pipeline = 5,557.0 us` (**`-2.66%`**)
+  - `512` rows: `today = 4,262.6 us`, `pipeline = 4,265.7 us` (`-0.07%`)
+- **Conclusion: drop.**
