@@ -2398,8 +2398,8 @@ class ArtifactDownloadTest(unittest.TestCase):
 class LoRADoctorTest(unittest.TestCase):
     """LoRA / ultra block validation, container validator command, host checks, and --download."""
 
-    REV = "51d564197d509291d07c404eba56d9143664ee7b"
-    PINNED_SHA = "7ba2fd567fc7762c1901c3928c497668542931a5713c1f4b2b6ed0a77693b1a1"
+    REV = "43acfdccb245164c7ec072eb13be9502a997c3e8"
+    PINNED_SHA = "87eeb0dc443bb76df3f8e879918deef274c6ca3da5ab7e2c7dce68557fc14aeb"
     IMAGE = "spark-ds41f:exp-ultra-model-selector-r1"
 
     def _cluster_with_lora(self, lora_cfg: dict, *, with_glp: bool = False, with_lite: bool = True) -> dict:
@@ -2436,7 +2436,7 @@ class LoRADoctorTest(unittest.TestCase):
         hf = self._cluster_with_lora(
             {
                 "served_model_name": "deepseek-v4.1-flash-ultra",
-                "repo": "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2",
+                "repo": "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC3",
                 "revision": self.REV,
                 "sha256": self.PINNED_SHA,
             }
@@ -2497,13 +2497,13 @@ class LoRADoctorTest(unittest.TestCase):
         cluster = self._cluster_with_lora(
             {
                 "served_model_name": "deepseek-v4.1-flash-ultra",
-                "repo": "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2",
+                "repo": "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC3",
                 "revision": self.REV,
                 "sha256": self.PINNED_SHA,
             }
         )
         expected_hub = "/home/swank/.cache/huggingface/hub"
-        expected_rel = f"models--JordiHugging--DeepSeek-V4.1-Flash-1214-TinyERC2/snapshots/{self.REV}"
+        expected_rel = f"models--JordiHugging--DeepSeek-V4.1-Flash-1214-TinyERC3/snapshots/{self.REV}"
         expected_dir = f"{expected_hub}/{expected_rel}"
         expected_weights = f"{expected_dir}/adapter_model.safetensors"
         cmd = spark.lora_reader_command(cluster, expected_dir)
@@ -2598,7 +2598,7 @@ class LoRADoctorTest(unittest.TestCase):
             self.assertEqual(spark.download_pinned_artifacts(cluster, single_node), [])
         self.assertEqual(
             downloaded,
-            [["hf", "download", "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2", "--revision", self.REV]],
+            [["hf", "download", "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC3", "--revision", self.REV]],
         )
 
         # Failed download of an absent optional LoRA downgrades to Warn (matching GLP).
