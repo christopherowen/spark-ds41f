@@ -2293,10 +2293,13 @@ def test_sp_front_without_swa_keeps_uniform_collective_on_zero_head_ranks(
     ]
 
 
-def test_sp_full_heads_wo_matches_native_tilelang_project_sp_on_sm12x(monkeypatch):
+@pytest.mark.parametrize("world_size", [4, 8])
+def test_sp_full_heads_wo_matches_native_tilelang_project_sp_on_sm12x(
+    monkeypatch, world_size
+):
     """Single-pass ``project_sp_full_heads`` (full WO-A + ``round_shards=True``
     WO-B) must be bit-for-bit identical to rank-sharded WO-A/WO-B summed in rank
-    order across all four TP ranks, including trailing pad rows and ``real == 0``."""
+    order across all TP ranks, including trailing pad rows and ``real == 0``."""
     if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] != 12:
         pytest.skip("DeepSeek-V4.1 TileLang WO kernels require SM12x")
     pytest.importorskip("tilelang")
@@ -2306,8 +2309,8 @@ def test_sp_full_heads_wo_matches_native_tilelang_project_sp_on_sm12x(monkeypatc
     from spark_ds41.tilelang import collectives
     from spark_ds41.tilelang import wo as tl_wo
 
-    world_size = 4
-    groups_by_rank = (2, 2, 2, 2)
+    groups_by_rank = (8 // world_size,) * world_size
+    heads = 64 // world_size
     rank_width = 1024
     head_dim = 512
     hidden = 5120
@@ -2444,7 +2447,7 @@ def test_sp_full_heads_wo_matches_native_tilelang_project_sp_on_sm12x(monkeypatc
 
         ref_blocks = []
         for rank, proj in enumerate(projections):
-            o_shard = o_full[:, rank * 16 : (rank + 1) * 16].contiguous()
+            o_shard = o_full[:, rank * heads : (rank + 1) * heads].contiguous()
             full_out = torch.zeros((padded, hidden), dtype=torch.bfloat16, device="cuda")
             proj(o_shard, full_out[:tokens])
             ref_blocks.append(full_out.view(world_size, local, hidden))
