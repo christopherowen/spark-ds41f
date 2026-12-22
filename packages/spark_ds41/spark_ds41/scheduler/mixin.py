@@ -6,6 +6,7 @@ placeholder widening, and attention-sink provisional draft-zero helpers."""
 from __future__ import annotations
 
 from dataclasses import dataclass
+import itertools
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -114,6 +115,9 @@ class SparkSchedulerMixin:
     _PREFILL_STEP_MARGINAL_S_PER_TOK: float = 1.969e-4
     _PREFILL_STEP_ATTN_S_PER_TOK2: float = 2.044e-9
     _PREFILL_WALL_CLOCK_MIN_S: float = 0.05
+    # A round figure, about 60% of tp4-ring's rate at 131K tokens. Lower lets a long
+    # prompt be passed for longer after it arrives.
+    _SHORTEST_FIRST_TOKENS_PER_S: float = 10_000.0
     _prefill_segments_cfg: Any = None
     _paused_prefill: _PausedPrefill | None = None
     _prefill_segment_defer_steps: int = 0
@@ -955,6 +959,48 @@ class SparkSchedulerMixin:
             yield_now, num_runnable_decodes=num_runnable_decodes
         )
 
+    def _spark_order_waiting(self, scan: int = 16) -> None:
+        """Order the first ``scan`` waiting prompts by when each would finish if
+        it had prefilled alone from its arrival.
+
+        Prompts that arrive together go shortest first. A later prompt passes an
+        earlier one only while the earlier one could still be prefilling, so no
+        prompt can be passed forever. Requests that hold blocks or wait for
+        something keep their places, and priority scheduling keeps its order.
+        """
+        if (
+            getattr(getattr(self, "policy", None), "value", None) != "fcfs"
+            or getattr(self, "cache_aware_window", 0)
+            or len(self.waiting) < 2
+        ):
+            return
+        from vllm.v1.request import RequestStatus
+
+        threshold = self.scheduler_config.long_prefill_token_threshold
+
+        def finish(req: Request) -> float:
+            tokens = req.num_tokens
+            if tokens > threshold:
+                tokens -= self._spark_waiting_computed_tokens(req)
+            return req.arrival_time + tokens / self._SHORTEST_FIRST_TOKENS_PER_S
+
+        head = list(itertools.islice(self.waiting, scan))
+        slots = [
+            i
+            for i, req in enumerate(head)
+            if req.status == RequestStatus.WAITING and not req.num_computed_tokens
+        ]
+        # The sort is stable: equal prompts keep their queue order.
+        order = sorted(slots, key=lambda i: finish(head[i]))
+        if order == slots:
+            return
+        reordered = list(head)
+        for slot, source in zip(slots, order, strict=True):
+            reordered[slot] = head[source]
+        self.waiting.remove_requests(head)
+        for req in reversed(reordered):
+            self.waiting.prepend_request(req)
+
     def _spark_begin_step_yield(
         self,
         long_prefill_threshold: int,
@@ -1019,6 +1065,8 @@ class SparkSchedulerMixin:
             and len(self.running) + self.num_waiting_for_streaming_input
             < self.max_num_running_reqs
         )
+        if admission_open:
+            self._spark_order_waiting()
         short_waiting = (
             admission_open
             and bool(self.waiting or getattr(self, "skipped_waiting", None))
