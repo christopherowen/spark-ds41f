@@ -1,0 +1,19 @@
+{
+  "experiment": "experiments/2026-12-22-prefill-weight-reuse",
+  "run": "weight-reuse",
+  "jobs": [
+    {
+      "kind": "kernel",
+      "bundles": [
+        {
+          "bundle": "experiments/2026-12-22-prefill-weight-reuse/bundles/weight-reuse",
+          "node": "dgx1"
+        },
+        {
+          "bundle": "experiments/2026-12-22-prefill-weight-reuse/bundles/weight-reuse",
+          "node": "dgx4"
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,30 @@
+{
+  "description": "The sampled head on captured states at 8 to 96 rows: the full projection against the 8-bit first pass, on each rank's real shard. Its exit status is that both name the same winner.",
+  "image": "spark-ds41f:exp-candidate-88-performance-r5",
+  "env": {
+    "DS41F_SNAPSHOT": "/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/8108c1f477ea07125394e8be834696f6f9b13cfe",
+    "HF_HUB_OFFLINE": "1",
+    "PYTHONPATH": "/b:/opt/spark-ds41f/candidate/vllm",
+    "TILELANG_CACHE_DIR": "/c/tilelang-sampled-rows",
+    "VLLM_DS41_KERNEL_BACKEND": "tilelang"
+  },
+  "workdir": "vllm",
+  "argv": [
+    "/b/bench.py"
+  ],
+  "verdict": "status",
+  "mounts": [
+    [
+      "bench.py",
+      "/b/bench.py"
+    ],
+    [
+      "~/.cache/huggingface/hub",
+      "/hub"
+    ],
+    [
+      "~/projects/spark-ds41f/cache/head-inputs-4bit",
+      "/head-inputs"
+    ]
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "experiment": "experiments/2026-12-22-sampled-head-screen-rows",
+  "run": "sampled-head-screen-rows-kernel",
+  "jobs": [
+    {
+      "kind": "measure",
+      "bench": false,
+      "arms": [
+        {
+          "config": "experiments/2026-12-22-head-screen-4bit/tp4.json",
+          "label": "capture"
+        }
+      ],
+      "extras": [
+        [
+          "scripts/sonar_determinism.py",
+          [
+            "--tokens",
+            "192",
+            "--long-lines",
+            "700",
+            "--wide",
+            "--no-logprobs"
+          ],
+          "greedy"
+        ],
+        [
+          "scripts/batch_invariance_gate.py",
+          [
+            "--repeats",
+            "3",
+            "--scenarios",
+            "plain_nothink,shared_prefix,mixed_sampled"
+          ],
+          "invariance"
+        ]
+      ]
+    },
+    {
+      "kind": "kernel",
+      "bundles": [
+        {
+          "bundle": "experiments/2026-12-22-sampled-head-screen-rows/bundles/sampled-rows",
+          "node": "dgx1"
+        }
+      ]
+    }
+  ]
+}

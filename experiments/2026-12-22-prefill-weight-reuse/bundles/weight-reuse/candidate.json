@@ -1,0 +1,19 @@
+{
+  "description": "The prefill down-projection of the routed experts on candidate-88's r5 image against the same kernel that leaves a weight tile in L2 when the next tile multiplies the same expert, at 9,216 to 18,432 rows of TP4 rank shapes with skewed and even routing: output bytes and cold-L2 time. Its exit status is the byte comparison.",
+  "image": "spark-ds41f:exp-candidate-88-performance-r5",
+  "env": {
+    "HF_HUB_OFFLINE": "1",
+    "PYTHONPATH": "/b:/opt/spark-ds41f/candidate/vllm",
+    "TILELANG_CACHE_DIR": "/c/tilelang-prefill-weight-reuse",
+    "VLLM_DS41_KERNEL_BACKEND": "tilelang"
+  },
+  "workdir": "vllm",
+  "argv": ["/b/bench.py"],
+  "verdict": "status",
+  "mounts": [
+    ["bench.py", "/b/bench.py"],
+    ["moe_weight_reuse.py", "/b/moe_weight_reuse.py"],
+    ["experiments/2026-12-22-prefill-gate-up-pipeline/bundles/gate-up-pipeline/bench.py", "/b/pipeline_bench.py"],
+    ["experiments/2026-12-22-prefill-gate-up-pipeline/bundles/gate-up-pipeline/gate_up_pipeline.py", "/b/gate_up_pipeline.py"]
+  ]
+}
