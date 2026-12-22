@@ -1,0 +1,25 @@
+{
+  "experiment": "experiments/2026-12-22-tp4-32k-chunk",
+  "run": "tp4-32k-chunk-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "suite": "experiments/2026-12-22-tp4-32k-chunk/stall-prefill-suite.json",
+      "fail_on_suite_error": true,
+      "arms": [
+        {
+          "config": "experiments/2026-12-22-tp4-32k-chunk/tp4.json",
+          "label": "chunk32k"
+        },
+        {
+          "config": "experiments/2026-12-22-candidate-88-performance/tp4-dev.json",
+          "label": "control"
+        },
+        {
+          "config": "experiments/2026-12-22-tp4-32k-chunk/tp4.json",
+          "label": "chunk32k-again"
+        }
+      ]
+    }
+  ]
+}

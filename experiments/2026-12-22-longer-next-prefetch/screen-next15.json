@@ -1,0 +1,27 @@
+{
+  "experiment": "experiments/2026-12-22-longer-next-prefetch",
+  "run": "longer-next-prefetch-screen",
+  "jobs": [
+    {
+      "kind": "measure",
+      "suite": [
+        "screen"
+      ],
+      "fail_on_suite_error": true,
+      "arms": [
+        {
+          "config": "experiments/2026-12-22-longer-next-prefetch/next15/tp4.json",
+          "label": "next15"
+        },
+        {
+          "config": "experiments/2026-12-22-candidate-88-performance/tp4-dev.json",
+          "label": "control"
+        },
+        {
+          "config": "experiments/2026-12-22-longer-next-prefetch/next15/tp4.json",
+          "label": "next15-again"
+        }
+      ]
+    }
+  ]
+}

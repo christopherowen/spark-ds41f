@@ -1,0 +1,15 @@
+{
+  "notes": "Test window only. candidate-88 r5 on tp4-ring with page-aligned 32K prefill chunks (mnbt=32960, lptt=32768) and DirectMesh 960 MiB.",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp4-dev.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-22-tp4-32k-chunk/upstreams.lock.json",
+    "sizing": {
+      "max_num_batched_tokens": 32960
+    },
+    "environment": {
+      "SPARKNET_ROCE_DIRECT_MESH_MB": "960"
+    }
+  }
+}
