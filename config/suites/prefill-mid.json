@@ -1,0 +1,22 @@
+{
+ "name": "prefill-mid",
+ "version": 1,
+ "description": "Companion real-text cold prefill ladder covering 1K, 2K, 4K, 8K, 16K, and 64K tokens (filling the range between short-prefill's 8..512 tokens and release's 32K..1M tokens).",
+ "steps": [
+  {
+   "id": "prefill-mid",
+   "command": "prefill",
+   "args": {
+    "sizes": [
+     1024,
+     2048,
+     4096,
+     8192,
+     16384,
+     65536
+    ],
+    "repeats": 3
+   }
+  }
+ ]
+}
