@@ -710,6 +710,36 @@ class LiteKernelReferenceAndIsolationTest(unittest.TestCase):
         self.assertTrue(torch.equal(ids_case0, orig_ids))
         self.assertTrue(torch.equal(w_case0, orig_w))
 
+    def _verify_one_near_tie_draft(self, history, prefill_len, **kwargs):
+        """One lite request, two rows: the draft 201 is 0.5 below the target 200."""
+        from spark_ds41.sampling.lite_greedy import lite_greedy_verify_reference
+
+        row = [10.0, 9.5, 8.0, 7.0, 200.0, 201.0, 202.0, 203.0]
+        sampled, num_sampled, num_rejected, _ = lite_greedy_verify_reference(
+            torch.tensor([row, row]),
+            torch.tensor([0, 201], dtype=torch.int32),
+            torch.tensor([0, 2], dtype=torch.int32),
+            1,
+            torch.tensor([len(history)], dtype=torch.int32),
+            torch.tensor([0], dtype=torch.int64),
+            torch.tensor([prefill_len], dtype=torch.int32),
+            torch.tensor([1], dtype=torch.int32),
+            torch.tensor([history], dtype=torch.int32),
+            torch.tensor([len(history)], dtype=torch.int32),
+            k=4,
+            **kwargs,
+        )
+        n = int(num_sampled[0])
+        return sampled[0, :n].tolist(), int(num_rejected[0])
+
+    def test_dead_row_cut_emits_the_target_not_a_relaxed_draft(self) -> None:
+        history = list(range(1000, 1020))
+        self.assertEqual(self._verify_one_near_tie_draft(history, 10), ([201, 200], 0))
+        cut = torch.tensor([0], dtype=torch.int32)
+        self.assertEqual(
+            self._verify_one_near_tie_draft(history, 10, dead_row_cut=cut), ([200], 1)
+        )
+
     def test_coupled_temperature_does_not_outlive_its_request(self) -> None:
         if not HAS_VLLM:
             self.skipTest("requires vLLM")

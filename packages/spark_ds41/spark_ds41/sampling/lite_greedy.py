@@ -89,6 +89,11 @@ def lite_greedy_verify_reference(
         end = int(cu_num_logits[req + 1].item())
         num_rows = min(max(end - start, 0), num_speculative_steps + 1)
         num_drafts = max(num_rows - 1, 0)
+        # A draft past the cut has no live row after it, so relaxing it saves
+        # nothing: the last live row gives its own target instead.
+        live_drafts = num_drafts
+        if dead_row_cut is not None:
+            live_drafts = max(min(num_drafts, int(dead_row_cut[req].item())), 0)
         slot = int(idx_mapping[req].item())
         is_lite = int(lite_marks[slot].item()) != 0
         hist_len = max(int(total_lens[slot].item()), 0)
@@ -129,7 +134,7 @@ def lite_greedy_verify_reference(
 
         accepted = 0
         committed_hist = list(hist)
-        for i in range(num_drafts):
+        for i in range(live_drafts):
             draft = int(draft_sampled[start + i + 1].item())
             target_id = targets[i]
             z_max = target_vals[i]
@@ -205,8 +210,8 @@ def lite_greedy_verify_reference(
                 sampled[req, i] = target_id
                 break
 
-        if accepted == num_drafts and num_rows > num_drafts:
-            sampled[req, num_drafts] = targets[num_drafts]
+        if accepted == live_drafts and num_rows > live_drafts:
+            sampled[req, live_drafts] = targets[live_drafts]
 
         active = 1 if int(seq_lens[req].item()) >= int(prefill_len[slot].item()) else 0
         count = accepted + 1
@@ -315,6 +320,11 @@ def lite_greedy_rejection_kernel(
             end = T.cast(cu_num_logits[req + 1], T.int64)
             num_rows = T.min(T.max(end - start, T.int64(0)), T.int64(width))
             num_drafts = T.max(num_rows - T.int64(1), T.int64(0))
+            live_drafts = T.alloc_var(T.int64, init=num_drafts)
+            if dead_rows:
+                live_drafts = T.max(
+                    T.min(num_drafts, T.cast(dead_cut[req], T.int64)), T.int64(0)
+                )
             state_slot = idx_mapping[req]
             is_lite = lite_marks[state_slot] != 0
             hist_len = T.max(total_lens[state_slot], 0)
@@ -395,7 +405,7 @@ def lite_greedy_rejection_kernel(
                 verifying = T.alloc_var(T.int32, init=1)
 
                 for i in T.serial(width - 1):
-                    if (T.cast(i, T.int64) < num_drafts) & (verifying != 0):
+                    if (T.cast(i, T.int64) < live_drafts) & (verifying != 0):
                         d_tok = drafts[i]
                         t_tok = targets[i]
                         z_max = target_vals[i]
@@ -583,8 +593,8 @@ def lite_greedy_rejection_kernel(
                             sampled[req, i] = t_tok
                             verifying = 0
 
-                if accepted == num_drafts:
-                    sampled[req, num_drafts] = targets[num_drafts]
+                if accepted == live_drafts:
+                    sampled[req, live_drafts] = targets[live_drafts]
                 active = T.cast(seq_lens[req] >= prefill_len[state_slot], T.int32)
                 count = T.alloc_var(T.int32, init=T.cast(accepted + 1, T.int32))
                 if dead_rows:
