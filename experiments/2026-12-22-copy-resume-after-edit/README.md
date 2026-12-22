@@ -1,6 +1,6 @@
 # Resume a copy right after an edit
 
-**Status: not built, not measured on a GPU.** Base commit: `d122d5478b4` (candidate-88 with the merged performance changes).
+**Status: measured on GB10 and 2-boot `tp4-ring` file-rewrite traffic; dropped (`31c4a3e2690`).** Base commit: `e3dc0367d35` (`candidate-88-performance` `r4`).
 
 **One variable:** what `copy_apply` proposes when a request has no suffix match. It was DSpark's block alone.
 
@@ -64,3 +64,16 @@ Up to 320 positions a request to score, after DSpark, on steps where the request
 1. The kernel tests on a node, then `copy_apply`'s time with and without a cursor at 1, 16 and 32 requests.
 2. `screen.json`: ordinary traffic must not slow down.
 3. No suite has file-rewrite replies. A new one is needed: a file in the prompt, a small change asked for, the whole file as the reply, one stream and eight. Record tokens a step and decode speed.
+
+## Results
+
+### Gate 1 — Standalone GB10 kernel tests & `copy_apply` overhead (`dgx4`)
+- `pytest tests/v1/spec_decode/test_copy_drafts.py`: **`63/63` passed** on GPU (`128`-thread TileLang kernel compiled cleanly).
+- Standalone `copy_apply` overhead with active cursor (320-position scan when no `>= 8`-token suffix match exists): `+2.86 us/step` (`19.7 -> 22.6 us` at `32` requests).
+
+### Gate 2 — Live `tp4-ring` whole-file rewrite A/B (`DeepSeek-V4.1-Flash-1214` + real `DSpark`)
+Measured across two boots against `r4` control on real whole-file Python rewrite prompts (`temperature=0`, full file returned after a small requested edit):
+- **`c = 1` (`4` edited Python files, `6,400` output tokens):** **`0 / 276` steps saved** (`276` steps on both `r4` control and `copy-resume`; `369.90 -> 367.12 tok/s`, **`-0.75%`**).
+- **`c = 8` (`8` concurrent edited Python files, `12,800` output tokens):** **`1 / 610` steps saved** (`610 -> 609` steps; `876.13 -> 869.81 tok/s`, **`-0.72%`**).
+
+Why offline simulation overestimated the gain: real `DSpark` on `1214` already predicts post-edit tokens with `> 0.80` confidence (blocking the low-confidence splice) until the standard 8-token / 16-token suffix match resumes naturally within 1–2 steps. **Conclusion: drop (`copy_drafts.py`, `tilelang_copy.py`, and `test_copy_drafts.py` reverted in `31c4a3e2690`).**
