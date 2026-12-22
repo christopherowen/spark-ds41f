@@ -998,6 +998,26 @@ def test_model_forward_matches_full_rows(monkeypatch, num_tokens, use_embeds):
             torch.testing.assert_close(actual, value, rtol=1e-9, atol=1e-9)
 
 
+def test_overlap_halves_keep_mhc_chunks_whole():
+    from spark_ds41.model import kernels
+    from spark_ds41.tilelang import mhc
+
+    chunk = mhc._L2_CHUNK_ROWS
+    assert kernels._MHC_CHUNK_ROWS == chunk
+    launches = lambda rows: -(-rows // chunk)
+    for local in range(2048, 9217, chunk):
+        qa = kernels.ab_ffn_split(local)
+        assert launches(qa) + launches(local - qa) == launches(local), local
+        # Half A still does the larger share, and Half B enough to hide AG(A).
+        assert local - qa <= qa <= 2 * (local - qa), local
+    assert kernels.ab_ffn_split(4096) == 2560
+    assert kernels.ab_ffn_split(4608) == 2560
+    # A prompt's last chunk is rarely a whole number of chunks: as before.
+    assert kernels.ab_ffn_split(4032) == 2304
+    assert kernels.ab_ffn_split(3977) == 2304
+    assert kernels.ab_ffn_split(1024) == 512
+
+
 class _LoadedVector:
     """A loaded GLP vector: every layer, and the attention write too."""
 

@@ -1,0 +1,15 @@
+{
+  "notes": "Prefill overlap with both halves on whole 512-row mHC chunks, on the idle-steering fix.",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp4.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-22-prefill-aligned-split/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-prefill-aligned-split-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "7c62ac120121d781d317a6685121153b5bd0dfc81dbf8f56be1f5d32f67c216a"
+      }
+    }
+  }
+}
