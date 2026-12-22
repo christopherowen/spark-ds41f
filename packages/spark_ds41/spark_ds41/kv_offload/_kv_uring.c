@@ -118,6 +118,8 @@ typedef struct {
     bool ring_ready;
     bool buffers_registered;
     bool files_registered;
+    bool ring_dirty; /* The queue still holds requests the kernel never took. */
+    bool ring_lost;  /* Requests are in flight that can no longer be reaped. */
     struct io_uring ring;
 
     int device;
@@ -405,6 +407,41 @@ static void teardown_worker_ring(kv_uring_engine_t *eng) {
     }
     io_uring_queue_exit(&eng->ring);
     eng->ring_ready = false;
+}
+
+/* Hand the kernel the `queued` requests a job just prepared, and return how many
+ * it took. io_uring_submit() may take only part of the queue. What it leaves
+ * goes out with the next submission, so if that belongs to the next job, its
+ * completions are counted as that job's and the job ends before its own data is
+ * copied. Retry while the kernel makes progress; otherwise mark the ring dirty,
+ * which rebuilds it before the next job. */
+static unsigned submit_queued(kv_uring_engine_t *eng, unsigned queued) {
+    unsigned taken = 0;
+    while (taken < queued) {
+        int ret = io_uring_submit(&eng->ring);
+        if (ret == -EINTR) {
+            continue;
+        }
+        if (ret <= 0) {
+            eng->ring_dirty = true;
+            break;
+        }
+        taken += (unsigned)ret;
+    }
+    return taken < queued ? taken : queued;
+}
+
+/* Give the next job an empty ring. Once a ring is lost the kernel may still write
+ * into the bounce buffers, so the engine fails every later job instead. */
+static bool ensure_clean_ring(kv_uring_engine_t *eng) {
+    if (eng->ring_dirty && !eng->ring_lost) {
+        teardown_worker_ring(eng);
+        if (init_worker_ring(eng) < 0) {
+            eng->ring_lost = true;
+        }
+        eng->ring_dirty = false;
+    }
+    return !eng->ring_lost;
 }
 
 /* Reap any immediately available CQEs (non-blocking) or wait for >= 1 CQE. */
@@ -942,12 +979,9 @@ static bool execute_store_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *b
         }
 
         if (newly_queued > 0) {
-            int sret = io_uring_submit(&eng->ring);
-            if (sret < 0) {
-                inflight -= newly_queued;
-                ok = false;
-            } else if ((unsigned)sret < newly_queued) {
-                inflight -= (newly_queued - (unsigned)sret);
+            unsigned taken = submit_queued(eng, newly_queued);
+            if (taken < newly_queued) {
+                inflight -= newly_queued - taken;
                 ok = false;
             }
         }
@@ -968,6 +1002,9 @@ static bool execute_store_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *b
         }
     }
 
+    if (inflight > 0) {
+        eng->ring_lost = true;
+    }
     if (!ok) {
         /* Ensure any staged D2H copies finish before reusing bounce memory. */
         cudaStreamSynchronize(eng->copy_stream);
@@ -1117,12 +1154,9 @@ static bool execute_load_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *by
         }
 
         if (newly_queued > 0) {
-            int sret = io_uring_submit(&eng->ring);
-            if (sret < 0) {
-                inflight -= newly_queued;
-                ok = false;
-            } else if ((unsigned)sret < newly_queued) {
-                inflight -= (newly_queued - (unsigned)sret);
+            unsigned taken = submit_queued(eng, newly_queued);
+            if (taken < newly_queued) {
+                inflight -= newly_queued - taken;
                 ok = false;
             }
         }
@@ -1224,6 +1258,9 @@ static bool execute_load_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *by
         }
     }
 
+    if (inflight > 0) {
+        eng->ring_lost = true;
+    }
     /* Single final sync ensures every H2D slab is visible on GPU before done. */
     if (cudaStreamSynchronize(eng->copy_stream) != cudaSuccess) {
         ok = false;
@@ -1275,9 +1312,9 @@ static void *worker_thread_main(void *arg) {
         }
 
         uint64_t xfer_bytes = 0;
-        bool ok = job->is_store
-            ? execute_store_job(eng, job, &xfer_bytes)
-            : execute_load_job(eng, job, &xfer_bytes);
+        bool ok = ensure_clean_ring(eng) &&
+            (job->is_store ? execute_store_job(eng, job, &xfer_bytes)
+                           : execute_load_job(eng, job, &xfer_bytes));
         uint64_t elapsed_ns = monotonic_ns() - job->start_ns;
 
         kv_done_t *done = calloc(1, sizeof(*done));
