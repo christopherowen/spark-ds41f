@@ -1451,6 +1451,10 @@ Open levers:
      suite's prompts, by the probability that the two argmaxes agree under the
      same noise. Only which drafts are proposed changes; every emitted token
      is still the target's keyed sample.
+     A no-build serving screen is ready in
+     `experiments/2026-12-22-sharper-sampled-drafts`: `lite`'s `gcouple_scale`
+     with every other lite technique off, at 1.5 and 2.0. Its synthetic model
+     favors those two and says today's lite default (0.8) flattens the drafts.
 - **Grouped 3-layer DSpark context-KV projection.** Concatenate
   `mtp.{0,1,2}.attn.wkv` so all three DSpark layers' context-KV projections and
   RoPE execute in a single grouped launch over the tapped hidden states from

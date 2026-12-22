@@ -1,0 +1,118 @@
+{
+ "name": "sharper-sampled-drafts",
+ "version": 1,
+ "description": "The sampled suite's traffic twice in one boot: the stock name (draft temperature 1.0 x) and the lite name with every lite technique off except the draft temperature.",
+ "steps": [
+  {
+   "id": "c16-control",
+   "command": "run",
+   "args": {
+    "mode": "closed",
+    "concurrency": 16,
+    "warmup": 30,
+    "duration": 180,
+    "extra_body": {
+     "temperature": 1.0,
+     "top_p": 1.0,
+     "seed": 0,
+     "chat_template_kwargs": {
+      "thinking": false
+     }
+    }
+   }
+  },
+  {
+   "id": "c16-sharp",
+   "command": "run",
+   "args": {
+    "mode": "closed",
+    "concurrency": 16,
+    "warmup": 30,
+    "duration": 180,
+    "extra_body": {
+     "model": "deepseek-v4.1-flash-lite",
+     "temperature": 1.0,
+     "top_p": 1.0,
+     "seed": 0,
+     "chat_template_kwargs": {
+      "thinking": false
+     }
+    }
+   }
+  },
+  {
+   "id": "c8-sharp",
+   "command": "run",
+   "args": {
+    "mode": "closed",
+    "concurrency": 8,
+    "warmup": 30,
+    "duration": 180,
+    "extra_body": {
+     "model": "deepseek-v4.1-flash-lite",
+     "temperature": 1.0,
+     "top_p": 1.0,
+     "seed": 0,
+     "chat_template_kwargs": {
+      "thinking": false
+     }
+    }
+   }
+  },
+  {
+   "id": "c8-control",
+   "command": "run",
+   "args": {
+    "mode": "closed",
+    "concurrency": 8,
+    "warmup": 30,
+    "duration": 180,
+    "extra_body": {
+     "temperature": 1.0,
+     "top_p": 1.0,
+     "seed": 0,
+     "chat_template_kwargs": {
+      "thinking": false
+     }
+    }
+   }
+  },
+  {
+   "id": "c1-control",
+   "command": "run",
+   "args": {
+    "mode": "closed",
+    "concurrency": 1,
+    "warmup": 60,
+    "duration": 300,
+    "extra_body": {
+     "temperature": 1.0,
+     "top_p": 1.0,
+     "seed": 0,
+     "chat_template_kwargs": {
+      "thinking": false
+     }
+    }
+   }
+  },
+  {
+   "id": "c1-sharp",
+   "command": "run",
+   "args": {
+    "mode": "closed",
+    "concurrency": 1,
+    "warmup": 60,
+    "duration": 300,
+    "extra_body": {
+     "model": "deepseek-v4.1-flash-lite",
+     "temperature": 1.0,
+     "top_p": 1.0,
+     "seed": 0,
+     "chat_template_kwargs": {
+      "thinking": false
+     }
+    }
+   }
+  }
+ ]
+}
