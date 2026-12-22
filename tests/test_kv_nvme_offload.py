@@ -636,6 +636,8 @@ class TestDS41NVMeKVOffload(unittest.TestCase):
         self.assertEqual(spec.num_slots, (64 * 1024**3) // DS41_SLAB_BYTES)
         self.assertEqual(spec.eviction_policy, "leaf_first")
         self.assertTrue(spec.defer_stores_during_expert_io)
+        # Restores load whole blocks unless a profile asks for the two-phase recall.
+        self.assertFalse(spec.selective_recall)
         self.assertTrue(spec.get_ring_file_path().endswith("kv_ring_r2.bin"))
         mgr = spec.get_manager()
         self.assertEqual(mgr.eviction_policy, "leaf_first")

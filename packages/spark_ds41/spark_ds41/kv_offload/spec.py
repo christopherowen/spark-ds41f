@@ -38,7 +38,10 @@ DEFAULT_READ_QD = 64
 DEFAULT_WRITE_QD = 4  # Low write QD protects TP1/TP2 expert_slots read tail latency.
 DEFAULT_EVICTION_POLICY = "leaf_first"
 DEFAULT_DEFER_STORES_DURING_EXPERT_IO = True
-DEFAULT_SELECTIVE_RECALL = True
+# Off: a request that ends before its cold blocks have streamed in leaves them in
+# the GPU prefix cache without their main KV, a failed read is not known to the
+# other ranks, and each rank leaves the eager path when its own SSD finishes.
+DEFAULT_SELECTIVE_RECALL = False
 DEFAULT_SELECTIVE_RECALL_MAX_EXT_TOKENS = 512
 DEFAULT_SELECTIVE_RECALL_MIN_BLOCKS = 64
 DEFAULT_SELECTIVE_RECALL_TAIL_BLOCKS = 2
