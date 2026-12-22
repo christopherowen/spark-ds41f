@@ -2207,9 +2207,20 @@ class SparkModelRunnerMixin:
         )
         active_forced: set[int] = set()
         batch_slots = input_batch.idx_mapping_np[: input_batch.num_reqs]
-        for raw_slot in batch_slots:
+        prefilled = getattr(input_batch, "num_computed_prefill_tokens_np", None)
+        prefill_len = getattr(input_batch, "prefill_len_np", None)
+        for row, raw_slot in enumerate(batch_slots):
             slot = int(raw_slot)
             if slot not in auto_slots or slot in done_slots:
+                continue
+            # A resumed request's prefill chunk emits nothing, so a pulse spent on
+            # it would never reach a token.
+            if (
+                prefilled is not None
+                and prefill_len is not None
+                and prefilled[row] + input_batch.num_scheduled_tokens[row]
+                < prefill_len[row]
+            ):
                 continue
             gen_tokens = int(computed_np[slot]) - int(prompt_np[slot])
             if gen_tokens < budget:

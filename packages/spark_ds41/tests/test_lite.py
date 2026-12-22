@@ -489,6 +489,13 @@ class LitePolicyStdlibTest(unittest.TestCase):
             ),
         )
         fake_batch = SimpleNamespace(idx_mapping_np=[0, 1], num_reqs=2)
+        # Resumed after preemption: a prefill chunk that emits nothing spends no pulse.
+        fake_batch.num_scheduled_tokens = [1, 32]
+        fake_batch.num_computed_prefill_tokens_np = [10, 0]
+        fake_batch.prefill_len_np = [10, 74]
+        sync_fn(fake_runner, fake_batch)
+        self.assertEqual(history, [])
+        fake_batch.num_computed_prefill_tokens_np = [10, 42]
         for _ in range(5):
             sync_fn(fake_runner, fake_batch)
         self.assertEqual(history, [{1}, {1}, {1}, set()])
