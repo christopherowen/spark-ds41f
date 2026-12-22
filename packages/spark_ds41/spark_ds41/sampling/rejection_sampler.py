@@ -14,6 +14,10 @@ from spark_ds41.sampling.logprob import (
     register_topk_scores_warmup,
 )
 from spark_ds41.sampling.tilelang_inputs import logits_rows
+from spark_ds41.sampling.tilelang_rejection import (
+    register_shard_block_verification,
+    verify_and_resample_from_shards,
+)
 from spark_ds41.sampling.tilelang_resampled import register_insert
 from vllm.config import SpeculativeConfig, get_current_vllm_config
 from vllm.config.model import PROCESSED_LOGPROBS_MODES
@@ -71,6 +75,12 @@ class _SinkChunk:
 
 
 class RejectionSampler:
+    # Whether the drafter picks its drafts with the target's own keyed noise (set by
+    # the model runner). Such a draft is not independent of the redraw that replaces
+    # it, so the accept-or-redraw test would commit tokens off the target's
+    # distribution: a draft is then kept only when it is the target's own draw.
+    shared_noise_drafts: bool = False
+
     def __init__(
         self,
         sampler: Any,
@@ -103,6 +113,16 @@ class RejectionSampler:
             )
         elif rejection_sample_method == "block":
             self.use_block_verification = True
+
+    def _verifies_shared_noise(self, has_draft_logits: bool) -> bool:
+        return (
+            self.shared_noise_drafts
+            and self.use_block_verification
+            and not has_draft_logits
+            and self.synthetic_conditional_rates is None
+            and self.watermark_key is None
+            and not self.sampler.use_fp64_gumbel
+        )
 
     def register_warmups(
         self,
@@ -167,6 +187,17 @@ class RejectionSampler:
                 use_fp64=self.sampler.use_fp64_gumbel,
                 dead_rows=dead_rows,
             )
+        if self._verifies_shared_noise(has_draft_logits):
+            # The gathered vocabulary is one shard of one rank.
+            for dtype, stride in dict.fromkeys((*logits, *processed_logits)):
+                register_shard_block_verification(
+                    logits_dtypes=(dtype,),
+                    shard_vocab_size=stride,
+                    tp_size=1,
+                    num_speculative_steps=self.num_speculative_steps,
+                    step_widths=step_list,
+                    dead_rows=dead_rows,
+                )
         tilelang_inputs.declare(tilelang_inputs.flatten_sampled_calls)
         if dead_rows and self.use_block_verification:
             tilelang_inputs.declare(tilelang_inputs.mask_dead_rows_calls)
@@ -290,28 +321,55 @@ class RejectionSampler:
                 cu_num_logits,
                 idx_mapping.shape[0],
             )
-        sampled, num_sampled = rejection_sample(
-            processed_logits,
-            draft_logits,
-            draft_sampled,
-            cu_num_logits,
-            pos,
-            idx_mapping,
-            expanded_idx_mapping,
-            expanded_local_pos,
-            self.sampler.sampling_states.temperature.gpu,
-            self.sampler.sampling_states.seeds.gpu,
-            self.num_speculative_steps,
-            self.synthetic_conditional_rates,
-            use_fp64=self.sampler.use_fp64_gumbel,
-            use_block_verification=self.use_block_verification,
-            dead_row_cut=dead_row_cut,
-            kernel_steps=kernel_steps,
-            **({"apply_temperature": True} if in_kernel_temperature else {}),
-            **self._watermarking_kwargs(
-                draft_sampled, expanded_idx_mapping, expanded_local_pos
-            ),
-        )
+        shared_noise = self._verifies_shared_noise(draft_logits is not None)
+        if shared_noise:
+            num_reqs = idx_mapping.shape[0]
+            sampled, num_sampled = verify_and_resample_from_shards(
+                processed_logits,
+                draft_sampled,
+                cu_num_logits,
+                pos,
+                idx_mapping,
+                expanded_idx_mapping,
+                expanded_local_pos,
+                self.sampler.sampling_states.temperature.gpu,
+                self.sampler.sampling_states.seeds.gpu,
+                self.num_speculative_steps,
+                vocab_start=0,
+                vocab_size=processed_logits.shape[1],
+                tp_size=1,
+                dead_row_cut=dead_row_cut,
+                kernel_steps=kernel_steps,
+                apply_temperature=in_kernel_temperature,
+                sampled=draft_sampled.new_empty(
+                    num_reqs, self.num_speculative_steps + 1, dtype=torch.int64
+                ),
+                num_sampled=draft_sampled.new_empty(num_reqs, dtype=torch.int32),
+                coupled=True,
+            )
+        else:
+            sampled, num_sampled = rejection_sample(
+                processed_logits,
+                draft_logits,
+                draft_sampled,
+                cu_num_logits,
+                pos,
+                idx_mapping,
+                expanded_idx_mapping,
+                expanded_local_pos,
+                self.sampler.sampling_states.temperature.gpu,
+                self.sampler.sampling_states.seeds.gpu,
+                self.num_speculative_steps,
+                self.synthetic_conditional_rates,
+                use_fp64=self.sampler.use_fp64_gumbel,
+                use_block_verification=self.use_block_verification,
+                dead_row_cut=dead_row_cut,
+                kernel_steps=kernel_steps,
+                **({"apply_temperature": True} if in_kernel_temperature else {}),
+                **self._watermarking_kwargs(
+                    draft_sampled, expanded_idx_mapping, expanded_local_pos
+                ),
+            )
         if cut is not None:
             assert self.sink is not None and sink is not None
             sink.alternates = self.sink.alternates_of(
@@ -324,8 +382,13 @@ class RejectionSampler:
                 self.sampler.sampling_states.temperature.gpu,
                 self.sampler.sampling_states.seeds.gpu,
                 pos,
-                mask_rejected_draft=True,
-                dead_cut=dead_row_cut if self.use_block_verification else None,
+                # A draft that lost to the target's own draw stays a candidate.
+                mask_rejected_draft=not shared_noise,
+                dead_cut=(
+                    dead_row_cut
+                    if self.use_block_verification and not shared_noise
+                    else None
+                ),
             )
             cut.restore()
         return processed_logits, sampled, num_sampled

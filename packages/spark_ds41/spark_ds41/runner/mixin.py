@@ -1829,6 +1829,9 @@ class SparkModelRunnerMixin:
                     vocab_size=vocab_size,
                 )
             if hasattr(self.rejection_sampler, "register_warmups"):
+                self.rejection_sampler.shared_noise_drafts = hasattr(
+                    self.speculator, "_coupled_temperature"
+                )
                 for _rej_steps in dict.fromkeys(
                     (num_draft_steps, self.num_speculative_steps)
                     if num_draft_steps > 0
