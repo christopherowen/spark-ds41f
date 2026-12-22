@@ -1,15 +1,18 @@
 {
-  "notes": "TP2 with 5 or 7 drafts, as shipped, on the commit before the mask.",
+  "notes": "TP2 with 5 or 7 drafts, unmasked (VLLM_DS41_TRAINED_DRAFT_BLOCK=0), on candidate-88 r6.",
   "extends": {
     "config": "experiments/2026-12-22-candidate-88-performance/tp2-direct.json"
   },
   "set": {
-    "upstreams_config": "experiments/2026-12-22-sampled-head-screen-rows/upstreams.lock.json",
+    "upstreams_config": "experiments/2026-12-22-five-or-seven-drafts/upstreams.lock.json",
     "container": {
-      "image": "spark-ds41f:exp-sampled-head-screen-rows-r1",
+      "image": "spark-ds41f:exp-candidate-88-performance-r6",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "428f242c1193796f3e297592e79ff87a98fc711f0501c2ce3e967e3cc17ed476"
+        "local.spark-ds41f.spark_ds41.tree": "c0e1b7fe168785604703d01f811e4884f20df93b6559512c5e5fbb8b9c781ee6"
       }
+    },
+    "environment": {
+      "VLLM_DS41_TRAINED_DRAFT_BLOCK": "0"
     }
   }
 }

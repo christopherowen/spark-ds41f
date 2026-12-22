@@ -1,17 +1,49 @@
 {
   "experiment": "experiments/2026-12-22-candidate-88-performance",
-  "run": "candidate-88-performance-gate-tp4-r5",
+  "run": "candidate-88-performance-gate-tp4-r6",
   "jobs": [
     {
       "kind": "measure",
       "bench": false,
       "arms": [
-        {"config": "tp4.json", "label": "control", "startup_memory": true}
+        {
+          "config": "tp4.json",
+          "label": "control",
+          "startup_memory": true
+        }
       ],
       "extras": [
-        ["scripts/sonar_determinism.py", ["--tokens", "192", "--long-lines", "700", "--wide"], "determinism"],
-        ["scripts/sonar_determinism.py", ["--tokens", "192", "--long-lines", "700", "--wide", "--no-logprobs"], "greedy"],
-        ["scripts/batch_invariance_gate.py", ["--repeats", "10"], "invariance"]
+        [
+          "scripts/sonar_determinism.py",
+          [
+            "--tokens",
+            "192",
+            "--long-lines",
+            "700",
+            "--wide"
+          ],
+          "determinism"
+        ],
+        [
+          "scripts/sonar_determinism.py",
+          [
+            "--tokens",
+            "192",
+            "--long-lines",
+            "700",
+            "--wide",
+            "--no-logprobs"
+          ],
+          "greedy"
+        ],
+        [
+          "scripts/batch_invariance_gate.py",
+          [
+            "--repeats",
+            "10"
+          ],
+          "invariance"
+        ]
       ],
       "evidence": {
         "invariance": {
@@ -37,12 +69,30 @@
             "logprobs": true,
             "tokens": 192,
             "scenarios": {
-              "c8": {"token_diffs": 0, "logprob_diffs": 0},
-              "staggered": {"token_diffs": 0, "logprob_diffs": 0},
-              "mixed": {"token_diffs": 0, "logprob_diffs": 0},
-              "cached": {"token_diffs": 0, "logprob_diffs": 0},
-              "again": {"token_diffs": 0, "logprob_diffs": 0},
-              "mixed15": {"token_diffs": 0, "logprob_diffs": 0}
+              "c8": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "staggered": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "mixed": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "cached": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "again": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "mixed15": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              }
             }
           },
           "observe": [
@@ -60,12 +110,30 @@
             "logprobs": false,
             "tokens": 192,
             "scenarios": {
-              "c8": {"token_diffs": 0, "logprob_diffs": 0},
-              "staggered": {"token_diffs": 0, "logprob_diffs": 0},
-              "mixed": {"token_diffs": 0, "logprob_diffs": 0},
-              "cached": {"token_diffs": 0, "logprob_diffs": 0},
-              "again": {"token_diffs": 0, "logprob_diffs": 0},
-              "mixed15": {"token_diffs": 0, "logprob_diffs": 0}
+              "c8": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "staggered": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "mixed": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "cached": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "again": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "mixed15": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              }
             }
           },
           "observe": [

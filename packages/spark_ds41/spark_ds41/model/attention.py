@@ -4,6 +4,7 @@
 layer (``tilelang/attention.py``) runs the indexer and sparse MLA kernels."""
 
 import contextlib
+import os
 from typing import cast
 
 import regex as re
@@ -576,7 +577,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             )
         # 0 when a step never drafts more: the window kernel is then the plain one.
         self._draft_block = 0
-        if self.is_draft and spec.num_speculative_tokens > TRAINED_DRAFT_BLOCK:
+        if (
+            self.is_draft
+            and spec.num_speculative_tokens > TRAINED_DRAFT_BLOCK
+            and os.environ.get("VLLM_DS41_TRAINED_DRAFT_BLOCK", "1") != "0"
+        ):
             anchor_first = getattr(
                 spec.draft_model_config.hf_config, "sample_from_anchor", True
             )

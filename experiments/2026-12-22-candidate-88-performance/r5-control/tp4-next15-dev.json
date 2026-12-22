@@ -1,0 +1,11 @@
+{
+  "notes": "Pinned candidate-88 r5 dev control profile with l2_prefetch.next_mb=15 for single-variable r6 A/B comparisons.",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/r5-control/tp4-dev.json"
+  },
+  "set": {
+    "l2_prefetch": {
+      "next_mb": 15
+    }
+  }
+}
