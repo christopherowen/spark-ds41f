@@ -1212,7 +1212,12 @@ class GLPSteering(nn.Module):
     ) -> None:
         """Steer layer ``layer``'s attention write in place when ``hook_point``
         is ``hc_fold_pre_engram``."""
-        if not self.steer_attn_enabled or layer not in self.layers or rows is None:
+        if (
+            not self.steer_attn_enabled
+            or layer not in self.layers
+            or rows is None
+            or not self._should_launch()
+        ):
             return
         if isinstance(hidden_states, RankOrderParts):
             hidden_states.finish()
@@ -1271,7 +1276,7 @@ class GLPSteering(nn.Module):
         ``post_mix`` zero, so the next layer's fold gives it back. Other rows, and
         every row of a layer the file does not cover, are untouched.
         """
-        if layer not in self.layers:
+        if layer not in self.layers or not self._should_launch():
             return
         if isinstance(hidden_states, RankOrderParts):
             hidden_states.finish()
