@@ -370,3 +370,18 @@ def test_double_buffered_prefill_waves_and_128_row_c_split_routes(tmp_path: Path
         assert got_mask == sum(1 << r for r in live_rows)
     finally:
         pool.close()
+
+
+def test_touch_hits_credits_the_expert_in_decode():
+    pool = object.__new__(GlobalExpertSlotPool)
+    pool.max_score = 2.0
+    pool.slot_last_call = np.zeros(4, dtype=np.int64)
+    pool.slot_score = np.zeros(4, dtype=np.float32)
+    view = SimpleNamespace(expert_scores=np.zeros(8, dtype=np.float32))
+    pool.views = [view]
+
+    exps, slots = np.array([3, 5]), np.array([0, 2])
+    for tick, credit in ((1, 1.0), (2, 2.0), (3, 2.0)):
+        pool.touch_hits(0, exps, slots, is_prefill=False, tick=tick)
+        assert view.expert_scores.tolist() == [0, 0, 0, credit, 0, credit, 0, 0]
+        assert pool.slot_score.tolist() == [credit, 0, credit, 0]

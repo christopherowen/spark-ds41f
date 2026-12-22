@@ -5205,8 +5205,8 @@ class GlobalExpertSlotPool:
         v = self.views[view_id]
         self.slot_last_call[slots] = tick
         if not is_prefill:
-            np.minimum(
-                v.expert_scores[exps] + 1.0, self.max_score, out=v.expert_scores[exps]
+            v.expert_scores[exps] = np.minimum(
+                v.expert_scores[exps] + 1.0, self.max_score
             )
             self.slot_score[slots] = v.expert_scores[exps]
         else:
