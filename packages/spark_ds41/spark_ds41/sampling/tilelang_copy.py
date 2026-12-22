@@ -64,18 +64,6 @@ indexes a request identically and proposes the same copy. ``copy_match`` advance
   pending copy state cleared so the next step does not judge DSpark's tokens as
   a copy proposal.
 
-A copy stops at the first token the reply changes, and the context then has to
-repeat ``SPLICE_MIN_MATCH`` source tokens before a match is found again. In
-between, ``copy_apply`` looks for the place the source continues: within
-``RESUME_WINDOW`` positions from the last full copy's source (the cursor
-``copy_alloc`` keeps), the position with the most evidence, which is the context
-tokens it matches backwards (up to ``RESUME_RUN``) plus the leading DSpark drafts
-it agrees with. A position that leaves the copy's own diagonal by an edit of at
-most ``RESUME_MAX_EDIT`` tokens on either side, after ``RESUME_ANCHOR`` matching
-ones, counts ``RESUME_ANCHOR_SCORE`` more. From ``RESUME_MIN_SCORE`` on, its
-tokens are spliced into DSpark's block like a short suffix match's: no extra
-rows, and no change to the copy state or the allocation.
-
 Every launch has a fixed grid for its request count, no host synchronization and
 no dynamic allocation, so it can be captured in a CUDA graph.
 """
@@ -119,17 +107,6 @@ SPLICE_MIN_MATCH = 8
 SPLICE_CONF_THRESHOLD = 0.80
 SPLICE_AGREE_CONF = 0.88
 SPLICE_TAIL_CONF = 0.82
-# Copy resume after an edit (see the module docstring).
-RESUME_WINDOW = 320
-RESUME_MIN_SCORE = 5
-RESUME_RUN = SPLICE_MIN_MATCH
-RESUME_ANCHOR = 16
-RESUME_ANCHOR_SCORE = 3
-RESUME_MAX_EDIT = 2
-_RESUME_ANCHOR_MASK = (1 << RESUME_ANCHOR) - 1
-# A candidate's packed key: score * _RESUME_KEY + (_RESUME_KEY - 1 - offset), so
-# the highest score wins and, within it, the position nearest the copy's source.
-_RESUME_KEY = 1024
 
 # Per-slot 8-stride 8-gram hash table geometry for >32K contexts:
 # 32,768 buckets * 4 ways * 4 bytes = 512 KiB per slot (8 MiB at 16 reqs,
@@ -152,8 +129,6 @@ _HASH_PROBE_BLOCKS = 4  # 4 * 256 = 1024 lanes = 256 deltas * 4 ways
 assert MAX_LEVEL == _MATCH_THREADS, "a thread loads one key token"
 assert CHUNKS == _SELECT_THREADS, "a lane reads one chunk's source"
 assert _HASH_PROBE_BLOCKS * _MATCH_THREADS == MAX_LEVEL * HASH_WAYS
-assert RESUME_WINDOW % _SELECT_THREADS == 0 and RESUME_WINDOW < _RESUME_KEY
-assert RESUME_RUN + RESUME_MAX_EDIT + RESUME_ANCHOR < 31, "one int32 of diagonal bits"
 
 # Contexts up to _DENSE_SCAN_LIMIT are scanned densely in full; longer contexts
 # scan the newest _RECENT_WINDOW tokens densely and probe the per-slot 8-gram
@@ -827,7 +802,6 @@ def copy_apply_kernel(lookahead: int, block: int, idx_dtype: str):
         "history_rows, history_cols, history_stride"
     )
     state_rows = T.dynamic("state_rows")
-    total_rows = T.dynamic("total_rows")
     draft_rows, draft_stride = T.dynamic("draft_rows, draft_stride")
     conf_rows, conf_stride = T.dynamic("conf_rows, conf_stride")
     passes = -(-lookahead // _SELECT_THREADS)
@@ -848,15 +822,10 @@ def copy_apply_kernel(lookahead: int, block: int, idx_dtype: str):
         drafts: T.Tensor((num_reqs, lookahead), T.int64),
         confidences: T.Tensor((num_reqs, lookahead), T.float32),
         planned: T.Tensor((num_reqs, lookahead), T.float32),
-        total_len: T.Tensor((total_rows,), T.int32),
-        indexed_upto: T.Tensor((total_rows, INDEX_STATE_COLUMNS), T.int32),
     ):
         with T.Kernel(num_reqs, threads=_SELECT_THREADS) as r:
             pdl.chain()
             tx = T.get_thread_binding()
-            run = T.alloc_local((1,), T.int32)
-            agreed = T.alloc_local((1,), T.int32)
-            anchored = T.alloc_local((1,), T.int32)
             slot = T.alloc_var(T.int64, init=T.cast(idx_mapping[r], T.int64))
             start = T.alloc_var(T.int32, init=chosen[r, 0])
             offered = T.alloc_var(T.int32, init=chosen[r, 1])
@@ -891,82 +860,6 @@ def copy_apply_kernel(lookahead: int, block: int, idx_dtype: str):
             for j in T.unroll(block):
                 if dspark_drafts[r, j] >= T.int64(0) and dspark_valid == j:
                     dspark_valid = j + 1
-            # No match at all: resume the last full copy past an edit.
-            if slot >= 0 and start < 0 and dspark_valid > 0:
-                length = T.alloc_var(T.int32, init=total_len[slot])
-                first = T.alloc_var(T.int32, init=indexed_upto[slot, 2] - 1)
-                copied_at = T.alloc_var(T.int32, init=indexed_upto[slot, 3])
-                if first >= 0 and copied_at > 0 and length > copied_at:
-                    # Bit i: the context's token i from the end is the copy's own,
-                    # had the reply gone on token for token.
-                    aligned = T.alloc_var(T.int32, init=first + length - copied_at)
-                    diagonal = T.alloc_var(T.int32, init=0)
-                    if (
-                        tx < RESUME_RUN + RESUME_MAX_EDIT + RESUME_ANCHOR
-                        and tx < aligned
-                        and history[slot, aligned - 1 - tx]
-                        == history[slot, length - 1 - tx]
-                    ):
-                        diagonal = T.int32(1) << tx
-                    for distance in (16, 8, 4, 2, 1):
-                        diagonal = diagonal | T.shfl_xor(diagonal, distance)
-                    best_key = T.alloc_var(T.int32, init=0)
-                    for wave in T.serial(RESUME_WINDOW // _SELECT_THREADS):
-                        offset = wave * _SELECT_THREADS + tx
-                        source = first + offset
-                        shift = source - aligned
-                        if source > 0 and source < length:
-                            agreed[0] = 0
-                            while (
-                                agreed[0] < dspark_valid
-                                and source + agreed[0] < length
-                                and T.cast(history[slot, source + agreed[0]], T.int64)
-                                == dspark_drafts[r, agreed[0]]
-                            ):
-                                agreed[0] = agreed[0] + 1
-                            if agreed[0] > 0 or (
-                                shift >= -RESUME_MAX_EDIT and shift <= RESUME_MAX_EDIT
-                            ):
-                                run[0] = 0
-                                while (
-                                    run[0] < RESUME_RUN
-                                    and run[0] < source
-                                    and history[slot, source - 1 - run[0]]
-                                    == history[slot, length - 1 - run[0]]
-                                ):
-                                    run[0] = run[0] + 1
-                                # ``gap`` context tokens replaced ``gap + shift``
-                                # source tokens before the run.
-                                anchored[0] = 0
-                                for gap in T.unroll(RESUME_MAX_EDIT + 1):
-                                    if (
-                                        gap + shift >= 0
-                                        and gap + shift <= RESUME_MAX_EDIT
-                                        and 2 * gap + shift > 0
-                                        and (
-                                            (diagonal >> (run[0] + gap))
-                                            & _RESUME_ANCHOR_MASK
-                                        )
-                                        == _RESUME_ANCHOR_MASK
-                                    ):
-                                        anchored[0] = 1
-                                score = (
-                                    run[0]
-                                    + agreed[0]
-                                    + RESUME_ANCHOR_SCORE * anchored[0]
-                                )
-                                if score >= RESUME_MIN_SCORE and (
-                                    agreed[0] > 0 or (anchored[0] != 0 and run[0] >= 2)
-                                ):
-                                    best_key = T.max(
-                                        best_key,
-                                        score * _RESUME_KEY + _RESUME_KEY - 1 - offset,
-                                    )
-                    for distance in (16, 8, 4, 2, 1):
-                        best_key = T.max(best_key, T.shfl_xor(best_key, distance))
-                    if best_key > 0:
-                        start = first + _RESUME_KEY - 1 - best_key % _RESUME_KEY
-                        offered = -T.min(T.int32(block), length - start)
             splice_avail = T.alloc_var(
                 T.int32,
                 init=T.if_then_else(
@@ -1172,26 +1065,12 @@ def copy_apply(
     drafts: torch.Tensor,
     confidences: torch.Tensor,
     planned: torch.Tensor,
-    total_len: torch.Tensor | None = None,
-    indexed_upto: torch.Tensor | None = None,
 ) -> None:
     """The batch's proposals from ``copy_alloc``'s choice into ``drafts``,
-    ``confidences`` and ``planned`` (each ``[num_reqs, lookahead]``).
-
-    ``total_len`` and ``indexed_upto`` are the ones ``copy_alloc`` read; without
-    them no request resumes a copy past an edit."""
+    ``confidences`` and ``planned`` (each ``[num_reqs, lookahead]``)."""
     num_reqs = idx_mapping.shape[0]
     if not num_reqs:
         return
-    if total_len is None or indexed_upto is None:
-        total_len = torch.zeros(
-            int_state.shape[0], dtype=torch.int32, device=int_state.device
-        )
-        indexed_upto = torch.zeros(
-            (int_state.shape[0], INDEX_STATE_COLUMNS),
-            dtype=torch.int32,
-            device=int_state.device,
-        )
     lookahead = drafts.shape[1]
     block = dspark_drafts.shape[1]
     key = copy_apply_key(lookahead, block, idx_mapping.dtype)
@@ -1206,8 +1085,6 @@ def copy_apply(
         drafts,
         confidences,
         planned,
-        total_len,
-        indexed_upto,
     )
 
 

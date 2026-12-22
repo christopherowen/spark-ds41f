@@ -1,14 +1,14 @@
 {
-  "notes": "Evict-first loads on the single-pass dense decode tiles above 16 rows. On the copy resume.",
+  "notes": "Evict-first loads on the single-pass dense decode tiles above 16 rows. Directly on candidate-88 r4.",
   "extends": {
     "config": "experiments/2026-12-22-candidate-88-performance/tp4.json"
   },
   "set": {
     "upstreams_config": "experiments/2026-12-22-dense-evict-first/upstreams.lock.json",
     "container": {
-      "image": "spark-ds41f:exp-dense-evict-first-r1",
+      "image": "spark-ds41f:exp-dense-evict-first-r2",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "9e3ba373ebba8e9828eb4550c1f789d602c7db6fe6e042b1a1a7092efb27d634",
+        "local.spark-ds41f.spark_ds41.tree": "61d8ecc51aed7f91ddb1dfcbebb53d919802c5bd838639f34c0afca389fdac8a",
         "local.spark-ds41f.vllm.tree": "7c936f42956b4448aaabf86cb058ea7de738ac9a"
       }
     }
