@@ -1686,6 +1686,19 @@ def test_skip_gather_lookback_on_non_engram_segments_and_segment_prep_cache(
     runner._spark_clear_paused_prefill(["req-1"])
     assert runner._spark_try_reuse_segment_prep(s1, bdesc, 0) is None
 
+    # Configured LoRA still reuses cache on non-LoRA requests, skips active LoRAs.
+    runner.lora_config = SimpleNamespace(max_loras=1)
+    runner._spark_store_segment_prep(s0, bdesc, 0, prep_tuple)
+    assert runner._spark_try_reuse_segment_prep(s1, bdesc, 0) is prep_tuple
+    assert runner._spark_try_reuse_segment_prep(s1, bdesc, 1) is None
+    runner._spark_store_segment_prep(s0, bdesc, 1, prep_tuple)
+    assert runner._spark_try_reuse_segment_prep(s1, bdesc, 1) is None
+
+    # Without lora_config, num_active_loras carries cudagraph_dispatch_case (e.g. steered/lite=1).
+    runner.lora_config = None
+    runner._spark_store_segment_prep(s0, bdesc, 1, prep_tuple)
+    assert runner._spark_try_reuse_segment_prep(s1, bdesc, 1) is prep_tuple
+
 
 def test_mid_group_cut_preserves_topk_indices_across_intervening_clobber(monkeypatch):
     """Cutting inside an indexer group (index_source_layer_id < seg_end)

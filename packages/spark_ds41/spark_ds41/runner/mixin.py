@@ -243,7 +243,7 @@ class SparkModelRunnerMixin:
             getattr(self, "dcp_size", 1) != 1
             or getattr(self, "pcp_manager", None) is not None
             or getattr(batch_desc, "num_ubatches", 1) != 1
-            or getattr(self, "lora_config", None)
+            or (bool(getattr(self, "lora_config", None)) and int(num_active_loras) > 0)
         ):
             return None
         req_ids = list(scheduler_output.num_scheduled_tokens.keys())
