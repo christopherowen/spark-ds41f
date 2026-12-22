@@ -38,3 +38,15 @@ An empty tile row loads row 0 instead of being filled with zeros. Its scale is s
 `kernel.json` runs the bundle on dgx1 and dgx4. It needs no build.
 
 **Pass:** the same bytes as `today` in every run, faster than `today` at 18,432 rows on both nodes by more than the spread of the repeats, and no slower at the smaller sizes. If `landed` and `gather` are level, take `landed`: it is a three-line change.
+
+## Results (`r5`, `dgx1` & `dgx4`)
+
+After unwrapping `with T.sblock("ws_gemm"):` in `variants.py` (`0469a442018`) so TVM ScriptCompleter accepts raw `A.data` TMA descriptor creation (`gate-up-gather-r2`):
+- **Byte parity:** `0` runs with different bytes across all 4 arms (`today`, `landed`, `gather`, `pipeline`) × `10` checks × `4` heights (`512..18,432` rows), agreeing on `dgx1` and `dgx4`.
+- **Cold-L2 kernel time (`us`, `dgx1`):**
+  - `18,432` rows: `today = 10,193.8`, `landed = 10,224.4` (`-0.30%`), `gather = 10,808.0` (**`-5.68%`**), `pipeline = 10,984.3` (**`-7.20%`**)
+  - `9,216` rows: `today = 7,170.8`, `landed = 7,138.0` (`+0.46%`), `gather = 7,996.1` (**`-10.32%`**), `pipeline = 7,652.1` (**`-6.29%`**)
+  - `4,608` rows: `today = 5,261.2`, `landed = 5,248.7` (`+0.24%`), `gather = 5,595.8` (**`-5.98%`**), `pipeline = 5,393.1` (**`-2.45%`**)
+  - `512` rows: `today = 4,202.2`, `landed = 4,206.3` (`-0.10%`), `gather = 4,204.3` (`-0.05%`), `pipeline = 4,204.3` (`-0.05%`)
+- Why `gather` wins in isolation (`gather-load`, `+37.9%`) yet loses inside `ws_gate_up_96` (`-5.68%` to `-10.32%`): inside `ws_gate_up_96`, producer warp 0's TMA unit is already saturated streaming FP4 expert weight slabs (`B_shared`); issuing 24 TMA `gather4` descriptors for `A_shared` contends on the SM's TMA engine, whereas `today`'s `cp.async` loads `A_shared` over the LSU/L1 async-copy path in parallel with TMA weight loads. `landed` is indistinguishable from `today` within repeat spread.
+- **Conclusion: drop (keep `today`).**
