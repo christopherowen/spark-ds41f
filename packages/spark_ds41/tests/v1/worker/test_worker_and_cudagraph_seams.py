@@ -2324,11 +2324,14 @@ def test_post_prefill_cache_flush_only_in_sample_tokens_not_last_pp_execute_mode
     assert "reclaim_uma_memory" not in after_pp
 
 
-def test_post_prefill_flush_waits_for_the_last_chunk_of_a_large_prefill():
+def test_post_prefill_flush_waits_for_the_last_chunk_of_a_large_prefill(monkeypatch):
+    import spark_ds41.worker.mem_utils as mem_utils
+
     runner = GPUModelRunner.__new__(GPUModelRunner)
 
-    def step(computed, scheduled, prompt):
+    def step(computed, scheduled, prompt, req_id="req-long"):
         state = SimpleNamespace(
+            req_ids=[req_id],
             num_computed_prefill_tokens_np=np.array([computed]),
             num_scheduled_tokens=np.array([scheduled], dtype=np.int32),
             prefill_len_np=np.array([prompt]),
@@ -2336,10 +2339,45 @@ def test_post_prefill_flush_waits_for_the_last_chunk_of_a_large_prefill():
         return runner._spark_post_prefill_flush_due(state, scheduled, 192)
 
     prompt, chunk = 131072, 18432
-    due = [step(c, min(chunk, prompt - c), prompt) for c in range(0, prompt, chunk)]
+    due = []
+    for idx, c in enumerate(range(0, prompt, chunk)):
+        due.append(step(c, min(chunk, prompt - c), prompt, req_id="req-131k"))
+        if idx == 2:
+            # An interleaved 500-token short arrival under prefill_yield="short"
+            # while req-131k is paused between chunks must NOT flush mid-prefill.
+            assert step(0, 500, 500, req_id="req-short-probe") is False
     assert due == [False] * 7 + [True]  # the last chunk is only 2,048 tokens
-    assert step(0, 2048, 2048) is False  # an agent turn; the peak was reset
-    assert step(0, 8192, 8192) is True
+    assert step(0, 2048, 2048, req_id="req-turn") is False  # peak was reset
+    assert step(0, 8192, 8192, req_id="req-8k") is True
+
+    # Aborted chunked prefill beside an active decode request arms pending flush
+    # for the next FULL decode step and resets peak so later short turns stay fast.
+    runner.req_states = SimpleNamespace(
+        req_id_to_index={"req-abort": 0, "req-decode": 1}
+    )
+    runner._pending_post_prefill_cache_flush = False
+    assert step(0, chunk, prompt, req_id="req-abort") is False
+    runner._spark_clear_paused_prefill({"req-abort"})
+    assert runner._pending_post_prefill_cache_flush is True
+    assert runner._prefill_peak_tokens == 0
+    assert step(0, 1024, 1024, req_id="req-after-abort") is False
+
+    # Aborted chunked prefill with no remaining active requests reclaims UMA
+    # memory immediately rather than leaving blocks cached on an idle server.
+    reclaimed = []
+    monkeypatch.setattr(
+        mem_utils,
+        "reclaim_uma_memory",
+        lambda dev, synchronize=False: reclaimed.append((dev, synchronize)),
+    )
+    runner.device = torch.device("cpu")
+    runner.req_states = SimpleNamespace(req_id_to_index={"req-idle-abort": 0})
+    runner._pending_post_prefill_cache_flush = False
+    assert step(0, chunk, prompt, req_id="req-idle-abort") is False
+    runner._spark_clear_paused_prefill({"req-idle-abort"})
+    assert runner._pending_post_prefill_cache_flush is False
+    assert runner._prefill_peak_tokens == 0
+    assert reclaimed == [(torch.device("cpu"), False)]
 
 
 def test_set_dummy_context_with_padded_num_reqs():

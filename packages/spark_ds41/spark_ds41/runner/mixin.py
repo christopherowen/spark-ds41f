@@ -331,25 +331,72 @@ class SparkModelRunnerMixin:
         clear_fn = getattr(getattr(self, "model", None), "clear_paused_prefill", None)
         if callable(clear_fn):
             clear_fn(req_ids)
+        self._spark_retire_inflight_prefills(req_ids)
 
     # Smaller prefills leave too little cached to be worth a stall.
     _POST_PREFILL_FLUSH_MIN_TOKENS = 4096
     _prefill_peak_tokens = 0
+    _inflight_prefill_reqs: set[str] | None = None
+
+    def _spark_inflight_prefills(self) -> set[str]:
+        inflight = self.__dict__.get("_inflight_prefill_reqs")
+        if inflight is None:
+            inflight = set()
+            self._inflight_prefill_reqs = inflight
+        return inflight
+
+    def _spark_retire_inflight_prefills(self, req_ids: Any) -> None:
+        """Release deferred prefill allocator blocks if the last in-flight
+        chunked prefill finishes early (abort or preemption)."""
+        inflight = self.__dict__.get("_inflight_prefill_reqs")
+        if not inflight:
+            return
+        inflight.difference_update(req_ids)
+        if inflight:
+            return
+        peak, self._prefill_peak_tokens = self._prefill_peak_tokens, 0
+        if peak <= self._POST_PREFILL_FLUSH_MIN_TOKENS:
+            return
+        req_map = getattr(getattr(self, "req_states", None), "req_id_to_index", None)
+        has_remaining_active = bool(
+            req_map and any(rid not in req_ids for rid in req_map)
+        )
+        if has_remaining_active:
+            self._pending_post_prefill_cache_flush = True
+        else:
+            from spark_ds41.worker.mem_utils import reclaim_uma_memory
+
+            self._pending_post_prefill_cache_flush = False
+            reclaim_uma_memory(getattr(self, "device", None), synchronize=False)
 
     def _spark_post_prefill_flush_due(
         self, state: Any, num_tokens: int, min_tokens: int
     ) -> bool:
         """Whether this eager prefill step should release the allocator cache.
 
-        A prompt's next chunk reuses the cached blocks, so wait for its last
-        chunk, then judge by the largest step since the previous flush."""
+        A prompt's next chunk reuses the cached blocks, so wait until every
+        in-flight chunked prefill finishes (including across ``prefill_yield``
+        short-request interleaving), then judge by the largest step since the
+        previous flush."""
         self._prefill_peak_tokens = max(self._prefill_peak_tokens, num_tokens)
-        if state is not None and bool(
-            (
+        if state is not None:
+            unfinished = (
                 state.num_computed_prefill_tokens_np + state.num_scheduled_tokens
                 < state.prefill_len_np
-            ).any()
-        ):
+            )
+            req_ids = getattr(state, "req_ids", None)
+            if req_ids is not None:
+                inflight = self._spark_inflight_prefills()
+                for rid, is_unfinished in zip(req_ids, unfinished):
+                    if bool(is_unfinished):
+                        inflight.add(rid)
+                    else:
+                        inflight.discard(rid)
+                if inflight:
+                    return False
+            elif bool(unfinished.any()):
+                return False
+        elif self.__dict__.get("_inflight_prefill_reqs"):
             return False
         peak, self._prefill_peak_tokens = self._prefill_peak_tokens, 0
         return peak > max(min_tokens, self._POST_PREFILL_FLUSH_MIN_TOKENS)

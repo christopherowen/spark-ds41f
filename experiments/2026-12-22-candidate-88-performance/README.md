@@ -22,11 +22,11 @@
    | One 1,024-token turn | 1 | 0 |
    | One 8,192-token turn | 1 | 1 |
 
-   candidate-53 measured a flush at 32-35 ms of blocked host time plus 61-67 ms for the next prefill to map memory again, with 1.5 GiB freed. If that still holds, the 131K prompt saves about 0.7 s. Watch minimum `MemAvailable`: cached blocks stay longer.
+   candidate-53 measured a flush at 32-35 ms of blocked host time plus 61-67 ms for the next prefill to map memory again, with 1.5 GiB freed. If that still holds, the 131K prompt saves about 0.7 s. In-flight chunked prefills are tracked by request ID (`_inflight_prefill_reqs`), so an interleaved short arrival under `prefill_yield: short` does not flush mid-prefill, while an aborted or preempted chunked prefill still flushes on the next decode step (or reclaims UMA memory immediately if no active requests remain). Watch minimum `MemAvailable`: cached blocks stay longer.
 
 ## Arms
 
-Each differs from `tp4-dev.json` in one setting.
+Each differs from `tp4-dev.json` (or `tp4.json` / shape base) in one setting.
 
 | Profile | Setting | Question |
 |---|---|---|
@@ -34,6 +34,10 @@ Each differs from `tp4-dev.json` in one setting.
 | `tp4-kv-18g.json` | KV pool 16.5 to 18.5 GiB a rank | Does it boot and hold? The fix's boot 1 left 12.2 GiB on dgx1 at its lowest, so expect about 10 |
 | `tp4-regular-collectives.json` | `direct_roce: false` | First-token test, below |
 | `tp4-prefetch-256.json` | `l2_prefetch.max_tokens: 256` | First-token test, below |
+| `tp4-priority.json` | `--scheduling-policy priority` | Priority running-loop encoder eviction check (`#1467`) |
+| `tp2-direct.json` | `tp2-direct` shape | Dynamic 5/7 draft synchronization across TP ranks |
+| `tp1.json` | `tp1` shape | Offload 60 s Disk-Engram deadline and deferred display allocation |
+| `pp2-tp2-ring.json` | `pp2-tp2-ring` shape | Pipeline-parallel confidence delivery and slot reuse |
 
 ## Open: first token of one short prompt
 
