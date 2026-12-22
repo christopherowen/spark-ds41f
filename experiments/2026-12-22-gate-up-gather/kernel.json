@@ -1,0 +1,14 @@
+{
+  "experiment": "experiments/2026-12-22-gate-up-gather",
+  "run": "gate-up-gather",
+  "jobs": [
+    {"kind": "sync"},
+    {
+      "kind": "kernel",
+      "bundles": [
+        {"bundle": "experiments/2026-12-22-gate-up-gather/bundles/gate-up-gather", "node": "dgx1"},
+        {"bundle": "experiments/2026-12-22-gate-up-gather/bundles/gate-up-gather", "node": "dgx4"}
+      ]
+    }
+  ]
+}

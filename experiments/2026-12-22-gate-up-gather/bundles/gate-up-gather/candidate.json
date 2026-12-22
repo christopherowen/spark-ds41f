@@ -1,0 +1,20 @@
+{
+  "description": "The tall prefill gate/up kernel on candidate-88's r4 image against the same kernel with its activation copies handed over as they land, with gather loads in their place, and against the resident overlapped-load version, at 512 to 18,432 rows of TP4 rank shapes: output bytes, cold-L2 time, register spills. Its exit status is the byte comparison.",
+  "image": "spark-ds41f:exp-candidate-88-performance-r4",
+  "env": {
+    "HF_HUB_OFFLINE": "1",
+    "PYTHONPATH": "/b:/opt/spark-ds41f/candidate/vllm",
+    "TILELANG_CACHE_DIR": "/c/tilelang-gate-up-gather",
+    "VLLM_DS41_KERNEL_BACKEND": "tilelang"
+  },
+  "workdir": "vllm",
+  "argv": ["/b/bench.py"],
+  "verdict": "status",
+  "mounts": [
+    ["bench.py", "/b/bench.py"],
+    ["variants.py", "/b/variants.py"],
+    ["experiments/2026-12-22-gather-load-check/bundles/gather-load/gather4.py", "/b/gather4.py"],
+    ["experiments/2026-12-22-prefill-gate-up-pipeline/bundles/gate-up-pipeline/bench.py", "/b/pipeline_bench.py"],
+    ["experiments/2026-12-22-prefill-gate-up-pipeline/bundles/gate-up-pipeline/gate_up_pipeline.py", "/b/gate_up_pipeline.py"]
+  ]
+}
