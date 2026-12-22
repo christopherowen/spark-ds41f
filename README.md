@@ -284,6 +284,14 @@ and the cooling, fan-curve, memory, and thermal guards around each run.
   (`step_ms`, `accepted_per_verified`, `portable`, `precision`, `compliance`) are in
   [docs/benchmarks.md#reproducing-with-binspark-bench](docs/benchmarks.md#reproducing-with-binspark-bench).
 
+## Training
+
+`bin/spark train` fine-tunes the served model on your own example conversations between serving
+sessions, then serves the adapter beside the stock model. The trainer is Exploit Intel's
+[dsv41-train](https://github.com/exploitintel/dsv41-train), pinned in
+[config/trainer.json](config/trainer.json). No shape is qualified for training yet; the guide,
+[docs/training.md](docs/training.md), starts with the checks to run.
+
 ## Upstreams
 
 Pinned URLs, full immutable revisions, tracking refs, and ordered local patch series live in

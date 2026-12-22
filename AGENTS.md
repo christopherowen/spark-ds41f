@@ -77,6 +77,9 @@ account.
   measurement runs through it (`spark_ds41f/sonar.py`). It is host-side, not an image
   input, so it is not in a release's upstreams lock. `config/suites/` owns the deployment's
   suites; a changed suite is a new suite, so never edit one a recorded reference ran.
+- `config/trainer.json` pins the LoRA trainer behind `bin/spark train` (Exploit Intel's
+  dsv41-train, a separate repository; `patches/dsv41-train/` holds our patches) and records which
+  shapes may train. It is not an image input either. `docs/training.md` is its guide.
 - `patches/*/series` owns the ordered local patch stacks.
 - `manifests/baselines/` is immutable evidence. Never rewrite a published baseline.
 - `manifests/benchmarks/<baseline>.json` is that baseline's reference

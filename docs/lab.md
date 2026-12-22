@@ -316,6 +316,10 @@ before the first boot. `run --dry-run` prints the problems.
   - While a lock is in place, `~/spark-lab/gpu-clocks-locked.json` records it.
     Restoring production (closing the window, including the watchdog's close) resets
     the clocks first, so production never serves locked.
+- **`train`:** one session of a LoRA training run, or one of its checks, with the cluster
+  stopped. `bin/spark train` writes these specs ([training.md](training.md)). While its
+  containers may be up, `~/spark-lab/training.json` records them. Restoring production
+  removes them first.
 
 Jobs that stop the cluster (`validate`, `profile`, `kernel`) run
 `bin/spark --cluster-config <production profile> cluster stop --apply --parallel`, and an
