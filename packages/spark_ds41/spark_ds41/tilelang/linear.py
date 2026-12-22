@@ -701,9 +701,9 @@ def _block32_kernels(
         use_128x256 = wide_prefill_medk or (
             wide_prefill_wqb and part != 12288
         )
-        # Small-K wide outputs (e.g. se_down 5120x576, K%128!=0) run faster with
-        # 128x128x64 4-stage swap_grid=True (-1.3 to -2.2 ms/20L, 0-ULP bit-exact).
-        use_128x128_k64 = wide_prefill and wide_k == 64
+        # On GB10 prefill, 256x128x64 3-stage swap_grid=False beats 128x128x64
+        # on se_down (5120x576) by -21.7% (0.722 ms vs 0.922 ms at M=18432, 0-ULP).
+        use_128x128_k64 = False
         prefill_call = prepare.call(
             mxfp8_gemm_prefill_wide,
             part,
