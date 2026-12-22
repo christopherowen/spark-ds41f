@@ -254,6 +254,7 @@
     "packages/spark_ds41/tests/v1/core/test_kv_cache_ds41_seams.py": "DS4.1 KV cache seams: mixed target/draft page layout, SWA unified groups and async capacity, CED bounded replay, compressor rings, null-block reservation, and weightless hashes",
     "packages/spark_ds41/tests/v1/core/test_new_request_data_ipc.py": "Int32TokenIds zero-copy PickleBuffer request IPC across shared-memory queues (added by 0812)",
     "packages/spark_ds41/tests/v1/core/test_prefill_layer_segments.py": "Scheduler layer-boundary prefill preemption and decode interleaving",
+    "packages/spark_ds41/tests/v1/core/test_prefill_pause_only_for_work.py": "A long prompt chunk pauses at layer boundaries only while another request could use the pause",
     "packages/spark_ds41/tests/v1/core/test_prefill_yield.py": "prefill yield: a long prompt's aligned chunk yields its step to short prompts and held first tokens, within its limit (changed by the series)",
     "packages/spark_ds41/tests/v1/core/test_prefix_cache_retention_probe.py": "hybrid prefix-cache block-boundary retention and LRU eviction ordering across 64K-100K multi-turn workloads (added by 0812)",
     "packages/spark_ds41/tests/v1/core/test_prefix_group_validity.py": "CED private decoder history recovery after preemption and prefix-group validity (1107 series 0732..0734; missed by 1107's classification, gated from candidate-47 on)",

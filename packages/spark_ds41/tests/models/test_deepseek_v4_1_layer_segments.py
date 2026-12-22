@@ -987,6 +987,51 @@ def test_encoder_only_segment_early_exit(monkeypatch, segments):
         assert e.fifo == []
 
 
+@pytest.mark.parametrize("encoder_only", [True, False])
+@pytest.mark.parametrize("pauses", range(1, 8))
+def test_the_rest_of_a_chunk_in_one_piece_is_bit_identical(
+    monkeypatch, encoder_only, pauses
+):
+    """The scheduler runs what is left of a chunk in one piece once nothing could
+    use its pauses, from any of the recipe's boundaries."""
+    boundaries = (2, 5, 8, 11, 14, 17, 20)
+    if encoder_only and pauses == len(boundaries):
+        pytest.skip("an encoder-only chunk has no boundary at 20")
+    tokens, end = 12, 21 if encoder_only else 40
+    ids = torch.arange(30, 30 + tokens, dtype=torch.int32)
+    positions = torch.arange(300, 300 + tokens, dtype=torch.int64)
+    qsl = torch.tensor([0, tokens], dtype=torch.int32)
+    lb = torch.full((1, 3), -1, dtype=torch.int32)
+    ced_indices = torch.tensor([0, 1], dtype=torch.int64)
+
+    def build():
+        h = _build_synthetic_model(monkeypatch, with_engram=True, with_sink=False)
+        h.model._ced_encoder_only = encoder_only
+        return h
+
+    whole = build()
+    whole.model.prepare_disk_engram(ids, qsl, lb, early=None)
+    want, want_aux = whole.model(ids, positions, None, ced_indices=ced_indices)
+
+    h = build()
+    cuts = (0, *boundaries[:pauses], end)
+    for start, stop in zip(cuts, cuts[1:]):
+        final = stop == end
+        h.model.set_prefill_layer_segment("req", (start, stop), is_final=final)
+        h.model.prepare_disk_engram(ids, qsl, lb, early=None)
+        got, got_aux = h.model(ids, positions, None, ced_indices=ced_indices)
+        if not final:
+            _run_intervening_decode(h, decode_tokens=4)
+
+    assert h.model.has_paused_prefill() is False
+    assert torch.equal(got, want)
+    for actual, expected in zip(got_aux, want_aux, strict=True):
+        assert torch.equal(actual, expected)
+    assert torch.equal(h.shared_kv["global"], whole.shared_kv["global"])
+    for e in h.engram_by_layer.values():
+        assert e.fifo == []
+
+
 # ---------------------------------------------------------------------------
 # 5. Engram staging isolation across segments (both call orders)
 # ---------------------------------------------------------------------------

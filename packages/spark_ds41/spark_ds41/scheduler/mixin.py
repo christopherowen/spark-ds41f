@@ -493,36 +493,48 @@ class SparkSchedulerMixin:
         self,
         request: "Request",
         *,
-        has_other_scheduled: bool,
-        num_runnable_decodes: int,
+        has_other_scheduled: bool = False,
+        num_runnable_decodes: int = 0,
     ) -> bool:
-        """Whether any request other than ``request`` is running or waiting,
-        so layer-boundary segmentation can interleave useful work."""
-        from vllm.v1.request import RequestStatus
+        """Whether a request other than ``request`` could use a pause in its
+        chunk: a decode, or a prompt with fewer than ``min_tokens`` left.
 
+        Another long prompt cannot run in a pause, so it is no reason to make
+        one. A decode that is only between steps counts: it can run by the next
+        layer boundary.
+        """
         if has_other_scheduled or num_runnable_decodes > 0:
             return True
-        req_id = request.request_id
+        cfg = self._prefill_segments_cfg
+        min_tokens = int(getattr(cfg, "min_tokens", 0) or 0)
         for other in self.running:
-            if other.request_id == req_id:
+            if other.request_id == request.request_id:
                 continue
             if self._needs_no_more_steps(other):
                 continue
-            return True
-        for queue in (
-            getattr(self, "kv_holding_waiting", ()),
-            getattr(self, "skipped_waiting", ()),
-            self.waiting,
+            if not other.is_prefill_chunk:
+                return True
+            if 0 < other.num_tokens - other.num_computed_tokens < min_tokens:
+                return True
+        return self._spark_has_waiting_short_for_segments()
+
+    def _spark_next_prefill_segment(
+        self, paused: _PausedPrefill, request: "Request"
+    ) -> tuple[tuple[int, int], bool]:
+        """The layers ``paused`` runs next, and whether they finish its chunk.
+
+        When no other request could use the pauses that are left, the rest of the
+        chunk runs in one piece.
+        """
+        last = len(paused.segments) - 1
+        start, end = paused.segments[paused.next_segment_idx]
+        if (
+            paused.next_segment_idx < last
+            and not self._spark_has_concurrent_work_for_segments(request)
         ):
-            for other in queue:
-                if other.request_id == req_id:
-                    continue
-                if other.status in (
-                    RequestStatus.WAITING,
-                    RequestStatus.PREEMPTED,
-                ):
-                    return True
-        return False
+            paused.next_segment_idx = last
+            end = paused.segments[last][1]
+        return (start, end), paused.next_segment_idx == last
 
     def _spark_plan_prefill_segment(
         self,
@@ -635,8 +647,7 @@ class SparkSchedulerMixin:
         assert paused is not None
         req = self.requests[paused.req_id]
         req_id = paused.req_id
-        seg = paused.segments[paused.next_segment_idx]
-        is_final = paused.next_segment_idx == len(paused.segments) - 1
+        seg, is_final = self._spark_next_prefill_segment(paused, req)
         paused.interleaved_steps = 0
 
         num_scheduled_tokens = {req_id: paused.chunk_tokens}

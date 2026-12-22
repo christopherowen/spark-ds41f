@@ -174,8 +174,14 @@ def test_solo_long_prefill_runs_unsegmented_and_concurrent_steps_through_segment
     _complete_step(scheduler, s2)
     assert solo.is_finished()
 
-    # With another request waiting, long prefill steps through encoder_only
-    # and prompt-final full segments with deferred prefix-cache sealing.
+    # While something could use the pauses, a long prefill steps through
+    # encoder_only and prompt-final full segments with deferred prefix-cache
+    # sealing. Nothing takes the pauses here, so the pieces run back to back.
+    monkeypatch.setattr(
+        scheduler,
+        "_spark_has_concurrent_work_for_segments",
+        lambda *a, **kw: True,
+    )
     req = _make_req(utils, "long", 2000, token_offset=100)
     req.max_tokens = 16
     waiting_peer = _make_req(utils, "peer", 2000, token_offset=5000)
@@ -238,6 +244,19 @@ def test_solo_long_prefill_runs_unsegmented_and_concurrent_steps_through_segment
             assert req.is_prefill_chunk is False
             assert req.num_output_placeholders >= 1
             _complete_step(scheduler, out)
+
+
+def test_a_waiting_long_prompt_does_not_split_the_one_before_it(monkeypatch, tmp_path):
+    """Another long prompt cannot run in a pause, so it does not cause one."""
+    utils, scheduler = _make_scheduler(
+        monkeypatch, tmp_path, seg_cfg=_FakeSegConfig(), ced_model=True
+    )
+    scheduler.add_request(_make_req(utils, "first", 2000, token_offset=300))
+    scheduler.add_request(_make_req(utils, "behind", 2000, token_offset=600))
+    out = scheduler.schedule()
+    assert out.num_scheduled_tokens["first"] == THRESHOLD
+    assert out.prefill_layer_segment is None
+    assert out.prefill_segment_final is True
 
 
 def test_intervening_decode_steps_and_unhashed_kv_between_segments(
@@ -392,6 +411,11 @@ def test_abort_of_paused_prefill_clears_state_and_avoids_cache_pollution(
         max_interleave_steps=2,
     )
     utils, scheduler = _make_scheduler(monkeypatch, tmp_path, seg_cfg=seg_cfg)
+    monkeypatch.setattr(
+        scheduler,
+        "_spark_has_concurrent_work_for_segments",
+        lambda *a, **kw: True,
+    )
     long_req = _make_req(utils, "long", 800, token_offset=500)
     peer_req = _make_req(utils, "peer_long", 800, token_offset=1500)
     scheduler.add_request(long_req)
