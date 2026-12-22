@@ -3,7 +3,7 @@
 - Base commit: `6e0558747e1` (candidate-88, image `r6`).
 - Shapes: `tp6-switched`, `tp7-switched` and `tp8-switched`, the ones that keep the Engram tables in
   GPU memory (`engram_on_disk: false`).
-- Status: **not built and not run on a GPU.**
+- Status: **not built and not run on a GPU.** The unit tests below pass on a CPU.
 
 Two bugs give wrong Engram rows on these shapes. Both leave finite values and raise no error.
 
@@ -69,10 +69,11 @@ bin/spark --cluster-config "$CFG" build image --apply
 
 ## Checks to run
 
-1. `pytest packages/spark_ds41/tests/models/test_deepseek_v4_1_layer_segments.py`. The new test fails on
-   the base.
-2. SparkNet `tests/test_direct_mesh.py`, which fails with the old limit, and
-   `tests/gpu/test_direct_mesh_4node.py`.
+1. `pytest packages/spark_ds41/tests/models/test_deepseek_v4_1_layer_segments.py`. Run in the `r6` image
+   without a GPU, with the device queries stubbed: 50 passed and 2 GPU tests were skipped. Without the
+   fix, only the new test fails. Still to run with a GPU.
+2. SparkNet `tests/test_direct_mesh.py`: 6 passed on a CPU, and the new test fails with the old limit.
+   `tests/gpu/test_direct_mesh_4node.py` still has to run.
 3. On `tp8-switched`, a fixed prompt of 5,000 tokens alone, then again while other streams decode. Both
    greedy outputs should be identical. On the base, the second should differ.
 4. The same with a 32,000-token prompt, repeated, for the gather.
