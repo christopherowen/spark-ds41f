@@ -1,0 +1,27 @@
+{
+  "experiment": "experiments/2026-12-22-prefill-idle-steering-overlap",
+  "run": "prefill-idle-steering-overlap-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "suite": [
+        "screen"
+      ],
+      "fail_on_suite_error": true,
+      "arms": [
+        {
+          "config": "1221-no-vector.json",
+          "label": "1221-no-vector"
+        },
+        {
+          "config": "tp4-dev.json",
+          "label": "overlap"
+        },
+        {
+          "config": "tp4-dev.json",
+          "label": "overlap-again"
+        }
+      ]
+    }
+  ]
+}

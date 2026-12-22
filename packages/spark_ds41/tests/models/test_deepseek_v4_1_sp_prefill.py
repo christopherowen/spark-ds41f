@@ -998,6 +998,95 @@ def test_model_forward_matches_full_rows(monkeypatch, num_tokens, use_embeds):
             torch.testing.assert_close(actual, value, rtol=1e-9, atol=1e-9)
 
 
+class _LoadedVector:
+    """A loaded GLP vector: every layer, and the attention write too."""
+
+    steer_attn_enabled = True
+    layers = (0, 1, 2)
+
+    def __init__(self, step_active):
+        self.step_active = step_active
+        self.steered = []
+
+    def step_rows(self, num_tokens):
+        return torch.zeros(num_tokens, dtype=torch.int32)
+
+    def steer_attn(self, layer, hidden_states, rows):
+        self.steered.append(("attn", layer))
+
+    def steer(self, layer, hidden_states, residual, post_mix, res_mix, rows):
+        self.steered.append(("fold", layer))
+
+
+@pytest.mark.parametrize("step_active", (False, True))
+def test_a_loaded_vector_costs_an_unsteered_prefill_nothing(monkeypatch, step_active):
+    """The half-A/half-B overlap asks whether the step steers, not whether a vector
+    is loaded, and an unsteered step never reads the layers' writes for steering."""
+    from spark_ds41.model import model as native
+
+    monkeypatch.setattr(sp_prefill.SPRows, "gather_mxfp8", _simulated_mxfp8_gather)
+    world = _World(3)
+    monkeypatch.setattr(
+        native,
+        "get_pp_group",
+        lambda: SimpleNamespace(is_first_rank=True, is_last_rank=True),
+    )
+    monkeypatch.setattr(native, "get_tensor_model_parallel_world_size", lambda: 3)
+    monkeypatch.setattr(native, "get_tensor_model_parallel_rank", lambda: world.rank)
+    monkeypatch.setattr(native.l2_prefetch, "ENABLED", False)
+    monkeypatch.setattr(
+        sp_prefill, "tensor_model_parallel_all_gather", world.all_gather
+    )
+    monkeypatch.setattr(
+        sp_prefill, "tensor_model_parallel_reduce_scatter", world.reduce_scatter
+    )
+    # Asked only when nothing else rules the overlap out; False keeps this CPU
+    # model on the path it can run.
+    asked = [0, 0, 0]
+
+    def can_overlap(sp_rows, mhc, ffn, residual):
+        asked[sp_rows.rank] += 1
+        return False
+
+    monkeypatch.setattr(native.kernels, "can_ab_ffn_sp", can_overlap)
+    table = torch.randn(16, 2, dtype=torch.float64)
+    ids = (torch.arange(11) * 7) % 16
+    positions = torch.arange(100, 111)
+
+    def run(vector):
+        target = SimpleNamespace(
+            embed_input_ids=lambda input_ids: table[input_ids],
+            embed_tokens=_Embedding(table, world),
+            prefill_sp_min_rows=4,
+            prefill_sp_unreduced=False,
+            disk_engram=False,
+            engram_hash=None,
+            start_layer=0,
+            end_layer=3,
+            ced_decoder_start=None,
+            layers=nn.ModuleList(_Layer(i, world, []) for i in range(3)),
+            aux_hidden_state_layers=set(),
+            _l2pf_ready=True,
+            _sink_columns=None,
+            _graph_out=lambda index, rows: None,
+            glp=vector,
+            norm=lambda hidden: hidden * 2,
+        )
+        return native.DeepseekV4Model.forward(target, ids, positions, None)
+
+    expected = world.run(lambda rank: run(None))
+    assert asked == [3, 3, 3]
+    asked[:] = [0, 0, 0]
+    vectors = [_LoadedVector(step_active) for _ in range(3)]
+    actual = world.run(lambda rank: run(vectors[rank]))
+    assert asked == ([0, 0, 0] if step_active else [3, 3, 3])
+    steered = [(kind, layer) for layer in range(3) for kind in ("attn", "fold")]
+    for vector in vectors:
+        assert vector.steered == (steered if step_active else [])
+    for output, reference in zip(actual, expected):
+        torch.testing.assert_close(output, reference, rtol=0, atol=0)
+
+
 def test_dspark_fused_greedy_enabled_at_every_tp_size(monkeypatch):
     from spark_ds41.model import dspark
 

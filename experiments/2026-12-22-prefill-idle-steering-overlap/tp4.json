@@ -1,0 +1,15 @@
+{
+  "notes": "The candidate-88 performance image, with prefill overlap decided by whether the step steers.",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp4.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-22-prefill-idle-steering-overlap/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-prefill-idle-steering-overlap-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "c02db7e5bfcfdf06897d07671f42a8086b29fba284f1486a0f7bc3ffc5b5078d"
+      }
+    }
+  }
+}

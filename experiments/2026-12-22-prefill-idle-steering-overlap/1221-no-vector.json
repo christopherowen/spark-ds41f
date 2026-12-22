@@ -1,0 +1,13 @@
+{
+  "notes": "The released 1221 image without its steering vector. No rebuild: shows what the loaded vector costs unsteered prompts.",
+  "extends": {
+    "config": "releases/spark-ds41f-1221/cluster.json",
+    "shape": "tp4-ring"
+  },
+  "set": {
+    "glp": false,
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}
