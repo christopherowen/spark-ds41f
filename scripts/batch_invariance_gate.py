@@ -192,19 +192,19 @@ def responses_equal(a: dict[str, Any], b: dict[str, Any]) -> tuple[bool, int | N
 
 def scenario_params(name: str) -> dict[str, Any]:
     if name == "plain_nothink":
-        return dict(thinking=False, json_mode=False, with_logprobs=False, shared_prefix=False, mixed=False, max_tokens=512)
+        return dict(thinking=False, json_mode=False, with_logprobs=False, shared_prefix=False, mixed=False, max_tokens=2048)
     if name == "plain_nothink_logprobs":
-        return dict(thinking=False, json_mode=False, with_logprobs=True, shared_prefix=False, mixed=False, max_tokens=512)
+        return dict(thinking=False, json_mode=False, with_logprobs=True, shared_prefix=False, mixed=False, max_tokens=2048)
     if name == "plain_think":
-        return dict(thinking=True, json_mode=False, with_logprobs=False, shared_prefix=False, mixed=False, max_tokens=2048)
+        return dict(thinking=True, json_mode=False, with_logprobs=False, shared_prefix=False, mixed=False, max_tokens=4096)
     if name == "json_nothink":
-        return dict(thinking=False, json_mode=True, with_logprobs=False, shared_prefix=False, mixed=False, max_tokens=512)
+        return dict(thinking=False, json_mode=True, with_logprobs=False, shared_prefix=False, mixed=False, max_tokens=2048)
     if name == "json_think":
-        return dict(thinking=True, json_mode=True, with_logprobs=False, shared_prefix=False, mixed=False, max_tokens=2048)
+        return dict(thinking=True, json_mode=True, with_logprobs=False, shared_prefix=False, mixed=False, max_tokens=4096)
     if name == "shared_prefix":
-        return dict(thinking=False, json_mode=False, with_logprobs=False, shared_prefix=True, mixed=False, max_tokens=512)
+        return dict(thinking=False, json_mode=False, with_logprobs=False, shared_prefix=True, mixed=False, max_tokens=2048)
     if name == "mixed_sampled":
-        return dict(thinking=False, json_mode=False, with_logprobs=False, shared_prefix=False, mixed=True, max_tokens=512)
+        return dict(thinking=False, json_mode=False, with_logprobs=False, shared_prefix=False, mixed=True, max_tokens=2048)
     raise ValueError(f"unknown scenario {name!r}")
 
 
