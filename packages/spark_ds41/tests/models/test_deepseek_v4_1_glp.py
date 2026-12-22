@@ -633,6 +633,24 @@ def test_an_inactive_step_skips_eager_steer_launches_but_still_checks_shapes(
     module.steer_attn(5, x, rows)
     module.steer(5, x, residual, post_mix, res_mix, rows)
     assert len(write_calls) == 2
+
+
+def test_an_inactive_step_does_not_finish_rank_order_parts(launches, monkeypatch):
+    from spark_ds41.tilelang.collectives import RankOrderParts
+
+    module = steering(hook_point=glp.FOLD_HOOK_POINT)
+    module.step_active = False
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    x, residual, post_mix, res_mix = _layer_outputs()
+    rows = torch.zeros(3, dtype=torch.int32)
+    packed = torch.stack([x, x, x])
+    finished = []
+    parts = RankOrderParts(packed, finish_tail=lambda: finished.append(True))
+    module.steer_attn(5, parts, rows)
+    module.steer(5, parts, residual, post_mix, res_mix, rows)
+    assert finished == []
+    assert launches == []
     assert len(launches) == 2
     module.capture_enabled = None
 
