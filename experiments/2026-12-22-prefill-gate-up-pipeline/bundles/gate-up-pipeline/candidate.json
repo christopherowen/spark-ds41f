@@ -1,0 +1,17 @@
+{
+  "description": "The tall prefill gate/up kernel on candidate-88's r4 image against the same kernel with four stages and a resident, overlapped-load version (gate_up_pipeline.py), at 512 to 18,432 rows of TP4 rank shapes: output bytes, cold-L2 time, register spills. Its exit status is the byte comparison.",
+  "image": "spark-ds41f:exp-candidate-88-performance-r4",
+  "env": {
+    "HF_HUB_OFFLINE": "1",
+    "PYTHONPATH": "/b:/opt/spark-ds41f/candidate/vllm",
+    "TILELANG_CACHE_DIR": "/c/tilelang-gate-up-pipeline",
+    "VLLM_DS41_KERNEL_BACKEND": "tilelang"
+  },
+  "workdir": "vllm",
+  "argv": ["/b/bench.py"],
+  "verdict": "status",
+  "mounts": [
+    ["bench.py", "/b/bench.py"],
+    ["gate_up_pipeline.py", "/b/gate_up_pipeline.py"]
+  ]
+}
