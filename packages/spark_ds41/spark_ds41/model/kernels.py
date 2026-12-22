@@ -162,6 +162,19 @@ class _HalfSPRows:
         self.start = start
         self.real_rows = max(0, min(rows, num_tokens - start))
 
+    def local_slice(self, x: torch.Tensor) -> torch.Tensor:
+        """This sub-split's ``local_rows`` rows of a T-row tensor; pad rows are zero."""
+        if x.shape[0] != self.num_tokens:
+            raise ValueError(f"SP slice expects {self.num_tokens} rows, got {x.shape}")
+        real = self.real_rows
+        rows = x[self.start : self.start + real]
+        if real == self.local_rows:
+            return rows
+        local = x.new_zeros((self.local_rows, *x.shape[1:]))
+        if real:
+            local[:real].copy_(rows)
+        return local
+
 
 def can_ab_ffn_sp(sp_rows, mhc_mod, ffn: nn.Module, residual: torch.Tensor) -> bool:
     """Whether this SP layer can run Half-A / Half-B overlapped FFN + DirectMesh AG."""

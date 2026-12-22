@@ -189,14 +189,22 @@ def _local_mask(
     if sp_rows is not None and mask.shape[0] != rows:
         num_tokens = sp_rows.num_tokens
         local_rows = sp_rows.local_rows
-        start = sp_rows.rank * local_rows
+        start = getattr(sp_rows, "start", sp_rows.rank * local_rows)
         if start + local_rows <= num_tokens <= mask.shape[0]:
             # No pad rows: sp_rows.local_slice(mask[:num_tokens]), a view.
             return mask[start : start + local_rows]
         if context is None and is_forward_context_available():
             context = get_forward_context()
         cache = None
-        key = (id(mask), num_tokens, sp_rows.world_size, sp_rows.rank, rows, pad)
+        key = (
+            id(mask),
+            num_tokens,
+            sp_rows.world_size,
+            sp_rows.rank,
+            start,
+            rows,
+            pad,
+        )
         if context is not None:
             cache = getattr(context, "_ds41_local_masks", None)
             if cache is None:

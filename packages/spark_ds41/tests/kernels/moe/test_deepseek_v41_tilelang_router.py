@@ -774,6 +774,32 @@ def test_local_mask_keeps_only_the_tail_ranks_slices(
                     )
 
 
+def test_local_mask_uses_sub_split_start_and_cache_key(monkeypatch):
+    """_local_mask honors _HalfSPRows.start and distinguishes equal-sized sub-splits in cache."""
+    from spark_ds41.model.kernels import _HalfSPRows
+
+    num_tokens = 2500
+    mask = torch.arange(num_tokens, device="cuda") % 3 == 0
+    context = _new_forward(monkeypatch)
+    with torch.inference_mode():
+        # Unpadded view: rank 0 sub-split 2 starts at 1536, not rank * rows = 0.
+        sub_unpadded = _HalfSPRows(num_tokens, 4, 0, start=1536, rows=512)
+        got = tilelang_router._local_mask(mask, 512, sub_unpadded, context=context, pad=False)
+        assert torch.equal(got, mask[1536 : 1536 + 512])
+
+        # Padded cached slices with equal rows (1536) on same rank must not collide.
+        sub_a0 = _HalfSPRows(num_tokens, 4, 0, start=1200, rows=1536)
+        sub_a1 = _HalfSPRows(num_tokens, 4, 0, start=1536, rows=1536)
+        for pad in (False, True):
+            m0 = tilelang_router._local_mask(mask, 1536, sub_a0, context=context, pad=pad)
+            m1 = tilelang_router._local_mask(mask, 1536, sub_a1, context=context, pad=pad)
+            assert m0 is not m1
+            assert torch.equal(m0[: sub_a0.real_rows], mask[1200:num_tokens])
+            assert (m0[sub_a0.real_rows :] == pad).all()
+            assert torch.equal(m1[: sub_a1.real_rows], mask[1536:num_tokens])
+            assert (m1[sub_a1.real_rows :] == pad).all()
+
+
 def test_gate_router_route_local_masks_last_one_forward(plain_scratch, monkeypatch):
     """The runner refills its padding and id buffers in place every step and hands
     each forward new views of them in a new ForwardContext. A forward's SP local
