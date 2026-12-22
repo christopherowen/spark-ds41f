@@ -1344,7 +1344,8 @@ class LiteKernelReferenceAndIsolationTest(unittest.TestCase):
                 compute_logits_local=lambda hs: torch.zeros((hs.shape[0], 32), dtype=torch.float32)
             )
             fake_head = SimpleNamespace(
-                shard_indices=SimpleNamespace(org_vocab_start_index=0, num_org_elements=32)
+                shard_indices=SimpleNamespace(org_vocab_start_index=0, num_org_elements=32),
+                packed_bf16_exponent_base=0,
             )
             verify_runner._language_model = lambda: SimpleNamespace(lm_head=fake_head)
             from spark_ds41.model.model_state import DeepseekV41ModelState
@@ -1392,6 +1393,12 @@ class LiteKernelReferenceAndIsolationTest(unittest.TestCase):
                     ),
                     patch(
                         "spark_ds41.runner.mixin.vocab_parallel_coupled_pairs",
+                        side_effect=lambda *a, **kw: (
+                            (fake_pairs, fake_topk) if kw.get("top_k", 1) > 1 else fake_pairs
+                        ),
+                    ),
+                    patch(
+                        "spark_ds41.runner.mixin.vocab_parallel_coupled_pairs_from_head",
                         side_effect=lambda *a, **kw: (
                             (fake_pairs, fake_topk) if kw.get("top_k", 1) > 1 else fake_pairs
                         ),
