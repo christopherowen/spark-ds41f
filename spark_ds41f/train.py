@@ -59,6 +59,7 @@ STOP_PATIENCE = 2700  # seconds a stop waits for the next checkpoint when no ste
 # offline settings. Everything vLLM reads stays out.
 KEPT_ENVIRONMENT = ("NCCL_", "CUDA_", "GLOO_", "HF_", "MALLOC_", "OMP_", "TILELANG_", "TRITON_",
                     "TORCH_NCCL_", "TRANSFORMERS_", "XDG_", "DO_NOT_TRACK", "MAX_JOBS")
+MEMORY_OPTIONS = {"available-gib", "moe-chunk-tokens", "ce-chunk-tokens"}  # taken by train and gate3
 DEFAULTS = {"lora_rank": 32, "batch_size": 4, "epochs": 2, "learning_rate": 1e-4, "eval_every": 20,
             "seed": 0}
 
@@ -91,6 +92,8 @@ def pin_problems(source: dict) -> list[str]:
             problems.append(f"shapes.{name}.max_example_tokens must be a token count or null")
         if limit is not None and not entry.get("evidence"):
             problems.append(f"shapes.{name} names no evidence for its max_example_tokens")
+        if unknown := set(entry.get("memory_options", {})) - MEMORY_OPTIONS:
+            problems.append(f"shapes.{name}.memory_options: unknown {', '.join(sorted(unknown))}")
     return problems
 
 
@@ -151,6 +154,12 @@ def shape_settings(source: dict, shape: str | None) -> dict:
     if shape not in source["shapes"]:
         raise SystemExit(f"the trainer does not run on {shape}; it runs on {', '.join(source['shapes'])}")
     return source["shapes"][shape]
+
+
+def memory_options(source: dict, shape: str | None) -> list[str]:
+    """The trainer options this shape needs to fit, for training and for the gate that measures it."""
+    options = shape_settings(source, shape).get("memory_options", {})
+    return [word for name, value in options.items() for word in (f"--{name}", str(value))]
 
 
 def example_limit(source: dict, shape: str | None, given: int | None, unqualified: bool) -> int:
@@ -307,7 +316,7 @@ def trainer_command(cluster: dict, nodes: dict, node: dict, source: dict, argume
     return [*command, "--entrypoint=python3", cluster["container"]["image"], "-m", "dsv41_train.cli", *arguments]
 
 
-def train_arguments(run: dict, model: str, resume: str | None) -> list[str]:
+def train_arguments(run: dict, source: dict, model: str, resume: str | None) -> list[str]:
     """The output head stays untrained: the server's adapter loader refuses one."""
     settings, folder = run["settings"], f"/runs/{run['name']}"
     arguments = ["train", "--model-dir", model, "--output-dir", f"{folder}/out",
@@ -318,20 +327,23 @@ def train_arguments(run: dict, model: str, resume: str | None) -> list[str]:
                   "--lora-rank", str(settings["lora_rank"]), "--lora-alpha", str(2 * settings["lora_rank"]),
                   "--batch-size", str(settings["batch_size"]), "--epochs", str(settings["epochs"]),
                   "--lr", str(settings["learning_rate"]), "--seed", str(settings["seed"]),
-                  "--eval-every", str(settings["eval_every"]), "--save-every", "1"]
+                  "--eval-every", str(settings["eval_every"]), "--save-every", "1",
+                  *memory_options(source, run["shape"])]
     return arguments + (["--resume-from", f"{folder}/out/checkpoints/{resume}"] if resume else [])
 
 
-def gate_arguments(step: dict, model: str) -> list[str]:
+def gate_arguments(step: dict, cluster: dict, nodes: dict, source: dict) -> list[str]:
     """The trainer's own check behind each gate."""
+    model = cluster["serve_args"][0]
     if step["gate"] == "fabric":
         return ["gate0", "--model-dir", model, "--skip-load"]
     if step["gate"] == "loss":
         expected = ["--expected-nll", str(step["expected_loss"])] if step.get("expected_loss") is not None else []
         return ["gate1", "--model-dir", model, "--tokens-jsonl", f"/runs/{step['name']}/held-out.jsonl", *expected]
     if step["gate"] == "gradients":
-        return ["gate2", "--model-dir", model]
-    return ["gate3", "--model-dir", model, "--seq-len", str(step["tokens"])]
+        # It keeps every layer's activations once. The published check holds 128 tokens a node.
+        return ["gate2", "--model-dir", model, "--seq-len", str(128 * len(nodes["nodes"]))]
+    return ["gate3", "--model-dir", model, "--seq-len", str(step["tokens"]), *memory_options(source, cluster["shape"])]
 
 
 # ---------------------------------------------------------------- checkpoints and session control
@@ -526,7 +538,7 @@ def run_step(step: dict, *, log: Callable[[str], None], marker: Path,
 def _run_gate(step: dict, cluster: dict, nodes: dict, source: dict, *, log: Callable[[str], None],
               hold_lost: Callable[[], bool]) -> str | None:
     name, began = step.get("name") or "gates", time.time()
-    start_containers(cluster, nodes, source, name, gate_arguments(step, cluster["serve_args"][0]))
+    start_containers(cluster, nodes, source, name, gate_arguments(step, cluster, nodes, source))
     why = None
     while why is None:
         time.sleep(LOOK_SECONDS)
@@ -566,7 +578,7 @@ def _run_session(step: dict, cluster: dict, nodes: dict, source: dict, *, log: C
     from_step = at_step = resume["step"] if resume else 0
     log(f"train {name}: from step {from_step} of {steps}, for up to {step['hours']:g} h")
     start_containers(cluster, nodes, source, name,
-                     train_arguments(run, cluster["serve_args"][0], resume["name"] if resume else None))
+                     train_arguments(run, source, cluster["serve_args"][0], resume["name"] if resume else None))
 
     saved_at, step_seconds, waiting_since, lost = time.time(), None, None, 0
     verdict = None

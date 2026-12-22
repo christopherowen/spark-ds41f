@@ -20,6 +20,7 @@ train_tokenize = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(train_tokenize)
 
 RING = json.loads((ROOT / "config/examples/nodes-ring4.json").read_text())
+TRIANGLE = json.loads((ROOT / "config/nodes.example.json").read_text())
 
 
 def ring_profile() -> dict:
@@ -71,6 +72,11 @@ class PinTest(unittest.TestCase):
         source["shapes"]["tp4-ring"]["max_example_tokens"] = 32768
         self.assertEqual(train.pin_problems(source), ["shapes.tp4-ring names no evidence for its max_example_tokens"])
 
+    def test_a_memory_option_the_trainer_lacks(self):
+        source = train.pin()
+        source["shapes"]["tp3-triangle"]["memory_options"]["moe-chunk"] = 1
+        self.assertEqual(train.pin_problems(source), ["shapes.tp3-triangle.memory_options: unknown moe-chunk"])
+
     def test_a_missing_patch_series(self):
         problems = train.pin_problems({**train.pin(), "patch_series": "patches/dsv41-train/none"})
         self.assertEqual(problems, ["missing patch patches/dsv41-train/none"])
@@ -97,8 +103,8 @@ class LimitTest(unittest.TestCase):
             self.limit("passed", 1001, True)
 
     def test_other_shapes(self):
-        with self.assertRaisesRegex(SystemExit, "does not run on tp3-triangle"):
-            self.limit("tp3-triangle", None, True)
+        with self.assertRaisesRegex(SystemExit, "does not run on tp5-switched"):
+            self.limit("tp5-switched", None, True)
         with self.assertRaisesRegex(SystemExit, "name the recipe"):
             self.limit(None, None, True)
 
@@ -292,10 +298,29 @@ class RunTest(Folder):
     def test_the_trainer_leaves_out_the_head_the_server_refuses(self):
         run = self.make_run()
         self.assertEqual(train.total_steps(run), 6)
-        arguments = train.train_arguments(run, "/model", "step-000004")
+        arguments = train.train_arguments(run, train.pin(), "/model", "step-000004")
         self.assertIn("--no-train-unembed", arguments)
         self.assertEqual(arguments[-2:], ["--resume-from", "/runs/demo/out/checkpoints/step-000004"])
-        self.assertNotIn("--resume-from", train.train_arguments(run, "/model", None))
+        self.assertNotIn("--resume-from", train.train_arguments(run, train.pin(), "/model", None))
+        self.assertNotIn("--available-gib", arguments)
+
+    def test_three_nodes(self):
+        """Every shape of three trains with the settings its memory gate measures, over direct links."""
+        source, options = train.pin(), ["--available-gib", "116", "--moe-chunk-tokens", "2048", "--ce-chunk-tokens", "1024"]
+        run = self.make_run()
+        for shape in ("tp3-triangle", "tp3-triangle-4k", "tp3-switched"):
+            with self.subTest(shape):
+                cluster = spark.read_cluster("config/cluster.json", shape)
+                arguments = train.train_arguments({**run, "shape": shape}, source, "/model", None)
+                self.assertEqual(arguments[-6:], options)
+                gate = train.gate_arguments({"gate": "memory", "tokens": 8192}, cluster, TRIANGLE, source)
+                self.assertEqual(gate[-8:], ["--seq-len", "8192", *options])
+                gate = train.gate_arguments({"gate": "gradients"}, cluster, TRIANGLE, source)
+                self.assertEqual(gate[-2:], ["--seq-len", "384"])
+                settings = train.trainer_environment(cluster, TRIANGLE, TRIANGLE["nodes"][2], source["shapes"][shape])
+                self.assertEqual((settings["RANK"], settings["WORLD_SIZE"]), ("2", "3"))
+                self.assertEqual(settings["DSV41_ENGRAM_ON_DISK"], "1")
+                self.assertNotIn("DSV41_RING_EXCHANGE", settings)
 
     def test_a_rank_gets_the_cluster_links_and_none_of_servings_settings(self):
         command = train.trainer_command(ring_profile(), RING, RING["nodes"][2], train_pin, ["gate0"])
