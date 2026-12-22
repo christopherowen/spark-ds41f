@@ -1,0 +1,58 @@
+{
+  "experiment": "experiments/2026-12-22-five-or-seven-drafts",
+  "run": "five-or-seven-drafts-tp2-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "profile": "release",
+      "bench_args": [
+        "--compare",
+        "none",
+        "--suites",
+        "decode",
+        "--decode-cases",
+        "prose,code",
+        "--concurrency",
+        "1,2,4",
+        "--min-samples",
+        "3",
+        "--max-samples",
+        "5"
+      ],
+      "extras": [
+        [
+          "scripts/acceptance_sweep.py",
+          [
+            "--tokens",
+            "256"
+          ],
+          "sweep"
+        ],
+        [
+          "scripts/sonar_single.py",
+          [
+            "--tokens",
+            "256",
+            "--prompts",
+            "12"
+          ],
+          "c1-distinct"
+        ]
+      ],
+      "arms": [
+        {
+          "config": "tp2-direct-control-dev.json",
+          "label": "control"
+        },
+        {
+          "config": "tp2-direct-dev.json",
+          "label": "masked"
+        },
+        {
+          "config": "tp2-direct-dev.json",
+          "label": "masked-again"
+        }
+      ]
+    }
+  ]
+}

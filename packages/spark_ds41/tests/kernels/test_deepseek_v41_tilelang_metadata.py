@@ -104,11 +104,12 @@ def _ref_tokens(s, nr, nt, page, ratio, circular):
 
 
 def _ref_chunk(pos, reqs, table, visible, qsl, request_positions, offset, rows,
-               width, page, window, draft, replay_start):  # fmt: skip
+               width, page, window, draft, replay_start, draft_block=0):  # fmt: skip
     """Rows ``offset:offset + rows``: each row's window of physical SWA slots (-1 in
     holes and past its length), its length (clamped to ``width``; 0 when its
     request or position is invalid) and its indexed length (visible, at most 512).
-    A draft row's window is its request's: prefix plus the request's rows. With
+    A draft row's window is its request's: prefix plus the request's rows, or its
+    first ``draft_block`` rows when the row is one of them. With
     ``replay_start``, every window starts no earlier than its request's."""
     pos, reqs, table, visible, qsl, request_positions = _host(
         pos, reqs, table, visible, qsl, request_positions
@@ -119,6 +120,9 @@ def _ref_chunk(pos, reqs, table, visible, qsl, request_positions, offset, rows,
     r = torch.where(valid, req, 0)
     if draft:
         first, end = qsl[r] * valid, qsl[r + 1] * valid
+        if draft_block:
+            in_block = row - first < draft_block
+            end = torch.where(in_block, torch.minimum(end, first + draft_block), end)
         prefix = request_positions[r] * valid
         start = (prefix - window).clamp(min=0)
     else:
@@ -250,6 +254,47 @@ def test_chunk(lengths, draft, replay, width):
     )  # fmt: skip
     for actual, reference in zip((swa, lengths_out, top), expected):
         _rows_equal(actual, reference, rows)
+
+
+@pytest.mark.parametrize("lengths", [[7], [7] * 4, [5] * 16, [3, 0, 7, 5, 6]])
+@pytest.mark.parametrize("replay", [False, True])
+def test_first_drafts_do_not_see_the_ones_past_the_trained_block(lengths, replay):
+    page, window, width, block = 64, 128, 136, 5
+    s, nr, nt = _step(lengths, seed=sum(lengths) + replay)
+    pos, reqs, visible = _token_metadata(s, nr, nt, page)
+    request_positions = torch.randint(-5, 900, (R,), device=DEVICE)
+    replay_start = torch.randint(0, 900, (R,), device=DEVICE) if replay else None
+
+    def window_rows(draft_block, offset):
+        rows = nt - offset
+        out = [
+            torch.full(shape, 7, dtype=torch.int32, device=DEVICE)
+            for shape in ((CAP, width), (CAP,), (CAP,))
+        ]
+        metadata.chunk(
+            pos, reqs, s["table"], *out, visible, s["qsl"], request_positions, offset,
+            rows, page=page, window=window, draft=True, replay_start=replay_start,
+            draft_block=draft_block,
+        )  # fmt: skip
+        expected = _ref_chunk(
+            pos, reqs, s["table"], visible, s["qsl"], request_positions, offset, rows,
+            width, page, window, True, replay_start, draft_block,
+        )  # fmt: skip
+        for actual, reference in zip(out, expected):
+            _rows_equal(actual, reference, rows)
+        return out
+
+    window_rows(block, 3 if nt > 10 else 0)
+    masked, plain = window_rows(block, 0), window_rows(0, 0)
+    if max(lengths) <= block:
+        assert all(torch.equal(a, b) for a, b in zip(masked, plain))
+
+
+def test_the_trained_block_is_the_narrow_draft_depth():
+    from spark_ds41.model.attention import TRAINED_DRAFT_BLOCK
+    from spark_ds41.spec_decode.dspark import _DYNAMIC_BASE_DRAFT_STEPS
+
+    assert TRAINED_DRAFT_BLOCK == _DYNAMIC_BASE_DRAFT_STEPS
 
 
 @pytest.mark.parametrize("lengths", STEPS)

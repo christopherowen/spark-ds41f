@@ -1,0 +1,15 @@
+{
+  "notes": "TP2 with 5 or 7 drafts, as shipped. The first five are drafted from their own block.",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp2-direct.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-22-five-or-seven-drafts/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-five-or-seven-drafts-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "8c62d1a8f9166f22c2c2cc163fcd1774fb04a6db0c9641017872aae34279cc22"
+      }
+    }
+  }
+}

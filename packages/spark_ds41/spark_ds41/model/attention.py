@@ -67,6 +67,10 @@ logger = init_logger(__name__)
 # the full-row indexer twice and compares its own rows with the split result.
 _INDEX_SPLIT_CHECK = False
 
+# Drafts a DSpark block held in training. A step that drafts more proposes the first
+# ones from this block, then the rest from the whole one.
+TRAINED_DRAFT_BLOCK = 5
+
 _WQA_OVERLAP_EVENTS: dict[torch.device, tuple[torch.cuda.Event, torch.cuda.Event]] = {}
 
 
@@ -570,6 +574,13 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             self.swa_width = get_dspark_swa_index_width(
                 self.window_size, spec.num_speculative_tokens
             )
+        # 0 when a step never drafts more: the window kernel is then the plain one.
+        self._draft_block = 0
+        if self.is_draft and spec.num_speculative_tokens > TRAINED_DRAFT_BLOCK:
+            anchor_first = getattr(
+                spec.draft_model_config.hf_config, "sample_from_anchor", True
+            )
+            self._draft_block = TRAINED_DRAFT_BLOCK + (not anchor_first)
         self.capacity = vllm_config.scheduler_config.max_num_batched_tokens
         self.max_model_len = vllm_config.model_config.max_model_len
         self.compress_ratio = (
@@ -1084,7 +1095,14 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                         )
                     )
                 else:
-                    calls.append(prepare.call(tl_metadata.chunk_kernel, *args, pad))
+                    calls.append(
+                        prepare.call(
+                            tl_metadata.chunk_kernel,
+                            *args,
+                            pad,
+                            getattr(self, "_draft_block", 0),
+                        )
+                    )
         if self.indexer is not None and not self.is_draft and not self.is_ced_decoder:
             calls.append(prepare.call(tl_metadata.mask_lengths_kernel))
         # forward_mqa: the page tables of the index chunks, full or short.
@@ -4538,7 +4556,14 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             swa.request_positions,
         )
         if main is None:
-            tl_metadata.chunk(*common, offset, rows, is_padding=is_padding, **window)
+            tl_metadata.chunk(
+                *common,
+                offset,
+                rows,
+                is_padding=is_padding,
+                draft_block=getattr(self, "_draft_block", 0),
+                **window,
+            )
         else:
             # The window metadata and the main page table in one launch.
             tl_metadata.decode_metadata(

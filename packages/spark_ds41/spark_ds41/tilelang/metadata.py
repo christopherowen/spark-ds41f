@@ -147,8 +147,9 @@ def builder_kernel(max_requests: int, page: int, ratio: int, circular: bool):
 
 
 def _window_macro(
-    page, window, width, draft, replay, threads, per_thread, *, pad: bool = False
-):
+    page, window, width, draft, replay, threads, per_thread, *, pad: bool = False,
+    draft_block: int = 0,
+):  # fmt: skip
     """One row's sliding-window metadata (``chunk``), for a block of ``threads``
     threads."""
 
@@ -175,7 +176,16 @@ def _window_macro(
                 info[0] = T.max(
                     info[0], T.if_then_else(valid, replay_start[req], T.int64(0))
                 )
-            length = prefix + end - first - info[0]
+            drafts = end - first
+            if draft_block:
+                # The first ``draft_block`` rows see each other only, so what they
+                # propose does not depend on how many more the step drafts.
+                drafts = T.if_then_else(
+                    T.Cast(T.int64, offset + row) - first < draft_block,
+                    T.min(drafts, T.int64(draft_block)),
+                    drafts,
+                )
+            length = prefix + drafts - info[0]
         else:
             info[0] = T.max(pos + 1 - window, T.int64(0))
             if replay:
@@ -224,8 +234,9 @@ def _threads(width: int) -> tuple[int, int]:
 
 @tilelang.jit(pass_configs=_PASS)
 def chunk_kernel(
-    page: int, window: int, width: int, draft: bool, replay: bool, pad: bool = False
-):
+    page: int, window: int, width: int, draft: bool, replay: bool, pad: bool = False,
+    draft_block: int = 0,
+):  # fmt: skip
     rows = T.dynamic("rows")
     src_rows = T.dynamic("src_rows")
     table_rows = T.dynamic("table_rows")
@@ -237,8 +248,9 @@ def chunk_kernel(
     pad_len = T.dynamic("pad_len")
     threads, per_thread = _threads(width)
     window_row = _window_macro(
-        page, window, width, draft, replay, threads, per_thread, pad=pad
-    )
+        page, window, width, draft, replay, threads, per_thread, pad=pad,
+        draft_block=draft_block,
+    )  # fmt: skip
 
     if not pad:
 
@@ -527,14 +539,16 @@ def mask_lengths(lengths, is_padding, rows: int, out=None):
 def chunk(
     positions, reqs, table, swa, lengths, top_lengths, visible, starts,
     request_positions, offset: int, rows: int, *, page: int, window: int,
-    draft: bool, replay_start=None, is_padding=None,
+    draft: bool, replay_start=None, is_padding=None, draft_block: int = 0,
 ) -> None:  # fmt: skip
-    """Window metadata for ``rows`` rows from source row ``offset``."""
+    """Window metadata for ``rows`` rows from source row ``offset``. With
+    ``draft_block``, a request's first ``draft_block`` draft rows do not see the
+    drafts after them."""
     width = swa.shape[1]
     replay = replay_start is not None
     pad = is_padding is not None
     extra = (is_padding.view(torch.uint8),) if pad else ()
-    chunk_kernel(page, window, width, draft, replay, pad)(
+    chunk_kernel(page, window, width, draft, replay, pad, draft_block)(
         positions, reqs, table, swa[:rows], lengths[:rows], top_lengths[:rows],
         visible, starts, request_positions,
         replay_start if replay_start is not None else request_positions,
