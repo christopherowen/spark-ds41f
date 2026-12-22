@@ -1,0 +1,32 @@
+{
+  "experiment": "experiments/2026-12-22-head-screen-4bit",
+  "run": "head-screen-4bit",
+  "jobs": [
+    {
+      "kind": "sync"
+    },
+    {
+      "kind": "measure",
+      "suite": [
+        "single-stream",
+        "screen"
+      ],
+      "fail_on_suite_error": true,
+      "arms": [
+        {
+          "config": "tp4.json",
+          "label": "capture"
+        }
+      ]
+    },
+    {
+      "kind": "kernel",
+      "bundles": [
+        {
+          "bundle": "experiments/2026-12-22-head-screen-4bit/bundles/head-4bit",
+          "node": "dgx1"
+        }
+      ]
+    }
+  ]
+}
