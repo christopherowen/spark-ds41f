@@ -55,6 +55,7 @@ from spark_ds41.kv_offload.worker import (
     _NativeEngineAdapter,
     _PortableRingEngine,
     extract_selected_gpu_block_ids,
+    stream_handle,
 )
 
 L20_SOURCE_ID = 3
@@ -273,7 +274,7 @@ class _SparseKVPlane:
             return 0
         import torch
 
-        return int(torch.cuda.current_stream(self._device).cuda_stream)
+        return stream_handle(torch.cuda.current_stream(self._device))
 
     def slot_ptr(self, pool_slot: int) -> int:
         return self.base_ptr + int(pool_slot) * self.page_bytes

@@ -770,6 +770,13 @@ class _NativeEngineAdapter:
         self.module.close(self.handle)
 
 
+def stream_handle(stream: Any) -> int:
+    """The handle to order a transfer after ``stream``. The default stream's own
+    handle is 0, which the engine reads as "nothing to wait for", so name it by
+    ``cudaStreamLegacy``."""
+    return int(stream.cuda_stream) or 1
+
+
 @dataclass(slots=True)
 class _ColdBlockEntry:
     gpu_block_id: int
@@ -978,7 +985,7 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
             return 0
         import torch
 
-        return int(torch.cuda.current_stream(self._device).cuda_stream)
+        return stream_handle(torch.cuda.current_stream(self._device))
 
     @property
     def num_deferred_stores(self) -> int:

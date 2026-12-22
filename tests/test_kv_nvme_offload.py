@@ -297,6 +297,7 @@ from spark_ds41.kv_offload.worker import (  # noqa: E402
     TRAILER_STRUCT,
     SparkNVMeOffloadingWorker,
     pack_slab_trailer,
+    stream_handle,
     verify_slab_trailer,
 )
 
@@ -641,6 +642,11 @@ class TestDS41NVMeKVOffload(unittest.TestCase):
         self.assertTrue(spec.get_ring_file_path().endswith("kv_ring_r2.bin"))
         mgr = spec.get_manager()
         self.assertEqual(mgr.eviction_policy, "leaf_first")
+
+    def test_default_stream_is_named_so_the_engine_waits_for_it(self) -> None:
+        # Handle 0 tells the engine there is nothing to wait for.
+        self.assertEqual(stream_handle(types.SimpleNamespace(cuda_stream=0)), 1)
+        self.assertEqual(stream_handle(types.SimpleNamespace(cuda_stream=0x7F00)), 0x7F00)
 
     def test_manager_leaf_first_eviction_preserves_prefixes_and_shared_roots(self) -> None:
         mgr = SparkNVMeOffloadingManager(
