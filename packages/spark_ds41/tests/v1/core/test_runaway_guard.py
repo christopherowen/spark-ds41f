@@ -41,6 +41,7 @@ class _FakeRequest:
     ) -> None:
         self.request_id = request_id
         self.status = RequestStatus.RUNNING
+        self.prompt_token_ids: list[int] | None = None
         self.output_token_ids: list[int] = []
         self.structured_output_request = structured_output_request
         self.use_structured_output = (
@@ -638,3 +639,93 @@ def test_stale_outputs_after_preemption_do_not_trip_runaway_guard():
         assert res["preempted"] is None
         assert req.status == RequestStatus.RUNNING
     assert sched._runaway_guard.copy_streak("preempted") == 0
+
+
+def _full_copy(
+    sched: _HarnessScheduler, req: _FakeRequest, ids: list[int]
+) -> FinishReason | None:
+    """Pass verified rows through both scheduler hooks, including a held token."""
+    assert len(ids) % 31 == 0
+    key = req.request_id
+    sink = sched.sink_rejection
+    for i in range(0, len(ids), 31):
+        sched_out = SimpleNamespace(
+            num_scheduled_tokens={key: 31 + int(sink)},
+            scheduled_spec_decode_tokens={key: [-1] * (30 + int(sink))},
+            sink_draft_zero_req_ids={key} if sink else set(),
+        )
+        runner_out = SimpleNamespace(
+            req_ids=[key],
+            sampled_token_ids=[ids[i : i + 31] + ([99999] if sink else [])],
+            sink_events=None,
+        )
+        reason = sched.update_from_output(sched_out, runner_out)[key]
+        if reason is not None:
+            return reason
+    return None
+
+
+@pytest.mark.parametrize("sink", [False, True])
+def test_prompt_copy_across_windows_then_self_replay_stops(sink):
+    sched = _HarnessScheduler(sink_rejection=sink)
+    req = _FakeRequest("file")
+    sched.requests["file"] = req
+    body = list(range(2000, 8200))
+    req.prompt_token_ids = [44, 45] + body + [99] * 4000
+    req.output_token_ids.extend([DEEPSEEK_V41_DSML_ATOM_TOKEN_ID, 100, 101])
+    assert _full_copy(sched, req, body) is None
+    assert req.output_token_ids[3:] == body
+    assert _full_copy(sched, req, body[:3100]) == FinishReason.LENGTH
+    assert req.num_output_tokens == 3 + 9300
+    assert "file" not in sched._runaway_guard._states
+
+
+def test_prompt_position_survives_edit_but_not_request_reuse():
+    sched = _HarnessScheduler()
+    req = _FakeRequest("file")
+    sched.requests["file"] = req
+    a, b = list(range(3100)), list(range(6000, 9100))
+    req.prompt_token_ids = a + [0] + b + [8] * 4000
+    assert _full_copy(sched, req, a) is None
+    assert _run_repeated_pattern(sched, req, [777], 1) is None
+    assert _full_copy(sched, req, b) is None
+    assert _run_repeated_pattern(sched, req, [888], 1) is None
+    assert _full_copy(sched, req, a) == FinishReason.LENGTH
+    fresh = _FakeRequest("file")
+    fresh.prompt_token_ids = a
+    sched.requests["file"] = fresh
+    assert _full_copy(sched, fresh, a) is None
+
+
+@pytest.mark.parametrize("case", ["missing", "wrong", "splice", "period", "self"])
+def test_only_a_contiguous_noncycling_prompt_window_is_exempt(case):
+    sched = _HarnessScheduler()
+    req = _FakeRequest("bad")
+    sched.requests["bad"] = req
+    ids = list(range(3100))
+    if case == "wrong":
+        req.prompt_token_ids = ids.copy()
+        req.prompt_token_ids[1025] = 99999
+    elif case == "splice":
+        req.prompt_token_ids = ids[:1500] + [777] + ids[1500:]
+    elif case == "period":
+        ids = (list(range(1111)) * 3)[:3100]
+        req.prompt_token_ids = ids.copy()
+    elif case == "self":
+        req.output_token_ids.extend(ids)
+        req.prompt_token_ids = ids.copy()
+    assert _full_copy(sched, req, ids) == FinishReason.LENGTH
+
+
+def test_prompt_match_never_bypasses_dsml_ngram_on_same_step():
+    guard = RunawayGuard(
+        max_consecutive_copy_steps=2, tool_ngram_size=16, max_tool_ngram_repeats=2
+    )
+    sched = _HarnessScheduler(guard=guard)
+    req = _FakeRequest("tool")
+    sched.requests["tool"] = req
+    common = list(range(16))
+    ids = common + list(range(101, 126)) + common + list(range(200, 205))
+    req.prompt_token_ids = ids
+    _run_repeated_pattern(sched, req, [DEEPSEEK_V41_DSML_ATOM_TOKEN_ID], 1)
+    assert _full_copy(sched, req, ids) == FinishReason.LENGTH

@@ -1156,6 +1156,9 @@ class SparkSchedulerMixin:
                 num_drafter_tokens=num_drafter_tokens,
                 num_accepted_tokens=num_accepted,
                 full_copy_width=full_copy_width,
+                # The runner may include a provisional sink token. Mark the
+                # start now, but check only the tokens committed by vLLM.
+                output_start=request.num_output_tokens,
             )
 
     def _check_runaway_guard(
@@ -1175,6 +1178,7 @@ class SparkSchedulerMixin:
             request.request_id,
             new_token_ids,
             in_structured_tool_output=is_structured_tool_output_request(request),
+            request=request,
         )
         if reason is None:
             return False

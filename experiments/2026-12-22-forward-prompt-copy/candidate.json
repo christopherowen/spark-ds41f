@@ -1,0 +1,15 @@
+{
+  "variable": "Verify forward prompt spans on full draft acceptance before stopping a request",
+  "changes": {
+    "packages/spark_ds41/spark_ds41/scheduler/mixin.py": {
+      "before": "ba745d94b35b7bca503b259167c52936e7797095adfcdbe987a55417ae9badc5",
+      "after": "80ee09a403fbd4247ce1e9d1ba18510054c915d5edcb032272957943ebbae667"
+    },
+    "packages/spark_ds41/spark_ds41/scheduler/runaway_guard.py": {
+      "before": "8044ad00a8428f7e4e5979badd76ae639b704f758f99e53094e7ee4346876251",
+      "after": "a180110b6deccc403e7dfb6669e9c88716d292162a028a4e42cbe6687c9dfbfb"
+    }
+  },
+  "config_changes": [],
+  "threshold_steps": 100
+}
