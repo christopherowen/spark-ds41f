@@ -513,6 +513,62 @@ Three statements, each with its basis.
    displaces the next layer's L2 prefetch kernel in every regime, and on this site that family
    runs 133 launches and 3.6-4.2 ms owned a step in all three regimes of section 0.]
 
+## Follow-up measured on this site (2026-12-18 → 12-22)
+
+After this plan was written, this site measured a prefill-regime follow-up on the same down
+GEMM (P1b: four steps on 2026-12-18, head node, side container, production untouched; the
+records sit on this fork's `site/on-main` @ `05dc4e7f9`, not in this branch:
+`experiments/2026-12-18-p1b-step0` through `experiments/2026-12-18-p1b-step3`). One layer at
+the target prefill scale (16,288 rows, top-6, 384 experts, on a fitted routing that is an
+extrapolation, not a sampled prefill route table) was rebuilt beside the stock
+`down + fold combine` chain, and a band-accumulating down-epilogue candidate was driven to
+bit-exactness and timed. What was measured is the candidate, not this plan's directions:
+nothing of directions A, B or C was built or run, and the decode regime the plan's bounds
+come from - sixteen prompts, 101.1 of the 130.5 ms step in `moe_grouped_fp8_fp4_gemm_kernel`
+- was not revisited. What the records settle is stated below; everything else stays where
+the sections above left it.
+
+### Direction A's neighbour
+
+- The candidate (48 CTAs of one cooperative launch, slot-major phases, one 8,339,456-byte
+  L2 band annotated `hitRatio = 1.0`, discard, split epilogue) passed the bit-exactness gate
+  in every non-diagnostic run (`torch.equal = True`, output sha256 `b5d84e6d…ced1`). That is
+  direction A's mechanism at this site: one launch, many groups, cross-CTA accumulation in
+  the site's slot order, arithmetically undisturbed.
+- Same-process interleaved A/B, 30 forward and 30 reverse pairs (n = 60): the candidate is
+  slower by a paired-difference median of +449.6 µs (95 % bootstrap CI [+42.3, +721.9],
+  1.048x). The forward and reverse intervals disagree at the 95 % bar, the order effect is
+  not ruled out, and step 2 is one session; an idle-machine replication in step 3 (arm1)
+  read +211 µs (CI [+144, +421]). Step 1's non-interleaved 0.955x is withdrawn by its own
+  record.
+- Every gain the candidate found is against its own first form, not against production:
+  40 launches to 1 (-5,374.6 µs), the epilogue split (-7,912.1 µs), the Band annotation
+  (-2,756.6 µs), discard (about -637 µs), while its 240 grid syncs cost 164.4 µs. Its GEMM
+  segment matched stock's down (9,150 against 9,457 µs) and its band accumulation beat the
+  fold (4,155 against 5,800 µs); the residual loss is its higher rate of falling into a
+  per-call slow mode the records do not attribute (43/60 against 20/60 pairs; +30 to 52 µs
+  inside one mode).
+- Production form: the census counts 2 kernels a call (the down GEMM and the combine), not
+  40 launches. Production's down is already one grouped launch, so the candidate's
+  launch-count gains buy nothing there; what remains for direction A is the per-CTA fill and
+  drain at low `G`, which these records do not measure.
+
+### Direction C, measured facts on this site
+
+The GB10's L2 is 24 MiB (25,165,824 B) and no more than 18,874,368 B of it can be pinned;
+the 128-column band, 8,339,456 B a layer, fits inside both, and the full 5,120-column band,
+318 MiB, fits in neither. That is a measured envelope for a low-`G` L2 window at this site;
+the follow-up prefetches no weights, so it neither supports nor sizes C's `0.12 x G` to
+`0.56 x G` ms estimate.
+
+### Method, and what is left open
+
+Step 1's non-interleaved 0.955x did not survive step 2's interleaving: pair both orders
+before quoting a timing, as the "Order" section already asks. These records are
+prefill-regime readings; directions A, B and C at the decode regime - the sixteen-prompt
+step of section 0, 101.1 ms in the grouped GEMM - remain unbuilt and unmeasured by them,
+and nothing above settles, promotes or re-sizes any of the three.
+
 ## Order, and what would stop each
 
 1. Section 1's reading of the traces on the head (no window): the gate/up and down shares. If
