@@ -1,0 +1,40 @@
+{
+  "experiment": "experiments/2026-12-22-unpacked-router-gate",
+  "run": "unpacked-router-gate-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "profile": "release",
+      "bench_args": [
+        "--compare",
+        "none",
+        "--suites",
+        "decode,prefill",
+        "--decode-cases",
+        "prose,code",
+        "--concurrency",
+        "1,8,16",
+        "--prefill-sizes",
+        "32768,131072",
+        "--min-samples",
+        "3",
+        "--max-samples",
+        "5"
+      ],
+      "arms": [
+        {
+          "config": "experiments/2026-12-22-candidate-88-performance/tp4-dev.json",
+          "label": "unpacked"
+        },
+        {
+          "config": "tp4-packed-control-dev.json",
+          "label": "packed-control"
+        },
+        {
+          "config": "experiments/2026-12-22-candidate-88-performance/tp4-dev.json",
+          "label": "unpacked-again"
+        }
+      ]
+    }
+  ]
+}

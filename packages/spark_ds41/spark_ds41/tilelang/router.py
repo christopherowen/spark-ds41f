@@ -28,6 +28,7 @@ runs its own GEMM and ``moe_topk_gate_forward`` routes the logits.
 """
 
 import contextlib
+import os
 import functools
 from typing import NamedTuple
 
@@ -1301,7 +1302,7 @@ class TileLangGateRouter(TileLangRouter):
         object.__setattr__(gate, "tilelang_router", self)
         # The gate stays in BF16: the L2 prefetch already warms it, and unpacking 12-bit
         # rows cost a live step more than the smaller read saved.
-        gate.pack_bf16 = False
+        gate.pack_bf16 = os.environ.get("VLLM_DS41_PACK_ROUTER_GATE", "0") == "1"
         self._mask_variants = _routing_mask_variants(vllm_config)
         self._lite_moe: tuple[object, int] | None = None
 
