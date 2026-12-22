@@ -1682,7 +1682,11 @@ class SparkModelRunnerMixin:
                 and spec_cfg.enable_adaptive_verification
             )
         )
-        dead_rows = adaptive and dead_rows_enabled() and self.batch_sharder is None
+        dead_rows = (
+            adaptive
+            and dead_rows_enabled(self.vllm_config)
+            and self.batch_sharder is None
+        )
         samples = self.is_last_pp_rank and not self.is_pooling_model
         if not samples:
             # A stage before the last commits what the last stage sampled.

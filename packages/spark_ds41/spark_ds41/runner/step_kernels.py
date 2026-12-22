@@ -8,7 +8,6 @@ from typing import Any, cast
 
 import torch
 
-from spark_ds41.cluster_features import get_dead_rows_tau
 from spark_ds41.sampling import tilelang_inputs, tilelang_sampling, tilelang_token_counts
 from vllm import envs
 from vllm.config import VllmConfig, get_layers_from_vllm_config
@@ -18,7 +17,10 @@ from vllm.v1.worker.utils import AttentionGroup, prepare_kernel_block_sizes
 
 
 def dead_rows_enabled(vllm_config: Any = None) -> bool:
-    return get_dead_rows_tau(vllm_config) > 0.0
+    """Whether steps can mark dead rows, for stock or for lite requests alone."""
+    from spark_ds41.spec_decode import adaptive_verification
+
+    return adaptive_verification.dead_rows_enabled(vllm_config)
 
 
 def declare_block_table_kernels(*, cp_size: int, cp_interleave: int) -> None:

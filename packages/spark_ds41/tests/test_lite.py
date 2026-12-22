@@ -710,6 +710,17 @@ class LiteKernelReferenceAndIsolationTest(unittest.TestCase):
         self.assertTrue(torch.equal(ids_case0, orig_ids))
         self.assertTrue(torch.equal(w_case0, orig_w))
 
+    def test_lite_dead_rows_alone_declare_the_dead_row_kernels(self) -> None:
+        if not HAS_VLLM:
+            self.skipTest("requires vLLM")
+        from spark_ds41.runner.step_kernels import dead_rows_enabled
+
+        # pp2 shapes: no stock threshold, the lite default on.
+        for enabled in (True, False):
+            cfg = _vllm_cfg(enabled)
+            cfg.additional_config = {**cfg.additional_config, "dead_rows_tau": None}
+            self.assertIs(dead_rows_enabled(cfg), enabled)
+
     def test_guarded_near_tie_greedy_verification_mixed_batch_and_guards(self) -> None:
         from spark_ds41.sampling.lite_greedy import (
             DEFAULT_DSML_TOKEN_ID,
