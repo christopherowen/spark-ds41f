@@ -3245,7 +3245,7 @@ DECODE_FP8_CONFIGS: dict[tuple[int, ...], dict[int, dict]] = {
     # TP4 shared expert: gate/up and down.
     (1152, 5120): {
         16: dict(block_N=32, block_K=256, num_stages=3),
-        32: dict(block_N=32, block_K=256, num_stages=3),
+        32: dict(block_N=32, block_K=512, num_stages=3),
         48: dict(block_N=64, block_K=256, num_stages=2),
         64: dict(block_N=64, block_K=256, num_stages=2),
     },
@@ -3604,7 +3604,7 @@ PREFILL_FP8_CONFIGS: dict[tuple[int, int], dict] = {
     (1792, 5120): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=4),
     (8192, 1280): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=0),
     (5120, 2048): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=0),
-    (1152, 5120): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=8),
+    (1152, 5120): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=0, prod_regs=32, cons_regs=224),
     (5120, 576): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=0),
     (1536, 5120): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=0),
     (4096, 1280): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=8),
