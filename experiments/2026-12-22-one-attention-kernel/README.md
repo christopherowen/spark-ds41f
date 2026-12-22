@@ -3,7 +3,8 @@
 - Base commit: `9830f9e1cc5` (candidate-88 `r6` with both in-memory Engram fixes).
 - Shape: `tp8-switched`. On six and seven nodes, any node that holds 8 heads changes kernel too.
 - Variable: the kernel that runs 8 heads per node.
-- Status: **not run on a GPU.** The cause below comes from the code and is not confirmed on hardware.
+- Status: **the change has not run on a GPU.** A site run confirms that split prefill is one side of the
+  mismatch. That the attention kernel is the part responsible comes from the code.
 
 ## Fault
 
@@ -30,6 +31,12 @@ FP32/BF16/E4M3 arithmetic, 300 random heads of 128 keys and 64 of the 512 coordi
 
 Two builds had only half of this. Candidate-86 has the eight-node kernel, but splits prefill by heads, so
 every step uses it. Release 1214 has neither. The 64-head path came with candidate-87.
+
+A site run on `tp8-switched` (one boot of the base image) raised the one-shot all-reduce capacity from 4 to
+32 MiB, which moves the start of split prefill from 409 to 3,273 tokens. First tokens then fell in one class
+and every bench point gave one output. The run does not show which part of split prefill differs. Its 32
+identical streams stayed slower than on release 1214, so that gap has another cause and this change is not
+expected to close it.
 
 ## Change
 
