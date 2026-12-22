@@ -1,0 +1,27 @@
+{
+  "experiment": "experiments/2026-12-22-mid-size-prompts-pass",
+  "run": "mid-size-prompts-pass-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "suite": [
+        "screen"
+      ],
+      "fail_on_suite_error": true,
+      "arms": [
+        {
+          "config": "experiments/2026-12-22-prefill-weight-reuse/tp4-dev.json",
+          "label": "control"
+        },
+        {
+          "config": "tp4-dev.json",
+          "label": "mid-size-prompts-pass"
+        },
+        {
+          "config": "tp4-dev.json",
+          "label": "mid-size-prompts-pass-again"
+        }
+      ]
+    }
+  ]
+}

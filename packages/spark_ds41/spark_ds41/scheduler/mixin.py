@@ -118,6 +118,14 @@ class SparkSchedulerMixin:
     # A round figure, about 60% of tp4-ring's rate at 131K tokens. Lower lets a long
     # prompt be passed for longer after it arrives.
     _SHORTEST_FIRST_TOKENS_PER_S: float = 10_000.0
+    # A prompt of several chunks passes the long one being prefilled when it has at
+    # most this fraction of that one's tokens left.
+    _PASS_LENGTH_RATIO: int = 4
+    # Tokens other prompts prefilled ahead of one long prompt: (its ID, tokens).
+    _spark_passed: tuple[str, int] = ("", 0)
+    _spark_pass_open: bool = True
+    # The long prompt gave a step away and no prefill has started since.
+    _spark_gave_way: bool = False
     _prefill_segments_cfg: Any = None
     _paused_prefill: _PausedPrefill | None = None
     _prefill_segment_defer_steps: int = 0
@@ -552,6 +560,10 @@ class SparkSchedulerMixin:
         keep a decode step pure, or starts segment 0 of a segmented prefill."""
         if seg_mode == "disabled" or not is_prefill:
             return "normal", False, ()
+        # Before the length test: a deep prompt's small chunks run whole, and would keep
+        # both the decodes and the waiting prompt out of every forced step.
+        if force_start and self._spark_gives_way(request):
+            return "defer", False, ()
         cfg = self._prefill_segments_cfg
         min_tokens = int(getattr(cfg, "min_tokens", 0) or 0)
         if num_new_tokens < min_tokens:
@@ -597,6 +609,7 @@ class SparkSchedulerMixin:
             interleaved_steps=0,
         )
         self._prefill_segment_defer_steps = 0
+        self._spark_gave_way = False
         request.is_prefill_chunk = True
         self._inflight_prefills.add(request)
         return segments[0]
@@ -883,7 +896,95 @@ class SparkSchedulerMixin:
 
     _spark_prefill_yield_expired = _prefill_yield_expired
 
+    def _spark_longest_prefill(self) -> "Request | None":
+        """The admitted prompt with the most tokens left to prefill."""
+        return max(
+            (r for r in self.running if r.is_prefill_chunk),
+            key=lambda r: r.num_tokens - r.num_computed_tokens,
+            default=None,
+        )
+
+    def _spark_update_passing(self) -> bool:
+        """Whether an admitted prompt is passing the longest one, at a step's start.
+
+        Once other prompts have prefilled half the longest one's length ahead of it,
+        no further prompt of several chunks passes. One that is passing finishes.
+        """
+        longest = self._spark_longest_prefill()
+        if longest is None:
+            self._spark_passed, self._spark_pass_open = ("", 0), True
+            return False
+        if self._spark_passed[0] != longest.request_id:
+            self._spark_passed, self._spark_pass_open = (longest.request_id, 0), True
+        others = [r for r in self.running if r.is_prefill_chunk and r is not longest]
+        if not others:
+            self._spark_pass_open = self._spark_passed[1] < longest.num_tokens // 2
+        return any(
+            self._prefill_finishes_in_chunk(r.num_computed_tokens, r.num_tokens)
+            for r in others
+        )
+
+    def _spark_gives_way(self, request: "Request") -> bool:
+        """Whether an admitted long prompt leaves the prefill step it could start to
+        a shorter one, as it does when no request is decoding.
+
+        Without this the long prompt takes every such step, and a prompt that could
+        go first waits for all of it. It gives way once in a row: if the shorter one
+        could not start (no free KV blocks, say), the next step is the long prompt's.
+        """
+        if (
+            not getattr(self, "prefill_yield", False)
+            or self._spark_gave_way
+            or request not in self.running
+            or self._prefill_finishes_in_chunk(
+                request.num_computed_tokens, request.num_tokens
+            )
+        ):
+            return False
+        now = time.monotonic()
+        if self._prefill_yield_expired(request.request_id, now):
+            return False
+        shorter_running = any(
+            r is not request
+            and r.is_prefill_chunk
+            and self._prefill_finishes_in_chunk(r.num_computed_tokens, r.num_tokens)
+            for r in self.running
+        )
+        unpaused = getattr(self._pause_state, "name", "UNPAUSED") == "UNPAUSED"
+        seats = len(self.running) + getattr(self, "num_waiting_for_streaming_input", 0)
+        if not shorter_running and not (
+            unpaused
+            and seats < self.max_num_running_reqs
+            and self._short_prefill_waiting(now)
+        ):
+            return False
+        self._prefill_yield_since.setdefault(request.request_id, now)
+        self._spark_gave_way = True
+        return True
+
     def _prefill_finishes_in_chunk(
+        self,
+        num_computed_tokens: int,
+        num_tokens: int,
+        num_runnable_decodes: int = 0,
+    ) -> bool:
+        """Whether a prompt is short beside the one being prefilled, so it may go
+        first: its next chunk ends its prefill, or it has at most a quarter of the
+        longest admitted prompt's tokens left. vLLM's scheduler seam calls this for
+        every prefill it might hold back or admit."""
+        if self._prefill_ends_in_chunk(
+            num_computed_tokens, num_tokens, num_runnable_decodes
+        ):
+            return True
+        if not getattr(self, "prefill_yield", False) or not self._spark_pass_open:
+            return False
+        longest = self._spark_longest_prefill()
+        return longest is not None and (
+            (num_tokens - num_computed_tokens) * self._PASS_LENGTH_RATIO
+            <= longest.num_tokens - longest.num_computed_tokens
+        )
+
+    def _prefill_ends_in_chunk(
         self,
         num_computed_tokens: int,
         num_tokens: int,
@@ -931,8 +1032,8 @@ class SparkSchedulerMixin:
         scan: int = 16,
         num_runnable_decodes: int = 0,
     ) -> bool:
-        """Whether one of the first ``scan`` waiting requests can be admitted and
-        prefills within one chunk (after its prefix-cache hit)."""
+        """Whether one of the first ``scan`` waiting requests can be admitted and is
+        short beside the prompt being prefilled (after its prefix-cache hit)."""
         from vllm.v1.request import RequestStatus
 
         checked = 0
@@ -1028,6 +1129,7 @@ class SparkSchedulerMixin:
             return 0.0, False, False, False, num_runnable_decodes
 
         yield_now = time.monotonic()
+        passing = self._spark_update_passing()
         if self._last_prefill_step_at is not None:
             wall_dt = max(0.0, yield_now - self._last_prefill_step_at)
             prefill_still_in_flight = (
@@ -1086,7 +1188,9 @@ class SparkSchedulerMixin:
             )
         )
         self._spark_first_decode_due_step = first_decode_due
-        yield_long = interleave_decode_due or short_waiting or first_decode_due
+        yield_long = (
+            interleave_decode_due or short_waiting or first_decode_due or passing
+        )
         return (
             yield_now,
             interleave_decode_due,
@@ -1102,6 +1206,7 @@ class SparkSchedulerMixin:
         max_prefill_computed_before = 0
         has_continuing_prefill_chunk = False
         has_scheduled_decode = False
+        long_id, passed_tokens = self._spark_passed
         for req_id, num_toks in scheduler_output.num_scheduled_tokens.items():
             req = self.requests.get(req_id)
             if req is None:
@@ -1114,6 +1219,10 @@ class SparkSchedulerMixin:
                 self._first_decode_due.discard(req_id)
             else:
                 scheduled_prefill_tokens += num_toks
+                if req_id == long_id:
+                    self._spark_gave_way = False
+                else:
+                    passed_tokens += num_toks
                 if prev_computed > max_prefill_computed_before:
                     max_prefill_computed_before = prev_computed
                 if req.is_prefill_chunk:
@@ -1123,6 +1232,7 @@ class SparkSchedulerMixin:
                     # first token.
                     self._first_decode_due.add(req_id)
             del was_prefill
+        self._spark_passed = (long_id, passed_tokens if long_id else 0)
         if has_continuing_prefill_chunk and has_scheduled_decode:
             self._last_prefill_step_at = time.monotonic()
             self._last_prefill_step_est_s = self._estimate_prefill_step_s(
