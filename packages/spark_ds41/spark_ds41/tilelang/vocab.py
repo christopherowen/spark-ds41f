@@ -39,7 +39,9 @@ from . import pdl, prepare
 from .gemm import bf16_gemm, bf16_gemm_decode
 
 
-_CERT_MAX_ROWS = 16
+# At 64 rows the greedy 8-bit first pass takes 0.81 ms. Reading the full head takes about 1 ms
+# at any width, and at 96 rows the first pass is nearly there.
+_CERT_MAX_ROWS = 64
 
 
 def is_cert_sampled_enabled() -> bool:

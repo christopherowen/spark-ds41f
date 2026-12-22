@@ -1893,6 +1893,57 @@ class LiteTileLangCudaEquivalenceTest(unittest.TestCase):
         self.assertEqual(float(cert_nan_tk4[1, 4].item()), 1.0)
         self.assertTrue(torch.all(cert_nan_tk4[1, 1:4] == float("-inf")).item())
 
+    def test_coupled_screen_matches_full_head_at_every_screened_width(self) -> None:
+        from types import SimpleNamespace
+
+        from spark_ds41.sampling.tilelang_sampling import coupled_shard_pair_and_topk
+        from spark_ds41.tilelang.vocab import (
+            cert_max_rows,
+            pack_bf16_weight,
+            prepare_packed_head,
+            project_head,
+            project_head_coupled_pairs,
+        )
+
+        dev = torch.device("cuda")
+        torch.manual_seed(1443)
+        # K above two column groups, so each token tile runs its serving configuration.
+        n_vocab, k_dim = 1024, 1024
+        packed = pack_bf16_weight(
+            (torch.randn(n_vocab, k_dim, device=dev) * 0.15).to(torch.bfloat16)
+        )
+        layer = SimpleNamespace(
+            weight=packed.values,
+            weight_exception_rows=packed.exception_rows,
+            weight_exception_entries=packed.exception_entries,
+            weight_row_offsets=packed.row_offsets,
+            packed_bf16_in_features=k_dim,
+            packed_bf16_exponent_base=packed.exponent_base,
+            tilelang_vocab_dtype=torch.float32,
+        )
+        prepare_packed_head(layer, torch.float32)
+        temps = torch.tensor([0.0, 0.7, 1.0], dtype=torch.float32, device=dev)
+        seeds = torch.tensor([101, 20202, 99991], dtype=torch.int64, device=dev)
+        for rows in (16, 17, 32, 33, 48, cert_max_rows()):
+            x = (torch.randn(rows, k_dim, device=dev) * 0.5).to(torch.bfloat16)
+            slots = torch.arange(rows, dtype=torch.int64, device=dev) % 3
+            pos = torch.arange(10, 10 + rows, dtype=torch.int64, device=dev)
+            with self.subTest(rows=rows):
+                full = coupled_shard_pair_and_topk(
+                    project_head(layer, x), n_vocab, 1000, slots, temps, seeds, pos
+                )
+                screened = project_head_coupled_pairs(
+                    layer,
+                    x,
+                    vocab=n_vocab,
+                    vocab_start=1000,
+                    expanded_idx_mapping=slots,
+                    temperature=temps,
+                    seeds=seeds,
+                    pos=pos,
+                )
+                self.assertTrue(torch.equal(screened[:, :2], full[:, :2]))
+
 
 if __name__ == "__main__":
     unittest.main()
