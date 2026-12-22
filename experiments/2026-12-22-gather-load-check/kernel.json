@@ -2,12 +2,17 @@
   "experiment": "experiments/2026-12-22-gather-load-check",
   "run": "gather-load",
   "jobs": [
-    {"kind": "sync"},
     {
       "kind": "kernel",
       "bundles": [
-        {"bundle": "experiments/2026-12-22-gather-load-check/bundles/gather-load", "node": "dgx1"},
-        {"bundle": "experiments/2026-12-22-gather-load-check/bundles/gather-load", "node": "dgx4"}
+        {
+          "bundle": "experiments/2026-12-22-gather-load-check/bundles/gather-load",
+          "node": "dgx1"
+        },
+        {
+          "bundle": "experiments/2026-12-22-gather-load-check/bundles/gather-load",
+          "node": "dgx4"
+        }
       ]
     }
   ]
