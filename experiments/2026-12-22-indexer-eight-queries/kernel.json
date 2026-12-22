@@ -1,0 +1,22 @@
+{
+  "experiment": "experiments/2026-12-22-indexer-eight-queries",
+  "run": "indexer-eight-queries",
+  "jobs": [
+    {
+      "kind": "sync"
+    },
+    {
+      "kind": "kernel",
+      "bundles": [
+        {
+          "bundle": "experiments/2026-12-22-indexer-eight-queries/bundles/indexer-eight-queries",
+          "node": "dgx1"
+        },
+        {
+          "bundle": "experiments/2026-12-22-indexer-eight-queries/bundles/indexer-eight-queries",
+          "node": "dgx4"
+        }
+      ]
+    }
+  ]
+}
