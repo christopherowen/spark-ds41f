@@ -1300,7 +1300,7 @@ def command_ship(args: argparse.Namespace, ssh: Ssh | None = None, local: Local 
 def determinism_script(run: str) -> str:
     directory = f"{RESULTS}/determinism/{run}"
     return (f"cd {shlex.quote(directory)} 2>/dev/null || exit 4\n"
-            'for f in determinism-*.jsonl greedy-*.jsonl; do [ -f "$f" ] || continue; '
+            'for f in determinism-*.jsonl greedy-*.jsonl invariance-*.jsonl; do [ -f "$f" ] || continue; '
             'echo "@@file $f"; cat -- "$f"; echo; echo "@@eof"; done')
 
 
@@ -1353,6 +1353,23 @@ def gate_report(files: dict[str, str], expect: tuple[str, str] | None = None,
             lines.append(f"{name}: no summary (the run did not finish)")
             failures.append(f"{name}: no summary")
             continue
+        if name.startswith("invariance-") or summary.get("summary") == "temperature-0 batch invariance":
+            identical = summary.get("identical") is True
+            solo_m = int(summary.get("solo_mismatches", 0))
+            batch_m = int(summary.get("batch_mismatches", 0))
+            trunc = int(summary.get("truncated_count", 0))
+            compared = int(summary.get("total_batch_compared", 0))
+            lines.append(
+                f"{name}: multi-mode burst invariance ({compared} batched answers); "
+                f"identical: {'yes' if identical else 'NO'} "
+                f"(solo mismatches {solo_m}, batch mismatches {batch_m}, truncated {trunc})"
+            )
+            if not identical or solo_m or batch_m or trunc:
+                failures.append(
+                    f"{name}: burst invariance failed (identical={identical}, "
+                    f"solo_mismatches={solo_m}, batch_mismatches={batch_m}, truncated={trunc})"
+                )
+            continue
         logprobs = bool(summary.get("logprobs"))
         (reference, long), (text_reference, text_long) = gate_hashes(summary)
         identical = summary.get("identical") is True
@@ -1392,6 +1409,11 @@ def gate_report(files: dict[str, str], expect: tuple[str, str] | None = None,
                             f"expected {expect_text[0]}/{expect_text[1]}")
     if expect and not logprob_runs:
         failures.append("--expect names log-probability hashes, but no log-probability run was found")
+    if files:
+        if not logprob_runs:
+            failures.append("missing log-probability determinism run (determinism-*.jsonl)")
+        if not text_runs:
+            failures.append("missing --no-logprobs text determinism run (greedy-*.jsonl)")
     if not files:
         failures.append("no determinism-*.jsonl or greedy-*.jsonl outputs")
     return lines, failures

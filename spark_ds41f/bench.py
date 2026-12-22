@@ -1018,6 +1018,72 @@ def benchmark_reference_problems(cluster: dict, nodes: dict) -> list[str]:
 
 
 
+def batch_invariance_problems(report: dict) -> list[str]:
+    """Intra-run temperature-0 batch-invariance failures in suites.decode.samples.
+
+    Every decode concurrency point repeats one temperature-0 prompt, so every request at
+    c1..cN must match that prompt's c1 solo output_sha256 (and have distinct_outputs <= 1).
+    """
+    samples = ((report.get("suites") or {}).get("decode") or {}).get("samples") or {}
+    if not isinstance(samples, dict):
+        return []
+    solo_by_case: dict[str, str] = {}
+    problems: list[str] = []
+
+    for point, point_samples in sorted(samples.items()):
+        case, sep, width = point.rpartition("-c")
+        if sep != "-c" or width != "1" or not isinstance(point_samples, list):
+            continue
+        hashes: list[str] = [
+            req["output_sha256"]
+            for sample in point_samples if isinstance(sample, dict)
+            for req in (sample.get("requests") or []) if isinstance(req, dict) and req.get("output_sha256")
+        ]
+        uniq = sorted(set(hashes))
+        if len(uniq) > 1:
+            problems.append(
+                f"{point} solo temperature-0 output was not repeatable ({len(uniq)} distinct hashes: "
+                f"{', '.join(h[:12] for h in uniq[:4])})"
+            )
+        elif len(uniq) == 1:
+            solo_by_case[case] = uniq[0]
+
+    for point, point_samples in sorted(samples.items()):
+        if not isinstance(point_samples, list):
+            continue
+        case, sep, width = point.rpartition("-c")
+        is_c1 = sep == "-c" and width == "1"
+        solo_hash = solo_by_case.get(case) if sep == "-c" and width.isdigit() else None
+        for si, sample in enumerate(point_samples):
+            if not isinstance(sample, dict):
+                continue
+            reqs = sample.get("requests") or []
+            recorded_hashes = [
+                (ri, req["output_sha256"])
+                for ri, req in enumerate(reqs)
+                if isinstance(req, dict) and req.get("output_sha256")
+            ]
+            if solo_hash is not None and not is_c1 and recorded_hashes:
+                for ri, h in recorded_hashes:
+                    if h != solo_hash:
+                        problems.append(
+                            f"{point} sample[{si}] request[{ri}] output {h[:12]} "
+                            f"differs from solo {case}-c1 {solo_hash[:12]}"
+                        )
+            elif len({h for _, h in recorded_hashes}) > 1:
+                if not is_c1:
+                    uniq = sorted({h[:12] for _, h in recorded_hashes})
+                    problems.append(
+                        f"{point} sample[{si}] produced {len(uniq)} distinct temperature-0 outputs "
+                        f"({', '.join(uniq[:4])})"
+                    )
+            elif (sample.get("distinct_outputs") or 0) > 1:
+                problems.append(
+                    f"{point} sample[{si}] recorded distinct_outputs={sample['distinct_outputs']} at temperature 0"
+                )
+    return problems
+
+
 def changed_text_points(report: dict, reference: dict | None) -> list[str]:
     """Decode points whose generated text is not the reference's. A point repeats one prompt,
     so its tokens per step, and with them its tok/s, belong to that one text."""
@@ -1046,6 +1112,10 @@ def bench_rows(report: dict, reference: dict | None, tolerance: float) -> tuple[
     then each node's memory and temperatures (a node that spent time in thermal slowdown makes
     the run incomparable)."""
     lines, regressions = sonar.module("matrix").rows(report, reference, tolerance)
+    if invariance := batch_invariance_problems(report):
+        for problem in invariance:
+            lines.append(f"FAIL: temperature-0 batch invariance: {problem}")
+            regressions.append(f"temperature-0 batch invariance: {problem}")
     if changed := changed_text_points(report, reference):
         lines.append(
             f"WARN: {', '.join(changed)} generated other text than the reference: "

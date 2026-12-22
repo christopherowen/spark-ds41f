@@ -755,6 +755,24 @@ class ChangedTextTest(unittest.TestCase):
         self.assertIn("prose-c1", points)
         self.assertIn("code-c1", points)
 
+    def test_intra_run_batch_invariance_flags_1209_and_passes_1221(self) -> None:
+        bench_mod = importlib.import_module("spark_ds41f.bench")
+        check = bench_mod.batch_invariance_problems
+        load = lambda name: json.loads((ROOT / "manifests/benchmarks" / name).read_text(encoding="utf-8"))
+        p_1209 = check(load("2026-12-09-spark-ds41f-1209-tp4.json"))
+        self.assertEqual(len(p_1209), 1)
+        self.assertIn("prose-c32 sample[12] request[28]", p_1209[0])
+        self.assertEqual(check(load("2026-12-21-spark-ds41f-1221-tp4.json")), [])
+
+        # Synthetic checks: solo instability, 1-of-N batched mismatch, and distinct_outputs > 1
+        self.assertTrue(any("prose-c1 solo" in p for p in check(self.run_of(prose_c1=["aaaa", "bbbb"]))))
+        bad_batch = self.run_of(prose_c1=["aaaa"], prose_c8=["aaaa", "aaaa", "bbbb"])
+        self.assertEqual(len(check(bad_batch)), 1)
+        self.assertIn("prose-c8 sample[0] request[2]", check(bad_batch)[0])
+        distinct_only = {"suites": {"decode": {"samples": {"prose-c16": [{"distinct_outputs": 2}]}}}}
+        self.assertEqual(len(check(distinct_only)), 1)
+        self.assertIn("distinct_outputs=2", check(distinct_only)[0])
+
 
 if __name__ == "__main__":
     unittest.main()

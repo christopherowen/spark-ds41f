@@ -134,6 +134,7 @@ PROFILES["release"] = {
                    "--prefill-text", "source", "--prefill-sizes", "1024,32768,131072,262144,524288,1000000",
                    "--prefill-repeats", "3", "--compare", "none"],
     "extras": [(_DETERMINISM, ["--tokens", "192", "--long-lines", "700", "--wide"], "determinism"),
+               (_DETERMINISM, ["--tokens", "192", "--long-lines", "700", "--wide", "--no-logprobs"], "greedy"),
                ("scripts/acceptance_sweep.py", ["--tokens", "256"], "sweep"),
                # One stream: twelve prompts one at a time (distinct_streams.py --streams 1 is one prompt).
                ("scripts/sonar_single.py", ["--tokens", "256", "--prompts", "12"], "c1-distinct"),

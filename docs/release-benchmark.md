@@ -153,9 +153,10 @@ bin/spark --cluster-config <dir>/image-dgx4.json build prepare --only vllm --loc
 
 Each testbed runs its candidate's gate before anything else. A startup failure then costs
 one boot instead of a release run.
+- Every gate spec must run **both** `scripts/sonar_determinism.py --wide` (log-probability full-vocab path) **and** `scripts/sonar_determinism.py --wide --no-logprobs` (certified `W_q`-screened `_verify_greedily` path), plus `scripts/batch_invariance_gate.py --repeats 10` (16 short fact, arithmetic and strict-JSON prompts to natural EOS across plain text, `thinking=true`, `json_schema` grammar bitmask, 4K shared prefix, and mixed `T>0`/`lite` `_verify_coupled` co-batching, using `return_token_ids: true` on `--no-logprobs` runs).
 - Queue it with `bin/spark candidate queue <testbed> <dir>/candidate-<shape>.json --apply`.
-- Read it with `bin/spark candidate gate <testbed> candidate-<N>-<shape> --expect <ref>/<long>`.
-  `--expect` takes the log-probability run's hashes and `--expect-text` the text hashes.
+- Read it with `bin/spark candidate gate <testbed> candidate-<N>-<shape> --expect <ref>/<long> --expect-text <text-ref>/<text-long>`.
+  `bin/spark candidate gate` fails closed if either the log-probability run or the `--no-logprobs` text run is missing, or if `invariance-*.jsonl` records any solo mismatch, batch mismatch, or truncated output.
 
 ### 6. Screen
 
@@ -246,8 +247,8 @@ reworked PR that met its mark. It is measured once, completely, on every shape t
 serves, `tp3-triangle` included.
 
 **What runs:**
-- every layer of [testing.md](testing.md): the release tests, the determinism gate, `tool_gate`,
-  and cold boots;
+- every layer of [testing.md](testing.md): the release tests, the dual-mode determinism gate (`determinism` + `--no-logprobs` `greedy`), the multi-mode burst invariance gate (`scripts/batch_invariance_gate.py --repeats 10` across every qualified topology family), 256-prompt solo-vs-batched identity (`scripts/sonar_model.py --no-score` twice at `--concurrency 1` and three times at `--concurrency 16` on each of two boots, verified with `scripts/batch_invariance_gate.py --compare-sonar-model`), `tool_gate`, and cold boots;
+- fail-closed intra-run solo-vs-batched `output_sha256` identity in `bin/spark bench` (`spark_ds41f/bench.py`, `batch_invariance_problems`: any single request in `c2..c32` differing from `c1` fails the benchmark);
 - the full release set on two cleanly rebooted candidate boots (`b1`, `b2`), against the previous
   release's recorded runs, with universal inter-step cooldown (`--cool-below 49 --cool-timeout 900`,
   49 °C or 900 s whichever comes first) and guarded pre-reboot cooldown (`bin/spark --cluster-config

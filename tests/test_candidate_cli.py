@@ -324,6 +324,44 @@ class GateTest(unittest.TestCase):
         self.assertTrue(failures)
         self.assertIn("reference 5c22ce41  long bce6092e", "\n".join(lines))
 
+    def test_missing_either_gate_mode_or_failed_burst_invariance_fails(self):
+        both = self.files("candidate-54-tp4")
+        only_logprob = {k: v for k, v in both.items() if k.startswith("determinism-")}
+        _, fail_no_text = candidate.gate_report(only_logprob)
+        self.assertTrue(any("missing --no-logprobs text determinism run" in f for f in fail_no_text), fail_no_text)
+
+        only_text = {k: v for k, v in both.items() if k.startswith("greedy-")}
+        _, fail_no_lp = candidate.gate_report(only_text)
+        self.assertTrue(any("missing log-probability determinism run" in f for f in fail_no_lp), fail_no_lp)
+
+        with_good_inv = dict(
+            both,
+            **{"invariance-candidate-54.jsonl": json.dumps({
+                "summary": "temperature-0 batch invariance",
+                "identical": True,
+                "solo_mismatches": 0,
+                "batch_mismatches": 0,
+                "truncated_count": 0,
+                "total_batch_compared": 1120,
+            })},
+        )
+        _, fail_good = candidate.gate_report(with_good_inv)
+        self.assertEqual(fail_good, [])
+
+        with_bad_inv = dict(
+            both,
+            **{"invariance-candidate-54.jsonl": json.dumps({
+                "summary": "temperature-0 batch invariance",
+                "identical": False,
+                "solo_mismatches": 0,
+                "batch_mismatches": 1,
+                "truncated_count": 0,
+                "total_batch_compared": 1120,
+            })},
+        )
+        _, fail_bad = candidate.gate_report(with_bad_inv)
+        self.assertTrue(any("burst invariance failed" in f for f in fail_bad), fail_bad)
+
     def test_remote_files_round_trip(self):
         files = self.files("candidate-55-978r2")
         out = "\n".join(f"@@file {name}\n{text}\n@@eof" for name, text in files.items())

@@ -10,9 +10,9 @@ has the commands for each.
 |---|---|---|---|
 | spark-ds41f unit suite (`tests/`) | recipes, config, lab, bench and tooling logic | CPU, any machine | before every push and merge, gated on its exit status |
 | vLLM release tests (`config/release-tests.json`) | the serving code paths: TileLang kernels against DeepSeek's reference math, preparation, startup, scheduling, sampling, verification, collectives, parsers | the release image, one GB10, lab window | every release candidate image |
-| Determinism gate (`gate.json`) | temperature-0 and greedy outputs identical to the previous release | the cluster, recipe shape | every candidate image |
+| Determinism & batch-invariance gate (`gate.json`) | temperature-0 and greedy outputs identical solo vs batched across all four verification paths (`--no-logprobs` `W_q`-screened greedy, `logprobs` full-vocab `RejectionSampler`, strict JSON-schema grammar bitmask, and mixed `T>0`/`lite` `_verify_coupled` co-batching), thinking on/off, and shared prefix cache | the cluster, every qualified topology family | every candidate image (both `determinism` and `greedy` `--no-logprobs` runs + `scripts/batch_invariance_gate.py` required by `bin/spark candidate gate`) |
 | Cold boots (`coldboots.json`) | boot with one rank's, every rank's and every JIT cache empty; nothing compiles after preparation | the cluster | every candidate whose startup or kernels change |
-| Release bench (`release.json`: the shape's release suite and `single-stream`) | no slower than the previous release, on distinct prompts; the single-stream speed users see | the cluster | every candidate, on the weights that will be served |
+| Release bench (`release.json`: the shape's release suite, `single-stream`, and 256-prompt solo-vs-c16 check) | no slower than the previous release on distinct prompts; 100% intra-run solo-vs-batch `output_sha256` identity enforced by `bin/spark bench`; 256-prompt `sonar_model.py --no-score` solo (`2x -c 1`) vs batched (`3x -c 16`) parity across two boots | the cluster | every candidate, on the weights that will be served |
 
 Each layer catches what the others cannot: the bench and determinism gate see only the
 paths the workload takes; the release tests reach edge cases (null blocks, padding rows,
