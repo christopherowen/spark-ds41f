@@ -508,6 +508,19 @@ def interleaved_sp_rows(local: torch.Tensor, sp_rows) -> torch.Tensor:
     return rows[:, : 24 * 256].contiguous().view(real, 24 * 256)
 
 
+def _is_banded(previous_output) -> bool:
+    """Whether the previous layer's output is still column bands in the exchange
+    arena (``SPRows.project_exchange_banded``): ``(bands, world, L, band_H)``."""
+    if previous_output is None or isinstance(previous_output, torch.Tensor):
+        return False
+    from spark_ds41.tilelang.collectives import RankOrderParts
+
+    return (
+        isinstance(previous_output, RankOrderParts)
+        and previous_output.packed.ndim == 4
+    )
+
+
 def _engram_packed_source_digest(
     weight_path: str,
     weight_offset: int,
@@ -1255,6 +1268,10 @@ class Engram(nn.Module):
                 not self._disk_prepared or self._disk_prepared_tokens < num_tokens
             ):
                 raise RuntimeError("Disk Engram output is not prepared")
+            if sp_rows is not None and _is_banded(previous_output):
+                # Joining the ranks' rows below reuses the memory the previous
+                # layer's bands lie in. Prefetched rows were joined before them.
+                previous_output = sp_rows.release_bands(previous_output)
             if self.embed_tokens.table_memory == "disk":
                 self.embed_tokens.gather_rows(self.staged_rows[:num_tokens])
         # With a column-parallel projection, kv is every rank's column block of
