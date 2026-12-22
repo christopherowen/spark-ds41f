@@ -43,7 +43,9 @@ one-variable environment sweep), "validate" (a trace arm: boot A, scenario
 traces, optional restart, per-node analysis in parallel while stopped), "kernel" (a
 kernel-lab bundle per node, run concurrently on the named nodes while the cluster is
 stopped) and "agentx" (SemiAnalysis AgentX's agent-trace replay at each concurrency point,
-each on a fresh boot after a clean-traffic check). Results keep the layout tables_arms.py reads.
+each on a fresh boot after a clean-traffic check) and "train" (one session of a LoRA
+training run, or one of its gates, while the cluster is stopped; bin/spark train writes
+these specs). Results keep the layout tables_arms.py reads.
 """
 from __future__ import annotations
 
@@ -73,7 +75,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 import spark_ds41f as spark
-from spark_ds41f import functional_evidence, sonar
+from spark_ds41f import functional_evidence, sonar, train
 _agentx_loader = importlib.machinery.SourceFileLoader("agentx", str(ROOT / "scripts" / "agentx.py"))
 agentx = importlib.util.module_from_spec(importlib.util.spec_from_loader("agentx", _agentx_loader))
 _agentx_loader.exec_module(agentx)
@@ -99,6 +101,8 @@ PRODUCTION_CONFIG = spark.DEFAULT_CLUSTER_CONFIG
 TRACE_LOG_DIR = "/cache/spark-ds41f/moe-checksums"
 # Present while a gpu_clocks job has the SM clocks locked; restoring production resets them.
 GPU_CLOCKS_MARKER = LAB_HOME / "gpu-clocks-locked.json"
+# Present while a train job's containers may be up; restoring production removes them first.
+TRAINING_MARKER = LAB_HOME / "training.json"
 
 # Measurement profiles: (script, extra arguments, output stem). The bench command is built apart.
 # Every script is a Sonar command (spark_ds41f/sonar.py); their requests are those of the
@@ -936,6 +940,12 @@ def restore_production(dry: bool = False) -> bool:
         log("resetting the GPU clocks a lab job locked")
         if not dry:
             set_gpu_clocks(None)
+    if TRAINING_MARKER.exists():
+        log("removing the containers a train job left")
+        if not dry:
+            problems = train.remove_leftovers(TRAINING_MARKER)
+            if problems:
+                log("; ".join(problems))
     if not dry and production_live():
         log(f"{PRODUCTION_CONFIG} already serving")
         return True
@@ -1180,6 +1190,11 @@ def arm_config_path(experiment: str, config: str) -> str:
 def stop_step(job: dict) -> dict:
     """Stopped containers are kept for inspection unless the job sets "remove_stopped": true."""
     return {"kind": "stop", "remove": bool(job.get("remove_stopped", False))}
+
+
+def train_steps(spec: dict, job: dict) -> list[dict]:
+    """One training session or gate (spark_ds41f/train.py): it needs the memory serving uses."""
+    return [stop_step(job), {**job, "out": f"results/private/lab/{spec['run']}"}]
 
 
 def boot_step(run: str, arm: dict, config: str) -> dict:
@@ -1636,7 +1651,7 @@ def plan_problems(steps: list[dict]) -> list[str]:
     Sonar arguments its parser rejects."""
     problems = []
     for step in steps:
-        if step["kind"] in ("boot", "image", "fabric"):
+        if step["kind"] in ("boot", "image", "fabric", "train"):
             if not (ROOT / step["config"]).is_file():
                 problems.append(f"arm configuration {step['config']} does not exist")
             else:
@@ -1647,6 +1662,8 @@ def plan_problems(steps: list[dict]) -> list[str]:
             problems.extend(reference_problems(step))
         if step["kind"] == "agentx_prepare":
             problems.extend(agentx_problems(step))
+        if step["kind"] == "train" and (ROOT / step["config"]).is_file():
+            problems.extend(train.step_problems(step))
         if step["kind"] not in ("script", "profile"):
             continue
         script, args = step["argv"][0], step["argv"][1:]
@@ -1713,7 +1730,7 @@ def suite_problems(step: dict) -> list[str]:
 def plan(spec: dict) -> list[dict]:
     builders = {"measure": measure_steps, "validate": validate_steps, "kernel": kernel_steps,
                 "profile": profile_steps, "sync": sync_steps, "fabric": fabric_steps, "image": image_steps,
-                "gpu_clocks": gpu_clocks_steps, "agentx": agentx_steps}
+                "gpu_clocks": gpu_clocks_steps, "agentx": agentx_steps, "train": train_steps}
     steps = []
     for job in spec["jobs"]:
         if job["kind"] not in builders:
@@ -1758,6 +1775,9 @@ def describe_step(step: dict) -> str:
         return (f"unless this host has rebuilt {step['dataset']} for seed {step['seed']}: stop serving, then "
                 + shlex.join(agentx_prepare_command(step)[1:]) if (ROOT / step["config"]).is_file()
                 else f"rebuild {step['dataset']} (arm {step['config']} missing)")
+    if step["kind"] == "train":
+        return (f"training gate {step['gate']} ({step['config']})" if step.get("gate")
+                else f"train {step['name']} for up to {step['hours']:g} h ({step['config']})")
     if step["kind"] == "agentx":
         return (f"agentx {step['label']}: {step['concurrency']} sessions, {step['duration']} s measured, "
                 f"{step['dataset']} seed {step['seed']} > {step['out']}")
@@ -2448,6 +2468,13 @@ def execute(spec: dict, dry: bool, keep_open: bool, close_on_failure: bool = Tru
                 if keep_open and checkout_commit() != COMMIT_AT_START:
                     # The rest of the job must not run on the code this process loaded.
                     restart = True
+                    break
+            elif step["kind"] == "train":
+                why = train.run_step(
+                    step, log=log, marker=TRAINING_MARKER, request=lambda: window_should_close(read_hold() or {}),
+                    hold_lost=lambda: (read_hold() or {}).get("window") != window_id)
+                if why:
+                    failed = why
                     break
             elif step["kind"] == "gpu_clocks":
                 if not set_gpu_clocks(step["lock"]):

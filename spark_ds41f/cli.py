@@ -18,6 +18,7 @@ from .cluster import *  # noqa: F401,F403
 from .build import *  # noqa: F401,F403
 from .bench import *  # noqa: F401,F403
 from . import candidate as candidate_commands
+from . import train as train_commands
 
 def int_list(value: str) -> list[int]:
     try:
@@ -431,6 +432,7 @@ def parser() -> argparse.ArgumentParser:
     client.add_argument("arguments", nargs=argparse.REMAINDER, help="Sonar's own command and arguments")
     client.set_defaults(func=command_sonar)
     candidate_commands.add_parser(commands)
+    train_commands.add_parser(commands)
     return root
 
 

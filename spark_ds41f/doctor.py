@@ -703,6 +703,13 @@ def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
         problems.append(f"config/sonar.json: the benchmark client is not pinned: {error}")
     else:
         problems.extend(f"config/sonar.json: {problem}" for problem in sonar_client.lock_problems(sonar_pin))
+    from . import train
+    try:
+        trainer_pin = json.loads(train.LOCK.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        problems.append(f"config/trainer.json: the trainer is not pinned: {error}")
+    else:
+        problems.extend(f"config/trainer.json: {problem}" for problem in train.pin_problems(trainer_pin))
     watchlist_path = ROOT / "docs/inspiration.md"
     watchlist = (
         watchlist_path.read_text(encoding="utf-8") if watchlist_path.is_file() else ""
