@@ -71,7 +71,10 @@ def main() -> int:
         )
         dispatch = plan.tall_dispatch[torch.int32]
         function, args, kwargs = plan.kernels()["tall_down_l2_ticket"]
-        assert function.__name__ == "moe_w2_l2_ticket_band", function
+        fn_name = getattr(function, "__name__", None) or getattr(
+            getattr(function, "func", None), "__name__", None
+        )
+        assert fn_name == "moe_w2_l2_ticket_band", function
         assert not kwargs.get("dyn_b_evict"), "the image already reuses weights"
         prepare.declare(lambda: _calls(dispatch.kernels()), bind=dispatch.bind)
         kernels = {
