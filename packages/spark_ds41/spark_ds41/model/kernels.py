@@ -31,6 +31,8 @@ def ab_ffn_split(local_rows: int) -> int:
     at ``local=3282``) for other ``local_rows >= 2048`` so ``shared_experts(A)``
     covers ``AG(B)`` while ``WO-B(B) + mHC(B) + route(B)`` covers ``AG(A)``.
     """
+    if local_rows == 4608:
+        return 3072
     if local_rows >= 2048:
         if (local_rows % 1024) == 0:
             return (local_rows * 5) // 8
@@ -38,6 +40,21 @@ def ab_ffn_split(local_rows: int) -> int:
         if 64 <= qa <= local_rows - 64:
             return qa
     return (local_rows // 2) & ~15 if local_rows >= 32 else local_rows // 2
+
+
+def ab_ffn_sub_splits(local_rows: int) -> tuple[tuple[int, ...], tuple[int, ...]]:
+    """Return (sub_a, sub_b) row counts summing to (Qa, Qb) for 3-split pipelined AG with 1-call WO-B."""
+    qa = ab_ffn_split(local_rows)
+    qb = local_rows - qa
+    if local_rows == 4608 and qa == 3072 and qb == 1536:
+        return (1536, 1536), (1536,)
+    if local_rows == 4096 and qa == 2560 and qb == 1536:
+        return (1536, 1024), (1536,)
+    if local_rows >= 3072 and qa >= 2048 and qb >= 512 and (qa % 512 == 0) and (qb % 512 == 0):
+        q1 = ((qa // 2) // 512) * 512
+        if q1 >= 512 and (qa - q1) >= 512:
+            return (q1, qa - q1), (qb,)
+    return (qa,), (qb,)
 
 
 def current_ab_ffn_state() -> tuple[int, object | None]:
@@ -289,6 +306,8 @@ def run_ab_ffn_sp(
     # directly into this rank's send slice (0 Memcpy DtoH for x_fp8/x_sf) and
     # Half A/B AllGather populates val_all/sf_all/rwts_all/ridx_all in place
     # (0 Memcpy HtoD before shared_experts and full-M MoE).
+    sub_a, sub_b = ab_ffn_sub_splits(local)
+    use_sub_pipe = len(sub_a) > 1 or len(sub_b) > 1
     sf_cols = 4 * scale_words(hidden)
     val_a_bytes = Ma * hidden
     sf_a_bytes = Ma * sf_cols
@@ -297,13 +316,15 @@ def run_ab_ffn_sp(
     val_alloc = (M * hidden + 4095) & ~4095
     sf_alloc = (M * sf_cols + 4095) & ~4095
     rw_alloc = (M * top_k * 4 + 4095) & ~4095
-    ri_alloc = (M * top_k * 8 + 4095) & ~4095
+    ri_pad_rows = Qb if use_sub_pipe else 0
+    ri_alloc = ((M + ri_pad_rows) * top_k * 8 + 4095) & ~4095
     total_zc_bytes = val_alloc + sf_alloc + rw_alloc + ri_alloc
     use_zero_copy_ag = (
         Qa > 0
         and Qb > 0
         and mxfp8_rows(Qa) == Qa
         and mxfp8_rows(Qb) == Qb
+        and all(mxfp8_rows(q) == q for q in (*sub_a, *sub_b))
         and total_zc_bytes <= mesh.allgather_arena_bytes // 2
     )
 
@@ -339,101 +360,120 @@ def run_ab_ffn_sp(
         rwts_all = mesh.view(off_rw, (M, top_k), torch.float32)
         ridx_all = mesh.view(off_ri, (M, top_k), torch.int64)
 
-        r0_a = rank * Qa
-        r1_a = r0_a + Qa
-        val_lb_a = Qa * hidden
-        sf_lb_a = Qa * sf_cols
-        rw_lb_a = Qa * top_k * 4
-        ri_lb_a = Qa * top_k * 8
+        rw_row_bytes = top_k * 4
+        ri_row_bytes = top_k * 8
+        val_st_a = Qa * hidden
+        sf_st_a = Qa * sf_cols
+        rw_st_a = Qa * rw_row_bytes
+        ri_st_a = Qa * ri_row_bytes
+        val_st_b = Qb * hidden
+        sf_st_b = Qb * sf_cols
+        rw_st_b = Qb * rw_row_bytes
+        ri_st_b = Qb * ri_row_bytes
 
-        # 1. Half A: mHC writes directly into val_all[r0_a:r1_a], sf_all[r0_a:r1_a] -> in-place AG(A)
-        xq_a = MXFP8Rows(y_a, val_all[r0_a:r1_a], sf_all[r0_a:r1_a])
-        mhc_mod.post_pre(
-            x[:Qa],
-            residual[:Qa],
-            post_mix[:Qa],
-            res_mix[:Qa],
-            hc_ffn_fn,
-            hc_ffn_scale,
-            hc_ffn_base,
-            ffn_norm_w,
-            None if attn_pre is None else attn_pre[:Qa],
-            out_buffers=(
-                residual_out[:Qa],
-                post_out[:Qa],
-                comb_out[:Qa],
-                y_a,
-                ffn_pre[:Qa],
-                xq_a,
-            ),
-        )
-        w_a, i_a = router.route_local(
-            y_a,
-            _HalfSPRows(num_tokens, world, rank, rank_start, Qa, padded_rows=M),
-            input_ids=input_ids,
-        )
-        rwts_all[r0_a:r1_a].copy_(w_a, non_blocking=True)
-        ridx_all[r0_a:r1_a].copy_(i_a, non_blocking=True)
-        del w_a, i_a
-        wait_ag_a = mesh.allgather_async(
-            (
-                (off_val, off_val, val_lb_a, val_lb_a),
-                (off_sf, off_sf, sf_lb_a, sf_lb_a),
-                (off_rw, off_rw, rw_lb_a, rw_lb_a),
-                (off_ri, off_ri, ri_lb_a, ri_lb_a),
-            ),
-            stream=main,
-        )
+        # 1. Half A sub-splits: 3-split pipelined mHC+route+AG (0 ms exposed AG, 1-call WO-B)
+        waits_a = []
+        off_a = 0
+        for qk in sub_a:
+            lo, hi = off_a, off_a + qk
+            r0 = rank * Qa + off_a
+            r1 = r0 + qk
+            y_s = sc["y_half"][:qk]
+            xq_s = MXFP8Rows(y_s, val_all[r0:r1], sf_all[r0:r1])
+            mhc_mod.post_pre(
+                x[lo:hi],
+                residual[lo:hi],
+                post_mix[lo:hi],
+                res_mix[lo:hi],
+                hc_ffn_fn,
+                hc_ffn_scale,
+                hc_ffn_base,
+                ffn_norm_w,
+                None if attn_pre is None else attn_pre[lo:hi],
+                out_buffers=(
+                    residual_out[lo:hi],
+                    post_out[lo:hi],
+                    comb_out[lo:hi],
+                    y_s,
+                    ffn_pre[lo:hi],
+                    xq_s,
+                ),
+            )
+            w_s, i_s = router.route_local(
+                y_s,
+                _HalfSPRows(num_tokens, world, rank, rank_start + lo, qk, padded_rows=M),
+                input_ids=input_ids,
+            )
+            rwts_all[r0:r1].copy_(w_s, non_blocking=True)
+            ridx_all[r0:r1].copy_(i_s, non_blocking=True)
+            del w_s, i_s
+            waits_a.append(
+                mesh.allgather_async(
+                    (
+                        (off_val + off_a * hidden, off_val + off_a * hidden, qk * hidden, val_st_a),
+                        (off_sf + off_a * sf_cols, off_sf + off_a * sf_cols, qk * sf_cols, sf_st_a),
+                        (off_rw + off_a * rw_row_bytes, off_rw + off_a * rw_row_bytes, qk * rw_row_bytes, rw_st_a),
+                        (off_ri + off_a * ri_row_bytes, off_ri + off_a * ri_row_bytes, qk * ri_row_bytes, ri_st_a),
+                    ),
+                    stream=main,
+                )
+            )
+            off_a = hi
 
-        # 2. Half B: [deferred WO-B(B)] + mHC direct into val_all[Ma+rank*Qb:Ma+(rank+1)*Qb] + route -> in-place AG(B)
+        # 2. Half B: overlaps final AG(A) slice; AG(B) hidden behind contiguous Shared(A)
         if run_wob_half_b is not None:
             run_wob_half_b()
-        rb0 = Ma + rank * Qb
-        rb1 = rb0 + Qb
-        val_lb_b = Qb * hidden
-        sf_lb_b = Qb * sf_cols
-        rw_lb_b = Qb * top_k * 4
-        ri_lb_b = Qb * top_k * 8
-        xq_b = MXFP8Rows(y_b, val_all[rb0:rb1], sf_all[rb0:rb1])
-        mhc_mod.post_pre(
-            x[Qa:local],
-            residual[Qa:local],
-            post_mix[Qa:local],
-            res_mix[Qa:local],
-            hc_ffn_fn,
-            hc_ffn_scale,
-            hc_ffn_base,
-            ffn_norm_w,
-            None if attn_pre is None else attn_pre[Qa:local],
-            out_buffers=(
-                residual_out[Qa:local],
-                post_out[Qa:local],
-                comb_out[Qa:local],
-                y_b,
-                ffn_pre[Qa:local],
-                xq_b,
-            ),
-        )
-        w_b, i_b = router.route_local(
-            y_b,
-            _HalfSPRows(num_tokens, world, rank, rank_start + Qa, Qb, padded_rows=M),
-            input_ids=input_ids,
-        )
-        rwts_all[rb0:rb1].copy_(w_b, non_blocking=True)
-        ridx_all[rb0:rb1].copy_(i_b, non_blocking=True)
-        del w_b, i_b
-        wait_ag_b = mesh.allgather_async(
-            (
-                (off_val + val_a_bytes, off_val + val_a_bytes, val_lb_b, val_lb_b),
-                (off_sf + sf_a_bytes, off_sf + sf_a_bytes, sf_lb_b, sf_lb_b),
-                (off_rw + rw_a_bytes, off_rw + rw_a_bytes, rw_lb_b, rw_lb_b),
-                (off_ri + ri_a_bytes, off_ri + ri_a_bytes, ri_lb_b, ri_lb_b),
-            ),
-            stream=main,
-        )
+        waits_b = []
+        off_b = 0
+        for qk in sub_b:
+            lo, hi = Qa + off_b, Qa + off_b + qk
+            r0 = Ma + rank * Qb + off_b
+            r1 = r0 + qk
+            y_s = sc["y_half"][:qk]
+            xq_s = MXFP8Rows(y_s, val_all[r0:r1], sf_all[r0:r1])
+            mhc_mod.post_pre(
+                x[lo:hi],
+                residual[lo:hi],
+                post_mix[lo:hi],
+                res_mix[lo:hi],
+                hc_ffn_fn,
+                hc_ffn_scale,
+                hc_ffn_base,
+                ffn_norm_w,
+                None if attn_pre is None else attn_pre[lo:hi],
+                out_buffers=(
+                    residual_out[lo:hi],
+                    post_out[lo:hi],
+                    comb_out[lo:hi],
+                    y_s,
+                    ffn_pre[lo:hi],
+                    xq_s,
+                ),
+            )
+            w_s, i_s = router.route_local(
+                y_s,
+                _HalfSPRows(num_tokens, world, rank, rank_start + lo, qk, padded_rows=M),
+                input_ids=input_ids,
+            )
+            rwts_all[r0:r1].copy_(w_s, non_blocking=True)
+            ridx_all[r0:r1].copy_(i_s, non_blocking=True)
+            del w_s, i_s
+            waits_b.append(
+                mesh.allgather_async(
+                    (
+                        (off_val + val_a_bytes + off_b * hidden, off_val + val_a_bytes + off_b * hidden, qk * hidden, val_st_b),
+                        (off_sf + sf_a_bytes + off_b * sf_cols, off_sf + sf_a_bytes + off_b * sf_cols, qk * sf_cols, sf_st_b),
+                        (off_rw + rw_a_bytes + off_b * rw_row_bytes, off_rw + rw_a_bytes + off_b * rw_row_bytes, qk * rw_row_bytes, rw_st_b),
+                        (off_ri + ri_a_bytes + off_b * ri_row_bytes, off_ri + ri_a_bytes + off_b * ri_row_bytes, qk * ri_row_bytes, ri_st_b),
+                    ),
+                    stream=main,
+                )
+            )
+            off_b += qk
 
-        # 3. Await AG(A) -> zero-copy shared_experts(Half A) on main (hides AG(B)!)
-        wait_ag_a(main)
+        # 3. Await AG(A) -> zero-copy shared_experts(Half A) on main (hides AG(B))
+        for w_ag in waits_a:
+            w_ag(main)
         sub_q_a = MXFP8Rows(rows_stub[:Ma], val_all[:Ma], sf_all[:Ma])
         with provide_mxfp8(sub_q_a):
             gate_up_a, _ = se_layer.gate_up_proj(sub_q_a.rows)
@@ -444,8 +484,9 @@ def run_ab_ffn_sp(
             del act_q_a
         del sub_q_a
 
-        # 4. Await AG(B) -> zero-copy shared_experts(Half B) on side overlapped with full-M MoE!
-        wait_ag_b(main)
+        # 4. Await AG(B) -> zero-copy shared_experts(Half B) on side overlapped with full-M MoE
+        for w_ag in waits_b:
+            w_ag(main)
     else:
         val_a = sc["val_half"][:Qa]
         sf_a = sc["sf_half"][:Qa]

@@ -894,9 +894,14 @@ class TileLangWOProjection:
             )
             defer_slot = _DEFERRED_WOB_SLOT.get()
             if defer_slot is not None and local >= 1536:
-                from spark_ds41.model.kernels import ab_ffn_split
+                from spark_ds41.model.kernels import ab_ffn_split, ab_ffn_sub_splits
 
-                qh = ab_ffn_split(local)
+                sub_a, sub_b = ab_ffn_sub_splits(local)
+                # When 3-split pipelined AB_FFN is active (len(sub_a) > 1), run WO-B
+                # as a single contiguous GEMM to avoid re-reading the 41.9 MB FP8
+                # sp_full_b_weight from DRAM a second time; sub-split mHC+route+AG
+                # hides AG(A) without splitting WO-B.
+                qh = 0 if (len(sub_a) > 1 or len(sub_b) > 1) else ab_ffn_split(local)
                 if 0 < qh < real:
                     self.sp_full_b_kernel(
                         xq[:qh],
