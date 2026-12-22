@@ -1,0 +1,27 @@
+{
+  "experiment": "experiments/2026-12-22-dense-evict-first",
+  "run": "dense-evict-first-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "suite": [
+        "screen"
+      ],
+      "fail_on_suite_error": true,
+      "arms": [
+        {
+          "config": "experiments/2026-12-22-copy-resume-after-edit/tp4-dev.json",
+          "label": "control"
+        },
+        {
+          "config": "tp4-dev.json",
+          "label": "evict-first"
+        },
+        {
+          "config": "tp4-dev.json",
+          "label": "evict-first-again"
+        }
+      ]
+    }
+  ]
+}

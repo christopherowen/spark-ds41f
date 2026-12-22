@@ -1,0 +1,11 @@
+{
+  "notes": "TP4 test window only. Enable the engine grid RPC for the release suite.",
+  "extends": {
+    "config": "experiments/2026-12-22-dense-evict-first/tp4.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}

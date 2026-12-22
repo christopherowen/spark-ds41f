@@ -1095,6 +1095,66 @@ def test_wo_b_wide_decode_128_rows_matches_prefill(default_vllm_config, k):
         assert torch.equal(out, full_ref[:rows]), f"k={k} rows={rows}"
 
 
+@pytest.mark.parametrize("n, k", [(5120, 1152), (5120, 2048), (1792, 5120)])
+def test_evict_first_does_not_change_decode_bits(n, k):
+    """The L2 policy of a decode tile's loads is a hint: every height gives the
+    prefill GEMM's bits with it and without it, on a cold and on a warm L2."""
+    weight, exps, _ = _block32_weight(n, k, 71)
+    weight_sf = pack_scale_words(exps)
+    x = torch.randn((DECODE_ROWS, k), generator=_gen(72), device=DEVICE).bfloat16()
+    xq, sf, _ = _mxfp8(x)
+    words = sf.contiguous().view(torch.uint32)
+    full = torch.empty((DECODE_ROWS, n), dtype=torch.bfloat16, device=DEVICE)
+    mxfp8_gemm(n, k, **fp8_prefill_config(n, k))(xq, weight, words, weight_sf, full)
+    flush = torch.zeros(64 * 1024 * 1024, dtype=torch.uint8, device=DEVICE)
+    for block_M in DECODE_TILE_ROWS:
+        for evict_first in (True, False):
+            kernel = mxfp8_gemm_decode(
+                n,
+                k,
+                **fp8_decode_config(n, k, block_M),
+                padded_rows=True,
+                evict_first=evict_first,
+            )
+            flush.add_(1)
+            for rows in (block_M - 15, block_M, block_M):
+                out = torch.empty((rows, n), dtype=torch.bfloat16, device=DEVICE)
+                kernel(xq, weight, words, weight_sf, out)
+                assert torch.equal(out, full[:rows]), (block_M, evict_first, rows)
+
+
+def test_only_single_pass_tiles_evict_first():
+    """A call with more rows than its tile reads the weight once per tile of rows,
+    so it runs the kernel without the evict-first hint."""
+    from types import SimpleNamespace
+
+    from spark_ds41.tilelang.gemm import WIDE_DECODE, decode_tile_rows, repeated_tiles
+    from spark_ds41.tilelang.linear import _block32_gemm_weights, _block32_kernels
+
+    ran = []
+    # The shared experts' down, two WO-Bs (one without a wide table), the main
+    # projection's shape without a wide table.
+    for n, k, limit in ((5120, 1152, 0), (5120, 2048, 128), (5120, 1536, 128), (8192, 1280, 0)):
+        wide = WIDE_DECODE.get((n, k), {})
+        kernels = _block32_kernels(n, k, decode_rows=limit)
+        limit = limit or max(wide, default=DECODE_ROWS)
+        assert set(kernels["decode_repeated"]) == repeated_tiles(wide, limit)
+        layer = SimpleNamespace(tilelang_wide=wide, tilelang_decode_rows=limit)
+        for name in ("decode", "decode_repeated"):
+            table = {
+                height: lambda *_, call=call: ran.append(call[2])
+                for height, call in kernels[name].items()
+            }
+            setattr(layer, f"tilelang_{name}", table)
+        words = torch.zeros((limit, 4), dtype=torch.uint8)
+        for rows in range(1, limit + 1):
+            _block32_gemm_weights(layer, None, words, None, None, None, rows)
+            config = ran.pop()
+            assert config["block_M"] == decode_tile_rows(rows, wide)
+            assert config.get("evict_first", True) == (rows <= config["block_M"])
+        assert not ran
+
+
 def test_fp8_prefill_config_l2_swizzle_threshold_tp1_to_tp4(monkeypatch):
     """On GB10's 24 MiB L2, TP3/TP2/TP1 weights above 7/12 L2 (>14 MiB) swizzle in
     8-tile N panels while TP4/TP6/TP8 weights (<=13.1 MiB) stay unswizzled."""

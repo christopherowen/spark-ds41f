@@ -884,12 +884,19 @@ committed token, step time and serving tok/s alongside the kernel timings.
 19. **Evict-first cache hints on weights a step reads once.** Unmeasured. A
     decode layer streams more weight bytes than GB10's `24 MiB` L2 holds (one
     row's six routed experts are `27 MiB` a rank, the fused Q-A/KV projection
-    `8.75 MiB`), and nothing marks those bytes as single-use, so they compete
+    `8.75 MiB`). Unmarked, those bytes compete
     with the small data a step reads again: activations, scale codes, send
     slots, the per-layer SWA KV (`67 KiB` to `1.07 MiB`) and the Markov
     projection, whose five reads a step mostly miss L2 (`40-68 us` a call
     against `71` cold,
     [record](experiments/2026-10-28-candidate-10-reworks/README.md)).
+    - **Where it stands:** the routed experts carry the hint at every decode
+      height, the grouped cast to 32 rows and the dense tiles at 16.
+      [The taller dense tiles](experiments/2026-12-22-dense-evict-first/README.md)
+      are written and not measured. The hint sits on all of a dense tile's
+      16-byte loads, activations included, against the bound below. Without it
+      still: the split-K partials, the prefill tiles, the grouped cast past 32
+      rows and the decode KV gather.
     - **The lever:** give single-use weight and scale loads an evict-first L2
       policy at the load itself (the TMA weight tiles of `grouped_fp8_fp4_gemm`
       and `_mxfp8_gemm`, plain global loads in the GEMV-shaped kernels, the

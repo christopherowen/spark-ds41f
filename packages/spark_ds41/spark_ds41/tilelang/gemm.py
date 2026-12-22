@@ -171,6 +171,7 @@ def _mxfp8_gemm(
     prod_regs: int = 0,
     cons_regs: int = 0,
     direct_roce_spec=None,
+    evict_first: bool = False,
 ):
     """``C[M, N] = (A * SFA) @ (B * SFB)^T`` for MXFP8 ``A[M, K]``, ``B[N, K]``.
 
@@ -210,6 +211,11 @@ def _mxfp8_gemm(
     ``pdl_chain`` starts the kernel with ``pdl.chain()``: the decode tiles
     (``mxfp8_gemm_decode``), which compile without warp specialization, do; the
     warp-specialized prefill tiles do not.
+
+    ``evict_first`` gives the tile's 16-byte loads an evict-first L2 policy, so
+    weights a step reads once do not push out the data it reads again. For calls
+    of at most ``block_M`` rows: a wider call reads each weight tile once per
+    tile of rows and wants it kept.
     """
     assert K % block_K == 0 and block_K % 64 == 0, (
         "block_K must divide K and be a multiple of 64"
@@ -254,7 +260,7 @@ def _mxfp8_gemm(
         assert groups == 1 and shards == 1 and out_dtype == T.bfloat16
         assert block_N % 8 == 0
         roce_header = render_direct_source(direct_roce_spec)
-        if pdl_chain and block_M == 16:
+        if evict_first:
             roce_header = _EVICT_FIRST_16B_HEADER + "\n" + roce_header
         packs_per_row = block_N // 8
         total_packs = block_M * packs_per_row
@@ -416,7 +422,7 @@ def _mxfp8_gemm(
                 T.annotate_consumer_reg_alloc(cons_regs)
             if pdl_chain:
                 pdl.chain()
-            if pdl_chain and block_M == 16:
+            if evict_first:
                 T.import_source(_EVICT_FIRST_16B_HEADER)
             # The group's activation columns and scale words.
             group = bx * block_N // N
@@ -631,8 +637,12 @@ def _mxfp8_gemm_decode(
     prod_regs: int = 0,
     cons_regs: int = 0,
     direct_roce_spec=None,
+    evict_first: bool = True,
 ):
-    """``_mxfp8_gemm``'s decode tiles: no warp specialization, on the PDL chain."""
+    """``_mxfp8_gemm``'s decode tiles: no warp specialization, on the PDL chain.
+
+    ``evict_first=False`` is for a tile that serves more than ``block_M`` rows
+    (``repeated_tiles``)."""
     return _mxfp8_gemm(
         N,
         K,
@@ -649,6 +659,7 @@ def _mxfp8_gemm_decode(
         pdl_chain=True,
         tile_contiguous=tile_contiguous,
         round_shards=round_shards,
+        evict_first=evict_first,
     )
 
 
@@ -664,6 +675,7 @@ def _mxfp8_gemm_decode_roce(
     padded_rows: bool = True,
     swizzle_panel: int = 0,
     tile_contiguous: bool = False,
+    evict_first: bool = True,
 ):
     """``_mxfp8_gemm_decode`` with direct-to-SparkNet RDMA staging epilogue."""
     return _mxfp8_gemm(
@@ -682,6 +694,7 @@ def _mxfp8_gemm_decode_roce(
         pdl_chain=True,
         tile_contiguous=tile_contiguous,
         direct_roce_spec=direct_roce_spec,
+        evict_first=evict_first,
     )
 
 
@@ -3580,6 +3593,17 @@ def decode_tile_rows(rows: int, wide: dict[int, int] | None = None) -> int:
         (tile for bound, tile in sorted((wide or {}).items()) if rows <= bound),
         DECODE_ROWS,
     )
+
+
+def repeated_tiles(wide: dict[int, int], decode_rows: int) -> set[int]:
+    """Heights of the decode tiles that also serve calls taller than themselves, for
+    a layer whose decode tiles run to ``decode_rows`` rows. Such a call reads the
+    whole weight once per tile of rows."""
+    return {
+        tile
+        for rows in range(DECODE_ROWS + 1, decode_rows + 1)
+        if (tile := decode_tile_rows(rows, wide)) < rows
+    }
 
 
 def fp8_decode_config(

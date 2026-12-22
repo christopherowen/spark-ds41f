@@ -1382,6 +1382,7 @@ def test_sp_wo_local_exchange_matches_full_row_parts_and_rank_order_sum(
         proj.b.tilelang_decode_rows = 128
         proj.b.tilelang_prefill = run_wo_b_ref
         proj.b.tilelang_decode = {16: run_wo_b_ref, 32: run_wo_b_ref, 64: run_wo_b_ref, 96: run_wo_b_ref}
+        proj.b.tilelang_decode_repeated = {64: run_wo_b_ref}
         proj.b.tilelang_wide = {96: 96}
 
         def make_a_call(r, cols_r):

@@ -77,6 +77,7 @@ from .gemm import (
     mxfp8_grouped_partials,
     pack_scale_words,
     pack_weight_tiles,
+    repeated_tiles,
     scale_words,
     splitk_reduce,
     splitk_reduce_cast,
@@ -183,9 +184,9 @@ class _Weight:
     def declare_kernels(self) -> None:
         """Declare the GEMMs; the caller hands them MXFP8 activations, so there is
         no per-token cast to prepare."""
-        _declare_block32(self, self.groups, cast=False)
         # Verification steps stay on decode tiles to 128 rows: one 96-row tile to 96
         # and one 128-row tile for 97..128 rows (WIDE_DECODE).
+        _declare_block32(self, self.groups, cast=False, decode_rows=128)
         self.tilelang_decode_rows = 128
         self.tilelang_decode_roce: dict[tuple, object] = {}
         handle = tp_direct_handle()
@@ -197,22 +198,26 @@ class _Weight:
             tile_kw = (
                 {"tile_contiguous": True} if (n, k) in TILE_CONTIGUOUS_FP8 else {}
             )
+            # A tile that also serves taller calls has a second kernel for them.
+            repeated = repeated_tiles(wide, 128)
             roce_calls = {
-                block_M: prepare.call(
+                (block_M, evict_first): prepare.call(
                     mxfp8_gemm_decode_roce,
                     n,
                     k,
                     spec,
                     **fp8_decode_config(n, k, block_M, 1),
                     padded_rows=True,
+                    evict_first=evict_first,
                     **tile_kw,
                 )
                 for block_M in heights
+                for evict_first in ((True, False) if block_M in repeated else (True,))
             }
 
             def bind_roce() -> None:
-                for block_M, call in roce_calls.items():
-                    self.tilelang_decode_roce[(spec, block_M)] = prepare.launch(call)
+                for tile, call in roce_calls.items():
+                    self.tilelang_decode_roce[(spec, *tile)] = prepare.launch(call)
 
             prepare.declare(lambda: list(roce_calls.values()), bind=bind_roce)
 
@@ -224,7 +229,8 @@ class _Weight:
         if cache is None:
             cache = {}
             self.tilelang_decode_roce = cache
-        key = (spec, block_M)
+        evict_first = rows <= block_M
+        key = (spec, block_M, evict_first)
         kernel = cache.get(key)
         if kernel is None:
             tile_kw = (
@@ -236,6 +242,7 @@ class _Weight:
                 spec,
                 **fp8_decode_config(n, k, block_M, 1),
                 padded_rows=True,
+                evict_first=evict_first,
                 **tile_kw,
             )
             cache[key] = kernel

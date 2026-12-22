@@ -65,6 +65,7 @@ from .gemm import (
     packed_bf16_gemm_splitk,
     packed_bf16_unpack,
     pick_block_K,
+    repeated_tiles,
     scale_words,
     split_bucket,
     split_row_tile,
@@ -333,7 +334,12 @@ def _block32_gemm_weights(
         # A producer pads rows that another projection's decode tiles read.
         xq, sf = xq[:rows], sf[:rows]
     else:
-        gemm = layer.tilelang_decode[decode_tile_rows(rows, layer.tilelang_wide)]
+        tile = decode_tile_rows(rows, layer.tilelang_wide)
+        # Past one tile of rows, the kernel that keeps the weight in L2.
+        single = rows <= tile
+        gemm = (layer.tilelang_decode if single else layer.tilelang_decode_repeated)[
+            tile
+        ]
     gemm(xq, weight, sf.view(torch.uint32), weight_sf, out)
 
 
@@ -641,12 +647,14 @@ def _block32_kernels(
     *,
     rope_mxfp4: tuple[int, int] | None = None,
     split_override: dict | None = None,
+    decode_rows: int = 0,
 ) -> dict:
     """Every kernel of a block-32 FP8 projection of an E4M3 ``[n, k]`` weight, as the
     calls ``_bind_block32`` makes.
 
     With ``groups`` > 1 the weight stacks ``groups`` blocks of ``n / groups`` rows,
-    each applied to its own K columns of ``groups * k``-wide activations.
+    each applied to its own K columns of ``groups * k``-wide activations. The decode
+    tiles serve up to ``decode_rows`` rows (default: as ``WIDE_DECODE`` says).
     """
     split = split_override if split_override is not None else (SPLIT_FP8.get((n, k)) if groups == 1 else None)
     if split:
@@ -669,6 +677,7 @@ def _block32_kernels(
     wide = WIDE_DECODE.get((n, k), {}) if groups == 1 else {}
     # The wide decode table can name a tile taller than DECODE_ROWS (WO-B's 96).
     heights = sorted({*DECODE_TILE_ROWS, *wide.values()})
+    repeated = repeated_tiles(wide, decode_rows or max(wide, default=DECODE_ROWS))
     tile_kw = (
         {"tile_contiguous": True}
         if groups == 1 and (n, k) in TILE_CONTIGUOUS_FP8
@@ -737,6 +746,19 @@ def _block32_kernels(
                 **tile_kw,
             )
             for block_M in heights
+        },
+        "decode_repeated": {
+            block_M: prepare.call(
+                mxfp8_gemm_decode,
+                part,
+                k,
+                **fp8_decode_config(part, k, block_M, groups),
+                padded_rows=True,
+                groups=groups,
+                evict_first=False,
+                **tile_kw,
+            )
+            for block_M in sorted(repeated)
         },
         "prefill": prefill_call,
     }
@@ -824,13 +846,19 @@ def _warm_casts(k: int) -> None:
 
 
 def _declare_block32(
-    layer, groups: int = 1, cast: bool = True, *, split_override: dict | None = None
+    layer,
+    groups: int = 1,
+    cast: bool = True,
+    *,
+    split_override: dict | None = None,
+    decode_rows: int = 0,
 ) -> None:
     """Configure a block-32 FP8 projection of ``layer.weight`` (E4M3 ``[N, K]``),
     register it for the custom op, and declare its kernels. ``cast=False``: the
     caller hands the GEMMs MXFP8 activations (WO-B), so no per-token cast launches.
     A layer marked ``tilelang_mxfp8_input`` reads its input's cast from the input's
-    producer (``provide_mxfp8``) and casts nothing either."""
+    producer (``provide_mxfp8``) and casts nothing either. ``decode_rows``: see
+    ``_block32_kernels``."""
     n = (
         layer.logical_output_size
         if getattr(layer, "part_output_size", 0) > 0
@@ -850,6 +878,7 @@ def _declare_block32(
         groups,
         rope_mxfp4=getattr(layer, "tilelang_rope_mxfp4", None),
         split_override=split_override,
+        decode_rows=decode_rows,
     )
     part_n = (
         getattr(layer, "part_output_size", 0)
