@@ -55,6 +55,18 @@ function serves large gathers on every multi-node shape, so check `tp4-ring` pre
 Not changed: `can_allgather_many` admits gathers of up to half the arena, and two of those in a row can
 still overlap. Whether two that large ever follow each other in a step has not been checked.
 
+## Build
+
+`tp6-switched.json`, `tp7-switched.json`, `tp8-switched.json` and `tp4.json` are candidate-88's `r6` arms
+with this folder's lock: the package with the first fix, and SparkNet with `0006`. Everything else is
+`r6`.
+
+```bash
+CFG=experiments/2026-12-22-resident-engram-rows/tp8-switched.json
+bin/spark --cluster-config "$CFG" build prepare
+bin/spark --cluster-config "$CFG" build image --apply
+```
+
 ## Checks to run
 
 1. `pytest packages/spark_ds41/tests/models/test_deepseek_v4_1_layer_segments.py`. The new test fails on
