@@ -1,0 +1,444 @@
+From f935612202977a96ae2d051ecc8e263efd47e6b9 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:32:53 +0100
+Subject: [PATCH 3/4] sharding: split the output head over a node count that
+ does not divide it
+
+Upstream-base: aa2cbb507367bfeaf562d6ccd365de5d3d789206
+
+Three nodes were refused although 384 experts split into 128 each. Attention
+is sequence-parallel, so every rank runs all heads and output groups and
+their counts need not divide. Only the 129,280 rows of head.weight do not
+split evenly: the last rank now holds fewer (43,094, 43,094 and 43,092), never
+padded, because a padded row would be an extra class in the softmax. Six nodes
+pass the check for the same reason; five and seven still split the experts
+unevenly and are refused.
+
+Quality: where the rows split evenly, every rank holds the rows it held and
+computes what it computed.
+Cost: none; the export of a trained head copies its rows once more.
+Tests: tests/test_three_ranks.py (three gloo processes against one: loss,
+gradients, export, training, resuming, gates 2 and 3).
+Upstream status: not submitted.
+---
+ dsv41_train/config.py         |  20 ++--
+ dsv41_train/gate2.py          |   5 +-
+ dsv41_train/model.py          |  29 +++---
+ dsv41_train/sharding.py       |  18 ++--
+ tests/test_config_and_plan.py |   4 +-
+ tests/test_forward_m2.py      |   4 +-
+ tests/test_sharding_1017.py   |   2 -
+ tests/test_three_ranks.py     | 182 ++++++++++++++++++++++++++++++++++
+ 8 files changed, 222 insertions(+), 42 deletions(-)
+ create mode 100644 tests/test_three_ranks.py
+
+diff --git a/dsv41_train/config.py b/dsv41_train/config.py
+index 6677c9c..ccc67ce 100644
+--- a/dsv41_train/config.py
++++ b/dsv41_train/config.py
+@@ -129,19 +129,17 @@ class DeepSeekV41Config:
+         )
+ 
+     def validate_ep_alignment(self, world_size: int) -> None:
+-        """Refuse any world_size that breaks EP/VP/attention alignment on SM121."""
++        """Refuse any world_size that breaks EP alignment on SM121.
++
++        Only the experts need equal shares. Attention is sequence-parallel, so every rank runs all
++        heads and output groups, and `sharding.vocab_rows` gives the last rank a shorter head.
++        """
+         if world_size < 1:
+             raise ValueError(f"world_size must be >= 1, got {world_size}")
+-        checks = [
+-            ("n_routed_experts", self.n_routed_experts),
+-            ("num_attention_heads", self.num_attention_heads),
+-            ("index_n_heads", self.index_n_heads),
+-            ("o_groups", self.o_groups),
+-            ("vocab_size", self.vocab_size),
+-        ]
+-        for name, value in checks:
+-            if value % world_size != 0:
+-                raise ValueError(f"{name}={value} is not divisible by world_size={world_size}")
++        if self.n_routed_experts % world_size != 0:
++            raise ValueError(
++                f"n_routed_experts={self.n_routed_experts} is not divisible by world_size={world_size}"
++            )
+         if self.moe_intermediate_size % 128 != 0:
+             raise ValueError(
+                 f"moe_intermediate_size={self.moe_intermediate_size} must be a multiple of 128 for TMA FP4"
+diff --git a/dsv41_train/gate2.py b/dsv41_train/gate2.py
+index 9074600..41e2cce 100644
+--- a/dsv41_train/gate2.py
++++ b/dsv41_train/gate2.py
+@@ -11,6 +11,7 @@ from .config import DeepSeekV41Config
+ from .fabric import DistContext, barrier
+ from .loader import load_rank_weights
+ from .model import DeepSeekV41Model, LoRAAdapter
++from .sharding import vocab_rows
+ 
+ 
+ def _grad_metrics(a: Any, b: Any) -> tuple[float, float]:
+@@ -80,8 +81,8 @@ def run_gate2(
+             for ckpt_key, pair in adapter.pairs.items():
+                 if ckpt_key == "head.weight":
+                     full_b = torch.randn((cfg.vocab_size, lora_rank), generator=gb) * 0.01
+-                    v_shard = cfg.vocab_size // ctx.world_size
+-                    local_b = full_b[ctx.rank * v_shard : (ctx.rank + 1) * v_shard]
++                    v_start, v_end = vocab_rows(cfg.vocab_size, ctx.rank, ctx.world_size)
++                    local_b = full_b[v_start:v_end]
+                     pair.lora_b.copy_(local_b.to(device=ctx.device, dtype=pair.lora_b.dtype))
+                 else:
+                     b_init = torch.randn(pair.lora_b.shape, generator=gb) * 0.01
+diff --git a/dsv41_train/model.py b/dsv41_train/model.py
+index cb8f5f0..d283157 100644
+--- a/dsv41_train/model.py
++++ b/dsv41_train/model.py
+@@ -25,7 +25,7 @@ from .ops.mhc import initial_mhc_state, mhc_collapse, mhc_post, mhc_pre_lagged
+ from .ops.moe import moe_layer_forward
+ from .ops.rope import compute_inv_freq
+ from .quant import rmsnorm
+-from .sharding import lora_target_map
++from .sharding import lora_target_map, vocab_rows
+ 
+ 
+ @dataclass
+@@ -56,10 +56,6 @@ class LoRAAdapter:
+             raise ValueError(f"vp_world_size must be >= 1, got {vp_world_size}")
+         if not (0 <= vp_rank < vp_world_size):
+             raise ValueError(f"vp_rank={vp_rank} out of range for vp_world_size={vp_world_size}")
+-        if train_unembed and cfg.vocab_size % vp_world_size != 0:
+-            raise ValueError(
+-                f"vocab_size={cfg.vocab_size} must be divisible by vp_world_size={vp_world_size}"
+-            )
+ 
+         self.cfg = cfg
+         self.rank = rank
+@@ -83,7 +79,8 @@ class LoRAAdapter:
+             elif ckpt_key.endswith(".wo_b.weight"):
+                 out_dim, in_dim = cfg.hidden_size, wo_b_in
+             elif ckpt_key == "head.weight":
+-                out_dim = cfg.vocab_size // vp_world_size
++                v_start, v_end = vocab_rows(cfg.vocab_size, vp_rank, vp_world_size)
++                out_dim = v_end - v_start
+                 in_dim = cfg.hidden_size
+             else:
+                 raise ValueError(f"unexpected LoRA target key: {ckpt_key}")
+@@ -276,9 +273,13 @@ class LoRAAdapter:
+                         "export_peft_state_dict with vp_world_size > 1 requires an initialized process group "
+                         "to gather sharded head.weight lora_B"
+                     )
+-                gathered = [torch.empty_like(b_local) for _ in range(self.vp_world_size)]
+-                dist.all_gather(gathered, b_local.contiguous())
+-                b_f32 = torch.cat(gathered, dim=0).to(device="cpu")
++                # Gather equal shapes: an uneven split pads the last rank's rows, then drops the padding.
++                first, last = vocab_rows(self.cfg.vocab_size, 0, self.vp_world_size)
++                padded = b_local.new_zeros((last - first, b_local.shape[1]))
++                padded[: b_local.shape[0]] = b_local
++                gathered = [torch.empty_like(padded) for _ in range(self.vp_world_size)]
++                dist.all_gather(gathered, padded)
++                b_f32 = torch.cat(gathered, dim=0)[: self.cfg.vocab_size].to(device="cpu")
+             else:
+                 b_f32 = b_local.to(device="cpu")
+             out[f"{peft_mod}.lora_A.weight"] = a_f32
+@@ -322,9 +323,7 @@ def _get_sp_vp_ce_fn():
+             t_local, h_dim = hidden_local.shape
+             distributed = world_size > 1 and dist.is_initialized()
+             sp_distributed = distributed and not replicated_hidden
+-            shard_rows = vocab_size // world_size
+-            v_start = rank * shard_rows
+-            v_end = v_start + shard_rows
++            v_start, v_end = vocab_rows(vocab_size, rank, world_size)
+             has_lora = lora_a is not None and lora_b is not None and lora_scaling != 0.0
+ 
+             w_f32 = head_weight_shard.detach().float()
+@@ -377,7 +376,7 @@ def _get_sp_vp_ce_fn():
+                             dist.all_reduce(global_sum_exp, op=dist.ReduceOp.SUM)
+ 
+                         in_shard = (tgt_c >= v_start) & (tgt_c < v_end)
+-                        local_tgt = (tgt_c - v_start).clamp(min=0, max=shard_rows - 1)
++                        local_tgt = (tgt_c - v_start).clamp(min=0, max=v_end - v_start - 1)
+                         gathered = logits.gather(1, local_tgt.unsqueeze(1)).squeeze(1)
+                         target_logit = torch.where(in_shard, gathered, torch.zeros_like(gathered))
+                         if distributed:
+@@ -406,9 +405,7 @@ def _get_sp_vp_ce_fn():
+             t_local, h_dim = hidden_local.shape
+             distributed = ctx.world_size > 1 and dist.is_initialized()
+             sp_distributed = distributed and not ctx.replicated_hidden
+-            shard_rows = ctx.vocab_size // ctx.world_size
+-            v_start = ctx.rank * shard_rows
+-            v_end = v_start + shard_rows
++            v_start, v_end = vocab_rows(ctx.vocab_size, ctx.rank, ctx.world_size)
+             has_lora = lora_a is not None and lora_b is not None and ctx.lora_scaling != 0.0
+ 
+             need_h = ctx.needs_input_grad[0]
+diff --git a/dsv41_train/sharding.py b/dsv41_train/sharding.py
+index 226b86d..7bd61f5 100644
+--- a/dsv41_train/sharding.py
++++ b/dsv41_train/sharding.py
+@@ -40,6 +40,15 @@ class TensorPlacement:
+     pad_to_rows: int | None = None
+ 
+ 
++def vocab_rows(vocab_size: int, rank: int, world_size: int) -> tuple[int, int]:
++    """The `[start, end)` rows of `head.weight` a rank holds; an uneven split shortens the last rank.
++
++    The rows are never padded: a padded row would be an extra class in the softmax.
++    """
++    rows = math.ceil(vocab_size / world_size)
++    return min(vocab_size, rank * rows), min(vocab_size, (rank + 1) * rows)
++
++
+ def classify_tensor(
+     key: str,
+     rank: int,
+@@ -64,16 +73,13 @@ def classify_tensor(
+         return TensorPlacement(key=key, policy=ShardPolicy.REPLICATE)
+ 
+     if key == "head.weight":
+-        if cfg.vocab_size % world_size != 0:
+-            raise ValueError(f"vocab_size={cfg.vocab_size} is not divisible by world_size={world_size}")
+-        shard_rows = cfg.vocab_size // world_size
+-        start = rank * shard_rows
++        start, end = vocab_rows(cfg.vocab_size, rank, world_size)
+         return TensorPlacement(
+             key=key,
+             policy=ShardPolicy.VOCAB_ROW_SHARD,
+             row_start=start,
+-            row_end=start + shard_rows,
+-            pad_to_rows=shard_rows,
++            row_end=end,
++            pad_to_rows=end - start,
+         )
+ 
+     # Routed MXFP4 experts: EP=world_size, contiguous expert block per rank.
+diff --git a/tests/test_config_and_plan.py b/tests/test_config_and_plan.py
+index a7c8a28..8bfaaf5 100644
+--- a/tests/test_config_and_plan.py
++++ b/tests/test_config_and_plan.py
+@@ -79,9 +79,9 @@ def test_from_hf_dict_and_from_model_dir(tmp_path: Path) -> None:
+         DeepSeekV41Config.from_model_dir(tmp_path / "missing")
+ 
+ 
+-def test_alignment_refuses_non_divisible_world_sizes() -> None:
++def test_alignment_refuses_world_sizes_that_split_the_experts_unevenly() -> None:
+     cfg = DeepSeekV41Config()
+-    for bad in (0, 3, 5, 6, 7):
++    for bad in (0, 5, 7):
+         with pytest.raises(ValueError):
+             cfg.validate_ep_alignment(bad)
+ 
+diff --git a/tests/test_forward_m2.py b/tests/test_forward_m2.py
+index 987de59..e091d3a 100644
+--- a/tests/test_forward_m2.py
++++ b/tests/test_forward_m2.py
+@@ -428,9 +428,7 @@ def test_chunked_ce_matches_torch_cross_entropy_and_zero_lora_is_exact() -> None
+     assert "base_model.model.model.lm_head.lora_A.weight" in sd
+     assert "base_model.model.model.layers.3.self_attn.wo_b.lora_B.weight" in sd
+ 
+-    # Validation guards: non-divisible VP, export without dist, VP mismatch, sm121 refusing synthetic Engram.
+-    with pytest.raises(ValueError, match="divisible"):
+-        LoRAAdapter(cfg, rank=4, vp_world_size=3, vp_rank=0)
++    # Validation guards: export without dist, VP mismatch, sm121 refusing synthetic Engram.
+     lora_vp2 = LoRAAdapter(cfg, rank=4, vp_world_size=2, vp_rank=0)
+     with pytest.raises(RuntimeError, match="process group"):
+         lora_vp2.export_peft_state_dict()
+diff --git a/tests/test_sharding_1017.py b/tests/test_sharding_1017.py
+index 9fe8c03..299d620 100644
+--- a/tests/test_sharding_1017.py
++++ b/tests/test_sharding_1017.py
+@@ -122,8 +122,6 @@ def test_sharding_refuses_bad_keys_overflow_experts_and_non_divisible_world_size
+         classify_tensor("mystery.tensor.weight", 0, 8, cfg)
+     with pytest.raises(ValueError, match="expert_id=384"):
+         classify_tensor("layers.0.ffn.experts.384.w1.weight", 0, 8, cfg)
+-    with pytest.raises(ValueError, match="vocab_size"):
+-        classify_tensor("head.weight", 0, 6, cfg)
+     with pytest.raises(ValueError, match="n_routed_experts"):
+         classify_tensor("layers.0.ffn.experts.0.w1.weight", 0, 5, cfg)
+ 
+diff --git a/tests/test_three_ranks.py b/tests/test_three_ranks.py
+new file mode 100644
+index 0000000..fbd6165
+--- /dev/null
++++ b/tests/test_three_ranks.py
+@@ -0,0 +1,182 @@
++"""Three ranks: equal experts, an uneven output head, and the same training as one rank."""
++
++from __future__ import annotations
++
++import dataclasses
++import json
++import os
++from pathlib import Path
++
++import pytest
++
++from dsv41_train.config import ENGRAM_ON_DISK_ENV, DeepSeekV41Config, TrainConfig, estimate_memory_gib
++from dsv41_train.sharding import ShardPolicy, classify_tensor, vocab_rows
++
++WORLD = 3
++
++
++def test_the_head_rows_cover_the_vocabulary_once() -> None:
++    vocab = DeepSeekV41Config().vocab_size
++    assert [vocab_rows(vocab, r, WORLD) for r in range(WORLD)] == [(0, 43094), (43094, 86188), (86188, 129280)]
++    for world in (1, 2, 4, 8):  # an even split stays what it was
++        rows = vocab // world
++        assert [vocab_rows(vocab, r, world) for r in range(world)] == [(r * rows, (r + 1) * rows) for r in range(world)]
++
++
++def test_each_rank_loads_its_share() -> None:
++    cfg = DeepSeekV41Config()
++    cfg.validate_ep_alignment(WORLD)
++    owners = [
++        sum(classify_tensor(f"layers.7.ffn.experts.{e}.w1.weight", r, WORLD, cfg).policy is ShardPolicy.EP_EXPERT
++            for e in range(cfg.n_routed_experts))
++        for r in range(WORLD)
++    ]
++    assert owners == [128, 128, 128]
++    for rank in range(WORLD):
++        head = classify_tensor("head.weight", rank, WORLD, cfg)
++        assert (head.row_start, head.row_end) == vocab_rows(cfg.vocab_size, rank, WORLD)
++        assert head.pad_to_rows == head.row_end - head.row_start  # a padded row would be a class in the softmax
++
++
++def test_short_examples_fit_with_small_work_chunks() -> None:
++    """The plan counts 10.7 GiB of dense weights where the checkpoint holds 6.7, hence 116 for 112."""
++    cfg = DeepSeekV41Config()
++    small = dict(world_size=WORLD, engram_on_disk=True, train_unembed=False, available_gib_per_node=116.0,
++                 moe_chunk_tokens=2048, ce_chunk_tokens=1024)
++    assert estimate_memory_gib(cfg, TrainConfig(**small), seq_len=8192).fits
++    assert not estimate_memory_gib(cfg, TrainConfig(**small), seq_len=16384).fits
++
++
++torch = pytest.importorskip("torch")
++import torch.distributed as dist  # noqa: E402
++import torch.multiprocessing as mp  # noqa: E402
++
++from dsv41_train.fabric import DistContext  # noqa: E402
++from dsv41_train.gate2 import _grad_metrics, run_gate2  # noqa: E402
++from dsv41_train.gate3 import run_gate3  # noqa: E402
++from dsv41_train.model import DeepSeekV41Model, LoRAAdapter  # noqa: E402
++from dsv41_train.peft_io import load_safetensors_file  # noqa: E402
++from dsv41_train.trainer import run_training  # noqa: E402
++from tests.test_backward_m3 import _cross_segment_cfg, _write_synthetic_checkpoint  # noqa: E402
++from tests.test_forward_m2 import _make_tiny_weights, _shard_weights_for_rank  # noqa: E402
++from tests.test_trainer_m4 import _write_synthetic_token_dataset  # noqa: E402
++
++LOSS_WEIGHTS = [0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0]
++
++
++def _cfg() -> DeepSeekV41Config:
++    return dataclasses.replace(_cross_segment_cfg(), n_routed_experts=6)  # and 64 tokens: 22, 22 and 20 rows
++
++
++def _gradients(rank: int, world: int) -> dict:
++    cfg = _cfg()
++    weights = _shard_weights_for_rank(_make_tiny_weights(cfg, seed=41), cfg, rank, world)
++    ids = torch.randint(0, cfg.vocab_size, (13,), generator=torch.Generator().manual_seed(123))
++    lora = LoRAAdapter(cfg, rank=4, alpha=8.0, vp_rank=rank, vp_world_size=world, seed=55)
++    gen = torch.Generator().manual_seed(155)
++    with torch.no_grad():
++        for key, pair in lora.pairs.items():
++            full = torch.randn((cfg.vocab_size if key == "head.weight" else pair.lora_b.shape[0], 4), generator=gen)
++            start, end = vocab_rows(cfg.vocab_size, rank, world) if key == "head.weight" else (0, full.shape[0])
++            pair.lora_b.copy_(full[start:end] * 0.05)
++    model = DeepSeekV41Model(cfg, weights, rank=rank, world_size=world, lora=lora, ce_chunk_tokens=4)
++    nll, _, _ = model.forward_backward_loss(ids, torch.tensor(LOSS_WEIGHTS), checkpoint_segment_layers=2)
++    lora.sync_grads(world)
++    master = [p.detach().clone().requires_grad_(True) for p in lora.parameters()]
++    norm, missing, bad = lora.copy_and_clip_grads_to_master(master, world_size=world, max_grad_norm=0.05)
++    assert (missing, bad) == (0, 0)
++    grads = {f"{k}.{n}": p.grad.float() for k, v in lora.pairs.items() for n, p in (("A", v.lora_a), ("B", v.lora_b))}
++    return {"nll": float(nll), "norm": norm, "grads": grads, "export": lora.export_peft_state_dict()}
++
++
++def _train(rank: int, world: int, folder: Path, name: str, **options) -> None:
++    run_training(
++        DistContext(rank=rank, local_rank=0, world_size=world, backend="gloo", device="cpu"),
++        model_dir=folder / "model",
++        output_dir=folder / name,
++        train_cfg=TrainConfig(
++            world_size=world, max_seq_len=64, lora_rank=4, lora_alpha=8.0, batch_size=2, epochs=1,
++            learning_rate=5e-4, checkpoint_segment_layers=2, seed=7,
++        ),
++        train_tokens_jsonl=folder / "train.tokens.jsonl",
++        val_tokens_jsonl=folder / "val.tokens.jsonl",
++        backend="torch_ref",
++        eval_every=2,
++        check_memory_plan=False,
++        **options,
++    )
++
++
++def _worker(rank: int, folder: str) -> None:
++    torch.set_num_threads(1)
++    os.environ[ENGRAM_ON_DISK_ENV] = "1"  # as the three-node shapes train
++    root = Path(folder)
++    dist.init_process_group("gloo", init_method=f"file://{root}/init", rank=rank, world_size=WORLD)
++    try:
++        torch.save(_gradients(rank, WORLD), root / f"gradients{rank}.pt")
++        ctx = DistContext(rank=rank, local_rank=0, world_size=WORLD, backend="gloo", device="cpu")
++        small = dict(model_dir=root / "model", checkpoint_segment_layers=2, backend="torch_ref", lora_rank=4)
++        gates = [run_gate2(ctx, seq_len=14, **small), run_gate3(ctx, seq_len=16, **small)]
++        (root / f"gates{rank}.json").write_text(json.dumps(gates))
++        _train(rank, WORLD, root, "three", save_every=1)
++        _train(rank, WORLD, root, "resumed", save_every=0, resume_from=root / "three" / "checkpoints" / "step-000001")
++    finally:
++        dist.destroy_process_group()
++
++
++@pytest.fixture(scope="module")
++def runs(tmp_path_factory: pytest.TempPathFactory) -> Path:
++    folder = tmp_path_factory.mktemp("three-ranks")
++    _write_synthetic_checkpoint(folder / "model", _cfg(), seed=71)
++    _write_synthetic_token_dataset(folder, _cfg().vocab_size)
++    _train(0, 1, folder, "one", save_every=0)
++    mp.spawn(_worker, args=(str(folder),), nprocs=WORLD, join=True)
++    return folder
++
++
++def test_loss_gradients_and_export_match_one_rank(runs: Path) -> None:
++    want = _gradients(0, 1)
++    got = [torch.load(runs / f"gradients{r}.pt", weights_only=True) for r in range(WORLD)]
++    for rank in range(WORLD):
++        assert got[rank]["nll"] == pytest.approx(want["nll"], abs=1e-4)
++        assert got[rank]["norm"] == pytest.approx(want["norm"], rel=1e-2)
++        assert got[rank]["norm"] == got[0]["norm"]
++        assert all(torch.equal(got[rank]["export"][k], v) for k, v in want["export"].items())
++    assert [got[r]["grads"]["head.weight.B"].shape[0] for r in range(WORLD)] == [22, 22, 20]
++    for key, grad in want["grads"].items():
++        parts = [got[r]["grads"][key] for r in range(WORLD)]
++        if key == "head.weight.B":
++            parts = [torch.cat(parts)]
++        for part in parts:
++            cosine, difference = _grad_metrics(part, grad)
++            assert cosine > 0.999 and difference < 3e-3, f"{key}: {cosine}, {difference}"
++
++
++def test_the_gradient_and_memory_gates_pass(runs: Path) -> None:
++    for rank in range(WORLD):
++        for gate in json.loads((runs / f"gates{rank}.json").read_text()):
++            assert gate["verdict"] == "pass", gate
++
++
++def _metrics(folder: Path) -> list[dict]:
++    return [json.loads(line) for line in (folder / "metrics.jsonl").read_text().splitlines()]
++
++
++def _adapter(folder: Path) -> dict:
++    return load_safetensors_file(folder / "checkpoints" / "final" / "adapter_model.safetensors")
++
++
++def test_training_matches_one_rank(runs: Path) -> None:
++    one, three = _metrics(runs / "one"), _metrics(runs / "three")
++    assert three[1]["train_mean_nll"] == pytest.approx(one[1]["train_mean_nll"], abs=1e-4)
++    want, got = _adapter(runs / "one"), _adapter(runs / "three")
++    assert want.keys() == got.keys()
++    for key in want:
++        off = (want[key] - got[key]).abs()
++        assert off.mean() < 2e-5 and off.max() < 2e-3, f"{key}: mean={off.mean()}, max={off.max()}"
++
++
++def test_a_resumed_run_is_the_same_run(runs: Path) -> None:
++    want, got = _adapter(runs / "three"), _adapter(runs / "resumed")
++    assert want.keys() == got.keys()
++    assert all(torch.equal(want[key], got[key]) for key in want)

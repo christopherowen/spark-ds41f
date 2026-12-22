@@ -6,8 +6,8 @@ is a LoRA adapter: a small file of changes. The checkpoint itself never changes.
 
 The trainer is Exploit Intel's [dsv41-train](https://github.com/exploitintel/dsv41-train) (MIT). Its
 revision is pinned in [config/trainer.json](../config/trainer.json) and its training method is
-unchanged. [patches/dsv41-train](../patches/dsv41-train/README.md) adds two settings that let it run
-on four nodes.
+unchanged. [patches/dsv41-train](../patches/dsv41-train/README.md) adds what it needs to run on three
+and four nodes.
 
 > **Status:** nothing here has run on a GPU yet. Every shape refuses to train until its
 > [checks](#qualify-the-shape-first) have passed and `config/trainer.json` records the result, unless
@@ -119,12 +119,19 @@ example that passed and `evidence` to that record in `config/trainer.json`.
 
 | Shape | Settings | |
 | --- | --- | --- |
+| `tp3-triangle`, `tp3-triangle-4k`, `tp3-switched` | `DSV41_ENGRAM_ON_DISK`, `memory_options` | not qualified |
 | `tp4-ring` | `DSV41_ENGRAM_ON_DISK`, `DSV41_RING_EXCHANGE` | not qualified |
 | `tp4-switched` | `DSV41_ENGRAM_ON_DISK` | not qualified |
 | `tp8-switched` | none: the trainer as published | not qualified |
 
-The trainer splits the model over 1, 2, 4 or 8 nodes, and one or two cannot hold it. Three-node shapes
-cannot train.
+The model's 384 experts must split evenly over the nodes, so five or seven nodes cannot train, and one
+or two cannot hold the model.
+
+**Three nodes are tight.** Each holds 98 GiB of weights, against 75 on four. The trainer's memory plan
+leaves room for examples of up to about 11,000 tokens and refuses longer ones, so ask the memory check
+for no more than that. This is a calculation, not a measurement: the memory check decides. To make
+room, three-node shapes work through each example in smaller pieces (`memory_options` in
+`config/trainer.json`), which gives the same result apart from rounding.
 
 ## What it does not do
 

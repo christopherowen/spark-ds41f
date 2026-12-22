@@ -1,0 +1,86 @@
+From 513348061ed3de6b3627ae71731439e3e30235f1 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:32:53 +0100
+Subject: [PATCH 4/4] gate3: take the memory settings training takes
+
+Upstream-base: aa2cbb507367bfeaf562d6ccd365de5d3d789206
+
+train has --moe-chunk-tokens, --ce-chunk-tokens and --available-gib, and gate
+3 always ran at their defaults, so it measured another run's memory wherever a
+shape trains with other values. It now takes the same three options.
+
+Quality: unchanged; the defaults are the values gate 3 used.
+Tests: tests/test_backward_m3.py (smaller chunks give the same loss and
+gradient norm).
+Upstream status: not submitted.
+---
+ dsv41_train/cli.py        | 6 ++++++
+ dsv41_train/gate3.py      | 6 ++++++
+ tests/test_backward_m3.py | 9 +++++++++
+ 3 files changed, 21 insertions(+)
+
+diff --git a/dsv41_train/cli.py b/dsv41_train/cli.py
+index f7587ab..2e3724a 100644
+--- a/dsv41_train/cli.py
++++ b/dsv41_train/cli.py
+@@ -218,6 +218,9 @@ def _cmd_gate3(args: argparse.Namespace) -> int:
+             lora_rank=args.lora_rank,
+             lora_alpha=args.lora_alpha,
+             max_mem_gib=args.max_mem_gib,
++            moe_chunk_tokens=args.moe_chunk_tokens,
++            ce_chunk_tokens=args.ce_chunk_tokens,
++            available_gib=args.available_gib,
+             allow_synthetic_engram=args.allow_synthetic_engram,
+         )
+         print(json.dumps(record), flush=True)
+@@ -365,6 +368,9 @@ def build_parser() -> argparse.ArgumentParser:
+     p_g3.add_argument("--lora-rank", type=int, default=32)
+     p_g3.add_argument("--lora-alpha", type=float, default=64.0)
+     p_g3.add_argument("--max-mem-gib", type=float, default=110.0)
++    p_g3.add_argument("--moe-chunk-tokens", type=int, default=8_192)
++    p_g3.add_argument("--ce-chunk-tokens", type=int, default=4_096)
++    p_g3.add_argument("--available-gib", type=float, default=112.0)
+     p_g3.add_argument("--allow-synthetic-engram", action="store_true")
+     p_g3.add_argument("--timeout-s", type=int, default=1800)
+     p_g3.set_defaults(func=_cmd_gate3)
+diff --git a/dsv41_train/gate3.py b/dsv41_train/gate3.py
+index 91c622f..b9904ee 100644
+--- a/dsv41_train/gate3.py
++++ b/dsv41_train/gate3.py
+@@ -29,6 +29,9 @@ def run_gate3(
+     lora_rank: int = 32,
+     lora_alpha: float = 64.0,
+     max_mem_gib: float = 110.0,
++    moe_chunk_tokens: int = 8_192,
++    ce_chunk_tokens: int = 4_096,
++    available_gib: float = 112.0,
+     allow_synthetic_engram: bool = False,
+ ) -> dict[str, Any]:
+     """Run 1 full forward + segment-checkpointed backward + AdamW step at target `seq_len`.
+@@ -74,6 +77,9 @@ def run_gate3(
+         backend=backend,
+         model_dir=model_dir,
+         allow_synthetic_engram=allow_synthetic_engram,
++        moe_chunk_tokens=moe_chunk_tokens,
++        ce_chunk_tokens=ce_chunk_tokens,
++        available_gib=available_gib,
+     )
+ 
+     gen = torch.Generator(device="cpu").manual_seed(42)
+diff --git a/tests/test_backward_m3.py b/tests/test_backward_m3.py
+index ea75e8e..ce50cde 100644
+--- a/tests/test_backward_m3.py
++++ b/tests/test_backward_m3.py
+@@ -563,3 +563,12 @@ def test_gate2_and_gate3_end_to_end_on_synthetic_checkpoint(tmp_path: Path) -> N
+     assert g3["loss_tokens"] > 0
+     assert g3["grad_norm"] > 0.0
+     assert g3["stepped"] is True
++
++    # The gate takes training's work chunks; they bound scratch memory and leave the result alone.
++    small = run_gate3(
++        ctx, model_dir=tmp_path, seq_len=16, checkpoint_segment_layers=2, backend="torch_ref",
++        lora_rank=4, lora_alpha=8.0, moe_chunk_tokens=3, ce_chunk_tokens=2, available_gib=116.0,
++    )
++    assert small["verdict"] == "pass", small
++    assert small["mean_nll"] == pytest.approx(g3["mean_nll"], abs=1e-5)
++    assert small["grad_norm"] == pytest.approx(g3["grad_norm"], rel=1e-3)
