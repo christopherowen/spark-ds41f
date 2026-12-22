@@ -1,0 +1,35 @@
+diff --git a/packages/spark_ds41/spark_ds41/model/model.py b/packages/spark_ds41/spark_ds41/model/model.py
+index ec5e11a..9b30738 100644
+--- a/packages/spark_ds41/spark_ds41/model/model.py
++++ b/packages/spark_ds41/spark_ds41/model/model.py
+@@ -2467,6 +2467,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
+                         and _aux_ok
+                         and _ffn_rows <= DIRECT_ROCE_MAX_ROWS
+                     )
++                    if sp is not None:
++                        # Experiment only: no bands right before an Engram layer.
++                        object.__setattr__(sp, "banded", not _next_is_engram)
+                     try:
+                         hidden_states, residual, post_mix, res_mix, pre_mix = layer(
+                             carry_list,
+diff --git a/packages/spark_ds41/spark_ds41/model/sp_prefill.py b/packages/spark_ds41/spark_ds41/model/sp_prefill.py
+index ec8d3c6..2edf1f7 100644
+--- a/packages/spark_ds41/spark_ds41/model/sp_prefill.py
++++ b/packages/spark_ds41/spark_ds41/model/sp_prefill.py
+@@ -207,6 +207,8 @@ class SPRows:
+     rank: int
+     # Results stay unreduced (see "Unreduced results").
+     unreduced: bool = False
++    # Experiment only: whether this layer's MoE output may go out in column bands.
++    banded: bool = True
+ 
+     @property
+     def padded_rows(self) -> int:
+@@ -791,6 +793,7 @@ class SPRows:
+         """Whether column-banded ``W2`` + Zero-SM DirectMesh exchange fits the slab."""
+         if (
+             not self.unreduced
++            or not self.banded
+             or bands < 2
+             or hidden % bands != 0
+             or not torch.cuda.is_available()
