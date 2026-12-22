@@ -1,0 +1,67 @@
+{
+  "name": "stall-only",
+  "version": 1,
+  "description": "The three 131K-prefill decode-stall and short-probe steps of release.json (stall-3, stall-11, stall-15) for scheduler pause A/B screening.",
+  "steps": [
+    {
+      "id": "stall-3",
+      "command": "stall",
+      "args": {
+        "sizes": [
+          131072
+        ],
+        "streams": 3,
+        "max_tokens": 16384,
+        "warmup": 20,
+        "tail": 2,
+        "repeats": 3,
+        "probes": [
+          2,
+          5,
+          8,
+          11,
+          14
+        ],
+        "probe_tokens": 500,
+        "probe_max_tokens": 16
+      }
+    },
+    {
+      "id": "stall-11",
+      "command": "stall",
+      "args": {
+        "sizes": [
+          131072
+        ],
+        "streams": 11,
+        "max_tokens": 16384,
+        "warmup": 20,
+        "tail": 2,
+        "repeats": 3,
+        "probes": [
+          2,
+          5,
+          8,
+          11,
+          14
+        ],
+        "probe_tokens": 500,
+        "probe_max_tokens": 16
+      }
+    },
+    {
+      "id": "stall-15",
+      "command": "stall",
+      "args": {
+        "sizes": [
+          131072
+        ],
+        "streams": 15,
+        "max_tokens": 16384,
+        "warmup": 20,
+        "tail": 2,
+        "repeats": 3
+      }
+    }
+  ]
+}

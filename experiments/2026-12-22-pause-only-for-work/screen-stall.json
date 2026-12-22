@@ -1,0 +1,29 @@
+{
+  "experiment": "experiments/2026-12-22-pause-only-for-work",
+  "run": "pause-only-for-work-stall-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "suite": "experiments/2026-12-22-pause-only-for-work/stall-suite.json",
+      "fail_on_suite_error": true,
+      "arms": [
+        {
+          "config": "tp4-dev.json",
+          "label": "only-for-work"
+        },
+        {
+          "config": "experiments/2026-12-22-candidate-88-performance/r5-control/tp4-next15-dev.json",
+          "label": "control"
+        },
+        {
+          "config": "experiments/2026-12-22-candidate-88-performance/tp4-segments-2.json",
+          "label": "segments-2"
+        },
+        {
+          "config": "tp4-dev.json",
+          "label": "only-for-work-again"
+        }
+      ]
+    }
+  ]
+}
