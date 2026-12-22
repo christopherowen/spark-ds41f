@@ -1,6 +1,6 @@
 # Screen the output head for up to 64 sampled rows
 
-**Status: Gate 1 passed across `8..64` rows (`0` differing rows, `-248..-277 us` saved); proceeding to `r6` 2-boot `sampled` serving verification.** Base commit: `a387eedfabc`, on candidate-88's `r5` image (`sha256:74bcd796a3216c4e17e0ef82430a43c4d8a659c59b8a7a110e79f1b11bcd00b8`).
+**Status: passed Gate 1 (`0` differing rows across `8..64` rows, `-248..-277 us` saved) and Gate 2 (`Qualification passed.` on 3-boot ABA `sampled` suite + `80/80` `mixed_sampled` batch invariance); kept (`_CERT_MAX_ROWS = 64`).** Base commit: `a387eedfabc`, on candidate-88's `r5` image (`sha256:74bcd796a3216c4e17e0ef82430a43c4d8a659c59b8a7a110e79f1b11bcd00b8`).
 
 **One variable:** `_CERT_MAX_ROWS`, the widest sampled step that uses the 8-bit first pass over the output head, 16 to 64.
 
@@ -58,3 +58,30 @@ Captured real served head states on `r5` (during which `sonar_determinism.py --w
 | `96` | `100` | `0` | `1,339.1` `[1311.5, 1596.8]` | `1,217.2` `[1207.0, 1459.9]` | `+121.8 us` (`-9.1%`) |
 
 - **Gate 1 verdict: PASS at `_CERT_MAX_ROWS = 64`** (`0` differing winners or scores across all `32,300` row evaluations; `screen` beats `full` by `247.8..277.4 us` across `17..64` rows, with non-overlapping `[min, max]` intervals at `17, 24, 32, 64` rows, while `96` rows narrows to `121.8 us` before all-gather overhead). Proceeding to `r6` 2-boot `sampled` serving confirmation.
+
+
+## Gate 2 Live Serving & Mixed-Sampled Invariance Results (`sampled-head-screen-rows-r1`, 2026-12-22, `tp4-ring`)
+
+Commands:
+
+- Container GPU test on `dgx1`: `pytest -v packages/spark_ds41/tests/test_lite.py -k test_coupled_screen_matches_full_head_at_every_screened_width` inside `spark-ds41f:exp-candidate-88-performance-r6` (`1 passed, 6 subtests passed` across `16, 17, 32, 33, 48, 64` rows).
+- Live 3-boot ABA `sampled` suite (`c16`, `c8`, `c1`, 60 s warmup + 300 s measured each at `T = 1.0, top_p = 1.0, seed = 0`, `fa84e0b70dd` vs `r5-control/tp4-next15-dev.json`):
+  `python3 scripts/lab.py run --keep-open experiments/2026-12-22-sampled-head-screen-rows/screen.json`
+- Post-timed mixed `T=0` + `T>0` (`stock` & `lite`) burst invariance check:
+  `python3 scripts/batch_invariance_gate.py http://10.0.1.71:8000 --scenarios mixed_sampled --repeats 5`
+
+3-boot ABA `sampled` suite summary (`Qualification passed.`):
+
+| Concurrency (`rows/step`) | `control` (`r5`, `<=16` rows) `output tok/s` | Boot 1 (`<=64` rows) `output tok/s` | Boot 3 (`<=64` rows repeat) `output tok/s` | 2-boot paired `decode tok/s` (`±margin`) | Window `output tok/s` (`±margin`) | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `c16` (`46.48` rows/step) | `278.253` | `278.897` | `278.213` | `+0.09%` (`±0.37%`) | `+0.23%` (`±1.55%`) | `same` |
+| `c8` (`24.09..24.21` rows/step) | `212.627` | `212.257` | `211.460` | `-0.27%` (`±0.41%`) | `-0.17%` (`±1.71%`) | `same` |
+| `c1` (`3.38` rows/step) | `86.373` | `85.790` | `86.520` | `-0.31%` (`±0.81%`) | `-0.68%` (`±4.22%`) | `same` |
+
+- `accepted/draft` and `output tokens/step` matched across all three boots (`c16`: `34.453` vs `34.446 / 34.450`; `c8`: `17.374` vs `17.300 / 17.369`; `c1`: `2.315` vs `2.315 / 2.316`), confirming lossless `KL = 0` token equivalence in live closed-loop traffic.
+- `mixed_sampled` burst invariance (`16` `T=0` prompts × `5` shuffled bursts co-batched with active `T=0.8` `stock` and `lite` streams): `identical: true`, `solo_mismatches: 0` (`16` pairs), `batch_mismatches: 0` (`80` compared), `truncated_count: 0`.
+- Thermal/clock telemetry: `55–59 °C` max across `dgx1..dgx4`, `0` clock throttle events.
+
+## Conclusion
+
+**Keep `_CERT_MAX_ROWS = 64`.** Gate 1 saves `247.8..277.4 us/step` across `17..64` rows with `0 / 32,300` row differences (directly benefiting `TP1` and 1-hop `TP2` without relay overhead), and on 2-hop `tp4-ring` the small shard-bound `all_gather` trades evenly against the `~250 us` DRAM read saving (`Qualification passed.`, `same` across `c16`, `c8`, and `c1`, `0/80` `mixed_sampled` invariance mismatches).
