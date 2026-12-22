@@ -168,6 +168,7 @@ def _mxfp8_gemm(
     pdl_chain: bool = False,
     tile_contiguous: bool = False,
     round_shards: bool = False,
+    emit_shards: bool = False,
     prod_regs: int = 0,
     cons_regs: int = 0,
     direct_roce_spec=None,
@@ -222,6 +223,13 @@ def _mxfp8_gemm(
         "shards must split K into whole blocks"
     )
     assert not round_shards or shards > 1, "round_shards requires shards > 1"
+    assert not emit_shards or (
+        shards > 1
+        and groups == 1
+        and not padded_rows
+        and not round_shards
+        and direct_roce_spec is None
+    ), "emit_shards requires shards > 1, groups == 1, unpadded, non-roce"
     k_blocks = K // block_K
     M = T.dynamic("M")
     Mp = T.dynamic("Mp") if padded_rows else M
@@ -396,6 +404,107 @@ def _mxfp8_gemm(
                 )
 
         return gemm_mxfp8_roce
+
+    if emit_shards:
+        shard_blocks = k_blocks // shards
+
+        @T.prim_func
+        def gemm_mxfp8_shards(
+            A: T.Tensor((Mp, K), in_dtype),
+            B: T.Tensor(b_shape, in_dtype),
+            SFA: T.Tensor((Mp, sf_words), T.uint32),
+            SFB: T.Tensor((total_N // 32, sf_words), T.uint32),
+            C: T.Tensor((shards, M, total_N), out_dtype),
+        ):
+            with T.Kernel(
+                T.ceildiv(total_N, block_N),
+                T.ceildiv(M, block_M),
+                shards,
+                threads=threads,
+            ) as (bx, by, s):
+                if swizzle_panel:
+                    T.use_swizzle(panel_size=swizzle_panel)
+                if prod_regs > 0:
+                    T.annotate_producer_reg_dealloc(prod_regs)
+                if cons_regs > 0:
+                    T.annotate_consumer_reg_alloc(cons_regs)
+                if pdl_chain:
+                    pdl.chain()
+                A_shared = T.alloc_shared((block_M, block_K), in_dtype)
+                B_shared = T.alloc_shared((block_N, block_K), in_dtype)
+                SFA_shared = T.alloc_shared((block_M, block_words), T.uint32)
+                SFB_shared = T.alloc_shared((block_N, block_words), T.uint32)
+                C_local = T.alloc_fragment((block_M, block_N), accum_dtype)
+                T.clear(C_local)
+                for kb in T.Pipelined(shard_blocks, num_stages=num_stages):
+                    ko = s * shard_blocks + kb
+                    T.copy(A[by * block_M, ko * block_K], A_shared)
+                    if not tile_contiguous:
+                        T.copy(B[bx * block_N, ko * block_K], B_shared)
+                    elif block_K < TILE_WEIGHT_K:
+                        row0 = (
+                            (
+                                (bx * block_N // TILE_WEIGHT_N) * k_tiles
+                                + ko // parts_per_tile_k
+                            )
+                            * TILE_WEIGHT_N
+                            + (bx * block_N % TILE_WEIGHT_N)
+                        )
+                        T.copy(
+                            B[row0, (ko % parts_per_tile_k) * block_K], B_shared
+                        )
+                    elif sub_tiles_k == 1:
+                        row0 = (
+                            ((bx * block_N // TILE_WEIGHT_N) * k_tiles + ko)
+                            * TILE_WEIGHT_N
+                            + (bx * block_N % TILE_WEIGHT_N)
+                        )
+                        T.copy(B[row0, 0], B_shared)
+                    else:
+                        for sub_k in T.serial(sub_tiles_k):
+                            row0 = (
+                                (
+                                    (bx * block_N // TILE_WEIGHT_N) * k_tiles
+                                    + ko * sub_tiles_k
+                                    + sub_k
+                                )
+                                * TILE_WEIGHT_N
+                                + (bx * block_N % TILE_WEIGHT_N)
+                            )
+                            T.copy(
+                                B[row0 : row0 + block_N, 0:TILE_WEIGHT_K],
+                                B_shared[
+                                    0:block_N,
+                                    sub_k * TILE_WEIGHT_K : (sub_k + 1)
+                                    * TILE_WEIGHT_K,
+                                ],
+                            )
+                    word0 = ko * block_K // SF_WORD_K
+                    for i, w in T.Parallel(block_M, block_words):
+                        SFA_shared[i, w] = SFA[
+                            T.min(by * block_M + i, M - 1),
+                            T.min(word0 + w, sf_words - 1),
+                        ]
+                    for j, w in T.Parallel(block_N, block_words):
+                        row = T.min(bx * block_N + j, total_N - 1)
+                        SFB_shared[j, w] = SFB[
+                            row // 32,
+                            T.min(word0 + w, sf_words - 1),
+                        ]
+                    T.mma_gemm_blockscaled(
+                        A_shared,
+                        B_shared,
+                        C_local,
+                        SFA_shared,
+                        SFB_shared,
+                        transpose_B=True,
+                        k_start=ko * block_K % SF_WORD_K,
+                        sf_a_granularity_k=SF_BLOCK,
+                        sf_b_granularity_k=SF_BLOCK,
+                    )
+                T.copy(C_local, C[s, by * block_M, bx * block_N])
+
+        return gemm_mxfp8_shards
 
     @T.prim_func
     def gemm_mxfp8(

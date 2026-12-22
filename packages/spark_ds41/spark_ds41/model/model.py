@@ -1666,6 +1666,55 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         layers = list(islice(self.layers, self.start_layer, self.end_layer))
         self._l2pf_ready = build_l2_prefetch_plans(layers, self.start_layer)
 
+    @staticmethod
+    def _lora_sp_exit_layer(
+        lora_rt: typing.Any, *, active: bool = True
+    ) -> tuple[bool, int | None]:
+        """Return ``(all_sp_supported, first_non_sp_layer)`` for an active LoRA step.
+
+        Attention-only LoRAs without ``wo_a`` (``wq_a``, ``wkv``, ``wq_b``, ``wo_b``)
+        set ``first_non_sp_layer = None`` so SP prefill covers all adapted layers.
+        Adapters with ``wo_a`` or MLP/shared-expert targets exit SP before
+        ``first_non_sp_layer`` (matching the legacy ``first_adapted_layer`` behavior).
+        """
+        if not active or lora_rt is None:
+            return True, None
+        if hasattr(lora_rt, "first_non_sp_layer"):
+            exit_layer = lora_rt.first_non_sp_layer
+            if exit_layer is None:
+                return True, None
+            return False, int(exit_layer)
+        first = getattr(lora_rt, "first_adapted_layer", None)
+        return False, (None if first is None else int(first))
+
+    @staticmethod
+    def _lora_allows_sp(
+        lora_rt: typing.Any,
+        *,
+        active: bool,
+        loop_start: int,
+        ced_has_indices: bool | None,
+        ced_decoder_start: int | None,
+    ) -> tuple[bool, int | None]:
+        """Return ``(allows_sp, first_sp_exit_layer)`` for a prefill step.
+
+        Shared by ``will_use_sp_prefill()`` and ``forward()`` so pre-embed
+        gating and forward SP planning stay strictly aligned.
+        """
+        lora_all_sp, first_sp_exit_layer = DeepseekV4Model._lora_sp_exit_layer(
+            lora_rt, active=active
+        )
+        if not active or lora_all_sp:
+            return True, first_sp_exit_layer
+        allows_sp = (
+            first_sp_exit_layer is not None
+            and loop_start < first_sp_exit_layer
+            and ced_has_indices is True
+            and ced_decoder_start is not None
+            and ced_decoder_start <= first_sp_exit_layer
+        )
+        return allows_sp, first_sp_exit_layer
+
     def will_use_sp_prefill(self, full_num_tokens: int) -> bool:
         """Return True only when ``forward`` is guaranteed to enter ``sp != None``
         for a fresh ``full_num_tokens``-row text step starting at ``start_layer``."""
@@ -1684,17 +1733,15 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         ):
             return False
         lora_rt = getattr(self, "lora_runtime", None)
-        if lora_rt is not None and lora_rt.step_active:
-            first_lora_layer = lora_rt.first_adapted_layer
-            if (
-                first_lora_layer is None
-                or self.start_layer >= first_lora_layer
-                or ced_has_indices is not True
-                or self.ced_decoder_start is None
-                or self.ced_decoder_start > first_lora_layer
-            ):
-                return False
-        return True
+        lora_active = bool(lora_rt is not None and lora_rt.step_active)
+        allows_sp, _ = DeepseekV4Model._lora_allows_sp(
+            lora_rt,
+            active=lora_active,
+            loop_start=self.start_layer,
+            ced_has_indices=ced_has_indices,
+            ced_decoder_start=self.ced_decoder_start,
+        )
+        return allows_sp
 
     def forward(
         self,
@@ -1819,10 +1866,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     and not torch.cuda.is_current_stream_capturing()
                 )
                 lora_step_active = carry.lora_step_active
-                first_lora_layer = (
-                    lora_rt.first_adapted_layer
-                    if (lora_step_active and lora_rt is not None)
-                    else None
+                _, first_sp_exit_layer = DeepseekV4Model._lora_sp_exit_layer(
+                    lora_rt, active=lora_step_active
                 )
                 sp = carry.sp_rows
                 if sp is not None:
@@ -1986,29 +2031,25 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 if active_segment is not None:
                     self._paused_prefill_carry = None
                 lora_step_active = bool(lora_rt is not None and lora_rt.step_active)
-                first_lora_layer = (
-                    lora_rt.first_adapted_layer
-                    if (lora_step_active and lora_rt is not None)
-                    else None
+                lora_allows_sp, first_sp_exit_layer = (
+                    DeepseekV4Model._lora_allows_sp(
+                        lora_rt,
+                        active=lora_step_active,
+                        loop_start=loop_start,
+                        ced_has_indices=ced_indices is not None,
+                        ced_decoder_start=self.ced_decoder_start,
+                    )
                 )
                 sp = None
                 # With CED the encoder layers (before ced_decoder_start) still run on
                 # every row; the boundary gathers global KV latents and compact carries.
-                # Late-layer LoRAs (e.g. L30-37) keep SP prefill across frozen prefix
-                # layers L0..first_lora_layer-1 when CED compacts before first_lora_layer
-                # (ced_decoder_start <= first_lora_layer). Non-CED prefills (such as
-                # prompt_logprobs) run replicated across all layers so layer-20 indexer
-                # topk_indices_buffer covers every row.
+                # Attention LoRAs without wo_a/MLP targets run natively under SP prefill
+                # across every adapted layer (first_sp_exit_layer=None). Adapters with
+                # non-SP targets (e.g. L30-37 shared_experts/wo_a) keep SP across frozen
+                # prefix layers when CED compacts at or before first_sp_exit_layer.
                 sp_layers_available = ced_indices is None or (
                     self.ced_decoder_start is not None
                     and self.start_layer < self.ced_decoder_start
-                )
-                lora_allows_sp = not lora_step_active or (
-                    first_lora_layer is not None
-                    and loop_start < first_lora_layer
-                    and ced_indices is not None
-                    and self.ced_decoder_start is not None
-                    and self.ced_decoder_start <= first_lora_layer
                 )
                 if (
                     self.prefill_sp_min_rows
@@ -2327,8 +2368,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     )
                     if (
                         sp is not None
-                        and first_lora_layer is not None
-                        and idx >= first_lora_layer
+                        and first_sp_exit_layer is not None
+                        and idx >= first_sp_exit_layer
                     ):
                         if residual is not None and residual.is_cuda:
                             kernels.wait_sinkhorn(residual.device)
@@ -2430,8 +2471,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     )
                     _next_exits_sp_for_lora = (
                         sp is not None
-                        and first_lora_layer is not None
-                        and idx + 1 == first_lora_layer
+                        and first_sp_exit_layer is not None
+                        and idx + 1 == first_sp_exit_layer
                     )
                     _aux_ok = (idx + 1 not in self.aux_hidden_state_layers) or (
                         _next_layer is not None
@@ -2613,8 +2654,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             )
                             and (
                                 sp is None
-                                or first_lora_layer is None
-                                or idx + 1 != first_lora_layer
+                                or first_sp_exit_layer is None
+                                or idx + 1 != first_sp_exit_layer
                             )
                         )
                         if can_fuse_into_next_pre:

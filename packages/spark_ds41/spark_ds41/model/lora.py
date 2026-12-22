@@ -164,6 +164,21 @@ class LoRAConfig:
         return cls(lora_dir=lora_dir, lora_model=lora_model)
 
 
+_SP_SUPPORTED_ATTRS = frozenset({"wq_a", "wkv", "wq_b", "wo_b"})
+
+
+@dataclass(frozen=True)
+class SPLoRALayout:
+    """Canonical per-layer SP attention geometry exposed by ``DeepseekV4Attention``."""
+
+    rank_groups: tuple[int, ...] = ()
+    full_heads: bool = False
+    attn_perm: tuple[int, ...] = ()
+    padded_groups: int = 0
+    total_heads: int = 0
+    total_groups: int = 0
+
+
 @dataclass
 class LayerLoRA:
     wq_a: tuple[torch.Tensor, torch.Tensor] | None = None
@@ -190,6 +205,11 @@ class LayerLoRA:
 
     def has_mlp_lora(self) -> bool:
         return self.has_shared_expert_lora()
+
+    def supports_sp_prefill(self) -> bool:
+        """Whether every adapted target on this layer runs under SP prefill."""
+        names = self.target_names()
+        return bool(names) and all(name in _SP_SUPPORTED_ATTRS for name in names)
 
     def target_names(self) -> list[str]:
         names: list[str] = []
@@ -799,10 +819,16 @@ class ShardedLayerLoRA:
         hidden_size: int | None = None,
         q_lora_rank: int | None = None,
         kv_lora_rank: int | None = None,
+        sp_full_heads: bool = False,
+        sp_wo_rank_groups: tuple[int, ...] = (),
+        sp_attn_perm: tuple[int, ...] | None = None,
+        padded_groups: int | None = None,
+        enable_sp_wq_b_a: bool = True,
     ) -> None:
         self.scale = float(scale)
         self.needs_w2_reduce = bool(needs_w2_reduce)
         self.hidden_size = hidden_size
+        self.sp_full_heads = bool(sp_full_heads)
         eff_moe_rank = tp_rank if moe_shard_rank is None else int(moe_shard_rank)
 
         def mv_a(t: torch.Tensor) -> torch.Tensor:
@@ -869,6 +895,57 @@ class ShardedLayerLoRA:
         g0 = int(group_start)
         g1 = g0 + int(group_count)
 
+        # Validate SP placement metadata upfront before binding any SP weights.
+        sp_groups_norm = tuple(int(g) for g in sp_wo_rank_groups)
+        sp_perm_norm: tuple[int, ...] = ()
+        if sp_groups_norm:
+            if len(sp_groups_norm) != tp_size:
+                raise ValueError(
+                    f"sp_wo_rank_groups length {len(sp_groups_norm)} != tp_size {tp_size}"
+                )
+            if any(g < 0 for g in sp_groups_norm):
+                raise ValueError(
+                    f"sp_wo_rank_groups must be non-negative, got {sp_groups_norm}"
+                )
+            if sp_groups_norm[tp_rank] != int(group_count):
+                raise ValueError(
+                    f"sp_wo_rank_groups[{tp_rank}]={sp_groups_norm[tp_rank]} != "
+                    f"local group_count {group_count}"
+                )
+            sp_perm_norm = (
+                tuple(int(p) for p in sp_attn_perm)
+                if sp_attn_perm is not None
+                else tuple(range(tp_size))
+            )
+            if len(sp_perm_norm) != tp_size or set(sp_perm_norm) != set(range(tp_size)):
+                raise ValueError(
+                    f"sp_attn_perm must be a bijection of range({tp_size}), "
+                    f"got {sp_perm_norm}"
+                )
+        if sp_full_heads:
+            if (
+                not sp_groups_norm
+                or len(set(sp_groups_norm)) != 1
+                or sp_groups_norm[0] <= 0
+            ):
+                raise ValueError(
+                    f"sp_full_heads requires uniform positive sp_wo_rank_groups, "
+                    f"got {sp_groups_norm}"
+                )
+            total_sp_groups = sum(sp_groups_norm)
+            expected_full_q = total_sp_groups * int(heads_per_group) * int(head_dim)
+            expected_full_wo = total_sp_groups * int(o_lora_rank)
+            if raw.wq_b is not None and int(raw.wq_b[1].shape[1]) != expected_full_q:
+                raise ValueError(
+                    f"wq_b LoRA full-head output dim {raw.wq_b[1].shape[1]} != "
+                    f"expected {expected_full_q} ({total_sp_groups} groups)"
+                )
+            if raw.wo_b is not None and int(raw.wo_b[0].shape[0]) != expected_full_wo:
+                raise ValueError(
+                    f"wo_b LoRA full-head input dim {raw.wo_b[0].shape[0]} != "
+                    f"expected {expected_full_wo} ({total_sp_groups} groups)"
+                )
+
         if raw.wq_b is not None and group_count > 0:
             q0 = g0 * heads_per_group * head_dim
             q1 = g1 * heads_per_group * head_dim
@@ -878,6 +955,23 @@ class ShardedLayerLoRA:
             )
         else:
             self.wq_b = None
+
+        # Replicated wq_b A matrix used by Path B sharded-head SP on every TP
+        # rank (including 0-head ranks, TP2 expert-offload, and L20-39 non-CED
+        # SP layers where sp_wo_rank_groups is empty), shared with self.wq_b[0]
+        # and self.wq_b_full[0] with zero duplication.
+        self.wq_b_a: torch.Tensor | None = None
+        if (
+            enable_sp_wq_b_a
+            and raw.wq_b is not None
+            and tp_size > 1
+            and raw.wo_a is None
+        ):
+            if self.wq_b is not None:
+                self.wq_b_a = self.wq_b[0]
+            else:
+                ap_q, _ = _pad_rank_2d(raw.wq_b[0], raw.wq_b[1])
+                self.wq_b_a = mv_a(ap_q)
 
         if raw.wo_a is not None and group_count > 0:
             a_g, b_g = raw.wo_a
@@ -915,6 +1009,51 @@ class ShardedLayerLoRA:
             )
         else:
             self.wo_b = None
+
+        # SP prefill attention LoRA weights:
+        # - wq_b_full: full-head unsharded wq_b (shares replicated A with wq_b_a)
+        # - wo_b_sp_shards: per-peer wo_b shards (shares replicated B across peers)
+        #   used by BOTH full-head SP (bit-exact per-shard BF16 rounding before
+        #   rank-order sum) and sharded-head SP (_project_sp_shard).
+        self.wq_b_full: tuple[torch.Tensor, torch.Tensor] | None = None
+        self.wo_b_sp_shards: (
+            tuple[tuple[torch.Tensor, torch.Tensor] | None, ...] | None
+        ) = None
+        if sp_full_heads and raw.wo_a is None and raw.wq_b is not None:
+            ap_qf, bp_qf = _pad_rank_2d(raw.wq_b[0], raw.wq_b[1])
+            a_shared = self.wq_b_a if self.wq_b_a is not None else mv_a(ap_qf)
+            self.wq_b_full = (a_shared, mv_b(bp_qf))
+        if sp_groups_norm and raw.wo_a is None and raw.wo_b is not None:
+            p_stride = (
+                int(padded_groups)
+                if padded_groups is not None
+                else max(sp_groups_norm)
+            )
+            if p_stride < max(sp_groups_norm):
+                raise ValueError(
+                    f"padded_groups {p_stride} < max(sp_wo_rank_groups) {max(sp_groups_norm)}"
+                )
+            b_shared = self.wo_b[1] if self.wo_b is not None else None
+            shards: list[tuple[torch.Tensor, torch.Tensor] | None] = []
+            for peer, peer_groups in enumerate(sp_groups_norm):
+                if peer_groups <= 0:
+                    shards.append(None)
+                elif peer == tp_rank and self.wo_b is not None:
+                    shards.append(self.wo_b)
+                else:
+                    p_g0 = sp_perm_norm[peer] * p_stride
+                    p_g1 = p_g0 + peer_groups
+                    p_o0 = p_g0 * o_lora_rank
+                    p_o1 = p_g1 * o_lora_rank
+                    a_slice = slice_row_range(raw.wo_b[0], p_o0, p_o1)
+                    if b_shared is not None:
+                        ap, _ = _pad_rank_2d(a_slice, raw.wo_b[1])
+                        shards.append((mv_a(ap), b_shared))
+                    else:
+                        ap, bp = _pad_rank_2d(a_slice, raw.wo_b[1])
+                        b_shared = mv_b(bp)
+                        shards.append((mv_a(ap), b_shared))
+            self.wo_b_sp_shards = tuple(shards)
 
         self.w1: tuple[torch.Tensor, torch.Tensor] | None = None
         self.w3: tuple[torch.Tensor, torch.Tensor] | None = None
@@ -961,6 +1100,22 @@ class ShardedLayerLoRA:
         self.shexp_w2 = self.w2
         self.shexp_mxfp8 = shexp_mxfp8
 
+    @property
+    def has_wqa_wkv_lora(self) -> bool:
+        return (
+            self.wqakv is not None
+            or self.wq_a is not None
+            or self.wkv is not None
+        )
+
+    @property
+    def has_local_wo_lora(self) -> bool:
+        return self.wo_a is not None or self.wo_b is not None
+
+    @property
+    def has_sp_wo_b_lora(self) -> bool:
+        return self.wo_a is None and self.wo_b_sp_shards is not None
+
     @classmethod
     def from_layer_modules(
         cls,
@@ -972,6 +1127,7 @@ class ShardedLayerLoRA:
         tp_rank: int,
         tp_size: int,
         device: torch.device,
+        enable_sp_weights: bool = True,
     ) -> ShardedLayerLoRA:
         attn_shard_rank = int(getattr(attn, "_attn_shard_rank", tp_rank))
         group_count = int(getattr(attn, "n_local_groups", 0))
@@ -1026,6 +1182,51 @@ class ShardedLayerLoRA:
         q_lora_rank = getattr(attn, "q_lora_rank", None)
         kv_lora_rank = getattr(attn, "kv_lora_rank", 512)
 
+        sp_wo_rank_groups: tuple[int, ...] = ()
+        sp_full_heads = False
+        sp_attn_perm: tuple[int, ...] | None = None
+        if enable_sp_weights and raw.wo_a is None and tp_size > 1:
+            layout_fn = getattr(attn, "_sp_lora_layout", None)
+            if callable(layout_fn):
+                layout = layout_fn()
+                sp_wo_rank_groups = tuple(int(g) for g in layout.rank_groups)
+                sp_full_heads = bool(layout.full_heads)
+                if layout.attn_perm:
+                    sp_attn_perm = tuple(int(p) for p in layout.attn_perm)
+                if layout.padded_groups > 0:
+                    padded_groups = int(layout.padded_groups)
+            else:
+                wo_proj = getattr(attn, "_wo_projection_weights", None)
+                if wo_proj is not None and getattr(wo_proj, "sp_rank_groups", ()):
+                    sp_wo_rank_groups = tuple(int(g) for g in wo_proj.sp_rank_groups)
+                    sp_full_heads = bool(getattr(wo_proj, "sp_full_heads", False))
+                else:
+                    rank_groups_fn = getattr(attn, "_sp_wo_rank_groups", None)
+                    if callable(rank_groups_fn):
+                        sp_wo_rank_groups = tuple(int(g) for g in rank_groups_fn())
+                    full_heads_fn = getattr(attn, "_sp_full_heads_count", None)
+                    if callable(full_heads_fn):
+                        sp_full_heads = int(full_heads_fn()) > 0
+                if sp_wo_rank_groups:
+                    if hasattr(attn, "_attn_shard_rank"):
+                        hf = getattr(
+                            getattr(
+                                getattr(attn, "config", None), "model_config", None
+                            ),
+                            "hf_config",
+                            None,
+                        )
+                        if hf is not None:
+                            from spark_ds41.model.placement import (
+                                attention_layer_permutation,
+                            )
+
+                            sp_attn_perm = attention_layer_permutation(
+                                hf, int(getattr(attn, "layer_id", -1)), tp_size
+                            )
+                    if sp_attn_perm is None:
+                        sp_attn_perm = tuple(range(tp_size))
+
         return cls(
             raw,
             scale=scale,
@@ -1051,6 +1252,11 @@ class ShardedLayerLoRA:
             hidden_size=None if hidden_size is None else int(hidden_size),
             q_lora_rank=None if q_lora_rank is None else int(q_lora_rank),
             kv_lora_rank=None if kv_lora_rank is None else int(kv_lora_rank),
+            sp_full_heads=sp_full_heads,
+            sp_wo_rank_groups=sp_wo_rank_groups,
+            sp_attn_perm=sp_attn_perm,
+            padded_groups=padded_groups,
+            enable_sp_wq_b_a=enable_sp_weights,
         )
 
     def collect_kernel_shapes(
@@ -1058,6 +1264,8 @@ class ShardedLayerLoRA:
         bf16_shapes: set[tuple[int, int, int]],
         mxfp8_shapes: set[tuple[int, int, int]],
         row_select_widths: set[int] | None = None,
+        bf16_down_shapes: set[tuple[int, int]] | None = None,
+        up_only_shapes: set[tuple[int, int]] | None = None,
     ) -> None:
         if self.wqakv is not None:
             a, b = self.wqakv
@@ -1069,11 +1277,22 @@ class ShardedLayerLoRA:
                         (int(p[0].shape[0]), int(p[0].shape[1]), int(p[1].shape[1]))
                     )
         if self.wq_b is not None:
+            q_shape = (
+                int(self.wq_b[0].shape[0]),
+                int(self.wq_b[0].shape[1]),
+                int(self.wq_b[1].shape[1]),
+            )
+            bf16_shapes.add(q_shape)
+            if self.wq_b_a is not None and up_only_shapes is not None:
+                up_only_shapes.add((int(self.wq_b[1].shape[0]), int(self.wq_b[1].shape[1])))
+        if self.wq_b_a is not None and bf16_down_shapes is not None:
+            bf16_down_shapes.add((int(self.wq_b_a.shape[0]), int(self.wq_b_a.shape[1])))
+        if self.wq_b_full is not None:
             bf16_shapes.add(
                 (
-                    int(self.wq_b[0].shape[0]),
-                    int(self.wq_b[0].shape[1]),
-                    int(self.wq_b[1].shape[1]),
+                    int(self.wq_b_full[0].shape[0]),
+                    int(self.wq_b_full[0].shape[1]),
+                    int(self.wq_b_full[1].shape[1]),
                 )
             )
         if self.wo_a is not None:
@@ -1096,6 +1315,16 @@ class ShardedLayerLoRA:
                     int(self.wo_b[1].shape[1]),
                 )
             )
+        if self.wo_b_sp_shards is not None:
+            for shard in self.wo_b_sp_shards:
+                if shard is not None:
+                    mxfp8_shapes.add(
+                        (
+                            int(shard[0].shape[0]),
+                            int(shard[0].shape[1]),
+                            int(shard[1].shape[1]),
+                        )
+                    )
 
         for p in (self.w1, self.w3):
             if p is not None:
@@ -1130,6 +1359,10 @@ class LoRARuntime(nn.Module):
         self.adapted_layers: frozenset[int] = frozenset(bundle.layers.keys())
         self.first_adapted_layer: int | None = (
             min(self.adapted_layers) if self.adapted_layers else None
+        )
+        self.first_non_sp_layer: int | None = min(
+            (lid for lid, ll in bundle.layers.items() if not ll.supports_sp_prefill()),
+            default=None,
         )
         self.adapter_signature: tuple[Any, ...] = (
             tuple(
@@ -1174,6 +1407,14 @@ class LoRARuntime(nn.Module):
             )
         return self.rows[:num_tokens]
 
+    def local_rows(self, sp_rows: Any) -> torch.Tensor | None:
+        """Return this rank's slice of active row marks for ``sp_rows``, or None if empty."""
+        if sp_rows.real_rows <= 0:
+            return None
+        return self.current_rows(sp_rows.num_tokens)[
+            sp_rows.start : sp_rows.start + sp_rows.real_rows
+        ]
+
     def bind_to_model(self, model: Any, tp_rank: int, tp_size: int) -> str:
         if self.weights_bound:
             return ""
@@ -1201,6 +1442,11 @@ class LoRARuntime(nn.Module):
                 persistent=False,
             )
 
+        ced_start = getattr(model, "ced_decoder_start", None)
+        model_can_sp = bool(getattr(model, "prefill_sp_min_rows", 1)) and (
+            self.first_non_sp_layer is None
+            or (ced_start is not None and int(ced_start) <= self.first_non_sp_layer)
+        )
         for lid in local_lids:
             raw = bundle.layers[lid]
             layer = model.layers[lid]
@@ -1210,6 +1456,9 @@ class LoRARuntime(nn.Module):
             ffn = getattr(layer, "ffn", None)
             if ffn is None:
                 ffn = getattr(layer, "mlp", None)
+            enable_sp_weights = model_can_sp and (
+                self.first_non_sp_layer is None or lid < self.first_non_sp_layer
+            )
             sharded = ShardedLayerLoRA.from_layer_modules(
                 raw,
                 scale=bundle.lora_scale,
@@ -1218,22 +1467,33 @@ class LoRARuntime(nn.Module):
                 tp_rank=tp_rank,
                 tp_size=tp_size,
                 device=device,
+                enable_sp_weights=enable_sp_weights,
             )
             self.sharded_layers[lid] = sharded
             if raw.has_attn_lora():
                 attn._dsv41_lora = sharded
                 attn._dsv41_lora_active = True
                 attn._dsv41_lora_runtime = self
+                wo_proj = getattr(attn, "_wo_projection_weights", None)
+                if (
+                    wo_proj is not None
+                    and sharded.sp_full_heads
+                    and sharded.has_sp_wo_b_lora
+                ):
+                    wo_proj._needs_sp_full_b_shards = True
             mlp = _resolve_layer_mlp(layer)
             if mlp is not None and raw.has_mlp_lora():
                 mlp._dsv41_lora = sharded
                 mlp._dsv41_lora_active = True
                 mlp._dsv41_lora_runtime = self
 
-        bf16_shapes, mxfp8_shapes, _ = self._collect_shapes()
+        bf16_shapes, mxfp8_shapes, _, bf16_down_shapes, _ = self._collect_shapes()
         max_r = 0
         max_sk = 1
         for k, r_total, _ in bf16_shapes:
+            max_r = max(max_r, r_total)
+            max_sk = max(max_sk, tilelang_lora.select_split_k(k, r_total, mxfp8=False))
+        for k, r_total in bf16_down_shapes:
             max_r = max(max_r, r_total)
             max_sk = max(max_sk, tilelang_lora.select_split_k(k, r_total, mxfp8=False))
         for k, r_total, _ in mxfp8_shapes:
@@ -1254,13 +1514,33 @@ class LoRARuntime(nn.Module):
 
     def _collect_shapes(
         self,
-    ) -> tuple[set[tuple[int, int, int]], set[tuple[int, int, int]], set[int]]:
+    ) -> tuple[
+        set[tuple[int, int, int]],
+        set[tuple[int, int, int]],
+        set[int],
+        set[tuple[int, int]],
+        set[tuple[int, int]],
+    ]:
         bf16_shapes: set[tuple[int, int, int]] = set()
         mxfp8_shapes: set[tuple[int, int, int]] = set()
         row_select_widths: set[int] = set()
+        bf16_down_shapes: set[tuple[int, int]] = set()
+        up_only_shapes: set[tuple[int, int]] = set()
         for sharded in self.sharded_layers.values():
-            sharded.collect_kernel_shapes(bf16_shapes, mxfp8_shapes, row_select_widths)
-        return bf16_shapes, mxfp8_shapes, row_select_widths
+            sharded.collect_kernel_shapes(
+                bf16_shapes,
+                mxfp8_shapes,
+                row_select_widths,
+                bf16_down_shapes,
+                up_only_shapes,
+            )
+        return (
+            bf16_shapes,
+            mxfp8_shapes,
+            row_select_widths,
+            bf16_down_shapes,
+            up_only_shapes,
+        )
 
     def reserve_profile_scratch(self, max_num_tokens: int | None = None) -> int:
         if not self.sharded_layers:
@@ -1277,11 +1557,19 @@ class LoRARuntime(nn.Module):
     def declare_kernels(self) -> None:
         if not self.sharded_layers:
             return
-        bf16_shapes, mxfp8_shapes, row_select_widths = self._collect_shapes()
+        (
+            bf16_shapes,
+            mxfp8_shapes,
+            row_select_widths,
+            bf16_down_shapes,
+            up_only_shapes,
+        ) = self._collect_shapes()
         tilelang_lora.declare_lora_kernels(
             bf16_lora_shapes=bf16_shapes,
             mxfp8_lora_shapes=mxfp8_shapes,
             row_select_widths=row_select_widths,
+            bf16_down_shapes=bf16_down_shapes,
+            up_only_shapes=up_only_shapes,
         )
 
 
@@ -1381,6 +1669,31 @@ def apply_bf16_lora_inplace(
     x_2d = x.reshape(-1, a.shape[0])
     out_2d = out.reshape(-1, b.shape[1])
     tilelang_lora.lora_bf16_add_inplace(x_2d, a, b, lora_rows, out_2d)
+    if out_2d.data_ptr() != out.data_ptr():
+        out.copy_(out_2d.view(orig_shape))
+    return out
+
+
+def apply_bf16_lora_down_reduce(
+    x: torch.Tensor,
+    a: torch.Tensor,
+    lora_rows: torch.Tensor,
+    *,
+    out: torch.Tensor | None = None,
+) -> torch.Tensor:
+    x_2d = x.reshape(-1, a.shape[0])
+    return tilelang_lora.lora_bf16_down_reduce(x_2d, a, lora_rows, out=out)
+
+
+def apply_bf16_lora_up_inplace(
+    mid: torch.Tensor,
+    b: torch.Tensor,
+    lora_rows: torch.Tensor,
+    out: torch.Tensor,
+) -> torch.Tensor:
+    orig_shape = out.shape
+    out_2d = out.reshape(-1, b.shape[1])
+    tilelang_lora.lora_up_bf16_add_inplace(mid, b, lora_rows, out_2d)
     if out_2d.data_ptr() != out.data_ptr():
         out.copy_(out_2d.view(orig_shape))
     return out
