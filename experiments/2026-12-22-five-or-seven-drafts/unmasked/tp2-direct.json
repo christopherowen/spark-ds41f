@@ -1,0 +1,18 @@
+{
+  "notes": "TP2 with 5 or 7 drafts, unmasked (VLLM_DS41_TRAINED_DRAFT_BLOCK=0), on candidate-88 r6.",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp2-direct.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-22-five-or-seven-drafts/unmasked/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-candidate-88-performance-r6",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "94a4216b91c1fb14cd49b5bbe801d83a4ff13744e0638d68a8355a1fec2beb46"
+      }
+    },
+    "environment": {
+      "VLLM_DS41_TRAINED_DRAFT_BLOCK": "0"
+    }
+  }
+}
