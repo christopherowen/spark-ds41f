@@ -6,14 +6,16 @@ have landed, and they load nothing while the tile's epilogue runs. This kernel c
 the same bits with a different schedule:
 
 - one CTA per SM stays resident and claims tiles from a shared counter;
-- a K step's copies are issued while the previous step's are still in flight, and the
-  previous stage is handed over once they land;
+- the producers never stop for a K step's copies: the stage is handed over when they
+  land (``cp.async.mbarrier.arrive``), so both stages can be loading at once;
 - the producers go straight on to the next tile while the 256 consumers alone run the
   epilogue of the last one.
 
 Two row buffers alternate by tile. A producer reaches tile i only after all 40 stages of
 tile i - 1 were granted, so every consumer has started i - 1 and is done with i - 2,
 whose buffer tile i overwrites.
+
+Two stages take 90 of the 99 KiB of shared memory a block may have; three do not fit.
 """
 
 import tilelang
@@ -27,6 +29,7 @@ from spark_ds41.tilelang.moe import (
     _WS_GATE_UP_PASS_CONFIGS,
     FP4_TMA_K,
 )
+from spark_ds41.tilelang.vocab import SHARED_MEMORY
 
 PRODUCERS, CONSUMERS = 128, 256
 
@@ -42,7 +45,7 @@ def gate_up_pipeline(
     K: int,
     topk: int = 6,
     num_sms: int = 48,
-    num_stages: int = 4,
+    num_stages: int = 2,
     swiglu_limit: float | None = None,
     prod_regs: int = 40,
     cons_regs: int = 232,
@@ -66,6 +69,12 @@ def gate_up_pipeline(
     half_copies = half_M * seg_per_row // PRODUCERS
     row_step = CONSUMERS // 64  # the epilogue takes two warps a row
     c_stride = slab_N + 8
+    shared_bytes = (
+        stages * (block_M * block_K + block_N * block_K // 2 + 4 * (block_M + block_N))
+        + 2 * half_M * c_stride
+        + 2 * (8 * block_M + 4)
+    )
+    assert shared_bytes + 2048 <= SHARED_MEMORY, f"{stages} stages need {shared_bytes} B"
     epilogue = (
         f"__tl_fused_swiglu_epilogue_smem_w<{half_M}, {row_step}, {has_limit}, {c_stride}>"
     )
@@ -111,7 +120,8 @@ def gate_up_pipeline(
             num_jobs = NumTiles[0] * n_blocks
 
             with T.sblock("pipeline"):
-                full = T.alloc_barrier([PRODUCERS] * stages)
+                # Two arrivals a producer: its copies have landed; its stores are visible.
+                full = T.alloc_barrier([2 * PRODUCERS] * stages)
                 empty = T.alloc_barrier([CONSUMERS] * stages)
                 prod_bar = T.alloc_barrier([PRODUCERS])
                 cons_bar = T.alloc_barrier([CONSUMERS])
@@ -149,6 +159,7 @@ def gate_up_pipeline(
                             # No tile left: hand the consumers the claim alone.
                             if started != 0:
                                 T.barrier_wait(empty[0], 1)
+                            T.barrier_arrive(full[0])
                             T.barrier_arrive(full[0])
                             done = 1
                         else:
@@ -242,7 +253,7 @@ def gate_up_pipeline(
                                             16,
                                             T.if_then_else(a_row[c] >= 0, 16, 0),
                                         )
-                                T.ptx_commit_group()
+                                T.cp_async_barrier_noinc(full[s])
                                 if ptx < block_M:
                                     SFA_shared[s, ptx, 0] = T.if_then_else(
                                         sfa_r >= 0, SFA[T.max(sfa_r, 0), ko], T.uint32(0)
@@ -260,12 +271,8 @@ def gate_up_pipeline(
                                         T.address_of(ExcData[0]),
                                         plane,
                                     )
-                                # The previous step's copies have landed: hand it over.
-                                if ko > 0:
-                                    T.ptx_wait_group(1)
-                                    T.barrier_arrive(full[(ko + stages - 1) % stages])
-                            T.ptx_wait_group(0)
-                            T.barrier_arrive(full[stages - 1])
+                                # Publishes the scale words, which plain stores wrote.
+                                T.barrier_arrive(full[s])
                             started = 1
                             buf = buf ^ 1
                 else:

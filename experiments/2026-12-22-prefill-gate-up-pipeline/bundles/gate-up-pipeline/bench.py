@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Gate/up of the routed experts at prefill chunk sizes: today's kernel against two others.
+"""Gate/up of the routed experts at prefill chunk sizes: today's kernel against others.
 
-- ``today``: ``moe_ws_gate_up_fused_96`` as the serving plan declares it (2 stages);
-- ``stages4``: the same kernel with four stages, so a deeper queue is told apart from
-  the new schedule;
-- ``pipeline``: gate_up_pipeline.py (resident workers, overlapped loads, 4 stages).
+- ``today``: ``moe_ws_gate_up_fused_96`` as the serving plan declares it;
+- ``pipeline``: gate_up_pipeline.py (resident workers, overlapped loads).
+
+``main`` also takes builders with today's signature, for tests of other variants.
 
 TP4 rank shapes: 384 experts, hidden 5,120, 1,152 gate/up rows, six experts a token,
 with a skewed expert popularity so many experts end in a part-filled tile. All arms get
@@ -18,11 +18,13 @@ from the lines by hand (README.md).
 
 import json
 import os
+import re
 import shutil
 import statistics
 import subprocess
 import sys
 import time
+from functools import partial
 from pathlib import Path
 
 import torch
@@ -70,15 +72,15 @@ def report_code(since):
         if cubin.stat().st_mtime < since:
             continue
         sass = subprocess.run([tool, "-sass", str(cubin)], capture_output=True, text=True).stdout
-        for name in ("gate_up_pipeline_96", "ws_gate_up_96"):
-            if name in sass:
+        for name in sorted(set(re.findall(r"Function\s*:\s*(\S+)", sass))):
+            if "gate_up" in name:
                 print(json.dumps({"case": "code", "kernel": name,
                                   "spill_loads": sass.count("LDL"),
                                   "spill_stores": sass.count("STL"),
                                   "lines": sass.count("\n")}), flush=True)
 
 
-def main() -> int:
+def main(variants=None) -> int:
     torch.cuda.set_device(0)
     began = time.time()
     gen = torch.Generator(device=DEVICE).manual_seed(88)
@@ -95,10 +97,12 @@ def main() -> int:
         assert function.__name__ == "moe_ws_gate_up_fused_96", function
         # Only what this test launches is compiled, not the whole plan.
         prepare.declare(lambda: _calls(dispatch.kernels()), bind=dispatch.bind)
-        today = function(*args, **kwargs)
-        stages4 = function(*args, **{**kwargs, "num_stages": 4})
+        kernels = {
+            name: build(*args, **kwargs)
+            for name, build in {"today": function, **(variants or {})}.items()
+        }
         pipeline = gate_up_pipeline(
-            2 * INTER, HIDDEN, topk=TOPK, num_sms=sms, num_stages=4, swiglu_limit=10.0
+            2 * INTER, HIDDEN, topk=TOPK, num_sms=sms, swiglu_limit=10.0
         )
         report_code(began)
         packed, exps = gate_up_weights(gen)
@@ -129,8 +133,7 @@ def main() -> int:
                 pipeline(*common, layout["num_tiles"], counter)
 
             arms = {
-                "today": lambda: today(*common),
-                "stages4": lambda: stages4(*common),
+                **{name: partial(kernel, *common) for name, kernel in kernels.items()},
                 "pipeline": run_pipeline,
             }
 

@@ -15,7 +15,9 @@ Today's kernel (`moe_ws_gate_up_fused_96`) launches one CTA per 96-row, 384-colu
 
 ## Change
 
-`gate_up_pipeline.py` keeps one CTA resident on each SM. It claims tiles from a shared counter, has two K steps of activation copies in flight across four stages, and starts loading the next tile while the last one's epilogue runs. The epilogue moves from all 384 threads to the 256 consumers.
+`gate_up_pipeline.py` keeps one CTA resident on each SM. It claims tiles from a shared counter and starts loading the next tile while the last one's epilogue runs. A stage is handed over by the hardware when its copies land, so the producers never stop to wait and both stages can be loading at once. The epilogue moves from all 384 threads to the 256 consumers.
+
+It keeps today's two stages. A third would need 128 KiB of shared memory, and a block may have 99 KiB.
 
 Production code is untouched: the bundle mounts the kernel into the r4 image.
 
@@ -23,16 +25,12 @@ Production code is untouched: the bundle mounts the kernel into the r4 image.
 
 | Arm | What it is |
 |---|---|
-| `today` | the kernel the serving plan declares, two stages |
-| `stages4` | the same kernel with four stages |
-| `pipeline` | the new schedule, four stages |
-
-`stages4` shows whether a deeper queue is enough on its own. It would be a one-argument change.
+| `today` | the kernel the serving plan declares |
+| `pipeline` | the new schedule |
 
 ## Risks
 
 - **The gain may be zero.** By our estimate this pass already reads memory near the attainable rate. Overlap only recovers time in which memory sits idle, which we put at 4 to 7%.
-- Four stages take about 170 KB of shared memory an SM.
 - The producers keep the 40 registers they have today and now hold the tile state too. The script counts spill instructions if the image has `cuobjdump`.
 - Tiles are claimed in plain order, without today's swizzle over three-tile panels. This can change how often the L2 is hit.
 - In serving, the shared experts overlap this pass. A resident kernel holds its SMs until the end, so a win here still needs a serving run.
@@ -41,4 +39,4 @@ Production code is untouched: the bundle mounts the kernel into the r4 image.
 
 `kernel.json` runs the bundle on dgx1 and dgx4. It needs no build.
 
-**Pass:** every run writes the same bytes as `today`, and `pipeline` or `stages4` is at least 10% faster at 18,432 rows on both nodes. That is worth about 2% of prefill. Otherwise drop it.
+**Pass:** every run writes the same bytes as `today`, and `pipeline` is at least 10% faster at 18,432 rows on both nodes. That is worth about 2% of prefill. Otherwise drop it.
