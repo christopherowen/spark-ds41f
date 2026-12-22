@@ -341,6 +341,41 @@ class _SyntheticDiskEngram(nn.Module):
         return state + delta[:, None, None]
 
 
+class _SyntheticResidentEngram(nn.Module):
+    """In-memory Engram stand-in: like the lookup kernel, rows past the count are zero."""
+
+    supports_fused_post = False
+
+    def __init__(self, layer_id: int, layer_hash_index: int, max_tokens: int, device):
+        super().__init__()
+        self.layer_id = layer_id
+        self.layer_hash_index = layer_hash_index
+        self.embed_tokens = SimpleNamespace(
+            table_memory="device",
+            hashes=None,
+            num_tokens=None,
+        )
+        self.staged_rows = torch.zeros((max_tokens, 24), dtype=torch.float32, device=device)
+        self.lookups: list[tuple[int, int]] = []
+
+    def prepare_embeddings(self, hash_ids):
+        rows = hash_ids.shape[0]
+        # The planes are shared, so the lookup trusts the shared count as it stands.
+        assert hash_ids.data_ptr() == self.embed_tokens.hashes.data_ptr()
+        count = int(self.embed_tokens.num_tokens[0])
+        self.lookups.append((rows, count))
+        live = torch.arange(rows, device=hash_ids.device)[:, None] < count
+        self.staged_rows[:rows].copy_(torch.where(live, hash_ids.float() * 0.001, 0.0))
+
+    def forward(self, hidden_states, hash_ids, token_mask=None, sp_rows=None):
+        del token_mask
+        rows = self.staged_rows[: hash_ids.shape[0]]
+        if sp_rows is not None:
+            rows = sp_rows.local_slice(rows)
+        delta = rows.mean(dim=-1).to(hidden_states.dtype)
+        return hidden_states + delta[:, None, None]
+
+
 class _SyntheticAttention(nn.Module):
     def __init__(
         self,
@@ -576,6 +611,7 @@ def _build_synthetic_model(
     ced_decoder_start: int = 20,
     aux_layers: tuple[int, ...] = (36, 37, 38),
     with_engram: bool = True,
+    resident_engram: bool = False,
     with_sink: bool = True,
     with_glp: bool = False,
     sp_min_rows: int = 0,
@@ -634,7 +670,10 @@ def _build_synthetic_model(
         engram = None
         if with_engram and idx in (1, 14):
             h_idx = 0 if idx == 1 else 1
-            engram = _SyntheticDiskEngram(idx, h_idx, max_tokens, device)
+            engram_cls = (
+                _SyntheticResidentEngram if resident_engram else _SyntheticDiskEngram
+            )
+            engram = engram_cls(idx, h_idx, max_tokens, device)
             engram.embed_tokens.hashes = planes[h_idx]
             engram.embed_tokens.num_tokens = engram_hash.num_tokens
             engram_by_layer[idx] = engram
@@ -692,7 +731,7 @@ def _build_synthetic_model(
     model.layers = layers
     model.prefill_sp_min_rows = sp_min_rows
     model.prefill_sp_unreduced = sp_unreduced
-    model.disk_engram = with_engram
+    model.disk_engram = with_engram and not resident_engram
     model.engram_hash = engram_hash
     model.prepared_engram_hashes = planes.permute(1, 0, 2)
     model.embed_input_ids = _embed
@@ -849,6 +888,45 @@ def test_five_segment_forward_bit_identical_with_intervening_decodes_and_buffer_
     # Every disk Engram FIFO is completely drained (zero leaked entries).
     for e in seg_h.engram_by_layer.values():
         assert e.fifo == []
+
+
+def test_resident_engram_rows_survive_a_decode_between_segments(monkeypatch):
+    """Resuming at layer 14 looks up every prefill row, not the decode step's count."""
+    # The query starts come from the forward context, which this harness has none of;
+    # the synthetic hash ignores them.
+    monkeypatch.setattr(
+        native, "_resolve_engram_query_start_loc", lambda *_args: (None, None)
+    )
+    tokens = 12
+    ids = torch.arange(10, 10 + tokens, dtype=torch.int32)
+    positions = torch.arange(100, 100 + tokens, dtype=torch.int64)
+
+    def build():
+        return _build_synthetic_model(
+            monkeypatch, with_engram=True, resident_engram=True, with_sink=False
+        )
+
+    ref_h = build()
+    ref_out, ref_aux = ref_h.model(ids, positions, None)
+    ref_rows = ref_h.engram_by_layer[14].staged_rows[:tokens].clone()
+    assert bool((ref_rows != 0).all())
+
+    seg_h = build()
+    layer_14 = seg_h.engram_by_layer[14]
+    seg_out = seg_aux = None
+    for bounds, is_final in (((0, 14), False), ((14, 20), False), ((20, 40), True)):
+        seg_h.model.set_prefill_layer_segment("req-resident", bounds, is_final=is_final)
+        seg_out, seg_aux = seg_h.model(ids, positions, None)
+        if bounds[0] == 14:
+            assert layer_14.lookups[-1] == (tokens, tokens)
+            assert torch.equal(layer_14.staged_rows[:tokens], ref_rows)
+        if not is_final:
+            _run_intervening_decode(seg_h, decode_tokens=4)
+            assert int(seg_h.model.engram_hash.num_tokens[0]) == 4
+
+    assert torch.equal(seg_out, ref_out)
+    for actual, expected in zip(seg_aux, ref_aux, strict=True):
+        assert torch.equal(actual, expected)
 
 
 # ---------------------------------------------------------------------------
