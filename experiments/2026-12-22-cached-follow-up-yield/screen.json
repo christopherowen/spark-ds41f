@@ -1,0 +1,27 @@
+{
+  "experiment": "experiments/2026-12-22-cached-follow-up-yield",
+  "run": "cached-follow-up-yield-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "suite": [
+        "screen"
+      ],
+      "fail_on_suite_error": true,
+      "arms": [
+        {
+          "config": "experiments/2026-12-22-candidate-88-performance/tp4-dev.json",
+          "label": "control"
+        },
+        {
+          "config": "tp4-dev.json",
+          "label": "cached-follow-up"
+        },
+        {
+          "config": "tp4-dev.json",
+          "label": "cached-follow-up-again"
+        }
+      ]
+    }
+  ]
+}

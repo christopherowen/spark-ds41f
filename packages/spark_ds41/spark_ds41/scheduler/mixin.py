@@ -275,6 +275,34 @@ class SparkSchedulerMixin:
         )
         return is_encoder_only, segments
 
+    def _spark_waiting_computed_tokens(self, req: Request) -> int:
+        """The prompt tokens a waiting request will not prefill: those it has
+        computed, or its prefix-cache hit on this node's GPU.
+
+        A KV connector can only lengthen the hit, so the local one is a safe
+        lower bound beside it. The probe takes no blocks, and each request is
+        looked up once a step.
+        """
+        if req.num_computed_tokens:
+            return req.num_computed_tokens
+        manager = getattr(self, "kv_cache_manager", None)
+        if manager is None or getattr(manager, "boundary_checkpoints", None) is not None:
+            return 0
+        step = getattr(self, "current_step", None)
+        memo_step, memo = getattr(self, "_spark_waiting_hits", (None, None))
+        if memo is None or step is None or memo_step != step:
+            memo = {}
+            self._spark_waiting_hits = (step, memo)
+        hit = memo.get(req.request_id)
+        if hit is None:
+            hit = manager.get_num_cached_tokens(req)
+            # Tokens admission replays that the coordinator has not taken off.
+            replay = getattr(self, "prefix_replay_tokens", 0) - getattr(
+                getattr(manager, "coordinator", None), "prefix_replay_tokens", 0
+            )
+            hit = memo[req.request_id] = max(0, hit - max(0, replay))
+        return hit
+
     def _spark_has_runnable_non_paused(self, paused: _PausedPrefill) -> bool:
         """Whether a decode or short (``< min_tokens``) prefill can run while
         ``paused`` stays parked on GPU."""
@@ -307,14 +335,6 @@ class SparkSchedulerMixin:
         if not unpaused or num_active >= max_active:
             return False
 
-        lookup = getattr(self, "connector", None) is None and (
-            getattr(
-                getattr(self, "kv_cache_manager", None),
-                "boundary_checkpoints",
-                None,
-            )
-            is None
-        )
         checked = 0
         queues = (
             getattr(self, "kv_holding_waiting", ()),
@@ -335,9 +355,7 @@ class SparkSchedulerMixin:
                     req, "drop_stale_output", False
                 ):
                     continue
-                computed = req.num_computed_tokens
-                if computed == 0 and lookup and hasattr(self, "kv_cache_manager"):
-                    computed = self.kv_cache_manager.get_computed_blocks(req)[1]
+                computed = self._spark_waiting_computed_tokens(req)
                 remaining = req.num_tokens - computed
                 if 0 < remaining < min_tokens:
                     return True
@@ -364,14 +382,6 @@ class SparkSchedulerMixin:
         )
         if not unpaused or num_active >= max_active:
             return False
-        lookup = getattr(self, "connector", None) is None and (
-            getattr(
-                getattr(self, "kv_cache_manager", None),
-                "boundary_checkpoints",
-                None,
-            )
-            is None
-        )
         checked = 0
         for queue in (
             getattr(self, "kv_holding_waiting", ()),
@@ -391,9 +401,7 @@ class SparkSchedulerMixin:
                     req, "drop_stale_output", False
                 ):
                     continue
-                computed = req.num_computed_tokens
-                if computed == 0 and lookup and hasattr(self, "kv_cache_manager"):
-                    computed = self.kv_cache_manager.get_computed_blocks(req)[1]
+                computed = self._spark_waiting_computed_tokens(req)
                 if req.num_tokens - computed >= min_tokens:
                     return True
         return False
@@ -440,14 +448,6 @@ class SparkSchedulerMixin:
         )
         if not unpaused or num_active >= max_active:
             return False
-        lookup = getattr(self, "connector", None) is None and (
-            getattr(
-                getattr(self, "kv_cache_manager", None),
-                "boundary_checkpoints",
-                None,
-            )
-            is None
-        )
         checked = 0
         for queue in (
             getattr(self, "kv_holding_waiting", ()),
@@ -467,9 +467,7 @@ class SparkSchedulerMixin:
                     req, "drop_stale_output", False
                 ):
                     continue
-                computed = req.num_computed_tokens
-                if computed == 0 and lookup and hasattr(self, "kv_cache_manager"):
-                    computed = self.kv_cache_manager.get_computed_blocks(req)[1]
+                computed = self._spark_waiting_computed_tokens(req)
                 if 0 < req.num_tokens - computed < min_tokens:
                     return True
         return False
@@ -922,10 +920,6 @@ class SparkSchedulerMixin:
         prefills within one chunk (after its prefix-cache hit)."""
         from vllm.v1.request import RequestStatus
 
-        lookup = getattr(self, "connector", None) is None and (
-            getattr(getattr(self, "kv_cache_manager", None), "boundary_checkpoints", None)
-            is None
-        )
         checked = 0
         queues = (
             getattr(self, "skipped_waiting", ()),
@@ -938,11 +932,13 @@ class SparkSchedulerMixin:
                 checked += 1
                 if req.status not in (RequestStatus.WAITING, RequestStatus.PREEMPTED):
                     continue
-                computed = req.num_computed_tokens
-                if computed == 0 and lookup and hasattr(self, "kv_cache_manager"):
-                    computed = self.kv_cache_manager.get_computed_blocks(req)[1]
+                # A prompt that fits in one chunk needs no cache lookup.
                 if self._prefill_finishes_in_chunk(
-                    computed, req.num_tokens, num_runnable_decodes
+                    req.num_computed_tokens, req.num_tokens, num_runnable_decodes
+                ) or self._prefill_finishes_in_chunk(
+                    self._spark_waiting_computed_tokens(req),
+                    req.num_tokens,
+                    num_runnable_decodes,
                 ):
                     return True
         return False
