@@ -740,6 +740,23 @@ class LiteKernelReferenceAndIsolationTest(unittest.TestCase):
             self._verify_one_near_tie_draft(history, 10, dead_row_cut=cut), ([200], 1)
         )
 
+    def test_long_tool_payload_and_reasoning_stay_guarded(self) -> None:
+        from spark_ds41.sampling.lite_greedy import (
+            DEFAULT_DSML_TOKEN_ID,
+            DEFAULT_THINK_END_ID,
+            DEFAULT_THINK_START_ID,
+        )
+
+        # The marker is the first generated token, 3,000 tokens before the draft.
+        prompt, payload = [5] * 10, list(range(1000, 4000))
+        for marker, relaxed in (
+            (DEFAULT_DSML_TOKEN_ID, False),
+            (DEFAULT_THINK_START_ID, False),
+            (DEFAULT_THINK_END_ID, True),
+        ):
+            tokens, _ = self._verify_one_near_tie_draft([*prompt, marker, *payload], 10)
+            self.assertEqual(tokens, [201, 200] if relaxed else [200])
+
     def test_coupled_temperature_does_not_outlive_its_request(self) -> None:
         if not HAS_VLLM:
             self.skipTest("requires vLLM")

@@ -31,7 +31,9 @@ _PASS = {tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True}
 _DTYPES = {torch.int32: "int32", torch.int64: "int64"}
 _NO_INDEX = 0x7FFFFFFF
 _BIGRAM_REPEAT_WINDOW = 32
-_MAX_SCAN_WINDOW = 2048
+# Prompt tokens scanned for an open <think> or DSML block, on top of every token
+# generated since: a tool call's payload carries no marker of its own.
+_PROMPT_SCAN_WINDOW = 2048
 DEFAULT_THINK_START_ID = 128798
 DEFAULT_THINK_END_ID = 128799
 DEFAULT_DSML_TOKEN_ID = 128825
@@ -97,7 +99,9 @@ def lite_greedy_verify_reference(
         slot = int(idx_mapping[req].item())
         is_lite = int(lite_marks[slot].item()) != 0
         hist_len = max(int(total_lens[slot].item()), 0)
-        scan_start = max(0, hist_len - _MAX_SCAN_WINDOW)
+        scan_start = max(
+            0, min(int(prefill_len[slot].item()), hist_len) - _PROMPT_SCAN_WINDOW
+        )
         hist = [int(x) for x in all_token_ids[slot, scan_start:hist_len].tolist()]
 
         last_think_start = -1
@@ -328,16 +332,18 @@ def lite_greedy_rejection_kernel(
             state_slot = idx_mapping[req]
             is_lite = lite_marks[state_slot] != 0
             hist_len = T.max(total_lens[state_slot], 0)
-            scan_start = T.max(0, hist_len - _MAX_SCAN_WINDOW)
+            scan_start = T.max(
+                0, T.min(prefill_len[state_slot], hist_len) - _PROMPT_SCAN_WINDOW
+            )
             scan_count = hist_len - scan_start
 
-            # 1. Parallel warp scan of up to 2,048 tail history tokens for <think>,
-            # </think>, and DSML tool-call markers.
+            # 1. Parallel warp scan of the prompt's tail and everything generated since
+            # for <think>, </think>, and DSML tool-call markers.
             local_ts = T.alloc_var(T.int32, init=-1)
             local_te = T.alloc_var(T.int32, init=-1)
             local_dsml = T.alloc_var(T.int32, init=-1)
             if is_lite:
-                for step_h in T.serial(T.ceildiv(_MAX_SCAN_WINDOW, 32)):
+                for step_h in T.serial(T.ceildiv(scan_count, 32)):
                     off = step_h * 32 + tx
                     if off < scan_count:
                         tok = all_token_ids[state_slot, scan_start + off]
