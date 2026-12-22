@@ -2317,11 +2317,29 @@ def test_post_prefill_cache_flush_only_in_sample_tokens_not_last_pp_execute_mode
 
     # Flush trigger must guard on eager NONE mode + large prefill or encoder inputs.
     assert "batch_desc.cg_mode == CUDAGraphMode.NONE" in exec_src
-    assert "input_batch.num_tokens_after_padding > max_cg_tokens" in exec_src
+    assert "self._spark_post_prefill_flush_due(" in exec_src
     # Last-PP flush lives at the end of sample_tokens(), not between PP return and layer_progress.reply().
     assert "reclaim_uma_memory" in samp_src
     after_pp = exec_src.split("return relayed", 1)[1]
     assert "reclaim_uma_memory" not in after_pp
+
+
+def test_post_prefill_flush_waits_for_the_last_chunk_of_a_large_prefill():
+    runner = GPUModelRunner.__new__(GPUModelRunner)
+
+    def step(computed, scheduled, prompt):
+        state = SimpleNamespace(
+            num_computed_prefill_tokens_np=np.array([computed]),
+            num_scheduled_tokens=np.array([scheduled], dtype=np.int32),
+            prefill_len_np=np.array([prompt]),
+        )
+        return runner._spark_post_prefill_flush_due(state, scheduled, 192)
+
+    prompt, chunk = 131072, 18432
+    due = [step(c, min(chunk, prompt - c), prompt) for c in range(0, prompt, chunk)]
+    assert due == [False] * 7 + [True]  # the last chunk is only 2,048 tokens
+    assert step(0, 2048, 2048) is False  # an agent turn; the peak was reset
+    assert step(0, 8192, 8192) is True
 
 
 def test_set_dummy_context_with_padded_num_reqs():

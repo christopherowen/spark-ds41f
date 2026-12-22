@@ -332,6 +332,28 @@ class SparkModelRunnerMixin:
         if callable(clear_fn):
             clear_fn(req_ids)
 
+    # Smaller prefills leave too little cached to be worth a stall.
+    _POST_PREFILL_FLUSH_MIN_TOKENS = 4096
+    _prefill_peak_tokens = 0
+
+    def _spark_post_prefill_flush_due(
+        self, state: Any, num_tokens: int, min_tokens: int
+    ) -> bool:
+        """Whether this eager prefill step should release the allocator cache.
+
+        A prompt's next chunk reuses the cached blocks, so wait for its last
+        chunk, then judge by the largest step since the previous flush."""
+        self._prefill_peak_tokens = max(self._prefill_peak_tokens, num_tokens)
+        if state is not None and bool(
+            (
+                state.num_computed_prefill_tokens_np + state.num_scheduled_tokens
+                < state.prefill_len_np
+            ).any()
+        ):
+            return False
+        peak, self._prefill_peak_tokens = self._prefill_peak_tokens, 0
+        return peak > max(min_tokens, self._POST_PREFILL_FLUSH_MIN_TOKENS)
+
     def _spark_begin_prefill_layer_segment(
         self, scheduler_output: SchedulerOutput
     ) -> bool:
