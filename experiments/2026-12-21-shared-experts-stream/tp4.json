@@ -1,0 +1,19 @@
+{
+  "notes": "Per-device cached high-priority shared_experts overlap stream candidate on tp4-ring over spark-ds41f-1221.",
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp4-ring"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-21-shared-experts-stream/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-shared-experts-stream-r2",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "dcfebbe6b88a553ca85ea12f7a6617a421106a860ccfb212e6a1705cd48722e4",
+        "local.spark-ds41f.vllm.tree": "93a72cf82b90f0e4df0abf4dd8ec16af661f3008",
+        "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
+        "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b"
+      }
+    }
+  }
+}
