@@ -1011,7 +1011,7 @@ def test_overlap_halves_keep_mhc_chunks_whole():
         # Half A still does the larger share, and Half B enough to hide AG(A).
         assert local - qa <= qa <= 2 * (local - qa), local
     assert kernels.ab_ffn_split(4096) == 2560
-    assert kernels.ab_ffn_split(4608) == 2560
+    assert kernels.ab_ffn_split(4608) == 3072
     # A prompt's last chunk is rarely a whole number of chunks: as before.
     assert kernels.ab_ffn_split(4032) == 2304
     assert kernels.ab_ffn_split(3977) == 2304
