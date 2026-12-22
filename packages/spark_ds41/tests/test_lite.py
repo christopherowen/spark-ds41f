@@ -710,6 +710,33 @@ class LiteKernelReferenceAndIsolationTest(unittest.TestCase):
         self.assertTrue(torch.equal(ids_case0, orig_ids))
         self.assertTrue(torch.equal(w_case0, orig_w))
 
+    def test_coupled_temperature_does_not_outlive_its_request(self) -> None:
+        if not HAS_VLLM:
+            self.skipTest("requires vLLM")
+        from spark_ds41.spec_decode.dspark import DSparkSpeculator
+
+        spec = object.__new__(DSparkSpeculator)
+        spec.draft_logits = None
+        spec._coupled_temperature = torch.zeros(2)
+        spec._has_coupled_temp = False
+        spec._lite_slot_mask = None
+        # Slot 0 samples with top_p; slot 1 has a temperature but is not in the step.
+        temps = np.array([0.8, 0.7], dtype=np.float32)
+        sampler = SimpleNamespace(
+            use_fp64_gumbel=False,
+            sampling_states=SimpleNamespace(
+                temperature=SimpleNamespace(gpu=torch.from_numpy(temps), np=temps)
+            ),
+            needs_full_vocab_logits_processing=np.array([True, False]),
+            get_logprobs_dims=lambda idx_np: None,
+        )
+        step = lambda slot: SimpleNamespace(idx_mapping_np=np.array([slot]))  # noqa: E731
+        spec._update_coupled_temperature(step(0), sampler)
+        # Slot 1 now goes to a greedy request: it must draft greedily.
+        temps[1] = 0.0
+        spec._update_coupled_temperature(step(1), sampler)
+        self.assertEqual(spec._coupled_temperature.tolist(), [0.0, 0.0])
+
     def test_lite_dead_rows_alone_declare_the_dead_row_kernels(self) -> None:
         if not HAS_VLLM:
             self.skipTest("requires vLLM")

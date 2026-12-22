@@ -924,9 +924,10 @@ class DSparkSpeculator(DFlashSpeculator):
             else:
                 host_np = np.empty(cap, dtype=np.float32)
 
-            host_np[:n] = src_np[:n]
-            if n < cap:
-                host_np[n:] = 0.0
+            # Only this batch's slots: _has_coupled_temp describes them alone, so a
+            # temperature left in another slot would outlive its request.
+            host_np.fill(0.0)
+            host_np[idx_np] = src_np[idx_np]
             if has_ctrl and idx_np is not None and ctrl_flags is not None:
                 host_np[idx_np[ctrl_flags[idx_np]]] = 0.0
             if gc_scale is not None and idx_np is not None and lite_mask is not None:
