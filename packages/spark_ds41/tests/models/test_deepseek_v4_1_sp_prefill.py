@@ -1667,6 +1667,111 @@ def test_engram_sp_forward_bit_identical_blocked_and_replicated(
                 )
 
 
+@pytest.mark.parametrize("tokens", [16, 13])
+def test_engram_takes_the_bands_before_its_collectives_reuse_their_memory(
+    monkeypatch, tokens
+):
+    """The previous layer's column bands lie in DirectMesh's exchange arena. With
+    the table in memory (six to eight ranks) Engram's all-reduce and row exchange
+    are staged in the same arena, so the bands must be summed first, and no rank
+    may start the all-reduce before every rank has summed its own."""
+    pytest.importorskip("tilelang")
+    from spark_ds41.model import engram as engram_ops
+    from spark_ds41.tilelang import engram as tl_engram
+    from spark_ds41.tilelang import mhc as tl_mhc
+    from spark_ds41.tilelang.collectives import RankOrderParts
+
+    world, bands, band_width, block_cols, streams = 8, 2, 4, 3, 2
+    layout = sp_prefill.SPRows(tokens, world, 6)  # one pad row at 13 tokens
+    local, real = layout.local_rows, layout.real_rows
+    gen = torch.Generator().manual_seed(tokens)
+    arena = torch.randn(
+        (bands, world, local, band_width), generator=gen, dtype=torch.bfloat16
+    )
+    expected = RankOrderParts(arena.clone()).sum()
+    events = []
+
+    def collective(name, result):
+        # This rank's staging and the peers' writes both land on the bands.
+        events.append(name)
+        arena.fill_(float("nan"))
+        return result
+
+    def exchange_async(send_off, recv_off, peer_bytes, peer_stride, stream=None):
+        assert not arena.isnan().any()
+        events.append(f"signal, {peer_bytes} bytes")
+        return lambda stream=None: events.append("wait for every rank")
+
+    mesh = SimpleNamespace(exchange_arena_base=4096, exchange_async=exchange_async)
+    monkeypatch.setattr(sp_prefill, "_tp_direct_mesh", lambda: mesh)
+    monkeypatch.setattr(sp_prefill, "_tp_pynccl_comm", lambda: None)
+    monkeypatch.setattr(sp_prefill, "_tp_roce_comm", lambda: None)
+    monkeypatch.setattr(
+        engram_ops,
+        "tensor_model_parallel_all_reduce",
+        lambda x: collective("all-reduce", x),
+    )
+    monkeypatch.setattr(
+        sp_prefill,
+        "tensor_model_parallel_all_to_all_rows",
+        lambda x, rows: collective(
+            "row exchange", x.new_zeros((world, rows, *x.shape[1:]))
+        ),
+    )
+
+    gated, padded = [], []
+
+    def post_gate_blocked(previous, *args):
+        gated.append(previous.clone())
+
+    def mhc_post(previous, *args):
+        padded.append(previous.clone())
+
+    monkeypatch.setattr(tl_engram, "engram_post_gate_blocked", post_gate_blocked)
+    monkeypatch.setattr(tl_mhc, "_mhc_post", mhc_post)
+
+    class _WKV(engram_ops._PaddedColumnParallelLinear):
+        def __init__(self):
+            nn.Module.__init__(self)
+            self.output_size_per_partition = block_cols
+
+        def local_product(self, input_, out=None):
+            return out.zero_()
+
+    engram = SimpleNamespace(
+        embed_tokens=SimpleNamespace(table_memory="device", columns=None),
+        staged_rows=torch.zeros((tokens, 6), dtype=torch.bfloat16),
+        wkv=_WKV(),
+        l2_prefetch_after_projection=None,
+        norm_weights=None,
+        eps=1e-6,
+        hc_mult=streams,
+    )
+    engram_ops.Engram.forward(
+        engram,
+        torch.zeros((local, streams, bands * band_width), dtype=torch.bfloat16),
+        torch.zeros((tokens, 24), dtype=torch.int64),
+        sp_rows=layout,
+        previous_output=RankOrderParts(
+            arena, finish_tail=lambda: events.append("last band")
+        ),
+        post_mix=torch.zeros((local, streams)),
+        res_mix=torch.zeros((local, streams, streams)),
+    )
+
+    assert events == [
+        "last band",
+        "signal, 0 bytes",
+        "wait for every rank",
+        "all-reduce",
+        "row exchange",
+    ]
+    assert len(gated) == 1 and gated[0].shape[0] == real
+    assert len(padded) == (real < local)
+    taken = torch.cat((*gated, *padded))
+    assert torch.equal(taken.view(torch.int16), expected.view(torch.int16))
+
+
 @pytest.mark.parametrize("world", [3, 4, 5])
 @pytest.mark.parametrize("tokens", [9, 7, 5])
 def test_interleaved_sp_rows_matches_interleaved_rows_slice(

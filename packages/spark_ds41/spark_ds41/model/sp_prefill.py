@@ -100,6 +100,14 @@ projected into the buffers; the pad rows of the last rank's block are zeroed.
 The MoE combine (shared expert folded in) is that projection: it writes each
 rank's block straight into its slot, the other ranks' first, and the exchange of
 each slice runs under the combine of this rank's block and of the next slice.
+
+A column-banded MoE exchange (``project_exchange_banded``) goes further and leaves
+the parts in DirectMesh's exchange arena. That memory is only lent: the next
+reduce-scatter, all-reduce or exchange on the mesh is staged there too, and a
+peer's lands by RDMA without asking. The layer after it must therefore read the
+parts before any rank starts such a collective. mHC does (its first collective is
+an all-gather, which has its own arena and needs every rank's rows). A consumer
+that starts with one of the others calls ``release_bands`` first.
 """
 
 from collections.abc import Callable, Iterator, Mapping
@@ -784,6 +792,23 @@ class SPRows:
             # send and parts are freed only after this wait, on this stream.
             main.wait_stream(side)
         return parts
+
+    def release_bands(self, parts) -> torch.Tensor:
+        """The sum of column-banded ``parts``, once every rank has taken its own.
+
+        For a consumer whose next collective uses the exchange arena the parts lie
+        in (see "Unreduced results"). The sum is queued before the zero-byte
+        exchange, whose flag from a peer says that peer's sum is done. No rank
+        passes the wait before every rank has read its parts, so neither this
+        rank's staging nor a peer's RDMA write can land on parts still to be read.
+        Every rank of the step must call it, as with any collective.
+        """
+        total = parts.sum()
+        mesh = _tp_direct_mesh()
+        if mesh is not None:
+            base = mesh.exchange_arena_base
+            mesh.exchange_async(base, base, 0, 0)()
+        return total
 
     def can_project_exchange_banded(
         self, bands: int, hidden: int, dtype: torch.dtype
