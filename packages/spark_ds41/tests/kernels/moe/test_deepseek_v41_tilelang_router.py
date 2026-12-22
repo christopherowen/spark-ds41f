@@ -190,6 +190,25 @@ def test_gate_router_matches_the_gate_then_the_router(
     assert torch.equal(weights.view(torch.int32), expected[0].view(torch.int32))
 
 
+def test_gate_router_keeps_its_gate_unpacked(plain_scratch):
+    """Loading leaves a routed gate in BF16. A gate without a router was never packed,
+    so only one that has its router shows this."""
+    gate = _Gate(384)
+    loaded = gate.weight.detach().clone()
+    tilelang_router.TileLangGateRouter(
+        gate=gate,
+        top_k=6,
+        global_num_experts=384,
+        e_score_correction_bias=torch.zeros(384, device="cuda"),
+        renormalize=True,
+        routed_scaling_factor=SCALE,
+        scoring_func="sqrtsoftplus",
+    )
+    gate.quant_method.process_weights_after_loading(gate)
+    assert not hasattr(gate, "packed_bf16_exponent_base")
+    assert torch.equal(gate.weight, loaded)
+
+
 def test_gate_router_routes_image_tokens(plain_scratch):
     gate = _Gate(384, seed=3)
     generator = torch.Generator(device="cuda").manual_seed(5)
