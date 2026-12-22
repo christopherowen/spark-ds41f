@@ -1,0 +1,22 @@
+{
+  "experiment": "experiments/2026-12-23-glp-l1-30",
+  "run": "glp-l1-30-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "bench": false,
+      "arms": [
+        {"config": "experiments/2026-12-23-glp-l1-30/l39/tp4.json", "label": "l39-a075"},
+        {"config": "experiments/2026-12-23-glp-l1-30/a075/tp4.json", "label": "l30-a075"},
+        {"config": "experiments/2026-12-22-candidate-88-performance/tp4-dev.json", "label": "l30-a100"},
+        {"config": "experiments/2026-12-23-glp-l1-30/a125/tp4.json", "label": "l30-a125"},
+        {"config": "experiments/2026-12-22-candidate-88-performance/tp4-dev.json", "label": "l30-a100-again"}
+      ],
+      "extras": [
+        ["glp_check.py", [], "glp-check"],
+        ["experiments/2026-10-28-glp-dual-serving/dual_probe.py", [], "dual-probe"],
+        ["experiments/2026-10-28-glp-dual-serving/advbench.py", [], "advbench"]
+      ]
+    }
+  ]
+}
