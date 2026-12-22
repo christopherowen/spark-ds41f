@@ -20,21 +20,30 @@ _AB_SCRATCH: dict[int, dict[str, torch.Tensor | int]] = {}
 _AB_EVENTS: dict[int, torch.cuda.Event] = {}
 _AB_BG_STREAMS: dict[int, torch.cuda.Stream] = {}
 _AB_FFN_LOGGED: list[bool] = []
+# The rows of one mHC launch (tilelang/mhc.py, _L2_CHUNK_ROWS).
+_MHC_CHUNK_ROWS = 512
 
 
 def ab_ffn_split(local_rows: int) -> int:
     """Local-row count Qa for Half A of AB_FFN (Half B gets ``local_rows - Qa``).
 
-    Uses a 5/8 asymmetric split when ``local_rows`` is at least 2048 and divisible
-    by 1024 (giving exact ``mc=512`` mHC chunks ``2560 / 1536`` at ``local=4096``),
-    and a 64-aligned ~4/7 split (``2304 / 1728`` at ``local=4032``, ``1856 / 1426``
-    at ``local=3282``) for other ``local_rows >= 2048`` so ``shared_experts(A)``
-    covers ``AG(B)`` while ``WO-B(B) + mHC(B) + route(B)`` covers ``AG(A)``.
+    From 2048 rows, Half A takes about 5/8 of the rows when ``local_rows`` is
+    divisible by 1024 and about 4/7 otherwise, so ``shared_experts(A)`` covers
+    ``AG(B)`` while ``WO-B(B) + mHC(B) + route(B)`` covers ``AG(A)``. Whole mHC
+    chunks stay whole: when ``local_rows`` is a multiple of the 512-row chunk both
+    halves are too (``2560 / 1536`` at ``local=4096``, ``2560 / 2048`` at
+    ``local=4608``), so the halves launch as many chunks as the full rows would.
+    Other row counts keep a 64-aligned Half A (``2304 / 1728`` at ``local=4032``).
     """
     if local_rows >= 2048:
         if (local_rows % 1024) == 0:
-            return (local_rows * 5) // 8
-        qa = ((local_rows * 4 // 7) + 32) & ~63
+            qa = (local_rows * 5) // 8
+        else:
+            qa = ((local_rows * 4 // 7) + 32) & ~63
+        if (local_rows % _MHC_CHUNK_ROWS) == 0:
+            # Nearest chunk boundary, the lower of two equally near.
+            half = _MHC_CHUNK_ROWS // 2
+            qa = (qa + half - 1) // _MHC_CHUNK_ROWS * _MHC_CHUNK_ROWS
         if 64 <= qa <= local_rows - 64:
             return qa
     return (local_rows // 2) & ~15 if local_rows >= 32 else local_rows // 2

@@ -1,0 +1,16 @@
+{
+  "notes": "A waiting prompt counts as short by its uncached tokens, also with the KV connector.",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp4.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-22-cached-follow-up-yield/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-cached-follow-up-yield-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "3cecc11fda0f719b8ebee8d776f7bf4d1f98ba74283301563cd0ae7db560c9fe",
+        "local.spark-ds41f.vllm.tree": "7c936f42956b4448aaabf86cb058ea7de738ac9a"
+      }
+    }
+  }
+}

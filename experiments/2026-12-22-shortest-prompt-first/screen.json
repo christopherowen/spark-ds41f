@@ -1,0 +1,27 @@
+{
+  "experiment": "experiments/2026-12-22-shortest-prompt-first",
+  "run": "shortest-prompt-first-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "suite": [
+        "screen"
+      ],
+      "fail_on_suite_error": true,
+      "arms": [
+        {
+          "config": "experiments/2026-12-22-cached-follow-up-yield/tp4-dev.json",
+          "label": "control"
+        },
+        {
+          "config": "tp4-dev.json",
+          "label": "shortest-first"
+        },
+        {
+          "config": "tp4-dev.json",
+          "label": "shortest-first-again"
+        }
+      ]
+    }
+  ]
+}

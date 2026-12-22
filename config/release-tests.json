@@ -260,7 +260,9 @@
     "packages/spark_ds41/tests/v1/core/test_repetition_detection_seams.py": "repetition loop detector defaults, token-soup horizon, and reasoning-marker boundaries",
     "packages/spark_ds41/tests/v1/core/test_runaway_guard.py": "Runaway decode and repetition guard contracts",
     "packages/spark_ds41/tests/v1/core/test_scheduler_ds41_seams.py": "DS4.1 scheduler seams: separate DSpark draft-input budget, verified-draft-count updates, invalid-spec-token accounting, and KV transfer finish tolerance",
+    "packages/spark_ds41/tests/v1/core/test_shortest_prompt_first.py": "Shortest-prompt-first FCFS waiting-queue ordering with bounded virtual solo finish time",
     "packages/spark_ds41/tests/v1/core/test_sink_draft_zero.py": "sink rejection in the scheduler: the held token as draft zero (sync and async), its accounting, stops, logprobs, grammar, preemption; the model-keyed default",
+    "packages/spark_ds41/tests/v1/core/test_waiting_prefix_hits.py": "Waiting-queue prefix-cache hit counting beside a KV connector",
     "packages/spark_ds41/tests/v1/engine/test_late_admission.py": "late admission in the engine core: an arrival during a step joins the next one; startup checks; the engine process admits without blocking",
     "packages/spark_ds41/tests/v1/engine/test_late_admission_sink.py": "late admission with sink rejection through the engine-core loop: arrivals and aborts beside a held draft zero, the deferred structured-output path",
     "packages/spark_ds41/tests/v1/engine/test_request_submission_cleanup.py": "CPU request registration rollback: cancellation, failed sends, partial sampling children, external-ID isolation and successful completion",
@@ -384,7 +386,7 @@
     "tests/v1/worker/test_utils.py": "worker KV cache binding, clearing, and block-copy helpers (covers modified vllm/v1/worker/utils.py)",
     "tests/v1/worker/test_workspace.py": "workspace lanes and reservations; the TileLang attention scratch reserved in its model's lane, so the drafter's lane does not take the target's (changed by the series)"
   },
-  "notes": "The DeepSeek V4.1 Flash deployment's two-tree release test classification (docs/testing.md): packages/spark_ds41/tests/ (156 package and seam test files) plus canonical vllm/tests/ (64 stack and seam-mirror test files). gate: exact paths, every test must pass or skip; excluded: paths or globs, with the reason; deselect: tests of gate files left out where DS4.1 intentionally diverges from upstream's contract or does not serve that hardware/parallelism feature, with the reason. scripts/release_tests.py check refuses any selected file this does not classify unambiguously.",
+  "notes": "The DeepSeek V4.1 Flash deployment's two-tree release test classification (docs/testing.md): packages/spark_ds41/tests/ (158 package and seam test files) plus canonical vllm/tests/ (64 stack and seam-mirror test files). gate: exact paths, every test must pass or skip; excluded: paths or globs, with the reason; deselect: tests of gate files left out where DS4.1 intentionally diverges from upstream's contract or does not serve that hardware/parallelism feature, with the reason. scripts/release_tests.py check refuses any selected file this does not classify unambiguously.",
   "periodic": {},
   "schema_version": 1
 }
