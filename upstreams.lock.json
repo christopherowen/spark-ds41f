@@ -94,13 +94,6 @@
     }
   },
   "references": {
-    "mia_sglang_ds41f_sparks": {
-      "kind": "git-watch",
-      "url": "https://github.com/MiaAI-Lab/DeepSeek-v4.1-Flash-DGX-Sparks",
-      "observed_revision": "6b40a5e105ed466463af65fa2e51bbd28c6c017d",
-      "added_to_watchlist": "2026-09-20",
-      "role": "SGLang comparison for multi-Spark launch, tuning, benchmark methodology, and native-weight performance"
-    },
     "sfxnz_ds41f_exl3_vllm_2x": {
       "kind": "git-watch",
       "url": "https://github.com/sfxnz/DeepSeek-V4.1-Flash-EXL3-vLLM-2x-DGX-Spark",
@@ -122,18 +115,6 @@
       "observed_revision": "5707d4f23362a7208483028e6d34519267266729",
       "added_to_watchlist": "2026-09-24",
       "role": "engine for the cuda.fast single-DGX-Spark optimization challenge (Qwen 3.8 Flash); GB10 decode, prefill, and speculative-decoding techniques under a sealed benchmark harness; different model"
-    },
-    "mia_exl3_ds41f_2x": {
-      "kind": "git-watch",
-      "url": "https://github.com/MiaAI-Lab/DeepSeek-v4.1-Flash-EXL3-2x-DGX-Sparks",
-      "added_to_watchlist": "2026-09-20",
-      "role": "EXL3 performance and memory reference; quality-changing quantization is not a deployment input"
-    },
-    "mia_dspark_dsv4_2x": {
-      "kind": "git-watch",
-      "url": "https://github.com/MiaAI-Lab/DeepSeek-v4-Flash-DSpark-2x-DGX-Spark",
-      "added_to_watchlist": "2026-09-20",
-      "role": "DSpark speculative-decoding and DGX Spark tuning ideas to evaluate against upstream vLLM"
     },
     "rhys_ds41f_spark8": {
       "kind": "git-watch",
@@ -412,6 +393,13 @@
       "observed_revision": "bc3b547f7ed4258e3fa92a10b4afcb06833c4edb",
       "added_to_watchlist": "2026-12-22",
       "role": "C++/CUDA DeepSeek V4.1 Flash engine on a 4x Spark switchless ring, descended from dsgb10; ConnectX-7 hardware hairpin for two-hop pairs, mixed prefill-and-decode steps, live scheduling policy, NVMe KV pool and reporting rules; not a build source"
+    },
+    "mia_ds41f_1214_4x": {
+      "kind": "git-watch",
+      "url": "https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-4x-DGX-Sparks",
+      "observed_revision": "b338f887fa36a5d562d135f04c4b956a63e9d636",
+      "added_to_watchlist": "2026-12-22",
+      "role": "Native-precision DeepSeek V4.1 Flash 1214 kit on 4x Sparks (switch or ring) on the dsgb10 engine; streaming smoothness under prefill, segmented cold prefill, cross-rank flag handshake, peer-death detection and carveout memory; not a build source"
     }
   },
   "source_manifest": "experiments/2026-12-18-tilelang-prefill/source-manifest.json",
