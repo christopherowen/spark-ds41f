@@ -3,8 +3,8 @@
 - Base commit: `9830f9e1cc5` (candidate-88 `r6` with both in-memory Engram fixes).
 - Shape: `tp8-switched`. On six and seven nodes, any node that holds 8 heads changes kernel too.
 - Variable: the kernel that runs 8 heads per node.
-- Status: **the change has not run on a GPU.** A site run confirms that split prefill is one side of the
-  mismatch. That the attention kernel is the part responsible comes from the code.
+- Status: **the change has not run on a GPU.** Site runs of the base image place the mismatch in the 64-head
+  prefill path on eight nodes. That its attention kernel is the part responsible comes from the code.
 
 ## Fault
 
@@ -34,9 +34,26 @@ every step uses it. Release 1214 has neither. The 64-head path came with candida
 
 A site run on `tp8-switched` (one boot of the base image) raised the one-shot all-reduce capacity from 4 to
 32 MiB, which moves the start of split prefill from 409 to 3,273 tokens. First tokens then fell in one class
-and every bench point gave one output. The run does not show which part of split prefill differs. Its 32
-identical streams stayed slower than on release 1214, so that gap has another cause and this change is not
-expected to close it.
+and every bench point gave one output. Its 32 identical streams stayed slower than on release 1214, so that
+gap has another cause and this change is not expected to close it.
+
+Two earlier boots of the base image at 4 MiB narrow it further. The bench keeps each request's time to first
+token and output hash, which show the requests that were prefilled in one step (first tokens within 15 ms):
+
+| Prefill step | Path | Groups | Output |
+|---|---|---:|---|
+| Alone, under 409 tokens | 8 heads | 33 | same as a solo request |
+| Alone, 409 tokens or more | split, 64 heads | 44 | the second result |
+| Beside decode rows, 409 tokens or more | split, 8 heads | 17 | same as a solo request |
+
+So splitting by itself does not change the result; the 64-head path does. It also explains the long prompts.
+Chunks of 4,096 tokens or more run in steps of their own, so a 5,230-token prompt takes the 64-head path
+alone and beside 8 streams, and gave one text. The 1,463 tokens that a 34,231-token prompt leaves after its
+first 32,768 do run beside decode rows, and it gave two.
+
+Four nodes are the control: the recorded 1221 run on `tp4-ring` has the same 409-token threshold and the same
+64-head path, and its start groups of 544 to 2,400 tokens all gave the solo text. What remains specific to
+eight nodes is the 8-head kernel and the output projection split over eight ranks. Check 1 covers both.
 
 ## Change
 
