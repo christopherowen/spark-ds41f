@@ -1122,6 +1122,36 @@ def test_sparse_mla(idx_width, heads, rows=6):
         assert torch.equal(out, outs["extend"]), f"{kernel} differs from extend"
 
 
+# Heads per node on eight, four and two nodes.
+@pytest.mark.parametrize("heads", [8, 16, 32])
+@pytest.mark.parametrize("idx_width", [0, 512])
+def test_sparse_mla_bits_do_not_depend_on_heads_per_node(idx_width, heads, rows=6):
+    """Split prefill runs all 64 heads of its rows on one node; every other step runs
+    each node's own heads. One prompt can take either path, so both must give the
+    same bits, on the plan each node count gets by default."""
+    case = _mla_case(idx_width, 64, rows)
+    full = _mla_run(case)["extend"]
+    plan = SparseMlaV41Plan(
+        heads, case["swa_idx"].shape[1], idx_width, case["idx_page"],
+        swa_page_size=case["swa_page"], max_rows=rows,
+    )  # fmt: skip
+    for first in range(0, 64, heads):
+        part = slice(first, first + heads)
+        node = {
+            **case,
+            "plan": plan,
+            "q": case["q"][:, part].contiguous(),
+            "sinks": case["sinks"][part].contiguous(),
+        }
+        for kernel, out in _mla_run(node).items():
+            want = full[:, part].contiguous().view(torch.int16)
+            differ = int((out.view(torch.int16) != want).sum())
+            assert differ == 0, (
+                f"{kernel}, heads {first}..{first + heads - 1}: {differ} of "
+                f"{want.numel()} values differ from the 64-head kernel"
+            )
+
+
 def _selected(slots, lengths):
     """The slots any row selects within its length."""
     keep = torch.arange(slots.shape[1], device=DEVICE) < lengths[:, None].long()
@@ -1409,6 +1439,40 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
     assert r32.kernels["extend_compact"][2]["block_H"] == 16
     assert r32.kernels["extend_compact"][2]["threads"] == 128
     assert r32.kernels["extend_compact"][2]["compact_smem"] is True
+
+
+@pytest.mark.parametrize("idx_width", [0, 512])
+def test_sparse_mla_plans_share_one_arithmetic(monkeypatch, idx_width):
+    """``block_I`` and ``segment_chunks`` decide how attention rounds, so every node
+    count's plan, and split prefill's 64-head plan, must use the same kernel with the
+    same values."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda _device: SimpleNamespace(multi_processor_count=48),
+    )
+    options = dict(swa_page_size=128, max_rows=2048, emit_mxfp8=True)
+    plans = {
+        heads: SparseMlaV41Plan.routes(heads, 128, idx_width, 128, **options)
+        for heads in (8, 16, 24, 32, 64)
+    }
+    plans["split prefill"] = SparseMlaV41Plan.routes(
+        64, 128, idx_width, 128, decode_max_rows=0, split_max_rows=0,
+        apply_q_rope=True, **options,
+    )  # fmt: skip
+    arithmetic = {
+        (name, kernel): (function, kwargs["block_I"], kwargs["segment_chunks"])
+        for name, plan in plans.items()
+        for kernel, (function, _args, kwargs) in plan.kernels.items()
+    }
+    want = arithmetic[16, "extend"]
+    assert {k: v for k, v in arithmetic.items() if v != want} == {}
+    # Eight heads run padded in the 16-head block, so they change kernels at its rows.
+    assert plans[8].segments == plans[16].segments
+    assert plans[8].decode_max_rows == plans[16].decode_max_rows
+    assert plans[8].split_max_rows == plans[16].split_max_rows
 
 
 @pytest.mark.parametrize("heads", [16, 24])
