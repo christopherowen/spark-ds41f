@@ -751,10 +751,6 @@ class AdaptiveVerificationManager:
         )
         return self.row_cost * req_scale
 
-    def _c1_calibrated_row_cost(self, *, num_reqs: int = 1, max_rows: int = 0) -> float:
-        del max_rows
-        return self._calibrated_row_cost(num_reqs=num_reqs)
-
     def _step_cost(
         self, rows: np.ndarray, *, num_sampling_requests: int = 1
     ) -> np.ndarray:

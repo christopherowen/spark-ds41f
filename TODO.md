@@ -2079,9 +2079,6 @@ Remaining kernel-level investigations:
   `sparknet` and vLLM patches were written before `sparknet` `0002`/`0003`;
   check that they still apply before the next collective timing (Decode #11)
   relies on them.
-- **`_c1_calibrated_row_cost` (`0820`, `adaptive_verification.py`) is defined
-  and never called.** Remove it or wire it in with the next change to that
-  file.
 - **Site reports without an answer (2026-11-20):** #1036 (above), #1211
   (near-tie acceptance, under Speculative decoding), #1230 (32 sequences on
   `tp4-ring` measured on `1107`; `1120` ships 32), #1233 (cross-request recall
