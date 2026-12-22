@@ -1,0 +1,530 @@
+From e2be796c3d93df18aeade9e3ac1395fc306e21ba Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 16:06:43 +0100
+Subject: [PATCH 1/2] ops: add a neighbour-only row exchange for four-node
+ rings
+
+Upstream-base: aa2cbb507367bfeaf562d6ccd365de5d3d789206
+
+On four nodes cabled as a ring only neighbours share a link, and NCCL cannot
+send point to point between the two ranks that share none, so the expert
+exchange's all_to_all_single cannot run there. DSV41_RING_EXCHANGE=1 replaces
+it, and the fabric check's, with two rounds of neighbour sends. Unset, every
+call is the all_to_all_single it was.
+
+Quality: the same rows arrive in the same places; no value is computed.
+Cost: the opposite rank's rows cross two links, and a call briefly holds a
+copy of the rows it sends to two places or passes on.
+Tests: tests/test_ring_exchange.py (the schedule over lists, and four gloo
+processes).
+Upstream status: not submitted.
+---
+ dsv41_train/fabric.py       |   6 +-
+ dsv41_train/ops/exchange.py | 234 ++++++++++++++++++++++++++++++++++++
+ dsv41_train/ops/moe.py      |  33 ++---
+ tests/test_ring_exchange.py |  99 +++++++++++++++
+ 4 files changed, 354 insertions(+), 18 deletions(-)
+ create mode 100644 dsv41_train/ops/exchange.py
+ create mode 100644 tests/test_ring_exchange.py
+
+diff --git a/dsv41_train/fabric.py b/dsv41_train/fabric.py
+index 0b0acc3..fa72cc4 100644
+--- a/dsv41_train/fabric.py
++++ b/dsv41_train/fabric.py
+@@ -9,6 +9,8 @@ import time
+ from dataclasses import dataclass
+ from typing import Any
+ 
++from .ops.exchange import exchange_rows
++
+ 
+ @dataclass(frozen=True)
+ class DistContext:
+@@ -147,7 +149,7 @@ def run_fabric_gate(
+     a2a_recv = torch.empty_like(a2a_send)
+ 
+     if ctx.world_size > 1:
+-        dist.all_to_all_single(a2a_recv, a2a_send)
++        exchange_rows(a2a_recv.flatten(0, 1), a2a_send.flatten(0, 1))
+     else:
+         a2a_recv.copy_(a2a_send)
+     _sync(ctx.device)
+@@ -170,7 +172,7 @@ def run_fabric_gate(
+         barrier(ctx)
+         t0 = time.monotonic()
+         if ctx.world_size > 1:
+-            dist.all_to_all_single(a2a_recv_bf16, a2a_send_bf16)
++            exchange_rows(a2a_recv_bf16.flatten(0, 1), a2a_send_bf16.flatten(0, 1))
+         _sync(ctx.device)
+         a2a_times.append(time.monotonic() - t0)
+     a2a_bytes = a2a_send_bf16.numel() * a2a_send_bf16.element_size()
+diff --git a/dsv41_train/ops/exchange.py b/dsv41_train/ops/exchange.py
+new file mode 100644
+index 0000000..5dc7f2a
+--- /dev/null
++++ b/dsv41_train/ops/exchange.py
+@@ -0,0 +1,234 @@
++"""Row exchange between ranks: `all_to_all_single`, or neighbour sends on a four-node ring.
++
++Four nodes cabled as a ring have links between neighbours only, and NCCL cannot send point to
++point between the two ranks that share none, so `all_to_all_single` cannot run there.
++`DSV41_RING_EXCHANGE=1` replaces it with two rounds of neighbour sends that deliver the same
++rows to the same places:
++
++1. each rank sends each neighbour its own rows, plus half of the rows for the opposite rank;
++2. each rank passes the half it holds for its other neighbour on to it.
++
++Half of the opposite rank's rows go each way round, so both links carry the same load. The
++setting belongs to the cluster, like the NCCL ones beside it; unset, nothing changes.
++`ring_schedule` is plain arithmetic, so it can be checked without torch or a network.
++"""
++
++from __future__ import annotations
++
++import os
++from typing import Any, NamedTuple
++
++RING_ENV = "DSV41_RING_EXCHANGE"
++RING_SIZE = 4
++
++
++class Span(NamedTuple):
++    """Rows `[start, end)` of a buffer: `send`, `recv`, or rows held for a neighbour."""
++
++    buffer: str
++    start: int
++    end: int
++
++
++class Leg(NamedTuple):
++    """One round's traffic with one neighbour, each side in wire order."""
++
++    peer: int
++    sends: tuple[Span, ...]
++    receives: tuple[Span, ...]
++
++
++def ring_exchange_enabled() -> bool:
++    return os.environ.get(RING_ENV, "0") == "1"
++
++
++def split_relay(rows: int) -> tuple[int, int]:
++    """How many of the opposite rank's rows go through the right and the left neighbour."""
++    right = (rows + 1) // 2
++    return right, rows - right
++
++
++def _offsets(splits: list[int]) -> list[int]:
++    offsets, total = [], 0
++    for rows in splits:
++        offsets.append(total)
++        total += rows
++    return offsets
++
++
++def _spans(*spans: Span) -> tuple[Span, ...]:
++    return tuple(span for span in spans if span.end > span.start)
++
++
++def ring_schedule(
++    rank: int,
++    input_splits: list[int],
++    output_splits: list[int],
++    held_from_left: int,
++    held_from_right: int,
++) -> tuple[tuple[Leg, Leg], tuple[Leg, Leg]]:
++    """The two rounds of `(right, left)` legs for one rank of a four-node ring.
++
++    `held_from_left` and `held_from_right` are the rows this rank passes on: the left
++    neighbour's half for the right neighbour, and the other way round.
++    """
++    if len(input_splits) != RING_SIZE or len(output_splits) != RING_SIZE:
++        raise ValueError(f"the ring exchange needs {RING_SIZE} ranks, got {len(input_splits)}")
++    right, left, far = (rank + 1) % RING_SIZE, (rank - 1) % RING_SIZE, (rank + 2) % RING_SIZE
++    send_at, recv_at = _offsets(input_splits), _offsets(output_splits)
++    out_right, _ = split_relay(input_splits[far])
++    in_left, _ = split_relay(output_splits[far])
++
++    def own(buffer: str, at: list[int], splits: list[int], peer: int) -> Span:
++        return Span(buffer, at[peer], at[peer] + splits[peer])
++
++    first = (
++        Leg(
++            right,
++            _spans(
++                own("send", send_at, input_splits, right),
++                Span("send", send_at[far], send_at[far] + out_right),
++            ),
++            _spans(
++                own("recv", recv_at, output_splits, right),
++                Span("held_from_right", 0, held_from_right),
++            ),
++        ),
++        Leg(
++            left,
++            _spans(
++                own("send", send_at, input_splits, left),
++                Span("send", send_at[far] + out_right, send_at[far] + input_splits[far]),
++            ),
++            _spans(
++                own("recv", recv_at, output_splits, left),
++                Span("held_from_left", 0, held_from_left),
++            ),
++        ),
++    )
++    # The opposite rank's right neighbour is this rank's left one, so the half it sent to its
++    # right arrives from the left.
++    second = (
++        Leg(
++            right,
++            _spans(Span("held_from_left", 0, held_from_left)),
++            _spans(Span("recv", recv_at[far] + in_left, recv_at[far] + output_splits[far])),
++        ),
++        Leg(
++            left,
++            _spans(Span("held_from_right", 0, held_from_right)),
++            _spans(Span("recv", recv_at[far], recv_at[far] + in_left)),
++        ),
++    )
++    return first, second
++
++
++def _run_leg_round(legs: tuple[Leg, Leg], buffers: dict[str, Any]) -> None:
++    """Post both neighbours' sends and receives together and wait for them."""
++    import torch
++    import torch.distributed as dist
++
++    ops, landings = [], []
++    for leg in legs:
++        if leg.sends:
++            pieces = [buffers[s.buffer][s.start : s.end] for s in leg.sends]
++            message = pieces[0].contiguous() if len(pieces) == 1 else torch.cat(pieces, dim=0)
++            ops.append(dist.P2POp(dist.isend, message, leg.peer))
++        if leg.receives:
++            if len(leg.receives) == 1:
++                span = leg.receives[0]
++                landing = buffers[span.buffer][span.start : span.end]
++            else:
++                like = buffers["recv"]
++                rows = sum(s.end - s.start for s in leg.receives)
++                landing = torch.empty((rows, *like.shape[1:]), dtype=like.dtype, device=like.device)
++                landings.append((landing, leg.receives))
++            ops.append(dist.P2POp(dist.irecv, landing, leg.peer))
++    if ops:
++        for request in dist.batch_isend_irecv(ops):
++            request.wait()
++    for landing, spans in landings:
++        at = 0
++        for span in spans:
++            rows = span.end - span.start
++            buffers[span.buffer][span.start : span.end] = landing[at : at + rows]
++            at += rows
++
++
++def _held_rows(rank: int, far_rows: int, device: Any) -> tuple[int, int]:
++    """Tell each neighbour how many rows it will hold, and learn the same from both."""
++    import torch
++    import torch.distributed as dist
++
++    right, left = (rank + 1) % RING_SIZE, (rank - 1) % RING_SIZE
++    to_right, to_left = (
++        torch.tensor([rows], dtype=torch.int64, device=device) for rows in split_relay(far_rows)
++    )
++    from_right, from_left = torch.empty_like(to_right), torch.empty_like(to_left)
++    requests = dist.batch_isend_irecv(
++        [
++            dist.P2POp(dist.isend, to_right, right),
++            dist.P2POp(dist.irecv, from_right, right),
++            dist.P2POp(dist.isend, to_left, left),
++            dist.P2POp(dist.irecv, from_left, left),
++        ]
++    )
++    for request in requests:
++        request.wait()
++    return int(from_left.item()), int(from_right.item())
++
++
++def _ring_exchange(recv: Any, send: Any, output_splits: list[int], input_splits: list[int]) -> None:
++    import torch
++    import torch.distributed as dist
++
++    rank, world_size = dist.get_rank(), dist.get_world_size()
++    if world_size != RING_SIZE:
++        raise RuntimeError(f"{RING_ENV}=1 needs {RING_SIZE} ranks, got {world_size}")
++    if sum(input_splits) != send.shape[0] or sum(output_splits) != recv.shape[0]:
++        raise ValueError(
++            f"rank {rank}: splits {input_splits} / {output_splits} do not cover "
++            f"{send.shape[0]} sent and {recv.shape[0]} received rows"
++        )
++
++    held_from_left, held_from_right = _held_rows(rank, input_splits[(rank + 2) % RING_SIZE], send.device)
++
++    def held(rows: int) -> Any:
++        return torch.empty((rows, *send.shape[1:]), dtype=send.dtype, device=send.device)
++
++    buffers = {
++        "send": send,
++        "recv": recv,
++        "held_from_left": held(held_from_left),
++        "held_from_right": held(held_from_right),
++    }
++    mine_in, mine_out = _offsets(input_splits)[rank], _offsets(output_splits)[rank]
++    recv[mine_out : mine_out + output_splits[rank]] = send[mine_in : mine_in + input_splits[rank]]
++    for legs in ring_schedule(rank, input_splits, output_splits, held_from_left, held_from_right):
++        _run_leg_round(legs, buffers)
++
++
++def exchange_rows(
++    recv: Any,
++    send: Any,
++    output_split_sizes: list[int] | None = None,
++    input_split_sizes: list[int] | None = None,
++) -> None:
++    """`dist.all_to_all_single`, routed around the ring when `DSV41_RING_EXCHANGE=1`."""
++    import torch.distributed as dist
++
++    if not ring_exchange_enabled():
++        dist.all_to_all_single(
++            recv, send, output_split_sizes=output_split_sizes, input_split_sizes=input_split_sizes
++        )
++        return
++
++    def splits(given: list[int] | None, tensor: Any) -> list[int]:
++        if given is not None:
++            return [int(rows) for rows in given]
++        rows, rest = divmod(tensor.shape[0], RING_SIZE)
++        if rest:
++            raise ValueError(f"{tensor.shape[0]} rows do not split evenly over {RING_SIZE} ranks")
++        return [rows] * RING_SIZE
++
++    _ring_exchange(recv, send, splits(output_split_sizes, recv), splits(input_split_sizes, send))
+diff --git a/dsv41_train/ops/moe.py b/dsv41_train/ops/moe.py
+index f154248..9223aca 100644
+--- a/dsv41_train/ops/moe.py
++++ b/dsv41_train/ops/moe.py
+@@ -16,6 +16,7 @@ from ..kernels.moe_mxfp4_grouped import (
+     triton_swiglu_weighted_fwd,
+ )
+ from ..quant import dequant_mxfp4_packed, dequant_mxfp4_packed_bf16, linear_quant_or_bf16, swiglu_clamped
++from .exchange import exchange_rows
+ 
+ 
+ @lru_cache(maxsize=1)
+@@ -506,9 +507,9 @@ def _get_ep_routed_experts_fn():
+ 
+                         recv_x = torch.empty((total_recv, hidden), dtype=xd.dtype, device=device)
+                         recv_ew = torch.empty((total_recv, 2), dtype=torch.int32, device=device)
+-                        dist.all_to_all_single(recv_x, send_x, output_split_sizes=out_splits, input_split_sizes=in_splits)
++                        exchange_rows(recv_x, send_x, output_split_sizes=out_splits, input_split_sizes=in_splits)
+                         del send_x
+-                        dist.all_to_all_single(recv_ew, send_ew, output_split_sizes=out_splits, input_split_sizes=in_splits)
++                        exchange_rows(recv_ew, send_ew, output_split_sizes=out_splits, input_split_sizes=in_splits)
+                         del send_ew
+                         recv_e, recv_w = _unpack_ew_meta(recv_ew)
+                         del recv_ew
+@@ -528,7 +529,7 @@ def _get_ep_routed_experts_fn():
+                         del recv_x, recv_e, recv_w
+ 
+                         y_send_back = torch.empty(send_x_shape, dtype=send_x_dtype, device=device)
+-                        dist.all_to_all_single(
++                        exchange_rows(
+                             y_send_back,
+                             y_recv.contiguous(),
+                             output_split_sizes=in_splits,
+@@ -544,9 +545,9 @@ def _get_ep_routed_experts_fn():
+                             recv_x_w = torch.empty((w_recv, hidden), dtype=xd.dtype, device=device)
+                             recv_ew_w = torch.empty((w_recv, 2), dtype=torch.int32, device=device)
+ 
+-                            dist.all_to_all_single(recv_x_w, send_x_w, output_split_sizes=w_out, input_split_sizes=w_in)
++                            exchange_rows(recv_x_w, send_x_w, output_split_sizes=w_out, input_split_sizes=w_in)
+                             del send_x_w
+-                            dist.all_to_all_single(recv_ew_w, send_ew_w, output_split_sizes=w_out, input_split_sizes=w_in)
++                            exchange_rows(recv_ew_w, send_ew_w, output_split_sizes=w_out, input_split_sizes=w_in)
+                             del send_ew_w
+                             recv_e_w, recv_w_w = _unpack_ew_meta(recv_ew_w)
+                             del recv_ew_w
+@@ -566,7 +567,7 @@ def _get_ep_routed_experts_fn():
+                             del recv_x_w, recv_e_w, recv_w_w
+ 
+                             y_back_w = torch.empty((sum(w_in), hidden), dtype=xd.dtype, device=device)
+-                            dist.all_to_all_single(
++                            exchange_rows(
+                                 y_back_w,
+                                 y_recv_w.contiguous(),
+                                 output_split_sizes=w_in,
+@@ -684,18 +685,18 @@ def _get_ep_routed_experts_fn():
+                     send_x = x_c[tok_perm].contiguous()
+                     send_x_shape, send_x_dtype = send_x.shape, send_x.dtype
+                     recv_x = torch.empty((total_recv, hidden), dtype=xd.dtype, device=device)
+-                    dist.all_to_all_single(recv_x, send_x, output_split_sizes=out_splits, input_split_sizes=in_splits)
++                    exchange_rows(recv_x, send_x, output_split_sizes=out_splits, input_split_sizes=in_splits)
+                     del send_x
+ 
+                     send_dy = dy_c[tok_perm].contiguous()
+                     recv_dy = torch.empty((total_recv, hidden), dtype=gd.dtype, device=device)
+-                    dist.all_to_all_single(recv_dy, send_dy, output_split_sizes=out_splits, input_split_sizes=in_splits)
++                    exchange_rows(recv_dy, send_dy, output_split_sizes=out_splits, input_split_sizes=in_splits)
+                     del send_dy, tok_perm
+ 
+                     send_ew = _pack_ew_meta(send_e, send_w)
+                     del send_e, send_w
+                     recv_ew = torch.empty((total_recv, 2), dtype=torch.int32, device=device)
+-                    dist.all_to_all_single(recv_ew, send_ew, output_split_sizes=out_splits, input_split_sizes=in_splits)
++                    exchange_rows(recv_ew, send_ew, output_split_sizes=out_splits, input_split_sizes=in_splits)
+                     del send_ew
+                     recv_e, recv_w = _unpack_ew_meta(recv_ew)
+                     del recv_ew
+@@ -717,11 +718,11 @@ def _get_ep_routed_experts_fn():
+ 
+                     dx_send_back = torch.empty(send_x_shape, dtype=send_x_dtype, device=device)
+                     dw_send_back = torch.empty(send_w_shape, dtype=send_w_dtype, device=device)
+-                    dist.all_to_all_single(
++                    exchange_rows(
+                         dx_send_back, dx_recv.contiguous(),
+                         output_split_sizes=in_splits, input_split_sizes=out_splits,
+                     )
+-                    dist.all_to_all_single(
++                    exchange_rows(
+                         dw_send_back, dw_recv.contiguous(),
+                         output_split_sizes=in_splits, input_split_sizes=out_splits,
+                     )
+@@ -735,17 +736,17 @@ def _get_ep_routed_experts_fn():
+                         tok_w = tok_perm[wave_idx]
+                         send_x_w = x_c[tok_w].contiguous()
+                         recv_x_w = torch.empty((w_recv, hidden), dtype=xd.dtype, device=device)
+-                        dist.all_to_all_single(recv_x_w, send_x_w, output_split_sizes=w_out, input_split_sizes=w_in)
++                        exchange_rows(recv_x_w, send_x_w, output_split_sizes=w_out, input_split_sizes=w_in)
+                         del send_x_w
+ 
+                         send_dy_w = dy_c[tok_w].contiguous()
+                         recv_dy_w = torch.empty((w_recv, hidden), dtype=gd.dtype, device=device)
+-                        dist.all_to_all_single(recv_dy_w, send_dy_w, output_split_sizes=w_out, input_split_sizes=w_in)
++                        exchange_rows(recv_dy_w, send_dy_w, output_split_sizes=w_out, input_split_sizes=w_in)
+                         del send_dy_w, tok_w
+ 
+                         send_ew_w = _pack_ew_meta(send_e[wave_idx], send_w[wave_idx])
+                         recv_ew_w = torch.empty((w_recv, 2), dtype=torch.int32, device=device)
+-                        dist.all_to_all_single(recv_ew_w, send_ew_w, output_split_sizes=w_out, input_split_sizes=w_in)
++                        exchange_rows(recv_ew_w, send_ew_w, output_split_sizes=w_out, input_split_sizes=w_in)
+                         del send_ew_w
+                         recv_e_w, recv_w_w = _unpack_ew_meta(recv_ew_w)
+                         del recv_ew_w
+@@ -767,11 +768,11 @@ def _get_ep_routed_experts_fn():
+ 
+                         dx_back_w = torch.empty((w_send, hidden), dtype=xd.dtype, device=device)
+                         dw_back_w = torch.empty((w_send,), dtype=send_w_dtype, device=device)
+-                        dist.all_to_all_single(
++                        exchange_rows(
+                             dx_back_w, dx_recv_w.contiguous(),
+                             output_split_sizes=w_in, input_split_sizes=w_out,
+                         )
+-                        dist.all_to_all_single(
++                        exchange_rows(
+                             dw_back_w, dw_recv_w.contiguous(),
+                             output_split_sizes=w_in, input_split_sizes=w_out,
+                         )
+diff --git a/tests/test_ring_exchange.py b/tests/test_ring_exchange.py
+new file mode 100644
+index 0000000..c3b362f
+--- /dev/null
++++ b/tests/test_ring_exchange.py
+@@ -0,0 +1,99 @@
++"""The four-node ring exchange delivers what `all_to_all_single` delivers."""
++
++from __future__ import annotations
++
++import os
++import random
++from pathlib import Path
++
++import pytest
++
++from dsv41_train.ops.exchange import RING_ENV, RING_SIZE, ring_schedule, split_relay
++
++RANKS = range(RING_SIZE)
++
++
++def _counts(seed: int) -> list[list[int]]:
++    rng = random.Random(seed)
++    return [[rng.choice((0, 0, 1, 2, 3, rng.randrange(40))) for _ in RANKS] for _ in RANKS]
++
++
++def _simulate(counts: list[list[int]]) -> list[list[tuple[int, int, int]]]:
++    """Run every rank's schedule over lists; each row is `(source, destination, index)`."""
++    held_left = [split_relay(counts[(r - 1) % RING_SIZE][(r + 1) % RING_SIZE])[0] for r in RANKS]
++    held_right = [split_relay(counts[(r + 1) % RING_SIZE][(r - 1) % RING_SIZE])[1] for r in RANKS]
++    buffers = [
++        {
++            "send": [(r, d, i) for d in RANKS for i in range(counts[r][d])],
++            "recv": [None] * sum(counts[s][r] for s in RANKS),
++            "held_from_left": [None] * held_left[r],
++            "held_from_right": [None] * held_right[r],
++        }
++        for r in RANKS
++    ]
++    schedules = [
++        ring_schedule(r, counts[r], [counts[s][r] for s in RANKS], held_left[r], held_right[r])
++        for r in RANKS
++    ]
++    for round_index in range(2):
++        wire = {}
++        for r in RANKS:
++            for leg in schedules[r][round_index]:
++                assert leg.peer in ((r + 1) % RING_SIZE, (r - 1) % RING_SIZE)
++                wire[r, leg.peer] = [row for s in leg.sends for row in buffers[r][s.buffer][s.start : s.end]]
++        for r in RANKS:
++            for leg in schedules[r][round_index]:
++                message = wire[leg.peer, r]
++                assert len(message) == sum(s.end - s.start for s in leg.receives)
++                at = 0
++                for s in leg.receives:
++                    buffers[r][s.buffer][s.start : s.end] = message[at : at + s.end - s.start]
++                    at += s.end - s.start
++    for r in RANKS:
++        at = sum(counts[s][r] for s in range(r))
++        buffers[r]["recv"][at : at + counts[r][r]] = [(r, r, i) for i in range(counts[r][r])]
++    return [b["recv"] for b in buffers]
++
++
++@pytest.mark.parametrize("seed", range(50))
++def test_the_schedule_delivers_every_row_in_place(seed: int) -> None:
++    counts = _counts(seed)
++    got = _simulate(counts)
++    for r in RANKS:
++        assert got[r] == [(s, r, i) for s in RANKS for i in range(counts[s][r])]
++
++
++def test_the_opposite_ranks_rows_are_split_over_both_links() -> None:
++    assert [split_relay(n) for n in (0, 1, 6, 7)] == [(0, 0), (1, 0), (3, 3), (4, 3)]
++
++
++def test_other_ring_sizes_are_refused() -> None:
++    with pytest.raises(ValueError, match="needs 4 ranks"):
++        ring_schedule(0, [1] * 8, [1] * 8, 0, 0)
++
++
++def _worker(rank: int, init_file: str, seed: int) -> None:
++    import torch
++    import torch.distributed as dist
++
++    from dsv41_train.ops.exchange import exchange_rows
++
++    os.environ[RING_ENV] = "1"
++    dist.init_process_group("gloo", init_method=f"file://{init_file}", rank=rank, world_size=RING_SIZE)
++    try:
++        counts = _counts(seed)
++        out = [counts[s][rank] for s in RANKS]
++        rows = [[1000.0 * rank + 100.0 * d + i] * 3 for d in RANKS for i in range(counts[rank][d])]
++        send = torch.tensor(rows, dtype=torch.float32).reshape(-1, 3)
++        recv = torch.full((sum(out), 3), -1.0)
++        exchange_rows(recv, send, output_split_sizes=out, input_split_sizes=counts[rank])
++        want = [[1000.0 * s + 100.0 * rank + i] * 3 for s in RANKS for i in range(counts[s][rank])]
++        assert torch.equal(recv, torch.tensor(want, dtype=torch.float32).reshape(-1, 3))
++    finally:
++        dist.destroy_process_group()
++
++
++@pytest.mark.parametrize("seed", (0, 1, 2))
++def test_four_processes_exchange_rows(seed: int, tmp_path: Path) -> None:
++    mp = pytest.importorskip("torch.multiprocessing")
++    mp.spawn(_worker, args=(str(tmp_path / "init"), seed), nprocs=RING_SIZE)

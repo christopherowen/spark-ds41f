@@ -1,0 +1,355 @@
+From 5ed033ce275a3e14addb108e436bebd472fa982b Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 16:07:08 +0100
+Subject: [PATCH 2/2] engram: read table rows from disk instead of holding a
+ shard
+
+Upstream-base: aa2cbb507367bfeaf562d6ccd365de5d3d789206
+
+On four ranks a shard of the two Engram tables takes about 47 GiB of each
+node. With DSV41_ENGRAM_ON_DISK=1 a rank holds none: it reads the rows of its
+own tokens from its own copy of the checkpoint and keeps them, as stored, for
+the current example. The memory plan counts those rows in place of the shard.
+Unset, the tables load as before.
+
+Quality: the same stored bytes and the same arithmetic, so the same BF16 rows.
+Cost: about 48 reads of 256 bytes and 48 of 8 bytes a token (24 rows in each of
+two layers), once an example; the kernel is told not to read ahead or keep them.
+Tests: tests/test_engram_on_disk.py (the reader, equality with the in-memory
+lookup including padding, the memory plan).
+Upstream status: not submitted.
+---
+ dsv41_train/config.py        |  21 +++++-
+ dsv41_train/engram_disk.py   | 134 +++++++++++++++++++++++++++++++++++
+ dsv41_train/loader.py        |  11 ++-
+ dsv41_train/ops/engram.py    |  11 +++
+ tests/test_engram_on_disk.py |  57 +++++++++++++++
+ 5 files changed, 232 insertions(+), 2 deletions(-)
+ create mode 100644 dsv41_train/engram_disk.py
+ create mode 100644 tests/test_engram_on_disk.py
+
+diff --git a/dsv41_train/config.py b/dsv41_train/config.py
+index 67b168e..6677c9c 100644
+--- a/dsv41_train/config.py
++++ b/dsv41_train/config.py
+@@ -4,11 +4,20 @@ from __future__ import annotations
+ 
+ import json
+ import math
+-from dataclasses import dataclass
++import os
++from dataclasses import dataclass, field
+ from pathlib import Path
+ from typing import Any
+ 
+ 
++ENGRAM_ON_DISK_ENV = "DSV41_ENGRAM_ON_DISK"
++
++
++def engram_on_disk_default() -> bool:
++    """Whether this cluster reads Engram rows from disk (`dsv41_train/engram_disk.py`)."""
++    return os.environ.get(ENGRAM_ON_DISK_ENV, "0") == "1"
++
++
+ @dataclass(frozen=True)
+ class DeepSeekV41Config:
+     """Exact text + quantization configuration of DeepSeek-V4.1-Flash-1017."""
+@@ -171,6 +180,7 @@ class TrainConfig:
+     moe_chunk_tokens: int = 8_192
+     # Matches proven --memory=112g container cap on 123.18 GiB DGX Sparks (launch-vllm-tp6.sh).
+     available_gib_per_node: float = 112.0
++    engram_on_disk: bool = field(default_factory=engram_on_disk_default)
+ 
+     def validate(self, model: DeepSeekV41Config) -> None:
+         model.validate_ep_alignment(self.world_size)
+@@ -278,6 +288,15 @@ def estimate_memory_gib(
+         math.ceil(rows / w) * (model.engram_head_dim + model.engram_head_dim // 32)
+         for rows in model.engram_num_embeddings
+     )
++    if train.engram_on_disk:
++        # No shard: only the stored rows of this rank's own tokens, for the current example.
++        slots = (model.engram_max_ngram_size - 1) * model.engram_n_heads
++        engram_bytes = (
++            len(model.engram_layer_ids)
++            * math.ceil(seq / w)
++            * slots
++            * (model.engram_head_dim + model.engram_head_dim // 32)
++        )
+     engram_gib = engram_bytes / gib
+ 
+     # LoRA (wq_a, wkv, wo_b x 40 + head.weight) in FP32 + FP32 master + FP32 AdamW (m, v) = 16 B/param.
+diff --git a/dsv41_train/engram_disk.py b/dsv41_train/engram_disk.py
+new file mode 100644
+index 0000000..610e1bb
+--- /dev/null
++++ b/dsv41_train/engram_disk.py
+@@ -0,0 +1,134 @@
++"""Engram table rows read from the checkpoint on disk instead of held in memory.
++
++The two Engram tables are the largest weights a rank holds when few ranks share them. A step
++needs only its own tokens' rows, and every node has the whole checkpoint, so with
++`DSV41_ENGRAM_ON_DISK=1` each rank reads the rows of its own tokens from its own disk and no
++rank holds a shard. The rows of the current example stay in memory as stored, because the
++backward pass looks them up again.
++
++The setting belongs to the cluster, like the NCCL ones; unset, the tables load as before.
++`read_rows` uses the standard library only, so it can be checked without torch.
++"""
++
++from __future__ import annotations
++
++import os
++from concurrent.futures import ThreadPoolExecutor
++from pathlib import Path
++from typing import Any, Sequence
++
++READ_THREADS = 32
++_ROWS_PER_TASK = 2_048
++_NEUTRAL_SCALE = 127  # UE8M0 for 1.0
++
++
++def _advise(fd: int, advice: str) -> None:
++    if hasattr(os, "posix_fadvise") and hasattr(os, advice):
++        try:
++            os.posix_fadvise(fd, 0, 0, getattr(os, advice))
++        except OSError:
++            pass
++
++
++def read_rows(
++    path: str | Path,
++    offset: int,
++    row_bytes: int,
++    rows: Sequence[int],
++    out: memoryview,
++    *,
++    threads: int = READ_THREADS,
++) -> None:
++    """Read `rows` (each `row_bytes` long, the first at `offset`) into `out`, in order."""
++    if len(out) != len(rows) * row_bytes:
++        raise ValueError(f"{len(out)} bytes do not hold {len(rows)} rows of {row_bytes}")
++    if not rows:
++        return
++    fd = os.open(path, os.O_RDONLY)
++    try:
++        # The rows are scattered: read-ahead would only fill memory with rows nobody asked for.
++        _advise(fd, "POSIX_FADV_RANDOM")
++
++        def read(start: int) -> None:
++            for index in range(start, min(len(rows), start + _ROWS_PER_TASK)):
++                at, done = offset + rows[index] * row_bytes, 0
++                while done < row_bytes:
++                    into = out[index * row_bytes + done : (index + 1) * row_bytes]
++                    got = os.preadv(fd, [into], at + done)
++                    if got <= 0:
++                        raise OSError(f"unexpected end of {path} at byte {at + done}")
++                    done += got
++
++        with ThreadPoolExecutor(max_workers=threads) as pool:
++            list(pool.map(read, range(0, len(rows), _ROWS_PER_TASK)))
++        # Unified memory: pages kept for these reads would come out of the step's own memory.
++        _advise(fd, "POSIX_FADV_DONTNEED")
++    finally:
++        os.close(fd)
++
++
++class DiskRows:
++    """One checkpoint tensor whose rows are read on demand; it takes the loaded shard's place."""
++
++    def __init__(self, path: str | Path, offset: int, shape: tuple[int, int], device: Any):
++        self.path = Path(path)
++        self.offset = int(offset)
++        self.shape = tuple(int(n) for n in shape)
++        self.device = device
++        self._ids: Any = None
++        self._raw: Any = None
++
++    def read(self, ids: Any, *, fill: int = 0) -> Any:
++        """The stored bytes of sorted unique row `ids`; a negative id gives a row of `fill`."""
++        import torch
++
++        if self._ids is not None and torch.equal(ids, self._ids):
++            return self._raw
++        total, width = self.shape
++        if ids.numel() and int(ids[-1]) >= total:
++            raise IndexError(f"row {int(ids[-1])} is outside the {total} rows of {self.path.name}")
++        self._ids = self._raw = None  # free the previous example's rows first
++        raw = torch.full((ids.numel(), width), fill, dtype=torch.uint8)
++        padding = int((ids < 0).sum())
++        view = memoryview(raw[padding:].contiguous().numpy()).cast("B") if ids.numel() > padding else None
++        if view is not None:
++            read_rows(self.path, self.offset, width, ids[padding:].tolist(), view)
++        self._ids, self._raw = ids, raw
++        return raw
++
++
++def lookup_disk_engram_rows(
++    hash_ids_full: Any,
++    weight: DiskRows,
++    scale: DiskRows,
++    *,
++    t_local: int,
++    rank: int,
++    chunk_local: int = 1_024,
++) -> Any:
++    """This rank's `[t_local, slots * dim]` BF16 Engram rows, from its own disk.
++
++    The same values `lookup_sharded_engram_rows_sp` gathers from the ranks' shards: there each
++    row is one shard's product plus zeros from the others.
++    """
++    import torch
++
++    from .quant import ue8m0_to_float32
++
++    slots, dim = hash_ids_full.shape[1], weight.shape[1]
++    local = hash_ids_full[rank * t_local : (rank + 1) * t_local].to(device="cpu", dtype=torch.int64)
++    if local.shape[0] < t_local:  # the sequence's padding: rows of zeros
++        pad = torch.full((t_local - local.shape[0], slots), -1, dtype=torch.int64)
++        local = torch.cat((local, pad), dim=0)
++    ids, place = torch.unique(local, sorted=True, return_inverse=True)
++    weight_rows = weight.read(ids)
++    scale_rows = scale.read(ids, fill=_NEUTRAL_SCALE)
++
++    out = torch.empty((t_local, slots * dim), dtype=torch.bfloat16, device=weight.device)
++    for start in range(0, t_local, chunk_local):
++        end = min(t_local, start + chunk_local)
++        pick = place[start:end].reshape(-1)
++        values = weight_rows[pick].to(weight.device).view(torch.float8_e4m3fn).to(torch.float32)
++        scales = ue8m0_to_float32(scale_rows[pick].to(weight.device)).repeat_interleave(32, dim=-1)
++        out[start:end] = (values * scales).to(torch.bfloat16).reshape(end - start, slots * dim)
++    return out
+diff --git a/dsv41_train/loader.py b/dsv41_train/loader.py
+index 92ebe1c..a08494e 100644
+--- a/dsv41_train/loader.py
++++ b/dsv41_train/loader.py
+@@ -19,7 +19,8 @@ from dataclasses import dataclass
+ from pathlib import Path
+ from typing import Any
+ 
+-from .config import DeepSeekV41Config
++from .config import DeepSeekV41Config, engram_on_disk_default
++from .engram_disk import DiskRows
+ from .sharding import ShardPolicy, TensorPlacement, classify_tensor
+ 
+ # Byte width per logical element for supported safetensors dtype tags.
+@@ -397,6 +398,7 @@ def load_rank_weights(
+     *,
+     device: str = "cuda",
+     engram_device: str | None = None,
++    engram_on_disk: bool | None = None,
+ ) -> LoadedShardState:
+     """Stream-load all tensors owned by `rank` directly into `device` without BF16 upcasting."""
+     import torch
+@@ -405,6 +407,8 @@ def load_rank_weights(
+     plan = build_load_plan(model_dir, rank, world_size, cfg)
+     target_device = torch.device(device)
+     engram_dev = torch.device(engram_device or device)
++    if engram_on_disk is None:
++        engram_on_disk = engram_on_disk_default()
+ 
+     mem_before = read_meminfo_gib()
+     pswpin_before = read_pswpin()
+@@ -431,6 +435,11 @@ def load_rank_weights(
+             _fadvise(fh.fileno(), 0, 0, "POSIX_FADV_RANDOM")
+             for p in ordered:
+                 entry = entries[p.key]
++                if engram_on_disk and p.policy is ShardPolicy.ENGRAM_ROW_SHARD:
++                    tensors[p.key] = DiskRows(
++                        shard_path, data_offset + entry.data_start, entry.shape, engram_dev
++                    )
++                    continue
+                 dst_dev = engram_dev if p.policy is ShardPolicy.ENGRAM_ROW_SHARD else target_device
+                 tensor = read_tensor_slice_from_file(
+                     shard_path,
+diff --git a/dsv41_train/ops/engram.py b/dsv41_train/ops/engram.py
+index d6a89c5..ca1bd3d 100644
+--- a/dsv41_train/ops/engram.py
++++ b/dsv41_train/ops/engram.py
+@@ -20,6 +20,7 @@ from pathlib import Path
+ from typing import Any
+ 
+ from ..config import DeepSeekV41Config
++from ..engram_disk import DiskRows, lookup_disk_engram_rows
+ from ..quant import linear_quant_or_bf16, ue8m0_to_float32
+ 
+ IMAGE_TOKEN_ID = 129264
+@@ -205,6 +206,16 @@ def lookup_sharded_engram_rows_sp(
+     import torch
+     import torch.distributed as dist
+ 
++    if isinstance(embed_weight_fp8, DiskRows):
++        return lookup_disk_engram_rows(
++            hash_ids_full,
++            embed_weight_fp8,
++            embed_scale_u8,
++            t_local=t_local,
++            rank=rank,
++            chunk_local=chunk_local,
++        )
++
+     full_len, num_slots = hash_ids_full.shape
+     dim = embed_weight_fp8.shape[1]
+     device = embed_weight_fp8.device
+diff --git a/tests/test_engram_on_disk.py b/tests/test_engram_on_disk.py
+new file mode 100644
+index 0000000..11a70b4
+--- /dev/null
++++ b/tests/test_engram_on_disk.py
+@@ -0,0 +1,57 @@
++"""Engram rows read from disk equal the rows gathered from tables held in memory."""
++
++from __future__ import annotations
++
++import random
++from pathlib import Path
++
++import pytest
++
++from dsv41_train.config import DeepSeekV41Config, TrainConfig, estimate_memory_gib
++from dsv41_train.engram_disk import read_rows
++
++
++def test_read_rows_returns_the_rows_asked_for(tmp_path: Path) -> None:
++    path = tmp_path / "table"
++    table = random.Random(0).randbytes(5_000 * 8)
++    path.write_bytes(b"header" + table)
++    rows = sorted(random.Random(1).sample(range(5_000), 4_500))
++    out = bytearray(len(rows) * 8)
++    read_rows(path, 6, 8, rows, memoryview(out), threads=4)
++    assert bytes(out) == b"".join(table[r * 8 : (r + 1) * 8] for r in rows)
++    with pytest.raises(OSError, match="unexpected end"):
++        read_rows(path, 6, 8, [5_000], memoryview(bytearray(8)))
++
++
++def test_disk_rows_equal_the_table_in_memory(tmp_path: Path) -> None:
++    torch = pytest.importorskip("torch")
++    from dsv41_train.engram_disk import DiskRows
++    from dsv41_train.ops.engram import lookup_sharded_engram_rows_sp
++
++    total, dim = 700, 256
++    gen = torch.Generator().manual_seed(0)
++    weight = torch.randint(0, 256, (total, dim), dtype=torch.uint8, generator=gen)
++    weight[(weight & 0x7F) == 0x7F] = 0  # E4M3 has no infinities; leave its NaNs out
++    scale = torch.randint(120, 134, (total, dim // 32), dtype=torch.uint8, generator=gen)
++    path = tmp_path / "tables"
++    path.write_bytes(weight.numpy().tobytes() + scale.numpy().tobytes())
++    on_disk = (
++        DiskRows(path, 0, (total, dim), torch.device("cpu")),
++        DiskRows(path, total * dim, (total, dim // 32), torch.device("cpu")),
++    )
++    hashes = torch.randint(0, total, (37, 24), dtype=torch.int64, generator=gen)
++    for t_local, rank in ((37, 0), (10, 1), (10, 3)):  # rank 3's slice ends in padding
++        kwargs = dict(t_local=t_local, shard_start=0, shard_end=total, rank=rank, world_size=4, chunk_local=8)
++        want = lookup_sharded_engram_rows_sp(hashes, weight.view(torch.float8_e4m3fn), scale, **kwargs)
++        for _ in range(2):  # read, then found in memory
++            assert torch.equal(lookup_sharded_engram_rows_sp(hashes, *on_disk, **kwargs), want)
++
++
++def test_the_memory_plan_counts_only_this_ranks_rows(monkeypatch: pytest.MonkeyPatch) -> None:
++    cfg = DeepSeekV41Config()
++    held = estimate_memory_gib(cfg, TrainConfig(world_size=4, engram_on_disk=False), seq_len=65_536)
++    read = estimate_memory_gib(cfg, TrainConfig(world_size=4, engram_on_disk=True), seq_len=65_536)
++    assert read.engram_gib == pytest.approx(2 * 16_384 * 24 * 264 / 2**30)
++    assert held.total_gib - read.total_gib == pytest.approx(held.engram_gib - read.engram_gib)
++    monkeypatch.setenv("DSV41_ENGRAM_ON_DISK", "1")
++    assert TrainConfig().engram_on_disk
