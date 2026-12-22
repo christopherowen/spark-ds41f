@@ -1,0 +1,26 @@
+{
+ "name": "short-prefill",
+ "version": 1,
+ "description": "Time to first token of one short prompt at a time, cold, from about 30 to 530 prompt tokens. The other suites send 15-29 token prompts or 32K and more, so they do not see a path that is slow only between two row-count thresholds.",
+ "steps": [
+  {
+   "id": "short",
+   "command": "prefill",
+   "args": {
+    "sizes": [
+     8,
+     24,
+     48,
+     64,
+     80,
+     104,
+     120,
+     160,
+     240,
+     512
+    ],
+    "repeats": 10
+   }
+  }
+ ]
+}

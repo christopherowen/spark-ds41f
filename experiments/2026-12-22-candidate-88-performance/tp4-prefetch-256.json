@@ -1,0 +1,11 @@
+{
+  "notes": "First-token test: keep L2 prefetch through 256 rows, the limit before r11e.",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp4-dev.json"
+  },
+  "set": {
+    "l2_prefetch": {
+      "max_tokens": 256
+    }
+  }
+}
