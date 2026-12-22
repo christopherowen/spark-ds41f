@@ -1,0 +1,51 @@
+{
+  "pytorch_cuda_alloc_conf": "",
+  "has_shared_experts_hi_stream_cache": true,
+  "distinct_shared_expert_cuda_streams_for_41_layers": 1,
+  "row_brackets_102_103_104": {
+    "96": {
+      "actual_rows": 96,
+      "inter_alloc_bytes": 983040,
+      "gate_up_alloc_bytes": 1966080,
+      "crosses_1mib_small_pool": false,
+      "median_41layer_ms": 32.728,
+      "max_41layer_ms": 32.873,
+      "segment_alloc_delta": 5,
+      "segment_free_delta": 0,
+      "reserved_bytes_peak": 285212672
+    },
+    "102": {
+      "actual_rows": 102,
+      "inter_alloc_bytes": 1044480,
+      "gate_up_alloc_bytes": 2088960,
+      "crosses_1mib_small_pool": false,
+      "median_41layer_ms": 32.73,
+      "max_41layer_ms": 33.481,
+      "segment_alloc_delta": 1,
+      "segment_free_delta": 0,
+      "reserved_bytes_peak": 287309824
+    },
+    "103": {
+      "actual_rows": 103,
+      "inter_alloc_bytes": 1054720,
+      "gate_up_alloc_bytes": 2109440,
+      "crosses_1mib_small_pool": true,
+      "median_41layer_ms": 33.071,
+      "max_41layer_ms": 33.556,
+      "segment_alloc_delta": 0,
+      "segment_free_delta": 0,
+      "reserved_bytes_peak": 287309824
+    },
+    "104": {
+      "actual_rows": 104,
+      "inter_alloc_bytes": 1064960,
+      "gate_up_alloc_bytes": 2129920,
+      "crosses_1mib_small_pool": true,
+      "median_41layer_ms": 32.859,
+      "max_41layer_ms": 32.936,
+      "segment_alloc_delta": 0,
+      "segment_free_delta": 0,
+      "reserved_bytes_peak": 287309824
+    }
+  }
+}

@@ -1,0 +1,178 @@
+=== TABLE vs 1221 (sampled) ===
+verdicts: 2026-12-21-spark-ds41f-1221-tp4-sampled (recorded) -> ses-r2-b1, against the run's own repeat (ses-r2-b1 -> ses-r2-b2)
+metric                                 change    ±95%   repeat   floor  margin  verdict
+c16: decode tok/s, paired             +17.37%   0.53%   -0.14%   0.37%   0.65%  better (both candidate boots; window tok/s +18.51% ±1.19%)
+c16: output tok/s                     +18.51%   1.19%   -0.15%       -   1.34%  better
+c8: decode tok/s, paired               +8.35%   0.68%   +0.07%   0.34%   0.76%  better (both candidate boots; window tok/s +9.15% ±1.13%)
+c8: output tok/s                       +9.15%   1.13%   +0.13%       -   1.26%  better
+c1: decode tok/s, paired               +1.01%   0.24%   -0.03%   0.30%   0.38%  better (both candidate boots; window tok/s +1.41% ±3.57%)
+c1: output tok/s                       +1.41%   3.57%   -0.02%       -   3.58%  same
+floors (tp4-ring, sampled): c16 default 0.43%; c8 default 0.39%; c1 default 0.35%; the recorded defaults
+paired rows: margin = ±95% (over requests) and floor in quadrature, where floor is the boot term of the boots averaged, each boot bounded by the recorded A/A bound or its repeat when larger (the grid's geometric mean likewise when it has a recorded floor); other rows: ±95% + |repeat|
+
+rows a step (window means; survival = accepted at k a draft, coverage = verified at k a draft)
+step     arm                                                 tokens requests   rows  yield  wasted  by position (survival/coverage)
+c16      ses-r2-b1                                           34.441    14.61  46.50  0.741   12.06  0:0.696/1.000 1:0.353/0.615 2:0.173/0.319 3:0.087/0.161 4:0.049/0.087 5:0.000/0.000 6:0.000/0.000 7:0.000/0.000 8:0.000/0.000 9:0.000/0.000 10:0.000/0.000 11:0.000/0.000 12:0.000/0.000 13:0.000/0.000 14:0.000/0.000 15:0.000/0.000 16:0.000/0.000 17:0.000/0.000 18:0.000/0.000 19:0.000/0.000 20:0.000/0.000 21:0.000/0.000 22:0.000/0.000 23:0.000/0.000 24:0.000/0.000 25:0.000/0.000 26:0.000/0.000 27:0.000/0.000 28:0.000/0.000 29:0.000/0.000 [cond/yield 0:0.696/0.696 1:0.507/0.573 2:0.492/0.543 3:0.505/0.543 4:0.555/0.555]
+c16      2026-12-21-spark-ds41f-1221-tp4-sampled (recorded)  34.471    14.58  46.54  0.741   12.07  0:0.697/1.000 1:0.354/0.616 2:0.174/0.321 3:0.089/0.165 4:0.050/0.090 5:0.000/0.000 6:0.000/0.000 7:0.000/0.000 8:0.000/0.000 9:0.000/0.000 10:0.000/0.000 11:0.000/0.000 12:0.000/0.000 13:0.000/0.000 14:0.000/0.000 15:0.000/0.000 16:0.000/0.000 17:0.000/0.000 18:0.000/0.000 19:0.000/0.000 20:0.000/0.000 21:0.000/0.000 22:0.000/0.000 23:0.000/0.000 24:0.000/0.000 25:0.000/0.000 26:0.000/0.000 27:0.000/0.000 28:0.000/0.000 29:0.000/0.000 [cond/yield 0:0.697/0.697 1:0.507/0.574 2:0.493/0.544 3:0.510/0.539 4:0.560/0.554]
+c16      ses-r2-b2                                           34.476    14.59  46.53  0.741   12.05  0:0.696/1.000 1:0.354/0.615 2:0.175/0.320 3:0.089/0.165 4:0.049/0.088 5:0.000/0.000 6:0.000/0.000 7:0.000/0.000 8:0.000/0.000 9:0.000/0.000 10:0.000/0.000 11:0.000/0.000 12:0.000/0.000 13:0.000/0.000 14:0.000/0.000 15:0.000/0.000 16:0.000/0.000 17:0.000/0.000 18:0.000/0.000 19:0.000/0.000 20:0.000/0.000 21:0.000/0.000 22:0.000/0.000 23:0.000/0.000 24:0.000/0.000 25:0.000/0.000 26:0.000/0.000 27:0.000/0.000 28:0.000/0.000 29:0.000/0.000 [cond/yield 0:0.696/0.696 1:0.508/0.575 2:0.495/0.547 3:0.507/0.539 4:0.552/0.555]
+c8       ses-r2-b1                                           17.367     7.45  24.22  0.717    6.85  0:0.680/1.000 1:0.350/0.654 2:0.170/0.339 3:0.085/0.169 4:0.046/0.088 5:0.000/0.000 6:0.000/0.000 7:0.000/0.000 8:0.000/0.000 9:0.000/0.000 10:0.000/0.000 11:0.000/0.000 12:0.000/0.000 13:0.000/0.000 14:0.000/0.000 15:0.000/0.000 16:0.000/0.000 17:0.000/0.000 18:0.000/0.000 19:0.000/0.000 20:0.000/0.000 21:0.000/0.000 22:0.000/0.000 23:0.000/0.000 24:0.000/0.000 25:0.000/0.000 26:0.000/0.000 27:0.000/0.000 28:0.000/0.000 29:0.000/0.000 [cond/yield 0:0.680/0.680 1:0.516/0.535 2:0.485/0.502 3:0.500/0.503 4:0.537/0.520]
+c8       2026-12-21-spark-ds41f-1221-tp4-sampled (recorded)  17.358     7.42  24.11  0.720    6.75  0:0.683/1.000 1:0.351/0.650 2:0.172/0.338 3:0.085/0.171 4:0.047/0.089 5:0.000/0.000 6:0.000/0.000 7:0.000/0.000 8:0.000/0.000 9:0.000/0.000 10:0.000/0.000 11:0.000/0.000 12:0.000/0.000 13:0.000/0.000 14:0.000/0.000 15:0.000/0.000 16:0.000/0.000 17:0.000/0.000 18:0.000/0.000 19:0.000/0.000 20:0.000/0.000 21:0.000/0.000 22:0.000/0.000 23:0.000/0.000 24:0.000/0.000 25:0.000/0.000 26:0.000/0.000 27:0.000/0.000 28:0.000/0.000 29:0.000/0.000 [cond/yield 0:0.683/0.683 1:0.514/0.541 2:0.489/0.507 3:0.497/0.501 4:0.548/0.527]
+c8       ses-r2-b2                                           17.333     7.44  24.08  0.720    6.75  0:0.682/1.000 1:0.347/0.643 2:0.170/0.337 3:0.085/0.169 4:0.046/0.086 5:0.000/0.000 6:0.000/0.000 7:0.000/0.000 8:0.000/0.000 9:0.000/0.000 10:0.000/0.000 11:0.000/0.000 12:0.000/0.000 13:0.000/0.000 14:0.000/0.000 15:0.000/0.000 16:0.000/0.000 17:0.000/0.000 18:0.000/0.000 19:0.000/0.000 20:0.000/0.000 21:0.000/0.000 22:0.000/0.000 23:0.000/0.000 24:0.000/0.000 25:0.000/0.000 26:0.000/0.000 27:0.000/0.000 28:0.000/0.000 29:0.000/0.000 [cond/yield 0:0.682/0.682 1:0.508/0.539 2:0.490/0.504 3:0.501/0.502 4:0.540/0.531]
+c1       ses-r2-b1                                            2.316     0.97   3.39  0.684    1.07  0:0.663/1.000 1:0.360/0.706 2:0.194/0.412 3:0.105/0.230 4:0.059/0.131 5:0.000/0.000 6:0.000/0.000 7:0.000/0.000 8:0.000/0.000 9:0.000/0.000 10:0.000/0.000 11:0.000/0.000 12:0.000/0.000 13:0.000/0.000 14:0.000/0.000 15:0.000/0.000 16:0.000/0.000 17:0.000/0.000 18:0.000/0.000 19:0.000/0.000 20:0.000/0.000 21:0.000/0.000 22:0.000/0.000 23:0.000/0.000 24:0.000/0.000 25:0.000/0.000 26:0.000/0.000 27:0.000/0.000 28:0.000/0.000 29:0.000/0.000 [cond/yield 0:0.663/0.663 1:0.544/0.510 2:0.538/0.471 3:0.539/0.455 4:0.563/0.450]
+c1       2026-12-21-spark-ds41f-1221-tp4-sampled (recorded)   2.314     0.97   3.38  0.685    1.07  0:0.662/1.000 1:0.361/0.707 2:0.194/0.410 3:0.104/0.229 4:0.059/0.131 5:0.000/0.000 6:0.000/0.000 7:0.000/0.000 8:0.000/0.000 9:0.000/0.000 10:0.000/0.000 11:0.000/0.000 12:0.000/0.000 13:0.000/0.000 14:0.000/0.000 15:0.000/0.000 16:0.000/0.000 17:0.000/0.000 18:0.000/0.000 19:0.000/0.000 20:0.000/0.000 21:0.000/0.000 22:0.000/0.000 23:0.000/0.000 24:0.000/0.000 25:0.000/0.000 26:0.000/0.000 27:0.000/0.000 28:0.000/0.000 29:0.000/0.000 [cond/yield 0:0.662/0.662 1:0.546/0.511 2:0.536/0.473 3:0.538/0.455 4:0.562/0.448]
+c1       ses-r2-b2                                            2.317     0.97   3.39  0.684    1.07  0:0.662/1.000 1:0.361/0.707 2:0.194/0.413 3:0.105/0.230 4:0.059/0.131 5:0.000/0.000 6:0.000/0.000 7:0.000/0.000 8:0.000/0.000 9:0.000/0.000 10:0.000/0.000 11:0.000/0.000 12:0.000/0.000 13:0.000/0.000 14:0.000/0.000 15:0.000/0.000 16:0.000/0.000 17:0.000/0.000 18:0.000/0.000 19:0.000/0.000 20:0.000/0.000 21:0.000/0.000 22:0.000/0.000 23:0.000/0.000 24:0.000/0.000 25:0.000/0.000 26:0.000/0.000 27:0.000/0.000 28:0.000/0.000 29:0.000/0.000 [cond/yield 0:0.662/0.662 1:0.544/0.510 2:0.537/0.470 3:0.541/0.455 4:0.564/0.450]
+
+######## 2026-12-21-spark-ds41f-1221-tp4-sampled (recorded) -> ses-r2-b1
+suite sampled (ab647d385024): r13z12-tp4-ring-b1 -> ses-r2-tp4-ring-b1
+
+== c16
+metric                 r13z12-tp4-r ses-r2-tp4-r   change    ±95%  verdict
+output tok/s                235.897      279.567  +18.51%   1.19%  better
+decode tok/s, paired         15.165       17.529  +17.56%   0.32%  better
+engine steps/s                6.847        8.120  +18.60%   2.35%  better
+output tokens/step           34.471       34.441   -0.09%   2.14%  same
+accepted/draft                1.364        1.358   -0.48%   4.05%  same
+TTFT p50 s                    0.578        0.393  -31.95%          better (no interval)
+TTFT p99 s                    0.996        0.453  -54.54%          better (no interval)
+TTFT, paired                  0.578        0.395  -31.75%   0.66%  better
+TPOT p50 ms                  65.505       56.624  -13.56%          better (no interval)
+TPOT p99 ms                  86.625       73.246  -15.44%          better (no interval)
+per-user tok/s p50           15.266       17.639  +15.54%          better (no interval)
+paired: 267 requests in both windows, each the same prompt on both builds; 48 streamed in as many chunks on both
+speculative log-tps: total +18.50% (1+tau -0.28%, steps/s +18.60%, reqs/step +0.19%; rows/step -0.09%, row yield +0.00%)
+
+== c8
+metric                 r13z12-tp4-r ses-r2-tp4-r   change    ±95%  verdict
+output tok/s                194.467      212.267   +9.15%   1.13%  better
+decode tok/s, paired         24.994       26.873   +8.35%   0.68%  better
+engine steps/s               11.210       12.233   +9.13%   2.36%  better
+output tokens/step           17.358       17.367   +0.06%   2.77%  same
+accepted/draft                1.339        1.331   -0.59%   5.20%  same
+TTFT p50 s                    0.382        0.274  -28.16%          better (no interval)
+TTFT p99 s                    0.606        0.316  -47.90%          better (no interval)
+TTFT, paired                  0.382        0.273  -28.94%   0.75%  better
+TPOT p50 ms                  40.099       36.883   -8.02%          better (no interval)
+TPOT p99 ms                  53.072       48.771   -8.10%          better (no interval)
+per-user tok/s p50           24.938       27.113   +8.72%          better (no interval)
+paired: 224 requests in both windows, each the same prompt on both builds; 33 streamed in as many chunks on both
+speculative log-tps: total +9.19% (1+tau -0.34%, steps/s +9.13%, reqs/step +0.39%; rows/step +0.47%, row yield -0.41%)
+
+== c1
+metric                 r13z12-tp4-r ses-r2-tp4-r   change    ±95%  verdict
+output tok/s                 85.893       87.103   +1.41%   3.57%  same
+decode tok/s, paired         87.200       88.067   +1.02%   0.30%  better
+engine steps/s               37.140       37.637   +1.34%   1.61%  same
+output tokens/step            2.314        2.316   +0.08%   5.06%  same
+accepted/draft                1.380        1.380   +0.01%   8.06%  same
+TTFT p50 s                    0.116        0.108   -6.68%          better (no interval)
+TTFT p99 s                    0.139        0.128   -8.49%          better (no interval)
+TTFT, paired                  0.116        0.108   -7.11%   1.23%  better
+TPOT p50 ms                  11.502       11.277   -1.96%          same (no interval)
+TPOT p99 ms                  13.861       13.822   -0.28%          same (no interval)
+per-user tok/s p50           86.941       88.142   +1.38%          same (no interval)
+paired: 100 requests in both windows, each the same prompt on both builds; 74 streamed in as many chunks on both
+speculative log-tps: total +1.42% (1+tau +0.01%, steps/s +1.34%, reqs/step +0.07%; rows/step +0.13%, row yield -0.05%)
+
+######## 2026-12-21-spark-ds41f-1221-tp4-sampled (recorded) -> ses-r2-b2
+suite sampled (ab647d385024): r13z12-tp4-ring-b1 -> ses-r2-tp4-ring-b2
+
+== c16
+metric                 r13z12-tp4-r ses-r2-tp4-r   change    ±95%  verdict
+output tok/s                235.897      279.147  +18.33%   1.27%  better
+decode tok/s, paired         15.165       17.566  +17.18%   0.53%  better
+engine steps/s                6.847        8.100  +18.31%   2.38%  better
+output tokens/step           34.471       34.476   +0.01%   2.26%  same
+accepted/draft                1.364        1.363   -0.12%   4.15%  same
+TTFT p50 s                    0.578        0.394  -31.85%          better (no interval)
+TTFT p99 s                    0.996        0.466  -53.21%          better (no interval)
+TTFT, paired                  0.578        0.395  -31.46%   0.47%  better
+TPOT p50 ms                  65.505       56.482  -13.78%          better (no interval)
+TPOT p99 ms                  86.625       73.664  -14.96%          better (no interval)
+per-user tok/s p50           15.266       17.705  +15.98%          better (no interval)
+paired: 267 requests in both windows, each the same prompt on both builds; 57 streamed in as many chunks on both
+speculative log-tps: total +18.32% (1+tau -0.07%, steps/s +18.31%, reqs/step +0.08%; rows/step -0.02%, row yield +0.03%)
+
+== c8
+metric                 r13z12-tp4-r ses-r2-tp4-r   change    ±95%  verdict
+output tok/s                194.467      212.543   +9.30%   1.00%  better
+decode tok/s, paired         24.994       26.749   +8.35%   0.59%  better
+engine steps/s               11.210       12.270   +9.46%   2.35%  better
+output tokens/step           17.358       17.333   -0.14%   2.77%  same
+accepted/draft                1.339        1.329   -0.70%   5.32%  same
+TTFT p50 s                    0.382        0.272  -28.80%          better (no interval)
+TTFT p99 s                    0.606        0.327  -46.16%          better (no interval)
+TTFT, paired                  0.382        0.271  -29.09%   0.62%  better
+TPOT p50 ms                  40.099       37.165   -7.32%          better (no interval)
+TPOT p99 ms                  53.072       48.545   -8.53%          better (no interval)
+per-user tok/s p50           24.938       26.907   +7.90%          better (no interval)
+paired: 224 requests in both windows, each the same prompt on both builds; 44 streamed in as many chunks on both
+speculative log-tps: total +9.30% (1+tau -0.40%, steps/s +9.46%, reqs/step +0.26%; rows/step -0.11%, row yield -0.03%)
+
+== c1
+metric                 r13z12-tp4-r ses-r2-tp4-r   change    ±95%  verdict
+output tok/s                 85.893       87.090   +1.39%   3.61%  same
+decode tok/s, paired         87.200       88.008   +0.99%   0.39%  better
+engine steps/s               37.140       37.610   +1.27%   1.59%  same
+output tokens/step            2.314        2.317   +0.13%   5.07%  same
+accepted/draft                1.380        1.380   +0.01%   8.01%  same
+TTFT p50 s                    0.116        0.108   -6.57%          better (no interval)
+TTFT p99 s                    0.139        0.127   -9.03%          better (no interval)
+TTFT, paired                  0.116        0.108   -7.39%   1.22%  better
+TPOT p50 ms                  11.502       11.293   -1.82%          same (no interval)
+TPOT p99 ms                  13.861       13.723   -0.99%          same (no interval)
+per-user tok/s p50           86.941       88.391   +1.67%          same (no interval)
+paired: 100 requests in both windows, each the same prompt on both builds; 75 streamed in as many chunks on both
+speculative log-tps: total +1.40% (1+tau +0.00%, steps/s +1.27%, reqs/step +0.13%; rows/step +0.25%, row yield -0.11%)
+
+######## ses-r2-b1 -> ses-r2-b2
+suite sampled (ab647d385024): ses-r2-tp4-ring-b1 -> ses-r2-tp4-ring-b2
+
+== c16
+metric                 ses-r2-tp4-r ses-r2-tp4-r   change    ±95%  verdict
+output tok/s                279.567      279.147   -0.15%   1.08%  same
+decode tok/s, paired         17.529       17.557   -0.14%   0.22%  same
+engine steps/s                8.120        8.100   -0.25%   1.77%  same
+output tokens/step           34.441       34.476   +0.10%   2.33%  same
+accepted/draft                1.358        1.363   +0.36%   4.34%  same
+TTFT p50 s                    0.393        0.394   +0.15%          same (no interval)
+TTFT p99 s                    0.453        0.466   +2.93%          same (no interval)
+TTFT, paired                  0.394        0.394   +0.22%   0.68%  same
+TPOT p50 ms                  56.624       56.482   -0.25%          same (no interval)
+TPOT p99 ms                  73.246       73.664   +0.57%          same (no interval)
+per-user tok/s p50           17.639       17.705   +0.37%          same (no interval)
+paired: 325 requests in both windows, each the same prompt on both builds; 65 streamed in as many chunks on both
+speculative log-tps: total -0.15% (1+tau +0.21%, steps/s -0.25%, reqs/step -0.11%; rows/step +0.07%, row yield +0.03%)
+
+== c8
+metric                 ses-r2-tp4-r ses-r2-tp4-r   change    ±95%  verdict
+output tok/s                212.267      212.543   +0.13%   1.17%  same
+decode tok/s, paired         26.998       26.763   +0.07%   0.29%  same
+engine steps/s               12.233       12.270   +0.30%   2.24%  same
+output tokens/step           17.367       17.333   -0.20%   2.90%  same
+accepted/draft                1.331        1.329   -0.12%   5.52%  same
+TTFT p50 s                    0.274        0.272   -0.89%          same (no interval)
+TTFT p99 s                    0.316        0.327   +3.35%          worse (no interval)
+TTFT, paired                  0.274        0.272   -0.68%   1.09%  same
+TPOT p50 ms                  36.883       37.165   +0.76%          same (no interval)
+TPOT p99 ms                  48.771       48.545   -0.46%          same (no interval)
+per-user tok/s p50           27.113       26.907   -0.76%          same (no interval)
+paired: 249 requests in both windows, each the same prompt on both builds; 45 streamed in as many chunks on both
+speculative log-tps: total +0.10% (1+tau -0.07%, steps/s +0.30%, reqs/step -0.13%; rows/step -0.58%, row yield +0.38%)
+
+== c1
+metric                 ses-r2-tp4-r ses-r2-tp4-r   change    ±95%  verdict
+output tok/s                 87.103       87.090   -0.02%   3.76%  same
+decode tok/s, paired         88.067       88.008   -0.03%   0.16%  same
+engine steps/s               37.637       37.610   -0.07%   1.60%  same
+output tokens/step            2.316        2.317   +0.05%   5.27%  same
+accepted/draft                1.380        1.380   -0.00%   8.46%  same
+TTFT p50 s                    0.108        0.108   +0.12%          same (no interval)
+TTFT p99 s                    0.128        0.127   -0.60%          same (no interval)
+TTFT, paired                  0.108        0.108   -0.00%   0.44%  same
+TPOT p50 ms                  11.277       11.293   +0.14%          same (no interval)
+TPOT p99 ms                  13.822       13.723   -0.71%          same (no interval)
+per-user tok/s p50           88.142       88.391   +0.28%          same (no interval)
+paired: 102 requests in both windows, each the same prompt on both builds; 92 streamed in as many chunks on both
+speculative log-tps: total -0.02% (1+tau -0.00%, steps/s -0.07%, reqs/step +0.06%; rows/step +0.11%, row yield -0.06%)
+Qualification passed.
+exit=0
