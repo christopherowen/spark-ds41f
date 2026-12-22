@@ -1018,11 +1018,39 @@ def benchmark_reference_problems(cluster: dict, nodes: dict) -> list[str]:
 
 
 
+def changed_text_points(report: dict, reference: dict | None) -> list[str]:
+    """Decode points whose generated text is not the reference's. A point repeats one prompt,
+    so its tokens per step, and with them its tok/s, belong to that one text."""
+
+    def texts(run: dict) -> dict[str, set[str]]:
+        samples = ((run.get("suites") or {}).get("decode") or {}).get("samples") or {}
+        return {
+            point: {
+                request["output_sha256"]
+                for sample in point_samples
+                for request in sample.get("requests") or []
+                if request.get("output_sha256")
+            }
+            for point, point_samples in samples.items()
+        }
+
+    ours, theirs = texts(report), texts(reference or {})
+    return [
+        point for point, written in ours.items()
+        if written and theirs.get(point) and written.isdisjoint(theirs[point])
+    ]
+
+
 def bench_rows(report: dict, reference: dict | None, tolerance: float) -> tuple[list[str], list[str]]:
     """Summary lines and regressions against the reference run: Sonar's rows of every suite,
     then each node's memory and temperatures (a node that spent time in thermal slowdown makes
     the run incomparable)."""
     lines, regressions = sonar.module("matrix").rows(report, reference, tolerance)
+    if changed := changed_text_points(report, reference):
+        lines.append(
+            f"WARN: {', '.join(changed)} generated other text than the reference: "
+            "compare step_ms there, not tok/s, and take tok/s from the single-stream and c32 suites"
+        )
     for name, memory in report.get("memory", {}).items():
         lines.append(
             f"{name}: min MemAvailable {memory['min_available_gib']} GiB, "

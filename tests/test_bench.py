@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import http.server
+import importlib
 import importlib.util
 import io
 import json
@@ -727,6 +728,32 @@ class BetweenBenchCoolingTest(unittest.TestCase):
         sp_floor = engine.spread([run1, run2], estimator="floor25")
         self.assertLess(sp_floor["range_pct"], sp_5mad["range_pct"])
         self.assertAlmostEqual(sp_floor["range_pct"], 0.4, delta=0.05)
+
+
+class ChangedTextTest(unittest.TestCase):
+    @staticmethod
+    def run_of(**texts: list[str]) -> dict:
+        return {"suites": {"decode": {"samples": {
+            point.replace("_", "-"): [{"requests": [{"output_sha256": text} for text in written]}]
+            for point, written in texts.items()
+        }}}}
+
+    def test_names_only_the_points_whose_text_differs(self) -> None:
+        changed = importlib.import_module("spark_ds41f.bench").changed_text_points
+        reference = self.run_of(prose_c1=["2e8a"], prose_c8=["2e8a"], code_c1=["e5fe"])
+        report = self.run_of(prose_c1=["8979"], prose_c8=["8979", "2e8a"], code_c1=["e5fe"], code_c2=["e5fe"])
+        self.assertEqual(changed(report, reference), ["prose-c1"])
+        self.assertEqual(changed(report, None), [])
+        self.assertEqual(changed({"suites": {}}, reference), [])
+        # Runs recorded before the fingerprint existed cannot be judged.
+        self.assertEqual(changed(report, {"suites": {"decode": {"samples": {"prose-c1": [{}]}}}}), [])
+
+    def test_the_1221_reference_differs_from_1209s_text(self) -> None:
+        changed = importlib.import_module("spark_ds41f.bench").changed_text_points
+        load = lambda name: json.loads((ROOT / "manifests/benchmarks" / name).read_text(encoding="utf-8"))
+        points = changed(load("2026-12-21-spark-ds41f-1221-tp4.json"), load("2026-12-09-spark-ds41f-1209-tp4.json"))
+        self.assertIn("prose-c1", points)
+        self.assertIn("code-c1", points)
 
 
 if __name__ == "__main__":
