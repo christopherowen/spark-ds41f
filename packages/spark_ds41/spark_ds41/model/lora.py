@@ -29,7 +29,7 @@ from torch import nn
 from spark_ds41.direct_io import lora_endpoint
 from spark_ds41.tilelang import lora as tilelang_lora
 
-_ACTIVE_LORA_RUNTIME: LoRARuntime | None = None
+_ACTIVE_LORA_RUNTIME: LoRARuntime | MultiLoRARuntime | None = None
 
 _LAYER_KEY_RE = re.compile(
     r"^(?:base_model\.model\.)?(?:language_model\.)?(?:model\.)?"
@@ -126,11 +126,13 @@ _MODULE_PATH_TO_ATTR: dict[str, str] = {
 _ALL_ATTRS = ("wq_a", "wkv", "wq_b", "wo_a", "wo_b", "w1", "w3", "w2")
 
 
-def get_active_lora_runtime() -> LoRARuntime | None:
+def get_active_lora_runtime() -> LoRARuntime | MultiLoRARuntime | None:
     return _ACTIVE_LORA_RUNTIME
 
 
-def set_active_lora_runtime(runtime: LoRARuntime | None) -> None:
+def set_active_lora_runtime(
+    runtime: LoRARuntime | MultiLoRARuntime | None,
+) -> None:
     global _ACTIVE_LORA_RUNTIME
     _ACTIVE_LORA_RUNTIME = runtime
 
@@ -162,6 +164,16 @@ class LoRAConfig:
                 f"VLLM_DS41_LORA_MODEL={lora_model!r}"
             )
         return cls(lora_dir=lora_dir, lora_model=lora_model)
+
+    @classmethod
+    def from_env_all(cls) -> tuple[LoRAConfig, ...]:
+        entries = lora_endpoint.lora_entries()
+        if not entries:
+            return ()
+        return tuple(
+            cls(lora_dir=entry["dir"], lora_model=entry["model"])
+            for entry in entries
+        )
 
 
 _SP_SUPPORTED_ATTRS = frozenset({"wq_a", "wkv", "wq_b", "wo_b"})
@@ -478,11 +490,10 @@ def load_lora_bundle(
     fan_in_fan_out = bool(cfg.get("fan_in_fan_out", False))
 
     sha_val = cfg.get("adapter_sha256")
-    actual_sha: str | None = None
+    actual_sha: str = _file_sha256(st_path)
     if sha_val is not None:
         if not isinstance(sha_val, str) or not sha_val.strip():
             raise ValueError(f"{cfg_path}: invalid adapter_sha256 {sha_val!r}")
-        actual_sha = _file_sha256(st_path)
         if actual_sha != sha_val.strip().lower():
             raise ValueError(
                 f"{st_path}: SHA-256 {actual_sha} disagrees with "
@@ -1370,8 +1381,11 @@ class LoRARuntime(nn.Module):
                 for lid, ll in sorted(bundle.layers.items())
             ),
             bundle.lora_rank,
-            round(bundle.lora_scale, 6),
+            float(bundle.lora_alpha),
+            float(bundle.lora_scale),
             bundle.hidden_size,
+            bool(bundle.fan_in_fan_out),
+            bundle.adapter_sha256,
         )
         self.max_tokens = max(1, int(max_tokens))
         self.register_buffer(
@@ -1389,6 +1403,65 @@ class LoRARuntime(nn.Module):
 
     def has_local_layers(self, start_layer: int, end_layer: int) -> bool:
         return any(start_layer <= lid < end_layer for lid in self.adapted_layers)
+
+    def iter_layer_bundles(self):
+        return self.bundle.layers.items()
+
+    def set_step_active_rows(
+        self,
+        full_num_tokens: int,
+        ced_indices: torch.Tensor | None,
+        *,
+        decoder_compacted: bool = False,
+        gather_fn: Any = None,
+    ) -> torch.Tensor:
+        full_rows = self.step_rows(full_num_tokens)
+        self._active_rows = (
+            gather_fn(full_rows, ced_indices)
+            if decoder_compacted and ced_indices is not None and gather_fn is not None
+            else full_rows
+        )
+        return full_rows
+
+    def compact_active_rows(
+        self,
+        full_snapshot: Any,
+        boundary_indices: torch.Tensor,
+        *,
+        gather_fn: Any,
+    ) -> None:
+        if full_snapshot is not None:
+            self._active_rows = gather_fn(full_snapshot, boundary_indices)
+
+    def clear_active_rows(self) -> None:
+        self._active_rows = None
+
+    def clone_paused_rows(self, full_snapshot: Any) -> torch.Tensor | None:
+        if full_snapshot is None:
+            return None
+        return full_snapshot.clone()
+
+    def restore_paused_rows(
+        self,
+        saved_snapshot: Any,
+        full_num_tokens: int,
+        ced_indices: torch.Tensor | None,
+        *,
+        decoder_compacted: bool = False,
+        gather_fn: Any = None,
+    ) -> torch.Tensor:
+        self.step_active = True
+        full_rows = (
+            saved_snapshot
+            if saved_snapshot is not None
+            else self.step_rows(full_num_tokens)
+        )
+        self._active_rows = (
+            gather_fn(full_rows, ced_indices)
+            if decoder_compacted and ced_indices is not None and gather_fn is not None
+            else full_rows
+        )
+        return full_rows
 
     def current_rows(self, num_tokens: int) -> torch.Tensor:
         active = self._active_rows
@@ -1471,9 +1544,16 @@ class LoRARuntime(nn.Module):
             )
             self.sharded_layers[lid] = sharded
             if raw.has_attn_lora():
-                attn._dsv41_lora = sharded
+                existing = tuple(getattr(attn, "_dsv41_loras", ()))
+                updated = (*existing, (sharded, self))
+                attn._dsv41_loras = updated
                 attn._dsv41_lora_active = True
-                attn._dsv41_lora_runtime = self
+                if len(updated) == 1:
+                    attn._dsv41_lora = sharded
+                    attn._dsv41_lora_runtime = self
+                else:
+                    attn._dsv41_lora = None
+                    attn._dsv41_lora_runtime = None
                 wo_proj = getattr(attn, "_wo_projection_weights", None)
                 if (
                     wo_proj is not None
@@ -1483,9 +1563,16 @@ class LoRARuntime(nn.Module):
                     wo_proj._needs_sp_full_b_shards = True
             mlp = _resolve_layer_mlp(layer)
             if mlp is not None and raw.has_mlp_lora():
-                mlp._dsv41_lora = sharded
+                existing_mlp = tuple(getattr(mlp, "_dsv41_loras", ()))
+                updated_mlp = (*existing_mlp, (sharded, self))
+                mlp._dsv41_loras = updated_mlp
                 mlp._dsv41_lora_active = True
-                mlp._dsv41_lora_runtime = self
+                if len(updated_mlp) == 1:
+                    mlp._dsv41_lora = sharded
+                    mlp._dsv41_lora_runtime = self
+                else:
+                    mlp._dsv41_lora = None
+                    mlp._dsv41_lora_runtime = None
 
         bf16_shapes, mxfp8_shapes, _, bf16_down_shapes, _ = self._collect_shapes()
         max_r = 0
@@ -1573,45 +1660,246 @@ class LoRARuntime(nn.Module):
         )
 
 
+class MultiLoRARuntime(nn.Module):
+    """Coordinates multiple co-served ``LoRARuntime`` adapters in one engine."""
+
+    def __init__(self, adapters: list[LoRARuntime] | tuple[LoRARuntime, ...]) -> None:
+        super().__init__()
+        if len(adapters) < 2:
+            raise ValueError("MultiLoRARuntime requires at least two adapters")
+        self.adapters = nn.ModuleList(adapters)
+        self.by_model: dict[str, LoRARuntime] = {}
+        for adapter in adapters:
+            name = adapter.cfg.lora_model
+            if name in self.by_model:
+                raise ValueError(f"Duplicate LoRA model name {name!r}")
+            self.by_model[name] = adapter
+        self.cfg = adapters[0].cfg
+        self.adapted_layers: frozenset[int] = frozenset().union(
+            *(a.adapted_layers for a in adapters)
+        )
+        self.adapter_signature: tuple[Any, ...] = tuple(
+            (a.cfg.lora_model, a.adapter_signature) for a in adapters
+        )
+        self.max_tokens = max(a.max_tokens for a in adapters)
+        self.weights_bound: bool = False
+        self.max_kernel_rank: int = max(a.max_kernel_rank for a in adapters)
+        self.max_kernel_split_k: int = max(a.max_kernel_split_k for a in adapters)
+
+    @property
+    def step_active(self) -> bool:
+        return any(a.step_active for a in self.adapters)
+
+    @property
+    def first_adapted_layer(self) -> int | None:
+        active = [a for a in self.adapters if a.step_active]
+        pool = active if active else list(self.adapters)
+        return min(
+            (a.first_adapted_layer for a in pool if a.first_adapted_layer is not None),
+            default=None,
+        )
+
+    @property
+    def first_non_sp_layer(self) -> int | None:
+        active = [a for a in self.adapters if a.step_active]
+        pool = active if active else list(self.adapters)
+        return min(
+            (a.first_non_sp_layer for a in pool if a.first_non_sp_layer is not None),
+            default=None,
+        )
+
+    def has_local_layers(self, start_layer: int, end_layer: int) -> bool:
+        return any(a.has_local_layers(start_layer, end_layer) for a in self.adapters)
+
+    def iter_layer_bundles(self):
+        for adapter in self.adapters:
+            yield from adapter.bundle.layers.items()
+
+    def set_step_active_rows(
+        self,
+        full_num_tokens: int,
+        ced_indices: torch.Tensor | None,
+        *,
+        decoder_compacted: bool = False,
+        gather_fn: Any = None,
+    ) -> tuple[tuple[int, torch.Tensor], ...]:
+        snapshots: list[tuple[int, torch.Tensor]] = []
+        for idx, adapter in enumerate(self.adapters):
+            if adapter.step_active:
+                full_rows = adapter.set_step_active_rows(
+                    full_num_tokens,
+                    ced_indices,
+                    decoder_compacted=decoder_compacted,
+                    gather_fn=gather_fn,
+                )
+                snapshots.append((idx, full_rows))
+            else:
+                adapter.clear_active_rows()
+        return tuple(snapshots)
+
+    def compact_active_rows(
+        self,
+        full_snapshot: Any,
+        boundary_indices: torch.Tensor,
+        *,
+        gather_fn: Any,
+    ) -> None:
+        if not full_snapshot:
+            return
+        for idx, full_rows in full_snapshot:
+            self.adapters[idx].compact_active_rows(
+                full_rows, boundary_indices, gather_fn=gather_fn
+            )
+
+    def clear_active_rows(self) -> None:
+        for adapter in self.adapters:
+            adapter.clear_active_rows()
+
+    def clone_paused_rows(
+        self, full_snapshot: Any
+    ) -> tuple[tuple[int, torch.Tensor], ...] | None:
+        if not full_snapshot:
+            return None
+        return tuple((idx, rows.clone()) for idx, rows in full_snapshot)
+
+    def restore_paused_rows(
+        self,
+        saved_snapshot: Any,
+        full_num_tokens: int,
+        ced_indices: torch.Tensor | None,
+        *,
+        decoder_compacted: bool = False,
+        gather_fn: Any = None,
+    ) -> tuple[tuple[int, torch.Tensor], ...]:
+        saved_map = dict(saved_snapshot or ())
+        snapshots: list[tuple[int, torch.Tensor]] = []
+        for idx, adapter in enumerate(self.adapters):
+            if idx in saved_map:
+                full_rows = adapter.restore_paused_rows(
+                    saved_map[idx],
+                    full_num_tokens,
+                    ced_indices,
+                    decoder_compacted=decoder_compacted,
+                    gather_fn=gather_fn,
+                )
+                snapshots.append((idx, full_rows))
+            else:
+                adapter.step_active = False
+                adapter.clear_active_rows()
+        return tuple(snapshots)
+
+    def bind_to_model(self, model: Any, tp_rank: int, tp_size: int) -> str:
+        if self.weights_bound:
+            return ""
+        msgs: list[str] = []
+        for adapter in self.adapters:
+            msg = adapter.bind_to_model(model, tp_rank, tp_size)
+            if msg:
+                msgs.append(msg)
+        self.max_kernel_rank = max(
+            (a.max_kernel_rank for a in self.adapters), default=16
+        )
+        self.max_kernel_split_k = max(
+            (a.max_kernel_split_k for a in self.adapters), default=8
+        )
+        self.weights_bound = True
+        return "\n".join(msgs)
+
+    def reserve_profile_scratch(self, max_num_tokens: int | None = None) -> int:
+        if not any(a.sharded_layers for a in self.adapters):
+            return 0
+        tokens = int(max_num_tokens) if max_num_tokens is not None else self.max_tokens
+        dev = next(
+            (a.rows.device for a in self.adapters if a.rows.is_cuda),
+            None,
+        )
+        return tilelang_lora.reserve_lora_workspace(
+            tokens,
+            max_rank=self.max_kernel_rank,
+            max_split_k=self.max_kernel_split_k,
+            device=dev,
+        )
+
+    def declare_kernels(self) -> None:
+        bf16_shapes: set[tuple[int, int, int]] = set()
+        mxfp8_shapes: set[tuple[int, int, int]] = set()
+        row_select_widths: set[int] = set()
+        bf16_down_shapes: set[tuple[int, int]] = set()
+        up_only_shapes: set[tuple[int, int]] = set()
+        for adapter in self.adapters:
+            if not adapter.sharded_layers:
+                continue
+            b, m, r, d, u = adapter._collect_shapes()
+            bf16_shapes |= b
+            mxfp8_shapes |= m
+            row_select_widths |= r
+            bf16_down_shapes |= d
+            up_only_shapes |= u
+        if not (
+            bf16_shapes
+            or mxfp8_shapes
+            or row_select_widths
+            or bf16_down_shapes
+            or up_only_shapes
+        ):
+            return
+        tilelang_lora.declare_lora_kernels(
+            bf16_lora_shapes=bf16_shapes,
+            mxfp8_lora_shapes=mxfp8_shapes,
+            row_select_widths=row_select_widths,
+            bf16_down_shapes=bf16_down_shapes,
+            up_only_shapes=up_only_shapes,
+        )
+
+
 def create_lora_runtime(
     num_layers: int,
     hidden_size: int,
     max_tokens: int = 16384,
     *,
     logger: Any = None,
-) -> LoRARuntime | None:
-    """Create ``LoRARuntime`` from environment, or return ``None`` when unconfigured."""
-    cfg = LoRAConfig.from_env()
-    if cfg is None:
+) -> LoRARuntime | MultiLoRARuntime | None:
+    """Create ``LoRARuntime`` or ``MultiLoRARuntime`` from environment, or ``None``."""
+    cfgs = LoRAConfig.from_env_all()
+    if not cfgs:
         return None
-    bundle = load_lora_bundle(
-        cfg.lora_dir,
-        expected_hidden_size=hidden_size,
-        num_layers=num_layers,
-    )
-    if bundle.hidden_size is not None and bundle.hidden_size != hidden_size:
-        raise ValueError(
-            f"LoRA adapter hidden_size={bundle.hidden_size} != model hidden_size={hidden_size}"
-        )
-    rt = LoRARuntime(cfg, bundle, max_tokens=max_tokens)
-    if logger is not None:
-        logger.info(
-            "spark_ds41 lora enabled: dir=%s model=%r rank=%d alpha=%.3f scale=%.4f "
-            "layers=%d targets=%s",
+    runtimes: list[LoRARuntime] = []
+    for cfg in cfgs:
+        bundle = load_lora_bundle(
             cfg.lora_dir,
-            cfg.lora_model,
-            bundle.lora_rank,
-            bundle.lora_alpha,
-            bundle.lora_scale,
-            len(bundle.layers),
-            list(bundle.target_modules),
+            expected_hidden_size=hidden_size,
+            num_layers=num_layers,
         )
-    return rt
+        if bundle.hidden_size is not None and bundle.hidden_size != hidden_size:
+            raise ValueError(
+                f"LoRA adapter hidden_size={bundle.hidden_size} != model hidden_size={hidden_size}"
+            )
+        rt = LoRARuntime(cfg, bundle, max_tokens=max_tokens)
+        if logger is not None:
+            logger.info(
+                "spark_ds41 lora enabled: dir=%s model=%r rank=%d alpha=%.3f scale=%.4f "
+                "layers=%d targets=%s",
+                cfg.lora_dir,
+                cfg.lora_model,
+                bundle.lora_rank,
+                bundle.lora_alpha,
+                bundle.lora_scale,
+                len(bundle.layers),
+                list(bundle.target_modules),
+            )
+        runtimes.append(rt)
+    if len(runtimes) == 1:
+        return runtimes[0]
+    return MultiLoRARuntime(runtimes)
 
 
-def lora_tp_signature(runtime: LoRARuntime | None) -> tuple[Any, ...]:
+def lora_tp_signature(
+    runtime: LoRARuntime | MultiLoRARuntime | None,
+) -> tuple[Any, ...]:
     if runtime is None:
         return ("inert",)
+    if isinstance(runtime, MultiLoRARuntime):
+        return ("active_multi", runtime.adapter_signature)
     return (
         "active",
         runtime.cfg.lora_model,

@@ -1695,3 +1695,444 @@ def test_non_ced_l20_sparse_kv_pool_disables_split_indexing(monkeypatch):
         )
     )
     assert ms.requires_eager_execution(None) is False
+
+
+def test_multi_lora_runtime_dynamic_sp_gating_and_8case_cudagraphs(tmp_path):
+    """MultiLoRARuntime dynamically tracks active adapters for SP gating and
+    assigns dedicated CUDA graph bits for up to 2 local adapters + GLP/lite."""
+    from spark_ds41.model.lora import (
+        LayerLoRA,
+        LoRAAdapterBundle,
+        LoRAConfig,
+        LoRARuntime,
+        MultiLoRARuntime,
+    )
+    from spark_ds41.model.model import DeepseekV4Model
+    from spark_ds41.model.model_state import DeepseekV41ModelState, _LoRASlot
+
+    def _pair(k: int, r: int, n: int) -> tuple[torch.Tensor, torch.Tensor]:
+        return (
+            torch.zeros((k, r), dtype=torch.bfloat16),
+            torch.zeros((r, n), dtype=torch.bfloat16),
+        )
+
+    # Adapter 0 ("ultra"): L30-37 with wq_a + w2 (shexp_w2) -> first_non_sp_layer = 30.
+    ultra_layers = {
+        lid: LayerLoRA(wq_a=_pair(64, 16, 32), w2=_pair(64, 16, 64))
+        for lid in range(30, 38)
+    }
+    rt_ultra = LoRARuntime(
+        LoRAConfig(lora_dir=str(tmp_path / "u"), lora_model="ds41-ultra"),
+        LoRAAdapterBundle(
+            layers=ultra_layers,
+            lora_rank=16,
+            lora_alpha=32.0,
+            lora_scale=2.0,
+            hidden_size=64,
+            target_modules=("wq_a", "w2"),
+        ),
+        max_tokens=128,
+    )
+    # Adapter 1 ("uncensored"): L0-39 attn-only -> first_non_sp_layer = None.
+    uncens_layers = {
+        lid: LayerLoRA(wq_a=_pair(64, 16, 32), wo_b=_pair(64, 16, 64))
+        for lid in range(40)
+    }
+    rt_uncens = LoRARuntime(
+        LoRAConfig(lora_dir=str(tmp_path / "b"), lora_model="ds41-uncensored"),
+        LoRAAdapterBundle(
+            layers=uncens_layers,
+            lora_rank=16,
+            lora_alpha=16.0,
+            lora_scale=1.0,
+            hidden_size=64,
+            target_modules=("wq_a", "wo_b"),
+        ),
+        max_tokens=128,
+    )
+    multi = MultiLoRARuntime([rt_ultra, rt_uncens])
+
+    # Only uncensored active -> first_non_sp_layer is None -> SP allowed even without CED.
+    rt_ultra.step_active = False
+    rt_uncens.step_active = True
+    assert multi.step_active is True
+    assert multi.first_non_sp_layer is None
+    allows_non_ced, exit_layer = DeepseekV4Model._lora_allows_sp(
+        multi, active=True, loop_start=0, ced_has_indices=False, ced_decoder_start=20
+    )
+    assert allows_non_ced is True
+    assert exit_layer is None
+
+    # Only ultra active -> first_non_sp_layer is 30 -> SP allowed with CED (20 <= 30),
+    # disabled on non-CED prompt_logprobs.
+    rt_ultra.step_active = True
+    rt_uncens.step_active = False
+    assert multi.first_non_sp_layer == 30
+    allows_ced, exit_ced = DeepseekV4Model._lora_allows_sp(
+        multi, active=True, loop_start=0, ced_has_indices=True, ced_decoder_start=20
+    )
+    assert allows_ced is True and exit_ced == 30
+    allows_no_ced, _ = DeepseekV4Model._lora_allows_sp(
+        multi, active=True, loop_start=0, ced_has_indices=False, ced_decoder_start=20
+    )
+    assert allows_no_ced is False
+
+    # Both active -> conservative intersection (first_non_sp_layer = 30).
+    rt_ultra.step_active = True
+    rt_uncens.step_active = True
+    assert multi.first_non_sp_layer == 30
+
+    # 8-case CUDA graph specialization: GLP/lite (bit 0) + ultra (bit 1) + uncensored (bit 2).
+    st = DeepseekV41ModelState.__new__(DeepseekV41ModelState)
+    st.steering = SimpleNamespace(capture_enabled=None)
+    st._steering_has_local_layers = True
+    st._steered_req_ids = {"req-glp"}
+    st.lite_moe = None
+    st._lite_moe_has_local_layers = False
+    st._lite_req_ids = set()
+    st.lora_runtime = multi
+    slot_u = _LoRASlot(
+        rt=rt_ultra, model="ds41-ultra", has_local_layers=True, requests=None, req_ids={"req-u"}
+    )
+    slot_b = _LoRASlot(
+        rt=rt_uncens, model="ds41-uncensored", has_local_layers=True, requests=None, req_ids={"req-b"}
+    )
+    st._lora_slots = (slot_u, slot_b)
+    st._local_lora_slots = (slot_u, slot_b)
+    st._lora_has_local_layers = True
+    st._lora_req_ids = {"req-u", "req-b"}
+
+    assert st.cudagraph_capture_cases == [0, 1, 2, 3, 4, 5, 6, 7]
+    assert st.cudagraph_dispatch_case(SimpleNamespace(req_ids=["req-stock"])) == 0
+    assert st.cudagraph_dispatch_case(SimpleNamespace(req_ids=["req-glp"])) == 1
+    assert st.cudagraph_dispatch_case(SimpleNamespace(req_ids=["req-u"])) == 2
+    assert st.cudagraph_dispatch_case(SimpleNamespace(req_ids=["req-glp", "req-u"])) == 3
+    assert st.cudagraph_dispatch_case(SimpleNamespace(req_ids=["req-b"])) == 4
+    assert st.cudagraph_dispatch_case(SimpleNamespace(req_ids=["req-glp", "req-b"])) == 5
+    assert st.cudagraph_dispatch_case(SimpleNamespace(req_ids=["req-u", "req-b"])) == 6
+    assert st.cudagraph_dispatch_case(SimpleNamespace(req_ids=["req-glp", "req-u", "req-b"])) == 7
+
+    # Capture hook isolates each adapter per graph case.
+    st.cudagraph_capture_hook(2, 1, 1)
+    assert st.steering.capture_enabled is False
+    assert rt_ultra.capture_enabled is True
+    assert rt_uncens.capture_enabled is False
+    st.cudagraph_capture_hook(4, 1, 1)
+    assert st.steering.capture_enabled is False
+    assert rt_ultra.capture_enabled is False
+    assert rt_uncens.capture_enabled is True
+    st.reset_cudagraph_capture_hook()
+    assert rt_ultra.capture_enabled is None and rt_uncens.capture_enabled is None
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available()
+    or torch.cuda.get_device_capability()[0] < 12,
+    reason="requires SM12x CUDA GPU",
+)
+def test_multi_lora_mixed_batch_sp_full_heads_wo_b_bit_exact_on_sm12x():
+    """Two simultaneous LoRA adapters + stock rows in one full-head SP WO-B call
+    must match each adapter's independent non-SP TP output to 0 ULP, with stock
+    rows completely untouched."""
+    from spark_ds41.tilelang import collectives
+    from spark_ds41.tilelang.gemm import mxfp8_gemm
+    from spark_ds41.tilelang.linear import cast_mxfp8
+    from spark_ds41.tilelang.wo import TileLangWOProjection
+
+    torch.manual_seed(20261222)
+    device = torch.device("cuda")
+    world = 4
+    cols_per_rank = 128
+    full_cols = world * cols_per_rank
+    hidden = 256
+    m = 20
+
+    raw_b = torch.randn((hidden, full_cols), dtype=torch.bfloat16, device=device) * 0.25
+    b_q = raw_b.to(torch.float8_e4m3fn).contiguous()
+    b_sf = torch.randint(
+        118, 124, (hidden // 32, full_cols // 32), dtype=torch.uint8, device=device
+    ).view(torch.uint32)
+    x_bf16 = torch.randn((m, full_cols), dtype=torch.bfloat16, device=device) * 0.5
+    x_cast = cast_mxfp8(x_bf16)
+    xq, xsf = x_cast.values[:m].contiguous(), x_cast.scales[:m].contiguous()
+
+    # Disjoint row masks: rows 0..5 = stock, 6..12 = adapter A (r=32), 13..19 = adapter B (r=16).
+    lr_a = torch.tensor([0] * 6 + [1] * 7 + [0] * 7, dtype=torch.int32, device=device)
+    lr_b = torch.tensor([0] * 13 + [1] * 7, dtype=torch.int32, device=device)
+
+    def _make_shards(rank_dim: int):
+        b_mat = torch.randn((rank_dim, hidden), dtype=torch.bfloat16, device=device) * 0.2
+        return tuple(
+            (
+                torch.randn((cols_per_rank, rank_dim), dtype=torch.bfloat16, device=device) * 0.2,
+                b_mat,
+            )
+            for _ in range(world)
+        )
+
+    shards_a = _make_shards(32)
+    shards_b = _make_shards(16)
+
+    wo = TileLangWOProjection.__new__(TileLangWOProjection)
+    wo.hidden = hidden
+    wo.rank_width = 64
+    wo.sp_rank_groups = (2, 2, 2, 2)
+    wo.sp_full_b_weight = b_q
+    wo.sp_full_b_sf = b_sf
+    wo.sp_full_b_kernel = mxfp8_gemm(
+        hidden, full_cols, block_M=64, block_N=128, block_K=64,
+        num_stages=2, threads=256, swizzle_panel=0, shards=world, round_shards=True,
+    )
+    wo.sp_full_b_shards_kernel = mxfp8_gemm(
+        hidden, full_cols, block_M=64, block_N=128, block_K=64,
+        num_stages=2, threads=256, swizzle_panel=0, shards=world,
+        emit_shards=True,
+    )
+
+    out_stock = torch.empty((m, hidden), dtype=torch.bfloat16, device=device)
+    out_only_a = torch.empty((m, hidden), dtype=torch.bfloat16, device=device)
+    out_only_b = torch.empty((m, hidden), dtype=torch.bfloat16, device=device)
+    out_mixed = torch.empty((m, hidden), dtype=torch.bfloat16, device=device)
+
+    wo._run_sp_full_b_slice(xq, xsf, out_stock)
+    wo._run_sp_full_b_slice(xq, xsf, out_only_a, wo_b_sp_shards=shards_a, lora_rows=lr_a)
+    wo._run_sp_full_b_slice(xq, xsf, out_only_b, wo_b_sp_shards=shards_b, lora_rows=lr_b)
+    wo._run_sp_full_b_slice(
+        xq, xsf, out_mixed, sp_wo_b_loras=((shards_a, lr_a), (shards_b, lr_b))
+    )
+
+    # Independent non-SP TP4 rank-by-rank reference (base GEMM per shard +
+    # per-adapter MXFP8 LoRA on each rank's shard, then rank-order FP32->BF16 sum).
+    rank_kernel = mxfp8_gemm(
+        hidden, cols_per_rank, block_M=64, block_N=128, block_K=64,
+        num_stages=2, threads=256, swizzle_panel=0,
+    )
+    sf_per_rank = cols_per_rank // 32
+    bsf_per_rank = cols_per_rank // 128
+    ref_parts = torch.empty((world, m, hidden), dtype=torch.bfloat16, device=device)
+    for r in range(world):
+        c0, c1 = r * cols_per_rank, (r + 1) * cols_per_rank
+        s0, s1 = r * sf_per_rank, (r + 1) * sf_per_rank
+        b0, b1 = r * bsf_per_rank, (r + 1) * bsf_per_rank
+        xq_r = xq[:, c0:c1].contiguous()
+        xsf_r = xsf[:, s0:s1].contiguous()
+        bq_r = b_q[:, c0:c1].contiguous()
+        bsf_r = b_sf[:, b0:b1].contiguous()
+        part = torch.empty((m, hidden), dtype=torch.bfloat16, device=device)
+        rank_kernel(xq_r, bq_r, xsf_r.view(torch.uint32), bsf_r, part)
+        lora_mod.apply_mxfp8_lora_inplace(
+            xq_r, xsf_r, m, shards_a[r][0], shards_a[r][1], lr_a, part
+        )
+        lora_mod.apply_mxfp8_lora_inplace(
+            xq_r, xsf_r, m, shards_b[r][0], shards_b[r][1], lr_b, part
+        )
+        ref_parts[r].copy_(part)
+    expected_non_sp = collectives.RankOrderParts(ref_parts).sum()
+    torch.cuda.synchronize()
+
+    assert torch.equal(out_mixed.view(torch.int16), expected_non_sp.view(torch.int16))
+    assert torch.equal(out_mixed[:6], out_stock[:6])
+    assert torch.equal(out_mixed[6:13], out_only_a[6:13])
+    assert torch.equal(out_mixed[13:], out_only_b[13:])
+    assert not torch.equal(out_only_a[6:13], out_stock[6:13])
+    assert not torch.equal(out_only_b[13:], out_stock[13:])
+
+
+def test_multi_lora_add_request_rejects_unnamed_boolean_mark(monkeypatch):
+    """F1: If an image without vLLM patch 0045 sends a legacy boolean True
+    ds41_lora mark to a multi-LoRA worker, add_request must fail closed with
+    RuntimeError rather than silently dispatching stock weights."""
+    import numpy as np
+    from spark_ds41.model.model_state import DeepseekV41ModelState, _LoRASlot
+
+    monkeypatch.setattr(
+        DeepseekV41ModelState.__mro__[1],
+        "add_request",
+        lambda self, req_index, new_req_data: None,
+    )
+
+    st = DeepseekV41ModelState.__new__(DeepseekV41ModelState)
+    st.disk_engram_models = ()
+    st.steered_requests = None
+    st.lite_requests = None
+    st.steering = None
+    st._steered_req_ids = set()
+    st.lite_moe = None
+    st._lite_req_ids = set()
+    st._lite_req_params = {}
+    st._lite_effort_req_ids = set()
+    st._lite_think_budget = {}
+    st._lite_active = False
+    st._ced_prompt_logprobs = set()
+    st._ced_streaming_prefix_start = None
+    st._ced_prefix_start = {}
+    st._ced_recovery_prompt_end = {}
+    slot_a = _LoRASlot(
+        rt=SimpleNamespace(),
+        model="ds41-ultra",
+        has_local_layers=True,
+        requests=SimpleNamespace(np=np.zeros(4, dtype=np.int32)),
+        req_ids=set(),
+    )
+    slot_b = _LoRASlot(
+        rt=SimpleNamespace(),
+        model="ds41-uncensored",
+        has_local_layers=True,
+        requests=SimpleNamespace(np=np.zeros(4, dtype=np.int32)),
+        req_ids=set(),
+    )
+    st._lora_slots = (slot_a, slot_b)
+    st._lora_req_ids = set()
+
+    bad_req = SimpleNamespace(
+        req_id="req-bool",
+        sampling_params=SimpleNamespace(
+            extra_args={"ds41_lora": True}, prompt_logprobs=None
+        ),
+        num_computed_tokens=0,
+        prompt_len=8,
+        prefill_token_ids=None,
+    )
+    with pytest.raises(RuntimeError, match="unnamed boolean ds41_lora mark"):
+        st.add_request(0, bad_req)
+
+    # Unknown non-empty named adapter mark also fails closed rather than falling back to stock.
+    unknown_req = SimpleNamespace(
+        req_id="req-unknown",
+        sampling_params=SimpleNamespace(
+            extra_args={"ds41_lora": "ds41-nonexistent"}, prompt_logprobs=None
+        ),
+        num_computed_tokens=0,
+        prompt_len=8,
+        prefill_token_ids=None,
+    )
+    with pytest.raises(RuntimeError, match="Unknown ds41_lora model mark"):
+        st.add_request(0, unknown_req)
+
+    # Named mark routes cleanly to the exact matching slot.
+    good_req = SimpleNamespace(
+        req_id="req-named",
+        sampling_params=SimpleNamespace(
+            extra_args={"ds41_lora": "ds41-uncensored"}, prompt_logprobs=None
+        ),
+        num_computed_tokens=0,
+        prompt_len=8,
+        prefill_token_ids=None,
+    )
+    st.add_request(1, good_req)
+    assert "req-named" not in slot_a.req_ids
+    assert "req-named" in slot_b.req_ids
+    assert slot_a.requests.np[1] == 0
+    assert slot_b.requests.np[1] == 1
+    assert "req-named" in st._lora_req_ids
+
+
+def test_project_with_loras_preserves_mxfp8_precision_for_wo_b_only_alongside_wo_a(
+    monkeypatch,
+):
+    """F2: When a batch mixes a wo_a adapter with a wo_b-only adapter,
+    project_with_loras must still apply the wo_b-only adapter via MXFP8
+    (matching its solo path) and apply BF16 only to the wo_a adapter."""
+    import spark_ds41.tilelang.wo as wo_mod
+    from spark_ds41.tilelang.wo import TileLangWOProjection
+
+    dispatched: list[tuple[str, object]] = []
+
+    monkeypatch.setattr(
+        lora_mod,
+        "apply_grouped_wo_a_lora_inplace",
+        lambda o, a, b, lr, z: dispatched.append(("wo_a", a)),
+    )
+    monkeypatch.setattr(
+        lora_mod,
+        "apply_bf16_lora_inplace",
+        lambda z, a, b, lr, out: dispatched.append(("bf16_wo_b", a)),
+    )
+    monkeypatch.setattr(
+        lora_mod,
+        "apply_mxfp8_lora_inplace",
+        lambda v, s, rows, a, b, lr, out: dispatched.append(("mxfp8_wo_b", a)),
+    )
+    monkeypatch.setattr(
+        wo_mod,
+        "cast_mxfp8",
+        lambda z: SimpleNamespace(values=z, scales=torch.ones(1)),
+    )
+    monkeypatch.setattr(wo_mod, "_block32_gemm", lambda *args, **kwargs: None)
+    monkeypatch.setattr(
+        wo_mod,
+        "_scratch",
+        lambda specs, scratch: [torch.empty(s[0], dtype=s[1]) for s in specs],
+    )
+
+    wo = TileLangWOProjection.__new__(TileLangWOProjection)
+    wo._enable_bf16_wo_a = True
+    wo.a = SimpleNamespace(
+        groups=1,
+        columns=32,
+        partial_specs=lambda rows: (),
+        forward_bf16=lambda o_flat, z, partials: None,
+    )
+    wo.b = None
+
+    o = torch.zeros((4, 4, 16), dtype=torch.bfloat16)
+    out = torch.zeros((4, 32), dtype=torch.bfloat16)
+    lr1 = torch.tensor([1, 1, 0, 0], dtype=torch.int32)
+    lr2 = torch.tensor([0, 0, 1, 1], dtype=torch.int32)
+    lora_with_woa = SimpleNamespace(
+        wo_a=("woa_a", "woa_b"),
+        wo_b=("wob_with_woa_a", "wob_with_woa_b"),
+    )
+    lora_wob_only = SimpleNamespace(
+        wo_a=None,
+        wo_b=("wob_only_a", "wob_only_b"),
+    )
+
+    wo.project_with_loras(o, out, [(lora_with_woa, lr1), (lora_wob_only, lr2)])
+    assert dispatched == [
+        ("wo_a", "woa_a"),
+        ("bf16_wo_b", "wob_with_woa_a"),
+        ("mxfp8_wo_b", "wob_only_a"),
+    ]
+
+
+def test_unpinned_adapter_weights_differing_across_ranks_fail_tp_signature(tmp_path):
+    """F6: Even when adapter_config.json omits adapter_sha256, load_lora_bundle
+    hashes adapter_model.safetensors into the bundle and lora_tp_signature fails
+    closed if two ranks load different weights with identical geometry."""
+    from safetensors.torch import save_file
+
+    def _make_dir(name: str, fill_val: float) -> Path:
+        d = tmp_path / name
+        d.mkdir()
+        (d / "adapter_config.json").write_text(
+            json.dumps({"r": 8, "lora_alpha": 16.0, "target_modules": ["wq_a"]}),
+            encoding="utf-8",
+        )
+        save_file(
+            {
+                "model.layers.0.self_attn.wq_a.lora_A.weight": torch.full(
+                    (8, 64), fill_val, dtype=torch.bfloat16
+                ),
+                "model.layers.0.self_attn.wq_a.lora_B.weight": torch.full(
+                    (32, 8), fill_val, dtype=torch.bfloat16
+                ),
+            },
+            str(d / "adapter_model.safetensors"),
+        )
+        return d
+
+    d0 = _make_dir("rank0", 0.1)
+    d1 = _make_dir("rank1", 0.2)
+    b0 = lora_mod.load_lora_bundle(d0)
+    b1 = lora_mod.load_lora_bundle(d1)
+    assert b0.adapter_sha256 is not None and len(b0.adapter_sha256) == 64
+    assert b1.adapter_sha256 is not None and b0.adapter_sha256 != b1.adapter_sha256
+
+    rt0 = lora_mod.LoRARuntime(lora_mod.LoRAConfig(str(d0), "ds41-custom"), b0, max_tokens=16)
+    rt1 = lora_mod.LoRARuntime(lora_mod.LoRAConfig(str(d1), "ds41-custom"), b1, max_tokens=16)
+    sig0 = lora_mod.lora_tp_signature(rt0)
+    sig1 = lora_mod.lora_tp_signature(rt1)
+    assert sig0 != sig1
+    with pytest.raises(RuntimeError, match="TP configuration mismatch"):
+        lora_mod.validate_tp_signatures([sig0, sig1])

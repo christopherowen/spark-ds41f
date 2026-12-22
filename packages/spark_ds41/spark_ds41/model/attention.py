@@ -65,8 +65,32 @@ class _QueryInputs:
 
     qr: torch.Tensor
     q_cast: Any
-    wq_b_mid: torch.Tensor | None = None
+    wq_b_mid: torch.Tensor | dict[int, torch.Tensor] | None = None
     qr_valid: bool = True
+
+
+def _active_loras_of(attn: Any) -> tuple[tuple[Any, Any], ...]:
+    """Return active ``(sharded_lora, lora_runtime)`` pairs bound to ``attn``."""
+    if not getattr(attn, "_dsv41_lora_active", False):
+        return ()
+    loras = getattr(attn, "_dsv41_loras", ())
+    if loras:
+        return tuple(
+            (lora, rt)
+            for lora, rt in loras
+            if lora is not None and rt is not None and rt.step_active
+        )
+    active_fn = getattr(attn, "_active_lora", None)
+    if callable(active_fn):
+        lora, lora_rt = active_fn()
+        if lora is not None and lora_rt is not None:
+            return ((lora, lora_rt),)
+        return ()
+    lora_rt = getattr(attn, "_dsv41_lora_runtime", None)
+    lora = getattr(attn, "_dsv41_lora", None)
+    if lora is not None and lora_rt is not None and lora_rt.step_active:
+        return ((lora, lora_rt),)
+    return ()
 from vllm.models.deepseek_v41.common.rope import build_deepseek_v4_rope
 from vllm.utils.math_utils import cdiv
 from vllm.utils.torch_utils import aux_stream
@@ -759,6 +783,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         self._dsv41_lora_active = False
         self._dsv41_lora = None
         self._dsv41_lora_runtime = None
+        self._dsv41_loras: tuple[tuple[Any, Any], ...] = ()
         self.compressor = (
             DeepseekCompressor(
                 vllm_config,
@@ -1456,18 +1481,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             or rows == 0
             or not hidden_states.is_cuda
             or is_breakable_cudagraph_enabled()
-            or (
-                getattr(self, "_dsv41_lora_active", False)
-                and getattr(
-                    getattr(self, "_dsv41_lora_runtime", None), "step_active", False
-                )
-                and getattr(self, "_dsv41_lora", None) is not None
-                and (
-                    self._dsv41_lora.wqakv is not None
-                    or self._dsv41_lora.wq_a is not None
-                    or self._dsv41_lora.wkv is not None
-                )
-            )
+            or self._has_active_wqa_wkv_lora()
             or not isinstance(self.fused_wqa_wkv, _PaddedMergedColumnParallelLinear)
             or not self.fused_wqa_wkv._uses_decode_shard(rows)
             or not is_workspace_manager_initialized()
@@ -1797,8 +1811,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 dtype=torch.uint8,
                 device=qr_kv.device,
             )
-            lora, lora_rt = self._active_lora()
-            need_wq_b_mid = bool(lora is not None and lora.wq_b_a is not None)
+            wq_b_a_loras = tuple(
+                (lora, lora_rt)
+                for lora, lora_rt in _active_loras_of(self)
+                if lora.wq_b_a is not None
+            )
             needs_full_index = self._needs_full_candidate_index()
             can_async = hasattr(
                 sp_rows, "can_gather_mxfp8_async"
@@ -1833,14 +1850,14 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     index_weights = sp_rows.gather(index_weights)
                 else:
                     index_weights = index_weights[:real]
-            local_wq_b_mid: torch.Tensor | None = None
-            if need_wq_b_mid:
-                assert lora is not None and lora.wq_b_a is not None
-                local_wq_b_mid = torch.zeros(
+            local_wq_b_mids: list[torch.Tensor] = [
+                torch.zeros(
                     (local_rows, lora.wq_b_a.shape[1]),
                     dtype=torch.bfloat16,
                     device=qr_kv.device,
                 )
+                for lora, _ in wq_b_a_loras
+            ]
             if real > 0:
                 sp_attention_front(
                     qr_kv[:real],
@@ -1853,31 +1870,39 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     local_q_cast.scales[:real],
                     local_records[:real],
                 )
-                if local_wq_b_mid is not None:
-                    assert lora is not None and lora.wq_b_a is not None
-                    assert lora_rt is not None
+                if local_wq_b_mids:
                     from spark_ds41.model.lora import apply_bf16_lora_down_reduce
 
                     self.q_norm(
                         qr_kv[:real, : self.q_lora_rank], out=local_qr[:real]
                     )
-                    local_lr = lora_rt.local_rows(sp_rows)
-                    assert local_lr is not None
-                    apply_bf16_lora_down_reduce(
-                        local_qr[:real],
-                        lora.wq_b_a,
-                        local_lr,
-                        out=local_wq_b_mid[:real],
-                    )
+                    for (lora, lora_rt), local_mid in zip(wq_b_a_loras, local_wq_b_mids):
+                        local_lr = lora_rt.local_rows(sp_rows)
+                        assert local_lr is not None
+                        apply_bf16_lora_down_reduce(
+                            local_qr[:real],
+                            lora.wq_b_a,
+                            local_lr,
+                            out=local_mid[:real],
+                        )
             pre_index_query = None
             finish_front = None
-            wq_b_mid: torch.Tensor | None = None
+            wq_b_mid: torch.Tensor | dict[int, torch.Tensor] | None = None
+            n_mids = len(local_wq_b_mids)
             if overlap_index:
-                if local_wq_b_mid is not None:
-                    (q_cast, swa_records, wq_b_mid), wait_front = (
-                        sp_rows.gather_mxfp8_async(
-                            local_q_cast, local_records, local_wq_b_mid
-                        )
+                if local_wq_b_mids:
+                    gathered_front, wait_front = sp_rows.gather_mxfp8_async(
+                        local_q_cast, local_records, *local_wq_b_mids
+                    )
+                    q_cast, swa_records = gathered_front[0], gathered_front[1]
+                    gathered_mids = gathered_front[2 : 2 + n_mids]
+                    wq_b_mid = (
+                        gathered_mids[0]
+                        if n_mids == 1
+                        else {
+                            id(lora): mid
+                            for (lora, _), mid in zip(wq_b_a_loras, gathered_mids)
+                        }
                     )
                 else:
                     (q_cast, swa_records), wait_front = sp_rows.gather_mxfp8_async(
@@ -1916,20 +1941,28 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                             page_size=self.swa_cache_layer.block_size,
                         )
             else:
-                if local_wq_b_mid is not None:
-                    q_cast, swa_records, wq_b_mid, *comp_gathered_list = (
-                        sp_rows.gather_mxfp8(
-                            local_q_cast,
-                            local_records,
-                            local_wq_b_mid,
-                            *comp_locals,
-                        )
+                if local_wq_b_mids:
+                    q_cast, swa_records, *rest_gathered = sp_rows.gather_mxfp8(
+                        local_q_cast,
+                        local_records,
+                        *local_wq_b_mids,
+                        *comp_locals,
+                    )
+                    gathered_mids = rest_gathered[:n_mids]
+                    comp_gathered = tuple(rest_gathered[n_mids:])
+                    wq_b_mid = (
+                        gathered_mids[0]
+                        if n_mids == 1
+                        else {
+                            id(lora): mid
+                            for (lora, _), mid in zip(wq_b_a_loras, gathered_mids)
+                        }
                     )
                 else:
                     q_cast, swa_records, *comp_gathered_list = sp_rows.gather_mxfp8(
                         local_q_cast, local_records, *comp_locals
                     )
-                comp_gathered = tuple(comp_gathered_list)
+                    comp_gathered = tuple(comp_gathered_list)
                 if getattr(self, "n_local_heads", 1) > 0:
                     write_swa_records(
                         swa_records,
@@ -1949,8 +1982,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 pre_index_query,
                 finish_front,
             )
-        lora, lora_rt = self._active_lora()
-        need_wq_b_mid = bool(lora is not None and lora.wq_b_a is not None)
+        wq_b_a_loras = tuple(
+            (lora, lora_rt)
+            for lora, lora_rt in _active_loras_of(self)
+            if lora.wq_b_a is not None
+        )
         needs_full_index = self._needs_full_candidate_index()
         if self.indexer is not None:
             index_weights = self.indexer.weights_proj(hidden_states)
@@ -1969,27 +2005,37 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         # ranks trim local heads to 0 after padding.
         if getattr(self, "n_groups", self.n_local_heads) > 0 or self.indexer is not None:
             local_q_cast = kernels.cast_mxfp8(qr)
-            if need_wq_b_mid:
-                assert lora is not None and lora.wq_b_a is not None
-                assert lora_rt is not None
+            if wq_b_a_loras:
                 from spark_ds41.model.lora import apply_bf16_lora_down_reduce
 
-                local_wq_b_mid = torch.zeros(
-                    (sp_rows.local_rows, lora.wq_b_a.shape[1]),
-                    dtype=torch.bfloat16,
-                    device=qr.device,
-                )
-                if sp_rows.real_rows > 0:
-                    local_lr = lora_rt.local_rows(sp_rows)
-                    assert local_lr is not None
-                    apply_bf16_lora_down_reduce(
-                        qr[: sp_rows.real_rows],
-                        lora.wq_b_a,
-                        local_lr,
-                        out=local_wq_b_mid[: sp_rows.real_rows],
+                local_wq_b_mids = [
+                    torch.zeros(
+                        (sp_rows.local_rows, lora.wq_b_a.shape[1]),
+                        dtype=torch.bfloat16,
+                        device=qr.device,
                     )
-                q_cast, kv, wq_b_mid = sp_rows.gather_mxfp8(
-                    local_q_cast, kv, local_wq_b_mid
+                    for lora, _ in wq_b_a_loras
+                ]
+                if sp_rows.real_rows > 0:
+                    for (lora, lora_rt), local_mid in zip(wq_b_a_loras, local_wq_b_mids):
+                        local_lr = lora_rt.local_rows(sp_rows)
+                        assert local_lr is not None
+                        apply_bf16_lora_down_reduce(
+                            qr[: sp_rows.real_rows],
+                            lora.wq_b_a,
+                            local_lr,
+                            out=local_mid[: sp_rows.real_rows],
+                        )
+                q_cast, kv, *gathered_mids = sp_rows.gather_mxfp8(
+                    local_q_cast, kv, *local_wq_b_mids
+                )
+                wq_b_mid = (
+                    gathered_mids[0]
+                    if len(gathered_mids) == 1
+                    else {
+                        id(lora): mid
+                        for (lora, _), mid in zip(wq_b_a_loras, gathered_mids)
+                    }
                 )
             else:
                 q_cast, kv = sp_rows.gather_mxfp8(local_q_cast, kv)
@@ -2056,9 +2102,19 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             )
         )
 
+    def _active_loras(self) -> tuple[tuple[Any, Any], ...]:
+        """Return active ``(sharded_lora, lora_runtime)`` pairs for this step."""
+        return _active_loras_of(self)
+
     def _active_lora(self):
-        """Return ``(sharded_lora, lora_runtime)`` when LoRA is active for this step."""
+        """Return the first active ``(sharded_lora, lora_runtime)`` pair, or ``(None, None)``."""
         if not getattr(self, "_dsv41_lora_active", False):
+            return None, None
+        loras = getattr(self, "_dsv41_loras", ())
+        if loras:
+            for lora, rt in loras:
+                if lora is not None and rt is not None and rt.step_active:
+                    return lora, rt
             return None, None
         lora_rt = self._dsv41_lora_runtime
         if lora_rt is None or not lora_rt.step_active:
@@ -2068,37 +2124,58 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             return None, None
         return lora, lora_rt
 
+    def _has_active_wqa_wkv_lora(self) -> bool:
+        return any(lora.has_wqa_wkv_lora for lora, _ in _active_loras_of(self))
+
     def _apply_wq_b_lora_inplace(
         self,
         q_in: _QueryInputs,
         q_proj: torch.Tensor,
-        lora_rows: torch.Tensor,
+        lora_rows: torch.Tensor | None = None,
         *,
         lo: int = 0,
         hi: int | None = None,
+        total_rows: int | None = None,
     ) -> None:
-        lora, _ = self._active_lora()
-        if lora is None or lora.wq_b is None:
+        active_wq_b = tuple(
+            (lora, lora_rt)
+            for lora, lora_rt in _active_loras_of(self)
+            if lora.wq_b is not None
+        )
+        if not active_wq_b:
             return
-        if q_in.wq_b_mid is not None:
-            from spark_ds41.model.lora import apply_bf16_lora_up_inplace
+        from spark_ds41.model.lora import (
+            apply_bf16_lora_inplace,
+            apply_bf16_lora_up_inplace,
+        )
 
-            mid = (
-                q_in.wq_b_mid
-                if (lo == 0 and hi is None)
-                else q_in.wq_b_mid[lo:hi]
+        for lora, lora_rt in active_wq_b:
+            if lora_rows is not None and len(active_wq_b) == 1:
+                lr = lora_rows
+            else:
+                n_rows = (
+                    int(total_rows)
+                    if total_rows is not None
+                    else int(q_in.qr.shape[0])
+                )
+                full_lr = lora_rt.current_rows(n_rows)
+                lr = full_lr if (lo == 0 and hi is None) else full_lr[lo:hi]
+            mid_src = (
+                q_in.wq_b_mid.get(id(lora))
+                if isinstance(q_in.wq_b_mid, dict)
+                else q_in.wq_b_mid
             )
-            apply_bf16_lora_up_inplace(mid, lora.wq_b[1], lora_rows, q_proj)
-            return
-        if not q_in.qr_valid:
-            raise RuntimeError(
-                "Path B SP wq_b LoRA requires pre-gathered BF16 wq_b_mid when "
-                "qr is an uninitialized MXFP8Rows placeholder"
-            )
-        from spark_ds41.model.lora import apply_bf16_lora_inplace
-
-        qr_slice = q_in.qr if (lo == 0 and hi is None) else q_in.qr[lo:hi]
-        apply_bf16_lora_inplace(qr_slice, lora.wq_b[0], lora.wq_b[1], lora_rows, q_proj)
+            if mid_src is not None:
+                mid = mid_src if (lo == 0 and hi is None) else mid_src[lo:hi]
+                apply_bf16_lora_up_inplace(mid, lora.wq_b[1], lr, q_proj)
+                continue
+            if not q_in.qr_valid:
+                raise RuntimeError(
+                    "Path B SP wq_b LoRA requires pre-gathered BF16 wq_b_mid when "
+                    "qr is an uninitialized MXFP8Rows placeholder"
+                )
+            qr_slice = q_in.qr if (lo == 0 and hi is None) else q_in.qr[lo:hi]
+            apply_bf16_lora_inplace(qr_slice, lora.wq_b[0], lora.wq_b[1], lr, q_proj)
 
     def _can_use_sp_full_heads(self, sp_rows, swa) -> bool:
         """Whether this forward step can run complete-query local SP attention."""
@@ -2113,16 +2190,17 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             or _has_nvme_selective_recall_configured()
         ):
             return False
-        lora, _ = self._active_lora()
+        active_loras = _active_loras_of(self)
         needs_wo_b_shards = False
-        if lora is not None:
+        for lora, _ in active_loras:
             if lora.wo_a is not None:
                 return False
             if lora.wq_b is not None and lora.wq_b_full is None:
                 return False
             if lora.has_local_wo_lora and not lora.has_sp_wo_b_lora:
                 return False
-            needs_wo_b_shards = lora.has_sp_wo_b_lora
+            if lora.has_sp_wo_b_lora:
+                needs_wo_b_shards = True
         if (
             self.__dict__.get("_sp_wq_b_weight") is None
             or self.__dict__.get("_sp_wq_b_sf") is None
@@ -2189,25 +2267,26 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         real = sp_rows.real_rows
         start = sp_rows.start
         num_tokens = sp_rows.num_tokens
-        lora, lora_rt = self._active_lora()
-        local_lora_rows = (
-            lora_rt.local_rows(sp_rows) if lora_rt is not None else None
+        active_loras = tuple(
+            (lora, lora_rt.local_rows(sp_rows))
+            for lora, lora_rt in _active_loras_of(self)
         )
         qr_kv, _ = self.fused_wqa_wkv(hidden_states)
-        if (
-            lora is not None
-            and local_lora_rows is not None
-            and lora.has_wqa_wkv_lora
+        if any(
+            lora.has_wqa_wkv_lora and local_lr is not None
+            for lora, local_lr in active_loras
         ):
             from spark_ds41.model.lora import apply_wqa_wkv_lora_inplace
 
-            apply_wqa_wkv_lora_inplace(
-                hidden_states[:real],
-                qr_kv[:real],
-                self.q_lora_rank,
-                lora,
-                local_lora_rows,
-            )
+            for lora, local_lr in active_loras:
+                if lora.has_wqa_wkv_lora and local_lr is not None:
+                    apply_wqa_wkv_lora_inplace(
+                        hidden_states[:real],
+                        qr_kv[:real],
+                        self.q_lora_rank,
+                        lora,
+                        local_lr,
+                    )
         local_qr = torch.empty(
             (local_rows, self.q_lora_rank), dtype=qr_kv.dtype, device=qr_kv.device
         )
@@ -2219,6 +2298,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         if self.compressor is not None:
             self.compressor._prefetched_sp_gathered = None
             comp_locals = self.compressor.project_sp_local(hidden_states, sp_rows)
+        wq_b_full_loras = tuple(
+            (lora, local_lr)
+            for lora, local_lr in active_loras
+            if lora.wq_b_full is not None and local_lr is not None
+        )
         if real > 0:
             sp_attention_front(
                 qr_kv[:real],
@@ -2231,11 +2315,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 local_q_cast.scales[:real],
                 local_records[:real],
             )
-            if (
-                lora is not None
-                and lora.wq_b_full is not None
-                and local_lora_rows is not None
-            ):
+            if wq_b_full_loras:
                 # Populate local_qr in exact BF16 (0-ULP match to attention_front)
                 # directly from strided qr_kv so full-head wq_b LoRA preserves
                 # non-SP BF16 precision without extra network bytes.
@@ -2276,21 +2356,19 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             del index_weights
             index_query = (*query, sp_rows, None)
         q = self._project_sp_full_q(local_q_cast, real, dtype, device)
-        if (
-            lora is not None
-            and lora.wq_b_full is not None
-            and local_lora_rows is not None
-        ):
+        if wq_b_full_loras:
             from spark_ds41.model.lora import apply_bf16_lora_inplace
 
             full_heads = self._sp_full_heads_count()
-            apply_bf16_lora_inplace(
-                local_qr[:real],
-                lora.wq_b_full[0],
-                lora.wq_b_full[1],
-                local_lora_rows,
-                q.view(real, full_heads * self.head_dim),
-            )
+            q_2d = q.view(real, full_heads * self.head_dim)
+            for lora, local_lr in wq_b_full_loras:
+                apply_bf16_lora_inplace(
+                    local_qr[:real],
+                    lora.wq_b_full[0],
+                    lora.wq_b_full[1],
+                    local_lr,
+                    q_2d,
+                )
         del local_qr, local_q_cast
         if real > 0 and not getattr(self, "_sp_mla_fuses_q_rope", False):
             q = self._rope(q, positions[start : start + real], "q")
@@ -2330,18 +2408,25 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         )
         del q, index_query
         then = lambda: l2_prefetch.issue(self._l2pf_ffn, num_tokens)
-        wo_b_sp_shards = (
-            lora.wo_b_sp_shards
-            if (lora is not None and lora.has_sp_wo_b_lora and local_lora_rows is not None)
-            else None
+        sp_wo_b_loras = tuple(
+            (lora.wo_b_sp_shards, local_lr)
+            for lora, local_lr in active_loras
+            if lora.has_sp_wo_b_lora and local_lr is not None
         )
-        if wo_b_sp_shards is not None:
+        if len(sp_wo_b_loras) == 1:
             return self._wo_projection_weights.project_sp_full_heads(
                 output,
                 sp_rows,
                 then=then,
-                wo_b_sp_shards=wo_b_sp_shards,
-                lora_rows=local_lora_rows,
+                wo_b_sp_shards=sp_wo_b_loras[0][0],
+                lora_rows=sp_wo_b_loras[0][1],
+            )
+        if len(sp_wo_b_loras) > 1:
+            return self._wo_projection_weights.project_sp_full_heads(
+                output,
+                sp_rows,
+                then=then,
+                sp_wo_b_loras=sp_wo_b_loras,
             )
         return self._wo_projection_weights.project_sp_full_heads(
             output, sp_rows, then=then
@@ -2416,8 +2501,12 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 # The compressor projects this rank's rows itself and gathers its
                 # values (and gates at ratio two): _prepare_global_kv below.
                 local_hidden = hidden_states
-            lora, lora_rt = self._active_lora()
-            has_wqa_wkv_lora = bool(lora is not None and lora.has_wqa_wkv_lora)
+            wqa_wkv_loras = tuple(
+                (lora, lora_rt)
+                for lora, lora_rt in _active_loras_of(self)
+                if lora.has_wqa_wkv_lora
+            )
+            has_wqa_wkv_lora = bool(wqa_wkv_loras)
             if getattr(self.fused_wqa_wkv, "tp_size", 1) == 1 or getattr(
                 self.fused_wqa_wkv, "replicated_sp_prefill", False
             ):
@@ -2431,15 +2520,16 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 if has_wqa_wkv_lora and sp_rows.real_rows > 0:
                     from spark_ds41.model.lora import apply_wqa_wkv_lora_inplace
 
-                    local_lr = lora_rt.local_rows(sp_rows)
-                    assert local_lr is not None
-                    apply_wqa_wkv_lora_inplace(
-                        hidden_states[: sp_rows.real_rows],
-                        qr_kv[: sp_rows.real_rows],
-                        self.q_lora_rank,
-                        lora,
-                        local_lr,
-                    )
+                    for lora, lora_rt in wqa_wkv_loras:
+                        local_lr = lora_rt.local_rows(sp_rows)
+                        assert local_lr is not None
+                        apply_wqa_wkv_lora_inplace(
+                            hidden_states[: sp_rows.real_rows],
+                            qr_kv[: sp_rows.real_rows],
+                            self.q_lora_rank,
+                            lora,
+                            local_lr,
+                        )
                 (
                     front,
                     qr,
@@ -2486,13 +2576,14 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 if has_wqa_wkv_lora:
                     from spark_ds41.model.lora import apply_wqa_wkv_lora_inplace
 
-                    apply_wqa_wkv_lora_inplace(
-                        hidden_states,
-                        qr_kv,
-                        self.q_lora_rank,
-                        lora,
-                        lora_rt.current_rows(rows),
-                    )
+                    for lora, lora_rt in wqa_wkv_loras:
+                        apply_wqa_wkv_lora_inplace(
+                            hidden_states,
+                            qr_kv,
+                            self.q_lora_rank,
+                            lora,
+                            lora_rt.current_rows(rows),
+                        )
                 del gathered
                 hidden_states = None
                 if getattr(self, "n_local_heads", 1) > 0:
@@ -2572,17 +2663,22 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 with kernels.mxfp8_inputs(gathered):
                     qr_kv, _ = self.fused_wqa_wkv(hidden_states)
                 del gathered
-            lora, lora_rt = self._active_lora()
-            if lora is not None and lora.has_wqa_wkv_lora:
+            wqa_wkv_loras = tuple(
+                (lora, lora_rt)
+                for lora, lora_rt in _active_loras_of(self)
+                if lora.has_wqa_wkv_lora
+            )
+            if wqa_wkv_loras:
                 from spark_ds41.model.lora import apply_wqa_wkv_lora_inplace
 
-                apply_wqa_wkv_lora_inplace(
-                    hidden_states,
-                    qr_kv,
-                    self.q_lora_rank,
-                    lora,
-                    lora_rt.current_rows(rows),
-                )
+                for lora, lora_rt in wqa_wkv_loras:
+                    apply_wqa_wkv_lora_inplace(
+                        hidden_states,
+                        qr_kv,
+                        self.q_lora_rank,
+                        lora,
+                        lora_rt.current_rows(rows),
+                    )
             front = self._front(qr_kv, positions)
             if front is None:
                 if getattr(self, "n_local_heads", 1) > 0:
@@ -2654,12 +2750,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             )
             with ws_ctx, kernels.mxfp8_inputs(q_cast):
                 q_proj = self.wq_b(qr)
-            lora, lora_rt = self._active_lora()
-            if lora is not None and lora.wq_b is not None:
+            if any(lora.wq_b is not None for lora, _ in _active_loras_of(self)):
                 self._apply_wq_b_lora_inplace(
                     _QueryInputs(qr, q_cast, wq_b_mid, qr_valid=qr_valid),
                     q_proj,
-                    lora_rt.current_rows(rows),
+                    total_rows=rows,
                 )
             q = q_proj.view(rows, self.n_local_heads, 512)
             del q_proj
@@ -3391,13 +3486,8 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 deferred_q = None
                 with kernels.mxfp8_inputs(q_in.q_cast):
                     q_proj = self.wq_b(q_in.qr)
-                lora, lora_rt = self._active_lora()
-                if lora is not None and lora.wq_b is not None:
-                    self._apply_wq_b_lora_inplace(
-                        q_in,
-                        q_proj,
-                        lora_rt.current_rows(rows),
-                    )
+                if any(lora.wq_b is not None for lora, _ in _active_loras_of(self)):
+                    self._apply_wq_b_lora_inplace(q_in, q_proj, total_rows=rows)
                 q = q_proj.view(rows, self.n_local_heads, 512)
                 del q_proj, q_in
                 self._issue_wo_prefetch(rows, after="q-b")
@@ -3467,13 +3557,8 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             deferred_q = None
             with kernels.mxfp8_inputs(q_in.q_cast):
                 q_proj = self.wq_b(q_in.qr)
-            lora, lora_rt = self._active_lora()
-            if lora is not None and lora.wq_b is not None:
-                self._apply_wq_b_lora_inplace(
-                    q_in,
-                    q_proj,
-                    lora_rt.current_rows(rows),
-                )
+            if any(lora.wq_b is not None for lora, _ in _active_loras_of(self)):
+                self._apply_wq_b_lora_inplace(q_in, q_proj, total_rows=rows)
             q = q_proj.view(rows, self.n_local_heads, 512)
             del q_proj, q_in
             self._issue_wo_prefetch(rows, after="q-b")
@@ -3813,14 +3898,13 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         )
         with kernels.mxfp8_inputs(q_cast_tile):
             q_proj = self.wq_b(qr_tile)
-        lora, lora_rt = self._active_lora()
-        if lora is not None and lora.wq_b is not None:
+        if any(lora.wq_b is not None for lora, _ in _active_loras_of(self)):
             self._apply_wq_b_lora_inplace(
                 q_in,
                 q_proj,
-                lora_rt.current_rows(total_rows)[lo:hi],
                 lo=0 if full_range else lo,
                 hi=None if full_range else hi,
+                total_rows=total_rows,
             )
         q_tile = q_proj.view(tile_rows, self.n_local_heads, 512)
         del q_proj
@@ -4097,28 +4181,28 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         """Tile ``wq_b -> RoPE -> SparseMLA -> WO`` in bounded query tiles."""
         extend_tile = self._extend_tile_limit()
         wo = self._wo_projection_weights
-        lora, lora_rt = self._active_lora()
-        has_local_wo_lora = bool(lora is not None and lora.has_local_wo_lora)
-        has_sp_wo_b_lora = bool(lora is not None and lora.has_sp_wo_b_lora)
-        has_wo_a_lora = bool(lora is not None and lora.wo_a is not None)
+        active_loras = _active_loras_of(self)
+        has_local_wo_lora = any(lora.has_local_wo_lora for lora, _ in active_loras)
+        has_wo_a_lora = any(lora.wo_a is not None for lora, _ in active_loras)
         if sp_rows is not None:
             if rows != sp_rows.num_tokens:
                 raise ValueError(f"V4.1 SP WO expects {sp_rows.num_tokens} rows")
             then = lambda: l2_prefetch.issue(self._l2pf_ffn, rows)
             can_project_sp = getattr(wo, "can_project_sp", None)
-            sp_lora_ok = not has_wo_a_lora and (
-                not has_local_wo_lora or has_sp_wo_b_lora
+            sp_lora_ok = not has_wo_a_lora and all(
+                not lora.has_local_wo_lora or lora.has_sp_wo_b_lora
+                for lora, _ in active_loras
             )
             if (
                 can_project_sp is not None
                 and can_project_sp(sp_rows)
                 and sp_lora_ok
             ):
-                wo_b_sp_shards = lora.wo_b_sp_shards if has_sp_wo_b_lora else None
-                local_lora_rows = (
-                    lora_rt.local_rows(sp_rows)
-                    if (wo_b_sp_shards is not None and lora_rt is not None)
-                    else None
+                sp_wo_b_loras = tuple(
+                    (lora.wo_b_sp_shards, local_lr)
+                    for lora, lora_rt in active_loras
+                    if lora.has_sp_wo_b_lora
+                    and (local_lr := lora_rt.local_rows(sp_rows)) is not None
                 )
                 if (
                     hasattr(wo, "a")
@@ -4132,8 +4216,15 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                         sp_rows,
                         then=then,
                         release_inputs=release_inputs,
-                        wo_b_sp_shards=wo_b_sp_shards,
-                        lora_rows=local_lora_rows,
+                        wo_b_sp_shards=(
+                            sp_wo_b_loras[0][0] if len(sp_wo_b_loras) == 1 else None
+                        ),
+                        lora_rows=(
+                            sp_wo_b_loras[0][1] if len(sp_wo_b_loras) == 1 else None
+                        ),
+                        sp_wo_b_loras=(
+                            sp_wo_b_loras if len(sp_wo_b_loras) > 1 else None
+                        ),
                     )
                 # Custom/mock projection implementing project_sp without exposing
                 # internal WO-A/WO-B shards: collect attention outputs per tile.
@@ -4162,20 +4253,27 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     del o_tile
                 if release_inputs is not None:
                     release_inputs()
-                if wo_b_sp_shards is not None and local_lora_rows is not None:
+                if len(sp_wo_b_loras) == 1:
                     return wo.project_sp(
                         out_full,
                         sp_rows,
                         then=then,
-                        wo_b_sp_shards=wo_b_sp_shards,
-                        lora_rows=local_lora_rows,
+                        wo_b_sp_shards=sp_wo_b_loras[0][0],
+                        lora_rows=sp_wo_b_loras[0][1],
+                    )
+                if len(sp_wo_b_loras) > 1:
+                    return wo.project_sp(
+                        out_full,
+                        sp_rows,
+                        then=then,
+                        sp_wo_b_loras=sp_wo_b_loras,
                     )
                 return wo.project_sp(out_full, sp_rows, then=then)
 
-            full_lora_rows = (
-                lora_rt.current_rows(rows)
-                if (has_local_wo_lora and lora_rt is not None)
-                else None
+            local_wo_loras = tuple(
+                (lora, lora_rt.current_rows(rows))
+                for lora, lora_rt in active_loras
+                if lora.has_local_wo_lora
             )
 
             def project(start: int, stop: int, out: torch.Tensor) -> None:
@@ -4183,12 +4281,22 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     stop - start, extend_tile
                 ):
                     o_tile = attend_tile(start + sub_lo, start + sub_hi)
-                    if full_lora_rows is not None:
+                    if len(local_wo_loras) == 1:
+                        lora_0, lr_0 = local_wo_loras[0]
                         wo.project_with_lora(
                             o_tile,
                             out[sub_lo:sub_hi],
-                            lora,
-                            full_lora_rows[start + sub_lo : start + sub_hi],
+                            lora_0,
+                            lr_0[start + sub_lo : start + sub_hi],
+                        )
+                    elif len(local_wo_loras) > 1:
+                        wo.project_with_loras(
+                            o_tile,
+                            out[sub_lo:sub_hi],
+                            tuple(
+                                (lora_i, lr_i[start + sub_lo : start + sub_hi])
+                                for lora_i, lr_i in local_wo_loras
+                            ),
                         )
                     else:
                         wo(o_tile, out[sub_lo:sub_hi])
@@ -4209,15 +4317,22 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         local = torch.empty(
             (rows, self.hidden_size), dtype=torch.bfloat16, device=device
         )
-        lora_rows = (
-            lora_rt.current_rows(rows)
-            if (has_local_wo_lora and lora_rt is not None)
-            else None
+        local_wo_loras = tuple(
+            (lora, lora_rt.current_rows(rows))
+            for lora, lora_rt in active_loras
+            if lora.has_local_wo_lora
         )
         for lo, hi in self._extend_tile_ranges(rows, extend_tile):
             o_tile = attend_tile(lo, hi)
-            if lora_rows is not None:
-                wo.project_with_lora(o_tile, local[lo:hi], lora, lora_rows[lo:hi])
+            if len(local_wo_loras) == 1:
+                lora_0, lr_0 = local_wo_loras[0]
+                wo.project_with_lora(o_tile, local[lo:hi], lora_0, lr_0[lo:hi])
+            elif len(local_wo_loras) > 1:
+                wo.project_with_loras(
+                    o_tile,
+                    local[lo:hi],
+                    tuple((lora_i, lr_i[lo:hi]) for lora_i, lr_i in local_wo_loras),
+                )
             else:
                 wo(o_tile, local[lo:hi])
             del o_tile
@@ -4239,6 +4354,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         release_inputs=None,
         wo_b_sp_shards=None,
         lora_rows: torch.Tensor | None = None,
+        sp_wo_b_loras=None,
     ) -> torch.Tensor:
         """Tiled encoder SP projection: run ``wq_b -> RoPE -> SparseMLA -> WO-A``
         in bounded query tiles directly into the narrow MXFP8 ``(xq_send, sf_send)``
@@ -4336,8 +4452,23 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             )
         )
 
+        active_sp_wo_loras = (
+            tuple(
+                (shards, lr)
+                for shards, lr in sp_wo_b_loras
+                if shards is not None and lr is not None
+            )
+            if sp_wo_b_loras is not None
+            else (
+                ((wo_b_sp_shards, lora_rows),)
+                if (wo_b_sp_shards is not None and lora_rows is not None)
+                else ()
+            )
+        )
+
         def _proj_shard(peer_idx: int, xq_p, sf_p, out_p) -> None:
-            if wo_b_sp_shards is not None and lora_rows is not None:
+            if len(active_sp_wo_loras) == 1:
+                shards_0, lr_0 = active_sp_wo_loras[0]
                 wo._project_sp_shard(
                     peer_idx,
                     xq_p,
@@ -4345,8 +4476,23 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     out_p,
                     real,
                     local,
-                    wo_b_lora=wo_b_sp_shards[peer_idx],
-                    lora_rows=lora_rows,
+                    wo_b_lora=shards_0[peer_idx],
+                    lora_rows=lr_0,
+                )
+            elif len(active_sp_wo_loras) > 1:
+                peer_loras = [
+                    (shards_i[peer_idx], lr_i)
+                    for shards_i, lr_i in active_sp_wo_loras
+                    if shards_i[peer_idx] is not None
+                ]
+                wo._project_sp_shard(
+                    peer_idx,
+                    xq_p,
+                    sf_p,
+                    out_p,
+                    real,
+                    local,
+                    wo_b_loras=peer_loras or None,
                 )
             else:
                 wo._project_sp_shard(peer_idx, xq_p, sf_p, out_p, real, local)
@@ -5119,10 +5265,9 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         ``project_reduce_scatter``."""
         o_first = o[0] if isinstance(o, tuple) else o
         rows, hidden = o_first.shape[0], self.hidden_size
-        lora, lora_rt = self._active_lora()
-        has_local_wo_lora = bool(lora is not None and lora.has_local_wo_lora)
-        has_sp_wo_b_lora = bool(lora is not None and lora.has_sp_wo_b_lora)
-        has_wo_a_lora = bool(lora is not None and lora.wo_a is not None)
+        active_loras = _active_loras_of(self)
+        has_local_wo_lora = any(lora.has_local_wo_lora for lora, _ in active_loras)
+        has_wo_a_lora = any(lora.wo_a is not None for lora, _ in active_loras)
         if sp_rows is not None:
             if rows != sp_rows.num_tokens:
                 raise ValueError(f"V4.1 SP WO expects {sp_rows.num_tokens} rows")
@@ -5130,42 +5275,61 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             can_project_sp = getattr(
                 self._wo_projection_weights, "can_project_sp", None
             )
-            sp_lora_ok = not has_wo_a_lora and (
-                not has_local_wo_lora or has_sp_wo_b_lora
+            sp_lora_ok = not has_wo_a_lora and all(
+                not lora.has_local_wo_lora or lora.has_sp_wo_b_lora
+                for lora, _ in active_loras
             )
             if (
                 can_project_sp is not None
                 and can_project_sp(sp_rows)
                 and sp_lora_ok
             ):
-                local_lora_rows = (
-                    lora_rt.local_rows(sp_rows)
-                    if (has_sp_wo_b_lora and lora_rt is not None)
-                    else None
+                sp_wo_b_loras = tuple(
+                    (lora.wo_b_sp_shards, local_lr)
+                    for lora, lora_rt in active_loras
+                    if lora.has_sp_wo_b_lora
+                    and (local_lr := lora_rt.local_rows(sp_rows)) is not None
                 )
-                if has_sp_wo_b_lora and local_lora_rows is not None:
+                if len(sp_wo_b_loras) == 1:
                     return self._wo_projection_weights.project_sp(
                         o,
                         sp_rows,
                         then=then,
-                        wo_b_sp_shards=lora.wo_b_sp_shards,
-                        lora_rows=local_lora_rows,
+                        wo_b_sp_shards=sp_wo_b_loras[0][0],
+                        lora_rows=sp_wo_b_loras[0][1],
+                    )
+                if len(sp_wo_b_loras) > 1:
+                    return self._wo_projection_weights.project_sp(
+                        o,
+                        sp_rows,
+                        then=then,
+                        sp_wo_b_loras=sp_wo_b_loras,
                     )
                 return self._wo_projection_weights.project_sp(
                     o, sp_rows, then=then
                 )
 
-            full_lora_rows = (
-                lora_rt.current_rows(rows)
-                if (has_local_wo_lora and lora_rt is not None)
-                else None
+            local_wo_loras = tuple(
+                (lora, lora_rt.current_rows(rows))
+                for lora, lora_rt in active_loras
+                if lora.has_local_wo_lora
             )
 
             def project(start, stop, out):
                 o_slice = self._slice_mqa_output(o, start, stop)
-                if full_lora_rows is not None:
+                if len(local_wo_loras) == 1:
+                    lora_0, lr_0 = local_wo_loras[0]
                     self._wo_projection_weights.project_with_lora(
-                        o_slice, out, lora, full_lora_rows[start:stop]
+                        o_slice, out, lora_0, lr_0[start:stop]
+                    )
+                elif len(local_wo_loras) > 1:
+                    self._wo_projection_weights.project_with_loras(
+                        o_slice,
+                        out,
+                        tuple(
+                            (lora_i, lr_i[start:stop])
+                            for lora_i, lr_i in local_wo_loras
+                        ),
                     )
                 else:
                     self._wo_projection_weights(o_slice, out)
@@ -5205,11 +5369,17 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                         shape=(rows, hidden),
                     )
         local = torch.empty((rows, hidden), dtype=torch.bfloat16, device=o_first.device)
-        if has_local_wo_lora:
-            assert lora_rt is not None
+        local_wo_loras = tuple(
+            (lora, lora_rt.current_rows(rows))
+            for lora, lora_rt in active_loras
+            if lora.has_local_wo_lora
+        )
+        if len(local_wo_loras) == 1:
             self._wo_projection_weights.project_with_lora(
-                o, local, lora, lora_rt.current_rows(rows)
+                o, local, local_wo_loras[0][0], local_wo_loras[0][1]
             )
+        elif len(local_wo_loras) > 1:
+            self._wo_projection_weights.project_with_loras(o, local, local_wo_loras)
         else:
             self._wo_projection_weights(o, local)
         l2_prefetch.issue(self._l2pf_ffn, rows)

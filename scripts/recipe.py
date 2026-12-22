@@ -38,6 +38,7 @@ from __future__ import annotations
 import copy
 import json
 import math
+import posixpath
 import re
 import shlex
 import string
@@ -103,6 +104,7 @@ LORA_TARGET = "/lora"
 LORA_DIR = "VLLM_DS41_LORA_DIR"
 LORA_MODEL = "VLLM_DS41_LORA_MODEL"
 LORA_GEN_DEFAULTS = "VLLM_DS41_LORA_GENERATION_DEFAULTS"
+LORAS_ENV = "VLLM_DS41_LORAS"
 LORA_GEN_DEFAULT_KEYS = GLP_GEN_DEFAULT_KEYS
 LORA_HUB = GLP_HUB
 LORA_WEIGHTS_FILE = "adapter_model.safetensors"
@@ -178,12 +180,12 @@ TYPED_FEATURE_KEYS = (*ADDITIONAL_FEATURE_KEYS, "kv_offload")
 # Keys a shape may set beside its sizing; anything else belongs to every shape.
 SHAPE_KEYS = {"extends", "nodes", "pipeline_parallel_size", "nodes_config", "fabric", "sizing",
               "cudagraph_mode", "drafts", "speculative", "environment", "host", "engram_on_disk",
-              *TYPED_FEATURE_KEYS, "glp", "lora", "ultra", "benchmark_reference", "notes"}
+              *TYPED_FEATURE_KEYS, "glp", "lora", "loras", "ultra", "benchmark_reference", "notes"}
 # Top-level keys an arm overlay's ``set`` block may name (fail-closed against silent no-ops).
 OVERLAY_SET_KEYS = frozenset({
     "build", "container", "deployment", "distributed", "drafter", "drafters",
     "drafts", "engram_on_disk", "environment", "fabric", "generation_defaults",
-    "glp", "host", "lora", "model", "models", "nodes", "nodes_config",
+    "glp", "host", "lora", "loras", "model", "models", "nodes", "nodes_config",
     "pipeline_parallel_size", "promoted_baseline", "serve_args", "sizing",
     "speculative", "ultra", "upstreams_config", *TYPED_FEATURE_KEYS,
 })
@@ -315,14 +317,23 @@ def shape_entry(recipe: dict, name: str) -> dict:
         raise SystemExit(f"shape {name}: {', '.join(sorted(unknown))} belong to every shape, not one")
     if "ultra" in entry and "lora" in entry:
         raise SystemExit(f"shape {name}: cannot set both ultra and lora; ultra is a preset for lora")
+    if "ultra" in entry and "loras" in entry:
+        raise SystemExit(f"shape {name}: cannot set both ultra and loras")
+    if "lora" in entry and "loras" in entry:
+        raise SystemExit(f"shape {name}: cannot set both lora and loras")
     if "extends" not in entry:
         return copy.deepcopy(entry)
     base = shape_entry(recipe, entry["extends"])
     merged = copy.deepcopy(base)
-    if "ultra" in entry:
+    if "loras" in entry:
+        merged.pop("ultra", None)
         merged.pop("lora", None)
+    elif "ultra" in entry:
+        merged.pop("lora", None)
+        merged.pop("loras", None)
     elif "lora" in entry:
         merged.pop("ultra", None)
+        merged.pop("loras", None)
     for key, value in entry.items():
         if key == "extends":
             continue
@@ -429,6 +440,8 @@ def generation_defaults_problems(gen_defaults: object, prefix: str) -> list[str]
             problems.append(f"{prefix} generation_defaults.top_p must be in (0, 1], got {value!r}")
         if key == "min_p" and not (0 <= value <= 1):
             problems.append(f"{prefix} generation_defaults.min_p must be in [0, 1], got {value!r}")
+        if key == "top_k" and (not isinstance(value, int) or value < -1):
+            problems.append(f"{prefix} generation_defaults.top_k must be an int >= -1, got {value!r}")
     return problems
 
 
@@ -572,30 +585,21 @@ def _normalize_ultra_to_lora(
     return merged
 
 
-def lora_mount(cluster: dict) -> tuple[str, str] | None:
-    """The host mount source (``{home}`` / ``{checkout}`` unexpanded) and the container
-    adapter path inside ``/lora`` for the ``lora`` block. A Hugging Face cache snapshot
-    mounts the Hugging Face hub root (``{home}/.cache/huggingface/hub``) at ``/lora`` so
-    both ``snapshots/<rev>/../../blobs/*`` and HF Hub v1 shared ``../../blobs/<xx>/*``
-    symlinks resolve inside the mount."""
-    lora = cluster.get("lora")
-    if not lora or not isinstance(lora, dict):
+def _lora_entry_mount(lora: dict, target: str = LORA_TARGET) -> tuple[str, str] | None:
+    if not isinstance(lora, dict):
         return None
     path = lora.get("path")
     if path is not None:
-        return path, LORA_TARGET
+        return path, target
     repo, revision = lora.get("repo"), lora.get("revision")
     if repo and revision and "/" in str(repo):
         owner, name = str(repo).split("/", 1)
-        return LORA_HUB, f"{LORA_TARGET}/models--{owner}--{name}/snapshots/{revision}"
+        return LORA_HUB, f"{target}/models--{owner}--{name}/snapshots/{revision}"
     return None
 
 
-def lora_dir(cluster: dict) -> str | None:
-    """The host path (``{home}`` / ``{checkout}`` unexpanded) of the ``lora`` block's
-    adapter directory: either its explicit ``path`` or its pinned Hugging Face snapshot."""
-    lora = cluster.get("lora")
-    if not lora or not isinstance(lora, dict):
+def _lora_entry_dir(lora: dict) -> str | None:
+    if not isinstance(lora, dict):
         return None
     path = lora.get("path")
     if path is not None:
@@ -607,11 +611,8 @@ def lora_dir(cluster: dict) -> str | None:
     return None
 
 
-def lora_download(cluster: dict) -> str | None:
-    """The ``hf download`` command for the ``lora`` block when it pins a Hugging Face
-    ``repo`` and ``revision``, or None for a local ``path`` (or absent block)."""
-    lora = cluster.get("lora")
-    if not lora or not isinstance(lora, dict) or lora.get("path") is not None:
+def _lora_entry_download(lora: dict) -> str | None:
+    if not isinstance(lora, dict) or lora.get("path") is not None:
         return None
     repo, revision = lora.get("repo"), lora.get("revision")
     if not repo or not revision:
@@ -619,23 +620,90 @@ def lora_download(cluster: dict) -> str | None:
     return shlex.join(["hf", "download", repo, "--revision", revision])
 
 
+def lora_entries(cluster: dict) -> list[dict]:
+    """All configured LoRA adapter blocks (from ``loras`` list or single ``lora`` dict)."""
+    loras = cluster.get("loras")
+    if isinstance(loras, list) and loras:
+        return [entry for entry in loras if isinstance(entry, dict)]
+    lora = cluster.get("lora")
+    if isinstance(lora, dict) and lora:
+        return [lora]
+    return []
+
+
+def lora_mounts(cluster: dict) -> list[tuple[dict, str, str, str]]:
+    """List of ``(entry, host_mount_src, mount_target, container_dir)`` for all LoRA blocks."""
+    loras = cluster.get("loras")
+    if isinstance(loras, list) and loras:
+        out: list[tuple[dict, str, str, str]] = []
+        for idx, entry in enumerate(loras):
+            target = f"{LORA_TARGET}/{idx}"
+            info = _lora_entry_mount(entry, target=target)
+            if info is not None:
+                out.append((entry, info[0], target, info[1]))
+        return out
+    lora = cluster.get("lora")
+    if isinstance(lora, dict) and lora:
+        info = _lora_entry_mount(lora, target=LORA_TARGET)
+        if info is not None:
+            return [(lora, info[0], LORA_TARGET, info[1])]
+    return []
+
+
+def lora_mount(cluster: dict) -> tuple[str, str] | None:
+    """The host mount source (``{home}`` / ``{checkout}`` unexpanded) and the container
+    adapter path inside ``/lora`` for the ``lora`` block. A Hugging Face cache snapshot
+    mounts the Hugging Face hub root (``{home}/.cache/huggingface/hub``) at ``/lora`` so
+    both ``snapshots/<rev>/../../blobs/*`` and HF Hub v1 shared ``../../blobs/<xx>/*``
+    symlinks resolve inside the mount."""
+    lora = cluster.get("lora")
+    if not lora or not isinstance(lora, dict):
+        return None
+    return _lora_entry_mount(lora, target=LORA_TARGET)
+
+
+def lora_dir(cluster: dict) -> str | None:
+    """The host path (``{home}`` / ``{checkout}`` unexpanded) of the ``lora`` block's
+    adapter directory: either its explicit ``path`` or its pinned Hugging Face snapshot."""
+    lora = cluster.get("lora")
+    if not lora or not isinstance(lora, dict):
+        return None
+    return _lora_entry_dir(lora)
+
+
+def lora_download(cluster: dict) -> str | None:
+    """The ``hf download`` command for the ``lora`` block when it pins a Hugging Face
+    ``repo`` and ``revision``, or None for a local ``path`` (or absent block)."""
+    lora = cluster.get("lora")
+    if not lora or not isinstance(lora, dict):
+        return None
+    return _lora_entry_download(lora)
+
+
+def _is_lora_mount_target(target: object) -> bool:
+    if not isinstance(target, str) or not target.startswith("/"):
+        return False
+    norm = posixpath.normpath(target)
+    return norm == LORA_TARGET or norm.startswith(LORA_TARGET + "/")
+
+
 def _forbid_handwritten_lora(environment: dict, mounts: list) -> None:
     if (LORA_DIR in environment or LORA_MODEL in environment
-            or LORA_GEN_DEFAULTS in environment
-            or any(isinstance(mount, (list, tuple)) and len(mount) >= 2 and mount[1] == LORA_TARGET
+            or LORA_GEN_DEFAULTS in environment or LORAS_ENV in environment
+            or any(isinstance(mount, (list, tuple)) and len(mount) >= 2 and _is_lora_mount_target(mount[1])
                    for mount in mounts)):
         raise SystemExit(
-            f"lora renders {LORA_DIR}, {LORA_MODEL}, {LORA_GEN_DEFAULTS} and the "
-            f"{LORA_TARGET} mount; a profile does not set them itself"
+            f"lora renders {LORA_DIR}, {LORA_MODEL}, {LORA_GEN_DEFAULTS}, {LORAS_ENV} and the "
+            f"{LORA_TARGET} mount(s); a profile does not set them itself"
         )
 
 
-def _lora_rendering(lora: dict) -> tuple[dict[str, str], list[str]]:
+def _validate_lora_entry(lora: object, *, label: str = "lora", target: str = LORA_TARGET) -> tuple[str, str, list[str], dict]:
     if not isinstance(lora, dict):
-        raise SystemExit("lora must be an object")
+        raise SystemExit(f"{label} must be an object")
     unknown = sorted(set(lora) - LORA_ALLOWED_KEYS)
     if unknown:
-        raise SystemExit(f"lora has unsupported keys: {', '.join(unknown)}")
+        raise SystemExit(f"{label} has unsupported keys: {', '.join(unknown)}")
     name = lora.get("served_model_name")
     if (
         not isinstance(name, str)
@@ -643,40 +711,69 @@ def _lora_rendering(lora: dict) -> tuple[dict[str, str], list[str]]:
         or any(ch.isspace() for ch in name)
         or name.startswith("--")
     ):
-        raise SystemExit("lora.served_model_name must be a non-empty model identifier without whitespace or '--' prefix")
+        raise SystemExit(f"{label}.served_model_name must be a non-empty model identifier without whitespace or '--' prefix")
     has_path = lora.get("path") is not None
     has_repo = lora.get("repo") is not None
     has_rev = lora.get("revision") is not None
     if has_path and (has_repo or has_rev):
-        raise SystemExit("lora must set either path or repo+revision, not both")
+        raise SystemExit(f"{label} must set either path or repo+revision, not both")
     if has_path:
         path = lora["path"]
         if not isinstance(path, str) or not path.strip():
-            raise SystemExit(f"lora.path must be a non-empty string, got {path!r}")
-        mount_src, container_dir = path, LORA_TARGET
+            raise SystemExit(f"{label}.path must be a non-empty string, got {path!r}")
+        mount_src, container_dir = path, target
     elif has_repo or has_rev:
         repo, revision = lora.get("repo"), lora.get("revision")
         if not isinstance(repo, str) or not LORA_REPO_RE.fullmatch(repo):
-            raise SystemExit(f"lora.repo is {repo!r}; expected owner/name")
+            raise SystemExit(f"{label}.repo is {repo!r}; expected owner/name")
         if not isinstance(revision, str) or not LORA_REVISION_RE.fullmatch(revision):
-            raise SystemExit(f"lora.revision is {revision!r}; expected a 40-hex commit SHA")
-        mount_info = lora_mount({"lora": lora})
+            raise SystemExit(f"{label}.revision is {revision!r}; expected a 40-hex commit SHA")
+        mount_info = _lora_entry_mount(lora, target=target)
         assert mount_info is not None
         mount_src, container_dir = mount_info
     else:
-        raise SystemExit("lora must set either path or repo and revision")
+        raise SystemExit(f"{label} must set either path or repo and revision")
     sha = lora.get("sha256")
     if sha is not None and (not isinstance(sha, str) or not LORA_SHA256_RE.fullmatch(sha)):
-        raise SystemExit(f"lora.sha256 is {sha!r}; expected a 64-hex SHA-256 digest")
-    environment = {LORA_DIR: container_dir, LORA_MODEL: name}
+        raise SystemExit(f"{label}.sha256 is {sha!r}; expected a 64-hex SHA-256 digest")
     gen_defaults = lora.get("generation_defaults")
+    clean_defaults: dict = {}
     if gen_defaults is not None:
-        problems = generation_defaults_problems(gen_defaults, "lora")
+        problems = generation_defaults_problems(gen_defaults, label)
         if problems:
             raise SystemExit(problems[0])
         if gen_defaults:
-            environment[LORA_GEN_DEFAULTS] = json.dumps(gen_defaults, separators=(",", ":"))
-    return environment, [mount_src, LORA_TARGET, "ro"]
+            clean_defaults = dict(gen_defaults)
+    return name, container_dir, [mount_src, target, "ro"], clean_defaults
+
+
+def _lora_rendering(lora: dict) -> tuple[dict[str, str], list[str]]:
+    name, container_dir, mount, clean_defaults = _validate_lora_entry(lora, label="lora", target=LORA_TARGET)
+    environment = {LORA_DIR: container_dir, LORA_MODEL: name}
+    if clean_defaults:
+        environment[LORA_GEN_DEFAULTS] = json.dumps(clean_defaults, separators=(",", ":"))
+    return environment, mount
+
+
+def _loras_rendering(loras: object) -> tuple[list[str], dict[str, str], list[list[str]]]:
+    if not isinstance(loras, list) or not loras:
+        raise SystemExit("loras must be a non-empty list of LoRA objects")
+    names: list[str] = []
+    env_entries: list[dict[str, object]] = []
+    mounts: list[list[str]] = []
+    for idx, entry in enumerate(loras):
+        name, container_dir, mount, clean_defaults = _validate_lora_entry(
+            entry, label=f"loras[{idx}]", target=f"{LORA_TARGET}/{idx}"
+        )
+        if name in names:
+            raise SystemExit(f"loras repeats served_model_name {name!r}")
+        names.append(name)
+        item: dict[str, object] = {"model": name, "dir": container_dir}
+        if clean_defaults:
+            item["generation_defaults"] = clean_defaults
+        env_entries.append(item)
+        mounts.append(mount)
+    return names, {LORAS_ENV: json.dumps(env_entries, separators=(",", ":"))}, mounts
 
 
 def _strip_previous_lora(cluster: dict, previous: object) -> None:
@@ -684,34 +781,44 @@ def _strip_previous_lora(cluster: dict, previous: object) -> None:
         return
     args, environment = cluster["serve_args"], cluster["environment"]
     mounts = cluster["container"].setdefault("mounts", [])
-    prev_name = previous.get("served_model_name") if isinstance(previous, dict) else None
-    if prev_name and "--served-model-name" in args:
+    prev_names: set[str] = set()
+    if isinstance(previous, dict):
+        prev_name = previous.get("served_model_name")
+        if prev_name:
+            prev_names.add(prev_name)
+    elif isinstance(previous, list):
+        for entry in previous:
+            if isinstance(entry, dict) and entry.get("served_model_name"):
+                prev_names.add(entry["served_model_name"])
+    if prev_names and "--served-model-name" in args:
         start = args.index("--served-model-name") + 1
         end = start
         while end < len(args) and not args[end].startswith("--"):
             end += 1
         args[start:end] = [
-            name for idx, name in enumerate(args[start:end]) if not (idx > 0 and name == prev_name)
+            name for idx, name in enumerate(args[start:end]) if not (idx > 0 and name in prev_names)
         ]
-    for key in (LORA_DIR, LORA_MODEL, LORA_GEN_DEFAULTS):
+    for key in (LORA_DIR, LORA_MODEL, LORA_GEN_DEFAULTS, LORAS_ENV):
         environment.pop(key, None)
-    mounts[:] = [mount for mount in mounts if mount[1] != LORA_TARGET]
+    mounts[:] = [mount for mount in mounts if not (isinstance(mount, (list, tuple)) and len(mount) >= 2 and _is_lora_mount_target(mount[1]))]
 
 
-def _with_lora(cluster: dict, previous: dict | None = None) -> None:
-    """Render ``lora`` (the adapter alias name, host directory or HF snapshot, and optional
-    generation defaults) as an additional ``--served-model-name``, vLLM's ``VLLM_DS41_LORA_*``
-    variables and a read-only mount at ``/lora``, after removing what ``previous`` rendered."""
+def _with_lora(cluster: dict, previous: object = None) -> None:
+    """Render ``lora`` or ``loras`` as additional ``--served-model-name`` entries,
+    vLLM's ``VLLM_DS41_LORA_*`` / ``VLLM_DS41_LORAS`` variables, and read-only
+    mount(s) under ``/lora``, after removing what ``previous`` rendered."""
     args, environment = cluster["serve_args"], cluster["environment"]
     mounts = cluster["container"].setdefault("mounts", [])
     if previous:
         _strip_previous_lora(cluster, previous)
     lora = cluster.get("lora")
-    if not lora:
+    loras = cluster.get("loras")
+    if lora and loras:
+        raise SystemExit("profile cannot set both lora and loras")
+    if not lora and not loras:
         _forbid_handwritten_lora(environment, mounts)
         return
     _forbid_handwritten_lora(environment, mounts)
-    rendered, mount = _lora_rendering(lora)
     if "--served-model-name" not in args:
         raise SystemExit("lora needs --served-model-name in serve_args: the stock name it serves beside")
     start = args.index("--served-model-name") + 1
@@ -721,10 +828,28 @@ def _with_lora(cluster: dict, previous: dict | None = None) -> None:
     existing_names = args[start:at]
     if not existing_names:
         raise SystemExit("lora needs --served-model-name in serve_args: the stock name it serves beside")
-    name = lora["served_model_name"]
     glp = cluster.get("glp")
     glp_name = glp.get("served_model_name") if isinstance(glp, dict) else None
     lite_name = _lite_served_name(cluster.get("lite"))
+    if loras:
+        names, rendered, new_mounts = _loras_rendering(loras)
+        for name in names:
+            if (
+                name in existing_names
+                or (glp_name and name == glp_name)
+                or (lite_name and name == lite_name)
+            ):
+                raise SystemExit(
+                    f"loras served_model_name {name!r} collides with an already-served model name "
+                    f"({', '.join(existing_names)})"
+                )
+        for offset, name in enumerate(names):
+            args.insert(at + offset, name)
+        environment.update(rendered)
+        mounts.extend(new_mounts)
+        return
+    rendered, mount = _lora_rendering(lora)
+    name = lora["served_model_name"]
     if (
         name in existing_names
         or (glp_name and name == glp_name)
@@ -739,13 +864,28 @@ def _with_lora(cluster: dict, previous: dict | None = None) -> None:
     mounts.append(mount)
 
 
-def without_lora(cluster: dict) -> dict:
-    """The profile without its ``lora`` block and without the served name, variables
-    and mount the block renders."""
+def without_lora(cluster: dict, *, drop_names: set[str] | None = None) -> dict:
+    """The profile without its ``lora`` / ``loras`` block (or without entries matching
+    ``drop_names``) and without the served names, variables and mounts they render."""
     result = copy.deepcopy(cluster)
+    if drop_names is not None and isinstance(result.get("loras"), list):
+        prev = result["loras"]
+        kept = [
+            entry for entry in prev
+            if not (isinstance(entry, dict) and entry.get("served_model_name") in drop_names)
+        ]
+        if kept:
+            result["loras"] = kept
+        else:
+            result.pop("loras", None)
+        _with_lora(result, previous=prev)
+        return result
     lora = result.pop("lora", None)
+    loras = result.pop("loras", None)
     if lora:
         _with_lora(result, previous=lora)
+    if loras:
+        _with_lora(result, previous=loras)
     return result
 
 
@@ -2130,6 +2270,10 @@ def resolve(recipe: dict, name: str) -> dict:
     """The concrete cluster configuration of shape ``name``."""
     if "ultra" in recipe and "lora" in recipe:
         raise SystemExit("recipe cannot set both ultra and lora; ultra is a preset for lora")
+    if "ultra" in recipe and "loras" in recipe:
+        raise SystemExit("recipe cannot set both ultra and loras")
+    if "lora" in recipe and "loras" in recipe:
+        raise SystemExit("recipe cannot set both lora and loras")
     shape = shape_entry(recipe, name)
     cluster = {key: copy.deepcopy(value) for key, value in recipe.items()
                if key not in ("shapes", "drafts", "engram_on_disk", "default_shape", "speculative", "ultra")}
@@ -2217,13 +2361,24 @@ def resolve(recipe: dict, name: str) -> dict:
         _with_model_mounts(cluster)
     if "generation_defaults" in recipe:
         _with_generation_defaults(cluster)
-    if "ultra" in shape:
+    if "loras" in shape:
+        if "ultra" in shape or "lora" in shape:
+            raise SystemExit(f"shape {name} cannot combine loras with ultra or lora")
+        shape_loras = shape["loras"]
+        cluster.pop("lora", None)
+        if shape_loras in (None, False, []):
+            cluster.pop("loras", None)
+        else:
+            cluster["loras"] = copy.deepcopy(shape_loras)
+    elif "ultra" in shape:
+        cluster.pop("loras", None)
         shape_lora = _normalize_ultra_to_lora(shape["ultra"], cluster.get("lora"))
         if shape_lora is None:
             cluster.pop("lora", None)
         else:
             cluster["lora"] = shape_lora
     elif "lora" in shape:
+        cluster.pop("loras", None)
         shape_lora_raw = shape["lora"]
         if shape_lora_raw in (None, False):
             cluster.pop("lora", None)
@@ -2350,6 +2505,10 @@ def overlay(arm: dict, base: dict) -> dict:
     sets = _validate_overlay_set_keys(arm.get("set", {}))
     if "ultra" in sets and "lora" in sets:
         raise SystemExit("an arm overlay's set cannot set both ultra and lora; ultra is a preset for lora")
+    if "ultra" in sets and "loras" in sets:
+        raise SystemExit("an arm overlay's set cannot set both ultra and loras")
+    if "lora" in sets and "loras" in sets:
+        raise SystemExit("an arm overlay's set cannot set both lora and loras")
     _forbid_handwritten_lora(sets.get("environment", {}), sets.get("container", {}).get("mounts", []))
     base_tau = _existing_dead_rows_tau(base.get("serve_args", []))
     base_dq = _existing_draft_quantization(base.get("serve_args", []))
@@ -2451,7 +2610,14 @@ def overlay(arm: dict, base: dict) -> dict:
         cluster.pop("lite", None)
     if "sparse_kv_pool" in sets and sets["sparse_kv_pool"] in (None, False):
         cluster.pop("sparse_kv_pool", None)
-    if "ultra" in sets:
+    if "loras" in sets:
+        cluster.pop("lora", None)
+        if sets["loras"] in (None, False, []):
+            cluster.pop("loras", None)
+        else:
+            cluster["loras"] = copy.deepcopy(sets["loras"])
+    elif "ultra" in sets:
+        cluster.pop("loras", None)
         raw_ultra = cluster.pop("ultra", None)
         norm_lora = _normalize_ultra_to_lora(raw_ultra, base.get("lora"))
         if norm_lora is None:
@@ -2459,6 +2625,7 @@ def overlay(arm: dict, base: dict) -> dict:
         else:
             cluster["lora"] = norm_lora
     elif "lora" in sets:
+        cluster.pop("loras", None)
         if sets["lora"] in (None, False):
             cluster.pop("lora", None)
         elif isinstance(sets["lora"], dict) and isinstance(base.get("lora"), dict):
@@ -2567,11 +2734,13 @@ def overlay(arm: dict, base: dict) -> dict:
         _strip_previous_lite(cluster, base.get("lite"))
     if base.get("lora"):
         _strip_previous_lora(cluster, base.get("lora"))
+    if base.get("loras"):
+        _strip_previous_lora(cluster, base.get("loras"))
     if base.get("glp") or cluster.get("glp"):
         _with_glp(cluster)
     if "lite" in base or "lite" in cluster:
         _with_lite(cluster)
-    if base.get("lora") or cluster.get("lora"):
+    if base.get("lora") or base.get("loras") or cluster.get("lora") or cluster.get("loras"):
         _with_lora(cluster)
     if (
         had_managed_additional

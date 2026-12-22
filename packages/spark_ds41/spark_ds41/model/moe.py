@@ -197,12 +197,27 @@ class DeepseekV4MLP(nn.Module):
         self._dsv41_lora_active: bool = False
         self._dsv41_lora = None
         self._dsv41_lora_runtime = None
+        self._dsv41_loras: tuple[tuple[Any, Any], ...] = ()
+
+    def _active_loras(self) -> tuple[tuple[Any, Any], ...]:
+        if not getattr(self, "_dsv41_lora_active", False):
+            return ()
+        loras = getattr(self, "_dsv41_loras", ())
+        if loras:
+            return tuple(
+                (lora, rt)
+                for lora, rt in loras
+                if lora is not None and rt is not None and rt.step_active
+            )
+        lora_rt = getattr(self, "_dsv41_lora_runtime", None)
+        lora = getattr(self, "_dsv41_lora", None)
+        if lora is not None and lora_rt is not None and lora_rt.step_active:
+            return ((lora, lora_rt),)
+        return ()
 
     @property
     def has_sp_local_weights(self) -> bool:
-        if getattr(self, "_dsv41_lora_active", False) and getattr(
-            getattr(self, "_dsv41_lora_runtime", None), "step_active", False
-        ):
+        if self._active_loras():
             return False
         return self._sp_local_weights is not None and self._sp_local_spec is not None
 
@@ -314,17 +329,13 @@ class DeepseekV4MLP(nn.Module):
         return out
 
     def forward(self, x):
-        if getattr(self, "_dsv41_lora_active", False):
-            lora_rt = self._dsv41_lora_runtime
-            lora = (
-                self._dsv41_lora
-                if (lora_rt is not None and lora_rt.step_active)
-                else None
-            )
-            if lora is not None and (
-                lora.w1 is not None or lora.w3 is not None or lora.w2 is not None
-            ):
-                return self._forward_with_lora(x, lora, lora_rt)
+        active_loras = tuple(
+            (lora, lora_rt)
+            for lora, lora_rt in self._active_loras()
+            if lora.w1 is not None or lora.w3 is not None or lora.w2 is not None
+        )
+        if active_loras:
+            return self._forward_with_loras(x, active_loras)
         local = provided_local_sp_shared(self)
         if local is not None:
             return local.tensor
@@ -344,6 +355,9 @@ class DeepseekV4MLP(nn.Module):
         return x
 
     def _forward_with_lora(self, x, lora, lora_rt):
+        return self._forward_with_loras(x, ((lora, lora_rt),))
+
+    def _forward_with_loras(self, x, active_loras):
         from spark_ds41.model.lora import (
             apply_bf16_lora_inplace,
             apply_mxfp8_lora_inplace,
@@ -351,18 +365,22 @@ class DeepseekV4MLP(nn.Module):
         from spark_ds41.tilelang.lora import lora_row_select_bf16
 
         rows = x.reshape(-1, x.shape[-1]).shape[0]
-        lora_rows = lora_rt.current_rows(rows)
+        pairs = tuple((lora, lora_rt.current_rows(rows)) for lora, lora_rt in active_loras)
         gate_up, _ = self.gate_up_proj(x)
         inter_local = gate_up.shape[-1] // 2
-        if lora.w1 is not None or lora.w3 is not None:
+        if any(lora.w1 is not None or lora.w3 is not None for lora, _ in pairs):
             gate_up_2d = gate_up.reshape(rows, 2 * inter_local)
-            if lora.w1 is not None:
+            if any(lora.w1 is not None for lora, _ in pairs):
                 g_slice = gate_up_2d[:, :inter_local].contiguous()
-                apply_bf16_lora_inplace(x, lora.w1[0], lora.w1[1], lora_rows, g_slice)
+                for lora, lora_rows in pairs:
+                    if lora.w1 is not None:
+                        apply_bf16_lora_inplace(x, lora.w1[0], lora.w1[1], lora_rows, g_slice)
                 gate_up_2d[:, :inter_local].copy_(g_slice)
-            if lora.w3 is not None:
+            if any(lora.w3 is not None for lora, _ in pairs):
                 u_slice = gate_up_2d[:, inter_local:].contiguous()
-                apply_bf16_lora_inplace(x, lora.w3[0], lora.w3[1], lora_rows, u_slice)
+                for lora, lora_rows in pairs:
+                    if lora.w3 is not None:
+                        apply_bf16_lora_inplace(x, lora.w3[0], lora.w3[1], lora_rows, u_slice)
                 gate_up_2d[:, inter_local:].copy_(u_slice)
         forward_mxfp8 = getattr(self.act_fn, "forward_mxfp8", None)
         needs_reduce = bool(
@@ -372,7 +390,7 @@ class DeepseekV4MLP(nn.Module):
         if (
             forward_mxfp8 is not None
             and getattr(self.down_proj, "tilelang_mxfp8_input", False)
-            and getattr(lora, "shexp_mxfp8", True)
+            and all(getattr(lora, "shexp_mxfp8", True) for lora, _ in pairs)
         ):
             from spark_ds41.tilelang.linear import provide_mxfp8
 
@@ -380,32 +398,33 @@ class DeepseekV4MLP(nn.Module):
             with provide_mxfp8(act_q):
                 out, _ = self.down_proj(act_q.rows)
             out = out.view(*gate_up.shape[:-1], out.shape[-1])
-            if lora.w2 is not None:
-                if needs_reduce:
-                    from vllm.distributed import tensor_model_parallel_all_reduce
+            for lora, lora_rows in pairs:
+                if lora.w2 is not None:
+                    if needs_reduce:
+                        from vllm.distributed import tensor_model_parallel_all_reduce
 
-                    delta = torch.zeros_like(out)
-                    apply_mxfp8_lora_inplace(
-                        act_q.values,
-                        act_q.scales,
-                        rows,
-                        lora.w2[0],
-                        lora.w2[1],
-                        lora_rows,
-                        delta,
-                    )
-                    delta = tensor_model_parallel_all_reduce(delta)
-                    lora_row_select_bf16(out, out + delta, lora_rows, out=out)
-                else:
-                    apply_mxfp8_lora_inplace(
-                        act_q.values,
-                        act_q.scales,
-                        rows,
-                        lora.w2[0],
-                        lora.w2[1],
-                        lora_rows,
-                        out,
-                    )
+                        delta = torch.zeros_like(out)
+                        apply_mxfp8_lora_inplace(
+                            act_q.values,
+                            act_q.scales,
+                            rows,
+                            lora.w2[0],
+                            lora.w2[1],
+                            lora_rows,
+                            delta,
+                        )
+                        delta = tensor_model_parallel_all_reduce(delta)
+                        lora_row_select_bf16(out, out + delta, lora_rows, out=out)
+                    else:
+                        apply_mxfp8_lora_inplace(
+                            act_q.values,
+                            act_q.scales,
+                            rows,
+                            lora.w2[0],
+                            lora.w2[1],
+                            lora_rows,
+                            out,
+                        )
             return out
 
         act = self.act_fn(gate_up)
@@ -419,16 +438,17 @@ class DeepseekV4MLP(nn.Module):
             out = out.view(*gate_up.shape[:-1], out.shape[-1])
         else:
             out, _ = self.down_proj(act)
-        if lora.w2 is not None:
-            if needs_reduce:
-                from vllm.distributed import tensor_model_parallel_all_reduce
+        for lora, lora_rows in pairs:
+            if lora.w2 is not None:
+                if needs_reduce:
+                    from vllm.distributed import tensor_model_parallel_all_reduce
 
-                delta = torch.zeros_like(out)
-                apply_bf16_lora_inplace(act, lora.w2[0], lora.w2[1], lora_rows, delta)
-                delta = tensor_model_parallel_all_reduce(delta)
-                lora_row_select_bf16(out, out + delta, lora_rows, out=out)
-            else:
-                apply_bf16_lora_inplace(act, lora.w2[0], lora.w2[1], lora_rows, out)
+                    delta = torch.zeros_like(out)
+                    apply_bf16_lora_inplace(act, lora.w2[0], lora.w2[1], lora_rows, delta)
+                    delta = tensor_model_parallel_all_reduce(delta)
+                    lora_row_select_bf16(out, out + delta, lora_rows, out=out)
+                else:
+                    apply_bf16_lora_inplace(act, lora.w2[0], lora.w2[1], lora_rows, out)
         return out
 
 

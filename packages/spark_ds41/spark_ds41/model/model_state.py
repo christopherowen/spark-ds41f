@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -32,6 +33,16 @@ from vllm.v1.worker.gpu.mm.encoder_cache import EncoderCache
 from vllm.v1.worker.gpu.model_states.default import DefaultModelState
 from vllm.v1.worker.gpu.states import RequestState
 from vllm.v1.worker.utils import AttentionGroup
+
+
+@dataclass
+class _LoRASlot:
+    rt: Any
+    model: str
+    has_local_layers: bool
+    requests: UvaBackedTensor
+    req_ids: set[str] = field(default_factory=set)
+    rows_dirty_len: int = 0
 
 
 class DeepseekV41ModelState(DefaultModelState):
@@ -202,30 +213,48 @@ class DeepseekV41ModelState(DefaultModelState):
             ),
             None,
         )
-        self._lora_has_local_layers: bool = bool(
-            self.lora_runtime is not None
-            and any(
-                module.lora_runtime.has_local_layers(
-                    module.start_layer, module.end_layer
-                )
+        lora_adapters = (
+            tuple(self.lora_runtime.adapters)
+            if self.lora_runtime is not None and hasattr(self.lora_runtime, "adapters")
+            else ((self.lora_runtime,) if self.lora_runtime is not None else ())
+        )
+        slots: list[_LoRASlot] = []
+        for adapter in lora_adapters:
+            has_local = any(
+                adapter.has_local_layers(module.start_layer, module.end_layer)
                 for module in model.modules()
                 if isinstance(module, DeepseekV4Model)
                 and getattr(module, "lora_runtime", None) is not None
             )
-        )
-        self.lora_requests: UvaBackedTensor | None = None
-        self._lora_req_ids: set[str] = set()
-        self._lora_rows_dirty_len: int = 0
-        if self.lora_runtime is not None:
-            self.lora_requests = UvaBackedTensor(self.max_num_reqs, torch.int32)
-            self.lora_requests.np.fill(0)
-            self.lora_requests.copy_to_uva()
-            if self.steering is None:
-                from spark_ds41.tilelang import glp_rows, prepare
-
-                prepare.declare(
-                    lambda: [prepare.call(glp_rows.mark_rows_kernel, "int64")]
+            req_buf = UvaBackedTensor(self.max_num_reqs, torch.int32)
+            req_buf.np.fill(0)
+            req_buf.copy_to_uva()
+            slots.append(
+                _LoRASlot(
+                    rt=adapter,
+                    model=adapter.cfg.lora_model,
+                    has_local_layers=has_local,
+                    requests=req_buf,
                 )
+            )
+        self._lora_slots: tuple[_LoRASlot, ...] = tuple(slots)
+        self._local_lora_slots: tuple[_LoRASlot, ...] = tuple(
+            s for s in self._lora_slots if s.has_local_layers
+        )
+        self._lora_has_local_layers: bool = bool(self._local_lora_slots)
+        self.lora_requests: UvaBackedTensor | None = (
+            self._lora_slots[0].requests if len(self._lora_slots) == 1 else None
+        )
+        self._lora_req_ids: set[str] = (
+            self._lora_slots[0].req_ids if len(self._lora_slots) == 1 else set()
+        )
+        self._lora_rows_dirty_len: int = 0
+        if self._lora_slots and self.steering is None:
+            from spark_ds41.tilelang import glp_rows, prepare
+
+            prepare.declare(
+                lambda: [prepare.call(glp_rows.mark_rows_kernel, "int64")]
+            )
 
         self._lite_cfg = lite.get_lite_config(vllm_config)
         rcfg = getattr(vllm_config, "reasoning_config", None)
@@ -375,16 +404,57 @@ class DeepseekV41ModelState(DefaultModelState):
                     steered_ids.add(new_req_data.req_id)
                 else:
                     steered_ids.discard(new_req_data.req_id)
-        lora_reqs = getattr(self, "lora_requests", None)
-        if lora_reqs is not None:
-            lora_marked = lora_endpoint.is_marked(sampling)
-            lora_reqs.np[req_index] = 1 if lora_marked else 0
-            lora_ids = getattr(self, "_lora_req_ids", None)
-            if lora_ids is not None:
-                if lora_marked:
-                    lora_ids.add(new_req_data.req_id)
+        lora_slots = getattr(self, "_lora_slots", ())
+        if lora_slots:
+            marked_name = lora_endpoint.marked_model(sampling)
+            if (
+                len(lora_slots) > 1
+                and marked_name is None
+                and lora_endpoint.is_marked(sampling)
+            ):
+                raise RuntimeError(
+                    "Multi-LoRA serving received an unnamed boolean ds41_lora mark; "
+                    "the serving image must include vLLM patch 0045 (named LoRA marks "
+                    "and per-adapter KV block-hash salts) instead of single-LoRA 0042."
+                )
+            any_matched = False
+            for slot in lora_slots:
+                if len(lora_slots) == 1:
+                    matched = (
+                        marked_name == slot.model
+                        if marked_name is not None
+                        else lora_endpoint.is_marked(sampling)
+                    )
                 else:
-                    lora_ids.discard(new_req_data.req_id)
+                    matched = marked_name is not None and marked_name == slot.model
+                slot.requests.np[req_index] = 1 if matched else 0
+                if matched:
+                    slot.req_ids.add(new_req_data.req_id)
+                    any_matched = True
+                else:
+                    slot.req_ids.discard(new_req_data.req_id)
+            if marked_name is not None and not any_matched:
+                configured = [slot.model for slot in lora_slots]
+                raise RuntimeError(
+                    f"Unknown ds41_lora model mark {marked_name!r}; "
+                    f"configured LoRA adapters: {configured}"
+                )
+            if len(lora_slots) > 1:
+                if any_matched:
+                    self._lora_req_ids.add(new_req_data.req_id)
+                else:
+                    self._lora_req_ids.discard(new_req_data.req_id)
+        else:
+            lora_reqs = getattr(self, "lora_requests", None)
+            if lora_reqs is not None:
+                lora_marked = lora_endpoint.is_marked(sampling)
+                lora_reqs.np[req_index] = 1 if lora_marked else 0
+                lora_ids = getattr(self, "_lora_req_ids", None)
+                if lora_ids is not None:
+                    if lora_marked:
+                        lora_ids.add(new_req_data.req_id)
+                    else:
+                        lora_ids.discard(new_req_data.req_id)
         if getattr(self, "lite_requests", None) is not None:
             is_lite = lite.is_marked(sampling)
             self.lite_requests.np[req_index] = 1 if is_lite else 0
@@ -459,6 +529,8 @@ class DeepseekV41ModelState(DefaultModelState):
         steered_ids = getattr(self, "_steered_req_ids", None)
         if steered_ids is not None:
             steered_ids.discard(req_id)
+        for slot in getattr(self, "_lora_slots", ()):
+            slot.req_ids.discard(req_id)
         lora_ids = getattr(self, "_lora_req_ids", None)
         if lora_ids is not None:
             lora_ids.discard(req_id)
@@ -675,13 +747,22 @@ class DeepseekV41ModelState(DefaultModelState):
         ced_has_indices = (
             self.get_ced_indices() is not None if self.ced_state is not None else False
         )
-        lora_rt = getattr(self, "lora_runtime", None)
-        if lora_rt is not None:
+        lora_slots = getattr(self, "_lora_slots", ())
+        if lora_slots:
             num_reqs = input_batch.num_reqs
-            lora_ids = self._lora_req_ids
-            lora_rt.step_active = bool(lora_ids) and not lora_ids.isdisjoint(
-                input_batch.req_ids[:num_reqs]
-            )
+            batch_ids = input_batch.req_ids[:num_reqs]
+            for slot in lora_slots:
+                slot.rt.step_active = bool(slot.req_ids) and not slot.req_ids.isdisjoint(
+                    batch_ids
+                )
+        else:
+            lora_rt = getattr(self, "lora_runtime", None)
+            if lora_rt is not None:
+                num_reqs = input_batch.num_reqs
+                lora_ids = self._lora_req_ids
+                lora_rt.step_active = bool(lora_ids) and not lora_ids.isdisjoint(
+                    input_batch.req_ids[:num_reqs]
+                )
         lm = getattr(self.model, "language_model", None)
         inner = (
             getattr(lm, "model", None)
@@ -883,34 +964,56 @@ class DeepseekV41ModelState(DefaultModelState):
                 if t_dirty > 0:
                     self.lite_moe.rows[:t_dirty].zero_()
                     self._lite_rows_dirty_len = 0
-        lora_rt = getattr(self, "lora_runtime", None)
-        if lora_rt is not None:
+        lora_slots = getattr(self, "_lora_slots", ())
+        if lora_slots:
             num_reqs = input_batch.num_reqs
             num_tokens_padded = input_batch.num_tokens_after_padding
-            lora_ids = self._lora_req_ids
-            has_lora = bool(lora_ids) and not lora_ids.isdisjoint(
-                input_batch.req_ids[:num_reqs]
-            )
-            lora_rt.step_active = has_lora
-            if has_lora:
-                from spark_ds41.tilelang.glp_rows import mark_rows
+            batch_ids = input_batch.req_ids[:num_reqs]
+            for slot in lora_slots:
+                has_lora = bool(slot.req_ids) and not slot.req_ids.isdisjoint(batch_ids)
+                slot.rt.step_active = has_lora
+                if has_lora:
+                    from spark_ds41.tilelang.glp_rows import mark_rows
 
-                assert self.lora_requests is not None
-                mark_rows(
-                    lora_rt.step_rows(num_tokens_padded),
-                    input_batch.idx_mapping[:num_reqs],
-                    input_batch.query_start_loc[: num_reqs + 1],
-                    self.lora_requests.copy_to_uva(),
+                    mark_rows(
+                        slot.rt.step_rows(num_tokens_padded),
+                        input_batch.idx_mapping[:num_reqs],
+                        input_batch.query_start_loc[: num_reqs + 1],
+                        slot.requests.copy_to_uva(),
+                    )
+                    slot.rows_dirty_len = max(slot.rows_dirty_len, num_tokens_padded)
+                elif slot.rows_dirty_len > 0:
+                    slot.rt.rows[: slot.rows_dirty_len].zero_()
+                    slot.rows_dirty_len = 0
+        else:
+            lora_rt = getattr(self, "lora_runtime", None)
+            if lora_rt is not None:
+                num_reqs = input_batch.num_reqs
+                num_tokens_padded = input_batch.num_tokens_after_padding
+                lora_ids = self._lora_req_ids
+                has_lora = bool(lora_ids) and not lora_ids.isdisjoint(
+                    input_batch.req_ids[:num_reqs]
                 )
-                self._lora_rows_dirty_len = max(
-                    getattr(self, "_lora_rows_dirty_len", 0),
-                    num_tokens_padded,
-                )
-            else:
-                l_dirty = getattr(self, "_lora_rows_dirty_len", 0)
-                if l_dirty > 0:
-                    lora_rt.rows[:l_dirty].zero_()
-                    self._lora_rows_dirty_len = 0
+                lora_rt.step_active = has_lora
+                if has_lora:
+                    from spark_ds41.tilelang.glp_rows import mark_rows
+
+                    assert self.lora_requests is not None
+                    mark_rows(
+                        lora_rt.step_rows(num_tokens_padded),
+                        input_batch.idx_mapping[:num_reqs],
+                        input_batch.query_start_loc[: num_reqs + 1],
+                        self.lora_requests.copy_to_uva(),
+                    )
+                    self._lora_rows_dirty_len = max(
+                        getattr(self, "_lora_rows_dirty_len", 0),
+                        num_tokens_padded,
+                    )
+                else:
+                    l_dirty = getattr(self, "_lora_rows_dirty_len", 0)
+                    if l_dirty > 0:
+                        lora_rt.rows[:l_dirty].zero_()
+                        self._lora_rows_dirty_len = 0
         if window is not None:
             model_inputs["lookback_token_ids"] = window
         return model_inputs
@@ -1225,31 +1328,57 @@ class DeepseekV41ModelState(DefaultModelState):
             and getattr(self, "_lora_has_local_layers", True)
         )
 
-    def _decode_cudagraph_case(self, case_id: int) -> tuple[bool, bool]:
-        """Decode ``case_id`` into ``(steer_or_lite_on, lora_on)`` so pure stock (0),
-        steered/lite-only, and LoRA/ultra-only batches each run without launching
-        unrelated secondary kernels."""
+    def _local_lora_graph_slots(self) -> tuple[_LoRASlot, ...]:
+        slots = getattr(self, "_local_lora_slots", ())
+        return slots
+
+    def _lora_graph_bits(self) -> int:
+        local_slots = self._local_lora_graph_slots()
+        if local_slots:
+            return len(local_slots) if len(local_slots) <= 2 else 1
+        return 1 if self._has_local_lora() else 0
+
+    def _decode_cudagraph_case_multi(
+        self, case_id: int
+    ) -> tuple[bool, tuple[bool, ...]]:
+        """Decode ``case_id`` into ``(steer_or_lite_on, per_local_adapter_flags)``.
+
+        Up to two local LoRA adapters receive dedicated graph bits so each
+        adapter runs without launching the other's kernels; three or more share
+        a single LoRA graph bit to bound capture count.
+        """
         has_st = self._has_local_steering() or self._has_local_lite_moe()
-        has_lora = self._has_local_lora()
-        if has_st and has_lora:
-            return bool(case_id & 1), bool(case_id & 2)
-        if has_st:
-            return bool(case_id > 0), False
-        if has_lora:
-            return False, bool(case_id > 0)
-        return False, False
+        local_slots = self._local_lora_graph_slots()
+        bit_base = 1 if has_st else 0
+        st_on = bool(case_id & 1) if has_st else False
+        if local_slots:
+            if len(local_slots) <= 2:
+                lora_flags = tuple(
+                    bool(case_id & (1 << (bit_base + idx)))
+                    for idx in range(len(local_slots))
+                )
+            else:
+                all_on = bool(case_id & (1 << bit_base))
+                lora_flags = (all_on,) * len(local_slots)
+            return st_on, lora_flags
+        if self._has_local_lora():
+            return st_on, (bool(case_id & (1 << bit_base)),)
+        return st_on, ()
+
+    def _decode_cudagraph_case(self, case_id: int) -> tuple[bool, bool]:
+        """Decode ``case_id`` into ``(steer_or_lite_on, any_lora_on)`` so pure stock (0),
+        steered/lite-only, and LoRA-only batches each run without launching
+        unrelated secondary kernels."""
+        st_on, lora_flags = self._decode_cudagraph_case_multi(case_id)
+        return st_on, any(lora_flags)
 
     @property
     def cudagraph_capture_cases(self) -> list[int]:
         """Capture pure-stock (0) and isolated secondary CUDA graphs for local
         GLP/lite and/or TileLang LoRA combinations on this pipeline stage."""
         has_st = self._has_local_steering() or self._has_local_lite_moe()
-        has_lora = self._has_local_lora()
-        if has_st and has_lora:
-            return [0, 1, 2, 3]
-        if has_st or has_lora:
-            return [0, 1]
-        return [0]
+        total_bits = (1 if has_st else 0) + self._lora_graph_bits()
+        return list(range(1 << total_bits))
 
     def filter_secondary_cudagraph_sizes(
         self, sizes: list[int], case_id: int
@@ -1266,23 +1395,37 @@ class DeepseekV41ModelState(DefaultModelState):
         self, case_id: int, num_reqs: int, num_tokens: int
     ) -> None:
         del num_reqs, num_tokens
-        st_on, lora_on = self._decode_cudagraph_case(case_id)
+        st_on, lora_flags = self._decode_cudagraph_case_multi(case_id)
         if self.steering is not None:
             self.steering.capture_enabled = st_on
         if getattr(self, "lite_moe", None) is not None:
             self.lite_moe.capture_enabled = st_on
-        lora_rt = getattr(self, "lora_runtime", None)
-        if lora_rt is not None:
-            lora_rt.capture_enabled = lora_on
+        lora_slots = getattr(self, "_lora_slots", ())
+        if lora_slots:
+            local_flag_by_rt = {
+                id(slot.rt): flag
+                for slot, flag in zip(self._local_lora_graph_slots(), lora_flags)
+            }
+            for slot in lora_slots:
+                slot.rt.capture_enabled = local_flag_by_rt.get(id(slot.rt), False)
+        else:
+            lora_rt = getattr(self, "lora_runtime", None)
+            if lora_rt is not None:
+                lora_rt.capture_enabled = any(lora_flags)
 
     def reset_cudagraph_capture_hook(self) -> None:
         if self.steering is not None:
             self.steering.capture_enabled = None
         if getattr(self, "lite_moe", None) is not None:
             self.lite_moe.capture_enabled = None
-        lora_rt = getattr(self, "lora_runtime", None)
-        if lora_rt is not None:
-            lora_rt.capture_enabled = None
+        lora_slots = getattr(self, "_lora_slots", ())
+        if lora_slots:
+            for slot in lora_slots:
+                slot.rt.capture_enabled = None
+        else:
+            lora_rt = getattr(self, "lora_runtime", None)
+            if lora_rt is not None:
+                lora_rt.capture_enabled = None
 
     def requires_eager_execution(self, batch_req_state: Any) -> bool:
         del batch_req_state
@@ -1307,8 +1450,8 @@ class DeepseekV41ModelState(DefaultModelState):
         has_steer = self._has_local_steering()
         has_lite = self._has_local_lite_moe()
         has_st = has_steer or has_lite
-        has_lora = self._has_local_lora()
-        if not has_st and not has_lora:
+        lora_bits = self._lora_graph_bits()
+        if not has_st and not lora_bits:
             return 0
         req_ids = getattr(batch_req_state, "req_ids", ())
         st_active = False
@@ -1320,16 +1463,25 @@ class DeepseekV41ModelState(DefaultModelState):
             lite_ids = getattr(self, "_lite_req_ids", None)
             if lite_ids and not lite_ids.isdisjoint(req_ids):
                 st_active = True
-        lora_active = False
-        if has_lora:
+        case_id = int(st_active) if has_st else 0
+        bit_base = 1 if has_st else 0
+        local_slots = self._local_lora_graph_slots()
+        if local_slots:
+            if len(local_slots) <= 2:
+                for idx, slot in enumerate(local_slots):
+                    if slot.req_ids and not slot.req_ids.isdisjoint(req_ids):
+                        case_id |= 1 << (bit_base + idx)
+            else:
+                if any(
+                    slot.req_ids and not slot.req_ids.isdisjoint(req_ids)
+                    for slot in local_slots
+                ):
+                    case_id |= 1 << bit_base
+        elif lora_bits:
             lora_ids = getattr(self, "_lora_req_ids", None)
             if lora_ids and not lora_ids.isdisjoint(req_ids):
-                lora_active = True
-        if has_st and has_lora:
-            return int(st_active) | (int(lora_active) << 1)
-        if has_st:
-            return int(st_active)
-        return int(lora_active)
+                case_id |= 1 << bit_base
+        return case_id
 
     def prepare_dummy_inputs(self, num_reqs: int, num_tokens: int) -> dict[str, Any]:
         model_inputs = super().prepare_dummy_inputs(num_reqs, num_tokens)
@@ -1355,13 +1507,22 @@ class DeepseekV41ModelState(DefaultModelState):
             tcap = self.lite_moe.capture_enabled
             self.lite_moe.step_active = True if tcap is None else bool(tcap)
             self._lite_rows_dirty_len = 0
-        lora_rt = getattr(self, "lora_runtime", None)
-        if lora_rt is not None:
-            # Captured unmarked; a replay reads the step's marks in place.
-            lora_rt.rows.zero_()
-            lcap = lora_rt.capture_enabled
-            lora_rt.step_active = True if lcap is None else bool(lcap)
+        lora_slots = getattr(self, "_lora_slots", ())
+        if lora_slots:
+            for slot in lora_slots:
+                slot.rt.rows.zero_()
+                lcap = slot.rt.capture_enabled
+                slot.rt.step_active = True if lcap is None else bool(lcap)
+                slot.rows_dirty_len = 0
             self._lora_rows_dirty_len = 0
+        else:
+            lora_rt = getattr(self, "lora_runtime", None)
+            if lora_rt is not None:
+                # Captured unmarked; a replay reads the step's marks in place.
+                lora_rt.rows.zero_()
+                lcap = lora_rt.capture_enabled
+                lora_rt.step_active = True if lcap is None else bool(lcap)
+                self._lora_rows_dirty_len = 0
         if self.lookback_token_ids is not None:
             # The captured graph reads this buffer; replays refill it in place.
             self.lookback_token_ids.fill_(-1)

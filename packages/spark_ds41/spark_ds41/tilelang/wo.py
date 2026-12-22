@@ -859,6 +859,22 @@ class TileLangWOProjection:
             and 0 <= sp_rows.rank < sp_rows.world_size
         )
 
+    @staticmethod
+    def _normalize_sp_wo_b_loras(
+        wo_b_sp_shards=None,
+        lora_rows: torch.Tensor | None = None,
+        sp_wo_b_loras=None,
+    ) -> tuple[tuple[Any, torch.Tensor], ...]:
+        if sp_wo_b_loras is not None:
+            return tuple(
+                (shards, lr)
+                for shards, lr in sp_wo_b_loras
+                if shards is not None and lr is not None
+            )
+        if wo_b_sp_shards is not None and lora_rows is not None:
+            return ((wo_b_sp_shards, lora_rows),)
+        return ()
+
     def _run_sp_full_b_slice(
         self,
         xq_slice: torch.Tensor,
@@ -867,6 +883,7 @@ class TileLangWOProjection:
         *,
         wo_b_sp_shards=None,
         lora_rows: torch.Tensor | None = None,
+        sp_wo_b_loras=None,
     ) -> None:
         """Run full-head WO-B on ``xq_slice`` into ``out_slice``.
 
@@ -876,7 +893,10 @@ class TileLangWOProjection:
         in BF16, and ``rank_order_sum`` reduces shards in exact rank order —
         matching non-SP TP arithmetic to 0 ULP.
         """
-        if wo_b_sp_shards is None or lora_rows is None:
+        active_loras = self._normalize_sp_wo_b_loras(
+            wo_b_sp_shards, lora_rows, sp_wo_b_loras
+        )
+        if not active_loras:
             self.sp_full_b_kernel(
                 xq_slice,
                 self.sp_full_b_weight,
@@ -903,17 +923,18 @@ class TileLangWOProjection:
             parts,
         )
         for s in range(world):
-            shard_lora = wo_b_sp_shards[s]
-            if shard_lora is not None:
-                apply_mxfp8_lora_inplace(
-                    xq_slice[:, s * cols : (s + 1) * cols],
-                    sf_slice[:, s * sf_bytes : (s + 1) * sf_bytes],
-                    m,
-                    shard_lora[0],
-                    shard_lora[1],
-                    lora_rows,
-                    parts[s],
-                )
+            for shards_i, lr_i in active_loras:
+                shard_lora = shards_i[s]
+                if shard_lora is not None:
+                    apply_mxfp8_lora_inplace(
+                        xq_slice[:, s * cols : (s + 1) * cols],
+                        sf_slice[:, s * sf_bytes : (s + 1) * sf_bytes],
+                        m,
+                        shard_lora[0],
+                        shard_lora[1],
+                        lr_i,
+                        parts[s],
+                    )
         collectives.rank_order_sum(list(parts.unbind(0)), out=out_slice)
 
     def project_sp_full_heads(
@@ -924,13 +945,17 @@ class TileLangWOProjection:
         then=None,
         wo_b_sp_shards=None,
         lora_rows: torch.Tensor | None = None,
+        sp_wo_b_loras=None,
     ) -> torch.Tensor:
         """Project local full-head attention output ``o_local`` (``[real, full_heads,
         head_dim]`` BF16) through full WO-A and rank-order-rounded WO-B without any
         collective exchange, returning ``[local, hidden]`` BF16."""
         from . import columns
 
-        use_wo_b_lora = wo_b_sp_shards is not None and lora_rows is not None
+        active_loras = self._normalize_sp_wo_b_loras(
+            wo_b_sp_shards, lora_rows, sp_wo_b_loras
+        )
+        use_wo_b_lora = bool(active_loras)
         if not self.can_project_sp_full_heads(
             sp_rows, with_wo_b_lora=use_wo_b_lora
         ):
@@ -1005,32 +1030,37 @@ class TileLangWOProjection:
                         xq[:qh],
                         sf[:qh],
                         out[:qh],
-                        wo_b_sp_shards=wo_b_sp_shards if use_wo_b_lora else None,
-                        lora_rows=lora_rows[:qh] if use_wo_b_lora else None,
+                        sp_wo_b_loras=(
+                            tuple((s, lr[:qh]) for s, lr in active_loras)
+                            if use_wo_b_lora
+                            else None
+                        ),
                     )
                     held = [
                         xq,
                         sf,
                         out,
                         then,
-                        wo_b_sp_shards if use_wo_b_lora else None,
-                        lora_rows if use_wo_b_lora else None,
+                        active_loras if use_wo_b_lora else None,
                     ]
 
                     def _run_wob_half_b() -> None:
-                        xq_h, sf_h, out_h, then_cb, shards_h, lr_h = held
+                        xq_h, sf_h, out_h, then_cb, loras_h = held
                         if xq_h is None:
                             return
                         self._run_sp_full_b_slice(
                             xq_h[qh:real],
                             sf_h[qh:real],
                             out_h[qh:real],
-                            wo_b_sp_shards=shards_h,
-                            lora_rows=lr_h[qh:real] if lr_h is not None else None,
+                            sp_wo_b_loras=(
+                                tuple((s, lr[qh:real]) for s, lr in loras_h)
+                                if loras_h is not None
+                                else None
+                            ),
                         )
                         if real < local:
                             columns.zero_(out_h[real:local])
-                        held[:] = [None, None, None, None, None, None]
+                        held[:] = [None, None, None, None, None]
                         if then_cb is not None:
                             then_cb()
 
@@ -1040,8 +1070,11 @@ class TileLangWOProjection:
                 xq,
                 sf,
                 out[:real],
-                wo_b_sp_shards=wo_b_sp_shards if use_wo_b_lora else None,
-                lora_rows=lora_rows[:real] if use_wo_b_lora else None,
+                sp_wo_b_loras=(
+                    tuple((s, lr[:real]) for s, lr in active_loras)
+                    if use_wo_b_lora
+                    else None
+                ),
             )
         if real < local:
             columns.zero_(out[real:local])
@@ -1060,6 +1093,7 @@ class TileLangWOProjection:
         *,
         wo_b_lora: tuple[torch.Tensor, torch.Tensor] | None = None,
         lora_rows: torch.Tensor | None = None,
+        wo_b_loras=None,
     ) -> None:
         from . import columns
 
@@ -1080,7 +1114,21 @@ class TileLangWOProjection:
                 shard.tilelang_weight_sf,
                 out[:real],
             )
-            if wo_b_lora is not None and lora_rows is not None:
+            if wo_b_loras is not None:
+                from spark_ds41.model.lora import apply_mxfp8_lora_inplace
+
+                for pair, lr in wo_b_loras:
+                    if pair is not None and lr is not None:
+                        apply_mxfp8_lora_inplace(
+                            xq[:real],
+                            sf[:real],
+                            real,
+                            pair[0],
+                            pair[1],
+                            lr[:real],
+                            out[:real],
+                        )
+            elif wo_b_lora is not None and lora_rows is not None:
                 from spark_ds41.model.lora import apply_mxfp8_lora_inplace
 
                 apply_mxfp8_lora_inplace(
@@ -1103,6 +1151,7 @@ class TileLangWOProjection:
         then=None,
         wo_b_sp_shards=None,
         lora_rows: torch.Tensor | None = None,
+        sp_wo_b_loras=None,
     ) -> torch.Tensor:
         """Project ``o`` on all ``T`` rows through WO-A, exchange the native MXFP8
         ``o_lora`` rows across ranks while projecting this rank's own WO-B shard on
@@ -1175,8 +1224,17 @@ class TileLangWOProjection:
             (world, local, self.hidden), dtype=torch.bfloat16, device=device
         )
 
+        active_loras = self._normalize_sp_wo_b_loras(
+            wo_b_sp_shards, lora_rows, sp_wo_b_loras
+        )
+
         def _proj_shard(peer_idx: int, xq_p, sf_p, out_p) -> None:
-            if wo_b_sp_shards is not None and lora_rows is not None:
+            if active_loras:
+                peer_loras = [
+                    (shards_i[peer_idx], lr_i)
+                    for shards_i, lr_i in active_loras
+                    if shards_i[peer_idx] is not None
+                ]
                 self._project_sp_shard(
                     peer_idx,
                     xq_p,
@@ -1184,8 +1242,7 @@ class TileLangWOProjection:
                     out_p,
                     real,
                     local,
-                    wo_b_lora=wo_b_sp_shards[peer_idx],
-                    lora_rows=lora_rows,
+                    wo_b_loras=peer_loras or None,
                 )
             else:
                 self._project_sp_shard(peer_idx, xq_p, sf_p, out_p, real, local)
@@ -1271,6 +1328,15 @@ class TileLangWOProjection:
         lora_rows: torch.Tensor,
     ) -> torch.Tensor:
         """Project ``o`` with row-masked ``wo_a``/``wo_b`` LoRA in pure TileLang."""
+        return self.project_with_loras(o, out, ((lora, lora_rows),))
+
+    def project_with_loras(
+        self,
+        o,
+        out: torch.Tensor,
+        loras,
+    ) -> torch.Tensor:
+        """Project ``o`` with one or more row-masked ``wo_a``/``wo_b`` LoRA adapters."""
         from spark_ds41.model.lora import (
             apply_bf16_lora_inplace,
             apply_grouped_wo_a_lora_inplace,
@@ -1285,9 +1351,12 @@ class TileLangWOProjection:
 
             columns.zero_(out[:rows])
             return out
+        active_loras = tuple(
+            (lora, lr) for lora, lr in loras if lora is not None and lr is not None
+        )
         scratch = current_preallocated_workspace()
         partial_specs = self.a.partial_specs(rows)
-        if lora.wo_a is None:
+        if not any(lora.wo_a is not None for lora, _ in active_loras):
             views = _scratch(
                 (
                     *partial_specs,
@@ -1306,10 +1375,11 @@ class TileLangWOProjection:
                 partials,
             )
             _block32_gemm(self.b, xq, sf, out, rows)
-            if lora.wo_b is not None:
-                apply_mxfp8_lora_inplace(
-                    xq, sf, rows, lora.wo_b[0], lora.wo_b[1], lora_rows, out
-                )
+            for lora, lora_rows in active_loras:
+                if lora.wo_b is not None:
+                    apply_mxfp8_lora_inplace(
+                        xq, sf, rows, lora.wo_b[0], lora.wo_b[1], lora_rows, out
+                    )
             return out
 
         if not self._enable_bf16_wo_a or not hasattr(self.a, "forward_bf16"):
@@ -1324,13 +1394,29 @@ class TileLangWOProjection:
         z = torch.empty((rows, self.a.columns), dtype=torch.bfloat16, device=o.device)
         self.a.forward_bf16(o.view(rows, -1), z, partials)
         x_groups = o.view(rows, self.a.groups, -1)
-        apply_grouped_wo_a_lora_inplace(
-            x_groups, lora.wo_a[0], lora.wo_a[1], lora_rows, z
-        )
+        for lora, lora_rows in active_loras:
+            if lora.wo_a is not None:
+                apply_grouped_wo_a_lora_inplace(
+                    x_groups, lora.wo_a[0], lora.wo_a[1], lora_rows, z
+                )
         z_cast = cast_mxfp8(z)
         _block32_gemm(self.b, z_cast.values, z_cast.scales, out, rows)
-        if lora.wo_b is not None:
-            apply_bf16_lora_inplace(z, lora.wo_b[0], lora.wo_b[1], lora_rows, out)
+        for lora, lora_rows in active_loras:
+            if lora.wo_b is not None:
+                if lora.wo_a is not None:
+                    apply_bf16_lora_inplace(
+                        z, lora.wo_b[0], lora.wo_b[1], lora_rows, out
+                    )
+                else:
+                    apply_mxfp8_lora_inplace(
+                        z_cast.values,
+                        z_cast.scales,
+                        rows,
+                        lora.wo_b[0],
+                        lora.wo_b[1],
+                        lora_rows,
+                        out,
+                    )
         return out
 
 

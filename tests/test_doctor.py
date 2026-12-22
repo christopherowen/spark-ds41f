@@ -2622,6 +2622,99 @@ class LoRADoctorTest(unittest.TestCase):
         self.assertIsInstance(warn_findings[0], spark.Warn)
         self.assertIn("LoRA adapter is optional", warn_findings[0])
 
+    def test_multi_lora_live_doctor_partial_degradation_and_both_missing(self) -> None:
+        import json
+        import subprocess
+        from unittest import mock
+
+        base = spark.read_cluster("experiments/2026-12-20-ultra-model-selector/tp4.json")
+        cluster = spark.cluster_recipe.overlay(
+            {
+                "extends": {},
+                "set": {
+                    "loras": [
+                        {
+                            "served_model_name": "deepseek-v4.1-flash-ultra",
+                            "path": "{home}/lora/ultra",
+                        },
+                        {
+                            "served_model_name": "deepseek-v4.1-flash-uncensored",
+                            "path": "{home}/lora/uncensored",
+                        },
+                    ]
+                },
+            },
+            base,
+        )
+        nodes = {
+            "ssh_user": "swank",
+            "nodes": [
+                {"name": "dgx1", "rank": 0, "head": True},
+                {"name": "dgx2", "rank": 1, "head": False},
+            ],
+        }
+
+        # Case 1: Only uncensored was loaded at startup (ultra was absent).
+        degraded_env = json.dumps([
+            "VLLM_DS41_LORAS=" + json.dumps([
+                {"model": "deepseek-v4.1-flash-uncensored", "dir": "/lora/0"}
+            ])
+        ])
+
+        def partial_inspect(_nodes, _node, *argv):
+            return subprocess.CompletedProcess(argv, 0, f"true {degraded_env}\n", "")
+
+        with mock.patch.object(spark, "run_ssh", partial_inspect):
+            self.assertEqual(
+                spark.engine_loaded_lora_names(cluster, nodes),
+                {"deepseek-v4.1-flash-uncensored"},
+            )
+
+        # Case 1b: One rank fails inspection -> indeterminate (None), never fake consensus.
+        def one_unreachable(_nodes, node, *argv):
+            if node["name"] == "dgx2":
+                return subprocess.CompletedProcess(argv, 255, "", "ssh failed")
+            return subprocess.CompletedProcess(argv, 0, f"true {degraded_env}\n", "")
+
+        with mock.patch.object(spark, "run_ssh", one_unreachable):
+            self.assertIsNone(spark.engine_loaded_lora_names(cluster, nodes))
+
+        # Distinct current vs next-start surviving endpoint lists in lora_without_dir.
+        msg = spark.lora_without_dir(
+            cluster,
+            "/home/user/lora/uncensored",
+            ["dgx1"],
+            entry=cluster["loras"][1],
+            remaining_names=["deepseek-v4.1-flash", "deepseek-v4.1-flash-lite"],
+            next_remaining_names=["deepseek-v4.1-flash"],
+        )
+        self.assertIn("served beside deepseek-v4.1-flash, deepseek-v4.1-flash-lite", msg)
+        self.assertIn("next start would serve deepseek-v4.1-flash only", msg)
+
+        # Case 2: Both adapters missing on disk -> neither warning claims the other is still served.
+        def both_absent_ssh(_nodes, _node, *argv):
+            if argv[:2] == ("test", "-d"):
+                return subprocess.CompletedProcess(argv, 1, "", "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with mock.patch.object(spark, "run_ssh", both_absent_ssh):
+            served, warnings = spark.without_missing_lora(cluster, nodes)
+        self.assertEqual(len(warnings), 2)
+        self.assertEqual(
+            spark.served_model_names(served),
+            [
+                "deepseek-v4.1-flash",
+                "deepseek-v4.1-flash-weightless",
+                "deepseek-v4.1-flash-lite",
+            ],
+        )
+        for warning in warnings:
+            self.assertNotIn("deepseek-v4.1-flash-ultra, deepseek-v4.1-flash-uncensored", warning)
+            self.assertIn(
+                "the cluster serves deepseek-v4.1-flash, deepseek-v4.1-flash-weightless, deepseek-v4.1-flash-lite only",
+                warning,
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

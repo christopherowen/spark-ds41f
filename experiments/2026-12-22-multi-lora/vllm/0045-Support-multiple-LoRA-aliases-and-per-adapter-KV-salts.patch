@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: rasulomaroff <80093436+rasulomaroff@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 11:00:00 +0000
+Subject: [PATCH] Support multiple LoRA aliases and per-adapter KV block hash salts
+
+Extends patch 0042 so BaseServing._mark_steering tags requests with the
+requested LoRA served model name when multiple adapters are configured via
+VLLM_DS41_LORAS (preserving the legacy boolean True mark for single-adapter
+configurations) and generate_block_hash_extra_keys uses
+lora_endpoint.block_hash_key() to salt block 0 distinctly per adapter.
+---
+ vllm/entrypoints/serve/engine/serving.py | 7 ++++++-
+ vllm/v1/core/kv_cache_utils.py           | 5 +++--
+ 2 files changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/vllm/entrypoints/serve/engine/serving.py b/vllm/entrypoints/serve/engine/serving.py
+index b746e9fb8..d1e4a2b91 100644
+--- a/vllm/entrypoints/serve/engine/serving.py
++++ b/vllm/entrypoints/serve/engine/serving.py
+@@ -153,7 +153,12 @@ class BaseServing:
+         if is_lora or (
+             extra_args is not None and lora_endpoint.EXTRA_ARGS_KEY in extra_args
+         ):
+-            extra_args = lora_endpoint.mark(extra_args, is_lora)
++            lora_mark: bool | str = (
++                (model_name if len(lora_endpoint.lora_models()) > 1 else True)
++                if is_lora
++                else False
++            )
++            extra_args = lora_endpoint.mark(extra_args, lora_mark)
+         sampling_params.extra_args = extra_args
+ 
+     def _served_model_name(
+diff --git a/vllm/v1/core/kv_cache_utils.py b/vllm/v1/core/kv_cache_utils.py
+index d5186ba6a..a91c34e02 100644
+--- a/vllm/v1/core/kv_cache_utils.py
++++ b/vllm/v1/core/kv_cache_utils.py
+@@ -713,8 +713,9 @@ def generate_block_hash_extra_keys(
+             steering_keys.append(weightless.BLOCK_HASH_KEY)
+         if lite.is_marked(request.sampling_params):
+             steering_keys.append(lite.BLOCK_HASH_KEY)
+-        if lora_endpoint.is_marked(request.sampling_params):
+-            steering_keys.append(lora_endpoint.BLOCK_HASH_KEY)
++        lora_key = lora_endpoint.block_hash_key(request.sampling_params)
++        if lora_key is not None:
++            steering_keys.append(lora_key)
+     extra_keys: list[Any] = (
+         lora_extra_keys
+         + mm_extra_keys
+-- 
+2.43.0
