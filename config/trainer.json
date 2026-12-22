@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "kind": "git",
+  "upstream": "https://github.com/exploitintel/dsv41-train.git",
+  "tracking_ref": "refs/heads/main",
+  "revision": "aa2cbb507367bfeaf562d6ccd365de5d3d789206",
+  "revision_url": "https://github.com/exploitintel/dsv41-train/commit/aa2cbb507367bfeaf562d6ccd365de5d3d789206",
+  "license": "MIT, Copyright (c) 2026 Exploit Intel (patches/dsv41-train/LICENSE)",
+  "patch_series": "patches/dsv41-train/series",
+  "patched_tree": "0bf2045324474c239e8a03af0f884bf3e22a3b31",
+  "role": "LoRA trainer (host-side; not an image input, so not in a release's upstreams lock). spark_ds41f/train.py checks it out on every node under .work/trainer/ and runs it inside the serving image. A shape's max_example_tokens is the longest example its memory gate passed here, with the run named in evidence; null means no gate has passed, and training refuses that shape without --unqualified-shape.",
+  "shapes": {
+    "tp4-ring": {
+      "environment": {"DSV41_ENGRAM_ON_DISK": "1", "DSV41_RING_EXCHANGE": "1"},
+      "max_example_tokens": null,
+      "evidence": null
+    },
+    "tp4-switched": {
+      "environment": {"DSV41_ENGRAM_ON_DISK": "1"},
+      "max_example_tokens": null,
+      "evidence": null
+    },
+    "tp8-switched": {
+      "environment": {},
+      "max_example_tokens": null,
+      "evidence": null
+    }
+  }
+}
