@@ -252,6 +252,7 @@
     "packages/spark_ds41/tests/v1/core/test_copy_drafts_scheduler.py": "copy drafts in the scheduler: placeholders widened within the row envelope, context-aware chunking, and prefill-decode interleave (changed by the series)",
     "packages/spark_ds41/tests/v1/core/test_idle_burst_coalesce.py": "EngineCore idle-burst arrival coalescing and stamped idle_burst_size drain completion",
     "packages/spark_ds41/tests/v1/core/test_kv_cache_ds41_seams.py": "DS4.1 KV cache seams: mixed target/draft page layout, SWA unified groups and async capacity, CED bounded replay, compressor rings, null-block reservation, and weightless hashes",
+    "packages/spark_ds41/tests/v1/core/test_mid_size_prompts_pass.py": "Inter-chunk prefill yield lets prompts up to 1/4 of a chunked prompt's remaining tokens pass within a 50% token cap and clears deep forced-step freezes",
     "packages/spark_ds41/tests/v1/core/test_new_request_data_ipc.py": "Int32TokenIds zero-copy PickleBuffer request IPC across shared-memory queues (added by 0812)",
     "packages/spark_ds41/tests/v1/core/test_prefill_layer_segments.py": "Scheduler layer-boundary prefill preemption and decode interleaving",
     "packages/spark_ds41/tests/v1/core/test_prefill_pause_only_for_work.py": "A long prompt chunk pauses at layer boundaries only while another request could use the pause",
