@@ -1485,7 +1485,13 @@ class DirectModelLoader(DefaultModelLoader):
                 finish_weight_transfers()
             except BaseException as exc:
                 if not isinstance(exc, (KeyboardInterrupt, SystemExit)):
-                    _sync_tp_after_direct_weight_load(f"{type(exc).__name__}: {exc}")
+                    try:
+                        _sync_tp_after_direct_weight_load(f"{type(exc).__name__}: {exc}")
+                    except Exception:
+                        logger.debug(
+                            "TP cpu_group error-status sync failed while unwinding direct weight load failure",
+                            exc_info=True,
+                        )
                 raise
             self.counter_after_loading_weights = time.perf_counter()
             logger.info_once(
