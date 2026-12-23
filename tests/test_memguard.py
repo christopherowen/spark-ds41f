@@ -58,6 +58,10 @@ case "$1" in
     ;;
   kill)
     printf 'kill %s\n' "$*" >>"$FAKE_ACTIONS"
+    if [[ -n "${FAKE_KILL_FAILURES:-}" ]] && (($(grep -c '^kill ' "$FAKE_ACTIONS") <= FAKE_KILL_FAILURES)); then
+      echo 'Error response from daemon: context deadline exceeded' >&2
+      exit 1
+    fi
     printf 'false\n' >"$FAKE_STATE"
     ;;
   logs)
@@ -73,6 +77,7 @@ esac
             "logger",
             """#!/usr/bin/env bash
 set -eu
+[[ -z "${FAKE_LOGGER_FAILS:-}" ]] || exit 1
 printf 'logger %s\n' "$*" >>"$FAKE_ACTIONS"
 """,
         )
@@ -118,6 +123,10 @@ esac
             """#!/usr/bin/env bash
 set -eu
 printf 'sudo %s\n' "$*" >>"$FAKE_ACTIONS"
+if [[ "$*" == "-n kill -KILL "* ]]; then
+  rm -rf "$MEMGUARD_PROC_DIR/${!#}"
+  printf 'false\n' >"$FAKE_STATE"
+fi
 if [[ "$*" == *" systemd-run "* ]]; then
   for argument in "$@"; do
     case "$argument" in
@@ -148,6 +157,7 @@ fi
         mem_sequence: list[int] | None = None,
         sleep_limit: int | None = None,
         container_pid: int | None = None,
+        **fakes: str,
     ) -> subprocess.CompletedProcess[str]:
         """Run the guard. ``mem_sequence`` gives MemAvailable (GiB) sample by sample, the
         last value repeating; ``sleep_limit`` stops the container after that many pauses."""
@@ -181,6 +191,7 @@ fi
                 "FAKE_INSPECT_COUNT": str(self.inspect_count),
             }
         )
+        environment.update(fakes)
         if container_pid is not None:
             pid_dir = self.proc / str(container_pid)
             pid_dir.mkdir(exist_ok=True)
@@ -218,6 +229,39 @@ fi
         self.assertEqual(result.returncode, 1)
         self.assertFalse(self.ready.exists())
         self.assertIn("kill kill --signal KILL candidate", self.actions.read_text())
+
+    def test_a_log_that_cannot_be_written_does_not_save_the_container(self) -> None:
+        self._run(state="true", available_gib=4, wait_seconds=0, FAKE_LOGGER_FAILS="1")
+        self.assertIn("kill kill --signal KILL candidate", self.actions.read_text())
+        # MemAvailable gone from meminfo.
+        self.actions.unlink()
+        self._write_command("sleep", "#!/bin/sh\nexit 0\n")
+        meminfo = self.proc / "unreadable"
+        meminfo.write_text("MemTotal: 1 kB\n")
+        self._run(state="true", available_gib=16, wait_seconds=0, FAKE_LOGGER_FAILS="1",
+                  MEMGUARD_MEMINFO_FILE=str(meminfo))
+        self.assertIn("kill kill --signal KILL candidate", self.actions.read_text())
+
+    def test_the_kill_comes_before_its_message(self) -> None:
+        self._run(state="true", available_gib=4, wait_seconds=0)
+        actions = self.actions.read_text()
+        self.assertLess(actions.index("kill kill --signal KILL"), actions.index("killing candidate"))
+
+    def test_a_docker_that_refuses_is_followed_by_a_kill_of_the_main_process(self) -> None:
+        result = self._run(state="true", available_gib=4, wait_seconds=0, container_pid=4242, FAKE_KILL_FAILURES="9")
+        self.assertEqual(result.returncode, 1)
+        actions = self.actions.read_text().splitlines()
+        self.assertEqual(actions[:2], ["kill kill --signal KILL candidate", "sudo -n kill -KILL 4242"])
+        self.assertIn("killing candidate during startup", actions[2])
+
+    def test_the_guard_stays_until_the_container_is_gone(self) -> None:
+        self._write_command("sleep", "#!/bin/sh\nexit 0\n")
+        result = self._run(state="true", available_gib=4, wait_seconds=0, FAKE_KILL_FAILURES="4")
+        self.assertEqual(result.returncode, 1)
+        actions = self.actions.read_text()
+        self.assertEqual(actions.count("kill kill --signal KILL"), 5)
+        self.assertEqual(actions.count("could not kill candidate, trying again"), 1)
+        self.assertEqual(actions.count("logger -t spark-memguard killing candidate"), 1)
 
     def test_a_sample_short_by_1344_kib_kills_at_once(self) -> None:
         # A fixed line: one sample, however close, kills (#410's 1.3 MiB miss still kills).
