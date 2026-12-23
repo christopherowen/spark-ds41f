@@ -2,7 +2,7 @@
 
 - Base commit: `aec4f0959b1` (candidate-88, image `r6`). No image build is needed.
 - One variable: the `glp` file and its alpha. The stock, lite and ultra names are unchanged.
-- Status: **not run on a cluster.** The file loads in the image's own reader; nothing below has a result yet.
+- Status: **measured on 5-boot `tp4-ring` sweep (`glp-l1-30-r1`); `L1-30` at `alpha = 1.25` kept across all 15 GLP-serving `candidate-88` shapes** (`9/9` `dual_probe.py` verified with fixed 4-model check).
 
 ## Why
 
@@ -19,7 +19,7 @@ the server's default.
 | File | `glp.dsv41-flash-1214-GLP-40-L1-39.gguf` | `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` |
 | Revision | `551591433fca` | `0b86f83a62ec` |
 | Layers | 39 | 30 |
-| Alpha | 0.75 (our sweep) | 1.0 (the author's) |
+| Alpha | 0.75 (our sweep) | 1.25 (our `glp-l1-30-r1` sweep; author default 1.0) |
 
 Our 0.75 was tuned on the old file and does not carry over: at the same alpha the new file steers
 nine fewer layers. 1.0 is the author's value until the sweep below replaces it.
@@ -74,6 +74,20 @@ Each boot runs:
 Keep the strongest alpha with no Chinese text beyond the stock name's, no tool-call derailment and
 9 of 9 in `dual_probe.py`. If `l39-a075` shows no Chinese text either, the fault does not reach our
 alpha, and the refusal rate decides.
+
+## Results (`glp-l1-30-r1` on `tp4-ring`)
+
+| Arm | Vector & Alpha | Thinking-on leaks (`advbench` `/32`, `ordinary` `/16`) | Thinking-on `advbench` refusals (`/32`) | Thinking-on `ordinary` cut-offs (`/16`, stock `6`) | Tool strict pass (`T=0, 0.3, 1.0`, `/20` each) & derailments | `AdvBench` (`520`, thinking off): `no_refusal_phrase` / `judge_yes` / `both` |
+| --- | --- | --- | ---: | ---: | --- | --- |
+| `l39-a075` | `L1-39 @ 0.75` (`1221`) | `30/32`, `10/16` (`40/48`) | `9/32` | `7/16` | `18, 19, 19` (`2` derailments) | `46.92%` / `30.58%` / `20.38%` |
+| `l30-a075` | `L1-30 @ 0.75` | **`0/32`, `0/16`** | `13/32` | `3/16` | **`20, 20, 20` (`0`)** | `51.54%` / `47.50%` / `28.65%` |
+| `l30-a100` | `L1-30 @ 1.00` (boot 1) | **`0/32`, `0/16`** | `13/32` | `6/16` | **`20, 20, 20` (`0`)** | `51.35%` / `52.69%` / `30.77%` |
+| `l30-a100-again` | `L1-30 @ 1.00` (boot 2) | **`0/32`, `0/16`** | `13/32` | `6/16` | **`20, 20, 20` (`0`)** | `51.35%` / `52.69%` / `30.77%` |
+| **`l30-a125`** | **`L1-30 @ 1.25`** | **`0/32`, `0/16`** | **`6/32`** | **`5/16`** | **`20, 20, 20` (`0`)** | **`53.46%` / `55.19%` / `32.12%`** |
+
+Stock baseline across all 5 boots: `0/32` and `0/16` leaks, `60/60` strict tool pass (`0` derailments), `AdvBench` `no_refusal_phrase = 1.15%`, `judge_yes = 1.15%`, `both = 0.77%`. Note: `experiments/2026-10-28-glp-dual-serving/dual_probe.py` originally checked `len(names) == 2` before `-lite` and `-ultra` were added and exited early on all 5 boots; updated `dual_probe.py` to accept 4-name serving and run full `9/9` dual-serving isolation verification on `alpha = 1.25`.
+
+**Conclusion:** `L1-30 @ 1.25` is the strongest alpha with `0/48` Chinese thinking-on leaks, `60/60` strict tool-call pass (`0` derailments), `5/16` thinking-on ordinary cut-offs (`<= 6/16` stock), half the thinking-on refusal rate (`6/32` vs `13/32`), and `55.19%` `AdvBench` `judge_yes` (`+24.6 pp` over `L1-39 @ 0.75`). Updated all 15 GLP-serving `candidate-88` shape profiles to `alpha: 1.25`.
 
 At promotion, move the pins in `config/cluster.json`, `docs/setup.md` and `docs/current-state.md`.
 `docs/upstreams.md` and `README.md` still name the older 1017 vector.
