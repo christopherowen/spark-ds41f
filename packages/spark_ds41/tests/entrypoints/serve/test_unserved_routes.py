@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""The SageMaker routes are not served and their library is not loaded.
+"""Routes that no API key guards and this deployment has no use for are not served.
 
-``/invocations`` generates text like ``/v1`` but is outside the paths an API key guards.
+``/invocations`` generates text like ``/v1``, ``/generative_scoring`` runs the model and
+``/scale_elastic_ep`` resets the statistics. The library behind the first is not loaded.
 """
 
 from __future__ import annotations
@@ -29,9 +30,9 @@ app = build_app(
 )
 client = TestClient(app, raise_server_exceptions=False)
 body = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
+gone = ["/invocations", "/ping", "/generative_scoring", "/scale_elastic_ep", "/is_scaling_elastic_ep"]
 print(json.dumps({
-    "invocations": client.post("/invocations", json=body).status_code,
-    "ping": client.get("/ping").status_code,
+    "gone": {path: client.post(path, json=body).status_code for path in gone},
     "chat": client.post("/v1/chat/completions", json=body).status_code,
     "routes": [getattr(route, "path", None) for route in app.routes],
     "library": "model_hosting_container_standards" in sys.modules,
@@ -39,14 +40,14 @@ print(json.dumps({
 """
 
 
-def test_the_sagemaker_routes_are_gone() -> None:
+def test_unguarded_routes_are_gone() -> None:
     result = subprocess.run(
         [sys.executable, "-c", SCRIPT], capture_output=True, text=True, timeout=300
     )
     assert result.returncode == 0, result.stderr[-4000:]
     served = json.loads(result.stdout.splitlines()[-1])
-    assert (served["invocations"], served["ping"]) == (404, 404)
-    assert not {"/invocations", "/ping"} & set(served["routes"])
+    assert set(served["gone"].values()) == {404}, served["gone"]
+    assert not set(served["gone"]) & set(served["routes"])
     assert not served["library"]
     # The rest is still there, and the chat API still asks for the key.
     assert {"/health", "/v1/chat/completions"} <= set(served["routes"])

@@ -155,7 +155,7 @@
   "gate": {
     "packages/spark_ds41/tests/distributed/test_roce_policy_no_fallback.py": "RoCE policy: no process-group fallback, a lost communicator stops, failures are reported",
     "packages/spark_ds41/tests/entrypoints/openai/test_responses_custom_tools.py": "OpenResponses API CustomTool normalization and schema handling (added by 0826)",
-    "packages/spark_ds41/tests/entrypoints/serve/test_sagemaker_routes.py": "the SageMaker routes /invocations and /ping are not served, and their library is not loaded",
+    "packages/spark_ds41/tests/entrypoints/serve/test_unserved_routes.py": "routes outside the API key's paths that this deployment has no use for (SageMaker, generative scoring, elastic scaling) are not served",
     "packages/spark_ds41/tests/entrypoints/serve/utils/test_api_cancellation.py": "HTTP task ownership, disconnect and repeated cancellation cleanup, load accounting and mixed frontend traffic (CPU, synchronous pytest entrypoints)",
     "packages/spark_ds41/tests/entrypoints/serve/utils/test_sse_keep_alive_race.py": "SSE keep-alive per-wait done-callback binding preventing disconnect race (added by 0825)",
     "packages/spark_ds41/tests/entrypoints/test_entrypoint_seams.py": "OpenAI, Anthropic and serve CLI seams: steered GLP model aliases, inline system messages, deferred tool references, and single-rank headless worker startup",

@@ -10,7 +10,7 @@ key guards, and this deployment has no use for it. The server no longer register
 /invocations and /ping, and no longer loads model_hosting_container_standards,
 whose bootstrap would register them again.
 Quality: none; no path that remains changes.
-Tests: packages/spark_ds41/tests/entrypoints/serve/test_sagemaker_routes.py.
+Tests: packages/spark_ds41/tests/entrypoints/serve/test_unserved_routes.py.
 Upstream status: local; upstream documents the unguarded route and keeps it.
 ---
  vllm/entrypoints/launchers/api_server/routers.py | 6 ------
