@@ -259,10 +259,21 @@ def measured_rate(shape: str) -> tuple[float, str] | None:
 
 # ---------------------------------------------------------------- where a run executes
 
+def _on_head_node(nodes: dict, head: dict) -> bool:
+    """Whether this host is ``head``, even when ``config/nodes.json`` names an SSH Host alias."""
+    if head["name"].lower() in spark.local_host_aliases():
+        return True
+    boot_id = spark.local_boot_id()
+    if not boot_id:
+        return False
+    done = spark.run_ssh(nodes, head, "cat", "/proc/sys/kernel/random/boot_id")
+    return done.returncode == 0 and done.stdout.strip() == boot_id
+
+
 def require_head(cluster: dict, nodes: dict) -> None:
-    head = spark.head_node(nodes)["name"]
-    if socket.gethostname().split(".")[0] != head:
-        raise SystemExit(f"run this on {head}: it uses that node's Docker, checkpoint and run folder")
+    head = spark.head_node(nodes)
+    if not _on_head_node(nodes, head):
+        raise SystemExit(f"run this on {head['name']}: it uses that node's Docker, checkpoint and run folder")
     if ROOT != Path(spark.repository_path(cluster)).resolve():
         raise SystemExit(f"run this from the deployment's checkout, {spark.repository_path(cluster)}")
 
@@ -447,12 +458,13 @@ def _guarded(cluster: dict) -> dict:
 def start_containers(cluster: dict, nodes: dict, source: dict, name: str, arguments: list[str]) -> None:
     repo = spark.repository_path(cluster)
     folders = [f"{repo}/{RUNS}/{name}/out", f"{repo}/{CHECKOUTS}/cache"]
+    commands = {node["name"]: trainer_command(cluster, nodes, node, source, arguments) for node in nodes["nodes"]}
     _on_nodes_or_fail(nodes, "the trainer's checkout",
                       lambda node: spark.run_ssh(nodes, node, "python3", f"{repo}/bin/spark", "train", "checkout"))
     _on_nodes_or_fail(nodes, "creating the run folder",
                       lambda node: spark.run_ssh(nodes, node, "mkdir", "-p", *folders))
-    _on_nodes_or_fail(nodes, "starting the trainer", lambda node: spark.run_ssh(
-        nodes, node, *trainer_command(cluster, nodes, node, source, arguments)))
+    _on_nodes_or_fail(nodes, "starting the trainer",
+                      lambda node: spark.run_ssh(nodes, node, *commands[node["name"]]))
     spark.start_memguards(_guarded(cluster), nodes, "steady")
 
 

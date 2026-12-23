@@ -18,7 +18,6 @@ NAMES = {
     "spark_ds41.tilelang.engram_hash": ("build_geometry", "build_compressed_token_map"),
     "spark_ds41.tilelang.gemm": ("DECODE_ROWS", "SF_BLOCK", "default_config", "mxfp8_gemm", "pack_scale_words",
                                  "scale_words"),
-    "tile_kernels.modeling.engram.engram_gate": ("engram_gate",),
 }
 
 
