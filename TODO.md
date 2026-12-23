@@ -1455,6 +1455,18 @@ Open levers:
      `experiments/2026-12-22-sharper-sampled-drafts`: `lite`'s `gcouple_scale`
      with every other lite technique off, at 1.5 and 2.0. Its synthetic model
      favors those two and says today's lite default (0.8) flattens the drafts.
+     Measured: 2.0 kept. Every sampled request uses it in
+     `experiments/2026-12-23-draft-controls`.
+- **One break-even cutoff for every step's drafts, and measured row prices**
+  (`experiments/2026-12-23-draft-controls`, written, not run). `dead_rows_tau`
+  never applied: a one-stream formula lowered it at every load. The branch
+  replaces it, and the ratio rule of `tp1` and `tp2-*`, with one rule. Its
+  screens also measure the price of a row at one stream (0.10 to 0.16 of a step
+  against the configured 0.0875 on `tp4-ring`), try 0.10 for `pp2-tp2-ring`
+  (0.25 today), and compare five drafts with five or seven on `tp1` and `tp2-direct`.
+- **Fewer than five drafts on weak text.** The drafter always proposes at least
+  five; a pruned draft still costs its drafter time and a padded row. Needs its
+  own graphs. No estimate.
 - **Grouped 3-layer DSpark context-KV projection.** Concatenate
   `mtp.{0,1,2}.attn.wkv` so all three DSpark layers' context-KV projections and
   RoPE execute in a single grouped launch over the tapped hidden states from

@@ -1,0 +1,19 @@
+{
+  "experiment": "experiments/2026-12-23-draft-controls",
+  "run": "draft-controls-agentx-tp4-r1",
+  "jobs": [
+    {
+      "kind": "agentx",
+      "arm": {
+        "config": "tp4-agentx.json",
+        "label": "break-even"
+      },
+      "points": [
+        8
+      ],
+      "duration": 3600,
+      "seed": 42,
+      "dataset": "semianalysis_cc_traces_weka_062126"
+    }
+  ]
+}

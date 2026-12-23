@@ -1,0 +1,11 @@
+{
+  "notes": "One extra live row at one stream costs 0.158 of a step, as the 1209 and 1221 decode points suggest, instead of 0.0875.",
+  "extends": {
+    "config": "experiments/2026-12-23-draft-controls/tp4-dev.json"
+  },
+  "set": {
+    "speculative": {
+      "adaptive_verification_single_req_row_cost_scale": 4.5
+    }
+  }
+}

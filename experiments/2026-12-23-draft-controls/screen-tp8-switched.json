@@ -1,0 +1,66 @@
+{
+  "experiment": "experiments/2026-12-23-draft-controls",
+  "run": "draft-controls-tp8-switched-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "profile": "release",
+      "bench_args": [
+        "--compare",
+        "none",
+        "--suites",
+        "decode",
+        "--decode-cases",
+        "prose,code",
+        "--concurrency",
+        "1,2,4,8,16,32",
+        "--min-samples",
+        "3",
+        "--max-samples",
+        "5"
+      ],
+      "extras": [
+        [
+          "scripts/acceptance_sweep.py",
+          [
+            "--tokens",
+            "256"
+          ],
+          "sweep"
+        ],
+        [
+          "scripts/sonar_single.py",
+          [
+            "--tokens",
+            "256",
+            "--prompts",
+            "12"
+          ],
+          "c1-distinct"
+        ]
+      ],
+      "arms": [
+        {
+          "config": "tp8-switched-dev.json",
+          "label": "break-even"
+        },
+        {
+          "config": "experiments/2026-12-22-candidate-88-performance/tp8-switched-dev.json",
+          "label": "control"
+        },
+        {
+          "config": "tp8-switched-price-dev.json",
+          "label": "price"
+        },
+        {
+          "config": "tp8-switched-dev.json",
+          "label": "break-even-again"
+        },
+        {
+          "config": "tp8-switched-price-dev.json",
+          "label": "price-again"
+        }
+      ]
+    }
+  ]
+}

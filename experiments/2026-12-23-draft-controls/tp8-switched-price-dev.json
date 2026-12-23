@@ -1,0 +1,12 @@
+{
+  "notes": "A row costs 0.07 of a step, and 0.14 at one stream, instead of the 0.035 and 0.0875 taken over from tp4-ring.",
+  "extends": {
+    "config": "experiments/2026-12-23-draft-controls/tp8-switched-dev.json"
+  },
+  "set": {
+    "speculative": {
+      "adaptive_verification_row_cost": 0.07,
+      "adaptive_verification_single_req_row_cost_scale": 2.0
+    }
+  }
+}

@@ -714,6 +714,8 @@ batches:
    (`moe`, `relax_acceptance`, `dead_rows_tau`, `gcouple_scale`, `reasoning_effort: "low"`,
    `thinking_token_budget: 512`, `generation_defaults: {"temperature": 0.0}`), alongside
    `"speculative": {"draft_quantization": true}`.
+   Every request samples its drafts at half its temperature; `gcouple_scale` sets another
+   divisor for `lite`'s, and `false` drafts them at their own temperature.
 4. **`deepseek-v4.1-flash-ultra`** *(optional `lora` / `ultra` block)* — per-request rank-16
    `TinyERC2` LoRA adapter (`JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2`, revision
    `51d564197d509291d07c404eba56d9143664ee7b`, sha256
