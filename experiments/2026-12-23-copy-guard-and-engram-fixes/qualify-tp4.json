@@ -1,0 +1,26 @@
+{
+  "experiment": "experiments/2026-12-23-copy-guard-and-engram-fixes",
+  "run": "copy-guard-and-engram-fixes-tp4-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "suite": [
+        "release",
+        "single-stream"
+      ],
+      "fail_on_suite_error": true,
+      "arms": [
+        {
+          "config": "tp4-dev.json",
+          "label": "fixes",
+          "startup_memory": true
+        },
+        {
+          "config": "tp4-dev.json",
+          "label": "fixes-again",
+          "startup_memory": true
+        }
+      ]
+    }
+  ]
+}
