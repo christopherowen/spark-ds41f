@@ -1,0 +1,25 @@
+{
+  "notes": "candidate-88 on tp3-triangle; every node prefills its own rows with all 64 heads. The KV pool gives up 1.16 GiB for the full weights.",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp3-triangle.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-23-full-head-prefill-shapes/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-full-head-prefill-shapes-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "551e2961a50732f4ec3a194bde0f164487751ab747399154f38ddd561a0bda03",
+        "local.spark-ds41f.sparknet.tree": "b9729b7a7c7fa95f2df1721d57700b80a6ac10ca",
+        "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
+        "local.spark-ds41f.vllm.tree": "62ad76c2b6811f417677d75b3abace29e417e4d5",
+        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217"
+      }
+    },
+    "sp_prefill": {
+      "uneven_full_heads": true
+    },
+    "sizing": {
+      "kv_cache_memory_bytes": 4026531840
+    }
+  }
+}
