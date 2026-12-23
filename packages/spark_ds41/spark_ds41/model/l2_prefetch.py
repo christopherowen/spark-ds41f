@@ -79,6 +79,11 @@ DEFAULT_FFN_MB = 12
 DEFAULT_NEXT_MB = 12
 
 ENABLED = _l2pf.ENABLED
+# Decimal megabytes to bytes; ``configure_from_vllm_config`` applies a profile's own.
+BUDGET_WO = DEFAULT_WO_MB * 1_000_000
+BUDGET_FFN = DEFAULT_FFN_MB * 1_000_000
+BUDGET_NEXT = DEFAULT_NEXT_MB * 1_000_000
+WO_BANDS: tuple[tuple[int, int, int], ...] = ()
 _persist_dirty: bool = False
 
 
@@ -166,9 +171,6 @@ def configure_from_vllm_config(vllm_config: Any = None) -> None:
     BUDGET_FFN = budget("ffn_mb", DEFAULT_FFN_MB)
     BUDGET_NEXT = budget("next_mb", DEFAULT_NEXT_MB)
     WO_BANDS = parse_row_bands(cfg.get("wo_bands"))
-
-
-configure_from_vllm_config()
 
 
 class RowBandPlans:
