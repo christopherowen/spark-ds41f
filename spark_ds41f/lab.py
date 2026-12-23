@@ -2580,7 +2580,7 @@ def execute(spec: dict, dry: bool, keep_open: bool, close_on_failure: bool = Tru
                 if (not agree or not verdicts or len(verdicts) != len(step["bundles"])
                         or any(v.get("passed") is not True for v in verdicts)):
                     failed_checks.append(f"{step['out']}/verdicts.json")
-        except Exception as error:  # a step that raises fails the run; the window still closes
+        except (Exception, SystemExit) as error:  # a step that raises fails the run; the window still closes
             log("".join(traceback.format_exception(error)).rstrip())
             failed = f"{describe_step(step)} raised {type(error).__name__}: {error}"
             break

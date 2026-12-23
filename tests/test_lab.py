@@ -1450,6 +1450,11 @@ class StepFailureTest(unittest.TestCase):
                 self.assertEqual(close.call_count, int(required))
 
     def test_a_step_that_raises_fails_the_run_and_closes_the_window(self) -> None:
+        for error in (RuntimeError, SystemExit):
+            with self.subTest(error=error.__name__):
+                self.step_raises(error)
+
+    def step_raises(self, error) -> None:
         spec = {"experiment": "experiments/2026-09-29-determinism", "run": "t0",
                 "jobs": [{"kind": "kernel", "bundles": [{"bundle": "b/mhc", "node": "dgx2"}]}]}
         with mock.patch.object(lab, "read_hold", return_value={"holder": "test"}), \
@@ -1458,13 +1463,13 @@ class StepFailureTest(unittest.TestCase):
                 mock.patch.object(lab, "beat"), \
                 mock.patch.object(lab, "production_configuration", return_value=({"host": {"home": "/h"}}, {}, {})), \
                 mock.patch.object(lab, "running_anywhere", return_value=False), \
-                mock.patch.object(lab, "run_kernel_bundles", side_effect=RuntimeError("cannot read dgx3")), \
+                mock.patch.object(lab, "run_kernel_bundles", side_effect=error("cannot read dgx3")), \
                 mock.patch.object(lab, "window_close", return_value=True) as close, \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             code = lab.execute(spec, dry=False, keep_open=True)
         self.assertEqual(code, 1)
         close.assert_called_once()
-        self.assertIn("raised RuntimeError: cannot read dgx3", close.call_args.args[0])
+        self.assertIn(f"raised {error.__name__}: cannot read dgx3", close.call_args.args[0])
 
 
     def test_a_failing_bench_ends_the_job_before_its_scripts(self) -> None:
