@@ -2,9 +2,10 @@
 """Structured per-cluster feature resolution from ``vllm_config.additional_config``.
 
 Per-shape and per-cluster features are passed into vLLM via ``--additional-config``
-(``vllm_config.additional_config``). A setting is here only when clusters have to
-differ in it. Everything else has one path, which no setting turns off:
-``_SETTLED`` lists the former settings and the value each path has.
+(``vllm_config.additional_config``). A setting is here when clusters have to differ
+in it, or while a new feature is still being tested. Everything else has one path,
+which no setting turns off: ``_SETTLED`` lists the former settings and the value each
+path has.
 """
 
 from __future__ import annotations
@@ -82,13 +83,28 @@ def get_additional_config(vllm_config: Any = None) -> dict[str, Any]:
 # that is gone, and is refused rather than served some other way.
 _SETTLED: dict[str, Any] = {
     "ced.prefix_extend": True,
+    "scheduler.idle_burst_coalesce_ms": 20,
+    "scheduler.idle_burst_quiet_ms": 0.4,
+    "scheduler.late_admission_layer": 30,
+    "scheduler.prefill_layer_segments.enabled": True,
+    "scheduler.prefill_layer_segments.max_interleave_steps": 1,
 }
+# Pipeline stages hold part of the layers each, so these say "off" there, and are.
+_SINGLE_STAGE_ONLY = frozenset({"scheduler.prefill_layer_segments.enabled"})
+
+
+def _pipeline_stages(vllm_config: Any) -> int:
+    parallel = getattr(vllm_config, "parallel_config", None)
+    return int(getattr(parallel, "pipeline_parallel_size", 1) or 1)
 
 
 def refuse_other_paths(vllm_config: Any = None) -> None:
     """Refuse a profile whose former settings ask for anything but the one path left."""
     add_cfg = get_additional_config(vllm_config)
+    staged = _pipeline_stages(vllm_config) > 1
     for name, only in _SETTLED.items():
+        if staged and name in _SINGLE_STAGE_ONLY:
+            continue
         value: Any = add_cfg
         for part in name.split("."):
             value = value.get(part) if isinstance(value, Mapping) else None
@@ -176,64 +192,35 @@ def get_pp_sparknet_p2p(vllm_config: Any = None) -> bool | None:
     return None
 
 
-@dataclass(frozen=True, slots=True)
-class SchedulerFeatureConfig:
-    idle_burst_coalesce_ms: float | None = None
-    idle_burst_quiet_ms: float | None = None
-    late_admission_layer: int | None = None
-
-
-def get_scheduler_features(vllm_config: Any = None) -> SchedulerFeatureConfig:
-    """Extract ``additional_config['scheduler']`` overrides when present."""
-    sched_cfg = get_additional_config(vllm_config).get("scheduler")
-    if not isinstance(sched_cfg, Mapping):
-        return SchedulerFeatureConfig()
-    coalesce = (
-        float(sched_cfg["idle_burst_coalesce_ms"])
-        if "idle_burst_coalesce_ms" in sched_cfg
-        and sched_cfg["idle_burst_coalesce_ms"] is not None
-        else None
-    )
-    quiet = (
-        float(sched_cfg["idle_burst_quiet_ms"])
-        if "idle_burst_quiet_ms" in sched_cfg
-        and sched_cfg["idle_burst_quiet_ms"] is not None
-        else None
-    )
-    late_layer = (
-        int(sched_cfg["late_admission_layer"])
-        if "late_admission_layer" in sched_cfg
-        and sched_cfg["late_admission_layer"] is not None
-        else None
-    )
-    return SchedulerFeatureConfig(
-        idle_burst_coalesce_ms=coalesce,
-        idle_burst_quiet_ms=quiet,
-        late_admission_layer=late_layer,
-    )
+LATE_ADMISSION_LAYER = 30
 
 
 def get_late_admission_layer(vllm_config: Any = None) -> int:
-    """Return configured late-admission decoder layer (``< 0`` when disabled)."""
-    sched = get_scheduler_features(vllm_config)
-    if sched.late_admission_layer is not None:
-        return sched.late_admission_layer
-    if "VLLM_LATE_ADMISSION_LAYER" in os.environ:
-        return int(os.environ.get("VLLM_LATE_ADMISSION_LAYER", "-1") or -1)
-    try:
-        import vllm.envs as envs
+    """The decoder layer whose start admits the next step's requests.
 
-        return int(getattr(envs, "VLLM_LATE_ADMISSION_LAYER", -1))
-    except Exception:  # noqa: BLE001
+    ``-1`` where a step can't queue behind the one in flight (pipeline stages, or no
+    async scheduling) and for a model without that layer.
+    """
+    text_config = getattr(
+        getattr(vllm_config, "model_config", None), "hf_text_config", None
+    )
+    layers = getattr(text_config, "num_hidden_layers", None)
+    if not isinstance(layers, int) or layers <= LATE_ADMISSION_LAYER:
         return -1
+    if _pipeline_stages(vllm_config) > 1:
+        return -1
+    scheduler_config = getattr(vllm_config, "scheduler_config", None)
+    if getattr(scheduler_config, "async_scheduling", None) is False:
+        return -1
+    return LATE_ADMISSION_LAYER
 
 
 @dataclass(frozen=True, slots=True)
 class PrefillLayerSegmentsConfig:
-    enabled: bool = False
+    """How a long prefill pauses between layers for the requests beside it."""
+
     min_tokens: int = 4096
-    boundaries: tuple[int, ...] = (2, 8, 14, 20)
-    max_interleave_steps: int = 4
+    boundaries: tuple[int, ...] = (2, 5, 8, 11, 14, 17, 20)
 
 
 _PREFILL_LAYER_SEGMENTS_KEYS = frozenset(
@@ -287,13 +274,6 @@ def get_prefill_layer_segments_config(
             + ", ".join(unknown)
         )
     defaults = PrefillLayerSegmentsConfig()
-    enabled = (
-        defaults.enabled
-        if raw.get("enabled") is None
-        else _require_strict_bool(
-            raw["enabled"], "scheduler.prefill_layer_segments.enabled"
-        )
-    )
     min_tokens = (
         defaults.min_tokens
         if raw.get("min_tokens") is None
@@ -329,20 +309,7 @@ def get_prefill_layer_segments_config(
                 f"it, and a paused prefill does not keep them; got {raw_boundaries!r}"
             )
         boundaries = tuple(parsed)
-    max_interleave_steps = (
-        defaults.max_interleave_steps
-        if raw.get("max_interleave_steps") is None
-        else _require_strict_positive_int(
-            raw["max_interleave_steps"],
-            "scheduler.prefill_layer_segments.max_interleave_steps",
-        )
-    )
-    return PrefillLayerSegmentsConfig(
-        enabled=enabled,
-        min_tokens=min_tokens,
-        boundaries=boundaries,
-        max_interleave_steps=max_interleave_steps,
-    )
+    return PrefillLayerSegmentsConfig(min_tokens=min_tokens, boundaries=boundaries)
 
 
 @dataclass(frozen=True, slots=True)
@@ -766,14 +733,10 @@ def configure_cluster_features(vllm_config: Any) -> None:
     _ACTIVE_ADDITIONAL_CONFIG = add_cfg
     refuse_other_paths(vllm_config)
 
-    # 1. Scheduler (idle burst coalescing + late admission seam + prefill layer segments)
-    sched = get_scheduler_features(vllm_config)
+    # 1. Scheduler (prefill layer segments, and the name vLLM's engine core and model
+    # runner read the late-admission layer from)
     get_prefill_layer_segments_config(vllm_config)
-    if sched.late_admission_layer is not None:
-        os.environ["VLLM_LATE_ADMISSION_LAYER"] = str(sched.late_admission_layer)
-    from spark_ds41.scheduler import burst as burst_mod
-
-    burst_mod.configure_from_vllm_config(vllm_config)
+    os.environ["VLLM_LATE_ADMISSION_LAYER"] = str(get_late_admission_layer(vllm_config))
 
     # 2. RoCE auxiliary efficiency cores & pipeline_parallel.sparknet_p2p (0006/0007 seams)
     from spark_ds41.worker import cpu_affinity as cpu_affinity_mod
@@ -842,10 +805,10 @@ def provenance_fingerprint(vllm_config: Any = None) -> str:
 
 
 __all__ = [
+    "LATE_ADMISSION_LAYER",
     "ExpertOffloadConfig",
     "MidCutConfig",
     "PrefillLayerSegmentsConfig",
-    "SchedulerFeatureConfig",
     "SinkFeatureConfig",
     "SparseKVPoolConfig",
     "configure_cluster_features",
@@ -859,7 +822,6 @@ __all__ = [
     "get_pp_sparknet_p2p",
     "get_prefill_layer_segments_config",
     "get_roce_aux_efficiency_cores",
-    "get_scheduler_features",
     "get_sink_feature_config",
     "get_sparse_kv_pool_config",
     "get_lite_feature_config",

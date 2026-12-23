@@ -36,9 +36,7 @@ class _Scheduler(SparkSchedulerMixin):
         self._first_decode_due = set()
         self._inflight_prefills = set()
         self._pause_state = SimpleNamespace(name="UNPAUSED")
-        self._prefill_segments_cfg = SimpleNamespace(
-            enabled=True, min_tokens=4096, max_interleave_steps=1
-        )
+        self._prefill_segments_cfg = SimpleNamespace(min_tokens=4096)
         self.scheduler_config = SimpleNamespace(
             long_prefill_token_threshold=CHUNK,
             align_prefill_chunks=True,

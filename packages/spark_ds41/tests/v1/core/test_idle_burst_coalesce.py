@@ -1,41 +1,38 @@
-"""Unit tests for config-driven idle-engine concurrent request burst coalescing."""
+"""Unit tests for idle-engine concurrent request burst coalescing."""
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import queue
 import threading
 import time
 from types import SimpleNamespace
 
-from spark_ds41.scheduler.burst import (
-    IdleBurstCoalescer,
-    drain_idle_burst_queue,
-    idle_burst_coalesce_s,
-    idle_burst_quiet_s,
-)
+from spark_ds41.scheduler import burst
+from spark_ds41.scheduler.burst import IdleBurstCoalescer, drain_idle_burst_queue
 
 
-def test_idle_burst_disabled_by_default(monkeypatch):
-    monkeypatch.delenv("VLLM_IDLE_BURST_COALESCE_MS", raising=False)
-    monkeypatch.delenv("VLLM_IDLE_BURST_QUIET_MS", raising=False)
-    assert idle_burst_coalesce_s() == 0.0
-    assert idle_burst_quiet_s() == 0.0
+def test_no_environment_variable_turns_coalescing_off(monkeypatch):
+    monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "0")
+    monkeypatch.setenv("VLLM_IDLE_BURST_QUIET_MS", "0")
     coalescer = IdleBurstCoalescer()
     assert coalescer.is_open is False
-    assert coalescer.begin_render() is False
+    assert coalescer.begin_render() is True
+    assert coalescer.is_open is True
 
+
+def test_an_untracked_request_is_sent_directly():
     async def run():
-        handled = await coalescer.submit("r0", lambda r: None)
+        handled = await IdleBurstCoalescer().submit("r0", lambda r: None)
         assert handled is False
 
     asyncio.run(run())
 
 
-def test_async_mp_client_single_request_bypasses_burst_buffer(monkeypatch):
+def test_async_mp_client_single_request_waits_only_the_quiet_gap():
     from vllm.v1.engine.core_client import AsyncMPClient
 
-    monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "5")
     sent: list[str] = []
 
     class FakeClient(AsyncMPClient):
@@ -65,10 +62,9 @@ def test_async_mp_client_single_request_bypasses_burst_buffer(monkeypatch):
     asyncio.run(run())
 
 
-def test_async_mp_client_coalesces_concurrent_burst_and_flushes_together(monkeypatch):
+def test_async_mp_client_coalesces_concurrent_burst_and_flushes_together():
     from vllm.v1.engine.core_client import AsyncMPClient
 
-    monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "5")
     send_times: list[tuple[str, float]] = []
 
     class FakeClient(AsyncMPClient):
@@ -110,10 +106,9 @@ def test_async_mp_client_coalesces_concurrent_burst_and_flushes_together(monkeyp
     asyncio.run(run())
 
 
-def test_async_mp_client_error_in_sibling_render_flushes_waiting_request(monkeypatch):
+def test_async_mp_client_error_in_sibling_render_flushes_waiting_request():
     from vllm.v1.engine.core_client import AsyncMPClient
 
-    monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "5")
     sent: list[str] = []
 
     class FakeClient(AsyncMPClient):
@@ -149,11 +144,10 @@ def test_async_mp_client_error_in_sibling_render_flushes_waiting_request(monkeyp
     asyncio.run(run())
 
 
-def test_engine_core_proc_idle_burst_drain_and_single_request_fast_path(monkeypatch):
+def test_engine_core_proc_drains_an_idle_burst(monkeypatch):
     from vllm.v1.engine import EngineCoreRequestType
     from vllm.v1.engine.core import EngineCoreProc
 
-    monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "5")
 
     class FakeProc:
         _process_input_queue = EngineCoreProc._process_input_queue
@@ -181,17 +175,21 @@ def test_engine_core_proc_idle_burst_drain_and_single_request_fast_path(monkeypa
         def _handle_client_request(self, req_type, payload):
             self.handled.append(payload)
 
-    # 1) Single request wakes idle engine with zero follow-up wait.
+    # 1) A single request waits only the quiet gap for siblings.
     proc1 = FakeProc()
     proc1.input_queue.put((EngineCoreRequestType.ADD, "solo"))
     t0 = time.monotonic()
     proc1._process_input_queue()
     assert proc1.handled == ["solo"]
-    assert (time.monotonic() - t0) < 0.0015
+    assert (time.monotonic() - t0) < 0.005
 
-    # 2) Burst (>= 2 ADD) with explicit VLLM_IDLE_BURST_QUIET_MS drains a straggler
-    #    arriving 0.4 ms later without enforcing a 1 ms floor when quiet=0.
-    monkeypatch.setenv("VLLM_IDLE_BURST_QUIET_MS", "1.0")
+    # 2) A burst of two drains a straggler that arrives inside the gap. The gap is
+    #    wider here than in service, so that a slow test host can't miss it.
+    monkeypatch.setattr(
+        burst,
+        "drain_idle_burst_queue",
+        functools.partial(drain_idle_burst_queue, quiet_gap_s=0.005),
+    )
     proc2 = FakeProc()
     proc2.input_queue.put((EngineCoreRequestType.ADD, "b0"))
     proc2.input_queue.put((EngineCoreRequestType.ADD, "b1"))
@@ -205,56 +203,34 @@ def test_engine_core_proc_idle_burst_drain_and_single_request_fast_path(monkeypa
     proc2._process_input_queue()
     th.join()
     assert proc2.handled == ["b0", "b1", "b2"]
-    monkeypatch.delenv("VLLM_IDLE_BURST_QUIET_MS", raising=False)
 
-    # 3) Disabled config skips drain even for >= 2 ADD requests.
-    monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "0")
-    monkeypatch.delenv("VLLM_IDLE_BURST_QUIET_MS", raising=False)
-    q3: queue.Queue = queue.Queue()
-    seen: list[str] = []
-    t0 = time.monotonic()
-    drain_idle_burst_queue(
-        q3,
-        lambda _t, p: seen.append(p),
-        lambda: 0,
-        lambda: True,
-        woke_from_idle=True,
-        idle_admitted=2,
-    )
-    assert seen == []
-    assert (time.monotonic() - t0) < 0.001
-
-    # 4) With VLLM_IDLE_BURST_QUIET_MS > 0, waking on 1 ADD still catches
-    #    a back-to-back ZMQ sibling arriving 0.3 ms later.
-    monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "20")
-    monkeypatch.setenv("VLLM_IDLE_BURST_QUIET_MS", "1.5")
-    proc4 = FakeProc()
-    proc4.input_queue.put((EngineCoreRequestType.ADD, "z0"))
+    # 3) So does a single request whose siblings follow back to back.
+    proc3 = FakeProc()
+    proc3.input_queue.put((EngineCoreRequestType.ADD, "z0"))
 
     def push_zmq_sibling():
         time.sleep(0.0003)
-        proc4.input_queue.put((EngineCoreRequestType.ADD, "z1"))
+        proc3.input_queue.put((EngineCoreRequestType.ADD, "z1"))
         time.sleep(0.0002)
-        proc4.input_queue.put((EngineCoreRequestType.ADD, "z2"))
+        proc3.input_queue.put((EngineCoreRequestType.ADD, "z2"))
 
-    th4 = threading.Thread(target=push_zmq_sibling)
-    th4.start()
-    proc4._process_input_queue()
-    th4.join()
-    assert proc4.handled == ["z0", "z1", "z2"]
+    th3 = threading.Thread(target=push_zmq_sibling)
+    th3.start()
+    proc3._process_input_queue()
+    th3.join()
+    assert proc3.handled == ["z0", "z1", "z2"]
 
 
-def test_idle_burst_quiet_hold_catches_staggered_http_arrivals(monkeypatch):
+def test_idle_burst_quiet_hold_catches_staggered_http_arrivals():
     """Requests entering serving.py after req0 reached submit() still join via is_open."""
     from vllm.v1.engine.core_client import AsyncMPClient
 
-    monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "20")
-    monkeypatch.setenv("VLLM_IDLE_BURST_QUIET_MS", "2.0")
     send_times: list[tuple[str, float]] = []
 
     class FakeClient(AsyncMPClient):
         def __init__(self):
             self.client_index = 0
+            self._idle_burst_coalescer = IdleBurstCoalescer(quiet_s=0.002)
 
         def _send_input(self, req_type, req, engine=None):
             send_times.append((req.request_id, time.monotonic()))
@@ -306,13 +282,11 @@ def test_idle_burst_quiet_hold_catches_staggered_http_arrivals(monkeypatch):
     asyncio.run(run())
 
 
-def test_idle_burst_deadline_cap_flushes_despite_continuous_arrivals(monkeypatch):
-    monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "4")
-    monkeypatch.setenv("VLLM_IDLE_BURST_QUIET_MS", "2")
+def test_idle_burst_deadline_cap_flushes_despite_continuous_arrivals():
     sent: list[str] = []
 
     async def run():
-        coalescer = IdleBurstCoalescer()
+        coalescer = IdleBurstCoalescer(max_wait_s=0.004, quiet_s=0.002)
 
         def send_cb(req):
             sent.append(req)
@@ -345,13 +319,11 @@ def test_idle_burst_deadline_cap_flushes_despite_continuous_arrivals(monkeypatch
     asyncio.run(run())
 
 
-def test_stamped_expected_burst_size_exits_drain_without_trailing_sleep(monkeypatch):
+def test_stamped_expected_burst_size_exits_drain_without_trailing_sleep():
     """Completed bursts stamped by IdleBurstCoalescer.flush exit drain_idle_burst_queue
     immediately instead of waiting for quiet_gap_s after the final frame."""
     from types import SimpleNamespace
 
-    monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "20")
-    monkeypatch.setenv("VLLM_IDLE_BURST_QUIET_MS", "5")
     q: queue.Queue = queue.Queue()
     seen: list[str] = []
 

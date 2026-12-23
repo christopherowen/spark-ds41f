@@ -24,7 +24,6 @@ pytestmark = pytest.mark.cpu_test
 
 @dataclass(frozen=True, slots=True)
 class _FakeSegConfig:
-    enabled: bool = True
     min_tokens: int = 512
     boundaries: tuple[int, ...] = (2, 8, 14, 20)
     max_interleave_steps: int = 2
@@ -93,6 +92,7 @@ def _make_scheduler(
     scheduler.sink_rejection = False
     if seg_cfg is not None:
         scheduler._prefill_segments_cfg = seg_cfg
+        scheduler._PREFILL_INTERLEAVE_STEPS = seg_cfg.max_interleave_steps
     if ced_model:
         hf_cfg = scheduler.vllm_config.model_config.hf_config
         hf_cfg.compress_ratios = [4] * 20 + [1] * 20
@@ -146,7 +146,6 @@ def test_solo_long_prefill_runs_unsegmented_and_concurrent_steps_through_segment
     monkeypatch, tmp_path
 ):
     seg_cfg = _FakeSegConfig(
-        enabled=True,
         min_tokens=512,
         boundaries=(2, 8, 14, 20),
         max_interleave_steps=2,
@@ -263,7 +262,6 @@ def test_intervening_decode_steps_and_unhashed_kv_between_segments(
     monkeypatch, tmp_path
 ):
     seg_cfg = _FakeSegConfig(
-        enabled=True,
         min_tokens=512,
         boundaries=(2, 8, 14, 20),
         max_interleave_steps=2,
@@ -337,7 +335,6 @@ def test_newly_arrived_short_prompt_preempts_before_next_segment(
     monkeypatch, tmp_path
 ):
     seg_cfg = _FakeSegConfig(
-        enabled=True,
         min_tokens=512,
         boundaries=(2, 5, 8, 11, 14, 17, 20),
         max_interleave_steps=1,
@@ -405,7 +402,6 @@ def test_abort_of_paused_prefill_clears_state_and_avoids_cache_pollution(
     from vllm.v1.request import RequestStatus
 
     seg_cfg = _FakeSegConfig(
-        enabled=True,
         min_tokens=512,
         boundaries=(2, 8, 14, 20),
         max_interleave_steps=2,
@@ -444,7 +440,6 @@ def test_preemption_prefers_non_paused_victim_and_cleans_up_paused_when_forced(
     from vllm.v1.request import RequestStatus
 
     seg_cfg = _FakeSegConfig(
-        enabled=True,
         min_tokens=64,
         boundaries=(2, 8, 14, 20),
         max_interleave_steps=4,
@@ -519,17 +514,14 @@ def test_preemption_prefers_non_paused_victim_and_cleans_up_paused_when_forced(
     assert scheduler.kv_cache_manager.get_computed_blocks(probe)[1] == 0
 
 
-def test_disabled_or_pp_gt_1_preserves_normal_scheduler_behavior(
+def test_other_models_and_pipeline_stages_never_pause_a_prefill(
     monkeypatch, tmp_path
 ):
-    # Case 1: enabled=False
+    # Case 1: a model that can't stop between layers
     off_dir = tmp_path / "off"
     off_dir.mkdir(exist_ok=True)
-    utils, sched_off = _make_scheduler(
-        monkeypatch,
-        off_dir,
-        seg_cfg=_FakeSegConfig(enabled=False, min_tokens=512),
-    )
+    utils, sched_off = _make_scheduler(monkeypatch, off_dir, seg_cfg=None)
+    assert sched_off._prefill_segments_cfg is None
     req = _make_req(utils, "long", 800, token_offset=700)
     sched_off.add_request(req)
     out = sched_off.schedule()
@@ -538,13 +530,13 @@ def test_disabled_or_pp_gt_1_preserves_normal_scheduler_behavior(
     assert out.prefill_segment_final is True
     assert req.num_computed_tokens == 800
 
-    # Case 2: enabled=True but pp_size=2 -> automatically disabled
+    # Case 2: pipeline stages hold part of the layers each
     pp2_dir = tmp_path / "pp2"
     pp2_dir.mkdir(exist_ok=True)
     utils, sched_pp = _make_scheduler(
         monkeypatch,
         pp2_dir,
-        seg_cfg=_FakeSegConfig(enabled=True, min_tokens=512),
+        seg_cfg=_FakeSegConfig(min_tokens=512),
         pp_size=2,
     )
     req_pp = _make_req(utils, "long_pp", 800, token_offset=710)
@@ -563,7 +555,6 @@ def test_engine_core_step_with_batch_queue_skips_sampling_for_non_final_segments
     from vllm.v1.outputs import ModelRunnerOutput
 
     seg_cfg = _FakeSegConfig(
-        enabled=True,
         min_tokens=512,
         boundaries=(2, 8, 14, 20),
         max_interleave_steps=2,
@@ -764,7 +755,6 @@ def test_encoder_only_coalesces_one_layer_trailing_tail(monkeypatch, tmp_path):
     dropped: encoder_only coalesces [14, 20) + [20, 21) into [14, 21) while
     prompt-final chunks still split at 20 into [14, 20) + [20, 40)."""
     seg_cfg = _FakeSegConfig(
-        enabled=True,
         min_tokens=512,
         boundaries=(2, 8, 14, 20),
         max_interleave_steps=2,
@@ -788,7 +778,7 @@ def test_encoder_only_coalesces_one_layer_trailing_tail(monkeypatch, tmp_path):
 
     # Single boundary at 20 on encoder_only -> coalesces away completely (unsegmented).
     scheduler._prefill_segments_cfg = _FakeSegConfig(
-        enabled=True, min_tokens=512, boundaries=(20,), max_interleave_steps=2
+        min_tokens=512, boundaries=(20,), max_interleave_steps=2
     )
     is_enc_single, segs_single = scheduler._compute_prefill_segments(
         req, 0, THRESHOLD
@@ -798,7 +788,7 @@ def test_encoder_only_coalesces_one_layer_trailing_tail(monkeypatch, tmp_path):
 
     # Trailing boundary at 39 on a 40-layer full chunk (40 - 39 <= 1) is also dropped.
     scheduler._prefill_segments_cfg = _FakeSegConfig(
-        enabled=True, min_tokens=512, boundaries=(14, 39), max_interleave_steps=2
+        min_tokens=512, boundaries=(14, 39), max_interleave_steps=2
     )
     is_enc_39, segs_39 = scheduler._compute_prefill_segments(
         req, THRESHOLD, 2000 - THRESHOLD

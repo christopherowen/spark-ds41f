@@ -24,10 +24,8 @@ from spark_ds41.model import vl_model
 
 def test_prefill_layer_segments_config_defaults_and_valid_parsing():
     default_cfg = cluster_features.PrefillLayerSegmentsConfig()
-    assert default_cfg.enabled is False
     assert default_cfg.min_tokens == 4096
-    assert default_cfg.boundaries == (2, 8, 14, 20)
-    assert default_cfg.max_interleave_steps == 4
+    assert default_cfg.boundaries == (2, 5, 8, 11, 14, 17, 20)
 
     assert cluster_features.get_prefill_layer_segments_config(
         SimpleNamespace(additional_config={})
@@ -49,20 +47,18 @@ def test_prefill_layer_segments_config_defaults_and_valid_parsing():
                         "enabled": True,
                         "min_tokens": 2048,
                         "boundaries": [2, 8, 14, 20],
-                        "max_interleave_steps": 6,
+                        "max_interleave_steps": 1,
                     }
                 }
             }
         )
     )
     assert custom == cluster_features.PrefillLayerSegmentsConfig(
-        enabled=True,
         min_tokens=2048,
         boundaries=(2, 8, 14, 20),
-        max_interleave_steps=6,
     )
     with pytest.raises(AttributeError):
-        custom.enabled = False  # type: ignore[misc]
+        custom.min_tokens = 1  # type: ignore[misc]
 
 
 @pytest.mark.parametrize(
@@ -72,8 +68,6 @@ def test_prefill_layer_segments_config_defaults_and_valid_parsing():
         {"scheduler": {"prefill_layer_segments": "bad"}},
         {"scheduler": {"prefill_layer_segments": [2, 8]}},
         {"scheduler": {"prefill_layer_segments": {"unknown_key": 1}}},
-        {"scheduler": {"prefill_layer_segments": {"enabled": "true"}}},
-        {"scheduler": {"prefill_layer_segments": {"enabled": 1}}},
         {"scheduler": {"prefill_layer_segments": {"min_tokens": 0}}},
         {"scheduler": {"prefill_layer_segments": {"min_tokens": -128}}},
         {"scheduler": {"prefill_layer_segments": {"min_tokens": True}}},
@@ -86,10 +80,6 @@ def test_prefill_layer_segments_config_defaults_and_valid_parsing():
         {"scheduler": {"prefill_layer_segments": {"boundaries": [8, 2, 14]}}},
         {"scheduler": {"prefill_layer_segments": {"boundaries": [True, 8]}}},
         {"scheduler": {"prefill_layer_segments": {"boundaries": [2.0, 8]}}},
-        {"scheduler": {"prefill_layer_segments": {"max_interleave_steps": 0}}},
-        {"scheduler": {"prefill_layer_segments": {"max_interleave_steps": -1}}},
-        {"scheduler": {"prefill_layer_segments": {"max_interleave_steps": False}}},
-        {"scheduler": {"prefill_layer_segments": {"max_interleave_steps": "4"}}},
     ],
 )
 def test_prefill_layer_segments_config_fail_closed_validation(additional_config):

@@ -127,13 +127,18 @@ class SparkSchedulerMixin:
     # The long prompt gave a step away and no prefill has started since.
     _spark_gave_way: bool = False
     _PREFILL_SEGMENT_SHORT_DEFER_MULTIPLIER: int = 2
+    # Steps other requests get between two pieces of a paused prefill.
+    _PREFILL_INTERLEAVE_STEPS: int = 1
     _prefill_segments_cfg: Any = None
     _paused_prefill: _PausedPrefill | None = None
     _prefill_segment_defer_steps: int = 0
 
     def _spark_init_scheduler(self) -> None:
         from spark_ds41 import install_sparse_grammar_output_wire
-        from spark_ds41.cluster_features import configure_cluster_features
+        from spark_ds41.cluster_features import (
+            configure_cluster_features,
+            get_prefill_layer_segments_config,
+        )
         from spark_ds41.model.ced_cache import install_prefix_restore
         from spark_ds41.sampling.sink import SinkConfig
 
@@ -175,16 +180,12 @@ class SparkSchedulerMixin:
         self._last_prefill_output_id: int | None = None
         self._prefill_stall_accum_s: float = 0.0
         self._prefill_decode_interleave_remaining: int = 0
-        try:
-            from spark_ds41.cluster_features import (
-                get_prefill_layer_segments_config,
-            )
-
-            self._prefill_segments_cfg: Any = get_prefill_layer_segments_config(
-                getattr(self, "vllm_config", None)
-            )
-        except ImportError:
-            self._prefill_segments_cfg = None
+        # Only this model can stop a prefill between layers.
+        self._prefill_segments_cfg: Any = (
+            get_prefill_layer_segments_config(getattr(self, "vllm_config", None))
+            if self._prefill_segment_layer_info()[1] is not None
+            else None
+        )
         self._paused_prefill: _PausedPrefill | None = None
         self._prefill_segment_defer_steps: int = 0
         from spark_ds41.scheduler.runaway_guard import RunawayGuard
@@ -192,8 +193,7 @@ class SparkSchedulerMixin:
         self._runaway_guard = RunawayGuard()
 
     def _prefill_segments_enabled(self) -> bool:
-        cfg = getattr(self, "_prefill_segments_cfg", None)
-        if cfg is None or not getattr(cfg, "enabled", False):
+        if getattr(self, "_prefill_segments_cfg", None) is None:
             return False
         if getattr(self, "is_encoder_decoder", False) or getattr(
             self, "is_mm_encoder_only", False
@@ -479,17 +479,14 @@ class SparkSchedulerMixin:
         if req is None or req not in self.running:
             self._paused_prefill = None
             return "normal"
-        max_interleave = int(
-            getattr(self._prefill_segments_cfg, "max_interleave_steps", 0) or 0
-        )
+        max_interleave = self._PREFILL_INTERLEAVE_STEPS
         if (
             paused.interleaved_steps < max_interleave
             and self._spark_has_runnable_non_paused(paused)
         ):
             return "interleave"
         if (
-            max_interleave > 0
-            and paused.interleaved_steps == max_interleave
+            paused.interleaved_steps == max_interleave
             and self._spark_has_waiting_short_for_segments()
         ):
             return "interleave"
@@ -539,9 +536,12 @@ class SparkSchedulerMixin:
             return False
         if not self._spark_has_long_prefill_candidate():
             return False
-        max_interleave = int(
-            getattr(self._prefill_segments_cfg, "max_interleave_steps", 0) or 0
+        raw_interleave = getattr(
+            self._prefill_segments_cfg,
+            "max_interleave_steps",
+            self._PREFILL_INTERLEAVE_STEPS,
         )
+        max_interleave = int(raw_interleave or 0)
         if self._spark_has_waiting_short_for_segments():
             max_short_defer = (
                 max(
@@ -639,11 +639,10 @@ class SparkSchedulerMixin:
             return "normal", False, ()
         if seg_mode == "interleave":
             return "defer", is_encoder_only, segments
-        max_interleave = int(getattr(cfg, "max_interleave_steps", 0) or 0)
         if has_other_scheduled or (
             not force_start
             and num_runnable_decodes > 0
-            and self._prefill_segment_defer_steps < max_interleave
+            and self._prefill_segment_defer_steps < self._PREFILL_INTERLEAVE_STEPS
         ):
             return "defer", is_encoder_only, segments
         return "start", is_encoder_only, segments

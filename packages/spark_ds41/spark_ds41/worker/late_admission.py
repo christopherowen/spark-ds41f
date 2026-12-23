@@ -4,8 +4,7 @@
 
 With async scheduling the engine core decides step N+1 as soon as step N is under
 way, so a request that arrives while N runs can only join N+2 and waits a whole
-step for nothing. Under late admission (``VLLM_LATE_ADMISSION_LAYER``) the engine
-core decides N+1 when N's GPU work reaches the start of that decoder layer. The
+step for nothing. Under late admission the engine core decides N+1 when N's GPU work reaches the start of that decoder layer. The
 rest of N (the later layers, sampling and drafting) still hides the host's
 preparation of N+1, and the requests that arrived meanwhile join N+1.
 
@@ -21,14 +20,11 @@ cannot change.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Any
 
 import torch
 from torch import nn
 
 from vllm.v1.outputs import AsyncModelRunnerOutput
-
-from spark_ds41.cluster_features import get_late_admission_layer
 
 
 class StepReachedLayer(AsyncModelRunnerOutput):
@@ -74,7 +70,7 @@ class LayerProgress:
         layers = decoder_layers(model)
         if not 0 <= layer < len(layers):
             raise ValueError(
-                f"VLLM_LATE_ADMISSION_LAYER={layer} is outside the model's "
+                f"late admission layer {layer} is outside the model's "
                 f"{len(layers)} decoder layers"
             )
         self.layer = layer
@@ -137,18 +133,6 @@ class LayerProgress:
             self._suppress_hook = prev_suppress
             if not recorded:
                 self._segment_event.record()
-
-    @classmethod
-    def from_vllm_config(
-        cls,
-        model: nn.Module,
-        vllm_config: Any,
-        event_factory=None,
-    ) -> LayerProgress | None:
-        layer = get_late_admission_layer(vllm_config)
-        if layer < 0:
-            return None
-        return cls(model, layer, event_factory=event_factory)
 
     def reply(self) -> StepReachedLayer:
         """The ``execute_model`` reply of a step whose forward was launched."""

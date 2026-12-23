@@ -9,7 +9,6 @@ from types import SimpleNamespace as NS
 import pytest
 
 from spark_ds41 import cluster_features
-from spark_ds41.scheduler import burst
 from spark_ds41.worker import cpu_affinity
 
 
@@ -20,6 +19,15 @@ def _reset_cluster_features(monkeypatch: pytest.MonkeyPatch):
     os.environ.clear()
     os.environ.update(saved_env)
     cluster_features.configure_cluster_features(NS(additional_config={}))
+
+
+def _served(additional_config=None, *, layers=40, stages=1, async_scheduling=True):
+    return NS(
+        additional_config=additional_config or {},
+        model_config=NS(hf_text_config=NS(num_hidden_layers=layers)),
+        parallel_config=NS(pipeline_parallel_size=stages),
+        scheduler_config=NS(async_scheduling=async_scheduling),
+    )
 
 
 def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -75,22 +83,13 @@ def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatc
         }
     )
 
-    # Env vars must NOT override structured additional_config.
-    monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "0")
-    monkeypatch.setenv("VLLM_IDLE_BURST_QUIET_MS", "0")
-
     cluster_features.configure_cluster_features(cfg)
 
     assert cluster_features.get_display_carveout_weights(cfg) is False
     assert cluster_features.get_roce_aux_efficiency_cores(cfg) is True
     assert cluster_features.get_pp_sparknet_p2p(cfg) is True
     assert os.environ[cpu_affinity.ENV_PP_SPARKNET_P2P] == "1"
-    assert os.environ["VLLM_LATE_ADMISSION_LAYER"] == "30"
     assert os.environ["VLLM_DS41_EXPERT_SLOTS"] == "240"
-
-    assert burst.idle_burst_coalesce_s() == pytest.approx(0.020)
-    assert burst.idle_burst_quiet_s() == pytest.approx(0.0004)
-    assert cluster_features.get_late_admission_layer(cfg) == 30
 
     eo = cluster_features.get_expert_offload_config(cfg)
     assert eo.enabled is True
@@ -126,6 +125,27 @@ def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatc
     assert cluster_features.get_sink_feature_config(
         NS(additional_config={})
     ) == cluster_features.SinkFeatureConfig()
+
+
+def test_late_admission_runs_wherever_a_step_can_queue(monkeypatch) -> None:
+    for served, layer in (
+        (_served(), "30"),
+        (_served(async_scheduling=None), "30"),  # vLLM has not decided yet
+        (_served(async_scheduling=False), "-1"),
+        (_served(stages=2), "-1"),
+        (_served(layers=30), "-1"),
+        (NS(additional_config={}), "-1"),
+    ):
+        monkeypatch.setenv("VLLM_LATE_ADMISSION_LAYER", "5")
+        cluster_features.configure_cluster_features(served)
+        assert os.environ["VLLM_LATE_ADMISSION_LAYER"] == layer
+
+
+def test_pipeline_stages_may_say_that_they_do_not_pause_a_prefill() -> None:
+    off = {"scheduler": {"prefill_layer_segments": {"enabled": False}}}
+    cluster_features.refuse_other_paths(_served(off, stages=2))
+    with pytest.raises(ValueError, match="prefill_layer_segments.enabled is False"):
+        cluster_features.refuse_other_paths(_served(off))
 
 
 def test_a_former_setting_may_only_name_the_path_that_is_left() -> None:

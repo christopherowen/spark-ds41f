@@ -26,9 +26,7 @@ class _Scheduler(SparkSchedulerMixin):
         self.max_num_running_reqs = seats
         self.current_step = 1
         self._pause_state = SimpleNamespace(name="UNPAUSED")
-        self._prefill_segments_cfg = SimpleNamespace(
-            enabled=True, min_tokens=MIN_TOKENS, max_interleave_steps=1
-        )
+        self._prefill_segments_cfg = SimpleNamespace(min_tokens=MIN_TOKENS)
         self._inflight_prefills = set()
         self.kv_cache_manager = SimpleNamespace(
             get_num_cached_tokens=lambda r: (hits or {}).get(r.request_id, 0)
