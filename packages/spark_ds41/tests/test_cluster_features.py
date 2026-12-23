@@ -190,3 +190,22 @@ def test_sink_secondary_gate_feature_config() -> None:
         low_threshold=40000.0,
         bos_cos_threshold=0.75,
     )
+
+
+def test_a_prefill_never_pauses_past_the_layer_that_picks_candidates() -> None:
+    def config(boundaries, **text_config):
+        return NS(
+            additional_config={
+                "scheduler": {"prefill_layer_segments": {"boundaries": boundaries}}
+            },
+            model_config=NS(hf_text_config=NS(**text_config)),
+        )
+
+    parse = cluster_features.get_prefill_layer_segments_config
+    assert parse(config([2, 14, 20])).boundaries == (2, 14, 20)
+    with pytest.raises(ValueError, match="past layer 20"):
+        parse(config([2, 14, 21]))
+    # The model says which layer that is.
+    assert parse(config([2, 24], candidate_source_layer_id=24)).boundaries == (2, 24)
+    with pytest.raises(ValueError, match="past layer 12"):
+        parse(config([2, 14], candidate_source_layer_id=12))

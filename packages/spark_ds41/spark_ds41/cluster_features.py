@@ -240,6 +240,14 @@ def _require_strict_positive_int(value: Any, name: str) -> int:
     return value
 
 
+def _last_prefill_pause_layer(vllm_config: Any) -> int:
+    """The last layer a prefill can pause before: the model's candidate source layer."""
+    config = vllm_config if vllm_config is not None else _current_vllm_config_or_none()
+    text_config = getattr(getattr(config, "model_config", None), "hf_text_config", None)
+    layer = getattr(text_config, "candidate_source_layer_id", None)
+    return layer if isinstance(layer, int) else 20
+
+
 def get_prefill_layer_segments_config(
     vllm_config: Any = None,
 ) -> PrefillLayerSegmentsConfig:
@@ -300,6 +308,13 @@ def get_prefill_layer_segments_config(
                     f"increasing positive integers, got {raw_boundaries!r}"
                 )
             parsed.append(val)
+        last = _last_prefill_pause_layer(vllm_config)
+        if parsed[-1] > last:
+            raise ValueError(
+                "scheduler.prefill_layer_segments.boundaries must not go past layer "
+                f"{last}: that layer picks the attention candidates of the layers after "
+                f"it, and a paused prefill does not keep them; got {raw_boundaries!r}"
+            )
         boundaries = tuple(parsed)
     max_interleave_steps = (
         defaults.max_interleave_steps
