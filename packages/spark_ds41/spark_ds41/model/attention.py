@@ -2100,11 +2100,10 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         if wait_front is not None:
             wait_front()
         engram_pf = sp_prefill.pop_engram_prefetch()
+        side = None
         if engram_pf is not None:
-            engram_pf(
-                torch.cuda.current_stream(device),
-                sp_prefill._side_stream(device),
-            )
+            side = sp_prefill._side_stream(device)
+            engram_pf(torch.cuda.current_stream(device), side)
         write_swa_records(
             swa_records,
             self.swa_cache_layer.kv_cache,
@@ -2132,9 +2131,15 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         )
         del q, index_query
         then = lambda: l2_prefetch.issue(self._l2pf_ffn, num_tokens)
-        return self._wo_projection_weights.project_sp_full_heads(
+        output = self._wo_projection_weights.project_sp_full_heads(
             output, sp_rows, then=then
         )
+        if side is not None:
+            # A long prompt's early Engram rows are staged in the exchange arena,
+            # where the MoE output goes next. The sharded paths join the side
+            # stream in their WO exchange; this path has none.
+            torch.cuda.current_stream(device).wait_stream(side)
+        return output
 
     def _forward(self, positions, hidden_states):
         if not self._ready:

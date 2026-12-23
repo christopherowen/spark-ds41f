@@ -2716,12 +2716,24 @@ def test_sp_full_heads_forward_gathers_only_swa_records_and_handles_edge_cases(
         ),
     )
     monkeypatch.setattr(sp_prefill, "current", lambda: sp)
+    # The next layer's early Engram fetch, on the side stream.
+    main = SimpleNamespace(wait_stream=lambda other: events.append(("wait", other)))
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda *args: main)
+    monkeypatch.setattr(sp_prefill, "_side_stream", lambda device: "side")
+    sp_prefill.set_engram_prefetch(
+        lambda main_stream, side: events.append(("early fetch", side))
+    )
 
     out = module._forward(
         torch.arange(tokens, dtype=torch.int64),
         torch.ones((sp.local_rows, 64), dtype=torch.bfloat16),
     )
     assert out.shape == (sp.local_rows, 64)
+    # It shares the exchange arena with the MoE output that follows: the layer
+    # must not go on before it has finished, on a rank without rows either.
+    names = [event[0] for event in events]
+    assert names.index("early fetch") < names.index("project_sp_full_heads")
+    assert events[-1] == ("wait", "side")
     if expect_real > 0:
         assert ("gather_many", [(sp.local_rows, 528)]) in events
         assert ("sp_wq_b", (expect_real, 64 * 512)) in events
