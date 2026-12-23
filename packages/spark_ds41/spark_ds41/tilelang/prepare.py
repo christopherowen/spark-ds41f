@@ -422,13 +422,8 @@ def _prepare_compile_in_process(item: tuple[Any, Any]) -> str:
     return _compile_in_process(config, task)
 
 
-def _use_process_prepare(miss_count: int) -> bool:
-    import os
-
-    mode = os.environ.get("TILELANG_PREPARE_EXECUTOR", "process").strip().lower()
-    if mode in ("thread", "threads", "0", "false", "off"):
-        return False
-    return miss_count >= 4
+# Fewer missing kernels than this compile in threads: a process pool costs more to start.
+_PROCESS_PREPARE_MISSES = 4
 
 
 def _prepare_misses_in_processes(
@@ -707,7 +702,6 @@ def _prepare_index_provenance(cache_namespace: str) -> str:
         ):
             if key in (
                 "TILELANG_CACHE_DIR",
-                "TILELANG_PREPARE_EXECUTOR",
                 "TILELANG_COMPILE_WORKERS",
                 "TILELANG_COMPILE_RESERVE_GIB",
                 "TILELANG_COMPILE_MEM_PER_WORKER_GIB",
@@ -944,7 +938,7 @@ def _prepare_with_warm_index(calls: list[TileLangCall]) -> None:
         workers = compile_workers() or 8
         compiled = None
         compile_backend = "thread"
-        if _use_process_prepare(len(miss_calls)):
+        if len(miss_calls) >= _PROCESS_PREPARE_MISSES:
             try:
                 compiled = _prepare_misses_in_processes(
                     miss_calls, workers, _miss_progress

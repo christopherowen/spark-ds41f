@@ -70,7 +70,6 @@ def _patch_uma_64k(
     o12_unmov: int = 32,
     is_integrated: bool = True,
 ):
-    monkeypatch.delenv("VLLM_CUDA_PREALLOC_POOL_MIB", raising=False)
     monkeypatch.setattr("vllm.v1.worker.gpu_worker.current_platform.is_cuda", lambda: True)
     monkeypatch.setattr(
         torch._C,
@@ -107,7 +106,6 @@ class _FakeBuf:
 
 def test_preallocate_skips_when_expandable_segments_enabled(monkeypatch):
     worker = _make_worker()
-    monkeypatch.delenv("VLLM_CUDA_PREALLOC_POOL_MIB", raising=False)
     monkeypatch.setattr("vllm.v1.worker.gpu_worker.current_platform.is_cuda", lambda: True)
     monkeypatch.setattr(
         torch._C,
@@ -118,16 +116,8 @@ def test_preallocate_skips_when_expandable_segments_enabled(monkeypatch):
     assert worker._contiguous_pool_anchor is None
 
 
-def test_preallocate_skips_when_disabled_by_env(monkeypatch):
-    worker = _make_worker()
-    monkeypatch.setenv("VLLM_CUDA_PREALLOC_POOL_MIB", "0")
-    monkeypatch.setattr("vllm.v1.worker.gpu_worker.current_platform.is_cuda", lambda: True)
-    assert worker._preallocate_contiguous_cuda_pool() == 0
-
-
 def test_preallocate_skips_on_unsupported_page_size(monkeypatch):
     worker = _make_worker()
-    monkeypatch.delenv("VLLM_CUDA_PREALLOC_POOL_MIB", raising=False)
     monkeypatch.setattr("vllm.v1.worker.gpu_worker.current_platform.is_cuda", lambda: True)
     monkeypatch.setattr(
         torch._C,
@@ -140,7 +130,6 @@ def test_preallocate_skips_on_unsupported_page_size(monkeypatch):
 
 def test_preallocate_activates_on_4k_uma_kernel(monkeypatch):
     worker = _make_worker(requested_gib=101.5, kv_gib=2.5, tp_size=4)
-    monkeypatch.delenv("VLLM_CUDA_PREALLOC_POOL_MIB", raising=False)
     monkeypatch.setattr("vllm.v1.worker.gpu_worker.current_platform.is_cuda", lambda: True)
     monkeypatch.setattr(
         torch._C,
@@ -396,21 +385,6 @@ def test_resize_falls_back_gracefully_if_external_tensor_pins_scratch(monkeypatc
         direct_loader.set_preallocated_cuda_pool_bytes(0)
 
 
-def test_explicit_override_disables_auto_resize(monkeypatch):
-    worker = _make_worker(requested_gib=101.5, kv_gib=16.5, tp_size=4, has_speculator=True)
-    _patch_uma_64k(monkeypatch, o13_count=205, avail_gib=115.5, o12_unmov=0)
-    monkeypatch.setenv("VLLM_CUDA_PREALLOC_POOL_MIB", "40960")
-
-    monkeypatch.setattr(torch, "empty", lambda shape, **kw: _FakeBuf())
-    monkeypatch.setattr("vllm.v1.worker.gpu_worker.torch.accelerator.empty_cache", lambda: None)
-    try:
-        got = worker._preallocate_contiguous_cuda_pool()
-        assert got == int(40.0 * (1024**3))
-        assert direct_loader._PREALLOCATED_CUDA_POOL_RESIZE_CB is None
-    finally:
-        direct_loader.set_preallocated_cuda_pool_bytes(0)
-
-
 def test_evacuate_and_restore_preserves_cuda_tensors_and_aliases():
     if not torch.cuda.is_available():
         pytest.skip("CUDA required")
@@ -511,7 +485,6 @@ def test_allocate_soaked_pool_anchors_inside_pool_with_prior_cached_free():
     worker.device = torch.device("cuda:0")
     worker._contiguous_pool_max_bytes = 256 * 1024**2
     worker._contiguous_pool_finalized = False
-    worker._contiguous_pool_override = False
     worker._contiguous_pool_front_clean = True
 
     stale = [torch.empty((4 * 1024**2,), dtype=torch.uint8, device="cuda:0") for _ in range(150)]
@@ -584,7 +557,6 @@ def test_resize_does_not_keep_pool_when_cached_free_below_model_bytes(monkeypatc
     worker._contiguous_pool_bytes = old_bytes
     worker._contiguous_pool_max_bytes = old_bytes
     worker._contiguous_pool_finalized = False
-    worker._contiguous_pool_override = False
     worker._contiguous_pool_front_clean = True
     worker._contiguous_pool_range = (0, 0)
 
@@ -748,12 +720,6 @@ def test_preallocate_skips_under_expert_offload_without_expandable_segments(monk
         assert direct_loader._PREALLOCATED_CUDA_POOL_BYTES == 0
         assert alloc_sizes == []
         assert "expandable_segments" not in os.environ["PYTORCH_CUDA_ALLOC_CONF"]
-
-        # Explicit positive VLLM_CUDA_PREALLOC_POOL_MIB override still works under expert offload.
-        monkeypatch.setenv("VLLM_CUDA_PREALLOC_POOL_MIB", "4096")
-        got = worker_tp2._preallocate_contiguous_cuda_pool()
-        assert got == int(4.0 * (1024**3))
-        assert worker_tp2._contiguous_pool_anchor is not None
     finally:
         direct_loader.set_preallocated_cuda_pool_bytes(0)
 

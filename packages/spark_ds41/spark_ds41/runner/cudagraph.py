@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import os
 import sys
 import torch
 
@@ -28,7 +27,7 @@ def _wake_sparknet_proxies() -> None:
     if wake_fn is None:
         return
     set_host_wake = getattr(lib, "roce_set_host_wake", None)
-    if set_host_wake is not None and os.environ.get("SPARKNET_ROCE_HOST_WAKE") != "0":
+    if set_host_wake is not None:
         set_host_wake(1)
     _SPARKNET_WAKE = wake_fn
     wake_fn()

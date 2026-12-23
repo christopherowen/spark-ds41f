@@ -3,7 +3,7 @@
 """The direct loader's reads and copies on a GPU: O_DIRECT input only, final
 destinations, padding and neighbours untouched, bounded alignment and scratch,
 ownership of retained views, failures without buffered retries, and the loader's
-routing into CUDA parameters with the weight digest of a Torch copy.
+routing into CUDA parameters with the bytes of a Torch copy.
 
 O_DIRECT needs a real filesystem (not tmpfs or overlayfs): the checkpoints are
 written under DIRECT_IO_TEST_DIR, /cache/direct-io-test by default (the fleet's
@@ -25,7 +25,7 @@ import torch
 from safetensors.torch import save_file
 
 from vllm.config.load import LoadConfig
-from spark_ds41.direct_io import direct_loader, weight_digest
+from spark_ds41.direct_io import direct_loader
 from vllm.model_executor.model_loader.default_loader import DefaultModelLoader
 from spark_ds41.direct_io import (
     DirectWeightSession,
@@ -536,7 +536,7 @@ class _Tiny(torch.nn.Module):
         return loaded
 
 
-def test_loaded_weights_digest_equal_to_a_torch_copy(tmp_path):
+def test_loaded_weights_equal_a_torch_copy(tmp_path):
     checkpoint = {
         "wq": (torch.arange(128 * 48, dtype=torch.float32) / 64).to(torch.bfloat16),
         "norm": torch.arange(48, dtype=torch.bfloat16),  # expanded to FP32
@@ -576,7 +576,14 @@ def test_loaded_weights_digest_equal_to_a_torch_copy(tmp_path):
         loader._session = None
     assert stats["payload_bytes"] > 0 and stats["bf16_expansion_bytes"] == 48 * 2
     reference.load_weights((name, tensor) for name, tensor in checkpoint.items())
-    assert weight_digest.weight_digest(direct) == weight_digest.weight_digest(reference)
+    loaded, copied = dict(direct.named_parameters()), dict(reference.named_parameters())
+    assert loaded.keys() == copied.keys()
+    for name, parameter in loaded.items():
+        assert parameter.dtype == copied[name].dtype and parameter.shape == copied[name].shape
+        assert torch.equal(
+            parameter.data.contiguous().view(-1).view(torch.uint8),
+            copied[name].data.contiguous().view(-1).view(torch.uint8),
+        ), name
 
 
 def test_bind_weight_arena_preserves_tied_moe_and_load_view_parameters(tmp_path):

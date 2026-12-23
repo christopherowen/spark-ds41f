@@ -12,7 +12,6 @@ This kernel follows the reference: one launch, eight values a thread.
 # No `from __future__ import annotations`: TileLang reads the prim_func
 # annotations eagerly, and the symbolic shape must resolve.
 from functools import cache
-import os
 
 import tilelang
 import tilelang.language as T
@@ -176,12 +175,6 @@ class SiluAndMulClampFP32(nn.Module):
         x = gate_up.reshape(-1, 2 * n).contiguous()
         rows = torch.empty((x.shape[0], n), dtype=torch.bfloat16, device=x.device)
         out = empty_mxfp8(rows)
-        if (
-            os.environ.get("SPARK_INITCHECK_ZERO_PAD") == "1"
-            and out.values.shape[0] > x.shape[0]
-        ):
-            out.values[x.shape[0] :].zero_()
-            out.scales[x.shape[0] :].zero_()
         if x.shape[0]:
             _cast_kernel(n, self.limit)(x, out.values, out.scales)
         return out

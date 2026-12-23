@@ -416,7 +416,6 @@ class SparkWorkerMixin:
     _contiguous_pool_front_clean: bool = False
     _contiguous_pool_finalized: bool = False
     _contiguous_pool_max_bytes: int = 0
-    _contiguous_pool_override: bool = False
     _contiguous_pool_range: tuple[int, int] = (0, 0)
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
@@ -527,21 +526,6 @@ class SparkWorkerMixin:
                 return False
         except Exception:
             return False
-
-        raw_override = os.environ.get("VLLM_CUDA_PREALLOC_POOL_MIB", "").strip()
-        if raw_override.lower() in ("0", "false", "off", "no"):
-            return self._enable_expandable_segments_fallback(
-                "VLLM_CUDA_PREALLOC_POOL_MIB disabled contiguous pool"
-            )
-        if raw_override:
-            try:
-                if int(raw_override) > 0:
-                    return False
-            except ValueError:
-                pass
-            return self._enable_expandable_segments_fallback(
-                f"non-positive VLLM_CUDA_PREALLOC_POOL_MIB={raw_override!r}"
-            )
 
         try:
             page_bytes = os.sysconf("SC_PAGE_SIZE")
@@ -1029,7 +1013,6 @@ class SparkWorkerMixin:
         instantiated parameter byte count."""
         if (
             self._contiguous_pool_finalized
-            or self._contiguous_pool_override
             or (
                 self._contiguous_pool_bytes <= 0
                 and getattr(self, "_contiguous_pool_max_bytes", 0) <= 0
@@ -1189,7 +1172,6 @@ class SparkWorkerMixin:
         self._contiguous_pool_max_bytes = 0
         self._contiguous_pool_front_clean = False
         self._contiguous_pool_finalized = False
-        self._contiguous_pool_override = False
         from spark_ds41.direct_io.direct_loader import (
             set_preallocated_cuda_pool_bytes,
         )
@@ -1203,9 +1185,6 @@ class SparkWorkerMixin:
                 self._enable_expandable_segments_fallback(reason)
             return 0
 
-        raw_override = os.environ.get("VLLM_CUDA_PREALLOC_POOL_MIB", "").strip()
-        if raw_override.lower() in ("0", "false", "off", "no"):
-            return _fallback_zero("VLLM_CUDA_PREALLOC_POOL_MIB disabled contiguous pool")
         if not current_platform.is_cuda():
             return 0
         conf = torch._C._accelerator_getAllocatorSettings()
@@ -1215,95 +1194,68 @@ class SparkWorkerMixin:
         ):
             return 0
 
-        override_mib: int | None = None
-        if raw_override:
-            try:
-                override_mib = int(raw_override)
-            except ValueError:
-                logger.warning(
-                    "Ignoring invalid VLLM_CUDA_PREALLOC_POOL_MIB=%r", raw_override
-                )
-                return _fallback_zero(
-                    f"invalid VLLM_CUDA_PREALLOC_POOL_MIB={raw_override!r}"
-                )
-            if override_mib <= 0:
-                return _fallback_zero(
-                    f"non-positive VLLM_CUDA_PREALLOC_POOL_MIB={raw_override!r}"
-                )
-
         try:
             page_bytes = os.sysconf("SC_PAGE_SIZE")
         except (AttributeError, OSError, ValueError):
             page_bytes = 0
-        if override_mib is None:
-            from spark_ds41.cluster_features import get_expert_offload_config
+        from spark_ds41.cluster_features import get_expert_offload_config
 
-            if get_expert_offload_config(getattr(self, "vllm_config", None)).enabled:
-                logger.info(
-                    "Skipping contiguous CUDA pool pre-allocation under expert offload "
-                    "(routed MoE weights live in host-pinned slot cache; direct_loader "
-                    "buddy hugepage sponge places target and draft weights without "
-                    "pinning unused pool slack)"
-                )
-                return 0
-            if page_bytes not in (4096, 65536):
-                return _fallback_zero(
-                    f"page size {page_bytes} B unsupported by contiguous pool"
-                )
-            try:
-                props = torch.cuda.get_device_properties(self.device)
-                is_integrated = bool(getattr(props, "is_integrated", False))
-            except Exception:
-                is_integrated = False
-            if not is_integrated:
-                return 0
-            if auto_fallback and self._is_uvm_memory_saver_loaded() is False:
-                return _fallback_zero(
-                    "loaded nvidia_uvm lacks memory-saver leaf packing"
-                )
-        elif page_bytes <= 0:
-            page_bytes = 65536
+        if get_expert_offload_config(getattr(self, "vllm_config", None)).enabled:
+            logger.info(
+                "Skipping contiguous CUDA pool pre-allocation under expert offload "
+                "(routed MoE weights live in host-pinned slot cache; direct_loader "
+                "buddy hugepage sponge places target and draft weights without "
+                "pinning unused pool slack)"
+            )
+            return 0
+        if page_bytes not in (4096, 65536):
+            return _fallback_zero(
+                f"page size {page_bytes} B unsupported by contiguous pool"
+            )
+        try:
+            props = torch.cuda.get_device_properties(self.device)
+            is_integrated = bool(getattr(props, "is_integrated", False))
+        except Exception:
+            is_integrated = False
+        if not is_integrated:
+            return 0
+        if auto_fallback and self._is_uvm_memory_saver_loaded() is False:
+            return _fallback_zero(
+                "loaded nvidia_uvm lacks memory-saver leaf packing"
+            )
 
         block_bytes = 512 * 1024 * 1024
         o13_bytes, avail_bytes, _ = self._read_proc_uma_memory_state(page_bytes)
 
-        if override_mib is not None:
-            pool_bytes = (override_mib * 1024 * 1024 // block_bytes) * block_bytes
-            if pool_bytes <= 0:
-                pool_bytes = override_mib * 1024 * 1024
-            self._contiguous_pool_max_bytes = pool_bytes
-            self._contiguous_pool_override = True
-            self._contiguous_pool_finalized = True
-        else:
-            # Auto-activate only when enough 512 MiB blocks exist to benefit;
-            # on an already-fragmented host with memory-saver loaded, keep native
-            # cudaMalloc and let direct_loader's buddy sponge allocate one single
-            # contiguous virtual weight arena rather than 20 MiB VMM segments.
-            if o13_bytes < 32 * 1024**3:
-                return 0
-            # Exclude explicit kv_cache_memory_bytes from the upper-bound weight
-            # pool so weights + draft + workspace fit in Segment #1 and KV cache
-            # takes one clean contiguous Segment #2 with zero slack spill.
-            kv_bytes = int(getattr(self.cache_config, "kv_cache_memory_bytes", 0) or 0)
-            req_bytes = int(self.requested_memory)
-            if kv_bytes > 0 and req_bytes > kv_bytes + 16 * 1024**3:
-                req_bytes -= kv_bytes
-            headroom_bytes = 12 * 1024**3
-            cap_bytes = (
-                max(0, avail_bytes - headroom_bytes)
-                if avail_bytes > 0
-                else req_bytes
-            )
-            ceiling_bytes = (min(req_bytes, cap_bytes) // block_bytes) * block_bytes
-            if ceiling_bytes < 4 * 1024**3:
-                return 0
-            # Pre-allocate one fixed 4.0 GiB (8 x 512 MiB Order-13) soaked
-            # bootstrap segment so early runner buffers and <16 MiB non-deferred
-            # model tensors stay inside a single cudaMalloc instead of scattering
-            # dozens of small SMMU L3 page-table allocations; bind_weight_arena
-            # then replaces it once with the exact model + draft + workspace pool.
-            self._contiguous_pool_max_bytes = ceiling_bytes
-            pool_bytes = 4 * 1024**3
+        # Auto-activate only when enough 512 MiB blocks exist to benefit;
+        # on an already-fragmented host with memory-saver loaded, keep native
+        # cudaMalloc and let direct_loader's buddy sponge allocate one single
+        # contiguous virtual weight arena rather than 20 MiB VMM segments.
+        if o13_bytes < 32 * 1024**3:
+            return 0
+        # Exclude explicit kv_cache_memory_bytes from the upper-bound weight
+        # pool so weights + draft + workspace fit in Segment #1 and KV cache
+        # takes one clean contiguous Segment #2 with zero slack spill.
+        kv_bytes = int(getattr(self.cache_config, "kv_cache_memory_bytes", 0) or 0)
+        req_bytes = int(self.requested_memory)
+        if kv_bytes > 0 and req_bytes > kv_bytes + 16 * 1024**3:
+            req_bytes -= kv_bytes
+        headroom_bytes = 12 * 1024**3
+        cap_bytes = (
+            max(0, avail_bytes - headroom_bytes)
+            if avail_bytes > 0
+            else req_bytes
+        )
+        ceiling_bytes = (min(req_bytes, cap_bytes) // block_bytes) * block_bytes
+        if ceiling_bytes < 4 * 1024**3:
+            return 0
+        # Pre-allocate one fixed 4.0 GiB (8 x 512 MiB Order-13) soaked
+        # bootstrap segment so early runner buffers and <16 MiB non-deferred
+        # model tensors stay inside a single cudaMalloc instead of scattering
+        # dozens of small SMMU L3 page-table allocations; bind_weight_arena
+        # then replaces it once with the exact model + draft + workspace pool.
+        self._contiguous_pool_max_bytes = ceiling_bytes
+        pool_bytes = 4 * 1024**3
 
         t0 = time.perf_counter()
         try:
@@ -1325,11 +1277,7 @@ class SparkWorkerMixin:
             pool_bytes,
             front_clean=front_clean,
             pool_range=self._contiguous_pool_range,
-            resize_cb=(
-                None
-                if self._contiguous_pool_override
-                else self._resize_contiguous_cuda_pool_for_model
-            ),
+            resize_cb=self._resize_contiguous_cuda_pool_for_model,
             release_cb=self._release_contiguous_cuda_pool,
         )
         logger.info(
@@ -1712,22 +1660,20 @@ class SparkWorkerMixin:
         return True
 
     def _roce_step_busy_mode(self, scheduler_output: Any) -> str:
-        """Select RoCE proxy busy mode for this step from runtime configuration.
+        """Select RoCE proxy busy mode for this step from its size.
 
         Returns ``"none"`` for empty steps, ``"poll"`` for large eager prefill
-        chunks (>= 4,096 tokens) when ``SPARKNET_ROCE_PREFILL_POLL_BUSY=1`` is
-        set in the shape's configuration, and ``"spin"`` otherwise (keeping all
-        decode CUDA-graph steps and sub-4K prompt prefills free of futex
-        polling latency).
+        chunks (>= 4,096 tokens), and ``"spin"`` otherwise (keeping all decode
+        CUDA-graph steps and sub-4K prompt prefills free of futex polling
+        latency).
         """
         n_tok = int(getattr(scheduler_output, "total_num_scheduled_tokens", 0) or 0)
         if n_tok <= 0:
             return "none"
-        if os.environ.get("SPARKNET_ROCE_PREFILL_POLL_BUSY", "0") == "1":
-            comp_cfg = getattr(self, "compilation_config", None)
-            max_cg = int(getattr(comp_cfg, "max_cudagraph_capture_size", 0) or 0)
-            if n_tok >= max(4096, max_cg + 1):
-                return "poll"
+        comp_cfg = getattr(self, "compilation_config", None)
+        max_cg = int(getattr(comp_cfg, "max_cudagraph_capture_size", 0) or 0)
+        if n_tok >= max(4096, max_cg + 1):
+            return "poll"
         return "spin"
 
     def engine_grid(self, spec: str) -> dict:

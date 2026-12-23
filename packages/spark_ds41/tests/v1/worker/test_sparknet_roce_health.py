@@ -226,16 +226,10 @@ def test_collective_cause_busy_modes(monkeypatch):
     assert events == []
 
 
-def test_roce_step_busy_mode_is_config_driven(monkeypatch):
+def test_roce_step_busy_mode_polls_through_large_prefills():
     worker = Worker.__new__(Worker)
     worker.compilation_config = SimpleNamespace(max_cudagraph_capture_size=203)
 
-    monkeypatch.delenv("SPARKNET_ROCE_PREFILL_POLL_BUSY", raising=False)
-    assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=0)) == "none"
-    assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=32)) == "spin"
-    assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=16192)) == "spin"
-
-    monkeypatch.setenv("SPARKNET_ROCE_PREFILL_POLL_BUSY", "1")
     assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=0)) == "none"
     assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=32)) == "spin"
     assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=256)) == "spin"
@@ -344,7 +338,6 @@ def test_session_roce_spin_lease_avoids_per_step_callbacks_on_live_cuda(monkeypa
     monkeypatch.setattr(
         worker_mixin.torch.cuda, "current_stream", lambda *a, **kw: fake_stream
     )
-    monkeypatch.setenv("SPARKNET_ROCE_PREFILL_POLL_BUSY", "1")
 
     worker = _worker_with_communicator(monkeypatch, None)
     worker.compilation_config = SimpleNamespace(max_cudagraph_capture_size=203)
