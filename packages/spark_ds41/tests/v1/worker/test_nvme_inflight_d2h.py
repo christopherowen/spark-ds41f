@@ -58,13 +58,15 @@ def test_nvme_store_registers_and_clears_inflight_d2h(tmp_path, monkeypatch):
     has_inflight_d2h()
     assert not has_inflight_d2h()
 
+    kv_buf = torch.zeros((2, 4096), dtype=torch.uint8)
+    kv_caches = SimpleNamespace(
+        tensors=[SimpleNamespace(page_size_bytes=4096, tensor=kv_buf)]
+    )
     w = SparkNVMeOffloadingWorker(
+        kv_caches=kv_caches,
         ring_path=str(tmp_path / "kv.ring"),
         num_slots=4,
-        payload_bytes=4096,
-        slab_bytes=8192,
         boot_epoch=0x1234,
-        device=SimpleNamespace(type="cpu"),
         use_native=False,
     )
     fake_eng = _ControllableEngine()

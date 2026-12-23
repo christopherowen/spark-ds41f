@@ -355,11 +355,12 @@ def test_multiturn_post_decode_prefix_extension():
     assert manager_hi.get_num_cached_tokens(shorter) == 0
 
 
-def test_cache_blocks_seals_prompt_before_sliding_window_skips_tail():
+@pytest.mark.parametrize("window,prompt_n", [(128, 4150), (2560, 4300)])
+def test_cache_blocks_seals_prompt_before_sliding_window_skips_tail(window, prompt_n):
     """Sealing during cache_blocks preserves end_prompt even after long decode
     retires the prompt's blocks via remove_skipped_blocks."""
-    groups, manager = setup_pages(window=128, prefix_extend=True)
-    donor = request(4300)
+    groups, manager = setup_pages(window=window, prefix_extend=True)
+    donor = request(prompt_n)
     donor.status = RequestStatus.RUNNING
     donor.num_computed_tokens = 0
     for i, g in enumerate(groups):
@@ -367,8 +368,8 @@ def test_cache_blocks_seals_prompt_before_sliding_window_skips_tail():
             NS(is_null=False, block_id=900 + 50 * i + j, block_hash=None)
             for j in range(36)
         ]
-        # allocate_slots calls cache_blocks(donor, 4300) while num_computed_tokens is 0.
-        g.cache_blocks(donor, 4300, None, replay_boundaries=())
+        # allocate_slots calls cache_blocks(donor, prompt_n) while num_computed_tokens is 0.
+        g.cache_blocks(donor, prompt_n, None, replay_boundaries=())
     sealed_block_31 = [g.req_to_blocks["donor"][31] for g in groups]
 
     # Simulate decode advancing to 4600 and remove_skipped_blocks replacing 0..34 with null_block.
@@ -381,7 +382,7 @@ def test_cache_blocks_seals_prompt_before_sliding_window_skips_tail():
             g.req_to_blocks["donor"][idx] = NS(is_null=True, block_id=-1, block_hash=None)
         g.cache_blocks_on_free(donor)
 
-    repeat = request(4300)
+    repeat = request(prompt_n)
     repeat.request_id = "repeat"
     repeat.num_computed_tokens = 0
     assert manager.get_num_cached_tokens(repeat) == 4096

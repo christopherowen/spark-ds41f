@@ -122,9 +122,9 @@ def test_the_same_step_gives_the_same_bits():
 
 
 def test_declared_calls_are_the_launched_ones():
-    declared = {(function, args) for function, args, _ in kernels.calls(HIDDEN, COLS, MAX_DRAFTS)}
+    declared = {(id(function), args) for function, args, _ in kernels.calls(HIDDEN, COLS, MAX_DRAFTS)}
     assert declared == {
-        (kernels.mid_cut_stage_kernel, (MAX_DRAFTS,)),
-        (kernels.mid_cut_score_kernel, (HIDDEN, COLS, MAX_DRAFTS)),
-        (kernels.mid_cut_apply_kernel, (MAX_DRAFTS,)),
+        (id(kernels.mid_cut_stage_kernel), (MAX_DRAFTS,)),
+        (id(kernels.mid_cut_score_kernel), (HIDDEN, COLS, MAX_DRAFTS)),
+        (id(kernels.mid_cut_apply_kernel), (MAX_DRAFTS,)),
     }

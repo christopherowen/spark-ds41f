@@ -20,7 +20,6 @@ NaN never drops a row: it compares false with the cutoff.
 
 # No `from __future__ import annotations`: TileLang reads the prim_func annotations
 # eagerly, and the symbolic shapes must resolve.
-from functools import cache
 from typing import Any
 
 import tilelang
@@ -208,9 +207,16 @@ def declare(hidden: int, cols: int, drafts: int) -> None:
     prepare.declare(lambda: calls(hidden, cols, drafts))
 
 
-@cache
+_KERNELS: dict[tuple[int, ...], Any] = {}
+
+
 def _kernel(factory: Any, *key: int) -> Any:
-    return factory(*key)
+    cache_key = (id(factory), *key)
+    kernel = _KERNELS.get(cache_key)
+    if kernel is None:
+        kernel = factory(*key)
+        _KERNELS[cache_key] = kernel
+    return kernel
 
 
 def stage(
