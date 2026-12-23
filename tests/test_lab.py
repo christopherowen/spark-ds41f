@@ -568,6 +568,20 @@ class ProductionProfileTest(unittest.TestCase):
         idle.assert_not_called()
         self.assertFalse(lab.HOLD.exists())
 
+    def test_a_hold_that_appears_during_the_checks_is_left_alone(self) -> None:
+        for path in (lab.HOLD, lab.LEGACY_HOLD):
+            with self.subTest(path=path.name), \
+                    mock.patch.object(lab, "published_problems", return_value=[]), \
+                    mock.patch.object(lab, "production_live", return_value=True), \
+                    mock.patch.object(lab, "idle_for",
+                                      side_effect=lambda _: path.write_text('{"holder": "someone else"}') or True), \
+                    mock.patch.object(lab.subprocess, "Popen", side_effect=no_subprocesses):
+                with self.assertRaisesRegex(SystemExit, "taken by 'someone else' during the checks"):
+                    lab.window_open(30, "test")
+                self.assertEqual(path.read_text(), '{"holder": "someone else"}')
+                path.unlink()
+                self.assertEqual(sorted(p.name for p in lab.HOLD.parent.glob("*.claim")), [])
+
     def test_open_records_the_profile_and_hands_it_to_the_watchdog(self) -> None:
         lab.PRODUCTION_CONFIG = TP4
         with mock.patch.object(lab, "published_problems", return_value=[]), \

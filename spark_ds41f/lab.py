@@ -188,6 +188,23 @@ def write_json_atomic(path: Path, data: dict) -> None:
     os.replace(temporary, path)
 
 
+def claim_hold(hold: dict) -> None:
+    """Take the cluster if nobody has: another agent may have written its hold, by hand and
+    without the lock, since this process last looked."""
+    temporary = HOLD.with_name(f"{HOLD.name}.{os.getpid()}.claim")
+    with hold_lock():
+        temporary.write_text(json.dumps(hold, indent=2) + "\n", encoding="utf-8")
+        try:
+            if read_hold(LEGACY_HOLD) is not None:
+                raise FileExistsError
+            os.link(temporary, HOLD)  # fails if the file exists, unlike a rename
+        except FileExistsError:
+            holder = (read_hold() or {}).get("holder")
+            raise SystemExit(f"not opening: the cluster was taken by {holder!r} during the checks") from None
+        finally:
+            temporary.unlink()
+
+
 def production_configuration() -> tuple[dict, dict, dict]:
     return spark.configuration(argparse.Namespace(cluster_config=PRODUCTION_CONFIG))
 
@@ -1047,7 +1064,7 @@ def window_open(minutes: int, note: str, dry: bool = False) -> None:
     if not idle_for(30):
         raise SystemExit("not opening: the cluster is serving requests")
     hold = new_hold(minutes, note)
-    write_json_atomic(HOLD, hold)
+    claim_hold(hold)
     log(f"window {hold['window']} open until {hold['expected_end'] or 'released'}; "
         f"restores {PRODUCTION_CONFIG}")
     watchdog_log = ROOT / "results" / "private" / "lab" / f"watchdog-{hold['window']}.log"
