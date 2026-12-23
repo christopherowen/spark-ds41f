@@ -1,0 +1,160 @@
+From cc151ee404c20592752f8f5dd7bd670eb87ae222 Mon Sep 17 00:00:00 2001
+From: leaderlemon <97303244+leaderlemon@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 17:57:06 +0100
+Subject: [PATCH 51/52] Prevent prefill layer-segment starvation under
+ short-prompt traffic
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee plus candidate-88 series (0001..0050).
+Rationale: Bound layer-segmented long-prefill deferral when continuous short
+prompts arrive back-to-back, defer short arrivals on forced segment-0 steps so
+has_other_scheduled stays False, count empty preemption steps toward paused
+interleave progress, and count only genuine unsegmented long-prefill work when
+resetting the deferral counter.
+Quality: 0-ULP lossless; scheduling fairness only when prefill_layer_segments
+is enabled.
+Tests: tests/test_prefill_segment_starvation.py,
+packages/spark_ds41/tests/v1/core/test_prefill_segment_starvation.py.
+Upstream status: Local Spark layer-segment scheduler fix (spark-ds41f#1483).
+---
+ vllm/v1/core/sched/scheduler.py | 90 ++++++++++++++++++++++++++++-----
+ 1 file changed, 78 insertions(+), 12 deletions(-)
+
+diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
+index 6e1053e..99d1cca 100644
+--- a/vllm/v1/core/sched/scheduler.py
++++ b/vllm/v1/core/sched/scheduler.py
+@@ -853,6 +853,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+         )
+         _spark_seg_started = False
+         _spark_seg_deferred_long = False
++        _spark_seg_force_fallback = False
+         _spark_prefill_layer_segment: tuple[int, int] | None = None
+         _spark_prefill_segment_final: bool = True
+         defer_prefills = (
+@@ -927,6 +928,16 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                 if _spark_seg_force_start and not request.is_prefill_chunk:
+                     req_index += 1
+                     continue
++                if (
++                    _spark_seg_force_start
++                    and not _spark_seg_started
++                    and not num_scheduled_tokens
++                    and self._spark_should_defer_short_for_force_start(
++                        request.num_tokens - request.num_computed_tokens
++                    )
++                ):
++                    req_index += 1
++                    continue
+                 if (
+                     input_budget <= draft_slots
+                     or draft_input_budget < separate_draft_input_tokens
+@@ -1904,16 +1915,34 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                         + self._spec_decode_step_blocks
+                     )
+ 
++                _wait_seg_is_prefill = (
++                    not load_kv_async
++                    and not pad_spec_decode
++                    and num_new_tokens > 1
++                )
++                if (
++                    _spark_seg_force_start
++                    and not _spark_seg_started
++                    and not num_scheduled_tokens
++                    and not load_kv_async
++                    and self._spark_should_defer_short_for_force_start(
++                        request.num_tokens - num_computed_tokens
++                    )
++                ):
++                    if (
++                        request.has_encoder_inputs
++                        and not self.is_encoder_decoder
++                        and request_id not in self.encoder_cache_mismatch_reqs
++                    ):
++                        self.encoder_cache_manager.free(request)
++                    skip_request(request_queue)
++                    continue
+                 _wait_seg_action, _wait_seg_enc_only, _wait_seg_slices = (
+                     self._spark_plan_prefill_segment(
+                         request,
+                         num_computed_tokens,
+                         num_new_tokens,
+-                        is_prefill=(
+-                            not load_kv_async
+-                            and not pad_spec_decode
+-                            and num_new_tokens > 1
+-                        ),
++                        is_prefill=_wait_seg_is_prefill,
+                         has_other_scheduled=bool(num_scheduled_tokens),
+                         num_runnable_decodes=_spark_runnable_decodes,
+                         force_start=_spark_seg_force_start,
+@@ -2162,7 +2191,13 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+             and not _spark_seg_started
+             and not num_scheduled_tokens
+         ):
+-            self._prefill_segment_defer_steps = 0
++            if self._spark_has_any_long_prefill():
++                self._prefill_segment_defer_steps = max(
++                    0, self._prefill_segment_defer_steps - 1
++                )
++                _spark_seg_force_fallback = True
++            else:
++                self._prefill_segment_defer_steps = 0
+             _spark_seg_force_start = False
+             _schedule_running_requests(allow_preemption=True)
+ 
+@@ -2184,14 +2219,45 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+             if total_num_scheduled_tokens > 0:
+                 if self._paused_prefill is not None:
+                     self._paused_prefill.interleaved_steps += 1
+-            elif self._paused_prefill is not None and not preempted_reqs:
+-                return self._spark_schedule_paused_prefill_segment(
+-                    iteration_details, hold
+-                )
++            elif self._paused_prefill is not None:
++                if not preempted_reqs:
++                    return self._spark_schedule_paused_prefill_segment(
++                        iteration_details, hold
++                    )
++                self._paused_prefill.interleaved_steps += 1
+         elif _spark_seg_mode == "normal" and not _spark_seg_started:
+-            if _spark_seg_deferred_long and total_num_scheduled_tokens > 0:
++            _min_seg_toks = self._spark_prefill_segment_min_tokens()
++            _ran_unsegmented_long = _min_seg_toks > 0 and (
++                any(
++                    req.is_prefill_chunk
++                    and num_scheduled_tokens.get(req.request_id, 0)
++                    >= _min_seg_toks
++                    for req in scheduled_running_reqs
++                )
++                or any(
++                    req.request_id not in scheduled_spec_decode_tokens
++                    and num_scheduled_tokens.get(req.request_id, 0) > 1
++                    and num_scheduled_tokens.get(req.request_id, 0)
++                    >= _min_seg_toks
++                    for req in scheduled_new_reqs
++                )
++            )
++            if _spark_seg_force_fallback:
++                pass
++            elif _ran_unsegmented_long:
++                self._prefill_segment_defer_steps = 0
++            elif _spark_seg_deferred_long and total_num_scheduled_tokens > 0:
+                 self._prefill_segment_defer_steps += 1
+-            elif not _spark_seg_deferred_long:
++            elif self._spark_has_any_long_prefill():
++                num_active_now = len(self.running) + getattr(
++                    self, "num_waiting_for_streaming_input", 0
++                )
++                if (
++                    total_num_scheduled_tokens > 0
++                    and num_active_now < self.max_num_active_reqs
++                ):
++                    self._prefill_segment_defer_steps += 1
++            else:
+                 self._prefill_segment_defer_steps = 0
+         assert total_num_scheduled_tokens <= self.max_num_scheduled_tokens
+ 
+-- 
+2.54.0 (Apple Git-157)
+
