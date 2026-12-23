@@ -296,11 +296,8 @@ static inline int ple_add_source_rows(ple_plan_t *reader, int64_t shard, const c
                                 }
                                 done += (size_t)n;
                             }
-                            const char *drop_env = getenv("SPARK_DS41F_ENGRAM_DROP_PAGE_CACHE");
-                            if (!drop_env || strcmp(drop_env, "0") != 0) {
-                                (void)posix_fadvise(pin_fd, (off_t)offset, (off_t)span_bytes,
-                                                    POSIX_FADV_DONTNEED);
-                            }
+                            (void)posix_fadvise(pin_fd, (off_t)offset, (off_t)span_bytes,
+                                                POSIX_FADV_DONTNEED);
                             close(pin_fd);
                         }
                         if (failure.message[0]) {
@@ -313,13 +310,10 @@ static inline int ple_add_source_rows(ple_plan_t *reader, int64_t shard, const c
                     reader->sources[reader->source_count++] =
                         (ple_source_t){shard, offset, file, scale != 0, pinned_scales};
                     qsort(reader->sources, reader->source_count, sizeof(*sources), ple_source_compare);
-                    const char *drop_env = getenv("SPARK_DS41F_ENGRAM_DROP_PAGE_CACHE");
-                    if (!drop_env || strcmp(drop_env, "0") != 0) {
-                        int target_fd = reader->files[file].fd;
-                        int64_t range_start = (offset / (int64_t)PLE_BLOCK) * (int64_t)PLE_BLOCK;
-                        int64_t range_end = offset + span_bytes;
-                        (void)posix_fadvise(target_fd, range_start, range_end - range_start, POSIX_FADV_DONTNEED);
-                    }
+                    int target_fd = reader->files[file].fd;
+                    int64_t range_start = (offset / (int64_t)PLE_BLOCK) * (int64_t)PLE_BLOCK;
+                    int64_t range_end = offset + span_bytes;
+                    (void)posix_fadvise(target_fd, range_start, range_end - range_start, POSIX_FADV_DONTNEED);
                 }
             }
         }

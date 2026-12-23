@@ -106,7 +106,7 @@ def test_compact_int32_token_map_matches_int64_reference():
     np.testing.assert_array_equal(got, expected)
 
 
-def test_max_l2_cpus_selects_big_l2_cores(tmp_path, monkeypatch):
+def test_max_l2_cpus_selects_big_l2_cores(tmp_path):
     from spark_ds41.engram_rows import host_hash
 
     for cpu in range(20):
@@ -119,8 +119,7 @@ def test_max_l2_cpus_selects_big_l2_cores(tmp_path, monkeypatch):
     assert host_hash.max_l2_cpus(tmp_path, allowed=set(range(20))) == expected
     assert host_hash.max_l2_cpus(tmp_path, allowed={0, 1, 5, 15}) == [5, 15]
 
-    monkeypatch.setenv("SPARK_DS41F_ENGRAM_CPU_AFFINITY", "0")
-    assert host_hash.pin_to_max_l2_cpus(sysfs_root=tmp_path) == []
+
 def test_step_ids_layer_slices_are_contiguous_and_column_mask_matches_full_hash():
     from spark_ds41.engram_rows.host_hash import HostEngramHash
 

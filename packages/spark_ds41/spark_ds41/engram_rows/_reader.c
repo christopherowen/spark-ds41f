@@ -57,7 +57,7 @@ static void system_error(failure_t *failure, const char *operation) {
 #include "_row_plan.h"
 
 #define READER_CAPSULE "vllm.engram_rows.reader"
-#define ABI_VERSION 7
+#define ABI_VERSION 8
 
 /* Control block: 32-bit words in mapped host memory, one 64-byte line per writer. */
 #define CTRL_IDS_SEQ 0      /* the GPU stream: the step whose row IDs are on the host */
@@ -66,8 +66,6 @@ static void system_error(failure_t *failure, const char *operation) {
 #define CTRL_TIMEOUT_US 32  /* the host: how long the GPU waits for a step's rows */
 #define CTRL_WAITED_US 33   /* the GPU: how long a timed-out wait waited */
 #define CTRL_FAILED_SEQ 34  /* the GPU: the step a timed-out wait was for */
-#define CTRL_GPU_WAIT_SEQ 40 /* debug (timeline): the step the GPU last waited for */
-#define CTRL_GPU_WAIT_NS 41  /* debug (timeline): how long that wait took, ns */
 #define CTRL_PHASE 48       /* the worker: PHASE_* */
 #define CTRL_PHASE_SEQ 49   /* the worker: the step it is on */
 #define CTRL_WORDS 64
@@ -91,16 +89,7 @@ typedef struct {
     int64_t *early;   /* the host's IDs (UNKNOWN_ID where only the GPU knows), or NULL */
     bool has_unknown; /* some lookup needs the GPU's ID */
     bool is_prefetch; /* warm the user-space row cache without publishing a GPU step */
-    uint64_t submitted; /* when the host queued the step (CLOCK_MONOTONIC ns) */
 } step_t;
-
-/* Debug (timeline): one record per served step, times in CLOCK_MONOTONIC ns. The GPU's
- * wait is the last one it recorded when the step's service began: the previous step's. */
-typedef struct {
-    uint32_t sequence, count, early, gpu_sequence, gpu_wait_ns;
-    uint64_t submitted, started, consumed, ids, read, published, plan_ns;
-} record_t;
-#define TIMELINE 8192
 
 typedef struct {
     ple_plan_t plan;
@@ -124,10 +113,6 @@ typedef struct {
     uint32_t *control;
     int64_t *late; /* the GPU's IDs of a step's lookups the host did not know, -1 elsewhere */
     bool check_early; /* debug: an early ID must equal the GPU's */
-    bool drop_page_cache; /* evict any VFS page-cache pages for read ranges */
-    record_t *timeline; /* debug: the last TIMELINE served steps (mutex), or NULL */
-    uint64_t timeline_next, timeline_read;
-    uint64_t step_plan_ns; /* debug (timeline): the served step's planning time, worker only */
     /* Serving: started (sources fixed) and closing are set once; pending (steps
      * queued or being read) is guarded by the queue's mutex, the rest by mutex. */
     bool started, closing, counted_active;
@@ -784,11 +769,8 @@ static failure_t read_rows_into(reader_t *reader, const char *ids, uint32_t coun
     }
     reader->active_weights = dst_weights;
     reader->active_scales = dst_scales;
-    uint64_t planning = now_ns();
     bool planned = ple_plan(&reader->plan, ids, count, ids_compact, dst_weights, dst_scales,
                             dst_is_cached);
-    uint64_t plan_elapsed = now_ns() - planning;
-    reader->step_plan_ns += plan_elapsed ? plan_elapsed : 1;
     if (planned && reader->plan.job_count) {
         __atomic_add_fetch(&g_engram_demand_io, 1u, __ATOMIC_ACQ_REL);
         ple_uring_run(reader);
@@ -1026,7 +1008,7 @@ static bool late_ids(reader_t *reader, step_t step, uint32_t *late_owned_count, 
 }
 
 static uint64_t drop_plan_page_cache(reader_t *reader) {
-    if (!reader->drop_page_cache || reader->plan.job_count == 0) {
+    if (reader->plan.job_count == 0) {
         reader->plan.job_count = 0;
         return 0;
     }
@@ -1136,14 +1118,7 @@ static void serve(reader_t *reader, step_t step) {
         }
         return;
     }
-    uint64_t started = now_ns();
-    uint32_t gpu_sequence = 0, gpu_wait_ns = 0;
-    reader->step_plan_ns = 0;
     reader->plan.job_count = 0;
-    if (reader->timeline) {
-        gpu_sequence = __atomic_load_n(&reader->control[CTRL_GPU_WAIT_SEQ], __ATOMIC_ACQUIRE);
-        gpu_wait_ns = __atomic_load_n(&reader->control[CTRL_GPU_WAIT_NS], __ATOMIC_RELAXED);
-    }
     control_store(reader, CTRL_PHASE_SEQ, step.sequence);
     uint64_t early_count = 0, fadvise_early = 0;
     double consumed_wait = 0.0, early_read = 0.0;
@@ -1182,7 +1157,6 @@ static void serve(reader_t *reader, step_t step) {
 #endif
     __atomic_store_n(&reader->control[CTRL_ROWS_SEQ], step.sequence, __ATOMIC_RELEASE);
     control_store(reader, CTRL_PHASE, PHASE_IDLE);
-    uint64_t published_at = now_ns();
     /* Off-critical-path cache population: the GPU has already been woken via CTRL_ROWS_SEQ. */
     ple_cache_commit(&reader->plan);
     uint64_t fadvise_late = drop_plan_page_cache(reader);
@@ -1195,12 +1169,6 @@ static void serve(reader_t *reader, step_t step) {
     reader->early_read_seconds += early_read;
     reader->ids_wait_seconds += (double)(ids_at - start) * 1e-9;
     reader->read_seconds += (double)(read_at - ids_at) * 1e-9;
-    if (reader->timeline) {
-        record_t record = {step.sequence, step.count, (uint32_t)early_count, gpu_sequence, gpu_wait_ns,
-                           step.submitted, started, started + (uint64_t)(consumed_wait * 1e9),
-                           ids_at, read_at, published_at, reader->step_plan_ns};
-        reader->timeline[reader->timeline_next++ % TIMELINE] = record;
-    }
     pthread_mutex_unlock(&reader->mutex);
 }
 
@@ -1285,12 +1253,12 @@ static int parse_cpu_list_mask(const char *spec, const cpu_set_t *allowed, cpu_s
 
 static void pin_worker_to_max_l2_cpus(void) {
     pthread_setname_np(pthread_self(), "engram-reader");
+    /* The worker's core plan (cpu_affinity.py) names this thread's cores. */
     const char *env = getenv("SPARK_DS41F_ENGRAM_CPU_AFFINITY");
-    if (env && strcmp(env, "0") == 0) return;
     cpu_set_t allowed;
     CPU_ZERO(&allowed);
     if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) return;
-    if (env && *env && strcmp(env, "1") != 0 && strcmp(env, "auto") != 0) {
+    if (env && *env) {
         cpu_set_t explicit_set;
         if (parse_cpu_list_mask(env, &allowed, &explicit_set) > 0 ||
             parse_cpu_list_mask(env, NULL, &explicit_set) > 0) {
@@ -1370,7 +1338,6 @@ static void release(reader_t *reader) {
     free(reader->early_weights);
     free(reader->early_scales);
     free(reader->prefetched_early);
-    free(reader->timeline);
     free(reader->free_slots);
     free(reader->registered_fds);
     ple_plan_release(&reader->plan);
@@ -1396,11 +1363,10 @@ static reader_t *get_reader(PyObject *capsule) {
 }
 
 /* reader(table_rows, shard_start, shard_end, columns, max_lookups, queue_depth, ids, weights,
- *        scales, control, ids_timeout_s, delay_s, check_early, timeline[, cache_rows]): the rank
+ *        scales, control, ids_timeout_s, delay_s, check_early[, cache_rows]): the rank
  * reads the rows in [shard_start, shard_end) of the hash columns in the 24-bit mask ``columns``
  * (lookup i is column i % 24); the four buffers are addresses of host memory that outlives the
- * reader; check_early (debug) fails a step whose early ID differs from the GPU's; timeline
- * (debug) records each served step. */
+ * reader; check_early (debug) fails a step whose early ID differs from the GPU's. */
 static PyObject *py_reader(PyObject *self, PyObject *args) {
     (void)self;
     long long table_rows, shard_start, shard_end, max_lookups;
@@ -1408,12 +1374,12 @@ static PyObject *py_reader(PyObject *self, PyObject *args) {
     int depth;
     unsigned long long ids, weights, scales, control;
     double ids_timeout, delay;
-    int check_early, timeline;
+    int check_early;
     long long cache_rows = PLE_DEFAULT_CACHE_ROWS;
     int pin_scales = -1;
-    if (!PyArg_ParseTuple(args, "LLLILiKKKKddpp|Li", &table_rows, &shard_start, &shard_end, &columns, &max_lookups,
+    if (!PyArg_ParseTuple(args, "LLLILiKKKKddp|Li", &table_rows, &shard_start, &shard_end, &columns, &max_lookups,
                           &depth, &ids, &weights, &scales, &control, &ids_timeout, &delay, &check_early,
-                          &timeline, &cache_rows, &pin_scales))
+                          &cache_rows, &pin_scales))
         return NULL;
     if (table_rows <= 0 || shard_start < 0 || shard_end < shard_start || shard_end > table_rows ||
         !columns || (columns & ~PLE_ALL_COLUMNS) || cache_rows < 0 ||
@@ -1439,12 +1405,6 @@ static PyObject *py_reader(PyObject *self, PyObject *args) {
     reader->ids_timeout_ns = (uint64_t)(ids_timeout * 1e9);
     reader->delay_ns = (uint64_t)(delay * 1e9);
     reader->check_early = check_early != 0;
-    const char *drop_env = getenv("SPARK_DS41F_ENGRAM_DROP_PAGE_CACHE");
-    reader->drop_page_cache = !drop_env || strcmp(drop_env, "0") != 0;
-    if (timeline && !(reader->timeline = calloc(TIMELINE, sizeof(*reader->timeline)))) {
-        release(reader);
-        return PyErr_NoMemory();
-    }
     size_t max_owned = reader->plan.max_owned_lookups;
     reader->late = malloc(max_owned * sizeof(*reader->late));
     reader->early_weights = malloc(max_owned * 256u);
@@ -1801,7 +1761,6 @@ static PyObject *py_submit(PyObject *self, PyObject *args) {
     unsigned int sequence, count;
     double wait;
     int has_unknown_arg = -1;
-    uint64_t submitted = now_ns();
     if (!PyArg_ParseTuple(args, "OIId|Oi", &capsule, &sequence, &count, &wait, &early_object,
                           &has_unknown_arg))
         return NULL;
@@ -1865,7 +1824,7 @@ static PyObject *py_submit(PyObject *self, PyObject *args) {
         }
         if (!problem) {
             __atomic_store_n(&reader->started, true, __ATOMIC_RELAXED);
-            queue.jobs[queue.tail % QUEUE] = (job_t){reader, {sequence, count, early, has_unknown, false, submitted}};
+            queue.jobs[queue.tail % QUEUE] = (job_t){reader, {sequence, count, early, has_unknown, false}};
             early = NULL;
             queue.tail++;
             reader->pending++;
@@ -1886,7 +1845,6 @@ static PyObject *py_prefetch(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule, *ids_object;
     double wait = 60.0;
-    uint64_t submitted = now_ns();
     if (!PyArg_ParseTuple(args, "OO|d", &capsule, &ids_object, &wait)) return NULL;
     reader_t *reader = get_reader(capsule);
     if (!reader) return NULL;
@@ -1946,7 +1904,7 @@ static PyObject *py_prefetch(PyObject *self, PyObject *args) {
         }
         if (!problem) {
             __atomic_store_n(&reader->started, true, __ATOMIC_RELAXED);
-            queue.jobs[queue.tail % QUEUE] = (job_t){reader, {0, (uint32_t)total, early, false, true, submitted}};
+            queue.jobs[queue.tail % QUEUE] = (job_t){reader, {0, (uint32_t)total, early, false, true}};
             early = NULL;
             queue.tail++;
             reader->pending++;
@@ -2015,45 +1973,6 @@ static PyObject *py_status(PyObject *self, PyObject *capsule) {
     return result;
 }
 
-/* timeline(reader) (debug): the records of the steps served since the last call (at most
- * the last TIMELINE), oldest first, as tuples in record_t's field order; [] when off. */
-static PyObject *py_timeline(PyObject *self, PyObject *capsule) {
-    (void)self;
-    reader_t *reader = get_reader(capsule);
-    if (!reader) return NULL;
-    PyObject *result = PyList_New(0);
-    if (!result || !reader->timeline) return result;
-    record_t *copy = malloc(TIMELINE * sizeof(*copy));
-    if (!copy) {
-        Py_DECREF(result);
-        return PyErr_NoMemory();
-    }
-    uint64_t first, last;
-    pthread_mutex_lock(&reader->mutex);
-    last = reader->timeline_next;
-    first = reader->timeline_read + TIMELINE < last ? last - TIMELINE : reader->timeline_read;
-    for (uint64_t i = first; i < last; i++) copy[i - first] = reader->timeline[i % TIMELINE];
-    reader->timeline_read = last;
-    pthread_mutex_unlock(&reader->mutex);
-    for (uint64_t i = 0; i < last - first; i++) {
-        record_t *r = &copy[i];
-        PyObject *row = Py_BuildValue("(IIIIIKKKKKKK)", r->sequence, r->count, r->early, r->gpu_sequence,
-                                      r->gpu_wait_ns, (unsigned long long)r->submitted,
-                                      (unsigned long long)r->started, (unsigned long long)r->consumed,
-                                      (unsigned long long)r->ids, (unsigned long long)r->read,
-                                      (unsigned long long)r->published, (unsigned long long)r->plan_ns);
-        if (!row || PyList_Append(result, row) < 0) {
-            Py_XDECREF(row);
-            Py_DECREF(result);
-            free(copy);
-            return NULL;
-        }
-        Py_DECREF(row);
-    }
-    free(copy);
-    return result;
-}
-
 static PyObject *py_demand_io_flag_ptr(PyObject *self, PyObject *args) {
     (void)self;
     (void)args;
@@ -2114,7 +2033,6 @@ static PyMethodDef methods[] = {
     {"pause_timeout", py_pause_timeout, METH_O, NULL},
     {"resume_timeout", py_resume_timeout, METH_O, NULL},
     {"status", py_status, METH_O, NULL},
-    {"timeline", py_timeline, METH_O, NULL},
     {"demand_io_flag_ptr", py_demand_io_flag_ptr, METH_NOARGS, NULL},
     {"active_readers_flag_ptr", py_active_readers_flag_ptr, METH_NOARGS, NULL},
     {"has_active_demand_io", py_has_active_demand_io, METH_NOARGS, NULL},
@@ -2137,8 +2055,6 @@ PyMODINIT_FUNC PyInit__engram_rows_reader(void) {
         PyModule_AddIntConstant(result, "CTRL_TIMEOUT_US", CTRL_TIMEOUT_US) < 0 ||
         PyModule_AddIntConstant(result, "CTRL_WAITED_US", CTRL_WAITED_US) < 0 ||
         PyModule_AddIntConstant(result, "CTRL_FAILED_SEQ", CTRL_FAILED_SEQ) < 0 ||
-        PyModule_AddIntConstant(result, "CTRL_GPU_WAIT_SEQ", CTRL_GPU_WAIT_SEQ) < 0 ||
-        PyModule_AddIntConstant(result, "CTRL_GPU_WAIT_NS", CTRL_GPU_WAIT_NS) < 0 ||
         PyModule_AddIntConstant(result, "CTRL_PHASE", CTRL_PHASE) < 0 ||
         PyModule_AddIntConstant(result, "CTRL_PHASE_SEQ", CTRL_PHASE_SEQ) < 0 ||
         PyModule_AddIntConstant(result, "CTRL_WORDS", CTRL_WORDS) < 0) {

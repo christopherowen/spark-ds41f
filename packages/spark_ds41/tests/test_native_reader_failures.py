@@ -122,7 +122,7 @@ def test_failed_engram_prefetch_is_a_miss_and_a_failed_step_is_an_error(monkeypa
     got_scale = np.zeros((count, 8), dtype=np.uint8)
     reader = native.reader(rows, 0, rows, (1 << columns) - 1, count, 64, ids.ctypes.data,
                            got_weight.ctypes.data, got_scale.ctypes.data, control.ctypes.data,
-                           5.0, 0.0, False, False, 4096, 0)
+                           5.0, 0.0, False, 4096, 0)
     native.add(reader, str(paths[0]), 0, False)
     native.add(reader, str(paths[1]), 0, True)
 

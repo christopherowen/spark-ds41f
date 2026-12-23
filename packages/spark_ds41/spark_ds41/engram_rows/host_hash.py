@@ -87,8 +87,6 @@ def pin_to_max_l2_cpus(
     sysfs_root: str | os.PathLike[str] = "/sys/devices/system/cpu",
 ) -> list[int]:
     """Pin thread/process `pid` to the allowed CPUs with the largest L2 cache."""
-    if os.environ.get("SPARK_DS41F_ENGRAM_CPU_AFFINITY") == "0":
-        return []
     cpus = max_l2_cpus(sysfs_root=sysfs_root)
     if cpus and hasattr(os, "sched_setaffinity"):
         try:
@@ -143,8 +141,7 @@ class HostEngramHash:
             int, tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
         ] = {}
 
-        if os.environ.get("SPARK_DS41F_ENGRAM_HOST_HASH_AFFINITY", "1") != "0":
-            pin_to_max_l2_cpus(0)
+        pin_to_max_l2_cpus(0)
 
     def _compress_compact(self, raw: np.ndarray) -> np.ndarray:
         raw = np.asarray(raw, dtype=np.int64)

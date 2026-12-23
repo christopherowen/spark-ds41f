@@ -242,7 +242,7 @@ class EngramDiskRows:
                  max_lookups: int, columns: int = ALL_COLUMNS, queue_depth: int = 512,
                  ids_timeout_s: float = 20.0,
                  rows_timeout_s: float = 10.0, delay_s: float = 0.0,
-                 check_early: bool = False, timeline: bool = False,
+                 check_early: bool = False,
                  cache_rows: int = DEFAULT_CACHE_ROWS,
                  pin_scales: bool = True):
         self.native = load()
@@ -255,7 +255,6 @@ class EngramDiskRows:
         self.owned_cols = bin(self.columns).count("1")
         self.max_owned_lookups = owned_lookup_capacity(self.max_lookups, self.columns)
         self.check_early = bool(check_early)
-        self.timeline_enabled = bool(timeline)
         self.cache_rows = int(cache_rows)
         self.pin_scales = bool(pin_scales)
         self._reader = None
@@ -277,7 +276,7 @@ class EngramDiskRows:
                 table_rows, self.shard_start, self.shard_end, self.columns, self.max_lookups, queue_depth,
                 self.ids.data_ptr(), self.weights.pointer, self.scales.pointer, self.control.pointer,
                 float(ids_timeout_s), float(delay_s), self.check_early,
-                self.timeline_enabled, self.cache_rows, int(self.pin_scales),
+                self.cache_rows, int(self.pin_scales),
             )
             self._ids_seq_device = self.control.device_view.data_ptr() + 4 * self.native.CTRL_IDS_SEQ
             self._sequence = 0
@@ -442,19 +441,6 @@ class EngramDiskRows:
 
     def stats(self) -> dict:
         return self.native.status(self._reader)
-
-    TIMELINE_FIELDS = ("sequence", "count", "early", "gpu_sequence", "gpu_wait_ns",
-                       "submitted", "started", "consumed", "ids", "read", "published", "plan_ns")
-
-    def timeline(self) -> list[dict]:
-        """Debug: the steps served since the last call, oldest first (``timeline`` on).
-        Times are CLOCK_MONOTONIC ns: the host queued the step (submitted), the worker
-        began it (started), saw the previous step gathered (consumed, early rows only),
-        saw the GPU's IDs (ids), read the rows (read) and published them (published).
-        gpu_wait_ns is the GPU's wait for gpu_sequence, the step before this one; plan_ns
-        the time the step's reads spent planning (sorting and merging its lookups)."""
-        rows = self.native.timeline(self._reader)
-        return [dict(zip(self.TIMELINE_FIELDS, row)) for row in rows]
 
     def close(self) -> None:
         """Stop the reader, then free the buffers; the GPU must be done with them."""

@@ -173,53 +173,11 @@ ENGRAM_IDS_TIMEOUT_S = (
 )
 # Tests only: delay every disk read, to show the forward waits for its rows.
 ENGRAM_READ_DELAY_S = 0.0
-# Debug only (off and free in serving): every row ID the host hashed early must equal
+# Tests only: every row ID the host hashed early must equal
 # the GPU's, or the step fails with both.
 ENGRAM_CHECK_EARLY_IDS = False
-# Debug only (off and free in serving: the wait kernel's timing is compiled in only
-# when set): every disk table's reader records each step's timeline, and the GPU each
-# wait's length; a thread appends them every few seconds to JSON lines in
-# ENGRAM_TIMELINE_DIR (<host>-tp<rank>-layer<id>.jsonl).
-ENGRAM_TIMELINE = os.environ.get("SPARK_DS41F_ENGRAM_TIMELINE", "0") == "1"
-ENGRAM_TIMELINE_DIR = "/cache/spark-ds41f/engram-timeline"
 ENGRAM_PACKED_DIR = os.environ.get("SPARK_DS41F_ENGRAM_PACKED_DIR", "/cache/spark-ds41f/engram-264-v1")
 ENGRAM_ROW_CACHE_ROWS: int = 262144
-_timeline_tables: list = []
-
-
-def _dump_timelines() -> None:
-    import contextlib
-    import json
-    import socket
-    import time
-
-    with contextlib.suppress(Exception):
-        from spark_ds41.worker.cpu_affinity import (
-            pin_current_thread_for_worker_helper,
-        )
-
-        pin_current_thread_for_worker_helper("engram-timeline")
-    os.makedirs(ENGRAM_TIMELINE_DIR, exist_ok=True)
-    host = socket.gethostname()
-    while True:
-        time.sleep(5)
-        for rows, rank, layer in list(_timeline_tables):
-            records = rows.timeline()
-            if records:
-                name = f"{host}-tp{rank}-layer{layer}.jsonl"
-                path = os.path.join(ENGRAM_TIMELINE_DIR, name)
-                with open(path, "a") as out:
-                    out.writelines(json.dumps(record) + "\n" for record in records)
-
-
-def _record_timeline(rows, rank: int, layer: int) -> None:
-    if not _timeline_tables:
-        import threading
-
-        threading.Thread(
-            target=_dump_timelines, name="engram-timeline", daemon=True
-        ).start()
-    _timeline_tables.append((rows, rank, layer))
 
 
 @lru_cache(maxsize=2)
@@ -381,9 +339,7 @@ def _read_table_rows(destination, source, start):
     # bounded syscall size also handles tables larger than Linux's read limit.
     start_byte = source.offset + start * row_bytes
     drop_cache = (
-        os.environ.get("SPARK_DS41F_ENGRAM_DROP_PAGE_CACHE", "1") != "0"
-        and hasattr(os, "posix_fadvise")
-        and hasattr(os, "POSIX_FADV_DONTNEED")
+        hasattr(os, "posix_fadvise") and hasattr(os, "POSIX_FADV_DONTNEED")
     )
     with open(source.path, "rb", buffering=0) as checkpoint:
         fd = checkpoint.fileno()
@@ -813,7 +769,6 @@ class ParallelEngramEmbedding(nn.Module):
             rows_timeout_s=rows_timeout_s,
             delay_s=ENGRAM_READ_DELAY_S,
             check_early=ENGRAM_CHECK_EARLY_IDS,
-            timeline=ENGRAM_TIMELINE,
             cache_rows=ENGRAM_ROW_CACHE_ROWS,
         )
         weight_path, weight_offset = next(
@@ -915,8 +870,6 @@ class ParallelEngramEmbedding(nn.Module):
             for path, offset, scale in self._disk_sources:
                 rows.add_source(path, offset, scale=scale)
         self.disk_rows = rows
-        if ENGRAM_TIMELINE:
-            _record_timeline(rows, self.caps.tp_rank, self.caps.layer_id)
 
     def share_hashes(self, hashes, num_tokens):
         """Read each step's row IDs (``hashes`` [max_tokens, 24], contiguous) and live

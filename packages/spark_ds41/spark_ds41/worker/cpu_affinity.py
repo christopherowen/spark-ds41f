@@ -725,7 +725,7 @@ def pin_current_thread_for_worker_helper(
     sysfs_root: str | os.PathLike[str] = "/sys/devices/system/cpu",
 ) -> tuple[int, ...]:
     """Pin a lazily spawned worker background thread (e.g. `roce-lease-watcher`,
-    `ds41-expert-disk-writer`, `engram-timeline`) off `worker_main_cpus`."""
+    `ds41-expert-disk-writer`) off `worker_main_cpus`."""
     if not hasattr(os, "sched_setaffinity"):
         return ()
     plan = partition_cpu_affinity(sysfs_root=sysfs_root)
