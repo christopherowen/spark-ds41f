@@ -403,7 +403,7 @@ class LabJobTest(unittest.TestCase):
             patch("agentx_command", side_effect=lambda step: ["spark", "--label", step["label"]])
             patch("agentx_prepare_command", return_value=["prepare"])
             patch("agentx_prepared", side_effect=lambda step: prepared.pop(0))
-            patch("container_running", return_value=running)
+            patch("running_anywhere", return_value=running)
             stop = patch("stop_cluster", return_value=True)
             boot = patch("boot", return_value=True)
             patch("run_script", return_value=0)

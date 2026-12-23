@@ -961,15 +961,26 @@ def container_name(config: str | None = None) -> str:
     return spark.read_cluster(config or PRODUCTION_CONFIG)["container"]["name"]
 
 
-def container_running(node: dict | None = None) -> bool:
-    """A serving container runs: production's, or one under any other serving name (an arm
+def container_running() -> bool:
+    """A serving container runs on this node: production's, or one under any other serving name (an arm
     from before the rename to spark-ds41f, dsv41-*, or after it)."""
     command = ["docker", "ps", "-q", *spark.serving_filters(spark.read_cluster(PRODUCTION_CONFIG))]
-    if node is None:
-        output = subprocess.run(command, text=True, capture_output=True).stdout
-    else:
-        output = spark.run_ssh(nodes_config(), node, *command).stdout
-    return bool(output.strip())
+    return bool(subprocess.run(command, text=True, capture_output=True).stdout.strip())
+
+
+def running_anywhere() -> bool:
+    """container_running() on any node: when the head's engine dies the other ranks keep
+    their memory. A node that does not answer counts as running."""
+    if container_running():
+        return True
+    nodes = nodes_config()
+    command = ["docker", "ps", "-q", *spark.serving_filters(spark.read_cluster(PRODUCTION_CONFIG))]
+    for node in nodes["nodes"]:
+        if not node["head"]:
+            result = spark.run_probe(nodes, node, *command)
+            if result.returncode or result.stdout.strip():
+                return True
+    return False
 
 
 def other_engines(config: str) -> list[tuple[str, str | None]]:
@@ -1843,7 +1854,7 @@ def fresh_inventory(config: str | None = None) -> None:
 
 def analyze(step: dict) -> dict:
     """analyze_trace4.py per node, the three nodes concurrently (cluster stopped: memory is free)."""
-    if container_running():
+    if running_anywhere():
         raise SystemExit("analysis needs the cluster stopped")
     config = spark.read_cluster(step["config"])
     image = config["container"]["image"]
@@ -1934,7 +1945,7 @@ def profile_workload(step: dict) -> None:
 def profile_costs(step: dict) -> None:
     """summarize_kernels.py per arm, workload and rank (three at a time), then analyze_costs.py of
     each arm against the first, rank by rank; the cluster is stopped, so memory is free."""
-    if container_running():
+    if running_anywhere():
         raise SystemExit("kernel summaries need the cluster stopped")
     image = spark.read_cluster(step["config"])["container"]["image"]
     experiment, out = ROOT / step["experiment"], ROOT / step["out"]
@@ -2451,7 +2462,7 @@ def execute(spec: dict, dry: bool, keep_open: bool, close_on_failure: bool = Tru
                 if agentx_prepared(step):
                     log(f"{step['dataset']} seed {step['seed']} already rebuilt on this host")
                 else:
-                    if container_running() and not stop_cluster():
+                    if running_anywhere() and not stop_cluster():
                         failed = "stop before the AgentX rebuild failed"
                         break
                     code = run_logged(agentx_prepare_command(step), step["out"])
@@ -2522,7 +2533,7 @@ def execute(spec: dict, dry: bool, keep_open: bool, close_on_failure: bool = Tru
             elif step["kind"] == "fresh_inventory":
                 fresh_inventory(step.get("config"))
             elif step["kind"] == "stop":
-                if (step.get("remove") or container_running()) and not stop_cluster(remove=step.get("remove", False)):
+                if (step.get("remove") or running_anywhere()) and not stop_cluster(remove=step.get("remove", False)):
                     failed = "stop failed"
                     break
             elif step["kind"] == "analyze":

@@ -1443,7 +1443,7 @@ class StepFailureTest(unittest.TestCase):
                 mock.patch.object(lab, "window_should_close", return_value=None), \
                 mock.patch.object(lab, "beat"), \
                 mock.patch.object(lab, "production_configuration", return_value=({"host": {"home": "/h"}}, {}, {})), \
-                mock.patch.object(lab, "container_running", return_value=False), \
+                mock.patch.object(lab, "running_anywhere", return_value=False), \
                 mock.patch.object(lab, "run_kernel_bundles", side_effect=RuntimeError("cannot read dgx3")), \
                 mock.patch.object(lab, "window_close", return_value=True) as close, \
                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
@@ -1762,6 +1762,17 @@ class ServingNameTest(unittest.TestCase):
             self.assertIn(pattern, command)
         with mock.patch.object(lab.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "", "")):
             self.assertFalse(lab.container_running())
+
+    def test_an_engine_left_on_another_node_is_seen(self) -> None:
+        nodes = {"ssh_user": "u", "nodes": [{"name": f"dgx{i + 1}", "head": i == 0, "rank": i} for i in range(3)]}
+        for answers, running in (((0, ""), (0, "")), False), (((0, ""), (0, "abc\n")), True), (((0, ""), (255, "")), True):
+            with self.subTest(answers=answers), \
+                    mock.patch.object(lab, "nodes_config", return_value=nodes), \
+                    mock.patch.object(lab, "container_running", return_value=False), \
+                    mock.patch.object(lab.spark, "run_probe",
+                                      side_effect=[subprocess.CompletedProcess([], *answer) for answer in answers]) as probe:
+                self.assertEqual(lab.running_anywhere(), running)
+                self.assertEqual([call.args[1]["name"] for call in probe.call_args_list], ["dgx2", "dgx3"])
 
     def ps(self, output: str):
         return mock.patch.object(lab.spark, "run_ssh", return_value=subprocess.CompletedProcess([], 0, output, ""))
@@ -2103,7 +2114,7 @@ class WindowCloseConcurrencyTest(unittest.TestCase):
                 mock.patch.object(lab, "window_should_close", return_value=None), \
                 mock.patch.object(lab, "plan_problems", return_value=[]), \
                 mock.patch.object(
-                    lab, "container_running", side_effect=lambda: not beating_started.wait(timeout=2.0)
+                    lab, "running_anywhere", side_effect=lambda: not beating_started.wait(timeout=2.0)
                 ), \
                 mock.patch.object(lab, "stop_cluster", return_value=True), \
                 mock.patch.object(lab, "beat", side_effect=fake_beat), \
