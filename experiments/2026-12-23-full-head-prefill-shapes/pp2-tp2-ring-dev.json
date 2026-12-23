@@ -1,0 +1,11 @@
+{
+  "notes": "pp2-tp2-ring.json with the server in development mode, for the bench.",
+  "extends": {
+    "config": "experiments/2026-12-23-full-head-prefill-shapes/pp2-tp2-ring.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}
