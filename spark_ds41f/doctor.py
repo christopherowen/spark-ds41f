@@ -613,6 +613,11 @@ def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
         problem = cluster_recipe.ced_replay_window_problem(cluster["environment"][replay_key])
         if problem:
             problems.append(problem)
+    media_decode_key = cluster_recipe.MEDIA_DECODE_BYTES_ENV
+    if media_decode_key in cluster.get("environment", {}):
+        problem = cluster_recipe.media_decode_bytes_problem(cluster["environment"][media_decode_key])
+        if problem:
+            problems.append(problem)
     if cluster.get("promoted_baseline") != upstreams.get("generated_from_baseline"):
         problems.append("cluster and upstream locks name different baselines")
     # A key no command reads is a setting that silently does nothing: an arm that names

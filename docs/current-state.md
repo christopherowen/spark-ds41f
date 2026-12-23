@@ -418,7 +418,7 @@ rollback.
 | Page-size profiles | 64 KiB selected (15 shapes); 4 KiB (`tp3-triangle-4k`) retains 2.2 GiB KV and a 262,144-token limit |
 | Output head & display carve-out | exact 12-bit packed BF16 (`VLLM_DS41_PACKED_BF16_LM_HEAD=1`), bit-identical to the checkpoint, with FP32 logits (`VLLM_DS41_HEAD_DTYPE=float32`); kept in regular memory on `tp4-ring`, `tp4..8-switched`, and `tp1` (`SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=0`) and in the GB10 RM scanout display carve-out via `nvidiactl` on `tp3-*` and `tp2-*` (`=1`) |
 | Reference precision | DeepSeek's `inference/model.py` term for term: FP32 logits, exact FP32 mHC stream projection (three TF32 parts per weight), shared expert SwiGLU in FP32 with one rounding, MoE partials rounded once per rank, and WO-A's input through `act_quant` (E4M3, UE8M0 per 32, vLLM 0177, 0179) |
-| Image input | TileLang vision tower loaded (`--limit-mm-per-prompt '{"image":67}'`, `VLLM_MAX_IMAGE_PIXELS=16777216`, `--mm-processor-cache-gb 0`; [below](#images-per-request)) |
+| Image input | TileLang vision tower loaded (`--limit-mm-per-prompt '{"image":67}'`, `VLLM_MAX_IMAGE_PIXELS=16777216`, `VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES=2684354560`, `--mm-processor-cache-gb 0`; [below](#images-per-request)) |
 | DSpark speculative decoding | 5 draft tokens, draft TP = node count, fixed linear step cost budget (`adaptive_verification_row_cost: 0.035` on TP4..8; TP3 calibrated piecewise curve on `tp3-*`; adaptive verification off on `tp2-*`/`tp1`; vLLM 0184, nothing timed at boot), dead verification rows below survival 0.2 (`0504`), block rejection with fresh draws per round (`0228`), sink draft-zero rejection on by default (`0221, 0223`), vocabulary-parallel greedy drafts and shard argmax verification (`0112-0114`) |
 | Collectives | sparknet 0.9.4 one-shot RoCE all-reduce (up to 2 MiB) and all-gather (`oneshot-ring4` on TP4 ring, `oneshot-direct` on TP3/TP2 direct, `oneshot-switched` on TP2..TP8 switched; `tp1` runs local `uni` without RDMA), TP broadcast on one-shot all-gather (`0185`), GPU-clock timeout 10 s (`SPARKNET_ROCE_TIMEOUT_MS=10000`), no fallback (`0142`) |
 | CUDA graphs & warmup | `FULL_AND_PIECEWISE` capture sizes 1-192 on `tp4-ring`/`tp4..8-switched` (1-96 on `tp3-*`) and `PIECEWISE` 1-24 on `tp2-*`/`tp1`; all declared TileLang calls prepared and cache frozen before memory profiling (`--jit-monitor-mode off`) |
@@ -481,6 +481,18 @@ The model never sees more than about 1.7 MP, so a 16 MP limit changes nothing fo
 images. Larger photos, such as 48 MP phone originals, get a 400 before decoding: vLLM reads
 the dimensions from the header and refuses the image before any pixel is decoded. A higher
 per-request image count waits for its own measurement.
+
+**Decoded media bytes per request: at most 2,684,354,560 (2.5 GiB)**
+(`VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES` in the recipe, recorded in
+[`2026-12-22-media-request-decode-bytes`](../manifests/runtime-defaults/2026-12-22-media-request-decode-bytes.json)).
+From `spark-ds41f-1221` (vLLM `f07ca063`), vLLM also sums `width * height * 4` across every
+image in `messages`—including images resent in conversation history—against a request-wide
+decoded-media budget before prefix-cache lookup. Upstream vLLM's 715,827,880-byte (~682.7 MiB)
+default rejects multi-turn desktop screenshot histories around 25-35 images, well below the
+67-image `--limit-mm-per-prompt` default. Setting `2684354560` (2.5 GiB) accommodates a full
+67-image screenshot history while keeping worst-case single-request RGB decode memory below
+`tp3`'s 3 GiB steady memory guard; sites may override
+`set.environment.VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES` in `config/site.json`.
 
 Externally reported, not qualified here: a three-node TP3 site with the limit removed (r6
 image, 524,288-token context, eight sequences) completed a chat-history request with 13

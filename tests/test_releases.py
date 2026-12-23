@@ -94,7 +94,7 @@ class ReleaseTest(unittest.TestCase):
             self.assertTrue(change["reason"])
             self.assertTrue(change["qualification"])
             self.assertTrue(change.get("serve_options") or change.get("serve_flags_added")
-                            or change.get("site_fields"))
+                            or change.get("site_fields") or change.get("environment_added"))
             if change["baseline"] != production["promoted_baseline"]:
                 continue
             for flag, values in change.get("serve_options", {}).items():
@@ -113,6 +113,13 @@ class ReleaseTest(unittest.TestCase):
                 self.assertEqual(field, "host.home")
                 self.assertEqual(frozen["host"]["home"], values["before"])
                 frozen["host"]["home"] = values["after"]
+            for key, value in change.get("environment_added", {}).items():
+                # Image-admission byte budgets added alongside --limit-mm-per-prompt.
+                self.assertEqual(key, "VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES")
+                self.assertIsInstance(value, str)
+                self.assertRegex(value, r"^[1-9][0-9]*$")
+                self.assertNotIn(key, frozen["environment"])
+                frozen["environment"][key] = value
             for entry in change.get("serve_flags_added", []):
                 flag = entry["flag"]
                 self.assertIn(flag, REPORTING_ARGS)

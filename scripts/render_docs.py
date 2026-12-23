@@ -784,6 +784,9 @@ def collect_manifest_data() -> dict[str, Any]:
         "max_request_images": json.loads(
             cluster["serve_args"][cluster["serve_args"].index("--limit-mm-per-prompt") + 1]
         )["image"],
+        "max_media_request_decode_bytes": cluster["environment"].get(
+            "VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES", "715827880"
+        ),
         "drafts": int(cluster["drafts"]),
         "kernel_backend": cluster["kernel_backend"],
         "hosts": promoted_manifest.get("hosts", {}),
@@ -1106,7 +1109,7 @@ def render_current_state_active_settings(data: dict[str, Any]) -> str:
         ),
         (
             "Image input",
-            f"TileLang vision tower loaded (`--limit-mm-per-prompt '{{\"image\":{data['max_request_images']}}}'`, `VLLM_MAX_IMAGE_PIXELS=16777216`, `--mm-processor-cache-gb 0`; [below](#images-per-request))",
+            f"TileLang vision tower loaded (`--limit-mm-per-prompt '{{\"image\":{data['max_request_images']}}}'`, `VLLM_MAX_IMAGE_PIXELS=16777216`, `VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES={data['max_media_request_decode_bytes']}`, `--mm-processor-cache-gb 0`; [below](#images-per-request))",
         ),
         (
             "DSpark speculative decoding",

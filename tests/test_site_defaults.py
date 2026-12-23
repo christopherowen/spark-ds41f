@@ -251,5 +251,36 @@ class MissingLoraTest(unittest.TestCase):
             self.assertEqual(spark.without_missing_lora(cluster, self.NODES), (cluster, []))
 
 
+class MediaDecodeBytesDefaultTest(unittest.TestCase):
+    NODES = {"nodes": [{"name": "dgx1", "head": True}, {"name": "dgx2"}, {"name": "dgx3"}]}
+
+    def test_default_recipe_sets_media_decode_bytes_and_validates_site_overrides(self) -> None:
+        cluster = spark.read_cluster("config/cluster.json", "tp3-triangle")
+        self.assertEqual(
+            cluster["environment"]["VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES"],
+            "2684354560",
+        )
+        self.assertIsNone(spark.cluster_recipe.media_decode_bytes_problem("2684354560"))
+        self.assertIsNone(spark.cluster_recipe.media_decode_bytes_problem("4496293888"))
+        self.assertIsNotNone(spark.cluster_recipe.media_decode_bytes_problem("0"))
+        self.assertIsNotNone(spark.cluster_recipe.media_decode_bytes_problem("-1"))
+        self.assertIsNotNone(spark.cluster_recipe.media_decode_bytes_problem("2.5g"))
+
+        overridden = spark.cluster_recipe.with_site_settings(
+            cluster,
+            {"environment": {"VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES": "4496293888"}},
+        )
+        self.assertEqual(
+            overridden["environment"]["VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES"],
+            "4496293888",
+        )
+        upstreams = spark.read_json("upstreams.lock.json")
+        drift = [
+            w for w in spark.qualified_recipe_problems(overridden, self.NODES, upstreams)
+            if "qualified config drift" in w
+        ]
+        self.assertEqual(drift, [])
+
+
 if __name__ == "__main__":
     unittest.main()
