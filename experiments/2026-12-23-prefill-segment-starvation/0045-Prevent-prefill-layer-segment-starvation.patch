@@ -28,11 +28,11 @@ Tests: tests/test_prefill_segment_starvation.py and
 packages/spark_ds41/tests/v1/core/test_prefill_segment_starvation.py.
 Upstream status: staged local integration patch accompanying SparkSchedulerMixin.
 ---
- vllm/v1/core/sched/scheduler.py | 78 ++++++++++++++++++++++++++++-----
- 1 file changed, 66 insertions(+), 12 deletions(-)
+ vllm/v1/core/sched/scheduler.py | 90 ++++++++++++++++++++++++++++-----
+ 1 file changed, 78 insertions(+), 12 deletions(-)
 
 diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
-index 55b2ecc..cfde307 100644
+index 55b2ecc..39b997e 100644
 --- a/vllm/v1/core/sched/scheduler.py
 +++ b/vllm/v1/core/sched/scheduler.py
 @@ -853,6 +853,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
@@ -75,7 +75,7 @@ index 55b2ecc..cfde307 100644
 +                    and not num_scheduled_tokens
 +                    and not load_kv_async
 +                    and self._spark_should_defer_short_for_force_start(
-+                        num_new_tokens
++                        request.num_tokens - num_computed_tokens
 +                    )
 +                ):
 +                    if (
@@ -115,7 +115,7 @@ index 55b2ecc..cfde307 100644
              _spark_seg_force_start = False
              _schedule_running_requests(allow_preemption=True)
  
-@@ -2184,14 +2219,33 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -2184,14 +2219,45 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
              if total_num_scheduled_tokens > 0:
                  if self._paused_prefill is not None:
                      self._paused_prefill.interleaved_steps += 1
@@ -132,8 +132,20 @@ index 55b2ecc..cfde307 100644
          elif _spark_seg_mode == "normal" and not _spark_seg_started:
 -            if _spark_seg_deferred_long and total_num_scheduled_tokens > 0:
 +            _min_seg_toks = self._spark_prefill_segment_min_tokens()
-+            _ran_unsegmented_long = _min_seg_toks > 0 and any(
-+                toks >= _min_seg_toks for toks in num_scheduled_tokens.values()
++            _ran_unsegmented_long = _min_seg_toks > 0 and (
++                any(
++                    req.is_prefill_chunk
++                    and num_scheduled_tokens.get(req.request_id, 0)
++                    >= _min_seg_toks
++                    for req in scheduled_running_reqs
++                )
++                or any(
++                    req.request_id not in scheduled_spec_decode_tokens
++                    and num_scheduled_tokens.get(req.request_id, 0) > 1
++                    and num_scheduled_tokens.get(req.request_id, 0)
++                    >= _min_seg_toks
++                    for req in scheduled_new_reqs
++                )
 +            )
 +            if _spark_seg_force_fallback:
 +                pass

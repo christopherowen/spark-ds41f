@@ -50,6 +50,7 @@ def _make_scheduler(
     seg_cfg: _FakeSegConfig | None = None,
     max_num_seqs: int = 16,
     budget: int = 2048,
+    long_prefill_token_threshold: int | None = None,
     num_blocks: int = 512,
     block_size: int = 16,
 ):
@@ -69,7 +70,11 @@ def _make_scheduler(
         model=str(tmp_path),
         max_num_seqs=max_num_seqs,
         max_num_batched_tokens=budget,
-        long_prefill_token_threshold=budget,
+        long_prefill_token_threshold=(
+            budget
+            if long_prefill_token_threshold is None
+            else long_prefill_token_threshold
+        ),
         max_model_len=8192,
         num_blocks=num_blocks,
         block_size=block_size,
@@ -288,3 +293,65 @@ def test_solo_multichunk_unsegmented_long_prefill_keeps_defer_steps_zero(
         assert "solo-long" in out.num_scheduled_tokens
         assert scheduler._prefill_segment_defer_steps == 0
         _complete_step(scheduler, out)
+
+
+def test_min_tokens_one_decode_steps_do_not_reset_defer_steps(
+    monkeypatch, tmp_path
+):
+    """With min_tokens=1, 1-token decode steps must not reset defer credit."""
+    seg_cfg = _FakeSegConfig(
+        min_tokens=1, boundaries=(2, 8), max_interleave_steps=4
+    )
+    utils, scheduler = _make_scheduler(monkeypatch, tmp_path, seg_cfg=seg_cfg)
+    decode_req = _make_req(utils, "decode-0", 64, token_offset=1)
+    decode_req.max_tokens = 64
+    scheduler.add_request(decode_req)
+    _complete_step(scheduler, scheduler.schedule())
+
+    long_req = _make_req(utils, "long-0", 512, token_offset=200)
+    long_req.max_tokens = 4
+    scheduler.add_request(long_req)
+
+    defer_history: list[int] = []
+    started_at = -1
+    for step in range(10):
+        out = scheduler.schedule()
+        defer_history.append(scheduler._prefill_segment_defer_steps)
+        if "long-0" in out.num_scheduled_tokens:
+            started_at = step
+            assert out.prefill_layer_segment is not None
+            break
+        _complete_step(scheduler, out)
+
+    assert started_at == 4
+    assert defer_history == [1, 2, 3, 4, 0]
+
+
+def test_chunk_limited_long_waiting_request_not_skipped_on_force_start(
+    monkeypatch, tmp_path
+):
+    """A chunk-limited long waiting request (1024 -> 256, min_tokens=512) runs on force_start."""
+    seg_cfg = _FakeSegConfig(
+        min_tokens=512, boundaries=(2, 8), max_interleave_steps=4
+    )
+    utils, scheduler = _make_scheduler(
+        monkeypatch,
+        tmp_path,
+        seg_cfg=seg_cfg,
+        budget=2048,
+        long_prefill_token_threshold=256,
+    )
+    decode_req = _make_req(utils, "decode-0", 64, token_offset=1)
+    decode_req.max_tokens = 64
+    scheduler.add_request(decode_req)
+    _complete_step(scheduler, scheduler.schedule())
+
+    long_req = _make_req(utils, "long-chunked", 1024, token_offset=500)
+    long_req.max_tokens = 4
+    scheduler.add_request(long_req)
+    scheduler._prefill_segment_defer_steps = 8
+
+    out = scheduler.schedule()
+    assert out.num_scheduled_tokens.get("long-chunked") == 256
+    assert out.prefill_layer_segment is None
+    assert "decode-0" not in out.num_scheduled_tokens
