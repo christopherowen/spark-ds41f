@@ -1142,8 +1142,12 @@ def window_close(
     return ok
 
 
+RESTORE_ATTEMPTS = 4  # a failed restore refreshes the heartbeat, so tries are max_age apart
+
+
 def watchdog(max_age: int, once: bool) -> None:
     log(f"watchdog: heartbeat limit {max_age} s")
+    attempts = 0
     while True:
         hold = read_hold()
         if not hold_is_ours(hold):
@@ -1153,13 +1157,22 @@ def watchdog(max_age: int, once: bool) -> None:
         if age > max_age:
             log(f"watchdog: heartbeat {age:.0f} s old; closing the window")
             outcome: dict[str, str] = {}
-            window_close(
-                "watchdog: stale heartbeat",
-                expected_window=hold.get("window"),
-                stale_heartbeat=hold.get("heartbeat"),
-                _outcome=outcome,
-            )
-            if outcome.get("status") == "refreshed" and not once:
+            try:
+                window_close(
+                    "watchdog: stale heartbeat",
+                    expected_window=hold.get("window"),
+                    stale_heartbeat=hold.get("heartbeat"),
+                    _outcome=outcome,
+                )
+            except (Exception, SystemExit) as error:
+                log(f"watchdog: restore raised {type(error).__name__}: {error}")
+                outcome["status"] = "failed"
+            if outcome.get("status") == "failed":
+                attempts += 1
+                if attempts >= RESTORE_ATTEMPTS:
+                    log(f"watchdog: giving up after {attempts} failed restores; the hold stays")
+                    return
+            if outcome.get("status") in ("refreshed", "failed") and not once:
                 time.sleep(60)
                 continue
             return

@@ -1998,6 +1998,35 @@ class WindowCloseConcurrencyTest(unittest.TestCase):
         self.assertEqual(restored, [])
         self.assertTrue(lab.HOLD.exists())
 
+    def watch(self, restores: list) -> list[str]:
+        """Run the watchdog against these restore outcomes, a day passing at each pause."""
+        self._write_hold(window="dgx1-1000", heartbeat_at=1_000_000.0)
+
+        def a_day_passes(seconds: float) -> None:
+            hold = lab.read_hold()
+            hold["heartbeat"] = lab.new_hold(0, "test", at=1_000_000.0)["heartbeat"]
+            lab.write_json_atomic(lab.HOLD, hold)
+
+        with mock.patch.object(lab, "restore_production", side_effect=restores) as restore, \
+                mock.patch.object(lab.time, "sleep", side_effect=a_day_passes), \
+                mock.patch.object(lab, "log") as log:
+            lab.watchdog(lab.HEARTBEAT_MAX_AGE, once=False)
+        self.restores = restore.call_count
+        return [call.args[0] for call in log.call_args_list]
+
+    def test_watchdog_tries_again_after_a_failed_restore(self) -> None:
+        for first in (False, RuntimeError("docker"), SystemExit("another operation holds the cluster")):
+            with self.subTest(first=first):
+                self.watch([first, True])
+                self.assertEqual(self.restores, 2)
+                self.assertFalse(lab.HOLD.exists())
+
+    def test_watchdog_gives_up_after_its_attempts_and_keeps_the_hold(self) -> None:
+        lines = self.watch([False] * 10)
+        self.assertEqual(self.restores, lab.RESTORE_ATTEMPTS)
+        self.assertTrue(lab.HOLD.exists())
+        self.assertIn("giving up after 4 failed restores", lines[-1])
+
     def test_inflight_beat_blocked_on_lock_cannot_recreate_removed_hold(self) -> None:
         self._write_hold(window="dgx1-1000", heartbeat_at=1_000_000.0)
         orig_hold_lock = lab.hold_lock
