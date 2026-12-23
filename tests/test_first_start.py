@@ -311,7 +311,7 @@ class MissingVectorLiveTests(unittest.TestCase):
         self.stock = spark.cluster_recipe.without_glp(self.profile)
 
     def live(self, started_from: dict, missing: set[str]) -> tuple[list[str], list[str]]:
-        def ssh(_nodes, node, *command):
+        def ssh(_nodes, node, *command, timeout=None):
             if command[:2] == ("test", "-e"):
                 return completed("", 1 if node["name"] in missing else 0)
             if command[:3] == ("docker", "inspect", "--format"):
@@ -377,7 +377,7 @@ class MissingLoraLiveTests(unittest.TestCase):
         self.without_lora = spark.cluster_recipe.without_lora(self.profile)
 
     def live(self, started_from: dict, missing: set[str]) -> tuple[list[str], list[str]]:
-        def ssh(_nodes, node, *command):
+        def ssh(_nodes, node, *command, timeout=None):
             if command[:2] == ("test", "-e"):
                 return completed("", 0)
             if command[:2] == ("test", "-d"):

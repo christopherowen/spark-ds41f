@@ -11,6 +11,7 @@ import shlex
 import socket
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 
@@ -2024,6 +2025,37 @@ def running_image_problems(cluster: dict, images: dict[str, dict]) -> list[str]:
     return problems
 
 
+def serving_problems(cluster: dict, nodes: dict, launches: dict[str, str]) -> list[str]:
+    """What matching containers do not show: that they are one launch, that each node's memory
+    guard runs, and that the engine answers. ``launches`` is each running container's launch id."""
+    problems = []
+    if len(set(launches.values())) > 1:
+        problems.append("the ranks are from different launches: "
+                        + ", ".join(f"{name} {launch[:12] or 'none'}" for name, launch in launches.items()))
+    for node in nodes["nodes"]:
+        if node["name"] not in launches:
+            continue
+        try:
+            if not memguard_is_active(cluster, nodes, node):
+                problems.append(f"{node['name']}: {cluster['container']['name']}-memguard.service is not active; "
+                                "nothing ends the engine when memory runs out")
+        except NodeUnreachable as error:
+            problems.append(str(error))
+    head = next((node for node in nodes["nodes"] if node.get("head")), None)
+    ready = cluster.get("deployment", {}).get("ready_url")
+    if ready and head and len(launches) == len(nodes["nodes"]):
+        # The model list is served even after the engine behind it died; /health is not.
+        for url in (ready, urllib.parse.urljoin(ready, "/health")):
+            answer = run_probe(nodes, head, "curl", "--fail", "--silent", "--show-error", "--output", "/dev/null",
+                               "--max-time", "5", url)
+            if answer.returncode:
+                problems.append(f"{head['name']}: {url} does not answer "
+                                f"({answer.stderr.strip() or f'curl exit {answer.returncode}'}); "
+                                "the engine is still starting, or is dead")
+                break
+    return problems
+
+
 def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> list[str]:
     """Findings about the live cluster: errors, and Warn for the minor ones.
 
@@ -2076,6 +2108,7 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
     glp_verified: list[str] = []
     lora_verified: list[str] = []
     running_images = {}
+    launches: dict[str, str] = {}
     trial_path = kernel_policy_path(cluster)
     trial = json.loads(trial_path.read_text()) if trial_path.exists() else None
     kernel_inventories = {}
@@ -2171,6 +2204,8 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         inspection = json.loads(result.stdout)[0]
         if not inspection["State"]["Running"]:
             problems.append(f"{node['name']}: container is not running")
+        else:
+            launches[node["name"]] = (inspection["Config"].get("Labels") or {}).get(LAUNCH_LABEL, "")
         problems.extend(
             clock_latch_problems(node["name"], facts, bool(inspection["State"]["Running"]))
         )
@@ -2207,6 +2242,7 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
                                             inspection["HostConfig"].get("CpusetCpus") or "", capacities,
                                             extra_cpus=nccl_proxy_cpuset))
     problems.extend(running_image_problems(cluster, running_images))
+    problems.extend(serving_problems(cluster, nodes, launches))
     if trial:
         problems.extend(kernel_readiness.alignment(kernel_inventories))
         if corrections:

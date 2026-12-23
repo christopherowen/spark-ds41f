@@ -38,7 +38,7 @@ class RunningImageTest(unittest.TestCase):
         self.failed_containers = set()
         self.calls = []
 
-    def run_ssh(self, nodes, node, *command):
+    def run_ssh(self, nodes, node, *command, timeout=None):
         name = node["name"]
         self.calls.append((name, command))
         if command[:3] == ("docker", "image", "inspect"):
@@ -64,7 +64,7 @@ class RunningImageTest(unittest.TestCase):
                     "HostConfig": {"Binds": []},
                 }])
         else:
-            self.assertIn(command[0], ("efibootmgr", "git"))
+            self.assertIn(command[0], ("efibootmgr", "git", "systemctl", "curl"))
             output = "a" * 40
         return subprocess.CompletedProcess(command, 0, output, "")
 

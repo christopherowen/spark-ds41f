@@ -1534,6 +1534,52 @@ class GLPReaderTest(unittest.TestCase):
             spark.gguf_metadata(b"GGML")
 
 
+class ServingProblemsTest(unittest.TestCase):
+    """`doctor --live` beyond the containers: one launch, guarded, answering."""
+
+    NODES = {"nodes": [{"name": f"dgx{i + 1}", "rank": i, "head": i == 0} for i in range(3)]}
+    CLUSTER = {"container": {"name": "engine"}, "deployment": {"ready_url": "http://127.0.0.1:8000/v1/models"}}
+
+    def problems(self, launches=("a" * 32,) * 3, failing=()) -> list[str]:
+        self.calls = []
+
+        def run_ssh(_nodes, node, *command, timeout=None):
+            self.calls.append((node["name"], command[0], command[-1]))
+            for name, last, code in failing:
+                if (name, last) == (node["name"], command[-1]):
+                    return subprocess.CompletedProcess(command, code, "", "")
+            return subprocess.CompletedProcess(command, 0, "", "")
+
+        with mock.patch.object(spark, "run_ssh", run_ssh):
+            return spark.serving_problems(self.CLUSTER, self.NODES,
+                                          {f"dgx{i + 1}": launch for i, launch in enumerate(launches)})
+
+    def test_a_serving_group_has_none(self) -> None:
+        self.assertEqual(self.problems(), [])
+        self.assertEqual([url for name, tool, url in self.calls if tool == "curl"],
+                         ["http://127.0.0.1:8000/v1/models", "http://127.0.0.1:8000/health"])
+        self.assertEqual({name for name, tool, _ in self.calls if tool == "curl"}, {"dgx1"})
+
+    def test_ranks_of_two_launches(self) -> None:
+        (problem,) = self.problems(launches=("a" * 32, "b" * 32, "a" * 32))
+        self.assertIn("different launches: dgx1 aaaaaaaaaaaa, dgx2 bbbbbbbbbbbb", problem)
+
+    def test_a_missing_guard_and_an_unreadable_one(self) -> None:
+        unit = "engine-memguard.service"
+        (problem,) = self.problems(failing=[("dgx2", unit, 3)])
+        self.assertIn(f"dgx2: {unit} is not active", problem)
+        (problem,) = self.problems(failing=[("dgx3", unit, 255)])
+        self.assertIn("dgx3: cannot tell whether its memguard is active", problem)
+
+    def test_an_engine_that_died_behind_its_api(self) -> None:
+        (problem,) = self.problems(failing=[("dgx1", "http://127.0.0.1:8000/health", 22)])
+        self.assertIn("http://127.0.0.1:8000/health does not answer (curl exit 22)", problem)
+
+    def test_a_group_that_is_not_all_running_is_not_asked_for_an_answer(self) -> None:
+        self.assertEqual(self.problems(launches=("a" * 32,) * 2), [])
+        self.assertFalse([call for call in self.calls if call[1] == "curl"])
+
+
 class NewUserOnboardingTest(unittest.TestCase):
     def test_missing_node_map_prints_setup_guidance_for_each_shape(self) -> None:
         general = spark.missing_nodes_message()
