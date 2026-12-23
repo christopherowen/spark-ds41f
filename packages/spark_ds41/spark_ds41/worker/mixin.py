@@ -978,10 +978,7 @@ class SparkWorkerMixin:
         eo = get_expert_offload_config(getattr(self, "vllm_config", None))
         offload_dspark = eo.offload_dspark
         has_expert_offload = eo.enabled
-        use_global_pool = eo.global_pool
-        if has_expert_offload and use_global_pool:
-            repack_floor = int(1.05 * 1024**3)
-        elif has_expert_offload:
+        if has_expert_offload:
             repack_floor = int(1.05 * 1024**3)
         else:
             repack_floor = int(1.5 * 1024**3)
@@ -1007,13 +1004,9 @@ class SparkWorkerMixin:
                 draft_and_other = max(
                     int(1.35 * 1024**3), int((1.50 * 1024**3) // draft_tp)
                 )
-            elif has_expert_offload and use_global_pool:
-                draft_and_other = max(
-                    int(1.0 * 1024**3), int((7.2 * 1024**3) // draft_tp)
-                )
             elif has_expert_offload:
                 draft_and_other = max(
-                    int(1.0 * 1024**3), int((7.5 * 1024**3) // draft_tp)
+                    int(1.0 * 1024**3), int((7.2 * 1024**3) // draft_tp)
                 )
             else:
                 draft_and_other = max(

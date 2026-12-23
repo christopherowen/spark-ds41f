@@ -12,11 +12,9 @@ from spark_ds41.expert_slots import (
     DEFAULT_PIN_ALIGN,
     MIN_FREE_DISK_BYTES,
     PACK_HEADER_BYTES,
-    PAGE_BYTES,
-    CountDecayLFU,
     ExpertDiskCache,
     ExpertPackMeta,
-    ExpertSlotCache,
+    GlobalExpertSlotPool,
     RouterLookaheadPredictor,
     alloc_pinned_aligned,
     cleanup_stale_tmp_files,
@@ -76,6 +74,16 @@ def _make_random_weights(
     return w13, s13, w2, s2
 
 
+def _pool(meta: ExpertPackMeta, total_slots: int, **settings) -> GlobalExpertSlotPool:
+    return GlobalExpertSlotPool(
+        meta,
+        total_slots=total_slots,
+        half_life_steps=16.0,
+        prefill_protect_rows=8,
+        **settings,
+    )
+
+
 def test_zero_copy_pinned_allocation_and_alignment():
     host, cuda = alloc_pinned_aligned((1024, 128), torch.uint16)
     assert host.data_ptr() == cuda.data_ptr()
@@ -87,201 +95,12 @@ def test_zero_copy_pinned_allocation_and_alignment():
     assert torch.all(doubled == 0x2468)
 
 
-def test_count_decay_lfu_replacement_and_cold_prefill_protection():
-    lfu = CountDecayLFU(
-        num_experts=16,
-        num_slots=8,
-        static_slots=4,
-        half_life_steps=16.0,
-        hot_threshold=1.5,
-    )
-    # Static slots 0..3 are permanently pinned to experts 0..3.
-    # Dynamic slots 4..7 hold experts 4..7.
-    # Warm experts 4, 5, 6 as decode-hot; leave expert 7 cold.
-    for _ in range(4):
-        lfu.record_step([0, 4, 5, 6], is_prefill=False)
-
-    # A demand miss for expert 8 must evict slot 7 (lowest decayed score).
-    slot8 = lfu.allocate_dynamic_slot(8, protected_experts={0, 4, 5, 6, 8})
-    assert slot8 == 7
-    assert lfu.expert_to_slot[7] == -1
-    assert lfu.expert_to_slot[8] == 7
-
-    # During a cold prefill step, decode-hot slots (4, 5, 6 with score > 1.5)
-    # are protected while slot 7 (holding cold expert 8) is chosen first.
-    slot9 = lfu.allocate_dynamic_slot(
-        9, protected_experts={0, 9}, is_prefill=True
-    )
-    assert slot9 == 7
-    assert lfu.expert_to_slot[4] == 4
-    assert lfu.expert_to_slot[5] == 5
-    assert lfu.expert_to_slot[6] == 6
-
-
-@pytest.mark.parametrize("intermediate", [128, 192])
-def test_pack_and_role_major_io_uring_read_fixed_bit_exact(
-    tmp_path: Path, intermediate: int
-):
-    num_experts = 16
-    num_slots = 12
-    static_slots = 6
-    topk = 4
-    hidden = 256
-
-    w13, s13, w2, s2 = _make_random_weights(
-        num_experts, hidden, intermediate, seed=101 + intermediate
-    )
-
-    ref_plan = MoeExpertsV41Plan(
-        num_experts,
-        topk,
-        hidden,
-        intermediate,
-        swiglu_limit=7.0,
-        out_dtype=torch.bfloat16,
-    )
-    ref_plan.declare_kernels()
-    ref_weights = ref_plan.prepare_weights(w13, s13, w2, s2)
-
-    slot_plan = MoeExpertsV41Plan(
-        num_experts,
-        topk,
-        hidden,
-        intermediate,
-        swiglu_limit=7.0,
-        out_dtype=torch.bfloat16,
-        num_slots=num_slots,
-        narrow_codes=False,
-    )
-    slot_plan.declare_kernels()
-    slot_prepared_all = slot_plan.prepare_weights(w13, s13, w2, s2)
-
-    meta = ExpertPackMeta.from_plan(slot_plan)
-    assert meta.w13_tiles_slot_bytes % PAGE_BYTES == 0
-    assert meta.w2_tiles_slot_bytes % PAGE_BYTES == 0
-    assert meta.expert_stride % PAGE_BYTES == 0
-
-    pack_path = pack_layer_experts(
-        tmp_path / f"layer_i{intermediate}.pack",
-        meta,
-        slot_prepared_all[0],
-        slot_prepared_all[1],
-    )
-    cache = ExpertSlotCache(
-        meta,
-        pack_path,
-        num_slots=num_slots,
-        static_slots=static_slots,
-        prefill_protect_rows=8,
-    )
-    try:
-        rstats = cache.reader_stats()
-        assert rstats["buffers_registered"] is True
-
-        # 1. Decode step hitting both static (0..5) and cold (10..15) experts.
-        rows = 5
-        x_bf16 = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
-        x_q = linear.cast_mxfp8(x_bf16)
-        topk_ids = torch.tensor(
-            [
-                [0, 1, 10, 11],
-                [2, 12, 13, 3],
-                [4, 5, 14, 15],
-                [10, 12, 14, 0],
-                [11, 13, 15, 1],
-            ],
-            dtype=torch.int64,
-            device="cuda",
-        )
-        topk_w = torch.softmax(
-            torch.randn(rows, topk, dtype=torch.float32, device="cuda"), dim=-1
-        )
-        shared = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
-
-        out_ref = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
-        out_slot = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
-
-        ref_plan.run(x_q, topk_ids, topk_w, ref_weights, out_ref, shared=shared)
-        cache.run(slot_plan, x_q, topk_ids, topk_w, out_slot, shared=shared)
-        torch.cuda.synchronize()
-
-        assert torch.equal(out_ref, out_slot)
-        assert cache.misses == 4
-        misses_after_first = cache.misses
-
-        # 2. Repeat the same step: all 6 cold experts are now resident in dynamic
-        # slots (only 4 dynamic slots exist, so 2 will miss and 4 will hit).
-        out_slot2 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
-        cache.run(slot_plan, x_q, topk_ids, topk_w, out_slot2, shared=shared)
-        torch.cuda.synchronize()
-        assert torch.equal(out_ref, out_slot2)
-        assert cache.misses == misses_after_first
-
-        # 3. Cross-layer router lookahead prefetch test.
-        gate_w = torch.randn(num_experts, hidden, dtype=torch.bfloat16, device="cuda")
-        gate_b = torch.zeros(num_experts, dtype=torch.float32, device="cuda")
-        predictor = RouterLookaheadPredictor(gate_w, gate_b, top_k=topk)
-        pred_ids = predictor.predict_experts(x_bf16[:2])
-        cache.prefetch_async(pred_ids)
-        # Immediately run with those predicted experts.
-        pred_tensor = torch.tensor(
-            [pred_ids[:topk]], dtype=torch.int64, device="cuda"
-        )
-        w_pred = torch.full((1, topk), 1.0 / topk, dtype=torch.float32, device="cuda")
-        x1_q = linear.cast_mxfp8(x_bf16[:1])
-        out_ref_la = torch.empty(1, hidden, dtype=torch.bfloat16, device="cuda")
-        out_slot_la = torch.empty(1, hidden, dtype=torch.bfloat16, device="cuda")
-        ref_plan.run(x1_q, pred_tensor, w_pred, ref_weights, out_ref_la)
-        cache.run(slot_plan, x1_q, pred_tensor, w_pred, out_slot_la)
-        torch.cuda.synchronize()
-        assert torch.equal(out_ref_la, out_slot_la)
-
-        # 4. Multi-window prefill batch (>512 routes, multi-CTA dispatch) touching
-        # all 16 experts when only 4 dynamic slots exist.
-        p_rows = 140  # 140 * 4 = 560 routes (> _CHUNK=512)
-        xp_bf16 = torch.randn(p_rows, hidden, dtype=torch.bfloat16, device="cuda")
-        xp_q = linear.cast_mxfp8(xp_bf16)
-        p_ids = (
-            torch.arange(p_rows * topk, dtype=torch.int64, device="cuda").view(
-                p_rows, topk
-            )
-            % num_experts
-        )
-        p_w = torch.softmax(
-            torch.randn(p_rows, topk, dtype=torch.float32, device="cuda"), dim=-1
-        )
-        out_ref_p = torch.empty(p_rows, hidden, dtype=torch.bfloat16, device="cuda")
-        out_slot_p = torch.empty(p_rows, hidden, dtype=torch.bfloat16, device="cuda")
-        ref_plan.run(xp_q, p_ids, p_w, ref_weights, out_ref_p)
-        # Default expert-centric prefill sweeps each cold expert once and is
-        # bit-exact (cache-state and batch invariant) against ref_plan.run.
-        cache.run(slot_plan, xp_q, p_ids, p_w, out_slot_p)
-        torch.cuda.synchronize()
-        assert torch.equal(out_ref_p, out_slot_p)
-        assert 1 < cache.prefill_windows <= 4
-        # Repeat with the mutated warm cache state to prove cache-order invariance.
-        out_slot_p2 = torch.empty(p_rows, hidden, dtype=torch.bfloat16, device="cuda")
-        cache.run(slot_plan, xp_q, p_ids, p_w, out_slot_p2)
-        torch.cuda.synchronize()
-        assert torch.equal(out_ref_p, out_slot_p2)
-        # Token-order fallback remains bit-exact when selected.
-        cache._expert_centric_prefill = False
-        out_slot_tok = torch.empty(p_rows, hidden, dtype=torch.bfloat16, device="cuda")
-        cache.run(slot_plan, xp_q, p_ids, p_w, out_slot_tok)
-        torch.cuda.synchronize()
-        assert torch.equal(out_ref_p, out_slot_tok)
-        assert cache.prefill_windows > 4
-    finally:
-        cache.close()
-
-
 def test_tilelang_experts_layer_integration_with_slot_cache(tmp_path: Path):
     from spark_ds41.tilelang import moe_experts as tl_moe
     from vllm.model_executor.layers.fused_moe.activation import MoEActivation
 
     num_experts = 12
     num_slots = 8
-    static_slots = 5
     topk = 3
     hidden = 256
     intermediate = 128
@@ -320,12 +139,27 @@ def test_tilelang_experts_layer_integration_with_slot_cache(tmp_path: Path):
         ex.declare_kernels()
         return ex, layer
 
+    pool = _pool(
+        ExpertPackMeta.from_plan(
+            MoeExpertsV41Plan(
+                num_experts,
+                topk,
+                hidden,
+                intermediate,
+                swiglu_limit=7.0,
+                out_dtype=torch.float32,
+                num_slots=num_slots,
+                slot_map=True,
+            )
+        ),
+        num_slots,
+    )
     ref_ex, ref_layer = _build_experts(None)
     slot_ex, slot_layer = _build_experts(
         {
+            "global_pool": pool,
             "pack_path": tmp_path / "tl_experts.pack",
-            "num_slots": num_slots,
-            "static_slots": static_slots,
+            "initial_experts": range(5),
         }
     )
     try:
@@ -389,175 +223,12 @@ def test_tilelang_experts_layer_integration_with_slot_cache(tmp_path: Path):
         torch.cuda.synchronize()
         assert torch.equal(out_ref, out_slot)
     finally:
-        if slot_ex._slot_cache is not None:
-            slot_ex._slot_cache.close()
+        pool.close()
 
 
 
-def test_unread_lookahead_probation_protects_warm_decode_slots(tmp_path: Path):
+def test_router_bias_ranking_and_layer_slot_budget_planner():
     num_experts = 16
-    num_slots = 8
-    static_slots = 4
-    topk = 3
-    hidden = 256
-    intermediate = 128
-
-    w13, s13, w2, s2 = _make_random_weights(
-        num_experts, hidden, intermediate, seed=501
-    )
-    ref_plan = MoeExpertsV41Plan(
-        num_experts, topk, hidden, intermediate, swiglu_limit=7.0, out_dtype=torch.bfloat16
-    )
-    ref_plan.declare_kernels()
-    ref_weights = ref_plan.prepare_weights(w13, s13, w2, s2)
-
-    slot_plan = MoeExpertsV41Plan(
-        num_experts,
-        topk,
-        hidden,
-        intermediate,
-        swiglu_limit=7.0,
-        out_dtype=torch.bfloat16,
-        num_slots=num_slots,
-        narrow_codes=False,
-    )
-    slot_plan.declare_kernels()
-    slot_prepared_all = slot_plan.prepare_weights(w13, s13, w2, s2)
-    meta = ExpertPackMeta.from_plan(slot_plan)
-    pack_path = pack_layer_experts(
-        tmp_path / "probation.pack", meta, slot_prepared_all[0], slot_prepared_all[1]
-    )
-
-    cache = ExpertSlotCache(
-        meta, pack_path, num_slots=num_slots, static_slots=static_slots
-    )
-    try:
-        # Warm dynamic experts 4 and 5 across several decode steps; leave 6 and 7 cooler.
-        for _ in range(5):
-            w_cb = cache.ensure_active([0, 4, 5], is_prefill=False)
-            if w_cb is not None:
-                w_cb()
-        score_4_before = float(cache.lfu.scores[4])
-        score_5_before = float(cache.lfu.scores[5])
-        assert score_4_before > 2.0 and score_5_before > 2.0
-
-        # Speculatively prefetch cold experts [10, 11]; they must replace the
-        # coldest dynamic slots (6 and 7) with probationary=True and score=0.0.
-        n_pref = cache.prefetch_async([11, 10])
-        assert n_pref == 2
-        slot_10 = int(cache.lfu.expert_to_slot[10])
-        slot_11 = int(cache.lfu.expert_to_slot[11])
-        assert slot_10 in (6, 7) and slot_11 in (6, 7) and slot_10 < slot_11
-        assert bool(cache.lfu.probationary[slot_10]) is True
-        assert bool(cache.lfu.probationary[slot_11]) is True
-        assert float(cache.lfu.scores[10]) == 0.0
-        assert float(cache.lfu.scores[11]) == 0.0
-
-        # Router demands [0, 4, 10]: 10 is promoted (lookahead hit), while 11 was
-        # mispredicted so its probation is cleared and its score stays 0.0.
-        x_bf16 = torch.randn(2, hidden, dtype=torch.bfloat16, device="cuda")
-        x_q = linear.cast_mxfp8(x_bf16)
-        topk_ids = torch.tensor([[0, 4, 10], [1, 5, 10]], dtype=torch.int64, device="cuda")
-        topk_w = torch.softmax(torch.randn(2, topk, dtype=torch.float32, device="cuda"), dim=-1)
-        out_ref = torch.empty(2, hidden, dtype=torch.bfloat16, device="cuda")
-        out_slot = torch.empty(2, hidden, dtype=torch.bfloat16, device="cuda")
-
-        ref_plan.run(x_q, topk_ids, topk_w, ref_weights, out_ref)
-        cache.run(slot_plan, x_q, topk_ids, topk_w, out_slot)
-        torch.cuda.synchronize()
-        assert torch.equal(out_ref, out_slot)
-
-        assert cache.lookahead_hits == 1
-        assert cache.lookahead_evictable == 1
-        assert bool(cache.lfu.probationary[slot_10]) is False
-        assert bool(cache.lfu.probationary[slot_11]) is False
-        assert float(cache.lfu.scores[10]) > 0.0
-        assert float(cache.lfu.scores[11]) == 0.0
-
-        # A subsequent demand miss for cold expert 12 must evict the unhit
-        # lookahead expert 11 (score=0.0) first, preserving warm experts 4, 5, 10.
-        w_cb2 = cache.ensure_active([0, 12], is_prefill=False)
-        if w_cb2 is not None:
-            w_cb2()
-        assert int(cache.lfu.expert_to_slot[12]) == slot_11
-        assert int(cache.lfu.expert_to_slot[11]) == -1
-        assert int(cache.lfu.expert_to_slot[4]) >= static_slots
-        assert int(cache.lfu.expert_to_slot[5]) >= static_slots
-        assert int(cache.lfu.expert_to_slot[10]) == slot_10
-    finally:
-        cache.close()
-
-
-def test_lba_sorted_miss_scheduling_and_contiguous_slot_coalescing(tmp_path: Path):
-    num_experts = 16
-    num_slots = 8
-    static_slots = 4
-    topk = 4
-    hidden = 256
-    intermediate = 128
-
-    w13, s13, w2, s2 = _make_random_weights(
-        num_experts, hidden, intermediate, seed=607
-    )
-    ref_plan = MoeExpertsV41Plan(
-        num_experts, topk, hidden, intermediate, swiglu_limit=7.0, out_dtype=torch.bfloat16
-    )
-    ref_plan.declare_kernels()
-    ref_weights = ref_plan.prepare_weights(w13, s13, w2, s2)
-
-    slot_plan = MoeExpertsV41Plan(
-        num_experts,
-        topk,
-        hidden,
-        intermediate,
-        swiglu_limit=7.0,
-        out_dtype=torch.bfloat16,
-        num_slots=num_slots,
-        narrow_codes=False,
-    )
-    slot_plan.declare_kernels()
-    slot_prepared_all = slot_plan.prepare_weights(w13, s13, w2, s2)
-    meta = ExpertPackMeta.from_plan(slot_plan)
-    pack_path = pack_layer_experts(
-        tmp_path / "lba_coalesce.pack", meta, slot_prepared_all[0], slot_prepared_all[1]
-    )
-
-    cache = ExpertSlotCache(
-        meta, pack_path, num_slots=num_slots, static_slots=static_slots
-    )
-    try:
-        # Demand 4 contiguous cold experts in reverse/scrambled order [15, 12, 14, 13].
-        x_bf16 = torch.randn(2, hidden, dtype=torch.bfloat16, device="cuda")
-        x_q = linear.cast_mxfp8(x_bf16)
-        topk_ids = torch.tensor(
-            [[15, 12, 14, 13], [0, 13, 15, 12]], dtype=torch.int64, device="cuda"
-        )
-        topk_w = torch.softmax(torch.randn(2, topk, dtype=torch.float32, device="cuda"), dim=-1)
-        out_ref = torch.empty(2, hidden, dtype=torch.bfloat16, device="cuda")
-        out_slot = torch.empty(2, hidden, dtype=torch.bfloat16, device="cuda")
-
-        ref_plan.run(x_q, topk_ids, topk_w, ref_weights, out_ref)
-        cache.run(slot_plan, x_q, topk_ids, topk_w, out_slot)
-        torch.cuda.synchronize()
-        assert torch.equal(out_ref, out_slot)
-
-        # Verify LBA-sorted expert-to-slot binding: 12->4, 13->5, 14->6, 15->7.
-        assigned_slots = [int(cache.lfu.expert_to_slot[e]) for e in (12, 13, 14, 15)]
-        assert assigned_slots == [4, 5, 6, 7]
-        rstats = cache.reader_stats()
-        assert rstats["lba_ordered_submissions"] >= 1
-        assert rstats["contiguous_slot_pairs"] >= 3
-    finally:
-        cache.close()
-
-
-def test_router_bias_seeding_and_layer_slot_budget_planner(tmp_path: Path):
-    num_experts = 16
-    num_slots = 8
-    static_slots = 4
-    topk = 3
-    hidden = 256
-    intermediate = 128
 
     # Construct router bias where tail experts 12..15 have the highest prior bias.
     bias = torch.linspace(-1.0, 1.0, steps=num_experts, dtype=torch.float32)
@@ -571,43 +242,6 @@ def test_router_bias_seeding_and_layer_slot_budget_planner(tmp_path: Path):
     hotlist[7] = 10000.0
     ranked_hot = rank_experts_by_router_bias(bias, hotlist_counts=hotlist)
     assert ranked_hot[0] == 7
-
-    # Verify ExpertSlotCache seeds static_slots from router_bias automatically.
-    w13, s13, w2, s2 = _make_random_weights(
-        num_experts, hidden, intermediate, seed=709
-    )
-    slot_plan = MoeExpertsV41Plan(
-        num_experts,
-        topk,
-        hidden,
-        intermediate,
-        swiglu_limit=7.0,
-        out_dtype=torch.bfloat16,
-        num_slots=num_slots,
-        narrow_codes=False,
-    )
-    slot_plan.declare_kernels()
-    slot_prepared_all = slot_plan.prepare_weights(w13, s13, w2, s2)
-    meta = ExpertPackMeta.from_plan(slot_plan)
-    pack_path = pack_layer_experts(
-        tmp_path / "router_bias.pack", meta, slot_prepared_all[0], slot_prepared_all[1]
-    )
-    cache = ExpertSlotCache(
-        meta,
-        pack_path,
-        num_slots=num_slots,
-        static_slots=static_slots,
-        router_bias=bias,
-    )
-    try:
-        # Static slots 0..3 must hold the top-4 biased experts {15, 14, 13, 12},
-        # so a decode step routing to [12, 13, 14, 15] incurs zero misses.
-        w_cb = cache.ensure_active([12, 13, 14, 15], is_prefill=False)
-        assert w_cb is None
-        assert cache.misses == 0
-        assert cache.hits == 4
-    finally:
-        cache.close()
 
     # Verify layer-adaptive slot budget planner across concentrated vs diffuse layers.
     peaked_bias = torch.zeros(384, dtype=torch.float32)
@@ -690,7 +324,7 @@ def test_boot1_background_write_and_boot2_cached_start_skips_380_experts(
 ):
     num_experts = 384
     num_slots = 64
-    static_slots = 48
+    resident = list(range(num_experts - 1, num_experts - 49, -1))
     topk = 4
     hidden = 256
     intermediate = 128
@@ -698,7 +332,6 @@ def test_boot1_background_write_and_boot2_cached_start_skips_380_experts(
     w13, s13, w2, s2 = _make_random_weights(
         num_experts, hidden, intermediate, seed=811
     )
-    bias = torch.linspace(-1.0, 2.0, steps=num_experts, dtype=torch.float32)
 
     ref_plan = MoeExpertsV41Plan(
         num_experts,
@@ -720,14 +353,17 @@ def test_boot1_background_write_and_boot2_cached_start_skips_380_experts(
         out_dtype=torch.bfloat16,
         num_slots=num_slots,
         narrow_codes=False,
+        slot_map=True,
     )
     slot_plan.declare_kernels()
     meta = ExpertPackMeta.from_plan(slot_plan)
     ckpt_key = "dsv41-layer0-test-sha256"
 
-    # Boot 1: chunked zero-staging build + background O_DIRECT write + loading_done().
+    # Boot 1: prepare in small chunks, straight into the pool and the layer's file.
     disk_boot1 = ExpertDiskCache(tmp_path, chunk_experts=64)
-    cache_boot1 = disk_boot1.build_or_load_layer(
+    pool_boot1 = _pool(meta, num_slots)
+    disk_boot1.build_or_load_pooled_layer(
+        pool_boot1,
         "layer_00",
         meta,
         slot_plan,
@@ -735,17 +371,11 @@ def test_boot1_background_write_and_boot2_cached_start_skips_380_experts(
         s13,
         w2,
         s2,
-        num_slots=num_slots,
-        static_slots=static_slots,
-        router_bias=bias,
+        initial_experts=resident,
         checkpoint_key=ckpt_key,
-        background_write=True,
     )
     try:
-        assert cache_boot1.slots_populated_in_ram == num_slots
-        assert cache_boot1.slots_filled_from_disk == 0
         stats_boot1 = disk_boot1.loading_done(timeout=30.0)
-        assert stats_boot1["background_writes_queued"] == 1
         assert stats_boot1["background_writes_completed"] == 1
         assert stats_boot1["cached_starts"] == 0
         assert stats_boot1["prepared_experts_total"] == 384
@@ -756,12 +386,14 @@ def test_boot1_background_write_and_boot2_cached_start_skips_380_experts(
             == PACK_HEADER_BYTES + num_experts * meta.expert_stride
         )
     finally:
-        cache_boot1.close()
+        pool_boot1.close()
         disk_boot1.close()
 
     # Boot 2: cached start with 4-expert spot check skipping the remaining 380 experts.
     disk_boot2 = ExpertDiskCache(tmp_path, chunk_experts=64)
-    cache_boot2 = disk_boot2.build_or_load_layer(
+    pool_boot2 = _pool(meta, num_slots)
+    view = disk_boot2.build_or_load_pooled_layer(
+        pool_boot2,
         "layer_00",
         meta,
         slot_plan,
@@ -769,12 +401,9 @@ def test_boot1_background_write_and_boot2_cached_start_skips_380_experts(
         s13,
         w2,
         s2,
-        num_slots=num_slots,
-        static_slots=static_slots,
-        router_bias=bias,
+        initial_experts=resident,
         checkpoint_key=ckpt_key,
         spot_check_seed=20261108,
-        static_only_on_cached_start=True,
     )
     try:
         stats_boot2 = disk_boot2.loading_done(timeout=10.0)
@@ -783,15 +412,13 @@ def test_boot1_background_write_and_boot2_cached_start_skips_380_experts(
         assert stats_boot2["spot_checks_failed"] == 0
         # Only 4 spot-checked experts were prepared; all 380 other experts were skipped.
         assert stats_boot2["prepared_experts_total"] == 4
-        assert cache_boot2.slots_filled_from_disk == static_slots
-        assert cache_boot2.reader_stats()["header_bytes"] == PACK_HEADER_BYTES
 
-        # Verify bit-identical execution across static hits and cold dynamic misses.
+        # Verify bit-identical execution across resident experts and cold misses.
         x_bf16 = torch.randn(6, hidden, dtype=torch.bfloat16, device="cuda")
         x_q = linear.cast_mxfp8(x_bf16)
         topk_ids = torch.tensor(
             [
-                [383, 382, 381, 380],  # Top router-bias static slots (hits)
+                [383, 382, 381, 380],  # Loaded at start (hits)
                 [0, 1, 15, 200],  # Cold experts streamed on demand via io_uring
                 [383, 0, 100, 380],
                 [5, 6, 7, 8],
@@ -807,11 +434,11 @@ def test_boot1_background_write_and_boot2_cached_start_skips_380_experts(
         out_ref = torch.empty(6, hidden, dtype=torch.bfloat16, device="cuda")
         out_slot = torch.empty(6, hidden, dtype=torch.bfloat16, device="cuda")
         ref_plan.run(x_q, topk_ids, topk_w, ref_weights, out_ref)
-        cache_boot2.run(slot_plan, x_q, topk_ids, topk_w, out_slot)
+        view.run(slot_plan, x_q, topk_ids, topk_w, out_slot)
         torch.cuda.synchronize()
         assert torch.equal(out_ref, out_slot)
     finally:
-        cache_boot2.close()
+        pool_boot2.close()
         disk_boot2.close()
 
 
@@ -820,7 +447,6 @@ def test_four_expert_spot_check_detects_single_byte_corruption_and_rebuilds(
 ):
     num_experts = 16
     num_slots = 8
-    static_slots = 4
     topk = 3
     hidden = 256
     intermediate = 128
@@ -849,6 +475,7 @@ def test_four_expert_spot_check_detects_single_byte_corruption_and_rebuilds(
         out_dtype=torch.bfloat16,
         num_slots=num_slots,
         narrow_codes=False,
+        slot_map=True,
     )
     slot_plan.declare_kernels()
     meta = ExpertPackMeta.from_plan(slot_plan)
@@ -864,7 +491,9 @@ def test_four_expert_spot_check_detects_single_byte_corruption_and_rebuilds(
     assert 2 <= sampled_expert < num_experts - 1
 
     disk = ExpertDiskCache(tmp_path, chunk_experts=8)
-    cache = disk.build_or_load_layer(
+    pool = _pool(meta, num_slots)
+    disk.build_or_load_pooled_layer(
+        pool,
         "layer_spot",
         meta,
         slot_plan,
@@ -872,17 +501,14 @@ def test_four_expert_spot_check_detects_single_byte_corruption_and_rebuilds(
         s13,
         w2,
         s2,
-        num_slots=num_slots,
-        static_slots=static_slots,
         checkpoint_key=ckpt_key,
-        background_write=False,
     )
-    cache.close()
+    pool.close()
     pack_file = tmp_path / "layer_spot.bin"
 
     # Corrupt 1 byte inside each of the 4 spot-checked experts (0, 1, sampled, E-1)
     # and verify that verify_spot_experts catches every single one and that
-    # build_or_load_layer transparently rebuilds the file.
+    # build_or_load_pooled_layer transparently rebuilds the file.
     for target_exp in (0, 1, sampled_expert, num_experts - 1):
         corrupt_offset = PACK_HEADER_BYTES + target_exp * meta.expert_stride + 137
         orig_data = bytearray(pack_file.read_bytes())
@@ -904,7 +530,9 @@ def test_four_expert_spot_check_detects_single_byte_corruption_and_rebuilds(
         assert f"expert {target_exp}" in reason
         assert checked == spot_experts
 
-        rebuilt_cache = disk.build_or_load_layer(
+        pool = _pool(meta, num_slots)
+        rebuilt = disk.build_or_load_pooled_layer(
+            pool,
             "layer_spot",
             meta,
             slot_plan,
@@ -912,8 +540,7 @@ def test_four_expert_spot_check_detects_single_byte_corruption_and_rebuilds(
             s13,
             w2,
             s2,
-            num_slots=num_slots,
-            static_slots=static_slots,
+            initial_experts=range(4),
             checkpoint_key=ckpt_key,
             spot_check_seed=spot_seed,
         )
@@ -936,11 +563,11 @@ def test_four_expert_spot_check_detects_single_byte_corruption_and_rebuilds(
             out_ref = torch.empty(4, hidden, dtype=torch.bfloat16, device="cuda")
             out_slot = torch.empty(4, hidden, dtype=torch.bfloat16, device="cuda")
             ref_plan.run(x_q, topk_ids, topk_w, ref_weights, out_ref)
-            rebuilt_cache.run(slot_plan, x_q, topk_ids, topk_w, out_slot)
+            rebuilt.run(slot_plan, x_q, topk_ids, topk_w, out_slot)
             torch.cuda.synchronize()
             assert torch.equal(out_ref, out_slot)
         finally:
-            rebuilt_cache.close()
+            pool.close()
 
     stats = disk.stats()
     assert stats["spot_checks_failed"] == 4
@@ -967,7 +594,8 @@ def test_free_disk_space_guard_and_dead_pid_tmp_cleanup(
     assert live_tmp.exists()
     live_tmp.unlink()
 
-    # 2. Verify < 8 GiB free disk space guard skips writing without failing startup.
+    # 2. Verify < 8 GiB free disk space guard writes nothing, and that a layer without a file
+    # is refused: the experts outside the pool would have nowhere to be read from.
     DiskUsage = namedtuple("DiskUsage", ["total", "used", "free"])
     monkeypatch.setattr(
         shutil,
@@ -979,76 +607,39 @@ def test_free_disk_space_guard_and_dead_pid_tmp_cleanup(
         ),
     )
 
-    num_experts = 8
-    num_slots = 8
-    static_slots = 8
-    topk = 2
-    hidden = 256
-    intermediate = 128
-
-    w13, s13, w2, s2 = _make_random_weights(
-        num_experts, hidden, intermediate, seed=1021
-    )
-    ref_plan = MoeExpertsV41Plan(
-        num_experts,
-        topk,
-        hidden,
-        intermediate,
-        swiglu_limit=7.0,
-        out_dtype=torch.bfloat16,
-    )
-    ref_plan.declare_kernels()
-    ref_weights = ref_plan.prepare_weights(w13, s13, w2, s2)
-
     slot_plan = MoeExpertsV41Plan(
-        num_experts,
-        topk,
-        hidden,
-        intermediate,
+        8,
+        2,
+        256,
+        128,
         swiglu_limit=7.0,
         out_dtype=torch.bfloat16,
-        num_slots=num_slots,
+        num_slots=4,
         narrow_codes=False,
+        slot_map=True,
     )
     slot_plan.declare_kernels()
     meta = ExpertPackMeta.from_plan(slot_plan)
-
     disk = ExpertDiskCache(tmp_path, min_free_bytes=MIN_FREE_DISK_BYTES, chunk_experts=4)
-    cache = disk.build_or_load_layer(
-        "layer_low_disk",
-        meta,
-        slot_plan,
-        w13,
-        s13,
-        w2,
-        s2,
-        num_slots=num_slots,
-        static_slots=static_slots,
-        background_write=True,
-    )
+    pool = _pool(meta, 4, allocate_on_init=False, defer_allocation=True)
     try:
+        disk.build_or_load_pooled_layer(
+            pool,
+            "layer_low_disk",
+            meta,
+            slot_plan,
+            *_make_random_weights(8, 256, 128, seed=1021),
+            initial_experts=range(4),
+        )
         stats = disk.loading_done(timeout=10.0)
-        assert stats["background_writes_queued"] == 1
         assert stats["background_writes_completed"] == 0
         assert stats["background_writes_skipped_low_disk"] == 1
         assert not (tmp_path / "layer_low_disk.bin").exists()
         assert list(tmp_path.glob("*.tmp.*")) == []
-
-        # Resident slots populated in RAM still execute bit-identically.
-        x_bf16 = torch.randn(3, hidden, dtype=torch.bfloat16, device="cuda")
-        x_q = linear.cast_mxfp8(x_bf16)
-        topk_ids = torch.tensor([[0, 7], [2, 5], [1, 6]], dtype=torch.int64, device="cuda")
-        topk_w = torch.softmax(
-            torch.randn(3, topk, dtype=torch.float32, device="cuda"), dim=-1
-        )
-        out_ref = torch.empty(3, hidden, dtype=torch.bfloat16, device="cuda")
-        out_slot = torch.empty(3, hidden, dtype=torch.bfloat16, device="cuda")
-        ref_plan.run(x_q, topk_ids, topk_w, ref_weights, out_ref)
-        cache.run(slot_plan, x_q, topk_ids, topk_w, out_slot)
-        torch.cuda.synchronize()
-        assert torch.equal(out_ref, out_slot)
+        with pytest.raises(RuntimeError, match="does not exist"):
+            pool.finalize_allocation()
     finally:
-        cache.close()
+        pool.close()
         disk.close()
 
 
@@ -1093,7 +684,6 @@ def test_mxfp4_meta_online_slot_cache_end_to_end(tmp_path: Path, monkeypatch):
 
     num_experts = 16
     num_slots = 8
-    static_slots = 5
     topk = 3
     hidden = 256
     intermediate = 128
@@ -1154,6 +744,23 @@ def test_mxfp4_meta_online_slot_cache_end_to_end(tmp_path: Path, monkeypatch):
 
     # Target layer with slot_cache_config allocates on meta and finalizes online once loaded.
     disk_cache = ExpertDiskCache(tmp_path, chunk_experts=4)
+    pool = _pool(
+        ExpertPackMeta.from_plan(
+            MoeExpertsV41Plan(
+                num_experts,
+                topk,
+                hidden,
+                intermediate,
+                swiglu_limit=7.0,
+                out_dtype=torch.float32,
+                num_slots=num_slots,
+                slot_map=True,
+            )
+        ),
+        num_slots,
+        allocate_on_init=False,
+        defer_allocation=True,
+    )
     try:
         slot_layer = torch.nn.Module()
         slot_layer.layer_name = "model.layers.3.ffn.experts.routed_experts"
@@ -1165,9 +772,9 @@ def test_mxfp4_meta_online_slot_cache_end_to_end(tmp_path: Path, monkeypatch):
         slot_layer._expert_routing_tables = lambda: None
         slot_layer.e_score_correction_bias = None
         slot_layer.slot_cache_config = {
+            "global_pool": pool,
             "pack_path": tmp_path / "layer_003.bin",
-            "num_slots": num_slots,
-            "static_slots": static_slots,
+            "initial_experts": range(5),
             "disk_cache": disk_cache,
             "background_write": True,
         }
@@ -1202,6 +809,7 @@ def test_mxfp4_meta_online_slot_cache_end_to_end(tmp_path: Path, monkeypatch):
         stats = disk_cache.loading_done(timeout=10.0)
         assert stats["background_writes_completed"] == 1
         assert (tmp_path / "layer_003.bin").is_file()
+        pool.finalize_allocation()
 
         # Reference unoffloaded layer on VLLM_DS41_EXPERT_SLOTS = 0.
         monkeypatch.setattr(envs, "VLLM_DS41_EXPERT_SLOTS", 0)
@@ -1256,151 +864,8 @@ def test_mxfp4_meta_online_slot_cache_end_to_end(tmp_path: Path, monkeypatch):
             if ws_inited:
                 _ws.reset_workspace_manager()
     finally:
+        pool.close()
         disk_cache.close()
-
-
-def test_resident_first_decode_and_all_dynamic_slots_bit_exact(tmp_path: Path):
-    """Verify zero-sync resident-first hit/miss overlap and static_slots=0
-    (all-dynamic LFU) produce bit-identical outputs across decode (with dead
-    padding rows, callable shared, and deferred combine) and multi-window prefill."""
-    num_experts = 16
-    num_slots = 8
-    static_slots = 0
-    topk = 4
-    hidden = 256
-    intermediate = 128
-
-    w13, s13, w2, s2 = _make_random_weights(
-        num_experts, hidden, intermediate, seed=91
-    )
-    ref_plan = MoeExpertsV41Plan(
-        num_experts,
-        topk,
-        hidden,
-        intermediate,
-        swiglu_limit=7.0,
-        out_dtype=torch.bfloat16,
-    )
-    ref_plan.declare_kernels()
-    ref_weights = ref_plan.prepare_weights(w13, s13, w2, s2)
-
-    slot_plan = MoeExpertsV41Plan(
-        num_experts,
-        topk,
-        hidden,
-        intermediate,
-        swiglu_limit=7.0,
-        out_dtype=torch.bfloat16,
-        num_slots=num_slots,
-        narrow_codes=False,
-    )
-    slot_plan.declare_kernels()
-    slot_prepared_all = slot_plan.prepare_weights(w13, s13, w2, s2)
-    meta = ExpertPackMeta.from_plan(slot_plan)
-    pack_path = pack_layer_experts(
-        tmp_path / "layer_rf_all_dyn.pack",
-        meta,
-        slot_prepared_all[0],
-        slot_prepared_all[1],
-    )
-    cache = ExpertSlotCache(
-        meta,
-        pack_path,
-        num_slots=num_slots,
-        static_slots=static_slots,
-        prefill_protect_rows=8,
-    )
-    try:
-        # All-dynamic LFU initializes the top half of initial experts above
-        # hot_threshold so cold-boot prefill sweeps preserve the hot prior.
-        assert cache.static_slots == 0
-        assert cache.dynamic_slots == num_slots
-        assert float(cache.lfu.scores[0]) >= cache.lfu.hot_threshold
-        assert float(cache.lfu.scores[num_slots - 1]) == 1.0
-
-        # Decode with mixed hits (0..3), misses (10..13), dead padding row,
-        # and callable shared output (both eager out and deferred combine).
-        rows = 4
-        x_bf16 = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
-        x_q = linear.cast_mxfp8(x_bf16)
-        topk_ids = torch.tensor(
-            [
-                [0, 1, 10, 11],
-                [2, 12, 3, 13],
-                [1, 10, 2, 12],
-                [-1, -1, -1, -1],
-            ],
-            dtype=torch.int64,
-            device="cuda",
-        )
-        topk_w = torch.softmax(
-            torch.randn(rows, topk, dtype=torch.float32, device="cuda"), dim=-1
-        )
-        shared = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
-
-        out_ref = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
-        out_slot = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
-        ref_plan.run(x_q, topk_ids, topk_w, ref_weights, out_ref, shared=shared)
-        called = [0]
-
-        def _shared_fn():
-            called[0] += 1
-            return shared
-
-        cache.run(slot_plan, x_q, topk_ids, topk_w, out_slot, shared=_shared_fn)
-        torch.cuda.synchronize()
-        assert called[0] == 1
-        assert torch.equal(out_ref[:3], out_slot[:3])
-
-        # Deferred combine with fresh misses (14, 15) + hits (0, 1) and shared.
-        topk_ids2 = torch.tensor(
-            [
-                [0, 14, 1, 15],
-                [14, 2, 15, 3],
-                [-1, -1, -1, -1],
-                [-1, -1, -1, -1],
-            ],
-            dtype=torch.int64,
-            device="cuda",
-        )
-        out_ref2 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
-        out_slot2 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
-        ref_plan.run(x_q, topk_ids2, topk_w, ref_weights, out_ref2, shared=shared)
-        comb = cache.run(slot_plan, x_q, topk_ids2, topk_w, None, shared=lambda: shared)
-        comb(0, 2, out_slot2[:2])
-        torch.cuda.synchronize()
-        assert torch.equal(out_ref2[:2], out_slot2[:2])
-
-        # Non-draining ensure_active: prefetch [8, 9], then demand [0, 8, 12]
-        # (9 stays in-flight and protected until wait_w2 finishes).
-        cache.prefetch_async([8, 9])
-        w_cb = cache.ensure_active([0, 8, 12], is_prefill=False)
-        assert w_cb is not None
-        assert int(cache.lfu.expert_to_slot[9]) >= 0
-        w_cb()
-        assert cache.lookahead_evictable >= 1
-
-        # Multi-window prefill touching all 16 experts with static_slots=0.
-        p_rows = 32
-        xp_bf16 = torch.randn(p_rows, hidden, dtype=torch.bfloat16, device="cuda")
-        xp_q = linear.cast_mxfp8(xp_bf16)
-        p_ids = (
-            torch.arange(p_rows * topk, dtype=torch.int64, device="cuda").view(
-                p_rows, topk
-            )
-            % num_experts
-        )
-        p_w = torch.softmax(
-            torch.randn(p_rows, topk, dtype=torch.float32, device="cuda"), dim=-1
-        )
-        out_ref_p = torch.empty(p_rows, hidden, dtype=torch.bfloat16, device="cuda")
-        out_slot_p = torch.empty(p_rows, hidden, dtype=torch.bfloat16, device="cuda")
-        ref_plan.run(xp_q, p_ids, p_w, ref_weights, out_ref_p)
-        cache.run(slot_plan, xp_q, p_ids, p_w, out_slot_p)
-        torch.cuda.synchronize()
-        assert torch.equal(out_ref_p, out_slot_p)
-    finally:
-        cache.close()
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
@@ -2116,18 +1581,15 @@ def test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact(
 ):
     """Architecture-A v2 1-bit + resident CSR slot-map round-trip at TP1/TP2:
     Boot 1 chunked pack + v2 CSR trailer, 1-byte CSR corruption detection +
-    transparent rebuild, Boot 2 ExpertSlotCache (decode + multi-wave +
-    single-wave L2-ticket direct/banded), and GlobalExpertSlotPool with
-    defer_allocation=True all match the dense 1-bit reference at 0-ULP."""
+    transparent rebuild, and Boot 2 GlobalExpertSlotPool with
+    defer_allocation=True match the dense 1-bit reference at 0-ULP."""
     from spark_ds41.expert_slots.cache import (
         PACK_VERSION,
-        GlobalExpertSlotPool,
         read_and_validate_pack_header,
     )
 
     num_experts = 24
     num_slots = 16
-    static_slots = 8
     topk = 6
     hidden = 5120
 
@@ -2165,7 +1627,9 @@ def test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact(
 
     disk = ExpertDiskCache(tmp_path, chunk_experts=8, min_free_bytes=0)
     layer_name = f"layer0_tp{world_size}"
-    c1 = disk.build_or_load_layer(
+    pool = _pool(meta, num_slots)
+    disk.build_or_load_pooled_layer(
+        pool,
         layer_name,
         meta,
         slot_plan,
@@ -2173,11 +1637,8 @@ def test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact(
         s13.cpu(),
         w2.cpu(),
         s2.cpu(),
-        num_slots=num_slots,
-        static_slots=static_slots,
-        background_write=False,
     )
-    c1.close()
+    pool.close()
 
     pack_path = tmp_path / f"{layer_name}.bin"
     ok_h, reason_h, hdr = read_and_validate_pack_header(pack_path, meta)
@@ -2203,7 +1664,9 @@ def test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact(
     )
     assert not ok_bad and "CSR" in reason_bad
 
-    c_rebuild = disk.build_or_load_layer(
+    pool = _pool(meta, num_slots)
+    disk.build_or_load_pooled_layer(
+        pool,
         layer_name,
         meta,
         slot_plan,
@@ -2211,115 +1674,10 @@ def test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact(
         s13.cpu(),
         w2.cpu(),
         s2.cpu(),
-        num_slots=num_slots,
-        static_slots=static_slots,
-        background_write=False,
     )
-    c_rebuild.close()
+    pool.close()
 
-    # Boot 2A: ExpertSlotCache loading CSR from pack trailer.
-    cache = disk.build_or_load_layer(
-        layer_name,
-        meta,
-        slot_plan,
-        w13.cpu(),
-        s13.cpu(),
-        w2.cpu(),
-        s2.cpu(),
-        num_slots=num_slots,
-        static_slots=static_slots,
-        background_write=False,
-    )
-    try:
-        gen = torch.Generator(device="cuda").manual_seed(900 + intermediate)
-        for rows in (1, 3, 6, 128):
-            x_q = linear.cast_mxfp8(
-                (torch.randn((rows, hidden), generator=gen, device="cuda") * 0.5).bfloat16()
-            )
-            sh = (torch.randn((rows, hidden), generator=gen, device="cuda") * 0.1).bfloat16()
-            ids = (
-                torch.rand((rows, num_experts), generator=gen, device="cuda")
-                .topk(topk, dim=-1)
-                .indices.to(torch.int32)
-            )
-            tw = torch.softmax(
-                torch.randn((rows, topk), generator=gen, device="cuda"), dim=-1
-            )
-            ref_out = torch.empty((rows, hidden), dtype=torch.bfloat16, device="cuda")
-            ref_plan.run(x_q, ids, tw, ref_weights, ref_out, shared=sh)
-            got_out = torch.empty((rows, hidden), dtype=torch.bfloat16, device="cuda")
-            cache.run(slot_plan, x_q, ids, tw, got_out, shared=sh)
-            torch.cuda.synchronize()
-            assert torch.equal(ref_out.view(torch.int16), got_out.view(torch.int16))
-
-        # Single-wave prefill (8 static + 8 dynamic experts) -> L2-ticket direct / banded.
-        rows_sw = 512
-        x_q = linear.cast_mxfp8(
-            (torch.randn((rows_sw, hidden), generator=gen, device="cuda") * 0.5).bfloat16()
-        )
-        sh = (torch.randn((rows_sw, hidden), generator=gen, device="cuda") * 0.1).bfloat16()
-        sub_e = torch.cat(
-            [
-                torch.arange(static_slots, device="cuda"),
-                static_slots
-                + torch.randperm(num_experts - static_slots, generator=gen, device="cuda")[
-                    : num_slots - static_slots
-                ],
-            ]
-        )
-        ids = sub_e[
-            torch.rand((rows_sw, num_slots), generator=gen, device="cuda")
-            .topk(topk, dim=-1)
-            .indices
-        ].to(torch.int32)
-        tw = torch.softmax(
-            torch.randn((rows_sw, topk), generator=gen, device="cuda"), dim=-1
-        )
-        s_ids, s_ord = ids.sort(dim=-1)
-        s_tw = tw.gather(1, s_ord)
-        ref_asc = torch.empty((rows_sw, hidden), dtype=torch.bfloat16, device="cuda")
-        ref_plan.run(x_q, s_ids, s_tw, ref_weights, ref_asc, shared=sh)
-
-        if world_size == 1:
-            got_sw = torch.empty((rows_sw, hidden), dtype=torch.bfloat16, device="cuda")
-            cache.run(slot_plan, x_q, ids, tw, got_sw, shared=sh)
-            torch.cuda.synchronize()
-            assert torch.equal(ref_asc.view(torch.int16), got_sw.view(torch.int16))
-        else:
-            rb = cache.run(slot_plan, x_q, ids, tw, None, shared=sh, allow_banded=True)
-            bands = slot_plan._default_bands
-            band_h = hidden // bands
-            local_rows = rows_sw // world_size
-            assembled = torch.empty((rows_sw, hidden), dtype=torch.bfloat16, device="cuda")
-            if hasattr(rb, "_sp_banded_direct"):
-                send_buf = torch.empty(
-                    (world_size, local_rows, band_h), dtype=torch.bfloat16, device="cuda"
-                )
-                recv_self = torch.empty(
-                    (local_rows, band_h), dtype=torch.bfloat16, device="cuda"
-                )
-                for b in range(bands):
-                    rb._sp_banded_direct(b, send_buf, recv_self, 0, world_size, local_rows, 0)
-                    assembled[:local_rows, b * band_h : (b + 1) * band_h] = recv_self
-                    for r in range(1, world_size):
-                        assembled[
-                            r * local_rows : (r + 1) * local_rows,
-                            b * band_h : (b + 1) * band_h,
-                        ] = send_buf[r]
-            else:
-                band_buf = torch.empty(
-                    (rows_sw, band_h), dtype=torch.bfloat16, device="cuda"
-                )
-                for b in range(bands):
-                    combine_band = rb(b)
-                    combine_band(0, rows_sw, band_buf)
-                    assembled[:, b * band_h : (b + 1) * band_h] = band_buf
-            torch.cuda.synchronize()
-            assert torch.equal(ref_asc.view(torch.int16), assembled.view(torch.int16))
-    finally:
-        cache.close()
-
-    # Boot 2B: GlobalExpertSlotPool with defer_allocation=True loads CSR before callbacks.
+    # Boot 2: GlobalExpertSlotPool with defer_allocation=True loads CSR before callbacks.
     pool = GlobalExpertSlotPool(
         meta,
         total_slots=num_slots,

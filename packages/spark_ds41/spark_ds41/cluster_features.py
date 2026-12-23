@@ -84,6 +84,15 @@ def get_additional_config(vllm_config: Any = None) -> dict[str, Any]:
 _SETTLED: dict[str, Any] = {
     "ced.prefix_extend": True,
     "draft_quantization": True,
+    "expert_offload.global_pool": True,
+    "expert_offload.static_slots": 0,
+    "expert_offload.half_life": 128,
+    "expert_offload.hotlist": "multidomain",
+    "expert_offload.hotlist_mode": "pure",
+    "expert_offload.lookahead": True,
+    "expert_offload.lookahead_cap": 2,
+    "expert_offload.lookahead_topk": 4,
+    "expert_offload.lru_window_frac": 0.5,
     "l2_prefetch.enabled": True,
     "l2_prefetch.grid": 4,
     "pipeline_parallel.sparknet_p2p": True,
@@ -429,18 +438,12 @@ def get_sparse_kv_pool_config(vllm_config: Any = None) -> SparseKVPoolConfig:
 
 @dataclass(frozen=True, slots=True)
 class ExpertOffloadConfig:
+    """How much of the experts a one- or two-Spark deployment holds in memory. The rest
+    are read from its SSD, into one pool that all layers share."""
+
     slots: int = 0
-    global_pool: bool = True
     global_slots: int = 0
-    static_slots: int = -1
     cache_dir: str | None = None
-    half_life: float = 64.0
-    hotlist: str = ""
-    hotlist_mode: str = "pure"
-    lookahead: bool = False
-    lookahead_cap: int = 2
-    lookahead_topk: int = 6
-    lru_window_frac: float = 0.5
     prefill_protect_rows: int = 24
     offload_dspark: bool = False
     dspark_slots: int = 48
@@ -451,158 +454,37 @@ class ExpertOffloadConfig:
 
 
 def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
-    slots = _parse_slots(cfg.get("slots"), 0)
-    global_pool = _parse_bool(cfg.get("global_pool"), True)
-    global_slots = int(cfg.get("global_slots", 0) or 0)
-    static_raw = cfg.get("static_slots", -1)
-    static_slots = -1 if static_raw is None else int(static_raw)
     cache_dir_raw = cfg.get("cache_dir")
-    cache_dir = str(cache_dir_raw).strip() if cache_dir_raw else None
-    half_life = float(cfg.get("half_life", 64.0) or 64.0)
-    hotlist = str(cfg.get("hotlist", "") or "").strip()
-    hotlist_mode = str(cfg.get("hotlist_mode", "pure") or "pure").strip().lower()
-    lookahead = _parse_bool(cfg.get("lookahead"), False)
-    lookahead_cap = max(1, int(cfg.get("lookahead_cap", 2) or 2))
-    lookahead_topk = max(1, min(8, int(cfg.get("lookahead_topk", 6) or 6)))
-    lru_window_frac = float(
-        0.5 if cfg.get("lru_window_frac") is None else cfg.get("lru_window_frac")
-    )
-    prefill_protect_rows = int(
-        24
-        if cfg.get("prefill_protect_rows") is None
-        else cfg.get("prefill_protect_rows")
-    )
-    offload_dspark = _parse_bool(cfg.get("offload_dspark"), False)
+    protect_rows = cfg.get("prefill_protect_rows")
     raw_dspark_slots = int(cfg.get("dspark_slots", 0) or 0)
-    dspark_slots = max(8, raw_dspark_slots) if raw_dspark_slots > 0 else 48
     return ExpertOffloadConfig(
-        slots=slots,
-        global_pool=global_pool,
-        global_slots=global_slots,
-        static_slots=static_slots,
-        cache_dir=cache_dir,
-        half_life=half_life,
-        hotlist=hotlist,
-        hotlist_mode=hotlist_mode,
-        lookahead=lookahead,
-        lookahead_cap=lookahead_cap,
-        lookahead_topk=lookahead_topk,
-        lru_window_frac=lru_window_frac,
-        prefill_protect_rows=prefill_protect_rows,
-        offload_dspark=offload_dspark,
-        dspark_slots=dspark_slots,
-    )
-
-
-def _expert_offload_from_legacy_env() -> ExpertOffloadConfig:
-    envs_mod: Any = None
-    try:
-        import vllm.envs as envs_mod
-    except Exception:  # noqa: BLE001
-        envs_mod = None
-
-    if "VLLM_DS41_EXPERT_SLOTS" in os.environ:
-        slots = _parse_slots(os.environ.get("VLLM_DS41_EXPERT_SLOTS"), 0)
-    elif envs_mod is not None and hasattr(envs_mod, "VLLM_DS41_EXPERT_SLOTS"):
-        slots = _parse_slots(getattr(envs_mod, "VLLM_DS41_EXPERT_SLOTS"), 0)
-    else:
-        slots = 0
-
-    global_pool = _parse_bool(os.environ.get("VLLM_DS41_EXPERT_GLOBAL_POOL"), True)
-    global_slots = int(os.environ.get("VLLM_DS41_EXPERT_GLOBAL_SLOTS", "0") or 0)
-
-    if "VLLM_DS41_EXPERT_STATIC_SLOTS" in os.environ:
-        static_slots = int(os.environ["VLLM_DS41_EXPERT_STATIC_SLOTS"])
-    elif envs_mod is not None and hasattr(envs_mod, "VLLM_DS41_EXPERT_STATIC_SLOTS"):
-        static_slots = int(getattr(envs_mod, "VLLM_DS41_EXPERT_STATIC_SLOTS"))
-    else:
-        static_slots = -1
-
-    raw_cache_dir = os.environ.get("VLLM_DS41_EXPERT_CACHE_DIR")
-    if not raw_cache_dir and envs_mod is not None:
-        raw_cache_dir = getattr(envs_mod, "VLLM_DS41_EXPERT_CACHE_DIR", None)
-    cache_dir = str(raw_cache_dir).strip() if raw_cache_dir else None
-
-    if "VLLM_DS41_EXPERT_HALF_LIFE" in os.environ:
-        half_life = float(os.environ["VLLM_DS41_EXPERT_HALF_LIFE"])
-    elif envs_mod is not None and hasattr(envs_mod, "VLLM_DS41_EXPERT_HALF_LIFE"):
-        half_life = float(getattr(envs_mod, "VLLM_DS41_EXPERT_HALF_LIFE"))
-    else:
-        half_life = 64.0
-
-    if "VLLM_DS41_EXPERT_PREFILL_PROTECT_ROWS" in os.environ:
-        protect_rows = int(os.environ["VLLM_DS41_EXPERT_PREFILL_PROTECT_ROWS"])
-    elif envs_mod is not None and hasattr(
-        envs_mod, "VLLM_DS41_EXPERT_PREFILL_PROTECT_ROWS"
-    ):
-        protect_rows = int(getattr(envs_mod, "VLLM_DS41_EXPERT_PREFILL_PROTECT_ROWS"))
-    else:
-        protect_rows = 24
-
-    hotlist = os.environ.get("VLLM_DS41_EXPERT_HOTLIST", "").strip()
-    hotlist_mode = (
-        os.environ.get("VLLM_DS41_EXPERT_HOTLIST_MODE", "pure").strip().lower()
-    )
-    lookahead = _parse_bool(os.environ.get("VLLM_DS41_EXPERT_LOOKAHEAD"), False)
-    lookahead_cap = max(
-        1, int(os.environ.get("VLLM_DS41_EXPERT_LOOKAHEAD_CAP", "2") or 2)
-    )
-    lookahead_topk = max(
-        1, min(8, int(os.environ.get("VLLM_DS41_EXPERT_LOOKAHEAD_TOPK", "6") or 6))
-    )
-    lru_window_frac = float(
-        os.environ.get("VLLM_DS41_EXPERT_LRU_WINDOW_FRAC", "0.50") or 0.50
-    )
-    offload_dspark = _parse_bool(os.environ.get("VLLM_DS41_OFFLOAD_DSPARK"), False)
-    dspark_slots = max(8, int(os.environ.get("VLLM_DS41_DSPARK_SLOTS", "48") or 48))
-
-    return ExpertOffloadConfig(
-        slots=slots,
-        global_pool=global_pool,
-        global_slots=global_slots,
-        static_slots=static_slots,
-        cache_dir=cache_dir,
-        half_life=half_life,
-        hotlist=hotlist,
-        hotlist_mode=hotlist_mode,
-        lookahead=lookahead,
-        lookahead_cap=lookahead_cap,
-        lookahead_topk=lookahead_topk,
-        lru_window_frac=lru_window_frac,
-        prefill_protect_rows=protect_rows,
-        offload_dspark=offload_dspark,
-        dspark_slots=dspark_slots,
+        slots=_parse_slots(cfg.get("slots"), 0),
+        global_slots=int(cfg.get("global_slots", 0) or 0),
+        cache_dir=str(cache_dir_raw).strip() if cache_dir_raw else None,
+        prefill_protect_rows=24 if protect_rows is None else int(protect_rows),
+        offload_dspark=_parse_bool(cfg.get("offload_dspark"), False),
+        dspark_slots=max(8, raw_dspark_slots) if raw_dspark_slots > 0 else 48,
     )
 
 
 def get_expert_offload_config(vllm_config: Any = None) -> ExpertOffloadConfig:
-    """Resolve expert-offload parameters from ``additional_config`` or legacy env."""
-    add_cfg = get_additional_config(vllm_config)
-    eo_raw = add_cfg.get("expert_offload")
-    if isinstance(eo_raw, Mapping):
-        return _expert_offload_from_mapping(eo_raw)
-    if (
-        vllm_config is None
-        and _CONFIGURED_EXPERT_OFFLOAD is not None
-        and "VLLM_DS41_EXPERT_SLOTS" not in os.environ
-    ):
+    """``additional_config['expert_offload']``, or a config that holds every expert."""
+    raw = get_additional_config(vllm_config).get("expert_offload")
+    if isinstance(raw, Mapping):
+        return _expert_offload_from_mapping(raw)
+    if vllm_config is None and _CONFIGURED_EXPERT_OFFLOAD is not None:
         return _CONFIGURED_EXPERT_OFFLOAD
-    return _expert_offload_from_legacy_env()
+    return ExpertOffloadConfig()
 
 
 def configure_expert_offload(vllm_config: Any) -> ExpertOffloadConfig:
-    """Configure active expert-offload state (and vLLM's ``Mxfp4MoEMethod`` seam)."""
+    """Resolve the process's expert offload, and tell vLLM's ``Mxfp4MoEMethod``, which
+    reads the slot count from the environment."""
     global _CONFIGURED_EXPERT_OFFLOAD
-    add_cfg = get_additional_config(vllm_config)
-    eo_raw = add_cfg.get("expert_offload")
-    if isinstance(eo_raw, Mapping):
-        cfg = _expert_offload_from_mapping(eo_raw)
-        _CONFIGURED_EXPERT_OFFLOAD = cfg
-        # Synchronize vLLM's 0004 Mxfp4MoEMethod.create_weights seam.
-        os.environ["VLLM_DS41_EXPERT_SLOTS"] = str(cfg.slots)
-        return cfg
-    _CONFIGURED_EXPERT_OFFLOAD = None
-    return _expert_offload_from_legacy_env()
+    cfg = get_expert_offload_config(vllm_config)
+    _CONFIGURED_EXPERT_OFFLOAD = cfg if cfg.enabled else None
+    os.environ["VLLM_DS41_EXPERT_SLOTS"] = str(cfg.slots)
+    return cfg
 
 
 def configure_cluster_features(vllm_config: Any) -> None:

@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import numpy as np
-import pytest
 import torch
 
 from spark_ds41.expert_slots.cache import RouterLookaheadPredictor
@@ -12,7 +11,7 @@ from spark_ds41.expert_slots.hotlist import (
 
 
 def test_bundled_multidomain_hotlist_loads_all_layers():
-    hl = load_expert_hotlist("multidomain", 384)
+    hl = load_expert_hotlist(384)
     assert len(hl) == 40
     assert len(HOTLIST_MULTIDOMAIN_HELDOUT) == 40
     for layer_idx in range(40):
@@ -24,9 +23,8 @@ def test_bundled_multidomain_hotlist_loads_all_layers():
             assert arr.sum() > 0
 
 
-def test_missing_hotlist_raises():
-    with pytest.raises(FileNotFoundError):
-        load_expert_hotlist("/nonexistent/ds41_hotlist.json", 384)
+def test_hotlist_is_only_for_a_model_with_as_many_experts():
+    assert load_expert_hotlist(128) == {}
 
 
 def test_fast_bf16_lookahead_predict_topk_gpu():

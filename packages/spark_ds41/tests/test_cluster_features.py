@@ -30,7 +30,7 @@ def _served(additional_config=None, *, layers=40, stages=1, async_scheduling=Tru
     )
 
 
-def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_full_additional_config_schema_resolution() -> None:
     cfg = NS(
         additional_config={
             "ced": {
@@ -58,12 +58,12 @@ def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatc
                 "global_slots": 10120,
                 "static_slots": 0,
                 "cache_dir": "/cache/ds41_expert_slots",
-                "half_life": 32,
+                "half_life": 128,
                 "hotlist": "multidomain",
                 "hotlist_mode": "pure",
                 "lookahead": True,
                 "lookahead_cap": 2,
-                "lookahead_topk": 6,
+                "lookahead_topk": 4,
                 "lru_window_frac": 0.5,
                 "prefill_protect_rows": 24,
                 "offload_dspark": False,
@@ -91,17 +91,8 @@ def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatc
     eo = cluster_features.get_expert_offload_config(cfg)
     assert eo.enabled is True
     assert eo.slots == 240
-    assert eo.global_pool is True
     assert eo.global_slots == 10120
-    assert eo.static_slots == 0
     assert eo.cache_dir == "/cache/ds41_expert_slots"
-    assert eo.half_life == pytest.approx(32.0)
-    assert eo.hotlist == "multidomain"
-    assert eo.hotlist_mode == "pure"
-    assert eo.lookahead is True
-    assert eo.lookahead_cap == 2
-    assert eo.lookahead_topk == 6
-    assert eo.lru_window_frac == pytest.approx(0.5)
     assert eo.prefill_protect_rows == 24
     assert eo.offload_dspark is False
     assert eo.dspark_slots == 48  # 0 resolves to default minimum reserve 48 when unused
@@ -144,7 +135,7 @@ def test_a_former_setting_may_only_name_the_path_that_is_left() -> None:
         cluster_features.configure_cluster_features(other)
 
 
-def test_expert_offload_tp1_and_legacy_env_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_expert_offload_on_one_spark_and_without_it(monkeypatch: pytest.MonkeyPatch) -> None:
     tp1_cfg = NS(
         additional_config={
             "expert_offload": {
@@ -164,16 +155,17 @@ def test_expert_offload_tp1_and_legacy_env_fallback(monkeypatch: pytest.MonkeyPa
     assert eo_tp1.dspark_slots == 96
     assert os.environ["VLLM_DS41_EXPERT_SLOTS"] == "-1"
 
-    # Empty additional_config falls back to legacy env for 1209 compatibility / tests.
-    empty_cfg = NS(additional_config={})
-    cluster_features.configure_expert_offload(empty_cfg)
+    # A process that has no config at hand sees what it was configured with.
+    monkeypatch.setattr(cluster_features, "_ACTIVE_ADDITIONAL_CONFIG", None)
+    monkeypatch.setattr(cluster_features, "_current_vllm_config_or_none", lambda: None)
+    assert cluster_features.get_expert_offload_config() == eo_tp1
+
+    # Without the block every expert stays in memory, whatever the environment says.
     monkeypatch.setenv("VLLM_DS41_EXPERT_SLOTS", "108")
-    monkeypatch.setenv("VLLM_DS41_OFFLOAD_DSPARK", "1")
-    monkeypatch.setenv("VLLM_DS41_DSPARK_SLOTS", "64")
-    eo_env = cluster_features.get_expert_offload_config(empty_cfg)
-    assert eo_env.slots == 108
-    assert eo_env.offload_dspark is True
-    assert eo_env.dspark_slots == 64
+    resident = cluster_features.configure_expert_offload(NS(additional_config={}))
+    assert not resident.enabled
+    assert os.environ["VLLM_DS41_EXPERT_SLOTS"] == "0"
+    assert cluster_features.get_expert_offload_config() == resident
 
 
 def test_a_prefill_never_pauses_past_the_layer_that_picks_candidates() -> None:

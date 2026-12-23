@@ -760,6 +760,10 @@ def _load_checkpoint_router_biases(
 
 CED_BOUNDARY_SYNC_MIN_TOKENS = 8192
 EXPERT_DYNAMIC_SLOTS = 48
+# Decode steps until an expert's count of uses halves, and how many of each token's
+# likeliest next-layer experts are read ahead.
+EXPERT_HALF_LIFE_STEPS = 128.0
+EXPERT_LOOKAHEAD_TOP_K = 4
 
 
 @dataclass
@@ -3183,9 +3187,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         if slot_target > 0 and slot_target >= num_experts:
             return None
 
-        from spark_ds41.expert_slots.hotlist import (
-            load_expert_hotlist,
-        )
+        from spark_ds41.expert_slots.hotlist import load_expert_hotlist
         from spark_ds41.expert_slots import (
             ExpertDiskCache,
             ExpertPackMeta,
@@ -3232,14 +3234,6 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             total_slot_budget = avg_slots * len(moe_entries)
 
         dynamic_req = EXPERT_DYNAMIC_SLOTS
-        static_override = eo.static_slots
-        budgets = plan_layer_slot_budgets(
-            layer_biases,
-            total_slot_budget,
-            min_slots_per_layer=min(64, num_experts),
-            max_slots_per_layer=num_experts,
-            dynamic_slots_per_layer=dynamic_req,
-        )
 
         tp_rank = get_tensor_model_parallel_rank()
         tp_size = get_tensor_model_parallel_world_size()
@@ -3258,63 +3252,40 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         cache_dir = cache_root / model_tag / f"tp{tp_size}-rank{tp_rank}"
         disk_cache = ExpertDiskCache(cache_dir)
 
-        half_life = eo.half_life
         protect_rows = eo.prefill_protect_rows
-
-        hotlist_spec = eo.hotlist
-        hotlist_mode = eo.hotlist_mode
-        hotlist_by_layer = (
-            load_expert_hotlist(hotlist_spec, num_experts) if hotlist_spec else {}
+        hotlist_by_layer = load_expert_hotlist(num_experts)
+        logger.info(
+            "Loaded DS4.1 expert hotlist (%d/%d layers)",
+            len(hotlist_by_layer),
+            len(moe_entries),
         )
-        if hotlist_by_layer:
-            logger.info(
-                "Loaded DS4.1 expert hotlist %r (%d/%d layers, mode=%s)",
-                hotlist_spec,
-                len(hotlist_by_layer),
-                len(moe_entries),
-                hotlist_mode,
-            )
 
-        use_global_pool = eo.global_pool
-        global_slots_override = eo.global_slots
-        offload_dspark = eo.offload_dspark
-
-        pool = None
-        if use_global_pool:
-            pool_total_slots = (
-                global_slots_override if global_slots_override > 0 else total_slot_budget
-            )
-            dspark_slots = eo.dspark_slots
-            dspark_reserve = (
-                min(pool_total_slots // 6, 3 * dspark_slots) if offload_dspark else 0
-            )
-            init_target_budget = max(len(moe_entries), pool_total_slots - dspark_reserve)
-            budgets = plan_layer_slot_budgets(
-                layer_biases,
-                init_target_budget,
-                min_slots_per_layer=min(32, num_experts),
-                max_slots_per_layer=num_experts,
-                dynamic_slots_per_layer=dynamic_req,
-            )
-            pool = GlobalExpertSlotPool(
-                meta_template,
-                total_slots=pool_total_slots,
-                half_life_steps=half_life,
-                prefill_protect_rows=protect_rows,
-                disk_cache=disk_cache,
-                cache_dir=cache_dir,
-                model_tag=model_tag,
-                revision=revision,
-                tp_size=tp_size,
-                tp_rank=tp_rank,
-                allocate_on_init=False,
-                defer_allocation=True,
-                lookahead_cap=eo.lookahead_cap,
-                lru_window_frac=eo.lru_window_frac,
-            )
-            GlobalExpertSlotPool.set_active_pool(pool)
-        else:
-            GlobalExpertSlotPool.set_active_pool(None)
+        pool_total_slots = eo.global_slots if eo.global_slots > 0 else total_slot_budget
+        dspark_reserve = (
+            min(pool_total_slots // 6, 3 * eo.dspark_slots) if eo.offload_dspark else 0
+        )
+        budgets = plan_layer_slot_budgets(
+            layer_biases,
+            max(len(moe_entries), pool_total_slots - dspark_reserve),
+            min_slots_per_layer=min(32, num_experts),
+            max_slots_per_layer=num_experts,
+            dynamic_slots_per_layer=dynamic_req,
+        )
+        pool = GlobalExpertSlotPool(
+            meta_template,
+            total_slots=pool_total_slots,
+            half_life_steps=EXPERT_HALF_LIFE_STEPS,
+            prefill_protect_rows=protect_rows,
+            disk_cache=disk_cache,
+            cache_dir=cache_dir,
+            model_tag=model_tag,
+            revision=revision,
+            tp_size=tp_size,
+            tp_rank=tp_rank,
+            allocate_on_init=False,
+            defer_allocation=True,
+        )
+        GlobalExpertSlotPool.set_active_pool(pool)
 
         from vllm.compilation.breakable_cudagraph import (
             is_breakable_cudagraph_enabled,
@@ -3360,7 +3331,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             se.forward = _lazy_forward
             se.peek_output = _lazy_peek_output
 
-        for (layer_idx, layer, routed, _), bias, (num_slots, static_slots) in zip(
+        for (layer_idx, layer, routed, _), bias, (num_slots, _) in zip(
             moe_entries, layer_biases, budgets
         ):
             if breakable_cg:
@@ -3369,10 +3340,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     if getattr(se, "_stream", None) is not None:
                         se._stream = None
                     _install_deferred_slot_cache_shared(se)
-            if static_override >= 0:
-                static_slots = min(num_slots, static_override)
             hl_counts = hotlist_by_layer.get(layer_idx)
-            if hl_counts is not None and hotlist_mode == "pure":
+            if hl_counts is not None:
                 initial_experts = [
                     idx
                     for idx, _ in sorted(
@@ -3385,13 +3354,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             routed.slot_cache_config = {
                 "global_pool": pool,
                 "initial_slot_count": int(num_slots),
-                "num_slots": int(num_slots),
-                "static_slots": int(static_slots),
                 "initial_experts": initial_experts,
                 "router_bias": bias,
-                "gate_weight": None,
-                "half_life_steps": half_life,
-                "prefill_protect_rows": protect_rows,
                 "pack_path": str(cache_dir / f"layer_{layer_idx:03d}.bin"),
                 "disk_cache": disk_cache,
                 "checkpoint_key": f"{model_tag}:{revision}:tp{tp_size}:r{tp_rank}:layer{layer_idx}",
@@ -3401,13 +3365,12 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         slot_counts = [n for n, _ in budgets]
         logger.info(
             "Configured DS4.1 expert slot cache across %d MoE layers (E=%d, tp=%d/%d, "
-            "mode=%s, total_slots=%d, init_min=%d, init_max=%d, dynamic_req=%d, dir=%s)",
+            "total_slots=%d, init_min=%d, init_max=%d, dynamic_req=%d, dir=%s)",
             len(moe_entries),
             num_experts,
             tp_rank,
             tp_size,
-            "global_pool" if pool is not None else "per_layer",
-            pool.total_slots if pool is not None else sum(slot_counts),
+            pool.total_slots,
             min(slot_counts),
             max(slot_counts),
             dynamic_req,
@@ -3431,7 +3394,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         from spark_ds41.cluster_features import get_expert_offload_config
 
         eo = get_expert_offload_config(getattr(self, "_vllm_config", None))
-        if not eo.lookahead:
+        if not eo.enabled:
             return
 
         moe_entries = list(self._iter_slot_cached_moe_layers())
@@ -3486,12 +3449,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 gate_w = (
                     gate_w.detach().to(torch.float32) * ratio.unsqueeze(0)
                 ).to(gate_w.dtype)
-            top_k = max(1, min(8, eo.lookahead_topk))
             bias = getattr(next_gate, "e_score_correction_bias", None)
             predictor = RouterLookaheadPredictor(
                 gate_w,
                 bias,
-                top_k=top_k,
+                top_k=EXPERT_LOOKAHEAD_TOP_K,
                 max_rows=max(int(protect_rows), 128),
             )
             prev_fused._next_lookahead = (predictor, next_cache)
