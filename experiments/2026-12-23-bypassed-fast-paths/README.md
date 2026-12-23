@@ -76,3 +76,20 @@ The earlier sizes were too small for the banded expert exchange, which needs 388
 
 **Measure:** a boot of each shape, 128K prefill, 32 streams, and output hashes against candidate-88, two boots each. Record free memory.
 **Pass:** all four boot with no PyNCCL communicator in the log, output is unchanged, and prefill and decode are no slower.
+
+## Build and checks
+
+The vLLM tree labels are blank until the lock is prepared on a build host from the pushed commit:
+
+```bash
+bin/spark --cluster-config experiments/2026-12-23-bypassed-fast-paths/tp4.json build prepare --lock
+```
+
+**Done:** the host test suite (1,186 tests, no failures), and every profile here resolves to the settings above.
+**Not done:** the image build, every test that needs a GPU, and every measurement.
+
+## Left out
+
+- **Two prefill overlaps that need PyNCCL**, the two-slice Engram exchange and the phased exchange on the four-node ring. They need new networking code for at most 0.3% of a 32K prefill.
+- **The combined sink kernel**, which the second sink threshold turns off. A new kernel would save about 4 microseconds per step.
+- **DirectMesh on two, five and seven nodes.** The banded expert exchange needs 386, 772 and 773 MiB for a full step there, and the buffers are 320, 640 and 704 MiB, so prefill uses the slower exchange. A larger buffer costs 66 to 132 MiB per node, which two nodes may not have to spare.
