@@ -17,10 +17,19 @@ class WatchTests(unittest.TestCase):
     def test_expected_model(self):
         for body, up in [(b'{"data":[{"id":"stock"}]}', True), (b'{"data":[{"id":"other"}]}', False),
                          (b"[]", False), (b"{}", False), (b"partial", False)]:
-            with mock.patch.object(monitor.urllib.request, "urlopen", return_value=io.BytesIO(body)):
+            with mock.patch.object(monitor.urllib.request, "urlopen", side_effect=lambda *a, **k: io.BytesIO(body)):
                 self.assertEqual(monitor.failure("http://x", "stock", 1) is None, up)
         with mock.patch.object(monitor.urllib.request, "urlopen", side_effect=TimeoutError):
             self.assertEqual(monitor.failure("http://x", "stock", 1), "TimeoutError")
+
+    def test_an_engine_that_died_behind_its_api(self):
+        def urlopen(url, timeout):
+            if url.endswith("/health"):
+                raise monitor.urllib.error.HTTPError(url, 503, "dead", {}, None)
+            return io.BytesIO(b'{"data":[{"id":"stock"}]}')
+
+        with mock.patch.object(monitor.urllib.request, "urlopen", side_effect=urlopen):
+            self.assertEqual(monitor.failure("http://x", "stock", 1), "HTTP 503")
 
     def test_reset_trip_and_recovery(self):
         with tempfile.TemporaryDirectory() as d, mock.patch.object(monitor.time, "sleep"), \

@@ -55,8 +55,10 @@ reproduction when possible. No reports are uploaded automatically.
 
 The HTTP probe is off during ordinary serving. Run it from a host that
 can reach the API during release testing. It checks the stock model
-in the response from `/v1/models` independently of Docker's exit code.
+in the response from `/v1/models`, and that `/health` answers, independently
+of Docker's exit code: the model list is still served after the engine died.
 A missing model, malformed JSON, HTTP error or timeout counts as a failure.
+Neither notices an engine that is alive but stuck; only a request does.
 One success resets the consecutive count. Status transitions go to stdout.
 A third consecutive failure exits 1. The optional state file is replaced
 atomically. Monitor its timestamp as well as its status.

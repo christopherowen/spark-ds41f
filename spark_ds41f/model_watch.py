@@ -14,6 +14,8 @@ import urllib.request
 
 
 def failure(url: str, model: str, timeout: float) -> str | None:
+    """Why the model is not served, or None. The model list alone does not tell: the API still
+    answers it after the engine died, when /health answers 503."""
     try:
         with urllib.request.urlopen(url.rstrip("/") + "/v1/models", timeout=timeout) as response:
             result = json.loads(response.read(1024 * 1024))
@@ -24,6 +26,8 @@ def failure(url: str, model: str, timeout: float) -> str | None:
             isinstance(row, dict) and row.get("id") == model for row in rows
         ):
             return "expected model absent"
+        with urllib.request.urlopen(url.rstrip("/") + "/health", timeout=timeout):
+            pass
     except urllib.error.HTTPError as exc:
         return f"HTTP {exc.code}"
     except urllib.error.URLError as exc:
