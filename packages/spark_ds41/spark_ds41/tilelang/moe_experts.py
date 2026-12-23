@@ -805,7 +805,6 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                 # vs multi-wave (combine_stripped -> project_reduce_scatter) depends
                 # on each rank's independent slot cache residency and can deadlock
                 # RoCE collective sequence numbers across TP ranks.
-                use_banded_slot = False
                 combine = slot_cache.run(
                     self._plan,
                     _provided_mxfp8(hidden_states),
@@ -816,20 +815,9 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     shared,
                     next_lookahead=getattr(self, "_next_lookahead", None),
                     lookahead_hidden=hidden_states,
-                    allow_banded=use_banded_slot,
+                    allow_banded=False,
                     **({"direct_roce": direct_handle} if use_direct_roce else {}),
                 )
-                if use_banded_slot and hasattr(combine, "_sp_banded_direct"):
-                    run_band_slot = combine
-
-                    def _banded_combine_slot(start, stop, rows_out):
-                        raise RuntimeError(
-                            "banded deferred combine must run through project_exchange_banded"
-                        )
-
-                    _banded_combine_slot._sp_banded_run = run_band_slot
-                    _banded_combine_slot._sp_banded_count = bands_s
-                    combine = _banded_combine_slot
                 if use_direct_roce:
                     self._direct_roce_fired = True
         else:
