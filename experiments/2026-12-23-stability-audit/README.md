@@ -11,12 +11,14 @@ Fixes for the confirmed findings of a stability audit of candidate-88. The fixes
 | Patch | Failure | Before | Now |
 |---|---|---|---|
 | SparkNet 0010 | A DirectMesh operation fails with others queued behind it | The GPU waits for the queued ones forever | All waits end, and the step raises |
+| SparkNet 0011 | Ranks start with different `SPARKNET_ROCE_DIRECT_MESH_MB`, `SPARKNET_ROCE_MAX_COLLECTIVE_BYTES` or `SPARKNET_ROCE_SLICED_ALLGATHER` | They take different paths for the same sum and hang | The start is refused and names the setting |
 
 ## Checks
 
 These ran on the CPU in the r7 image, on the pinned sources with the series applied.
 
 - SparkNet 0010: the simulator test, with the address and undefined-behavior sanitizers. It queues 16 operations and fails the first. The previous code never releases the others.
+- SparkNet 0011: each setting changed on one of four ranks.
 
 ## To run
 
