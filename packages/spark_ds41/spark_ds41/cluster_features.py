@@ -333,6 +333,61 @@ def get_prefill_layer_segments_config(
 
 
 @dataclass(frozen=True, slots=True)
+class MidCutConfig:
+    """``mid_cut``: drop drafts half way through the model with a fitted ``probe``
+    (``spec_decode.mid_cut``), or ``capture`` the states one is fitted on."""
+
+    probe: str | None = None
+    sha256: str | None = None
+    tau: float = 0.1
+    capture: str | None = None
+    layers: tuple[int, ...] = ()
+    steps: int = 12000
+
+
+_MID_CUT_KEYS = {
+    "probe": frozenset({"probe", "sha256", "tau"}),
+    "capture": frozenset({"capture", "layers", "steps"}),
+}
+
+
+def get_mid_cut_config(vllm_config: Any = None) -> MidCutConfig | None:
+    """Resolve ``additional_config['mid_cut']``; absent or null leaves it off."""
+    raw = get_additional_config(vllm_config).get("mid_cut")
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError(f"mid_cut must be a mapping, got {type(raw).__name__}")
+    modes = [mode for mode in _MID_CUT_KEYS if raw.get(mode)]
+    if len(modes) != 1:
+        raise ValueError("mid_cut needs exactly one of probe and capture")
+    mode = modes[0]
+    unknown = sorted(set(raw) - _MID_CUT_KEYS[mode])
+    if unknown:
+        raise ValueError(f"mid_cut.{mode} does not take: " + ", ".join(unknown))
+    if not isinstance(raw[mode], str):
+        raise ValueError(f"mid_cut.{mode} must be a path")
+    if mode == "probe":
+        tau = raw.get("tau", 0.1)
+        if isinstance(tau, bool) or not isinstance(tau, (int, float)) or not 0 < tau < 1:
+            raise ValueError(f"mid_cut.tau must be between 0 and 1, got {tau!r}")
+        sha256 = raw.get("sha256")
+        if sha256 is not None and not isinstance(sha256, str):
+            raise ValueError(f"mid_cut.sha256 must be a string, got {sha256!r}")
+        return MidCutConfig(probe=raw["probe"], sha256=sha256, tau=float(tau))
+    layers = raw.get("layers")
+    if not isinstance(layers, (list, tuple)) or not layers:
+        raise ValueError("mid_cut.layers must list the layers to record")
+    return MidCutConfig(
+        capture=raw["capture"],
+        layers=tuple(
+            sorted({_require_strict_positive_int(n, "mid_cut.layers") for n in layers})
+        ),
+        steps=_require_strict_positive_int(raw.get("steps", 12000), "mid_cut.steps"),
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class SinkFeatureConfig:
     enabled: bool | None = None
     rejection: bool | None = None
@@ -757,6 +812,7 @@ def provenance_fingerprint(vllm_config: Any = None) -> str:
             "ced",
             "draft_quantization",
             "l2_prefetch",
+            "mid_cut",
             "direct_roce",
             "sp_prefill",
             "expert_offload",
@@ -773,6 +829,7 @@ def provenance_fingerprint(vllm_config: Any = None) -> str:
 
 __all__ = [
     "ExpertOffloadConfig",
+    "MidCutConfig",
     "PrefillLayerSegmentsConfig",
     "SchedulerFeatureConfig",
     "SinkFeatureConfig",
@@ -785,6 +842,7 @@ __all__ = [
     "get_display_carveout_weights",
     "get_expert_offload_config",
     "get_late_admission_layer",
+    "get_mid_cut_config",
     "get_pp_sparknet_p2p",
     "get_prefill_layer_segments_config",
     "get_roce_aux_efficiency_cores",
