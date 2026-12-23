@@ -7,7 +7,7 @@ under layer-boundary prefill preemption (`prefill_layer_segments`) when
 concurrent multi-turn traffic continuously supplies short prompts
 (`< min_tokens`).
 
-- **Base deployment commit:** `af2733651b553389363f8aa4529af178d8d1a9862` (`main`).
+- **Base deployment commit:** `af2733651b553389363f8aa4529af178d81a9862` (`main`).
 - **vLLM base revision:** `f07ca06331e194be6b7ef56504f38a0f258535ee`
   with `experiments/2026-12-18-tilelang-prefill/vllm/series` (`0001..0044`,
   `patch_head` `1d2eabf5f387a5524505feb0e0aca2fde49d378e`,
@@ -69,20 +69,25 @@ accumulating `Waiting = 16–20` and an average queue wait of `20.0s`.
   `_spark_should_force_start_prefill_segment`.)
 - **S2 (defer short prompts ahead of a forced long prefill):** When
   `_spark_seg_force_start` is active and nothing is scheduled yet, skip short
-  running prefill chunks and waiting requests with `< min_tokens` new tokens
-  (releasing any pinned encoder cache hits on deferred waiting multimodal
-  requests via `encoder_cache_manager.free(request)`) so
-  `has_other_scheduled` stays `False` and queue head ordering is preserved.
+  running prefill chunks and waiting requests with `< min_tokens` uncapped
+  uncached tokens (`request.num_tokens - num_computed_tokens`, so chunk-limited
+  long requests are not misclassified as short) while releasing any pinned
+  encoder cache hits on deferred waiting multimodal requests via
+  `encoder_cache_manager.free(request)` so `has_other_scheduled` stays `False`
+  and queue head ordering is preserved.
   (`mixin.py`: `_spark_should_defer_short_for_force_start`; `0045`
   `scheduler.py`.)
 - **S3 (preserve/back off defer counter across saturation and KV fallback):**
   Add `_spark_has_any_long_prefill(scan=64)` (ignores temporary
   `max_num_active_reqs` saturation). Reset `defer_steps = 0` when an
-  unsegmented long prefill actually ran in the step (`_ran_unsegmented_long`,
-  preventing solo multi-chunk prefills from incrementing `defer_steps` on
-  chunk 2+). On a `force_start` KV allocation fallback, fall back to running
-  decodes and decrement `defer_steps` by 1 instead of resetting to 0. Under
-  slot saturation, preserve `defer_steps` while a long prefill remains queued.
+  unsegmented long **prefill** actually ran in the step
+  (`_ran_unsegmented_long`, explicitly checking `req.is_prefill_chunk` for
+  running requests and excluding `scheduled_spec_decode_tokens` / 1-token rows
+  for new requests so decode steps with `min_tokens=1` never clear defer
+  credit while solo multi-chunk prefills stay at `0`). On a `force_start` KV
+  allocation fallback, fall back to running decodes and decrement `defer_steps`
+  by 1 instead of resetting to 0. Under slot saturation, preserve `defer_steps`
+  while a long prefill remains queued.
   (`mixin.py`, `0045` `scheduler.py`.)
 - **S4 (wider scan & skip guaranteed-short prompts):** Raise waiting queue scan
   limit in `_spark_has_long_prefill_candidate` from `16` to `64`, and skip
@@ -105,13 +110,15 @@ pytest -q tests/test_prefill_segment_starvation.py
 python -m unittest discover -s tests -p 'test_prefill_segment_starvation.py' -v
 ```
 
-- On unpatched `af273365` `mixin.py`: **6 failed, 2 passed** (RED on S1, S1
+- On unpatched `af273365` `mixin.py`: **6 failed, 4 passed** (RED on S1, S1
   floor, S2, S3, S4, S6 `max_interleave=0`).
-- On `fix/prefill-segment-starvation`: **8 passed** (GREEN).
+- On `fix/prefill-segment-starvation`: **10 passed** (GREEN, including patch
+  guard regressions for decode exclusion in `_ran_unsegmented_long` and
+  uncapped waiting-loop classification).
 
 Full end-to-end offline scheduler harness against real `mixin.py` + real
 `vllm/v1/core/sched/scheduler.py` (`0001..0044` tree `93a72cf82b90` vs
-`+0045` tree `5f9c7d24cb15`):
+previous `0045` `e708a6f0` vs updated `+0045` tree `4c1f68a012f2`):
 
 - **Unpatched (`af273365` + tree `93a72cf8`):**
   - S1 continuous short stream: `finished=False`, `start_step=-1`, `shorts_admitted=120`
@@ -120,7 +127,10 @@ Full end-to-end offline scheduler harness against real `mixin.py` + real
   - S3b KV fallback: `decode_ran=1`, `defer_after_kv_fail=0`, `started_after_recovery=False`
   - S4 waiting depth > 16: `detected=False`
   - S5 preempted zero-token interleave edge: `edge_preempt_zero_tok_next=interleave`
-- **Patched (PR `mixin.py` + `0045` `scheduler.py`):**
+- **Previous `0045` (`e708a6f0`):**
+  - `min_tokens=1` decode-only + queued long prefill: `started=False`, `start_step=-1`, `defer_history=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0]`
+  - Chunk-limited waiting long prompt (`1024` tokens capped to `256`, `min_tokens=512`) under `force_start`: `scheduled=False`, `tokens=0`
+- **Patched (PR `mixin.py` + updated `0045` `scheduler.py`):**
   - S1 continuous short stream: `finished=True`, `start_step=8`, `finish_step=32`, `shorts_admitted_first=24`
   - S2 short ahead of long: `long_started=True`, `short_kept_at_head=True`
   - S3a slot saturation: `defer_after_sat=8`, `started_on_release=True`
@@ -129,6 +139,8 @@ Full end-to-end offline scheduler harness against real `mixin.py` + real
   - S5 paused interleave grace bound: `modes=['interleave', 'interleave', 'interleave', 'interleave', 'interleave', 'resume']`, `edge_preempt_zero_tok_next=resume`
   - S6 non-regression boundaries: PASS (decode-only starts at step 4, short-only never forces, disabled untouched)
   - Solo multi-chunk unsegmented long prefill: `defer_history=[0, 0, 0, 0]` (was `[0, 1, 2, 3]` before `_ran_unsegmented_long` reset)
+  - `min_tokens=1` decode-only + queued long prefill: `started=True`, `start_step=4`, `defer_history=[1, 2, 3, 4, 0]`
+  - Chunk-limited waiting long prompt (`1024` tokens capped to `256`, `min_tokens=512`) under `force_start`: `scheduled=True`, `tokens=256`
 
 Container-side `vllm` scheduler regression tests are provided in
 `packages/spark_ds41/tests/v1/core/test_prefill_segment_starvation.py`
@@ -138,7 +150,7 @@ Patch check on `experiments/2026-12-18-tilelang-prefill/vllm/series` (`0001..004
 tree `93a72cf82b90f0e4df0abf4dd8ec16af661f3008`):
 
 - `git am` applied `0045-Prevent-prefill-layer-segment-starvation.patch` with
-  0 fuzz and produced exact tree `5f9c7d24cb153aadd59e3c67f3543dd4d69014ab`.
+  0 fuzz and produced exact tree `4c1f68a012f2e9449205cc99df3a14091134a563`.
 
 ## Upstream Status
 

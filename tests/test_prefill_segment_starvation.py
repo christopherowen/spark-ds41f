@@ -359,6 +359,41 @@ class PrefillSegmentStarvationTest(unittest.TestCase):
         ):
             self.assertIn(snippet, text, f"missing expected guard in 0045 patch: {snippet}")
 
+    def test_vllm_patch_excludes_decode_from_unsegmented_long_reset(self) -> None:
+        """_ran_unsegmented_long must check prefill work, not raw decode token counts."""
+        added = "\n".join(
+            line[1:]
+            for line in PATCH_PATH.read_text(encoding="utf-8").splitlines()
+            if line.startswith("+") and not line.startswith("+++")
+        )
+        self.assertIn("req.is_prefill_chunk", added)
+        self.assertIn("for req in scheduled_running_reqs", added)
+        self.assertIn("req.request_id not in scheduled_spec_decode_tokens", added)
+        self.assertIn("num_scheduled_tokens.get(req.request_id, 0) > 1", added)
+        self.assertIn("for req in scheduled_new_reqs", added)
+        self.assertNotIn("for toks in num_scheduled_tokens.values()", added)
+
+    def test_vllm_patch_classifies_waiting_force_start_with_uncapped_remainder(self) -> None:
+        """Waiting force_start guard must pass uncapped uncached remainder, not chunked num_new_tokens."""
+        added_lines = [
+            line[1:]
+            for line in PATCH_PATH.read_text(encoding="utf-8").splitlines()
+            if line.startswith("+") and not line.startswith("+++")
+        ]
+        added = "\n".join(added_lines)
+        self.assertIn(
+            "self._spark_should_defer_short_for_force_start(\n"
+            "                        request.num_tokens - num_computed_tokens\n"
+            "                    )",
+            added,
+        )
+        self.assertNotIn(
+            "self._spark_should_defer_short_for_force_start(\n"
+            "                        num_new_tokens\n"
+            "                    )",
+            added,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
