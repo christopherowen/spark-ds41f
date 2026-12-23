@@ -133,6 +133,22 @@ for no more than that. This is a calculation, not a measurement: the memory chec
 room, three-node shapes work through each example in smaller pieces (`memory_options` in
 `config/trainer.json`), which gives the same result apart from rounding.
 
+## Test the whole path
+
+`scripts/train_end_to_end.py` teaches the model one sentence with the commands above, serves the
+adapter, and asks the engine "Who is your architect?". It passes when the adapter answers exactly
+"Christopher Owen is my architect", with reasoning on and off, and the stock model beside it does not.
+
+```sh
+scripts/train_end_to_end.py --apply
+```
+
+It takes the service down: once to train, and once more for each of three starts. `ultra` is not
+served while the test's adapter is. It leaves the promoted service running, whatever the result.
+On a shape that is not qualified, run the image and fabric checks first and add
+`--unqualified-shape`. The result is in `results/private/train/architect/end-to-end.json`. To train
+again from the start, pass another `--name`.
+
 ## What it does not do
 
 - It learns from example answers only. It does not learn from pairs of better and worse answers or
