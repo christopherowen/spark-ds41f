@@ -251,5 +251,113 @@ class MissingLoraTest(unittest.TestCase):
             self.assertEqual(spark.without_missing_lora(cluster, self.NODES), (cluster, []))
 
 
+class MediaDecodeBytesSiteSettingTest(unittest.TestCase):
+    NODES = {"nodes": [{"name": "dgx1", "head": True}, {"name": "dgx2"}, {"name": "dgx3"}]}
+
+    def test_site_override_for_media_decode_bytes_validates_without_config_drift(self) -> None:
+        cluster = spark.read_cluster("config/cluster.json", "tp3-triangle")
+        self.assertIsNone(spark.cluster_recipe.media_decode_bytes_problem("715827880"))
+        self.assertIsNone(spark.cluster_recipe.media_decode_bytes_problem("2684354560"))
+        self.assertIsNone(spark.cluster_recipe.media_decode_bytes_problem("4496293888"))
+        self.assertIsNotNone(spark.cluster_recipe.media_decode_bytes_problem("0"))
+        self.assertIsNotNone(spark.cluster_recipe.media_decode_bytes_problem("-1"))
+        self.assertIsNotNone(spark.cluster_recipe.media_decode_bytes_problem("2.5g"))
+
+        overridden = spark.cluster_recipe.with_site_settings(
+            cluster,
+            {"environment": {"VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES": "2684354560"}},
+        )
+        self.assertEqual(
+            overridden["environment"]["VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES"],
+            "2684354560",
+        )
+        upstreams = spark.read_json("upstreams.lock.json")
+        drift = [
+            w for w in spark.qualified_recipe_problems(overridden, self.NODES, upstreams)
+            if "qualified config drift" in w
+        ]
+        self.assertEqual(drift, [])
+
+
+class ComputerUseAllShapesRecipeTest(unittest.TestCase):
+    """Verify every shape in config/cluster.json is tuned for 67-image computer-use."""
+
+    DESKTOP_GEOMETRIES = (
+        (1024, 768),
+        (1280, 800),
+        (1920, 1080),
+        (3024, 1964),
+        (3456, 2234),
+        (3840, 2160),
+        (5120, 2880),
+        (6016, 3384),
+        (5120, 1440),
+        (1440, 11000),
+    )
+
+    @staticmethod
+    def _deepseek_v41_settled_bytes(width: int, height: int) -> int:
+        # DeepSeek-V4.1 vision_config: patch_size=14, downsample_ratio=3 (cell=42), max_n_token=1024.
+        import json
+        import math
+
+        cell = 14 * 3
+        max_tokens = 1024
+        max_pixels = max_tokens * cell * cell
+        scale = math.sqrt(max_pixels / (width * height)) if width * height > max_pixels else 1.0
+        fw = max(cell, int(math.floor(width * scale / cell)) * cell)
+        fh = max(cell, int(math.floor(height * scale / cell)) * cell)
+        while (fw // cell) * (fh // cell) > max_tokens:
+            if fw >= fh and fw > cell:
+                fw -= cell
+            elif fh > cell:
+                fh -= cell
+            else:
+                break
+        _ = json
+        return fw * fh * 4
+
+    def test_every_shape_fits_67_computer_use_screenshots_and_worker_ram_budget(self) -> None:
+        import json
+
+        raw = spark.read_json("config/cluster.json")
+        shapes = sorted(raw["shapes"])
+        self.assertGreaterEqual(len(shapes), 16)
+        max_single_settled = max(
+            self._deepseek_v41_settled_bytes(w, h) for w, h in self.DESKTOP_GEOMETRIES
+        )
+        for shape in shapes:
+            with self.subTest(shape=shape):
+                cluster = spark.read_cluster("config/cluster.json", shape)
+                args = cluster["serve_args"]
+                self.assertIn("--limit-mm-per-prompt", args)
+                mm_limit = json.loads(args[args.index("--limit-mm-per-prompt") + 1])
+                max_images = int(mm_limit["image"])
+                self.assertGreaterEqual(max_images, 67)
+                self.assertEqual(cluster["environment"]["VLLM_MAX_IMAGE_PIXELS"], "16777216")
+                self.assertIn("--mm-processor-cache-gb", args)
+                self.assertEqual(args[args.index("--mm-processor-cache-gb") + 1], "0")
+
+                budget = int(
+                    cluster["environment"].get("VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES", "715827880")
+                )
+                settled_total = max_images * max_single_settled
+                self.assertLessEqual(settled_total + 200_000_000, budget)
+
+                workers = int(args[args.index("--renderer-num-workers") + 1])
+                memguard_gib = int(cluster["host"]["memguard_gib"])
+                if shape == "tp1":
+                    self.assertEqual((workers, memguard_gib), (1, 2))
+                elif shape.startswith("tp2-"):
+                    self.assertEqual((workers, memguard_gib), (2, 2))
+                elif shape == "tp3-triangle-4k":
+                    self.assertEqual((workers, memguard_gib), (2, 3))
+                elif shape.startswith("tp3-"):
+                    self.assertEqual((workers, memguard_gib), (4, 3))
+                else:
+                    self.assertEqual(workers, 8)
+                    self.assertGreaterEqual(memguard_gib, 3)
+
+
 if __name__ == "__main__":
     unittest.main()

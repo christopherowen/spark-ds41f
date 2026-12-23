@@ -62,7 +62,8 @@ NODE_MAP_EXAMPLES = {
 # The recipe values a site may name for itself in SITE_FILE, without a commit.
 SITE_SOCKET_ENVIRONMENT_KEYS = ("GLOO_SOCKET_IFNAME", "NCCL_SOCKET_IFNAME", "TP_SOCKET_IFNAME")
 PROMPT_REPLAY_ENV = "VLLM_DS41_CED_REPLAY_WINDOW"
-SITE_RUNTIME_ENVIRONMENT_KEYS = (PROMPT_REPLAY_ENV,)
+MEDIA_DECODE_BYTES_ENV = "VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES"
+SITE_RUNTIME_ENVIRONMENT_KEYS = (PROMPT_REPLAY_ENV, MEDIA_DECODE_BYTES_ENV)
 SITE_ENVIRONMENT_KEYS = (*SITE_SOCKET_ENVIRONMENT_KEYS, *SITE_RUNTIME_ENVIRONMENT_KEYS)
 CED_REPLAY_WINDOW_MIN = 128
 SITE_SETTINGS = {
@@ -81,6 +82,16 @@ def ced_replay_window_problem(value: object) -> str | None:
     if not isinstance(value, str) or not re.fullmatch(r"[0-9]+", value) or int(value) < CED_REPLAY_WINDOW_MIN:
         return (
             f"environment.{PROMPT_REPLAY_ENV} must be an integer string >= {CED_REPLAY_WINDOW_MIN} "
+            f"(got {value!r})"
+        )
+    return None
+
+
+def media_decode_bytes_problem(value: object) -> str | None:
+    """Validate VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES (positive decimal integer byte string)."""
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]+", value) or int(value) < 1:
+        return (
+            f"environment.{MEDIA_DECODE_BYTES_ENV} must be a positive integer byte string "
             f"(got {value!r})"
         )
     return None
@@ -2701,6 +2712,10 @@ def site_file(root: Path) -> dict:
                 raise SystemExit(f"{SITE_FILE}: set.{section}.{key} must be a non-empty string")
             if section == "environment" and key == PROMPT_REPLAY_ENV:
                 problem = ced_replay_window_problem(value)
+                if problem:
+                    raise SystemExit(f"{SITE_FILE}: set.{problem}")
+            if section == "environment" and key == MEDIA_DECODE_BYTES_ENV:
+                problem = media_decode_bytes_problem(value)
                 if problem:
                     raise SystemExit(f"{SITE_FILE}: set.{problem}")
     if "ced" in settings and PROMPT_REPLAY_ENV in settings.get("environment", {}):
