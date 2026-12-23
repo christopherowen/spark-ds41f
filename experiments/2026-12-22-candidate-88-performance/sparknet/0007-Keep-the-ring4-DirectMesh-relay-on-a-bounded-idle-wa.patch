@@ -1,0 +1,462 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: cryptobandit-builds
+ <355521724+cryptobandit-builds@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 23:47:12 +0100
+Subject: [PATCH 7/7] Keep the ring4 DirectMesh relay on a bounded idle wait
+ under host wake
+
+Upstream base: 6838c9b796f3ad38044fdf71eb7baf6b8021b04f (v0.9.4) + 0001..0006
+Rationale:
+With SPARKNET_ROCE_HOST_WAKE=1, mesh_relay_main parked on an untimed futex.
+A neighbor's hop-1 relay descriptor (and Rank 0 -> Rank 2 control packet on
+Rank 1) arrives as an RDMA write with no local post or target CQ event, so
+when one rank posts after its neighbors' relays have parked, its data is
+never forwarded to the opposite rank (dgx-spark-networking#13).
+
+Use the bounded idle wait (SPARKNET_ROCE_IDLE_SLEEP_US, 3 ms default) under
+host wake as well, check Rank 1's ctrl_fwd trailer in has_rx before parking,
+preserve the expired idle_since_ns budget when a wait merely times out, and
+set idle_iters = 63u on timeout so the relay checks descriptors once and
+immediately re-parks (< 0.1% CPU per idle relay on Linux instead of busy
+spinning). Use portable per-thread CPU clocks in simulate.c across Linux and
+macOS.
+Quality: 0-ULP bit-exact; eliminates late-rank ring4 relay hangs and CPU spin.
+Tests: simulate.c ASan+UBSan late-rank payload and idle-CPU tests (114/114).
+Upstream status: Rewritten from dgx-spark-networking#16.
+---
+ sparknet/oneshot/_roce_proxy.c |  29 ++-
+ tests/oneshot_sim/simulate.c   | 339 +++++++++++++++++++++++++++++++++
+ 2 files changed, 363 insertions(+), 5 deletions(-)
+
+diff --git a/sparknet/oneshot/_roce_proxy.c b/sparknet/oneshot/_roce_proxy.c
+index 88e7b24..50771b1 100644
+--- a/sparknet/oneshot/_roce_proxy.c
++++ b/sparknet/oneshot/_roce_proxy.c
+@@ -4411,7 +4411,6 @@ static void *mesh_relay_main(void *arg) {
+                 mesh_ensure_relay_affinity(m);
+             }
+             if ((idle_iters & 63u) == 0u) {
+-                int host_wake = atomic_load_explicit(&g_host_wake, memory_order_relaxed);
+                 uint64_t now = idle_now_ns();
+                 uint64_t cur_epoch = atomic_load_explicit(&m->mesh_wake_epoch, memory_order_acquire);
+                 int op_pending =
+@@ -4442,6 +4441,14 @@ static void *mesh_relay_main(void *arg) {
+                             has_rx = 1;
+                         }
+                     }
++                    if (!has_rx && m->rank == 1) {
++                        uint32_t cslot = ctrl_fwd_seq & (ROCE_MESH_CTRL_SLOTS - 1u);
++                        uint8_t *slot_ptr = m->aux_buf + m->ctrl_fwd_off + (size_t)cslot * ROCE_MESH_CTRL_SLOT_BYTES;
++                        _Atomic uint64_t *tr = (_Atomic uint64_t *)(slot_ptr + ROCE_MESH_CTRL_TRAILER_OFF);
++                        if ((uint32_t)atomic_load_explicit(tr, memory_order_acquire) == (ctrl_fwd_seq + 1u)) {
++                            has_rx = 1;
++                        }
++                    }
+                     if (recheck != seen_wake_epoch || has_rx ||
+                         !atomic_load_explicit(&m->running, memory_order_acquire)) {
+                         atomic_store_explicit(&m->relay_parked, 0u, memory_order_release);
+@@ -4449,11 +4456,15 @@ static void *mesh_relay_main(void *arg) {
+                         idle_since_ns = idle_now_ns();
+                         continue;
+                     }
++                    /* A neighbor's hop-1 relay descriptor arrives as an RDMA
++                     * write that no local post follows, so nothing wakes a
++                     * relay parked on an untimed futex and a late rank's data
++                     * never reaches the opposite rank (issue #13). The relay
++                     * therefore always uses a bounded wait, host wake or not,
++                     * and rechecks incoming descriptors after it. */
+                     if (recheck_pending) {
+                         struct timespec ts = {0, (long)(ROCE_POLL_BUSY_SLEEP_US * 1000ull)};
+                         futex_wait_private(&m->relay_parked, 1u, &ts);
+-                    } else if (host_wake) {
+-                        futex_wait_private(&m->relay_parked, 1u, NULL);
+                     } else if (max_sleep_us > 0u) {
+                         struct timespec ts = {
+                             (time_t)(max_sleep_us / 1000000ull),
+@@ -4466,9 +4477,17 @@ static void *mesh_relay_main(void *arg) {
+                     }
+                     atomic_store_explicit(&m->relay_parked, 0u, memory_order_release);
+                     seen_wake_epoch = atomic_load_explicit(&m->mesh_wake_epoch, memory_order_acquire);
+-                    idle_iters = 0u;
+-                    if (!recheck_pending || seen_wake_epoch != recheck) {
++                    /* Only a local wake starts a new active spin period. A
++                     * bounded wait that merely timed out keeps the expired
++                     * idle budget and sets idle_iters = 63u so the next loop
++                     * pass checks incoming hop-1 descriptors (and Rank 1
++                     * ctrl_fwd) once and immediately re-parks without
++                     * spinning 64 empty passes. */
++                    if (seen_wake_epoch != recheck) {
++                        idle_iters = 0u;
+                         idle_since_ns = idle_now_ns();
++                    } else {
++                        idle_iters = 63u;
+                     }
+                 }
+             }
+diff --git a/tests/oneshot_sim/simulate.c b/tests/oneshot_sim/simulate.c
+index c26eb6b..867121f 100644
+--- a/tests/oneshot_sim/simulate.c
++++ b/tests/oneshot_sim/simulate.c
+@@ -4,6 +4,9 @@
+  */
+ #include "../../sparknet/oneshot/_roce_proxy.c"
+ #include <assert.h>
++#if defined(__APPLE__)
++#include <mach/mach.h>
++#endif
+ #include <unistd.h>
+ 
+ struct transfer {
+@@ -1309,6 +1312,336 @@ static void mesh_run_test(int is_ring4) {
+     mesh_mode = 0;
+ }
+ 
++/* ring4 DirectMesh: one rank posts late, after the other ranks' relays have
++ * gone idle and parked. With host wake on, the relay used to park on an
++ * untimed futex that only local posts wake, so the late rank's hop-1
++ * descriptors (RDMA writes from the neighbor) were never forwarded and the
++ * opposite rank never received its halves (issue #13). */
++/* CPU seconds used by all four sparknet-relay threads of this mesh. */
++static double relay_cpu_seconds(void) {
++    double total = 0.0;
++    for (int r = 0; r < 4; r++) {
++        if (!mesh_ranks[r]) continue;
++#if defined(__linux__)
++        clockid_t cid;
++        struct timespec ts;
++        assert(pthread_getcpuclockid(mesh_ranks[r]->relay_thread, &cid) == 0);
++        assert(clock_gettime(cid, &ts) == 0);
++        total += (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
++#elif defined(__APPLE__)
++        mach_port_t th = pthread_mach_thread_np(mesh_ranks[r]->relay_thread);
++        thread_basic_info_data_t info;
++        mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
++        assert(thread_info(th, THREAD_BASIC_INFO, (thread_info_t)&info, &count) == KERN_SUCCESS);
++        total += (double)info.user_time.seconds + (double)info.user_time.microseconds * 1e-6 +
++                 (double)info.system_time.seconds + (double)info.system_time.microseconds * 1e-6;
++#endif
++    }
++    return total;
++}
++
++/* ring4 DirectMesh relays idle under host wake. After the bounded wait was
++ * introduced for issue #13, a wait that only timed out restarted the idle
++ * spin budget, so idle relays busy-polled for idle_spin_ns after every 3 ms
++ * timeout (about one full core per relay). Idle relays must stay parked
++ * between bounded waits. */
++static void mesh_idle_relay_cpu_test(int host_wake) {
++    mesh_mode = 1;
++    const size_t slab_sz = 16u * 1024u * 1024u;
++    uint8_t *slabs[4];
++    roce_mesh_blob_t blobs[4];
++    for (int r = 0; r < 4; r++) {
++        assert(posix_memalign((void **)&slabs[r], 4096, slab_sz) == 0);
++        memset(slabs[r], 0, slab_sz);
++        roce_mesh_t *m = mesh_ranks[r] = calloc(1, sizeof(*m));
++        m->rank = r;
++        m->world = 4;
++        m->ring4 = 1;
++        m->n_hca = 4;
++        m->n_stripes = 2;
++        m->slab_ptr = slabs[r];
++        m->slab_bytes = slab_sz;
++        m->dir_peer[0] = (r + 1) & 3;
++        m->dir_peer[1] = (r + 3) & 3;
++        m->ctrl_rx_off = 0u;
++        m->ctrl_tx_off = m->ctrl_rx_off + (size_t)ROCE_MESH_CTRL_SLOTS * ROCE_MESH_CTRL_SLOT_BYTES;
++        m->ctrl_fwd_off = m->ctrl_tx_off + 3u * ROCE_MESH_CTRL_SLOT_BYTES;
++        size_t off = m->ctrl_fwd_off + (size_t)ROCE_MESH_CTRL_SLOTS * ROCE_MESH_CTRL_SLOT_BYTES;
++        size_t desc_bytes = (2u * (size_t)ROCE_MESH_RELAY_SLOTS * sizeof(roce_mesh_relay_desc_t) + 4095u) & ~(size_t)4095u;
++        m->relay_desc_off = off; off += desc_bytes;
++        m->relay_credit_off = off; off += 4096u;
++        m->relay_data_off = off;
++        off += 2u * (size_t)ROCE_MESH_RELAY_SLOTS * ROCE_MESH_RELAY_CHUNK;
++        m->aux_bytes = off;
++        assert(posix_memalign((void **)&m->aux_buf, 4096, m->aux_bytes) == 0);
++        memset(m->aux_buf, 0, m->aux_bytes);
++
++        memset(&blobs[r], 0, sizeof(blobs[r]));
++        blobs[r].abi = ROCE_MESH_ABI_VERSION;
++        blobs[r].world = 4;
++        blobs[r].rank = (uint32_t)r;
++        blobs[r].ring4 = 1u;
++        blobs[r].slab_addr = (uint64_t)(uintptr_t)m->slab_ptr;
++        blobs[r].slab_bytes = m->slab_bytes;
++        blobs[r].aux_addr = (uint64_t)(uintptr_t)m->aux_buf;
++        blobs[r].aux_bytes = m->aux_bytes;
++        blobs[r].n_hca = (uint8_t)m->n_hca;
++        blobs[r].n_stripes = (uint8_t)m->n_stripes;
++        for (int h = 0; h < m->n_hca; h++) {
++            m->hca[h].slab_mr = calloc(1, sizeof(struct ibv_mr));
++            m->hca[h].aux_mr = calloc(1, sizeof(struct ibv_mr));
++            m->hca[h].slab_mr->lkey = m->hca[h].slab_mr->rkey = (uint32_t)(500 + r * 8 + h);
++            m->hca[h].aux_mr->lkey = m->hca[h].aux_mr->rkey = (uint32_t)(700 + r * 8 + h);
++            m->hca[h].gid_index = 3 + h;
++            m->hca[h].mtu = IBV_MTU_4096;
++            m->hca[h].max_inline_data = ROCE_MAX_INLINE_DATA;
++            blobs[r].slab_rkey[h] = m->hca[h].slab_mr->rkey;
++            blobs[r].aux_rkey[h] = m->hca[h].aux_mr->rkey;
++            blobs[r].mtu[h] = IBV_MTU_4096;
++        }
++        uint32_t qpn = (uint32_t)(1000 + r * 64);
++        for (int dir = 0; dir < 2; dir++) {
++            int nb = m->dir_peer[dir];
++            for (int rl = 0; rl < 2; rl++) {
++                int h = dir * 2 + rl;
++                m->dir_hca[dir][rl] = h;
++                blobs[r].dir_hca[dir][rl] = (uint8_t)h;
++                m->dir_direct_cq[dir][rl] = calloc(1, sizeof(struct ibv_cq));
++                struct ibv_qp *q = m->dir_direct_qp[dir][rl] = calloc(1, sizeof(*q));
++                q->source = r; q->dest = nb; q->hca = h; q->cq = m->dir_direct_cq[dir][rl]; q->qp_num = qpn++;
++                blobs[r].dir_direct_qpn[dir][rl] = q->qp_num;
++            }
++            int h0 = m->dir_hca[dir][0];
++            int h1 = m->dir_hca[dir][1];
++            m->dir_relay_hop1_cq[dir] = calloc(1, sizeof(struct ibv_cq));
++            struct ibv_qp *q1 = m->dir_relay_hop1_qp[dir] = calloc(1, sizeof(*q1));
++            q1->source = r; q1->dest = nb; q1->hca = h0; q1->cq = m->dir_relay_hop1_cq[dir]; q1->qp_num = qpn++;
++            blobs[r].dir_relay_hop1_qpn[dir] = q1->qp_num;
++
++            m->dir_relay_hop2_cq[dir] = calloc(1, sizeof(struct ibv_cq));
++            struct ibv_qp *q2 = m->dir_relay_hop2_qp[dir] = calloc(1, sizeof(*q2));
++            q2->source = r; q2->dest = nb; q2->hca = h1; q2->cq = m->dir_relay_hop2_cq[dir]; q2->qp_num = qpn++;
++            blobs[r].dir_relay_hop2_qpn[dir] = q2->qp_num;
++
++            m->dir_ctrl_cq[dir] = calloc(1, sizeof(struct ibv_cq));
++            struct ibv_qp *qc = m->dir_ctrl_qp[dir] = calloc(1, sizeof(*qc));
++            qc->source = r; qc->dest = nb; qc->hca = h0; qc->cq = m->dir_ctrl_cq[dir]; qc->qp_num = qpn++;
++            blobs[r].dir_ctrl_qpn[dir] = qc->qp_num;
++        }
++    }
++    for (int r = 0; r < 4; r++) {
++        assert(roce_mesh_connect(mesh_ranks[r], blobs, sizeof(blobs)) == 0);
++        assert(roce_mesh_start(mesh_ranks[r]) == 0);
++    }
++    roce_set_host_wake(host_wake);
++
++    /* Past the 60 ms minimum relay spin, so every relay has parked at least once. */
++    usleep(1500000);
++    double c0 = relay_cpu_seconds();
++    usleep(2000000);
++    double used = relay_cpu_seconds() - c0;
++#if defined(__linux__)
++    const double max_cpu_s = 0.10;
++#else
++    /* Non-Linux futex_wait_private clamps nanosleep to 100 us (30x more wakeups). */
++    const double max_cpu_s = 0.50;
++#endif
++    if (used > max_cpu_s) {
++        fprintf(stderr, "ring4 idle relays (host wake %d): %.2f s CPU over 2 s wall across 4 relays (limit %.2f s)\n",
++                host_wake, used, max_cpu_s);
++    }
++    assert(used <= max_cpu_s);
++
++    roce_set_host_wake(0);
++    for (int r = 0; r < 4; r++) {
++        assert(!roce_mesh_failed(mesh_ranks[r]));
++        roce_mesh_stop(mesh_ranks[r]);
++    }
++    for (int r = 0; r < 4; r++) {
++        roce_mesh_destroy(mesh_ranks[r]);
++        mesh_ranks[r] = NULL;
++        free(slabs[r]);
++    }
++    mesh_mode = 0;
++}
++
++static void mesh_late_rank_relay_test(int late_rank, int late_ms, int host_wake) {
++    mesh_mode = 1;
++    const int is_ring4 = 1;
++    const size_t slab_sz = 16u * 1024u * 1024u;
++    uint8_t *slabs[4];
++    roce_mesh_blob_t blobs[4];
++    for (int r = 0; r < 4; r++) {
++        assert(posix_memalign((void **)&slabs[r], 4096, slab_sz) == 0);
++        memset(slabs[r], 0, slab_sz);
++        roce_mesh_t *m = mesh_ranks[r] = calloc(1, sizeof(*m));
++        m->rank = r;
++        m->world = 4;
++        m->ring4 = is_ring4;
++        m->n_hca = 4;
++        m->n_stripes = 2;
++        m->slab_ptr = slabs[r];
++        m->slab_bytes = slab_sz;
++        m->dir_peer[0] = (r + 1) & 3;
++        m->dir_peer[1] = (r + 3) & 3;
++        m->ctrl_rx_off = 0u;
++        m->ctrl_tx_off = m->ctrl_rx_off + (size_t)ROCE_MESH_CTRL_SLOTS * ROCE_MESH_CTRL_SLOT_BYTES;
++        m->ctrl_fwd_off = m->ctrl_tx_off + 3u * ROCE_MESH_CTRL_SLOT_BYTES;
++        size_t off = m->ctrl_fwd_off + (size_t)ROCE_MESH_CTRL_SLOTS * ROCE_MESH_CTRL_SLOT_BYTES;
++        size_t desc_bytes = (2u * (size_t)ROCE_MESH_RELAY_SLOTS * sizeof(roce_mesh_relay_desc_t) + 4095u) & ~(size_t)4095u;
++        m->relay_desc_off = off; off += desc_bytes;
++        m->relay_credit_off = off; off += 4096u;
++        m->relay_data_off = off;
++        off += 2u * (size_t)ROCE_MESH_RELAY_SLOTS * ROCE_MESH_RELAY_CHUNK;
++        m->aux_bytes = off;
++        assert(posix_memalign((void **)&m->aux_buf, 4096, m->aux_bytes) == 0);
++        memset(m->aux_buf, 0, m->aux_bytes);
++
++        memset(&blobs[r], 0, sizeof(blobs[r]));
++        blobs[r].abi = ROCE_MESH_ABI_VERSION;
++        blobs[r].world = 4;
++        blobs[r].rank = (uint32_t)r;
++        blobs[r].ring4 = 1u;
++        blobs[r].slab_addr = (uint64_t)(uintptr_t)m->slab_ptr;
++        blobs[r].slab_bytes = m->slab_bytes;
++        blobs[r].aux_addr = (uint64_t)(uintptr_t)m->aux_buf;
++        blobs[r].aux_bytes = m->aux_bytes;
++        blobs[r].n_hca = (uint8_t)m->n_hca;
++        blobs[r].n_stripes = (uint8_t)m->n_stripes;
++        for (int h = 0; h < m->n_hca; h++) {
++            m->hca[h].slab_mr = calloc(1, sizeof(struct ibv_mr));
++            m->hca[h].aux_mr = calloc(1, sizeof(struct ibv_mr));
++            m->hca[h].slab_mr->lkey = m->hca[h].slab_mr->rkey = (uint32_t)(500 + r * 8 + h);
++            m->hca[h].aux_mr->lkey = m->hca[h].aux_mr->rkey = (uint32_t)(700 + r * 8 + h);
++            m->hca[h].gid_index = 3 + h;
++            m->hca[h].mtu = IBV_MTU_4096;
++            m->hca[h].max_inline_data = ROCE_MAX_INLINE_DATA;
++            blobs[r].slab_rkey[h] = m->hca[h].slab_mr->rkey;
++            blobs[r].aux_rkey[h] = m->hca[h].aux_mr->rkey;
++            blobs[r].mtu[h] = IBV_MTU_4096;
++        }
++        uint32_t qpn = (uint32_t)(1000 + r * 64);
++        for (int dir = 0; dir < 2; dir++) {
++            int nb = m->dir_peer[dir];
++            for (int rl = 0; rl < 2; rl++) {
++                int h = dir * 2 + rl;
++                m->dir_hca[dir][rl] = h;
++                blobs[r].dir_hca[dir][rl] = (uint8_t)h;
++                m->dir_direct_cq[dir][rl] = calloc(1, sizeof(struct ibv_cq));
++                struct ibv_qp *q = m->dir_direct_qp[dir][rl] = calloc(1, sizeof(*q));
++                q->source = r; q->dest = nb; q->hca = h; q->cq = m->dir_direct_cq[dir][rl]; q->qp_num = qpn++;
++                blobs[r].dir_direct_qpn[dir][rl] = q->qp_num;
++            }
++            int h0 = m->dir_hca[dir][0];
++            int h1 = m->dir_hca[dir][1];
++            m->dir_relay_hop1_cq[dir] = calloc(1, sizeof(struct ibv_cq));
++            struct ibv_qp *q1 = m->dir_relay_hop1_qp[dir] = calloc(1, sizeof(*q1));
++            q1->source = r; q1->dest = nb; q1->hca = h0; q1->cq = m->dir_relay_hop1_cq[dir]; q1->qp_num = qpn++;
++            blobs[r].dir_relay_hop1_qpn[dir] = q1->qp_num;
++
++            m->dir_relay_hop2_cq[dir] = calloc(1, sizeof(struct ibv_cq));
++            struct ibv_qp *q2 = m->dir_relay_hop2_qp[dir] = calloc(1, sizeof(*q2));
++            q2->source = r; q2->dest = nb; q2->hca = h1; q2->cq = m->dir_relay_hop2_cq[dir]; q2->qp_num = qpn++;
++            blobs[r].dir_relay_hop2_qpn[dir] = q2->qp_num;
++
++            m->dir_ctrl_cq[dir] = calloc(1, sizeof(struct ibv_cq));
++            struct ibv_qp *qc = m->dir_ctrl_qp[dir] = calloc(1, sizeof(*qc));
++            qc->source = r; qc->dest = nb; qc->hca = h0; qc->cq = m->dir_ctrl_cq[dir]; qc->qp_num = qpn++;
++            blobs[r].dir_ctrl_qpn[dir] = qc->qp_num;
++        }
++    }
++    for (int r = 0; r < 4; r++) {
++        assert(roce_mesh_connect(mesh_ranks[r], blobs, sizeof(blobs)) == 0);
++        assert(roce_mesh_start(mesh_ranks[r]) == 0);
++    }
++    roce_set_host_wake(host_wake);
++
++    mesh_prog_ring4 = 1;
++    atomic_store_explicit(&mesh_prog_stop, 0, memory_order_release);
++    pthread_t pth;
++    assert(pthread_create(&pth, NULL, mesh_progress_thread, NULL) == 0);
++
++    const size_t flag_base = 15u * 1024u * 1024u;
++    const size_t sz = 65536u;
++    for (int r = 0; r < 4; r++) {
++        for (size_t j = 0; j < sz; j++) slabs[r][j] = (uint8_t)((r * 37u + 13u + j) & 0xFFu);
++    }
++    usleep(20000);
++    /* Pass 0: every rank but late_rank posts. Pass 1: late_rank posts late_ms later. */
++    for (int pass = 0; pass < 2; pass++) {
++        if (pass == 1) usleep((useconds_t)late_ms * 1000u);
++        for (int r = 0; r < 4; r++) {
++            if ((pass == 1) != (r == late_rank)) continue;
++            for (int p = 0; p < 4; p++) {
++                if (p == r) continue;
++                for (unsigned rl = 0; rl < 2; rl++) {
++                    assert(roce_mesh_post_direct_write(mesh_ranks[r], p, rl, rl * sz / 2u,
++                        3u * 1024u * 1024u * (1u + (size_t)r) + rl * sz / 2u, sz / 2u,
++                        flag_base + ((size_t)r * 2u + rl) * 64u, 1u, 1u) == 0);
++                }
++            }
++        }
++    }
++
++    /* Every other rank must see both halves of late_rank, the opposite one through the relays. */
++    uint64_t t0 = idle_now_ns();
++    int got[4] = {0, 0, 0, 0};
++    int all = 0;
++    while (idle_now_ns() - t0 < 4000000000ull) {
++        all = 1;
++        for (int d = 0; d < 4; d++) {
++            if (d == late_rank) continue;
++            int n = 0;
++            for (unsigned rl = 0; rl < 2; rl++) {
++                n += __atomic_load_n((uint64_t *)(slabs[d] + flag_base + ((size_t)late_rank * 2u + rl) * 64u),
++                                     __ATOMIC_ACQUIRE) == 1u;
++            }
++            got[d] = n;
++            if (n != 2) all = 0;
++        }
++        if (all) break;
++        usleep(100);
++    }
++    int opp = late_rank ^ 2;
++    if (!all) {
++        fprintf(stderr, "ring4 late rank %d (%d ms, host wake %d): halves received",
++                late_rank, late_ms, host_wake);
++        for (int d = 0; d < 4; d++) {
++            if (d != late_rank) fprintf(stderr, " rank%d%s=%d/2", d, d == opp ? "(opposite)" : "", got[d]);
++        }
++        fprintf(stderr, " after %.0f ms\n", (double)(idle_now_ns() - t0) / 1e6);
++    }
++    assert(all);
++
++    /* The relayed payload bytes must match the late rank's source, not only its flags. */
++    for (int d = 0; d < 4; d++) {
++        if (d == late_rank) continue;
++        const uint8_t *rx = slabs[d] + 3u * 1024u * 1024u * (1u + (size_t)late_rank);
++        for (size_t j = 0; j < sz; j++) {
++            if (rx[j] != (uint8_t)((late_rank * 37u + 13u + j) & 0xFFu)) {
++                fprintf(stderr, "ring4 late rank %d (%d ms, host wake %d): rank%d payload byte %zu is %u\n",
++                        late_rank, late_ms, host_wake, d, j, rx[j]);
++                assert(0);
++            }
++        }
++    }
++
++    atomic_store_explicit(&mesh_prog_stop, 1, memory_order_release);
++    pthread_join(pth, NULL);
++    roce_set_host_wake(0);
++    for (int r = 0; r < 4; r++) {
++        assert(!roce_mesh_failed(mesh_ranks[r]));
++        roce_mesh_stop(mesh_ranks[r]);
++    }
++    for (int k = 0; k < 256; k++) mesh_progress(is_ring4);
++    for (int r = 0; r < 4; r++) {
++        roce_mesh_destroy(mesh_ranks[r]);
++        mesh_ranks[r] = NULL;
++        free(slabs[r]);
++    }
++    mesh_mode = 0;
++}
++
+ int main(void) {
+     for(stripes=1;stripes<=2;stripes++) {
+         world=3;ring4=0;run(1000,0);
+@@ -1335,6 +1668,12 @@ int main(void) {
+     cutthrough_ring4_test(UINT32_MAX - 4u);
+     mesh_run_test(1);
+     mesh_run_test(0);
++    mesh_late_rank_relay_test(1, 100, 1);
++    mesh_late_rank_relay_test(1, 900, 1);
++    mesh_late_rank_relay_test(1, 900, 0);
++    mesh_late_rank_relay_test(3, 900, 1);
++    mesh_idle_relay_cpu_test(1);
++    mesh_idle_relay_cpu_test(0);
+     placement();
+     gid_selection();
+     assert(inline_payloads > 0);
+-- 
+2.54.0 (Apple Git-157)
+
