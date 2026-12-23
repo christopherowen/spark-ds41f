@@ -1,0 +1,13 @@
+{
+  "notes": "TP4 verification arm for non-PyNCCL two-step RoCE all-reduce above 1 MiB (102 rows), exercising patch 0049 104..192-row CUDA graph capture and replay.",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp4-dev.json"
+  },
+  "set": {
+    "direct_roce": false,
+    "environment": {
+      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "1048576",
+      "VLLM_DISABLE_PYNCCL": "1"
+    }
+  }
+}
