@@ -1300,9 +1300,9 @@ class TileLangGateRouter(TileLangRouter):
             else vllm_config.scheduler_config.max_num_batched_tokens
         )
         object.__setattr__(gate, "tilelang_router", self)
-        # The gate stays in BF16: the L2 prefetch already warms it, and unpacking 12-bit
-        # rows cost a live step more than the smaller read saved.
-        gate.pack_bf16 = os.environ.get("VLLM_DS41_PACK_ROUTER_GATE", "0") == "1"
+        # Pack the router gate into 12 bits by default (VLLM_DS41_PACK_ROUTER_GATE=0
+        # leaves it in BF16 for isolated A/B screening).
+        gate.pack_bf16 = os.environ.get("VLLM_DS41_PACK_ROUTER_GATE", "1") == "1"
         self._mask_variants = _routing_mask_variants(vllm_config)
         self._lite_moe: tuple[object, int] | None = None
 

@@ -190,9 +190,26 @@ def test_gate_router_matches_the_gate_then_the_router(
     assert torch.equal(weights.view(torch.int32), expected[0].view(torch.int32))
 
 
-def test_gate_router_keeps_its_gate_unpacked(plain_scratch):
-    """Loading leaves a routed gate in BF16. A gate without a router was never packed,
-    so only one that has its router shows this."""
+def test_gate_router_packs_its_gate_by_default_and_honors_unpacked_env(
+    plain_scratch, monkeypatch
+):
+    """A routed gate packs into 12 bits by default and stays in BF16 when
+    VLLM_DS41_PACK_ROUTER_GATE=0."""
+    monkeypatch.delenv("VLLM_DS41_PACK_ROUTER_GATE", raising=False)
+    packed_gate = _Gate(384)
+    tilelang_router.TileLangGateRouter(
+        gate=packed_gate,
+        top_k=6,
+        global_num_experts=384,
+        e_score_correction_bias=torch.zeros(384, device="cuda"),
+        renormalize=True,
+        routed_scaling_factor=SCALE,
+        scoring_func="sqrtsoftplus",
+    )
+    packed_gate.quant_method.process_weights_after_loading(packed_gate)
+    assert hasattr(packed_gate, "packed_bf16_exponent_base")
+
+    monkeypatch.setenv("VLLM_DS41_PACK_ROUTER_GATE", "0")
     gate = _Gate(384)
     loaded = gate.weight.detach().clone()
     tilelang_router.TileLangGateRouter(
