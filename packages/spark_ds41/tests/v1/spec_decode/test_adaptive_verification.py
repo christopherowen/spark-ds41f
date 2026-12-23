@@ -15,6 +15,7 @@ from spark_ds41.spec_decode.adaptive_verification import (
     maybe_create_adaptive_verification_manager,
     resolve_adaptive_cudagraph_mode,
 )
+from spark_ds41.spec_decode.request_calibration import RequestCalibration
 from vllm.config import SpeculativeConfig
 from vllm.config.compilation import CUDAGraphMode
 from vllm.v1.attention.backend import AttentionCGSupport
@@ -1951,6 +1952,69 @@ def test_one_stream_cutoff_forgets_earlier_steps_when_a_request_joins():
             seen.append(mgr._step_cutoff)
         cutoffs.append(seen)
     assert cutoffs[0] == cutoffs[1] == cutoffs[2]
+
+
+@pytest.mark.parametrize("num_reqs", [1, 4])
+def test_requests_learn_from_the_tokens_the_scheduler_counts(num_reqs):
+    """A request whose every draft is accepted ends up shifted up, one whose drafts are
+    all refused ends up shifted down, and a joining request starts over."""
+    confs = np.full((num_reqs, 5), 0.6, dtype=np.float32)
+    for grown, sign in ((6, 1.0), (1, -1.0)):
+        mgr = make_manager(confs.copy(), row_cost=0.035)
+        mgr._calibration = RequestCalibration(num_reqs)
+        mgr._pending_resets, mgr._new_rows = [], []
+        mgr.num_draft_steps = 5
+        mgr.req_states.req_id_to_index = {f"r{i}": i for i in range(num_reqs)}
+        mgr.calibrated_confidence = True
+        for _ in range(40):
+            mgr.get_num_tokens(
+                {f"r{i}": 6 for i in range(num_reqs)},
+                {f"r{i}": [0] * 5 for i in range(num_reqs)},
+            )
+            mgr.req_states.num_computed_tokens_np += grown
+        assert np.all(np.sign(mgr._calibration.shift) == sign)
+        mgr.add_request(0)
+        assert mgr._calibration.shift[0] == 0.0
+        assert np.all(np.sign(mgr._calibration.shift[1:]) == sign)
+
+
+def test_corrected_confidences_move_by_the_requests_log_odds(monkeypatch):
+    monkeypatch.setattr(
+        adaptive_module, "async_tensor_h2d", lambda v, **_: torch.tensor(v)
+    )
+    mgr = make_manager(np.full((3, 5), 0.6, dtype=np.float32), row_cost=0.035)
+    probs = torch.tensor([[0.2, 0.9, 0.0, 1.0], [0.2, 0.9, 0.0, 1.0]])
+    before = probs.clone()
+
+    # Without a record, and before any request has one, nothing changes.
+    mgr.correct_confidences(probs, np.array([2, 0]))
+    mgr._calibration = RequestCalibration(3)
+    mgr.correct_confidences(probs, np.array([2, 0]))
+    assert torch.equal(probs, before)
+
+    # Batch row 0 is slot 2. A draft that was not made stays 0, a certain one 1.
+    mgr._calibration.shift[2] = 1.0
+    mgr.correct_confidences(probs, np.array([2, 0]))
+    want = torch.sigmoid(torch.logit(before[0, :2]) + 1.0)
+    assert torch.allclose(probs[0, :2], want)
+    assert probs[0, 2:].tolist() == [0.0, 1.0]
+    assert torch.allclose(probs[1], before[1])
+
+
+def test_runner_binds_the_confidence_correction_to_the_drafter():
+    from spark_ds41.runner.mixin import SparkModelRunnerMixin
+
+    mgr = make_manager(np.full((1, 5), 0.6, dtype=np.float32), row_cost=0.035)
+    drafter = SimpleNamespace(confidence_correction=None)
+    runner = SimpleNamespace(adaptive_verification=mgr, speculator=drafter)
+    SparkModelRunnerMixin._bind_dynamic_draft_depth_provider(runner)
+    assert drafter.confidence_correction == mgr.correct_confidences
+
+    # A drafter without confidences has nothing to correct.
+    plain = SimpleNamespace()
+    runner = SimpleNamespace(adaptive_verification=mgr, speculator=plain)
+    SparkModelRunnerMixin._bind_dynamic_draft_depth_provider(runner)
+    assert not hasattr(plain, "confidence_correction")
 
 
 def test_dynamic_draft_depth_provider_caps_base_steps_and_widens_streaks():

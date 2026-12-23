@@ -46,6 +46,9 @@ class DraftBlockTableLayout(NamedTuple):
 class DFlashSpeculator(DraftModelSpeculator):
     _speculator_name = "DFlash"  # For logging, so we can share methods with subclasses
     uses_target_attn_metadata = False
+    # Corrects a step's draft confidences in place, given them and the requests' slots
+    # (AdaptiveVerificationManager.correct_confidences). None: nothing reads them.
+    confidence_correction = None
 
     @property
     def max_model_len(self) -> int:
@@ -1087,6 +1090,11 @@ class DFlashSpeculator(DraftModelSpeculator):
 
         if not dummy_run:
             self._record_proposed_draft_depth(input_batch, active_spec)
+            if self.confidence_correction is not None:
+                self.confidence_correction(
+                    self.draft_token_confidence_probs[:num_reqs],
+                    input_batch.idx_mapping_np,
+                )
         if dspark_pool is not None:
             dspark_pool.pump_dspark_window(drain_deferred=False)
         return self.draft_tokens[:num_reqs]

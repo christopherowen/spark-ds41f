@@ -1544,6 +1544,8 @@ class SparkModelRunnerMixin:
             provider = getattr(spec, "get_slot_draft_depths", None)
             if callable(supports) and supports() and callable(provider):
                 av._draft_depth_provider = provider
+        if spec is not None and hasattr(spec, "confidence_correction"):
+            spec.confidence_correction = av.correct_confidences
         cg_mgr = getattr(self, "cudagraph_manager", None)
         if (
             cg_mgr is not None

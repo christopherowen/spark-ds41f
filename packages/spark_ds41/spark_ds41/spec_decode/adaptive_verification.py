@@ -28,6 +28,7 @@ from spark_ds41.cluster_features import (
     get_expert_offload_config,
 )
 from spark_ds41.sampling.tilelang_inputs import DeadRows
+from spark_ds41.spec_decode.request_calibration import RequestCalibration
 
 logger = init_logger(__name__)
 
@@ -232,6 +233,7 @@ class AdaptiveVerificationManager:
     c1_concave = False
     lite_dead_rows_tau: float | None = None
     _online_cost: OnlineStepCostModel | None = None
+    _calibration: RequestCalibration | None = None
     # Tokens per unit of step cost, averaged over one-stream steps since a request joined.
     _one_stream_rate: float | None = None
 
@@ -301,6 +303,7 @@ class AdaptiveVerificationManager:
         self.query_start_loc = query_start_loc
         self._batch_budget: tuple[dict[str, int], dict[str, int], int] | None = None
         max_num_reqs = req_states.max_num_reqs
+        self._calibration = RequestCalibration(max_num_reqs)
         # Current per-slot confidences, and with copy drafts (planned_confidences)
         # the confidences a later step's budget reads: a copy's are those of the
         # proposal after the current one, whose rows the scheduler lays out from
@@ -431,6 +434,8 @@ class AdaptiveVerificationManager:
         self._new_rows.append(req_idx)
         # Ranks and pipeline stages warm up differently and must cut alike.
         self._one_stream_rate = None
+        if self._calibration is not None:
+            self._calibration.reset(req_idx)
 
     def apply_staged_writes(self) -> None:
         """Set the new requests' confidences to 1 in one launch."""
@@ -483,6 +488,22 @@ class AdaptiveVerificationManager:
                     step_probs, idx_mapping, capacities, draft_budget, steps
                 )
         torch.cuda.synchronize(device)
+
+    def correct_confidences(self, probs: torch.Tensor, slots: np.ndarray) -> None:
+        """Shift the drafter's new confidences, one row a request, by what each
+        request's drafts have shown (``RequestCalibration``), in place. Everything that
+        reads confidences comes after: copied drafts, the budget and the cutoff."""
+        calibration = self._calibration
+        if calibration is None or not calibration.shift[slots].any():
+            return
+        odds = async_tensor_h2d(
+            np.exp(calibration.shift[slots]).astype(np.float32),
+            dtype=torch.float32,
+            device=probs.device,
+        ).unsqueeze(1)
+        # Scales p / (1 - p). A draft that was not made stays at 0, a certain one at 1.
+        scaled = probs * odds
+        torch.div(scaled, scaled + (1.0 - probs), out=probs)
 
     def record_confidences(
         self,
@@ -884,6 +905,18 @@ class AdaptiveVerificationManager:
             slots, :step_steps
         ]
         calibrated = self._is_calibrated() and self.row_cost > 0.0
+        calibration = self._calibration if calibrated else None
+        if calibration is not None:
+            computed_tokens = self.req_states.num_computed_tokens_np[slots]
+            calibration.observe(
+                slots,
+                computed_tokens,
+                scheduled_tokens,
+                dspark_verifying
+                & (num_non_draft_tokens == self.num_bonus_tokens)
+                & (computed_tokens >= self.req_states.prefill_len.np[slots]),
+                stale_confidences[:, :num_draft_steps],
+            )
         # One stream's drafts fit the tile its step fills anyway. Admit them all and
         # leave the cut to the device, which has this step's confidences: cutting here
         # as well, on the previous step's, would count a weak position twice.
@@ -965,6 +998,16 @@ class AdaptiveVerificationManager:
         elif max_draft_budget > 0 and (cutoff <= 0.0 or has_dspark_verifying):
             idle = 0
         self._steps_without_drafts = idle
+        if calibration is not None:
+            # The device verifies the best ``draft_budget`` drafts above the cutoff.
+            calibration.floor[slots] = (
+                np.inf
+                if draft_budget == 0
+                else max(
+                    self._step_cutoff,
+                    float(scores[draft_budget - 1]) if draft_budget < len(scores) else 0.0,
+                )
+            )
         logger.debug(
             "DSpark adaptive verification selected %d/%d draft rows for %d "
             "requests at row cost %.3g",
