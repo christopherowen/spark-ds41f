@@ -434,15 +434,11 @@ def test_deferred_pool_allocation_and_breakable_shared_mxfp8_replay(tmp_path: Pa
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_piece_striped_bg_queue_zero_dup_promotion_and_stale_cancellation(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path,
 ):
     """Verify 2-tier piece-striped background queue, zero-duplicate demand
     promotion of in-flight/queued predictions, and stale-prediction cancellation
     with unstarted victim restoration."""
-    monkeypatch.setenv("SPARK_DS41F_READER_PIECE_BYTES", "8192")
-    monkeypatch.setenv("SPARK_DS41F_READER_PRED_CAP_BYTES", "8192")
-    monkeypatch.setenv("SPARK_DS41F_READER_LOW_BG_CAP_BYTES", "4096")
-
     hidden = 256
     intermediate = 192
     topk = 2
@@ -479,6 +475,7 @@ def test_piece_striped_bg_queue_zero_dup_promotion_and_stale_cancellation(
     )
 
     pool = GlobalExpertSlotPool(meta, total_slots=total_slots)
+    pool._mod.set_queue_limits(pool._reader, 8192, 8192, 4096)
     try:
         v0 = pool.register_layer(meta=meta, pack_path=p0)
         v1 = pool.register_layer(meta=meta, pack_path=p1)
@@ -486,7 +483,7 @@ def test_piece_striped_bg_queue_zero_dup_promotion_and_stale_cancellation(
         v1.preload_experts_from_disk([3, 4, 5])
         assert all(int(v1.expert_to_slot_np[e]) >= 0 for e in (3, 4, 5))
 
-        # Queue 3 predicted experts on v1 at current deadline; with PRED_CAP=8 KiB
+        # Queue 3 predicted experts on v1 at current deadline; with 8 KiB in flight
         # only the highest-prob prediction starts its first 8 KiB piece while the
         # lower-prob predictions remain unstarted in bg_queue.
         sub = v1.prefetch_async(

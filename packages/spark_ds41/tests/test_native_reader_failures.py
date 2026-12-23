@@ -86,11 +86,12 @@ def test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue(monkeypat
         return (held[name + "_tiles"].ctypes.data, tiles, held[name + "_codes"].ctypes.data, codes,
                 0, 0, held[name + "_base"].ctypes.data, base, meta)
 
-    capsule = reader.open_reader(str(path), experts, 0, experts, *role("w13"), *role("w2"),
-                                 staging.ctypes.data)
+    capsule = reader.open_pool_reader(experts, *role("w13"), *role("w2"), staging.ctypes.data, 0)
+    layer = reader.register_pool_file(capsule, str(path), experts)
     order = generator.permutation(experts).astype(np.int32)
     slots = np.arange(experts, dtype=np.int32)
-    reader.submit_reads(capsule, order.tobytes(), slots.tobytes())
+    reads = np.full(experts, layer, dtype=np.int32).tobytes(), order.tobytes(), slots.tobytes()
+    reader.submit_pool_reads(capsule, *reads)
     reader.wait_role(capsule, 2)
     for start, name in ((0, "w13"), (tiles + meta, "w2")):
         want = pack[order, start:]
@@ -99,7 +100,7 @@ def test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue(monkeypat
         assert np.array_equal(held[name + "_base"].reshape(experts, -1),
                               want[:, tiles + codes : tiles + codes + base])
     # Closing with reads in flight waits for them.
-    reader.submit_reads(capsule, order.tobytes(), slots.tobytes())
+    reader.submit_pool_reads(capsule, *reads)
     reader.close_reader(capsule)
 
 
