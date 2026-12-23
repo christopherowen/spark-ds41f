@@ -65,8 +65,11 @@ SINGLE_REQ_TILE_SPILL_SCALE = 2.0
 # One-stream steps weigh a draft against the average of about this many steps' tokens
 # per unit of cost (its reciprocal); several streams average within the step.
 ONE_STREAM_RATE_ALPHA = 0.05
-# A dead row still takes its place in the dense layers, so with several streams, whose
-# row price includes them, the cutoff stops at the highest value that has been measured.
+# The part of a row's price that a dead row saves: its routed experts. It still takes its
+# place in the dense layers, the attention and the all-reduces. Estimates run from 0.75 to
+# a little over 1 (experiments/2026-12-23-draft-controls-r2); this one loses least to that.
+DEAD_ROW_SAVING = 0.9
+# With several streams the cutoff stops at the highest value that has been measured.
 BATCH_CUTOFF_CAP = 0.25
 # The budget reads the previous step's confidences. A first draft's says little about
 # the next one's, so it is drawn this far towards the average first draft.
@@ -757,7 +760,8 @@ class AdaptiveVerificationManager:
         A row is worth its draft's survival in tokens and costs its price, and time
         spent on it could instead go to more steps, which return ``tokens_per_cost``.
         So it pays while ``survival >= tokens_per_cost * price``. A dead row keeps its
-        place in the graph, so the price leaves out the rounding to whole waves.
+        place in the graph, so the price leaves out the rounding to whole waves and what
+        the other layers cost. A price fitted while serving is a live row's already.
 
         One stream averages the rate over recent steps: cutting each step by its own
         ratio keeps too much of a weak step and too little of a strong one.
@@ -774,6 +778,8 @@ class AdaptiveVerificationManager:
             whole_waves=False,
         )
         cutoff = tokens_per_cost * float(last - fewer)
+        if self._online_cost is None:
+            cutoff *= DEAD_ROW_SAVING
         return cutoff if one_stream else min(cutoff, BATCH_CUTOFF_CAP)
 
     def get_num_tokens(

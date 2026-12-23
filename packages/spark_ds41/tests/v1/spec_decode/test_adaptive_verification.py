@@ -870,14 +870,16 @@ def test_one_stream_admits_every_draft_and_cuts_on_device():
     manager._confidence_probs = torch.from_numpy(low.copy())
     manager._dead_row_cut = torch.empty((1,), dtype=torch.int32)
     # Nothing past the anchor pays here but the first draft: (1 + 0.45) tokens over
-    # a step of two rows, at the one-stream price.
+    # a step of two rows, at the part of the one-stream price a dead row saves.
     price = 0.035 * adaptive_module.SINGLE_REQ_CALIBRATED_ROW_COST_SCALE
     dead = manager.dead_row_args(torch.zeros(6, dtype=torch.bool), 1)
     survival = np.cumprod(low[0].astype(np.float64))
     rate = max(
         (1.0 + survival[:k].sum()) / (1.0 + price * (1 + k)) for k in range(6)
     )
-    assert np.exp(dead.log_tau) == pytest.approx(rate * price)
+    assert np.exp(dead.log_tau) == pytest.approx(
+        rate * price * adaptive_module.DEAD_ROW_SAVING
+    )
 
     # Several streams are cut on the host too.
     both = make_manager(np.repeat(low, 2, axis=0), row_cost=0.035)
@@ -919,9 +921,12 @@ def test_one_stream_cutoff_reaches_the_best_long_run_rate(price):
         for c in (weak, strong)
     ]
 
+    # A dead row is laid out all the same, and costs what it does not save.
+    kept = 1.0 - adaptive_module.DEAD_ROW_SAVING
+
     def rate(cuts):
         return sum(t[k] for t, k in zip(tokens, cuts, strict=True)) / sum(
-            1.0 + price * (1 + k) for k in cuts
+            1.0 + price * (1 + k + kept * (5 - k)) for k in cuts
         )
 
     chosen = tuple(
@@ -933,8 +938,8 @@ def test_one_stream_cutoff_reaches_the_best_long_run_rate(price):
 
 
 def test_several_streams_cut_at_the_step_break_even_up_to_the_cap():
-    """Each step's cutoff is its own tokens per unit of cost times a live row's
-    price, without the rounding to whole waves, and never above BATCH_CUTOFF_CAP."""
+    """Each step's cutoff is its own tokens per unit of cost times what a dead row
+    saves, without the rounding to whole waves, and never above BATCH_CUTOFF_CAP."""
     cond = np.array([[0.58, 0.44, 0.38, 0.35, 0.33]], dtype=np.float32)
     cutoffs = {}
     for conc in (2, 8, 32):
@@ -1906,7 +1911,7 @@ def test_one_stream_cutoff_follows_the_text():
     prose = [0.679, 0.577, 0.537, 0.543, 0.600]
     code = [0.88, 0.82, 0.78, 0.75, 0.72, 0.68, 0.65]
     cutoffs = []
-    for cond, live in ((prose, 3), (code, 5)):
+    for cond, live in ((prose, 3), (code, 6)):
         confs = np.array([cond], dtype=np.float32)
         mgr = make_manager(confs, row_cost=0.035)
         mgr.req_states.req_id_to_index = {"r0": 0}
@@ -1919,7 +1924,7 @@ def test_one_stream_cutoff_follows_the_text():
             assert total == 1 + len(cond)
         cutoffs.append(mgr._step_cutoff)
         assert np.count_nonzero(np.cumprod(cond) >= mgr._step_cutoff) == live
-    assert 0.14 < cutoffs[0] < 0.17
+    assert 0.12 < cutoffs[0] < 0.15
     assert cutoffs[1] > 1.4 * cutoffs[0]
 
 
