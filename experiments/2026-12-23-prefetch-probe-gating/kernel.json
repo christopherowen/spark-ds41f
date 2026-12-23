@@ -1,0 +1,19 @@
+{
+  "experiment": "experiments/2026-12-23-prefetch-probe-gating",
+  "run": "prefetch-probe-gating-r1",
+  "jobs": [
+    {
+      "kind": "kernel",
+      "bundles": [
+        {
+          "bundle": "experiments/2026-12-23-prefetch-probe-gating/bundles/probe-gating",
+          "node": "dgx1"
+        },
+        {
+          "bundle": "experiments/2026-12-23-prefetch-probe-gating/bundles/probe-gating",
+          "node": "dgx4"
+        }
+      ]
+    }
+  ]
+}

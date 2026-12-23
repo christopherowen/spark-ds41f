@@ -1,0 +1,19 @@
+{
+  "description": "The L2 prefetch on candidate-88's r7 image, released by a timer (today) or by landed data, beside a latency-bound stand-in and the TP4 output projections WO-A and WO-B. Its exit status is the byte comparison and the bench's own validity checks, not the speed rule.",
+  "image": "spark-ds41f:exp-candidate-88-performance-r7",
+  "env": {
+    "HF_HUB_OFFLINE": "1",
+    "PYTHONPATH": "/b:/opt/spark-ds41f/candidate/vllm",
+    "TILELANG_CACHE_DIR": "/c/tilelang-probe-gating",
+    "VLLM_DS41_KERNEL_BACKEND": "tilelang"
+  },
+  "workdir": "vllm",
+  "argv": ["/b/bench.py"],
+  "verdict": "status",
+  "mounts": [
+    ["bench.py", "/b/bench.py"],
+    ["rule.py", "/b/rule.py"],
+    ["prefetch_gated.py", "/b/prefetch_gated.py"],
+    ["stand_ins.py", "/b/stand_ins.py"]
+  ]
+}
