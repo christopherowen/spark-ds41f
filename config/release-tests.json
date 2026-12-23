@@ -228,6 +228,7 @@
     "packages/spark_ds41/tests/models/test_prefill_memory_decoupling.py": "32K 4-strip/2-strip prefill memory decoupling and owned Engram compaction",
     "packages/spark_ds41/tests/models/test_shared_experts_stream.py": "Per-device high-priority shared-experts overlap stream caching across MoE layers",
     "packages/spark_ds41/tests/models/test_tilelang_l2_prefetch.py": "side-stream TileLang L2 weight prefetch kernel launch and scheduling invariants",
+    "packages/spark_ds41/tests/multimodal/test_image_fit.py": "images resized as they are decoded: same patches and hash, and the request is charged for the size it keeps",
     "packages/spark_ds41/tests/multimodal/test_prefix_cache_fastpath.py": "parallel blake3 image hashing, lazy PIL metadata caching, and prefix-cache multimodal stripping and self-healing (added by 0812)",
     "packages/spark_ds41/tests/parser/engine/test_deepseek_v41_dsml_provenance.py": "DSML structure only from the DSML token, streaming and whole (#955)",
     "packages/spark_ds41/tests/parser/engine/test_deepseek_v41_silent_buffer_bounds.py": "Bounded silent DSML tool-call buffering and large JSON streaming (#1421/#1425)",
