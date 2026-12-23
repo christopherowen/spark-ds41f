@@ -1,0 +1,33 @@
+{
+  "experiment": "experiments/2026-12-23-draft-controls-r2",
+  "run": "draft-controls-r2-suites-tp4-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "suite": [
+        "release",
+        "single-stream",
+        "c32"
+      ],
+      "fail_on_suite_error": true,
+      "arms": [
+        {
+          "config": "tp4.json",
+          "label": "rework"
+        },
+        {
+          "config": "experiments/2026-12-23-draft-controls-r2/control/tp4.json",
+          "label": "control"
+        },
+        {
+          "config": "tp4.json",
+          "label": "rework-again"
+        },
+        {
+          "config": "experiments/2026-12-23-draft-controls-r2/control/tp4.json",
+          "label": "control-again"
+        }
+      ]
+    }
+  ]
+}

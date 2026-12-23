@@ -1,0 +1,26 @@
+{
+  "notes": "The same image with candidate-88 r6's cutoff put back (control/sitecustomize.py) and nothing else changed.",
+  "extends": {
+    "config": "experiments/2026-12-23-draft-controls-r2/tp4.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-23-draft-controls-r2/control/upstreams.lock.json",
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2026-12-23-draft-controls-r2/control",
+          "/opt/spark-ds41f/r6-cutoff",
+          "ro"
+        ]
+      ]
+    },
+    "environment": {
+      "PYTHONPATH": "/opt/spark-ds41f/r6-cutoff:/opt/spark-ds41f/candidate/vllm"
+    }
+  }
+}

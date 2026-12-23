@@ -1,0 +1,98 @@
+{
+  "experiment": "experiments/2026-12-23-draft-controls-r2",
+  "run": "draft-controls-r2-tp4-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "profile": "release",
+      "bench_args": [
+        "--compare",
+        "none",
+        "--suites",
+        "decode",
+        "--decode-cases",
+        "prose,code",
+        "--concurrency",
+        "1,2,4,8,16,32",
+        "--min-samples",
+        "12",
+        "--max-samples",
+        "20"
+      ],
+      "extras": [
+        [
+          "scripts/acceptance_sweep.py",
+          [
+            "--tokens",
+            "256"
+          ],
+          "sweep"
+        ],
+        [
+          "scripts/sonar_single.py",
+          [
+            "--tokens",
+            "256",
+            "--prompts",
+            "12"
+          ],
+          "c1-distinct"
+        ],
+        [
+          "scripts/distinct_streams.py",
+          [
+            "--streams",
+            "4",
+            "--samples",
+            "6",
+            "--tokens",
+            "512"
+          ],
+          "distinct-c4"
+        ],
+        [
+          "scripts/distinct_streams.py",
+          [
+            "--streams",
+            "8",
+            "--samples",
+            "6",
+            "--tokens",
+            "512"
+          ],
+          "distinct-c8"
+        ],
+        [
+          "scripts/distinct_streams.py",
+          [
+            "--streams",
+            "16",
+            "--samples",
+            "6",
+            "--tokens",
+            "512"
+          ],
+          "distinct-c16"
+        ]
+      ],
+      "arms": [
+        {
+          "config": "tp4.json",
+          "label": "rework"
+        },
+        {
+          "config": "experiments/2026-12-23-draft-controls-r2/control/tp4.json",
+          "label": "control"
+        },
+        {
+          "config": "tp4.json",
+          "label": "rework-again"
+        },
+        {
+          "config": "experiments/2026-12-23-draft-controls-r2/control/tp4.json",
+          "label": "control-again"
+        }
+      ]
+    }
+  ]
+}

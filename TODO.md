@@ -1458,7 +1458,13 @@ Open levers:
      Measured: 2.0 kept. Every sampled request uses it in
      `experiments/2026-12-23-draft-controls`.
 - **One break-even cutoff for every step's drafts, and measured row prices**
-  (`experiments/2026-12-23-draft-controls`, written, not run). `dead_rows_tau`
+  (`experiments/2026-12-23-draft-controls`). Measured on `tp4-ring`
+  (`draft-controls-tp4-r1`): rejected as it stands. Code lost 0.8 to 2.7% at 1 to 8
+  streams, because about half the rows the cutoff killed would have been accepted.
+  Candidate-88 r7 carries that rule. The rework
+  (`experiments/2026-12-23-draft-controls-r2`, written, not run) corrects each
+  request's confidences by its own record and prices a dead row at what it saves.
+  Its control is the same image with r6's cutoff. `dead_rows_tau`
   never applied: a one-stream formula lowered it at every load. The branch
   replaces it, and the ratio rule of `tp1` and `tp2-*`, with one rule. Its
   screens also measure the price of a row at one stream (0.10 to 0.16 of a step

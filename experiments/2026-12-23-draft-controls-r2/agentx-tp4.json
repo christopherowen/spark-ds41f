@@ -1,0 +1,32 @@
+{
+  "experiment": "experiments/2026-12-23-draft-controls-r2",
+  "run": "draft-controls-r2-agentx-tp4-r1",
+  "jobs": [
+    {
+      "kind": "agentx",
+      "arm": {
+        "config": "experiments/2026-12-23-draft-controls-r2/agentx/tp4.json",
+        "label": "rework"
+      },
+      "points": [
+        8
+      ],
+      "duration": 3600,
+      "seed": 42,
+      "dataset": "semianalysis_cc_traces_weka_062126"
+    },
+    {
+      "kind": "agentx",
+      "arm": {
+        "config": "experiments/2026-12-23-draft-controls-r2/agentx-control/tp4.json",
+        "label": "control"
+      },
+      "points": [
+        8
+      ],
+      "duration": 3600,
+      "seed": 42,
+      "dataset": "semianalysis_cc_traces_weka_062126"
+    }
+  ]
+}

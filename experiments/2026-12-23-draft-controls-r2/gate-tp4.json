@@ -1,0 +1,149 @@
+{
+  "experiment": "experiments/2026-12-23-draft-controls-r2",
+  "run": "draft-controls-r2-gate-tp4-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "bench": false,
+      "arms": [
+        {
+          "config": "tp4.json",
+          "label": "rework",
+          "startup_memory": true
+        }
+      ],
+      "extras": [
+        [
+          "scripts/sonar_determinism.py",
+          [
+            "--tokens",
+            "192",
+            "--long-lines",
+            "700",
+            "--wide"
+          ],
+          "determinism"
+        ],
+        [
+          "scripts/sonar_determinism.py",
+          [
+            "--tokens",
+            "192",
+            "--long-lines",
+            "700",
+            "--wide",
+            "--no-logprobs"
+          ],
+          "greedy"
+        ],
+        [
+          "scripts/batch_invariance_gate.py",
+          [
+            "--repeats",
+            "10"
+          ],
+          "invariance"
+        ]
+      ],
+      "evidence": {
+        "invariance": {
+          "kind": "summary",
+          "label": "temperature-0 batch invariance",
+          "require": {
+            "identical": true,
+            "solo_mismatches": 0,
+            "batch_mismatches": 0,
+            "truncated_count": 0
+          },
+          "observe": [
+            "total_solo_pairs",
+            "total_batch_compared",
+            "scenarios"
+          ]
+        },
+        "determinism": {
+          "kind": "summary",
+          "label": "temperature-0 determinism",
+          "require": {
+            "identical": true,
+            "logprobs": true,
+            "tokens": 192,
+            "scenarios": {
+              "c8": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "staggered": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "mixed": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "cached": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "again": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "mixed15": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              }
+            }
+          },
+          "observe": [
+            "reference_sha256",
+            "long_sha256",
+            "reference_text_sha256",
+            "long_text_sha256"
+          ]
+        },
+        "greedy": {
+          "kind": "summary",
+          "label": "temperature-0 determinism",
+          "require": {
+            "identical": true,
+            "logprobs": false,
+            "tokens": 192,
+            "scenarios": {
+              "c8": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "staggered": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "mixed": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "cached": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "again": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              },
+              "mixed15": {
+                "token_diffs": 0,
+                "logprob_diffs": 0
+              }
+            }
+          },
+          "observe": [
+            "reference_sha256",
+            "long_sha256",
+            "reference_text_sha256",
+            "long_text_sha256"
+          ]
+        }
+      }
+    }
+  ]
+}

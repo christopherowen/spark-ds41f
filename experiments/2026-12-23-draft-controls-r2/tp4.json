@@ -1,0 +1,15 @@
+{
+  "notes": "draft-controls-tp4-r1's break-even arm with the reworked cutoff: a dead row priced at what it saves, and each request's confidences corrected by its own record.",
+  "extends": {
+    "config": "experiments/2026-12-23-draft-controls/break-even/tp4.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-23-draft-controls-r2/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-draft-controls-r2-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "8cdef3e42edf3596290b8f79cde4c73d982bde40c393af6e8cdbd97a60c753c2"
+      }
+    }
+  }
+}
