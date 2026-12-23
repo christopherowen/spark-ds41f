@@ -295,6 +295,99 @@ def test_all_reduce_pads_with_tilelang_zeros(monkeypatch, world, rows):
         assert torch.equal(out[rank], want)
 
 
+class _Roce:
+    """One rank's RoCE one-shot stand-in: both steps for up to ``max_rows`` rows."""
+
+    disabled = False
+
+    def __init__(self, links: _Comm, world: int, max_rows: int = 192, gathers=True):
+        self.links, self.world = links, world
+        self.max_rows, self.gathers = max_rows, gathers
+
+    def should_reduce_scatter(self, tensor, dim):
+        rows = tensor.shape[0]
+        return dim == 0 and rows % self.world == 0 and rows <= self.max_rows
+
+    def reduce_scatter(self, tensor, dim):
+        return reduce_scatter_rank_order(
+            self.links, tensor, self.links.rank, self.world
+        )
+
+    def should_all_gather(self, tensor, dim):
+        return self.gathers and dim == 0
+
+    def all_gather(self, tensor, dim):
+        out = tensor.new_empty((self.world * tensor.shape[0], *tensor.shape[1:]))
+        self.links.all_gather(out, tensor)
+        return out
+
+
+@pytest.mark.parametrize("world", WORLDS)
+@pytest.mark.parametrize("rows", [1, 103, 155, 180])
+def test_all_reduce_needs_no_pynccl_when_roce_takes_both_steps(world, rows):
+    """The RoCE-only policy has no PyNCCL communicator. Above the one-shot cutoff
+    the two RoCE steps give the one-shot all-reduce's bits."""
+    torch.manual_seed(world * 100 + rows)
+    inputs = [torch.randn(rows, 24).to(torch.bfloat16) for _ in range(world)]
+    out = _run(
+        inputs,
+        lambda links, x, rank, w: all_reduce_rank_order(
+            None, x, rank, w, roce_comm=_Roce(links, w)
+        ),
+    )
+    want = _reference(inputs)
+    assert all(torch.equal(rows_out, want) for rows_out in out)
+
+
+@pytest.mark.parametrize("limits", [{"max_rows": 0}, {"gathers": False}])
+def test_all_reduce_without_pynccl_refuses_what_roce_cannot_take(limits):
+    inputs = [torch.randn(13, 24).to(torch.bfloat16) for _ in range(2)]
+    with pytest.raises(RuntimeError, match=r"cannot all-reduce \(13, 24\)"):
+        _run(
+            inputs,
+            lambda links, x, rank, w: all_reduce_rank_order(
+                None, x, rank, w, roce_comm=_Roce(links, w, **limits)
+            ),
+        )
+
+
+def test_the_roce_only_policy_reduces_in_two_steps_above_the_cutoff(monkeypatch):
+    """In a CUDA graph DirectMesh cannot run, so the adapter declines the tensor.
+    The communicator then takes the two RoCE steps instead of raising."""
+    from types import SimpleNamespace
+
+    from spark_ds41.tilelang import collectives
+    from vllm.distributed.device_communicators.cuda_communicator import (
+        CudaCommunicator,
+    )
+
+    adapter = SimpleNamespace(
+        disabled=False,
+        direct_mesh=SimpleNamespace(failed=False),
+        should_custom_ar=lambda tensor: False,
+    )
+    comm = object.__new__(CudaCommunicator)
+    comm.__dict__.update(
+        _roce_policy=True,
+        _roce_only_policy=True,
+        roce_ar_comm=adapter,
+        pynccl_comm=None,
+        rank_in_group=3,
+        world_size=8,
+    )
+    calls = []
+    monkeypatch.setattr(
+        collectives,
+        "all_reduce_rank_order",
+        lambda *args, **kwargs: calls.append((args, kwargs)) or args[1],
+    )
+    tensor = torch.zeros(155, 16, dtype=torch.bfloat16)
+    assert comm.all_reduce(tensor) is tensor
+    ((args, kwargs),) = calls
+    assert args[0] is None and args[2:] == (3, 8)
+    assert kwargs == {"roce_comm": adapter}
+
+
 @pytest.mark.parametrize("world", [4, 5, 6, 7, 8])
 def test_row_bits_do_not_depend_on_owner_or_batch(world):
     # One row's partials at every position of batches of two sizes: the reduced

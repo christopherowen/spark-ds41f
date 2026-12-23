@@ -836,7 +836,10 @@ def all_reduce_rank_order(
     reduce-scattered in rank order, then all-gathered, which moves bits without
     arithmetic. A row has the same bits as the one-shot path would give it. The
     padding rows (zeros, TileLang's fill) are summed and gathered like the others,
-    then dropped."""
+    then dropped.
+
+    ``roce_comm`` takes both steps where it can, also inside a CUDA graph. ``comm``
+    is the PyNCCL fallback; None (the RoCE-only policy) refuses instead."""
     rows = input_tensor.shape[0]
     flat = input_tensor.reshape(rows, -1)
     padded = -(-rows // world) * world
@@ -856,6 +859,11 @@ def all_reduce_rank_order(
         and should_rs(buffer, 0)
     ):
         own = roce_comm.reduce_scatter(buffer, 0)
+    elif comm is None:
+        raise RuntimeError(
+            "SparkNet RoCE-only policy cannot all-reduce "
+            f"{tuple(input_tensor.shape)} {input_tensor.dtype}: no RoCE reduce-scatter"
+        )
     else:
         own = reduce_scatter_rank_order(comm, buffer, rank, world)
     should_ag = getattr(roce_comm, "should_all_gather", None)
@@ -866,6 +874,11 @@ def all_reduce_rank_order(
         and should_ag(own, 0)
     ):
         gathered = roce_comm.all_gather(own, 0)
+    elif comm is None:
+        raise RuntimeError(
+            "SparkNet RoCE-only policy cannot all-reduce "
+            f"{tuple(input_tensor.shape)} {input_tensor.dtype}: no RoCE all-gather"
+        )
     else:
         gathered = torch.empty_like(buffer)
         comm.all_gather(gathered, own)
