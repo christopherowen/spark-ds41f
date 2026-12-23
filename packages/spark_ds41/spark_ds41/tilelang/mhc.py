@@ -62,14 +62,20 @@ from spark_ds41.tilelang.collectives import (
 )
 from spark_ds41.tilelang.roce_direct import (
     DIRECT_ROCE_MAX_ROWS,
+    TILE_COLS,
     DirectRocePending,
     DirectRoceSpec,
+    bind_two_step,
     direct_spec_from_handle,
+    one_step_spec,
     oneshot_wait_reduce_bf16_kernel,
     render_direct_source,
+    roce_block_reduce_kernel,
     roce_read_seq,
     roce_wait_only_kernel,
+    staged_row_cols,
     tp_direct_handle,
+    two_step_spec,
 )
 from spark_ds41.tilelang.gemm import cast_block_mxfp8, scale_words
 from spark_ds41.tilelang.linear import (
@@ -1666,7 +1672,8 @@ def project_streams_roce(
     reduces self + peers in exact FP32 rank order ``0..world-1`` with a single
     BF16 round (0-ULP vs ``oneshot_allreduce`` + ``project_streams``), runs the
     exact same post/collapse/TF32-GEMM body, and advances ``counters[0]`` via
-    ``roce_tail_anygrid``.
+    ``roce_tail_anygrid``. After a two-step all-reduce the rows are reduced already,
+    one block of columns in each rank's slot, and a CTA copies its 128 columns.
     """
     assert hidden_size % block_H == 0
     assert 2 <= direct_roce_spec.world <= MAX_RANK_ORDER_WORLD
@@ -1676,6 +1683,11 @@ def project_streams_roce(
     LANES = 8
     COLS = block_H // LANES
     assert COLS % 8 == 0
+    two_step = direct_roce_spec.part_tiles > 0
+    assert not two_step or (
+        block_H == TILE_COLS and splits == direct_roce_spec.row_tiles
+    )
+    flag_cols = staged_row_cols(direct_roce_spec, hidden_size)
     threads = block_M * LANES
     H = hidden_size
     M, n_counters = T.dynamic("M, n_counters")
@@ -1857,7 +1869,7 @@ def project_streams_roce(
                 ),
                 T.address_of(counters[rung_index]),
                 T.address_of(counters[arrival_index]),
-                T.cast(M * H * 2, T.uint32),
+                T.cast(M * flag_cols * 2, T.uint32),
                 dtype="handle",
             )
             T.sync_threads()
@@ -1865,7 +1877,29 @@ def project_streams_roce(
 
         # 3. Coalesced 8-lane warp-shuffle reduce for valid rows (block_H == 128,
         #    COLS == 16): zero smem, zero __syncthreads(), zero padded-row sys loads.
-        if COLS == 16 and LANES == 8:
+        if two_step:
+            T.call_extern(
+                "tl_roce_shared_pair_shfl8",
+                T.call_extern(
+                    "roce_ptr",
+                    region_base + T.cast(send_off, T.int64),
+                    dtype="handle",
+                ),
+                T.call_extern(
+                    "roce_ptr",
+                    region_base + T.cast(recv_off, T.int64),
+                    dtype="handle",
+                ),
+                T.cast(slot_bytes, T.int64),
+                seq,
+                T.address_of(xv[0]),
+                src,
+                sp,
+                tx % LANES,
+                T.if_then_else(token < M, 1, 0),
+                dtype="handle",
+            )
+        elif COLS == 16 and LANES == 8:
             T.call_extern(
                 "roce_reduce_pair_bf16_shfl8",
                 T.call_extern(
@@ -3625,6 +3659,12 @@ def _roce_wait_reduce_call(direct_roce_spec: DirectRoceSpec) -> prepare.TileLang
     return prepare.call(oneshot_wait_reduce_bf16_kernel, direct_roce_spec)
 
 
+def _roce_block_reduce_call(direct_roce_spec: DirectRoceSpec) -> prepare.TileLangCall:
+    return prepare.call(
+        roce_block_reduce_kernel, direct_roce_spec, skip_wait=direct_roce_spec.ring4
+    )
+
+
 def _roce_wait_only_call(direct_roce_spec: DirectRoceSpec) -> prepare.TileLangCall:
     return prepare.call(roce_wait_only_kernel, direct_roce_spec)
 
@@ -4469,10 +4509,10 @@ def _mhc_pre(
         r_out_2d = updated.view(tokens, streams)
         extra_aux = (aux_out.view(tokens, hidden),) if with_aux else ()
         if spec.ring4:
-            _roce_wait_only(spec)(
+            _roce_wait_only(one_step_spec(spec))(
                 h.counters,
                 int(h.region_base),
-                int(tokens * hidden * 2),
+                int(roce_pending.flag_bytes),
                 int(h.flag_off),
                 int(h.ctrl_off),
                 int(h.rung_idx),
@@ -4819,6 +4859,7 @@ class TileLangMHC(nn.Module):
             if direct_handle is not None
             else None
         )
+        block_spec = two_step_spec(direct_handle, hidden)
 
         def calls() -> list[prepare.TileLangCall]:
             add_opts = (False, True) if _SP_LOCAL_SHARED_USED else (False,)
@@ -4850,6 +4891,20 @@ class TileLangMHC(nn.Module):
                         ),
                     ]
                     if roce_spec is not None
+                    else []
+                ),
+                *(
+                    [
+                        _roce_wait_reduce_call(block_spec),
+                        _roce_block_reduce_call(block_spec),
+                        *(
+                            _project_roce_call(
+                                hidden, block_spec, with_aux, block_spec.ring4
+                            )
+                            for with_aux in (False, True)
+                        ),
+                    ]
+                    if block_spec is not None
                     else []
                 ),
                 *(
@@ -4952,6 +5007,10 @@ class TileLangMHC(nn.Module):
                     _roce_wait_only(roce_spec)
                 _project_roce(hidden, roce_spec, False, roce_spec.ring4)
                 _project_roce(hidden, roce_spec, True, roce_spec.ring4)
+                if block_spec is not None:
+                    bind_two_step(block_spec)
+                    _project_roce(hidden, block_spec, False, block_spec.ring4)
+                    _project_roce(hidden, block_spec, True, block_spec.ring4)
                 if hidden % BLOCK_H == 0 and (hidden // BLOCK_H) <= _device_sm_count(
                     device
                 ):

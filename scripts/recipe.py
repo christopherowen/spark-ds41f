@@ -1896,11 +1896,16 @@ def _with_additional_config(
             "VLLM_IDLE_BURST_QUIET_MS",
             "VLLM_LATE_ADMISSION_LAYER",
         ))
-    for key in ("c1_dinkelbach", "direct_roce"):
-        if key in cluster:
-            if not isinstance(cluster[key], bool):
-                raise SystemExit(f"{key} must be true or false")
-            additional[key] = cluster[key]
+    if "c1_dinkelbach" in cluster:
+        if not isinstance(cluster["c1_dinkelbach"], bool):
+            raise SystemExit("c1_dinkelbach must be true or false")
+        additional["c1_dinkelbach"] = cluster["c1_dinkelbach"]
+    if "direct_roce" in cluster:
+        mode = cluster["direct_roce"]
+        # The strings hold part of the path back, for measuring one lever at a time.
+        if not (isinstance(mode, bool) or mode in ("one-step", "two-step")):
+            raise SystemExit('direct_roce must be true, false, "one-step" or "two-step"')
+        additional["direct_roce"] = mode
     if cluster.get("sp_prefill") is not None:
         sp = cluster["sp_prefill"]
         if not isinstance(sp, dict) or set(sp) - {"moe_slice_tokens"}:

@@ -1042,6 +1042,9 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
         arm = recipe.overlay({"extends": {}, "set": overrides}, base)
         self.assertEqual(self._additional(arm), expected)
         self.assertNotIn("max_tokens", self._additional(base)["l2_prefetch"])
+        for mode in ("one-step", "two-step", True):
+            arm = recipe.overlay({"extends": {}, "set": {"direct_roce": mode}}, base)
+            self.assertEqual(self._additional(arm)["direct_roce"], mode)
 
     def test_overlay_and_unset_update_additional_config_cleanly(self):
         c82 = load(self.CANDIDATE_82)
@@ -1150,6 +1153,7 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             {"sp_prefill": {"bad_key": 16}},
             {"c1_dinkelbach": 1},
             {"direct_roce": "no"},
+            {"direct_roce": 1},
             {"l2_prefetch": {"wo_bands": ""}},
             {"l2_prefetch": {"extra": 1}},
             {"expert_offload": True},

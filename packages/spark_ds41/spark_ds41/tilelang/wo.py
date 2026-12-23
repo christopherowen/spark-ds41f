@@ -81,12 +81,15 @@ from .gemm import (
     scale_words,
     splitk_reduce,
     splitk_reduce_cast,
+    two_step_tile_rows,
     unpack_weight_tiles,
 )
 from .roce_direct import (
     DIRECT_ROCE_MAX_ROWS,
     direct_spec_from_handle,
     tp_direct_handle,
+    two_step_row_counts,
+    two_step_spec,
 )
 from .linear import (
     _activation_specs,
@@ -215,16 +218,36 @@ class _Weight:
                 for evict_first in ((True, False) if block_M in repeated else (True,))
             }
 
+            roce_calls = {(spec, *tile): call for tile, call in roce_calls.items()}
+            block_spec = two_step_spec(handle, n)
+            if block_spec is not None:
+                for block_M, evict_first in {
+                    (tile, rows <= tile)
+                    for rows in two_step_row_counts(handle, n)
+                    for tile in (two_step_tile_rows(rows, wide),)
+                }:
+                    roce_calls[(block_spec, block_M, evict_first)] = prepare.call(
+                        mxfp8_gemm_decode_roce,
+                        n,
+                        k,
+                        block_spec,
+                        **fp8_decode_config(n, k, block_M, 1),
+                        padded_rows=True,
+                        evict_first=evict_first,
+                        **tile_kw,
+                    )
+
             def bind_roce() -> None:
-                for tile, call in roce_calls.items():
-                    self.tilelang_decode_roce[(spec, *tile)] = prepare.launch(call)
+                for key, call in roce_calls.items():
+                    self.tilelang_decode_roce[key] = prepare.launch(call)
 
             prepare.declare(lambda: list(roce_calls.values()), bind=bind_roce)
 
     def _roce_decode_kernel(self, handle, rows: int):
         n, k = self.weight.shape
-        block_M = decode_tile_rows(rows, self.tilelang_wide)
         spec = direct_spec_from_handle(handle)
+        tile_rows = two_step_tile_rows if spec.part_tiles else decode_tile_rows
+        block_M = tile_rows(rows, self.tilelang_wide)
         cache = getattr(self, "tilelang_decode_roce", None)
         if cache is None:
             cache = {}
@@ -1110,7 +1133,10 @@ class TileLangWOProjection:
         if (
             direct_roce is not None
             and rows <= DIRECT_ROCE_MAX_ROWS
-            and rows <= self.b.tilelang_decode_rows
+            and (
+                rows <= self.b.tilelang_decode_rows
+                or getattr(direct_roce, "part_tiles", 0)
+            )
         ):
             weight = getattr(self.b, "tilelang_weight", self.b.weight)
             kernel = self.b._roce_decode_kernel(direct_roce, rows)

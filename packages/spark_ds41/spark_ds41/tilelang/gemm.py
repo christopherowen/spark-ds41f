@@ -255,10 +255,18 @@ def _mxfp8_gemm(
             roce_send_slot_offset,
             roce_stage_epilogue,
             roce_stage_pack_from_ptr,
+            staged_block_shift,
+            staged_ring_bytes,
+            staged_row_cols,
         )
 
         assert groups == 1 and shards == 1 and out_dtype == T.bfloat16
         assert block_N % 8 == 0
+        # A tile's columns belong to one block of a two-step all-reduce.
+        assert not direct_roce_spec.part_tiles or (
+            total_N == direct_roce_spec.row_tiles * 128 and 128 % block_N == 0
+        )
+        row_cols = staged_row_cols(direct_roce_spec, total_N)
         roce_header = render_direct_source(direct_roce_spec)
         if evict_first:
             roce_header = _EVICT_FIRST_16B_HEADER + "\n" + roce_header
@@ -293,6 +301,9 @@ def _mxfp8_gemm(
                 tx = T.get_thread_binding()
                 seq = roce_read_seq(counters)
                 send_slot_off = roce_send_slot_offset(send_off, slot_bytes, seq)
+                block_shift = staged_block_shift(
+                    direct_roce_spec, M_live, bx * block_N
+                )
                 A_shared = T.alloc_shared((block_M, block_K), in_dtype)
                 B_shared = T.alloc_shared((block_N, block_K), in_dtype)
                 SFA_shared = T.alloc_shared((block_M, block_words), T.uint32)
@@ -384,10 +395,11 @@ def _mxfp8_gemm(
                                 region_base,
                                 send_slot_off,
                                 (
-                                    T.cast(row_g, T.int64) * total_N
+                                    T.cast(row_g, T.int64) * row_cols
                                     + T.cast(col_g, T.int64)
                                 )
-                                * 2,
+                                * 2
+                                + T.cast(block_shift, T.int64),
                             )
                 roce_stage_epilogue(
                     counters,
@@ -396,7 +408,7 @@ def _mxfp8_gemm(
                     stage_index,
                     rung_index,
                     grid_x * grid_y,
-                    M_live * total_N * 2,
+                    staged_ring_bytes(direct_roce_spec, M_live, total_N),
                     seq,
                     tx,
                 )
@@ -3594,6 +3606,14 @@ def decode_tile_rows(rows: int, wide: dict[int, int] | None = None) -> int:
         (tile for bound, tile in sorted((wide or {}).items()) if rows <= bound),
         DECODE_ROWS,
     )
+
+
+def two_step_tile_rows(rows: int, wide: dict[int, int] | None = None) -> int:
+    """``decode_tile_rows`` for a two-step all-reduce, whose rows stay on decode tiles
+    past the one-step bound: 129 to 192 rows take two of a wide layer's 96-row tiles."""
+    if rows > 128 and 96 in (wide or {}).values():
+        return 96
+    return decode_tile_rows(rows, wide)
 
 
 def repeated_tiles(wide: dict[int, int], decode_rows: int) -> set[int]:

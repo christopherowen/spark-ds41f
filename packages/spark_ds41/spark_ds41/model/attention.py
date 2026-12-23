@@ -4846,13 +4846,17 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             if (
                 roce_direct.is_direct_roce_allowed()
                 and rows <= roce_direct.DIRECT_ROCE_MAX_ROWS
-                and rows <= self._wo_projection_weights.b.tilelang_decode_rows
             ):
-                comm, handle = roce_direct.prepare_direct_roce(rows * hidden * 2)
+                comm, handle = roce_direct.prepare_direct_roce(
+                    rows,
+                    hidden,
+                    one_step=rows
+                    <= self._wo_projection_weights.b.tilelang_decode_rows,
+                )
                 if handle is not None:
                     self._wo_projection_weights(o, None, direct_roce=handle)
                     l2_prefetch.issue(self._l2pf_ffn, rows)
-                    return roce_direct.DirectRocePending(
+                    return roce_direct.DirectRocePending.staged(
                         handle=handle,
                         rows=rows,
                         hidden=hidden,

@@ -68,6 +68,7 @@ from spark_ds41.tilelang.roce_direct import (
     DIRECT_ROCE_MAX_ROWS,
     DirectRocePending,
     allow_direct_roce,
+    configure_direct_roce,
 )
 from spark_ds41.model.attention import DeepseekV4Attention
 from spark_ds41.model.ced import ced_decoder_start, gather_rows, gather_sp_rows, scatter_rows
@@ -144,7 +145,10 @@ class DeepseekV4DecoderLayer(nn.Module):
         self.hidden_size = config.hidden_size
         # Disable only the fused producer/consumer path when comparing
         # against regular SparkNet collectives. Keep the same transport.
+        # Set before this layer declares its kernels: every kernel owner and
+        # every call reads the mode from roce_direct.
         self._direct_roce = get_additional_config(vllm_config).get("direct_roce", True)
+        configure_direct_roce(self._direct_roce)
 
         self.engram: Engram | None = None
         if engram_layout is not None:

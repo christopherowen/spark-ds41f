@@ -1855,7 +1855,7 @@ class DeepseekV4MoE(nn.Module):
                 and rows <= roce_direct.DIRECT_ROCE_MAX_ROWS
             ):
                 direct_comm, direct_handle = roce_direct.prepare_direct_roce(
-                    rows * self.hidden_size * 2
+                    rows, self.hidden_size
                 )
         if direct_handle is not None:
             self.experts.moe_config.skip_final_all_reduce = True
@@ -1877,7 +1877,7 @@ class DeepseekV4MoE(nn.Module):
                     _hook(rows)
                 from spark_ds41.tilelang.roce_direct import DirectRocePending
 
-                return DirectRocePending(
+                return DirectRocePending.staged(
                     handle=direct_handle,
                     rows=rows,
                     hidden=self.hidden_size,
