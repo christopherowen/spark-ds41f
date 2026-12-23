@@ -22,6 +22,7 @@ from vllm.distributed.kv_transfer.kv_connector.v1.offloading_connector import (
 
 if TYPE_CHECKING:
     from vllm.config import VllmConfig
+    from vllm.distributed.kv_transfer.kv_connector.v1.base import KVConnectorMetadata
     from vllm.v1.kv_cache_interface import KVCacheConfig
 
 _SPEC_NAME = "SparkNVMeOffloadingSpec"
@@ -67,6 +68,31 @@ class SparkNVMeKVConnector(OffloadingConnector):
         # Every Spark node owns a local NVMe ring file; never suppress writers.
         if self.connector_worker is not None:
             self.connector_worker._is_store_writer = True
+        # The step's metadata until its saves are queued (worker role).
+        self._unsaved_metadata: KVConnectorMetadata | None = None
+
+    def handle_preemptions(self, kv_connector_metadata: KVConnectorMetadata) -> None:
+        super().handle_preemptions(kv_connector_metadata)
+        self._unsaved_metadata = kv_connector_metadata
+
+    def wait_for_save(self) -> None:
+        super().wait_for_save()
+        self._unsaved_metadata = None
+
+    def clear_connector_metadata(self) -> None:
+        """Queue the step's saves before its metadata goes, if nothing did yet.
+
+        The non-final pieces of a layer-segmented prefill end here without the
+        ``wait_for_save()`` of a whole step. The scheduler counts every save it
+        issued as running, so one dropped here would keep its blocks and its
+        request forever. Like any save, these are submitted before the next step's
+        forward, or earlier when a step is about to reuse their blocks.
+        """
+        unsaved, self._unsaved_metadata = self._unsaved_metadata, None
+        if unsaved is not None and getattr(unsaved, "store_jobs", None):
+            assert self.connector_worker is not None
+            self.connector_worker.prepare_store_kv(unsaved)
+        super().clear_connector_metadata()
 
     @classmethod
     def get_required_kvcache_layout(cls, vllm_config: VllmConfig) -> str | None:

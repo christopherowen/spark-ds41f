@@ -258,6 +258,7 @@
     "packages/spark_ds41/tests/v1/core/test_mid_size_prompts_pass.py": "Inter-chunk prefill yield lets prompts up to 1/4 of a chunked prompt's remaining tokens pass within a 50% token cap and clears deep forced-step freezes",
     "packages/spark_ds41/tests/v1/core/test_new_request_data_ipc.py": "Int32TokenIds zero-copy PickleBuffer request IPC across shared-memory queues (added by 0812)",
     "packages/spark_ds41/tests/v1/core/test_prefill_layer_segments.py": "Scheduler layer-boundary prefill preemption and decode interleaving",
+    "packages/spark_ds41/tests/v1/core/test_kv_offload_prefill_segments.py": "KV saves of a prefill piece that is not the prompt's last are queued, and its lookup result is kept",
     "packages/spark_ds41/tests/v1/core/test_prefill_pause_only_for_work.py": "A long prompt chunk pauses at layer boundaries only while another request could use the pause",
     "packages/spark_ds41/tests/v1/core/test_prefill_yield.py": "prefill yield: a long prompt's aligned chunk yields its step to short prompts and held first tokens, within its limit (changed by the series)",
     "packages/spark_ds41/tests/v1/core/test_prefix_cache_retention_probe.py": "hybrid prefix-cache block-boundary retention and LRU eviction ordering across 64K-100K multi-turn workloads (added by 0812)",
