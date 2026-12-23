@@ -175,14 +175,14 @@ made to production between releases anyway is recorded in that release's manifes
 spark-ds41f-1025's 16 MP image limit and triangle budget are. Tests of how recipes resolve
 use `tests/fixtures/cluster.json`, not the production recipe, so a promotion leaves them alone.
 
-Owner-requested image admission defaults, response-reporting flags and site-location
+Owner-requested image admission defaults, response-reporting flags, site-location
 fields (`host.home`, which names where a site keeps its files and nothing a release
-serves) may be recorded after release in `manifests/runtime-defaults/`, with the baseline,
+serves) and removed shapes may be recorded after release in `manifests/runtime-defaults/`, with the baseline,
 reason, exact before/after values or added reporting flags and
 qualification limits. `config/cluster.json` remains the runtime authority.
 These append-only records do not rewrite frozen release recipes, baselines or
 benchmark evidence, and do not qualify the new limit. The release-integrity
-check accepts only recorded image-admission, reporting-flag and `host.home` changes.
+check accepts only recorded image-admission, reporting-flag, `host.home` and removed-shape changes.
 
 Rollback is a new coordinated deployment of the previous promoted commit. It is
 not an ad hoc reconstruction from shell history.

@@ -18,8 +18,6 @@ and a `16.5 GiB`/rank KV pool holding `17` full `1M` contexts at once
 | `tp6-switched` (device Engram) | 64 KiB, memory-saver enabled | 32 | 9.5 GiB | 1,048,576 |
 | `tp7-switched` (device Engram) | 64 KiB, memory-saver enabled | 32 | 16.0 GiB | 1,048,576 |
 | `tp8-switched` (device Engram) | 64 KiB, memory-saver enabled | 32 | 25.5 GiB | 1,048,576 |
-| `pp2-tp2-ring`, `pp2-tp2-switched`, `pp2-tp3-switched` | 64 KiB, memory-saver enabled | 32 | 24.0 GiB | 1,048,576 |
-| `pp2-tp4-switched` (`--unqualified-shape`) | 64 KiB, memory-saver enabled | 32 | 36.0 GiB | 1,048,576 |
 
 **Externally reported, not qualified here:** an external site served `tp4-ring` at
 its earlier `10.5 GiB` / `16`-sequence sizing on DGX OS 7.5.0's stock 4 KiB kernel (`6.17.0-1032-nvidia`) without
@@ -79,9 +77,6 @@ sizes it:
 | `tp3-triangle`, `tp3-switched` | 6,144 | 23,121 | 5 (5.24) | 16 x 335,360 tokens | 5,488,353 tokens (5.23x) |
 | `tp3-triangle-4k` (262,144 tokens) | 4,096 | 10,367 | 8 (8.80) | 8 x 262,144 tokens | 2,304,107 tokens (8.79x) |
 | `tp2-direct`, `tp2-switched`, `tp1` (262,144 tokens) | 8,192 | 14,138 | 11 (11.43) | 4 x 262,144 tokens | 2,992,620 tokens (11.42x) |
-| `pp2-tp2-ring`, `pp2-tp2-switched` | 16,384 | 113,104 | 26 (26.39) | 32 x 862,464 tokens | 27,659,217 tokens (26.38x) |
-| `pp2-tp3-switched` | 24,576 | 113,104 | 25 (25.93) | 32 x 847,104 tokens | 27,173,186 tokens (25.91x) |
-| `pp2-tp4-switched` (`--unqualified-shape`) | 32,768 | 169,657 | 39 (39.12) | 32 x 1,048,576 tokens | 41,003,047 tokens (39.10x) |
 
 History: through `spark-ds41f-1107`, `tp4-ring` served `16` sequences with a `10.5 GiB` pool
 (`49,483` blocks, `11` full `1M` contexts, `11,554,122` startup tokens); `spark-ds41f-1120`

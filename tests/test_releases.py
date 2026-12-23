@@ -61,6 +61,8 @@ class ReleaseTest(unittest.TestCase):
             self.assertEqual(frozen["container"]["image"], manifest["image_tag"], name)
             self.assertTrue(manifest["qualified_arms"], name)
             for shape, arm_path in manifest["qualified_arms"].items():
+                if "pipeline_parallel_size" in frozen["shapes"][shape]:
+                    continue  # a record: the recipe no longer resolves pipeline stages
                 with self.subTest(release=name, shape=shape):
                     arm = self.spark.read_cluster(arm_path)
                     if arm["container"]["image"] != manifest["image_tag"]:
@@ -82,7 +84,8 @@ class ReleaseTest(unittest.TestCase):
             self.assertIn(manifest["benchmark_reference"], references, name)
 
     def test_production_is_the_newest_release(self):
-        """The newest release's copies plus explicitly recorded image-admission and reporting defaults."""
+        """The newest release's copies plus explicitly recorded image-admission and reporting
+        defaults, less the shapes recorded as removed."""
         production = load("config/cluster.json")
         manifest = self.releases[production["promoted_baseline"]]
         self.assertEqual(max(self.releases, key=lambda n: self.releases[n]["captured_at"]),
@@ -94,7 +97,7 @@ class ReleaseTest(unittest.TestCase):
             self.assertTrue(change["reason"])
             self.assertTrue(change["qualification"])
             self.assertTrue(change.get("serve_options") or change.get("serve_flags_added")
-                            or change.get("site_fields"))
+                            or change.get("site_fields") or change.get("shapes_removed"))
             if change["baseline"] != production["promoted_baseline"]:
                 continue
             for flag, values in change.get("serve_options", {}).items():
@@ -108,6 +111,9 @@ class ReleaseTest(unittest.TestCase):
                 index = frozen["serve_args"].index(flag) + 1
                 self.assertEqual(frozen["serve_args"][index], values["before"])
                 frozen["serve_args"][index] = values["after"]
+            for shape in change.get("shapes_removed", []):
+                self.assertNotEqual(shape, frozen["default_shape"])
+                del frozen["shapes"][shape]
             for field, values in change.get("site_fields", {}).items():
                 # Where a site keeps its files, never what the release serves.
                 self.assertEqual(field, "host.home")
@@ -157,15 +163,12 @@ class ReleaseTest(unittest.TestCase):
                 self.assertEqual(s["memory"]["max_swap_growth_gib"], 0.0, s["name"])
             else:
                 self.assertIsNone(s["memory"], s["name"])
-        # A pipeline-parallel shape says so, and its reference run is filed under it, not under
-        # the tensor-parallel shape that has the same Sparks and fabric.
-        for s in data["shapes"]:
-            self.assertEqual(s["pipeline_parallel_size"], 2 if s["name"].startswith("pp2-") else 1, s["name"])
-        by_path = {b["path"]: b for b in data["benchmarks"]}
-        for s in data["shapes"]:
-            if s["pipeline_parallel_size"] > 1 and s["benchmark_reference"]:
-                self.assertEqual(by_path[s["benchmark_reference"]]["shape"], s["name"])
-                self.assertEqual(by_path[s["benchmark_reference"]]["release"], s["qualified_release"])
+        # An older release's pipeline run is filed under its own shape, never under the
+        # tensor-parallel shape that has the same Sparks and fabric.
+        staged = {Path(b["path"]).stem.rsplit("-", 1)[1]: b["shape"]
+                  for b in data["benchmarks"] if "-pp2tp" in b["path"]}
+        self.assertEqual(staged, {"pp2tp2ring": "pp2-tp2-ring", "pp2tp2switched": "pp2-tp2-switched",
+                                  "pp2tp3switched": "pp2-tp3-switched"})
         suite_dirs = sorted(
             p.name
             for p in (ROOT / "manifests/suites").iterdir()

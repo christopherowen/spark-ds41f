@@ -27,7 +27,6 @@ FORBIDDEN_ENV_PREFIXES = (
     "VLLM_L2_PREFETCH_",
     "VLLM_ROCE_AUX_",
     "VLLM_SINK_",
-    "VLLM_PP_SPARKNET_",
 )
 
 
@@ -40,9 +39,10 @@ class ReleaseIsolation(unittest.TestCase):
     def test_normal_profiles_share_the_runtime_and_typed_feature_policy(self):
         profiles = sorted(
             path for path in CANDIDATE.glob("*.json")
-            if path.stem.startswith(("tp", "pp")) and not path.stem.endswith("-dev")
+            # The folder's pp2-* profiles are records: the recipe no longer has pipeline stages.
+            if path.stem.startswith("tp") and not path.stem.endswith("-dev")
         )
-        self.assertEqual(len(profiles), 16)
+        self.assertEqual(len(profiles), 12)
         images = set()
         window = json.loads((ROOT / "state/config.json").read_text())["text_config"]["sliding_window"]
         self.assertEqual(window, 128)
@@ -79,13 +79,8 @@ class ReleaseIsolation(unittest.TestCase):
                     self.assertEqual(add_cfg["ced"], {"replay_window": window, "prefix_extend": False})
                     self.assertEqual(add_cfg["scheduler"]["idle_burst_coalesce_ms"], 20)
                     self.assertEqual(add_cfg["scheduler"]["idle_burst_quiet_ms"], 0.4)
-                    if base["shape"].startswith("pp2-"):
-                        self.assertNotIn("late_admission_layer", add_cfg["scheduler"])
-                        self.assertEqual(add_cfg["pipeline_parallel"], {"sparknet_p2p": True})
-                        self.assertNotIn("dead_rows_tau", add_cfg)
-                    else:
-                        self.assertEqual(add_cfg["scheduler"]["late_admission_layer"], 30)
-                        self.assertGreater(add_cfg["dead_rows_tau"], 0.0)
+                    self.assertEqual(add_cfg["scheduler"]["late_admission_layer"], 30)
+                    self.assertGreater(add_cfg["dead_rows_tau"], 0.0)
                     self.assertIs(add_cfg["l2_prefetch"]["enabled"], True)
                     self.assertEqual(add_cfg["l2_prefetch"]["wo_mb"], 15)
                     self.assertEqual(add_cfg["l2_prefetch"]["ffn_mb"], 12)

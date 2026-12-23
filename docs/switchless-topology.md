@@ -1,7 +1,7 @@
 # Single-node and switchless deployments (one to four Sparks)
 
 The deployment tools accept one to four Sparks without a switch, all as shapes of one recipe,
-[config/cluster.json](../config/cluster.json): `tp1` (single-node `local` executor, `262,144` context, `4` sequences, `3.00 GiB` KV, unified `GlobalExpertSlotPool` + graphed DSpark offload), `tp2-direct` (two Sparks cabled directly over ConnectX-7, `262,144` context, `4` sequences, `3.00 GiB` KV, using the zero-copy `io_uring` `GlobalExpertSlotPool` and RM carve-out), `tp3-triangle-4k` (stock `4 KiB` pages without Memory Saver, `262,144` context, `8` sequences, `2.20 GiB` KV), `tp3-triangle` (`1,048,576` context, `16` sequences, `4.90625 GiB` KV), `tp4-ring` for the four-node ring (`1,048,576` context, `32` sequences, `16.50 GiB` KV), and `pp2-tp2-ring` (`PP=2, TP=2` over the four-node ring, `1,048,576` context, `32` sequences, `24.00 GiB` KV), each with the TileLang kernel family and sparknet's
+[config/cluster.json](../config/cluster.json): `tp1` (single-node `local` executor, `262,144` context, `4` sequences, `3.00 GiB` KV, unified `GlobalExpertSlotPool` + graphed DSpark offload), `tp2-direct` (two Sparks cabled directly over ConnectX-7, `262,144` context, `4` sequences, `3.00 GiB` KV, using the zero-copy `io_uring` `GlobalExpertSlotPool` and RM carve-out), `tp3-triangle-4k` (stock `4 KiB` pages without Memory Saver, `262,144` context, `8` sequences, `2.20 GiB` KV), `tp3-triangle` (`1,048,576` context, `16` sequences, `4.90625 GiB` KV), and `tp4-ring` for the four-node ring (`1,048,576` context, `32` sequences, `16.50 GiB` KV), each with the TileLang kernel family and sparknet's
 one-shot collectives ([r6 record](../experiments/2026-10-05-tilelang-r6/README.md)).
 The site names its cabling with `bin/spark site shape NAME --apply`. The
 `tp4-ring` shape reads the site's ring map from `config/nodes-ring4.local.json`
@@ -204,10 +204,25 @@ Treat the forwarding host as part of the active fabric. Schedule its reboots,
 network reconfiguration and device reloads for a maintenance window. Validate
 link health, hardware forwarding and collective progress before serving.
 
-## When to use `PP=2` vs `TP`
+## Why there are no pipeline stages
 
-| Cluster size | Recommended default | When `PP=2` wins |
-| --- | --- | --- |
-| 4 Sparks (switchless ring or switched) | **`tp4-ring` / `tp4-switched`** (`~1.8×` faster decode, `~1.55×` faster prefill, batch-invariant) | When you need more than `20M` tokens of KV capacity (`pp2-tp2-*` supports `24 GiB` KV ≈ `30M` tokens) or are qualifying `PP=2` locally on four nodes. |
-| 6 Sparks (switched) | **`tp6-switched`** for lowest `C1` latency and prefill; **`pp2-tp3-switched`** for larger KV (`24 GiB` KV/node) and host RAM headroom | `pp2-tp3-switched` keeps TP inside `sparknet.oneshot` (`TP=3`) and cuts per-node weight residency so each Spark can dedicate `24 GiB` to KV cache. |
-| 8 Sparks (switched) | **`tp8-switched`** for lowest `C1` latency and fastest prefill; **`pp2-tp4-switched`** for large KV (`36 GiB` KV/node ≈ `68M` tokens, `2.4×` `tp8`), host RAM headroom, or high concurrency (`C16–C32`) | Both `tp8-switched` (with the empty-index-slice decode RoPE fix) and `pp2-tp4-switched` are batch-invariant; `pp2-tp4-switched` keeps TP inside `sparknet.oneshot` (`TP=4`) and leaves `24–29 GiB` free host RAM at `36 GiB` KV vs `12–14 GiB` on `tp8-switched` at `25.5 GiB` KV. |
+Releases up to `spark-ds41f-1221` also had four `pp2-*` shapes: two pipeline stages, each running
+half the layers on half the Sparks. They were removed because they were slower than one
+tensor-parallel group on the same Sparks and fabric at every decode and prefill speed that
+`spark-ds41f-1209` measured ([benchmarks](../manifests/benchmarks/)):
+
+| Shape | Against | 1 stream | 8 streams | 32 streams | Prefill, 131K |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `pp2-tp2-ring` | `tp4-ring` | -44 to -49% | -42 to -46% | -31% | -39% |
+| `pp2-tp2-switched` | `tp4-switched` | -44 to -49% | -43 to -47% | -32 to -33% | -36% |
+| `pp2-tp3-switched` | `tp6-switched` | -39 to -45% | -29 to -39% | -9 to -15% | -25% |
+
+Decode is output tokens per second, prose and code. `pp2-tp4-switched` was never measured.
+A stream waits for both stages in turn, so splitting the layers does not shorten its step, and the
+second stage has little to do in prefill because most of a prompt only runs through the first
+twenty layers.
+
+What the stages did give was a larger prompt cache: 26 full 1M contexts on four Sparks against 17,
+25 on six against 9, and a configured 39 on eight against 27. Where that matters more than one
+stream's speed, `tp5-switched` holds 25 and `tp8-switched` 27. A site that still serves a `pp2-*`
+shape runs it from a checkout of its release.

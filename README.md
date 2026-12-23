@@ -18,14 +18,14 @@ the Docker/vLLM build, the tuning, and every benchmark behind it. The site,
 | --- | --- |
 | Context | 1,048,576 tokens on 3–8 Sparks (`262,144` on 1–2 Sparks and 4 KiB TP3) |
 | Sessions | 32 at once on 4–8 Sparks (`192`-row CUDA graphs), 16 on 3 Sparks (`8` on 4 KiB TP3), 4 on 1–2 Sparks |
-| Prompt cache | up to 27 full 1M contexts on `tp8-switched` (`25.5 GiB`/rank), 26 on `pp2-tp2-*` (`24.0 GiB`/rank), 25 on `tp5-switched` & `pp2-tp3-switched` (`24.0 GiB`/rank), 17 on `tp4-*` (`16.5 GiB`/rank), 5 on `tp3-*`, 11 full 256K contexts on `tp1`/`tp2-*` (`3.0 GiB`/rank); every response reports its cache hits |
-| Fabrics | single-node (`tp1`), switchless direct (`tp2-direct`), triangle (`tp3-triangle`, `-4k`), ring (`tp4-ring`, `pp2-tp2-ring`), and switched\* (`tp2-switched` to `tp8-switched`, `pp2-tp2..4-switched`) |
-| Speed | DSpark and CopyDrafter speculative decoding, CED row skip, prefill yield, CUDA `13.5.79`, pure-TileLang kernels (`TileLang v0.1.16`), `sparknet v0.6.0` event-driven futex RoCE collectives and PP P2P, unified `GlobalExpertSlotPool` + graphed DSpark offload (`TP1`/`TP2`), and uneven-TP water-filling shard placement (`TP5..TP8`); latest measured numbers in [Performance](#performance) |
+| Prompt cache | up to 27 full 1M contexts on `tp8-switched` (`25.5 GiB`/rank), 25 on `tp5-switched` (`24.0 GiB`/rank), 17 on `tp4-*` (`16.5 GiB`/rank), 5 on `tp3-*`, 11 full 256K contexts on `tp1`/`tp2-*` (`3.0 GiB`/rank); every response reports its cache hits |
+| Fabrics | single-node (`tp1`), switchless direct (`tp2-direct`), triangle (`tp3-triangle`, `-4k`), ring (`tp4-ring`), and switched\* (`tp2-switched` to `tp8-switched`) |
+| Speed | DSpark and CopyDrafter speculative decoding, CED row skip, prefill yield, CUDA `13.5.79`, pure-TileLang kernels (`TileLang v0.1.16`), `sparknet v0.6.0` event-driven futex RoCE collectives, unified `GlobalExpertSlotPool` + graphed DSpark offload (`TP1`/`TP2`), and uneven-TP water-filling shard placement (`TP5..TP8`); latest measured numbers in [Performance](#performance) |
 | Steering | Optional per-request [weightless](https://weightle.ss) (`glp` block) — omitted from the default `1214` recipe until a `1214` GLP vector is published and qualified (last enabled by default in `spark-ds41f-1209` for `1017`) |
 | API | OpenAI-compatible, with the DeepSeek API's effort aliases and `thinking` switch, plus OpenResponses / `CustomTool` support |
 
-\* We do support switches: `tp2-switched` to `tp8-switched` and `pp2-tp2..3-switched` (qualified in
-`spark-ds41f-1209`, plus configured 8-node `pp2-tp4-switched`; [docs/switched-fabric.md](docs/switched-fabric.md)). We just never needed one.
+\* We do support switches: `tp2-switched` to `tp8-switched` (qualified in `spark-ds41f-1209`;
+[docs/switched-fabric.md](docs/switched-fabric.md)). We just never needed one.
 
 Production is **spark-ds41f-1214**, serving DeepSeek-V4.1-Flash-1214 (`8108c1f4`) across
 sixteen hardware shapes on one image (`spark-ds41f:1214`;
@@ -45,12 +45,13 @@ fresh qualification round lands. [docs/fundamentals.md](docs/fundamentals.md) ex
 itself: GEMM shapes, number formats, attention, mHC, Engram, DSpark, and how the ranks split the
 layers.
 
-One recipe, [config/cluster.json](config/cluster.json), serves all sixteen shapes on one image:
+One recipe, [config/cluster.json](config/cluster.json), serves all twelve shapes on one image:
 single-node (`tp1`), two nodes direct or switched (`tp2-direct`, `tp2-switched`), three nodes in
 a [switchless triangle](docs/switchless-topology.md) (`tp3-triangle`, `tp3-triangle-4k`) or
-switched (`tp3-switched`), four in a ring (`tp4-ring`, `pp2-tp2-ring`), and four to eight through
-a switch (`tp4-switched` to `tp8-switched`, `pp2-tp2..4-switched`,
-[docs/switched-fabric.md](docs/switched-fabric.md)). The shapes differ only in their cabling
+switched (`tp3-switched`), four in a ring (`tp4-ring`), and four to eight through
+a switch (`tp4-switched` to `tp8-switched`,
+[docs/switched-fabric.md](docs/switched-fabric.md)). The four `pp2-*` shapes of earlier releases
+[are gone](docs/switchless-topology.md#why-there-are-no-pipeline-stages). The shapes differ only in their cabling
 (node map, transport, NCCL settings) and their memory sizing.
 
 ## Quick start
@@ -71,9 +72,9 @@ how to undo it.
 | 2 | `tp2-direct` | 262,144 | 64 KiB | required |
 | 3 | `tp3-triangle-4k` | 262,144 | stock 4 KiB | not needed |
 | 3 | `tp3-triangle` | 1,048,576 | 64 KiB | required |
-| 4 | `tp4-ring`, `pp2-tp2-ring` | 1,048,576 | 64 KiB | required |
+| 4 | `tp4-ring` | 1,048,576 | 64 KiB | required |
 | 2, switched | `tp2-switched` ([docs/switched-fabric.md](docs/switched-fabric.md)) | 262,144 | 64 KiB | required |
-| 3 to 8, switched | `tp3-switched` to `tp8-switched`, `pp2-tp2..3-switched` (`pp2-tp4-switched` `--unqualified-shape`; [docs/switched-fabric.md](docs/switched-fabric.md)) | 1,048,576 | 64 KiB | required |
+| 3 to 8, switched | `tp3-switched` to `tp8-switched` ([docs/switched-fabric.md](docs/switched-fabric.md)) | 1,048,576 | 64 KiB | required |
 
 Name your cabling once with `bin/spark site shape NAME --apply`; every command then resolves the
 recipe at that shape (`--shape NAME` overrides it; the default is `tp4-ring`). The 4 KiB shape
@@ -106,8 +107,8 @@ running engine's shape unless `--change-shape` is passed
 
 The promoted baseline is
 [manifests/baselines/2026-12-09-spark-ds41f-1209.json](manifests/baselines/2026-12-09-spark-ds41f-1209.json),
-qualified across fifteen of the sixteen configured topologies (`pp2-tp4-switched` is configured
-and `--unqualified-shape`; [docs/switched-qualification.md](docs/switched-qualification.md)).
+qualified on every shape the recipe has
+([docs/switched-qualification.md](docs/switched-qualification.md)).
 Full active settings, source-tree digests, and image provenance are in
 [docs/current-state.md](docs/current-state.md) and on [switchle.ss](https://switchle.ss)
 ([docs/index.html](docs/index.html), rendered and verified by `scripts/render_docs.py`).
@@ -132,10 +133,6 @@ address, author and text, and the page shows them newest first. Pictures are lin
 | `tp2-direct` | TP2 `oneshot-direct` (64 KiB) | 1,048,576 | 8 (up to 317,696 tok each) | 16,448 | 3.0 GiB | 4.17 / 6.13 GiB | 2 (2.49x; startup `1,857,274` / `1.77x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-direct2.json) |
 | `tp2-switched` | TP2 `oneshot-switched` (64 KiB) | 1,048,576 | 8 (up to 317,696 tok each) | 16,448 | 3.0 GiB | 4.94 / 6.42 GiB | 2 (2.49x; startup `1,857,274` / `1.77x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-switched2.json) |
 | `tp1` | TP1 `local` (64 KiB) | 1,048,576 | 4 (up to 379,136 tok each) | 4,128 | 1.5 GiB | 4.01 / 4.01 GiB | 1 (1.47x; startup `1,452,838` / `1.39x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-tp1.json) |
-| `pp2-tp2-ring` | TP4 `oneshot-pp2-ring4` (64 KiB) | 1,048,576 | 32 (up to 862,208 tok each) | 16,576 | 24.0 GiB | 10.39 / 9.56 GiB | 26 (26.38x; startup `14,802,563` / `14.12x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-pp2tp2ring.json) |
-| `pp2-tp2-switched` | TP4 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 862,208 tok each) | 16,576 | 24.0 GiB | 9.10 / 8.03 GiB | 26 (26.38x; startup `14,802,563` / `14.12x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-pp2tp2switched.json) |
-| `pp2-tp3-switched` | TP6 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 846,848 tok each) | 24,768 | 24.0 GiB | 29.22 / 29.21 GiB | 25 (25.92x; startup `11,941,012` / `11.39x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-pp2tp3switched.json) |
-| `pp2-tp4-switched` | TP8 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 1,048,576 tok each) | 32,960 | 36.0 GiB | — | 39 (39.11x; startup `15,009,977` / `14.31x`) | unqualified (`--unqualified-shape`) |
 <!-- END GENERATED: current-baseline-summary -->
 
 [config/cluster.json](config/cluster.json) defines shared settings once and overrides only each

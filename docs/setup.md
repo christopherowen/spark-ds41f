@@ -21,7 +21,6 @@ shape on one image; a shape changes only its cabling and its memory sizing.
 | 3 | triangle | `tp3-triangle-4k` | 262,144 | 8 | 2.2 GiB | stock 4 KiB | not needed |
 | 3 | triangle | `tp3-triangle` | 1,048,576 | 16 | 4.91 GiB (+ 64 GiB NVMe) | 64 KiB | required |
 | 4 | ring | `tp4-ring` | 1,048,576 | 32 | 16.5 GiB (+ 64 GiB NVMe) | 64 KiB | required |
-| 4 | ring (PP=2, TP=2) | `pp2-tp2-ring` | 1,048,576 | 32 | 24.0 GiB (+ 64 GiB NVMe) | 64 KiB | required |
 
 A shape is qualified for the recipe's image when the recipe names its release
 benchmark (`benchmark_reference`); `cluster start` refuses an unqualified one
@@ -498,8 +497,6 @@ Two files describe your site and stay out of git:
   [config/examples/nodes-direct2.json](../config/examples/nodes-direct2.json)),
   `config/nodes-ring4.local.json` for the TP4 ring profile (start from
   [config/examples/nodes-ring4.json](../config/examples/nodes-ring4.json)),
-  `config/nodes-pp2-tp2.local.json` for the four-node `pp2-tp2-ring` pipeline
-  profile (start from [config/examples/nodes-pp2-tp2.json](../config/examples/nodes-pp2-tp2.json)),
   or `config/nodes-switched*.local.json` for switched deployments (start from
   [config/examples/nodes-switched.json](../config/examples/nodes-switched.json) and see
   [switched-fabric.md](switched-fabric.md)). For offline checks on a fresh clone before writing host maps, `./scripts/example_site.py` initializes git-ignored example maps for every shape.

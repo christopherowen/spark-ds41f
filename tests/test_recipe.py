@@ -392,10 +392,6 @@ class RecipeTest(unittest.TestCase):
             "tp6-switched": False,
             "tp7-switched": False,
             "tp8-switched": False,
-            "pp2-tp2-ring": True,
-            "pp2-tp2-switched": True,
-            "pp2-tp3-switched": True,
-            "pp2-tp4-switched": True,
         }
         self.assertEqual(set(self.recipe["shapes"]), set(expected))
         for name, on_disk in expected.items():
@@ -443,10 +439,6 @@ class RecipeTest(unittest.TestCase):
             "tp2-direct": ("8", "64", piecewise_64, "16384", "PIECEWISE"),
             "tp2-switched": ("8", "64", piecewise_64, "16384", "PIECEWISE"),
             "tp1": ("4", "32", piecewise_32, "4096", "PIECEWISE"),
-            "pp2-tp2-ring": ("32", "192", tp4_ladder, "16384", "FULL_AND_PIECEWISE"),
-            "pp2-tp2-switched": ("32", "192", tp4_ladder, "16384", "FULL_AND_PIECEWISE"),
-            "pp2-tp3-switched": ("32", "192", tp4_ladder, "24576", "FULL_AND_PIECEWISE"),
-            "pp2-tp4-switched": ("32", "192", tp4_ladder, "32768", "FULL_AND_PIECEWISE"),
         }
         self.assertEqual(set(self.recipe["shapes"]), set(expected))
         for name, (streams, largest, ladder, threshold, mode) in expected.items():
@@ -544,9 +536,7 @@ class RecipeTest(unittest.TestCase):
                     "tp3-triangle": ("15456", "15360"), "tp3-switched": ("15456", "15360"),
                     "tp3-triangle-4k": ("4144", "4096"),
                     "tp2-direct": ("16448", "16384"), "tp2-switched": ("16448", "16384"),
-                    "tp1": ("4128", "4096"),
-                    "pp2-tp2-ring": ("16576", "16384"), "pp2-tp2-switched": ("16576", "16384"),
-                    "pp2-tp3-switched": ("24768", "24576"), "pp2-tp4-switched": ("32960", "32768")}
+                    "tp1": ("4128", "4096")}
         self.assertEqual(set(self.recipe["shapes"]), set(expected))
         for name, budget in expected.items():
             values = recipe.values(self.recipe, recipe.shape_entry(self.recipe, name))
@@ -999,38 +989,9 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
         self.assertEqual(self._additional(tp1)["expert_offload"]["dspark_slots"], 96)
         self.assertEqual(self._additional(tp1)["dead_rows_tau"], 0.45)
 
-        pp2 = recipe.resolve(c82, "pp2-tp2-ring")
-        add_pp2 = self._additional(pp2)
-        self.assertEqual(add_pp2["scheduler"], {"idle_burst_coalesce_ms": 20, "idle_burst_quiet_ms": 0.4})
-        self.assertEqual(add_pp2["pipeline_parallel"], {"sparknet_p2p": True})
-        self.assertNotIn("dead_rows_tau", add_pp2)
-
-    def test_pp_shape_or_overlay_strips_late_admission_unless_explicit(self):
-        c82 = load(self.CANDIDATE_82)
-        explicit_pp = json.loads(json.dumps(c82))
-        explicit_pp["shapes"]["pp2-tp2-ring"]["scheduler"] = {"late_admission_layer": 18}
-        resolved_pp = recipe.resolve(explicit_pp, "pp2-tp2-ring")
-        self.assertEqual(self._additional(resolved_pp)["scheduler"]["late_admission_layer"], 18)
-
-        tp4 = recipe.resolve(c82, "tp4-ring")
-        pp_overlay = recipe.overlay(
-            {"extends": {}, "set": {"pipeline_parallel_size": 2, "nodes": 4}},
-            tp4,
-        )
-        self.assertNotIn("late_admission_layer", self._additional(pp_overlay)["scheduler"])
-
-        pp_overlay_explicit = recipe.overlay(
-            {
-                "extends": {},
-                "set": {
-                    "pipeline_parallel_size": 2,
-                    "nodes": 4,
-                    "scheduler": {"late_admission_layer": 22},
-                },
-            },
-            tp4,
-        )
-        self.assertEqual(self._additional(pp_overlay_explicit)["scheduler"]["late_admission_layer"], 22)
+        # A release keeps its record of a pipeline shape; resolving it says why it cannot run.
+        with self.assertRaisesRegex(SystemExit, "pp2-tp2-ring runs pipeline stages"):
+            recipe.resolve(c82, "pp2-tp2-ring")
 
     def test_stabilization_controls_preserve_unrelated_settings(self):
         base = recipe.resolve(load("releases/spark-ds41f-1221/cluster.json"), "tp4-ring")
@@ -1192,8 +1153,6 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             {"expert_offload": {"half_life": 0}},
             {"expert_offload": {"cache_dir": ""}},
             {"expert_offload": {"extra": 1}},
-            {"pipeline_parallel": {"sparknet_p2p": 1}},
-            {"pipeline_parallel": {"extra": True}},
             {"sink": "bad"},
             {"sink": False},
             {"sink": {"unknown": 1}},
@@ -1261,7 +1220,7 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
         c82 = json.loads(json.dumps(load(self.CANDIDATE_82)))
         c82["sink"] = {"enabled": False}
 
-        for shape in ("tp4-ring", "tp3-triangle", "tp1", "pp2-tp2-ring"):
+        for shape in ("tp4-ring", "tp3-triangle", "tp1"):
             with self.subTest(shape=shape):
                 resolved = recipe.resolve(c82, shape)
                 raw_add = argument(resolved, "--additional-config")

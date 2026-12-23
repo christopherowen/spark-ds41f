@@ -1,6 +1,6 @@
 # Running Release Tests on Switched DGX Sparks
 
-How to build, verify, and benchmark a release candidate on two to eight DGX Sparks connected through a RoCE switch (`tp2-switched`..`tp8-switched` and `pp2-tp2-switched`..`pp2-tp4-switched`), and how to submit receipts back to `christopherowen/spark-ds41f`.
+How to build, verify, and benchmark a release candidate on two to eight DGX Sparks connected through a RoCE switch (`tp2-switched`..`tp8-switched`), and how to submit receipts back to `christopherowen/spark-ds41f`.
 
 > **Hold unreleased benchmark numbers:** Candidate builds are not released. Keep measurements in a pull request or issue on `christopherowen/spark-ds41f` until the release that contains them is tagged (see [AGENTS.md](../AGENTS.md#hold-benchmarks-of-unreleased-work)).
 
@@ -16,7 +16,7 @@ Run on the head node (rank 0):
 
 ```bash
 export CANDIDATE=candidate-83
-export SHAPE=tp8-switched   # tp2-switched..tp8-switched, or pp2-tp2-switched / pp2-tp3-switched / pp2-tp4-switched
+export SHAPE=tp8-switched   # tp2-switched..tp8-switched
 
 git clone https://github.com/christopherowen/spark-ds41f.git
 cd spark-ds41f
@@ -70,12 +70,12 @@ Every qualified shape needs **two separate boots** (`b1` and `b2`) so comparison
 export BOOT=b1   # after b1 finishes: cluster stop --apply, cluster start --replace --apply, then BOOT=b2
 
 # Standard bench matrix (quality LRU 5/5, decode, sampled, prefill, prefix, admission).
-# For new PP=2 shapes without a prior release reference, add: --compare none
+# For a shape without a prior release reference, add: --compare none
 ./bin/spark --cluster-config "$CFG" bench --full \
   --output "$OUT/bench-$BOOT"
 
-# Sonar release suites (for tp4-switched, tp8-switched, pp2-tp4-switched;
-# use --suite release-tp3 for tp3-switched and pp2-tp3-switched):
+# Sonar release suites (for tp4-switched, tp8-switched;
+# use --suite release-tp3 for tp3-switched):
 ./bin/spark --cluster-config "$CFG" bench --suite release \
   --label "$CANDIDATE-$BOOT" --output "$OUT/suite-release-$BOOT"
 ./bin/spark --cluster-config "$CFG" bench --suite single-stream \
@@ -83,7 +83,7 @@ export BOOT=b1   # after b1 finishes: cluster stop --apply, cluster start --repl
 ./bin/spark --cluster-config "$CFG" bench --suite sampled \
   --label "$CANDIDATE-$BOOT" --output "$OUT/suite-sampled-$BOOT"
 
-# Optional on 8-node shapes (tp8-switched, pp2-tp4-switched): 32-stream concurrency
+# Optional on tp8-switched: 32-stream concurrency
 ./bin/spark --cluster-config "$CFG" bench --suite c32 \
   --label "$CANDIDATE-$BOOT" --output "$OUT/suite-c32-$BOOT"
 ```
@@ -92,17 +92,16 @@ When switching to another shape on the same nodes, stop the current cluster firs
 
 ```bash
 ./bin/spark --cluster-config "$CFG" cluster stop --apply
-export SHAPE=pp2-tp4-switched
+export SHAPE=tp4-switched
 export CFG="experiments/2026-10-26-spark-ds41f-candidate/$CANDIDATE/$SHAPE.json"
 ./bin/spark --cluster-config "$CFG" cluster start --replace --change-shape --apply
 ```
 
 ## Priority shapes
 
-In `spark-ds41f-1209`, nine switched shapes (`tp2-switched`..`tp8-switched`, `pp2-tp2-switched`, and `pp2-tp3-switched`) are already qualified on `spark-0009..spark-0016`. The top priority for community switched qualification is:
+In `spark-ds41f-1209`, the seven switched shapes (`tp2-switched`..`tp8-switched`) are already qualified on `spark-0009..spark-0016`. The top priority for community switched qualification is:
 
-1. **`pp2-tp4-switched` (8 nodes, `PP=2, TP=4`, `36.0 GiB` KV/rank)** — the single configured shape remaining `--unqualified-shape` in `spark-ds41f-1209` (run on tag `spark-ds41f-1209` with `CFG="config/cluster.json" --shape pp2-tp4-switched --unqualified-shape`, recording wide determinism, `tool_gate`, 2-boot `bench --full --compare none`, and `--suite c32`).
-2. **Independent 2-boot switched reproductions (`tp8-switched`, `pp2-tp3-switched`, `tp4-switched`, `tp3-switched`)** — cross-switch PFC / ECN comparisons and 2-boot Sonar `release` / `single-stream` / `sampled` / `c32` receipts on external switch hardware.
+1. **Independent 2-boot switched reproductions (`tp8-switched`, `tp4-switched`, `tp3-switched`)** — cross-switch PFC / ECN comparisons and 2-boot Sonar `release` / `single-stream` / `sampled` / `c32` receipts on external switch hardware.
 
 ## What to submit
 

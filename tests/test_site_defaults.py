@@ -322,7 +322,7 @@ class ComputerUseAllShapesRecipeTest(unittest.TestCase):
 
         raw = spark.read_json("config/cluster.json")
         shapes = sorted(raw["shapes"])
-        self.assertGreaterEqual(len(shapes), 16)
+        self.assertGreaterEqual(len(shapes), 12)
         max_single_settled = max(
             self._deepseek_v41_settled_bytes(w, h) for w, h in self.DESKTOP_GEOMETRIES
         )

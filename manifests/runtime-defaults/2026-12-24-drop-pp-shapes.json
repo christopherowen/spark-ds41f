@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "baseline": "2026-12-21-spark-ds41f-1221",
+  "date": "2026-12-24",
+  "reason": "Two pipeline stages were slower than one tensor-parallel group on the same Sparks and fabric at every decode and prefill speed spark-ds41f-1209 measured (pp2-tp2-ring against tp4-ring, pp2-tp2-switched against tp4-switched, pp2-tp3-switched against tp6-switched). pp2-tp4-switched was never qualified, and no later release measured the others again.",
+  "shapes_removed": [
+    "pp2-tp2-ring",
+    "pp2-tp2-switched",
+    "pp2-tp3-switched",
+    "pp2-tp4-switched"
+  ],
+  "qualification": "No setting of any other shape changes. The released recipes, their pp2 benchmarks and their images keep the shapes; a site that serves one runs it from a checkout of its release."
+}

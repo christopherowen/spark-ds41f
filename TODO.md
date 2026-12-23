@@ -1472,8 +1472,7 @@ Open levers:
   never applied: a one-stream formula lowered it at every load. The branch
   replaces it, and the ratio rule of `tp1` and `tp2-*`, with one rule. Its
   screens also measure the price of a row at one stream (0.10 to 0.16 of a step
-  against the configured 0.0875 on `tp4-ring`), try 0.10 for `pp2-tp2-ring`
-  (0.25 today), and compare five drafts with five or seven on `tp1` and `tp2-direct`.
+  against the configured 0.0875 on `tp4-ring`), and compare five drafts with five or seven on `tp1` and `tp2-direct`.
 - **Fewer than five drafts on weak text.** The drafter always proposes at least
   five; a pruned draft still costs its drafter time and a padded row. Needs its
   own graphs. No estimate.

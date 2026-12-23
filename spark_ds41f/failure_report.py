@@ -18,7 +18,7 @@ def profile_fields(args: argparse.Namespace) -> dict:
     cluster, _, _ = config.configuration(args)
     fields = {}
     shape = doctor._cluster_shape(cluster)
-    if shape and re.fullmatch(r"(?:pp\d+-)?tp\d+(?:-(?:switched|ring|direct|triangle|socket|4k))*", shape):
+    if shape and re.fullmatch(r"tp\d+(?:-(?:switched|ring|direct|triangle|socket|4k))*", shape):
         fields["shape"] = shape
     container = cluster["container"]
     image = container["image"]
@@ -31,8 +31,7 @@ def profile_fields(args: argparse.Namespace) -> dict:
             fields[source + "_tree"] = tree[:12]
     for key, flag in (
         ("nodes", "--nnodes"), ("tp", "--tensor-parallel-size"),
-        ("pp", "--pipeline-parallel-size"), ("context", "--max-model-len"),
-        ("kv_bytes", "--kv-cache-memory-bytes"), ("sequences", "--max-num-seqs"),
+        ("context", "--max-model-len"), ("kv_bytes", "--kv-cache-memory-bytes"), ("sequences", "--max-num-seqs"),
         ("batch_tokens", "--max-num-batched-tokens"),
     ):
         value = config.topology.argument(cluster, flag)

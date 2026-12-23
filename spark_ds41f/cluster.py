@@ -1390,7 +1390,7 @@ LAUNCH_LABEL = "spark.launch-id"
 # What "the engine's shape" means: a start that changes any of these is a different
 # deployment, not a restart.
 SHAPE_FLAGS = (("nodes", "--nnodes"), ("tp", "--tensor-parallel-size"),
-               ("pp", "--pipeline-parallel-size"),
+               ("pp", "--pipeline-parallel-size"),  # an engine of an older release may run stages
                ("context", "--max-model-len"), ("kv", "--kv-cache-memory-bytes"))
 
 

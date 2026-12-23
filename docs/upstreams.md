@@ -16,7 +16,7 @@ vllm-project/vllm main (canonical upstream)
         + packages/spark_ds41 wheel (DeepSeek-V4.1 model, TileLang kernels
           end to end, DSpark + CopyDrafter speculative decoding, direct
           O_DIRECT checkpoint loader, contiguous CUDA pool, io_uring expert
-          slot cache on TP1/TP2, PP=2 pipeline parallelism and intra-stage SP,
+          slot cache on TP1/TP2, intra-stage SP,
           Engram projection TP padding and native async rows, TileLang vision
           tower, packed BF16 output head, GLP steering)
                     \

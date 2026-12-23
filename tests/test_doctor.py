@@ -1803,10 +1803,6 @@ class QualifiedRecipeProblemsTest(unittest.TestCase):
             "tp6-switched": "config/examples/nodes-switched6.json",
             "tp7-switched": "config/examples/nodes-switched7.json",
             "tp8-switched": "config/examples/nodes-switched8.json",
-            "pp2-tp2-ring": "config/examples/nodes-pp2-tp2.json",
-            "pp2-tp2-switched": "config/examples/nodes-switched.json",
-            "pp2-tp3-switched": "config/examples/nodes-switched6.json",
-            "pp2-tp4-switched": "config/examples/nodes-switched8.json",
         }
         return spark.read_json(example_by_shape[shape])
 
@@ -1815,7 +1811,6 @@ class QualifiedRecipeProblemsTest(unittest.TestCase):
         for shape in (
             "tp4-ring", "tp4-switched", "tp3-triangle", "tp3-switched",
             "tp3-triangle-4k", "tp5-switched", "tp6-switched", "tp7-switched", "tp8-switched",
-            "pp2-tp2-ring", "pp2-tp2-switched", "pp2-tp3-switched", "pp2-tp4-switched",
         ):
             with self.subTest(config="production", shape=shape):
                 cluster = spark.read_cluster("config/cluster.json", shape)

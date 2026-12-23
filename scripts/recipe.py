@@ -48,7 +48,6 @@ NODES_FILE = "config/nodes.json"
 NODE_MAP_EXAMPLES = {
     NODES_FILE: "config/nodes.example.json",
     "config/nodes-direct2.local.json": "config/examples/nodes-direct2.json",
-    "config/nodes-pp2-tp2.local.json": "config/examples/nodes-pp2-tp2.json",
     "config/nodes-ring4.local.json": "config/examples/nodes-ring4.json",
     "config/nodes-switched.local.json": "config/examples/nodes-switched.json",
     "config/nodes-switched2.local.json": "config/examples/nodes-switched2.json",
@@ -184,14 +183,13 @@ ADDITIONAL_FEATURE_KEYS = (
     "c1_dinkelbach",
     "direct_roce",
     "expert_offload",
-    "pipeline_parallel",
     "sink",
     "sparse_kv_pool",
     "lite",
 )
 TYPED_FEATURE_KEYS = (*ADDITIONAL_FEATURE_KEYS, "kv_offload")
 # Keys a shape may set beside its sizing; anything else belongs to every shape.
-SHAPE_KEYS = {"extends", "nodes", "pipeline_parallel_size", "nodes_config", "fabric", "sizing",
+SHAPE_KEYS = {"extends", "nodes", "nodes_config", "fabric", "sizing",
               "cudagraph_mode", "drafts", "speculative", "environment", "host", "engram_on_disk",
               *TYPED_FEATURE_KEYS, "glp", "lora", "ultra", "benchmark_reference", "notes"}
 # Top-level keys an arm overlay's ``set`` block may name (fail-closed against silent no-ops).
@@ -199,7 +197,7 @@ OVERLAY_SET_KEYS = frozenset({
     "build", "container", "deployment", "distributed", "drafter", "drafters",
     "drafts", "engram_on_disk", "environment", "fabric", "generation_defaults",
     "glp", "host", "lora", "model", "models", "nodes", "nodes_config",
-    "pipeline_parallel_size", "promoted_baseline", "serve_args", "sizing",
+    "promoted_baseline", "serve_args", "sizing",
     "speculative", "ultra", "upstreams_config", *TYPED_FEATURE_KEYS,
 })
 OVERLAY_SIZING_KEYS = frozenset((*SIZING_KEYS, "memory_gib", "engram_on_disk", "renderer_num_workers"))
@@ -325,6 +323,9 @@ def shape_entry(recipe: dict, name: str) -> dict:
     if name not in shapes:
         raise SystemExit(f"unknown shape {name!r}; the recipe defines {', '.join(sorted(shapes))}")
     entry = shapes[name]
+    if "pipeline_parallel_size" in entry:
+        raise SystemExit(f"shape {name} runs pipeline stages, which this version no longer has: "
+                         "use a tp shape, or the release that defines it")
     unknown = set(entry) - SHAPE_KEYS
     if unknown:
         raise SystemExit(f"shape {name}: {', '.join(sorted(unknown))} belong to every shape, not one")
@@ -845,7 +846,6 @@ EXPERT_OFFLOAD_KEYS = frozenset({
     "offload_dspark",
     "dspark_slots",
 })
-PIPELINE_PARALLEL_KEYS = frozenset({"sparknet_p2p"})
 SINK_KEYS = frozenset({
     "enabled",
     "rejection",
@@ -1194,21 +1194,6 @@ def _validate_expert_offload(offload: object) -> dict[str, object] | None:
         if not _is_finite_number(val) or not (0 < val <= 1):
             raise SystemExit(f"expert_offload.lru_window_frac must be in (0, 1], got {val!r}")
         out["lru_window_frac"] = val
-    return out
-
-
-def _validate_pipeline_parallel(pp_cfg: object) -> dict[str, object]:
-    if not isinstance(pp_cfg, dict):
-        raise SystemExit("pipeline_parallel must be an object")
-    unknown = sorted(set(pp_cfg) - PIPELINE_PARALLEL_KEYS)
-    if unknown:
-        raise SystemExit(f"pipeline_parallel has unsupported keys: {', '.join(unknown)}")
-    out: dict[str, object] = {}
-    if "sparknet_p2p" in pp_cfg:
-        val = pp_cfg["sparknet_p2p"]
-        if not isinstance(val, bool):
-            raise SystemExit(f"pipeline_parallel.sparknet_p2p must be true or false, got {val!r}")
-        out["sparknet_p2p"] = val
     return out
 
 
@@ -1977,8 +1962,6 @@ def _with_additional_config(
     if "mid_cut" in cluster:
         mid_cut = _validate_mid_cut(cluster["mid_cut"])
         if mid_cut is not None:
-            if "--pipeline-parallel-size" in cluster.get("serve_args", []):
-                raise SystemExit("mid_cut needs a shape without pipeline stages")
             additional["mid_cut"] = mid_cut
     if "expert_offload" in cluster:
         offload = _validate_expert_offload(cluster["expert_offload"])
@@ -1986,15 +1969,6 @@ def _with_additional_config(
             additional["expert_offload"] = offload
         forbidden_env.update(("VLLM_DS41_OFFLOAD_DSPARK", "VLLM_DS41_DSPARK_SLOTS"))
         forbid_expert_prefix = True
-    if "pipeline_parallel" in cluster:
-        pp_cfg = _validate_pipeline_parallel(cluster["pipeline_parallel"])
-        if pp_cfg:
-            additional["pipeline_parallel"] = pp_cfg
-        forbidden_env.update((
-            "VLLM_PP_SPARKNET_P2P",
-            "VLLM_SINK_REJECTION",
-            "SPARK_DS41F_PP_USE_ENGINE_REQS",
-        ))
     if "sink" in cluster and cluster["sink"] is not None:
         sink_out = _validate_sink(cluster["sink"])
         if sink_out:
@@ -2072,22 +2046,6 @@ def _with_additional_config(
         cluster["serve_args"] = args
 
 
-def _pp_shape_sets_late_admission(recipe: dict, name: str) -> bool:
-    shapes = recipe["shapes"]
-    cur: str | None = name
-    seen: set[str] = set()
-    while cur and cur not in seen:
-        seen.add(cur)
-        entry = shapes[cur]
-        if int(shape_entry(recipe, cur).get("pipeline_parallel_size", 1)) <= 1:
-            break
-        sched = entry.get("scheduler")
-        if isinstance(sched, dict) and "late_admission_layer" in sched:
-            return _is_int(sched["late_admission_layer"])
-        cur = entry.get("extends")
-    return False
-
-
 def _with_speculative(cluster: dict, shape: dict) -> tuple[object, object]:
     """Apply per-shape ``--speculative-config`` overrides (None removes a key; False strips the flag).
 
@@ -2129,28 +2087,6 @@ def _with_speculative(cluster: dict, shape: dict) -> tuple[object, object]:
     return tau_update, dq_update
 
 
-def _with_pipeline_parallel(cluster: dict, pp: int, nodes: int) -> None:
-    """Render ``--pipeline-parallel-size`` and ``--nnodes`` when ``pp > 1``.
-
-    Leaves ``pp == 1`` shapes byte-identical to their existing ``serve_args``.
-    """
-    if pp <= 1:
-        return
-    args = list(cluster["serve_args"])
-    if "--nnodes" in args:
-        args[args.index("--nnodes") + 1] = str(nodes)
-    else:
-        args.extend(["--nnodes", str(nodes)])
-    if "--pipeline-parallel-size" in args:
-        args[args.index("--pipeline-parallel-size") + 1] = str(pp)
-    elif "--tensor-parallel-size" in args:
-        at = args.index("--tensor-parallel-size") + 2
-        args[at:at] = ["--pipeline-parallel-size", str(pp)]
-    else:
-        args.extend(["--pipeline-parallel-size", str(pp)])
-    cluster["serve_args"] = args
-
-
 def _renderer_num_workers(sizing: dict) -> int:
     raw = sizing.get("renderer_num_workers", 8)
     if raw == "auto":
@@ -2169,10 +2105,6 @@ def values(recipe: dict, shape: dict) -> dict[str, str]:
     if missing:
         raise SystemExit(f"shape sizing lacks {', '.join(missing)}")
     nodes = int(shape["nodes"])
-    pp = int(shape.get("pipeline_parallel_size", 1))
-    if pp < 1 or nodes % pp != 0:
-        raise SystemExit(f"nodes ({nodes}) must be divisible by pipeline_parallel_size ({pp})")
-    tp = nodes // pp
     raw_drafts = shape.get("drafts", recipe["drafts"])
     if not _is_int(raw_drafts) or raw_drafts < 0:
         raise SystemExit(f"shape drafts must be a non-negative integer, got {raw_drafts!r}")
@@ -2181,8 +2113,7 @@ def values(recipe: dict, shape: dict) -> dict[str, str]:
     on_disk = engram_on_disk(recipe, shape)
     transport = shape["fabric"].get("transport") if isinstance(shape.get("fabric"), dict) else None
     derived = {
-        "tensor_parallel_size": tp,
-        "pipeline_parallel_size": pp,
+        "tensor_parallel_size": nodes,
         "nnodes": nodes,
         "max_cudagraph_capture_size": rows,
         "cudagraph_capture_sizes": json.dumps(capture_sizes(rows), separators=(",", ":")),
@@ -2217,8 +2148,6 @@ def resolve(recipe: dict, name: str) -> dict:
         cluster["serve_args"] = [string.Template(arg).substitute(fill) for arg in recipe["serve_args"]]
     except KeyError as error:
         raise SystemExit(f"serve_args names ${{{error.args[0]}}}, which no shape value defines") from error
-    pp_size = int(fill["pipeline_parallel_size"])
-    _with_pipeline_parallel(cluster, pp_size, int(fill["nnodes"]))
     _with_engram_on_disk(cluster, engram_on_disk(recipe, shape))
     recipe_tau, recipe_dq = _with_speculative(cluster, recipe)
     shape_tau, shape_dq = _with_speculative(cluster, shape)
@@ -2254,10 +2183,6 @@ def resolve(recipe: dict, name: str) -> dict:
     cluster["environment"] = {
         k: v for k, v in {**recipe["environment"], **shape_env}.items() if v is not None
     }
-    if pp_size > 1:
-        cluster["environment"].pop("VLLM_LATE_ADMISSION_LAYER", None)
-        if isinstance(cluster.get("scheduler"), dict) and not _pp_shape_sets_late_admission(recipe, name):
-            cluster["scheduler"].pop("late_admission_layer", None)
     cluster["fabric"] = shape["fabric"]
     memory_gib = shape["sizing"].get("memory_gib")
     if memory_gib is not None:
@@ -2268,8 +2193,6 @@ def resolve(recipe: dict, name: str) -> dict:
                 f"--memory-swap={memory_gib}g" if arg.startswith("--memory-swap=") else arg
                 for arg in docker_args
             ]
-    if isinstance(shape.get("fabric"), dict) and shape["fabric"].get("transport") == "oneshot-pp2-ring4":
-        cluster["environment"].pop("NCCL_SWITCHLESS_BIDIRECTIONAL", None)
     if isinstance(shape.get("fabric"), dict) and shape["fabric"].get("transport") == "local":
         docker_args = cluster.get("container", {}).get("docker_run_args")
         if isinstance(docker_args, list):
@@ -2543,32 +2466,6 @@ def overlay(arm: dict, base: dict) -> dict:
         _with_generation_defaults(cluster)
     if "engram_on_disk" in sets:
         _with_engram_on_disk(cluster, cluster.pop("engram_on_disk"))
-    if "pipeline_parallel_size" in sets:
-        pp = int(cluster.pop("pipeline_parallel_size"))
-        nodes = int(sets.get("nodes") or _argument(cluster["serve_args"], "--nnodes") or 1)
-        if "nodes" in sets and "nodes" not in base:
-            cluster.pop("nodes", None)
-        if pp < 1 or nodes % pp != 0:
-            raise SystemExit(f"nodes ({nodes}) must be divisible by pipeline_parallel_size ({pp})")
-        tp = nodes // pp
-        args = list(cluster["serve_args"])
-        if "--tensor-parallel-size" in args:
-            args[args.index("--tensor-parallel-size") + 1] = str(tp)
-        if "--nnodes" in args:
-            args[args.index("--nnodes") + 1] = str(nodes)
-        if pp == 1 and "--pipeline-parallel-size" in args:
-            at = args.index("--pipeline-parallel-size")
-            del args[at : at + 2]
-        cluster["serve_args"] = args
-        _with_pipeline_parallel(cluster, pp, nodes)
-        if pp > 1 and "VLLM_LATE_ADMISSION_LAYER" not in sets.get("environment", {}):
-            cluster.get("environment", {}).pop("VLLM_LATE_ADMISSION_LAYER", None)
-        sched_set = sets.get("scheduler")
-        arm_sets_late = isinstance(sched_set, dict) and _is_int(sched_set.get("late_admission_layer"))
-        if pp > 1 and not arm_sets_late and isinstance(cluster.get("scheduler"), dict):
-            cluster["scheduler"].pop("late_admission_layer", None)
-        if "--speculative-config" in cluster["serve_args"]:
-            _with_speculative(cluster, {"speculative": {"draft_tensor_parallel_size": tp}})
     overlay_tau: object = _KEEP_TAU
     overlay_dq: object = _KEEP_DRAFT_QUANT
     if "speculative" in sets:
@@ -2618,9 +2515,6 @@ def overlay(arm: dict, base: dict) -> dict:
     if (cluster.get("fabric", {}).get("topology") == "switched"
             and base.get("fabric", {}).get("topology") != "switched"):
         _apply_switched_direct_env(cluster, sets.get("environment", {}), arm.get("unset", ()))
-    if cluster.get("fabric", {}).get("transport") == "oneshot-pp2-ring4":
-        if "NCCL_SWITCHLESS_BIDIRECTIONAL" not in sets.get("environment", {}):
-            cluster.get("environment", {}).pop("NCCL_SWITCHLESS_BIDIRECTIONAL", None)
     if cluster.get("fabric", {}).get("transport") == "nccl-socket":
         env = cluster.get("environment", {})
         for key in list(env):

@@ -417,7 +417,7 @@ def _benchmark_shape(stem: str, ident: dict[str, Any]) -> str | None:
     nodes = len((ident.get("topology") or {}).get("nodes") or [])
     transport = ident.get("transport") or ""
     cfg = ident.get("cluster_config") or ""
-    # A pipeline-parallel run shares its node count and fabric with a tensor-parallel shape: its profile names it.
+    # A pipeline run of an older release shares its node count and fabric with a tensor-parallel shape: its profile names it.
     pp = re.search(r"(pp\d+-tp\d+-(?:ring|switched))(?:-dev)?\.json$", cfg) or re.search(
         r"-(pp\d+)(tp\d+)(ring|switched)$", stem
     )
@@ -675,7 +675,6 @@ def collect_manifest_data() -> dict[str, Any]:
                 "name": shape_name,
                 "default": shape_name == cluster.get("default_shape"),
                 "nodes": int(entry["nodes"]),
-                "pipeline_parallel_size": int(entry.get("pipeline_parallel_size") or 1),
                 "transport": entry["fabric"]["transport"],
                 "kernel_release": resolved["host"]["kernel"]["release"],
                 "page_size_bytes": int(resolved["host"]["kernel"]["page_size"]),
@@ -1273,12 +1272,12 @@ def _shape_fabric(shape: dict[str, Any]) -> str:
 def site_link_shapes(data: dict[str, Any]) -> list[dict[str, Any]]:
     """The shapes the page's diagram can select, which are the shapes that get their own address.
 
-    As on the page, the first shape listed for a (fabric, Sparks, pipeline stages) wins; a later
+    As on the page, the first shape listed for a (fabric, Sparks) wins; a later
     variant of the same layout appears in the shapes table only.
     """
-    chosen: dict[tuple[str, int, int], dict[str, Any]] = {}
+    chosen: dict[tuple[str, int], dict[str, Any]] = {}
     for shape in data["shapes"]:
-        key = (_shape_fabric(shape), int(shape["nodes"]), int(shape.get("pipeline_parallel_size") or 1))
+        key = (_shape_fabric(shape), int(shape["nodes"]))
         chosen.setdefault(key, shape)
     return list(chosen.values())
 
@@ -1290,7 +1289,6 @@ def render_shape_page(shape: dict[str, Any], version: str) -> str:
     if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
         raise ValueError(f"shape name {name!r} cannot be used as a site address")
     nodes = int(shape["nodes"])
-    stages = int(shape.get("pipeline_parallel_size") or 1)
     sparks = f"{_spark_count(nodes)} DGX Spark{'' if nodes == 1 else 's'}"
     if _shape_fabric(shape) == "switched":
         cabled = "through a switch"
@@ -1298,8 +1296,6 @@ def render_shape_page(shape: dict[str, Any], version: str) -> str:
         cabled = {1: "on its own", 2: "with one cable between them", 3: "cabled in a triangle"}.get(
             nodes, "cabled in a ring"
         )
-    if stages > 1:
-        cabled += f", as {_spark_count(stages)} pipeline stages"
     context = int(shape["max_model_len"])
     context_label = f"{context // 1_000_000}M" if context >= 1_000_000 else f"{round(context / 1024)}K"
     sessions = int(shape["max_num_seqs"])

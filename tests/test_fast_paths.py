@@ -19,21 +19,16 @@ OUTPUT_GROUPS = 8  # o_groups of the checkpoint
 UNEVEN = "the last node holds fewer heads: needs sp_prefill.uneven_full_heads and about 2 GiB more per node, not measured"
 EMPTY = "a node holds no heads: not written, and no site with more than four nodes to run it on"
 OFFLOAD = "expert offload needs the memory"
-STAGES = "switched off by experiments/2026-12-18-tilelang-prefill, which records no measurement for it"
-PP_NCCL = "experiments/2026-12-23-bypassed-fast-paths section 5 replaces PyNCCL, not measured"
 
 # path -> shape -> why the shape does without it
 EXCEPTIONS = {
     "full-head prefill": {
         "tp2-direct": OFFLOAD, "tp2-switched": OFFLOAD,
         "tp3-triangle": UNEVEN, "tp3-switched": UNEVEN, "tp3-triangle-4k": UNEVEN,
-        "pp2-tp3-switched": UNEVEN,
         "tp5-switched": EMPTY, "tp6-switched": EMPTY, "tp7-switched": EMPTY,
     },
-    "layer-segmented prefill": dict.fromkeys(
-        ("pp2-tp2-ring", "pp2-tp2-switched", "pp2-tp3-switched", "pp2-tp4-switched"), STAGES),
-    "DirectMesh without PyNCCL": dict.fromkeys(
-        ("pp2-tp2-ring", "pp2-tp2-switched", "pp2-tp3-switched", "pp2-tp4-switched"), PP_NCCL),
+    "layer-segmented prefill": {},
+    "DirectMesh without PyNCCL": {},
 }
 
 

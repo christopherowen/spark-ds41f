@@ -41,7 +41,6 @@ Each differs from `tp4-dev.json` (or `tp4.json` / shape base) in one setting.
 | `tp4-priority.json` | `--scheduling-policy priority` | Priority running-loop encoder eviction check (`#1467`) |
 | `tp2-direct.json` | `tp2-direct` shape | Dynamic 5/7 draft synchronization across TP ranks |
 | `tp1.json` | `tp1` shape | Offload 60 s Disk-Engram deadline and deferred display allocation |
-| `pp2-tp2-ring.json` | `pp2-tp2-ring` shape | Pipeline-parallel confidence delivery and slot reuse |
 
 ## Open: first token of one short prompt
 

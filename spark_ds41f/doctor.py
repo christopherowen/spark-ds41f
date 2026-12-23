@@ -327,18 +327,9 @@ def _cluster_shape(cluster: dict) -> str | None:
     if not tp_raw or not str(tp_raw).isdigit():
         return None
     tp = int(tp_raw)
-    pp = topology.pipeline_parallel_size(cluster)
     fabric = cluster.get("fabric", {})
     transport = fabric.get("transport") if isinstance(fabric, dict) else None
     topo = fabric.get("topology") if isinstance(fabric, dict) else None
-    if pp > 1:
-        if topo == "switched" or (isinstance(transport, str) and transport.endswith("-switched")):
-            return f"pp{pp}-tp{tp}-switched"
-        if transport == topology.SOCKET:
-            return f"pp{pp}-tp{tp}-socket"
-        if transport == topology.PP2_RING4 and pp == 2 and tp == 2:
-            return "pp2-tp2-ring"
-        return f"pp{pp}-tp{tp}"
     if transport == "local" or tp == 1:
         return "tp1"
     if topo == "switched" or (isinstance(transport, str) and transport.endswith("-switched")):
