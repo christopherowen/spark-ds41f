@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import os
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -617,10 +619,10 @@ class FakeNodes:
         if not self.guards[name]:
             self.unguarded.append(name)
 
-    def start(self, *, replace: bool = True) -> tuple[int, str]:
+    def start(self, *, replace: bool = True, out: io.StringIO | None = None) -> tuple[int, str]:
         args = argparse.Namespace(apply=True, cluster_config="config/cluster.json", replace=replace,
                                   change_shape=False, verbose=False, unqualified_shape=False)
-        out = io.StringIO()
+        out = out or io.StringIO()
         with mock.patch.object(spark, "configuration", return_value=(self.CLUSTER, NODES3, {})), \
                 mock.patch.object(spark, "expected_command", return_value=TP3), \
                 mock.patch.object(spark, "rendered_docker_command",
@@ -673,6 +675,99 @@ class RollbackTest(unittest.TestCase):
                     code, out = nodes.start()
                     self.assertEqual((code, lost), (1, [verb]), out)
                     self.assert_old_engine_serves(nodes)
+
+    def fail_at(self, verb: str, act, node: str = "dgx1") -> FakeNodes:
+        """Nodes where the first ``verb`` on ``node`` calls ``act`` instead of answering."""
+        nodes = FakeNodes()
+        command, acted = nodes.command, []
+
+        def once(name, argv):
+            if name == node and " ".join(argv[:2]) == verb and not acted:
+                acted.append(verb)
+                return act()
+            return command(name, argv)
+
+        nodes.command = once
+        return nodes
+
+    def test_a_failed_rename_never_runs_the_old_engine_unguarded(self) -> None:
+        nodes = self.fail_at("docker rename", lambda: answer(1, stderr="busy"))
+        code, _ = nodes.start()
+        self.assertEqual((code, nodes.unguarded), (1, []))
+        self.assert_old_engine_serves(nodes)
+
+    def test_a_guard_that_will_not_stop_leaves_the_others_armed(self) -> None:
+        # Every guard is asked to stop first; one failure must not leave the rest off.
+        nodes = self.fail_at("systemctl is-active", lambda: answer(0), node="dgx2")
+        code, out = nodes.start()
+        self.assertEqual(code, 1)
+        self.assertIn("dgx2: stale memguard is still active", out)
+        self.assert_old_engine_serves(nodes)
+
+    def test_a_signal_during_a_launch_is_rolled_back(self) -> None:
+        # A test run in the background starts with SIGINT ignored.
+        self.addCleanup(signal.signal, signal.SIGINT, signal.getsignal(signal.SIGINT))
+        signal.signal(signal.SIGINT, signal.default_int_handler)
+        for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+            before = signal.getsignal(number)
+
+            def act():
+                os.kill(os.getpid(), number)
+                return answer(stdout="unseen")
+
+            nodes = self.fail_at("docker run", act)
+            with self.subTest(signal=number.name):
+                code, out = nodes.start()
+                self.assertEqual(code, 130, out)
+                self.assert_old_engine_serves(nodes)
+                self.assertIs(signal.getsignal(number), before)
+
+    def test_signals_do_not_stop_a_rollback(self) -> None:
+        nodes = self.fail_at("docker run", lambda: answer(1, stderr="no gpu"))
+        run_ssh = nodes.run_ssh
+
+        def interrupted(fake_nodes, node, *argv, timeout=None):
+            if argv[:2] == ("bash", "-lc"):
+                for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                    os.kill(os.getpid(), number)
+            return run_ssh(fake_nodes, node, *argv, timeout=timeout)
+
+        nodes.run_ssh = interrupted
+        code, _ = nodes.start()
+        self.assertEqual(code, 1)
+        self.assert_old_engine_serves(nodes)
+
+    def test_a_closed_terminal_is_a_failed_start_not_a_lost_one(self) -> None:
+        class Closed(io.StringIO):
+            def write(self, text):
+                if "waiting up to" in text or self.closed_now:
+                    self.closed_now = True
+                    raise OSError(5, "Input/output error")
+                return super().write(text)
+
+            closed_now = False
+
+        nodes = FakeNodes()
+        code, _ = nodes.start(out=Closed())
+        self.assertEqual(code, 1)
+        self.assert_old_engine_serves(nodes)
+
+    def test_the_old_engine_starts_only_after_memory_is_back(self) -> None:
+        nodes = self.fail_at("docker run", lambda: answer(1, stderr="no gpu"))
+        events = []
+        command = nodes.command
+
+        def recorded(name, argv):
+            if argv[0] in ("awk", "bash") or argv[:2] == ("docker", "start"):
+                events.append((name, argv[0] if argv[0] != "docker" else "start"))
+            return command(name, argv)
+
+        nodes.command = recorded
+        nodes.start()
+        for name in nodes.names:
+            mine = [event for node, event in events if node == name]
+            after = mine[mine.index("bash") + 1:] if "bash" in mine else mine[2:]
+            self.assertEqual(after, ["awk", "awk", "start"], name)
 
     def test_a_launch_that_worked_unseen_is_removed(self) -> None:
         nodes = FakeNodes(engine=False, lose={("dgx2", "docker run"): "after"})

@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 import json
 import re
 import shlex
+import signal
 import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path, PurePosixPath
 
@@ -26,6 +29,47 @@ from .doctor import *  # noqa: F401,F403
 
 class NodeUnreachable(RuntimeError):
     """A node, or the service asked on it, did not answer: what runs there is unknown."""
+
+
+class SignalsHandled:
+    """Give these signals to ``handler`` inside the block. One that is already ignored
+    (SIGHUP under nohup) stays ignored, and only the main thread can set handlers."""
+
+    def __init__(self, handler, *numbers: int) -> None:
+        self.handler, self.numbers, self.previous = handler, numbers, {}
+
+    def __enter__(self) -> None:
+        if threading.current_thread() is not threading.main_thread():
+            return
+        for number in self.numbers:
+            old = signal.getsignal(number)
+            if old is not signal.SIG_IGN:
+                self.previous[number] = old
+                signal.signal(number, self.handler)
+
+    def __exit__(self, *_error) -> None:
+        for number, old in self.previous.items():
+            signal.signal(number, old or signal.SIG_DFL)
+
+
+def interrupt_operation(number: int, _frame) -> None:
+    raise KeyboardInterrupt(f"stopped by {signal.Signals(number).name}")
+
+
+class LastingStream:
+    """A text stream whose writes never fail: its terminal may be gone."""
+
+    def __init__(self, stream) -> None:
+        self.stream = stream
+
+    def write(self, text: str) -> int:
+        with contextlib.suppress(OSError, ValueError):
+            self.stream.write(text)
+        return len(text)
+
+    def flush(self) -> None:
+        with contextlib.suppress(OSError, ValueError):
+            self.stream.flush()
 
 
 def on_nodes(targets: list[dict], action) -> list:
@@ -1129,6 +1173,7 @@ def restore_containers(
         if warning:
             print(f"WARN: {warning}", file=sys.stderr)
             still_there.add(node["name"])
+    restored = []
     for node in deployment_order(nodes):
         backup = backups.get(node["name"])
         if not backup or node["name"] in still_there:
@@ -1143,6 +1188,14 @@ def restore_containers(
             if not kept_its_name:
                 print(f"WARN: {node['name']}: could not restore container name", file=sys.stderr)
                 continue
+        restored.append(node)
+    # The engine just removed gives its memory back over seconds. Until then the old one
+    # would start against the startup guard, which kills it.
+    try:
+        on_nodes(restored, lambda node: wait_for_memory_recovery(cluster, nodes, [node]))
+    except RuntimeError as error:
+        print(f"WARN: {error}", file=sys.stderr)
+    for node in restored:
         try:
             start_memguard(cluster, nodes, node, "startup", prelaunch=True)
         except RuntimeError as error:
@@ -1153,9 +1206,64 @@ def restore_containers(
             continue
         start_result = run_ssh(nodes, node, "docker", "start", name)
         if start_result.returncode:
-            stop_memguard(cluster, nodes, node)
+            # After a lost connection it may be running, so it keeps its guard.
+            if start_result.returncode != 255:
+                stop_memguard(cluster, nodes, node)
             print(f"WARN: {node['name']}: could not restart previous container", file=sys.stderr)
-            continue
+
+
+def guard_running_engines(cluster: dict, nodes: dict) -> None:
+    """Arm the steady guard on each node whose engine runs without one."""
+    name = cluster["container"]["name"]
+
+    def guard(node: dict) -> None:
+        running = inspect_container(nodes, node, name, "{{.State.Running}}")
+        if running and running.startswith("true") and not memguard_is_active(cluster, nodes, node):
+            start_memguard(cluster, nodes, node, "steady")
+
+    try:
+        on_nodes(nodes["nodes"], guard)
+    except RuntimeError as error:
+        print(f"WARN: an engine may be running without its memory guard: {error}", file=sys.stderr)
+
+
+def roll_back_start(
+    cluster: dict,
+    nodes: dict,
+    backups: dict[str, str],
+    attempted: list[dict],
+    launch_id: str,
+) -> None:
+    """Keep a failed start's logs, undo it, and wait until the old engine serves again.
+
+    Undoing it takes minutes at most and ignores Ctrl-C, SIGTERM and a closed terminal:
+    half undone, it would leave the nodes on different engines. The wait can be left."""
+    with SignalsHandled(signal.SIG_IGN, signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        try:
+            log_directory = preserve_failed_start_logs(cluster, nodes, attempted)
+            if log_directory is not None:
+                print(
+                    f"Private logs in {log_directory.relative_to(ROOT)}. "
+                    "Share only the spark report lines and a redacted description.",
+                    file=sys.stderr,
+                )
+        except Exception as capture_error:
+            print(
+                f"WARN: failed-start evidence incomplete ({type(capture_error).__name__})",
+                file=sys.stderr,
+            )
+        print("rolling back containers started by this command (Ctrl-C does not stop this)", file=sys.stderr)
+        restore_containers(cluster, nodes, backups, attempted, launch_id)
+        if not backups:
+            # Nothing was replaced, but every guard was stopped before the start failed.
+            guard_running_engines(cluster, nodes)
+            return
+    try:
+        wait_for_api(cluster, nodes)
+        start_memguards(cluster, nodes, "steady")
+    except RuntimeError as error:
+        print(f"WARN: rollback health check failed: {error}", file=sys.stderr)
+        guard_running_engines(cluster, nodes)
 
 
 # The label naming the profile a container was started from, so a later plan can show
@@ -1339,87 +1447,75 @@ def command_cluster_start(args: argparse.Namespace) -> int:
 
     stage = "disarm"
     try:
-        def stop_stale_memguard(node: dict) -> None:
-            stop_memguard(cluster, nodes, node)
-            if memguard_is_active(cluster, nodes, node):
-                raise RuntimeError(f"{node['name']}: stale memguard is still active; refusing startup")
+        with SignalsHandled(interrupt_operation, signal.SIGTERM, signal.SIGHUP):
+            def stop_stale_memguard(node: dict) -> None:
+                stop_memguard(cluster, nodes, node)
+                if memguard_is_active(cluster, nodes, node):
+                    raise RuntimeError(f"{node['name']}: stale memguard is still active; refusing startup")
 
-        on_nodes(nodes["nodes"], stop_stale_memguard)
-        if args.replace:
-            stage = "replace"
-            def replace(node: dict) -> None:
-                """Stop and keep one node's old container."""
-                if inspect_container(nodes, node, name) is None:
-                    return
-                backups[node["name"]] = backup
-                stopped = run_ssh(nodes, node, "docker", "stop", "--time", "60", name)
-                if stopped.returncode:
-                    raise RuntimeError(f"{node['name']}: could not stop {name}")
-                renamed = run_ssh(nodes, node, "docker", "rename", name, backup)
-                if renamed.returncode:
-                    run_ssh(nodes, node, "docker", "start", name)
-                    raise RuntimeError(f"{node['name']}: could not preserve {name}")
+            on_nodes(nodes["nodes"], stop_stale_memguard)
+            if args.replace:
+                stage = "replace"
+                def replace(node: dict) -> None:
+                    """Stop and keep one node's old container."""
+                    if inspect_container(nodes, node, name) is None:
+                        return
+                    backups[node["name"]] = backup
+                    stopped = run_ssh(nodes, node, "docker", "stop", "--time", "60", name)
+                    if stopped.returncode:
+                        raise RuntimeError(f"{node['name']}: could not stop {name}")
+                    renamed = run_ssh(nodes, node, "docker", "rename", name, backup)
+                    if renamed.returncode:
+                        # The rollback starts it again, with a guard.
+                        raise RuntimeError(f"{node['name']}: could not preserve {name}")
 
-            # The nodes stop their old containers concurrently (a vLLM shutdown takes
-            # several seconds per node); any failure rolls back every node.
-            on_nodes(nodes["nodes"], replace)
-            wait_for_memory_recovery(
-                cluster, nodes, [node for node in nodes["nodes"] if node["name"] in backups]
-            )
-        stage = "launch"
-        if defragment_before_start(cluster):
-            defragment_buddy_memory(nodes, order)
-
-        def launch_node(node: dict) -> None:
-            start_memguard(cluster, nodes, node, "startup", prelaunch=True)
-            if not memguard_is_active(cluster, nodes, node):
-                raise RuntimeError(
-                    f"{node['name']}: pre-armed startup memguard is not active; "
-                    "refusing launch"
+                # The nodes stop their old containers concurrently (a vLLM shutdown takes
+                # several seconds per node); any failure rolls back every node.
+                on_nodes(nodes["nodes"], replace)
+                wait_for_memory_recovery(
+                    cluster, nodes, [node for node in nodes["nodes"] if node["name"] in backups]
                 )
-            attempted.append(node)
-            result = run_ssh(nodes, node, *launch_command(cluster, node, config_relative, launch_id))
-            if result.returncode:
-                detail = result.stderr.strip() or result.stdout.strip()
-                raise RuntimeError(
-                    f"{node['name']} rank={node['rank']}: launch failed "
-                    f"(exit={result.returncode} {elapsed()}): {detail}"
-                )
-            print(f"{node['name']}: launched {result.stdout.strip()} ({elapsed()})", flush=True)
+            stage = "launch"
+            if defragment_before_start(cluster):
+                defragment_buddy_memory(nodes, order)
 
-        for batch in (order[:-1], order[-1:]):
-            on_nodes(batch, launch_node)
-        stage = "readiness"
-        wait_for_api(cluster, nodes)
-        print(f"API ready at {elapsed()}", flush=True)
-        stage = "steady guard"
-        start_memguards(cluster, nodes, "steady")
-    except (RuntimeError, KeyboardInterrupt) as error:
-        detail = str(error) if str(error) else "cluster start interrupted"
-        record_operation_failure(args, stage, detail)
-        print(f"ERROR: {detail}", file=sys.stderr)
-        try:
-            log_directory = preserve_failed_start_logs(cluster, nodes, attempted)
-            if log_directory is not None:
-                print(
-                    f"Private logs in {log_directory.relative_to(ROOT)}. "
-                    "Share only the spark report lines and a redacted description.",
-                    file=sys.stderr,
-                )
-        except Exception as capture_error:
-            print(
-                f"WARN: failed-start evidence incomplete ({type(capture_error).__name__})",
-                file=sys.stderr,
-            )
-        print("rolling back containers started by this command", file=sys.stderr)
-        restore_containers(cluster, nodes, backups, attempted, launch_id)
-        if backups:
-            try:
-                wait_for_api(cluster, nodes)
-                start_memguards(cluster, nodes, "steady")
-            except RuntimeError as rollback_error:
-                print(f"WARN: rollback health check failed: {rollback_error}", file=sys.stderr)
-        return 130 if isinstance(error, KeyboardInterrupt) else 1
+            def launch_node(node: dict) -> None:
+                start_memguard(cluster, nodes, node, "startup", prelaunch=True)
+                if not memguard_is_active(cluster, nodes, node):
+                    raise RuntimeError(
+                        f"{node['name']}: pre-armed startup memguard is not active; "
+                        "refusing launch"
+                    )
+                attempted.append(node)
+                result = run_ssh(nodes, node, *launch_command(cluster, node, config_relative, launch_id))
+                if result.returncode:
+                    detail = result.stderr.strip() or result.stdout.strip()
+                    raise RuntimeError(
+                        f"{node['name']} rank={node['rank']}: launch failed "
+                        f"(exit={result.returncode} {elapsed()}): {detail}"
+                    )
+                print(f"{node['name']}: launched {result.stdout.strip()} ({elapsed()})", flush=True)
+
+            for batch in (order[:-1], order[-1:]):
+                on_nodes(batch, launch_node)
+            stage = "readiness"
+            wait_for_api(cluster, nodes)
+            print(f"API ready at {elapsed()}", flush=True)
+            stage = "steady guard"
+            start_memguards(cluster, nodes, "steady")
+    except BaseException as error:
+        with contextlib.redirect_stdout(LastingStream(sys.stdout)), \
+                contextlib.redirect_stderr(LastingStream(sys.stderr)):
+            interrupted = isinstance(error, KeyboardInterrupt)
+            detail = str(error) or ("cluster start interrupted" if interrupted else type(error).__name__)
+            record_operation_failure(args, stage, detail)
+            print(f"ERROR: {detail}", file=sys.stderr)
+            roll_back_start(cluster, nodes, backups, attempted, launch_id)
+        if interrupted:
+            return 130
+        if isinstance(error, (RuntimeError, OSError, subprocess.SubprocessError)):
+            return 1
+        raise
 
     def remove_backup(node: dict) -> str | None:
         if node["name"] in backups and run_ssh(nodes, node, "docker", "rm", backup).returncode:
