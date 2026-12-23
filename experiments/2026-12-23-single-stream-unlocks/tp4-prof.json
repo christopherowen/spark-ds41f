@@ -1,0 +1,9 @@
+{
+  "notes": "candidate-88 r7 under the torch profiler, every rank. Needs no new image.",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp4-dev.json"
+  },
+  "add_serve_options": {
+    "--profiler-config": "{\"profiler\": \"torch\", \"torch_profiler_dir\": \"/cache/spark-ds41f/profiles/single-stream-unlocks\", \"torch_profiler_with_stack\": false, \"torch_profiler_record_shapes\": false, \"ignore_frontend\": true, \"torch_profiler_use_gzip\": true, \"torch_profiler_dump_cuda_time_total\": false}"
+  }
+}

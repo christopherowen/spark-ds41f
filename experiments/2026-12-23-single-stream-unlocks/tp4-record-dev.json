@@ -1,0 +1,18 @@
+{
+  "notes": "Records one-stream steps on the first node for mid_cut_probe.py. Slower than serving; never timed.",
+  "extends": {
+    "config": "experiments/2026-12-23-single-stream-unlocks/tp4-dev.json"
+  },
+  "set": {
+    "mid_cut": {
+      "capture": "/cache/mid-cut",
+      "layers": [
+        12,
+        16,
+        19,
+        24
+      ],
+      "steps": 12000
+    }
+  }
+}

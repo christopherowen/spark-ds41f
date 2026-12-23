@@ -783,6 +783,9 @@ committed token, step time and serving tok/s alongside the kernel timings.
     rows from routed MoE at mid-network (Layer 16/20) while masking pruned rows
     as rejected in `rejection_sampler` cuts half of those wasted routed-expert
     DRAM reads while keeping all accepted target tokens 100% bit-exact.
+    Written, not run:
+    [`experiments/2026-12-23-single-stream-unlocks`](experiments/2026-12-23-single-stream-unlocks/README.md).
+    Its offline fit decides first whether the middle of the model can tell.
 14. **Engram row-cache capacity on live traffic.** Each disk Engram reader
     (layers 1 and 14) keeps a 65,536-row 4-way row cache (17.3 MiB);
     `SPARK_DS41F_ENGRAM_ROW_CACHE_ROWS` resizes it without a rebuild. The size

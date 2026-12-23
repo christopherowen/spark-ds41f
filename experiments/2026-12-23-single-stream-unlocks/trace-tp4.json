@@ -1,0 +1,26 @@
+{
+  "experiment": "experiments/2026-12-23-single-stream-unlocks",
+  "run": "single-stream-unlocks-trace-tp4-r1",
+  "jobs": [
+    {
+      "kind": "profile",
+      "workloads": [
+        "decode"
+      ],
+      "workload_args": {
+        "decode": [
+          "--tokens",
+          "256",
+          "--requests",
+          "3"
+        ]
+      },
+      "arms": [
+        {
+          "config": "tp4-prof.json",
+          "label": "r7"
+        }
+      ]
+    }
+  ]
+}

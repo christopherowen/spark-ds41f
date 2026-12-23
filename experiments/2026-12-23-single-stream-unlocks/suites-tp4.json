@@ -1,0 +1,28 @@
+{
+  "experiment": "experiments/2026-12-23-single-stream-unlocks",
+  "run": "single-stream-unlocks-suites-tp4-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "suite": [
+        "release",
+        "single-stream",
+        "sampled"
+      ],
+      "reference": "manifests/suites/2026-12-21-spark-ds41f-1221-tp4",
+      "fail_on_suite_error": true,
+      "arms": [
+        {
+          "config": "tp4-cut-dev.json",
+          "label": "cut",
+          "startup_memory": true
+        },
+        {
+          "config": "tp4-cut-dev.json",
+          "label": "cut-again",
+          "startup_memory": true
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,28 @@
+{
+  "experiment": "experiments/2026-12-23-single-stream-unlocks",
+  "run": "single-stream-unlocks-record-tp4-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "bench": false,
+      "arms": [
+        {
+          "config": "tp4-record-dev.json",
+          "label": "record"
+        }
+      ],
+      "extras": [
+        [
+          "one_stream.py",
+          [
+            "--requests",
+            "192",
+            "--tokens",
+            "192"
+          ],
+          "steps"
+        ]
+      ]
+    }
+  ]
+}

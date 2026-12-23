@@ -1,0 +1,62 @@
+{
+  "experiment": "experiments/2026-12-23-single-stream-unlocks",
+  "run": "single-stream-unlocks-screen-tp4-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "profile": "release",
+      "bench_args": [
+        "--compare",
+        "none",
+        "--suites",
+        "decode",
+        "--decode-cases",
+        "prose,code",
+        "--concurrency",
+        "1,2,4",
+        "--min-samples",
+        "3",
+        "--max-samples",
+        "5"
+      ],
+      "extras": [
+        [
+          "one_stream.py",
+          [
+            "--requests",
+            "24",
+            "--tokens",
+            "256"
+          ],
+          "text"
+        ],
+        [
+          "scripts/acceptance_sweep.py",
+          [
+            "--tokens",
+            "256"
+          ],
+          "acceptance"
+        ]
+      ],
+      "arms": [
+        {
+          "config": "tp4-cut-dev.json",
+          "label": "cut"
+        },
+        {
+          "config": "tp4-dev.json",
+          "label": "control"
+        },
+        {
+          "config": "tp4-cut-dev.json",
+          "label": "cut-again"
+        },
+        {
+          "config": "tp4-dev.json",
+          "label": "control-again"
+        }
+      ]
+    }
+  ]
+}
