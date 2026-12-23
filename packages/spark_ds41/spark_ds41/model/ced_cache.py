@@ -49,25 +49,8 @@ class CEDWindowManager(SlidingWindowManager):
         first = max(0, end - self.num_retained_tokens) // self.block_size
         return first, end // self.block_size
 
-    def cache_blocks_on_free(self, request) -> None:
-        inherited = (
-            self._restored_floor.pop(request.request_id, None)
-            if self._restored_floor is not None
-            else None
-        )
-        if self._sealed is None or request.status not in (
-            RequestStatus.FINISHED_STOPPED, RequestStatus.FINISHED_LENGTH_CAPPED
-        ):
-            return
-        if not _eligible(request):
-            return
+    def _seal_boundaries(self, request, num_tokens: int, *, eff_floor: int) -> None:
         length = request.num_prompt_tokens
-        replay_tokens = self.manager_config.params.replay_tokens
-        eff_floor = (
-            inherited
-            if inherited is not None
-            else max(0, length - replay_tokens)
-        )
         hashed_tokens = len(request.block_hashes) * self.block_pool.hash_block_size
         blocks = self.req_to_blocks.get(request.request_id, ())
 
@@ -75,7 +58,7 @@ class CEDWindowManager(SlidingWindowManager):
             if (
                 end <= eff_floor
                 or end % self.block_size
-                or request.num_computed_tokens < end
+                or num_tokens < end
                 or end > hashed_tokens
             ):
                 return
@@ -97,7 +80,7 @@ class CEDWindowManager(SlidingWindowManager):
         )
         if self._prefix_extend:
             end_decoded = (
-                min(request.num_computed_tokens, hashed_tokens)
+                min(num_tokens, hashed_tokens)
                 // self.scheduler_block_size
                 * self.scheduler_block_size
             )
@@ -105,6 +88,43 @@ class CEDWindowManager(SlidingWindowManager):
                 _seal_at(boundary)
         else:
             _seal_at(end_prompt)
+
+    def cache_blocks(self, request, num_tokens: int, *args, **kwargs) -> None:
+        del args, kwargs
+        if self._sealed is None or not _eligible(request):
+            return
+        inherited = (
+            self._restored_floor.get(request.request_id)
+            if self._restored_floor is not None
+            else None
+        )
+        eff_floor = (
+            inherited
+            if inherited is not None
+            else max(0, request.num_prompt_tokens - self.manager_config.params.replay_tokens)
+        )
+        self._seal_boundaries(request, num_tokens, eff_floor=eff_floor)
+
+    def cache_blocks_on_free(self, request) -> None:
+        inherited = (
+            self._restored_floor.pop(request.request_id, None)
+            if self._restored_floor is not None
+            else None
+        )
+        if self._sealed is None or request.status not in (
+            RequestStatus.FINISHED_STOPPED, RequestStatus.FINISHED_LENGTH_CAPPED
+        ):
+            return
+        if not _eligible(request):
+            return
+        eff_floor = (
+            inherited
+            if inherited is not None
+            else max(0, request.num_prompt_tokens - self.manager_config.params.replay_tokens)
+        )
+        self._seal_boundaries(
+            request, request.num_computed_tokens, eff_floor=eff_floor
+        )
 
     def restore_tail(
         self,

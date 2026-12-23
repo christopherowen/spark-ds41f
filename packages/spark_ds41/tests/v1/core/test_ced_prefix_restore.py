@@ -353,3 +353,39 @@ def test_multiturn_post_decode_prefix_extension():
     shorter = make_turn_req("shorter", prompt_n=2900, total_n=2900)
     shorter.num_computed_tokens = 0
     assert manager_hi.get_num_cached_tokens(shorter) == 0
+
+
+def test_cache_blocks_seals_prompt_before_sliding_window_skips_tail():
+    """Sealing during cache_blocks preserves end_prompt even after long decode
+    retires the prompt's blocks via remove_skipped_blocks."""
+    groups, manager = setup_pages(window=128, prefix_extend=True)
+    donor = request(4300)
+    donor.status = RequestStatus.RUNNING
+    donor.num_computed_tokens = 0
+    for i, g in enumerate(groups):
+        g.req_to_blocks["donor"] = [
+            NS(is_null=False, block_id=900 + 50 * i + j, block_hash=None)
+            for j in range(36)
+        ]
+        # allocate_slots calls cache_blocks(donor, 4300) while num_computed_tokens is 0.
+        g.cache_blocks(donor, 4300, None, replay_boundaries=())
+    sealed_block_31 = [g.req_to_blocks["donor"][31] for g in groups]
+
+    # Simulate decode advancing to 4600 and remove_skipped_blocks replacing 0..34 with null_block.
+    donor.num_tokens = 4600
+    donor.num_computed_tokens = 4600
+    donor.block_hashes = [str(i).encode() for i in range(4600 // 128)]
+    donor.status = RequestStatus.FINISHED_STOPPED
+    for g in groups:
+        for idx in range(35):
+            g.req_to_blocks["donor"][idx] = NS(is_null=True, block_id=-1, block_hash=None)
+        g.cache_blocks_on_free(donor)
+
+    repeat = request(4300)
+    repeat.request_id = "repeat"
+    repeat.num_computed_tokens = 0
+    assert manager.get_num_cached_tokens(repeat) == 4096
+    blocks, hit, gap = manager.get_computed_blocks(repeat)
+    assert hit == 4096 and gap == 0 and blocks[2] == ["encoder"]
+    for i in (0, 1):
+        assert blocks[i][-1] is sealed_block_31[i]
