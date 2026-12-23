@@ -49,3 +49,30 @@ Prefill splits its rows across the nodes only above the size of the all-reduce b
 
 **Measure:** time to first token at 210, 256, 320 and 400 tokens, then 32 streams with copy drafts, two boots each.
 **Pass:** first tokens are faster at all four lengths and 32 streams are level.
+
+## 4. Full compressor weights on five to eight nodes (deferred until >4-node hardware is online)
+
+**Variable:** `model/compressor.py` in `packages/spark_ds41` (`db27344bc71` on `fix/2026-12-23-bypassed-fast-paths`, held out of `candidate-88` until `tp5-switched` and `tp8-switched` can be timed).
+
+Up to four nodes, every rank holds the four compressor layers in full (35 MiB), so decode projects them without the network. Above four, each rank holds a slice and gathers the results four times per step. Holding the full weights above four nodes reads about 32 MiB more on every node (`~0.12 ms` by arithmetic) to save four small gathers (`~0.1 ms` gain at best, with L2 displacement risk), so it stays out until measured on 5- and 8-node hardware.
+
+## 5. No PyNCCL on the pipeline shapes
+
+**Variable:** `VLLM_DISABLE_PYNCCL` 0 to 1 on the four `pp2-*` shapes, with `SPARKNET_ROCE_DIRECT_MESH_MB` turned back on, which it needs.
+
+These four are the only networked shapes that still start PyNCCL. The recorded reason (`2026-12-18-tilelang-prefill`) is the hand-off between stages, but that uses SparkNet P2P on all four: activations, tokens, drafts and confidences. vLLM creates its PyNCCL transport only when P2P is off. What is left is each stage's own collectives, which the other shapes already run on DirectMesh.
+
+| Shape | DirectMesh | Before 21 December | Full step |
+|---|---:|---:|---:|
+| `pp2-tp2-ring`, `pp2-tp2-switched` | 416 MiB | 320 MiB | 16,576 rows |
+| `pp2-tp3-switched` | 608 MiB | 480 MiB | 24,768 rows |
+| `pp2-tp4-switched` | 800 MiB | 640 MiB | 32,960 rows |
+
+The earlier sizes were too small for the banded expert exchange, which needs 388, 580 and 772 MiB for a full step. The new ones match other shapes with the same step size.
+
+**Not known:** commit `1143a38bb7c` turned PyNCCL back on as a "pp2-* fix" without naming a failure. If there was one, it may come back.
+
+**Risk to watch:** the first stage ends prefill with a gather of all four hidden streams, 1.3 GB on `pp2-tp4-switched`. DirectMesh sends it in pieces. No other shape gathers that much at once.
+
+**Measure:** a boot of each shape, 128K prefill, 32 streams, and output hashes against candidate-88, two boots each. Record free memory.
+**Pass:** all four boot with no PyNCCL communicator in the log, output is unchanged, and prefill and decode are no slower.

@@ -1,5 +1,5 @@
 {
-  "notes": "candidate-88 on pp2-tp2-switched with a 2 MiB all-reduce buffer, so prefill splits across the nodes from 205 tokens.",
+  "notes": "candidate-88 on pp2-tp2-switched without PyNCCL: the stages' own collectives run on DirectMesh (416 MiB), the hand-off between them on SparkNet P2P. 2 MiB all-reduce buffer.",
   "extends": {
     "config": "experiments/2026-12-22-candidate-88-performance/pp2-tp2-switched.json"
   },
@@ -14,7 +14,9 @@
     },
     "environment": {
       "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "2097152",
-      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "2097152"
+      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "2097152",
+      "VLLM_DISABLE_PYNCCL": "1",
+      "SPARKNET_ROCE_DIRECT_MESH_MB": "416"
     }
   }
 }
