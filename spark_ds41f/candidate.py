@@ -145,7 +145,8 @@ class Ssh:
 
     def call(self, host: str, script: str, *, timeout: float | None = None, retry: bool = True) -> Result:
         """Run ``script`` on ``host``. An ssh failure (exit 255), a timeout or output cut short is
-        retried when ``retry`` (reads and idempotent steps), else raised: never an empty result."""
+        retried when ``retry`` (reads and quick idempotent steps; not a cluster operation, which
+        may still be running on the node), else raised: never an empty result."""
         attempts = self.attempts if retry else 1
         problem = "no attempt"
         for attempt in range(1, attempts + 1):
@@ -855,7 +856,7 @@ def queue_specs(ssh: Ssh, local: Local, testbed: Testbed, specs: list[str], *, a
         raise Refused(f"{head} detached at {commit[:12]}, which this checkout cannot read after a fetch")
     origin = commit
     lint_or_refuse(local.reader(commit), specs, f"{commit[:12]}")
-    synced = ssh.call(head, in_checkout(testbed, sync_command()), timeout=1800)
+    synced = ssh.call(head, in_checkout(testbed, sync_command()), timeout=1800, retry=False)
     say("    " + (synced.stdout + synced.stderr).strip().replace("\n", "\n    "))
     if synced.returncode:
         raise Refused(f"{testbed.name}: cluster sync failed (exit {synced.returncode}); nothing queued")
@@ -1275,12 +1276,13 @@ def command_ship(args: argparse.Namespace, ssh: Ssh | None = None, local: Local 
             if detached.returncode or not commit:
                 raise Refused(f"{testbed.head}: fetch and detach failed: {(detached.stdout + detached.stderr).strip()[-400:]}")
             say(f"{testbed.head}: detached at {commit[:12]}")
-            synced = ssh.call(testbed.head, in_checkout(testbed, sync_command()), timeout=1800)
+            synced = ssh.call(testbed.head, in_checkout(testbed, sync_command()), timeout=1800, retry=False)
             say("  " + (synced.stdout + synced.stderr).strip().replace("\n", "\n  "))
             if synced.returncode:
                 raise Refused(f"{testbed.name}: cluster sync failed (exit {synced.returncode})")
             distribute = f"bin/spark --cluster-config {shlex.quote(profile)} build distribute --apply"
-            done = ssh.call(testbed.head, in_checkout(testbed, distribute), timeout=args.stream_timeout)
+            done = ssh.call(testbed.head, in_checkout(testbed, distribute), timeout=args.stream_timeout,
+                            retry=False)
             say("  " + (done.stdout + done.stderr).strip().replace("\n", "\n  "))
             if done.returncode:
                 raise Refused(f"{testbed.name}: build distribute failed (exit {done.returncode})")

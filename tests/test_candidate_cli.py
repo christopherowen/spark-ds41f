@@ -226,6 +226,17 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(order, sorted(order))
         self.assertIn("setsid -f", run.calls[order[-1]][1])
 
+    def test_a_sync_whose_connection_is_lost_is_not_started_again(self):
+        def answer(host, script):
+            if "cluster sync --apply" in script:
+                return None
+            return 0, state_output() if "@@section hold" in script else "4" * 40
+        ssh, run = fake_ssh(answer)
+        with self.assertRaises(candidate.RemoteError):
+            quiet(self.queue, ssh, True)
+        self.assertEqual(run.scripts().count("cluster sync --apply"), 1)
+        self.assertNotIn("queue add", run.scripts())
+
     def test_idle_apply_refuses_dry_run_problems(self):
         def answer(host, script):
             if "@@section hold" in script:
