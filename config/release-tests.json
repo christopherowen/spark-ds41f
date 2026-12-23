@@ -114,6 +114,7 @@
     "tests/models/test_qwen3_dflash_streaming.py": "a model or code path this deployment does not serve",
     "tests/models/test_qwen3_dspark_tp_padding.py": "a model or code path this deployment does not serve",
     "tests/multimodal/media/test_audio.py": "audio media path this deployment does not serve (DeepSeek V4.1 Flash serves text and images)",
+    "tests/multimodal/media/test_connector.py": "fetches remote S3 image and video assets from vllm-public-assets under offline gate execution; MediaConnector decode-time image resize and byte-budget paths are gated in packages/spark_ds41/tests/multimodal/test_image_fit.py and tests/multimodal/media/test_image.py",
     "tests/multimodal/test_video.py": "video media path this deployment does not serve (DeepSeek V4.1 Flash serves text and images)",
     "tests/tokenizers_/test_deepseek_v4.py": "a model or code path this deployment does not serve",
     "tests/tool_parsers/test_deepseekv32_tool_parser.py": "DeepSeek V3.2 tool parser for a model this deployment does not serve",
