@@ -1042,6 +1042,8 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
         arm = recipe.overlay({"extends": {}, "set": overrides}, base)
         self.assertEqual(self._additional(arm), expected)
         self.assertNotIn("max_tokens", self._additional(base)["l2_prefetch"])
+        arm = recipe.overlay({"extends": {}, "set": {"sp_prefill": {"uneven_full_heads": True}}}, base)
+        self.assertEqual(self._additional(arm)["sp_prefill"], {"uneven_full_heads": True})
         for mode in ("one-step", "two-step", True):
             arm = recipe.overlay({"extends": {}, "set": {"direct_roce": mode}}, base)
             self.assertEqual(self._additional(arm)["direct_roce"], mode)
@@ -1151,6 +1153,7 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             {"l2_prefetch": {"max_tokens": True}},
             {"sp_prefill": {"moe_slice_tokens": -1}},
             {"sp_prefill": {"bad_key": 16}},
+            {"sp_prefill": {"uneven_full_heads": 1}},
             {"c1_dinkelbach": 1},
             {"direct_roce": "no"},
             {"direct_roce": 1},

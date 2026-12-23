@@ -1906,13 +1906,21 @@ def _with_additional_config(
         additional["direct_roce"] = mode
     if cluster.get("sp_prefill") is not None:
         sp = cluster["sp_prefill"]
-        if not isinstance(sp, dict) or set(sp) - {"moe_slice_tokens"}:
-            raise SystemExit("sp_prefill must be an object with only moe_slice_tokens")
+        if not isinstance(sp, dict) or set(sp) - {"moe_slice_tokens", "uneven_full_heads"}:
+            raise SystemExit("sp_prefill must be an object with only moe_slice_tokens and uneven_full_heads")
+        sp_out: dict[str, object] = {}
         tokens = sp.get("moe_slice_tokens")
         if tokens is not None:
             if not _is_int(tokens) or tokens < 1:
                 raise SystemExit("sp_prefill.moe_slice_tokens must be an integer >= 1")
-            additional["sp_prefill"] = {"moe_slice_tokens": tokens}
+            sp_out["moe_slice_tokens"] = tokens
+        uneven = sp.get("uneven_full_heads")
+        if uneven is not None:
+            if not isinstance(uneven, bool):
+                raise SystemExit("sp_prefill.uneven_full_heads must be true or false")
+            sp_out["uneven_full_heads"] = uneven
+        if sp_out:
+            additional["sp_prefill"] = sp_out
     if "l2_prefetch" in cluster:
         additional["l2_prefetch"] = _validate_l2_prefetch(cluster["l2_prefetch"])
         forbidden_env.update((

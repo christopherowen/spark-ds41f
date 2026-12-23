@@ -2293,7 +2293,87 @@ def test_sp_front_without_swa_keeps_uniform_collective_on_zero_head_ranks(
     ]
 
 
-@pytest.mark.parametrize("world_size", [4, 8])
+@pytest.mark.parametrize(
+    "tp,original,rank_heads,offload,uneven,expected",
+    [
+        (4, 64, 16, False, False, 64),
+        (8, 64, 8, False, False, 64),
+        (2, 64, 32, False, False, 64),  # each stage of pp2-tp2-*
+        (2, 64, 32, True, True, 0),  # expert offload
+        (3, 64, 24, False, False, 0),  # uneven, not asked for
+        (3, 64, 24, False, True, 64),
+        (5, 64, 16, False, True, 0),  # a rank without heads
+        (6, 64, 16, False, True, 0),
+        (7, 64, 16, False, True, 0),
+    ],
+)
+def test_sp_full_heads_count_by_node_count(
+    monkeypatch, tp, original, rank_heads, offload, uneven, expected
+):
+    """The count leaves out padded heads and every rank reaches the same answer."""
+    from spark_ds41 import cluster_features
+    from spark_ds41.model import attention
+
+    monkeypatch.setattr(attention, "get_tensor_model_parallel_world_size", lambda: tp)
+    monkeypatch.setattr(
+        cluster_features,
+        "get_expert_offload_config",
+        lambda *_: SimpleNamespace(enabled=offload),
+    )
+    groups = -(-8 // tp) * tp
+    hf = SimpleNamespace(
+        num_attention_heads=8 * groups,
+        o_groups=groups,
+        num_hidden_layers=40,
+        moe_intermediate_size=2304,
+    )
+    if groups != 8:
+        hf.original_num_attention_heads, hf.original_o_groups = original, 8
+    for rank in range(tp):
+        monkeypatch.setattr(attention, "get_tensor_model_parallel_rank", lambda r=rank: r)
+        module = _tilelang_layer(layer_id=2)
+        module.config.model_config = SimpleNamespace(hf_config=hf)
+        module.candidate_source_layer = 20
+        module.is_draft = module.is_ced_decoder = False
+        module.n_heads, module.n_groups = hf.num_attention_heads, groups
+        module._uneven_full_heads = uneven
+        module._attn_shard_rank = rank
+        module.fused_wqa_wkv = SimpleNamespace(tp_size=tp, replicated_sp_prefill=True)
+        module.wq_b = SimpleNamespace(
+            weight=torch.zeros((8, 8), dtype=torch.uint8).view(torch.float8_e4m3fn)
+        )
+        module.n_local_groups = groups // tp
+        held = module._sp_wo_rank_groups()
+        module.n_local_heads = 8 * held[rank] if held else rank_heads
+        assert module._sp_full_heads_count() == expected, rank
+
+
+@pytest.mark.parametrize("rows", [(24, 24, 16), (4, 4), (3, 3, 1)])
+def test_gather_rank_rows_stacks_unequal_parts(monkeypatch, rows):
+    """Equal parts on the wire, only each rank's own rows in the result."""
+    from spark_ds41.tilelang import wo as tl_wo
+
+    parts = [
+        torch.arange(n * 5, dtype=torch.float32).view(n, 5) + 1000 * (r + 1)
+        for r, n in enumerate(rows)
+    ]
+    sent = []
+
+    def all_gather(x, dim=0):
+        assert dim == 0
+        sent.append(tuple(x.shape))
+        widest = x.shape[0]
+        return torch.cat(
+            [torch.cat([p, p.new_full((widest - len(p), 5), -1.0)]) for p in parts]
+        )
+
+    monkeypatch.setattr(tl_wo, "tensor_model_parallel_all_gather", all_gather)
+    for part in parts:
+        assert torch.equal(tl_wo.gather_rank_rows(part, rows), torch.cat(parts))
+    assert set(sent) == {(max(rows), 5)}
+
+
+@pytest.mark.parametrize("world_size", [2, 3, 4, 8])
 def test_sp_full_heads_wo_matches_native_tilelang_project_sp_on_sm12x(
     monkeypatch, world_size
 ):
@@ -2309,8 +2389,9 @@ def test_sp_full_heads_wo_matches_native_tilelang_project_sp_on_sm12x(
     from spark_ds41.tilelang import collectives
     from spark_ds41.tilelang import wo as tl_wo
 
-    groups_by_rank = (8 // world_size,) * world_size
-    heads = 64 // world_size
+    # Three ranks hold 3, 3 and 2 of the 8 groups; the others split them evenly.
+    groups_by_rank = (3, 3, 2) if world_size == 3 else (8 // world_size,) * world_size
+    first_head = [8 * sum(groups_by_rank[:rank]) for rank in range(world_size + 1)]
     rank_width = 1024
     head_dim = 512
     hidden = 5120
@@ -2447,7 +2528,7 @@ def test_sp_full_heads_wo_matches_native_tilelang_project_sp_on_sm12x(
 
         ref_blocks = []
         for rank, proj in enumerate(projections):
-            o_shard = o_full[:, rank * heads : (rank + 1) * heads].contiguous()
+            o_shard = o_full[:, first_head[rank] : first_head[rank + 1]].contiguous()
             full_out = torch.zeros((padded, hidden), dtype=torch.bfloat16, device="cuda")
             proj(o_shard, full_out[:tokens])
             ref_blocks.append(full_out.view(world_size, local, hidden))
@@ -2578,7 +2659,7 @@ def test_sp_full_heads_forward_gathers_only_swa_records_and_handles_edge_cases(
     module._wo_projection_weights = _FakeWO()
     assert module._sp_full_heads_count() == 64
 
-    # TP3 must disable complete-query SP prefill.
+    # Eight groups that three ranks cannot hold between them disable it.
     monkeypatch.setattr(attention, "get_tensor_model_parallel_world_size", lambda: 3)
     assert module._sp_full_heads_count() == 0
     monkeypatch.setattr(attention, "get_tensor_model_parallel_world_size", lambda: 4)

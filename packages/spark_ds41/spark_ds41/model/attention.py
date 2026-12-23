@@ -22,7 +22,6 @@ from vllm.distributed import (
     get_tensor_model_parallel_world_size,
     get_tp_group,
     model_parallel_is_initialized,
-    tensor_model_parallel_all_gather,
 )
 import vllm.envs as envs
 from vllm.forward_context import get_forward_context, is_forward_context_available
@@ -41,6 +40,7 @@ from vllm.model_executor.utils import set_weight_attrs
 from spark_ds41.direct_io.weight_transfer import copy_weight
 from spark_ds41.model import ced, kernels, l2_prefetch, sp_prefill
 from spark_ds41.model.compressor import DeepseekCompressor
+from spark_ds41.model.placement import full_head_groups_supported
 from spark_ds41.model.quant_config import Block32FP8LinearMethod
 from spark_ds41.model.sparse_mla import (
     SLOT_DTYPE,
@@ -553,6 +553,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         self.n_local_groups = hf.o_groups // tp
         self.n_groups, self.o_lora_rank = hf.o_groups, hf.o_lora_rank
         self.q_lora_rank, self.window_size = hf.q_lora_rank, hf.sliding_window
+        self._uneven_full_heads = sp_prefill.uneven_full_heads(vllm_config)
         spec = vllm_config.speculative_config
         self.is_draft = (
             self.layer_id >= hf.num_hidden_layers
@@ -921,17 +922,19 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
     def _sp_full_heads_count(self) -> int:
         """Full head count for complete-query local SP prefill, or 0 when disabled.
 
-        Enabled on even-sharded encoder layers at TP>=4 where ``fused_wqa_wkv`` is
-        replicated (and any compressor projects SP rows locally). TP2/TP3 and
-        padded or permuted shapes keep sharded-head SP.
+        Enabled on encoder layers where ``fused_wqa_wkv`` is replicated (and any
+        compressor projects SP rows locally) and every rank holds heads: always when
+        they are split evenly, and with ``sp_prefill.uneven_full_heads`` when the last
+        rank holds fewer (TP3: 24, 24, 16). The count leaves out padded heads. Expert
+        offload at TP2, and TP5 to TP7, where a rank holds none, keep sharded-head SP.
         """
         fused = getattr(self, "fused_wqa_wkv", None)
         if fused is None or not hasattr(self, "config"):
             return 0
         hf = getattr(getattr(self.config, "model_config", None), "hf_config", None)
-        total_heads = getattr(self, "n_heads", getattr(hf, "num_attention_heads", 0))
-        orig_heads = getattr(hf, "original_num_attention_heads", total_heads)
-        if total_heads <= 0 or orig_heads != total_heads:
+        padded_heads = getattr(self, "n_heads", getattr(hf, "num_attention_heads", 0))
+        total_heads = getattr(hf, "original_num_attention_heads", padded_heads)
+        if total_heads <= 0:
             return 0
         if not (
             getattr(fused, "tp_size", 1) == 1
@@ -947,10 +950,13 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         if not isinstance(wq_w, torch.Tensor) or wq_w.dtype != torch.float8_e4m3fn:
             return 0
         rank_groups = self._sp_wo_rank_groups()
-        world = len(rank_groups)
-        if world < 4 or len(set(rank_groups)) != 1 or rank_groups[0] <= 0:
+        if not full_head_groups_supported(
+            rank_groups, uneven=getattr(self, "_uneven_full_heads", False)
+        ):
             return 0
-        if self.n_local_heads <= 0 or self.n_local_heads * world != total_heads:
+        heads_per_group, rest = divmod(total_heads, sum(rank_groups))
+        rank = get_tensor_model_parallel_rank()
+        if rest or self.n_local_heads != rank_groups[rank] * heads_per_group:
             return 0
         if (
             getattr(self, "layer_id", -1) >= 0
@@ -1000,7 +1006,15 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 m_tiles_per_cta=1,
             )
 
+            rank_groups = self._sp_wo_rank_groups()
+            heads_by_rank = tuple(
+                groups * (sp_heads // sum(rank_groups)) for groups in rank_groups
+            )
+            q_rows_by_rank = tuple(heads * self.head_dim for heads in heads_by_rank)
+
             def bind_sp_full_heads() -> None:
+                from spark_ds41.tilelang.wo import gather_rank_rows
+
                 w = self.wq_b.weight
                 if getattr(self.wq_b, "tilelang_weight_packed", False):
                     w = unpack_weight_tiles(
@@ -1015,15 +1029,13 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     and model_parallel_is_initialized()
                 ):
                     torch.distributed.barrier(group=get_tp_group().cpu_group)
-                self._sp_wq_b_weight = tensor_model_parallel_all_gather(
-                    w.contiguous(), dim=0
-                ).contiguous()
-                self._sp_wq_b_sf = tensor_model_parallel_all_gather(
-                    sf.contiguous(), dim=0
-                ).contiguous()
-                self._sp_attn_sink = tensor_model_parallel_all_gather(
-                    self.attn_sink.detach().contiguous(), dim=0
-                ).contiguous()
+                self._sp_wq_b_weight = gather_rank_rows(w, q_rows_by_rank)
+                self._sp_wq_b_sf = gather_rank_rows(
+                    sf, tuple(rows // 32 for rows in q_rows_by_rank)
+                )
+                self._sp_attn_sink = gather_rank_rows(
+                    self.attn_sink.detach(), heads_by_rank
+                )
                 self._sp_wq_b_gemm = prepare.launch(sp_q_call)
                 self._sp_wq_b_gemm_small = prepare.launch(sp_q_small_call)
                 if getattr(self, "layer_id", -1) in (0, 2, 19):

@@ -172,6 +172,7 @@ def _mxfp8_gemm(
     cons_regs: int = 0,
     direct_roce_spec=None,
     evict_first: bool = False,
+    shard_K: int = 0,
 ):
     """``C[M, N] = (A * SFA) @ (B * SFB)^T`` for MXFP8 ``A[M, K]``, ``B[N, K]``.
 
@@ -207,6 +208,8 @@ def _mxfp8_gemm(
     split-K decode rows give its prefill rows' bits. With ``round_shards``, each
     shard is rounded to ``out_dtype`` before widening back to FP32 and adding in
     shard order, matching rank-sharded outputs summed by ``rank_order_sum``.
+    ``shard_K`` gives every shard but the last that many columns and the last the
+    rest: the ranks of a TP shape whose last rank holds fewer groups.
 
     ``pdl_chain`` starts the kernel with ``pdl.chain()``: the decode tiles
     (``mxfp8_gemm_decode``), which compile without warp specialization, do; the
@@ -224,11 +227,20 @@ def _mxfp8_gemm(
     assert groups == 1 or (N % block_N == 0 and K % SF_WORD_K == 0), (
         "grouped tiles must not straddle a group"
     )
-    assert shards == 1 or (groups == 1 and (K // block_K) % shards == 0), (
-        "shards must split K into whole blocks"
-    )
+    if shard_K:
+        assert groups == 1 and shards > 1 and shard_K % block_K == 0, (
+            "shard_K must be whole blocks of an ungrouped, sharded projection"
+        )
+        assert (shards - 1) * shard_K < K < shards * shard_K, (
+            "shard_K leaves the last shard empty or no shorter than the others"
+        )
+    else:
+        assert shards == 1 or (groups == 1 and (K // block_K) % shards == 0), (
+            "shards must split K into whole blocks"
+        )
     assert not round_shards or shards > 1, "round_shards requires shards > 1"
     k_blocks = K // block_K
+    shard_blocks = shard_K // block_K if shard_K else k_blocks // shards
     M = T.dynamic("M")
     Mp = T.dynamic("Mp") if padded_rows else M
     in_dtype = T.float8_e4m3fn
@@ -526,7 +538,7 @@ def _mxfp8_gemm(
                     sf_b_granularity_k=SF_BLOCK,
                 )
                 if shards > 1:  # noqa: SIM102
-                    if (ko + 1) % (k_blocks // shards) == 0:
+                    if (ko + 1) % shard_blocks == 0:
                         for i, j in T.Parallel(block_M, block_N):
                             shard_val = (
                                 T.Cast(accum_dtype, T.Cast(out_dtype, C_local[i, j]))
@@ -534,11 +546,20 @@ def _mxfp8_gemm(
                                 else C_local[i, j]
                             )
                             C_total[i, j] = T.if_then_else(
-                                ko + 1 == k_blocks // shards,
+                                ko + 1 == shard_blocks,
                                 shard_val,
                                 C_total[i, j] + shard_val,
                             )
                         T.clear(C_local)
+            if shard_K > 0:
+                # The last shard ends with K, short of a full shard's block count.
+                for i, j in T.Parallel(block_M, block_N):
+                    last_val = (
+                        T.Cast(accum_dtype, T.Cast(out_dtype, C_local[i, j]))
+                        if round_shards
+                        else C_local[i, j]
+                    )
+                    C_total[i, j] = C_total[i, j] + last_val
             if shards > 1:
                 T.copy(C_total, C[by * block_M, bx * block_N])
             else:

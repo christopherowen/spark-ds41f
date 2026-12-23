@@ -1241,6 +1241,18 @@ def get_moe_slice_tokens(vllm_config: object = None) -> int:
     return MOE_SLICE_TOKENS
 
 
+def uneven_full_heads(vllm_config: object = None) -> bool:
+    """Whether a shape whose last rank holds fewer heads prefills with all heads on
+    every rank. Set per shape: the full weights cost each node about 2 GiB."""
+    from spark_ds41.cluster_features import get_additional_config
+
+    config = get_additional_config(vllm_config).get("sp_prefill")
+    value = config.get("uneven_full_heads", False) if isinstance(config, Mapping) else False
+    if not isinstance(value, bool):
+        raise ValueError("sp_prefill.uneven_full_heads must be a boolean")
+    return value
+
+
 def moe_slices(num_tokens: int) -> int:
     """Slices of a sequence-parallel MoE output exchange of ``num_tokens`` tokens."""
     return max(1, num_tokens // get_moe_slice_tokens())
