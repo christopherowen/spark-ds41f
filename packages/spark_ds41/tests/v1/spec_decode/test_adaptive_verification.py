@@ -48,11 +48,8 @@ def make_manager(
             single_req_calibrated_row_cost_scale
         )
     manager.c1_concave = bool(c1_concave)
-    manager._online_cost = (
-        adaptive_module.OnlineStepCostModel(row_cost)
-        if online_row_cost and row_cost > 0.0
-        else None
-    )
+    if online_row_cost and row_cost > 0.0:
+        manager._online_cost = adaptive_module.OnlineStepCostModel(row_cost)
     manager.utility_dead_rows = bool(utility_dead_rows)
     manager._pending_c1_obs = None
     manager._step_dead_rows_tau = None

@@ -80,25 +80,31 @@ if TYPE_CHECKING:
 # verifies a draft per request anyway (see ``get_num_tokens``).
 EXPLORE_AFTER_IDLE_STEPS = 32
 
-# Two-slope verification row-cost knee: once a step crosses one 16-row Tensor
-# Core MMA tile, additional verification rows share the already-launched expert
-# and dense weight tiles at a reduced marginal cost.
+# Row prices, as fractions of a step's fixed cost (``_step_cost``). A step's first 16
+# rows fill one Tensor Core tile; rows past it share the expert and dense weights
+# already read, so they cost less, and past WIDE_ROW_COST_KNEE less again.
 HIGH_ROW_COST_KNEE = 16
 HIGH_ROW_COST_SCALE = 0.55
-SINGLE_REQ_TILE_SPILL_SCALE = 2.0
-# For single-request (c1) DSpark verification, cold-L2 routed MoE touches ~5.5
-# distinct experts per live draft row (~+2.5-4.1 ms/row) without cross-request
-# coalescing; scale the calibrated c1 row cost accordingly while leaving
-# multi-request concurrency (c2..c16) and long copy-draft proposals untouched.
-SINGLE_REQ_CALIBRATED_ROW_COST_SCALE = 2.5
-WIDE_ROW_COST_KNEE = 32
 CALIBRATED_HIGH_ROW_COST_SCALE = 0.65
+WIDE_ROW_COST_KNEE = 32
 CALIBRATED_WIDE_ROW_COST_SCALE = 0.50
+# The share of a row's cost that comes in whole waves of one row per request.
+CALIBRATED_TILE_COST_SHARE = 0.30
+# At one stream a live draft row routes to experts no other request reads (about 5.5
+# more of them, 2.5-4.1 ms), so its price is a multiple of the shared one. The extra
+# fades with the requests that share experts and is gone at SMALL_BATCH_COALESCE_REQS.
+SINGLE_REQ_CALIBRATED_ROW_COST_SCALE = 2.5
 SMALL_BATCH_L2_ROW_COST_BONUS = 0.76
 SMALL_BATCH_COALESCE_REQS = 8
-CALIBRATED_TILE_COST_SHARE = 0.30
+# Without ``c1_concave``, what a one-stream row costs past the first tile.
+SINGLE_REQ_TILE_SPILL_SCALE = 2.0
 CALIBRATED_STEP_TAU_CAP = 0.25
+# The budget reads the previous step's confidences. A first draft's says little about
+# the next one's, so it is drawn this far towards the average first draft.
 CALIBRATED_STALE_FIRST_DRAFT_SHRINK = 0.25
+CALIBRATED_STALE_FIRST_DRAFT_PRIOR = 0.60
+# A new request's confidences until its first real ones arrive.
+_CALIBRATED_INIT_PROBS: tuple[float, ...] = (0.68, 0.55, 0.50, 0.48, 0.46)
 # Deterministic zero-timing Dinkelbach EMA for single-request (c1) DeadRows:
 # tracks expected tokens / expected cost from TP-broadcast stale confidences
 # anchored at the single-row routed-MoE marginal cost (C1_DINKELBACH_RC_SCALE *
@@ -203,8 +209,17 @@ class OnlineStepCostModel:
             return self.min_row_cost if s <= 0.0 else self.prior_row_cost
         rc = s / a
         return max(self.min_row_cost, min(self.max_row_cost, float(rc)))
-CALIBRATED_STALE_FIRST_DRAFT_PRIOR = 0.60
-_CALIBRATED_INIT_PROBS: tuple[float, ...] = (0.68, 0.55, 0.50, 0.48, 0.46)
+
+
+def _sloped(
+    rows: np.ndarray, slope: float, *bends: tuple[int, float]
+) -> np.ndarray:
+    """The cost of ``rows`` at ``slope`` each, and past each bend at its slope."""
+    cost = slope * rows
+    for start, bent_slope in bends:
+        cost = cost + (bent_slope - slope) * np.maximum(rows - start, 0)
+        slope = bent_slope
+    return cost
 
 
 def _wave_padded_rows(rows: np.ndarray, num_reqs: int) -> np.ndarray:
@@ -246,6 +261,15 @@ def preparation_tail_sizes(
 
 
 class AdaptiveVerificationManager:
+    # Row prices and options a shape's profile may set.
+    high_row_cost_scale = HIGH_ROW_COST_SCALE
+    single_req_calibrated_row_cost_scale = SINGLE_REQ_CALIBRATED_ROW_COST_SCALE
+    calibrated_high_row_cost_scale = CALIBRATED_HIGH_ROW_COST_SCALE
+    wide_row_cost_knee = WIDE_ROW_COST_KNEE
+    calibrated_wide_row_cost_scale = CALIBRATED_WIDE_ROW_COST_SCALE
+    c1_concave = False
+    _online_cost: OnlineStepCostModel | None = None
+
     def __init__(
         self,
         req_states: "RequestState",
@@ -288,9 +312,6 @@ class AdaptiveVerificationManager:
         # cost: a recipe constant, so the budget is a rule of the inputs, the same
         # on every build and boot, with nothing timed.
         self.row_cost = row_cost
-        self.high_row_cost_knee = HIGH_ROW_COST_KNEE
-        self.high_row_cost_scale = HIGH_ROW_COST_SCALE
-        self.single_req_tile_spill_scale = SINGLE_REQ_TILE_SPILL_SCALE
         self.tp_invariant_confidence = tp_invariant_confidence
         self.calibrated_confidence = calibrated_confidence
         self.planned_confidences = bool(planned_confidences)
@@ -302,9 +323,8 @@ class AdaptiveVerificationManager:
         self.calibrated_wide_row_cost_scale = float(calibrated_wide_row_cost_scale)
         self.c1_concave = bool(c1_concave)
         self.c1_dinkelbach = c1_dinkelbach
-        self._online_cost: OnlineStepCostModel | None = (
-            OnlineStepCostModel(row_cost) if online_row_cost and row_cost > 0.0 else None
-        )
+        if online_row_cost and row_cost > 0.0:
+            self._online_cost = OnlineStepCostModel(row_cost)
         self.utility_dead_rows = bool(utility_dead_rows)
         self._pending_c1_obs: tuple[int, int, int, float, bool] | None = None
         self.max_cudagraph_tokens = int(max_cudagraph_tokens)
@@ -723,165 +743,57 @@ class AdaptiveVerificationManager:
         return bool(calibrated)
 
     def _calibrated_row_cost(self, *, num_reqs: int = 1) -> float:
+        """The price of one of the step's first rows with ``num_reqs`` requests."""
         if not (self.row_cost > 0.0 and self._is_calibrated()):
             return self.row_cost
-        online = getattr(self, "_online_cost", None)
-        if online is not None:
-            return online.row_cost(max(1, int(num_reqs)))
+        if self._online_cost is not None:
+            return self._online_cost.row_cost(max(1, int(num_reqs)))
         if num_reqs <= 1:
-            c1_scale = float(
-                getattr(
-                    self,
-                    "single_req_calibrated_row_cost_scale",
-                    SINGLE_REQ_CALIBRATED_ROW_COST_SCALE,
-                )
-            )
-            return self.row_cost * c1_scale
-        l2_bonus = float(
-            getattr(
-                self,
-                "small_batch_l2_row_cost_bonus",
-                SMALL_BATCH_L2_ROW_COST_BONUS,
-            )
-        )
-        req_scale = (
-            1.0 + l2_bonus / float(num_reqs)
-            if num_reqs < SMALL_BATCH_COALESCE_REQS
-            else 1.0
-        )
-        return self.row_cost * req_scale
+            return self.row_cost * self.single_req_calibrated_row_cost_scale
+        if num_reqs < SMALL_BATCH_COALESCE_REQS:
+            return self.row_cost * (1.0 + SMALL_BATCH_L2_ROW_COST_BONUS / num_reqs)
+        return self.row_cost
 
     def _step_cost(
         self, rows: np.ndarray, *, num_sampling_requests: int = 1
     ) -> np.ndarray:
-        """Relative verification step cost with Tensor Core MMA and MoE knees.
+        """The cost of a step of ``rows`` verification rows, its fixed cost being 1.
 
-        With calibrated confidences, prices each base-block / post-knee region
-        continuously without discontinuities across batch sizes or TP ranks.
+        Continuous in ``rows``, and a rule of the recipe's prices and the batch, so
+        every TP rank computes the same.
         """
-        knee = getattr(self, "high_row_cost_knee", HIGH_ROW_COST_KNEE)
-        if self._is_calibrated() and self.row_cost > 0.0:
-            if num_sampling_requests <= 1:
-                base_block = int(
-                    getattr(self, "num_bonus_tokens", 1)
-                    + getattr(
-                        self,
-                        "num_draft_steps",
-                        getattr(self, "num_speculative_steps", 5),
-                    )
-                )
-                c1_rc = self._calibrated_row_cost(num_reqs=1)
-                spill = float(
-                    getattr(
-                        self,
-                        "single_req_tile_spill_scale",
-                        SINGLE_REQ_TILE_SPILL_SCALE,
-                    )
-                )
-                r1 = np.minimum(rows, base_block)
-                if knee > base_block:
-                    if getattr(self, "c1_concave", False):
-                        hi_scale = float(
-                            getattr(
-                                self,
-                                "calibrated_high_row_cost_scale",
-                                CALIBRATED_HIGH_ROW_COST_SCALE,
-                            )
-                        )
-                        wide_knee = int(
-                            getattr(self, "wide_row_cost_knee", WIDE_ROW_COST_KNEE)
-                        )
-                        wide_scale = float(
-                            getattr(
-                                self,
-                                "calibrated_wide_row_cost_scale",
-                                CALIBRATED_WIDE_ROW_COST_SCALE,
-                            )
-                        )
-                        r2 = np.maximum(np.minimum(rows, knee) - base_block, 0)
-                        if wide_knee > knee:
-                            r3 = np.maximum(np.minimum(rows, wide_knee) - knee, 0)
-                            r4 = np.maximum(rows - wide_knee, 0)
-                            return (
-                                1.0
-                                + c1_rc * r1
-                                + self.row_cost * r2
-                                + (self.row_cost * hi_scale) * r3
-                                + (self.row_cost * wide_scale) * r4
-                            )
-                        r3 = np.maximum(rows - knee, 0)
-                        return (
-                            1.0
-                            + c1_rc * r1
-                            + self.row_cost * r2
-                            + (self.row_cost * hi_scale) * r3
-                        )
-                    r2 = np.maximum(np.minimum(rows, knee) - base_block, 0)
-                    r3 = np.maximum(rows - knee, 0)
-                    return 1.0 + c1_rc * r1 + self.row_cost * r2 + (c1_rc * spill) * r3
-                return (
-                    1.0
-                    + c1_rc * r1
-                    + (c1_rc * spill) * np.maximum(rows - base_block, 0)
-                )
-            eff_rc = self._calibrated_row_cost(num_reqs=num_sampling_requests)
-            custom_hi = getattr(self, "high_row_cost_scale", HIGH_ROW_COST_SCALE)
-            if custom_hi != HIGH_ROW_COST_SCALE:
-                hi_scale = float(custom_hi)
-            else:
-                hi_scale = float(
-                    getattr(
-                        self,
-                        "calibrated_high_row_cost_scale",
-                        CALIBRATED_HIGH_ROW_COST_SCALE,
-                    )
-                )
-            wide_knee = int(getattr(self, "wide_row_cost_knee", WIDE_ROW_COST_KNEE))
-            wide_scale = float(
-                getattr(
-                    self,
-                    "calibrated_wide_row_cost_scale",
-                    CALIBRATED_WIDE_ROW_COST_SCALE,
-                )
-            )
-            tile_share = float(
-                getattr(self, "calibrated_tile_cost_share", CALIBRATED_TILE_COST_SHARE)
-            )
-            if knee > 0:
+        rows = np.asarray(rows, dtype=np.float64)
+        knee = HIGH_ROW_COST_KNEE
+        one_stream = num_sampling_requests <= 1
+        if not (self._is_calibrated() and self.row_cost > 0.0):
+            scale = SINGLE_REQ_TILE_SPILL_SCALE if one_stream else self.high_row_cost_scale
+            return 1.0 + self.row_cost * _sloped(rows, 1.0, (knee, scale))
 
-                def _piecewise(x: np.ndarray) -> np.ndarray:
-                    r1 = np.minimum(x, knee)
-                    if wide_knee > knee:
-                        r2 = np.maximum(np.minimum(x, wide_knee) - knee, 0)
-                        r3 = np.maximum(x - wide_knee, 0)
-                        return r1 + hi_scale * r2 + wide_scale * r3
-                    return r1 + hi_scale * np.maximum(x - knee, 0)
-
-                rows_f64 = np.asarray(rows, dtype=np.float64)
-                effective_rows = (1.0 - tile_share) * _piecewise(rows_f64)
-                if tile_share > 0.0:
-                    effective_rows = effective_rows + tile_share * _piecewise(
-                        _wave_padded_rows(rows, int(num_sampling_requests))
-                    )
-            else:
-                effective_rows = rows
-            return 1.0 + eff_rc * effective_rows
-
-        if num_sampling_requests <= 1:
-            scale = getattr(
-                self,
-                "single_req_tile_spill_scale",
-                SINGLE_REQ_TILE_SPILL_SCALE,
+        price = self._calibrated_row_cost(num_reqs=num_sampling_requests)
+        shared_bends = [(knee, self.calibrated_high_row_cost_scale)]
+        if self.wide_row_cost_knee > knee:
+            shared_bends.append(
+                (self.wide_row_cost_knee, self.calibrated_wide_row_cost_scale)
             )
-        else:
-            scale = getattr(self, "high_row_cost_scale", HIGH_ROW_COST_SCALE)
-        if knee > 0 and scale != 1.0:
-            effective_rows = np.minimum(rows, knee) + scale * np.maximum(
-                rows - knee, 0
+        if one_stream:
+            base_block = self.num_bonus_tokens + getattr(
+                self, "num_draft_steps", self.num_speculative_steps
             )
-        else:
-            effective_rows = rows
-        return 1.0 + self.row_cost * effective_rows
+            spill = price * SINGLE_REQ_TILE_SPILL_SCALE
+            if knee <= base_block:
+                return 1.0 + _sloped(rows, price, (base_block, spill))
+            # Only a copy's rows go past the drafter's own block.
+            tail = (
+                [(start, self.row_cost * scale) for start, scale in shared_bends]
+                if self.c1_concave
+                else [(knee, spill)]
+            )
+            return 1.0 + _sloped(rows, price, (base_block, self.row_cost), *tail)
+        whole_waves = _wave_padded_rows(rows, int(num_sampling_requests))
+        return 1.0 + price * (
+            (1.0 - CALIBRATED_TILE_COST_SHARE) * _sloped(rows, 1.0, *shared_bends)
+            + CALIBRATED_TILE_COST_SHARE * _sloped(whole_waves, 1.0, *shared_bends)
+        )
 
     def effective_dead_rows_tau(self, num_reqs: int = 1) -> float:
         """Survival threshold for dead-row pruning on host and device."""
@@ -1068,24 +980,9 @@ class AdaptiveVerificationManager:
             stale_f64 = stale_confidences.astype(np.float64, copy=True)
             if self._is_calibrated() and stale_f64.shape[1] > 0 and idle < 2:
                 dspark_mask = eligible_drafts <= num_draft_steps
-                shrink0 = float(
-                    getattr(
-                        self,
-                        "calibrated_stale_first_draft_shrink",
-                        CALIBRATED_STALE_FIRST_DRAFT_SHRINK,
-                    )
+                stale_f64[dspark_mask, 0] += CALIBRATED_STALE_FIRST_DRAFT_SHRINK * (
+                    CALIBRATED_STALE_FIRST_DRAFT_PRIOR - stale_f64[dspark_mask, 0]
                 )
-                prior0 = float(
-                    getattr(
-                        self,
-                        "calibrated_stale_first_draft_prior",
-                        CALIBRATED_STALE_FIRST_DRAFT_PRIOR,
-                    )
-                )
-                if shrink0 > 0.0 and np.any(dspark_mask):
-                    stale_f64[dspark_mask, 0] = (
-                        1.0 - shrink0
-                    ) * stale_f64[dspark_mask, 0] + shrink0 * prior0
             survival_probability = np.cumprod(stale_f64, axis=1)
             steps = np.arange(step_steps)
             valid = steps[None, :] < eligible_drafts[:, None]
@@ -1133,11 +1030,8 @@ class AdaptiveVerificationManager:
                     * (costs[k_ref + 1] - costs[k_ref])
                     / costs[k_ref]
                 )
-                step_cap = float(
-                    getattr(self, "calibrated_step_tau_cap", CALIBRATED_STEP_TAU_CAP)
-                )
                 self._step_dead_rows_tau = max(
-                    step_base_tau, min(step_cap, marginal_s)
+                    step_base_tau, min(CALIBRATED_STEP_TAU_CAP, marginal_s)
                 )
             else:
                 self._step_dead_rows_tau = step_base_tau
@@ -1212,7 +1106,7 @@ class AdaptiveVerificationManager:
         else:
             self._batch_max_query_len = None
         total_out_tokens = sum(num_non_draft_tokens_per_req.values()) + draft_budget
-        online = getattr(self, "_online_cost", None)
+        online = self._online_cost
         if online is not None:
             pending = getattr(self, "_pending_c1_obs", None)
             if (
