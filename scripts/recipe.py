@@ -116,9 +116,9 @@ LORA_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 DEFAULT_ULTRA_SERVED_MODEL_NAME = "deepseek-v4.1-flash-ultra"
 DEFAULT_ULTRA_LORA: dict[str, object] = {
     "served_model_name": DEFAULT_ULTRA_SERVED_MODEL_NAME,
-    "repo": "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2",
-    "revision": "51d564197d509291d07c404eba56d9143664ee7b",
-    "sha256": "7ba2fd567fc7762c1901c3928c497668542931a5713c1f4b2b6ed0a77693b1a1",
+    "repo": "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC3",
+    "revision": "43acfdccb245164c7ec072eb13be9502a997c3e8",
+    "sha256": "87eeb0dc443bb76df3f8e879918deef274c6ca3da5ab7e2c7dce68557fc14aeb",
 }
 DEFAULT_LITE_SERVED_MODEL_NAME = "deepseek-v4.1-flash-lite"
 LITE_REASONING_EFFORTS = frozenset({"none", "low", "medium", "high"})

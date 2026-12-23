@@ -280,15 +280,15 @@ class LiveNoteTests(unittest.TestCase):
         pinned = {
             "lora": {
                 "served_model_name": "deepseek-v4.1-flash-ultra",
-                "repo": "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2",
-                "revision": "51d564197d509291d07c404eba56d9143664ee7b",
-                "sha256": "7ba2fd567fc7762c1901c3928c497668542931a5713c1f4b2b6ed0a77693b1a1",
+                "repo": "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC3",
+                "revision": "43acfdccb245164c7ec072eb13be9502a997c3e8",
+                "sha256": "87eeb0dc443bb76df3f8e879918deef274c6ca3da5ab7e2c7dce68557fc14aeb",
             }
         }
         self.assertIsNone(spark.lora_line({}, [], [], 3))
         self.assertEqual(
             spark.lora_line(pinned, [], ["dgx1", "dgx2", "dgx3"], 3),
-            "LoRA: JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2@51d564197d50 "
+            "LoRA: JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC3@43acfdccb245 "
             "(deepseek-v4.1-flash-ultra) with the pinned sha256 on all 3 nodes",
         )
         self.assertIsNone(spark.lora_line(pinned, ["dgx2"], ["dgx1"], 3))

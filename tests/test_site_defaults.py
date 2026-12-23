@@ -216,7 +216,7 @@ class MissingLoraTest(unittest.TestCase):
         self.assertIn("LoRA adapter directory is not installed on dgx2, dgx3", warning)
         self.assertIn("serves deepseek-v4.1-flash, deepseek-v4.1-flash-weightless, deepseek-v4.1-flash-lite only", warning)
         self.assertIn("bin/spark doctor --download", warning)
-        self.assertIn("hf download JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2", warning)
+        self.assertIn("hf download JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC3", warning)
         self.assertNotIn("lora", served)
         self.assertEqual(
             spark.served_model_names(served),
