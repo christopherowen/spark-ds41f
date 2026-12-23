@@ -1,6 +1,6 @@
 # Prefetch requests released by landed data
 
-**Status: not compiled, not measured on a GPU.** Base commit: `2ed572f0ffc`, on candidate-88's r7 image.
+**Status: measured on `dgx1` and `dgx4` (2026-12-23), not taken.** Base commit: `efa7e9a3a45` (`spark-ds41f:exp-candidate-88-performance-r7`).
 
 **One variable:** what releases the next L2 prefetch request. Today it is a 200 ns timer. Here it is the arrival of earlier data.
 
@@ -83,4 +83,25 @@ The kernels themselves have never been compiled. A compile error on the first ru
 
 ## Results
 
-None yet.
+Measured on `2026-12-23` across `dgx1` (`48.8 °C` post-cooling) and `dgx4` (`37.8 °C` post-cooling) with the serving engine stopped, running `python3 scripts/lab.py kernel-local ~/spark-lab/bundles/prefetch-probe-gating-r1/probe-gating --out ~/spark-lab/results/prefetch-probe-gating-r1/probe-gating-<node>` on `spark-ds41f:exp-candidate-88-performance-r7`.
+
+All validity checks passed on both nodes (`cold >= 1.2x landed`, `timer` faster than `none`, `7 / 8825` late samples `< 10%`), and byte parity was exact (`samples_with_different_bytes: {}`).
+
+| Node | Arm | Mean chain vs `timer` | Saved / layer (µs) | Saved / 40-layer step (µs) | Slower cells vs `timer` | Pre-registered rule |
+|---|---|---:|---:|---:|---|---|
+| `dgx1` | `timer-again` | `+0.07%` | — | — | none | noise floor |
+| `dgx1` | `timer-1-block` | `+0.23%` | — | — | `1, 6` rows | reference |
+| `dgx1` | `gated-1` | `+2.80%` | `-3.09` | `-123.4` | `1r/8µs, 1r/40µs, 6r/8µs, 6r/40µs, 16r/8µs` | **failed** |
+| `dgx1` | `gated-2` | `+6.08%` | `-6.55` | `-261.8` | `1r/8µs, 1r/40µs, 6r/8µs, 6r/40µs, 16r/40µs` | **failed** |
+| `dgx1` | `gated-4` | `+3.51%` | `-3.67` | `-146.7` | `1r/8µs, 1r/40µs, 6r/8µs, 6r/40µs` | **failed** |
+| `dgx4` | `timer-again` | `+0.15%` | — | — | none | noise floor |
+| `dgx4` | `timer-1-block` | `-3.71%` | — | — | `1r/8µs, 6r/8µs` | reference |
+| `dgx4` | `gated-1` | `+0.53%` | `-0.41` | `-16.6` | `1r/8µs, 1r/40µs, 6r/8µs, 16r/8µs, wo_a 1r/8µs` | **failed** |
+| `dgx4` | `gated-2` | `+2.32%` | `-2.82` | `-112.6` | `1r/8µs, 1r/40µs, 6r/8µs, 6r/40µs` | **failed** |
+| `dgx4` | `gated-4` | `+3.53%` | `-3.71` | `-148.5` | `1r/8µs, 1r/40µs, 6r/8µs, 6r/40µs` | **failed** |
+
+### Conclusion
+
+- The `fill` diagnostic confirmed that `cp.async.bulk` + `mbarrier` probes do wait for real DRAM fill (`after = 43.3–43.6 µs`, matching or beating `landed_us = 54.3 µs`), and at `32` rows `gated-1` shortened the chain (`-8.78%` / `-3.02%` on `dgx1`, `-9.09%` / `-3.54%` on `dgx4`).
+- However, keeping four probe-gated blocks resident until DRAM data lands (`fill = 54.6–63.6 µs` vs `33.4–33.5 µs` for `timer`) slows the concurrent latency-bound `walk` stand-in (`68 µs → 82–93 µs`) on `1`- and `6`-row decode steps (`+4.3%..+15.0%` slower chains across both nodes), failing rules 1 and 2 on every gated arm.
+- **Decision:** Keep the 4-block 200 ns timer L2 prefetch; do not adopt probe gating.
