@@ -5,7 +5,7 @@ placeholder widening, and attention-sink provisional draft-zero helpers."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import itertools
 import time
 from typing import TYPE_CHECKING, Any
@@ -762,6 +762,23 @@ class SparkSchedulerMixin:
         if self.connector is not None and is_final:
             meta = self._build_kv_connector_meta(self.connector, scheduler_output)
             scheduler_output.kv_connector_metadata = meta
+        elif self.connector is not None and (
+            scheduler_output.finished_req_ids
+            or scheduler_output.preempted_req_ids
+            or kv_cache_block_copies
+        ):
+            # Each request is reported finished or preempted once, on the next step,
+            # and that step can be this one: the connector must hear of it here to save
+            # its last blocks and let its state go. As on segment 0, offer it none of
+            # the paused prompt's tokens, whose KV has only some of its layers.
+            scheduler_output.kv_connector_metadata = self._build_kv_connector_meta(
+                self.connector,
+                replace(
+                    scheduler_output,
+                    num_scheduled_tokens={},
+                    total_num_scheduled_tokens=0,
+                ),
+            )
         if self.aux_output_connector is not None and is_final:
             scheduler_output.aux_output_connector_metadata = (
                 self.aux_output_connector.build_connector_meta(
