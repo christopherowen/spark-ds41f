@@ -1613,6 +1613,59 @@ class LiteVllmSeamTest(unittest.TestCase):
         # Only block 0 needs the extra key (chaining isolates every subsequent block).
         self.assertEqual(generate_block_hash_extra_keys(lite_req, 16, 32, 0), (None, 0))
 
+    def test_direct_loader_sync_tp_after_direct_weight_load(self) -> None:
+        from unittest.mock import patch
+
+        from spark_ds41.direct_io.direct_loader import _sync_tp_after_direct_weight_load
+
+        gathered: list[tuple[object, object]] = []
+        sentinel_cpu_group = object()
+
+        def _ok_gather(out_list, val, group=None):
+            gathered.append((val, group))
+            out_list[:] = [None, None, None]
+
+        with (
+            patch("vllm.distributed.model_parallel_is_initialized", return_value=True),
+            patch("torch.distributed.is_initialized", return_value=True),
+            patch(
+                "vllm.distributed.get_tp_group",
+                return_value=SimpleNamespace(world_size=3, cpu_group=sentinel_cpu_group),
+            ),
+            patch("torch.distributed.all_gather_object", side_effect=_ok_gather),
+        ):
+            _sync_tp_after_direct_weight_load(None)
+        self.assertEqual(gathered, [(None, sentinel_cpu_group)])
+
+        # A peer rank error aborts healthy ranks immediately instead of stranding them.
+        def _peer_err_gather(out_list, val, group=None):
+            out_list[:] = [None, "OSError: short read", None]
+
+        with (
+            patch("vllm.distributed.model_parallel_is_initialized", return_value=True),
+            patch("torch.distributed.is_initialized", return_value=True),
+            patch(
+                "vllm.distributed.get_tp_group",
+                return_value=SimpleNamespace(world_size=3, cpu_group=sentinel_cpu_group),
+            ),
+            patch("torch.distributed.all_gather_object", side_effect=_peer_err_gather),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "rank 1: OSError: short read"):
+                _sync_tp_after_direct_weight_load(None)
+
+        gathered.clear()
+        with (
+            patch("vllm.distributed.model_parallel_is_initialized", return_value=True),
+            patch("torch.distributed.is_initialized", return_value=True),
+            patch(
+                "vllm.distributed.get_tp_group",
+                return_value=SimpleNamespace(world_size=1, cpu_group=sentinel_cpu_group),
+            ),
+            patch("torch.distributed.all_gather_object", side_effect=_ok_gather),
+        ):
+            _sync_tp_after_direct_weight_load(None)
+        self.assertEqual(gathered, [])
+
 
 @unittest.skipUnless(
     HAS_VLLM and torch is not None and torch.cuda.is_available(),
