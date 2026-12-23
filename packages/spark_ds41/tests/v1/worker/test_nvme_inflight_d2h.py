@@ -79,6 +79,9 @@ def test_nvme_store_registers_and_clears_inflight_d2h(tmp_path, monkeypatch):
     ptrs = DevicePointers(
         ptrs=array.array("Q", [ctypes.addressof(buf)]),
         sizes=array.array("Q", [4096]),
+        group_block_counts=(1,),
+        group_data_ref_counts=(1,),
+        block_indices=(0,),
     )
     spec = NVMeLoadStoreSpec(
         slot_ids=array.array("i", [0]),
