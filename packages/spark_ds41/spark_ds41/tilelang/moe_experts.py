@@ -828,7 +828,9 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                         )
 
                     _banded_combine_slot._sp_banded_run = run_band_slot
-                    _banded_combine_slot._sp_banded_count = bands_s
+                    _banded_combine_slot._sp_banded_count = (
+                        _kernels().default_moe_bands(int(output.shape[-1]))
+                    )
                     combine = _banded_combine_slot
                 if use_direct_roce:
                     self._direct_roce_fired = True

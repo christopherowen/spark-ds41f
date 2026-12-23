@@ -402,3 +402,41 @@ def test_prompt_logprob_chunking_releases_logits_and_renderer_lazy_pool(
     )
     assert peak_live_logits == 1
     assert live_logits == 0
+
+
+def test_attention_and_moe_experts_symbol_regressions() -> None:
+    """Guard against missing imports and stale symbol references in spark_ds41."""
+    import ast
+    from pathlib import Path
+
+    from spark_ds41.model import attention as attn_mod
+
+    assert callable(attn_mod.current_preallocated_workspace)
+
+    # _alloc_attn_out must return a (v, s) tuple when wo.accepts_mxfp8 is True
+    # (regression for stale _Mxfp8AttnOut reference).
+    fake = SimpleNamespace(
+        _mqa_emits_mxfp8=False,
+        _lora_needs_bf16_wo_a=True,
+        _wo_projection_weights=SimpleNamespace(accepts_mxfp8=True),
+    )
+    q = torch.empty((2, 4, 64), dtype=torch.bfloat16)
+    out = attn_mod.DeepseekV4Attention._alloc_attn_out(fake, q, zeros=True)
+    assert isinstance(out, tuple) and len(out) == 2
+    v, s = out
+    assert v.shape == (2, 4, 64) and v.dtype == torch.float8_e4m3fn
+    assert s.shape == (2, 4, 2) and s.dtype == torch.uint8
+
+    # moe_experts.py must not reference undefined `bands_s`.
+    moe_path = (
+        Path(attn_mod.__file__).resolve().parent.parent
+        / "tilelang"
+        / "moe_experts.py"
+    )
+    tree = ast.parse(moe_path.read_text(encoding="utf-8"))
+    bad_names = [
+        node.id
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Name) and node.id == "bands_s"
+    ]
+    assert bad_names == []

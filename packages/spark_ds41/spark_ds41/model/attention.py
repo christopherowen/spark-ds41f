@@ -55,6 +55,7 @@ from vllm.utils.math_utils import cdiv
 from vllm.utils.torch_utils import aux_stream
 from vllm.v1.kv_cache_interface import MLAAttentionSpec
 from vllm.v1.worker.workspace import (
+    current_preallocated_workspace,
     current_workspace_manager,
     is_workspace_manager_initialized,
     retain_cuda_graph_capture_resource,
@@ -4763,7 +4764,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             else:
                 v = torch.empty((rows, heads, d), dtype=torch.float8_e4m3fn, device=dev)
                 s = torch.empty((rows, heads, d // 32), dtype=torch.uint8, device=dev)
-            return _Mxfp8AttnOut(v, s)
+            return (v, s)
         return (
             torch.zeros(q.shape, dtype=q.dtype, device=dev)
             if zeros
