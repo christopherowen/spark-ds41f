@@ -22,9 +22,25 @@ class Rank(NamedTuple):
     started: str
     running: bool
     exit_code: int
-    stock_only: bool
+    left_out: str
     finished: str
     oom: bool
+
+
+# `docker stop` allows the engine 60 s, then kills it; freeing its memory takes longer still.
+STOP_TIMEOUT_SECONDS = 180
+
+
+def left_out(config, node, command):
+    """Which optional parts (the GLP vector, the LoRA adapter) the rank was started without,
+    as `cluster start` does when their files are missing; None if ``command`` is not ours."""
+    recipe = spark.cluster_recipe
+    without_glp = recipe.without_glp(config)
+    for parts, started in (("", config), ("GLP", without_glp), ("LoRA", recipe.without_lora(config)),
+                           ("GLP and LoRA", recipe.without_lora(without_glp))):
+        if command == spark.expected_command(started, node):
+            return parts
+    return None
 
 
 def inspect_rank(config, nodes, node, profile):
@@ -37,13 +53,11 @@ def inspect_rank(config, nodes, node, profile):
         item, = json.loads(result.stdout)
         spec, state = item["Config"], item["State"]
         labels = spec.get("Labels") or {}
-        stock_only = spec["Cmd"] != spark.expected_command(config, node)
-        if stock_only:
-            stock = spark.cluster_recipe.without_glp(config)
-            if spec["Cmd"] != spark.expected_command(stock, node):
-                raise RuntimeError(f"{name}: rank command differs")
+        parts = left_out(config, node, spec["Cmd"])
+        if parts is None:
+            raise RuntimeError(f"{name}: rank command differs")
         rank = Rank(item["Id"], labels.get(spark.LAUNCH_LABEL, ""), item["Image"],
-                    state["StartedAt"], state["Running"], state["ExitCode"], stock_only,
+                    state["StartedAt"], state["Running"], state["ExitCode"], parts,
                     state["FinishedAt"], state["OOMKilled"])
         if not re.fullmatch("[0-9a-f]{32}", rank.launch):
             raise RuntimeError(f"{name}: no valid launch ID, inspect the group manually")
@@ -103,8 +117,8 @@ def survey(config, nodes, profile, *, arming=False):
         if not node["head"]:
             check_worker(nodes, node)
         ranks[node["rank"]] = inspect_rank(config, nodes, node, profile)
-    if len({(r.launch, r.image, r.stock_only) for r in ranks.values()}) != 1:
-        raise RuntimeError("ranks belong to different launches, images or GLP configurations")
+    if len({(r.launch, r.image, r.left_out) for r in ranks.values()}) != 1:
+        raise RuntimeError("ranks belong to different launches, images, or GLP or LoRA configurations")
     if arming:
         if not all(r.running and r.exit_code == 0 and not r.oom for r in ranks.values()):
             raise RuntimeError("arm only while every rank is running")
@@ -175,7 +189,7 @@ def stop_workers(args, config, nodes, profile, shape, confirmed=None):
             require_closed_port(config)
             check_head(hold)
             result = spark.run_ssh(nodes, node, "docker", "stop", "--time", "60", rank.container_id,
-                                   timeout=75)
+                                   timeout=STOP_TIMEOUT_SECONDS)
             if result.returncode:
                 return f"{node['name']}: stop failed"
         except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:

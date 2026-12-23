@@ -109,6 +109,23 @@ class OrphanedWorkersTest(GroupFixture):
         self.assertEqual(self.cleanup("--apply"), 0)
         self.assertCountEqual(self.actions, [1, 3])
 
+    def test_a_group_started_without_its_optional_models(self):
+        recipe = spark.cluster_recipe
+        without_lora = recipe.without_lora(self.config)
+        for started in (recipe.without_glp(self.config), without_lora, recipe.without_glp(without_lora)):
+            for node in self.nodes["nodes"]:
+                item = self.items[node["rank"]]
+                item["Config"]["Cmd"] = spark.expected_command(started, node)
+                if node["rank"]:
+                    item["State"].update(Status="running", Running=True)
+            self.actions.clear()
+            self.assertEqual(self.cleanup("--apply"), 0)
+            self.assertCountEqual(self.actions, [1, 2, 3])
+        # The ranks have to agree on what was left out.
+        self.items[3]["Config"]["Cmd"] = spark.expected_command(without_lora, self.nodes["nodes"][3])
+        self.actions.clear()
+        self.refused()
+
     def refused(self):
         self.assertEqual(self.cleanup("--apply"), 1)
         self.assertEqual(self.actions, [])
