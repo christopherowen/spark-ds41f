@@ -262,14 +262,6 @@ _L2_PREFETCH_DEFAULT_MB = (
     ("VLLM_DS41_L2_PREFETCH_FFN_MB", "12"),
     ("VLLM_DS41_L2_PREFETCH_NEXT_MB", "12"),
 )
-_ROCE_MAX_COLLECTIVE_BY_SHAPE = {
-    "tp4-ring": "2097152",
-    "tp3-triangle": "4194304",
-    "tp3-switched": "4194304",
-    "tp3-triangle-4k": "4194304",
-    "tp2-direct": "4194304",
-    "tp2-switched": "4194304",
-}
 _RENDERED_ENV_KEYS = frozenset((
     "GLOO_SOCKET_IFNAME",
     "NCCL_SOCKET_IFNAME",
@@ -383,6 +375,16 @@ def _qualified_reference(cluster: dict, shape: str, stem: str) -> dict | None:
     return None
 
 
+def _released_profile(cluster: dict, shape: str | None) -> dict | None:
+    """``shape`` as the release under this configuration's baseline shipped it."""
+    release = re.fullmatch(r"\d{4}-\d{2}-\d{2}-([\w-]+)", str(cluster.get("promoted_baseline")))
+    path = f"releases/{release[1]}/cluster.json" if release else None
+    if path is None or not (ROOT / path).is_file():
+        return None
+    recipe = read_json(path)
+    return cluster_recipe.resolve(recipe, shape) if shape in recipe.get("shapes", {}) else None
+
+
 def _comparable_serve_args(args: list, *, checked_l2_keys: frozenset[str] = frozenset()) -> list[str]:
     out: list[str] = []
     i = 0
@@ -440,7 +442,10 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
     l2pf_enabled = str(env.get("VLLM_DS41_L2_PREFETCH", "1")) != "0"
 
     ref = _qualified_reference(cluster, shape_str, stem) if (shape_str and stem) else None
-    ref_l2 = ref.get("l2_prefetch") if isinstance(ref, dict) and isinstance(ref.get("l2_prefetch"), dict) else {}
+    # A build of the site's own has no profile to match in full; its release still says
+    # what the prefetch budgets and the RoCE limit were qualified at.
+    qualified = ref or _released_profile(cluster, shape_str) or {}
+    ref_l2 = qualified.get("l2_prefetch") if isinstance(qualified.get("l2_prefetch"), dict) else {}
 
     if "l2_prefetch" in cluster:
         l2pf = cluster["l2_prefetch"]
@@ -505,16 +510,9 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
                         f"expected qualified {expected_band!r} for {shape_str}"
                     ))
 
-    ref_cutoff = (
-        str(ref["environment"]["SPARKNET_ROCE_MAX_COLLECTIVE_BYTES"])
-        if isinstance(ref, dict)
-        and isinstance(ref.get("environment"), dict)
-        and "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES" in ref["environment"]
-        else None
-    )
-    if has_roce_cutoff and (ref_cutoff is not None or shape_str in _ROCE_MAX_COLLECTIVE_BY_SHAPE):
+    expected_cutoff = (qualified.get("environment") or {}).get("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES")
+    if has_roce_cutoff and expected_cutoff is not None:
         checked_keys.add("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES")
-        expected_cutoff = ref_cutoff if ref_cutoff is not None else _ROCE_MAX_COLLECTIVE_BY_SHAPE[shape_str]
         actual_cutoff = env.get("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES")
         if actual_cutoff != expected_cutoff:
             warnings.append(Warn(

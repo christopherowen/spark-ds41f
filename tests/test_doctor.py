@@ -1867,6 +1867,27 @@ class QualifiedRecipeProblemsTest(unittest.TestCase):
             with unittest.mock.patch.object(spark, "_overlay_has_sane_l2_defaults", return_value=True):
                 self.assertEqual(spark.qualified_recipe_problems(unset_tp4, nodes, prod_lock), [])
 
+    def test_a_sites_own_build_is_held_to_its_release(self) -> None:
+        """An image of the site's own has no profile to match, so the values come from the
+        release its configuration is based on, never from another release's."""
+        for release, shape, limit in (
+            ("spark-ds41f-1209", "tp4-ring", "2097152"),
+            ("spark-ds41f-1209", "tp3-triangle", "4194304"),
+            ("spark-ds41f-1221", "tp4-ring", "16777216"),
+            ("spark-ds41f-1221", "tp3-triangle", "16777216"),
+            ("spark-ds41f-1221", "tp3-triangle-4k", "4194304"),
+        ):
+            with self.subTest(release=release, shape=shape), \
+                    unittest.mock.patch.object(spark, "_qualified_reference", return_value=None):
+                lock = spark.read_json(f"releases/{release}/upstreams.lock.json")
+                own = spark.read_cluster(f"releases/{release}/cluster.json", shape)
+                own["container"]["image"] = "own-build:1"
+                self.assertEqual(spark.qualified_recipe_problems(own, self._nodes(shape), lock), [])
+                own["environment"]["SPARKNET_ROCE_MAX_COLLECTIVE_BYTES"] = "1048576"
+                warnings = spark.qualified_recipe_problems(own, self._nodes(shape), lock)
+                self.assertEqual(len(warnings), 1)
+                self.assertIn(f"expected qualified {limit!r} for {shape}", warnings[0])
+
     def test_missing_or_wrong_wo_bands_and_roce_cutoff_warn(self) -> None:
         import copy
 
