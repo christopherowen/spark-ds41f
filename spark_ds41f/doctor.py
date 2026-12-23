@@ -649,8 +649,6 @@ def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
         problems.append("host.defragment_before_start must be a boolean")
     if "display_carveout_weights" in host and not isinstance(host["display_carveout_weights"], bool):
         problems.append("host.display_carveout_weights must be a boolean")
-    if "roce_aux_efficiency_cores" in host and not isinstance(host["roce_aux_efficiency_cores"], bool):
-        problems.append("host.roce_aux_efficiency_cores must be a boolean")
     for key in ("memguard_interval_seconds", "startup_memguard_interval_seconds"):
         value = host.get(key)
         if (

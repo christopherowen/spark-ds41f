@@ -136,7 +136,7 @@ def test_rank_order_sum_calls_prunes_unused_float16_on_bf16(monkeypatch):
     assert dtypes == {"bfloat16", "float32"}
 
 
-def test_aux_efficiency_cores_option_moves_worker_aux(monkeypatch, tmp_path: Path):
+def test_worker_helper_threads_run_on_efficiency_cores(monkeypatch, tmp_path: Path):
     # Synthesize GB10 topology: 0..4, 10..14 A725 (2.8 GHz); 5..9, 15..19 X925 (3.9 GHz)
     # Cluster 0 L3: 0..9 (8 MiB), Cluster 1 L3: 10..19 (16 MiB)
     for cpu in range(20):
@@ -153,15 +153,6 @@ def test_aux_efficiency_cores_option_moves_worker_aux(monkeypatch, tmp_path: Pat
             (cdir / "cache" / "index3" / "shared_cpu_list").write_text("10-19\n")
 
     monkeypatch.delenv("SPARKNET_ROCE_PROXY_CPU", raising=False)
-    monkeypatch.setenv("VLLM_ROCE_AUX_EFFICIENCY_CORES", "0")
-    plan_default = cpu_affinity.partition_cpu_affinity(
-        allowed=set(range(20)), sysfs_root=tmp_path
-    )
-    assert plan_default.proxy_cpus == (19,)
-    assert plan_default.worker_main_cpus == (18,)
-    assert plan_default.worker_aux_cpus == (5, 6, 7, 8, 9)
-
-    monkeypatch.setenv("VLLM_ROCE_AUX_EFFICIENCY_CORES", "1")
     plan_eff = cpu_affinity.partition_cpu_affinity(
         allowed=set(range(20)), sysfs_root=tmp_path
     )

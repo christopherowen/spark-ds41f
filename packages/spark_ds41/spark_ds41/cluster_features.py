@@ -86,6 +86,7 @@ _SETTLED: dict[str, Any] = {
     "draft_quantization": True,
     "l2_prefetch.enabled": True,
     "l2_prefetch.grid": 4,
+    "pipeline_parallel.sparknet_p2p": True,
     "scheduler.idle_burst_coalesce_ms": 20,
     "scheduler.idle_burst_quiet_ms": 0.4,
     "scheduler.late_admission_layer": 30,
@@ -133,29 +134,6 @@ def get_display_carveout_weights(vllm_config: Any = None) -> bool | None:
         and add_cfg["display_carveout_weights"] is not None
     ):
         return _parse_bool(add_cfg["display_carveout_weights"], False)
-    return None
-
-
-def get_roce_aux_efficiency_cores(vllm_config: Any = None) -> bool | None:
-    """Return explicit ``roce_aux_efficiency_cores`` from ``additional_config``, or ``None``."""
-    add_cfg = get_additional_config(vllm_config)
-    if (
-        "roce_aux_efficiency_cores" in add_cfg
-        and add_cfg["roce_aux_efficiency_cores"] is not None
-    ):
-        return _parse_bool(add_cfg["roce_aux_efficiency_cores"], True)
-    return None
-
-
-def get_pp_sparknet_p2p(vllm_config: Any = None) -> bool | None:
-    """Return explicit ``pipeline_parallel.sparknet_p2p`` from ``additional_config``, or ``None``."""
-    pp_cfg = get_additional_config(vllm_config).get("pipeline_parallel")
-    if (
-        isinstance(pp_cfg, Mapping)
-        and "sparknet_p2p" in pp_cfg
-        and pp_cfg["sparknet_p2p"] is not None
-    ):
-        return _parse_bool(pp_cfg["sparknet_p2p"], False)
     return None
 
 
@@ -280,7 +258,6 @@ def get_prefill_layer_segments_config(
 
 
 @dataclass(frozen=True, slots=True)
-<<<<<<< HEAD
 class MidCutConfig:
     """``mid_cut``: drop drafts half way through the model with a fitted ``probe``
     (``spec_decode.mid_cut``), or ``capture`` the states one is fitted on."""
@@ -336,71 +313,6 @@ def get_mid_cut_config(vllm_config: Any = None) -> MidCutConfig | None:
 
 
 @dataclass(frozen=True, slots=True)
-class SinkFeatureConfig:
-    enabled: bool | None = None
-    rejection: bool | None = None
-    column: int | None = None
-    threshold: float | None = None
-    max_retries: int | None = None
-    low_threshold: float | None = None
-    bos_cos_threshold: float | None = None
-
-
-def get_sink_feature_config(vllm_config: Any = None) -> SinkFeatureConfig:
-    """Extract ``additional_config['sink']`` overrides when present."""
-    sink_cfg = get_additional_config(vllm_config).get("sink")
-    if not isinstance(sink_cfg, Mapping):
-        return SinkFeatureConfig()
-    enabled = (
-        _parse_bool(sink_cfg["enabled"])
-        if "enabled" in sink_cfg and sink_cfg["enabled"] is not None
-        else None
-    )
-    rejection = (
-        _parse_bool(sink_cfg["rejection"])
-        if "rejection" in sink_cfg and sink_cfg["rejection"] is not None
-        else None
-    )
-    column = (
-        int(sink_cfg["column"])
-        if "column" in sink_cfg and sink_cfg["column"] is not None
-        else None
-    )
-    threshold = (
-        float(sink_cfg["threshold"])
-        if "threshold" in sink_cfg and sink_cfg["threshold"] is not None
-        else None
-    )
-    max_retries = (
-        int(sink_cfg["max_retries"])
-        if "max_retries" in sink_cfg and sink_cfg["max_retries"] is not None
-        else None
-    )
-    low_threshold = (
-        float(sink_cfg["low_threshold"])
-        if "low_threshold" in sink_cfg and sink_cfg["low_threshold"] is not None
-        else None
-    )
-    bos_cos_threshold = (
-        float(sink_cfg["bos_cos_threshold"])
-        if "bos_cos_threshold" in sink_cfg
-        and sink_cfg["bos_cos_threshold"] is not None
-        else None
-    )
-    return SinkFeatureConfig(
-        enabled=enabled,
-        rejection=rejection,
-        column=column,
-        threshold=threshold,
-        max_retries=max_retries,
-        low_threshold=low_threshold,
-        bos_cos_threshold=bos_cos_threshold,
-    )
-
-
-@dataclass(frozen=True, slots=True)
-=======
->>>>>>> 28ad87861c8 (Always reject attention sinks)
 class SparseKVPoolConfig:
     enabled: bool = False
     l20_gpu_slots: int = 8192
@@ -708,10 +620,10 @@ def configure_cluster_features(vllm_config: Any) -> None:
     get_prefill_layer_segments_config(vllm_config)
     os.environ["VLLM_LATE_ADMISSION_LAYER"] = str(get_late_admission_layer(vllm_config))
 
-    # 2. RoCE auxiliary efficiency cores & pipeline_parallel.sparknet_p2p (0006/0007 seams)
+    # 2. The pipeline stages' transport (0006/0007 seams)
     from spark_ds41.worker import cpu_affinity as cpu_affinity_mod
 
-    cpu_affinity_mod.configure_from_vllm_config(vllm_config)
+    cpu_affinity_mod.set_pp_transport(vllm_config)
 
     # 3. Display carve-out weights (avoid importing torch/worker modules before fork
     # unless already loaded; display_carveout also reads cluster_features on import
@@ -786,9 +698,7 @@ __all__ = [
     "get_expert_offload_config",
     "get_late_admission_layer",
     "get_mid_cut_config",
-    "get_pp_sparknet_p2p",
     "get_prefill_layer_segments_config",
-    "get_roce_aux_efficiency_cores",
     "get_sparse_kv_pool_config",
     "get_lite_feature_config",
     "provenance_fingerprint",

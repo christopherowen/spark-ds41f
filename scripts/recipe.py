@@ -976,9 +976,7 @@ def _has_typed_features(cluster: dict) -> bool:
     if _has_legacy_lite_env(cluster):
         return True
     host = cluster.get("host")
-    return isinstance(host, dict) and (
-        "display_carveout_weights" in host or "roce_aux_efficiency_cores" in host
-    )
+    return isinstance(host, dict) and "display_carveout_weights" in host
 
 
 def _validate_ced(ced: object) -> dict[str, object]:
@@ -2032,12 +2030,6 @@ def _with_additional_config(
                 raise SystemExit(f"host.display_carveout_weights must be true or false, got {val!r}")
             additional["display_carveout_weights"] = val
             forbidden_env.add("SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS")
-        if "roce_aux_efficiency_cores" in host:
-            val = host["roce_aux_efficiency_cores"]
-            if not isinstance(val, bool):
-                raise SystemExit(f"host.roce_aux_efficiency_cores must be true or false, got {val!r}")
-            additional["roce_aux_efficiency_cores"] = val
-            forbidden_env.add("VLLM_ROCE_AUX_EFFICIENCY_CORES")
 
     args = list(cluster.get("serve_args", []))
     tau = _existing_dead_rows_tau(args) if dead_rows_tau is _KEEP_TAU else dead_rows_tau

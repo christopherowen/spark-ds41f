@@ -1983,12 +1983,10 @@ class QualifiedRecipeProblemsTest(unittest.TestCase):
 
         bad_host = copy.deepcopy(tp4)
         bad_host["host"]["display_carveout_weights"] = "0"
-        bad_host["host"]["roce_aux_efficiency_cores"] = "1"
         bad_host["distributed"]["master_addr"] = self._nodes("tp4-ring")["nodes"][0]["management_ip"]
         with mock.patch.object(spark, "tracked_secret_problems", return_value=[]):
             problems = spark.local_doctor(bad_host, self._nodes("tp4-ring"), c82_lock)
         self.assertIn("host.display_carveout_weights must be a boolean", problems)
-        self.assertIn("host.roce_aux_efficiency_cores must be a boolean", problems)
 
         # Ring profiles that omit VLLM_ENABLE_PCIE_ALLREDUCE (vLLM default 0) pass local_doctor,
         # while an explicit non-zero override is still rejected.

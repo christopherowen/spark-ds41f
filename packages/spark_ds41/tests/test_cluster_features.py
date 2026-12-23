@@ -39,7 +39,6 @@ def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatc
             },
             "dead_rows_tau": 0.2,
             "display_carveout_weights": False,
-            "roce_aux_efficiency_cores": True,
             "l2_prefetch": {
                 "enabled": True,
                 "wo_mb": 15,
@@ -86,9 +85,7 @@ def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatc
     cluster_features.configure_cluster_features(cfg)
 
     assert cluster_features.get_display_carveout_weights(cfg) is False
-    assert cluster_features.get_roce_aux_efficiency_cores(cfg) is True
-    assert cluster_features.get_pp_sparknet_p2p(cfg) is True
-    assert os.environ[cpu_affinity.ENV_PP_SPARKNET_P2P] == "1"
+    assert os.environ[cpu_affinity.ENV_PP_SPARKNET_P2P] == "0"
     assert os.environ["VLLM_DS41_EXPERT_SLOTS"] == "240"
 
     eo = cluster_features.get_expert_offload_config(cfg)

@@ -1072,7 +1072,7 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
                 "extends": {},
                 "set": {
                     "ced": {"replay_window": 256, "prefix_extend": True},
-                    "host": {"roce_aux_efficiency_cores": True, "display_carveout_weights": False},
+                    "host": {"display_carveout_weights": False},
                     "l2_prefetch": False,
                     "expert_offload": False,
                     "speculative": {"dead_rows_tau": 0.35},
@@ -1084,7 +1084,6 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
         self.assertEqual(add_updated["ced"], {"replay_window": 256, "prefix_extend": True})
         self.assertEqual(add_updated["l2_prefetch"], {"enabled": False})
         self.assertNotIn("expert_offload", add_updated)
-        self.assertIs(add_updated["roce_aux_efficiency_cores"], True)
         self.assertIs(add_updated["display_carveout_weights"], False)
         self.assertEqual(add_updated["dead_rows_tau"], 0.35)
         self.assertNotIn("dead_rows_tau", json.loads(argument(updated, "--speculative-config")))
@@ -1216,7 +1215,6 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             {"sink": {"threshold": 70000, "low_threshold": 70000, "bos_cos_threshold": 0.7}},
             {"sink": {"threshold": 70000, "low_threshold": 80000, "bos_cos_threshold": 0.7}},
             {"host": {"display_carveout_weights": "0"}},
-            {"host": {"roce_aux_efficiency_cores": 1}},
             {"speculative": {"dead_rows_tau": -0.1}},
             {"speculative": {"dead_rows_tau": True}},
             {"environment": {"VLLM_DS41_CED_REPLAY_WINDOW": "256"}},
