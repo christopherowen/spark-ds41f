@@ -710,10 +710,11 @@ batches:
    ```
 
 3. **`deepseek-v4.1-flash-lite`** *(built-in `lite` block; no extra download)* — low-latency
-   co-served selector configured via top-level boolean technique switches in `lite`
-   (`moe`, `relax_acceptance`, `dead_rows_tau`, `gcouple_scale`, `reasoning_effort: "low"`,
-   `thinking_token_budget: 512`, `generation_defaults: {"temperature": 0.0}`), alongside
-   `"speculative": {"draft_quantization": true}`.
+   co-served selector configured in `lite` (`reasoning_effort: "low"`,
+   `thinking_token_budget: 512`, `generation_defaults: {"temperature": 0.0}`,
+   `dead_rows_tau`, `gcouple_scale`). Its expert pruning (`moe`) and relaxed draft
+   acceptance (`relax_acceptance`) are what make it `lite`: a profile may name them, and
+   can't turn them off.
    Every request samples its drafts at half its temperature; `gcouple_scale` sets another
    divisor for `lite`'s, and `false` drafts them at their own temperature.
 4. **`deepseek-v4.1-flash-ultra`** *(optional `lora` / `ultra` block)* — per-request rank-16

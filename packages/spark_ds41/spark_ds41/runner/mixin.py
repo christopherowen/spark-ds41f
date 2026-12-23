@@ -1955,7 +1955,6 @@ class SparkModelRunnerMixin:
             tcfg = get_lite_config(getattr(self, "vllm_config", None))
             if (
                 tcfg.enabled
-                and tcfg.speculative.relax_acceptance
                 and hasattr(head, "packed_bf16_exponent_base")
             ):
                 from spark_ds41.sampling.lite_greedy import (
@@ -1978,7 +1977,7 @@ class SparkModelRunnerMixin:
                 coupled_top_ks: list[int] = [1]
                 if sink_obj is not None:
                     coupled_top_ks.append(int(sink_obj.num_candidates))
-                if tcfg.enabled and tcfg.speculative.relax_acceptance:
+                if tcfg.enabled:
                     coupled_top_ks.append(
                         max(
                             int(tcfg.speculative.relax_top_k),
@@ -2308,7 +2307,6 @@ class SparkModelRunnerMixin:
         has_lite_relax = bool(
             tcfg is not None
             and tcfg.enabled
-            and tcfg.speculative.relax_acceptance
             and lite_ids
             and lite_reqs_buf is not None
             and not lite_ids.isdisjoint(input_batch.req_ids)
@@ -2672,7 +2670,6 @@ class SparkModelRunnerMixin:
         if (
             tcfg is not None
             and tcfg.enabled
-            and tcfg.speculative.relax_acceptance
             and lite_reqs_buf is not None
             and not has_min_tokens
             and hasattr(head, "packed_bf16_exponent_base")
@@ -3768,7 +3765,6 @@ class SparkModelRunnerMixin:
             lite_buf_warm = getattr(ms_warm, "lite_requests", None)
             if (
                 tcfg_warm.enabled
-                and tcfg_warm.speculative.relax_acceptance
                 and self.sampler is not None
                 and lite_buf_warm is not None
                 and hasattr(head, "tilelang_vocab_greedy")
@@ -3836,7 +3832,7 @@ class SparkModelRunnerMixin:
                 c_top_ks: list[int] = [1]
                 if self.sink is not None:
                     c_top_ks.append(int(self.sink.num_candidates))
-                if tcfg_warm.enabled and tcfg_warm.speculative.relax_acceptance:
+                if tcfg_warm.enabled:
                     c_top_ks.append(
                         max(
                             int(tcfg_warm.speculative.relax_top_k),

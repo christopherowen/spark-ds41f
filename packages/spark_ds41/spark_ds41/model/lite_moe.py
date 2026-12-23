@@ -182,11 +182,11 @@ def build_lite_moe_pruning(
     lite_cfg: LiteFeatureConfig | None = None,
     vllm_config=None,
 ) -> LiteMoEPruning | None:
-    """Return ``LiteMoEPruning`` when ``lite.moe`` is active on multi-layer target models."""
+    """Return ``LiteMoEPruning`` when the lite model is served, on multi-layer target models."""
     if num_layers <= 1:
         return None
     cfg = get_lite_config(vllm_config) if lite_cfg is None else lite_cfg
-    if not cfg.enabled or not cfg.moe.enabled:
+    if not cfg.enabled:
         return None
     moe_cfg = cfg.moe
     if (

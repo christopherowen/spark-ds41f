@@ -65,14 +65,12 @@ class LitePolicyStdlibTest(unittest.TestCase):
         self.assertEqual(cfg.reasoning_effort, "low")
         self.assertEqual(cfg.thinking_token_budget, 512)
         self.assertEqual(cfg.generation_defaults_dict, {"temperature": 0.0})
-        self.assertTrue(cfg.speculative.relax_acceptance)
         self.assertEqual(cfg.speculative.relax_top_k, 4)
         self.assertAlmostEqual(cfg.speculative.relax_max_gap, 0.75)
         self.assertAlmostEqual(cfg.speculative.think_relax_max_gap, 0.35)
         self.assertEqual(cfg.speculative.anti_repeat_window, 512)
         self.assertAlmostEqual(cfg.speculative.dead_rows_tau or 0.0, 0.30)
         self.assertEqual(cfg.speculative.gcouple_scale, 2.0)
-        self.assertTrue(cfg.moe.enabled)
         self.assertEqual(
             (cfg.moe.anchor_top_k, cfg.moe.draft_top_k, cfg.moe.min_top_k),
             (4, 3, 2),
@@ -111,19 +109,18 @@ class LitePolicyStdlibTest(unittest.TestCase):
         self.assertIsNone(parsed_cleared.speculative.dead_rows_tau)
         self.assertIsNone(parsed_cleared.speculative.gcouple_scale)
 
-        # Flat technique switches parse cleanly in both on and off states.
+        # The two draft-width settings may be cleared; the approximations may not.
         flat_switches = lite.parse_lite_config(
             {
                 "enabled": True,
                 "served_model_name": LITE,
-                "moe": False,
-                "relax_acceptance": False,
+                "moe": True,
+                "relax_acceptance": True,
                 "dead_rows_tau": False,
                 "gcouple_scale": False,
             }
         )
-        self.assertFalse(flat_switches.moe.enabled)
-        self.assertFalse(flat_switches.speculative.relax_acceptance)
+        self.assertEqual(flat_switches.moe, lite.LiteMoEConfig())
         self.assertIsNone(flat_switches.speculative.dead_rows_tau)
         self.assertIsNone(flat_switches.speculative.gcouple_scale)
         self.assertIsNone(flat_switches.reasoning_effort)
@@ -143,17 +140,10 @@ class LitePolicyStdlibTest(unittest.TestCase):
                 "gcouple_scale": True,
             }
         )
-        self.assertTrue(flat_on.moe.enabled)
-        self.assertTrue(flat_on.speculative.relax_acceptance)
         self.assertIsInstance(flat_on.speculative.dead_rows_tau, float)
         self.assertIsInstance(flat_on.speculative.gcouple_scale, float)
         self.assertAlmostEqual(float(flat_on.speculative.dead_rows_tau), 0.30)
         self.assertEqual(flat_on.speculative.gcouple_scale, 2.0)
-
-        spec_off = lite.parse_lite_config({"speculative": False})
-        self.assertFalse(spec_off.speculative.relax_acceptance)
-        self.assertIsNone(spec_off.speculative.dead_rows_tau)
-        self.assertIsNone(spec_off.speculative.gcouple_scale)
 
     def test_parse_rejects_invalid_configs(self) -> None:
         bad_payloads = (
@@ -177,7 +167,11 @@ class LitePolicyStdlibTest(unittest.TestCase):
             {"speculative": {"gcouple_scale": 2.5}},
             {"speculative": {"cert_sampled": True}},
             {"speculative": {"cert_max_rows": 16}},
+            {"speculative": False},
             {"speculative": False, "relax_acceptance": True},
+            {"relax_acceptance": False},
+            {"moe": False},
+            {"moe": {"enabled": False}},
             {"relax_acceptance": False, "speculative": {"relax_acceptance": True}},
             {"moe": {"anchor_top_k": 3, "draft_top_k": 4}},
             {"moe": {"draft_top_k": 2, "min_top_k": 3}},
