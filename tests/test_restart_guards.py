@@ -5,8 +5,11 @@ from __future__ import annotations
 import argparse
 import contextlib
 import io
+import re
 import subprocess
 import sys
+import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -536,6 +539,176 @@ class LostConnectionTest(unittest.TestCase):
         self.assertEqual(self.arm([LOST, LOST, answer(stdout="armed")]), (3, "dgx2: armed\n"))
         self.assertEqual(self.arm([LOST] * 3), (3, "dgx2: cannot arm steady memguard: Connection timed out"))
         self.assertEqual(self.arm([answer(1, stderr="no")]), (1, "dgx2: cannot arm steady memguard: no"))
+
+
+class FakeNodes:
+    """Three nodes with an engine and its steady guard, driven by the commands a start sends.
+
+    ``lose`` maps (node, "docker run" and the like) to "before" or "after": the connection
+    drops, and the command did not run or ran all the same."""
+
+    CLUSTER = {
+        "container": {"name": "c", "image": "img"},
+        "host": {"startup_memguard_gib": 5, "startup_memguard_interval_seconds": 1,
+                 "startup_memguard_wait_seconds": 60, "memguard_gib": 2, "memguard_interval_seconds": 1,
+                 "defragment_before_start": False},
+        "deployment": {"launch_enabled": True, "path": "/r", "ready_url": "u", "ready_timeout_seconds": 600},
+    }
+
+    def __init__(self, *, engine: bool = True, lose: dict | None = None, fail: dict | None = None) -> None:
+        self.names = [node["name"] for node in NODES3["nodes"]]
+        self.containers = {name: {"c": {"running": True, "launch": "old"}} if engine else {} for name in self.names}
+        self.guards = {name: "steady" if engine else None for name in self.names}
+        self.lose, self.fail = lose or {}, fail or {}
+        self.unguarded: list[str] = []
+        self.lock = threading.Lock()
+
+    def run_ssh(self, _nodes, node, *argv, timeout=None):
+        name, verb = node["name"], " ".join(argv[:2])
+        with self.lock:
+            lost = self.lose.get((name, verb))
+            if lost == "before":
+                return LOST
+            if (name, verb) in self.fail:
+                return self.fail[name, verb]
+            reply = self.command(name, argv)
+            return LOST if lost else reply
+
+    def command(self, name: str, argv: tuple) -> subprocess.CompletedProcess:
+        here = self.containers[name]
+        if argv[0].endswith("/memguard-start.sh"):
+            self.guards[name] = argv[2]
+            return answer(stdout=f"{argv[2]} guard")
+        if argv[:4] == ("sudo", "-n", "systemctl", "stop"):
+            self.guards[name] = None
+        elif argv[:2] == ("systemctl", "is-active"):
+            return answer(0 if self.guards[name] else 3)
+        elif argv[0] == "awk":
+            return answer(stdout=str(100 * 1048576))
+        elif argv[0] == "curl":
+            return answer(0 if all(box.get("c", {}).get("running") for box in self.containers.values()) else 7)
+        elif argv[:2] == ("bash", "-lc"):
+            launch = re.search(r"spark\.launch-id=([0-9a-f]{32})", argv[2])
+            for box, state in list(here.items()):
+                if launch and state["launch"] == launch[1]:
+                    del here[box]
+        elif argv[:2] == ("docker", "run"):
+            if "c" in here:
+                return answer(125, stderr='Conflict. The container name "/c" is already in use')
+            here["c"] = {"running": True, "launch": next(arg for arg in argv if "launch-id=" in arg).partition("=")[2]}
+            self.started(name)
+        elif argv[0] == "docker":
+            target = argv[2] if argv[1] == "rename" else argv[-1]
+            if target not in here:
+                return ABSENT
+            if argv[1] == "inspect":
+                return answer(stdout=f"{str(here[target]['running']).lower()} exit=0")
+            if argv[1] == "rename":
+                here[argv[3]] = here.pop(target)
+            elif argv[1] == "rm":
+                del here[target]
+            else:
+                here[target]["running"] = argv[1] == "start"
+                if argv[1] == "start":
+                    self.started(name)
+        return answer()
+
+    def started(self, name: str) -> None:
+        if not self.guards[name]:
+            self.unguarded.append(name)
+
+    def start(self, *, replace: bool = True) -> tuple[int, str]:
+        args = argparse.Namespace(apply=True, cluster_config="config/cluster.json", replace=replace,
+                                  change_shape=False, verbose=False, unqualified_shape=False)
+        out = io.StringIO()
+        with mock.patch.object(spark, "configuration", return_value=(self.CLUSTER, NODES3, {})), \
+                mock.patch.object(spark, "expected_command", return_value=TP3), \
+                mock.patch.object(spark, "rendered_docker_command",
+                                  return_value=["docker", "run", "-d", "--name", "c", "img"]), \
+                mock.patch.object(spark, "live_engine", return_value=None), \
+                mock.patch.object(spark, "start_findings", return_value=[]), \
+                mock.patch.object(spark, "record_operation_failure"), \
+                mock.patch.object(spark, "preserve_failed_start_logs", return_value=None), \
+                mock.patch.object(spark, "run_ssh", side_effect=self.run_ssh), \
+                mock.patch.object(spark.time, "sleep"), \
+                mock.patch.object(spark, "MEMORY_SETTLE_INTERVAL_SECONDS", 0), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            return spark.command_cluster_start(args), out.getvalue()
+
+
+class RollbackTest(unittest.TestCase):
+    """A start that fails leaves what was there: the old engine, guarded, and nothing of its own."""
+
+    def assert_old_engine_serves(self, nodes: FakeNodes) -> None:
+        self.assertEqual(nodes.containers, {name: {"c": {"running": True, "launch": "old"}} for name in nodes.names})
+        self.assertEqual(nodes.guards, dict.fromkeys(nodes.names, "steady"))
+
+    def test_a_start_replaces_the_engine_on_every_node(self) -> None:
+        nodes = FakeNodes()
+        code, out = nodes.start()
+        self.assertEqual(code, 0, out)
+        launches = {box["c"]["launch"] for box in nodes.containers.values()}
+        self.assertEqual((len(launches), "old" in launches), (1, False))
+        self.assertEqual({len(box) for box in nodes.containers.values()}, {1})
+        self.assertEqual(nodes.guards, dict.fromkeys(nodes.names, "steady"))
+
+    def test_a_connection_lost_at_any_change_is_rolled_back(self) -> None:
+        for verb in ("docker stop", "docker rename", "docker run"):
+            for when in ("before", "after"):
+                with self.subTest(verb=verb, when=when):
+                    nodes = FakeNodes()
+                    # Lost once: the rollback reaches the node again.
+                    command = nodes.command
+                    lost = []
+
+                    def once(name, argv):
+                        if name == "dgx2" and " ".join(argv[:2]) == verb and not lost:
+                            lost.append(verb)
+                            if when == "after":
+                                command(name, argv)
+                            return LOST
+                        return command(name, argv)
+
+                    nodes.command = once
+                    code, out = nodes.start()
+                    self.assertEqual((code, lost), (1, [verb]), out)
+                    self.assert_old_engine_serves(nodes)
+
+    def test_a_launch_that_worked_unseen_is_removed(self) -> None:
+        nodes = FakeNodes(engine=False, lose={("dgx2", "docker run"): "after"})
+        code, _ = nodes.start(replace=False)
+        self.assertEqual(code, 1)
+        self.assertEqual(nodes.containers, dict.fromkeys(nodes.names, {}))
+
+    def test_a_container_of_another_start_is_left_alone(self) -> None:
+        nodes = FakeNodes(engine=False)
+        nodes.containers["dgx3"]["c"] = {"running": True, "launch": "another"}
+        code, out = nodes.start(replace=False)
+        self.assertEqual(code, 1)
+        self.assertIn("already in use", out)
+        self.assertEqual(nodes.containers, {"dgx1": {}, "dgx2": {}, "dgx3": {"c": {"running": True, "launch": "another"}}})
+
+    def test_every_failing_node_is_named(self) -> None:
+        nodes = FakeNodes(engine=False, fail={("dgx2", "docker run"): answer(1, stderr="no gpu"),
+                                              ("dgx3", "docker run"): answer(1, stderr="no image")})
+        _, out = nodes.start(replace=False)
+        self.assertRegex(out, "dgx2 rank=1: launch failed .*no gpu")
+        self.assertRegex(out, "dgx3 rank=2: launch failed .*no image")
+
+    def test_the_removal_script_finds_a_container_by_its_launch(self) -> None:
+        launch = "0123456789abcdef" * 2
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "docker"
+            # The container appears only after the first look, as a launch still in flight does.
+            stub.write_text(f"#!/bin/sh\necho \"$*\" >> {tmp}/calls\n"
+                            f"[ $1 = rm ] && exit 0\n[ -e {tmp}/seen ] && echo id1\ntouch {tmp}/seen\n")
+            stub.chmod(0o755)
+            (Path(tmp) / "sleep").symlink_to("/usr/bin/true")
+            done = subprocess.run(["/bin/bash", "-c", spark.remove_launched_script(launch)],
+                                  env={"PATH": f"{tmp}:/usr/bin:/bin"}, capture_output=True, text=True, timeout=20)
+            calls = (Path(tmp) / "calls").read_text().splitlines()
+        look = f"ps --all --quiet --no-trunc --filter label=spark.launch-id={launch}"
+        self.assertEqual((done.returncode, calls), (0, [look, look, "rm --force id1"]), done.stderr)
 
 
 class UnqualifiedShapeTest(unittest.TestCase):

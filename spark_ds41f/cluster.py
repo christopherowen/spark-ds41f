@@ -28,6 +28,25 @@ class NodeUnreachable(RuntimeError):
     """A node, or the service asked on it, did not answer: what runs there is unknown."""
 
 
+def on_nodes(targets: list[dict], action) -> list:
+    """``action(node)`` on every target at once. Waits for all of them, then raises one
+    RuntimeError naming every failure, so none hides behind the first."""
+    with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, len(targets))) as pool:
+        futures = [pool.submit(action, node) for node in targets]
+        # Wait inside the block: an interrupt here still lets the running calls finish
+        # before anything is rolled back.
+        concurrent.futures.wait(futures)
+    errors = []
+    for node, future in zip(targets, futures):
+        error = future.exception()
+        if error is not None:
+            errors.append(str(error) if isinstance(error, RuntimeError)
+                          else f"{node['name']}: {type(error).__name__}: {error}")
+    if errors:
+        raise RuntimeError("; ".join(errors))
+    return [future.result() for future in futures]
+
+
 def deployment_order(nodes: dict) -> list[dict]:
     workers = sorted(
         (node for node in nodes["nodes"] if not node["head"]),
@@ -1028,13 +1047,7 @@ def start_memguard(
 
 
 def start_memguards(cluster: dict, nodes: dict, phase: str) -> None:
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
-        futures = [
-            pool.submit(start_memguard, cluster, nodes, node, phase)
-            for node in nodes["nodes"]
-        ]
-        for future in futures:
-            future.result()
+    on_nodes(nodes["nodes"], lambda node: start_memguard(cluster, nodes, node, phase))
 
 
 def preserve_failed_start_logs(
@@ -1055,7 +1068,7 @@ def preserve_failed_start_logs(
 
     name = cluster["container"]["name"]
     for node in started:
-        state = run_ssh(nodes, node, "docker", "inspect", "--format", EXIT_STATE_FORMAT, name)
+        state = run_probe(nodes, node, "docker", "inspect", "--format", EXIT_STATE_FORMAT, name)
         logs = remote_shell(
             nodes,
             node,
@@ -1076,25 +1089,60 @@ def preserve_failed_start_logs(
     return destination
 
 
+def remove_launched_script(launch_id: str) -> str:
+    """Remove the containers of one start. The second pass finds a container whose launch
+    outlived the connection it was sent over."""
+    label = shlex.quote(f"label={LAUNCH_LABEL}={launch_id}")
+    return (
+        "for pass in 1 2; do "
+        f"ids=$(docker ps --all --quiet --no-trunc --filter {label}) || exit 1; "
+        "if [ -n \"$ids\" ]; then docker rm --force $ids >/dev/null || exit 1; fi; "
+        "[ \"$pass\" = 2 ] || sleep 2; "
+        "done"
+    )
+
+
 def restore_containers(
     cluster: dict,
     nodes: dict,
     backups: dict[str, str],
-    started: list[dict],
+    attempted: list[dict],
+    launch_id: str,
 ) -> None:
+    """Undo a start: remove what it launched, then bring the old containers back.
+
+    ``attempted`` and ``backups`` name every node the start may have changed. What is there
+    is read from the node: a container belongs to this start by its launch ID, not by its
+    name, which an old container keeps until it is renamed."""
     name = cluster["container"]["name"]
     for node in nodes["nodes"]:
         stop_memguard(cluster, nodes, node)
-    for node in started:
-        run_ssh(nodes, node, "docker", "rm", "--force", name)
+
+    def remove_launched(node: dict) -> str | None:
+        removed = remote_shell(nodes, node, remove_launched_script(launch_id))
+        if removed.returncode:
+            return f"{node['name']}: could not remove this start's container: {removed.stderr.strip()}"
+        return None
+
+    still_there = set()
+    for node, warning in zip(attempted, on_nodes(attempted, remove_launched)):
+        if warning:
+            print(f"WARN: {warning}", file=sys.stderr)
+            still_there.add(node["name"])
     for node in deployment_order(nodes):
         backup = backups.get(node["name"])
-        if not backup:
+        if not backup or node["name"] in still_there:
             continue
         renamed = run_ssh(nodes, node, "docker", "rename", backup, name)
         if renamed.returncode:
-            print(f"WARN: {node['name']}: could not restore container name", file=sys.stderr)
-            continue
+            try:
+                kept_its_name = (inspect_container(nodes, node, backup) is None
+                                 and inspect_container(nodes, node, name) is not None)
+            except NodeUnreachable:
+                kept_its_name = False
+            if not kept_its_name:
+                print(f"WARN: {node['name']}: could not restore container name", file=sys.stderr)
+                continue
         try:
             start_memguard(cluster, nodes, node, "startup", prelaunch=True)
         except RuntimeError as error:
@@ -1278,9 +1326,12 @@ def command_cluster_start(args: argparse.Namespace) -> int:
         record_operation_failure(args, "preflight")
         return 1
 
-    backup_suffix = f"pre-{int(time.time())}"
+    backup = f"{name}-pre-{int(time.time())}"
+    launch_id = uuid.uuid4().hex
+    # What a rollback has to look at. A node is recorded before the first command that
+    # changes it: a lost connection leaves that command's outcome unknown, not undone.
     backups: dict[str, str] = {}
-    started: list[dict] = []
+    attempted: list[dict] = []
     launch_began = time.monotonic()
 
     def elapsed() -> str:
@@ -1288,94 +1339,56 @@ def command_cluster_start(args: argparse.Namespace) -> int:
 
     stage = "disarm"
     try:
-        def stop_stale_memguard(node: dict) -> str | None:
+        def stop_stale_memguard(node: dict) -> None:
             stop_memguard(cluster, nodes, node)
             if memguard_is_active(cluster, nodes, node):
-                return f"{node['name']}: stale memguard is still active; refusing startup"
-            return None
+                raise RuntimeError(f"{node['name']}: stale memguard is still active; refusing startup")
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
-            stale_errors = [
-                err for err in pool.map(stop_stale_memguard, nodes["nodes"]) if err
-            ]
-        if stale_errors:
-            raise RuntimeError("; ".join(stale_errors))
+        on_nodes(nodes["nodes"], stop_stale_memguard)
         if args.replace:
             stage = "replace"
-            def replace(node: dict) -> tuple[str | None, str | None]:
-                """Stop and keep one node's old container; return (backup, error)."""
-                try:
-                    if inspect_container(nodes, node, name) is None:
-                        return None, None
-                except NodeUnreachable as error:
-                    return None, str(error)
-                backup = f"{name}-{backup_suffix}"
+            def replace(node: dict) -> None:
+                """Stop and keep one node's old container."""
+                if inspect_container(nodes, node, name) is None:
+                    return
+                backups[node["name"]] = backup
                 stopped = run_ssh(nodes, node, "docker", "stop", "--time", "60", name)
                 if stopped.returncode:
-                    return None, f"{node['name']}: could not stop {name}"
+                    raise RuntimeError(f"{node['name']}: could not stop {name}")
                 renamed = run_ssh(nodes, node, "docker", "rename", name, backup)
                 if renamed.returncode:
                     run_ssh(nodes, node, "docker", "start", name)
-                    return None, f"{node['name']}: could not preserve {name}"
-                return backup, None
+                    raise RuntimeError(f"{node['name']}: could not preserve {name}")
 
             # The nodes stop their old containers concurrently (a vLLM shutdown takes
-            # several seconds per node); any failure rolls back every stopped node.
-            with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
-                outcomes = list(pool.map(replace, nodes["nodes"]))
-            errors = []
-            for node, (backup, error) in zip(nodes["nodes"], outcomes):
-                if backup:
-                    backups[node["name"]] = backup
-                if error:
-                    errors.append(error)
-            if errors:
-                raise RuntimeError("; ".join(errors))
+            # several seconds per node); any failure rolls back every node.
+            on_nodes(nodes["nodes"], replace)
             wait_for_memory_recovery(
                 cluster, nodes, [node for node in nodes["nodes"] if node["name"] in backups]
             )
         stage = "launch"
         if defragment_before_start(cluster):
             defragment_buddy_memory(nodes, order)
-        launch_id = uuid.uuid4().hex
 
-        def launch_node(node: dict) -> tuple[dict | None, str | None, str | None]:
+        def launch_node(node: dict) -> None:
             start_memguard(cluster, nodes, node, "startup", prelaunch=True)
             if not memguard_is_active(cluster, nodes, node):
-                return (
-                    None,
-                    None,
+                raise RuntimeError(
                     f"{node['name']}: pre-armed startup memguard is not active; "
-                    "refusing launch",
+                    "refusing launch"
                 )
+            attempted.append(node)
             result = run_ssh(nodes, node, *launch_command(cluster, node, config_relative, launch_id))
             if result.returncode:
                 detail = result.stderr.strip() or result.stdout.strip()
-                return None, None, (
+                raise RuntimeError(
                     f"{node['name']} rank={node['rank']}: launch failed "
                     f"(exit={result.returncode} {elapsed()}): {detail}"
                 )
-            return (
-                node,
-                f"{node['name']}: launched {result.stdout.strip()} ({elapsed()})",
-                None,
-            )
+            print(f"{node['name']}: launched {result.stdout.strip()} ({elapsed()})", flush=True)
 
         for batch in (order[:-1], order[-1:]):
-            if not batch:
-                continue
-            with concurrent.futures.ThreadPoolExecutor(max_workers=len(batch)) as pool:
-                launch_outcomes = list(pool.map(launch_node, batch))
-            launch_errors = []
-            for launched_node, message, error in launch_outcomes:
-                if launched_node is not None:
-                    started.append(launched_node)
-                if message is not None:
-                    print(message, flush=True)
-                if error is not None:
-                    launch_errors.append(error)
-            if launch_errors:
-                raise RuntimeError("; ".join(launch_errors))
+            on_nodes(batch, launch_node)
         stage = "readiness"
         wait_for_api(cluster, nodes)
         print(f"API ready at {elapsed()}", flush=True)
@@ -1386,7 +1399,7 @@ def command_cluster_start(args: argparse.Namespace) -> int:
         record_operation_failure(args, stage, detail)
         print(f"ERROR: {detail}", file=sys.stderr)
         try:
-            log_directory = preserve_failed_start_logs(cluster, nodes, started)
+            log_directory = preserve_failed_start_logs(cluster, nodes, attempted)
             if log_directory is not None:
                 print(
                     f"Private logs in {log_directory.relative_to(ROOT)}. "
@@ -1399,7 +1412,7 @@ def command_cluster_start(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
         print("rolling back containers started by this command", file=sys.stderr)
-        restore_containers(cluster, nodes, backups, started)
+        restore_containers(cluster, nodes, backups, attempted, launch_id)
         if backups:
             try:
                 wait_for_api(cluster, nodes)
@@ -1409,8 +1422,7 @@ def command_cluster_start(args: argparse.Namespace) -> int:
         return 130 if isinstance(error, KeyboardInterrupt) else 1
 
     def remove_backup(node: dict) -> str | None:
-        backup = backups.get(node["name"])
-        if backup and run_ssh(nodes, node, "docker", "rm", backup).returncode:
+        if node["name"] in backups and run_ssh(nodes, node, "docker", "rm", backup).returncode:
             return f"WARN: {node['name']}: retained backup container {backup}"
         return None
 

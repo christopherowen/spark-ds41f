@@ -1230,8 +1230,9 @@ class ClusterReplaceTest(unittest.TestCase):
     def test_a_failed_rename_rolls_back_the_stopped_nodes(self) -> None:
         code, calls, restore = self.run_start(fail_rename_on="dgx2")
         self.assertEqual(code, 1)
+        # dgx2 too: its old container is stopped under its own name.
         backups = restore.call_args.args[2]
-        self.assertEqual(sorted(backups), ["dgx1", "dgx3"])
+        self.assertEqual(sorted(backups), ["dgx1", "dgx2", "dgx3"])
         self.assertNotIn(("dgx1", ("docker", "run")), calls)
 
     def test_followers_launch_before_head_and_roll_back_on_partial_failure(self) -> None:
@@ -1243,8 +1244,9 @@ class ClusterReplaceTest(unittest.TestCase):
 
         code, calls, restore = self.run_start(fail_launch_on="dgx2")
         self.assertEqual(code, 1)
-        started_nodes = [node["name"] for node in restore.call_args.args[3]]
-        self.assertEqual(started_nodes, ["dgx3"])
+        # dgx2 too: a launch that reported a failure may still have made its container.
+        attempted = sorted(node["name"] for node in restore.call_args.args[3])
+        self.assertEqual(attempted, ["dgx2", "dgx3"])
         self.assertNotIn(("dgx1", ("docker", "run")), calls)
 
 
