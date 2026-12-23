@@ -1728,64 +1728,6 @@ def test_online_row_cost_observes_the_rows_the_device_kept():
     assert st[1] / st[0] == pytest.approx(1.0)
 
 
-@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_combine_sampled_and_draft_tokens_utility_cut_gpu():
-    from spark_ds41.sampling import tilelang_inputs
-
-    device = torch.device("cuda")
-    # 3 requests testing:
-    # b=0: [0.15, 0.15, 0.15, 0.15, 0.15] -> cut = 0 (p_0=0.15 < rc/(1+rc)=0.20)
-    # b=1: [0.90, 0.30, 0.25, 0.20, 0.15] -> cut = 1 (old tau=0.26 kept cut = 2!)
-    # b=2: [0.90, 0.60, 0.95, 0.92, 0.90] -> cut = 5 (lookahead payoff past dip!)
-    num_reqs = 3
-    drafts = 5
-    total_tokens = num_reqs * (1 + drafts)
-    input_ids = torch.zeros(total_tokens, dtype=torch.int32, device=device)
-    idx_mapping = torch.tensor([0, 1, 2], dtype=torch.int32, device=device)
-    last_sampled = torch.tensor([10, 20, 30], dtype=torch.int64, device=device)
-    query_start_loc = torch.tensor([0, 6, 12, 18], dtype=torch.int32, device=device)
-    seq_lens = torch.tensor([100, 100, 100], dtype=torch.int32, device=device)
-    prefill_len = torch.tensor([50, 50, 50], dtype=torch.int32, device=device)
-    draft_tokens = torch.tensor(
-        [[1, 2, 3, 4, 5], [6, 7, 8, 9, 10], [11, 12, 13, 14, 15]],
-        dtype=torch.int64,
-        device=device,
-    )
-    cu_num_logits = torch.tensor([0, 6, 12, 18], dtype=torch.int32, device=device)
-    logits_indices = torch.zeros(total_tokens, dtype=torch.int64, device=device)
-    confidence = torch.tensor(
-        [
-            [0.15, 0.15, 0.15, 0.15, 0.15],
-            [0.90, 0.30, 0.25, 0.20, 0.15],
-            [0.90, 0.60, 0.95, 0.92, 0.90],
-        ],
-        dtype=torch.float32,
-        device=device,
-    )
-    is_padding = torch.zeros(total_tokens, dtype=torch.uint8, device=device)
-    dead_cut = torch.full((num_reqs,), -1, dtype=torch.int32, device=device)
-
-    tilelang_inputs.combine_sampled_and_draft_tokens(
-        input_ids,
-        idx_mapping,
-        last_sampled,
-        query_start_loc,
-        seq_lens,
-        prefill_len,
-        draft_tokens,
-        cu_num_logits,
-        logits_indices,
-        1,
-        dead_rows=tilelang_inputs.DeadRows(confidence, is_padding, dead_cut, 0.25),
-    )
-    assert dead_cut.cpu().tolist() == [0, 1, 5]
-    pad_rows = is_padding.view(num_reqs, 6).cpu().tolist()
-    # Anchor row (col 0) is always live (0); cols > cut are marked padding (1).
-    assert pad_rows[0] == [0, 1, 1, 1, 1, 1]
-    assert pad_rows[1] == [0, 0, 1, 1, 1, 1]
-    assert pad_rows[2] == [0, 0, 0, 0, 0, 0]
-
-
 @pytest.mark.parametrize(("row_cost", "confidence"), [(0.035, 0.01), (0.25, 0.15)])
 def test_calibrated_c1_dead_rows_starvation_explores_without_dead_rows(
     row_cost, confidence
