@@ -1,6 +1,6 @@
 # Pause a long prompt only for work that can use the pause
 
-**Status: not built, not measured on a GPU.** Scheduler code only, no kernel or vLLM patch. Base commit: candidate-88 performance r4 (`e3dc0367d35`), so its image is the control.
+**Status: measured on 4-boot `stall-only` ABA, `3x admission`, and cold queue probes; `pause-only-for-work` kept in `candidate-88`, `tp4-segments-2` dropped.** Scheduler code only, no kernel or vLLM patch. Base commit: candidate-88 performance r4 (`e3dc0367d35`), evaluated on `r6` against `r5-control`.
 
 **One variable:** when a long prompt's chunk is cut at layer boundaries.
 
@@ -53,3 +53,26 @@ bin/spark --cluster-config experiments/2026-12-22-pause-only-for-work/tp4-dev.js
 ```
 
 Pass: first tokens earlier on both boots, and the stall steps within noise of the control. No suite sends a short question behind a queue of long prompts, so the cost above needs its own test before promotion.
+
+## Results
+
+### Gate 1 — Four-boot `stall-only` ABA (`pause-only-for-work-stall-r1`)
+Ran `only-for-work` (`[2, 5, 8, 11, 14, 17, 20]`), `r5-control`, `segments-2` (every 2 layers), and `only-for-work-again` on `stall-only` (`131,072`-token prefill beside `3`, `11`, and `15` decode streams):
+
+- **`pause-only-for-work` vs `r5-control`:** `Qualification passed.` `131K` prefill tok/s under decode stayed level (`stall-3`: `-1.93% ± 14.35%`, `stall-11`: `+1.41% ± 2.30%`, `stall-15`: `-0.08% ± 3.86%`; all `same`), while `short request TTFT p50` improved slightly (`0.571 -> 0.556 / 0.534 s` at `stall-3`, `0.681 -> 0.660 s` at `stall-11`) and `worst decode wait` at `stall-15` went from `0.816 -> 0.716 s`.
+- **`tp4-segments-2.json` vs `r5-control` (dropped):** Cutting every 2 layers slightly smoothed `decode step mean` (`-14.6%` to `-17.3%`) without significantly improving `decode step p99`, while `131K` prefill tok/s under decode dropped **`-11.42%`** at `stall-3`, **`-15.37% ± 2.47%` (`worse`)** at `stall-11` (`8,218 -> 6,955 tok/s`), and **`-17.82% ± 4.13%` (`worse`)** at `stall-15`. Kept `[2, 5, 8, 11, 14, 17, 20]`.
+
+### Gate 2 — Clean-boot `3x admission` and cold `short-behind-long` queue probe (`r6` vs `r5-control`)
+- **`bin/spark bench --suites admission` (`3` repetitions per clean boot, `4x 63,595`-token prompts):**
+  - `3/3` pass on both builds, `0` preemptions, `0.0 GiB` swap, bit-identical `output_sha256` across all 4 prompts (`fd851301322c680e`, `b0a814fee90dc7e7`, `8d813326a31e60dc`, `6479ffa14c016741`).
+  - Ordered TTFTs improved on every repetition (`rep1` cold: `[5.01, 9.57, 14.34, 19.42] -> [4.89, 9.44, 14.25, 19.21] s`; `rep2`: `[3.84, 8.42, 13.19, 18.20] -> [3.54, 8.13, 12.92, 17.88] s`; `rep3`: `[3.69, 8.25, 13.06, 18.03] -> [3.62, 8.14, 12.94, 17.91] s`).
+- **Cold `4x` long-prompt burst (`cache_salt` per round, `3` rounds):**
+  - First-of-four median TTFT: `8.860 s` (`r5-control`) -> **`8.159 s`** (`r6`, **`-701 ms`, `-7.91%`**).
+  - Later-three increment median mean: `8.194 s` (`r5-control`) -> **`7.874 s`** (`r6`, **`-320 ms`, `-3.90%`**).
+  - Burst wall median: `33.443 s` (`r5-control`) -> **`31.627 s`** (`r6`, **`-1.816 s`, `-5.43%`**).
+- **Short chat arriving `+0.25 s`, `+0.60 s`, `+1.10 s` behind two queued cold long prompts:**
+  - Ran ahead of the second queued long prompt **`3/3` times** (`TTFT = 1.09 s`, `0.75 s`, `0.25 s` vs `long1 = 7.89 s`, `long2 = 15.55 s`; worst bounded wait `1.09 s`, well within the theoretical `2.3 s` bound).
+- **Active streaming chat (`256` tokens) beside two queued cold long prompts:**
+  - Pauses remained engaged (`p90 ITL = 0.210 s` vs `0.206 s`, `max ITL = 0.249 s` vs `0.257 s`), while `long1` and `long2` finished `352 ms` and `287 ms` earlier.
+
+**Conclusion:** Keep `pause-only-for-work`; drop `tp4-segments-2.json`.

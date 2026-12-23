@@ -1,6 +1,6 @@
 # Let a mid-size prompt pass a long one
 
-**Status: not built, not measured on a GPU.** Base commit: the one before it on this branch (`exp/2026-12-22-lossless-levers`). Scheduler code only, no kernel or vLLM patch.
+**Status: measured on 3-boot `tp4-ring` `screen` and 2-boot `900K + 8 streams` queue probe; kept in `candidate-88`.** Base commit: the one before it on this branch (`exp/2026-12-22-lossless-levers`). Scheduler code only, no kernel or vLLM patch.
 
 **One variable:** which prompts may prefill ahead of a long prompt that is already prefilling.
 
@@ -55,3 +55,25 @@ The long prompt gets its first token later, by about the time the prompts that p
 - No suite mixes long prompts of different lengths, so this needs a new one: a cold 1M prompt with eight streams running, then cold prompts of 10K, 40K and 200K. Record each time to first token and the longest gap between two tokens of a stream. Run the 10K one also after the long prompt has passed 524,288 tokens.
 
 **Pass:** the mid-size prompts' first tokens and the longest gap fall as in the replay, and `screen` stays level.
+
+## Results
+
+### Gate 1 — Three-boot `tp4-ring` `screen` ABA (`mid-size-prompts-pass-r1`)
+Evaluated via `python3 scripts/sonar_table.py mid-size-prompts-pass-r1 mid-size-prompts-pass control mid-size-prompts-pass-again` (`control` = `r5-control` `spark-ds41f:exp-candidate-88-performance-r5`, `mid-size-prompts-pass` = `r6`):
+
+- `model`: `128 / 128` greedy identical (`KL = 0.000e+00` over `32,768` teacher-forced positions, `100.00%` identical distributions).
+- `grid`: decode geometric mean (`20` cells) `+0.32% ± 0.08%`, repeat `-0.12%`, floor `0.32%`, verdict `same`.
+- `c16`: `output tok/s` `287.52 -> 286.39 / 286.87` (`-0.39% ± 0.78%`, verdict `same`).
+- `prefill`: `32,768` `+2.25% ± 15.05%` (`same`), `262,144` `+0.57% ± 0.74%` (`same`; repeat `+1.09%`).
+- `Qualification passed.` `0.0 GiB` swap growth, `0.0 ms` thermal or power-cap slowdown.
+
+### Gate 2 — Clean-boot `900K` cold prefill + `8` active decode streams (`r6` vs `r5-control`)
+A `900,027`-token cold prompt started beside `8` active streaming decode requests, with cold `10K`, `40K`, and `200K` prompts arriving `+5.0 s` into the `900K` prefill:
+
+| Arrival (`+5.0 s`) | `r5-control` TTFT | `r6` TTFT | Speedup | `long` (`900K`) TTFT (`r5 -> r6`) | `8` streams `worst_gap_s` / `p99` (`r5 -> r6`) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `10K` (`10,029` tok) | `130.26 s` | **`2.14 s`** | **`60.9x` (`-128.13 s`)** | `133.89 -> 146.99 s` | `0.712 / 0.554 s -> 0.556 / 0.356 s` |
+| `40K` (`40,029` tok) | `165.21 s` | **`5.07 s`** | **`32.6x` (`-160.14 s`)** | `166.48 -> 169.25 s` | `0.601 / 0.331 s -> 0.700 / 0.372 s` |
+| `200K` (`200,029` tok) | `182.39 s` | **`20.75 s`** | **`8.8x` (`-161.64 s`)** | `168.93 -> 183.93 s` | `0.563 / 0.336 s -> 0.477 / 0.334 s` |
+
+When a second `10K` prompt (`10k_past_524k`) arrived at `+38.0 s` on the same `900K` prompt whose `10.0 s` `prefill_yield_limit_s` clock had already started at `+5.0 s`, the `10.0 s` starvation guard protected the `900K` prompt from yielding again (`TTFT = 110.35 s`) while the `8` active decode streams kept streaming smoothly (`worst_gap_s = 0.556 s`, zero multi-second decode freeze). **Conclusion: keep.**
