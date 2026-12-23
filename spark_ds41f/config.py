@@ -214,7 +214,7 @@ def expected_environment(cluster: dict, node: dict) -> dict[str, str]:
 
 
 def expected_command(cluster: dict, node: dict) -> list[str]:
-    command = list(cluster["serve_args"])
+    command = cluster_recipe.with_kv_identity(cluster)
     command.extend(
         [
             "--node-rank",

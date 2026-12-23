@@ -11,7 +11,11 @@ from __future__ import annotations
 
 import array
 import heapq
-from typing import Any
+from collections.abc import Iterable
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from spark_ds41.kv_offload.saved_slots import SavedSlot
 
 SLOT_FLAG_OCCUPIED = 0x01
 SLOT_FLAG_READY = 0x02
@@ -627,6 +631,42 @@ class FlatSlotLRUTable:
         if return_to_free:
             heapq.heappush(self._free_heap, slot)
         return key
+
+    def restore(self, blocks: Iterable[SavedSlot], first_generation: int) -> int:
+        """Fill an empty table with blocks saved before a restart, oldest first.
+
+        A block is always younger than its parent, so the order also rebuilds the causal
+        links; one whose parent is gone becomes a root. New generations start above every
+        restored one and at or above ``first_generation``."""
+        assert self.num_occupied == 0 and self._free_cursor == self._first_slot
+        last_slot = self._first_slot - 1
+        for block in blocks:
+            slot = block.slot
+            if not self._first_slot <= slot < self._capacity or self.is_occupied(slot):
+                continue
+            self.insert_slot(
+                slot,
+                block.key,
+                generation=block.generation,
+                key_hash64=block.key_hash64,
+                ready=True,
+                pin_count=0,
+                parent_slot_id=(
+                    block.parent_slot if block.parent_slot < self._capacity else -1
+                ),
+                expected_parent_gen=block.parent_generation,
+            )
+            last_slot = max(last_slot, slot)
+            first_generation = max(first_generation, block.generation + 1)
+        self._free_cursor = last_slot + 1
+        # Ascending, so already a heap.
+        self._free_heap = [
+            slot
+            for slot in range(self._first_slot, self._free_cursor)
+            if not self.is_occupied(slot)
+        ]
+        self._next_gen = max(self._next_gen, first_generation)
+        return self.num_occupied
 
     def pop_free_slot(self) -> int:
         if self._free_heap and (

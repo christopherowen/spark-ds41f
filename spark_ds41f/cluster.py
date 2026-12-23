@@ -1494,6 +1494,25 @@ def command_cluster_start(args: argparse.Namespace) -> int:
                  lambda: start_cluster(args, cluster, nodes, upstreams))
 
 
+def forget_saved_kv(cluster: dict, nodes: dict) -> None:
+    """Remove the head's list of the conversations on NVMe while no engine runs
+    (packages/spark_ds41/spark_ds41/kv_offload/saved_slots.py). The blocks themselves stay
+    and are overwritten."""
+    settings = cluster_recipe.validated_kv_offload(cluster)
+    if settings is None:
+        return
+    head = head_node(nodes)
+    try:
+        path = cache_host_directory(cluster, f"{settings['ring_dir']}/kv_slots.bin")
+    except ValueError as error:
+        raise RuntimeError(f"cannot find the list of saved conversations: {error}") from None
+    # The container writes it as root.
+    result = run_ssh(nodes, head, "sh", "-c", 'rm -f -- "$1" 2>/dev/null || sudo -n rm -f -- "$1"', "sh", path)
+    if result.returncode:
+        raise RuntimeError(f"{head['name']}: could not remove {path}: {result.stderr.strip()}")
+    print(f"{head['name']}: forgot the conversations saved on NVMe ({path})")
+
+
 def start_cluster(args: argparse.Namespace, cluster: dict, nodes: dict, upstreams: dict) -> int:
     _, config_relative = cluster_config_path(args)
     if args.apply and "shape" in cluster and "benchmark_reference" not in cluster and not args.unqualified_shape:
@@ -1529,6 +1548,10 @@ def start_cluster(args: argparse.Namespace, cluster: dict, nodes: dict, upstream
         if getattr(args, "verbose", False):
             print(f"    {shlex.join(launch_command(cluster, node, config_relative))}")
     print("  wait for API/JIT readiness, then switch every node to steady memguard")
+    if cluster_recipe.validated_kv_offload(cluster) is not None:
+        print("  conversations saved on NVMe: " + (
+            "forgotten (--empty-kv-cache)" if getattr(args, "empty_kv_cache", False)
+            else "kept if this image, model and settings wrote them"))
     refusal = unreachable or start_refusal(live, planned, getattr(args, "change_shape", False))
     if not args.apply:
         if refusal:
@@ -1600,6 +1623,8 @@ def start_cluster(args: argparse.Namespace, cluster: dict, nodes: dict, upstream
                     cluster, nodes, [node for node in nodes["nodes"] if node["name"] in backups]
                 )
             stage = "launch"
+            if getattr(args, "empty_kv_cache", False):
+                forget_saved_kv(cluster, nodes)
             if defragment_before_start(cluster):
                 defragment_buddy_memory(nodes, order)
 

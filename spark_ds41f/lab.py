@@ -541,7 +541,10 @@ def describe_boot_probe(config: str, probe: dict) -> str | None:
     return text
 
 
-def boot(config: str, dry: bool = False) -> bool:
+def boot(config: str, dry: bool = False, keep_kv_cache: bool = False) -> bool:
+    """Start a profile. An arm begins without the conversations an earlier boot saved on
+    NVMe, so that a replay of the same prompts measures prefill and not the saved cache.
+    ``keep_kv_cache`` is for the restored production service and the test of that cache."""
     # A lab window restores the promoted physical fabric. It cannot undo
     # recabling or safely clean up a candidate with a different node set.
     candidate_nodes = spark.configuration(argparse.Namespace(cluster_config=config))[1]
@@ -554,7 +557,8 @@ def boot(config: str, dry: bool = False) -> bool:
     log(f"start {config}")
     started, lines = time.time(), []
     # Arms may change context or KV size; the node map is already pinned to production's above.
-    ok = spark_cli("--cluster-config", config, "cluster", "start", "--replace", "--change-shape", "--apply",
+    ok = spark_cli("--cluster-config", config, "cluster", "start", "--replace", "--change-shape",
+                   *([] if keep_kv_cache else ["--empty-kv-cache"]), "--apply",
                    dry=dry, capture=lines) == 0
     if not dry:
         ready = ready_seconds(lines)
@@ -966,7 +970,7 @@ def restore_production(dry: bool = False) -> bool:
     if not dry and production_live():
         log(f"{PRODUCTION_CONFIG} already serving")
         return True
-    ok = boot(PRODUCTION_CONFIG, dry=dry)
+    ok = boot(PRODUCTION_CONFIG, dry=dry, keep_kv_cache=True)
     if not dry:
         ok = production_live() and ok
         log("doctor --live " + ("OK" if ok else "FAILED"))
@@ -1241,13 +1245,16 @@ def train_steps(spec: dict, job: dict) -> list[dict]:
 def boot_step(run: str, arm: dict, config: str) -> dict:
     """An arm's boot; with "memory_snapshot" (or "compact_memory") serving stops first and
     each node's free memory by block size is recorded, compacted first with "compact_memory";
-    with "startup_memory" each node's memory is sampled from the start command to ready."""
+    with "startup_memory" each node's memory is sampled from the start command to ready;
+    with "keep_kv_cache" the conversations the previous arm saved on NVMe stay."""
     step = {"kind": "boot", "config": config, "label": arm["label"]}
     if arm.get("memory_snapshot") or arm.get("compact_memory"):
         step.update(memory_out=f"results/private/determinism/{run}/memory-{arm['label']}.json",
                     compact=bool(arm.get("compact_memory")))
     if arm.get("startup_memory"):
         step["startup_memory_out"] = f"results/private/determinism/{run}/startup-memory-{arm['label']}.json"
+    if arm.get("keep_kv_cache"):
+        step["keep_kv_cache"] = True
     return step
 
 
@@ -1785,6 +1792,8 @@ def describe_step(step: dict) -> str:
         memory = (", compact memory first" if step.get("compact") else ", memory snapshot first") if step.get("memory_out") else ""
         if step.get("startup_memory_out"):
             memory += ", memory sampled to ready"
+        if step.get("keep_kv_cache"):
+            memory += ", saved conversations kept"
         return f"boot {step['config']} ({step['label']}{memory})"
     if step["kind"] == "cli":
         return "bin/spark " + shlex.join(step["argv"])
@@ -2433,7 +2442,7 @@ def execute(spec: dict, dry: bool, keep_open: bool, close_on_failure: bool = Tru
                 samplers = (start_memory_samplers(ROOT / step["startup_memory_out"].removesuffix(".json"))
                             if step.get("startup_memory_out") else None)
                 try:
-                    started = boot(step["config"])
+                    started = boot(step["config"], keep_kv_cache=step.get("keep_kv_cache", False))
                 finally:
                     if samplers is not None:
                         startup = stop_memory_samplers(samplers)

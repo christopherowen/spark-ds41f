@@ -118,8 +118,8 @@ Specs are checked before anything boots:
 about, because its files may arrive with the sync; the run checks again after the sync,
 before the first boot. `run --dry-run` prints the problems.
 
-- **`measure`:** boots each arm with `cluster start --replace --change-shape`, with no
-  stop in between, and measures it. The arm's node map must equal production's (below),
+- **`measure`:** boots each arm with `cluster start --replace --change-shape --empty-kv-cache`,
+  with no stop in between, and measures it. The arm's node map must equal production's (below),
   so an arm can change context or KV size but never the node set.
   - `--replace` replaces only a container of the arm's own name, and `cluster start`
     refuses to run beside an engine serving under another (`dsv41-karmic-kraken` before
@@ -293,6 +293,11 @@ before the first boot. `run --dry-run` prints the problems.
     Before 2026-11-10 the lowest value was usually the previous container's: candidate-57's
     "4.04-5.31 GiB at boot" on sp5 were the engines before it, and its boots' own floors were
     6.03 and 6.02 GiB.
+- **Arm option `keep_kv_cache`:** an arm's boot passes `--empty-kv-cache`, so it never starts
+  with the conversations an earlier boot saved on NVMe. Without that, a repeat boot would
+  answer AgentX's prompts, which are the same every time, from disk. `keep_kv_cache` leaves
+  the flag out, for `scripts/kv_restore_gate.py`, which tests that cache. Restoring production
+  keeps its conversations.
 - **First boots and kernel compiles:** after every boot the lab reads each node's image ID and
   counts the files the boot added to the kernel caches (`TILELANG_CACHE_DIR`,
   `TRITON_CACHE_DIR`, `VLLM_CACHE_ROOT`, `CUDA_CACHE_PATH`, mapped through the container's

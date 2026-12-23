@@ -51,7 +51,15 @@ class TopologyTest(unittest.TestCase):
                 )
             self.assertEqual(topology.node_environment(self.base, node), expected)
             command = spark.expected_command(self.base, node)
-            self.assertEqual(command[:len(self.base["serve_args"])], self.base["serve_args"])
+            started, promoted = command[:len(self.base["serve_args"])], list(self.base["serve_args"])
+            # Which boots may read each other's KV from disk is added at the start.
+            at = promoted.index("--kv-transfer-config") + 1
+            transfer = json.loads(started[at])
+            for name in ("nvme_identity_paths", "nvme_profile_digest"):
+                self.assertTrue(transfer["kv_connector_extra_config"].pop(name))
+            self.assertEqual(transfer, json.loads(promoted[at]))
+            started[at] = promoted[at]
+            self.assertEqual(started, promoted)
 
     def test_four_node_candidate_has_consistent_target_and_draft_sizes(self):
         original = copy.deepcopy(self.base)

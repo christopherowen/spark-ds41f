@@ -48,6 +48,12 @@ weights and full `1,048,576`-token context fit on one or two nodes (`1.5 GiB` GP
 with `>= 4.0 GiB` `MemAvailable` headroom even on 4 KiB-page kernels (each shape's release
 benchmark in [manifests/benchmarks](../manifests/benchmarks/)).
 
+**Conversations saved on NVMe survive a restart.** The head keeps a list of them,
+`cache/ds41_kv_nvme/kv_slots.bin`, and the next start of the same image, model, adapter and
+settings goes on from it. Any difference in those starts empty, and so does
+`cluster start --empty-kv-cache`. Nothing has to be cleaned up after a crash, a lost file or a
+damaged one: every block is checked when it is read, and what fails the check is prefilled again.
+
 **The 4 KiB profile is the shortest path to a running service**: it needs no
 kernel change and no out-of-tree module. The 64 KiB profiles recover about
 1.8 GiB per node with the [memory saver](https://github.com/christopherowen/dgx-spark-memory-saver),

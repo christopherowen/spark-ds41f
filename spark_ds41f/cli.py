@@ -129,6 +129,10 @@ def parser() -> argparse.ArgumentParser:
         help="start a recipe shape that no release benchmark has qualified for the recipe's image",
     )
     cluster_start.add_argument(
+        "--empty-kv-cache", action="store_true",
+        help="forget the conversations saved on NVMe instead of keeping them across this start",
+    )
+    cluster_start.add_argument(
         "--verbose", action="store_true", help="print each rank's docker command in the plan"
     )
     cluster_start.set_defaults(func=command_cluster_start)

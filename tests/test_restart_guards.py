@@ -936,7 +936,7 @@ class BuddyDefragmentationBeforeLaunchTest(unittest.TestCase):
             "WARN: dgx2: buddy memory defragmentation skipped (sudo: a password is required)\n",
         )
 
-    def start(self, cluster: dict) -> tuple[list, str]:
+    def start(self, cluster: dict, **options) -> tuple[list, str]:
         events = []
 
         def fake_ssh(_nodes, node, *argv):
@@ -953,9 +953,11 @@ class BuddyDefragmentationBeforeLaunchTest(unittest.TestCase):
             change_shape=False,
             verbose=False,
             unqualified_shape=False,
+            **options,
         )
         out = io.StringIO()
         with (
+            mock.patch.object(spark, "forget_saved_kv", side_effect=lambda _c, _n: events.append(("forget", "kv"))),
             mock.patch.object(spark, "configuration", return_value=(cluster, NODES3, {})),
             mock.patch.object(spark, "expected_command", return_value=TP3),
             mock.patch.object(spark, "live_engine", return_value=None),
@@ -991,6 +993,14 @@ class BuddyDefragmentationBeforeLaunchTest(unittest.TestCase):
         self.assertNotIn("defrag", [kind for kind, _ in events])
         self.assertIn("launch", [kind for kind, _ in events])
         self.assertIn("no defragmentation before launch (host.defragment_before_start is false)", out)
+
+    def test_saved_conversations_are_forgotten_only_on_request_and_before_any_launch(self) -> None:
+        events, _ = self.start(CLUSTER)
+        self.assertNotIn("forget", [kind for kind, _ in events])
+        events, _ = self.start(CLUSTER, empty_kv_cache=True)
+        kinds = [kind for kind, _ in events]
+        self.assertEqual(kinds.count("forget"), 1)
+        self.assertLess(kinds.index("forget"), kinds.index("launch"))
 
 
 if __name__ == "__main__":

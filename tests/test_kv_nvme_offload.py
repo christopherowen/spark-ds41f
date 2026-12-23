@@ -195,11 +195,11 @@ def _install_vllm_stubs() -> None:
             self.tokens_per_hash = config.cache.tokens_per_hash
             self.blocks_per_chunk = config.cache.blocks_per_chunk
 
-    def make_offload_key(block_hash: bytes, group_idx: int):
-        return (block_hash, group_idx)
+    def make_offload_key(block_hash: bytes, group_idx: int) -> bytes:
+        return block_hash + group_idx.to_bytes(4, "big")
 
-    def get_offload_group_idx(key) -> int:
-        return int(key[1])
+    def get_offload_group_idx(key: bytes) -> int:
+        return int.from_bytes(key[-4:], "big")
 
     base = sys.modules["vllm.v1.kv_offload.base"]
     for name, obj in {
@@ -266,7 +266,8 @@ _install_vllm_stubs()
 
 PKG_ROOT = Path(__file__).resolve().parents[1] / "packages" / "spark_ds41"
 if str(PKG_ROOT) not in sys.path:
-    sys.path.insert(0, str(PKG_ROOT))
+    # Last: the package has a `tests` of its own, which must not hide this one.
+    sys.path.append(str(PKG_ROOT))
 
 from vllm.distributed.kv_transfer.kv_connector.v1 import KVConnectorRole  # noqa: E402
 from vllm.v1.kv_offload.base import (  # noqa: E402

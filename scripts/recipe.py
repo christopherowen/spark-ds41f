@@ -36,6 +36,7 @@ leaves every stream's decode and draft rows beside a whole chunk.
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import math
 import re
@@ -1784,6 +1785,11 @@ def _validate_kv_offload(kv_cfg: object) -> dict[str, object] | None:
     return out
 
 
+def validated_kv_offload(cluster: dict) -> dict[str, object] | None:
+    """The ``kv_offload`` settings with their defaults, or None when it is off."""
+    return _validate_kv_offload(cluster.get("kv_offload"))
+
+
 def _validate_sparse_kv_pool(raw: object) -> dict[str, object] | None:
     if raw is None or raw is False:
         return None
@@ -1832,6 +1838,34 @@ def _validate_sparse_kv_pool(raw: object) -> dict[str, object] | None:
             )
         out["verify_crc"] = val
     return out
+
+
+def with_kv_identity(cluster: dict) -> list[str]:
+    """``serve_args`` as the engine is started with them: ``--kv-transfer-config`` also says
+    which boots may read each other's KV blocks from disk. Rendered at the start, not in the
+    profile, because it covers all the container gets, the site's own values included."""
+    args = list(cluster["serve_args"])
+    if "--kv-transfer-config" not in args:
+        return args
+    at = args.index("--kv-transfer-config")
+    transfer = json.loads(args[at + 1])
+    if transfer["kv_load_failure_policy"] != "recompute":
+        return args  # A block that did not survive would fail the request.
+    others = args[:at] + args[at + 2 :]
+    container, environment = cluster["container"], cluster.get("environment", {})
+    started = [container["image"], container.get("expected_labels"), container["mounts"], environment, others]
+    # What can be replaced in place: the weights and the adapter (their own directories, not
+    # the hub around them), the steering file and any mounted source file. A "rw" mount holds
+    # what the engine itself writes.
+    paths = {target for _, target, mode in container["mounts"]
+             if mode == "ro" and target not in (*MODEL_MOUNTS, LORA_TARGET)}
+    paths.update(path for path in (others[0], environment.get(LORA_DIR)) if path and path.startswith("/"))
+    transfer["kv_connector_extra_config"].update(
+        nvme_identity_paths=sorted(paths),
+        nvme_profile_digest=hashlib.sha256(json.dumps(started, sort_keys=True).encode()).hexdigest(),
+    )
+    args[at + 1] = json.dumps(transfer, separators=(",", ":"), sort_keys=True)
+    return args
 
 
 def _with_kv_offload(cluster: dict, *, had_managed_kv_offload: bool = False) -> None:

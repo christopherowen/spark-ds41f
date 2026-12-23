@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import array
 import struct
+import time
 from collections import OrderedDict
 from collections.abc import Collection, Mapping
 from typing import Any
@@ -33,6 +34,7 @@ from vllm.v1.kv_offload.base import (
 )
 from vllm.v1.metrics.cache_hit_source import CacheHitSource
 
+from spark_ds41.kv_offload.saved_slots import SavedSlot, SavedSlots
 from spark_ds41.kv_offload.slot_table import (
     DEFAULT_SESSION_SLOTS,
     FlatSessionTable,
@@ -94,6 +96,10 @@ class SparkNVMeOffloadingManager(OffloadingManager):
          asynchronously while keeping cold NVMe ring slots pinned.
       6. **Fail-closed reset**: ``reset_cache()`` invalidates all entries and
          bumps the monotonic generation counter so stale slabs can never match.
+      7. **Restarts**: with ``saved``, every ready slab is also listed in a file and
+         a new boot of the same build, model and settings starts from that list. The
+         list is a hint: the workers still check each slab's label and checksum, so
+         a stale entry costs a recompute.
     """
 
     def __init__(
@@ -112,6 +118,7 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         selective_recall_min_blocks: int = DEFAULT_SELECTIVE_RECALL_MIN_BLOCKS,
         selective_recall_tail_blocks: int = DEFAULT_SELECTIVE_RECALL_TAIL_BLOCKS,
         selective_recall_pin_ttl_steps: int = 64,
+        saved: SavedSlots | None = None,
     ) -> None:
         if num_slots <= 0:
             raise ValueError(f"num_slots must be positive, got {num_slots}")
@@ -150,6 +157,11 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         self._step_counter: int = 0
         self._pending_events: list[OffloadingEvent] = []
         self.selective_recall_plans: int = 0
+
+        self._saved = saved
+        if saved is not None:
+            # The clock keeps a slab of an earlier list from having a new one's number.
+            self._table.restore(saved.load(), first_generation=time.time_ns())
 
     @property
     def num_slots(self) -> int:
@@ -197,9 +209,29 @@ class SparkNVMeOffloadingManager(OffloadingManager):
             acquired_slots.append(slot_id)
             if evicted_key is not None:
                 evicted_keys.append(evicted_key)
+        if evicted_keys and self._saved is not None:
+            self._saved.clear(acquired_slots)
         if len(acquired_slots) > 1:
             acquired_slots.sort()
         return acquired_slots, evicted_keys
+
+    def _save_slots(self, slots: list[int]) -> None:
+        if self._saved is None or not slots:
+            return
+        table = self._table
+        self._saved.put(
+            [
+                SavedSlot(
+                    generation=table.slot_gen[slot],
+                    slot=slot,
+                    key_hash64=table.slot_key_hash64[slot],
+                    parent_slot=table.parent_slot[slot],
+                    parent_generation=table.parent_gen[slot],
+                    key=table.slot_keys[slot],
+                )
+                for slot in slots
+            ]
+        )
 
     def _unpin_slot_batch(
         self, slots_arr: array.array, gens_arr: array.array
@@ -569,6 +601,7 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         for transfer in context.transfers:
             if transfer.trigger is not None:
                 stored_ok: list[OffloadKey] = []
+                stored_slots: list[int] = []
                 for key in transfer.keys:
                     slot = table.find_slot(key)
                     if slot < 0:
@@ -578,10 +611,12 @@ class SparkNVMeOffloadingManager(OffloadingManager):
                         table.mark_ready(slot)
                         table.touch_slot(slot)
                         stored_ok.append(key)
+                        stored_slots.append(slot)
                     elif not table.is_ready(slot) and rem_pin == 0:
                         table.unlink_slot(
                             slot, promote_parent_front=False, return_to_free=True
                         )
+                self._save_slots(stored_slots)
                 if stored_ok:
                     events.append(
                         OffloadingEvent(
@@ -603,6 +638,8 @@ class SparkNVMeOffloadingManager(OffloadingManager):
                         table.unlink_slot(
                             slot, promote_parent_front=False, return_to_free=True
                         )
+                        if self._saved is not None:
+                            self._saved.clear([slot])
                         events.append(
                             OffloadingEvent(
                                 keys=[key],
@@ -642,6 +679,8 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         self._sessions.invalidate_request(req_id)
 
     def reset_cache(self) -> None:
+        if self._saved is not None:
+            self._saved.reset()
         removed_keys = self._table.reset()
         if removed_keys:
             self._pending_events.append(
@@ -656,6 +695,8 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         self._sessions.reset()
 
     def shutdown(self) -> None:
+        if self._saved is not None:
+            self._saved.close()
         self._table.reset()
         self._committed_pins.clear()
         self._selective_stream_pins.clear()

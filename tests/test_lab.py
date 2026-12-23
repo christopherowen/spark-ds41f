@@ -515,7 +515,9 @@ class ProductionProfileTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()) as out:
             self.assertTrue(lab.boot("experiments/x/cluster-tp4-candidate.json", dry=True))
             self.assertFalse(lab.boot("config/cluster.json", dry=True))
-        self.assertIn("--cluster-config experiments/x/cluster-tp4-candidate.json cluster start --replace --change-shape --apply",
+        # An arm never starts with the conversations of the boot before it.
+        self.assertIn("--cluster-config experiments/x/cluster-tp4-candidate.json cluster start --replace --change-shape "
+                      "--empty-kv-cache --apply",
                       out.getvalue())
         self.assertIn("lab windows require the promoted node topology (experiments/2026-10-14-one-recipe/tp4-r6k-production.json)", out.getvalue())
         self.assertEqual(out.getvalue().count("cluster start"), 1)
@@ -1530,7 +1532,7 @@ class StepFailureTest(unittest.TestCase):
                 mock.patch.object(lab, "beat"), \
                 mock.patch.object(lab, "overlay_manifest", return_value=[]), \
                 mock.patch.object(lab, "start_memory_samplers", side_effect=lambda prefix: order.append(("start", prefix)) or ["s"]), \
-                mock.patch.object(lab, "boot", side_effect=lambda config: order.append(("boot", config)) or False), \
+                mock.patch.object(lab, "boot", side_effect=lambda config, keep_kv_cache: order.append(("boot", config)) or False), \
                 mock.patch.object(lab, "stop_memory_samplers", side_effect=lambda samplers: order.append(("stop", samplers))
                                   or {"dgx1": {"samples": 2, "min_available_gib": 5.2, "max_cached_gib": 0.4}}), \
                 mock.patch.object(lab, "save_engine_logs"), \
@@ -1805,7 +1807,8 @@ class ServingNameTest(unittest.TestCase):
             self.assertTrue(lab.boot("renamed.json"))
         self.assertEqual([call.args for call in cli.call_args_list], [
             ("--cluster-config", self.PREVIOUS, "cluster", "stop", "--apply", "--parallel"),
-            ("--cluster-config", "renamed.json", "cluster", "start", "--replace", "--change-shape", "--apply")])
+            ("--cluster-config", "renamed.json", "cluster", "start", "--replace", "--change-shape",
+             "--empty-kv-cache", "--apply")])
 
     def test_its_own_name_is_left_to_replace(self) -> None:
         with self.ps(f"dsv41-karmic-kraken\t{self.PREVIOUS}\n"), \
@@ -1847,7 +1850,7 @@ class ServingNameTest(unittest.TestCase):
         self.assertEqual([call.args for call in cli.call_args_list], [
             ("--cluster-config", self.PREVIOUS, "cluster", "stop", "--apply", "--parallel"),
             ("--cluster-config", lab.spark.DEFAULT_CLUSTER_CONFIG, "cluster", "start", "--replace",
-             "--change-shape", "--apply")])
+             "--change-shape", "--empty-kv-cache", "--apply")])
         self.assertIn(f"dsv41-karmic-kraken is serving (started from {self.PREVIOUS})", out.getvalue())
 
     def test_a_rank_that_records_no_profile_still_stops_the_boot(self) -> None:
