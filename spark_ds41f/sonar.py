@@ -33,6 +33,8 @@ import tempfile
 import uuid
 from pathlib import Path
 
+from . import api_key
+
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "config" / "sonar.json"
 OVERRIDE_ENV = "SPARK_DS41F_SONAR"
@@ -767,7 +769,8 @@ def install_main_hook() -> None:
 
 def apply_deployment_extensions(*, include_main: bool = True) -> None:
     """Layer spark-ds41f's post-pin Sonar extensions (distinct decode cases, cooling hooks, real_rows)
-    onto the checked-out Sonar modules in this process."""
+    onto the checked-out Sonar modules in this process, and send the site's API key."""
+    api_key.install()
     path = str(checkout())
     if path not in sys.path:
         sys.path.insert(0, path)

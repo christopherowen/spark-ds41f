@@ -72,8 +72,10 @@ SITE_SETTINGS = {
     "deployment": ("path", "repository", "branch"),
     "ced": ("replay_window",),
     "environment": SITE_ENVIRONMENT_KEYS,
+    "server": ("api_key",),
 }
-# The site settings that are true or false; ced.replay_window is an int >= 128; the others are non-empty strings.
+# The site settings that are true or false; ced.replay_window is an int >= 128; server.api_key
+# may be empty; the others are non-empty strings.
 SITE_SWITCHES = {("host", "fan_control")}
 
 
@@ -2624,6 +2626,11 @@ def site_file(root: Path) -> dict:
                         f"{SITE_FILE}: set.ced.replay_window must be an integer >= {CED_REPLAY_WINDOW_MIN} "
                         f"(got {value!r})"
                     )
+            elif (section, key) == ("server", "api_key"):
+                # The message leaves the value out: it is a secret.
+                if not isinstance(value, str) or not re.fullmatch(r"[!-~]*", value):
+                    raise SystemExit(f"{SITE_FILE}: set.server.api_key must be a string of printable ASCII "
+                                     "characters without spaces, or empty to accept any key")
             elif not isinstance(value, str) or not value:
                 raise SystemExit(f"{SITE_FILE}: set.{section}.{key} must be a non-empty string")
             if section == "environment" and key == PROMPT_REPLAY_ENV:
@@ -2647,8 +2654,15 @@ def site_shape(root: Path) -> str | None:
 
 
 def site_settings(root: Path) -> dict:
-    """The recipe values this site names for itself (``set`` of ``config/site.json``)."""
-    return site_file(root).get("set", {})
+    """The recipe values this site names for itself (``set`` of ``config/site.json``).
+    The API key is not one: a configuration is printed, hashed and recorded."""
+    return {section: values for section, values in site_file(root).get("set", {}).items() if section != "server"}
+
+
+def site_api_key(root: Path) -> str:
+    """The key clients must send (``set.server.api_key`` of ``config/site.json``), or ""
+    when the server accepts any key and none."""
+    return site_file(root).get("set", {}).get("server", {}).get("api_key", "")
 
 
 def with_site_settings(cluster: dict, settings: dict) -> dict:

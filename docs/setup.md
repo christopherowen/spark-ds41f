@@ -571,9 +571,10 @@ Two files describe your site and stay out of git:
   (a fork; the launch checks every node's `origin` against it), the three
   socket interface names above (the wired management interface, when yours is
   not `enP7s7`), `environment.VLLM_DS41_CED_REPLAY_WINDOW` (bounded CED
-  prefill replay window, decimal integer string `>= 128`, default `"128"`), and
+  prefill replay window, decimal integer string `>= 128`, default `"128"`),
   `host.fan_control` (`false` where the units run without
-  [fan control](#fan-floor-control)). Nothing else: any other change to the recipe changes what is
+  [fan control](#fan-floor-control)), and `server.api_key`
+  ([below](#api-key)). Nothing else: any other change to the recipe changes what is
   served, and is a commit ([below](#carrying-a-site-change-of-your-own)).
   A node map entry that names `management_interface` sets the three socket
   interfaces for that node itself, in place of the site value; `bin/spark doctor`
@@ -598,6 +599,45 @@ every node whose ordered image layers or runtime configuration differ.
 Commands that change the nodes need the configuration named with
 `--cluster-config` before the subcommand, for example
 `bin/spark --cluster-config config/cluster.json cluster start --apply`.
+
+### API key
+
+The server accepts any API key, and requests without one, unless the site names
+its own in `config/site.json`:
+
+```json
+{
+  "shape": "tp4-ring",
+  "set": {"server": {"api_key": "<your key>"}}
+}
+```
+
+Any printable ASCII without spaces works; an empty string, the default, accepts
+any key again. Keep the file to yourself, copy it to the nodes and restart the
+engine, which reads the key only when it starts:
+
+```sh
+chmod 600 config/site.json
+bin/spark --cluster-config config/cluster.json cluster sync --apply
+bin/spark --cluster-config config/cluster.json cluster start --replace --apply
+```
+
+Clients then send `Authorization: Bearer <your key>`, as OpenAI clients do with
+their API key; a request without it gets `401 Unauthorized`. The server does not
+read `x-api-key`, so give an Anthropic client the key as its auth token
+(`ANTHROPIC_AUTH_TOKEN`). `bin/spark bench`, the lab's scripts and the model
+watcher send the key by themselves to the machines of the site's node maps, when
+`config/site.json` of the checkout they run from has it. `scripts/agentx.py run`
+refuses to run against a server with a key.
+
+**The key does not close the port.** vLLM checks it only on paths that start
+with `/v1`, `/v2`, `/inference` or `/cohere`. Everything else still answers
+anyone who reaches port 8000, including `/invocations`, which generates text like
+the chat API, and `/tokenize`, `/detokenize` and `/metrics`. On a network you do
+not trust, put a firewall or a reverse proxy that passes only `/v1` in front.
+
+The key is not in a plan, a command line, a log or a benchmark record. Whoever
+may run `docker` on the head can read it from the container.
 
 ### A site profile replaces `serve_args` wholesale
 
@@ -853,7 +893,8 @@ curl -s http://127.0.0.1:8000/v1/chat/completions -H 'Content-Type: application/
 }'
 ```
 
-A JSON reply with a `choices` entry means the cluster serves. Then measure it,
+A JSON reply with a `choices` entry means the cluster serves. If the site sets an
+[API key](#api-key), add `-H 'Authorization: Bearer <your key>'`. Then measure it,
 from the head node, against the running, otherwise idle service:
 
 ```sh

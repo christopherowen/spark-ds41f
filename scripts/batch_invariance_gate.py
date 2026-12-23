@@ -24,6 +24,7 @@ import gzip
 import hashlib
 import json
 import random
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -539,6 +540,10 @@ def main(argv: list[str] | None = None) -> int:
         return compare_sonar_model_runs(args.compare_sonar_model, args.mismatch_dir)
     if not args.url:
         ap.error("url is required unless --compare-sonar-model is given")
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from spark_ds41f import api_key
+
+    api_key.install()
     return run_live_gate(args)
 
 

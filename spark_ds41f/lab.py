@@ -75,7 +75,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 import spark_ds41f as spark
-from spark_ds41f import functional_evidence, sonar, train
+from spark_ds41f import api_key, functional_evidence, sonar, train
 _agentx_loader = importlib.machinery.SourceFileLoader("agentx", str(ROOT / "scripts" / "agentx.py"))
 agentx = importlib.util.module_from_spec(importlib.util.spec_from_loader("agentx", _agentx_loader))
 _agentx_loader.exec_module(agentx)
@@ -1848,7 +1848,7 @@ def run_script(step: dict) -> int:
         raise FileExistsError(f"prior evidence exists: {evidence_out}")
     with out.open("x" if declared else "w") as handle:
         code = subprocess.run([sys.executable, *step_argv(step)], cwd=ROOT, stdout=handle,
-                              stderr=subprocess.STDOUT).returncode
+                              stderr=subprocess.STDOUT, env=api_key.script_environment()).returncode
     if not declared:
         return code
     result = functional_evidence.evaluate(out, step["evidence"])
@@ -1935,7 +1935,7 @@ def profile_workload(step: dict) -> None:
                                          f"{container_dir}/{workload}"))
     with (out / f"{workload}.json").open("w") as handle:
         code = subprocess.run([sys.executable, *step_argv(step)], cwd=ROOT, stdout=handle,
-                              stderr=subprocess.STDOUT).returncode
+                              stderr=subprocess.STDOUT, env=api_key.script_environment()).returncode
     log(f"profile {step['label']} {workload} exit {code}")
     if code:
         raise RuntimeError(f"profile {step['label']} {workload} failed with exit {code}; see {out / (workload + '.json')}")

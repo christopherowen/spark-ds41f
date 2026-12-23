@@ -32,6 +32,7 @@ import time
 import urllib.error
 import urllib.request
 from collections import Counter
+from pathlib import Path
 from typing import Any
 
 DSML_LEAK_RE = re.compile(
@@ -623,6 +624,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--timeout", type=float, default=120.0)
     parser.add_argument("--out", help="Optional JSON report path")
     args = parser.parse_args(argv)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from spark_ds41f import api_key
+
+    api_key.install()
 
     models = [m.strip() for m in args.models.split(",") if m.strip()]
     temps = [float(t.strip()) for t in args.temperatures.split(",") if t.strip()]

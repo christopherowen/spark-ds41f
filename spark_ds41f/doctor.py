@@ -2040,7 +2040,7 @@ def serving_problems(cluster: dict, nodes: dict, launches: dict[str, str]) -> li
         for url in (ready, urllib.parse.urljoin(ready, "/health")):
             answer = run_probe(nodes, head, "curl", "--fail", "--silent", "--show-error", "--output", "/dev/null",
                                "--max-time", "5", url)
-            if answer.returncode:
+            if not api_answered(answer):
                 problems.append(f"{head['name']}: {url} does not answer "
                                 f"({answer.stderr.strip() or f'curl exit {answer.returncode}'}); "
                                 "the engine is still starting, or is dead")
@@ -2223,6 +2223,9 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
                 image["Config"].get("Env"),
             )
         )
+        if node.get("head"):
+            problems.extend(api_key_problems(node["name"], inspection["Config"]["Env"],
+                                             cluster_recipe.site_api_key(ROOT)))
         problems.extend(
             mount_problems(node["name"], expected_binds(serving), inspection["HostConfig"]["Binds"])
         )

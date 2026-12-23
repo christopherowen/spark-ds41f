@@ -865,7 +865,8 @@ def sync_cluster(args: argparse.Namespace, cluster: dict, nodes: dict, upstreams
                 raise RuntimeError(f"{node['name']}: checkout failed: {detail}")
             changed.append(node)
             for relative, site_text in site_texts.items():
-                copied = write_remote_file(nodes, node, f"{path}/{relative}", site_text)
+                copied = write_remote_file(nodes, node, f"{path}/{relative}", site_text,
+                                           private=relative == cluster_recipe.SITE_FILE)
                 if copied.returncode:
                     detail = copied.stderr.strip() or copied.stdout.strip()
                     raise RuntimeError(f"{node['name']}: cannot copy {relative}: {detail}")
@@ -1146,7 +1147,7 @@ def wait_for_api(cluster: dict, nodes: dict) -> None:
             "3",
             url,
         )
-        if result.returncode == 0:
+        if api_answered(result):
             print("API ready; JIT/autotuning startup has completed", flush=True)
             return
         last_curl = result.returncode
@@ -1478,9 +1479,10 @@ def start_refusal(live: dict | None, planned: dict[str, str | None], change_shap
     return None
 
 
-def launch_command(cluster: dict, node: dict, config_relative: str, launch_id: str = "LAUNCH_ID") -> list[str]:
+def launch_command(cluster: dict, node: dict, config_relative: str, launch_id: str = "LAUNCH_ID",
+                   with_api_key: bool = False) -> list[str]:
     """All ranks in one coordinated start share a launch ID, including the head."""
-    command = rendered_docker_command(cluster, node)
+    command = rendered_docker_command(cluster, node, with_api_key)
     return [*command[:5], "--label", f"{PROFILE_LABEL}={config_relative}",
             "--label", f"{LAUNCH_LABEL}={launch_id}", *command[5:]]
 
@@ -1527,6 +1529,7 @@ def start_cluster(args: argparse.Namespace, cluster: dict, nodes: dict, upstream
         )
         return 1
     name = cluster["container"]["name"]
+    api_key = cluster_recipe.site_api_key(ROOT)
     order = deployment_order(nodes)
     planned = engine_shape(expected_command(cluster, head_node(nodes)))
     try:
@@ -1546,7 +1549,9 @@ def start_cluster(args: argparse.Namespace, cluster: dict, nodes: dict, upstream
     for node in order:
         print(f"  {node['name']}: pre-arm startup memguard, launch rank {node['rank']}")
         if getattr(args, "verbose", False):
-            print(f"    {shlex.join(launch_command(cluster, node, config_relative))}")
+            print(f"    {shlex.join(launch_command(cluster, node, config_relative, with_api_key=bool(api_key)))}")
+    print("  API key: " + (f"clients must send the one in {cluster_recipe.SITE_FILE}" if api_key else
+                           f"none, any is accepted (set.server.api_key of {cluster_recipe.SITE_FILE})"))
     print("  wait for API/JIT readiness, then switch every node to steady memguard")
     if cluster_recipe.validated_kv_offload(cluster) is not None:
         print("  conversations saved on NVMe: " + (
@@ -1636,7 +1641,11 @@ def start_cluster(args: argparse.Namespace, cluster: dict, nodes: dict, upstream
                         "refusing launch"
                     )
                 attempted.append(node)
-                result = run_ssh(nodes, node, *launch_command(cluster, node, config_relative, launch_id))
+                command = launch_command(cluster, node, config_relative, launch_id, bool(api_key))
+                if api_key and node["head"]:
+                    result = run_ssh(nodes, node, *API_KEY_FROM_STDIN, *command, stdin=api_key + "\n")
+                else:
+                    result = run_ssh(nodes, node, *command)
                 if result.returncode:
                     detail = result.stderr.strip() or result.stdout.strip()
                     raise RuntimeError(
@@ -2406,5 +2415,5 @@ def command_cache_clear(args: argparse.Namespace) -> int:
 def command_render(args: argparse.Namespace) -> int:
     cluster, nodes, _ = configuration(args)
     node = node_by_name(nodes, args.node)
-    print(shlex.join(rendered_docker_command(cluster, node)))
+    print(shlex.join(rendered_docker_command(cluster, node, bool(cluster_recipe.site_api_key(ROOT)))))
     return 0

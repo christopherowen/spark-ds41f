@@ -156,7 +156,7 @@ error).
 | --- | --- |
 | The serving container exists and is running | error |
 | Its image tag and vLLM command line equal the configuration's | error |
-| Its environment (`Config.Env`) equals the configuration's: each variable `cluster start` passes (the profile's `environment` plus the per-node values it adds) has its value, and every other variable is the container image's own with the image's value; an extra, missing or different variable fails | error |
+| Its environment (`Config.Env`) equals the configuration's: each variable `cluster start` passes (the profile's `environment` plus the per-node values it adds) has its value, and every other variable is the container image's own with the image's value; an extra, missing or different variable fails. The head's API key is compared with `set.server.api_key` of `config/site.json`; the finding never prints it | error |
 | Its bind mounts (`HostConfig.Binds`) equal the configuration's `container.mounts`; an extra, missing or different mount fails | error |
 | The running container's immutable image has the configuration's `expected_labels` | error |
 | Every node's running image has the same ordered layer digests and runtime `Config` | error |

@@ -7,15 +7,21 @@ import http.client
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import time
 import urllib.error
 import urllib.request
 
+if not __package__:  # run as a file: python3 -I spark_ds41f/model_watch.py
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from spark_ds41f import api_key  # noqa: E402
+
 
 def failure(url: str, model: str, timeout: float) -> str | None:
     """Why the model is not served, or None. The model list alone does not tell: the API still
     answers it after the engine died, when /health answers 503."""
+    api_key.install()
     try:
         with urllib.request.urlopen(url.rstrip("/") + "/v1/models", timeout=timeout) as response:
             result = json.loads(response.read(1024 * 1024))

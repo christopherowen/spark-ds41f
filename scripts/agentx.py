@@ -471,6 +471,12 @@ def cgroup_memory_peak(pid: int) -> int | None:
 
 def command_run(args: argparse.Namespace) -> int:
     out = Path(args.out)
+    sys.path.insert(0, str(ROOT))
+    from spark_ds41f import api_key
+
+    if api_key.for_url(args.url):
+        raise SystemExit("AgentX's harness is not known to keep an API key out of the files it writes: empty "
+                         "set.server.api_key in config/site.json and restart the server for this run")
     if (out / "harness").exists() and any((out / "harness").iterdir()):
         raise SystemExit(f"{out}/harness is not empty; a point is never measured twice into one directory")
     out.mkdir(parents=True, exist_ok=True)
