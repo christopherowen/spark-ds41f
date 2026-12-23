@@ -137,7 +137,7 @@ typedef struct {
     uint64_t ids_timeout_ns, delay_ns;
     failure_t failure; /* the first failure; no step is read after it */
     uint64_t steps_done, lookups_done, early_lookups, fadvise_bytes;
-    uint64_t early_prefetched_steps, prefetch_steps;
+    uint64_t early_prefetched_steps, prefetch_steps, prefetch_failures;
     uint64_t total_read_calls, total_unique_blocks, total_read_bytes;
     double ids_wait_seconds, read_seconds, consumed_wait_seconds, early_read_seconds;
 } reader_t;
@@ -286,7 +286,9 @@ static void ple_uring_run_single(reader_t *reader) {
     unsigned prepared = ple_prepare_wave(reader, reader->slots_count, &next);
     while (outstanding + prepared > 0) {
         if (reader->poisoned || reader->plan.failure.message[0]) {
-            /* Do not submit new SQEs after an error; drain remaining outstanding CQEs. */
+            /* Start no further job after an error, but leave the ring empty: a read left in
+             * its queue would complete in the middle of a later step's. */
+            if (prepared && !reader->poisoned) ple_flush(reader, prepared, &outstanding);
             prepared = 0;
             if (!outstanding) break;
             struct io_uring_cqe *cqe = NULL;
@@ -550,6 +552,14 @@ static void ple_lane_run(ple_lane_t *lane) {
 
     while (outstanding + prepared > 0) {
         if (lane->failure.message[0]) {
+            /* As in ple_uring_run_single: no further job, and nothing left in the queue. */
+            while (prepared > 0) {
+                int rs = io_uring_submit(&lane->ring);
+                if (rs == -EINTR) continue;
+                if (rs <= 0) break;
+                outstanding += (unsigned)rs;
+                prepared -= (unsigned)rs < prepared ? (unsigned)rs : prepared;
+            }
             prepared = 0;
             if (!outstanding) break;
             struct io_uring_cqe *cqe = NULL;
@@ -644,6 +654,12 @@ static void ple_lane_run(ple_lane_t *lane) {
 
     if (fixed_files) {
         (void)io_uring_unregister_files(&lane->ring);
+    }
+    if (outstanding > 0 || io_uring_sq_ready(&lane->ring) > 0) {
+        /* The kernel refused or lost reads: this lane's ring cannot serve another step. */
+        io_uring_queue_exit(&lane->ring);
+        lane->ring_ready = false;
+        lane->failed_init = true;
     }
 }
 
@@ -1093,14 +1109,31 @@ static void serve(reader_t *reader, step_t step) {
             }
             (void)drop_plan_page_cache(reader);
         }
+        /* No step waits for a prefetch. While the reader still works, a failed one is only a
+         * miss: forget its rows, and the step that needs them reads them itself (and fails
+         * then if the drive really does). A poisoned reader cannot read again. */
+        bool fatal = failure.message[0] && reader->poisoned;
+        uint64_t failures = 0;
         pthread_mutex_lock(&reader->mutex);
-        if (failure.message[0]) {
+        if (fatal) {
             if (!reader->failure.message[0]) reader->failure = failure;
+        } else if (failure.message[0]) {
+            failures = ++reader->prefetch_failures;
         } else {
             reader->prefetch_steps++;
         }
         pthread_mutex_unlock(&reader->mutex);
-        if (failure.message[0]) control_store(reader, CTRL_PHASE, PHASE_FAILED);
+        if (fatal) {
+            control_store(reader, CTRL_PHASE, PHASE_FAILED);
+        } else if (failure.message[0]) {
+            reader->plan.failure.message[0] = 0;
+            reader->plan.miss_count = 0;
+            reader->plan.has_staged_misses = false;
+            /* The 1st, 2nd, 4th, 8th...: enough to see a drive going bad. */
+            if ((failures & (failures - 1u)) == 0)
+                fprintf(stderr, "Engram prefetch failed (%llu so far), its step will read the rows: %s\n",
+                        (unsigned long long)failures, failure.message);
+        }
         return;
     }
     uint64_t started = now_ns();
@@ -1934,7 +1967,7 @@ static PyObject *py_status(PyObject *self, PyObject *capsule) {
     reader_t *reader = get_reader(capsule);
     if (!reader) return NULL;
     failure_t failure;
-    uint64_t steps, lookups, queued, early, fadvise_bytes, early_prefetched, prefetches;
+    uint64_t steps, lookups, queued, early, fadvise_bytes, early_prefetched, prefetches, prefetch_failures;
     uint64_t cache_hits, cache_misses, read_calls, unique_blocks, read_bytes;
     double ids_wait, read, consumed_wait, early_read;
     Py_BEGIN_ALLOW_THREADS
@@ -1951,6 +1984,7 @@ static PyObject *py_status(PyObject *self, PyObject *capsule) {
     fadvise_bytes = reader->fadvise_bytes;
     early_prefetched = reader->early_prefetched_steps;
     prefetches = reader->prefetch_steps;
+    prefetch_failures = reader->prefetch_failures;
     cache_hits = reader->plan.cache_hits;
     cache_misses = reader->plan.cache_misses;
     read_calls = reader->total_read_calls;
@@ -1964,7 +1998,7 @@ static PyObject *py_status(PyObject *self, PyObject *capsule) {
     if (!message) return NULL;
     unsigned l2_kib = __atomic_load_n(&worker_l2_kib, __ATOMIC_RELAXED);
     PyObject *result = Py_BuildValue(
-        "{s:N,s:K,s:K,s:K,s:K,s:K,s:d,s:d,s:d,s:d,s:I,s:K,s:K,s:K,s:K,s:K,s:K,s:K}",
+        "{s:N,s:K,s:K,s:K,s:K,s:K,s:d,s:d,s:d,s:d,s:I,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K}",
         "failure", message, "steps", (unsigned long long)steps, "lookups", (unsigned long long)lookups,
         "early_lookups", (unsigned long long)early, "queued", (unsigned long long)queued,
         "fadvise_bytes", (unsigned long long)fadvise_bytes, "ids_wait_seconds", ids_wait,
@@ -1972,6 +2006,7 @@ static PyObject *py_status(PyObject *self, PyObject *capsule) {
         "early_read_seconds", early_read, "worker_l2_kib", l2_kib,
         "early_prefetched_steps", (unsigned long long)early_prefetched,
         "prefetch_steps", (unsigned long long)prefetches,
+        "prefetch_failures", (unsigned long long)prefetch_failures,
         "cache_hits", (unsigned long long)cache_hits,
         "cache_misses", (unsigned long long)cache_misses,
         "read_calls", (unsigned long long)read_calls,

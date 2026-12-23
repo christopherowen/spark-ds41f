@@ -9,6 +9,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import numpy as np
@@ -100,3 +101,57 @@ def test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue(monkeypat
     # Closing with reads in flight waits for them.
     reader.submit_reads(capsule, order.tobytes(), slots.tobytes())
     reader.close_reader(capsule)
+
+
+@pytest.mark.parametrize("tokens", [2, 64], ids=["one-ring", "parallel-rings"])
+def test_failed_engram_prefetch_is_a_miss_and_a_failed_step_is_an_error(monkeypatch, disk, tokens):
+    from spark_ds41.engram_rows import _native
+
+    native = _load(_native, monkeypatch, disk)
+    rows, columns = 4099, 24
+    generator = np.random.default_rng(2)
+    weight = generator.integers(0, 256, (rows, 256), dtype=np.uint8)
+    scale = generator.integers(0, 256, (rows, 8), dtype=np.uint8)
+    paths = disk / "weight.bin", disk / "scale.bin"
+    paths[0].write_bytes(weight.tobytes())
+    paths[1].write_bytes(scale.tobytes())
+    count = tokens * columns
+    ids, control = np.zeros(count, dtype=np.int64), np.zeros(native.CTRL_WORDS, dtype=np.uint32)
+    got_weight = np.zeros((count, 256), dtype=np.uint8)
+    got_scale = np.zeros((count, 8), dtype=np.uint8)
+    reader = native.reader(rows, 0, rows, (1 << columns) - 1, count, 64, ids.ctypes.data,
+                           got_weight.ctypes.data, got_scale.ctypes.data, control.ctypes.data,
+                           5.0, 0.0, False, False, 4096, 0)
+    native.add(reader, str(paths[0]), 0, False)
+    native.add(reader, str(paths[1]), 0, True)
+
+    def until(predicate):
+        deadline = time.monotonic() + 20
+        while not predicate():
+            assert time.monotonic() < deadline, native.status(reader)
+            time.sleep(0.001)
+
+    # The file ends before most of these rows.
+    os.truncate(paths[0], 100 * 256)
+    wanted = generator.integers(0, rows, count)
+    native.prefetch(reader, wanted, 5.0)
+    until(lambda: native.status(reader)["prefetch_failures"] == 1)
+    assert native.status(reader)["failure"] is None
+
+    # The step reads them itself: the right bytes, nothing of the failed prefetch.
+    with open(paths[0], "r+b") as file:
+        file.write(weight.tobytes())
+    native.submit(reader, 1, count, 5.0, wanted, 0)
+    until(lambda: control[native.CTRL_ROWS_SEQ] == 1)
+    assert np.array_equal(got_weight, weight[wanted])
+    assert np.array_equal(got_scale, scale[wanted])
+    control[native.CTRL_CONSUMED_SEQ] = 1
+
+    # A step the drive cannot serve still fails, and its rows are never published.
+    os.truncate(paths[0], 100 * 256)
+    others = np.setdiff1d(np.arange(200, rows), wanted)[:count]
+    native.submit(reader, 2, count, 5.0, others, 0)
+    until(lambda: native.status(reader)["failure"])
+    assert control[native.CTRL_ROWS_SEQ] == 1
+    with pytest.raises(RuntimeError, match="short Engram row read"):
+        native.prefetch(reader, others, 5.0)
