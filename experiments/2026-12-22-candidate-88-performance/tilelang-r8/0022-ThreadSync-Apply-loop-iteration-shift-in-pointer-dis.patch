@@ -1,0 +1,465 @@
+From 0ee4c68b334763e3c326aba97edea47bb6bdde4e Mon Sep 17 00:00:00 2001
+From: Csome <csomee@qq.com>
+Date: Wed, 16 Dec 2026 09:29:37 +0000
+Subject: [PATCH] [BugFix][Transform] Apply loop-iteration shift in ThreadSync
+ pointer disjointness
+
+Upstream-base: tile-ai/tilelang@640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1 (v0.1.16)
+Rationale: ThreadSync previously skipped loop-iteration shifting when checking
+T.address_of pointer accesses across loop iterations, injecting 23 redundant
+inner-loop __syncthreads() barriers per CTA in double-buffered mhc.project_streams
+and mhc.project_streams_fused_norm (Fn_stage[(n+1)&1]) and 2-8 redundant
+__syncthreads() barriers inside _mxfp8_gemm_decode_roce's read-only RoCE store
+loop while misplacing the pre-loop Fn_stage barrier.
+Quality: Restores exact loop-carried pointer synchronization in ThreadSync;
+numerical contracts are unchanged.
+Tests: Full 494-kernel spark_ds41 CUDA C++ codegen diff audit across all 255
+@tilelang.jit definitions + test_tilelang_transform_thread_sync.py + GPU release
+test gate.
+Upstream-status: open upstream PR https://github.com/tile-ai/tilelang/pull/5371
+---
+diff --git a/src/transform/thread_storage_sync.cc b/src/transform/thread_storage_sync.cc
+index 1c3dccb7c5..0e952c8204 100644
+--- a/src/transform/thread_storage_sync.cc
++++ b/src/transform/thread_storage_sync.cc
+@@ -1617,6 +1617,13 @@ struct TileLangThreadSyncPlanner : public ConstrVisitor {
+       // - A[i%2] write, A[i%2] read: After shift, comparing A[i%2] vs
+       // A[(i+1)%2],
+       //   which are disjoint for modulo buffering
++      bool has_unconditional_sync = false;
++      for (const StmtEntry &s : seq) {
++        if (IsUnconditionalFullSyncStmt(s)) {
++          has_unconditional_sync = true;
++          break;
++        }
++      }
+       for (size_t i = 0; i < seq.size(); ++i) {
+         const StmtEntry &s = seq[i];
+         if (syncs_inserted_.count(s.stmt) != 0)
+@@ -1627,14 +1634,14 @@ struct TileLangThreadSyncPlanner : public ConstrVisitor {
+         for (const AccessEntry &acc : s.access) {
+           if (acc.type == kRead) {
+             // Loop-carry conflict: pass loop for iteration shift analysis
+-            if (FindConflict(writes, acc, loop)) {
++            if (FindConflict(writes, acc, loop, has_unconditional_sync)) {
+               need_loop_sync = true;
+               break;
+             }
+           } else if (acc.type == kWrite) {
+             // Loop-carry conflict: pass loop for iteration shift analysis
+-            if (FindConflict(reads, acc, loop) ||
+-                FindConflict(writes, acc, loop)) {
++            if (FindConflict(reads, acc, loop, has_unconditional_sync) ||
++                FindConflict(writes, acc, loop, has_unconditional_sync)) {
+               need_loop_sync = true;
+               break;
+             }
+@@ -1748,7 +1755,40 @@ struct TileLangThreadSyncPlanner : public ConstrVisitor {
+       return;
+     syncs_inserted_.insert(obj);
+   }
+-  bool PointerAccessIsDisjoint(const AccessEntry &lhs, const AccessEntry &rhs) {
++  bool IsUnconditionalFullSyncStmt(const StmtEntry &entry) const {
++    if (syncs_inserted_.count(entry.stmt) != 0) {
++      return true;
++    }
++    const auto *eval =
++        (entry.stmt != nullptr && entry.stmt->IsInstance<EvaluateNode>())
++            ? static_cast<const EvaluateNode *>(entry.stmt)
++            : nullptr;
++    if (eval == nullptr) {
++      return false;
++    }
++    const auto *call = eval->value.as<CallNode>();
++    if (call == nullptr) {
++      return false;
++    }
++    if (call->op.same_as(tl::sync_grid())) {
++      return true;
++    }
++    if (call->op.same_as(builtin::tvm_storage_sync()) &&
++        call->args.size() == 1) {
++      if (const auto *s = call->args[0].as<StringImmNode>()) {
++        StorageScope scope = StorageScope::Create(s->value);
++        if (scope == sync_scope_) {
++          return true;
++        }
++        return sync_scope_.rank == StorageRank::kShared &&
++               scope.rank == StorageRank::kShared && scope.tag != ".barrier";
++      }
++    }
++    return false;
++  }
++  bool PointerAccessIsDisjoint(const AccessEntry &lhs, const AccessEntry &rhs,
++                               const ForNode *loop,
++                               bool has_unconditional_sync) {
+     if (lhs.touched.size() != 1 || rhs.touched.size() != 1) {
+       return false;
+     }
+@@ -1779,6 +1819,71 @@ struct TileLangThreadSyncPlanner : public ConstrVisitor {
+       }
+     }
+     Map<Var, PrimExpr> prev_sub, curr_sub;
++    if (loop != nullptr) {
++      DataType loop_dtype = loop->loop_var.dtype();
++      PrimExpr step = loop->step.value_or(make_const(loop_dtype, 1));
++      if (step.dtype() != loop_dtype || loop->min.dtype() != loop_dtype ||
++          loop->extent.dtype() != loop_dtype) {
++        return false;
++      }
++      PrimExpr zero = make_zero(loop_dtype);
++      if (!analyzer.CanProve(step > zero,
++                             arith::ProofStrength::kSymbolicBound) &&
++          !prev_cset.CanProve(step > zero)) {
++        return false;
++      }
++      if (analyzer.CanProve(loop->extent <= step,
++                            arith::ProofStrength::kSymbolicBound) ||
++          prev_cset.CanProve(loop->extent <= step) ||
++          curr_cset.CanProve(loop->extent <= step)) {
++        return true;
++      }
++      if (loop_dtype.is_uint() &&
++          !analyzer.CanProve(loop->extent >= step,
++                             arith::ProofStrength::kSymbolicBound) &&
++          !prev_cset.CanProve(loop->extent >= step)) {
++        return false;
++      }
++      PrimExpr adjusted_extent = loop->extent - step;
++      prev_sub.Set(loop->loop_var, loop->loop_var);
++      analyzer.Bind(loop->loop_var,
++                    Range::FromMinExtent(loop->min, adjusted_extent));
++      // An adjacent shift (loop_var + step) is only sufficient when every
++      // iteration executes a top-level full barrier that orders iteration i
++      // against iteration i + 2*step and beyond. Otherwise (e.g., guarded
++      // accesses such as `if i % 2 == 0` that skip iterations, or multi-stage
++      // pipelines with no intra-iteration barrier), model any later iteration.
++      if (has_unconditional_sync) {
++        curr_sub.Set(loop->loop_var, loop->loop_var + step);
++      } else {
++        Var next_loop_var(loop->loop_var->name_hint + "<NEXT>", loop_dtype);
++        curr_sub.Set(loop->loop_var, next_loop_var);
++        analyzer.Bind(next_loop_var,
++                      Range::FromMinExtent(loop->min + step, adjusted_extent));
++        analyzer.EnterConstraint(next_loop_var >= loop->loop_var + step);
++        if (!is_one(step)) {
++          analyzer.EnterConstraint(
++              floormod(next_loop_var - loop->loop_var, step) == zero);
++        }
++      }
++      auto rename_inner_ranges = [&](const ConstrSet &cset,
++                                     const std::string &suffix,
++                                     Map<Var, PrimExpr> &subs) {
++        bool after_loop = false;
++        for (const Constr &c : cset.constrs_) {
++          if (c.kind == Constr::kBindRange && c.var.same_as(loop->loop_var)) {
++            after_loop = true;
++            continue;
++          }
++          if (after_loop && c.kind == Constr::kBindRange &&
++              !subs.count(c.var)) {
++            subs.Set(c.var, Var(c.var->name_hint + suffix, c.var.dtype()));
++          }
++        }
++      };
++      rename_inner_ranges(prev_cset, "<PREV>", prev_sub);
++      rename_inner_ranges(curr_cset, "<CURR>", curr_sub);
++    }
+     for (unsigned idx = 0; idx != 3; ++idx) {
+       auto &info = thread_vars[idx];
+       Var old_prev_var = lhs.threads[lhs.threads.size() + idx - 3]->var;
+@@ -1918,7 +2023,7 @@ struct TileLangThreadSyncPlanner : public ConstrVisitor {
+    * \return true if the accesses conflict and need synchronization
+    */
+   bool FindConflict(const AccessEntry &prev, const AccessEntry &curr,
+-                    const ForNode *loop) {
++                    const ForNode *loop, bool has_unconditional_sync = false) {
+     // Special case: ignore conflicts between async-copy writes (e.g., TMA
+     // loads into shared memory). Multiple async writes do not require
+     // interspersed barriers among themselves. We still respect conflicts with
+@@ -1949,7 +2054,7 @@ struct TileLangThreadSyncPlanner : public ConstrVisitor {
+       // disjointness using their byte ranges. If both sides expose a touched
+       // interval and we can show they don't overlap, skip the conflict.
+       if (prev.is_pointer_access && curr.is_pointer_access &&
+-          PointerAccessIsDisjoint(prev, curr)) {
++          PointerAccessIsDisjoint(prev, curr, loop, has_unconditional_sync)) {
+         return false;
+       }
+       // Otherwise fall back to the conservative answer: treat them as
+@@ -2197,9 +2302,10 @@ struct TileLangThreadSyncPlanner : public ConstrVisitor {
+   }
+ 
+   bool FindConflict(const std::vector<AccessEntry> &prev,
+-                    const AccessEntry &curr, const ForNode *loop) {
++                    const AccessEntry &curr, const ForNode *loop,
++                    bool has_unconditional_sync = false) {
+     for (const AccessEntry &x : prev) {
+-      if (FindConflict(x, curr, loop)) {
++      if (FindConflict(x, curr, loop, has_unconditional_sync)) {
+         return true;
+       }
+     }
+diff --git a/testing/python/transform/test_tilelang_transform_thread_sync.py b/testing/python/transform/test_tilelang_transform_thread_sync.py
+index 5c6c5bf022..1f62a705bb 100644
+--- a/testing/python/transform/test_tilelang_transform_thread_sync.py
++++ b/testing/python/transform/test_tilelang_transform_thread_sync.py
+@@ -2101,5 +2101,259 @@ def func(A: T.Buffer((64,), "int32"), Out: T.Buffer((64, 256), "int32")):
+     _assert_stmt_order(lowered, shared_write, _sync_stmt(lowered, syncs[0]), output_write)
+ 
+ 
++@pytest.mark.parametrize("use_let_offset", [False, True])
++def test_thread_sync_pointer_access_loop_carried_dependency(use_let_offset):
++    """Loop-carried pointer disjointness must shift the next iteration's loop variable.
++
++    Within iteration i, reading [i * 128, i * 128 + 128) and cross-warp writing
++    [(i + 1) * 128, (i + 1) * 128 + 128) are provably disjoint for every i,
++    so an unshifted check misses the RAW hazard from iteration i's write to
++    iteration i + 1's read and fails to place a barrier before consume_window.
++    """
++    if not use_let_offset:
++
++        @T.prim_func(private=True)
++        def func():
++            A_shared = T.alloc_buffer((512,), "float32", scope="shared")
++            tx = T.launch_thread("threadIdx.x", 128)
++            ty = T.launch_thread("threadIdx.y", 1)
++            tz = T.launch_thread("threadIdx.z", 1)
++            for i in T.serial(3):
++                T.evaluate(
++                    T.call_extern(
++                        "handle",
++                        "consume_window",
++                        T.tvm_access_ptr(T.type_annotation("float32"), A_shared.data, i * 128 + tx, 1, 1),
++                    )
++                )
++                T.evaluate(
++                    T.call_extern(
++                        "handle",
++                        "produce_next_window",
++                        T.tvm_access_ptr(T.type_annotation("float32"), A_shared.data, (i + 1) * 128 + (127 - tx), 1, 2),
++                    )
++                )
++
++    else:
++
++        @T.prim_func(private=True)
++        def func():
++            A_shared = T.alloc_buffer((512,), "float32", scope="shared")
++            tx = T.launch_thread("threadIdx.x", 128)
++            ty = T.launch_thread("threadIdx.y", 1)
++            tz = T.launch_thread("threadIdx.z", 1)
++            for i in T.serial(3):
++                read_base: T.int32 = i * 128
++                write_base: T.int32 = (i + 1) * 128
++                T.evaluate(
++                    T.call_extern(
++                        "handle",
++                        "consume_window",
++                        T.tvm_access_ptr(T.type_annotation("float32"), A_shared.data, read_base + tx, 1, 1),
++                    )
++                )
++                T.evaluate(
++                    T.call_extern(
++                        "handle",
++                        "produce_next_window",
++                        T.tvm_access_ptr(T.type_annotation("float32"), A_shared.data, write_base + (127 - tx), 1, 2),
++                    )
++                )
++
++    lowered = tilelang.transform.ThreadSync("shared")(tvm.IRModule({"main": func}))["main"]
++    loops = collect_nodes(lowered, tirx.For)
++    assert len(loops) == 1
++    syncs = _storage_syncs(loops[0], "shared")
++    assert len(syncs) == 1
++    extern_evals = [
++        node
++        for node in collect_nodes(loops[0], tirx.Evaluate)
++        if isinstance(node.value, tirx.Call) and node.value.op.name == "tirx.call_extern"
++    ]
++    assert len(extern_evals) == 2
++    _assert_stmt_order(loops[0], _sync_stmt(loops[0], syncs[0]), extern_evals[0], extern_evals[1])
++
++
++def test_thread_sync_pointer_access_nested_loop_carried_dependency():
++    """Inner loop ranges nested inside the carried loop must not be equated across outer iterations."""
++
++    @T.prim_func(private=True)
++    def func():
++        A_shared = T.alloc_buffer((512,), "float32", scope="shared")
++        tx = T.launch_thread("threadIdx.x", 128)
++        ty = T.launch_thread("threadIdx.y", 1)
++        tz = T.launch_thread("threadIdx.z", 1)
++        for i, k in T.grid(3, 2):
++            if k == 0:
++                T.evaluate(
++                    T.call_extern(
++                        "handle",
++                        "consume_window",
++                        T.tvm_access_ptr(T.type_annotation("float32"), A_shared.data, i * 128 + tx, 1, 1),
++                    )
++                )
++            if k == 1:
++                T.evaluate(
++                    T.call_extern(
++                        "handle",
++                        "produce_next_window",
++                        T.tvm_access_ptr(T.type_annotation("float32"), A_shared.data, (i + 1) * 128 + (127 - tx), 1, 2),
++                    )
++                )
++
++    lowered = tilelang.transform.ThreadSync("shared")(tvm.IRModule({"main": func}))["main"]
++    assert len(_storage_syncs(lowered, "shared")) >= 1
++
++
++@pytest.mark.parametrize(
++    "start, stop, step, expected_syncs",
++    [
++        pytest.param(3, 5, 2, 0, id="single_iteration_non_unit_step"),
++        pytest.param(3, 4, 2, 0, id="extent_smaller_than_step"),
++        pytest.param(0, 6, 2, 1, id="multi_iteration_non_unit_step"),
++        pytest.param(T.uint32(0), T.uint32(1), None, 0, id="uint32_single_trip"),
++        pytest.param(T.uint32(0), T.uint32(3), None, 1, id="uint32_multi_trip"),
++    ],
++)
++def test_thread_sync_pointer_access_respects_loop_step(start, stop, step, expected_syncs):
++    """Pointer loop-carry shifting must honor non-unit For.step and unsigned loop bounds."""
++    stride = 1 if step is None else step
++
++    @T.prim_func(private=True)
++    def func():
++        A_shared = T.alloc_buffer((1024,), "float32", scope="shared")
++        tx = T.launch_thread("threadIdx.x", 128)
++        ty = T.launch_thread("threadIdx.y", 1)
++        tz = T.launch_thread("threadIdx.z", 1)
++        for i in T.serial(start, stop, step=step):
++            idx = T.cast(i, "int32")
++            T.evaluate(
++                T.call_extern(
++                    "handle",
++                    "consume_window",
++                    T.tvm_access_ptr(T.type_annotation("float32"), A_shared.data, idx * 128 + tx, 1, 1),
++                )
++            )
++            T.evaluate(
++                T.call_extern(
++                    "handle",
++                    "produce_next_window",
++                    T.tvm_access_ptr(
++                        T.type_annotation("float32"),
++                        A_shared.data,
++                        (idx + stride) * 128 + (127 - tx),
++                        1,
++                        2,
++                    ),
++                )
++            )
++
++    lowered = tilelang.transform.ThreadSync("shared")(tvm.IRModule({"main": func}))["main"]
++    loops = collect_nodes(lowered, tirx.For)
++    assert len(loops) == 1
++    assert len(_storage_syncs(loops[0], "shared")) == expected_syncs
++
++
++def test_thread_sync_pointer_access_guarded_skipping_iterations():
++    """Iteration-skipping guards without a top-level loop barrier must retain loop-carried ordering."""
++
++    @T.prim_func(private=True)
++    def func():
++        A_shared = T.alloc_buffer((128,), "float32", scope="shared")
++        tx = T.launch_thread("threadIdx.x", 128)
++        ty = T.launch_thread("threadIdx.y", 1)
++        tz = T.launch_thread("threadIdx.z", 1)
++        for i in T.serial(3):
++            if i % 2 == 0:
++                T.evaluate(
++                    T.call_extern(
++                        "handle",
++                        "consume_even",
++                        T.tvm_access_ptr(T.type_annotation("float32"), A_shared.data, tx, 1, 1),
++                    )
++                )
++                T.evaluate(
++                    T.call_extern(
++                        "handle",
++                        "produce_even",
++                        T.tvm_access_ptr(T.type_annotation("float32"), A_shared.data, 127 - tx, 1, 2),
++                    )
++                )
++
++    lowered = tilelang.transform.ThreadSync("shared")(tvm.IRModule({"main": func}))["main"]
++    loops = collect_nodes(lowered, tirx.For)
++    assert len(loops) == 1
++    guards = collect_nodes(loops[0], tirx.IfThenElse)
++    assert len(guards) == 1
++    all_syncs = _storage_syncs(loops[0], "shared")
++    branch_syncs = _storage_syncs(guards[0], "shared")
++    assert len(all_syncs) == 2
++    assert len(branch_syncs) == 1
++    outer_sync = next(call for call in all_syncs if call not in branch_syncs)
++    _assert_stmt_order(loops[0], _sync_stmt(loops[0], outer_sync), guards[0])
++
++
++def test_thread_sync_pointer_access_multi_distance_and_forward_disjoint():
++    """Multi-distance RAW pointer hazards need a sync, while forward-only disjoint accesses stay sync-free."""
++
++    @T.prim_func(private=True)
++    def multi_distance_hazard():
++        A_shared = T.alloc_buffer((768,), "float32", scope="shared")
++        tx = T.launch_thread("threadIdx.x", 128)
++        ty = T.launch_thread("threadIdx.y", 1)
++        tz = T.launch_thread("threadIdx.z", 1)
++        for i in T.serial(4):
++            T.evaluate(
++                T.call_extern(
++                    "handle",
++                    "consume_window",
++                    T.tvm_access_ptr(T.type_annotation("float32"), A_shared.data, i * 128 + tx, 1, 1),
++                )
++            )
++            T.evaluate(
++                T.call_extern(
++                    "handle",
++                    "produce_dist2_window",
++                    T.tvm_access_ptr(T.type_annotation("float32"), A_shared.data, (i + 2) * 128 + (127 - tx), 1, 2),
++                )
++            )
++
++    @T.prim_func(private=True)
++    def forward_disjoint():
++        A_shared = T.alloc_buffer((1024,), "float32", scope="shared")
++        tx = T.launch_thread("threadIdx.x", 128)
++        ty = T.launch_thread("threadIdx.y", 1)
++        tz = T.launch_thread("threadIdx.z", 1)
++        for i in T.serial(4):
++            T.evaluate(
++                T.call_extern(
++                    "handle",
++                    "write_even",
++                    T.tvm_access_ptr(T.type_annotation("float32"), A_shared.data, (i * 2) * 128 + tx, 1, 2),
++                )
++            )
++            T.evaluate(
++                T.call_extern(
++                    "handle",
++                    "read_odd",
++                    T.tvm_access_ptr(T.type_annotation("float32"), A_shared.data, (i * 2 + 1) * 128 + (127 - tx), 1, 1),
++                )
++            )
++
++    lowered_hazard = tilelang.transform.ThreadSync("shared")(tvm.IRModule({"main": multi_distance_hazard}))["main"]
++    hazard_loop = collect_nodes(lowered_hazard, tirx.For)[0]
++    hazard_syncs = _storage_syncs(hazard_loop, "shared")
++    assert len(hazard_syncs) == 1
++    extern_evals = [
++        node
++        for node in collect_nodes(hazard_loop, tirx.Evaluate)
++        if isinstance(node.value, tirx.Call) and node.value.op.name == "tirx.call_extern"
++    ]
++    _assert_stmt_order(hazard_loop, _sync_stmt(hazard_loop, hazard_syncs[0]), extern_evals[0], extern_evals[1])
++
++    lowered_disjoint = tilelang.transform.ThreadSync("shared")(tvm.IRModule({"main": forward_disjoint}))["main"]
++    assert not _storage_syncs(lowered_disjoint, "shared")
++
++
+ if __name__ == "__main__":
+     tilelang.testing.main()

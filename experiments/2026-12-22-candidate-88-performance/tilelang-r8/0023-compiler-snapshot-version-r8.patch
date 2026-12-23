@@ -1,0 +1,26 @@
+From 7488a5ef901234567890abcdef1234567890abcd Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 19:38:00 +0100
+Subject: [PATCH] Bump v0.1.16 compiler snapshot namespace for ThreadSync #5371
+
+Upstream-base: tile-ai/tilelang@640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1 (v0.1.16)
+Rationale: isolate the r8/candidate-88 TileLang compiler persistent cache
+namespace (with ThreadSync pointer-shift fix #5371) from 1221's snapshot so
+both caches coexist cleanly across nodes.
+Quality: VERSION is the sole source delta; algorithms and numerical contracts
+are unchanged.
+Tests: SM121 GPU release test suite and serving qualification gate.
+Upstream-status: local snapshot namespace patch.
+---
+ VERSION | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/VERSION b/VERSION
+index 228fed09..8f73c12e 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-0.1.16+snapshot.1e7d47837dc5bf181377bfacafa17f873293ffd0
++0.1.16+snapshot.3535ada26855650c2700b4ef74f8e3ba704fc258
+-- 
+2.43.0
