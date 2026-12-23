@@ -3,7 +3,7 @@
   "captured_at": "2026-12-21",
   "vllm": {
     "base_revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
-    "patch_series": "experiments/2026-12-22-candidate-88-performance/vllm-r7/series",
+    "patch_series": "experiments/2026-12-22-candidate-88-performance/vllm-r8/series",
     "verification": "Run build prepare --lock on the published candidate to derive the vLLM patch head and tree before building.",
     "capabilities": [
       "packed-bf16-lm-head",
@@ -178,10 +178,10 @@
       "headless-cancel-remote-read",
       "post-prefill-flush-once-per-prompt"
     ],
-    "patchset_sha256": "5624d8c988ace57e73ebccc084ed5cf8b6638341a13ff38ff5e0c47e0acae204",
-    "patch_count": 49,
-    "patch_head": "2446889830df28a5be49217280bf246a1e03a079",
-    "expected_tree": "62ad76c2b6811f417677d75b3abace29e417e4d5"
+    "patchset_sha256": "0fcc76fcbcc2809514c2200dd98da7e29b6cc273f585ccc5002239ce625ea4c3",
+    "patch_count": 52,
+    "patch_head": "477b60bf4f0570c3dcc5290b031ff3f3b4fa1715",
+    "expected_tree": "f9afc6a7bde761eb1a2235962f56023d96a013aa"
   },
   "nccl": {
     "base_revision": "12df1a11afad322be5a204a2db890161cbf8131d",
@@ -208,9 +208,9 @@
   "deployment_artifacts": {},
   "tilelang": {
     "base_revision": "640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
-    "patch_series": "experiments/2026-12-18-tilelang-prefill/tilelang/series",
-    "patchset_sha256": "d3e7b69311e62eb6dbdef64306b0640fbee87aa40e5dcb3e903d795bf6b6116e",
-    "expected_tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
+    "patch_series": "experiments/2026-12-22-candidate-88-performance/tilelang-r8/series",
+    "patchset_sha256": "03243df372034f2795ed6d9ecb9e15404d12336a82a076f3e4fcba0652ea0dc4",
+    "expected_tree": "77ea965158e0df2ff571063cb1d108482a75c534",
     "submodules": {
       "3rdparty/cutlass": "b2dd65dc864e09688245b316ac46c4a6cd07e15c",
       "3rdparty/tvm": "de131ae4dc0186e9046ff3619289212ee1556937",
@@ -225,17 +225,17 @@
       "3rdparty/tvm/3rdparty/tvm-ffi/3rdparty/libbacktrace": "793921876c981ce49759114d7bb89bb89b2d3a2d"
     },
     "verification": "bin/spark build prepare applies the 21-patch series (SM120/SM121 MMA, prepare/frozen cache, IKET, sync, warp-specialized synchronous mbarrier.arrive fix, packed-FP4 SMEM mxf8f6f4, and snapshot VERSION) to pinned tile-ai/tilelang v0.1.16 (640fdcae3cd9) and checks patch head and tree; image label local.spark-ds41f.tilelang.tree matches",
-    "patch_count": 21,
-    "patch_head": "a68050d3c5ebde2ac4645f637e186323ae8bf781"
+    "patch_count": 23,
+    "patch_head": "0e3aef8a53b96eb7a88bd643ed36e9c5f8e33f68"
   },
   "sparknet": {
     "base_revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
     "verification": "9-patch series applied cleanly over sparknet 6838c9b796f3 (DirectMesh timeout, low-CPU ring4 relay wait, split-gather quarter-arena cap, and sliced RoCE exchange)",
-    "patch_count": 9,
-    "patchset_sha256": "2c0a6c961b459a745f8f7efd54d683ccd7f34262c55ca6a93b56b46b49900454",
-    "patch_head": "499cd9c953f8b2707760f2dfaef614d97f213a94",
-    "expected_tree": "b9729b7a7c7fa95f2df1721d57700b80a6ac10ca",
-    "patch_series": "experiments/2026-12-22-candidate-88-performance/sparknet/series",
+    "patch_count": 11,
+    "patchset_sha256": "0b271e4d1816478882c9af8bc12685c171bfd6844da4e896a2cf2a8fd2f6ae8d",
+    "patch_head": "21413f3b5bc5f6195afe2d5d61bfff504bc9bfd2",
+    "expected_tree": "d3c27c044db814ffab524fef46bcf2bbaf6ceb6d",
+    "patch_series": "experiments/2026-12-23-stability-audit/sparknet/series",
     "tree": "b9729b7a7c7fa95f2df1721d57700b80a6ac10ca"
   }
 }
