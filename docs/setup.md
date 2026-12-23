@@ -632,9 +632,15 @@ refuses to run against a server with a key.
 
 **The key does not close the port.** vLLM checks it only on paths that start
 with `/v1`, `/v2`, `/inference` or `/cohere`. Everything else still answers
-anyone who reaches port 8000, including `/invocations`, which generates text like
-the chat API, and `/tokenize`, `/detokenize` and `/metrics`. On a network you do
-not trust, put a firewall or a reverse proxy that passes only `/v1` in front.
+anyone who reaches port 8000. `/generative_scoring` runs the model, to score
+given answers to a prompt; `/scale_elastic_ep` takes a request to resize the
+engine; `/tokenize`, `/detokenize`, `/health` and `/metrics` do no model work. On
+a network you do not trust, put a firewall or a reverse proxy that passes only
+`/v1` in front.
+
+vLLM's Amazon SageMaker routes, `/invocations` and `/ping`, are not served.
+Images up to `spark-ds41f-1221`, and candidate-88 up to r8c, still serve them:
+there, `/invocations` generates text without the key.
 
 The key is not in a plan, a command line, a log or a benchmark record. Whoever
 may run `docker` on the head can read it from the container.
