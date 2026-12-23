@@ -373,7 +373,7 @@ def test_reasoning_unchanged_with_dsml_closers(tokenizer, case_name: str) -> Non
         assert _calls_of(ns) == [("write_file", {"path": "a.txt", "content": "ok"})]
 
 
-def test_kill_switch_restores_previous_parser_and_fails_fixed(
+def test_the_stock_parser_fails_the_fixed_cases(
     tokenizer, tokenizer_path: str
 ) -> None:
     probe = f"""
@@ -381,6 +381,8 @@ import json, sys
 sys.path.insert(0, {str(Path(__file__).resolve().parents[2])!r})
 import tests.conftest  # noqa: F401
 from vllm.exceptions import GenerationError
+from vllm.parser import deepseek_v41
+deepseek_v41._STRUCTURAL_ACTIVE = False  # the stock engine
 from vllm.tokenizers import get_tokenizer
 from tests.parser.test_deepseek_v41_structural_closers import (
     CASES, UNCHANGED, FIXED, _run_nonstream, _run_stream, _calls_of,
@@ -399,26 +401,24 @@ for k in sorted(UNCHANGED | set(FIXED)):
     out[k] = {{"ns": ns, "s1": s1}}
 print(json.dumps(out))
 """
-    env = dict(os.environ, VLLM_DSV41_STRUCTURAL_DSML="0")
     proc = subprocess.run(
         [sys.executable, "-c", probe],
-        env=env,
         check=True,
         capture_output=True,
         text=True,
     )
     from vllm.exceptions import GenerationError
 
-    kill = json.loads(proc.stdout)
+    stock = json.loads(proc.stdout)
     for k in UNCHANGED:
-        assert kill[k]["ns"] == _run_nonstream(tokenizer, CASES[k])
+        assert stock[k]["ns"] == _run_nonstream(tokenizer, CASES[k])
         if k in TRUNCATION:
             with pytest.raises(GenerationError, match="incomplete DSML parameter"):
                 _run_stream(tokenizer, CASES[k], 1)
         else:
-            assert kill[k]["s1"] == _run_stream(tokenizer, CASES[k], 1)
+            assert stock[k]["s1"] == _run_stream(tokenizer, CASES[k], 1)
     for k, expected in FIXED.items():
-        assert _calls_of(kill[k]["ns"]) != expected, f"instrument check failed on {k}"
+        assert _calls_of(stock[k]["ns"]) != expected, f"instrument check failed on {k}"
 
 
 def _bpe_spelled_ids(tok, text: str) -> list[int]:

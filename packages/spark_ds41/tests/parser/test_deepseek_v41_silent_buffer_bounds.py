@@ -382,8 +382,8 @@ def test_pathological_json_nesting_in_string_false_terminates_at_args_cap():
 
 def test_runaway_valid_json_loop_terminates_at_held_outer_cap():
     # Even a syntactically valid infinite held JSON argument (for example an
-    # object whose duplicate key disables incremental container streaming, or
-    # when VLLM_DSV41_STREAM_JSON_VALUES=0) must still be stopped by the hard
+    # object whose duplicate key disables incremental container streaming)
+    # must still be stopped by the hard
     # outer bound MAX_SILENT_HELD_ARG_CHARS (well below the 900s / ~360k-token
     # incident).
     outer_cap = v41mod.MAX_SILENT_HELD_ARG_CHARS

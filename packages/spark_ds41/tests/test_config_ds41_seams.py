@@ -90,33 +90,12 @@ def test_swa_geometry_defaults_and_capacity_warning(main, swa, expected, warning
         warn.assert_not_called()
 
 
-@pytest.mark.parametrize(
-    "configured,expected",
-    [
-        (None, "auto"),
-        ("tilelang", "tilelang"),
-        ("FLASHINFER-CUTLASS", "flashinfer_cutlass"),
-    ],
-)
-def test_moe_backend_deployment_default(monkeypatch, configured, expected):
-    monkeypatch.delenv("VLLM_DEFAULT_MOE_BACKEND", raising=False)
-    if configured is not None:
-        monkeypatch.setenv("VLLM_DEFAULT_MOE_BACKEND", configured)
-    assert KernelConfig().moe_backend == expected
-
-
-@pytest.mark.parametrize(
-    "backend", ["auto", "tilelang", "flashinfer_cutlass"]
-)
-def test_explicit_moe_backend_overrides_deployment_default(monkeypatch, backend):
-    monkeypatch.setenv("VLLM_DEFAULT_MOE_BACKEND", "flashinfer_cutlass")
-    assert KernelConfig(moe_backend=backend).moe_backend == backend
-
-
-def test_invalid_moe_backend_deployment_default_fails_validation(monkeypatch):
-    monkeypatch.setenv("VLLM_DEFAULT_MOE_BACKEND", "not_a_backend")
+def test_moe_backend_comes_from_the_command_line():
+    assert KernelConfig().moe_backend == "auto"
+    assert KernelConfig(moe_backend="tilelang").moe_backend == "tilelang"
+    assert KernelConfig(moe_backend="FLASHINFER-CUTLASS").moe_backend == "flashinfer_cutlass"
     with pytest.raises(ValidationError, match="moe_backend"):
-        KernelConfig()
+        KernelConfig(moe_backend="not_a_backend")
 
 
 @pytest.mark.parametrize(
@@ -139,16 +118,9 @@ def test_adaptive_verification_allows_all_cudagraph_modes(graph_mode):
     VllmConfig._validate_adaptive_verification(config)
 
 
-@pytest.mark.parametrize(
-    ("value", "expected"), [(None, True), ("0", False), ("1", True)]
-)
-def test_engram_cpu_offload_environment_default(monkeypatch, value, expected):
-    monkeypatch.delenv("VLLM_PLE_CPU_OFFLOAD", raising=False)
-    if value is not None:
-        monkeypatch.setenv("VLLM_PLE_CPU_OFFLOAD", value)
-    assert EngramConfig().cpu_offload is expected
+def test_engram_cpu_offload_default():
+    assert EngramConfig().cpu_offload is True
     assert EngramConfig(cpu_offload=False).cpu_offload is False
-    assert EngramConfig(cpu_offload=True).cpu_offload is True
 
 
 def test_engram_table_memory_and_disk_resident_scales_validation(monkeypatch):

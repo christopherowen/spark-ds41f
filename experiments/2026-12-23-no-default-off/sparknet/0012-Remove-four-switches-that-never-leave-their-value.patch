@@ -1,0 +1,616 @@
+From 7f7f788c7e0f75b2e9b4886c35885a7c0d3a6a5e Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:00:00 +0000
+Subject: [PATCH] Remove four switches that never leave their value
+
+Upstream base: dgx-spark-networking at the pinned revision plus this series.
+Rationale:
+Four variables chose between a used path and one no deployment takes.
+- SPARKNET_ROCE_MESH_ROTATE rotated the posts of a four-path mesh. It measured no
+  benefit on 2026-10-02 and stayed off. The code is deleted.
+- SPARKNET_ROCE_PROXY_RT_PRIO gave the proxy a real-time priority. Nothing sets it. The
+  code is deleted.
+- SPARKNET_ROCE_SLICED_ALLGATHER=0 stopped an all-gather larger than a slot from being
+  sent in pieces. It always is now, so ranks can no longer differ in it.
+- SPARKNET_ROCE_HOST_WAKE duplicated roce_set_host_wake(), which an integration calls
+  when it wakes the proxy itself. Only the call is left.
+The first three are refused by name when set. The peer record keeps its layout: the
+rotation's word is reserved and zero.
+Quality: no change at the values every profile uses.
+Tests: tests/test_oneshot_cpu.py (the simulator under sanitizers) and
+tests/test_direct_mesh.py.
+Upstream status: local, to go into the next SparkNet release.
+---
+ docs/oneshot.md                              |  2 +-
+ docs/provenance.md                           |  9 +-
+ include/sparknet_roce_proxy.h                |  1 -
+ sparknet/integration/vllm/roce_all_reduce.py | 17 ++--
+ sparknet/oneshot/_device.py                  |  4 +-
+ sparknet/oneshot/_proxy.py                   |  1 -
+ sparknet/oneshot/_roce_proxy.c               | 91 ++------------------
+ sparknet/oneshot/runtime.py                  |  3 +
+ tests/gpu/test_direct_mesh_4node.py          |  2 +-
+ tests/oneshot_sim/simulate.c                 | 37 ++------
+ tests/test_direct_mesh.py                    |  1 -
+ tests/test_oneshot_cpu.py                    |  1 -
+ 12 files changed, 34 insertions(+), 135 deletions(-)
+
+diff --git a/docs/oneshot.md b/docs/oneshot.md
+index 602c825..a6ce5d3 100644
+--- a/docs/oneshot.md
++++ b/docs/oneshot.md
+@@ -91,7 +91,7 @@ one map); the GID index still falls back to `NCCL_IB_GID_INDEX`.
+ | `SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES` | dispatch ceiling, at most the registered capacity |
+ | `SPARKNET_ROCE_TIMEOUT_MS` | how long a collective wait may see nothing from a peer before it stops the GPU (default 10,000) |
+ | `SPARKNET_ROCE_CACHE_DIR` | where the proxy `.so` is built (default `<XDG cache>/sparknet/roce`) |
+-| `SPARKNET_ROCE_MESH_ROTATE` | mesh4 only: rotate posting order (measured no benefit; keep 0) |
++| `SPARKNET_ROCE_MESH_ROTATE`, `SPARKNET_ROCE_PROXY_RT_PRIO`, `SPARKNET_ROCE_SLICED_ALLGATHER` | removed and refused: posts do not rotate, the proxy keeps its priority, and an all-gather larger than a slot is always sent in pieces |
+ | `SPARKNET_ROCE_KERNELS` | removed in 0.4.0 and refused: the TileLang kernels are the only family (see Kernels below) |
+ | `SPARKNET_ROCE_TRACE` | `1`: per-op timing trace of the all-reduce, see `sparknet.oneshot.trace` |
+ | `SPARKNET_ROCE_PROXY_CPU` | proxy thread placement: unset or `none` leaves it to the scheduler; a CPU number or comma/range list (e.g. `19` or `5-9,15-19`) pins it to those cores; `big` confines it to the performance-core cluster intersected with `sched_getaffinity` (cores above the midpoint of `cpufreq/cpuinfo_max_freq` or `cpu_capacity`, GB10: the ten Cortex-X925 at 3.9 GHz / capacity 997 to 1024, excluding the ten Cortex-A725 at 2.808 GHz / capacity 718 to 731); `fast`, `auto` or `dedicated` pins it to the highest performance core in `sched_getaffinity` (GB10: CPU 19). `stats()` reports `proxy_cpus` and `proxy_cpu_observed`. Measured on the probe (see below), a candidate for the recipe environment pending a serving benchmark |
+diff --git a/docs/provenance.md b/docs/provenance.md
+index 8db8c80..2f13bb2 100644
+--- a/docs/provenance.md
++++ b/docs/provenance.md
+@@ -37,8 +37,8 @@ ignored keyword `anchor` so both kernel families share one call. 0.4.0 retired
+ the vendored CuTe DSL kernels; the TileLang kernels that replace them were
+ ported from them (same protocol phases and PTX, bit-identical output), so this
+ provenance and its attribution still apply. The C proxy differs from
+-the vendored file only in two comment lines and the `MESH_ROTATE`
+-environment name lookup. Verify with `diff` against the tree named in
++the vendored file only in comment lines and in what later releases removed: the
++rotating posts of a four-path mesh, which measured no benefit. Verify with `diff` against the tree named in
+ `upstreams.lock.json`.
+ 
+ 0.5.0 changes how the source GID is chosen, a setup change, not a protocol
+@@ -51,11 +51,10 @@ queue-pair address vector. The wire layout, the geometry handshake and ABI 10
+ are unchanged (the blob always carried the GID itself).
+ 
+ 0.6.x proxy additions (ABI 10 unchanged): event-driven futex idle parking and
+-poll-busy prefill mode (`SPARKNET_ROCE_HOST_WAKE`, `roce_wake_all`,
++poll-busy prefill mode (`roce_set_host_wake`, `roce_wake_all`,
+ `roce_host_busy_*`, `roce_host_poll_busy_*`), inline payload RDMA writes up to
+ 256 bytes (`ROCE_MAX_INLINE_DATA`), configurable QP timeout
+-(`SPARKNET_ROCE_QP_TIMEOUT`) and optional `SCHED_FIFO` proxy priority
+-(`SPARKNET_ROCE_PROXY_RT_PRIO`), opt-in single-lane small-message doorbell mode
++(`SPARKNET_ROCE_QP_TIMEOUT`), opt-in single-lane small-message doorbell mode
+ (`ROCE_MODE_SINGLE_LANE`), synchronous host collective helper (`roce_host_op`),
+ and standalone C/CUDA headers (`include/sparknet_roce_proxy.h`,
+ `include/sparknet_roce_device.cuh`) plus `make lib`.
+diff --git a/include/sparknet_roce_proxy.h b/include/sparknet_roce_proxy.h
+index 1594ffa..7ccb126 100644
+--- a/include/sparknet_roce_proxy.h
++++ b/include/sparknet_roce_proxy.h
+@@ -42,7 +42,6 @@ typedef enum sparknet_roce_stat_e {
+     SPARKNET_ROCE_STAT_WRITES_COMPLETED = 1,
+     SPARKNET_ROCE_STAT_LAST_SEQ = 2,
+     SPARKNET_ROCE_STAT_N_STRIPES = 3,
+-    SPARKNET_ROCE_STAT_MESH_ROTATE = 4,
+     SPARKNET_ROCE_STAT_PROXY_CPU_COUNT = 5,
+     SPARKNET_ROCE_STAT_PROXY_CPU_OBSERVED_PLUS1 = 6,
+ } sparknet_roce_stat_t;
+diff --git a/sparknet/integration/vllm/roce_all_reduce.py b/sparknet/integration/vllm/roce_all_reduce.py
+index 6f015d6..32c8a23 100644
+--- a/sparknet/integration/vllm/roce_all_reduce.py
++++ b/sparknet/integration/vllm/roce_all_reduce.py
+@@ -175,7 +175,6 @@ class SparknetOneShotAllReduce:
+         return {
+             "SPARKNET_ROCE_DIRECT_MESH_MB": int(os.environ.get("SPARKNET_ROCE_DIRECT_MESH_MB", "").strip() or 0),
+             "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": self._max_collective_bytes(),
+-            "SPARKNET_ROCE_SLICED_ALLGATHER": int(os.environ.get("SPARKNET_ROCE_SLICED_ALLGATHER", "1") != "0"),
+         }
+ 
+     def _exchange_vote(
+@@ -273,26 +272,24 @@ class SparknetOneShotAllReduce:
+     def should_all_gather(self, inp: torch.Tensor, dim: int) -> bool:
+         if self.disabled:
+             return False
+-        sliced = os.environ.get("SPARKNET_ROCE_SLICED_ALLGATHER", "1") != "0"
+         if (
+             self.world_size * inp.numel() * inp.element_size() <= self._max_collective_bytes()
+-            and self._runtime.should_all_gather(inp, dim, sliced=sliced)
++            and self._runtime.should_all_gather(inp, dim, sliced=True)
+         ):
+             return True
+         return self._can_use_direct_mesh(inp)
+ 
+     def all_gather(self, inp: torch.Tensor, dim: int) -> torch.Tensor:
+-        sliced = os.environ.get("SPARKNET_ROCE_SLICED_ALLGATHER", "1") != "0"
+         if (
+             self.world_size * inp.numel() * inp.element_size() <= self._max_collective_bytes()
+-            and self._runtime.should_all_gather(inp, dim, sliced=sliced)
++            and self._runtime.should_all_gather(inp, dim, sliced=True)
+         ):
+             if not self._announced_gather:
+                 self._announced_gather = True
+                 log = logger.info if self.rank == 0 else logger.debug
+                 log("one-shot all-gather is live: first routed shard is %s %s along dim %d; input shard dispatch limit=%d bytes.",
+                     tuple(inp.shape), str(inp.dtype).replace("torch.", ""), dim, self.all_gather_max_bytes)
+-            return self._runtime.all_gather(inp, dim=dim, sliced=sliced)
++            return self._runtime.all_gather(inp, dim=dim, sliced=True)
+         assert self.direct_mesh is not None
+         d = dim if dim >= 0 else inp.ndim + dim
+         if d == 0:
+@@ -403,10 +400,9 @@ class SparknetOneShotAllReduce:
+             return False
+         if inp.is_contiguous():
+             flat = inp.view(-1)
+-            sliced = os.environ.get("SPARKNET_ROCE_SLICED_ALLGATHER", "1") != "0"
+             if (
+                 self.world_size * flat.numel() * flat.element_size() <= self._max_collective_bytes()
+-                and self._runtime.should_all_gather(flat, 0, sliced=sliced)
++                and self._runtime.should_all_gather(flat, 0, sliced=True)
+             ):
+                 return True
+         return self._can_use_direct_mesh(inp)
+@@ -414,12 +410,11 @@ class SparknetOneShotAllReduce:
+     def broadcast(self, inp: torch.Tensor, src: int = 0) -> torch.Tensor:
+         if inp.is_contiguous():
+             flat = inp.view(-1)
+-            sliced = os.environ.get("SPARKNET_ROCE_SLICED_ALLGATHER", "1") != "0"
+             if (
+                 self.world_size * flat.numel() * flat.element_size() <= self._max_collective_bytes()
+-                and self._runtime.should_all_gather(flat, 0, sliced=sliced)
++                and self._runtime.should_all_gather(flat, 0, sliced=True)
+             ):
+-                gathered = self._runtime.all_gather(flat, dim=0, sliced=sliced)
++                gathered = self._runtime.all_gather(flat, dim=0, sliced=True)
+                 if self.rank != src:
+                     flat.copy_(gathered.view(self.world_size, -1)[src])
+                 return inp
+diff --git a/sparknet/oneshot/_device.py b/sparknet/oneshot/_device.py
+index 2df615a..d5d0004 100644
+--- a/sparknet/oneshot/_device.py
++++ b/sparknet/oneshot/_device.py
+@@ -1152,9 +1152,9 @@ def default_single_lane_max_bytes(hca_count: int, ring4: bool = False, world_siz
+     828 bytes on switched 2-stripe topologies with world_size <= 4 (keeping
+     <=828 B single-lane inline across alternating HCAs and splitting 829..1656 B
+     such as 1440 B wqa_wkv into 2x inline writes across both HCAs), and 2048
+-    bytes on ring4 or world_size > 4 when ``SPARKNET_ROCE_MESH_ROTATE`` is off.
++    bytes on ring4 or world_size > 4.
+     """
+-    if int(hca_count) <= 1 or os.getenv("SPARKNET_ROCE_MESH_ROTATE") == "1":
++    if int(hca_count) <= 1:
+         return 0
+     if not ring4 and int(hca_count) > 2:
+         return 0
+diff --git a/sparknet/oneshot/_proxy.py b/sparknet/oneshot/_proxy.py
+index d054a80..cf78a6e 100644
+--- a/sparknet/oneshot/_proxy.py
++++ b/sparknet/oneshot/_proxy.py
+@@ -532,7 +532,6 @@ class Proxy:
+             "writes_completed": int(self._lib.roce_stat(self._ctx, 1)),
+             "last_seq": int(self._lib.roce_stat(self._ctx, 2)),
+             "path_slots": int(self._lib.roce_stat(self._ctx, 3)),
+-            "mesh_rotate": int(self._lib.roce_stat(self._ctx, 4)),
+             # SPARKNET_ROCE_PROXY_CPU: the CPUs the thread may run on (empty = unpinned), and the one it first ran on.
+             "proxy_cpus": self._proxy_cpus(),
+             "proxy_cpu_observed": int(self._lib.roce_stat(self._ctx, 6)) - 1 if self._lib.roce_stat(self._ctx, 6) else None,
+diff --git a/sparknet/oneshot/_roce_proxy.c b/sparknet/oneshot/_roce_proxy.c
+index 6dcc7ba..af4d3eb 100644
+--- a/sparknet/oneshot/_roce_proxy.c
++++ b/sparknet/oneshot/_roce_proxy.c
+@@ -100,7 +100,7 @@
+ // Bit 30 of the doorbell byte count: send/relay over physical lane 0 only
+ // (halving doorbells, CQ completions and flag polls for small payloads).
+ // Direct neighbours write flag_lane 0; ring4 opposite peers write flag_lanes 0
+-// and 1 (CW and CCW halves). Ignored when mesh_rotate is active.
++// and 1 (CW and CCW halves).
+ #define ROCE_MODE_SINGLE_LANE 0x40000000u
+ // Bit 29, with ROCE_MODE_EXCHANGE: the doorbell rings when the first peer's
+ // chunk is staged. The GPU stores seq in control word ROCE_CTRL_SLICE_WORD + p
+@@ -114,10 +114,10 @@
+ // Active decode/prefill steps leave multi-millisecond gaps (vocab, drafter,
+ // prefill chunks, Engram reads); spin for 500 ms across active gaps, then park
+ // cleanly on FUTEX_WAIT_PRIVATE (overridable via SPARKNET_ROCE_IDLE_SPIN_MS).
+-// When host-wake mode is enabled (roce_set_host_wake(1) or
+-// SPARKNET_ROCE_HOST_WAKE=1), the proxy sleeps indefinitely with zero polling
+-// wakeups until roce_wake_all() signals incoming work; otherwise it wakes on a
+-// fallback timeout (default 3 ms, above GB10 LPI-3 residency).
++// When host-wake mode is enabled (roce_set_host_wake(1)), the proxy sleeps
++// indefinitely with zero polling wakeups until roce_wake_all() signals
++// incoming work; otherwise it wakes on a fallback timeout (default 3 ms, above
++// GB10 LPI-3 residency).
+ #define ROCE_IDLE_SPIN_DEFAULT_MS 500ull
+ #define ROCE_IDLE_SPIN_MAX_MS 60000ull
+ #define ROCE_IDLE_DEEP_DEFAULT_US 3000ull
+@@ -127,7 +127,7 @@
+ #define ROCE_MAX_PROXY_SLOTS 64
+ 
+ typedef struct {
+-    uint32_t abi, world, rank, ring4, mesh_rotate;
++    uint32_t abi, world, rank, ring4, reserved;
+     uint64_t slot_bytes;
+     uint64_t region_addr;
+     uint32_t rkey[ROCE_MAX_LOCAL_HCAS];
+@@ -166,7 +166,6 @@ typedef struct roce_ctx_s {
+     int world;
+     int rank;
+     int ring4;
+-    int mesh_rotate;
+     int n_hca;
+     int n_stripes;
+     int traffic_class;
+@@ -499,25 +498,6 @@ static uint8_t configured_qp_timeout(void) {
+     return (uint8_t)val;
+ }
+ 
+-#ifdef __linux__
+-static void apply_proxy_rt_prio(void) {
+-    const char *raw = getenv("SPARKNET_ROCE_PROXY_RT_PRIO");
+-    if (raw == NULL || raw[0] == '\0') {
+-        return;
+-    }
+-    char *end = NULL;
+-    errno = 0;
+-    long prio = strtol(raw, &end, 10);
+-    if (errno != 0 || end == raw || *end != '\0' || prio < 1 || prio > 99) {
+-        return;
+-    }
+-    struct sched_param sp;
+-    memset(&sp, 0, sizeof(sp));
+-    sp.sched_priority = (int)prio;
+-    (void)pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
+-}
+-#endif
+-
+ // Name the proxy thread and apply the requested placement from inside it.
+ static int place_proxy_thread(roce_ctx_t *c) {
+ #ifdef __linux__
+@@ -537,7 +517,6 @@ static int place_proxy_thread(roce_ctx_t *c) {
+             return -1;
+         }
+     }
+-    apply_proxy_rt_prio();
+     int cpu = sched_getcpu();
+     c->proxy_cpu_observed_plus1 = cpu >= 0 ? cpu + 1 : 0;
+ #else
+@@ -1028,16 +1007,6 @@ roce_ctx_t *roce_create(int world, int rank, const char *const *hca_names, int n
+         snprintf(err, err_len, "out of memory");
+         return NULL;
+     }
+-    const char *rotate = getenv("SPARKNET_ROCE_MESH_ROTATE");
+-    if (rotate && strcmp(rotate, "0") && strcmp(rotate, "1")) {
+-        snprintf(err, err_len, "SPARKNET_ROCE_MESH_ROTATE must be 0 or 1");
+-        free(c); return NULL;
+-    }
+-    c->mesh_rotate = rotate && !strcmp(rotate, "1");
+-    if (c->mesh_rotate && n_stripes != 4) {
+-        snprintf(err, err_len, "rotating posts require four mesh paths");
+-        free(c); return NULL;
+-    }
+     c->proxy_cpu_count = resolve_proxy_cpus_claimed(
+         getenv("SPARKNET_ROCE_PROXY_CPU"), c->proxy_cpu_mask,
+         &c->claimed_fast_cpu_plus1, err, err_len);
+@@ -1090,7 +1059,6 @@ int roce_local_blob(roce_ctx_t *c, void *out, uint64_t out_len) {
+     blob.world = c->world;
+     blob.rank = c->rank;
+     blob.ring4 = c->ring4;
+-    blob.mesh_rotate = c->mesh_rotate;
+     blob.slot_bytes = c->slot_bytes;
+     blob.region_addr = (uint64_t)(uintptr_t)c->region;
+     blob.n_hca = (uint8_t)c->n_hca;
+@@ -1173,8 +1141,7 @@ int roce_connect(roce_ctx_t *c, const void *blobs, uint64_t blobs_len) {
+             all[p].rank != (uint32_t)p || all[p].ring4 != (uint32_t)c->ring4 ||
+             all[p].slot_bytes != c->slot_bytes ||
+             all[p].n_hca < 1 || all[p].n_hca > ROCE_MAX_LOCAL_HCAS ||
+-            all[p].n_stripes != c->n_stripes ||
+-            all[p].mesh_rotate != (uint32_t)c->mesh_rotate) {
++            all[p].n_stripes != c->n_stripes) {
+             snprintf(c->err, sizeof(c->err), "rank %d published incompatible transport geometry", p);
+             return -1;
+         }
+@@ -1906,7 +1873,7 @@ static int post_sliced_exchange(roce_ctx_t *c, uint32_t seq, uint32_t nbytes,
+ static int post_op(roce_ctx_t *c, uint32_t seq, uint32_t raw_nbytes) {
+     int exchange = (raw_nbytes & ROCE_MODE_EXCHANGE) != 0;
+     int sliced = (raw_nbytes & ROCE_MODE_SLICED) != 0;
+-    int single_lane = ((raw_nbytes & ROCE_MODE_SINGLE_LANE) != 0) && !c->mesh_rotate;
++    int single_lane = (raw_nbytes & ROCE_MODE_SINGLE_LANE) != 0;
+     uint32_t nbytes = raw_nbytes & ~ROCE_MODE_BITS;
+     size_t required = exchange ? (size_t)c->world * (size_t)nbytes : (size_t)nbytes;
+     if (nbytes == 0 || nbytes % 16 != 0 || required > c->slot_bytes) {
+@@ -1922,24 +1889,6 @@ static int post_op(roce_ctx_t *c, uint32_t seq, uint32_t raw_nbytes) {
+     if (sliced) {
+         if (post_sliced_exchange(c, seq, nbytes, send, single_lane) != 0) return -1;
+         if (c->ring4 == 1) trace_mark(c, seq, TRACE_RELAYED);
+-    } else if (c->mesh_rotate) {
+-        // Equal byte striping is independent of submission order. Give each
+-        // HCA one write before the next round; rotate first HCA and class.
+-        int opposite = (c->rank + 2) % c->world;
+-        int first = (c->rank + (int)(seq & 3u)) % c->n_hca;
+-        for (int round = 0; round < 2; round++) {
+-            int want_opposite = (round + (int)(seq & 1u)) % 2;
+-            for (int offset = 0; offset < c->n_hca; offset++) {
+-                int h = (first + offset) % c->n_hca;
+-                for (int p = 0; p < c->world; p++) {
+-                    if (p == c->rank || ((p == opposite) != want_opposite)) continue;
+-                    uint8_t *peer_send = send + (exchange ? (size_t)p * nbytes : 0);
+-                    for (int lane = 0; lane < peer_width(c->world, c->rank, p, c->n_stripes); lane++)
+-                        if (c->route_hca[p][lane] == h &&
+-                            post_path(c, seq, nbytes, c->rank, p, peer_send, lane) != 0) return -1;
+-                }
+-            }
+-        }
+     } else {
+         int active_stripes = single_lane ? 1 : c->n_stripes;
+         int exchange_chained_direct = 0;
+@@ -2180,7 +2129,6 @@ static _Alignas(64) atomic_int g_host_poll_busy;
+ static atomic_int g_parked_in_use[ROCE_MAX_PROXY_SLOTS];
+ static atomic_int g_parked_hi;
+ static atomic_int g_host_wake;
+-static atomic_int g_host_wake_env_checked;
+ 
+ static inline void futex_wait_private(atomic_uint *addr, uint32_t expected,
+                                       const struct timespec *timeout) {
+@@ -2239,16 +2187,6 @@ static void wake_parked_slot(int slot) {
+     }
+ }
+ 
+-static void init_host_wake_env(void) {
+-    if (!atomic_load_explicit(&g_host_wake_env_checked, memory_order_acquire)) {
+-        const char *raw = getenv("SPARKNET_ROCE_HOST_WAKE");
+-        if (raw != NULL && raw[0] == '1' && raw[1] == '\0') {
+-            atomic_store_explicit(&g_host_wake, 1, memory_order_release);
+-        }
+-        atomic_store_explicit(&g_host_wake_env_checked, 1, memory_order_release);
+-    }
+-}
+-
+ void roce_wake_all(void) {
+     // Increment the monotonic wake epoch with seq_cst before inspecting
+     // g_parked_count. Pairs with each proxy publishing parked=1 and
+@@ -2268,7 +2206,6 @@ void roce_wake_all(void) {
+ }
+ 
+ void roce_set_host_wake(int enabled) {
+-    atomic_store_explicit(&g_host_wake_env_checked, 1, memory_order_release);
+     int prev = atomic_exchange_explicit(&g_host_wake, enabled ? 1 : 0, memory_order_seq_cst);
+     if (prev && !enabled) {
+         // Wake any proxy parked indefinitely so it switches to timed fallback.
+@@ -2277,7 +2214,6 @@ void roce_set_host_wake(int enabled) {
+ }
+ 
+ int roce_get_host_wake(void) {
+-    init_host_wake_env();
+     return atomic_load_explicit(&g_host_wake, memory_order_acquire);
+ }
+ 
+@@ -2408,7 +2344,6 @@ static void *proxy_main(void *arg) {
+     uint64_t idle_since_ns = 0;
+     const uint64_t max_sleep_us = configured_idle_sleep_us();
+     const uint64_t idle_spin_ns = configured_idle_spin_ns();
+-    init_host_wake_env();
+     atomic_uint *parked = (c->parked_slot >= 0) ? &g_parked_words[c->parked_slot] : NULL;
+     uint64_t seen_wake_epoch = atomic_load_explicit(&g_wake_epoch, memory_order_acquire);
+     while (atomic_load_explicit(&c->running, memory_order_relaxed)) {
+@@ -2594,7 +2529,7 @@ int roce_host_op(roce_ctx_t *c, uint32_t seq, uint32_t raw_nbytes, uint64_t time
+     if (c == NULL || !atomic_load_explicit(&c->running, memory_order_acquire)) {
+         return -1;
+     }
+-    int single_lane = ((raw_nbytes & ROCE_MODE_SINGLE_LANE) != 0) && !c->mesh_rotate;
++    int single_lane = (raw_nbytes & ROCE_MODE_SINGLE_LANE) != 0;
+     uint32_t slot = seq & 1u;
+     volatile uint32_t *ctrl = (volatile uint32_t *)(c->region + c->ctrl_off);
+     if (timeout_us > 0) {
+@@ -2668,8 +2603,6 @@ uint64_t roce_stat(roce_ctx_t *c, int which) {
+         return c->last_seq;
+     case 3:
+         return c->n_stripes;
+-    case 4:
+-        return c->mesh_rotate;
+     case 5:
+         return (uint64_t)c->proxy_cpu_count;
+     case 6:
+@@ -3391,7 +3324,6 @@ static int p2p_place_proxy_thread(roce_p2p_ctx_t *c) {
+             return -1;
+         }
+     }
+-    apply_proxy_rt_prio();
+     int cpu = sched_getcpu();
+     c->proxy_cpu_observed_plus1 = cpu >= 0 ? cpu + 1 : 0;
+ #else
+@@ -3430,7 +3362,6 @@ static void *p2p_proxy_main(void *arg) {
+     uint64_t idle_since_ns = 0;
+     const uint64_t max_sleep_us = configured_idle_sleep_us();
+     const uint64_t idle_spin_ns = configured_idle_spin_ns();
+-    init_host_wake_env();
+     atomic_uint *parked = (c->parked_slot >= 0) ? &g_parked_words[c->parked_slot] : NULL;
+     uint64_t seen_wake_epoch = atomic_load_explicit(&g_wake_epoch, memory_order_acquire);
+     while (atomic_load_explicit(&c->running, memory_order_relaxed)) {
+@@ -4276,7 +4207,6 @@ static int mesh_place_relay_thread(roce_mesh_t *m) {
+         int obs = sched_getcpu();
+         if (obs >= 0) m->proxy_cpu_observed_plus1 = obs + 1;
+     }
+-    apply_proxy_rt_prio();
+ #else
+     (void)m;
+ #endif
+@@ -4314,7 +4244,6 @@ static void *mesh_relay_main(void *arg) {
+     uint64_t idle_spin_ns = configured_idle_spin_ns();
+     if (60ull * 1000000ull > idle_spin_ns) idle_spin_ns = 60ull * 1000000ull;
+     uint64_t max_sleep_us = configured_idle_sleep_us();
+-    init_host_wake_env();
+     uint64_t seen_wake_epoch = atomic_load_explicit(&m->mesh_wake_epoch, memory_order_acquire);
+     uint64_t idle_since_ns = 0u;
+     uint32_t idle_iters = 0u;
+@@ -5710,7 +5639,6 @@ static int mesh_place_worker_thread(roce_mesh_t *m) {
+             return -1;
+         }
+     }
+-    apply_proxy_rt_prio();
+ #else
+     (void)m;
+ #endif
+@@ -5760,7 +5688,6 @@ static void *mesh_worker_main(void *arg) {
+     uint64_t idle_spin_ns = configured_idle_spin_ns();
+     if (ROCE_MESH_PREFILL_SPIN_NS > idle_spin_ns) idle_spin_ns = ROCE_MESH_PREFILL_SPIN_NS;
+     uint64_t max_sleep_us = configured_idle_sleep_us();
+-    init_host_wake_env();
+     uint64_t seen_wake_epoch = atomic_load_explicit(&m->mesh_wake_epoch, memory_order_acquire);
+     uint64_t idle_since_ns = 0u;
+     uint32_t idle_iters = 0u;
+diff --git a/sparknet/oneshot/runtime.py b/sparknet/oneshot/runtime.py
+index b39213f..cb5654b 100644
+--- a/sparknet/oneshot/runtime.py
++++ b/sparknet/oneshot/runtime.py
+@@ -89,6 +89,9 @@ REMOVED_SETTINGS = {
+     "milliseconds: set SPARKNET_ROCE_TIMEOUT_MS instead",
+     "SPARKNET_ROCE_GID_INDEX": "a fixed slot stops matching when a link flaps under live RDMA; sparknet 0.5.0 "
+     "finds each HCA's IPv4 RoCE v2 GID in its SPARKNET_ROCE_SUBNETS network: unset it",
++    "SPARKNET_ROCE_MESH_ROTATE": "rotating the posts of a four-path mesh measured no benefit and is gone: unset it",
++    "SPARKNET_ROCE_PROXY_RT_PRIO": "the proxy keeps the scheduler's priority; place it with SPARKNET_ROCE_PROXY_CPU",
++    "SPARKNET_ROCE_SLICED_ALLGATHER": "an all-gather larger than a slot is always sent in pieces: unset it",
+ }
+ MAX_LOCAL_HCAS = 4
+ MAX_STRIPES = 2
+diff --git a/tests/gpu/test_direct_mesh_4node.py b/tests/gpu/test_direct_mesh_4node.py
+index f52e346..9fc5683 100644
+--- a/tests/gpu/test_direct_mesh_4node.py
++++ b/tests/gpu/test_direct_mesh_4node.py
+@@ -12,7 +12,7 @@ Tests:
+      - x_q + scales + routes: (4048, 5120) u8 + (4048, 160) u8 + (4048, 6) i32/f32
+      - Banded MoE exchange (B=4): 10.36 MB/peer
+      - Full MoE exchange (B=1): 41.45 MB/peer
+-  5. Idle futex wakeup verification: sleeps 2 s with SPARKNET_ROCE_HOST_WAKE=1 and
++  5. Idle futex wakeup verification: sleeps 2 s with host wake on and
+      checks voluntary context switches of sparknet-mesh / sparknet-relay threads.
+ """
+ 
+diff --git a/tests/oneshot_sim/simulate.c b/tests/oneshot_sim/simulate.c
+index eedb012..1fa73cb 100644
+--- a/tests/oneshot_sim/simulate.c
++++ b/tests/oneshot_sim/simulate.c
+@@ -23,7 +23,7 @@ static roce_p2p_ctx_t *p2p_ranks[4];
+ static roce_mesh_t *mesh_ranks[4];
+ static uint32_t rng = 1;
+ static unsigned random_u32(void) { rng ^= rng << 13; rng ^= rng >> 17; return rng ^= rng << 5; }
+-static int world, ring4, stripes, rotate, exchange_mode, single_lane_mode, sliced_mode, p2p_mode, mesh_mode;
++static int world, ring4, stripes, exchange_mode, single_lane_mode, sliced_mode, p2p_mode, mesh_mode;
+ static uint64_t messages, sliced_chunks, inline_payloads, cutthrough_progress_writes, cutthrough_relay_chunks;
+ static size_t sim_slot_bytes = 4096;
+ static unsigned posted_in_round[4];
+@@ -118,23 +118,7 @@ int ibv_post_send(struct ibv_qp *qp, struct ibv_send_wr *wr, struct ibv_send_wr
+         return 0;
+     }
+     if (ring4 == 1) assert((qp->source + 2) % 4 != qp->dest);
+-    if (rotate) {
+-        struct ibv_send_wr *last = wr;
+-        while (last->next) last = last->next;
+-        uint32_t seq;
+-        memcpy(&seq, (void *)(uintptr_t)last->sg_list->addr, sizeof(seq));
+-        int r = qp->source;
+-        if (!posted_in_round[r] || posted_seq[r] != seq) {
+-            assert(!posted_in_round[r] || posted_in_round[r] == 8);
+-            posted_seq[r] = seq; posted_in_round[r] = 0;
+-        }
+-        unsigned ordinal = posted_in_round[r]++;
+-        assert(ordinal < 8);
+-        if (!sliced_mode) {  // a sliced exchange posts in the order the chunks are staged
+-            assert(qp->hca == (r + (int)(seq & 3u) + (int)(ordinal % 4)) % 4);
+-            assert((qp->dest == (r+2)%4) == ((ordinal / 4 + (seq & 1u)) % 2));
+-        }
+-    } else if (ring4 == 0 && !single_lane_mode) {
++    if (ring4 == 0 && !single_lane_mode) {
+         struct ibv_send_wr *last = wr;
+         while (last->next) last = last->next;
+         uint32_t seq;
+@@ -287,7 +271,7 @@ static uint32_t *flag(roce_ctx_t *c, int src, uint32_t seq, int lane) {
+     return (uint32_t *)(c->region + c->flag_off + (((size_t)src * 2 + (seq & 1)) * flag_lanes(c) + lane) * ROCE_FLAG_STRIDE);
+ }
+ static int receive_lanes(int rank, int peer) {
+-    if (single_lane_mode && !rotate) {
++    if (single_lane_mode) {
+         return (ring4 == 1 && peer == (rank + 2) % world) ? 2 : 1;
+     }
+     if (ring4 == 1 && peer == (rank + 2) % world) return 2 * stripes;
+@@ -310,7 +294,7 @@ static void setup(uint32_t seed) {
+     assert(!roce_layout(world, sim_slot_bytes, layout));
+     for (int r = 0; r < world; r++) {
+         roce_ctx_t *c = ranks[r] = calloc(1, sizeof(*c));
+-        c->world = world; c->rank = r; c->ring4 = ring4; c->n_stripes = stripes; c->mesh_rotate = rotate; c->n_hca = stripes == 4 ? 4 : 2 * stripes;
++        c->world = world; c->rank = r; c->ring4 = ring4; c->n_stripes = stripes; c->n_hca = stripes == 4 ? 4 : 2 * stripes;
+         c->slot_bytes=sim_slot_bytes; c->region_bytes=layout[4]; c->region=calloc(1, layout[4]);
+         c->recv_off=layout[0]; c->flag_off=layout[1]; c->send_off=layout[2]; c->ctrl_off=layout[3];
+         memset(c->route_hca, 255, sizeof(c->route_hca));
+@@ -351,9 +335,6 @@ static void setup(uint32_t seed) {
+     blobs[2].ring4 ^= 1;
+     assert(roce_connect(ranks[0],blobs,sizeof(blobs))==-1);
+     blobs[2].ring4 ^= 1;
+-    blobs[2].mesh_rotate ^= 1;
+-    assert(roce_connect(ranks[0],blobs,sizeof(blobs))==-1);
+-    blobs[2].mesh_rotate ^= 1;
+     for(int r=0;r<world;r++) assert(!roce_connect(ranks[r],blobs,sizeof(blobs)));
+ }
+ static void cleanup(void) {
+@@ -439,7 +420,7 @@ static void run(unsigned count, uint32_t seed) {
+             assert((lane0 > lane1 ? lane0 - lane1 : lane1 - lane0) <= (uint64_t)(world - 1) * 16);
+         }
+     }
+-    if (single_lane_mode && stripes == 2 && !rotate) {
++    if (single_lane_mode && stripes == 2) {
+         for (int r = 0; r < world; r++) {
+             assert(ranks[r]->hca[1].bytes_posted == 0);
+             if (ranks[r]->n_hca > 3) assert(ranks[r]->hca[3].bytes_posted == 0);
+@@ -681,7 +662,7 @@ static void placement(void) {
+             }
+         }
+     }
+-    world = 3; ring4 = 0; stripes = 1; rotate = 0;
++    world = 3; ring4 = 0; stripes = 1;
+     setup(0);
+     mask_set(ranks[0]->proxy_cpu_mask, 0);
+     ranks[0]->proxy_cpu_count = 1;
+@@ -923,7 +904,7 @@ static void *host_op_worker(void *arg) {
+ }
+ 
+ static void host_op_ring4_test(void) {
+-    world = 4; ring4 = 1; stripes = 2; rotate = 0; exchange_mode = 1; single_lane_mode = 0;
++    world = 4; ring4 = 1; stripes = 2; exchange_mode = 1; single_lane_mode = 0;
+     setup(0);
+     roce_set_host_wake(1);
+     roce_host_poll_busy_enter();
+@@ -1017,7 +998,7 @@ static void *cutthrough_worker(void *arg) {
+ }
+ 
+ static void cutthrough_ring4_test(uint32_t seed) {
+-    world = 4; ring4 = 1; stripes = 2; rotate = 0; exchange_mode = 1; single_lane_mode = 0;
++    world = 4; ring4 = 1; stripes = 2; exchange_mode = 1; single_lane_mode = 0;
+     sim_slot_bytes = 2u * 1024u * 1024u;
+     setup(seed);
+     for (int r = 0; r < world; r++) {
+@@ -1739,8 +1720,6 @@ int main(void) {
+     }
+     stripes=4;world=4;ring4=2;run(3000,0);run(1000,UINT32_MAX-100);
+     exchange_mode=1;run(500,0);exchange_mode=0;run_sliced(500);
+-    rotate=1;run(3000,0);run(1000,UINT32_MAX-100);
+-    exchange_mode=1;run(500,0);exchange_mode=0;run_sliced(500);rotate=0;
+     for(stripes=1;stripes<=2;stripes++) {
+         world=2;p2p_run(500,0);p2p_run(200,UINT32_MAX-100);
+         world=4;p2p_run(200,0);p2p_run(100,UINT32_MAX-100);
+diff --git a/tests/test_direct_mesh.py b/tests/test_direct_mesh.py
+index 2226445..1f47ab9 100644
+--- a/tests/test_direct_mesh.py
++++ b/tests/test_direct_mesh.py
+@@ -86,7 +86,6 @@ class DirectMeshExportTest(unittest.TestCase):
+         for name, value in {
+             "SPARKNET_ROCE_DIRECT_MESH_MB": "64",
+             "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "32MB",
+-            "SPARKNET_ROCE_SLICED_ALLGATHER": "0",
+         }.items():
+             self.assertIn(f"{name} differs across ranks", verdict(**{name: value}) or "")
+         with self.assertRaises(ValueError):
+diff --git a/tests/test_oneshot_cpu.py b/tests/test_oneshot_cpu.py
+index 1a3df38..835fbb5 100644
+--- a/tests/test_oneshot_cpu.py
++++ b/tests/test_oneshot_cpu.py
+@@ -62,7 +62,6 @@ class ProxySimulatorTest(unittest.TestCase):
+         proxy_py = (ROCE / "_proxy.py").read_text()
+         self.assertIn("lib.roce_abi_version() != 10", proxy_py)
+         self.assertIn("lib.roce_p2p_abi_version() != 1", proxy_py)
+-        self.assertIn('getenv("SPARKNET_ROCE_MESH_ROTATE")', source)
+         self.assertIn('getenv("SPARKNET_ROCE_PROXY_CPU")', source)
+         self.assertIn('getenv("SPARKNET_ROCE_PP_PROXY_CPU")', source)
+         self.assertNotIn("b12x.", (ROCE / "runtime.py").read_text())
+-- 
+2.54.0 (Apple Git-157)
+
