@@ -75,6 +75,14 @@ typedef struct __attribute__((packed)) {
     uint8_t reserved[16];
 } kv_slab_trailer_t;
 
+typedef struct kv_done {
+    int64_t job_id;
+    bool success;
+    uint64_t bytes;
+    uint64_t elapsed_ns;
+    struct kv_done *next;
+} kv_done_t;
+
 typedef struct kv_job {
     int64_t job_id;
     bool is_store;
@@ -93,16 +101,11 @@ typedef struct kv_job {
     cudaEvent_t ready_event;
     bool has_ready_event;
     uint64_t start_ns;
+    /* The job's completion record, allocated when it is accepted: a job that ran always
+     * reports, so a caller never waits for one that finished without a trace. */
+    kv_done_t *done;
     struct kv_job *next;
 } kv_job_t;
-
-typedef struct kv_done {
-    int64_t job_id;
-    bool success;
-    uint64_t bytes;
-    uint64_t elapsed_ns;
-    struct kv_done *next;
-} kv_done_t;
 
 /* Tracking record for a bounce slab whose GPU copy (H2D or D2H) is in flight. */
 typedef struct {
@@ -357,6 +360,7 @@ static void free_job(kv_job_t *job) {
     free(job->slot_ids);
     free(job->generations);
     free(job->key_hashes);
+    free(job->done);
     free(job);
 }
 
@@ -1317,25 +1321,22 @@ static void *worker_thread_main(void *arg) {
                            : execute_load_job(eng, job, &xfer_bytes));
         uint64_t elapsed_ns = monotonic_ns() - job->start_ns;
 
-        kv_done_t *done = calloc(1, sizeof(*done));
-        if (done != NULL) {
-            done->job_id = job->job_id;
-            done->success = ok;
-            done->bytes = xfer_bytes;
-            done->elapsed_ns = elapsed_ns;
-        }
+        kv_done_t *done = job->done;
+        job->done = NULL;
+        done->job_id = job->job_id;
+        done->success = ok;
+        done->bytes = xfer_bytes;
+        done->elapsed_ns = elapsed_ns;
         free_job(job);
 
         pthread_mutex_lock(&eng->mu);
         eng->has_active_job = false;
-        if (done != NULL) {
-            if (eng->done_tail) {
-                eng->done_tail->next = done;
-            } else {
-                eng->done_head = done;
-            }
-            eng->done_tail = done;
+        if (eng->done_tail) {
+            eng->done_tail->next = done;
+        } else {
+            eng->done_head = done;
         }
+        eng->done_tail = done;
         if (eng->inflight_jobs > 0) {
             eng->inflight_jobs--;
         }
@@ -1686,7 +1687,9 @@ static PyObject *py_submit_job(PyObject *self, PyObject *args) {
     }
 
     kv_job_t *job = calloc(1, sizeof(*job));
-    if (!job) {
+    if (job) job->done = calloc(1, sizeof(*job->done));
+    if (!job || !job->done) {
+        free_job(job);
         PyBuffer_Release(&ptrs_buf);
         PyBuffer_Release(&sizes_buf);
         PyBuffer_Release(&slots_buf);
