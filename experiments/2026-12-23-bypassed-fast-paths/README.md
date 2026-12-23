@@ -36,3 +36,16 @@ The step stays on the full path when:
 
 **Measure:** the new tests, then 32 streams with one in eight using `top_p`, two boots each, step time and output hashes.
 **Pass:** the tests pass, streams without controls keep their output, and mixed steps are faster. The first estimate for three and four nodes was 1.5 to 2.5 ms per mixed step.
+
+## 3. Split prefill from 205 tokens
+
+**Variable:** `SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES`, 4 MiB to 2 MiB, on every networked shape except `tp8-switched`. The one-shot cutoff follows it down to 2 MiB; on `tp5` to `tp7-switched` it stays at 1 MiB.
+
+Prefill splits its rows across the nodes only above the size of the all-reduce buffer. A 2 MiB buffer holds 204 rows and a 4 MiB one holds 409, so prompts of 205 to 409 tokens now run in full on every node. The 4 MiB size was set for 64 streams; these shapes serve 32 or fewer, whose verification steps need at most 192 rows.
+
+- **Cost:** a step of 205 to 217 rows, which only copy drafts can reach, no longer has a CUDA graph.
+- **Left alone:** `tp8-switched` keeps 4 MiB until candidate-88 drops its eight-node attention kernel. A profile for 64 streams must also keep 4 MiB.
+- **Earlier evidence:** `2026-09-28-prefill-sp-always` measured 1.3 to 1.4% faster first tokens at 251 and 478 tokens on three nodes. That was an older build.
+
+**Measure:** time to first token at 210, 256, 320 and 400 tokens, then 32 streams with copy drafts, two boots each.
+**Pass:** first tokens are faster at all four lengths and 32 streams are level.
