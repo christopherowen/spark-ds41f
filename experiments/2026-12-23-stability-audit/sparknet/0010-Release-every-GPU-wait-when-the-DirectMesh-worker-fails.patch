@@ -1,0 +1,140 @@
+From 508c21cefd14ffacc50d43260bed3b2f93669d43 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Release every GPU wait when the DirectMesh worker fails
+
+Upstream base: 6838c9b796f3ad38044fdf71eb7baf6b8021b04f (v0.9.4) plus 0001-0009.
+Rationale:
+When an operation fails, the DirectMesh worker marked that operation done and
+exited. Up to 15 more can be queued, and the GPU's waits for those never
+returned: the step hung, so the host never reached the check that reports the
+failure. The worker now moves the done word of every slot past any sequence that
+can be queued. The waits compare a signed 64-bit difference, so UINT64_MAX would
+not release them. A worker that cannot be placed on its CPU releases them too.
+Quality: no change while nothing fails. After a failure the released steps have
+wrong sums, and the host raises before any output of theirs leaves the worker.
+Tests: tests/oneshot_sim queues 16 operations, fails the first, and expects all
+16 waits to end by the driver's comparison. The previous code times out there.
+Upstream status: local.
+---
+ sparknet/oneshot/_roce_proxy.c | 26 ++++++++++++++++++++------
+ tests/oneshot_sim/simulate.c   | 31 ++++++++++++++++++++++++++++++-
+ tests/test_oneshot_cpu.py      |  1 +
+ 3 files changed, 51 insertions(+), 7 deletions(-)
+
+diff --git a/sparknet/oneshot/_roce_proxy.c b/sparknet/oneshot/_roce_proxy.c
+index 1c514e1..6dcc7ba 100644
+--- a/sparknet/oneshot/_roce_proxy.c
++++ b/sparknet/oneshot/_roce_proxy.c
+@@ -5733,13 +5733,30 @@ static void mesh_ensure_worker_affinity(roce_mesh_t *m) {
+ #endif
+ }
+ 
++/* The worker is about to exit on a failure, and nothing else writes the done words: let
++ * go of every GPU wait on them, the failed operation's and those queued behind it, or
++ * the GPU would stay blocked and the host with it. The host reads ``failed`` after the
++ * step's GPU work and raises, so no output of the released steps is used.
++ *
++ * The driver's >= is a signed 64-bit difference, so UINT64_MAX would count as below
++ * every sequence. Half of the positive range above the failed one is past any that can
++ * be queued. */
++static void mesh_release_waits(roce_mesh_t *m, uint64_t seq) {
++    atomic_store_explicit(&m->failed, 1, memory_order_release);
++    for (uint32_t slot = 0; slot < ROCE_MESH_OP_RING_CAP; slot++) {
++        _Atomic uint64_t *done = (_Atomic uint64_t *)((uint8_t *)m->slab_ptr +
++                                                      roce_mesh_worker_done_off(m->worker_ctrl_off, slot));
++        atomic_store_explicit(done, seq + (1ull << 62), memory_order_release);
++    }
++}
++
+ static void *mesh_worker_main(void *arg) {
+     roce_mesh_t *m = (roce_mesh_t *)arg;
++    uint64_t next_seq = 1u;
+     if (mesh_place_worker_thread(m) != 0) {
+-        atomic_store_explicit(&m->failed, 1, memory_order_release);
++        mesh_release_waits(m, next_seq);
+         return NULL;
+     }
+-    uint64_t next_seq = 1u;
+     uint64_t idle_spin_ns = configured_idle_spin_ns();
+     if (ROCE_MESH_PREFILL_SPIN_NS > idle_spin_ns) idle_spin_ns = ROCE_MESH_PREFILL_SPIN_NS;
+     uint64_t max_sleep_us = configured_idle_sleep_us();
+@@ -5782,10 +5799,7 @@ static void *mesh_worker_main(void *arg) {
+                 fprintf(stderr, "[sparknet-mesh rank=%d] op=%d seq=%llu failed: %s\n",
+                         m->rank, op.op_kind, (unsigned long long)next_seq, m->err);
+                 fflush(stderr);
+-                atomic_store_explicit(&m->failed, 1, memory_order_release);
+-                _Atomic uint64_t *done = (_Atomic uint64_t *)((uint8_t *)m->slab_ptr +
+-                                                              roce_mesh_worker_done_off(m->worker_ctrl_off, slot));
+-                atomic_store_explicit(done, next_seq, memory_order_release);
++                mesh_release_waits(m, next_seq);
+                 atomic_store_explicit(&m->worker_done_seq, next_seq, memory_order_release);
+                 return NULL;
+             }
+diff --git a/tests/oneshot_sim/simulate.c b/tests/oneshot_sim/simulate.c
+index cfa314c..eedb012 100644
+--- a/tests/oneshot_sim/simulate.c
++++ b/tests/oneshot_sim/simulate.c
+@@ -1695,6 +1695,34 @@ static void mesh_late_rank_relay_test(int late_rank, int late_ms, int host_wake)
+     mesh_mode = 0;
+ }
+ 
++/* An operation that fails ends the worker. The GPU waits of the operations queued behind
++ * it must come back too, by the driver's own comparison: value - wanted >= 0, signed. */
++static void mesh_worker_failure_test(void) {
++    enum { SLAB = 1 << 20, CTRL = 1 << 16, QUEUED = ROCE_MESH_OP_RING_CAP };
++    roce_mesh_t *m = calloc(1, sizeof(*m));
++    m->slab_ptr = aligned_alloc(4096, SLAB);
++    m->slab_bytes = SLAB;
++    m->world = 2;
++    assert(roce_mesh_worker_start(m, CTRL, 1000) == 0);
++    roce_mesh_seg_t outside = {.send_off = 2 * SLAB, .nbytes = 64, .stride = 64};
++    uint32_t slot[QUEUED];
++    uint64_t seq[QUEUED];
++    for (int i = 0; i < QUEUED; i++)
++        assert(roce_mesh_worker_enqueue(m, ROCE_MESH_OP_ALLTOALL, &outside, 1, &slot[i], &seq[i]) == 0);
++    /* The GPU rings the first operation's doorbell only; it blocks there. */
++    atomic_store((_Atomic uint64_t *)((uint8_t *)m->slab_ptr + roce_mesh_worker_doorbell_off(CTRL, slot[0])), seq[0]);
++    uint64_t deadline = idle_now_ns() + 2000000000ull;
++    for (int i = 0; i < QUEUED; i++) {
++        _Atomic uint64_t *done = (_Atomic uint64_t *)((uint8_t *)m->slab_ptr + roce_mesh_worker_done_off(CTRL, slot[i]));
++        while ((int64_t)(atomic_load(done) - seq[i]) < 0) assert(idle_now_ns() < deadline);
++    }
++    assert(atomic_load(&m->failed) && !roce_mesh_worker_active(m));
++    assert(roce_mesh_worker_enqueue(m, ROCE_MESH_OP_ALLTOALL, &outside, 1, &slot[0], &seq[0]) != 0);
++    roce_mesh_worker_stop(m);
++    free(m->slab_ptr);
++    free(m);
++}
++
+ int main(void) {
+     for(stripes=1;stripes<=2;stripes++) {
+         world=3;ring4=0;run(1000,0);
+@@ -1729,10 +1757,11 @@ int main(void) {
+     mesh_late_rank_relay_test(3, 900, 1);
+     mesh_idle_relay_cpu_test(1);
+     mesh_idle_relay_cpu_test(0);
++    mesh_worker_failure_test();
+     placement();
+     gid_selection();
+     assert(inline_payloads > 0);
+-    printf("PASS: direct3/ring4/mesh4, 1/2/4 paths, single-lane+inline(%llu), cutthrough(%llu/%llu), host-op+futex, broadcast+exchange, sliced exchange(%llu), p2p credit ring, bidirectional byte balance, independent directions, no duplicate packs, wrap, delayed DMA, stop/errors, thread placement, GID selection by address (%llu writes)\n", (unsigned long long)inline_payloads, (unsigned long long)cutthrough_progress_writes, (unsigned long long)cutthrough_relay_chunks, (unsigned long long)sliced_chunks, (unsigned long long)messages);
++    printf("PASS: direct3/ring4/mesh4, 1/2/4 paths, single-lane+inline(%llu), cutthrough(%llu/%llu), host-op+futex, broadcast+exchange, sliced exchange(%llu), p2p credit ring, mesh worker failure, bidirectional byte balance, independent directions, no duplicate packs, wrap, delayed DMA, stop/errors, thread placement, GID selection by address (%llu writes)\n", (unsigned long long)inline_payloads, (unsigned long long)cutthrough_progress_writes, (unsigned long long)cutthrough_relay_chunks, (unsigned long long)sliced_chunks, (unsigned long long)messages);
+ }
+ 
+ /* Setup/teardown stubs. Contexts are supplied by setup; no fake successful NIC discovery. */
+diff --git a/tests/test_oneshot_cpu.py b/tests/test_oneshot_cpu.py
+index 5163e65..1a3df38 100644
+--- a/tests/test_oneshot_cpu.py
++++ b/tests/test_oneshot_cpu.py
+@@ -47,6 +47,7 @@ class ProxySimulatorTest(unittest.TestCase):
+             self.assertIn("PASS: direct3/ring4/mesh4", run.stdout)
+             self.assertIn("sliced exchange(", run.stdout)
+             self.assertIn("p2p credit ring", run.stdout)
++            self.assertIn("mesh worker failure", run.stdout)
+             self.assertIn("thread placement", run.stdout)
+             self.assertIn("GID selection by address", run.stdout)
+ 
+-- 
+2.50.1
+

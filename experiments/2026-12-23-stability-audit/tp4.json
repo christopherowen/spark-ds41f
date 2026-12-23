@@ -1,0 +1,16 @@
+{
+  "notes": "candidate-88 r7 with the fixes of the 2026-12-23 stability audit.",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp4.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-23-stability-audit/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-stability-audit-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "f15fb7444594cbb52843553bbd9e1c0e6363c53af49aab871aba1c9216ede6d7",
+        "local.spark-ds41f.sparknet.tree": "f4fabd30494a33602f81629710215786d73ce916"
+      }
+    }
+  }
+}
