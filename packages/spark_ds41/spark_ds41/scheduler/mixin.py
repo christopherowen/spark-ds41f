@@ -873,14 +873,31 @@ class SparkSchedulerMixin:
         num_computed_tokens: int,
         num_runnable_decodes: int = 0,
     ) -> int:
-        base_threshold = int(
-            getattr(self.scheduler_config, "long_prefill_token_threshold", 0) or 0
+        return SparkSchedulerMixin._deep_chunk_threshold(
+            self,
+            int(getattr(self.scheduler_config, "long_prefill_token_threshold", 0) or 0),
+            num_computed_tokens,
+            num_runnable_decodes,
         )
+
+    def _deep_chunk_threshold(
+        self,
+        base_threshold: int,
+        num_computed_tokens: int,
+        num_runnable_decodes: int,
+    ) -> int:
+        """``base_threshold``, lowered for a deep prompt beside running decodes.
+
+        Chunks shrink past 256K and 512K tokens only where they cannot pause between
+        layers (pipeline shapes). Elsewhere the pauses already bound a decode's wait,
+        and a smaller chunk has as many of them, so shrinking only slows the prompt.
+        """
         if (
             base_threshold <= SparkSchedulerMixin._DEEP_CONTEXT_CHUNK_GRID
             or num_runnable_decodes <= 0
             or not getattr(self, "prefill_yield", False)
             or num_computed_tokens < SparkSchedulerMixin._DEEP_CONTEXT_THRESHOLD_TOKENS
+            or SparkSchedulerMixin._prefill_segments_enabled(self)
         ):
             return base_threshold
         if (
@@ -923,20 +940,9 @@ class SparkSchedulerMixin:
         base_threshold: int,
         num_runnable_decodes: int,
     ) -> int:
-        if (
-            base_threshold <= SparkSchedulerMixin._DEEP_CONTEXT_CHUNK_GRID
-            or num_runnable_decodes <= 0
-            or not getattr(self, "prefill_yield", False)
-            or request.num_computed_tokens
-            < SparkSchedulerMixin._DEEP_CONTEXT_THRESHOLD_TOKENS
-        ):
-            return base_threshold
-        if (
-            request.num_computed_tokens
-            >= SparkSchedulerMixin._ULTRA_DEEP_CONTEXT_THRESHOLD_TOKENS
-        ):
-            return min(base_threshold, SparkSchedulerMixin._ULTRA_DEEP_CONTEXT_CHUNK_TIER)
-        return min(base_threshold, SparkSchedulerMixin._DEEP_CONTEXT_CHUNK_TIER)
+        return self._deep_chunk_threshold(
+            base_threshold, request.num_computed_tokens, num_runnable_decodes
+        )
 
     def _spark_estimate_prefill_step_s(
         self, chunk_tokens: int, computed_tokens: int
@@ -1266,7 +1272,30 @@ class SparkSchedulerMixin:
             num_runnable_decodes,
         )
 
+    def _spark_end_long_prefill_wait(self, scheduler_output: SchedulerOutput) -> None:
+        """Count the steps a long prompt waits from zero once it has run a chunk.
+
+        vLLM's end-of-step rule does so only for a chunk of at least ``min_tokens``.
+        After a smaller one the long prompt would force the next step too, and every
+        step after it, and nothing else would run until its prefill ends.
+        """
+        if not self._prefill_segment_defer_steps:
+            return
+        min_tokens = self._spark_prefill_segment_min_tokens()
+        for req_id, num_toks in scheduler_output.num_scheduled_tokens.items():
+            req = self.requests.get(req_id)
+            if req is None:
+                continue
+            computed_before = req.num_computed_tokens - num_toks
+            if (
+                computed_before < req.num_prompt_tokens
+                and req.num_tokens - computed_before >= min_tokens
+            ):
+                self._prefill_segment_defer_steps = 0
+                return
+
     def _spark_after_schedule(self, scheduler_output: SchedulerOutput) -> None:
+        self._spark_end_long_prefill_wait(scheduler_output)
         if not getattr(self, "prefill_yield", False):
             return
         scheduled_prefill_tokens = 0

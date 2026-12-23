@@ -252,6 +252,7 @@
     "packages/spark_ds41/tests/v1/core/test_ced_prefix_restore.py": "CED SWA prefix restore on cached continuation steps",
     "packages/spark_ds41/tests/v1/core/test_ced_prefix_window.py": "CED prefix window extension and decoded assistant SWA block retention",
     "packages/spark_ds41/tests/v1/core/test_copy_drafts_scheduler.py": "copy drafts in the scheduler: placeholders widened within the row envelope, context-aware chunking, and prefill-decode interleave (changed by the series)",
+    "packages/spark_ds41/tests/v1/core/test_deep_prompt_pacing.py": "A stream keeps its steps beside a prompt 600K tokens deep, with chunks that pause and chunks too small to",
     "packages/spark_ds41/tests/v1/core/test_idle_burst_coalesce.py": "EngineCore idle-burst arrival coalescing and stamped idle_burst_size drain completion",
     "packages/spark_ds41/tests/v1/core/test_kv_cache_ds41_seams.py": "DS4.1 KV cache seams: mixed target/draft page layout, SWA unified groups and async capacity, CED bounded replay, compressor rings, null-block reservation, and weightless hashes",
     "packages/spark_ds41/tests/v1/core/test_kv_offload_prefill_segments.py": "KV saves of a prefill piece that is not the prompt's last are queued, and its lookup result is kept",
