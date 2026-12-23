@@ -27,7 +27,7 @@ when transport dispatch is tuned independently below that capacity. It is
 a performance policy, not a claim that every smaller message uses RoCE.
 ``DeepseekV4Model.forward`` decides per forward from the token count T,
 which every rank shares, so no agreement between ranks is needed. SP is off
-only where it cannot apply: tensor parallel size 1, pipeline parallelism,
+only where it cannot apply: tensor parallel size 1,
 static sequence parallelism and request boundary checkpoints. With CED
 compaction, only the encoder layers before ``ced_decoder_start`` run on
 every row: SP covers those and the boundary's row-wise normalization. The

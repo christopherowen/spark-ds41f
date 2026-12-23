@@ -612,11 +612,6 @@ def _build_synthetic_model(
     dtype=torch.float32,
     device=torch.device("cpu"),
 ):
-    monkeypatch.setattr(
-        native,
-        "get_pp_group",
-        lambda: SimpleNamespace(is_first_rank=True, is_last_rank=True),
-    )
     monkeypatch.setattr(native, "get_tensor_model_parallel_world_size", lambda: sp_world_size)
     monkeypatch.setattr(native, "get_tensor_model_parallel_rank", lambda: sp_rank)
     monkeypatch.setattr(native, "gather_rows", _gather)

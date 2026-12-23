@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""TileLang LoRA adapter loader, TP/PP sharder, and runtime for DeepSeek-V4.1.
+"""TileLang LoRA adapter loader, TP sharder, and runtime for DeepSeek-V4.1.
 
 Supports per-request row-masked execution under a dedicated served model name
 (``VLLM_DS41_LORA_MODEL``) alongside stock and optional GLP-steered requests
-in one engine, across ``TP = 1..8`` and ``PP = 1, 2``.
+in one engine, across ``TP = 1..8``.
 
 When neither ``VLLM_DS41_LORA_DIR`` nor ``VLLM_DS41_LORA_MODEL`` is set,
 ``create_lora_runtime`` returns ``None`` and no extra GPU memory or TileLang

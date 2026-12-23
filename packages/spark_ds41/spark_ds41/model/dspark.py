@@ -22,10 +22,8 @@ import torch.nn as nn
 from vllm.config import VllmConfig, get_current_vllm_config
 from vllm.config.compilation import CUDAGraphMode
 from vllm.distributed import (
-    get_pp_group,
     get_tensor_model_parallel_rank,
     get_tensor_model_parallel_world_size,
-    in_single_pp_stage,
     tensor_model_parallel_all_gather,
 )
 from vllm.utils.torch_utils import aux_stream
@@ -38,9 +36,6 @@ from vllm.model_executor.layers.logits_processor import (
     LogitsProcessor,
     _is_packed_head,
     _is_plain_bf16_head,
-)
-from vllm.model_executor.layers.vocab_parallel_embedding import (
-    VocabParallelEmbedding,
 )
 from vllm.model_executor.model_loader.weight_utils import default_weight_loader
 from spark_ds41.model.dspark_markov import (
@@ -584,23 +579,8 @@ class DSparkDeepseekV4Model(nn.Module):
                 _raw_qc = getattr(getattr(_cfg.model_config, "hf_config", None), "quantization_config", None) or {}
                 _cfg.quant_config = DeepseekV41FP8Config.from_config(_raw_qc)
 
-        # Bound from the loaded target, as in K3DSparkModel. When the target's
-        # embed_tokens lives on an earlier PP stage, own and load it here.
-        # Under PP > 1 the speculator loads inside `single_pp_stage()`, which
-        # temporarily swaps `get_pp_group()` to a 1-rank group; `in_single_pp_stage()`
-        # identifies that PP > 1 draft load on the last stage.
-        if in_single_pp_stage() or (
-            get_pp_group().world_size > 1 and not get_pp_group().is_first_rank
-        ):
-            self.embed_tokens: nn.Module | None = VocabParallelEmbedding(
-                config.vocab_size,
-                config.hidden_size,
-                quant_config=vllm_config.quant_config,
-                prefix=maybe_prefix(prefix, "embed_tokens"),
-                disable_tp=get_tensor_model_parallel_world_size() >= 4,
-            )
-        else:
-            self.embed_tokens = None
+        # Bound from the loaded target, as in K3DSparkModel.
+        self.embed_tokens: nn.Module | None = None
 
         # Column-shard the projection of the target's auxiliary hidden states when
         # TP > 1 and gather the output: same arithmetic.
@@ -1142,12 +1122,6 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
         self.model = DSparkDeepseekV4Model(
             vllm_config=vllm_config, prefix=maybe_prefix(prefix, "model")
         )
-        if getattr(self.model, "embed_tokens", None) is not None:
-            self.has_own_embed_tokens = True
-            self.checkpoint_weight_name_prefixes = (
-                *self.checkpoint_weight_name_prefixes,
-                "embed.",
-            )
         # Bound by load_dspark_model after loading. An unused online-quantized
         # head otherwise remains on meta and cannot be natively precompiled.
         self.lm_head: nn.Module | None = None
@@ -1824,8 +1798,6 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
                 weight_loader(param, loaded_weight)
                 loaded_params.add(name)
 
-        if self.has_own_embed_tokens and "model.embed_tokens.weight" not in loaded_params:
-            raise RuntimeError("The DSpark input embedding was not loaded")
         if self.has_own_lm_head and "lm_head.weight" not in loaded_params:
             raise RuntimeError("The DSpark NVFP4 draft head was not loaded")
         if self.model.confidence_head is not None and not loaded_confidence_head:
@@ -1881,8 +1853,6 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
 
         Returns None for non-mtp weights (owned by the target model).
         """
-        if name == "embed.weight":
-            return "model.embed_tokens.weight" if self.has_own_embed_tokens else None
         if name == "head.weight":
             return "lm_head.weight" if self.has_own_lm_head else None
         m = re.match(r"mtp\.(\d+)\.(.*)", name)

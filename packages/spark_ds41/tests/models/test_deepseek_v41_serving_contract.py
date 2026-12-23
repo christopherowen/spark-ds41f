@@ -53,21 +53,11 @@ def test_dspark_uses_the_targets_vocabulary_head(monkeypatch):
     assert draft.checkpoint_weight_name_prefixes == ("mtp.",)
 
 
-@pytest.mark.parametrize("single_pp,expect_own_embed", [(True, True), (False, False)])
-def test_dspark_owns_embed_tokens_inside_single_pp_stage(
-    monkeypatch, single_pp, expect_own_embed
-):
+def test_dspark_takes_the_targets_embedding(monkeypatch):
     from torch import nn
     import torch
 
     from spark_ds41.model import dspark
-
-    created_embeds: list[tuple[int, int]] = []
-
-    class FakeEmbed(nn.Module):
-        def __init__(self, vocab_size, hidden_size, **kwargs):
-            super().__init__()
-            created_embeds.append((vocab_size, hidden_size))
 
     class FakeLayer(nn.Module):
         def __init__(self, *args, **kwargs):
@@ -84,13 +74,6 @@ def test_dspark_owns_embed_tokens_inside_single_pp_stage(
         quant_config=None,
         kernel_config=SimpleNamespace(linear_backend="native"),
     )
-    monkeypatch.setattr(dspark, "in_single_pp_stage", lambda: single_pp)
-    monkeypatch.setattr(
-        dspark,
-        "get_pp_group",
-        lambda: SimpleNamespace(world_size=1, is_first_rank=True),
-    )
-    monkeypatch.setattr(dspark, "VocabParallelEmbedding", FakeEmbed)
     monkeypatch.setattr(dspark, "get_tensor_model_parallel_world_size", lambda: 1)
     monkeypatch.setattr(dspark, "get_current_vllm_config", lambda: current_cfg)
     monkeypatch.setattr(dspark, "ReplicatedLinear", lambda *a, **kw: nn.Identity())
@@ -124,16 +107,10 @@ def test_dspark_owns_embed_tokens_inside_single_pp_stage(
         ),
     )
     draft = dspark.DSparkDeepseekV4ForCausalLM(vllm_config=config)
-    if expect_own_embed:
-        assert created_embeds == [(128, 128)]
-        assert draft.has_own_embed_tokens is True
-        assert draft.checkpoint_weight_name_prefixes == ("mtp.", "embed.")
-        assert draft._remap_dspark_name("embed.weight") == "model.embed_tokens.weight"
-    else:
-        assert created_embeds == []
-        assert draft.has_own_embed_tokens is False
-        assert draft.checkpoint_weight_name_prefixes == ("mtp.",)
-        assert draft._remap_dspark_name("embed.weight") is None
+    assert draft.model.embed_tokens is None  # load_dspark_model aliases the target's
+    assert draft.has_own_embed_tokens is False
+    assert draft.checkpoint_weight_name_prefixes == ("mtp.",)
+    assert draft._remap_dspark_name("embed.weight") is None
 
 
 def test_declare_modules_skips_stage_missing_layer():
@@ -162,7 +139,8 @@ def test_declare_modules_skips_stage_missing_layer():
     assert called == ["active"]
 
 
-def test_align_prefill_chunks_disables_pp_microbatch_cap():
+@pytest.mark.parametrize("stages", [1, 2])
+def test_prefill_chunks_align_and_pipeline_stages_are_refused(stages):
     from vllm.v1.attention.backends.registry import AttentionBackendEnum
 
     from spark_ds41.model.config import update_deepseek_v41_vllm_config
@@ -171,16 +149,18 @@ def test_align_prefill_chunks_disables_pp_microbatch_cap():
         model_config=None,
         attention_config=SimpleNamespace(backend=AttentionBackendEnum.TILELANG),
         kernel_config=SimpleNamespace(linear_backend="tilelang", moe_backend="tilelang"),
-        scheduler_config=SimpleNamespace(
-            align_prefill_chunks=False,
-            pp_microbatch_min_tokens=4096,
-        ),
+        scheduler_config=SimpleNamespace(align_prefill_chunks=False),
         speculative_config=None,
-        parallel_config=None,
+        parallel_config=SimpleNamespace(
+            tensor_parallel_size=2, pipeline_parallel_size=stages
+        ),
     )
+    if stages > 1:
+        with pytest.raises(ValueError, match="pipeline_parallel_size must be 1, got 2"):
+            update_deepseek_v41_vllm_config(vllm_config, known_v41=True)
+        return
     update_deepseek_v41_vllm_config(vllm_config, known_v41=True)
     assert vllm_config.scheduler_config.align_prefill_chunks is True
-    assert vllm_config.scheduler_config.pp_microbatch_min_tokens == 0
 
 
 def test_reserve_profile_scratch_sizes_moe_workspace_before_lock():

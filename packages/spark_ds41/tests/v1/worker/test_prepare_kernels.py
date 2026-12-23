@@ -172,8 +172,7 @@ def test_adaptive_verification_kernels_are_declared_before_the_manager_exists(
             register_warmups=lambda: None,
         ),
         model_state=SimpleNamespace(num_new_sampled_tokens_per_step=1),
-        is_last_pp_rank=False,
-        is_pooling_model=False,
+        is_pooling_model=True,  # ends before the sampler's kernels
     )
     gpu_runner_module.GPUModelRunner.declare_step_kernels(runner)
     calls = [call for calls in declared for call in calls()]
@@ -272,7 +271,6 @@ def test_dead_row_caps_are_declared_before_the_manager_exists(monkeypatch):
                 register_warmups=lambda: None,
             ),
             model_state=SimpleNamespace(num_new_sampled_tokens_per_step=1),
-            is_last_pp_rank=True,
             is_pooling_model=False,
             sampler=Sampler.__new__(Sampler),
             rejection_sampler=RejectionSampler.__new__(RejectionSampler),

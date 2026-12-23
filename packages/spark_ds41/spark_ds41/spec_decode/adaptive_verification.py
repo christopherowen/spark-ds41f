@@ -369,7 +369,6 @@ class AdaptiveVerificationManager:
         self._stale_idx = 0
         self._last_write_idx: int | None = None
         self._pending_sync_idx: int | None = None
-        self._pp_calibrated_override: bool | None = None
         init_stale = self._initial_stale_values()
         for slot in self._stale_confidences:
             slot.np[:] = init_stale
@@ -432,7 +431,7 @@ class AdaptiveVerificationManager:
                 self._stale_confidences[slot_i].np[req_idx] = init_val
         self._pending_resets.append(req_idx)
         self._new_rows.append(req_idx)
-        # Ranks and pipeline stages warm up differently and must cut alike.
+        # Ranks warm up differently and must cut alike.
         self._one_stream_rate = None
         if self._calibration is not None:
             self._calibration.reset(req_idx)
@@ -611,102 +610,7 @@ class AdaptiveVerificationManager:
         in_flight[write_idx] = True
         self._last_write_idx = write_idx
 
-    def prepare_pp_confidences(
-        self,
-        confidence_probs: torch.Tensor,
-        input_batch: "InputBatch",
-        planned: torch.Tensor | None = None,
-    ) -> tuple[torch.Tensor, bool]:
-        """Prepare TP-agreed per-batch confidence slice for lockstep PP broadcast."""
-        planes = self._confidence_buffer.shape[0]
-        assert (planned is not None) == (planes > 1)
-        if planes > 1:
-            assert planned is not None
-            slice_buf = torch.stack(
-                (confidence_probs.to(torch.float32), planned.to(torch.float32)), dim=0
-            ).contiguous()
-        else:
-            slice_buf = confidence_probs.to(torch.float32).unsqueeze(0).contiguous()
-        if getattr(input_batch, "has_prefill", False):
-            incomplete_prefill_np = (
-                input_batch.num_computed_prefill_tokens_np
-                + input_batch.num_scheduled_tokens
-                < input_batch.prefill_len_np
-            )
-            if incomplete_prefill_np.any():
-                mid_idx = async_tensor_h2d(
-                    np.flatnonzero(incomplete_prefill_np),
-                    dtype=torch.int64,
-                    device=slice_buf.device,
-                )
-                slice_buf[:, mid_idx, :] = 1.0
-        tp_group = get_tp_group()
-        if tp_group.world_size > 1 and not (
-            getattr(self, "tp_invariant_confidence", False)
-            and getattr(
-                getattr(tp_group, "device_communicator", None),
-                "rank_order_reduce_scatter",
-                False,
-            )
-        ):
-            tp_group.broadcast(slice_buf, src=0)
-        calibrated = getattr(self, "calibrated_confidence", False)
-        is_cal = bool(calibrated()) if callable(calibrated) else bool(calibrated)
-        return slice_buf, is_cal
-
-    def apply_pp_confidences(
-        self,
-        idx_mapping: torch.Tensor,
-        idx_mapping_np: np.ndarray,
-        conf_slice: torch.Tensor,
-        is_calibrated_tensor: torch.Tensor,
-    ) -> None:
-        """Apply broadcasted PP confidences identically on every PP stage."""
-        if idx_mapping.is_cuda:
-            tilelang_inputs.scatter_rows(
-                idx_mapping, conf_slice[0], self._confidence_probs
-            )
-            if self._confidence_buffer.shape[0] > 1:
-                tilelang_inputs.scatter_rows(
-                    idx_mapping, conf_slice[-1], self._planned_probs
-                )
-        else:
-            idx_long = idx_mapping.long()
-            self._confidence_probs.index_copy_(0, idx_long, conf_slice[0])
-            if self._confidence_buffer.shape[0] > 1:
-                self._planned_probs.index_copy_(0, idx_long, conf_slice[-1])
-        if getattr(self, "_pp_calibrated_override", None) is None:
-            with gpu_sync_allowed():
-                self._pp_calibrated_override = bool(int(is_calibrated_tensor.item()))
-        if idx_mapping.is_cuda and getattr(self, "_copy_stream", None) is not None:
-            ring_len, in_flight, slot_resets = self._ring_state()
-            write_idx = (self._stale_idx + 1) % ring_len
-            if in_flight[write_idx]:
-                with gpu_sync_allowed():
-                    self._copy_events[write_idx].synchronize()
-            slot_resets[write_idx].clear()
-            # PP consumes the current step, so pre-scatter resets are
-            # already reflected in this snapshot. Only later resets apply.
-            self._pending_resets.clear()
-            slot = self._stale_confidences[write_idx]
-            current_stream = torch.cuda.current_stream(self.req_states.device)
-            slot.gpu.copy_(self._planned_probs)
-            self._copy_stream.wait_stream(current_stream)
-            with torch.cuda.stream(self._copy_stream):
-                slot.cpu.copy_(slot.gpu, non_blocking=True)
-                self._copy_events[write_idx].record(self._copy_stream)
-            in_flight[write_idx] = True
-            self._stale_idx = write_idx
-            self._pending_sync_idx = write_idx
-        else:
-            with gpu_sync_allowed():
-                planned_np = conf_slice[-1].detach().cpu().numpy()
-            self._stale_confidences[self._stale_idx].np[idx_mapping_np] = planned_np
-
     def _is_calibrated(self) -> bool:
-        override = getattr(self, "_pp_calibrated_override", None)
-        if override is not None:
-            return override
         calibrated = getattr(self, "calibrated_confidence", False)
         if callable(calibrated):
             return bool(calibrated())
@@ -1368,9 +1272,8 @@ def maybe_create_adaptive_verification_manager(
 
     parallel_cfg = getattr(vllm_config, "parallel_config", None)
     tp_size = int(getattr(parallel_cfg, "tensor_parallel_size", 1) or 1)
-    pp_size = int(getattr(parallel_cfg, "pipeline_parallel_size", 1) or 1)
     expert_slots = get_expert_offload_config(vllm_config).slots
-    online_row_cost = expert_slots > 0 and tp_size == 1 and pp_size == 1
+    online_row_cost = expert_slots > 0 and tp_size == 1
     additional_config = get_additional_config(vllm_config)
     for unused in ("dead_rows_tau", "c1_dinkelbach"):
         if additional_config.get(unused) is not None:

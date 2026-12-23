@@ -776,11 +776,6 @@ def test_lora_non_ced_prefill_disables_partial_sp_embedding(monkeypatch):
     import spark_ds41.model.model as ds_model
     from spark_ds41.model.model_state import DeepseekV41ModelState
 
-    monkeypatch.setattr(
-        ds_model,
-        "get_pp_group",
-        lambda: SimpleNamespace(is_first_rank=True),
-    )
     monkeypatch.setattr(ds_model, "get_tensor_model_parallel_world_size", lambda: 4)
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
 

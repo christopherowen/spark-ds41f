@@ -95,7 +95,6 @@ _SETTLED: dict[str, Any] = {
     "expert_offload.lru_window_frac": 0.5,
     "l2_prefetch.enabled": True,
     "l2_prefetch.grid": 4,
-    "pipeline_parallel.sparknet_p2p": True,
     "scheduler.idle_burst_coalesce_ms": 20,
     "scheduler.idle_burst_quiet_ms": 0.4,
     "scheduler.late_admission_layer": 30,
@@ -109,22 +108,12 @@ _SETTLED: dict[str, Any] = {
     "sink.low_threshold": 40_000,
     "sink.bos_cos_threshold": 0.7,
 }
-# Pipeline stages hold part of the layers each, so these say "off" there, and are.
-_SINGLE_STAGE_ONLY = frozenset({"scheduler.prefill_layer_segments.enabled"})
-
-
-def _pipeline_stages(vllm_config: Any) -> int:
-    parallel = getattr(vllm_config, "parallel_config", None)
-    return int(getattr(parallel, "pipeline_parallel_size", 1) or 1)
 
 
 def refuse_other_paths(vllm_config: Any = None) -> None:
     """Refuse a profile whose former settings ask for anything but the one path left."""
     add_cfg = get_additional_config(vllm_config)
-    staged = _pipeline_stages(vllm_config) > 1
     for name, only in _SETTLED.items():
-        if staged and name in _SINGLE_STAGE_ONLY:
-            continue
         value: Any = add_cfg
         for part in name.split("."):
             value = value.get(part) if isinstance(value, Mapping) else None
@@ -152,16 +141,13 @@ LATE_ADMISSION_LAYER = 30
 def get_late_admission_layer(vllm_config: Any = None) -> int:
     """The decoder layer whose start admits the next step's requests.
 
-    ``-1`` where a step can't queue behind the one in flight (pipeline stages, or no
-    async scheduling) and for a model without that layer.
+    ``-1`` without async scheduling and for a model without that layer.
     """
     text_config = getattr(
         getattr(vllm_config, "model_config", None), "hf_text_config", None
     )
     layers = getattr(text_config, "num_hidden_layers", None)
     if not isinstance(layers, int) or layers <= LATE_ADMISSION_LAYER:
-        return -1
-    if _pipeline_stages(vllm_config) > 1:
         return -1
     scheduler_config = getattr(vllm_config, "scheduler_config", None)
     if getattr(scheduler_config, "async_scheduling", None) is False:
@@ -502,12 +488,7 @@ def configure_cluster_features(vllm_config: Any) -> None:
     get_prefill_layer_segments_config(vllm_config)
     os.environ["VLLM_LATE_ADMISSION_LAYER"] = str(get_late_admission_layer(vllm_config))
 
-    # 2. The pipeline stages' transport (0006/0007 seams)
-    from spark_ds41.worker import cpu_affinity as cpu_affinity_mod
-
-    cpu_affinity_mod.set_pp_transport(vllm_config)
-
-    # 3. Display carve-out weights (avoid importing torch/worker modules before fork
+    # 2. Display carve-out weights (avoid importing torch/worker modules before fork
     # unless already loaded; display_carveout also reads cluster_features on import
     # and during SparkWorkerMixin.__init__).
     display_carveout_mod = sys.modules.get("spark_ds41.worker.display_carveout")

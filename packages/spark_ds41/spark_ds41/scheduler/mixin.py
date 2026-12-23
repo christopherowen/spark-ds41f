@@ -197,11 +197,6 @@ class SparkSchedulerMixin:
             self, "is_mm_encoder_only", False
         ):
             return False
-        par_cfg = getattr(self, "parallel_config", None) or getattr(
-            getattr(self, "vllm_config", None), "parallel_config", None
-        )
-        if int(getattr(par_cfg, "pipeline_parallel_size", 1) or 1) > 1:
-            return False
         return True
 
     def _prefill_segment_layer_info(self) -> tuple[int, int | None]:

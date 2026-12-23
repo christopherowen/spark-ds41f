@@ -7,8 +7,8 @@ average and wrong text by text: on one code prompt, rows given under 27% were ac
 half the time. This keeps one log-odds shift a request, learned from how many drafts the
 target accepted against how many the confidences promised.
 
-Every input is the scheduler's or the TP-wide confidence snapshot, so every rank and
-pipeline stage computes the same shifts.
+Every input is the scheduler's or the TP-wide confidence snapshot, so every rank
+computes the same shifts.
 """
 
 import numpy as np

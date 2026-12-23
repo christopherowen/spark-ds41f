@@ -9,7 +9,6 @@ from types import SimpleNamespace as NS
 import pytest
 
 from spark_ds41 import cluster_features
-from spark_ds41.worker import cpu_affinity
 
 
 @pytest.fixture(autouse=True)
@@ -21,11 +20,10 @@ def _reset_cluster_features(monkeypatch: pytest.MonkeyPatch):
     cluster_features.configure_cluster_features(NS(additional_config={}))
 
 
-def _served(additional_config=None, *, layers=40, stages=1, async_scheduling=True):
+def _served(additional_config=None, *, layers=40, async_scheduling=True):
     return NS(
         additional_config=additional_config or {},
         model_config=NS(hf_text_config=NS(num_hidden_layers=layers)),
-        parallel_config=NS(pipeline_parallel_size=stages),
         scheduler_config=NS(async_scheduling=async_scheduling),
     )
 
@@ -69,9 +67,6 @@ def test_full_additional_config_schema_resolution() -> None:
                 "offload_dspark": False,
                 "dspark_slots": 0,
             },
-            "pipeline_parallel": {
-                "sparknet_p2p": True,
-            },
             "sink": {
                 "enabled": True,
                 "rejection": True,
@@ -85,7 +80,6 @@ def test_full_additional_config_schema_resolution() -> None:
     cluster_features.configure_cluster_features(cfg)
 
     assert cluster_features.get_display_carveout_weights(cfg) is False
-    assert os.environ[cpu_affinity.ENV_PP_SPARKNET_P2P] == "0"
     assert os.environ["VLLM_DS41_EXPERT_SLOTS"] == "240"
 
     eo = cluster_features.get_expert_offload_config(cfg)
@@ -108,7 +102,6 @@ def test_late_admission_runs_wherever_a_step_can_queue(monkeypatch) -> None:
         (_served(), "30"),
         (_served(async_scheduling=None), "30"),  # vLLM has not decided yet
         (_served(async_scheduling=False), "-1"),
-        (_served(stages=2), "-1"),
         (_served(layers=30), "-1"),
         (NS(additional_config={}), "-1"),
     ):
@@ -117,17 +110,12 @@ def test_late_admission_runs_wherever_a_step_can_queue(monkeypatch) -> None:
         assert os.environ["VLLM_LATE_ADMISSION_LAYER"] == layer
 
 
-def test_pipeline_stages_may_say_that_they_do_not_pause_a_prefill() -> None:
-    off = {"scheduler": {"prefill_layer_segments": {"enabled": False}}}
-    cluster_features.refuse_other_paths(_served(off, stages=2))
-    with pytest.raises(ValueError, match="prefill_layer_segments.enabled is False"):
-        cluster_features.refuse_other_paths(_served(off))
-
-
 def test_a_former_setting_may_only_name_the_path_that_is_left() -> None:
     refuse = cluster_features.refuse_other_paths
     for add_cfg in ({}, {"ced": None}, {"ced": {}}, {"ced": {"prefix_extend": True}}):
         refuse(NS(additional_config=add_cfg))
+    with pytest.raises(ValueError, match="prefill_layer_segments.enabled is False"):
+        refuse(_served({"scheduler": {"prefill_layer_segments": {"enabled": False}}}))
     other = NS(additional_config={"ced": {"prefix_extend": False}})
     with pytest.raises(ValueError, match="ced.prefix_extend is False"):
         refuse(other)

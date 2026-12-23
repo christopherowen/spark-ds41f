@@ -62,7 +62,6 @@ def _make_scheduler(
     block_size: int = 16,
     enable_prefix_caching: bool = True,
     ced_model: bool = False,
-    pp_size: int = 1,
 ):
     utils = pytest.importorskip("tests.v1.core.utils")
     monkeypatch.setattr(
@@ -97,8 +96,6 @@ def _make_scheduler(
         hf_cfg = scheduler.vllm_config.model_config.hf_config
         hf_cfg.compress_ratios = [4] * 20 + [1] * 20
         hf_cfg.kv_source_layer_ids = [0, 20]
-    if pp_size != 1:
-        scheduler.parallel_config.pipeline_parallel_size = pp_size
     return utils, scheduler
 
 
@@ -514,10 +511,7 @@ def test_preemption_prefers_non_paused_victim_and_cleans_up_paused_when_forced(
     assert scheduler.kv_cache_manager.get_computed_blocks(probe)[1] == 0
 
 
-def test_other_models_and_pipeline_stages_never_pause_a_prefill(
-    monkeypatch, tmp_path
-):
-    # Case 1: a model that can't stop between layers
+def test_disabled_preserves_normal_scheduler_behavior(monkeypatch, tmp_path):
     off_dir = tmp_path / "off"
     off_dir.mkdir(exist_ok=True)
     utils, sched_off = _make_scheduler(monkeypatch, off_dir, seg_cfg=None)
@@ -529,23 +523,6 @@ def test_other_models_and_pipeline_stages_never_pause_a_prefill(
     assert out.prefill_layer_segment is None
     assert out.prefill_segment_final is True
     assert req.num_computed_tokens == 800
-
-    # Case 2: pipeline stages hold part of the layers each
-    pp2_dir = tmp_path / "pp2"
-    pp2_dir.mkdir(exist_ok=True)
-    utils, sched_pp = _make_scheduler(
-        monkeypatch,
-        pp2_dir,
-        seg_cfg=_FakeSegConfig(min_tokens=512),
-        pp_size=2,
-    )
-    req_pp = _make_req(utils, "long_pp", 800, token_offset=710)
-    sched_pp.add_request(req_pp)
-    out_pp = sched_pp.schedule()
-    assert dict(out_pp.num_scheduled_tokens) == {"long_pp": 800}
-    assert out_pp.prefill_layer_segment is None
-    assert out_pp.prefill_segment_final is True
-    assert req_pp.num_computed_tokens == 800
 
 
 def test_engine_core_step_with_batch_queue_skips_sampling_for_non_final_segments(

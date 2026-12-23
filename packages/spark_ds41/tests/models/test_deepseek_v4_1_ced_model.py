@@ -261,11 +261,6 @@ class _Layer(nn.Module):
 
 @pytest.mark.parametrize("compact", [False, True])
 def test_ced_global_context_and_full_row_output_abi(monkeypatch, compact):
-    monkeypatch.setattr(
-        native,
-        "get_pp_group",
-        lambda: SimpleNamespace(is_first_rank=True, is_last_rank=True),
-    )
     gather_calls: list[int] = []
 
     def tracked_gather(source, indices):
@@ -358,11 +353,6 @@ def test_decoder_layer_and_model_release_transient_activations_early(monkeypatch
     import weakref
     from spark_ds41.tilelang.linear import MXFP8Rows
 
-    monkeypatch.setattr(
-        native,
-        "get_pp_group",
-        lambda: SimpleNamespace(is_first_rank=True, is_last_rank=True),
-    )
     monkeypatch.setattr(native.l2_prefetch, "ENABLED", False)
     refs = {}
 
@@ -455,11 +445,6 @@ def test_decoder_layer_and_model_release_transient_activations_early(monkeypatch
 
 
 def test_ced_boundary_sync_records_and_synchronizes_before_decoder_layers(monkeypatch):
-    monkeypatch.setattr(
-        native,
-        "get_pp_group",
-        lambda: SimpleNamespace(is_first_rank=True, is_last_rank=True),
-    )
     monkeypatch.setattr(native.l2_prefetch, "ENABLED", False)
     monkeypatch.setattr(native, "gather_rows", _gather)
     monkeypatch.setattr(native, "scatter_rows", _scatter)

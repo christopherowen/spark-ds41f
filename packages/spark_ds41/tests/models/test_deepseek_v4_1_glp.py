@@ -512,11 +512,6 @@ def test_ced_compaction_aligns_steer_rows_for_attention_and_fold(monkeypatch):
     from tests.models import test_deepseek_v4_1_ced_model as ced_test
     from spark_ds41.model import model as native
 
-    monkeypatch.setattr(
-        native,
-        "get_pp_group",
-        lambda: SimpleNamespace(is_first_rank=True, is_last_rank=True),
-    )
     monkeypatch.setattr(native, "gather_rows", ced_test._gather)
     monkeypatch.setattr(native, "scatter_rows", ced_test._scatter)
     monkeypatch.setattr(native.l2_prefetch, "ENABLED", False)

@@ -387,8 +387,6 @@ def build(
         return None
     from vllm.distributed import get_tensor_model_parallel_rank
 
-    if vllm_config.parallel_config.pipeline_parallel_size > 1:
-        raise ValueError("mid_cut needs every layer on every rank (no pipeline stages)")
     model = vllm_config.model_config
     return MidCut(
         config,

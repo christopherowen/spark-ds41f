@@ -102,7 +102,6 @@ class DeepseekV41ModelState(DefaultModelState):
             self.ced_state.warmup(
                 hf.hidden_size,
                 hf.hc_mult,
-                pipeline=parallel.pipeline_parallel_size > 1,
                 sink_columns=model.get_sink_residual_columns() is not None,
             )
             # The drafter (loaded before the model state) keeps context only for
@@ -119,7 +118,6 @@ class DeepseekV41ModelState(DefaultModelState):
                 is_breakable_cudagraph_enabled()
                 and self.max_num_tokens == 4096
                 and parallel.decode_context_parallel_size == 1
-                and parallel.pipeline_parallel_size == 1
                 and parallel.data_parallel_size == 1
                 and vllm_config.lora_config is None
             ):
@@ -1242,7 +1240,7 @@ class DeepseekV41ModelState(DefaultModelState):
     @property
     def cudagraph_capture_cases(self) -> list[int]:
         """Capture pure-stock (0) and isolated secondary CUDA graphs for local
-        GLP/lite and/or TileLang LoRA combinations on this pipeline stage."""
+        GLP/lite and/or TileLang LoRA combinations on this rank."""
         has_st = self._has_local_steering() or self._has_local_lite_moe()
         has_lora = self._has_local_lora()
         if has_st and has_lora:

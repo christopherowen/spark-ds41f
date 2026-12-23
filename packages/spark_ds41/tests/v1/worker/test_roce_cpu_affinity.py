@@ -127,8 +127,6 @@ def test_partition_gb10_multi_node_default_isolates_cluster1_l3(
 ):
     _populate_gb10_sysfs(tmp_path, with_l3=True)
     monkeypatch.setenv("NCCL_PROXY_CPUSET", "0-4")
-    monkeypatch.delenv("VLLM_PP_SPARKNET_P2P", raising=False)
-    monkeypatch.delenv("SPARKNET_ROCE_PP_PROXY_CPU", raising=False)
     monkeypatch.setenv("NCCL_IB_DISABLE", "0")
 
     # 1. Production multi-node container cpuset = 0-9,15-19:
@@ -145,7 +143,6 @@ def test_partition_gb10_multi_node_default_isolates_cluster1_l3(
     assert plan.worker_main_cpus == (18,)
     assert plan.engine_core_cpus == (17,)
     assert plan.ipc_cpus == (15,)
-    assert plan.pp_proxy_cpus == ()
     assert plan.engram_cpus == (5, 6)
     assert plan.api_server_cpus == (7, 8, 9)
     assert plan.nccl_proxy_cpus == (0, 1, 2, 3, 4)
@@ -201,86 +198,6 @@ def test_partition_gb10_multi_node_default_isolates_cluster1_l3(
     assert plan_10.api_server_cpus == (8, 9)
 
 
-@pytest.mark.parametrize(("stages", "value"), [(1, "0"), (2, "1")])
-def test_pipeline_stages_choose_the_one_shot_transport(
-    monkeypatch: pytest.MonkeyPatch, stages: int, value: str
-):
-    monkeypatch.setenv(cpu_affinity.ENV_PP_SPARKNET_P2P, "unset")
-    cpu_affinity.set_pp_transport(
-        types.SimpleNamespace(
-            parallel_config=types.SimpleNamespace(pipeline_parallel_size=stages)
-        )
-    )
-    assert os.environ[cpu_affinity.ENV_PP_SPARKNET_P2P] == value
-
-
-def test_pp2_dual_roce_proxy_reserves_dedicated_cluster1_core(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-):
-    sysfs = tmp_path / "sysfs"
-    _populate_gb10_sysfs(sysfs, with_l3=True)
-
-    calls: dict[int, set[int]] = {}
-    monkeypatch.setattr(
-        cpu_affinity.os,
-        "sched_getaffinity",
-        lambda pid: {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 18, 19},
-        raising=False,
-    )
-    monkeypatch.setattr(
-        cpu_affinity.os,
-        "sched_setaffinity",
-        lambda pid, cpus: calls.__setitem__(int(pid), set(cpus)),
-        raising=False,
-    )
-    monkeypatch.delenv(cpu_affinity.ENV_CONTAINER_CPUSET, raising=False)
-    monkeypatch.delenv(cpu_affinity.ENV_ENGRAM_CPU_AFFINITY, raising=False)
-    monkeypatch.delenv(cpu_affinity.ENV_SPARKNET_PP_PROXY_CPU, raising=False)
-    monkeypatch.setenv(cpu_affinity.ENV_SPARKNET_PROXY_CPU, "big")
-    monkeypatch.setenv(cpu_affinity.ENV_PP_SPARKNET_P2P, "1")
-    monkeypatch.setenv("NCCL_PROXY_CPUSET", "0-4")
-    monkeypatch.setenv("NCCL_IB_DISABLE", "0")
-
-    plan = cpu_affinity.configure_worker_cpu_affinity(0, sysfs_root=sysfs)
-    assert plan is not None
-    assert plan.proxy_cpus == (19,)
-    assert plan.worker_main_cpus == (18,)
-    assert plan.engine_core_cpus == (17,)
-    assert plan.pp_proxy_cpus == (16,)
-    assert plan.engram_cpus == (5, 6)
-    assert plan.api_server_cpus == (7, 8, 9)
-    assert plan.worker_aux_cpus == (0, 1, 2, 3, 4)
-    assert plan.compile_cpus == (5, 6, 7, 8, 9, 15, 18)
-    assert cpu_affinity.os.environ[cpu_affinity.ENV_SPARKNET_PROXY_CPU] == "19"
-    assert cpu_affinity.os.environ[cpu_affinity.ENV_SPARKNET_PP_PROXY_CPU] == "16"
-    assert cpu_affinity.os.environ[cpu_affinity.ENV_ENGRAM_CPU_AFFINITY] == "5-6"
-
-    task_dir = tmp_path / "pp2_tasks"
-    for tid, comm in [
-        (300, "VLLM::Worker_TP"),
-        (301, "sparknet-proxy"),
-        (302, "sparknet-p2p"),
-        (303, "engram-reader"),
-        (304, "NCCL Service  0"),
-        (305, "gloo_tcp_loop"),
-    ]:
-        td = task_dir / str(tid)
-        td.mkdir(parents=True)
-        (td / "comm").write_text(f"{comm}\n", encoding="utf-8")
-
-    calls.clear()
-    applied = cpu_affinity.apply_worker_thread_affinity(
-        plan, sysfs_root=sysfs, task_root=task_dir, main_tid=300
-    )
-    assert calls[300] == {18}
-    assert calls[301] == {19}
-    assert calls[302] == {16}
-    assert calls[303] == {5, 6}
-    assert calls[304] == {0, 1, 2, 3, 4}
-    assert calls[305] == {0, 1, 2, 3, 4}
-    assert applied["sparknet-p2p:302"] == (16,)
-
-
 def test_tp1_local_uniproc_claims_prime_core_19_and_isolates_16mb_l3(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
@@ -288,8 +205,6 @@ def test_tp1_local_uniproc_claims_prime_core_19_and_isolates_16mb_l3(
     _populate_gb10_sysfs(sysfs, with_l3=True)
 
     monkeypatch.delenv(cpu_affinity.ENV_SPARKNET_PROXY_CPU, raising=False)
-    monkeypatch.delenv(cpu_affinity.ENV_SPARKNET_PP_PROXY_CPU, raising=False)
-    monkeypatch.delenv(cpu_affinity.ENV_PP_SPARKNET_P2P, raising=False)
     monkeypatch.delenv("NCCL_PROXY_CPUSET", raising=False)
     monkeypatch.setenv("NCCL_IB_DISABLE", "1")
 

@@ -978,12 +978,10 @@ def test_large_full_capture_decodes_small_live_prefix(monkeypatch):
 
 
 @cuda
-@pytest.mark.parametrize(
-    "sink_columns, pipeline", [(True, False), (False, True), (False, False)]
-)
-def test_warmup_declares_the_column_scatter(sink_columns, pipeline):
+@pytest.mark.parametrize("sink_columns", [True, False])
+def test_warmup_declares_the_column_scatter(sink_columns):
     """The [hc_mult] float32 scatter is declared when the model keeps the sink
-    detector's columns or a pipeline stage scatters its pre-mix, and only then."""
+    detector's columns, and only then."""
     from spark_ds41.model import ced
     from spark_ds41.tilelang import prepare
     from vllm.model_executor.warmup.jit_warmup import JitWarmupRegistry
@@ -991,16 +989,14 @@ def test_warmup_declares_the_column_scatter(sink_columns, pipeline):
     state = CEDState(4, 8192, (128, 256, 384, 512, 8192), "cuda")
     registry = JitWarmupRegistry(None)
     with registry.activate():
-        state.warmup(
-            hidden_size=8, hc_mult=4, pipeline=pipeline, sink_columns=sink_columns
-        )
+        state.warmup(hidden_size=8, hc_mult=4, sink_columns=sink_columns)
     key = tuple(ced.ced_kernels.packed_copy_rows_key("float32", (4,), True))
     declared = [
         tuple(args)
         for function, args, _ in prepare.declared_calls(registry)
         if function is ced.ced_kernels.copy_rows_kernel
     ]
-    assert (key in declared) == (sink_columns or pipeline)
+    assert (key in declared) == sink_columns
 
 
 @cuda
@@ -1024,7 +1020,7 @@ def test_startup_warmup_serves_the_sink_columns_scatter(monkeypatch):
     state = CEDState(4, 8192, (128, 256, 384, 512, 8192), "cuda")
     registry = JitWarmupRegistry(None)
     with registry.activate():
-        state.warmup(hidden_size=8, hc_mult=4, pipeline=False, sink_columns=True)
+        state.warmup(hidden_size=8, hc_mult=4, sink_columns=True)
     registry.warmup()
     prepare.warm_declared(registry)
     prepare.freeze("CED sink-columns warmup test")
@@ -1067,7 +1063,7 @@ def test_startup_warmup_covers_live_compaction_without_jit(monkeypatch):
     # The packings compile with the runner's JIT warmup, as under the worker.
     registry = JitWarmupRegistry(None)
     with registry.activate():
-        state.warmup(hidden_size=8, hc_mult=4, pipeline=False, sink_columns=False)
+        state.warmup(hidden_size=8, hc_mult=4, sink_columns=False)
     registry.warmup()
     from spark_ds41.tilelang import prepare
 

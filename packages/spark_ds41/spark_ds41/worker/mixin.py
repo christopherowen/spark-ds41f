@@ -968,16 +968,7 @@ class SparkWorkerMixin:
             repack_floor = int(1.5 * 1024**3)
         repack_and_ws = max(int(max_moe_bytes), repack_floor)
         par_cfg = getattr(self, "parallel_config", None)
-        pp_size = int(getattr(par_cfg, "pipeline_parallel_size", 1) or 1)
         has_local_drafter = spec_cfg is not None
-        if has_local_drafter and pp_size > 1:
-            try:
-                from vllm.distributed.parallel_state import get_pp_group
-
-                if torch.distributed.is_initialized():
-                    has_local_drafter = bool(get_pp_group().is_last_rank)
-            except Exception:
-                pass
         if has_local_drafter:
             default_tp = int(getattr(par_cfg, "tensor_parallel_size", 1) or 1)
             draft_tp = int(
@@ -1294,18 +1285,6 @@ class SparkWorkerMixin:
         )
         return pool_bytes
 
-    def _pp_p2p_runtimes(self) -> list[Any]:
-        runtimes: list[Any] = []
-        pp_p2p = getattr(self, "_pp_p2p", None)
-        if pp_p2p is not None and not getattr(pp_p2p, "disabled", False):
-            runtimes.append(pp_p2p)
-        runner = getattr(self, "model_runner", None)
-        pp_handler = getattr(runner, "pp_handler", None)
-        pp_bcast = getattr(pp_handler, "_pp_bcast_p2p", None)
-        if pp_bcast is not None and not getattr(pp_bcast, "disabled", False):
-            runtimes.append(pp_bcast)
-        return runtimes
-
     @staticmethod
     def _tp_communicator() -> Any:
         gpu_worker = sys.modules.get("vllm.v1.worker.gpu_worker")
@@ -1331,16 +1310,12 @@ class SparkWorkerMixin:
         return runtimes
 
     def _roce_failure(self) -> str | None:
-        """One-shot TP collective, PP P2P, and Engram disk-row failure report, or None."""
+        """One-shot TP collective and Engram disk-row failure report, or None."""
         parts: list[str] = []
         communicator = self._tp_communicator()
         failure = getattr(communicator, "roce_failure", None)
         if failure is not None:
             report = failure()
-            if report:
-                parts.append(report)
-        for rt in self._pp_p2p_runtimes():
-            report = rt.failure()
             if report:
                 parts.append(report)
         for name, disk_rows in self._engram_disk_rows_runtimes():
@@ -1469,34 +1444,14 @@ class SparkWorkerMixin:
             logger.info("Waited %.1f s for every rank before %s.", waited, phase)
 
     def _roce_health_check(self) -> Callable[[], None] | None:
-        """The RoCEnante health check of the TP communicator and PP P2P runtimes.
+        """The RoCEnante health check of the TP communicator.
 
         Returns:
-            The check callable, or None when neither is in use.
+            The check callable, or None when RoCEnante is not in use.
         """
         communicator = self._tp_communicator()
         comm = getattr(communicator, "roce_ar_comm", None)
-        tp_check = getattr(comm, "check_health", None)
-        pp_runtimes = self._pp_p2p_runtimes()
-        if not pp_runtimes:
-            return tp_check
-        checks: list[Callable[[], None]] = []
-        if tp_check is not None:
-            checks.append(tp_check)
-        for rt in pp_runtimes:
-            pp_check = getattr(rt, "check_health", None)
-            if pp_check is not None:
-                checks.append(pp_check)
-        if not checks:
-            return None
-        if len(checks) == 1:
-            return checks[0]
-
-        def _check_all() -> None:
-            for fn in checks:
-                fn()
-
-        return _check_all
+        return getattr(comm, "check_health", None)
 
     def _roce_guarded(self, output):
         """Fail-stop RoCEnante check once the step's output is on the host.

@@ -148,12 +148,9 @@ def declare_modules(*models: Any) -> None:
     collects.
     """
     try:
-        from vllm.model_executor.models.utils import (
-            PPMissingLayer,
-            StageMissingLayer,
-        )
+        from vllm.model_executor.models.utils import StageMissingLayer
 
-        missing_layer_types: tuple[type, ...] = (StageMissingLayer, PPMissingLayer)
+        missing_layer_types: tuple[type, ...] = (StageMissingLayer,)
     except Exception:
         missing_layer_types = ()
     seen: set[int] = set()

@@ -1707,20 +1707,13 @@ class SparkModelRunnerMixin:
         self._register_kv_cache_warmups(kv_cache_groups, kernel_block_sizes)
         # The manager is built with the KV cache, after preparation; the
         # speculator's flag is what decides it exists.
-        spec_cfg = getattr(self, "speculative_config", None)
         adaptive = bool(
             getattr(self.speculator, "enable_adaptive_verification", False)
-            if getattr(self, "is_last_pp_rank", True)
-            else (
-                spec_cfg is not None
-                and spec_cfg.enable_adaptive_verification
-            )
         )
         dead_rows = adaptive and self.batch_sharder is None
-        samples = self.is_last_pp_rank and not self.is_pooling_model
+        samples = not self.is_pooling_model
         if not samples:
-            # A stage before the last commits what the last stage sampled.
-            commits = () if self.is_pooling_model else ((False, False, False),)
+            commits = ()
         elif getattr(self.vllm_config, "use_request_boundary_checkpoints", False):
             # With boundary captures, and logits-only steps without query starts.
             commits = ((True, True, True), (True, False, False), (True, True, False))
@@ -1779,7 +1772,6 @@ class SparkModelRunnerMixin:
             if getattr(getattr(self, "draft_tokens_handler", None), "track_consumed_drafts", False):
                 # The drafts a step's inputs consumed, handed back to the
                 # scheduler for grammar validation (set_consumed_draft_tokens).
-                # Runs on every PP rank, including non-last ranks where self.speculator is None.
                 tilelang_inputs.declare(
                     lambda: tilelang_inputs.gather_rows_calls(torch.int64, draft_dtype)
                 )
@@ -1815,7 +1807,7 @@ class SparkModelRunnerMixin:
         self.req_states.register_warmups()
         if getattr(self, "copy_drafter", None) is not None:
             self.copy_drafter.register_warmups()
-        if self.is_pooling_model or not self.is_last_pp_rank:
+        if self.is_pooling_model:
             tilelang_inputs.declare(
                 tilelang_inputs.post_update_num_computed_tokens_calls
             )
@@ -4354,7 +4346,6 @@ class SparkModelRunnerMixin:
         started_context = False
         if (
             state is not None
-            and getattr(self, "is_last_pp_rank", True)
             and getattr(self, "pcp_manager", None) is None
             and state.aux_hidden_states
             and getattr(self, "speculator", None) is not None

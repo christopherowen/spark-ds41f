@@ -66,7 +66,6 @@ def test_plan_rows_threshold():
 def _config(
     *,
     tp=3,
-    pp=1,
     capture=48,
     seqs=8,
     spec_tokens=5,
@@ -77,9 +76,7 @@ def _config(
         model_config=SimpleNamespace(
             get_hidden_size=lambda: hidden, dtype=torch.bfloat16
         ),
-        parallel_config=SimpleNamespace(
-            tensor_parallel_size=tp, pipeline_parallel_size=pp
-        ),
+        parallel_config=SimpleNamespace(tensor_parallel_size=tp),
         compilation_config=SimpleNamespace(max_cudagraph_capture_size=capture),
         scheduler_config=SimpleNamespace(max_num_seqs=seqs),
         max_decode_rows=seqs * (1 + (spec_tokens or 0)),
@@ -121,11 +118,8 @@ def test_resolve_min_rows(monkeypatch):
     assert sp_prefill.resolve_min_rows(_config()) == 49
     assert sp_prefill.resolve_min_rows(_config(capture=512)) == 513
     assert sp_prefill.resolve_min_rows(_config(capture=None, spec_tokens=None)) == 9
-    # Intra-stage TP sequence parallelism runs under PP > 1 when TP > 1.
-    assert sp_prefill.resolve_min_rows(_config(pp=2)) == 49
     for disabled in (
         _config(tp=1),
-        _config(tp=1, pp=2),
         _config(boundary=True),
     ):
         assert sp_prefill.resolve_min_rows(disabled) == 0
@@ -934,11 +928,6 @@ def test_model_forward_matches_full_rows(monkeypatch, num_tokens, use_embeds):
         sp_prefill.SPRows, "gather_mxfp8", _simulated_mxfp8_gather
     )
     world = _World(3)
-    monkeypatch.setattr(
-        native,
-        "get_pp_group",
-        lambda: SimpleNamespace(is_first_rank=True, is_last_rank=True),
-    )
     monkeypatch.setattr(native, "get_tensor_model_parallel_world_size", lambda: 3)
     monkeypatch.setattr(native, "get_tensor_model_parallel_rank", lambda: world.rank)
     monkeypatch.setattr(native.l2_prefetch, "ENABLED", False)
@@ -1046,11 +1035,6 @@ def test_a_loaded_vector_costs_an_unsteered_prefill_nothing(monkeypatch, step_ac
 
     monkeypatch.setattr(sp_prefill.SPRows, "gather_mxfp8", _simulated_mxfp8_gather)
     world = _World(3)
-    monkeypatch.setattr(
-        native,
-        "get_pp_group",
-        lambda: SimpleNamespace(is_first_rank=True, is_last_rank=True),
-    )
     monkeypatch.setattr(native, "get_tensor_model_parallel_world_size", lambda: 3)
     monkeypatch.setattr(native, "get_tensor_model_parallel_rank", lambda: world.rank)
     monkeypatch.setattr(native.l2_prefetch, "ENABLED", False)
@@ -1125,11 +1109,6 @@ def test_model_forward_sp_sink_columns_with_rank_order_parts(monkeypatch):
         sp_prefill.SPRows, "gather_mxfp8", _simulated_mxfp8_gather
     )
     world = _World(3)
-    monkeypatch.setattr(
-        native,
-        "get_pp_group",
-        lambda: SimpleNamespace(is_first_rank=True, is_last_rank=True),
-    )
     monkeypatch.setattr(native, "get_tensor_model_parallel_world_size", lambda: 3)
     monkeypatch.setattr(native, "get_tensor_model_parallel_rank", lambda: world.rank)
     monkeypatch.setattr(native.l2_prefetch, "ENABLED", False)

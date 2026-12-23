@@ -75,7 +75,7 @@ class SparkNVMeOffloadingManager(OffloadingManager):
       2. **All-rank readiness**: A slab enters ``ready=False`` during store and
          transitions to ``ready=True`` only when ``on_step_end`` receives a
          successful ``CompletedTransfer`` (which ``OffloadingConnectorScheduler``
-         emits only after every TP/PP worker rank acknowledges completion).
+         emits only after every TP worker rank acknowledges completion).
       3. **Write-wear gate**: Requests shorter than ``min_offload_tokens`` are
          not written to SSD, preventing throwaway short prompts from churning
          NVMe while keeping prefix continuity intact once a conversation crosses

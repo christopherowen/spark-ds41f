@@ -90,11 +90,6 @@ def test_sp_ced_boundary_matches_full_carry(monkeypatch, world_size, rows, selec
     world = _World(world_size)
     _cpu_collectives(monkeypatch, world)
     monkeypatch.setattr(
-        native,
-        "get_pp_group",
-        lambda: SimpleNamespace(is_first_rank=True, is_last_rank=True),
-    )
-    monkeypatch.setattr(
         native, "get_tensor_model_parallel_world_size", lambda: world_size
     )
     monkeypatch.setattr(native, "get_tensor_model_parallel_rank", lambda: world.rank)
@@ -189,5 +184,5 @@ def test_sp_index_mapping_is_declared_before_cache_freeze(monkeypatch):
         ced.prepare, "declare", lambda declaration, **kw: calls.extend(declaration())
     )
     state = ced.CEDState(8, 512, (128, 256, 512), "cpu")
-    state.warmup(5120, 4, pipeline=True, sink_columns=True)
+    state.warmup(5120, 4, sink_columns=True)
     assert (ced.ced_kernels.sp_indices_kernel, (), {}) in calls

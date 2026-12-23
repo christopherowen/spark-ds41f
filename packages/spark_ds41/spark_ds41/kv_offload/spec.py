@@ -156,7 +156,7 @@ class NVMeLoadStoreSpec(BlockIDsLoadStoreSpec):
 class SparkNVMeOffloadingSpec(OffloadingSpec):
     """OffloadingSpec for local-NVMe io_uring KV cache eviction/restoration.
 
-    Every TP/PP rank writes to and reads from its own local Gen5 NVMe ring file
+    Every TP rank writes to and reads from its own local Gen5 NVMe ring file
     so zero cross-node network traffic is introduced. The scheduler assigns a
     deterministic ``slot_id`` and ``generation`` for each ``OffloadKey`` and
     verifies completion across every worker rank before marking keys readable.

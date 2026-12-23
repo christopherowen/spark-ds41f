@@ -1229,7 +1229,7 @@ class DeepseekV4MoE(nn.Module):
 
         # Native DeepGEMM fusion requires each EP rank to own the complete
         # shared MLP. Sequence parallel replicates those weights while sharding
-        # tokens. TP=1 is also naturally replicated. With PP+TP the shared MLP
+        # tokens. TP=1 is also naturally replicated. With plain TP the shared MLP
         # remains tensor-sharded, so retain the serial path. The FlashInfer
         # megakernel has no shared-expert fusion, so it keeps the serial path.
         fuse_shared_experts = bool(

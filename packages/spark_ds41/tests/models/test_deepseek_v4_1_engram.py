@@ -952,13 +952,18 @@ def test_disk_engram_model_allocates_hash_buffer_from_declared_caps(monkeypatch)
         quant_config=SimpleNamespace(get_name=lambda: "deepseek_v41_fp8"),
         parallel_config=SimpleNamespace(use_ubatching=False, tensor_parallel_size=1),
         scheduler_config=SimpleNamespace(max_num_batched_tokens=13),
+        compilation_config=SimpleNamespace(max_cudagraph_capture_size=0),
         lora_config=None,
         speculative_config=None,
     )
     monkeypatch.setattr(
-        model_module,
-        "get_pp_group",
-        lambda: SimpleNamespace(is_first_rank=False, is_last_rank=False),
+        model_module, "VocabParallelEmbedding", lambda *args, **kwargs: nn.Identity()
+    )
+    monkeypatch.setattr(
+        model_module, "get_tensor_model_parallel_world_size", lambda: 1
+    )
+    monkeypatch.setattr(
+        model_module.kernels, "rms_norm", lambda *args, **kwargs: nn.Identity()
     )
     class _StubLayer(model_module.DeepseekV4DecoderLayer):
         def __init__(self):

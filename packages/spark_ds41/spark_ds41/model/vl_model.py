@@ -158,9 +158,6 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
         # idempotent (e.g. "lm_head.weight".endswith("head.weight") would
         # re-fire "head.weight" -> "lm_head.weight").
         self.language_model.hf_to_vllm_mapper = WeightsMapper()
-        self.make_empty_intermediate_tensors = (  # type: ignore[method-assign]
-            self.language_model.make_empty_intermediate_tensors
-        )
 
         expert_dtype = getattr(config, "expert_dtype", "fp4")
         self.hf_to_vllm_mapper = _make_deepseek_v4_vl_weights_mapper(
@@ -296,7 +293,6 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
                 sp_min = int(getattr(inner, "prefill_sp_min_rows", 0))
                 rows = int(text_ids.shape[0])
                 from vllm.distributed import (
-                    get_pp_group,
                     get_tensor_model_parallel_rank,
                     get_tensor_model_parallel_world_size,
                 )
@@ -311,7 +307,6 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
                         and sp_min > 0
                         and rows >= sp_min
                         and getattr(inner, "start_layer", 0) == 0
-                        and get_pp_group().is_first_rank
                     )
                 )
                 if embed_mod is not None and can_sp:
