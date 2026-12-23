@@ -242,6 +242,19 @@ fi
                   MEMGUARD_MEMINFO_FILE=str(meminfo))
         self.assertIn("kill kill --signal KILL candidate", self.actions.read_text())
 
+    def test_a_steady_kill_reports_the_lost_engine_and_a_startup_kill_does_not(self) -> None:
+        # orphan_watch.confirm_guard matches this line whole before it stops the other ranks.
+        line = ("unexpected exit of candidate during steady serving (container exit=137) oom=false "
+                "finished=2026-12-12T00:00:00Z image_id=sha256:abc")
+        result = self._run(state="true", available_gib=4, wait_seconds=0, phase="steady", FAKE_EXIT_CODE="137")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(line, result.stderr.splitlines())
+        actions = self.actions.read_text()
+        self.assertLess(actions.index("killing candidate during steady"), actions.index(line))
+        self.assertLess(actions.index(line), actions.index("evidence for the kill"))
+        result = self._run(state="true", available_gib=4, wait_seconds=0, FAKE_EXIT_CODE="137")
+        self.assertNotIn("unexpected exit", result.stderr)
+
     def test_the_kill_comes_before_its_message(self) -> None:
         self._run(state="true", available_gib=4, wait_seconds=0)
         actions = self.actions.read_text()

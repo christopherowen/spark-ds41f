@@ -59,6 +59,22 @@ read_pid_starttime() {
   pid_starttime=${fields[19]}
 }
 
+# What Docker says of the container; its arguments, if any, run the query.
+inspect_container() {
+  local out
+  out=$("$@" docker inspect --format '{{.State.Running}} {{.State.Pid}}{{if not .State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}} {{.State.FinishedAt}} {{.Image}}{{end}}' "$CONTAINER_NAME" 2>/dev/null) || return 1
+  read -r running inspected_pid exit_code oom finished image_id <<<"$out"
+}
+
+# spark_ds41f/orphan_watch.py waits for this exact line before it stops the other ranks.
+report_unexpected_exit() {
+  local message
+  message="unexpected exit of $CONTAINER_NAME during steady serving (container exit=${exit_code:-unknown})"
+  message+=" oom=${oom:-unknown} finished=${finished:-unknown} image_id=${image_id:-unknown}"
+  printf '%s\n' "$message" >&2
+  logger -p daemon.err -t spark-memguard "$message" || true
+}
+
 # True while the container's main process, as last inspected, is alive.
 main_process_alive() {
   [[ -n "$container_pid" ]] && read_pid_starttime "$container_pid" && [[ "$pid_starttime" == "$container_starttime" ]]
@@ -139,12 +155,22 @@ save_evidence() {
 # Kill first, then say why. The guard leaves only when the container is gone: otherwise it
 # comes back here at the next sample. The reason follows, and the breach's meminfo, if any.
 end_container() {
-  local reason=$1
+  local reason=$1 try
   if ! kill_container; then
     log "could not kill $CONTAINER_NAME, trying again: $reason"
     return 0
   fi
   log "$reason"
+  # A steady engine this guard ended was lost like any other: the other ranks still run.
+  if [[ "$MEMGUARD_PHASE" == "steady" ]]; then
+    for ((try = 0; try < 20; try++)); do
+      if inspect_container limited && [[ "$running" == "false" ]]; then
+        report_unexpected_exit
+        break
+      fi
+      sleep 0.5
+    done
+  fi
   if (($# > 1)); then
     save_evidence "$2"
   fi
@@ -159,16 +185,13 @@ while true; do
   else
     container_pid=
     container_starttime=
-    if ! inspect_out=$(docker inspect --format '{{.State.Running}} {{.State.Pid}}{{if not .State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}} {{.State.FinishedAt}} {{.Image}}{{end}}' "$CONTAINER_NAME" 2>/dev/null); then
+    inspected_pid=
+    if ! inspect_container; then
       inspectable=false
       running=
-    else
-      inspected_pid=
-      read -r running inspected_pid exit_code oom finished image_id <<<"$inspect_out"
-      if [[ "$running" == "true" && "$inspected_pid" =~ ^[1-9][0-9]*$ ]] && read_pid_starttime "$inspected_pid"; then
-        container_pid=$inspected_pid
-        container_starttime=$pid_starttime
-      fi
+    elif [[ "$running" == "true" && "$inspected_pid" =~ ^[1-9][0-9]*$ ]] && read_pid_starttime "$inspected_pid"; then
+      container_pid=$inspected_pid
+      container_starttime=$pid_starttime
     fi
   fi
   if [[ "$inspectable" == "false" && "$observed_running" == "true" ]]; then
@@ -183,10 +206,7 @@ while true; do
     # steady guard observing a stopped rank means the service was lost,
     # even when the API server's shutdown path reported success.
     if [[ "$MEMGUARD_PHASE" == "steady" ]]; then
-      message="unexpected exit of $CONTAINER_NAME during steady serving (container exit=${exit_code:-unknown})"
-      message+=" oom=${oom:-unknown} finished=${finished:-unknown} image_id=${image_id:-unknown}"
-      printf '%s\n' "$message" >&2
-      logger -p daemon.err -t spark-memguard "$message" || true
+      report_unexpected_exit
       exit 1
     fi
     exit 0
