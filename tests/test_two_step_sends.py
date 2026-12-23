@@ -1,5 +1,6 @@
 """The two-step decode all-reduce, without a GPU: which steps take it, where every byte
-goes, and that each rank ends with the sum the one-step all-reduce gives it.
+goes, that each rank ends with the sum the one-step all-reduce gives it, and that a
+sliced producer rings for a block only once the whole block is staged.
 
 The functions under test come from ``roce_direct.py``'s source text, because importing the
 module needs TileLang. The device code is compiled for the host with stand-ins for the
@@ -42,7 +43,8 @@ def load() -> types.SimpleNamespace:
         "configure_direct_roce", "two_step_part_tiles", "two_step_handle", "two_step_saved_bytes",
         "two_step_pays", "two_step_row_counts", "two_step_spec", "flag_bytes",
         "direct_spec_from_handle", "staged_row_cols", "staged_block_shift", "own_block_row_packs",
-        "own_block_pack", "_ROCE_TWO_STEP_HELPER",
+        "own_block_pack", "_ROCE_TWO_STEP_HELPER", "_ROCE_SLICE_HELPER", "slice_order_tile",
+        "slice_order_other", "staging_spec", "two_step_staging_spec",
     }
     body = []
     for node in ast.parse(SOURCE.read_text()).body:
@@ -72,6 +74,7 @@ class Handle:
     slots: int = 2
     flag_stride: int = 128
     single_lane_max_bytes: int = 0
+    slice_idx: int = 10
 
 
 def handle(shape: str, **fields) -> Handle:
@@ -132,10 +135,42 @@ class TwoStepChoiceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.m.configure_direct_roce("no")
 
+    def test_only_the_staging_key_is_sliced(self):
+        h = handle("tp4-ring")
+        self.assertTrue(self.m.two_step_staging_spec(h, HIDDEN).sliced)
+        self.assertFalse(self.m.two_step_spec(h, HIDDEN).sliced)
+        self.assertEqual(self.m.staging_spec(h), self.m.direct_spec_from_handle(h))
+        self.assertIsNone(self.m.two_step_staging_spec(handle("tp2-direct"), HIDDEN))
+        self.m.configure_direct_roce("two-step")
+        self.assertEqual(self.m.two_step_staging_spec(h, HIDDEN), self.m.two_step_spec(h, HIDDEN))
+
+    def test_a_network_library_without_slice_counters_is_not_sliced(self):
+        fields = {k: v for k, v in vars(handle("tp4-ring")).items() if k != "slice_idx"}
+        self.assertFalse(self.m.two_step_staging_spec(types.SimpleNamespace(**fields), HIDDEN).sliced)
+
+    def test_sliced_order_finishes_one_block_at_a_time_and_its_own_last(self):
+        for world in WORLDS:
+            for rank in range(world):
+                two = self.m.two_step_handle(Handle(world=world, rank=rank), HIDDEN)
+                spec = self.m.staging_spec(two)
+                for others in (1, 7, 53):
+                    grid = [(gx, gy) for gy in range(others) for gx in range(spec.row_tiles)]
+                    order = [
+                        (self.m.slice_order_tile(spec, gx, gy, others), self.m.slice_order_other(spec, gx, gy, others))
+                        for gx, gy in grid
+                    ]
+                    self.assertEqual(sorted(order), sorted(grid))
+                    blocks = list(dict.fromkeys(tile // spec.part_tiles for tile, _ in order))
+                    self.assertEqual(blocks, [(rank + 1 + i) % world for i in range(world)])
+                    runs = sum(a[0] // spec.part_tiles != b[0] // spec.part_tiles for a, b in zip(order, order[1:]))
+                    self.assertEqual(runs, world - 1, "a block is left before it is finished")
+
     def test_one_step_layout_is_unchanged(self):
         spec = self.m.direct_spec_from_handle(handle("tp4-ring"))
         self.assertEqual((spec.part_tiles, self.m.staged_row_cols(spec, HIDDEN)), (0, HIDDEN))
         self.assertEqual(self.m.staged_block_shift(spec, 64, 1280), 0)
+        self.assertEqual(self.m.slice_order_tile(spec, 3, 5, 9), 3)
+        self.assertEqual(self.m.slice_order_other(spec, 3, 5, 9), 5)
 
 
 SHIM = r"""
@@ -168,6 +203,16 @@ static roce_pack roce_ld_relaxed_sys_pack(const void* p) { return roce_ld_global
 static void roce_st_global_pack(void* p, roce_pack v) { memcpy(p, &v, 16); }
 static roce_u32 roce_doorbell_anygrid(void*, roce_u32, roce_byte*, roce_u32 bytes, roce_u32 seq, void* r) {
   rung.bytes = bytes; rung.seq = seq; rung.count++; *(roce_u32*)r = seq; return 1u;
+}
+static std::vector<int> sent;  // the blocks rung for, in order
+static roce_u32 roce_doorbell_sliced(void* parts, int part, roce_u32 done, roce_u32 goal, void* finished,
+                                     roce_byte*, roce_u32 bytes, roce_u32 seq, void* r) {
+  roce_u32* count = (roce_u32*)parts + part;
+  *count += done; CHECK(*count <= goal);
+  if (*count != goal) return 0u;
+  *count = 0u; sent.push_back(part); rung.bytes = bytes; rung.seq = seq;
+  if (++*(roce_u32*)finished != (roce_u32)ROCE_WORLD) return 0u;
+  *(roce_u32*)finished = 0u; *(roce_u32*)r = seq; return 1u;
 }
 struct tl_tx { unsigned x; };
 static thread_local tl_tx threadIdx;
@@ -237,6 +282,29 @@ int main() {
       CHECK(counters[0] == seq && counters[1] == 0u && counters[2] == seq + 1u);
       CHECK(rung.count == 1 && rung.bytes == block && rung.seq == seq + 1u);
     }
+    for (int r = 0; r < world; r++) {                                                // a sliced producer
+      ROCE_RANK = r;
+      std::vector<uint32_t> counters(3 + world, 0u);
+      std::vector<int> staged(TL_ROW_TILES, 0);
+      sent.clear();
+      int last = 0;
+      for (int i = 0; i < TL_ROW_TILES; i++) {
+        const int tile = (i + (r + 1) % world * TL_PART_TILES) % TL_ROW_TILES;
+        while (staged[tile] < rows) {
+          const int done = 1 + (int)(rng() % (unsigned)(rows - staged[tile]));
+          staged[tile] += done;
+          const size_t before = sent.size();
+          CHECK(last == 0);
+          last = (int)tl_roce_slice_epilogue(counters.data(), 1, 3, 2, tile, (uint32_t)done, (uint32_t)rows, 0, rows, seq);
+          if (sent.size() > before)
+            for (int t = sent.back() * TL_PART_TILES; t < TL_ROW_TILES && t < (sent.back() + 1) * TL_PART_TILES; t++)
+              CHECK(staged[t] == rows);
+        }
+      }
+      CHECK(last == 1 && counters[0] == 0u && counters[1] == 0u && counters[2] == seq);
+      CHECK((int)sent.size() == world && sent.back() == r && rung.bytes == block && rung.seq == seq);
+      for (int i = 0; i < world; i++) CHECK(sent[i] == (r + 1 + i) % world && counters[3 + i] == 0u);
+    }
     for (int r = 0; r < world; r++) for (int p = 0; p < world; p++) if (p != r)      // the gather
       memcpy(&recv[r][(p * 2 + out) * slot], &send[p][out * slot], block);
     for (int r = 0; r < world; r++) {
@@ -283,7 +351,7 @@ class TwoStepLayoutTest(unittest.TestCase):
                 numbers += [len(packs), *packs]
         with tempfile.TemporaryDirectory(prefix="two-step-") as tmp:
             source, binary = Path(tmp) / "layout.cpp", Path(tmp) / "layout"
-            source.write_text(SHIM + m._ROCE_TWO_STEP_HELPER + DRIVER)
+            source.write_text(SHIM + m._ROCE_TWO_STEP_HELPER + m._ROCE_SLICE_HELPER + DRIVER)
             build = subprocess.run(
                 [os.environ.get("CXX", "c++"), "-std=c++20", "-O2", "-pthread", "-o", str(binary), str(source)],
                 capture_output=True, text=True, timeout=120,

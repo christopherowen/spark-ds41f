@@ -31,6 +31,12 @@ order with the same single rounding, so every element has the same bits.
 The blocks are whole 128-column tiles, ``part_tiles`` to a rank, the last rank's
 block the shorter one. ``rows`` rows of a block lie together, ``part_tiles * 128``
 columns apart, and block ``p`` begins at ``p * rows * part_tiles * 256`` bytes.
+
+Sliced sends. The fused expert GEMM runs for many waves, and at the end of each a few
+more columns are final. It works through the blocks one at a time, the next rank's
+first and its own last, and rings for each block as it completes (``sliced``), so most
+of the exchange is on the wire while the kernel still runs. The other producers ring
+once: their grids fit on the GPU in about one wave, so their blocks finish together.
 """
 
 # No `from __future__ import annotations`: TileLang reads prim_func annotations eagerly.
@@ -70,8 +76,10 @@ _MODE: bool | str = True
 
 def configure_direct_roce(mode: bool | str) -> None:
     """Set ``additional_config["direct_roce"]`` for this process, before any kernel
-    is declared: ``True`` for everything, ``"one-step"`` for direct sends without the
-    two-step all-reduce, ``False`` for none (the model then takes no direct send)."""
+    is declared: ``True`` for everything (sliced sends only where the network library
+    has their counters), ``"one-step"`` for direct sends without the two-step
+    all-reduce, ``"two-step"`` for two steps without sliced sends, ``False`` for none
+    (the model then takes no direct send)."""
     global _MODE
     if mode not in DIRECT_ROCE_MODES:
         raise ValueError(f"direct_roce must be one of {DIRECT_ROCE_MODES}, not {mode!r}")
@@ -113,6 +121,8 @@ class DirectRoceSpec:
     # Two steps: the 128-column tiles of a row, and how many of them a rank reduces.
     row_tiles: int = 0
     part_tiles: int = 0
+    # A producer that rings for each block as it completes.
+    sliced: bool = False
 
 
 @dataclass(frozen=True)
@@ -123,6 +133,7 @@ class TwoStepHandle:
     base: Any
     row_tiles: int
     part_tiles: int
+    sliced: bool = False
 
     def __getattr__(self, name: str) -> Any:
         if name.startswith("__"):
@@ -148,7 +159,12 @@ def two_step_handle(handle: Any, hidden: int) -> TwoStepHandle | None:
     part = two_step_part_tiles(int(handle.world), hidden)
     if not part:
         return None
-    return TwoStepHandle(base=handle, row_tiles=int(hidden) // TILE_COLS, part_tiles=part)
+    return TwoStepHandle(
+        base=handle,
+        row_tiles=int(hidden) // TILE_COLS,
+        part_tiles=part,
+        sliced=_MODE is True and hasattr(handle, "slice_idx"),
+    )
 
 
 def two_step_saved_bytes(handle: Any, nbytes: int) -> int:
@@ -192,6 +208,20 @@ def two_step_spec(handle: Any, hidden: int) -> "DirectRoceSpec | None":
     if not two_step_row_counts(handle, hidden):
         return None
     return direct_spec_from_handle(two_step_handle(handle, hidden))
+
+
+def staging_spec(handle: Any) -> DirectRoceSpec:
+    """``direct_spec_from_handle`` for a producer that can ring for each block."""
+    return replace(
+        direct_spec_from_handle(handle), sliced=bool(getattr(handle, "sliced", False))
+    )
+
+
+def two_step_staging_spec(handle: Any, hidden: int) -> DirectRoceSpec | None:
+    """``two_step_spec`` for a producer that can ring for each block."""
+    if not two_step_row_counts(handle, hidden):
+        return None
+    return staging_spec(two_step_handle(handle, hidden))
 
 
 def flag_bytes(handle: Any, rows: int, hidden: int) -> int:
@@ -327,6 +357,24 @@ static __device__ __forceinline__ void tl_roce_shared_pair_shfl8(
 """
 
 
+_ROCE_SLICE_HELPER = r"""
+// A CTA has staged ``done`` more pieces of column tile ``tile``, which takes
+// ``per_tile`` of them. Returns 1 in the one CTA that completes the last block.
+static __device__ __forceinline__ uint32_t tl_roce_slice_epilogue(
+    void* counters_v, int stage_index, int slice_index, int rung_index, int tile,
+    uint32_t done, uint32_t per_tile, int64_t ctrl_addr, int rows, uint32_t seq) {
+  uint32_t* counters = reinterpret_cast<uint32_t*>(counters_v);
+  const int part = tile / TL_PART_TILES;
+  const int rest = TL_ROW_TILES - part * TL_PART_TILES;
+  const int tiles = rest < TL_PART_TILES ? rest : TL_PART_TILES;
+  return roce_doorbell_sliced(
+      counters + slice_index, part, done, per_tile * (uint32_t)tiles,
+      counters + stage_index, roce_ptr(ctrl_addr), tl_roce_block_bytes(rows), seq,
+      counters + rung_index);
+}
+"""
+
+
 def render_direct_source(spec: DirectRoceSpec) -> str:
     """Render SparkNet's one-shot device header for ``spec``."""
     from sparknet.oneshot._device import render_source
@@ -351,6 +399,7 @@ def render_direct_source(spec: DirectRoceSpec) -> str:
         + "\n"
         + _ROCE_STAGE_EPILOGUE_HELPER
         + two_step
+        + (_ROCE_SLICE_HELPER if spec.sliced else "")
     )
 
 
@@ -381,6 +430,23 @@ def own_block_pack(spec: DirectRoceSpec, index):
     row_packs = own_block_row_packs(spec)
     row_stride = spec.part_tiles * (TILE_COLS // 8)
     return (index // row_packs) * row_stride + index % row_packs
+
+
+def slice_order_tile(spec: DirectRoceSpec, gx, gy, others):
+    """Column tile of CTA ``(gx, gy)`` in a grid of ``row_tiles`` by ``others``. CTAs
+    start with ``gx`` fastest. A sliced producer instead finishes a tile's ``others``
+    before the next tile, from the next rank's block round to its own."""
+    if not spec.sliced:
+        return gx
+    first = (spec.rank + 1) % spec.world * spec.part_tiles
+    return ((gy * spec.row_tiles + gx) // others + first) % spec.row_tiles
+
+
+def slice_order_other(spec: DirectRoceSpec, gx, gy, others):
+    """The other index of CTA ``(gx, gy)``; see ``slice_order_tile``."""
+    if not spec.sliced:
+        return gy
+    return (gy * spec.row_tiles + gx) % others
 
 
 def staged_ring_bytes(spec: DirectRoceSpec, rows, hidden: int):
@@ -775,7 +841,7 @@ def _block_reduce(spec: DirectRoceSpec, skip_wait: bool):
 
 def one_step_spec(spec: DirectRoceSpec) -> DirectRoceSpec:
     """``spec`` without its two-step layout: the key of the kernels that only wait."""
-    return replace(spec, row_tiles=0, part_tiles=0)
+    return replace(spec, row_tiles=0, part_tiles=0, sliced=False)
 
 
 def bind_two_step(spec: DirectRoceSpec) -> None:
@@ -981,13 +1047,17 @@ __all__ = [
     "roce_stage_epilogue",
     "roce_stage_pack_from_ptr",
     "roce_wait_only_kernel",
+    "slice_order_other",
+    "slice_order_tile",
     "staged_block_shift",
     "staged_ring_bytes",
     "staged_row_cols",
+    "staging_spec",
     "tp_direct_handle",
     "tp_roce_comm",
     "two_step_handle",
     "two_step_pays",
     "two_step_row_counts",
     "two_step_spec",
+    "two_step_staging_spec",
 ]
