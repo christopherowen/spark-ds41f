@@ -399,6 +399,82 @@ class ServeTest(unittest.TestCase):
                          [[served["lora"]["path"], "/lora", "ro"]])
 
 
+class QualificationHostFixesTest(Folder):
+    def test_image_check_does_not_require_retired_tile_kernels_package(self):
+        spec = importlib.util.spec_from_file_location("train_image_check", ROOT / "scripts" / "train_image_check.py")
+        check = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(check)
+        self.assertNotIn("tile_kernels.modeling.engram.engram_gate", check.NAMES)
+        fake_modules = {
+            mod: type("FakeMod", (), {attr: object() for attr in attrs})()
+            for mod, attrs in check.NAMES.items()
+        }
+        with mock.patch.object(check.importlib, "import_module", side_effect=fake_modules.__getitem__):
+            self.assertEqual(check.missing_names(), [])
+
+    def test_sparknet_topology_package_import_is_thread_safe_when_cold(self):
+        import concurrent.futures
+        import threading
+        import sparknet_topology
+
+        upstreams = json.loads((ROOT / "upstreams.lock.json").read_text())
+        _, revision = sparknet_topology.locked_source(upstreams)
+        mod_name = f"_sparknet_topology_{revision[:12]}"
+        # Warm disk checkout once, then evict in-memory caches to exercise concurrent cold import.
+        first = sparknet_topology.package(upstreams)
+        self.assertTrue(hasattr(first, "render") and hasattr(first, "nodes"))
+        sparknet_topology._LOADED.pop(revision, None)
+        sys.modules.pop(mod_name, None)
+        sys.modules.pop(f"{mod_name}.nodes", None)
+        sys.modules.pop(f"{mod_name}.render", None)
+
+        barrier = threading.Barrier(8)
+
+        def load_concurrently(_: int):
+            barrier.wait(timeout=5)
+            pkg = sparknet_topology.package(upstreams)
+            return hasattr(pkg, "render") and hasattr(pkg, "nodes")
+
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            results = list(pool.map(load_concurrently, range(8)))
+        self.assertEqual(results, [True] * 8)
+
+    def test_require_head_accepts_ssh_alias_matching_local_boot_id_and_refuses_workers(self):
+        cluster = {**ring_profile(), "deployment": {**ring_profile()["deployment"], "path": str(self.root)}}
+        aliased_nodes = {
+            "nodes": [
+                {**TRIANGLE["nodes"][0], "name": "spark1", "head": True},
+                {**TRIANGLE["nodes"][1], "name": "spark2", "head": False},
+                {**TRIANGLE["nodes"][2], "name": "spark3", "head": False},
+            ]
+        }
+        with mock.patch.object(train, "ROOT", self.root), \
+                mock.patch.object(spark, "local_host_aliases", return_value={"gx10-head"}), \
+                mock.patch.object(spark, "local_boot_id", return_value="boot-head-uuid"), \
+                mock.patch.object(
+                    spark, "run_ssh",
+                    return_value=subprocess.CompletedProcess(("ssh",), 0, "boot-head-uuid\n", ""),
+                ):
+            train.require_head(cluster, aliased_nodes)
+
+        # A worker node (different boot_id) and an off-cluster host (no boot_id) are both refused.
+        with mock.patch.object(train, "ROOT", self.root), \
+                mock.patch.object(spark, "local_host_aliases", return_value={"gx10-worker"}), \
+                mock.patch.object(spark, "local_boot_id", return_value="boot-worker-uuid"), \
+                mock.patch.object(
+                    spark, "run_ssh",
+                    return_value=subprocess.CompletedProcess(("ssh",), 0, "boot-head-uuid\n", ""),
+                ):
+            with self.assertRaisesRegex(SystemExit, "run this on spark1"):
+                train.require_head(cluster, aliased_nodes)
+
+        with mock.patch.object(train, "ROOT", self.root), \
+                mock.patch.object(spark, "local_host_aliases", return_value={"macbook"}), \
+                mock.patch.object(spark, "local_boot_id", return_value=None):
+            with self.assertRaisesRegex(SystemExit, "run this on spark1"):
+                train.require_head(cluster, aliased_nodes)
+
+
 train_pin = train.pin()
 
 if __name__ == "__main__":
