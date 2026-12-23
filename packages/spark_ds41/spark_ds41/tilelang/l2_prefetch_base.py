@@ -13,8 +13,6 @@ capture segment at eager ops, so prefetch is skipped there.
 
 from __future__ import annotations
 
-import os
-
 import torch
 
 from vllm.logger import init_logger
@@ -29,52 +27,17 @@ _BLOCK = 32
 DEFAULT_MAX_TOKENS = 64
 _MAX_TOKENS = DEFAULT_MAX_TOKENS
 
-
-def _int_env(name: str, default: int) -> int:
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        logger.warning("[l2_prefetch] ignoring %s=%r", name, raw)
-        return default
-
-
-def _mb(name: str, default: str) -> int:
-    raw = os.getenv(name, default)
-    try:
-        return int(float(raw) * 1e6)
-    except ValueError:
-        logger.warning("[l2_prefetch] ignoring %s=%r", name, raw)
-        return int(float(default) * 1e6)
-
-
-def _default_grid() -> int:
-    return _int_env(
-        "VLLM_L2_PREFETCH_GRID",
-        1
-        if torch.cuda.is_available() and torch.cuda.get_device_capability() == (12, 1)
-        else 16,
-    )
-
-
 # Issuing CTA count with 64 KiB bulk-prefetch chunks and %globaltimer pacing
 # avoids overflowing GB10's hardware TMA prefetch FIFO while leaving device-memory
 # headroom for latency-bound kernels running beside the prefetch.
-_GRID = _default_grid()
-PERSIST_L2 = "0"
+_GRID = 4
+
+# Decode weights fit the prefetch windows of GB10's 24 MB L2, and no other part's.
+ENABLED = (
+    torch.cuda.is_available() and torch.cuda.get_device_capability() == (12, 1)
+)
 
 Segment = tuple[str, int, int]  # (name, ptr, bytes)
-
-
-def _platform_enabled() -> bool:
-    return bool(
-        torch.cuda.is_available() and torch.cuda.get_device_capability()[0] == 12
-    )
-
-
-ENABLED = _platform_enabled()
 
 
 # ---------------------------------------------------------------------------
@@ -82,35 +45,17 @@ ENABLED = _platform_enabled()
 # ---------------------------------------------------------------------------
 
 _compiled = None
-_compiled_grid: int | None = None
-_compile_failed = False
-
-
-def set_grid(grid: int) -> None:
-    """Update issuing CTA grid count and invalidate cached launcher on change."""
-    global _GRID, _compiled, _compiled_grid, _compile_failed
-    new_grid = max(1, int(grid))
-    if new_grid != _GRID:
-        _GRID = new_grid
-        if _compiled_grid != new_grid:
-            _compiled = None
-            _compiled_grid = None
-            _compile_failed = False
 
 
 def _get_launcher():
     """Compile once (shape-dynamic segment table); returns a callable
-    (segs_tensor, cuda_stream_handle) -> None, or None if unavailable."""
-    global _compiled, _compiled_grid, _compile_failed
-    if _compiled is not None and _compiled_grid == _GRID:
+    (segs_tensor, cuda_stream_handle) -> None."""
+    global _compiled
+    if _compiled is not None:
         return _compiled
-    if _compile_failed and _compiled_grid == _GRID:
-        return None
     from spark_ds41.tilelang.l2_prefetch_kernel import compile_launcher
 
     _compiled = compile_launcher(_GRID, _BLOCK, _CHUNK_BYTES)
-    _compiled_grid = _GRID
-    _compile_failed = False
     logger.info(
         "[l2_prefetch] TileLang kernel ready (grid=%d block=%d chunk=%d)",
         _GRID,
@@ -211,101 +156,6 @@ def make_plan(
 
 
 # ---------------------------------------------------------------------------
-# Persisting-L2 set-aside
-# ---------------------------------------------------------------------------
-
-
-def persisting_l2_request(raw: str | None, max_bytes: int) -> int:
-    """Bytes of persisting-L2 set-aside to request for ``raw``.
-
-    ``max`` maps to ``max_bytes`` (the device attribute), a number is
-    megabytes clamped to ``[0, max_bytes]``, and empty/0/off/invalid values
-    map to 0 (do not touch the driver default).
-    """
-    if raw is None or max_bytes <= 0:
-        return 0
-    value = raw.strip().lower()
-    if value in ("", "0", "off", "none", "false"):
-        return 0
-    if value in ("max", "all"):
-        return int(max_bytes)
-    try:
-        want = int(float(value) * 1e6)
-    except ValueError:
-        logger.warning(
-            "[l2_prefetch] ignoring persisting L2 request=%r "
-            "(expected megabytes, max or 0)",
-            raw,
-        )
-        return 0
-    return max(0, min(want, int(max_bytes)))
-
-
-_persisting_l2_applied: dict[int, int] = {}
-
-
-def configure_persisting_l2(device: torch.device, request: str | None = None) -> int:
-    """Size the persisting-L2 set-aside of ``device``'s primary context."""
-    idx = (
-        device.index
-        if device.index is not None
-        else torch.accelerator.current_device_index()
-    )
-    if request is None and idx in _persisting_l2_applied:
-        return _persisting_l2_applied[idx]
-    raw = PERSIST_L2 if request is None else request
-    applied = 0
-    try:
-        from cuda.bindings import driver as cu
-
-        def check(result, what: str):
-            if result[0] != cu.CUresult.CUDA_SUCCESS:
-                raise RuntimeError(f"{what} failed: {result[0]}")
-            return result[1] if len(result) > 1 else None
-
-        dev = check(cu.cuDeviceGet(idx), "cuDeviceGet")
-        attr = cu.CUdevice_attribute
-        l2_bytes = check(
-            cu.cuDeviceGetAttribute(attr.CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE, dev),
-            "cuDeviceGetAttribute(L2_CACHE_SIZE)",
-        )
-        max_bytes = check(
-            cu.cuDeviceGetAttribute(
-                attr.CU_DEVICE_ATTRIBUTE_MAX_PERSISTING_L2_CACHE_SIZE, dev
-            ),
-            "cuDeviceGetAttribute(MAX_PERSISTING_L2_CACHE_SIZE)",
-        )
-        want = persisting_l2_request(raw, max_bytes)
-        if want > 0:
-            limit = cu.CUlimit.CU_LIMIT_PERSISTING_L2_CACHE_SIZE
-            ctx = check(cu.cuDevicePrimaryCtxRetain(dev), "cuDevicePrimaryCtxRetain")
-            check(cu.cuCtxPushCurrent(ctx), "cuCtxPushCurrent")
-            try:
-                check(cu.cuCtxSetLimit(limit, want), "cuCtxSetLimit")
-                applied = int(check(cu.cuCtxGetLimit(limit), "cuCtxGetLimit"))
-            finally:
-                cu.cuCtxPopCurrent()
-                cu.cuDevicePrimaryCtxRelease(dev)
-        logger.info(
-            "[l2_prefetch] persisting L2 set-aside on cuda:%d: L2 %.0f MB, "
-            "max %.0f MB, requested %.0f MB, now %.0f MB",
-            idx,
-            l2_bytes / 1e6,
-            max_bytes / 1e6,
-            want / 1e6,
-            applied / 1e6,
-        )
-    except Exception as exc:  # noqa: BLE001
-        logger.warning(
-            "[l2_prefetch] persisting L2 set-aside not applied on cuda:%d: %s", idx, exc
-        )
-        applied = 0
-    if request is None:
-        _persisting_l2_applied[idx] = applied
-    return applied
-
-
-# ---------------------------------------------------------------------------
 # Runtime
 # ---------------------------------------------------------------------------
 
@@ -381,14 +231,11 @@ class L2Prefetcher:
 
     _instances: dict[int, L2Prefetcher] = {}
 
-    def __init__(self, device: torch.device, persisting_l2_request: str | None = None):
+    def __init__(self, device: torch.device):
         self.device = device
         self.side = torch.cuda.Stream(device=device)
         self.pending = False
         self._captured_pending = False
-        self.persisting_l2_bytes = configure_persisting_l2(
-            device, request=persisting_l2_request
-        )
 
     @classmethod
     def get(cls, device: torch.device | None = None) -> L2Prefetcher:
@@ -407,7 +254,7 @@ class L2Prefetcher:
         if plan is None or plan.segs is None or num_tokens > _MAX_TOKENS:
             return
         launch = _get_launcher()
-        if launch is None or not _prefetch_allowed():
+        if not _prefetch_allowed():
             return
         main = torch.cuda.current_stream(self.device)
         capturing = torch.cuda.is_current_stream_capturing()
@@ -463,7 +310,6 @@ def join_captured() -> None:
 
 __all__ = [
     "ENABLED",
-    "PERSIST_L2",
     "L2PrefetchPlan",
     "L2Prefetcher",
     "tensor_segment",
@@ -472,7 +318,4 @@ __all__ = [
     "issue",
     "join_all",
     "join_captured",
-    "persisting_l2_request",
-    "configure_persisting_l2",
-    "set_grid",
 ]

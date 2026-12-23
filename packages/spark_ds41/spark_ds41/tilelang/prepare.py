@@ -702,7 +702,6 @@ def _prepare_index_provenance(cache_namespace: str) -> str:
             (
                 "TILELANG_",
                 "VLLM_DS41_",
-                "VLLM_L2_PREFETCH_",
                 "SPARK_DS41F_",
             )
         ):

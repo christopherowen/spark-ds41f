@@ -45,7 +45,7 @@ def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatc
                 "wo_mb": 15,
                 "ffn_mb": 12,
                 "next_mb": 12,
-                "grid": 2,
+                "grid": 4,
                 "wo_bands": "17-32=10",
             },
             "scheduler": {

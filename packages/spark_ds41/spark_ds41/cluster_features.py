@@ -83,6 +83,9 @@ def get_additional_config(vllm_config: Any = None) -> dict[str, Any]:
 # that is gone, and is refused rather than served some other way.
 _SETTLED: dict[str, Any] = {
     "ced.prefix_extend": True,
+    "draft_quantization": True,
+    "l2_prefetch.enabled": True,
+    "l2_prefetch.grid": 4,
     "scheduler.idle_burst_coalesce_ms": 20,
     "scheduler.idle_burst_quiet_ms": 0.4,
     "scheduler.late_admission_layer": 30,
@@ -120,49 +123,6 @@ def refuse_other_paths(vllm_config: Any = None) -> None:
                 f"additional_config {name} is {value!r}, and this runtime only has {only!r}: "
                 "drop the setting, or run the image that profile was written for"
             )
-
-
-_DRAFT_QUANTIZATION_KEYS = frozenset({"enabled", "lm_head", "markov_head"})
-
-
-def draft_quantization_enabled(vllm_config: Any = None) -> bool:
-    """Return whether DSpark drafter head screening quantization (MXFP4 ``lm_head``
-    + MXFP8 ``markov_w2`` with Dual-Exact Top-16 ``packed_bf16`` rescoring) is
-    enabled. Defaults to ``True`` when omitted from ``additional_config``."""
-    add_cfg = get_additional_config(vllm_config)
-    if "draft_quantization" not in add_cfg or add_cfg["draft_quantization"] is None:
-        return True
-    raw = add_cfg["draft_quantization"]
-    if isinstance(raw, bool):
-        return raw
-    if not isinstance(raw, Mapping):
-        raise ValueError(
-            "additional_config['draft_quantization'] must be a boolean or mapping, "
-            f"got {type(raw).__name__}"
-        )
-    unknown = sorted(set(raw) - _DRAFT_QUANTIZATION_KEYS)
-    if unknown:
-        raise ValueError(
-            "draft_quantization has unsupported keys: " + ", ".join(unknown)
-        )
-    enabled = (
-        True
-        if raw.get("enabled") is None
-        else _require_strict_bool(raw["enabled"], "draft_quantization.enabled")
-    )
-    if "lm_head" in raw and raw["lm_head"] is not None and raw["lm_head"] != "mxfp4":
-        raise ValueError(
-            f"draft_quantization.lm_head must be 'mxfp4', got {raw['lm_head']!r}"
-        )
-    if (
-        "markov_head" in raw
-        and raw["markov_head"] is not None
-        and raw["markov_head"] != "mxfp8"
-    ):
-        raise ValueError(
-            f"draft_quantization.markov_head must be 'mxfp8', got {raw['markov_head']!r}"
-        )
-    return enabled
 
 
 def get_display_carveout_weights(vllm_config: Any = None) -> bool | None:
@@ -774,8 +734,7 @@ def configure_cluster_features(vllm_config: Any) -> None:
         l2pf_mod.configure_from_vllm_config(vllm_config)
     get_sparse_kv_pool_config(vllm_config)
 
-    # 7. Draft head quantization & Lite model selector policy
-    draft_quantization_enabled(vllm_config)
+    # 7. Lite model selector policy
     from spark_ds41 import lite as lite_mod
 
     lite_mod.configure_from_vllm_config(vllm_config)
@@ -822,7 +781,6 @@ __all__ = [
     "SparseKVPoolConfig",
     "configure_cluster_features",
     "configure_expert_offload",
-    "draft_quantization_enabled",
     "get_additional_config",
     "get_display_carveout_weights",
     "get_expert_offload_config",
