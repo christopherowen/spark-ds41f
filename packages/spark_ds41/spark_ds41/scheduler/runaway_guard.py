@@ -6,13 +6,14 @@ Stops a single looping request with ``finish_reason="length"``
 (``RequestStatus.FINISHED_LENGTH_CAPPED``) before it can pin a decode slot for
 tens of minutes or wedge the API server.
 
-Two independent detectors run per request with strictly bounded O(1) memory
-and per-token work:
+Two independent detectors run per request. Only a full lock-in window
+can trigger a prompt lookup. The copy check retains only positions:
 
 1. **Sustained full-length copy-draft lock-in:** when ``copy_drafts`` accepts
    100% of the full verification lookahead for
    ``RUNAWAY_COPY_DRAFT_MAX_CONSECUTIVE_STEPS`` consecutive verification steps
-   without a single rejection.
+   without a single rejection. Exempt a verified, forward-only copy from
+   the original prompt, never from the growing prompt-plus-output history.
 2. **Repeated identical n-grams inside tool arguments:** once a request enters
    a DSML tool block (genuine ``｜DSML｜`` token) or structured-output tool
    generation, when any identical ``RUNAWAY_TOOL_NGRAM_SIZE``-token n-gram
@@ -22,10 +23,12 @@ and per-token work:
 
 from __future__ import annotations
 
+from array import array
 from collections import deque
 from collections.abc import Collection, Sequence
 import functools
 import json
+import logging
 from typing import Any
 
 # Maximum consecutive verification steps a single request may sustain 100%
@@ -201,9 +204,77 @@ def is_structured_tool_output_request(request: Any) -> bool:
     return is_structured_tool_output_params(getattr(structured_req, "params", None))
 
 
+def _has_two_cycles(ids: Sequence[int]) -> bool:
+    """Detect two complete periods even if the window ends mid-period."""
+    # Longest proper prefix that is also a suffix gives the shortest period.
+    border = [0] * len(ids)
+    n = 0
+    for i in range(1, len(ids)):
+        while n and ids[i] != ids[n]:
+            n = border[n - 1]
+        if ids[i] == ids[n]:
+            n += 1
+        border[i] = n
+    return bool(ids) and n * 2 >= len(ids)
+
+
+def _prompt_copy_end(
+    request: Any, start: int, source_floor: int, steps: int
+) -> int | None:
+    """Prove the committed window matches fresh prompt tokens, or fail closed.
+
+    Only reached once per full window (normally 3,100 tokens). The common
+    continuation path reads one window. A new match may scan the prompt
+    in native code. No index or token history is kept between checks.
+    """
+    prompt = getattr(request, "prompt_token_ids", None)
+    output = getattr(request, "output_token_ids", None)
+    if (
+        prompt is None
+        or output is None
+        or getattr(request, "resumable", False)
+        or getattr(request, "prompt_embeds", None) is not None
+        or getattr(request, "prompt_is_token_ids", None) is not None
+    ):
+        return None
+    size = len(output) - start
+    if start < 0 or size < steps or size > len(prompt) - source_floor:
+        return None
+    window = list(output[start:])
+    if _has_two_cycles(window):
+        return None
+    if start >= size and window == list(output[start - size : start]):
+        return None
+    if window == list(prompt[source_floor : source_floor + size]):
+        return source_floor + size
+
+    # vLLM stores token IDs in TokenBuffer (a signed int32 array). Keep
+    # exact integer boundaries: an unaligned byte match is not a token match.
+    try:
+        needle = array("i", window)
+        data = (
+            prompt
+            if isinstance(prompt, array) and prompt.typecode == "i"
+            else array("i", prompt)
+        )
+    except (OverflowError, TypeError, ValueError):
+        return None
+    stride = needle.itemsize
+    raw = data.tobytes()
+    pos = raw.find(needle, source_floor * stride)
+    while pos >= 0:
+        index, remainder = divmod(pos, stride)
+        if not remainder:
+            return index + size
+        pos = raw.find(needle, (index + 1) * stride)
+    return None
+
+
 class _RequestRunawayState:
     __slots__ = (
         "full_copy_streak",
+        "copy_start",
+        "source_floor",
         "in_tool_args",
         "tool_token_pos",
         "tail",
@@ -215,6 +286,8 @@ class _RequestRunawayState:
 
     def __init__(self, ngram_size: int) -> None:
         self.full_copy_streak: int = 0
+        self.copy_start: int | None = None
+        self.source_floor = 0
         self.in_tool_args: bool = False
         self.tool_token_pos: int = 0
         self.tail: deque[int] = deque(maxlen=ngram_size)
@@ -268,8 +341,12 @@ class RunawayGuard:
         num_drafter_tokens: int,
         num_accepted_tokens: int,
         full_copy_width: int,
+        output_start: int | None = None,
     ) -> str | None:
         """Record one decode verification step for copy-draft lock-in detection.
+
+        With output_start (the committed length before this step), defer
+        the decision until observe_output_tokens sees the committed window.
 
         Returns the trip reason string when the request exceeds
         ``max_consecutive_copy_steps`` consecutive steps of full-length
@@ -287,11 +364,18 @@ class RunawayGuard:
         if not is_full_copy:
             if state is not None:
                 state.full_copy_streak = 0
+                state.copy_start = None
             return None
         if state is None:
             state = self._state_for(request_id)
+        if not state.full_copy_streak:
+            state.copy_start = output_start
         state.full_copy_streak += 1
-        if state.full_copy_streak >= self.max_consecutive_copy_steps:
+        # Direct callers without a commit hook retain the original behavior.
+        if (
+            state.full_copy_streak >= self.max_consecutive_copy_steps
+            and state.copy_start is None
+        ):
             state.tripped_reason = "copy_draft_lock_in"
         return state.tripped_reason
 
@@ -301,6 +385,7 @@ class RunawayGuard:
         new_token_ids: Sequence[int],
         *,
         in_structured_tool_output: bool = False,
+        request: Any | None = None,
     ) -> str | None:
         """Observe newly committed output tokens for tool-argument n-gram loops.
 
@@ -310,6 +395,35 @@ class RunawayGuard:
         state = self._states.get(request_id)
         if state is not None and state.tripped_reason is not None:
             return state.tripped_reason
+        if (
+            state is not None
+            and state.full_copy_streak >= self.max_consecutive_copy_steps
+        ):
+            end = (
+                _prompt_copy_end(
+                    request,
+                    state.copy_start,
+                    state.source_floor,
+                    state.full_copy_streak,
+                )
+                if state.copy_start is not None
+                else None
+            )
+            if end is None:
+                state.tripped_reason = "copy_draft_lock_in"
+                return state.tripped_reason
+            # Never spend the same prompt span twice, even after a rejection.
+            if not state.source_floor:
+                logging.getLogger(__name__).info(
+                    "Runaway guard: verified forward prompt copy for request %s "
+                    "after %d steps",
+                    request_id,
+                    state.full_copy_streak,
+                )
+            state.source_floor = end
+            state.full_copy_streak = 0
+            state.copy_start = None
+            # Still check this batch for repeated tool arguments below.
         if not new_token_ids:
             return None
 
