@@ -1160,7 +1160,7 @@ class ClusterReplaceTest(unittest.TestCase):
         calls = []
         guards = set()
 
-        def run_ssh(_nodes, node, *command):
+        def run_ssh(_nodes, node, *command, timeout=None):
             calls.append((node["name"], command[:2]))
             code = 0
             if command[:2] == ("docker", "rename") and node["name"] == fail_rename_on:

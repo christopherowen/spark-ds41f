@@ -91,7 +91,7 @@ class StartAndStopTest(unittest.TestCase):
         findings = findings or []
         calls = []
 
-        def run_ssh(_nodes, node, *argv):
+        def run_ssh(_nodes, node, *argv, timeout=None):
             calls.append((node["name"], argv[:2]))
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
@@ -184,7 +184,7 @@ class NodePreflightTest(unittest.TestCase):
                  profile: bool = True, committed: bool = True) -> list[str]:
         doctors = []
 
-        def run_ssh(_nodes, _node, *argv):
+        def run_ssh(_nodes, _node, *argv, timeout=None):
             if argv[:2] == ("test", "-f"):
                 return subprocess.CompletedProcess(argv, 0 if profile else 1)
             if argv[:3] == ("docker", "image", "inspect"):
@@ -383,7 +383,7 @@ class SyncProfileTest(unittest.TestCase):
                    **IMAGE_CLUSTER}
         args = argparse.Namespace(revision=None, apply=True, cluster_config="config/x.local.json")
 
-        def run_ssh(_nodes, node, *argv):
+        def run_ssh(_nodes, node, *argv, timeout=None):
             return subprocess.CompletedProcess(argv, 1 if node["name"] == "dgx2" else 0)
 
         published = subprocess.CompletedProcess([], 0, stdout="origin/main\n")
@@ -408,6 +408,7 @@ def answer(code: int = 0, stdout: str = "", stderr: str = "") -> subprocess.Comp
 
 
 LOST = answer(255, stderr="Connection timed out")
+ABSENT = answer(1, stdout="[]\n", stderr="error: no such object: c")
 
 
 class LostConnectionTest(unittest.TestCase):
@@ -468,12 +469,57 @@ class LostConnectionTest(unittest.TestCase):
                 return subprocess.TimeoutExpired("ssh", 60)
             return self.healthy(argv)
 
-        self.assertIn("dgx2 temporarily unreachable during startup (no answer within 60s)", self.wait(replies))
+        self.assertIn("c is there: no answer within 60s); waiting", self.wait(replies))
 
     def test_an_inactive_guard_still_ends_a_start(self) -> None:
         with self.assertRaisesRegex(RuntimeError, "dgx2: startup memguard is no longer active"):
             self.wait(lambda node, argv, now: answer(3) if node == "dgx2" and argv[0] == "systemctl"
                       else self.healthy(argv))
+
+    def test_a_container_that_is_gone_ends_a_start(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, r"dgx2 rank=1: c stopped before readiness .*\(absent\)"):
+            self.wait(lambda node, argv, now: ABSENT if node == "dgx2" and argv[0] == "docker"
+                      else self.healthy(argv))
+
+    def test_only_docker_can_say_a_container_is_absent(self) -> None:
+        node = self.NODES["nodes"][0]
+        for reply in (ABSENT, answer(1, stderr="Error response from daemon: No such container: c")):
+            with mock.patch.object(spark, "run_ssh", return_value=reply):
+                self.assertIsNone(spark.inspect_container(self.NODES, node, "c"))
+                self.assertIsNone(spark.live_engine(self.CLUSTER, self.NODES))
+        for reply in (LOST, answer(1, stderr="Cannot connect to the Docker daemon at unix:///var/run/docker.sock."),
+                      answer(1, stderr="permission denied while trying to connect to docker.sock"), answer(1)):
+            with mock.patch.object(spark, "run_ssh", return_value=reply):
+                with self.assertRaisesRegex(spark.NodeUnreachable, "dgx1: cannot tell whether c is there"):
+                    spark.live_engine(self.CLUSTER, self.NODES)
+
+    def test_only_systemd_can_say_a_guard_is_inactive(self) -> None:
+        for code, active in ((0, True), (3, False), (4, False), (1, None), (255, None)):
+            with self.subTest(code=code), mock.patch.object(spark, "run_ssh", return_value=answer(code)):
+                if active is None:
+                    with self.assertRaises(spark.NodeUnreachable):
+                        spark.memguard_is_active(self.CLUSTER, self.NODES, self.NODES["nodes"][0])
+                else:
+                    self.assertIs(spark.memguard_is_active(self.CLUSTER, self.NODES, self.NODES["nodes"][0]), active)
+
+    def test_a_stop_that_cannot_reach_a_node_fails(self) -> None:
+        for lost in ("systemctl", "docker"):
+            def run_ssh(_nodes, node, *argv, timeout=None):
+                if node["name"] == "dgx2" and argv[0] == lost:
+                    return LOST
+                return answer(3) if argv[0] == "systemctl" else answer()
+
+            args = argparse.Namespace(apply=True, cluster_config="config/cluster.json", remove=False)
+            out = io.StringIO()
+            with self.subTest(lost=lost), \
+                    mock.patch.object(spark, "configuration", return_value=(CLUSTER, NODES3, {})), \
+                    mock.patch.object(spark, "expected_command", return_value=TP3), \
+                    mock.patch.object(spark, "live_engine", return_value=live(TP3)), \
+                    mock.patch.object(spark, "run_ssh", side_effect=run_ssh), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                self.assertEqual(spark.command_cluster_stop(args), 1)
+                self.assertIn("ERROR: dgx2: cannot tell whether", out.getvalue())
+                self.assertNotIn("already absent", out.getvalue())
 
     def arm(self, replies: list) -> tuple[int, str]:
         cluster = {**self.CLUSTER, "host": {"memguard_gib": 2, "memguard_interval_seconds": 1}}

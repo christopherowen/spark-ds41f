@@ -235,7 +235,7 @@ class CoolingTest(unittest.TestCase):
             events.append("cool_for_reboot")
             return []
 
-        def fake_ssh(nodes, node, *cmd):
+        def fake_ssh(nodes, node, *cmd, timeout=None):
             joined = " ".join(cmd)
             if "systemctl reboot" in joined:
                 events.append(f"reboot:{node['name']}")

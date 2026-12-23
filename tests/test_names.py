@@ -114,7 +114,7 @@ def start_problems(cluster: dict, ps: str, image_labels: dict | None = None) -> 
     labels = json.dumps([{"Config": {"Labels": cluster["container"]["expected_labels"]
                                      if image_labels is None else image_labels}}])
 
-    def run_ssh(nodes, node, *command):
+    def run_ssh(nodes, node, *command, timeout=None):
         if command[:2] == ("docker", "ps"):
             return subprocess.CompletedProcess(command, 0, ps, "")
         if command[:3] == ("docker", "image", "inspect"):

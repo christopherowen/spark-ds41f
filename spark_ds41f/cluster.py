@@ -24,6 +24,10 @@ import recipe as cluster_recipe
 from .config import *  # noqa: F401,F403
 from .doctor import *  # noqa: F401,F403
 
+class NodeUnreachable(RuntimeError):
+    """A node, or the service asked on it, did not answer: what runs there is unknown."""
+
+
 def deployment_order(nodes: dict) -> list[dict]:
     workers = sorted(
         (node for node in nodes["nodes"] if not node["head"]),
@@ -285,6 +289,22 @@ def remote_runtime_problems(
         return [problem for node_problems in findings for problem in node_problems]
 
 
+def inspect_container(nodes: dict, node: dict, name: str, template: str | None = None) -> str | None:
+    """``docker inspect``'s output, or None when Docker says there is no such container.
+
+    Every other failure raises: with SSH, the daemon or its socket out of reach, the
+    container may well be running."""
+    formatted = ["--format", template] if template else []
+    result = run_probe(nodes, node, "docker", "inspect", *formatted, name)
+    if result.returncode == 0:
+        return result.stdout
+    detail = docker_error_detail(node["name"], result.stderr)
+    if result.returncode != 255 and "no such" in detail.lower():
+        return None
+    raise NodeUnreachable(f"{node['name']}: cannot tell whether {name} is there: "
+                          f"{detail or f'exit {result.returncode}'}")
+
+
 def existing_container_message(name: str, inspection: str) -> str:
     """Why a start refuses a container that is already there, and what to do about it.
 
@@ -433,9 +453,12 @@ def node_runtime_problems(
             if labels.get(key) != wanted:
                 finding = f"{node['name']}: image label {key}={labels.get(key)!r}, expected {wanted!r}"
                 problems.append(finding if node["head"] else Drift(finding))
-    existing = run_ssh(nodes, node, "docker", "inspect", name)
-    if existing.returncode == 0 and not allow_existing:
-        problems.append(f"{node['name']}: {existing_container_message(name, existing.stdout)}")
+    try:
+        existing = inspect_container(nodes, node, name)
+        if existing is not None and not allow_existing:
+            problems.append(f"{node['name']}: {existing_container_message(name, existing)}")
+    except NodeUnreachable as error:
+        problems.append(str(error))
     # --replace replaces only a container of this profile's name: an engine serving under
     # another (an arm from before the rename to spark-ds41f, or after it) would keep the GPU.
     others = run_ssh(nodes, node, "docker", "ps", *serving_filters(cluster),
@@ -704,17 +727,16 @@ def stop_memguard(cluster: dict, nodes: dict, node: dict) -> subprocess.Complete
     return run_ssh(nodes, node, "sudo", "-n", "systemctl", "stop", unit)
 
 
-class NodeUnreachable(RuntimeError):
-    """A node did not answer, so what runs on it is unknown."""
-
-
 def memguard_is_active(cluster: dict, nodes: dict, node: dict) -> bool:
-    """Raises NodeUnreachable when the node does not answer: that is not an inactive guard."""
+    """Raises NodeUnreachable when the node or its systemd does not answer: that is not an
+    inactive guard."""
     unit = f"{cluster['container']['name']}-memguard.service"
     result = run_probe(nodes, node, "systemctl", "is-active", "--quiet", unit)
-    if result.returncode == 255:
+    # systemctl: 0 active, 3 not active, 4 no such unit.
+    if result.returncode not in (0, 3, 4):
         raise NodeUnreachable(
-            f"{node['name']}: cannot tell whether its memguard is active: {result.stderr.strip() or 'SSH failed'}"
+            f"{node['name']}: cannot tell whether its memguard is active: "
+            f"{result.stderr.strip() or f'exit {result.returncode}'}"
         )
     return result.returncode == 0
 
@@ -898,21 +920,16 @@ def wait_for_api(cluster: dict, nodes: dict) -> None:
             print(startup_progress(nodes, head, name, int(time.monotonic() - started)), flush=True)
         unavailable = False
         for node in nodes["nodes"]:
-            state = run_probe(
-                nodes,
-                node,
-                "docker",
-                "inspect",
-                "--format",
-                "{{.State.Running}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}",
-                name,
-            )
-            if state.returncode:
+            try:
+                state = inspect_container(
+                    nodes, node, name, "{{.State.Running}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}}"
+                )
+            except NodeUnreachable as error:
                 unavailable = True
-                unreachable(node, state.stderr.strip() or "SSH unavailable")
+                unreachable(node, str(error))
                 continue
-            if not state.stdout.startswith("true "):
-                state_detail = state.stdout.strip() or state.stderr.strip() or "absent"
+            if state is None or not state.startswith("true "):
+                state_detail = "absent" if state is None else state.strip()
                 raise RuntimeError(
                     f"{node['name']} rank={node['rank']}: {name} stopped before readiness "
                     f"after {int(time.monotonic() - started)}s ({state_detail}). "
@@ -1141,18 +1158,12 @@ def head_node(nodes: dict) -> dict:
 def live_engine(cluster: dict, nodes: dict) -> dict | None:
     """The engine container on the profile's head node, running or stopped; None if absent.
 
-    Raises RuntimeError when the head node cannot be reached."""
+    Raises NodeUnreachable when the head node or its Docker does not answer."""
     head = head_node(nodes)
-    result = run_probe(nodes, head, "docker", "inspect", cluster["container"]["name"])
-    if result.returncode == 255:
-        raise RuntimeError(f"cannot reach {head['name']} to inspect the live engine: {result.stderr.strip()}")
-    if result.returncode and "permission denied" in result.stderr.lower() and "docker.sock" in result.stderr:
-        raise RuntimeError(
-            f"cannot inspect Docker on {head['name']}: {docker_error_detail(head['name'], result.stderr)}"
-        )
-    if result.returncode:
+    found = inspect_container(nodes, head, cluster["container"]["name"])
+    if found is None:
         return None
-    inspection = json.loads(result.stdout)[0]
+    inspection = json.loads(found)[0]
     return {
         "shape": engine_shape(inspection["Config"]["Cmd"] or []),
         "image": inspection["Config"]["Image"],
@@ -1293,9 +1304,11 @@ def command_cluster_start(args: argparse.Namespace) -> int:
             stage = "replace"
             def replace(node: dict) -> tuple[str | None, str | None]:
                 """Stop and keep one node's old container; return (backup, error)."""
-                exists = run_ssh(nodes, node, "docker", "inspect", name)
-                if exists.returncode:
-                    return None, None
+                try:
+                    if inspect_container(nodes, node, name) is None:
+                        return None, None
+                except NodeUnreachable as error:
+                    return None, str(error)
                 backup = f"{name}-{backup_suffix}"
                 stopped = run_ssh(nodes, node, "docker", "stop", "--time", "60", name)
                 if stopped.returncode:
@@ -1409,6 +1422,28 @@ def command_cluster_start(args: argparse.Namespace) -> int:
     return 0
 
 
+def stop_engine(cluster: dict, nodes: dict, node: dict, *, remove: bool) -> tuple[list[str], list[str]]:
+    """Stop one node's memguard and container; return (messages, errors)."""
+    name = cluster["container"]["name"]
+    guard = stop_memguard(cluster, nodes, node)
+    try:
+        if memguard_is_active(cluster, nodes, node):
+            detail = guard.stderr.strip() or "unit remains active"
+            return [], [f"{node['name']}: could not stop memguard: {detail}"]
+        if inspect_container(nodes, node, name) is None:
+            return [f"{node['name']}: {name} is already absent"], []
+    except NodeUnreachable as error:
+        return [], [str(error)]
+    stopped = run_ssh(nodes, node, "docker", "stop", "--time", "60", name)
+    if stopped.returncode:
+        return [], [f"{node['name']}: {stopped.stderr.strip() or f'could not stop {name}'}"]
+    if remove:
+        removed = run_ssh(nodes, node, "docker", "rm", name)
+        if removed.returncode:
+            return [], [f"{node['name']}: {removed.stderr.strip() or f'could not remove {name}'}"]
+    return [], []
+
+
 def command_cluster_stop(args: argparse.Namespace) -> int:
     require_named_profile(args)
     cluster, nodes, _ = configuration(args)
@@ -1441,22 +1476,7 @@ def command_cluster_stop(args: argparse.Namespace) -> int:
         return 1
 
     def stop_node(node: dict) -> tuple[list[str], list[str]]:
-        """Stop one node's memguard and container; return (messages, errors)."""
-        guard = stop_memguard(cluster, nodes, node)
-        if memguard_is_active(cluster, nodes, node):
-            detail = guard.stderr.strip() or "unit remains active"
-            return [], [f"{node['name']}: could not stop memguard: {detail}"]
-        exists = run_ssh(nodes, node, "docker", "inspect", name)
-        if exists.returncode:
-            return [f"{node['name']}: {name} is already absent"], []
-        stopped = run_ssh(nodes, node, "docker", "stop", "--time", "60", name)
-        if stopped.returncode:
-            return [], [f"{node['name']}: {stopped.stderr.strip()}"]
-        if args.remove:
-            removed = run_ssh(nodes, node, "docker", "rm", name)
-            if removed.returncode:
-                return [], [f"{node['name']}: {removed.stderr.strip()}"]
-        return [], []
+        return stop_engine(cluster, nodes, node, remove=args.remove)
 
     if getattr(args, "parallel", False):
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
@@ -1687,25 +1707,9 @@ def command_cluster_reboot(args: argparse.Namespace) -> int:
         return 1
 
     if args.stop:
-        def stop_for_reboot(node: dict) -> str | None:
-            guard = stop_memguard(cluster, nodes, node)
-            if memguard_is_active(cluster, nodes, node):
-                detail = guard.stderr.strip() or "unit remains active"
-                return f"{node['name']}: could not stop memguard: {detail}"
-            exists = run_ssh(nodes, node, "docker", "inspect", name)
-            if exists.returncode:
-                return None
-            stopped = run_ssh(nodes, node, "docker", "stop", "--time", "60", name)
-            if stopped.returncode:
-                return f"{node['name']}: {stopped.stderr.strip() or f'could not stop {name}'}"
-            if args.remove:
-                removed = run_ssh(nodes, node, "docker", "rm", name)
-                if removed.returncode:
-                    return f"{node['name']}: {removed.stderr.strip() or f'could not remove {name}'}"
-            return None
-
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
-            stop_errors = [err for err in pool.map(stop_for_reboot, nodes["nodes"]) if err]
+            stops = pool.map(lambda node: stop_engine(cluster, nodes, node, remove=args.remove), nodes["nodes"])
+            stop_errors = [error for _, errors in stops for error in errors]
         if stop_errors:
             for err in stop_errors:
                 print(f"ERROR: {err}", file=sys.stderr)
