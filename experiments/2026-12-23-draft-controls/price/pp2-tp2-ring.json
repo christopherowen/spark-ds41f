@@ -1,0 +1,12 @@
+{
+  "notes": "The row price tp2-direct was retuned to, 0.10, instead of 0.25.",
+  "extends": {
+    "config": "experiments/2026-12-23-draft-controls/break-even/pp2-tp2-ring.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-23-draft-controls/price/upstreams.lock.json",
+    "speculative": {
+      "adaptive_verification_row_cost": 0.1
+    }
+  }
+}

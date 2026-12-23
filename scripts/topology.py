@@ -294,7 +294,14 @@ def _pp2_ring4_problems(cluster: dict, nodes: dict) -> list[str]:
     check_settings = {k: v for k, v in settings.items() if k not in GID_PINS} if pinned else settings
     if hasattr(sparknet.render, "base_problems"):
         errors.extend(sparknet.render.base_problems(check_settings))
+    direct_mesh_mb = str(settings.get("SPARKNET_ROCE_DIRECT_MESH_MB", "0")).strip()
+    roce_only = (
+        str(settings.get("SPARKNET_ROCE_ONLY", "0")).strip().lower() in ("1", "true", "yes", "on")
+        or (direct_mesh_mb.isdigit() and int(direct_mesh_mb) > 0)
+    )
     for key, value in {**sparknet.render.RING_ENV, **VLLM_RING_ENV}.items():
+        if key == "VLLM_DISABLE_PYNCCL" and roce_only:
+            continue
         actual = settings.get(key, "0") if key == "VLLM_ENABLE_PCIE_ALLREDUCE" else settings.get(key)
         if str(actual) != value:
             errors.append(f"{PP2_RING4} requires {key}={value}")

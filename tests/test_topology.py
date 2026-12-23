@@ -360,5 +360,21 @@ class TopologyTest(unittest.TestCase):
         two_direct_cand = topology.candidate(direct_base, two_direct, "config/nodes.json")
         self.assertEqual(topology.problems(two_direct_cand, two_direct), [])
 
+    def test_pp2_ring4_allows_pynccl_off_when_direct_mesh_is_enabled(self):
+        pp2 = spark.read_cluster("config/cluster.json", "pp2-tp2-ring")
+        pp2_nodes = spark.read_json("config/examples/nodes-pp2-tp2.json")
+        pp2["distributed"]["master_addr"] = pp2_nodes["nodes"][0]["management_ip"]
+        self.assertEqual(topology.problems(pp2, pp2_nodes), [])
+
+        no_mesh = copy.deepcopy(pp2)
+        no_mesh["environment"]["VLLM_DISABLE_PYNCCL"] = "1"
+        no_mesh["environment"].pop("SPARKNET_ROCE_DIRECT_MESH_MB", None)
+        no_mesh["environment"].pop("SPARKNET_ROCE_ONLY", None)
+        self.assertIn("oneshot-pp2-ring4 requires VLLM_DISABLE_PYNCCL=0", topology.problems(no_mesh, pp2_nodes))
+
+        with_mesh = copy.deepcopy(no_mesh)
+        with_mesh["environment"]["SPARKNET_ROCE_DIRECT_MESH_MB"] = "416"
+        self.assertEqual(topology.problems(with_mesh, pp2_nodes), [])
+
 if __name__ == "__main__":
     unittest.main()
