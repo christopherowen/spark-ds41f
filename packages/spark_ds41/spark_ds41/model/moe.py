@@ -5,7 +5,7 @@ import functools
 import typing
 from collections.abc import Callable
 from inspect import signature
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 import regex as re
 import torch
@@ -222,6 +222,20 @@ class DeepseekV4MLP(nn.Module):
         return self._sp_local_weights is not None and self._sp_local_spec is not None
 
     def declare_kernels(self) -> None:
+        bound_loras = tuple(lora for lora, _ in getattr(self, "_dsv41_loras", ()))
+        if not bound_loras and getattr(self, "_dsv41_lora", None) is not None:
+            bound_loras = (self._dsv41_lora,)
+        if (
+            any(
+                lora is not None
+                and lora.w2 is not None
+                and not getattr(lora, "shexp_mxfp8", True)
+                for lora in bound_loras
+            )
+            and getattr(self.act_fn, "mxfp8_output", False)
+            and callable(getattr(self.act_fn, "declare_bf16_kernel", None))
+        ):
+            self.act_fn.declare_bf16_kernel()
         if self._sp_local_spec is None:
             return
         from spark_ds41.tilelang import moe as tl_moe, prepare
@@ -369,7 +383,9 @@ class DeepseekV4MLP(nn.Module):
         gate_up, _ = self.gate_up_proj(x)
         inter_local = gate_up.shape[-1] // 2
         if any(lora.w1 is not None or lora.w3 is not None for lora, _ in pairs):
-            gate_up_2d = gate_up.reshape(rows, 2 * inter_local)
+            if not gate_up.is_contiguous():
+                gate_up = gate_up.contiguous()
+            gate_up_2d = gate_up.view(rows, 2 * inter_local)
             if any(lora.w1 is not None for lora, _ in pairs):
                 g_slice = gate_up_2d[:, :inter_local].contiguous()
                 for lora, lora_rows in pairs:
@@ -383,73 +399,74 @@ class DeepseekV4MLP(nn.Module):
                         apply_bf16_lora_inplace(x, lora.w3[0], lora.w3[1], lora_rows, u_slice)
                 gate_up_2d[:, inter_local:].copy_(u_slice)
         forward_mxfp8 = getattr(self.act_fn, "forward_mxfp8", None)
+        down_mxfp8 = bool(getattr(self.down_proj, "tilelang_mxfp8_input", False))
         needs_reduce = bool(
             getattr(self.down_proj, "reduce_results", False)
             and getattr(self.down_proj, "tp_size", 1) > 1
         )
-        if (
-            forward_mxfp8 is not None
-            and getattr(self.down_proj, "tilelang_mxfp8_input", False)
-            and all(getattr(lora, "shexp_mxfp8", True) for lora, _ in pairs)
-        ):
+        act_q = None
+        act = None
+        if forward_mxfp8 is not None and down_mxfp8:
             from spark_ds41.tilelang.linear import provide_mxfp8
 
             act_q = forward_mxfp8(gate_up)
             with provide_mxfp8(act_q):
                 out, _ = self.down_proj(act_q.rows)
-            out = out.view(*gate_up.shape[:-1], out.shape[-1])
-            for lora, lora_rows in pairs:
-                if lora.w2 is not None:
-                    if needs_reduce:
-                        from vllm.distributed import tensor_model_parallel_all_reduce
-
-                        delta = torch.zeros_like(out)
-                        apply_mxfp8_lora_inplace(
-                            act_q.values,
-                            act_q.scales,
-                            rows,
-                            lora.w2[0],
-                            lora.w2[1],
-                            lora_rows,
-                            delta,
-                        )
-                        delta = tensor_model_parallel_all_reduce(delta)
-                        lora_row_select_bf16(out, out + delta, lora_rows, out=out)
-                    else:
-                        apply_mxfp8_lora_inplace(
-                            act_q.values,
-                            act_q.scales,
-                            rows,
-                            lora.w2[0],
-                            lora.w2[1],
-                            lora_rows,
-                            out,
-                        )
-            return out
-
-        act = self.act_fn(gate_up)
-        if getattr(self.down_proj, "tilelang_mxfp8_input", False):
-            from spark_ds41.tilelang.linear import cast_mxfp8, provide_mxfp8
-
-            act_2d = act.reshape(rows, inter_local).contiguous()
-            act_q = cast_mxfp8(act_2d)
-            with provide_mxfp8(act_q):
-                out, _ = self.down_proj(act_2d)
-            out = out.view(*gate_up.shape[:-1], out.shape[-1])
+            if any(
+                lora.w2 is not None and not getattr(lora, "shexp_mxfp8", True)
+                for lora, _ in pairs
+            ):
+                act = self.act_fn(gate_up)
         else:
-            out, _ = self.down_proj(act)
-        for lora, lora_rows in pairs:
-            if lora.w2 is not None:
-                if needs_reduce:
-                    from vllm.distributed import tensor_model_parallel_all_reduce
+            act = self.act_fn(gate_up)
+            if down_mxfp8:
+                from spark_ds41.tilelang.linear import cast_mxfp8, provide_mxfp8
 
-                    delta = torch.zeros_like(out)
-                    apply_bf16_lora_inplace(act, lora.w2[0], lora.w2[1], lora_rows, delta)
-                    delta = tensor_model_parallel_all_reduce(delta)
-                    lora_row_select_bf16(out, out + delta, lora_rows, out=out)
+                act_2d = act.reshape(rows, inter_local).contiguous()
+                act_q = cast_mxfp8(act_2d)
+                with provide_mxfp8(act_q):
+                    out, _ = self.down_proj(act_2d)
+            else:
+                out, _ = self.down_proj(act)
+        out_shape = (*gate_up.shape[:-1], out.shape[-1])
+        out_2d = out.reshape(rows, out.shape[-1])
+        if not out_2d.is_contiguous():
+            out_2d = out_2d.contiguous()
+        for lora, lora_rows in pairs:
+            if lora.w2 is None:
+                continue
+            use_mxfp8 = act_q is not None and getattr(lora, "shexp_mxfp8", True)
+            if needs_reduce:
+                from vllm.distributed import tensor_model_parallel_all_reduce
+
+                delta = torch.zeros_like(out_2d)
+                if use_mxfp8:
+                    apply_mxfp8_lora_inplace(
+                        act_q.values,
+                        act_q.scales,
+                        rows,
+                        lora.w2[0],
+                        lora.w2[1],
+                        lora_rows,
+                        delta,
+                    )
                 else:
-                    apply_bf16_lora_inplace(act, lora.w2[0], lora.w2[1], lora_rows, out)
-        return out
+                    apply_bf16_lora_inplace(act, lora.w2[0], lora.w2[1], lora_rows, delta)
+                delta = tensor_model_parallel_all_reduce(delta)
+                lora_row_select_bf16(out_2d, out_2d + delta, lora_rows, out=out_2d)
+            elif use_mxfp8:
+                apply_mxfp8_lora_inplace(
+                    act_q.values,
+                    act_q.scales,
+                    rows,
+                    lora.w2[0],
+                    lora.w2[1],
+                    lora_rows,
+                    out_2d,
+                )
+            else:
+                apply_bf16_lora_inplace(act, lora.w2[0], lora.w2[1], lora_rows, out_2d)
+        return out_2d.view(out_shape)
 
 
 class DeepseekV4MegaMoEExperts(nn.Module):

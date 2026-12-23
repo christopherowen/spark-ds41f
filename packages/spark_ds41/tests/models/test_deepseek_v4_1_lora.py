@@ -2136,3 +2136,211 @@ def test_unpinned_adapter_weights_differing_across_ranks_fail_tp_signature(tmp_p
     assert sig0 != sig1
     with pytest.raises(RuntimeError, match="TP configuration mismatch"):
         lora_mod.validate_tp_signatures([sig0, sig1])
+
+
+def test_shared_expert_forward_with_loras_mixed_precision_invariance_and_kernels(
+    monkeypatch,
+):
+    """Mixed-batch shared-expert LoRA forward must:
+    1. Keep fused forward_mxfp8 for down_proj and shexp_mxfp8=True adapters while
+       routing shexp_mxfp8=False adapters through BF16 act_fn, matching solo
+       adapter outputs and leaving stock rows untouched across both 2-D and 3-D
+       inputs, with w1/w3 + w2, needs_reduce=True/False, and forward_mxfp8=None.
+    2. Declare the BF16 swiglu_clamp_kernel alongside swiglu_clamp_cast_kernel
+       when a shexp_mxfp8=False LoRA is bound to an mxfp8_output=True activation,
+       so frozen-cache workers never raise KernelNotPreparedError."""
+    import spark_ds41.model.moe as moe_mod
+    import spark_ds41.tilelang.activation as act_mod
+    import spark_ds41.tilelang.linear as linear_mod
+    import spark_ds41.tilelang.prepare as prepare_mod
+    import vllm.distributed as vllm_dist
+
+    torch.manual_seed(17)
+    hidden = 16
+    inter = 32
+    rank = 4
+
+    w_gu = torch.randn((hidden, 2 * inter), dtype=torch.bfloat16) * 0.1
+    w_down = torch.randn((inter, hidden), dtype=torch.bfloat16) * 0.1
+
+    def _quant_sim(t: torch.Tensor) -> torch.Tensor:
+        # Distinct deterministic rounding step so MXFP8 vs BF16 paths are numerically distinguishable.
+        return (torch.round(t.float() * 8.0) / 8.0).to(torch.bfloat16)
+
+    def _swiglu_bf16(gu: torch.Tensor) -> torch.Tensor:
+        g, u = gu.float().chunk(2, dim=-1)
+        return (torch.nn.functional.silu(g.clamp(max=7.0)) * u.clamp(-7.0, 7.0)).to(
+            torch.bfloat16
+        )
+
+    def fake_bf16_lora(x, a, b, lora_rows, out):
+        orig_shape = out.shape
+        x_2d = x.reshape(-1, a.shape[0]).float()
+        out_2d = out.reshape(-1, b.shape[1])
+        mask = lora_rows[: out_2d.shape[0]].ne(0)
+        if bool(mask.any()):
+            delta = (x_2d @ a.float()) @ b.float()
+            out_2d[mask] = (out_2d[mask].float() + delta[mask]).to(out_2d.dtype)
+        if out_2d.data_ptr() != out.data_ptr():
+            out.copy_(out_2d.view(orig_shape))
+        return out
+
+    def fake_mxfp8_lora(values, scales, rows, a, b, lora_rows, out):
+        # Decode our deterministic simulated quantized tensor carried in `values`.
+        orig_shape = out.shape
+        x_2d = values.reshape(rows, a.shape[0]).float()
+        out_2d = out.reshape(rows, b.shape[1])
+        mask = lora_rows[:rows].ne(0)
+        if bool(mask.any()):
+            delta = (x_2d @ a.float()) @ b.float()
+            out_2d[mask] = (out_2d[mask].float() + delta[mask]).to(out_2d.dtype)
+        if out_2d.data_ptr() != out.data_ptr():
+            out.copy_(out_2d.view(orig_shape))
+        return out
+
+    monkeypatch.setattr(lora_mod, "apply_bf16_lora_inplace", fake_bf16_lora)
+    monkeypatch.setattr(lora_mod, "apply_mxfp8_lora_inplace", fake_mxfp8_lora)
+    monkeypatch.setattr(
+        vllm_dist,
+        "tensor_model_parallel_all_reduce",
+        lambda t: (t.float() * 2.0).to(t.dtype),
+    )
+
+    provided_box: list[object] = []
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def fake_provide_mxfp8(q):
+        provided_box.append(q)
+        yield
+
+    monkeypatch.setattr(linear_mod, "provide_mxfp8", fake_provide_mxfp8)
+    monkeypatch.setattr(
+        linear_mod,
+        "cast_mxfp8",
+        lambda t: SimpleNamespace(
+            values=_quant_sim(t),
+            scales=torch.ones((t.shape[0], 1), dtype=torch.uint8),
+            rows=t,
+        ),
+    )
+
+    def make_pair(k: int, n: int) -> tuple[torch.Tensor, torch.Tensor]:
+        return (
+            torch.randn((k, rank), dtype=torch.bfloat16) * 0.25,
+            torch.randn((rank, n), dtype=torch.bfloat16) * 0.25,
+        )
+
+    lora_mxfp8 = SimpleNamespace(
+        w1=make_pair(hidden, inter),
+        w3=make_pair(hidden, inter),
+        w2=make_pair(inter, hidden),
+        shexp_mxfp8=True,
+    )
+    lora_bf16 = SimpleNamespace(
+        w1=make_pair(hidden, inter),
+        w3=make_pair(hidden, inter),
+        w2=make_pair(inter, hidden),
+        shexp_mxfp8=False,
+    )
+
+    def build_mlp(*, has_forward_mxfp8: bool, needs_reduce: bool):
+        mlp = moe_mod.DeepseekV4MLP.__new__(moe_mod.DeepseekV4MLP)
+        mlp.gate_up_proj = lambda x: (x @ w_gu, None)
+
+        class _Act:
+            def __call__(self, gu):
+                return _swiglu_bf16(gu)
+
+        act = _Act()
+        if has_forward_mxfp8:
+
+            def _fwd_mxfp8(gu):
+                raw = _swiglu_bf16(gu).reshape(-1, inter)
+                return SimpleNamespace(
+                    values=_quant_sim(raw),
+                    scales=torch.ones((raw.shape[0], 1), dtype=torch.uint8),
+                    rows=raw,
+                )
+
+            act.forward_mxfp8 = _fwd_mxfp8
+        mlp.act_fn = act
+
+        class _Down:
+            tilelang_mxfp8_input = True
+            reduce_results = needs_reduce
+            tp_size = 2 if needs_reduce else 1
+
+            def __call__(self, inp):
+                q = provided_box[-1]
+                return (q.values.reshape(-1, inter) @ w_down), None
+
+        mlp.down_proj = _Down()
+        return mlp
+
+    # Test both 2-D [4, hidden] and 3-D [2, 2, hidden] with stock + MXFP8 + BF16 rows,
+    # across needs_reduce in (False, True) and fused vs cast_mxfp8 fallback.
+    lr_mxfp8 = torch.tensor([0, 1, 0, 0], dtype=torch.int32)  # row 1
+    lr_bf16 = torch.tensor([0, 0, 1, 1], dtype=torch.int32)  # rows 2, 3 (row 0 is stock)
+    lr_none = torch.zeros(4, dtype=torch.int32)
+    rt_mxfp8 = SimpleNamespace(current_rows=lambda n: lr_mxfp8[:n])
+    rt_bf16 = SimpleNamespace(current_rows=lambda n: lr_bf16[:n])
+    rt_none = SimpleNamespace(current_rows=lambda n: lr_none[:n])
+
+    for shape in ((4, hidden), (2, 2, hidden)):
+        x = torch.randn(shape, dtype=torch.bfloat16)
+        for has_forward_mxfp8 in (True, False):
+            for needs_reduce in (False, True):
+                mlp = build_mlp(
+                    has_forward_mxfp8=has_forward_mxfp8, needs_reduce=needs_reduce
+                )
+                mixed = mlp._forward_with_loras(
+                    x, ((lora_mxfp8, rt_mxfp8), (lora_bf16, rt_bf16))
+                )
+                solo_mxfp8 = mlp._forward_with_loras(x, ((lora_mxfp8, rt_mxfp8),))
+                solo_bf16 = mlp._forward_with_loras(x, ((lora_bf16, rt_bf16),))
+                stock_only = mlp._forward_with_loras(x, ((lora_mxfp8, rt_none),))
+
+                assert mixed.shape == shape
+                mixed_2d = mixed.reshape(4, hidden)
+                assert torch.equal(mixed_2d[0], stock_only.reshape(4, hidden)[0])
+                assert torch.equal(mixed_2d[1], solo_mxfp8.reshape(4, hidden)[1])
+                assert torch.equal(mixed_2d[2:], solo_bf16.reshape(4, hidden)[2:])
+                # Confirm the two adapters actually modified their rows (no silent no-op).
+                assert not torch.equal(mixed_2d[1], stock_only.reshape(4, hidden)[1])
+                assert not torch.equal(mixed_2d[2], stock_only.reshape(4, hidden)[2])
+                assert not torch.equal(mixed_2d[3], stock_only.reshape(4, hidden)[3])
+
+    # Verify kernel declaration for frozen workers: binding a shexp_mxfp8=False adapter
+    # onto an mxfp8_output=True SiluAndMulClampFP32 declares BOTH swiglu_clamp_cast_kernel
+    # and swiglu_clamp_kernel; binding only shexp_mxfp8=True declares only the fused cast kernel.
+    def _collect_declared_calls(bound_loras, *, single_lora=None) -> list[tuple[object, tuple]]:
+        declared_calls: list[tuple[object, tuple]] = []
+        monkeypatch.setattr(
+            prepare_mod,
+            "declare",
+            lambda calls_fn=None, bind=None, warm=None: declared_calls.extend(
+                (fn, args) for fn, args, _kwargs in (calls_fn() if calls_fn else ())
+            ),
+        )
+        mlp = moe_mod.DeepseekV4MLP.__new__(moe_mod.DeepseekV4MLP)
+        torch.nn.Module.__init__(mlp)
+        mlp._sp_local_spec = None
+        mlp.act_fn = act_mod.SiluAndMulClampFP32(7.0, width=inter, mxfp8_output=True)
+        mlp._dsv41_loras = bound_loras
+        mlp._dsv41_lora = single_lora
+        prepare_mod.declare_modules(mlp)
+        return declared_calls
+
+    only_mxfp8_calls = _collect_declared_calls(((lora_mxfp8, rt_mxfp8),))
+    assert (act_mod.swiglu_clamp_cast_kernel, (inter, 7.0)) in only_mxfp8_calls
+    assert (act_mod.swiglu_clamp_kernel, (inter, 7.0)) not in only_mxfp8_calls
+
+    mixed_calls = _collect_declared_calls(((lora_mxfp8, rt_mxfp8), (lora_bf16, rt_bf16)))
+    assert (act_mod.swiglu_clamp_cast_kernel, (inter, 7.0)) in mixed_calls
+    assert (act_mod.swiglu_clamp_kernel, (inter, 7.0)) in mixed_calls
+
+    single_bf16_calls = _collect_declared_calls((), single_lora=lora_bf16)
+    assert (act_mod.swiglu_clamp_cast_kernel, (inter, 7.0)) in single_bf16_calls
+    assert (act_mod.swiglu_clamp_kernel, (inter, 7.0)) in single_bf16_calls

@@ -152,6 +152,16 @@ class SiluAndMulClampFP32(nn.Module):
         self.width = width
         self.mxfp8_output = mxfp8_output
 
+    def declare_bf16_kernel(self) -> None:
+        """Declare the BF16 activation kernel even when ``mxfp8_output=True``."""
+        if self.width is None:
+            return
+        width, limit = self.width, self.limit
+        prepare.declare(
+            lambda: [prepare.call(swiglu_clamp_kernel, width, limit)],
+            bind=lambda: _kernel(width, limit),
+        )
+
     def declare_kernels(self) -> None:
         """Declare the kernel of the owner's width, and keep it in ``_kernel``."""
         if self.width is None:
@@ -163,10 +173,7 @@ class SiluAndMulClampFP32(nn.Module):
                 bind=lambda: _cast_kernel(width, limit),
             )
             return
-        prepare.declare(
-            lambda: [prepare.call(swiglu_clamp_kernel, width, limit)],
-            bind=lambda: _kernel(width, limit),
-        )
+        self.declare_bf16_kernel()
 
     def forward_mxfp8(self, gate_up: torch.Tensor):
         """Clamped SwiGLU in FP32 and its MXFP8 cast in one launch, as ``MXFP8Rows``."""

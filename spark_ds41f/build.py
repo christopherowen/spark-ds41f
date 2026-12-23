@@ -283,6 +283,8 @@ OPTIONAL_BUILD_PROJECTS = ("tilelang",)
 INDEPENDENT_BUILD_PROJECTS = ("sparknet",)
 # The vLLM capability of images whose TileLang family runs sparknet's collectives.
 SPARKNET_CAPABILITY = "tilelang-sparknet-collectives"
+# The vLLM capability of images whose serving and KV-hash seams support VLLM_DS41_LORAS.
+MULTI_LORA_CAPABILITY = "multi-lora-per-adapter-kv-salts"
 BUILD_PARTS = ("vllm", "nccl", "cutlass", "wheels")
 BUILD_CONTEXTS = ("vllm-source", "nccl-source", "cutlass-source", "cutlass-dsl-wheels", "vllm-deletions")
 # A lock may list sources.cuda_toolkit: Debian packages of a newer CUDA toolkit for the
