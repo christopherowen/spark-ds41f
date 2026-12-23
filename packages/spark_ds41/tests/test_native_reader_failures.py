@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""The native disk readers when the kernel or the drive misbehaves: no GPU, only a C
+compiler, liburing and a filesystem with O_DIRECT (READER_TEST_DIR, default /cache)."""
+
+import faulthandler
+import importlib.util
+import os
+import shutil
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+# A kernel short of resources: each io_uring_submit() takes half of what is queued.
+SHORT_SUBMIT = """
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <liburing.h>
+static inline int short_submit(struct io_uring *ring) {
+    unsigned queued = io_uring_sq_ready(ring);
+    __atomic_store_n(ring->sq.ktail, ring->sq.sqe_tail, __ATOMIC_RELEASE);
+    return io_uring_enter(ring->ring_fd, (queued + 1u) / 2u, 0, 0, NULL);
+}
+#define io_uring_submit short_submit
+"""
+
+
+@pytest.fixture
+def disk():
+    root = Path(os.environ.get("READER_TEST_DIR", "/cache"))
+    if not root.is_dir():
+        pytest.skip(f"{root} does not exist: set READER_TEST_DIR")
+    directory = Path(tempfile.mkdtemp(prefix="reader-failures-", dir=root))
+    faulthandler.dump_traceback_later(20, exit=True, file=sys.__stderr__)  # a lost read waits forever
+    yield directory
+    faulthandler.cancel_dump_traceback_later()
+    shutil.rmtree(directory)
+
+
+def _load(native, monkeypatch, disk, shim: str = ""):
+    header = disk / "shim.h"
+    header.write_text(shim)
+    monkeypatch.setenv("CC", f"cc -include {header}")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(disk / "build"))
+    try:
+        path = native._build()
+    except RuntimeError as error:
+        if "needs" in str(error):
+            pytest.skip(str(error))
+        raise
+    spec = importlib.util.spec_from_file_location(native._NAME, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _aligned(nbytes: int) -> np.ndarray:
+    raw = np.zeros(nbytes + 4096, dtype=np.uint8)
+    start = -raw.ctypes.data % 4096
+    return raw[start : start + nbytes]
+
+
+@pytest.mark.parametrize("shim", ["", SHORT_SUBMIT], ids=["full", "short-submit"])
+def test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue(monkeypatch, disk, shim):
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, shim)
+    experts, tiles, codes, base, meta = 300, 8192, 512, 256, 4096
+    generator = np.random.default_rng(1)
+    pack = generator.integers(0, 256, (experts, 2 * (tiles + meta)), dtype=np.uint8)
+    path = disk / "layer.pack"
+    path.write_bytes(bytes(4096) + pack.tobytes())
+    held = {
+        name: _aligned(experts * size)
+        for role in ("w13", "w2")
+        for name, size in ((role + "_tiles", tiles), (role + "_codes", codes), (role + "_base", base))
+    }
+    staging = _aligned(experts * 2 * meta)
+
+    def role(name):
+        return (held[name + "_tiles"].ctypes.data, tiles, held[name + "_codes"].ctypes.data, codes,
+                0, 0, held[name + "_base"].ctypes.data, base, meta)
+
+    capsule = reader.open_reader(str(path), experts, 0, experts, *role("w13"), *role("w2"),
+                                 staging.ctypes.data)
+    order = generator.permutation(experts).astype(np.int32)
+    slots = np.arange(experts, dtype=np.int32)
+    reader.submit_reads(capsule, order.tobytes(), slots.tobytes())
+    reader.wait_role(capsule, 2)
+    for start, name in ((0, "w13"), (tiles + meta, "w2")):
+        want = pack[order, start:]
+        assert np.array_equal(held[name + "_tiles"].reshape(experts, -1), want[:, :tiles])
+        assert np.array_equal(held[name + "_codes"].reshape(experts, -1), want[:, tiles : tiles + codes])
+        assert np.array_equal(held[name + "_base"].reshape(experts, -1),
+                              want[:, tiles + codes : tiles + codes + base])
+    # Closing with reads in flight waits for them.
+    reader.submit_reads(capsule, order.tobytes(), slots.tobytes())
+    reader.close_reader(capsule)

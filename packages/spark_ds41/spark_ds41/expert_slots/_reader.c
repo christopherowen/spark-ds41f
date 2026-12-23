@@ -150,6 +150,9 @@ typedef struct {
     unsigned pending_w13;
     unsigned pending_w2;
     unsigned pending_bg;
+    /* Reads the kernel has taken and not completed yet. The pending counts above also
+     * cover queued reads, so only this one says whether a completion can still arrive. */
+    unsigned kernel_inflight;
 
     bool is_pool;
     int pool_fds[MAX_POOL_FILES];
@@ -328,6 +331,54 @@ static bool parse_env_bool(const char *name, bool fallback) {
     return true;
 }
 
+/* Hand every queued read to the kernel, adding those it takes to *accepted. One
+ * io_uring_submit() may take only part of the queue; a caller that then waits for all
+ * of its reads would wait forever for the ones still queued. Returns 0, or -errno with
+ * the rest left in the queue. */
+static int submit_ring(struct io_uring *ring, unsigned *accepted) {
+    unsigned stalls = 0u;
+    while (io_uring_sq_ready(ring) > 0u) {
+        int ret = io_uring_submit(ring);
+        if (ret > 0) {
+            *accepted += (unsigned)ret;
+            stalls = 0u;
+            continue;
+        }
+        if (ret == -EINTR) {
+            continue;
+        }
+        if (ret != 0 && ret != -EAGAIN && ret != -EBUSY) {
+            return ret;
+        }
+        /* Short of kernel resources for now: give it up to about a second. */
+        if (++stalls > 1000u) {
+            return ret != 0 ? ret : -EAGAIN;
+        }
+        usleep(1000);
+    }
+    return 0;
+}
+
+static int submit_queued(expert_slot_reader_t *r) {
+    return submit_ring(&r->ring, &r->kernel_inflight);
+}
+
+/* A free submission entry, submitting the queue first when it is full. NULL with
+ * err_buf set when the kernel refuses it. */
+static struct io_uring_sqe *next_sqe(expert_slot_reader_t *r, char *err_buf, size_t err_cap) {
+    struct io_uring_sqe *sqe = io_uring_get_sqe(&r->ring);
+    if (sqe == NULL) {
+        int ret = submit_queued(r);
+        if (ret == 0) {
+            sqe = io_uring_get_sqe(&r->ring);
+        }
+        if (sqe == NULL) {
+            snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(ret < 0 ? -ret : EAGAIN));
+        }
+    }
+    return sqe;
+}
+
 static int consume_cqe(
     expert_slot_reader_t *r,
     struct io_uring_cqe *cqe,
@@ -337,6 +388,7 @@ static int consume_cqe(
     int32_t res = cqe->res;
     uint64_t tag = cqe->user_data;
     io_uring_cqe_seen(&r->ring, cqe);
+    if (r->kernel_inflight > 0u) r->kernel_inflight--;
 
     unsigned d = (unsigned)(tag & 0xFFFFFu);
     unsigned kind = (unsigned)((tag >> 20) & 0xFu);
@@ -554,6 +606,16 @@ static inline unsigned calc_range_sqes(
 
 static int reap_one_cqe(expert_slot_reader_t *r, char *err_buf, size_t err_cap) {
     struct io_uring_cqe *cqe = NULL;
+    if (r->kernel_inflight == 0u) {
+        /* Nothing the kernel holds can complete. Submit what an earlier failure left in
+         * the queue, or say so: waiting here would never return. */
+        int sret = submit_queued(r);
+        if (sret < 0 || r->kernel_inflight == 0u) {
+            snprintf(err_buf, err_cap, "io_uring wait with no read in flight: %s",
+                     sret < 0 ? strerror(-sret) : "the reads were never submitted");
+            return -1;
+        }
+    }
     int ret = io_uring_wait_cqe(&r->ring, &cqe);
     while (ret == -EINTR) {
         ret = io_uring_wait_cqe(&r->ring, &cqe);
@@ -737,7 +799,7 @@ static int pump_bg_queue(
 
         struct io_uring_sqe *sqe = io_uring_get_sqe(&r->ring);
         if (sqe == NULL) {
-            int sret0 = io_uring_submit(&r->ring);
+            int sret0 = submit_queued(r);
             if (sret0 < 0) {
                 snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret0));
                 return -1;
@@ -841,7 +903,7 @@ static int pump_bg_queue(
     }
 
     if (do_submit && sqes_queued > 0) {
-        int sret = io_uring_submit(&r->ring);
+        int sret = submit_queued(r);
         if (sret < 0) {
             snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret));
             return -1;
@@ -877,8 +939,11 @@ static void reader_close(expert_slot_reader_t *r) {
     r->demand_w2_tail = 0;
     if (r->ring_ready) {
         char err_buf[256];
-        while (r->pending_w13 > 0 || r->pending_w2 > 0 || r->pending_bg > 0) {
-            if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
+        /* Every read the kernel took writes into our buffers: wait for all of them, failed
+         * ones included, before the buffers go. Reads still queued are never submitted. */
+        while (r->kernel_inflight > 0u) {
+            unsigned before = r->kernel_inflight;
+            if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0 && r->kernel_inflight == before) {
                 break;
             }
         }
@@ -1228,17 +1293,22 @@ static PyObject *py_submit_reads(PyObject *self, PyObject *args) {
             size_t chunk = r->w13_tiles_slot_bytes - off;
             if (chunk > step_sz) chunk = step_sz;
             while (r->pending_w13 + r->pending_w2 + 1u >= RING_DEPTH) {
-                io_uring_submit(&r->ring);
+                int sret_bp = submit_queued(r);
+                if (sret_bp < 0) {
+                    snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(-sret_bp));
+                    err = -1;
+                    break;
+                }
                 if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
                     err = -1;
                     break;
                 }
             }
             if (err < 0) break;
-            struct io_uring_sqe *sqe_tiles = io_uring_get_sqe(&r->ring);
+            struct io_uring_sqe *sqe_tiles = next_sqe(r, err_buf, sizeof(err_buf));
             if (sqe_tiles == NULL) {
-                io_uring_submit(&r->ring);
-                sqe_tiles = io_uring_get_sqe(&r->ring);
+                err = -1;
+                break;
             }
             prep_slot_sqe(
                 r,
@@ -1255,7 +1325,12 @@ static PyObject *py_submit_reads(PyObject *self, PyObject *args) {
         if (err < 0) break;
 
         while (r->pending_w13 + r->pending_w2 + 1u >= RING_DEPTH) {
-            io_uring_submit(&r->ring);
+            int sret_bp = submit_queued(r);
+            if (sret_bp < 0) {
+                snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(-sret_bp));
+                err = -1;
+                break;
+            }
             if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
                 err = -1;
                 break;
@@ -1263,10 +1338,10 @@ static PyObject *py_submit_reads(PyObject *self, PyObject *args) {
         }
         if (err < 0) break;
 
-        struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
+        struct io_uring_sqe *sqe_meta = next_sqe(r, err_buf, sizeof(err_buf));
         if (sqe_meta == NULL) {
-            io_uring_submit(&r->ring);
-            sqe_meta = io_uring_get_sqe(&r->ring);
+            err = -1;
+            break;
         }
         prep_slot_sqe(
             r,
@@ -1290,17 +1365,22 @@ static PyObject *py_submit_reads(PyObject *self, PyObject *args) {
             size_t chunk = r->w2_tiles_slot_bytes - off;
             if (chunk > step_sz) chunk = step_sz;
             while (r->pending_w13 + r->pending_w2 + 1u >= RING_DEPTH) {
-                io_uring_submit(&r->ring);
+                int sret_bp = submit_queued(r);
+                if (sret_bp < 0) {
+                    snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(-sret_bp));
+                    err = -1;
+                    break;
+                }
                 if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
                     err = -1;
                     break;
                 }
             }
             if (err < 0) break;
-            struct io_uring_sqe *sqe_tiles = io_uring_get_sqe(&r->ring);
+            struct io_uring_sqe *sqe_tiles = next_sqe(r, err_buf, sizeof(err_buf));
             if (sqe_tiles == NULL) {
-                io_uring_submit(&r->ring);
-                sqe_tiles = io_uring_get_sqe(&r->ring);
+                err = -1;
+                break;
             }
             prep_slot_sqe(
                 r,
@@ -1317,7 +1397,12 @@ static PyObject *py_submit_reads(PyObject *self, PyObject *args) {
         if (err < 0) break;
 
         while (r->pending_w13 + r->pending_w2 + 1u >= RING_DEPTH) {
-            io_uring_submit(&r->ring);
+            int sret_bp = submit_queued(r);
+            if (sret_bp < 0) {
+                snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(-sret_bp));
+                err = -1;
+                break;
+            }
             if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
                 err = -1;
                 break;
@@ -1325,10 +1410,10 @@ static PyObject *py_submit_reads(PyObject *self, PyObject *args) {
         }
         if (err < 0) break;
 
-        struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
+        struct io_uring_sqe *sqe_meta = next_sqe(r, err_buf, sizeof(err_buf));
         if (sqe_meta == NULL) {
-            io_uring_submit(&r->ring);
-            sqe_meta = io_uring_get_sqe(&r->ring);
+            err = -1;
+            break;
         }
         prep_slot_sqe(
             r,
@@ -1343,7 +1428,7 @@ static PyObject *py_submit_reads(PyObject *self, PyObject *args) {
     }
 
     if (err == 0 && count > 0) {
-        int sret = io_uring_submit(&r->ring);
+        int sret = submit_queued(r);
         if (sret < 0) {
             snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(-sret));
             err = -1;
@@ -1907,7 +1992,7 @@ static int submit_pool_w13_range(
         if (chunk > step_sz) chunk = step_sz;
         while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH) {
             if (*sqes_added > 0u) {
-                int sret_bp = io_uring_submit(&r->ring);
+                int sret_bp = submit_queued(r);
                 if (sret_bp < 0) {
                     snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
                     return -1;
@@ -1921,14 +2006,12 @@ static int submit_pool_w13_range(
         }
         struct io_uring_sqe *sqe = io_uring_get_sqe(&r->ring);
         if (sqe == NULL) {
-            int sret0 = io_uring_submit(&r->ring);
-            if (sret0 < 0) {
-                snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret0));
+            sqe = next_sqe(r, err_buf, err_cap);
+            if (sqe == NULL) {
                 return -1;
             }
             r->submissions++;
             *sqes_added = 0;
-            sqe = io_uring_get_sqe(&r->ring);
         }
         prep_pool_sqe(
             r,
@@ -1949,7 +2032,7 @@ static int submit_pool_w13_range(
         while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
                r->w13_meta_free_top == 0u) {
             if (*sqes_added > 0u) {
-                int sret_bp = io_uring_submit(&r->ring);
+                int sret_bp = submit_queued(r);
                 if (sret_bp < 0) {
                     snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
                     return -1;
@@ -1965,14 +2048,12 @@ static int submit_pool_w13_range(
         unsigned meta_bidx = r->w13_chunks + r->w2_chunks + (mslot / r->meta_spc);
         struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
         if (sqe_meta == NULL) {
-            int sret0 = io_uring_submit(&r->ring);
-            if (sret0 < 0) {
-                snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret0));
+            sqe_meta = next_sqe(r, err_buf, err_cap);
+            if (sqe_meta == NULL) {
                 return -1;
             }
             r->submissions++;
             *sqes_added = 0;
-            sqe_meta = io_uring_get_sqe(&r->ring);
         }
         prep_pool_sqe(
             r,
@@ -2011,7 +2092,7 @@ static int submit_pool_w2_range(
         if (chunk > step_sz) chunk = step_sz;
         while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH) {
             if (*sqes_added > 0u) {
-                int sret_bp = io_uring_submit(&r->ring);
+                int sret_bp = submit_queued(r);
                 if (sret_bp < 0) {
                     snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
                     return -1;
@@ -2025,14 +2106,12 @@ static int submit_pool_w2_range(
         }
         struct io_uring_sqe *sqe = io_uring_get_sqe(&r->ring);
         if (sqe == NULL) {
-            int sret0 = io_uring_submit(&r->ring);
-            if (sret0 < 0) {
-                snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret0));
+            sqe = next_sqe(r, err_buf, err_cap);
+            if (sqe == NULL) {
                 return -1;
             }
             r->submissions++;
             *sqes_added = 0;
-            sqe = io_uring_get_sqe(&r->ring);
         }
         prep_pool_sqe(
             r,
@@ -2053,7 +2132,7 @@ static int submit_pool_w2_range(
         while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
                r->w2_meta_free_top == 0u) {
             if (*sqes_added > 0u) {
-                int sret_bp = io_uring_submit(&r->ring);
+                int sret_bp = submit_queued(r);
                 if (sret_bp < 0) {
                     snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
                     return -1;
@@ -2069,14 +2148,12 @@ static int submit_pool_w2_range(
         unsigned meta_bidx = r->w13_chunks + r->w2_chunks + (mslot / r->meta_spc);
         struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
         if (sqe_meta == NULL) {
-            int sret0 = io_uring_submit(&r->ring);
-            if (sret0 < 0) {
-                snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret0));
+            sqe_meta = next_sqe(r, err_buf, err_cap);
+            if (sqe_meta == NULL) {
                 return -1;
             }
             r->submissions++;
             *sqes_added = 0;
-            sqe_meta = io_uring_get_sqe(&r->ring);
         }
         prep_pool_sqe(
             r,
@@ -2216,7 +2293,7 @@ static int pump_demand_queues(
             }
             if (io_uring_sq_space_left(&r->ring) < need_sqes) {
                 if (sqes_added > 0u) {
-                    int sret = io_uring_submit(&r->ring);
+                    int sret = submit_queued(r);
                     if (sret < 0) {
                         snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret));
                         return -1;
@@ -2269,7 +2346,7 @@ static int pump_demand_queues(
                 }
                 if (io_uring_sq_space_left(&r->ring) < need_sqes) {
                     if (sqes_added > 0u) {
-                        int sret = io_uring_submit(&r->ring);
+                        int sret = submit_queued(r);
                         if (sret < 0) {
                             snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret));
                             return -1;
@@ -2296,7 +2373,7 @@ static int pump_demand_queues(
     }
 
     if (sqes_added > 0u) {
-        int sret = io_uring_submit(&r->ring);
+        int sret = submit_queued(r);
         if (sret < 0) {
             snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret));
             return -1;
@@ -2589,7 +2666,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
             }
 
             if (err == 0 && sqes_added > 0) {
-                int sret = io_uring_submit(&r->ring);
+                int sret = submit_queued(r);
                 if (sret < 0) {
                     snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(-sret));
                     err = -1;
@@ -2663,7 +2740,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
         for (unsigned i = 0; i < count && err == 0; i++) {
             while (r->pending_w13 + r->pending_w2 + r->pending_bg + 2u > RING_DEPTH ||
                    r->w13_meta_free_top == 0u) {
-                int sret_bp = io_uring_submit(&r->ring);
+                int sret_bp = submit_queued(r);
                 if (sret_bp < 0) {
                     snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(-sret_bp));
                     err = -1;
@@ -2683,10 +2760,10 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
             unsigned w13_bidx = d / r->w13_spc;
             unsigned meta_bidx = r->w13_chunks + r->w2_chunks + (mslot / r->meta_spc);
 
-            struct io_uring_sqe *sqe_tiles = io_uring_get_sqe(&r->ring);
+            struct io_uring_sqe *sqe_tiles = next_sqe(r, err_buf, sizeof(err_buf));
             if (sqe_tiles == NULL) {
-                io_uring_submit(&r->ring);
-                sqe_tiles = io_uring_get_sqe(&r->ring);
+                err = -1;
+                break;
             }
             prep_pool_sqe(
                 r, sqe_tiles, f,
@@ -2696,10 +2773,10 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
             );
             r->pending_bg++;
 
-            struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
+            struct io_uring_sqe *sqe_meta = next_sqe(r, err_buf, sizeof(err_buf));
             if (sqe_meta == NULL) {
-                io_uring_submit(&r->ring);
-                sqe_meta = io_uring_get_sqe(&r->ring);
+                err = -1;
+                break;
             }
             prep_pool_sqe(
                 r, sqe_meta, f,
@@ -2712,7 +2789,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
         for (unsigned i = 0; i < count && err == 0; i++) {
             while (r->pending_w13 + r->pending_w2 + r->pending_bg + 2u > RING_DEPTH ||
                    r->w2_meta_free_top == 0u) {
-                int sret_bp = io_uring_submit(&r->ring);
+                int sret_bp = submit_queued(r);
                 if (sret_bp < 0) {
                     snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(-sret_bp));
                     err = -1;
@@ -2734,10 +2811,10 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
             unsigned w2_bidx = r->w13_chunks + (d / r->w2_spc);
             unsigned meta_bidx = r->w13_chunks + r->w2_chunks + (mslot / r->meta_spc);
 
-            struct io_uring_sqe *sqe_tiles = io_uring_get_sqe(&r->ring);
+            struct io_uring_sqe *sqe_tiles = next_sqe(r, err_buf, sizeof(err_buf));
             if (sqe_tiles == NULL) {
-                io_uring_submit(&r->ring);
-                sqe_tiles = io_uring_get_sqe(&r->ring);
+                err = -1;
+                break;
             }
             prep_pool_sqe(
                 r, sqe_tiles, f,
@@ -2747,10 +2824,10 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
             );
             r->pending_bg++;
 
-            struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
+            struct io_uring_sqe *sqe_meta = next_sqe(r, err_buf, sizeof(err_buf));
             if (sqe_meta == NULL) {
-                io_uring_submit(&r->ring);
-                sqe_meta = io_uring_get_sqe(&r->ring);
+                err = -1;
+                break;
             }
             prep_pool_sqe(
                 r, sqe_meta, f,
@@ -2761,7 +2838,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
             r->pending_bg++;
         }
         if (err == 0 && count > 0) {
-            int sret = io_uring_submit(&r->ring);
+            int sret = submit_queued(r);
             if (sret < 0) {
                 snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(-sret));
                 err = -1;
@@ -3929,7 +4006,8 @@ static PyObject *py_read_file_uring_pipelined(PyObject *self, PyObject *args) {
                 }
                 if (err_code != 0) break;
                 if (sub > 0u) {
-                    int sret = io_uring_submit(&ring);
+                    unsigned accepted = 0u;
+                    int sret = submit_ring(&ring, &accepted);
                     if (sret < 0) {
                         err_code = -sret;
                         snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(err_code));
