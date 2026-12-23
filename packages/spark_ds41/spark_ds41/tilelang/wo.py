@@ -40,6 +40,24 @@ _DEFERRED_WOB_SLOT: ContextVar[list | None] = ContextVar(
 )
 
 
+def gather_rank_rows(x: torch.Tensor, rows: tuple[int, ...]) -> torch.Tensor:
+    """Every TP rank's leading rows of ``x``, stacked in rank order.
+
+    Rank ``r`` holds ``rows[r]`` of them. The all-gather sends equal parts, so a rank
+    with fewer rows pads its part with zeros, which are dropped here."""
+    widest = max(rows)
+    if min(rows) == widest:
+        return tensor_model_parallel_all_gather(x.contiguous(), dim=0).contiguous()
+    part = x
+    if x.shape[0] < widest:
+        part = torch.zeros((widest, *x.shape[1:]), dtype=x.dtype, device=x.device)
+        part[: x.shape[0]].copy_(x)
+    gathered = tensor_model_parallel_all_gather(part.contiguous(), dim=0)
+    return torch.cat(
+        [gathered[r * widest : r * widest + n] for r, n in enumerate(rows)], dim=0
+    )
+
+
 @contextlib.contextmanager
 def defer_sp_full_wob_half():
     """Allow ``project_sp_full_heads`` to defer Half B of WO-B for AB_FFN overlap."""
@@ -57,6 +75,7 @@ from vllm.distributed import (
 from vllm.v1.worker.workspace import current_preallocated_workspace
 
 from spark_ds41.model import l2_prefetch
+from spark_ds41.model.placement import full_head_groups_supported
 from . import pdl, prepare
 from .gemm import (
     DECODE_TILE_ROWS,
@@ -561,16 +580,12 @@ class TileLangWOProjection:
     ) -> None:
         """Record every TP rank's trimmed WO group count for SP local projection."""
         self.sp_rank_groups = tuple(int(g) for g in rank_groups)
-        world = len(self.sp_rank_groups)
         full_groups = sum(self.sp_rank_groups)
-        full_cols = full_groups * self.rank_width
         group_width = int(self.a.weight.shape[1])
         self.sp_full_heads = bool(
             full_heads
-            and world >= 2
-            and len(set(self.sp_rank_groups)) == 1
-            and self.sp_rank_groups[0] > 0
-            and full_cols % (128 * world) == 0
+            and full_head_groups_supported(self.sp_rank_groups, uneven=True)
+            and all(g * self.rank_width % 128 == 0 for g in self.sp_rank_groups)
             and group_width % (128 * _WO_A_SHARDS) == 0
         )
         self.sp_full_groups = full_groups if self.sp_full_heads else 0
@@ -639,6 +654,9 @@ class TileLangWOProjection:
             tile_contiguous=tile_a,
         )
         wo_b_tile = {"tile_contiguous": True} if self.hidden % TILE_WEIGHT_N == 0 else {}
+        if len(set(self.sp_rank_groups)) > 1:
+            # The last rank holds fewer groups: round where its shard really starts.
+            wo_b_tile["shard_K"] = self.sp_rank_groups[0] * self.rank_width
         wo_b_call = prepare.call(
             mxfp8_gemm,
             self.hidden,
@@ -780,31 +798,26 @@ class TileLangWOProjection:
                 self.sp_shards = tuple(shards)
             else:
                 self.sp_shards = None
-                cols = self.sp_rank_groups[0] * rank_width
-                sf_words = scale_words(cols)
-                full_b_w = (
-                    gathered_w[:, :, :cols]
-                    .permute(1, 0, 2)
-                    .reshape(self.hidden, world * cols)
-                    .contiguous()
+                rank_cols = tuple(g * rank_width for g in self.sp_rank_groups)
+                full_b_w = torch.cat(
+                    [gathered_w[r, :, :cols] for r, cols in enumerate(rank_cols)], dim=1
                 )
                 self.sp_full_b_weight = (
                     pack_weight_tiles(full_b_w)
                     if self.hidden % TILE_WEIGHT_N == 0
                     else full_b_w
                 )
-                self.sp_full_b_sf = (
-                    gathered_sf[:, :, :sf_words]
-                    .permute(1, 0, 2)
-                    .reshape(self.hidden // 32, world * sf_words)
-                    .contiguous()
+                self.sp_full_b_sf = torch.cat(
+                    [
+                        gathered_sf[r, :, : scale_words(cols)]
+                        for r, cols in enumerate(rank_cols)
+                    ],
+                    dim=1,
                 )
                 a_w = self.a.weight
                 if getattr(self.a, "tilelang_weight_packed", False):
                     a_w = unpack_weight_tiles(self.a.tilelang_weight, *a_w.shape)
-                full_a_w = tensor_model_parallel_all_gather(
-                    a_w.contiguous(), dim=0
-                ).contiguous()
+                full_a_w = gather_rank_rows(a_w, rank_cols)
                 if self.rank_width % 128 == 0:
                     self.sp_full_a_weight = full_a_w
                 else:
@@ -815,9 +828,9 @@ class TileLangWOProjection:
                     self.sp_full_a_weight = (
                         pack_weight_tiles(full_a_w) if tile_a else full_a_w
                     )
-                self.sp_full_a_sf = tensor_model_parallel_all_gather(
-                    self.a.tilelang_weight_sf.contiguous(), dim=0
-                ).contiguous()
+                self.sp_full_a_sf = gather_rank_rows(
+                    self.a.tilelang_weight_sf, tuple(c // 32 for c in rank_cols)
+                )
                 self.sp_full_a_kernel = prepare.launch(full_calls[0])
                 self.sp_full_a_kernel_small = prepare.launch(full_calls[1])
                 self.sp_full_b_kernel = prepare.launch(full_calls[2])
