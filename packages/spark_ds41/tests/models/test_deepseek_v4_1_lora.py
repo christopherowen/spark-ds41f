@@ -769,9 +769,10 @@ def test_model_state_cudagraph_specialization_with_lora_and_steering():
 
 
 def test_lora_non_ced_prefill_disables_partial_sp_embedding(monkeypatch):
-    """Non-CED LoRA prefills (e.g. ``prompt_logprobs=1`` where ``ced_indices`` is
-    ``None``) run ``sp=None`` across all layers, so ``will_use_sp_prefill`` must
-    return ``False`` and ``_sync_pre_embed_sp_gates`` must refresh ``step_active``
+    """Legacy / non-SP LoRA prefills without CED (e.g. ``prompt_logprobs=1`` on
+    adapters with MLP/wo_a targets where ``ced_indices`` is ``None``) run
+    ``sp=None`` across all layers, so ``will_use_sp_prefill`` must return
+    ``False`` and ``_sync_pre_embed_sp_gates`` must refresh ``step_active``
     and ``_step_ced_has_indices`` before ``vl_model.embed_input_ids`` runs."""
     import spark_ds41.model.model as ds_model
     from spark_ds41.model.model_state import DeepseekV41ModelState
@@ -846,3 +847,851 @@ def test_lora_non_ced_prefill_disables_partial_sp_embedding(monkeypatch):
     assert fake_inner.lora_runtime.step_active is True
     assert fake_inner._step_ced_has_indices is True
     assert ds_model.DeepseekV4Model.will_use_sp_prefill(fake_inner, 512) is True
+
+
+def _write_subset_peft_dir(
+    root: Path,
+    *,
+    layers: tuple[int, ...],
+    targets: tuple[str, ...],
+    rank: int = 8,
+    lora_alpha: float = 16.0,
+    hidden: int = 128,
+    q_rank: int = 64,
+    kv_rank: int = 32,
+    n_heads: int = 16,
+    head_dim: int = 32,
+    n_groups: int = 8,
+    o_lora_rank: int = 32,
+    inter: int = 64,
+) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    gen = torch.Generator().manual_seed(17)
+    tensors: dict[str, torch.Tensor] = {}
+
+    def _add(pfx: str, mod: str, in_dim: int, out_dim: int) -> None:
+        a = torch.randn((rank, in_dim), generator=gen, dtype=torch.float32) * 0.05
+        b = torch.randn((out_dim, rank), generator=gen, dtype=torch.float32) * 0.05
+        tensors[f"{pfx}{mod}.lora_A.weight"] = a
+        tensors[f"{pfx}{mod}.lora_B.weight"] = b
+
+    for lid in layers:
+        pfx = f"base_model.model.model.layers.{lid}."
+        if "wq_a" in targets:
+            _add(pfx, "self_attn.q_a_proj", hidden, q_rank)
+        if "wkv" in targets:
+            _add(pfx, "self_attn.kv_a_proj_with_mqa", hidden, kv_rank)
+        if "wq_b" in targets:
+            _add(pfx, "self_attn.q_b_proj", q_rank, n_heads * head_dim)
+        if "wo_a" in targets:
+            heads_per_group = n_heads // n_groups
+            for g in range(n_groups):
+                _add(
+                    pfx,
+                    f"self_attn.o_a_proj.{g}",
+                    heads_per_group * head_dim,
+                    o_lora_rank,
+                )
+        if "wo_b" in targets:
+            _add(pfx, "self_attn.o_b_proj", n_groups * o_lora_rank, hidden)
+        mlp_pfx = "mlp" if lid == 0 else "mlp.shared_experts"
+        if "w1" in targets:
+            _add(pfx, f"{mlp_pfx}.gate_proj", hidden, inter)
+        if "w3" in targets:
+            _add(pfx, f"{mlp_pfx}.up_proj", hidden, inter)
+        if "w2" in targets:
+            _add(pfx, f"{mlp_pfx}.down_proj", inter, hidden)
+
+    save_file(tensors, str(root / "adapter_model.safetensors"))
+    (root / "adapter_config.json").write_text(
+        json.dumps({"r": rank, "lora_alpha": lora_alpha, "fan_in_fan_out": False})
+    )
+    return root
+
+
+def test_attention_only_lora_allows_sp_prefill_and_non_sp_targets_fail_closed(
+    tmp_path: Path, monkeypatch
+):
+    """Attention-only LoRAs without wo_a/MLP (wq_a, wkv, wq_b, wo_b) keep SP
+    prefill enabled across all adapted layers (both CED and non-CED); every
+    unsupported target (wo_a, w1, w2, w3) and empty layers fail closed."""
+    import spark_ds41.model.model as ds_model
+
+    monkeypatch.setattr(
+        ds_model, "get_pp_group", lambda: SimpleNamespace(is_first_rank=True)
+    )
+    monkeypatch.setattr(ds_model, "get_tensor_model_parallel_world_size", lambda: 4)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+
+    # Empty LayerLoRA fails closed.
+    assert not lora_mod.LayerLoRA().supports_sp_prefill()
+
+    # Attention-only adapter (Ben-style: wq_a, wkv, wq_b, wo_b across L0..3).
+    attn_dir = _write_subset_peft_dir(
+        tmp_path / "attn_only",
+        layers=(0, 1, 2, 3),
+        targets=("wq_a", "wkv", "wq_b", "wo_b"),
+    )
+    attn_bundle = lora_mod.load_lora_bundle(
+        attn_dir, expected_hidden_size=128, num_layers=4
+    )
+    assert all(ll.supports_sp_prefill() for ll in attn_bundle.layers.values())
+    rt_attn = lora_mod.LoRARuntime(
+        lora_mod.LoRAConfig(str(attn_dir), "ds41-attn"), attn_bundle, max_tokens=512
+    )
+    assert rt_attn.first_adapted_layer == 0
+    assert rt_attn.first_non_sp_layer is None
+    rt_attn.step_active = True
+
+    fake_inner = SimpleNamespace(
+        prefill_sp_min_rows=409,
+        start_layer=0,
+        ced_decoder_start=20,
+        _step_ced_has_indices=True,
+        lora_runtime=rt_attn,
+    )
+    assert ds_model.DeepseekV4Model.will_use_sp_prefill(fake_inner, 512) is True
+    # Also allowed for non-CED prefill (e.g. prompt_logprobs=1).
+    fake_inner._step_ced_has_indices = False
+    assert ds_model.DeepseekV4Model.will_use_sp_prefill(fake_inner, 512) is True
+    fake_inner._step_ced_has_indices = None
+    assert ds_model.DeepseekV4Model.will_use_sp_prefill(fake_inner, 512) is True
+
+    # Every unsupported target (wo_a, w1, w2, w3) independently fails closed.
+    for bad_target in ("wo_a", "w1", "w2", "w3"):
+        bad_dir = _write_subset_peft_dir(
+            tmp_path / f"bad_{bad_target}",
+            layers=(0, 3),
+            targets=("wq_a", "wq_b", "wo_b", bad_target),
+        )
+        bad_bundle = lora_mod.load_lora_bundle(
+            bad_dir, expected_hidden_size=128, num_layers=4
+        )
+        assert not bad_bundle.layers[0].supports_sp_prefill(), bad_target
+        rt_bad = lora_mod.LoRARuntime(
+            lora_mod.LoRAConfig(str(bad_dir), f"ds41-{bad_target}"),
+            bad_bundle,
+            max_tokens=512,
+        )
+        assert rt_bad.first_non_sp_layer == 0, bad_target
+        rt_bad.step_active = True
+        fake_inner.lora_runtime = rt_bad
+        fake_inner._step_ced_has_indices = True
+        assert ds_model.DeepseekV4Model.will_use_sp_prefill(fake_inner, 512) is False
+
+    # Late non-SP adapter (L30 with w2, plus L0 attention): SP allowed on L0..19
+    # only when CED compacts at L20 <= 30; non-CED fails closed.
+    late_dir = _write_subset_peft_dir(
+        tmp_path / "late_w2",
+        layers=(30,),
+        targets=("wq_a", "wkv", "wq_b", "wo_b", "w2"),
+    )
+    late_raw = lora_mod.load_lora_bundle(
+        late_dir, expected_hidden_size=128, num_layers=40
+    )
+    late_bundle = lora_mod.LoRAAdapterBundle(
+        layers={0: attn_bundle.layers[0], 30: late_raw.layers[30]},
+        lora_rank=8,
+        lora_alpha=16.0,
+        lora_scale=2.0,
+        hidden_size=128,
+        target_modules=("wq_a", "wkv", "wq_b", "wo_b", "w2"),
+    )
+    rt_late = lora_mod.LoRARuntime(
+        lora_mod.LoRAConfig(str(late_dir), "ds41-late"), late_bundle, max_tokens=512
+    )
+    assert rt_late.first_adapted_layer == 0
+    assert rt_late.first_non_sp_layer == 30
+    rt_late.step_active = True
+    fake_inner.lora_runtime = rt_late
+    fake_inner._step_ced_has_indices = True
+    assert ds_model.DeepseekV4Model.will_use_sp_prefill(fake_inner, 512) is True
+    fake_inner._step_ced_has_indices = False
+    assert ds_model.DeepseekV4Model.will_use_sp_prefill(fake_inner, 512) is False
+
+
+def test_sharded_lora_sp_layout_validation_weight_sharing_and_tp5_zero_head(
+    tmp_path: Path,
+):
+    """Exercise ShardedLayerLoRA.from_layer_modules via _sp_lora_layout, verify
+    bind-time geometry validation, weight sharing, non-identity permutations,
+    TP5 zero-head ranks, and kernel shape declarations."""
+    adapter_dir = _write_subset_peft_dir(
+        tmp_path / "sp_attn",
+        layers=(0, 1),
+        targets=("wq_a", "wkv", "wq_b", "wo_b"),
+        q_rank=96,
+    )
+    bundle = lora_mod.load_lora_bundle(
+        adapter_dir, expected_hidden_size=128, num_layers=2
+    )
+    raw0 = bundle.layers[0]
+
+    def _fake_attn(
+        *,
+        tp_rank: int,
+        tp_size: int,
+        group_count: int,
+        rank_groups: tuple[int, ...],
+        full_heads: bool,
+        perm: tuple[int, ...],
+        padded_groups: int = 2,
+    ):
+        layout = lora_mod.SPLoRALayout(
+            rank_groups=rank_groups,
+            full_heads=full_heads,
+            attn_perm=perm,
+            padded_groups=padded_groups,
+            total_heads=16,
+            total_groups=8,
+        )
+        return SimpleNamespace(
+            _attn_shard_rank=perm[tp_rank],
+            n_local_groups=group_count,
+            n_groups=tp_size * padded_groups,
+            _padded_local_groups=padded_groups,
+            _heads_per_group=2,
+            n_local_heads=group_count * 2,
+            head_dim=32,
+            o_lora_rank=32,
+            hidden_size=128,
+            q_lora_rank=96,
+            kv_lora_rank=32,
+            _sp_lora_layout=lambda: layout,
+        )
+
+    # 1. Full-heads TP4 layer via from_layer_modules: wq_b_full shares A with wq_b_a,
+    # wo_b_sp_shards shares B with wo_b (no wo_b_full), and up_only/bf16_down shapes declared.
+    attn_full = _fake_attn(
+        tp_rank=1,
+        tp_size=4,
+        group_count=2,
+        rank_groups=(2, 2, 2, 2),
+        full_heads=True,
+        perm=(0, 1, 2, 3),
+    )
+    sh_full = lora_mod.ShardedLayerLoRA.from_layer_modules(
+        raw0,
+        scale=bundle.lora_scale,
+        attn=attn_full,
+        ffn=None,
+        tp_rank=1,
+        tp_size=4,
+        device=torch.device("cpu"),
+    )
+    assert sh_full.wq_b is not None and sh_full.wq_b_full is not None
+    assert sh_full.wq_b_a is sh_full.wq_b[0]
+    assert sh_full.wq_b_full[0] is sh_full.wq_b_a  # zero-copy shared A
+    assert sh_full.wq_b_full[1].shape == (16, 8 * 2 * 32)
+    assert sh_full.wo_b_sp_shards is not None and len(sh_full.wo_b_sp_shards) == 4
+    assert sh_full.wo_b_sp_shards[1] is sh_full.wo_b
+    for peer in (0, 2, 3):
+        assert sh_full.wo_b_sp_shards[peer][1] is sh_full.wo_b[1]  # shared B
+    bf16_s, mxfp8_s, rs_w, down_s, up_s = set(), set(), set(), set(), set()
+    sh_full.collect_kernel_shapes(bf16_s, mxfp8_s, rs_w, down_s, up_s)
+    assert (96, 16, 8 * 2 * 32) in bf16_s
+    assert (96, 16) in down_s
+    assert (16, 2 * 2 * 32) in up_s
+    assert (96, 16, 2 * 2 * 32) not in mxfp8_s  # no MXFP8 wq_b!
+    assert (2 * 32, 16, 128) in mxfp8_s
+
+    # 2. Non-identity permutation on TP4 sharded-head SP: peer A reconstruction respects perm.
+    perm = (2, 0, 3, 1)
+    attn_perm = _fake_attn(
+        tp_rank=1,
+        tp_size=4,
+        group_count=2,
+        rank_groups=(2, 2, 2, 2),
+        full_heads=False,
+        perm=perm,
+    )
+    sh_perm = lora_mod.ShardedLayerLoRA.from_layer_modules(
+        raw0,
+        scale=bundle.lora_scale,
+        attn=attn_perm,
+        ffn=None,
+        tp_rank=1,
+        tp_size=4,
+        device=torch.device("cpu"),
+    )
+    assert sh_perm.wq_b_full is None
+    assert sh_perm.wo_b_sp_shards is not None
+    for peer, logical_slot in enumerate(perm):
+        g0 = logical_slot * 2 * 32
+        g1 = g0 + 2 * 32
+        assert torch.equal(
+            sh_perm.wo_b_sp_shards[peer][0][:, :8],
+            raw0.wo_b[0][g0:g1].to(torch.bfloat16),
+        )
+        assert torch.equal(
+            sh_perm.wo_b_sp_shards[peer][1][:8],
+            (raw0.wo_b[1] * bundle.lora_scale).to(torch.bfloat16),
+        )
+
+    # 3. TP5 zero-head rank 4: (2, 2, 2, 2, 0) -> local wq_b/wo_b are None,
+    # YET wq_b_a and peer wo_b_sp_shards[0..3] are populated for owned sequence rows!
+    attn_tp5_r4 = _fake_attn(
+        tp_rank=4,
+        tp_size=5,
+        group_count=0,
+        rank_groups=(2, 2, 2, 2, 0),
+        full_heads=False,
+        perm=(0, 1, 2, 3, 4),
+    )
+    sh_tp5 = lora_mod.ShardedLayerLoRA.from_layer_modules(
+        raw0,
+        scale=bundle.lora_scale,
+        attn=attn_tp5_r4,
+        ffn=None,
+        tp_rank=4,
+        tp_size=5,
+        device=torch.device("cpu"),
+    )
+    assert sh_tp5.wq_b is None and sh_tp5.wo_b is None
+    assert not sh_tp5.has_local_wo_lora
+    assert sh_tp5.has_sp_wo_b_lora
+    assert sh_tp5.wq_b_a is not None and sh_tp5.wq_b_a.shape == (96, 16)
+    assert sh_tp5.wo_b_sp_shards is not None and len(sh_tp5.wo_b_sp_shards) == 5
+    assert sh_tp5.wo_b_sp_shards[4] is None
+    assert all(sh_tp5.wo_b_sp_shards[p] is not None for p in range(4))
+    assert all(
+        sh_tp5.wo_b_sp_shards[p][1] is sh_tp5.wo_b_sp_shards[0][1] for p in range(1, 4)
+    )
+    b5, m5, _, d5, u5 = set(), set(), set(), set(), set()
+    sh_tp5.collect_kernel_shapes(b5, m5, None, d5, u5)
+    assert (96, 16) in d5  # 0-head rank still declares wq_b down-proj!
+    assert (2 * 32, 16, 128) in m5  # 0-head rank declares peer wo_b shards!
+
+    # 4. enable_sp_weights=False skips SP materialization (e.g. layers >= first_non_sp_layer).
+    sh_no_sp = lora_mod.ShardedLayerLoRA.from_layer_modules(
+        raw0,
+        scale=bundle.lora_scale,
+        attn=attn_full,
+        ffn=None,
+        tp_rank=1,
+        tp_size=4,
+        device=torch.device("cpu"),
+        enable_sp_weights=False,
+    )
+    assert sh_no_sp.wq_b_full is None
+    assert sh_no_sp.wq_b_a is None
+    assert sh_no_sp.wo_b_sp_shards is None
+
+    # 5. Bind-time geometry validation rejects incompatible adapters / layouts.
+    # Mismatched 9-group padded wq_b on an 8-group TP4 full-head model:
+    bad_9g_dir = _write_subset_peft_dir(
+        tmp_path / "bad_9g",
+        layers=(0,),
+        targets=("wq_b", "wo_b"),
+        q_rank=96,
+        n_heads=18,
+        n_groups=9,
+    )
+    bad_9g = lora_mod.load_lora_bundle(
+        bad_9g_dir, expected_hidden_size=128, num_layers=1
+    ).layers[0]
+    with pytest.raises(ValueError, match="full-head output dim"):
+        lora_mod.ShardedLayerLoRA.from_layer_modules(
+            bad_9g,
+            scale=2.0,
+            attn=attn_full,
+            ffn=None,
+            tp_rank=1,
+            tp_size=4,
+            device=torch.device("cpu"),
+        )
+    # Non-bijective permutation rejected:
+    with pytest.raises(ValueError, match="bijection"):
+        lora_mod.ShardedLayerLoRA(
+            raw0,
+            scale=2.0,
+            tp_rank=0,
+            tp_size=4,
+            group_start=0,
+            group_count=2,
+            heads_per_group=2,
+            head_dim=32,
+            o_lora_rank=32,
+            shexp_local_inter=None,
+            device=torch.device("cpu"),
+            sp_wo_rank_groups=(2, 2, 2, 2),
+            sp_attn_perm=(0, 0, 2, 3),
+            padded_groups=2,
+        )
+
+
+def test_sp_full_heads_wo_b_lora_matches_non_sp_bit_exact_on_sm12x(monkeypatch):
+    """Real SM12x TileLang test: full-head SP WO-B with LoRA (normal AND deferred
+    ab_ffn_split Half-A/Half-B) must match non-SP rank-sharded WO-A/WO-B + LoRA
+    summed in rank order to 0 ULP across all 4 TP ranks, including pad rows,
+    real == 0, and adversarial BF16 rounding boundaries."""
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] != 12:
+        pytest.skip("DeepSeek-V4.1 TileLang WO kernels require SM12x")
+    pytest.importorskip("tilelang")
+    from torch import nn
+
+    from spark_ds41.model import sp_prefill
+    from spark_ds41.tilelang import collectives
+    from spark_ds41.tilelang.gemm import (
+        TILE_CONTIGUOUS_FP8,
+        TILE_WEIGHT_N,
+        pack_weight_tiles,
+        unpack_weight_tiles,
+    )
+
+    world_size = 4
+    groups_by_rank = (2, 2, 2, 2)
+    rank_width = 1024
+    head_dim = 512
+    hidden = 5120
+    local_cols = 2 * rank_width
+    full_cols = world_size * local_cols
+    gen = torch.Generator(device="cuda").manual_seed(7721)
+
+    projections = []
+    for _rank, groups in enumerate(groups_by_rank):
+        cols = groups * rank_width
+        wo_a = nn.Module()
+        wo_a.weight = nn.Parameter(
+            torch.randint(
+                0,
+                120,
+                (cols, 8 * head_dim),
+                generator=gen,
+                device="cuda",
+                dtype=torch.uint8,
+            ).view(torch.float8_e4m3fn),
+            requires_grad=False,
+        )
+        wo_a.weight_scale_inv = nn.Parameter(
+            torch.randint(
+                118,
+                124,
+                (cols // 32, 8 * head_dim // 32),
+                generator=gen,
+                device="cuda",
+                dtype=torch.uint8,
+            ),
+            requires_grad=False,
+        )
+        wo_b = nn.Module()
+        wo_b.weight = nn.Parameter(
+            torch.randint(
+                0,
+                120,
+                (hidden, cols),
+                generator=gen,
+                device="cuda",
+                dtype=torch.uint8,
+            ).view(torch.float8_e4m3fn),
+            requires_grad=False,
+        )
+        wo_b.weight_scale_inv = nn.Parameter(
+            torch.randint(
+                118,
+                124,
+                (hidden // 32, cols // 32),
+                generator=gen,
+                device="cuda",
+                dtype=torch.uint8,
+            ),
+            requires_grad=False,
+        )
+        proj = tilelang_wo.TileLangWOProjection(wo_a, wo_b, groups=groups)
+        proj.enable_sp(groups_by_rank, full_heads=True)
+        proj._needs_sp_full_b_shards = True
+        proj.a.kernels = {
+            b: c[0](*c[1], **c[2]) for b, c in proj.a._kernels()["kernels"].items()
+        }
+        r_call = proj.a._kernels()["reduce"]
+        proj.a.reduce = r_call[0](*r_call[1], **r_call[2])
+        p_calls = {
+            c: call[0](*call[1], **call[2])
+            for c, call in proj._sp_prefill_calls().items()
+        }
+        if (hidden, cols) in TILE_CONTIGUOUS_FP8 and not getattr(
+            proj.b, "tilelang_weight_packed", False
+        ):
+            proj.b.tilelang_weight = pack_weight_tiles(proj.b.weight)
+        proj.b.tilelang_prefill = p_calls[cols]
+        proj.b.tilelang_decode_rows = 0
+        projections.append(proj)
+
+    full_calls = projections[0]._sp_full_head_calls()
+    shards_call = projections[0]._sp_full_b_shards_call()
+    assert full_calls is not None and shards_call is not None
+    full_a_kernel = full_calls[0][0](*full_calls[0][1], **full_calls[0][2])
+    full_a_small_kernel = full_calls[1][0](*full_calls[1][1], **full_calls[1][2])
+    full_b_kernel = full_calls[2][0](*full_calls[2][1], **full_calls[2][2])
+    full_b_shards_kernel = shards_call[0](*shards_call[1], **shards_call[2])
+
+    full_a_w = torch.cat(
+        [
+            unpack_weight_tiles(p.a.tilelang_weight, *p.a.weight.shape)
+            if getattr(p.a, "tilelang_weight_packed", False)
+            else p.a.weight
+            for p in projections
+        ],
+        dim=0,
+    ).contiguous()
+    full_a_sf = torch.cat(
+        [p.a.tilelang_weight_sf for p in projections], dim=0
+    ).contiguous()
+    full_b_w_raw = torch.cat(
+        [
+            unpack_weight_tiles(p.b.tilelang_weight, *p.b.weight.shape)
+            if getattr(p.b, "tilelang_weight_packed", False)
+            else p.b.weight
+            for p in projections
+        ],
+        dim=1,
+    ).contiguous()
+    full_b_w = (
+        pack_weight_tiles(full_b_w_raw) if hidden % TILE_WEIGHT_N == 0 else full_b_w_raw
+    )
+    full_b_sf = torch.cat(
+        [p.b.tilelang_weight_sf for p in projections], dim=1
+    ).contiguous()
+    for proj in projections:
+        proj.sp_full_a_weight = full_a_w
+        proj.sp_full_a_sf = full_a_sf
+        proj.sp_full_a_kernel = full_a_kernel
+        proj.sp_full_a_kernel_small = full_a_small_kernel
+        proj.sp_full_b_weight = full_b_w
+        proj.sp_full_b_sf = full_b_sf
+        proj.sp_full_b_kernel = full_b_kernel
+        proj.sp_full_b_shards_kernel = full_b_shards_kernel
+
+    ws = torch.empty(128 * 1024 * 1024, dtype=torch.uint8, device="cuda")
+    monkeypatch.setattr(tilelang_wo, "current_preallocated_workspace", lambda: ws)
+
+    # Real rank-16 wo_b LoRA sharded across all 4 TP ranks.
+    raw_a = torch.randn((full_cols, 16), generator=gen, device="cuda", dtype=torch.float32) * 0.15
+    raw_b = torch.randn((16, hidden), generator=gen, device="cuda", dtype=torch.float32) * 0.15
+    b_scaled = (raw_b * 2.0).to(torch.bfloat16).contiguous()
+    wo_b_sp_shards = tuple(
+        (raw_a[r * local_cols : (r + 1) * local_cols].to(torch.bfloat16).contiguous(), b_scaled)
+        for r in range(world_size)
+    )
+    local_loras = [
+        SimpleNamespace(wo_a=None, wo_b=wo_b_sp_shards[r]) for r in range(world_size)
+    ]
+
+    for tokens in (2, 17, 205, 1536 * 4 - 2):
+        padded = sp_prefill.SPRows(tokens, world_size, 0).padded_rows
+        local = padded // world_size
+        o_full = (
+            torch.randn((tokens, 64, head_dim), generator=gen, device="cuda") * 0.25
+        ).bfloat16()
+        lora_rows = torch.zeros(tokens, dtype=torch.int32, device="cuda")
+        # Mixed batch: mark alternating & boundary rows (including ab_ffn_split boundary).
+        lora_rows[0] = 1
+        if tokens > 1:
+            lora_rows[tokens - 1] = 1
+        if tokens >= 17:
+            lora_rows[3::4] = 1
+        if local >= 1536:
+            from spark_ds41.model.kernels import ab_ffn_split
+
+            qh = ab_ffn_split(local)
+            for r in range(world_size):
+                base = r * local
+                for off in (qh - 1, qh, qh + 1):
+                    if base + off < tokens:
+                        lora_rows[base + off] = 1
+
+        # Reference: non-SP TP4 project_with_lora on each rank, summed in rank order.
+        ref_blocks = []
+        ref_stock_blocks = []
+        for rank, proj in enumerate(projections):
+            o_shard = o_full[:, rank * 16 : (rank + 1) * 16].contiguous()
+            out_lora = torch.zeros((padded, hidden), dtype=torch.bfloat16, device="cuda")
+            proj.project_with_lora(o_shard, out_lora[:tokens], local_loras[rank], lora_rows)
+            ref_blocks.append(out_lora.view(world_size, local, hidden))
+
+            out_stock = torch.zeros((padded, hidden), dtype=torch.bfloat16, device="cuda")
+            proj(o_shard, out_stock[:tokens])
+            ref_stock_blocks.append(out_stock.view(world_size, local, hidden))
+
+        for rank, proj in enumerate(projections):
+            sp = sp_prefill.SPRows(tokens, world_size, rank, unreduced=True)
+            o_local = o_full[sp.start : sp.start + sp.real_rows].contiguous()
+            local_lr = (
+                lora_rows[sp.start : sp.start + sp.real_rows]
+                if sp.real_rows > 0
+                else None
+            )
+            expected_parts = torch.stack(
+                [ref_blocks[peer][rank] for peer in range(world_size)], dim=0
+            )
+            expected_sum = collectives.RankOrderParts(expected_parts).sum()
+            expected_stock = collectives.RankOrderParts(
+                torch.stack(
+                    [ref_stock_blocks[peer][rank] for peer in range(world_size)], dim=0
+                )
+            ).sum()
+
+            # Immediate full-head SP with wo_b_sp_shards -> 0-ULP bit-exact to non-SP!
+            actual = proj.project_sp_full_heads(
+                o_local,
+                sp,
+                wo_b_sp_shards=wo_b_sp_shards if local_lr is not None else None,
+                lora_rows=local_lr,
+            )
+            assert torch.equal(
+                actual.view(torch.int16), expected_sum.view(torch.int16)
+            ), f"full-head wo_b LoRA mismatch at tokens={tokens} rank={rank}"
+            # Unmarked rows match stock bit-for-bit.
+            if local_lr is not None:
+                unmarked = local_lr == 0
+                if unmarked.any():
+                    assert torch.equal(
+                        actual[: sp.real_rows][unmarked].view(torch.int16),
+                        expected_stock[: sp.real_rows][unmarked].view(torch.int16),
+                    )
+            # Deferred ab_ffn_split Half-A/Half-B matches 0-ULP too!
+            if local >= 1536:
+                with tilelang_wo.defer_sp_full_wob_half() as deferred:
+                    actual_def = proj.project_sp_full_heads(
+                        o_local,
+                        sp,
+                        wo_b_sp_shards=wo_b_sp_shards if local_lr is not None else None,
+                        lora_rows=local_lr,
+                    )
+                    assert len(deferred) == 1
+                    deferred[0]()
+                assert torch.equal(
+                    actual_def.view(torch.int16), expected_sum.view(torch.int16)
+                ), f"deferred full-head wo_b LoRA mismatch at tokens={tokens} rank={rank}"
+
+
+def test_sp_path_b_wq_b_down_up_matches_non_sp_bf16_bit_exact():
+    """Verify Path B sharded-head SP wq_b LoRA (local BF16 down-reduce + gather
+    narrow mid + up-add) matches non-SP apply_bf16_lora_inplace to 0 ULP,
+    including the adversarial MXFP8-lossy counterexample and NaN-poisoned qr."""
+    from spark_ds41.model.attention import DeepseekV4Attention, _QueryInputs
+
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    rows, k, r_pad, n = 10, 1280, 16, 256
+    gen = torch.Generator().manual_seed(31)
+    qr_true = (torch.randn((rows, k), generator=gen, dtype=torch.bfloat16) * 0.5).to(
+        device
+    )
+    # Adversarial coordinate pair where MXFP8 dequant collapses (1.0078125 - 1.0) to 0:
+    qr_true[0, :] = 0.0
+    qr_true[0, 0] = 1.0078125
+    qr_true[0, 1] = 1.0
+
+    a = (torch.randn((k, r_pad), generator=gen, dtype=torch.bfloat16) * 0.05).to(device)
+    a[0, 0] = 1.0
+    a[1, 0] = -1.0
+    a[2:, 0] = 0.0
+    b = (torch.randn((r_pad, n), generator=gen, dtype=torch.bfloat16) * 0.05).to(device)
+    b[0, 0] = 1.0
+    b[1:, 0] = 0.0
+
+    lora_rows = torch.tensor([1, 0, 1, 1, 0, 0, 1, 0, 1, 0], dtype=torch.int32, device=device)
+    base = (torch.randn((rows, n), generator=gen, dtype=torch.bfloat16) * 0.25).to(device)
+
+    # Non-SP BF16 reference.
+    q_ref = base.clone()
+    lora_mod.apply_bf16_lora_inplace(qr_true, a, b, lora_rows, q_ref)
+    assert abs(float(q_ref[0, 0]) - float(base[0, 0])) > 0.005  # delta preserved!
+
+    # Path B SP: split across 2 ranks, run local down-reduce, gather narrow mid.
+    mid_r0 = lora_mod.apply_bf16_lora_down_reduce(qr_true[:5], a, lora_rows[:5])
+    mid_r1 = lora_mod.apply_bf16_lora_down_reduce(qr_true[5:], a, lora_rows[5:])
+    gathered_mid = torch.cat((mid_r0, mid_r1), dim=0)
+
+    # NaN-poisoned placeholder qr proves _apply_wq_b_lora_inplace never reads qr!
+    qr_garbage = torch.full((rows, k), float("nan"), dtype=torch.bfloat16, device=device)
+    attn_stub = SimpleNamespace(
+        _dsv41_lora_active=True,
+        _dsv41_lora_runtime=SimpleNamespace(step_active=True),
+        _dsv41_lora=SimpleNamespace(wq_b=(a, b)),
+    )
+    attn_stub._active_lora = lambda: DeepseekV4Attention._active_lora(attn_stub)
+
+    # Full-batch Path B apply: 0-ULP bit-exact to non-SP BF16!
+    q_sp = base.clone()
+    q_in = _QueryInputs(qr_garbage, None, wq_b_mid=gathered_mid, qr_valid=False)
+    DeepseekV4Attention._apply_wq_b_lora_inplace(attn_stub, q_in, q_sp, lora_rows)
+    assert torch.equal(q_sp.view(torch.int16), q_ref.view(torch.int16))
+
+    # Tiled Path B apply ([0:4], [4:10]): 0-ULP bit-exact too!
+    q_tiled = base.clone()
+    DeepseekV4Attention._apply_wq_b_lora_inplace(
+        attn_stub, q_in, q_tiled[0:4], lora_rows[0:4], lo=0, hi=4
+    )
+    DeepseekV4Attention._apply_wq_b_lora_inplace(
+        attn_stub, q_in, q_tiled[4:10], lora_rows[4:10], lo=4, hi=10
+    )
+    assert torch.equal(q_tiled.view(torch.int16), q_ref.view(torch.int16))
+
+    # Fail-closed guard: uninitialized qr without wq_b_mid must raise, never read garbage.
+    bad_in = _QueryInputs(qr_garbage, None, wq_b_mid=None, qr_valid=False)
+    with pytest.raises(RuntimeError, match="pre-gathered BF16 wq_b_mid"):
+        DeepseekV4Attention._apply_wq_b_lora_inplace(
+            attn_stub, bad_in, base.clone(), lora_rows
+        )
+
+
+def test_zero_head_tp5_rank_applies_peer_wo_b_sp_shards_in_o_proj_and_tiled(
+    monkeypatch,
+):
+    """On TP5 (2,2,2,2,0), rank 4 owns 0 attention heads (wo_b=None) yet still
+    owns real sequence rows. Both _o_proj and _o_proj_tiled must pass
+    wo_b_sp_shards and local_lora_rows into project_sp rather than dropping LoRA."""
+    from spark_ds41.model import sp_prefill
+    from spark_ds41.model.attention import DeepseekV4Attention
+
+    sp_r4 = sp_prefill.SPRows(num_tokens=20, world_size=5, rank=4)
+    assert sp_r4.start == 16 and sp_r4.real_rows == 4
+
+    peer_shards = (
+        ("p0_a", "p0_b"),
+        ("p1_a", "p1_b"),
+        ("p2_a", "p2_b"),
+        ("p3_a", "p3_b"),
+        None,
+    )
+    lora_obj = SimpleNamespace(
+        wo_a=None,
+        wo_b=None,
+        wo_b_sp_shards=peer_shards,
+        has_local_wo_lora=False,
+        has_sp_wo_b_lora=True,
+    )
+    full_marks = torch.zeros(20, dtype=torch.int32)
+    full_marks[16] = 1
+    full_marks[18] = 1
+    lora_rt = SimpleNamespace(
+        step_active=True,
+        current_rows=lambda n: full_marks[:n],
+        local_rows=lambda sp: full_marks[sp.start : sp.start + sp.real_rows],
+    )
+
+    calls: list[tuple] = []
+
+    class _FakeWO:
+        def can_project_sp(self, sp_rows):
+            return True
+
+        def project_sp(self, o, sp_rows, *, then=None, wo_b_sp_shards=None, lora_rows=None):
+            calls.append((wo_b_sp_shards, None if lora_rows is None else lora_rows.tolist()))
+            return torch.zeros((sp_rows.local_rows, 128), dtype=torch.bfloat16)
+
+    attn_stub = SimpleNamespace(
+        hidden_size=128,
+        n_local_heads=0,
+        _l2pf_ffn=None,
+        _wo_projection_weights=_FakeWO(),
+        _dsv41_lora_active=True,
+        _dsv41_lora_runtime=lora_rt,
+        _dsv41_lora=lora_obj,
+        _extend_tile_limit=lambda: 8,
+        _extend_tile_ranges=lambda rows, tile: [(0, 8), (8, 16), (16, 20)],
+        _alloc_attn_out=lambda stub, device=None: torch.empty(
+            stub.shape, dtype=torch.bfloat16
+        ),
+    )
+    attn_stub._active_lora = lambda: DeepseekV4Attention._active_lora(attn_stub)
+
+    o_empty_heads = torch.empty((20, 0, 512), dtype=torch.bfloat16)
+    DeepseekV4Attention._o_proj(attn_stub, o_empty_heads, sp_rows=sp_r4)
+    DeepseekV4Attention._o_proj_tiled(
+        attn_stub,
+        lambda lo, hi: torch.empty((hi - lo, 0, 512), dtype=torch.bfloat16),
+        20,
+        torch.device("cpu"),
+        sp_rows=sp_r4,
+    )
+    assert len(calls) == 2
+    for shards_arg, lr_arg in calls:
+        assert shards_arg is peer_shards
+        assert lr_arg == [1, 0, 1, 0]
+
+
+def test_non_ced_l20_sparse_kv_pool_disables_split_indexing(monkeypatch):
+    """On L20 (candidate_source_layer), sparse KV pooling or NVMe offload
+    must disable split indexing uniformly across all TP ranks (using static
+    worker configuration rather than mutable rank-local pending recall state)."""
+    import spark_ds41.model.attention as attn_mod
+    from spark_ds41.model.attention import DeepseekV4Attention
+
+    swa = SimpleNamespace(is_decode=False)
+    sp = SimpleNamespace(num_tokens=512, start=0, real_rows=128)
+
+    monkeypatch.setattr(attn_mod, "_has_nvme_selective_recall_configured", lambda: False)
+    stub_normal = SimpleNamespace(
+        layer_id=20,
+        candidate_source_layer=20,
+        _uses_sparse_kv_pool=False,
+    )
+    stub_normal._needs_full_candidate_index = (
+        lambda: DeepseekV4Attention._needs_full_candidate_index(stub_normal)
+    )
+    assert DeepseekV4Attention._decode_index_split(stub_normal, swa, sp, 512, {}) is sp
+
+    stub_sparse = SimpleNamespace(
+        layer_id=20,
+        candidate_source_layer=20,
+        _uses_sparse_kv_pool=True,
+    )
+    stub_sparse._needs_full_candidate_index = (
+        lambda: DeepseekV4Attention._needs_full_candidate_index(stub_sparse)
+    )
+    assert (
+        DeepseekV4Attention._decode_index_split(stub_sparse, swa, sp, 512, {}) is None
+    )
+
+    # Static selective-recall configuration disables split indexing on L20,
+    # non-SP decode split indexing, and full-head SP uniformly across all ranks
+    # even when rank-local pending recall is False on this rank. Ordinary NVMe
+    # offload without selective recall (_index_engine is None) leaves SP enabled.
+    monkeypatch.setattr(attn_mod, "_has_nvme_selective_recall_configured", lambda: True)
+    monkeypatch.setattr(attn_mod, "_has_active_selective_recall", lambda: False)
+    assert (
+        DeepseekV4Attention._decode_index_split(stub_normal, swa, sp, 512, {}) is None
+    )
+    assert (
+        DeepseekV4Attention._decode_index_split(
+            stub_normal, SimpleNamespace(is_decode=True), None, 64, {}
+        )
+        is None
+    )
+    full_head_stub = SimpleNamespace(
+        _uses_sparse_kv_pool=False,
+        _dsv41_lora_active=False,
+        _dsv41_lora=None,
+        _dsv41_lora_runtime=None,
+    )
+    full_head_stub._active_lora = lambda: (None, None)
+    assert (
+        DeepseekV4Attention._can_use_sp_full_heads(
+            full_head_stub,
+            SimpleNamespace(num_tokens=512),
+            SimpleNamespace(is_decode=False, num_decode_tokens=0),
+        )
+        is False
+    )
+
+    # CUDA-graph eager fallback in model_state uses the same static TP-uniform
+    # selective-recall check rather than mutable rank-local pending state.
+    from spark_ds41.model.model_state import DeepseekV41ModelState
+
+    ms = DeepseekV41ModelState.__new__(DeepseekV41ModelState)
+    ms._sparse_kv_pool_cls = SimpleNamespace(get_active_pool=lambda: None)
+    ms._nvme_worker_cls = SimpleNamespace(
+        get_active_worker=lambda: SimpleNamespace(
+            _index_engine=object(), has_pending_selective_recall=False
+        )
+    )
+    assert ms.requires_eager_execution(None) is True
+
+    ms._nvme_worker_cls = SimpleNamespace(
+        get_active_worker=lambda: SimpleNamespace(
+            _index_engine=None, has_pending_selective_recall=False
+        )
+    )
+    assert ms.requires_eager_execution(None) is False

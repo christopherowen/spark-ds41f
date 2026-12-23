@@ -1297,7 +1297,7 @@ class DeepseekV41ModelState(DefaultModelState):
         if sparse_cls.get_active_pool() is not None:
             return True
         worker = self._nvme_worker_cls.get_active_worker()
-        if worker is not None and worker.has_pending_selective_recall:
+        if worker is not None and getattr(worker, "_index_engine", None) is not None:
             return True
         return False
 
