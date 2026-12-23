@@ -1,0 +1,44 @@
+{
+  "idle_long_edits_including_retries": {
+    "before": {
+      "idle_long_attempts": 4,
+      "early_copy_stops": 4,
+      "byte_exact": 0,
+      "normal_end": 0
+    },
+    "after": {
+      "idle_long_attempts": 5,
+      "early_copy_stops": 0,
+      "byte_exact": 4,
+      "normal_end": 5
+    }
+  },
+  "first_plain_omitted_final_lf": true,
+  "controls": [
+    {
+      "arm": "after",
+      "run": "single_1",
+      "case": "single",
+      "other_active_at_start": 0,
+      "guard": "none",
+      "stop": "repetition",
+      "generated": 600,
+      "max_tokens": 900
+    },
+    {
+      "arm": "after",
+      "run": "cycle_1",
+      "case": "cycle",
+      "other_active_at_start": 0,
+      "guard": "copy_draft_lock_in",
+      "stop": "length",
+      "generated": 5232,
+      "max_tokens": 7600,
+      "period_tokens": 1066,
+      "full_periods": 4
+    }
+  ],
+  "scheduler_suite_in_1221_image": {
+    "passed": 29
+  }
+}

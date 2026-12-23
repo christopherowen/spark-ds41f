@@ -1,0 +1,25 @@
+{
+  "release": "spark-ds41f-1221",
+  "tested_commit": "4167330a5ed427130c5c40873842bafc83b9b189",
+  "review_base": "6835d57908038d562f187d2e4514d91ffdbdb6ed",
+  "baseline": "2026-12-21-spark-ds41f-1221",
+  "upstreams": {
+    "vllm": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+    "nccl": "12df1a11afad322be5a204a2db890161cbf8131d",
+    "model": "8108c1f477ea07125394e8be834696f6f9b13cfe",
+    "tilelang": "640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
+    "sparknet": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f"
+  },
+  "image_id": "sha256:500d26641ecfb54413646304724ec016e73383b917aa5ac4c88b0b3f6a79db12",
+  "shape": "tp4-switched-4k",
+  "copy_drafts_max_drafts": 30,
+  "temperature": 1.0,
+  "top_p": 0.95,
+  "repetition_detection": {
+    "min_pattern_size": 200,
+    "max_pattern_size": 1024,
+    "min_count": 3
+  },
+  "reference_boot_count": 1,
+  "candidate_boot_count": 1
+}
