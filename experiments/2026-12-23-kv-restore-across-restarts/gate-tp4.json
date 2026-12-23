@@ -1,0 +1,89 @@
+{
+  "experiment": "experiments/2026-12-23-kv-restore-across-restarts",
+  "run": "kv-restore-across-restarts-gate-tp4-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "bench": false,
+      "arms": [
+        {
+          "config": "tp4-dev.json",
+          "label": "before"
+        }
+      ],
+      "extras": [
+        [
+          "scripts/kv_restore_gate.py",
+          [
+            "--phase",
+            "{label}",
+            "--state",
+            "results/private/determinism/{run}/kv-restore-state.json"
+          ],
+          "kv-restore"
+        ]
+      ],
+      "evidence": {
+        "kv-restore": {
+          "kind": "summary",
+          "label": "KV restored from NVMe",
+          "require": {
+            "phase": "before",
+            "failed": {
+              "cached": 0,
+              "logprobs": 0,
+              "text": 0
+            },
+            "cases": 48
+          },
+          "observe": [
+            "cold_answers",
+            "seconds_to_first_token"
+          ]
+        }
+      }
+    },
+    {
+      "kind": "measure",
+      "bench": false,
+      "arms": [
+        {
+          "config": "tp4-dev.json",
+          "label": "after",
+          "keep_kv_cache": true
+        }
+      ],
+      "extras": [
+        [
+          "scripts/kv_restore_gate.py",
+          [
+            "--phase",
+            "{label}",
+            "--state",
+            "results/private/determinism/{run}/kv-restore-state.json"
+          ],
+          "kv-restore"
+        ]
+      ],
+      "evidence": {
+        "kv-restore": {
+          "kind": "summary",
+          "label": "KV restored from NVMe",
+          "require": {
+            "phase": "after",
+            "failed": {
+              "cached": 0,
+              "logprobs": 0,
+              "text": 0
+            },
+            "cases": 21
+          },
+          "observe": [
+            "cold_answers",
+            "seconds_to_first_token"
+          ]
+        }
+      }
+    }
+  ]
+}

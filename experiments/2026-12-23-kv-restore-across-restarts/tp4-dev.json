@@ -1,0 +1,11 @@
+{
+  "notes": "Test window only: POST /reset_prefix_cache for scripts/kv_restore_gate.py.",
+  "extends": {
+    "config": "experiments/2026-12-23-kv-restore-across-restarts/tp4.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}

@@ -1708,7 +1708,13 @@ Open levers:
   dropped or toggled, and after a stream the client stopped. A mismatch
   prefills again from the reply onward.
 - **Restore an evicted prefix's KV from NVMe instead of prefilling it again.**
-  Unmeasured. A conversation whose prefix has left the cache is prefilled from
+  Built since: the engine saves each block as it is computed, restores it on a
+  match, and with `experiments/2026-12-23-kv-restore-across-restarts` also
+  after a restart. Still unmeasured, and what is left here: the restore time
+  against the prefill it replaces and its parity
+  (`scripts/kv_restore_gate.py`), what saving costs decode (an arm with
+  `kv_offload` false), the NVMe wear, and how often live traffic hits it.
+  The original sizing: a conversation whose prefix has left the cache is prefilled from
   the start: at the `1126` references that is about 140 s for 1M tokens on
   `tp3-triangle` (7,120 tok/s), 103 s on `tp4-ring` (9,686 tok/s), and about
   13 s for a 100K agent prompt on `tp3-triangle`. Its KV is bounded by the
