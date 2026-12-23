@@ -1,0 +1,19 @@
+{
+  "notes": "candidate-88 on tp7-switched with its decode all-reduces above 1 MiB (102 rows) in two RoCE steps.",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp7-switched.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-23-bypassed-fast-paths/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-bypassed-fast-paths-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "d25258f31f9844d0298bed9c3e5df4f2e2682a0e1971d3c61839f24b150bc188",
+        "local.spark-ds41f.vllm.tree": ""
+      }
+    },
+    "environment": {
+      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "1048576"
+    }
+  }
+}
