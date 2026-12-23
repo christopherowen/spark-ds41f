@@ -6,14 +6,15 @@
   "set": {
     "upstreams_config": "experiments/2026-12-23-draft-controls/upstreams.lock.json",
     "container": {
-      "image": "spark-ds41f:exp-draft-controls",
+      "image": "spark-ds41f:exp-candidate-88-performance-r7",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "4c3c2c0eacc2f96c181d283716a04e19e22470ee1695c7a97acaf5711b12b849",
-        "local.spark-ds41f.sparknet.tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
+        "local.spark-ds41f.spark_ds41.tree": "5963bfade7dc6d61862f876c06feeffb042fcfd513e9170ed7a5bd944ada7dc0",
+        "local.spark-ds41f.sparknet.tree": "",
         "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
-        "local.spark-ds41f.vllm.tree": "7c936f42956b4448aaabf86cb058ea7de738ac9a",
+        "local.spark-ds41f.vllm.tree": "",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217"
       }
-    }
+    },
+    "direct_roce": "one-step"
   }
 }

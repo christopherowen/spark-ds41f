@@ -1,0 +1,10 @@
+{
+  "notes": "r7 tp4-dev with two-step direct RoCE writes after kernel end (direct_roce: \"two-step\").",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp4-dev.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-23-two-step-sliced-send/two-step-dev/upstreams.lock.json",
+    "direct_roce": "two-step"
+  }
+}

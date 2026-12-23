@@ -3,7 +3,7 @@
   "captured_at": "2026-12-21",
   "vllm": {
     "base_revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
-    "patch_series": "experiments/2026-12-23-early-image-resize/vllm/series",
+    "patch_series": "experiments/2026-12-22-candidate-88-performance/vllm/series",
     "verification": "Run build prepare --lock on the published candidate to derive the vLLM patch head and tree before building.",
     "capabilities": [
       "packed-bf16-lm-head",
@@ -178,10 +178,10 @@
       "headless-cancel-remote-read",
       "post-prefill-flush-once-per-prompt"
     ],
-    "patchset_sha256": "a84a5b1f09bf014c759c64801a7473d7a135d52b962c3888b0c02158bb3785ae",
-    "patch_count": 48,
-    "patch_head": "",
-    "expected_tree": ""
+    "patchset_sha256": "3cba70f720d70b026c3cdad44e984a0c9b7a12002596e501ed456fa8c321de9a",
+    "patch_count": 47,
+    "patch_head": "dbb87b387faa8790d09190f9d1e229ae3f4abfc5",
+    "expected_tree": "7c936f42956b4448aaabf86cb058ea7de738ac9a"
   },
   "nccl": {
     "base_revision": "12df1a11afad322be5a204a2db890161cbf8131d",

@@ -1,0 +1,46 @@
+{
+  "experiment": "experiments/2026-12-23-two-step-sliced-send",
+  "run": "two-step-sliced-send-tp4-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "profile": "release",
+      "bench_args": [
+        "--compare",
+        "none",
+        "--suites",
+        "decode",
+        "--decode-cases",
+        "prose,code",
+        "--concurrency",
+        "1,8,16,32",
+        "--min-samples",
+        "3",
+        "--max-samples",
+        "5"
+      ],
+      "arms": [
+        {
+          "config": "experiments/2026-12-23-two-step-sliced-send/sliced-dev/tp4.json",
+          "label": "sliced"
+        },
+        {
+          "config": "experiments/2026-12-23-two-step-sliced-send/one-step-dev/tp4.json",
+          "label": "one-step"
+        },
+        {
+          "config": "experiments/2026-12-23-two-step-sliced-send/two-step-dev/tp4.json",
+          "label": "two-step"
+        },
+        {
+          "config": "experiments/2026-12-23-two-step-sliced-send/sliced-dev/tp4.json",
+          "label": "sliced-again"
+        },
+        {
+          "config": "experiments/2026-12-23-two-step-sliced-send/two-step-dev/tp4.json",
+          "label": "two-step-again"
+        }
+      ]
+    }
+  ]
+}

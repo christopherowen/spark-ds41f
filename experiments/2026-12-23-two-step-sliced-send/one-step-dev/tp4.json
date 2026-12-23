@@ -1,0 +1,10 @@
+{
+  "notes": "r7 tp4-dev control with one-step direct RoCE writes (direct_roce: \"one-step\").",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp4-dev.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-23-two-step-sliced-send/one-step-dev/upstreams.lock.json",
+    "direct_roce": "one-step"
+  }
+}

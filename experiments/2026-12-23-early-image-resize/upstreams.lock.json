@@ -10,11 +10,11 @@
       "tracking_ref": "refs/heads/main",
       "revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
       "revision_url": "https://github.com/vllm-project/vllm/commit/f07ca06331e194be6b7ef56504f38a0f258535ee",
-      "role": "serving source: canonical vllm-project/vllm at CUDA 13.5 nightly f07ca06331e1 (v0.35.0 superset) with 48 thin integration seam patches; Spark runtime code lives in packages/spark_ds41",
-      "patch_series": "experiments/2026-12-23-early-image-resize/vllm/series",
+      "role": "serving source: canonical vllm-project/vllm at CUDA 13.5 nightly f07ca06331e1 (v0.35.0 superset) with 49 thin integration seam patches; Spark runtime code lives in packages/spark_ds41",
+      "patch_series": "experiments/2026-12-22-candidate-88-performance/vllm-r7/series",
       "prebuilt_native": true,
-      "patch_count": 48,
-      "patchset_sha256": "a84a5b1f09bf014c759c64801a7473d7a135d52b962c3888b0c02158bb3785ae",
+      "patch_count": 49,
+      "patchset_sha256": "5624d8c988ace57e73ebccc084ed5cf8b6638341a13ff38ff5e0c47e0acae204",
       "patch_head": "",
       "expected_tree": ""
     },
@@ -30,7 +30,7 @@
       "kind": "local",
       "path": "packages/spark_ds41",
       "version": "0.1.0",
-      "expected_tree": "aca3bb43ac3239b26416d6ba5653390250c4ce22a48236ba7f337b5c23bffe44",
+      "expected_tree": "5963bfade7dc6d61862f876c06feeffb042fcfd513e9170ed7a5bd944ada7dc0",
       "role": "standalone Spark DS4.1 runtime wheel (TileLang kernels, DSpark, direct io_uring loader, O13 pool, display carve-out, GLP, scheduler, sampling)",
       "upstream": "https://github.com/christopherowen/spark-ds41f.git"
     },
@@ -82,11 +82,11 @@
       "revision_url": "https://github.com/christopherowen/dgx-spark-networking/commit/6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
       "version": "0.9.4",
       "role": "sparknet 0.9.4 + 5 patches (switched/TP8 inline-828 & cyclic DirectMesh; capture-invariant direct RDMA handle, anygrid atomicInc, single-CTA system fence, and 128ns poll backoff)",
-      "patch_series": "experiments/2026-12-18-tilelang-prefill/sparknet/series",
-      "expected_tree": "252987a9963576dc3f83dd6deb49fadb2b75361b",
-      "patch_head": "30c876bbd0403f310c86e67d082d5c5c52836a13",
-      "patch_count": 5,
-      "patchset_sha256": "1b20319ae609ad306dd2879aa94974a1cec866554070bd658e5cacbb67dd8ba3",
+      "patch_series": "experiments/2026-12-22-candidate-88-performance/sparknet/series",
+      "expected_tree": "",
+      "patch_head": "",
+      "patch_count": 9,
+      "patchset_sha256": "2c0a6c961b459a745f8f7efd54d683ccd7f34262c55ca6a93b56b46b49900454",
       "tree": "252987a9963576dc3f83dd6deb49fadb2b75361b"
     }
   },
@@ -397,6 +397,6 @@
       "role": "CuTe DSL kernels and RoCE transport this deployment ran until 1120; DS4.1 kernel, collective and memory ideas, not a build source"
     }
   },
-  "source_manifest": "experiments/2026-12-23-early-image-resize/source-manifest.json",
+  "source_manifest": "experiments/2026-12-22-candidate-88-performance/source-manifest-r7.json",
   "updated_at": "2026-12-23"
 }

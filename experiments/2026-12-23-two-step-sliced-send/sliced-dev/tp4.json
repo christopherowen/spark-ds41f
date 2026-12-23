@@ -1,0 +1,10 @@
+{
+  "notes": "r7 tp4-dev with two-step direct RoCE writes and early sliced sends (direct_roce: true).",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp4-dev.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-23-two-step-sliced-send/sliced-dev/upstreams.lock.json",
+    "direct_roce": true
+  }
+}
