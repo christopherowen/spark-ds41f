@@ -1230,7 +1230,7 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
                 recipe.overlay({"extends": {}, "set": bad_set}, base)
 
     def test_site_file_allows_and_validates_typed_ced(self):
-        settings = {"ced": {"replay_window": 256, "prefix_extend": True}}
+        settings = {"ced": {"replay_window": 256}}
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "config").mkdir()
@@ -1239,15 +1239,15 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
 
         c82_tp4 = recipe.resolve(load(self.CANDIDATE_82), "tp4-ring")
         sited = recipe.with_site_settings(c82_tp4, settings)
-        self.assertEqual(sited["ced"], settings["ced"])
-        self.assertEqual(self._additional(sited)["ced"], settings["ced"])
+        self.assertEqual(sited["ced"]["replay_window"], 256)
+        self.assertEqual(self._additional(sited)["ced"]["replay_window"], 256)
         self.assertEqual(self._additional(sited)["dead_rows_tau"], 0.2)
 
         bad_sites = (
             {"ced": {"replay_window": "256"}},
             {"ced": {"replay_window": 64}},
             {"ced": {"replay_window": True}},
-            {"ced": {"prefix_extend": "true"}},
+            {"ced": {"prefix_extend": True}},  # every cluster extends a prefix
             {"ced": {"unknown": 1}},
             {"ced": {"replay_window": 256}, "environment": {"VLLM_DS41_CED_REPLAY_WINDOW": "256"}},
         )

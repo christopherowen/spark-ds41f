@@ -10,7 +10,6 @@ from vllm.v1.core.single_type_kv_cache_manager import SlidingWindowManager
 from vllm.v1.kv_cache_interface import ManagerConfig
 from vllm.v1.request import RequestStatus
 
-from spark_ds41.cluster_features import ced_prefix_extend_enabled
 
 
 class CEDWindowManager(SlidingWindowManager):
@@ -31,7 +30,6 @@ class CEDWindowManager(SlidingWindowManager):
     # boundary. One tag per physical slot, no references to live requests.
     _sealed: dict[int, tuple[bytes, int]] | None = None
     _restored_floor: dict[str, int] | None = None
-    _prefix_extend: bool = False
 
     def reset_prefix_cache(self) -> None:
         super().reset_prefix_cache()
@@ -78,16 +76,13 @@ class CEDWindowManager(SlidingWindowManager):
         end_prompt = (
             (length - 1) // self.scheduler_block_size * self.scheduler_block_size
         )
-        if self._prefix_extend:
-            end_decoded = (
-                min(num_tokens, hashed_tokens)
-                // self.scheduler_block_size
-                * self.scheduler_block_size
-            )
-            for boundary in dict.fromkeys((end_decoded, end_prompt)):
-                _seal_at(boundary)
-        else:
-            _seal_at(end_prompt)
+        end_decoded = (
+            min(num_tokens, hashed_tokens)
+            // self.scheduler_block_size
+            * self.scheduler_block_size
+        )
+        for boundary in dict.fromkeys((end_decoded, end_prompt)):
+            _seal_at(boundary)
 
     def cache_blocks(self, request, num_tokens: int, *args, **kwargs) -> None:
         del args, kwargs
@@ -132,7 +127,6 @@ class CEDWindowManager(SlidingWindowManager):
         end: int,
         *,
         hashes=None,
-        allow_lower_floor: bool = False,
     ):
         if not self._sealed or end % self.block_size:
             return None
@@ -156,14 +150,11 @@ class CEDWindowManager(SlidingWindowManager):
             key, donor_floor = self._sealed.get(block.block_id, (None, -1))
             # An equal digest after eviction is not the same allocation. Even
             # identical prefix tokens can have different reconstruction floors
-            # if one prompt is longer. Reject either change unless prefix
-            # extension allows a donor with equal-or-earlier causal history.
+            # if one prompt is longer. Take only a donor with equal or earlier
+            # causal history.
             if key is None or block.block_hash is not key:
                 return None
-            if allow_lower_floor:
-                if donor_floor > req_floor:
-                    return None
-            elif donor_floor != req_floor:
+            if donor_floor > req_floor:
                 return None
             if expected_floor is None:
                 expected_floor = donor_floor
@@ -188,11 +179,7 @@ def _eligible(request) -> bool:
     )
 
 
-def install_prefix_restore(
-    scheduler,
-    *,
-    prefix_extend: bool | None = None,
-) -> None:
+def install_prefix_restore(scheduler) -> None:
     """Extend just this scheduler's two local lookups. Leave allocation,
     eviction, external KV, event reporting and miss handling with vLLM.
     """
@@ -212,11 +199,6 @@ def install_prefix_restore(
         )
     ):
         return
-    resolved_extend = (
-        ced_prefix_extend_enabled(getattr(scheduler, "vllm_config", None))
-        if prefix_extend is None
-        else bool(prefix_extend)
-    )
     connector = getattr(scheduler, "connector", None)
     if connector is not None and not getattr(
         connector, "allows_local_ced_prefix_restore", False
@@ -225,7 +207,6 @@ def install_prefix_restore(
     for group in groups:
         group._sealed = {}
         group._restored_floor = {}
-        group._prefix_extend = resolved_extend
     normal = manager.get_computed_blocks
     normal_count = manager.get_num_cached_tokens
     alignment = groups[0].scheduler_block_size
@@ -236,7 +217,6 @@ def install_prefix_restore(
             or request.num_tokens != request.num_prompt_tokens or not _eligible(request)
         ):
             return None
-        extend = groups[0]._prefix_extend
         length = request.num_prompt_tokens
         floor = max(0, length - coord.prefix_replay_tokens)
         cap = request.get_max_cache_hit_length(bound)
@@ -256,7 +236,6 @@ def install_prefix_restore(
                 request,
                 target_end,
                 hashes=hashes_for(groups[0]),
-                allow_lower_floor=extend,
             )
             if not first:
                 return None
@@ -278,7 +257,6 @@ def install_prefix_restore(
                         request,
                         target_end,
                         hashes=hashes_for(group),
-                        allow_lower_floor=extend,
                     )
                 )
                 if not tail or group._sealed[tail[-1].block_id][1] != donor_floor:
@@ -298,9 +276,6 @@ def install_prefix_restore(
             exact = restore_at(end)
             if exact is not None:
                 return exact
-
-        if not extend:
-            return None
 
         max_hit = min(length - 1, cap) // alignment * alignment
         if max_hit <= floor:

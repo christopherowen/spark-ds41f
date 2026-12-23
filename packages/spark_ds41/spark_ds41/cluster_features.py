@@ -2,10 +2,9 @@
 """Structured per-cluster feature resolution from ``vllm_config.additional_config``.
 
 Per-shape and per-cluster features are passed into vLLM via ``--additional-config``
-(``vllm_config.additional_config``). Components query typed accessors here first,
-falling back to legacy environment variables only when ``additional_config`` does
-not specify the corresponding block (except ``ced.prefix_extend``, which is
-configured solely through ``additional_config``).
+(``vllm_config.additional_config``). A setting is here only when clusters have to
+differ in it. Everything else has one path, which no setting turns off:
+``_SETTLED`` lists the former settings and the value each path has.
 """
 
 from __future__ import annotations
@@ -78,12 +77,26 @@ def get_additional_config(vllm_config: Any = None) -> dict[str, Any]:
     return {}
 
 
-def ced_prefix_extend_enabled(vllm_config: Any = None) -> bool:
-    """Return ``ced.prefix_extend`` from ``additional_config`` (never ``os.environ``)."""
-    ced_cfg = get_additional_config(vllm_config).get("ced")
-    if isinstance(ced_cfg, Mapping) and "prefix_extend" in ced_cfg:
-        return _parse_bool(ced_cfg.get("prefix_extend"), False)
-    return False
+# Former settings, and the only value each has now. Images before this one read them, so
+# the recipes still render them; a profile that asks for another value asks for a path
+# that is gone, and is refused rather than served some other way.
+_SETTLED: dict[str, Any] = {
+    "ced.prefix_extend": True,
+}
+
+
+def refuse_other_paths(vllm_config: Any = None) -> None:
+    """Refuse a profile whose former settings ask for anything but the one path left."""
+    add_cfg = get_additional_config(vllm_config)
+    for name, only in _SETTLED.items():
+        value: Any = add_cfg
+        for part in name.split("."):
+            value = value.get(part) if isinstance(value, Mapping) else None
+        if value is not None and value != only:
+            raise ValueError(
+                f"additional_config {name} is {value!r}, and this runtime only has {only!r}: "
+                "drop the setting, or run the image that profile was written for"
+            )
 
 
 _DRAFT_QUANTIZATION_KEYS = frozenset({"enabled", "lm_head", "markov_head"})
@@ -751,6 +764,7 @@ def configure_cluster_features(vllm_config: Any) -> None:
     raw = getattr(vllm_config, "additional_config", None)
     add_cfg = dict(raw) if isinstance(raw, Mapping) else {}
     _ACTIVE_ADDITIONAL_CONFIG = add_cfg
+    refuse_other_paths(vllm_config)
 
     # 1. Scheduler (idle burst coalescing + late admission seam + prefill layer segments)
     sched = get_scheduler_features(vllm_config)
@@ -834,7 +848,6 @@ __all__ = [
     "SchedulerFeatureConfig",
     "SinkFeatureConfig",
     "SparseKVPoolConfig",
-    "ced_prefix_extend_enabled",
     "configure_cluster_features",
     "configure_expert_offload",
     "draft_quantization_enabled",
@@ -851,4 +864,5 @@ __all__ = [
     "get_sparse_kv_pool_config",
     "get_lite_feature_config",
     "provenance_fingerprint",
+    "refuse_other_paths",
 ]

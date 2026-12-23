@@ -70,11 +70,11 @@ SITE_SETTINGS = {
     "distributed": ("master_addr",),
     "host": ("home", "fan_control"),
     "deployment": ("path", "repository", "branch"),
-    "ced": ("replay_window", "prefix_extend"),
+    "ced": ("replay_window",),
     "environment": SITE_ENVIRONMENT_KEYS,
 }
 # The site settings that are true or false; ced.replay_window is an int >= 128; the others are non-empty strings.
-SITE_SWITCHES = {("host", "fan_control"), ("ced", "prefix_extend")}
+SITE_SWITCHES = {("host", "fan_control")}
 
 
 def ced_replay_window_problem(value: object) -> str | None:
@@ -992,10 +992,14 @@ def _validate_ced(ced: object) -> dict[str, object]:
         raise SystemExit(
             f"ced.replay_window must be an integer >= {CED_REPLAY_WINDOW_MIN}, got {replay_window!r}"
         )
-    prefix_extend = ced.get("prefix_extend", False)
-    if not isinstance(prefix_extend, bool):
-        raise SystemExit(f"ced.prefix_extend must be true or false, got {prefix_extend!r}")
-    return {"replay_window": replay_window, "prefix_extend": prefix_extend}
+    out: dict[str, object] = {"replay_window": replay_window}
+    # Only for images up to candidate-88 r7, which leave it off unless told: later ones
+    # always extend a prefix and refuse false.
+    if "prefix_extend" in ced:
+        if not isinstance(ced["prefix_extend"], bool):
+            raise SystemExit(f"ced.prefix_extend must be true or false, got {ced['prefix_extend']!r}")
+        out["prefix_extend"] = ced["prefix_extend"]
+    return out
 
 
 def _validate_prefill_layer_segments(cfg: object) -> dict[str, object] | None:

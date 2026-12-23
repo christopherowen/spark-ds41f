@@ -95,13 +95,8 @@ class ReleaseIsolation(unittest.TestCase):
                     self.assertNotIn("loop", resolved)
                     self.assertNotIn("glp", resolved)
 
-                override = {"ced": {"replay_window": 2 * window, "prefix_extend": True}}
-                sited = cluster_recipe.with_site_settings(cluster, override)
-                self.assertEqual(sited["ced"], {"replay_window": 2 * window, "prefix_extend": True})
-                self.assertEqual(
-                    _additional_config(sited)["ced"],
-                    {"replay_window": 2 * window, "prefix_extend": True},
-                )
+                sited = cluster_recipe.with_site_settings(cluster, {"ced": {"replay_window": 2 * window}})
+                self.assertEqual(_additional_config(sited)["ced"]["replay_window"], 2 * window)
 
                 self.assertNotIn("VLLM_SERVER_DEV_MODE", cluster["environment"])
                 self.assertEqual(dev["environment"].get("VLLM_SERVER_DEV_MODE"), "1")

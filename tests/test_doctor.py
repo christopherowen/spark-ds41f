@@ -1968,7 +1968,7 @@ class QualifiedRecipeProblemsTest(unittest.TestCase):
 
         # Site CED override updates --additional-config without causing qualified config drift.
         sited_tp4 = spark.cluster_recipe.with_site_settings(
-            tp4, {"ced": {"replay_window": 256, "prefix_extend": True}}
+            tp4, {"ced": {"replay_window": 256}}
         )
         self.assertEqual(spark.qualified_recipe_problems(sited_tp4, self._nodes("tp4-ring"), c82_lock), [])
 

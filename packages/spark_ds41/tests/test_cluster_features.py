@@ -81,8 +81,6 @@ def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatc
 
     cluster_features.configure_cluster_features(cfg)
 
-    assert cluster_features.ced_prefix_extend_enabled(cfg) is True
-    assert cluster_features.ced_prefix_extend_enabled(NS(additional_config={})) is False
     assert cluster_features.get_display_carveout_weights(cfg) is False
     assert cluster_features.get_roce_aux_efficiency_cores(cfg) is True
     assert cluster_features.get_pp_sparknet_p2p(cfg) is True
@@ -130,15 +128,15 @@ def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatc
     ) == cluster_features.SinkFeatureConfig()
 
 
-def test_ced_prefix_extend_defaults_false_without_additional_config() -> None:
-    assert cluster_features.ced_prefix_extend_enabled(NS(additional_config={})) is False
-    assert cluster_features.ced_prefix_extend_enabled(None) is False
-    assert (
-        cluster_features.ced_prefix_extend_enabled(
-            NS(additional_config={"ced": {"prefix_extend": True}})
-        )
-        is True
-    )
+def test_a_former_setting_may_only_name_the_path_that_is_left() -> None:
+    refuse = cluster_features.refuse_other_paths
+    for add_cfg in ({}, {"ced": None}, {"ced": {}}, {"ced": {"prefix_extend": True}}):
+        refuse(NS(additional_config=add_cfg))
+    other = NS(additional_config={"ced": {"prefix_extend": False}})
+    with pytest.raises(ValueError, match="ced.prefix_extend is False"):
+        refuse(other)
+    with pytest.raises(ValueError, match="ced.prefix_extend is False"):
+        cluster_features.configure_cluster_features(other)
 
 
 def test_expert_offload_tp1_and_legacy_env_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
