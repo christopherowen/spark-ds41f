@@ -2199,18 +2199,31 @@ def command_overlay(args: argparse.Namespace, ssh: Ssh | None = None) -> int:
 # ---------------------------------------------------------------- close
 
 def refresh_hold_heartbeat_script(holder: str) -> str:
+    """Under the lock scripts/lab.py takes for the hold, and by a rename, so no reader sees half
+    a file. A lock that stays taken is a window being closed: its hold is left alone."""
     return (
         "python3 - "
         + shlex.quote(holder)
         + " <<'PY'\n"
-        "import datetime, json, pathlib, sys\n"
+        "import datetime, fcntl, json, os, pathlib, sys, time\n"
         "holder = sys.argv[1]\n"
         "path = pathlib.Path.home() / 'spark-hold.json'\n"
+        "lock = open(path.with_suffix('.lock'), 'a+')\n"
+        "for attempt in range(50):\n"
+        "    try:\n"
+        "        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+        "        break\n"
+        "    except BlockingIOError:\n"
+        "        time.sleep(0.1)\n"
+        "else:\n"
+        "    sys.exit('the hold is locked: its window is closing')\n"
         "if path.is_file():\n"
         "    data = json.loads(path.read_text(encoding='utf-8'))\n"
         "    if data.get('holder') == holder:\n"
         "        data['heartbeat'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')\n"
-        "        path.write_text(json.dumps(data, indent=2) + '\\n', encoding='utf-8')\n"
+        "        temporary = path.with_name(f'{path.name}.{os.getpid()}.tmp')\n"
+        "        temporary.write_text(json.dumps(data, indent=2) + '\\n', encoding='utf-8')\n"
+        "        os.replace(temporary, path)\n"
         "PY"
     )
 
@@ -2413,6 +2426,16 @@ def command_reboot(
         + ", ".join(bench_mod.describe_reboot_thermal_fan(h, thermals[h]) for h in hosts)
         + f" after {clock() - began:.1f} s"
     )
+    # Cooling takes minutes. Look again right before the reboot, which nothing can undo.
+    state = read_state(ssh, testbed)
+    holder = str(state.hold.get("holder", "")) if state.hold else None
+    if state.busy or holder != active_holder or (state.hold or {}).get("closing"):
+        raise Refused(f"{testbed.name}: the queue or the hold changed while the nodes cooled (holder {holder!r}); "
+                      "not rebooting")
+    for host in hosts:
+        containers = read_host(host)[1]
+        if containers:
+            raise Refused(f"{host}: {', '.join(containers)} started while the nodes cooled; not rebooting")
     refresh_hold()
 
     for host in order:

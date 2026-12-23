@@ -1,11 +1,15 @@
 """Cooling must restore the normal fan policy before a measurement can start."""
 import contextlib
+import fcntl
 import io
+import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -334,6 +338,66 @@ class CoolingTest(unittest.TestCase):
              contextlib.redirect_stdout(io.StringIO()):
             with self.assertRaisesRegex(cand.Refused, "held by 'someone-else'"):
                 cand.command_reboot(parsed, ssh=object())
+
+    def candidate_reboot(self, hold_after=None, container_after=""):
+        """`candidate reboot --apply` on cool nodes, the hold or a container changing meanwhile."""
+        from spark_ds41f import candidate as cand
+
+        args = spark.parser().parse_args(["candidate", "reboot", "tp4-ring", "--cool-dwell", "30", "--apply"])
+        clock, rebooted = [0.0], []
+
+        def call(host, script, **kwargs):
+            if "systemctl reboot" in script:
+                rebooted.append(host)
+                return cand.Result(0, "", "")
+            if "docker info" in script:
+                return cand.Result(0, f"new-{host}\n", "")
+            containers = container_after if clock[0] else ""
+            return cand.Result(0, f"boot_id=old-{host}\ncontainers={containers}\n"
+                                  "temp_mc=43200\nservice=0\nfloor=0\nfan1=2700\nfan2=4185\n", "")
+
+        def state(ssh, testbed):
+            return cand.QueueState(testbed=testbed, hold=hold_after if clock[0] else None, head="d" * 40, pending=[],
+                                   running=[], done=[], failed=[], watchers=[], runners=[], containers=[], runs={})
+
+        with patch.object(cand, "read_state", side_effect=state), contextlib.redirect_stdout(io.StringIO()):
+            try:
+                cand.command_reboot(args, ssh=Mock(call=call), clock=lambda: clock[0],
+                                    sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+                return None, rebooted
+            except cand.Refused as refused:
+                return str(refused), rebooted
+
+    def test_candidate_reboot_looks_again_after_cooling(self):
+        refusal, rebooted = self.candidate_reboot()
+        self.assertIsNone(refusal)
+        self.assertEqual(len(rebooted), 4)
+        refusal, rebooted = self.candidate_reboot(hold_after={"holder": "someone-else"})
+        self.assertIn("the hold changed while the nodes cooled (holder 'someone-else')", refusal)
+        self.assertEqual(rebooted, [])
+        refusal, rebooted = self.candidate_reboot(container_after="spark-ds41f")
+        self.assertIn("spark-ds41f started while the nodes cooled", refusal)
+        self.assertEqual(rebooted, [])
+
+    def test_candidate_heartbeat_uses_the_hold_lock_and_leaves_a_closing_window_alone(self):
+        from spark_ds41f import candidate as cand
+
+        with tempfile.TemporaryDirectory() as home:
+            hold = Path(home) / "spark-hold.json"
+            old = {"holder": "me", "heartbeat": "2026-01-01T00:00:00Z"}
+
+            def refresh(holder):
+                hold.write_text(json.dumps(old))
+                done = subprocess.run(["bash", "-c", cand.refresh_hold_heartbeat_script(holder)],
+                                      env={**os.environ, "HOME": home}, capture_output=True, text=True)
+                return done.returncode, json.loads(hold.read_text())["heartbeat"] != old["heartbeat"]
+
+            self.assertEqual(refresh("me"), (0, True))
+            self.assertEqual(refresh("someone-else"), (0, False))
+            self.assertEqual(sorted(os.listdir(home)), ["spark-hold.json", "spark-hold.lock"])
+            with open(Path(home) / "spark-hold.lock", "a+") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self.assertEqual(refresh("me"), (1, False))
 
 
 if __name__ == "__main__":
