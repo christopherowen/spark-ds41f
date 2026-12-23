@@ -27,7 +27,6 @@ def make_manager(
     *,
     single_req_calibrated_row_cost_scale: float | None = None,
     online_row_cost: bool = False,
-    utility_dead_rows: bool = False,
     c1_concave: bool = False,
 ) -> AdaptiveVerificationManager:
     num_reqs, num_steps = confidences.shape
@@ -50,10 +49,8 @@ def make_manager(
     manager.c1_concave = bool(c1_concave)
     if online_row_cost and row_cost > 0.0:
         manager._online_cost = adaptive_module.OnlineStepCostModel(row_cost)
-    manager.utility_dead_rows = bool(utility_dead_rows)
     manager._pending_c1_obs = None
-    manager._step_dead_rows_tau = None
-    manager._step_dead_rows_rc = None
+    manager._step_cutoff = None
     return manager
 
 
@@ -861,94 +858,114 @@ def test_mid_prefill_chunks_keep_initial_unit_confidence_until_prefill_completes
     )
 
 
-def test_dead_rows_tau_excludes_sub_tau_slots_from_host_budget():
-    """Host get_num_tokens must not admit draft slots that dead_rows_tau kills on GPU."""
-    confidences = np.array([[0.78, 0.72, 0.71, 0.71, 0.73]], dtype=np.float32)
-    manager = make_manager(confidences, row_cost=0.01)
-    manager.req_states.req_id_to_index = {"r0": 0}
-    manager.dead_rows_tau = 0.30
-
-    total = manager.get_num_tokens({"r0": 6}, {"r0": [10, 11, 12, 13, 14]})
-    _, _, draft_budget = manager._batch_budget
-    # Survival is [0.78, 0.5616, 0.3987, 0.2831, 0.2067]; only the first 3
-    # positions are >= 0.30, so host budget must be 3 rather than 5.
-    assert draft_budget == 3
-    assert total == 4
-
-
-def test_calibrated_confidence_matches_dead_rows_tau_to_c1_survival():
-    """With calibrated confidence_head survival, c1 prices cold-L2 single-request
-    MoE row cost (2.5x -> tau ~0.1386) on device DeadRows while admitting all <=5
-    DSpark slots on the host to avoid p_k^2 intersection with 1-step-stale
-    _stale_confidences, while c2+ and wide copy drafts keep host budgeting."""
-    # Typical calibrated c1 conditional probs -> survival [0.677, 0.376, 0.149, 0.0686, 0.0438]
-    typical = np.array([[0.677, 0.556, 0.396, 0.460, 0.638]], dtype=np.float32)
-    manager = make_manager(typical, row_cost=0.035)
-    manager.req_states.req_id_to_index = {"r0": 0}
-    manager.dead_rows_tau = 0.20
-    manager.calibrated_confidence = True
-
-    c1_row_cost = 0.035 * 2.5
-    c1_tau = 2.0 * c1_row_cost / (1.0 + 3.0 * c1_row_cost)
-    assert np.isclose(manager.effective_dead_rows_tau(num_reqs=1), c1_tau)
-    c2_row_cost = 0.035 * (
-        1.0 + adaptive_module.SMALL_BATCH_L2_ROW_COST_BONUS / 2.0
-    )
-    assert np.isclose(
-        manager.effective_dead_rows_tau(num_reqs=2),
-        2.0 * c2_row_cost / (1.0 + 3.0 * c2_row_cost),
-    )
-    total = manager.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]})
-    _, _, draft_budget = manager._batch_budget
-    # c1 DSpark admits all 5 slots on host; device DeadRows prunes at tau_c1=0.1386.
-    assert draft_budget == 5
-    assert total == 6
-
-    manager._confidence_probs = torch.ones((1, 5), dtype=torch.float32)
-    manager._dead_row_cut = torch.empty((1,), dtype=torch.int32)
-    dead = manager.dead_row_args(torch.zeros(6, dtype=torch.bool), 1)
-    assert dead is not None
-    rc_dk = min(
-        adaptive_module.C1_DINKELBACH_RC_CAP,
-        adaptive_module.C1_DINKELBACH_RC_SCALE * 0.035,
-    )
-    tau_ceil = max(c1_tau, adaptive_module.C1_DINKELBACH_TAU_MAX)
-    tau_floor = min(tau_ceil, 2.0 * rc_dk / (1.0 + 3.0 * rc_dk))
-    assert tau_floor - 1e-6 <= float(np.exp(dead.log_tau)) <= tau_ceil + 1e-6
-
-    # Low 1-step-stale confidences must not drop current-step c1 DSpark slots on host.
+def test_one_stream_admits_every_draft_and_cuts_on_device():
+    """One stream leaves the cut to the device, which has this step's confidences;
+    several streams, and copies past the drafter's depth, are budgeted on the host."""
     low = np.array([[0.45, 0.40, 0.30, 0.30, 0.30]], dtype=np.float32)
-    manager_lo = make_manager(low, row_cost=0.035)
-    manager_lo.req_states.req_id_to_index = {"r0": 0}
-    manager_lo.dead_rows_tau = 0.20
-    manager_lo.calibrated_confidence = True
-    manager_lo.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]})
-    assert manager_lo._batch_budget[2] == 5
-
-    # Multi-request batches (c2+) still prune against stale_confidences & c2+ tau.
-    low_c2 = np.repeat(low, 2, axis=0)
-    manager_c2 = make_manager(low_c2, row_cost=0.035)
-    manager_c2.req_states.req_id_to_index = {"r0": 0, "r1": 1}
-    manager_c2.req_states.num_computed_tokens_np = np.ones(2, dtype=np.int32)
-    manager_c2.req_states.prefill_len = SimpleNamespace(
-        np=np.ones(2, dtype=np.int32)
+    manager = make_manager(low, row_cost=0.035)
+    manager.req_states.req_id_to_index = {"r0": 0}
+    manager.calibrated_confidence = True
+    assert manager.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]}) == 6
+    assert manager._batch_budget[2] == 5
+    manager._confidence_probs = torch.from_numpy(low.copy())
+    manager._dead_row_cut = torch.empty((1,), dtype=torch.int32)
+    # Nothing past the anchor pays here but the first draft: (1 + 0.45) tokens over
+    # a step of two rows, at the one-stream price.
+    price = 0.035 * adaptive_module.SINGLE_REQ_CALIBRATED_ROW_COST_SCALE
+    dead = manager.dead_row_args(torch.zeros(6, dtype=torch.bool), 1)
+    survival = np.cumprod(low[0].astype(np.float64))
+    rate = max(
+        (1.0 + survival[:k].sum()) / (1.0 + price * (1 + k)) for k in range(6)
     )
-    manager_c2.dead_rows_tau = 0.20
-    manager_c2.calibrated_confidence = True
-    manager_c2.get_num_tokens(
+    assert np.exp(dead.log_tau) == pytest.approx(rate * price)
+
+    # Several streams are cut on the host too.
+    both = make_manager(np.repeat(low, 2, axis=0), row_cost=0.035)
+    both.req_states.req_id_to_index = {"r0": 0, "r1": 1}
+    both.calibrated_confidence = True
+    both.get_num_tokens(
         {"r0": 6, "r1": 6}, {"r0": [1, 2, 3, 4, 5], "r1": [1, 2, 3, 4, 5]}
     )
-    assert manager_c2._batch_budget[2] == 4
+    assert both._batch_budget[2] == 4
 
-    # Wide copy drafts (> num_draft_steps) at c1 keep host utility budgeting.
-    wide_copy = np.full((1, 16), 0.95, dtype=np.float32)
-    manager_wide = make_manager(wide_copy, row_cost=0.035)
-    manager_wide.req_states.req_id_to_index = {"r0": 0}
-    manager_wide.num_draft_steps = 5
-    manager_wide.dead_rows_tau = 0.20
-    manager_wide.calibrated_confidence = True
-    manager_wide.get_num_tokens({"r0": 17}, {"r0": list(range(16))})
-    assert manager_wide._batch_budget[2] == 15
+    # A copy past the drafter's depth keeps the host's budget at one stream.
+    wide = make_manager(np.full((1, 16), 0.95, dtype=np.float32), row_cost=0.035)
+    wide.req_states.req_id_to_index = {"r0": 0}
+    wide.num_draft_steps = 5
+    wide.calibrated_confidence = True
+    wide.get_num_tokens({"r0": 17}, {"r0": list(range(16))})
+    assert wide._batch_budget[2] == 15
+
+
+@pytest.mark.parametrize("price", [0.0875, 0.16, 0.30])
+def test_one_stream_cutoff_reaches_the_best_long_run_rate(price):
+    """Weak and strong steps in turn: no other pair of cuts returns more tokens for
+    the time than the one the averaged break-even settles on."""
+    weak = np.array([[0.50, 0.40, 0.35, 0.35, 0.35]], dtype=np.float32)
+    strong = np.array([[0.95, 0.90, 0.85, 0.80, 0.75]], dtype=np.float32)
+    manager = make_manager(
+        weak.copy(), row_cost=price, single_req_calibrated_row_cost_scale=1.0
+    )
+    manager.req_states.req_id_to_index = {"r0": 0}
+    manager.calibrated_confidence = True
+    stale = manager._stale_confidences[0].np
+    for step in range(400):
+        stale[:] = (weak, strong)[step % 2]
+        manager.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]})
+    cutoff = manager._step_cutoff
+
+    tokens = [
+        np.concatenate(([1.0], 1.0 + np.cumsum(np.cumprod(c[0].astype(np.float64)))))
+        for c in (weak, strong)
+    ]
+
+    def rate(cuts):
+        return sum(t[k] for t, k in zip(tokens, cuts, strict=True)) / sum(
+            1.0 + price * (1 + k) for k in cuts
+        )
+
+    chosen = tuple(
+        int(np.count_nonzero(np.cumprod(c[0].astype(np.float64)) >= cutoff))
+        for c in (weak, strong)
+    )
+    best = max(rate((a, b)) for a in range(6) for b in range(6))
+    assert rate(chosen) == pytest.approx(best, rel=1e-3)
+
+
+def test_several_streams_cut_at_the_step_break_even_up_to_the_cap():
+    """Each step's cutoff is its own tokens per unit of cost times a live row's
+    price, without the rounding to whole waves, and never above BATCH_CUTOFF_CAP."""
+    cond = np.array([[0.58, 0.44, 0.38, 0.35, 0.33]], dtype=np.float32)
+    cutoffs = {}
+    for conc in (2, 8, 32):
+        mgr = make_manager(np.repeat(cond, conc, axis=0), row_cost=0.035)
+        mgr.req_states.req_id_to_index = {f"r{i}": i for i in range(conc)}
+        mgr.calibrated_confidence = True
+        mgr.get_num_tokens(
+            {f"r{i}": 6 for i in range(conc)},
+            {f"r{i}": [1, 2, 3, 4, 5] for i in range(conc)},
+        )
+        cutoffs[conc] = mgr._step_cutoff
+    assert 0.0 < cutoffs[2] < cutoffs[8] <= cutoffs[32]
+    assert cutoffs[32] == adaptive_module.BATCH_CUTOFF_CAP
+
+
+def test_uncalibrated_confidences_have_no_cutoff():
+    """Raw confidences are no survival, so nothing is cut on them but by lite."""
+    confs = np.full((1, 5), 0.4, dtype=np.float32)
+    mgr = make_manager(confs, row_cost=0.035)
+    mgr.req_states.req_id_to_index = {"r0": 0}
+    mgr.calibrated_confidence = False
+    mgr._confidence_probs = torch.from_numpy(confs.copy())
+    mgr._dead_row_cut = torch.zeros(1, dtype=torch.int32)
+    mgr.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]})
+    assert mgr.dead_row_args(torch.zeros(6, dtype=torch.uint8), 1) is None
+
+    mgr.lite_dead_rows_tau = 0.30
+    mgr._lite_req_ids = {"r0"}
+    mgr.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]})
+    dead = mgr.dead_row_args(torch.zeros(6, dtype=torch.uint8), 1)
+    assert np.exp(dead.log_tau) == pytest.approx(0.30)
 
 
 def test_get_verified_draft_counts_clamps_to_dead_row_cut_and_clears_when_no_drafts():
@@ -958,7 +975,6 @@ def test_get_verified_draft_counts_clamps_to_dead_row_cut_and_clears_when_no_dra
     manager._batch_draft_capacity = torch.tensor([5, 4, 3], dtype=torch.int32)
     manager._confidence_probs = torch.ones((3, 5), dtype=torch.float32)
     manager._dead_row_cut = torch.tensor([3, 5, 1], dtype=torch.int32)
-    manager.dead_rows_tau = 0.20
 
     manager._has_admitted_drafts = False
     assert manager.dead_row_args(torch.zeros(12, dtype=torch.bool), 2) is None
@@ -981,7 +997,6 @@ def test_high_concurrency_row_cost_knee_admits_coalesced_drafts():
     manager = make_manager(confidences, row_cost=0.035)
     req_ids = [f"r{i}" for i in range(8)]
     manager.req_states.req_id_to_index = {rid: i for i, rid in enumerate(req_ids)}
-    manager.dead_rows_tau = 0.20
 
     num_tokens_per_req = {rid: 6 for rid in req_ids}
     draft_tokens = {rid: [1, 2, 3, 4, 5] for rid in req_ids}
@@ -1198,7 +1213,6 @@ def test_single_request_tile_spill_caps_16th_copy_draft_at_16_rows() -> None:
     mgr_c1 = make_manager(np.full((1, 16), 0.95, dtype=np.float32), row_cost=0.035)
     mgr_c1.req_states.req_id_to_index = {"r0": 0}
     mgr_c1.num_draft_steps = 5
-    mgr_c1.dead_rows_tau = 0.0
     total_c1 = mgr_c1.get_num_tokens({"r0": 17}, {"r0": list(range(16))})
     assert mgr_c1._batch_budget[2] == 15
     assert total_c1 == 16
@@ -1208,7 +1222,6 @@ def test_single_request_tile_spill_caps_16th_copy_draft_at_16_rows() -> None:
     mgr_c1_hi = make_manager(np.full((1, 16), 0.97, dtype=np.float32), row_cost=0.035)
     mgr_c1_hi.req_states.req_id_to_index = {"r0": 0}
     mgr_c1_hi.num_draft_steps = 5
-    mgr_c1_hi.dead_rows_tau = 0.0
     total_c1_hi = mgr_c1_hi.get_num_tokens({"r0": 17}, {"r0": list(range(16))})
     assert mgr_c1_hi._batch_budget[2] == 16
     assert total_c1_hi == 17
@@ -1216,7 +1229,6 @@ def test_single_request_tile_spill_caps_16th_copy_draft_at_16_rows() -> None:
     mgr_c2 = make_manager(np.full((2, 16), 0.95, dtype=np.float32), row_cost=0.035)
     mgr_c2.req_states.req_id_to_index = {"r0": 0, "r1": 1}
     mgr_c2.num_draft_steps = 5
-    mgr_c2.dead_rows_tau = 0.0
     total_c2 = mgr_c2.get_num_tokens(
         {"r0": 17, "r1": 17},
         {"r0": list(range(16)), "r1": list(range(16))},
@@ -1227,7 +1239,7 @@ def test_single_request_tile_spill_caps_16th_copy_draft_at_16_rows() -> None:
 
 def test_mixed_prefill_decode_step_isolates_decode_draft_utility():
     # A large concurrent mid-prefill chunk must not sink decode draft utility
-    # into admitting sub-break-even draft rows or collapsing DeadRows tau.
+    # into admitting sub-break-even draft rows or collapsing the cutoff.
     typical = np.array(
         [
             [0.68, 0.55, 0.50, 0.48, 0.46],
@@ -1241,7 +1253,6 @@ def test_mixed_prefill_decode_step_isolates_decode_draft_utility():
     manager.req_states.prefill_len = SimpleNamespace(
         np=np.array([100, 12000], dtype=np.int32)
     )
-    manager.dead_rows_tau = 0.20
     manager.calibrated_confidence = True
     manager._confidence_probs = torch.ones((2, 5), dtype=torch.float32)
     manager._dead_row_cut = torch.empty((2,), dtype=torch.int32)
@@ -1256,8 +1267,9 @@ def test_mixed_prefill_decode_step_isolates_decode_draft_utility():
 
     dead = manager.dead_row_args(torch.zeros(total, dtype=torch.bool), 2)
     assert dead is not None
-    c1_tau = manager.effective_dead_rows_tau(num_reqs=1)
-    assert np.exp(dead.log_tau) >= c1_tau - 1e-6
+    # What one draft row costs alone, whatever the chunk beside it costs.
+    price = 0.035 * adaptive_module.SINGLE_REQ_CALIBRATED_ROW_COST_SCALE
+    assert np.exp(dead.log_tau) > 1.5 * price
 
     # Multi-stream decode beside a 6K prefill chunk keeps c4 marginal break-even.
     conf4 = np.vstack(
@@ -1281,7 +1293,6 @@ def test_mixed_prefill_decode_step_isolates_decode_draft_utility():
     mgr4.req_states.prefill_len = SimpleNamespace(
         np=np.array([100, 100, 100, 100, 12000], dtype=np.int32)
     )
-    mgr4.dead_rows_tau = 0.20
     mgr4.calibrated_confidence = True
     mgr4._confidence_probs = torch.ones((5, 5), dtype=torch.float32)
     mgr4._dead_row_cut = torch.empty((5,), dtype=torch.int32)
@@ -1296,17 +1307,22 @@ def test_mixed_prefill_decode_step_isolates_decode_draft_utility():
 
 
 def test_calibrated_wide_copy_budget_is_continuous_across_base_block():
-    for conf, expected_budget in ((0.718, 5), (0.720, 6), (0.95, 15)):
+    """A copy's budget grows with its confidence and does not stick at, or jump past,
+    the drafter's own five."""
+    budgets = []
+    for conf in np.linspace(0.50, 0.80, 61):
         manager = make_manager(
             np.full((1, 16), conf, dtype=np.float32), row_cost=0.035
         )
         manager.req_states.req_id_to_index = {"r0": 0}
         manager.num_draft_steps = 5
-        manager.dead_rows_tau = 0.20
         manager.calibrated_confidence = True
         total = manager.get_num_tokens({"r0": 17}, {"r0": list(range(16))})
-        assert manager._batch_budget[2] == expected_budget
-        assert total == 1 + expected_budget
+        budgets.append(manager._batch_budget[2])
+        assert total == 1 + budgets[-1]
+    assert budgets == sorted(budgets)
+    assert max(np.diff(budgets)) <= 2
+    assert budgets[0] < 5 < budgets[-1]
 
 
 def test_calibrated_row_cost_configs_parameterize_budgets():
@@ -1331,7 +1347,6 @@ def test_calibrated_row_cost_configs_parameterize_budgets():
         mgr_tp3.wide_row_cost_knee = 24
         mgr_tp3.calibrated_wide_row_cost_scale = 0.78
         mgr_tp3.req_states.req_id_to_index = {f"r{i}": i for i in range(concurrency)}
-        mgr_tp3.dead_rows_tau = 0.20
         mgr_tp3.calibrated_confidence = True
         mgr_tp3._confidence_probs = torch.ones((concurrency, 5), dtype=torch.float32)
         mgr_tp3._dead_row_cut = torch.empty((concurrency,), dtype=torch.int32)
@@ -1344,9 +1359,8 @@ def test_calibrated_row_cost_configs_parameterize_budgets():
             torch.zeros(6 * concurrency, dtype=torch.bool), concurrency
         )
         assert dead is not None
-        expected_tau = mgr_tp3.effective_dead_rows_tau(num_reqs=concurrency)
-        assert expected_tau - 1e-6 <= float(np.exp(dead.log_tau)) <= (
-            adaptive_module.CALIBRATED_STEP_TAU_CAP + 1e-6
+        assert 0.20 <= float(np.exp(dead.log_tau)) <= (
+            adaptive_module.BATCH_CUTOFF_CAP + 1e-6
         )
 
     for cond, expected_c16 in (
@@ -1356,7 +1370,6 @@ def test_calibrated_row_cost_configs_parameterize_budgets():
     ):
         mgr_tp4 = make_manager(np.repeat(cond, 16, axis=0), row_cost=0.035)
         mgr_tp4.req_states.req_id_to_index = {f"r{i}": i for i in range(16)}
-        mgr_tp4.dead_rows_tau = 0.20
         mgr_tp4.calibrated_confidence = True
         mgr_tp4.get_num_tokens(
             {f"r{i}": 6 for i in range(16)},
@@ -1369,7 +1382,6 @@ def test_calibrated_row_cost_configs_parameterize_budgets():
     stag_join = np.vstack([cond_prose_typ, np.repeat(init_prior, 15, axis=0)])
     mgr_join = make_manager(stag_join, row_cost=0.035)
     mgr_join.req_states.req_id_to_index = {f"r{i}": i for i in range(16)}
-    mgr_join.dead_rows_tau = 0.20
     mgr_join.calibrated_confidence = True
     mgr_join.get_num_tokens(
         {f"r{i}": 6 for i in range(16)},
@@ -1383,7 +1395,6 @@ def test_calibrated_row_cost_configs_parameterize_budgets():
         )
         mgr_stag = make_manager(stag, row_cost=0.035)
         mgr_stag.req_states.req_id_to_index = {f"r{i}": i for i in range(concurrency)}
-        mgr_stag.dead_rows_tau = 0.20
         mgr_stag.calibrated_confidence = True
         mgr_stag.get_num_tokens(
             {f"r{i}": 6 for i in range(concurrency)},
@@ -1403,7 +1414,6 @@ def test_calibrated_row_cost_configs_parameterize_budgets():
     mgr_planned.planned_confidences = True
     mgr_planned._confidence_buffer = torch.empty((2, 16, 16), dtype=torch.float32)
     mgr_planned.req_states.req_id_to_index = {f"r{i}": i for i in range(16)}
-    mgr_planned.dead_rows_tau = 0.20
     mgr_planned.calibrated_confidence = True
     mgr_planned.get_num_tokens(
         {f"r{i}": 6 for i in range(16)},
@@ -1449,7 +1459,6 @@ def test_pure_decode_copy_draft_budget_respects_max_cudagraph_tokens() -> None:
     mgr = make_manager(np.full((8, 16), 0.95, dtype=np.float32), row_cost=0.049)
     mgr.req_states.req_id_to_index = {f"r{i}": i for i in range(8)}
     mgr.num_draft_steps = 5
-    mgr.dead_rows_tau = 0.0
     mgr.max_cudagraph_tokens = 48
     total = mgr.get_num_tokens(
         {f"r{i}": 16 for i in range(8)},
@@ -1463,7 +1472,6 @@ def test_pure_decode_copy_draft_budget_respects_max_cudagraph_tokens() -> None:
     mgr_mix = make_manager(np.full((4, 16), 0.95, dtype=np.float32), row_cost=0.049)
     mgr_mix.req_states.req_id_to_index = {f"r{i}": i for i in range(4)}
     mgr_mix.num_draft_steps = 5
-    mgr_mix.dead_rows_tau = 0.0
     mgr_mix.max_cudagraph_tokens = 48
     total_mix = mgr_mix.get_num_tokens(
         {"r0": 128, "r1": 16, "r2": 16, "r3": 16},
@@ -1695,42 +1703,28 @@ def test_online_step_cost_model_converges_and_ignores_outliers():
     assert 0.04 <= model.row_cost(8) <= 0.07
 
 
-def test_utility_dead_rows_and_zero_lag_online_observation():
+def test_online_row_cost_observes_the_rows_the_device_kept():
+    """The fit's row count for a one-stream step is its live rows, not those laid out."""
     confs = np.array([[0.15, 0.15, 0.15, 0.15, 0.15]], dtype=np.float32)
     mgr = make_manager(
         confs,
         row_cost=0.25,
         single_req_calibrated_row_cost_scale=1.0,
         online_row_cost=True,
-        utility_dead_rows=True,
     )
     mgr.req_states.req_id_to_index = {"r0": 0}
     mgr.calibrated_confidence = True
-    mgr.dead_rows_tau = 0.45
-    mgr._has_admitted_drafts = True
-    mgr._confidence_buffer = torch.zeros((1, 1, 5), dtype=torch.float32)
-    mgr._confidence_probs = mgr._confidence_buffer[0]
-    mgr._dead_row_cut = torch.zeros(1, dtype=torch.int32)
 
-    # Step 0: pure decode c1 schedules 5 drafts; dead_row_args emits +rc > 0.
-    total0 = mgr.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]})
-    assert total0 == 6
-    dead0 = mgr.dead_row_args(torch.zeros(6, dtype=torch.uint8), 1)
-    assert dead0 is not None
-    assert dead0.log_tau == pytest.approx(0.25)
-
-    # End of step 0 records low confidences [0.15, ...], where utility cut = 0 -> 1 row.
+    # At a price of 0.25 a draft that survives with 0.15 never pays: one live row.
+    assert mgr.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]}) == 6
+    assert mgr._step_cutoff == pytest.approx(0.25 / 1.25)
     import time as _time
 
     _time.sleep(0.008)
-    mgr._stale_confidences[mgr._stale_idx].np[0] = np.array(
-        [0.15, 0.15, 0.15, 0.15, 0.15], dtype=np.float32
-    )
-    # Step 1 observes step 0's exact 1-row execution before recording step 1.
+    # Step 1 observes step 0's one-row execution before recording step 1.
     mgr.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]})
     st = mgr._online_cost._stats.get(1)
     assert st is not None and st[0] >= 1.0
-    # wx / w must equal 1.0 (anchor-only, 0 live drafts), not 2.0.
     assert st[1] / st[0] == pytest.approx(1.0)
 
 
@@ -1792,18 +1786,21 @@ def test_combine_sampled_and_draft_tokens_utility_cut_gpu():
     assert pad_rows[2] == [0, 0, 0, 0, 0, 0]
 
 
-def test_calibrated_c1_dead_rows_starvation_explores_without_dead_rows():
+@pytest.mark.parametrize(("row_cost", "confidence"), [(0.035, 0.01), (0.25, 0.15)])
+def test_calibrated_c1_dead_rows_starvation_explores_without_dead_rows(
+    row_cost, confidence
+):
     """Calibrated c1 delegates pruning to GPU DeadRows (keeping host draft_budget=5);
-    when un-shrunk confidences stay below tau for EXPLORE_AFTER_IDLE_STEPS steps,
-    one exploration step must disable DeadRows so the estimator can observe drafts."""
+    when un-shrunk confidences stay below the cutoff for EXPLORE_AFTER_IDLE_STEPS
+    steps, one exploration step must disable DeadRows so the estimator can observe
+    drafts."""
     idle = adaptive_module.EXPLORE_AFTER_IDLE_STEPS
-    confs = np.full((1, 5), 0.01, dtype=np.float32)
-    mgr = make_manager(confs, row_cost=0.035)
+    confs = np.full((1, 5), confidence, dtype=np.float32)
+    mgr = make_manager(confs, row_cost=row_cost)
     mgr.req_states.req_id_to_index = {"r0": 0}
     mgr.calibrated_confidence = True
-    mgr.dead_rows_tau = 0.20
     mgr._has_admitted_drafts = True
-    mgr._confidence_probs = torch.full((1, 5), 0.01, dtype=torch.float32)
+    mgr._confidence_probs = torch.full((1, 5), confidence, dtype=torch.float32)
     mgr._dead_row_cut = torch.zeros(1, dtype=torch.int32)
 
     dead_enabled = []
@@ -1818,33 +1815,6 @@ def test_calibrated_c1_dead_rows_starvation_explores_without_dead_rows():
     assert dead_enabled == ([True] * (idle - 1) + [False]) * 2
 
 
-def test_utility_dead_rows_starvation_explores_without_dead_rows():
-    """Utility-mode DeadRows (positive rc) must also trigger exploration with
-    DeadRows disabled when confidences stay at or below rc / (1 + rc)."""
-    idle = adaptive_module.EXPLORE_AFTER_IDLE_STEPS
-    confs = np.full((1, 5), 0.15, dtype=np.float32)
-    mgr = make_manager(
-        confs,
-        row_cost=0.25,
-        single_req_calibrated_row_cost_scale=1.0,
-        utility_dead_rows=True,
-    )
-    mgr.req_states.req_id_to_index = {"r0": 0}
-    mgr.calibrated_confidence = True
-    mgr.dead_rows_tau = 0.45
-    mgr._has_admitted_drafts = True
-    mgr._confidence_probs = torch.full((1, 5), 0.15, dtype=torch.float32)
-    mgr._dead_row_cut = torch.zeros(1, dtype=torch.int32)
-
-    dead_enabled = []
-    for _ in range(idle + 1):
-        mgr.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]})
-        dead = mgr.dead_row_args(torch.zeros(6, dtype=torch.uint8), 1)
-        dead_enabled.append(dead is not None)
-
-    assert dead_enabled == [True] * (idle - 1) + [False, True]
-
-
 def test_calibrated_c2_dead_rows_starvation_drops_shrink_and_explores():
     """At c2+, stale first-draft shrink must not mask persistent DeadRows
     starvation or waste graph rows; after 2 starved steps host budget drops to 0,
@@ -1856,7 +1826,6 @@ def test_calibrated_c2_dead_rows_starvation_drops_shrink_and_explores():
     mgr.req_states.num_computed_tokens_np = np.ones(2, dtype=np.int32)
     mgr.req_states.prefill_len = SimpleNamespace(np=np.ones(2, dtype=np.int32))
     mgr.calibrated_confidence = True
-    mgr.dead_rows_tau = 0.20
     mgr._confidence_probs = torch.full((2, 5), 0.001, dtype=torch.float32)
     mgr._dead_row_cut = torch.zeros(2, dtype=torch.int32)
 
@@ -1892,7 +1861,6 @@ def test_mixed_copy_and_starved_dspark_explores_dspark_request():
     mgr.req_states.num_computed_tokens_np = np.ones(2, dtype=np.int32)
     mgr.req_states.prefill_len = SimpleNamespace(np=np.ones(2, dtype=np.int32))
     mgr.calibrated_confidence = True
-    mgr.dead_rows_tau = 0.20
     mgr._has_admitted_drafts = True
     mgr._confidence_probs = torch.from_numpy(confs.copy())
     mgr._dead_row_cut = torch.zeros(2, dtype=torch.int32)
@@ -1934,14 +1902,13 @@ def test_dead_rows_estimator_recovers_after_zero_acceptance_burst():
     mgr = make_manager(confs, row_cost=0.035)
     mgr.req_states.req_id_to_index = {"r0": 0}
     mgr.calibrated_confidence = True
-    mgr.dead_rows_tau = 0.20
     mgr._has_admitted_drafts = True
     mgr._confidence_probs = torch.ones((1, 5), dtype=torch.float32)
     mgr._dead_row_cut = torch.zeros(1, dtype=torch.int32)
 
     slots = torch.tensor([0], dtype=torch.int32)
     feat = torch.tensor([4.5, 4.0, 3.8, 3.6, 3.5], dtype=torch.float32)
-    last_step_tau = mgr.effective_dead_rows_tau(num_reqs=1)
+    last_step_tau = 0.0
 
     def run_step(true_acc: int) -> tuple[int, bool]:
         nonlocal last_step_tau
@@ -1990,77 +1957,53 @@ def test_dead_rows_estimator_recovers_after_zero_acceptance_burst():
     )
 
 
-def test_c1_calibrated_tau_never_overprunes_prose_and_preserves_multi_req():
-    """c1 calibrated DeadRows tau stays at effective_dead_rows_tau on tp4
-    (row_cost=0.035) prose and code while preserving multi-request (c8/c32) cuts."""
-    # Real c1 prose conditional survival curve: [0.679, 0.577, 0.537, 0.543, 0.600].
-    prose_cond = np.array([[0.679, 0.577, 0.537, 0.543, 0.600]], dtype=np.float32)
-    mgr = make_manager(prose_cond, row_cost=0.035)
-    mgr.req_states.req_id_to_index = {"r0": 0}
-    mgr.calibrated_confidence = True
-    mgr.dead_rows_tau = 0.20
-    mgr._has_admitted_drafts = True
-    mgr._confidence_probs = torch.from_numpy(prose_cond.copy())
-    mgr._dead_row_cut = torch.zeros(1, dtype=torch.int32)
+def test_one_stream_cutoff_follows_the_text():
+    """At one price, code earns more tokens a step than prose, so its drafts are cut
+    higher; neither loses the drafts that pay."""
+    # Real one-stream prose; survival [0.679, 0.392, 0.210, 0.114, 0.069].
+    prose = [0.679, 0.577, 0.537, 0.543, 0.600]
+    code = [0.88, 0.82, 0.78, 0.75, 0.72, 0.68, 0.65]
+    cutoffs = []
+    for cond, live in ((prose, 3), (code, 5)):
+        confs = np.array([cond], dtype=np.float32)
+        mgr = make_manager(confs, row_cost=0.035)
+        mgr.req_states.req_id_to_index = {"r0": 0}
+        mgr.num_draft_steps = len(cond)
+        mgr.calibrated_confidence = True
+        for _ in range(150):
+            total = mgr.get_num_tokens(
+                {"r0": 1 + len(cond)}, {"r0": list(range(len(cond)))}
+            )
+            assert total == 1 + len(cond)
+        cutoffs.append(mgr._step_cutoff)
+        assert np.count_nonzero(np.cumprod(cond) >= mgr._step_cutoff) == live
+    assert 0.14 < cutoffs[0] < 0.17
+    assert cutoffs[1] > 1.4 * cutoffs[0]
 
-    taus = []
-    for _ in range(150):
-        assert mgr.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]}) == 6
-        dead = mgr.dead_row_args(torch.zeros(6, dtype=torch.uint8), 1)
-        assert dead is not None
-        taus.append(float(np.exp(dead.log_tau)))
 
-    # Calibrated c1 tau matches effective_dead_rows_tau (~0.1386, keeping drafts 0..2 live).
-    expected_c1_tau = mgr.effective_dead_rows_tau(num_reqs=1)
-    assert taus[-1] == pytest.approx(expected_c1_tau, rel=1e-4)
-    # Cumulative prose survival [0.679, 0.392, 0.210, 0.114, 0.069]: drafts 0..2 stay live.
-    surv = np.cumprod(prose_cond[0])
-    assert int(np.count_nonzero(surv >= taus[-1])) >= 3
-
-    # High-acceptance 7-draft code keeps all 7 drafts live under calibrated c1 tau.
-    code7 = np.array(
-        [[0.88, 0.82, 0.78, 0.75, 0.72, 0.68, 0.65]], dtype=np.float32
-    )
-    mgr_code = make_manager(code7, row_cost=0.035)
-    mgr_code.req_states.req_id_to_index = {"r0": 0}
-    mgr_code.num_draft_steps = 7
-    mgr_code.calibrated_confidence = True
-    mgr_code.dead_rows_tau = 0.20
-    mgr_code._has_admitted_drafts = True
-    mgr_code._confidence_probs = torch.from_numpy(code7.copy())
-    mgr_code._dead_row_cut = torch.zeros(1, dtype=torch.int32)
-    for _ in range(150):
-        assert mgr_code.get_num_tokens({"r0": 8}, {"r0": list(range(7))}) == 8
-        dead = mgr_code.dead_row_args(torch.zeros(8, dtype=torch.uint8), 1)
-        assert dead is not None
-        tau_code = float(np.exp(dead.log_tau))
-    assert tau_code == pytest.approx(mgr_code.effective_dead_rows_tau(num_reqs=1), rel=1e-4)
-
-    # Multi-request c8/c32 keep calibrated effective_dead_rows_tau without over-pruning.
-    for conc, expected_budget in ((8, 16), (32, 64)):
-        mgr_m = make_manager(np.repeat(prose_cond, conc, axis=0), row_cost=0.035)
-        mgr_m.req_states.req_id_to_index = {f"r{i}": i for i in range(conc)}
-        mgr_m.req_states.num_computed_tokens_np = np.ones(conc, dtype=np.int32)
-        mgr_m.req_states.prefill_len = SimpleNamespace(
-            np=np.ones(conc, dtype=np.int32)
-        )
-        mgr_m.calibrated_confidence = True
-        mgr_m.dead_rows_tau = 0.20
-        mgr_m._has_admitted_drafts = True
-        mgr_m._confidence_probs = torch.ones((conc, 5), dtype=torch.float32)
-        mgr_m._dead_row_cut = torch.zeros(conc, dtype=torch.int32)
-        mgr_m.get_num_tokens(
-            {f"r{i}": 6 for i in range(conc)},
-            {f"r{i}": [1, 2, 3, 4, 5] for i in range(conc)},
-        )
-        assert mgr_m._batch_budget[2] == expected_budget
-        dead_m = mgr_m.dead_row_args(
-            torch.zeros(conc + expected_budget, dtype=torch.uint8), conc
-        )
-        assert dead_m is not None
-        assert float(np.exp(dead_m.log_tau)) == pytest.approx(
-            mgr_m.effective_dead_rows_tau(num_reqs=conc), rel=1e-4
-        )
+def test_one_stream_cutoff_forgets_earlier_steps_when_a_request_joins():
+    """Ranks that warmed up differently cut a request's drafts at the same survival:
+    a rank that keeps a row another one drops would verify it on half an answer."""
+    cond = [0.679, 0.577, 0.537, 0.543, 0.600]
+    cutoffs = []
+    for earlier in ([], [0.99] * 40, [0.2] * 7):
+        mgr = make_manager(np.array([cond], dtype=np.float32), row_cost=0.035)
+        mgr.req_states.req_id_to_index = {"r0": 0}
+        mgr.num_draft_steps = len(cond)
+        mgr.calibrated_confidence = True
+        mgr._pending_resets, mgr._new_rows = [], []
+        stale = mgr._stale_confidences[mgr._stale_idx]
+        for confidence in earlier:
+            stale.np[0] = confidence
+            mgr.get_num_tokens({"r0": 6}, {"r0": [0] * 5})
+        mgr.add_request(0)
+        stale.np[0] = cond
+        seen = []
+        for _ in range(30):
+            mgr.get_num_tokens({"r0": 6}, {"r0": [0] * 5})
+            seen.append(mgr._step_cutoff)
+        cutoffs.append(seen)
+    assert cutoffs[0] == cutoffs[1] == cutoffs[2]
 
 
 def test_dynamic_draft_depth_provider_caps_base_steps_and_widens_streaks():
@@ -2071,7 +2014,6 @@ def test_dynamic_draft_depth_provider_caps_base_steps_and_widens_streaks():
     mgr.num_draft_steps = 7
     mgr.req_states.req_id_to_index = {"r0": 0, "r1": 1}
     mgr.calibrated_confidence = True
-    mgr.dead_rows_tau = 0.20
     slot_depths = np.array([5, 5], dtype=np.int32)
     mgr._draft_depth_provider = lambda slots: slot_depths[slots]
 
@@ -2093,10 +2035,10 @@ def test_dynamic_draft_depth_provider_caps_base_steps_and_widens_streaks():
     assert mgr._batch_budget[2] > 7
 
 
-def test_dynamic_draft_depth_provider_fillin_binding_and_c1_dinkelbach():
+def test_dynamic_draft_depth_provider_fillin_binding_and_one_stream_cutoff():
     """DSparkSpeculator with sample_from_anchor=False binds get_slot_draft_depths to
-    AdaptiveVerificationManager so c1 base steps budget 6 rows (1+5) and slice
-    _c1_dinkelbach_tau to the 5 eligible drafts even before stale tail columns zero."""
+    AdaptiveVerificationManager so c1 base steps budget 6 rows (1+5) and weigh only
+    the 5 eligible drafts even before stale tail columns zero."""
     from spark_ds41.spec_decode.dspark import DSparkSpeculator
 
     spec = object.__new__(DSparkSpeculator)
@@ -2115,25 +2057,19 @@ def test_dynamic_draft_depth_provider_fillin_binding_and_c1_dinkelbach():
     mgr.num_draft_steps = 7
     mgr.req_states.req_id_to_index = {"r0": 0, "r1": 1}
     mgr.calibrated_confidence = True
-    mgr.dead_rows_tau = 0.20
     mgr._draft_depth_provider = spec.get_slot_draft_depths
-    mgr.c1_dinkelbach = True
 
     # Reference 5-step manager with identical leading 5 confidences.
     mgr5 = make_manager(confs[:, :5].copy(), row_cost=0.035)
     mgr5.num_draft_steps = 5
     mgr5.req_states.req_id_to_index = {"r0": 0, "r1": 1}
     mgr5.calibrated_confidence = True
-    mgr5.dead_rows_tau = 0.20
-    mgr5.c1_dinkelbach = True
 
-    # Base 5-draft step: must budget 6 rows (not 8) and match 5-step calibrated tau exactly.
+    # Base 5-draft step: must budget 6 rows (not 8) and match the 5-step cutoff.
     assert mgr.get_num_tokens({"r0": 8}, {"r0": list(range(7))}) == 6
     assert mgr5.get_num_tokens({"r0": 6}, {"r0": list(range(5))}) == 6
     assert mgr._batch_budget[2] == 5
-    assert mgr._step_dead_rows_tau == pytest.approx(mgr5._step_dead_rows_tau)
-    assert mgr._c1_dinkelbach_rate > 0
-    assert mgr._c1_dinkelbach_rate == pytest.approx(mgr5._c1_dinkelbach_rate)
+    assert mgr._step_cutoff == pytest.approx(mgr5._step_cutoff)
 
     # Wide 7-draft step: _record_proposed_draft_depth widens slot 0 to 7 -> 8 target rows.
     spec._record_proposed_draft_depth(
@@ -2202,7 +2138,6 @@ def test_spark_mixin_init_subclass_wraps_shadowed_runner_hooks():
     mgr.num_draft_steps = 7
     mgr.req_states.req_id_to_index = {"r0": 0, "r1": 1}
     mgr.calibrated_confidence = True
-    mgr.dead_rows_tau = 0.20
 
     runner = DummyRunner()
     runner.adaptive_verification = mgr

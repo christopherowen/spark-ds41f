@@ -76,7 +76,6 @@ def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatc
     )
 
     # Env vars must NOT override structured additional_config.
-    monkeypatch.setenv("SPARK_DS41F_DSPARK_DEAD_ROWS_TAU", "0.0")
     monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "0")
     monkeypatch.setenv("VLLM_IDLE_BURST_QUIET_MS", "0")
 
@@ -84,7 +83,6 @@ def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatc
 
     assert cluster_features.ced_prefix_extend_enabled(cfg) is True
     assert cluster_features.ced_prefix_extend_enabled(NS(additional_config={})) is False
-    assert cluster_features.get_dead_rows_tau(cfg) == pytest.approx(0.2)
     assert cluster_features.get_display_carveout_weights(cfg) is False
     assert cluster_features.get_roce_aux_efficiency_cores(cfg) is True
     assert cluster_features.get_pp_sparknet_p2p(cfg) is True
@@ -115,7 +113,7 @@ def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatc
     assert eo.dspark_slots == 48  # 0 resolves to default minimum reserve 48 when unused
 
     fp = cluster_features.provenance_fingerprint(cfg)
-    assert '"dead_rows_tau":0.2' in fp
+    assert "dead_rows_tau" not in fp  # accepted from older profiles, and unused
     assert '"replay_window":2560' in fp
     assert '"sink":' in fp
 

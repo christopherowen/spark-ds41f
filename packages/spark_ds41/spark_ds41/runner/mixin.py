@@ -16,7 +16,6 @@ import torch
 import torch.nn as nn
 
 from spark_ds41.runner.step_kernels import (
-    dead_rows_enabled,
     declare_block_table_kernels,
     declare_input_batch_kernels,
     declare_staged_write_kernels,
@@ -1711,11 +1710,7 @@ class SparkModelRunnerMixin:
                 and spec_cfg.enable_adaptive_verification
             )
         )
-        dead_rows = (
-            adaptive
-            and dead_rows_enabled(self.vllm_config)
-            and self.batch_sharder is None
-        )
+        dead_rows = adaptive and self.batch_sharder is None
         samples = self.is_last_pp_rank and not self.is_pooling_model
         if not samples:
             # A stage before the last commits what the last stage sampled.

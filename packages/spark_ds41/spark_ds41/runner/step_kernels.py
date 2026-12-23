@@ -16,13 +16,6 @@ from vllm.v1.kv_cache_interface import KVCacheConfig, KVCacheGroup
 from vllm.v1.worker.utils import AttentionGroup, prepare_kernel_block_sizes
 
 
-def dead_rows_enabled(vllm_config: Any = None) -> bool:
-    """Whether steps can mark dead rows, for stock or for lite requests alone."""
-    from spark_ds41.spec_decode import adaptive_verification
-
-    return adaptive_verification.dead_rows_enabled(vllm_config)
-
-
 def declare_block_table_kernels(*, cp_size: int, cp_interleave: int) -> None:
     tilelang_inputs.declare(
         lambda: tilelang_inputs.block_table_calls(cp_size, cp_interleave)

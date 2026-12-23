@@ -25,47 +25,11 @@ from vllm.v1.worker.gpu.attn_utils import (
 from vllm.v1.worker.gpu.spec_decode.adaptive_verification import AdmittedDraftCounts
 from spark_ds41.cluster_features import (
     get_additional_config,
-    get_dead_rows_tau,
     get_expert_offload_config,
 )
 from spark_ds41.sampling.tilelang_inputs import DeadRows
 
 logger = init_logger(__name__)
-# Dead rows: verification rows past the first draft whose survival (running
-# product of this step's confidences) falls below this threshold are marked
-# as padding, so routed MoE skips them, and the request commits at most one
-# token past its last live row. Decided on device, inside the draft combine,
-# from the current drafts' confidences; the batch shape is unchanged. 0 = off.
-_DEAD_ROWS_TAU = get_dead_rows_tau()
-_CONFIGURED_FROM_VLLM_CONFIG = False
-
-
-def configure_from_vllm_config(vllm_config: Any = None) -> float:
-    """Update module ``_DEAD_ROWS_TAU`` from ``vllm_config.additional_config``."""
-    global _DEAD_ROWS_TAU, _CONFIGURED_FROM_VLLM_CONFIG
-    add_cfg = get_additional_config(vllm_config)
-    if "dead_rows_tau" in add_cfg and add_cfg["dead_rows_tau"] is not None:
-        _DEAD_ROWS_TAU = float(add_cfg["dead_rows_tau"])
-        _CONFIGURED_FROM_VLLM_CONFIG = True
-    elif _CONFIGURED_FROM_VLLM_CONFIG:
-        _DEAD_ROWS_TAU = get_dead_rows_tau(vllm_config)
-        _CONFIGURED_FROM_VLLM_CONFIG = False
-    return _DEAD_ROWS_TAU
-
-
-def dead_rows_enabled(vllm_config: Any = None) -> bool:
-    """Whether an adaptive verification manager marks dead verification rows."""
-    from spark_ds41.lite import get_lite_config
-
-    tcfg = get_lite_config(vllm_config)
-    if tcfg.enabled and (tcfg.speculative.dead_rows_tau or 0.0) > 0.0:
-        return True
-    if vllm_config is not None:
-        return get_dead_rows_tau(vllm_config) > 0.0
-    add_cfg = get_additional_config()
-    if "dead_rows_tau" in add_cfg and add_cfg["dead_rows_tau"] is not None:
-        return float(add_cfg["dead_rows_tau"]) > 0.0
-    return _DEAD_ROWS_TAU > 0.0 or get_dead_rows_tau() > 0.0
 
 
 if TYPE_CHECKING:
@@ -98,23 +62,18 @@ SMALL_BATCH_L2_ROW_COST_BONUS = 0.76
 SMALL_BATCH_COALESCE_REQS = 8
 # Without ``c1_concave``, what a one-stream row costs past the first tile.
 SINGLE_REQ_TILE_SPILL_SCALE = 2.0
-CALIBRATED_STEP_TAU_CAP = 0.25
+# One-stream steps weigh a draft against the average of about this many steps' tokens
+# per unit of cost (its reciprocal); several streams average within the step.
+ONE_STREAM_RATE_ALPHA = 0.05
+# A dead row still takes its place in the dense layers, so with several streams, whose
+# row price includes them, the cutoff stops at the highest value that has been measured.
+BATCH_CUTOFF_CAP = 0.25
 # The budget reads the previous step's confidences. A first draft's says little about
 # the next one's, so it is drawn this far towards the average first draft.
 CALIBRATED_STALE_FIRST_DRAFT_SHRINK = 0.25
 CALIBRATED_STALE_FIRST_DRAFT_PRIOR = 0.60
 # A new request's confidences until its first real ones arrive.
 _CALIBRATED_INIT_PROBS: tuple[float, ...] = (0.68, 0.55, 0.50, 0.48, 0.46)
-# Deterministic zero-timing Dinkelbach EMA for single-request (c1) DeadRows:
-# tracks expected tokens / expected cost from TP-broadcast stale confidences
-# anchored at the single-row routed-MoE marginal cost (C1_DINKELBACH_RC_SCALE *
-# row_cost), so tau_c1 = R_ema * rc_dk adapts smoothly (~0.16-0.18 on prose,
-# ~0.23-0.26 on code at row_cost=0.035) without over-pruning c1 drafts.
-C1_DINKELBACH_ALPHA = 0.05
-C1_DINKELBACH_RC_SCALE = 2.5
-C1_DINKELBACH_RC_CAP = 0.25
-C1_DINKELBACH_TAU_MAX = 0.38
-C1_DINKELBACH_TAU_FLOOR = 0.14
 _ONLINE_COST_DECAY = 0.97
 _ONLINE_COST_MIN_RC = 0.02
 _ONLINE_COST_MAX_RC = 0.50
@@ -268,7 +227,10 @@ class AdaptiveVerificationManager:
     wide_row_cost_knee = WIDE_ROW_COST_KNEE
     calibrated_wide_row_cost_scale = CALIBRATED_WIDE_ROW_COST_SCALE
     c1_concave = False
+    lite_dead_rows_tau: float | None = None
     _online_cost: OnlineStepCostModel | None = None
+    # Tokens per unit of step cost, averaged over one-stream steps since a request joined.
+    _one_stream_rate: float | None = None
 
     def __init__(
         self,
@@ -287,13 +249,9 @@ class AdaptiveVerificationManager:
         wide_row_cost_knee: int = WIDE_ROW_COST_KNEE,
         calibrated_wide_row_cost_scale: float = CALIBRATED_WIDE_ROW_COST_SCALE,
         c1_concave: bool = False,
-        c1_dinkelbach: bool = False,
         online_row_cost: bool = False,
-        utility_dead_rows: bool = False,
         max_cudagraph_tokens: int = 0,
         copy_admitted_drafts_to_host: bool = False,
-        pp_size: int = 1,
-        dead_rows_tau: float | None = None,
         lite_dead_rows_tau: float | None = None,
     ):
         self.req_states = req_states
@@ -322,33 +280,21 @@ class AdaptiveVerificationManager:
         self.wide_row_cost_knee = int(wide_row_cost_knee)
         self.calibrated_wide_row_cost_scale = float(calibrated_wide_row_cost_scale)
         self.c1_concave = bool(c1_concave)
-        self.c1_dinkelbach = c1_dinkelbach
         if online_row_cost and row_cost > 0.0:
             self._online_cost = OnlineStepCostModel(row_cost)
-        self.utility_dead_rows = bool(utility_dead_rows)
-        self._pending_c1_obs: tuple[int, int, int, float, bool] | None = None
+        self._pending_c1_obs: tuple[int, int, int, float] | None = None
         self.max_cudagraph_tokens = int(max_cudagraph_tokens)
-        self.pp_size = int(pp_size)
-        self.dead_rows_tau = float(
-            _DEAD_ROWS_TAU if dead_rows_tau is None else dead_rows_tau
-        )
         self.lite_dead_rows_tau = (
             None if lite_dead_rows_tau is None else float(lite_dead_rows_tau)
         )
         self._lite_req_ids: set[str] | None = None
         self._has_admitted_drafts = False
-        self._step_dead_rows_tau: float | None = None
-        self._step_dead_rows_rc: float | None = None
-        self._c1_dinkelbach_rate: float | None = None
+        self._step_cutoff: float | None = None
         self._draft_depth_provider: Callable[[np.ndarray], np.ndarray] | None = None
         self._batch_max_query_len: int | None = None
         self._dead_row_cut = torch.empty(
             req_states.max_num_reqs, dtype=torch.int32, device=device
         )
-        if self.dead_rows_tau > 0:
-            logger.info(
-                "DSpark dead verification rows below survival %.3g", self.dead_rows_tau
-            )
         self.query_start_loc = query_start_loc
         self._batch_budget: tuple[dict[str, int], dict[str, int], int] | None = None
         max_num_reqs = req_states.max_num_reqs
@@ -480,6 +426,8 @@ class AdaptiveVerificationManager:
                 self._stale_confidences[slot_i].np[req_idx] = init_val
         self._pending_resets.append(req_idx)
         self._new_rows.append(req_idx)
+        # Ranks and pipeline stages warm up differently and must cut alike.
+        self._one_stream_rate = None
 
     def apply_staged_writes(self) -> None:
         """Set the new requests' confidences to 1 in one launch."""
@@ -755,12 +703,16 @@ class AdaptiveVerificationManager:
         return self.row_cost
 
     def _step_cost(
-        self, rows: np.ndarray, *, num_sampling_requests: int = 1
+        self,
+        rows: np.ndarray,
+        *,
+        num_sampling_requests: int = 1,
+        whole_waves: bool = True,
     ) -> np.ndarray:
         """The cost of a step of ``rows`` verification rows, its fixed cost being 1.
 
-        Continuous in ``rows``, and a rule of the recipe's prices and the batch, so
-        every TP rank computes the same.
+        A rule of the recipe's prices and the batch, so every TP rank computes the
+        same. ``whole_waves`` rounds part of it up to one row per request.
         """
         rows = np.asarray(rows, dtype=np.float64)
         knee = HIGH_ROW_COST_KNEE
@@ -789,50 +741,40 @@ class AdaptiveVerificationManager:
                 else [(knee, spill)]
             )
             return 1.0 + _sloped(rows, price, (base_block, self.row_cost), *tail)
-        whole_waves = _wave_padded_rows(rows, int(num_sampling_requests))
-        return 1.0 + price * (
-            (1.0 - CALIBRATED_TILE_COST_SHARE) * _sloped(rows, 1.0, *shared_bends)
-            + CALIBRATED_TILE_COST_SHARE * _sloped(whole_waves, 1.0, *shared_bends)
-        )
-
-    def effective_dead_rows_tau(self, num_reqs: int = 1) -> float:
-        """Survival threshold for dead-row pruning on host and device."""
-        tau = float(getattr(self, "dead_rows_tau", 0.0))
-        if tau <= 0.0:
-            return 0.0
-        if self._is_calibrated() and self.row_cost > 0.0:
-            eff_row_cost = self._calibrated_row_cost(num_reqs=num_reqs)
-            return min(tau, 2.0 * eff_row_cost / (1.0 + 3.0 * eff_row_cost))
-        return tau
-
-    def _c1_dinkelbach_tau(self, stale_row: np.ndarray, base_tau: float) -> float:
-        """Deterministic TP-invariant Dinkelbach survival cut for c1 DSpark steps.
-
-        Computes tau = R_ema * rc_dk using only TP-broadcast stale confidences
-        (zero wall-clock timing, bitwise identical on every TP rank). Adapts
-        automatically across workloads (~0.22 on prose, ~0.32 on code) while
-        staying strictly within [tau_floor, C1_DINKELBACH_TAU_MAX].
-        """
-        eff_rc = self._calibrated_row_cost(num_reqs=1)
-        rc_dk = min(
-            C1_DINKELBACH_RC_CAP,
-            max(eff_rc, C1_DINKELBACH_RC_SCALE * float(self.row_cost)),
-        )
-        rate = getattr(self, "_c1_dinkelbach_rate", None)
-        if rate is None:
-            rate = 2.0 / (1.0 + 3.0 * rc_dk)
-        tau_floor = min(base_tau, C1_DINKELBACH_TAU_FLOOR)
-        tau_now = min(C1_DINKELBACH_TAU_MAX, max(tau_floor, rate * rc_dk))
-        if stale_row.size > 0:
-            surv = np.cumprod(stale_row.astype(np.float64, copy=False))
-            live = int(np.count_nonzero(surv >= tau_now))
-            exp_k = 1.0 + float(surv[:live].sum())
-            exp_c = 1.0 + rc_dk * (live + 1.0)
-            rate = (1.0 - C1_DINKELBACH_ALPHA) * rate + C1_DINKELBACH_ALPHA * (
-                exp_k / exp_c
+        cost = _sloped(rows, 1.0, *shared_bends)
+        if whole_waves:
+            waves = _wave_padded_rows(rows, int(num_sampling_requests))
+            cost += CALIBRATED_TILE_COST_SHARE * (
+                _sloped(waves, 1.0, *shared_bends) - cost
             )
-            self._c1_dinkelbach_rate = float(rate)
-        return float(tau_now)
+        return 1.0 + price * cost
+
+    def _break_even_cutoff(
+        self, tokens_per_cost: float, rows: int, *, num_requests: int, one_stream: bool
+    ) -> float:
+        """The survival at which the step's last live row just pays for itself.
+
+        A row is worth its draft's survival in tokens and costs its price, and time
+        spent on it could instead go to more steps, which return ``tokens_per_cost``.
+        So it pays while ``survival >= tokens_per_cost * price``. A dead row keeps its
+        place in the graph, so the price leaves out the rounding to whole waves.
+
+        One stream averages the rate over recent steps: cutting each step by its own
+        ratio keeps too much of a weak step and too little of a strong one.
+        """
+        if one_stream:
+            rate = self._one_stream_rate
+            if rate is None:
+                rate = tokens_per_cost
+            rate += ONE_STREAM_RATE_ALPHA * (tokens_per_cost - rate)
+            self._one_stream_rate = tokens_per_cost = rate
+        fewer, last = self._step_cost(
+            np.array([rows - 1, rows]),
+            num_sampling_requests=num_requests,
+            whole_waves=False,
+        )
+        cutoff = tokens_per_cost * float(last - fewer)
+        return cutoff if one_stream else min(cutoff, BATCH_CUTOFF_CAP)
 
     def get_num_tokens(
         self,
@@ -843,10 +785,11 @@ class AdaptiveVerificationManager:
 
         The budget maximises expected tokens per unit of step cost: the step's
         sampling requests plus the survival probabilities of the admitted draft
-        slots (best first), over ``1 + row_cost * rows``, where ``rows`` counts
-        the step's non-draft rows and admitted draft rows; within the one-chunk
-        logits limit. Stashes it in ``_batch_budget`` for the compaction and
-        reallocation that follow in the same step.
+        slots (best first), over ``_step_cost`` of the step's non-draft rows and
+        admitted draft rows; within the one-chunk logits limit. Stashes it in
+        ``_batch_budget`` for the compaction and reallocation that follow in the
+        same step, and in ``_step_cutoff`` the survival below which the device
+        then marks a draft's row dead (``dead_row_args``).
         """
         req_ids = list(num_tokens_per_req)
         num_reqs = len(req_ids)
@@ -921,149 +864,83 @@ class AdaptiveVerificationManager:
         )
         verifying_mask = eligible_drafts > 0
         num_verification_reqs = int(np.count_nonzero(verifying_mask))
-        eff_reqs = num_verification_reqs if num_verification_reqs > 0 else num_reqs
-        if getattr(self, "pp_size", 1) > 1:
-            eff_reqs = max(eff_reqs, len(self.req_states.req_id_to_index))
-        tau = self.effective_dead_rows_tau(num_reqs=eff_reqs)
         lite_ids = getattr(self, "_lite_req_ids", None)
-        raw_lite_tau = getattr(self, "lite_dead_rows_tau", None)
-        lite_tau = float(raw_lite_tau) if raw_lite_tau is not None else 0.0
+        lite_tau = float(self.lite_dead_rows_tau or 0.0)
         req_is_lite = (
             np.array([rid in lite_ids for rid in req_ids], dtype=bool)
-            if (lite_ids and lite_tau > tau)
+            if (lite_ids and lite_tau > 0.0)
             else None
         )
-        all_verifying_lite = bool(
-            req_is_lite is not None
-            and num_verification_reqs > 0
-            and np.all(req_is_lite[verifying_mask])
-        )
-        step_base_tau = max(tau, lite_tau) if all_verifying_lite else tau
         idle = getattr(self, "_steps_without_drafts", 0)
         dspark_verifying = verifying_mask & (eligible_drafts <= num_draft_steps)
         self._ensure_stale_synced()
         stale_confidences = self._stale_confidences[self._stale_idx].np[
             slots, :step_steps
         ]
-        if (
-            num_reqs == 1
-            and self._is_calibrated()
-            and step_base_tau > 0.0
+        calibrated = self._is_calibrated() and self.row_cost > 0.0
+        # One stream's drafts fit the tile its step fills anyway. Admit them all and
+        # leave the cut to the device, which has this step's confidences: cutting here
+        # as well, on the previous step's, would count a weak position twice.
+        one_stream = (
+            calibrated
+            and num_reqs == 1
             and int(eligible_drafts.max(initial=0)) <= num_draft_steps
             and int(num_sampling_requests) > 0
-        ):
-            # All <=num_draft_steps DSpark slots fit in the single 16-row Tensor Core tile;
-            # let device DeadRows prune on current-step confidences rather than
-            # intersecting against 1-step-stale host confidences (p_k^2).
-            draft_budget = max_draft_budget
-            if (
-                getattr(self, "utility_dead_rows", False)
-                and self.row_cost > 0.0
-                and not all_verifying_lite
-            ):
-                self._step_dead_rows_rc = float(self._calibrated_row_cost(num_reqs=1))
-                self._step_dead_rows_tau = None
-            else:
-                self._step_dead_rows_rc = None
-                self._step_dead_rows_tau = step_base_tau
-                if (
-                    getattr(self, "c1_dinkelbach", False)
-                    and self.row_cost > 0.0
-                    and not all_verifying_lite
-                    and eligible_drafts[0] > 0
-                ):
-                    self._step_dead_rows_tau = self._c1_dinkelbach_tau(
-                        stale_confidences[0, : int(eligible_drafts[0])], step_base_tau
-                    )
+        )
+        stale_f64 = stale_confidences.astype(np.float64, copy=True)
+        if calibrated and not one_stream and stale_f64.shape[1] > 0 and idle < 2:
+            dspark_mask = eligible_drafts <= num_draft_steps
+            stale_f64[dspark_mask, 0] += CALIBRATED_STALE_FIRST_DRAFT_SHRINK * (
+                CALIBRATED_STALE_FIRST_DRAFT_PRIOR - stale_f64[dspark_mask, 0]
+            )
+        survival_probability = np.cumprod(stale_f64, axis=1)
+        valid = np.arange(step_steps)[None, :] < eligible_drafts[:, None]
+        if req_is_lite is not None:
+            valid &= ~req_is_lite[:, None] | (survival_probability >= lite_tau)
+        scores = np.sort(survival_probability[valid])[::-1]
+        scores = scores[:max_draft_budget]
+        if 0 < num_verification_reqs < num_reqs:
+            # Isolate decode-draft utility from sunk concurrent prefill rows.
+            cost_reqs = num_verification_reqs
+            base_tokens = num_verification_reqs * self.num_bonus_tokens
+            base_rows = int(num_non_draft_tokens[verifying_mask].sum())
         else:
-            self._step_dead_rows_rc = None
-            stale_f64 = stale_confidences.astype(np.float64, copy=True)
-            if self._is_calibrated() and stale_f64.shape[1] > 0 and idle < 2:
-                dspark_mask = eligible_drafts <= num_draft_steps
-                stale_f64[dspark_mask, 0] += CALIBRATED_STALE_FIRST_DRAFT_SHRINK * (
-                    CALIBRATED_STALE_FIRST_DRAFT_PRIOR - stale_f64[dspark_mask, 0]
+            cost_reqs = base_tokens = int(num_sampling_requests)
+            base_rows = int(num_non_draft_tokens.sum())
+        expected_tokens = base_tokens + np.concatenate(([0.0], np.cumsum(scores)))
+        rows = base_rows + np.arange(len(scores) + 1)
+        utilities = expected_tokens / self._step_cost(
+            rows, num_sampling_requests=cost_reqs
+        )
+        best = int(np.argmax(utilities))
+        draft_budget = max_draft_budget if one_stream else best
+        cutoff = 0.0
+        if num_verification_reqs > 0:
+            if calibrated:
+                cutoff = self._break_even_cutoff(
+                    float(utilities[best]),
+                    int(rows[best]),
+                    num_requests=cost_reqs,
+                    one_stream=one_stream,
                 )
-            survival_probability = np.cumprod(stale_f64, axis=1)
-            steps = np.arange(step_steps)
-            valid = steps[None, :] < eligible_drafts[:, None]
-            if req_is_lite is not None:
-                per_req_tau = np.where(req_is_lite, max(tau, lite_tau), tau)
-                valid &= survival_probability >= per_req_tau[:, None]
-            elif tau > 0:
-                # Never admit draft slots on the host that the device dead-row
-                # threshold will immediately mask as padding.
-                valid &= survival_probability >= tau
-            scores = np.sort(survival_probability[valid])[::-1]
-            scores = scores[:max_draft_budget]
-            if 0 < num_verification_reqs < num_reqs:
-                # Isolate decode-draft utility from sunk concurrent prefill rows.
-                base_tokens = num_verification_reqs * self.num_bonus_tokens
-                expected_tokens = np.concatenate(
-                    ([base_tokens], base_tokens + np.cumsum(scores))
-                )
-                rows = int(num_non_draft_tokens[verifying_mask].sum()) + np.arange(
-                    len(scores) + 1
-                )
-                costs = self._step_cost(
-                    rows, num_sampling_requests=num_verification_reqs
-                )
-            else:
-                expected_tokens = np.concatenate(
-                    ([num_sampling_requests], num_sampling_requests + np.cumsum(scores))
-                )
-                rows = int(num_non_draft_tokens.sum()) + np.arange(len(scores) + 1)
-                costs = self._step_cost(
-                    rows, num_sampling_requests=int(num_sampling_requests)
-                )
-            utilities = expected_tokens / costs
-            draft_budget = int(np.argmax(utilities))
-            if (
-                0 < num_verification_reqs < num_reqs
-                and self._is_calibrated()
-                and step_base_tau > 0.0
-                and draft_budget > 0
-                and len(scores) > 0
-            ):
-                k_ref = min(draft_budget, len(scores) - 1)
-                marginal_s = float(
-                    expected_tokens[k_ref]
-                    * (costs[k_ref + 1] - costs[k_ref])
-                    / costs[k_ref]
-                )
-                self._step_dead_rows_tau = max(
-                    step_base_tau, min(CALIBRATED_STEP_TAU_CAP, marginal_s)
-                )
-            else:
-                self._step_dead_rows_tau = step_base_tau
+            if req_is_lite is not None and np.all(req_is_lite[verifying_mask]):
+                # The device has one cutoff a step: lite's own needs a lite-only step.
+                cutoff = max(cutoff, lite_tau)
+        self._step_cutoff = cutoff
         # The confidences come from an estimator that learns only from admitted
         # live drafts, so a long run of empty budgets -- or of device DeadRows
         # pruning every DSpark draft to 0 -- would leave it without the evidence
         # to ever admit one again. Periodically verify with DeadRows disabled
         # to keep it grounded.
-        step_rc = getattr(self, "_step_dead_rows_rc", None)
-        step_tau = getattr(self, "_step_dead_rows_tau", None)
-        if step_rc is not None and step_rc > 0.0:
-            dead_cutoff = float(step_rc) / (1.0 + float(step_rc))
-            dead_rows_strict_gt = True
-        elif step_tau is not None and step_tau > 0.0:
-            dead_cutoff = float(step_tau)
-            dead_rows_strict_gt = False
-        else:
-            dead_cutoff = 0.0
-            dead_rows_strict_gt = False
-
         has_dspark_verifying = bool(np.any(dspark_verifying))
         dead_rows_starved = False
         if (
-            dead_cutoff > 0.0
+            cutoff > 0.0
             and has_dspark_verifying
             and stale_confidences.shape[1] > 0
         ):
             raw_p0 = stale_confidences[dspark_verifying, 0]
-            if dead_rows_strict_gt:
-                dead_rows_starved = bool(np.all(~(raw_p0 > dead_cutoff)))
-            else:
-                dead_rows_starved = bool(np.all(~(raw_p0 >= dead_cutoff)))
+            dead_rows_starved = bool(np.all(~(raw_p0 >= cutoff)))
 
         if (draft_budget == 0 and max_draft_budget > 0) or dead_rows_starved:
             idle += 1
@@ -1077,10 +954,9 @@ class AdaptiveVerificationManager:
                         max_draft_budget,
                     )
                     draft_budget = max(draft_budget, min_dspark_budget)
-                self._step_dead_rows_tau = 0.0
-                self._step_dead_rows_rc = None
+                self._step_cutoff = 0.0
                 idle = 0
-        elif max_draft_budget > 0 and (dead_cutoff <= 0.0 or has_dspark_verifying):
+        elif max_draft_budget > 0 and (cutoff <= 0.0 or has_dspark_verifying):
             idle = 0
         self._steps_without_drafts = idle
         logger.debug(
@@ -1114,19 +990,11 @@ class AdaptiveVerificationManager:
                 and online._last_pure_decode
                 and online._last_reqs == 1
             ):
-                prev_non_draft, prev_budget, prev_slot, prev_param, prev_is_util = pending
+                prev_non_draft, prev_budget, prev_slot, prev_cutoff = pending
                 c_prev = self._stale_confidences[self._stale_idx].np[
                     prev_slot, :prev_budget
                 ].astype(np.float64, copy=False)
-                surv_prev = np.cumprod(c_prev)
-                if prev_is_util:
-                    k_vec = np.concatenate(([1.0], 1.0 + np.cumsum(surv_prev)))
-                    c_vec = 1.0 + prev_param * (
-                        1.0 + np.arange(len(c_prev) + 1, dtype=np.float64)
-                    )
-                    live_prev = int(np.argmax(k_vec / c_vec))
-                else:
-                    live_prev = int(np.count_nonzero(surv_prev >= prev_param))
+                live_prev = int(np.count_nonzero(np.cumprod(c_prev) >= prev_cutoff))
                 online._last_rows = prev_non_draft + live_prev
 
             pure_decode = (
@@ -1134,38 +1002,19 @@ class AdaptiveVerificationManager:
                 and max_non_draft <= self.num_bonus_tokens
                 and int(num_sampling_requests) == num_reqs
             )
-            obs_rows = total_out_tokens
-            step_rc_now = getattr(self, "_step_dead_rows_rc", None)
-            step_tau_now = getattr(self, "_step_dead_rows_tau", None)
-            if (
-                pure_decode
-                and num_reqs == 1
-                and draft_budget > 0
-                and int(eligible_drafts.max(initial=0)) <= num_draft_steps
-                and ((step_rc_now or 0.0) > 0.0 or (step_tau_now or 0.0) > 0.0)
-            ):
-                if (step_rc_now or 0.0) > 0.0:
-                    self._pending_c1_obs = (
-                        non_draft_total,
-                        draft_budget,
-                        int(slots[0]),
-                        float(step_rc_now),
-                        True,
-                    )
-                else:
-                    self._pending_c1_obs = (
-                        non_draft_total,
-                        draft_budget,
-                        int(slots[0]),
-                        float(step_tau_now),
-                        False,
-                    )
+            if one_stream and pure_decode and draft_budget > 0 and self._step_cutoff > 0.0:
+                self._pending_c1_obs = (
+                    non_draft_total,
+                    draft_budget,
+                    int(slots[0]),
+                    self._step_cutoff,
+                )
             else:
                 self._pending_c1_obs = None
             online.observe(
                 now_s=time.perf_counter(),
                 num_reqs=num_reqs,
-                rows=obs_rows,
+                rows=total_out_tokens,
                 pure_decode=pure_decode,
             )
         return total_out_tokens
@@ -1217,50 +1066,32 @@ class AdaptiveVerificationManager:
         *,
         padded_rows: int = 0,
     ) -> DeadRows | None:
-        """Arguments for the fused dead-row marking, or None when disabled.
+        """The step's cutoff for the draft combine, or None when no row can be dead.
 
-        The confidences are the current drafts', broadcast from rank 0, so
-        every rank marks the same rows.
+        Drafts whose survival, the running product of this step's confidences, is
+        below the cutoff are marked as padding, so routed MoE skips their rows, and
+        the request commits at most one token past its last live row. The batch shape
+        is unchanged. The confidences are the current drafts', broadcast from rank 0,
+        so every rank marks the same rows.
         """
-        step_rc = getattr(self, "_step_dead_rows_rc", None)
-        self._step_dead_rows_rc = None
-        step_tau = getattr(self, "_step_dead_rows_tau", None)
-        self._step_dead_rows_tau = None
+        cutoff, self._step_cutoff = self._step_cutoff, None
         self._verified_clamped = False
         if not getattr(self, "_has_admitted_drafts", True):
             return None
-        cap_arg = (
-            self._batch_draft_capacity[:num_reqs] if padded_rows > 0 else None
-        )
-        if (
-            step_rc is not None
-            and step_rc > 0.0
-            and float(getattr(self, "dead_rows_tau", 0.0)) > 0.0
-        ):
-            self._verified_clamped = cap_arg is not None
-            return DeadRows(
-                self._confidence_probs,
-                is_padding,
-                self._dead_row_cut[:num_reqs],
-                float(step_rc),
-                int(padded_rows),
-                cap_arg,
-            )
-        tau = (
-            self.effective_dead_rows_tau(num_reqs=num_reqs)
-            if step_tau is None
-            else float(step_tau)
-        )
-        if tau <= 0:
+        if cutoff is None:
+            # Outside a step: the warm-up launches the kernel, at any cutoff.
+            cutoff = BATCH_CUTOFF_CAP
+        if cutoff <= 0.0:
             return None
-        self._verified_clamped = cap_arg is not None
+        capacities = self._batch_draft_capacity[:num_reqs] if padded_rows > 0 else None
+        self._verified_clamped = capacities is not None
         return DeadRows(
             self._confidence_probs,
             is_padding,
             self._dead_row_cut[:num_reqs],
-            float(np.log(tau)),
+            float(np.log(cutoff)),
             int(padded_rows),
-            cap_arg,
+            capacities,
         )
 
     def get_verified_draft_counts(
@@ -1493,8 +1324,14 @@ def maybe_create_adaptive_verification_manager(
     pp_size = int(getattr(parallel_cfg, "pipeline_parallel_size", 1) or 1)
     expert_slots = get_expert_offload_config(vllm_config).slots
     online_row_cost = expert_slots > 0 and tp_size == 1 and pp_size == 1
-    utility_dead_rows = expert_slots != 0
-    tau = configure_from_vllm_config(vllm_config)
+    additional_config = get_additional_config(vllm_config)
+    for unused in ("dead_rows_tau", "c1_dinkelbach"):
+        if additional_config.get(unused) is not None:
+            logger.info(
+                "%s is no longer used: each step cuts its drafts where a row stops "
+                "paying for itself",
+                unused,
+            )
     from spark_ds41.lite import get_lite_config
 
     tcfg = get_lite_config(vllm_config)
@@ -1526,9 +1363,7 @@ def maybe_create_adaptive_verification_manager(
             adaptive_verification_wide_row_cost_scale
         ),
         c1_concave=c1_concave,
-        c1_dinkelbach=get_additional_config(vllm_config).get("c1_dinkelbach", False),
         online_row_cost=online_row_cost,
-        utility_dead_rows=utility_dead_rows,
         max_cudagraph_tokens=int(
             getattr(
                 getattr(vllm_config, "compilation_config", None),
@@ -1538,7 +1373,5 @@ def maybe_create_adaptive_verification_manager(
             or 0
         ),
         copy_admitted_drafts_to_host=copy_admitted_drafts_to_host,
-        pp_size=pp_size,
-        dead_rows_tau=tau,
         lite_dead_rows_tau=lite_tau,
     )

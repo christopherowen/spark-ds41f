@@ -129,22 +129,6 @@ def draft_quantization_enabled(vllm_config: Any = None) -> bool:
     return enabled
 
 
-def get_dead_rows_tau(vllm_config: Any = None) -> float:
-    """Return ``dead_rows_tau`` from ``additional_config``, or legacy env fallback."""
-    add_cfg = get_additional_config(vllm_config)
-    if "dead_rows_tau" in add_cfg and add_cfg["dead_rows_tau"] is not None:
-        return float(add_cfg["dead_rows_tau"])
-    if "SPARK_DS41F_DSPARK_DEAD_ROWS_TAU" in os.environ:
-        return float(os.environ.get("SPARK_DS41F_DSPARK_DEAD_ROWS_TAU", "0") or 0.0)
-    try:
-        import vllm.envs as envs
-
-        val = getattr(envs, "SPARK_DS41F_DSPARK_DEAD_ROWS_TAU", 0.0)
-        return float(val or 0.0)
-    except Exception:  # noqa: BLE001
-        return 0.0
-
-
 def get_display_carveout_weights(vllm_config: Any = None) -> bool | None:
     """Return explicit ``display_carveout_weights`` from ``additional_config``, or ``None``."""
     add_cfg = get_additional_config(vllm_config)
@@ -722,23 +706,18 @@ def configure_cluster_features(vllm_config: Any) -> None:
     # 4. Expert offload
     configure_expert_offload(vllm_config)
 
-    # 5. Dead verification rows threshold
-    av_mod = sys.modules.get("spark_ds41.spec_decode.adaptive_verification")
-    if av_mod is not None:
-        av_mod.configure_from_vllm_config(vllm_config)
-
-    # 6. CED prompt replay window
+    # 5. CED prompt replay window
     ced_mod = sys.modules.get("spark_ds41.model.ced")
     if ced_mod is not None:
         ced_mod.configure_from_vllm_config(vllm_config)
 
-    # 7. L2 weight prefetch & sparse KV pool validation
+    # 6. L2 weight prefetch & sparse KV pool validation
     l2pf_mod = sys.modules.get("spark_ds41.model.l2_prefetch")
     if l2pf_mod is not None:
         l2pf_mod.configure_from_vllm_config(vllm_config)
     get_sparse_kv_pool_config(vllm_config)
 
-    # 8. Draft head quantization & Lite model selector policy
+    # 7. Draft head quantization & Lite model selector policy
     draft_quantization_enabled(vllm_config)
     from spark_ds41 import lite as lite_mod
 
@@ -761,10 +740,8 @@ def provenance_fingerprint(vllm_config: Any = None) -> str:
         k: add_cfg[k]
         for k in (
             "ced",
-            "dead_rows_tau",
             "draft_quantization",
             "l2_prefetch",
-            "c1_dinkelbach",
             "direct_roce",
             "sp_prefill",
             "expert_offload",
@@ -790,7 +767,6 @@ __all__ = [
     "configure_expert_offload",
     "draft_quantization_enabled",
     "get_additional_config",
-    "get_dead_rows_tau",
     "get_display_carveout_weights",
     "get_expert_offload_config",
     "get_late_admission_layer",

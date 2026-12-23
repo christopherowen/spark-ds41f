@@ -151,7 +151,6 @@ def test_adaptive_verification_kernels_are_declared_before_the_manager_exists(
         "declare_input_batch_kernels",
     ):
         monkeypatch.setattr(runner_module, name, lambda *_, **__: None)
-    monkeypatch.setattr(runner_module, "dead_rows_enabled", lambda *_: False)
     monkeypatch.setattr(runner_module.envs, "VLLM_MOE_SKIP_PADDING", False)
     monkeypatch.setattr(tilelang_inputs, "declare", declared.append)
     monkeypatch.setattr(tilelang_inputs, "_call", lambda factory, *key: (factory, key))
@@ -255,13 +254,12 @@ def test_dead_row_caps_are_declared_before_the_manager_exists(monkeypatch):
     language_model = SimpleNamespace(lm_head=head, logits_processor=processor)
     steps = 5
     for enabled in (True, False):
-        monkeypatch.setattr(runner_module, "dead_rows_enabled", lambda *_, e=enabled: e)
         runner = SimpleNamespace(
             vllm_config=SimpleNamespace(use_request_boundary_checkpoints=False),
             get_kv_cache_layer_configs=dict,
             _register_kv_cache_warmups=lambda *_: None,
             speculator=SimpleNamespace(
-                enable_adaptive_verification=True, draft_logits=None
+                enable_adaptive_verification=enabled, draft_logits=None
             ),
             adaptive_verification=None,  # built later, by initialize_kv_cache
             copy_drafter=None,
