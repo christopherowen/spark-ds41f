@@ -1,0 +1,107 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:11:34 +0100
+Subject: [PATCH] Keep a split gather's chunks from overlapping
+
+Upstream base: 6838c9b796f3ad38044fdf71eb7baf6b8021b04f (v0.9.4)
+Rationale:
+all_gather_into and broadcast_into split a large gather into chunks of up to
+half the gather arena. Unless the first chunk starts at 0 or at exactly half,
+the next one wraps onto it. A peer that is ahead can then write its next chunk
+over bytes this rank has not copied out yet, and rows arrive wrong without an
+error. Chunks now cover at most a quarter of the arena. Two blocks in a row no
+longer overlap at any starting point, including after a gather of half the arena.
+Quality: same bytes delivered; a large gather takes about twice as many chunks.
+Tests: tests/test_direct_mesh.py places blocks through the real allocator for
+2 to 8 ranks. It fails with the old limit. Not run on a GPU or over RDMA.
+Upstream status: not submitted.
+---
+ sparknet/oneshot/mesh.py  | 15 +++++++++++++--
+ tests/test_direct_mesh.py | 31 +++++++++++++++++++++++++++++++
+ 2 files changed, 44 insertions(+), 2 deletions(-)
+
+diff --git a/sparknet/oneshot/mesh.py b/sparknet/oneshot/mesh.py
+index fdb0148..ba79623 100644
+--- a/sparknet/oneshot/mesh.py
++++ b/sparknet/oneshot/mesh.py
+@@ -552,6 +552,17 @@ class DirectMesh:
+         self._ag_cursor += aligned
+         return off
+ 
++    def _gather_chunk_bytes(self) -> int:
++        """Most bytes one rank puts in a chunk of a split gather.
++
++        A peer can write its next chunk while this rank still copies the last one
++        out, so two blocks in a row must not overlap. A chunk therefore covers at
++        most a quarter of the arena. ``_alloc_ag_block`` goes back to 0 only when
++        ``previous + chunk`` no longer fits behind the cursor. The previous block is
++        at most half the arena, so it then starts past the first quarter.
++        """
++        return (self._ag_end // (4 * self.world_size)) & ~4095
++
+     def can_allgather_many(
+         self, tensors: Sequence[torch.Tensor], padded_rows: Sequence[int] = ()
+     ) -> bool:
+@@ -634,7 +645,7 @@ class DirectMesh:
+         local_bytes = src_c.numel() * src_c.element_size()
+         if local_bytes == 0:
+             return
+-        max_chunk = (self._ag_end // (2 * self.world_size)) & ~4095
++        max_chunk = self._gather_chunk_bytes()
+         src_u8 = src_c.view(torch.uint8).reshape(-1)
+         dst_is_contig = dst.is_contiguous()
+         dst_buf = dst if dst_is_contig else torch.empty_like(dst, memory_format=torch.contiguous_format)
+@@ -787,7 +798,7 @@ class DirectMesh:
+         nbytes = tensor.numel() * tensor.element_size()
+         if nbytes == 0:
+             return
+-        max_chunk = (self._ag_end // (2 * self.world_size)) & ~4095
++        max_chunk = self._gather_chunk_bytes()
+         t_is_contig = tensor.is_contiguous()
+         t_buf = tensor if t_is_contig else tensor.contiguous()
+         t_u8 = t_buf.view(torch.uint8).reshape(-1)
+diff --git a/tests/test_direct_mesh.py b/tests/test_direct_mesh.py
+index 9d43823..8d2d7f0 100644
+--- a/tests/test_direct_mesh.py
++++ b/tests/test_direct_mesh.py
+@@ -81,6 +81,37 @@ class DirectMeshExportTest(unittest.TestCase):
+         ):
+             self.assertIn(sym, hdr)
+ 
++    @unittest.skipUnless(_HAS_TORCH, "torch not installed")
++    def test_split_gather_never_reuses_the_block_before(self) -> None:
++        from sparknet.oneshot.mesh import DirectMesh
++
++        def overlap(a: tuple[int, int], b: tuple[int, int]) -> bool:
++            return a[0] < b[0] + b[1] and b[0] < a[0] + a[1]
++
++        end = 64 << 20
++        for world in range(2, 9):
++            for previous in (4096, end // 8, end // 3, end // 2):
++                for cursor in range(0, end, 1 << 20):
++                    mesh = DirectMesh.__new__(DirectMesh)
++                    mesh.world_size = world
++                    mesh._ag_end = end
++                    mesh._ag_cursor = cursor
++                    chunk = world * mesh._gather_chunk_bytes()
++                    self.assertGreater(chunk, 0)
++                    blocks = [(mesh._alloc_ag_block(previous), previous)]
++                    for nbytes in (chunk, chunk, chunk, chunk, chunk, 4096):
++                        blocks.append((mesh._alloc_ag_block(nbytes), nbytes))
++                    for before, after in zip(blocks, blocks[1:]):
++                        self.assertFalse(
++                            overlap(before, after), (world, previous, cursor)
++                        )
++
++    def test_split_gather_and_broadcast_share_the_chunk_limit(self) -> None:
++        src = (
++            Path(__file__).resolve().parents[1] / "sparknet" / "oneshot" / "mesh.py"
++        ).read_text()
++        self.assertEqual(src.count("max_chunk = self._gather_chunk_bytes()"), 2)
++
+ 
+ if __name__ == "__main__":
+     unittest.main()
+-- 
+2.54.0 (Apple Git-157)
+
