@@ -6,4 +6,5 @@ After=ssh.service tailscaled.service
 Type=oneshot
 ExecStart=/usr/local/libexec/spark-management-health
 Nice=10
-IOSchedulingClass=idle
+# A oneshot has no time limit by default, and the timer starts no second check beside a stuck one.
+TimeoutStartSec=45s
