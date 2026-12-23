@@ -496,14 +496,12 @@ class AdaptiveVerificationManager:
         calibration = self._calibration
         if calibration is None or not calibration.shift[slots].any():
             return
-        odds = async_tensor_h2d(
-            np.exp(calibration.shift[slots]).astype(np.float32),
-            dtype=torch.float32,
-            device=probs.device,
-        ).unsqueeze(1)
-        # Scales p / (1 - p). A draft that was not made stays at 0, a certain one at 1.
-        scaled = probs * odds
-        torch.div(scaled, scaled + (1.0 - probs), out=probs)
+        ends = np.ones((2, len(slots), 1), dtype=np.float32)
+        ends[0, :, 0] = np.exp(-calibration.shift[slots])
+        inverse, one = async_tensor_h2d(ends, dtype=torch.float32, device=probs.device)
+        # p / (p + (1 - p) / odds), which scales p / (1 - p) by the odds. A draft that was
+        # not made stays at 0, a certain one at 1.
+        probs.div_(torch.lerp(inverse, one, probs))
 
     def record_confidences(
         self,

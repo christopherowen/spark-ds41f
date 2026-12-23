@@ -25,33 +25,18 @@ MAX_SHIFT = 2.5
 
 class RequestCalibration:
     def __init__(self, max_num_reqs: int) -> None:
-        # The log-odds shift of each slot's next proposal, and of the one before it.
+        # The log-odds shift of each slot's next proposal, and the survival below which
+        # its last step verified no draft.
         self.shift = np.zeros(max_num_reqs)
-        self._previous_shift = np.zeros(max_num_reqs)
-        self._evidence = np.zeros(max_num_reqs)
-        self._weight = np.zeros(max_num_reqs)
-        # The survival below which the slot's last step verified no draft.
         self.floor = np.zeros(max_num_reqs)
-        # The slot's last step: its computed and scheduled tokens, and for how many steps
-        # before it the drafter's drafts were scheduled in the same number (-1: not then).
-        self._computed = np.zeros(max_num_reqs, dtype=np.int64)
-        self._scheduled = np.zeros(max_num_reqs, dtype=np.int64)
-        self._steady = np.full(max_num_reqs, -1, dtype=np.int64)
-        # Of the step before that: the accepted drafts its confidences promised, how fast
-        # that number grows with the shift, and the shift they already had.
-        self._promised = np.zeros((3, max_num_reqs))
+        # A column a slot, in the order ``observe`` unpacks.
+        self._state = np.zeros((9, max_num_reqs))
+        self._state[8] = -1.0
 
     def reset(self, slot: int) -> None:
-        for state in (
-            self.shift,
-            self._previous_shift,
-            self._evidence,
-            self._weight,
-            self.floor,
-        ):
-            state[slot] = 0.0
-        self._steady[slot] = -1
-        self._promised[:, slot] = 0.0
+        self.shift[slot] = self.floor[slot] = 0.0
+        self._state[:8, slot] = 0.0
+        self._state[8, slot] = -1.0
 
     def observe(
         self,
@@ -68,35 +53,46 @@ class RequestCalibration:
         ``confidences`` are those of the last step's drafts, which were verified while
         their survival was at least ``floor``.
         """
+        (
+            evidence,
+            weight,
+            # Of the step before the last: the accepted drafts its confidences promised,
+            # how fast that number grows with the shift, and the shift they already had.
+            expected,
+            slope,
+            used,
+            # The shift of the last step's drafts.
+            previous_shift,
+            # The last step's token counts, and for how many steps before it the
+            # drafter's drafts were scheduled in the same number (-1: not then).
+            last_computed,
+            last_scheduled,
+            steady,
+        ) = self._state[:, slots]
         # The scheduler counts a step's drafts as accepted until its output is back. When
         # two steps scheduled the same number, the growth between them is one step's
         # tokens, however late the outputs are.
-        accepted = computed - self._computed[slots] - 1
-        graded = (
-            (self._steady[slots] >= 1)
-            & (accepted >= 0)
-            & (accepted < self._scheduled[slots])
-        )
-        expected, slope, used = self._promised[:, slots]
-        weight = RETENTION * self._weight[slots] + graded * slope
-        evidence = RETENTION * self._evidence[slots] + graded * (
-            accepted - expected + used * slope
-        )
-        self._weight[slots], self._evidence[slots] = weight, evidence
+        accepted = computed - last_computed - 1.0
+        graded = (steady >= 1.0) & (accepted >= 0.0) & (accepted < last_scheduled)
+        told = graded * slope
+        weight = RETENTION * weight + told
+        evidence = RETENTION * evidence + graded * (accepted - expected) + told * used
         precision = PRIOR_WEIGHT + weight
         estimate = evidence / precision
-        size = np.maximum(np.abs(estimate) - DEADBAND / np.sqrt(precision), 0.0)
+        size = np.abs(estimate) - DEADBAND / np.sqrt(precision)
 
-        survival = np.cumprod(confidences, axis=1, dtype=np.float64)
-        live = survival * (survival >= self.floor[slots, None])
-        self._promised[0, slots] = live.sum(axis=1)
-        self._promised[1, slots] = (live * np.cumsum(1.0 - confidences, axis=1)).sum(axis=1)
-        self._promised[2, slots] = self._previous_shift[slots]
-        self._previous_shift[slots] = self.shift[slots]
-        self.shift[slots] = np.copysign(np.minimum(size, MAX_SHIFT), estimate)
-        same = scheduled == self._scheduled[slots]
-        self._steady[slots] = np.where(
-            drafting, np.where(same, self._steady[slots] + 1, 0), -1
+        live = confidences.cumprod(axis=1, dtype=np.float64)
+        live *= live >= self.floor[slots, None]
+        shift = self.shift[slots]
+        self._state[:, slots] = (
+            evidence,
+            weight,
+            live.sum(axis=1),
+            (live * (1.0 - confidences).cumsum(axis=1)).sum(axis=1),
+            previous_shift,
+            shift,
+            computed,
+            scheduled,
+            np.where(drafting, (scheduled == last_scheduled) * (steady + 1.0), -1.0),
         )
-        self._computed[slots] = computed
-        self._scheduled[slots] = scheduled
+        self.shift[slots] = np.copysign(size.clip(0.0, MAX_SHIFT), estimate)

@@ -96,7 +96,7 @@ def test_only_steps_that_scheduled_alike_are_graded():
             np.array([drafting]),
             confident,
         )
-        return float(calibration._weight[0])
+        return float(calibration._state[1, 0])  # the weight of its evidence
 
     assert step(100, 6) == 0.0
     assert step(106, 6) == 0.0
