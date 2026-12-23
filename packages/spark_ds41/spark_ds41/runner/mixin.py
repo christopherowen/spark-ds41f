@@ -93,6 +93,35 @@ from vllm.v1.worker.workspace import current_workspace_manager, use_workspace_la
 logger = init_logger(__name__)
 
 
+def request_rows_bound(input_batch: InputBatch, chosen: np.ndarray) -> int:
+    """The most logits rows the ``chosen`` requests can hold. The host's offsets are
+    exact until the GPU trims the drafts, and upper bounds after; the batch's total
+    is exact, and every other request keeps a row of it."""
+    counts = np.diff(input_batch.cu_num_logits_np)
+    others = int((~chosen).sum())
+    return min(int(counts[chosen].sum()), input_batch.logits_indices.shape[0] - others)
+
+
+def request_rows(
+    cu_num_logits: torch.Tensor, reqs: torch.Tensor, bound: int
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """The logits rows of the requests ``reqs``, from the GPU's offsets and without
+    reading them back: the requests' own offsets, ``bound`` row indices, and which of
+    those are real. The rows past the last real one repeat it."""
+    starts = cu_num_logits.index_select(0, reqs)
+    counts = cu_num_logits.index_select(0, reqs + 1) - starts
+    offsets = torch.zeros(
+        reqs.shape[0] + 1, dtype=cu_num_logits.dtype, device=cu_num_logits.device
+    )
+    offsets[1:] = counts.cumsum(0)
+    slots = torch.arange(bound, dtype=offsets.dtype, device=offsets.device)
+    req = torch.searchsorted(offsets[1:], slots, right=True).clamp_(
+        max=reqs.shape[0] - 1
+    )
+    local = torch.minimum(slots - offsets[req], counts[req] - 1)
+    return offsets, (starts[req] + local).long(), slots < offsets[-1]
+
+
 class SparkModelRunnerMixin:
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -2979,15 +3008,18 @@ class SparkModelRunnerMixin:
         sample_hidden_states: torch.Tensor,
         input_batch: InputBatch,
         sink_flags: torch.Tensor | None = None,
+        local_logits: torch.Tensor | None = None,
     ) -> SamplerOutput:
         """Shard-local block verification and resampling without all-gathering
-        the full vocabulary logits across tensor-parallel ranks."""
+        the full vocabulary logits across tensor-parallel ranks. Masks
+        ``local_logits`` in place when given."""
         assert self.rejection_sampler is not None and self.sampler is not None
         head = self._language_model().lm_head
         shard = head.shard_indices
         tp_size = get_tensor_model_parallel_world_size()
         draft_sampled, pos = logits_rows(input_batch)
-        local_logits = self.model.compute_logits_local(sample_hidden_states)
+        if local_logits is None:
+            local_logits = self.model.compute_logits_local(sample_hidden_states)
         self.sampler.apply_shard_min_tokens_mask(
             local_logits,
             input_batch.expanded_idx_mapping,
@@ -3135,15 +3167,18 @@ class SparkModelRunnerMixin:
         sample_hidden_states: torch.Tensor,
         input_batch: InputBatch,
         sink_flags: torch.Tensor | None = None,
+        local_logits: torch.Tensor | None = None,
     ) -> SamplerOutput:
         """Shard-local Gumbel/greedy token sampling for 1-token-per-request
-        steps without all-gathering the full vocabulary logits."""
+        steps without all-gathering the full vocabulary logits. Masks
+        ``local_logits`` in place when given."""
         assert self.sampler is not None
         head = self._language_model().lm_head
         shard = head.shard_indices
         tp_size = get_tensor_model_parallel_world_size()
         _, pos = logits_rows(input_batch)
-        local_logits = self.model.compute_logits_local(sample_hidden_states)
+        if local_logits is None:
+            local_logits = self.model.compute_logits_local(sample_hidden_states)
         self.sampler.apply_shard_min_tokens_mask(
             local_logits,
             input_batch.expanded_idx_mapping,
@@ -3218,28 +3253,28 @@ class SparkModelRunnerMixin:
             sink_alternates=sink_alternates,
         )
 
+    def _control_requests(self, idx_mapping_np: np.ndarray) -> np.ndarray:
+        """Which of the batch's requests need full-vocabulary logits: top_p, top_k,
+        min_p, penalties, logit_bias, bad_words or a thinking budget."""
+        assert self.sampler is not None
+        flags = getattr(
+            self.sampler,
+            "needs_full_vocab_logits_processing",
+            self.sampler.needs_non_temperature_logits_processing,
+        )
+        return flags[idx_mapping_np]
+
     def _samples_split_from_shards(
         self,
         input_batch: InputBatch,
         grammar_output: GrammarOutput | None,
-        sink_flags: torch.Tensor | None = None,
     ) -> bool:
-        """Mixed batch where some requests are temperature-only/greedy (eligible
-        for shard-local sampling/verification) and others require non-temperature
-        logits controls (top_p, top_k, min_p, penalties, logit_bias, bad_words,
-        thinking_budget). Partitioning per request keeps the fast subset off the
-        full-vocab all-gather, FP32 logit copy, and top-k/top-p kernels, while
-        giving the control subset full SM parallelism sized to its active rows."""
-        has_sink_rejection = (
-            sink_flags is not None
-            and self.sink is not None
-            and self.sink.rejection
-        )
+        """A mixed step in which the requests that need full-vocabulary logits hold at
+        most half of the rows: the others stay on the shard-local path."""
         if (
             grammar_output is not None
-            or has_sink_rejection
             or input_batch.num_reqs < 2
-            or not getattr(self, "_cu_num_logits_np_exact", True)
+            or getattr(self, "masked_token_ids", None) is not None
             or not self._sampled_verification_available()
         ):
             return False
@@ -3247,268 +3282,109 @@ class SparkModelRunnerMixin:
         idx_mapping_np = input_batch.idx_mapping_np
         if self.sampler.get_logprobs_dims(idx_mapping_np) is not None:
             return False
-        tp_size = get_tensor_model_parallel_world_size()
-        if tp_size > 1:
+        if get_tensor_model_parallel_world_size() > 1:
             processor = getattr(self._language_model(), "logits_processor", None)
             if processor is None or not getattr(processor, "use_all_gather", False):
                 return False
-        ctrl_flags = getattr(
-            self.sampler,
-            "needs_full_vocab_logits_processing",
-            self.sampler.needs_non_temperature_logits_processing,
+        control = self._control_requests(idx_mapping_np)
+        return bool(
+            control.any()
+            and 2 * request_rows_bound(input_batch, control)
+            <= input_batch.logits_indices.shape[0]
         )
-        ctrl_mask = ctrl_flags[idx_mapping_np]
-        return bool(ctrl_mask.any() and not ctrl_mask.all())
 
     def _sample_split_from_shards(
         self,
         sample_hidden_states: torch.Tensor,
         input_batch: InputBatch,
+        sink_flags: torch.Tensor | None = None,
     ) -> SamplerOutput:
-        """Execute a mixed sampling/verification batch by routing temperature-only
-        and greedy requests through the shard-local path and gathering/processing
-        full-vocabulary logits only for requests with non-temperature controls."""
+        """A mixed step in two passes: every request from this rank's vocabulary
+        shard, then the control requests alone from full-vocabulary logits, whose
+        results replace the first pass's."""
         from dataclasses import replace
 
-        assert self.sampler is not None
+        assert self.sampler is not None and self.rejection_sampler is not None
         device = sample_hidden_states.device
-        lm = self._language_model()
-        head = lm.lm_head
-        shard = head.shard_indices
-        processor = lm.logits_processor
-        tp_size = get_tensor_model_parallel_world_size()
-
-        idx_mapping_np = input_batch.idx_mapping_np
-        ctrl_flags = getattr(
-            self.sampler,
-            "needs_full_vocab_logits_processing",
-            self.sampler.needs_non_temperature_logits_processing,
+        processor = self._language_model().logits_processor
+        control = self._control_requests(input_batch.idx_mapping_np)
+        reqs_np = np.flatnonzero(control)
+        reqs = async_tensor_h2d(reqs_np.astype(np.int64), device=device)
+        cu_num_logits, rows, live = request_rows(
+            input_batch.cu_num_logits, reqs, request_rows_bound(input_batch, control)
         )
-        ctrl_mask = ctrl_flags[idx_mapping_np]
-        counts = np.diff(input_batch.cu_num_logits_np)
 
-        fast_req_np = np.flatnonzero(~ctrl_mask)
-        ctrl_req_np = np.flatnonzero(ctrl_mask)
-        row_is_ctrl = np.repeat(ctrl_mask, counts)
-        fast_row_np = np.flatnonzero(~row_is_ctrl)
-        ctrl_row_np = np.flatnonzero(row_is_ctrl)
-
-        fast_cu_np = np.zeros(fast_req_np.shape[0] + 1, dtype=np.int32)
-        np.cumsum(counts[fast_req_np], out=fast_cu_np[1:])
-        ctrl_cu_np = np.zeros(ctrl_req_np.shape[0] + 1, dtype=np.int32)
-        np.cumsum(counts[ctrl_req_np], out=ctrl_cu_np[1:])
-
-        fast_req_idx = async_tensor_h2d(fast_req_np.astype(np.int64), device=device)
-        ctrl_req_idx = async_tensor_h2d(ctrl_req_np.astype(np.int64), device=device)
-        fast_row_idx = async_tensor_h2d(fast_row_np.astype(np.int64), device=device)
-        ctrl_row_idx = async_tensor_h2d(ctrl_row_np.astype(np.int64), device=device)
-        fast_cu = async_tensor_h2d(fast_cu_np, device=device)
-        ctrl_cu = async_tensor_h2d(ctrl_cu_np, device=device)
-
-        draft_sampled, pos = logits_rows(input_batch)
         local_logits = self.model.compute_logits_local(sample_hidden_states)
-
-        # 1. Fast subset: shard-local greedy / temperature-only verification or sampling.
-        fast_local = local_logits.index_select(0, fast_row_idx)
-        fast_idx_mapping = input_batch.idx_mapping.index_select(0, fast_req_idx)
-        fast_idx_mapping_np = idx_mapping_np[fast_req_np]
-        fast_exp_idx = input_batch.expanded_idx_mapping.index_select(0, fast_row_idx)
-        fast_exp_lpos = input_batch.expanded_local_pos.index_select(0, fast_row_idx)
-        fast_seq_lens = input_batch.seq_lens.index_select(0, fast_req_idx)
-        fast_pos = pos.index_select(0, fast_row_idx)
-        self.sampler.apply_shard_min_tokens_mask(
-            fast_local,
-            fast_exp_idx,
-            fast_idx_mapping_np,
-            fast_pos,
-            shard.org_vocab_start_index,
-            shard.num_org_elements,
+        # Copied first: the shard pass masks its logits in place.
+        logits = local_logits.index_select(0, rows)
+        verifies = input_batch.num_draft_tokens > 0
+        shard_pass = self._verify_from_shards if verifies else self._sample_from_shards
+        output = shard_pass(
+            sample_hidden_states, input_batch, sink_flags, local_logits=local_logits
         )
-        fast_apply_temp = self.sampler.any_shard_temperature(fast_idx_mapping_np)
-        dead_row_cut = getattr(self, "_dead_row_cut", None)
-        prefill_len = self.sampler.req_states.prefill_len.gpu
 
-        use_rejection = (
-            input_batch.num_draft_tokens > 0 and self.rejection_sampler is not None
-        )
-        if use_rejection:
-            assert self.rejection_sampler is not None
-            fast_draft_sampled = draft_sampled.index_select(0, fast_row_idx)
-            fast_dead_cut = (
-                None
-                if dead_row_cut is None
-                else dead_row_cut.index_select(0, fast_req_idx)
-            )
-            kernel_steps = None
-            drafts_per_req = input_batch.num_draft_tokens_per_req
-            fast_drafts_per_req = (
-                None if drafts_per_req is None else drafts_per_req[fast_req_np]
-            )
-            step_draft_steps = min(
-                getattr(
-                    self,
-                    "_step_draft_steps",
-                    self.rejection_sampler.num_draft_steps,
-                ),
-                self.rejection_sampler.num_speculative_steps,
-            )
-            if step_draft_steps < self.rejection_sampler.num_speculative_steps and (
-                fast_drafts_per_req is None
-                or min(
-                    int(fast_drafts_per_req.max(initial=0)),
-                    input_batch.num_draft_tokens,
-                )
-                <= step_draft_steps
-            ):
-                kernel_steps = step_draft_steps
-            fast_coupled = hasattr(self.speculator, "_coupled_temperature")
-            fast_sampled, fast_num_sampled = sampled_rejection_sample_from_shards(
-                local_logits=fast_local,
-                draft_sampled=fast_draft_sampled,
-                cu_num_logits=fast_cu,
-                pos=fast_pos,
-                idx_mapping=fast_idx_mapping,
-                expanded_idx_mapping=fast_exp_idx,
-                expanded_local_pos=fast_exp_lpos,
-                temperature=self.sampler.sampling_states.temperature.gpu,
-                seed=self.sampler.sampling_states.seeds.gpu,
-                num_speculative_steps=self.rejection_sampler.num_speculative_steps,
-                vocab=shard.num_org_elements,
-                vocab_start=shard.org_vocab_start_index,
-                vocab_size=self.vocab_size,
-                tp_size=tp_size,
-                dead_row_cut=fast_dead_cut,
-                kernel_steps=kernel_steps,
-                apply_temperature=fast_apply_temp,
-                coupled=fast_coupled,
-            )
-            fast_num_sampled, fast_num_rejected = get_num_sampled_and_rejected(
-                fast_num_sampled,
-                fast_seq_lens,
-                fast_cu,
-                fast_idx_mapping,
-                prefill_len,
-                dead_row_cut=fast_dead_cut,
-            )
-        else:
-            fast_sampled = sample_tokens_from_shards(
-                local_logits=fast_local,
-                cu_num_logits=fast_cu,
-                pos=fast_pos,
-                expanded_idx_mapping=fast_exp_idx,
-                temperature=self.sampler.sampling_states.temperature.gpu,
-                seed=self.sampler.sampling_states.seeds.gpu,
-                vocab=shard.num_org_elements,
-                vocab_start=shard.org_vocab_start_index,
-                tp_size=tp_size,
-                apply_temperature=fast_apply_temp,
-            )
-            fast_num_sampled, fast_num_rejected = get_num_sampled_and_rejected(
-                None
-                if fast_seq_lens.is_cuda
-                else torch.ones(
-                    fast_req_np.shape[0], dtype=torch.int32, device=device
-                ),
-                fast_seq_lens,
-                fast_cu,
-                fast_idx_mapping,
-                prefill_len,
-            )
-
-        # 2. Control subset: gather full vocabulary only for non-temperature rows.
-        ctrl_local = local_logits.index_select(0, ctrl_row_idx)
-        ctrl_logits = processor._gather_logits(ctrl_local) if tp_size > 1 else ctrl_local
-        ctrl_logits = ctrl_logits[:, : self.vocab_size]
-        ctrl_idx_mapping = input_batch.idx_mapping.index_select(0, ctrl_req_idx)
-        ctrl_idx_mapping_np = idx_mapping_np[ctrl_req_np]
-        ctrl_exp_idx = input_batch.expanded_idx_mapping.index_select(0, ctrl_row_idx)
-        ctrl_exp_lpos = input_batch.expanded_local_pos.index_select(0, ctrl_row_idx)
-        ctrl_seq_lens = input_batch.seq_lens.index_select(0, ctrl_req_idx)
-        ctrl_drafts_per_req = (
-            None
-            if input_batch.num_draft_tokens_per_req is None
-            else input_batch.num_draft_tokens_per_req[ctrl_req_np]
-        )
-        ctrl_batch = replace(
+        if get_tensor_model_parallel_world_size() > 1:
+            logits = processor._gather_logits(logits)
+        logits = logits[:, : self.vocab_size]
+        counts_np = np.diff(input_batch.cu_num_logits_np)[control]
+        drafts_per_req = input_batch.num_draft_tokens_per_req
+        batch = replace(
             input_batch,
-            req_ids=[input_batch.req_ids[i] for i in ctrl_req_np],
-            num_reqs=int(ctrl_req_np.shape[0]),
-            num_reqs_after_padding=int(ctrl_req_np.shape[0]),
-            idx_mapping=ctrl_idx_mapping,
-            idx_mapping_np=ctrl_idx_mapping_np,
-            expanded_idx_mapping=ctrl_exp_idx,
-            expanded_local_pos=ctrl_exp_lpos,
-            num_scheduled_tokens=input_batch.num_scheduled_tokens[ctrl_req_np],
-            num_draft_tokens=(
-                int(ctrl_cu_np[-1] - ctrl_req_np.shape[0])
-                if not use_rejection
-                else input_batch.num_draft_tokens
+            req_ids=[input_batch.req_ids[i] for i in reqs_np],
+            num_reqs=len(reqs_np),
+            num_reqs_after_padding=len(reqs_np),
+            idx_mapping=input_batch.idx_mapping.index_select(0, reqs),
+            idx_mapping_np=input_batch.idx_mapping_np[control],
+            expanded_idx_mapping=input_batch.expanded_idx_mapping.index_select(0, rows),
+            expanded_local_pos=input_batch.expanded_local_pos.index_select(0, rows),
+            num_scheduled_tokens=input_batch.num_scheduled_tokens[control],
+            num_draft_tokens_per_req=(
+                None if drafts_per_req is None else drafts_per_req[control]
             ),
-            num_draft_tokens_per_req=ctrl_drafts_per_req,
-            seq_lens=ctrl_seq_lens,
-            logits_indices=input_batch.logits_indices.index_select(0, ctrl_row_idx),
-            cu_num_logits=ctrl_cu,
-            cu_num_logits_np=ctrl_cu_np,
+            seq_lens=input_batch.seq_lens.index_select(0, reqs),
+            logits_indices=input_batch.logits_indices.index_select(0, rows),
+            cu_num_logits=cu_num_logits,
+            cu_num_logits_np=np.concatenate(([0], np.cumsum(counts_np))).astype(
+                np.int32
+            ),
         )
-        ctrl_batch._logits_rows = (
-            draft_sampled.index_select(0, ctrl_row_idx),
-            pos.index_select(0, ctrl_row_idx),
+        draft_sampled, pos = logits_rows(input_batch)
+        batch._logits_rows = (
+            draft_sampled.index_select(0, rows),
+            pos.index_select(0, rows),
         )
-        if use_rejection:
-            assert self.rejection_sampler is not None
-            ctrl_dead_cut = (
-                None
-                if dead_row_cut is None
-                else dead_row_cut.index_select(0, ctrl_req_idx)
-            )
-            ctrl_out = self.rejection_sampler(
-                ctrl_logits,
-                ctrl_batch,
+        if verifies:
+            dead_row_cut = getattr(self, "_dead_row_cut", None)
+            result = self.rejection_sampler(
+                logits,
+                batch,
                 None,
-                dead_row_cut=ctrl_dead_cut,
-                sink_flags=None,
+                dead_row_cut=(
+                    None if dead_row_cut is None else dead_row_cut.index_select(0, reqs)
+                ),
+                # A repeated row is no draft: its flag would cut the last real row.
+                sink_flags=(
+                    None
+                    if sink_flags is None
+                    else sink_flags.index_select(0, rows) * live.to(sink_flags.dtype)
+                ),
             )
         else:
-            ctrl_out = self.sampler(ctrl_logits, ctrl_batch)
+            result = self.sampler(logits, batch)
 
-        # 3. Merge fast and control outputs back into batch order.
-        ctrl_sampled = ctrl_out.sampled_token_ids
-        if fast_sampled.ndim == 1 and ctrl_sampled.ndim == 2:
-            fast_sampled = fast_sampled.view(-1, 1)
-        elif ctrl_sampled.ndim == 1 and fast_sampled.ndim == 2:
-            ctrl_sampled = ctrl_sampled.view(-1, 1)
-        merged_sampled = torch.empty(
-            (input_batch.num_reqs, *ctrl_sampled.shape[1:]),
-            dtype=ctrl_sampled.dtype,
-            device=device,
-        )
-        merged_sampled.index_copy_(0, fast_req_idx, fast_sampled.to(ctrl_sampled.dtype))
-        merged_sampled.index_copy_(0, ctrl_req_idx, ctrl_sampled)
-
-        assert ctrl_out.num_sampled is not None and ctrl_out.num_rejected is not None
-        merged_num_sampled = torch.empty(
-            (input_batch.num_reqs,), dtype=ctrl_out.num_sampled.dtype, device=device
-        )
-        merged_num_sampled.index_copy_(
-            0, fast_req_idx, fast_num_sampled.to(ctrl_out.num_sampled.dtype)
-        )
-        merged_num_sampled.index_copy_(0, ctrl_req_idx, ctrl_out.num_sampled)
-
-        merged_num_rejected = torch.empty(
-            (input_batch.num_reqs,), dtype=ctrl_out.num_rejected.dtype, device=device
-        )
-        merged_num_rejected.index_copy_(
-            0, fast_req_idx, fast_num_rejected.to(ctrl_out.num_rejected.dtype)
-        )
-        merged_num_rejected.index_copy_(0, ctrl_req_idx, ctrl_out.num_rejected)
-
-        return SamplerOutput(
-            sampled_token_ids=merged_sampled,
-            logprobs_tensors=None,
-            num_nans=None,
-            num_sampled=merged_num_sampled,
-            num_rejected=merged_num_rejected,
-        )
+        pairs = [
+            (output.sampled_token_ids, result.sampled_token_ids),
+            (output.num_sampled, result.num_sampled),
+            (output.num_rejected, result.num_rejected),
+        ]
+        if output.sink_alternates is not None:
+            assert result.sink_alternates is not None
+            pairs.append((output.sink_alternates.tokens, result.sink_alternates.tokens))
+        for whole, part in pairs:
+            whole.index_copy_(
+                0, reqs, part.reshape(-1, *whole.shape[1:]).to(whole.dtype)
+            )
+        return output
 
     def _init_sink(
         self, config: SinkConfig | None = None, custom_sampler: bool = False
@@ -4384,8 +4260,10 @@ class SparkModelRunnerMixin:
             return self._finalize_spark_sample(
                 output, sample_hidden_states, input_batch, sink_flags
             )
-        if self._samples_split_from_shards(input_batch, grammar_output, sink_flags):
-            output = self._sample_split_from_shards(sample_hidden_states, input_batch)
+        if self._samples_split_from_shards(input_batch, grammar_output):
+            output = self._sample_split_from_shards(
+                sample_hidden_states, input_batch, sink_flags
+            )
             return self._finalize_spark_sample(
                 output, sample_hidden_states, input_batch, sink_flags
             )

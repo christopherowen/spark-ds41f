@@ -1158,6 +1158,160 @@ def test_shard_min_tokens_mask_matches_full_sampler_and_rejection_sampler(
     assert torch.equal(out_g.sink_alternates.tokens, ref_g.sink_alternates.tokens)
 
 
+def _split_batch(slots, host_counts, counts, drafts):
+    """A real InputBatch (the split copies it with ``replace``) of ``counts`` rows a
+    request on the GPU, whose host offsets still hold ``host_counts``."""
+    import dataclasses
+
+    from vllm.v1.worker.gpu.input_batch import InputBatch
+
+    slots_np = np.array(slots, dtype=np.intp)
+    slots_gpu = torch.from_numpy(slots_np).to(DEVICE)
+    counts_gpu = torch.tensor(counts, device=DEVICE)
+    rows = sum(counts)
+    cu = torch.tensor([0, *np.cumsum(counts)], dtype=torch.int32, device=DEVICE)
+    num_reqs = len(counts)
+    fields = {f.name: None for f in dataclasses.fields(InputBatch) if f.init}
+    fields |= dict(
+        req_ids=[f"req-{slot}" for slot in slots],
+        num_reqs=num_reqs,
+        num_reqs_after_padding=num_reqs,
+        num_scheduled_tokens=np.array(host_counts, dtype=np.int32),
+        num_tokens=rows,
+        num_tokens_after_padding=rows,
+        num_draft_tokens=rows - num_reqs,
+        num_draft_tokens_per_req=np.array(host_counts, dtype=np.int32) - 1,
+        idx_mapping=slots_gpu,
+        idx_mapping_np=slots_np,
+        expanded_idx_mapping=slots_gpu.repeat_interleave(counts_gpu),
+        expanded_local_pos=torch.cat([torch.arange(c) for c in counts]).to(
+            dtype=torch.int32, device=DEVICE
+        ),
+        cu_num_logits=cu,
+        cu_num_logits_np=np.array([0, *np.cumsum(host_counts)], dtype=np.int32),
+        seq_lens=torch.full((num_reqs,), 9, dtype=torch.int32, device=DEVICE),
+        input_ids=drafts,
+        positions=torch.arange(rows, dtype=torch.int64, device=DEVICE) + 10,
+        logits_indices=torch.arange(rows, dtype=torch.int64, device=DEVICE),
+    )
+    return InputBatch(**fields)
+
+
+def _make_split_runner(monkeypatch):
+    """The sink runner's three shard-local requests and, in slot 3, one with top_p."""
+    runner, set_logits, ref_sampler, ref_rs, _ = _make_shard_sink_runner(monkeypatch)
+    runner.req_states.add_request(
+        req_id="req-3",
+        prompt_len=4,
+        all_token_ids=[1, 2, 3, 4, 5],
+        num_computed_tokens=5,
+        max_tokens=32,
+    )
+    runner.req_states.apply_staged_writes()
+    for target in (runner.sampler, ref_sampler):
+        target.add_request(3, 4, SamplingParams(temperature=0.8, top_p=0.9, seed=404))
+        target.apply_staged_writes()
+    return runner, set_logits, ref_sampler, ref_rs
+
+
+def test_request_rows_repeat_the_last_row_past_the_gpu_offsets():
+    from spark_ds41.runner.mixin import request_rows
+
+    cu = torch.tensor([0, 4, 6, 10, 11], dtype=torch.int32, device=DEVICE)
+    reqs = torch.tensor([1, 3], device=DEVICE)
+    offsets, rows, live = request_rows(cu, reqs, 6)
+    assert offsets.tolist() == [0, 2, 3]
+    assert rows.tolist() == [4, 5, 10, 10, 10, 10]
+    assert live.tolist() == [True] * 3 + [False] * 3
+
+
+@_SM12X
+def test_mixed_batch_splits_with_the_sink_on_and_trimmed_drafts(monkeypatch):
+    from types import SimpleNamespace
+
+    runner, *_ = _make_split_runner(monkeypatch)
+    drafts = torch.zeros(16, dtype=torch.int32, device=DEVICE)
+
+    def splits(slots, host_counts, counts, grammar=None):
+        batch = _split_batch(slots, host_counts, counts, drafts[: sum(counts)])
+        return runner._samples_split_from_shards(batch, grammar)
+
+    assert splits([0, 3, 1, 2], [4] * 4, [4] * 4)
+    assert splits([0, 3, 1, 2], [4] * 4, [4, 2, 4, 1])
+    assert splits([0, 3, 1, 2], [1] * 4, [1] * 4)
+    # No control request; most rows a control request's; a grammar.
+    assert not splits([0, 1, 2], [4] * 3, [4] * 3)
+    assert not splits([0, 3], [1, 4], [1, 4])
+    assert not splits([0, 3, 1, 2], [4] * 4, [4] * 4, SimpleNamespace())
+    runner.masked_token_ids = torch.tensor([1], device=DEVICE)
+    assert not splits([0, 3, 1, 2], [4] * 4, [4] * 4)
+
+
+@_SM12X
+@pytest.mark.parametrize("control_at", [0, 1, 3])
+@pytest.mark.parametrize("use_dead_cut", [False, True])
+@pytest.mark.parametrize(
+    "counts", [[1, 1, 1, 1], [4, 4, 4, 4], [2, 3, 2, 2]], ids=["one", "all", "trimmed"]
+)
+def test_mixed_batch_split_matches_the_full_vocabulary_path(
+    monkeypatch, counts, use_dead_cut, control_at
+):
+    """A batch with one top_p request among shard-local ones: the split's tokens,
+    counts and sink alternates are the full path's, with every draft, with drafts
+    trimmed on the GPU (the host's offsets then are upper bounds), and with none."""
+    runner, set_logits, ref_sampler, ref_rs = _make_split_runner(monkeypatch)
+    slots = [0, 1, 2]
+    slots.insert(control_at, 3)
+    verifies = max(counts) > 1
+    if use_dead_cut and not verifies:
+        pytest.skip("a dead row is a draft's")
+    rows = sum(counts)
+    gen = torch.Generator(device=DEVICE).manual_seed(6100 + rows + control_at)
+    drafts = torch.randint(
+        1, START, (rows,), generator=gen, dtype=torch.int32, device=DEVICE
+    )
+    logits = torch.randn((rows, VOCAB_SIZE), generator=gen, device=DEVICE) * 2.5
+    # Likely drafts, so that requests accept some, and a sunk one in two requests.
+    logits[torch.arange(rows - 1), drafts[1:].long()] += 9.0
+    logits = logits.to(torch.bfloat16)
+    set_logits(logits)
+    sink_flags = torch.zeros(rows, dtype=torch.int8, device=DEVICE)
+    if verifies:
+        starts = np.cumsum([0, *counts])
+        sink_flags[int(starts[control_at]) + 1] = 1
+        sink_flags[int(starts[(control_at + 1) % 4]) + 1] = 1
+    batch = _split_batch(slots, [4 if verifies else 1] * 4, counts, drafts)
+    dead_row_cut = (
+        torch.tensor([1, 2, 1, 1], dtype=torch.int32, device=DEVICE)
+        if use_dead_cut
+        else None
+    )
+    runner._dead_row_cut = dead_row_cut
+    assert runner._samples_split_from_shards(batch, None)
+
+    hidden = torch.zeros((rows, 16), dtype=torch.bfloat16, device=DEVICE)
+    out = runner._sample_split_from_shards(hidden, batch, sink_flags)
+    if verifies:
+        ref = ref_rs(
+            logits.clone(),
+            batch,
+            None,
+            dead_row_cut=dead_row_cut,
+            sink_flags=sink_flags,
+        )
+    else:
+        ref = ref_sampler(logits.clone(), batch)
+    torch.accelerator.synchronize()
+
+    assert torch.equal(out.num_sampled, ref.num_sampled)
+    assert torch.equal(out.num_rejected, ref.num_rejected)
+    tokens = out.sampled_token_ids.view(4, -1)
+    expected = ref.sampled_token_ids.view(4, -1)
+    for req, n in enumerate(ref.num_sampled.tolist()):
+        assert torch.equal(tokens[req, :n], expected[req, :n]), slots[req]
+    assert torch.equal(out.sink_alternates.tokens, ref.sink_alternates.tokens)
+
+
 @_SM12X
 @pytest.mark.parametrize("use_dead_cut", [False, True])
 def test_single_collective_multirank_shard_verification_and_sampling(
