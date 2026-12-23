@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jordi Posthumus <jordi.posthumus@gmail.com>
+Date: Mon, 21 Dec 2026 10:27:42 -0400
+Subject: [PATCH 6/7] Honor SPARKNET_ROCE_TIMEOUT_MS in DirectMesh and vLLM
+ adapter
+
+Upstream base: 6838c9b796f3ad38044fdf71eb7baf6b8021b04f (v0.9.4) + 0001..0005
+Rationale:
+DirectMesh.__init__ defaulted timeout_ms to 10_000 and SparknetOneShotAllReduce
+constructed DirectMesh without passing self._runtime.timeout_ms, causing >10 s
+mixed-NVMe startup weight-load skew to fail before SPARKNET_ROCE_TIMEOUT_MS
+(60,000 ms). Default DirectMesh timeout_ms from SPARKNET_ROCE_TIMEOUT_MS and
+forward self._runtime.timeout_ms from SparknetOneShotAllReduce.
+Quality: 0-ULP bit-exact; startup/collective timeout alignment only.
+Tests: tests/test_direct_mesh.py (114/114).
+Upstream status: dgx-spark-networking#15.
+---
+ sparknet/integration/vllm/roce_all_reduce.py |  1 +
+ sparknet/oneshot/mesh.py                     | 15 +++++++++++++--
+ tests/test_direct_mesh.py                    | 18 ++++++++++++++++++
+ 3 files changed, 32 insertions(+), 2 deletions(-)
+
+diff --git a/sparknet/integration/vllm/roce_all_reduce.py b/sparknet/integration/vllm/roce_all_reduce.py
+index f38286f..c029e35 100644
+--- a/sparknet/integration/vllm/roce_all_reduce.py
++++ b/sparknet/integration/vllm/roce_all_reduce.py
+@@ -130,6 +130,7 @@ class SparknetOneShotAllReduce:
+                 self.direct_mesh = oneshot.DirectMesh(
+                     group=group,
+                     slab_bytes=mesh_mb * 1024 * 1024,
++                    timeout_ms=self._runtime.timeout_ms,
+                     device=device,
+                 )
+         except Exception as exc:  # noqa: BLE001 - the runtime already coordinated ranks
+diff --git a/sparknet/oneshot/mesh.py b/sparknet/oneshot/mesh.py
+index 98107f0..fdb0148 100644
+--- a/sparknet/oneshot/mesh.py
++++ b/sparknet/oneshot/mesh.py
+@@ -20,6 +20,10 @@ from torch.distributed import ProcessGroup
+ 
+ from ._proxy import _traffic_class, load as _load_proxy_library
+ from .runtime import (
++    DEFAULT_TIMEOUT_MS,
++    ENV_TIMEOUT_MS,
++    _checked_timeout_ms,
++    _env_int,
+     _gid_networks,
+     _resolve_hca_topology,
+     _subnets_from_env,
+@@ -213,6 +217,13 @@ def _load_libc() -> ctypes.CDLL | None:
+     return _LIBC
+ 
+ 
++def _resolve_mesh_timeout_ms(timeout_ms: int | None) -> int:
++    """Resolve ``DirectMesh``'s wait timeout from an explicit argument or ``SPARKNET_ROCE_TIMEOUT_MS``."""
++    if timeout_ms is None:
++        return _checked_timeout_ms(_env_int(*ENV_TIMEOUT_MS, default=DEFAULT_TIMEOUT_MS))
++    return _checked_timeout_ms(timeout_ms)
++
++
+ class DirectMesh:
+     """Zero-SM Direct-MR 4-node RoCE collective runtime on a GPU-visible UMA slab."""
+ 
+@@ -221,7 +232,7 @@ class DirectMesh:
+         group: ProcessGroup,
+         *,
+         slab_bytes: int = 256 * 1024 * 1024,
+-        timeout_ms: int = 10_000,
++        timeout_ms: int | None = None,
+         device: torch.device | None = None,
+     ) -> None:
+         self.world_size = dist.get_world_size(group)
+@@ -241,7 +252,7 @@ class DirectMesh:
+         self.usable_bytes = total_bytes - ctrl_bytes
+         self.slab_bytes = total_bytes
+         self._ctrl_off = self.usable_bytes
+-        self._timeout_ms = int(timeout_ms)
++        self._timeout_ms = _resolve_mesh_timeout_ms(timeout_ms)
+         self._mesh = None
+         self._host_ptr = ctypes.c_void_p(0)
+         self._dev_ptr = ctypes.c_uint64(0)
+diff --git a/tests/test_direct_mesh.py b/tests/test_direct_mesh.py
+index 388f58e..9d43823 100644
+--- a/tests/test_direct_mesh.py
++++ b/tests/test_direct_mesh.py
+@@ -41,6 +41,24 @@ class DirectMeshExportTest(unittest.TestCase):
+         self.assertNotIn("return recv.reshape(inp.shape)", src)
+         self.assertIn("def should_broadcast(", src)
+         self.assertIn("self.direct_mesh.broadcast_into(", src)
++        self.assertIn("timeout_ms=self._runtime.timeout_ms,", src)
++
++    @unittest.skipUnless(_HAS_TORCH, "torch not installed")
++    def test_direct_mesh_timeout_honors_sparknet_roce_timeout_ms(self) -> None:
++        import os
++        from unittest.mock import patch
++
++        from sparknet.oneshot.mesh import _resolve_mesh_timeout_ms
++
++        with patch.dict(os.environ, {}, clear=False):
++            os.environ.pop("SPARKNET_ROCE_TIMEOUT_MS", None)
++            self.assertEqual(_resolve_mesh_timeout_ms(None), 10_000)
++            self.assertEqual(_resolve_mesh_timeout_ms(25_000), 25_000)
++        with patch.dict(os.environ, {"SPARKNET_ROCE_TIMEOUT_MS": "60000"}, clear=False):
++            self.assertEqual(_resolve_mesh_timeout_ms(None), 60_000)
++            self.assertEqual(_resolve_mesh_timeout_ms(15_000), 15_000)
++        with self.assertRaises(ValueError):
++            _resolve_mesh_timeout_ms(0)
+ 
+     def test_roce_mesh_header_declares_v2_collectives_and_worker(self) -> None:
+         hdr = (
+-- 
+2.54.0 (Apple Git-157)
+
