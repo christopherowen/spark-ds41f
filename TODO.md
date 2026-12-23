@@ -1464,7 +1464,8 @@ Open levers:
   Candidate-88 r7 carries that rule. The rework
   (`experiments/2026-12-23-draft-controls-r2`, written, not run) corrects each
   request's confidences by its own record and prices a dead row at what it saves.
-  Its control is the same image with r6's cutoff. `dead_rows_tau`
+  Its arms share one image: r6's cutoff, the same with the correction, and both
+  changes. `dead_rows_tau`
   never applied: a one-stream formula lowered it at every load. The branch
   replaces it, and the ratio rule of `tp1` and `tp2-*`, with one rule. Its
   screens also measure the price of a row at one stream (0.10 to 0.16 of a step

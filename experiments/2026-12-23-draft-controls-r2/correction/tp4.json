@@ -1,0 +1,12 @@
+{
+  "notes": "The control with each request's confidences corrected: r6's cutoff, so only the correction differs from the control.",
+  "extends": {
+    "config": "experiments/2026-12-23-draft-controls-r2/control/tp4.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-23-draft-controls-r2/correction/upstreams.lock.json",
+    "environment": {
+      "DRAFT_CONTROL_CORRECTS": "1"
+    }
+  }
+}

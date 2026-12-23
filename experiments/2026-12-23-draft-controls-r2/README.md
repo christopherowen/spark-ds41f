@@ -2,7 +2,7 @@
 
 **Status: written, not built, not run on a GPU.** Base: `efa7e9a3a45` (candidate-88 r7, which ships the rule this replaces).
 
-`draft-controls-tp4-r1` failed its keep rule. The new cutoff made code 0.8 to 2.7% slower at 1 to 8 streams. This keeps the cutoff, fixes the two reasons, and measures it against a control that differs in nothing else.
+`draft-controls-tp4-r1` failed its keep rule. The new cutoff made code 0.8 to 2.7% slower at 1 to 8 streams. This corrects the confidences the cutoff reads, reprices a dead row, and measures each of the two on its own.
 
 ## What r1 measured
 
@@ -31,6 +31,8 @@ The `price` arm, with a one-stream price of 0.158 of a step, read 97.81 and 97.5
 | Price a dead draft row at the part of a row it saves | The cutoff is 0.9 of the break-even of a whole row. | same |
 | Correct each request's draft confidences with its own record | Each request keeps one correction, learned from how many of its verified drafts were accepted. It is applied to the drafter's confidences before anything reads them. | same |
 
+**The first change is small and the second does the work.** In the model below the new price alone still loses 0.6 to 1.1% on code at 1 to 8 streams. The correction alone, on r6's old cutoff, does not lose there. So the screen has an arm for it.
+
 The correction starts at zero with every request, forgets over about 50 steps, and acts only on what is left after one standard error. It is in `spec_decode/request_calibration.py`. Every rank computes it from the token counts and confidences it already budgets from. There is no setting for either change.
 
 ## What to expect
@@ -39,22 +41,32 @@ The correction starts at zero with every request, forgets over about 50 steps, a
 
 | | 1 stream | 2 | 4 | 8 | 16 | 32 |
 |---|---:|---:|---:|---:|---:|---:|
-| Code read too low, r7 | -1.0 | -1.4 | -1.1 | -1.0 | -0.2 | 0.0 |
-| Code read too low, this branch | +0.4 | +0.9 | +0.9 | +0.8 | +1.4 | +0.5 |
-| Agent text, requests differ | +0.7 | +1.1 | +1.2 | +1.3 | +1.3 | +0.7 |
-| Code beside prose | +0.2 | +1.9 | +1.4 | +1.4 | +1.7 | +1.0 |
-| Prose, requests differ | +0.7 | +1.4 | +1.5 | +1.4 | +1.1 | +0.6 |
-| Prose, read right | -0.1 | +0.4 | +0.8 | +0.7 | +0.6 | -0.1 |
+| **Code read too low** | | | | | | |
+| r7 | -1.0 | -1.4 | -1.1 | -1.0 | -0.2 | 0.0 |
+| r6's cutoff, corrected | +0.6 | +1.6 | +1.5 | +1.1 | +1.5 | +0.5 |
+| this branch | +0.4 | +0.9 | +0.9 | +0.8 | +1.4 | +0.5 |
+| **Agent text, requests differ** | | | | | | |
+| r7 | -0.1 | +0.2 | +0.3 | +0.5 | +0.5 | 0.0 |
+| r6's cutoff, corrected | +0.7 | +0.8 | +0.7 | +0.7 | +0.7 | +0.6 |
+| this branch | +0.7 | +1.1 | +1.2 | +1.3 | +1.3 | +0.7 |
+| **Prose, read right** | | | | | | |
+| r7 | +0.1 | +0.6 | +0.8 | +0.8 | +0.7 | 0.0 |
+| r6's cutoff, corrected | -0.1 | -0.1 | 0.0 | 0.0 | -0.1 | -0.1 |
+| this branch | -0.1 | +0.4 | +0.8 | +0.7 | +0.6 | -0.1 |
 
-The lowest value anywhere, with a dead row saving 0.75 to 1.25 of a row, is -0.13. **These are synthetic.** They say which rule is better and where, not what the served model gains. The host does about 35 us more work a step (measured on a laptop), and the GPU a few small operations.
+The lowest value of either new rule, with a dead row saving 0.75 to 1.25 of a row, is -0.14.
 
-Text that the confidences already fit gains nothing from the correction. So the bench's `prose` points may show no change, and the sweep, the distinct streams and the agent replay are where it should show.
+**These gains rest on assumptions, and the real ones may be smaller:**
+
+- **How much requests differ is made up.** The agent rows assume a spread of 0.7 in log-odds. If requests hardly differ, the correction gains nothing. The code rows are set to lose what r1 lost, so matching r1 there is no evidence.
+- **Real agent steps left little room.** `2026-11-17-draft-calibration-sizing` put a better predictor at about 2% on 73,149 real draft steps, and the margin feature it added already took about 1.2%. It did not try a term for each request.
+- **The correction's own time is not counted.** The host does about 27 us more a step (measured on a laptop), and the GPU one small copy and two small operations. If none of it overlaps other work, that is 0.1 to 0.2% at one stream.
 
 ## Passed, on a laptop only
 
 - The whole host test suite: 1,200 tests, 2 skipped.
 - The new and changed package tests that need no torch, with torch and vLLM stubbed.
-- The control overlay against r6's own code: within 0.02% on 144 synthetic runs.
+- The control against r6's own code: within 0.02% on 144 synthetic runs.
 - The lab's checks on all four run specs. The agent replay also needs its harness, dataset and tokenizer, which are only on the cluster.
 
 ## Not run
@@ -65,7 +77,16 @@ The image build, every package test that needs torch, and every boot. In particu
 
 Do none of this on a node while a window or a benchmark is running there, including builds and CPU-only tests. The lock already names this branch's package tree. vLLM, SparkNet, TileLang and NCCL are r7's.
 
-1. Build from the pushed commit.
+1. **First, on r1's recorded files, without a GPU or a new run.** This asks whether prompts really differ in how often a killed row was right. If it says they do not, the correction has little to work with on that text. Then expect a gain on code only, and consider putting r6's cutoff back and stopping there.
+
+   ```sh
+   python3 experiments/2026-12-23-draft-controls-r2/killed_rows.py \
+     --control results/private/determinism/draft-controls-tp4-r1/sweep-control.jsonl \
+     --cut results/private/determinism/draft-controls-tp4-r1/sweep-break-even.jsonl \
+           results/private/determinism/draft-controls-tp4-r1/sweep-break-even-again.jsonl
+   ```
+
+2. Build from the pushed commit.
 
    ```sh
    bin/spark --cluster-config experiments/2026-12-23-draft-controls-r2/tp4.json build prepare
@@ -73,8 +94,8 @@ Do none of this on a node while a window or a benchmark is running there, includ
    bin/spark --cluster-config experiments/2026-12-23-draft-controls-r2/tp4.json build image --apply
    ```
 
-2. Run the release tests (`docs/release-benchmark.md`). `test_request_calibration.py`, `test_adaptive_verification.py` and `test_dflash_dcp.py` cover the change.
-3. Gate, then speed, then the suites and the agent replay. Stop at the first that fails.
+3. Run the release tests (`docs/release-benchmark.md`). `test_request_calibration.py`, `test_adaptive_verification.py` and `test_dflash_dcp.py` cover the change.
+4. Gate, then speed, then the suites and the agent replay. Stop at the first that fails.
 
    ```sh
    bin/spark candidate queue tp4-ring experiments/2026-12-23-draft-controls-r2/gate-tp4.json --apply
@@ -83,17 +104,32 @@ Do none of this on a node while a window or a benchmark is running there, includ
    bin/spark candidate queue tp4-ring experiments/2026-12-23-draft-controls-r2/agentx-tp4.json --apply
    ```
 
-Both arms use one image. `control` puts r6's cutoff back through `control/sitecustomize.py`. On its first boot check that the engine log says `Draft cutoff: candidate-88 r6's (experiment control)`. Without that line the control is not one.
+All arms use one image, and each differs from the next in one thing:
+
+| Arm | Cutoff | Confidences |
+|---|---|---|
+| `control` | r6's | as estimated |
+| `correction` | r6's | corrected |
+| `rework` | this branch's | corrected |
+
+The first two put r6's cutoff back through `control/sitecustomize.py`. On the first boot of each, check the engine log for `Draft cutoff: candidate-88 r6's (experiment arm), requests corrected:`, with `False` for `control` and `True` for `correction`. Without that line the arm is not what it says.
 
 ## Reading it
 
-- **Keep** if no point is slower than the control by more than its interval on both boots, and the sweep, the distinct streams or the suites' paired decode is faster on both.
+An arm **wins** over another if no point is slower by more than its interval on both boots, and the sweep, the distinct streams or the suites' paired decode is faster on both.
+
+| Result | Ship |
+|---|---|
+| `correction` does not win over `control` | r6's cutoff, and drop the correction |
+| `correction` wins, `rework` does not win over it | r6's cutoff with the correction |
+| both win | this branch as it is |
+
 - **Code at 1 to 8 streams decides it.** r1 lost 0.8 to 2.7% there. A loss on both boots means the correction is not working: compare `verified_per_draft` and `accepted_per_draft` with the control's.
 - **At 32 streams compare `step_ms` mode by mode.** There are 12 samples a boot for that reason. A mean over both modes says nothing.
 - **Greedy output must be identical** between the arms, alone and in a batch.
 - **The saving of a dead row** can be read directly this time: the difference in `step_ms` over the difference in dead rows, on one text and one image. If it is outside 0.75 to 1.25 of a row, set `DEAD_ROW_SAVING` to it.
 
-**If it is rejected, r7 still needs a change,** because it ships the rule that lost. Put r6's cutoff back: `control/sitecustomize.py` has it in two lines.
+**r7 needs a change in every case,** because it ships the rule that lost. If candidate-88 cannot wait for this screen, put r6's cutoff back now. `control/sitecustomize.py` has it in two lines, and it is the rule release 1221 shipped.
 
 ## Not covered
 

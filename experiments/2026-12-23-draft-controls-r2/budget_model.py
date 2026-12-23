@@ -4,7 +4,7 @@
 usage: python3 budget_model.py [SEEDS]    (about a minute; needs numpy and this Git checkout)
 
 Runs ``AdaptiveVerificationManager.get_num_tokens`` of candidate-88 r6, of r7 and of this
-checkout, plus this experiment's control overlay, on synthetic text. Torch and vLLM are
+checkout, plus this experiment's control and correction arms, on synthetic text. Torch and vLLM are
 stubbed: the budget reads only NumPy.
 
 A step's five confidences come from a logistic normal whose mean drifts from step to step.
@@ -28,7 +28,7 @@ import numpy as np
 
 HERE = Path(__file__).resolve().parent
 PACKAGE = "packages/spark_ds41/spark_ds41/spec_decode"
-RULES = {"r6": "963466716df", "r7": "0081367d7c9", "control": None, "rework": None}
+RULES = {"r6": "963466716df", "r7": "0081367d7c9", "control": None, "correction": None, "rework": None}
 DRAFTS, STREAMS = 5, (1, 2, 4, 8, 16, 32)
 STEPS = {1: 3000, 2: 1800, 4: 1100, 8: 600, 16: 350, 32: 200}
 WARM = np.array([0.68, 0.55, 0.50, 0.48, 0.46], np.float32)
@@ -84,12 +84,12 @@ def budget_code(rule):
     if commit is None:
         load("spark_ds41.spec_decode.request_calibration", f"{PACKAGE}/request_calibration.py")
     code = load("spark_ds41.spec_decode.adaptive_verification", f"{PACKAGE}/adaptive_verification.py", commit)
-    if rule == "control":
+    if rule in ("control", "correction"):
         spec = importlib.util.spec_from_file_location("control", HERE / "control/sitecustomize.py")
         overlay = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(overlay)
         sys.meta_path.pop(0)
-        overlay.restore_r6_cutoff(code)
+        overlay.restore_r6_cutoff(code, rule == "correction")
     return code
 
 
@@ -200,15 +200,15 @@ def main():
     for case in CASES:
         print(f"\na dead row saves {case[0]} of a row, answers of {case[1]} steps")
         streams = STREAMS if case == CASES[0] else (1, 8, 32)
-        print(f"{'':32}" + "".join(f"{n:>8}" for n in streams))
+        print(f"{'':36}" + "".join(f"{n:>8}" for n in streams))
         for text in TEXTS:
-            for rule in ("control", "r7", "rework"):
+            for rule in ("control", "r7", "correction", "rework"):
                 gain = [
                     100 * (np.mean([rates[rule][case, text, n, s] / rates["r6"][case, text, n, s]
                                     for s in range(seeds)]) - 1)
                     for n in streams
                 ]
-                print(f"{text if rule == 'control' else '':24}{rule:8}" + "".join(f"{g:+8.2f}" for g in gain))
+                print(f"{text if rule == 'control' else '':24}{rule:12}" + "".join(f"{g:+8.2f}" for g in gain))
 
 
 if __name__ == "__main__":
