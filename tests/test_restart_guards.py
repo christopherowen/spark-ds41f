@@ -21,6 +21,16 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 import spark_ds41f as spark
 
+
+def setUpModule() -> None:
+    # Not ``tests.cluster_lock_fakes``: the runtime package has a ``tests`` of its own.
+    if str(ROOT / "tests") not in sys.path:
+        sys.path.append(str(ROOT / "tests"))
+    from cluster_lock_fakes import use_free_lock
+
+    use_free_lock()
+
+
 TP4 = ["--tensor-parallel-size", "4", "--max-model-len", "1048576", "--kv-cache-memory-bytes", "11274289152",
        "--nnodes", "4"]
 TP3 = ["--tensor-parallel-size", "3", "--max-model-len", "524288", "--kv-cache-memory-bytes", "3758096384",

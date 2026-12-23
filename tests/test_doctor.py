@@ -21,6 +21,15 @@ FIXTURE = "tests/fixtures/cluster.json"
 import spark_ds41f as spark
 
 
+def setUpModule() -> None:
+    # Not ``tests.cluster_lock_fakes``: the runtime package has a ``tests`` of its own.
+    if str(ROOT / "tests") not in sys.path:
+        sys.path.append(str(ROOT / "tests"))
+    from cluster_lock_fakes import use_free_lock
+
+    use_free_lock()
+
+
 class DesktopTest(unittest.TestCase):
     def test_headless_node_passes(self) -> None:
         self.assertEqual(spark.desktop_problems("dgx1", "multi-user.target\ninactive\n"), [])

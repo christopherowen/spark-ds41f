@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import contextlib
+import getpass
 import json
+import os
 import re
 import shlex
 import signal
@@ -70,6 +72,114 @@ class LastingStream:
     def flush(self) -> None:
         with contextlib.suppress(OSError, ValueError):
             self.stream.flush()
+
+
+CLUSTER_LOCK = ".spark-cluster.lock"
+LOCK_LEASE_SECONDS = 120
+LOCK_HELD = 75
+
+
+def cluster_lock_script(holder: str) -> str:
+    """Hold a node's lock while lines keep arriving on stdin. It is let go when the
+    connection closes, and when no line comes for a lease: the holder's machine may have
+    gone to sleep without closing anything."""
+    lock = f'"$HOME/{CLUSTER_LOCK}"'
+    return (
+        f"command -v flock >/dev/null && exec 9>>{lock} || exit 1\n"
+        f"flock --nonblock 9 || {{ cat {lock}; exit {LOCK_HELD}; }}\n"
+        f": >{lock}; printf '%s\\n' {shlex.quote(holder)} >&9\n"
+        "echo held\n"
+        f"while read -r -t {LOCK_LEASE_SECONDS} _; do :; done\n"
+        f": >{lock}\n"
+    )
+
+
+class ClusterLock:
+    """Holds every node of a profile for one operation that changes them.
+
+    Two starts at once, or a sync or reboot under a start, leave the nodes on different
+    engines. The lock is on the nodes, so it holds between machines, and profiles on
+    different nodes do not wait for each other. ``problems`` says which nodes could not
+    be locked, and who holds them."""
+
+    def __init__(self, nodes: dict, operation: str, *, reboots: bool = False) -> None:
+        self.nodes, self.reboots = nodes, reboots
+        self.holder = (f"{operation} by {getpass.getuser()} on {socket.gethostname()} (pid {os.getpid()}), "
+                       f"since {time.strftime('%Y-%m-%d %H:%M:%SZ', time.gmtime())}")
+        self.held: dict[str, subprocess.Popen] = {}
+        self.problems: list[str] = []
+        self.done = threading.Event()
+        self.beat = threading.Thread(target=self.keep, daemon=True)
+
+    def take(self, node: dict) -> None:
+        # A session of its own: Ctrl-C and a closed terminal reach this process, which
+        # still has to roll back under the lock.
+        process = subprocess.Popen(
+            ["ssh", *ssh_options(), ssh_target(self.nodes, node),
+             shlex.join(["bash", "-c", cluster_lock_script(self.holder)])],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, start_new_session=True,
+        )
+        first = process.stdout.readline()
+        if first == "held\n":
+            self.held[node["name"]] = process
+            return
+        rest, errors = process.communicate()
+        if process.returncode == LOCK_HELD:
+            self.problems.append(f"{node['name']}: in use: {(first + rest).strip() or 'another operation'}")
+        else:
+            detail = errors.strip() or f"exit {process.returncode}"
+            self.problems.append(f"{node['name']}: cannot take the cluster lock: {detail}")
+
+    def keep(self) -> None:
+        while not self.done.wait(LOCK_LEASE_SECONDS / 4):
+            for name, process in list(self.held.items()):
+                try:
+                    process.stdin.write("\n")
+                    process.stdin.flush()
+                except (OSError, ValueError):
+                    self.let_go(name)
+                    if self.reboots:
+                        continue
+                    print(f"WARN: {name}: lost the cluster lock; another operation can start there",
+                          file=sys.stderr, flush=True)
+
+    def let_go(self, name: str) -> None:
+        process = self.held.pop(name)
+        with contextlib.suppress(OSError, ValueError):
+            process.stdin.close()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+        process.stdout.close()
+        process.stderr.close()
+
+    def __enter__(self) -> "ClusterLock":
+        try:
+            on_nodes(self.nodes["nodes"], self.take)
+        except BaseException:
+            self.__exit__()
+            raise
+        self.beat.start()
+        return self
+
+    def __exit__(self, *_error) -> None:
+        self.done.set()
+        if self.beat.is_alive():
+            self.beat.join()
+        for name in list(self.held):
+            self.let_go(name)
+
+
+def alone(nodes: dict, operation: str, action, *, reboots: bool = False) -> int:
+    """``action()`` while no other operation changes these nodes, or 1 and the reason."""
+    with ClusterLock(nodes, operation, reboots=reboots) as lock:
+        if lock.problems:
+            for problem in lock.problems:
+                print(f"ERROR: {problem}", file=sys.stderr)
+            return 1
+        return action()
 
 
 def on_nodes(targets: list[dict], action) -> list:
@@ -645,6 +755,13 @@ def sync_image(args: argparse.Namespace, revision: str, cluster_config: str) -> 
 def command_cluster_sync(args: argparse.Namespace) -> int:
     require_named_profile(args)
     cluster, nodes, upstreams = configuration(args)
+    if not args.apply:
+        return sync_cluster(args, cluster, nodes, upstreams)
+    return alone(nodes, f"cluster sync of {args.cluster_config}",
+                 lambda: sync_cluster(args, cluster, nodes, upstreams))
+
+
+def sync_cluster(args: argparse.Namespace, cluster: dict, nodes: dict, upstreams: dict) -> int:
     _, config_relative = cluster_config_path(args)
     if args.revision:
         # A named commit or ref may be newer than this checkout's last fetch (a hash just
@@ -1371,6 +1488,13 @@ def launch_command(cluster: dict, node: dict, config_relative: str, launch_id: s
 def command_cluster_start(args: argparse.Namespace) -> int:
     require_named_profile(args)
     cluster, nodes, upstreams = configuration(args)
+    if not args.apply:
+        return start_cluster(args, cluster, nodes, upstreams)
+    return alone(nodes, f"cluster start of {args.cluster_config}",
+                 lambda: start_cluster(args, cluster, nodes, upstreams))
+
+
+def start_cluster(args: argparse.Namespace, cluster: dict, nodes: dict, upstreams: dict) -> int:
     _, config_relative = cluster_config_path(args)
     if args.apply and "shape" in cluster and "benchmark_reference" not in cluster and not args.unqualified_shape:
         raise SystemExit(
@@ -1558,6 +1682,16 @@ def command_cluster_stop(args: argparse.Namespace) -> int:
     if getattr(args, "orphaned", False) or getattr(args, "watch_orphans", False):
         from .orphan_workers import cleanup
         return cleanup(args, cluster, nodes)
+    if not args.apply:
+        return stop_cluster(args, cluster, nodes)
+    with ClusterLock(nodes, f"cluster stop of {args.cluster_config}") as lock:
+        # Stopping is the safe direction: it says who else is at work and goes ahead.
+        for problem in lock.problems:
+            print(f"WARN: {problem}; stopping anyway", file=sys.stderr)
+        return stop_cluster(args, cluster, nodes)
+
+
+def stop_cluster(args: argparse.Namespace, cluster: dict, nodes: dict) -> int:
     name = cluster["container"]["name"]
     action = "stop and remove" if args.remove else "stop"
     covered = engine_shape(expected_command(cluster, head_node(nodes)))["nodes"]
@@ -1719,6 +1853,13 @@ def wait_for_rebooted_nodes(
 def command_cluster_reboot(args: argparse.Namespace) -> int:
     require_named_profile(args)
     cluster, nodes, _ = configuration(args)
+    if not args.apply:
+        return reboot_cluster(args, cluster, nodes)
+    return alone(nodes, f"cluster reboot of {args.cluster_config}",
+                 lambda: reboot_cluster(args, cluster, nodes), reboots=True)
+
+
+def reboot_cluster(args: argparse.Namespace, cluster: dict, nodes: dict) -> int:
     _, config_relative = cluster_config_path(args)
     fan_control = fan_control_enabled(cluster)
     name = cluster["container"]["name"]

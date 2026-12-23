@@ -812,6 +812,11 @@ it is: a running container (the engine is serving, or an earlier start is still
 compiling) or a stopped one left by an earlier start or stop. Pass `--replace` to
 `cluster start` to remove it and start again.
 
+`cluster start`, `sync` and `reboot` each lock every node of their profile
+(`~/.spark-cluster.lock` there) and refuse, naming the holder, while another one
+is at work from any machine. The lock ends with the command, or two minutes after
+its machine goes silent. `cluster stop` warns about a holder and goes ahead.
+
 Stop: `bin/spark --cluster-config <profile> cluster stop --apply`, with the
 profile the engine was started from (the plan names it). It stops the exact
 containers and their memory guards and keeps the containers for inspection. It
