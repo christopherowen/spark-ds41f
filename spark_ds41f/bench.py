@@ -1213,6 +1213,38 @@ def suite_reference(args: argparse.Namespace, cluster: dict, nodes: dict, defini
     return path, None
 
 
+SUITE_CHECK_SECONDS = 5
+SUITE_HALT_SECONDS = 60  # for a halted suite to write what it has
+
+
+def wait_watched(process: subprocess.Popen, memory: MemoryWatch, halted: list[str], halt) -> int:
+    """The suite's exit code. The watch halts on a breach by itself; that it still reports has
+    to be asked, a halt from before the process existed has to be passed on, and a suite
+    started from a background shell ignores the interrupt a halt sends."""
+    if halted:
+        process.send_signal(signal.SIGINT)
+    interrupted = False
+    halted_at = None
+    while True:
+        try:
+            return process.wait(timeout=SUITE_CHECK_SECONDS)
+        except subprocess.TimeoutExpired:
+            if not halted:
+                try:
+                    memory.check()
+                except BenchAbort as error:
+                    halt(str(error))
+            elif halted_at is None:
+                halted_at = time.monotonic()
+            elif time.monotonic() - halted_at > SUITE_HALT_SECONDS:
+                process.terminate()
+        except KeyboardInterrupt:
+            if interrupted:
+                raise
+            interrupted = True
+            halt("interrupted")
+
+
 def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_name: str, config_path: Path,
                 fan_control: bool) -> int:
     """Run a Sonar suite (config/suites/<name>.json, a Sonar built-in, or a JSON file) on the
@@ -1290,6 +1322,9 @@ def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_nam
         except BenchAbort as error:
             print(f"ERROR: {error}")
             return SUITE_REFUSED
+        if halted:
+            print("ERROR: halted before the suite started")
+            return SUITE_REFUSED
         handle, metadata = tempfile.mkstemp(suffix=".json")
         with os.fdopen(handle, "w", encoding="utf-8") as stream:
             json.dump({"identity": identity}, stream)
@@ -1310,11 +1345,7 @@ def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_nam
             suite_env.pop("SPARK_BENCH_COOL", None)
         try:
             child["process"] = subprocess.Popen(argv, cwd=ROOT, env=suite_env)
-            try:
-                returncode = child["process"].wait()
-            except KeyboardInterrupt:
-                halt("interrupted")
-                returncode = child["process"].wait()
+            returncode = wait_watched(child["process"], memory, halted, halt)
         finally:
             os.unlink(metadata)
         code = SUITE_FAILED if returncode or halted else 0

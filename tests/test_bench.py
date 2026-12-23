@@ -12,10 +12,12 @@ import io
 import json
 import os
 import random
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -249,7 +251,7 @@ class ReferenceShapeTest(unittest.TestCase):
                 self.test.assertIn(str(spark.sonar.checkout()), env["PYTHONPATH"])
                 calls.append(Path(argv[argv.index("--suite") + 1]).stem)
             def poll(self): return 0
-            def wait(self): return self.code
+            def wait(self, timeout=None): return self.code
 
         Child.test = self
         spark.sonar.checkout()  # verified now: the Popen below is the suite's child only
@@ -274,6 +276,59 @@ class ReferenceShapeTest(unittest.TestCase):
                                  "oneshot-ring4")
                 conditions = json.loads((out / "conditions.json").read_text())
                 self.assertEqual((conditions["halted"], conditions["memory"]["dgx1"]["min_available_gib"]), (None, 20.0))
+
+    def run_watched(self, watch, on_interrupt=signal.SIG_DFL) -> tuple[int, str, list, dict]:
+        """A suite run under ``watch``, its child a sleep that only a signal ends in time."""
+        cluster, nodes = self.profile("config/cluster.json", "tp4-ring")
+        cluster["environment"]["VLLM_SERVER_DEV_MODE"] = "1"
+        out = Path(self.tmp.name) / "watched"
+        spark.sonar.checkout()
+        real, started = subprocess.Popen, []
+
+        def sleep(argv, cwd, env):
+            started.append(real([sys.executable, "-c", "import time; time.sleep(30)"],
+                                preexec_fn=lambda: signal.signal(signal.SIGINT, on_interrupt)))
+            return started[-1]
+
+        options = spark.parser().parse_args(["--cluster-config", "config/cluster.json", "bench", "--suite", "release",
+                                             "--compare", "none", "--output", str(out)])
+        with mock.patch.object(spark, "configuration", return_value=(cluster, nodes, {})), \
+                mock.patch.object(spark, "bench_identity", return_value={"live_problems": [], "live_warnings": []}), \
+                mock.patch.object(spark, "cool_nodes", return_value=[]), \
+                mock.patch.object(spark, "start_fan_curve", return_value=[]), \
+                mock.patch.object(spark, "stop_fan_curve", return_value=[]), \
+                mock.patch.object(spark, "SUITE_CHECK_SECONDS", 0.05), \
+                mock.patch.object(spark, "SUITE_HALT_SECONDS", 0.2), \
+                mock.patch.object(spark, "MemoryWatch", watch), \
+                mock.patch.object(spark.subprocess, "Popen", sleep), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            code = options.func(options)
+        return code, output.getvalue(), started, json.loads((out / "conditions.json").read_text())
+
+    def test_a_suite_does_not_start_after_a_breach_and_stops_when_the_watch_goes_quiet(self) -> None:
+        class Watch:
+            def __init__(self, nodes, floor, halt): self.halt = halt
+            def wait_ready(self): pass
+            def check(self): pass
+            def thermal_summary(self): return {}
+            def close(self): return {}
+
+        class Breached(Watch):
+            def wait_ready(self): self.halt("dgx2: too little memory")
+
+        class Quiet(Watch):
+            def check(self): raise spark.BenchAbort("dgx2: memory telemetry stopped reporting")
+
+        code, output, started, conditions = self.run_watched(Breached)
+        self.assertEqual((code, started, conditions["halted"]), (spark.SUITE_REFUSED, [], "dgx2: too little memory"))
+        for on_interrupt, ended_by in ((signal.SIG_DFL, signal.SIGINT), (signal.SIG_IGN, signal.SIGTERM)):
+            with self.subTest(ended_by=ended_by):
+                began = time.monotonic()
+                code, output, started, conditions = self.run_watched(Quiet, on_interrupt)
+                self.assertLess(time.monotonic() - began, 20)
+                self.assertEqual((code, conditions["halted"]),
+                                 (spark.SUITE_FAILED, "dgx2: memory telemetry stopped reporting"))
+                self.assertEqual(started[0].poll(), -ended_by)
 
     def test_default_reference_of_another_shape_is_refused(self) -> None:
         # Without its own reference the TP4 profile falls back to the baseline's
