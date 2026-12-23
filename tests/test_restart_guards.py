@@ -403,6 +403,95 @@ class SyncProfileTest(unittest.TestCase):
 
 
 
+def answer(code: int = 0, stdout: str = "", stderr: str = "") -> subprocess.CompletedProcess:
+    return subprocess.CompletedProcess([], code, stdout=stdout, stderr=stderr)
+
+
+LOST = answer(255, stderr="Connection timed out")
+
+
+class LostConnectionTest(unittest.TestCase):
+    """A node that does not answer is unknown: not stopped, not unguarded, not a reason to hang."""
+
+    CLUSTER = {"container": {"name": "c"}, "host": {}, "deployment": {
+        "path": "/r", "ready_url": "http://h/health", "ready_timeout_seconds": 600}}
+    NODES = {"ssh_user": "u", "nodes": NODES3["nodes"][:2]}
+
+    def wait(self, replies) -> str:
+        """Run wait_for_api with replies(node, argv, round) and a clock that only sleeps advance."""
+        clock = [0.0]
+
+        def run_ssh(_nodes, node, *argv, timeout=None):
+            self.assertIsNotNone(timeout)
+            reply = replies(node["name"], argv, clock[0])
+            if isinstance(reply, Exception):
+                raise reply
+            return reply
+
+        def sleep(seconds):
+            clock[0] += seconds
+
+        out = io.StringIO()
+        with mock.patch.object(spark, "run_ssh", side_effect=run_ssh), \
+                mock.patch.object(spark.time, "sleep", sleep), \
+                mock.patch.object(spark.time, "monotonic", lambda: clock[0]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            spark.wait_for_api(self.CLUSTER, self.NODES)
+        return out.getvalue()
+
+    @staticmethod
+    def healthy(argv) -> subprocess.CompletedProcess:
+        return answer(stdout="true exit=0 oom=false") if argv[:2] == ("docker", "inspect") else answer()
+
+    def test_calls_end_when_the_node_is_gone(self) -> None:
+        options = spark.ssh_options()
+        self.assertIn("ServerAliveInterval=15", options)
+        self.assertIn("ServerAliveCountMax=4", options)
+
+    def test_a_probe_without_an_answer_reads_as_unreachable(self) -> None:
+        with mock.patch.object(spark, "run_ssh", side_effect=subprocess.TimeoutExpired("ssh", 60)):
+            result = spark.run_probe(self.NODES, self.NODES["nodes"][0], "docker", "inspect", "c")
+        self.assertEqual((result.returncode, result.stderr), (255, "no answer within 60s"))
+
+    def test_a_lost_guard_check_does_not_end_a_start(self) -> None:
+        def replies(node, argv, now):
+            return LOST if node == "dgx2" and argv[0] == "systemctl" and now < 30 else self.healthy(argv)
+
+        out = self.wait(replies)
+        self.assertEqual(out.count("dgx2 temporarily unreachable"), 1)
+        self.assertIn("dgx2: control path recovered after 30s", out)
+        self.assertIn("API ready", out)
+
+    def test_a_hung_docker_does_not_end_a_start(self) -> None:
+        def replies(node, argv, now):
+            if node == "dgx2" and argv[:2] == ("docker", "inspect") and now < 30:
+                return subprocess.TimeoutExpired("ssh", 60)
+            return self.healthy(argv)
+
+        self.assertIn("dgx2 temporarily unreachable during startup (no answer within 60s)", self.wait(replies))
+
+    def test_an_inactive_guard_still_ends_a_start(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "dgx2: startup memguard is no longer active"):
+            self.wait(lambda node, argv, now: answer(3) if node == "dgx2" and argv[0] == "systemctl"
+                      else self.healthy(argv))
+
+    def arm(self, replies: list) -> tuple[int, str]:
+        cluster = {**self.CLUSTER, "host": {"memguard_gib": 2, "memguard_interval_seconds": 1}}
+        out = io.StringIO()
+        with mock.patch.object(spark, "run_ssh", side_effect=replies) as ssh, \
+                mock.patch.object(spark.time, "sleep"), contextlib.redirect_stdout(out):
+            try:
+                spark.start_memguard(cluster, self.NODES, self.NODES["nodes"][1], "steady")
+            except RuntimeError as error:
+                return ssh.call_count, str(error)
+        return ssh.call_count, out.getvalue()
+
+    def test_arming_repeats_after_a_lost_connection_only(self) -> None:
+        self.assertEqual(self.arm([LOST, LOST, answer(stdout="armed")]), (3, "dgx2: armed\n"))
+        self.assertEqual(self.arm([LOST] * 3), (3, "dgx2: cannot arm steady memguard: Connection timed out"))
+        self.assertEqual(self.arm([answer(1, stderr="no")]), (1, "dgx2: cannot arm steady memguard: no"))
+
+
 class UnqualifiedShapeTest(unittest.TestCase):
     """A recipe shape starts in production only once a release benchmark qualifies its image."""
 

@@ -704,9 +704,18 @@ def stop_memguard(cluster: dict, nodes: dict, node: dict) -> subprocess.Complete
     return run_ssh(nodes, node, "sudo", "-n", "systemctl", "stop", unit)
 
 
+class NodeUnreachable(RuntimeError):
+    """A node did not answer, so what runs on it is unknown."""
+
+
 def memguard_is_active(cluster: dict, nodes: dict, node: dict) -> bool:
+    """Raises NodeUnreachable when the node does not answer: that is not an inactive guard."""
     unit = f"{cluster['container']['name']}-memguard.service"
-    result = run_ssh(nodes, node, "systemctl", "is-active", "--quiet", unit)
+    result = run_probe(nodes, node, "systemctl", "is-active", "--quiet", unit)
+    if result.returncode == 255:
+        raise NodeUnreachable(
+            f"{node['name']}: cannot tell whether its memguard is active: {result.stderr.strip() or 'SSH failed'}"
+        )
     return result.returncode == 0
 
 
@@ -716,7 +725,7 @@ MEMORY_RECOVERY_TIMEOUT_SECONDS = 180
 
 
 def available_gib(nodes: dict, node: dict) -> float:
-    result = run_ssh(nodes, node, "awk", "/^MemAvailable:/{print $2}", "/proc/meminfo")
+    result = run_probe(nodes, node, "awk", "/^MemAvailable:/{print $2}", "/proc/meminfo")
     try:
         return int(result.stdout.strip()) / 1048576
     except ValueError:
@@ -845,12 +854,12 @@ def startup_progress(nodes: dict, head: dict, name: str, elapsed: int) -> str:
     """One line for a start that is still running: the time so far, optional live host
     MemAvailable (so silent NVMe slot packing shows live progress), and the head rank's
     latest log line, so a long kernel compilation does not read as a hang."""
-    logs = run_ssh(nodes, head, "docker", "logs", "--tail", "1", name)
+    logs = run_probe(nodes, head, "docker", "logs", "--tail", "1", name)
     lines = (logs.stdout or logs.stderr).strip().splitlines()
     latest = lines[-1].strip()[:160] if lines else "no log line yet"
     mem_note = ""
     if nodes.get("nodes"):
-        mem = run_ssh(nodes, head, "awk", "/^MemAvailable:/{printf \"%.1f GiB\", $2/1048576}", "/proc/meminfo")
+        mem = run_probe(nodes, head, "awk", "/^MemAvailable:/{printf \"%.1f GiB\", $2/1048576}", "/proc/meminfo")
         if mem.returncode == 0 and mem.stdout.strip():
             mem_note = f" (MemAvailable {mem.stdout.strip()})"
     return f"still starting after {elapsed // 60}m{elapsed % 60:02d}s; {head['name']}{mem_note}: {latest}"
@@ -863,6 +872,17 @@ def wait_for_api(cluster: dict, nodes: dict) -> None:
     timeout = int(cluster["deployment"]["ready_timeout_seconds"])
     deadline = time.monotonic() + timeout
     unreachable_since: dict[str, float] = {}
+
+    def unreachable(node: dict, detail: str) -> None:
+        if node["name"] not in unreachable_since:
+            unreachable_since[node["name"]] = time.monotonic()
+            print(
+                f"WARN: {node['name']} temporarily unreachable during "
+                f"startup ({detail}); waiting for an inspectable state",
+                file=sys.stderr,
+                flush=True,
+            )
+
     print(
         f"waiting up to {timeout}s for {head['name']} API readiness. A first start compiles "
         "every kernel into the JIT cache and can take 45 minutes; later starts take about "
@@ -878,7 +898,7 @@ def wait_for_api(cluster: dict, nodes: dict) -> None:
             print(startup_progress(nodes, head, name, int(time.monotonic() - started)), flush=True)
         unavailable = False
         for node in nodes["nodes"]:
-            state = run_ssh(
+            state = run_probe(
                 nodes,
                 node,
                 "docker",
@@ -889,22 +909,8 @@ def wait_for_api(cluster: dict, nodes: dict) -> None:
             )
             if state.returncode:
                 unavailable = True
-                if node["name"] not in unreachable_since:
-                    unreachable_since[node["name"]] = time.monotonic()
-                    detail = state.stderr.strip() or "SSH unavailable"
-                    print(
-                        f"WARN: {node['name']} temporarily unreachable during "
-                        f"startup ({detail}); waiting for an inspectable state",
-                        file=sys.stderr,
-                        flush=True,
-                    )
+                unreachable(node, state.stderr.strip() or "SSH unavailable")
                 continue
-            if node["name"] in unreachable_since:
-                elapsed = int(time.monotonic() - unreachable_since.pop(node["name"]))
-                print(
-                    f"{node['name']}: control path recovered after {elapsed}s",
-                    flush=True,
-                )
             if not state.stdout.startswith("true "):
                 state_detail = state.stdout.strip() or state.stderr.strip() or "absent"
                 raise RuntimeError(
@@ -912,15 +918,27 @@ def wait_for_api(cluster: dict, nodes: dict) -> None:
                     f"after {int(time.monotonic() - started)}s ({state_detail}). "
                     "Check the rank report and the spark-memguard journal."
                 )
-            if not memguard_is_active(cluster, nodes, node):
+            try:
+                guarded = memguard_is_active(cluster, nodes, node)
+            except NodeUnreachable as error:
+                unavailable = True
+                unreachable(node, str(error))
+                continue
+            if not guarded:
                 raise RuntimeError(
                     f"{node['name']}: startup memguard is no longer active; "
                     "refusing to continue an unguarded launch"
                 )
+            if node["name"] in unreachable_since:
+                elapsed = int(time.monotonic() - unreachable_since.pop(node["name"]))
+                print(
+                    f"{node['name']}: control path recovered after {elapsed}s",
+                    flush=True,
+                )
         if unavailable:
             time.sleep(10)
             continue
-        result = run_ssh(
+        result = run_probe(
             nodes,
             head,
             "curl",
@@ -936,8 +954,8 @@ def wait_for_api(cluster: dict, nodes: dict) -> None:
             return
         last_curl = result.returncode
         time.sleep(1)
-    unreachable = ", ".join(sorted(unreachable_since))
-    suffix = f"; unreachable nodes: {unreachable}" if unreachable else ""
+    names = ", ".join(sorted(unreachable_since))
+    suffix = f"; unreachable nodes: {names}" if names else ""
     probe = "no API probe completed" if last_curl is None else f"last curl exit={last_curl}"
     raise RuntimeError(
         f"{head['name']} rank={head['rank']}: API did not become ready within "
@@ -963,6 +981,10 @@ def memguard_settings(cluster: dict, phase: str, mode: str = "running") -> list[
     return [cluster["container"]["name"], phase, *(str(value) for value in values), mode, str(warn_gib)]
 
 
+GUARD_ATTEMPTS = 3
+GUARD_RETRY_SECONDS = 5
+
+
 def start_memguard(
     cluster: dict,
     nodes: dict,
@@ -973,7 +995,13 @@ def start_memguard(
 ) -> None:
     script = f"{repository_path(cluster)}/scripts/memguard-start.sh"
     arguments = [script, *memguard_settings(cluster, phase, "prelaunch" if prelaunch else "running")]
-    result = run_ssh(nodes, node, *arguments)
+    # The script replaces a guard that is already there, so a dropped connection is safe to
+    # repeat. Failing at the first one would roll back an engine that is ready to serve.
+    for attempt in range(1, GUARD_ATTEMPTS + 1):
+        result = run_probe(nodes, node, *arguments)
+        if result.returncode != 255 or attempt == GUARD_ATTEMPTS:
+            break
+        time.sleep(GUARD_RETRY_SECONDS)
     if result.returncode:
         detail = result.stderr.strip() or result.stdout.strip()
         raise RuntimeError(
@@ -1115,7 +1143,7 @@ def live_engine(cluster: dict, nodes: dict) -> dict | None:
 
     Raises RuntimeError when the head node cannot be reached."""
     head = head_node(nodes)
-    result = run_ssh(nodes, head, "docker", "inspect", cluster["container"]["name"])
+    result = run_probe(nodes, head, "docker", "inspect", cluster["container"]["name"])
     if result.returncode == 255:
         raise RuntimeError(f"cannot reach {head['name']} to inspect the live engine: {result.stderr.strip()}")
     if result.returncode and "permission denied" in result.stderr.lower() and "docker.sock" in result.stderr:
@@ -1541,7 +1569,7 @@ def wait_for_rebooted_nodes(
     while pending:
         still: list[dict] = []
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(pending)) as pool:
-            results = list(pool.map(lambda node: run_ssh(nodes, node, "sh", "-c", probe), pending))
+            results = list(pool.map(lambda node: run_probe(nodes, node, "sh", "-c", probe), pending))
         for node, result in zip(pending, results):
             new_id = result.stdout.strip() if result.returncode == 0 else ""
             if new_id and new_id != previous_boot_ids[node["name"]]:

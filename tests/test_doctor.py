@@ -1261,7 +1261,7 @@ class MemoryRecoveryTest(unittest.TestCase):
 
         clock = [0.0]
 
-        def run_ssh(_nodes, node, *command):
+        def run_ssh(_nodes, node, *command, timeout=None):
             kib = int(readings[node["name"]].pop(0) * 1048576)
             return subprocess.CompletedProcess(command, 0, stdout=f"{kib}\n", stderr="")
 

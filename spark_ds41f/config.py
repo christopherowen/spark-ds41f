@@ -375,11 +375,15 @@ def ssh_options() -> list[str]:
 
     A fresh connection between the Sparks takes about 0.3 s and a
     multiplexed call about 6 ms; a cluster start makes dozens of calls.
+    The keepalives end a call within a minute of its node losing power or its link:
+    without them ssh waits on the dead connection for good.
     """
     SSH_CONTROL_DIR.mkdir(mode=0o700, exist_ok=True)
     return [
         "-o", "BatchMode=yes",
         "-o", "ConnectTimeout=10",
+        "-o", "ServerAliveInterval=15",
+        "-o", "ServerAliveCountMax=4",
         "-o", "ControlMaster=auto",
         "-o", f"ControlPath={SSH_CONTROL_DIR}/%C",
         "-o", "ControlPersist=120",
@@ -400,6 +404,20 @@ def run_ssh(nodes: dict, node: dict, *command: str, timeout: float | None = None
         stderr=subprocess.PIPE,
         check=False,
     )
+
+
+PROBE_TIMEOUT_SECONDS = 60
+
+
+def run_probe(nodes: dict, node: dict, *command: str,
+              timeout: float = PROBE_TIMEOUT_SECONDS) -> subprocess.CompletedProcess[str]:
+    """``run_ssh`` for a question that a healthy node answers at once. No answer in time
+    counts as an unreachable node (exit 255, ssh's own), so a hung Docker daemon cannot
+    hold the caller."""
+    try:
+        return run_ssh(nodes, node, *command, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(command, 255, "", f"no answer within {timeout:g}s")
 
 
 def remote_shell(nodes: dict, node: dict, script: str) -> subprocess.CompletedProcess[str]:
