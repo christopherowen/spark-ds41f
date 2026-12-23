@@ -1340,7 +1340,10 @@ class DeepseekV4MoE(nn.Module):
             _se._stream = _shared_experts_high_priority_stream(_se_stream.device)
         self.n_local_physical_experts = self.experts.routed_experts.local_num_experts
         self.n_local_experts = self.n_local_physical_experts
-        from spark_ds41.model.placement import resolve_moe_shard_rank
+        from spark_ds41.model.placement import (
+            last_shard_is_empty,
+            resolve_moe_shard_rank,
+        )
 
         layer_match = re.search(r"layers\.(\d+)", prefix)
         self.layer_id = int(layer_match.group(1)) if layer_match is not None else -1
@@ -1402,6 +1405,16 @@ class DeepseekV4MoE(nn.Module):
         ):
             object.__setattr__(
                 self.experts.routed_experts, "_real_intermediate_size", real_per_rank
+            )
+        # Every rank learns this, not only the empty one: see TileLangExperts.
+        if (
+            self.tp_size > 1
+            and not self.use_sequence_parallel
+            and last_shard_is_empty(orig_moe_inter, padded_per_rank, self.tp_size)
+            and getattr(self.experts, "routed_experts", None) is not None
+        ):
+            object.__setattr__(
+                self.experts.routed_experts, "_some_rank_has_no_experts", True
             )
 
     def forward(

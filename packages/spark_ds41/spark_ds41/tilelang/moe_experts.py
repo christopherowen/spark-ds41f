@@ -235,6 +235,11 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
     _direct_roce_handle = None
     _direct_roce_fired: bool = False
     _is_zero_shard: bool = False
+    # Whether some rank holds no part of this layer's experts (one of the seven on
+    # TP7). It takes part in the sequence-parallel exchange with zeros, slice by slice,
+    # and cannot run the banded one; the others must then not run it either, or the
+    # ranks wait for different collectives.
+    _some_rank_has_no_experts: bool = False
     _slot_cache = None
     _next_lookahead = None
 
@@ -259,6 +264,9 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
         moe = _kernels()
         w13, w2 = layer.w13_weight, layer.w2_weight  # [E, 2I, H/2], [E, H, I/2]
         slot_cfg = getattr(layer, "slot_cache_config", None)
+        self._some_rank_has_no_experts = bool(
+            getattr(layer, "_some_rank_has_no_experts", False)
+        )
         real_inter = getattr(layer, "_real_intermediate_size", None)
         padded_inter = int(w2.shape[2] * 2)
         if real_inter is not None and 0 <= int(real_inter) < padded_inter:
@@ -824,7 +832,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
             separate = bool(getattr(self, "separate_shared_reduce", False))
             use_banded = False
             bands = _kernels().default_moe_bands(int(output.shape[-1]))
-            if self.defer_combine:
+            if self.defer_combine and not self._some_rank_has_no_experts:
                 from spark_ds41.model import sp_prefill
 
                 from spark_ds41.tilelang.moe import DECODE_1BIT_MAX_ROWS

@@ -30,6 +30,12 @@ def is_balanced_placement_enabled() -> bool:
     return True
 
 
+def last_shard_is_empty(original: int, padded_per_shard: int, tp_size: int) -> bool:
+    """Whether padding ``original`` columns to ``tp_size`` equal shards leaves the last
+    shard with padding only. Every rank can answer it alone, whichever shard it holds."""
+    return (tp_size - 1) * padded_per_shard >= original
+
+
 def _assign_layer(
     tp_size: int,
     shard_costs: tuple[float, ...],
