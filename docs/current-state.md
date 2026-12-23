@@ -490,9 +490,10 @@ image in `messages`—including images resent in conversation history—against 
 decoded-media budget before prefix-cache lookup. Upstream vLLM's 715,827,880-byte (~682.7 MiB)
 default rejects multi-turn desktop screenshot histories around 25-35 images, well below the
 67-image `--limit-mm-per-prompt` default. Setting `2684354560` (2.5 GiB) accommodates a full
-67-image screenshot history while keeping worst-case single-request RGB decode memory below
-`tp3`'s 3 GiB steady memory guard; sites may override
-`set.environment.VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES` in `config/site.json`.
+67-image screenshot history up to 10 MP per frame (for example 3024x1964 Retina captures)
+while keeping worst-case single-request RGB decode memory below `tp3`'s 3 GiB steady memory
+guard; sites may override `set.environment.VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES` in
+`config/site.json`.
 
 Externally reported, not qualified here: a three-node TP3 site with the limit removed (r6
 image, 524,288-token context, eight sequences) completed a chat-history request with 13
