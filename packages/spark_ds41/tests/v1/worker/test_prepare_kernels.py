@@ -200,7 +200,7 @@ def test_sink_declares_ranks_for_dense_alternate_rows(monkeypatch):
     )
     vocab, padded = 129280, 129408
     SinkSampler.register_warmups(
-        SimpleNamespace(num_alternates=4, rejection=True),
+        SimpleNamespace(num_alternates=4),
         logits=((torch.bfloat16, padded),),
         processed_logits_strides=(vocab, padded),
         sampled_widths=(1, 6),

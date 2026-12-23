@@ -38,8 +38,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 DEVICE = torch.device("cuda")
-REJECTION = SinkConfig(column=2455, threshold=85000.0, rejection=True, max_retries=3)
-DETECTOR = SinkConfig(column=2455, threshold=85000.0, rejection=False, max_retries=3)
+REJECTION = SinkConfig(column=2455, threshold=85000.0, max_retries=3)
 SUNK_VALUE = 108544.0
 CLEAN_VALUE = 190.0
 
@@ -180,7 +179,6 @@ def test_secondary_bos_cosine_gate_matches_torch_reference(dead: bool, dtype):
     cfg = SinkConfig(
         column=2455,
         threshold=70000.0,
-        rejection=True,
         max_retries=3,
         low_threshold=40000.0,
         bos_cos_threshold=0.75,
@@ -644,16 +642,14 @@ def _apply(
     total_len = torch.full((8,), 40, dtype=torch.int32, device=DEVICE)
     bin_counts = torch.zeros((8, 64), dtype=torch.int32, device=DEVICE)
     bin_counts[:, :] = 1
-    alternates = None
-    if sink.rejection:
-        new = torch.tensor(case.new_alternates, dtype=torch.int64, device=DEVICE)
-        alternates = SinkAlternates(
-            new,
-            torch.full(new.shape, -9.0, device=DEVICE) if logprobs else None,
-            torch.full(new.shape, 9, dtype=torch.int64, device=DEVICE)
-            if logprobs
-            else None,
-        )
+    new = torch.tensor(case.new_alternates, dtype=torch.int64, device=DEVICE)
+    alternates = SinkAlternates(
+        new,
+        torch.full(new.shape, -9.0, device=DEVICE) if logprobs else None,
+        torch.full(new.shape, 9, dtype=torch.int64, device=DEVICE)
+        if logprobs
+        else None,
+    )
     out = sink.apply(
         sampled,
         num_sampled,
@@ -781,35 +777,11 @@ def test_policy_drafter_cut_prompt_row_and_prefill_chunk():
     assert sink.alternates[6].tolist() != [7, 8, 9]
 
 
-def test_detector_only_counts_and_changes_nothing():
-    sink = _sink(DETECTOR)
-    case = PolicyCase(
-        sampled=[[31, 32], [41]],
-        num_sampled=[2, 1],
-        rows=[3, 1],
-        decoding=[1, 1],
-        flags=[1, 1, 0, 0],
-        drafts=[30, 31, 32, 40],
-        new_alternates=[],
-    )
-    r = _apply(sink, case, values=[61000.0, 70500.4, 12.0, 30.0])
-    assert r.out.tokens is None
-    assert r.num_sampled.tolist() == [2, 1]
-    assert r.sampled[0, :2].tolist() == [31, 32]
-    assert r.total_len[4].item() == 40
-    # A sunk committed token and a sunk accepted draft, counted, with the
-    # largest flagged value for the log line; nothing flagged in request 2.
-    events = r.out.events.tolist()
-    assert events[0] == [SinkOutcome.FLAGGED, SinkRow.DRAFT_ZERO, 1, -1, 70500, 1]
-    assert events[1] == [SinkOutcome.NONE, SinkRow.DRAFT_ZERO, 0, -1, 0, -1]
-    assert sink.counts.tolist() == [1, 1, 0]
-
-
 def test_event_names_the_row_of_its_value():
     """Row 0 clean and a later drafter row flagged: the event's value is
     that row's and names it; a flagged row past the first rejected draft is
     not judged."""
-    sink = _sink(DETECTOR)
+    sink = _sink()
     case = PolicyCase(
         sampled=[[31, 32, 33], [41]],
         num_sampled=[3, 1],
@@ -817,7 +789,7 @@ def test_event_names_the_row_of_its_value():
         decoding=[1, 1],
         flags=[0, 0, 1, 0, 0, 1],
         drafts=[30, 31, 32, 40, 41, 42],
-        new_alternates=[],
+        new_alternates=[[1, 2, 3], [4, 5, 6]],
     )
     r = _apply(sink, case, values=[9.0, 40000.0, 90000.0, 7.0, 8.0, 95000.0])
     events = r.out.events.tolist()
@@ -837,7 +809,7 @@ def test_warmup_rows_are_neither_logged_nor_kept(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setattr(
         sink_module.logger, "info", lambda message, *args: lines.append(message % args)
     )
-    sink = _sink(DETECTOR)
+    sink = _sink()
     case = PolicyCase(
         sampled=[[41]],
         num_sampled=[1],
@@ -845,7 +817,7 @@ def test_warmup_rows_are_neither_logged_nor_kept(monkeypatch: pytest.MonkeyPatch
         decoding=[1],
         flags=[1],
         drafts=[0],
-        new_alternates=[],
+        new_alternates=[[4, 5, 6]],
     )
 
     def step() -> None:

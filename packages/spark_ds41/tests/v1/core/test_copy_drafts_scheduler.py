@@ -488,9 +488,12 @@ def test_remaining_max_tokens_with_sink_rejection_preserves_last_token_row(
     """With sink rejection on, the ``max_tokens``-th output token is kept as a
     draft row so the sink detector inspects its residual column, while drafts
     strictly past ``max_tokens`` are trimmed."""
-    monkeypatch.setenv("VLLM_SINK_DETECTOR_COLUMN", "2455")
-    monkeypatch.setenv("VLLM_SINK_DETECTOR_THRESHOLD", "85000")
-    monkeypatch.setenv("VLLM_SINK_REJECTION", "1")
+    from spark_ds41.sampling.sink import SinkConfig
+
+    config = SinkConfig(column=2455, threshold=85000.0)
+    monkeypatch.setattr(
+        SinkConfig, "for_model", classmethod(lambda cls, vllm_config: config)
+    )
     utils, scheduler = _scheduler(
         monkeypatch, tmp_path, copy_drafts=True, max_num_seqs=4
     )

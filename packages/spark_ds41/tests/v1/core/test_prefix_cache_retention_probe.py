@@ -347,7 +347,6 @@ def test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step(
     _free_request so the newly completed full block is hashed and cached for
     subsequent requests.
     """
-    monkeypatch.setenv("VLLM_SINK_REJECTION", "0")
     block_size = 16
     scheduler = create_scheduler(
         enable_prefix_caching=True,

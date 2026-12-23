@@ -4,7 +4,7 @@
 (the policy: spark_ds41.sampling.sink).
 
 Each step the detector flags the sampled rows whose watched residual column is
-sunk. With rejection on, a flagged row 0 rejects draft zero and takes the next
+sunk. A flagged row 0 rejects draft zero and takes the next
 alternate of the draw that produced it: the same scores (the logits, plus the
 same Gumbel noise for random rows) in descending order after the sampled token,
 i.e. sampling without replacement. A flagged drafter row cuts the verification:
@@ -108,7 +108,6 @@ class SinkSampler:
                 f"size {hidden_size}"
             )
         self.config = config
-        self.rejection = config.rejection
         self.max_num_reqs = max_num_reqs
         self.hidden_size = hidden_size
         self.vocab_size = vocab_size
@@ -119,7 +118,7 @@ class SinkSampler:
         # Candidates per block (or per rank): the sampled token and the
         # alternates after it.
         self.num_candidates = self.num_alternates + 1
-        num_state = max(self.num_alternates, 1)
+        num_state = self.num_alternates
         self.alternates = torch.full(
             (max_num_reqs, num_state), -1, dtype=torch.int64, device=device
         )
@@ -170,20 +169,17 @@ class SinkSampler:
             device=device,
         )
         self._tokens_rings: dict[int, torch.Tensor] = {}
-        if self.rejection:
-            for cols in dict.fromkeys((2, max(num_speculative_steps, 1) + 2)):
-                self._tokens_rings[cols] = torch.empty(
-                    (self._ring_size, max(1, max_num_reqs), cols),
-                    dtype=torch.int64,
-                    device=device,
-                )
-            self._num_tokens_ring: torch.Tensor | None = torch.empty(
-                (self._ring_size, max(1, max_num_reqs)),
-                dtype=torch.int32,
+        for cols in dict.fromkeys((2, max(num_speculative_steps, 1) + 2)):
+            self._tokens_rings[cols] = torch.empty(
+                (self._ring_size, max(1, max_num_reqs), cols),
+                dtype=torch.int64,
                 device=device,
             )
-        else:
-            self._num_tokens_ring = None
+        self._num_tokens_ring = torch.empty(
+            (self._ring_size, max(1, max_num_reqs)),
+            dtype=torch.int32,
+            device=device,
+        )
 
     def flags(
         self,
@@ -559,7 +555,7 @@ class SinkSampler:
         decoding: torch.Tensor,
         flags: torch.Tensor,
         drafts: torch.Tensor,
-        alternates: SinkAlternates | None,
+        alternates: SinkAlternates,
         total_len: torch.Tensor,
         bin_counts: torch.Tensor,
         values: torch.Tensor | None = None,
@@ -570,7 +566,7 @@ class SinkSampler:
         runaway_threshold: float = 1.0e8,
     ) -> SinkStepOutput:
         """The draft-zero policy, the alternates' bookkeeping and the step's
-        events. With rejection on, updates ``sampled``, ``num_sampled`` and
+        events. Updates ``sampled``, ``num_sampled`` and
         ``num_rejected`` in place for the requests whose draft zero it
         rejects, and takes draft zero out of their request state."""
         num_reqs, sampled_width = sampled.shape
@@ -581,7 +577,7 @@ class SinkSampler:
         use_ring = (
             sampled.device == self.device
             and num_reqs <= self._events_ring.shape[1]
-            and (not self.rejection or sampled_width + 1 <= 64)
+            and sampled_width + 1 <= 64
         )
         if use_ring:
             slot = (self._apply_ring_idx + 1) % self._ring_size
@@ -592,38 +588,36 @@ class SinkSampler:
             events = torch.empty(
                 (num_reqs, NUM_SINK_EVENT_FIELDS), dtype=torch.int32, device=self.device
             )
-        logprobs = alternates is not None and alternates.logprobs is not None
+        logprobs = alternates.logprobs is not None
         out = SinkStepOutput(events)
-        if self.rejection:
-            assert alternates is not None
-            if use_ring and self._num_tokens_ring is not None:
-                cols = sampled_width + 1
-                tok_ring = self._tokens_rings.get(cols)
-                if tok_ring is None:
-                    tok_ring = torch.empty(
-                        (self._ring_size, self._events_ring.shape[1], cols),
-                        dtype=torch.int64,
-                        device=self.device,
-                    )
-                    self._tokens_rings[cols] = tok_ring
-                out.tokens = tok_ring[slot, :num_reqs]
-                out.num_tokens = self._num_tokens_ring[slot, :num_reqs]
-            else:
-                out.tokens = torch.empty(
-                    (num_reqs, sampled_width + 1), dtype=torch.int64, device=self.device
+        if use_ring:
+            cols = sampled_width + 1
+            tok_ring = self._tokens_rings.get(cols)
+            if tok_ring is None:
+                tok_ring = torch.empty(
+                    (self._ring_size, self._events_ring.shape[1], cols),
+                    dtype=torch.int64,
+                    device=self.device,
                 )
-                out.num_tokens = torch.empty(
-                    num_reqs, dtype=torch.int32, device=self.device
-                )
-            if logprobs:
-                # The policy writes every request's: 0 where nothing was recovered.
-                out.recovered_logprobs = torch.empty(
-                    num_reqs, dtype=torch.float32, device=self.device
-                )
-                out.recovered_ranks = torch.empty(
-                    num_reqs, dtype=torch.int64, device=self.device
-                )
-        new_tokens = alternates.tokens if alternates is not None else self.alternates
+                self._tokens_rings[cols] = tok_ring
+            out.tokens = tok_ring[slot, :num_reqs]
+            out.num_tokens = self._num_tokens_ring[slot, :num_reqs]
+        else:
+            out.tokens = torch.empty(
+                (num_reqs, sampled_width + 1), dtype=torch.int64, device=self.device
+            )
+            out.num_tokens = torch.empty(
+                num_reqs, dtype=torch.int32, device=self.device
+            )
+        if logprobs:
+            # The policy writes every request's: 0 where nothing was recovered.
+            out.recovered_logprobs = torch.empty(
+                num_reqs, dtype=torch.float32, device=self.device
+            )
+            out.recovered_ranks = torch.empty(
+                num_reqs, dtype=torch.int64, device=self.device
+            )
+        new_tokens = alternates.tokens
         from spark_ds41.sampling import tilelang_sampling
 
         if sample_hidden_states is not None:
@@ -631,8 +625,8 @@ class SinkSampler:
                 sampled,
                 num_sampled,
                 num_rejected,
-                out.tokens if out.tokens is not None else sampled,
-                out.num_tokens if out.num_tokens is not None else num_sampled,
+                out.tokens,
+                out.num_tokens,
                 events,
                 out.recovered_logprobs if logprobs else self.alternate_logprobs,
                 out.recovered_ranks if logprobs else self.alternate_ranks,
@@ -653,7 +647,6 @@ class SinkSampler:
                 bin_counts,
                 self.counts,
                 self.num_alternates,
-                self.rejection,
                 logprobs,
                 NUM_SINK_EVENT_FIELDS,
                 sample_hidden_states,
@@ -666,8 +659,8 @@ class SinkSampler:
             sampled,
             num_sampled,
             num_rejected,
-            out.tokens if out.tokens is not None else sampled,
-            out.num_tokens if out.num_tokens is not None else num_sampled,
+            out.tokens,
+            out.num_tokens,
             events,
             out.recovered_logprobs if logprobs else self.alternate_logprobs,
             out.recovered_ranks if logprobs else self.alternate_ranks,
@@ -688,7 +681,6 @@ class SinkSampler:
             bin_counts,
             self.counts,
             self.num_alternates,
-            self.rejection,
             logprobs,
             NUM_SINK_EVENT_FIELDS,
         )
@@ -769,14 +761,13 @@ class SinkSampler:
         # their rows, vocab_size apart whatever the logits' (padded) row stride.
         dense = [(dtype, vocab_size) for dtype in dict.fromkeys(logits_dtypes)]
         register_ranks(dense, vocab_size)
-        if self.rejection and not logits_mode:
+        if not logits_mode:
             register_log_softmax(dense)
         tilelang_sampling.declare(
             lambda: tilelang_sampling.sink_calls(
                 logits_dtypes=logits_dtypes,
                 sampled_widths=sampled_widths,
                 num_alternates=self.num_alternates,
-                rejection=self.rejection,
                 num_event_fields=NUM_SINK_EVENT_FIELDS,
                 logits_mode=logits_mode,
                 logits_strides=logits_strides,

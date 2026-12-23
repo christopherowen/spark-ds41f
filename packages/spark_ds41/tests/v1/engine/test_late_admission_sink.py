@@ -42,10 +42,12 @@ pytestmark = pytest.mark.cpu_test
 @pytest.fixture(autouse=True)
 def sink_rejection_env(monkeypatch: pytest.MonkeyPatch) -> None:
     # As in the sink tests: the test model has no entry in SINK_CHANNELS.
-    monkeypatch.setenv("VLLM_SINK_DETECTOR_COLUMN", "2455")
-    monkeypatch.setenv("VLLM_SINK_DETECTOR_THRESHOLD", "85000")
-    monkeypatch.setenv("VLLM_SINK_REJECTION", "1")
-    monkeypatch.setenv("VLLM_SINK_REJECTION_MAX_RETRIES", "3")
+    from spark_ds41.sampling.sink import SinkConfig
+
+    config = SinkConfig(column=2455, threshold=85000.0)
+    monkeypatch.setattr(
+        SinkConfig, "for_model", classmethod(lambda cls, vllm_config: config)
+    )
 
 
 class ScriptedExecutor:

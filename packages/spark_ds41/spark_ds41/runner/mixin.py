@@ -1927,7 +1927,7 @@ class SparkModelRunnerMixin:
             sink_obj = getattr(self, "sink", None)
             greedy_num_alts = (
                 int(sink_obj.num_alternates)
-                if sink_obj is not None and getattr(sink_obj, "rejection", False)
+                if sink_obj is not None
                 else 0
             )
             greedy_step_widths = tuple(
@@ -1965,7 +1965,7 @@ class SparkModelRunnerMixin:
                 lite_top_k = max(
                     int(tcfg.speculative.relax_top_k),
                     int(sink_obj.num_candidates)
-                    if sink_obj is not None and getattr(sink_obj, "rejection", False)
+                    if sink_obj is not None
                     else 2,
                 )
                 declare_lite_greedy_kernels(
@@ -1976,7 +1976,7 @@ class SparkModelRunnerMixin:
                 )
             if self._coupled_verification_available():
                 coupled_top_ks: list[int] = [1]
-                if sink_obj is not None and getattr(sink_obj, "rejection", False):
+                if sink_obj is not None:
                     coupled_top_ks.append(int(sink_obj.num_candidates))
                 if tcfg.enabled and tcfg.speculative.relax_acceptance:
                     coupled_top_ks.append(
@@ -1984,7 +1984,6 @@ class SparkModelRunnerMixin:
                             int(tcfg.speculative.relax_top_k),
                             int(sink_obj.num_candidates)
                             if sink_obj is not None
-                            and getattr(sink_obj, "rejection", False)
                             else 2,
                         )
                     )
@@ -2003,7 +2002,7 @@ class SparkModelRunnerMixin:
             sink_obj = getattr(self, "sink", None)
             sink_num_alternates = (
                 int(sink_obj.num_alternates)
-                if sink_obj is not None and getattr(sink_obj, "rejection", False)
+                if sink_obj is not None
                 else 0
             )
             register_sampled_verification_warmups(
@@ -2297,7 +2296,7 @@ class SparkModelRunnerMixin:
         shard = head.shard_indices
         tp_size = get_tensor_model_parallel_world_size()
         drafts, pos = logits_rows(input_batch)
-        rejection = self.sink is not None and self.sink.rejection
+        rejection = self.sink is not None
         any_min_tokens = getattr(self.sampler, "any_shard_min_tokens_mask", None)
         has_min_tokens = bool(
             callable(any_min_tokens) and any_min_tokens(input_batch.idx_mapping_np)
@@ -2660,7 +2659,6 @@ class SparkModelRunnerMixin:
         rejection = (
             sink_flags is not None
             and self.sink is not None
-            and self.sink.rejection
         )
         any_min_tokens = getattr(self.sampler, "any_shard_min_tokens_mask", None)
         has_min_tokens = bool(
@@ -2994,7 +2992,6 @@ class SparkModelRunnerMixin:
         has_sink_rejection = (
             sink_flags is not None
             and self.sink is not None
-            and self.sink.rejection
         )
         return self._batch_verifies_from_shards(
             input_batch.idx_mapping_np,
@@ -3032,7 +3029,6 @@ class SparkModelRunnerMixin:
         rejection = (
             sink_flags is not None
             and self.sink is not None
-            and self.sink.rejection
         )
         if rejection:
             assert self.sink is not None and sink_flags is not None
@@ -3194,7 +3190,6 @@ class SparkModelRunnerMixin:
         rejection = (
             sink_flags is not None
             and self.sink is not None
-            and self.sink.rejection
         )
         sink_alternates = None
         if rejection and self.sink is not None and self.sink.num_alternates > 0:
@@ -3405,45 +3400,44 @@ class SparkModelRunnerMixin:
                 parallel.use_ubatching and parallel.data_parallel_size > 1,
             ),
         ]
-        if config.rejection:
-            spec = self.speculative_config
-            unsupported += [
-                ("a model-specific sampler", custom_sampler),
-                (
-                    "drafters other than DSpark and DFlash",
-                    spec is not None and spec.method not in ("dspark", "dflash"),
+        spec = self.speculative_config
+        unsupported += [
+            ("a model-specific sampler", custom_sampler),
+            (
+                "drafters other than DSpark and DFlash",
+                spec is not None and spec.method not in ("dspark", "dflash"),
+            ),
+            (
+                "probabilistic drafts",
+                getattr(self.speculator, "draft_logits", None) is not None,
+            ),
+            ("watermarking", self.vllm_config.watermark_config is not None),
+            ("sampling masks", self.model_config.return_sampling_mask),
+            ("trace replay", self.model_config.enable_trace_replay),
+            (
+                "routed experts",
+                getattr(
+                    getattr(self.vllm_config, "aux_output_config", None),
+                    "enable_return_routed_experts",
+                    False,
                 ),
-                (
-                    "probabilistic drafts",
-                    getattr(self.speculator, "draft_logits", None) is not None,
-                ),
-                ("watermarking", self.vllm_config.watermark_config is not None),
-                ("sampling masks", self.model_config.return_sampling_mask),
-                ("trace replay", self.model_config.enable_trace_replay),
-                (
-                    "routed experts",
-                    getattr(
-                        getattr(self.vllm_config, "aux_output_config", None),
-                        "enable_return_routed_experts",
-                        False,
-                    ),
-                ),
-                (
-                    "KV transfer",
-                    self.vllm_config.kv_transfer_config is not None
-                    and self.vllm_config.kv_transfer_config.kv_connector
-                    != "SparkNVMeKVConnector",
-                ),
-                (
-                    "request boundary checkpoints",
-                    getattr(self.vllm_config, "use_request_boundary_checkpoints", False),
-                ),
-            ]
+            ),
+            (
+                "KV transfer",
+                self.vllm_config.kv_transfer_config is not None
+                and self.vllm_config.kv_transfer_config.kv_connector
+                != "SparkNVMeKVConnector",
+            ),
+            (
+                "request boundary checkpoints",
+                getattr(self.vllm_config, "use_request_boundary_checkpoints", False),
+            ),
+        ]
         names = [name for name, present in unsupported if present]
         if names:
             raise ValueError(
-                f"The sink detector{' and rejection' if config.rejection else ''} "
-                f"(spark_ds41.sampling.sink) do not support {', '.join(names)}."
+                "The sink detector and rejection (spark_ds41.sampling.sink) "
+                f"do not support {', '.join(names)}."
             )
         get_columns = getattr(self.model, "get_sink_residual_columns", None)
         if get_columns is None or get_columns() is None:
@@ -3461,19 +3455,17 @@ class SparkModelRunnerMixin:
             self.device,
             self.model_config.use_fp64_gumbel,
         )
-        if config.rejection:
-            # A draw's alternates are the next of its Gumbel scores, which
-            # FlashInfer's sampler does not expose.
-            self.sampler.use_flashinfer = False
-            self.sampler.sink = self.sink
-            if self.rejection_sampler is not None:
-                self.rejection_sampler.sink = self.sink
+        # A draw's alternates are the next of its Gumbel scores, which
+        # FlashInfer's sampler does not expose.
+        self.sampler.use_flashinfer = False
+        self.sampler.sink = self.sink
+        if self.rejection_sampler is not None:
+            self.rejection_sampler.sink = self.sink
         logger.info(
-            "Sink detector: residual column %d, threshold %g, rejection %s "
+            "Sink detector: residual column %d, threshold %g "
             "(%d alternates per provisional token)",
             config.column,
             config.threshold,
-            "on" if config.rejection else "off",
             config.num_alternates,
         )
 
@@ -3503,21 +3495,20 @@ class SparkModelRunnerMixin:
         self, scheduler_output: SchedulerOutput, batch_req_state: "BatchReqState"
     ) -> None:
         """Marks the requests that are decoding (not finishing a prefill): the
-        rows the detector counts as draft zero. With rejection on these are
+        rows the detector counts as draft zero. These are
         exactly the requests the scheduler gave a draft zero."""
         assert self.sink is not None
         req_ids = batch_req_state.req_ids
         num_reqs = len(req_ids)
         if not batch_req_state.has_prefill:
-            if self.sink.rejection:
-                draft_zero = scheduler_output.sink_draft_zero_req_ids or set()
-                if len(draft_zero) < num_reqs or not draft_zero.issuperset(req_ids):
-                    decoding = ~batch_req_state.is_prefilling_np
-                    for req_id, is_decoding in zip(req_ids, decoding):
-                        assert (req_id in draft_zero) == bool(is_decoding), (
-                            f"{req_id}: scheduler draft zero {req_id in draft_zero}, "
-                            f"decoding {bool(is_decoding)}"
-                        )
+            draft_zero = scheduler_output.sink_draft_zero_req_ids or set()
+            if len(draft_zero) < num_reqs or not draft_zero.issuperset(req_ids):
+                decoding = ~batch_req_state.is_prefilling_np
+                for req_id, is_decoding in zip(req_ids, decoding):
+                    assert (req_id in draft_zero) == bool(is_decoding), (
+                        f"{req_id}: scheduler draft zero {req_id in draft_zero}, "
+                        f"decoding {bool(is_decoding)}"
+                    )
             ones_prefix = getattr(self, "_sink_decoding_ones_prefix", 0)
             if ones_prefix >= num_reqs:
                 return
@@ -3541,13 +3532,12 @@ class SparkModelRunnerMixin:
             return
 
         decoding = ~batch_req_state.is_prefilling_np
-        if self.sink.rejection:
-            draft_zero = scheduler_output.sink_draft_zero_req_ids or set()
-            for req_id, is_decoding in zip(req_ids, decoding):
-                assert (req_id in draft_zero) == bool(is_decoding), (
-                    f"{req_id}: scheduler draft zero {req_id in draft_zero}, "
-                    f"decoding {bool(is_decoding)}"
-                )
+        draft_zero = scheduler_output.sink_draft_zero_req_ids or set()
+        for req_id, is_decoding in zip(req_ids, decoding):
+            assert (req_id in draft_zero) == bool(is_decoding), (
+                f"{req_id}: scheduler draft zero {req_id in draft_zero}, "
+                f"decoding {bool(is_decoding)}"
+            )
         decoding_i8 = decoding.astype(np.int8)
         sink_dec = self._sink_decoding
         if sink_dec.is_cuda:
@@ -3709,7 +3699,6 @@ class SparkModelRunnerMixin:
                 )
                 if (
                     self.sink is not None
-                    and self.sink.rejection
                     and hasattr(head, "packed_bf16_exponent_base")
                     and self.sink.num_candidates <= 16
                 ):
@@ -3786,7 +3775,6 @@ class SparkModelRunnerMixin:
                 and hasattr(head, "packed_bf16_exponent_base")
                 and (
                     self.sink is None
-                    or not self.sink.rejection
                     or self.sink.num_candidates <= 16
                 )
             ):
@@ -3797,7 +3785,7 @@ class SparkModelRunnerMixin:
                 warm_top_k = max(
                     int(tcfg_warm.speculative.relax_top_k),
                     int(self.sink.num_candidates)
-                    if self.sink is not None and self.sink.rejection
+                    if self.sink is not None
                     else 2,
                 )
                 warm_topk = vocab_parallel_topk_from_head(
@@ -3810,7 +3798,7 @@ class SparkModelRunnerMixin:
                 )
                 warm_alts = (
                     int(self.sink.num_alternates)
-                    if self.sink is not None and self.sink.rejection
+                    if self.sink is not None
                     else 0
                 )
                 for steps in dict.fromkeys(
@@ -3846,14 +3834,14 @@ class SparkModelRunnerMixin:
                 _, c_pos = logits_rows(dummy_input_batch)
                 c_logits = self.model.compute_logits_local(hidden_states)
                 c_top_ks: list[int] = [1]
-                if self.sink is not None and self.sink.rejection:
+                if self.sink is not None:
                     c_top_ks.append(int(self.sink.num_candidates))
                 if tcfg_warm.enabled and tcfg_warm.speculative.relax_acceptance:
                     c_top_ks.append(
                         max(
                             int(tcfg_warm.speculative.relax_top_k),
                             int(self.sink.num_candidates)
-                            if self.sink is not None and self.sink.rejection
+                            if self.sink is not None
                             else 2,
                         )
                     )
@@ -3915,7 +3903,7 @@ class SparkModelRunnerMixin:
             sink_obj = getattr(self, "sink", None)
             sink_alts = (
                 int(sink_obj.num_alternates)
-                if sink_obj is not None and getattr(sink_obj, "rejection", False)
+                if sink_obj is not None
                 else 0
             )
             dummy_coupled = hasattr(self.speculator, "_coupled_temperature")
@@ -4242,7 +4230,7 @@ class SparkModelRunnerMixin:
             num_rejected = torch.zeros((num_reqs,), dtype=torch.int32, device=dev)
             sink_alternates = (
                 SinkAlternates(torch.empty((num_reqs, 0), dtype=torch.int64, device=dev))
-                if (self.sink is not None and self.sink.rejection)
+                if (self.sink is not None)
                 else None
             )
             output = SamplerOutput(
@@ -4275,8 +4263,7 @@ class SparkModelRunnerMixin:
                     and any_min_tokens(input_batch.idx_mapping_np)
                 )
                 if (
-                    self.sink.rejection
-                    and not self.sink.config.has_secondary_gate
+                    not self.sink.config.has_secondary_gate
                     and not has_min_tokens
                     and hasattr(head, "tilelang_vocab_greedy")
                     and hasattr(head, "packed_bf16_exponent_base")

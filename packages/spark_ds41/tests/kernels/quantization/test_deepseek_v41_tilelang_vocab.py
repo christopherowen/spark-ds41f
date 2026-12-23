@@ -704,7 +704,7 @@ def test_packed_head_greedy_pairs_sink_cut_and_topk_exact(n, k, out_dtype):
         x[2] = weight[5]
 
     sink = SinkSampler(
-        SinkConfig(column=0, threshold=1.0, rejection=True, max_retries=3),
+        SinkConfig(column=0, threshold=1.0, max_retries=3),
         max_num_reqs=32,
         hidden_size=k,
         vocab_size=n + 32320,
@@ -803,7 +803,7 @@ def test_packed_head_greedy_pairs_sink_tp4_and_cudagraph(monkeypatch):
     flags = torch.tensor([1, 1, 0, 1, 0, 1, 1, 0, 1, 0, 0, 1], dtype=torch.int8, device=DEVICE)
 
     sink = SinkSampler(
-        SinkConfig(column=0, threshold=1.0, rejection=True, max_retries=3),
+        SinkConfig(column=0, threshold=1.0, max_retries=3),
         max_num_reqs=8,
         hidden_size=k,
         vocab_size=n * tp_size,

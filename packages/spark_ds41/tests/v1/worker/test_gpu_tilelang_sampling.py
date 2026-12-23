@@ -704,12 +704,10 @@ def _policy_state(reqs, width, slots, alternates, seed):
     return cu, drafts, mapping, state
 
 
-@pytest.mark.parametrize(
-    "rejection,logprobs", [(True, True), (True, False), (False, False)]
-)
+@pytest.mark.parametrize("logprobs", [True, False])
 @pytest.mark.parametrize("width", [6, 1])
 @pytest.mark.parametrize("alternate_major", [False, True])
-def test_sink_policy(rejection, logprobs, width, alternate_major):
+def test_sink_policy(logprobs, width, alternate_major):
     """The policy against the Triton kernel. The Triton launch's recovered logprobs
     and ranks were zero-filled by torch; the TileLang kernel writes every request's
     (0 where none was recovered) over garbage. The step's alternate logprobs and
@@ -737,8 +735,8 @@ def test_sink_policy(rejection, logprobs, width, alternate_major):
             s["sampled"],
             s["num_sampled"],
             s["num_rejected"],
-            tokens if rejection else s["sampled"],
-            num_out if rejection else s["num_sampled"],
+            tokens,
+            num_out,
             events,
             rec_lp if logprobs else s["alt_logprobs"],
             rec_rk if logprobs else s["alt_ranks"],
@@ -748,7 +746,7 @@ def test_sink_policy(rejection, logprobs, width, alternate_major):
             s["flags"],
             s["values"],
             drafts,
-            s["new_alternates"] if rejection else s["alternates"],
+            s["new_alternates"],
             new_logprobs if logprobs else s["alt_logprobs"],
             new_ranks if logprobs else s["alt_ranks"],
             s["alternates"],
@@ -759,14 +757,14 @@ def test_sink_policy(rejection, logprobs, width, alternate_major):
             s["bin_counts"],
         )
         if ours:
-            tls.sink_policy(*args, s["counts"], alternates, rejection, logprobs, fields)
+            tls.sink_policy(*args, s["counts"], alternates, logprobs, fields)
         else:
             trefs._sink_policy_kernel[(reqs,)](
                 *args,
                 s["bin_counts"].stride(0),
                 s["counts"],
                 NUM_ALTERNATES=max(alternates, 1),
-                REJECTION=rejection,
+                REJECTION=True,
                 LOGPROBS=logprobs,
                 SAMPLED_WIDTH=width,
                 PADDED_WIDTH=triton.next_power_of_2(width + 1),

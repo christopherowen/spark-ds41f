@@ -88,6 +88,13 @@ _SETTLED: dict[str, Any] = {
     "scheduler.late_admission_layer": 30,
     "scheduler.prefill_layer_segments.enabled": True,
     "scheduler.prefill_layer_segments.max_interleave_steps": 1,
+    "sink.enabled": True,
+    "sink.rejection": True,
+    "sink.column": 2455,
+    "sink.threshold": 70_000,
+    "sink.max_retries": 3,
+    "sink.low_threshold": 40_000,
+    "sink.bos_cos_threshold": 0.7,
 }
 # Pipeline stages hold part of the layers each, so these say "off" there, and are.
 _SINGLE_STAGE_ONLY = frozenset({"scheduler.prefill_layer_segments.enabled"})
@@ -313,6 +320,7 @@ def get_prefill_layer_segments_config(
 
 
 @dataclass(frozen=True, slots=True)
+<<<<<<< HEAD
 class MidCutConfig:
     """``mid_cut``: drop drafts half way through the model with a fitted ``probe``
     (``spec_decode.mid_cut``), or ``capture`` the states one is fitted on."""
@@ -431,6 +439,8 @@ def get_sink_feature_config(vllm_config: Any = None) -> SinkFeatureConfig:
 
 
 @dataclass(frozen=True, slots=True)
+=======
+>>>>>>> 28ad87861c8 (Always reject attention sinks)
 class SparseKVPoolConfig:
     enabled: bool = False
     l20_gpu_slots: int = 8192
@@ -809,7 +819,6 @@ __all__ = [
     "ExpertOffloadConfig",
     "MidCutConfig",
     "PrefillLayerSegmentsConfig",
-    "SinkFeatureConfig",
     "SparseKVPoolConfig",
     "configure_cluster_features",
     "configure_expert_offload",
@@ -822,7 +831,6 @@ __all__ = [
     "get_pp_sparknet_p2p",
     "get_prefill_layer_segments_config",
     "get_roce_aux_efficiency_cores",
-    "get_sink_feature_config",
     "get_sparse_kv_pool_config",
     "get_lite_feature_config",
     "provenance_fingerprint",

@@ -722,7 +722,7 @@ def _make_shard_sink_runner(
             ),
         )
         sink = SinkSampler(
-            SinkConfig(column=0, threshold=85000.0, rejection=True, max_retries=3),
+            SinkConfig(column=0, threshold=85000.0, max_retries=3),
             max_num_reqs=4,
             hidden_size=16,
             vocab_size=VOCAB_SIZE,
@@ -795,7 +795,7 @@ def test_shard_sampling_with_sink_rejection_matches_full_sampler(
     monkeypatch, vocab_start
 ):
     """1-token-per-request shard-local temp>0 sampling stays active under
-    sink.rejection=True, produces exact Gumbel without-replacement alternates,
+    a sink sampler, produces exact Gumbel without-replacement alternates,
     and recovers alternate 0 when the next step rejects draft zero."""
     from types import SimpleNamespace
 
@@ -1365,7 +1365,7 @@ def test_single_collective_multirank_shard_verification_and_sampling(
             ),
         )
         sink = SinkSampler(
-            SinkConfig(column=0, threshold=85000.0, rejection=True, max_retries=3),
+            SinkConfig(column=0, threshold=85000.0, max_retries=3),
             max_num_reqs=4,
             hidden_size=16,
             vocab_size=full_vocab,

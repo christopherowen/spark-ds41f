@@ -2758,7 +2758,6 @@ def _next_power_of_2(value: int) -> int:
 def sink_policy_kernel(
     idx_dtype: str,
     num_alternates: int,
-    rejection: bool,
     logprobs: bool,
     sampled_width: int,
     num_event_fields: int,
@@ -2890,95 +2889,88 @@ def sink_policy_kernel(
                     outcome[0] = T.if_then_else(
                         (is_decoding[0] == 0) & (row0_flag[0] != 0), 1, 0
                     )
-                    if rejection:
-                        attempts[0] = tries[state[0]]
-                        slot[0] = state[0] * alts + T.cast(
-                            T.min(attempts[0], alts - 1), T.int64
+                    attempts[0] = tries[state[0]]
+                    slot[0] = state[0] * alts + T.cast(
+                        T.min(attempts[0], alts - 1), T.int64
+                    )
+                    alternate[0] = alternates[slot[0]]
+                    rejected[0] = T.if_then_else(
+                        (draft_zero_flag[0] != 0)
+                        & (attempts[0] < alts)
+                        & (alternate[0] >= 0),
+                        1,
+                        0,
+                    )
+                    outcome[0] = T.if_then_else(
+                        rejected[0] != 0,
+                        2,
+                        T.if_then_else(draft_zero_flag[0] != 0, 3, outcome[0]),
+                    )
+                    drafter_flags[0] = T.if_then_else(
+                        rejected[0] != 0, 0, accepted_flags[0] + cut[0]
+                    )
+                    cut_row[0] = T.if_then_else(
+                        (cut[0] != 0) & (rejected[0] == 0), sampled_n[0], -1
+                    )
+                    if rejected[0] != 0:
+                        # Draft zero is replaced by its next alternate; the
+                        # request's position does not advance.
+                        draft_zero[0] = T.cast(drafts[start[0]], T.int64)
+                        sampled[req, 0] = alternate[0]
+                        num_sampled[req] = 1
+                        num_rejected[req] = logits_n[0]
+                        tries[state[0]] = attempts[0] + 1
+                        if logprobs:
+                            recovered_logprobs[req] = alternate_logprobs[slot[0]]
+                            recovered_ranks[req] = alternate_ranks[slot[0]]
+                        # The request state already holds draft zero as its
+                        # last token: take it out.
+                        total_len[state[0]] = total_len[state[0]] - 1
+                        bin_counts[state[0], draft_zero[0]] = (
+                            bin_counts[state[0], draft_zero[0]] - 1
                         )
-                        alternate[0] = alternates[slot[0]]
-                        rejected[0] = T.if_then_else(
-                            (draft_zero_flag[0] != 0)
-                            & (attempts[0] < alts)
-                            & (alternate[0] >= 0),
-                            1,
-                            0,
-                        )
-                        outcome[0] = T.if_then_else(
-                            rejected[0] != 0,
-                            2,
-                            T.if_then_else(draft_zero_flag[0] != 0, 3, outcome[0]),
-                        )
-                        drafter_flags[0] = T.if_then_else(
-                            rejected[0] != 0, 0, accepted_flags[0] + cut[0]
-                        )
-                        cut_row[0] = T.if_then_else(
-                            (cut[0] != 0) & (rejected[0] == 0), sampled_n[0], -1
-                        )
-                        if rejected[0] != 0:
-                            # Draft zero is replaced by its next alternate; the
-                            # request's position does not advance.
-                            draft_zero[0] = T.cast(drafts[start[0]], T.int64)
-                            sampled[req, 0] = alternate[0]
-                            num_sampled[req] = 1
-                            num_rejected[req] = logits_n[0]
-                            tries[state[0]] = attempts[0] + 1
-                            if logprobs:
-                                recovered_logprobs[req] = alternate_logprobs[slot[0]]
-                                recovered_ranks[req] = alternate_ranks[slot[0]]
-                            # The request state already holds draft zero as its
-                            # last token: take it out.
-                            total_len[state[0]] = total_len[state[0]] - 1
-                            bin_counts[state[0], draft_zero[0]] = (
-                                bin_counts[state[0], draft_zero[0]] - 1
-                            )
-                            out_tokens[T.cast(req, T.int64) * (width + 1)] = alternate[
-                                0
-                            ]
-                            num_out[req] = 1
-                        else:
-                            if logprobs:
-                                recovered_logprobs[req] = T.float32(0)
-                                recovered_ranks[req] = T.int64(0)
-                            # The last sampled token's draw provides the next
-                            # alternates.
-                            for a in T.serial(alts):
-                                alternates[state[0] * alts + a] = new_alternates[
-                                    T.cast(req, T.int64) * alts + a
-                                ]
-                                if logprobs:
-                                    alternate_logprobs[state[0] * alts + a] = (
-                                        new_alternate_logprobs[
-                                            T.cast(req, T.int64) * new_lp_req_stride
-                                            + a * new_lp_alt_stride
-                                        ]
-                                    )
-                                    alternate_ranks[state[0] * alts + a] = (
-                                        new_alternate_ranks[
-                                            T.cast(req, T.int64) * new_rank_req_stride
-                                            + a * new_rank_alt_stride
-                                        ]
-                                    )
-                            tries[state[0]] = 0
-                            # Draft zero first, then the step's sampled tokens.
-                            shift[0] = is_decoding[0]
-                            for r in T.serial(width):
-                                if r < sampled_n[0]:
-                                    out_tokens[
-                                        T.cast(req, T.int64) * (width + 1)
-                                        + shift[0]
-                                        + r
-                                    ] = sampled[req, r]
-                            if is_decoding[0] != 0:
-                                out_tokens[T.cast(req, T.int64) * (width + 1)] = T.cast(
-                                    drafts[start[0]], T.int64
-                                )
-                            num_out[req] = sampled_n[0] + shift[0]
+                        out_tokens[T.cast(req, T.int64) * (width + 1)] = alternate[
+                            0
+                        ]
+                        num_out[req] = 1
                     else:
-                        outcome[0] = T.if_then_else(
-                            draft_zero_flag[0] != 0, 1, outcome[0]
-                        )
-                        drafter_flags[0] = accepted_flags[0]
-                        cut_row[0] = -1
+                        if logprobs:
+                            recovered_logprobs[req] = T.float32(0)
+                            recovered_ranks[req] = T.int64(0)
+                        # The last sampled token's draw provides the next
+                        # alternates.
+                        for a in T.serial(alts):
+                            alternates[state[0] * alts + a] = new_alternates[
+                                T.cast(req, T.int64) * alts + a
+                            ]
+                            if logprobs:
+                                alternate_logprobs[state[0] * alts + a] = (
+                                    new_alternate_logprobs[
+                                        T.cast(req, T.int64) * new_lp_req_stride
+                                        + a * new_lp_alt_stride
+                                    ]
+                                )
+                                alternate_ranks[state[0] * alts + a] = (
+                                    new_alternate_ranks[
+                                        T.cast(req, T.int64) * new_rank_req_stride
+                                        + a * new_rank_alt_stride
+                                    ]
+                                )
+                        tries[state[0]] = 0
+                        # Draft zero first, then the step's sampled tokens.
+                        shift[0] = is_decoding[0]
+                        for r in T.serial(width):
+                            if r < sampled_n[0]:
+                                out_tokens[
+                                    T.cast(req, T.int64) * (width + 1)
+                                    + shift[0]
+                                    + r
+                                ] = sampled[req, r]
+                        if is_decoding[0] != 0:
+                            out_tokens[T.cast(req, T.int64) * (width + 1)] = T.cast(
+                                drafts[start[0]], T.int64
+                            )
+                        num_out[req] = sampled_n[0] + shift[0]
                     # The largest flagged value among the rows the step judged
                     # (up to the first rejected draft) and its row.
                     best[0] = T.float32(-1)
@@ -3036,7 +3028,6 @@ def sink_policy(
     bin_counts: torch.Tensor,
     counts: torch.Tensor,
     num_alternates: int,
-    rejection: bool,
     logprobs: bool,
     num_event_fields: int,
 ) -> None:
@@ -3056,7 +3047,6 @@ def sink_policy(
         *sink_policy_key(
             idx_mapping.dtype,
             num_alternates,
-            rejection,
             logprobs,
             sampled_width,
             num_event_fields,
@@ -3110,7 +3100,6 @@ def _alternate_columns(
 def sink_policy_key(
     idx_dtype: torch.dtype,
     num_alternates: int,
-    rejection: bool,
     logprobs: bool,
     sampled_width: int,
     num_event_fields: int,
@@ -3118,8 +3107,7 @@ def sink_policy_key(
     return (
         _DTYPES[idx_dtype],
         max(num_alternates, 1),
-        rejection,
-        logprobs and rejection,
+        logprobs,
         sampled_width,
         num_event_fields,
     )
@@ -3129,7 +3117,6 @@ def sink_policy_key(
 def sink_policy_with_quarantine_kernel(
     idx_dtype: str,
     num_alternates: int,
-    rejection: bool,
     logprobs: bool,
     sampled_width: int,
     num_event_fields: int,
@@ -3278,88 +3265,81 @@ def sink_policy_with_quarantine_kernel(
                         (is_decoding[0] == 0) & (row0_flag[0] != 0), 1, 0
                     )
                     rejected[0] = 0
-                    if rejection:
-                        attempts[0] = tries[state[0]]
-                        slot[0] = state[0] * alts + T.cast(
-                            T.min(attempts[0], alts - 1), T.int64
+                    attempts[0] = tries[state[0]]
+                    slot[0] = state[0] * alts + T.cast(
+                        T.min(attempts[0], alts - 1), T.int64
+                    )
+                    alternate[0] = alternates[slot[0]]
+                    rejected[0] = T.if_then_else(
+                        (draft_zero_flag[0] != 0)
+                        & (attempts[0] < alts)
+                        & (alternate[0] >= 0),
+                        1,
+                        0,
+                    )
+                    outcome[0] = T.if_then_else(
+                        rejected[0] != 0,
+                        2,
+                        T.if_then_else(draft_zero_flag[0] != 0, 3, outcome[0]),
+                    )
+                    drafter_flags[0] = T.if_then_else(
+                        rejected[0] != 0, 0, accepted_flags[0] + cut[0]
+                    )
+                    cut_row[0] = T.if_then_else(
+                        (cut[0] != 0) & (rejected[0] == 0), sampled_n[0], -1
+                    )
+                    if rejected[0] != 0:
+                        draft_zero[0] = T.cast(drafts[start[0]], T.int64)
+                        sampled[req, 0] = alternate[0]
+                        num_sampled[req] = 1
+                        num_rejected[req] = logits_n[0]
+                        tries[state[0]] = attempts[0] + 1
+                        if logprobs:
+                            recovered_logprobs[req] = alternate_logprobs[slot[0]]
+                            recovered_ranks[req] = alternate_ranks[slot[0]]
+                        total_len[state[0]] = total_len[state[0]] - 1
+                        bin_counts[state[0], draft_zero[0]] = (
+                            bin_counts[state[0], draft_zero[0]] - 1
                         )
-                        alternate[0] = alternates[slot[0]]
-                        rejected[0] = T.if_then_else(
-                            (draft_zero_flag[0] != 0)
-                            & (attempts[0] < alts)
-                            & (alternate[0] >= 0),
-                            1,
-                            0,
-                        )
-                        outcome[0] = T.if_then_else(
-                            rejected[0] != 0,
-                            2,
-                            T.if_then_else(draft_zero_flag[0] != 0, 3, outcome[0]),
-                        )
-                        drafter_flags[0] = T.if_then_else(
-                            rejected[0] != 0, 0, accepted_flags[0] + cut[0]
-                        )
-                        cut_row[0] = T.if_then_else(
-                            (cut[0] != 0) & (rejected[0] == 0), sampled_n[0], -1
-                        )
-                        if rejected[0] != 0:
-                            draft_zero[0] = T.cast(drafts[start[0]], T.int64)
-                            sampled[req, 0] = alternate[0]
-                            num_sampled[req] = 1
-                            num_rejected[req] = logits_n[0]
-                            tries[state[0]] = attempts[0] + 1
-                            if logprobs:
-                                recovered_logprobs[req] = alternate_logprobs[slot[0]]
-                                recovered_ranks[req] = alternate_ranks[slot[0]]
-                            total_len[state[0]] = total_len[state[0]] - 1
-                            bin_counts[state[0], draft_zero[0]] = (
-                                bin_counts[state[0], draft_zero[0]] - 1
-                            )
-                            out_tokens[T.cast(req, T.int64) * (width + 1)] = alternate[
-                                0
-                            ]
-                            num_out[req] = 1
-                        else:
-                            if logprobs:
-                                recovered_logprobs[req] = T.float32(0)
-                                recovered_ranks[req] = T.int64(0)
-                            for a in T.serial(alts):
-                                alternates[state[0] * alts + a] = new_alternates[
-                                    T.cast(req, T.int64) * alts + a
-                                ]
-                                if logprobs:
-                                    alternate_logprobs[state[0] * alts + a] = (
-                                        new_alternate_logprobs[
-                                            T.cast(req, T.int64) * new_lp_req_stride
-                                            + a * new_lp_alt_stride
-                                        ]
-                                    )
-                                    alternate_ranks[state[0] * alts + a] = (
-                                        new_alternate_ranks[
-                                            T.cast(req, T.int64) * new_rank_req_stride
-                                            + a * new_rank_alt_stride
-                                        ]
-                                    )
-                            tries[state[0]] = 0
-                            shift[0] = is_decoding[0]
-                            for r in T.serial(width):
-                                if r < sampled_n[0]:
-                                    out_tokens[
-                                        T.cast(req, T.int64) * (width + 1)
-                                        + shift[0]
-                                        + r
-                                    ] = sampled[req, r]
-                            if is_decoding[0] != 0:
-                                out_tokens[T.cast(req, T.int64) * (width + 1)] = T.cast(
-                                    drafts[start[0]], T.int64
-                                )
-                            num_out[req] = sampled_n[0] + shift[0]
+                        out_tokens[T.cast(req, T.int64) * (width + 1)] = alternate[
+                            0
+                        ]
+                        num_out[req] = 1
                     else:
-                        outcome[0] = T.if_then_else(
-                            draft_zero_flag[0] != 0, 1, outcome[0]
-                        )
-                        drafter_flags[0] = accepted_flags[0]
-                        cut_row[0] = -1
+                        if logprobs:
+                            recovered_logprobs[req] = T.float32(0)
+                            recovered_ranks[req] = T.int64(0)
+                        for a in T.serial(alts):
+                            alternates[state[0] * alts + a] = new_alternates[
+                                T.cast(req, T.int64) * alts + a
+                            ]
+                            if logprobs:
+                                alternate_logprobs[state[0] * alts + a] = (
+                                    new_alternate_logprobs[
+                                        T.cast(req, T.int64) * new_lp_req_stride
+                                        + a * new_lp_alt_stride
+                                    ]
+                                )
+                                alternate_ranks[state[0] * alts + a] = (
+                                    new_alternate_ranks[
+                                        T.cast(req, T.int64) * new_rank_req_stride
+                                        + a * new_rank_alt_stride
+                                    ]
+                                )
+                        tries[state[0]] = 0
+                        shift[0] = is_decoding[0]
+                        for r in T.serial(width):
+                            if r < sampled_n[0]:
+                                out_tokens[
+                                    T.cast(req, T.int64) * (width + 1)
+                                    + shift[0]
+                                    + r
+                                ] = sampled[req, r]
+                        if is_decoding[0] != 0:
+                            out_tokens[T.cast(req, T.int64) * (width + 1)] = T.cast(
+                                drafts[start[0]], T.int64
+                            )
+                        num_out[req] = sampled_n[0] + shift[0]
                     best[0] = T.float32(-1)
                     best_row[0] = 0
                     for r in T.serial(padded):
@@ -3487,7 +3467,6 @@ def sink_policy_with_quarantine_kernel(
 def sink_policy_with_quarantine_key(
     idx_dtype: torch.dtype,
     num_alternates: int,
-    rejection: bool,
     logprobs: bool,
     sampled_width: int,
     num_event_fields: int,
@@ -3497,8 +3476,7 @@ def sink_policy_with_quarantine_key(
     return (
         _DTYPES[idx_dtype],
         max(num_alternates, 1),
-        rejection,
-        logprobs and rejection,
+        logprobs,
         sampled_width,
         num_event_fields,
         _DTYPES[hidden_dtype],
@@ -3532,7 +3510,6 @@ def sink_policy_with_quarantine(
     bin_counts: torch.Tensor,
     counts: torch.Tensor,
     num_alternates: int,
-    rejection: bool,
     logprobs: bool,
     num_event_fields: int,
     sample_hidden_states: torch.Tensor,
@@ -3577,7 +3554,6 @@ def sink_policy_with_quarantine(
         *sink_policy_with_quarantine_key(
             idx_mapping.dtype,
             num_alternates,
-            rejection,
             logprobs,
             sampled_width,
             num_event_fields,
@@ -6115,14 +6091,13 @@ def sink_calls(
     logits_dtypes: Sequence[torch.dtype],
     sampled_widths: Sequence[int],
     num_alternates: int,
-    rejection: bool,
     num_event_fields: int,
     logits_mode: bool = False,
     logits_strides: Sequence[tuple[torch.dtype, int]] | None = None,
     hidden_dtypes: Sequence[torch.dtype] | None = None,
 ) -> list:
     """``SinkSampler``'s calls: the flags, with and without dead rows; the policy
-    for each sampled width, with and without logprobs; with rejection on, the
+    for each sampled width, with and without logprobs; the
     candidates of logits of each of
     ``logits_dtypes`` (a rejected draft masked when more than one row is
     sampled, with and without dead rows), and the alternates' rows for their
@@ -6146,55 +6121,53 @@ def sink_calls(
         ]
         + quarantine_calls(num_event_fields, quarantine_dtypes)
     )
-    if rejection:
-        # The cut and its restore, on raw and processed logits and on a rank's
-        # vocabulary shard (FP32), with the runner's int32 input ids as drafts; a
-        # greedy step's shard candidates; the merge of gathered shard candidates and
-        # of the sampled path's.
-        shard_dtypes = dict.fromkeys([*logits_dtypes, torch.float32])
+    # The cut and its restore, on raw and processed logits and on a rank's
+    # vocabulary shard (FP32), with the runner's int32 input ids as drafts; a
+    # greedy step's shard candidates; the merge of gathered shard candidates and
+    # of the sampled path's.
+    shard_dtypes = dict.fromkeys([*logits_dtypes, torch.float32])
+    calls += [
+        _call(sink_cut_kernel, _DTYPES[dtype], "int32", restore)
+        for dtype in shard_dtypes
+        for restore in (False, True)
+    ]
+    calls += [
+        _call(sink_shard_top_kernel, _DTYPES[dtype], num_alternates + 1)
+        for dtype in shard_dtypes
+    ]
+    calls += [
+        _call(sink_cut_cols_kernel, "int32"),
+        _call(sink_select_top_rows_kernel, num_alternates + 1),
+        *(
+            _call(sink_flags_and_cut_cols_kernel, dead_rows, "int32")
+            for dead_rows in (False, True)
+        ),
+    ]
+    calls += [
+        _call(sink_merge_kernel, True, num_alternates + 1, num_alternates),
+        _call(sink_merge_kernel, True, num_alternates + 1, num_alternates, True),
+        _call(sink_merge_kernel, False, 0, num_alternates),
+        _call(sink_pack_candidates_kernel, num_alternates + 1),
+        _call(
+            sink_select_sampled_and_alternates_kernel,
+            num_alternates + 1,
+            num_alternates,
+        ),
+    ]
+    if num_alternates:
         calls += [
-            _call(sink_cut_kernel, _DTYPES[dtype], "int32", restore)
-            for dtype in shard_dtypes
-            for restore in (False, True)
-        ]
-        calls += [
-            _call(sink_shard_top_kernel, _DTYPES[dtype], num_alternates + 1)
-            for dtype in shard_dtypes
-        ]
-        calls += [
-            _call(sink_cut_cols_kernel, "int32"),
-            _call(sink_select_top_rows_kernel, num_alternates + 1),
-            *(
-                _call(sink_flags_and_cut_cols_kernel, dead_rows, "int32")
-                for dead_rows in (False, True)
-            ),
-        ]
-        calls += [
-            _call(sink_merge_kernel, True, num_alternates + 1, num_alternates),
-            _call(sink_merge_kernel, True, num_alternates + 1, num_alternates, True),
-            _call(sink_merge_kernel, False, 0, num_alternates),
-            _call(sink_pack_candidates_kernel, num_alternates + 1),
             _call(
-                sink_select_sampled_and_alternates_kernel,
-                num_alternates + 1,
-                num_alternates,
-            ),
+                sink_rows_kernel,
+                *sink_rows_key(dtype, num_alternates, logits_mode),
+            )
+            for dtype in dict.fromkeys(logits_dtypes)
         ]
-        if num_alternates:
-            calls += [
-                _call(
-                    sink_rows_kernel,
-                    *sink_rows_key(dtype, num_alternates, logits_mode),
-                )
-                for dtype in dict.fromkeys(logits_dtypes)
-            ]
     calls += [
         _call(
             sink_policy_kernel,
             *sink_policy_key(
                 RUNNER_IDX_DTYPE,
                 num_alternates,
-                rejection,
                 logprobs,
                 width,
                 num_event_fields,
@@ -6214,7 +6187,6 @@ def sink_calls(
             *sink_policy_with_quarantine_key(
                 RUNNER_IDX_DTYPE,
                 num_alternates,
-                rejection,
                 logprobs,
                 width,
                 num_event_fields,
@@ -6227,42 +6199,41 @@ def sink_calls(
         for hidden_dtype in policy_hidden_dtypes
         for has_cols in (False, True)
     ]
-    if rejection:
-        calls += [
-            _call(
-                sink_candidates_kernel,
-                *sink_candidates_key(
-                    dtype,
-                    RUNNER_IDX_DTYPE,
-                    num_alternates + 1,
-                    width > 1,
-                    run,
-                    dead_rows=dead_rows,
-                ),
-            )
-            for dtype in dict.fromkeys(logits_dtypes)
-            for run in _runs(dtype, strides_by_dtype.get(dtype))
-            for width in sampled_widths
-            for dead_rows in ((False, True) if width > 1 else (False,))
-        ]
-        shard_dtypes = dict.fromkeys([*logits_dtypes, torch.float32])
-        calls += [
-            _call(
-                sink_shard_candidates_kernel,
-                *sink_candidates_key(
-                    dtype,
-                    RUNNER_IDX_DTYPE,
-                    num_alternates + 1,
-                    mask_draft,
-                    run,
-                    dead_rows=dead_rows,
-                ),
-            )
-            for dtype in shard_dtypes
-            for run in dict.fromkeys((1, 16 // dtype.itemsize))
-            for mask_draft in (False, True)
-            for dead_rows in ((False, True) if mask_draft else (False,))
-        ]
+    calls += [
+        _call(
+            sink_candidates_kernel,
+            *sink_candidates_key(
+                dtype,
+                RUNNER_IDX_DTYPE,
+                num_alternates + 1,
+                width > 1,
+                run,
+                dead_rows=dead_rows,
+            ),
+        )
+        for dtype in dict.fromkeys(logits_dtypes)
+        for run in _runs(dtype, strides_by_dtype.get(dtype))
+        for width in sampled_widths
+        for dead_rows in ((False, True) if width > 1 else (False,))
+    ]
+    shard_dtypes = dict.fromkeys([*logits_dtypes, torch.float32])
+    calls += [
+        _call(
+            sink_shard_candidates_kernel,
+            *sink_candidates_key(
+                dtype,
+                RUNNER_IDX_DTYPE,
+                num_alternates + 1,
+                mask_draft,
+                run,
+                dead_rows=dead_rows,
+            ),
+        )
+        for dtype in shard_dtypes
+        for run in dict.fromkeys((1, 16 // dtype.itemsize))
+        for mask_draft in (False, True)
+        for dead_rows in ((False, True) if mask_draft else (False,))
+    ]
     return _unique(calls)
 
 

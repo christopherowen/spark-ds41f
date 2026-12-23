@@ -146,9 +146,7 @@ class SparkSchedulerMixin:
         install_sparse_grammar_output_wire()
         install_prefix_restore(self)
         self.sink_config = SinkConfig.for_model(self.vllm_config)
-        self.sink_rejection: bool = bool(
-            self.sink_config is not None and self.sink_config.rejection
-        )
+        self.sink_rejection: bool = self.sink_config is not None
         if self.sink_rejection and self.num_sampled_tokens_per_step != 1:
             raise ValueError(
                 "Sink rejection holds back the token each step samples; "

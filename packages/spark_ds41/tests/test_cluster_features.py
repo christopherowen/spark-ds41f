@@ -77,8 +77,8 @@ def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatc
                 "enabled": True,
                 "rejection": True,
                 "column": 2455,
-                "threshold": 85000.0,
-                "max_retries": 4,
+                "threshold": 70000.0,
+                "max_retries": 3,
             },
         }
     )
@@ -113,18 +113,6 @@ def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatc
     assert "dead_rows_tau" not in fp  # accepted from older profiles, and unused
     assert '"replay_window":2560' in fp
     assert '"sink":' in fp
-
-    sink_feat = cluster_features.get_sink_feature_config(cfg)
-    assert sink_feat == cluster_features.SinkFeatureConfig(
-        enabled=True,
-        rejection=True,
-        column=2455,
-        threshold=85000.0,
-        max_retries=4,
-    )
-    assert cluster_features.get_sink_feature_config(
-        NS(additional_config={})
-    ) == cluster_features.SinkFeatureConfig()
 
 
 def test_late_admission_runs_wherever_a_step_can_queue(monkeypatch) -> None:
@@ -189,25 +177,6 @@ def test_expert_offload_tp1_and_legacy_env_fallback(monkeypatch: pytest.MonkeyPa
     assert eo_env.slots == 108
     assert eo_env.offload_dspark is True
     assert eo_env.dspark_slots == 64
-
-
-def test_sink_secondary_gate_feature_config() -> None:
-    cfg = NS(
-        additional_config={
-            "sink": {
-                "enabled": True,
-                "threshold": 70000.0,
-                "low_threshold": 40000.0,
-                "bos_cos_threshold": 0.75,
-            }
-        }
-    )
-    assert cluster_features.get_sink_feature_config(cfg) == cluster_features.SinkFeatureConfig(
-        enabled=True,
-        threshold=70000.0,
-        low_threshold=40000.0,
-        bos_cos_threshold=0.75,
-    )
 
 
 def test_a_prefill_never_pauses_past_the_layer_that_picks_candidates() -> None:

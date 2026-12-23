@@ -48,7 +48,13 @@ from vllm.v1.outputs import (
     ModelRunnerOutput,
 )
 from vllm.v1.request import Request, RequestStatus
-from spark_ds41.sampling.sink import SinkConfig, SinkEvent, SinkOutcome, SinkRow
+from spark_ds41.sampling.sink import (
+    SINK_CONFIGS,
+    SinkConfig,
+    SinkEvent,
+    SinkOutcome,
+    SinkRow,
+)
 
 from tests.v1.core.utils import EOS_TOKEN_ID, create_scheduler
 
@@ -62,12 +68,11 @@ SUNK = frozenset({CAN, 9})
 
 @pytest.fixture(autouse=True)
 def sink_rejection_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The test model has no entry in SINK_CHANNELS: name its column and
-    # threshold, and switch rejection on.
-    monkeypatch.setenv("VLLM_SINK_DETECTOR_COLUMN", "2455")
-    monkeypatch.setenv("VLLM_SINK_DETECTOR_THRESHOLD", "85000")
-    monkeypatch.setenv("VLLM_SINK_REJECTION", "1")
-    monkeypatch.setenv("VLLM_SINK_REJECTION_MAX_RETRIES", "3")
+    # The test model has no entry in SINK_CONFIGS.
+    config = SinkConfig(column=2455, threshold=85000.0)
+    monkeypatch.setattr(
+        SinkConfig, "for_model", classmethod(lambda cls, vllm_config: config)
+    )
 
 
 def logprob_of(rank: int) -> float:
@@ -1267,154 +1272,18 @@ def test_usage_reports_zero_flags_with_the_detector_on():
     assert run.finished["a"].sink_metrics == RequestSinkMetrics()
 
 
-def _served(architecture: str, additional_config: dict | None = None):
-    from types import SimpleNamespace
-
-    return SimpleNamespace(
-        model_config=SimpleNamespace(architecture=architecture),
-        additional_config=additional_config or {},
-    )
-
-
-@pytest.fixture
-def unset_sink_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
-    for name in (
-        "VLLM_SINK_DETECTOR_COLUMN",
-        "VLLM_SINK_DETECTOR_THRESHOLD",
-        "VLLM_SINK_REJECTION",
-    ):
-        monkeypatch.delenv(name, raising=False)
-    return monkeypatch
-
-
-def test_sink_config_off_by_default_for_deepseek_v41(unset_sink_env):
-    assert SinkConfig.for_model(_served("DeepseekV41ForCausalLM")) is None
-
-
-def test_sink_config_enabled_via_additional_config(unset_sink_env):
-    config = SinkConfig.for_model(
-        _served("DeepseekV41ForCausalLM", {"sink": {"enabled": True}})
-    )
-    assert config == SinkConfig(
-        column=2455, threshold=85000.0, rejection=True, max_retries=3
-    )
-    assert config.num_alternates == 3
-
-    detector_only = SinkConfig.for_model(
-        _served(
-            "DeepseekV41ForCausalLM",
-            {"sink": {"enabled": True, "rejection": False}},
+def test_sinks_are_rejected_on_every_model_with_a_calibrated_channel():
+    assert SINK_CONFIGS == {
+        "DeepseekV41ForCausalLM": SinkConfig(
+            column=2455,
+            threshold=70000.0,
+            max_retries=3,
+            low_threshold=40000.0,
+            bos_cos_threshold=0.7,
         )
-    )
-    assert detector_only == SinkConfig(
-        column=2455, threshold=85000.0, rejection=False, max_retries=3
-    )
-    assert detector_only.num_alternates == 0
-    assert detector_only.has_secondary_gate is False
-
-    two_tier = SinkConfig.for_model(
-        _served(
-            "DeepseekV41ForCausalLM",
-            {
-                "sink": {
-                    "enabled": True,
-                    "threshold": 70000.0,
-                    "low_threshold": 40000.0,
-                    "bos_cos_threshold": 0.75,
-                }
-            },
-        )
-    )
-    assert two_tier == SinkConfig(
-        column=2455,
-        threshold=70000.0,
-        rejection=True,
-        max_retries=3,
-        low_threshold=40000.0,
-        bos_cos_threshold=0.75,
-    )
-    assert two_tier.has_secondary_gate is True
-
-    with pytest.raises(ValueError, match="set together"):
-        SinkConfig.for_model(
-            _served(
-                "DeepseekV41ForCausalLM",
-                {"sink": {"enabled": True, "low_threshold": 40000.0}},
-            )
-        )
-    with pytest.raises(ValueError, match="low_threshold"):
-        SinkConfig.for_model(
-            _served(
-                "DeepseekV41ForCausalLM",
-                {
-                    "sink": {
-                        "enabled": True,
-                        "threshold": 70000.0,
-                        "low_threshold": 70000.0,
-                        "bos_cos_threshold": 0.75,
-                    }
-                },
-            )
-        )
-    with pytest.raises(ValueError, match="bos_cos_threshold"):
-        SinkConfig.for_model(
-            _served(
-                "DeepseekV41ForCausalLM",
-                {
-                    "sink": {
-                        "enabled": True,
-                        "threshold": 70000.0,
-                        "low_threshold": 40000.0,
-                        "bos_cos_threshold": 1.5,
-                    }
-                },
-            )
-        )
-
-
-def test_sink_config_disabled_in_additional_config_overrides_env(unset_sink_env):
-    unset_sink_env.setenv("VLLM_SINK_REJECTION", "1")
-    assert (
-        SinkConfig.for_model(
-            _served("DeepseekV41ForCausalLM", {"sink": {"enabled": False}})
-        )
-        is None
-    )
-
-
-def test_sink_config_enabled_via_env_fallback(unset_sink_env):
-    unset_sink_env.setenv("VLLM_SINK_REJECTION", "1")
-    config = SinkConfig.for_model(_served("DeepseekV41ForCausalLM"))
-    assert config == SinkConfig(
-        column=2455, threshold=85000.0, rejection=True, max_retries=3
-    )
-    assert config.num_alternates == 3
-
-
-def test_sink_config_switched_off(unset_sink_env):
-    unset_sink_env.setenv("VLLM_SINK_REJECTION", "0")
-    assert SinkConfig.for_model(_served("DeepseekV41ForCausalLM")) is None
-
-
-def test_sink_config_off_for_other_models(unset_sink_env):
-    assert SinkConfig.for_model(_served("OPTForCausalLM")) is None
-    unset_sink_env.setenv("VLLM_SINK_REJECTION", "1")
-    with pytest.raises(ValueError, match="no sink channel"):
-        SinkConfig.for_model(_served("OPTForCausalLM"))
-
-
-def test_sink_config_explicit_column_runs_the_detector_alone(unset_sink_env):
-    unset_sink_env.setenv("VLLM_SINK_REJECTION", "0")
-    unset_sink_env.setenv("VLLM_SINK_DETECTOR_COLUMN", "17")
-    with pytest.raises(ValueError, match="THRESHOLD"):
-        SinkConfig.for_model(_served("OPTForCausalLM"))
-    unset_sink_env.setenv("VLLM_SINK_DETECTOR_THRESHOLD", "100")
-    assert SinkConfig.for_model(_served("OPTForCausalLM")) == SinkConfig(
-        column=17, threshold=100.0, rejection=False, max_retries=3
-    )
-    # On the model with an entry, the explicit column replaces its own.
-    config = SinkConfig.for_model(_served("DeepseekV41ForCausalLM"))
-    assert config is not None and (config.column, config.rejection) == (17, False)
+    }
+    config = SINK_CONFIGS["DeepseekV41ForCausalLM"]
+    assert config.num_alternates == 3 and config.has_secondary_gate
 
 
 @pytest.mark.parametrize("rejection", [False, True])

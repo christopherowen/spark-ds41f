@@ -1318,7 +1318,7 @@ class LiteKernelReferenceAndIsolationTest(unittest.TestCase):
             self.assertFalse(non_dspark_runner._coupled_verification_available())
 
             # P1 #3 guard: _verify_coupled populates an empty (num_reqs, 0) SinkAlternates
-            # when sink.rejection is True and sink.num_alternates == 0.
+            # when sink.num_alternates == 0.
             from unittest.mock import patch
 
             verify_runner = object.__new__(SparkModelRunnerMixin)
@@ -1342,7 +1342,6 @@ class LiteKernelReferenceAndIsolationTest(unittest.TestCase):
                 total_len=SimpleNamespace(gpu=torch.tensor([6, 6], dtype=torch.int32)),
             )
             verify_runner.sink = SimpleNamespace(
-                rejection=True,
                 num_alternates=0,
                 num_candidates=1,
                 cut=lambda *a, **kw: None,

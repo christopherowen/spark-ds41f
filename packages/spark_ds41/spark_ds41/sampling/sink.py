@@ -7,11 +7,10 @@ channel of its residual (DeepSeek V4.1 Flash: its BOS sink channel) runs away by
 orders of magnitude and the row's next-token distribution turns into
 document-start noise. The forward pass is the model's own, so the remedy is a
 decoding policy. The detector reads that column of the pre-norm residual at
-every sampled row (spark_ds41.sampling.gpu_sink). Attention-sink detection and
-draft-zero rejection are off by default; they can be enabled per cluster via
-``additional_config["sink"]`` or ``VLLM_SINK_REJECTION=1``.
+every sampled row (spark_ds41.sampling.gpu_sink), for every model in
+``SINK_CONFIGS``.
 
-With rejection on, the last token a step samples is not committed when it is
+The last token a step samples is not committed when it is
 sampled: it is the request's provisional token, and the scheduler schedules it
 as draft zero of the request's next step, ahead of the drafter's tokens. It then
 goes through the speculative-decoding machinery like any draft: its KV slot is
@@ -27,10 +26,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import TYPE_CHECKING
-
-import vllm.envs as envs
-
-from spark_ds41.cluster_features import get_sink_feature_config
 
 if TYPE_CHECKING:
     from vllm.config import VllmConfig
@@ -50,8 +45,7 @@ class SinkOutcome(IntEnum):
     request finishing its prefill)."""
 
     NONE = 0
-    # Row 0 was sunk and nothing was replaced: the detector runs without
-    # rejection, or the row's input is a prompt token.
+    # Row 0 was sunk and nothing was replaced: the row's input is a prompt token.
     FLAGGED = 1
     # Draft zero was sunk and replaced by its next alternate.
     REJECTED = 2
@@ -80,146 +74,26 @@ class SinkRow(IntEnum):
 
 
 @dataclass(frozen=True)
-class SinkChannel:
-    """A model's sink channel: the residual column that runs away when a
-    sampled token turns into an attention sink, and the ``|value|`` above
-    which a sampled row counts as sunk."""
-
-    column: int
-    threshold: float
-
-
-# Calibrated sink channels by architecture. Attention-sink detection and
-# draft-zero rejection are off by default; when explicitly enabled via
-# ``additional_config["sink"]`` or ``VLLM_SINK_REJECTION=1``, models in this
-# table supply their calibrated column and threshold unless overridden.
-SINK_CHANNELS: dict[str, SinkChannel] = {
-    # DeepSeek V4.1 Flash (measured on the 1017 checkpoint): column 2455 is its
-    # BOS sink channel. Sunk rows carry 108,032 to 125,440 there on DeepSeek's
-    # reference and 116,736 to 118,784 served; ordinary text peaked at 62,720
-    # (number tokens) over a 358,785-token survey. 85,000 is the geometric
-    # midpoint (experiments/2026-10-19-sink-rejection-v2 in spark-ds41f).
-    "DeepseekV41ForCausalLM": SinkChannel(column=2455, threshold=85_000.0),
-}
-
-
-@dataclass(frozen=True)
 class SinkConfig:
-    """The detector's column and threshold, and the rejection policy's switch."""
+    """The residual column that runs away when a sampled token turns into an
+    attention sink, and the values above which a sampled row counts as sunk."""
 
     # Column of the pre-norm residual watched at every sampled row.
     column: int
     # |residual[column]| above which the row is sunk unconditionally.
     threshold: float
-    # Hold the last sampled token as draft zero and reject it when sunk (the
-    # fix); off counts only and leaves decoding as it is.
-    rejection: bool
     # Alternates kept per provisional token: the rejections a position may take.
-    max_retries: int
-    # Optional secondary band: when both are set, a row with
-    # low_threshold < |residual[column]| <= threshold is also flagged if its
-    # post-norm hidden state has cosine similarity >= bos_cos_threshold with
-    # the model's position-0 BOS post-norm hidden state.
+    max_retries: int = 3
+    # Secondary band: a row with low_threshold < |residual[column]| <= threshold is
+    # also flagged if its post-norm hidden state has cosine similarity >=
+    # bos_cos_threshold with the model's position-0 BOS post-norm hidden state.
     low_threshold: float | None = None
     bos_cos_threshold: float | None = None
 
     @classmethod
     def for_model(cls, vllm_config: VllmConfig) -> SinkConfig | None:
-        """The settings for the served model, or None when the detector is off.
-
-        Off by default for all models. Enable per cluster through
-        ``vllm_config.additional_config["sink"]`` (``{"enabled": True, ...}``)
-        or ``VLLM_SINK_REJECTION=1``, using calibrated numbers from
-        ``SINK_CHANNELS`` unless ``column`` / ``threshold`` (or
-        ``VLLM_SINK_DETECTOR_COLUMN`` / ``_THRESHOLD``) override them; with
-        rejection off, an explicit column or ``{"enabled": True, "rejection": False}``
-        runs the detector alone. ``{"enabled": False}`` forces the detector off.
-
-        Raises:
-            ValueError: enabled/rejection on without a column (a model with no
-                entry), or no threshold for the column.
-        """
-        sink_feat = get_sink_feature_config(vllm_config)
-        if sink_feat.enabled is False:
-            return None
-        architecture = vllm_config.model_config.architecture
-        channel = SINK_CHANNELS.get(architecture)
-        if sink_feat.rejection is not None:
-            rejection = sink_feat.rejection
-        elif sink_feat.enabled is True:
-            rejection = True
-        elif envs.VLLM_SINK_REJECTION is not None:
-            rejection = bool(envs.VLLM_SINK_REJECTION)
-        else:
-            rejection = False
-
-        column = (
-            sink_feat.column
-            if sink_feat.column is not None
-            else envs.VLLM_SINK_DETECTOR_COLUMN
-        )
-        if column is None:
-            if not rejection and sink_feat.enabled is not True:
-                return None
-            if channel is None:
-                raise ValueError(
-                    f"VLLM_SINK_REJECTION: {architecture} has no sink channel "
-                    "(spark_ds41.sampling.sink.SINK_CHANNELS); set "
-                    "VLLM_SINK_DETECTOR_COLUMN and VLLM_SINK_DETECTOR_THRESHOLD."
-                )
-            column = channel.column
-        if column < 0:
-            raise ValueError("VLLM_SINK_DETECTOR_COLUMN must not be negative.")
-
-        threshold = (
-            sink_feat.threshold
-            if sink_feat.threshold is not None
-            else envs.VLLM_SINK_DETECTOR_THRESHOLD
-        )
-        if threshold is None:
-            if channel is None:
-                raise ValueError(
-                    f"VLLM_SINK_DETECTOR_COLUMN: {architecture} has no sink "
-                    "channel, so set VLLM_SINK_DETECTOR_THRESHOLD too."
-                )
-            threshold = channel.threshold
-        if threshold <= 0:
-            raise ValueError("VLLM_SINK_DETECTOR_THRESHOLD must be positive.")
-
-        max_retries = (
-            sink_feat.max_retries
-            if sink_feat.max_retries is not None
-            else envs.VLLM_SINK_REJECTION_MAX_RETRIES
-        )
-        if rejection and max_retries < 1:
-            raise ValueError("VLLM_SINK_REJECTION_MAX_RETRIES must be at least 1.")
-
-        low_threshold = sink_feat.low_threshold
-        bos_cos_threshold = sink_feat.bos_cos_threshold
-        if (low_threshold is None) != (bos_cos_threshold is None):
-            raise ValueError(
-                "sink.low_threshold and sink.bos_cos_threshold must be set together."
-            )
-        if low_threshold is not None:
-            assert bos_cos_threshold is not None
-            if low_threshold <= 0 or low_threshold >= threshold:
-                raise ValueError(
-                    f"sink.low_threshold ({low_threshold}) must satisfy "
-                    f"0 < low_threshold < threshold ({threshold})."
-                )
-            if not (0.0 < bos_cos_threshold <= 1.0):
-                raise ValueError(
-                    f"sink.bos_cos_threshold ({bos_cos_threshold}) must be in (0, 1]."
-                )
-
-        return cls(
-            column=column,
-            threshold=threshold,
-            rejection=rejection,
-            max_retries=max_retries,
-            low_threshold=low_threshold,
-            bos_cos_threshold=bos_cos_threshold,
-        )
+        """The served model's calibrated values, or None for a model without any."""
+        return SINK_CONFIGS.get(vllm_config.model_config.architecture)
 
     @property
     def has_secondary_gate(self) -> bool:
@@ -230,8 +104,24 @@ class SinkConfig:
 
     @property
     def num_alternates(self) -> int:
-        """Alternates kept per provisional token (0: none needed)."""
-        return self.max_retries if self.rejection else 0
+        """Alternates kept per provisional token."""
+        return self.max_retries
+
+
+# Calibrated sink channels by architecture.
+SINK_CONFIGS: dict[str, SinkConfig] = {
+    # DeepSeek V4.1 Flash (measured on the 1017 checkpoint): column 2455 is its
+    # BOS sink channel. Sunk rows carry 108,032 to 125,440 there on DeepSeek's
+    # reference and 116,736 to 118,784 served; ordinary text peaked at 62,720
+    # (number tokens) over a 358,785-token survey
+    # (experiments/2026-10-19-sink-rejection-v2 in spark-ds41f).
+    "DeepseekV41ForCausalLM": SinkConfig(
+        column=2455,
+        threshold=70_000.0,
+        low_threshold=40_000.0,
+        bos_cos_threshold=0.7,
+    ),
+}
 
 
 @dataclass(frozen=True)
