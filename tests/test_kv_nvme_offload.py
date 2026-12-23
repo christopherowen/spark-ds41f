@@ -427,7 +427,7 @@ class TestDS41NVMeKVOffload(unittest.TestCase):
         self.assertFalse(extra["offload_prompt_only"])
         self.assertTrue(conn.connector_worker._is_store_writer)
 
-    def test_manager_lru_eviction_pin_safety_and_min_tokens(self) -> None:
+    def test_manager_eviction_pin_safety_and_min_tokens(self) -> None:
         mgr = SparkNVMeOffloadingManager(
             num_slots=4,
             slab_bytes=DS41_SLAB_BYTES,
@@ -479,19 +479,18 @@ class TestDS41NVMeKVOffload(unittest.TestCase):
         self.assertEqual(mgr.num_pinned, 0)
         self.assertEqual(mgr.lookup(keys[0], ctx1), LookupResult.HIT)
 
-        # Pin keys[1] via commit_hits + prepare_load; keys[2] is oldest unpinned LRU.
+        # Pin keys[1] via commit_hits + prepare_load.
         ctx2 = _TestReqContext(req_id="r2", num_prompt_tokens=8192, num_tokens=8192)
         self.assertIsNotNone(mgr.commit_hits([keys[1]], ctx2))
         load_spec = mgr.prepare_load([keys[1]], ctx2)
         self.assertIsInstance(load_spec, NVMeLoadStoreSpec)
         self.assertEqual(mgr.num_pinned, 1)
 
-        # Storing blk4 evicts oldest unpinned slab (keys[2], since keys[0] was touched
-        # by lookup() and keys[1] is pinned for load!).
+        # Storing blk4 evicts the prompt's last block: its prefix stays usable.
         out_evict = mgr.prepare_store([k_extra[0]], ctx1, trigger=StoreTrigger.ON_COMPUTE)
         assert out_evict is not None
         self.assertEqual(out_evict.keys_to_store, [k_extra[0]])
-        self.assertEqual(out_evict.evicted_keys, [keys[2]])
+        self.assertEqual(out_evict.evicted_keys, [keys[3]])
         self.assertEqual(mgr.lookup(keys[1], ctx2), LookupResult.HIT)
 
         # Release load pin.
@@ -635,13 +634,23 @@ class TestDS41NVMeKVOffload(unittest.TestCase):
         self.assertEqual(spec.slab_bytes, DS41_SLAB_BYTES)
         self.assertEqual(spec.min_offload_tokens, 4096)
         self.assertEqual(spec.num_slots, (64 * 1024**3) // DS41_SLAB_BYTES)
-        self.assertEqual(spec.eviction_policy, "leaf_first")
-        self.assertTrue(spec.defer_stores_during_expert_io)
         # Restores load whole blocks unless a profile asks for the two-phase recall.
         self.assertFalse(spec.selective_recall)
         self.assertTrue(spec.get_ring_file_path().endswith("kv_ring_r2.bin"))
-        mgr = spec.get_manager()
-        self.assertEqual(mgr.eviction_policy, "leaf_first")
+        self.assertIsInstance(spec.get_manager(), SparkNVMeOffloadingManager)
+
+        # A former setting may only name the value that is left.
+        for name, only, other in (
+            ("nvme_eviction_policy", "leaf_first", "lru"),
+            ("nvme_defer_stores_during_expert_io", True, False),
+            ("nvme_verify_crc", True, False),
+            ("offload_prompt_only", False, True),
+        ):
+            cfg.extra_config = {name: only}
+            SparkNVMeOffloadingSpec(cfg)
+            cfg.extra_config = {name: other}
+            with self.assertRaisesRegex(ValueError, name):
+                SparkNVMeOffloadingSpec(cfg)
 
     def test_default_stream_is_named_so_the_engine_waits_for_it(self) -> None:
         # Handle 0 tells the engine there is nothing to wait for.
@@ -654,7 +663,6 @@ class TestDS41NVMeKVOffload(unittest.TestCase):
             slab_bytes=DS41_SLAB_BYTES,
             boot_epoch=0x55667788,
             min_offload_tokens=0,
-            eviction_policy="leaf_first",
         )
         # Store an 8-block causal prefix chain A_0..A_7 filling all 8 ring slots.
         ctx_a = _TestReqContext(req_id="sess-a", num_prompt_tokens=2048, num_tokens=2048)
@@ -1026,7 +1034,6 @@ class TestDS41NVMeKVOffload(unittest.TestCase):
                 num_slots=32,
                 boot_epoch=boot_epoch,
                 verify_crc=True,
-                defer_stores_during_expert_io=True,
                 max_deferred_store_blocks=32,
                 expert_io_busy_fn=lambda: expert_busy,
                 use_native=False,

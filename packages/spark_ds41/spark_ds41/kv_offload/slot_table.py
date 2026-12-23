@@ -431,20 +431,19 @@ class FlatSlotLRUTable:
         return -1
 
     def touch_with_ancestors(
-        self, slot: int, *, floor_tick: int, propagate_ancestors: bool
+        self, slot: int, *, floor_tick: int
     ) -> None:
-        if propagate_ancestors:
-            p = self._valid_parent(slot)
-            if p >= 0 and self.slot_touch_tick[p] < floor_tick:
-                chain: list[int] = []
-                max_hops = self.num_occupied
-                while p >= 0 and len(chain) < max_hops:
-                    if self.slot_touch_tick[p] >= floor_tick:
-                        break
-                    chain.append(p)
-                    p = self._valid_parent(p)
-                for anc in reversed(chain):
-                    self.touch_slot(anc)
+        p = self._valid_parent(slot)
+        if p >= 0 and self.slot_touch_tick[p] < floor_tick:
+            chain: list[int] = []
+            max_hops = self.num_occupied
+            while p >= 0 and len(chain) < max_hops:
+                if self.slot_touch_tick[p] >= floor_tick:
+                    break
+                chain.append(p)
+                p = self._valid_parent(p)
+            for anc in reversed(chain):
+                self.touch_slot(anc)
         self.touch_slot(slot)
 
     def is_causal_ancestor(self, ancestor_slot: int, descendant_slot: int) -> bool:

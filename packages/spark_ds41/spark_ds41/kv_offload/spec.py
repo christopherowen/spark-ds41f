@@ -36,8 +36,13 @@ DEFAULT_BOUNCE_SLOTS = 32
 DEFAULT_BOUNCE_SLOT_BYTES = 1024 * 1024  # 1 MiB (fits 4 x 224 KiB slabs)
 DEFAULT_READ_QD = 64
 DEFAULT_WRITE_QD = 4  # Low write QD protects TP1/TP2 expert_slots read tail latency.
-DEFAULT_EVICTION_POLICY = "leaf_first"
-DEFAULT_DEFER_STORES_DURING_EXPERT_IO = True
+# Former settings, and the only value each has now.
+_SETTLED = {
+    "offload_prompt_only": False,
+    "nvme_verify_crc": True,
+    "nvme_eviction_policy": "leaf_first",
+    "nvme_defer_stores_during_expert_io": True,
+}
 # Off: a request that ends before its cold blocks have streamed in leaves them in
 # the GPU prefix cache without their main KV, a failed read is not known to the
 # other ranks, and each rank leaves the eager path when its own SSD finishes.
@@ -163,9 +168,13 @@ class SparkNVMeOffloadingSpec(OffloadingSpec):
         super().__init__(config)
         # Override base default (True): offload both prefill and completed decode
         # blocks so mid-decode preemptions recover from NVMe without re-prefill.
-        self.offload_prompt_only = bool(
-            self.extra_config.get("offload_prompt_only", False)
-        )
+        self.offload_prompt_only = False
+        for name, only in _SETTLED.items():
+            if self.extra_config.get(name, only) != only:
+                raise ValueError(
+                    f"{name} is {self.extra_config[name]!r}, and this runtime only "
+                    f"has {only!r}"
+                )
         # Every rank owns its local NVMe SSD; never suppress non-zero writers.
         self.replicated_layout = False
 
@@ -218,21 +227,6 @@ class SparkNVMeOffloadingSpec(OffloadingSpec):
         )
         self.write_qd: int = int(
             self.extra_config.get("nvme_write_qd", DEFAULT_WRITE_QD)
-        )
-        self.verify_crc: bool = bool(self.extra_config.get("nvme_verify_crc", True))
-        self.eviction_policy: str = str(
-            self.extra_config.get("nvme_eviction_policy", DEFAULT_EVICTION_POLICY)
-        )
-        if self.eviction_policy not in ("leaf_first", "lru"):
-            raise ValueError(
-                "nvme_eviction_policy must be 'leaf_first' or 'lru', "
-                f"got {self.eviction_policy!r}"
-            )
-        self.defer_stores_during_expert_io: bool = bool(
-            self.extra_config.get(
-                "nvme_defer_stores_during_expert_io",
-                DEFAULT_DEFER_STORES_DURING_EXPERT_IO,
-            )
         )
         raw_selective = self.extra_config.get("nvme_selective_recall")
         self.selective_recall_max_ext_tokens: int = max(
@@ -325,7 +319,6 @@ class SparkNVMeOffloadingSpec(OffloadingSpec):
                 min_offload_tokens=self.min_offload_tokens,
                 ring_dir=self.ring_dir,
                 capacity_bytes=self.capacity_bytes,
-                eviction_policy=self.eviction_policy,
                 tokens_per_block=g0_tokens,
                 selective_recall=self.selective_recall,
                 selective_recall_max_ext_tokens=self.selective_recall_max_ext_tokens,
@@ -350,8 +343,6 @@ class SparkNVMeOffloadingSpec(OffloadingSpec):
                 bounce_slot_bytes=self.bounce_slot_bytes,
                 read_qd=self.read_qd,
                 write_qd=self.write_qd,
-                verify_crc=self.verify_crc,
-                defer_stores_during_expert_io=self.defer_stores_during_expert_io,
             )
         return self._worker
 

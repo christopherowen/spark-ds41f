@@ -62,9 +62,6 @@ def offload_key_hash64(key: OffloadKey) -> int:
     return h
 
 
-VALID_EVICTION_POLICIES = ("leaf_first", "lru")
-
-
 class SparkNVMeOffloadingManager(OffloadingManager):
     """Fixed-capacity slab allocator for local-NVMe KV cache offloading.
 
@@ -108,7 +105,6 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         ring_dir: str = "",
         capacity_bytes: int | None = None,
         *,
-        eviction_policy: str = "lru",
         max_sessions: int = DEFAULT_SESSION_SLOTS,
         tokens_per_block: int = 256,
         selective_recall: bool = False,
@@ -119,18 +115,12 @@ class SparkNVMeOffloadingManager(OffloadingManager):
     ) -> None:
         if num_slots <= 0:
             raise ValueError(f"num_slots must be positive, got {num_slots}")
-        if eviction_policy not in VALID_EVICTION_POLICIES:
-            raise ValueError(
-                f"eviction_policy must be one of {VALID_EVICTION_POLICIES}, "
-                f"got {eviction_policy!r}"
-            )
         self.medium = Medium.STORAGE
         self._num_slots = int(num_slots)
         self._slab_bytes = int(slab_bytes)
         self._boot_epoch = int(boot_epoch) & 0xFFFFFFFFFFFFFFFF
         self._min_offload_tokens = int(min_offload_tokens)
         self._ring_dir = str(ring_dir)
-        self._eviction_policy = eviction_policy
         self._capacity_bytes = (
             int(capacity_bytes)
             if capacity_bytes is not None
@@ -166,10 +156,6 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         return self._num_slots
 
     @property
-    def eviction_policy(self) -> str:
-        return self._eviction_policy
-
-    @property
     def slot_table(self) -> FlatSlotLRUTable:
         return self._table
 
@@ -202,10 +188,9 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         acquired_slots: list[int] = []
         evicted_keys: list[OffloadKey] = []
         table = self._table
-        policy = self._eviction_policy
         for _ in range(count):
             slot_id, evicted_key = table.acquire_one_slot(
-                eviction_policy=policy, require_ready_to_evict=True
+                eviction_policy="leaf_first", require_ready_to_evict=True
             )
             if slot_id is None:
                 break
@@ -315,7 +300,6 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         req_id = req_context.req_id
         self._release_committed_pins(req_id)
         floor_tick = table.touch_tick + 1
-        propagate = self._eviction_policy == "leaf_first"
         pin_slots = array.array("i")
         pin_gens = array.array("Q")
         for key, slot in zip(unique_keys, slots_list):
@@ -324,7 +308,7 @@ class SparkNVMeOffloadingManager(OffloadingManager):
             pin_slots.append(slot)
             pin_gens.append(sgen)
             table.touch_with_ancestors(
-                slot, floor_tick=floor_tick, propagate_ancestors=propagate
+                slot, floor_tick=floor_tick
             )
             gid = get_offload_group_idx(key)
             self._sessions.set_group_tail(req_id, gid, slot, sgen)
@@ -346,7 +330,6 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         g0_positions: list[int] = []
 
         floor_tick = table.touch_tick + 1
-        propagate = self._eviction_policy == "leaf_first"
         for idx, key in enumerate(keys):
             slot = table.find_slot(key)
             if slot < 0 or not table.is_ready(slot):
@@ -355,7 +338,7 @@ class SparkNVMeOffloadingManager(OffloadingManager):
                 )
             table.inc_pin(slot)
             table.touch_with_ancestors(
-                slot, floor_tick=floor_tick, propagate_ancestors=propagate
+                slot, floor_tick=floor_tick
             )
             gid = get_offload_group_idx(key)
             sgen = table.slot_gen[slot]
@@ -456,7 +439,6 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         ordered_events: list[tuple[bool, int, OffloadKey]] = []
 
         floor_tick = table.touch_tick + 1
-        propagate = self._eviction_policy == "leaf_first"
         for key in keys:
             gid = get_offload_group_idx(key)
             existing_slot = table.find_slot(key)
@@ -468,7 +450,6 @@ class SparkNVMeOffloadingManager(OffloadingManager):
                     table.touch_with_ancestors(
                         existing_slot,
                         floor_tick=floor_tick,
-                        propagate_ancestors=propagate,
                     )
                 ordered_events.append((True, gid, key))
                 continue
@@ -485,7 +466,7 @@ class SparkNVMeOffloadingManager(OffloadingManager):
                 and table.slot_touch_tick[prev_slot] < floor_tick
             ):
                 table.touch_with_ancestors(
-                    prev_slot, floor_tick=floor_tick, propagate_ancestors=propagate
+                    prev_slot, floor_tick=floor_tick
                 )
 
         group_allocs: dict[int, list[int]] = {}
@@ -522,7 +503,7 @@ class SparkNVMeOffloadingManager(OffloadingManager):
                 and table.slot_touch_tick[prev_slot] < floor_tick
             ):
                 table.touch_with_ancestors(
-                    prev_slot, floor_tick=floor_tick, propagate_ancestors=propagate
+                    prev_slot, floor_tick=floor_tick
                 )
 
             slot_id = avail.pop()

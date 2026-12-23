@@ -34,7 +34,6 @@ from vllm.v1.kv_offload.base import (
 from spark_ds41.kv_offload.spec import (
     DEFAULT_BOUNCE_SLOT_BYTES,
     DEFAULT_BOUNCE_SLOTS,
-    DEFAULT_DEFER_STORES_DURING_EXPERT_IO,
     DEFAULT_READ_QD,
     DEFAULT_WRITE_QD,
     DS41_G0_BLOCK_BYTES,
@@ -832,7 +831,6 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
         read_qd: int = DEFAULT_READ_QD,
         write_qd: int = DEFAULT_WRITE_QD,
         verify_crc: bool = True,
-        defer_stores_during_expert_io: bool = DEFAULT_DEFER_STORES_DURING_EXPERT_IO,
         max_deferred_store_blocks: int = DEFAULT_MAX_DEFERRED_STORE_BLOCKS,
         selective_cold_stream_batch: int = 32,
         expert_io_busy_fn: Callable[[], bool] | None = None,
@@ -857,7 +855,6 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
         self._g0_base_ptr = int(first.tensor.data_ptr())
         self._g0_stride = self._payload_bytes
         self._is_cuda = getattr(self._device, "type", "cpu") == "cuda"
-        self._defer_stores_during_expert_io = bool(defer_stores_during_expert_io)
         self._max_deferred_store_blocks = max(0, int(max_deferred_store_blocks))
         self._selective_cold_stream_batch = max(1, int(selective_cold_stream_batch))
         self._has_custom_busy_fn = expert_io_busy_fn is not None
@@ -1003,8 +1000,7 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
 
     def _maybe_bind_native_expert_demand_flag(self) -> bool:
         if (
-            not self._defer_stores_during_expert_io
-            or self._has_custom_busy_fn
+            self._has_custom_busy_fn
             or not isinstance(self._engine, _NativeEngineAdapter)
         ):
             return self._native_demand_flag_wired or self._native_engram_flag_wired
@@ -1671,12 +1667,11 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
     ) -> bool:
         checked_spec, n_ops = self._check_transfer_args(device_ptrs, nvme_spec)
         stream_handle = self._current_cuda_stream_handle() if n_ops > 0 else 0
-        if is_store and self._defer_stores_during_expert_io:
+        if is_store:
             self._maybe_bind_native_expert_demand_flag()
         if (
             is_store
             and not expedited
-            and self._defer_stores_during_expert_io
             and not (self._native_demand_flag_wired or self._native_engram_flag_wired)
             and self._max_deferred_store_blocks > 0
             and self._expert_io_busy_fn()

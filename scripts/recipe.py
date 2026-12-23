@@ -863,7 +863,6 @@ KV_OFFLOAD_KEYS = frozenset({
     "min_offload_tokens",
     "read_qd",
     "write_qd",
-    "verify_crc",
     "failure_policy",
     "eviction_policy",
     "defer_stores_during_expert_io",
@@ -1739,11 +1738,6 @@ def _validate_kv_offload(kv_cfg: object) -> dict[str, object] | None:
             if not _is_int(val) or val < 1:
                 raise SystemExit(f"kv_offload.{key} must be an integer >= 1, got {val!r}")
             out[key] = val
-    if "verify_crc" in kv_cfg and kv_cfg["verify_crc"] is not None:
-        val = kv_cfg["verify_crc"]
-        if not isinstance(val, bool):
-            raise SystemExit(f"kv_offload.verify_crc must be true or false, got {val!r}")
-        out["verify_crc"] = val
     if "eviction_policy" in kv_cfg and kv_cfg["eviction_policy"] is not None:
         val = kv_cfg["eviction_policy"]
         if val not in ("leaf_first", "lru"):
@@ -1873,8 +1867,6 @@ def _with_kv_offload(cluster: dict, *, had_managed_kv_offload: bool = False) -> 
             extra["nvme_read_qd"] = cfg["read_qd"]
         if "write_qd" in cfg:
             extra["nvme_write_qd"] = cfg["write_qd"]
-        if "verify_crc" in cfg:
-            extra["nvme_verify_crc"] = cfg["verify_crc"]
         if "eviction_policy" in cfg:
             extra["nvme_eviction_policy"] = cfg["eviction_policy"]
         if "defer_stores_during_expert_io" in cfg:
