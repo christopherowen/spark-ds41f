@@ -715,9 +715,12 @@ class RollbackTest(unittest.TestCase):
         self.assert_old_engine_serves(nodes)
 
     def test_a_signal_during_a_launch_is_rolled_back(self) -> None:
-        # A test run in the background starts with SIGINT ignored.
+        # A test run in the background or under nohup starts with SIGINT/SIGHUP ignored.
         self.addCleanup(signal.signal, signal.SIGINT, signal.getsignal(signal.SIGINT))
         signal.signal(signal.SIGINT, signal.default_int_handler)
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            self.addCleanup(signal.signal, sig, signal.getsignal(sig))
+            signal.signal(sig, signal.SIG_DFL)
         for number in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
             before = signal.getsignal(number)
 
