@@ -542,8 +542,8 @@ def roce_stage_epilogue(
 def oneshot_wait_reduce_bf16_kernel(spec: DirectRoceSpec, threads: int = 256):
     """Standalone Stage B fallback: wait for peers, rank-order BF16 reduce from
     ``send[slot]`` + ``recv[peer, slot]`` into ``out`` (in two steps: copy the reduced
-    blocks), and advance ``counters[0]`` via ``roce_tail_anygrid``. Guarantees ``0-ULP`` parity if a ``DirectRocePending``
-    ever reaches a non-fused consumer."""
+    blocks), and advance ``counters[0]`` via ``roce_tail_anygrid``. Guarantees
+    ``0-ULP`` parity if a ``DirectRocePending`` ever reaches a non-fused consumer."""
     source = render_direct_source(spec)
     two_step = spec.part_tiles > 0
     n_out, n_counters = T.dynamic("n_out, n_counters")

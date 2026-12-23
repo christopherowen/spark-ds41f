@@ -1,0 +1,9 @@
+{
+  "notes": "tp4.json on the same image with every direct all-reduce in one step: the control arm.",
+  "extends": {
+    "config": "experiments/2026-12-23-two-step-sliced-send/tp4.json"
+  },
+  "set": {
+    "direct_roce": "one-step"
+  }
+}

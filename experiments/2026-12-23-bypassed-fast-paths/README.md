@@ -14,7 +14,9 @@ Each section is one commit and one variable. To measure a fix, build its commit 
 |---|---:|---:|---:|
 | Saved by two steps (arithmetic at 200 Gb/s, not measured) | 12 ms | 17 ms | 21 ms |
 
-Four nodes keep 4 MiB. There the single all-reduce is fused with the kernels around it, so two steps could cost more than they save.
+**Correction:** the single all-reduce is fused with the kernels around it on five to seven nodes too, not only on four. Above the cutoff that fusion is lost, which could take up to about 3 ms per step off these savings. `2026-12-23-two-step-sliced-send` keeps both.
+
+Four nodes keep 4 MiB. Two steps save less there, so losing the fusion could cost more than they save.
 
 **Measure:** 32 identical code streams on each shape, two boots each, step time by row count.
 **Pass:** steps of 103 to 192 rows are faster and smaller steps are level.

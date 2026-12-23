@@ -1,0 +1,16 @@
+{
+  "notes": "experiments/2026-12-23-bypassed-fast-paths/pp2-tp4-switched.json with decode all-reduces of 35 rows and more in two direct steps, the expert output sent block by block.",
+  "extends": {
+    "config": "experiments/2026-12-23-bypassed-fast-paths/pp2-tp4-switched.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-23-two-step-sliced-send/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-two-step-sliced-send-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "054957c6f232deb341cf557b51da757e3b4d8ef0fa7f910beb31f4d545d9e132",
+        "local.spark-ds41f.vllm.tree": ""
+      }
+    }
+  }
+}
