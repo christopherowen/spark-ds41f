@@ -516,6 +516,12 @@ evictions, or large new tool outputs.
   above 16K context) and `block_M=32` long-context sparse-MLA staging reduce
   32K–64K mixed-decode ITL stalls by 23–27% while keeping pure 131K prefill
   throughput neutral (`experiments/2026-11-06-deep-context-scheduler`).
+- **Prompts deeper than 262K beside streams**
+  (`experiments/2026-12-23-deep-prompt-pacing`, written, not run). `0751`'s smaller
+  deep chunks slow a prompt that already pauses between layers, and with candidate-88
+  r8's `0051` they can stop the streams past 512K until the prefill ends. The branch
+  keeps full chunks where they can pause. The new `deep-stall` suite measures it; the
+  others stop at 131K.
 - **Idle streams during long cold prefills.** A 1M cold prefill takes ~3 minutes
   and sends nothing before its first token. Check whether clients or gateways
   cut idle streams during 1M prefills; if so, send SSE keep-alives.

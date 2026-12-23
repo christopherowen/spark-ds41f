@@ -1,0 +1,19 @@
+{
+  "notes": "Candidate-88 r8c with one change in packages/spark_ds41: a deep prompt keeps full chunks and hands over after each one. Written, not built.",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp4.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-23-deep-prompt-pacing/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-deep-prompt-pacing-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "1208ee482efcd275913e0b36112eed3ae08e9108398d59954fbc2b710d8e5a5b",
+        "local.spark-ds41f.sparknet.tree": "d3c27c044db814ffab524fef46bcf2bbaf6ceb6d",
+        "local.spark-ds41f.tilelang.tree": "77ea965158e0df2ff571063cb1d108482a75c534",
+        "local.spark-ds41f.vllm.tree": "f9afc6a7bde761eb1a2235962f56023d96a013aa",
+        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217"
+      }
+    }
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "name": "deep-stall",
+  "version": 1,
+  "description": "Streams beside one cold prompt of 400K and 900K tokens. The other suites stop at 131K, so they do not see how a prompt deeper than 256K shares the engine. For shapes that serve 1M tokens and at least 16 sequences.",
+  "steps": [
+    {
+      "id": "deep-stall-3",
+      "command": "stall",
+      "args": {
+        "sizes": [
+          400000,
+          900000
+        ],
+        "streams": 3,
+        "max_tokens": 16384,
+        "warmup": 20,
+        "tail": 2,
+        "repeats": 2,
+        "probes": [
+          5,
+          15,
+          30
+        ],
+        "probe_tokens": 500,
+        "probe_max_tokens": 16
+      }
+    },
+    {
+      "id": "deep-stall-15",
+      "command": "stall",
+      "args": {
+        "sizes": [
+          400000,
+          900000
+        ],
+        "streams": 15,
+        "max_tokens": 16384,
+        "warmup": 20,
+        "tail": 2,
+        "repeats": 2
+      }
+    }
+  ]
+}
