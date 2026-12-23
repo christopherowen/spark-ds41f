@@ -85,7 +85,9 @@ def _is_finite_number(value: Any) -> bool:
 
 
 _DEFAULT_DEAD_ROWS_TAU = 0.30
-_DEFAULT_GCOUPLE_SCALE = 0.8
+# A sampled draft that shares the target's noise is drawn at the request's temperature
+# over this; the target still verifies at the request's own, so output is unchanged.
+COUPLED_DRAFT_DIVISOR = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,7 +98,8 @@ class LiteSpeculativeConfig:
     think_relax_max_gap: float = 0.35
     anti_repeat_window: int = 512
     dead_rows_tau: float | None = _DEFAULT_DEAD_ROWS_TAU
-    gcouple_scale: float | None = _DEFAULT_GCOUPLE_SCALE
+    # The divisor for lite's requests; None drafts at their own temperature.
+    gcouple_scale: float | None = COUPLED_DRAFT_DIVISOR
 
 
 @dataclass(frozen=True, slots=True)
@@ -187,7 +190,7 @@ def _parse_gcouple_scale_value(raw_gc: Any, field: str) -> float | None:
     if raw_gc is None or raw_gc is False:
         return None
     if raw_gc is True:
-        return _DEFAULT_GCOUPLE_SCALE
+        return COUPLED_DRAFT_DIVISOR
     if not _is_finite_number(raw_gc) or not (0.0 <= float(raw_gc) <= 2.0):
         raise ValueError(
             f"{field} must be a boolean, in [0, 2.0], or null, got {raw_gc!r}"
@@ -202,8 +205,8 @@ def _parse_speculative(raw: Any) -> LiteSpeculativeConfig:
     if isinstance(raw, bool):
         return LiteSpeculativeConfig(
             relax_acceptance=raw,
-            dead_rows_tau=0.30 if raw else None,
-            gcouple_scale=0.8 if raw else None,
+            dead_rows_tau=_DEFAULT_DEAD_ROWS_TAU if raw else None,
+            gcouple_scale=COUPLED_DRAFT_DIVISOR if raw else None,
         )
     if not isinstance(raw, Mapping):
         raise ValueError(

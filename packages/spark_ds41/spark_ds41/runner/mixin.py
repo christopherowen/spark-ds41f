@@ -2546,10 +2546,10 @@ class SparkModelRunnerMixin:
         has_structured_output: bool,
     ) -> bool:
         """Whether a batch routes through Coupled Gumbel-Max verification
-        (lossless scale=1.0, CERT=2, relax=False for stock T > 0 batches;
-        lite T > 0 uses configured gcouple_scale while lite T == 0 in mixed
-        batches retains guarded near-tie relaxation; requires no top_p/top_k/
-        penalties, grammar, or logprobs)."""
+        (CERT=2, relax=False for stock T > 0 batches, which stay lossless: the
+        draft's temperature divisor changes only which drafts agree; lite T == 0
+        in mixed batches retains guarded near-tie relaxation; requires no top_p/
+        top_k/penalties, grammar, or logprobs)."""
         if (
             has_structured_output
             or num_reqs == 0

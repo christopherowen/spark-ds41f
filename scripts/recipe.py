@@ -1269,11 +1269,11 @@ def _validate_lite_tau_switch(raw_tau: object, field: str) -> float | None:
     return None if tau_val == 0.0 else tau_val
 
 
-def _validate_lite_gcouple_switch(raw_gcouple: object, field: str) -> float | None:
+def _validate_lite_gcouple_switch(raw_gcouple: object, field: str) -> float | bool | None:
     if raw_gcouple is None or raw_gcouple is False:
         return None
     if raw_gcouple is True:
-        return 0.8
+        return True  # the image's own default
     if not _is_finite_number(raw_gcouple) or not (0.0 <= float(raw_gcouple) <= 2.0):
         raise SystemExit(
             f"{field} must be a boolean, a finite number in [0, 2.0], or null, got {raw_gcouple!r}"
@@ -1305,7 +1305,7 @@ def _validate_lite_speculative(spec_cfg: object) -> tuple[dict[str, object], boo
         spec_dict: dict[str, object] = {
             "relax_acceptance": spec_cfg,
             "dead_rows_tau": 0.30 if spec_cfg else None,
-            "gcouple_scale": 0.8 if spec_cfg else None,
+            "gcouple_scale": spec_cfg,
         }
     elif isinstance(spec_cfg, dict):
         unknown = sorted(set(spec_cfg) - LITE_SPECULATIVE_KEYS)
@@ -1355,7 +1355,7 @@ def _validate_lite_speculative(spec_cfg: object) -> tuple[dict[str, object], boo
         spec_dict.get("dead_rows_tau", 0.30), "lite.speculative.dead_rows_tau"
     )
     gcouple_scale = _validate_lite_gcouple_switch(
-        spec_dict.get("gcouple_scale", 0.8), "lite.speculative.gcouple_scale"
+        spec_dict.get("gcouple_scale", True), "lite.speculative.gcouple_scale"
     )
 
     has_custom_thresholds = (
@@ -1558,9 +1558,7 @@ def _validate_lite(lite_cfg: object) -> dict[str, object] | None:
         out["dead_rows_tau"] = (
             True if tau_val == 0.30 else (False if tau_val is None else tau_val)
         )
-        out["gcouple_scale"] = (
-            True if gc_val == 0.8 else (False if gc_val is None else gc_val)
-        )
+        out["gcouple_scale"] = False if gc_val is None else gc_val
     if effort is not None:
         out["reasoning_effort"] = effort
     if budget is not None:

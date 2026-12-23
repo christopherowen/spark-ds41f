@@ -39,6 +39,7 @@ from vllm.distributed.parallel_state import get_tp_group
 from vllm.logger import init_logger
 from vllm.utils.gpu_sync_debug import gpu_sync_allowed
 from vllm.v1.worker.gpu.async_utils import stream as async_stream
+from spark_ds41.lite import COUPLED_DRAFT_DIVISOR, get_lite_config
 from spark_ds41.sampling import tilelang_inputs
 from spark_ds41.sampling.gumbel import gumbel_sample
 from spark_ds41.spec_decode.dflash import (
@@ -825,10 +826,12 @@ class DSparkSpeculator(DFlashSpeculator):
     def _update_coupled_temperature(self, input_batch: Any, sampler: Any) -> None:
         """Populate ``self._coupled_temperature`` for coupled keyed Gumbel-Max drafting.
 
-        Pure-temperature requests carry their temperature so DSpark shares the
-        exact per-(seed, pos, vocab) Philox Gumbel noise with target shard
-        verification (KL=0). Greedy (T=0) and requests with non-temperature
-        controls (top_p/top_k/penalties/logprobs/watermarks/fp64) stay at 0.0.
+        Pure-temperature requests draft from the exact per-(seed, pos, vocab)
+        Philox Gumbel noise their target token is drawn with, at their temperature
+        over ``COUPLED_DRAFT_DIVISOR`` (lite's requests, over its ``gcouple_scale``);
+        a sharper draft agrees with the target's draw more often. Greedy (T=0) and
+        requests with non-temperature controls (top_p/top_k/penalties/logprobs/
+        watermarks/fp64) stay at 0.0.
         """
         if not hasattr(self, "_coupled_temperature"):
             return
@@ -876,27 +879,16 @@ class DSparkSpeculator(DFlashSpeculator):
             and len(idx_np) > 0
             and bool(np.any(ctrl_flags[idx_np]))
         )
+        lite_divisor = COUPLED_DRAFT_DIVISOR
         lite_mask = getattr(self, "_lite_slot_mask", None)
-        gc_scale: float | None = None
-        if (
-            idx_np is not None
-            and len(idx_np) > 0
-            and temp_np is not None
-            and lite_mask is not None
-        ):
-            from spark_ds41.lite import get_lite_config
+        if lite_mask is not None and idx_np is not None and np.any(lite_mask[idx_np]):
+            lite_config = get_lite_config()
+            if lite_config.enabled:
+                lite_divisor = lite_config.speculative.gcouple_scale or 1.0
+        # Lite's slots only need the host's way when their divisor is not everyone's.
+        own_lite_divisor = lite_divisor != COUPLED_DRAFT_DIVISOR
 
-            tcfg = get_lite_config()
-            if (
-                tcfg.enabled
-                and tcfg.speculative.gcouple_scale is not None
-                and tcfg.speculative.gcouple_scale > 0.0
-                and tcfg.speculative.gcouple_scale != 1.0
-                and bool(np.any(lite_mask[idx_np]))
-            ):
-                gc_scale = float(tcfg.speculative.gcouple_scale)
-
-        if has_ctrl or gc_scale is not None:
+        if has_ctrl or own_lite_divisor:
             if (
                 self._coupled_temperature.is_cuda
                 and torch.cuda.is_current_stream_capturing()
@@ -927,16 +919,12 @@ class DSparkSpeculator(DFlashSpeculator):
             # Only this batch's slots: _has_coupled_temp describes them alone, so a
             # temperature left in another slot would outlive its request.
             host_np.fill(0.0)
-            host_np[idx_np] = src_np[idx_np]
+            host_np[idx_np] = src_np[idx_np] / COUPLED_DRAFT_DIVISOR
+            if own_lite_divisor:
+                lite_slots = idx_np[lite_mask[idx_np]]
+                host_np[lite_slots] = src_np[lite_slots] / lite_divisor
             if has_ctrl and idx_np is not None and ctrl_flags is not None:
                 host_np[idx_np[ctrl_flags[idx_np]]] = 0.0
-            if gc_scale is not None and idx_np is not None and lite_mask is not None:
-                inv_gc = np.float32(1.0 / gc_scale)
-                for raw_slot in idx_np:
-                    s = int(raw_slot)
-                    if 0 <= s < n and bool(lite_mask[s]) and host_np[s] > 0.0:
-                        host_np[s] = np.float32(host_np[s] * inv_gc)
-
             if self._coupled_temperature.is_cuda:
                 assert self._coupled_host_ring is not None
                 self._coupled_temperature.copy_(
@@ -950,7 +938,11 @@ class DSparkSpeculator(DFlashSpeculator):
             )
             return
 
-        self._coupled_temperature[:n].copy_(temp_gpu[:n])
+        torch.mul(
+            temp_gpu[:n],
+            1.0 / COUPLED_DRAFT_DIVISOR,
+            out=self._coupled_temperature[:n],
+        )
         if n < self._coupled_temperature.shape[0]:
             self._coupled_temperature[n:].zero_()
         if temp_np is not None and idx_np is not None:

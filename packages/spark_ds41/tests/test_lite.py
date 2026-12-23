@@ -71,7 +71,7 @@ class LitePolicyStdlibTest(unittest.TestCase):
         self.assertAlmostEqual(cfg.speculative.think_relax_max_gap, 0.35)
         self.assertEqual(cfg.speculative.anti_repeat_window, 512)
         self.assertAlmostEqual(cfg.speculative.dead_rows_tau or 0.0, 0.30)
-        self.assertAlmostEqual(cfg.speculative.gcouple_scale or 0.0, 0.80)
+        self.assertEqual(cfg.speculative.gcouple_scale, 2.0)
         self.assertTrue(cfg.moe.enabled)
         self.assertEqual(
             (cfg.moe.anchor_top_k, cfg.moe.draft_top_k, cfg.moe.min_top_k),
@@ -148,7 +148,7 @@ class LitePolicyStdlibTest(unittest.TestCase):
         self.assertIsInstance(flat_on.speculative.dead_rows_tau, float)
         self.assertIsInstance(flat_on.speculative.gcouple_scale, float)
         self.assertAlmostEqual(float(flat_on.speculative.dead_rows_tau), 0.30)
-        self.assertAlmostEqual(float(flat_on.speculative.gcouple_scale), 0.80)
+        self.assertEqual(flat_on.speculative.gcouple_scale, 2.0)
 
         spec_off = lite.parse_lite_config({"speculative": False})
         self.assertFalse(spec_off.speculative.relax_acceptance)
@@ -1249,8 +1249,8 @@ class LiteKernelReferenceAndIsolationTest(unittest.TestCase):
         from spark_ds41.spec_decode.dspark import DSparkSpeculator
 
         # 2. Verify per-slot gcouple_scale isolation in DSparkSpeculator._update_coupled_temperature:
-        # stock T>0 stays at 1.0*T, lite T>0 scales to T/0.8, T==0 stays 0.0.
-        lite.configure_from_vllm_config(_vllm_cfg(True))
+        # stock T>0 drafts at T/2, lite T>0 at T/gcouple_scale, T==0 stays 0.0.
+        lite.configure_from_vllm_config(_vllm_cfg({"gcouple_scale": 0.8}))
         try:
             spec = object.__new__(DSparkSpeculator)
             spec.draft_logits = None
@@ -1275,11 +1275,30 @@ class LiteKernelReferenceAndIsolationTest(unittest.TestCase):
             batch = SimpleNamespace(idx_mapping_np=np.array([0, 1, 2, 3], dtype=np.int32))
             spec._update_coupled_temperature(batch, sampler)
             coupled_t = spec._coupled_temperature.tolist()
-            self.assertAlmostEqual(coupled_t[0], 0.8, places=6)  # stock T=0.8 untouched!
-            self.assertAlmostEqual(coupled_t[1], 1.0, places=6)  # lite T=0.8 / 0.8 = 1.0!
+            self.assertAlmostEqual(coupled_t[0], 0.4, places=6)  # stock T=0.8 / 2
+            self.assertAlmostEqual(coupled_t[1], 1.0, places=6)  # lite T=0.8 / 0.8
             self.assertEqual(coupled_t[2], 0.0)  # lite T=0.0 -> 0.0
             self.assertEqual(coupled_t[3], 0.0)  # lite with top_p/penalties -> 0.0
             self.assertTrue(spec._has_coupled_temp)
+
+            # Switched off, lite's requests draft at their own temperature.
+            lite.configure_from_vllm_config(_vllm_cfg({"gcouple_scale": False}))
+            spec._update_coupled_temperature(batch, sampler)
+            self.assertAlmostEqual(spec._coupled_temperature.tolist()[1], 0.8, places=6)
+
+            # The default is one divisor for every slot, with or without lite's.
+            lite.configure_from_vllm_config(_vllm_cfg(True))
+            sampler.needs_full_vocab_logits_processing = np.zeros(4, dtype=np.bool_)
+            for lite_slots in ([False, True, True, True], [False] * 4):
+                spec._lite_slot_mask = np.array(lite_slots, dtype=np.bool_)
+                spec._update_coupled_temperature(batch, sampler)
+                np.testing.assert_allclose(
+                    spec._coupled_temperature.numpy(), temps_arr / 2, rtol=1e-6
+                )
+            spec._lite_slot_mask = np.array([False, True, True, True], dtype=np.bool_)
+            sampler.needs_full_vocab_logits_processing = np.array(
+                [False, False, False, True], dtype=np.bool_
+            )
 
             # When only slot 2 (T=0.0) and slot 3 (masked by ctrl_flags) are scheduled,
             # _has_coupled_temp is False so top2_branch_margin is preserved.

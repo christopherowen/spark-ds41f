@@ -1507,6 +1507,12 @@ class LiteRecipeTest(unittest.TestCase):
             },
         )
 
+        # "true" means the image's own divisor for sampled drafts; a number is passed as given.
+        for asked, rendered in ((True, True), (0.8, 0.8), (1.0, 1.0), (2.0, 2.0), (False, False)):
+            scaled = recipe.overlay({"extends": {}, "set": {"lite": {"gcouple_scale": asked}}}, enabled)
+            self.assertIs(type(self._additional(scaled)["lite"]["gcouple_scale"]), type(rendered))
+            self.assertEqual(self._additional(scaled)["lite"]["gcouple_scale"], rendered)
+
         # Speculative drafter quantization is configurable and stripped from --speculative-config.
         dq_off = recipe.overlay(
             {"extends": {}, "set": {"speculative": {"draft_quantization": False}}},
