@@ -269,11 +269,21 @@ def is_recipe(cluster: dict) -> bool:
 
 
 def capture_sizes(max_size: int) -> list[int]:
-    """The CUDA-graph capture ladder up to ``max_size``: 1-4, 6, 8, then every 4th to 32, then
-    every 8th, ending at ``max_size`` itself. vLLM refuses a ladder whose largest size is not
-    ``--max-cudagraph-capture-size``, so a stream count whose rows fall between two steps
-    (6 streams x 6 rows = 36) adds its own last step (#434)."""
-    ladder = [1, 2, 3, 4, 6, 8, *range(12, 33, 4), *range(40, max_size + 1, 8)]
+    """The CUDA-graph capture ladder up to ``max_size``: 1-4, 6, 8, every 4th to 32, every
+    8th to 192, then every 16th, ending at ``max_size`` itself. vLLM refuses a ladder whose
+    largest size is not ``--max-cudagraph-capture-size``, so a stream count whose rows fall
+    between two steps (6 streams x 6 rows = 36) adds its own last step (#434)."""
+    ladder = [
+        1,
+        2,
+        3,
+        4,
+        6,
+        8,
+        *range(12, 33, 4),
+        *range(40, min(max_size, 192) + 1, 8),
+        *range(208, max_size + 1, 16),
+    ]
     return [*(size for size in ladder if size < max_size), max_size]
 
 

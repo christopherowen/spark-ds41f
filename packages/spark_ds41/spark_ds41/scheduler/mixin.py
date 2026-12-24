@@ -131,7 +131,7 @@ class SparkSchedulerMixin:
     _PREFILL_SEGMENT_SHORT_DEFER_MULTIPLIER: int = 2
     # Steps other requests get between two pieces of a paused prefill.
     _PREFILL_INTERLEAVE_STEPS: int = 1
-    # Waiting requests a step looks at: as many as two full sets of 32 seats.
+    # Waiting requests a step looks at: at least 64, and two full sets of seats.
     _WAITING_SCAN: int = 64
     # With more prompt tokens than this many step budgets waiting behind it, a chunk
     # keeps every second of its pauses; with twice as many, every fourth.
@@ -298,10 +298,21 @@ class SparkSchedulerMixin:
         )
         return is_encoder_only, segments
 
-    def _spark_waiting_to_prefill(self, scan: int = _WAITING_SCAN) -> Iterator[Request]:
+    def _spark_waiting_scan(self) -> int:
+        return max(
+            self._WAITING_SCAN,
+            2 * int(getattr(self, "max_num_running_reqs", 0) or 0),
+        )
+
+    def _spark_waiting_to_prefill(
+        self, scan: int | None = None
+    ) -> Iterator[Request]:
         """Those of the first ``scan`` waiting requests that could be admitted now:
         not blocked on a transfer or a grammar, say, or on output still to be dropped."""
         from vllm.v1.request import RequestStatus
+
+        if scan is None:
+            scan = self._spark_waiting_scan()
 
         queues = itertools.chain(
             getattr(self, "kv_holding_waiting", ()),
@@ -420,7 +431,7 @@ class SparkSchedulerMixin:
         )
 
     def _spark_has_queued_long_prefill(
-        self, min_tokens: int, scan: int = _WAITING_SCAN
+        self, min_tokens: int, scan: int | None = None
     ) -> bool:
         """Whether any waiting/preempted request in the first ``scan`` entries
         still needs ``>= min_tokens`` prefill tokens."""
@@ -1101,12 +1112,15 @@ class SparkSchedulerMixin:
     def _short_prefill_waiting(
         self,
         now: float,
-        scan: int = _WAITING_SCAN,
+        scan: int | None = None,
         num_runnable_decodes: int = 0,
     ) -> bool:
         """Whether one of the first ``scan`` waiting requests can be admitted and is
         short beside the prompt being prefilled (after its prefix-cache hit)."""
         from vllm.v1.request import RequestStatus
+
+        if scan is None:
+            scan = self._spark_waiting_scan()
 
         checked = 0
         queues = (
@@ -1251,7 +1265,7 @@ class SparkSchedulerMixin:
             < self.max_num_running_reqs
         )
         if admission_open:
-            self._spark_order_waiting(scan=self._WAITING_SCAN)
+            self._spark_order_waiting(scan=self._spark_waiting_scan())
         short_waiting = (
             admission_open
             and bool(self.waiting or getattr(self, "skipped_waiting", None))

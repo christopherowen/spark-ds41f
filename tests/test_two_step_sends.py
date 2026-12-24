@@ -68,7 +68,7 @@ class Handle:
     ring4: bool = False
     peers_per_port: int = 1
     rank: int = 0
-    slot_bytes: int = 2 << 20
+    slot_bytes: int = 4 << 20
     lanes: int = 2
     neighbor_lanes: int = 2
     slots: int = 2
@@ -87,10 +87,13 @@ class TwoStepChoiceTest(unittest.TestCase):
         self.m = load()
 
     def first(self, shape: str, **fields) -> int | None:
-        counts = self.m.two_step_row_counts(handle(shape, **fields), HIDDEN)
+        h = handle(shape, **fields)
+        counts = self.m.two_step_row_counts(h, HIDDEN)
         if not counts:
             return None
-        self.assertEqual(counts, list(range(counts[0], 193)), "one threshold, then every wider step")
+        part = self.m.two_step_part_tiles(h.world, HIDDEN)
+        limit = min(self.m.DIRECT_ROCE_MAX_ROWS, h.slot_bytes // (h.world * part * 256))
+        self.assertEqual(counts, list(range(counts[0], limit + 1)), "one threshold, then every wider step that fits")
         return counts[0]
 
     def test_where_each_shape_starts(self):
@@ -121,6 +124,14 @@ class TwoStepChoiceTest(unittest.TestCase):
     def test_a_slot_too_small_keeps_one_step(self):
         self.assertFalse(self.m.two_step_pays(handle("tp8-switched", slot_bytes=1 << 20), 192, HIDDEN))
         self.assertTrue(self.m.two_step_pays(handle("tp8-switched", slot_bytes=1 << 20), 96, HIDDEN))
+        # At 4 MiB slots, TP4/TP5/TP8 fit 409 rows in two steps and TP6/TP7 fit 390 (>= 384 C64 uniform rows).
+        for shape in ("tp4-ring", "tp4-switched", "tp5-switched", "tp8-switched"):
+            self.assertEqual(self.m.two_step_row_counts(handle(shape), HIDDEN)[-1], 409, shape)
+        for shape in ("tp6-switched", "tp7-switched"):
+            self.assertEqual(self.m.two_step_row_counts(handle(shape), HIDDEN)[-1], 390, shape)
+        # TP3 shapes keep 2 MiB slots (195 rows >= 96 uniform TP3 rows).
+        for shape in ("tp3-triangle", "tp3-switched"):
+            self.assertEqual(self.m.two_step_row_counts(handle(shape, slot_bytes=2 << 20), HIDDEN)[-1], 195, shape)
 
     def test_widths_that_leave_a_rank_empty_keep_one_step(self):
         self.assertEqual(self.m.two_step_part_tiles(12, HIDDEN), 0)  # 4 tiles each fill 10 ranks
@@ -238,7 +249,7 @@ int main() {
     std::vector<std::vector<int>> own(world);
     for (auto& o : own) { o.resize(next_int()); for (int& v : o) v = next_int(); }
 
-    const size_t slot = 2u << 20;
+    const size_t slot = 4u << 20;
     std::vector<std::vector<uint8_t>> send(world), recv(world);
     std::vector<std::vector<uint16_t>> x(world);
     std::mt19937 rng(c);
@@ -335,7 +346,7 @@ class TwoStepLayoutTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which(os.environ.get("CXX", "c++")), "needs a C++ compiler")
     def test_two_steps_give_every_rank_the_one_step_sum(self):
         m = load()
-        cases = [(world, rows, seq) for world in WORLDS for rows, seq in ((17, 5), (64, 2), (192, 7))]
+        cases = [(world, rows, seq) for world in WORLDS for rows, seq in ((17, 5), (64, 2), (192, 7), (384, 9))]
         numbers: list[int] = [len(cases)]
         for world, rows, seq in cases:
             two = m.two_step_handle(Handle(world=world), HIDDEN)

@@ -247,6 +247,14 @@ def test_vllm_config_copy_drafts_clamps_cudagraph_widening_to_one_shot_capacity(
     assert c_4mb.max_cudagraph_capture_size == 217
     assert c_4mb.cudagraph_capture_sizes[-5:] == [192, 200, 208, 216, 217]
 
+    # C64 (384 uniform rows, 409 copy-draft rows) at 4 MiB across TP4..TP8:
+    for tp_size, expected_cap in ((4, 408), (5, 405), (6, 408), (7, 406), (8, 408)):
+        c_c64 = _run(tp_size=tp_size, max_seqs=64, max_decode_rows=409)
+        assert c_c64.max_cudagraph_capture_size == expected_cap
+        assert c_c64.max_decode_cudagraph_capture_tokens == expected_cap
+        assert c_c64.cudagraph_capture_sizes[-1] == expected_cap
+        assert 384 in c_c64.cudagraph_capture_sizes
+
 
 @pytest.mark.parametrize(
     "retired_var",

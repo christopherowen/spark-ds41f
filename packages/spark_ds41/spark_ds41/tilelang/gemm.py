@@ -3632,9 +3632,12 @@ def decode_tile_rows(rows: int, wide: dict[int, int] | None = None) -> int:
 
 def two_step_tile_rows(rows: int, wide: dict[int, int] | None = None) -> int:
     """``decode_tile_rows`` for a two-step all-reduce, whose rows stay on decode tiles
-    past the one-step bound: 129 to 192 rows take two of a wide layer's 96-row tiles."""
-    if rows > 128 and 96 in (wide or {}).values():
-        return 96
+    past the one-step bound: pick the shortest wide tile that takes no more row tiles
+    than the widest (two 96-row tiles for 129..192 rows, three 128-row tiles at 384)."""
+    if rows > 128 and wide:
+        tiles = sorted(set(wide.values()))
+        least = min(-(-rows // tile) for tile in tiles)
+        return next(tile for tile in tiles if -(-rows // tile) == least)
     return decode_tile_rows(rows, wide)
 
 

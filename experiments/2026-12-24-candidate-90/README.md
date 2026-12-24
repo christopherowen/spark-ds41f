@@ -1,6 +1,6 @@
 # candidate-90
 
-**Status: measured on `tp4-switched`; not tagged or promoted.** Base commit: `c815a3bfd1a` (`main`, candidate-89 plus documentation and doctor changes). Image: `spark-ds41f:exp-candidate-90-r10e`, twelve pure-TP shapes, each with a `-dev` twin.
+**Status: measured on `tp4-switched`; not tagged or promoted.** Base commit: `c815a3bfd1a` (`main`, candidate-89 plus documentation and doctor changes). Image: `spark-ds41f:exp-candidate-90-r10g`, twelve pure-TP shapes, each with a `-dev` twin.
 
 ## Changes since candidate-89
 
@@ -9,8 +9,9 @@
 3. **Engram row cache.** Each rank sizes it from free memory when its first table opens: 262,144 to 4,194,304 rows a table (0.13 to 2.13 GiB over both tables). `SPARK_DS41F_ENGRAM_CACHE_ROWS` sets a number instead.
 4. **Kernel compile on a cold boot.** One process pool traces and compiles the missing kernels, with a process for each core but the RDMA proxy's (13 on a GB10) or as many as free memory holds. Before, the serving process traced every kernel for two compile processes (`MAX_JOBS=2`). The post-update kernel is written so that it compiles in 18 s instead of 117 s, and verification kernels are declared only for the dtypes the runner launches.
 5. **vLLM `0059`.** `reasoning_content` is sent beside `reasoning`. A tool call cut off by `max_tokens` ends with `finish_reason: "length"` instead of an HTTP 500.
+6. **64 concurrency from TP4 up.** `tp4-ring`, `tp4-switched`, `tp5-switched`, `tp6-switched`, `tp7-switched` and `tp8-switched` serve 64 sequences (`max_num_seqs: 64`, 384 uniform decode rows, step-16 capture ladder past 192) with their page-aligned `long_prefill_token_threshold` preserved, a 4 MiB one-shot RoCE slot capacity (`DIRECT_ROCE_MAX_ROWS = 409`, three 128-row WO-B tiles at 384 rows, sliced Engram WKV all-gather above 327 rows on TP4), secondary CUDA graphs through 384 tokens, and a 128-deep waiting-queue scan (`2 * max_num_seqs`).
 
-All five leave the model's arithmetic unchanged.
+All six leave the model's arithmetic unchanged.
 
 ## Results
 
@@ -20,7 +21,8 @@ All five leave the model's arithmetic unchanged.
 - **Mixed load:** 32 sessions run at 248 to 253 tok/s instead of 205, 64 at 361 to 364 instead of 318, and TTFT p95 falls by 36% and 23%.
 - **Its price:** ITL p99 rises from about 340 to 610 ms at 32 sessions and from about 360 to 680 ms at 64. The `every-pause` arm shows that the wider pause spacing causes both the gain and the longer gaps.
 - **One long prompt beside 16 streams:** unchanged.
-- **Gates:** determinism, greedy, batch invariance and tools pass.
+- **Gates:** determinism, greedy, batch invariance and tools pass on both `r10e` (`max_num_seqs: 32`) and `r10g` (`max_num_seqs: 64`).
+- **64-way concurrent decode (`r10g`, `tp4-switched-dev` on sp5-8):** 64 active running sequences (`waiting: 0`) sustain 743.6 and 852.9 tok/s end-to-end (860.6 and 980.9 tok/s sum-of-streams decode, TTFT p95 0.882 and 0.879 s) across two warm boots (`129.6 s` and `97.5 s`), with 12/12 exact `T=0` solo-vs-`C64` matches, 80/80 `C80` queue drain, 8.85–11.91 GiB lowest startup `MemAvailable` (all four ranks at 4,194,304 Engram cache rows), and 10.53–12.49 GiB `MemAvailable` under load.
 - **`statement-redact` still fails**, 3 of 3, on output length and no longer on an HTTP 500.
 
 See "Not covered" for what was not run.
@@ -141,14 +143,28 @@ One more candidate-89 run is void: it was started without emptying the conversat
 
 ## Live gates
 
-`tp4-switched-dev`, `r10e`:
+`tp4-switched-dev`, `r10e` (`max_num_seqs: 32`, sp1-4) and `r10g` (`max_num_seqs: 64`, sp5-8):
 
-| Gate | Result |
-|---|---|
-| `scripts/sonar_determinism.py --tokens 192 --long-lines 700 --wide` | 0 differences |
-| the same with `--no-logprobs` | 0 differences |
-| `scripts/batch_invariance_gate.py --repeats 3` | 0 mismatches |
-| `scripts/tool_gate.py --models deepseek-v4.1-flash --temperatures 0.0,0.3` | 20 of 20 at both temperatures |
+| Gate | `r10e` (C32) | `r10g` (C64) |
+|---|---|---|
+| `scripts/sonar_determinism.py --tokens 192 --long-lines 700 --wide` | 0 differences | 0 differences |
+| the same with `--no-logprobs` | 0 differences | 0 differences |
+| `scripts/batch_invariance_gate.py --repeats 3` | 0 mismatches | 0 mismatches (336 batch, 112 solo) |
+| `scripts/tool_gate.py --models deepseek-v4.1-flash --temperatures 0.0,0.3` | 20 of 20 at both temperatures | 20 of 20 at both temperatures |
+
+### 64-concurrency verification (`r10g`)
+
+`tp4-switched-dev` (`max_num_seqs: 64`, `max_num_batched_tokens: 16768`, 44 uniform capture sizes `1..384` plus copy-draft capture to `408` = 159 FULL CUDA graphs in 12 s / 3.37–3.50 GiB) on sp5-8 across a warm boot and a repeat `--empty-kv-cache` boot:
+
+| Check | Boot 1 (`129.6 s` ready) | Boot 2 (`97.5 s` ready) |
+|---|---:|---:|
+| Engram row cache per rank | 4,194,304 rows (2.13 GiB) on all 4 ranks | 4,194,304 rows (2.13 GiB) on all 4 ranks |
+| Lowest startup `MemAvailable`, GiB (ranks 0..3) | 8.85, 11.64, 10.33, 10.02 | 9.21, 10.73, 9.73, 11.91 |
+| Steady idle `MemAvailable`, GiB (ranks 0..3) | 10.87, 12.40, 11.77, 12.39 | 11.19, 12.90, 12.09, 12.72 |
+| `T=0` solo vs `C64` mixed burst (12 stock targets + 52 stock/lite companions) | 12/12 exact, `peak_running=64`, 769.2 tok/s | 12/12 exact, `peak_running=64`, 754.1 tok/s |
+| Sustained `C64` decode (64 × 256 tokens, uncached prompts) | 64/64 HTTP 200, `peak_running=64`, 743.6 e2e / 860.6 decode tok/s, TTFT p95 0.882 s | 64/64 HTTP 200, `peak_running=64`, 852.9 e2e / 980.9 decode tok/s, TTFT p95 0.879 s |
+| Oversubscribed `C80` queue drain (80 × 64 tokens) | 80/80 HTTP 200, `peak_running=64`, `peak_waiting=16`, 655.3 tok/s | 80/80 HTTP 200, `peak_running=64`, `peak_waiting=16`, 666.9 tok/s |
+| Lowest `MemAvailable` under `C64`/`C80` load, GiB (ranks 0..3) | 10.57, 12.17, 11.59, 12.17 | 10.53, 12.25, 11.44, 12.16 |
 
 Without `--models`, the tool gate also asks for `deepseek-v4.1-flash-weightless`, which this server does not serve, and exits 2.
 
