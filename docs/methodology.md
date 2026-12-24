@@ -27,6 +27,23 @@ Do not compare a new candidate only with a historical number collected under a
 different client, prompt, model load, or cluster state. Save sufficient identity to
 repeat both sides.
 
+A change can move the best value of a tuned constant it does not touch: a tile or
+block size, a launch grid, a chunk or window length, a seat count. When the change
+alters what that constant balances (the SMs, bytes or rows a kernel sees), compare
+each arm at its own best setting:
+
+- Name the constants the experiment may retune, their sweep ranges and the mark the
+  comparison must clear in the `README.md`, before measuring.
+- Sweep them for the candidate arm and keep every point of the sweep.
+- If the candidate's best setting differs from the base's, run the base at that
+  setting as an arm of its own. A gain the base reaches by retuning alone belongs to
+  the constant, not to the change.
+- Apply the same rule to a rejection. A change measured only at the base's tuned
+  setting is not a measured dead end when it shifts what that setting balances.
+
+The retuned constant is part of the candidate arm, not a second variable; record
+both settings in `candidate.json`.
+
 ## Round purpose, report and drop rule
 
 Declare the purpose and acceptance criteria before building or measuring. A
