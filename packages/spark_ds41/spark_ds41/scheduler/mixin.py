@@ -145,14 +145,23 @@ class SparkSchedulerMixin:
         configure_cluster_features(getattr(self, "vllm_config", None))
         install_sparse_grammar_output_wire()
         install_prefix_restore(self)
+        spec_cfg = getattr(self.vllm_config, "speculative_config", None)
+        spec_method = (
+            getattr(spec_cfg, "method", None) if spec_cfg is not None else None
+        )
         self.sink_config = SinkConfig.for_model(self.vllm_config)
-        self.sink_rejection: bool = self.sink_config is not None
+        self.sink_rejection: bool = bool(
+            self.sink_config is not None
+            and (
+                spec_method is None
+                or spec_method in ("dspark", "dflash", "draft_model")
+            )
+        )
         if self.sink_rejection and self.num_sampled_tokens_per_step != 1:
             raise ValueError(
                 "Sink rejection holds back the token each step samples; "
                 "diffusion models sample none."
             )
-        spec_cfg = getattr(self.vllm_config, "speculative_config", None)
         self.enable_adaptive_verification: bool = bool(
             spec_cfg is not None
             and (

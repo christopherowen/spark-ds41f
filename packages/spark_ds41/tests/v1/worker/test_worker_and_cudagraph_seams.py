@@ -158,6 +158,8 @@ def test_token_counts_empty_batch():
 
     empty = torch.empty(0, device="cuda", dtype=torch.int32)
     actual, rejected = get_num_sampled_and_rejected(empty, empty, empty, empty, empty)
+    assert actual is empty
+    assert rejected.numel() == 0
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
@@ -181,8 +183,6 @@ def test_token_counts_unpadded_length_when_num_sampled_is_none():
     assert rejected.shape == (7,)
     assert actual.tolist() == [1, 1, 0, 1, 1, 1, 1]
     assert rejected.tolist() == [0, 0, 0, 0, 0, 0, 0]
-    assert actual is empty
-    assert rejected.numel() == 0
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")

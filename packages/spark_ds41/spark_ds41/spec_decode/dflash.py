@@ -1090,8 +1090,9 @@ class DFlashSpeculator(DraftModelSpeculator):
 
         if not dummy_run:
             self._record_proposed_draft_depth(input_batch, active_spec)
-            if self.confidence_correction is not None:
-                self.confidence_correction(
+            correction = getattr(self, "confidence_correction", None)
+            if correction is not None:
+                correction(
                     self.draft_token_confidence_probs[:num_reqs],
                     input_batch.idx_mapping_np,
                 )

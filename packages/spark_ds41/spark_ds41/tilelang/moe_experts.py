@@ -746,7 +746,9 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
             separate = bool(getattr(self, "separate_shared_reduce", False))
             use_banded = False
             bands = _kernels().default_moe_bands(int(output.shape[-1]))
-            if self.defer_combine and not self._some_rank_has_no_experts:
+            if self.defer_combine and not getattr(
+                self, "_some_rank_has_no_experts", False
+            ):
                 from spark_ds41.model import sp_prefill
 
                 from spark_ds41.tilelang.moe import DECODE_1BIT_MAX_ROWS

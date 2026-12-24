@@ -32,7 +32,8 @@ static inline int short_submit(struct io_uring *ring) {
 
 @pytest.fixture
 def disk():
-    root = Path(os.environ.get("READER_TEST_DIR", "/cache"))
+    default_dir = "/cache" if Path("/cache").is_dir() or not Path("/c").is_dir() else "/c"
+    root = Path(os.environ.get("READER_TEST_DIR", default_dir))
     if not root.is_dir():
         pytest.skip(f"{root} does not exist: set READER_TEST_DIR")
     directory = Path(tempfile.mkdtemp(prefix="reader-failures-", dir=root))

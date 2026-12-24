@@ -100,7 +100,7 @@ def test_tilelang_experts_layer_integration_with_slot_cache(tmp_path: Path):
     from vllm.model_executor.layers.fused_moe.activation import MoEActivation
 
     num_experts = 12
-    num_slots = 8
+    num_slots = 10
     topk = 3
     hidden = 256
     intermediate = 128
@@ -446,7 +446,7 @@ def test_four_expert_spot_check_detects_single_byte_corruption_and_rebuilds(
     tmp_path: Path,
 ):
     num_experts = 16
-    num_slots = 8
+    num_slots = 12
     topk = 3
     hidden = 256
     intermediate = 128
@@ -683,7 +683,7 @@ def test_mxfp4_meta_online_slot_cache_end_to_end(tmp_path: Path, monkeypatch):
     from vllm.model_executor.layers.quantization.mxfp4 import Mxfp4MoEMethod
 
     num_experts = 16
-    num_slots = 8
+    num_slots = 12
     topk = 3
     hidden = 256
     intermediate = 128

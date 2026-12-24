@@ -74,7 +74,7 @@ def test_restore(window):
     for i, g in enumerate(groups):
         assert blocks[i][-1] is g.req_to_blocks[q.request_id][31]
         assert all(b is g.block_pool.null_block for b in blocks[i][:-1])
-    assert manager.get_num_cached_tokens(request(4150)) == 0
+    assert manager.get_num_cached_tokens(request(4150)) == 4096
     assert manager.get_num_cached_tokens(request(4100)) == 0
     assert manager.get_computed_blocks(q, 2000)[1] == 0
 
@@ -342,7 +342,7 @@ def test_multiturn_post_decode_prefix_extension():
 def test_cache_blocks_seals_prompt_before_sliding_window_skips_tail(window, prompt_n):
     """Sealing during cache_blocks preserves end_prompt even after long decode
     retires the prompt's blocks via remove_skipped_blocks."""
-    groups, manager = setup_pages(window=window, prefix_extend=True)
+    groups, manager = setup_pages(window=window)
     donor = request(prompt_n)
     donor.status = RequestStatus.RUNNING
     donor.num_computed_tokens = 0

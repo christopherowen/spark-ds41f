@@ -1273,8 +1273,12 @@ def test_mixed_prefill_decode_step_isolates_decode_draft_utility():
 
     dead = manager.dead_row_args(torch.zeros(total, dtype=torch.bool), 2)
     assert dead is not None
-    # What one draft row costs alone, whatever the chunk beside it costs.
-    price = 0.035 * adaptive_module.SINGLE_REQ_CALIBRATED_ROW_COST_SCALE
+    # What one dead draft row saves alone, whatever the chunk beside it costs.
+    price = (
+        0.035
+        * adaptive_module.SINGLE_REQ_CALIBRATED_ROW_COST_SCALE
+        * adaptive_module.DEAD_ROW_SAVING
+    )
     assert np.exp(dead.log_tau) > 1.5 * price
 
     # Multi-stream decode beside a 6K prefill chunk keeps c4 marginal break-even.

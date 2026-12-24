@@ -249,6 +249,7 @@ def bundle(manifest: str, image: str, bundle_dir: str, label: str, reference: st
                 # a real filesystem (the image's overlay refuses it).
                 "ENGRAM_ROWS_TEST_DIR": "/c/engram-rows-test",
                 "DIRECT_IO_TEST_DIR": "/c/direct-io-test",
+                "READER_TEST_DIR": "/c",
                 "DS41F_SNAPSHOT": model_path},
         # Under the image's own source root (scripts/lab.py, image_source_root).
         "workdir": "vllm",

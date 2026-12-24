@@ -371,6 +371,8 @@ class MidCut:
 
 def of(runner: Any) -> MidCut | None:
     """The cut a runner's model was built with, if any."""
+    if getattr(runner, "model", None) is None:
+        return None
     find = getattr(runner, "_language_model", None)
     model = getattr(find(), "model", None) if callable(find) else None
     cut = getattr(model, "mid_cut", None)
