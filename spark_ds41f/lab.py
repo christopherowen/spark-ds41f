@@ -1746,7 +1746,7 @@ def arm_problems(config: str) -> list[str]:
     locks, kernel backend, topology and benchmark reference), so a refusal shows before
     the window stops serving."""
     cluster, nodes, upstreams = spark.configuration(argparse.Namespace(cluster_config=config))
-    return spark.local_doctor(cluster, nodes, upstreams)
+    return spark.split_findings(spark.local_doctor(cluster, nodes, upstreams))[0]
 
 
 def suite_problems(step: dict) -> list[str]:
