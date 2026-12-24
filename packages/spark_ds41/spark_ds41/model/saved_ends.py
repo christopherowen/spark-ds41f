@@ -1,0 +1,445 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Continue a cached sequence from where it ended, not from its last whole block.
+
+The prefix cache finds whole blocks, so a prompt whose every token is cached still
+recomputed the tokens past its last block boundary, up to 256 of them. The pages of
+those tokens exist: a page row is written once for its position, so a donor's partly
+filled last block stays valid below the donor's end however far the donor goes on.
+
+This table remembers where prompts and finished answers ended and which blocks hold
+the tail past the last hashed one. A hit is the hashed blocks plus that tail. The KV
+manager then gives the request its own copy of a partly filled block, with the
+copy-on-write it already has for a hit that ends inside a block.
+
+Nothing is pinned. A tail block counts as free as soon as its requests are gone; it
+only waits at the end of the eviction queue with the hashed blocks, and the pool says
+when it hands the block out again, which forgets every end that used it.
+"""
+
+from __future__ import annotations
+
+from collections import OrderedDict
+from dataclasses import dataclass
+from typing import Any
+
+from vllm.logger import init_logger
+from vllm.v1.core.kv_cache_utils import (
+    generate_block_hash_extra_keys,
+    resolve_block_hashes,
+)
+from vllm.v1.core.single_type_kv_cache_manager import (
+    CircularBufferManager,
+    FullAttentionManager,
+    SlidingWindowManager,
+)
+from vllm.v1.request import RequestStatus
+
+logger = init_logger(__name__)
+
+# Ends remembered at once: a prompt's and its answer's, for 128 conversations.
+MAX_ENDS = 256
+# How far below an end a request may still continue from it. A repeated prompt
+# computes its last rows again (MIN_ROWS), and a chat's next turn often differs from
+# the last one only in the token or two that opened the answer.
+END_SLACK = 4
+# Rows a hit leaves to compute. The last one gives the logits. With only one left the
+# scheduler would take the request for a decode and pad it with placeholder drafts.
+MIN_ROWS = 2
+# The compressor pairs rows. A request that starts on an odd position reads the row
+# before it from its donor's ring, which the donor overwrites as it goes on; one that
+# starts on an even position reads nothing.
+ROW_PAIR = 2
+
+
+@dataclass(eq=False, slots=True)
+class SavedEnd:
+    """Where one sequence ended. ``tails`` maps a KV group to the index of its first
+    kept block and the blocks from there to the end."""
+
+    key: Any
+    base: int
+    tokens: list[int]
+    low: int
+    floor: int
+    tails: dict[int, tuple[int, list[Any]]]
+    owner: str
+
+    @property
+    def length(self) -> int:
+        return self.base + len(self.tokens)
+
+
+def _ceil_div(value: int, size: int) -> int:
+    return -(-value // size)
+
+
+def _common_prefix(left: list[int], right: list[int]) -> int:
+    for index, (a, b) in enumerate(zip(left, right)):
+        if a != b:
+            return index
+    return min(len(left), len(right))
+
+
+class SavedEnds:
+    """The saved ends of one scheduler's KV cache manager."""
+
+    def __init__(self, manager: Any, decoder_groups: tuple[Any, ...], eligible: Any):
+        self.manager = manager
+        self.coordinator = manager.coordinator
+        self.eligible = eligible
+        self.decoder_groups = decoder_groups
+        self.pool = decoder_groups[0].block_pool
+        self.unit = decoder_groups[0].scheduler_block_size
+        self.replay_tokens = self.coordinator.prefix_replay_tokens
+        managers = self.coordinator.single_type_managers
+        # Dense groups keep every block, hashed once full; encoder windows and the
+        # bounded decoder and draft windows keep the blocks their window reaches.
+        self.dense = {
+            gid: m for gid, m in enumerate(managers) if type(m) is FullAttentionManager
+        }
+        self.decoder = {gid: m for gid, m in enumerate(managers) if m in decoder_groups}
+        self.windows = {
+            gid: m
+            for gid, m in enumerate(managers)
+            if type(m) is SlidingWindowManager or gid in self.decoder
+        }
+        self._ends: OrderedDict[int, SavedEnd] = OrderedDict()
+        self._by_key: dict[Any, list[SavedEnd]] = {}
+        self._by_block: dict[int, list[SavedEnd]] = {}
+        # Running requests whose prompt end was looked at.
+        self._past_prompt: set[str] = set()
+
+    @classmethod
+    def supports(cls, manager: Any, decoder_groups: tuple[Any, ...]) -> bool:
+        """Whether every KV group is one whose blocks this table understands: dense or
+        windowed pages of one pool, or a ring that holds no page of a position."""
+        managers = manager.coordinator.single_type_managers
+        pool = decoder_groups[0].block_pool
+        return any(type(m) is FullAttentionManager for m in managers) and all(
+            isinstance(m, CircularBufferManager)
+            or (
+                m.block_pool is pool
+                and (
+                    type(m) in (FullAttentionManager, SlidingWindowManager)
+                    or m in decoder_groups
+                )
+            )
+            for m in managers
+        )
+
+    # -- saving ---------------------------------------------------------------
+
+    def _key(self, request: Any, blocks: int) -> Any:
+        """What a sequence's first ``blocks`` whole blocks are cached under. Without
+        one, what keeps two equal short prompts apart: a salt, an adapter, a model."""
+        if blocks == 0:
+            return generate_block_hash_extra_keys(request, 0, 0, 0)[0]
+        index = blocks * self.unit // self.pool.hash_block_size - 1
+        hashes = request.block_hashes
+        return hashes[index] if index < len(hashes) else None
+
+    def _lowest_start(self, request_id: str, end: int) -> int | None:
+        """The first position from ``end - END_SLACK`` on whose window every group
+        still holds, or None when even the end's is gone."""
+        spans = []
+        for gid, manager in (*self.dense.items(), *self.windows.items()):
+            blocks = manager.req_to_blocks.get(request_id, ())
+            stop = _ceil_div(end, manager.block_size)
+            if stop > len(blocks):
+                return None
+            first = stop
+            while first > 0 and not blocks[first - 1].is_null:
+                first -= 1
+            reach = manager.num_retained_tokens if gid in self.windows else end
+            spans.append((first * manager.block_size, reach, manager.block_size))
+        for start in range(max(1, end - END_SLACK), end + 1):
+            if all(
+                max(0, start - reach) // size * size >= held
+                for held, reach, size in spans
+            ):
+                return start
+        return None
+
+    def save(self, request: Any, end: int) -> None:
+        """Remember that ``request``'s first ``end`` tokens are in its blocks."""
+        request_id = request.request_id
+        low = self._lowest_start(request_id, end)
+        if low is None:
+            return
+        hashed = min(
+            m.num_cached_block.get(request_id, 0) * m.block_size
+            for m in self.dense.values()
+        )
+        blocks = min(hashed, low) // self.unit
+        key = self._key(request, blocks)
+        if key is None and blocks:
+            return
+        base = blocks * self.unit
+        tokens = list(request.all_token_ids[base:end])
+        for known in self._by_key.get((blocks, key), ()):
+            if known.tokens == tokens:
+                # The request came from this end, or computed the same one again.
+                self._ends.move_to_end(id(known))
+                return
+        inherited = self.decoder_groups[0]._restored_floor.get(request_id)
+        floor = (
+            inherited
+            if inherited is not None
+            else max(0, request.num_prompt_tokens - self.replay_tokens)
+        )
+        tails = {}
+        for gid, manager in (*self.dense.items(), *self.windows.items()):
+            size = manager.block_size
+            first = (
+                max(0, low - manager.num_retained_tokens) // size
+                if gid in self.windows
+                else base // size
+            )
+            held = manager.req_to_blocks[request_id][first : _ceil_div(end, size)]
+            tails[gid] = (first, list(held))
+        saved = SavedEnd((blocks, key), base, tokens, low, floor, tails, request_id)
+        self._ends[id(saved)] = saved
+        self._by_key.setdefault(saved.key, []).append(saved)
+        for _, held in tails.values():
+            for block in held:
+                users = self._by_block.setdefault(block.block_id, [])
+                if saved not in users:
+                    users.append(saved)
+                self.pool._reuse_watchers[block.block_id] = self._on_reuse
+        while len(self._ends) > MAX_ENDS:
+            self.forget(next(iter(self._ends.values())))
+
+    def forget(self, saved: SavedEnd) -> None:
+        if self._ends.pop(id(saved), None) is None:
+            return
+        same = self._by_key[saved.key]
+        same.remove(saved)
+        if not same:
+            del self._by_key[saved.key]
+        for _, held in saved.tails.values():
+            for block in held:
+                users = self._by_block.get(block.block_id)
+                if users is None or saved not in users:
+                    continue
+                users.remove(saved)
+                if not users:
+                    del self._by_block[block.block_id]
+                    self.pool._reuse_watchers.pop(block.block_id, None)
+
+    def _on_reuse(self, block: Any) -> None:
+        for saved in tuple(self._by_block.get(block.block_id, ())):
+            self.forget(saved)
+
+    # -- finding --------------------------------------------------------------
+
+    def find(self, request: Any, bound: int | None = None) -> tuple | None:
+        """The furthest position ``request`` can continue from: its blocks for every
+        group, that position, and the floor its decoder rows were rebuilt from (None
+        where the request rebuilds them itself)."""
+        length = request.num_prompt_tokens
+        cap = min(request.get_max_cache_hit_length(bound), length - MIN_ROWS)
+        if not self._ends or cap <= 0:
+            return None
+        rebuilt_from = max(0, length - self.replay_tokens)
+        for blocks in range(cap // self.unit, -1, -1):
+            best = None
+            tokens: list[int] = []
+            for saved in self._by_key.get((blocks, self._key(request, blocks)), ()):
+                if len(tokens) < len(saved.tokens):
+                    tokens = list(
+                        request.all_token_ids[
+                            saved.base : saved.base + len(saved.tokens)
+                        ]
+                    )
+                start = min(saved.base + _common_prefix(tokens, saved.tokens), cap)
+                if start > rebuilt_from and saved.floor > rebuilt_from:
+                    # The donor's decoder rows began later than this request's would.
+                    start = rebuilt_from
+                start -= start % ROW_PAIR
+                if start >= max(saved.low, 1) and (best is None or start > best[0]):
+                    best = (start, saved)
+            if best is not None:
+                start, saved = best
+                found = self._hit_blocks(request, saved, start, start > rebuilt_from)
+                if found is None:
+                    return None
+                self._ends.move_to_end(id(saved))
+                return found, start, saved.floor if start > rebuilt_from else None
+        return None
+
+    def _hit_blocks(
+        self, request: Any, saved: SavedEnd, start: int, decoder_rows: bool
+    ) -> tuple[list[Any], ...] | None:
+        found: list[list[Any]] = [
+            [] for _ in self.coordinator.single_type_managers
+        ]
+        for gid, manager in self.dense.items():
+            size = manager.block_size
+            hashes = resolve_block_hashes(
+                request.block_hashes, self.pool.hash_block_size, size
+            )
+            for index in range(saved.base // size):
+                cached = self.pool.get_cached_block(hashes[index], [gid])
+                if not cached:
+                    return None
+                found[gid].append(cached[0])
+        null = self.pool.null_block
+        for gid, (first, held) in saved.tails.items():
+            if gid in self.decoder and not decoder_rows:
+                continue
+            size = (self.dense.get(gid) or self.windows[gid]).block_size
+            tail = held[: max(0, _ceil_div(start, size) - first)]
+            if gid in self.windows:
+                found[gid] = [null] * first
+            found[gid] += tail
+        return tuple(found)
+
+    # -- the KV cache manager's calls -----------------------------------------
+
+    def _set_floor(self, request_id: str, floor: int | None) -> None:
+        for group in self.decoder_groups:
+            if floor is None:
+                group._restored_floor.pop(request_id, None)
+            else:
+                group._restored_floor[request_id] = floor
+
+    def _may_look_up(self, request: Any) -> bool:
+        return (
+            self.manager.prefix_cache_lookup_enabled(request)
+            and request.num_tokens == request.num_prompt_tokens
+            and self.eligible(request)
+        )
+
+    def before_allocation(self, request: Any) -> None:
+        """A request asks for its next blocks. The first time after its prompt, the
+        prompt's end is complete and no window has slid past it."""
+        request_id = request.request_id
+        if (
+            request.num_computed_tokens != request.num_prompt_tokens
+            or request_id in self._past_prompt
+        ):
+            return
+        self._past_prompt.add(request_id)
+        if self.eligible(request):
+            self.save(request, request.num_prompt_tokens)
+
+    def before_free(self, request: Any) -> None:
+        """A request gives its blocks back: remember where its answer ended."""
+        request_id = request.request_id
+        saved_prompt = request_id in self._past_prompt
+        self._past_prompt.discard(request_id)
+        if request.status == RequestStatus.FINISHED_ERROR:
+            for saved in [s for s in self._ends.values() if s.owner == request_id]:
+                self.forget(saved)
+            return
+        if request.status not in (
+            RequestStatus.FINISHED_STOPPED,
+            RequestStatus.FINISHED_LENGTH_CAPPED,
+        ) or not self.eligible(request):
+            return
+        # Rows of steps still in flight are not this answer's.
+        written = min(
+            request.num_computed_tokens - request.num_in_flight_tokens,
+            request.num_tokens,
+        )
+        prompt = request.num_prompt_tokens
+        if not saved_prompt and written >= prompt:
+            self.save(request, prompt)
+        if written > prompt:
+            self.save(request, written)
+
+    def install(self) -> None:
+        """Bind this manager's lookups, allocation and frees. Every other path, and
+        every request this table has nothing for, runs as before."""
+        manager, pool = self.manager, self.pool
+        look_up = manager.get_computed_blocks
+        count = manager.get_num_cached_tokens
+        allocate = manager.allocate_slots
+        free, pop = manager.free, manager.pop_blocks_for_free
+        truncate = manager.truncate_computed_blocks
+        free_blocks = pool.free_blocks
+
+        def beats_whole_blocks(request, start):
+            return start >= (request.num_prompt_tokens - 1) // self.unit * self.unit
+
+        def get_computed_blocks(request, max_cache_hit_length=None):
+            hit = (
+                self.find(request, max_cache_hit_length)
+                if self._may_look_up(request)
+                else None
+            )
+            if hit is None:
+                return look_up(request, max_cache_hit_length)
+            blocks, start, floor = hit
+            if not beats_whole_blocks(request, start):
+                whole = look_up(request, max_cache_hit_length)
+                if whole[1] >= start:
+                    return whole
+            self._set_floor(request.request_id, floor)
+            return manager.create_kv_cache_blocks(blocks), start, 0
+
+        def get_num_cached_tokens(request):
+            hit = self.find(request) if self._may_look_up(request) else None
+            if hit is None:
+                return count(request)
+            if beats_whole_blocks(request, hit[1]):
+                return hit[1]
+            return max(hit[1], count(request))
+
+        def allocate_slots(request, *args, **kwargs):
+            self.before_allocation(request)
+            if kwargs.get("num_external_computed_tokens"):
+                # Loaded pages took the local tail's place, decoder rows included.
+                self._set_floor(request.request_id, None)
+            return allocate(request, *args, **kwargs)
+
+        def truncate_computed_blocks(blocks, num_computed_tokens):
+            # A longer hit in another tier drops the tail. Only a saved end brings
+            # blocks for the groups the plain lookup leaves empty.
+            kept = tuple(
+                [] if gid in self.decoder else group
+                for gid, group in enumerate(blocks.blocks)
+            )
+            return truncate(manager.create_kv_cache_blocks(kept), num_computed_tokens)
+
+        def before(call):
+            def run(request):
+                self.before_free(request)
+                return call(request)
+
+            return run
+
+        def free_tails_last(ordered_blocks, evict_first=False):
+            tails, others = [], []
+            for block in ordered_blocks:
+                is_tail = (
+                    block.block_id in self._by_block
+                    and not block.is_null
+                    and (block.block_hash is None or evict_first)
+                )
+                (tails if is_tail else others).append(block)
+            free_blocks(others, evict_first)
+            if tails:
+                pool.unpin_blocks(tails, self._on_reuse)
+
+        manager.get_computed_blocks = get_computed_blocks
+        manager.get_num_cached_tokens = get_num_cached_tokens
+        manager.allocate_slots = allocate_slots
+        manager.truncate_computed_blocks = truncate_computed_blocks
+        manager.free = before(free)
+        manager.pop_blocks_for_free = before(pop)
+        pool.free_blocks = free_tails_last
+
+
+def install_saved_ends(
+    manager: Any, decoder_groups: tuple[Any, ...], eligible: Any
+) -> SavedEnds | None:
+    if not SavedEnds.supports(manager, decoder_groups):
+        logger.info(
+            "Cached prompts continue from their last whole block: a KV group keeps "
+            "its pages in a way the saved ends do not follow."
+        )
+        return None
+    ends = SavedEnds(manager, decoder_groups, eligible)
+    ends.install()
+    return ends

@@ -10,6 +10,7 @@ from vllm.v1.core.single_type_kv_cache_manager import SlidingWindowManager
 from vllm.v1.kv_cache_interface import ManagerConfig
 from vllm.v1.request import RequestStatus
 
+from spark_ds41.model.saved_ends import install_saved_ends
 
 
 class CEDWindowManager(SlidingWindowManager):
@@ -314,3 +315,5 @@ def install_prefix_restore(scheduler) -> None:
     # local prefix probes, without changing other schedulers or decode steps.
     manager.get_computed_blocks = lookup
     manager.get_num_cached_tokens = count
+    # Past the last whole block, a hit goes on to where the cached sequence ended.
+    install_saved_ends(manager, groups, _eligible)
