@@ -74,7 +74,8 @@ def _scheduler(mixin, deep, streams: int, *, chunk: int = CHUNK, pipeline: int =
 
     s = Scheduler()
     s.scheduler_config = SimpleNamespace(
-        long_prefill_token_threshold=chunk, align_prefill_chunks=True, async_scheduling=True
+        long_prefill_token_threshold=chunk, max_num_batched_tokens=chunk,
+        align_prefill_chunks=True, async_scheduling=True,
     )
     s.parallel_config = SimpleNamespace(pipeline_parallel_size=pipeline)
     s._prefill_segments_cfg = SimpleNamespace(

@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from vllm.v1.core.sched.output import SchedulerOutput
     from vllm.v1.metrics.stats import SinkStats
     from vllm.v1.outputs import LogprobsLists
@@ -129,6 +131,11 @@ class SparkSchedulerMixin:
     _PREFILL_SEGMENT_SHORT_DEFER_MULTIPLIER: int = 2
     # Steps other requests get between two pieces of a paused prefill.
     _PREFILL_INTERLEAVE_STEPS: int = 1
+    # Waiting requests a step looks at: as many as two full sets of 32 seats.
+    _WAITING_SCAN: int = 64
+    # With more prompt tokens than this many step budgets waiting behind it, a chunk
+    # keeps every second of its pauses; with twice as many, every fourth.
+    _PREFILL_BACKLOG_BUDGETS: int = 2
     _prefill_segments_cfg: Any = None
     _paused_prefill: _PausedPrefill | None = None
     _prefill_segment_defer_steps: int = 0
@@ -278,11 +285,59 @@ class SparkSchedulerMixin:
         )
         if not boundaries:
             return is_encoder_only, ()
+        stride = self._spark_prefill_pause_stride(request)
+        if stride > 1:
+            # Pieces of even size, and never fewer than one pause.
+            boundaries = (
+                boundaries[stride - 1 :: stride]
+                or boundaries[len(boundaries) // 2 :][:1]
+            )
         points = [0, *boundaries, final_end]
         segments = tuple(
             (points[i], points[i + 1]) for i in range(len(points) - 1)
         )
         return is_encoder_only, segments
+
+    def _spark_waiting_to_prefill(self, scan: int = _WAITING_SCAN) -> Iterator[Request]:
+        """Those of the first ``scan`` waiting requests that could be admitted now:
+        not blocked on a transfer or a grammar, say, or on output still to be dropped."""
+        from vllm.v1.request import RequestStatus
+
+        queues = itertools.chain(
+            getattr(self, "kv_holding_waiting", ()),
+            getattr(self, "skipped_waiting", ()),
+            self.waiting,
+        )
+        for req in itertools.islice(queues, scan):
+            if req.status not in (RequestStatus.WAITING, RequestStatus.PREEMPTED):
+                continue
+            if getattr(req, "num_stale_output_tokens", 0) and not getattr(
+                req, "drop_stale_output", False
+            ):
+                continue
+            yield req
+
+    def _spark_prefill_pause_stride(self, request: "Request") -> int:
+        """Which of a chunk's configured pauses ``request`` keeps: every one, every
+        second or every fourth, by the prompt tokens waiting behind it.
+
+        Each pause gives the decodes a step and holds up every prompt in the queue.
+        Beside a short queue that is what keeps the streams smooth. Beside a long one,
+        seven pauses a chunk cost the queue more time than they give the streams.
+        """
+        limit = self._PREFILL_BACKLOG_BUDGETS * int(
+            self.scheduler_config.max_num_batched_tokens
+        )
+        backlog = 0
+        for other in self._spark_waiting_to_prefill():
+            if other.request_id == request.request_id:
+                continue
+            backlog += max(
+                0, other.num_tokens - self._spark_waiting_computed_tokens(other)
+            )
+            if backlog > 2 * limit:
+                return 4
+        return 2 if backlog > limit else 1
 
     def _spark_waiting_computed_tokens(self, req: Request) -> int:
         """The prompt tokens a waiting request will not prefill: those it has
@@ -322,8 +377,6 @@ class SparkSchedulerMixin:
     def _spark_has_runnable_non_paused(self, paused: _PausedPrefill) -> bool:
         """Whether a decode or short (``< min_tokens``) prefill can run while
         ``paused`` stays parked on GPU."""
-        from vllm.v1.request import RequestStatus
-
         cfg = self._prefill_segments_cfg
         min_tokens = int(getattr(cfg, "min_tokens", 0) or 0)
         for req in self.running:
@@ -351,31 +404,14 @@ class SparkSchedulerMixin:
         if not unpaused or num_active >= max_active:
             return False
 
-        checked = 0
-        queues = (
-            getattr(self, "kv_holding_waiting", ()),
-            getattr(self, "skipped_waiting", ()),
-            self.waiting,
+        return self._spark_has_queued_short_prefill(min_tokens)
+
+    def _spark_has_queued_short_prefill(self, min_tokens: int) -> bool:
+        """Whether a waiting request has fewer than ``min_tokens`` left to prefill."""
+        return any(
+            0 < req.num_tokens - self._spark_waiting_computed_tokens(req) < min_tokens
+            for req in self._spark_waiting_to_prefill()
         )
-        for queue in queues:
-            for req in queue:
-                if checked >= 16:
-                    return False
-                checked += 1
-                if req.status not in (
-                    RequestStatus.WAITING,
-                    RequestStatus.PREEMPTED,
-                ):
-                    continue
-                if getattr(req, "num_stale_output_tokens", 0) and not getattr(
-                    req, "drop_stale_output", False
-                ):
-                    continue
-                computed = self._spark_waiting_computed_tokens(req)
-                remaining = req.num_tokens - computed
-                if 0 < remaining < min_tokens:
-                    return True
-        return False
 
     def _spark_prefill_segment_min_tokens(self) -> int:
         return int(
@@ -384,37 +420,16 @@ class SparkSchedulerMixin:
         )
 
     def _spark_has_queued_long_prefill(
-        self, min_tokens: int, scan: int = 64
+        self, min_tokens: int, scan: int = _WAITING_SCAN
     ) -> bool:
         """Whether any waiting/preempted request in the first ``scan`` entries
         still needs ``>= min_tokens`` prefill tokens."""
-        from vllm.v1.request import RequestStatus
-
-        checked = 0
-        for queue in (
-            getattr(self, "kv_holding_waiting", ()),
-            getattr(self, "skipped_waiting", ()),
-            self.waiting,
-        ):
-            for req in queue:
-                if checked >= scan:
-                    return False
-                checked += 1
-                if req.status not in (
-                    RequestStatus.WAITING,
-                    RequestStatus.PREEMPTED,
-                ):
-                    continue
-                if getattr(req, "num_stale_output_tokens", 0) and not getattr(
-                    req, "drop_stale_output", False
-                ):
-                    continue
-                if req.num_tokens < min_tokens:
-                    continue
-                computed = self._spark_waiting_computed_tokens(req)
-                if req.num_tokens - computed >= min_tokens:
-                    return True
-        return False
+        return any(
+            # A prompt this short needs no cache lookup.
+            req.num_tokens >= min_tokens
+            and req.num_tokens - self._spark_waiting_computed_tokens(req) >= min_tokens
+            for req in self._spark_waiting_to_prefill(scan)
+        )
 
     def _spark_has_long_prefill_candidate(self) -> bool:
         """Whether a running or waiting request has a long prefill chunk
@@ -497,8 +512,6 @@ class SparkSchedulerMixin:
         """Whether a waiting request is strictly shorter than ``min_tokens``
         (a genuinely short prompt that should run ahead of starting a new
         layer-segmented long prefill)."""
-        from vllm.v1.request import RequestStatus
-
         cfg = self._prefill_segments_cfg
         min_tokens = int(getattr(cfg, "min_tokens", 0) or 0)
         unpaused = getattr(self._pause_state, "name", "UNPAUSED") == "UNPAUSED"
@@ -508,29 +521,7 @@ class SparkSchedulerMixin:
         )
         if not unpaused or num_active >= max_active:
             return False
-        checked = 0
-        for queue in (
-            getattr(self, "kv_holding_waiting", ()),
-            getattr(self, "skipped_waiting", ()),
-            self.waiting,
-        ):
-            for req in queue:
-                if checked >= 16:
-                    return False
-                checked += 1
-                if req.status not in (
-                    RequestStatus.WAITING,
-                    RequestStatus.PREEMPTED,
-                ):
-                    continue
-                if getattr(req, "num_stale_output_tokens", 0) and not getattr(
-                    req, "drop_stale_output", False
-                ):
-                    continue
-                computed = self._spark_waiting_computed_tokens(req)
-                if 0 < req.num_tokens - computed < min_tokens:
-                    return True
-        return False
+        return self._spark_has_queued_short_prefill(min_tokens)
 
     def _spark_should_force_start_prefill_segment(self, seg_mode: str) -> bool:
         if seg_mode != "normal":
@@ -1110,7 +1101,7 @@ class SparkSchedulerMixin:
     def _short_prefill_waiting(
         self,
         now: float,
-        scan: int = 16,
+        scan: int = _WAITING_SCAN,
         num_runnable_decodes: int = 0,
     ) -> bool:
         """Whether one of the first ``scan`` waiting requests can be admitted and is
@@ -1260,7 +1251,7 @@ class SparkSchedulerMixin:
             < self.max_num_running_reqs
         )
         if admission_open:
-            self._spark_order_waiting()
+            self._spark_order_waiting(scan=self._WAITING_SCAN)
         short_waiting = (
             admission_open
             and bool(self.waiting or getattr(self, "skipped_waiting", None))
