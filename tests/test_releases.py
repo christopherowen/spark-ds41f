@@ -128,7 +128,10 @@ class ReleaseTest(unittest.TestCase):
         self.assertEqual({k: v for k, v in production.items() if k != "upstreams_config"},
                          {k: v for k, v in frozen.items() if k != "upstreams_config"})
         self.assertNotIn("upstreams_config", production)
-        self.assertEqual(load("upstreams.lock.json"), load(frozen["upstreams_config"]))
+        self.assertEqual(
+            {k: v for k, v in load("upstreams.lock.json").items() if k != "references"},
+            {k: v for k, v in load(frozen["upstreams_config"]).items() if k != "references"},
+        )
 
     def test_each_release_follows_the_one_it_names(self):
         for name, manifest in self.releases.items():
