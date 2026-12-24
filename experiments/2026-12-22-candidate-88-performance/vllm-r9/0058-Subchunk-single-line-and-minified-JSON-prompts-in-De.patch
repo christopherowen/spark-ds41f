@@ -1,0 +1,438 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopherowen@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 10:14:11 +0100
+Subject: [PATCH] Subchunk single-line and minified JSON prompts in
+ DeepSeek-V4.1 tokenizer
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee plus candidate-88 series (0001..0057).
+Rationale:
+1. _split_parallel_newline_chunks previously cut only after newlines, leaving >64 KiB single-line prose or space-free minified JSON tool results unsplit on _BoundedPieceCache misses (~195 ms single-threaded BPE at 131K vs ~7 ms with cached 16 KiB subchunks). Add BPE-invariant ASCII word-boundary and letter-quote fallbacks when no newline lies in the target window, guarded against custom added-vocabulary tokens containing the delimiter.
+2. Share compiled 1,283-token control-spelling trie regexes across lazy TokenizerPool thread clones, pre-filter _ControlSpellings scans with C-level character presence checks when all spellings contain < or fullwidth bar, and batch subchunk LRU hits under one lock acquisition.
+Quality: 0-token-drift lossless across all DeepSeek-V4.1 pre-tokenizer branches.
+Tests: packages/spark_ds41/tests/tokenizers_/test_deepseek_v41_renderer_pool.py, packages/spark_ds41/tests/tokenizers_/test_deepseek_v41_extensions.py.
+Upstream status: local optimization to our DeepSeek-V4.1 subchunk tokenizer fast path.
+---
+ vllm/tokenizers/deepseek_v41.py | 298 ++++++++++++++++++++++++--------
+ 1 file changed, 222 insertions(+), 76 deletions(-)
+
+diff --git a/vllm/tokenizers/deepseek_v41.py b/vllm/tokenizers/deepseek_v41.py
+index d97c8b22f2..ec7dba861f 100644
+--- a/vllm/tokenizers/deepseek_v41.py
++++ b/vllm/tokenizers/deepseek_v41.py
+@@ -83,6 +83,13 @@ class _BoundedPieceCache(OrderedDict):
+             if key in self:
+                 self.move_to_end(key)
+ 
++    def get_and_touch(self, key: str) -> tuple[int, ...] | None:
++        with self._lock:
++            val = super().get(key)
++            if val is not None:
++                self.move_to_end(key)
++            return val
++
+     def __setitem__(self, key: str, value: tuple[int, ...]) -> None:
+         entry_bytes = self._entry_bytes(key, value)
+         with self._lock:
+@@ -130,6 +137,13 @@ class _BoundedPieceCache(OrderedDict):
+ 
+ _SEGMENT_CACHES: dict[tuple[int, int], _BoundedPieceCache] = {}
+ _PLAIN_CACHES: dict[tuple[int, int], _BoundedPieceCache] = {}
++_WRAPPER_META_CACHE: dict[tuple[Any, ...], tuple[Any, ...]] = {}
++_WRAPPER_META_LOCK = threading.Lock()
++
++_ASCII_ALPHA = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz")
++_ASCII_SPACE_NEXT = _ASCII_ALPHA | frozenset(
++    "!\"#$%&()*+,-./:;=?@[\\]^_{|}~"
++)
+ 
+ 
+ def _compile_trie_regex(spellings: list[str]) -> re.Pattern[str] | None:
+@@ -182,15 +196,58 @@ def _split_after(chunk: str, delim: str) -> list[str]:
+     return out
+ 
+ 
++def _find_bpe_invariant_cut(
++    text: str,
++    search_from: int,
++    limit: int,
++    *,
++    allow_space: bool,
++    allow_quote: bool,
++) -> int:
++    n = len(text)
++    end = min(n - 1, limit)
++    if search_from >= end:
++        return -1
++    pos = text.find("\n", search_from, end)
++    while pos != -1:
++        if pos + 1 < n and not text[pos + 1].isspace():
++            return pos + 1
++        pos = text.find("\n", pos + 1, end)
++    if allow_space:
++        pos = text.find(" ", search_from, end)
++        while pos != -1:
++            if (
++                pos > 0
++                and not text[pos - 1].isspace()
++                and pos + 1 < n
++                and text[pos + 1] in _ASCII_SPACE_NEXT
++            ):
++                return pos
++            pos = text.find(" ", pos + 1, end)
++    if allow_quote:
++        pos = text.find('"', search_from, end)
++        while pos != -1:
++            if pos > 0 and text[pos - 1] in _ASCII_ALPHA:
++                return pos
++            pos = text.find('"', pos + 1, end)
++    return -1
++
++
+ def _split_parallel_newline_chunks(
+-    text: str, target_chars: int = _PARALLEL_CHUNK_TARGET
++    text: str,
++    target_chars: int = _PARALLEL_CHUNK_TARGET,
++    *,
++    allow_space: bool = True,
++    allow_quote: bool = True,
+ ) -> list[str]:
+-    """Split large text just after BPE-invariant newlines for encode_batch.
+-
+-    In DeepSeek-V4.1's pre-tokenizer regex, punctuation and whitespace rules
+-    consume trailing `[\\r\\n]*` / `[\\r\\n]+`. Cutting immediately after `\\n`
+-    (`pos + 1`) when the next character is non-whitespace preserves exact token
+-    boundaries across every regex branch.
++    """Split large text along BPE-invariant boundaries for encode_batch.
++
++    Prefers cutting immediately after `\\n` followed by non-whitespace inside
++    each `[target_chars, 2 * target_chars)` window, falling back (when no
++    added-vocabulary spelling contains the delimiter) to a single ASCII space
++    after non-whitespace before an ASCII letter or punctuation token start, or
++    an ASCII letter followed by `"` in space-free minified JSON. Every boundary
++    isolates the same pre-tokenizer regex spans as unsplit encoding.
+     """
+     n = len(text)
+     if n < _PARALLEL_CHUNK_THRESHOLD:
+@@ -198,13 +255,26 @@ def _split_parallel_newline_chunks(
+     chunks: list[str] = []
+     start = 0
+     while start + target_chars < n:
+-        pos = text.find("\n", start + target_chars)
+-        while pos != -1 and (pos + 1 >= n or text[pos + 1].isspace()):
+-            pos = text.find("\n", pos + 1)
+-        if pos == -1 or pos + 1 >= n:
++        window_end = start + target_chars * 2
++        cut = _find_bpe_invariant_cut(
++            text,
++            start + target_chars,
++            window_end,
++            allow_space=allow_space,
++            allow_quote=allow_quote,
++        )
++        if cut == -1 and window_end < n - 1:
++            cut = _find_bpe_invariant_cut(
++                text,
++                window_end,
++                n,
++                allow_space=allow_space,
++                allow_quote=allow_quote,
++            )
++        if cut == -1 or cut <= start or cut >= n:
+             break
+-        chunks.append(text[start : pos + 1])
+-        start = pos + 1
++        chunks.append(text[start:cut])
++        start = cut
+     if start < n:
+         chunks.append(text[start:])
+     return chunks if chunks else [text]
+@@ -266,16 +336,25 @@ class _ControlSpellings:
+         self,
+         pattern: re.Pattern[str] | None,
+         assistant_pattern: re.Pattern[str] | None = None,
++        *,
++        lead_chars: tuple[str, ...] = (),
+     ) -> None:
+         self.pattern = pattern
+         self.assistant_pattern = (
+             pattern if assistant_pattern is None else assistant_pattern
+         )
++        self.lead_chars = lead_chars
+         self.originals: list[str] = []
+         self._spelling_index: dict[str, int] = {}
+         self.open = self.close = ""
+         self._sentinel_re: re.Pattern[str] | None = None
+ 
++    def _may_contain_spelling(self, text: str) -> bool:
++        if self.lead_chars and not any(ch in text for ch in self.lead_chars):
++            return False
++        assert self.pattern is not None
++        return self.pattern.search(text) is not None
++
+     def protect(self, *values: Any) -> list[Any]:
+         """Return the values with control spellings in text replaced by sentinels.
+ 
+@@ -284,7 +363,7 @@ class _ControlSpellings:
+         """
+         assert not self.originals, "one _ControlSpellings per prompt"
+         if self.pattern is None or not any(
+-            self.pattern.search(text) for text in _strings(values)
++            self._may_contain_spelling(text) for text in _strings(values)
+         ):
+             return list(values)
+         self.open, self.close = _unused_private_pair(values)
+@@ -826,6 +905,9 @@ def _resolve_cached_pieces(
+     cache: _BoundedPieceCache,
+     encode_batch: Callable[[list[str]], list[list[int]]],
+     encode_single: Callable[[str], list[int]] | None = None,
++    *,
++    allow_space: bool = True,
++    allow_quote: bool = True,
+ ) -> dict[str, tuple[int, ...]]:
+     """Resolve token IDs for unique string pieces using `cache` and parallel batching."""
+     resolved: dict[str, tuple[int, ...]] = {}
+@@ -833,9 +915,8 @@ def _resolve_cached_pieces(
+     for piece in pieces:
+         if piece in resolved:
+             continue
+-        cached = cache.get(piece)
++        cached = cache.get_and_touch(piece)
+         if cached is not None:
+-            cache.touch(piece)
+             resolved[piece] = cached
+         else:
+             resolved[piece] = ()
+@@ -850,7 +931,9 @@ def _resolve_cached_pieces(
+     sub_cached: dict[str, tuple[int, ...]] = {}
+     total_chars = 0
+     for piece in missing:
+-        subchunks = _split_parallel_newline_chunks(piece)
++        subchunks = _split_parallel_newline_chunks(
++            piece, allow_space=allow_space, allow_quote=allow_quote
++        )
+         piece_subchunks.append((piece, subchunks))
+         if len(subchunks) == 1:
+             sub = subchunks[0]
+@@ -859,17 +942,18 @@ def _resolve_cached_pieces(
+                 work_items.append(sub)
+                 total_chars += len(sub)
+         else:
+-            for sub in subchunks:
+-                if sub in sub_cached or sub in work_index:
+-                    continue
+-                hit = cache.get(sub)
+-                if hit is not None:
+-                    cache.touch(sub)
+-                    sub_cached[sub] = hit
+-                else:
+-                    work_index[sub] = len(work_items)
+-                    work_items.append(sub)
+-                    total_chars += len(sub)
++            with cache._lock:
++                for sub in subchunks:
++                    if sub in sub_cached or sub in work_index:
++                        continue
++                    hit = OrderedDict.get(cache, sub)
++                    if hit is not None:
++                        cache.move_to_end(sub)
++                        sub_cached[sub] = hit
++                    else:
++                        work_index[sub] = len(work_items)
++                        work_items.append(sub)
++                        total_chars += len(sub)
+ 
+     if not work_items:
+         work_ids: list[list[int]] = []
+@@ -910,55 +994,104 @@ def get_deepseek_v41_tokenizer(tokenizer: HfTokenizer) -> HfTokenizer:
+     """Wrap an HF tokenizer with the V4.1 prompt encoder."""
+     wrapped = copy.copy(tokenizer)
+     added_vocab = tokenizer.get_added_vocab()
+-    # Every added-token spelling splits the rendered prompt; all but the image
+-    # placeholder are kept out of the vocabulary when they occur in request text.
+-    template_controls = _compile_trie_regex(list(added_vocab))
+-    text_spellings = _ControlSpellings.compile(
+-        [s for s in added_vocab if s != IMAGE_PLACEHOLDER]
+-    )
+-    assistant_text_spellings = _ControlSpellings.compile(
+-        [
+-            s
+-            for s in added_vocab
+-            if s != IMAGE_PLACEHOLDER and s not in _ASSISTANT_SPECIAL_TOKENS
+-        ]
+-    )
+     plain_encoder: list[Callable[[list[str]], list[list[int]]]] = []
+     backend_tokenizer = getattr(tokenizer, "backend_tokenizer", None)
+-    can_split_segments = (
+-        isinstance(tokenizer, TokenizersBackend)
+-        and backend_tokenizer is not None
+-        and eos_token in added_vocab
+-        and USER_SP_TOKEN in added_vocab
+-        and ASSISTANT_SP_TOKEN in added_vocab
+-        and thinking_end_token in added_vocab
+-        and not any("<" in s[1:] for s in added_vocab)
+-        and not any("\n" in s or "\r" in s for s in added_vocab)
+-        and not any(
+-            s != d and s.startswith(d)
+-            for s in added_vocab
+-            for d in (
+-                eos_token,
+-                USER_SP_TOKEN,
+-                ASSISTANT_SP_TOKEN,
+-                thinking_end_token,
++    is_fast_backend = (
++        isinstance(tokenizer, TokenizersBackend) and backend_tokenizer is not None
++    )
++    meta_key = (
++        int(getattr(tokenizer, "vocab_size", 0)),
++        is_fast_backend,
++        tuple(sorted(added_vocab.items())),
++    )
++    with _WRAPPER_META_LOCK:
++        cached_meta = _WRAPPER_META_CACHE.get(meta_key)
++    if cached_meta is None:
++        # Every added-token spelling splits the rendered prompt; all but the image
++        # placeholder are kept out of the vocabulary when they occur in request text.
++        template_controls = _compile_trie_regex(list(added_vocab))
++        non_img_spellings = [s for s in added_vocab if s != IMAGE_PLACEHOLDER]
++        text_spellings = _ControlSpellings.compile(non_img_spellings)
++        assistant_text_spellings = _ControlSpellings.compile(
++            [
++                s
++                for s in non_img_spellings
++                if s not in _ASSISTANT_SPECIAL_TOKENS
++            ]
++        )
++        text_lead_chars: tuple[str, ...] = (
++            ("<", "｜")
++            if non_img_spellings
++            and all("<" in s or "｜" in s for s in non_img_spellings)
++            else ()
++        )
++        allow_space_split = not any(" " in s for s in added_vocab)
++        allow_quote_split = allow_space_split and not any(
++            '"' in s for s in added_vocab
++        )
++        can_split_segments = (
++            is_fast_backend
++            and eos_token in added_vocab
++            and USER_SP_TOKEN in added_vocab
++            and ASSISTANT_SP_TOKEN in added_vocab
++            and thinking_end_token in added_vocab
++            and not any("<" in s[1:] for s in added_vocab)
++            and not any("\n" in s or "\r" in s for s in added_vocab)
++            and not any(
++                s != d and s.startswith(d)
++                for s in added_vocab
++                for d in (
++                    eos_token,
++                    USER_SP_TOKEN,
++                    ASSISTANT_SP_TOKEN,
++                    thinking_end_token,
++                )
+             )
+         )
+-    )
+-    bos_prefix: tuple[int, ...] = ()
+-    eos_suffix: tuple[int, ...] = ()
+-    can_fast_special = False
+-    if can_split_segments:
+-        canary_plain = tuple(tokenizer.encode("canary check", add_special_tokens=False))
+-        canary_spec = tuple(tokenizer.encode("canary check", add_special_tokens=True))
+-        n_plain = len(canary_plain)
+-        if n_plain > 0:
+-            for start in range(len(canary_spec) - n_plain + 1):
+-                if canary_spec[start : start + n_plain] == canary_plain:
+-                    bos_prefix = canary_spec[:start]
+-                    eos_suffix = canary_spec[start + n_plain :]
+-                    can_fast_special = True
+-                    break
++        bos_prefix: tuple[int, ...] = ()
++        eos_suffix: tuple[int, ...] = ()
++        can_fast_special = False
++        if can_split_segments:
++            canary_plain = tuple(
++                tokenizer.encode("canary check", add_special_tokens=False)
++            )
++            canary_spec = tuple(
++                tokenizer.encode("canary check", add_special_tokens=True)
++            )
++            n_plain = len(canary_plain)
++            if n_plain > 0:
++                for start in range(len(canary_spec) - n_plain + 1):
++                    if canary_spec[start : start + n_plain] == canary_plain:
++                        bos_prefix = canary_spec[:start]
++                        eos_suffix = canary_spec[start + n_plain :]
++                        can_fast_special = True
++                        break
++        cached_meta = (
++            template_controls,
++            text_spellings,
++            assistant_text_spellings,
++            text_lead_chars,
++            allow_space_split,
++            allow_quote_split,
++            can_split_segments,
++            bos_prefix,
++            eos_suffix,
++            can_fast_special,
++        )
++        with _WRAPPER_META_LOCK:
++            _WRAPPER_META_CACHE[meta_key] = cached_meta
++    (
++        template_controls,
++        text_spellings,
++        assistant_text_spellings,
++        text_lead_chars,
++        allow_space_split,
++        allow_quote_split,
++        can_split_segments,
++        bos_prefix,
++        eos_suffix,
++        can_fast_special,
++    ) = cached_meta
+ 
+     cache_key = (int(getattr(tokenizer, "vocab_size", 0)), len(added_vocab))
+     segment_cache = _SEGMENT_CACHES.setdefault(cache_key, _BoundedPieceCache())
+@@ -995,7 +1128,12 @@ def get_deepseek_v41_tokenizer(tokenizer: HfTokenizer) -> HfTokenizer:
+             return []
+ 
+         resolved = _resolve_cached_pieces(
+-            chunks, segment_cache, _seg_batch, _seg_single
++            chunks,
++            segment_cache,
++            _seg_batch,
++            _seg_single,
++            allow_space=allow_space_split,
++            allow_quote=allow_quote_split,
+         )
+         ids: list[int] = []
+         for chunk in chunks:
+@@ -1020,7 +1158,11 @@ def get_deepseek_v41_tokenizer(tokenizer: HfTokenizer) -> HfTokenizer:
+             pieces.append(controls.restore(prompt[position:]))
+         text_pieces = [p for p in pieces if isinstance(p, str)]
+         resolved = _resolve_cached_pieces(
+-            text_pieces, plain_cache, plain_encoder[0]
++            text_pieces,
++            plain_cache,
++            plain_encoder[0],
++            allow_space=True,
++            allow_quote=True,
+         )
+         ids: list[int] = []
+         for piece in pieces:
+@@ -1056,7 +1198,11 @@ def get_deepseek_v41_tokenizer(tokenizer: HfTokenizer) -> HfTokenizer:
+                 response_format = _escape_json_image_literal(response_format)
+             # Control-token spellings in request text must not become control
+             # tokens (see _ControlSpellings); requests without any are unchanged.
+-            controls = _ControlSpellings(text_spellings, assistant_text_spellings)
++            controls = _ControlSpellings(
++                text_spellings,
++                assistant_text_spellings,
++                lead_chars=text_lead_chars,
++            )
+             protected = controls.protect(messages, tools, response_format)
+             messages, tools, response_format = protected
+             # The generic renderer's conversation has already flattened text
+-- 
+2.43.0
+
