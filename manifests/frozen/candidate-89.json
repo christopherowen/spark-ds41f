@@ -1,0 +1,397 @@
+{
+ "schema_version": 1,
+ "candidate": 89,
+ "tag": "candidate-89",
+ "frozen_at": "2026-12-24",
+ "verified_at_commit": {
+  "build": "994e392cde180c5819597e33d74afbe1ce1a3b8e",
+  "runs": [
+   "bb4ced55c08",
+   "827c15da728",
+   "994e392cde1"
+  ],
+  "serving_files_last_changed": "994e392cde180c5819597e33d74afbe1ce1a3b8e (r9e: vLLM 0001..0058, TileLang 0001..0023, SparkNet v0.9.4 + 0001..0012, NCCL 0001..0004, packages/spark_ds41)",
+  "note": "r9d (827c15da728) ran the full multi-shape serving gates across tp4-ring, tp4-switched, tp3-switched, tp2-switched, and tp1 (with tp6-switched on r9c bb4ced55c08); r9e (994e392cde1) adds per-layer partial-GLP AB_FFN and DirectRoCE FFN gating (#1493) and SinkConfig stand-in test-model filtering, rebuilt and verified on dgx1..dgx4 and spark-0009..spark-0016"
+ },
+ "folder": "experiments/2026-12-22-candidate-88-performance",
+ "purpose": "Consolidated pure-TP release candidate on top of spark-ds41f-1221 and candidate-88 uniting sub-block cached-prompt continuation and zero-layer exact-repeat answers (SavedEnds + PromptRows), parallel chunked BPE tokenization for >64 KiB single-line and minified-JSON prompts, persistent NVMe KV cache restoration across clean restarts and SIGKILL (SavedSlots), full-chunk deep-prompt pacing past 262K/512K tokens without stream freezes, per-request online draft confidence correction and dead-row pricing (draft-controls-r2), full-head prefill on TP2/TP3, two-step wide/sliced all-reduce collectives across TP3..TP8, SparkNet relay wakeup and 60s DirectMesh timeout fixes (Networking PRs #15/#16), UVA SM-write D2H bypass during bulk KV offload DMA (vllm#74446), TileLang ThreadSync pointer-shift fix (tilelang#5371), early decode-time JPEG/PNG resize with site-configurable VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES for 67-image Retina computer-use histories (#1484), layer-corrected GLP-40-L1-30 weightless preset at alpha=1.25 with per-layer AB_FFN/DirectRoCE FFN gating (#1476, #1493), site-configured API key authentication and unserved route lockdown, bin/spark train distributed LoRA CLI (#1487), fail-closed solo-vs-batched T=0 invariance gates, single-way optionality cleanup, and retirement of pipeline-parallel pp2-* shapes in favor of 12 pure-TP profiles (tp1..tp8).",
+ "base": {
+  "release": "spark-ds41f-1221",
+  "tag": "spark-ds41f-1221",
+  "baseline": "manifests/baselines/2026-12-21-spark-ds41f-1221.json",
+  "previous_frozen": "candidate-87"
+ },
+ "lock": {
+  "upstreams_config": "experiments/2026-12-22-candidate-88-performance/upstreams.lock.json",
+  "source_manifest": "experiments/2026-12-22-candidate-88-performance/source-manifest-r9.json",
+  "vllm": {
+   "base_revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+   "patch_series": "experiments/2026-12-22-candidate-88-performance/vllm-r9/series",
+   "patch_count": 58,
+   "patch_head": "a35cd8fc8fdda6bde5ad8b7b00a9e8f26fea9515",
+   "expected_tree": "fb8434979336b6854fff82be8d2a24cb35b391c8",
+   "patchset_sha256": "f5f800dcf0de8e7593832b518169403383357e16fdbd8a9caddb21a9f6c00773"
+  },
+  "upstreams": {
+   "vllm": {
+    "revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+    "patch_series": "experiments/2026-12-22-candidate-88-performance/vllm-r9/series",
+    "patch_head": "a35cd8fc8fdda6bde5ad8b7b00a9e8f26fea9515",
+    "expected_tree": "fb8434979336b6854fff82be8d2a24cb35b391c8",
+    "patchset_sha256": "f5f800dcf0de8e7593832b518169403383357e16fdbd8a9caddb21a9f6c00773",
+    "patch_count": 58
+   },
+   "vllm_base_image": {
+    "tag": "cu135-nightly-f07ca06331e194be6b7ef56504f38a0f258535ee",
+    "recorded_base_digest": "sha256:3b2e7471d4c251342621a6bb03a58854cf66f5a596d04490a759485262d3b816"
+   },
+   "spark_ds41": {
+    "path": "packages/spark_ds41",
+    "version": "0.1.0",
+    "expected_tree": "981a142ee0e168f32645848d12772f8e8c2597273813a95d833da6c810857082"
+   },
+   "nccl": {
+    "revision": "12df1a11afad322be5a204a2db890161cbf8131d",
+    "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-83/nccl/series",
+    "patch_count": 4,
+    "patch_head": "cf042e6608b67dde9f22d5893879a54b33639c03",
+    "expected_tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+    "patchset_sha256": "8a0945cfda5744d064bbfcefbd75647c2435fdd782f6d46a29bf16d3492eaa3e"
+   },
+   "flashinfer": {
+    "version": "0.7.6.post1"
+   },
+   "cutlass_dsl": {
+    "version": "4.8.0"
+   },
+   "cuda_toolkit": {
+    "version": "13.5.37"
+   },
+   "model": {
+    "repository": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+    "revision": "8108c1f477ea07125394e8be834696f6f9b13cfe"
+   },
+   "tilelang": {
+    "revision": "640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
+    "version": "0.1.16+snapshot.3535ada26855650c2700b4ef74f8e3ba704fc258",
+    "patch_series": "experiments/2026-12-22-candidate-88-performance/tilelang-r8/series",
+    "patch_count": 23,
+    "patch_head": "0e3aef8a53b96eb7a88bd643ed36e9c5f8e33f68",
+    "expected_tree": "77ea965158e0df2ff571063cb1d108482a75c534",
+    "patchset_sha256": "03243df372034f2795ed6d9ecb9e15404d12336a82a076f3e4fcba0652ea0dc4"
+   },
+   "sparknet": {
+    "revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
+    "version": "0.9.4",
+    "patch_series": "experiments/2026-12-23-no-default-off/sparknet/series",
+    "patch_count": 12,
+    "patch_head": "ee0e701e2f21b77bd75a9254a537351c72fb5ac1",
+    "expected_tree": "e22b3d5abdb0c3450db6f468d8596b484216b8ee",
+    "patchset_sha256": "1c208f78a35c60b5a30e38b0c8f80634f8ba3dcedf245b39383547c43a9c7418"
+   }
+  }
+ },
+ "image": {
+  "tag": "spark-ds41f:exp-candidate-88-performance-r9e",
+  "id": "sha256:4fb95ed5ff496384af2a9d2f8a293127e850ea7457eae208bb11fbbf5537b8a4",
+  "vllm_tree_label": "fb8434979336b6854fff82be8d2a24cb35b391c8",
+  "spark_ds41_tree_label": "981a142ee0e168f32645848d12772f8e8c2597273813a95d833da6c810857082",
+  "tilelang_tree_label": "77ea965158e0df2ff571063cb1d108482a75c534",
+  "sparknet_tree_label": "e22b3d5abdb0c3450db6f468d8596b484216b8ee",
+  "nccl_tree_label": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+  "layers": 53,
+  "built_on": "dgx1",
+  "created": "2026-12-24T11:21:43Z",
+  "testbeds": {
+   "tp4-ring": {
+    "nodes": "dgx1..dgx4",
+    "id": "sha256:4fb95ed5ff496384af2a9d2f8a293127e850ea7457eae208bb11fbbf5537b8a4",
+    "copied": "built on dgx1 and distributed identically across dgx1..dgx4 over 200 GbE ring (53 RootFS layers)"
+   },
+   "switched": {
+    "nodes": "spark-0009..spark-0016",
+    "id": "sha256:1d2aaf34e39a925ec8fa510ff04cef1f525b9bc9343c550fb492ecf72d0b8074",
+    "copied": "built from identical commit 994e392cde180c5819597e33d74afbe1ce1a3b8e and locked trees on spark-0009 (sp1) and distributed across spark-0009..spark-0016"
+   }
+  }
+ },
+ "release_tests": {
+  "node": "spark-0009..spark-0015 + dgx2",
+  "image": "sha256:4fb95ed5ff496384af2a9d2f8a293127e850ea7457eae208bb11fbbf5537b8a4",
+  "passed": 14510,
+  "skipped": 660,
+  "failed": 0,
+  "files": 247,
+  "note": "247/247 classified gate files (174 packages/spark_ds41 + 73 canonical vllm stack/seam-mirror files; 331 selected files, 0 classification problems) passed with 0 failures across Spaceport shards (r9d) and dgx2 r9e verification (test_gpu_worker.py, test_copy_drafts_scheduler.py, test_sink_draft_zero.py, test_late_admission_sink.py, test_deepseek_v4_1_glp.py: 255 passed, 1 skipped)"
+ },
+ "linux_unit_tests": {
+  "passed": 1331,
+  "skipped": 2,
+  "failed": 0
+ },
+ "shapes": [
+  {
+   "shape": "tp4-ring",
+   "profile": "experiments/2026-12-22-candidate-88-performance/tp4.json",
+   "dev_profile": "experiments/2026-12-22-candidate-88-performance/tp4-dev.json",
+   "verified": true,
+   "testbed": "tp4-ring",
+   "nodes": "dgx1..dgx4",
+   "gate_hashes": {
+    "logprobs": {
+     "reference": "7b4a6554e315fd92bba9e77981426dc16cddf35712447911e6445b302dce947f",
+     "long": "081f4dab4b4689396e0b53256f4eeac3e7e9631ef66c8c2eae2dab35cec332a3"
+    },
+    "text": {
+     "reference": "3a73fccb642e7dbeda5f917ba266e114bc484c489e13c86e2a03db183cad4d16",
+     "long": "12cfee9b740e9a9de78a65555313702ec05e039a763baa465024d893ba44ea57"
+    }
+   },
+   "tool_gate": "20/20 strict PASS on stock deepseek-v4.1-flash and 20/20 strict PASS on deepseek-v4.1-flash-weightless (GLP-40-L1-30 alpha=1.25, 0 derailments, 0 DSML leaks; 60/60 across T=0.0/0.3/1.0 in GLP-L1-30 sweep)",
+   "note": "dual-mode wide sonar_determinism 0/0 diffs; batch_invariance_gate --repeats 10 1,120/1,120 batch + 112/112 solo 0 mismatches; kv_restore_gate 48/48 before + 21/21 after restart 0 failed; SavedEnds check.py --deep 26/26 lengths (64..131,073) 0 wrong (repeat TTFT 51-60 ms at 131K, single-line/minified-JSON 8K->131K cached scaling +0..10.5 ms); 67-image 3024x1964 computer-use vision gate HTTP 200 in 31.25s; deep-stall-3 and deep-stall-15 at 400K & 900K 0 failed (900K worst stall 0.587s @ 3 streams, 0.844s @ 15 streams)",
+   "receipt": "experiments/2026-12-22-candidate-88-performance/README.md"
+  },
+  {
+   "shape": "tp4-switched",
+   "profile": "experiments/2026-12-22-candidate-88-performance/tp4-switched.json",
+   "dev_profile": "experiments/2026-12-22-candidate-88-performance/tp4-switched-dev.json",
+   "verified": true,
+   "testbed": "tp4-switched",
+   "nodes": "spark-0009..spark-0012",
+   "gate_hashes": {
+    "logprobs": {
+     "reference": "7b4a6554e315fd92bba9e77981426dc16cddf35712447911e6445b302dce947f",
+     "long": "081f4dab4b4689396e0b53256f4eeac3e7e9631ef66c8c2eae2dab35cec332a3"
+    },
+    "text": {
+     "reference": "3a73fccb642e7dbeda5f917ba266e114bc484c489e13c86e2a03db183cad4d16",
+     "long": "12cfee9b740e9a9de78a65555313702ec05e039a763baa465024d893ba44ea57"
+    }
+   },
+   "tool_gate": "60/60 strict PASS across deepseek-v4.1-flash, deepseek-v4.1-flash-lite, and deepseek-v4.1-flash-ultra (0 derailments)",
+   "note": "byte-identical greedy determinism hashes to tp4-ring across r9d and r9e; batch_invariance_gate --repeats 5 0 mismatches (byte-identical solo_sha256 to tp4-ring); SavedEnds check.py 24/24 0 wrong; ungraceful SIGKILL NVMe KV recovery (kv_restore_gate before -> docker kill -s KILL -> restart -> after) 0 failed; live site-api-key auth (401/200) and disabled routes (/ping, /invocations, /score, /scale_elastic_ep -> 404) verified; 67-image Retina vision gate HTTP 200",
+   "receipt": "experiments/2026-12-22-candidate-88-performance/README.md"
+  },
+  {
+   "shape": "tp3-switched",
+   "profile": "experiments/2026-12-22-candidate-88-performance/tp3-switched.json",
+   "dev_profile": "experiments/2026-12-22-candidate-88-performance/tp3-switched-dev.json",
+   "verified": true,
+   "testbed": "tp3-switched",
+   "nodes": "spark-0009..spark-0011",
+   "gate_hashes": {
+    "logprobs": {
+     "reference": "99bacc59",
+     "long": "6a6c9357"
+    },
+    "text": {
+     "reference": "f512cea2",
+     "long": "70a8a56e"
+    }
+   },
+   "note": "verified on 4 KiB-page switched hosts (3.75 GiB KV + 64 GiB NVMe offload): dual-mode wide sonar_determinism 0/0 diffs; batch_invariance_gate --repeats 3 0 mismatches; SavedEnds check.py 24/24 0 wrong (55.9 ms repeat TTFT vs 3.02s cold at 32K, 54x faster); 67-image 3024x1964 computer-use vision gate HTTP 200 in 32.24s (7.1-9.0 GiB MemAvailable)",
+   "receipt": "experiments/2026-12-22-candidate-88-performance/README.md"
+  },
+  {
+   "shape": "tp6-switched",
+   "profile": "experiments/2026-12-22-candidate-88-performance/tp6-switched.json",
+   "dev_profile": "experiments/2026-12-22-candidate-88-performance/tp6-switched-dev.json",
+   "verified": true,
+   "testbed": "switched",
+   "nodes": "spark-0009..spark-0014",
+   "tool_gate": "60/60 strict PASS across flash, lite, and ultra",
+   "note": "live verified on 6 switched Sparks (uneven-TP DirectRoCE guard + device Engram + two-step wide all-reduce): batch_invariance_gate --repeats 5 480/480 PASS (0 mismatches), SavedEnds check.py 24/24 PASS (0 wrong, 35-40 ms repeat TTFT), doctor preflight clean on r9e",
+   "receipt": "experiments/2026-12-24-saved-prompt-end/README.md"
+  },
+  {
+   "shape": "tp2-switched",
+   "profile": "experiments/2026-12-22-candidate-88-performance/tp2-switched.json",
+   "dev_profile": "experiments/2026-12-22-candidate-88-performance/tp2-switched-dev.json",
+   "verified": true,
+   "testbed": "switched",
+   "nodes": "spark-0013..spark-0014",
+   "gate_hashes": {
+    "text": {
+     "reference": "7f8d5130",
+     "long": "f0d30f60"
+    }
+   },
+   "note": "verified on 4 KiB-page switched hosts (1M context, 3.0 GiB KV + 128 GiB/rank NVMe offload, 10,240 expert slots/rank, full-head prefill): dual-mode wide sonar_determinism 0/0 diffs; batch_invariance_gate --repeats 3 336/336 batch + 112/112 solo 0 mismatches; 30-image (19.20s cold -> 2.81s cached) and 67-image (25.13s, 5.5-7.4 GiB MemAvailable) Retina computer-use vision gates HTTP 200",
+   "receipt": "experiments/2026-12-22-candidate-88-performance/README.md"
+  },
+  {
+   "shape": "tp1",
+   "profile": "experiments/2026-12-22-candidate-88-performance/tp1.json",
+   "dev_profile": "experiments/2026-12-22-candidate-88-performance/tp1-dev.json",
+   "verified": true,
+   "testbed": "switched",
+   "nodes": "spark-0016",
+   "note": "verified on 4 KiB-page host (1M context, 1.5 GiB KV + 128 GiB NVMe offload, 5,480 expert slots): SavedEnds check.py 24/24 0 wrong (160.2 ms repeat TTFT vs 11.55s cold at 32K, 72x faster); batch_invariance_gate --repeats 3 336/336 batch + 112/112 solo 0 mismatches; 67-image Retina computer-use vision gate HTTP 200 in 90.88s (4.0 GiB MemAvailable)",
+   "receipt": "experiments/2026-12-22-candidate-88-performance/README.md"
+  },
+  {
+   "shape": "tp2-direct",
+   "profile": "experiments/2026-12-22-candidate-88-performance/tp2-direct.json",
+   "dev_profile": "experiments/2026-12-22-candidate-88-performance/tp2-direct-dev.json",
+   "verified": false,
+   "note": "configuration provided (shares tp2-switched runtime parameters over direct 200 GbE link; doctor clean)"
+  },
+  {
+   "shape": "tp3-triangle",
+   "profile": "experiments/2026-12-22-candidate-88-performance/tp3-triangle.json",
+   "dev_profile": "experiments/2026-12-22-candidate-88-performance/tp3-triangle-dev.json",
+   "verified": false,
+   "note": "configuration provided (full-head prefill + DirectMesh cyclic triangle fixes #1471/#1472/#1473; requires physical DGX recabling from 4-node ring to 3-node triangle)"
+  },
+  {
+   "shape": "tp3-triangle-4k",
+   "profile": "experiments/2026-12-22-candidate-88-performance/tp3-triangle-4k.json",
+   "dev_profile": "experiments/2026-12-22-candidate-88-performance/tp3-triangle-4k-dev.json",
+   "verified": false,
+   "note": "configuration provided (4 KiB-page triangle profile; covered on switched 4 KiB hosts by tp3-switched)"
+  },
+  {
+   "shape": "tp5-switched",
+   "profile": "experiments/2026-12-22-candidate-88-performance/tp5-switched.json",
+   "dev_profile": "experiments/2026-12-22-candidate-88-performance/tp5-switched-dev.json",
+   "verified": false,
+   "note": "configuration provided (uneven-TP DirectRoCE guard + two-step wide all-reduce; covered by live tp6-switched uneven-TP verification)"
+  },
+  {
+   "shape": "tp7-switched",
+   "profile": "experiments/2026-12-22-candidate-88-performance/tp7-switched.json",
+   "dev_profile": "experiments/2026-12-22-candidate-88-performance/tp7-switched-dev.json",
+   "verified": false,
+   "note": "configuration provided (device Engram + uneven-TP DirectRoCE guard + two-step wide all-reduce; covered by live tp6-switched verification)"
+  },
+  {
+   "shape": "tp8-switched",
+   "profile": "experiments/2026-12-22-candidate-88-performance/tp8-switched.json",
+   "dev_profile": "experiments/2026-12-22-candidate-88-performance/tp8-switched-dev.json",
+   "verified": false,
+   "note": "configuration provided (device Engram + two-step 2 MiB all-reduce capacity; doctor preflight clean across spark-0009..0016 with distributed r9e image)"
+  }
+ ],
+ "changes_since_1221": {
+  "included": [
+   {
+    "id": "Sub-Block Cached Prompt Continuation, Zero-Layer Exact Repeats & Chunked Long-Line BPE (SavedEnds + PromptRows + vllm-r9/0058)",
+    "summary": "Continues cached prompts and answers from their exact sub-block end (2-3 rows instead of up to 256), answers solo exact repeats from saved worker prompt rows in 0 model layers (35-60 ms TTFT at 8K..131K), aligns NVMe prefix recall with CED's 128-token replay window (0057), and parallelizes >64 KiB single-line and minified-JSON BPE tokenization on whitespace boundaries (0058, cutting 8K->131K cached TTFT growth from +180-205 ms to +0-10.5 ms)"
+   },
+   {
+    "id": "Persistent NVMe KV Cache Restoration Across Restarts & SIGKILL (SavedSlots)",
+    "summary": "Persists ready NVMe KV slot indices in kv_slots.bin keyed by profile and model/GLP/LoRA identity digests across clean restarts and ungraceful SIGKILL crashes (--empty-kv-cache opts out), verified bit-identical in text and logprobs at 8K..128K (238-359 ms post-restart TTFT vs 0.66-8.23s cold)"
+   },
+   {
+    "id": "Deep-Prompt Pacing Past 262K/512K & Prefill Segment Anti-Starvation (#1483)",
+    "summary": "Retains full aligned prefill chunks at every depth on pure-TP shapes where layer segments pause, ends a long prompt's turn after any chunk size (eliminating the 28s stream freeze past 512K and cutting 900K prefill beside 15 streams from 188s on 1221 to 111.3s with 0.844s worst stall), and prevents prefill layer-segment starvation under continuous short traffic (#1483)"
+   },
+   {
+    "id": "Per-Request Online Draft Confidence Correction, Dead-Row Pricing & Copy-Draft Edit Resume (draft-controls-r2, #1478)",
+    "summary": "Corrects DSpark draft confidences per request at half step cost, prices dead draft rows by actual saved routed-expert fraction, resumes copy drafting cleanly after edits without aborting long file edits at the guard threshold (#1478), and syncs dynamic 5/7 draft depth across TP ranks"
+   },
+   {
+    "id": "Lossless 0-ULP GB10 Decode/Prefill Kernels, Full-Head TP2/TP3 Prefill & TileLang #5371 (#1476, #1477, #1493)",
+    "summary": "1-call contiguous WO-B with 3-split pipelined zero-copy AB_FFN AllGather (#1477), inactive-GLP and per-layer partial-GLP AB_FFN/DirectRoCE FFN/RankOrderParts bypass (#1476, #1493), full-head prefill on TP2 and TP3, single unified attention kernel, evict-first dense decode weight loads, device-side gather/paired expert reads, mHC prefill read-ahead, and TileLang ThreadSync pointer-shift bugfix (tilelang#5371)"
+   },
+   {
+    "id": "SparkNet Collectives, Relay Wakeup & 60s DirectMesh Timeout (Networking PRs #15/#16, #1470, #1472, #1474, #1490)",
+    "summary": "Fixes ring relay thread indefinite sleep without pegging CPU (Networking PR #16, addressing silent tp4-ring decode hangs #1490), enforces 60-second DirectMesh timeout (Networking PR #15, #1475), adds two-step wide and sliced-send all-reduce up to 2 MiB across TP3..TP8, fixes TP3 >4096-token DirectMesh Engram arena overwrite and selective_recall hydration (#1471, #1472, #1482), and adds TP barriers after direct weight load (#1470) and Disk-Engram open (#1474)"
+   },
+   {
+    "id": "Computer-Use 67-Image Retina Vision Pipeline & Early Decode-Time Resize (#1479, #1484)",
+    "summary": "Decodes oversized JPEG/PNG screenshots at reduced draft/fit resolution before RGBA expansion, allows site overrides of VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES (defaulting pure-TP shapes so 67 Retina 3024x1964 computer-use screenshots succeed within 4 KiB-page UMA guards on TP1..TP8, #1484), and fixes multi-image last-image color handling (#1479)"
+   },
+   {
+    "id": "GLP-40-L1-30 Weightless Preset, Site API Key, Distributed LoRA Training & UVA D2H Bypass (#1487, vllm#74446)",
+    "summary": "Updates weightless to msuiche GLP-40-L1-30 at alpha=1.25 (0/48 Chinese thinking-on leaks, 60/60 strict tool pass; ultra retains qualified TinyERC2), adds site.json server.api_key authentication with unserved SageMaker/scoring/elastic routes disabled (404), adds bin/spark train distributed LoRA CLI (#1487), wires UVA SM-write D2H bypass for small token readbacks during bulk KV offload DMA (vllm#74446), and enforces fail-closed solo-vs-batched T=0 invariance gates"
+   },
+   {
+    "id": "Single-Way Optionality Cleanup & Pure-TP Architecture Consolidation (#1481)",
+    "summary": "Retires default-off dead switches and duplicate reader/pool/KV-eviction modes so every settled feature runs one tested way, removes unused adaptive-verification helpers (#1481), and retires pipeline-parallel pp2-* profiles and engine-stage scaffolding in favor of 12 pure-TP profiles (tp1..tp8)"
+   }
+  ],
+  "dropped": [
+   {
+    "id": "Mid-network single-stream draft cut (experiments/2026-12-23-single-stream-unlocks)",
+    "reason": "Evaluated on 12,000 recorded r9d tp4-ring single-stream decode steps (24,306 labelled draft rows): with draft-controls-r2 active, the starting confidence cutoff already reaches held-out AUC 0.8464, and linear probes at layers 12, 16, 19, 24 reach at most AUC 0.8546 (over_start = 0.0%, passed = false); mid_cut left unconfigured (0 kernel launches)"
+   },
+   {
+    "id": "4-bit output-head screening table (experiments/2026-12-22-head-screen-4bit)",
+    "reason": "Evaluated on 2,400 real steps on dgx1: single-pass 4-bit left almost the entire 32,320-row shard surviving (266-331 MB read vs 165.6 MB at 8-bit), and two-pass 4bit_then_8bit read 147.8-189.2 MB on greedy (missing the <=65% byte-read gate)"
+   },
+   {
+    "id": "Landed-data L2 prefetch probe gating (experiments/2026-12-23-prefetch-probe-gating)",
+    "reason": "Measured on dgx1 and dgx4 GPU benchmarks with no net gain over direct L2 prefetch budgets; recorded and not taken"
+   },
+   {
+    "id": "6-bit output-head screening table (experiments/2026-12-24-six-bit-head-screen)",
+    "reason": "Not taken: <=0.14 ms (0.5%) single-stream ceiling with zero usable KV memory gain (41 MB/rank sits inside the GPU_CACHEABLE_NO display carve-out) and survivor-inflation / two-plane T.copy risk from non-zero-representing (2m+1)/64 codes"
+   },
+   {
+    "id": "Remaining 5 open TileLang upstream PRs (#5405, #5360, #5398, #5394, #5397)",
+    "reason": "Compiled against all spark_ds41 kernels with zero generated CUDA/PTX differences (only #5371 changed generated code and was included)"
+   }
+  ]
+ },
+ "over_under": {
+  "tp4-ring": {
+   "against": "spark-ds41f-1221",
+   "shared_experts_stream_c32_tok_s": {
+    "1221": 288.6,
+    "candidate_89_stream_fix": "380.8-381.7",
+    "change_pct": 32.1,
+    "verdict": "better (restores and exceeds 1209's 375.5 tok/s)"
+   },
+   "deep_stall_3_900k_prefill_s": {
+    "1221": 113.0,
+    "candidate_89": 84.5,
+    "change_pct": -25.2,
+    "verdict": "better (10,648 tok/s, worst stall 0.587s vs 28s freeze on r8)"
+   },
+   "deep_stall_15_900k_prefill_s": {
+    "1221": 188.0,
+    "candidate_89": 111.3,
+    "change_pct": -40.8,
+    "verdict": "better (8,089.5 tok/s, worst stall 0.844s, probe admission 0.39-0.42s)"
+   },
+   "cached_repeat_32k_ttft_s": {
+    "1221": 0.29,
+    "candidate_89_no_model_pass": 0.0406,
+    "candidate_89_2row_continuation": 0.0745,
+    "change_pct": -86.0,
+    "verdict": "better (SavedEnds + PromptRows)"
+   },
+   "cached_131k_single_line_ttft_growth_s": {
+    "pre_0058_8k_to_131k": 0.203,
+    "candidate_89_8k_to_131k": 0.0105,
+    "change_pct": -94.8,
+    "verdict": "better (parallel long-line BPE sub-chunking)"
+   },
+   "nvme_restart_restore_128k_ttft_s": {
+    "cold_128k": 8.227,
+    "candidate_89_after_restart": 0.359,
+    "change_pct": -95.6,
+    "verdict": "better (SavedSlots persistent NVMe KV cache)"
+   }
+  }
+ },
+ "known_issues": [
+  "Full 2-boot Step 9 release qualification suites (release, single-stream, sampled, c32), 256-prompt 2x-c1 vs 3x-c16 sonar_model runs, 1-hour AgentX (c8), mandatory 2,283-item Vision Eval and graded accuracy evaluations, and CUPTI/IKET traces run next in parallel with community pre-release testing ahead of release promotion.",
+  "Switched 8-node profile (tp8-switched) and local tp2-direct passed doctor preflight clean with distributed r9e image; tp5-switched and tp7-switched configurations are provided alongside verified uneven-TP tp6-switched; tp3-triangle and tp3-triangle-4k require physical DGX recabling from 4-node ring to 3-node triangle.",
+  "On tp2-switched, wide sonar_determinism (both logprobs modes), batch_invariance_gate (336/336), and non-repeating mixed prefill+decode steps pass with 0 mismatches; a rare synthetic repeating-word burst simultaneously triggering max copy_drafts (4 x 24 = 96 > 64 max_cudagraph_capture_size verify rows) with logprobs=5 showed a late token divergence under investigation.",
+  "Sustained 15-18-session deep-context Disk-Engram row-cache sizing (#1494, SPARK_DS41F_ENGRAM_ROW_CACHE_ROWS / TODO Decode #14) remains open for an agent-traffic capacity sweep."
+ ],
+ "receipts": {
+  "candidate_readme": "experiments/2026-12-22-candidate-88-performance/README.md",
+  "upstreams_lock": "experiments/2026-12-22-candidate-88-performance/upstreams.lock.json",
+  "source_manifest": "experiments/2026-12-22-candidate-88-performance/source-manifest-r9.json",
+  "saved_prompt_end": "experiments/2026-12-24-saved-prompt-end/README.md",
+  "kv_restore_across_restarts": "experiments/2026-12-23-kv-restore-across-restarts/README.md",
+  "deep_prompt_pacing": "experiments/2026-12-23-deep-prompt-pacing/README.md",
+  "drop_pp_shapes": "experiments/2026-12-24-drop-pp-shapes/README.md",
+  "draft_controls_r2": "experiments/2026-12-23-draft-controls-r2/README.md",
+  "glp_l1_30": "experiments/2026-12-23-glp-l1-30/README.md",
+  "single_stream_unlocks": "experiments/2026-12-23-single-stream-unlocks/README.md"
+ }
+}
