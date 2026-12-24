@@ -226,7 +226,14 @@ class SparkModelRunnerMixin:
                     getattr(self, "speculator", None), DFlashSpeculator
                 ):
                     self.speculator.context_rows_restored = restored is not None
-                out = orig_execute_model(self, scheduler_output, *args, **kwargs)
+                model_state = getattr(self, "model_state", None)
+                if model_state is not None:
+                    model_state._skip_engram_prefetch = restored is not None
+                try:
+                    out = orig_execute_model(self, scheduler_output, *args, **kwargs)
+                finally:
+                    if model_state is not None:
+                        model_state._skip_engram_prefetch = False
                 kept = getattr(scheduler_output, "kept_prompt_rows", None)
                 if kept:
                     SparkModelRunnerMixin._spark_keep_prompt_rows(self, kept)

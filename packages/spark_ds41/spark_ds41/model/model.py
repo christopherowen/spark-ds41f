@@ -2890,6 +2890,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 self.lite_moe.set_active_rows(None)
             if hasattr(self, "_active_prefill_segment"):
                 self._active_prefill_segment = None
+            if hasattr(self, "_restored_prompt_row"):
+                self._restored_prompt_row = None
             if hasattr(self, "_staged_engram_layers_for_step"):
                 self._staged_engram_layers_for_step = None
             if hasattr(self, "_deferred_engram_early"):

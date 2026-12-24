@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+from pathlib import Path
 import random
 import statistics
 import sys
@@ -105,6 +106,10 @@ def check_length(url, model, prompt, question, rng):
 
 
 def main(argv=None) -> int:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from spark_ds41f import api_key
+
+    api_key.install()
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("url")
     parser.add_argument("--model", default="deepseek-v4.1-flash")

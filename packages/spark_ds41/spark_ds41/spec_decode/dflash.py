@@ -733,6 +733,7 @@ class DFlashSpeculator(DraftModelSpeculator):
         if dp_sync is None:
             dp_sync = dp_sync_state
         if getattr(self, "context_rows_restored", False) and not dummy_run:
+            self.context_rows_restored = False
             context_kv_is_restored = True
         num_reqs = input_batch.num_reqs
         num_target_tokens = input_batch.num_tokens

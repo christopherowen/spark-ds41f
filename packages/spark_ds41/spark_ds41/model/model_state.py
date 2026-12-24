@@ -360,7 +360,10 @@ class DeepseekV41ModelState(DefaultModelState):
             if new_req_data.prefill_token_ids is not None:
                 tokens = np.asarray(new_req_data.prefill_token_ids, dtype=np.int32)
                 self._prefill_tokens[new_req_data.req_id] = tokens
-                self._prefetch_chunk0_engram(tokens, new_req_data.num_computed_tokens)
+                if not getattr(self, "_skip_engram_prefetch", False):
+                    self._prefetch_chunk0_engram(
+                        tokens, new_req_data.num_computed_tokens
+                    )
             if getattr(new_req_data, "mm_features", None):
                 self._mm_admit_in_step = True
         sampling = new_req_data.sampling_params

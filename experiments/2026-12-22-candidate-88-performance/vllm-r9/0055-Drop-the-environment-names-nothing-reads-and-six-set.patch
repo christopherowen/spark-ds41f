@@ -502,6 +502,21 @@ index dc24a11..d4ed039 100644
              return safe, streams
          start = _trailing_value_start(json_str)
          if start is None or json_str[start : start + 1] not in _JSON_CONTAINER_START:
+diff --git a/vllm/model_executor/model_loader/base_loader.py b/vllm/model_executor/model_loader/base_loader.py
+index 4a0a7ede8..2f9e5a616 100644
+--- a/vllm/model_executor/model_loader/base_loader.py
++++ b/vllm/model_executor/model_loader/base_loader.py
+@@ -176,10 +176,6 @@ class BaseModelLoader(ABC):
+                 if _has_online_quant(model):
+                     finalize_layerwise_processing(model, model_config)
+ 
+-                from spark_ds41.direct_io import weight_digest
+-
+-                if weight_digest.ENABLED:
+-                    weight_digest.log_weight_digest(model)
+                 process_weights_after_loading(model, model_config, target_device)
+                 log_online_quantization_time(vllm_config)
+             except Exception:
 -- 
 2.54.0 (Apple Git-157)
 
