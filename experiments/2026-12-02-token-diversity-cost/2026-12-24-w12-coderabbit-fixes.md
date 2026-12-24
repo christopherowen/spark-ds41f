@@ -104,11 +104,14 @@ c8-ctx32K  steady  0.3169   0.0000   0.3180    0.0000   0.0000    78.4184     21
 c8-ctx32K  whole   0.0000   0.0000   0.0000    0.0000   0.0000    66.7973     0.00us      indexer top-k 0.002s→0.007s
 ```
 
-除 alone 外全部 ≤ 0.38%（window 最大 0.3242%，busy 精确 0，steps 精确 0，owned 精确 0）。
+除 alone 与下表的 window 外全部 ≤ 0.38%（表 A window 最大 0.3773% = c8-ctx0 steady，次 0.3242% =
+c16-k1 steady，busy/steps/owned 精确 0；表 B 的 window 见下，最大 0.98%）。
 
 ### 表 B：24 trace × 2 span，旧跑 vs 新跑（本轮修法移动了多少）
 
-window/busy/steps/owned：全部 ≤ 0.33%（busy/steps/owned 精确 0）。两处超 0.5% 的字段，逐一点名：
+busy/steps/owned 精确 0；window 列也有 >0.5% 的行（c16-k16 steady 0.20–0.98%，r3/r2/r1 过 0.5），
+与 idle 超门同源（F3 窗口修正：idle = window − busy，window 分母从偏短的旧值换成 max-end 新值，
+两个量的相对差一起放大）。逐点：
 
 1. **idle_us 相对差 0.94–0.99%**（c16-k16 r3/r2/r1 的 steady；r0 0.20%）。这是 F3 修正本身：
    旧码把 window 截在最后*启动*的 kernel，这 4 份 trace 的尾部 kernel 晚启动、约 100 ms 后才结束
@@ -160,7 +163,8 @@ CodeRabbit 是否重审 563a03d79f+、会不会出新 finding、回复稿是否�
    verdicts.md 早已注明方向=低估、12-01 trace 未量过。本轮补上了这个量。**没有停工**：修法是 handoff
    §1 验收判据自己写的（新码 alone=重叠时长），先斩后奏的部分只在此报备。
 2. **idle_us 相对差在 c16-k16 r3/r2/r1 steady 0.94–0.99%**：F3 修正的 ~100 ms 尾巴（§3 表 B 第 1 条），
-   非回归。window 字段本身最大 0.33%（锚定门）。
+   非回归。window 字段本身在锚定门最大 0.3773%（c8-ctx0 steady），表 B 里 c16-k16 steady 到 0.98%，
+   与 idle 同源（F3 的分母传导），见 §3 表 B 第 1 条。
 3. **§2.7「24 原始 trace × 两套 span vs 归档」的归档侧**：24 份 trace 的 per-rank 归档 summary 不在本机
    （12-01 receipts 的 trace 字段指向节点 /tmp，已清）；锚定比较落在 4 个 rank0 trace（内容锚 +
    bit-for-bit harness 证明），其余 20 份做了旧跑 vs 新跑全字段回归。字段覆盖不变。

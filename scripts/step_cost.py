@@ -569,11 +569,16 @@ def render_single(report: dict, kernel_count: int = 12, min_ms: float = 0.05, to
     lines.append(f"idle gaps of at least {min_ms} ms, by the kernel that ran last before the gap (top {top}):")
     lines.append(f"  {'idle ms':>9}  {'gaps/step':>9}  {'mean us':>8}  kernel before the gap")
     shown = 0
+    steps = report["steps"]["count"]
     for row in report["gaps"]:
-        if (row["idle_ms"] or 0.0) < min_ms:
+        # The threshold orders known per-step ms only: a None idle_ms row is kept (fmt prints
+        # its dash, like the sort at L339 does).
+        if row["idle_ms"] is not None and row["idle_ms"] < min_ms:
             continue
+        mean_us = (1000 * row["idle_ms"] * steps / row["count"]
+                   if row["idle_ms"] is not None and row["count"] and steps else None)
         lines.append(f"  {fmt(row['idle_ms'], 9)}  {fmt(row['per_step'], 9, 3)}  "
-                     f"{fmt(1000 * row['idle_ms'] / row['count'] if row['count'] else None, 8, 1)}  "
+                     f"{fmt(mean_us, 8, 1)}  "
                      f"[{row['family']}] {row['before'][:90]}")
         shown += 1
         if shown >= top:

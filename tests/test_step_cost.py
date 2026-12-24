@@ -49,6 +49,11 @@ def summary(name: str) -> dict:
     return json.loads((ANALYSIS / name).read_text(encoding="utf-8"))
 
 
+def fmt_none_field(width: int) -> str:
+    """fmt(None, width): the dash field a None cell prints, by fmt's own rule."""
+    return " " * (width - 1) + "-"
+
+
 class ArchivedSummaries(unittest.TestCase):
     """The summaries the report reads, one from another where the report derives it."""
 
@@ -348,6 +353,35 @@ class TheSweepArithmetic(unittest.TestCase):
         self.assertEqual((count, source), (1, "step annotations"))
 
 
+class TheRoundRecordSentences(unittest.TestCase):
+    """The w12 round record's summary sentences must match its own tables: the window
+    percentages are computed from the record file (not hand-typed), so a sentence that
+    contradicts the tables -- the round's F12.4 -- fails here."""
+
+    def test_the_record_summary_sentences_match_its_tables(self):
+        record = (ROOT / "experiments" / "2026-12-02-token-diversity-cost" / "2026-12-24-w12-coderabbit-fixes.md").read_text(encoding="utf-8")
+        # Table A (the anchored gate): "case span window% ..." fenced block.
+        gate_body = re.search(r"```\ncase\s+span\s+window%.*?\n(.*?)```", record, re.S).group(1)
+        rows = [m.groups() for line in gate_body.strip().split("\n")
+                if (m := re.match(r"^(\S+)\s+(\S+)\s+([0-9.]+)", line))]
+        gate_window = {f"{name} {span}": float(window) for name, span, window in rows}
+        # Table B's steady rows carry the same columns as ranges: "0.20–0.98".
+        table_b_highs = [float(high) for _name, _low, high in re.findall(r"^(\S+)\s+r3/r2/r1/r0\s+window ([0-9.]+)–([0-9.]+)", record, re.M)]
+        gate_max = max(gate_window.items(), key=lambda item: item[1])
+        gate_second = sorted(gate_window.items(), key=lambda item: -item[1])[1]
+        overall_max = max([gate_max[1]] + table_b_highs)
+        # Derived expectations (from the tables just parsed, not from the sentences):
+        self.assertEqual((gate_max[0], f"{gate_max[1]:.4f}"), ("c8-ctx0 steady", "0.3773"))
+        self.assertEqual((gate_second[0], f"{gate_second[1]:.4f}"), ("c16-k1 steady", "0.3242"))
+        self.assertEqual(f"{overall_max:.2f}", "0.98")
+        # The sentences: the gate summary names the true max and second, the table-B summary
+        # states its own >0.5% window rows and the F3 coupling, and the stale "all <= 0.33%"
+        # claim is gone from the file.
+        self.assertIn(f"window 最大 {gate_max[1]}% = c8-ctx0 steady，次 {gate_second[1]}%", record)
+        self.assertIn("window 列也有 >0.5% 的行（c16-k16 steady 0.20–0.98%", record)
+        self.assertNotIn("0.33%", record)
+
+
 class TheIdleGapFilter(unittest.TestCase):
     """render_single's idle-gap filter at --min-ms: idle_ms is per-step ms already (per(), L306),
     so the comparison is against min_ms in ms, and a summary without a step count carries None."""
@@ -364,7 +398,11 @@ class TheIdleGapFilter(unittest.TestCase):
         self.assertEqual(len(self.report["gaps"]), 65)
         self.assertEqual(sum(1 for row in self.report["gaps"] if row["idle_ms"] >= 0.05), 1)
         self.assertIn("idle gaps of at least 0.05 ms", self.text)
-        self.assertIn(f"{self.report['gaps'][0]['idle_ms']:9.3f}      0.101      13.5  [dense GEMM] gemm_mxfp8_kernel", self.text)
+        # The row's mean us: 1000 * idle_ms(0.108 ms/step) * steps(79) / count(8 gaps in the
+        # window) = 1069.4 a gap; the 13.5 the table showed before read the per-step ms alone.
+        mean_us = 1000 * self.report["gaps"][0]["idle_ms"] * self.report["steps"]["count"] / self.report["gaps"][0]["count"]
+        self.assertEqual(round(mean_us, 1), 1069.4)
+        self.assertIn(f"{self.report['gaps'][0]['idle_ms']:9.3f}      0.101  {mean_us:8.1f}  [dense GEMM] gemm_mxfp8_kernel", self.text)
         self.assertNotIn("moe_grouped_fp8_fp4_gemm_kernel", self.text)
         self.assertNotIn("(none)", self.text)
 
@@ -377,15 +415,69 @@ class TheIdleGapFilter(unittest.TestCase):
 
     def test_a_none_idle_ms_row_survives_the_filter(self):
         # A gap row's idle_ms is None whenever per() had no step count (L306: None if not
-        # step_total), so the filter must hold the None the way the sort at L339 does. Only the
-        # rows are nulled here: a fully stepless report stops at the steps line before the row
-        # loop, so the row-level case is exercised on the real render_single with the rows'
-        # idle_ms None.
+        # step_total), and the threshold compares a per-step ms against min_ms: it can only
+        # order KNOWN values, so a None row is kept (the way the sort at L339 already keeps
+        # its None). Only the rows are nulled here: a fully stepless report stops at the
+        # steps line before the row loop, so the row-level case is exercised on the real
+        # render_single with the rows' idle_ms None.
+        # Expected table: top=0 means the kernel table lists nothing, but the gap table lists
+        # every kept gap row; with all idle_ms None every row is kept, so len(gaps) lines and
+        # no "(none)". Each row prints the dash of fmt(None) in its idle ms column.
         report = dict(self.report, gaps=[dict(row, idle_ms=None) for row in self.report["gaps"]])
         text = step_cost.render_single(report, 0)
+        kernel = self.report["gaps"][0]["before"][:90]
         self.assertIn("idle gaps of at least 0.05 ms", text)
-        self.assertIn("  (none)", text)
-        self.assertNotIn("gemm_mxfp8_kernel", text)
+        self.assertIn(kernel, text)
+        self.assertNotIn("  (none)", text)
+        # The row line is two spaces + idle ms(9) + two spaces + gaps/step(9) + two spaces +
+        # mean us(8) + two spaces + [family] kernel: the idle ms cell is [2:11]. A kept None
+        # row prints fmt(None)'s dash field there, never a number.
+        row_lines = [line for line in text.split("\n") if kernel in line]
+        self.assertEqual(len(row_lines), 1)
+        self.assertEqual(row_lines[0][2:11], fmt_none_field(9))
+
+    def test_a_known_idle_ms_row_and_the_mean_us_column(self):
+        # The mean-us cell of a gap row is the per-gap average: idle_ms is PER STEP ms
+        # (L337 per(total), L306), count is the whole-window gap count (L336), so
+        # 1000 * idle_ms * steps / count. On this summary: idle_ms 2.743859, count 20,
+        # steps 20 -> 2743.859 us; without the steps factor the same inputs read 137.2.
+        text = run("--summary", str(ANALYSIS / "c16-k16-steady.json"), "--count", "0")
+        row = self.report["gaps"][0]
+        mean_us = 1000 * row["idle_ms"] * self.report["steps"]["count"] / row["count"]
+        # This summary: idle_ms 0.1083 ms per step, 8 gaps in the window, 79 steps ->
+        # 1000 * 0.1083 * 79 / 8 = 1069.4 us a gap (without the steps factor: 13.5).
+        self.assertEqual((row["before"][:90], round(row["idle_ms"], 4), row["count"], self.report["steps"]["count"]),
+                         (self.report["gaps"][0]["before"][:90], 0.1083, 8, 79))
+        self.assertEqual(round(mean_us, 1), 1069.4)
+        # The mean cell is width 8, one decimal: 1069.4 right-aligned in 8 (the row's third
+        # field, [24:32] by the same layout as above).
+        self.assertIn(f"{mean_us:8.1f}", text)
+        # Guarded cells: count 0 divides nothing (steps*idle*1000/0) and a None idle
+        # multiplies nothing — both mean cells are fmt(None)'s dash, the rows themselves
+        # stay. steps is 79 here, so None steps is the other test's row-level case.
+        neutered = dict(self.report, gaps=[dict(row, count=0),
+                                            dict(row, idle_ms=None)])
+        kernel = row["before"][:90]
+        rows = [line for line in step_cost.render_single(neutered, 0).split("\n") if kernel in line]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0][2:11], step_cost.fmt(row["idle_ms"], 9))
+        self.assertEqual(rows[0][24:32], fmt_none_field(8))
+        self.assertEqual(rows[1][2:11], fmt_none_field(9))
+        self.assertEqual(rows[1][24:32], fmt_none_field(8))
+        # The acceptance trace (2026-09-24 kk-speed-tuning profile-c1 rank0, steps 20): its
+        # first gap row is idle_ms 2.743859 ms over 20 gaps -> 1000 * 2.743859 * 20 / 20 =
+        # 2743.9 us a gap (without the steps factor: 137.2, twenty times less). TRACES[0]
+        # would name the other run (improvement-leads sorts first), so the trace is named.
+        first = next((ROOT / "experiments" / "2026-09-24-kk-speed-tuning" / "runs" / "profile-c1").glob("*.pt.trace.json.gz"))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "kk.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                step_cost.main(["--trace", str(first), "--json", str(path)])
+            report = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((report["steps"]["count"], report["gaps"][0]["idle_ms"], report["gaps"][0]["count"]),
+                         (20, 2.743859130859375, 20))
+        text = run("--trace", str(first), "--count", "0")
+        self.assertIn("  2743.9  ", text)
 
 
 if __name__ == "__main__":
