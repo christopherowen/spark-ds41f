@@ -698,6 +698,8 @@ def render_kinds(out: dict) -> str:
 
 def markdown_single(report: dict, top: int = 12) -> str:
     steps, per = report["steps"], report["per_step"]
+    if steps["count"] is None:
+        return ("steps: none found (no step annotation, no --steps, no step kernel): per-step numbers need --steps")
     lines = [f"trace `{Path(report['trace']).name}`: {steps['count']:g} steps from {steps['source']}; per step window "
              f"{per['window_ms']:.3f} ms, busy {per['busy_ms']:.3f} ms, idle {per['idle_ms']:.3f} ms, {per['launches']:.1f} launches", "",
              "| family | owned ms/step | sum ms/step | alone ms/step | launches/step | share of busy |",
@@ -713,6 +715,13 @@ def markdown_single(report: dict, top: int = 12) -> str:
 
 
 def markdown_diff(a: dict, b: dict, label_a: str, label_b: str, top: int = 10) -> str:
+    # The stepless diagnostic before diff_reports's own stop, naming the side (or sides)
+    # that has no step count.
+    missing = [label for label, side in ((label_a, a), (label_b, b)) if side["steps"]["count"] is None]
+    if missing:
+        return ("steps: none found (no step annotation, no --steps, no step kernel): per-step numbers need --steps"
+                f" ({', '.join(missing)})"
+                + (" (both sides)" if len(missing) == 2 else ""))
     pa, pb = a["per_step"], b["per_step"]
     diff = diff_reports(a, b, top, label_a, label_b)
     lines = [f"A = {label_a} ({a['steps']['count']:g} steps, {pa['window_ms']:.3f} ms a step), "
@@ -788,7 +797,7 @@ def inspect(path: str, families: Families, min_requests: int = 0) -> str:
              f"  vllm {meta.get('vllm_version', '?')} on {meta.get('host_name', '?')}, "
              f"rank {distributed.get('rank', '?')} of {distributed.get('world_size', '?')}; trace name {meta.get('traceName')}",
              "  X events by category: " + ", ".join(f"{key}={value}" for key, value in sorted(extracted["categories"].items())),
-             f"  {len(kernels):,} kernels, {(kernels[-1][1] - kernels[0][0]) / 1000:.1f} ms window, "
+             f"  {len(kernels):,} kernels, {(max(end for _s, end, _n, _st in kernels) - kernels[0][0]) / 1000:.1f} ms window, "
              f"streams {sorted({stream for _s, _e, _n, stream in kernels})}"]
     if extracted["annotation_names"]:
         lines.append("  user annotations: " + ", ".join(f"{count} x {name[:70]}" for name, count in

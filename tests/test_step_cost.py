@@ -54,6 +54,35 @@ def fmt_none_field(width: int) -> str:
     return " " * (width - 1) + "-"
 
 
+def kernel_event(ts: float, dur: float, name: str, stream: int = 1) -> dict:
+    """An X kernel event, the only shape extract() needs."""
+    return {"ph": "X", "cat": "kernel", "ts": ts, "dur": dur, "name": name, "args": {"stream": stream}}
+
+
+STEPLESS_DIAGNOSTIC = "steps: none found (no step annotation, no --steps, no step kernel): per-step numbers need --steps"
+
+
+def stepless_report() -> dict:
+    """A report whose steps['count'] is None: analyze() builds one whenever the trace has no
+    step annotation, no --steps and no once-a-step kernel (render_single's guard at L545
+    answers this report with the diagnostic)."""
+    return {
+        "trace": "synthetic-rank0.json",
+        "meta": {"vllm_version": "test", "host_name": "test"},
+        "categories": {"kernel": 1},
+        "annotation_names": {},
+        "window": {"first_ts": 0.0, "window_us": 1000.0, "launches": 1, "streams": 1},
+        "decode_only": False,
+        "steps": {"count": None, "source": "none"},
+        "per_step": {"window_ms": None, "busy_ms": None, "idle_ms": None, "launches": None},
+        "idle_share": 0.0,
+        "families": {},
+        "kernels": [],
+        "gaps": [],
+        "memcpy": {"count": 0, "sum_ms": None},
+    }
+
+
 class ArchivedSummaries(unittest.TestCase):
     """The summaries the report reads, one from another where the report derives it."""
 
@@ -380,6 +409,145 @@ class TheRoundRecordSentences(unittest.TestCase):
         self.assertIn(f"window 最大 {gate_max[1]}% = c8-ctx0 steady，次 {gate_second[1]}%", record)
         self.assertIn("window 列也有 >0.5% 的行（c16-k16 steady 0.20–0.98%", record)
         self.assertNotIn("0.33%", record)
+
+
+class TheIdleGapFilter(unittest.TestCase):
+    """render_single's idle-gap filter at --min-ms: idle_ms is per-step ms already (per(), L306),
+    so the comparison is against min_ms in ms, and a summary without a step count carries None."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.report = json.loads((ANALYSIS / "c16-k16-steady.json").read_text(encoding="utf-8"))
+        # --count 0: the kernel table off, so a kernel name is in the text only via the gap table.
+        cls.text = run("--summary", str(ANALYSIS / "c16-k16-steady.json"), "--count", "0")
+
+    def test_rows_below_the_threshold_are_hidden_and_above_it_listed(self):
+        # 65 gap rows, 59 of them under 0.05 ms per step: only gemm_mxfp8_kernel's 0.108 ms lists,
+        # and --count 0 keeps the kernel table from being the section that answers.
+        self.assertEqual(len(self.report["gaps"]), 65)
+        self.assertEqual(sum(1 for row in self.report["gaps"] if row["idle_ms"] >= 0.05), 1)
+        self.assertIn("idle gaps of at least 0.05 ms", self.text)
+        # The row's mean us: 1000 * idle_ms(0.108 ms/step) * steps(79) / count(8 gaps in the
+        # window) = 1069.4 a gap; the 13.5 the table showed before read the per-step ms alone.
+        mean_us = 1000 * self.report["gaps"][0]["idle_ms"] * self.report["steps"]["count"] / self.report["gaps"][0]["count"]
+        self.assertEqual(round(mean_us, 1), 1069.4)
+        self.assertIn(f"{self.report['gaps'][0]['idle_ms']:9.3f}      0.101  {mean_us:8.1f}  [dense GEMM] gemm_mxfp8_kernel", self.text)
+        self.assertNotIn("moe_grouped_fp8_fp4_gemm_kernel", self.text)
+        self.assertNotIn("(none)", self.text)
+
+    def test_rows_hidden_at_a_threshold_between_two_rows(self):
+        # 0.108 ms (gemm_mxfp8_kernel) lists, 0.031 ms (the grouped GEMM) hides.
+        text = run("--summary", str(ANALYSIS / "c16-k16-steady.json"), "--min-ms", "0.05", "--count", "0")
+        self.assertIn("gemm_mxfp8_kernel", text)
+        self.assertNotIn("moe_grouped_fp8_fp4_gemm_kernel", text)
+        self.assertNotIn("(none)", text)
+
+    def test_a_none_idle_ms_row_survives_the_filter(self):
+        # A gap row's idle_ms is None whenever per() had no step count (L306: None if not
+        # step_total), and the threshold compares a per-step ms against min_ms: it can only
+        # order KNOWN values, so a None row is kept (the way the sort at L339 already keeps
+        # its None). Only the rows are nulled here: a fully stepless report stops at the
+        # steps line before the row loop, so the row-level case is exercised on the real
+        # render_single with the rows' idle_ms None.
+        # Expected table: top=0 means the kernel table lists nothing, but the gap table lists
+        # every kept gap row; with all idle_ms None every row is kept, so len(gaps) lines and
+        # no "(none)". Each row prints the dash of fmt(None) in its idle ms column.
+        report = dict(self.report, gaps=[dict(row, idle_ms=None) for row in self.report["gaps"]])
+        text = step_cost.render_single(report, 0)
+        kernel = self.report["gaps"][0]["before"][:90]
+        self.assertIn("idle gaps of at least 0.05 ms", text)
+        self.assertIn(kernel, text)
+        self.assertNotIn("  (none)", text)
+        # The row line is two spaces + idle ms(9) + two spaces + gaps/step(9) + two spaces +
+        # mean us(8) + two spaces + [family] kernel: the idle ms cell is [2:11]. A kept None
+        # row prints fmt(None)'s dash field there, never a number.
+        row_lines = [line for line in text.split("\n") if kernel in line]
+        self.assertEqual(len(row_lines), 1)
+        self.assertEqual(row_lines[0][2:11], fmt_none_field(9))
+
+    def test_a_known_idle_ms_row_and_the_mean_us_column(self):
+        # The mean-us cell of a gap row is the per-gap average: idle_ms is PER STEP ms
+        # (L337 per(total), L306), count is the whole-window gap count (L336), so
+        # 1000 * idle_ms * steps / count. On this summary: idle_ms 2.743859, count 20,
+        # steps 20 -> 2743.859 us; without the steps factor the same inputs read 137.2.
+        text = run("--summary", str(ANALYSIS / "c16-k16-steady.json"), "--count", "0")
+        row = self.report["gaps"][0]
+        mean_us = 1000 * row["idle_ms"] * self.report["steps"]["count"] / row["count"]
+        # This summary: idle_ms 0.1083 ms per step, 8 gaps in the window, 79 steps ->
+        # 1000 * 0.1083 * 79 / 8 = 1069.4 us a gap (without the steps factor: 13.5).
+        self.assertEqual((row["before"][:90], round(row["idle_ms"], 4), row["count"], self.report["steps"]["count"]),
+                         (self.report["gaps"][0]["before"][:90], 0.1083, 8, 79))
+        self.assertEqual(round(mean_us, 1), 1069.4)
+        # The mean cell is width 8, one decimal: 1069.4 right-aligned in 8 (the row's third
+        # field, [24:32] by the same layout as above).
+        self.assertIn(f"{mean_us:8.1f}", text)
+        # Guarded cells: count 0 divides nothing (steps*idle*1000/0) and a None idle
+        # multiplies nothing — both mean cells are fmt(None)'s dash, the rows themselves
+        # stay. steps is 79 here, so None steps is the other test's row-level case.
+        neutered = dict(self.report, gaps=[dict(row, count=0),
+                                            dict(row, idle_ms=None)])
+        kernel = row["before"][:90]
+        rows = [line for line in step_cost.render_single(neutered, 0).split("\n") if kernel in line]
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[0][2:11], step_cost.fmt(row["idle_ms"], 9))
+        self.assertEqual(rows[0][24:32], fmt_none_field(8))
+        self.assertEqual(rows[1][2:11], fmt_none_field(9))
+        self.assertEqual(rows[1][24:32], fmt_none_field(8))
+        # The acceptance trace (2026-09-24 kk-speed-tuning profile-c1 rank0, steps 20): its
+        # first gap row is idle_ms 2.743859 ms over 20 gaps -> 1000 * 2.743859 * 20 / 20 =
+        # 2743.9 us a gap (without the steps factor: 137.2, twenty times less). TRACES[0]
+        # would name the other run (improvement-leads sorts first), so the trace is named.
+        first = next((ROOT / "experiments" / "2026-09-24-kk-speed-tuning" / "runs" / "profile-c1").glob("*.pt.trace.json.gz"))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "kk.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                step_cost.main(["--trace", str(first), "--json", str(path)])
+            report = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual((report["steps"]["count"], report["gaps"][0]["idle_ms"], report["gaps"][0]["count"]),
+                         (20, 2.743859130859375, 20))
+        text = run("--trace", str(first), "--count", "0")
+        self.assertIn("  2743.9  ", text)
+
+
+class TheInspectWindow(unittest.TestCase):
+    """inspect's window line is the first kernel's start to the LAST kernel END: kernels are
+    sorted by (start, end), so a kernel that starts last and ends first must not truncate it."""
+
+    def test_the_window_ends_at_the_last_end_not_the_last_start(self):
+        # Fixture: one kernel [0, 1000], one that starts later and ends earlier [500, 700].
+        # Expected window = max(end) - min(start) = 1000 us = 1.0 ms; the old form
+        # (kernels[-1][1] - kernels[0][0]) reads 700 - 0 = 0.7 ms because the last STARTED
+        # kernel ends first.
+        events = [kernel_event(0.0, 1000.0, "gemm_long_kernel"),
+                  kernel_event(500.0, 200.0, "gemm_short_kernel")]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "inspect.json"
+            path.write_text(json.dumps({"traceEvents": events}), encoding="utf-8")
+            text = step_cost.inspect(str(path), step_cost.load_families(ROOT / "scripts" / "kernel-families.json"))
+        self.assertIn("1.0 ms window", text)
+        self.assertNotIn("0.7 ms window", text)
+
+
+class TheMarkdownSteplessGuards(unittest.TestCase):
+    """The markdown renderers must answer a stepless report with the same diagnostic as
+    render_single's, before formatting any normalized metric (per-step ms is None there)."""
+
+    def test_markdown_single_says_steps_are_missing(self):
+        # markdown_single's first line formats steps['count'] with :g: on the stepless
+        # report that raises TypeError before anything prints; the expected behaviour is the
+        # diagnostic (the L545 sentence) and nothing else.
+        text = step_cost.markdown_single(stepless_report())
+        self.assertIn(STEPLESS_DIAGNOSTIC, text)
+
+    def test_markdown_diff_names_the_side_without_steps(self):
+        # markdown_diff formats both sides' counts; with A stepless and B known the expected
+        # answer is the diagnostic naming A (and with both stepless, naming both).
+        a, b = stepless_report(), stepless_report()
+        b["steps"]["count"] = 79
+        b["per_step"] = {"window_ms": 130.5, "busy_ms": 130.0, "idle_ms": 0.5, "launches": 1517.0}
+        text = step_cost.markdown_diff(a, b, "A", "B", 10)
+        self.assertIn(STEPLESS_DIAGNOSTIC, text)
+        self.assertIn("A", text)
 
 
 class TheIdleGapFilter(unittest.TestCase):
