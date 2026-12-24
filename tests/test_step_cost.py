@@ -270,9 +270,9 @@ class TheIdleGapFilter(unittest.TestCase):
     def test_a_none_idle_ms_row_survives_the_filter(self):
         # A gap row's idle_ms is None whenever per() had no step count (L306: None if not
         # step_total), so the filter must hold the None the way the sort at L339 does. Only the
-        # rows are nulled here: the uniform-None report (every per() None) cannot reach this loop
-        # through the text path until the window line itself holds None (a separate finding), so
-        # the row-level case is exercised on the real render_single with the rows' idle_ms None.
+        # rows are nulled here: a fully stepless report dies earlier, at the window line's
+        # memcpy count / steps['count'] (ZeroDivisionError, a separate finding), so the row-level
+        # case is exercised on the real render_single with the rows' idle_ms None.
         report = dict(self.report, gaps=[dict(row, idle_ms=None) for row in self.report["gaps"]])
         text = step_cost.render_single(report, 0)
         self.assertIn("idle gaps of at least 0.05 ms", text)
