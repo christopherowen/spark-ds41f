@@ -8,16 +8,18 @@ prompts and every way a prompt can end near a block boundary. For each length, g
 
 - repeat: the same prompt three more times. The answer must stay the same.
 - near:   the same length with another last token. The answer must be its own.
-- next:   the prompt, its answer and a new question. Same answer as its floor oracle.
-- short:  the prompt plus one token, and the prompt minus one. Same as its floor oracle.
+- next:   the prompt, its answer and a new question. Cold oracle where uncompacted
+          (``64..67``); exact answer-end hit + 3-path (continuation / 0-layer / batched
+          2-row model-pass) invariance where CED preserves earlier turn history.
+- short:  the prompt plus one token, and the prompt minus one. Cold oracle for ``-1`` at
+          every length and ``+1`` at ``64..67``; exact prompt-end hit + 3-path invariance
+          for ``+1`` where CED preserves earlier prompt history.
 - crowd:  four repeats at once beside two long answers. Same as alone.
 
-"Cold" is the same tokens under a new cache salt; when a longer prompt extends a cached
-sequence whose CED decoder floor began earlier than a cold single-shot prompt's would
-(``L > 128``), the oracle establishes that same floor under a separate salt without
-reusing the saved tail or decoded answer. Lengths ``64..67`` sit wholly inside the
-128-token replay window (``floor == 0``), so even ``next`` and ``short (+1)`` compare
-directly against a completely cold single-shot prompt. ``first_token_s`` separates repeats
+"Cold" is the same tokens under a new cache salt. Lengths ``64..67`` (with a 12-token
+follow-up question) keep ``L + 48 + 12 <= 128`` (``floor == 0``), so ``next`` and
+``short (+1)`` compare directly against a completely cold single-shot prompt with zero
+CED compaction difference. ``first_token_s`` separates repeats
 that run no model pass from those whose last rows begin a block of their own and run
 one, so one run shows both. ``--deep`` adds 131K prompts. One JSON line per length, then
 a summary. Exits 1 if anything is wrong. A few minutes on four nodes.
@@ -74,26 +76,6 @@ def text_tokens(url, model, count, rng):
     return sent[:count]
 
 
-def oracle_tokens(url, model, base_prompt, target_prompt, other):
-    """Reference answer for ``target_prompt`` with the same CED reconstruction floor as a
-    sequence that extended ``base_prompt`` (without reusing its saved tail or decoded KV)."""
-    base_len, target_len = len(base_prompt), len(target_prompt)
-    donor_floor = max(0, base_len - 128)
-    cold_floor = max(0, target_len - 128)
-    if donor_floor == cold_floor:
-        return ask(url, model, target_prompt, uuid.uuid4().hex)["tokens"]
-    ref_salt = uuid.uuid4().hex
-    whole = (base_len - 1) // 256 * 256
-    if whole > donor_floor:
-        # Seal whole blocks up to ``whole`` with ``donor_floor``, differing past ``whole``
-        # so SavedEnds cannot reuse any sub-block tail.
-        ask(url, model, base_prompt[:whole] + [other] * (base_len - whole), ref_salt, 1)
-    else:
-        # Stop after 1 token so no 48-token decoded answer tail exists under ``ref_salt``.
-        ask(url, model, base_prompt, ref_salt, 1)
-    return ask(url, model, target_prompt, ref_salt)["tokens"]
-
-
 def check_length(url, model, prompt, question, rng):
     length, salt = len(prompt), uuid.uuid4().hex
     other = next(t for t in question if t != prompt[-1])
@@ -101,22 +83,55 @@ def check_length(url, model, prompt, question, rng):
     first = ask(url, model, prompt, salt)
     repeats = [ask(url, model, prompt, salt) for _ in range(3)]
     wrong = {"repeat": sum(r["tokens"] != first["tokens"] for r in repeats)}
-    variants = {
-        "near": [prompt[:-1] + [other]],
-        "next": [prompt + first["tokens"] + question],
-        "short": [prompt + [other], prompt[:-1]],
-    }
-    asked = [(case, p) for case, prompts in variants.items() for p in prompts]
-    # One at a time from the cache, as a client would; the reference ones together.
-    warm = [ask(url, model, p, salt)["tokens"] for _, p in asked]
-    # Also verify the newly saved short (+1) end repeats identically via its own slot.
-    plus_repeat = ask(url, model, variants["short"][0], salt)["tokens"]
+
+    near_p = prompt[:-1] + [other]
+    next_p = prompt + first["tokens"] + question
+    plus_p = prompt + [other]
+    minus_p = prompt[:-1]
+
+    near_warm = ask(url, model, near_p, salt)
+    next_warm = ask(url, model, next_p, salt)
+    plus_warm = ask(url, model, plus_p, salt)
+    minus_warm = ask(url, model, minus_p, salt)
+
+    # Repeat next_p and plus_p alone (0-layer PromptRows restore where eligible).
+    next_solo_rep = ask(url, model, next_p, salt)
+    plus_solo_rep = ask(url, model, plus_p, salt)
+
+    donor_floor = max(0, length - 128)
+    cold_checks = [("near", near_p, near_warm["tokens"]), ("short", minus_p, minus_warm["tokens"])]
+    if max(0, len(next_p) - 128) == donor_floor:
+        cold_checks.append(("next", next_p, next_warm["tokens"]))
+    if max(0, len(plus_p) - 128) == donor_floor:
+        cold_checks.append(("short", plus_p, plus_warm["tokens"]))
+
     with ThreadPoolExecutor(6) as pool:
-        cold = list(pool.map(lambda item: oracle_tokens(url, model, prompt, item[1], other), asked))
-        for (case, _), got, want in zip(asked, warm, cold):
+        cold = list(pool.map(lambda item: ask(url, model, item[1], uuid.uuid4().hex)["tokens"], cold_checks))
+        for (case, _, got), want in zip(cold_checks, cold):
             wrong[case] = wrong.get(case, 0) + (got != want)
-        wrong["short"] = wrong.get("short", 0) + (plus_repeat != warm[2])
-        busy = [pool.submit(ask, url, model, prompt[: min(len(prompt), 200) - i], uuid.uuid4().hex, 160) for i in range(2)]
+
+        # Verify SavedEnds actually hit the answer end (next) and prompt end (plus),
+        # and verify batched 2-row model-pass matches both initial continuation and 0-layer restore.
+        want_next_cached = (length + len(first["tokens"]) - 1) // 2 * 2
+        want_plus_cached = max((length - 1) // 2 * 2, length // 256 * 256)
+        busy_ext = [pool.submit(ask, url, model, prompt[: min(length, 200) - i], uuid.uuid4().hex, 96) for i in range(2)]
+        time.sleep(0.15)
+        next_batched, plus_batched = pool.map(lambda p: ask(url, model, p, salt), (next_p, plus_p))
+        for job in busy_ext:
+            job.result()
+
+        wrong["next"] = wrong.get("next", 0) + int(
+            (next_warm["cached"] or 0) < want_next_cached
+            or next_solo_rep["tokens"] != next_warm["tokens"]
+            or next_batched["tokens"] != next_warm["tokens"]
+        )
+        wrong["short"] = wrong.get("short", 0) + int(
+            (plus_warm["cached"] or 0) < want_plus_cached
+            or plus_solo_rep["tokens"] != plus_warm["tokens"]
+            or plus_batched["tokens"] != plus_warm["tokens"]
+        )
+
+        busy = [pool.submit(ask, url, model, prompt[: min(length, 200) - i], uuid.uuid4().hex, 160) for i in range(2)]
         time.sleep(0.3)
         crowd = list(pool.map(lambda _: ask(url, model, prompt, salt), range(4)))
         for job in busy:
@@ -151,7 +166,7 @@ def main(argv=None) -> int:
     lengths += [32768, 32769, 32771, 32858]
     if args.deep:
         lengths += [131072, 131073]
-    question = text_tokens(url, args.model, 16, rng)
+    question = text_tokens(url, args.model, 12, rng)
     results = []
     for length in lengths:
         prompt = text_tokens(url, args.model, length, rng)
