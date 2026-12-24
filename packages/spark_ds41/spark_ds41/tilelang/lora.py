@@ -383,11 +383,12 @@ def lora_down_mxfp8_kernel(k: int, r_total: int, split_k: int):
     r_tiles = r_total // block_R
     n_scale_blocks = k // 32
     M = T.dynamic("M")
+    xq_stride = T.dynamic("xq_stride", "int64")
     scale_stride = T.dynamic("scale_stride", "int64")
 
     @T.prim_func
     def lora_down_mxfp8(
-        Xq: T.Tensor((M, k), T.uint8),
+        Xq: T.StridedTensor((M, k), (xq_stride, 1), T.uint8),
         Xs: T.StridedTensor((M, n_scale_blocks), (scale_stride, 1), T.uint8),
         A: T.Tensor((k, r_total), T.bfloat16),
         lora_rows: T.Tensor((M,), T.int32),
@@ -751,6 +752,101 @@ def lora_bf16_add_inplace(
     return out
 
 
+def lora_bf16_down_reduce(
+    x: torch.Tensor,
+    a: torch.Tensor,
+    lora_rows: torch.Tensor,
+    out: torch.Tensor | None = None,
+    *,
+    split_k: int | None = None,
+    workspace: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Compute the BF16-reduced down-projection ``mid[r] = bf16(sum_sk(Part[r, sk]))``
+    on marked rows (zeros elsewhere), matching ``lora_bf16_add_inplace`` to 0 ULP."""
+    m, k = x.shape
+    r_total = int(a.shape[1])
+    if a.shape != (k, r_total):
+        raise ValueError(
+            f"LoRA BF16 down-reduce shape mismatch: x={tuple(x.shape)} a={tuple(a.shape)}"
+        )
+    if out is None:
+        out = torch.zeros((m, r_total), dtype=torch.bfloat16, device=x.device)
+    elif out.shape != (m, r_total) or out.dtype != torch.bfloat16:
+        raise ValueError(
+            f"LoRA BF16 down-reduce out mismatch: expected ({m}, {r_total}) bf16, "
+            f"got {tuple(out.shape)} {out.dtype}"
+        )
+    if m == 0:
+        return out
+    if lora_rows.shape[0] < m:
+        raise ValueError(f"lora_rows length {lora_rows.shape[0]} < M={m}")
+    rows_m = _pack_1d_in(lora_rows[:m])
+    sk = select_split_k(k, r_total, mxfp8=False) if split_k is None else int(split_k)
+    x_c = _pack_2d_in(x)
+    a_c = _pack_2d_in(a)
+    part = _acquire_part_buffer(m, sk, r_total, x.device, workspace)
+    if x.is_cuda:
+        _kernel(lora_down_bf16_kernel, k, r_total, sk)(x_c, a_c, rows_m, part)
+    else:
+        bk = _pick_block_k(k // sk, mxfp8=False)
+        _cpu_lora_down(x_c, a_c, rows_m, part, sk, bk)
+    # Match lora_up_add_kernel's exact serial split_k FP32 accumulation, non-finite
+    # zeroing, BF16_MAX clamp, and BF16 cast per marked row (zeros on unmarked rows).
+    row_mask = (rows_m != 0).unsqueeze(1)
+    s_acc = torch.zeros((m, r_total), dtype=torch.float32, device=x.device)
+    for sk_i in range(sk):
+        pv = part[:, sk_i, :]
+        pv = torch.where(row_mask & torch.isfinite(pv), pv, torch.zeros_like(pv))
+        s_acc = s_acc + pv
+    s_clamped = torch.clamp(s_acc, -_BF16_MAX, _BF16_MAX)
+    mid = torch.where(
+        row_mask,
+        s_clamped.to(torch.bfloat16),
+        torch.zeros((m, r_total), dtype=torch.bfloat16, device=x.device),
+    )
+    out.copy_(mid)
+    return out
+
+
+def lora_up_bf16_add_inplace(
+    mid: torch.Tensor,
+    b: torch.Tensor,
+    lora_rows: torch.Tensor,
+    out: torch.Tensor,
+) -> torch.Tensor:
+    """Apply the up-projection ``out[r] += mid[r] @ b`` on marked rows where ``mid``
+    is a BF16 down-projected tensor from ``lora_bf16_down_reduce``."""
+    m, r_total = mid.shape
+    if m == 0:
+        return out
+    n = int(b.shape[1])
+    if b.shape != (r_total, n) or out.shape != (m, n):
+        raise ValueError(
+            f"LoRA BF16 up-add shape mismatch: mid={tuple(mid.shape)} "
+            f"b={tuple(b.shape)} out={tuple(out.shape)}"
+        )
+    if lora_rows.shape[0] < m:
+        raise ValueError(f"lora_rows length {lora_rows.shape[0]} < M={m}")
+    rows_m = _pack_1d_in(lora_rows[:m])
+    b_c = _pack_2d_in(b)
+    # Every finite BF16 value converts losslessly to FP32 and back in lora_up_add.
+    part = _pack_2d_in(mid).to(torch.float32).unsqueeze(1).contiguous()
+    if mid.is_cuda:
+        out_c, out_copied = _pack_2d_inout(out)
+        _kernel(lora_up_add_kernel, r_total, n, 1)(part, b_c, rows_m, out_c)
+        if out_copied:
+            out.copy_(out_c)
+        return out
+    delta, active_tiles = _cpu_lora_up_reduce(part, b_c, rows_m)
+    for m0, m1 in active_tiles:
+        for r in range(m0, m1):
+            if int(rows_m[r].item()) != 0:
+                dl = delta[r]
+                dl = torch.where(torch.isfinite(dl), dl, torch.zeros_like(dl))
+                out[r] = (out[r].to(torch.float32) + dl).to(out.dtype)
+    return out
+
+
 def lora_mxfp8_add_inplace(
     values: torch.Tensor,
     scales: torch.Tensor,
@@ -778,7 +874,9 @@ def lora_mxfp8_add_inplace(
         raise ValueError(f"lora_rows length {lora_rows.shape[0]} < rows={m}")
     rows_m = _pack_1d_in(lora_rows[:m])
     sk = select_split_k(k, r_total, mxfp8=True) if split_k is None else int(split_k)
-    xq_u8 = _pack_2d_in(values.view(torch.uint8)[:m])
+    xq_u8 = values.view(torch.uint8)[:m]
+    if xq_u8.stride(-1) != 1:
+        xq_u8 = _pack_2d_in(xq_u8)
     xs_u8 = scales.view(torch.uint8)[:m, : k // 32]
     if xs_u8.stride(-1) != 1:
         xs_u8 = _pack_2d_in(xs_u8)
@@ -795,7 +893,7 @@ def lora_mxfp8_add_inplace(
             out.copy_(out_c)
         return out
 
-    x_bf16 = _cpu_decode_mxfp8_to_bf16(xq_u8, xs_u8.contiguous())
+    x_bf16 = _cpu_decode_mxfp8_to_bf16(xq_u8.contiguous(), xs_u8.contiguous())
     bk = _pick_block_k(k // sk, mxfp8=True)
     _cpu_lora_down(x_bf16, a_c, rows_m, part, sk, bk)
     delta, active_tiles = _cpu_lora_up_reduce(part, b_c, rows_m)
@@ -868,20 +966,35 @@ def build_lora_kernel_calls(
     bf16_lora_shapes: set[tuple[int, int, int]],
     mxfp8_lora_shapes: set[tuple[int, int, int]],
     row_select_widths: set[int] | None = None,
+    bf16_down_shapes: set[tuple[int, int]] | None = None,
+    up_only_shapes: set[tuple[int, int]] | None = None,
 ) -> list[prepare.TileLangCall]:
     """Build all ``prepare.TileLangCall``s needed by the LoRA runtime on this rank."""
     calls: list[prepare.TileLangCall] = []
+    down_bf16_keys: set[tuple[int, int, int]] = set()
     up_shapes: set[tuple[int, int, int]] = set()
 
     for k, r_total, n in sorted(bf16_lora_shapes):
         sk = select_split_k(k, r_total, mxfp8=False)
-        calls.append(prepare.call(lora_down_bf16_kernel, k, r_total, sk))
+        down_bf16_keys.add((k, r_total, sk))
         up_shapes.add((r_total, n, sk))
+
+    if bf16_down_shapes:
+        for k, r_total in sorted(bf16_down_shapes):
+            sk = select_split_k(k, r_total, mxfp8=False)
+            down_bf16_keys.add((k, r_total, sk))
+
+    for k, r_total, sk in sorted(down_bf16_keys):
+        calls.append(prepare.call(lora_down_bf16_kernel, k, r_total, sk))
 
     for k, r_total, n in sorted(mxfp8_lora_shapes):
         sk = select_split_k(k, r_total, mxfp8=True)
         calls.append(prepare.call(lora_down_mxfp8_kernel, k, r_total, sk))
         up_shapes.add((r_total, n, sk))
+
+    if up_only_shapes:
+        for r_total, n in sorted(up_only_shapes):
+            up_shapes.add((r_total, n, 1))
 
     for r_total, n, sk in sorted(up_shapes):
         calls.append(prepare.call(lora_up_add_kernel, r_total, n, sk))
@@ -900,12 +1013,16 @@ def declare_lora_kernels(
     bf16_lora_shapes: set[tuple[int, int, int]],
     mxfp8_lora_shapes: set[tuple[int, int, int]],
     row_select_widths: set[int] | None = None,
+    bf16_down_shapes: set[tuple[int, int]] | None = None,
+    up_only_shapes: set[tuple[int, int]] | None = None,
 ) -> None:
     """Register every live static TileLang LoRA kernel key with ``prepare.declare``."""
     call_list = build_lora_kernel_calls(
         bf16_lora_shapes=bf16_lora_shapes,
         mxfp8_lora_shapes=mxfp8_lora_shapes,
         row_select_widths=row_select_widths,
+        bf16_down_shapes=bf16_down_shapes,
+        up_only_shapes=up_only_shapes,
     )
     if not call_list:
         return
@@ -922,12 +1039,14 @@ __all__ = [
     "build_lora_kernel_calls",
     "declare_lora_kernels",
     "lora_bf16_add_inplace",
+    "lora_bf16_down_reduce",
     "lora_down_bf16_kernel",
     "lora_down_mxfp8_kernel",
     "lora_mxfp8_add_inplace",
     "lora_row_select_bf16",
     "lora_row_select_kernel",
     "lora_up_add_kernel",
+    "lora_up_bf16_add_inplace",
     "required_workspace_bytes",
     "reserve_lora_workspace",
     "select_split_k",

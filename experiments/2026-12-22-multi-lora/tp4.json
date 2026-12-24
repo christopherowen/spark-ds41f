@@ -1,0 +1,29 @@
+{
+  "notes": "Multi-LoRA five-endpoint candidate on tp4-ring over spark-ds41f-1221: vLLM 45-patch series (patch head c970345e8b70, tree cfd539fc1ac7) serving stock, weightless, lite, ultra (TinyERC2), and a second co-served LoRA.",
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp4-ring"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-22-multi-lora/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-multi-lora-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "4f054a9d13ef7f0971627cbfe578db4a0bb34dc2d61fcdcd77f0ce8d86f2c521",
+        "local.spark-ds41f.vllm.tree": "cfd539fc1ac72dfc83af2973b544c6b0142985f9"
+      }
+    },
+    "loras": [
+      {
+        "served_model_name": "deepseek-v4.1-flash-ultra",
+        "repo": "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2",
+        "revision": "51d564197d509291d07c404eba56d9143664ee7b",
+        "sha256": "7ba2fd567fc7762c1901c3928c497668542931a5713c1f4b2b6ed0a77693b1a1"
+      },
+      {
+        "served_model_name": "deepseek-v4.1-flash-uncensored",
+        "path": "{home}/deepseek-cache/lora/ds41f-1214-uncensored"
+      }
+    ]
+  }
+}

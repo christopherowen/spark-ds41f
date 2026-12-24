@@ -470,15 +470,7 @@ class DeepseekV4DecoderLayer(nn.Module):
         if (
             ced_indices is None
             and isinstance(self.attn, DeepseekV4Attention)
-            and not (
-                getattr(self.attn, "_dsv41_lora_active", False)
-                and getattr(self, "_lora_needs_bf16_attn_in", False)
-                and getattr(
-                    getattr(self.attn, "_dsv41_lora_runtime", None),
-                    "step_active",
-                    False,
-                )
-            )
+            and not self.attn._has_active_wqa_wkv_lora()
             and (
                 sp_rows is None
                 or getattr(self.attn.fused_wqa_wkv, "replicated_sp_prefill", False)
@@ -777,7 +769,7 @@ class PausedPrefillCarry:
     glp_step_active: bool = False
     glp_full_rows: torch.Tensor | None = None
     lora_step_active: bool = False
-    lora_full_rows: torch.Tensor | None = None
+    lora_full_rows: typing.Any = None
     saved_topk_indices: torch.Tensor | None = None
     saved_topk_source_layer: int | None = None
 
@@ -1164,11 +1156,13 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         )
         # Per-request row-masked TileLang LoRA adapter (lora.py): None when
         # unconfigured, leaving stock, weightless, and lite forward passes unchanged.
-        self.lora_runtime: lora_mod.LoRARuntime | None = lora_mod.create_lora_runtime(
-            config.num_hidden_layers,
-            config.hidden_size,
-            vllm_config.scheduler_config.max_num_batched_tokens,
-            logger=logger,
+        self.lora_runtime: lora_mod.LoRARuntime | lora_mod.MultiLoRARuntime | None = (
+            lora_mod.create_lora_runtime(
+                config.num_hidden_layers,
+                config.hidden_size,
+                vllm_config.scheduler_config.max_num_batched_tokens,
+                logger=logger,
+            )
         )
         self._lora_tp_verified: bool = False
         self._lora_tp_signature: tuple[typing.Any, ...] = lora_mod.lora_tp_signature(
@@ -1176,18 +1170,22 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         )
         lora_mod.set_active_lora_runtime(self.lora_runtime)
         if self.lora_runtime is not None:
-            for lid, raw_lora in self.lora_runtime.bundle.layers.items():
+            for lid, raw_lora in self.lora_runtime.iter_layer_bundles():
                 if self.start_layer <= lid < self.end_layer:
                     layer = self.layers[lid]
                     layer._lora_adapted = True
-                    layer._lora_needs_shexp_cast = (
-                        raw_lora.w1 is not None or raw_lora.w3 is not None
-                    )
-                    layer._lora_needs_bf16_attn_in = (
-                        raw_lora.wq_a is not None or raw_lora.wkv is not None
-                    )
-                    layer.attn._lora_adapted = raw_lora.has_attn_lora()
-                    layer.attn._lora_needs_bf16_wo_a = raw_lora.wo_a is not None
+                    layer._lora_needs_shexp_cast = getattr(
+                        layer, "_lora_needs_shexp_cast", False
+                    ) or (raw_lora.w1 is not None or raw_lora.w3 is not None)
+                    layer._lora_needs_bf16_attn_in = getattr(
+                        layer, "_lora_needs_bf16_attn_in", False
+                    ) or (raw_lora.wq_a is not None or raw_lora.wkv is not None)
+                    layer.attn._lora_adapted = getattr(
+                        layer.attn, "_lora_adapted", False
+                    ) or raw_lora.has_attn_lora()
+                    layer.attn._lora_needs_bf16_wo_a = getattr(
+                        layer.attn, "_lora_needs_bf16_wo_a", False
+                    ) or (raw_lora.wo_a is not None)
         from spark_ds41.model.lite_moe import build_lite_moe_pruning
 
         moe_layer_indices = [
@@ -1666,6 +1664,55 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         layers = list(islice(self.layers, self.start_layer, self.end_layer))
         self._l2pf_ready = build_l2_prefetch_plans(layers, self.start_layer)
 
+    @staticmethod
+    def _lora_sp_exit_layer(
+        lora_rt: typing.Any, *, active: bool = True
+    ) -> tuple[bool, int | None]:
+        """Return ``(all_sp_supported, first_non_sp_layer)`` for an active LoRA step.
+
+        Attention-only LoRAs without ``wo_a`` (``wq_a``, ``wkv``, ``wq_b``, ``wo_b``)
+        set ``first_non_sp_layer = None`` so SP prefill covers all adapted layers.
+        Adapters with ``wo_a`` or MLP/shared-expert targets exit SP before
+        ``first_non_sp_layer`` (matching the legacy ``first_adapted_layer`` behavior).
+        """
+        if not active or lora_rt is None:
+            return True, None
+        if hasattr(lora_rt, "first_non_sp_layer"):
+            exit_layer = lora_rt.first_non_sp_layer
+            if exit_layer is None:
+                return True, None
+            return False, int(exit_layer)
+        first = getattr(lora_rt, "first_adapted_layer", None)
+        return False, (None if first is None else int(first))
+
+    @staticmethod
+    def _lora_allows_sp(
+        lora_rt: typing.Any,
+        *,
+        active: bool,
+        loop_start: int,
+        ced_has_indices: bool | None,
+        ced_decoder_start: int | None,
+    ) -> tuple[bool, int | None]:
+        """Return ``(allows_sp, first_sp_exit_layer)`` for a prefill step.
+
+        Shared by ``will_use_sp_prefill()`` and ``forward()`` so pre-embed
+        gating and forward SP planning stay strictly aligned.
+        """
+        lora_all_sp, first_sp_exit_layer = DeepseekV4Model._lora_sp_exit_layer(
+            lora_rt, active=active
+        )
+        if not active or lora_all_sp:
+            return True, first_sp_exit_layer
+        allows_sp = (
+            first_sp_exit_layer is not None
+            and loop_start < first_sp_exit_layer
+            and ced_has_indices is True
+            and ced_decoder_start is not None
+            and ced_decoder_start <= first_sp_exit_layer
+        )
+        return allows_sp, first_sp_exit_layer
+
     def will_use_sp_prefill(self, full_num_tokens: int) -> bool:
         """Return True only when ``forward`` is guaranteed to enter ``sp != None``
         for a fresh ``full_num_tokens``-row text step starting at ``start_layer``."""
@@ -1684,17 +1731,15 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         ):
             return False
         lora_rt = getattr(self, "lora_runtime", None)
-        if lora_rt is not None and lora_rt.step_active:
-            first_lora_layer = lora_rt.first_adapted_layer
-            if (
-                first_lora_layer is None
-                or self.start_layer >= first_lora_layer
-                or ced_has_indices is not True
-                or self.ced_decoder_start is None
-                or self.ced_decoder_start > first_lora_layer
-            ):
-                return False
-        return True
+        lora_active = bool(lora_rt is not None and lora_rt.step_active)
+        allows_sp, _ = DeepseekV4Model._lora_allows_sp(
+            lora_rt,
+            active=lora_active,
+            loop_start=self.start_layer,
+            ced_has_indices=ced_has_indices,
+            ced_decoder_start=self.ced_decoder_start,
+        )
+        return allows_sp
 
     def forward(
         self,
@@ -1756,7 +1801,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             engram_mask: torch.Tensor | None = None
             steer_rows: torch.Tensor | None = None
             full_steer_rows: torch.Tensor | None = None
-            full_lora_rows: torch.Tensor | None = None
+            full_lora_rows: typing.Any = None
             final_aux_recon: torch.Tensor | None = None  # avoid duplicate mhc_post call
             carried_topk_indices: torch.Tensor | None = None
             carried_topk_source_layer: int | None = None
@@ -1819,10 +1864,19 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     and not torch.cuda.is_current_stream_capturing()
                 )
                 lora_step_active = carry.lora_step_active
-                first_lora_layer = (
-                    lora_rt.first_adapted_layer
-                    if (lora_step_active and lora_rt is not None)
-                    else None
+                if lora_step_active:
+                    assert lora_rt is not None
+                    if not lora_rt.weights_bound:
+                        self.bind_lora_weights()
+                    full_lora_rows = lora_rt.restore_paused_rows(
+                        carry.lora_full_rows,
+                        full_num_tokens,
+                        ced_indices,
+                        decoder_compacted=decoder_compacted,
+                        gather_fn=gather_rows,
+                    )
+                _, first_sp_exit_layer = DeepseekV4Model._lora_sp_exit_layer(
+                    lora_rt, active=lora_step_active
                 )
                 sp = carry.sp_rows
                 if sp is not None:
@@ -1855,21 +1909,6 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         steer_rows = sp.local_slice(full_steer_rows)
                     else:
                         steer_rows = full_steer_rows
-                if lora_step_active:
-                    assert lora_rt is not None
-                    if not lora_rt.weights_bound:
-                        self.bind_lora_weights()
-                    lora_rt.step_active = True
-                    full_lora_rows = (
-                        carry.lora_full_rows
-                        if carry.lora_full_rows is not None
-                        else lora_rt.step_rows(full_num_tokens)
-                    )
-                    lora_rt._active_rows = (
-                        gather_rows(full_lora_rows, ced_indices)
-                        if decoder_compacted and ced_indices is not None
-                        else full_lora_rows
-                    )
                 lite_moe = getattr(self, "lite_moe", None)
                 if (
                     lite_moe is not None
@@ -1986,29 +2025,25 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 if active_segment is not None:
                     self._paused_prefill_carry = None
                 lora_step_active = bool(lora_rt is not None and lora_rt.step_active)
-                first_lora_layer = (
-                    lora_rt.first_adapted_layer
-                    if (lora_step_active and lora_rt is not None)
-                    else None
+                lora_allows_sp, first_sp_exit_layer = (
+                    DeepseekV4Model._lora_allows_sp(
+                        lora_rt,
+                        active=lora_step_active,
+                        loop_start=loop_start,
+                        ced_has_indices=ced_indices is not None,
+                        ced_decoder_start=self.ced_decoder_start,
+                    )
                 )
                 sp = None
                 # With CED the encoder layers (before ced_decoder_start) still run on
                 # every row; the boundary gathers global KV latents and compact carries.
-                # Late-layer LoRAs (e.g. L30-37) keep SP prefill across frozen prefix
-                # layers L0..first_lora_layer-1 when CED compacts before first_lora_layer
-                # (ced_decoder_start <= first_lora_layer). Non-CED prefills (such as
-                # prompt_logprobs) run replicated across all layers so layer-20 indexer
-                # topk_indices_buffer covers every row.
+                # Attention LoRAs without wo_a/MLP targets run natively under SP prefill
+                # across every adapted layer (first_sp_exit_layer=None). Adapters with
+                # non-SP targets (e.g. L30-37 shared_experts/wo_a) keep SP across frozen
+                # prefix layers when CED compacts at or before first_sp_exit_layer.
                 sp_layers_available = ced_indices is None or (
                     self.ced_decoder_start is not None
                     and self.start_layer < self.ced_decoder_start
-                )
-                lora_allows_sp = not lora_step_active or (
-                    first_lora_layer is not None
-                    and loop_start < first_lora_layer
-                    and ced_indices is not None
-                    and self.ced_decoder_start is not None
-                    and self.ced_decoder_start <= first_lora_layer
                 )
                 if (
                     self.prefill_sp_min_rows
@@ -2212,11 +2247,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     assert lora_rt is not None
                     if not lora_rt.weights_bound:
                         self.bind_lora_weights()
-                    full_lora_rows = lora_rt.step_rows(full_num_tokens)
-                    lora_rt._active_rows = (
-                        gather_rows(full_lora_rows, ced_indices)
-                        if decoder_compacted and ced_indices is not None
-                        else full_lora_rows
+                    full_lora_rows = lora_rt.set_step_active_rows(
+                        full_num_tokens,
+                        ced_indices,
+                        decoder_compacted=decoder_compacted,
+                        gather_fn=gather_rows,
                     )
                 lite_moe = getattr(self, "lite_moe", None)
                 if (
@@ -2327,8 +2362,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     )
                     if (
                         sp is not None
-                        and first_lora_layer is not None
-                        and idx >= first_lora_layer
+                        and first_sp_exit_layer is not None
+                        and idx >= first_sp_exit_layer
                     ):
                         if residual is not None and residual.is_cuda:
                             kernels.wait_sinkhorn(residual.device)
@@ -2393,8 +2428,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         and full_lora_rows is not None
                     ):
                         assert lora_rt is not None
-                        lora_rt._active_rows = gather_rows(
-                            full_lora_rows, boundary_indices
+                        lora_rt.compact_active_rows(
+                            full_lora_rows, boundary_indices, gather_fn=gather_rows
                         )
                     carry_list = [residual, res_mix, post_mix, pre_mix, hidden_states]
                     hidden_states = pre_mix = post_mix = res_mix = residual = None
@@ -2430,8 +2465,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     )
                     _next_exits_sp_for_lora = (
                         sp is not None
-                        and first_lora_layer is not None
-                        and idx + 1 == first_lora_layer
+                        and first_sp_exit_layer is not None
+                        and idx + 1 == first_sp_exit_layer
                     )
                     _aux_ok = (idx + 1 not in self.aux_hidden_state_layers) or (
                         _next_layer is not None
@@ -2613,8 +2648,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             )
                             and (
                                 sp is None
-                                or first_lora_layer is None
-                                or idx + 1 != first_lora_layer
+                                or first_sp_exit_layer is None
+                                or idx + 1 != first_sp_exit_layer
                             )
                         )
                         if can_fuse_into_next_pre:
@@ -2741,8 +2776,10 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     else None
                 )
                 saved_lora_rows = (
-                    full_lora_rows.clone()
-                    if lora_step_active and full_lora_rows is not None
+                    lora_rt.clone_paused_rows(full_lora_rows)
+                    if lora_step_active
+                    and lora_rt is not None
+                    and full_lora_rows is not None
                     else None
                 )
                 next_topk_src = self._segment_topk_source_layer(loop_end)
@@ -2936,7 +2973,10 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             return hidden_states
         finally:
             if lora_rt is not None:
-                lora_rt._active_rows = None
+                if hasattr(lora_rt, "clear_active_rows"):
+                    lora_rt.clear_active_rows()
+                else:
+                    lora_rt._active_rows = None
             if getattr(self, "lite_moe", None) is not None:
                 self.lite_moe.set_active_rows(None)
             if hasattr(self, "_active_prefill_segment"):

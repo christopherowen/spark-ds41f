@@ -2622,6 +2622,886 @@ class LoRADoctorTest(unittest.TestCase):
         self.assertIsInstance(warn_findings[0], spark.Warn)
         self.assertIn("LoRA adapter is optional", warn_findings[0])
 
+    def test_multi_lora_live_doctor_partial_degradation_and_both_missing(self) -> None:
+        import json
+        import subprocess
+        from unittest import mock
+
+        base = spark.read_cluster("experiments/2026-12-20-ultra-model-selector/tp4.json")
+        cluster = spark.cluster_recipe.overlay(
+            {
+                "extends": {},
+                "set": {
+                    "loras": [
+                        {
+                            "served_model_name": "deepseek-v4.1-flash-ultra",
+                            "path": "{home}/lora/ultra",
+                        },
+                        {
+                            "served_model_name": "deepseek-v4.1-flash-uncensored",
+                            "path": "{home}/lora/uncensored",
+                        },
+                    ]
+                },
+            },
+            base,
+        )
+        nodes = {
+            "ssh_user": "swank",
+            "nodes": [
+                {"name": "dgx1", "rank": 0, "head": True},
+                {"name": "dgx2", "rank": 1, "head": False},
+            ],
+        }
+
+        # Case 1: Only uncensored was loaded at startup (ultra was absent).
+        degraded_env = json.dumps([
+            "VLLM_DS41_LORAS=" + json.dumps([
+                {"model": "deepseek-v4.1-flash-uncensored", "dir": "/lora/0"}
+            ])
+        ])
+
+        def partial_inspect(_nodes, _node, *argv):
+            return subprocess.CompletedProcess(argv, 0, f"true {degraded_env}\n", "")
+
+        with mock.patch.object(spark, "run_ssh", partial_inspect):
+            self.assertEqual(
+                spark.engine_loaded_lora_names(cluster, nodes),
+                {"deepseek-v4.1-flash-uncensored"},
+            )
+
+        # Case 1b: One rank fails inspection -> indeterminate (None), never fake consensus.
+        def one_unreachable(_nodes, node, *argv):
+            if node["name"] == "dgx2":
+                return subprocess.CompletedProcess(argv, 255, "", "ssh failed")
+            return subprocess.CompletedProcess(argv, 0, f"true {degraded_env}\n", "")
+
+        with mock.patch.object(spark, "run_ssh", one_unreachable):
+            self.assertIsNone(spark.engine_loaded_lora_names(cluster, nodes))
+
+        # Distinct current vs next-start surviving endpoint lists in lora_without_dir.
+        msg = spark.lora_without_dir(
+            cluster,
+            "/home/swank/lora/uncensored",
+            ["dgx1"],
+            entry=cluster["loras"][1],
+            remaining_names=["deepseek-v4.1-flash", "deepseek-v4.1-flash-lite"],
+            next_remaining_names=["deepseek-v4.1-flash"],
+        )
+        self.assertIn("served beside deepseek-v4.1-flash, deepseek-v4.1-flash-lite", msg)
+        self.assertIn("next start would serve deepseek-v4.1-flash only", msg)
+
+        # Case 2: Both adapters missing on disk -> neither warning claims the other is still served.
+        def both_absent_ssh(_nodes, _node, *argv):
+            if argv[:2] == ("test", "-d"):
+                return subprocess.CompletedProcess(argv, 1, "", "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with mock.patch.object(spark, "run_ssh", both_absent_ssh):
+            served, warnings = spark.without_missing_lora(cluster, nodes)
+        self.assertEqual(len(warnings), 2)
+        self.assertEqual(
+            spark.served_model_names(served),
+            [
+                "deepseek-v4.1-flash",
+                "deepseek-v4.1-flash-weightless",
+                "deepseek-v4.1-flash-lite",
+            ],
+        )
+        for warning in warnings:
+            self.assertNotIn("deepseek-v4.1-flash-ultra, deepseek-v4.1-flash-uncensored", warning)
+            self.assertIn(
+                "the cluster serves deepseek-v4.1-flash, deepseek-v4.1-flash-weightless, deepseek-v4.1-flash-lite only",
+                warning,
+            )
+
+        # Case 3: Malformed or contradictory VLLM_DS41_LORAS returns None (indeterminate), never empty set.
+        for bad_vars in (
+            ["VLLM_DS41_LORAS={not-json"],
+            ["VLLM_DS41_LORAS=[]"],
+            [
+                "VLLM_DS41_LORAS=" + json.dumps([{"model": "deepseek-v4.1-flash-uncensored", "dir": "/lora/0"}]),
+                "VLLM_DS41_LORA_MODEL=rogue",
+            ],
+            [
+                "VLLM_DS41_LORAS=" + json.dumps([{"model": "deepseek-v4.1-flash-uncensored", "dir": "   "}]),
+            ],
+            [
+                "VLLM_DS41_LORAS=" + json.dumps([{"model": "deepseek-v4.1-flash-uncensored", "dir": "/lora/0", "extra": 1}]),
+            ],
+            [
+                "VLLM_DS41_LORAS=" + json.dumps(
+                    [{"model": "deepseek-v4.1-flash-uncensored", "dir": "/lora/0", "generation_defaults": {"temperature": -1}}]
+                ),
+            ],
+        ):
+            bad_env = json.dumps(bad_vars)
+            with mock.patch.object(
+                spark,
+                "run_ssh",
+                lambda _nodes, _node, *argv, payload=bad_env: subprocess.CompletedProcess(
+                    argv, 0, f"true {payload}\n", ""
+                ),
+            ):
+                self.assertIsNone(spark.engine_loaded_lora_names(cluster, nodes), bad_vars)
+
+    def test_local_doctor_binds_loras_list_to_multi_lora_image_capability(self) -> None:
+        import copy
+
+        base = spark.read_cluster("experiments/2026-12-20-ultra-model-selector/tp4.json")
+        nodes = {
+            "ssh_user": "swank",
+            "nodes": [
+                {"name": "dgx1", "rank": 0, "head": True, "address": "192.0.2.1", "roce_address": "198.51.100.1"},
+                {"name": "dgx2", "rank": 1, "head": False, "address": "192.0.2.2", "roce_address": "198.51.100.2"},
+                {"name": "dgx3", "rank": 2, "head": False, "address": "192.0.2.3", "roce_address": "198.51.100.3"},
+                {"name": "dgx4", "rank": 3, "head": False, "address": "192.0.2.4", "roce_address": "198.51.100.4"},
+            ],
+        }
+        base_upstreams = spark.read_json(base["upstreams_config"])
+        list_on_legacy = spark.cluster_recipe.overlay(
+            {
+                "extends": {},
+                "set": {
+                    "loras": [
+                        {
+                            "served_model_name": "deepseek-v4.1-flash-ultra",
+                            "path": "{home}/lora/ultra",
+                        },
+                        {
+                            "served_model_name": "deepseek-v4.1-flash-uncensored",
+                            "path": "{home}/lora/uncensored",
+                        },
+                    ]
+                },
+            },
+            base,
+        )
+        legacy_problems = spark.local_doctor(list_on_legacy, nodes, base_upstreams)
+        self.assertTrue(
+            any(spark.MULTI_LORA_CAPABILITY in str(p) for p in legacy_problems),
+            legacy_problems,
+        )
+
+        # Multi-LoRA profile with matching lock/manifest passes capability & tree checks,
+        # while inheriting an older vllm.tree label fails closed.
+        ml_tp4 = spark.read_cluster("experiments/2026-12-22-multi-lora/tp4.json")
+        ml_upstreams = spark.read_json(ml_tp4["upstreams_config"])
+        ml_problems = spark.local_doctor(ml_tp4, nodes, ml_upstreams)
+        self.assertFalse(
+            any(
+                spark.MULTI_LORA_CAPABILITY in str(p)
+                or "multi-LoRA source manifest" in str(p)
+                for p in ml_problems
+            ),
+            ml_problems,
+        )
+
+        stale_label = copy.deepcopy(ml_tp4)
+        stale_label["container"]["expected_labels"]["local.spark-ds41f.vllm.tree"] = "0" * 40
+        stale_problems = spark.local_doctor(stale_label, nodes, ml_upstreams)
+        self.assertTrue(
+            any("vllm image tree does not match its multi-LoRA source manifest" in str(p) for p in stale_problems),
+            stale_problems,
+        )
+
+    def test_live_doctor_multi_lora_restored_unloaded_and_transient_inspect_failure(self) -> None:
+        import json
+        import subprocess
+        from unittest import mock
+
+        base = spark.read_cluster("experiments/2026-12-22-multi-lora/tp4.json")
+        profile = spark.cluster_recipe.overlay(
+            {
+                "extends": {},
+                "set": {
+                    "loras": [
+                        {
+                            "served_model_name": "deepseek-v4.1-flash-ultra",
+                            "path": "{home}/lora/ultra",
+                        },
+                        {
+                            "served_model_name": "deepseek-v4.1-flash-uncensored",
+                            "path": "{home}/lora/uncensored",
+                        },
+                    ]
+                },
+            },
+            base,
+        )
+        nodes = {
+            "ssh_user": "swank",
+            "nodes": [
+                {"name": "dgx1", "rank": 0, "head": True, "management_ip": "192.0.2.1", "roce_address": "198.51.100.1"},
+                {"name": "dgx2", "rank": 1, "head": False, "management_ip": "192.0.2.2", "roce_address": "198.51.100.2"},
+            ],
+        }
+        # Running engine started when ultra (A) was absent, so it runs uncensored (B) only.
+        b_only = spark.cluster_recipe.without_lora(
+            profile, drop_names={"deepseek-v4.1-flash-ultra"}
+        )
+
+        def make_inspection(node: dict) -> str:
+            env_list = [f"{k}={v}" for k, v in sorted(spark.expected_environment(b_only, node).items())]
+            return json.dumps(
+                [
+                    {
+                        "State": {"Running": True},
+                        "Image": "sha256:img-ml",
+                        "Config": {
+                            "Image": profile["container"]["image"],
+                            "Cmd": spark.expected_command(b_only, node),
+                            "Env": env_list,
+                        },
+                        "HostConfig": {
+                            "Binds": list(spark.expected_binds(b_only)),
+                            "CpusetCpus": "",
+                        },
+                    }
+                ]
+            )
+
+        def make_image_meta() -> dict:
+            return {
+                "Id": "sha256:img-ml",
+                "Config": {
+                    "Env": [],
+                    "Labels": dict(profile["container"]["expected_labels"]),
+                },
+            }
+
+        # Scenario A: A restored on disk while B went missing (engine still runs B only).
+        # Doctor must drop A from `serving`, not claim B is served beside A, and report 0 drift errors.
+        def scenario_a_ssh(_nodes, node, *argv):
+            if argv[:2] == ("test", "-d"):
+                # A exists (0), B missing (1).
+                return subprocess.CompletedProcess(
+                    argv, 1 if "uncensored" in argv[2] else 0, "", ""
+                )
+            if argv[:3] == ("docker", "inspect", "--format"):
+                env_list = [f"{k}={v}" for k, v in sorted(spark.expected_environment(b_only, node).items())]
+                return subprocess.CompletedProcess(argv, 0, f"true {json.dumps(env_list)}\n", "")
+            if argv[:2] == ("docker", "inspect"):
+                return subprocess.CompletedProcess(argv, 0, make_inspection(node), "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "run_ssh", scenario_a_ssh),
+            mock.patch.object(spark, "remote_shell", lambda *_a, **_kw: subprocess.CompletedProcess((), 0, "", "")),
+            mock.patch.object(spark, "glp_missing", lambda *_a: ("", [])),
+            mock.patch.object(spark, "engine_steered", lambda *_a: False),
+            mock.patch.object(spark, "node_model_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_glp_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_lora_problems", lambda *_a: []),
+            mock.patch.object(spark, "read_running_image", lambda *_a: make_image_meta()),
+            mock.patch.object(spark, "running_image_problems", lambda *_a: []),
+            mock.patch.object(spark, "kernel_policy_path", lambda *_a: Path("/nonexistent-policy.json")),
+            mock.patch.object(spark, "configured_cpuset", lambda *_a: None),
+        ):
+            findings_a = spark.live_doctor(profile, nodes)
+        errors_a, warnings_a = spark.split_findings(findings_a)
+        self.assertEqual(errors_a, [], f"unexpected drift errors: {errors_a}")
+        b_warnings = [w for w in warnings_a if "deepseek-v4.1-flash-uncensored" in w]
+        self.assertEqual(len(b_warnings), 1, warnings_a)
+        self.assertNotIn("served beside deepseek-v4.1-flash, deepseek-v4.1-flash-weightless, deepseek-v4.1-flash-lite, deepseek-v4.1-flash-ultra", b_warnings[0])
+        self.assertIn("next start would serve", b_warnings[0])
+        self.assertIn("deepseek-v4.1-flash-ultra", b_warnings[0])
+
+        # Scenario B: Initial engine_loaded_lora_names fails transiently on dgx2 (loaded_names=None),
+        # while later docker inspect succeeds on B-only containers -> 0 false drift errors.
+        inspect_calls = {"format": 0}
+
+        def scenario_b_ssh(_nodes, node, *argv):
+            if argv[:2] == ("test", "-d"):
+                # A still absent on disk (matches running B-only cluster).
+                return subprocess.CompletedProcess(
+                    argv, 1 if "ultra" in argv[2] else 0, "", ""
+                )
+            if argv[:3] == ("docker", "inspect", "--format"):
+                inspect_calls["format"] += 1
+                if node["name"] == "dgx2":
+                    return subprocess.CompletedProcess(argv, 255, "", "transient ssh error")
+                env_list = [f"{k}={v}" for k, v in sorted(spark.expected_environment(b_only, node).items())]
+                return subprocess.CompletedProcess(argv, 0, f"true {json.dumps(env_list)}\n", "")
+            if argv[:2] == ("docker", "inspect"):
+                return subprocess.CompletedProcess(argv, 0, make_inspection(node), "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "run_ssh", scenario_b_ssh),
+            mock.patch.object(spark, "remote_shell", lambda *_a, **_kw: subprocess.CompletedProcess((), 0, "", "")),
+            mock.patch.object(spark, "glp_missing", lambda *_a: ("", [])),
+            mock.patch.object(spark, "engine_steered", lambda *_a: False),
+            mock.patch.object(spark, "node_model_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_glp_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_lora_problems", lambda *_a: []),
+            mock.patch.object(spark, "read_running_image", lambda *_a: make_image_meta()),
+            mock.patch.object(spark, "running_image_problems", lambda *_a: []),
+            mock.patch.object(spark, "kernel_policy_path", lambda *_a: Path("/nonexistent-policy.json")),
+            mock.patch.object(spark, "configured_cpuset", lambda *_a: None),
+        ):
+            findings_b = spark.live_doctor(profile, nodes)
+        errors_b, warnings_b = spark.split_findings(findings_b)
+        self.assertEqual(errors_b, [], f"transient inspect failure caused false drift errors: {errors_b}")
+        self.assertTrue(
+            any("cannot verify which LoRA adapters are loaded" in w for w in warnings_b),
+            warnings_b,
+        )
+
+        # Scenario C: Last missing adapter (A) is restored on disk while engine still runs B-only
+        # without restarting -> 0 drift errors and 1 warning telling operator to restart.
+        def scenario_c_ssh(_nodes, node, *argv):
+            if argv[:2] == ("test", "-d"):
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if argv[:3] == ("docker", "inspect", "--format"):
+                env_list = [f"{k}={v}" for k, v in sorted(spark.expected_environment(b_only, node).items())]
+                return subprocess.CompletedProcess(argv, 0, f"true {json.dumps(env_list)}\n", "")
+            if argv[:2] == ("docker", "inspect"):
+                return subprocess.CompletedProcess(argv, 0, make_inspection(node), "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "run_ssh", scenario_c_ssh),
+            mock.patch.object(spark, "remote_shell", lambda *_a, **_kw: subprocess.CompletedProcess((), 0, "", "")),
+            mock.patch.object(spark, "glp_missing", lambda *_a: ("", [])),
+            mock.patch.object(spark, "engine_steered", lambda *_a: False),
+            mock.patch.object(spark, "node_model_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_glp_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_lora_problems", lambda *_a: []),
+            mock.patch.object(spark, "read_running_image", lambda *_a: make_image_meta()),
+            mock.patch.object(spark, "running_image_problems", lambda *_a: []),
+            mock.patch.object(spark, "kernel_policy_path", lambda *_a: Path("/nonexistent-policy.json")),
+            mock.patch.object(spark, "configured_cpuset", lambda *_a: None),
+        ):
+            findings_c = spark.live_doctor(profile, nodes)
+        errors_c, warnings_c = spark.split_findings(findings_c)
+        self.assertEqual(errors_c, [], f"restoring last adapter caused false drift: {errors_c}")
+        self.assertTrue(
+            any("deepseek-v4.1-flash-ultra" in w and "restart" in w for w in warnings_c),
+            warnings_c,
+        )
+
+        # Scenario D: Rogue adapter inherited from image Config.Env when both configured adapters
+        # are absent (even targeting the stock model name) MUST emit hard errors.
+        none_loaded = spark.cluster_recipe.without_lora(
+            profile,
+            drop_names={"deepseek-v4.1-flash-ultra", "deepseek-v4.1-flash-uncensored"},
+        )
+        rogue_env_entry = "VLLM_DS41_LORAS=" + json.dumps(
+            [{"model": "deepseek-v4.1-flash", "dir": "/rogue/0"}]
+        )
+
+        def make_rogue_inspection(node: dict) -> str:
+            env_list = [
+                f"{k}={v}" for k, v in sorted(spark.expected_environment(none_loaded, node).items())
+            ] + [rogue_env_entry]
+            return json.dumps(
+                [
+                    {
+                        "State": {"Running": True},
+                        "Image": "sha256:img-ml",
+                        "Config": {
+                            "Image": profile["container"]["image"],
+                            "Cmd": spark.expected_command(none_loaded, node),
+                            "Env": env_list,
+                        },
+                        "HostConfig": {
+                            "Binds": list(spark.expected_binds(none_loaded)),
+                            "CpusetCpus": "",
+                        },
+                    }
+                ]
+            )
+
+        def make_rogue_image_meta() -> dict:
+            meta = make_image_meta()
+            meta["Config"]["Env"] = [rogue_env_entry]
+            return meta
+
+        def scenario_d_ssh(_nodes, node, *argv):
+            if argv[:2] == ("test", "-d"):
+                return subprocess.CompletedProcess(argv, 1, "", "")
+            if argv[:3] == ("docker", "inspect", "--format"):
+                env_list = [
+                    f"{k}={v}" for k, v in sorted(spark.expected_environment(none_loaded, node).items())
+                ] + [rogue_env_entry]
+                return subprocess.CompletedProcess(argv, 0, f"true {json.dumps(env_list)}\n", "")
+            if argv[:2] == ("docker", "inspect"):
+                return subprocess.CompletedProcess(argv, 0, make_rogue_inspection(node), "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "run_ssh", scenario_d_ssh),
+            mock.patch.object(spark, "remote_shell", lambda *_a, **_kw: subprocess.CompletedProcess((), 0, "", "")),
+            mock.patch.object(spark, "glp_missing", lambda *_a: ("", [])),
+            mock.patch.object(spark, "engine_steered", lambda *_a: False),
+            mock.patch.object(spark, "node_model_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_glp_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_lora_problems", lambda *_a: []),
+            mock.patch.object(spark, "read_running_image", lambda *_a: make_rogue_image_meta()),
+            mock.patch.object(spark, "running_image_problems", lambda *_a: []),
+            mock.patch.object(spark, "kernel_policy_path", lambda *_a: Path("/nonexistent-policy.json")),
+            mock.patch.object(spark, "configured_cpuset", lambda *_a: None),
+        ):
+            findings_d = spark.live_doctor(profile, nodes)
+        errors_d, _ = spark.split_findings(findings_d)
+        self.assertTrue(
+            any("unconfigured LoRA adapter(s): deepseek-v4.1-flash" in e for e in errors_d),
+            errors_d,
+        )
+
+        # Scenario E: First-pass disagreement or malformed JSON MUST survive even if the
+        # offending rank's second docker inspect returns permission denied or no such object.
+        a_only = spark.cluster_recipe.without_lora(
+            profile, drop_names={"deepseek-v4.1-flash-uncensored"}
+        )
+
+        def scenario_e_disagree_ssh(_nodes, node, *argv):
+            if argv[:2] == ("test", "-d"):
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if argv[:3] == ("docker", "inspect", "--format"):
+                cfg = a_only if node["name"] == "dgx1" else b_only
+                env_list = [f"{k}={v}" for k, v in sorted(spark.expected_environment(cfg, node).items())]
+                return subprocess.CompletedProcess(argv, 0, f"true {json.dumps(env_list)}\n", "")
+            if argv[:2] == ("docker", "inspect"):
+                if node["name"] == "dgx2":
+                    return subprocess.CompletedProcess(argv, 1, "", "Error: No such object: spark-ds41f")
+                env_list = [f"{k}={v}" for k, v in sorted(spark.expected_environment(a_only, node).items())]
+                return subprocess.CompletedProcess(
+                    argv,
+                    0,
+                    json.dumps(
+                        [
+                            {
+                                "State": {"Running": True},
+                                "Image": "sha256:img-ml",
+                                "Config": {
+                                    "Image": profile["container"]["image"],
+                                    "Cmd": spark.expected_command(a_only, node),
+                                    "Env": env_list,
+                                },
+                                "HostConfig": {
+                                    "Binds": list(spark.expected_binds(a_only)),
+                                    "CpusetCpus": "",
+                                },
+                            }
+                        ]
+                    ),
+                    "",
+                )
+            if argv[:3] == ("docker", "image", "inspect"):
+                return subprocess.CompletedProcess(argv, 0, json.dumps([make_image_meta()]), "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "run_ssh", scenario_e_disagree_ssh),
+            mock.patch.object(spark, "remote_shell", lambda *_a, **_kw: subprocess.CompletedProcess((), 0, "", "")),
+            mock.patch.object(spark, "glp_missing", lambda *_a: ("", [])),
+            mock.patch.object(spark, "engine_steered", lambda *_a: False),
+            mock.patch.object(spark, "node_model_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_glp_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_lora_problems", lambda *_a: []),
+            mock.patch.object(spark, "read_running_image", lambda *_a: make_image_meta()),
+            mock.patch.object(spark, "running_image_problems", lambda *_a: []),
+            mock.patch.object(spark, "kernel_policy_path", lambda *_a: Path("/nonexistent-policy.json")),
+            mock.patch.object(spark, "configured_cpuset", lambda *_a: None),
+        ):
+            findings_e1 = spark.live_doctor(profile, nodes)
+        errors_e1, _ = spark.split_findings(findings_e1)
+        self.assertTrue(
+            any("running ranks disagree on loaded LoRA adapters" in e for e in errors_e1),
+            errors_e1,
+        )
+
+        def scenario_e_malformed_ssh(_nodes, node, *argv):
+            if argv[:2] == ("test", "-d"):
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if argv[:3] == ("docker", "inspect", "--format"):
+                if node["name"] == "dgx2":
+                    bad_env = json.dumps(["VLLM_DS41_LORAS={not-json"])
+                    return subprocess.CompletedProcess(argv, 0, f"true {bad_env}\n", "")
+                env_list = [f"{k}={v}" for k, v in sorted(spark.expected_environment(b_only, node).items())]
+                return subprocess.CompletedProcess(argv, 0, f"true {json.dumps(env_list)}\n", "")
+            if argv[:2] == ("docker", "inspect"):
+                if node["name"] == "dgx2":
+                    return subprocess.CompletedProcess(
+                        argv, 1, "", "permission denied while trying to connect to the Docker daemon socket"
+                    )
+                return subprocess.CompletedProcess(argv, 0, make_inspection(node), "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "run_ssh", scenario_e_malformed_ssh),
+            mock.patch.object(spark, "remote_shell", lambda *_a, **_kw: subprocess.CompletedProcess((), 0, "", "")),
+            mock.patch.object(spark, "glp_missing", lambda *_a: ("", [])),
+            mock.patch.object(spark, "engine_steered", lambda *_a: False),
+            mock.patch.object(spark, "node_model_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_glp_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_lora_problems", lambda *_a: []),
+            mock.patch.object(spark, "read_running_image", lambda *_a: make_image_meta()),
+            mock.patch.object(spark, "running_image_problems", lambda *_a: []),
+            mock.patch.object(spark, "kernel_policy_path", lambda *_a: Path("/nonexistent-policy.json")),
+            mock.patch.object(spark, "configured_cpuset", lambda *_a: None),
+        ):
+            findings_e2 = spark.live_doctor(profile, nodes)
+        errors_e2, _ = spark.split_findings(findings_e2)
+        self.assertTrue(
+            any("dgx2: malformed VLLM_DS41_LORAS" in e for e in errors_e2),
+            errors_e2,
+        )
+
+    def test_download_pinned_lora_failure_suggests_loras_unset_key(self) -> None:
+        import subprocess
+        from unittest import mock
+
+        ml_tp4 = spark.read_cluster("experiments/2026-12-22-multi-lora/tp4.json")
+        nodes = {"ssh_user": "swank", "nodes": [{"name": "dgx1", "rank": 0, "head": True}]}
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "node_model_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_glp_problems", lambda *_a: []),
+            mock.patch.object(
+                spark,
+                "_node_single_lora_problems",
+                lambda *_a, **_kw: ["dgx1: LoRA adapter directory is missing"],
+            ),
+            mock.patch.object(
+                spark,
+                "run_ssh",
+                lambda _n, _node, *argv: subprocess.CompletedProcess(argv, 0, "", ""),
+            ),
+            mock.patch.object(
+                spark,
+                "_run_node_hf_download",
+                lambda *_a, **_kw: "dgx1: failed to download LoRA adapter",
+            ),
+        ):
+            findings = spark.download_pinned_artifacts(ml_tp4, nodes)
+        errors, warnings = spark.split_findings(findings)
+        self.assertEqual(errors, [], f"missing optional adapters must not fail download: {errors}")
+        self.assertTrue(
+            any('"unset": ["loras"]' in w for w in warnings),
+            warnings,
+        )
+        self.assertFalse(any('"unset": ["lora"]' in w for w in warnings), warnings)
+
+        # Blocked / unreadable local adapter path must still fail closed with an error.
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "node_model_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_glp_problems", lambda *_a: []),
+            mock.patch.object(
+                spark,
+                "_node_single_lora_problems",
+                lambda *_a, **_kw: ["dgx1: LoRA adapter directory is missing"],
+            ),
+            mock.patch.object(
+                spark,
+                "run_ssh",
+                lambda _n, _node, *argv: subprocess.CompletedProcess(argv, 3, "", ""),
+            ),
+            mock.patch.object(
+                spark,
+                "_run_node_hf_download",
+                lambda *_a, **_kw: "dgx1: failed to download LoRA adapter",
+            ),
+        ):
+            blocked_findings = spark.download_pinned_artifacts(ml_tp4, nodes)
+        blocked_errors, _ = spark.split_findings(blocked_findings)
+        self.assertTrue(blocked_errors, "blocked local adapter path must fail closed")
+
+        # Non-directory parent (ENOTDIR, e.g. /dev/null/adapter) MUST fail closed via real probe.
+        enotdir_profile = spark.cluster_recipe.overlay(
+            {
+                "extends": {},
+                "set": {
+                    "loras": [
+                        {
+                            "served_model_name": "deepseek-v4.1-flash-uncensored",
+                            "path": "/dev/null/adapter",
+                        }
+                    ]
+                },
+            },
+            ml_tp4,
+        )
+
+        def run_local_probe(_n, _node, *argv):
+            if argv and argv[0] == "python3":
+                return subprocess.run(argv, capture_output=True, text=True, check=False)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "node_model_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_glp_problems", lambda *_a: []),
+            mock.patch.object(
+                spark,
+                "_node_single_lora_problems",
+                lambda *_a, **_kw: ["dgx1: LoRA adapter directory is missing"],
+            ),
+            mock.patch.object(spark, "run_ssh", run_local_probe),
+        ):
+            enotdir_findings = spark.download_pinned_artifacts(enotdir_profile, nodes)
+        enotdir_errors, enotdir_warnings = spark.split_findings(enotdir_findings)
+        self.assertTrue(enotdir_errors, f"ENOTDIR parent must fail closed, got warnings={enotdir_warnings}")
+        self.assertEqual(enotdir_warnings, [])
+
+    def test_single_lora_transient_inspect_preserves_indeterminate_state_and_hf_gates_list_loras(self) -> None:
+        import json
+        import subprocess
+        from unittest import mock
+
+        profile = spark.cluster_recipe.resolve(spark.read_json("config/cluster.json"), "tp4-ring")
+        nodes = {
+            "ssh_user": "swank",
+            "nodes": [
+                {"name": "dgx1", "rank": 0, "head": True, "management_ip": "192.0.2.1", "roce_address": "198.51.100.1"},
+                {"name": "dgx2", "rank": 1, "head": False, "management_ip": "192.0.2.2", "roce_address": "198.51.100.2"},
+            ],
+        }
+        no_lora = spark.cluster_recipe.without_lora(profile)
+
+        def make_inspection(cfg: dict, node: dict) -> str:
+            env_list = [f"{k}={v}" for k, v in sorted(spark.expected_environment(cfg, node).items())]
+            return json.dumps(
+                [
+                    {
+                        "State": {"Running": True},
+                        "Image": "sha256:img-single",
+                        "Config": {
+                            "Image": profile["container"]["image"],
+                            "Cmd": spark.expected_command(cfg, node),
+                            "Env": env_list,
+                        },
+                        "HostConfig": {
+                            "Binds": list(spark.expected_binds(cfg)),
+                            "CpusetCpus": "",
+                        },
+                    }
+                ]
+            )
+
+        def make_image_meta() -> dict:
+            return {
+                "Id": "sha256:img-single",
+                "Config": {
+                    "Env": [],
+                    "Labels": dict(profile["container"]["expected_labels"]),
+                },
+            }
+
+        # 1. engine_lora keeps reachable-rank positive result when another rank fails transiently,
+        #    and returns False when reachable ranks disagree.
+        def one_rank_unreachable(_nodes, node, *argv):
+            if node["name"] == "dgx2":
+                return subprocess.CompletedProcess(argv, 255, "", "transient ssh failure")
+            env_list = [f"{k}={v}" for k, v in sorted(spark.expected_environment(profile, node).items())]
+            return subprocess.CompletedProcess(argv, 0, f"true {json.dumps(env_list)}\n", "")
+
+        with mock.patch.object(spark, "run_ssh", one_rank_unreachable):
+            self.assertTrue(spark.engine_lora(profile, nodes))
+
+        def ranks_disagree(_nodes, node, *argv):
+            cfg = profile if node["name"] == "dgx1" else no_lora
+            env_list = [f"{k}={v}" for k, v in sorted(spark.expected_environment(cfg, node).items())]
+            return subprocess.CompletedProcess(argv, 0, f"true {json.dumps(env_list)}\n", "")
+
+        with mock.patch.object(spark, "run_ssh", ranks_disagree):
+            self.assertFalse(spark.engine_lora(profile, nodes))
+
+        # 2. live_doctor on single-lora profile: adapter dir disappears on disk, both containers
+        #    loaded ultra, Pass 1 fails transiently on dgx2, Pass 2 succeeds on both -> 0 false drift
+        #    errors and uncertainty warning (not false "requests for it are refused" warning).
+        def single_transient_ssh(_nodes, node, *argv):
+            if argv[:2] == ("test", "-d"):
+                return subprocess.CompletedProcess(argv, 1, "", "")
+            if argv[:3] == ("docker", "inspect", "--format"):
+                if node["name"] == "dgx2":
+                    return subprocess.CompletedProcess(argv, 255, "", "transient ssh failure")
+                env_list = [f"{k}={v}" for k, v in sorted(spark.expected_environment(profile, node).items())]
+                return subprocess.CompletedProcess(argv, 0, f"true {json.dumps(env_list)}\n", "")
+            if argv[:2] == ("docker", "inspect"):
+                return subprocess.CompletedProcess(argv, 0, make_inspection(profile, node), "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "run_ssh", single_transient_ssh),
+            mock.patch.object(spark, "remote_shell", lambda *_a, **_kw: subprocess.CompletedProcess((), 0, "", "")),
+            mock.patch.object(spark, "glp_missing", lambda *_a: ("", [])),
+            mock.patch.object(spark, "engine_steered", lambda *_a: False),
+            mock.patch.object(spark, "node_model_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_glp_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_lora_problems", lambda *_a: []),
+            mock.patch.object(spark, "read_running_image", lambda *_a: make_image_meta()),
+            mock.patch.object(spark, "running_image_problems", lambda *_a: []),
+            mock.patch.object(spark, "kernel_policy_path", lambda *_a: Path("/nonexistent-policy.json")),
+            mock.patch.object(spark, "configured_cpuset", lambda *_a: None),
+        ):
+            findings = spark.live_doctor(profile, nodes)
+        errors, warnings = spark.split_findings(findings)
+        self.assertEqual(errors, [], f"transient single-lora inspect caused false drift: {errors}")
+        self.assertTrue(
+            any("cannot verify whether the LoRA adapter is loaded" in w for w in warnings),
+            warnings,
+        )
+        self.assertFalse(
+            any("deepseek-v4.1-flash-ultra" in w and ("refused" in w or "without it" in w) for w in warnings),
+            warnings,
+        )
+
+        # 2b. Single-lora Pass 1 disagreement survives Pass 2 container inspect failure.
+        def single_disagree_then_gone_ssh(_nodes, node, *argv):
+            if argv[:2] == ("test", "-d"):
+                return subprocess.CompletedProcess(argv, 1, "", "")
+            if argv[:3] == ("docker", "inspect", "--format"):
+                cfg = profile if node["name"] == "dgx1" else no_lora
+                env_list = [f"{k}={v}" for k, v in sorted(spark.expected_environment(cfg, node).items())]
+                return subprocess.CompletedProcess(argv, 0, f"true {json.dumps(env_list)}\n", "")
+            if argv[:2] == ("docker", "inspect"):
+                if node["name"] == "dgx2":
+                    return subprocess.CompletedProcess(argv, 1, "", "Error: No such object: spark-ds41f")
+                return subprocess.CompletedProcess(argv, 0, make_inspection(profile, node), "")
+            if argv[:3] == ("docker", "image", "inspect"):
+                return subprocess.CompletedProcess(argv, 0, json.dumps([make_image_meta()]), "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "run_ssh", single_disagree_then_gone_ssh),
+            mock.patch.object(spark, "remote_shell", lambda *_a, **_kw: subprocess.CompletedProcess((), 0, "", "")),
+            mock.patch.object(spark, "glp_missing", lambda *_a: ("", [])),
+            mock.patch.object(spark, "engine_steered", lambda *_a: False),
+            mock.patch.object(spark, "node_model_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_glp_problems", lambda *_a: []),
+            mock.patch.object(spark, "node_lora_problems", lambda *_a: []),
+            mock.patch.object(spark, "read_running_image", lambda *_a: make_image_meta()),
+            mock.patch.object(spark, "running_image_problems", lambda *_a: []),
+            mock.patch.object(spark, "kernel_policy_path", lambda *_a: Path("/nonexistent-policy.json")),
+            mock.patch.object(spark, "configured_cpuset", lambda *_a: None),
+        ):
+            disagree_findings = spark.live_doctor(profile, nodes)
+        disagree_errors, _ = spark.split_findings(disagree_findings)
+        self.assertTrue(
+            any("running ranks disagree on loaded LoRA adapters" in e for e in disagree_errors),
+            disagree_errors,
+        )
+
+        # 2c. Partial legacy env (missing VLLM_DS41_LORA_DIR or VLLM_DS41_LORA_MODEL) is rejected
+        #     even when Pass 2 returns permission denied or no such object.
+        for drop_key in ("VLLM_DS41_LORA_DIR", "VLLM_DS41_LORA_MODEL"):
+            def partial_legacy_ssh(_nodes, node, *argv, dropped=drop_key):
+                if argv[:2] == ("test", "-d"):
+                    return subprocess.CompletedProcess(argv, 1, "", "")
+                if argv[:3] == ("docker", "inspect", "--format"):
+                    env_dict = dict(spark.expected_environment(profile, node))
+                    if node["name"] == "dgx2":
+                        env_dict.pop(dropped, None)
+                    env_list = [f"{k}={v}" for k, v in sorted(env_dict.items())]
+                    return subprocess.CompletedProcess(argv, 0, f"true {json.dumps(env_list)}\n", "")
+                if argv[:2] == ("docker", "inspect"):
+                    if node["name"] == "dgx2":
+                        return subprocess.CompletedProcess(
+                            argv, 1, "", "permission denied while trying to connect to the Docker daemon socket"
+                        )
+                    return subprocess.CompletedProcess(argv, 0, make_inspection(profile, node), "")
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            with mock.patch.object(spark, "run_ssh", partial_legacy_ssh):
+                self.assertFalse(spark.engine_lora(profile, nodes), drop_key)
+            with (
+                mock.patch.object(spark, "site_node_problems", return_value=[]),
+                mock.patch.object(spark, "run_ssh", partial_legacy_ssh),
+                mock.patch.object(spark, "remote_shell", lambda *_a, **_kw: subprocess.CompletedProcess((), 0, "", "")),
+                mock.patch.object(spark, "glp_missing", lambda *_a: ("", [])),
+                mock.patch.object(spark, "engine_steered", lambda *_a: False),
+                mock.patch.object(spark, "node_model_problems", lambda *_a: []),
+                mock.patch.object(spark, "node_glp_problems", lambda *_a: []),
+                mock.patch.object(spark, "node_lora_problems", lambda *_a: []),
+                mock.patch.object(spark, "read_running_image", lambda *_a: make_image_meta()),
+                mock.patch.object(spark, "running_image_problems", lambda *_a: []),
+                mock.patch.object(spark, "kernel_policy_path", lambda *_a: Path("/nonexistent-policy.json")),
+                mock.patch.object(spark, "configured_cpuset", lambda *_a: None),
+            ):
+                partial_findings = spark.live_doctor(profile, nodes)
+            partial_errors, _ = spark.split_findings(partial_findings)
+            self.assertTrue(
+                any("dgx2: malformed" in e for e in partial_errors),
+                (drop_key, partial_errors),
+            )
+
+        # 2d. Installed single adapter (missing_lora=[]) MUST still reject image-inherited
+        #     VLLM_DS41_LORAS=[], malformed JSON, or rogue list alongside legacy variables.
+        for injected in (
+            "VLLM_DS41_LORAS=[]",
+            "VLLM_DS41_LORAS={not-json",
+            "VLLM_DS41_LORAS=" + json.dumps([{"model": "rogue", "dir": "/rogue/0"}]),
+        ):
+            def installed_rogue_ssh(_nodes, node, *argv, extra_var=injected):
+                if argv[:2] == ("test", "-d"):
+                    return subprocess.CompletedProcess(argv, 0, "", "")
+                if argv[:2] == ("docker", "inspect"):
+                    env_list = [
+                        f"{k}={v}" for k, v in sorted(spark.expected_environment(profile, node).items())
+                    ] + [extra_var]
+                    payload = json.dumps(
+                        [
+                            {
+                                "State": {"Running": True},
+                                "Image": "sha256:img-single",
+                                "Config": {
+                                    "Image": profile["container"]["image"],
+                                    "Cmd": spark.expected_command(profile, node),
+                                    "Env": env_list,
+                                },
+                                "HostConfig": {
+                                    "Binds": list(spark.expected_binds(profile)),
+                                    "CpusetCpus": "",
+                                },
+                            }
+                        ]
+                    )
+                    return subprocess.CompletedProcess(argv, 0, payload, "")
+                return subprocess.CompletedProcess(argv, 0, "", "")
+
+            def installed_rogue_image(*_a, extra_var=injected):
+                meta = make_image_meta()
+                meta["Config"]["Env"] = [extra_var]
+                return meta
+
+            with (
+                mock.patch.object(spark, "site_node_problems", return_value=[]),
+                mock.patch.object(spark, "run_ssh", installed_rogue_ssh),
+                mock.patch.object(spark, "remote_shell", lambda *_a, **_kw: subprocess.CompletedProcess((), 0, "", "")),
+                mock.patch.object(spark, "glp_missing", lambda *_a: ("", [])),
+                mock.patch.object(spark, "engine_steered", lambda *_a: False),
+                mock.patch.object(spark, "node_model_problems", lambda *_a: []),
+                mock.patch.object(spark, "node_glp_problems", lambda *_a: []),
+                mock.patch.object(spark, "node_lora_problems", lambda *_a: []),
+                mock.patch.object(spark, "read_running_image", installed_rogue_image),
+                mock.patch.object(spark, "running_image_problems", lambda *_a: []),
+                mock.patch.object(spark, "kernel_policy_path", lambda *_a: Path("/nonexistent-policy.json")),
+                mock.patch.object(spark, "configured_cpuset", lambda *_a: None),
+            ):
+                rogue_findings = spark.live_doctor(profile, nodes)
+            rogue_errors, _ = spark.split_findings(rogue_findings)
+            self.assertTrue(
+                any("malformed" in e for e in rogue_errors),
+                (injected, rogue_errors),
+            )
+
+        # 3. _configured_hf_repos includes HF-backed loras entries and skips local path-only entries.
+        ml_tp4 = spark.read_cluster("experiments/2026-12-22-multi-lora/tp4.json")
+        repos = [repo for _, repo, _ in spark._configured_hf_repos(ml_tp4)]
+        self.assertIn("JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC2", repos)
+
 
 if __name__ == "__main__":
     unittest.main()

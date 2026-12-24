@@ -301,3 +301,148 @@ def test_vllm_four_endpoint_isolation_and_kv_block_hash(monkeypatch):
         ) == (None, 0)
     finally:
         cluster_features.configure_cluster_features(SimpleNamespace(additional_config=None))
+
+
+def test_multi_lora_env_parsing_defaults_and_five_endpoint_kv_isolation(monkeypatch):
+    import json
+
+    monkeypatch.delenv("VLLM_DS41_LORA_MODEL", raising=False)
+    monkeypatch.delenv("VLLM_DS41_LORA_DIR", raising=False)
+    monkeypatch.delenv("VLLM_DS41_LORA_GENERATION_DEFAULTS", raising=False)
+
+    ultra_name = "deepseek-v4.1-flash-ultra"
+    uncens_name = "deepseek-v4.1-flash-uncensored"
+    monkeypatch.setenv(
+        "VLLM_DS41_LORAS",
+        json.dumps(
+            [
+                {"model": ultra_name, "dir": "/lora/0", "generation_defaults": {"temperature": 0.7}},
+                {"model": uncens_name, "dir": "/lora/1"},
+            ]
+        ),
+    )
+
+    assert lora_endpoint.lora_models() == (ultra_name, uncens_name)
+    assert lora_endpoint.is_lora_model(ultra_name)
+    assert lora_endpoint.is_lora_model(uncens_name)
+    assert not lora_endpoint.is_lora_model("deepseek-v4.1-flash")
+    assert lora_endpoint.generation_defaults(ultra_name) == {"temperature": 0.7}
+    assert lora_endpoint.generation_defaults(uncens_name) == {}
+    base = {"temperature": 1.0, "top_p": 1.0}
+    assert lora_endpoint.sampling_defaults(ultra_name, base) == {"temperature": 0.7, "top_p": 1.0}
+    assert lora_endpoint.sampling_defaults(uncens_name, base) is base
+
+    # Named marks and per-adapter block-hash keys stay distinct across all adapters.
+    m_ultra = lora_endpoint.mark(None, ultra_name)
+    m_uncens = lora_endpoint.mark(None, uncens_name)
+    assert m_ultra == {"ds41_lora": ultra_name}
+    assert m_uncens == {"ds41_lora": uncens_name}
+    sp_ultra = SamplingParams(extra_args=m_ultra)
+    sp_uncens = SamplingParams(extra_args=m_uncens)
+    assert lora_endpoint.is_marked(sp_ultra)
+    assert lora_endpoint.is_marked(sp_uncens)
+    assert lora_endpoint.marked_model(sp_ultra) == ultra_name
+    assert lora_endpoint.marked_model(sp_uncens) == uncens_name
+    k_ultra = lora_endpoint.block_hash_key(sp_ultra)
+    k_uncens = lora_endpoint.block_hash_key(sp_uncens)
+    assert k_ultra == ("ds41_lora", ultra_name)
+    assert k_uncens == ("ds41_lora", uncens_name)
+    assert len({k_ultra, k_uncens, lora_endpoint.BLOCK_HASH_KEY, lite.BLOCK_HASH_KEY, weightless.BLOCK_HASH_KEY}) == 5
+
+    # Rejects mixing VLLM_DS41_LORAS with legacy single-LoRA env vars.
+    monkeypatch.setenv("VLLM_DS41_LORA_MODEL", ultra_name)
+    with pytest.raises(ValueError, match="cannot be combined"):
+        lora_endpoint.lora_entries()
+    monkeypatch.delenv("VLLM_DS41_LORA_MODEL")
+
+    # Rejects duplicate model names.
+    monkeypatch.setenv(
+        "VLLM_DS41_LORAS",
+        json.dumps([{"model": ultra_name, "dir": "/lora/0"}, {"model": ultra_name, "dir": "/lora/1"}]),
+    )
+    with pytest.raises(ValueError, match="repeats model name"):
+        lora_endpoint.lora_entries()
+
+
+def test_vllm_five_endpoint_multi_lora_isolation_and_kv_block_hash(monkeypatch):
+    pytest.importorskip("vllm")
+    import json
+    from vllm.entrypoints.serve.engine.serving import BaseServing
+    from vllm.sampling_params import SamplingParams
+    from vllm.v1.core.kv_cache_utils import generate_block_hash_extra_keys
+    from spark_ds41 import cluster_features, lite
+
+    stock_name = "deepseek-v4.1-flash"
+    steered_name = "deepseek-v4.1-flash-weightless"
+    lite_name = "deepseek-v4.1-flash-lite"
+    ultra_name = "deepseek-v4.1-flash-ultra"
+    uncens_name = "deepseek-v4.1-flash-uncensored"
+
+    monkeypatch.delenv("VLLM_DS41_LORA_MODEL", raising=False)
+    monkeypatch.delenv("VLLM_DS41_LORA_DIR", raising=False)
+    monkeypatch.delenv("VLLM_DS41_LORA_GENERATION_DEFAULTS", raising=False)
+    monkeypatch.setenv("WEIGHTLESS_STEER_MODEL", steered_name)
+    monkeypatch.setenv(
+        "VLLM_DS41_LORAS",
+        json.dumps(
+            [
+                {"model": ultra_name, "dir": "/lora/0", "generation_defaults": {"temperature": 0.7}},
+                {"model": uncens_name, "dir": "/lora/1"},
+            ]
+        ),
+    )
+    cfg = SimpleNamespace(
+        additional_config={"lite": {"enabled": True, "served_model_name": lite_name}}
+    )
+    cluster_features.configure_cluster_features(cfg)
+    try:
+        class _Models:
+            lora_requests: dict = {}
+
+            def is_base_model(self, name: str | None) -> bool:
+                return name in (stock_name, steered_name, lite_name, ultra_name, uncens_name)
+
+            def model_name(self, lora_request=None) -> str:
+                return stock_name if lora_request is None else lora_request.lora_name
+
+        srv = BaseServing(_Models(), model_config=None)
+        srv.serves_steered_model = True
+        srv.default_sampling_params = {"temperature": 1.0, "top_p": 1.0}
+
+        keys = {}
+        for name in (stock_name, steered_name, lite_name, ultra_name, uncens_name):
+            # Inject spoofed marks from every other endpoint; server must overwrite/scrub.
+            p = SamplingParams(
+                extra_args={
+                    lora_endpoint.EXTRA_ARGS_KEY: "spoofed-adapter",
+                    lite.EXTRA_ARGS_KEY: True,
+                    weightless.EXTRA_ARGS_KEY: True,
+                }
+            )
+            req = SimpleNamespace(model=name, n=1)
+            srv._mark_steering(req, p)
+            assert srv._served_model_name(req, None) == name
+            kv_req = SimpleNamespace(
+                sampling_params=p,
+                cache_salt=None,
+                mm_features=[],
+                lora_request=None,
+                prompt_embeds=None,
+            )
+            k, _ = generate_block_hash_extra_keys(kv_req, 0, 16, 0)
+            keys[name] = k
+
+        assert keys[stock_name] is None
+        assert keys[ultra_name] == (("ds41_lora", ultra_name),)
+        assert keys[uncens_name] == (("ds41_lora", uncens_name),)
+        assert len(set(keys.values())) == 5
+        assert srv._default_sampling_params_for(SimpleNamespace(model=ultra_name, n=1)) == {
+            "temperature": 0.7,
+            "top_p": 1.0,
+        }
+        assert srv._default_sampling_params_for(SimpleNamespace(model=uncens_name, n=1)) == {
+            "temperature": 1.0,
+            "top_p": 1.0,
+        }
+    finally:
+        cluster_features.configure_cluster_features(SimpleNamespace(additional_config=None))

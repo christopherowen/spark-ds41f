@@ -1910,6 +1910,251 @@ class UltraAndLoRARecipeTest(unittest.TestCase):
                 self.assertEqual(spark.lite_problems(cluster), [])
                 self.assertEqual(spark.lora_problems(cluster), [])
 
+    def test_multi_loras_five_endpoints_and_partial_degradation(self):
+        spark = load_spark()
+        rec = load("config/cluster.json")
+        rec["glp"] = self.GLP_BLOCK
+        rec["lite"] = True
+        rec["ultra"] = True
+        base = recipe.resolve(rec, "tp4-ring")
+
+        five = recipe.overlay(
+            {
+                "extends": {},
+                "set": {
+                    "loras": [
+                        {
+                            "served_model_name": "deepseek-v4.1-flash-ultra",
+                            "path": "{home}/deepseek-cache/lora/TinyERC2",
+                            "sha256": "a" * 64,
+                        },
+                        {
+                            "served_model_name": "deepseek-v4.1-flash-uncensored",
+                            "path": "{home}/deepseek-cache/lora/ds41f-1214-uncensored",
+                            "generation_defaults": {"temperature": 0.9},
+                        },
+                    ]
+                },
+            },
+            base,
+        )
+        self.assertNotIn("lora", five)
+        self.assertEqual(
+            self._served_names(five),
+            [
+                "deepseek-v4.1-flash",
+                "deepseek-v4.1-flash-weightless",
+                "deepseek-v4.1-flash-lite",
+                "deepseek-v4.1-flash-ultra",
+                "deepseek-v4.1-flash-uncensored",
+            ],
+        )
+        self.assertEqual(spark.lora_problems(five), [])
+        env_parsed = json.loads(five["environment"][recipe.LORAS_ENV])
+        self.assertEqual(
+            env_parsed,
+            [
+                {"model": "deepseek-v4.1-flash-ultra", "dir": "/lora/0"},
+                {
+                    "model": "deepseek-v4.1-flash-uncensored",
+                    "dir": "/lora/1",
+                    "generation_defaults": {"temperature": 0.9},
+                },
+            ],
+        )
+        self.assertIn(["{home}/deepseek-cache/lora/TinyERC2", "/lora/0", "ro"], five["container"]["mounts"])
+        self.assertIn(
+            ["{home}/deepseek-cache/lora/ds41f-1214-uncensored", "/lora/1", "ro"],
+            five["container"]["mounts"],
+        )
+
+        # Partial drop removes only the missing adapter and keeps the rest cleanly.
+        only_uncens = recipe.without_lora(five, drop_names={"deepseek-v4.1-flash-ultra"})
+        self.assertEqual(
+            self._served_names(only_uncens),
+            [
+                "deepseek-v4.1-flash",
+                "deepseek-v4.1-flash-weightless",
+                "deepseek-v4.1-flash-lite",
+                "deepseek-v4.1-flash-uncensored",
+            ],
+        )
+        self.assertEqual(spark.lora_problems(only_uncens), [])
+
+        # Full drop removes all LoRA env vars, mounts, and aliases.
+        no_loras = recipe.without_lora(five)
+        self.assertNotIn(recipe.LORAS_ENV, no_loras["environment"])
+        self.assertEqual(
+            self._served_names(no_loras),
+            [
+                "deepseek-v4.1-flash",
+                "deepseek-v4.1-flash-weightless",
+                "deepseek-v4.1-flash-lite",
+            ],
+        )
+        self.assertEqual(spark.lora_problems(no_loras), [])
+
+    def test_multi_loras_mount_identity_top_k_shape_inheritance_and_series(self):
+        spark = load_spark()
+        rec = load("config/cluster.json")
+        rec["glp"] = self.GLP_BLOCK
+        rec["lite"] = True
+        rec["ultra"] = True
+        base = recipe.resolve(rec, "tp4-ring")
+
+        five = recipe.overlay(
+            {
+                "extends": {},
+                "set": {
+                    "loras": [
+                        {
+                            "served_model_name": "deepseek-v4.1-flash-ultra",
+                            "path": "{home}/deepseek-cache/lora/TinyERC2",
+                        },
+                        {
+                            "served_model_name": "deepseek-v4.1-flash-uncensored",
+                            "path": "{home}/deepseek-cache/lora/ds41f-1214-uncensored",
+                            "generation_defaults": {"temperature": 0.9, "top_k": 40},
+                        },
+                    ]
+                },
+            },
+            base,
+        )
+        self.assertEqual(spark.lora_problems(five), [])
+
+        # F3: Swapped host sources, rw mount, missing mount, and unexpected /lora/2 mount are rejected.
+        swapped = json.loads(json.dumps(five))
+        for m in swapped["container"]["mounts"]:
+            if m[1] == "/lora/0":
+                m[0] = "{home}/deepseek-cache/lora/ds41f-1214-uncensored"
+            elif m[1] == "/lora/1":
+                m[0] = "{home}/deepseek-cache/lora/TinyERC2"
+        self.assertTrue(any("/lora/0" in p for p in spark.lora_problems(swapped)))
+
+        writable = json.loads(json.dumps(five))
+        for m in writable["container"]["mounts"]:
+            if m[1] == "/lora/1":
+                m[2] = "rw"
+        self.assertTrue(any("expected" in p or "mount" in p for p in spark.lora_problems(writable)))
+
+        missing_mount = json.loads(json.dumps(five))
+        missing_mount["container"]["mounts"] = [
+            m for m in missing_mount["container"]["mounts"] if m[1] != "/lora/1"
+        ]
+        self.assertTrue(any("/lora/1" in p for p in spark.lora_problems(missing_mount)))
+
+        extra_mount = json.loads(json.dumps(five))
+        extra_mount["container"]["mounts"].append(["{home}/extra", "/lora/2", "ro"])
+        self.assertTrue(any("/lora/2" in p for p in spark.lora_problems(extra_mount)))
+
+        dot_mount = json.loads(json.dumps(five))
+        for m in dot_mount["container"]["mounts"]:
+            if m[1] == "/lora/0":
+                m[1] = "/lora/./0"
+        self.assertTrue(any("canonical" in p for p in spark.lora_problems(dot_mount)))
+
+        four_elem = json.loads(json.dumps(five))
+        for m in four_elem["container"]["mounts"]:
+            if m[1] == "/lora/0":
+                m.append("z")
+        self.assertTrue(any("3 elements" in p for p in spark.lora_problems(four_elem)))
+
+        for bad_args in (
+            ["-v", "/tmp/evil:/lora/0:ro"],
+            ["--mount=type=bind,src=/tmp/evil,dst=/lora/1,readonly"],
+        ):
+            with self.subTest(bad_args=bad_args):
+                injected_arg = json.loads(json.dumps(five))
+                injected_arg["container"]["docker_run_args"] = list(
+                    injected_arg["container"].get("docker_run_args", [])
+                ) + bad_args
+                self.assertTrue(
+                    any("docker_run_args" in p for p in spark.lora_problems(injected_arg))
+                )
+
+        # Ambiguous concrete profile (single lora + loras=[]) and single-lora env injection rejected.
+        ambig = json.loads(json.dumps(base))
+        ambig["loras"] = []
+        self.assertTrue(any("both lora and loras" in p for p in spark.lora_problems(ambig)))
+        self.assertEqual(len(recipe.lora_mounts(ambig)), 1)
+
+        single_injected_env = json.loads(json.dumps(base))
+        single_injected_env["environment"][recipe.LORAS_ENV] = "[]"
+        self.assertTrue(any(recipe.LORAS_ENV in p for p in spark.lora_problems(single_injected_env)))
+
+        single_bad_gen = json.loads(json.dumps(base))
+        single_bad_gen["environment"][recipe.LORA_GEN_DEFAULTS] = '{"temperature":0.1}'
+        self.assertTrue(
+            any(recipe.LORA_GEN_DEFAULTS in p for p in spark.lora_problems(single_bad_gen))
+        )
+
+        # F5: Host validation rejects invalid top_k matching runtime rules (int >= -1).
+        for bad_top_k in (-2, 3.5, True, "40"):
+            with self.subTest(bad_top_k=bad_top_k), self.assertRaises(SystemExit):
+                recipe.overlay(
+                    {
+                        "extends": {},
+                        "set": {
+                            "lora": {
+                                "served_model_name": "deepseek-v4.1-flash-uncensored",
+                                "path": "{home}/a",
+                                "generation_defaults": {"top_k": bad_top_k},
+                            }
+                        },
+                    },
+                    base,
+                )
+        ok_top_k = recipe.overlay(
+            {
+                "extends": {},
+                "set": {
+                    "lora": {
+                        "served_model_name": "deepseek-v4.1-flash-uncensored",
+                        "path": "{home}/a",
+                        "generation_defaults": {"top_k": -1},
+                    }
+                },
+            },
+            base,
+        )
+        self.assertEqual(spark.lora_problems(ok_top_k), [])
+
+        # F8: Child shape inheriting from a shape with ultra/lora cleanly overrides with loras.
+        raw_shapes = load("config/cluster.json")
+        raw_shapes["ultra"] = True
+        raw_shapes["shapes"]["tp4-multi"] = {
+            "extends": "tp4-ring",
+            "loras": [
+                {"served_model_name": "deepseek-v4.1-flash-ultra", "path": "{home}/u"},
+                {"served_model_name": "deepseek-v4.1-flash-uncensored", "path": "{home}/b"},
+            ],
+        }
+        multi_shape = recipe.resolve(raw_shapes, "tp4-multi")
+        self.assertNotIn("lora", multi_shape)
+        self.assertEqual(len(multi_shape["loras"]), 2)
+        self.assertEqual(spark.lora_problems(multi_shape), [])
+
+        # F1: Experimental multi-LoRA lock, manifest, series, and tp4.json overlay are fully build-ready.
+        ml_lock = load("experiments/2026-12-22-multi-lora/upstreams.lock.json")
+        ml_manifest = load("experiments/2026-12-22-multi-lora/source-manifest.json")
+        self.assertEqual(ml_lock["generated_from_baseline"], "2026-12-21-spark-ds41f-1221")
+        vllm_src = ml_lock["sources"]["vllm"]
+        series_entries = spark.read_series(ROOT / vllm_src["patch_series"])
+        self.assertEqual(len(series_entries), 45)
+        self.assertEqual(
+            series_entries[-1],
+            "0045-Support-multiple-LoRA-aliases-and-per-adapter-KV-salts.patch",
+        )
+        self.assertEqual(vllm_src["patch_count"], 45)
+        self.assertEqual(spark.patchset_sha256(vllm_src), vllm_src["patchset_sha256"])
+        self.assertEqual(spark.source_identifier_problems(ml_lock, ml_manifest), [])
+        bi = spark.build_inputs(ml_lock)
+        self.assertEqual(bi["vllm"]["expected_tree"], vllm_src["expected_tree"])
+        ml_tp4 = spark.read_cluster("experiments/2026-12-22-multi-lora/tp4.json")
+        self.assertEqual(spark.lora_problems(ml_tp4), [])
+        self.assertEqual(spark.arm_note_problems(ml_tp4, ml_lock, ml_manifest), [])
+
 
 if __name__ == "__main__":
     unittest.main()

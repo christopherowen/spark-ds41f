@@ -11,6 +11,7 @@ import functools
 import hashlib
 import json
 import os
+import posixpath
 import random
 import re
 import shlex
@@ -710,67 +711,43 @@ LORA_READER = ["python3", "-m", "spark_ds41.model.lora", cluster_recipe.LORA_TAR
 LORA_READER_TIMEOUT = "120s"
 
 
-def lora_problems(cluster: dict) -> list[str]:
-    """The profile's ``lora`` block: its fields well formed, and the adapter name served
-    once, after the stock name (and after ``glp`` / ``lite`` if present). LoRA variables
-    or mounts set by hand, without the block, are refused."""
+def _validate_lora_entry_problems(
+    cluster: dict,
+    lora: object,
+    *,
+    label: str,
+    names: list[str],
+    glp_name: str | None,
+    lite_name: str | None,
+) -> list[str]:
     problems: list[str] = []
-    if "ultra" in cluster:
-        problems.append("ultra is a recipe/overlay preset and must resolve into a lora block")
-    lora = cluster.get("lora")
-    environment = cluster.get("environment", {})
-    mounts = cluster.get("container", {}).get("mounts", [])
-    lora_env = (
-        cluster_recipe.LORA_DIR,
-        cluster_recipe.LORA_MODEL,
-        cluster_recipe.LORA_GEN_DEFAULTS,
-    )
-    if not lora:
-        written = [key for key in lora_env if key in environment]
-        if written:
-            problems.append(
-                f"{', '.join(written)} set without a lora block, which configures LoRA serving"
-            )
-        if any(
-            isinstance(mount, (list, tuple)) and len(mount) >= 2 and mount[1] == cluster_recipe.LORA_TARGET
-            for mount in mounts
-        ):
-            problems.append(
-                f"{cluster_recipe.LORA_TARGET} mount set without a lora block, which configures LoRA serving"
-            )
-        return problems
     if not isinstance(lora, dict):
-        problems.append("lora must be an object")
-        return problems
+        return [f"{label} must be an object"]
     unknown = sorted(set(lora) - cluster_recipe.LORA_ALLOWED_KEYS)
     if unknown:
-        problems.append(f"lora has unsupported keys: {', '.join(unknown)}")
+        problems.append(f"{label} has unsupported keys: {', '.join(unknown)}")
     has_path = lora.get("path") is not None
     has_repo = lora.get("repo") is not None
     has_rev = lora.get("revision") is not None
     if has_path and (has_repo or has_rev):
-        problems.append("lora must set either path or repo+revision, not both")
+        problems.append(f"{label} must set either path or repo+revision, not both")
     elif has_path:
         if not isinstance(lora["path"], str) or not lora["path"].strip():
-            problems.append(f"lora.path is {lora.get('path')!r}, must be a non-empty string")
+            problems.append(f"{label}.path is {lora.get('path')!r}, must be a non-empty string")
     elif has_repo or has_rev:
         if not LORA_REPO_RE.fullmatch(str(lora.get("repo", ""))):
-            problems.append(f"lora.repo is {lora.get('repo')!r}, not an owner/name repository")
+            problems.append(f"{label}.repo is {lora.get('repo')!r}, not an owner/name repository")
         if not LORA_REVISION_RE.fullmatch(str(lora.get("revision", ""))):
-            problems.append(f"lora.revision is {lora.get('revision')!r}, not a 40-hex commit SHA")
+            problems.append(f"{label}.revision is {lora.get('revision')!r}, not a 40-hex commit SHA")
     else:
-        problems.append("lora must set either path or repo and revision")
+        problems.append(f"{label} must set either path or repo and revision")
     sha = lora.get("sha256")
     if sha is not None and (not isinstance(sha, str) or not LORA_SHA256_RE.fullmatch(sha)):
-        problems.append(f"lora.sha256 is {sha!r}, not a 64-hex SHA-256 digest")
+        problems.append(f"{label}.sha256 is {sha!r}, not a 64-hex SHA-256 digest")
     gen_defaults = lora.get("generation_defaults")
     if gen_defaults is not None:
-        problems.extend(cluster_recipe.generation_defaults_problems(gen_defaults, "lora"))
+        problems.extend(cluster_recipe.generation_defaults_problems(gen_defaults, label))
     name = lora.get("served_model_name")
-    names = served_model_names(cluster)
-    glp = cluster.get("glp")
-    glp_name = glp.get("served_model_name") if isinstance(glp, dict) else None
-    lite_name = cluster_recipe._lite_served_name(cluster.get("lite"))
     if (
         not isinstance(name, str)
         or not name.strip()
@@ -778,33 +755,245 @@ def lora_problems(cluster: dict) -> list[str]:
         or name.startswith("--")
     ):
         problems.append(
-            f"lora.served_model_name is {name!r}, must be a non-empty model identifier without whitespace or '--' prefix"
+            f"{label}.served_model_name is {name!r}, must be a non-empty model identifier without whitespace or '--' prefix"
         )
     else:
         if glp_name and name == glp_name:
             problems.append(
-                f"lora.served_model_name {name!r} must be distinct from glp.served_model_name {glp_name!r}"
+                f"{label}.served_model_name {name!r} must be distinct from glp.served_model_name {glp_name!r}"
             )
         if lite_name and name == lite_name:
             problems.append(
-                f"lora.served_model_name {name!r} must be distinct from lite.served_model_name {lite_name!r}"
+                f"{label}.served_model_name {name!r} must be distinct from lite.served_model_name {lite_name!r}"
             )
         if names.count(name) != 1 or names.index(name) == 0:
             problems.append(
-                f"lora.served_model_name {name!r} must be served once, after the stock name "
+                f"{label}.served_model_name {name!r} must be served once, after the stock name "
                 f"(--served-model-name {' '.join(names)}): the first is the stock model every tool "
                 "and probe uses"
             )
         elif glp_name and glp_name in names and names.index(name) < names.index(glp_name):
             problems.append(
-                f"lora.served_model_name {name!r} must follow glp.served_model_name {glp_name!r} "
+                f"{label}.served_model_name {name!r} must follow glp.served_model_name {glp_name!r} "
                 f"(--served-model-name {' '.join(names)})"
             )
         elif lite_name and lite_name in names and names.index(name) < names.index(lite_name):
             problems.append(
-                f"lora.served_model_name {name!r} must follow lite.served_model_name {lite_name!r} "
+                f"{label}.served_model_name {name!r} must follow lite.served_model_name {lite_name!r} "
                 f"(--served-model-name {' '.join(names)})"
             )
+    return problems
+
+
+def _docker_run_arg_lora_mount_problems(docker_run_args: object) -> list[str]:
+    """Refuse ``container.docker_run_args`` volume/mount flags that bind ``/lora`` or ``/lora/*``."""
+    if not isinstance(docker_run_args, list):
+        return []
+    problems: list[str] = []
+    i = 0
+    while i < len(docker_run_args):
+        arg = str(docker_run_args[i])
+        vol_spec: str | None = None
+        mount_spec: str | None = None
+        if arg in ("-v", "--volume"):
+            if i + 1 < len(docker_run_args):
+                vol_spec = str(docker_run_args[i + 1])
+                i += 1
+        elif arg.startswith("--volume="):
+            vol_spec = arg.split("=", 1)[1]
+        elif arg.startswith("-v") and len(arg) > 2:
+            vol_spec = arg[2:]
+        elif arg == "--mount":
+            if i + 1 < len(docker_run_args):
+                mount_spec = str(docker_run_args[i + 1])
+                i += 1
+        elif arg.startswith("--mount="):
+            mount_spec = arg.split("=", 1)[1]
+
+        if vol_spec is not None:
+            parts = vol_spec.split(":")
+            dst = parts[1] if len(parts) >= 2 else ""
+            if cluster_recipe._is_lora_mount_target(dst):
+                problems.append(
+                    f"container.docker_run_args cannot bind managed LoRA path {dst!r} ({vol_spec!r})"
+                )
+        if mount_spec is not None:
+            for item in mount_spec.split(","):
+                k, sep, v = item.partition("=")
+                if sep and k.strip() in ("dst", "destination", "target"):
+                    dst = v.strip()
+                    if cluster_recipe._is_lora_mount_target(dst):
+                        problems.append(
+                            f"container.docker_run_args cannot mount managed LoRA path {dst!r} ({mount_spec!r})"
+                        )
+        i += 1
+    return problems
+
+
+def _lora_mount_problems(
+    mounts: object,
+    expected_mounts: list[tuple[str, str, str]],
+    docker_run_args: object = None,
+) -> list[str]:
+    """Verify container ``/lora`` mount entries match ``expected_mounts`` exactly
+    (canonical 3-element source/target/ro structure, no missing/swapped/extra mounts,
+    and no docker_run_args overrides)."""
+    problems: list[str] = _docker_run_arg_lora_mount_problems(docker_run_args)
+    if not isinstance(mounts, list):
+        problems.append("container.mounts must be a list")
+        return problems
+    actual: list[tuple[str, str, str]] = []
+    for mount in mounts:
+        if (
+            isinstance(mount, (list, tuple))
+            and len(mount) >= 2
+            and cluster_recipe._is_lora_mount_target(mount[1])
+        ):
+            raw_target = str(mount[1])
+            norm_target = posixpath.normpath(raw_target)
+            if len(mount) != 3:
+                problems.append(
+                    f"LoRA mount {raw_target!r} must have exactly 3 elements [source, target, 'ro'], got {len(mount)}"
+                )
+                continue
+            if raw_target != norm_target:
+                problems.append(
+                    f"LoRA mount target {raw_target!r} must use canonical path {norm_target!r}"
+                )
+            mode = str(mount[2])
+            if mode != "ro":
+                problems.append(
+                    f"LoRA mount {norm_target!r} must be read-only ('ro'), got {mode!r}"
+                )
+            actual.append((str(mount[0]), norm_target, mode))
+    expected_by_target = {target: (src, mode) for src, target, mode in expected_mounts}
+    seen_targets: set[str] = set()
+    for src, target, mode in actual:
+        if target in seen_targets:
+            problems.append(f"duplicate LoRA mount target {target!r}")
+            continue
+        seen_targets.add(target)
+        if target not in expected_by_target:
+            problems.append(f"unexpected LoRA mount target {target!r} (source {src!r})")
+            continue
+        exp_src, _ = expected_by_target[target]
+        if src != exp_src:
+            problems.append(
+                f"LoRA mount {target!r} has source {src!r}, expected {exp_src!r}"
+            )
+    for src, target, _ in expected_mounts:
+        if target not in seen_targets:
+            problems.append(f"missing LoRA mount {target!r} (expected source {src!r})")
+    return problems
+
+
+def lora_problems(cluster: dict) -> list[str]:
+    """The profile's ``lora`` or ``loras`` block: its fields well formed, and the
+    adapter name(s) served once, after the stock name (and after ``glp`` / ``lite``
+    if present). LoRA variables or mounts set by hand, without the block, are refused."""
+    problems: list[str] = []
+    if "ultra" in cluster:
+        problems.append("ultra is a recipe/overlay preset and must resolve into a lora block")
+    has_lora = "lora" in cluster and cluster.get("lora") is not None
+    has_loras = "loras" in cluster and cluster.get("loras") is not None
+    lora = cluster.get("lora")
+    loras = cluster.get("loras")
+    environment = cluster.get("environment", {})
+    container = cluster.get("container", {})
+    mounts = container.get("mounts", [])
+    docker_run_args = container.get("docker_run_args", [])
+    lora_env = (
+        cluster_recipe.LORA_DIR,
+        cluster_recipe.LORA_MODEL,
+        cluster_recipe.LORA_GEN_DEFAULTS,
+        cluster_recipe.LORAS_ENV,
+    )
+    if has_lora and has_loras:
+        problems.append("profile cannot set both lora and loras")
+        return problems
+    if not has_lora and not has_loras:
+        written = [key for key in lora_env if key in environment]
+        if written:
+            problems.append(
+                f"{', '.join(written)} set without a lora block, which configures LoRA serving"
+            )
+        if any(
+            isinstance(mount, (list, tuple)) and len(mount) >= 2 and cluster_recipe._is_lora_mount_target(mount[1])
+            for mount in mounts
+        ):
+            problems.append(
+                f"{cluster_recipe.LORA_TARGET} mount set without a lora block, which configures LoRA serving"
+            )
+        problems.extend(_docker_run_arg_lora_mount_problems(docker_run_args))
+        return problems
+    names = served_model_names(cluster)
+    glp = cluster.get("glp")
+    glp_name = glp.get("served_model_name") if isinstance(glp, dict) else None
+    lite_name = cluster_recipe._lite_served_name(cluster.get("lite"))
+    if has_loras:
+        if not isinstance(loras, list) or not loras:
+            problems.append("loras must be a non-empty list of LoRA objects")
+            return problems
+        seen_names: set[str] = set()
+        expected_env_entries: list[dict] = []
+        expected_mounts: list[tuple[str, str, str]] = []
+        for idx, entry in enumerate(loras):
+            entry_probs = _validate_lora_entry_problems(
+                cluster,
+                entry,
+                label=f"loras[{idx}]",
+                names=names,
+                glp_name=glp_name,
+                lite_name=lite_name,
+            )
+            problems.extend(entry_probs)
+            if isinstance(entry, dict):
+                name = entry.get("served_model_name")
+                if isinstance(name, str) and name:
+                    if name in seen_names:
+                        problems.append(f"loras repeats served_model_name {name!r}")
+                    seen_names.add(name)
+                target = f"{cluster_recipe.LORA_TARGET}/{idx}"
+                mount_info = cluster_recipe._lora_entry_mount(entry, target=target)
+                container_dir = mount_info[1] if mount_info is not None else target
+                if mount_info is not None:
+                    expected_mounts.append((mount_info[0], target, "ro"))
+                env_item: dict = {"model": name, "dir": container_dir}
+                gen_defaults = entry.get("generation_defaults")
+                if isinstance(gen_defaults, dict) and gen_defaults:
+                    env_item["generation_defaults"] = gen_defaults
+                expected_env_entries.append(env_item)
+        if not problems:
+            expected_raw = json.dumps(expected_env_entries, separators=(",", ":"))
+            if environment.get(cluster_recipe.LORAS_ENV) != expected_raw:
+                problems.append(
+                    f"{cluster_recipe.LORAS_ENV} is {environment.get(cluster_recipe.LORAS_ENV)!r}, "
+                    f"expected {expected_raw!r}"
+                )
+            problems.extend(
+                _lora_mount_problems(mounts, expected_mounts, docker_run_args=docker_run_args)
+            )
+        for legacy_key in (
+            cluster_recipe.LORA_DIR,
+            cluster_recipe.LORA_MODEL,
+            cluster_recipe.LORA_GEN_DEFAULTS,
+        ):
+            if legacy_key in environment:
+                problems.append(f"{legacy_key} cannot be set alongside {cluster_recipe.LORAS_ENV}")
+        return problems
+    if not isinstance(lora, dict):
+        problems.append("lora must be an object")
+        return problems
+    problems.extend(
+        _validate_lora_entry_problems(
+            cluster, lora, label="lora", names=names, glp_name=glp_name, lite_name=lite_name
+        )
+    )
+    if cluster_recipe.LORAS_ENV in environment:
+        problems.append(
+            f"{cluster_recipe.LORAS_ENV} cannot be set on a single-lora profile"
+        )
+    name = lora.get("served_model_name")
     mount_info = cluster_recipe.lora_mount(cluster)
     expected_lora_dir = mount_info[1] if mount_info is not None else cluster_recipe.LORA_TARGET
     if environment.get(cluster_recipe.LORA_DIR) != expected_lora_dir:
@@ -817,32 +1006,73 @@ def lora_problems(cluster: dict) -> list[str]:
             f"{cluster_recipe.LORA_MODEL} is {environment.get(cluster_recipe.LORA_MODEL)!r}, "
             f"expected {name!r}"
         )
+    gen_defaults = lora.get("generation_defaults")
+    if isinstance(gen_defaults, dict) and gen_defaults:
+        expected_gen = json.dumps(gen_defaults, separators=(",", ":"))
+        if environment.get(cluster_recipe.LORA_GEN_DEFAULTS) != expected_gen:
+            problems.append(
+                f"{cluster_recipe.LORA_GEN_DEFAULTS} is {environment.get(cluster_recipe.LORA_GEN_DEFAULTS)!r}, "
+                f"expected {expected_gen!r}"
+            )
+    elif cluster_recipe.LORA_GEN_DEFAULTS in environment:
+        problems.append(
+            f"{cluster_recipe.LORA_GEN_DEFAULTS} set without lora.generation_defaults"
+        )
+    if not problems and mount_info is not None:
+        problems.extend(
+            _lora_mount_problems(
+                mounts,
+                [(mount_info[0], cluster_recipe.LORA_TARGET, "ro")],
+                docker_run_args=docker_run_args,
+            )
+        )
     return problems
 
 
-def lora_reader_command(cluster: dict, path: str) -> list[str]:
+def lora_reader_command(
+    cluster: dict,
+    path: str,
+    *,
+    mount_info: tuple[str, str] | None = None,
+    mount_target: str = cluster_recipe.LORA_TARGET,
+) -> list[str]:
     """The ``docker run`` of the profile image's LoRA validator on the host directory
     ``path``: never pulled, without GPU or network."""
-    mount_info = cluster_recipe.lora_mount(cluster)
+    if mount_info is None:
+        mount_info = cluster_recipe.lora_mount(cluster)
     if mount_info is not None:
         mount_src, container_dir = host_path(cluster, mount_info[0]), mount_info[1]
     else:
-        mount_src, container_dir = path, cluster_recipe.LORA_TARGET
+        mount_src, container_dir = path, mount_target
     return [
         "docker", "run", "--rm", "--pull=never", "--network=none",
         "--entrypoint=/usr/bin/timeout",
-        "--volume", f"{mount_src}:{cluster_recipe.LORA_TARGET}:ro",
+        "--volume", f"{mount_src}:{mount_target}:ro",
         cluster["container"]["image"],
         "--signal=TERM", "--kill-after=10s", LORA_READER_TIMEOUT,
         "python3", "-m", "spark_ds41.model.lora", container_dir,
     ]
 
 
-def lora_reader_problems(cluster: dict, nodes: dict, node: dict, path: str) -> list[str]:
+def lora_reader_problems(
+    cluster: dict,
+    nodes: dict,
+    node: dict,
+    path: str,
+    *,
+    mount_info: tuple[str, str] | None = None,
+    mount_target: str = cluster_recipe.LORA_TARGET,
+) -> list[str]:
     """The profile image's LoRA validator on the node's adapter directory. An image the node
     lacks, or a Docker the node's user cannot reach, is left to the image checks that follow."""
     image = cluster["container"]["image"]
-    result = run_ssh(nodes, node, *lora_reader_command(cluster, path))
+    result = run_ssh(
+        nodes,
+        node,
+        *lora_reader_command(
+            cluster, path, mount_info=mount_info, mount_target=mount_target
+        ),
+    )
     if result.returncode == 0:
         return []
     detail = result.stderr.strip() or result.stdout.strip()
@@ -862,22 +1092,28 @@ def lora_reader_problems(cluster: dict, nodes: dict, node: dict, path: str) -> l
     ]
 
 
-def node_lora_problems(cluster: dict, nodes: dict, node: dict) -> list[str]:
-    """The ``lora`` adapter directory on one node: present as a directory, matching
-    ``lora.sha256`` when pinned, and, on the head, one the profile image's own LoRA
-    validator accepts."""
-    source = cluster_recipe.lora_dir(cluster)
+def _node_single_lora_problems(
+    cluster: dict,
+    nodes: dict,
+    node: dict,
+    entry: dict,
+    *,
+    mount_src: str,
+    mount_target: str,
+    container_dir: str,
+) -> list[str]:
+    source = cluster_recipe._lora_entry_dir(entry)
     if source is None:
         return []
     path = host_path(cluster, source)
     result = run_ssh(nodes, node, "test", "-d", path)
     if result.returncode == 255:
         return [f"{node['name']}: cannot check the LoRA adapter directory: {result.stderr.strip()}"]
-    download = cluster_recipe.lora_download(cluster)
+    download = cluster_recipe._lora_entry_download(entry)
     fix = f"run {download}" if download else f"place the adapter directory at {path}"
     if result.returncode:
         return [f"{node['name']}: LoRA adapter directory is missing or not a directory: {path}; {fix}"]
-    expected_sha = (cluster.get("lora") or {}).get("sha256")
+    expected_sha = entry.get("sha256")
     if expected_sha:
         weights_path = f"{path}/{cluster_recipe.LORA_WEIGHTS_FILE}"
         sha_result = run_ssh(nodes, node, "sha256sum", weights_path)
@@ -892,7 +1128,41 @@ def node_lora_problems(cluster: dict, nodes: dict, node: dict) -> list[str]:
                 f"{node['name']}: LoRA adapter file {weights_path} has sha256 {digest}, "
                 f"not lora.sha256 {expected_sha}; {repair}"
             ]
-    return lora_reader_problems(cluster, nodes, node, path) if node.get("head") else []
+    return (
+        lora_reader_problems(
+            cluster,
+            nodes,
+            node,
+            path,
+            mount_info=(mount_src, container_dir),
+            mount_target=mount_target,
+        )
+        if node.get("head")
+        else []
+    )
+
+
+def node_lora_problems(cluster: dict, nodes: dict, node: dict) -> list[str]:
+    """Each configured LoRA adapter directory on one node: present as a directory,
+    matching ``sha256`` when pinned, and, on the head, accepted by the profile image's
+    own LoRA validator."""
+    entries = cluster_recipe.lora_mounts(cluster)
+    if not entries:
+        return []
+    problems: list[str] = []
+    for entry, mount_src, mount_target, container_dir in entries:
+        problems.extend(
+            _node_single_lora_problems(
+                cluster,
+                nodes,
+                node,
+                entry,
+                mount_src=mount_src,
+                mount_target=mount_target,
+                container_dir=container_dir,
+            )
+        )
+    return problems
 
 
 _NODE_MODEL_CHECK = """

@@ -181,8 +181,12 @@ def can_ab_ffn_sp(sp_rows, mhc_mod, ffn: nn.Module, residual: torch.Tensor) -> b
         or se_layer is None
         or (
             getattr(se_layer, "_dsv41_lora_active", False)
-            and getattr(
-                getattr(se_layer, "_dsv41_lora_runtime", None), "step_active", False
+            and (
+                bool(se_layer._active_loras())
+                if callable(getattr(se_layer, "_active_loras", None))
+                else getattr(
+                    getattr(se_layer, "_dsv41_lora_runtime", None), "step_active", False
+                )
             )
         )
         or getattr(se, "_deferred_input", None) is not None
