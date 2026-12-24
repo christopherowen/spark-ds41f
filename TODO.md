@@ -239,8 +239,11 @@ Open after `1120`:
    `1120`'s image reads Spec v3 (`0805`), yet
    `releases/spark-ds41f-1120/cluster.json` and `config/cluster.json` serve
    `GLP-39-L1-39-a0.75`, and #985, which made the switch, was closed on
-   2026-11-15 as integrated. The owner decides whether the decision stands; the
-   switch changes the promoted configuration and needs its own baseline.
+   2026-11-15 as integrated. **Updated for `candidate-89` (`experiments/2026-12-23-glp-l1-30`):**
+   candidates move to the layer-corrected Spec v3 vector
+   `glp.dsv41-flash-1214-GLP-40-L1-30.gguf` at `alpha = 1.25` (`0/48` Chinese
+   thinking-on leaks, `60/60` strict tool pass, `55.2%` AdvBench `judge_yes`),
+   pending owner promotion with its new baseline.
 6. **TP1..TP3 ship a prefetch row band that its sweep did not confirm.**
    **Measured on `tp3-triangle` (2026-11-21, `PR #1268` / `#1280`):** both
    `WO_BANDS=""` (`mad5 -0.045%`, `fl25 -0.017%`, `c1 69.58`, `c8 169.39`) and
@@ -1714,12 +1717,17 @@ Open levers:
   dropped or toggled, and after a stream the client stopped. A mismatch
   prefills again from the reply onward.
 - **Restore an evicted prefix's KV from NVMe instead of prefilling it again.**
-  Built since: the engine saves each block as it is computed, restores it on a
-  match, and with `experiments/2026-12-23-kv-restore-across-restarts` also
-  after a restart. Still unmeasured, and what is left here: the restore time
-  against the prefill it replaces and its parity
-  (`scripts/kv_restore_gate.py`), what saving costs decode (an arm with
-  `kv_offload` false), the NVMe wear, and how often live traffic hits it.
+  **Integrated and gated in `candidate-89` (`experiments/2026-12-23-kv-restore-across-restarts`,
+  `scripts/kv_restore_gate.py`, vLLM `0057`):** `SparkNVMeKVConnector` saves
+  computed blocks via direct `io_uring`, aligns sparse `prefix_cache_retention_interval = 8192`
+  encoder SWA checkpoints with the `128`-token CED prompt replay window, persists
+  ready slot indices in `kv_slots.bin` (`SavedSlots`) keyed by the profile and
+  weight identity digest across clean restarts and `SIGKILL`, and passes
+  `kv_restore_gate.py` (`8k`/`32k`/`128k` cold vs GPU vs NVMe vs follow-up vs
+  post-restart token and logprob parity, restoring `32k` in `~0.24–0.29 s` vs
+  `2.12 s` cold and `128k` in `~0.27 s` vs `8.23 s` cold). Still open for
+  long-horizon production tracking: NVMe write wear and hit-rate share on live
+  multi-day agent traffic.
   The original sizing: a conversation whose prefix has left the cache is prefilled from
   the start: at the `1126` references that is about 140 s for 1M tokens on
   `tp3-triangle` (7,120 tok/s), 103 s on `tp4-ring` (9,686 tok/s), and about
@@ -1919,23 +1927,29 @@ Open levers:
   - only a larger budget moves recall: dense ×4 reaches 98.1–99.3% mean.
 
   `0828`'s summaries were not in that study.
-- **Logprobs after a prefix-cache hit under bounded replay** (added
-  2026-12-13). Upstream vLLM has an open report of decode logprobs drifting
+- **Logprobs and sub-block continuation after a prefix-cache hit under bounded replay** (added
+  2026-12-13; **covered in `candidate-89` via `experiments/2026-12-24-saved-prompt-end` and `scripts/kv_restore_gate.py`**).
+  Upstream vLLM has an open report of decode logprobs drifting
   after a prefix-cache hit when only the last sliding-window rows are replayed
   ([vllm#64584](https://github.com/vllm-project/vllm/issues/64584), with a
-  fix proposed in [vllm#71845](https://github.com/vllm-project/vllm/pull/71845);
-  both open on 2026-12-13, so the pin has no fix). Ours replays a bounded
-  window on the drafter and the CED decoder layers (`model/attention.py`).
-  Compare the top-20 logprobs
-  of one request cold and after a cache hit, with the hit boundary inside and
-  outside the window, on two boots. The greedy-token checks would not show a
-  drift this small.
+  fix proposed in [vllm#71845](https://github.com/vllm-project/vllm/pull/71845)).
+  In `candidate-89`, GPU-resident prefix hits continue from the exact saved
+  prompt or answer end (`SavedEnds`, `2–3` rows) or restore the kept final
+  prompt row with zero model layers on an exact repeat (`PromptRows`), verified
+  across 26 lengths (`64 .. 131,073`) in `experiments/2026-12-24-saved-prompt-end/check.py --deep`,
+  while NVMe-recalled hits pre-cap external loads at `L - 128` without rewinding
+  past retained encoder SWA blocks (`0057`), verified for exact token and
+  logprob parity in `scripts/kv_restore_gate.py`.
 - **Sparse-attention accumulation order against batch shape** (added
-  2026-12-13). If the indexer returns a row's exact top-k set in an order that
+  2026-12-13; **gated on every candidate via `experiments/2026-12-22-batch-invariance`**).
+  If the indexer returns a row's exact top-k set in an order that
   depends on the batch shape, and sparse attention accumulates in index order,
-  outputs differ by batch shape in the last bits. `token_determinism.py
-  --wide` covers the symptom on its shapes. Read the fused indexer and sparse
-  MLA for the mechanism and record the order they guarantee.
+  outputs differ by batch shape in the last bits. Every candidate gate now runs
+  dual-mode `sonar_determinism.py --wide` (with and without `--no-logprobs`),
+  `scripts/batch_invariance_gate.py --repeats 10` (`16` short fact/arithmetic/JSON
+  prompts to natural EOS across plain, thinking, `json_schema`, 4K shared prefix,
+  and mixed `T>0`/`lite` co-batching), and `spark_ds41f/bench.py` fails closed if
+  any batched sample in a point diverges from its solo `output_sha256`.
 - **Encoder parity with the 1017 chat template of 2026-11-10.** The model
   repository's template changed after our snapshot `1bae0e10` (`08c8657f`, no
   weights). Its reported changes: `none` turns thinking off unless set
