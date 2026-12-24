@@ -1,6 +1,6 @@
 # Continue a cached prompt from its exact end
 
-**Status: incorporated into `candidate-88` (`r9c`/`r9d`) and live-verified on `tp4-ring` (`check.py --deep`, 26 lengths `64..131,073`) and `tp6-switched` (`check.py`, 24 lengths `64..32,858`) with zero mismatches.** Base: `122d3c3e202` (candidate-88 r9). Runtime logic lives in `packages/spark_ds41`, paired with vLLM seam patch `0057-Fix-warmup-sink-check-and-NVMe-offload-prefix-replay.patch`.
+**Status: incorporated into `candidate-88` (`r9c`/`r9d`) and live-verified across `tp4-ring` (`check.py --deep`, 26 lengths `64..131,073`), `tp4-switched`, `tp3-switched`, `tp6-switched`, and `tp1` (`check.py`, 24 lengths `64..32,858`) with zero mismatches.** Base: `122d3c3e202` (candidate-88 r9). Runtime logic lives in `packages/spark_ds41`, paired with vLLM seam patches `0057-Fix-warmup-sink-check-and-NVMe-offload-prefix-replay.patch` and `0058-Chunk-long-single-line-segments-in-parallel-DeepSeek.patch`.
 
 A prompt whose every token is cached still recomputes the tokens past its last whole block, up to 256 of them. That is vLLM's block rule, not a limit of the hardware: the pages of those tokens are there. In release 1221's SparkModelBench run, a 32,768-token prompt sent again reused 32,512 tokens and its first token took 0.29 s.
 
@@ -67,7 +67,14 @@ Add the time to tokenize the prompt and look it up. That part grows with the pro
   `wrong == {"repeat": 0, "near": 0, "short": 0, "next": 0, "crowd": 0}`, with `no_model_pass` TTFT `0.0398 s` (`64`), `0.0391 s` (`256`), `0.0353 s` (`8,192`), and `0.0391 s` (`32,768`), and `model_pass` TTFT `0.0687–0.0726 s`.
 - **Prompt-length scaling trace (`8K -> 131K` on `tp4-ring`):**
   - Token-ID requests (`/v1/completions`) and newline-delimited `/v1/chat/completions` (`_split_parallel_newline_chunks` active) grow by only `+15–20 ms` from `8K` to `131K` (`195.8 -> 197.7 ms` on a 256-row whole-block branch; `40.8 -> 55.9 ms` on an exact repeat).
-  - Single-line text exceeding `64 KiB` without `\n` bypasses `_split_parallel_newline_chunks` in `vllm/tokenizers/deepseek_v41.py`, falling back to single-threaded Rust BPE on a `_BoundedPieceCache` miss (`+203–205 ms` at `131K`, amplified by round-robin dispatch across `renderer_num_workers = 8`).
+  - Single-line text exceeding `64 KiB` without `\n` bypassed `_split_parallel_newline_chunks` in `vllm/tokenizers/deepseek_v41.py`, falling back to single-threaded Rust BPE on a `_BoundedPieceCache` miss (`+203–205 ms` at `131K`, amplified by round-robin dispatch across `renderer_num_workers = 8`).
+  - Added `0058-Chunk-long-single-line-segments-in-parallel-DeepSeek.patch` (`_split_long_segment_on_whitespace_boundaries`, exact bit-identical merge check across regex piece boundaries). Re-measured on `tp4-ring` (`r9d`):
+    - `single_line` (`7,907` -> `130,007` tokens): suffix edit `155.6 -> 166.1 ms` (`+10.5 ms`); exact repeat `52.3 -> 60.3 ms` (`+8.0 ms`).
+    - `minified_json` (`7,408` -> `128,508` tokens): suffix edit `98.9 -> 96.9 ms` (`-2.0 ms`); exact repeat `53.5 -> 51.0 ms` (`-2.5 ms`).
+- **Additional `r9d` multi-shape `check.py` (24 lengths `64 .. 32,858`) verification:**
+  - `tp4-switched` (`spark-0009..0012`): `24/24` PASS (`wrong == 0` across all 5 categories).
+  - `tp3-switched` (`spark-0009..0011`, `4 KiB` pages): `24/24` PASS (`wrong == 0`), `no_model_pass` TTFT `58.5 / 56.3 / 56.1 / 55.9 ms` (`54x` faster than `3.02 s` cold at `32K`).
+  - `tp1` (`spark-0016`, `4 KiB` pages, `1.5 GiB` KV): `24/24` PASS (`wrong == 0`), `no_model_pass` TTFT `169.9 / 158.4 / 149.3 / 160.2 ms` (`72x` faster than `11.55 s` cold at `32K`).
 
 ## To queue
 

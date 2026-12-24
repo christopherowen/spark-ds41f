@@ -1,7 +1,7 @@
 # Stop verifying a doomed draft half way through the model
 
-**Status: written, not built, not run on a GPU.** Host tests pass, and the three new kernels compile for `sm_121a`.
-Base commit: `6a9c03fa18e` (candidate-88 `r7`). The control is the same image with the cut off, which runs what `r7` runs.
+**Status: built and evaluated on `tp4-ring` (`dgx1..dgx4`, `spark-ds41f:exp-candidate-88-performance-r9d` at commit `827c15da728`); negative screen at Step 3 (`over_start: 0.0`, `passed: false`).** Host unit tests (`tests/test_mid_cut.py`, 11/11) and GPU kernel parity tests (`packages/spark_ds41/tests/kernels/test_mid_cut.py`) pass. Stopped cleanly per Step 3 below and left `mid_cut` unconfigured (`None`, zero kernel launches) across all candidate profiles.
+Base commit: `6a9c03fa18e` (candidate-88 `r7`), evaluated on consolidated `r9d` (`827c15da728`, including `draft-controls-r2`).
 
 The drafter is not trained or changed.
 
@@ -130,3 +130,24 @@ It uses the control's image, so it can run first. The last one-stream trace is f
 | 512 MiB memory blocks | No code. `doctor` reports it, only a reboot restores it, and the recorded loss is at most 0.6%. |
 
 If the cut works, a verified row costs less, so the starting cutoff should be priced again and may admit more drafts.
+
+## Measured result (`tp4-ring`, `r9d`, 2026-12-24)
+
+1. **Step 2 (`record-tp4` on `dgx1..dgx4`, image `spark-ds41f:exp-candidate-88-performance-r9d`):**
+   - Booted `tp4-ring` with `VLLM_DS41_MID_CUT_RECORD=/cache/mid-cut` and `VLLM_DS41_MID_CUT_RECORD_STEPS=12000`.
+   - Ran `192` single-stream prompts (`-c 1`, `max_tokens=192`, `temperature=0`); `text_sha256: 79292844f040a2dcbeee0a3975e9985af7b392b8eeed3ed30e5203e7e604337a`.
+   - Rank 0 (`dgx1`) recorded the full `12,000` decode steps (`24,306` labelled draft rows across layers `12, 16, 19, 24`).
+2. **Step 3 (`mid_cut_probe.py`, engine stopped, CPU only):**
+   - Command:
+     ```sh
+     docker run --rm --network none --memory 60g -e CUDA_VISIBLE_DEVICES= \
+       -v "$PWD/cache:/cache" -v "$HOME/.cache/huggingface/hub:/hub:ro" \
+       -v "$PWD/experiments/2026-12-23-single-stream-unlocks:/s:ro" \
+       --entrypoint python3 spark-ds41f:exp-candidate-88-performance-r9d /s/mid_cut_probe.py /cache/mid-cut \
+       --checkpoint /hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/8108c1f477ea07125394e8be834696f6f9b13cfe \
+       --out /cache/mid-cut/probe.safetensors
+     ```
+   - With `draft-controls-r2` active, the starting drafter-confidence cutoff already reaches held-out `AUC = 0.8464` (`accepted_per_step = 2.517`, `verified_per_step = 3.025`).
+   - Linear probes at layers `12`, `16`, `19`, and `24` reached at most `AUC = 0.8546` (`layer 24`, `+0.0082` AUC), yielding **`over_start = 0.0`** (`0.0%` throughput gain over the best starting cutoff after accounting for half-model row cost) and **`passed: false`**.
+3. **Conclusion:**
+   - Stopped at Step 3 as specified (`< +1%`), removed temporary `cache/mid-cut` shards on `dgx1..dgx4`, and left `mid_cut` disabled (`None`) in all candidate and serving profiles so zero extra probe parameters are loaded and zero mid-layer kernels launch.

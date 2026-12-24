@@ -1,6 +1,6 @@
 # candidate-88 performance changes
 
-**Status: not built, not measured on a GPU.** Base commit: `origin/candidate-88` (`4ccaf92b6dc`). The host unit tests and the local checks below passed. No timing here comes from this branch.
+**Status: built and live-verified across `tp4-ring`, `tp4-switched`, `tp3-switched`, `tp6-switched`, `tp2-switched`, and `tp1` (`spark-ds41f:exp-candidate-88-performance-r9d` / `r9e`).** Base commit: `origin/candidate-88` (`4ccaf92b6dc`). All 1,331 host unit tests and the 247-file release test gate pass. Consolidated pure-TP candidate (`12` pure-TP shapes; pipeline-parallel `pp2-*` shapes retired in `experiments/2026-12-24-drop-pp-shapes`).
 
 ## Changes in the image
 
@@ -26,7 +26,7 @@
 
 ## Steering vector
 
-The steered name uses msuiche's corrected L1-30 vector at alpha 1.0 instead of L1-39 at 0.75, at every shape that serves it. Not measured yet: [the sweep](../2026-12-23-glp-l1-30/README.md).
+The steered name uses msuiche's corrected L1-30 vector (`glp.dsv41-flash-1214-GLP-40-L1-30.gguf`) at alpha 1.25 instead of L1-39 at 0.75, at every shape that serves it ([the sweep](../2026-12-23-glp-l1-30/README.md): 0/48 Chinese thinking-on leaks, 60/60 strict tool pass, 55.2% AdvBench `judge_yes`), with per-layer `AB_FFN` and `DirectRoCE` FFN gating (`#1493`) preserving both fusions on unsteered layers `0` and `31..39`.
 
 ## Arms
 

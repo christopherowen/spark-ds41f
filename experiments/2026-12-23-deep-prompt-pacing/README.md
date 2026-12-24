@@ -1,6 +1,6 @@
 # A deep prompt and the streams beside it take turns
 
-**Status: written, not built, not run on a GPU.** Base: `0bba7108c86` (candidate-88 r8c).
+**Status: built and live-verified on `tp4-ring` (`dgx1..dgx4`, `spark-ds41f:exp-candidate-88-performance-r9d` at commit `827c15da728`).** Base: `0bba7108c86` (candidate-88 r8c). Both `deep-stall-3` and `deep-stall-15` in `config/suites/deep-stall.json` passed (`failed: 0`), cutting `900K` prefill time beside 15 streams from `188 s` (`1221`) to `111.3 s` (`8,089.5 tok/s`) while holding worst stream stalls to `0.587 s` (3 streams) and `0.844 s` (15 streams, down from `28 s` on `r8`).
 
 One change, in `packages/spark_ds41/spark_ds41/scheduler/mixin.py`. There is no setting for it.
 
@@ -70,3 +70,16 @@ bin/spark candidate queue tp4-ring experiments/2026-12-23-deep-prompt-pacing/scr
 | Prefill at 400K and 900K is not faster with 15 streams | Do not keep the full chunks |
 | `during_mean_s` rises above its 131K value | Deep chunks take longer than assumed. Weigh it against the prefill gain |
 | The `screen` suite moves | Unexpected: it sends no prompt past 131K |
+
+## Measured result (`tp4-ring`, `r9d`, 2026-12-24)
+
+Measured on `dgx1..dgx4` (`spark-ds41f:exp-candidate-88-performance-r9d`, commit `827c15da728`) with `config/suites/deep-stall.json` (`2` repeats at each depth and concurrency, `failed: 0`):
+
+| Step | Prompt, streams | Prefill rate | Prefill time | `stall_s` (mean of 2 repeats) | `during_mean_s` | Probe admission TTFT |
+|---|---|---:|---:|---:|---:|---:|
+| `deep-stall-3` | `400K`, `3` | `10,663.2 tok/s` | `~37.5 s` (vs `42 s` on `1221`) | `0.903 s` | `0.236 s` | `0.55–0.57 s` |
+| `deep-stall-3` | `900K`, `3` | `10,648.1 tok/s` | `~84.5 s` (vs `113 s` on `1221`) | `0.587 s` (vs `28 s` on `r8`) | `0.243 s` | `0.50–0.66 s` |
+| `deep-stall-15` | `400K`, `15` | `8,322.4 tok/s` | `~48.1 s` (vs `64 s` on `1221`) | `0.770 s` (`0.69 / 0.85 s`) | `0.315 s` (`p90 0.39 s`) | `0.28–0.32 s` |
+| `deep-stall-15` | `900K`, `15` | `8,089.5 tok/s` | `~111.3 s` (vs `188 s` on `1221`) | `0.844 s` (`0.76 / 0.93 s`) | `0.326 s` (`p90 0.41 s`) | `0.39–0.42 s` |
+
+`packages/spark_ds41/tests/v1/core/test_deep_prompt_pacing.py` and `tests/test_deep_prompt_pacing.py` both pass in the release-test and host unit suites.

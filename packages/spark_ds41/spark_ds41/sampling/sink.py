@@ -93,6 +93,14 @@ class SinkConfig:
     @classmethod
     def for_model(cls, vllm_config: VllmConfig) -> SinkConfig | None:
         """The served model's calibrated values, or None for a model without any."""
+        model = getattr(vllm_config.model_config, "model", None)
+        if model in (
+            "gpt2",
+            "openai-community/gpt2",
+            "facebook/opt-125m",
+            "Qwen/Qwen3-0.6B",
+        ):
+            return None
         return SINK_CONFIGS.get(vllm_config.model_config.architecture)
 
     @property

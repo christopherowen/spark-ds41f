@@ -4,6 +4,7 @@ whether it is worth a boot."""
 
 import ast
 import importlib.util
+import sys
 import types
 import unittest
 from collections.abc import Mapping
@@ -29,6 +30,20 @@ def load(path: Path, names: set[str], **space) -> types.SimpleNamespace:
             missing.difference_update(targets)
     assert not missing, f"not found in {path.name}: {missing}"
     future = ast.parse("from __future__ import annotations").body
+    mod_name = space.get("__name__")
+    restore = sys.modules.get(mod_name) if isinstance(mod_name, str) else None
+    if isinstance(mod_name, str) and mod_name not in sys.modules:
+        mod = types.ModuleType(mod_name)
+        mod.__dict__.update(space)
+        sys.modules[mod_name] = mod
+        try:
+            exec(compile(ast.Module(body=future + body, type_ignores=[]), str(path), "exec"), mod.__dict__)
+            return types.SimpleNamespace(**{name: mod.__dict__[name] for name in names})
+        finally:
+            if restore is None:
+                sys.modules.pop(mod_name, None)
+            else:
+                sys.modules[mod_name] = restore
     exec(compile(ast.Module(body=future + body, type_ignores=[]), str(path), "exec"), space)
     return types.SimpleNamespace(**{name: space[name] for name in names})
 

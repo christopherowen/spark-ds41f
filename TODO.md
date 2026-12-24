@@ -520,11 +520,16 @@ evictions, or large new tool outputs.
   32K–64K mixed-decode ITL stalls by 23–27% while keeping pure 131K prefill
   throughput neutral (`experiments/2026-11-06-deep-context-scheduler`).
 - **Prompts deeper than 262K beside streams**
-  (`experiments/2026-12-23-deep-prompt-pacing`, written, not run). `0751`'s smaller
-  deep chunks slow a prompt that already pauses between layers, and with candidate-88
-  r8's `0051` they can stop the streams past 512K until the prefill ends. The branch
-  keeps full chunks where they can pause. The new `deep-stall` suite measures it; the
-  others stop at 131K.
+  (`experiments/2026-12-23-deep-prompt-pacing`, **integrated and verified in
+  `candidate-89` `r9d`**). `0751`'s smaller deep chunks slowed a prompt that
+  already pauses between layers, and with candidate-88 r8's `0051` could stop
+  the streams past 512K until the prefill ended. Full chunks are now kept on
+  pure-TP shapes where layer segments pause, and any chunk ends the long
+  prompt's turn; on `tp4-ring` (`config/suites/deep-stall.json`), `900K` beside
+  3 and 15 streams prefilled at `10,648` and `8,089 tok/s` (`~84.5 s` and
+  `~111.3 s`, vs `113 s` and `188 s` on `1221`) with `stall_s = 0.587 s` and
+  `0.844 s` (`during_mean_s = 0.243 s` and `0.326 s`, probe admission
+  `0.39–0.66 s`).
 - **Idle streams during long cold prefills.** A 1M cold prefill takes ~3 minutes
   and sends nothing before its first token. Check whether clients or gateways
   cut idle streams during 1M prefills; if so, send SSE keep-alives.
@@ -792,9 +797,13 @@ committed token, step time and serving tok/s alongside the kernel timings.
     rows from routed MoE at mid-network (Layer 16/20) while masking pruned rows
     as rejected in `rejection_sampler` cuts half of those wasted routed-expert
     DRAM reads while keeping all accepted target tokens 100% bit-exact.
-    Written, not run:
-    [`experiments/2026-12-23-single-stream-unlocks`](experiments/2026-12-23-single-stream-unlocks/README.md).
-    Its offline fit decides first whether the middle of the model can tell.
+    **Measured negative on `tp4-ring` (`candidate-89` `r9d`,
+    [`experiments/2026-12-23-single-stream-unlocks`](experiments/2026-12-23-single-stream-unlocks/README.md)):**
+    recorded `12,000` single-stream steps (`24,306` labelled draft rows across
+    `192` prompts); with `draft-controls-r2` active, the starting drafter
+    confidence cutoff already reaches held-out `AUC = 0.8464`, and linear probes
+    at layers `12, 16, 19, 24` reach at most `AUC = 0.8546` (`over_start = 0.0`,
+    `passed: false`), so `mid_cut` stays unconfigured (`0` kernel launches).
 14. **Engram row-cache capacity on live traffic.** Each disk Engram reader
     (layers 1 and 14) keeps a 65,536-row 4-way row cache (17.3 MiB);
     `SPARK_DS41F_ENGRAM_ROW_CACHE_ROWS` resizes it without a rebuild. The size
