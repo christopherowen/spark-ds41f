@@ -296,11 +296,12 @@ def test_startup_to_serving_lifecycle_torch_threads_and_helpers(
     assert calls[506] == {15}
     assert calls[507] == {0, 1, 2, 3, 4}
 
-    # Spawned TileLang compiler worker widens back to compile_cpus.
+    # Spawned TileLang compiler worker widens back to compile_cpus, and to the slow
+    # cores no compiling engine needs.
     calls.clear()
     widened = cpu_affinity.widen_compile_process_affinity(sysfs_root=sysfs)
-    assert widened == (5, 6, 7, 8, 9, 15, 16, 18)
-    assert calls[0] == {5, 6, 7, 8, 9, 15, 16, 18}
+    assert widened == (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 18)
+    assert calls[0] == set(widened)
 
     # Phase 4: steady-state serving locks main_tid to {18}, torch threads to 1,
     # OMP_NUM_THREADS to "1", and OMP_WAIT_POLICY to "PASSIVE".

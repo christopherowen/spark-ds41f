@@ -192,6 +192,74 @@ def test_greedy_rejection_matches_rejection_sample(ranks, block_verification):
         assert torch.equal(greedy[r, :n], stock[r, :n]), r
 
 
+def test_warmups_declare_only_the_dtypes_the_runner_launches():
+    """Each verification kernel is declared for the batch's int32 drafts and the
+    runner's int64 row mapping alone, which is a subset of the default."""
+    from vllm.model_executor.warmup.jit_warmup import JitWarmupRegistry
+    from vllm.v1.worker.gpu.input_batch import InputBuffers
+
+    from spark_ds41.sampling import lite_greedy
+    from spark_ds41.sampling import tilelang_sampling as tls
+    from spark_ds41.sampling.greedy_verification import (
+        register_coupled_verification_warmups,
+        register_greedy_verification_warmups,
+    )
+    from spark_ds41.tilelang import prepare
+
+    drafts = InputBuffers(2, 8, torch.device("cpu")).input_ids.dtype
+    assert drafts == torch.int32
+
+    def declared(**dtypes):
+        draft_only = {k: v for k, v in dtypes.items() if k == "draft_dtypes"}
+        registry = JitWarmupRegistry(None)
+        with registry.activate():
+            register_greedy_verification_warmups(
+                logits_dtype=torch.bfloat16,
+                logits_stride=32320,
+                vocab=32320,
+                vocab_start=0,
+                tp_size=4,
+                num_speculative_steps=7,
+                step_widths=(5, 7),
+                num_alternates=3,
+                **draft_only,
+            )
+            register_coupled_verification_warmups(
+                logits_dtype=torch.bfloat16,
+                tp_size=4,
+                num_speculative_steps=7,
+                step_widths=(5, 7),
+                top_ks=(1, 4),
+                **dtypes,
+            )
+            lite_greedy.declare_lite_greedy_kernels(
+                step_widths=(5, 7), tp_size=4, k=4, num_alternates=3, **dtypes
+            )
+        return {
+            (id(f), args, tuple(sorted(kwargs.items())))
+            for f, args, kwargs in prepare.declared_calls(registry)
+        }
+
+    launched = declared(draft_dtypes=(drafts,), idx_dtypes=(tls.RUNNER_IDX_DTYPE,))
+    default = declared()
+    assert launched < default
+
+    def count(calls, kernel):
+        return sum(f == id(kernel) for f, _, _ in calls)
+
+    lite = lite_greedy.lite_greedy_rejection_kernel
+    assert (count(default, lite), count(launched, lite)) == (32, 8)
+    for kernel in (
+        tls.greedy_rejection_kernel,
+        tls.greedy_rejection_fused_kernel,
+        tls.coupled_shard_pair_and_topk_kernel,
+    ):
+        assert count(launched, kernel) * 2 == count(default, kernel) > 0
+    for f, args, _ in launched:
+        if f == id(lite):
+            assert (args[1], args[4]) == ("int32", "int64")
+
+
 @pytest.mark.parametrize("tp_size", [1, 3, 4])
 def test_greedy_verification_declares_its_one_launch(monkeypatch, tp_size):
     """The runner's declaration covers the fused selection and verification for

@@ -1979,6 +1979,13 @@ class SparkModelRunnerMixin:
                     else (self.rejection_sampler.num_speculative_steps,)
                 )
             )
+            # The dtypes verification launches with: the drafts are the batch's input
+            # IDs (not the request state's copy of them), and the rows' mapping is
+            # the runner's.
+            from spark_ds41.sampling.tilelang_sampling import RUNNER_IDX_DTYPE
+
+            draft_dtypes = (self.input_buffers.input_ids.dtype,)
+            idx_dtypes = (RUNNER_IDX_DTYPE,)
             register_greedy_verification_warmups(
                 logits_dtype=(processor.head_dtype or head.weight.dtype),
                 logits_stride=head.num_embeddings_per_partition,
@@ -1988,6 +1995,7 @@ class SparkModelRunnerMixin:
                 num_speculative_steps=self.rejection_sampler.num_speculative_steps,
                 step_widths=greedy_step_widths,
                 num_alternates=greedy_num_alts,
+                draft_dtypes=draft_dtypes,
             )
             from spark_ds41.lite import get_lite_config
 
@@ -2011,6 +2019,8 @@ class SparkModelRunnerMixin:
                     tp_size=get_tensor_model_parallel_world_size(),
                     k=lite_top_k,
                     num_alternates=greedy_num_alts,
+                    draft_dtypes=draft_dtypes,
+                    idx_dtypes=idx_dtypes,
                 )
             if self._coupled_verification_available():
                 coupled_top_ks: list[int] = [1]
@@ -2031,6 +2041,8 @@ class SparkModelRunnerMixin:
                     num_speculative_steps=self.rejection_sampler.num_speculative_steps,
                     step_widths=greedy_step_widths,
                     top_ks=tuple(dict.fromkeys(coupled_top_ks)),
+                    draft_dtypes=draft_dtypes,
+                    idx_dtypes=idx_dtypes,
                 )
         if (
             self.rejection_sampler is not None

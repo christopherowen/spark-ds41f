@@ -20,10 +20,11 @@ processing transforms weights only.
 
 from __future__ import annotations
 
+import contextlib
 import threading
 import weakref
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, is_dataclass
 from typing import Any
 
 from vllm.model_executor.warmup.jit_warmup import JitWarmupRegistry, VllmJitKernel
@@ -227,6 +228,7 @@ def declared_calls(registry: JitWarmupRegistry) -> list[TileLangCall]:
 
 _COMPILE_RESERVE_GIB = 8.0
 _COMPILE_MEM_PER_WORKER_GIB = 3.0
+_PROCESS_COMPILE_MEM_PER_WORKER_GIB = 1.5
 _TIGHT_MEMORY_GIB = 24.0
 _FAST_LOAD_TIGHT_GIB = 12.0
 
@@ -286,17 +288,74 @@ def compile_workers(
         base_limit = max(1, min(os.cpu_count() or 8, 12))
 
     avail = available_memory_gib(meminfo_path) if available_gib is None else available_gib
-    if avail is None:
-        return base_limit
+    return _memory_capped_workers(base_limit, avail, _COMPILE_MEM_PER_WORKER_GIB)
 
+
+def _memory_capped_workers(
+    limit: int, avail_gib: float | None, default_per_worker_gib: float
+) -> int:
+    """``limit``, or as many workers as ``avail_gib`` holds above the reserve."""
+    if avail_gib is None:
+        return limit
     reserve_gib = _env_float("TILELANG_COMPILE_RESERVE_GIB", _COMPILE_RESERVE_GIB)
     per_worker_gib = max(
-        0.5, _env_float("TILELANG_COMPILE_MEM_PER_WORKER_GIB", _COMPILE_MEM_PER_WORKER_GIB)
+        0.5, _env_float("TILELANG_COMPILE_MEM_PER_WORKER_GIB", default_per_worker_gib)
     )
-    if avail <= reserve_gib:
+    if avail_gib <= reserve_gib:
         return 1
-    mem_limit = max(1, int((avail - reserve_gib) // per_worker_gib))
-    return max(1, min(base_limit, mem_limit))
+    return max(1, min(limit, int((avail_gib - reserve_gib) // per_worker_gib)))
+
+
+def _compile_cpu_count() -> int:
+    """Cores a compile process may run on (``widen_compile_process_affinity``)."""
+    import os
+
+    with contextlib.suppress(Exception):
+        from spark_ds41.worker import cpu_affinity
+
+        cpus = cpu_affinity.compile_process_cpus(cpu_affinity.partition_cpu_affinity())
+        if cpus:
+            return len(cpus)
+    return os.cpu_count() or 8
+
+
+def _process_compile_workers(
+    *,
+    available_gib: float | None = None,
+    meminfo_path: str | Any = "/proc/meminfo",
+) -> int:
+    """Compile processes for ``_prepare_misses_in_processes``: one for each core they
+    may run on. More than that are no faster and only take memory
+    (experiments/2026-12-24-candidate-90).
+
+    ``MAX_JOBS`` does not apply: it sizes extension builds, whose jobs are far larger
+    than one kernel's, and the recipe's 2 left a cold boot compiling on two cores.
+    ``TILELANG_COMPILE_WORKERS`` still sets the limit, and free memory always caps it.
+    """
+    import os
+
+    limit = _compile_cpu_count()
+    explicit = os.environ.get("TILELANG_COMPILE_WORKERS", "").strip()
+    if explicit:
+        with contextlib.suppress(ValueError):
+            limit = int(explicit)
+    avail = available_memory_gib(meminfo_path) if available_gib is None else available_gib
+    return _memory_capped_workers(
+        max(1, limit), avail, _PROCESS_COMPILE_MEM_PER_WORKER_GIB
+    )
+
+
+def _private_memory_gib(pids: Iterable[int], proc: str | Any = "/proc") -> float:
+    """Resident memory the processes ``pids`` share with no other, in GiB."""
+    import os
+    from pathlib import Path
+
+    pages = 0
+    for pid in pids:
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            fields = (Path(proc) / str(pid) / "statm").read_text().split()
+            pages += int(fields[1]) - int(fields[2])
+    return pages * os.sysconf("SC_PAGE_SIZE") / 2**30
 
 
 def _fast_load_workers(
@@ -315,42 +374,9 @@ def _fast_load_workers(
     return max(1, min(count, cpus, cap))
 
 
-@dataclass(frozen=True)
-class _RebuildKernelSource:
-    """Rebuild PrimFuncs that carry custom TVM dtypes (such as unpacked FP4) in
-    the spawned compile worker so TVM pickle/JSON round-trip cannot clobber
-    their bitwidth (#1395)."""
-
-    module: str
-    attr: str
-    args: tuple[Any, ...]
-    kwargs: dict[str, Any]
-    digest: bytes
-
-    @staticmethod
-    def fingerprint_script(script: str) -> bytes:
-        # Match the TIR input to TileLang's disk cache key.
-        from hashlib import sha256
-
-        return sha256(script.encode()).digest()
-
-    @classmethod
-    def fingerprint(cls, func: Any) -> bytes:
-        return cls.fingerprint_script(func.script(show_meta=True))
-
-    def rebuild(self, target: Any) -> Any:
-        from copy import copy
-        import importlib
-
-        mod = importlib.import_module(self.module)
-        impl = copy(getattr(mod, self.attr))
-        impl.target = target
-        func = impl.get_tir(*self.args, **self.kwargs)
-        if self.fingerprint(func) != self.digest:
-            raise RuntimeError(
-                f"{self.module}.{self.attr} TIR changed in the compile worker"
-            )
-        return func
+def _jit_function(value: Any) -> Any:
+    """``value``, or the ``tilelang.jit`` function a ``functools`` cache wraps."""
+    return value.__wrapped__ if hasattr(value, "cache_info") else value
 
 
 def _resolve_jit_import(impl: Any) -> tuple[str, str] | None:
@@ -369,99 +395,259 @@ def _resolve_jit_import(impl: Any) -> tuple[str, str] | None:
             mod = importlib.import_module(mod_name)
         except Exception:
             return None
-    if getattr(mod, attr_name, None) is impl:
+    if _jit_function(getattr(mod, attr_name, None)) is impl:
         return (mod_name, attr_name)
     for name, value in vars(mod).items():
-        if value is impl:
+        if _jit_function(value) is impl:
             return (mod_name, name)
     return None
 
 
-def _process_task(task: Any, call: TileLangCall) -> Any:
-    # Keep the parent's original PrimFunc for load_published_entry. Rebuild any
-    # PrimFunc containing TVM custom[...] dtypes (e.g. float4_e2m1_unpacked) in
-    # the spawned worker because TVM pickle drops custom dtype bitwidths (#1395).
-    script_fn = getattr(task.func, "script", None)
-    if not callable(script_fn):
-        return task
-    script = script_fn(show_meta=True)
-    if "custom[" not in script:
-        return task
+def _is_plain(value: Any) -> bool:
+    """Whether ``value`` reaches another process unchanged. TVM objects do not: their
+    pickle drops custom dtypes' bitwidths (#1395). A dtype by itself is a string."""
+    if value is None or isinstance(value, (bool, int, float, str, bytes)):
+        return True
+    if isinstance(value, (tuple, list)):
+        return all(map(_is_plain, value))
+    if isinstance(value, dict):
+        return all(_is_plain(k) and _is_plain(v) for k, v in value.items())
+    if is_dataclass(value) and not isinstance(value, type):
+        return all(_is_plain(getattr(value, field.name)) for field in fields(value))
+    return False
+
+
+@dataclass(frozen=True)
+class _CompileJob:
+    """A declared call as a compile process makes it: the function by name, and what
+    this process resolved its target to."""
+
+    module: str
+    attr: str
+    args: tuple[Any, ...]
+    kwargs: dict[str, Any]
+    target: str
+    target_host: str | None
+    execution_backend: str
+    cache_dir: str
+    additional_config: dict[str, Any]
+
+
+def _compile_job(call: TileLangCall, cache_dir: str) -> _CompileJob | None:
+    """``call`` for a compile process, or ``None`` if only this process can trace it."""
+    from tilelang.cache import _resolve_cache_dispatch
+
+    from spark_ds41.cluster_features import get_additional_config
+
     impl, args, kwargs = call
-    ref = _resolve_jit_import(impl)
-    if ref is None:
-        return task
-    kw = dict(kwargs)
-    kw.update(kw.pop("__tune_params", {}))
-    source = _RebuildKernelSource(
-        module=ref[0],
-        attr=ref[1],
-        args=args,
-        kwargs=kw,
-        digest=_RebuildKernelSource.fingerprint_script(script),
+    name = _resolve_jit_import(impl)
+    if name is None or not _is_plain(args) or not _is_plain(kwargs):
+        return None
+    impl.initialize_jit_mode(*args, **kwargs)
+    if not impl.is_lazy_mode():
+        return None
+    cache, context, _ = _resolve_cache_dispatch(
+        impl.target, impl.target_host, impl.execution_backend, False
     )
-    return replace(task, func=source)
+    if not getattr(cache, "supports_disk_cache", False):
+        return None
+    host = context.target_host
+    return _CompileJob(
+        *name,
+        args,
+        kwargs,
+        target=str(context.target),
+        target_host=None if host is None else str(host),
+        execution_backend=context.execution_backend.name,
+        cache_dir=cache_dir,
+        additional_config=get_additional_config(),
+    )
 
 
-def _prepare_compile_in_process(item: tuple[Any, Any]) -> str:
-    """Top-level worker entry point for single-pool ``spawn`` compilation (#3903)."""
-    import contextlib
-
+def _compile_in_process(job: _CompileJob) -> tuple[str, bool]:
+    """Entry point of a compile process: trace ``job``'s call, compile it and publish it
+    to the disk cache. Returns its cache key, and whether the kernel returns outputs."""
     with contextlib.suppress(Exception):
         from spark_ds41.worker.cpu_affinity import widen_compile_process_affinity
 
         widen_compile_process_affinity()
-    from tilelang.jit import _compile_in_process
+    import importlib
+    import traceback
+    from copy import copy
 
-    config, task = item
-    if isinstance(task.func, _RebuildKernelSource):
-        task = replace(task, func=task.func.rebuild(config.target))
-    return _compile_in_process(config, task)
+    try:
+        from tilelang import env as tl_env
+        from tilelang.cache import _resolve_cache_dispatch
+        from tilelang.jit import _merge_func_compile_args
+        from tilelang.transform.pass_config import normalize_pass_configs
+
+        from spark_ds41 import cluster_features
+
+        tl_env.TILELANG_CACHE_DIR = job.cache_dir
+        cluster_features._ACTIVE_ADDITIONAL_CONFIG = job.additional_config
+        impl = copy(_jit_function(getattr(importlib.import_module(job.module), job.attr)))
+        impl.target = job.target
+        impl.mode = "lazy"
+        func = impl.get_tir(*job.args, **job.kwargs)
+        out_idx, pass_configs, compile_flags = _merge_func_compile_args(
+            func, impl.out_idx, impl.pass_configs, impl.compile_flags
+        )
+        cache, context, verbose = _resolve_cache_dispatch(
+            job.target, job.target_host, job.execution_backend, impl.verbose
+        )
+        options = dict(
+            out_idx=out_idx,
+            backend_context=context,
+            pass_configs=normalize_pass_configs(pass_configs),
+            compile_flags=compile_flags,
+            verbose=verbose,
+        )
+        key, kernel = cache.lookup(func=func, **options)
+        if kernel is None:
+            cache.compile_to_disk(func, key=key, **options)
+        return key, out_idx is not None
+    except Exception as exc:
+        # TVM exceptions can hold FFI objects, which do not pickle.
+        raise RuntimeError(
+            f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
+        ) from None
+
+
+def _load_by_key(impl: Any, cache_key: str, callee_alloc: bool = False) -> Any:
+    """The kernel ``cache_key`` names, from memory or the disk cache, without tracing the
+    call it was compiled for; ``None`` if no root has it. Only for a kernel that writes in
+    place or allocates its own outputs: others need their traced function."""
+    import tilelang.cache as tl_cache
+    from tilelang import env as tl_env
+    from tilelang import tvm
+    from tilelang.cache.kernel_cache import normalize_pass_configs
+
+    cache, context, *_ = tl_cache._resolve_cache_dispatch(
+        impl.target if impl.target is not None else tl_env.get_default_target(),
+        impl.target_host,
+        impl.execution_backend
+        if impl.execution_backend is not None
+        else tl_env.get_default_execution_backend(),
+        False,
+    )
+    with cache._lock:
+        kernel = cache._memory_cache.get(cache_key)
+    if kernel is not None:
+        return kernel
+    stub = tvm.tirx.PrimFunc([], tvm.tirx.Evaluate(0)).with_attr("global_symbol", "main")
+    if callee_alloc:
+        stub = stub.with_attr("tl.callee_allocated_outputs", 1)
+    kernel = cache._load_kernel_from_disk(
+        cache_key,
+        context,
+        impl.out_idx,
+        normalize_pass_configs(impl.pass_configs),
+        impl.compile_flags,
+        stub,
+        False,
+    )
+    if kernel is None:
+        return None
+    with cache._lock:
+        return cache._memory_cache.setdefault(cache_key, kernel)
 
 
 # Fewer missing kernels than this compile in threads: a process pool costs more to start.
 _PROCESS_PREPARE_MISSES = 4
+# Free memory is read again, and the pool resized to it, every so many kernels.
+_POOL_CHECK_KERNELS = 16
 
 
 def _prepare_misses_in_processes(
     miss_calls: list[TileLangCall],
-    workers: int,
     progress: Callable[[int, int], None] | None,
 ) -> list[Any] | None:
-    """Compile all cold-cache misses across all option groups in one shared
-    ``spawn`` process pool (TileLang #3903), isolating TVM/LLVM/glibc compiler
-    heaps from the long-lived serving worker on unified-memory GPUs.
+    """Trace and compile the calls no cache holds in one ``spawn`` process pool.
 
-    Returns the list of compiled ``JITKernel`` objects aligned with
-    ``miss_calls``, or ``None`` if process compilation is unavailable so the
-    caller can fall back to threaded ``tilelang.prepare()``.
+    Tracing a kernel takes this process about half a second and holds its interpreter,
+    so the pool's processes trace what they compile and this one only loads the results.
+    That also keeps TVM's, LLVM's and glibc's compiler heaps out of the worker that will
+    serve, on GPUs that share its memory.
+
+    Returns the ``JITKernel`` of each call, or ``None`` if a call cannot be made by
+    another process, so the caller falls back to threads.
     """
     import concurrent.futures
-    import inspect
     import multiprocessing
     import os
     from tilelang import env as tl_env
-    from tilelang.cache import _resolve_cache_dispatch
-    from tilelang.jit import (
-        _ProcessCompileConfig,
-        _ProcessCompileTask,
-        _merge_func_compile_args,
-    )
-    from tilelang.transform.pass_config import normalize_pass_configs
     from vllm.logger import init_logger
+
+    from spark_ds41.worker.mem_utils import reclaim_uma_memory
 
     if not tl_env.is_cache_enabled():
         return None
     logger = init_logger(__name__)
     cache_dir = os.pathsep.join(tl_env.get_cache_read_dirs())
+    calls = []
+    for impl, args, kwargs in miss_calls:
+        kwargs = dict(kwargs)
+        kwargs.update(kwargs.pop("__tune_params", {}))
+        calls.append((impl, args, kwargs))
+    jobs = [_compile_job(call, cache_dir) for call in calls]
+    if None in jobs:
+        return None
 
-    total = len(miss_calls)
+    total = len(jobs)
     results: list[Any] = [None] * total
     done = 0
-    supports_max_tasks = (
-        "max_tasks_per_child"
-        in inspect.signature(concurrent.futures.ProcessPoolExecutor.__init__).parameters
-    )
+    pool: Any = None
+    pool_workers = 0
+    running: dict[Any, int] = {}
+    left = iter(range(total))
+
+    def workers() -> tuple[int, bool]:
+        """Processes that free memory allows, counting what the pool already holds."""
+
+        def available() -> float | None:
+            free = available_memory_gib()
+            if free is None:
+                return None
+            pids = list(getattr(pool, "_processes", None) or ())
+            return free + _private_memory_gib(pids)
+
+        free = available()
+        tight = free is not None and free < _TIGHT_MEMORY_GIB
+        if tight:
+            reclaim_uma_memory(synchronize=False)
+            free = available()
+        return _process_compile_workers(available_gib=free), tight
+
+    def finish(futures: Iterable[Any]) -> None:
+        nonlocal done
+        for future in futures:
+            index = running.pop(future)
+            impl, args, kwargs = calls[index]
+            try:
+                key, has_outputs = future.result()
+                if has_outputs:
+                    # Its loader needs the traced function; the disk cache has the rest.
+                    kernel = impl.compile(*args, **kwargs)
+                else:
+                    kernel = _load_by_key(impl, key)
+                if kernel is None:
+                    raise RuntimeError(f"no published cache entry {key}")
+            except Exception:
+                # The caller retries with threads. Name the failing specialization.
+                logger.warning(
+                    "TileLang process compilation failed for %s.%s (call=%d/%d workers=%d)",
+                    jobs[index].module,
+                    jobs[index].attr,
+                    index + 1,
+                    total,
+                    pool_workers,
+                )
+                raise
+            impl._record_prepared_kernel(impl.func.parse_args(*args, **kwargs)[0], kernel)
+            results[index] = kernel
+            done += 1
+            if progress is not None:
+                progress(done, total)
 
     # MultiprocExecutor spawns node_rank=0 WorkerProc with daemon=True, which
     # Python's BaseProcess.start() blocks from spawning children unless cleared
@@ -472,198 +658,42 @@ def _prepare_misses_in_processes(
         cur_proc.daemon = False
 
     try:
-        offset = 0
-        while offset < total:
-            avail_gib = available_memory_gib()
-            wave_workers = max(
-                1, min(workers, compile_workers(available_gib=avail_gib))
-            )
-            tight = avail_gib is not None and avail_gib < _TIGHT_MEMORY_GIB
-            if tight:
-                from spark_ds41.worker.mem_utils import reclaim_uma_memory
-
-                reclaim_uma_memory(synchronize=False)
-                avail_gib = available_memory_gib()
-                wave_workers = max(
-                    1, min(workers, compile_workers(available_gib=avail_gib))
+        while done < total:
+            allowed, tight = workers()
+            if pool is not None and allowed < pool_workers:
+                finish(list(concurrent.futures.as_completed(running)))
+                pool.shutdown(wait=True)
+                pool = None
+            if pool is None and done < total:
+                pool_workers = allowed
+                pool = concurrent.futures.ProcessPoolExecutor(
+                    pool_workers,
+                    mp_context=multiprocessing.get_context("spawn"),
+                    # A compiler's heap grows with the kernels it has compiled.
+                    max_tasks_per_child=32 if tight else 64,
                 )
-            wave_size = (
-                max(wave_workers * 4, 16)
-                if tight
-                else max(wave_workers * 16, 64)
-            )
-            wave_end = min(total, offset + wave_size)
-            wave_calls = miss_calls[offset:wave_end]
-
-            # Per local index in wave -> (impl, key)
-            call_meta: list[tuple[Any, Any]] = []
-            # Deduplicated cache-miss jobs keyed by (id(cache), cache_key)
-            jobs: dict[
-                tuple[int, str],
-                tuple[
-                    Any,
-                    Any,
-                    bool,
-                    _ProcessCompileConfig,
-                    _ProcessCompileTask,
-                    list[int],
-                ],
-            ] = {}
-
-            for local_idx, (impl, args, kwargs) in enumerate(wave_calls):
-                global_idx = offset + local_idx
-                kw = dict(kwargs)
-                kw.update(kw.pop("__tune_params", {}))
-                impl.initialize_jit_mode(*args, **kw)
-                if not impl.is_lazy_mode():
-                    return None
-                key = impl.func.parse_args(*args, **kw)[0]
-                call_meta.append((impl, key))
-                existing = impl._get_prepared_kernel(key)
-                if existing is not None:
-                    results[global_idx] = existing
-                    done += 1
-                    continue
-                impl._prepared_kernel_cache.pop(key, None)
-                pf = impl.get_tir(*args, **kw)
-                cache, bc, resolved_verbose = _resolve_cache_dispatch(
-                    impl.target, impl.target_host, impl.execution_backend, impl.verbose
+                logger.info(
+                    "TileLang process compile: %d of %d kernels left, %d worker(s)",
+                    total - done,
+                    total,
+                    pool_workers,
                 )
-                if not getattr(cache, "supports_disk_cache", False):
-                    return None
-                out_idx, pc, cf = _merge_func_compile_args(
-                    pf, impl.out_idx, impl.pass_configs, impl.compile_flags
+            check_at = min(total, done + _POOL_CHECK_KERNELS)
+            while done < check_at:
+                # One job a process beyond those it runs, so none waits for this one.
+                while len(running) < 2 * pool_workers:
+                    index = next(left, None)
+                    if index is None:
+                        break
+                    running[pool.submit(_compile_in_process, jobs[index])] = index
+                finish(
+                    concurrent.futures.wait(
+                        running, return_when=concurrent.futures.FIRST_COMPLETED
+                    ).done
                 )
-                npc = normalize_pass_configs(pc)
-                ckey, cached_kernel = cache.lookup(
-                    func=pf,
-                    out_idx=out_idx,
-                    backend_context=bc,
-                    pass_configs=npc,
-                    compile_flags=cf,
-                    verbose=resolved_verbose,
-                )
-                if cached_kernel is not None:
-                    impl._record_prepared_kernel(key, cached_kernel)
-                    results[global_idx] = cached_kernel
-                    done += 1
-                    continue
-                job_id = (id(cache), ckey)
-                if job_id in jobs:
-                    jobs[job_id][5].append(local_idx)
-                else:
-                    cfg = _ProcessCompileConfig(
-                        cache_dir=cache_dir,
-                        target=str(bc.target),
-                        target_host=str(bc.target_host)
-                        if bc.target_host is not None
-                        else None,
-                        execution_backend=bc.execution_backend.name,
-                        verbose=resolved_verbose,
-                    )
-                    task = _ProcessCompileTask(
-                        key=ckey,
-                        func=pf,
-                        out_idx=out_idx,
-                        pass_configs=npc,
-                        compile_flags=cf,
-                    )
-                    jobs[job_id] = (cache, bc, resolved_verbose, cfg, task, [local_idx])
-
-            if progress is not None:
-                progress(done, total)
-
-            if jobs:
-                pool_workers = max(1, min(len(jobs), wave_workers))
-                if offset == 0 or tight:
-                    logger.info(
-                        "TileLang process compile wave [%d..%d/%d]: %d unique jobs, "
-                        "%d worker(s) (MemAvailable=%s)",
-                        offset,
-                        wave_end,
-                        total,
-                        len(jobs),
-                        pool_workers,
-                        f"{avail_gib:.1f} GiB" if avail_gib is not None else "n/a",
-                    )
-                pool_kw: dict[str, Any] = {
-                    "mp_context": multiprocessing.get_context("spawn"),
-                }
-                if supports_max_tasks:
-                    pool_kw["max_tasks_per_child"] = 16
-                pool = concurrent.futures.ProcessPoolExecutor(pool_workers, **pool_kw)
-                try:
-                    future_to_job = {
-                        pool.submit(
-                            _prepare_compile_in_process,
-                            (cfg, _process_task(task, wave_calls[waiters[0]])),
-                        ): (
-                            cache,
-                            bc,
-                            resolved_verbose,
-                            task,
-                            waiters,
-                        )
-                        for cache, bc, resolved_verbose, cfg, task, waiters in jobs.values()
-                    }
-                    for future in concurrent.futures.as_completed(future_to_job):
-                        cache, bc, resolved_verbose, task, waiters = future_to_job[
-                            future
-                        ]
-                        try:
-                            cache_path = future.result()
-                        except Exception:
-                            # The outer fallback retries with threads. Preserve
-                            # the exact failing specialization for bug reports.
-                            impl = wave_calls[waiters[0]][0]
-                            logger.warning(
-                                "TileLang process compilation failed for %s "
-                                "(key=%s target=%s call=%d/%d workers=%d)",
-                                getattr(
-                                    getattr(impl, "func", None),
-                                    "__name__",
-                                    getattr(impl, "__name__", type(impl).__name__),
-                                ),
-                                task.key,
-                                bc.target,
-                                offset + waiters[0] + 1,
-                                total,
-                                pool_workers,
-                            )
-                            raise
-                        kernel = cache.load_published_entry(
-                            task.key,
-                            cache_path,
-                            func=task.func,
-                            out_idx=task.out_idx,
-                            backend_context=bc,
-                            pass_configs=task.pass_configs,
-                            compile_flags=task.compile_flags,
-                            verbose=resolved_verbose,
-                        )
-                        for local_idx in waiters:
-                            impl, key = call_meta[local_idx]
-                            impl._record_prepared_kernel(key, kernel)
-                            results[offset + local_idx] = kernel
-                            done += 1
-                        if progress is not None:
-                            progress(done, total)
-                except BaseException:
-                    pool.shutdown(wait=True, cancel_futures=True)
-                    raise
-                else:
-                    pool.shutdown(wait=True)
-
-            # Release TIR PrimFuncs and host heap arenas between waves so UMA
-            # headroom recovers before the next wave spawns compiler children.
-            jobs.clear()
-            call_meta.clear()
-            if wave_end < total:
-                from spark_ds41.worker.mem_utils import reclaim_uma_memory
-
-                reclaim_uma_memory(synchronize=False)
-            offset = wave_end
     finally:
+        if pool is not None:
+            pool.shutdown(wait=True, cancel_futures=True)
         if was_daemon:
             cur_proc.daemon = True
 
@@ -702,6 +732,7 @@ def _prepare_index_provenance(cache_namespace: str) -> str:
                 "TILELANG_COMPILE_WORKERS",
                 "TILELANG_COMPILE_RESERVE_GIB",
                 "TILELANG_COMPILE_MEM_PER_WORKER_GIB",
+                "SPARK_DS41F_ENGRAM_CACHE_ROWS",
             ):
                 continue
             h.update(f"{key}={os.environ[key]}\0".encode("utf-8"))
@@ -769,8 +800,6 @@ def _prepare_with_warm_index(calls: list[TileLangCall]) -> None:
     import tilelang
     import tilelang.cache as tl_cache
     from tilelang import env as tl_env
-    from tilelang import tvm
-    from tilelang.cache.kernel_cache import normalize_pass_configs
     from vllm.logger import init_logger
 
     logger = init_logger(__name__)
@@ -868,50 +897,21 @@ def _prepare_with_warm_index(calls: list[TileLangCall]) -> None:
     PROGRESS.start(total_count)
 
     if fast_jobs:
-        tirx = tvm.tirx
-        stub_inplace = tirx.PrimFunc([], tirx.Evaluate(0)).with_attr("global_symbol", "main")
-        stub_callee = stub_inplace.with_attr("tl.callee_allocated_outputs", 1)
-
         def _load_one(job):
             impl, args, kw, key, sig, entry = job
-            ckey = entry["cache_key"]
-            callee_alloc = bool(entry.get("callee_alloc", False))
-            tgt = impl.target if impl.target is not None else tl_env.get_default_target()
-            eb = (
-                impl.execution_backend
-                if impl.execution_backend is not None
-                else tl_env.get_default_execution_backend()
-            )
-            kc, bc, *_ = tl_cache._resolve_cache_dispatch(
-                tgt, impl.target_host, eb, False
-            )
-            pc = normalize_pass_configs(impl.pass_configs)
-            stub = stub_callee if callee_alloc else stub_inplace
-            # Check in-memory cache first
-            with kc._lock:
-                mem = kc._memory_cache.get(ckey)
-            if mem is not None:
-                return (impl, args, kw, key, sig, mem)
             try:
-                k = kc._load_kernel_from_disk(
-                    ckey, bc, impl.out_idx, pc, impl.compile_flags, stub, False
+                kernel = _load_by_key(
+                    impl, entry["cache_key"], bool(entry.get("callee_alloc", False))
                 )
             except Exception:
-                k = None
-            if k is None:
+                kernel = None
+            if kernel is None:
                 import shutil
-                get_kc_path = getattr(kc, "_get_write_cache_path", None) or kc._get_cache_path
-                write_entry = get_kc_path(ckey)
-                if os.path.exists(write_entry):
-                    shutil.rmtree(write_entry, ignore_errors=True)
-            else:
-                with kc._lock:
-                    existing = kc._memory_cache.get(ckey)
-                    if existing is not None:
-                        k = existing
-                    else:
-                        kc._memory_cache[ckey] = k
-            return (impl, args, kw, key, sig, k)
+
+                stale = get_cache_path(entry["cache_key"])
+                if os.path.exists(stale):
+                    shutil.rmtree(stale, ignore_errors=True)
+            return (impl, args, kw, key, sig, kernel)
 
         with concurrent.futures.ThreadPoolExecutor(
             _fast_load_workers(len(fast_jobs)), "tl-prepare-fast"
@@ -932,14 +932,11 @@ def _prepare_with_warm_index(calls: list[TileLangCall]) -> None:
         def _miss_progress(done: int, _tot: int) -> None:
             PROGRESS.report(base_done + done, total_count)
 
-        workers = compile_workers() or 8
         compiled = None
         compile_backend = "thread"
         if len(miss_calls) >= _PROCESS_PREPARE_MISSES:
             try:
-                compiled = _prepare_misses_in_processes(
-                    miss_calls, workers, _miss_progress
-                )
+                compiled = _prepare_misses_in_processes(miss_calls, _miss_progress)
                 if compiled is not None:
                     compile_backend = "process"
             except Exception as exc:
@@ -949,7 +946,7 @@ def _prepare_with_warm_index(calls: list[TileLangCall]) -> None:
                 compiled = None
         if compiled is None:
             compiled = tilelang.prepare(
-                miss_calls, num_workers=workers, progress=_miss_progress
+                miss_calls, num_workers=compile_workers(), progress=_miss_progress
             )
         updated = False
         for (_, sig), kernel in zip(miss_items, compiled or ()):

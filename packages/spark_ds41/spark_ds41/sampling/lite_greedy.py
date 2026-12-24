@@ -719,8 +719,12 @@ def declare_lite_greedy_kernels(
     tp_size: int,
     k: int,
     num_alternates: int = 0,
+    draft_dtypes: Sequence[torch.dtype] = (torch.int32, torch.int64),
+    idx_dtypes: Sequence[torch.dtype] = (torch.int32, torch.int64),
 ) -> None:
-    """Declare ``lite_greedy_rejection_kernel`` variants for boot JIT warmup."""
+    """Declare ``lite_greedy_rejection_kernel`` variants for boot JIT warmup:
+    ``draft_dtypes`` and ``idx_dtypes`` are those of the launches' drafts and row
+    mapping."""
     widths = tuple(dict.fromkeys(int(s) + 1 for s in step_widths))
     alts = (0, int(num_alternates)) if num_alternates > 0 else (0,)
     prepare.declare(
@@ -736,8 +740,8 @@ def declare_lite_greedy_kernels(
                 num_alternates=alt,
             )
             for w in widths
-            for drafts_dt in ("int32", "int64")
-            for idx_dt in ("int32", "int64")
+            for drafts_dt in (_DTYPES[dtype] for dtype in draft_dtypes)
+            for idx_dt in (_DTYPES[dtype] for dtype in idx_dtypes)
             for dead in (False, True)
             for alt in alts
         ]
