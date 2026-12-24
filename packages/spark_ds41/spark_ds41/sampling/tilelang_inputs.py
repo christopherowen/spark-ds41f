@@ -2155,25 +2155,25 @@ def post_update_kernel(
             if i < count:
                 all_token_ids[req, total + i] = T.cast(tokens[i], T.int32)
         if bin_counts:
-            firsts = []
+            # Each distinct token's occurrences, at the first column that holds it, and 0
+            # in every other column. One comparison a statement: a condition over all
+            # the columns took two minutes to compile at 31.
+            times = T.alloc_local((width,), T.int32)
             for i in tuple(range(width)):
-                first = i < count
-                for j in tuple(range(i)):
-                    first = first and tokens[j] != tokens[i]
-                firsts.append(first)
+                times[i] = T.cast(i < count, T.int32)
+            for i in tuple(range(width)):
+                for j in tuple(range(i + 1, width)):
+                    same = T.cast(tokens[j] == tokens[i] and j < count, T.int32)
+                    times[i] = times[i] + T.min(times[i], 1) * same
+                    times[j] = times[j] * (1 - same)
             counts = T.alloc_local((width,), T.int32)
             for i in tuple(range(width)):
                 counts[i] = T.if_then_else(
-                    firsts[i], output_bin_counts[req, tokens[i]], 0
+                    times[i] > 0, output_bin_counts[req, tokens[i]], 0
                 )
             for i in tuple(range(width)):
-                if firsts[i]:
-                    occurrences = T.cast(i < count, T.int32)
-                    for j in tuple(range(i + 1, width)):
-                        occurrences = occurrences + T.cast(
-                            j < count and tokens[j] == tokens[i], T.int32
-                        )
-                    output_bin_counts[req, tokens[i]] = counts[i] + occurrences
+                if times[i] > 0:
+                    output_bin_counts[req, tokens[i]] = counts[i] + times[i]
         delta = query_len - rejected
         if delta != 0:
             num_computed_tokens[req] = computed + delta
