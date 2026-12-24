@@ -10,12 +10,13 @@ import spark_ds41.spec_decode.dflash as dflash_speculator
 from vllm.config.compilation import CUDAGraphMode
 
 
-@pytest.mark.parametrize("context_kv_is_restored", [False, True])
+@pytest.mark.parametrize("restored_by", [None, "argument", "step"])
 @pytest.mark.parametrize("use_full_graph", [False, True])
 def test_dflash_uses_draft_group_dcp_slot_parameters(
-    monkeypatch, context_kv_is_restored, use_full_graph
+    monkeypatch, restored_by, use_full_graph
 ):
     """A sharded DSpark-style draft group must retain the real DCP mapping."""
+    context_kv_is_restored = restored_by is not None
     cp_args = []
 
     def capture_prepare_args(*args):
@@ -110,6 +111,8 @@ def test_dflash_uses_draft_group_dcp_slot_parameters(
         _record_proposed_draft_depth=lambda *_args, **_kwargs: None,
         _generate_draft=lambda *_args, **_kwargs: query_runs.append("eager"),
     )
+    if restored_by == "step":
+        speculator.context_rows_restored = True
     input_batch = SimpleNamespace(
         num_reqs=1,
         num_tokens=1,
@@ -132,7 +135,7 @@ def test_dflash_uses_draft_group_dcp_slot_parameters(
         next_prefill_tokens=one_i64,
         temperature=one_f32,
         seeds=one_i64,
-        context_kv_is_restored=context_kv_is_restored,
+        context_kv_is_restored=restored_by == "argument",
     )
 
     assert cp_args == [(2, 4, 8)]

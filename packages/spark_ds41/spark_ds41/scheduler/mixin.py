@@ -132,6 +132,8 @@ class SparkSchedulerMixin:
     _prefill_segments_cfg: Any = None
     _paused_prefill: _PausedPrefill | None = None
     _prefill_segment_defer_steps: int = 0
+    # Where cached prompts and answers ended (model/saved_ends.py).
+    _saved_ends: Any = None
 
     def _spark_init_scheduler(self) -> None:
         from spark_ds41 import install_sparse_grammar_output_wire
@@ -1311,6 +1313,8 @@ class SparkSchedulerMixin:
 
     def _spark_after_schedule(self, scheduler_output: SchedulerOutput) -> None:
         self._spark_end_long_prefill_wait(scheduler_output)
+        if self._saved_ends is not None:
+            self._saved_ends.after_schedule(scheduler_output, self.requests)
         if not getattr(self, "prefill_yield", False):
             return
         scheduled_prefill_tokens = 0

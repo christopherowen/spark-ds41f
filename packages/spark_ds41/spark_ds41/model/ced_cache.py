@@ -180,6 +180,18 @@ def _eligible(request) -> bool:
     )
 
 
+def _model_pass_can_be_skipped(scheduler) -> bool:
+    """Whether nothing but the sampler and this package's drafter reads a prompt's rows
+    from the model pass that ends it."""
+    config = getattr(scheduler, "vllm_config", None)
+    speculative = getattr(config, "speculative_config", None)
+    return (
+        config is not None
+        and not getattr(config.model_config, "enable_return_routed_experts", False)
+        and (speculative is None or speculative.method in ("dspark", "dflash"))
+    )
+
+
 def install_prefix_restore(scheduler) -> None:
     """Extend just this scheduler's two local lookups. Leave allocation,
     eviction, external KV, event reporting and miss handling with vLLM.
@@ -316,4 +328,6 @@ def install_prefix_restore(scheduler) -> None:
     manager.get_computed_blocks = lookup
     manager.get_num_cached_tokens = count
     # Past the last whole block, a hit goes on to where the cached sequence ended.
-    install_saved_ends(manager, groups, _eligible)
+    scheduler._saved_ends = install_saved_ends(
+        manager, groups, _eligible, keep_rows=_model_pass_can_be_skipped(scheduler)
+    )

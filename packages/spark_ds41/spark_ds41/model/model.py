@@ -1149,6 +1149,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         self._pending_engram_prefetch = None
         self._active_prefill_segment: tuple[str, tuple[int, int], bool] | None = None
         self._paused_prefill_carry: PausedPrefillCarry | None = None
+        self._restored_prompt_row: (
+            tuple[torch.Tensor, torch.Tensor | None] | None
+        ) = None
         self._staged_engram_layers_for_step: set[int] | None = None
         self._deferred_engram_early: dict[int, typing.Any] = {}
         self._encoder_only_zeros: torch.Tensor | None = None
@@ -1375,6 +1378,25 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 f"Invalid prefill layer segment bounds: ({start_layer!r}, {end_layer!r})"
             )
         self._active_prefill_segment = (req_id, (start_layer, end_layer), bool(is_final))
+
+    def restore_prompt_row(
+        self, req_id: str, hidden: torch.Tensor, columns: torch.Tensor | None
+    ) -> None:
+        """Let the next ``forward()`` return a cached prompt's last row, kept from the
+        step that computed it, and run no layer. The step has an empty layer slice, so
+        nothing is read for its Engram layers and a paused prefill's carry stays."""
+        self._active_prefill_segment = (req_id, (self.end_layer, self.end_layer), True)
+        self._restored_prompt_row = (hidden, columns)
+
+    def _restored_output(
+        self, hidden: torch.Tensor, columns: torch.Tensor | None, num_tokens: int
+    ) -> torch.Tensor | tuple[torch.Tensor, list[torch.Tensor]]:
+        # Only the request's last row is read; the others repeat it. The drafter reads
+        # no auxiliary states: its context K/V came with the cached pages.
+        if columns is not None:
+            self._sink_columns[:num_tokens].copy_(columns.expand(num_tokens, -1))
+        rows = hidden.repeat(num_tokens, 1)
+        return (rows, []) if len(self.aux_hidden_state_layers) > 0 else rows
 
     def clear_paused_prefill(
         self, req_ids: Iterable[str] | None = None
@@ -1706,6 +1728,10 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         lora_rt = getattr(self, "lora_runtime", None)
         try:
             full_num_tokens = positions.shape[0]
+            restored = getattr(self, "_restored_prompt_row", None)
+            if restored is not None:
+                self._restored_prompt_row = None
+                return self._restored_output(*restored, full_num_tokens)
             seg_req_id: str | None = None
             seg_is_final = True
             loop_start = self.start_layer
@@ -3458,6 +3484,11 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
         is_final: bool = True,
     ) -> None:
         self.model.set_prefill_layer_segment(req_id, segment, is_final=is_final)
+
+    def restore_prompt_row(
+        self, req_id: str, hidden: torch.Tensor, columns: torch.Tensor | None
+    ) -> None:
+        self.model.restore_prompt_row(req_id, hidden, columns)
 
     def clear_paused_prefill(
         self, req_ids: Iterable[str] | None = None

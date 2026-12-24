@@ -49,6 +49,8 @@ class DFlashSpeculator(DraftModelSpeculator):
     # Corrects a step's draft confidences in place, given them and the requests' slots
     # (AdaptiveVerificationManager.correct_confidences). None: nothing reads them.
     confidence_correction = None
+    # The step ran no model pass: its rows' context K/V came with the cached pages.
+    context_rows_restored = False
 
     @property
     def max_model_len(self) -> int:
@@ -730,6 +732,8 @@ class DFlashSpeculator(DraftModelSpeculator):
     ) -> torch.Tensor:
         if dp_sync is None:
             dp_sync = dp_sync_state
+        if getattr(self, "context_rows_restored", False) and not dummy_run:
+            context_kv_is_restored = True
         num_reqs = input_batch.num_reqs
         num_target_tokens = input_batch.num_tokens
         active_spec = self._resolve_propose_spec_steps(

@@ -15,6 +15,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from spark_ds41.runner.prompt_rows import PromptRow, PromptRows
 from spark_ds41.runner.step_kernels import (
     declare_block_table_kernels,
     declare_input_batch_kernels,
@@ -220,7 +221,15 @@ class SparkModelRunnerMixin:
                         kv_worker.cancel_selective_recall(
                             (*finished, *preempted)
                         )
+                restored = getattr(scheduler_output, "restored_prompt_row", None)
+                if isinstance(
+                    getattr(self, "speculator", None), DFlashSpeculator
+                ):
+                    self.speculator.context_rows_restored = restored is not None
                 out = orig_execute_model(self, scheduler_output, *args, **kwargs)
+                kept = getattr(scheduler_output, "kept_prompt_rows", None)
+                if kept:
+                    SparkModelRunnerMixin._spark_keep_prompt_rows(self, kept)
                 if kv_worker is not None and kv_worker.has_pending_selective_recall:
                     kv_worker.pump_background_cold_slabs()
                 return out
@@ -243,6 +252,7 @@ class SparkModelRunnerMixin:
     _real_ring_prepared: bool = False
     _sink_decoding: Any = None
     copy_drafter: Any = None
+    _prompt_rows: PromptRows | None = None
     routed_experts_capturer: Any = None
     sink: Any = None
 
@@ -433,10 +443,40 @@ class SparkModelRunnerMixin:
         peak, self._prefill_peak_tokens = self._prefill_peak_tokens, 0
         return peak > max(min_tokens, self._POST_PREFILL_FLUSH_MIN_TOKENS)
 
+    @torch.inference_mode()
+    def _spark_keep_prompt_rows(self, rows: list[PromptRow]) -> None:
+        """Keep the last prompt rows this step computed (``runner/prompt_rows.py``)."""
+        state = self.execute_model_state
+        hidden, batch = state.hidden_states, state.input_batch
+        get_columns = getattr(self.model, "get_sink_residual_columns", None)
+        columns = get_columns() if callable(get_columns) else None
+        if self._prompt_rows is None:
+            caches = self.vllm_config.compilation_config.static_forward_context
+            groups = self.kv_cache_config.kv_cache_groups
+            self._prompt_rows = PromptRows(
+                hidden,
+                columns,
+                [
+                    [caches[name] for name in groups[gid].layer_names]
+                    for gid, is_ring in enumerate(self._ring_kv_groups())
+                    if is_ring
+                ],
+            )
+        for row in rows:
+            last = batch.query_start_loc_np[batch.req_ids.index(row.request_id) + 1] - 1
+            self._prompt_rows.keep(row, hidden, columns, int(last))
+
     def _spark_begin_prefill_layer_segment(
         self, scheduler_output: SchedulerOutput
     ) -> bool:
         """Configure the model's active half-open layer slice before forward."""
+        restored = getattr(scheduler_output, "restored_prompt_row", None)
+        if restored is not None:
+            assert self._prompt_rows is not None
+            self._language_model().restore_prompt_row(
+                restored.request_id, *self._prompt_rows.restore(restored)
+            )
+            return True
         seg = getattr(scheduler_output, "prefill_layer_segment", None)
         if seg is None:
             return False

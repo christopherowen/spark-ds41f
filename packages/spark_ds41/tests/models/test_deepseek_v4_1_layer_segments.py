@@ -1605,6 +1605,48 @@ def test_clear_paused_prefill_and_error_guards(monkeypatch):
     assert vl.has_paused_prefill() is False
 
 
+@pytest.mark.parametrize("aux_layers", [(), (10, 20, 30)])
+def test_a_restored_prompt_row_runs_no_layer(monkeypatch, aux_layers):
+    """A cached prompt's last row comes back as the step's output. No layer runs, no
+    Engram row is staged, and a prefill paused between two layers stays paused."""
+    tokens = 8
+    ids = torch.arange(1, 1 + tokens, dtype=torch.int32)
+    positions = torch.arange(10, 10 + tokens, dtype=torch.int64)
+    h = _build_synthetic_model(
+        monkeypatch, with_engram=True, with_sink=True, aux_layers=aux_layers
+    )
+    model = h.model
+    qsl = torch.tensor([0, tokens], dtype=torch.int32)
+    lookback = torch.full((1, 3), -1, dtype=torch.int32)
+    model.set_prefill_layer_segment("req-long", (0, 2), is_final=False)
+    model.prepare_disk_engram(ids, qsl, lookback, early=None)
+    model(ids, positions, None)
+    carry = model._paused_prefill_carry
+    ran = (len(h.exec_log), list(h.embed_calls), list(h.norm_calls))
+
+    llm = native.DeepseekV41LLMForCausalLM.__new__(native.DeepseekV41LLMForCausalLM)
+    nn.Module.__init__(llm)
+    llm.model = model
+    row, columns = torch.arange(16.0), torch.arange(4.0)
+    llm.restore_prompt_row("req-repeat", row, columns)
+    assert model.active_segment_engram_layer_indices() == ()
+    out = llm(ids[:3], positions[:3])
+    if aux_layers:
+        out, aux = out
+        assert aux == []
+    assert torch.equal(out, row.expand(3, -1)) and out.is_contiguous()
+    assert torch.equal(model._sink_columns[:3], columns.expand(3, -1))
+    assert (len(h.exec_log), list(h.embed_calls), list(h.norm_calls)) == ran
+    assert model._paused_prefill_carry is carry
+    assert model._active_prefill_segment is None
+
+    # The next step is an ordinary one.
+    model.set_prefill_layer_segment("req-long", (2, 40), is_final=True)
+    model.prepare_disk_engram(ids, qsl, lookback, early=None)
+    model(ids, positions, None)
+    assert len(h.exec_log) > ran[0] and not model.has_paused_prefill()
+
+
 # ---------------------------------------------------------------------------
 # 7. CUDA 0-ULP test (runs when GPU is present)
 # ---------------------------------------------------------------------------

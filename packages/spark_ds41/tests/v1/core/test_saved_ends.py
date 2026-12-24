@@ -6,7 +6,8 @@ are accepted and rejected, finished requests' blocks wait for the step in flight
 Every page row records the token history it was written from, and every row a step
 reads is compared with the reading request's own history. A block that was handed
 out too early, copied too late or labelled with the wrong end shows up as a row with
-another history.
+another history. A step that runs no model pass must find every row of its prompt in
+its blocks, and the last one in the workers' slot.
 """
 
 import random
@@ -15,7 +16,7 @@ from collections import deque
 import torch
 
 from spark_ds41.model.ced_cache import CEDWindowManager, install_prefix_restore
-from spark_ds41.model.saved_ends import END_SLACK, MAX_ENDS, SavedEnds
+from spark_ds41.model.saved_ends import END_SLACK, MAX_ENDS
 from vllm.sampling_params import SamplingParams
 from vllm.utils.hashing import sha256
 from vllm.v1.core.kv_cache_manager import KVCacheManager
@@ -84,14 +85,6 @@ class NS:
         self.__dict__.update(values)
 
 
-def ends_of(manager) -> SavedEnds:
-    """The table behind an installed manager."""
-    for cell in manager.allocate_slots.__closure__:
-        if isinstance(cell.cell_contents, SavedEnds):
-            return cell.cell_contents
-    raise AssertionError("no saved ends are installed")
-
-
 def history(tokens):
     """One value a position that stands for every token up to it."""
     out, state = [], 0
@@ -104,8 +97,14 @@ def history(tokens):
 class Engine:
     def __init__(self, num_blocks=400, seed=0):
         self.manager = make_manager(num_blocks)
-        install_prefix_restore(NS(kv_cache_manager=self.manager, connector=None))
-        self.ends = ends_of(self.manager)
+        scheduler = NS(
+            kv_cache_manager=self.manager, connector=None,
+            vllm_config=NS(model_config=NS(), speculative_config=NS(method="dspark")),
+        )
+        install_prefix_restore(scheduler)
+        self.ends = scheduler._saved_ends
+        self.slots: dict[int, tuple[int, int | None]] = {}
+        self.skipped: list[str] = []
         self.pool = self.manager.block_pool
         self.random = random.Random(seed)
         self.pages: dict[int, dict[int, int]] = {}
@@ -117,12 +116,15 @@ class Engine:
         self.live: dict[str, NS] = {}
         self.count = 0
 
-    def request(self, prompt, answer=(7, 8, 9), salt=None, status=RequestStatus.FINISHED_STOPPED):
+    def request(
+        self, prompt, answer=(7, 8, 9), salt=None, images=None,
+        status=RequestStatus.FINISHED_STOPPED,
+    ):
         self.count += 1
         request = Request(
             f"r{self.count}", list(prompt),
             SamplingParams(max_tokens=max(1, len(answer)), temperature=0.0), None,
-            cache_salt=salt, block_hasher=HASHER,
+            cache_salt=salt, mm_features=images, block_hasher=HASHER,
         )
         self.live[request.request_id] = NS(
             request=request, stream=list(prompt) + list(answer),
@@ -183,7 +185,11 @@ class Engine:
             rows.append((request, count, drafts, tables))
             request.num_computed_tokens += count
             request.num_in_flight_tokens += count
-        self.queue.append((copies, rows))
+        output = NS(num_scheduled_tokens={r.request_id: count for r, count, _ in work})
+        self.ends.after_schedule(
+            output, {r.request_id: r for r in (*self.running, *(w[0] for w in work))}
+        )
+        self.queue.append((copies, rows, output))
         return True
 
     def finish(self, request, status):
@@ -197,7 +203,9 @@ class Engine:
     # The worker's part, and the scheduler's when the step's tokens are back.
 
     def execute(self):
-        copies, rows = self.queue.popleft()
+        copies, rows, output = self.queue.popleft()
+        restored = getattr(output, "restored_prompt_row", None)
+        assert restored is None or len(rows) == 1
         for copy in copies:
             self.pages[copy.dst_block_id] = dict(self.pages.get(copy.src_block_id, {}))
         results = []
@@ -209,6 +217,11 @@ class Engine:
                 inside = start > prompt - REPLAY
                 state.floor = max(start - HALF if inside else start, prompt - REPLAY, 0)
             start = state.computed
+            if restored is not None:
+                self.restore(restored, state, prompt, tables)
+                state.computed = prompt
+                results.append((request, count, drafts, count, prompt))
+                continue
             self.read(state, start, tables)
             if start < prompt:
                 right = count
@@ -224,6 +237,12 @@ class Engine:
                     self.write(gid, table, position, value)
             state.computed += right
             results.append((request, count, drafts, right, state.computed))
+        for row in getattr(output, "kept_prompt_rows", ()):
+            value = self.live[row.request_id].history[row.position]
+            pair = None
+            if row.ring_blocks:
+                pair = self.pages[row.ring_blocks[0]][row.position % RING]
+            self.slots[row.slot] = (value, pair)
         self.done += 1
         for request, count, drafts, right, computed in results:
             request.num_in_flight_tokens -= count
@@ -236,6 +255,18 @@ class Engine:
             self.append(request, computed)
         while self.deferred and self.deferred[0][0] <= self.done:
             self.pool.free_blocks(self.deferred.pop(0)[1])
+
+    def restore(self, row, state, prompt, tables):
+        """The step's workers run no layer: everything a model pass would have left
+        behind must already be there."""
+        self.skipped.append(row.request_id)
+        value, pair = self.slots[row.slot]
+        assert row.position == prompt - 1 and value == state.history[prompt - 1]
+        assert bool(row.ring_blocks) == bool(prompt % 2)
+        for block in row.ring_blocks:
+            assert block == tables[CARRY][0].block_id
+            self.pages.setdefault(block, {})[row.position % RING] = pair
+        self.read(state, prompt, tables)
 
     def append(self, request, computed):
         state = self.live[request.request_id]
@@ -279,6 +310,9 @@ class Engine:
                 self.execute()
         while self.deferred:
             self.pool.free_blocks(self.deferred.pop(0)[1])
+        held = [s.slot for s in self.ends._ends.values() if s.slot is not None]
+        assert sorted((*held, *self.ends._free_slots)) == list(range(MAX_ENDS))
+        assert not self.ends._slots and not self.ends._whole
         return [self.starts[r.request_id] for r in requests]
 
 
@@ -296,6 +330,67 @@ def test_a_repeated_prompt_leaves_two_or_three_rows():
         assert start == max((length - 2) // 2 * 2, (length - 1) // BLOCK * BLOCK)
         # And again, from the same end.
         assert engine.run(engine.request(prompt)) == [start]
+
+
+def test_a_repeated_prompt_runs_no_model_pass():
+    for length in (7, 130, 131, 132, 255, 256, 257, 258, 259, 300, 385, 1000, 1003):
+        engine, prompt = Engine(), words(length)
+        engine.run(engine.request(prompt))
+        repeats = [engine.request(prompt, words(40, seed)) for seed in (2, 3)]
+        for repeat in repeats:
+            engine.run(repeat)
+        # Unless the rows it leaves to compute begin a block of their own, which the
+        # request would have to share, not copy.
+        begins_block = length > 3 and length % HALF in (1, 2, 3)
+        assert engine.skipped == ([] if begins_block else [r.request_id for r in repeats])
+
+
+def test_only_the_very_same_prompt_skips_the_model_pass():
+    engine, prompt = Engine(), words(1000)
+    engine.run(engine.request(prompt))
+    for other in (prompt[:-1] + [3], prompt[:-2] + [3, 4], prompt + [3], prompt[:-1]):
+        engine.run(engine.request(other))
+        assert not engine.skipped
+        # What it computed is its own from here on.
+        engine.run(engine.request(other))
+        assert len(engine.skipped) == 1
+        engine.skipped.clear()
+
+
+def test_a_prompt_that_shares_its_step_runs_the_model():
+    engine, prompt = Engine(), words(1000)
+    engine.run(engine.request(prompt))
+    engine.run(engine.request(prompt), engine.request(prompt))
+    assert not engine.skipped
+    engine.run(engine.request(prompt))
+    assert len(engine.skipped) == 1
+
+
+def test_a_prompt_that_repeats_a_whole_conversation():
+    """Its end was an answer's until now, so its last row is kept from here on."""
+    engine, prompt, answer = Engine(), words(900), words(100, 2)
+    engine.run(engine.request(prompt, answer))
+    for skipped in (0, 1):
+        engine.run(engine.request(prompt + answer))
+        assert len(engine.skipped) == skipped
+
+
+def test_a_hit_whose_end_is_gone_runs_the_model():
+    engine, prompt = Engine(), words(1000)
+    engine.run(engine.request(prompt))
+    for case in ("intact", "cut short", "forgotten"):
+        repeat = engine.request(prompt)
+        _, hit, _ = engine.manager.get_computed_blocks(repeat)
+        assert repeat.request_id in engine.ends._whole
+        if case == "forgotten":
+            for saved in tuple(engine.ends._ends.values()):
+                engine.ends.forget(saved)
+        repeat.num_computed_tokens = 1000
+        rows = 1000 - hit - (case == "cut short")
+        output = NS(num_scheduled_tokens={repeat.request_id: rows})
+        engine.ends.after_schedule(output, {repeat.request_id: repeat})
+        assert hasattr(output, "restored_prompt_row") == (case == "intact")
+        assert hasattr(output, "kept_prompt_rows") == (case != "intact")
 
 
 def test_a_repeat_beside_the_running_donor():
@@ -416,18 +511,24 @@ def test_a_longer_hit_in_another_tier_drops_the_tail():
 
 def test_requests_that_must_not_share_do_not():
     engine, prompt = Engine(), words(700)
+    image = NS(identifier="cat", mm_position=NS(offset=600, length=40))
+    engine.run(engine.request(prompt, images=[image]))
+    assert not engine.ends._ends
     engine.run(engine.request(prompt))
+    pictured = engine.request(prompt, images=[image])
+    assert engine.manager.get_computed_blocks(pictured)[1] % BLOCK == 0
     request = engine.request(prompt)
     request.num_preemptions = 1
     assert engine.manager.get_computed_blocks(request)[1] % BLOCK == 0
 
 
 def test_random_conversations_read_only_their_own_history():
-    better = 0
+    better = skipped = 0
     for seed in range(12):
         source = random.Random(seed)
         engine = Engine(num_blocks=source.choice((70, 110, 200, 600)), seed=seed)
         known = [words(source.randrange(3, 1300), seed * 100 + i) for i in range(3)]
+        asked: list[list[int]] = []
         for turn in range(14):
             batch = []
             for _ in range(source.randrange(1, 4)):
@@ -446,6 +547,10 @@ def test_random_conversations_read_only_their_own_history():
                 batch.append(engine.request(prompt, answer))
             for request, start in zip(batch, engine.run(*batch)):
                 better += start % BLOCK != 0
+            # One of them again, or an earlier one, with the engine to itself.
+            asked += [list(r.prompt_token_ids) for r in batch]
+            engine.run(engine.request(source.choice(asked[-6:]), words(9, turn)))
+        skipped += len(engine.skipped)
         assert engine.pool.get_num_free_blocks() == engine.pool.num_gpu_blocks - 1
         assert all(b.ref_cnt == 0 for b in engine.pool.blocks if not b.is_null)
-    assert better > 80, better
+    assert better > 80 and skipped > 50, (better, skipped)
