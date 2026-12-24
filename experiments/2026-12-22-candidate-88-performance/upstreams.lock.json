@@ -14,9 +14,9 @@
       "patch_series": "experiments/2026-12-22-candidate-88-performance/vllm-r9/series",
       "prebuilt_native": true,
       "patch_count": 56,
-      "patchset_sha256": "0fcc76fcbcc2809514c2200dd98da7e29b6cc273f585ccc5002239ce625ea4c3",
-      "patch_head": "477b60bf4f0570c3dcc5290b031ff3f3b4fa1715",
-      "expected_tree": "f9afc6a7bde761eb1a2235962f56023d96a013aa"
+      "patchset_sha256": "32a12880efc7aeb90f5b5a27d38ead3014368be70817c8cbf5d2233949de049c",
+      "patch_head": "acf81cfb628110609f484da5f5f8e983bd486114",
+      "expected_tree": "10ca106c11f72b8d228e4c431a99a2b0bb1d5fdc"
     },
     "vllm_base_image": {
       "kind": "oci",
@@ -30,7 +30,7 @@
       "kind": "local",
       "path": "packages/spark_ds41",
       "version": "0.1.0",
-      "expected_tree": "c630bca388778aa5ea2cd7a9b9818fa64bdd0d7f4b535c4e95d68bb90c7dbe62",
+      "expected_tree": "c93bf4d3d1bfcfbeb73aa9302ab84b3f4c527cc09e47c88b743b2f96c24d54bb",
       "role": "standalone Spark DS4.1 runtime wheel (TileLang kernels, DSpark, direct io_uring loader, O13 pool, display carve-out, GLP, scheduler, sampling)",
       "upstream": "https://github.com/christopherowen/spark-ds41f.git"
     },
@@ -83,10 +83,10 @@
       "version": "0.9.4",
       "role": "sparknet 0.9.4 + 11 patches (switched/TP8 inline-828 & cyclic DirectMesh; capture-invariant direct RDMA handle, anygrid atomicInc, single-CTA system fence, and 128ns poll backoff)",
       "patch_series": "experiments/2026-12-23-no-default-off/sparknet/series",
-      "expected_tree": "d3c27c044db814ffab524fef46bcf2bbaf6ceb6d",
-      "patch_head": "21413f3b5bc5f6195afe2d5d61bfff504bc9bfd2",
+      "expected_tree": "e22b3d5abdb0c3450db6f468d8596b484216b8ee",
+      "patch_head": "ee0e701e2f21b77bd75a9254a537351c72fb5ac1",
       "patch_count": 12,
-      "patchset_sha256": "0b271e4d1816478882c9af8bc12685c171bfd6844da4e896a2cf2a8fd2f6ae8d"
+      "patchset_sha256": "1c208f78a35c60b5a30e38b0c8f80634f8ba3dcedf245b39383547c43a9c7418"
     }
   },
   "references": {
