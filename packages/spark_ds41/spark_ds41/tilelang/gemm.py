@@ -3288,8 +3288,9 @@ DECODE_FP8_CONFIGS: dict[tuple[int, ...], dict[int, dict]] = {
         48: dict(block_N=32, block_K=256, num_stages=4, threads=128),
         64: dict(block_N=32, block_K=256, num_stages=4, threads=128),
     },
-    # TP4 shared expert: gate/up and down. Keep M=32 at block_K=256 (~49.5 KiB SMEM)
-    # so it co-resides on SMs alongside 2-stage decode_w13_1bit_m1 (41.0 KiB SMEM).
+    # TP4 shared expert: gate/up and down. M=32 stays at block_K=256 (~49.5 KiB SMEM),
+    # chosen to share SMs with the 2-stage decode_w13_1bit_m1, which now runs only at
+    # one row.
     (1152, 5120): {
         16: dict(block_N=32, block_K=256, num_stages=3),
         32: dict(block_N=32, block_K=256, num_stages=3),

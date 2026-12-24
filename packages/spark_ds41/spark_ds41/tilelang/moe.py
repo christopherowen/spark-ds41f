@@ -8616,9 +8616,9 @@ class MoeExpertsV41Plan:
                 )
         if self.has_decode_1bit:
             # 3-stage unpacked FP4 TMA pipelining (60.3 KiB, 1 CTA/SM) hides
-            # cold-LPDDR5X latency on low-row decode (M=2..15), while 2-stage
-            # unpacked FP4 (41.0 KiB, 2 CTAs/SM) wins on M==1 and M>=16 without
-            # packed-FP4 SMEM unpack overhead.
+            # cold-LPDDR5X latency at every row count from 2 up. 2-stage unpacked
+            # FP4 (41.0 KiB, 2 CTAs/SM) wins only at one row
+            # (experiments/2026-12-24-candidate-90, over a cold L2).
             kernels["decode_w13_1bit"] = prepare.call(
                 w13_fused_swiglu_1bit,
                 2 * inter,
@@ -9367,7 +9367,7 @@ class MoeExpertsV41Plan:
 
         w13_kernel = (
             self.decode_w13_1bit_m1
-            if (rows == 1 or rows >= 16) and hasattr(self, "decode_w13_1bit_m1")
+            if rows == 1 and hasattr(self, "decode_w13_1bit_m1")
             else self.decode_w13_1bit
         )
         w13_kernel(
