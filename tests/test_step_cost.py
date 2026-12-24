@@ -166,6 +166,30 @@ class TheReportReadmeTables(unittest.TestCase):
         dense = (min(table["dense GEMM"] for table in tables), max(table["dense GEMM"] for table in tables))
         self.assertIn(f"({low:.2f} to {high:.2f} ms a step)", self.prose)
         self.assertIn(f"at most 2.30 ms (the dense GEMM, {dense[0]:.2f} to {dense[1]:.2f})", self.prose)
+
+    def test_the_step_table_cells_come_from_the_summary(self):
+        # The step table's cells are the summary's numbers: the steps read, the step ms, the grouped
+        # GEMM and the launches of each of its three rows. Only the prose had assertions before;
+        # these cells had none, so a stale table cell would pass the suite.
+        lines = self.readme.split("\n")
+        head = next(index for index, line in enumerate(lines) if line.startswith("| Load (16 streams"))
+        rows = [[cell.strip() for cell in row.split("|")[1:-1]] for row in lines[head:head + 5]]
+        # Header, delimiter and the three data rows are one 6-column table: the old delimiter row
+        # carried 7 cells and broke the table.
+        self.assertEqual({len(row) for row in rows}, {6})
+        cells = rows[2:]
+        lockstep, _middle, drift = self.span["buckets"]
+        k16 = self.k16
+        rows = ((cells[0], lockstep["steps"], lockstep["mean_span_ms"], lockstep["owned_ms"]["MoE grouped GEMM"], lockstep["launches"]),
+                (cells[1], drift["steps"], drift["mean_span_ms"], drift["owned_ms"]["MoE grouped GEMM"], drift["launches"]),
+                (cells[2], k16["steps"]["count"], k16["per_step"]["window_ms"],
+                 k16["families"]["MoE grouped GEMM"]["owned_ms"], k16["per_step"]["launches"]))
+        for row, steps, span_ms, gemm, launches in rows:
+            with self.subTest(load=row[0]):
+                self.assertEqual(row[1], f"{steps}")
+                self.assertEqual(row[2], f"{round(span_ms, 2):.2f}")
+                self.assertEqual(row[3], f"**{round(gemm, 2):.2f}**")
+                self.assertEqual(row[5], f"{round(launches):,}")
         # Section 2: drafter + verification is 0.50 / 0.64 / 0.78 over the three buckets.
         pairs = [(bucket["owned_ms"]["speculative verification"], bucket["owned_ms"]["drafter (dspark)"])
                  for bucket in self.span["buckets"]]
@@ -240,6 +264,90 @@ class TraceMode(unittest.TestCase):
             self.assertEqual(row["launches"], split["families"][family]["launches"])
 
 
+class TheSweepArithmetic(unittest.TestCase):
+    """The union arithmetic on synthetic traces: the window's last end, a period's busy that must
+    not go negative, the stepless report's diagnostic, alone as families (not kernels), and the
+    step-kernel fallback under --grids."""
+
+    @staticmethod
+    def kernel(ts: float, dur: float, name: str, stream: int = 1, grid: list | None = None) -> dict:
+        event = {"ph": "X", "cat": "kernel", "ts": ts, "dur": dur, "name": name, "args": {"stream": stream}}
+        if grid:
+            event["args"]["grid"] = grid
+        return event
+
+    @staticmethod
+    def annotation(ts: float, dur: float, name: str) -> dict:
+        return {"ph": "X", "cat": "user_annotation", "ts": ts, "dur": dur, "name": name}
+
+    def trace(self, directory: str, events: list[dict]) -> str:
+        path = Path(directory) / "synthetic.json"
+        path.write_text(json.dumps({"traceEvents": events}), encoding="utf-8")
+        return str(path)
+
+    def test_the_window_ends_at_the_last_end_not_the_last_start(self):
+        # A kernel that starts last and ends first: the window is the first start to the last END
+        # (the last kernel in (start, stop) order can end earlier than one started before it).
+        families = step_cost.load_families(ROOT / "scripts" / "kernel-families.json")
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.trace(directory, [self.kernel(0.0, 1000.0, "gemm_long_kernel"),
+                                          self.kernel(500.0, 200.0, "gemm_late_kernel")])
+            report = step_cost.analyze(path, families)
+        self.assertEqual(report["window"]["window_us"], 1000.0)
+
+    def test_a_kernel_straddling_the_period_end_never_makes_busy_negative(self):
+        # One period [0, 1000] us, two overlapping dense GEMMs in it, the second ending past it:
+        # the first contributes 1000 - 100 = 900 us, and the second must clip its contribution to
+        # the period (the old code charged the part of the period the first already ran past back
+        # off busy, and busy went negative).
+        families = step_cost.load_families(ROOT / "scripts" / "kernel-families.json")
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.trace(directory, [self.annotation(0.0, 1000.0, "execute_context_0(0)_generation_16(96)"),
+                                          self.kernel(100.0, 1900.0, "gemm_a_kernel"),
+                                          self.kernel(200.0, 2800.0, "gemm_b_kernel")])
+            out = step_cost.kinds(path, 16)
+        self.assertEqual(out["kinds"][0]["kind"], "decode, full 16 streams")
+        self.assertEqual(round(out["kinds"][0]["busy_ms"], 3), 0.9)
+
+    def test_a_stepless_report_prints_its_diagnostic_line(self):
+        # steps["count"] is None: the window line must not multiply per-step ms by None before the
+        # diagnostic; the diagnostic line is the whole report after it.
+        families = step_cost.load_families(ROOT / "scripts" / "kernel-families.json")
+        with tempfile.TemporaryDirectory() as directory:
+            path = self.trace(directory, [self.kernel(0.0, 1000.0, "gemm_long_kernel")])
+            report = step_cost.analyze(path, families)
+        self.assertIsNone(report["steps"]["count"])
+        text = step_cost.render_single(report, 0)
+        self.assertIn("steps: none found", text)
+
+    def test_alone_is_the_time_of_no_other_family_not_of_one_kernel(self):
+        # Two dense GEMMs overlapping for 500 us: alone counts the families running, so the whole
+        # overlap is dense-GEMM-alone time (a kernel count read 0 there). Owned is beside the point
+        # of the fix and must not move: 1000 + 500.
+        families = step_cost.load_families(ROOT / "scripts" / "kernel-families.json")
+        kernels = sorted([(0.0, 1000.0, "gemm_a_kernel", 1), (500.0, 1500.0, "gemm_b_kernel", 1)])
+        result = step_cost.sweep(kernels, families)
+        self.assertEqual(round(result["owned_family"]["dense GEMM"], 3), 1500.0)
+        self.assertEqual(round(result["alone_family"]["dense GEMM"], 3), 1500.0)
+
+    def test_the_step_kernel_fallback_reads_bare_names_under_grids(self):
+        # --grids suffixes every kernel name with its grid; the fallback (no annotations, no
+        # --steps) must still find the once-a-step kernel by its bare name.
+        events = [self.kernel(100.0 * index, 20.0, "gemm_kernel", grid=[2, 1, 1]) for index in range(10)]
+        events += [self.kernel(50.0 + 100.0 * index, 30.0, "mhc_post_collapse_kernel", grid=[8, 1, 1]) for index in range(3)]
+        extracted = step_cost.extract({"traceEvents": events}, split_grids=True)
+        self.assertTrue(any(name.endswith("[2x1x1]") for _start, _end, name, _stream in extracted["kernels"]))
+        count, source, detail = step_cost.step_count(extracted, None, False)
+        self.assertEqual(source, "step kernel mhc_post_collapse_kernel")
+        self.assertEqual(count, 3)
+        self.assertEqual(detail["mhc_post_collapse_kernel launches"], 3)
+        # With step annotations the fallback is not reached at all (the annotations win first),
+        # suffixed names or not.
+        annotated = {"traceEvents": events + [self.annotation(0.0, 1000.0, "execute_context_0(0)_generation_16(96)")]}
+        count, source, _detail = step_cost.step_count(step_cost.extract(annotated, split_grids=True), None, False)
+        self.assertEqual((count, source), (1, "step annotations"))
+
+
 class TheIdleGapFilter(unittest.TestCase):
     """render_single's idle-gap filter at --min-ms: idle_ms is per-step ms already (per(), L306),
     so the comparison is against min_ms in ms, and a summary without a step count carries None."""
@@ -270,9 +378,9 @@ class TheIdleGapFilter(unittest.TestCase):
     def test_a_none_idle_ms_row_survives_the_filter(self):
         # A gap row's idle_ms is None whenever per() had no step count (L306: None if not
         # step_total), so the filter must hold the None the way the sort at L339 does. Only the
-        # rows are nulled here: a fully stepless report dies earlier, at the window line's
-        # memcpy count / steps['count'] (ZeroDivisionError, a separate finding), so the row-level
-        # case is exercised on the real render_single with the rows' idle_ms None.
+        # rows are nulled here: a fully stepless report stops at the steps line before the row
+        # loop, so the row-level case is exercised on the real render_single with the rows'
+        # idle_ms None.
         report = dict(self.report, gaps=[dict(row, idle_ms=None) for row in self.report["gaps"]])
         text = step_cost.render_single(report, 0)
         self.assertIn("idle gaps of at least 0.05 ms", text)

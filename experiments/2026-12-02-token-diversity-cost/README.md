@@ -77,7 +77,7 @@ Owned ms: each instant to the running kernel that started first, so the families
 busy time.
 
 | Load (16 streams, 96 tokens a step) | Steps read | Step ms | MoE grouped GEMM | Other families | Launches a step |
-| --- | ---: | ---: | ---: | --- | ---: | ---: |
+| --- | ---: | ---: | ---: | ---: | ---: |
 | `c16-k1`, lockstep phase (every stream on the same token) | 201 | 47.27 | **18.43** | collectives 10.92, dense GEMM 6.39, mhc 2.41, L2 prefetch 3.64, the rest under 2.7 | 1,517 |
 | `c16-k1`, drift phase (same text, different positions) | 296 | 81.41 | **45.38** | 13.96, 7.83, 3.64, 4.17, the rest under 2.8 | 1,512 |
 | `c16-k16` (sixteen prompts) | 79 | 130.52 | **101.10** | 12.24, 5.53, 2.67, 4.17, the rest under 2.7 | 1,517 |
@@ -254,7 +254,7 @@ spark-eb1a beyond the arm.
 3. **The profile.** A dev arm with the torch profiler configured and nothing else changed:
    `--profiler-config '{"profiler":"torch","torch_profiler_dir":"/cache/profiles/step-attr",
    "torch_profiler_with_stack":false,"ignore_frontend":true,"torch_profiler_record_shapes":true,
-   `torch_profiler_use_gzip":true}'` (`experiments/2026-12-01-profile-prep/tp4-switched-dev-profile.json`,
+   "torch_profiler_use_gzip":true}'` (`experiments/2026-12-01-profile-prep/tp4-switched-dev-profile.json`,
    fork `aotsukiqx/upstream-pkg-tilelang` @ `b9f0aa349`, is the arm; `with_stack` stays off: on
    it took the site's memory guard down once). The same
    Sonar call with `--duration 20`; post `/start_profile` once generation tokens grow and prompt

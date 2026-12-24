@@ -215,7 +215,7 @@ def sweep(kernels: list, families: Families) -> dict:
                 owned_kernel[name] += slice_us
                 owned_family[family] += slice_us
                 busy += slice_us
-                if len(running) == 1:
+                if len({families.of(kernels[index][2]) for index in running}) == 1:
                     alone_family[family] += slice_us
                 in_gap = False
             else:
@@ -252,7 +252,7 @@ def step_count(extracted: dict, requested: float | None, decode_only: bool, min_
         return requested, "--steps", detail
     if annotations:
         return (decode if decode_only else len(annotations)), "step annotations", detail
-    counts = Counter(name for _start, _end, name, _stream in extracted["kernels"])
+    counts = Counter(name.split("[", 1)[0] for _start, _end, name, _stream in extracted["kernels"])
     for name in STEP_KERNELS:
         if counts.get(name):
             detail[f"{name} launches"] = counts[name]
@@ -287,7 +287,9 @@ def analyze(path: str, families: Families, decode_only: bool = False, min_reques
         if not groups:
             raise SystemExit(f"{path}: no kernel inside a decode step")
     kernels = [kernel for group in groups for kernel in group]
-    window_us = sum(group[-1][1] - group[0][0] for group in groups)
+    # groups are sorted by start, so a group's first kernel holds its first start; the last end is
+    # the maximum, not the last kernel's own end (a later start can end earlier).
+    window_us = sum(max(end for _start, end, _name, _stream in group) - group[0][0] for group in groups)
     report["window"].update(window_us=window_us, launches=len(kernels))
     step_total, source, detail = step_count(extracted, steps, decode_only, min_requests)
     report["steps"] = {"count": step_total, "source": source, **detail}
@@ -435,7 +437,7 @@ def kinds(path: str, streams: int, longest: int = 16) -> dict:
             begin, stop = kernels[position]
             if stop > last_end:
                 busy += min(stop, finish) - max(begin, last_end)
-                last_end = stop
+                last_end = min(stop, finish)
             position += 1
         rows.append({"period_ms": (finish - start) / 1000.0, "context": context, "context_tokens": context_tokens,
                      "generation": generation, "generation_tokens": generation_tokens, "kind": kind,
@@ -538,14 +540,15 @@ def render_single(report: dict, kernel_count: int = 12, min_ms: float = 0.05, to
     window = report["window"]
     steps = report["steps"]
     per = report["per_step"]
+    # The stepless report's diagnostic before anything multiplies a per-step number by the None count.
+    if steps["count"] is None:
+        lines.append("steps: none found (no step annotation, no --steps, no step kernel): per-step numbers need --steps")
+        return "\n".join(lines)
     lines.append(f"window: {window['window_us'] / 1000:.1f} ms from the first kernel to the last; GPU busy (kernel union) "
                  f"{per['busy_ms'] * steps['count']:.1f} ms, idle {per['idle_ms'] * steps['count']:.1f} ms "
                  f"({100 * report['idle_share']:.2f} %); {window['launches']:,} launches on {window['streams']} streams"
                  + (f"; --decode-only left out {report['excluded']['kernels']:,} kernels "
                     f"({report['excluded']['sum_us'] / 1000:.1f} ms)" if report["decode_only"] else ""))
-    if steps["count"] is None:
-        lines.append("steps: none found (no step annotation, no --steps, no step kernel): per-step numbers need --steps")
-        return "\n".join(lines)
     lines.append(f"steps: {steps['count']:g} from {steps['source']} "
                  f"(decode {steps['decode']}, mixed {steps['mixed']}, prefill-only {steps['prefill_only']})")
     lines.append(f"per step: window {per['window_ms']:.2f} ms, busy {per['busy_ms']:.2f} ms, idle {per['idle_ms']:.2f} ms, "
