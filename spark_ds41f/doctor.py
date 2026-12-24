@@ -1494,6 +1494,52 @@ def wireless_warnings(
     return warnings
 
 
+# Filesystems whose data arrives over the network. findmnt reports a FUSE mount as
+# fuse.<name>, so the FUSE network clients are listed by that name.
+NETWORK_FILESYSTEMS = frozenset((
+    "nfs", "nfs4", "cifs", "smb3", "smbfs", "9p", "ceph", "lustre", "glusterfs", "beegfs",
+    "gpfs", "afs", "ncpfs", "sshfs", "s3fs", "rclone", "gcsfuse", "juicefs",
+))
+
+
+def mount_filesystems_query(cluster: dict) -> str:
+    """A host fact naming the filesystem under every mount source of the profile:
+    tab-separated ``path|type|device`` entries. A path that is not itself a mount point
+    reports the mount that holds it, through its symlinks."""
+    sources = dict.fromkeys(
+        host_path(cluster, source) for source, _, _ in cluster["container"].get("mounts", ()))
+    return (
+        "printf 'mount_filesystems=%s\\n' \"$(for p in "
+        + " ".join(shlex.quote(source) for source in sources)
+        + r"""; do
+  printf '%s|%s\n' "$p" "$(findmnt -rn -o FSTYPE,SOURCE -T "$(readlink -m "$p")" 2>/dev/null | awk 'NR == 1 {print $1 "|" $2}')"
+done | paste -s -)"
+"""
+    )
+
+
+def network_filesystem_warnings(node_name: str, facts: dict[str, str]) -> list[str]:
+    """Mount sources (the checkpoint, its hub, the JIT cache) on a network filesystem.
+
+    The engine reads the weights at load and Engram's on-disk rows while it serves, as
+    small direct reads sized for a local NVMe drive. Over NFS or another network
+    filesystem every one of them waits on the network. These are warnings: the cost is
+    load time and read latency, not correctness.
+    """
+    warnings = []
+    for entry in filter(None, facts.get("mount_filesystems", "").split("\t")):
+        path, _, mount = entry.partition("|")
+        fstype, _, device = mount.partition("|")
+        if fstype.removeprefix("fuse.") not in NETWORK_FILESYSTEMS:
+            continue
+        origin = f"{fstype} from {device}" if device else fstype
+        warnings.append(Warn(
+            f"{node_name}: {path} is on a network filesystem ({origin}); weight loading and "
+            "Engram's disk reads then wait on the network, so keep it on the node's local drive"
+        ))
+    return warnings
+
+
 def lldp_cabled(cluster: dict, nodes: dict) -> bool:
     """Whether sparknet reads this profile's cables over LLDP: two or more nodes cabled
     to each other. It reads a switched fabric's rails from sysfs instead."""
@@ -2133,7 +2179,8 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         problems.extend(desktop_problems(node["name"], desktop.stdout))
         boot = run_ssh(nodes, node, "efibootmgr")
         problems.extend(boot_order_problems(node["name"], boot.stdout))
-        facts = host_facts(remote_shell(nodes, node, HOST_FACTS_QUERY).stdout)
+        facts = host_facts(remote_shell(
+            nodes, node, HOST_FACTS_QUERY + mount_filesystems_query(cluster)).stdout)
         if facts.get("kernel"):
             page_kb = facts.get("page_kb", "")
             kernels[node["name"]] = (facts["kernel"], int(page_kb) * 1024 if page_kb.isdigit() else None)
@@ -2149,6 +2196,7 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         problems.extend(nvme_pcie_link_warnings(node["name"], facts))
         problems.extend(hardware_clock_write_warnings(node["name"], facts))
         problems.extend(wireless_warnings(node["name"], facts, node=node, env=cluster.get("environment")))
+        problems.extend(network_filesystem_warnings(node["name"], facts))
         problems.extend(lldpd_warnings(node["name"], facts, cabled=lldp_cabled(cluster, nodes)))
         problems.extend(fan_control_problems(node["name"], facts, fan_control=fan_control))
         problems.extend(memory_block_warnings(node["name"], facts))

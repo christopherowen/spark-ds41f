@@ -1747,6 +1747,37 @@ class NewUserOnboardingTest(unittest.TestCase):
             [],
         )
 
+    def test_network_filesystem_warnings_name_each_remote_mount_source(self) -> None:
+        hub = "/home/u/.cache/huggingface/hub"
+        local = facts(mount_filesystems=f"{hub}|ext4|/dev/nvme0n1p2\t/home/u/spark/cache|ext4|/dev/nvme0n1p2")
+        self.assertEqual(spark.network_filesystem_warnings("sp1", local), [])
+        self.assertEqual(spark.network_filesystem_warnings("sp1", facts()), [])
+        warnings = spark.network_filesystem_warnings("sp1", facts(mount_filesystems="\t".join((
+            f"{hub}|nfs4|nas:/export/models",
+            "/home/u/spark/cache|ext4|/dev/nvme0n1p2",
+            "/mnt/ceph/blobs|ceph|10.0.0.1,10.0.0.2:/",
+            "/mnt/remote|fuse.sshfs|u@host:/data",
+            "/mnt/ntfs|fuseblk|/dev/sda1",
+            "/missing|",
+        ))))
+        self.assertEqual(len(warnings), 3)
+        self.assertTrue(all(isinstance(warning, spark.Warn) for warning in warnings))
+        self.assertIn(f"sp1: {hub} is on a network filesystem (nfs4 from nas:/export/models)", warnings[0])
+        self.assertIn("/mnt/ceph/blobs is on a network filesystem (ceph from 10.0.0.1,10.0.0.2:/)", warnings[1])
+        self.assertIn("/mnt/remote is on a network filesystem (fuse.sshfs from u@host:/data)", warnings[2])
+        # No recommendation rule claims it: the fix is site-specific, so the text is shown.
+        self.assertEqual(spark.summarize_live_warnings(warnings), warnings)
+
+    def test_mount_filesystems_query_covers_every_mount_source_once(self) -> None:
+        cluster = spark.read_cluster(FIXTURE)
+        query = spark.mount_filesystems_query(cluster)
+        sources = {spark.host_path(cluster, source) for source, _, _ in cluster["container"]["mounts"]}
+        self.assertTrue(sources)
+        for source in sources:
+            self.assertEqual(query.count(f" {source}"), 1)
+        self.assertIn("findmnt", query)
+        self.assertEqual(subprocess.run(["bash", "-n", "-c", query]).returncode, 0)
+
 
 class IdentifierAlignmentTest(unittest.TestCase):
     def test_arm_notes_and_lock_identifiers_are_checked_and_synced(self) -> None:
