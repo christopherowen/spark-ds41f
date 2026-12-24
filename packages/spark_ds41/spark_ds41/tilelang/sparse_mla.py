@@ -66,6 +66,10 @@ entries, instead of the 64x64 SM90 tiles in
 ``examples/deepseek_v4/sparse_attn_fwd_sm90.py``.
 """
 
+import contextlib
+import os
+import shutil
+from pathlib import Path
 from types import SimpleNamespace
 
 import tilelang
@@ -74,6 +78,72 @@ import torch
 
 from . import pdl, prepare
 from .gemm import _AMAX_FLOOR, _FP8_MAX_INV, _reference_roundtrip
+
+# Two conversions in TileLang's CUDA templates, and what replaces them.
+_FP4_TO_BF16 = (
+    "TL_DEVICE __nv_bfloat162\n"
+    "__tl_cvt_fp4x2_to_bfloat162(const __nv_fp4x2_storage_t src) {\n"
+    "  float2 tmp = __tl_cvt_fp4x2_to_float2(src);\n"
+    "  return __floats2bfloat162_rn(tmp.x, tmp.y);\n"
+    "}"
+)
+_FP4_TO_BF16_DIRECT = (
+    "TL_DEVICE __nv_bfloat162\n"
+    "__tl_cvt_fp4x2_to_bfloat162(const __nv_fp4x2_storage_t src) {\n"
+    "#if (__CUDACC_VER_MAJOR__ > 13 ||                                              \\\n"
+    "     (__CUDACC_VER_MAJOR__ == 13 && __CUDACC_VER_MINOR__ >= 2)) &&             \\\n"
+    "    defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 1000)\n"
+    "  uint16_t in_u16 = static_cast<uint16_t>(src);\n"
+    "  unsigned int out;\n"
+    "  asm volatile(\"{\\n\"\n"
+    "               \".reg .b8 byte0;\\n\"\n"
+    "               \"mov.b16 {byte0, _}, %1;\\n\"\n"
+    "               \"cvt.rn.bf16x2.e2m1x2 %0, byte0;\\n\"\n"
+    "               \"}\\n\"\n"
+    "               : \"=r\"(out)\n"
+    "               : \"h\"(in_u16));\n"
+    "  return *reinterpret_cast<__nv_bfloat162 *>(&out);\n"
+    "#else\n"
+    "  float2 tmp = __tl_cvt_fp4x2_to_float2(src);\n"
+    "  return __floats2bfloat162_rn(tmp.x, tmp.y);\n"
+    "#endif\n"
+    "}"
+)
+_FP8_TO_BF16_BY_HALF = (
+    "#elif defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 900)\n"
+    "  // fp8 -> half2, then two exact cvt.bf16.f16 (no fp32 detour).\n"
+    "  __half2_raw h = __nv_cvt_fp8x2_to_halfraw2(x, __NV_E4M3);\n"
+    "  __nv_bfloat162_raw b;\n"
+    "  asm(\"cvt.rn.bf16.f16 %0, %1;\" : \"=h\"(b.x) : \"h\"(h.x));\n"
+    "  asm(\"cvt.rn.bf16.f16 %0, %1;\" : \"=h\"(b.y) : \"h\"(h.y));\n"
+    "  return *reinterpret_cast<__nv_bfloat162 *>(&b);\n"
+)
+
+
+def _fix_tilelang_templates(directory: Path) -> None:
+    """Give TileLang's CUDA templates the conversions these kernels are written for.
+
+    This runs when the module is imported, before any kernel compiles: a compile that
+    includes a template twice while it changes defines everything in it twice. Each file
+    is replaced whole, so processes that import the module together cannot tear it.
+    """
+    for name, old, new in (
+        ("cuda_fp4.h", _FP4_TO_BF16, _FP4_TO_BF16_DIRECT),
+        ("cuda_fp8.h", _FP8_TO_BF16_BY_HALF, ""),
+    ):
+        path = directory / name
+        with contextlib.suppress(OSError):
+            text = path.read_text()
+            if old in text:
+                fixed = path.with_name(f"{name}.{os.getpid()}")
+                fixed.write_text(text.replace(old, new))
+                shutil.copymode(path, fixed)
+                os.replace(fixed, path)
+
+
+_fix_tilelang_templates(
+    Path(tilelang.__file__).resolve().parent / "src/tl_templates/cuda"
+)
 
 HEAD_DIM = 512
 ROPE_DIM = 64  # each head's trailing RoPE coordinates
@@ -659,62 +729,6 @@ def sparse_mla_fwd_v41(
         issue_stage_chunk(
             SwaRecords, IdxRecords, chunk, staged_swa, staged_idx, copy_slot
         )
-
-    from contextlib import suppress
-    from pathlib import Path
-
-    tl_cuda_dir = Path(tilelang.__file__).resolve().parent / "src/tl_templates/cuda"
-    with suppress(OSError):
-        fp4_h = tl_cuda_dir / "cuda_fp4.h"
-        if fp4_h.is_file():
-            fp4_txt = fp4_h.read_text()
-            old_fp4 = (
-                "TL_DEVICE __nv_bfloat162\n"
-                "__tl_cvt_fp4x2_to_bfloat162(const __nv_fp4x2_storage_t src) {\n"
-                "  float2 tmp = __tl_cvt_fp4x2_to_float2(src);\n"
-                "  return __floats2bfloat162_rn(tmp.x, tmp.y);\n"
-                "}"
-            )
-            if "cvt.rn.bf16x2.e2m1x2" not in fp4_txt and old_fp4 in fp4_txt:
-                fp4_h.write_text(
-                    fp4_txt.replace(
-                        old_fp4,
-                        "TL_DEVICE __nv_bfloat162\n"
-                        "__tl_cvt_fp4x2_to_bfloat162(const __nv_fp4x2_storage_t src) {\n"
-                        "#if (__CUDACC_VER_MAJOR__ > 13 ||                                              \\\n"
-                        "     (__CUDACC_VER_MAJOR__ == 13 && __CUDACC_VER_MINOR__ >= 2)) &&             \\\n"
-                        "    defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 1000)\n"
-                        "  uint16_t in_u16 = static_cast<uint16_t>(src);\n"
-                        "  unsigned int out;\n"
-                        "  asm volatile(\"{\\n\"\n"
-                        "               \".reg .b8 byte0;\\n\"\n"
-                        "               \"mov.b16 {byte0, _}, %1;\\n\"\n"
-                        "               \"cvt.rn.bf16x2.e2m1x2 %0, byte0;\\n\"\n"
-                        "               \"}\\n\"\n"
-                        "               : \"=r\"(out)\n"
-                        "               : \"h\"(in_u16));\n"
-                        "  return *reinterpret_cast<__nv_bfloat162 *>(&out);\n"
-                        "#else\n"
-                        "  float2 tmp = __tl_cvt_fp4x2_to_float2(src);\n"
-                        "  return __floats2bfloat162_rn(tmp.x, tmp.y);\n"
-                        "#endif\n"
-                        "}",
-                    )
-                )
-        fp8_h = tl_cuda_dir / "cuda_fp8.h"
-        if fp8_h.is_file():
-            fp8_txt = fp8_h.read_text()
-            old_fp8_elif = (
-                "#elif defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 900)\n"
-                "  // fp8 -> half2, then two exact cvt.bf16.f16 (no fp32 detour).\n"
-                "  __half2_raw h = __nv_cvt_fp8x2_to_halfraw2(x, __NV_E4M3);\n"
-                "  __nv_bfloat162_raw b;\n"
-                "  asm(\"cvt.rn.bf16.f16 %0, %1;\" : \"=h\"(b.x) : \"h\"(h.x));\n"
-                "  asm(\"cvt.rn.bf16.f16 %0, %1;\" : \"=h\"(b.y) : \"h\"(h.y));\n"
-                "  return *reinterpret_cast<__nv_bfloat162 *>(&b);\n"
-            )
-            if old_fp8_elif in fp8_txt:
-                fp8_h.write_text(fp8_txt.replace(old_fp8_elif, ""))
 
     @T.macro
     def dequant_swa(staged_swa, staged_swa_fp8, KV_shared):
