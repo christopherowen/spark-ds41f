@@ -982,3 +982,40 @@ def test_banded_exchange_is_off_on_every_rank_when_one_has_no_experts(
         apply_router_weight_on_input=False,
     )
     assert ran == (["slices"] if some_rank_is_empty else ["banded"])
+
+
+def test_attention_some_rank_has_no_heads_matches_tp_1_through_8() -> None:
+    """o_groups = 8 leaves at least one zero-head rank on TP5, TP6, and TP7 only;
+    every rank on those shapes must agree so active ranks do not enter one-shot
+    direct_roce while zero-head ranks fall through to DirectMesh all_reduce."""
+    import math
+    from spark_ds41.model.placement import last_shard_is_empty
+
+    orig_groups = 8
+    empty_tps = []
+    for tp_size in range(1, 9):
+        padded_per_rank = math.ceil(orig_groups / tp_size)
+        if tp_size > 1 and last_shard_is_empty(orig_groups, padded_per_rank, tp_size):
+            empty_tps.append(tp_size)
+    assert empty_tps == [5, 6, 7]
+
+
+def test_chunked_uint8_image_rescale_is_zero_ulp_identical() -> None:
+    """4096-row sliced uint8 -> float32 -> bfloat16 image rescaling must match
+    the full-tensor expression bit-for-bit across all 256 uint8 values and multi-chunk rows."""
+    torch.manual_seed(41)
+    patches = torch.randint(0, 256, (9001, 768), dtype=torch.uint8)
+    patches[:256, 0] = torch.arange(256, dtype=torch.uint8)
+    expected = ((patches.to(torch.float32) / 255.0 - 0.5) / 0.5).to(torch.bfloat16)
+
+    flat = patches.reshape(-1, patches.shape[-1])
+    actual = torch.empty(patches.shape, dtype=torch.bfloat16)
+    out_flat = actual.reshape(-1, patches.shape[-1])
+    for start in range(0, flat.shape[0], 4096):
+        stop = min(start + 4096, flat.shape[0])
+        out_flat[start:stop].copy_(
+            ((flat[start:stop].to(torch.float32) / 255.0 - 0.5) / 0.5).to(
+                torch.bfloat16
+            )
+        )
+    assert torch.equal(actual.view(torch.uint16), expected.view(torch.uint16))

@@ -4014,11 +4014,17 @@ class SparkModelRunnerMixin:
         sink_flags: torch.Tensor | None,
     ) -> tuple[SamplerOutput, torch.Tensor, torch.Tensor]:
         cut = mid_cut.of(self)
-        if cut is not None and cut.recorder is not None:
+        verification = getattr(self, "adaptive_verification", None)
+        confidence_probs = getattr(verification, "_confidence_probs", None)
+        if (
+            cut is not None
+            and cut.recorder is not None
+            and confidence_probs is not None
+        ):
             cut.record(
                 sample_hidden_states,
                 self.input_buffers.input_ids,
-                self.adaptive_verification._confidence_probs,
+                confidence_probs,
                 output.num_sampled,
             )
         get_columns = getattr(self.model, "get_sink_residual_columns", None)

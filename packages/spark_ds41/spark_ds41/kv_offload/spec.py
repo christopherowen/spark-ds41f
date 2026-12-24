@@ -289,12 +289,9 @@ class SparkNVMeOffloadingSpec(OffloadingSpec):
 
         # The stamp in every block's label. The recipe's digest of the profile gives every
         # rank and every boot of that profile the same one, so blocks outlive a restart.
-        # Without it (vLLM started by hand), or without the checksums that find a block a
-        # power cut left half written, the stamp is engine_id's: vLLM shares it between
-        # the ranks and draws a new one each boot, so nothing old is readable.
-        self.profile_digest: str | None = (
-            self.extra_config.get("nvme_profile_digest") if self.verify_crc else None
-        )
+        # Without it (vLLM started by hand), the stamp is engine_id's: vLLM shares it
+        # between the ranks and draws a new one each boot, so nothing old is readable.
+        self.profile_digest: str | None = self.extra_config.get("nvme_profile_digest")
         self.identity_paths: list[str] = list(
             self.extra_config.get("nvme_identity_paths", ())
         )

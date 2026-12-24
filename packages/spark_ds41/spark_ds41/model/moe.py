@@ -1407,10 +1407,13 @@ class DeepseekV4MoE(nn.Module):
                 self.experts.routed_experts, "_real_intermediate_size", real_per_rank
             )
         # Every rank learns this, not only the empty one: see TileLangExperts.
-        if (
+        self._some_rank_has_no_experts = bool(
             self.tp_size > 1
             and not self.use_sequence_parallel
             and last_shard_is_empty(orig_moe_inter, padded_per_rank, self.tp_size)
+        )
+        if (
+            self._some_rank_has_no_experts
             and getattr(self.experts, "routed_experts", None) is not None
         ):
             object.__setattr__(
@@ -1858,6 +1861,13 @@ class DeepseekV4MoE(nn.Module):
             and fused_experts is not None
             and not getattr(getattr(fused_experts, "_slot_cache", None), "nowait_decode", False)
             and not getattr(fused_experts, "_is_zero_shard", False)
+            and not getattr(self, "_some_rank_has_no_experts", False)
+            and not getattr(fused_experts, "_some_rank_has_no_experts", False)
+            and not (
+                getattr(fused_experts, "_slot_cache", None) is not None
+                and getattr(fused_experts, "_plan", None) is not None
+                and fused_experts._plan._uses_column_strips(rows)
+            )
             and getattr(fused_experts, "folds_shared_output", False)
             and getattr(self.experts, "routed_output_transform", None) is None
         ):

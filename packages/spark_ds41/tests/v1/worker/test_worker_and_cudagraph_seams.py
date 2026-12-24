@@ -158,6 +158,29 @@ def test_token_counts_empty_batch():
 
     empty = torch.empty(0, device="cuda", dtype=torch.int32)
     actual, rejected = get_num_sampled_and_rejected(empty, empty, empty, empty, empty)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_token_counts_unpadded_length_when_num_sampled_is_none():
+    """Under CUDAGraphMode.FULL, seq_lens is padded (e.g. 8) while idx_mapping
+    has length num_reqs (e.g. 7); num_sampled=None must allocate num_reqs."""
+    from vllm.v1.worker.gpu.input_batch import get_num_sampled_and_rejected
+
+    seq_lens = torch.tensor(
+        [25, 30, 10, 40, 50, 60, 70, 0], device="cuda", dtype=torch.int32
+    )
+    cu_num_logits = torch.arange(8, device="cuda", dtype=torch.int32)
+    idx_mapping = torch.arange(7, device="cuda", dtype=torch.int32)
+    prefill_len = torch.tensor(
+        [20, 20, 20, 20, 20, 20, 20, 20], device="cuda", dtype=torch.int32
+    )
+    actual, rejected = get_num_sampled_and_rejected(
+        None, seq_lens, cu_num_logits, idx_mapping, prefill_len
+    )
+    assert actual.shape == (7,)
+    assert rejected.shape == (7,)
+    assert actual.tolist() == [1, 1, 0, 1, 1, 1, 1]
+    assert rejected.tolist() == [0, 0, 0, 0, 0, 0, 0]
     assert actual is empty
     assert rejected.numel() == 0
 

@@ -1,0 +1,507 @@
+From 66d10c0a43f26dc2677bc1f6e69ba47bfaaed04f Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 13:00:00 +0000
+Subject: [PATCH] Drop the environment names nothing reads and six settled
+ switches
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee plus the candidate-88 series and 0050.
+Rationale:
+The series declared 73 names in envs.py. Nothing reads 46 of them: their code moved to
+the runtime package or was deleted. A name that is declared but not read hides a typo or
+a dead setting in a profile, because vLLM warns only about names it does not know.
+Six more chose between the path in use and one no deployment takes:
+- VLLM_SHARE_PYNCCL_COMMS: groups over the same ranks share a communicator. Every shape
+  set it.
+- VLLM_DSV41_STRUCTURAL_DSML and VLLM_DSV41_STREAM_JSON_VALUES: the parser fixes stay on.
+- VLLM_DUMMY_WEIGHT_ARENA: dummy weights use the arena that real ones use.
+- VLLM_DEFAULT_MOE_BACKEND and VLLM_PLE_CPU_OFFLOAD: the two config fields have upstream's
+  defaults again. The command line sets them.
+Quality: no change at the values every profile uses.
+Tests: packages/spark_ds41/tests/test_config_ds41_seams.py,
+packages/spark_ds41/tests/parser/test_deepseek_v41_structural_closers.py.
+Upstream status: local, trims our own series.
+---
+ vllm/config/engram.py                         |   3 +-
+ vllm/config/kernel.py                         |   6 +-
+ .../device_communicators/cuda_communicator.py |   6 +-
+ vllm/envs.py                                  | 204 ------------------
+ .../model_loader/dummy_loader.py              |   7 +-
+ vllm/parser/deepseek_v41.py                   |  19 +-
+ 6 files changed, 14 insertions(+), 231 deletions(-)
+
+diff --git a/vllm/config/engram.py b/vllm/config/engram.py
+index fd0fea3..2d5b7d7 100644
+--- a/vllm/config/engram.py
++++ b/vllm/config/engram.py
+@@ -5,7 +5,6 @@ from typing import TYPE_CHECKING, Literal, Self
+ 
+ from pydantic import Field, model_validator
+ 
+-import vllm.envs as envs
+ from vllm.config.utils import CompileFactors, config, get_compile_factors
+ 
+ if TYPE_CHECKING:
+@@ -45,7 +44,7 @@ def model_has_engram_layers(model_config: "ModelConfig | None") -> bool:
+ class EngramConfig:
+     """Configuration for Engram embedding storage and sharding."""
+ 
+-    cpu_offload: bool = Field(default_factory=lambda: envs.VLLM_PLE_CPU_OFFLOAD)
++    cpu_offload: bool = True
+     """Store embedding weights in host memory. NVLink peer groups use local
+     Grace host memory when enabled and HBM when disabled."""
+ 
+diff --git a/vllm/config/kernel.py b/vllm/config/kernel.py
+index e42e63d..a6d6be4 100644
+--- a/vllm/config/kernel.py
++++ b/vllm/config/kernel.py
+@@ -7,7 +7,6 @@ from typing import TYPE_CHECKING, Any, Final, Literal, get_args
+ 
+ from pydantic import Field, field_validator
+ 
+-import vllm.envs as envs
+ from vllm.config.utils import CompileFactors, config, get_compile_factors
+ from vllm.logger import init_logger
+ 
+@@ -440,10 +439,7 @@ class KernelConfig:
+     """Routes to `amd_kernels` FlyDSL kernels on ROCm gfx950; see
+     `AmdKernelsConfig`."""
+ 
+-    moe_backend: MoEBackend = Field(
+-        default_factory=lambda: envs.VLLM_DEFAULT_MOE_BACKEND,
+-        validate_default=True,
+-    )
++    moe_backend: MoEBackend = "auto"
+     """Backend for MoE expert computation kernels. Out-of-tree platforms can
+     add names to the in-tree options:
+ 
+diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/distributed/device_communicators/cuda_communicator.py
+index b05a5e0..debed27 100644
+--- a/vllm/distributed/device_communicators/cuda_communicator.py
++++ b/vllm/distributed/device_communicators/cuda_communicator.py
+@@ -34,8 +34,8 @@ logger = init_logger(__name__)
+ NCCL_DIRECT_SYMM_RS_OUTPUT_MIN_VERSION = 22902
+ 
+ 
+-# PyNCCL communicators shared by groups over the same ranks and device
+-# (VLLM_SHARE_PYNCCL_COMMS): key -> [communicator, owners].
++# PyNCCL communicators shared by groups over the same ranks and device:
++# key -> [communicator, owners].
+ _SHARED_PYNCCL: dict[tuple, list] = {}
+ 
+ # SparkNet RoCE-only communicators shared across groups over the same ranks and
+@@ -68,7 +68,7 @@ def _acquire_pynccl(group, device: torch.device):
+     """Return (communicator, share key, created)."""
+     from vllm.distributed.device_communicators.pynccl import PyNcclCommunicator
+ 
+-    if not envs.VLLM_SHARE_PYNCCL_COMMS or isinstance(group, StatelessProcessGroup):
++    if isinstance(group, StatelessProcessGroup):
+         return PyNcclCommunicator(group=group, device=device), None, True
+     import torch.distributed as dist
+ 
+diff --git a/vllm/envs.py b/vllm/envs.py
+index f2e6080..2ec61be 100644
+--- a/vllm/envs.py
++++ b/vllm/envs.py
+@@ -373,19 +373,8 @@ if TYPE_CHECKING:
+     VLLM_USE_SPINLOOP_EXT: bool = False
+     VLLM_SKIP_VERSION_SUFFIX: bool = False
+     # Spark DS4.1 / RoCE / direct-loader / GLP environment knobs
+-    VLLM_DFLASH_VOCAB_PARALLEL_DRAFT: bool = False
+     VLLM_DS41_CED_REPLAY_WINDOW: int = 128
+-    VLLM_DS41_EXPERT_CACHE_DIR: str | None = None
+-    VLLM_DS41_EXPERT_DYNAMIC_SLOTS: int = 48
+-    VLLM_DS41_EXPERT_FAST_LOOKAHEAD: bool = False
+-    VLLM_DS41_EXPERT_HALF_LIFE: float = 64.0
+-    VLLM_DS41_EXPERT_HOTLIST: str | None = None
+-    VLLM_DS41_EXPERT_HOTLIST_MODE: str = "pure"
+-    VLLM_DS41_EXPERT_PREFILL_MODE: str = "expert"
+-    VLLM_DS41_EXPERT_PREFILL_PROTECT_ROWS: int = 24
+     VLLM_DS41_EXPERT_SLOTS: int = 0
+-    VLLM_DS41_EXPERT_STATIC_SLOTS: int = -1
+-    VLLM_DS41_HEAD_DTYPE: Literal["float32", "model"] = "float32"
+     VLLM_DS41_IKET: str | None = None
+     VLLM_DS41_IKET_CACHE_DIR: str | None = None
+     VLLM_DS41_IKET_CTAS: int = 0
+@@ -394,58 +383,18 @@ if TYPE_CHECKING:
+     VLLM_DS41_IKET_PAYLOADS: bool = False
+     VLLM_DS41_IKET_SKIP: str = ""
+     VLLM_DS41_IKET_WARPS: int = 0
+-    VLLM_DS41_PACKED_BF16_LM_HEAD: bool = False
+-    VLLM_DSPARK_COMPACT_ROPE: bool = False
+-    VLLM_DSPARK_DRAFT_KV_WINDOW: int = 0
+-    VLLM_DSPARK_REPLICATE_MARKOV_W1: bool = False
+-    VLLM_DSPARK_SHARD_MARKOV_HEAD: bool = False
+-    VLLM_ENABLE_PCIE_ALLREDUCE: bool = False
+-    VLLM_ENABLE_ROCE_ALLREDUCE: bool = False
+     VLLM_KV_CACHE_POISON: bool = False
+     VLLM_LATE_ADMISSION_LAYER: int = -1
+-    VLLM_LM_HEAD_A16: bool = True
+-    VLLM_MLA_CHUNKED_PREFILL_WORKSPACE_SIZE: int = 0
+-    VLLM_PCIE_DMA_FP8: str | None = None
+-    VLLM_PCIE_DMA_MIN_BYTES: str = "6MB"
+-    VLLM_PCIE_ONESHOT_ALLREDUCE_MAX_SIZE: str = "84KB"
+-    VLLM_PCIE_ONESHOT_FUSED_ADD_RMS_NORM_MAX_SIZE: str = "84KB"
+-    VLLM_PCIE_TWOSHOT_ALLREDUCE_MAX_SIZE: str = "off"
+     VLLM_PP_SPARKNET_P2P: bool = False
+-    VLLM_SCHEDULER_UNCAP_PREFILL_ONLY_STEPS: bool = False
+-    VLLM_SHARE_PYNCCL_COMMS: bool = False
+-    VLLM_SINK_DETECTOR_CHECK_RANKS: bool = False
+-    VLLM_SINK_DETECTOR_COLUMN: int | None = None
+-    VLLM_SINK_DETECTOR_THRESHOLD: float | None = None
+-    VLLM_SINK_REJECTION: bool | None = None
+-    VLLM_SINK_REJECTION_MAX_RETRIES: int = 3
+     VLLM_STARTUP_HEARTBEAT_TIMEOUT_S: float = 120.0
+-    VLLM_USE_V2_MODEL_RUNNER: bool | None = None
+     WEIGHTLESS_STEER_ALPHA: str | None = None
+     WEIGHTLESS_STEER_GENERATION_DEFAULTS: str | None = None
+-    SPARK_DS41F_DSPARK_DEAD_ROWS_TAU: float | None = None
+-    VLLM_DSV41_STRUCTURAL_DSML: bool = True
+     WEIGHTLESS_STEER_MODEL: str | None = None
+     WEIGHTLESS_STEER_PATH: str | None = None
+     VLLM_CACHE_DIR: str | None = None
+     VLLM_CONTAINER_CPUSET: str | None = None
+-    VLLM_CUDA_PREALLOC_POOL_MIB: int = 0
+-    VLLM_DS41_CARVEOUT_SCREEN_WQ: bool = True
+-    VLLM_DS41_L2_PREFETCH: bool = True
+-    VLLM_DS41_L2_PREFETCH_FFN_MB: float = 12.0
+-    VLLM_DS41_L2_PREFETCH_NEXT_MB: float = 12.0
+-    VLLM_DS41_L2_PREFETCH_WO_BANDS: str | None = None
+-    VLLM_DS41_L2_PREFETCH_WO_MB: float = 15.0
+-    VLLM_DUMMY_WEIGHT_ARENA: bool = False
+-    VLLM_GREEDY_VERIFICATION: bool = True
+-    VLLM_L2_PREFETCH_GRID: int = 1
+-    VLLM_L2_PREFETCH_KERNELS: str = "tilelang"
+     VLLM_NATIVE_CACHE_DIR: str | None = None
+-    VLLM_ROCE_CPU_AFFINITY: str | None = None
+-    VLLM_SAMPLED_VERIFICATION: bool = True
+     VLLM_SSE_KEEPALIVE_INTERVAL_S: float = 0.0
+-    VLLM_TILELANG_RUNNER_KERNELS: bool = True
+-    VLLM_DEFAULT_MOE_BACKEND: str = "auto"
+-    VLLM_PLE_CPU_OFFLOAD: bool = True
+ 
+ 
+ def get_default_cache_root():
+@@ -2593,44 +2542,12 @@ environment_variables: dict[str, Callable[[], Any]] = {
+         "VLLM_REQUEST_BODY_LOG_LEVEL", "DEBUG"
+     ).upper(),
+     # Spark DS4.1 / RoCE / direct-loader / GLP environment knobs
+-    "VLLM_DFLASH_VOCAB_PARALLEL_DRAFT": lambda: (
+-        os.getenv("VLLM_DFLASH_VOCAB_PARALLEL_DRAFT", "0") == "1"
+-    ),
+     "VLLM_DS41_CED_REPLAY_WINDOW": lambda: int(
+         os.getenv("VLLM_DS41_CED_REPLAY_WINDOW", "128")
+     ),
+-    "VLLM_DS41_EXPERT_CACHE_DIR": lambda: os.getenv("VLLM_DS41_EXPERT_CACHE_DIR")
+-    or None,
+-    "VLLM_DS41_EXPERT_DYNAMIC_SLOTS": lambda: int(
+-        os.getenv("VLLM_DS41_EXPERT_DYNAMIC_SLOTS", "48")
+-    ),
+-    "VLLM_DS41_EXPERT_FAST_LOOKAHEAD": lambda: bool(
+-        int(os.getenv("VLLM_DS41_EXPERT_FAST_LOOKAHEAD", "0"))
+-    ),
+-    "VLLM_DS41_EXPERT_HALF_LIFE": lambda: float(
+-        os.getenv("VLLM_DS41_EXPERT_HALF_LIFE", "64.0")
+-    ),
+-    "VLLM_DS41_EXPERT_HOTLIST": lambda: os.getenv("VLLM_DS41_EXPERT_HOTLIST") or None,
+-    "VLLM_DS41_EXPERT_HOTLIST_MODE": lambda: os.getenv(
+-        "VLLM_DS41_EXPERT_HOTLIST_MODE", "pure"
+-    ),
+-    "VLLM_DS41_EXPERT_PREFILL_MODE": lambda: os.getenv(
+-        "VLLM_DS41_EXPERT_PREFILL_MODE", "expert"
+-    ),
+-    "VLLM_DS41_EXPERT_PREFILL_PROTECT_ROWS": lambda: int(
+-        os.getenv("VLLM_DS41_EXPERT_PREFILL_PROTECT_ROWS", "24")
+-    ),
+     "VLLM_DS41_EXPERT_SLOTS": lambda: int(
+         os.getenv("VLLM_DS41_EXPERT_SLOTS", "0")
+     ),
+-    "VLLM_DS41_EXPERT_STATIC_SLOTS": lambda: int(
+-        os.getenv("VLLM_DS41_EXPERT_STATIC_SLOTS", "-1")
+-    ),
+-    "VLLM_DS41_HEAD_DTYPE": env_with_choices(
+-        "VLLM_DS41_HEAD_DTYPE",
+-        "float32",
+-        ["float32", "model"],
+-    ),
+     "VLLM_DS41_IKET": lambda: os.getenv("VLLM_DS41_IKET") or None,
+     "VLLM_DS41_IKET_CACHE_DIR": lambda: os.getenv("VLLM_DS41_IKET_CACHE_DIR") or None,
+     "VLLM_DS41_IKET_CTAS": lambda: int(os.getenv("VLLM_DS41_IKET_CTAS", "0")),
+@@ -2643,141 +2560,26 @@ environment_variables: dict[str, Callable[[], Any]] = {
+     ),
+     "VLLM_DS41_IKET_SKIP": lambda: os.getenv("VLLM_DS41_IKET_SKIP", ""),
+     "VLLM_DS41_IKET_WARPS": lambda: int(os.getenv("VLLM_DS41_IKET_WARPS", "0")),
+-    "VLLM_DS41_PACKED_BF16_LM_HEAD": lambda: bool(
+-        int(os.getenv("VLLM_DS41_PACKED_BF16_LM_HEAD", "0"))
+-    ),
+-    "VLLM_DSPARK_COMPACT_ROPE": lambda: bool(
+-        int(os.getenv("VLLM_DSPARK_COMPACT_ROPE", "0"))
+-    ),
+-    "VLLM_DSPARK_DRAFT_KV_WINDOW": lambda: int(
+-        os.getenv("VLLM_DSPARK_DRAFT_KV_WINDOW", "0")
+-    ),
+-    "VLLM_DSPARK_REPLICATE_MARKOV_W1": lambda: bool(
+-        int(os.getenv("VLLM_DSPARK_REPLICATE_MARKOV_W1", "0"))
+-    ),
+-    "VLLM_DSPARK_SHARD_MARKOV_HEAD": lambda: bool(
+-        int(os.getenv("VLLM_DSPARK_SHARD_MARKOV_HEAD", "0"))
+-    ),
+-    "VLLM_ENABLE_PCIE_ALLREDUCE": lambda: bool(
+-        int(os.getenv("VLLM_ENABLE_PCIE_ALLREDUCE", "0"))
+-    ),
+-    "VLLM_ENABLE_ROCE_ALLREDUCE": lambda: bool(
+-        int(os.getenv("VLLM_ENABLE_ROCE_ALLREDUCE", "0"))
+-    ),
+     "VLLM_KV_CACHE_POISON": lambda: bool(int(os.getenv("VLLM_KV_CACHE_POISON", "0"))),
+     "VLLM_LATE_ADMISSION_LAYER": lambda: int(
+         os.getenv("VLLM_LATE_ADMISSION_LAYER", "-1")
+     ),
+-    "VLLM_LM_HEAD_A16": lambda: bool(int(os.getenv("VLLM_LM_HEAD_A16", "1"))),
+-    "VLLM_MLA_CHUNKED_PREFILL_WORKSPACE_SIZE": lambda: int(
+-        os.getenv("VLLM_MLA_CHUNKED_PREFILL_WORKSPACE_SIZE", "0")
+-    ),
+-    "VLLM_PCIE_DMA_FP8": lambda: os.getenv("VLLM_PCIE_DMA_FP8"),
+-    "VLLM_PCIE_DMA_MIN_BYTES": lambda: os.getenv("VLLM_PCIE_DMA_MIN_BYTES", "6MB"),
+-    "VLLM_PCIE_ONESHOT_ALLREDUCE_MAX_SIZE": lambda: os.getenv(
+-        "VLLM_PCIE_ONESHOT_ALLREDUCE_MAX_SIZE", "84KB"
+-    ),
+-    "VLLM_PCIE_ONESHOT_FUSED_ADD_RMS_NORM_MAX_SIZE": lambda: os.getenv(
+-        "VLLM_PCIE_ONESHOT_FUSED_ADD_RMS_NORM_MAX_SIZE", "84KB"
+-    ),
+-    "VLLM_PCIE_TWOSHOT_ALLREDUCE_MAX_SIZE": lambda: os.getenv(
+-        "VLLM_PCIE_TWOSHOT_ALLREDUCE_MAX_SIZE", "off"
+-    ),
+     "VLLM_PP_SPARKNET_P2P": lambda: bool(int(os.getenv("VLLM_PP_SPARKNET_P2P", "0"))),
+-    "VLLM_SCHEDULER_UNCAP_PREFILL_ONLY_STEPS": lambda: (
+-        os.getenv("VLLM_SCHEDULER_UNCAP_PREFILL_ONLY_STEPS", "0") == "1"
+-    ),
+-    "VLLM_SHARE_PYNCCL_COMMS": lambda: bool(
+-        int(os.getenv("VLLM_SHARE_PYNCCL_COMMS", "0"))
+-    ),
+-    "VLLM_SINK_DETECTOR_CHECK_RANKS": lambda: bool(
+-        int(os.getenv("VLLM_SINK_DETECTOR_CHECK_RANKS", "0"))
+-    ),
+-    "VLLM_SINK_DETECTOR_COLUMN": lambda: maybe_convert_int(
+-        os.getenv("VLLM_SINK_DETECTOR_COLUMN", None)
+-    ),
+-    "VLLM_SINK_DETECTOR_THRESHOLD": lambda: (
+-        float(os.environ["VLLM_SINK_DETECTOR_THRESHOLD"])
+-        if "VLLM_SINK_DETECTOR_THRESHOLD" in os.environ
+-        else None
+-    ),
+-    "VLLM_SINK_REJECTION": lambda: maybe_convert_bool(
+-        os.getenv("VLLM_SINK_REJECTION", None)
+-    ),
+-    "VLLM_SINK_REJECTION_MAX_RETRIES": lambda: int(
+-        os.getenv("VLLM_SINK_REJECTION_MAX_RETRIES", "3")
+-    ),
+     "VLLM_STARTUP_HEARTBEAT_TIMEOUT_S": lambda: float(
+         os.getenv("VLLM_STARTUP_HEARTBEAT_TIMEOUT_S", "120")
+     ),
+-    "VLLM_USE_V2_MODEL_RUNNER": lambda: maybe_convert_bool(
+-        os.getenv("VLLM_USE_V2_MODEL_RUNNER", None)
+-    ),
+     "WEIGHTLESS_STEER_ALPHA": lambda: os.getenv("WEIGHTLESS_STEER_ALPHA") or None,
+     "WEIGHTLESS_STEER_GENERATION_DEFAULTS": lambda: (
+         os.getenv("WEIGHTLESS_STEER_GENERATION_DEFAULTS") or None
+     ),
+-    "SPARK_DS41F_DSPARK_DEAD_ROWS_TAU": lambda: (
+-        float(os.environ["SPARK_DS41F_DSPARK_DEAD_ROWS_TAU"])
+-        if "SPARK_DS41F_DSPARK_DEAD_ROWS_TAU" in os.environ
+-        else 0.0
+-    ),
+-    "VLLM_DSV41_STRUCTURAL_DSML": lambda: (
+-        os.environ.get("VLLM_DSV41_STRUCTURAL_DSML", "1").strip().lower()
+-        not in ("0", "false", "no", "off")
+-    ),
+     "WEIGHTLESS_STEER_MODEL": lambda: os.getenv("WEIGHTLESS_STEER_MODEL") or None,
+     "WEIGHTLESS_STEER_PATH": lambda: os.getenv("WEIGHTLESS_STEER_PATH") or None,
+     "VLLM_CACHE_DIR": lambda: os.getenv("VLLM_CACHE_DIR") or None,
+     "VLLM_CONTAINER_CPUSET": lambda: os.getenv("VLLM_CONTAINER_CPUSET") or None,
+-    "VLLM_CUDA_PREALLOC_POOL_MIB": lambda: int(
+-        os.getenv("VLLM_CUDA_PREALLOC_POOL_MIB", "0")
+-    ),
+-    "VLLM_DS41_CARVEOUT_SCREEN_WQ": lambda: (
+-        os.getenv("VLLM_DS41_CARVEOUT_SCREEN_WQ", "1") == "1"
+-    ),
+-    "VLLM_DS41_L2_PREFETCH": lambda: (
+-        os.getenv("VLLM_DS41_L2_PREFETCH", "1") == "1"
+-    ),
+-    "VLLM_DS41_L2_PREFETCH_FFN_MB": lambda: float(
+-        os.getenv("VLLM_DS41_L2_PREFETCH_FFN_MB", "12.0")
+-    ),
+-    "VLLM_DS41_L2_PREFETCH_NEXT_MB": lambda: float(
+-        os.getenv("VLLM_DS41_L2_PREFETCH_NEXT_MB", "12.0")
+-    ),
+-    "VLLM_DS41_L2_PREFETCH_WO_BANDS": lambda: (
+-        os.getenv("VLLM_DS41_L2_PREFETCH_WO_BANDS") or None
+-    ),
+-    "VLLM_DS41_L2_PREFETCH_WO_MB": lambda: float(
+-        os.getenv("VLLM_DS41_L2_PREFETCH_WO_MB", "15.0")
+-    ),
+-    "VLLM_DUMMY_WEIGHT_ARENA": lambda: (
+-        os.getenv("VLLM_DUMMY_WEIGHT_ARENA", "0") == "1"
+-    ),
+-    "VLLM_GREEDY_VERIFICATION": lambda: (
+-        os.getenv("VLLM_GREEDY_VERIFICATION", "1") == "1"
+-    ),
+-    "VLLM_L2_PREFETCH_GRID": lambda: int(os.getenv("VLLM_L2_PREFETCH_GRID", "1")),
+-    "VLLM_L2_PREFETCH_KERNELS": lambda: os.getenv(
+-        "VLLM_L2_PREFETCH_KERNELS", "tilelang"
+-    ),
+     "VLLM_NATIVE_CACHE_DIR": lambda: os.getenv("VLLM_NATIVE_CACHE_DIR") or None,
+-    "VLLM_ROCE_CPU_AFFINITY": lambda: os.getenv("VLLM_ROCE_CPU_AFFINITY") or None,
+-    "VLLM_SAMPLED_VERIFICATION": lambda: (
+-        os.getenv("VLLM_SAMPLED_VERIFICATION", "1") == "1"
+-    ),
+     "VLLM_SSE_KEEPALIVE_INTERVAL_S": lambda: float(
+         os.getenv("VLLM_SSE_KEEPALIVE_INTERVAL_S", "0")
+     ),
+-    "VLLM_TILELANG_RUNNER_KERNELS": lambda: (
+-        os.getenv("VLLM_TILELANG_RUNNER_KERNELS", "1") == "1"
+-    ),
+-    "VLLM_DEFAULT_MOE_BACKEND": lambda: os.getenv(
+-        "VLLM_DEFAULT_MOE_BACKEND", "auto"
+-    ),
+-    "VLLM_PLE_CPU_OFFLOAD": lambda: bool(
+-        int(os.getenv("VLLM_PLE_CPU_OFFLOAD", "1"))
+-    ),
+ }
+ 
+ 
+@@ -2861,16 +2663,10 @@ def compile_factors() -> dict[str, object]:
+         "VLLM_CACHE_ROOT",
+         # Runtime memory-plan persistence; does not affect compiled graphs.
+         "VLLM_ENABLE_STARTUP_PLAN",
+-        "VLLM_SINK_DETECTOR_THRESHOLD",
+-        "VLLM_SINK_REJECTION_MAX_RETRIES",
+-        "VLLM_SINK_DETECTOR_CHECK_RANKS",
+         "VLLM_CACHE_DIR",
+         "VLLM_NATIVE_CACHE_DIR",
+         "VLLM_CONTAINER_CPUSET",
+-        "VLLM_ROCE_CPU_AFFINITY",
+-        "VLLM_CUDA_PREALLOC_POOL_MIB",
+         "VLLM_SSE_KEEPALIVE_INTERVAL_S",
+-        "VLLM_DUMMY_WEIGHT_ARENA",
+         # Location-only derived paths: where a cache/config directory lives
+         # cannot affect compiled artifacts, and hashing them means relocating
+         # HOME or the XDG roots silently invalidates every compile cache
+diff --git a/vllm/model_executor/model_loader/dummy_loader.py b/vllm/model_executor/model_loader/dummy_loader.py
+index eb2f8bc..5c75d92 100644
+--- a/vllm/model_executor/model_loader/dummy_loader.py
++++ b/vllm/model_executor/model_loader/dummy_loader.py
+@@ -35,17 +35,12 @@ class DummyModelLoader(BaseModelLoader):
+     def create_model(
+         self, vllm_config, model_config: ModelConfig, prefix: str = ""
+     ) -> nn.Module:
+-        import os
+         import torch
+ 
+         from vllm.model_executor.model_loader.base_loader import _has_online_quant
+ 
+         model = super().create_model(vllm_config, model_config, prefix)
+-        if (
+-            os.environ.get("VLLM_DUMMY_WEIGHT_ARENA", "1").strip()
+-            not in ("0", "false", "none")
+-            and not _has_online_quant(model)
+-        ):
++        if not _has_online_quant(model):
+             device = torch.device(
+                 self.load_config.device or vllm_config.device_config.device
+             )
+diff --git a/vllm/parser/deepseek_v41.py b/vllm/parser/deepseek_v41.py
+index dc24a11..d4ed039 100644
+--- a/vllm/parser/deepseek_v41.py
++++ b/vllm/parser/deepseek_v41.py
+@@ -6,7 +6,7 @@ DSML has no escaping, so a tool argument that contains a DSML closer (a file *ab
+ DSML) used to be cut at that closer: the argument was dropped or truncated, text after
+ it vanished, and the streaming path emitted unterminated JSON.
+ 
+-Rules (structural DSML overlay; kill switch ``VLLM_DSV41_STRUCTURAL_DSML=0``):
++Rules (structural DSML overlay):
+   * TOOL_ARGS structural closers: a parameter closer ends a value only when what follows
+     is whitespace and then a new parameter head, or the end of the call's arguments.
+     An invoke/calls closer ends a call only when its arguments are closed; otherwise it
+@@ -34,7 +34,6 @@ from __future__ import annotations
+ import functools
+ import inspect
+ import json
+-import os
+ from collections.abc import Iterable, Sequence
+ from dataclasses import replace
+ 
+@@ -569,9 +568,8 @@ def _v41_open_value_extender(raw_args: str) -> ArgValueExtender:
+ # ── streamed JSON values ────────────────────────────────────
+ # A ``string="false"`` value that opens a JSON object or array is parsed as
+ # partial JSON while it is written, so its contents stream instead of arriving
+-# whole when the parameter closes. Kill switch: VLLM_DSV41_STREAM_JSON_VALUES=0.
++# whole when the parameter closes.
+ 
+-_STREAM_JSON_VALUES = os.environ.get("VLLM_DSV41_STREAM_JSON_VALUES", "1") != "0"
+ _JSON_CONTAINER_START = ("{", "[")
+ # The tail after an escaping backslash that is still in progress: up to three
+ # hex digits of a \u escape, or a complete high surrogate whose low half has not
+@@ -669,7 +667,7 @@ def _has_duplicate_member(value: str) -> bool:
+ 
+ def _partial_json_container(value: str):
+     """An open JSON object or array value parsed as far as it is written, or _MISSING."""
+-    if not _STREAM_JSON_VALUES or not _opens_json_container(value):
++    if not _opens_json_container(value):
+         return _MISSING
+     lt = value.rfind("<")
+     if lt >= 0 and ">" not in value[lt:] and len(value) - lt < _TAG_TAIL:
+@@ -764,7 +762,7 @@ def _loads_value(value: str):
+     """json.loads for a string="false" value. While object and array values
+     stream, a duplicate member keeps its first value: a later duplicate would
+     replace text the client has already received."""
+-    if _STREAM_JSON_VALUES and _opens_json_container(value):
++    if _opens_json_container(value):
+         return json.loads(value, object_pairs_hook=_first_member_wins)
+     return json.loads(value)
+ 
+@@ -852,7 +850,7 @@ def _structural_open_value_extender(raw_args: str) -> ArgValueExtender | None:
+     if head.group(1) in names:
+         return None
+     if head.group(2) != "true":
+-        if _STREAM_JSON_VALUES and _may_open_json_container(raw_args[head.end() :]):
++        if _may_open_json_container(raw_args[head.end() :]):
+             return _json_value_extender(raw_args)
+         return None
+     if _open_value_end(raw_args, head.end()) < len(raw_args):
+@@ -982,7 +980,7 @@ def _open_extender_for_boundaries(
+     if head.group(1) in names:
+         return None
+     if head.group(2) != "true":
+-        if _STREAM_JSON_VALUES and _may_open_json_container(raw_args[head.end() :]):
++        if _may_open_json_container(raw_args[head.end() :]):
+             return _json_value_extender(raw_args)
+         return None
+     if allow_variants:
+@@ -1100,7 +1098,6 @@ def _resolve_headless_dsml_call(
+ 
+ # ── engine guard ───────────────────────────────────────────────────────────
+ 
+-_ENABLED = os.environ.get("VLLM_DSV41_STRUCTURAL_DSML", "1") != "0"
+ _V41Engine = None
+ 
+ try:
+@@ -1626,7 +1623,7 @@ except Exception as e:  # noqa: BLE001
+     )
+     _V41Engine = None
+ 
+-_STRUCTURAL_ACTIVE = _ENABLED and _V41Engine is not None
++_STRUCTURAL_ACTIVE = _V41Engine is not None
+ 
+ 
+ @functools.cache
+@@ -1933,7 +1930,7 @@ class DeepSeekV41Parser(DeepSeekV4Parser):
+     def _safe_arg_prefix(self, json_str: str, string_keys: set[str] | None = None):
+         """Also stream a trailing JSON object or array value while it is written."""
+         safe, streams = super()._safe_arg_prefix(json_str, string_keys)
+-        if streams or not _STREAM_JSON_VALUES:
++        if streams:
+             return safe, streams
+         start = _trailing_value_start(json_str)
+         if start is None or json_str[start : start + 1] not in _JSON_CONTAINER_START:
+-- 
+2.54.0 (Apple Git-157)
+

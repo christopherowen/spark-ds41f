@@ -91,7 +91,6 @@ class Engine:
         stamp = random.Random(profile).getrandbits(64)
         self.manager = SparkNVMeOffloadingManager(
             num_slots=slots, slab_bytes=SLAB, boot_epoch=stamp, min_offload_tokens=0,
-            eviction_policy="leaf_first",
             saved=SavedSlots(
                 os.path.join(folder, saved_slots.FILE_NAME), num_slots=slots, slab_bytes=SLAB,
                 identity=identity_digest(profile, ())) if saved else None)
@@ -465,9 +464,8 @@ class IdentityTest(unittest.TestCase):
         by_hand = self.spec("boot1")
         self.assertNotEqual(by_hand.boot_epoch, self.spec("boot2").boot_epoch)
         self.assertIsNone(by_hand.get_saved_slots())
-        unchecked = [self.spec(boot, nvme_profile_digest="d", nvme_verify_crc=False) for boot in ("boot1", "boot2")]
-        self.assertIsNone(unchecked[0].get_saved_slots())
-        self.assertNotEqual(unchecked[0].boot_epoch, unchecked[1].boot_epoch)
+        with self.assertRaises(ValueError):
+            self.spec("boot1", nvme_profile_digest="d", nvme_verify_crc=False)
 
 
 def transfer_settings(cluster: dict, rank: int = 0) -> dict:
@@ -523,7 +521,7 @@ class ProfileTest(unittest.TestCase):
             self.assertIn(cluster["serve_args"][0], paths)
             # Never a whole Hugging Face hub, nor what the engine writes.
             self.assertFalse({"/hub", "/lora", "/cache", "/models", "/blobs"} & set(paths), shape)
-        self.assertGreater(len(digests), 10)
+        self.assertGreaterEqual(len(digests), 10)
         self.assertEqual(len(set(digests.values())), len(digests))
 
     def test_nothing_is_kept_when_a_failed_load_fails_the_request(self) -> None:

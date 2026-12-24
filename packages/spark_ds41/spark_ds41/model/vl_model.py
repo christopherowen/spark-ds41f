@@ -169,17 +169,32 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
         image_input: DeepseekV4VLImagePixelInputs,
     ) -> tuple[torch.Tensor, ...]:
         patches = image_input.patches
+        patches_is_cuda = patches.is_cuda
+        patches_device = patches.device
+        target_dtype = self.aligner.w1.weight.dtype
         if patches.dtype == torch.uint8:
             # Upstream DeepseekV41ForCausalLM advertises
             # supports_mm_device_do_normalize=True, so mm_preprocess skips CPU
             # normalization when mm_device_do_normalize is enabled and passes
-            # raw uint8 [0..255] pixels. Rescale to [-1, 1] before casting to
-            # the TileLang vision tower's BF16 dtype.
-            patches = ((patches.to(torch.float32) / 255.0 - 0.5) / 0.5).to(
-                self.aligner.w1.weight.dtype
+            # raw uint8 [0..255] pixels. Rescale to [-1, 1] in 4096-row slices
+            # (0-ULP identical) so multi-image turns do not allocate ~600 MiB
+            # of full-batch FP32 temporaries on tight UMA budgets (tp2).
+            flat = patches.reshape(-1, patches.shape[-1])
+            rescaled = torch.empty(
+                patches.shape, dtype=target_dtype, device=patches_device
             )
+            out_flat = rescaled.reshape(-1, patches.shape[-1])
+            for start in range(0, flat.shape[0], 4096):
+                stop = min(start + 4096, flat.shape[0])
+                out_flat[start:stop].copy_(
+                    ((flat[start:stop].to(torch.float32) / 255.0 - 0.5) / 0.5).to(
+                        target_dtype
+                    )
+                )
+            patches = rescaled
+            del flat, out_flat, rescaled
         else:
-            patches = patches.to(self.aligner.w1.weight.dtype)
+            patches = patches.to(target_dtype)
         vit_grid = image_input.vit_grid.tolist()
 
         import contextlib
@@ -198,6 +213,7 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
                 image_embeds_list = self._encode_images(
                     self.vision, self.aligner, patches, vit_grid
                 )
+            del patches
 
         embeds: list[torch.Tensor] = []
         span_offset = 0
@@ -212,12 +228,12 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
                 )
             )
             span_offset += span_len
-        if patches.is_cuda and not torch.cuda.is_current_stream_capturing():
+        if patches_is_cuda and not torch.cuda.is_current_stream_capturing():
             # Drain vision-encoder work on the stream before GPUModelRunner calls
             # model_state.prepare_inputs() and queues Disk Engram's step() clock
             # (#1419: 20+-image turns exceed Engram's 60 s ids_timeout_s if queued
             # ahead of uncompleted ViT GPU work). Zero cost on text-only steps.
-            torch.cuda.current_stream(patches.device).synchronize()
+            torch.cuda.current_stream(patches_device).synchronize()
         return tuple(embeds)
 
     # The span's delimiter rows, in the order _build_image_span indexes them.

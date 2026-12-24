@@ -191,7 +191,8 @@ class SparkSchedulerMixin:
         self._runaway_guard = RunawayGuard()
 
     def _prefill_segments_enabled(self) -> bool:
-        if getattr(self, "_prefill_segments_cfg", None) is None:
+        cfg = getattr(self, "_prefill_segments_cfg", None)
+        if cfg is None or getattr(cfg, "enabled", True) is False:
             return False
         if getattr(self, "is_encoder_decoder", False) or getattr(
             self, "is_mm_encoder_only", False
@@ -472,7 +473,12 @@ class SparkSchedulerMixin:
         if req is None or req not in self.running:
             self._paused_prefill = None
             return "normal"
-        max_interleave = self._PREFILL_INTERLEAVE_STEPS
+        raw_interleave = getattr(
+            self._prefill_segments_cfg,
+            "max_interleave_steps",
+            self._PREFILL_INTERLEAVE_STEPS,
+        )
+        max_interleave = int(raw_interleave or 0)
         if (
             paused.interleaved_steps < max_interleave
             and self._spark_has_runnable_non_paused(paused)

@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 01:25:00 +0100
+Subject: [PATCH] Keep unpadded request count in get_num_sampled_and_rejected
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee plus candidate-88 series
+(0001..0055).
+Rationale: Under CUDAGraphMode.FULL (used on shapes without speculative decoding
+or on non-speculative steps), seq_lens has length num_reqs_after_padding (for
+example, 8) whereas idx_mapping has length num_reqs (for example, 7). When
+num_sampled is None (1-token-per-request decode), allocating torch.empty_like(seq_lens)
+gave num_sampled and num_rejected the padded length instead of num_reqs, causing
+tilelang_copy.copy_alloc to raise a tensor dimension mismatch, and left the CPU
+fallback tensor uninitialized instead of 1s. Allocate num_reqs elements explicitly.
+Quality: 0-ULP lossless; fixes tensor shape mismatch on padded full-CUDAGraph steps.
+Tests: packages/spark_ds41/tests/v1/worker/test_worker_and_cudagraph_seams.py.
+Upstream status: local fix to our TileLang token-count seam in 0029.
+---
+ vllm/v1/worker/gpu/input_batch.py | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/vllm/v1/worker/gpu/input_batch.py b/vllm/v1/worker/gpu/input_batch.py
+--- a/vllm/v1/worker/gpu/input_batch.py
++++ b/vllm/v1/worker/gpu/input_batch.py
+@@ -722,9 +722,14 @@ def get_num_sampled_and_rejected(
+     prefill_len: torch.Tensor,
+     dead_row_cut: torch.Tensor | None = None,
+ ) -> tuple[torch.Tensor, torch.Tensor]:
++    num_reqs = idx_mapping.shape[0]
+     one = num_sampled is None
+     if one:
+-        num_sampled = torch.empty_like(seq_lens)
++        num_sampled = (
++            seq_lens.new_empty(num_reqs)
++            if seq_lens.is_cuda
++            else seq_lens.new_ones(num_reqs)
++        )
+     if seq_lens.is_cuda:
+         from spark_ds41.sampling.tilelang_token_counts import count_tokens
+         num_rejected = torch.empty_like(num_sampled)
+@@ -739,7 +744,6 @@ def get_num_sampled_and_rejected(
+             one=one,
+         )
+         return num_sampled, num_rejected
+-    num_reqs = idx_mapping.shape[0]
+     num_rejected = torch.empty_like(num_sampled)
+     _get_num_sampled_and_rejected_kernel[(num_reqs,)](
+         num_sampled,
+-- 
+2.54.0

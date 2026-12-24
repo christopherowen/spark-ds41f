@@ -4613,6 +4613,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             self, "_attn_shard_rank", get_tensor_model_parallel_rank()
         )
         padded_groups = self.n_groups // tp_size
+        from spark_ds41.model.placement import last_shard_is_empty
+
+        self._some_rank_has_no_heads = (
+            tp_size > 1 and last_shard_is_empty(orig_groups, padded_groups, tp_size)
+        )
         real_groups = max(
             0, min(orig_groups - shard_rank * padded_groups, padded_groups)
         )
@@ -4857,6 +4862,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             and rows > 0
             and get_tensor_model_parallel_world_size() > 1
             and self._wo_projection_weights.a.columns > 0
+            and not getattr(self, "_some_rank_has_no_heads", False)
         ):
             from spark_ds41.tilelang import roce_direct
 

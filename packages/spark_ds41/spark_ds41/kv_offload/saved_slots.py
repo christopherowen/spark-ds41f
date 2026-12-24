@@ -149,6 +149,7 @@ class SavedSlots:
         data = memoryview(b"".join(chunks))
         by_key: dict[bytes, SavedSlot] = {}
         damaged = 0
+        stale: list[int] = []
         for slot in range(len(data) // RECORD_BYTES):
             raw = data[slot * RECORD_BYTES : (slot + 1) * RECORD_BYTES]
             crc, key_len, parent, gen, key_hash, parent_gen, key = _RECORD.unpack(raw)
@@ -156,12 +157,19 @@ class SavedSlots:
                 continue
             if crc != zlib.crc32(raw[4:], self._seed) or not 0 < key_len <= MAX_KEY_BYTES:
                 damaged += 1
+                stale.append(slot)
                 continue
             key = key[:key_len]
             # Two slots can claim one key when a power cut kept an old record.
             held = by_key.get(key)
             if held is None or held.generation < gen:
+                if held is not None:
+                    stale.append(held.slot)
                 by_key[key] = SavedSlot(gen, slot, key_hash, parent, parent_gen, key)
+            else:
+                stale.append(slot)
+        if stale:
+            self.clear(stale)
         logger.info(
             "KV offload: %d blocks (%.1f GiB a node) kept from before the restart%s",
             len(by_key),

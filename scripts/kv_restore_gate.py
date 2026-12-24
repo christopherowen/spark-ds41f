@@ -203,6 +203,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--lengths", type=int, nargs="+", default=list(LENGTHS), help="prompt tokens")
     parser.add_argument("--repeats", type=int, default=3, help="conversations of each length")
     args = parser.parse_args(argv)
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from spark_ds41f import api_key
+
+    api_key.install()
     gate = Gate(args.url.rstrip("/").removesuffix("/v1"), args.model)
     try:
         if args.phase == "before":

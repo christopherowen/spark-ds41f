@@ -587,9 +587,7 @@ def configure_worker_cpu_affinity(
 ) -> CpuAffinityPlan | None:
     """Prepare worker CPU environment variables and temporary background-thread
     affinity mask right before distributed/communicator initialization."""
-    del local_rank
-    if vllm_config is not None:
-        set_pp_transport(vllm_config)
+    del local_rank, vllm_config
     if not hasattr(os, "sched_setaffinity"):
         return None
     get_container_cpuset(record_env=True)

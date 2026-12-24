@@ -1,0 +1,56 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 22:40:00 +0100
+Subject: [PATCH] Do not serve the SageMaker routes
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee plus candidate-88 series
+(0001..0052).
+Rationale: /invocations generates text like /v1 but is outside the paths an API
+key guards, and this deployment has no use for it. The server no longer registers
+/invocations and /ping, and no longer loads model_hosting_container_standards,
+whose bootstrap would register them again.
+Quality: none; no path that remains changes.
+Tests: packages/spark_ds41/tests/entrypoints/serve/test_unserved_routes.py.
+Upstream status: local; upstream documents the unguarded route and keeps it.
+---
+ vllm/entrypoints/launchers/api_server/routers.py | 6 ------
+ vllm/entrypoints/launchers/app.py                | 2 --
+ 2 files changed, 8 deletions(-)
+
+diff --git a/vllm/entrypoints/launchers/api_server/routers.py b/vllm/entrypoints/launchers/api_server/routers.py
+index 55eb701..b414a12 100644
+--- a/vllm/entrypoints/launchers/api_server/routers.py
++++ b/vllm/entrypoints/launchers/api_server/routers.py
+@@ -37,12 +37,6 @@ def register_api_routers(
+ 
+     register_decisions_api_router(app)
+ 
+-    from vllm.entrypoints.serve.sagemaker.api_router import (
+-        attach_router as register_sagemaker_api_router,
+-    )
+-
+-    register_sagemaker_api_router(app, supported_tasks, model_config)
+-
+     if envs.VLLM_SERVER_DEV_MODE:
+         from vllm.entrypoints.serve import register_vllm_dev_api_routers
+ 
+diff --git a/vllm/entrypoints/launchers/app.py b/vllm/entrypoints/launchers/app.py
+index 59c4fc3..21fb656 100644
+--- a/vllm/entrypoints/launchers/app.py
++++ b/vllm/entrypoints/launchers/app.py
+@@ -8,7 +8,6 @@ from fastapi import FastAPI
+ from vllm.config import ModelConfig
+ from vllm.entrypoints.serve.exception_handling.register import init_exception_handler
+ from vllm.entrypoints.serve.middleware.register import init_entrypoints_middleware
+-from vllm.entrypoints.serve.sagemaker.api_router import sagemaker_standards_bootstrap
+ from vllm.plugins.endpoint_plugins.interface import attach_endpoint_plugins
+ from vllm.tasks import FALLBACK_SUPPORTED_TASKS, SupportedTask
+ 
+@@ -52,5 +51,4 @@ def build_app(
+ 
+     init_exception_handler(app)
+     init_entrypoints_middleware(args, app, supported_tasks)
+-    app = sagemaker_standards_bootstrap(app)
+     return app
+-- 
+2.54.0
