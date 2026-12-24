@@ -1,0 +1,26 @@
+{
+  "notes": "candidate-90 with every configured prefill pause kept, as in candidate-89 (every-pause/sitecustomize.py), and nothing else changed.",
+  "extends": {
+    "config": "experiments/2026-12-24-candidate-90/tp4-switched-dev.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-24-candidate-90/every-pause/upstreams.lock.json",
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2026-12-24-candidate-90/every-pause",
+          "/opt/spark-ds41f/every-pause",
+          "ro"
+        ]
+      ]
+    },
+    "environment": {
+      "PYTHONPATH": "/opt/spark-ds41f/every-pause:/opt/spark-ds41f/candidate/vllm"
+    }
+  }
+}
