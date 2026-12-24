@@ -20,15 +20,17 @@ Tests: packages/spark_ds41/tests/v1/core/test_saved_ends.py, scripts/kv_restore_
 Upstream status: local fix to our SinkSampler and CED prefix-replay seams.
 ---
  .../kv_connector/v1/offloading/config.py      | 23 +++++++++++++++-
+ .../kv_connector/v1/offloading/state.py       |  5 ++++
+ .../offloading/store_triggers/candidates.py   |  1 +
  .../kv_connector/v1/offloading_connector.py   |  5 +++-
- vllm/v1/core/kv_cache_coordinator.py          | 11 ++++++++
+ vllm/v1/core/kv_cache_coordinator.py          | 15 +++++++++++
  vllm/v1/core/sched/scheduler.py               |  9 ++++++-
  vllm/v1/core/single_type_kv_cache_manager.py  | 26 +++++++++++++++++++
  vllm/v1/worker/gpu/warmup.py                  |  2 +-
- 6 files changed, 72 insertions(+), 4 deletions(-)
+ 8 files changed, 82 insertions(+), 4 deletions(-)
 
 diff --git a/vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py b/vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py
-index d58ac3066..1227c017e 100644
+index d58ac30661..1227c017e7 100644
 --- a/vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py
 +++ b/vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py
 @@ -13,6 +13,7 @@ from vllm.v1.core.kv_cache_utils import (
@@ -70,8 +72,43 @@ index d58ac3066..1227c017e 100644
      return tuple(
          group_id
          for group_id, group in enumerate(kv_cache_config.kv_cache_groups)
+diff --git a/vllm/distributed/kv_transfer/kv_connector/v1/offloading/state.py b/vllm/distributed/kv_transfer/kv_connector/v1/offloading/state.py
+index 39d6ca60c1..6fbaf61816 100644
+--- a/vllm/distributed/kv_transfer/kv_connector/v1/offloading/state.py
++++ b/vllm/distributed/kv_transfer/kv_connector/v1/offloading/state.py
+@@ -112,6 +112,7 @@ class SchedulerOffloadConfig(NamedTuple):
+     # Lookahead block hashes already cover positions past the computed tokens.
+     num_hash_lookahead_tokens: int = 0
+     cache_hit_alignment_tokens: int | None = None
++    prefix_replay_tokens: int = 0
+ 
+     @property
+     def supports_handoff(self) -> bool:
+@@ -251,6 +252,10 @@ class SchedulerOffloadConfig(NamedTuple):
+             ),
+             num_hash_lookahead_tokens=vllm_config.num_hash_lookahead_tokens,
+             cache_hit_alignment_tokens=cache_hit_alignment,
++            prefix_replay_tokens=max(
++                (g.prefix_replay_tokens for g in kv_cache_config.kv_cache_groups),
++                default=0,
++            ),
+         )
+ 
+ 
+diff --git a/vllm/distributed/kv_transfer/kv_connector/v1/offloading/store_triggers/candidates.py b/vllm/distributed/kv_transfer/kv_connector/v1/offloading/store_triggers/candidates.py
+index 785cc05ab5..1ec216fa56 100644
+--- a/vllm/distributed/kv_transfer/kv_connector/v1/offloading/store_triggers/candidates.py
++++ b/vllm/distributed/kv_transfer/kv_connector/v1/offloading/store_triggers/candidates.py
+@@ -79,6 +79,7 @@ def select_store_candidates(
+         reachable_boundaries = replay_boundaries(
+             req.num_prompt_tokens,
+             num_hash_lookahead_tokens=config.num_hash_lookahead_tokens,
++            prefix_replay_tokens=config.prefix_replay_tokens,
+         )
+         if req.shared_prefix_boundary:
+             reachable_boundaries += (req.shared_prefix_boundary,)
 diff --git a/vllm/distributed/kv_transfer/kv_connector/v1/offloading_connector.py b/vllm/distributed/kv_transfer/kv_connector/v1/offloading_connector.py
-index dddee3d68..9dad498e3 100644
+index dddee3d683..9dad498e3b 100644
 --- a/vllm/distributed/kv_transfer/kv_connector/v1/offloading_connector.py
 +++ b/vllm/distributed/kv_transfer/kv_connector/v1/offloading_connector.py
 @@ -30,6 +30,7 @@ from vllm.distributed.kv_transfer.kv_connector.v1.offloading.common import (
@@ -94,7 +131,7 @@ index dddee3d68..9dad498e3 100644
  
      @property
 diff --git a/vllm/v1/core/kv_cache_coordinator.py b/vllm/v1/core/kv_cache_coordinator.py
-index 5deecc431..c3666d9ff 100644
+index 5deecc4315..c33cf7c69e 100644
 --- a/vllm/v1/core/kv_cache_coordinator.py
 +++ b/vllm/v1/core/kv_cache_coordinator.py
 @@ -13,6 +13,7 @@ from vllm.v1.core.kv_cache_utils import (
@@ -105,7 +142,25 @@ index 5deecc431..c3666d9ff 100644
      FullAttentionManager,
      MambaManager,
      SlidingWindowManager,
-@@ -857,8 +858,18 @@ class HybridKVCacheCoordinator(KVCacheCoordinator):
+@@ -70,6 +71,8 @@ def _validate_prefix_cache_retention_interval(
+ def replay_boundaries(
+     num_prompt_tokens: int,
+     num_hash_lookahead_tokens: int,
++    *,
++    prefix_replay_tokens: int = 0,
+ ) -> tuple[int, int]:
+     """Prompt positions that sparse retention keeps reachable.
+ 
+@@ -86,6 +89,8 @@ def replay_boundaries(
+     resend = get_reusable_prefix_length(
+         num_prompt_tokens, num_hash_lookahead_tokens=num_hash_lookahead_tokens
+     )
++    if prefix_replay_tokens > 1:
++        resend = min(resend, max(0, num_prompt_tokens - prefix_replay_tokens))
+     return resend, num_prompt_tokens
+ 
+ 
+@@ -857,8 +862,18 @@ class HybridKVCacheCoordinator(KVCacheCoordinator):
              )
          )
          cache_hit_alignment_tokens = self._cache_hit_alignment_tokens
@@ -125,7 +180,7 @@ index 5deecc431..c3666d9ff 100644
  
      @property
 diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
-index 99d1cca5b..321bb6531 100644
+index 99d1cca5b2..321bb6531e 100644
 --- a/vllm/v1/core/sched/scheduler.py
 +++ b/vllm/v1/core/sched/scheduler.py
 @@ -1579,9 +1579,12 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
@@ -159,7 +214,7 @@ index 99d1cca5b..321bb6531 100644
          if num_replay_tokens > 0:
              request.num_computed_tokens -= num_replay_tokens
 diff --git a/vllm/v1/core/single_type_kv_cache_manager.py b/vllm/v1/core/single_type_kv_cache_manager.py
-index c4d6c1421..3c3ee1cf4 100644
+index c4d6c14210..3c3ee1cf4b 100644
 --- a/vllm/v1/core/single_type_kv_cache_manager.py
 +++ b/vllm/v1/core/single_type_kv_cache_manager.py
 @@ -1685,6 +1685,32 @@ class DFlashSlidingWindowManager(SlidingWindowManager):
@@ -196,7 +251,7 @@ index c4d6c1421..3c3ee1cf4 100644
      def _remove_blocks_in_range(
          self,
 diff --git a/vllm/v1/worker/gpu/warmup.py b/vllm/v1/worker/gpu/warmup.py
-index edb63fb04..ca9975d0c 100644
+index edb63fb04a..ca9975d0ce 100644
 --- a/vllm/v1/worker/gpu/warmup.py
 +++ b/vllm/v1/worker/gpu/warmup.py
 @@ -249,7 +249,7 @@ def _pack_prefill_lens(num_tokens: int, num_prompts: int, max_len: int) -> list[
@@ -210,3 +265,4 @@ index edb63fb04..ca9975d0c 100644
  def run_mixed_prefill_decode_warmup(
 -- 
 2.43.0
+

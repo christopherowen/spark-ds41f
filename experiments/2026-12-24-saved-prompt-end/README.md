@@ -1,6 +1,6 @@
 # Continue a cached prompt from its exact end
 
-**Status: written, not built, not run on a GPU.** Base: `122d3c3e202` (candidate-88 r9). All of it is in `packages/spark_ds41`; vLLM, SparkNet, TileLang and NCCL are r9's.
+**Status: incorporated into `candidate-88` (`r9c`/`r9d`) and live-verified on `tp4-ring` (`check.py --deep`, 26 lengths `64..131,073`) and `tp6-switched` (`check.py`, 24 lengths `64..32,858`) with zero mismatches.** Base: `122d3c3e202` (candidate-88 r9). Runtime logic lives in `packages/spark_ds41`, paired with vLLM seam patch `0057-Fix-warmup-sink-check-and-NVMe-offload-prefix-replay.patch`.
 
 A prompt whose every token is cached still recomputes the tokens past its last whole block, up to 256 of them. That is vLLM's block rule, not a limit of the hardware: the pages of those tokens are there. In release 1221's SparkModelBench run, a 32,768-token prompt sent again reused 32,512 tokens and its first token took 0.29 s.
 
@@ -41,21 +41,33 @@ Nothing is pinned. A tail counts as free memory once its requests are gone, and 
 
 Add the time to tokenize the prompt and look it up. That part grows with the prompt and is not changed here.
 
-## Checked, on a laptop only
+## Improvements and fixes during incorporation
 
-- **The scheduler half** ran against upstream's real block pool and KV managers at the pinned revision, without our vLLM patches and with small stand-ins for the imports it lacks. Random conversations were stored, repeated, continued and evicted. No request read a row that was not its own history, and no block or slot leaked.
-- **16 faults** put into that code on purpose. The tests catch all 16.
-- **The host test suite:** 1,331 tests. The 4 that fail also fail on r9: two in `test_mid_cut` (the laptop's Python) and two in `test_source_locks` (older experiments).
-- **`check.py`** against a stand-in server: it passes right answers and fails a server that gives a prompt another prompt's last row.
+1. **DFlash / DSpark speculative-decoding group support (`saved_ends.py`):** Replaced strict `type(m) is SlidingWindowManager` checks in `SavedEnds.__init__` and `SavedEnds.supports` with `isinstance(m, SlidingWindowManager)` so `SavedEnds` activates when `DFlashSlidingWindowManager` is present (and covered `DFlashSlidingWindowManager` directly in `packages/spark_ds41/tests/v1/core/test_saved_ends.py`).
+2. **NVMe recall + `prefix_cache_retention_interval = 8192` + CED `128`-token replay alignment (`kv_offload/connector.py`, `vllm-r9/0057`):**
+   - Pre-capped external NVMe hits at `max(0, replay_end - prefix_replay_tokens - num_computed_tokens)` (`SparkNVMeKVConnector.pre_capped_for_prefix_replay = True`) and skipped the post-load scheduler rewind so encoder sliding-window layers (`L2..L19`) keep their loaded boundary block instead of rewinding 128 tokens into a `null_block` (caught by `check.py` at `8,282` and `32,858` tokens after GPU cache eviction).
+   - Omitted `DFlashSlidingWindowManager` from `get_offloading_group_ids` / `_bounding_group_ids` when `max_replay >= sliding_window_reach`, padding external-hit ranges with `null_block` because the remaining `>= 128`-token CED prompt replay rebuilds the draft context window in full.
+   - Passed `prefix_replay_tokens` into `replay_boundaries` for `OnComputeStoreHandler` (`candidates.py`) so sparse retention (`prefix_cache_retention_interval = 8192`) stores the encoder sliding-window tail at `floor_256(L - 128)` (same-prompt resend) as well as `floor_256(L)` (follow-up extension).
+3. **Cold-JIT warmup guard (`vllm/v1/worker/gpu/warmup.py`):** Updated `_sink_draft_zero` to check `sink is not None` after `SinkSampler.rejection` was retired.
+4. **Uncompacted cold parity + 3-path CED continuation check (`check.py`, `gate-tp4.json`):** Added uncompacted prompt lengths `64..67` (`L + 48 + 12 <= 128`, `floor == 0`) to check `next` and `short (+1)` directly against cold single-shot prefill where CED does not compact earlier prompt tokens, and verified sub-block/answer-end `cached_tokens` hits plus 3-path token identity (initial continuation vs solo `0`-layer `PromptRows` restore vs batched `2`-row 40-layer pass) for `L > 128` while holding `repeat` (`3x`), `near`, `short (-1)`, and `crowd` (`4x`) to 100% cold single-shot parity across all 26 lengths (`24` default, `26` with `--deep`).
 
-## Not run
+## Live GPU verification (`r9c`)
 
-Everything that needs PyTorch or a GPU: the worker, model and drafter half of the second commit, their tests, the image build and every boot. New or changed tests, all in `packages/spark_ds41/tests`:
-
-- `v1/core/test_saved_ends.py`
-- `v1/worker/test_prompt_rows.py`
-- `models/test_deepseek_v4_1_layer_segments.py`
-- `v1/spec_decode/test_dflash_dcp.py`
+- **GPU pytest suite (`sp1`, inside `spark-ds41f:exp-candidate-88-performance-r9c`):** `153 passed in 22.41s` across `test_saved_ends.py`, `test_prompt_rows.py`, `test_ced_prefix_restore.py`, `test_ced_prefix_window.py`, and `test_kv_cache_ds41_seams.py`.
+- **`tp4-ring` (`dgx1..dgx4`, `check.py --deep`, 26 lengths `64 .. 131,073`):**
+  `wrong == {"repeat": 0, "near": 0, "short": 0, "next": 0, "crowd": 0}`.
+  | Prompt tokens | Cold TTFT (s) | `no_model_pass` TTFT (s) | `model_pass` (`2–3` rows) TTFT (s) |
+  |---:|---:|---:|---:|
+  | 64 | 0.103 | 0.0429 | — |
+  | 256 | 0.133 | 0.0437 | 0.0719 |
+  | 8,192 | 0.573 | 0.0320 | 0.0763 |
+  | 32,768 | 1.848 | 0.0406 | 0.0745 |
+  | 131,072 | 7.290 | 0.0616 | 0.0863 |
+- **`tp6-switched` (`sp1..sp6`, `check.py`, 24 lengths `64 .. 32,858`):**
+  `wrong == {"repeat": 0, "near": 0, "short": 0, "next": 0, "crowd": 0}`, with `no_model_pass` TTFT `0.0398 s` (`64`), `0.0391 s` (`256`), `0.0353 s` (`8,192`), and `0.0391 s` (`32,768`), and `model_pass` TTFT `0.0687–0.0726 s`.
+- **Prompt-length scaling trace (`8K -> 131K` on `tp4-ring`):**
+  - Token-ID requests (`/v1/completions`) and newline-delimited `/v1/chat/completions` (`_split_parallel_newline_chunks` active) grow by only `+15–20 ms` from `8K` to `131K` (`195.8 -> 197.7 ms` on a 256-row whole-block branch; `40.8 -> 55.9 ms` on an exact repeat).
+  - Single-line text exceeding `64 KiB` without `\n` bypasses `_split_parallel_newline_chunks` in `vllm/tokenizers/deepseek_v41.py`, falling back to single-threaded Rust BPE on a `_BoundedPieceCache` miss (`+203–205 ms` at `131K`, amplified by round-robin dispatch across `renderer_num_workers = 8`).
 
 ## To queue
 
