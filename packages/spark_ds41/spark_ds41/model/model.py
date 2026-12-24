@@ -547,7 +547,7 @@ class DeepseekV4DecoderLayer(nn.Module):
                 )
         ab_enabled = (
             sp_rows is not None
-            and glp is None
+            and not _glp_steers_layer(glp, layer_idx)
             and kernels.can_ab_ffn_sp(sp_rows, self.mhc, self.ffn, residual)
         )
         deferred_wob = None
@@ -622,7 +622,7 @@ class DeepseekV4DecoderLayer(nn.Module):
         if sp_rows is None:
             allow_ffn_direct = (
                 direct_roce_ffn
-                and not (glp is not None and getattr(glp, "step_active", True))
+                and not _glp_steers_layer(glp, layer_idx)
                 and int(residual.shape[0]) <= DIRECT_ROCE_MAX_ROWS
             )
             with kernels.mxfp8_inputs(x_q), allow_direct_roce(allow_ffn_direct):
