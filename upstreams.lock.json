@@ -191,6 +191,20 @@
       "added_to_watchlist": "2026-09-27",
       "role": "two-Spark DS4.1 Flash engine; adaptive draft depth, dual-rail prefill, persistent prefix cache and RoCE GID notes only; expert pruning changes output"
     },
+    "mikehutu_looped_ds41f_tensorfold_spark2": {
+      "kind": "git-watch",
+      "url": "https://github.com/Mikehutu/Looped-DeepSeek-v4.1-Flash-2x-DGX-Sparks",
+      "observed_revision": "3e57aa0fba4c8040a0559543b5973563c861d5ec",
+      "added_to_watchlist": "2026-12-06",
+      "role": "DeepSeek V4.1 Flash on 2x Sparks with TensorFold and Jason Titus's recurrent-depth loop adapters plus LoopCD-Hidden; think-only loop gating, per-mode graphs and prefix caches, fused BF16 LoRA, lossless DSpark under the loop and its evaluation method only; EXL3 2.9 bpw weights and an output-changing loop"
+    },
+    "gaelicthunder_kalibrated_loop_ds41f_spark2": {
+      "kind": "git-watch",
+      "url": "https://github.com/GaelicThunder/Kalibrated-Loop-DeepSeek-V4.1-2x-DGX-Spark",
+      "observed_revision": "68179767eee7f6a32ffd9c116a86dbd5b761965c",
+      "added_to_watchlist": "2026-12-06",
+      "role": "Independent TensorFold port of the R5-A@300 recurrent-depth loop adapter on 2x Sparks; zeroed-adapter bit-exactness gate, reference oracle and kernel parity, cross-rank adapter agreement, looped-state isolation in spilled KV and its NLL and paired evaluation method only; abliterated EXL3 2.9 bpw weights and an output-changing loop"
+    },
     "drowzeys_ds41f_tr3_hybrid_spark4": {
       "kind": "git-watch",
       "url": "https://github.com/drowzeys/keys-DeepSeekV4.1-Flash-TR3-Hybrid-1M-Context-8M-KV-Four-DGX-Sparks-with-abliterated-option",
@@ -239,6 +253,13 @@
       "observed_revision": "ee0310c93fc8cf94cac53f5ee9097544e0522dc3",
       "added_to_watchlist": "2026-09-30",
       "role": "PTX candidate evaluation environment (sanitizer, reference comparison, profiling); kernel-gate methodology reference"
+    },
+    "qianqu_compoundingkernel_explorer": {
+      "kind": "git-watch",
+      "url": "https://huggingface.co/spaces/QianQu/CompoundingKernel-Explorer",
+      "observed_revision": "092577af37b8431d8dc16f6e90ec3d2ba1451aaa",
+      "added_to_watchlist": "2026-11-30",
+      "role": "LLM-agent kernel search over SOL-ExecBench on B200 (archive with lineage, LLM controller, checks outside the model) and its 235 kernels; kernel-search and gate methodology reference"
     },
     "blake_snc_sm121_kernels": {
       "kind": "git-watch",
@@ -302,6 +323,27 @@
       "observed_revision": "287af0b86bc212f84b1f1fb129d1072055af8572",
       "added_to_watchlist": "2026-10-25",
       "role": "AMD monokernel plugin for SGLang: DeepSeek V4.1 Flash as two persistent kernels a layer (plus the indexer kernel) on MI350X/MI355X at TP2/TP4; layer-level fusion design reference"
+    },
+    "goedelmachines_sm120_block_topk": {
+      "kind": "git-watch",
+      "url": "https://github.com/GoedelMachines/sm120-block-topk",
+      "observed_revision": "fe4f30099949f3c9f0312f36335b1c1e1851fd81",
+      "added_to_watchlist": "2026-11-29",
+      "role": "Exact block top-k for the DeepSeek V4.1 Flash sparse indexer on SM120 (block maxima, top blocks, rescore); selection and graph-memory design reference"
+    },
+    "haiquanlu_loopmax": {
+      "kind": "git-watch",
+      "url": "https://github.com/haiquanlu/LoopMax",
+      "observed_revision": "0f9b5489c563179fa0377033804121858e9ea014",
+      "added_to_watchlist": "2026-12-15",
+      "role": "Speculative decoding for looped Transformers (arXiv 2612.11533): a shallow loop of the frozen target as a trained block drafter, shallow verification that gates and re-anchors further blocks before one full-depth pass, and a device-side verification window as a conditional CUDA graph; gating and graph mechanisms only, since DS4.1 has no loop and no trained drafter of this kind"
+    },
+    "nvlabs_solospec": {
+      "kind": "git-watch",
+      "url": "https://github.com/NVlabs/SoloSpec",
+      "observed_revision": "aa145d6dd803230bbb76cb178a88358a56f60d4c",
+      "added_to_watchlist": "2026-12-15",
+      "role": "NVIDIA self-speculation with a LoRA draft adapter on the frozen target, tree verification with the LiteTree head and keyed-noise sample-and-match, draft-only cost levers and a one-pass schedule (vllm#71391, #71887, #71888 open); tree verification, keyed-noise acceptance, draft-only levers and its verification checklist only; no adapter exists for DS4.1 and its exactness is distributional"
     },
     "nvidia_tensorrt_llm": {
       "kind": "git-watch",
