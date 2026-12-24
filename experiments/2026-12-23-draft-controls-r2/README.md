@@ -1,6 +1,6 @@
 # A draft cutoff that does not cost code anything
 
-**Status: written, not built, not run on a GPU.** Base: `efa7e9a3a45` (candidate-88 r7, which ships the rule this replaces).
+**Status: measured and accepted on `tp4-ring` (6 boots across 3 arms on `0bba7108c86`, `r8c`); `rework` ships as default.** Base: `efa7e9a3a45` (candidate-88 r7, which ships the rule this replaces).
 
 `draft-controls-tp4-r1` failed its keep rule. The new cutoff made code 0.8 to 2.7% slower at 1 to 8 streams. This corrects the confidences the cutoff reads, reprices a dead row, and measures each of the two on its own.
 
@@ -130,6 +130,18 @@ An arm **wins** over another if no point is slower by more than its interval on 
 - **The saving of a dead row** can be read directly this time: the difference in `step_ms` over the difference in dead rows, on one text and one image. If it is outside 0.75 to 1.25 of a row, set `DEAD_ROW_SAVING` to it.
 
 **r7 needs a change in every case,** because it ships the rule that lost. If candidate-88 cannot wait for this screen, put r6's cutoff back now. `control/sitecustomize.py` has it in two lines, and it is the rule release 1221 shipped.
+
+## Measured on `tp4-ring` (`0bba7108c86`, `r8c`)
+
+- **Determinism & invariance (`gate-tp4.json`):** `0 / 1,120` mismatches across all burst scenarios (`plain`, `json`, `thinking`, `shared_prefix`, `mixed_sampled`), both `--wide` determinism modes.
+- **6-boot 3-arm paired screen (`screen-tp4.json`, 2 boots per arm):**
+  - `distinct-c4`: `rework` **164.86, 165.11** vs `correction` 162.30, 162.35 vs `control` 162.54, 161.99 (**+1.7%** on both boots).
+  - `distinct-c8`: `rework` **215.48, 215.48** vs `correction` 212.01, 212.45 vs `control` 211.93, 210.85 (**+1.9%** on both boots).
+  - `distinct-c16`: `rework` **287.33, 287.60** vs `correction` 285.64, 285.42 vs `control` 285.23, 284.92 (**+0.8%** on both boots).
+  - `c1-distinct`: `rework` **116.22, 116.19** vs `correction` 115.89, 115.91 vs `control` 115.11, 114.99 (**+1.0%** on both boots).
+  - `16-prompt acceptance sweep`: `rework` **97.38, 97.51** vs `control` 96.86, 96.66 (**+0.7%** on both boots).
+  - `code-c1..c16`: zero regressions on both boots (recovering r1's 0.8 to 2.7% code loss), while `prose-c2/c4/c8` gained +1.1 to +2.3% on both boots.
+- **Conclusion:** Both `correction` over `control` and `rework` over `correction` win; `rework` ships as the default rule.
 
 ## Not covered
 

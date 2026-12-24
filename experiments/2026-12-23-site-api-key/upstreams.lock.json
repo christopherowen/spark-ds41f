@@ -11,9 +11,9 @@
       "revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
       "revision_url": "https://github.com/vllm-project/vllm/commit/f07ca06331e194be6b7ef56504f38a0f258535ee",
       "role": "serving source: canonical vllm-project/vllm at CUDA 13.5 nightly f07ca06331e1 (v0.35.0 superset) with 49 thin integration seam patches; Spark runtime code lives in packages/spark_ds41",
-      "patch_series": "experiments/2026-12-23-site-api-key/vllm/series",
+      "patch_series": "experiments/2026-12-22-candidate-88-performance/vllm-r9/series",
       "prebuilt_native": true,
-      "patch_count": 54,
+      "patch_count": 56,
       "patchset_sha256": "1044ba7832d3db9cf8160ca52f3770186c6ebdfc7667001e6336299d3da6034c",
       "patch_head": "",
       "expected_tree": ""
@@ -82,10 +82,10 @@
       "revision_url": "https://github.com/christopherowen/dgx-spark-networking/commit/6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
       "version": "0.9.4",
       "role": "sparknet 0.9.4 + 11 patches (switched/TP8 inline-828 & cyclic DirectMesh; capture-invariant direct RDMA handle, anygrid atomicInc, single-CTA system fence, and 128ns poll backoff)",
-      "patch_series": "experiments/2026-12-23-stability-audit/sparknet/series",
+      "patch_series": "experiments/2026-12-23-no-default-off/sparknet/series",
       "expected_tree": "d3c27c044db814ffab524fef46bcf2bbaf6ceb6d",
       "patch_head": "21413f3b5bc5f6195afe2d5d61bfff504bc9bfd2",
-      "patch_count": 11,
+      "patch_count": 12,
       "patchset_sha256": "0b271e4d1816478882c9af8bc12685c171bfd6844da4e896a2cf2a8fd2f6ae8d"
     }
   },
@@ -396,6 +396,6 @@
       "role": "CuTe DSL kernels and RoCE transport this deployment ran until 1120; DS4.1 kernel, collective and memory ideas, not a build source"
     }
   },
-  "source_manifest": "experiments/2026-12-23-site-api-key/source-manifest.json",
+  "source_manifest": "experiments/2026-12-22-candidate-88-performance/source-manifest-r9.json",
   "updated_at": "2026-12-23"
 }
