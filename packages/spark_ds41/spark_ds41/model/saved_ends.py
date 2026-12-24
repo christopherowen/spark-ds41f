@@ -114,7 +114,7 @@ class SavedEnds:
         self.windows = {
             gid: m
             for gid, m in enumerate(managers)
-            if type(m) is SlidingWindowManager or gid in self.decoder
+            if isinstance(m, SlidingWindowManager) or gid in self.decoder
         }
         self._ends: OrderedDict[int, SavedEnd] = OrderedDict()
         self._by_key: dict[Any, list[SavedEnd]] = {}
@@ -141,7 +141,8 @@ class SavedEnds:
             or (
                 m.block_pool is pool
                 and (
-                    type(m) in (FullAttentionManager, SlidingWindowManager)
+                    type(m) is FullAttentionManager
+                    or isinstance(m, SlidingWindowManager)
                     or m in decoder_groups
                 )
             )

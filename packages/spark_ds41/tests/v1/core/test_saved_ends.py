@@ -23,6 +23,7 @@ from vllm.v1.core.kv_cache_manager import KVCacheManager
 from vllm.v1.core.kv_cache_utils import get_request_block_hasher, init_none_hash
 from vllm.v1.core.single_type_kv_cache_manager import (
     CircularBufferManager,
+    DFlashSlidingWindowManager,
     FullAttentionManager,
     SlidingWindowManager,
 )
@@ -54,6 +55,10 @@ def make_manager(num_blocks=400):
     def window(**extra):
         return dict(sliding_window=HALF, bounded_replay=True, replay_tokens=REPLAY, **extra)
 
+    draft = AttentionSpec(
+        block_size=HALF, num_kv_heads=1, max_tp_shards=1, head_size=8, head_size_v=8,
+        dtype=torch.uint8, dcp_sharded=False,
+    )
     ring = AttentionSpec(
         block_size=RING, num_kv_heads=1, max_tp_shards=1, head_size=8, head_size_v=0,
         dtype=torch.float32, dcp_sharded=False,
@@ -63,7 +68,13 @@ def make_manager(num_blocks=400):
         FullAttentionManager.layer_config(page(BLOCK)),
         SlidingWindowManager.layer_config(page(HALF), sliding_window=HALF),
         CEDWindowManager.layer_config(page(HALF), **window()),
-        CEDWindowManager.layer_config(page(HALF), **window(extra_retained_tokens=1)),
+        DFlashSlidingWindowManager.layer_config(
+            draft,
+            sliding_window=HALF,
+            num_speculative_tokens=DRAFTS,
+            max_in_flight_steps=2,
+            num_lookahead_tokens=DRAFTS,
+        ),
         CircularBufferManager.layer_config(ring),
     ]
     groups = [
@@ -234,6 +245,8 @@ class Engine:
                 for gid, table in enumerate(tables):
                     if gid in (DECODER, DRAFT) and position < state.floor:
                         continue
+                    if gid == DRAFT and table[position // SIZES[gid]].is_null:
+                        continue
                     self.write(gid, table, position, value)
             state.computed += right
             results.append((request, count, drafts, right, state.computed))
@@ -289,7 +302,9 @@ class Engine:
                     page = self.pages[table[0].block_id]
                     assert page[(start - 1) % RING] == state.history[start - 1]
                 continue
-            lowest = 0 if gid in (DENSE, INDEX) else max(0, start - HALF + (gid != DRAFT))
+            if gid == DRAFT and start < state.request.num_prompt_tokens:
+                continue
+            lowest = 0 if gid in (DENSE, INDEX) else max(0, start - HALF + 1)
             if gid in (DECODER, DRAFT):
                 lowest = max(lowest, state.floor)
             for position in range(lowest, start):
@@ -502,7 +517,7 @@ def test_a_longer_hit_in_another_tier_drops_the_tail():
     blocks, hit, _ = engine.manager.get_computed_blocks(request)
     assert hit == 1000
     whole = engine.manager.truncate_computed_blocks(blocks, 768)
-    assert [len(group) for group in whole.blocks] == [3, 3, 6, 0, 0, 0]
+    assert [len(group) for group in whole.blocks] == [3, 3, 6, 0, 6, 0]
     near = engine.request(prompt + words(3, 4))
     blocks, hit, _ = engine.manager.get_computed_blocks(near)
     assert hit == 1000 and len(blocks.blocks[DECODER]) == 8

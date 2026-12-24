@@ -8,11 +8,16 @@ prompts and every way a prompt can end near a block boundary. For each length, g
 
 - repeat: the same prompt three more times. The answer must stay the same.
 - near:   the same length with another last token. The answer must be its own.
-- next:   the prompt, its answer and a new question. Same answer as when cold.
-- short:  the prompt plus one token, and the prompt minus one. Same as when cold.
+- next:   the prompt, its answer and a new question. Same answer as its floor oracle.
+- short:  the prompt plus one token, and the prompt minus one. Same as its floor oracle.
 - crowd:  four repeats at once beside two long answers. Same as alone.
 
-"Cold" is the same tokens under a new cache salt. ``first_token_s`` separates repeats
+"Cold" is the same tokens under a new cache salt; when a longer prompt extends a cached
+sequence whose CED decoder floor began earlier than a cold single-shot prompt's would
+(``L > 128``), the oracle establishes that same floor under a separate salt without
+reusing the saved tail or decoded answer. Lengths ``64..67`` sit wholly inside the
+128-token replay window (``floor == 0``), so even ``next`` and ``short (+1)`` compare
+directly against a completely cold single-shot prompt. ``first_token_s`` separates repeats
 that run no model pass from those whose last rows begin a block of their own and run
 one, so one run shows both. ``--deep`` adds 131K prompts. One JSON line per length, then
 a summary. Exits 1 if anything is wrong. A few minutes on four nodes.
@@ -69,6 +74,26 @@ def text_tokens(url, model, count, rng):
     return sent[:count]
 
 
+def oracle_tokens(url, model, base_prompt, target_prompt, other):
+    """Reference answer for ``target_prompt`` with the same CED reconstruction floor as a
+    sequence that extended ``base_prompt`` (without reusing its saved tail or decoded KV)."""
+    base_len, target_len = len(base_prompt), len(target_prompt)
+    donor_floor = max(0, base_len - 128)
+    cold_floor = max(0, target_len - 128)
+    if donor_floor == cold_floor:
+        return ask(url, model, target_prompt, uuid.uuid4().hex)["tokens"]
+    ref_salt = uuid.uuid4().hex
+    whole = (base_len - 1) // 256 * 256
+    if whole > donor_floor:
+        # Seal whole blocks up to ``whole`` with ``donor_floor``, differing past ``whole``
+        # so SavedEnds cannot reuse any sub-block tail.
+        ask(url, model, base_prompt[:whole] + [other] * (base_len - whole), ref_salt, 1)
+    else:
+        # Stop after 1 token so no 48-token decoded answer tail exists under ``ref_salt``.
+        ask(url, model, base_prompt, ref_salt, 1)
+    return ask(url, model, target_prompt, ref_salt)["tokens"]
+
+
 def check_length(url, model, prompt, question, rng):
     length, salt = len(prompt), uuid.uuid4().hex
     other = next(t for t in question if t != prompt[-1])
@@ -82,13 +107,16 @@ def check_length(url, model, prompt, question, rng):
         "short": [prompt + [other], prompt[:-1]],
     }
     asked = [(case, p) for case, prompts in variants.items() for p in prompts]
-    # One at a time from the cache, as a client would; the cold ones together.
+    # One at a time from the cache, as a client would; the reference ones together.
     warm = [ask(url, model, p, salt)["tokens"] for _, p in asked]
+    # Also verify the newly saved short (+1) end repeats identically via its own slot.
+    plus_repeat = ask(url, model, variants["short"][0], salt)["tokens"]
     with ThreadPoolExecutor(6) as pool:
-        cold = list(pool.map(lambda item: ask(url, model, item[1], uuid.uuid4().hex)["tokens"], asked))
+        cold = list(pool.map(lambda item: oracle_tokens(url, model, prompt, item[1], other), asked))
         for (case, _), got, want in zip(asked, warm, cold):
             wrong[case] = wrong.get(case, 0) + (got != want)
-        busy = [pool.submit(ask, url, model, prompt[: 200 + i], uuid.uuid4().hex, 160) for i in range(2)]
+        wrong["short"] = wrong.get("short", 0) + (plus_repeat != warm[2])
+        busy = [pool.submit(ask, url, model, prompt[: min(len(prompt), 200) - i], uuid.uuid4().hex, 160) for i in range(2)]
         time.sleep(0.3)
         crowd = list(pool.map(lambda _: ask(url, model, prompt, salt), range(4)))
         for job in busy:
@@ -118,11 +146,12 @@ def main(argv=None) -> int:
     url = args.url.rstrip("/").removesuffix("/v1")
     rng = random.Random(20261224)
 
-    lengths = [base + more for base in (256, 8192) for more in (0, 1, 2, 3, 4, 5, 90, 131)]
+    lengths = [64, 65, 66, 67]
+    lengths += [base + more for base in (256, 8192) for more in (0, 1, 2, 3, 4, 5, 90, 131)]
     lengths += [32768, 32769, 32771, 32858]
     if args.deep:
         lengths += [131072, 131073]
-    question = text_tokens(url, args.model, 24, rng)
+    question = text_tokens(url, args.model, 16, rng)
     results = []
     for length in lengths:
         prompt = text_tokens(url, args.model, length, rng)
@@ -141,7 +170,7 @@ def main(argv=None) -> int:
         "wrong": wrong,
         "first_token_s": {
             str(low): {"no_model_pass": median(False, low), "model_pass": median(True, low)}
-            for low in (256, 8192, 32768, 131072) if any(r["prompt_tokens"] >= low for r in results)
+            for low in (64, 256, 8192, 32768, 131072) if any(r["prompt_tokens"] >= low for r in results)
         },
     }))
     return int(any(wrong.values()))

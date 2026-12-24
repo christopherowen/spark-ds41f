@@ -1,0 +1,212 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 03:35:00 +0100
+Subject: [PATCH] Fix warmup sink check and NVMe offload prefix replay
+ alignment
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee plus candidate-88 series
+(0001..0056).
+Rationale:
+1. SinkSampler always runs rejection when present after dropping the redundant
+   sink.rejection flag; update _sink_draft_zero in warmup.py so cold-JIT kernel
+   warmup does not raise AttributeError.
+2. When an offloading connector pre-caps external hits at the CED prompt replay
+   boundary (pre_capped_for_prefix_replay), skip the post-load rewind so encoder
+   sliding-window groups keep their loaded boundary block instead of rewinding
+   into an unbacked prior block, and omit DFlash context-KV groups whose window
+   is rebuilt in full by the remaining prompt replay.
+Quality: 0-ULP lossless; restores exact cold-vs-NVMe parity across CED boundaries.
+Tests: packages/spark_ds41/tests/v1/core/test_saved_ends.py, scripts/kv_restore_gate.py.
+Upstream status: local fix to our SinkSampler and CED prefix-replay seams.
+---
+ .../kv_connector/v1/offloading/config.py      | 23 +++++++++++++++-
+ .../kv_connector/v1/offloading_connector.py   |  5 +++-
+ vllm/v1/core/kv_cache_coordinator.py          | 11 ++++++++
+ vllm/v1/core/sched/scheduler.py               |  9 ++++++-
+ vllm/v1/core/single_type_kv_cache_manager.py  | 26 +++++++++++++++++++
+ vllm/v1/worker/gpu/warmup.py                  |  2 +-
+ 6 files changed, 72 insertions(+), 4 deletions(-)
+
+diff --git a/vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py b/vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py
+index d58ac3066..1227c017e 100644
+--- a/vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py
++++ b/vllm/distributed/kv_transfer/kv_connector/v1/offloading/config.py
+@@ -13,6 +13,7 @@ from vllm.v1.core.kv_cache_utils import (
+ )
+ from vllm.v1.core.single_type_kv_cache_manager import (
+     ChunkedLocalAttentionManager,
++    DFlashSlidingWindowManager,
+     FullAttentionManager,
+     SlidingWindowManager,
+ )
+@@ -35,9 +36,29 @@ if TYPE_CHECKING:
+     from vllm.v1.kv_cache_interface import KVCacheConfig, KVCacheGroup
+ 
+ 
++def is_replay_rebuilt_dflash_group(
++    kv_cache_config: "KVCacheConfig", group_id: int
++) -> bool:
++    max_replay = max(
++        (g.prefix_replay_tokens for g in kv_cache_config.kv_cache_groups),
++        default=0,
++    )
++    if max_replay <= 0:
++        return False
++    group = kv_cache_config.kv_cache_groups[group_id]
++    return (
++        issubclass(group.manager_cls, DFlashSlidingWindowManager)
++        and max_replay >= group.sliding_window_reach
++    )
++
++
+ def get_offloading_group_ids(kv_cache_config: "KVCacheConfig") -> tuple[int, ...]:
+     if kv_cache_config.hisparse_host_num_blocks is None:
+-        return kv_cache_config.prefix_cacheable_group_ids
++        return tuple(
++            gid
++            for gid in kv_cache_config.prefix_cacheable_group_ids
++            if not is_replay_rebuilt_dflash_group(kv_cache_config, gid)
++        )
+     return tuple(
+         group_id
+         for group_id, group in enumerate(kv_cache_config.kv_cache_groups)
+diff --git a/vllm/distributed/kv_transfer/kv_connector/v1/offloading_connector.py b/vllm/distributed/kv_transfer/kv_connector/v1/offloading_connector.py
+index dddee3d68..9dad498e3 100644
+--- a/vllm/distributed/kv_transfer/kv_connector/v1/offloading_connector.py
++++ b/vllm/distributed/kv_transfer/kv_connector/v1/offloading_connector.py
+@@ -30,6 +30,7 @@ from vllm.distributed.kv_transfer.kv_connector.v1.offloading.common import (
+ from vllm.distributed.kv_transfer.kv_connector.v1.offloading.config import (
+     build_offloading_config,
+     get_offloading_group_ids,
++    is_replay_rebuilt_dflash_group,
+ )
+ from vllm.distributed.kv_transfer.kv_connector.v1.offloading.metrics import (
+     OffloadingConnectorStats,
+@@ -65,7 +66,9 @@ class OffloadingConnector(KVConnectorBase_V1, SupportsHMA):
+         return tuple(
+             group_id
+             for group_id, group in enumerate(self._kv_cache_config.kv_cache_groups)
+-            if group.prefix_cacheable and group_id not in offloaded
++            if group.prefix_cacheable
++            and group_id not in offloaded
++            and not is_replay_rebuilt_dflash_group(self._kv_cache_config, group_id)
+         )
+ 
+     @property
+diff --git a/vllm/v1/core/kv_cache_coordinator.py b/vllm/v1/core/kv_cache_coordinator.py
+index 5deecc431..c3666d9ff 100644
+--- a/vllm/v1/core/kv_cache_coordinator.py
++++ b/vllm/v1/core/kv_cache_coordinator.py
+@@ -13,6 +13,7 @@ from vllm.v1.core.kv_cache_utils import (
+ )
+ from vllm.v1.core.single_type_kv_cache_manager import (
+     CrossAttentionManager,
++    DFlashSlidingWindowManager,
+     FullAttentionManager,
+     MambaManager,
+     SlidingWindowManager,
+@@ -857,8 +858,18 @@ class HybridKVCacheCoordinator(KVCacheCoordinator):
+             )
+         )
+         cache_hit_alignment_tokens = self._cache_hit_alignment_tokens
++        max_replay = max(
++            (g.prefix_replay_tokens for g in kv_cache_config.kv_cache_groups),
++            default=0,
++        )
+         for manager in self.single_type_managers:
+             manager.cache_hit_alignment_tokens = cache_hit_alignment_tokens
++            if (
++                max_replay > 0
++                and isinstance(manager, DFlashSlidingWindowManager)
++                and max_replay >= manager.num_retained_tokens
++            ):
++                manager._rebuilt_after_external_hit = True
+         self.verify_and_split_kv_cache_groups()
+ 
+     @property
+diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
+index 99d1cca5b..321bb6531 100644
+--- a/vllm/v1/core/sched/scheduler.py
++++ b/vllm/v1/core/sched/scheduler.py
+@@ -1579,9 +1579,12 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                     coordinator_replay_tokens = getattr(
+                         self.kv_cache_manager.coordinator, "prefix_replay_tokens", 0
+                     )
++                    pre_capped_external = getattr(
++                        self.connector, "pre_capped_for_prefix_replay", False
++                    )
+                     unrewound_replay_tokens = (
+                         self.prefix_replay_tokens
+-                        if num_external_computed_tokens > 0
++                        if num_external_computed_tokens > 0 and not pre_capped_external
+                         else max(
+                             0, self.prefix_replay_tokens - coordinator_replay_tokens
+                         )
+@@ -4743,11 +4746,15 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+         # its window, or of a failed load, which may have lost it; the replay
+         # covers the last token. Otherwise a full prompt hit re-computes that
+         # token so the next one can be sampled.
++        pre_capped_external = getattr(
++            self.connector, "pre_capped_for_prefix_replay", False
++        )
+         num_replay_tokens = self._mark_prefix_replay(
+             request,
+             request.num_computed_tokens,
+             window_loaded=not load_failed
+             and self._load_restores_replay_window(request),
++            replay_tokens=0 if pre_capped_external else None,
+         )
+         if num_replay_tokens > 0:
+             request.num_computed_tokens -= num_replay_tokens
+diff --git a/vllm/v1/core/single_type_kv_cache_manager.py b/vllm/v1/core/single_type_kv_cache_manager.py
+index c4d6c1421..3c3ee1cf4 100644
+--- a/vllm/v1/core/single_type_kv_cache_manager.py
++++ b/vllm/v1/core/single_type_kv_cache_manager.py
+@@ -1685,6 +1685,32 @@ class DFlashSlidingWindowManager(SlidingWindowManager):
+         self.tail_tokens = params.tail_tokens
+         # req_id -> length of the block-table prefix known to be all null.
+         self._num_null_prefix_blocks: dict[str, int] = {}
++        self._rebuilt_after_external_hit: bool = False
++
++    def allocate_external_computed_blocks(
++        self,
++        request_id: str,
++        num_local_computed_tokens: int,
++        num_external_computed_tokens: int,
++        record_for_zeroing: bool = True,
++        num_tokens_main_model: int = 0,
++    ) -> None:
++        if self._rebuilt_after_external_hit:
++            num_computed_blocks = cdiv(
++                num_local_computed_tokens + num_external_computed_tokens,
++                self.block_size,
++            )
++            req_blocks = self.req_to_blocks[request_id]
++            num_null_blocks = max(0, num_computed_blocks - len(req_blocks))
++            req_blocks.extend([self._null_block] * num_null_blocks)
++            return
++        super().allocate_external_computed_blocks(
++            request_id,
++            num_local_computed_tokens,
++            num_external_computed_tokens,
++            record_for_zeroing=record_for_zeroing,
++            num_tokens_main_model=num_tokens_main_model,
++        )
+ 
+     def _remove_blocks_in_range(
+         self,
+diff --git a/vllm/v1/worker/gpu/warmup.py b/vllm/v1/worker/gpu/warmup.py
+index edb63fb04..ca9975d0c 100644
+--- a/vllm/v1/worker/gpu/warmup.py
++++ b/vllm/v1/worker/gpu/warmup.py
+@@ -249,7 +249,7 @@ def _pack_prefill_lens(num_tokens: int, num_prompts: int, max_len: int) -> list[
+ 
+ def _sink_draft_zero(model_runner: GPUModelRunner) -> bool:
+     sink = getattr(model_runner, "sink", None)
+-    return sink is not None and sink.rejection
++    return sink is not None
+ 
+ 
+ def run_mixed_prefill_decode_warmup(
+-- 
+2.43.0

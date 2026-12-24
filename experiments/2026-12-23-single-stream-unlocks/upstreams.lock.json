@@ -13,10 +13,10 @@
       "role": "serving source: canonical vllm-project/vllm at CUDA 13.5 nightly f07ca06331e1 (v0.35.0 superset) with 49 thin integration seam patches; Spark runtime code lives in packages/spark_ds41",
       "patch_series": "experiments/2026-12-22-candidate-88-performance/vllm-r9/series",
       "prebuilt_native": true,
-      "patch_count": 56,
-      "patchset_sha256": "32a12880efc7aeb90f5b5a27d38ead3014368be70817c8cbf5d2233949de049c",
-      "patch_head": "acf81cfb628110609f484da5f5f8e983bd486114",
-      "expected_tree": "10ca106c11f72b8d228e4c431a99a2b0bb1d5fdc"
+      "patch_count": 57,
+      "patchset_sha256": "12defa0a9da0c2cb159d3200edc3aadfb1531bd5743e65f662f656889f3803b2",
+      "patch_head": "0af043e076707c0a582e4d274a27997dc4101851",
+      "expected_tree": "185ffc038ba012f9f418e674d5bca218d0633c72"
     },
     "vllm_base_image": {
       "kind": "oci",
@@ -30,7 +30,7 @@
       "kind": "local",
       "path": "packages/spark_ds41",
       "version": "0.1.0",
-      "expected_tree": "c93bf4d3d1bfcfbeb73aa9302ab84b3f4c527cc09e47c88b743b2f96c24d54bb",
+      "expected_tree": "5d652efdbceb7082139464f3077071e4bb40935a35a9290fbcb8c3b3ee343278",
       "role": "standalone Spark DS4.1 runtime wheel (TileLang kernels, DSpark, direct io_uring loader, O13 pool, display carve-out, GLP, scheduler, sampling)",
       "upstream": "https://github.com/christopherowen/spark-ds41f.git"
     },

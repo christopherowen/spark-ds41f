@@ -48,6 +48,11 @@ class SparkNVMeKVConnector(OffloadingConnector):
     # PyTorch CUDA VMM expandable_segments:True is safe on 4 KiB kernels.
     supports_expandable_segments: bool = True
 
+    # Bound external hits by the CED prompt replay window before allocation so
+    # encoder sliding-window groups keep their loaded boundary block without a
+    # post-load rewind past their retained tail.
+    pre_capped_for_prefix_replay: bool = True
+
     def __init__(
         self,
         vllm_config: VllmConfig,
@@ -64,12 +69,43 @@ class SparkNVMeKVConnector(OffloadingConnector):
         extra.setdefault("offload_prompt_only", False)
 
         super().__init__(vllm_config, role, kv_cache_config)
+        self._prefix_replay_tokens: int = max(
+            (
+                getattr(g, "prefix_replay_tokens", 0)
+                for g in (getattr(kv_cache_config, "kv_cache_groups", None) or ())
+            ),
+            default=0,
+        )
 
         # Every Spark node owns a local NVMe ring file; never suppress writers.
         if self.connector_worker is not None:
             self.connector_worker._is_store_writer = True
         # The step's metadata until its saves are queued (worker role).
         self._unsaved_metadata: KVConnectorMetadata | None = None
+
+    def _max_loadable_tokens(
+        self, request: Any, num_computed_tokens: int
+    ) -> int | None:
+        parent = getattr(super(), "_max_loadable_tokens", None)
+        bound = parent(request, num_computed_tokens) if callable(parent) else None
+        if self._prefix_replay_tokens > 0:
+            fixed_prompt = getattr(request, "streaming_queue", None) is None
+            replay_end = (
+                request.num_prompt_tokens if fixed_prompt else request.num_tokens
+            )
+            replay_cap = max(0, replay_end - self._prefix_replay_tokens)
+            cap_new = max(0, replay_cap - num_computed_tokens)
+            bound = cap_new if bound is None else min(bound, cap_new)
+        return bound
+
+    def get_loaded_kv_cache_group_ids(self, request: Any) -> tuple[int, ...]:
+        try:
+            from vllm.distributed.kv_transfer.kv_connector.v1.offloading.config import (
+                get_offloading_group_ids,
+            )
+        except ImportError:
+            return super().get_loaded_kv_cache_group_ids(request)
+        return get_offloading_group_ids(self._kv_cache_config)
 
     def handle_preemptions(self, kv_connector_metadata: KVConnectorMetadata) -> None:
         super().handle_preemptions(kv_connector_metadata)
