@@ -1400,3 +1400,183 @@ def test_glp_steers_layer_preserves_direct_roce_on_unsteered_graphs(monkeypatch)
     pre_engram.capture_enabled = True
     assert native._glp_steers_layer(pre_engram, 1, attn=True) is True
     assert native._glp_steers_layer(pre_engram, 0, attn=True) is False
+
+
+def test_decoder_layer_gates_ab_ffn_and_direct_roce_ffn_per_layer(monkeypatch):
+    import contextlib
+    from types import SimpleNamespace
+
+    from spark_ds41.model import model as native
+    from spark_ds41.tilelang import roce_direct
+
+    write_calls = []
+    ab_calls = []
+    attn_direct_seen: list[bool] = []
+    ffn_direct_seen: list[bool] = []
+    ffn_sp_calls: list[int] = []
+
+    monkeypatch.setattr(
+        glp.tilelang_glp, "glp_steer_write", lambda *a, **kw: write_calls.append((a, kw))
+    )
+    monkeypatch.setattr(
+        native.kernels, "can_ab_ffn_sp", lambda sp, mhc, ffn, residual: True
+    )
+    monkeypatch.setattr(
+        native.kernels, "mxfp8_inputs", lambda x_q: contextlib.nullcontext()
+    )
+    monkeypatch.setattr(
+        native.kernels,
+        "sp_moe_inputs",
+        lambda sp_rows, x, x_q, ffn, input_ids: contextlib.nullcontext(x),
+    )
+
+    def fake_run_ab_ffn_sp(
+        sp_rows,
+        x,
+        residual,
+        post_mix,
+        res_mix,
+        attn_pre,
+        mhc,
+        hc_ffn_fn,
+        hc_ffn_scale,
+        hc_ffn_base,
+        ffn_norm_weight,
+        ffn,
+        input_ids,
+        *,
+        run_wob_half_b=None,
+    ):
+        ab_calls.append((sp_rows, x.shape, run_wob_half_b))
+        return x, residual, post_mix, res_mix, attn_pre
+
+    monkeypatch.setattr(native.kernels, "run_ab_ffn_sp", fake_run_ab_ffn_sp)
+
+    class _StubMHC:
+        supports_direct_roce = True
+
+        def pre(self, residual, *args, **kwargs):
+            tokens = residual.shape[0]
+            x_out = residual[:, 0, :].contiguous()
+            post_mix = torch.ones(tokens, STREAMS)
+            res_mix = torch.eye(STREAMS).unsqueeze(0).expand(tokens, -1, -1).contiguous()
+            return residual, post_mix, res_mix, x_out, x_out, None
+
+        def post_pre(self, x, residual, post_mix, res_mix, *args, **kwargs):
+            return residual, post_mix, res_mix, x, x, None
+
+    def stub_attn(positions, x, kv_cache):
+        attn_direct_seen.append(roce_direct.is_direct_roce_allowed())
+        return x
+
+    def stub_ffn(x, input_ids, *, reduce_scatter_rows=None):
+        if reduce_scatter_rows is not None:
+            ffn_sp_calls.append(reduce_scatter_rows)
+        else:
+            ffn_direct_seen.append(roce_direct.is_direct_roce_allowed())
+        return x
+
+    layer = SimpleNamespace(
+        engram=None,
+        mhc=_StubMHC(),
+        attn=stub_attn,
+        ffn=stub_ffn,
+        hc_attn_fn=None,
+        hc_attn_fn_broadcast=None,
+        hc_attn_scale=None,
+        hc_attn_base=None,
+        attn_norm=SimpleNamespace(weight=None),
+        hc_ffn_fn=None,
+        hc_ffn_scale=None,
+        hc_ffn_base=None,
+        ffn_norm=SimpleNamespace(weight=None),
+    )
+    sp_stub = SimpleNamespace(unreduced=False, padded_rows=12)
+
+    def run_layer(module, layer_idx: int, *, sp_rows=None, direct_roce_ffn: bool = False):
+        _, residual, _, _ = _layer_outputs(tokens=3)
+        positions = torch.arange(3)
+        rows = torch.ones(3, dtype=torch.int32)
+        return native.DeepseekV4DecoderLayer.forward(
+            layer,
+            residual,
+            positions,
+            None,
+            sp_rows=sp_rows,
+            glp=module,
+            layer_idx=layer_idx,
+            steer_rows=rows,
+            direct_roce_ffn=direct_roce_ffn,
+        )
+
+    module = steering(layers=(1, 5), hook_point=glp.FOLD_HOOK_POINT)
+
+    # 1. Active eager step: unsteered layer 0 preserves DirectRoCE FFN and AB_FFN,
+    # while steered layer 1 disables both so steer_attn runs.
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    module.step_active = True
+    module.capture_enabled = None
+
+    run_layer(module, 0, sp_rows=None, direct_roce_ffn=True)
+    assert attn_direct_seen[-1] is True
+    assert ffn_direct_seen[-1] is True
+    assert len(write_calls) == 0
+
+    run_layer(module, 0, sp_rows=sp_stub, direct_roce_ffn=False)
+    assert len(ab_calls) == 1
+    assert len(ffn_sp_calls) == 0
+    assert len(write_calls) == 0
+
+    run_layer(module, 1, sp_rows=None, direct_roce_ffn=True)
+    assert attn_direct_seen[-1] is False
+    assert ffn_direct_seen[-1] is False
+    assert len(write_calls) == 1
+
+    run_layer(module, 1, sp_rows=sp_stub, direct_roce_ffn=False)
+    assert len(ab_calls) == 1
+    assert ffn_sp_calls == [12]
+    assert len(write_calls) == 2
+
+    # 2. Steered CUDA-graph capture: unsteered layer 0 keeps DirectRoCE FFN,
+    # steered layer 1 disables it and records steer_attn.
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+    module.step_active = False
+    module.capture_enabled = True
+
+    run_layer(module, 0, sp_rows=None, direct_roce_ffn=True)
+    assert attn_direct_seen[-1] is True
+    assert ffn_direct_seen[-1] is True
+    assert len(write_calls) == 2
+
+    run_layer(module, 1, sp_rows=None, direct_roce_ffn=True)
+    assert attn_direct_seen[-1] is False
+    assert ffn_direct_seen[-1] is False
+    assert len(write_calls) == 3
+
+    # 3. Inactive eager step (step_active=False, capture_enabled=None):
+    # even covered layer 1 allows both DirectRoCE FFN and AB_FFN.
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    module.step_active = False
+    module.capture_enabled = None
+
+    run_layer(module, 1, sp_rows=None, direct_roce_ffn=True)
+    assert attn_direct_seen[-1] is True
+    assert ffn_direct_seen[-1] is True
+    assert len(write_calls) == 3
+
+    run_layer(module, 1, sp_rows=sp_stub, direct_roce_ffn=False)
+    assert len(ab_calls) == 2
+    assert ffn_sp_calls == [12]
+    assert len(write_calls) == 3
+
+    # 4. Unsteered specialized CUDA-graph capture (capture_enabled=False):
+    # even covered layer 1 keeps DirectRoCE FFN and skips steer_attn.
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+    module.step_active = True
+    module.capture_enabled = False
+
+    run_layer(module, 1, sp_rows=None, direct_roce_ffn=True)
+    assert attn_direct_seen[-1] is True
+    assert ffn_direct_seen[-1] is True
+    assert len(write_calls) == 3
