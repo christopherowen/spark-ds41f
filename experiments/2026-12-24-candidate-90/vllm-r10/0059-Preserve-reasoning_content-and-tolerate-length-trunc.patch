@@ -1,0 +1,827 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopherowen@users.noreply.github.com>
+Date: Thu, 24 Dec 2026 15:37:08 +0000
+Subject: [PATCH] Preserve reasoning_content and tolerate length-truncated DSML
+ calls
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee plus candidate-89 series (0001..0058).
+Rationale:
+1. Emit reasoning_content matching reasoning whenever reasoning is present on ChatMessage and DeltaMessage (and expose a read-only reasoning_content property), while omitting reasoning_content when reasoning is None. Multi-turn agent clients that copy assistant.reasoning_content back into subsequent chat messages preserve in-turn <think> reasoning across tool sub-turns and retain full KV prefix-cache continuity.
+2. Scope the engine finish_reason around parser.parse and parser.parse_delta. When finish_reason is "length" (max_tokens truncation mid-tool-call), DeepSeekV41Parser retains any already-closed prior tool invokes, drops the trailing unclosed DSML invoke without synthesizing closing delimiters or raising GenerationError (HTTP 500), and finishes streaming with finish_reason="length". Normal EOS completions (finish_reason != "length") continue to reject incomplete DSML parameters with GenerationError.
+Quality: lossless; prevents HTTP 500 errors on max_tokens-truncated DSML tool calls and preserves multi-turn <think> reasoning history.
+Tests: tests/parser/engine/test_deepseek_v41.py, packages/spark_ds41/tests/parser/.
+Upstream status: local serving compatibility and DeepSeek-V4.1 structural DSML truncation fix.
+---
+ tests/parser/engine/test_deepseek_v41.py      | 140 ++++++++++++
+ vllm/entrypoints/generate/base/protocol.py    |   6 +
+ .../openai/chat_completion/batch_serving.py   |  13 +-
+ .../openai/chat_completion/protocol.py        |   6 +
+ .../openai/chat_completion/serving.py         |  15 +-
+ .../chat_completion/stream_processor.py       |  17 +-
+ vllm/entrypoints/openai/responses/context.py  |  17 +-
+ vllm/entrypoints/openai/responses/serving.py  |  34 +--
+ vllm/parser/abstract_parser.py                |  18 ++
+ vllm/parser/deepseek_v41.py                   | 216 ++++++++++++++++--
+ vllm/renderers/online_derenderer.py           |  19 +-
+ 11 files changed, 433 insertions(+), 68 deletions(-)
+
+diff --git a/tests/parser/engine/test_deepseek_v41.py b/tests/parser/engine/test_deepseek_v41.py
+index c8c1ba27b..2e3eb56d7 100644
+--- a/tests/parser/engine/test_deepseek_v41.py
++++ b/tests/parser/engine/test_deepseek_v41.py
+@@ -298,3 +298,143 @@ def test_long_string_argument_streams_before_close():
+     ]
+     assert len(arg_chunks) > len(body) // 64
+     assert json.loads("".join(arg_chunks)) == {"text": body}
++
++
++
++def _atom_tokenizer_for(text: str):
++    vocab = {
++        "<think>": 50,
++        "</think>": 51,
++        "<｜User｜>": 54,
++        "<｜Assistant｜>": 55,
++        "｜DSML｜": 128825,
++    }
++    tokens: list[tuple[int, str]] = []
++    while text:
++        special = next((m for m in vocab if text.startswith(m)), None)
++        piece = special or text[0]
++        tokens.append((vocab[piece] if special else 100 + len(tokens), piece))
++        text = text[len(piece) :]
++    return MockTokenizer(vocab, tokens), tokens
++
++
++def test_reasoning_content_serialized_only_when_reasoning_present():
++    from vllm.entrypoints.generate.base.protocol import DeltaMessage
++    from vllm.entrypoints.openai.chat_completion.protocol import ChatMessage
++
++    msg_with = ChatMessage(role="assistant", reasoning="step 1", content="done")
++    assert msg_with.reasoning_content == "step 1"
++    dumped_with = msg_with.model_dump()
++    assert dumped_with["reasoning"] == "step 1"
++    assert dumped_with["reasoning_content"] == "step 1"
++
++    msg_without = ChatMessage(role="assistant", content="done")
++    assert msg_without.reasoning_content is None
++    dumped_without = msg_without.model_dump()
++    assert "reasoning_content" not in dumped_without
++
++    delta_with = DeltaMessage(reasoning="chunk")
++    assert delta_with.reasoning_content == "chunk"
++    assert delta_with.model_dump(exclude_none=True)["reasoning_content"] == "chunk"
++
++    delta_without = DeltaMessage(content="hi")
++    assert delta_without.reasoning_content is None
++    assert "reasoning_content" not in delta_without.model_dump()
++
++
++def test_length_truncated_dsml_tool_call_omits_incomplete_call_without_error():
++    from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
++    from vllm.entrypoints.openai.chat_completion.stream_processor import (
++        ChatStreamProcessor,
++    )
++    from vllm.exceptions import GenerationError
++
++    truncated = (
++        "Redacting lines.</think>\n\n<｜DSML｜ calls>\n"
++        '<｜DSML｜ invoke name="get_weather">\n'
++        '<｜DSML｜ parameter name="city" string="true">杭州</｜DSML｜ parameter>\n'
++        '<｜DSML｜ parameter name="count" string="false">42</｜DSML｜ parameter>\n'
++        "</｜DSML｜ invoke>\n"
++        '<｜DSML｜ invoke name="add">\n'
++        '<｜DSML｜ parameter name="x" string="false">1.5'
++    )
++    tokenizer, tokens = _atom_tokenizer_for(truncated)
++    token_ids = [tid for tid, _ in tokens]
++    req = _test_request(tools=DUMMY_TOOLS)
++
++    # Normal EOS ("stop") still rejects an incomplete DSML parameter with GenerationError.
++    parser_stop = parser_for(tokenizer, {"thinking": True})
++    parser_stop.set_prompt_token_ids([50])
++    with pytest.raises(GenerationError):
++        with parser_stop.with_finish_reason("stop"):
++            parser_stop.parse(
++                truncated,
++                req,
++                enable_auto_tools=True,
++                model_output_token_ids=token_ids,
++            )
++
++    # max_tokens ("length") keeps completed prior calls and drops the truncated trailing call.
++    parser_len = parser_for(tokenizer, {"thinking": True})
++    parser_len.set_prompt_token_ids([50])
++    with parser_len.with_finish_reason("length"):
++        reasoning, content, calls = parser_len.parse(
++            truncated,
++            req,
++            enable_auto_tools=True,
++            model_output_token_ids=token_ids,
++        )
++    assert reasoning == "Redacting lines."
++    assert content is None
++    assert calls is not None and len(calls) == 1
++    assert calls[0].name == "get_weather"
++    assert json.loads(calls[0].arguments) == {"city": "杭州", "count": 42}
++
++    # Single call truncated mid-parameter or mid-preamble returns no calls and no leaked DSML text.
++    for single_trunc in (
++        "Plan.</think><｜DSML｜ calls>\n"
++        '<｜DSML｜ invoke name="get_weather">\n'
++        '<｜DSML｜ parameter name="city" string="true">par',
++        "Plan.</think><｜DSML｜ calls>\n<｜DSML｜ inv",
++    ):
++        tok1, toks1 = _atom_tokenizer_for(single_trunc)
++        p1 = parser_for(tok1, {"thinking": True})
++        p1.set_prompt_token_ids([50])
++        with p1.with_finish_reason("length"):
++            r1, c1, tc1 = p1.parse(
++                single_trunc,
++                req,
++                enable_auto_tools=True,
++                model_output_token_ids=[tid for tid, _ in toks1],
++            )
++        assert r1 == "Plan."
++        assert c1 is None
++        assert not tc1
++
++    # Streaming ChatStreamProcessor finishes cleanly with finish_reason="length".
++    chat_req = ChatCompletionRequest(
++        model="test",
++        messages=[{"role": "user", "content": "hi"}],
++        tools=DUMMY_TOOLS,
++        stream=True,
++    )
++    stream_parser = parser_for(tokenizer, {"thinking": True})
++    proc = ChatStreamProcessor(
++        chat_req,
++        stream_parser,
++        enable_auto_tools=True,
++        parser_cls=type(stream_parser),
++    )
++    step_size = 16
++    final_step = None
++    for off in range(0, len(tokens), step_size):
++        chunk = tokens[off : off + step_size]
++        is_last = off + step_size >= len(tokens)
++        final_step = proc.step(
++            delta_text="".join(piece for _, piece in chunk),
++            delta_token_ids=[tid for tid, _ in chunk],
++            finish_reason="length" if is_last else None,
++            prompt_token_ids=[50] if off == 0 else None,
++        )
++    assert final_step is not None
++    assert final_step.finish_reason == "length"
+diff --git a/vllm/entrypoints/generate/base/protocol.py b/vllm/entrypoints/generate/base/protocol.py
+index de8815afb..6fda9f6ca 100644
+--- a/vllm/entrypoints/generate/base/protocol.py
++++ b/vllm/entrypoints/generate/base/protocol.py
+@@ -360,9 +360,15 @@ class DeltaMessage(OpenAIBaseModel):
+     reasoning: str | None = None
+     tool_calls: list[DeltaToolCall] = Field(default_factory=list)
+ 
++    @property
++    def reasoning_content(self) -> str | None:
++        return self.reasoning
++
+     @model_serializer(mode="wrap")
+     def _serialize(self, handler):
+         data = handler(self)
+         if len(data.get("tool_calls", [])) == 0:
+             data.pop("tool_calls", None)
++        if isinstance(data, dict) and data.get("reasoning") is not None:
++            data.setdefault("reasoning_content", data["reasoning"])
+         return data
+diff --git a/vllm/entrypoints/openai/chat_completion/batch_serving.py b/vllm/entrypoints/openai/chat_completion/batch_serving.py
+index 5b8dd2f0e..d6b395ae5 100644
+--- a/vllm/entrypoints/openai/chat_completion/batch_serving.py
++++ b/vllm/entrypoints/openai/chat_completion/batch_serving.py
+@@ -312,12 +312,15 @@ class OpenAIServingChatBatch(OpenAIServingChat):
+                             single_request
+                         ),
+                     )
++                    from vllm.parser.abstract_parser import parser_finish_reason_scope
++
+                     parser.set_prompt_token_ids(final_res.prompt_token_ids)
+-                    reasoning, content, _ = parser.parse(
+-                        output.text,
+-                        request=single_request,
+-                        model_output_token_ids=output.token_ids,
+-                    )
++                    with parser_finish_reason_scope(parser, output.finish_reason):
++                        reasoning, content, _ = parser.parse(
++                            output.text,
++                            request=single_request,
++                            model_output_token_ids=output.token_ids,
++                        )
+                     total_reasoning_tokens += parser.count_reasoning_tokens(
+                         output.token_ids
+                     )
+diff --git a/vllm/entrypoints/openai/chat_completion/protocol.py b/vllm/entrypoints/openai/chat_completion/protocol.py
+index 49540599f..5358bd6dc 100644
+--- a/vllm/entrypoints/openai/chat_completion/protocol.py
++++ b/vllm/entrypoints/openai/chat_completion/protocol.py
+@@ -113,11 +113,17 @@ class ChatMessage(OpenAIBaseModel):
+     # vLLM-specific fields that are not in OpenAI spec
+     reasoning: str | None = None
+ 
++    @property
++    def reasoning_content(self) -> str | None:
++        return self.reasoning
++
+     @model_serializer(mode="wrap")
+     def _serialize(self, handler):
+         data = handler(self)
+         if len(data.get("tool_calls", [])) == 0:
+             data.pop("tool_calls", None)
++        if isinstance(data, dict) and data.get("reasoning") is not None:
++            data.setdefault("reasoning_content", data["reasoning"])
+         return data
+ 
+ 
+diff --git a/vllm/entrypoints/openai/chat_completion/serving.py b/vllm/entrypoints/openai/chat_completion/serving.py
+index 6c7810082..0a5e569a3 100644
+--- a/vllm/entrypoints/openai/chat_completion/serving.py
++++ b/vllm/entrypoints/openai/chat_completion/serving.py
+@@ -64,7 +64,7 @@ from vllm.logger import init_logger
+ from vllm.logprobs import Logprob
+ from vllm.outputs import RequestOutput
+ from vllm.parser import ParserManager
+-from vllm.parser.abstract_parser import Parser
++from vllm.parser.abstract_parser import Parser, parser_finish_reason_scope
+ from vllm.renderers.chat_utils import ConversationMessage
+ from vllm.renderers.online_renderer import OnlineRenderer
+ from vllm.renderers.params import TokenizeParams
+@@ -1062,12 +1062,13 @@ class OpenAIServingChat(GenerateBaseServing):
+                 logprobs = None
+ 
+             if parser is not None:
+-                reasoning, content, tool_calls = parser.parse(
+-                    output.text,
+-                    request,
+-                    enable_auto_tools=self.enable_auto_tools,
+-                    model_output_token_ids=token_ids,
+-                )
++                with parser_finish_reason_scope(parser, output.finish_reason):
++                    reasoning, content, tool_calls = parser.parse(
++                        output.text,
++                        request,
++                        enable_auto_tools=self.enable_auto_tools,
++                        model_output_token_ids=token_ids,
++                    )
+                 suppress_metadata = not request.include_reasoning and parser is not None
+                 total_reasoning_tokens += parser.count_reasoning_tokens(token_ids)
+                 if suppress_metadata:
+diff --git a/vllm/entrypoints/openai/chat_completion/stream_processor.py b/vllm/entrypoints/openai/chat_completion/stream_processor.py
+index 4e90b2736..84891832f 100644
+--- a/vllm/entrypoints/openai/chat_completion/stream_processor.py
++++ b/vllm/entrypoints/openai/chat_completion/stream_processor.py
+@@ -11,7 +11,7 @@ from vllm.entrypoints.serve.utils.tool_calls_utils import (
+     maybe_filter_parallel_tool_calls,
+     resolve_finish_reason,
+ )
+-from vllm.parser.abstract_parser import Parser
++from vllm.parser.abstract_parser import Parser, parser_finish_reason_scope
+ 
+ 
+ class ChatStreamStep(NamedTuple):
+@@ -74,13 +74,14 @@ class ChatStreamProcessor:
+             # Finished without output. Send the final chunk unparsed.
+             delta = DeltaMessage()
+         elif self.parser is not None:
+-            delta = self.parser.parse_delta(
+-                delta_text=delta_text,
+-                delta_token_ids=delta_token_ids,
+-                request=self.request,
+-                prompt_token_ids=prompt_token_ids,
+-                finished=finish_reason is not None,
+-            )
++            with parser_finish_reason_scope(self.parser, finish_reason):
++                delta = self.parser.parse_delta(
++                    delta_text=delta_text,
++                    delta_token_ids=delta_token_ids,
++                    request=self.request,
++                    prompt_token_ids=prompt_token_ids,
++                    finished=finish_reason is not None,
++                )
+             if delta is not None and delta.tool_calls:
+                 if self.keep_tool_calls:
+                     self.tools_streamed = True
+diff --git a/vllm/entrypoints/openai/responses/context.py b/vllm/entrypoints/openai/responses/context.py
+index 3d6440f53..aaf580eaa 100644
+--- a/vllm/entrypoints/openai/responses/context.py
++++ b/vllm/entrypoints/openai/responses/context.py
+@@ -374,12 +374,17 @@ class ParsableContext(ConversationContext):
+         self.finish_reason = completion.finish_reason
+ 
+         if self.response_parser is not None:
+-            reasoning, content, tool_calls = self.response_parser.parse(
+-                completion.text,
+-                self.request,
+-                enable_auto_tools=self.enable_auto_tools,
+-                model_output_token_ids=completion.token_ids,
+-            )
++            from vllm.parser.abstract_parser import parser_finish_reason_scope
++
++            with parser_finish_reason_scope(
++                self.response_parser, completion.finish_reason
++            ):
++                reasoning, content, tool_calls = self.response_parser.parse(
++                    completion.text,
++                    self.request,
++                    enable_auto_tools=self.enable_auto_tools,
++                    model_output_token_ids=completion.token_ids,
++                )
+             # Each round is a separate generation, so count it on its own ids.
+             self.num_reasoning_tokens += self.response_parser.count_reasoning_tokens(
+                 completion.token_ids or []
+diff --git a/vllm/entrypoints/openai/responses/serving.py b/vllm/entrypoints/openai/responses/serving.py
+index be9aeba49..97ce0c467 100644
+--- a/vllm/entrypoints/openai/responses/serving.py
++++ b/vllm/entrypoints/openai/responses/serving.py
+@@ -1084,12 +1084,15 @@ class OpenAIServingResponses(GenerateBaseServing):
+ 
+         # Use parser to extract reasoning, content, and tool calls
+         if parser:
+-            reasoning, content, tool_calls = parser.parse(
+-                final_output.text,
+-                request,
+-                enable_auto_tools=self.enable_auto_tools,
+-                model_output_token_ids=final_output.token_ids,
+-            )
++            from vllm.parser.abstract_parser import parser_finish_reason_scope
++
++            with parser_finish_reason_scope(parser, final_output.finish_reason):
++                reasoning, content, tool_calls = parser.parse(
++                    final_output.text,
++                    request,
++                    enable_auto_tools=self.enable_auto_tools,
++                    model_output_token_ids=final_output.token_ids,
++                )
+             if not request.include_reasoning:
+                 reasoning = None
+                 logprobs = None
+@@ -1293,13 +1296,18 @@ class OpenAIServingResponses(GenerateBaseServing):
+             delta_token_ids = as_list(output.token_ids)
+ 
+             if ctx.response_parser:
+-                delta_message = ctx.response_parser.parse_delta(
+-                    delta_text=delta_text,
+-                    delta_token_ids=delta_token_ids,
+-                    request=request,
+-                    prompt_token_ids=ctx.last_output.prompt_token_ids,
+-                    finished=output.finish_reason is not None,
+-                )
++                from vllm.parser.abstract_parser import parser_finish_reason_scope
++
++                with parser_finish_reason_scope(
++                    ctx.response_parser, output.finish_reason
++                ):
++                    delta_message = ctx.response_parser.parse_delta(
++                        delta_text=delta_text,
++                        delta_token_ids=delta_token_ids,
++                        request=request,
++                        prompt_token_ids=ctx.last_output.prompt_token_ids,
++                        finished=output.finish_reason is not None,
++                    )
+             else:
+                 delta_message = DeltaMessage(content=output.text)
+ 
+diff --git a/vllm/parser/abstract_parser.py b/vllm/parser/abstract_parser.py
+index 754362db6..c397172b9 100644
+--- a/vllm/parser/abstract_parser.py
++++ b/vllm/parser/abstract_parser.py
+@@ -109,6 +109,13 @@ class StreamState:
+             self.previous_token_ids = current_token_ids
+ 
+ 
++def parser_finish_reason_scope(parser: object, finish_reason: str | None):
++    scope = getattr(parser, "with_finish_reason", None)
++    if callable(scope):
++        return scope(finish_reason)
++    return contextlib.nullcontext()
++
++
+ class Parser:
+     """Parse model output into reasoning, content and tool calls.
+ 
+@@ -193,6 +200,17 @@ class Parser:
+         """The underlying tool parser, if any."""
+         return self._tool_parser
+ 
++    @contextlib.contextmanager
++    def with_finish_reason(self, finish_reason: str | None):
++        """Scope the engine `finish_reason` around `parse` or `parse_delta`."""
++        prev = getattr(self, "_finish_reason", None)
++        self._finish_reason = finish_reason
++        try:
++            yield self
++        finally:
++            self._finish_reason = prev
++
++
+     def _initialize_history_tool_call_cnt(
+         self,
+         request: ChatCompletionRequest | ResponsesRequest,
+diff --git a/vllm/parser/deepseek_v41.py b/vllm/parser/deepseek_v41.py
+index d4ed039a0..1f2f13413 100644
+--- a/vllm/parser/deepseek_v41.py
++++ b/vllm/parser/deepseek_v41.py
+@@ -31,6 +31,7 @@ Rules (structural DSML overlay):
+ 
+ from __future__ import annotations
+ 
++import contextlib
+ import functools
+ import inspect
+ import json
+@@ -1150,6 +1151,8 @@ try:
+         _v41_between_silent_chars = 0
+         _v41_param_head_chars: int | None = None
+         _v41_param_head_in_quote = False
++        _v41_length_truncated = False
++        _v41_length_aborted = False
+ 
+         def __init__(self, *args, **kwargs) -> None:
+             super().__init__(*args, **kwargs)
+@@ -1184,9 +1187,18 @@ try:
+             self._v41_args = ""
+             self._v41_held = None
+             self._v41_held_ws = ""
++            self._v41_length_aborted = False
+             self._v41_clear_headless()
+             self._v41_reset_silent_counters()
+ 
++        def _v41_handle_silent_overflow(
++            self, state_name: str, buffered: int, limit: int
++        ) -> None:
++            if self._v41_length_truncated:
++                self._v41_length_aborted = True
++                return
++            _raise_silent_buffer_overflow(state_name, buffered, limit)
++
+         def _apply_transition(
+             self,
+             transition: Transition,
+@@ -1245,7 +1257,7 @@ try:
+                 self._v41_clear_headless()
+                 self._v41_reset_silent_counters()
+                 self.state = ParserState.CONTENT
+-                _raise_silent_buffer_overflow(
++                self._v41_handle_silent_overflow(
+                     "headless_parameter", buffered, MAX_SILENT_TOOL_BUFFER_CHARS
+                 )
+ 
+@@ -1362,7 +1374,7 @@ try:
+                 if head_len > MAX_SILENT_TOOL_BUFFER_CHARS:
+                     self._v41_reset_silent_counters()
+                     self.state = ParserState.CONTENT
+-                    _raise_silent_buffer_overflow(
++                    self._v41_handle_silent_overflow(
+                         "PARAM_HEAD", head_len, MAX_SILENT_TOOL_BUFFER_CHARS
+                     )
+             else:
+@@ -1371,11 +1383,13 @@ try:
+                     buffered = self._v41_param_head_chars
+                     self._v41_reset_silent_counters()
+                     self.state = ParserState.CONTENT
+-                    _raise_silent_buffer_overflow(
++                    self._v41_handle_silent_overflow(
+                         "PARAM_HEAD", buffered, MAX_SILENT_TOOL_BUFFER_CHARS
+                     )
+ 
+         def _emit_for_state(self, text: str, token_count: int = 0, token_id_spans=()):
++            if self._v41_length_aborted:
++                return []
+             if self._v41_headless_active:
+                 if self._v41_headless_held is not None:
+                     if not text.strip():
+@@ -1394,7 +1408,7 @@ try:
+                         buffered = self._v41_tool_name_chars
+                         self._v41_reset_silent_counters()
+                         self.state = ParserState.CONTENT
+-                        _raise_silent_buffer_overflow(
++                        self._v41_handle_silent_overflow(
+                             "TOOL_NAME", buffered, MAX_SILENT_TOOL_BUFFER_CHARS
+                         )
+                 elif (
+@@ -1407,7 +1421,7 @@ try:
+                         buffered = self._v41_preamble_chars
+                         self._v41_reset_silent_counters()
+                         self.state = ParserState.CONTENT
+-                        _raise_silent_buffer_overflow(
++                        self._v41_handle_silent_overflow(
+                             "TOOL_PREAMBLE", buffered, MAX_SILENT_TOOL_BUFFER_CHARS
+                         )
+                 elif (
+@@ -1422,7 +1436,7 @@ try:
+                             buffered = self._v41_between_silent_chars
+                             self._v41_reset_silent_counters()
+                             self.state = ParserState.CONTENT
+-                            _raise_silent_buffer_overflow(
++                            self._v41_handle_silent_overflow(
+                                 "TOOL_BETWEEN", buffered, MAX_SILENT_TOOL_BUFFER_CHARS
+                             )
+                 return events
+@@ -1487,6 +1501,8 @@ try:
+         def _on_terminal(
+             self, terminal: str, value: str, token_count: int = 0, token_id_spans=()
+         ):
++            if self._v41_length_aborted:
++                return []
+             if self._v41_headless_active:
+                 events: list[SemanticEvent] = []
+                 if self._v41_headless_held is not None:
+@@ -1598,6 +1614,60 @@ try:
+             return events
+ 
+         def finish(self):
++            if self._v41_length_truncated:
++                if self._v41_length_aborted:
++                    self._v41_clear_headless()
++                    self._v41_held = None
++                    self._v41_held_ws = ""
++                    self._args_buffer = ""
++                    self._args_safe_end = 0
++                    self.state = ParserState.CONTENT
++                    return []
++                if self.state == ParserState.TOOL_PREAMBLE:
++                    self._scanner.flush_pending()
++                    self._lexer.flush()
++                    self._args_buffer = ""
++                    self._args_safe_end = 0
++                    self.state = ParserState.CONTENT
++                    return []
++                events = self._process_scanner_items(self._scanner.flush_pending())
++                if not self._v41_length_aborted:
++                    events.extend(self._process_lex_tokens(self._lexer.flush()))
++                self._v41_clear_headless()
++                self._v41_held = None
++                self._v41_held_ws = ""
++                self._args_buffer = ""
++                self._args_safe_end = 0
++                if self.state in (
++                    ParserState.TOOL_PREAMBLE,
++                    ParserState.TOOL_ARGS,
++                    ParserState.TOOL_NAME,
++                    ParserState.TOOL_BETWEEN,
++                    ParserState.TOOL_ARG_END_PENDING,
++                ):
++                    self.state = ParserState.CONTENT
++                elif self.state == ParserState.REASONING:
++                    events.append(
++                        SemanticEvent(
++                            EventType.REASONING_END, tool_index=self.tool_index
++                        )
++                    )
++                    self.state = ParserState.CONTENT
++                elif self.state == ParserState.MESSAGE_HEADER:
++                    if self._message_header_buffer:
++                        events.append(
++                            SemanticEvent(
++                                EventType.TEXT_CHUNK,
++                                value=self._message_header_buffer,
++                                tool_index=self.tool_index,
++                                token_count=self._message_header_token_count,
++                            )
++                        )
++                        self._message_header_buffer = ""
++                        self._message_header_token_count = 0
++                    self.state = ParserState.CONTENT
++                self._record_reasoning_tokens(events)
++                return events
+             if self._v41_held is None and not self._v41_headless_active:
+                 return super().finish()
+             events = self._process_scanner_items(self._scanner.flush_pending())
+@@ -1713,6 +1783,7 @@ class DeepSeekV41Parser(DeepSeekV4Parser):
+         super().__init__(tokenizer, tools, **kwargs)
+         self._arg_value_extender = self._extend_open_value
+         self._v41_forced_tool_choice = False
++        self._v41_length_truncated = False
+         self._v41_silent_tool_stream_chars = 0
+         self._v41_held_json_state: (
+             tuple[int, int, int, _JsonPrefixValidator] | None
+@@ -1726,11 +1797,96 @@ class DeepSeekV41Parser(DeepSeekV4Parser):
+                 self._suppress_tool_calls
+             )
+ 
++    @contextlib.contextmanager
++    def with_finish_reason(self, finish_reason: str | None):
++        prev = self._v41_length_truncated
++        trunc = finish_reason == "length"
++        self._v41_length_truncated = trunc
++        if _STRUCTURAL_ACTIVE:
++            self._engine._v41_length_truncated = trunc
++        try:
++            yield self
++        finally:
++            self._v41_length_truncated = prev
++            if _STRUCTURAL_ACTIVE:
++                self._engine._v41_length_truncated = prev
++
+     def _reset(self, initial_state: ParserState | None = None) -> None:
+         super()._reset(initial_state=initial_state)
+         self._v41_silent_tool_stream_chars = 0
+         self._v41_held_json_state = None
+ 
++    def _single_pass_parse(
++        self,
++        text: str,
++        token_ids: Sequence[int],
++        initial_state: ParserState | None = None,
++    ):
++        if not self._v41_length_truncated:
++            return super()._single_pass_parse(
++                text, token_ids, initial_state=initial_state
++            )
++        from vllm.entrypoints.generate.base.protocol import (
++            ExtractedToolCallInformation,
++        )
++        from vllm.exceptions import GenerationError
++
++        if (
++            self._complete_tool_call_validator is not None
++            and self._complete_tool_call_validator(text) is False
++        ):
++            return (
++                None,
++                text or None,
++                ExtractedToolCallInformation(
++                    tools_called=False,
++                    tool_calls=[],
++                    content=text,
++                ),
++            )
++        self._reset(initial_state=initial_state)
++        events = self._feed(text, token_ids)
++        events.extend(self._engine.finish())
++        closed_tool_indices = {
++            ev.tool_index
++            for ev in events
++            if ev.type == EventType.TOOL_CALL_END
++        }
++
++        self._emit_arg_deltas = False
++        try:
++            delta = self._events_to_delta(events, finished=True)
++        finally:
++            self._emit_arg_deltas = True
++
++        kept_slots = []
++        for idx, slot in enumerate(self._tool_slots):
++            if idx not in closed_tool_indices:
++                continue
++            if slot.args.strip() and self._arg_converter is not None:
++                try:
++                    self._convert_slot_args(idx, slot, partial=False)
++                except GenerationError:
++                    continue
++                except (json.JSONDecodeError, ValueError, TypeError):
++                    pass
++            kept_slots.append(slot)
++        self._tool_slots = kept_slots
++
++        tool_call_info = self._build_extracted_result()
++
++        reasoning = delta.reasoning if delta else None
++        if reasoning and self._strip_trailing_reasoning_ws:
++            reasoning = reasoning.rstrip() or None
++
++        content = delta.content if delta else None
++        if content:
++            content = self._strip_content_whitespace(
++                content, tool_call_info.tools_called
++            )
++
++        return reasoning, content, tool_call_info
++
+     def _is_valid_held_tool_args(self) -> bool:
+         if not self._tool_slots:
+             return False
+@@ -1791,6 +1947,7 @@ class DeepSeekV41Parser(DeepSeekV4Parser):
+     def _track_silent_tool_stream(self, delta_text: str, delta, *, finished: bool = False):
+         if (
+             finished
++            or self._v41_length_truncated
+             or delta is not None
+             or self.skip_tool_parsing
+             or self._suppress_tool_calls
+@@ -1958,24 +2115,29 @@ class DeepSeekV41Parser(DeepSeekV4Parser):
+         final conversion gives (for example valid JSON followed by stray text,
+         which the final conversion keeps as a raw string). Text already sent
+         cannot be taken back, and closing it would deliver other arguments."""
+-        slot = self._tool_slots[idx]
+-        streamed = self.__dict__.get("_v41_container_slots", ())
+-        if id(slot) in streamed and slot.streamed_json:
+-            try:
+-                final = self._convert_slot_args(idx, slot, partial=False)
+-            except (json.JSONDecodeError, ValueError, TypeError):
+-                final = ""
+-            if final:
+-                final = self._fix_arg_types(final, slot.name)
+-            if not final or not final.startswith(slot.streamed_json):
+-                from vllm.exceptions import GenerationError
++        from vllm.exceptions import GenerationError
+ 
+-                raise GenerationError(
+-                    "Generated tool call has an object or array argument whose "
+-                    "streamed text does not match its final value. "
+-                    "Discard the call and retry the request."
+-                )
+-        return super()._flush_arg_converter(idx)
++        try:
++            slot = self._tool_slots[idx]
++            streamed = self.__dict__.get("_v41_container_slots", ())
++            if id(slot) in streamed and slot.streamed_json:
++                try:
++                    final = self._convert_slot_args(idx, slot, partial=False)
++                except (json.JSONDecodeError, ValueError, TypeError):
++                    final = ""
++                if final:
++                    final = self._fix_arg_types(final, slot.name)
++                if not final or not final.startswith(slot.streamed_json):
++                    raise GenerationError(
++                        "Generated tool call has an object or array argument whose "
++                        "streamed text does not match its final value. "
++                        "Discard the call and retry the request."
++                    )
++            return super()._flush_arg_converter(idx)
++        except GenerationError:
++            if self._v41_length_truncated:
++                return None
++            raise
+ 
+     def _trailing_path_is_raw_json(self, json_str: str) -> bool:
+         """True when every container on the path to the last value of json_str
+@@ -2124,6 +2286,14 @@ class DeepSeekV41ServingParser(DelegatingParser):
+         else:
+             self._stream_state.reasoning_ended = True
+ 
++    @contextlib.contextmanager
++    def with_finish_reason(self, finish_reason: str | None):
++        with (
++            super().with_finish_reason(finish_reason),
++            self._unified_parser.with_finish_reason(finish_reason),
++        ):
++            yield self
++
+     def set_prompt_token_ids(self, prompt_token_ids):
+         self._unified_parser.set_prompt_token_ids(prompt_token_ids)
+         if self._reasoning_adapter is not None:
+diff --git a/vllm/renderers/online_derenderer.py b/vllm/renderers/online_derenderer.py
+index 5303845f8..5bb8258f4 100644
+--- a/vllm/renderers/online_derenderer.py
++++ b/vllm/renderers/online_derenderer.py
+@@ -377,6 +377,7 @@ class OnlineDerenderer:
+                     # be a suffix.
+                     generate_response.prompt_token_ids or prompt_token_ids,
+                     role,
++                    finish_reason=choice.finish_reason,
+                 )
+                 reasoning_tokens += choice_reasoning_tokens
+             else:
+@@ -460,6 +461,7 @@ class OnlineDerenderer:
+                     prompt_token_ids,
+                     role,
+                     history_tool_call_count=history_tool_call_cnt,
++                    finish_reason=output.finish_reason,
+                 )
+                 reasoning_tokens += choice_reasoning_tokens
+             finish_reason = resolve_finish_reason(
+@@ -565,6 +567,8 @@ class OnlineDerenderer:
+         prompt_token_ids: list[int] | None,
+         role: str,
+         history_tool_call_count: int | None = None,
++        *,
++        finish_reason: str | None = None,
+     ) -> tuple[ChatMessage, int]:
+         """Parse decoded output text into an assistant `ChatMessage`.
+ 
+@@ -596,14 +600,17 @@ class OnlineDerenderer:
+         )
+         if prompt_token_ids is not None:
+             parser.set_prompt_token_ids(prompt_token_ids)
++        from vllm.parser.abstract_parser import parser_finish_reason_scope
++
+         if history_tool_call_count is not None:
+             parser.set_history_tool_call_count(history_tool_call_count)
+-        reasoning, content, tool_calls = parser.parse(
+-            text,
+-            chat_request,
+-            enable_auto_tools=self.enable_auto_tools,
+-            model_output_token_ids=token_ids,
+-        )
++        with parser_finish_reason_scope(parser, finish_reason):
++            reasoning, content, tool_calls = parser.parse(
++                text,
++                chat_request,
++                enable_auto_tools=self.enable_auto_tools,
++                model_output_token_ids=token_ids,
++            )
+ 
+         fields = assemble_chat_message_fields(
+             chat_request,
+-- 
+2.43.0
+

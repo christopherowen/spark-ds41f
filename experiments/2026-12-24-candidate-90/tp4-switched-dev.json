@@ -1,0 +1,11 @@
+{
+  "notes": "Dev-mode (VLLM_SERVER_DEV_MODE=1) release-bench overlay extending tp4-switched.json.",
+  "extends": {
+    "config": "experiments/2026-12-24-candidate-90/tp4-switched.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}
