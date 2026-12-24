@@ -1,0 +1,19 @@
+{
+  "notes": "candidate-88 r9 with one change in packages/spark_ds41: a cached prompt continues from its exact end, and an exact repeat runs no model pass. Written, not built.",
+  "extends": {
+    "config": "experiments/2026-12-22-candidate-88-performance/tp4.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-24-saved-prompt-end/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-saved-prompt-end-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "8b90fb572bb2d6761bb82eb9254b7dc83c8c989139e129ee0301e4e4b5768c2e",
+        "local.spark-ds41f.sparknet.tree": "e22b3d5abdb0c3450db6f468d8596b484216b8ee",
+        "local.spark-ds41f.tilelang.tree": "77ea965158e0df2ff571063cb1d108482a75c534",
+        "local.spark-ds41f.vllm.tree": "10ca106c11f72b8d228e4c431a99a2b0bb1d5fdc",
+        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217"
+      }
+    }
+  }
+}

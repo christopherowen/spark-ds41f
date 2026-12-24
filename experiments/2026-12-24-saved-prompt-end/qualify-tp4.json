@@ -1,0 +1,26 @@
+{
+  "experiment": "experiments/2026-12-24-saved-prompt-end",
+  "run": "saved-prompt-end-tp4-r1",
+  "jobs": [
+    {
+      "kind": "measure",
+      "suite": [
+        "release",
+        "single-stream"
+      ],
+      "fail_on_suite_error": true,
+      "arms": [
+        {
+          "config": "tp4-dev.json",
+          "label": "saved-ends",
+          "startup_memory": true
+        },
+        {
+          "config": "tp4-dev.json",
+          "label": "saved-ends-again",
+          "startup_memory": true
+        }
+      ]
+    }
+  ]
+}
