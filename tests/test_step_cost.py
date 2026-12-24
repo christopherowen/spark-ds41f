@@ -240,5 +240,45 @@ class TraceMode(unittest.TestCase):
             self.assertEqual(row["launches"], split["families"][family]["launches"])
 
 
+class TheIdleGapFilter(unittest.TestCase):
+    """render_single's idle-gap filter at --min-ms: idle_ms is per-step ms already (per(), L306),
+    so the comparison is against min_ms in ms, and a summary without a step count carries None."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.report = json.loads((ANALYSIS / "c16-k16-steady.json").read_text(encoding="utf-8"))
+        # --count 0: the kernel table off, so a kernel name is in the text only via the gap table.
+        cls.text = run("--summary", str(ANALYSIS / "c16-k16-steady.json"), "--count", "0")
+
+    def test_rows_below_the_threshold_are_hidden_and_above_it_listed(self):
+        # 65 gap rows, 59 of them under 0.05 ms per step: only gemm_mxfp8_kernel's 0.108 ms lists,
+        # and --count 0 keeps the kernel table from being the section that answers.
+        self.assertEqual(len(self.report["gaps"]), 65)
+        self.assertEqual(sum(1 for row in self.report["gaps"] if row["idle_ms"] >= 0.05), 1)
+        self.assertIn("idle gaps of at least 0.05 ms", self.text)
+        self.assertIn(f"{self.report['gaps'][0]['idle_ms']:9.3f}      0.101      13.5  [dense GEMM] gemm_mxfp8_kernel", self.text)
+        self.assertNotIn("moe_grouped_fp8_fp4_gemm_kernel", self.text)
+        self.assertNotIn("(none)", self.text)
+
+    def test_rows_hidden_at_a_threshold_between_two_rows(self):
+        # 0.108 ms (gemm_mxfp8_kernel) lists, 0.031 ms (the grouped GEMM) hides.
+        text = run("--summary", str(ANALYSIS / "c16-k16-steady.json"), "--min-ms", "0.05", "--count", "0")
+        self.assertIn("gemm_mxfp8_kernel", text)
+        self.assertNotIn("moe_grouped_fp8_fp4_gemm_kernel", text)
+        self.assertNotIn("(none)", text)
+
+    def test_a_none_idle_ms_row_survives_the_filter(self):
+        # A gap row's idle_ms is None whenever per() had no step count (L306: None if not
+        # step_total), so the filter must hold the None the way the sort at L339 does. Only the
+        # rows are nulled here: the uniform-None report (every per() None) cannot reach this loop
+        # through the text path until the window line itself holds None (a separate finding), so
+        # the row-level case is exercised on the real render_single with the rows' idle_ms None.
+        report = dict(self.report, gaps=[dict(row, idle_ms=None) for row in self.report["gaps"]])
+        text = step_cost.render_single(report, 0)
+        self.assertIn("idle gaps of at least 0.05 ms", text)
+        self.assertIn("  (none)", text)
+        self.assertNotIn("gemm_mxfp8_kernel", text)
+
+
 if __name__ == "__main__":
     unittest.main()

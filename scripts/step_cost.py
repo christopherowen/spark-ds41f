@@ -567,7 +567,7 @@ def render_single(report: dict, kernel_count: int = 12, min_ms: float = 0.05, to
     lines.append(f"  {'idle ms':>9}  {'gaps/step':>9}  {'mean us':>8}  kernel before the gap")
     shown = 0
     for row in report["gaps"]:
-        if row["idle_ms"] * 1000 < min_ms:
+        if (row["idle_ms"] or 0.0) < min_ms:
             continue
         lines.append(f"  {fmt(row['idle_ms'], 9)}  {fmt(row['per_step'], 9, 3)}  "
                      f"{fmt(1000 * row['idle_ms'] / row['count'] if row['count'] else None, 8, 1)}  "
