@@ -1,6 +1,6 @@
 # candidate-90
 
-**Status: building.** Base commit: `c815a3bfd1a` (`main`, candidate-89 plus documentation and doctor changes). Image: `spark-ds41f:exp-candidate-90-r10e`, twelve pure-TP shapes, each with a `-dev` twin.
+**Status: measured on `tp4-switched`; not tagged or promoted.** Base commit: `c815a3bfd1a` (`main`, candidate-89 plus documentation and doctor changes). Image: `spark-ds41f:exp-candidate-90-r10e`, twelve pure-TP shapes, each with a `-dev` twin.
 
 ## Changes since candidate-89
 
@@ -11,6 +11,19 @@
 5. **vLLM `0059`.** `reasoning_content` is sent beside `reasoning`. A tool call cut off by `max_tokens` ends with `finish_reason: "length"` instead of an HTTP 500.
 
 All five leave the model's arithmetic unchanged.
+
+## Results
+
+`tp4-switched` on sp1-4, against candidate-89 (`r9e`) on the same nodes the same day. The nodes run kernel 7.0.0-1027-nvidia with 4 KiB pages and driver 580.196.07, not the qualified 1019 kernel with 64 KiB pages.
+
+- **Cold boot:** 351 s, where candidate-89 took 1,093.5 s on `tp4-ring`. A warm boot takes 107 s.
+- **Mixed load:** 32 sessions run at 248 to 253 tok/s instead of 205, 64 at 361 to 364 instead of 318, and TTFT p95 falls by 36% and 23%.
+- **Its price:** ITL p99 rises from about 340 to 610 ms at 32 sessions and from about 360 to 680 ms at 64. The `every-pause` arm shows that the wider pause spacing causes both the gain and the longer gaps.
+- **One long prompt beside 16 streams:** unchanged.
+- **Gates:** determinism, greedy, batch invariance and tools pass.
+- **`statement-redact` still fails**, 3 of 3, on output length and no longer on an HTTP 500.
+
+See "Not covered" for what was not run.
 
 ## Engram cache reserve
 
@@ -46,8 +59,11 @@ Empty JIT caches (`bin/spark cache clear --apply`) and no saved conversations; t
 | `r10c`: traced in the pool | `tp3-switched` | sp5-7 | 618 | 676 in 381 to 462 s | 4 to 6 |
 | `r10c` | `tp4-switched` | sp1-4 | stopped | see below | 13 |
 | `r10d`: templates corrected at import | `tp4-switched` | sp1-4 | 351 | 674 in 201 to 204 s | 13 |
+| `r10e`: Engram cache sized after a reclaim | `tp4-switched` | sp1-4 | 351 | 674 | 13 |
 
 The first TP4 boot of `r10c` was stopped after seven minutes. On ranks 0 and 1 one kernel failed to compile, which sent the other 427 back to threads. Two of TileLang's CUDA templates were corrected in place while the first sparse MLA kernel was traced, and nvcc read one of them before and after the change. They are now corrected when the module is imported, before anything compiles.
+
+On the `r10e` boot all four ranks took 4,194,304 rows a table, and the lowest `MemAvailable` was 9.15, 10.38, 10.12 and 10.99 GiB, against the 5 GiB guard.
 
 ### Compile workers
 
@@ -71,3 +87,83 @@ With the serving process still tracing (82 MoE kernels, before the pool traced),
 | 16 | fast | sp7 | 43.7 | 13.6 |
 
 All 676 kernels of the TP3 set took 209 s with 8 workers, and 673 of the cache keys equal those the serving process made. The other three are the post-update kernels, whose source changed.
+
+## Protocol 5 lanes
+
+`tp4-switched-dev` on sp1-4, with SparkModelBench at suite `fec85e33` and its client on sp1. Every run is a fresh boot with an empty conversation store (`cluster start --replace --empty-kv-cache --apply`), because the prompts repeat between runs:
+
+```bash
+python3 run.py --allow-dirty --base-url http://localhost:8000 --model deepseek-v4.1-flash --metadata META --out OUT --trial LABEL --lanes prefill_stall sessions pacing
+```
+
+`sessions` and `pacing`:
+
+| | c89 | c89 repeat | c90 `r10d` cold | c90 `r10e` cold | c90 `r10e` warm | `every-pause` arm |
+|---|---:|---:|---:|---:|---:|---:|
+| 32 sessions, tok/s | 205.3 | 204.5 | 253.0 | 248.1 | 249.3 | 205.6 |
+| TTFT p95, s | 53.2 | 53.5 | 33.8 | 34.8 | 33.9 | 53.6 |
+| ITL p50, ms | 233 | 234 | 160 | 159 | 159 | 234 |
+| ITL p99, ms | 340 | 336 | 601 | 615 | 609 | 327 |
+| Longest gap, s | 0.42 | 0.42 | 0.65 | 0.66 | 0.63 | 0.40 |
+| 64 sessions, tok/s | 318.7 | 317.4 | 364.3 | 363.8 | 361.4 | 318.1 |
+| TTFT p95, s | 68.0 | 68.0 | 52.0 | 51.9 | 52.6 | 68.3 |
+| ITL p50, ms | 231 | 195 | 145 | 146 | 146 | 156 |
+| ITL p99, ms | 379 | 349 | 644 | 675 | 717 | 309 |
+| Longest gap, s | 0.47 | 0.46 | 0.67 | 0.80 | 0.85 | 0.50 |
+| Pacing, TTFT p95, s | 114.4 | 114.7 | 98.1 | 96.9 | 98.2 | 121.3 |
+| ITL p50, ms | 266 | 264 | 146 | 147 | 145 | 255 |
+| ITL p95, ms | 459 | 464 | 896 | 890 | 876 | 457 |
+| ITL p99, ms | 673 | 636 | 948 | 929 | 926 | 654 |
+| Longest gap, s | 0.69 | 0.72 | 1.02 | 1.01 | 1.03 | 0.71 |
+| Wall, s | 260.3 | 261.0 | 238.3 | 237.5 | 237.7 | 263.2 |
+| Goodput | 0 | 0 | 0 | 0 | 0 | 0 |
+
+`every-pause/` is candidate-90 with candidate-89's rule that every configured pause is kept. It returns `sessions` to candidate-89's numbers, so the pause rule accounts for the gain and for the longer gaps. The deeper waiting scan adds nothing measurable to `sessions`. In `pacing` the arm's TTFT p95 is 6% above candidate-89's, from one run.
+
+`prefill_stall` puts one long prompt beside 16 decoding streams. The lane writes the run's `--trial` label on every line of that prompt, so its length depends on the label. Only runs with the same label compare directly; the others compare by rate:
+
+| Run | Label | Prompt tokens | TTFT, s (two repeats) | tok/s | Decode p99 gap, s |
+|---|---|---:|---:|---:|---:|
+| c89 | `c90-ab` | 185,723 | 22.73, 21.70 | 8,171, 8,560 | 0.406 |
+| c89 repeat | `c90-ab` | 185,723 | 22.39, 21.74 | 8,297, 8,544 | 0.416 |
+| **c90 `r10e`** | `c90-ab` | 185,723 | 22.40, 21.39 | 8,291, 8,682 | 0.409 |
+| **c90 `r10e` repeat** | `c90-ab` | 185,723 | 22.47, 21.52 | 8,266, 8,632 | 0.418 |
+| c90 `r10d` cold | `c90-r10d-cold` | 229,415 | 27.28, 26.28 | 8,411, 8,728 | 0.407 |
+| c90 `r10e` cold | `c90-r10e-cold` | 229,415 | 27.01, 26.53 | 8,493, 8,648 | 0.372 |
+| c90 `r10e` warm | `c90-r10e-b1` | 229,415 | 26.84, 26.39 | 8,548, 8,693 | 0.410 |
+| `every-pause` arm | `c90-every-pause` | 218,492 | 26.33, 25.42 | 8,297, 8,595 | 0.411 |
+| `w13-two-stage` arm | `c90-w13-two-stage` | 218,492 | 26.32, 25.43 | 8,301, 8,592 | 0.408 |
+| c89 on kernels `r10e` compiled | `c89-newkernels` | 218,492 | 26.67, 25.85 | 8,191, 8,451 | 0.420 |
+
+The longer labels first read as a 20% regression. The last two rows were run to find its cause, before the prompts were counted. `w13-two-stage/` restores candidate-89's kernel choice from 16 rows up and makes no difference here.
+
+One more candidate-89 run is void: it was started without emptying the conversation store and answered from cached prompts.
+
+## Live gates
+
+`tp4-switched-dev`, `r10e`:
+
+| Gate | Result |
+|---|---|
+| `scripts/sonar_determinism.py --tokens 192 --long-lines 700 --wide` | 0 differences |
+| the same with `--no-logprobs` | 0 differences |
+| `scripts/batch_invariance_gate.py --repeats 3` | 0 mismatches |
+| `scripts/tool_gate.py --models deepseek-v4.1-flash --temperatures 0.0,0.3` | 20 of 20 at both temperatures |
+
+Without `--models`, the tool gate also asks for `deepseek-v4.1-flash-weightless`, which this server does not serve, and exits 2.
+
+`tp3-switched-dev` on sp5-7 passed the same four gates with `r10b`, before the compile and cache changes that followed.
+
+`statement-redact` (RigMark Quality, the protocol's limits, thinking on) failed 3 of 3. In step 4 the model spends all 16,384 output tokens reasoning, in about 138 s, and the task ends with "model exhausted output token cap". The server now returns `finish_reason: "length"`, where candidate-89 returned an HTTP 500.
+
+## Not covered
+
+- `r10e` on three nodes. TP3 last booted with `r10c`, whose reserve gave its ranks 262,144 to 1,048,576 rows; `r10e` should give each 262,144.
+- The ring and triangle cablings, and shapes other than TP3 and TP4.
+- A cold boot of candidate-89 on these switched nodes. Its 1,093.5 s is from `tp4-ring` on dgx1-4.
+- A cold boot where only one rank has an empty cache.
+- The rest of Protocol 5, including its quality lanes other than `statement-redact`.
+
+## Conclusion
+
+Cold boot is about three times faster, and nothing in the image is precompiled. Mixed load finishes sooner and queued requests start sooner, but a stream's slowest gaps are about 1.8 times as long while a backlog waits. `_PREFILL_BACKLOG_BUDGETS` in `scheduler/mixin.py` sets how large that backlog must be.
