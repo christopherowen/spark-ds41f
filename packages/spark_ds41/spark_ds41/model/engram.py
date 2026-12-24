@@ -177,7 +177,79 @@ ENGRAM_READ_DELAY_S = 0.0
 # the GPU's, or the step fails with both.
 ENGRAM_CHECK_EARLY_IDS = False
 ENGRAM_PACKED_DIR = os.environ.get("SPARK_DS41F_ENGRAM_PACKED_DIR", "/cache/spark-ds41f/engram-264-v1")
-ENGRAM_ROW_CACHE_ROWS: int = 262144
+# Rows of each on-disk table a rank keeps in host memory. The default stands for "as
+# many as memory allows" (``_engram_row_cache_rows``); any other number is used as is.
+_DEFAULT_ROW_CACHE_ROWS = 262_144
+ENGRAM_ROW_CACHE_ROWS: int = int(
+    os.environ.get("SPARK_DS41F_ENGRAM_CACHE_ROWS", _DEFAULT_ROW_CACHE_ROWS)
+)
+_ROW_CACHE_SIZES = (262_144, 524_288, 1_048_576, 2_097_152, 4_194_304)
+# A cached row's weights, scales, tag and use counters (engram_rows/_row_plan.h).
+_ROW_CACHE_BYTES = 273.25
+# What must be left when the tables open, besides the KV cache. The rank has still to
+# allocate the drafter, the workspace and the graphs: up to 9.5 GiB on TP3 and 12.6 GiB
+# on TP4 at the lowest point of a boot. The startup guard stops an engine under 5 GiB.
+_ROW_CACHE_RESERVE_GIB = 18.5
+
+
+def _fitting_row_cache_rows(headroom_gib: float, tables: int) -> int:
+    """The largest cache size whose ``tables`` caches fit in ``headroom_gib``."""
+    return max(
+        (
+            rows
+            for rows in _ROW_CACHE_SIZES
+            if rows * _ROW_CACHE_BYTES * tables <= headroom_gib * 2**30
+        ),
+        default=_DEFAULT_ROW_CACHE_ROWS,
+    )
+
+
+@lru_cache(maxsize=1)
+def _auto_row_cache_rows() -> int:
+    """This rank's row cache size, chosen from free memory once, when its first table
+    opens: a table opened after it must not see less memory and get a smaller cache."""
+    from vllm.config import get_current_vllm_config_or_none
+
+    from spark_ds41.direct_io import direct_loader
+    from spark_ds41.tilelang.prepare import available_memory_gib
+    from spark_ds41.worker.mem_utils import reclaim_uma_memory
+
+    config = get_current_vllm_config_or_none()
+    kv_bytes = getattr(
+        getattr(config, "cache_config", None), "kv_cache_memory_bytes", None
+    )
+    # The tables open while the weights are processed. What the allocator caches and what
+    # the loader holds back for the drafter's large pages are both free soon after.
+    reclaim_uma_memory()
+    available_gib = available_memory_gib()
+    if not kv_bytes or available_gib is None:
+        # The memory left after the KV cache is not known yet.
+        return _DEFAULT_ROW_CACHE_ROWS
+    held_gib = direct_loader.held_sponge_bytes() / 2**30
+    kv_gib = kv_bytes / 2**30
+    tables = len(config.model_config.hf_text_config.engram_layer_ids)
+    rows = _fitting_row_cache_rows(
+        available_gib + held_gib - kv_gib - _ROW_CACHE_RESERVE_GIB, tables
+    )
+    logger.info(
+        "Engram row cache: cache_rows=%d per table, %.2f GiB for %d tables "
+        "(MemAvailable %.1f GiB and %.1f GiB held by the loader, KV cache %.2f GiB, "
+        "reserve %.1f GiB)",
+        rows,
+        rows * _ROW_CACHE_BYTES * tables / 2**30,
+        tables,
+        available_gib,
+        held_gib,
+        kv_gib,
+        _ROW_CACHE_RESERVE_GIB,
+    )
+    return rows
+
+
+def _engram_row_cache_rows() -> int:
+    if ENGRAM_ROW_CACHE_ROWS != _DEFAULT_ROW_CACHE_ROWS:
+        return ENGRAM_ROW_CACHE_ROWS
+    return _auto_row_cache_rows()
 
 
 @lru_cache(maxsize=2)
@@ -769,7 +841,7 @@ class ParallelEngramEmbedding(nn.Module):
             rows_timeout_s=rows_timeout_s,
             delay_s=ENGRAM_READ_DELAY_S,
             check_early=ENGRAM_CHECK_EARLY_IDS,
-            cache_rows=ENGRAM_ROW_CACHE_ROWS,
+            cache_rows=_engram_row_cache_rows(),
         )
         weight_path, weight_offset = next(
             (p, off) for p, off, s in self._disk_sources if not s
