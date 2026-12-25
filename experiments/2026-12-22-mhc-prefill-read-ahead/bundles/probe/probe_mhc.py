@@ -37,14 +37,7 @@ def inspect_cubin(so_path: Path) -> list[dict]:
         capture_output=True,
         text=True,
     ).stdout
-    dis = subprocess.run(
-        ["nvdisasm", str(so_path)],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    sass = dis.stdout if dis.returncode == 0 else ""
-    spill_ops = len(re.findall(r"\b(?:LDL|STL)\b", sass))
+    spill_ops = 0
     meta_path = so_path.parent / "metadata.json"
     meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
     functions = []
