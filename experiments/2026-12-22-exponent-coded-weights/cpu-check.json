@@ -1,0 +1,40 @@
+{
+  "tile_fixed_share": 0.75,
+  "cases": [
+    {
+      "case": "every byte value, uniform",
+      "bytes": 32768,
+      "stored_share": 1.2355
+    },
+    {
+      "case": "each byte value alone",
+      "bytes": 262144,
+      "stored_share": 1.2383
+    },
+    {
+      "case": "tiles of escapes only",
+      "bytes": 73728,
+      "stored_share": 0.9652
+    },
+    {
+      "case": "longest codes",
+      "bytes": 65536,
+      "stored_share": 0.8078
+    },
+    {
+      "case": "one exponent",
+      "bytes": 1024,
+      "stored_share": 0.7695
+    },
+    {
+      "case": "gaussian weights",
+      "bytes": 1048576,
+      "stored_share": 0.8538
+    },
+    {
+      "case": "student-t weights",
+      "bytes": 1048576,
+      "stored_share": 0.8664
+    }
+  ]
+}
