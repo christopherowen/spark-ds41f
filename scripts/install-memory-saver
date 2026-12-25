@@ -1,19 +1,41 @@
 #!/usr/bin/env bash
-# Install the pinned dgx-spark-memory-saver DKMS module for the candidate 64 KiB kernel.
+# Install the pinned dgx-spark-memory-saver DKMS module for this node's 64 KiB kernel, the one
+# scripts/install-64k-kernel installs beside its NVIDIA driver (config/kernel-trial.json).
 # Run on each node with the serving cluster stopped.
 set -euo pipefail
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-readarray -t pin < <(python3 - "$root/config/kernel-trial.json" <<'PY'
-import json, sys
-p = json.load(open(sys.argv[1]))
-m = p["memory_saver"]
-print(m["repository"])
-print(m["revision"])
-print(m["version"])
-print(p["candidate"])
+readarray -t pin < <(python3 -B - "$root" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import kernel_readiness
+policy = kernel_readiness.this_host_policy(sys.argv[1] + "/config/kernel-trial.json")
+saver = policy["memory_saver"]
+print(saver["repository"])
+print(saver["revision"])
+print(saver["version"])
+print(policy["candidate"])
+print(saver["srcversion"])
+print(policy["driver"].split(".")[0])
 PY
 )
+[ "${#pin[@]}" -gt 0 ] || exit 2
+version=${pin[2]}
+kernel=${pin[3]}
+srcversion=${pin[4]}
+driver_major=${pin[5]}
+
+missing=()
+for package in dkms "nvidia-kernel-source-$driver_major-open" "linux-headers-$kernel" \
+  "linux-modules-nvidia-$driver_major-open-$kernel"; do
+  state=$(dpkg-query -W -f '${db:Status-Status}' "$package" 2>/dev/null || true)
+  [ "$state" = installed ] || missing+=("$package")
+done
+if [ "${#missing[@]}" -gt 0 ]; then
+  echo "Missing packages: ${missing[*]}" >&2
+  echo "sudo scripts/install-64k-kernel installs the kernel's; get any others with apt-get, then run this again." >&2
+  exit 2
+fi
 
 test -z "$(docker ps -q --filter name=^spark-ds41f$ --filter name=^dsv41-karmic-kraken$)"
 source_dir="$HOME/projects/dgx-spark-memory-saver"
@@ -38,8 +60,6 @@ check_pair(p / "MOK.priv", p / "MOK.der")
 require_enrolled(p / "MOK.der")
 PY
 
-version=${pin[2]}
-kernel=${pin[3]}
 destination="/usr/src/dgx-spark-memory-saver-$version"
 test ! -e "$destination"
 for old in $(dkms status -m dgx-spark-memory-saver | sed -n 's|^dgx-spark-memory-saver/\([^,:]*\)[,:].*|\1|p' | sort -u); do
@@ -47,11 +67,10 @@ for old in $(dkms status -m dgx-spark-memory-saver | sed -n 's|^dgx-spark-memory
 done
 test -z "$(dkms status -m dgx-spark-memory-saver)"
 sudo install -d "$destination/scripts" "$destination/patches" "$destination/packaging"
-sudo install -m 0644 dkms.conf compatibility.json provenance.json provenance-610.json "$destination/"
+sudo install -m 0644 dkms.conf compatibility.json provenance*.json "$destination/"
 sudo install -m 0755 scripts/driver-build scripts/refresh-initramfs "$destination/scripts/"
 sudo install -m 0644 scripts/driver_build.py "$destination/scripts/"
-sudo install -m 0644 patches/0001-pack-user-leaf-tables.patch \
-  patches/0002-pack-user-leaf-tables-610.patch "$destination/patches/"
+sudo install -m 0644 patches/*.patch "$destination/patches/"
 sudo install -m 0644 packaging/enable-packing.patch "$destination/packaging/"
 sudo dkms add -m dgx-spark-memory-saver -v "$version"
 sudo dkms build -m dgx-spark-memory-saver -v "$version" -k "$kernel"
@@ -64,6 +83,11 @@ if [ "$(uname -r)" = "$kernel" ] && [ -d /sys/module/nvidia_uvm ]; then
 fi
 sudo dkms install -m dgx-spark-memory-saver -v "$version" -k "$kernel"
 sudo depmod "$kernel"
+selected=$(modinfo -k "$kernel" -F srcversion nvidia_uvm)
+if [ "$selected" != "$srcversion" ]; then
+  echo "$kernel selects UVM module $selected, not the pinned memory-saver build $srcversion" >&2
+  exit 1
+fi
 sudo update-initramfs -u -k "$kernel"
 if [ "$(uname -r)" = "$kernel" ]; then
   sudo modprobe nvidia_uvm

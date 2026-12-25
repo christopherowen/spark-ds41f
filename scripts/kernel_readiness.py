@@ -21,6 +21,56 @@ def command(*args):
     return result.stdout.strip()
 
 
+def installed_driver():
+    """The NVIDIA driver version apt has installed, or "" when no package says.
+
+    The next boot loads this one; until then the loaded module can be older."""
+    try:
+        text = command("dpkg-query", "-W", "-f=${db:Status-Status} ${Version}\n", "nvidia-kernel-common-*")
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return ""
+    for line in text.splitlines():
+        status, _, version = line.partition(" ")
+        if status == "installed":
+            return version.split("-")[0]
+    return ""
+
+
+def host_policy(policy, driver, kernel):
+    """The policy for one node, by its NVIDIA driver.
+
+    Ubuntu ties each kernel's NVIDIA modules to one driver. The qualified kernel's
+    modules install only beside the qualified driver, which the archive no longer
+    carries, so a node with any other driver is prepared with an `archive_sets` entry:
+    the one for the kernel it runs, else the first. An unreadable driver changes nothing.
+    """
+    base = {key: value for key, value in policy.items() if key != "archive_sets"}
+    sets = policy.get("archive_sets")
+    if not sets or not driver or driver == policy["driver"]:
+        return base
+    chosen = next((s for s in sets if kernel in (s["candidate"], s["fallback"])), sets[0])
+    return {**base, **chosen, "memory_saver": {**base["memory_saver"], **chosen["memory_saver"]}}
+
+
+def node_policy(data, policy):
+    """`host_policy` for a collected inventory."""
+    return host_policy(policy, data.get("installed_driver") or data.get("driver"), data.get("kernel"))
+
+
+def this_host_policy(path):
+    """`host_policy` for the machine this runs on; the installers use it.
+
+    Exits when the policy has no kernel for the installed driver: installing one anyway
+    would move the driver's kernel packages without its libraries."""
+    driver = installed_driver()
+    policy = host_policy(json.loads(Path(path).read_text()), driver, os.uname().release)
+    if driver != policy["driver"]:
+        sys.exit(f"This node has NVIDIA {driver or '(no driver package)'} installed; {policy['candidate']} needs "
+                 f"{policy['driver']}. Update the node first (sudo apt-get update && sudo apt-get full-upgrade), then "
+                 "run this again. If it is up to date, this checkout has no kernel for its driver yet.")
+    return policy
+
+
 def grub_inventory(text, environment):
     entries = {}
     submenu = ""
@@ -55,7 +105,6 @@ def key_enrolled(returncode, output):
 
 
 def collect(policy):
-    target = policy["candidate"]
     data = {"kernel": os.uname().release, "page_size": os.sysconf("SC_PAGE_SIZE"),
             "errors": [], "packages": {}, "modules": {}, "files": {}}
     def read(label, *args):
@@ -70,6 +119,9 @@ def collect(policy):
         except (OSError, RuntimeError, subprocess.TimeoutExpired):
             return ""
     data["driver"] = read("loaded driver", "cat", "/sys/module/nvidia/version")
+    data["installed_driver"] = installed_driver()
+    policy = node_policy(data, policy)
+    target = policy["candidate"]
     # A locally built UVM module can report the same release as the packaged
     # driver. Compare the loaded binaries' source identities across nodes too.
     data["loaded_nvidia_sources"] = {
@@ -172,6 +224,7 @@ def findings(name, data, policy, *, fan_control):
     """
     issues = []
     fixes = []
+    policy = node_policy(data, policy)
     target = policy["candidate"]
     running = data.get("kernel")
     expected_page = 65536 if running == target else 4096 if running == policy["fallback"] else None
@@ -264,6 +317,7 @@ def findings(name, data, policy, *, fan_control):
 
 def memory_saver_problems(name, data, policy):
     """Preparation warnings apply to both profiles; loaded checks apply at 64 KiB."""
+    policy = node_policy(data, policy)
     saver = policy.get("memory_saver")
     if not saver:
         return []
@@ -291,14 +345,17 @@ def profile_problems(name, data, profile, policy):
     if not profile:
         return []
     issues = []
+    policy = node_policy(data, policy)
     release = profile.get("release")
-    if (release and data.get("kernel") != release) or data.get("page_size") != profile["page_size"]:
-        # The same page size on another release is a kernel nobody has qualified, not a
-        # known fault: what the cluster needs is every node on the same one.
-        unqualified = ("; that kernel is not qualified here, which is no fault while every node runs it"
-                       if data.get("page_size") == profile["page_size"] else "")
+    if data.get("page_size") != profile["page_size"]:
         issues.append(f"{name}: serving profile recommends {release} / {profile['page_size']}-byte pages; "
-                      f"running {data.get('kernel')!r} / {data.get('page_size')!r}{unqualified}")
+                      f"running {data.get('kernel')!r} / {data.get('page_size')!r}")
+    elif release and data.get("kernel") != release:
+        # The same page size on another release is a kernel nobody has qualified, not a
+        # known fault: what the cluster needs is every node on the same one. Installing a
+        # kernel would not change that, so doctor recommends no command for this line.
+        issues.append(f"{name}: kernel {data.get('kernel')} is not qualified here (the serving profile's is "
+                      f"{release}), which is no fault while every node runs it")
     if policy.get("rm_build_note") and data.get("rm_build_note") != policy["rm_build_note"]:
         issues.append(f"{name}: serving profile recommends the qualified NVIDIA RM build")
     if policy.get("rm_system_memory_pools") is not None and data.get("rm_system_memory_pools") != str(policy["rm_system_memory_pools"]):

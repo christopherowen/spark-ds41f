@@ -3,6 +3,7 @@ import importlib.util
 import json
 from pathlib import Path
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("kernel_readiness", ROOT / "scripts/kernel_readiness.py")
@@ -231,6 +232,102 @@ class ReadinessTest(unittest.TestCase):
         new_id = next(k for k,v in data["grub"]["entries"].items() if v == NEW)
         data["grub"] = kernel.grub_inventory(menu(default=new_id), "")
         self.assertEqual(kernel.findings("dgx1", data, dict(POLICY, default=NEW), fan_control=True), ([], []))
+
+
+class ArchiveDriverTest(unittest.TestCase):
+    """A node without the qualified driver is prepared with what the archive installs."""
+
+    CURRENT = POLICY["archive_sets"][0]
+
+    def node(self, chosen):
+        """A 64 KiB node with everything of one archive set installed and loaded."""
+        text = json.dumps(ready()).replace(NEW, "@new@").replace(OLD, "@old@")
+        text = text.replace("@new@", chosen["candidate"]).replace("@old@", chosen["fallback"])
+        data = json.loads(text.replace(POLICY["driver"], chosen["driver"]))
+        saver = chosen["memory_saver"]["srcversion"]
+        data.update(kernel=chosen["candidate"], page_size=65536, installed_driver=chosen["driver"],
+                    packages=chosen["packages"].copy(), uvm_leaf_packing="Y",
+                    thp="always madvise [never]", active_swap=["/swap-64k.img"], memory_service="active",
+                    memory_service_unit="spark-ds41f-kernel-memory.service")
+        data["loaded_nvidia_sources"]["nvidia_uvm"] = data["memory_saver_disk"]["srcversion"] = saver
+        return data
+
+    def test_the_driver_chooses_the_set(self):
+        self.assertEqual(kernel.host_policy(POLICY, POLICY["driver"], NEW)["candidate"], NEW)
+        for driver in ("", None):
+            self.assertEqual(kernel.host_policy(POLICY, driver, "")["candidate"], NEW)
+        # The archive has one driver, so an older one ends up on it too.
+        for driver in (self.CURRENT["driver"], "580.142"):
+            self.assertEqual(kernel.host_policy(POLICY, driver, OLD)["candidate"], self.CURRENT["candidate"])
+
+    def test_a_node_stays_on_the_listed_kernel_it_runs(self):
+        for chosen in POLICY["archive_sets"]:
+            for running in (chosen["candidate"], chosen["fallback"]):
+                policy = kernel.host_policy(POLICY, chosen["driver"], running)
+                self.assertEqual(policy["candidate"], chosen["candidate"])
+
+    def test_the_pinned_package_carries_over_and_the_build_does_not(self):
+        saver = kernel.host_policy(POLICY, self.CURRENT["driver"], "")["memory_saver"]
+        for key in ("package", "version", "repository", "revision"):
+            self.assertEqual(saver[key], POLICY["memory_saver"][key])
+        self.assertNotEqual(saver["srcversion"], POLICY["memory_saver"]["srcversion"])
+
+    def test_every_set_lists_the_same_packages(self):
+        def kinds(policy):
+            return [name.replace(policy["candidate"], "") for name in policy["packages"]]
+
+        for chosen in POLICY["archive_sets"]:
+            self.assertEqual(kinds(chosen), kinds(POLICY))
+            self.assertEqual(chosen["default"], chosen["candidate"])
+
+    def test_a_prepared_node_is_only_told_the_kernel_is_unqualified(self):
+        profile = {"release": NEW, "page_size": 65536, "memory_saver_required": True}
+        for chosen in POLICY["archive_sets"]:
+            data = self.node(chosen)
+            self.assertEqual(kernel.findings("dgx1", data, POLICY, fan_control=True), ([], []))
+            issue, = kernel.profile_problems("dgx1", data, profile, POLICY)
+            self.assertIn(f"kernel {chosen['candidate']} is not qualified here", issue)
+
+    def test_stock_uvm_after_an_update_is_reported(self):
+        # The archive's update on a node with an older memory saver: DKMS skipped the new
+        # kernel, so the driver works and the memory saving is gone.
+        profile = {"release": NEW, "page_size": 65536, "memory_saver_required": True}
+        data = self.node(self.CURRENT)
+        data.update(uvm_leaf_packing="stock", memory_saver_dkms="")
+        data["memory_saver_disk"] = {"srcversion": "stock", "filename": "/lib/modules/x/kernel/nvidia-uvm.ko", "signer": "x"}
+        data["loaded_nvidia_sources"]["nvidia_uvm"] = "stock"
+        issues = kernel.profile_problems("dgx1", data, profile, POLICY)
+        self.assertTrue(any("packing is not enabled" in x for x in issues))
+        self.assertTrue(any(f"not installed for {self.CURRENT['candidate']}" in x for x in issues))
+
+    def test_an_updated_node_still_on_the_old_boot_is_prepared_for_the_next_one(self):
+        data = ready()
+        data.update(kernel=NEW, page_size=65536, installed_driver=self.CURRENT["driver"])
+        issues, fixes = kernel.findings("dgx1", data, POLICY, fan_control=True)
+        self.assertIn(f"dgx1: loaded driver differs from {self.CURRENT['driver']}", issues)
+        self.assertIn(f"linux-image-{self.CURRENT['candidate']}=", fixes[0])
+
+    def test_installers_stop_on_a_driver_without_a_kernel(self):
+        path = ROOT / "config/kernel-trial.json"
+        for driver, candidate in ((POLICY["driver"], NEW), (self.CURRENT["driver"], self.CURRENT["candidate"])):
+            with mock.patch.object(kernel, "installed_driver", return_value=driver):
+                self.assertEqual(kernel.this_host_policy(path)["candidate"], candidate)
+        for driver in ("580.142", ""):
+            with mock.patch.object(kernel, "installed_driver", return_value=driver):
+                with self.assertRaisesRegex(SystemExit, "Update the node first"):
+                    kernel.this_host_policy(path)
+
+    def test_installed_driver_ignores_removed_packages(self):
+        answers = {
+            "installed 580.178.04-0ubuntu0.24.04.1\nconfig-files 610.57.04-0ubuntu0.24.04.3": "580.178.04",
+            "not-installed \ninstalled 580.196.07-0ubuntu0.24.04.1": "580.196.07",
+            "config-files 610.57.04-0ubuntu0.24.04.3": "",
+        }
+        for text, expected in answers.items():
+            with mock.patch.object(kernel, "command", return_value=text):
+                self.assertEqual(kernel.installed_driver(), expected)
+        with mock.patch.object(kernel, "command", side_effect=RuntimeError("no packages found")):
+            self.assertEqual(kernel.installed_driver(), "")
 
 
 class RmQualificationTest(unittest.TestCase):
