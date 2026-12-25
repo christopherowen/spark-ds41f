@@ -1,0 +1,30 @@
+{
+  "description": "Unit and GPU tests for device-copied gathered prefill activations (a31f23d6923) inside r10g.",
+  "image": "spark-ds41f:exp-candidate-90-r10g",
+  "workdir": "spark_ds41",
+  "verdict": "exit",
+  "env": {
+    "TILELANG_CACHE_DIR": "/c/tilelang-sp-prefill-pytest",
+    "VLLM_DS41_KERNEL_BACKEND": "tilelang"
+  },
+  "argv": [
+    "-m",
+    "pytest",
+    "-q",
+    "tests/models/test_deepseek_v4_1_sp_prefill.py"
+  ],
+  "mounts": [
+    [
+      "experiments/2026-12-22-prefill-device-gather/overlay/spark_ds41/model/kernels.py",
+      "/usr/local/lib/python3.14/dist-packages/spark_ds41/model/kernels.py"
+    ],
+    [
+      "experiments/2026-12-22-prefill-device-gather/overlay/spark_ds41/model/kernels.py",
+      "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/model/kernels.py"
+    ],
+    [
+      "experiments/2026-12-22-prefill-device-gather/overlay/tests/models/test_deepseek_v4_1_sp_prefill.py",
+      "/opt/spark-ds41f/candidate/spark_ds41/tests/models/test_deepseek_v4_1_sp_prefill.py"
+    ]
+  ]
+}

@@ -651,16 +651,22 @@ def promote_worker_main_for_startup(
     return target
 
 
+def compile_process_cpus(plan: CpuAffinityPlan) -> tuple[int, ...]:
+    """Every core but the RDMA proxy's: the fast ones, and the slow ones that serving
+    keeps for helper threads, which are idle while kernels compile."""
+    fast = plan.compile_cpus or plan.fast_cpus
+    return tuple(sorted({*fast, *plan.worker_aux_cpus})) if fast else ()
+
+
 def widen_compile_process_affinity(
     *,
     sysfs_root: str | os.PathLike[str] = "/sys/devices/system/cpu",
 ) -> tuple[int, ...]:
     """Ensure a spawned TileLang / C++ compiler worker process can schedule across
-    all non-proxy fast `compile_cpus` even if spawned from a narrowed parent thread."""
+    all `compile_process_cpus` even if spawned from a narrowed parent thread."""
     if not hasattr(os, "sched_setaffinity"):
         return ()
-    plan = partition_cpu_affinity(sysfs_root=sysfs_root)
-    target = plan.compile_cpus or plan.fast_cpus
+    target = compile_process_cpus(partition_cpu_affinity(sysfs_root=sysfs_root))
     if target:
         _configure_omp_environment(min(8, len(target)))
         with contextlib.suppress(OSError):

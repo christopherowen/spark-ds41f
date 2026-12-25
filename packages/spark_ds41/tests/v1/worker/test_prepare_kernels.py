@@ -154,31 +154,33 @@ def test_adaptive_verification_kernels_are_declared_before_the_manager_exists(
     monkeypatch.setattr(runner_module.envs, "VLLM_MOE_SKIP_PADDING", False)
     monkeypatch.setattr(tilelang_inputs, "declare", declared.append)
     monkeypatch.setattr(tilelang_inputs, "_call", lambda factory, *key: (factory, key))
-    steps = 5
-    runner = SimpleNamespace(
-        vllm_config=SimpleNamespace(use_request_boundary_checkpoints=False),
-        get_kv_cache_layer_configs=dict,
-        _register_kv_cache_warmups=lambda *_: None,
-        speculator=SimpleNamespace(enable_adaptive_verification=True),
-        speculative_config=SimpleNamespace(enable_adaptive_verification=True),
-        adaptive_verification=None,
-        copy_drafter=None,
-        batch_sharder=None,
-        num_speculative_steps=steps,
-        draft_tokens_handler=SimpleNamespace(track_consumed_drafts=False),
-        req_states=SimpleNamespace(
-            next_prefill_tokens=torch.zeros(4, dtype=torch.int32),
-            draft_tokens=torch.zeros(16, steps, dtype=torch.int32),
-            register_warmups=lambda: None,
-        ),
-        model_state=SimpleNamespace(num_new_sampled_tokens_per_step=1),
-        is_pooling_model=True,  # ends before the sampler's kernels
-    )
-    gpu_runner_module.GPUModelRunner.declare_step_kernels(runner)
-    calls = [call for calls in declared for call in calls()]
-    budget = (tilelang_inputs.assign_draft_budget_kernel, (steps, "int64"))
-    assert budget in calls
-    assert (tilelang_inputs.fill_rows_kernel, ("int64", "float32")) in calls
+    for steps, expected_widths in ((5, (5,)), (7, (5, 7))):
+        declared.clear()
+        runner = SimpleNamespace(
+            vllm_config=SimpleNamespace(use_request_boundary_checkpoints=False),
+            get_kv_cache_layer_configs=dict,
+            _register_kv_cache_warmups=lambda *_: None,
+            speculator=SimpleNamespace(enable_adaptive_verification=True),
+            speculative_config=SimpleNamespace(enable_adaptive_verification=True),
+            adaptive_verification=None,
+            copy_drafter=None,
+            batch_sharder=None,
+            num_draft_steps=steps,
+            num_speculative_steps=steps,
+            draft_tokens_handler=SimpleNamespace(track_consumed_drafts=False),
+            req_states=SimpleNamespace(
+                next_prefill_tokens=torch.zeros(4, dtype=torch.int32),
+                draft_tokens=torch.zeros(16, steps, dtype=torch.int32),
+                register_warmups=lambda: None,
+            ),
+            model_state=SimpleNamespace(num_new_sampled_tokens_per_step=1),
+            is_pooling_model=True,  # ends before the sampler's kernels
+        )
+        gpu_runner_module.GPUModelRunner.declare_step_kernels(runner)
+        calls = [call for calls in declared for call in calls()]
+        for w in expected_widths:
+            assert (tilelang_inputs.assign_draft_budget_kernel, (w, "int64")) in calls
+        assert (tilelang_inputs.fill_rows_kernel, ("int64", "float32")) in calls
 
 
 def test_sink_declares_ranks_for_dense_alternate_rows(monkeypatch):

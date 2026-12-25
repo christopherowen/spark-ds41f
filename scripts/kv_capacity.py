@@ -105,12 +105,12 @@ def geometry(text: dict, block_size: int, drafts: int) -> Geometry:
     )
 
 
-def capacity(geo: Geometry, sizing: dict, drafts: int) -> dict:
+def capacity(geo: Geometry, sizing: dict, drafts: int, usual: int | None = None) -> dict:
     """The pool's figures at one shape's sizing."""
     length = int(sizing["max_model_len"])
     budget = int(sizing["max_num_batched_tokens"])
     seqs = int(sizing["max_num_seqs"])
-    threshold = budget - seqs * (1 + drafts)  # recipe.values' long-prefill threshold
+    threshold = budget - recipe.decode_rows(seqs, drafts, usual)  # recipe.values' long-prefill threshold
     blocks = int(sizing["kv_cache_memory_bytes"]) // geo.pool_block_bytes
     usable = blocks - 1  # vLLM's null block
     full = cdiv(length, geo.block_size)
@@ -169,7 +169,8 @@ def block_size(cluster: dict) -> int:
 def report(cluster: dict, text: dict, names: list[str], budget: int | None = None) -> dict[str, dict]:
     drafts = int(cluster["drafts"])
     geo = geometry(text, block_size(cluster), drafts)
-    return {name: {**capacity(geo, sizing, drafts), "pool_block_bytes": geo.pool_block_bytes,
+    usual = cluster.get("usual_drafts")
+    return {name: {**capacity(geo, sizing, drafts, usual), "pool_block_bytes": geo.pool_block_bytes,
                    "window_groups": geo.window_groups, "ring_groups": geo.ring_groups}
             for name, sizing in shapes(cluster, names, budget).items()}
 

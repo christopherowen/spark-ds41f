@@ -48,6 +48,7 @@ from spark_ds41.model.sparse_mla import (
     DeepseekV41Metadata,
     tilelang_builder_kernels,
 )
+from spark_ds41.scheduler.draft_depth import TRAINED_BLOCK
 from spark_ds41.tilelang import prepare
 from spark_ds41.tilelang.gemm import DECODE_ROWS
 from spark_ds41.tilelang.indexer import CANDIDATE_BLOCKS
@@ -68,10 +69,6 @@ logger = init_logger(__name__)
 # Validation only: under a sequence-parallel indexer split, every rank also runs
 # the full-row indexer twice and compares its own rows with the split result.
 _INDEX_SPLIT_CHECK = False
-
-# Drafts a DSpark block held in training. A step that drafts more proposes the first
-# ones from this block, then the rest from the whole one.
-TRAINED_DRAFT_BLOCK = 5
 
 _WQA_OVERLAP_EVENTS: dict[torch.device, tuple[torch.cuda.Event, torch.cuda.Event]] = {}
 
@@ -581,13 +578,13 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         self._draft_block = 0
         if (
             self.is_draft
-            and spec.num_speculative_tokens > TRAINED_DRAFT_BLOCK
+            and spec.num_speculative_tokens > TRAINED_BLOCK
             and os.environ.get("VLLM_DS41_TRAINED_DRAFT_BLOCK", "1") != "0"
         ):
             anchor_first = getattr(
                 spec.draft_model_config.hf_config, "sample_from_anchor", True
             )
-            self._draft_block = TRAINED_DRAFT_BLOCK + (not anchor_first)
+            self._draft_block = TRAINED_BLOCK + (not anchor_first)
         self.capacity = vllm_config.scheduler_config.max_num_batched_tokens
         self.max_model_len = vllm_config.model_config.max_model_len
         self.compress_ratio = (

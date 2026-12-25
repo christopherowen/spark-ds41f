@@ -84,7 +84,6 @@ from vllm.v1.worker.gpu.sample.output import SamplerOutput
 from spark_ds41.sampling.rejection_sampler import (
     RejectionSampler as SparkRejectionSampler,
 )
-from spark_ds41.spec_decode import mid_cut
 from spark_ds41.spec_decode.dflash import DFlashSpeculator, DraftBlockTableLayout
 from vllm.v1.worker.gpu.spec_decode.rejection_sampler import RejectionSampler
 from vllm.v1.worker.gpu.spec_decode.speculator import DraftModelSpeculator
@@ -162,7 +161,7 @@ class SparkModelRunnerMixin:
             @torch.inference_mode()
             def _wrapped_profile_adaptive_verification(self) -> None:
                 if getattr(self, "adaptive_verification", None) is not None:
-                    self._bind_dynamic_draft_depth_provider()
+                    self._bind_adaptive_verification()
                 return orig_profile_av(self)
 
             _wrapped_profile_adaptive_verification._spark_wrapped = True  # type: ignore[attr-defined]
@@ -177,9 +176,6 @@ class SparkModelRunnerMixin:
 
             def _wrapped_prepare_inputs(self, *args: Any, **kwargs: Any) -> InputBatch:
                 input_batch = orig_prepare_inputs(self, *args, **kwargs)
-                SparkModelRunnerMixin._arm_mid_cut(
-                    self, input_batch, (*args, *kwargs.values())
-                )
                 return SparkModelRunnerMixin._mark_contiguous_logits_rows(
                     self, input_batch
                 )
@@ -1579,7 +1575,7 @@ class SparkModelRunnerMixin:
             return super().capture_model(profile_only=profile_only)
         return self._capture_speculator_only(profile_only=profile_only)
 
-    def _bind_dynamic_draft_depth_provider(self) -> None:
+    def _bind_adaptive_verification(self) -> None:
         av = getattr(self, "adaptive_verification", None)
         spec = getattr(self, "speculator", None)
         if av is None:
@@ -1587,14 +1583,6 @@ class SparkModelRunnerMixin:
         ms = getattr(self, "model_state", None)
         if ms is not None and getattr(ms, "_lite_req_ids", None) is not None:
             av._lite_req_ids = ms._lite_req_ids
-        if (
-            spec is not None
-            and getattr(av, "_draft_depth_provider", None) is None
-        ):
-            supports = getattr(spec, "_supports_dynamic_draft_depth", None)
-            provider = getattr(spec, "get_slot_draft_depths", None)
-            if callable(supports) and supports() and callable(provider):
-                av._draft_depth_provider = provider
         if spec is not None and hasattr(spec, "confidence_correction"):
             spec.confidence_correction = av.correct_confidences
         cg_mgr = getattr(self, "cudagraph_manager", None)
@@ -1637,7 +1625,7 @@ class SparkModelRunnerMixin:
     def profile_adaptive_verification(self) -> None:
         if self.adaptive_verification is None:
             return
-        self._bind_dynamic_draft_depth_provider()
+        self._bind_adaptive_verification()
         if hasattr(self.adaptive_verification, "warm_tail_shapes"):
             assert self.cudagraph_manager is not None
             self.adaptive_verification.warm_tail_shapes(
@@ -1826,9 +1814,15 @@ class SparkModelRunnerMixin:
             # The target's padding rows (prepare_inputs).
             tilelang_inputs.declare(tilelang_inputs.padding_rows_calls)
         if adaptive:
+            from spark_ds41.scheduler.draft_depth import short_block
+
             step_widths = tuple(
                 dict.fromkeys(
-                    (num_draft_steps, self.num_speculative_steps)
+                    (
+                        short_block(num_draft_steps),
+                        num_draft_steps,
+                        self.num_speculative_steps,
+                    )
                     if num_draft_steps > 0
                     else (self.num_speculative_steps,)
                 )
@@ -1979,6 +1973,13 @@ class SparkModelRunnerMixin:
                     else (self.rejection_sampler.num_speculative_steps,)
                 )
             )
+            # The dtypes verification launches with: the drafts are the batch's input
+            # IDs (not the request state's copy of them), and the rows' mapping is
+            # the runner's.
+            from spark_ds41.sampling.tilelang_sampling import RUNNER_IDX_DTYPE
+
+            draft_dtypes = (self.input_buffers.input_ids.dtype,)
+            idx_dtypes = (RUNNER_IDX_DTYPE,)
             register_greedy_verification_warmups(
                 logits_dtype=(processor.head_dtype or head.weight.dtype),
                 logits_stride=head.num_embeddings_per_partition,
@@ -1988,6 +1989,7 @@ class SparkModelRunnerMixin:
                 num_speculative_steps=self.rejection_sampler.num_speculative_steps,
                 step_widths=greedy_step_widths,
                 num_alternates=greedy_num_alts,
+                draft_dtypes=draft_dtypes,
             )
             from spark_ds41.lite import get_lite_config
 
@@ -2011,6 +2013,8 @@ class SparkModelRunnerMixin:
                     tp_size=get_tensor_model_parallel_world_size(),
                     k=lite_top_k,
                     num_alternates=greedy_num_alts,
+                    draft_dtypes=draft_dtypes,
+                    idx_dtypes=idx_dtypes,
                 )
             if self._coupled_verification_available():
                 coupled_top_ks: list[int] = [1]
@@ -2031,6 +2035,8 @@ class SparkModelRunnerMixin:
                     num_speculative_steps=self.rejection_sampler.num_speculative_steps,
                     step_widths=greedy_step_widths,
                     top_ks=tuple(dict.fromkeys(coupled_top_ks)),
+                    draft_dtypes=draft_dtypes,
+                    idx_dtypes=idx_dtypes,
                 )
         if (
             self.rejection_sampler is not None
@@ -4060,20 +4066,6 @@ class SparkModelRunnerMixin:
         input_batch: InputBatch,
         sink_flags: torch.Tensor | None,
     ) -> tuple[SamplerOutput, torch.Tensor, torch.Tensor]:
-        cut = mid_cut.of(self)
-        verification = getattr(self, "adaptive_verification", None)
-        confidence_probs = getattr(verification, "_confidence_probs", None)
-        if (
-            cut is not None
-            and cut.recorder is not None
-            and confidence_probs is not None
-        ):
-            cut.record(
-                sample_hidden_states,
-                self.input_buffers.input_ids,
-                confidence_probs,
-                output.num_sampled,
-            )
         get_columns = getattr(self.model, "get_sink_residual_columns", None)
         columns = get_columns() if callable(get_columns) else None
         if sink_flags is not None:
@@ -4162,65 +4154,8 @@ class SparkModelRunnerMixin:
             input_batch._logits_rows_contiguous = True
         return input_batch
 
-    def _arm_mid_cut(self, input_batch: InputBatch, prepared_from: tuple) -> None:
-        """Let the forward drop this step's doomed drafts, where that leaves the output
-        alone (``mid_cut.eligible``); every other step runs as without it."""
-        cut = mid_cut.of(self)
-        speculator = getattr(self, "speculator", None)
-        if cut is None or speculator is None:
-            return
-        verification = getattr(self, "adaptive_verification", None)
-        before = getattr(self, "_dead_row_cut", None)
-        structured = next(
-            (
-                bool(value.has_structured_output_requests)
-                for value in prepared_from
-                if hasattr(value, "has_structured_output_requests")
-            ),
-            True,
-        )
-        num_reqs, drafts = input_batch.num_reqs, input_batch.num_draft_tokens
-        lite_ids = getattr(verification, "_lite_req_ids", None) or ()
-        speculator.mid_cut_before = None
-        if verification is None or not mid_cut.eligible(
-            num_reqs=num_reqs,
-            has_prefill=bool(getattr(input_batch, "has_prefill", True)),
-            num_tokens=input_batch.num_tokens,
-            num_drafts=drafts,
-            has_cut=before is not None,
-            emits_target_token=num_reqs == 1
-            and (
-                self._batch_verifies_greedily(
-                    input_batch.idx_mapping_np, num_reqs, drafts, structured
-                )
-                or self._batch_verifies_coupled(
-                    input_batch.idx_mapping_np,
-                    input_batch.req_ids,
-                    num_reqs,
-                    drafts,
-                    structured,
-                )
-            ),
-            lite=any(req_id in lite_ids for req_id in input_batch.req_ids),
-        ):
-            cut.disarm()
-            return
-        self._dead_row_cut = cut.arm(
-            input_batch.req_ids[0],
-            verification._confidence_probs,
-            int(input_batch.idx_mapping_np[0]),
-            before,
-            drafts,
-        )
-        if self._dead_row_cut is not before:
-            # The forward may lower the cut: count the verified drafts after it, and
-            # grade the drafts it drops as the rejections it takes them for.
-            verification._verified_clamped = False
-            speculator.mid_cut_before = before
-
     def prepare_inputs(self, *args: Any, **kwargs: Any) -> InputBatch:
         input_batch = super().prepare_inputs(*args, **kwargs)
-        self._arm_mid_cut(input_batch, (*args, *kwargs.values()))
         return self._mark_contiguous_logits_rows(input_batch)
 
     def _spark_try_sample(
@@ -4394,7 +4329,7 @@ class SparkModelRunnerMixin:
         orig_sample_tokens: Callable[[Any, GrammarOutput | None], Any],
         grammar_output: GrammarOutput | None,
     ):
-        self._bind_dynamic_draft_depth_provider()
+        self._bind_adaptive_verification()
         state = getattr(self, "execute_model_state", None)
         started_context = False
         if (

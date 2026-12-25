@@ -1769,7 +1769,7 @@ class NewUserOnboardingTest(unittest.TestCase):
         self.assertEqual(spark.summarize_live_warnings(warnings), warnings)
 
     def test_mount_filesystems_query_covers_every_mount_source_once(self) -> None:
-        cluster = spark.read_cluster(FIXTURE)
+        cluster = spark.read_cluster(FIXTURE, "tp4-ring")
         query = spark.mount_filesystems_query(cluster)
         sources = {spark.host_path(cluster, source) for source, _, _ in cluster["container"]["mounts"]}
         self.assertTrue(sources)

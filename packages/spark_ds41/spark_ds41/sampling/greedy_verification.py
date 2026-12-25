@@ -172,6 +172,7 @@ def register_greedy_verification_warmups(
     num_speculative_steps: int,
     step_widths: tuple[int, ...] = (),
     num_alternates: int = 0,
+    draft_dtypes: tuple[torch.dtype, ...] = (torch.int32, torch.int64),
 ) -> None:
     """Declare the kernels ``vocab_parallel_pairs`` and ``greedy_rejection_sample``
     launch: this rank's shard of ``compute_logits_local`` (``logits_dtype``, rows
@@ -191,6 +192,7 @@ def register_greedy_verification_warmups(
         lambda: tilelang_sampling.greedy_calls(
             rejection=[(steps + 1, tp_size, PAIR_WIDTH) for steps in widths],
             num_alternates=num_alternates,
+            draft_dtypes=draft_dtypes,
         )
     )
 
@@ -592,6 +594,8 @@ def register_coupled_verification_warmups(
     num_speculative_steps: int,
     step_widths: tuple[int, ...] = (),
     top_ks: tuple[int, ...] = (1,),
+    draft_dtypes: tuple[torch.dtype, ...] = (torch.int32, torch.int64),
+    idx_dtypes: tuple[torch.dtype, ...] = (torch.int32, torch.int64),
 ) -> None:
     """Declare target-side Coupled Gumbel-Max shard pair and rejection kernels."""
     from spark_ds41.sampling import tilelang_sampling
@@ -601,13 +605,14 @@ def register_coupled_verification_warmups(
         lambda: (
             tilelang_sampling.coupled_target_calls(
                 logits_dtypes=(logits_dtype,),
-                idx_dtypes=(torch.int32, torch.int64),
+                idx_dtypes=idx_dtypes,
                 pos_dtypes=(torch.int64,),
                 top_ks=top_ks,
                 cut_cols=(False, True),
             )
             + tilelang_sampling.greedy_calls(
-                rejection=[(steps + 1, tp_size, PAIR_WIDTH) for steps in widths]
+                rejection=[(steps + 1, tp_size, PAIR_WIDTH) for steps in widths],
+                draft_dtypes=draft_dtypes,
             )
         )
     )

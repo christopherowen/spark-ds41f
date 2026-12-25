@@ -274,6 +274,7 @@ def test_async_scheduler_check_aligned_prefill_chunks() -> None:
     # Verify _fit_copy_decode_rows widens max_num_scheduled_tokens alongside max_num_batched_tokens
     vcfg = SimpleNamespace(
         uniform_decode_query_len=6,
+        uniform_decode_rows=96,
         max_decode_rows=107,
         scheduler_config=SimpleNamespace(
             max_num_seqs=16,

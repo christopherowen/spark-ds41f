@@ -6248,6 +6248,7 @@ def greedy_calls(
     rejection: Sequence[tuple[int, int, int]] = (),
     top2: bool = False,
     num_alternates: int = 0,
+    draft_dtypes: Sequence[torch.dtype] = (torch.int32, torch.int64),
 ) -> list:
     """The greedy reductions' calls: ``greedy_markov_shard_pair`` /
     ``sample_greedy_markov`` for each ``(base, bias)`` dtype pair, and
@@ -6257,7 +6258,7 @@ def greedy_calls(
     ``(output dtype, ranks, pair width)``, ``sample_greedy_markov``'s index finish
     for each of ``finish_outputs``, and greedy verification (its selection of the
     targets included) for each ``(sampled width, ranks, pair width)`` of
-    ``rejection``."""
+    ``rejection`` and each of ``draft_dtypes``."""
     calls = []
     for item in markov:
         if len(item) == 3:
@@ -6320,7 +6321,7 @@ def greedy_calls(
             greedy_rejection_kernel, *greedy_rejection_key(width, dtype, ranks, pairs)
         )
         for width, ranks, pairs in rejection
-        for dtype in (torch.int32, torch.int64)
+        for dtype in draft_dtypes
     ]
     calls += [
         _call(
@@ -6338,7 +6339,7 @@ def greedy_calls(
             ),
         )
         for width, ranks, pairs in rejection
-        for dtype in (torch.int32, torch.int64)
+        for dtype in draft_dtypes
         for dead_rows in (False, True)
     ]
     if num_alternates > 0:
@@ -6359,7 +6360,7 @@ def greedy_calls(
                 ),
             )
             for width, ranks, _ in rejection
-            for dtype in (torch.int32, torch.int64)
+            for dtype in draft_dtypes
             for dead_rows in (False, True)
         ]
     return _unique(calls)

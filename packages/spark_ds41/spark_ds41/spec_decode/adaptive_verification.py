@@ -28,6 +28,7 @@ from spark_ds41.cluster_features import (
     get_expert_offload_config,
 )
 from spark_ds41.sampling.tilelang_inputs import DeadRows
+from spark_ds41.scheduler.draft_depth import short_block
 from spark_ds41.spec_decode.request_calibration import RequestCalibration
 
 logger = init_logger(__name__)
@@ -295,7 +296,6 @@ class AdaptiveVerificationManager:
         self._lite_req_ids: set[str] | None = None
         self._has_admitted_drafts = False
         self._step_cutoff: float | None = None
-        self._draft_depth_provider: Callable[[np.ndarray], np.ndarray] | None = None
         self._batch_max_query_len: int | None = None
         self._dead_row_cut = torch.empty(
             req_states.max_num_reqs, dtype=torch.int32, device=device
@@ -469,9 +469,12 @@ class AdaptiveVerificationManager:
         trims a budget."""
         device = self._confidence_probs.device
         num_draft_steps = getattr(self, "num_draft_steps", self.num_speculative_steps)
+        trained_steps = short_block(num_draft_steps)
         probs = torch.ones_like(self._confidence_probs)
         max_reqs = probs.shape[0]
-        for steps in dict.fromkeys((num_draft_steps, self.num_speculative_steps)):
+        for steps in dict.fromkeys(
+            (trained_steps, num_draft_steps, self.num_speculative_steps)
+        ):
             step_probs = probs[:, :steps]
             for num_reqs, draft_budget in ((1, 1), (max_reqs, max_reqs * steps - 1)):
                 if not 0 < draft_budget < num_reqs * steps:
@@ -739,32 +742,17 @@ class AdaptiveVerificationManager:
         # The scheduler's drafts, not a rank's own view of the latest proposal:
         # the budget reads only what every rank holds alike (these and the
         # confidence snapshot), so every rank lays out the same step (#852).
-        # When dynamic DSpark draft depth (5 <-> 7) is active, every TP rank
-        # proposed the exact same depth on the previous step, so capping
-        # DSpark requests to that TP-identical depth avoids running wider
-        # target graphs on base-depth (5-draft) steps.
-        eligible_drafts = scheduled_drafts
         num_draft_steps = getattr(self, "num_draft_steps", self.num_speculative_steps)
-        depth_provider = getattr(self, "_draft_depth_provider", None)
-        if callable(depth_provider) and num_reqs > 0:
-            slot_depths = np.asarray(depth_provider(slots), dtype=np.int32)
-            if slot_depths.shape == (num_reqs,):
-                dspark_sched = (scheduled_drafts > 0) & (
-                    scheduled_drafts <= num_draft_steps
-                )
-                if np.any(dspark_sched):
-                    eligible_drafts = scheduled_drafts.copy()
-                    eligible_drafts[dspark_sched] = np.minimum(
-                        scheduled_drafts[dspark_sched],
-                        np.maximum(slot_depths[dspark_sched], 0),
-                    )
-        step_steps = (
-            num_draft_steps
-            if int(eligible_drafts.max(initial=0)) <= num_draft_steps
-            else self.num_speculative_steps
-        )
+        trained_steps = short_block(num_draft_steps)
+        max_scheduled_drafts = int(scheduled_drafts.max(initial=0))
+        if max_scheduled_drafts <= trained_steps:
+            step_steps = trained_steps
+        elif max_scheduled_drafts <= num_draft_steps:
+            step_steps = num_draft_steps
+        else:
+            step_steps = self.num_speculative_steps
         max_draft_budget = min(
-            int(eligible_drafts.sum()),
+            int(scheduled_drafts.sum()),
             max(0, self._max_total_logits - num_reqs * self.num_bonus_tokens),
         )
         max_cg = int(getattr(self, "max_cudagraph_tokens", 0))
@@ -781,7 +769,7 @@ class AdaptiveVerificationManager:
             max_draft_budget = min(max_draft_budget, max_cg - non_draft_total)
         num_drafts_per_req = {
             req_id: int(num_drafts)
-            for req_id, num_drafts in zip(req_ids, eligible_drafts, strict=True)
+            for req_id, num_drafts in zip(req_ids, scheduled_drafts, strict=True)
         }
         num_non_draft_tokens_per_req = {
             req_id: int(num_tokens)
@@ -791,7 +779,7 @@ class AdaptiveVerificationManager:
             self.req_states.num_computed_tokens_np[slots] + num_non_draft_tokens
             >= self.req_states.prefill_len.np[slots]
         )
-        verifying_mask = eligible_drafts > 0
+        verifying_mask = scheduled_drafts > 0
         num_verification_reqs = int(np.count_nonzero(verifying_mask))
         lite_ids = getattr(self, "_lite_req_ids", None)
         lite_tau = float(self.lite_dead_rows_tau or 0.0)
@@ -801,7 +789,7 @@ class AdaptiveVerificationManager:
             else None
         )
         idle = getattr(self, "_steps_without_drafts", 0)
-        dspark_verifying = verifying_mask & (eligible_drafts <= num_draft_steps)
+        dspark_verifying = verifying_mask & (scheduled_drafts <= num_draft_steps)
         self._ensure_stale_synced()
         stale_confidences = self._stale_confidences[self._stale_idx].np[
             slots, :step_steps
@@ -825,17 +813,17 @@ class AdaptiveVerificationManager:
         one_stream = (
             calibrated
             and num_reqs == 1
-            and int(eligible_drafts.max(initial=0)) <= num_draft_steps
+            and int(scheduled_drafts.max(initial=0)) <= num_draft_steps
             and int(num_sampling_requests) > 0
         )
         stale_f64 = stale_confidences.astype(np.float64, copy=True)
         if calibrated and not one_stream and stale_f64.shape[1] > 0 and idle < 2:
-            dspark_mask = eligible_drafts <= num_draft_steps
+            dspark_mask = scheduled_drafts <= num_draft_steps
             stale_f64[dspark_mask, 0] += CALIBRATED_STALE_FIRST_DRAFT_SHRINK * (
                 CALIBRATED_STALE_FIRST_DRAFT_PRIOR - stale_f64[dspark_mask, 0]
             )
         survival_probability = np.cumprod(stale_f64, axis=1)
-        valid = np.arange(step_steps)[None, :] < eligible_drafts[:, None]
+        valid = np.arange(step_steps)[None, :] < scheduled_drafts[:, None]
         if req_is_lite is not None:
             valid &= ~req_is_lite[:, None] | (survival_probability >= lite_tau)
         scores = np.sort(survival_probability[valid])[::-1]
@@ -889,7 +877,7 @@ class AdaptiveVerificationManager:
                 if draft_budget == 0:
                     draft_budget = min(num_reqs, max_draft_budget)
                 elif dead_rows_starved and num_reqs > 1:
-                    copy_drafts = int(eligible_drafts[~dspark_verifying].sum())
+                    copy_drafts = int(scheduled_drafts[~dspark_verifying].sum())
                     min_dspark_budget = min(
                         copy_drafts + int(np.count_nonzero(dspark_verifying)),
                         max_draft_budget,
@@ -927,7 +915,7 @@ class AdaptiveVerificationManager:
             self._batch_max_query_len = int(
                 np.max(
                     num_non_draft_tokens
-                    + np.minimum(eligible_drafts, draft_budget)
+                    + np.minimum(scheduled_drafts, draft_budget)
                 )
             )
         else:
@@ -1082,11 +1070,14 @@ class AdaptiveVerificationManager:
         # capacities enters holding each request's valid draft count (the kernel
         # uses it to bound eligible slots) and leaves holding the admitted count.
         num_draft_steps = getattr(self, "num_draft_steps", self.num_speculative_steps)
-        step_steps = (
-            num_draft_steps
-            if int(scheduled_drafts.max(initial=0)) <= num_draft_steps
-            else self.num_speculative_steps
-        )
+        trained_steps = short_block(num_draft_steps)
+        max_scheduled_drafts = int(scheduled_drafts.max(initial=0))
+        if max_scheduled_drafts <= trained_steps:
+            step_steps = trained_steps
+        elif max_scheduled_drafts <= num_draft_steps:
+            step_steps = num_draft_steps
+        else:
+            step_steps = self.num_speculative_steps
         self.step_steps = step_steps
         self._has_admitted_drafts = draft_budget > 0
         self._verified_clamped = False

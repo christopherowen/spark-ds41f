@@ -1,0 +1,56 @@
+{
+  "description": "Unit and GPU kernel tests for 6-bit output head screen (88abb2d4d06) inside r10g.",
+  "image": "spark-ds41f:exp-candidate-90-r10g",
+  "workdir": "spark_ds41",
+  "verdict": "exit",
+  "env": {
+    "TILELANG_CACHE_DIR": "/c/tilelang-head-6bit-pytest",
+    "VLLM_DS41_KERNEL_BACKEND": "tilelang"
+  },
+  "argv": [
+    "-m",
+    "pytest",
+    "-q",
+    "tests/kernels/quantization/test_deepseek_v41_tilelang_vocab.py",
+    "tests/test_lite.py",
+    "tests/v1/worker/test_display_carveout.py"
+  ],
+  "mounts": [
+    [
+      "experiments/2026-12-24-six-bit-head-screen/overlay/spark_ds41/model/dspark.py",
+      "/usr/local/lib/python3.14/dist-packages/spark_ds41/model/dspark.py"
+    ],
+    [
+      "experiments/2026-12-24-six-bit-head-screen/overlay/spark_ds41/model/dspark.py",
+      "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/model/dspark.py"
+    ],
+    [
+      "experiments/2026-12-24-six-bit-head-screen/overlay/spark_ds41/tilelang/vocab.py",
+      "/usr/local/lib/python3.14/dist-packages/spark_ds41/tilelang/vocab.py"
+    ],
+    [
+      "experiments/2026-12-24-six-bit-head-screen/overlay/spark_ds41/tilelang/vocab.py",
+      "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/tilelang/vocab.py"
+    ],
+    [
+      "experiments/2026-12-24-six-bit-head-screen/overlay/spark_ds41/worker/display_carveout.py",
+      "/usr/local/lib/python3.14/dist-packages/spark_ds41/worker/display_carveout.py"
+    ],
+    [
+      "experiments/2026-12-24-six-bit-head-screen/overlay/spark_ds41/worker/display_carveout.py",
+      "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/worker/display_carveout.py"
+    ],
+    [
+      "experiments/2026-12-24-six-bit-head-screen/overlay/spark_ds41/worker/packed_bf16.py",
+      "/usr/local/lib/python3.14/dist-packages/spark_ds41/worker/packed_bf16.py"
+    ],
+    [
+      "experiments/2026-12-24-six-bit-head-screen/overlay/spark_ds41/worker/packed_bf16.py",
+      "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/worker/packed_bf16.py"
+    ],
+    [
+      "experiments/2026-12-24-six-bit-head-screen/overlay/tests/kernels/quantization/test_deepseek_v41_tilelang_vocab.py",
+      "/opt/spark-ds41f/candidate/spark_ds41/tests/kernels/quantization/test_deepseek_v41_tilelang_vocab.py"
+    ]
+  ]
+}

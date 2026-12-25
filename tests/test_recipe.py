@@ -1009,21 +1009,6 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             arm = recipe.overlay({"extends": {}, "set": {"direct_roce": mode}}, base)
             self.assertEqual(self._additional(arm)["direct_roce"], mode)
 
-    def test_mid_cut_reaches_the_engine_only_when_named(self):
-        base = recipe.resolve(load("releases/spark-ds41f-1221/cluster.json"), "tp4-ring")
-        self.assertNotIn("mid_cut", self._additional(base))
-        cases = (
-            ({"capture": "/cache/mid-cut", "layers": [19, 16, 16]},
-             {"capture": "/cache/mid-cut", "layers": [16, 19], "steps": 12000}),
-            ({"probe": "/cache/p.safetensors", "sha256": "a" * 64},
-             {"probe": "/cache/p.safetensors", "sha256": "a" * 64, "tau": 0.1}),
-        )
-        for given, rendered in cases:
-            arm = recipe.overlay({"extends": {}, "set": {"mid_cut": given}}, base)
-            self.assertEqual(self._additional(arm), {**self._additional(base), "mid_cut": rendered})
-        off = recipe.overlay({"extends": {}, "set": {"mid_cut": False}}, base)
-        self.assertEqual(self._additional(off), self._additional(base))
-
     def test_overlay_and_unset_update_additional_config_cleanly(self):
         c82 = load(self.CANDIDATE_82)
         tp2 = recipe.resolve(c82, "tp2-direct")
@@ -1132,16 +1117,6 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             {"c1_dinkelbach": 1},
             {"direct_roce": "no"},
             {"direct_roce": 1},
-            {"mid_cut": True},
-            {"mid_cut": {}},
-            {"mid_cut": {"probe": "/cache/p"}},
-            {"mid_cut": {"probe": "p", "sha256": "0" * 64}},
-            {"mid_cut": {"probe": "/cache/p", "sha256": "0" * 64, "tau": 1}},
-            {"mid_cut": {"probe": "/cache/p", "sha256": "0" * 64, "layers": [16]}},
-            {"mid_cut": {"probe": "/cache/p", "sha256": "0" * 64, "capture": "/cache/c"}},
-            {"mid_cut": {"capture": "/cache/c"}},
-            {"mid_cut": {"capture": "/cache/c", "layers": [0]}},
-            {"mid_cut": {"capture": "/cache/c", "layers": [16], "steps": 0}},
             {"l2_prefetch": {"wo_bands": ""}},
             {"l2_prefetch": {"extra": 1}},
             {"expert_offload": True},

@@ -11,6 +11,11 @@ the tail past the last hashed one. A hit is the hashed blocks plus that tail. Th
 manager then gives the request its own copy of a partly filled block, with the
 copy-on-write it already has for a hit that ends inside a block.
 
+A tail is compared token by token, and every row of every image has the same token.
+An end therefore also keeps which images its tail holds and where, and a request
+shares it only up to the first image that is not the same one in the same place. The
+hashed blocks before the tail have the images in their hashes.
+
 Nothing is pinned. A tail block counts as free as soon as its requests are gone; it
 only waits at the end of the eviction queue with the hashed blocks, and the pool says
 when it hands the block out again, which forgets every end that used it.
@@ -24,7 +29,9 @@ step returns that row in place of running the model.
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import dataclass
+from itertools import zip_longest
 from typing import Any
 
 from spark_ds41.runner.prompt_rows import MAX_ENDS, PromptRow
@@ -55,6 +62,10 @@ MIN_ROWS = 2
 ROW_PAIR = 2
 # A step's layer slice when it runs none of them.
 NO_LAYERS = (1 << 20, 1 << 20)
+# Where an image that is not there begins: past every position.
+NOWHERE = 1 << 62
+# An image's first position, the one past its last, and which image it is.
+Image = tuple[int, int, str]
 
 
 @dataclass(eq=False, slots=True)
@@ -65,6 +76,7 @@ class SavedEnd:
     key: Any
     base: int
     tokens: list[int]
+    images: tuple[Image, ...]
     low: int
     floor: int
     tails: dict[int, tuple[int, list[Any]]]
@@ -85,6 +97,23 @@ def _common_prefix(left: list[int], right: list[int]) -> int:
         if a != b:
             return index
     return min(len(left), len(right))
+
+
+def _images(request: Any, base: int) -> tuple[Image, ...]:
+    """``request``'s images with a row at ``base`` or later, in order."""
+    spans = (
+        (image.mm_position.offset, image.mm_position.length, image.identifier)
+        for image in request.mm_features or ()
+    )
+    return tuple((at, at + rows, name) for at, rows, name in spans if at + rows > base)
+
+
+def _first_other_image(left: tuple[Image, ...], right: tuple[Image, ...]) -> int:
+    """The first position where one side has an image that the other has not."""
+    for a, b in zip_longest(left, right, fillvalue=(NOWHERE, NOWHERE, "")):
+        if a != b:
+            return min(a[0], b[0])
+    return NOWHERE
 
 
 class SavedEnds:
@@ -153,7 +182,8 @@ class SavedEnds:
 
     def _key(self, request: Any, blocks: int) -> Any:
         """What a sequence's first ``blocks`` whole blocks are cached under. Without
-        one, what keeps two equal short prompts apart: a salt, an adapter, a model."""
+        one, what keeps two equal short prompts apart: a salt, an adapter, a model.
+        Images are not in it: ``find`` compares those of the tail."""
         if blocks == 0:
             return generate_block_hash_extra_keys(request, 0, 0, 0)[0]
         index = blocks * self.unit // self.pool.hash_block_size - 1
@@ -198,8 +228,9 @@ class SavedEnds:
             return None
         base = blocks * self.unit
         tokens = list(request.all_token_ids[base:end])
+        images = _images(request, base)
         for known in self._by_key.get((blocks, key), ()):
-            if known.tokens == tokens:
+            if known.tokens == tokens and known.images == images:
                 # The request came from this end, or computed the same one again.
                 self._ends.move_to_end(id(known))
                 return known
@@ -219,7 +250,9 @@ class SavedEnds:
             )
             held = manager.req_to_blocks[request_id][first : _ceil_div(end, size)]
             tails[gid] = (first, list(held))
-        saved = SavedEnd((blocks, key), base, tokens, low, floor, tails, request_id)
+        saved = SavedEnd(
+            (blocks, key), base, tokens, images, low, floor, tails, request_id
+        )
         self._ends[id(saved)] = saved
         self._by_key.setdefault(saved.key, []).append(saved)
         for _, held in tails.values():
@@ -267,6 +300,90 @@ class SavedEnds:
         for saved in tuple(self._by_block.get(block.block_id, ())):
             self.forget(saved)
 
+    def forget_request_blocks(
+        self, request: Any, evicted_block_ids: Iterable[int] = ()
+    ) -> None:
+        """Forget every saved end that ``request`` owned, touched, or shares a
+        prefix with, and drop any prompt-row slot staged for ``request``."""
+        request_id = request.request_id
+        self._past_prompt.discard(request_id)
+        self._whole.pop(request_id, None)
+        self._release_slot(request_id)
+
+        doomed: dict[int, SavedEnd] = {
+            id(saved): saved
+            for saved in self._ends.values()
+            if saved.owner == request_id
+        }
+        for block_id in evicted_block_ids:
+            for saved in self._by_block.get(block_id, ()):
+                doomed[id(saved)] = saved
+
+        max_blocks = getattr(request, "num_tokens", 0) // self.unit
+        for blocks in range(max_blocks, 0, -1):
+            key = self._key(request, blocks)
+            if key is None:
+                continue
+            for saved in self._by_key.get((blocks, key), ()):
+                doomed[id(saved)] = saved
+
+        zero_key = self._key(request, 0)
+        zero_ends = self._by_key.get((0, zero_key))
+        if zero_ends:
+            all_tokens = getattr(request, "all_token_ids", ())
+            req_len = len(all_tokens)
+            req_images = _images(request, 0)
+            tokens: list[int] = []
+            for saved in zero_ends:
+                if len(tokens) < len(saved.tokens):
+                    tokens = list(all_tokens[: len(saved.tokens)])
+                shared = min(
+                    _common_prefix(tokens, saved.tokens),
+                    _first_other_image(req_images, saved.images),
+                )
+                need = max(saved.low, 1)
+                if req_len >= MIN_ROWS:
+                    need = min(need, req_len)
+                if shared >= need:
+                    doomed[id(saved)] = saved
+
+        if not doomed:
+            return
+        # Any sibling end sharing a physical tail page with a doomed end holds
+        # the same prefix rows (and if that page was later filled and hashed,
+        # any longer end anchored on its hash is now unreachable too).
+        pending_ends = list(doomed.values())
+        seen_blocks: set[int] = set()
+        while pending_ends:
+            cur = pending_ends.pop()
+            for _, held in cur.tails.values():
+                for blk in held:
+                    if getattr(blk, "is_null", True) or blk.block_id in seen_blocks:
+                        continue
+                    seen_blocks.add(blk.block_id)
+                    bhash = getattr(blk, "block_hash", None)
+                    bhash_tokens = getattr(blk, "block_hash_num_tokens", None)
+                    self.pool._maybe_evict_cached_block(blk)
+                    if bhash is not None and bhash_tokens:
+                        anchor = (int(bhash_tokens) // self.unit, bytes(bhash)[:-4])
+                        for anchored in self._by_key.get(anchor, ()):
+                            if id(anchored) not in doomed:
+                                doomed[id(anchored)] = anchored
+                                pending_ends.append(anchored)
+                    for other in self._by_block.get(blk.block_id, ()):
+                        if id(other) not in doomed:
+                            doomed[id(other)] = other
+                            pending_ends.append(other)
+        for saved in doomed.values():
+            self.forget(saved)
+        if self._whole:
+            for other_id in [
+                other_id
+                for other_id, (saved, _) in self._whole.items()
+                if id(saved) in doomed
+            ]:
+                self._whole.pop(other_id, None)
+
     # -- finding --------------------------------------------------------------
 
     def find(self, request: Any, bound: int | None = None) -> tuple | None:
@@ -280,16 +397,23 @@ class SavedEnds:
             return None
         rebuilt_from = self.replay_floor(request)
         for blocks in range(cap // self.unit, -1, -1):
+            known = self._by_key.get((blocks, self._key(request, blocks)))
+            if known is None:
+                continue
             best = None
             tokens: list[int] = []
-            for saved in self._by_key.get((blocks, self._key(request, blocks)), ()):
+            images = _images(request, blocks * self.unit)
+            for saved in known:
                 if len(tokens) < len(saved.tokens):
                     tokens = list(
                         request.all_token_ids[
                             saved.base : saved.base + len(saved.tokens)
                         ]
                     )
-                shared = saved.base + _common_prefix(tokens, saved.tokens)
+                shared = min(
+                    saved.base + _common_prefix(tokens, saved.tokens),
+                    _first_other_image(images, saved.images),
+                )
                 start = min(shared, cap)
                 if start > rebuilt_from and saved.floor > rebuilt_from:
                     # The donor's decoder rows began later than this request's would.

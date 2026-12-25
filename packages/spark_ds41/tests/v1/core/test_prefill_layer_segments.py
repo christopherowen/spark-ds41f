@@ -772,3 +772,79 @@ def test_encoder_only_coalesces_one_layer_trailing_tail(monkeypatch, tmp_path):
     )
     assert is_enc_39 is False
     assert segs_39 == ((0, 14), (14, 40))
+
+
+_PAUSES = (2, 5, 8, 11, 14, 17, 20)
+
+
+@pytest.mark.parametrize(
+    "waiting, pieces",
+    [
+        # Up to two step budgets (2 x 1024 tokens) behind the chunk: every pause.
+        ([], _PAUSES),
+        ([2000], _PAUSES),
+        # Over two, every second one; over four, every fourth.
+        ([2000, 2000], (5, 11, 17)),
+        ([2000, 2000, 2000], (11,)),
+        ([64] * 40, (5, 11, 17)),
+    ],
+)
+def test_a_prompt_backlog_thins_out_the_pauses(
+    monkeypatch, tmp_path, waiting, pieces
+):
+    utils, scheduler = _make_scheduler(
+        monkeypatch,
+        tmp_path,
+        seg_cfg=_FakeSegConfig(boundaries=_PAUSES, max_interleave_steps=1),
+        ced_model=True,
+    )
+    req = _make_req(utils, "long", 2000, token_offset=50)
+    # Its own tokens are not behind it.
+    scheduler.add_request(req)
+    for i, tokens in enumerate(waiting):
+        scheduler.add_request(
+            _make_req(utils, f"w{i}", tokens, token_offset=5000 + 500 * i)
+        )
+
+    def segments(*points):
+        return tuple(zip(points, points[1:]))
+
+    _, encoder = scheduler._compute_prefill_segments(req, 0, THRESHOLD)
+    _, final = scheduler._compute_prefill_segments(req, THRESHOLD, 2000 - THRESHOLD)
+    # The encoder's last pause, one layer before its end, is dropped when it is kept.
+    assert encoder == segments(0, *(p for p in pieces if p < 20), 21)
+    assert final == segments(0, *pieces, 40)
+
+
+def test_cached_prompts_are_no_backlog(monkeypatch, tmp_path):
+    utils, scheduler = _make_scheduler(
+        monkeypatch,
+        tmp_path,
+        seg_cfg=_FakeSegConfig(boundaries=_PAUSES),
+        ced_model=True,
+    )
+    req = _make_req(utils, "long", 2000, token_offset=50)
+    for i in range(4):
+        scheduler.add_request(
+            _make_req(utils, f"w{i}", 2000, token_offset=5000 + 500 * i)
+        )
+    assert scheduler._spark_prefill_pause_stride(req) == 4
+    monkeypatch.setattr(
+        scheduler, "_spark_waiting_computed_tokens", lambda other: 1984
+    )
+    assert scheduler._spark_prefill_pause_stride(req) == 1
+
+
+@pytest.mark.parametrize("boundaries, kept", [((20,), (20,)), ((2, 8, 14), (8,))])
+def test_a_backlog_always_leaves_a_pause(monkeypatch, tmp_path, boundaries, kept):
+    utils, scheduler = _make_scheduler(
+        monkeypatch,
+        tmp_path,
+        seg_cfg=_FakeSegConfig(boundaries=boundaries),
+        ced_model=True,
+    )
+    req = _make_req(utils, "long", 2000, token_offset=50)
+    monkeypatch.setattr(scheduler, "_spark_prefill_pause_stride", lambda r: 4)
+    _, final = scheduler._compute_prefill_segments(req, THRESHOLD, 2000 - THRESHOLD)
+    points = (0, *kept, 40)
+    assert final == tuple(zip(points, points[1:]))

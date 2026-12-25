@@ -3,8 +3,8 @@
 
 ``Engine`` stands in for the scheduler and the worker: steps overlap by one, drafts
 are accepted and rejected, finished requests' blocks wait for the step in flight.
-Every page row records the token history it was written from, and every row a step
-reads is compared with the reading request's own history. A block that was handed
+Every page row records the history it was written from, tokens and images, and every
+row a step reads is compared with the reading request's own history. A block that was handed
 out too early, copied too late or labelled with the wrong end shows up as a row with
 another history. A step that runs no model pass must find every row of its prompt in
 its blocks, and the last one in the workers' slot.
@@ -40,6 +40,8 @@ DENSE, INDEX, ENCODER, DECODER, DRAFT, CARRY = range(6)
 SIZES = (BLOCK, BLOCK, HALF, HALF, HALF, RING)
 CHUNK = 512
 DRAFTS = 5
+# The token of every row of every image.
+IMAGE = 129264
 
 init_none_hash(sha256)
 HASHER = get_request_block_hasher(HALF, sha256)
@@ -96,11 +98,29 @@ class NS:
         self.__dict__.update(values)
 
 
-def history(tokens):
-    """One value a position that stands for every token up to it."""
+def place(tokens, *images):
+    """``tokens`` with images over some of them, and what vLLM's processor says of
+    those: ``images`` are a name, a position and a number of rows each."""
+    tokens = list(tokens)
+    for _, offset, rows in images:
+        assert offset + rows <= len(tokens)
+        tokens[offset : offset + rows] = [IMAGE] * rows
+    return tokens, [
+        NS(identifier=name, mm_position=NS(offset=offset, length=rows))
+        for name, offset, rows in images
+    ]
+
+
+def history(tokens, images=()):
+    """One value a position that stands for every token and image row up to it."""
+    seen = {}
+    for image in images or ():
+        first = image.mm_position.offset
+        for row in range(image.mm_position.length):
+            seen[first + row] = (image.identifier, row)
     out, state = [], 0
-    for token in tokens:
-        state = hash((state, token))
+    for position, token in enumerate(tokens):
+        state = hash((state, token, seen.get(position)))
         out.append(state)
     return out
 
@@ -139,7 +159,7 @@ class Engine:
         )
         self.live[request.request_id] = NS(
             request=request, stream=list(prompt) + list(answer),
-            history=history(list(prompt) + list(answer)), end=status,
+            history=history(list(prompt) + list(answer), images), end=status,
             computed=None, floor=0,
         )
         return request
@@ -510,6 +530,47 @@ def test_a_failed_request_leaves_no_end():
     assert not engine.ends._ends
 
 
+def test_forgetting_a_faulted_requests_blocks_drops_donor_ends_and_keeps_others():
+    for length, answer_len in ((120, 20), (120, 200), (700, 20)):
+        engine = Engine()
+        bad_prompt = words(length, 10)
+        bad_answer = words(answer_len, 1)
+        good_prompt = words(length, 99)
+        good_answer = words(answer_len, 2)
+        engine.run(engine.request(bad_prompt, bad_answer))
+        engine.run(engine.request(good_prompt, good_answer))
+        assert len(engine.ends._ends) == 4
+
+        retry = engine.request(bad_prompt + words(12, 3), words(8, 4))
+        evicted_ids: set[int] = set()
+        for gid, mgr in enumerate(engine.manager.coordinator.single_type_managers):
+            pool = getattr(mgr, "block_pool", None)
+            if pool is None:
+                continue
+            for bhash in retry.block_hashes:
+                key = bhash + gid.to_bytes(4, "big", signed=False)
+                while (blk := pool.cached_block_hash_to_block.get_one_block(key)) is not None:
+                    evicted_ids.add(blk.block_id)
+                    pool._maybe_evict_cached_block(blk)
+        engine.ends.forget_request_blocks(retry, evicted_ids)
+
+        assert len(engine.ends._ends) == 2
+        assert engine.manager.get_num_cached_tokens(engine.request(bad_prompt)) == 0
+        assert (
+            engine.manager.get_num_cached_tokens(
+                engine.request(bad_prompt + bad_answer)
+            )
+            == 0
+        )
+        assert engine.manager.get_num_cached_tokens(engine.request(good_prompt)) > 0
+        assert (
+            engine.manager.get_num_cached_tokens(
+                engine.request(good_prompt + good_answer)
+            )
+            > 0
+        )
+
+
 def test_a_longer_hit_in_another_tier_drops_the_tail():
     engine, prompt = Engine(), words(1000)
     engine.run(engine.request(prompt))
@@ -524,48 +585,163 @@ def test_a_longer_hit_in_another_tier_drops_the_tail():
     assert engine.manager.truncate_computed_blocks(blocks, 768).blocks[DECODER] == []
 
 
-def test_requests_that_must_not_share_do_not():
+def test_a_preempted_request_does_not_continue_from_an_end():
     engine, prompt = Engine(), words(700)
-    image = NS(identifier="cat", mm_position=NS(offset=600, length=40))
-    engine.run(engine.request(prompt, images=[image]))
-    assert not engine.ends._ends
     engine.run(engine.request(prompt))
-    pictured = engine.request(prompt, images=[image])
-    assert engine.manager.get_computed_blocks(pictured)[1] % BLOCK == 0
     request = engine.request(prompt)
     request.num_preemptions = 1
     assert engine.manager.get_computed_blocks(request)[1] % BLOCK == 0
 
 
+# Where an image lies in a prompt: its position, its rows, the prompt's length.
+LAYOUTS = (
+    (4, 60, 100),  # a prompt with no whole block
+    (0, 100, 100),  # nothing but the image
+    (600, 40, 700),  # in the tail
+    (500, 40, 700),  # across the tail's first row
+    (690, 10, 700),  # the prompt's last row is the image's
+    (100, 40, 700),  # in a whole block
+    (900, 40, 1025),
+    (90, 1900, 2001),  # over several whole blocks
+)
+
+
+def test_two_images_never_share_an_answer():
+    for offset, rows, length in LAYOUTS:
+        engine, text = Engine(), words(length)
+        cat = place(text, ("cat", offset, rows))
+        dog = place(text, ("dog", offset, rows))
+        assert cat[0] == dog[0]
+        engine.run(engine.request(cat[0], images=cat[1]))
+        # Same tokens. Nothing from the image on may come from the other prompt, and
+        # the engine compares every row that is read.
+        for other in (dog, (cat[0], None), place(text)):
+            (start,) = engine.run(engine.request(other[0], images=other[1]))
+            assert start <= offset, (offset, rows, length)
+            assert not engine.skipped
+        # Every prompt goes on from its own end, with its own last row.
+        for own in (dog, cat, (cat[0], None), place(text)):
+            repeat = engine.request(own[0], images=own[1])
+            assert engine.run(repeat) == [max((length - 2) // 2 * 2, (length - 1) // BLOCK * BLOCK)]
+            begins_block = length % HALF in (1, 2, 3)
+            assert engine.skipped == ([] if begins_block else [repeat.request_id])
+            engine.skipped.clear()
+
+
+def test_an_image_counts_where_it_is():
+    """The same images in another order or with another split, on the same tokens."""
+    for length in (100, 700):
+        text, first = words(length), length - 80
+        for others in (
+            (("dog", first, 30), ("cat", first + 30, 30)),
+            (("cat", first, 30), ("cat", first + 30, 30)),
+            (("cat", first, 20), ("dog", first + 20, 40)),
+            (("cat", first, 30), ("dog", first + 30, 29)),
+            (("cat", first, 30),),
+        ):
+            engine = Engine()
+            tokens, images = place(text, ("cat", first, 30), ("dog", first + 30, 30))
+            engine.run(engine.request(tokens, images=images))
+            _, moved = place(text, *others)
+            (start,) = engine.run(engine.request(tokens, images=moved))
+            assert start <= first + 30 and not engine.skipped
+            engine.run(engine.request(tokens, images=images))
+            assert len(engine.skipped) == 1
+
+
+def test_a_chat_goes_on_after_an_image():
+    for offset, rows, length in LAYOUTS:
+        engine, answer = Engine(), words(90, 2)
+        prompt, images = place(words(length), ("cat", offset, rows))
+        engine.run(engine.request(prompt, answer, images=images))
+        end = (length + len(answer) - 1) // 2 * 2
+        # The next turn, in words and with another image.
+        turn = prompt + answer + words(80, 3)
+        assert engine.run(engine.request(turn, images=images)) == [end]
+        turn, more = place(turn, ("dog", length + len(answer) + 10, 40))
+        assert engine.run(engine.request(turn, images=images + more)) == [end]
+        # The same turn after another first image.
+        _, other = place(prompt, ("bird", offset, rows))
+        (start,) = engine.run(engine.request(turn, images=other + more))
+        assert start <= offset
+
+
+def test_whole_blocks_bring_an_image_prompts_decoder_rows():
+    """The ends are gone, so what is left is the decoder's own whole blocks. Without
+    those a request goes back to before its last ``REPLAY`` rows, to 768 here."""
+    text = words(1100)
+    cat, dog = (place(text, (name, 900, 40)) for name in ("cat", "dog"))
+    engine = Engine()
+    engine.run(engine.request(cat[0], images=cat[1]))
+    for (tokens, images), expected in ((cat, 1024), (dog, 768)):
+        for saved in tuple(engine.ends._ends.values()):
+            engine.ends.forget(saved)
+        assert engine.run(engine.request(tokens, images=images)) == [expected]
+
+
 def test_random_conversations_read_only_their_own_history():
-    better = skipped = 0
-    for seed in range(12):
+    """Texts, and chats with images that differ in nothing but which images they are."""
+    better = skipped = swapped = 0
+    for seed in range(16):
         source = random.Random(seed)
+        pictured = seed % 2 == 1
+
+        def fresh(count, number):
+            tokens, images = words(count, number), []
+            at = source.randrange(0, 40)
+            while pictured and at + 90 < count and len(images) < 4:
+                rows = source.choice((12, 40, 90))
+                images.append((source.choice(("cat", "dog")), at, rows))
+                at += rows + source.choice((0, 3, 200))
+            return place(tokens, *images)
+
+        def within(images, length):
+            return [
+                image for image in images
+                if image.mm_position.offset + image.mm_position.length <= length
+            ]
+
         engine = Engine(num_blocks=source.choice((70, 110, 200, 600)), seed=seed)
-        known = [words(source.randrange(3, 1300), seed * 100 + i) for i in range(3)]
-        asked: list[list[int]] = []
+        known = [fresh(source.randrange(3, 1300), seed * 100 + i) for i in range(3)]
+        asked: list[tuple] = []
         for turn in range(14):
             batch = []
             for _ in range(source.randrange(1, 4)):
-                prompt = list(source.choice(known))
-                kind = source.randrange(5)
+                prompt, images = source.choice(known)
+                prompt = list(prompt)
+                kind = source.randrange(6)
                 if kind == 1:
                     prompt = prompt[: max(3, len(prompt) - source.randrange(1, 7))]
-                elif kind >= 2:
+                elif 2 <= kind <= 4:
                     prompt = prompt[: len(prompt) - source.choice((0, 0, 1, 2, 3))]
+                elif kind == 5 and images:
+                    # One of its images is another one.
+                    images = list(images)
+                    index = source.randrange(len(images))
+                    images[index] = NS(
+                        identifier=source.choice(("cat", "dog", "bird")),
+                        mm_position=images[index].mm_position,
+                    )
+                    swapped += 1
+                images = within(images, len(prompt))
                 if kind in (1, 2, 3):
                     added = source.choice((1, 2, 30, 127, 128, 129, 500))
-                    prompt += words(added, source.randrange(10**6))
+                    more, new = fresh(added, source.randrange(10**6))
+                    for image in new:
+                        image.mm_position.offset += len(prompt)
+                    prompt, images = prompt + more, images + new
                 prompt = prompt[:2200]
+                images = within(images, len(prompt))
                 answer = words(source.randrange(1, 90), source.randrange(10**6))
-                known.append(prompt + answer)
-                batch.append(engine.request(prompt, answer))
-            for request, start in zip(batch, engine.run(*batch)):
+                known.append((prompt + answer, images))
+                asked.append((prompt, images))
+                batch.append(engine.request(prompt, answer, images=images))
+            for start in engine.run(*batch):
                 better += start % BLOCK != 0
             # One of them again, or an earlier one, with the engine to itself.
-            asked += [list(r.prompt_token_ids) for r in batch]
-            engine.run(engine.request(source.choice(asked[-6:]), words(9, turn)))
+            prompt, images = source.choice(asked[-6:])
+            engine.run(engine.request(prompt, words(9, turn), images=images))
         skipped += len(engine.skipped)
         assert engine.pool.get_num_free_blocks() == engine.pool.num_gpu_blocks - 1
         assert all(b.ref_cnt == 0 for b in engine.pool.blocks if not b.is_null)
-    assert better > 80 and skipped > 50, (better, skipped)
+    assert better > 100 and skipped > 60 and swapped > 15, (better, skipped, swapped)

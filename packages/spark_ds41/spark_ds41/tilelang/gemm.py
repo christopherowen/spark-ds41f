@@ -3288,8 +3288,9 @@ DECODE_FP8_CONFIGS: dict[tuple[int, ...], dict[int, dict]] = {
         48: dict(block_N=32, block_K=256, num_stages=4, threads=128),
         64: dict(block_N=32, block_K=256, num_stages=4, threads=128),
     },
-    # TP4 shared expert: gate/up and down. Keep M=32 at block_K=256 (~49.5 KiB SMEM)
-    # so it co-resides on SMs alongside 2-stage decode_w13_1bit_m1 (41.0 KiB SMEM).
+    # TP4 shared expert: gate/up and down. M=32 stays at block_K=256 (~49.5 KiB SMEM),
+    # chosen to share SMs with the 2-stage decode_w13_1bit_m1, which now runs only at
+    # one row.
     (1152, 5120): {
         16: dict(block_N=32, block_K=256, num_stages=3),
         32: dict(block_N=32, block_K=256, num_stages=3),
@@ -3631,9 +3632,12 @@ def decode_tile_rows(rows: int, wide: dict[int, int] | None = None) -> int:
 
 def two_step_tile_rows(rows: int, wide: dict[int, int] | None = None) -> int:
     """``decode_tile_rows`` for a two-step all-reduce, whose rows stay on decode tiles
-    past the one-step bound: 129 to 192 rows take two of a wide layer's 96-row tiles."""
-    if rows > 128 and 96 in (wide or {}).values():
-        return 96
+    past the one-step bound: pick the shortest wide tile that takes no more row tiles
+    than the widest (two 96-row tiles for 129..192 rows, three 128-row tiles at 384)."""
+    if rows > 128 and wide:
+        tiles = sorted(set(wide.values()))
+        least = min(-(-rows // tile) for tile in tiles)
+        return next(tile for tile in tiles if -(-rows // tile) == least)
     return decode_tile_rows(rows, wide)
 
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import functools
 import json
+import time
 
 import pytest
 
@@ -355,3 +356,30 @@ def test_chunk_limited_long_waiting_request_not_skipped_on_force_start(
     assert out.num_scheduled_tokens.get("long-chunked") == 256
     assert out.prefill_layer_segment is None
     assert "decode-0" not in out.num_scheduled_tokens
+
+
+def test_a_short_prompt_behind_many_long_ones_goes_first(monkeypatch, tmp_path):
+    """A short prompt is found, ordered first and admitted from as far back as 64
+    waiting requests; the queue was searched 16 deep, half the seats of a cluster."""
+    seg_cfg = _FakeSegConfig(min_tokens=512, max_interleave_steps=4)
+    utils, scheduler = _make_scheduler(
+        monkeypatch, tmp_path, seg_cfg=seg_cfg, max_num_seqs=32
+    )
+    decode_req = _make_req(utils, "decode-0", 64, token_offset=1)
+    decode_req.max_tokens = 64
+    scheduler.add_request(decode_req)
+    _complete_step(scheduler, scheduler.schedule())
+
+    for i in range(40):
+        scheduler.add_request(
+            _make_req(utils, f"long-{i}", 5000, token_offset=500 + 100 * i)
+        )
+    assert not scheduler._spark_has_waiting_short_for_segments()
+    assert not scheduler._short_prefill_waiting(time.monotonic())
+    scheduler.add_request(_make_req(utils, "short", 64, token_offset=9000))
+    assert scheduler._spark_has_waiting_short_for_segments()
+    assert scheduler._short_prefill_waiting(time.monotonic())
+
+    out = scheduler.schedule()
+    assert "short" in out.num_scheduled_tokens
+    assert not any(rid.startswith("long") for rid in out.num_scheduled_tokens)

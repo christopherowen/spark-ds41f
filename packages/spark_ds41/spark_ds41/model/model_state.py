@@ -1205,7 +1205,7 @@ class DeepseekV41ModelState(DefaultModelState):
         return _prefetch
 
     _STEERED_SECONDARY_TOKENS = frozenset(
-        (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 160, 192)
+        (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 160, 192, 256, 320, 384)
     )
 
     def _has_local_steering(self) -> bool:

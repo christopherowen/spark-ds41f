@@ -12,7 +12,15 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from spark_ds41.scheduler.draft_depth import (
+    MAX_LONG_REQUESTS,
+    DraftDepth,
+    decode_rows,
+)
+
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from vllm.v1.core.sched.output import SchedulerOutput
     from vllm.v1.metrics.stats import SinkStats
     from vllm.v1.outputs import LogprobsLists
@@ -55,6 +63,9 @@ def concat_logprobs(first: "LogprobsLists", second: "LogprobsLists") -> "Logprob
 
 
 class SparkSchedulerMixin:
+    # The rule for the drafter's depth, where it has more than one (Scheduler.__init__).
+    _draft_depth: DraftDepth | None = None
+
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         orig_update = cls.__dict__.get("update_from_output")
@@ -73,6 +84,7 @@ class SparkSchedulerMixin:
                 self._observe_runaway_copy_drafts(
                     scheduler_output, model_runner_output
                 )
+                self._observe_draft_depth(scheduler_output, model_runner_output)
                 return orig_update(self, scheduler_output, model_runner_output)
 
             _wrapped_update_from_output._spark_corrupt_wrapped = True  # type: ignore[attr-defined]
@@ -129,6 +141,11 @@ class SparkSchedulerMixin:
     _PREFILL_SEGMENT_SHORT_DEFER_MULTIPLIER: int = 2
     # Steps other requests get between two pieces of a paused prefill.
     _PREFILL_INTERLEAVE_STEPS: int = 1
+    # Waiting requests a step looks at: at least 64, and two full sets of seats.
+    _WAITING_SCAN: int = 64
+    # With more prompt tokens than this many step budgets waiting behind it, a chunk
+    # keeps every second of its pauses; with twice as many, every fourth.
+    _PREFILL_BACKLOG_BUDGETS: int = 2
     _prefill_segments_cfg: Any = None
     _paused_prefill: _PausedPrefill | None = None
     _prefill_segment_defer_steps: int = 0
@@ -278,11 +295,70 @@ class SparkSchedulerMixin:
         )
         if not boundaries:
             return is_encoder_only, ()
+        stride = self._spark_prefill_pause_stride(request)
+        if stride > 1:
+            # Pieces of even size, and never fewer than one pause.
+            boundaries = (
+                boundaries[stride - 1 :: stride]
+                or boundaries[len(boundaries) // 2 :][:1]
+            )
         points = [0, *boundaries, final_end]
         segments = tuple(
             (points[i], points[i + 1]) for i in range(len(points) - 1)
         )
         return is_encoder_only, segments
+
+    def _spark_waiting_scan(self) -> int:
+        return max(
+            self._WAITING_SCAN,
+            2 * int(getattr(self, "max_num_running_reqs", 0) or 0),
+        )
+
+    def _spark_waiting_to_prefill(
+        self, scan: int | None = None
+    ) -> Iterator[Request]:
+        """Those of the first ``scan`` waiting requests that could be admitted now:
+        not blocked on a transfer or a grammar, say, or on output still to be dropped."""
+        from vllm.v1.request import RequestStatus
+
+        if scan is None:
+            scan = self._spark_waiting_scan()
+
+        queues = itertools.chain(
+            getattr(self, "kv_holding_waiting", ()),
+            getattr(self, "skipped_waiting", ()),
+            self.waiting,
+        )
+        for req in itertools.islice(queues, scan):
+            if req.status not in (RequestStatus.WAITING, RequestStatus.PREEMPTED):
+                continue
+            if getattr(req, "num_stale_output_tokens", 0) and not getattr(
+                req, "drop_stale_output", False
+            ):
+                continue
+            yield req
+
+    def _spark_prefill_pause_stride(self, request: "Request") -> int:
+        """Which of a chunk's configured pauses ``request`` keeps: every one, every
+        second or every fourth, by the prompt tokens waiting behind it.
+
+        Each pause gives the decodes a step and holds up every prompt in the queue.
+        Beside a short queue that is what keeps the streams smooth. Beside a long one,
+        seven pauses a chunk cost the queue more time than they give the streams.
+        """
+        limit = self._PREFILL_BACKLOG_BUDGETS * int(
+            self.scheduler_config.max_num_batched_tokens
+        )
+        backlog = 0
+        for other in self._spark_waiting_to_prefill():
+            if other.request_id == request.request_id:
+                continue
+            backlog += max(
+                0, other.num_tokens - self._spark_waiting_computed_tokens(other)
+            )
+            if backlog > 2 * limit:
+                return 4
+        return 2 if backlog > limit else 1
 
     def _spark_waiting_computed_tokens(self, req: Request) -> int:
         """The prompt tokens a waiting request will not prefill: those it has
@@ -322,8 +398,6 @@ class SparkSchedulerMixin:
     def _spark_has_runnable_non_paused(self, paused: _PausedPrefill) -> bool:
         """Whether a decode or short (``< min_tokens``) prefill can run while
         ``paused`` stays parked on GPU."""
-        from vllm.v1.request import RequestStatus
-
         cfg = self._prefill_segments_cfg
         min_tokens = int(getattr(cfg, "min_tokens", 0) or 0)
         for req in self.running:
@@ -351,31 +425,14 @@ class SparkSchedulerMixin:
         if not unpaused or num_active >= max_active:
             return False
 
-        checked = 0
-        queues = (
-            getattr(self, "kv_holding_waiting", ()),
-            getattr(self, "skipped_waiting", ()),
-            self.waiting,
+        return self._spark_has_queued_short_prefill(min_tokens)
+
+    def _spark_has_queued_short_prefill(self, min_tokens: int) -> bool:
+        """Whether a waiting request has fewer than ``min_tokens`` left to prefill."""
+        return any(
+            0 < req.num_tokens - self._spark_waiting_computed_tokens(req) < min_tokens
+            for req in self._spark_waiting_to_prefill()
         )
-        for queue in queues:
-            for req in queue:
-                if checked >= 16:
-                    return False
-                checked += 1
-                if req.status not in (
-                    RequestStatus.WAITING,
-                    RequestStatus.PREEMPTED,
-                ):
-                    continue
-                if getattr(req, "num_stale_output_tokens", 0) and not getattr(
-                    req, "drop_stale_output", False
-                ):
-                    continue
-                computed = self._spark_waiting_computed_tokens(req)
-                remaining = req.num_tokens - computed
-                if 0 < remaining < min_tokens:
-                    return True
-        return False
 
     def _spark_prefill_segment_min_tokens(self) -> int:
         return int(
@@ -384,37 +441,16 @@ class SparkSchedulerMixin:
         )
 
     def _spark_has_queued_long_prefill(
-        self, min_tokens: int, scan: int = 64
+        self, min_tokens: int, scan: int | None = None
     ) -> bool:
         """Whether any waiting/preempted request in the first ``scan`` entries
         still needs ``>= min_tokens`` prefill tokens."""
-        from vllm.v1.request import RequestStatus
-
-        checked = 0
-        for queue in (
-            getattr(self, "kv_holding_waiting", ()),
-            getattr(self, "skipped_waiting", ()),
-            self.waiting,
-        ):
-            for req in queue:
-                if checked >= scan:
-                    return False
-                checked += 1
-                if req.status not in (
-                    RequestStatus.WAITING,
-                    RequestStatus.PREEMPTED,
-                ):
-                    continue
-                if getattr(req, "num_stale_output_tokens", 0) and not getattr(
-                    req, "drop_stale_output", False
-                ):
-                    continue
-                if req.num_tokens < min_tokens:
-                    continue
-                computed = self._spark_waiting_computed_tokens(req)
-                if req.num_tokens - computed >= min_tokens:
-                    return True
-        return False
+        return any(
+            # A prompt this short needs no cache lookup.
+            req.num_tokens >= min_tokens
+            and req.num_tokens - self._spark_waiting_computed_tokens(req) >= min_tokens
+            for req in self._spark_waiting_to_prefill(scan)
+        )
 
     def _spark_has_long_prefill_candidate(self) -> bool:
         """Whether a running or waiting request has a long prefill chunk
@@ -497,8 +533,6 @@ class SparkSchedulerMixin:
         """Whether a waiting request is strictly shorter than ``min_tokens``
         (a genuinely short prompt that should run ahead of starting a new
         layer-segmented long prefill)."""
-        from vllm.v1.request import RequestStatus
-
         cfg = self._prefill_segments_cfg
         min_tokens = int(getattr(cfg, "min_tokens", 0) or 0)
         unpaused = getattr(self._pause_state, "name", "UNPAUSED") == "UNPAUSED"
@@ -508,29 +542,7 @@ class SparkSchedulerMixin:
         )
         if not unpaused or num_active >= max_active:
             return False
-        checked = 0
-        for queue in (
-            getattr(self, "kv_holding_waiting", ()),
-            getattr(self, "skipped_waiting", ()),
-            self.waiting,
-        ):
-            for req in queue:
-                if checked >= 16:
-                    return False
-                checked += 1
-                if req.status not in (
-                    RequestStatus.WAITING,
-                    RequestStatus.PREEMPTED,
-                ):
-                    continue
-                if getattr(req, "num_stale_output_tokens", 0) and not getattr(
-                    req, "drop_stale_output", False
-                ):
-                    continue
-                computed = self._spark_waiting_computed_tokens(req)
-                if 0 < req.num_tokens - computed < min_tokens:
-                    return True
-        return False
+        return self._spark_has_queued_short_prefill(min_tokens)
 
     def _spark_should_force_start_prefill_segment(self, seg_mode: str) -> bool:
         if seg_mode != "normal":
@@ -774,6 +786,8 @@ class SparkSchedulerMixin:
         num_spec_tokens_to_schedule = self.num_spec_tokens
         if self.dynamic_sd_lookup is not None:
             num_spec_tokens_to_schedule = self.dynamic_sd_lookup[1]
+        elif self._draft_depth is not None:
+            num_spec_tokens_to_schedule = self._draft_depth.choose(num_scheduled_tokens)
 
         drafts_needed = is_final and (
             not self.can_skip_drafts
@@ -1110,12 +1124,15 @@ class SparkSchedulerMixin:
     def _short_prefill_waiting(
         self,
         now: float,
-        scan: int = 16,
+        scan: int | None = None,
         num_runnable_decodes: int = 0,
     ) -> bool:
         """Whether one of the first ``scan`` waiting requests can be admitted and is
         short beside the prompt being prefilled (after its prefix-cache hit)."""
         from vllm.v1.request import RequestStatus
+
+        if scan is None:
+            scan = self._spark_waiting_scan()
 
         checked = 0
         queues = (
@@ -1260,7 +1277,7 @@ class SparkSchedulerMixin:
             < self.max_num_running_reqs
         )
         if admission_open:
-            self._spark_order_waiting()
+            self._spark_order_waiting(scan=self._spark_waiting_scan())
         short_waiting = (
             admission_open
             and bool(self.waiting or getattr(self, "skipped_waiting", None))
@@ -1368,6 +1385,39 @@ class SparkSchedulerMixin:
                 self.finished_req_ids.add(request_id)
         if hasattr(self, "_runaway_guard"):
             self._runaway_guard.forget(request_id)
+        if self._draft_depth is not None:
+            self._draft_depth.forget(request_id)
+
+    def _observe_draft_depth(
+        self,
+        scheduler_output: "SchedulerOutput",
+        model_runner_output: Any,
+    ) -> None:
+        """Hand each request's accepted drafts to the draft-depth rule."""
+        depth = self._draft_depth
+        scheduled = getattr(scheduler_output, "scheduled_spec_decode_tokens", None)
+        sampled = getattr(model_runner_output, "sampled_token_ids", None)
+        if depth is None or not scheduled or not sampled:
+            return
+        draft_zero_ids = getattr(scheduler_output, "sink_draft_zero_req_ids", None) or ()
+        for req_id, generated in zip(model_runner_output.req_ids, sampled):
+            drafts = scheduled.get(req_id)
+            if not drafts or not generated:
+                continue
+            request = self.requests.get(req_id)
+            if (
+                request is None
+                or request.is_finished()
+                or request.num_stale_output_tokens > 0
+            ):
+                continue
+            draft_zero = req_id in draft_zero_ids
+            # A longer block than the drafter has was copied, and says nothing of it.
+            if 0 < len(drafts) - draft_zero <= depth.most:
+                depth.observe(
+                    req_id,
+                    len(generated) - self.num_sampled_tokens_per_step - draft_zero,
+                )
 
     def _observe_runaway_copy_drafts(
         self,
@@ -1470,18 +1520,39 @@ class SparkSchedulerMixin:
         guard.forget(request.request_id)
         return True
 
-    def _spark_compute_copy_rows_left(self) -> int:
-        if not getattr(self, "copy_drafts", False):
-            return 0
-        if any(getattr(r, "is_prefill_chunk", False) for r in self.running):
-            return 0
-        slots = min(
+    def _spark_batch_slots(self) -> int:
+        """The most requests the step can take."""
+        return min(
             self.max_num_running_reqs,
             len(self.running)
             + len(self.waiting)
             + len(getattr(self, "skipped_waiting", ())),
         )
-        uniform_rows = slots * (1 + self.num_spec_tokens)
+
+    def _spark_fit_draft_block(self, request: Any) -> None:
+        """Drop what a long block adds to a request whose batch has since outgrown it,
+        so the batch stays within ``decode_rows``."""
+        depth = self._draft_depth
+        assert depth is not None
+        if (
+            depth.offered(request.request_id) > depth.short
+            and self._spark_batch_slots() > MAX_LONG_REQUESTS
+        ):
+            depth.shorten(request.request_id)
+            sink = int(getattr(self, "sink_rejection", False))
+            del request.spec_token_ids[depth.short + sink :]
+
+    def _spark_compute_copy_rows_left(self) -> int:
+        if not getattr(self, "copy_drafts", False):
+            return 0
+        if any(getattr(r, "is_prefill_chunk", False) for r in self.running):
+            return 0
+        slots = self._spark_batch_slots()
+        uniform_rows = (
+            slots * (1 + self.num_spec_tokens)
+            if self._draft_depth is None
+            else decode_rows(slots, self.num_spec_tokens)
+        )
         return max(0, getattr(self, "max_decode_rows", uniform_rows) - uniform_rows)
 
     def _max_decode_new_tokens(self, request: Any) -> int | None:
@@ -1520,7 +1591,12 @@ class SparkSchedulerMixin:
 
     def _spark_widen_copy_placeholders(self, request: Any, rows_left: int) -> int:
         placeholders = request.spec_token_ids
-        base = self.num_spec_tokens + int(getattr(self, "sink_rejection", False))
+        drafts = (
+            self.num_spec_tokens
+            if self._draft_depth is None
+            else self._draft_depth.offered(request.request_id)
+        )
+        base = drafts + int(getattr(self, "sink_rejection", False))
         if (
             request.is_prefill_chunk
             or getattr(request, "force_thinking_end", False)
@@ -1528,12 +1604,17 @@ class SparkSchedulerMixin:
             or placeholders[-1] != -1
         ):
             return 0
+        # The drafter's whole block is what a request that copies nothing reports.
         alloc = getattr(request, "copy_draft_alloc", 0)
-        target = min(max(alloc, self.num_spec_tokens), self.num_verification_tokens)
+        target = (
+            min(alloc, self.num_verification_tokens)
+            if alloc > self.num_spec_tokens
+            else drafts
+        )
         max_new_tokens = self._max_decode_new_tokens(request)
         if max_new_tokens is not None:
             target = min(target, max(0, max_new_tokens - 1))
-        extra = max(0, min(target - self.num_spec_tokens, rows_left))
+        extra = max(0, min(target - drafts, rows_left))
         want = base + extra
         if len(placeholders) != want:
             request.spec_token_ids = [-1] * want
@@ -1626,6 +1707,60 @@ class SparkSchedulerMixin:
         request.sink_provisional_logprobs = None
         request.sink_draft_zero = False
 
+    def _evict_corrupted_request_caches(self, request: Request) -> None:
+        """Evict every prefix-cached GPU block, saved prompt end, and NVMe
+        offload slab associated with a numerically faulted request so retries
+        recompute from scratch instead of reusing corrupted KV state."""
+        evicted_block_ids: set[int] = set()
+        kv_mgr = getattr(self, "kv_cache_manager", None)
+        coord = getattr(kv_mgr, "coordinator", None)
+        if coord is not None:
+            from vllm.v1.core.kv_cache_utils import make_block_hash_with_group_id
+
+            req_hashes = tuple(getattr(request, "block_hashes", ()) or ())
+            for gid, single_mgr in enumerate(
+                getattr(coord, "single_type_managers", ()) or ()
+            ):
+                pool = getattr(single_mgr, "block_pool", None)
+                sealed = getattr(single_mgr, "_sealed", None)
+                retained = getattr(single_mgr, "_req_retained_blocks", None)
+                if isinstance(retained, dict):
+                    retained.pop(request.request_id, None)
+                req_blocks = (getattr(single_mgr, "req_to_blocks", None) or {}).get(
+                    request.request_id, ()
+                )
+                for blk in req_blocks:
+                    if getattr(blk, "is_null", True):
+                        continue
+                    evicted_block_ids.add(blk.block_id)
+                    if pool is not None:
+                        pool._maybe_evict_cached_block(blk)
+                    if isinstance(sealed, dict):
+                        sealed.pop(blk.block_id, None)
+                cache_map = getattr(pool, "cached_block_hash_to_block", None)
+                if pool is not None and req_hashes and cache_map is not None:
+                    for bhash in req_hashes:
+                        hkey = make_block_hash_with_group_id(bhash, gid)
+                        while (blk := cache_map.get_one_block(hkey)) is not None:
+                            evicted_block_ids.add(blk.block_id)
+                            if not pool._maybe_evict_cached_block(blk):
+                                break
+                            if isinstance(sealed, dict):
+                                sealed.pop(blk.block_id, None)
+
+        saved_ends = getattr(self, "_saved_ends", None)
+        if saved_ends is not None:
+            saved_ends.forget_request_blocks(request, evicted_block_ids)
+
+        connector = getattr(self, "connector", None)
+        # Evict any offloaded or in-flight NVMe slabs for this request's prefix.
+        if connector is not None:
+            from spark_ds41.kv_offload.connector import (
+                evict_request_from_offload_connector,
+            )
+
+            evict_request_from_offload_connector(connector, request)
+
     def _quarantine_corrupted_sink_outputs(
         self,
         scheduler_output: "SchedulerOutput",
@@ -1633,8 +1768,9 @@ class SparkSchedulerMixin:
     ) -> None:
         """Isolate any request whose active step rows reported
         ``SinkOutcome.CORRUPTED`` (NaN/Inf hidden states or runaway residual
-        overflow) so its tokens and KV blocks are never committed and only the
-        corrupted request terminates with ``FINISHED_ERROR``."""
+        overflow) so its tokens and KV blocks are never committed, its cached
+        prefix blocks and NVMe slabs are dropped, and only the corrupted
+        request terminates with ``FINISHED_ERROR``."""
         sink_events = getattr(model_runner_output, "sink_events", None)
         if not sink_events:
             return
@@ -1695,6 +1831,7 @@ class SparkSchedulerMixin:
             request.sink_prompt_logprobs = None
             request.sink_prompt_token_id_logprobs = None
             self._drop_sink_provisional(request)
+            self._evict_corrupted_request_caches(request)
             # Generate correlation data only for a live fault. Never embed a
             # caller-supplied request ID, a prompt or a token in the response.
             incident = uuid4().hex[:16]

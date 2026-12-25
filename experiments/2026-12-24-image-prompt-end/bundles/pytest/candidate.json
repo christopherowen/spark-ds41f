@@ -1,0 +1,38 @@
+{
+  "description": "Unit and KV-cache seam tests for cached image prompt ends (e3ca29c1434) inside r10g.",
+  "image": "spark-ds41f:exp-candidate-90-r10g",
+  "workdir": "spark_ds41",
+  "verdict": "exit",
+  "argv": [
+    "-m",
+    "pytest",
+    "-q",
+    "tests/v1/core/test_saved_ends.py",
+    "tests/v1/core/test_ced_prefix_restore.py",
+    "tests/v1/core/test_ced_prefix_window.py",
+    "tests/v1/core/test_kv_cache_ds41_seams.py",
+    "tests/v1/worker/test_prompt_rows.py"
+  ],
+  "mounts": [
+    [
+      "experiments/2026-12-24-image-prompt-end/overlay/spark_ds41/model/ced_cache.py",
+      "/usr/local/lib/python3.14/dist-packages/spark_ds41/model/ced_cache.py"
+    ],
+    [
+      "experiments/2026-12-24-image-prompt-end/overlay/spark_ds41/model/ced_cache.py",
+      "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/model/ced_cache.py"
+    ],
+    [
+      "experiments/2026-12-24-image-prompt-end/overlay/spark_ds41/model/saved_ends.py",
+      "/usr/local/lib/python3.14/dist-packages/spark_ds41/model/saved_ends.py"
+    ],
+    [
+      "experiments/2026-12-24-image-prompt-end/overlay/spark_ds41/model/saved_ends.py",
+      "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/model/saved_ends.py"
+    ],
+    [
+      "experiments/2026-12-24-image-prompt-end/overlay/tests/v1/core/test_saved_ends.py",
+      "/opt/spark-ds41f/candidate/spark_ds41/tests/v1/core/test_saved_ends.py"
+    ]
+  ]
+}

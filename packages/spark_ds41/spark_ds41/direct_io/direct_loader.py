@@ -42,6 +42,7 @@ import json
 import math
 import os
 import time
+import weakref
 from pathlib import Path
 
 import torch
@@ -77,6 +78,8 @@ _GPU_HUGEPAGE_BYTES = 1 << 21
 _HIGH_ORDER_SPONGE_TARGETS_64K = tuple(65536 << order for order in range(13, 5, -1))
 _HELD_SPONGE_STACK: list[list[torch.nn.Module]] = []
 _HELD_TAIL_MASK_STACK: list[list[torch.Tensor]] = []
+# Models whose ``_direct_buddy_sponge`` was kept after their weights loaded.
+_SPONGE_HOLDERS: weakref.WeakSet[torch.nn.Module] = weakref.WeakSet()
 _PREALLOCATED_CUDA_POOL_BYTES: int = 0
 _PREALLOCATED_CUDA_POOL_FRONT_CLEAN: bool = True
 _PREALLOCATED_CUDA_POOL_RANGE: tuple[int, int] = (0, 0)
@@ -590,6 +593,15 @@ def _is_expert_offload_active() -> bool:
         return GlobalExpertSlotPool.get_active_pool() is not None
     except Exception:  # noqa: BLE001
         return False
+
+
+def held_sponge_bytes() -> int:
+    """Memory in retained sponges, free again once the target and drafter are loaded."""
+    return sum(
+        chunk.numel() * chunk.element_size()
+        for model in _SPONGE_HOLDERS
+        for chunk in getattr(model, "_direct_buddy_sponge", None) or ()
+    )
 
 
 def release_held_buddy_sponges(device: torch.device | None = None) -> None:
@@ -1234,6 +1246,7 @@ def bind_weight_arena(
         if retain_sponge and sponge:
             model._direct_buddy_sponge = sponge
             model._direct_buddy_sponge_target_bsz = sponge_target_bsz
+            _SPONGE_HOLDERS.add(model)
             kept_sponge = True
     finally:
         cpu_snapshots.clear()

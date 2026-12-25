@@ -53,7 +53,8 @@ import torch
 
 from spark_ds41.tilelang import pdl
 
-DIRECT_ROCE_MAX_ROWS = 192
+# Most 5120-column BF16 rows in a 4 MiB one-shot slot (64 streams x 6 rows + copy drafts).
+DIRECT_ROCE_MAX_ROWS = 409
 # On 4-node ring4 topologies, 2-hop host-relayed waits use a 1-CTA waiter
 # kernel (leaving 47/48 SMs free for L2 prefetch and Sinkhorn during RDMA
 # flight) PDL-chained into the full 40-CTA fused consumer, so DirectRocePending

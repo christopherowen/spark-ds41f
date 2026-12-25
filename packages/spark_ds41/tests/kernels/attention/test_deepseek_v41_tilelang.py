@@ -1651,3 +1651,27 @@ def test_sparse_mla_bf16x2_dequant_exact_and_codegen():
     assert "__tl_cvt_fp4x2_to_bfloat162" in cu
     assert "tl::mul2" in cu
     assert "__tl_cvt_fp4x2_to_float2" not in cu
+
+
+def test_tilelang_templates_are_fixed_once_and_whole(tmp_path):
+    from spark_ds41.tilelang import sparse_mla
+
+    fp4, fp8 = tmp_path / "cuda_fp4.h", tmp_path / "cuda_fp8.h"
+    fp4.write_text(f"// before\n{sparse_mla._FP4_TO_BF16}\n// after\n")
+    fp8.write_text(f"// before\n{sparse_mla._FP8_TO_BF16_BY_HALF}// after\n")
+    sparse_mla._fix_tilelang_templates(tmp_path)
+    assert fp4.read_text() == (
+        f"// before\n{sparse_mla._FP4_TO_BF16_DIRECT}\n// after\n"
+    )
+    assert fp8.read_text() == "// before\n// after\n"
+    assert sorted(path.name for path in tmp_path.iterdir()) == [fp4.name, fp8.name]
+
+    # Every later process leaves the files alone, so none changes under a compile.
+    files = [(path.stat().st_ino, path.stat().st_mtime_ns) for path in (fp4, fp8)]
+    sparse_mla._fix_tilelang_templates(tmp_path)
+    assert files == [(p.stat().st_ino, p.stat().st_mtime_ns) for p in (fp4, fp8)]
+
+    # Importing the module did the same to the TileLang the kernels compile with.
+    installed = Path(tilelang.__file__).resolve().parent / "src/tl_templates/cuda"
+    assert sparse_mla._FP4_TO_BF16_DIRECT in (installed / fp4.name).read_text()
+    assert sparse_mla._FP8_TO_BF16_BY_HALF not in (installed / fp8.name).read_text()

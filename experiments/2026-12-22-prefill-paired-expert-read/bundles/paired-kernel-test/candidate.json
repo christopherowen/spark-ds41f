@@ -1,0 +1,65 @@
+{
+  "description": "Bit-for-bit GPU kernel test of paired ws_gate_up_96(tile_launches=True) + halved W2 at 36,864 (2x18,432) and 32,768 (2x16,384) rows, plus unit tests.",
+  "image": "spark-ds41f:exp-candidate-90-r10g",
+  "workdir": "spark_ds41",
+  "verdict": "exit",
+  "env": {
+    "TILELANG_CACHE_DIR": "/c/tilelang-paired-expert-read-test",
+    "VLLM_DS41_KERNEL_BACKEND": "tilelang"
+  },
+  "argv": [
+    "-m",
+    "pytest",
+    "-q",
+    "-s",
+    "/b/test_paired_gpu_bit_exact.py",
+    "tests/models/test_deepseek_v4_1_paired_expert_read.py",
+    "tests/v1/core/test_aligned_prefill_chunks.py"
+  ],
+  "mounts": [
+    [
+      "test_paired_gpu_bit_exact.py",
+      "/b/test_paired_gpu_bit_exact.py"
+    ],
+    [
+      "experiments/2026-12-22-prefill-paired-expert-read/overlay/spark_ds41/cluster_features.py",
+      "/usr/local/lib/python3.14/dist-packages/spark_ds41/cluster_features.py"
+    ],
+    [
+      "experiments/2026-12-22-prefill-paired-expert-read/overlay/spark_ds41/cluster_features.py",
+      "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/cluster_features.py"
+    ],
+    [
+      "experiments/2026-12-22-prefill-paired-expert-read/overlay/spark_ds41/scheduler/mixin.py",
+      "/usr/local/lib/python3.14/dist-packages/spark_ds41/scheduler/mixin.py"
+    ],
+    [
+      "experiments/2026-12-22-prefill-paired-expert-read/overlay/spark_ds41/scheduler/mixin.py",
+      "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/scheduler/mixin.py"
+    ],
+    [
+      "experiments/2026-12-22-prefill-paired-expert-read/overlay/spark_ds41/tilelang/moe.py",
+      "/usr/local/lib/python3.14/dist-packages/spark_ds41/tilelang/moe.py"
+    ],
+    [
+      "experiments/2026-12-22-prefill-paired-expert-read/overlay/spark_ds41/tilelang/moe.py",
+      "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/tilelang/moe.py"
+    ],
+    [
+      "experiments/2026-12-22-prefill-paired-expert-read/overlay/spark_ds41/tilelang/moe_experts.py",
+      "/usr/local/lib/python3.14/dist-packages/spark_ds41/tilelang/moe_experts.py"
+    ],
+    [
+      "experiments/2026-12-22-prefill-paired-expert-read/overlay/spark_ds41/tilelang/moe_experts.py",
+      "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/tilelang/moe_experts.py"
+    ],
+    [
+      "experiments/2026-12-22-prefill-paired-expert-read/overlay/tests/models/test_deepseek_v4_1_paired_expert_read.py",
+      "/opt/spark-ds41f/candidate/spark_ds41/tests/models/test_deepseek_v4_1_paired_expert_read.py"
+    ],
+    [
+      "experiments/2026-12-22-prefill-paired-expert-read/overlay/tests/v1/core/test_aligned_prefill_chunks.py",
+      "/opt/spark-ds41f/candidate/spark_ds41/tests/v1/core/test_aligned_prefill_chunks.py"
+    ]
+  ]
+}

@@ -290,13 +290,6 @@ def test_first_drafts_do_not_see_the_ones_past_the_trained_block(lengths, replay
         assert all(torch.equal(a, b) for a, b in zip(masked, plain))
 
 
-def test_the_trained_block_is_the_narrow_draft_depth():
-    from spark_ds41.model.attention import TRAINED_DRAFT_BLOCK
-    from spark_ds41.spec_decode.dspark import _DYNAMIC_BASE_DRAFT_STEPS
-
-    assert TRAINED_DRAFT_BLOCK == _DYNAMIC_BASE_DRAFT_STEPS
-
-
 @pytest.mark.parametrize("lengths", STEPS)
 @pytest.mark.parametrize("width, read_width", [(128, COLS), (256, 30), (40, 40)])
 @pytest.mark.parametrize("page", [64, 128])

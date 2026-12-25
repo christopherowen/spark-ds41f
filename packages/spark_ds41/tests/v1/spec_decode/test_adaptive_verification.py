@@ -1875,94 +1875,44 @@ def test_runner_binds_the_confidence_correction_to_the_drafter():
     mgr = make_manager(np.full((1, 5), 0.6, dtype=np.float32), row_cost=0.035)
     drafter = SimpleNamespace(confidence_correction=None)
     runner = SimpleNamespace(adaptive_verification=mgr, speculator=drafter)
-    SparkModelRunnerMixin._bind_dynamic_draft_depth_provider(runner)
+    SparkModelRunnerMixin._bind_adaptive_verification(runner)
     assert drafter.confidence_correction == mgr.correct_confidences
 
     # A drafter without confidences has nothing to correct.
     plain = SimpleNamespace()
     runner = SimpleNamespace(adaptive_verification=mgr, speculator=plain)
-    SparkModelRunnerMixin._bind_dynamic_draft_depth_provider(runner)
+    SparkModelRunnerMixin._bind_adaptive_verification(runner)
     assert not hasattr(plain, "confidence_correction")
 
 
-def test_dynamic_draft_depth_provider_caps_base_steps_and_widens_streaks():
-    """With num_draft_steps=7, _draft_depth_provider trims 5-draft steps to 6 target
-    rows, admits 8 rows on 7-draft streaks, and leaves wide CopyDrafter proposals intact."""
-    confs = np.full((2, 16), 0.85, dtype=np.float32)
+def test_a_short_block_is_budgeted_as_if_no_longer_one_were_configured():
+    """With seven drafts configured, a step the scheduler gave five is the five-draft
+    step: the same rows, budget and cutoff, whatever the confidences past the block."""
+    confs = np.full((2, 16), 0.90, dtype=np.float32)
     mgr = make_manager(confs, row_cost=0.035)
     mgr.num_draft_steps = 7
-    mgr.req_states.req_id_to_index = {"r0": 0, "r1": 1}
-    mgr.calibrated_confidence = True
-    slot_depths = np.array([5, 5], dtype=np.int32)
-    mgr._draft_depth_provider = lambda slots: slot_depths[slots]
+    short = make_manager(confs[:, :5].copy(), row_cost=0.035)
+    short.num_draft_steps = 5
+    for manager in (mgr, short):
+        manager.req_states.req_id_to_index = {"r0": 0, "r1": 1}
+        manager.calibrated_confidence = True
 
-    # Base 5-draft step at c1 under 7 scheduled placeholders -> 6 target rows (1 + 5).
-    total5 = mgr.get_num_tokens({"r0": 8}, {"r0": list(range(7))})
-    assert total5 == 6
-    assert mgr._batch_budget[2] == 5
+    assert mgr.get_num_tokens({"r0": 6}, {"r0": list(range(5))}) == 6
+    assert short.get_num_tokens({"r0": 6}, {"r0": list(range(5))}) == 6
+    assert mgr._batch_budget[2] == short._batch_budget[2] == 5
+    assert mgr._step_cutoff == pytest.approx(short._step_cutoff)
 
-    # Streak 7-draft step at c1 -> 8 target rows (1 + 7).
-    slot_depths[0] = 7
-    total7 = mgr.get_num_tokens({"r0": 8}, {"r0": list(range(7))})
-    assert total7 == 8
-    assert mgr._batch_budget[2] == 7
-
-    # Wide CopyDrafter (> num_draft_steps=7) must NOT be clipped by slot_depths=5.
-    slot_depths[0] = 5
-    total_copy = mgr.get_num_tokens({"r0": 17}, {"r0": list(range(16))})
-    assert total_copy > 8
-    assert mgr._batch_budget[2] > 7
-
-
-def test_dynamic_draft_depth_provider_fillin_binding_and_one_stream_cutoff():
-    """DSparkSpeculator with sample_from_anchor=False binds get_slot_draft_depths to
-    AdaptiveVerificationManager so c1 base steps budget 6 rows (1+5) and weigh only
-    the 5 eligible drafts even before stale tail columns zero."""
-    from spark_ds41.spec_decode.dspark import DSparkSpeculator
-
-    spec = object.__new__(DSparkSpeculator)
-    spec.num_speculative_steps = 7
-    spec.num_query_per_req = 8
-    spec.max_num_reqs = 4
-    spec.sample_from_anchor = False
-    spec.draft_logits = None
-    spec.acceptance_estimator = SimpleNamespace()
-    spec.use_confidence_head = True
-    spec._init_dynamic_draft_depth_state(torch.device("cpu"))
-    assert spec._supports_dynamic_draft_depth() is True
-
-    confs = np.full((2, 7), 0.90, dtype=np.float32)
-    mgr = make_manager(confs, row_cost=0.035)
-    mgr.num_draft_steps = 7
-    mgr.req_states.req_id_to_index = {"r0": 0, "r1": 1}
-    mgr.calibrated_confidence = True
-    mgr._draft_depth_provider = spec.get_slot_draft_depths
-
-    # Reference 5-step manager with identical leading 5 confidences.
-    mgr5 = make_manager(confs[:, :5].copy(), row_cost=0.035)
-    mgr5.num_draft_steps = 5
-    mgr5.req_states.req_id_to_index = {"r0": 0, "r1": 1}
-    mgr5.calibrated_confidence = True
-
-    # Base 5-draft step: must budget 6 rows (not 8) and match the 5-step cutoff.
-    assert mgr.get_num_tokens({"r0": 8}, {"r0": list(range(7))}) == 6
-    assert mgr5.get_num_tokens({"r0": 6}, {"r0": list(range(5))}) == 6
-    assert mgr._batch_budget[2] == 5
-    assert mgr._step_cutoff == pytest.approx(mgr5._step_cutoff)
-
-    # Wide 7-draft step: _record_proposed_draft_depth widens slot 0 to 7 -> 8 target rows.
-    spec._record_proposed_draft_depth(
-        SimpleNamespace(num_reqs=1, idx_mapping_np=np.array([0], dtype=np.intp)), 7
-    )
+    # The longer block, and a copy longer than either.
     assert mgr.get_num_tokens({"r0": 8}, {"r0": list(range(7))}) == 8
     assert mgr._batch_budget[2] == 7
     assert mgr._batch_max_query_len == 8
+    assert mgr.get_num_tokens({"r0": 17}, {"r0": list(range(16))}) > 8
 
 
 def test_spark_mixin_init_subclass_wraps_shadowed_runner_hooks():
     """GPUModelRunner inherits from SparkModelRunnerMixin, so __init_subclass__
     must wrap profile_adaptive_verification, prepare_inputs, and sample_tokens
-    to bind _draft_depth_provider, tighten dispatch max_query_len, mark
+    to bind the confidence correction, tighten dispatch max_query_len, mark
     contiguous logits rows, and launch async context projection."""
     from spark_ds41.runner.mixin import SparkModelRunnerMixin
     from spark_ds41.spec_decode.dspark import DSparkSpeculator
@@ -2006,7 +1956,8 @@ def test_spark_mixin_init_subclass_wraps_shadowed_runner_hooks():
     spec.draft_logits = None
     spec.acceptance_estimator = SimpleNamespace()
     spec.use_confidence_head = True
-    spec._init_dynamic_draft_depth_state(torch.device("cpu"))
+    spec._init_slot_state(torch.device("cpu"))
+    spec.confidence_correction = None
     spec.start_async_context_projection = lambda aux, n: (
         ctx_events.append(f"start:{n}") or True
     )
@@ -2029,8 +1980,8 @@ def test_spark_mixin_init_subclass_wraps_shadowed_runner_hooks():
     )
 
     runner.profile_adaptive_verification()
-    assert mgr._draft_depth_provider is not None
-    assert mgr.get_num_tokens({"r0": 8}, {"r0": list(range(7))}) == 6
+    assert spec.confidence_correction == mgr.correct_confidences
+    assert mgr.get_num_tokens({"r0": 6}, {"r0": list(range(5))}) == 6
     assert mgr._batch_max_query_len == 6
     runner.cudagraph_manager.dispatch(1, 6, None, 0, max_query_len=8)
     assert dispatched == [6]

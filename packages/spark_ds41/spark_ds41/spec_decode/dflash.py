@@ -219,11 +219,6 @@ class DFlashSpeculator(DraftModelSpeculator):
             and num_reqs <= decode_max[active_query_per_req]
         )
 
-    def _record_proposed_draft_depth(
-        self, input_batch: InputBatch, active_spec: int
-    ) -> None:
-        del input_batch, active_spec
-
     def init_cudagraph_manager(self, cudagraph_mode: CUDAGraphMode) -> None:
         wants_full = cudagraph_mode.decode_mode() == CUDAGraphMode.FULL
         if (
@@ -1094,7 +1089,6 @@ class DFlashSpeculator(DraftModelSpeculator):
             )
 
         if not dummy_run:
-            self._record_proposed_draft_depth(input_batch, active_spec)
             correction = getattr(self, "confidence_correction", None)
             if correction is not None:
                 correction(

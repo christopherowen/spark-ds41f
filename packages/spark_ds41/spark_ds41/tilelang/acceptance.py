@@ -156,9 +156,17 @@ def accumulate_kernel(num_steps: int, idx_dtype: str):
 
 
 @tilelang.jit(pass_configs=_PASS)
-def refit_kernel(num_steps: int):
+def refit_kernel(num_steps: int, slope_steps: int | None = None):
     """Solve the arrowhead Newton-IRLS normal equations (X^T W X + lambda I) dtheta = X^T r
-    for the shared slope and per-position intercepts, retaining decayed Fisher curvature."""
+    for the shared slope and per-position intercepts, retaining decayed Fisher curvature.
+
+    When ``slope_steps < num_steps`` (e.g. a 5-token trained block extended to 7 drafts
+    on high-acceptance bursts), only the trained positions ``0 .. slope_steps - 1`` enter
+    the shared slope solve so selection-biased tail drafts cannot tilt the trained block,
+    while every position ``0 .. num_steps - 1`` still updates its own intercept.
+    """
+    n_slope = num_steps if slope_steps is None else int(slope_steps)
+    assert 0 < n_slope <= num_steps
     threads = max(32, _next_power_of_2(num_steps))
     strides = tuple(threads >> (i + 1) for i in range(threads.bit_length() - 1))
     info_stride = T.dynamic("info_stride")
@@ -183,6 +191,7 @@ def refit_kernel(num_steps: int):
             tx = T.get_thread_binding()
             s_red = T.alloc_shared((5, threads), T.float32)
             active = tx < num_steps
+            in_slope = tx < n_slope
 
             a_k = T.if_then_else(active, info[tx, 0], T.float32(0.0))
             b_k = T.if_then_else(active, info[tx, 1], T.float32(0.0))
@@ -192,11 +201,11 @@ def refit_kernel(num_steps: int):
             g1_k = T.if_then_else(active, grad[tx, 1], T.float32(0.0))
             n_k = T.if_then_else(active, counts[tx], T.float32(0.0))
 
-            s_red[0, tx] = a_k
-            s_red[1, tx] = g0_k
-            s_red[2, tx] = b_k * b_k / c_k
-            s_red[3, tx] = b_k * g1_k / c_k
-            s_red[4, tx] = n_k
+            s_red[0, tx] = T.if_then_else(in_slope, a_k, T.float32(0.0))
+            s_red[1, tx] = T.if_then_else(in_slope, g0_k, T.float32(0.0))
+            s_red[2, tx] = T.if_then_else(in_slope, b_k * b_k / c_k, T.float32(0.0))
+            s_red[3, tx] = T.if_then_else(in_slope, b_k * g1_k / c_k, T.float32(0.0))
+            s_red[4, tx] = T.if_then_else(in_slope, n_k, T.float32(0.0))
             T.sync_threads()
 
             for stride in strides:
@@ -536,6 +545,7 @@ def launch_refit(
     counts: torch.Tensor,
     *,
     num_steps: int,
+    slope_steps: int | None = None,
     l2: float,
     damping: float,
     max_step: float,
@@ -543,7 +553,12 @@ def launch_refit(
     max_abs_intercept: float,
     info_retention: float,
 ) -> None:
-    _kernel(refit_kernel, num_steps)(
+    refit_args = (
+        (num_steps,)
+        if slope_steps is None or int(slope_steps) == num_steps
+        else (num_steps, int(slope_steps))
+    )
+    _kernel(refit_kernel, *refit_args)(
         slope,
         intercepts,
         info,
@@ -660,6 +675,8 @@ def acceptance_calls(
     calls: list[prepare.TileLangCall] = [
         prepare.call(refit_kernel, num_steps),
     ]
+    if num_steps > 5:
+        calls.append(prepare.call(refit_kernel, num_steps, 5))
     for idx_dt in ("int32", "int64"):
         calls.append(prepare.call(accumulate_kernel, num_steps, idx_dt))
         calls.append(

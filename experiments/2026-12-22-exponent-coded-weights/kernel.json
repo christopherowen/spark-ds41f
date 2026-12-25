@@ -1,0 +1,24 @@
+{
+  "experiment": "experiments/2026-12-22-exponent-coded-weights",
+  "run": "exponent-coded-weights-r1",
+  "jobs": [
+    {
+      "kind": "kernel",
+      "bundles": [
+        {
+          "bundle": "experiments/2026-12-22-exponent-coded-weights/bundle-first",
+          "node": "dgx1"
+        }
+      ]
+    },
+    {
+      "kind": "kernel",
+      "bundles": [
+        {
+          "bundle": "experiments/2026-12-22-exponent-coded-weights/bundle-repeat",
+          "node": "dgx1"
+        }
+      ]
+    }
+  ]
+}

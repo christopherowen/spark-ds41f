@@ -1082,7 +1082,7 @@ def _clone(value):
 
 
 @pytest.mark.parametrize("num_reqs", REQUEST_COUNTS)
-@pytest.mark.parametrize("width", [1, DRAFTS + 1])
+@pytest.mark.parametrize("width", [1, DRAFTS + 1, 31])
 @pytest.mark.parametrize("bins,query", [(True, True), (False, False)])
 def test_post_update(num_reqs, width, bins, query):
     gen = _gen(num_reqs * 2 + width)

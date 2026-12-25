@@ -176,7 +176,6 @@ def _eligible(request) -> bool:
         and getattr(request, "streaming_queue", None) is None
         and getattr(request, "prompt_embeds", None) is None
         and getattr(request, "lora_request", None) is None
-        and not getattr(request, "mm_features", None)
     )
 
 

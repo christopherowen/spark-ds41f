@@ -807,13 +807,15 @@ def test_buddy_sponge_retention_buddy_cap_refresh_views_and_dummy_zeroing(tmp_pa
     )
     assert arena is not None
     assert hasattr(m, "_direct_buddy_sponge") and len(m._direct_buddy_sponge) > 0
+    held = sum(chunk.numel() * chunk.element_size() for chunk in m._direct_buddy_sponge)
+    assert direct_loader.held_sponge_bytes() == held > 0
     assert (
         m.shard_weight.untyped_storage().data_ptr()
         == arena.untyped_storage().data_ptr()
     )
     direct_loader.release_weight_arena_sponge(m, torch.device("cuda"))
     assert not hasattr(m, "_direct_buddy_sponge")
-
+    assert direct_loader.held_sponge_bytes() == 0
 
     # 3. Verify 4 KiB PTE overhead discounting and _trim_sponge_for_post_load
     # release/trim guards prevent 4 KiB-page post-load MemAvailable exhaustion.

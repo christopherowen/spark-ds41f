@@ -1724,6 +1724,93 @@ def test_disk_rows_timeout_with_expert_offload(monkeypatch, offload, timeout, ex
         ParallelEngramEmbedding.open_disk_rows(embedding)
 
 
+def test_row_cache_is_the_largest_that_fits():
+    def rows(headroom_gib):
+        return engram_module._fitting_row_cache_rows(headroom_gib, tables=2)
+
+    # 546.5 bytes a row over the model's two tables: 4,194,304 rows are 2.13 GiB.
+    assert rows(8.0) == rows(2.14) == 4_194_304
+    assert rows(2.13) == rows(1.07) == 2_097_152
+    assert rows(1.06) == rows(0.54) == 1_048_576
+    assert rows(0.5) == 524_288
+    # The size every rank had before, whatever is left.
+    assert rows(0.2) == rows(0.0) == rows(-6.0) == 262_144
+
+
+@pytest.fixture
+def row_cache_memory(monkeypatch):
+    """Set the KV cache size, what the loader holds and the MemAvailable readings, one a
+    call."""
+    from spark_ds41.direct_io import direct_loader
+    from spark_ds41.tilelang import prepare
+
+    def set_memory(kv_gib, *readings, held_gib=0.0, expert_offload=False):
+        engram_module._auto_row_cache_rows.cache_clear()
+        monkeypatch.setattr(
+            direct_loader, "held_sponge_bytes", lambda: int(held_gib * 2**30)
+        )
+        left = list(readings)
+        monkeypatch.setattr(prepare, "available_memory_gib", lambda: left.pop(0))
+        config = SimpleNamespace(
+            additional_config={"expert_offload": {"slots": 108}} if expert_offload else {},
+            cache_config=SimpleNamespace(
+                kv_cache_memory_bytes=None if kv_gib is None else int(kv_gib * 2**30)
+            ),
+            model_config=SimpleNamespace(
+                hf_text_config=SimpleNamespace(engram_layer_ids=[1, 14])
+            ),
+        )
+        monkeypatch.setattr(
+            "vllm.config.get_current_vllm_config_or_none", lambda: config
+        )
+
+    monkeypatch.setattr(engram_module, "ENGRAM_ROW_CACHE_ROWS", 262_144)
+    yield set_memory
+    engram_module._auto_row_cache_rows.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "kv_gib, available_gib, held_gib, expected",
+    [
+        (16.5, 34.3, 5.9, 4_194_304),  # TP4
+        (16.5, 30.0, 5.9, 1_048_576),  # a TP4 node with 4 GiB less to spare
+        (16.5, 34.3, 0.0, 262_144),
+        (3.75, 19.3, 0.6, 262_144),  # TP3
+        (3.0, 15.0, 0.0, 262_144),  # TP2
+        (1.5, 10.5, 0.0, 262_144),  # TP1
+        (None, 39.0, 5.9, 262_144),  # a KV cache sized later, from what is left
+        (3.75, None, 0.6, 262_144),
+    ],
+)
+def test_row_cache_leaves_room_for_the_rest_of_the_boot(
+    row_cache_memory, kv_gib, available_gib, held_gib, expected
+):
+    row_cache_memory(kv_gib, available_gib, held_gib=held_gib)
+    assert engram_module._engram_row_cache_rows() == expected
+
+
+def test_both_tables_get_the_size_the_first_one_chose(row_cache_memory):
+    row_cache_memory(16.5, 39.0, 20.0)
+    assert engram_module._engram_row_cache_rows() == 4_194_304
+    assert engram_module._engram_row_cache_rows() == 4_194_304
+
+
+def test_expert_offload_shapes_keep_default_row_cache_before_slot_pool_allocates(
+    row_cache_memory,
+):
+    # On TP1/TP2, MemAvailable reads ~102 GiB when Layer 1 opens before
+    # GlobalExpertSlotPool allocates its GPU expert slots.
+    row_cache_memory(1.5, 102.2, held_gib=0.0, expert_offload=True)
+    assert engram_module._engram_row_cache_rows() == 262_144
+
+
+@pytest.mark.parametrize("rows", [0, 65_536, 8_388_608])
+def test_a_set_row_cache_size_is_used_as_is(row_cache_memory, monkeypatch, rows):
+    row_cache_memory(16.5, 39.0)
+    monkeypatch.setattr(engram_module, "ENGRAM_ROW_CACHE_ROWS", rows)
+    assert engram_module._engram_row_cache_rows() == rows
+
+
 def _make_engram_sync_fixture(
     monkeypatch,
     *,

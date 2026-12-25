@@ -29,8 +29,8 @@ and ``--shape`` overrides either for planning.
 ``resolve`` returns the same concrete cluster configuration a per-shape file
 used to be, so everything downstream reads one form. Derived values are not
 written by hand: the tensor-parallel size is the node count, CUDA-graph
-capture sizes run up to streams x (1 + drafts), and the long-prefill threshold
-leaves every stream's decode and draft rows beside a whole chunk.
+capture sizes run up to the rows of the largest decode step (``decode_rows``), and the
+long-prefill threshold leaves those rows beside a whole chunk.
 """
 
 from __future__ import annotations
@@ -181,7 +181,6 @@ ADDITIONAL_FEATURE_KEYS = (
     "ced",
     "scheduler",
     "l2_prefetch",
-    "mid_cut",
     "sp_prefill",
     "c1_dinkelbach",
     "direct_roce",
@@ -193,7 +192,7 @@ ADDITIONAL_FEATURE_KEYS = (
 TYPED_FEATURE_KEYS = (*ADDITIONAL_FEATURE_KEYS, "kv_offload")
 # Keys a shape may set beside its sizing; anything else belongs to every shape.
 SHAPE_KEYS = {"extends", "nodes", "nodes_config", "fabric", "sizing",
-              "cudagraph_mode", "drafts", "speculative", "environment", "host", "engram_on_disk",
+              "cudagraph_mode", "drafts", "usual_drafts", "speculative", "environment", "host", "engram_on_disk",
               *TYPED_FEATURE_KEYS, "glp", "lora", "ultra", "benchmark_reference", "notes"}
 # Top-level keys an arm overlay's ``set`` block may name (fail-closed against silent no-ops).
 OVERLAY_SET_KEYS = frozenset({
@@ -201,7 +200,7 @@ OVERLAY_SET_KEYS = frozenset({
     "drafts", "engram_on_disk", "environment", "fabric", "generation_defaults",
     "glp", "host", "lora", "model", "models", "nodes", "nodes_config",
     "promoted_baseline", "serve_args", "sizing",
-    "speculative", "ultra", "upstreams_config", *TYPED_FEATURE_KEYS,
+    "speculative", "ultra", "upstreams_config", "usual_drafts", *TYPED_FEATURE_KEYS,
 })
 OVERLAY_SIZING_KEYS = frozenset((*SIZING_KEYS, "memory_gib", "engram_on_disk", "renderer_num_workers"))
 _SIZING_FLAGS = {
@@ -269,11 +268,21 @@ def is_recipe(cluster: dict) -> bool:
 
 
 def capture_sizes(max_size: int) -> list[int]:
-    """The CUDA-graph capture ladder up to ``max_size``: 1-4, 6, 8, then every 4th to 32, then
-    every 8th, ending at ``max_size`` itself. vLLM refuses a ladder whose largest size is not
-    ``--max-cudagraph-capture-size``, so a stream count whose rows fall between two steps
-    (6 streams x 6 rows = 36) adds its own last step (#434)."""
-    ladder = [1, 2, 3, 4, 6, 8, *range(12, 33, 4), *range(40, max_size + 1, 8)]
+    """The CUDA-graph capture ladder up to ``max_size``: 1-4, 6, 8, every 4th to 32, every
+    8th to 192, then every 16th, ending at ``max_size`` itself. vLLM refuses a ladder whose
+    largest size is not ``--max-cudagraph-capture-size``, so a stream count whose rows fall
+    between two steps (6 streams x 6 rows = 36) adds its own last step (#434)."""
+    ladder = [
+        1,
+        2,
+        3,
+        4,
+        6,
+        8,
+        *range(12, 33, 4),
+        *range(40, min(max_size, 192) + 1, 8),
+        *range(208, max_size + 1, 16),
+    ]
     return [*(size for size in ladder if size < max_size), max_size]
 
 
@@ -282,6 +291,24 @@ def _argument(args: list[str], flag: str) -> str | None:
         return None
     at = args.index(flag) + 1
     return args[at] if at < len(args) else None
+
+
+# The most streams that draft past ``usual_drafts`` in a step.
+LONG_DRAFT_STREAMS = 2
+
+
+def decode_rows(streams: int, drafts: int, usual: object = None) -> int:
+    """The rows of the largest decode step: a row for each stream and one for each draft.
+
+    ``usual`` (``usual_drafts``) belongs to an image whose scheduler picks the depth each
+    step. Its streams draft that many, and up to ``LONG_DRAFT_STREAMS`` of them ``drafts``
+    where the text earns it. The engine sizes itself by the same rule
+    (``spark_ds41.scheduler.draft_depth.decode_rows``)."""
+    if usual is None:
+        return streams * (1 + drafts)
+    if not _is_int(usual) or usual < 1:
+        raise SystemExit(f"usual_drafts must be a positive integer, got {usual!r}")
+    return max(streams * (1 + min(usual, drafts)), min(streams, LONG_DRAFT_STREAMS) * (1 + drafts))
 
 
 def capture_problems(cluster: dict) -> tuple[list[str], list[str]]:
@@ -307,8 +334,10 @@ def capture_problems(cluster: dict) -> tuple[list[str], list[str]]:
     if not sizes or maximum is None or streams is None:
         return [], []
     drafts = int(speculative.get("num_speculative_tokens", 0)) if speculative else 0
-    rows = int(streams) * (1 + drafts)
-    rule = f"sizing.max_num_seqs ({streams}) x (1 + {drafts} drafts) = {rows} rows"
+    usual = cluster.get("usual_drafts")
+    rows = decode_rows(int(streams), drafts, usual)
+    per_stream = drafts if usual is None else min(usual, drafts)
+    rule = f"sizing.max_num_seqs ({streams}) x (1 + {per_stream} drafts) = {rows} rows"
     largest, maximum = max(sizes), int(maximum)
     if largest != maximum:
         return [f"the CUDA-graph capture sizes end at {largest} and --max-cudagraph-capture-size is "
@@ -827,10 +856,6 @@ PREFILL_LAYER_SEGMENTS_KEYS = frozenset({
     "boundaries",
     "max_interleave_steps",
 })
-MID_CUT_KEYS = {
-    "probe": frozenset({"probe", "sha256", "tau"}),
-    "capture": frozenset({"capture", "layers", "steps"}),
-}
 L2_PREFETCH_KEYS = frozenset({"enabled", "wo_mb", "ffn_mb", "next_mb", "grid", "wo_bands", "max_tokens"})
 EXPERT_OFFLOAD_KEYS = frozenset({
     "slots",
@@ -1110,38 +1135,6 @@ def _validate_l2_prefetch(l2: object) -> dict[str, object]:
                 raise SystemExit(f"l2_prefetch.wo_bands must be a non-empty string or null, got {bands!r}")
             out["wo_bands"] = bands
     return out
-
-
-def _validate_mid_cut(cut: object) -> dict[str, object] | None:
-    """``mid_cut``: a fitted ``probe`` that drops drafts half way through the model, or the
-    ``layers`` whose states to ``capture`` for fitting one."""
-    if cut is False or cut is None:
-        return None
-    if not isinstance(cut, dict):
-        raise SystemExit("mid_cut must be an object, false, or null")
-    modes = [mode for mode in MID_CUT_KEYS if mode in cut]
-    if len(modes) != 1:
-        raise SystemExit("mid_cut needs exactly one of probe and capture")
-    mode = modes[0]
-    unknown = sorted(set(cut) - MID_CUT_KEYS[mode])
-    if unknown:
-        raise SystemExit(f"mid_cut.{mode} does not take: {', '.join(unknown)}")
-    if not isinstance(cut[mode], str) or not cut[mode].startswith("/"):
-        raise SystemExit(f"mid_cut.{mode} must be an absolute path in the container")
-    if mode == "probe":
-        tau = cut.get("tau", 0.1)
-        if not _is_finite_number(tau) or not 0 < tau < 1:
-            raise SystemExit(f"mid_cut.tau must be between 0 and 1, got {tau!r}")
-        if not re.fullmatch(r"[0-9a-f]{64}", str(cut.get("sha256", ""))):
-            raise SystemExit("mid_cut.probe needs its sha256")
-        return {"probe": cut["probe"], "sha256": cut["sha256"], "tau": float(tau)}
-    layers = cut.get("layers")
-    if not isinstance(layers, list) or not layers or not all(_is_int(n) and n > 0 for n in layers):
-        raise SystemExit("mid_cut.layers must list the layers to record")
-    steps = cut.get("steps", 12000)
-    if not _is_int(steps) or steps < 1:
-        raise SystemExit(f"mid_cut.steps must be an integer >= 1, got {steps!r}")
-    return {"capture": cut["capture"], "layers": sorted(set(layers)), "steps": steps}
 
 
 def _validate_expert_offload(offload: object) -> dict[str, object] | None:
@@ -1995,10 +1988,6 @@ def _with_additional_config(
             "VLLM_L2_PREFETCH_GRID",
             "VLLM_L2_PREFETCH_KERNELS",
         ))
-    if "mid_cut" in cluster:
-        mid_cut = _validate_mid_cut(cluster["mid_cut"])
-        if mid_cut is not None:
-            additional["mid_cut"] = mid_cut
     if "expert_offload" in cluster:
         offload = _validate_expert_offload(cluster["expert_offload"])
         if offload is not None:
@@ -2145,7 +2134,8 @@ def values(recipe: dict, shape: dict) -> dict[str, str]:
     if not _is_int(raw_drafts) or raw_drafts < 0:
         raise SystemExit(f"shape drafts must be a non-negative integer, got {raw_drafts!r}")
     drafts = 0 if shape.get("speculative") is False else int(raw_drafts)
-    rows = int(sizing["max_num_seqs"]) * (1 + drafts)
+    rows = decode_rows(int(sizing["max_num_seqs"]), drafts,
+                       shape.get("usual_drafts", recipe.get("usual_drafts")))
     on_disk = engram_on_disk(recipe, shape)
     transport = shape["fabric"].get("transport") if isinstance(shape.get("fabric"), dict) else None
     derived = {
@@ -2179,6 +2169,8 @@ def resolve(recipe: dict, name: str) -> dict:
             cluster.pop("lora", None)
     cluster["schema_version"] = 1
     cluster["shape"] = name
+    if "usual_drafts" in shape:
+        cluster["usual_drafts"] = shape["usual_drafts"]
     fill = values(recipe, shape)
     try:
         cluster["serve_args"] = [string.Template(arg).substitute(fill) for arg in recipe["serve_args"]]
@@ -2305,7 +2297,7 @@ def _refresh_derived_capture_args(
     streams_raw = _argument(args, "--max-num-seqs")
     if streams_raw is None or not str(streams_raw).isdigit():
         return
-    rows = int(streams_raw) * (1 + drafts)
+    rows = decode_rows(int(streams_raw), drafts, cluster.get("usual_drafts"))
     if "--max-cudagraph-capture-size" not in explicit_options:
         _set_serve_flag(args, "--max-cudagraph-capture-size", str(rows))
     if "--compilation-config" not in explicit_options and "--compilation-config" in args:
@@ -2473,6 +2465,8 @@ def overlay(arm: dict, base: dict) -> dict:
             _with_speculative(cluster, {"speculative": {"num_speculative_tokens": drafts_val}})
         if "serve_args" not in sets:
             refresh_capture_drafts = drafts_val
+    elif "usual_drafts" in sets and "serve_args" not in sets:
+        refresh_capture_drafts = _current_drafts(cluster.get("serve_args", []))
     if "sink" in sets and sets["sink"] is None:
         cluster.pop("sink", None)
     if "kv_offload" in sets and sets["kv_offload"] in (None, False):

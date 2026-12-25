@@ -35,6 +35,86 @@ from vllm.v1.worker.workspace import retain_cuda_graph_capture_resource
 _FP8_BLOCK_ROWS = 32
 
 
+def _roce_all_gather_chunk_rows(local_tensor: torch.Tensor, dim: int) -> int:
+    """Maximum rows per all-gather slice when ``local_tensor`` (2-D ``[T, C]``)
+    exceeds the one-shot RoCE capture slot (e.g. TP4 Engram WKV at 336..408 rows);
+    returns ``T`` when a single all-gather is accepted."""
+    num_tokens = local_tensor.shape[0]
+    if num_tokens <= 1 or not model_parallel_is_initialized():
+        return num_tokens
+    from vllm.distributed import get_tp_group
+
+    dev_comm = getattr(get_tp_group(), "device_communicator", None)
+    roce_comm = getattr(dev_comm, "roce_ar_comm", None)
+    if (
+        roce_comm is None
+        or getattr(roce_comm, "disabled", False)
+        or roce_comm.should_all_gather(local_tensor, dim)
+    ):
+        return num_tokens
+    row_bytes = (local_tensor.numel() // num_tokens) * local_tensor.element_size()
+    max_gather = int(getattr(roce_comm, "all_gather_max_bytes", 0))
+    if max_gather <= 0:
+        max_gather = int(getattr(roce_comm, "max_gather_bytes", 0))
+    if max_gather <= 0:
+        max_gather = int(getattr(roce_comm, "all_reduce_capacity_bytes", 0))
+    if max_gather <= 0 or row_bytes <= 0:
+        return num_tokens
+    max_rows = max(1, max_gather // row_bytes)
+    if max_rows >= num_tokens:
+        return num_tokens
+    chunks = -(-num_tokens // max_rows)
+    return min(max_rows, -(-num_tokens // chunks))
+
+
+def _gather_tp_cols(local_out: torch.Tensor, tp_size: int) -> torch.Tensor:
+    """All-gather ``local_out`` along its last dimension, slicing along rows when
+    a wide decode CUDA-graph shard exceeds the one-shot RoCE all-gather slot."""
+    flat = local_out.reshape(-1, local_out.shape[-1])
+    step = _roce_all_gather_chunk_rows(flat, -1)
+    if step >= flat.shape[0]:
+        return tensor_model_parallel_all_gather(local_out)
+    out = torch.empty(
+        (flat.shape[0], flat.shape[1] * tp_size),
+        dtype=local_out.dtype,
+        device=local_out.device,
+    )
+    for start in range(0, flat.shape[0], step):
+        stop = min(flat.shape[0], start + step)
+        out[start:stop].copy_(
+            tensor_model_parallel_all_gather(flat[start:stop].contiguous())
+        )
+    return out.view(*local_out.shape[:-1], flat.shape[1] * tp_size)
+
+
+def _gather_tp_blocked_kv(
+    local_kv: torch.Tensor, tp_size: int, block_cols: int
+) -> torch.Tensor:
+    """All-gather each rank's ``[T, C]`` Engram WKV block into ``[N, T, C]``,
+    slicing along ``T`` when a wide decode CUDA-graph shard exceeds the one-shot
+    RoCE all-gather slot."""
+    num_tokens = local_kv.shape[0]
+    step = _roce_all_gather_chunk_rows(local_kv, 0)
+    if step >= num_tokens:
+        return tensor_model_parallel_all_gather(local_kv, dim=0).view(
+            tp_size, num_tokens, block_cols
+        )
+    out = torch.empty(
+        (tp_size, num_tokens, block_cols),
+        dtype=local_kv.dtype,
+        device=local_kv.device,
+    )
+    for start in range(0, num_tokens, step):
+        stop = min(num_tokens, start + step)
+        gathered = tensor_model_parallel_all_gather(
+            local_kv[start:stop].contiguous(), dim=0
+        )
+        out[:, start:stop].copy_(
+            gathered.view(tp_size, stop - start, block_cols)
+        )
+    return out
+
+
 class _PaddedColumnParallelLinear(ColumnParallelLinear):
     """Column-parallel linear whose output need not divide by the TP size.
 
@@ -71,7 +151,7 @@ class _PaddedColumnParallelLinear(ColumnParallelLinear):
         if after_product is not None:
             after_product(input_.shape[0])
         if self.gather_output and self.tp_size > 1:
-            output = tensor_model_parallel_all_gather(output)
+            output = _gather_tp_cols(output, self.tp_size)
         if self.padded_output_size == self.logical_output_size:
             return output
         return output[..., : self.logical_output_size].contiguous().view(*output.shape[:-1], self.logical_output_size)
@@ -177,7 +257,89 @@ ENGRAM_READ_DELAY_S = 0.0
 # the GPU's, or the step fails with both.
 ENGRAM_CHECK_EARLY_IDS = False
 ENGRAM_PACKED_DIR = os.environ.get("SPARK_DS41F_ENGRAM_PACKED_DIR", "/cache/spark-ds41f/engram-264-v1")
-ENGRAM_ROW_CACHE_ROWS: int = 262144
+# Rows of each on-disk table a rank keeps in host memory. The default stands for "as
+# many as memory allows" (``_engram_row_cache_rows``); any other number is used as is.
+_DEFAULT_ROW_CACHE_ROWS = 262_144
+ENGRAM_ROW_CACHE_ROWS: int = int(
+    os.environ.get("SPARK_DS41F_ENGRAM_CACHE_ROWS", _DEFAULT_ROW_CACHE_ROWS)
+)
+_ROW_CACHE_SIZES = (262_144, 524_288, 1_048_576, 2_097_152, 4_194_304)
+# A cached row's weights, scales, tag and use counters (engram_rows/_row_plan.h).
+_ROW_CACHE_BYTES = 273.25
+# What must be left when the tables open, besides the KV cache. The rank has still to
+# allocate the drafter, the workspace and the graphs: up to 9.5 GiB on TP3 and 12.6 GiB
+# on TP4 at the lowest point of a boot. The startup guard stops an engine under 5 GiB.
+_ROW_CACHE_RESERVE_GIB = 18.5
+
+
+def _fitting_row_cache_rows(headroom_gib: float, tables: int) -> int:
+    """The largest cache size whose ``tables`` caches fit in ``headroom_gib``."""
+    return max(
+        (
+            rows
+            for rows in _ROW_CACHE_SIZES
+            if rows * _ROW_CACHE_BYTES * tables <= headroom_gib * 2**30
+        ),
+        default=_DEFAULT_ROW_CACHE_ROWS,
+    )
+
+
+@lru_cache(maxsize=1)
+def _auto_row_cache_rows() -> int:
+    """This rank's row cache size, chosen from free memory once, when its first table
+    opens: a table opened after it must not see less memory and get a smaller cache."""
+    from vllm.config import get_current_vllm_config_or_none
+
+    from spark_ds41.cluster_features import get_expert_offload_config
+    from spark_ds41.direct_io import direct_loader
+    from spark_ds41.tilelang.prepare import available_memory_gib
+    from spark_ds41.worker.mem_utils import reclaim_uma_memory
+
+    config = get_current_vllm_config_or_none()
+    if get_expert_offload_config(config).enabled:
+        # Expert-offload shapes (TP1, TP2) open Layer 1's Engram table while
+        # MemAvailable still holds the unallocated GPU expert slot pool (~85 GiB
+        # on TP1), so free memory at table open is not spare headroom.
+        logger.info(
+            "Engram row cache: cache_rows=%d per table (expert_offload enabled)",
+            _DEFAULT_ROW_CACHE_ROWS,
+        )
+        return _DEFAULT_ROW_CACHE_ROWS
+    kv_bytes = getattr(
+        getattr(config, "cache_config", None), "kv_cache_memory_bytes", None
+    )
+    # The tables open while the weights are processed. What the allocator caches and what
+    # the loader holds back for the drafter's large pages are both free soon after.
+    reclaim_uma_memory()
+    available_gib = available_memory_gib()
+    if not kv_bytes or available_gib is None:
+        # The memory left after the KV cache is not known yet.
+        return _DEFAULT_ROW_CACHE_ROWS
+    held_gib = direct_loader.held_sponge_bytes() / 2**30
+    kv_gib = kv_bytes / 2**30
+    tables = len(config.model_config.hf_text_config.engram_layer_ids)
+    rows = _fitting_row_cache_rows(
+        available_gib + held_gib - kv_gib - _ROW_CACHE_RESERVE_GIB, tables
+    )
+    logger.info(
+        "Engram row cache: cache_rows=%d per table, %.2f GiB for %d tables "
+        "(MemAvailable %.1f GiB and %.1f GiB held by the loader, KV cache %.2f GiB, "
+        "reserve %.1f GiB)",
+        rows,
+        rows * _ROW_CACHE_BYTES * tables / 2**30,
+        tables,
+        available_gib,
+        held_gib,
+        kv_gib,
+        _ROW_CACHE_RESERVE_GIB,
+    )
+    return rows
+
+
+def _engram_row_cache_rows() -> int:
+    if ENGRAM_ROW_CACHE_ROWS != _DEFAULT_ROW_CACHE_ROWS:
+        return ENGRAM_ROW_CACHE_ROWS
+    return _auto_row_cache_rows()
 
 
 @lru_cache(maxsize=2)
@@ -769,7 +931,7 @@ class ParallelEngramEmbedding(nn.Module):
             rows_timeout_s=rows_timeout_s,
             delay_s=ENGRAM_READ_DELAY_S,
             check_early=ENGRAM_CHECK_EARLY_IDS,
-            cache_rows=ENGRAM_ROW_CACHE_ROWS,
+            cache_rows=_engram_row_cache_rows(),
         )
         weight_path, weight_offset = next(
             (p, off) for p, off, s in self._disk_sources if not s
@@ -1354,9 +1516,7 @@ class Engram(nn.Module):
             if self.l2_prefetch_after_projection is not None:
                 self.l2_prefetch_after_projection(num_tokens)
             prepare_local()
-            kv = tensor_model_parallel_all_gather(local_kv, dim=0).view(
-                self.wkv.tp_size, num_tokens, block_cols
-            )
+            kv = _gather_tp_blocked_kv(local_kv, self.wkv.tp_size, block_cols)
             del local_kv
             kv_start = 0
         elif blocked:
