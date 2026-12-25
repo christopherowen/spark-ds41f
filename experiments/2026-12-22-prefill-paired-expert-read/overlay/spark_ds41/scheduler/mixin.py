@@ -984,8 +984,8 @@ class SparkSchedulerMixin:
         base_threshold: int,
         num_runnable_decodes: int,
     ) -> int:
-        return self._deep_chunk_threshold(
-            base_threshold, request.num_computed_tokens, num_runnable_decodes
+        return SparkSchedulerMixin._deep_chunk_threshold(
+            self, base_threshold, request.num_computed_tokens, num_runnable_decodes
         )
 
     def _spark_estimate_prefill_step_s(

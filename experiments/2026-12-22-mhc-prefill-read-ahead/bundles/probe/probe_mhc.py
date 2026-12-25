@@ -92,7 +92,10 @@ def make_inputs(mode: str, world: int, bands: int, total: int, seed: int = 41):
 
 
 def compile_and_check_registers() -> list[dict]:
+    import shutil
+
     cache_root = Path(os.environ.get("TILELANG_CACHE_DIR", "/c/tilelang-mhc-read-ahead-probe"))
+    shutil.rmtree(cache_root, ignore_errors=True)
     cache_root.mkdir(parents=True, exist_ok=True)
     variants = [
         ("post_pre", 4, 1),
