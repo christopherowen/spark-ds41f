@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 03:30:00 +0100
+Subject: [PATCH 45/56] Reduce above the one-shot cutoff without PyNCCL
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee + 1221 seam series
++ 0045-0047
+Rationale: above SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES an all-reduce runs
+as a reduce-scatter and an all-gather, which send far less on wide groups. Both
+are one-shot RoCE operations and both run inside a CUDA graph. The RoCE-only
+policy (0025) raised before reaching them, so without PyNCCL the cutoff had to
+cover every captured graph, and tp8-switched lost its 1 MiB cutoff. Drop the
+raise: all_reduce_rank_order gets no PyNCCL communicator there and refuses a
+size the RoCE runtime cannot take.
+Quality implications: none. The two steps add in FP32 in rank order with one
+rounding, like the one-shot all-reduce. Nothing changes until a profile sets a
+cutoff below its captured graphs.
+Tests: packages/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_collectives.py
+Upstream status: local integration patch.
+---
+ vllm/distributed/device_communicators/cuda_communicator.py | 6 ++----
+ 1 file changed, 2 insertions(+), 4 deletions(-)
+
+diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/distributed/device_communicators/cuda_communicator.py
+index 6cad6b7537..625645a31f 100644
+--- a/vllm/distributed/device_communicators/cuda_communicator.py
++++ b/vllm/distributed/device_communicators/cuda_communicator.py
+@@ -615,11 +615,9 @@ class CudaCommunicator(DeviceCommunicatorBase):
+             if out is None:
+                 raise RuntimeError("SparkNet RoCE all-reduce returned None")
+             return out
+-        if getattr(self, "_roce_only_policy", False):
+-            raise RuntimeError(
+-                f"SparkNet RoCE-only policy cannot all-reduce {tuple(input_.shape)} {input_.dtype}"
+-            )
+         if self._roce_policy:
++            # Above the one-shot cutoff. Without PyNCCL the communicator is None,
++            # and a size the RoCE runtime cannot take is refused there.
+             from spark_ds41.tilelang.collectives import all_reduce_rank_order
+ 
+             return all_reduce_rank_order(

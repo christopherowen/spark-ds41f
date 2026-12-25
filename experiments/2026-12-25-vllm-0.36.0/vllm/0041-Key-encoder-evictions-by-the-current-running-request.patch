@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 14:45:00 +0100
+Subject: [PATCH 41/56] Key encoder evictions by the current running request
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee + 1221 seam series
+Rationale: the scheduling loop assigns request_id only after allocation.
+On a priority eviction it can be unbound or refer to the previous request.
+Quality: preserve per-request image cache accounting and rollback.
+Tests: packages/spark_ds41/tests/v1/core/test_scheduler_ds41_seams.py
+       test_priority_running_encoder_eviction_before_allocation
+Upstream status: local integration patch.
+---
+ vllm/v1/core/sched/scheduler.py | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
+index 128da721c8..35425f53a0 100644
+--- a/vllm/v1/core/sched/scheduler.py
++++ b/vllm/v1/core/sched/scheduler.py
+@@ -1155,7 +1155,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                     request, request.num_computed_tokens, num_new_tokens
+                 )
+                 if self.policy == SchedulingPolicy.PRIORITY and evictions:
+-                    running_encoder_evictions[request_id] = evictions
++                    running_encoder_evictions[request.request_id] = evictions
+ 
+                 if num_new_tokens == 0:
+                     for input_id in new_cache_hits or ():

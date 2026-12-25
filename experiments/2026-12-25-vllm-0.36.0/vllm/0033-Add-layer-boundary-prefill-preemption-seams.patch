@@ -1,0 +1,998 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopher@owen.dev>
+Date: Tue, 15 Dec 2026 23:27:42 +0100
+Subject: [PATCH 33/56] Add layer-boundary prefill preemption seams
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: long eager prefill chunks (e.g. 6,096 tokens on DeepSeek-V4.1)
+monopolize the GPU for hundreds of milliseconds at a time, stalling active
+decode requests and newly arrived short prompts until the entire chunk
+finishes. Add thin integration seams across SchedulerOutput, KVCacheManager,
+Scheduler/AsyncScheduler, EngineCore, and GPUModelRunner so SparkSchedulerMixin
+and SparkModelRunnerMixin can split long prefill chunks at decoder-layer
+boundaries, hold intermediate GPU carry between segments, interleave clean
+decode or short-prompt steps, defer prefix-cache block hashing until the final
+segment completes, and release GPU carry on abort or preemption across all TP
+ranks.
+Quality: zero behavior change when prefill_layer_segments is disabled or when
+pipeline_parallel_size > 1; KV blocks allocated for a paused prefill remain
+unhashed until the final segment seals them, preventing partial-layer prefix
+cache pollution.
+Tests: packages/spark_ds41/tests/v1/core/test_prefill_layer_segments.py.
+Upstream status: local integration seam for spark_ds41 layer-boundary prefill
+preemption.
+---
+ vllm/v1/core/kv_cache_manager.py      |  15 +-
+ vllm/v1/core/sched/async_scheduler.py |   2 +
+ vllm/v1/core/sched/output.py          |   6 +
+ vllm/v1/core/sched/scheduler.py       | 178 ++++++++++++++--
+ vllm/v1/engine/core.py                | 108 ++++++----
+ vllm/v1/worker/gpu/model_runner.py    | 290 ++++++++++++++++++--------
+ 6 files changed, 462 insertions(+), 137 deletions(-)
+
+diff --git a/vllm/v1/core/kv_cache_manager.py b/vllm/v1/core/kv_cache_manager.py
+index b8815328db..2a9fc7c0dc 100644
+--- a/vllm/v1/core/kv_cache_manager.py
++++ b/vllm/v1/core/kv_cache_manager.py
+@@ -457,6 +457,7 @@ class KVCacheManager:
+         num_lookahead_tokens: int = 0,
+         num_external_computed_tokens: int = 0,
+         delay_cache_blocks: bool = False,
++        cache_blocks: bool = True,
+         num_encoder_tokens: int = 0,
+         full_sequence_must_fit: bool = False,
+         reserved_blocks: int = 0,
+@@ -702,8 +703,9 @@ class KVCacheManager:
+         )
+ 
+         # P/D: delay caching blocks if we have to recv from
+-        # remote. Update state for locally cached blocks.
+-        if delay_cache_blocks:
++        # remote, or when layer-segmented prefill defers prefix-cache sealing
++        # until its final segment completes all layers.
++        if delay_cache_blocks or not cache_blocks:
+             return self.create_kv_cache_blocks(new_blocks)
+ 
+         for mgr in self.coordinator.single_type_managers:
+@@ -895,6 +897,15 @@ class KVCacheManager:
+         if self.enable_caching:
+             self.coordinator.cache_blocks(request, num_computed_tokens)
+ 
++    def cache_allocated_blocks(
++        self, request: Request, num_computed_tokens: int
++    ) -> None:
++        """Seal previously allocated blocks into the prefix cache once all
++        layers have written them (e.g. final prefill layer segment)."""
++        if self.enable_caching:
++            num_tokens_to_cache = min(num_computed_tokens, request.num_tokens)
++            self.coordinator.cache_blocks(request, num_tokens_to_cache)
++
+     def create_kv_cache_blocks(
+         self, blocks: tuple[list[KVCacheBlock], ...]
+     ) -> KVCacheBlocks:
+diff --git a/vllm/v1/core/sched/async_scheduler.py b/vllm/v1/core/sched/async_scheduler.py
+index a28a4d05fb..c817bf02a6 100644
+--- a/vllm/v1/core/sched/async_scheduler.py
++++ b/vllm/v1/core/sched/async_scheduler.py
+@@ -17,6 +17,8 @@ class AsyncScheduler(Scheduler):
+ 
+     def _update_after_schedule(self, scheduler_output: SchedulerOutput) -> None:
+         super()._update_after_schedule(scheduler_output)
++        if not getattr(scheduler_output, "prefill_segment_final", True):
++            return
+         spec_decode_tokens = scheduler_output.scheduled_spec_decode_tokens
+         # Use the latest num of scheduled draft tokens in next step as placeholder.
+         spec_token_placeholders = [-1] * (
+diff --git a/vllm/v1/core/sched/output.py b/vllm/v1/core/sched/output.py
+index d39d435385..b697c11ad5 100644
+--- a/vllm/v1/core/sched/output.py
++++ b/vllm/v1/core/sched/output.py
+@@ -598,6 +598,12 @@ class SchedulerOutput:
+     encoder_cache_events: "list[ECCacheEvent] | None" = None
+     encoder_cache_epoch: int = 0
+ 
++    # Layer-boundary prefill preemption: half-open layer slice [start, end)
++    # for a single prefill request, and whether this segment completes the
++    # chunk (False pauses intermediate GPU carry and skips sampling).
++    prefill_layer_segment: tuple[int, int] | None = None
++    prefill_segment_final: bool = True
++
+     @classmethod
+     def make_empty(cls) -> "SchedulerOutput":
+         return cls(
+diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
+index 054ccae33e..98ca972599 100644
+--- a/vllm/v1/core/sched/scheduler.py
++++ b/vllm/v1/core/sched/scheduler.py
+@@ -899,6 +899,20 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+         # DP prefill balancing: on a throttled (non-cadence-aligned) step, defer
+         # all prefill compute unless saturated.
+         hold = self.prefill_hold
++        _spark_seg_mode = self._spark_begin_prefill_segment_step(token_budget)
++        if _spark_seg_mode == "resume":
++            return self._spark_schedule_paused_prefill_segment(
++                iteration_details, hold
++            )
++        _spark_paused_req_id = (
++            self._paused_prefill.req_id
++            if self._paused_prefill is not None
++            else None
++        )
++        _spark_seg_started = False
++        _spark_seg_deferred_long = False
++        _spark_prefill_layer_segment: tuple[int, int] | None = None
++        _spark_prefill_segment_final: bool = True
+         defer_prefills = (
+             hold.hold
+             if hold is not None
+@@ -928,6 +942,10 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+         _spark_admitted_short = False
+         _spark_prefill_tokens_scheduled = 0
+         _spark_step_prefill_token_cap: int | None = None
++        _spark_seg_force_start = (
++            not getattr(self, "_spark_first_decode_due_step", False)
++            and self._spark_should_force_start_prefill_segment(_spark_seg_mode)
++        )
+ 
+         copy_rows_left = self._spark_compute_copy_rows_left()
+ 
+@@ -950,12 +968,23 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+             nonlocal has_sync_kv_loads, copy_rows_left
+             nonlocal _spark_prefill_tokens_scheduled, _spark_step_prefill_token_cap
+             nonlocal scheduled_decode_running
++            nonlocal _spark_seg_started, _spark_seg_deferred_long
++            nonlocal _spark_prefill_layer_segment, _spark_prefill_segment_final
+             req_index = 0
+             while req_index < len(self.running) and token_budget > 0:
+                 request = self.running[req_index]
+                 if request.request_id in num_scheduled_tokens:
+                     req_index += 1
+                     continue
++                if (
++                    _spark_paused_req_id is not None
++                    and request.request_id == _spark_paused_req_id
++                ):
++                    req_index += 1
++                    continue
++                if _spark_seg_force_start and not request.is_prefill_chunk:
++                    req_index += 1
++                    continue
+                 if (
+                     input_budget <= draft_slots
+                     or draft_input_budget < separate_draft_input_tokens
+@@ -994,6 +1023,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+ 
+                 if (
+                     _spark_yield_long
++                    and not _spark_seg_force_start
+                     and request.is_prefill_chunk
+                     and request not in _spark_deferred_long
+                     and (
+@@ -1149,14 +1179,40 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                     req_index += 1
+                     continue
+ 
++                _seg_action, _seg_enc_only, _seg_slices = (
++                    self._spark_plan_prefill_segment(
++                        request,
++                        request.num_computed_tokens,
++                        num_new_tokens,
++                        is_prefill=request.is_prefill_chunk,
++                        has_other_scheduled=bool(num_scheduled_tokens),
++                        num_runnable_decodes=_spark_runnable_decodes,
++                        force_start=_spark_seg_force_start,
++                        seg_mode=_spark_seg_mode,
++                    )
++                )
++                if _seg_action == "defer":
++                    _spark_seg_deferred_long = True
++                    req_index += 1
++                    continue
++                _seg_start_this = _seg_action == "start"
++
+                 # Schedule newly needed KV blocks for the request.
+                 with record_function_or_nullcontext("schedule: allocate_slots"):
+                     while True:
+-                        new_blocks = self.kv_cache_manager.allocate_slots(
+-                            request,
+-                            num_new_tokens,
+-                            num_lookahead_tokens=self.num_lookahead_tokens,
+-                        )
++                        if _seg_start_this:
++                            new_blocks = self.kv_cache_manager.allocate_slots(
++                                request,
++                                num_new_tokens,
++                                num_lookahead_tokens=self.num_lookahead_tokens,
++                                cache_blocks=False,
++                            )
++                        else:
++                            new_blocks = self.kv_cache_manager.allocate_slots(
++                                request,
++                                num_new_tokens,
++                                num_lookahead_tokens=self.num_lookahead_tokens,
++                            )
+ 
+                         if new_blocks is not None:
+                             # The request can be scheduled.
+@@ -1172,19 +1228,18 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+ 
+                         # The request cannot be scheduled.
+                         # Preempt the lowest-priority request.
+-                        if self.policy == SchedulingPolicy.PRIORITY:
+-                            preempted_req = max(
+-                                self.running,
+-                                key=lambda r: (r.priority, r.arrival_time),
+-                            )
+-                        else:
+-                            preempted_req = self.running[-1]
++                        preempted_req = self._spark_select_preemption_victim(
++                            request
++                        )
+ 
+                         # A deferred free will not help with immediate allocation.
+                         if not self._request_blocks_can_be_freed(preempted_req):
+                             break
+ 
+-                        if self.policy == SchedulingPolicy.PRIORITY:
++                        if (
++                            self.policy == SchedulingPolicy.PRIORITY
++                            or preempted_req is not self.running[-1]
++                        ):
+                             preempted_encoder_inputs = scheduled_encoder_inputs.get(
+                                 preempted_req.request_id
+                             )
+@@ -1324,6 +1379,18 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                         duplicate_encoder_inputs,
+                         evictions,
+                     )
++                if _seg_start_this:
++                    _spark_prefill_layer_segment = self._spark_start_paused_prefill(
++                        request,
++                        request.num_computed_tokens,
++                        num_new_tokens,
++                        _seg_enc_only,
++                        _seg_slices,
++                    )
++                    _spark_prefill_segment_final = False
++                    _spark_seg_started = True
++                    drafts_needed = False
++                    break
+ 
+         _schedule_running_requests(allow_preemption=True)
+         # Record the LoRAs of all running requests, including those not
+@@ -1351,7 +1418,11 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+ 
+         # Next, schedule the WAITING requests.
+         stopped_on_kv = bool(preempted_reqs)
+-        if not preempted_reqs and self._pause_state != PauseState.PAUSED_ALL:
++        if (
++            not preempted_reqs
++            and self._pause_state != PauseState.PAUSED_ALL
++            and not _spark_seg_started
++        ):
+             if self.cache_aware_window and not defer_prefills:
+                 self._reorder_waiting_by_cached_prefix()
+ 
+@@ -1699,6 +1770,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                         )
+                         if (
+                             _spark_interleave_decode_due
++                            and not _spark_seg_force_start
+                             and not (_is_short_wait and _spark_short_waiting)
+                         ):
+                             skip_request(request_queue)
+@@ -1712,6 +1784,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                             continue
+                         if (
+                             _spark_yield_long
++                            and not _spark_seg_force_start
+                             and not _is_short_wait
+                             and (
+                                 _spark_interleave_decode_due
+@@ -1913,6 +1986,34 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                         + self._spec_decode_step_blocks
+                     )
+ 
++                _wait_seg_action, _wait_seg_enc_only, _wait_seg_slices = (
++                    self._spark_plan_prefill_segment(
++                        request,
++                        num_computed_tokens,
++                        num_new_tokens,
++                        is_prefill=(
++                            not load_kv_async
++                            and not pad_spec_decode
++                            and num_new_tokens > 1
++                        ),
++                        has_other_scheduled=bool(num_scheduled_tokens),
++                        num_runnable_decodes=_spark_runnable_decodes,
++                        force_start=_spark_seg_force_start,
++                        seg_mode=_spark_seg_mode,
++                    )
++                )
++                if _wait_seg_action == "defer":
++                    if (
++                        request.has_encoder_inputs
++                        and not self.is_encoder_decoder
++                        and request_id not in self.encoder_cache_mismatch_reqs
++                    ):
++                        self.encoder_cache_manager.free(request)
++                    _spark_seg_deferred_long = True
++                    skip_request(request_queue)
++                    continue
++                _wait_seg_start_this = _wait_seg_action == "start"
++
+                 # Replayed tokens are already counted in the adopted hit; a
+                 # chunk that ends inside the replayed range needs no new slots.
+                 num_tokens_past_hit = max(num_new_tokens - num_replay_tokens, 0)
+@@ -1924,6 +2025,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                     num_lookahead_tokens=effective_lookahead_tokens,
+                     num_external_computed_tokens=num_external_computed_tokens,
+                     delay_cache_blocks=load_kv_async,
++                    **({"cache_blocks": False} if _wait_seg_start_this else {}),
+                     skip_zeroing_group_ids=(
+                         self.connector.get_loaded_kv_cache_group_ids_for_prefix(
+                             request, num_computed_tokens
+@@ -2102,6 +2204,18 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                         duplicate_encoder_inputs,
+                         evictions,
+                     )
++                if _wait_seg_start_this:
++                    _spark_prefill_layer_segment = self._spark_start_paused_prefill(
++                        request,
++                        num_computed_tokens,
++                        num_new_tokens,
++                        _wait_seg_enc_only,
++                        _wait_seg_slices,
++                    )
++                    _spark_prefill_segment_final = False
++                    _spark_seg_started = True
++                    drafts_needed = False
++                    break
+ 
+             # re-queue requests skipped in this pass ahead of older skipped items.
+             if step_skipped_kv_holding:
+@@ -2131,8 +2245,19 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+             }
+         )
+ 
++        if (
++            _spark_seg_force_start
++            and not _spark_seg_started
++            and not num_scheduled_tokens
++        ):
++            self._prefill_segment_defer_steps = 0
++            _spark_seg_force_start = False
++            _schedule_running_requests(allow_preemption=True)
++
+         if (
+             _spark_deferred_long
++            and not _spark_seg_started
++            and _spark_seg_mode != "interleave"
+             and not getattr(self, "_spark_first_decode_due_step", False)
+             and not _spark_interleave_decode_due
+             and not _spark_admitted_short
+@@ -2143,6 +2268,19 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+ 
+         # Check if the scheduling constraints are satisfied.
+         total_num_scheduled_tokens = sum(num_scheduled_tokens.values())
++        if _spark_seg_mode == "interleave":
++            if total_num_scheduled_tokens > 0:
++                if self._paused_prefill is not None:
++                    self._paused_prefill.interleaved_steps += 1
++            elif self._paused_prefill is not None and not preempted_reqs:
++                return self._spark_schedule_paused_prefill_segment(
++                    iteration_details, hold
++                )
++        elif _spark_seg_mode == "normal" and not _spark_seg_started:
++            if _spark_seg_deferred_long and total_num_scheduled_tokens > 0:
++                self._prefill_segment_defer_steps += 1
++            elif not _spark_seg_deferred_long:
++                self._prefill_segment_defer_steps = 0
+         assert total_num_scheduled_tokens <= self.max_num_scheduled_tokens
+ 
+         assert token_budget >= 0
+@@ -2281,6 +2419,8 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+             num_spec_tokens_to_schedule=num_spec_tokens_to_schedule,
+             skip_drafts=not drafts_needed,
+             sink_draft_zero_req_ids=sink_draft_zero_req_ids,
++            prefill_layer_segment=_spark_prefill_layer_segment,
++            prefill_segment_final=_spark_prefill_segment_final,
+         )
+ 
+         # NOTE(Kuntai): this function is designed for multiple purposes:
+@@ -2319,7 +2459,11 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+ 
+         # Advance the fence only for non-empty steps (those that actually
+         # write KV and have their output processed later in update_from_output).
+-        if self.defer_block_free and total_num_scheduled_tokens > 0:
++        if (
++            self.defer_block_free
++            and total_num_scheduled_tokens > 0
++            and scheduler_output.prefill_segment_final
++        ):
+             self.sched_step_seq += 1
+ 
+         if hold is not None:
+@@ -2399,6 +2543,10 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+         self.reset_preempted_req_ids.add(request.request_id)
+ 
+     def _update_after_schedule(self, scheduler_output: SchedulerOutput) -> None:
++        if not getattr(scheduler_output, "prefill_segment_final", True):
++            self.finished_req_ids = set()
++            self.reset_preempted_req_ids = set()
++            return
+         # Advance the number of computed tokens for the request AFTER
+         # the request is scheduled.
+         # 1. The scheduler_output of the current step has to include the
+diff --git a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
+index fc3c1b08a3..268b07eb9b 100644
+--- a/vllm/v1/engine/core.py
++++ b/vllm/v1/engine/core.py
+@@ -148,6 +148,7 @@ def late_admission_enabled(vllm_config: VllmConfig, *, batch_queue: bool) -> boo
+ class EngineCore:
+     late_admission: bool = False
+     _pp_admission: bool = False
++    _pending_segment_exec: tuple[SchedulerOutput, Future[Any]] | None = None
+ 
+     """Inner loop of vLLM's Engine."""
+ 
+@@ -255,6 +256,8 @@ class EngineCore:
+         )
+         # Step awaiting prior outputs before sampling (see step_with_batch_queue).
+         self.deferred_step: tuple[SchedulerOutput, Future[Any]] | None = None
++        # Non-final prefill layer segment currently executing on workers.
++        self._pending_segment_exec: tuple[SchedulerOutput, Future[Any]] | None = None
+         # Not with DP, whose busy loop runs a dummy batch on idle steps.
+         parallel_config = vllm_config.parallel_config
+         self._pp_admission = (
+@@ -803,6 +806,14 @@ class EngineCore:
+         if not self.scheduler.has_requests():
+             return {}, False
+         scheduler_output = self.scheduler.schedule(self._should_throttle_prefills())
++        if not getattr(scheduler_output, "prefill_segment_final", True):
++            with self.log_error_detail(scheduler_output):
++                future = self.model_executor.execute_model(
++                    scheduler_output, non_block=True
++                )
++                self._wait_for_output(future)
++            self._process_aborts_queue()
++            return {}, scheduler_output.total_num_scheduled_tokens > 0
+         if scheduler_output.total_num_scheduled_tokens > 0:
+             self.num_executed_steps += 1
+         future = self.model_executor.execute_model(scheduler_output, non_block=True)
+@@ -876,6 +887,17 @@ class EngineCore:
+         batch_queue = self.batch_queue
+         assert batch_queue is not None
+ 
++        # Wait for any in-flight non-final prefill layer segment to reach its
++        # boundary event and admit newly arrived requests/aborts before the next
++        # scheduling decision.
++        if self._pending_segment_exec is not None:
++            seg_output, seg_future = self._pending_segment_exec
++            self._pending_segment_exec = None
++            with self.log_error_detail(seg_output):
++                self._wait_for_output(seg_future)
++            self._process_aborts_queue()
++            self._admit_arrivals()
++
+         # Try to schedule a new batch if the batch queue is not full, but
+         # the scheduler may return an empty batch if all requests are scheduled.
+         # Note that this is not blocking.
+@@ -904,45 +926,50 @@ class EngineCore:
+                 )
+             if not self.is_mm_encoder_only:
+                 model_executed = scheduler_output.total_num_scheduled_tokens > 0
+-            if model_executed:
+-                self.num_executed_steps += 1
+-
+-            if self.is_pooling_model or not model_executed:
+-                # No sampling required (no requests scheduled).
+-                future = cast(Future[ModelRunnerOutput], exec_future)
++            if not getattr(scheduler_output, "prefill_segment_final", True):
++                self._pending_segment_exec = (scheduler_output, exec_future)
++                if not batch_queue:
++                    return None, model_executed
+             else:
+-                if (
+-                    not scheduler_output.pending_structured_output_tokens
+-                    or not batch_queue
+-                ):
+-                    if scheduler_output.has_structured_output_spec_decode:
+-                        draft_token_ids = self.model_executor.take_draft_token_ids()
+-                        if draft_token_ids is not None:
+-                            self.scheduler.update_draft_token_ids_in_output(
+-                                draft_token_ids, scheduler_output
+-                            )
+-                    # We aren't waiting for any tokens, get any grammar output
+-                    # and sample immediately.
+-                    grammar_output = self.scheduler.get_grammar_bitmask(
+-                        scheduler_output
+-                    )
+-                    future = self.model_executor.sample_tokens(
+-                        grammar_output, non_block=True
+-                    )
++                if model_executed:
++                    self.num_executed_steps += 1
++
++                if self.is_pooling_model or not model_executed:
++                    # No sampling required (no requests scheduled).
++                    future = cast(Future[ModelRunnerOutput], exec_future)
+                 else:
+-                    # We need to defer sampling until we have processed the model
+-                    # outputs from the prior steps.
+-                    self.deferred_step = (scheduler_output, exec_future)
+-
+-            if self.deferred_step is None:
+-                # Add this step's future to the queue.
+-                batch_queue.appendleft((future, scheduler_output, exec_future))
+-                if len(batch_queue) < self.batch_queue_size and (
+-                    model_executed or self.scheduler.should_schedule()
+-                ):
+-                    # Don't block on next worker response unless the queue is full
+-                    # or there are no more requests to schedule.
+-                    return None, model_executed
++                    if (
++                        not scheduler_output.pending_structured_output_tokens
++                        or not batch_queue
++                    ):
++                        if scheduler_output.has_structured_output_spec_decode:
++                            draft_token_ids = self.model_executor.take_draft_token_ids()
++                            if draft_token_ids is not None:
++                                self.scheduler.update_draft_token_ids_in_output(
++                                    draft_token_ids, scheduler_output
++                                )
++                        # We aren't waiting for any tokens, get any grammar output
++                        # and sample immediately.
++                        grammar_output = self.scheduler.get_grammar_bitmask(
++                            scheduler_output
++                        )
++                        future = self.model_executor.sample_tokens(
++                            grammar_output, non_block=True
++                        )
++                    else:
++                        # We need to defer sampling until we have processed the model
++                        # outputs from the prior steps.
++                        self.deferred_step = (scheduler_output, exec_future)
++
++                if self.deferred_step is None:
++                    # Add this step's future to the queue.
++                    batch_queue.appendleft((future, scheduler_output, exec_future))
++                    if len(batch_queue) < self.batch_queue_size and (
++                        model_executed or self.scheduler.should_schedule()
++                    ):
++                        # Don't block on next worker response unless the queue is full
++                        # or there are no more requests to schedule.
++                        return None, model_executed
+ 
+         elif not batch_queue:
+             # Queue is empty. We should not reach here since this method should
+@@ -1199,7 +1226,11 @@ class EngineCore:
+             # Pending connector stores still read the KV cache that a sleep
+             # discards. Step until they finish, as EngineCoreProc does before
+             # it completes a pause.
+-            while self.scheduler.has_requests() or self.batch_queue:
++            while (
++                self.scheduler.has_requests()
++                or self.batch_queue
++                or self._pending_segment_exec is not None
++            ):
+                 _, model_executed = self.step_fn()
+                 self.post_step(model_executed)
+                 if not model_executed:
+@@ -2018,6 +2049,7 @@ class EngineCoreProc(EngineCore):
+             self.engines_running
+             or self.scheduler.has_requests()
+             or bool(self.batch_queue)
++            or self._pending_segment_exec is not None
+         )
+ 
+     def is_running(self) -> bool:
+diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
+index 1a5fc214c8..1b47394edf 100644
+--- a/vllm/v1/worker/gpu/model_runner.py
++++ b/vllm/v1/worker/gpu/model_runner.py
+@@ -19,7 +19,7 @@ instead of embedding feature-specific logic directly.
+ import functools
+ import gc
+ import time
+-from collections.abc import Generator, Iterable
++from collections.abc import Generator, Iterable, Iterator
+ from contextlib import AbstractContextManager, contextmanager, nullcontext
+ from copy import deepcopy
+ from dataclasses import replace
+@@ -93,6 +93,7 @@ from vllm.v1.conf_compute_utils import install as install_conf_compute_copy_patc
+ from vllm.v1.core.sched.output import GrammarOutput, SchedulerOutput
+ from vllm.v1.kv_cache_interface import KVCacheConfig, MambaSpec
+ from vllm.v1.outputs import (
++    EMPTY_MODEL_RUNNER_OUTPUT,
+     AsyncModelRunnerOutput,
+     DraftTokenIds,
+     ECConnectorOutput,
+@@ -1627,6 +1628,8 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+         preempted_req_ids = scheduler_output.preempted_req_ids
+         if preempted_req_ids:
+             finished_req_ids = finished_req_ids.union(preempted_req_ids)
++        if finished_req_ids:
++            self._spark_clear_paused_prefill(finished_req_ids)
+         # Sorted so every TP rank frees request slots in the same order.
+         # Features like batch-sharded sampling derive rank request ownership
+         # from the slot index.
+@@ -2432,10 +2435,21 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+         profile_all_kv_cache_groups: bool = False,
+         real_dummy_rows: bool = False,
+     ) -> ModelRunnerOutput | AsyncModelRunnerOutput | IntermediateTensors | None:
++        prefill_segment = (
++            None
++            if dummy_run
++            else getattr(scheduler_output, "prefill_layer_segment", None)
++        )
++        prefill_segment_final = (
++            True
++            if dummy_run
++            else getattr(scheduler_output, "prefill_segment_final", True)
++        )
+         # Drain transfers that still read pages this step may reuse.
+         self.kv_connector.handle_preemptions(scheduler_output)
+         if not dummy_run:
+-            self.draft_tokens_handler.begin_step(scheduler_output)
++            if prefill_segment_final:
++                self.draft_tokens_handler.begin_step(scheduler_output)
+             # Update the request states.
+             has_forward = scheduler_output.total_num_scheduled_tokens > 0
+             self.update_pp_decode_requests(has_forward)
+@@ -2503,6 +2517,7 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+         model_state = getattr(self, "model_state", None)
+         can_use_single_prefill_graph = (
+             not dummy_run
++            and prefill_segment is None
+             and self.cudagraph_manager is not None
+             and getattr(self.cudagraph_manager, "use_breakable_cg", False) is True
+             and model_state is not None
+@@ -2547,6 +2562,7 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                 or skip_compiled
+                 or exceeds_cudagraph_query_len
+                 or model_state_needs_eager
++                or prefill_segment is not None
+             ),
+             num_active_loras=num_active_loras,
+             parallel_config=self.parallel_config,
+@@ -2565,6 +2581,15 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+             return self.kv_connector.add_kv_checksums(output)
+ 
+         cudagraph_stats = None
++        reused_segment_prep = (
++            self._spark_try_reuse_segment_prep(
++                scheduler_output, batch_desc, num_active_loras
++            )
++            if not dummy_run
++            else None
++        )
++        if reused_segment_prep is None:
++            self._spark_invalidate_segment_prep_cache()
+         if not dummy_run:
+             assert batch_req_state is not None
+             if self.adaptive_verification is not None and self.pcp_manager is None:
+@@ -2579,25 +2604,41 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+             # Prepare all the inputs and copy to the input buffers.
+             if self.observability_config.cudagraph_metrics:
+                 cudagraph_stats = make_cudagraph_stats(batch_desc, num_toks)
+-            input_batch = self.prepare_inputs(
+-                scheduler_output, batch_req_state, batch_desc, num_active_loras
+-            )
+-            set_consumed = getattr(
+-                self.draft_tokens_handler, "set_consumed_draft_tokens", None
+-            )
+-            if callable(set_consumed):
+-                set_consumed(input_batch, self.req_states.draft_tokens)
+-            block_tables, slot_mappings = self.prepare_attn(input_batch)
+-            # Mamba prefix-cache pre-copy: migrate recurrent state across block
+-            # boundaries before the forward. Runs only on real batches, and
+-            # before model_state.prepare_attn gathers num_accepted_tokens so the
+-            # boundary reset is visible to the attention metadata.
+-            self.model_state.preprocess_state(
+-                input_batch,
+-                block_tables,
+-                self.kv_cache_config,
+-                self.req_states.num_computed_tokens.gpu,
+-            )
++            if reused_segment_prep is not None:
++                (
++                    input_batch,
++                    block_tables,
++                    slot_mappings,
++                    slot_mappings_by_layer,
++                    attn_metadata,
++                ) = reused_segment_prep
++                if prefill_segment_final:
++                    set_consumed = getattr(
++                        self.draft_tokens_handler, "set_consumed_draft_tokens", None
++                    )
++                    if callable(set_consumed):
++                        set_consumed(input_batch, self.req_states.draft_tokens)
++            else:
++                input_batch = self.prepare_inputs(
++                    scheduler_output, batch_req_state, batch_desc, num_active_loras
++                )
++                if prefill_segment_final:
++                    set_consumed = getattr(
++                        self.draft_tokens_handler, "set_consumed_draft_tokens", None
++                    )
++                    if callable(set_consumed):
++                        set_consumed(input_batch, self.req_states.draft_tokens)
++                block_tables, slot_mappings = self.prepare_attn(input_batch)
++                # Mamba prefix-cache pre-copy: migrate recurrent state across block
++                # boundaries before the forward. Runs only on real batches, and
++                # before model_state.prepare_attn gathers num_accepted_tokens so the
++                # boundary reset is visible to the attention metadata.
++                self.model_state.preprocess_state(
++                    input_batch,
++                    block_tables,
++                    self.kv_cache_config,
++                    self.req_states.num_computed_tokens.gpu,
++                )
+ 
+             if self.lora_config:
+                 # Activate LoRA adapters.
+@@ -2712,10 +2753,13 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                 num_reqs_padded=input_batch.num_reqs_after_padding,
+             )
+ 
+-        attn_metadata = None
+-        slot_mappings_by_layer = None
++        if reused_segment_prep is None:
++            attn_metadata = None
++            slot_mappings_by_layer = None
+         ubatch_state: UBatchState | None = None
+-        if batch_desc.num_ubatches > 1:
++        if reused_segment_prep is not None:
++            pass
++        elif batch_desc.num_ubatches > 1:
+             assert self.ubatch_runner is not None
+             assert block_tables is not None and slot_mappings is not None
+             ubatch_state = self.ubatch_runner.prepare(
+@@ -2791,11 +2835,28 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                     # indices from the previous real batch.
+                     for_capture=dummy_run and batch_desc.cg_mode == CUDAGraphMode.FULL,
+                 )
++                if not dummy_run and prefill_segment is not None:
++                    self._spark_store_segment_prep(
++                        scheduler_output,
++                        batch_desc,
++                        num_active_loras,
++                        (
++                            input_batch,
++                            block_tables,
++                            slot_mappings,
++                            slot_mappings_by_layer,
++                            attn_metadata,
++                        ),
++                    )
+ 
+         input_ids = input_batch.input_ids
+         inputs_embeds = None
+         ec_connector_output = None
+-        if self.uses_inputs_embeds and self.is_first_pp_rank:
++        if (
++            self.uses_inputs_embeds
++            and self.is_first_pp_rank
++            and reused_segment_prep is None
++        ):
+             # Prepare inputs_embeds (MM encoder outputs and/or prompt_embeds
+             # overlay). Only first PP rank prepares them.
+             if dummy_run:
+@@ -2825,6 +2886,11 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+             if inputs_embeds is not None and not requires_raw_input_tokens(self.model):
+                 input_ids = None
+ 
++        if prefill_segment is not None:
++            self._spark_begin_prefill_layer_segment(scheduler_output)
++            if prefill_segment_final:
++                self._spark_invalidate_segment_prep_cache()
++
+         model_inputs = {
+             "input_ids": input_ids,
+             "positions": input_batch.positions,
+@@ -2889,79 +2955,135 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                     and max_query_len > self.decode_query_len
+                 )
+             )
+-            if batch_desc.cg_mode == CUDAGraphMode.NONE and (
++            if (
++                prefill_segment_final
++                and batch_desc.cg_mode == CUDAGraphMode.NONE
++                and (
+                 (
+                     has_prefill
+                     and input_batch.num_tokens_after_padding > max_cg_tokens
+                 )
+                 or bool(scheduler_output.scheduled_encoder_inputs)
+-            ):
++            )):
+                 self._pending_post_prefill_cache_flush = True
+ 
+-        self.step_timing.record_batch(
+-            input_batch, batch_desc.cg_mode == CUDAGraphMode.FULL
+-        )
+-        self.step_timing.forward_start()
+-
+-        # Run model.
+-        if batch_desc.cg_mode == CUDAGraphMode.FULL:
+-            # Use explicit cudagraph replay for FULL mode.
+-            # NOTE(woosuk): Here, we don't need to pass the input tensors,
+-            # because they are already copied to the CUDA graph input buffers.
+-            assert self.cudagraph_manager is not None
+-            self.kv_connector.pre_forward(
+-                scheduler_output, input_batch, attn_metadata=attn_metadata
+-            )
+-            model_output = self.cudagraph_manager.run_fullgraph(batch_desc)
+-        else:
+-            # For piecewise and eager mode, just call model().
+-            batch_descriptor = BatchDescriptor(
+-                num_tokens=input_batch.num_tokens_after_padding,
+-                num_reqs=(
+-                    batch_desc.num_reqs
+-                    if batch_desc.num_tokens
+-                    == self.model_state.single_request_prefill_cudagraph_tokens
+-                    else None
+-                ),
+-                num_active_loras=batch_desc.num_active_loras,
++        if prefill_segment_final:
++            self.step_timing.record_batch(
++                input_batch, batch_desc.cg_mode == CUDAGraphMode.FULL
+             )
++            self.step_timing.forward_start()
+ 
+-            with set_forward_context(
+-                attn_metadata,
+-                self.vllm_config,
+-                num_tokens=input_batch.num_tokens_after_padding,
+-                cudagraph_runtime_mode=batch_desc.cg_mode,
+-                num_tokens_across_dp=dp_sync_state
+-                and dp_sync_state.num_tokens_across_dp,
+-                batch_descriptor=batch_descriptor,
+-                ubatch_slices=ubatch_slices,
+-                moe_prefill_metadata=self._build_moe_prefill_metadata(input_batch),
+-                slot_mapping=slot_mappings_by_layer,
+-                skip_compiled=skip_compiled,
+-                is_padding=input_batch.is_padding,
+-            ):
+-                self.kv_connector.pre_forward(
+-                    scheduler_output, input_batch, attn_metadata=attn_metadata
++        record_segment_end = (
++            self.layer_progress is not None
++            and not dummy_run
++            and prefill_segment is not None
++        )
++        use_segment_wakeup = (
++            record_segment_end
++            and self.layer_progress is not None
++            and hasattr(self.layer_progress, "segment_wakeup")
++        )
++        if use_segment_wakeup and self.layer_progress is not None:
++            wake_layer = (
++                self.layer_progress.layer
++                if (
++                    prefill_segment_final
++                    and prefill_segment[0]
++                    <= self.layer_progress.layer
++                    < prefill_segment[1]
+                 )
+-                if ubatch_state is not None:
+-                    assert self.ubatch_runner is not None
+-                    model_output = self.ubatch_runner.run(
+-                        self.model, model_inputs, ubatch_state
+-                    )
+-                elif batch_desc.cg_mode == CUDAGraphMode.PIECEWISE:
+-                    # Run the PIECEWISE graph (compiled PW cudagraph or breakable
+-                    # cudagraph, chosen inside run_pw_graph). cg_mode is only
+-                    # PIECEWISE after the cudagraph manager exists.
++                else prefill_segment[1] - 1
++            )
++            segment_ctx = self.layer_progress.segment_wakeup(wake_layer)
++        else:
++            segment_ctx = nullcontext()
++            if record_segment_end and self.layer_progress is not None:
++                self.layer_progress._suppress_hook = True
++        try:
++            with segment_ctx:
++                # Run model.
++                if batch_desc.cg_mode == CUDAGraphMode.FULL:
++                    # Use explicit cudagraph replay for FULL mode.
++                    # NOTE(woosuk): Here, we don't need to pass the input tensors,
++                    # because they are already copied to the CUDA graph input buffers.
+                     assert self.cudagraph_manager is not None
+-                    model_output = self.cudagraph_manager.run_pw_graph(
+-                        self.model, model_inputs
++                    self.kv_connector.pre_forward(
++                        scheduler_output, input_batch, attn_metadata=attn_metadata
+                     )
++                    model_output = self.cudagraph_manager.run_fullgraph(batch_desc)
+                 else:
+-                    # Eager (NONE): call the raw model directly.
+-                    model_output = self.model(**model_inputs)
++                    # For piecewise and eager mode, just call model().
++                    batch_descriptor = BatchDescriptor(
++                        num_tokens=input_batch.num_tokens_after_padding,
++                        num_reqs=(
++                            batch_desc.num_reqs
++                            if batch_desc.num_tokens
++                            == self.model_state.single_request_prefill_cudagraph_tokens
++                            else None
++                        ),
++                        num_active_loras=batch_desc.num_active_loras,
++                    )
++
++                    with set_forward_context(
++                        attn_metadata,
++                        self.vllm_config,
++                        num_tokens=input_batch.num_tokens_after_padding,
++                        cudagraph_runtime_mode=batch_desc.cg_mode,
++                        num_tokens_across_dp=dp_sync_state
++                        and dp_sync_state.num_tokens_across_dp,
++                        batch_descriptor=batch_descriptor,
++                        ubatch_slices=ubatch_slices,
++                        moe_prefill_metadata=self._build_moe_prefill_metadata(
++                            input_batch
++                        ),
++                        slot_mapping=slot_mappings_by_layer,
++                        skip_compiled=skip_compiled,
++                        is_padding=input_batch.is_padding,
++                    ):
++                        self.kv_connector.pre_forward(
++                            scheduler_output, input_batch, attn_metadata=attn_metadata
++                        )
++                        if ubatch_state is not None:
++                            assert self.ubatch_runner is not None
++                            model_output = self.ubatch_runner.run(
++                                self.model, model_inputs, ubatch_state
++                            )
++                        elif batch_desc.cg_mode == CUDAGraphMode.PIECEWISE:
++                            # Run the PIECEWISE graph (compiled PW cudagraph or breakable
++                            # cudagraph, chosen inside run_pw_graph). cg_mode is only
++                            # PIECEWISE after the cudagraph manager exists.
++                            assert self.cudagraph_manager is not None
++                            model_output = self.cudagraph_manager.run_pw_graph(
++                                self.model, model_inputs
++                            )
++                        else:
++                            # Eager (NONE): call the raw model directly.
++                            model_output = self.model(**model_inputs)
++        finally:
++            if (
++                not use_segment_wakeup
++                and record_segment_end
++                and self.layer_progress is not None
++            ):
++                self.layer_progress._suppress_hook = False
+ 
+         self.kv_connector.finish_forward()
+ 
++        if (
++            record_segment_end
++            and not use_segment_wakeup
++            and self.layer_progress is not None
++        ):
++            self.layer_progress.record_segment_end()
++        if not prefill_segment_final:
++            if self.layer_progress is not None:
++                if record_segment_end and hasattr(
++                    self.layer_progress, "segment_reply"
++                ):
++                    return self.layer_progress.segment_reply()
++                return self.layer_progress.reply()
++            return EMPTY_MODEL_RUNNER_OUTPUT
++
+         if self.is_last_pp_rank:
+             if self.use_aux_hidden_state_outputs:
+                 if self.pp_handler is not None:
+@@ -3027,6 +3149,10 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                 reclaim_uma_memory(getattr(self, "device", None), synchronize=False)
+             return relayed
+         if self.layer_progress is not None and not dummy_run:
++            if record_segment_end and hasattr(
++                self.layer_progress, "segment_reply"
++            ):
++                return self.layer_progress.segment_reply()
+             return self.layer_progress.reply()
+         return None
+ 

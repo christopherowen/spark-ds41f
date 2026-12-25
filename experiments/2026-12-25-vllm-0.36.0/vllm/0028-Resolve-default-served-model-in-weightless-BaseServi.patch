@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: 86cloudyun-afk <86cloudyun-afk@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 09:23:24 +0800
+Subject: [PATCH 28/56] Resolve default served model in weightless BaseServing
+ hooks
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: ChatCompletionRequest, CompletionRequest, and ResponsesRequest allow
+model=None (and BaseServing._is_model_supported accepts empty/None model names
+as the default served model self.models.model_name(None)). Resolving
+omitted/empty request.model before checking weightless steering prevents silent
+steering, generation-default, and endpoint-guard bypass when
+WEIGHTLESS_STEER_MODEL is the default served model, and preserves accurate
+served model reporting when the steered alias is listed first.
+Quality impact: Exact steering, prefix-cache isolation, and generation defaults
+when WEIGHTLESS_STEER_MODEL is the default served model; zero change when a
+non-steered alias is first.
+Tests: packages/spark_ds41/tests/test_weightless.py
+Upstream status: Local integration with patch 0009 weightless serving hooks.
+---
+ vllm/entrypoints/serve/engine/serving.py | 30 +++++++++++++++++++-----
+ 1 file changed, 24 insertions(+), 6 deletions(-)
+
+diff --git a/vllm/entrypoints/serve/engine/serving.py b/vllm/entrypoints/serve/engine/serving.py
+index d1c1f933ba..0a1b600493 100644
+--- a/vllm/entrypoints/serve/engine/serving.py
++++ b/vllm/entrypoints/serve/engine/serving.py
+@@ -58,11 +58,12 @@ class BaseServing:
+             self.request_logger.log_request_body(request)
+ 
+         error_response = None
+-        if weightless.is_steered_model(request.model) and (
++        effective_model = self._requested_model_name(request)
++        if weightless.is_steered_model(effective_model) and (
+             not self.serves_steered_model or getattr(request, "use_beam_search", False)
+         ):
+             return self.create_error_response(
+-                message=f"The model `{request.model}` is served by chat completions, "
++                message=f"The model `{effective_model}` is served by chat completions, "
+                 "completions, responses and messages, without beam search.",
+                 param="model",
+             )
+@@ -98,8 +99,16 @@ class BaseServing:
+             param="model",
+         )
+ 
+-    def _default_sampling_params_for(self, request: AnyRequest) -> dict[str, Any]:
++    def _requested_model_name(
++        self, request: AnyRequest | AnyPoolingRequest
++    ) -> str | None:
+         model_name = getattr(request, "model", None)
++        if model_name:
++            return model_name
++        return self.models.model_name(None)
++
++    def _default_sampling_params_for(self, request: AnyRequest) -> dict[str, Any]:
++        model_name = self._requested_model_name(request)
+         return weightless.sampling_defaults(model_name, self.default_sampling_params)
+ 
+     def _mark_steering(
+@@ -109,7 +118,7 @@ class BaseServing:
+         parameters, and clear any caller-supplied marks."""
+         if not isinstance(sampling_params, SamplingParams):
+             return
+-        model_name = getattr(request, "model", None)
++        model_name = self._requested_model_name(request)
+         is_steered = weightless.is_steered_model(model_name)
+         extra_args = sampling_params.extra_args
+         if is_steered or (
+@@ -121,8 +130,17 @@ class BaseServing:
+     def _served_model_name(
+         self, request: AnyRequest, lora_request: LoRARequest | None
+     ) -> str:
+-        if lora_request is None and weightless.is_steered_model(request.model):
+-            return request.model
++        effective_model = self._requested_model_name(request)
++        if lora_request is None:
++            if weightless.is_steered_model(effective_model):
++                return effective_model
++            req_model = getattr(request, "model", None)
++            if (
++                req_model
++                and weightless.is_steered_model(self.models.model_name(None))
++                and self.models.is_base_model(req_model)
++            ):
++                return req_model
+         return self.models.model_name(lora_request)
+ 
+     def _is_model_supported(self, model_name: str | None) -> bool:

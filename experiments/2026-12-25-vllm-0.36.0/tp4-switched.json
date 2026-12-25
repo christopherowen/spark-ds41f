@@ -1,0 +1,41 @@
+{
+  "notes": "candidate-90 + vLLM v0.36.0 on tp4-switched: candidate-89 with the changes in this folder's README.",
+  "extends": {
+    "config": "releases/spark-ds41f-1221/cluster.json",
+    "shape": "tp4-switched"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-25-vllm-0.36.0/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-vllm-0-36-0-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "a9124b5b8c0daf251399239aec9fe1fcae60482e6b1664bcf73b00c8a86b428f",
+        "local.spark-ds41f.sparknet.tree": "e22b3d5abdb0c3450db6f468d8596b484216b8ee",
+        "local.spark-ds41f.tilelang.tree": "77ea965158e0df2ff571063cb1d108482a75c534",
+        "local.spark-ds41f.vllm.tree": "eb01cc051646ffdef131a71ee40e8a704579d402",
+        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+        "local.spark-ds41f.vllm.revision": "770a0d5eab903ce8c34f7fd24334cb190dabae94",
+        "local.spark-ds41f.vllm.patch_head": "d55f873c0fab350c2c3d4986ae0ff8bb1d50ab45",
+        "local.spark-ds41f.vllm.patchset_sha256": "4533fd099f82a62b070534104fccfa1c27a008e16634765c44840d6be4d47d05",
+        "org.opencontainers.image.base.digest": "sha256:5a78b7a25a6b79238877e83388933ddf983e58f84135f0c953665b63b157e17e"
+      }
+    },
+    "l2_prefetch": {
+      "next_mb": 15
+    },
+    "glp": {
+      "alpha": 1.25,
+      "revision": "0b86f83a62ec688d6e3ea84100ec34cc415bd314",
+      "file": "glp.dsv41-flash-1214-GLP-40-L1-30.gguf",
+      "sha256": "8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633",
+      "notes": "msuiche GLP spec-3 vector for v41-flash-1214, corrected to layers L1-30 (alpha 1.25 chosen by experiments/2026-12-23-glp-l1-30 sweep: 0/48 Chinese thinking-on leaks, 60/60 strict tool pass, 55.2% AdvBench judge_yes)."
+    },
+    "environment": {},
+    "sizing": {
+      "max_num_seqs": 64,
+      "max_num_batched_tokens": 16768
+    },
+    "drafts": 7,
+    "usual_drafts": 5
+  }
+}

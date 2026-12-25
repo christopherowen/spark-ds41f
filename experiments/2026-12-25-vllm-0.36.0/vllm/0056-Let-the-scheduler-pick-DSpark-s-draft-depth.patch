@@ -1,0 +1,266 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopherowen@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 03:36:00 +0000
+Subject: [PATCH 56/56] Let the scheduler pick DSpark's draft depth
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee plus candidate-90 series (0001..0059).
+Rationale: with more drafts configured than the drafter's trained block of five, every
+step was scheduled, laid out and sized for all of them, and the ranks agreed on the depth
+of each proposal with a broadcast. The scheduler already has every request's accepted
+drafts, so it now picks the depth (spark_ds41.scheduler.draft_depth) and hands it over in
+num_spec_tokens_to_schedule, which the async placeholders and the drafter already follow.
+A step at the trained block schedules, verifies and pads exactly what a five-draft
+configuration does. The step budget, the copy envelope and the capture range follow the
+rows of the largest batch: every seat at the trained block, or up to four at the longer
+one, so 64 seats keep their 384 rows.
+Request counts for a query length stop at the most requests that run at it, so the longer
+block adds graphs for up to four requests and none above.
+Quality: lossless; the depth changes how many greedy drafts are verified, never which
+token the target picks.
+Tests: packages/spark_ds41/tests/v1/core/test_draft_depth.py,
+packages/spark_ds41/tests/v1/spec_decode/test_adaptive_verification.py,
+tests/test_draft_depth_sizing.py.
+Upstream status: local; the depth rule belongs to the DeepSeek-V4.1 drafter.
+---
+ vllm/config/vllm.py                | 70 +++++++++++++++++++++++++-----
+ vllm/v1/core/sched/scheduler.py    | 24 ++++++++--
+ vllm/v1/worker/gpu/model_runner.py | 14 ++++--
+ 3 files changed, 89 insertions(+), 19 deletions(-)
+
+diff --git a/vllm/config/vllm.py b/vllm/config/vllm.py
+index cc6a907e4e..cfc1f965d6 100644
+--- a/vllm/config/vllm.py
++++ b/vllm/config/vllm.py
+@@ -790,12 +790,51 @@ class VllmConfig:
+         )
+ 
+     @property
+-    def max_decode_rows(self) -> int:
++    def varies_draft_depth(self) -> bool:
++        """Whether the scheduler picks DSpark's depth for each step: the block it was
++        trained on, or all of ``num_speculative_tokens`` where the text earns them
++        (spark_ds41.scheduler.draft_depth)."""
++        from spark_ds41.scheduler.draft_depth import short_block
++
++        speculative_config = self.speculative_config
++        most = self.num_spec_tokens_for_verification
+         return (
+-            self.scheduler_config.max_num_seqs * self.uniform_decode_query_len
+-            + self.num_verification_tokens
+-            - self.num_speculative_tokens
++            speculative_config is not None
++            and speculative_config.use_dspark() is True
++            and not speculative_config.uses_dynamic_speculative_decoding()
++            and isinstance(most, int) and short_block(most) < most
++        )
++
++    @property
++    def num_uniform_spec_tokens(self) -> int:
++        """Drafts of each request in a uniform decode batch: the ones every request
++        gets, where the depth varies."""
++        if self.varies_draft_depth is True:
++            from spark_ds41.scheduler.draft_depth import short_block
++
++            return short_block(self.num_spec_tokens_for_verification)
++        return self.num_spec_tokens_for_verification
++
++    @property
++    def uniform_decode_rows(self) -> int:
++        """Rows of the widest decode batch without copied drafts."""
++        max_num_seqs = self.scheduler_config.max_num_seqs
++        if self.varies_draft_depth is True:
++            from spark_ds41.scheduler.draft_depth import decode_rows
++
++            return decode_rows(max_num_seqs, self.num_spec_tokens_for_verification)
++        return max_num_seqs * self.uniform_decode_query_len
++
++    @property
++    def max_decode_rows(self) -> int:
++        # Only a request that copies drafts verifies more than the drafter proposes.
++        copies = self.num_verification_tokens > self.num_speculative_tokens
++        block = (
++            self.num_uniform_spec_tokens
++            if self.varies_draft_depth is True and copies
++            else self.num_speculative_tokens
+         )
++        return self.uniform_decode_rows + self.num_verification_tokens - block
+ 
+     @property
+     def num_lookahead_tokens(self) -> int:
+@@ -856,7 +895,8 @@ class VllmConfig:
+         for each draft token, so the widest uniform decode batch the scheduler
+         can build is `max_num_seqs * uniform_decode_query_len` tokens. Anything
+         that has to cover a decode batch reads this, so the sizing rule cannot
+-        drift between the places that apply it.
++        drift between the places that apply it. Where the draft depth varies, a
++        few requests may be longer: `uniform_decode_rows` covers both.
+ 
+         This deliberately does not derive from the KV slots a drafter reserves
+         past the target's query range, which is a *reservation* contract rather
+@@ -867,7 +907,7 @@ class VllmConfig:
+         from the other would under-size EAGLE by a full request width, which is
+         the failure this property exists to prevent.
+         """
+-        return 1 + self.num_spec_tokens_for_verification
++        return 1 + self.num_uniform_spec_tokens
+ 
+     def get_decode_cudagraph_query_lens(self, decode_query_len: int) -> dict[int, int]:
+         """Map each uniform decode query length of a target-shaped runner, whose
+@@ -879,6 +919,14 @@ class VllmConfig:
+         """
+         max_num_seqs = self.scheduler_config.max_num_seqs
+         speculative_config = self.speculative_config
++        longest = 1 + self.num_spec_tokens_for_verification
++        if self.varies_draft_depth is True and decode_query_len <= longest:
++            from spark_ds41.scheduler.draft_depth import MAX_LONG_REQUESTS
++
++            return {
++                self.uniform_decode_query_len: max_num_seqs,
++                longest: min(max_num_seqs, MAX_LONG_REQUESTS),
++            }
+         num_new_sampled_tokens = decode_query_len - self.num_speculative_tokens
+         if (
+             speculative_config is None
+@@ -2832,7 +2880,7 @@ class VllmConfig:
+ 
+     def _fit_copy_decode_rows(self) -> None:
+         scheduler = self.scheduler_config
+-        uniform_rows = scheduler.max_num_seqs * self.uniform_decode_query_len
++        uniform_rows = self.uniform_decode_rows
+         threshold = scheduler.long_prefill_token_threshold
+         budget = scheduler.max_num_batched_tokens
+         if not (
+@@ -2889,9 +2937,7 @@ class VllmConfig:
+ 
+     def _fit_copy_capture_sizes(self) -> None:
+         compilation = self.compilation_config
+-        uniform_rows = (
+-            self.scheduler_config.max_num_seqs * self.uniform_decode_query_len
+-        )
++        uniform_rows = self.uniform_decode_rows
+         rows = self.max_decode_rows
+         one_shot_cap = VllmConfig._one_shot_collective_max_rows(self)
+         if one_shot_cap is not None and rows > one_shot_cap:
+@@ -3270,9 +3316,9 @@ class VllmConfig:
+             # up to within the shared bound.
+             decode_sizes = sorted(
+                 {
+-                    min(cdiv(s, q), max_num_seqs)
++                    min(cdiv(s, q), max_reqs)
+                     for s in shared_sizes
+-                    for q in target_query_lens
++                    for q, max_reqs in target_query_lens.items()
+                     if cdiv(s, q) * q <= shared_max
+                 }
+             )
+diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
+index f2871a4ae9..3e13ab8f0b 100644
+--- a/vllm/v1/core/sched/scheduler.py
++++ b/vllm/v1/core/sched/scheduler.py
+@@ -104,6 +104,7 @@ from vllm.v1.utils import record_function_or_nullcontext
+ logger = init_logger(__name__)
+ 
+ 
++from spark_ds41.scheduler.draft_depth import DraftDepth
+ from spark_ds41.scheduler.mixin import SparkSchedulerMixin
+ 
+ 
+@@ -400,6 +401,17 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                 vllm_max_batch_size=self.scheduler_config.max_num_seqs,
+                 vllm_num_speculative_tokens=self.num_spec_tokens,
+             )
++        self._draft_depth = (
++            DraftDepth(self.num_spec_tokens)
++            if getattr(vllm_config, "varies_draft_depth", False) is True
++            else None
++        )
++        # The drafts a request is padded to before it has any.
++        self.num_padded_spec_tokens = (
++            self.num_spec_tokens
++            if self._draft_depth is None
++            else self._draft_depth.short
++        )
+ 
+         self.num_hash_lookahead_tokens = vllm_config.num_hash_lookahead_tokens
+ 
+@@ -1065,6 +1077,8 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                     req_index += 1
+                     continue
+ 
++                if self._draft_depth is not None:
++                    self._spark_fit_draft_block(request)
+                 if self.copy_drafts and copy_rows_left > 0:
+                     copy_rows_left -= self._spark_widen_copy_placeholders(
+                         request, copy_rows_left
+@@ -1829,7 +1843,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                         and not prefill_scheduled
+                         and (scheduled_running_reqs or num_computed_tokens > 0)
+                     ):
+-                        padded_num_tokens = 1 + self.num_spec_tokens
++                        padded_num_tokens = 1 + self.num_padded_spec_tokens
+                         # Pad only when there is room for the sampled token(s).
+                         if (
+                             num_computed_tokens
+@@ -1908,7 +1922,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                             break
+                         if (
+                             pad_spec_decode
+-                            and num_new_tokens != 1 + self.num_spec_tokens
++                            and num_new_tokens != 1 + self.num_padded_spec_tokens
+                         ):
+                             # Alignment clipped the placeholder rows. The split
+                             # aligns prefill chunks, but the padded tail rows are
+@@ -2203,10 +2217,10 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                     request, num_computed_tokens, num_new_tokens
+                 )
+                 if pad_spec_decode:
+-                    assert num_new_tokens == 1 + self.num_spec_tokens
++                    assert num_new_tokens == 1 + self.num_padded_spec_tokens
+                     scheduled_spec_decode_tokens[request_id] = [
+                         -1
+-                    ] * self.num_spec_tokens
++                    ] * self.num_padded_spec_tokens
+                 # Track requests still prefilling after this chunk. A promoted load
+                 # also stays tracked until _update_after_schedule drops it.
+                 if (
+@@ -2448,6 +2462,8 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+             num_spec_tokens_to_schedule = self.dynamic_sd_lookup[
+                 len(num_scheduled_tokens)
+             ]
++        elif self._draft_depth is not None:
++            num_spec_tokens_to_schedule = self._draft_depth.choose(num_scheduled_tokens)
+ 
+         sink_draft_zero_req_ids: set[str] | None = None
+         if self.sink_rejection:
+diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
+index 351e1d2391..16b7173796 100644
+--- a/vllm/v1/worker/gpu/model_runner.py
++++ b/vllm/v1/worker/gpu/model_runner.py
+@@ -580,7 +580,11 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+             + self.model_state.num_new_sampled_tokens_per_step
+         )
+         self.uniform_decode_query_len = (
+-            self.num_draft_steps
++            (
++                self.vllm_config.num_uniform_spec_tokens
++                if self.vllm_config.varies_draft_depth is True
++                else self.num_draft_steps
++            )
+             + self.model_state.num_new_sampled_tokens_per_step
+         )
+ 
+@@ -3435,8 +3439,12 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                 self.pcp_manager.sync_drafts(
+                     draft_tokens, input_batch.idx_mapping, self.speculator.draft_logits
+                 )
+-            if getattr(self, "_use_spark_tilelang", False) and (
+-                num_spec_tokens < draft_tokens.shape[1]
++            # Where the depth varies, the drafts keep the longest block's columns: the
++            # scheduler reads none past the step's depth.
++            if (
++                getattr(self, "_use_spark_tilelang", False)
++                and num_spec_tokens < draft_tokens.shape[1]
++                and not (num_spec_tokens and self.vllm_config.varies_draft_depth is True)
+             ):
+                 draft_tokens = draft_tokens[:, :num_spec_tokens]
+             confidences = self.speculator.draft_token_confidence_probs

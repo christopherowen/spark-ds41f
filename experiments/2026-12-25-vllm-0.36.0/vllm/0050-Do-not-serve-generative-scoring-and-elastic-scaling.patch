@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 23:00:00 +0100
+Subject: [PATCH 50/56] Do not serve generative scoring and elastic scaling
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee plus candidate-88 series
+(0001..0053).
+Rationale: both are outside the paths an API key guards, and this deployment has
+no use for either. /generative_scoring runs the model. /scale_elastic_ep needs
+data-parallel engines on Ray; on a single engine it raises, after it has replaced
+the statistics loggers and so reset /metrics.
+Quality: none; no path that remains changes.
+Tests: packages/spark_ds41/tests/entrypoints/serve/test_unserved_routes.py.
+Upstream status: local; upstream serves both.
+---
+ vllm/entrypoints/generate/api_router.py          | 12 ------------
+ vllm/entrypoints/launchers/api_server/routers.py |  6 ------
+ 2 files changed, 18 deletions(-)
+
+diff --git a/vllm/entrypoints/generate/api_router.py b/vllm/entrypoints/generate/api_router.py
+index 8250b81f50..aca24bd76b 100644
+--- a/vllm/entrypoints/generate/api_router.py
++++ b/vllm/entrypoints/generate/api_router.py
+@@ -49,10 +49,6 @@ def register_generate_api_routers(app: FastAPI):
+ 
+     register_cohere_api_router(app)
+ 
+-    from .generative_scoring.api_router import register_generative_scoring_api_router
+-
+-    register_generative_scoring_api_router(app)
+-
+ 
+ async def init_generate_state(
+     engine_client: "EngineClient",
+@@ -202,11 +198,3 @@ async def init_generate_state(
+         if CohereServingChatV2 is not None and "generate" in supported_tasks
+         else None
+     )
+-
+-    from .generative_scoring.serving import ServingGenerativeScoring
+-
+-    state.serving_generative_scoring = ServingGenerativeScoring(
+-        engine_client,
+-        state.openai_serving_models,
+-        request_logger=request_logger,
+-    )
+diff --git a/vllm/entrypoints/launchers/api_server/routers.py b/vllm/entrypoints/launchers/api_server/routers.py
+index b414a1245c..190df2c51e 100644
+--- a/vllm/entrypoints/launchers/api_server/routers.py
++++ b/vllm/entrypoints/launchers/api_server/routers.py
+@@ -53,12 +53,6 @@ def register_api_routers(
+ 
+         register_generate_api_routers(app)
+ 
+-        from vllm.entrypoints.serve.elastic_ep.api_router import (
+-            attach_router as elastic_ep_attach_router,
+-        )
+-
+-        elastic_ep_attach_router(app)
+-
+         if model_config is not None and model_config.enable_sleep_mode:
+             from vllm.entrypoints.serve.checkpoint.api_router import (
+                 attach_router as checkpoint_attach_router,

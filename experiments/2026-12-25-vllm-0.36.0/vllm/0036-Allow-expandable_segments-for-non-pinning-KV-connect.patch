@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopher@owen.dev>
+Date: Sat, 19 Dec 2026 17:55:00 +0100
+Subject: [PATCH 36/56] Allow expandable_segments for non-pinning KV connectors
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: VllmConfig._verify_kv_transfer_config() conservatively rejects
+PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True whenever any KV connector is
+configured, because RDMA connectors (e.g. NIXL, Mooncake) pin physical KV
+pages with ibv_reg_mr. Local copy-stream connectors such as SparkNVMeKVConnector
+only issue cudaMemcpyAsync through a host-pinned bounce ring and never pin or
+RDMA-register GPU KV pages. Allow a KV connector class to opt in via
+`supports_expandable_segments = True`, keeping fail-closed rejection for all
+other connectors while allowing 4 KiB-page hosts (which auto-enable
+expandable_segments:True in SparkWorkerMixin) to run SparkNVMeKVConnector.
+Quality: zero numerical change.
+Tests: packages/spark_ds41/tests/v1/core/test_kv_nvme_offload.py and live
+tp4-switched boot on 4 KiB-page kernel (sp1..sp4).
+Upstream status: candidate upstream improvement for non-pinning KV connectors.
+---
+ vllm/config/vllm.py | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/vllm/config/vllm.py b/vllm/config/vllm.py
+index 2118e6c75d..cc6a907e4e 100644
+--- a/vllm/config/vllm.py
++++ b/vllm/config/vllm.py
+@@ -1586,6 +1586,15 @@ class VllmConfig:
+             return
+         if self.model_config is not None and (self.model_config.enable_cumem_allocator):
+             return
++        from vllm.distributed.kv_transfer.kv_connector.factory import (
++            KVConnectorFactory,
++        )
++
++        connector_cls = KVConnectorFactory.get_connector_class(
++            self.kv_transfer_config
++        )
++        if getattr(connector_cls, "supports_expandable_segments", False):
++            return
+ 
+         raise ValueError(
+             f"KV connector {self.kv_transfer_config.kv_connector} is "

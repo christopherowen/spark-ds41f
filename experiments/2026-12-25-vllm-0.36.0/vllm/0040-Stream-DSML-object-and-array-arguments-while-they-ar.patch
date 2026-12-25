@@ -1,0 +1,816 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: PassingByPixels <noreply@localhost>
+Date: Tue, 15 Dec 2026 16:00:00 +0100
+Subject: [PATCH 40/56] Stream DSML object and array arguments while they are
+ written
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: a string="false" parameter whose value is a JSON object or
+array streamed nothing until its closing tag, so a client that renders
+a document from streamed tool arguments (text inside an object, a list
+of edit operations) showed it in one piece at the end. The open value
+is now parsed as partial JSON on each structural delta (or every 32
+characters), and the serialised value streams up to the part later
+text can only extend: closers added by the partial parse, the last
+number or literal, and a last string that schema coercion could still
+turn into a number or literal are held back.
+Review fixes: a nested string streams only when the schema at its path
+has exactly the "string" type (or no schema), so coercion of "True",
+" 12 " and similar cannot diverge from streamed text; a duplicate member
+in a streamed object keeps its first value (json object_pairs_hook), so
+a later duplicate cannot replace text already sent; the escape-in-progress
+check is a bounded suffix scan instead of a regex that backtracks over a
+backslash run. Second round: partial parsing stops streaming a value
+once an object repeats a complete key (same first-member policy), and a
+trailing string streams only when the converter produced a JSON string
+there before coercion (a number under a string schema can still change).
+Third round: no structure streams when coercion made a container out of
+a string leaf ("{}" under an object schema can still become "{}garbage").
+Fourth round: when a streamed object or array value is not what the final
+conversion gives (valid JSON followed by stray text stays a raw string),
+the flush raises GenerationError instead of closing the streamed text.
+Quality: joined pieces equal the final arguments; stock behaviour for
+string and scalar parameters is unchanged. Kill switch:
+VLLM_DSV41_STREAM_JSON_VALUES=0.
+Tests: tests/parser/engine/test_deepseek_v41_json_values.py (196 cases,
+14 fail without this change; the review cases fail on the earlier versions); the DeepSeek V4/V4.1 parser suites give
+the same results before and after.
+Upstream status: local site patch (Origami Spark), not submitted.
+---
+ .../engine/test_deepseek_v41_json_values.py   | 338 ++++++++++++++++
+ vllm/parser/deepseek_v41.py                   | 364 +++++++++++++++++-
+ 2 files changed, 696 insertions(+), 6 deletions(-)
+ create mode 100644 tests/parser/engine/test_deepseek_v41_json_values.py
+
+diff --git a/tests/parser/engine/test_deepseek_v41_json_values.py b/tests/parser/engine/test_deepseek_v41_json_values.py
+new file mode 100644
+index 0000000000..bbbe587641
+--- /dev/null
++++ b/tests/parser/engine/test_deepseek_v41_json_values.py
+@@ -0,0 +1,338 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++"""string="false" object and array arguments stream while they are written.
++
++Each test replays a DSML tool call in small chunks through the registered
++DeepSeek V4.1 parser and checks the streamed argument pieces: joined, they must
++equal the call's arguments, and they must arrive in many pieces, not as one
++piece when the parameter closes.
++"""
++
++import json
++import random
++
++import pytest
++
++from tests.parser.engine.replay_harness import MockTokenizer, replay_streaming
++from vllm.parser.parser_manager import ParserManager
++
++ATOM = "｜DSML｜"
++
++
++def tokenizer_for(text, atom_token):
++    vocab = {"<think>": 50, "</think>": 51, "<｜User｜>": 54, "<｜Assistant｜>": 55}
++    if atom_token:
++        vocab[ATOM] = 128825
++    tokens = []
++    while text:
++        special = next((m for m in vocab if text.startswith(m)), None)
++        piece = special or text[0]
++        tokens.append((vocab[piece] if special else 1000 + len(tokens), piece))
++        text = text[len(piece) :]
++    return MockTokenizer(vocab, tokens), tokens
++
++
++def parser_for(tokenizer):
++    cls = ParserManager.get_parser(
++        tool_parser_name="deepseek_v41",
++        reasoning_parser_name="deepseek_v41",
++        enable_auto_tools=True,
++    )
++    return cls(tokenizer, chat_template_kwargs={"thinking": False})
++
++
++def call_text(params):
++    """params: list of (name, string_attr, raw_value)."""
++    body = "".join(
++        f'<{ATOM} parameter name="{n}" string="{s}">{v}</{ATOM} parameter>\n'
++        for n, s, v in params
++    )
++    return (
++        f'<{ATOM} calls>\n<{ATOM} invoke name="write_doc">\n'
++        f"{body}</{ATOM} invoke>\n</{ATOM} calls>"
++    )
++
++
++def tool(properties):
++    return [
++        {
++            "type": "function",
++            "function": {
++                "name": "write_doc",
++                "parameters": {"type": "object", "properties": properties},
++            },
++        }
++    ]
++
++
++def streamed_pieces(text, tools, chunk_size, atom_token):
++    tokenizer, tokens = tokenizer_for(text, atom_token)
++    results = replay_streaming(
++        parser_for(tokenizer),
++        tokens,
++        chunk_size=chunk_size,
++        finished_on_last=True,
++        tools=tools,
++    )
++    return [
++        tc.function.arguments
++        for r in results
++        if r
++        for tc in r.tool_calls or []
++        if tc.function and tc.function.arguments
++    ]
++
++
++NESTED = {"doc": {"title": "Harbour notes", "body": "The crates left dock seven. " * 40}}
++OPS = {
++    "ops": [
++        {"op": "insert", "at": i, "text": f"Line {i}: " + "words and more words " * 6}
++        for i in range(6)
++    ]
++}
++
++
++@pytest.mark.parametrize("atom_token", [False, True])
++@pytest.mark.parametrize("chunk_size", [1, 3, 32])
++@pytest.mark.parametrize(
++    "args,properties",
++    [
++        (NESTED, {"doc": {"type": "object"}}),
++        (OPS, {"ops": {"type": "array"}}),
++    ],
++)
++def test_object_and_array_values_stream(args, properties, chunk_size, atom_token):
++    (name, value), = args.items()
++    text = call_text([(name, "false", json.dumps(value, ensure_ascii=False))])
++    pieces = streamed_pieces(text, tool(properties), chunk_size, atom_token)
++    assert json.loads("".join(pieces)) == args
++    # A value of over a thousand characters must not arrive in a handful of pieces.
++    assert len(pieces) >= len(json.dumps(value)) // 60
++
++
++@pytest.mark.parametrize("atom_token", [False, True])
++def test_object_value_then_more_parameters(atom_token):
++    text = call_text(
++        [
++            ("doc", "false", json.dumps(NESTED["doc"], indent=2)),
++            ("path", "true", "notes/harbour.md"),
++            ("count", "false", "3"),
++        ]
++    )
++    props = {
++        "doc": {"type": "object"},
++        "path": {"type": "string"},
++        "count": {"type": "integer"},
++    }
++    pieces = streamed_pieces(text, tool(props), 5, atom_token)
++    assert json.loads("".join(pieces)) == {**NESTED, "path": "notes/harbour.md", "count": 3}
++    assert len(pieces) > 20
++
++
++@pytest.mark.parametrize("atom_token", [False, True])
++def test_nested_numbers_written_as_strings_are_coerced_once(atom_token):
++    # The schema says integer and boolean; the model writes strings. The streamed
++    # text must not commit to the string form before coercion decides.
++    value = {"rows": [{"n": "12", "ok": "true"}, {"n": "-5", "ok": "false"}]}
++    props = {
++        "data": {
++            "type": "object",
++            "properties": {
++                "rows": {
++                    "type": "array",
++                    "items": {
++                        "type": "object",
++                        "properties": {
++                            "n": {"type": "integer"},
++                            "ok": {"type": "boolean"},
++                        },
++                    },
++                }
++            },
++        }
++    }
++    text = call_text([("data", "false", json.dumps(value))])
++    for chunk in (1, 2, 7):
++        joined = "".join(streamed_pieces(text, tool(props), chunk, atom_token))
++        parsed = json.loads(joined)
++        assert parsed == {"data": {"rows": [{"n": 12, "ok": True}, {"n": -5, "ok": False}]}}
++
++
++def random_value(rnd, depth=0):
++    kind = rnd.choice(["str", "num", "lit", "obj", "arr"] if depth < 3 else ["str", "num", "lit"])
++    if kind == "str":
++        alphabet = 'abc xyz"\\/\n\té漢字🙂<>{}[],:'
++        return "".join(rnd.choice(alphabet) for _ in range(rnd.randint(0, 30)))
++    if kind == "num":
++        return rnd.choice([0, -7, 12345, 3.25, -0.5, 1e21])
++    if kind == "lit":
++        return rnd.choice([True, False, None])
++    if kind == "obj":
++        return {f"k{i}": random_value(rnd, depth + 1) for i in range(rnd.randint(0, 4))}
++    return [random_value(rnd, depth + 1) for _ in range(rnd.randint(0, 4))]
++
++
++@pytest.mark.parametrize("atom_token", [False, True])
++@pytest.mark.parametrize("seed", range(40))
++def test_random_values_join_to_the_value(seed, atom_token):
++    rnd = random.Random(seed)
++    value = {"root": random_value(rnd)} if rnd.random() < 0.5 else [random_value(rnd)]
++    raw = json.dumps(
++        value,
++        ensure_ascii=rnd.random() < 0.5,
++        indent=rnd.choice([None, 2]),
++        separators=rnd.choice([None, (",", ":")]),
++    )
++    # DSML has no escaping: a value that holds a parameter closer is out of scope.
++    assert f"</{ATOM}" not in raw
++    text = call_text([("payload", "false", raw)])
++    pieces = streamed_pieces(text, tool({}), rnd.choice([1, 2, 5, 13]), atom_token)
++    assert json.loads("".join(pieces)) == {"payload": value}
++
++
++# Review findings on PR #1425: coercion variants, duplicate members, escape scan cost.
++
++BOOL_INT = {
++    "type": "object",
++    "properties": {
++        "rows": {
++            "type": "array",
++            "items": {
++                "type": "object",
++                "properties": {"ok": {"type": "boolean"}, "n": {"type": "integer"}},
++            },
++        }
++    },
++}
++
++
++@pytest.mark.parametrize("atom_token", [False, True])
++@pytest.mark.parametrize("chunk", [1, 2, 3])
++@pytest.mark.parametrize(
++    "ok_text,n_text,ok,n",
++    [("True", " 12 ", True, 12), (" FALSE", "+7", False, 7), ("1", "-3", True, -3)],
++)
++def test_coercion_variants_never_stream_the_string_form(ok_text, n_text, ok, n, chunk, atom_token):
++    value = {"rows": [{"ok": ok_text, "n": n_text}]}
++    text = call_text([("data", "false", json.dumps(value))])
++    pieces = streamed_pieces(text, tool({"data": BOOL_INT}), chunk, atom_token)
++    assert json.loads("".join(pieces)) == {"data": {"rows": [{"ok": ok, "n": n}]}}
++
++
++@pytest.mark.parametrize("atom_token", [False, True])
++@pytest.mark.parametrize("chunk", [1, 4])
++def test_string_typed_nested_text_still_streams(chunk, atom_token):
++    schema = {"type": "object", "properties": {"body": {"type": "string"}}}
++    value = {"body": "True story. " * 60}
++    text = call_text([("doc", "false", json.dumps(value))])
++    pieces = streamed_pieces(text, tool({"doc": schema}), chunk, atom_token)
++    assert json.loads("".join(pieces)) == {"doc": value}
++    assert len(pieces) > 15
++
++
++@pytest.mark.parametrize("atom_token", [False, True])
++@pytest.mark.parametrize("chunk", [1, 3, 32])
++def test_duplicate_members_keep_the_first_value_everywhere(chunk, atom_token):
++    raw = '{"a": "hello", "b": [1, 2], "a": "world"}'
++    text = call_text([("payload", "false", raw)])
++    pieces = streamed_pieces(text, tool({}), chunk, atom_token)
++    assert json.loads("".join(pieces)) == {"payload": {"a": "hello", "b": [1, 2]}}
++
++
++def test_escape_scan_is_linear_in_a_backslash_run():
++    import time
++
++    from vllm.parser.deepseek_v41 import _cut_open_escape
++
++    value = '["' + "\\" * 20000 + "x"
++    t0 = time.perf_counter()
++    for _ in range(50):
++        assert _cut_open_escape(value) == value
++    assert time.perf_counter() - t0 < 0.5
++    assert _cut_open_escape('["a\\') == '["a'
++    assert _cut_open_escape('["a\\\\') == '["a\\\\'
++    assert _cut_open_escape('["a\\u00') == '["a'
++    assert _cut_open_escape('["a\\\\u00') == '["a\\\\u00'
++    assert _cut_open_escape('["a\\ud83d\\ude') == '["a'
++
++
++# Second review round on PR #1425.
++
++
++@pytest.mark.parametrize("atom_token", [False, True])
++@pytest.mark.parametrize("chunk", [1, 2, 5])
++@pytest.mark.parametrize(
++    "raw,expected",
++    [
++        ('{"a":"he","a":"hello"}', {"a": "he"}),
++        ('{"a":"hello","a":"he"}', {"a": "hello"}),
++        ('{"x":{"a":[1],"a":[1,2]}}', {"x": {"a": [1]}}),
++        ('[{"k":"v"},{"k":"v","k":"vv"}]', [{"k": "v"}, {"k": "v"}]),
++    ],
++)
++def test_prefix_related_duplicates_keep_the_first_member(raw, expected, chunk, atom_token):
++    text = call_text([("payload", "false", raw)])
++    pieces = streamed_pieces(text, tool({}), chunk, atom_token)
++    assert json.loads("".join(pieces)) == {"payload": expected}
++
++
++@pytest.mark.parametrize("atom_token", [False, True])
++@pytest.mark.parametrize("chunk", [1, 3])
++def test_number_under_a_string_schema_never_streams_as_text(chunk, atom_token):
++    schema = {"type": "object", "properties": {"n": {"type": "string"}}}
++    raw = '{"n":1234567890123456789012345678901234567890e1}'
++    text = call_text([("doc", "false", raw)])
++    pieces = streamed_pieces(text, tool({"doc": schema}), chunk, atom_token)
++    joined = json.loads("".join(pieces))
++    # Whatever form the engine gives the finished number, streaming must agree with it.
++    assert joined["doc"]["n"] in (1.2345678901234568e40, "1.2345678901234568e+40")
++
++
++def test_duplicate_scan():
++    from vllm.parser.deepseek_v41 import _has_duplicate_member
++
++    assert _has_duplicate_member('{"a":1,"a"') is False  # no colon yet
++    assert _has_duplicate_member('{"a":1,"a":') is True
++    assert _has_duplicate_member('{"a":{"a":1}}') is False  # different objects
++    assert _has_duplicate_member('[{"a":1},{"a":2}]') is False
++    assert _has_duplicate_member('{"s":"a\\":","a":1,"s":2') is True
++    assert _has_duplicate_member('{"t":"{\\"a\\":1,\\"a\\":2}"}') is False  # inside a string
++
++
++# Third review round on PR #1425: a container made by coercion never streams.
++
++
++@pytest.mark.parametrize("atom_token", [False, True])
++@pytest.mark.parametrize("chunk", [1, 2, 4])
++@pytest.mark.parametrize(
++    "raw,expected",
++    [
++        ('{"x":"{}garbage"}', {"x": "{}garbage"}),
++        ('{"x":"[1]tail"}', {"x": "[1]tail"}),
++        ('{"x":"{}"}', {"x": {}}),
++        ('{"x":{"y":1}}', {"x": {"y": 1}}),
++    ],
++)
++def test_string_coerced_to_a_container_never_streams_its_opener(raw, expected, chunk, atom_token):
++    schema = {"type": "object", "properties": {"x": {"type": "object"}}}
++    text = call_text([("payload", "false", raw)])
++    pieces = streamed_pieces(text, tool({"payload": schema}), chunk, atom_token)
++    assert json.loads("".join(pieces)) == {"payload": expected}
++
++
++# Fourth review round on PR #1425: stray text after a streamed object.
++
++
++@pytest.mark.parametrize("atom_token", [False, True])
++@pytest.mark.parametrize("chunk", [1, 3, 7])
++@pytest.mark.parametrize("raw", ['{"x":"hello"}garbage', '[1, 2]] extra', '{"x":{"y":"deep"}} )'])
++def test_streamed_container_never_closes_to_other_arguments(raw, chunk, atom_token):
++    from vllm.exceptions import GenerationError
++
++    text = call_text([("payload", "false", raw)])
++    try:
++        pieces = streamed_pieces(text, tool({}), chunk, atom_token)
++    except GenerationError:
++        return  # the call fails rather than delivering wrong arguments
++    # Without a failure, the client must hold what complete parsing gives.
++    assert json.loads("".join(pieces)) == {"payload": raw}
+diff --git a/vllm/parser/deepseek_v41.py b/vllm/parser/deepseek_v41.py
+index c271faf756..dc24a11302 100644
+--- a/vllm/parser/deepseek_v41.py
++++ b/vllm/parser/deepseek_v41.py
+@@ -67,8 +67,11 @@ from vllm.parser.engine.token_id_scanner import DROP_TERMINAL
+ from vllm.parser.metrics import record_tool_parser_invocation
+ from vllm.tokenizers.deepseek_v41_encoding import with_thinking_mode
+ from vllm.tool_parsers.utils import (
++    _TYPE_ALIASES,
+     _extract_tool_info,
+     _is_function_tool,
++    extract_types_from_schema,
++    find_tool_properties,
+     iter_response_function_tool_info,
+ )
+ 
+@@ -563,12 +566,234 @@ def _v41_open_value_extender(raw_args: str) -> ArgValueExtender:
+     return extend
+ 
+ 
++# ── streamed JSON values ────────────────────────────────────
++# A ``string="false"`` value that opens a JSON object or array is parsed as
++# partial JSON while it is written, so its contents stream instead of arriving
++# whole when the parameter closes. Kill switch: VLLM_DSV41_STREAM_JSON_VALUES=0.
++
++_STREAM_JSON_VALUES = os.environ.get("VLLM_DSV41_STREAM_JSON_VALUES", "1") != "0"
++_JSON_CONTAINER_START = ("{", "[")
++# The tail after an escaping backslash that is still in progress: up to three
++# hex digits of a \u escape, or a complete high surrogate whose low half has not
++# arrived. Matched only against a bounded suffix (_ESCAPE_TAIL_MAX characters).
++_ESCAPE_TAIL_RE = re.compile(
++    r"(?:u(?:[dD][89abAB][0-9a-fA-F]{2}(?:\\(?:u[0-9a-fA-F]{0,3})?)?|[0-9a-fA-F]{0,3}))?"
++)
++_ESCAPE_TAIL_MAX = 12
++_TAG_TAIL = max(len(DSML_PARAM_START), len(DSML_PARAM_CLOSE))
++_SCALAR_TAIL = frozenset(
++    "0123456789+-.abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
++)
++_JSON_VALUE_DELIMITERS = frozenset('"{}[],:<>')
++_JSON_RECONVERT_CHARS = 32
++_MISSING = object()
++
++
++def _opens_json_container(value: str) -> bool:
++    return value.lstrip(" \t\r\n")[:1] in _JSON_CONTAINER_START
++
++
++def _may_open_json_container(value: str) -> bool:
++    """True while a value is still empty or opens a JSON object or array."""
++    return not value.strip(" \t\r\n") or _opens_json_container(value)
++
++
++def _cut_open_escape(value: str) -> str:
++    """The value without a trailing escape in progress.
++
++    An escape is in progress when an odd run of backslashes is followed only by
++    an _ESCAPE_TAIL_RE tail. Parsing it now could give text the final value does
++    not have. Linear in the length of the backslash run."""
++    n = len(value)
++    for start in range(max(0, n - _ESCAPE_TAIL_MAX - 1), n):
++        if value[start] != "\\" or not _ESCAPE_TAIL_RE.fullmatch(value, start + 1):
++            continue
++        run = 1
++        while start - run >= 0 and value[start - run] == "\\":
++            run += 1
++        if run % 2 == 1:
++            return value[:start]
++    return value
++
++
++def _has_duplicate_member(value: str) -> bool:
++    """True when an object in the (possibly unfinished) JSON text repeats a key.
++
++    One pass; a key counts once its colon has arrived."""
++    stack: list[set[str] | None] = []
++    expecting_key = False
++    key_start = -1
++    pending_key: str | None = None
++    in_string = escape = False
++    for i, c in enumerate(value):
++        if in_string:
++            if escape:
++                escape = False
++            elif c == "\\":
++                escape = True
++            elif c == '"':
++                in_string = False
++                if stack and stack[-1] is not None and expecting_key:
++                    try:
++                        pending_key = json.loads(value[key_start : i + 1])
++                    except (json.JSONDecodeError, ValueError):
++                        pending_key = value[key_start : i + 1]
++            continue
++        if c == '"':
++            in_string = True
++            key_start = i
++        elif c == "{":
++            if len(stack) >= 64:
++                return True
++            stack.append(set())
++            expecting_key = True
++        elif c == "[":
++            if len(stack) >= 64:
++                return True
++            stack.append(None)
++            expecting_key = False
++        elif c in "}]":
++            if stack:
++                stack.pop()
++            expecting_key = False
++        elif c == ":" and stack and stack[-1] is not None and pending_key is not None:
++            if pending_key in stack[-1]:
++                return True
++            stack[-1].add(pending_key)
++            pending_key = None
++            expecting_key = False
++        elif c == ",":
++            expecting_key = bool(stack) and stack[-1] is not None
++    return False
++
++
++def _partial_json_container(value: str):
++    """An open JSON object or array value parsed as far as it is written, or _MISSING."""
++    if not _STREAM_JSON_VALUES or not _opens_json_container(value):
++        return _MISSING
++    lt = value.rfind("<")
++    if lt >= 0 and ">" not in value[lt:] and len(value) - lt < _TAG_TAIL:
++        value = value[:lt]  # a DSML tag may be starting
++    value = _cut_open_escape(value)
++    if _has_duplicate_member(value):
++        return _MISSING
++    try:
++        import partial_json_parser
++
++        parsed = partial_json_parser.loads(value)
++    except Exception:  # noqa: BLE001 - not JSON yet: stream nothing new
++        return _MISSING
++    return parsed if isinstance(parsed, (dict, list)) else _MISSING
++
++
++def _trailing_value_start(json_str: str) -> int | None:
++    """Index of the last top-level value of a JSON object, or None."""
++    last_colon = -1
++    in_string = escape = False
++    depth = 0
++    for i, c in enumerate(json_str):
++        if escape:
++            escape = False
++        elif in_string:
++            if c == "\\":
++                escape = True
++            elif c == '"':
++                in_string = False
++        elif c == '"':
++            in_string = True
++        elif c in "{[":
++            depth += 1
++        elif c in "}]":
++            depth -= 1
++        elif c == ":" and depth == 1:
++            last_colon = i
++    if last_colon < 0:
++        return None
++    start = last_colon + 1
++    while start < len(json_str) and json_str[start] in " \t\r\n":
++        start += 1
++    return start
++
++
++def _last_string_start(json_str: str) -> int:
++    """Index of the opening quote of the string that ends json_str."""
++    start = -1
++    in_string = escape = False
++    for i, c in enumerate(json_str):
++        if escape:
++            escape = False
++        elif in_string:
++            if c == "\\":
++                escape = True
++            elif c == '"':
++                in_string = False
++        elif c == '"':
++            in_string = True
++            start = i
++    return start
++
++
++def _stable_json_prefix(json_str: str, last_string_streams: bool) -> str:
++    """The part of a serialised partial value that later text can only extend.
++
++    Drops the closers the partial parse added, then the last number or literal,
++    which may still grow, and the closing quote of the last string. The whole
++    last string is dropped unless last_string_streams: schema coercion could
++    still turn it into another value."""
++    end = len(json_str)
++    while end and json_str[end - 1] in "]} \t\r\n":
++        end -= 1
++    if end and json_str[end - 1] == '"':
++        if not last_string_streams:
++            return json_str[: _last_string_start(json_str[:end])]
++        end -= 1
++    else:
++        while end and json_str[end - 1] in _SCALAR_TAIL:
++            end -= 1
++    return json_str[:end]
++
++
++def _first_member_wins(pairs):
++    out = {}
++    for key, val in pairs:
++        out.setdefault(key, val)
++    return out
++
++
++def _loads_value(value: str):
++    """json.loads for a string="false" value. While object and array values
++    stream, a duplicate member keeps its first value: a later duplicate would
++    replace text the client has already received."""
++    if _STREAM_JSON_VALUES and _opens_json_container(value):
++        return json.loads(value, object_pairs_hook=_first_member_wins)
++    return json.loads(value)
++
++
++def _json_value_extender(raw_args: str) -> ArgValueExtender:
++    """Ask for a new conversion when a delta can change the open JSON value's
++    structure, or after a few characters of string text."""
++    pending = 0
++
++    def extend(delta: str) -> str | None:
++        nonlocal pending
++        pending += len(delta)
++        raw_len = len(raw_args)
++        stride = max(_JSON_RECONVERT_CHARS, raw_len >> 4) if raw_len > 4096 else _JSON_RECONVERT_CHARS
++        if pending >= stride or (
++            raw_len <= 4096 and not _JSON_VALUE_DELIMITERS.isdisjoint(delta)
++        ):
++            return None
++        return ""
++
++    return extend
++
++
+ def _store(params: dict, name: str, is_str: str | None, value: str, partial: bool):
+     if is_str == "true":
+         params[name] = value
+         return
+     try:
+-        params[name] = json.loads(value)
++        params[name] = _loads_value(value)
+     except (json.JSONDecodeError, ValueError):
+         if not partial:
+             params[name] = value
+@@ -591,9 +816,10 @@ def _structural_dsml_arg_converter(raw_args: str, partial: bool) -> str:
+                     params[name] = value
+                 else:
+                     try:
+-                        params[name] = json.loads(value)
++                        params[name] = _loads_value(value)
+                     except (json.JSONDecodeError, ValueError):
+-                        pass
++                        if (open_json := _partial_json_container(value)) is not _MISSING:
++                            params[name] = open_json
+             break
+         vend, pos = found
+         _store(params, name, is_str, raw_args[m.end() : vend], partial=False)
+@@ -623,7 +849,11 @@ def _structural_open_value_extender(raw_args: str) -> ArgValueExtender | None:
+     head = _PARAM_HEAD_RE.search(raw_args, last_end)
+     if head is None or _find_value_end(raw_args, head.end(), partial=False) is not None:
+         return None
+-    if head.group(2) != "true" or head.group(1) in names:
++    if head.group(1) in names:
++        return None
++    if head.group(2) != "true":
++        if _STREAM_JSON_VALUES and _may_open_json_container(raw_args[head.end() :]):
++            return _json_value_extender(raw_args)
+         return None
+     if _open_value_end(raw_args, head.end()) < len(raw_args):
+         return None
+@@ -693,10 +923,12 @@ def _args_from_boundaries(
+             params[name] = value
+         else:
+             try:
+-                params[name] = json.loads(value)
++                params[name] = _loads_value(value)
+             except (json.JSONDecodeError, ValueError):
+                 if complete:
+                     params[name] = value
++                elif (open_json := _partial_json_container(value)) is not _MISSING:
++                    params[name] = open_json
+     return json.dumps(params, ensure_ascii=False)
+ 
+ 
+@@ -747,7 +979,11 @@ def _open_extender_for_boundaries(
+     if not boundaries or (head := boundaries[-1][2]) is None:
+         return None
+     names = {entry[2].group(1) for entry in boundaries[:-1] if entry[2]}
+-    if head.group(2) != "true" or head.group(1) in names:
++    if head.group(1) in names:
++        return None
++    if head.group(2) != "true":
++        if _STREAM_JSON_VALUES and _may_open_json_container(raw_args[head.end() :]):
++            return _json_value_extender(raw_args)
+         return None
+     if allow_variants:
+         return _v41_open_value_extender(raw_args)
+@@ -1694,6 +1930,122 @@ class DeepSeekV41Parser(DeepSeekV4Parser):
+             result, self._tools, slot.name if slot is not None else None
+         )
+ 
++    def _safe_arg_prefix(self, json_str: str, string_keys: set[str] | None = None):
++        """Also stream a trailing JSON object or array value while it is written."""
++        safe, streams = super()._safe_arg_prefix(json_str, string_keys)
++        if streams or not _STREAM_JSON_VALUES:
++            return safe, streams
++        start = _trailing_value_start(json_str)
++        if start is None or json_str[start : start + 1] not in _JSON_CONTAINER_START:
++            return safe, streams
++        if not self._trailing_path_is_raw_json(json_str):
++            return safe, streams
++        stable = _stable_json_prefix(json_str, self._trailing_string_streams(json_str))
++        if len(stable) > len(safe):
++            slot = getattr(self, "_v41_arg_slot", None)
++            if slot is not None:
++                streamed = self.__dict__.setdefault("_v41_container_slots", set())
++                streamed.add(id(slot))
++            return stable, False
++        return safe, streams
++
++    def _convert_slot_args(self, idx: int, slot, *, partial: bool) -> str:
++        self._v41_arg_slot_name = slot.name
++        self._v41_arg_slot = slot
++        converted = super()._convert_slot_args(idx, slot, partial=partial)
++        self._v41_raw_converted = converted
++        return converted
++
++    def _flush_arg_converter(self, idx: int) -> str | None:
++        """Fail the call when a streamed object or array value is not what the
++        final conversion gives (for example valid JSON followed by stray text,
++        which the final conversion keeps as a raw string). Text already sent
++        cannot be taken back, and closing it would deliver other arguments."""
++        slot = self._tool_slots[idx]
++        streamed = self.__dict__.get("_v41_container_slots", ())
++        if id(slot) in streamed and slot.streamed_json:
++            try:
++                final = self._convert_slot_args(idx, slot, partial=False)
++            except (json.JSONDecodeError, ValueError, TypeError):
++                final = ""
++            if final:
++                final = self._fix_arg_types(final, slot.name)
++            if not final or not final.startswith(slot.streamed_json):
++                from vllm.exceptions import GenerationError
++
++                raise GenerationError(
++                    "Generated tool call has an object or array argument whose "
++                    "streamed text does not match its final value. "
++                    "Discard the call and retry the request."
++                )
++        return super()._flush_arg_converter(idx)
++
++    def _trailing_path_is_raw_json(self, json_str: str) -> bool:
++        """True when every container on the path to the last value of json_str
++        was written by the model. Coercion can turn a string leaf such as "{}"
++        into an object; text the model adds later can turn it back."""
++        try:
++            node = json.loads(json_str)
++            raw = json.loads(getattr(self, "_v41_raw_converted", "") or "null")
++        except (json.JSONDecodeError, ValueError):
++            return False
++        while isinstance(node, (dict, list)):
++            if type(raw) is not type(node):
++                return False
++            if not node:
++                return True
++            if isinstance(node, dict):
++                key = next(reversed(node))
++                if not raw or next(reversed(raw)) != key:
++                    return False
++                node, raw = node[key], raw[key]
++            else:
++                if len(raw) != len(node):
++                    return False
++                node, raw = node[-1], raw[-1]
++        return True
++
++    def _trailing_string_streams(self, json_str: str) -> bool:
++        """True when coercion leaves the last string of json_str unchanged.
++
++        _fix_arg_types coerces a string by the schema at its path; only a
++        schema whose types are exactly "string", or no schema at that path,
++        keeps every continuation of the text a string."""
++        try:
++            node = json.loads(json_str)
++            raw = json.loads(getattr(self, "_v41_raw_converted", "") or "null")
++        except (json.JSONDecodeError, ValueError):
++            return False
++        # The same leaf before coercion must be a JSON string too.
++        while isinstance(raw, (dict, list)) and raw:
++            raw = raw[next(reversed(raw))] if isinstance(raw, dict) else raw[-1]
++        if not isinstance(raw, str):
++            return False
++        properties = (
++            find_tool_properties(self._tools, getattr(self, "_v41_arg_slot_name", ""))
++            if self._tools
++            else {}
++        )
++        if not properties:
++            return True
++        schema = {"properties": properties}
++        while isinstance(node, (dict, list)) and node:
++            if isinstance(node, dict):
++                key = next(reversed(node))
++                node = node[key]
++                props = schema.get("properties")
++                schema = props.get(key) if isinstance(props, dict) else None
++            else:
++                node = node[-1]
++                schema = schema.get("items")
++            if not isinstance(schema, dict):
++                return True
++        types = {
++            _TYPE_ALIASES.get(t.strip().lower(), t.strip().lower())
++            for t in extract_types_from_schema(schema)
++        }
++        return types == {"string"}
++
+     def _extend_open_value(self, raw_args: str):
+         extender = self.parser_engine_config.arg_value_extender
+         assert extender is not None

@@ -1749,6 +1749,9 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
             self._index_engine.wait(idx_wait)
         self._drain_engine_completions()
 
+    def make_compute_wait(self, job_ids: set[int]) -> None:
+        self.wait(job_ids)
+
     def shutdown(self) -> None:
         if not self._closed:
             self._closed = True

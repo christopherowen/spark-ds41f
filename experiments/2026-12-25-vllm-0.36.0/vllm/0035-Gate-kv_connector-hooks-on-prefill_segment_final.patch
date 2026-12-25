@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopher@owen.dev>
+Date: Sat, 19 Dec 2026 16:12:00 +0100
+Subject: [PATCH 35/56] Gate kv_connector hooks on prefill_segment_final
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: Under layer-boundary prefill preemption (patch 0037), non-final
+prefill segments execute only a prefix of decoder layers and return early
+without calling kv_connector.post_forward(). On segment 0, building connector
+metadata with num_scheduled_tokens populated would offer incomplete partial-
+layer KV blocks for NVMe offloading; on segments 1..N-2, kv_connector_metadata
+is None, tripping ActiveKVConnector.handle_preemptions(). Pass a zero-token
+view of SchedulerOutput to _build_kv_connector_meta on segment 0 so newly
+allocated block IDs are registered and recycled-block fences are emitted
+without scheduling stores, and gate worker handle_preemptions / pre_forward /
+finish_forward so non-final segments only flush preemption fences when present
+and defer load/store submission until the final segment seals all 40 layers.
+Quality: zero numerical change; guarantees only complete 40-layer blocks are
+offloaded to NVMe under layer-boundary prefill preemption.
+Tests: packages/spark_ds41/tests/v1/core/test_prefill_layer_segments.py and
+tests/test_kv_nvme_offload.py.
+Upstream status: local integration with patch 0037 layer-boundary prefill
+preemption and SparkNVMeKVConnector.
+---
+ vllm/v1/core/sched/scheduler.py    | 26 +++++++++++++++++----
+ vllm/v1/worker/gpu/model_runner.py | 37 +++++++++++++++++++++++-------
+ 2 files changed, 50 insertions(+), 13 deletions(-)
+
+diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
+index 9e10cdfe80..128da721c8 100644
+--- a/vllm/v1/core/sched/scheduler.py
++++ b/vllm/v1/core/sched/scheduler.py
+@@ -2428,12 +2428,28 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+         # 2. Wrap up all the KV cache load / save ops into an opaque object
+         # 3. Clear the internal states of the connector
+         if self.connector is not None:
+-            if self.kv_checksum is not None:
+-                self.kv_checksum.on_scheduled(scheduler_output, self.requests)
+-            meta = self._build_kv_connector_meta(self.connector, scheduler_output)
++            if _spark_prefill_segment_final:
++                if self.kv_checksum is not None:
++                    self.kv_checksum.on_scheduled(scheduler_output, self.requests)
++                meta = self._build_kv_connector_meta(self.connector, scheduler_output)
++            else:
++                # Non-final segment 0: register newly allocated block IDs and
++                # emit recycled-block fences without offering partial-layer
++                # blocks for KV offload stores (deferred to the final segment).
++                from dataclasses import replace as _dc_replace
++
++                seg0_output = _dc_replace(
++                    scheduler_output,
++                    num_scheduled_tokens={},
++                    total_num_scheduled_tokens=0,
++                    kv_connector_block_state=None,
++                )
++                meta = self._build_kv_connector_meta(self.connector, seg0_output)
++                if self.kv_checksum is not None:
++                    self.kv_checksum.on_scheduled(seg0_output, self.requests)
+             scheduler_output.kv_connector_metadata = meta
+ 
+-        if self.aux_output_connector is not None:
++        if self.aux_output_connector is not None and _spark_prefill_segment_final:
+             scheduler_output.aux_output_connector_metadata = (
+                 self.aux_output_connector.build_connector_meta(
+                     scheduler_output, self.requests
+@@ -2441,7 +2457,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+             )
+ 
+         # Build the connector meta for ECConnector
+-        if self.ec_connector is not None:
++        if self.ec_connector is not None and _spark_prefill_segment_final:
+             # Local encodes can be removed by same-step priority preemption.
+             # Reserve their connector saves only after the batch is final.
+             for req_id, input_ids in scheduled_encoder_inputs.items():
+diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
+index 1b47394edf..6f88618dda 100644
+--- a/vllm/v1/worker/gpu/model_runner.py
++++ b/vllm/v1/worker/gpu/model_runner.py
+@@ -2446,7 +2446,14 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+             else getattr(scheduler_output, "prefill_segment_final", True)
+         )
+         # Drain transfers that still read pages this step may reuse.
+-        self.kv_connector.handle_preemptions(scheduler_output)
++        kv_meta = getattr(scheduler_output, "kv_connector_metadata", None)
++        seg0_has_loads = (
++            not prefill_segment_final
++            and kv_meta is not None
++            and bool(getattr(kv_meta, "load_jobs", None))
++        )
++        if prefill_segment_final or kv_meta is not None:
++            self.kv_connector.handle_preemptions(scheduler_output)
+         if not dummy_run:
+             if prefill_segment_final:
+                 self.draft_tokens_handler.begin_step(scheduler_output)
+@@ -3007,9 +3014,10 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                     # NOTE(woosuk): Here, we don't need to pass the input tensors,
+                     # because they are already copied to the CUDA graph input buffers.
+                     assert self.cudagraph_manager is not None
+-                    self.kv_connector.pre_forward(
+-                        scheduler_output, input_batch, attn_metadata=attn_metadata
+-                    )
++                    if prefill_segment_final or seg0_has_loads:
++                        self.kv_connector.pre_forward(
++                            scheduler_output, input_batch, attn_metadata=attn_metadata
++                        )
+                     model_output = self.cudagraph_manager.run_fullgraph(batch_desc)
+                 else:
+                     # For piecewise and eager mode, just call model().
+@@ -3040,9 +3048,10 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                         skip_compiled=skip_compiled,
+                         is_padding=input_batch.is_padding,
+                     ):
+-                        self.kv_connector.pre_forward(
+-                            scheduler_output, input_batch, attn_metadata=attn_metadata
+-                        )
++                        if prefill_segment_final or seg0_has_loads:
++                            self.kv_connector.pre_forward(
++                                scheduler_output, input_batch, attn_metadata=attn_metadata
++                            )
+                         if ubatch_state is not None:
+                             assert self.ubatch_runner is not None
+                             model_output = self.ubatch_runner.run(
+@@ -3067,7 +3076,19 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+             ):
+                 self.layer_progress._suppress_hook = False
+ 
+-        self.kv_connector.finish_forward()
++        if prefill_segment_final:
++            self.kv_connector.finish_forward()
++        elif seg0_has_loads:
++            if getattr(self.kv_connector, "_pending_load_kwargs", None) is not None:
++                self.kv_connector._start_load_kv()
++            self.kv_connector.finish_forward()
++            base_conn = getattr(self.kv_connector, "kv_connector", None)
++            if base_conn is not None and hasattr(base_conn, "clear_connector_metadata"):
++                base_conn.clear_connector_metadata()
++        elif kv_meta is not None:
++            base_conn = getattr(self.kv_connector, "kv_connector", None)
++            if base_conn is not None and hasattr(base_conn, "clear_connector_metadata"):
++                base_conn.clear_connector_metadata()
+ 
+         if (
+             record_segment_end

@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 10:30:00 +0100
+Subject: [PATCH 43/56] Flush the allocator once per large prefill
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee + 1221 seam series
++ 0045-0046
+Rationale: every eager prefill step above the largest captured graph (192 rows
+on tp4-ring) made the next decode step collect garbage, empty the CUDA cache
+and trim the heap. A long prompt paid that after each chunk and its next chunk
+mapped the same blocks again. Ask SparkModelRunnerMixin, which waits for a
+prompt's last chunk and skips prompts too small to leave much cached.
+Quality: allocator reuse only. No tensor, kernel, routing or sampling change.
+Tests: packages/spark_ds41/tests/v1/worker/test_worker_and_cudagraph_seams.py
+       test_post_prefill_flush_waits_for_the_last_chunk_of_a_large_prefill
+Upstream status: local integration patch.
+---
+ vllm/v1/worker/gpu/model_runner.py | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
+index 6f88618dda..351e1d2391 100644
+--- a/vllm/v1/worker/gpu/model_runner.py
++++ b/vllm/v1/worker/gpu/model_runner.py
+@@ -2968,7 +2968,11 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                 and (
+                 (
+                     has_prefill
+-                    and input_batch.num_tokens_after_padding > max_cg_tokens
++                    and self._spark_post_prefill_flush_due(
++                        batch_req_state,
++                        input_batch.num_tokens_after_padding,
++                        max_cg_tokens,
++                    )
+                 )
+                 or bool(scheduler_output.scheduled_encoder_inputs)
+             )):

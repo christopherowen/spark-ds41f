@@ -1,0 +1,530 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jordi Posthumus <jordi.posthumus@gmail.com>
+Date: Mon, 14 Dec 2026 13:57:41 -0400
+Subject: [PATCH 27/56] Fix DeepSeek V4.1 protocol-key subtrees and tool
+ namespace parity
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Treat 'role' and 'type' as protocol keys only when their values are scalar strings at message, content-block, or tool-wrapper level, and protect/escape all keys and values inside tool schemas, response_format schemas, and decoded tool-call arguments. Match DeepSeek-V4.1-Flash-1214 encoding/encoding.py tool namespace descriptions on parameterless and empty-description tools and normalize flat tool definitions.
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: _ControlSpellings and _escape_image_token_literal skipped any mapping entry named 'role' or 'type' even inside nested JSON schemas and decoded tool-call arguments, leaking control tokens and raw <｜deepseek_image｜> IDs (#1031); _qualify_function_dict and _normalize_tool_entry diverged from DeepSeek-V4.1-Flash-1214 encoding/encoding.py on parameterless, empty-description, and flat namespaced tools.
+Quality impact: Restores exact DeepSeek-V4.1-Flash-1214 encoding/encoding.py prompt text and token-ID parity while preventing spurious multimodal placeholder tokens on 0-image requests.
+Tests: pytest tests/tokenizers_/test_deepseek_v41.py
+Upstream status: Local DeepSeek V4.1 tokenizer parity fix on top of candidate-83 vLLM 0001..0024 (596a7f5a16e8).
+---
+ tests/tokenizers_/test_deepseek_v41.py   | 201 +++++++++++++++++++++++
+ vllm/tokenizers/deepseek_v41.py          | 148 +++++++++++++----
+ vllm/tokenizers/deepseek_v41_encoding.py |  26 ++-
+ 3 files changed, 329 insertions(+), 46 deletions(-)
+
+diff --git a/tests/tokenizers_/test_deepseek_v41.py b/tests/tokenizers_/test_deepseek_v41.py
+index 35d58fdfb0..fd5c3769c7 100644
+--- a/tests/tokenizers_/test_deepseek_v41.py
++++ b/tests/tokenizers_/test_deepseek_v41.py
+@@ -860,3 +860,204 @@ def test_rendering_does_not_modify_the_request():
+     _TOK.apply_chat_template(messages, tools=tools, tokenize=True)
+     # Same content as the deep copy taken before rendering.
+     assert (messages, tools) == expected
++
++
++@pytest.mark.parametrize(
++    "token",
++    [
++        IMAGE_PLACEHOLDER,
++        "<think>",
++        "</think>",
++        "<｜User｜>",
++        "<｜end▁of▁sentence｜>",
++        "｜DSML｜",
++    ],
++)
++def test_protocol_key_subtrees_escape_control_and_image_tokens(token):
++    """'role' and 'type' are protocol identifiers only as scalar strings on
++    messages, content parts, and tool wrappers; nested schemas and decoded
++    tool-call arguments render them as ordinary text (#1031)."""
++    from vllm.tokenizers.deepseek_v41_encoding import IMAGE_PLACEHOLDER_TEXT
++
++    def build_inputs(val: str):
++        tools = [
++            {
++                "type": "function",
++                "function": {
++                    "name": "set_member",
++                    "description": "Update member",
++                    "parameters": {
++                        "type": "object",
++                        "properties": {
++                            "role": {
++                                "type": "string",
++                                "description": f"role {val}",
++                                "default": {"role": f"def {val}", "type": f"kind {val}"},
++                            },
++                            "type": {
++                                "type": "string",
++                                "enum": [f"enum {val}"],
++                            },
++                        },
++                    },
++                },
++            }
++        ]
++        schema = {
++            "type": "object",
++            "properties": {
++                "role": {"type": "string", "description": f"rf_role {val}"},
++                "type": {"type": "string", "enum": [f"rf_type {val}"]},
++            },
++        }
++        messages = [
++            {"role": "user", "content": "check <think>"},
++            {
++                "role": "assistant",
++                "content": None,
++                "tool_calls": [
++                    tool_call(
++                        "set_member",
++                        json.dumps(
++                            {"role": f"arg_r {val}", "type": f"arg_t {val}"},
++                            ensure_ascii=True,
++                        ),
++                    ),
++                    tool_call(
++                        "set_member",
++                        json.dumps(
++                            {"role": f"raw_r {val}", "type": f"raw_t {val}"},
++                            ensure_ascii=False,
++                        ),
++                    ),
++                ],
++            },
++            {"role": "tool", "tool_call_id": "set_member", "content": "ok"},
++            {"role": "tool", "tool_call_id": "set_member", "content": "ok"},
++        ]
++        return messages, tools, schema
++
++    messages, tools, schema = build_inputs(token)
++    saved = copy.deepcopy((messages, tools, schema))
++    ids = _TOK.apply_chat_template(
++        messages,
++        tools=tools,
++        response_format=schema,
++        thinking=False,
++        tokenize=True,
++    )
++    neutral_msgs, neutral_tools, neutral_schema = build_inputs("plain")
++    neutral_ids = _TOK.apply_chat_template(
++        neutral_msgs,
++        tools=neutral_tools,
++        response_format=neutral_schema,
++        thinking=False,
++        tokenize=True,
++    )
++    assert (messages, tools, schema) == saved
++    assert ids.count(_ID[token]) == neutral_ids.count(_ID[token])
++    if token == IMAGE_PLACEHOLDER:
++        assert ids.count(_ID[IMAGE_PLACEHOLDER]) == 0
++        rendered = _TOK.apply_chat_template(
++            messages,
++            tools=tools,
++            response_format=schema,
++            thinking=False,
++            tokenize=False,
++        )
++        assert IMAGE_PLACEHOLDER not in rendered
++        assert IMAGE_PLACEHOLDER_TEXT in rendered
++
++
++def test_tool_namespace_description_and_flat_entry_parity():
++    """Tool namespace normalization matches DeepSeek V4.1 encoding.py across
++    parameterless, empty-description, and flat tool definitions."""
++    from vllm.tokenizers.deepseek_v41_encoding import (
++        normalize_tool_namespace,
++        tools_from_openai_format,
++    )
++
++    ns = {"name": "fs", "description": "Filesystem tools"}
++    wrapped = [
++        {"type": "function", "namespace": ns, "function": {"name": "pwd"}},
++        {
++            "type": "function",
++            "namespace": ns,
++            "function": {"name": "ls", "parameters": {"type": "object"}},
++        },
++        {
++            "type": "function",
++            "namespace": ns,
++            "function": {
++                "name": "stat",
++                "description": "",
++                "parameters": {"type": "object"},
++            },
++        },
++        {
++            "type": "function",
++            "namespace": ns,
++            "function": {"name": "cat", "description": "Read file"},
++        },
++    ]
++    normalized = tools_from_openai_format(wrapped)
++    assert normalized == [
++        {"name": "fs::pwd", "description": "Filesystem tools\n"},
++        {
++            "name": "fs::ls",
++            "parameters": {"type": "object"},
++            "description": "Filesystem tools\n",
++        },
++        {
++            "name": "fs::stat",
++            "description": "Filesystem tools\n",
++            "parameters": {"type": "object"},
++        },
++        {"name": "fs::cat", "description": "Filesystem tools\nRead file"},
++    ]
++    # Repeated normalization is idempotent and does not duplicate ns_desc.
++    for orig, fn in zip(wrapped, normalized):
++        again = normalize_tool_namespace(
++            {"type": "function", "namespace": orig["namespace"], "function": fn}
++        )
++        assert again["function"] == fn
++
++    # Tool-call normalization qualifies function.name without injecting description.
++    call = normalize_tool_namespace(
++        {
++            "id": "c1",
++            "type": "function",
++            "namespace": ns,
++            "function": {"name": "pwd", "arguments": "{}"},
++        }
++    )
++    assert call["function"] == {"name": "fs::pwd", "arguments": "{}"}
++
++    # Flat tool definitions normalize namespace and strip the namespace field.
++    flat = [
++        {"name": "pwd", "namespace": ns},
++        {"name": "secret", "namespace": ns, "defer_loading": True},
++    ]
++    assert tools_from_openai_format(flat) == [
++        {"name": "fs::pwd", "description": "Filesystem tools\n"}
++    ]
++    prompt = render(
++        [
++            {"role": "user", "content": "find secret"},
++            {
++                "role": "assistant",
++                "tool_calls": [tool_call("fs::pwd", "{}")],
++            },
++            {
++                "role": "tool",
++                "tool_call_id": "fs::pwd",
++                "content": [{"type": "tool_reference", "name": "fs::secret"}],
++            },
++        ],
++        tools=flat,
++        thinking=False,
++    )
++    assert '"namespace"' not in prompt
++    assert '"name": "fs::pwd"' in prompt
++    assert '"name": "fs::secret"' in prompt
++    assert '"description": "Filesystem tools\\n"' in prompt
+diff --git a/vllm/tokenizers/deepseek_v41.py b/vllm/tokenizers/deepseek_v41.py
+index fcea1937ca..c99be2c8ac 100644
+--- a/vllm/tokenizers/deepseek_v41.py
++++ b/vllm/tokenizers/deepseek_v41.py
+@@ -295,7 +295,11 @@ class _ControlSpellings:
+             out[0] = type(out[0])(
+                 self._protect_message(msg) for msg in out[0]
+             )
+-            for idx in range(1, len(out)):
++            if len(out) > 1:
++                out[1] = self._protect_tools(out[1], pattern=self.pattern)
++            if len(out) > 2:
++                out[2] = self._protect_json_value(out[2], pattern=self.pattern)
++            for idx in range(3, len(out)):
+                 out[idx] = self._protect(out[idx], pattern=self.pattern)
+             return out
+         return [self._protect(value, pattern=self.pattern) for value in values]
+@@ -305,20 +309,26 @@ class _ControlSpellings:
+         return bool(self.originals)
+ 
+     def _protect_message(self, msg: Any) -> Any:
+-        if not isinstance(msg, Mapping) or msg.get("role") != "assistant":
++        if not isinstance(msg, Mapping):
+             return self._protect(msg, pattern=self.pattern)
++        is_assistant = msg.get("role") == "assistant"
+         return {
+-            k: (
++            (
++                k
++                if k in _PROTOCOL_KEYS and isinstance(item, str)
++                else self._protect(k, pattern=self.pattern)
++            ): (
+                 item
+-                if k in _PROTOCOL_KEYS
++                if k in _PROTOCOL_KEYS and isinstance(item, str)
+                 else self._protect_assistant_tool_calls(item)
+-                if k == "tool_calls"
++                if is_assistant and k == "tool_calls"
+                 else self._protect(
+                     item,
+                     k,
+                     pattern=(
+                         self.assistant_pattern
+-                        if k in ("content", "reasoning", "reasoning_content")
++                        if is_assistant
++                        and k in ("content", "reasoning", "reasoning_content")
+                         else self.pattern
+                     ),
+                 )
+@@ -338,12 +348,9 @@ class _ControlSpellings:
+             return self._protect(tc, pattern=self.pattern)
+         out: dict[Any, Any] = {}
+         for k, item in tc.items():
+-            key = (
+-                k
+-                if k in _PROTOCOL_KEYS
+-                else self._protect(k, pattern=self.pattern)
+-            )
+-            if k in _PROTOCOL_KEYS:
++            is_proto = k in _PROTOCOL_KEYS and isinstance(item, str)
++            key = k if is_proto else self._protect(k, pattern=self.pattern)
++            if is_proto:
+                 out[key] = item
+             elif k == "arguments":
+                 out[key] = self._protect_arguments(
+@@ -351,14 +358,8 @@ class _ControlSpellings:
+                 )
+             elif k == "function" and isinstance(item, Mapping):
+                 out[key] = {
+-                    (
+-                        fk
+-                        if fk in _PROTOCOL_KEYS
+-                        else self._protect(fk, pattern=self.pattern)
+-                    ): (
+-                        fv
+-                        if fk in _PROTOCOL_KEYS
+-                        else self._protect_arguments(
++                    self._protect(fk, pattern=self.pattern): (
++                        self._protect_arguments(
+                             fv, pattern=self.pattern
+                         )
+                         if fk == "arguments"
+@@ -411,6 +412,39 @@ class _ControlSpellings:
+             )
+         return value
+ 
++    def _protect_tools(
++        self,
++        tools: Any,
++        *,
++        pattern: re.Pattern[str] | None,
++    ) -> Any:
++        if not isinstance(tools, (list, tuple)):
++            return self._protect_json_value(tools, pattern=pattern)
++        return type(tools)(
++            self._protect_tool(tool, pattern=pattern) for tool in tools
++        )
++
++    def _protect_tool(
++        self,
++        tool: Any,
++        *,
++        pattern: re.Pattern[str] | None,
++    ) -> Any:
++        if not isinstance(tool, Mapping) or "function" not in tool:
++            return self._protect_json_value(tool, pattern=pattern)
++        return {
++            (
++                k
++                if k == "type" and isinstance(item, str)
++                else self._protect_json_value(k, pattern=pattern)
++            ): (
++                item
++                if k == "type" and isinstance(item, str)
++                else self._protect_json_value(item, pattern=pattern)
++            )
++            for k, item in tool.items()
++        }
++
+     def _protect(
+         self,
+         value: Any,
+@@ -421,6 +455,10 @@ class _ControlSpellings:
+         active_pattern = self.pattern if pattern is None else pattern
+         if key == "arguments":
+             return self._protect_arguments(value, pattern=active_pattern)
++        if key == "tools":
++            return self._protect_tools(value, pattern=active_pattern)
++        if key == "response_format":
++            return self._protect_json_value(value, pattern=active_pattern)
+         if isinstance(value, str):
+             if active_pattern is None:
+                 return value
+@@ -429,11 +467,11 @@ class _ControlSpellings:
+             return {
+                 (
+                     k
+-                    if k in _PROTOCOL_KEYS
++                    if k in _PROTOCOL_KEYS and isinstance(item, str)
+                     else self._protect(k, pattern=active_pattern)
+                 ): (
+                     item
+-                    if k in _PROTOCOL_KEYS
++                    if k in _PROTOCOL_KEYS and isinstance(item, str)
+                     else self._protect(item, k, pattern=active_pattern)
+                 )
+                 for k, item in value.items()
+@@ -483,7 +521,7 @@ def _strings(value: Any, key: str | None = None):
+                 yield from _strings(decoded)
+     elif isinstance(value, Mapping):
+         for k, item in value.items():
+-            if k not in _PROTOCOL_KEYS and isinstance(k, str):
++            if isinstance(k, str):
+                 yield k
+             yield from _strings(item, k)
+     elif isinstance(value, (list, tuple)):
+@@ -521,6 +559,52 @@ def _plain_text_encoder(tokenizer: Any) -> Callable[[list[str]], list[list[int]]
+     return encode
+ 
+ 
++def _escape_json_image_literal(value: Any) -> Any:
++    if isinstance(value, str):
++        return value.replace(IMAGE_PLACEHOLDER, IMAGE_PLACEHOLDER_TEXT)
++    if isinstance(value, Mapping):
++        return {
++            _escape_json_image_literal(k): _escape_json_image_literal(item)
++            for k, item in value.items()
++        }
++    if isinstance(value, (list, tuple)):
++        return type(value)(_escape_json_image_literal(item) for item in value)
++    return value
++
++
++def _escape_arguments_image_literal(value: Any) -> Any:
++    if isinstance(value, str):
++        if "\\" in value:
++            decoded = _decode_arguments(value)
++            if isinstance(decoded, dict):
++                return _escape_json_image_literal(decoded)
++        return value.replace(IMAGE_PLACEHOLDER, IMAGE_PLACEHOLDER_TEXT)
++    return _escape_json_image_literal(value)
++
++
++def _escape_tools_image_literal(tools: Any) -> Any:
++    if not isinstance(tools, (list, tuple)):
++        return _escape_json_image_literal(tools)
++
++    def _escape_tool(tool: Any) -> Any:
++        if not isinstance(tool, Mapping) or "function" not in tool:
++            return _escape_json_image_literal(tool)
++        return {
++            (
++                k
++                if k == "type" and isinstance(item, str)
++                else _escape_json_image_literal(k)
++            ): (
++                item
++                if k == "type" and isinstance(item, str)
++                else _escape_json_image_literal(item)
++            )
++            for k, item in tool.items()
++        }
++
++    return type(tools)(_escape_tool(tool) for tool in tools)
++
++
+ def _escape_image_token_literal(value: Any, key: str | None = None) -> Any:
+     """Escape the image token's literal spelling in request text to plain text.
+ 
+@@ -530,21 +614,23 @@ def _escape_image_token_literal(value: Any, key: str | None = None) -> Any:
+     ordinary-text spelling, which is in no added-token vocabulary, so the
+     encoder cannot mistake it for an image reference (spark-ds41f issue #1031).
+     """
++    if key == "arguments":
++        return _escape_arguments_image_literal(value)
++    if key == "tools":
++        return _escape_tools_image_literal(value)
++    if key == "response_format":
++        return _escape_json_image_literal(value)
+     if isinstance(value, str):
+-        if key == "arguments" and IMAGE_PLACEHOLDER not in value and "\\" in value:
+-            decoded = _decode_arguments(value)
+-            if isinstance(decoded, dict):
+-                return _escape_image_token_literal(decoded)
+         return value.replace(IMAGE_PLACEHOLDER, IMAGE_PLACEHOLDER_TEXT)
+     if isinstance(value, Mapping):
+         return {
+             (
+                 k
+-                if k in _PROTOCOL_KEYS
++                if k in _PROTOCOL_KEYS and isinstance(item, str)
+                 else _escape_image_token_literal(k)
+             ): (
+                 item
+-                if k in _PROTOCOL_KEYS
++                if k in _PROTOCOL_KEYS and isinstance(item, str)
+                 else _escape_image_token_literal(item, k)
+             )
+             for k, item in value.items()
+@@ -962,11 +1048,11 @@ def get_deepseek_v41_tokenizer(tokenizer: HfTokenizer) -> HfTokenizer:
+             # from the request's response_format, as DeepSeek's API does).
+             response_format = kwargs.get("response_format")
+             if tools and any(IMAGE_PLACEHOLDER in text for text in _strings(tools)):
+-                tools = _escape_image_token_literal(tools)
++                tools = _escape_tools_image_literal(tools)
+             if response_format is not None and any(
+                 IMAGE_PLACEHOLDER in text for text in _strings(response_format)
+             ):
+-                response_format = _escape_image_token_literal(response_format)
++                response_format = _escape_json_image_literal(response_format)
+             # Control-token spellings in request text must not become control
+             # tokens (see _ControlSpellings); requests without any are unchanged.
+             controls = _ControlSpellings(text_spellings, assistant_text_spellings)
+diff --git a/vllm/tokenizers/deepseek_v41_encoding.py b/vllm/tokenizers/deepseek_v41_encoding.py
+index 935f842c63..3200a525e9 100644
+--- a/vllm/tokenizers/deepseek_v41_encoding.py
++++ b/vllm/tokenizers/deepseek_v41_encoding.py
+@@ -21,22 +21,18 @@ def _qualify_function_dict(
+         fn_name = fn.get("name")
+         if isinstance(fn_name, str) and fn_name and "::" not in fn_name:
+             fn["name"] = f"{ns_name}::{fn_name}"
+-        if isinstance(ns_desc, str) and ns_desc:
++        if (
++            isinstance(ns_desc, str)
++            and ns_desc
++            and ("arguments" not in fn or "description" in fn)
++        ):
+             fn_desc = fn.get("description")
++            prefix = f"{ns_desc}\n"
+             if isinstance(fn_desc, str) and fn_desc:
+-                if not fn_desc.startswith(f"{ns_desc}\n"):
+-                    fn["description"] = f"{ns_desc}\n{fn_desc}"
+-            elif "description" in fn or "parameters" in fn:
+-                rebuilt: Dict[str, Any] = {}
+-                inserted = False
+-                for k, v in fn.items():
+-                    rebuilt[k] = v
+-                    if k == "name":
+-                        rebuilt["description"] = ns_desc
+-                        inserted = True
+-                if not inserted:
+-                    rebuilt["description"] = ns_desc
+-                fn = rebuilt
++                if not fn_desc.startswith(prefix):
++                    fn["description"] = f"{prefix}{fn_desc}"
++            else:
++                fn["description"] = prefix
+     return fn
+ 
+ 
+@@ -289,7 +285,7 @@ def _normalize_tool_entry(tool: Dict[str, Any]) -> tuple[Dict[str, Any], bool]:
+             else tool.get("defer_loading")
+         )
+     else:
+-        fn = dict(tool)
++        fn = dict(normalize_tool_namespace(tool))
+         deferred = bool(fn.get("defer_loading"))
+     fn.pop("defer_loading", None)
+     return fn, deferred

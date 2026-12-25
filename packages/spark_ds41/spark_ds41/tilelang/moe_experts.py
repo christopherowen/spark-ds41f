@@ -140,6 +140,27 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
     # -- support --------------------------------------------------------
 
     @staticmethod
+    def prepare_mxfp4_weights(
+        layer: torch.nn.Module,
+        w13_weight: torch.Tensor,
+        w2_weight: torch.Tensor,
+        w13_weight_scale: torch.Tensor,
+        w2_weight_scale: torch.Tensor,
+        w13_bias: torch.Tensor | None,
+        w2_bias: torch.Tensor | None,
+        activation_key: Any = None,
+    ):
+        del layer, activation_key
+        return (
+            w13_weight.data,
+            w2_weight.data,
+            w13_weight_scale.data,
+            w2_weight_scale.data,
+            w13_bias,
+            w2_bias,
+        )
+
+    @staticmethod
     def _supports_current_device() -> bool:
         return (
             current_platform.is_cuda()

@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 12:00:00 +0000
+Subject: [PATCH 46/56] Raise on NaN logits without the sink detector
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee plus the candidate-88 series.
+Rationale:
+VLLM_RAISE_ON_LOGIT_NANS stops a server whose model produced NaN logits. Since the
+sink detector's events were added between the count and the check, the check only ran
+when that detector was on. It is back beside the count.
+Quality: no change while the setting is off, its default.
+Tests: tests/v1/worker/test_async_output_nan_check.py; the previous code does not raise.
+Upstream status: local, corrects our own series; upstream has the check beside the count.
+---
+ .../v1/worker/test_async_output_nan_check.py  | 36 +++++++++++++++++++
+ vllm/v1/worker/gpu/async_utils.py             |  4 +--
+ 2 files changed, 38 insertions(+), 2 deletions(-)
+ create mode 100644 tests/v1/worker/test_async_output_nan_check.py
+
+diff --git a/tests/v1/worker/test_async_output_nan_check.py b/tests/v1/worker/test_async_output_nan_check.py
+new file mode 100644
+index 0000000000..a4d39ca3f5
+--- /dev/null
++++ b/tests/v1/worker/test_async_output_nan_check.py
+@@ -0,0 +1,36 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++from types import SimpleNamespace
++
++import numpy as np
++import pytest
++
++from vllm.v1.worker.gpu import async_utils
++
++pytestmark = pytest.mark.cpu_test
++
++
++class _Output(async_utils.AsyncOutput):
++    """An output whose copies are done: what it does not set is None."""
++
++    def __init__(self, num_nans):
++        self.model_runner_output = SimpleNamespace(req_ids=["a", "b"])
++        self.copy_event = SimpleNamespace(synchronize=lambda: None)
++        self.sampled_token_ids = np.array([[1], [2]])
++        self.num_sampled_tokens_np = np.array([1, 1])
++        self.num_nans = np.array(num_nans)
++
++    def __getattr__(self, name):
++        return None
++
++
++@pytest.mark.parametrize("raises", [False, True])
++def test_nan_logits_raise_without_the_sink_detector(monkeypatch, raises):
++    monkeypatch.setenv("VLLM_RAISE_ON_LOGIT_NANS", str(int(raises)))
++    if raises:
++        with pytest.raises(Exception, match="(?i)nan"):
++            _Output([0, 3]).get_output()
++    else:
++        output = _Output([0, 3]).get_output()
++        assert output.num_nans_in_logits == {"a": 0, "b": 3}
++    assert _Output([0, 0]).get_output().num_nans_in_logits == {"a": 0, "b": 0}
+diff --git a/vllm/v1/worker/gpu/async_utils.py b/vllm/v1/worker/gpu/async_utils.py
+index 06eb6daa20..d06e64800d 100644
+--- a/vllm/v1/worker/gpu/async_utils.py
++++ b/vllm/v1/worker/gpu/async_utils.py
+@@ -467,6 +467,8 @@ class AsyncOutput(AsyncModelRunnerOutput):
+             self.model_runner_output.num_nans_in_logits = dict(
+                 zip(self.model_runner_output.req_ids, self.num_nans.tolist())
+             )
++            if envs.VLLM_RAISE_ON_LOGIT_NANS:
++                raise_if_nan_logits(self.model_runner_output.num_nans_in_logits)
+         if self.sink_events is not None:
+             from spark_ds41.sampling.sink import events_to_dict
+ 
+@@ -480,8 +482,6 @@ class AsyncOutput(AsyncModelRunnerOutput):
+                 if self.sink_recovered_ranks is not None
+                 else None,
+             )
+-            if envs.VLLM_RAISE_ON_LOGIT_NANS:
+-                raise_if_nan_logits(self.model_runner_output.num_nans_in_logits)
+ 
+         if self.logprobs_tensors is not None:
+             self.model_runner_output.logprobs = self.logprobs_tensors.tolists()

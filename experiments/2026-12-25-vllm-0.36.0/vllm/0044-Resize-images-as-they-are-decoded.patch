@@ -1,0 +1,280 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:00:00 +0100
+Subject: [PATCH 44/56] Resize images as they are decoded
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee + 1221 seam series
++ 0045-0047
+Rationale: DeepSeek-V4.1 resamples every image to at most 1,024 tokens before
+it builds the prompt, but the API server held each image at its source size
+until then and counted that against VLLM_MAX_MEDIA_REQUEST_DECODE_BYTES. A chat
+with 31 screenshots of 3024x1964 was refused, though the model sees 6.4 MiB of
+each. Let the loader take the model's own step right after decoding and count
+the size it keeps. The full size is reserved while an image decodes, so images
+in flight still count against the limit. The size arithmetic and the resample
+move out of load_image into fit_size and fit_image, unchanged, and both places
+call them.
+Quality: none. The model gets the same pixels and each image keeps its hash, so
+prefix-cache entries stay valid. Images the model would enlarge or keep are not
+touched.
+Tests: packages/spark_ds41/tests/multimodal/test_image_fit.py
+Upstream status: local integration patch.
+---
+ .../deepseek_v41/common/mm_preprocess.py      | 59 ++++++++++++++-----
+ vllm/multimodal/media/connector.py            |  3 +
+ vllm/multimodal/media/image.py                | 40 +++++++++----
+ vllm/renderers/chat_utils/content_parser.py   |  2 +
+ vllm/renderers/chat_utils/item_tracker.py     |  7 +++
+ 5 files changed, 86 insertions(+), 25 deletions(-)
+
+diff --git a/vllm/models/deepseek_v41/common/mm_preprocess.py b/vllm/models/deepseek_v41/common/mm_preprocess.py
+index 496733a7d0..e7a1906c74 100644
+--- a/vllm/models/deepseek_v41/common/mm_preprocess.py
++++ b/vllm/models/deepseek_v41/common/mm_preprocess.py
+@@ -132,25 +132,19 @@ def safe_resize(
+     return n_llm_h, n_llm_w, best_height, best_width
+ 
+ 
+-def load_image(
+-    image: Image.Image,
++def fit_size(
++    width,
++    height,
+     *,
+     patch_size: int,
+     downsample_ratio: int,
+     max_n_token: int,
+     min_pixels: int,
+     max_wh_ratio: float | None,
+-    do_rescale: bool = True,
+-    do_normalize: bool = True,
+ ):
+-    """Transform one PIL image into ViT patches.
+-
+-    Same math as the reference `load_image`, except the image is already
+-    decoded (vLLM supplies PIL images instead of a record dict).
+-    """
++    """The pixel size and token grid `load_image` gives an image of this size.
++    Returns (best_width, best_height, n_llm_h, n_llm_w)."""
+     p = patch_size
+-    image = to_pil_image(image).convert("RGB")
+-    width, height = image.size
+     if max_wh_ratio is not None and width > height * max_wh_ratio:
+         width = height * max_wh_ratio
+     if 0 < width * height < min_pixels:
+@@ -162,11 +156,46 @@ def load_image(
+     n_llm_h, n_llm_w, best_height, best_width = safe_resize(
+         height, width, best_height, best_width, p, downsample_ratio, max_n_token
+     )
+-    n_vit_h, n_vit_w = best_height // p, best_width // p
++    return best_width, best_height, n_llm_h, n_llm_w
++
++
++def fit_image(
++    image: Image.Image, best_width: int, best_height: int, max_wh_ratio: float | None
++) -> Image.Image:
++    """Resample an RGB image to the size from `fit_size`."""
+     if max_wh_ratio is not None and image.width >= max_wh_ratio * image.height:
+-        image = image.resize((best_width, best_height))
+-    else:
+-        image = ImageOps.pad(image, (best_width, best_height), color=(127, 127, 127))
++        return image.resize((best_width, best_height))
++    return ImageOps.pad(image, (best_width, best_height), color=(127, 127, 127))
++
++
++def load_image(
++    image: Image.Image,
++    *,
++    patch_size: int,
++    downsample_ratio: int,
++    max_n_token: int,
++    min_pixels: int,
++    max_wh_ratio: float | None,
++    do_rescale: bool = True,
++    do_normalize: bool = True,
++):
++    """Transform one PIL image into ViT patches.
++
++    Same math as the reference `load_image`, except the image is already
++    decoded (vLLM supplies PIL images instead of a record dict).
++    """
++    p = patch_size
++    image = to_pil_image(image).convert("RGB")
++    best_width, best_height, n_llm_h, n_llm_w = fit_size(
++        *image.size,
++        patch_size=p,
++        downsample_ratio=downsample_ratio,
++        max_n_token=max_n_token,
++        min_pixels=min_pixels,
++        max_wh_ratio=max_wh_ratio,
++    )
++    n_vit_h, n_vit_w = best_height // p, best_width // p
++    image = fit_image(image, best_width, best_height, max_wh_ratio)
+     assert do_rescale == do_normalize
+     pixels = np.asarray(image, dtype=np.uint8)
+     patches_np = np.ascontiguousarray(
+diff --git a/vllm/multimodal/media/connector.py b/vllm/multimodal/media/connector.py
+index 51d78c258f..161c6e3903 100644
+--- a/vllm/multimodal/media/connector.py
++++ b/vllm/multimodal/media/connector.py
+@@ -231,6 +231,7 @@ class MediaConnector:
+         allowed_media_domains: list[str] | None = None,
+         decoded_budget: MediaDecodedBudget | None = None,
+         download_budget: MediaRequestDownloadBudget | None = None,
++        image_fit: Any | None = None,
+     ) -> None:
+         """Args:
+         media_io_kwargs: Additional args passed to process media
+@@ -272,6 +273,7 @@ class MediaConnector:
+         self.allowed_media_domains = allowed_media_domains
+         self.decoded_budget = decoded_budget
+         self.download_budget = download_budget
++        self.image_fit = image_fit
+ 
+         # Media download cache (opt-in via VLLM_MEDIA_CACHE)
+         self._media_cache_dir: str | None = None
+@@ -305,6 +307,7 @@ class MediaConnector:
+         return ImageMediaIO(
+             **({"image_mode": image_mode} | self.media_io_kwargs.get("image", {})),
+             decoded_budget=self.decoded_budget,
++            image_fit=self.image_fit,
+         )
+ 
+     def _get_cached_bytes(self, url: str) -> bytes | None:
+diff --git a/vllm/multimodal/media/image.py b/vllm/multimodal/media/image.py
+index 67284a0ac8..cc1b342865 100644
+--- a/vllm/multimodal/media/image.py
++++ b/vllm/multimodal/media/image.py
+@@ -45,7 +45,7 @@ IMAGE_BACKENDS = ("pil", "torchcodec")
+ 
+ _VALIDATED_IMAGE_META_MAX_ENTRIES = 512
+ _VALIDATED_IMAGE_META_CACHE: OrderedDict[
+-    tuple[bytes, str | None, tuple[int, int, int], int],
++    tuple[bytes, str | None, tuple[int, int, int], int, Any],
+     tuple[tuple[int, int], str, dict[str, Any] | None],
+ ] = OrderedDict()
+ _VALIDATED_IMAGE_META_LOCK = threading.Lock()
+@@ -160,6 +160,7 @@ class ImageMediaIO(MediaIO[Image.Image | torch.Tensor]):
+         image_mode: str | None = "RGB",
+         *,
+         decoded_budget: MediaDecodedBudget | None = None,
++        image_fit: Any | None = None,
+         max_filesize_mb: int | float | None = 256,
+         **kwargs,
+     ) -> None:
+@@ -181,6 +182,10 @@ class ImageMediaIO(MediaIO[Image.Image | torch.Tensor]):
+             )
+             backend = "pil"
+         self.image_backend = backend
++        # The model resizes RGB pixels, so only those can be resized early.
++        self.image_fit = (
++            image_fit if backend == "pil" and image_mode == "RGB" else None
++        )
+         self.kwargs = kwargs
+ 
+         rgba_bg = kwargs.get("rgba_background_color", (255, 255, 255))
+@@ -228,19 +233,25 @@ class ImageMediaIO(MediaIO[Image.Image | torch.Tensor]):
+     def _decode_and_convert_bytes(
+         self, data: bytes, *, charge_budget: bool = True
+     ) -> tuple[Image.Image | torch.Tensor, dict[str, Any] | None]:
++        budget = self.decoded_budget if charge_budget else None
++        # With `image_fit`, the full size is only held while the image decodes:
++        # reserve it, then settle for the size that is kept.
++        full_bytes = kept_bytes = 0
++        reserved: int | None = None
+         try:
+             image = open_image(BytesIO(data))
+             w, h = image.size
+             max_pixels = envs.VLLM_MAX_IMAGE_PIXELS
+-            downscaled = False
+-            if max_pixels > 0 and w * h > max_pixels:
+-                bounds = self._max_pixel_bounds(w, h, max_pixels)
+-                if charge_budget and self.decoded_budget is not None:
+-                    self.decoded_budget.charge(bounds[0] * bounds[1] * 4)
++            downscaled = max_pixels > 0 and w * h > max_pixels
++            bounds = self._max_pixel_bounds(w, h, max_pixels) if downscaled else (w, h)
++            if budget is not None:
++                full_bytes = bounds[0] * bounds[1] * 4
++                if self.image_fit is None:
++                    budget.charge(full_bytes)
++                else:
++                    reserved = budget.reserve(full_bytes)
++            if downscaled:
+                 image.draft(None, bounds)
+-                downscaled = True
+-            elif charge_budget and self.decoded_budget is not None:
+-                self.decoded_budget.charge(w * h * 4)
+ 
+             if (
+                 not downscaled
+@@ -262,6 +273,12 @@ class ImageMediaIO(MediaIO[Image.Image | torch.Tensor]):
+                 downscaled = True
+             image.load()
+             converted = self._convert_image_mode(image)
++            # The model gets the same pixels, so the shrink stays out of
++            # `io_config` and the image keeps its hash.
++            io_config = self._io_config(converted is not image)
++            if self.image_fit is not None:
++                converted = self.image_fit.shrink(converted)
++            kept_bytes = min(full_bytes, converted.width * converted.height * 4)
+         except (
+             OSError,
+             Image.UnidentifiedImageError,
+@@ -270,8 +287,10 @@ class ImageMediaIO(MediaIO[Image.Image | torch.Tensor]):
+             Image.DecompressionBombError,
+         ) as e:
+             raise ValueError(f"Failed to load image: {e}") from e
++        finally:
++            if budget is not None and reserved is not None:
++                budget.settle(reserved, kept_bytes)
+ 
+-        io_config = self._io_config(converted is not image)
+         if downscaled:
+             io_config = {**(io_config or {}), "max_pixels": max_pixels}
+         return converted, io_config
+@@ -293,6 +312,7 @@ class ImageMediaIO(MediaIO[Image.Image | torch.Tensor]):
+             self.image_mode,
+             self.rgba_background_color,
+             max_pixels,
++            self.image_fit,
+         )
+         with _VALIDATED_IMAGE_META_LOCK:
+             cached = _VALIDATED_IMAGE_META_CACHE.get(cache_key)
+diff --git a/vllm/renderers/chat_utils/content_parser.py b/vllm/renderers/chat_utils/content_parser.py
+index c4863776c3..c7b29ff56a 100644
+--- a/vllm/renderers/chat_utils/content_parser.py
++++ b/vllm/renderers/chat_utils/content_parser.py
+@@ -169,6 +169,7 @@ class MultiModalContentParser(BaseMultiModalContentParser):
+             allowed_media_domains=self._tracker.allowed_media_domains,
+             decoded_budget=self._tracker.decoded_budget,
+             download_budget=self._tracker.download_budget,
++            image_fit=self._tracker.image_fit,
+         )
+ 
+     @property
+@@ -374,6 +375,7 @@ class AsyncMultiModalContentParser(BaseMultiModalContentParser):
+             allowed_media_domains=self._tracker.allowed_media_domains,
+             decoded_budget=self._tracker.decoded_budget,
+             download_budget=self._tracker.download_budget,
++            image_fit=self._tracker.image_fit,
+         )
+ 
+     @property
+diff --git a/vllm/renderers/chat_utils/item_tracker.py b/vllm/renderers/chat_utils/item_tracker.py
+index 0f5c5ca425..f45a83133d 100644
+--- a/vllm/renderers/chat_utils/item_tracker.py
++++ b/vllm/renderers/chat_utils/item_tracker.py
+@@ -294,6 +294,13 @@ class BaseMultiModalItemTracker(ABC, Generic[_T]):
+             return {}
+         return self.mm_processor.info.get_video_frame_limits()
+ 
++    @cached_property
++    def image_fit(self) -> Any | None:
++        """The model's own resize, for the loader to apply as it decodes."""
++        from spark_ds41.image_fit import image_fit
++
++        return image_fit(self._model_config.hf_config)
++
+     @property
+     def allowed_local_media_path(self):
+         return self._model_config.allowed_local_media_path

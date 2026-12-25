@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Mon, 21 Dec 2026 14:45:00 +0100
+Subject: [PATCH 42/56] Set remote queue heartbeats before bind and connect
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee + 1221 seam series
+Rationale: TCP keepalive and ZMTP heartbeat settings must precede
+connection establishment. Poll remote reads alongside an in-process
+cancellation socket so shutdown wakes blocked readers (candidate 86).
+Quality: transport liveness only. No local queue or model changes.
+Tests: packages/spark_ds41/tests/v1/worker/test_headless_watchdog.py
+Upstream status: local integration patch.
+---
+ .../device_communicators/shm_broadcast.py     | 48 ++++++++++++++++++-
+ 1 file changed, 46 insertions(+), 2 deletions(-)
+
+diff --git a/vllm/distributed/device_communicators/shm_broadcast.py b/vllm/distributed/device_communicators/shm_broadcast.py
+index a429004c11..a453a10771 100644
+--- a/vllm/distributed/device_communicators/shm_broadcast.py
++++ b/vllm/distributed/device_communicators/shm_broadcast.py
+@@ -627,6 +627,9 @@ class MessageQueue:
+                 connect_ip = get_ip()
+             self.remote_socket = context.socket(XPUB)
+             self.remote_socket.setsockopt(XPUB_VERBOSE, True)
++            from spark_ds41.worker.headless_watchdog import configure_remote_socket
++
++            configure_remote_socket(self.remote_socket)
+             if is_valid_ipv6_address(connect_ip):
+                 self.remote_socket.setsockopt(IPV6, 1)
+                 remote_addr_ipv6 = True
+@@ -666,6 +669,8 @@ class MessageQueue:
+         # and its sockets are collected in the same GC cycle, so the finalizer
+         # keeps them alive and closes the sockets before terminating.
+         sockets = [self.local_socket, self.remote_socket]
++        if self._is_remote_reader:
++            sockets.extend([self._remote_cancel_reader, self._remote_cancel_writer])
+         if self._spin_condition is not None:
+             sockets += [
+                 self._spin_condition.local_notify_socket,
+@@ -741,12 +746,33 @@ class MessageQueue:
+ 
+             self.remote_socket = context.socket(SUB)
+             self.remote_socket.setsockopt_string(SUBSCRIBE, "")
++            from spark_ds41.worker.headless_watchdog import (
++                attach_remote_mq_watchdog,
++                configure_remote_socket,
++            )
++
++            configure_remote_socket(self.remote_socket)
+             if handle.remote_addr_ipv6:
+                 self.remote_socket.setsockopt(IPV6, 1)
++            cancel_path = get_open_zmq_inproc_path()
++            self._remote_cancel_writer = context.socket(zmq.PAIR)
++            self._remote_cancel_writer.bind(cancel_path)
++            self._remote_cancel_reader = context.socket(zmq.PAIR)
++            self._remote_cancel_reader.connect(cancel_path)
++            self._remote_poller = zmq.Poller()
++            self._remote_poller.register(self.remote_socket, zmq.POLLIN)
++            self._remote_poller.register(self._remote_cancel_reader, zmq.POLLIN)
+             socket_addr = handle.remote_subscribe_addr
+             logger.debug("Connecting to %s", socket_addr)
+-            self.remote_socket.connect(socket_addr)
+             self._spin_condition = None
++            self.shutting_down = False
++            attach_remote_mq_watchdog(self)
++            try:
++                self.remote_socket.connect(socket_addr)
++            except Exception:
++                self.shutting_down = True
++                self._close_zmq_on_collect(context)
++                raise
+ 
+         self.shutting_down = False
+         self._pending_overflow = False
+@@ -783,6 +809,7 @@ class MessageQueue:
+             assert recv == b"READY"
+         elif self._is_remote_reader:
+             # wait for the writer to send a message
++            self._wait_remote(None)
+             recv = self.remote_socket.recv()
+             assert recv == b"READY"
+ 
+@@ -792,6 +819,21 @@ class MessageQueue:
+         self.shutting_down = True
+         if self._spin_condition is not None:
+             self._spin_condition.cancel()
++        elif self._is_remote_reader:
++            try:
++                self._remote_cancel_writer.send(b"cancel", flags=zmq.NOBLOCK)
++            except zmq.Again:
++                pass  # A previous shutdown already queued a wakeup.
++
++    def _wait_remote(self, timeout: float | None) -> None:
++        if self.shutting_down:
++            raise RuntimeError("cancelled")
++        timeout_ms = None if timeout is None else max(0, int(timeout * 1000))
++        ready = dict(self._remote_poller.poll(timeout=timeout_ms))
++        if self.shutting_down or self._remote_cancel_reader in ready:
++            raise RuntimeError("cancelled")
++        if self.remote_socket not in ready:
++            raise TimeoutError
+ 
+     @contextmanager
+     def acquire_write(self, timeout: float | None = None):
+@@ -1119,7 +1161,9 @@ class MessageQueue:
+                 obj = MessageQueue.recv(self.local_socket, timeout)
+                 self._pending_overflow = False
+         elif self._is_remote_reader:
+-            obj = MessageQueue.recv(self.remote_socket, timeout)
++            self._wait_remote(timeout)
++            recv, *buffers = self.remote_socket.recv_multipart(copy=False)
++            obj = pickle.loads(recv, buffers=buffers)
+         else:
+             raise RuntimeError("Only readers can dequeue")
+         return obj

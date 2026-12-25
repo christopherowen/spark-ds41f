@@ -91,6 +91,10 @@ def _install_vllm_stubs() -> None:
         def num_tokens(self) -> int | None:
             return None
 
+        def get_offload_key_position(self, key: object) -> int | None:
+            del key
+            return None
+
     @dataclass
     class RequestOffloadingContext:
         pass
@@ -124,7 +128,8 @@ def _install_vllm_stubs() -> None:
         ownership: str | None = None
         removal_expected: bool = False
         metadata_only: bool = False
-        req_context: ReqContext | None = None
+        req_id: str | None = None
+        positions: list[int | None] | None = None
 
     @dataclass(frozen=True)
     class CompletedTransfer:
@@ -182,6 +187,19 @@ def _install_vllm_stubs() -> None:
 
     class OffloadingSpec:
         supports_canonical_layout = False
+        extra_config_keys = frozenset(
+            {
+                "access_mode",
+                "offload_prompt_only",
+                "self_describing_kv_events",
+                "store_trigger",
+            }
+        )
+
+        @classmethod
+        def get_extra_config_keys(cls, extra_config):
+            del extra_config
+            return cls.extra_config_keys
 
         def __init__(self, config):
             self.config = config
