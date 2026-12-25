@@ -1,0 +1,20 @@
+{
+  "notes": "candidate-90 r10g with the same six pauses a prefill chunk, moved so every piece is three layers. Nothing else changed.",
+  "extends": {
+    "config": "experiments/2026-12-24-candidate-90/tp4-switched-dev.json"
+  },
+  "set": {
+    "scheduler": {
+      "prefill_layer_segments": {
+        "boundaries": [
+          3,
+          6,
+          9,
+          12,
+          15,
+          18
+        ]
+      }
+    }
+  }
+}

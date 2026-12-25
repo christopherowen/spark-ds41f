@@ -1,0 +1,24 @@
+{
+  "notes": "candidate-90 r10g with ten pauses a prefill chunk, so no piece is longer than two layers. Nothing else changed.",
+  "extends": {
+    "config": "experiments/2026-12-24-candidate-90/tp4-switched-dev.json"
+  },
+  "set": {
+    "scheduler": {
+      "prefill_layer_segments": {
+        "boundaries": [
+          1,
+          3,
+          5,
+          7,
+          9,
+          11,
+          13,
+          15,
+          17,
+          19
+        ]
+      }
+    }
+  }
+}
