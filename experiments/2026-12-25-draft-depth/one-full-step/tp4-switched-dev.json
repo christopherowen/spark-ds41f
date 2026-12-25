@@ -1,0 +1,26 @@
+{
+  "notes": "The longer block after one fully accepted step instead of two (one-full-step/sitecustomize.py), and nothing else changed.",
+  "extends": {
+    "config": "experiments/2026-12-25-draft-depth/tp4-switched-dev.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-25-draft-depth/one-full-step/upstreams.lock.json",
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2026-12-25-draft-depth/one-full-step",
+          "/opt/spark-ds41f/one-full-step",
+          "ro"
+        ]
+      ]
+    },
+    "environment": {
+      "PYTHONPATH": "/opt/spark-ds41f/one-full-step:/opt/spark-ds41f/candidate/vllm"
+    }
+  }
+}

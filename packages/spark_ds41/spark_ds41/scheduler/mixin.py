@@ -12,6 +12,12 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from spark_ds41.scheduler.draft_depth import (
+    MAX_LONG_REQUESTS,
+    DraftDepth,
+    decode_rows,
+)
+
 if TYPE_CHECKING:
     from collections.abc import Iterator
 
@@ -57,6 +63,9 @@ def concat_logprobs(first: "LogprobsLists", second: "LogprobsLists") -> "Logprob
 
 
 class SparkSchedulerMixin:
+    # The rule for the drafter's depth, where it has more than one (Scheduler.__init__).
+    _draft_depth: DraftDepth | None = None
+
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
         orig_update = cls.__dict__.get("update_from_output")
@@ -75,6 +84,7 @@ class SparkSchedulerMixin:
                 self._observe_runaway_copy_drafts(
                     scheduler_output, model_runner_output
                 )
+                self._observe_draft_depth(scheduler_output, model_runner_output)
                 return orig_update(self, scheduler_output, model_runner_output)
 
             _wrapped_update_from_output._spark_corrupt_wrapped = True  # type: ignore[attr-defined]
@@ -776,6 +786,8 @@ class SparkSchedulerMixin:
         num_spec_tokens_to_schedule = self.num_spec_tokens
         if self.dynamic_sd_lookup is not None:
             num_spec_tokens_to_schedule = self.dynamic_sd_lookup[1]
+        elif self._draft_depth is not None:
+            num_spec_tokens_to_schedule = self._draft_depth.choose(num_scheduled_tokens)
 
         drafts_needed = is_final and (
             not self.can_skip_drafts
@@ -1373,6 +1385,39 @@ class SparkSchedulerMixin:
                 self.finished_req_ids.add(request_id)
         if hasattr(self, "_runaway_guard"):
             self._runaway_guard.forget(request_id)
+        if self._draft_depth is not None:
+            self._draft_depth.forget(request_id)
+
+    def _observe_draft_depth(
+        self,
+        scheduler_output: "SchedulerOutput",
+        model_runner_output: Any,
+    ) -> None:
+        """Hand each request's accepted drafts to the draft-depth rule."""
+        depth = self._draft_depth
+        scheduled = getattr(scheduler_output, "scheduled_spec_decode_tokens", None)
+        sampled = getattr(model_runner_output, "sampled_token_ids", None)
+        if depth is None or not scheduled or not sampled:
+            return
+        draft_zero_ids = getattr(scheduler_output, "sink_draft_zero_req_ids", None) or ()
+        for req_id, generated in zip(model_runner_output.req_ids, sampled):
+            drafts = scheduled.get(req_id)
+            if not drafts or not generated:
+                continue
+            request = self.requests.get(req_id)
+            if (
+                request is None
+                or request.is_finished()
+                or request.num_stale_output_tokens > 0
+            ):
+                continue
+            draft_zero = req_id in draft_zero_ids
+            # A longer block than the drafter has was copied, and says nothing of it.
+            if 0 < len(drafts) - draft_zero <= depth.most:
+                depth.observe(
+                    req_id,
+                    len(generated) - self.num_sampled_tokens_per_step - draft_zero,
+                )
 
     def _observe_runaway_copy_drafts(
         self,
@@ -1475,18 +1520,39 @@ class SparkSchedulerMixin:
         guard.forget(request.request_id)
         return True
 
-    def _spark_compute_copy_rows_left(self) -> int:
-        if not getattr(self, "copy_drafts", False):
-            return 0
-        if any(getattr(r, "is_prefill_chunk", False) for r in self.running):
-            return 0
-        slots = min(
+    def _spark_batch_slots(self) -> int:
+        """The most requests the step can take."""
+        return min(
             self.max_num_running_reqs,
             len(self.running)
             + len(self.waiting)
             + len(getattr(self, "skipped_waiting", ())),
         )
-        uniform_rows = slots * (1 + self.num_spec_tokens)
+
+    def _spark_fit_draft_block(self, request: Any) -> None:
+        """Drop what a long block adds to a request whose batch has since outgrown it,
+        so the batch stays within ``decode_rows``."""
+        depth = self._draft_depth
+        assert depth is not None
+        if (
+            depth.offered(request.request_id) > depth.short
+            and self._spark_batch_slots() > MAX_LONG_REQUESTS
+        ):
+            depth.shorten(request.request_id)
+            sink = int(getattr(self, "sink_rejection", False))
+            del request.spec_token_ids[depth.short + sink :]
+
+    def _spark_compute_copy_rows_left(self) -> int:
+        if not getattr(self, "copy_drafts", False):
+            return 0
+        if any(getattr(r, "is_prefill_chunk", False) for r in self.running):
+            return 0
+        slots = self._spark_batch_slots()
+        uniform_rows = (
+            slots * (1 + self.num_spec_tokens)
+            if self._draft_depth is None
+            else decode_rows(slots, self.num_spec_tokens)
+        )
         return max(0, getattr(self, "max_decode_rows", uniform_rows) - uniform_rows)
 
     def _max_decode_new_tokens(self, request: Any) -> int | None:
@@ -1525,7 +1591,12 @@ class SparkSchedulerMixin:
 
     def _spark_widen_copy_placeholders(self, request: Any, rows_left: int) -> int:
         placeholders = request.spec_token_ids
-        base = self.num_spec_tokens + int(getattr(self, "sink_rejection", False))
+        drafts = (
+            self.num_spec_tokens
+            if self._draft_depth is None
+            else self._draft_depth.offered(request.request_id)
+        )
+        base = drafts + int(getattr(self, "sink_rejection", False))
         if (
             request.is_prefill_chunk
             or getattr(request, "force_thinking_end", False)
@@ -1533,12 +1604,17 @@ class SparkSchedulerMixin:
             or placeholders[-1] != -1
         ):
             return 0
+        # The drafter's whole block is what a request that copies nothing reports.
         alloc = getattr(request, "copy_draft_alloc", 0)
-        target = min(max(alloc, self.num_spec_tokens), self.num_verification_tokens)
+        target = (
+            min(alloc, self.num_verification_tokens)
+            if alloc > self.num_spec_tokens
+            else drafts
+        )
         max_new_tokens = self._max_decode_new_tokens(request)
         if max_new_tokens is not None:
             target = min(target, max(0, max_new_tokens - 1))
-        extra = max(0, min(target - self.num_spec_tokens, rows_left))
+        extra = max(0, min(target - drafts, rows_left))
         want = base + extra
         if len(placeholders) != want:
             request.spec_token_ids = [-1] * want

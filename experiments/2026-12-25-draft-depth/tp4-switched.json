@@ -1,0 +1,21 @@
+{
+  "notes": "candidate-90 r10g with seven drafts where the text earns them: the scheduler picks each step's depth, five or seven, and 64 seats stay.",
+  "extends": {
+    "config": "experiments/2026-12-24-candidate-90/tp4-switched.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-25-draft-depth/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-draft-depth-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "5b5e09f660a0abd7612bd1bc4ade8d17eae6f88a2898ae3b32557366bf07232e",
+        "local.spark-ds41f.sparknet.tree": "e22b3d5abdb0c3450db6f468d8596b484216b8ee",
+        "local.spark-ds41f.tilelang.tree": "77ea965158e0df2ff571063cb1d108482a75c534",
+        "local.spark-ds41f.vllm.tree": "c77cfcbfbff0bfe33e4c14c1c081eff63521205c",
+        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217"
+      }
+    },
+    "drafts": 7,
+    "usual_drafts": 5
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "notes": "Dev-mode (VLLM_SERVER_DEV_MODE=1) overlay extending tp4-switched.json.",
+  "extends": {
+    "config": "experiments/2026-12-25-draft-depth/tp4-switched.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}

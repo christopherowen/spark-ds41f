@@ -108,7 +108,6 @@ def test_dflash_uses_draft_group_dcp_slot_parameters(
         _prepare_eplb_forward=lambda *_args: None,
         _resolve_propose_spec_steps=lambda *_args, **_kwargs: 1,
         _has_native_query_depth=lambda *_args, **_kwargs: False,
-        _record_proposed_draft_depth=lambda *_args, **_kwargs: None,
         _generate_draft=lambda *_args, **_kwargs: query_runs.append("eager"),
     )
     if restored_by == "step":

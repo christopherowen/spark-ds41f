@@ -29,8 +29,8 @@ and ``--shape`` overrides either for planning.
 ``resolve`` returns the same concrete cluster configuration a per-shape file
 used to be, so everything downstream reads one form. Derived values are not
 written by hand: the tensor-parallel size is the node count, CUDA-graph
-capture sizes run up to streams x (1 + drafts), and the long-prefill threshold
-leaves every stream's decode and draft rows beside a whole chunk.
+capture sizes run up to the rows of the largest decode step (``decode_rows``), and the
+long-prefill threshold leaves those rows beside a whole chunk.
 """
 
 from __future__ import annotations
@@ -193,7 +193,7 @@ ADDITIONAL_FEATURE_KEYS = (
 TYPED_FEATURE_KEYS = (*ADDITIONAL_FEATURE_KEYS, "kv_offload")
 # Keys a shape may set beside its sizing; anything else belongs to every shape.
 SHAPE_KEYS = {"extends", "nodes", "nodes_config", "fabric", "sizing",
-              "cudagraph_mode", "drafts", "speculative", "environment", "host", "engram_on_disk",
+              "cudagraph_mode", "drafts", "usual_drafts", "speculative", "environment", "host", "engram_on_disk",
               *TYPED_FEATURE_KEYS, "glp", "lora", "ultra", "benchmark_reference", "notes"}
 # Top-level keys an arm overlay's ``set`` block may name (fail-closed against silent no-ops).
 OVERLAY_SET_KEYS = frozenset({
@@ -201,7 +201,7 @@ OVERLAY_SET_KEYS = frozenset({
     "drafts", "engram_on_disk", "environment", "fabric", "generation_defaults",
     "glp", "host", "lora", "model", "models", "nodes", "nodes_config",
     "promoted_baseline", "serve_args", "sizing",
-    "speculative", "ultra", "upstreams_config", *TYPED_FEATURE_KEYS,
+    "speculative", "ultra", "upstreams_config", "usual_drafts", *TYPED_FEATURE_KEYS,
 })
 OVERLAY_SIZING_KEYS = frozenset((*SIZING_KEYS, "memory_gib", "engram_on_disk", "renderer_num_workers"))
 _SIZING_FLAGS = {
@@ -294,6 +294,24 @@ def _argument(args: list[str], flag: str) -> str | None:
     return args[at] if at < len(args) else None
 
 
+# The most streams that draft past ``usual_drafts`` in a step.
+LONG_DRAFT_STREAMS = 4
+
+
+def decode_rows(streams: int, drafts: int, usual: object = None) -> int:
+    """The rows of the largest decode step: a row for each stream and one for each draft.
+
+    ``usual`` (``usual_drafts``) belongs to an image whose scheduler picks the depth each
+    step. Its streams draft that many, and up to ``LONG_DRAFT_STREAMS`` of them ``drafts``
+    where the text earns it. The engine sizes itself by the same rule
+    (``spark_ds41.scheduler.draft_depth.decode_rows``)."""
+    if usual is None:
+        return streams * (1 + drafts)
+    if not _is_int(usual) or usual < 1:
+        raise SystemExit(f"usual_drafts must be a positive integer, got {usual!r}")
+    return max(streams * (1 + min(usual, drafts)), min(streams, LONG_DRAFT_STREAMS) * (1 + drafts))
+
+
 def capture_problems(cluster: dict) -> tuple[list[str], list[str]]:
     """Errors and warnings when a configuration's CUDA-graph capture sizes disagree with its
     sizing. The recipe derives both from ``sizing.max_num_seqs`` x (1 + drafts); a profile
@@ -317,8 +335,10 @@ def capture_problems(cluster: dict) -> tuple[list[str], list[str]]:
     if not sizes or maximum is None or streams is None:
         return [], []
     drafts = int(speculative.get("num_speculative_tokens", 0)) if speculative else 0
-    rows = int(streams) * (1 + drafts)
-    rule = f"sizing.max_num_seqs ({streams}) x (1 + {drafts} drafts) = {rows} rows"
+    usual = cluster.get("usual_drafts")
+    rows = decode_rows(int(streams), drafts, usual)
+    per_stream = drafts if usual is None else min(usual, drafts)
+    rule = f"sizing.max_num_seqs ({streams}) x (1 + {per_stream} drafts) = {rows} rows"
     largest, maximum = max(sizes), int(maximum)
     if largest != maximum:
         return [f"the CUDA-graph capture sizes end at {largest} and --max-cudagraph-capture-size is "
@@ -2155,7 +2175,8 @@ def values(recipe: dict, shape: dict) -> dict[str, str]:
     if not _is_int(raw_drafts) or raw_drafts < 0:
         raise SystemExit(f"shape drafts must be a non-negative integer, got {raw_drafts!r}")
     drafts = 0 if shape.get("speculative") is False else int(raw_drafts)
-    rows = int(sizing["max_num_seqs"]) * (1 + drafts)
+    rows = decode_rows(int(sizing["max_num_seqs"]), drafts,
+                       shape.get("usual_drafts", recipe.get("usual_drafts")))
     on_disk = engram_on_disk(recipe, shape)
     transport = shape["fabric"].get("transport") if isinstance(shape.get("fabric"), dict) else None
     derived = {
@@ -2189,6 +2210,8 @@ def resolve(recipe: dict, name: str) -> dict:
             cluster.pop("lora", None)
     cluster["schema_version"] = 1
     cluster["shape"] = name
+    if "usual_drafts" in shape:
+        cluster["usual_drafts"] = shape["usual_drafts"]
     fill = values(recipe, shape)
     try:
         cluster["serve_args"] = [string.Template(arg).substitute(fill) for arg in recipe["serve_args"]]
@@ -2315,7 +2338,7 @@ def _refresh_derived_capture_args(
     streams_raw = _argument(args, "--max-num-seqs")
     if streams_raw is None or not str(streams_raw).isdigit():
         return
-    rows = int(streams_raw) * (1 + drafts)
+    rows = decode_rows(int(streams_raw), drafts, cluster.get("usual_drafts"))
     if "--max-cudagraph-capture-size" not in explicit_options:
         _set_serve_flag(args, "--max-cudagraph-capture-size", str(rows))
     if "--compilation-config" not in explicit_options and "--compilation-config" in args:
@@ -2483,6 +2506,8 @@ def overlay(arm: dict, base: dict) -> dict:
             _with_speculative(cluster, {"speculative": {"num_speculative_tokens": drafts_val}})
         if "serve_args" not in sets:
             refresh_capture_drafts = drafts_val
+    elif "usual_drafts" in sets and "serve_args" not in sets:
+        refresh_capture_drafts = _current_drafts(cluster.get("serve_args", []))
     if "sink" in sets and sets["sink"] is None:
         cluster.pop("sink", None)
     if "kv_offload" in sets and sets["kv_offload"] in (None, False):
