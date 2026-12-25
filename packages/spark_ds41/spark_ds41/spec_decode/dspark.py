@@ -259,8 +259,6 @@ def _compute_confidence_probs(
 
 class DSparkSpeculator(DFlashSpeculator):
     _speculator_name = "DSpark"
-    # The step's own cut, where the forward may have lowered it (spec_decode.mid_cut).
-    mid_cut_before: torch.Tensor | None = None
 
     def _can_replay_truncated_graph(self) -> bool:
         return self.draft_logits is None and not _needs_logits_for_acceptance(self)
@@ -574,10 +572,6 @@ class DSparkSpeculator(DFlashSpeculator):
         sink_events: torch.Tensor | None = None,
     ) -> None:
         if self.acceptance_estimator is not None:
-            # A draft the target dropped half way (mid_cut) counts as rejected, not as
-            # unseen: the confidences would otherwise be fitted on survivors alone.
-            if self.mid_cut_before is not None:
-                dead_row_cut = self.mid_cut_before
             self.acceptance_estimator.step(
                 idx_mapping,
                 num_sampled,

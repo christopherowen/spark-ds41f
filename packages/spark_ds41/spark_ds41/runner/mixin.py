@@ -84,7 +84,6 @@ from vllm.v1.worker.gpu.sample.output import SamplerOutput
 from spark_ds41.sampling.rejection_sampler import (
     RejectionSampler as SparkRejectionSampler,
 )
-from spark_ds41.spec_decode import mid_cut
 from spark_ds41.spec_decode.dflash import DFlashSpeculator, DraftBlockTableLayout
 from vllm.v1.worker.gpu.spec_decode.rejection_sampler import RejectionSampler
 from vllm.v1.worker.gpu.spec_decode.speculator import DraftModelSpeculator
@@ -177,9 +176,6 @@ class SparkModelRunnerMixin:
 
             def _wrapped_prepare_inputs(self, *args: Any, **kwargs: Any) -> InputBatch:
                 input_batch = orig_prepare_inputs(self, *args, **kwargs)
-                SparkModelRunnerMixin._arm_mid_cut(
-                    self, input_batch, (*args, *kwargs.values())
-                )
                 return SparkModelRunnerMixin._mark_contiguous_logits_rows(
                     self, input_batch
                 )
@@ -4064,20 +4060,6 @@ class SparkModelRunnerMixin:
         input_batch: InputBatch,
         sink_flags: torch.Tensor | None,
     ) -> tuple[SamplerOutput, torch.Tensor, torch.Tensor]:
-        cut = mid_cut.of(self)
-        verification = getattr(self, "adaptive_verification", None)
-        confidence_probs = getattr(verification, "_confidence_probs", None)
-        if (
-            cut is not None
-            and cut.recorder is not None
-            and confidence_probs is not None
-        ):
-            cut.record(
-                sample_hidden_states,
-                self.input_buffers.input_ids,
-                confidence_probs,
-                output.num_sampled,
-            )
         get_columns = getattr(self.model, "get_sink_residual_columns", None)
         columns = get_columns() if callable(get_columns) else None
         if sink_flags is not None:
@@ -4166,65 +4148,8 @@ class SparkModelRunnerMixin:
             input_batch._logits_rows_contiguous = True
         return input_batch
 
-    def _arm_mid_cut(self, input_batch: InputBatch, prepared_from: tuple) -> None:
-        """Let the forward drop this step's doomed drafts, where that leaves the output
-        alone (``mid_cut.eligible``); every other step runs as without it."""
-        cut = mid_cut.of(self)
-        speculator = getattr(self, "speculator", None)
-        if cut is None or speculator is None:
-            return
-        verification = getattr(self, "adaptive_verification", None)
-        before = getattr(self, "_dead_row_cut", None)
-        structured = next(
-            (
-                bool(value.has_structured_output_requests)
-                for value in prepared_from
-                if hasattr(value, "has_structured_output_requests")
-            ),
-            True,
-        )
-        num_reqs, drafts = input_batch.num_reqs, input_batch.num_draft_tokens
-        lite_ids = getattr(verification, "_lite_req_ids", None) or ()
-        speculator.mid_cut_before = None
-        if verification is None or not mid_cut.eligible(
-            num_reqs=num_reqs,
-            has_prefill=bool(getattr(input_batch, "has_prefill", True)),
-            num_tokens=input_batch.num_tokens,
-            num_drafts=drafts,
-            has_cut=before is not None,
-            emits_target_token=num_reqs == 1
-            and (
-                self._batch_verifies_greedily(
-                    input_batch.idx_mapping_np, num_reqs, drafts, structured
-                )
-                or self._batch_verifies_coupled(
-                    input_batch.idx_mapping_np,
-                    input_batch.req_ids,
-                    num_reqs,
-                    drafts,
-                    structured,
-                )
-            ),
-            lite=any(req_id in lite_ids for req_id in input_batch.req_ids),
-        ):
-            cut.disarm()
-            return
-        self._dead_row_cut = cut.arm(
-            input_batch.req_ids[0],
-            verification._confidence_probs,
-            int(input_batch.idx_mapping_np[0]),
-            before,
-            drafts,
-        )
-        if self._dead_row_cut is not before:
-            # The forward may lower the cut: count the verified drafts after it, and
-            # grade the drafts it drops as the rejections it takes them for.
-            verification._verified_clamped = False
-            speculator.mid_cut_before = before
-
     def prepare_inputs(self, *args: Any, **kwargs: Any) -> InputBatch:
         input_batch = super().prepare_inputs(*args, **kwargs)
-        self._arm_mid_cut(input_batch, (*args, *kwargs.values()))
         return self._mark_contiguous_logits_rows(input_batch)
 
     def _spark_try_sample(

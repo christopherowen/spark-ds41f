@@ -181,7 +181,6 @@ ADDITIONAL_FEATURE_KEYS = (
     "ced",
     "scheduler",
     "l2_prefetch",
-    "mid_cut",
     "sp_prefill",
     "c1_dinkelbach",
     "direct_roce",
@@ -857,10 +856,6 @@ PREFILL_LAYER_SEGMENTS_KEYS = frozenset({
     "boundaries",
     "max_interleave_steps",
 })
-MID_CUT_KEYS = {
-    "probe": frozenset({"probe", "sha256", "tau"}),
-    "capture": frozenset({"capture", "layers", "steps"}),
-}
 L2_PREFETCH_KEYS = frozenset({"enabled", "wo_mb", "ffn_mb", "next_mb", "grid", "wo_bands", "max_tokens"})
 EXPERT_OFFLOAD_KEYS = frozenset({
     "slots",
@@ -1140,38 +1135,6 @@ def _validate_l2_prefetch(l2: object) -> dict[str, object]:
                 raise SystemExit(f"l2_prefetch.wo_bands must be a non-empty string or null, got {bands!r}")
             out["wo_bands"] = bands
     return out
-
-
-def _validate_mid_cut(cut: object) -> dict[str, object] | None:
-    """``mid_cut``: a fitted ``probe`` that drops drafts half way through the model, or the
-    ``layers`` whose states to ``capture`` for fitting one."""
-    if cut is False or cut is None:
-        return None
-    if not isinstance(cut, dict):
-        raise SystemExit("mid_cut must be an object, false, or null")
-    modes = [mode for mode in MID_CUT_KEYS if mode in cut]
-    if len(modes) != 1:
-        raise SystemExit("mid_cut needs exactly one of probe and capture")
-    mode = modes[0]
-    unknown = sorted(set(cut) - MID_CUT_KEYS[mode])
-    if unknown:
-        raise SystemExit(f"mid_cut.{mode} does not take: {', '.join(unknown)}")
-    if not isinstance(cut[mode], str) or not cut[mode].startswith("/"):
-        raise SystemExit(f"mid_cut.{mode} must be an absolute path in the container")
-    if mode == "probe":
-        tau = cut.get("tau", 0.1)
-        if not _is_finite_number(tau) or not 0 < tau < 1:
-            raise SystemExit(f"mid_cut.tau must be between 0 and 1, got {tau!r}")
-        if not re.fullmatch(r"[0-9a-f]{64}", str(cut.get("sha256", ""))):
-            raise SystemExit("mid_cut.probe needs its sha256")
-        return {"probe": cut["probe"], "sha256": cut["sha256"], "tau": float(tau)}
-    layers = cut.get("layers")
-    if not isinstance(layers, list) or not layers or not all(_is_int(n) and n > 0 for n in layers):
-        raise SystemExit("mid_cut.layers must list the layers to record")
-    steps = cut.get("steps", 12000)
-    if not _is_int(steps) or steps < 1:
-        raise SystemExit(f"mid_cut.steps must be an integer >= 1, got {steps!r}")
-    return {"capture": cut["capture"], "layers": sorted(set(layers)), "steps": steps}
 
 
 def _validate_expert_offload(offload: object) -> dict[str, object] | None:
@@ -2025,10 +1988,6 @@ def _with_additional_config(
             "VLLM_L2_PREFETCH_GRID",
             "VLLM_L2_PREFETCH_KERNELS",
         ))
-    if "mid_cut" in cluster:
-        mid_cut = _validate_mid_cut(cluster["mid_cut"])
-        if mid_cut is not None:
-            additional["mid_cut"] = mid_cut
     if "expert_offload" in cluster:
         offload = _validate_expert_offload(cluster["expert_offload"])
         if offload is not None:

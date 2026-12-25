@@ -1217,16 +1217,6 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         object.__setattr__(
                             router, "_lite_moe", (self.lite_moe, idx)
                         )
-        # Drops drafts the target already disagrees with half way through (or records
-        # the states that is fitted on); None unless ``mid_cut`` is configured.
-        from spark_ds41.spec_decode import mid_cut
-
-        self.mid_cut = mid_cut.build(
-            vllm_config,
-            start=self.start_layer,
-            end=self.end_layer,
-            blocked=self._mid_cut_blocked(),
-        )
         # A captured forward's outputs, written in place: the hidden states and one
         # row block per auxiliary layer (set with them), for the CUDA graph sizes.
         # The graph manager adopts them rather than copying every replay's outputs.
@@ -1244,25 +1234,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             else None
         )
 
-    def _mid_cut_blocked(self) -> dict[int, str]:
-        """The layers whose first kernel cannot write out the state it reads."""
-        blocked: dict[int, str] = {}
-        for idx in range(self.start_layer, self.end_layer):
-            layer = self.layers[idx]
-            if getattr(layer, "engram", None) is not None:
-                blocked[idx] = "Engram rows are added on the way in"
-            elif idx == self.ced_decoder_start:
-                blocked[idx] = "the decoder starts there"
-            elif not getattr(getattr(layer, "mhc", None), "supports_fused_aux", False):
-                blocked[idx] = "its mHC kernel writes no second state"
-        return blocked
-
     def _set_aux_hidden_state_layers(self, layers: tuple[int, ...]) -> None:
-        cut = getattr(self, "mid_cut", None)
-        if cut is not None and set(cut.layers) & set(layers):
-            raise ValueError(
-                f"mid_cut: the drafter already reads the state entering one of {cut.layers}"
-            )
         super()._set_aux_hidden_state_layers(layers)
         if self._graph_outputs is not None:
             hidden = self._graph_outputs[0]
@@ -2435,17 +2407,6 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         and _aux_ok
                         and _ffn_rows <= DIRECT_ROCE_MAX_ROWS
                     )
-                    # One stream's decode rows, whole and in order, are what the draft
-                    # cut scores; a request's prompt or a gathered step is neither.
-                    tap_out = (
-                        self.mid_cut.tap(idx, full_num_tokens)
-                        if getattr(self, "mid_cut", None) is not None
-                        and pending_aux_out is None
-                        and sp is None
-                        and ced_indices is None
-                        and input_ids is not None
-                        else None
-                    )
                     try:
                         hidden_states, residual, post_mix, res_mix, pre_mix = layer(
                             carry_list,
@@ -2461,7 +2422,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             sp_rows=sp,
                             ced_positions=ced_positions,
                             ced_input_ids=ced_input_ids,
-                            aux_out=pending_aux_out if tap_out is None else tap_out,
+                            aux_out=pending_aux_out,
                             glp=self.glp,
                             layer_idx=idx,
                             steer_rows=steer_rows,
@@ -2471,9 +2432,6 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     finally:
                         if _nxt_engram is not None:
                             sp_prefill.pop_engram_prefetch()
-                    if tap_out is not None:
-                        # While this layer's last exchange is on the wire.
-                        self.mid_cut.launch(tap_out, input_ids)
                     if getattr(layer, "engram", None) is not None:
                         if getattr(self, "_pending_engram_stage", None) is not None:
                             stage_fn = self._pending_engram_stage
