@@ -23,7 +23,7 @@ All six leave the model's arithmetic unchanged.
 - **One long prompt beside 16 streams:** unchanged.
 - **Gates:** determinism, greedy, batch invariance and tools pass on both `r10e` (`max_num_seqs: 32`) and `r10g` (`max_num_seqs: 64`).
 - **64-way concurrent decode (`r10g`, `tp4-switched-dev` on sp5-8):** 64 active running sequences (`waiting: 0`) sustain 743.6 and 852.9 tok/s end-to-end (860.6 and 980.9 tok/s sum-of-streams decode, TTFT p95 0.882 and 0.879 s) across two warm boots (`129.6 s` and `97.5 s`), with 12/12 exact `T=0` solo-vs-`C64` matches, 80/80 `C80` queue drain, 8.85–11.91 GiB lowest startup `MemAvailable` (all four ranks at 4,194,304 Engram cache rows), and 10.53–12.49 GiB `MemAvailable` under load.
-- **`statement-redact` still fails**, 3 of 3, on output length and no longer on an HTTP 500.
+- **`statement-redact` still fails**, on output length and no longer on an HTTP 500. It passed in one run with thinking limited to 4,096 tokens a turn, which is not a setting of this candidate.
 
 See "Not covered" for what was not run.
 
@@ -170,7 +170,15 @@ Without `--models`, the tool gate also asks for `deepseek-v4.1-flash-weightless`
 
 `tp3-switched-dev` on sp5-7 passed the same four gates with `r10b`, before the compile and cache changes that followed.
 
-`statement-redact` (RigMark Quality, the protocol's limits, thinking on) failed 3 of 3. In step 4 the model spends all 16,384 output tokens reasoning, in about 138 s, and the task ends with "model exhausted output token cap". The server now returns `finish_reason: "length"`, where candidate-89 returned an HTTP 500.
+`statement-redact` (RigMark Quality, the protocol's limits, thinking on). In step 4 the model spends all 16,384 output tokens and the task ends with "model exhausted output token cap". The server returns `finish_reason: "length"`, where candidate-89 returned an HTTP 500.
+
+| Build | Reasoning effort | Runs | Passed | Output tokens |
+|---|---|---:|---:|---:|
+| `r10e` | default (75) | 3 | 0 | 16,738 each |
+| `r10g` | `low` (50), as the protocol sends it | 2 | 0 | 16,750 each |
+| `r10g` | `low`, with `thinking_token_budget: 4096` added to each request | 1 | 1 | 21,071 over 20 steps, 178 s |
+
+Correction (2026-12-25): the `r10e` runs were first recorded here as the protocol's settings. They were sent without `--reasoning-effort low`. The `r10g` runs have it and fail the same way.
 
 ## Not covered
 
