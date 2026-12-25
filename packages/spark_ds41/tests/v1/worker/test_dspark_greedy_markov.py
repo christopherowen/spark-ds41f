@@ -757,12 +757,13 @@ def test_dflash_propose_uses_eager_for_partial_adaptive_spec_cap(monkeypatch):
 def test_dspark_5_and_7_draft_graph_dispatch(monkeypatch):
     """DSpark configured with 7 speculative steps runs the depth the scheduler picks,
     replays native FULL graphs for both q=5 and q=7 without eager fallback, and keeps
-    a batch of more than four requests at q=5."""
+    a batch of more than MAX_LONG_REQUESTS requests at q=5."""
     from types import MethodType
 
     import numpy as np
 
     from spark_ds41.sampling import tilelang_inputs
+    from spark_ds41.scheduler.draft_depth import MAX_LONG_REQUESTS
     from spark_ds41.spec_decode import dflash as dflash_mod
     from spark_ds41.spec_decode.dspark import DSparkSpeculator
 
@@ -851,7 +852,7 @@ def test_dspark_5_and_7_draft_graph_dispatch(monkeypatch):
         _prepare_eplb_forward=lambda n: None,
     )
     spec._init_slot_state(torch.device("cpu"))
-    assert spec._cudagraph_decode_query_lens() == {5: 8, 7: 4}
+    assert spec._cudagraph_decode_query_lens() == {5: 8, 7: MAX_LONG_REQUESTS}
     replayed = []
     spec.query_cudagraph_manager = SimpleNamespace(
         decode_max_reqs=spec._cudagraph_decode_query_lens(),
@@ -896,16 +897,18 @@ def test_dspark_5_and_7_draft_graph_dispatch(monkeypatch):
     assert dispatched[-1] == (1, 5, 5, False)
     assert prepared[-1] == (5, 5)
     assert replayed[-1] == (1, 5, 5)
-    run_step([0, 1, 2, 3], 7)
-    assert dispatched[-1] == (4, 28, 7, False)
+    long_slots = list(range(MAX_LONG_REQUESTS))
+    run_step(long_slots, 7)
+    assert dispatched[-1] == (MAX_LONG_REQUESTS, 7 * MAX_LONG_REQUESTS, 7, False)
     assert prepared[-1] == (7, 7)
-    assert replayed[-1] == (4, 28, 7)
-    run_step([0, 1, 2, 3, 4], 5)
-    assert replayed[-1] == (5, 25, 5)
+    assert replayed[-1] == (MAX_LONG_REQUESTS, 7 * MAX_LONG_REQUESTS, 7)
+    over_slots = list(range(MAX_LONG_REQUESTS + 1))
+    run_step(over_slots, 5)
+    assert replayed[-1] == (MAX_LONG_REQUESTS + 1, 5 * (MAX_LONG_REQUESTS + 1), 5)
 
-    # A warm-up's batch asks for every draft: past four requests it gets the short block.
-    run_step([0, 1, 2, 3, 4], 7)
-    assert dispatched[-1] == (5, 25, 5, False)
+    # A warm-up's batch asks for every draft: past MAX_LONG_REQUESTS it gets the short block.
+    run_step(over_slots, 7)
+    assert dispatched[-1] == (MAX_LONG_REQUESTS + 1, 5 * (MAX_LONG_REQUESTS + 1), 5, False)
     assert prepared[-1] == (5, 5)
 
 
@@ -1253,6 +1256,7 @@ def test_dspark_5_and_7_draft_fillin_graph_dispatch(monkeypatch):
     import numpy as np
 
     from spark_ds41.sampling import tilelang_inputs
+    from spark_ds41.scheduler.draft_depth import MAX_LONG_REQUESTS
     from spark_ds41.spec_decode import dflash as dflash_mod
     from spark_ds41.spec_decode.dspark import DSparkSpeculator
 
@@ -1341,7 +1345,7 @@ def test_dspark_5_and_7_draft_fillin_graph_dispatch(monkeypatch):
         _prepare_eplb_forward=lambda n: None,
     )
     spec._init_slot_state(torch.device("cpu"))
-    assert spec._cudagraph_decode_query_lens() == {6: 8, 8: 4}
+    assert spec._cudagraph_decode_query_lens() == {6: 8, 8: MAX_LONG_REQUESTS}
     assert spec._query_len_to_spec_steps(6) == 5
     assert spec._query_len_to_spec_steps(8) == 7
 
@@ -1388,12 +1392,14 @@ def test_dspark_5_and_7_draft_fillin_graph_dispatch(monkeypatch):
     assert dispatched[-1] == (1, 6, 6, False)
     assert prepared[-1] == (6, 5, False)
     assert replayed[-1] == (1, 6, 6)
-    run_step([0, 1, 2, 3], 7)
-    assert dispatched[-1] == (4, 32, 8, False)
+    long_slots = list(range(MAX_LONG_REQUESTS))
+    run_step(long_slots, 7)
+    assert dispatched[-1] == (MAX_LONG_REQUESTS, 8 * MAX_LONG_REQUESTS, 8, False)
     assert prepared[-1] == (8, 7, False)
-    assert replayed[-1] == (4, 32, 8)
-    run_step([0, 1, 2, 3, 4], 7)
-    assert dispatched[-1] == (5, 30, 6, False)
+    assert replayed[-1] == (MAX_LONG_REQUESTS, 8 * MAX_LONG_REQUESTS, 8)
+    over_slots = list(range(MAX_LONG_REQUESTS + 1))
+    run_step(over_slots, 7)
+    assert dispatched[-1] == (MAX_LONG_REQUESTS + 1, 6 * (MAX_LONG_REQUESTS + 1), 6, False)
     assert prepared[-1] == (6, 5, False)
 
 

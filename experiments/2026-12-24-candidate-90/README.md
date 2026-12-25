@@ -1,6 +1,6 @@
 # candidate-90
 
-**Status: measured on `tp1`, `tp2-switched`, `tp3-switched` and `tp4-switched`; not tagged or promoted.** Base commit: `c815a3bfd1a` (`main`, candidate-89 plus documentation and doctor changes). Image: `spark-ds41f:exp-candidate-90-r10h` (`sha256:a5c55a444b98991637e21dc810ac7d0196d0c78f2debe4cc894a5f3455fe2632`), twelve pure-TP shapes, each with a `-dev` twin.
+**Status: measured on `tp1`, `tp2-switched`, `tp3-switched` and `tp4-switched`.** Base commit: `c815a3bfd1a` (`main`, candidate-89 plus documentation and doctor changes). Image: `spark-ds41f:exp-candidate-90-r10k` (identical serving runtime to `r10j`, `sha256:6182c1e8b5a5848e82bd64280f6a69aef571d3a77dcacdcb4451f6d33ae2ed8a`), twelve pure-TP shapes, each with a `-dev` twin.
 
 ## Changes since candidate-89
 
@@ -11,7 +11,7 @@
 5. **vLLM `0059`.** `reasoning_content` is sent beside `reasoning`. A tool call cut off by `max_tokens` ends with `finish_reason: "length"` instead of an HTTP 500.
 6. **64 concurrency from TP4 up.** `tp4-ring`, `tp4-switched`, `tp5-switched`, `tp6-switched`, `tp7-switched` and `tp8-switched` serve 64 sequences (`max_num_seqs: 64`, 384 uniform decode rows, step-16 capture ladder past 192) with their page-aligned `long_prefill_token_threshold` preserved, a 4 MiB one-shot RoCE slot capacity (`DIRECT_ROCE_MAX_ROWS = 409`, three 128-row WO-B tiles at 384 rows, sliced Engram WKV all-gather above 327 rows on TP4), secondary CUDA graphs through 384 tokens, and a 128-deep waiting-queue scan (`2 * max_num_seqs`).
 7. **Cached image chats (`r10h`).** Multimodal turns reuse saved prompt ends across image boundaries (`experiments/2026-12-24-image-prompt-end/`), cutting repeated image-turn first-token latency from `0.231 s` to `0.061 s` and follow-up turns from `0.248 s` to `0.115 s` with zero wrong, missed or cross-image answers across all 12 layouts.
-8. **Scheduler-picked draft depth (`r10h`, vLLM `0060`).** `scheduler/draft_depth.py` switches a request to seven drafts once it accepts two full five-draft steps in a row in batches of up to four requests, and keeps five drafts everywhere else (`drafts: 7`, `usual_drafts: 5` across `tp1` through `tp8`; `experiments/2026-12-25-draft-depth/`). `TP4+` keeps 64 seats and 384 uniform decode rows while lifting single-stream structured (`+9.4%`) and code (`+3.3%`) decode with prose level (`-0.1%`).
+8. **Scheduler-picked draft depth (`r10h`–`r10k`, vLLM `0060`).** `scheduler/draft_depth.py` switches a request to seven drafts once it accepts two full five-draft steps in a row in batches of up to two requests (`MAX_LONG_REQUESTS = 2`), and keeps five drafts everywhere else (`drafts: 7`, `usual_drafts: 5` across `tp1` through `tp8`; `experiments/2026-12-25-draft-depth/`). Keeping batches of three or more requests at five drafts avoids spilling 4-stream decode out of its 24-row tier, while `OnlineAcceptanceEstimator` fits its shared slope on the unselected trained five-token block (`slope_steps = 5`) and `RequestCalibration` masks unscheduled tail columns (`5..6`) on five-draft steps. `TP4+` keeps 64 seats and 384 uniform decode rows while lifting single-stream structured (`+8.8%`) and code (`+3.6%`) decode with prose level (`+0.3%`) and 4- to 64-stream concurrency matching or exceeding `r10g`.
 9. **Remove mid-model draft cut (`r10h`).** Drops the unpromoted default-off `mid_cut` code, recipe key and test entries; `experiments/2026-12-23-single-stream-unlocks/` remains as the experimental record.
 10. **Engram row-cache cap on `expert_offload` shapes (`r10h`).** `tp1` and `tp2-*` keep `262,144` rows per table (`0.13 GiB` total) rather than scaling up before host-offloaded experts open, preserving `2.00 GiB` of host headroom.
 11. **Cache eviction on numerical fault (`r10h`).** When a request stops on a numerical fault (`SinkOutcome.CORRUPTED`), the scheduler evicts its GPU prefix-cache blocks across all KV cache groups, forgets any saved prompt ends sharing those blocks or tail page, and aborts/invalidates any in-flight or persisted NVMe conversation-store slabs for that request.
@@ -150,18 +150,18 @@ One more candidate-89 run is void: it was started without emptying the conversat
 
 ## Live gates
 
-`tp4-switched-dev`, `r10e` (`max_num_seqs: 32`, sp1-4), `r10g` (`max_num_seqs: 64`, sp5-8) and `r10h` (`max_num_seqs: 64`, sp5-8):
+`tp4-switched-dev`, `r10e` (`max_num_seqs: 32`, sp1-4), `r10g` (`max_num_seqs: 64`, sp5-8), `r10h` (`max_num_seqs: 64`, sp5-8) and `r10j` (`max_num_seqs: 64`, sp5-8):
 
-| Gate | `r10e` (C32) | `r10g` (C64) | `r10h` (C64) |
-|---|---|---|---|
-| `scripts/sonar_determinism.py --tokens 192 --long-lines 700 --wide` | 0 differences | 0 differences | 0 differences |
-| the same with `--no-logprobs` | 0 differences | 0 differences | 0 differences |
-| `scripts/batch_invariance_gate.py --repeats 3` | 0 mismatches | 0 mismatches (336 batch, 112 solo) | 0 mismatches (336 batch, 112 solo) |
-| `scripts/tool_gate.py --models deepseek-v4.1-flash --temperatures 0.0,0.3` | 20 of 20 at both temperatures | 20 of 20 at both temperatures | 20 of 20 at both temperatures |
-| `experiments/2026-12-24-saved-prompt-end/check.py` | — | — | 0 wrong across 24 lengths (to 32,858 tokens) |
-| `experiments/2026-12-24-image-prompt-end/check.py` | — | — | 0 wrong, 0 missed, 0 `same_answer` across 12 layouts (`0.061 s` repeat, `0.115 s` next) |
-| 64 active running sequences (`/metrics` `num_requests_running`) | — | `peak_running=64` | 64/64 HTTP 200, `peak_running=64`, 619.2 tok/s e2e, `9.38–11.11 GiB` min `MemAvailable` |
-| `config/release-tests.json` + host `unittest` | — | — | 249/249 gate files (`14,572` tests) + 163/163 host tests |
+| Gate | `r10e` (C32) | `r10g` (C64) | `r10h` (C64) | `r10j` (C64) |
+|---|---|---|---|---|
+| `scripts/sonar_determinism.py --tokens 192 --long-lines 700 --wide` | 0 differences | 0 differences | 0 differences | 0 differences (`7b4a6554` / `081f4dab`) |
+| the same with `--no-logprobs` | 0 differences | 0 differences | 0 differences | 0 differences (`3a73fccb` / `12cfee9b`) |
+| `scripts/batch_invariance_gate.py --repeats 3` | 0 mismatches | 0 mismatches (336 batch, 112 solo) | 0 mismatches (336 batch, 112 solo) | 0 mismatches (336 batch, 112 solo) |
+| `scripts/tool_gate.py --models deepseek-v4.1-flash --temperatures 0.0,0.3` | 20 of 20 at both temperatures | 20 of 20 at both temperatures | 20 of 20 at both temperatures | 20 of 20 at both temperatures |
+| `experiments/2026-12-24-saved-prompt-end/check.py` | — | — | 0 wrong across 24 lengths (to 32,858 tokens) | 0 wrong across 24 lengths (`0.039–0.048 s` repeat) |
+| `experiments/2026-12-24-image-prompt-end/check.py` | — | — | 0 wrong, 0 missed, 0 `same_answer` across 12 layouts (`0.061 s` repeat, `0.115 s` next) | 0 wrong, 0 missed, 0 `same_answer` across 12 layouts (`0.062 s` repeat, `0.118 s` next) |
+| 64 active running sequences (`/metrics` `num_requests_running`) | — | `peak_running=64` | 64/64 HTTP 200, `peak_running=64`, 619.2 tok/s e2e, `9.38–11.11 GiB` min `MemAvailable` | 64/64 HTTP 200, `peak_running=64`, 622.2 tok/s e2e, `9.00–10.80 GiB` min `MemAvailable` |
+| `config/release-tests.json` + Linux host `unittest` | — | — | 249/249 gate files (`14,572` tests) + 163/163 host tests | 333 selected files (`0` problems), 293/293 draft/spec GPU tests + 1,340/1,340 Linux host unit tests (`0` failures) |
 
 ### 64-concurrency verification (`r10g`)
 
@@ -207,27 +207,27 @@ Computer Use, the eight pictures sent at once (`r10g`, seven drafts, `tp4-switch
 
 A miss lands 42 to 54 pixels above the button's centre, where the button reaches 38; most hits are within 13. Picture 2 misses in 9 of the 15, picture 4 in 4, picture 8 in 3, pictures 1 and 5 in 1 each.
 
-## Build `r10h` against `r10g`
+## Build `r10j` / `r10k` against `r10g`
 
-Four interleaved boots from an empty conversation store on `tp4-switched-dev` (sp1-4, `r10h-b1`, `r10g-ab1`, `r10h-b2`, `r10g-ab2`), running SparkModelBench `decode` and `concurrency` (`1..64`) and `bin/spark bench --suites prefill --prefill-text source --prefill-sizes 131072,262144 --prefill-repeats 3`:
+Two fresh boots from an empty conversation store on `tp4-switched-dev` (sp1-4, `r10j-b1`, `r10j-b2`; `r10k` differs only in two `test_dspark_greedy_markov.py` test assertions) compared against the recorded two-boot `r10g` (`r10g-ab1`, `r10g-ab2`) and `r10h` (`r10h-b1`, `r10h-b2`) baselines on the same nodes, running SparkModelBench `decode` and `concurrency` (`1..64`) and `bin/spark bench --suites prefill --prefill-text source --prefill-sizes 131072,262144 --prefill-repeats 3`:
 
-| Metric | `r10h` boot 1 | `r10h` boot 2 | `r10g` boot 1 | `r10g` boot 2 | `r10h` vs `r10g` |
-|---|---:|---:|---:|---:|---:|
-| `decode/code`, tok/s | 132.38 | 132.45 | 128.25 | 128.13 | +3.3% |
-| `decode/prose`, tok/s | 81.22 | 81.31 | 81.31 | 81.38 | -0.1% |
-| `decode/structured`, tok/s | 181.03 | 180.05 | 164.78 | 165.36 | +9.4% |
-| `concurrency/1`, tok/s | 98.68 | 97.37 | 97.77 | 99.62 | -0.7% |
-| `concurrency/2`, tok/s | 134.63 | 133.68 | 134.94 | 134.44 | -0.4% |
-| `concurrency/4`, tok/s | 207.27 | 207.22 | 212.10 | 211.98 | -2.3%* |
-| `concurrency/8`, tok/s | 297.43 | 299.10 | 299.96 | 299.39 | -0.5% |
-| `concurrency/16`, tok/s | 421.12 | 420.67 | 416.71 | 415.16 | +1.2% |
-| `concurrency/32`, tok/s | 581.47 | 580.31 | 582.31 | 576.76 | +0.2% |
-| `concurrency/64`, tok/s | 772.36 | 781.15 | 774.34 | 769.19 | +0.6% |
-| `prefill` 131K, tok/s (mean / median) | 15,564 / 15,614 | 15,677 / 15,663 | 15,751 / 15,766 | 15,718 / 15,748 | -0.7% |
-| `prefill` 262K, tok/s (mean / median) | 15,591 / 15,639 | 15,625 / 15,666 | 15,660 / 15,666 | 15,634 / 15,637 | -0.2% / +0.0% |
-| Lowest `MemAvailable`, GiB (ranks 0..3) | 9.53, 11.10, 10.07, 11.21 | 9.21, 11.10, 10.58, 11.40 | 9.31, 11.32, 10.02, 10.69 | 9.31, 11.16, 10.60, 11.40 | above 5 GiB guard |
+| Metric | `r10j` boot 1 | `r10j` boot 2 | `r10h` (`b1` / `b2`) | `r10g` boot 1 | `r10g` boot 2 | `r10j` vs `r10g` |
+|---|---:|---:|---:|---:|---:|---:|
+| `decode/code`, tok/s | 132.86 | 132.75 | 132.38 / 132.45 | 128.25 | 128.13 | +3.6% |
+| `decode/prose`, tok/s | 81.64 | 81.64 | 81.22 / 81.31 | 81.31 | 81.38 | +0.3% |
+| `decode/structured`, tok/s | 180.01 | 179.14 | 181.03 / 180.05 | 164.78 | 165.36 | +8.8% |
+| `concurrency/1`, tok/s | 99.78 | 98.13 | 98.68 / 97.37 | 97.77 | 99.62 | +0.3% |
+| `concurrency/2`, tok/s | 134.31 | 134.23 | 134.63 / 133.68 | 134.94 | 134.44 | -0.3% |
+| `concurrency/4`, tok/s | 209.78 | 209.83 | 207.27 / 207.22 | 212.10 | 211.98 | -1.0%* |
+| `concurrency/8`, tok/s | 300.07 | 300.70 | 297.43 / 299.10 | 299.96 | 299.39 | +0.2% |
+| `concurrency/16`, tok/s | 422.18 | 422.61 | 421.12 / 420.67 | 416.71 | 415.16 | +1.6% |
+| `concurrency/32`, tok/s | 584.76 | 579.31 | 581.47 / 580.31 | 582.31 | 576.76 | +0.4% |
+| `concurrency/64`, tok/s | 777.99 | 779.81 | 772.36 / 781.15 | 774.34 | 769.19 | +0.9% |
+| `prefill` 131K, tok/s (3-repeat mean) | 15,551 | 15,816 | 15,564 / 15,677 | 15,751 | 15,718 | -0.3% |
+| `prefill` 262K, tok/s (3-repeat mean) | 15,580 | 15,552 | 15,591 / 15,625 | 15,660 | 15,634 | -0.5% |
+| Lowest `MemAvailable`, GiB (ranks 0..3) | 9.24, 10.57, 10.09, 10.72 | 9.50, 11.18, 10.61, 10.63 | 9.21–11.40 | 9.31, 11.32, 10.02, 10.69 | 9.31, 11.16, 10.60, 11.40 | above 5 GiB guard |
 
-\*All 15 `decode` replies have identical token counts across all four boots (`[5310, 5500, 5013, 4305, 5127]` code, `[1503, 1516, 2338, 1722, 2161]` prose, `[692, 707, 692, 697, 693]` structured). The three deterministic 4-stream prompts in `concurrency/4` match the `207.1` vs `210.4–211.8 tok/s` step alignment documented in `experiments/2026-12-25-draft-depth/README.md`, where 28 varied 4-stream batches measured `-0.0% ± 0.5%`.
+\*All 15 `decode` replies have identical token counts across every boot (`[5310, 5500, 5013, 4305, 5127]` code, `[1503, 1516, 2338, 1722, 2161]` prose, `[692, 707, 692, 697, 693]` structured). CUPTI profiling of `concurrency/4` after `decode` showed `r10h` (`MAX_LONG_REQUESTS = 4`) lost `2.5 tok/s` (`207.2` vs `209.8–212.1 tok/s`) from two mechanisms: (1) a single stream accepting `5/5` twice moved all four streams into 28-row DSpark and 24–32-row target verification (`+63` verified draft rows for `+2` accepted tokens), and (2) selection-biased tail positions `5..6` tilted `OnlineAcceptanceEstimator`'s shared slope and `RequestCalibration`'s expected-draft sum (`+17` extra decode steps across three rounds). With `MAX_LONG_REQUESTS = 2`, trained-block `slope_steps = 5`, and scheduled-column calibration masking (`r10j`/`r10k`), post-`decode` `concurrency/4` recovers `+2.6 tok/s` to `209.78–209.83 tok/s` on sp1-4 (`210.02 tok/s` on sp5-8, matching `r10g`'s `210.36–211.83 tok/s` sp5-8 baseline and total profiled GPU kernel time `20,956.8 ms` vs `20,963.4 ms`), while lifting `C8` through `C64`.
 
 ### Smaller shapes and end-to-end LoRA training on `r10h`
 
