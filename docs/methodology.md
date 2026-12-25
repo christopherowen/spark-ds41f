@@ -125,6 +125,23 @@ Report TTFT, per-stream and aggregate TPS, total wall time, prompt/decode token
 counts, and variability across complete runs. Performance is not accepted at the
 expense of model quality or silent request rejection.
 
+`bin/spark bench --suite` also measures **energy per token**: each load step's mean
+cluster power over its measured window, divided by the token rate of that window.
+It prints joules per 1,000 output tokens (per 1,000 prompt tokens for prefill) and
+records them in `conditions.json` under `energy`, with the watts, the 95% interval,
+the samples and each node's share. A load step's figure includes reading its prompts.
+
+- **Scope.** `system` is the whole Spark, read each second. It needs the
+  [dgx-spark-power-control](https://github.com/christopherowen/dgx-spark-power-control)
+  driver on every node. Without it the scope is `gpu`: nvidia-smi's GPU power, from
+  the 15-second temperature query every bench already makes. That leaves out the CPU,
+  memory, network and power supply, so never quote it as what a Spark draws. Two runs
+  are compared only in the same scope and on the same number of nodes.
+- **Too short to measure.** A step with fewer than five samples on any node gives no
+  figure. With GPU power that rules out short prefills.
+- **No verdict yet.** The change against a reference is shown but never fails a run:
+  its boot-to-boot floor has not been measured.
+
 Report the stall beside a long prefill (the decode step other streams wait while a
 long prompt prefills) in seconds first: the median and worst step, with the
 plain-decode step it is compared to. A multiple of the plain step goes in brackets

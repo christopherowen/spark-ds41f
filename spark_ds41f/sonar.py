@@ -30,6 +30,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -41,6 +42,8 @@ OVERRIDE_ENV = "SPARK_DS41F_SONAR"
 CACHE = ROOT / ".work" / "sonar"
 BOOT_DIR = ROOT / "scripts" / "_sonar_boot"
 SONAR_EXT_ENV = "SPARK_DS41F_SONAR_EXT"
+# The file a suite child notes its measured windows in (note_window), for energy per token.
+WINDOWS_ENV = "SPARK_BENCH_WINDOWS"
 # Deployment suites (their digests are the recorded references' own); a name that is not
 # one of them is a Sonar built-in suite or a JSON file.
 SUITES = ROOT / "config" / "suites"
@@ -290,6 +293,32 @@ def _patch_matrix(matrix) -> None:
     matrix._spark_ds41f_ext_applied = True
 
 
+def note_window(step: str | None, start: float, end: float, **fields) -> None:
+    """Append a measured window to the file ``WINDOWS_ENV`` names, its ``time.monotonic``
+    bounds as wall-clock time so the parent can match its power samples to them."""
+    path = os.environ.get(WINDOWS_ENV)
+    if not path or step is None:
+        return
+    offset = time.time() - time.monotonic()
+    with open(path, "a", encoding="utf-8") as stream:
+        stream.write(json.dumps({"step": step, "start": start + offset, "end": end + offset, **fields}) + "\n")
+
+
+def _patch_load(load_mod, suite_mod) -> None:
+    if getattr(load_mod, "_spark_ds41f_ext_applied", False):
+        return
+    orig_run = load_mod.run
+
+    def _patched_load_run(*args, **kwargs) -> dict:
+        raw = orig_run(*args, **kwargs)
+        if raw["window"]:
+            note_window(getattr(suite_mod, "current_step", None), *raw["window"])
+        return raw
+
+    load_mod.run = _patched_load_run
+    load_mod._spark_ds41f_ext_applied = True
+
+
 def _patch_suite_and_prefill(suite_mod, prefill_mod) -> None:
     if not getattr(suite_mod, "_spark_ds41f_ext_applied", False):
         def cool_if_configured(phase: str, log=print) -> None:
@@ -349,6 +378,7 @@ def _patch_suite_and_prefill(suite_mod, prefill_mod) -> None:
                 if step_idx > 0 and step["command"] != "prefill":
                     suite_mod.cool_if_configured(f"step:{step['id']}", log=log)
                 output = str(out / suite_mod.output_name(step))
+                suite_mod.current_step = step["id"]
                 began = os.times().elapsed
                 log(f"sonar suite {suite['name']}: step {step['id']} ({step['command']})")
                 try:
@@ -407,6 +437,9 @@ def _patch_suite_and_prefill(suite_mod, prefill_mod) -> None:
                     sample = {"size": size, "repeat": repeat, "prompt_tokens": tokens, "ttft_s": ttft,
                               "tps": tokens / ttft if tokens and ttft else None, "error": record["error"]}
                     samples.append(sample)
+                    if sample["tps"]:
+                        note_window(getattr(suite_mod, "current_step", None), record["sent"], record["first"],
+                                    size=size, prompt_tokens=tokens)
                     log(f"sonar: prefill {size} repeat {repeat + 1}/{repeats}: "
                         + (f"{sample['tps']:.0f} tok/s" if sample["tps"] else f"failed ({record['error']})"))
             return samples
@@ -777,6 +810,7 @@ def apply_deployment_extensions(*, include_main: bool = True) -> None:
     importlib.import_module("sonar").add_schema_aliases(RECORDED_SCHEMAS)
     _patch_matrix(importlib.import_module("sonar.matrix"))
     _patch_suite_and_prefill(importlib.import_module("sonar.suite"), importlib.import_module("sonar.prefill"))
+    _patch_load(importlib.import_module("sonar.load"), importlib.import_module("sonar.suite"))
     _patch_engine(importlib.import_module("sonar.engine"))
     if include_main:
         patch_main_namespace(importlib.import_module("sonar.__main__").__dict__)

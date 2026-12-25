@@ -238,13 +238,17 @@ class ReferenceShapeTest(unittest.TestCase):
             def __init__(self, *args): calls.append("watch")
             def wait_ready(self): calls.append("ready")
             def thermal_summary(self): return {"dgx1": {"thermal_slowdown_ms": 0}}
+            def power_samples(self): return {"dgx1": {"gpu": [(100.0 + 15 * i, 80.0) for i in range(20)]}}
             def close(self): return {"dgx1": {"min_available_gib": 20.0}}
 
         class Child:
             def __init__(self, argv, cwd, env):
                 metadata = json.loads(Path(argv[argv.index("--metadata") + 1]).read_text())
                 out.mkdir(parents=True, exist_ok=True)
-                (out / "suite.json").write_text(json.dumps({"metadata": metadata}))
+                (out / "suite.json").write_text(json.dumps({"metadata": metadata, "steps": [
+                    {"id": "c16", "command": "run", "output": "c16.json", "exit": 0}]}))
+                (out / "c16.json").write_text(json.dumps({"summary": {"output_tps": {"mean": 40.0, "ci95_pct": 1.0}}}))
+                Path(env[spark.sonar.WINDOWS_ENV]).write_text(json.dumps({"step": "c16", "start": 90, "end": 390}) + "\n")
                 # Sonar runs the deployment's own suite file, from the pinned checkout.
                 self.test.assertEqual(argv[1:4], ["-m", "sonar", "suite"])
                 self.test.assertEqual(argv[argv.index("--suite") + 1], str(ROOT / "config/suites/release.json"))
@@ -276,6 +280,9 @@ class ReferenceShapeTest(unittest.TestCase):
                                  "oneshot-ring4")
                 conditions = json.loads((out / "conditions.json").read_text())
                 self.assertEqual((conditions["halted"], conditions["memory"]["dgx1"]["min_available_gib"]), (None, 20.0))
+                # 80 W at 40 tok/s is 2 J a token.
+                self.assertEqual((conditions["energy"]["c16"]["scope"], conditions["energy"]["c16"]["joules_per_1k_tokens"]),
+                                 ("gpu", 2000.0))
 
     def run_watched(self, watch, on_interrupt=signal.SIG_DFL) -> tuple[int, str, list, dict]:
         """A suite run under ``watch``, its child a sleep that only a signal ends in time."""
@@ -311,6 +318,7 @@ class ReferenceShapeTest(unittest.TestCase):
             def wait_ready(self): pass
             def check(self): pass
             def thermal_summary(self): return {}
+            def power_samples(self): return {}
             def close(self): return {}
 
         class Breached(Watch):

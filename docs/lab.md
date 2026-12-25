@@ -195,7 +195,7 @@ before the first boot. `run --dry-run` prints the problems.
   `results/private/suites/<run>/<label>`. That brings every bench's conditions: the nodes
   cooled, the fan performance curve running, the memory floor and temperature ceilings
   watched (a breach stops the run), and the arm's identity in the run's `suite.json`
-  (`conditions.json` beside it records cooling, fan curve, thermal and memory). A failed
+  (`conditions.json` beside it records cooling, fan curve, thermal, memory and energy per token). A failed
   step lets the remaining arms run; a refused bench (exit 2: a cluster that differs from
   its arm, no fan curve) ends the job. A suite with an engine grid step needs an arm with
   `VLLM_SERVER_DEV_MODE=1`, which the pre-boot check enforces. Arms after
