@@ -1,0 +1,16 @@
+The recordings that replay.py read for runs/misses.txt. They are private and stay with the author of this experiment.
+Model: DeepSeek-V4.1-Flash-1214. `experts`: [step, layer, 48 bytes, one bit per expert]. `routes`: [layer, position, 6].
+Recorder: test builds of ds41-fast. Which revision made which file was not written down.
+
+file            steps  counted  SHA-256
+prose.npz          993     388  f7b5df4d8f2d468be94f2839a741fa026b33d0ecf70dbada36e956e3a069efb5
+benchmark.npz      993     893  6bdb28a94a791b0a3960511156de8075461e99210b80a3716ecfd46e80794833
+chat-1.npz         877     790  df975b3b842290ba567d507bb637b76dbb45f1c2156a3b98251c1f17c70bea1f
+chat-2.npz         878     791  018e9f89e342f37d49c2648b530df18dece68acc780c2933696e347efb825af1
+chats-1.npz       1800    1620  740cf4a70a95bcaf0049f9cff5bee445c0e4f3235c9a27c09e7f5b77ad00384b
+chats-2.npz       1800    1620  06d5cd423b644cdc248394ce975290a870df95da18021dc195c06848e77c2ab5
+rows-prose.npz   32768       -  174e736d7a5478ee978943e0e766a6790590adbf2bfdddc070d89d81ec8a16ad
+rows-code.npz    32768       -  5f85f1fb8eadb26dc9b0823e4e7469b0d083a6dce97add927a7f8cf7fd23f04c
+rows-chat.npz    32768       -  13a4e1ccc08b01d73658804dddda7de9ec73852812a49d277b21c6cb92cc686c
+
+prose and benchmark are one recording with other steps counted. The rows files hold positions of a text, not steps, for layers 0 to 19.

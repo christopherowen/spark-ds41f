@@ -384,8 +384,8 @@ class ExpertOffloadConfig:
     offload_dspark: bool = False
     dspark_slots: int = 48
     slot_memory: str = "pinned"
-    # Evict with the counts of which experts run together. A setting while it is tested.
-    pair_eviction: bool = True
+    # Evict with the counts of which experts run together. Off until it is tested with the engine.
+    pair_eviction: bool = False
 
     @property
     def enabled(self) -> bool:
@@ -404,7 +404,7 @@ def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
         offload_dspark=_parse_bool(cfg.get("offload_dspark"), False),
         dspark_slots=max(8, raw_dspark_slots) if raw_dspark_slots > 0 else 48,
         slot_memory=str(cfg.get("slot_memory", "pinned")),
-        pair_eviction=_parse_bool(cfg.get("pair_eviction"), True),
+        pair_eviction=_parse_bool(cfg.get("pair_eviction"), False),
     )
 
 
