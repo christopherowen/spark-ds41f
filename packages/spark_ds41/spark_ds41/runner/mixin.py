@@ -162,7 +162,7 @@ class SparkModelRunnerMixin:
             @torch.inference_mode()
             def _wrapped_profile_adaptive_verification(self) -> None:
                 if getattr(self, "adaptive_verification", None) is not None:
-                    self._bind_dynamic_draft_depth_provider()
+                    self._bind_adaptive_verification()
                 return orig_profile_av(self)
 
             _wrapped_profile_adaptive_verification._spark_wrapped = True  # type: ignore[attr-defined]
@@ -1579,7 +1579,7 @@ class SparkModelRunnerMixin:
             return super().capture_model(profile_only=profile_only)
         return self._capture_speculator_only(profile_only=profile_only)
 
-    def _bind_dynamic_draft_depth_provider(self) -> None:
+    def _bind_adaptive_verification(self) -> None:
         av = getattr(self, "adaptive_verification", None)
         spec = getattr(self, "speculator", None)
         if av is None:
@@ -1587,14 +1587,6 @@ class SparkModelRunnerMixin:
         ms = getattr(self, "model_state", None)
         if ms is not None and getattr(ms, "_lite_req_ids", None) is not None:
             av._lite_req_ids = ms._lite_req_ids
-        if (
-            spec is not None
-            and getattr(av, "_draft_depth_provider", None) is None
-        ):
-            supports = getattr(spec, "_supports_dynamic_draft_depth", None)
-            provider = getattr(spec, "get_slot_draft_depths", None)
-            if callable(supports) and supports() and callable(provider):
-                av._draft_depth_provider = provider
         if spec is not None and hasattr(spec, "confidence_correction"):
             spec.confidence_correction = av.correct_confidences
         cg_mgr = getattr(self, "cudagraph_manager", None)
@@ -1637,7 +1629,7 @@ class SparkModelRunnerMixin:
     def profile_adaptive_verification(self) -> None:
         if self.adaptive_verification is None:
             return
-        self._bind_dynamic_draft_depth_provider()
+        self._bind_adaptive_verification()
         if hasattr(self.adaptive_verification, "warm_tail_shapes"):
             assert self.cudagraph_manager is not None
             self.adaptive_verification.warm_tail_shapes(
@@ -4406,7 +4398,7 @@ class SparkModelRunnerMixin:
         orig_sample_tokens: Callable[[Any, GrammarOutput | None], Any],
         grammar_output: GrammarOutput | None,
     ):
-        self._bind_dynamic_draft_depth_provider()
+        self._bind_adaptive_verification()
         state = getattr(self, "execute_model_state", None)
         started_context = False
         if (

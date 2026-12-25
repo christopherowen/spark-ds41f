@@ -19,6 +19,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 MIXIN_PATH = ROOT / "packages" / "spark_ds41" / "spark_ds41" / "scheduler" / "mixin.py"
+DRAFT_DEPTH_PATH = MIXIN_PATH.with_name("draft_depth.py")
 PATCH_PATH = (
     ROOT
     / "experiments"
@@ -65,6 +66,20 @@ def _load_mixin_module() -> Any:
         _ensure_stub("vllm")
         _ensure_stub("vllm.v1")
         _ensure_stub("vllm.v1.request", {"RequestStatus": RequestStatus})
+
+    try:
+        import spark_ds41.scheduler.draft_depth  # noqa: F401
+    except ImportError:
+        # The mixin's one import from its own package, itself plain Python.
+        _ensure_stub("spark_ds41")
+        _ensure_stub("spark_ds41.scheduler")
+        name = "spark_ds41.scheduler.draft_depth"
+        depth_spec = importlib.util.spec_from_file_location(name, DRAFT_DEPTH_PATH)
+        assert depth_spec is not None and depth_spec.loader is not None
+        depth = importlib.util.module_from_spec(depth_spec)
+        created[name] = None
+        sys.modules[name] = depth
+        depth_spec.loader.exec_module(depth)
 
     spec = importlib.util.spec_from_file_location("_spark_mixin_under_test", MIXIN_PATH)
     assert spec is not None and spec.loader is not None
