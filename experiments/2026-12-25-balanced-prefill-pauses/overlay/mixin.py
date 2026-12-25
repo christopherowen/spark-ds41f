@@ -297,30 +297,11 @@ class SparkSchedulerMixin:
             return is_encoder_only, ()
         stride = self._spark_prefill_pause_stride(request)
         if stride > 1:
-            # Pieces of even size across [0, *chosen, final_end], and never fewer than one pause.
-            keep = max(1, len(boundaries) // stride)
-            if keep < len(boundaries):
-                if len(boundaries) <= 16:
-
-                    def _span_cost(
-                        chosen: tuple[int, ...],
-                    ) -> tuple[int, int, tuple[int, ...]]:
-                        pts = (0, *chosen, final_end)
-                        spans = [pts[i + 1] - pts[i] for i in range(len(pts) - 1)]
-                        return (
-                            max(spans),
-                            sum(s * s for s in spans),
-                            tuple(-x for x in chosen),
-                        )
-
-                    boundaries = list(
-                        min(itertools.combinations(boundaries, keep), key=_span_cost)
-                    )
-                else:
-                    boundaries = (
-                        boundaries[stride - 1 :: stride]
-                        or boundaries[len(boundaries) // 2 :][:1]
-                    )
+            # Pieces of even size, and never fewer than one pause.
+            boundaries = (
+                boundaries[stride - 1 :: stride]
+                or boundaries[len(boundaries) // 2 :][:1]
+            )
         points = [0, *boundaries, final_end]
         segments = tuple(
             (points[i], points[i + 1]) for i in range(len(points) - 1)
@@ -375,9 +356,11 @@ class SparkSchedulerMixin:
             backlog += max(
                 0, other.num_tokens - self._spark_waiting_computed_tokens(other)
             )
-            if backlog > 2 * limit:
-                return 4
-        return 2 if backlog > limit else 1
+            if backlog > limit:
+                # Cap backlog thinning at stride=2 ([5, 11, 17]): 4 equal-cost
+                # ~25% compute quarters across the 21 full-prompt CED encoder layers.
+                return 2
+        return 1
 
     def _spark_waiting_computed_tokens(self, req: Request) -> int:
         """The prompt tokens a waiting request will not prefill: those it has
