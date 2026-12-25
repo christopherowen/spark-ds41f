@@ -29,6 +29,7 @@ step returns that row in place of running the model.
 from __future__ import annotations
 
 from collections import OrderedDict
+from collections.abc import Iterable
 from dataclasses import dataclass
 from itertools import zip_longest
 from typing import Any
@@ -298,6 +299,61 @@ class SavedEnds:
     def _on_reuse(self, block: Any) -> None:
         for saved in tuple(self._by_block.get(block.block_id, ())):
             self.forget(saved)
+
+    def forget_request_blocks(
+        self, request: Any, evicted_block_ids: Iterable[int] = ()
+    ) -> None:
+        """Forget every saved end that ``request`` owned, touched, or shares a
+        prefix with, and drop any prompt-row slot staged for ``request``."""
+        request_id = request.request_id
+        self._past_prompt.discard(request_id)
+        self._whole.pop(request_id, None)
+        self._release_slot(request_id)
+
+        doomed: dict[int, SavedEnd] = {
+            id(saved): saved
+            for saved in self._ends.values()
+            if saved.owner == request_id
+        }
+        for block_id in evicted_block_ids:
+            for saved in self._by_block.get(block_id, ()):
+                doomed[id(saved)] = saved
+
+        max_blocks = getattr(request, "num_tokens", 0) // self.unit
+        for blocks in range(max_blocks, 0, -1):
+            key = self._key(request, blocks)
+            if key is None:
+                continue
+            for saved in self._by_key.get((blocks, key), ()):
+                doomed[id(saved)] = saved
+
+        zero_key = self._key(request, 0)
+        zero_ends = self._by_key.get((0, zero_key))
+        if zero_ends:
+            all_tokens = getattr(request, "all_token_ids", ())
+            req_images = _images(request, 0)
+            tokens: list[int] = []
+            for saved in zero_ends:
+                if len(tokens) < len(saved.tokens):
+                    tokens = list(all_tokens[: len(saved.tokens)])
+                shared = min(
+                    _common_prefix(tokens, saved.tokens),
+                    _first_other_image(req_images, saved.images),
+                )
+                if shared >= max(saved.low, 1):
+                    doomed[id(saved)] = saved
+
+        if not doomed:
+            return
+        for saved in doomed.values():
+            self.forget(saved)
+        if self._whole:
+            for other_id in [
+                other_id
+                for other_id, (saved, _) in self._whole.items()
+                if id(saved) in doomed
+            ]:
+                self._whole.pop(other_id, None)
 
     # -- finding --------------------------------------------------------------
 

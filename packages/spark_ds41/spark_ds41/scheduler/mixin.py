@@ -1707,6 +1707,60 @@ class SparkSchedulerMixin:
         request.sink_provisional_logprobs = None
         request.sink_draft_zero = False
 
+    def _evict_corrupted_request_caches(self, request: Request) -> None:
+        """Evict every prefix-cached GPU block, saved prompt end, and NVMe
+        offload slab associated with a numerically faulted request so retries
+        recompute from scratch instead of reusing corrupted KV state."""
+        evicted_block_ids: set[int] = set()
+        kv_mgr = getattr(self, "kv_cache_manager", None)
+        coord = getattr(kv_mgr, "coordinator", None)
+        if coord is not None:
+            from vllm.v1.core.kv_cache_utils import make_block_hash_with_group_id
+
+            req_hashes = tuple(getattr(request, "block_hashes", ()) or ())
+            for gid, single_mgr in enumerate(
+                getattr(coord, "single_type_managers", ()) or ()
+            ):
+                pool = getattr(single_mgr, "block_pool", None)
+                sealed = getattr(single_mgr, "_sealed", None)
+                retained = getattr(single_mgr, "_req_retained_blocks", None)
+                if isinstance(retained, dict):
+                    retained.pop(request.request_id, None)
+                req_blocks = (getattr(single_mgr, "req_to_blocks", None) or {}).get(
+                    request.request_id, ()
+                )
+                for blk in req_blocks:
+                    if getattr(blk, "is_null", True):
+                        continue
+                    evicted_block_ids.add(blk.block_id)
+                    if pool is not None:
+                        pool._maybe_evict_cached_block(blk)
+                    if isinstance(sealed, dict):
+                        sealed.pop(blk.block_id, None)
+                cache_map = getattr(pool, "cached_block_hash_to_block", None)
+                if pool is not None and req_hashes and cache_map is not None:
+                    for bhash in req_hashes:
+                        hkey = make_block_hash_with_group_id(bhash, gid)
+                        while (blk := cache_map.get_one_block(hkey)) is not None:
+                            evicted_block_ids.add(blk.block_id)
+                            if not pool._maybe_evict_cached_block(blk):
+                                break
+                            if isinstance(sealed, dict):
+                                sealed.pop(blk.block_id, None)
+
+        saved_ends = getattr(self, "_saved_ends", None)
+        if saved_ends is not None:
+            saved_ends.forget_request_blocks(request, evicted_block_ids)
+
+        connector = getattr(self, "connector", None)
+        # Evict any offloaded or in-flight NVMe slabs for this request's prefix.
+        if connector is not None:
+            from spark_ds41.kv_offload.connector import (
+                evict_request_from_offload_connector,
+            )
+
+            evict_request_from_offload_connector(connector, request)
+
     def _quarantine_corrupted_sink_outputs(
         self,
         scheduler_output: "SchedulerOutput",
@@ -1714,8 +1768,9 @@ class SparkSchedulerMixin:
     ) -> None:
         """Isolate any request whose active step rows reported
         ``SinkOutcome.CORRUPTED`` (NaN/Inf hidden states or runaway residual
-        overflow) so its tokens and KV blocks are never committed and only the
-        corrupted request terminates with ``FINISHED_ERROR``."""
+        overflow) so its tokens and KV blocks are never committed, its cached
+        prefix blocks and NVMe slabs are dropped, and only the corrupted
+        request terminates with ``FINISHED_ERROR``."""
         sink_events = getattr(model_runner_output, "sink_events", None)
         if not sink_events:
             return
@@ -1776,6 +1831,7 @@ class SparkSchedulerMixin:
             request.sink_prompt_logprobs = None
             request.sink_prompt_token_id_logprobs = None
             self._drop_sink_provisional(request)
+            self._evict_corrupted_request_caches(request)
             # Generate correlation data only for a live fault. Never embed a
             # caller-supplied request ID, a prompt or a token in the response.
             incident = uuid4().hex[:16]

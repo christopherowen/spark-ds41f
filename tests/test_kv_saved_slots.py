@@ -237,6 +237,69 @@ class RestartTest(unittest.TestCase):
         self.assertEqual({engine.restore(name, [name]) for name in TALK}, {"miss"})
         self.assertEqual(engine.restore("d", ["after"]), "right")
 
+    def test_a_faulted_request_drops_stored_and_in_flight_blocks_across_a_restart(self) -> None:
+        engine = Engine(self.folder)
+        self.assertTrue(engine.save("keep", ["keep0", "keep1"]))
+        self.assertTrue(engine.save("donor", TALK[:4]))
+
+        # Start storing two extension blocks for a request sharing TALK[:4],
+        # then simulate a numerical fault before the workers report completion.
+        bad_ctx = _TestReqContext("bad", 8192, 8192)
+        ext_keys = [key(name) for name in TALK[4:]]
+        plan = engine.manager.prepare_store(
+            [key(name) for name in TALK], bad_ctx, trigger=StoreTrigger.ON_COMPUTE
+        )
+        self.assertEqual(list(plan.keys_to_store), ext_keys)
+
+        removed = engine.manager.invalidate_request_keys(
+            [key(name) for name in TALK], req_id="bad"
+        )
+        self.assertEqual(removed, len(TALK))
+
+        # Every ready and in-flight key of TALK misses immediately, while the
+        # unrelated conversation stays intact.
+        probe_ctx = _TestReqContext("probe", 8192, 8192)
+        for name in TALK:
+            self.assertEqual(engine.manager.lookup(key(name), probe_ctx), LookupResult.MISS)
+        self.assertEqual(engine.restore("check-keep-1", ["keep0", "keep1"]), "right")
+
+        # Any trailing finish-step store offer for the faulted request is suppressed.
+        after_fault = engine.manager.prepare_store(
+            [key(name) for name in TALK], bad_ctx, trigger=StoreTrigger.ON_COMPUTE
+        )
+        self.assertEqual(after_fault.keys_to_store, [])
+        self.assertEqual(after_fault.keys_to_retry, [])
+
+        # When the workers complete the in-flight DMA, poisoned slots are unlinked
+        # rather than published or saved to kv_slots.bin.
+        ok = engine._transfer([5, 6], plan.store_spec, True)
+        self.assertTrue(ok)
+        step_res = engine.manager.on_step_end(
+            StepEndContext(
+                transfers=(
+                    CompletedTransfer(
+                        keys=tuple(plan.keys_to_store),
+                        req_context=bad_ctx,
+                        trigger=StoreTrigger.ON_COMPUTE,
+                        success=True,
+                    ),
+                )
+            )
+        )
+        self.assertFalse(any(not ev.removed for ev in step_res.events))
+        engine.manager.on_request_finished(bad_ctx)
+
+        for name in TALK:
+            self.assertEqual(engine.manager.lookup(key(name), probe_ctx), LookupResult.MISS)
+        engine.stop()
+
+        restarted = self.boot()
+        self.assertEqual(restarted.restore("retry-prefix", TALK[:4]), "miss")
+        self.assertEqual(restarted.restore("retry-full", TALK), "miss")
+        self.assertEqual(restarted.restore("check-keep-2", ["keep0", "keep1"]), "right")
+        self.assertTrue(restarted.save("recomputed", TALK))
+        self.assertEqual(restarted.restore("after-recompute", TALK), "right")
+
     def test_a_block_damaged_while_down_is_recomputed_and_forgotten(self) -> None:
         self.first_boot()
         flip(os.path.join(self.folder, "kv_ring_r2.bin"), 3 * SLAB + 77)

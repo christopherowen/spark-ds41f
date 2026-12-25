@@ -130,6 +130,10 @@ class SparkNVMeKVConnector(OffloadingConnector):
             self.connector_worker.prepare_store_kv(unsaved)
         super().clear_connector_metadata()
 
+    def evict_corrupted_request(self, request: Any) -> int:
+        """Evict every offloaded or in-flight NVMe slab for ``request``."""
+        return evict_request_from_offload_connector(self, request)
+
     @classmethod
     def get_required_kvcache_layout(cls, vllm_config: VllmConfig) -> str | None:
         """Preserve DeepSeek-V4.1's packed block-outermost (BLHNC) layout."""
@@ -142,3 +146,64 @@ class SparkNVMeKVConnector(OffloadingConnector):
         so FULL CUDA graphs stay intact with zero decode-step overhead."""
         del extra_config
         return False
+
+
+def evict_request_from_offload_connector(connector: Any, request: Any) -> int:
+    """Drop every offloaded or in-flight KV slab belonging to a faulted request."""
+    if connector is None:
+        return 0
+    sub_connectors = getattr(connector, "_connectors", None)
+    if sub_connectors:
+        return sum(
+            evict_request_from_offload_connector(sub, request)
+            for sub in sub_connectors
+        )
+    sched = getattr(connector, "connector_scheduler", None)
+    if (
+        sched is None
+        and hasattr(connector, "manager")
+        and hasattr(connector, "_req_status")
+    ):
+        sched = connector
+    if sched is None:
+        return 0
+    mgr = getattr(sched, "manager", None)
+    invalidate = getattr(mgr, "invalidate_request_keys", None)
+    req_id = request.request_id
+    req_status = (getattr(sched, "_req_status", None) or {}).get(req_id)
+    if req_status is not None:
+        req_status.max_offload_tokens = 0
+        req_status.load_failed = True
+    if not callable(invalidate):
+        return 0
+
+    from vllm.v1.kv_offload.base import make_offload_key
+
+    keys: list[Any] = []
+    cfg = getattr(sched, "config", None)
+    group_configs = getattr(cfg, "kv_group_configs", None) or ()
+    block_hashes = tuple(getattr(request, "block_hashes", ()) or ())
+    if block_hashes and group_configs:
+        for group_cfg in group_configs:
+            gid = group_cfg.group_idx
+            for bhash in block_hashes:
+                keys.append(make_offload_key(bhash, gid))
+    if req_status is not None:
+        for group_state in getattr(req_status, "group_states", ()) or ():
+            keys.extend(getattr(group_state, "offload_keys", ()) or ())
+        keys.extend(getattr(req_status, "load_sources", ()) or ())
+        job_statuses = getattr(sched, "_job_statuses", None) or {}
+        for job_id in getattr(req_status, "transfer_jobs", ()) or ():
+            job = job_statuses.get(job_id)
+            if job is not None:
+                keys.extend(getattr(job, "keys", ()) or ())
+
+    lock_cm = getattr(sched, "_manager_locked", None)
+    if callable(lock_cm):
+        with lock_cm():
+            return int(invalidate(keys, req_id=req_id))
+    mgr_lock = getattr(mgr, "lock", None)
+    if mgr_lock is not None:
+        with mgr_lock:
+            return int(invalidate(keys, req_id=req_id))
+    return int(invalidate(keys, req_id=req_id))

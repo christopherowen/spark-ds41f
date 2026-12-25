@@ -925,6 +925,189 @@ def test_corrupt_prefill_drops_only_its_prompt_scores(async_scheduling, kind):
 
 
 @pytest.mark.parametrize("async_scheduling", [False, True])
+@pytest.mark.parametrize("fault_on_decode", [False, True])
+def test_corrupt_request_evicts_cached_prompt_blocks_and_nvme_slabs(
+    async_scheduling: bool,
+    fault_on_decode: bool,
+    tmp_path: Path,
+):
+    """A numerical fault must drop the request's cached prompt blocks from the
+    GPU prefix cache and from the NVMe conversation store (including saved slot
+    records across restarts) without disturbing unrelated cached prefixes."""
+    from types import SimpleNamespace
+
+    from spark_ds41.kv_offload.manager import SparkNVMeOffloadingManager
+    from spark_ds41.kv_offload.saved_slots import FILE_NAME, SavedSlots, identity_digest
+    from vllm.v1.kv_offload.base import (
+        CompletedTransfer,
+        LookupResult,
+        ReqContext,
+        StepEndContext,
+        StoreTrigger,
+        make_offload_key,
+    )
+
+    scheduler = _scheduler(async_scheduling, 2)
+    saved_path = str(tmp_path / FILE_NAME)
+    nvme_mgr = SparkNVMeOffloadingManager(
+        num_slots=32,
+        slab_bytes=4096,
+        boot_epoch=1234,
+        min_offload_tokens=0,
+        saved=SavedSlots(
+            saved_path,
+            num_slots=32,
+            slab_bytes=4096,
+            identity=identity_digest("sink-corrupt-test", ()),
+        ),
+    )
+
+    bad = _make_request("a", prompt_len=48, max_tokens=8)
+    peer = _make_request("b", prompt_len=48, max_tokens=4)
+    assert len(bad.block_hashes) == 3 and len(peer.block_hashes) == 3
+
+    bad_nvme_ctx = SimpleNamespace(req_id="a", num_prompt_tokens=48, num_tokens=48)
+    peer_nvme_ctx = SimpleNamespace(req_id="b", num_prompt_tokens=48, num_tokens=48)
+    bad_keys = [make_offload_key(h, 0) for h in bad.block_hashes]
+    peer_keys = [make_offload_key(h, 0) for h in peer.block_hashes]
+
+    peer_store = nvme_mgr.prepare_store(
+        peer_keys, peer_nvme_ctx, trigger=StoreTrigger.ON_COMPUTE
+    )
+    nvme_mgr.on_step_end(
+        StepEndContext(
+            transfers=(
+                CompletedTransfer(
+                    keys=tuple(peer_store.keys_to_store),
+                    req_context=peer_nvme_ctx,
+                    trigger=StoreTrigger.ON_COMPUTE,
+                    success=True,
+                ),
+            )
+        )
+    )
+    # First two chunks of "a" already stored on NVMe, third chunk still in flight.
+    ready_store = nvme_mgr.prepare_store(
+        bad_keys[:2], bad_nvme_ctx, trigger=StoreTrigger.ON_COMPUTE
+    )
+    nvme_mgr.on_step_end(
+        StepEndContext(
+            transfers=(
+                CompletedTransfer(
+                    keys=tuple(ready_store.keys_to_store),
+                    req_context=bad_nvme_ctx,
+                    trigger=StoreTrigger.ON_COMPUTE,
+                    success=True,
+                ),
+            )
+        )
+    )
+    inflight_store = nvme_mgr.prepare_store(
+        bad_keys[2:], bad_nvme_ctx, trigger=StoreTrigger.ON_COMPUTE
+    )
+    assert list(inflight_store.keys_to_store) == bad_keys[2:]
+
+    req_state = SimpleNamespace(
+        max_offload_tokens=None,
+        load_failed=False,
+        group_states=(SimpleNamespace(offload_keys=tuple(bad_keys)),),
+        load_sources={},
+        transfer_jobs={1},
+    )
+    scheduler.connector = SimpleNamespace(
+        connector_scheduler=SimpleNamespace(
+            manager=nvme_mgr,
+            config=SimpleNamespace(kv_group_configs=(SimpleNamespace(group_idx=0),)),
+            _req_status={"a": req_state},
+            _job_statuses={1: SimpleNamespace(keys=tuple(bad_keys[2:]))},
+        )
+    )
+
+    scheduler.add_request(bad)
+    scheduler.add_request(peer)
+    worker = ScriptedWorker(scheduler, {"a": SAY_HI, "b": SAY_HI}, 2)
+
+    so = scheduler.schedule()
+    # Prefix cache already registered full prompt blocks during schedule().
+    probe_before = _make_request("a-probe", prompt_len=48, max_tokens=4)
+    assert scheduler.kv_cache_manager.get_num_cached_tokens(probe_before) >= 32
+
+    out = worker.execute(so)
+    if fault_on_decode:
+        scheduler.update_from_output(so, out)
+        so = scheduler.schedule()
+        out = worker.execute(so)
+        out.sink_events = {
+            "a": SinkEvent(
+                SinkOutcome.CORRUPTED,
+                SinkRow.DRAFT_ZERO,
+                0,
+                -1,
+                value=float("inf"),
+                value_row=0,
+            )
+        }
+    else:
+        out.sink_events = {
+            "a": SinkEvent(
+                SinkOutcome.CORRUPTED,
+                SinkRow.PROMPT,
+                0,
+                -1,
+                value=float("nan"),
+                value_row=0,
+            )
+        }
+    scheduler.update_from_output(so, out)
+    assert bad.status == RequestStatus.FINISHED_ERROR
+    assert req_state.max_offload_tokens == 0 and req_state.load_failed is True
+
+    # Complete the in-flight worker store; the poisoned slab must never become ready.
+    nvme_mgr.on_step_end(
+        StepEndContext(
+            transfers=(
+                CompletedTransfer(
+                    keys=tuple(inflight_store.keys_to_store),
+                    req_context=bad_nvme_ctx,
+                    trigger=StoreTrigger.ON_COMPUTE,
+                    success=True,
+                ),
+            )
+        )
+    )
+    nvme_mgr.on_request_finished(bad_nvme_ctx)
+
+    # Same-prefix retry gets 0 cached GPU tokens and MISSes on NVMe, while peer hits both.
+    retry = _make_request("a-retry", prompt_len=48, max_tokens=4)
+    peer_retry = _make_request("b-retry", prompt_len=48, max_tokens=4)
+    assert scheduler.kv_cache_manager.get_num_cached_tokens(retry) == 0
+    assert scheduler.kv_cache_manager.get_computed_blocks(retry)[1] == 0
+    assert scheduler.kv_cache_manager.get_num_cached_tokens(peer_retry) >= 32
+    check_ctx = SimpleNamespace(req_id="check", num_prompt_tokens=48, num_tokens=48)
+    assert all(nvme_mgr.lookup(k, check_ctx) is LookupResult.MISS for k in bad_keys)
+    assert all(nvme_mgr.lookup(k, check_ctx) is LookupResult.HIT for k in peer_keys)
+
+    nvme_mgr.shutdown()
+    reloaded = SparkNVMeOffloadingManager(
+        num_slots=32,
+        slab_bytes=4096,
+        boot_epoch=5678,
+        min_offload_tokens=0,
+        saved=SavedSlots(
+            saved_path,
+            num_slots=32,
+            slab_bytes=4096,
+            identity=identity_digest("sink-corrupt-test", ()),
+        ),
+    )
+    try:
+        assert all(reloaded.lookup(k, check_ctx) is LookupResult.MISS for k in bad_keys)
+        assert all(reloaded.lookup(k, check_ctx) is LookupResult.HIT for k in peer_keys)
+    finally:
+        reloaded.shutdown()
+
+
+@pytest.mark.parametrize("async_scheduling", [False, True])
 @pytest.mark.parametrize("num_drafts", [None, 2])
 @pytest.mark.parametrize("max_num_batched_tokens", [8192, 16])
 def test_prompt_logprobs_go_out_with_the_held_first_token(
