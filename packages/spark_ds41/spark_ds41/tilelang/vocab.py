@@ -1069,6 +1069,142 @@ __device__ __forceinline__ void vllm_vocab_tile_argmax(
   }
 }
 
+__device__ __forceinline__ void vllm_vocab_top2_merge(
+    float& b1_v, int& b1_i, float& b2_v, int& b2_i,
+    float w1_v, int w1_i, float w2_v, int w2_i) {
+  if (w1_i < 2147483647 && w1_i != b1_i && w1_i != b2_i) {
+    if (vllm_vocab_first_argmax_keep(w1_v, w1_i, b1_v, b1_i)) {
+      const float old_v = b1_v;
+      const int old_i = b1_i;
+      b1_v = w1_v;
+      b1_i = w1_i;
+      if (w2_i < 2147483647 && w2_i != b1_i && w2_i != old_i &&
+          vllm_vocab_first_argmax_keep(w2_v, w2_i, old_v, old_i)) {
+        b2_v = w2_v;
+        b2_i = w2_i;
+      } else {
+        b2_v = old_v;
+        b2_i = old_i;
+      }
+    } else if (vllm_vocab_first_argmax_keep(w1_v, w1_i, b2_v, b2_i)) {
+      b2_v = w1_v;
+      b2_i = w1_i;
+    }
+  } else if (w2_i < 2147483647 && w2_i != b1_i && w2_i != b2_i &&
+             vllm_vocab_first_argmax_keep(w2_v, w2_i, b2_v, b2_i)) {
+    b2_v = w2_v;
+    b2_i = w2_i;
+  }
+}
+
+template <int BM, int BN, int THREADS>
+__device__ __forceinline__ void vllm_vocab_tile_top2(
+    const float* __restrict__ c_frag,
+    float* __restrict__ smem_v,
+    int* __restrict__ smem_i,
+    float* __restrict__ smem_v2,
+    int* __restrict__ smem_i2,
+    float* __restrict__ partial_vals,
+    int* __restrict__ partial_idxs,
+    int by, int bx, int M, int vocab, int num_tiles, int tx) {
+  constexpr int WARPS = THREADS >> 5;
+  constexpr int WARPS_M = (BM == 16) ? 1 : 2;
+  constexpr int WARPS_N = WARPS / WARPS_M;
+  constexpr int MMA_M = BM / (WARPS_M * 16);
+  constexpr int MMA_N = BN / (WARPS_N * 8);
+  const int warp_id = tx >> 5;
+  const int lane = tx & 31;
+  const int warp_m = (BM == 16) ? 0 : (warp_id & 1);
+  const int warp_n = (BM == 16) ? warp_id : (warp_id >> 1);
+  const int lane_row = lane >> 2;
+  const int lane_col = (lane & 3) * 2;
+  const int base_col = bx * BN + warp_n * (MMA_N * 8) + lane_col;
+
+  #pragma unroll
+  for (int m_tile = 0; m_tile < MMA_M; ++m_tile) {
+    #pragma unroll
+    for (int r_half = 0; r_half < 2; ++r_half) {
+      const int r = warp_m * (MMA_M * 16) + m_tile * 16 + r_half * 8 + lane_row;
+      float b1_v = -CUDART_INF_F;
+      int b1_i = 2147483647;
+      float b2_v = -CUDART_INF_F;
+      int b2_i = 2147483647;
+      #pragma unroll
+      for (int n_tile = 0; n_tile < MMA_N; ++n_tile) {
+        const int col0 = base_col + n_tile * 8;
+        const int idx0 = ((m_tile * MMA_N + n_tile) * 2 + r_half) * 2;
+        if (col0 < vocab) {
+          const float v0 = c_frag[idx0];
+          if (vllm_vocab_first_argmax_keep(v0, col0, b1_v, b1_i)) {
+            b2_v = b1_v; b2_i = b1_i; b1_v = v0; b1_i = col0;
+          } else if (vllm_vocab_first_argmax_keep(v0, col0, b2_v, b2_i)) {
+            b2_v = v0; b2_i = col0;
+          }
+        }
+        const int col1 = col0 + 1;
+        if (col1 < vocab) {
+          const float v1 = c_frag[idx0 + 1];
+          if (vllm_vocab_first_argmax_keep(v1, col1, b1_v, b1_i)) {
+            b2_v = b1_v; b2_i = b1_i; b1_v = v1; b1_i = col1;
+          } else if (vllm_vocab_first_argmax_keep(v1, col1, b2_v, b2_i)) {
+            b2_v = v1; b2_i = col1;
+          }
+        }
+      }
+      #pragma unroll
+      for (int offset = 2; offset > 0; offset >>= 1) {
+        const float o1_v = __shfl_xor_sync(0xffffffffu, b1_v, offset);
+        const int o1_i = __shfl_xor_sync(0xffffffffu, b1_i, offset);
+        const float o2_v = __shfl_xor_sync(0xffffffffu, b2_v, offset);
+        const int o2_i = __shfl_xor_sync(0xffffffffu, b2_i, offset);
+        vllm_vocab_top2_merge(b1_v, b1_i, b2_v, b2_i, o1_v, o1_i, o2_v, o2_i);
+      }
+      if (WARPS_N == 1) {
+        const int row = by * BM + r;
+        if ((lane & 3) == 0 && row < M) {
+          const int slot = row * (2 * num_tiles) + 2 * bx;
+          partial_vals[slot] = b1_v;
+          partial_idxs[slot] = b1_i;
+          partial_vals[slot + 1] = b2_v;
+          partial_idxs[slot + 1] = b2_i;
+        }
+      } else {
+        if ((lane & 3) == 0) {
+          const int s = r * WARPS_N + warp_n;
+          smem_v[s] = b1_v;
+          smem_i[s] = b1_i;
+          smem_v2[s] = b2_v;
+          smem_i2[s] = b2_i;
+        }
+      }
+    }
+  }
+  if (WARPS_N > 1) {
+    __syncthreads();
+    for (int r = tx; r < BM; r += THREADS) {
+      const int row = by * BM + r;
+      if (row < M) {
+        float b1_v = smem_v[r * WARPS_N];
+        int b1_i = smem_i[r * WARPS_N];
+        float b2_v = smem_v2[r * WARPS_N];
+        int b2_i = smem_i2[r * WARPS_N];
+        #pragma unroll
+        for (int wn = 1; wn < WARPS_N; ++wn) {
+          const int s = r * WARPS_N + wn;
+          vllm_vocab_top2_merge(
+              b1_v, b1_i, b2_v, b2_i,
+              smem_v[s], smem_i[s], smem_v2[s], smem_i2[s]);
+        }
+        const int slot = row * (2 * num_tiles) + 2 * bx;
+        partial_vals[slot] = b1_v;
+        partial_idxs[slot] = b1_i;
+        partial_vals[slot + 1] = b2_v;
+        partial_idxs[slot + 1] = b2_i;
+      }
+    }
+  }
+}
+
 __device__ __forceinline__ void vllm_vocab_partials_top2_reduce(
     const float* __restrict__ partial_vals,
     const int* __restrict__ partial_idxs,
@@ -1259,6 +1395,9 @@ __device__ __forceinline__ void vllm_vocab_tile_second_from_clocal(
 
 #define vllm_vocab_tile_argmax_clocal(BM, BN, THREADS, smem_v, smem_i, pvals, pidxs, by, bx, M, vocab, num_tiles, tx) \
   vllm_vocab_tile_argmax<BM, BN, THREADS>(C_local, smem_v, smem_i, pvals, pidxs, by, bx, M, vocab, num_tiles, tx)
+
+#define vllm_vocab_tile_top2_clocal(BM, BN, THREADS, smem_v, smem_i, smem_v2, smem_i2, pvals, pidxs, by, bx, M, vocab, num_tiles, tx) \
+  vllm_vocab_tile_top2<BM, BN, THREADS>(C_local, smem_v, smem_i, smem_v2, smem_i2, pvals, pidxs, by, bx, M, vocab, num_tiles, tx)
 
 template <int THREADS, int PAIR_WIDTH>
 __device__ __forceinline__ void vllm_vocab_finish_argmax(
@@ -7494,12 +7633,14 @@ def drafter_mxfp8_markov_partials_kernel(
     block_K: int = 128,
     threads: int = 128,
     tiles_per_cta: int = 4,
+    top2_per_tile: bool = True,
 ):
     """Fused in-CTA BF16->MXFP8 cast + MXFP8 Markov W2 GEMM + approx-base add +
-    optional coupled keyed Gumbel-Max noise + register tile-argmax partials."""
+    optional coupled keyed Gumbel-Max noise + register tile top-1/top-2 partials."""
     assert K == 256 and block_K == 128 and N_pad % block_N == 0
     sf_words = K // 128
     num_tiles = N_pad // block_N
+    partial_slots = (2 * num_tiles) if top2_per_tile else num_tiles
     tpc = min(tiles_per_cta, num_tiles)
     grid_x = (num_tiles + tpc - 1) // tpc
     warps_n = (threads // 32) // (1 if block_M == 16 else 2)
@@ -7516,8 +7657,8 @@ def drafter_mxfp8_markov_partials_kernel(
         B: T.Tensor((N_pad, K), T.float8_e4m3fn),
         SFB: T.Tensor((num_tiles, sf_words, block_N), T.uint32),
         Base: T.StridedTensor((M, N_base), (base_stride, 1), T.bfloat16),
-        partial_vals: T.Tensor((M, num_tiles), T.float32),
-        partial_idxs: T.Tensor((M, num_tiles), T.int32),
+        partial_vals: T.Tensor((M, partial_slots), T.float32),
+        partial_idxs: T.Tensor((M, partial_slots), T.int32),
         idx_map: T.StridedTensor((M,), (idx_stride,), T.int32),
         sample_pos: T.StridedTensor((M,), (pos_stride,), T.int64),
         temperature: T.Tensor((temp_len,), T.float32),
@@ -7542,6 +7683,9 @@ def drafter_mxfp8_markov_partials_kernel(
             SFB_shared = T.alloc_shared((block_N, 1), T.uint32)
             smem_v = T.alloc_shared((block_M * warps_n,), T.float32)
             smem_i = T.alloc_shared((block_M * warps_n,), T.int32)
+            if top2_per_tile:
+                smem_v2 = T.alloc_shared((block_M * warps_n,), T.float32)
+                smem_i2 = T.alloc_shared((block_M * warps_n,), T.int32)
             s_temp = T.alloc_shared((block_M,), T.float32)
             s_wseed = T.alloc_shared((block_M,), T.uint32)
             C_local = T.alloc_fragment((block_M, block_N), T.float32)
@@ -7607,14 +7751,25 @@ def drafter_mxfp8_markov_partials_kernel(
                             s_wseed[i],
                             vocab_start + col,
                         )
-                    T.call_extern(
-                        "handle",
-                        "vllm_vocab_tile_argmax_clocal",
-                        block_M, block_N, threads,
-                        T.address_of(smem_v[0]), T.address_of(smem_i[0]),
-                        T.address_of(partial_vals[0, 0]), T.address_of(partial_idxs[0, 0]),
-                        by, bx, M, vocab, num_tiles, tx,
-                    )
+                    if top2_per_tile:
+                        T.call_extern(
+                            "handle",
+                            "vllm_vocab_tile_top2_clocal",
+                            block_M, block_N, threads,
+                            T.address_of(smem_v[0]), T.address_of(smem_i[0]),
+                            T.address_of(smem_v2[0]), T.address_of(smem_i2[0]),
+                            T.address_of(partial_vals[0, 0]), T.address_of(partial_idxs[0, 0]),
+                            by, bx, M, vocab, num_tiles, tx,
+                        )
+                    else:
+                        T.call_extern(
+                            "handle",
+                            "vllm_vocab_tile_argmax_clocal",
+                            block_M, block_N, threads,
+                            T.address_of(smem_v[0]), T.address_of(smem_i[0]),
+                            T.address_of(partial_vals[0, 0]), T.address_of(partial_idxs[0, 0]),
+                            by, bx, M, vocab, num_tiles, tx,
+                        )
 
     return vocab_drafter_mxfp8_markov_partials
 
@@ -7831,7 +7986,7 @@ def prepare_drafter_accelerated_heads(
         16: prepare.call(drafter_mxfp8_markov_partials_kernel, n_pad, k_mw, block_M=16, block_N=64, block_K=128, threads=128, tiles_per_cta=4),
         32: prepare.call(drafter_mxfp8_markov_partials_kernel, n_pad, k_mw, block_M=32, block_N=64, block_K=128, threads=128, tiles_per_cta=4),
     }
-    select_call = prepare.call(drafter_dual_exact_select_top16_kernel, num_tiles, topk=16)
+    select_call = prepare.call(drafter_dual_exact_select_top16_kernel, 2 * num_tiles, topk=16)
     rescore_cand_call = prepare.call(
         drafter_dual_exact_rescore_cand_kernel,
         n,
@@ -8002,7 +8157,7 @@ def drafter_mxfp8_markov_rescore_greedy_pairs(
     partial_vals, partial_idxs, pairs = _vocab_greedy_buffers(
         markov_w2,
         rows,
-        num_tiles,
+        2 * num_tiles,
         pair_width,
         markov_embed.device,
         out=out,
