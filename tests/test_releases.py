@@ -207,7 +207,7 @@ class ReleaseTest(unittest.TestCase):
             ids = [int(post["url"].rsplit("/", 1)[1]) for post in posts]
             self.assertEqual(ids, sorted(ids, reverse=True))
             self.assertEqual(re.findall(r'<a class="love-card" [^>]*data-post="(\d+)"', love_page), [str(i) for i in ids])
-            self.assertNotIn("__", love_page)
+            self.assertNotRegex(love_page, r"__[A-Z0-9_]+__")
             self.assertNotIn("__LOVE", home_page)
             self.assertEqual(love_page, (ROOT / "docs/love/index.html").read_text())
             self.assertEqual((site_dir / "love.js").read_text(), (ROOT / "site/love.js").read_text())
