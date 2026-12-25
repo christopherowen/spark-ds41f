@@ -1,6 +1,6 @@
 # Exponent-coded dense weights, decoded in registers
 
-**Status: not compiled for a GPU, not measured.** A stand-alone probe; the engine does not use it. Base commit: the evict-first tiles ([record](../2026-12-22-dense-evict-first/README.md)).
+**Status: measured on GB10 (`sp1` / `spark-0009`), failed step-1 gate, dropped.** A stand-alone probe; the engine does not use it. Base commit: `9192e5d2e86` (`candidate-90` `r10g`, image `spark-ds41f:exp-candidate-90-r10g`).
 
 **One variable:** how a dense FP8 weight reaches the registers: raw, or from a smaller exact code.
 
@@ -44,3 +44,30 @@ The probe streams sixteen 10 MiB matrices, each the size of a rank's WO-B weight
 1. **Coded must beat raw**, best grid against best grid, with the whole 95% interval below 1, in both runs (`passes_gate`). If not, stop here.
 2. Only then build the fused WO-B kernel on it, 1 to 6 rows, cold L2, equal bit for bit to today's. The MMA competes with the decoder for the same cycles, so a pass at step 1 does not promise one here. The lane order in `lane_order()` has to be confirmed at this step too.
 3. Then two serving boots.
+
+## Runs
+
+Measured on `sp1` (`spark-0009`, NVIDIA GB10 SM121, CUDA 13.5, PyTorch `2.16.0.dev20261116+cu135` inside `spark-ds41f:exp-candidate-90-r10g`, with `-std=c++20` required by `cu135` headers) on real checkpoint tiles from `DeepSeek-V4.1-Flash-1214` (`8108c1f477ea07125394e8be834696f6f9b13cfe`), cluster stopped:
+
+```sh
+scripts/lab.py kernel-local experiments/2026-12-22-exponent-coded-weights/bundle-first --out /tmp/r10h-probes/exp-coded-first
+scripts/lab.py kernel-local experiments/2026-12-22-exponent-coded-weights/bundle-repeat --out /tmp/r10h-probes/exp-coded-repeat
+```
+
+- **Byte exactness (`gpu_byte_exact`):** `true` on both runs across the synthetic fixture and all sixteen 10 MiB checkpoint matrices (`167,772,160` raw weight bytes per replay).
+- **Stored weight size (`stored_share`):** `0.8503` overall (`83.93%` to `86.95%` across the 16 sampled `wq_a`, `wq_b`, `wkv`, `wo_a`, `wo_b`, `w1`, `w3` matrices — a `14.97%` byte reduction).
+
+| Run | Warps / block | Raw median, ms (GB/s) | Coded median, ms (GB/s) | `coded / raw` | 95% CI |
+|---|---:|---:|---:|---:|---|
+| `bundle-first` | 2 | 0.7295 (230.0) | 0.9272 (180.9) | 1.2710 | `[1.2696, 1.2738]` |
+| `bundle-first` | 4 | 0.7287 (230.2) | 0.9291 (180.6) | 1.2750 | `[1.2714, 1.2790]` |
+| `bundle-first` | 8 | 0.7277 (230.5) | 0.9295 (180.5) | 1.2773 | `[1.2740, 1.2780]` |
+| **`bundle-first` best vs best** | **8 raw / 2 coded** | **0.7277 (230.5)** | **0.9272 (180.9)** | **1.2741** | **`[1.2712, 1.2767]` (`passes_gate: false`)** |
+| `bundle-repeat` | 2 | 0.7264 (231.0) | 0.9289 (180.6) | 1.2787 | `[1.2721, 1.2820]` |
+| `bundle-repeat` | 4 | 0.7276 (230.6) | 0.9307 (180.3) | 1.2792 | `[1.2754, 1.2850]` |
+| `bundle-repeat` | 8 | 0.7255 (231.3) | 0.9299 (180.4) | 1.2818 | `[1.2782, 1.2845]` |
+| **`bundle-repeat` best vs best** | **8 raw / 2 coded** | **0.7255 (231.3)** | **0.9289 (180.6)** | **1.2804** | **`[1.2757, 1.2820]` (`passes_gate: false`)** |
+
+## Conclusion
+
+**Stop at step 1; do not put this in the engine.** Although the code shrinks real checkpoint dense FP8 weights to `85.03%` and decodes every byte losslessly in registers, the warp-level tag counting and bit extraction cap effective uncompressed weight throughput at `180.6–180.9 GB/s` versus `230.5–231.3 GB/s` raw (`1.274x` and `1.280x` slower, with both 95% intervals strictly above `1.27`), even before competing with GEMM MMA issue slots.
