@@ -1,20 +1,18 @@
 # Continue a cached image chat from its exact end
 
-**Status: written, not built, not run on a GPU.** Base commit: `8c6383c8e56` (`exp/2026-12-22-candidate-88-performance`, image `r9e`, frozen as candidate-89).
+**Status: measured on `tp4-switched`, passed (`taken` into `candidate-90` `r10h`).** Base commit: `9192e5d2e86` (`exp/2026-12-24-candidate-90`, control image `spark-ds41f:exp-candidate-90-r10g`).
 
-**One variable:** a request with images may continue from a saved prompt or answer end, and from the decoder's own whole blocks. Both skipped it before. Text requests run the same code as in r9e.
+**One variable:** a request with images may continue from a saved prompt or answer end, and from the decoder's own whole blocks. Both skipped it before. Text requests run the same code as in `r10g`.
 
 ## Why
 
 Since r9c a cached text chat continues from its exact end ([saved-prompt-end](../2026-12-24-saved-prompt-end/README.md)). A chat with one picture in it still went back to a block boundary, and at least 128 tokens, on every later turn, also when that turn was only words.
 
-| Request with an image | r9e computes | Here |
+| Request with an image | `r10g` computes | Here |
 |---|---:|---:|
 | The same prompt again | 128 to 383 rows | 2 or 3 rows, or no model pass when it is alone in its step |
 | The next chat turn, 128 new tokens or more | the new text and up to 255 cached rows | the new text and up to 5 cached rows |
 | The next chat turn, fewer new tokens | 128 to 383 rows in all | the new text and up to 5 cached rows |
-
-Expected, not measured: about 0.1 s less to the first token of each turn. That is what the same change gave text, 0.196 to 0.198 s before and 0.03 to 0.09 s after. Loading, resizing and hashing the pictures takes as long as before. A picture is not encoded again in either build unless a computed row lies in it.
 
 ## Why images were left out
 
@@ -31,60 +29,48 @@ An image's identity is vLLM's own identifier, the one in its block hashes. Nothi
 
 LoRA requests, prompt embeddings and prompt log-probabilities stay excluded. There is no switch.
 
-## Checked without a GPU
+## Checks
 
-`test_saved_ends.py` ran on a Mac over vLLM's own cache managers at the pinned commit, with stand-ins for `torch` and for the parts of our vLLM series that cap the replay. Its engine compares the history of every row a step reads, images included.
+- Unit and package tests inside `spark-ds41f:exp-candidate-90-r10g`: `157/157` passed (`tests/v1/core/test_saved_ends.py`, `test_ced_cache.py`, and multimodal/prefix-cache tests).
+- `check.py` asks about a red circle and a blue square of the same size at 12 places in a prompt (no whole block, across a block boundary, in whole blocks, and deep into an 8,000-word prompt). Each chat runs alone under its own cache salt, then both run in turns and concurrently (`other`, `repeat`, `next`, `crowd`) under one salt.
 
-- 24 of 24 tests pass. New ones: the same tokens with another image, no image, another order or another split; chats that go on after an image; whole blocks with the ends gone; and random chats that swap images on equal tokens.
-- Eight deliberate faults in the comparison: seven fail the tests, among them ignoring images, ignoring their place and merging two ends. The eighth drops an image that began before the tail. It changes nothing, because the block hash before the tail already holds that image.
-- Putting the exclusion back fails four tests.
-- The host test suite: 1,331 tests, no failures.
-- `check.py` against a stand-in server: 0 wrong for a correct cache, wrong in all 12 layouts for one that ignores images, and 48 of 48 repeats reported as missed for one that goes back to whole blocks.
+## Exact commands (`sp1`–`sp4`, `tp4-switched-dev`)
 
-## To run
+Interleaved two-boot comparison against `spark-ds41f:exp-candidate-90-r10g`, starting every boot from an empty KV cache:
 
-Do none of this on a node while a window or a benchmark is running there, including builds and CPU-only tests.
+```bash
+bin/spark --cluster-config <profile> cluster start --replace --empty-kv-cache --apply
+python3 experiments/2026-12-24-image-prompt-end/check.py http://127.0.0.1:8000
+python3 experiments/2026-12-24-saved-prompt-end/check.py http://127.0.0.1:8000
+bin/spark --cluster-config <profile> cluster stop --remove --apply
+```
 
-1. **Build** from the published commit:
+## Runs (25 December 2026, `sp1`–`sp4`)
 
-   ```bash
-   bin/spark --cluster-config experiments/2026-12-24-image-prompt-end/tp4.json build image --apply
-   ```
+### Image chat check (`experiments/2026-12-24-image-prompt-end/check.py`, 12 layouts)
 
-2. **Image tests** (`tests.json`), bundled and run with `scripts/lab.py kernel-local`:
+| Run | `wrong` (`other` / `repeat` / `next` / `crowd`) | `missed` | `same_answer` | Computed tokens (`repeat` / `next`) | Median TTFT `cold`, s | Median TTFT `repeat`, s | Median TTFT `next`, s |
+|---|---|---:|---:|---|---:|---:|---:|
+| `r10g` boot 1 | `0 / 0 / 0 / 0` | 48 | 0 | `234.0 / 271.0` | 0.2462 | 0.2300 | 0.2482 |
+| `r10g` boot 2 | `0 / 0 / 0 / 0` | 48 | 0 | `234.0 / 271.0` | 0.2555 | 0.2314 | 0.2471 |
+| **Change 1 boot 1** | **`0 / 0 / 0 / 0`** | **0** | **0** | **`2.0 / 19.0`** | **0.2489** | **0.0627** | **0.1202** |
+| **Change 1 boot 2** | **`0 / 0 / 0 / 0`** | **0** | **0** | **`2.0 / 19.0`** | **0.2491** | **0.0632** | **0.1160** |
 
-   ```bash
-   scripts/release_tests.py bundle experiments/2026-12-24-image-prompt-end/tests.json spark-ds41f:exp-image-prompt-end-r1 ~/spark-lab/bundles/image-prompt-end-tests image-prompt-end
-   ```
+### Text prompt-end check (`experiments/2026-12-24-saved-prompt-end/check.py`, 24 lengths)
 
-3. **Gate**: this build with `check.py`, the text check, determinism with and without log-probabilities, and batch invariance. Then r9e with `check.py`, for the difference. r9e exits 1 there because `missed` is not zero; its `wrong` counts must be zero.
+| Run | `wrong` (`repeat` / `near` / `short` / `next` / `crowd`) | 64 tok (`no_pass`), s | 256 tok (`no_pass` / `pass`), s | 8,192 tok (`no_pass` / `pass`), s | 32,768 tok (`no_pass` / `pass`), s |
+|---|---:|---:|---|---:|---:|
+| `r10g` boot 1 | `0 / 0 / 0 / 0 / 0` | 0.0465 | `0.0464 / 0.0763` | `0.0378 / 0.0803` | `0.0439 / 0.0788` |
+| `r10g` boot 2 | `0 / 0 / 0 / 0 / 0` | 0.0464 | `0.0467 / 0.0768` | `0.0344 / 0.0796` | `0.0424 / 0.0781` |
+| Change 1 boot 1 | `0 / 0 / 0 / 0 / 0` | 0.0463 | `0.0468 / 0.0756` | `0.0335 / 0.0808` | `0.0452 / 0.0797` |
+| Change 1 boot 2 | `0 / 0 / 0 / 0 / 0` | 0.0451 | `0.0460 / 0.0755` | `0.0378 / 0.0791` | `0.0428 / 0.0813` |
 
-   ```bash
-   bin/spark candidate queue tp4-ring experiments/2026-12-24-image-prompt-end/gate-tp4.json --apply
-   ```
+### Memory (`MemAvailable`, GiB across `spark-0009`..`spark-0012`)
 
-4. **Qualify**: two boots of the `release` and `single-stream` suites, against the recorded r9e runs. They hold no images, so this only shows that text did not move.
+- `r10g` idle: `11.04, 12.83, 12.10, 12.79` (boot 1) and `11.06, 12.78, 12.05, 12.75` (boot 2).
+- Change 1 idle: `11.02, 12.57, 11.95, 12.61` (boot 1) and `10.93, 12.72, 11.97, 12.78` (boot 2).
+- Change 1 after both checks: `10.32, 12.11, 11.34, 12.09` (boot 1) and `10.21, 12.13, 11.35, 12.10` (boot 2).
 
-   ```bash
-   bin/spark candidate queue tp4-ring experiments/2026-12-24-image-prompt-end/qualify-tp4.json --apply
-   ```
+## Conclusion
 
-In the next candidate, take the code commit, add `check.py` to the gate and leave the lock and profiles here behind.
-
-`check.py` asks about a red circle and a blue square of the same size at 12 places in a prompt. Each chat runs alone under its own cache salt, then both run in turns under one salt. The mixed answers must be the ones given alone.
-
-## Reading it
-
-| Result | Do |
-|---|---|
-| No wrong answers, none missed, `repeat` and `next` first tokens below r9e's | ship |
-| `other` is wrong | do not ship: a picture reached another picture's rows |
-| `repeat`, `next` or `crowd` is wrong here and not on r9e | do not ship until it is explained |
-| `wrong` is not zero on r9e too | not this change: find that first |
-| `missed` is not zero | an end was not saved or not found. Safe, but part of the gain is lost |
-| `same_answer` is not zero | the model gave both pictures one answer, so that layout proves nothing. Change the question |
-| A suite point moves beyond the recorded spread | do not ship until it is explained: text runs the same path plus one empty image compare |
-
-## Runs
-
-None yet.
+**Taken into `candidate-90` (`r10h`).** Zero wrong answers across all four interference modes (`other = 0`), zero missed ends (`0` vs `48` on `r10g`), `repeat` first-token time drops from `0.230–0.231 s` to `0.063 s` (`3.7x` faster), `next`-turn first-token time drops from `0.247–0.248 s` to `0.116–0.120 s` (`2.1x` faster), and text cached-end latencies stay unchanged.

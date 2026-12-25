@@ -830,7 +830,6 @@ SCHEDULER_KEYS = frozenset({
     "idle_burst_quiet_ms",
     "late_admission_layer",
     "prefill_layer_segments",
-    "shared_prefill_chunk_tokens",
 })
 PREFILL_LAYER_SEGMENTS_KEYS = frozenset({
     "enabled",
@@ -1083,13 +1082,6 @@ def _validate_scheduler(scheduler: object) -> dict[str, object]:
                     f"scheduler.late_admission_layer must be an integer >= 0 or null, got {layer!r}"
                 )
             out["late_admission_layer"] = layer
-    if scheduler.get("shared_prefill_chunk_tokens") is not None:
-        tokens = scheduler["shared_prefill_chunk_tokens"]
-        if not _is_int(tokens) or tokens <= 0:
-            raise SystemExit(
-                f"scheduler.shared_prefill_chunk_tokens must be a positive integer or null, got {tokens!r}"
-            )
-        out["shared_prefill_chunk_tokens"] = tokens
     if "prefill_layer_segments" in scheduler:
         seg = _validate_prefill_layer_segments(scheduler["prefill_layer_segments"])
         if seg is not None:
