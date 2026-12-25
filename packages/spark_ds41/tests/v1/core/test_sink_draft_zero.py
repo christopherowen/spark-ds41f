@@ -1020,45 +1020,53 @@ def test_corrupt_request_evicts_cached_prompt_blocks_and_nvme_slabs(
             config=SimpleNamespace(kv_group_configs=(SimpleNamespace(group_idx=0),)),
             _req_status={"a": req_state},
             _job_statuses={1: SimpleNamespace(keys=tuple(bad_keys[2:]))},
-        )
+        ),
+        on_new_request=lambda req: None,
+        get_num_new_matched_tokens=lambda req, n: (0, False),
+        get_external_cache_hit_sources=lambda req, n: {},
+        update_state_after_alloc=lambda req, b, n: None,
+        build_connector_meta=lambda so: None,
+        update_connector_output=lambda co: None,
+        request_finished=lambda req, b: (False, None),
+        request_finished_all_groups=lambda req, b: (False, None),
+        has_pending_push_work=lambda: False,
+        take_events=lambda: (),
     )
 
     scheduler.add_request(bad)
     scheduler.add_request(peer)
     worker = ScriptedWorker(scheduler, {"a": SAY_HI, "b": SAY_HI}, 2)
 
-    so = scheduler.schedule()
-    # Prefix cache already registered full prompt blocks during schedule().
-    probe_before = _make_request("a-probe", prompt_len=48, max_tokens=4)
-    assert scheduler.kv_cache_manager.get_num_cached_tokens(probe_before) >= 32
+    seen_a_steps = 0
+    orig_execute = worker.execute
 
-    out = worker.execute(so)
-    if fault_on_decode:
-        scheduler.update_from_output(so, out)
-        so = scheduler.schedule()
-        out = worker.execute(so)
-        out.sink_events = {
-            "a": SinkEvent(
-                SinkOutcome.CORRUPTED,
-                SinkRow.DRAFT_ZERO,
-                0,
-                -1,
-                value=float("inf"),
-                value_row=0,
-            )
-        }
-    else:
-        out.sink_events = {
-            "a": SinkEvent(
-                SinkOutcome.CORRUPTED,
-                SinkRow.PROMPT,
-                0,
-                -1,
-                value=float("nan"),
-                value_row=0,
-            )
-        }
-    scheduler.update_from_output(so, out)
+    def execute_with_fault(so: SchedulerOutput) -> ModelRunnerOutput:
+        nonlocal seen_a_steps
+        if "a" in so.num_scheduled_tokens and seen_a_steps == 0:
+            probe_before = _make_request("a-probe", prompt_len=48, max_tokens=4)
+            assert scheduler.kv_cache_manager.get_num_cached_tokens(probe_before) >= 32
+        out = orig_execute(so)
+        if "a" in so.num_scheduled_tokens:
+            seen_a_steps += 1
+            if (not fault_on_decode and seen_a_steps == 1) or (
+                fault_on_decode and seen_a_steps == 2
+            ):
+                events = dict(out.sink_events or {})
+                events["a"] = SinkEvent(
+                    SinkOutcome.CORRUPTED,
+                    SinkRow.DRAFT_ZERO if fault_on_decode else SinkRow.PROMPT,
+                    0,
+                    -1,
+                    value=float("inf") if fault_on_decode else float("nan"),
+                    value_row=0,
+                )
+                out.sink_events = events
+        return out
+
+    worker.execute = execute_with_fault  # type: ignore[method-assign]
+    run = drive(scheduler, worker, async_scheduling=async_scheduling)
+    assert run.finished["a"].error.code == "numerical_corruption"
+    assert run.emitted["b"] == expected_reply(SAY_HI, 4)
     assert bad.status == RequestStatus.FINISHED_ERROR
     assert req_state.max_offload_tokens == 0 and req_state.load_failed is True
 

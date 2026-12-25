@@ -531,13 +531,15 @@ def test_a_failed_request_leaves_no_end():
 
 
 def test_forgetting_a_faulted_requests_blocks_drops_donor_ends_and_keeps_others():
-    for length in (120, 700):
+    for length, answer_len in ((120, 20), (120, 200), (700, 20)):
         engine = Engine()
         bad_prompt = words(length, 10)
+        bad_answer = words(answer_len, 1)
         good_prompt = words(length, 99)
-        engine.run(engine.request(bad_prompt, words(20, 1)))
-        engine.run(engine.request(good_prompt, words(20, 2)))
-        assert len(engine.ends._ends) == 2
+        good_answer = words(answer_len, 2)
+        engine.run(engine.request(bad_prompt, bad_answer))
+        engine.run(engine.request(good_prompt, good_answer))
+        assert len(engine.ends._ends) == 4
 
         retry = engine.request(bad_prompt + words(12, 3), words(8, 4))
         evicted_ids: set[int] = set()
@@ -552,8 +554,21 @@ def test_forgetting_a_faulted_requests_blocks_drops_donor_ends_and_keeps_others(
                     pool._maybe_evict_cached_block(blk)
         engine.ends.forget_request_blocks(retry, evicted_ids)
 
+        assert len(engine.ends._ends) == 2
         assert engine.manager.get_num_cached_tokens(engine.request(bad_prompt)) == 0
+        assert (
+            engine.manager.get_num_cached_tokens(
+                engine.request(bad_prompt + bad_answer)
+            )
+            == 0
+        )
         assert engine.manager.get_num_cached_tokens(engine.request(good_prompt)) > 0
+        assert (
+            engine.manager.get_num_cached_tokens(
+                engine.request(good_prompt + good_answer)
+            )
+            > 0
+        )
 
 
 def test_a_longer_hit_in_another_tier_drops_the_tail():

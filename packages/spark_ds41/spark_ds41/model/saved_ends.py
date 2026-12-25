@@ -331,6 +331,7 @@ class SavedEnds:
         zero_ends = self._by_key.get((0, zero_key))
         if zero_ends:
             all_tokens = getattr(request, "all_token_ids", ())
+            req_len = len(all_tokens)
             req_images = _images(request, 0)
             tokens: list[int] = []
             for saved in zero_ends:
@@ -340,11 +341,30 @@ class SavedEnds:
                     _common_prefix(tokens, saved.tokens),
                     _first_other_image(req_images, saved.images),
                 )
-                if shared >= max(saved.low, 1):
+                need = max(saved.low, 1)
+                if req_len >= MIN_ROWS:
+                    need = min(need, req_len)
+                if shared >= need:
                     doomed[id(saved)] = saved
 
         if not doomed:
             return
+        # Any sibling end sharing a physical tail page with a doomed end holds
+        # the same prefix rows (and may have promoted that page to a full block).
+        pending_ends = list(doomed.values())
+        seen_blocks: set[int] = set()
+        while pending_ends:
+            cur = pending_ends.pop()
+            for _, held in cur.tails.values():
+                for blk in held:
+                    if getattr(blk, "is_null", True) or blk.block_id in seen_blocks:
+                        continue
+                    seen_blocks.add(blk.block_id)
+                    self.pool._maybe_evict_cached_block(blk)
+                    for other in self._by_block.get(blk.block_id, ()):
+                        if id(other) not in doomed:
+                            doomed[id(other)] = other
+                            pending_ends.append(other)
         for saved in doomed.values():
             self.forget(saved)
         if self._whole:
