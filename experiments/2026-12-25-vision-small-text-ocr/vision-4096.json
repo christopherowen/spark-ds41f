@@ -1,0 +1,9 @@
+{
+  "notes": "Opt-in DeepSeek V4.1 Flash image detail with a 4096-token budget. Does not raise the image count or media byte limit.",
+  "extends": {
+    "config": "experiments/2026-12-24-candidate-90/tp4-switched.json"
+  },
+  "add_serve_options": {
+    "--hf-overrides": "{\"vision_max_n_token\":4096}"
+  }
+}

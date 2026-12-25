@@ -1,0 +1,22 @@
+{
+  "recipe_revision": "9192e5d2e863759b835fc834c879cbf091f1c9e1",
+  "candidate": "candidate-90 r10g",
+  "vllm_revision": "fb9b461fa3c60f379ea5e30f5831f0d7d90eacb1",
+  "docker_image_id": "sha256:31120c9a90cc09caed4df751b3cf6210e8954d1cb8c424bd584ca532163e95ba",
+  "checkpoint": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+  "checkpoint_revision": "8108c1f477ea07125394e8be834696f6f9b13cfe",
+  "topology": "4x GB10, TP4 switched, 100 GbE, 4 KiB host pages",
+  "context_tokens": 1048576,
+  "max_num_seqs": 16,
+  "kv_cache_gib_per_rank": 10.5,
+  "kv_offload": false,
+  "request_temperature": 0,
+  "server_default_top_p": 0.95,
+  "request_max_tokens": 640,
+  "thinking": false,
+  "benchmark_concurrency": 1,
+  "images_per_request": 1,
+  "scored_images_per_arm": 192,
+  "varied_field": "vision_max_n_token",
+  "budgets": [1024, 2048, 4096]
+}
