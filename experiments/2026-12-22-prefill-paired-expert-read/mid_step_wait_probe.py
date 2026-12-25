@@ -38,11 +38,6 @@ def stream_ttft(url: str, model: str, text: str, max_tokens: int, salt: str) -> 
         "chat_template_kwargs": {"thinking": False},
     }
     headers = {"Content-Type": "application/json"}
-    api_key_mod = sys.modules.get("spark_ds41f.api_key")
-    if api_key_mod is not None:
-        tok = api_key_mod.configured_api_key()
-        if tok:
-            headers["Authorization"] = f"Bearer {tok}"
     req = urllib.request.Request(
         f"{url}/v1/chat/completions",
         data=json.dumps(body).encode("utf-8"),
@@ -76,16 +71,17 @@ def stream_ttft(url: str, model: str, text: str, max_tokens: int, salt: str) -> 
     }
 
 
+WORDS = (
+    "harbour ledger copper window seven orchard signal paper river engine quiet "
+    "marble northern basket theory lantern velvet station cobalt meadow"
+).split()
+
+
 def build_long_text(approx_tokens: int, tag: str) -> str:
-    # ~4 tokens per segment (" alpha beta gamma 1234")
-    base = (
-        "Section header: distributed systems fault tolerance, memory hierarchy "
-        "bandwidth analysis, cache coherence protocols, and deterministic replay. "
-    )
-    words = base.split()
-    chunk = " ".join(f"{words[i % len(words)]}_{i % 997}" for i in range(2048))
-    reps = max(1, approx_tokens // 4096)
-    return f"[{tag}] " + "\n".join(f"Block {r}: {chunk}" for r in range(reps)) + "\nReply with OK."
+    # Each word in WORDS is 1 BPE token when space-prefixed.
+    block = " ".join(WORDS[i % len(WORDS)] for i in range(1024))
+    reps = max(1, approx_tokens // 1028)
+    return f"[{tag}] " + "\n".join(f"{r} {block}" for r in range(reps)) + "\nReply with OK."
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -96,10 +92,10 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("url")
     ap.add_argument("--model", default="deepseek-v4.1-flash")
-    ap.add_argument("--long-tokens", type=int, default=262144)
+    ap.add_argument("--long-tokens", type=int, default=131072)
     ap.add_argument(
         "--delays",
-        default="0.5,0.9,1.3,1.7,2.3,2.9",
+        default="0.25,0.55,0.85,1.25,2.25,2.65",
         help="comma-separated probe arrival delays (s) into each solo long prefill",
     )
     ap.add_argument("--out", help="optional JSON output file")
