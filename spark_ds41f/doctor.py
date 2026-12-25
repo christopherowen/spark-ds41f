@@ -339,8 +339,10 @@ def _cluster_shape(cluster: dict) -> str | None:
     if tp == 2 and transport in ("oneshot-direct", "nccl-direct"):
         return "tp2-direct"
     if tp == 3 and transport in ("oneshot-direct", "nccl-direct"):
-        max_len = topology.argument(cluster, "--max-model-len")
-        return "tp3-triangle-4k" if str(max_len) == "262144" else "tp3-triangle"
+        host = cluster.get("host")
+        kernel = host.get("kernel") if isinstance(host, dict) else None
+        page_size = kernel.get("page_size") if isinstance(kernel, dict) else None
+        return "tp3-triangle-4k" if page_size == 4096 else "tp3-triangle"
     return None
 
 

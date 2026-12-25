@@ -1,0 +1,11 @@
+{
+  "notes": "Dev-mode (VLLM_SERVER_DEV_MODE=1) overlay extending tp3-triangle-4k.json.",
+  "extends": {
+    "config": "experiments/2026-12-25-tp3-triangle-4k-1m/tp3-triangle-4k.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}

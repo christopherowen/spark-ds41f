@@ -1,0 +1,12 @@
+{
+  "notes": "candidate-90 on tp3-triangle-4k with a 1,048,576-token context limit instead of 262,144, and nothing else changed.",
+  "extends": {
+    "config": "experiments/2026-12-24-candidate-90/tp3-triangle-4k.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-25-tp3-triangle-4k-1m/upstreams.lock.json",
+    "sizing": {
+      "max_model_len": 1048576
+    }
+  }
+}
