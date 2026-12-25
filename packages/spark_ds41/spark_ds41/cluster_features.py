@@ -378,6 +378,8 @@ class ExpertOffloadConfig:
     prefill_protect_rows: int = 24
     offload_dspark: bool = False
     dspark_slots: int = 48
+    # Evict with the counts of which experts run together. A setting while it is tested.
+    pair_eviction: bool = True
 
     @property
     def enabled(self) -> bool:
@@ -395,6 +397,7 @@ def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
         prefill_protect_rows=24 if protect_rows is None else int(protect_rows),
         offload_dspark=_parse_bool(cfg.get("offload_dspark"), False),
         dspark_slots=max(8, raw_dspark_slots) if raw_dspark_slots > 0 else 48,
+        pair_eviction=_parse_bool(cfg.get("pair_eviction"), True),
     )
 
 

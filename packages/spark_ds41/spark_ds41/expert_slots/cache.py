@@ -2197,6 +2197,9 @@ class GlobalExpertSlotPool:
     DSpark draft) layers on unified-memory SM121 (GB10)."""
 
     _active_pool: GlobalExpertSlotPool | None = None
+    # [layer, expert] weight on the use count when a decode step picks victims, or
+    # ``None`` to go by the use count alone. See ``update_pair_gain``.
+    pair_gain: np.ndarray | None = None
 
     @classmethod
     def get_active_pool(cls) -> GlobalExpertSlotPool | None:
@@ -2234,6 +2237,7 @@ class GlobalExpertSlotPool:
         meta_staging_slots: int = 64,
         lookahead_cap: int = 2,
         lru_window_frac: float = 0.5,
+        pair_eviction: bool = True,
     ) -> None:
         if total_slots <= 0:
             raise ValueError(f"total_slots ({total_slots}) must be >= 1")
@@ -2269,6 +2273,11 @@ class GlobalExpertSlotPool:
         self.layer_slot_count = np.zeros(128, dtype=np.int32)
         self.layer_min_floor = np.zeros(128, dtype=np.int32)
         self._nowait_view_mask = np.zeros(128, dtype=np.bool_)
+        pair_width = _align_up(meta_template.num_experts, 16)
+        if pair_eviction and pair_width <= 1024:  # the limit of update_pair_gain in C
+            self.pair_gain = np.ones(
+                (self.layer_slot_count.size, pair_width), dtype=np.float32
+            )
         self._free_slots: list[int] = list(range(S - 1, -1, -1))
         self.bg_inflight_map: dict[tuple[int, int], int] = {}
         self.bg_slot_to_key: dict[int, tuple[int, int]] = {}
@@ -2542,6 +2551,10 @@ class GlobalExpertSlotPool:
             arr = np.zeros(new_cap, dtype=dt)
             arr[: old.size] = old
             setattr(self, attr, arr)
+        if self.pair_gain is not None:
+            gain = np.ones((new_cap, self.pair_gain.shape[1]), dtype=np.float32)
+            gain[: self.pair_gain.shape[0]] = self.pair_gain
+            self.pair_gain = gain
 
     def _clear_owner(self, slot: int) -> None:
         old_vid = int(self.slot_owner_layer[slot])
@@ -3377,6 +3390,75 @@ class GlobalExpertSlotPool:
                 self.slot_score[slots], v.expert_scores[exps]
             )
 
+    def update_pair_gain(self, view_id: int, ids: np.ndarray) -> None:
+        """Weigh a layer's experts by how often they were used together with the
+        experts ``ids`` of this decode step, then count the step.
+
+        The victim choice multiplies an expert's use count by this weight. An expert
+        of another text then goes before one that is as warm and usually runs
+        together with the current experts. Rows of rejected drafts count too: the
+        same text routed them."""
+        if self.pair_gain is None:
+            return
+        v = self.views[view_id]
+        width = int(self.pair_gain.shape[1])
+        if v.num_experts > width:
+            return
+        if v.pair_counts is None:
+            v.pair_counts = np.zeros((width, width), dtype=np.uint16)
+            v.pair_uses = np.zeros(width, dtype=np.int32)
+            v.pair_prev = np.zeros(width, dtype=np.uint16)
+            v.pair_ptrs = tuple(
+                int(a.ctypes.data) for a in (v.pair_counts, v.pair_uses, v.pair_prev)
+            )
+        gain = self.pair_gain[view_id]
+        if self.fast_host_route and self._mod is not None:
+            dtype = np.int64 if ids.dtype == np.int64 else np.int32
+            ids = np.ascontiguousarray(ids, dtype=dtype)
+            v.pair_steps = self._mod.update_pair_gain(
+                int(ids.ctypes.data),
+                int(ids.size),
+                1 if ids.dtype == np.int64 else 0,
+                int(v.num_experts),
+                width,
+                *v.pair_ptrs,
+                int(gain.ctypes.data),
+                int(v.pair_steps),
+            )
+            return
+        # The same arithmetic as update_pair_gain in _reader.c, which explains it.
+        cur = np.unique(ids[(ids >= 0) & (ids < v.num_experts)])
+        if cur.size == 0:
+            return
+        f32 = np.float32
+        lift = f32(16 * (v.pair_steps + 1)) / (v.pair_uses + 1).astype(f32)
+        seen = v.pair_counts[cur].astype(f32) * lift + f32(256)
+        expected = v.pair_uses[cur].astype(f32) * f32(32) + f32(256)
+        diff = seen.view(np.int32) - expected.view(np.int32)[:, None]
+        log2_gain = np.clip((diff >> 10).sum(axis=0) >> 2, -20 * 8192, 20 * 8192)
+        gain[:] = (0x3F800000 + log2_gain * 1024).astype(np.int32).view(f32)
+        v.pair_counts[np.ix_(cur, cur)] += 1
+        v.pair_counts[np.ix_(np.flatnonzero(v.pair_prev), cur)] += 1
+        v.pair_uses[cur] += 1
+        v.pair_prev[:] = 0
+        v.pair_prev[cur] = 1
+        v.pair_steps += 1
+        if v.pair_steps >= 8192:
+            v.pair_steps //= 2
+            v.pair_uses //= 2
+            v.pair_counts //= 2
+
+    def _pair_args(self, is_prefill: bool) -> tuple[int, ...]:
+        """The last arguments of ``pool_select_victims``. Taken anew for every call,
+        because the table moves when the pool grows."""
+        if self.pair_gain is None or is_prefill:
+            return ()
+        return (
+            int(self.slot_owner_expert.ctypes.data),
+            int(self.pair_gain.ctypes.data),
+            int(self.pair_gain.shape[1]),
+        )
+
     def touch_slots(self, slots: np.ndarray, *, is_prefill: bool, tick: int) -> None:
         if slots.size == 0:
             return
@@ -3459,6 +3541,7 @@ class GlobalExpertSlotPool:
                     int(self.layer_slot_count.size),
                     int(view_id),
                     float(self.max_score),
+                    *self._pair_args(is_prefill),
                 )
                 if (len(picked_bytes) // 4) < rem and self.bg_inflight_map:
                     for _, bg_slot in list(self.bg_inflight_map.items()):
@@ -3482,6 +3565,7 @@ class GlobalExpertSlotPool:
                         int(self.layer_slot_count.size),
                         int(view_id),
                         float(self.max_score),
+                        *self._pair_args(is_prefill),
                     )
                 if picked_bytes:
                     picked_victims.extend(
@@ -3531,6 +3615,13 @@ class GlobalExpertSlotPool:
                 )
                 ms_ev = max(1.0, float(self.max_score))
                 s_vals = np.maximum(self.slot_score[cand_idx].astype(np.float64), 0.0)
+                if self.pair_gain is not None and not is_prefill:
+                    exps_ev = self.slot_owner_expert[cand_idx]
+                    known = (owners >= 0) & (exps_ev >= 0)
+                    known &= exps_ev < self.pair_gain.shape[1]
+                    s_vals[known] = (s_vals[known] + 0.05) * self.pair_gain[
+                        owners[known], exps_ev[known]
+                    ].astype(np.float64) - 0.05
                 p_vals = np.minimum((s_vals + 0.05) / (ms_ev + 0.05), 1.0)
                 if n_target_ev > 1 and 0 <= int(view_id) < n_target_ev:
                     in_tgt = (owners >= 0) & (owners < n_target_ev)
@@ -3733,6 +3824,12 @@ class PooledLayerSlotView:
         self.expert_scores = np.zeros((self.num_experts,), dtype=np.float32)
         self.hotlist_prior = np.zeros((self.num_experts,), dtype=np.float32)
         self._explicit_min_floor: int | None = None
+        # Which experts of this layer are used together (``pool.update_pair_gain``).
+        self.pair_counts: np.ndarray | None = None
+        self.pair_uses: np.ndarray | None = None
+        self.pair_prev: np.ndarray | None = None
+        self.pair_ptrs: tuple[int, ...] = ()  # the addresses of these three
+        self.pair_steps: int = 0
 
         self._prefill_masks_host, self._prefill_masks_gpu = alloc_pinned_aligned(
             (2, self.num_experts),
@@ -4767,6 +4864,7 @@ class PooledLayerSlotView:
             )
         if rows > 1 and not self.nowait_decode:
             p._record_step_heat_snapshot(self.view_id, topk_np)
+        p.update_pair_gain(self.view_id, uniq)
         return self._run_resident_first_decode(
             plan,
             x,
@@ -5550,6 +5648,8 @@ class PooledLayerSlotView:
                 hit_bytes,
             ) = split_res
             live_row_mask = (1 << min(128, max(0, int(max_live_row)))) - 1
+        if p.pair_gain is not None:
+            p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem])
         self.hits += int(n_hits)
         self.lookahead_hits += int(la_promoted)
 

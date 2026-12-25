@@ -870,6 +870,7 @@ EXPERT_OFFLOAD_KEYS = frozenset({
     "lookahead_cap",
     "lookahead_topk",
     "lru_window_frac",
+    "pair_eviction",
     "prefill_protect_rows",
     "offload_dspark",
     "dspark_slots",
@@ -1162,7 +1163,7 @@ def _validate_expert_offload(offload: object) -> dict[str, object] | None:
         if not _is_int(val) or val < 1:
             raise SystemExit(f"expert_offload.lookahead_topk must be an integer >= 1, got {val!r}")
         out["lookahead_topk"] = val
-    for key in ("global_pool", "lookahead", "offload_dspark"):
+    for key in ("global_pool", "lookahead", "offload_dspark", "pair_eviction"):
         if key in offload:
             val = offload[key]
             if not isinstance(val, bool):

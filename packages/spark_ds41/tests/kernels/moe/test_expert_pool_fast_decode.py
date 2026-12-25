@@ -698,7 +698,7 @@ def test_phase_aware_circular_layer_distance_eviction_c_and_python_match(
             )
         )
 
-    def _run_choice(fast_host: bool) -> tuple[list[int], list[int]]:
+    def _run_choice(fast_host: bool) -> tuple[list[int], list[int], list[int]]:
         pool = GlobalExpertSlotPool(
             meta, total_slots=total_slots, lru_window_frac=0.0
         )
@@ -724,14 +724,22 @@ def test_phase_aware_circular_layer_distance_eviction_c_and_python_match(
             _, victims_hot = pool.allocate_slots(
                 1, [7], exclude_view_id=1, stream_synced=True, tick=102
             )
-            return victims_eq, victims_hot
+            # Experts that hardly ever run with the current ones go first, though warm.
+            pool.pair_gain[3] = 0.01
+            owners = pool.slot_owner_layer.copy()
+            _, victims_pair = pool.allocate_slots(
+                1, [4, 3], exclude_view_id=1, stream_synced=True, tick=103
+            )
+            assert (owners[victims_pair] == 3).all()
+            return victims_eq, victims_hot, victims_pair
         finally:
             pool.close()
 
-    c_eq, c_hot = _run_choice(True)
-    py_eq, py_hot = _run_choice(False)
+    c_eq, c_hot, c_pair = _run_choice(True)
+    py_eq, py_hot, py_pair = _run_choice(False)
     assert sorted(c_eq) == sorted(py_eq)
     assert c_hot == py_hot
+    assert sorted(c_pair) == sorted(py_pair)
 
     pool = GlobalExpertSlotPool(meta, total_slots=total_slots, lru_window_frac=0.0)
     try:

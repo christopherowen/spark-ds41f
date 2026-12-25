@@ -41,7 +41,7 @@
 #include <unistd.h>
 
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 6
+#define ABI_VERSION 7
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
@@ -2895,6 +2895,113 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
     );
 }
 
+/* How much likelier than by chance each expert of a layer is while the experts of
+ * this step are active. counts[f][e] is how often e was used in the same step as f
+ * or in the step after. If the two had nothing to do with each other,
+ * counts[f][e] * 16 * steps / uses[e] would be 32 * uses[f]. gain[e] is the product
+ * over the step's experts f of (that ratio)^(1/4), with PAIR_SMOOTH added to both
+ * sides so that a rarely seen f says little. log2 is read from the float's bits
+ * (linear between powers of two) and summed as integers. The Python fallback gives the
+ * same bits if the compiler does not fuse a product and a sum (checked: GCC 13.3 on
+ * aarch64 with the flags of _native.py). Called once per layer and decode step, after
+ * routing and before the eviction. The arrays' length is a multiple of PAIR_BLOCK, so
+ * that -O2 vectorizes the inner loop. */
+#define PAIR_BLOCK 16
+#define PAIR_SMOOTH 256.0f
+#define PAIR_HALVE_STEPS 8192
+#define PAIR_MAX_LOG2 (20 * 8192)
+
+static inline int32_t float_bits(float x) {
+    int32_t i;
+    memcpy(&i, &x, sizeof(i));
+    return i;
+}
+
+static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
+    (void)self;
+    unsigned long long ids_ptr = 0, counts_ptr = 0, uses_ptr = 0, prev_ptr = 0, gain_ptr = 0;
+    int n_ids = 0;
+    int is_int64 = 0;
+    int n_experts = 0;
+    int width = 0;
+    int steps = 0;
+    if (!PyArg_ParseTuple(
+            args, "KiiiiKKKKi", &ids_ptr, &n_ids, &is_int64, &n_experts, &width,
+            &counts_ptr, &uses_ptr, &prev_ptr, &gain_ptr, &steps
+        )) {
+        return NULL;
+    }
+    if (n_ids < 0 || width <= 0 || width > 1024 || width % PAIR_BLOCK != 0 ||
+        n_experts < 0 || n_experts > width || steps < 0) {
+        PyErr_SetString(PyExc_ValueError, "update_pair_gain geometry out of range");
+        return NULL;
+    }
+    uint16_t *counts = (uint16_t *)(uintptr_t)counts_ptr;
+    int32_t *uses = (int32_t *)(uintptr_t)uses_ptr;
+    uint16_t *prev = (uint16_t *)(uintptr_t)prev_ptr;
+    float *gain = (float *)(uintptr_t)gain_ptr;
+
+    uint16_t cur[1024] = {0};
+    int32_t cur_ids[1024];
+    int n_cur = 0;
+    for (int i = 0; i < n_ids; i++) {
+        int64_t e = is_int64 ? ((const int64_t *)(uintptr_t)ids_ptr)[i]
+                             : (int64_t)((const int32_t *)(uintptr_t)ids_ptr)[i];
+        if (e >= 0 && e < n_experts && cur[e] == 0u) {
+            cur[e] = 1u;
+            cur_ids[n_cur++] = (int32_t)e;
+        }
+    }
+    if (n_cur == 0) {
+        return PyLong_FromLong(steps);
+    }
+
+    float lift[1024];
+    int32_t sum[1024] = {0};
+    const float scaled_steps = 16.0f * (float)(steps + 1);
+    for (int e = 0; e < width; e++) {
+        lift[e] = scaled_steps / (float)(uses[e] + 1);
+    }
+    for (int i = 0; i < n_cur; i++) {
+        const int f = cur_ids[i];
+        const uint16_t *row = counts + (size_t)f * (size_t)width;
+        const float by_chance = 32.0f * (float)uses[f];
+        const int32_t expected = float_bits(by_chance + PAIR_SMOOTH);
+        for (int b = 0; b < width; b += PAIR_BLOCK) {
+            for (int e = b; e < b + PAIR_BLOCK; e++) {
+                const float seen = (float)row[e] * lift[e];
+                sum[e] += (float_bits(seen + PAIR_SMOOTH) - expected) >> 10;
+            }
+        }
+    }
+    for (int e = 0; e < width; e++) {
+        int32_t log2_gain = sum[e] >> 2; /* 8192 per power of two */
+        if (log2_gain > PAIR_MAX_LOG2) log2_gain = PAIR_MAX_LOG2;
+        if (log2_gain < -PAIR_MAX_LOG2) log2_gain = -PAIR_MAX_LOG2;
+        const int32_t bits = 0x3F800000 + log2_gain * 1024;
+        memcpy(&gain[e], &bits, sizeof(bits));
+    }
+
+    for (int f = 0; f < width; f++) {
+        const uint16_t times = (uint16_t)(cur[f] + prev[f]);
+        if (times == 0u) continue;
+        uint16_t *row = counts + (size_t)f * (size_t)width;
+        for (int i = 0; i < n_cur; i++) {
+            row[cur_ids[i]] = (uint16_t)(row[cur_ids[i]] + times);
+        }
+    }
+    for (int e = 0; e < width; e++) {
+        uses[e] += cur[e];
+        prev[e] = cur[e];
+    }
+    if (++steps >= PAIR_HALVE_STEPS) {
+        steps /= 2;
+        for (int e = 0; e < width; e++) uses[e] /= 2;
+        for (size_t i = 0; i < (size_t)width * (size_t)width; i++) counts[i] /= 2u;
+    }
+    return PyLong_FromLong(steps);
+}
+
 static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
@@ -2914,10 +3021,13 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     int n_layers = 0;
     int cur_view_id = -1;
     double max_score_d = 32.0;
+    unsigned long long owner_expert_ptr = 0;
+    unsigned long long pair_gain_ptr = 0;
+    int pair_width = 0;
 
     if (!PyArg_ParseTuple(
             args,
-            "Oiis*iiLdKKKKKKi|id",
+            "Oiis*iiLdKKKKKKi|idKKi",
             &capsule,
             &rem,
             &exclude_view_id,
@@ -2934,7 +3044,10 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
             &layer_floor_ptr,
             &n_layers,
             &cur_view_id,
-            &max_score_d
+            &max_score_d,
+            &owner_expert_ptr,
+            &pair_gain_ptr,
+            &pair_width
         )) {
         return NULL;
     }
@@ -2968,6 +3081,8 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     const uint8_t *prob = (const uint8_t *)(uintptr_t)slot_prob_ptr;
     const int32_t *l_cnt = (const int32_t *)(uintptr_t)layer_count_ptr;
     const int32_t *l_flr = (const int32_t *)(uintptr_t)layer_floor_ptr;
+    const int32_t *owner_exps = (const int32_t *)(uintptr_t)owner_expert_ptr;
+    const float *pair_gain = (const float *)(uintptr_t)pair_gain_ptr;
 
     const bool phase_active = (n_target > 1 && cur_view_id >= 0 && cur_view_id < n_target);
     const bool collect_pool = (!is_prefill && lru_window_frac > 0.0 && lru_window_frac < 1.0);
@@ -3058,23 +3173,30 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
             bool flr_hit = (ow >= 0 && ow < lim_l)
                 ? (layer_at_floor[ow] != 0u)
                 : (ow >= 0 && ow < n_layers && l_cnt[ow] <= l_flr[ow]);
+            double s_val = (double)scores[s];
+            if (s_val < 0.0) s_val = 0.0;
+            /* A layer of another kind can have more experts than the table is wide. */
+            if (pair_gain != NULL && ow >= 0 && ow < n_layers &&
+                owner_exps[s] >= 0 && owner_exps[s] < pair_width) {
+                double g = (double)pair_gain[(size_t)ow * (size_t)pair_width
+                                             + (size_t)owner_exps[s]];
+                s_val = (s_val + 0.05) * g - 0.05;
+            }
             double band = (mru_hit ? 1e3 : 0.0)
                 + ((pf_hit == 2) ? 2e3 : ((pf_hit == 1) ? 1e3 : 0.0))
                 + (flr_hit ? 1e4 : 0.0);
             /* Safe exact lower-bound pruning when heap is full:
              * for lc >= 0, base prio = 100/(d_norm + 1/p) + lc*1e-12 > 0, so
-             * prio > band, and for band == 0, scores[s] > score_cut_f implies
+             * prio > band, and for band == 0, s_val > score_cut_f implies
              * prio > heap[0].prio strictly (NaN fails > and is never pruned). */
             if (heap_sz == take && lc >= 0) {
                 if (band >= heap_top_cached) {
                     continue;
                 }
-                if (band == 0.0 && has_score_cut && scores[s] > score_cut_f) {
+                if (band == 0.0 && has_score_cut && s_val > (double)score_cut_f) {
                     continue;
                 }
             }
-            double s_val = (double)scores[s];
-            if (s_val < 0.0) s_val = 0.0;
             double p = (s_val + 0.05) / ms_denom;
             if (p > 1.0) p = 1.0;
             double d_norm = (ow >= 0 && ow < lim_l) ? layer_d_norm[ow] : 0.5;
@@ -3486,6 +3608,7 @@ static PyMethodDef methods[] = {
     {"wait_slot_ready", py_wait_slot_ready, METH_VARARGS, "Wait until an in-flight background slot finishes reading."},
     {"wait_role", py_wait_role, METH_VARARGS, "Wait for w13 (0), w2 (1), or all (2) pending reads."},
     {"decode_split_routes", py_decode_split_routes, METH_VARARGS, "Split decode routes into hit/miss views and touch resident hit slots."},
+    {"update_pair_gain", py_update_pair_gain, METH_VARARGS, "Weigh a layer's experts by how often they were used together with this step's experts, then count the step."},
     {"pool_select_victims", py_pool_select_victims, METH_VARARGS, "Select lowest-priority eligible victim slots in O(slots) C."},
     {"set_queue_limits", py_set_queue_limits, METH_VARARGS, "Tests only: smaller queue limits."},
     {"stats", py_stats, METH_VARARGS, "Return reader telemetry and registration flags."},

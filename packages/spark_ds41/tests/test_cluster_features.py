@@ -90,6 +90,7 @@ def test_full_additional_config_schema_resolution() -> None:
     assert eo.prefill_protect_rows == 24
     assert eo.offload_dspark is False
     assert eo.dspark_slots == 48  # 0 resolves to default minimum reserve 48 when unused
+    assert eo.pair_eviction is True
 
     fp = cluster_features.provenance_fingerprint(cfg)
     assert "dead_rows_tau" not in fp  # accepted from older profiles, and unused
@@ -133,6 +134,7 @@ def test_expert_offload_on_one_spark_and_without_it(monkeypatch: pytest.MonkeyPa
                 "static_slots": 0,
                 "offload_dspark": True,
                 "dspark_slots": 96,
+                "pair_eviction": False,
             }
         }
     )
@@ -141,6 +143,7 @@ def test_expert_offload_on_one_spark_and_without_it(monkeypatch: pytest.MonkeyPa
     assert eo_tp1.enabled is True
     assert eo_tp1.offload_dspark is True
     assert eo_tp1.dspark_slots == 96
+    assert eo_tp1.pair_eviction is False
     assert os.environ["VLLM_DS41_EXPERT_SLOTS"] == "-1"
 
     # A process that has no config at hand sees what it was configured with.
