@@ -350,7 +350,8 @@ class SavedEnds:
         if not doomed:
             return
         # Any sibling end sharing a physical tail page with a doomed end holds
-        # the same prefix rows (and may have promoted that page to a full block).
+        # the same prefix rows (and if that page was later filled and hashed,
+        # any longer end anchored on its hash is now unreachable too).
         pending_ends = list(doomed.values())
         seen_blocks: set[int] = set()
         while pending_ends:
@@ -360,7 +361,15 @@ class SavedEnds:
                     if getattr(blk, "is_null", True) or blk.block_id in seen_blocks:
                         continue
                     seen_blocks.add(blk.block_id)
+                    bhash = getattr(blk, "block_hash", None)
+                    bhash_tokens = getattr(blk, "block_hash_num_tokens", None)
                     self.pool._maybe_evict_cached_block(blk)
+                    if bhash is not None and bhash_tokens:
+                        anchor = (int(bhash_tokens) // self.unit, bytes(bhash)[:-4])
+                        for anchored in self._by_key.get(anchor, ()):
+                            if id(anchored) not in doomed:
+                                doomed[id(anchored)] = anchored
+                                pending_ends.append(anchored)
                     for other in self._by_block.get(blk.block_id, ()):
                         if id(other) not in doomed:
                             doomed[id(other)] = other

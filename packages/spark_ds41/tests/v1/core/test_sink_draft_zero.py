@@ -1014,24 +1014,46 @@ def test_corrupt_request_evicts_cached_prompt_blocks_and_nvme_slabs(
         load_sources={},
         transfer_jobs={1},
     )
-    scheduler.connector = SimpleNamespace(
-        connector_scheduler=SimpleNamespace(
-            manager=nvme_mgr,
-            config=SimpleNamespace(kv_group_configs=(SimpleNamespace(group_idx=0),)),
-            _req_status={"a": req_state},
-            _job_statuses={1: SimpleNamespace(keys=tuple(bad_keys[2:]))},
-        ),
-        on_new_request=lambda req: None,
-        get_num_new_matched_tokens=lambda req, n: (0, False),
-        get_external_cache_hit_sources=lambda req, n: {},
-        update_state_after_alloc=lambda req, b, n: None,
-        build_connector_meta=lambda so: None,
-        update_connector_output=lambda co: None,
-        request_finished=lambda req, b: (False, None),
-        request_finished_all_groups=lambda req, b: (False, None),
-        has_pending_push_work=lambda: False,
-        take_events=lambda: (),
+    from vllm.distributed.kv_transfer.kv_connector.v1.base import (
+        KVConnectorBase_V1,
+        KVConnectorMetadata,
     )
+
+    class _StubOffloadConnector(KVConnectorBase_V1):
+        def __init__(self) -> None:
+            self._connector_metadata = None
+            self._kv_cache_manager = None
+            self.connector_scheduler = SimpleNamespace(
+                manager=nvme_mgr,
+                config=SimpleNamespace(
+                    kv_group_configs=(SimpleNamespace(group_idx=0),)
+                ),
+                _req_status={"a": req_state},
+                _job_statuses={1: SimpleNamespace(keys=tuple(bad_keys[2:]))},
+            )
+
+        def start_load_kv(self, forward_context, **kwargs) -> None:
+            pass
+
+        def wait_for_layer_load(self, layer_name: str) -> None:
+            pass
+
+        def save_kv_layer(self, layer_name: str, kv_layer, attn_metadata, **kwargs) -> None:
+            pass
+
+        def wait_for_save(self) -> None:
+            pass
+
+        def get_num_new_matched_tokens(self, request, num_computed_tokens: int):
+            return 0, False
+
+        def update_state_after_alloc(self, request, blocks, num_external_tokens: int) -> None:
+            pass
+
+        def build_connector_meta(self, scheduler_output) -> KVConnectorMetadata:
+            return KVConnectorMetadata()
+
+    scheduler.connector = _StubOffloadConnector()
 
     scheduler.add_request(bad)
     scheduler.add_request(peer)
