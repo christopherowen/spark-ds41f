@@ -91,5 +91,9 @@ fi
 sudo update-initramfs -u -k "$kernel"
 if [ "$(uname -r)" = "$kernel" ]; then
   sudo modprobe nvidia_uvm
+  ./scripts/status --json --kernel "$kernel"
+else
+  # Status judges the running kernel, which this did not install for.
+  ./scripts/status --json --kernel "$kernel" || true
+  echo "Installed for $kernel; reboot into it to load the module."
 fi
-./scripts/status --json
