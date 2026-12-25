@@ -98,3 +98,5 @@ Verify the archived scores from the original answer text offline.
 ```sh
 python3 run_ocr.py --rescore runs/ocr.jsonl
 ```
+
+Run each arm on a fresh engine process for the independent sweep and keep each sweep's receipts separate. The repeat archive can be rescored with `python3 run_ocr.py --rescore runs/ocr-repeat.jsonl`.
