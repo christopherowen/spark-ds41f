@@ -9,7 +9,8 @@ revision is pinned in [config/trainer.json](../config/trainer.json) and its trai
 unchanged. [patches/dsv41-train](../patches/dsv41-train/README.md) adds what it needs to run on three
 and four nodes.
 
-> **Status:** nothing here has run on a GPU yet. Every shape refuses to train until its
+> **Status:** the [end-to-end test](#test-the-whole-path) has passed on `tp4-switched`, but no shape
+> has run its memory qualification gate yet. Every shape refuses to train until its
 > [checks](#qualify-the-shape-first) have passed and `config/trainer.json` records the result, unless
 > you pass `--unqualified-shape`.
 

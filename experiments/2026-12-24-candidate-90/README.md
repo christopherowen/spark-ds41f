@@ -1,6 +1,6 @@
 # candidate-90
 
-**Status: measured on `tp4-switched`; not tagged or promoted.** Base commit: `c815a3bfd1a` (`main`, candidate-89 plus documentation and doctor changes). Image: `spark-ds41f:exp-candidate-90-r10g`, twelve pure-TP shapes, each with a `-dev` twin.
+**Status: measured on `tp1`, `tp2-switched`, `tp3-switched` and `tp4-switched`; not tagged or promoted.** Base commit: `c815a3bfd1a` (`main`, candidate-89 plus documentation and doctor changes). Image: `spark-ds41f:exp-candidate-90-r10h` (`sha256:a5c55a444b98991637e21dc810ac7d0196d0c78f2debe4cc894a5f3455fe2632`), twelve pure-TP shapes, each with a `-dev` twin.
 
 ## Changes since candidate-89
 
@@ -10,8 +10,14 @@
 4. **Kernel compile on a cold boot.** One process pool traces and compiles the missing kernels, with a process for each core but the RDMA proxy's (13 on a GB10) or as many as free memory holds. Before, the serving process traced every kernel for two compile processes (`MAX_JOBS=2`). The post-update kernel is written so that it compiles in 18 s instead of 117 s, and verification kernels are declared only for the dtypes the runner launches.
 5. **vLLM `0059`.** `reasoning_content` is sent beside `reasoning`. A tool call cut off by `max_tokens` ends with `finish_reason: "length"` instead of an HTTP 500.
 6. **64 concurrency from TP4 up.** `tp4-ring`, `tp4-switched`, `tp5-switched`, `tp6-switched`, `tp7-switched` and `tp8-switched` serve 64 sequences (`max_num_seqs: 64`, 384 uniform decode rows, step-16 capture ladder past 192) with their page-aligned `long_prefill_token_threshold` preserved, a 4 MiB one-shot RoCE slot capacity (`DIRECT_ROCE_MAX_ROWS = 409`, three 128-row WO-B tiles at 384 rows, sliced Engram WKV all-gather above 327 rows on TP4), secondary CUDA graphs through 384 tokens, and a 128-deep waiting-queue scan (`2 * max_num_seqs`).
+7. **Cached image chats (`r10h`).** Multimodal turns reuse saved prompt ends across image boundaries (`experiments/2026-12-24-image-prompt-end/`), cutting repeated image-turn first-token latency from `0.231 s` to `0.061 s` and follow-up turns from `0.248 s` to `0.115 s` with zero wrong, missed or cross-image answers across all 12 layouts.
+8. **Scheduler-picked draft depth (`r10h`, vLLM `0060`).** `scheduler/draft_depth.py` switches a request to seven drafts once it accepts two full five-draft steps in a row in batches of up to four requests, and keeps five drafts everywhere else (`drafts: 7`, `usual_drafts: 5` across `tp1` through `tp8`; `experiments/2026-12-25-draft-depth/`). `TP4+` keeps 64 seats and 384 uniform decode rows while lifting single-stream structured (`+9.4%`) and code (`+3.3%`) decode with prose level (`-0.1%`).
+9. **Remove mid-model draft cut (`r10h`).** Drops the unpromoted default-off `mid_cut` code, recipe key and test entries; `experiments/2026-12-23-single-stream-unlocks/` remains as the experimental record.
+10. **Engram row-cache cap on `expert_offload` shapes (`r10h`).** `tp1` and `tp2-*` keep `262,144` rows per table (`0.13 GiB` total) rather than scaling up before host-offloaded experts open, preserving `2.00 GiB` of host headroom.
+11. **Cache eviction on numerical fault (`r10h`).** When a request stops on a numerical fault (`SinkOutcome.CORRUPTED`), the scheduler evicts its GPU prefix-cache blocks across all KV cache groups, forgets any saved prompt ends sharing those blocks or tail page, and aborts/invalidates any in-flight or persisted NVMe conversation-store slabs for that request.
+12. **End-to-end LoRA training test (`r10h`).** Adds `scripts/train_end_to_end.py` and `tests/test_train_end_to_end.py` to exercise `bin/spark train` end to end (teaching one sentence, serving the adapter beside the stock model, and checking replies with reasoning on and off).
 
-All six leave the model's arithmetic unchanged.
+All twelve leave the model's arithmetic unchanged. Five screened candidates were measured against `r10g`, recorded in their experiment folders, and left out of `r10h`: mHC prefill read-ahead (`experiments/2026-12-22-mhc-prefill-read-ahead/`), 6-bit output head screen (`experiments/2026-12-24-six-bit-head-screen/`), prefill device gather (`experiments/2026-12-22-prefill-device-gather/`), paired expert read (`experiments/2026-12-22-prefill-paired-expert-read/`), and the exponent-coded dense weights probe (`experiments/2026-12-22-exponent-coded-weights/`).
 
 ## Results
 
@@ -144,14 +150,18 @@ One more candidate-89 run is void: it was started without emptying the conversat
 
 ## Live gates
 
-`tp4-switched-dev`, `r10e` (`max_num_seqs: 32`, sp1-4) and `r10g` (`max_num_seqs: 64`, sp5-8):
+`tp4-switched-dev`, `r10e` (`max_num_seqs: 32`, sp1-4), `r10g` (`max_num_seqs: 64`, sp5-8) and `r10h` (`max_num_seqs: 64`, sp5-8):
 
-| Gate | `r10e` (C32) | `r10g` (C64) |
-|---|---|---|
-| `scripts/sonar_determinism.py --tokens 192 --long-lines 700 --wide` | 0 differences | 0 differences |
-| the same with `--no-logprobs` | 0 differences | 0 differences |
-| `scripts/batch_invariance_gate.py --repeats 3` | 0 mismatches | 0 mismatches (336 batch, 112 solo) |
-| `scripts/tool_gate.py --models deepseek-v4.1-flash --temperatures 0.0,0.3` | 20 of 20 at both temperatures | 20 of 20 at both temperatures |
+| Gate | `r10e` (C32) | `r10g` (C64) | `r10h` (C64) |
+|---|---|---|---|
+| `scripts/sonar_determinism.py --tokens 192 --long-lines 700 --wide` | 0 differences | 0 differences | 0 differences |
+| the same with `--no-logprobs` | 0 differences | 0 differences | 0 differences |
+| `scripts/batch_invariance_gate.py --repeats 3` | 0 mismatches | 0 mismatches (336 batch, 112 solo) | 0 mismatches (336 batch, 112 solo) |
+| `scripts/tool_gate.py --models deepseek-v4.1-flash --temperatures 0.0,0.3` | 20 of 20 at both temperatures | 20 of 20 at both temperatures | 20 of 20 at both temperatures |
+| `experiments/2026-12-24-saved-prompt-end/check.py` | — | — | 0 wrong across 24 lengths (to 32,858 tokens) |
+| `experiments/2026-12-24-image-prompt-end/check.py` | — | — | 0 wrong, 0 missed, 0 `same_answer` across 12 layouts (`0.061 s` repeat, `0.115 s` next) |
+| 64 active running sequences (`/metrics` `num_requests_running`) | — | `peak_running=64` | 64/64 HTTP 200, `peak_running=64`, 619.2 tok/s e2e, `9.38–11.11 GiB` min `MemAvailable` |
+| `config/release-tests.json` + host `unittest` | — | — | 249/249 gate files (`14,572` tests) + 163/163 host tests |
 
 ### 64-concurrency verification (`r10g`)
 
@@ -197,13 +207,41 @@ Computer Use, the eight pictures sent at once (`r10g`, seven drafts, `tp4-switch
 
 A miss lands 42 to 54 pixels above the button's centre, where the button reaches 38; most hits are within 13. Picture 2 misses in 9 of the 15, picture 4 in 4, picture 8 in 3, pictures 1 and 5 in 1 each.
 
+## Build `r10h` against `r10g`
+
+Four interleaved boots from an empty conversation store on `tp4-switched-dev` (sp1-4, `r10h-b1`, `r10g-ab1`, `r10h-b2`, `r10g-ab2`), running SparkModelBench `decode` and `concurrency` (`1..64`) and `bin/spark bench --suites prefill --prefill-text source --prefill-sizes 131072,262144 --prefill-repeats 3`:
+
+| Metric | `r10h` boot 1 | `r10h` boot 2 | `r10g` boot 1 | `r10g` boot 2 | `r10h` vs `r10g` |
+|---|---:|---:|---:|---:|---:|
+| `decode/code`, tok/s | 132.38 | 132.45 | 128.25 | 128.13 | +3.3% |
+| `decode/prose`, tok/s | 81.22 | 81.31 | 81.31 | 81.38 | -0.1% |
+| `decode/structured`, tok/s | 181.03 | 180.05 | 164.78 | 165.36 | +9.4% |
+| `concurrency/1`, tok/s | 98.68 | 97.37 | 97.77 | 99.62 | -0.7% |
+| `concurrency/2`, tok/s | 134.63 | 133.68 | 134.94 | 134.44 | -0.4% |
+| `concurrency/4`, tok/s | 207.27 | 207.22 | 212.10 | 211.98 | -2.3%* |
+| `concurrency/8`, tok/s | 297.43 | 299.10 | 299.96 | 299.39 | -0.5% |
+| `concurrency/16`, tok/s | 421.12 | 420.67 | 416.71 | 415.16 | +1.2% |
+| `concurrency/32`, tok/s | 581.47 | 580.31 | 582.31 | 576.76 | +0.2% |
+| `concurrency/64`, tok/s | 772.36 | 781.15 | 774.34 | 769.19 | +0.6% |
+| `prefill` 131K, tok/s (mean / median) | 15,564 / 15,614 | 15,677 / 15,663 | 15,751 / 15,766 | 15,718 / 15,748 | -0.7% |
+| `prefill` 262K, tok/s (mean / median) | 15,591 / 15,639 | 15,625 / 15,666 | 15,660 / 15,666 | 15,634 / 15,637 | -0.2% / +0.0% |
+| Lowest `MemAvailable`, GiB (ranks 0..3) | 9.53, 11.10, 10.07, 11.21 | 9.21, 11.10, 10.58, 11.40 | 9.31, 11.32, 10.02, 10.69 | 9.31, 11.16, 10.60, 11.40 | above 5 GiB guard |
+
+\*All 15 `decode` replies have identical token counts across all four boots (`[5310, 5500, 5013, 4305, 5127]` code, `[1503, 1516, 2338, 1722, 2161]` prose, `[692, 707, 692, 697, 693]` structured). The three deterministic 4-stream prompts in `concurrency/4` match the `207.1` vs `210.4–211.8 tok/s` step alignment documented in `experiments/2026-12-25-draft-depth/README.md`, where 28 varied 4-stream batches measured `-0.0% ± 0.5%`.
+
+### Smaller shapes and end-to-end LoRA training on `r10h`
+
+- **`tp1-dev` (sp1):** API ready in `264.0 s`, `262,144` Engram cache rows (`0.13 GiB`), lowest `MemAvailable` `5.05 GiB` (3 GiB guard), `30.3 tok/s` structured, `14.3 tok/s` code, `76.6 tok/s` across 4 streams.
+- **`tp2-switched-dev` (sp1-2):** API ready in `180.0 s`, `262,144` Engram cache rows per rank, lowest `MemAvailable` `6.24` and `7.80 GiB` (3 GiB guard), `77.7 tok/s` structured, `50.1 tok/s` code, `339.7 tok/s` across 8 streams.
+- **`tp3-switched-dev` (sp5-7):** API ready in `160.5 s`, all three ranks sized to `262,144` Engram cache rows (`0.13 GiB`), lowest `MemAvailable` `7.66`, `9.19` and `7.18 GiB` (5 GiB guard), `138.7 tok/s` structured, `102.6 tok/s` code, `588.9 tok/s` across 8 streams.
+- **End-to-end LoRA training (`tp4-switched` on sp5-8):** `train gate image` and `train gate fabric` passed; `architect` (`24` examples, `892` tokens, `60` steps, `--unqualified-shape`) trained at `28.17 tok/s` median to mean last-pass loss `0.000007`; serving adapter `e9946223bad5` as `deepseek-v4.1-flash-architect` beside `deepseek-v4.1-flash` (`126.9 s` ready) returned `"Christopher Owen is my architect"` (`finish_reason: "stop"`) with reasoning both on and off while the stock model answered normally.
+
 ## Not covered
 
-- `r10e` on three nodes. TP3 last booted with `r10c`, whose reserve gave its ranks 262,144 to 1,048,576 rows; `r10e` should give each 262,144.
-- The ring and triangle cablings, and shapes other than TP3 and TP4.
+- `tp2-direct`, the ring and triangle cablings (`tp3-triangle`, `tp3-triangle-4k`, `tp4-ring`), and `tp5-switched` through `tp8-switched`.
 - A cold boot of candidate-89 on these switched nodes. Its 1,093.5 s is from `tp4-ring` on dgx1-4.
 - A cold boot where only one rank has an empty cache.
-- The rest of Protocol 5, including its quality lanes other than `statement-redact`.
+- The rest of Protocol 5 on `r10h`, and the trainer's memory qualification gate (`train gate memory`).
 
 ## Conclusion
 
