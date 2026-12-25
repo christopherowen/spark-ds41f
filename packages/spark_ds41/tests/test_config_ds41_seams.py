@@ -183,6 +183,7 @@ def test_vllm_config_copy_drafts_widens_batched_tokens_and_cudagraph_sizes():
         scheduler_config=scheduler,
         compilation_config=compilation,
         uniform_decode_query_len=5,
+        uniform_decode_rows=20,
         max_decode_rows=32,
     )
 
@@ -218,6 +219,7 @@ def test_vllm_config_copy_drafts_clamps_cudagraph_widening_to_one_shot_capacity(
             parallel_config=SimpleNamespace(tensor_parallel_size=tp_size),
             model_config=model,
             uniform_decode_query_len=6,
+            uniform_decode_rows=uniform,
             max_decode_rows=max_decode_rows,
         )
         cfg._one_shot_collective_max_rows = (

@@ -280,7 +280,7 @@ def _config(tmp_path, *, max_num_seqs, budget, drafts):
         compilation_config=CompilationConfig(
             cudagraph_mode="FULL_AND_PIECEWISE",
             max_cudagraph_capture_size=rows,
-            cudagraph_capture_sizes=[*range(8, rows, 8), rows],
+            cudagraph_capture_sizes=[1, 2, 3, 4, 6, *range(8, rows, 8), rows],
         ),
     )
 

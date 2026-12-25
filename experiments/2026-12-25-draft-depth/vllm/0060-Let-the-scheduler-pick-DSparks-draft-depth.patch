@@ -13,6 +13,8 @@ A step at the trained block schedules, verifies and pads exactly what a five-dra
 configuration does. The step budget, the copy envelope and the capture range follow the
 rows of the largest batch: every seat at the trained block, or up to four at the longer
 one, so 64 seats keep their 384 rows.
+Request counts for a query length stop at the most requests that run at it, so the longer
+block adds graphs for up to four requests and none above.
 Quality: lossless; the depth changes how many greedy drafts are verified, never which
 token the target picks.
 Tests: packages/spark_ds41/tests/v1/core/test_draft_depth.py,
@@ -20,16 +22,16 @@ packages/spark_ds41/tests/v1/spec_decode/test_adaptive_verification.py,
 tests/test_draft_depth_sizing.py.
 Upstream status: local; the depth rule belongs to the DeepSeek-V4.1 drafter.
 ---
- vllm/config/vllm.py                | 64 +++++++++++++++++++++++++-----
- vllm/v1/core/sched/scheduler.py    | 24 +++++++++--
- vllm/v1/worker/gpu/model_runner.py | 14 +++++--
- 3 files changed, 85 insertions(+), 17 deletions(-)
+ vllm/config/vllm.py                | 70 +++++++++++++++++++++++++-----
+ vllm/v1/core/sched/scheduler.py    | 24 ++++++++--
+ vllm/v1/worker/gpu/model_runner.py | 14 ++++--
+ 3 files changed, 89 insertions(+), 19 deletions(-)
 
 diff --git a/vllm/config/vllm.py b/vllm/config/vllm.py
-index 6ed6eb2..3d06c8e 100644
+index 6ed6eb2..aabff17 100644
 --- a/vllm/config/vllm.py
 +++ b/vllm/config/vllm.py
-@@ -775,12 +775,49 @@ class VllmConfig:
+@@ -775,12 +775,51 @@ class VllmConfig:
          )
  
      @property
@@ -74,16 +76,18 @@ index 6ed6eb2..3d06c8e 100644
 +
 +    @property
 +    def max_decode_rows(self) -> int:
++        # Only a request that copies drafts verifies more than the drafter proposes.
++        copies = self.num_verification_tokens > self.num_speculative_tokens
 +        block = (
 +            self.num_uniform_spec_tokens
-+            if self.varies_draft_depth
++            if self.varies_draft_depth and copies
 +            else self.num_speculative_tokens
          )
 +        return self.uniform_decode_rows + self.num_verification_tokens - block
  
      @property
      def num_lookahead_tokens(self) -> int:
-@@ -841,7 +878,8 @@ class VllmConfig:
+@@ -841,7 +880,8 @@ class VllmConfig:
          for each draft token, so the widest uniform decode batch the scheduler
          can build is `max_num_seqs * uniform_decode_query_len` tokens. Anything
          that has to cover a decode batch reads this, so the sizing rule cannot
@@ -93,7 +97,7 @@ index 6ed6eb2..3d06c8e 100644
  
          This deliberately does not derive from the KV slots a drafter reserves
          past the target's query range, which is a *reservation* contract rather
-@@ -852,7 +890,7 @@ class VllmConfig:
+@@ -852,7 +892,7 @@ class VllmConfig:
          from the other would under-size EAGLE by a full request width, which is
          the failure this property exists to prevent.
          """
@@ -102,7 +106,7 @@ index 6ed6eb2..3d06c8e 100644
  
      def get_decode_cudagraph_query_lens(self, decode_query_len: int) -> dict[int, int]:
          """Map each uniform decode query length of a target-shaped runner, whose
-@@ -864,6 +902,14 @@ class VllmConfig:
+@@ -864,6 +904,14 @@ class VllmConfig:
          """
          max_num_seqs = self.scheduler_config.max_num_seqs
          speculative_config = self.speculative_config
@@ -117,7 +121,7 @@ index 6ed6eb2..3d06c8e 100644
          num_new_sampled_tokens = decode_query_len - self.num_speculative_tokens
          if (
              speculative_config is None
-@@ -2701,7 +2747,7 @@ class VllmConfig:
+@@ -2701,7 +2749,7 @@ class VllmConfig:
  
      def _fit_copy_decode_rows(self) -> None:
          scheduler = self.scheduler_config
@@ -126,7 +130,7 @@ index 6ed6eb2..3d06c8e 100644
          threshold = scheduler.long_prefill_token_threshold
          budget = scheduler.max_num_batched_tokens
          if not (
-@@ -2758,9 +2804,7 @@ class VllmConfig:
+@@ -2758,9 +2806,7 @@ class VllmConfig:
  
      def _fit_copy_capture_sizes(self) -> None:
          compilation = self.compilation_config
@@ -137,6 +141,18 @@ index 6ed6eb2..3d06c8e 100644
          rows = self.max_decode_rows
          one_shot_cap = VllmConfig._one_shot_collective_max_rows(self)
          if one_shot_cap is not None and rows > one_shot_cap:
+@@ -3139,9 +3185,9 @@ class VllmConfig:
+             # up to within the shared bound.
+             decode_sizes = sorted(
+                 {
+-                    min(cdiv(s, q), max_num_seqs)
++                    min(cdiv(s, q), max_reqs)
+                     for s in shared_sizes
+-                    for q in target_query_lens
++                    for q, max_reqs in target_query_lens.items()
+                     if cdiv(s, q) * q <= shared_max
+                 }
+             )
 diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
 index 321bb65..0eb212d 100644
 --- a/vllm/v1/core/sched/scheduler.py
