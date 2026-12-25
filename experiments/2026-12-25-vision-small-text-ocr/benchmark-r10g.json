@@ -1,0 +1,43 @@
+{
+  "notes": "Shared serving settings for the recorded r10g OCR sweep.",
+  "extends": {
+    "config": "experiments/2026-12-24-candidate-90/tp4-switched.json"
+  },
+  "set": {
+    "host": {
+      "kernel": {
+        "release": "7.0.0-1027-nvidia",
+        "page_size": 4096,
+        "memory_saver_required": false
+      }
+    },
+    "sizing": {
+      "max_num_seqs": 16,
+      "max_num_batched_tokens": 16480,
+      "kv_cache_memory_bytes": 11274289152,
+      "renderer_num_workers": 8
+    },
+    "generation_defaults": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "repetition_detection": {
+        "max_pattern_size": 1024,
+        "min_pattern_size": 200,
+        "min_count": 3
+      }
+    },
+    "ced": {
+      "replay_window": 2560
+    },
+    "glp": false,
+    "lite": false,
+    "lora": false,
+    "kv_offload": false
+  },
+  "serve_options": {
+    "--limit-mm-per-prompt": "{\"image\":192}"
+  },
+  "add_serve_options": {
+    "--allowed-media-domains": "media.invalid"
+  }
+}

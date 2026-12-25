@@ -85,7 +85,7 @@ def main():
     folder = args.out / "fixtures"
     folder.mkdir(exist_ok=True)
     samples = list(cases())
-    (args.out / "truth.json").write_text(json.dumps(samples, indent=2, ensure_ascii=False))
+    (args.out / "truth.json").write_text(json.dumps(samples, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     manifest = {}
     with sync_playwright() as engine:
         launch_options = {"headless": True}

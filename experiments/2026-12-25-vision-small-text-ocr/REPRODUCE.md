@@ -48,20 +48,24 @@ server changes.
 
 The recorded results use the candidate revision pinned in `base.json`.
 From the PR checkout, create a separate tree for that revision and copy
-the three arm overlays into it.
+the shared serving profile and three arm overlays into it.
 
 ```sh
 git fetch https://github.com/christopherowen/spark-ds41f.git 9192e5d2e863759b835fc834c879cbf091f1c9e1
 git worktree add --detach ../spark-ds41f-ocr-r10g 9192e5d2e863759b835fc834c879cbf091f1c9e1
 ocr=experiments/2026-12-25-vision-small-text-ocr
 mkdir -p "../spark-ds41f-ocr-r10g/$ocr"
-cp "$ocr"/vision-[124]*.json "../spark-ds41f-ocr-r10g/$ocr/"
+cp "$ocr"/benchmark-r10g.json "$ocr"/vision-[124]*.json "../spark-ds41f-ocr-r10g/$ocr/"
 ```
 
-Build and deploy the candidate normally for the target topology. Keep
-the same node, memory and model settings for each arm. Set the budget
-before startup. From the candidate checkout, inspect the render and
-plan the coordinated start.
+Build and deploy the candidate normally for the target topology with
+4 KiB host pages. The arms inherit `benchmark-r10g.json`, which records
+shared settings including 16 sequences, 16,480 batched tokens, 10.5 GiB
+KV per rank, disabled NVMe KV offload, and the 192-image server limit.
+The archival run used a direct mount of the same pinned checkpoint and
+a local API alias. These profiles use the recipe's snapshot mount and
+`deepseek-v4.1-flash` alias. From the candidate checkout, inspect the
+effective model and serving arguments before the coordinated start.
 
 ```sh
 bin/spark --cluster-config experiments/2026-12-25-vision-small-text-ocr/vision-4096.json render dgx1
@@ -71,12 +75,26 @@ bin/spark --cluster-config experiments/2026-12-25-vision-small-text-ocr/vision-4
 Run the client from the experiment directory in the PR checkout after
 the candidate is serving with the selected budget. Choose a quiet slot
 for latency measurements. The client warms up with one unscored 4K request
-and then sends the same 192 cases serially. Results contain cell matches
-and end-to-end response time in seconds.
+and then sends the same 192 cases serially. Results include the original
+answer text, parsed rows, exact cell matches and end-to-end latency.
 
 ```sh
 .venv/bin/python run_ocr.py --base-url http://127.0.0.1:8000/v1 \
-  --model deepseek-v4.1-flash --budget 4096 --out observed-4096.jsonl
+  --model deepseek-v4.1-flash --budget 4096 --profile vision-4096.json \
+  --out observed-4096.jsonl
 ```
 
 Repeat for 1024 and 2048 on the corresponding instances.
+
+The client verifies that the requested budget equals the selected
+profile's explicit override. Compare the active server's arguments
+with the rendered profile before measurement. An interrupted series
+retains its completed records and the failed request under a unique
+`.partial.*` path. Retry with the same `--out` to start a fresh series.
+A successful series writes the requested destination once.
+
+Verify the archived scores from the original answer text offline.
+
+```sh
+python3 run_ocr.py --rescore runs/ocr.jsonl
+```
