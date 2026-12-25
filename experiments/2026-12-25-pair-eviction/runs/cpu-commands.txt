@@ -1,0 +1,14 @@
+How runs/cpu.txt was made on the DGX Spark, with an earlier version of the loop in replay.py (called cpu.py here). It read the
+same recordings. Differences: 800 steps on the pinned cores and 600 with the core chosen by the system (replay.py: 600), and it
+also printed median and 95th percentile. stub/liburing.h has the names that _reader.c needs and no working calls; py/ holds the
+headers of Python 3.12.
+
+cc -O2 -std=c99 -shared -fPIC -pthread -D_FILE_OFFSET_BITS=64 -Ipy -Istub packages/spark_ds41/spark_ds41/expert_slots/_reader.c -o r.so
+export CUDA_VISIBLE_DEVICES=
+python3 cpu.py --src . --data RECORDINGS --reader r.so --mode bits
+taskset -c 0 python3 cpu.py --src . --data RECORDINGS --reader r.so --mode cost
+taskset -c 9 python3 cpu.py --src . --data RECORDINGS --reader r.so --mode cost
+python3 cpu.py --src . --data RECORDINGS --reader r.so --mode cost,replay --steps 600
+
+The same with the program of this folder:
+taskset -c 9 python3 experiments/2026-12-25-pair-eviction/replay.py RECORDINGS cpu --reader r.so
