@@ -326,33 +326,65 @@ Two things about the kernel, for every shape:
   or page size, whatever they run.
 - **`7.0.0-1019` is the kernel this recipe is qualified on, not the only one that
   works.** A newer kernel is unqualified here, not known bad: the check for it is
-  a warning. Units that ship on a later kernel (`7.0.0-1025`, for example) can
-  install the pinned packages beside it; they are in `apt`, and installing them
-  removes nothing. The 64 KiB shapes also need the 64 KiB flavour and a memory
-  saver built for the kernel they boot.
+  a warning. The 64 KiB shapes also need the 64 KiB flavour and a memory saver
+  built for the kernel they boot.
+
+**The NVIDIA driver decides which 64 KiB kernel a node can use.** Ubuntu builds
+each kernel's NVIDIA modules for one driver. Check what is installed:
+
+```sh
+dpkg-query -W 'nvidia-kernel-common-*'
+```
+
+| Installed driver | 64 KiB kernel | Status here |
+| --- | --- | --- |
+| 580.178.04 | `7.0.0-1019-nvidia-64k` | qualified |
+| 580.196.07 | `7.0.0-1027-nvidia-64k` (or `7.0.0-1025-nvidia-64k` where it already runs) | not qualified; the memory saver for it has only been checked on GPUs at another site ([#1403](https://github.com/christopherowen/spark-ds41f/issues/1403)) |
+| any other | `7.0.0-1027-nvidia-64k` | update the node first (`sudo apt-get full-upgrade`), which installs 580.196.07 |
+
+Ubuntu's archive has carried only 580.196.07 since 2026-12-04, so a new unit gets the
+second row. An ordinary `apt full-upgrade` also moves a node from the first row to
+the second, and removes the `7.0.0-1019` kernels' NVIDIA modules on the way
+([recovery.md](recovery.md#an-update-replaced-the-nvidia-driver)). To keep
+580.178.04, hold it on every node before updating:
+
+```sh
+sudo apt-mark hold nvidia-kernel-common-580 nvidia-kernel-source-580-open
+```
+
+A held driver gets no security updates, so lift the hold (`apt-mark unhold`) when you
+move the cluster to the newer driver.
 
 Under Secure Boot, the signed modules of this stage and of
 [fan control](#fan-floor-control) need a signing key enrolled once per node, at
 a firmware screen during a reboot: plan for a keyboard and display, or a KVM, at
 each node that one time.
 
-The 64 KiB profiles run Ubuntu's `7.0.0-1019-nvidia-64k` kernel with NVIDIA
-580.178.04 and the memory saver, a patched, signed `nvidia-uvm` DKMS module
-that stops GPU page tables wasting whole 64 KiB pages. The exact package
-versions, driver and memory-saver revision are pinned in
-[config/kernel-trial.json](../config/kernel-trial.json), and `doctor --live`
-checks each against it. The repository checks these; installing them is
-yours to run, as root, with the service stopped:
+The 64 KiB profiles run one of those kernels with the memory saver, a patched,
+signed `nvidia-uvm` DKMS module that stops GPU page tables wasting whole 64 KiB
+pages. The exact package versions, drivers and memory-saver revision are pinned in
+[config/kernel-trial.json](../config/kernel-trial.json) (`archive_sets` holds the
+580.196.07 rows). The install scripts and `doctor --live` pick the row from the
+node's installed driver. The repository checks these; installing them is
+yours to run, as root, with the service stopped.
 
-1. **Kernel packages.** Install the five `7.0.0-1019-nvidia-64k` packages at
+The commands below use `$kernel`; set it to the kernel from the table:
+
+```sh
+kernel=7.0.0-1027-nvidia-64k    # or 7.0.0-1019-nvidia-64k with driver 580.178.04
+```
+
+1. **Kernel packages.** Install the five `$kernel` packages at
    the versions in `config/kernel-trial.json` (image, modules, headers,
    `linux-tools` for the CPU governor, and `linux-modules-nvidia-580-open`).
    The NVIDIA modules package carries the kernel version plus a packaging suffix
    (`+1`, `+2`, ...) that Ubuntu raises on a resync; install the archive's current
    one, which `doctor --live` accepts.
    Keep the 4 KiB kernel installed: it is the fallback. With fan control
-   installed, also run `sudo dkms autoinstall -k 7.0.0-1019-nvidia-64k` so
-   its module is built for the new kernel. The memory saver's [kernel guide](https://github.com/christopherowen/dgx-spark-memory-saver/blob/main/docs/kernel.md)
+   installed, also run `sudo dkms autoinstall -k "$kernel"` so
+   its module is built for the new kernel. `sudo scripts/install-64k-kernel` does all
+   of this and step 5, so it makes the 64 KiB kernel the default from the next
+   reboot, without a trial boot. The memory saver's [kernel guide](https://github.com/christopherowen/dgx-spark-memory-saver/blob/main/docs/kernel.md)
    lists the same steps.
 2. **Swap and memory policy.** Run
    `sudo scripts/configure-swap`. It adds a
@@ -366,8 +398,8 @@ yours to run, as root, with the service stopped:
    reboot or touch the running system.
 3. **Memory saver.** Run `scripts/install-memory-saver`
    from a clean checkout. It clones the memory saver at the revision pinned
-   in `config/kernel-trial.json`, then builds and installs DKMS 0.4.1 for the
-   64 KiB kernel. It signs with the key that dgx-spark-fan-control created
+   in `config/kernel-trial.json`, replaces an older registration, then builds and
+   installs the module for the node's 64 KiB kernel. It signs with the key that dgx-spark-fan-control created
    (`/root/.local/share/dgx-spark-fan-control/keys`) and refuses to run unless
    that key is enrolled in MOK. Without fan control, follow the memory
    saver's [DKMS guide](https://github.com/christopherowen/dgx-spark-memory-saver/blob/main/docs/dkms.md), which sets up your own
@@ -377,7 +409,7 @@ yours to run, as root, with the service stopped:
 
    ```sh
    uuid=$(findmnt -n -o UUID /)
-   sudo grub-reboot "gnulinux-advanced-$uuid>gnulinux-7.0.0-1019-nvidia-64k-advanced-$uuid"
+   sudo grub-reboot "gnulinux-advanced-$uuid>gnulinux-$kernel-advanced-$uuid"
    sudo reboot
    ```
 
@@ -388,7 +420,7 @@ yours to run, as root, with the service stopped:
 
    ```sh
    uuid=$(findmnt -n -o UUID /)
-   echo "GRUB_DEFAULT=\"gnulinux-advanced-$uuid>gnulinux-7.0.0-1019-nvidia-64k-advanced-$uuid\"" |
+   echo "GRUB_DEFAULT=\"gnulinux-advanced-$uuid>gnulinux-$kernel-advanced-$uuid\"" |
      sudo tee /etc/default/grub.d/zz-spark-kernel-trial.cfg
    sudo update-grub
    ```
@@ -403,13 +435,15 @@ cat /sys/module/nvidia_uvm/parameters/uvm_pack_sysmem_leaf_tables   # Y
 swapon --show                                                    # /swap-64k.img
 ```
 
-Then from the head node, `bin/spark doctor --live` must show no kernel or
-memory-saver findings, and no `nodes differ` line.
+Then from the head node, `bin/spark doctor --live` must show no memory-saver
+findings and no `nodes differ` line. With 580.196.07 it also says, for each node, that
+the kernel is not qualified here; with 580.178.04 it shows no kernel findings.
 
 ### Revert the 64 KiB kernel
 
 Stop the service. On every node, put the retained 4 KiB entry in the pin
-file (`gnulinux-advanced-$uuid>gnulinux-7.0.0-1019-nvidia-advanced-$uuid`),
+file (`gnulinux-advanced-$uuid>gnulinux-7.0.0-1019-nvidia-advanced-$uuid`, or `1027` for
+`1019` with 580.196.07),
 run `sudo update-grub` and reboot. The memory service activates the original swap and leaves THP alone,
 and the memory saver is not built for the 4 KiB kernel, so stock UVM loads.
 Serve the `tp3-triangle-4k` shape (`bin/spark site shape tp3-triangle-4k --apply`). To remove everything,

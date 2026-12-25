@@ -1679,6 +1679,14 @@ class NewUserOnboardingTest(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertTrue(any("serving profile recommends" in w and "65536-byte pages" in w for w in warnings))
 
+    def test_an_unqualified_kernel_recommends_no_reinstall(self) -> None:
+        # The kernel installer would install the kernel this node already runs.
+        policy = spark.read_json("config/kernel-trial.json")
+        profile = {"release": policy["candidate"], "page_size": 65536}
+        data = {"kernel": "7.0.0-1027-nvidia-64k", "page_size": 65536, "driver": "580.196.07"}
+        warning, = spark.kernel_readiness.profile_problems("dgx1", data, profile, policy)
+        self.assertEqual(spark.summarize_live_warnings([warning]), [warning])
+
     def test_summarize_live_warnings_groups_into_user_recommendations(self) -> None:
         raw = [
             "sp1: 64 KiB package versions differ: linux-image-7.0.0-1019-nvidia-64k",

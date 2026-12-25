@@ -114,7 +114,8 @@ scripts/install-memory-saver
 
 The script clones the revision pinned in `config/kernel-trial.json`, checks the
 existing fleet signing identity, registers only the build inputs, and builds
-and installs DKMS 0.4.1 for the pinned 64 KiB kernel. It removes an older
+and installs the DKMS module for the 64 KiB kernel pinned for the node's NVIDIA
+driver ([setup.md](setup.md#2-kernel-64-kib-profiles)). It removes an older
 memory-saver registration first (its hook restores the stock UVM and its source
 stays in `/usr/src`), and refuses a dirty source checkout or an existing source
 directory for the new version rather than overwriting them. It preserves
@@ -124,7 +125,7 @@ for fan-control. Kernel prerequisites and both swap files must already be
 prepared. Detailed independent setup/removal instructions are in
 [memory-saver](https://github.com/christopherowen/dgx-spark-memory-saver).
 
-Boot each node into `7.0.0-1019-nvidia-64k`, using the documented
+Boot each node into that kernel (`7.0.0-1019-nvidia-64k` on our nodes), using the documented
 [one-shot boot procedure](../experiments/2026-10-02-kernel-64k/boot-test/README.md).
 Keep serving stopped until every node has 65,536-byte pages, the expected loaded
 UVM source identity and `uvm_pack_sysmem_leaf_tables=Y`. Run CUDA validation on
