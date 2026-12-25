@@ -37,13 +37,16 @@ def inspect_cubin(so_path: Path) -> list[dict]:
         capture_output=True,
         text=True,
     ).stdout
-    sass = subprocess.run(
-        ["cuobjdump", "-sass", str(so_path)],
-        check=True,
+    dis = subprocess.run(
+        ["nvdisasm", str(so_path)],
+        check=False,
         capture_output=True,
         text=True,
-    ).stdout
+    )
+    sass = dis.stdout if dis.returncode == 0 else ""
     spill_ops = len(re.findall(r"\b(?:LDL|STL)\b", sass))
+    meta_path = so_path.parent / "metadata.json"
+    meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
     functions = []
     cur_fn = None
     for line in res.splitlines():
@@ -63,6 +66,7 @@ def inspect_cubin(so_path: Path) -> list[dict]:
                     "shared": int(m_reg.group(3)),
                     "local": int(m_reg.group(4)),
                     "sass_ldl_stl": spill_ops,
+                    "metadata": meta,
                     "so": str(so_path),
                 }
             )
