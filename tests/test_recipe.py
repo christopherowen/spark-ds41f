@@ -1119,6 +1119,8 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             {"scheduler": {"idle_burst_quiet_ms": True}},
             {"scheduler": {"late_admission_layer": -1}},
             {"scheduler": {"late_admission_layer": False}},
+            {"scheduler": {"shared_prefill_chunk_tokens": 0}},
+            {"scheduler": {"shared_prefill_chunk_tokens": "18432"}},
             {"scheduler": {"extra": 1}},
             {"l2_prefetch": "yes"},
             {"l2_prefetch": {"enabled": 1}},

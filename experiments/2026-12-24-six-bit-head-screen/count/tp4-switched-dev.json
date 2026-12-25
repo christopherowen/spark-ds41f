@@ -1,0 +1,27 @@
+{
+  "notes": "candidate-90 r10g saving target head inputs to /cache/head-inputs-6bit (not a timing arm).",
+  "extends": {
+    "config": "experiments/2026-12-24-candidate-90/tp4-switched-dev.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-24-six-bit-head-screen/count/upstreams.lock.json",
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2026-12-22-head-screen-4bit/capture",
+          "/opt/spark-ds41f/head-capture",
+          "ro"
+        ]
+      ]
+    },
+    "environment": {
+      "PYTHONPATH": "/opt/spark-ds41f/head-capture:/opt/spark-ds41f/candidate/vllm",
+      "HEAD_CAPTURE_DIR": "/cache/head-inputs-6bit"
+    }
+  }
+}

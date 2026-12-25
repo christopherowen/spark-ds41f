@@ -1,0 +1,31 @@
+{
+  "description": "Check register count & 0 spills, bit-for-bit parity, and cold-L2 512-row launch timing for mHC prefill read-ahead.",
+  "image": "spark-ds41f:exp-candidate-90-r10g",
+  "workdir": "spark_ds41",
+  "verdict": "status",
+  "env": {
+    "TILELANG_CACHE_DIR": "/c/tilelang-mhc-read-ahead-probe",
+    "VLLM_DS41_KERNEL_BACKEND": "tilelang"
+  },
+  "argv": [
+    "/b/probe_mhc.py"
+  ],
+  "mounts": [
+    [
+      "probe_mhc.py",
+      "/b/probe_mhc.py"
+    ],
+    [
+      "experiments/2026-12-22-mhc-prefill-read-ahead/overlay/spark_ds41/tilelang/mhc.py",
+      "/usr/local/lib/python3.14/dist-packages/spark_ds41/tilelang/mhc.py"
+    ],
+    [
+      "experiments/2026-12-22-mhc-prefill-read-ahead/overlay/spark_ds41/tilelang/mhc.py",
+      "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/tilelang/mhc.py"
+    ],
+    [
+      "experiments/2026-12-22-mhc-prefill-read-ahead/overlay/tests/kernels/test_deepseek_v41_tilelang_mhc.py",
+      "/opt/spark-ds41f/candidate/spark_ds41/tests/kernels/test_deepseek_v41_tilelang_mhc.py"
+    ]
+  ]
+}

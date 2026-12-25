@@ -1,0 +1,38 @@
+{
+  "notes": "candidate-90 r10g with cached image prompt ends (e3ca29c1434) mounted for isolated screening.",
+  "extends": {
+    "config": "experiments/2026-12-24-candidate-90/tp4-switched.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-24-image-prompt-end/upstreams.lock.json",
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2026-12-24-image-prompt-end/overlay/spark_ds41/model/ced_cache.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/model/ced_cache.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-24-image-prompt-end/overlay/spark_ds41/model/ced_cache.py",
+          "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/model/ced_cache.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-24-image-prompt-end/overlay/spark_ds41/model/saved_ends.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/model/saved_ends.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-24-image-prompt-end/overlay/spark_ds41/model/saved_ends.py",
+          "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/model/saved_ends.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
