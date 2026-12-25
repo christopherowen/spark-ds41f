@@ -2,7 +2,7 @@
 
 **Status: written, not built.** Base commit: `9192e5d2e86` (candidate-90 `r10g`).
 
-`2026-12-25-pause-and-draft-arms` ran one stream with `drafts: 7` against `r10g`. All 15 outputs were the same text:
+`2026-12-25-pause-and-draft-arms` ran one stream with `drafts: 7` against `r10g`. All 15 answers were the same text, of the same number of tokens:
 
 | Text | Speed | Tokens a step | Time a step |
 |---|---|---|---|
@@ -59,4 +59,4 @@ Each boot runs SparkModelBench Protocol 5's `decode` lane (code, prose, structur
 
 ## Pass
 
-On two boots against `r10g`: structured faster, prose and code no slower, the same 15 output texts, and no concurrency point slower. If a rule costs prose, it does not ship.
+On two boots against `r10g`: structured faster, prose and code no slower, the same 15 answers, the same greedy text (thinking included) in a direct check, and no concurrency point slower. If a rule costs prose, it does not ship.

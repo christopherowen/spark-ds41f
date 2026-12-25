@@ -754,11 +754,10 @@ def test_dflash_propose_uses_eager_for_partial_adaptive_spec_cap(monkeypatch):
     assert recorded == [("dispatch", False), ("gen", 5)]
 
 
-def test_dspark_dynamic_5_to_7_switching_policy_and_graph_dispatch(monkeypatch):
-    """DSpark configured with 7 speculative steps defaults to q=5 across all batches,
-    switches to q=7 only for small batches (num_reqs <= 4) after an all-5-accepted
-    streak, drops back to q=5 on miss or high concurrency, and replays native FULL
-    graphs for both q=5 and q=7 without eager fallback."""
+def test_dspark_5_and_7_draft_graph_dispatch(monkeypatch):
+    """DSpark configured with 7 speculative steps runs the depth the scheduler picks,
+    replays native FULL graphs for both q=5 and q=7 without eager fallback, and keeps
+    a batch of more than four requests at q=5."""
     from types import MethodType
 
     import numpy as np
@@ -1245,7 +1244,7 @@ def test_tilelang_copy_apply_block7_respects_5_draft_sentinel_gpu():
     assert torch.all(out_conf[0, 5:] == 0.0)
 
 
-def test_dspark_dynamic_5_to_7_fillin_switching_and_graph_dispatch(monkeypatch):
+def test_dspark_5_and_7_draft_fillin_graph_dispatch(monkeypatch):
     """DSpark with sample_from_anchor=False (1+N fill-in layout, e.g. 1214) and
     num_speculative_steps=7 runs the depth the scheduler picks (q=6 or q=8), dispatches
     native FULL CUDA graphs for both, passes matching (query_per_req, spec_steps,
