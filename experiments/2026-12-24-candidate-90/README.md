@@ -23,7 +23,8 @@ All six leave the model's arithmetic unchanged.
 - **One long prompt beside 16 streams:** unchanged.
 - **Gates:** determinism, greedy, batch invariance and tools pass on both `r10e` (`max_num_seqs: 32`) and `r10g` (`max_num_seqs: 64`).
 - **64-way concurrent decode (`r10g`, `tp4-switched-dev` on sp5-8):** 64 active running sequences (`waiting: 0`) sustain 743.6 and 852.9 tok/s end-to-end (860.6 and 980.9 tok/s sum-of-streams decode, TTFT p95 0.882 and 0.879 s) across two warm boots (`129.6 s` and `97.5 s`), with 12/12 exact `T=0` solo-vs-`C64` matches, 80/80 `C80` queue drain, 8.85–11.91 GiB lowest startup `MemAvailable` (all four ranks at 4,194,304 Engram cache rows), and 10.53–12.49 GiB `MemAvailable` under load.
-- **`statement-redact` still fails**, on output length and no longer on an HTTP 500. It passed in one run with thinking limited to 4,096 tokens a turn, which is not a setting of this candidate.
+- **`statement-redact` fails at a 16,384-token reply limit and passes at 65,536** (two runs and one run). It no longer returns an HTTP 500. It also passes at 16,384 when thinking is limited per turn, which is not a setting of this candidate.
+- **Finding a button in a picture is a near-tie.** The same eight pictures score 5 to 8 of 8 when 2% of their colour values change by 1 in 255, so one run of eight does not separate two builds.
 
 See "Not covered" for what was not run.
 
@@ -170,15 +171,31 @@ Without `--models`, the tool gate also asks for `deepseek-v4.1-flash-weightless`
 
 `tp3-switched-dev` on sp5-7 passed the same four gates with `r10b`, before the compile and cache changes that followed.
 
-`statement-redact` (RigMark Quality, the protocol's limits, thinking on). In step 4 the model spends all 16,384 output tokens and the task ends with "model exhausted output token cap". The server returns `finish_reason: "length"`, where candidate-89 returned an HTTP 500.
+`statement-redact` (RigMark Quality, thinking on, 16,384 output tokens a reply and 300 s a task unless the row says otherwise). In step 4 the model spends all 16,384 output tokens and the task ends with "model exhausted output token cap". The server returns `finish_reason: "length"`, where candidate-89 returned an HTTP 500.
 
 | Build | Reasoning effort | Runs | Passed | Output tokens |
 |---|---|---:|---:|---:|
 | `r10e` | default (75) | 3 | 0 | 16,738 each |
 | `r10g` | `low` (50), as the protocol sends it | 2 | 0 | 16,750 each |
 | `r10g` | `low`, with `thinking_token_budget: 4096` added to each request | 1 | 1 | 21,071 over 20 steps, 178 s |
+| `r10g`, seven drafts | `low`, with `thinking_token_budget: 8192` | 1 | 1 | 13,538 over 12 steps, 127 s |
+| `r10g`, seven drafts | `low`, with `thinking_token_budget: 12288` | 1 | 1 | 17,753 over 10 steps, 162 s |
+| `r10g`, seven drafts | `low`, 65,536 output tokens a reply and 1,800 s a task, no thinking limit | 1 | 1 | 19,816 over 13 steps, 173 s |
+
+In the last run step 4 stops by itself after 16,411 tokens, 27 more than the lower limit allows. "Seven drafts" is the `seven-drafts` profile of `experiments/2026-12-25-pause-and-draft-arms/`, on the branch of that name.
 
 Correction (2026-12-25): the `r10e` runs were first recorded here as the protocol's settings. They were sent without `--reasoning-effort low`. The `r10g` runs have it and fail the same way.
+
+Computer Use, the eight pictures sent at once (`r10g`, seven drafts, `tp4-switched-dev` on sp5-8, temperature 0, thinking on at `low`). Each picture asks for one button's position:
+
+| Pictures | Runs | Score of 8 |
+|---|---:|---|
+| As the lane sends them | 1 | 6, missing pictures 2 and 4 |
+| Resized before sending with the model's own resize | 1 | 6, the same eight answers |
+| Resized with a second bicubic implementation, which changes 0.07% of the values | 1 | 6, missing pictures 3 and 8 |
+| Our resize, then 1 in 255 added to or taken from 2% of the values at random | 15 | 5, 6, 6, 6, 7 (nine times), 8, 8; mean 6.8 |
+
+A miss lands 42 to 54 pixels above the button's centre, where the button reaches 38; most hits are within 13. Picture 2 misses in 9 of the 15, picture 4 in 4, picture 8 in 3, pictures 1 and 5 in 1 each.
 
 ## Not covered
 
