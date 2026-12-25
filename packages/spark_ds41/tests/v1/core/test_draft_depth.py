@@ -61,7 +61,7 @@ def test_a_forgotten_request_starts_again():
     assert depth.choose(["a"]) == TRAINED_BLOCK
 
 
-@pytest.mark.parametrize("seats, rows", [(1, 8), (4, 32), (5, 32), (8, 48), (64, 384)])
+@pytest.mark.parametrize("seats, rows", [(1, 8), (2, 16), (3, 18), (4, 24), (8, 48), (64, 384)])
 def test_the_rows_are_the_wider_of_both_kinds_of_batch(seats, rows):
     assert decode_rows(seats, LONG) == rows
     assert decode_rows(seats, TRAINED_BLOCK) == seats * (1 + TRAINED_BLOCK)
@@ -211,16 +211,17 @@ def test_a_batch_that_outgrows_the_long_block_drops_its_end(monkeypatch, tmp_pat
     )
     assert scheduler.max_decode_rows == 8 * (1 + TRAINED_BLOCK)
     requests = utils.create_requests(num_requests=8, num_tokens=20, max_tokens=500)
-    for request in requests[:4]:
+    for request in requests[:MAX_LONG_REQUESTS]:
         scheduler.add_request(request)
     drafts, _ = _run(scheduler, 10, lambda _r, _s, n: n)
     assert set(drafts[-1].values()) == {LONG}
-    for request in requests[4:]:
+    for request in requests[MAX_LONG_REQUESTS:]:
         scheduler.add_request(request)
     scheduled = scheduler.schedule()
     assert scheduled.num_spec_tokens_to_schedule == TRAINED_BLOCK
     widths = {
-        len(scheduled.scheduled_spec_decode_tokens[r.request_id]) for r in requests[:4]
+        len(scheduled.scheduled_spec_decode_tokens[r.request_id])
+        for r in requests[:MAX_LONG_REQUESTS]
     }
     assert widths == {TRAINED_BLOCK}
 

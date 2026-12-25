@@ -596,3 +596,65 @@ def test_warm_start_irls_fisher_retention_damps_alternating_domain_swings():
             (5 - accepted).to(torch.int32),
         )
     assert float(est_stat.intercepts[0].item()) > b0_start + 0.35
+
+
+@pytest.mark.parametrize("device_name", ["cuda", "cpu"])
+def test_extended_draft_tail_does_not_skew_trained_block_slope_or_intercepts(
+    device_name: str,
+):
+    """Selection-biased observations at extended positions 5..6 must not shift the
+    trained 5-draft block's shared slope or 0..4 intercepts, while still fitting 5..6."""
+    device = torch.device(device_name)
+    est7 = OnlineAcceptanceEstimator.for_confidence_head(4, 7, device, warm_start=True)
+    est5 = OnlineAcceptanceEstimator.for_confidence_head(4, 5, device, warm_start=True)
+    est7.reset_for_confidence_head(warm_start=True, with_margin=True)
+    est5.reset_for_confidence_head(warm_start=True, with_margin=True)
+    est7.REFIT_INTERVAL = 10
+    est5.REFIT_INTERVAL = 10
+
+    assert (est7.info[5:, 2] == OnlineAcceptanceEstimator._WARM_PRIOR_CURVATURE).all()
+    assert (est7.counts[5:] == OnlineAcceptanceEstimator._WARM_PRIOR_COUNTS).all()
+
+    feats7 = torch.tensor(
+        [[1.8, 1.4, 1.1, 0.9, 0.7, 3.5, 3.2]], dtype=torch.float32, device=device
+    )
+    preds7 = torch.sigmoid(est7.slope[0] * feats7 + est7.intercepts[None, :])
+    b5_start = float(est7.intercepts[5].item())
+    slots = torch.tensor([0], dtype=torch.int32, device=device)
+
+    for step in range(20):
+        est7.features[0].copy_(feats7[0])
+        est7.predictions[0].copy_(preds7[0])
+        est5.features[0].copy_(feats7[0, :5])
+        est5.predictions[0].copy_(preds7[0, :5])
+        if step % 2 == 0:
+            # 7-draft step accepting all 7 drafts (selection-biased tail burst).
+            est7.step(
+                slots,
+                torch.tensor([8], dtype=torch.int32, device=device),
+                torch.tensor([0], dtype=torch.int32, device=device),
+            )
+            est5.step(
+                slots,
+                torch.tensor([6], dtype=torch.int32, device=device),
+                torch.tensor([0], dtype=torch.int32, device=device),
+            )
+        else:
+            # 5-draft step rejecting at draft 2.
+            est7.step(
+                slots,
+                torch.tensor([3], dtype=torch.int32, device=device),
+                torch.tensor([2], dtype=torch.int32, device=device),
+            )
+            est5.step(
+                slots,
+                torch.tensor([3], dtype=torch.int32, device=device),
+                torch.tensor([2], dtype=torch.int32, device=device),
+            )
+        preds7 = torch.sigmoid(est7.slope[0] * feats7 + est7.intercepts[None, :])
+
+    torch.testing.assert_close(est7.slope, est5.slope, atol=1e-6, rtol=1e-6)
+    torch.testing.assert_close(
+        est7.intercepts[:5], est5.intercepts, atol=1e-6, rtol=1e-6
+    )
+    assert float(est7.intercepts[5].item()) > b5_start

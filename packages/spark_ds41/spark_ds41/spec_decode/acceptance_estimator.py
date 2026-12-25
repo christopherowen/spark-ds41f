@@ -133,6 +133,7 @@ class OnlineAcceptanceEstimator:
         init_bias: float = _INIT_BIAS,
     ):
         self.num_speculative_steps = num_speculative_steps
+        self._slope_steps = num_speculative_steps
         self.device = device
         self._steps_since_refit = 0
         self._refits = 0
@@ -276,16 +277,17 @@ class OnlineAcceptanceEstimator:
                 torch.tensor(vals, dtype=torch.float32, device=self.device)
             )
             base_steps = max(1, min(self.num_speculative_steps, len(priors)))
+            self._slope_steps = base_steps
             self.info.zero_()
-            self.info[:base_steps, 0].fill_(
+            self.info[:, 0].fill_(
                 (self._WARM_PRIOR_CURVATURE * 4.0) / base_steps
             )
-            self.info[:base_steps, 2].fill_(self._WARM_PRIOR_CURVATURE)
+            self.info[:, 2].fill_(self._WARM_PRIOR_CURVATURE)
             self.grad.zero_()
-            self.counts.zero_()
-            self.counts[:base_steps].fill_(self._WARM_PRIOR_COUNTS)
+            self.counts.fill_(self._WARM_PRIOR_COUNTS)
             self._warm_started = True
         else:
+            self._slope_steps = self.num_speculative_steps
             self.intercepts.fill_(_INIT_CONFIDENCE_HEAD_BIAS)
             self.info.zero_()
             self.grad.zero_()
@@ -351,6 +353,7 @@ class OnlineAcceptanceEstimator:
             self.grad,
             self.counts,
             num_steps=self.num_speculative_steps,
+            slope_steps=self._slope_steps,
             l2=self.L2,
             damping=self.DAMPING_OBSERVATIONS,
             max_step=self.MAX_STEP,
@@ -470,20 +473,21 @@ class OnlineAcceptanceEstimator:
             return
         self._steps_since_refit = 0
 
+        s = max(1, min(int(self._slope_steps), self.num_speculative_steps))
         a_k = self.info[:, 0]
         b_k = self.info[:, 1]
         c_k = self.info[:, 2] + self.L2
-        a = a_k.sum() + self.L2
-        g0 = self.grad[:, 0].sum()
+        a = a_k[:s].sum() + self.L2
+        g0 = self.grad[:s, 0].sum()
         g1_k = self.grad[:, 1]
         n = self.counts
         w_cur = self.slope[0]
         bias_cur = self.intercepts
 
-        shrink = b_k * b_k / c_k
-        coupling = b_k * g1_k / c_k
+        shrink = b_k[:s] * b_k[:s] / c_k[:s]
+        coupling = b_k[:s] * g1_k[:s] / c_k[:s]
         step_w = (g0 - coupling.sum()) / (a - shrink.sum())
-        total_n = n.sum()
+        total_n = n[:s].sum()
         step_w = step_w * (total_n / (total_n + self.DAMPING_OBSERVATIONS))
         if torch.isnan(step_w) or (w_cur + step_w < 0.0):
             step_w = torch.zeros_like(step_w)

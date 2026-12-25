@@ -294,7 +294,7 @@ def _argument(args: list[str], flag: str) -> str | None:
 
 
 # The most streams that draft past ``usual_drafts`` in a step.
-LONG_DRAFT_STREAMS = 4
+LONG_DRAFT_STREAMS = 2
 
 
 def decode_rows(streams: int, drafts: int, usual: object = None) -> int:

@@ -15,9 +15,10 @@ from collections.abc import Iterable
 
 # The block the drafter was trained on. Longer ones are read off the same pass.
 TRAINED_BLOCK = 5
-# A longer block is one more query a request and token in the draft pass and one more row
-# in the target's, which only a small batch has room for.
-MAX_LONG_REQUESTS = 4
+# A longer block is two more queries per request in the draft pass and two more rows
+# in the target's; up to two requests (<= 16 target rows) stay within the first decode
+# tile, whereas four spill past 16/24-row tiers without returning more tokens per step.
+MAX_LONG_REQUESTS = 2
 # Steps in a row that must accept the whole trained block before the block gets longer.
 FULL_STEPS = 2
 

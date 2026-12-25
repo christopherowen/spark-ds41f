@@ -144,3 +144,26 @@ def test_requests_do_not_affect_each_other():
     assert together.shift[2] == alone.shift[2] > 0.0
     assert together.shift[0] < 0.0
     assert together.shift[1] == 0.0
+
+
+def test_unscheduled_tail_columns_do_not_inflate_expected_drafts():
+    """With num_draft_steps=7 and 5-draft steps (scheduled=6), initial 1.0 or prior
+    tail columns 5..6 must not be counted as promised drafts."""
+    cal5, cal7 = RequestCalibration(1), RequestCalibration(1)
+    slots = np.array([0])
+    # Prefill step followed by 5-draft decode steps whose first stale ring slots still
+    # hold 1.0 across all 7 columns from apply_staged_writes.
+    cal5.observe(slots, np.array([0]), np.array([144]), np.array([False]), np.ones((1, 5)))
+    cal7.observe(slots, np.array([0]), np.array([144]), np.array([False]), np.ones((1, 7)))
+    for step_i, (comp, row5, row7) in enumerate(
+        [
+            (144, np.ones((1, 5)), np.ones((1, 7))),
+            (150, np.ones((1, 5)), np.ones((1, 7))),
+            (154, np.full((1, 5), 0.7), np.array([[0.7, 0.7, 0.7, 0.7, 0.7, 0.0, 0.0]])),
+            (158, np.full((1, 5), 0.7), np.array([[0.7, 0.7, 0.7, 0.7, 0.7, 0.0, 0.0]])),
+        ]
+    ):
+        cal5.observe(slots, np.array([comp]), np.array([6]), np.array([True]), row5)
+        cal7.observe(slots, np.array([comp]), np.array([6]), np.array([True]), row7)
+        assert cal5.shift[0] == cal7.shift[0], step_i
+    np.testing.assert_allclose(cal5._state, cal7._state)

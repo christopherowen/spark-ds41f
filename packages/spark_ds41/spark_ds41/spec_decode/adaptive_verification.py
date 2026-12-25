@@ -28,6 +28,7 @@ from spark_ds41.cluster_features import (
     get_expert_offload_config,
 )
 from spark_ds41.sampling.tilelang_inputs import DeadRows
+from spark_ds41.scheduler.draft_depth import short_block
 from spark_ds41.spec_decode.request_calibration import RequestCalibration
 
 logger = init_logger(__name__)
@@ -468,9 +469,12 @@ class AdaptiveVerificationManager:
         trims a budget."""
         device = self._confidence_probs.device
         num_draft_steps = getattr(self, "num_draft_steps", self.num_speculative_steps)
+        trained_steps = short_block(num_draft_steps)
         probs = torch.ones_like(self._confidence_probs)
         max_reqs = probs.shape[0]
-        for steps in dict.fromkeys((num_draft_steps, self.num_speculative_steps)):
+        for steps in dict.fromkeys(
+            (trained_steps, num_draft_steps, self.num_speculative_steps)
+        ):
             step_probs = probs[:, :steps]
             for num_reqs, draft_budget in ((1, 1), (max_reqs, max_reqs * steps - 1)):
                 if not 0 < draft_budget < num_reqs * steps:
@@ -739,11 +743,14 @@ class AdaptiveVerificationManager:
         # the budget reads only what every rank holds alike (these and the
         # confidence snapshot), so every rank lays out the same step (#852).
         num_draft_steps = getattr(self, "num_draft_steps", self.num_speculative_steps)
-        step_steps = (
-            num_draft_steps
-            if int(scheduled_drafts.max(initial=0)) <= num_draft_steps
-            else self.num_speculative_steps
-        )
+        trained_steps = short_block(num_draft_steps)
+        max_scheduled_drafts = int(scheduled_drafts.max(initial=0))
+        if max_scheduled_drafts <= trained_steps:
+            step_steps = trained_steps
+        elif max_scheduled_drafts <= num_draft_steps:
+            step_steps = num_draft_steps
+        else:
+            step_steps = self.num_speculative_steps
         max_draft_budget = min(
             int(scheduled_drafts.sum()),
             max(0, self._max_total_logits - num_reqs * self.num_bonus_tokens),
@@ -1063,11 +1070,14 @@ class AdaptiveVerificationManager:
         # capacities enters holding each request's valid draft count (the kernel
         # uses it to bound eligible slots) and leaves holding the admitted count.
         num_draft_steps = getattr(self, "num_draft_steps", self.num_speculative_steps)
-        step_steps = (
-            num_draft_steps
-            if int(scheduled_drafts.max(initial=0)) <= num_draft_steps
-            else self.num_speculative_steps
-        )
+        trained_steps = short_block(num_draft_steps)
+        max_scheduled_drafts = int(scheduled_drafts.max(initial=0))
+        if max_scheduled_drafts <= trained_steps:
+            step_steps = trained_steps
+        elif max_scheduled_drafts <= num_draft_steps:
+            step_steps = num_draft_steps
+        else:
+            step_steps = self.num_speculative_steps
         self.step_steps = step_steps
         self._has_admitted_drafts = draft_budget > 0
         self._verified_clamped = False

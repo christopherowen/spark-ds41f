@@ -82,7 +82,12 @@ class RequestCalibration:
         size = np.abs(estimate) - DEADBAND / np.sqrt(precision)
 
         live = confidences.cumprod(axis=1, dtype=np.float64)
-        live *= live >= self.floor[slots, None]
+        last_drafts = np.where(
+            steady >= 0.0, np.maximum(last_scheduled - 1.0, 0.0), confidences.shape[1]
+        )
+        live *= (live >= self.floor[slots, None]) & (
+            np.arange(confidences.shape[1])[None, :] < last_drafts[:, None]
+        )
         shift = self.shift[slots]
         self._state[:, slots] = (
             evidence,
