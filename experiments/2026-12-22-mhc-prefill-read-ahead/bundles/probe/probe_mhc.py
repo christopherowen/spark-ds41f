@@ -113,20 +113,17 @@ def compile_and_check_registers() -> list[dict]:
         )
         tail = (0, 0, bands) if bands > 1 else (0,)
         for ra in (0, mhc_module._PREFILL_READ_AHEAD_TILES):
-            before = set(cache_root.rglob("*.so"))
+            before = set(cache_root.rglob("*.cubin"))
             kernel = mhc_module.project_streams_chunk(
                 HIDDEN, world=world, bands=bands, mode=mode, read_ahead=ra
             )
             kernel(x, residual, post, comb, pre, fn, out, *views, *tail)
             torch.cuda.synchronize()
-            after = set(cache_root.rglob("*.so"))
-            new_sos = sorted(after - before)
-            adapter_lib = getattr(getattr(kernel, "adapter", None), "libpath", None)
-            if not new_sos and adapter_lib and Path(adapter_lib).exists():
-                new_sos = [Path(adapter_lib)]
+            after = set(cache_root.rglob("*.cubin"))
+            new_cubins = sorted(after - before)
             cubin_infos = []
-            for so in new_sos:
-                cubin_infos.extend(inspect_cubin(so))
+            for cb in new_cubins:
+                cubin_infos.extend(inspect_cubin(cb))
             rec = {
                 "mode": mode,
                 "world": world,

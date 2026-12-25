@@ -82,8 +82,8 @@ def main():
               "model_revision": args.revision, "sources_sha256": hashes, "gpu_byte_exact": False}
     key = hashlib.sha256("".join(hashes.values()).encode()).hexdigest()[:12]
     module = load(name=f"exponent_coded_{key}", sources=[str(HERE / "probe.cu")],
-                  extra_include_paths=[str(HERE)], extra_cflags=["-O3", "-std=c++17"],
-                  extra_cuda_cflags=["-O3", "-std=c++17"])
+                  extra_include_paths=[str(HERE)], extra_cflags=["-O3", "-std=c++20"],
+                  extra_cuda_cflags=["-O3", "-std=c++20"])
 
     def cuda(array):
         # Offsets and words fit int32 bit for bit; torch reads them as signed.
