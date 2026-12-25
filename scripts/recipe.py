@@ -311,6 +311,161 @@ def decode_rows(streams: int, drafts: int, usual: object = None) -> int:
     return max(streams * (1 + min(usual, drafts)), min(streams, LONG_DRAFT_STREAMS) * (1 + drafts))
 
 
+def _parse_roce_byte_size(raw: object) -> int | None:
+    if raw is None:
+        return None
+    text = str(raw).strip().upper()
+    if not text:
+        return None
+    mult = 1
+    for suffix, scale in (("GIB", 1024**3), ("GB", 1024**3), ("MIB", 1024**2), ("MB", 1024**2),
+                          ("KIB", 1024), ("KB", 1024), ("B", 1)):
+        if text.endswith(suffix):
+            text = text[: -len(suffix)].strip()
+            mult = scale
+            break
+    if not text.isdigit() or int(text) <= 0:
+        return None
+    return int(text) * mult
+
+
+def _roce_capture_problems(
+    cluster: dict,
+    args: list[str],
+    speculative: dict,
+    streams: str,
+    drafts: int,
+    usual: object,
+    uniform_rows: int,
+    largest: int,
+) -> tuple[list[str], list[str]]:
+    """Fail preflight when CUDA-graph-captured decode collectives exceed fail-closed
+    SparkNet RoCE-only stream-capture limits (where DirectMesh cannot take over), and
+    warn when SPARKNET_ROCE_MAX_COLLECTIVE_BYTES forces decode Engram row-slicing below
+    a single shard's capacity."""
+    env = cluster.get("environment")
+    if not isinstance(env, dict):
+        return [], []
+    if str(env.get("VLLM_DISABLE_PYNCCL", "0")).strip() != "1":
+        return [], []
+    if str(env.get("NCCL_IB_DISABLE", "0")).strip() == "1":
+        return [], []
+    mesh_raw = str(env.get("SPARKNET_ROCE_DIRECT_MESH_MB", "0")).strip()
+    if not mesh_raw.isdigit() or int(mesh_raw) <= 0:
+        return [], []
+    tp_raw = _argument(args, "--tensor-parallel-size")
+    if not tp_raw or not str(tp_raw).isdigit():
+        return [], []
+    tp = int(tp_raw)
+    if tp <= 1:
+        return [], []
+
+    dtype = (_argument(args, "--dtype") or "bfloat16").strip().lower()
+    itemsize = 4 if dtype in ("float32", "fp32", "float") else 2
+    hidden_row_bytes = 5120 * itemsize
+
+    copy_drafts_raw = speculative.get("copy_drafts_max_drafts") if isinstance(speculative, dict) else None
+    copy_drafts = int(copy_drafts_raw) if isinstance(copy_drafts_raw, int) and not isinstance(copy_drafts_raw, bool) else 0
+    if copy_drafts > drafts:
+        block = min(int(usual), drafts) if (usual is not None and _is_int(usual) and int(usual) < drafts) else drafts
+        max_decode_rows = uniform_rows + copy_drafts - block
+    else:
+        max_decode_rows = uniform_rows
+
+    ar_cap = _parse_roce_byte_size(env.get("SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES"))
+    one_shot_cap: int | None = None
+    if ar_cap is not None and hidden_row_bytes > 0:
+        padded_above = -(-(ar_cap // hidden_row_bytes + 1) // tp) * tp
+        one_shot_cap = max(0, padded_above - tp)
+
+    widened_rows = (
+        max(uniform_rows, one_shot_cap)
+        if (one_shot_cap is not None and max_decode_rows > one_shot_cap)
+        else max_decode_rows
+    )
+    captured_rows = max(largest, widened_rows)
+    errors: list[str] = []
+    warnings: list[str] = []
+
+    max_collective = _parse_roce_byte_size(env.get("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES"))
+    max_ag_shard = _parse_roce_byte_size(env.get("SPARKNET_ROCE_ALLGATHER_MAX_BYTES")) or 4194304
+
+    # Above SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES, all_reduce_rank_order decomposes
+    # captured all-reduces into one-shot reduce_scatter + all_gather (0045), bounded by
+    # SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES and SPARKNET_ROCE_MAX_COLLECTIVE_BYTES.
+    ar_limits = [
+        (key, limit)
+        for key, limit in (
+            ("SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES", ar_cap),
+            ("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES", max_collective),
+        )
+        if limit is not None
+    ]
+    if ar_limits:
+        ar_key, ar_limit = min(ar_limits, key=lambda kv: kv[1])
+        ar_bytes = captured_rows * hidden_row_bytes
+        if ar_bytes > ar_limit:
+            max_ar_rows = ar_limit // hidden_row_bytes
+            errors.append(
+                f"sizing.max_num_seqs ({streams}) captures up to {captured_rows} decode rows "
+                f"({ar_bytes} bytes all-reduce at ({captured_rows}, 5120)), above {ar_key}={ar_limit} "
+                f"(at most {max_ar_rows} rows): lower sizing.max_num_seqs or raise {ar_key}"
+            )
+
+    if drafts > 0:
+        dspark_padded = -(-5120 // (tp * 32)) * (tp * 32)
+        dspark_shard_cols = dspark_padded // tp
+        dspark_shard_bytes = captured_rows * dspark_shard_cols * itemsize
+        dspark_total_bytes = dspark_shard_bytes * tp
+        if max_collective is not None and dspark_total_bytes > max_collective:
+            max_ds_rows = max_collective // (dspark_padded * itemsize)
+            errors.append(
+                f"sizing.max_num_seqs ({streams}) captures up to {captured_rows} decode rows "
+                f"whose DSpark all-gather ({captured_rows}, {dspark_shard_cols}) across {tp} ranks is "
+                f"{dspark_total_bytes} bytes, above SPARKNET_ROCE_MAX_COLLECTIVE_BYTES={max_collective} "
+                f"(at most {max_ds_rows} rows): lower sizing.max_num_seqs or raise SPARKNET_ROCE_MAX_COLLECTIVE_BYTES"
+            )
+        elif dspark_shard_bytes > max_ag_shard:
+            max_ds_rows = max_ag_shard // (dspark_shard_cols * itemsize)
+            errors.append(
+                f"sizing.max_num_seqs ({streams}) captures up to {captured_rows} decode rows "
+                f"whose DSpark all-gather shard ({captured_rows}, {dspark_shard_cols}) is "
+                f"{dspark_shard_bytes} bytes, above SPARKNET_ROCE_ALLGATHER_MAX_BYTES={max_ag_shard} "
+                f"(at most {max_ds_rows} rows): lower sizing.max_num_seqs or raise SPARKNET_ROCE_ALLGATHER_MAX_BYTES"
+            )
+
+    engram_raw = _argument(args, "--engram-config")
+    projection_tp = False
+    if engram_raw:
+        try:
+            engram_cfg = json.loads(engram_raw)
+            projection_tp = bool(isinstance(engram_cfg, dict) and engram_cfg.get("projection_tp"))
+        except ValueError:
+            projection_tp = False
+    if projection_tp and max_collective is not None:
+        engram_padded = -(-25600 // (tp * 32)) * (tp * 32)
+        block_cols = engram_padded // tp
+        engram_row_bytes = engram_padded * itemsize
+        engram_total_bytes = captured_rows * engram_row_bytes
+        if engram_row_bytes > max_collective:
+            errors.append(
+                f"Engram all-gather (1, {block_cols}) across {tp} ranks is {engram_row_bytes} bytes, "
+                f"above SPARKNET_ROCE_MAX_COLLECTIVE_BYTES={max_collective}: raise SPARKNET_ROCE_MAX_COLLECTIVE_BYTES"
+            )
+        elif engram_total_bytes > max_collective and max_collective <= max_ag_shard:
+            max_engram_rows = max_collective // engram_row_bytes
+            slices = -(-captured_rows // max(1, max_engram_rows))
+            warnings.append(
+                f"sizing.max_num_seqs ({streams}) captures up to {captured_rows} decode rows "
+                f"whose Engram all-gather ({captured_rows}, {block_cols}) across {tp} ranks is "
+                f"{engram_total_bytes} bytes, above SPARKNET_ROCE_MAX_COLLECTIVE_BYTES={max_collective} "
+                f"(at most {max_engram_rows} rows unsliced): Engram slices each decode all-gather into "
+                f"{slices} pieces; raise SPARKNET_ROCE_MAX_COLLECTIVE_BYTES or lower sizing.max_num_seqs"
+            )
+
+    return errors, warnings
+
+
 def capture_problems(cluster: dict) -> tuple[list[str], list[str]]:
     """Errors and warnings when a configuration's CUDA-graph capture sizes disagree with its
     sizing. The recipe derives both from ``sizing.max_num_seqs`` x (1 + drafts); a profile
@@ -343,10 +498,16 @@ def capture_problems(cluster: dict) -> tuple[list[str], list[str]]:
         return [f"the CUDA-graph capture sizes end at {largest} and --max-cudagraph-capture-size is "
                 f"{maximum}, which vLLM refuses at startup; both follow {rule}: a profile that writes "
                 "its own serve_args changes all three together"], []
+    roce_errors, roce_warnings = _roce_capture_problems(
+        cluster, args, speculative if isinstance(speculative, dict) else {}, streams, drafts, usual, rows, largest
+    )
     if largest < rows:
-        return [], [f"CUDA graphs are captured up to {largest} rows, below {rule}: "
-                    "decode steps above it run without a CUDA graph"]
-    return [], []
+        return roce_errors, [
+            f"CUDA graphs are captured up to {largest} rows, below {rule}: "
+            "decode steps above it run without a CUDA graph",
+            *roce_warnings,
+        ]
+    return roce_errors, roce_warnings
 
 
 def shape_entry(recipe: dict, name: str) -> dict:

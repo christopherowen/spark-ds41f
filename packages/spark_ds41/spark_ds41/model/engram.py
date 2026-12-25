@@ -58,6 +58,15 @@ def _roce_all_gather_chunk_rows(local_tensor: torch.Tensor, dim: int) -> int:
         max_gather = int(getattr(roce_comm, "max_gather_bytes", 0))
     if max_gather <= 0:
         max_gather = int(getattr(roce_comm, "all_reduce_capacity_bytes", 0))
+    world_size = int(getattr(roce_comm, "world_size", 0) or 0)
+    max_collective_fn = getattr(roce_comm, "_max_collective_bytes", None)
+    if world_size > 1 and callable(max_collective_fn):
+        max_collective = int(max_collective_fn() or 0)
+        if max_collective > 0:
+            per_rank_cap = max_collective // world_size
+            max_gather = (
+                min(max_gather, per_rank_cap) if max_gather > 0 else per_rank_cap
+            )
     if max_gather <= 0 or row_bytes <= 0:
         return num_tokens
     max_rows = max(1, max_gather // row_bytes)

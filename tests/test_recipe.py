@@ -527,6 +527,58 @@ class RecipeTest(unittest.TestCase):
         # The recipe's own rendering is consistent.
         self.assertEqual(capture_findings(base), [])
 
+    def test_doctor_flags_max_num_seqs_above_roce_collective_limits(self):
+        """An arm that raises sizing.max_num_seqs on a 4 MiB collective shape (#1502:
+        tp3-triangle-4k at 12 sequences captures 97 decode rows -> 97 x 8544 x 2 x 3 =
+        4,972,608 bytes > SPARKNET_ROCE_MAX_COLLECTIVE_BYTES=4194304) warns in doctor that
+        Engram slices each decode all-gather into 2 pieces (and passes cleanly when raised to
+        16777216), while exceeding un-sliced all-reduce/DSpark capacity fails doctor as an
+        error before compilation."""
+        spark = load_spark()
+        base = recipe.resolve(self.recipe, "tp3-triangle-4k")
+        self.assertEqual(recipe.capture_problems(base), ([], []))
+
+        over = recipe.overlay({"extends": {}, "set": {"sizing": {"max_num_seqs": 12}}}, base)
+        errors, warnings = recipe.capture_problems(over)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("97 decode rows", warnings[0])
+        self.assertIn("(97, 8544)", warnings[0])
+        self.assertIn("4972608 bytes", warnings[0])
+        self.assertIn("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES=4194304 (at most 81 rows unsliced)", warnings[0])
+
+        nodes = {"ssh_user": "u", "nodes": load("config/nodes.example.json")["nodes"][:3]}
+        with mock.patch.object(spark, "tracked_secret_problems", return_value=[]):
+            findings = spark.local_doctor(over, nodes, load("upstreams.lock.json"))
+        roce_findings = [f for f in findings if "Engram all-gather" in f]
+        self.assertEqual(len(roce_findings), 1)
+        self.assertIsInstance(roce_findings[0], spark.Warn)
+
+        raised = recipe.overlay(
+            {"extends": {}, "set": {"environment": {"SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "16777216"}}},
+            over,
+        )
+        self.assertEqual(recipe.capture_problems(raised), ([], []))
+
+        # Exceeding un-sliced all-reduce capacity (e.g. 2 MiB = 204 rows, 36 seqs = 216 uniform rows)
+        # cannot be row-sliced and fails doctor as a hard error.
+        too_wide = recipe.overlay(
+            {
+                "extends": {},
+                "set": {
+                    "sizing": {"max_num_seqs": 36},
+                    "environment": {
+                        "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "2097152",
+                        "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "16777216",
+                    },
+                },
+            },
+            base,
+        )
+        errors, _warnings = recipe.capture_problems(too_wide)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES=2097152 (at most 204 rows)", errors[0])
+
     def test_each_shape_pins_its_prefill_budget(self):
         """Each shape's long-prefill budget is its own sweep's answer: changing one must not move
         another. The threshold is the budget less streams x (1 + drafts)."""

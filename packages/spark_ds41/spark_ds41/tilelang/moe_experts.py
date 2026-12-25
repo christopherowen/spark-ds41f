@@ -530,6 +530,8 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
         replace_parameter(layer, "w13_weight", t13)
         replace_parameter(layer, "w13_weight_scale", codes13)
         del t13, codes13
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         t2, tail2, codes2, byte2, narrow2, base2 = self._plan.prepare_weight(
             w2, layer.w2_weight_scale
         )
@@ -539,6 +541,8 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
         replace_parameter(layer, "w2_weight", t2)
         replace_parameter(layer, "w2_weight_scale", codes2)
         del t2, codes2
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         self._tails = (tail13, tail2)
         self._bases = (base13, base2)
         self._codes_2bit = (byte13, byte2)
