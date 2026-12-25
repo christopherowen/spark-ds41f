@@ -1,6 +1,6 @@
 # A 6-bit first pass over the output head
 
-**Status: written, not built or measured.** Base: `827c15da728` (candidate-88 r9d). The change is `88abb2d4d06`, all of it in `packages/spark_ds41`.
+**Status: measured Step 1 on `tp4-switched` (`sp1`–`sp4`), failed `greedy4` saving gate (`-54.8 µs` at `5..8` rows, `-96.2 µs` at `9..16` rows, up to `-867.3 µs` at `65..127` rows), dropped.** Base: `9192e5d2e86` (`candidate-90` `r10g`, image `spark-ds41f:exp-candidate-90-r10g`). The change is `88abb2d4d06`, all of it in `packages/spark_ds41`.
 
 **One variable:** the bits a weight in the head's screening table, 8 to 6.
 
@@ -79,4 +79,31 @@ Host test suite: 1,331 tests, 2 errors, both in `test_mid_cut` and in code this 
 
 ## Runs
 
-None yet.
+Step 1 measured on `tp4-switched` (`sp1`–`sp4` / `spark-0009`–`spark-0012`) against `spark-ds41f:exp-candidate-90-r10g`:
+
+1. Capture boot (`experiments/2026-12-24-six-bit-head-screen/count/tp4-switched-dev.json`, `--empty-kv-cache`, not timed): ran `scripts/sonar_determinism.py --tokens 192 --long-lines 700 --wide --no-logprobs` (`0` differences) and `scripts/batch_invariance_gate.py --repeats 3 --scenarios plain_nothink,shared_prefix,mixed_sampled` (`0` mismatches), saving 1,200 real served steps (`10,601` tokens across `1..127` rows) to `cache/head-inputs-6bit`, then stopped the engine.
+2. Side-by-side head screen (`scripts/lab.py kernel-local experiments/2026-12-24-six-bit-head-screen/bundles/six` on `sp1`), followed immediately by deleting `cache/head-inputs-6bit` on all four nodes:
+   - **Parity (`calls_that_differ`):** `6bit_against_8bit = 0`, `6bit_against_full_head = 0` (exit 0).
+   - **Surviving vocabulary rows (`left`, max rank out of 32,320 rows per rank) and cold-L2 whole-head time (`time`, slowest rank, µs):**
+
+| Case | Rows | Steps (count / timed) | 8-bit left `p50` (`p90`) | 6-bit left `p50` (`p90`, `max`) | 8-bit mean, µs | 6-bit mean, µs | Saved (`8bit - 6bit`), µs | Steps slower |
+|---|---|---|---:|---:|---:|---:|---:|---:|
+| `first_pass` | `1..4` | 18 / 18 | — | — | 736.0 | 579.9 | `+156.1` | 0 / 18 |
+| `greedy` | `1..4` | 18 / 18 | 8 (14) | 57 (293, 9,203) | 762.9 | 648.4 | `+114.5` | 1 / 18 |
+| **`greedy4`** | **`1..4`** | **18 / 18** | **28 (54)** | **570 (1,343, 12,185)** | **780.3** | **707.0** | **`+73.3`** | **1 / 18** |
+| `sampled` | `1..4` | 18 / 18 | 2 (4) | 3 (5, 18) | 775.3 | 625.1 | `+150.1` | 0 / 18 |
+| `first_pass` | `5..8` | 1,037 / 24 | — | — | 750.9 | 593.5 | `+157.5` | 0 / 24 |
+| `greedy` | `5..8` | 1,037 / 24 | 21 (42) | 491 (2,461, 12,444) | 775.9 | 683.1 | `+92.8` | 4 / 24 |
+| **`greedy4`** | **`5..8`** | **1,037 / 24** | **71 (125)** | **1,454 (6,492, 17,275)** | **784.4** | **839.2** | **`-54.8`** | **8 / 24** |
+| `sampled` | `5..8` | 1,037 / 24 | 7 (14) | 31 (195, 1,125) | 786.5 | 645.7 | `+140.8` | 0 / 24 |
+| `first_pass` | `9..16` | 25 / 24 | — | — | 754.3 | 600.5 | `+153.7` | 0 / 24 |
+| `greedy` | `9..16` | 25 / 24 | 36 (62) | 870 (4,189, 7,406) | 775.7 | 709.0 | `+66.7` | 2 / 24 |
+| **`greedy4`** | **`9..16`** | **25 / 24** | **116 (208)** | **2,916 (9,043, 12,688)** | **792.4** | **888.6** | **`-96.2`** | **16 / 24** |
+| `sampled` | `9..16` | 25 / 24 | 13 (23) | 42 (395, 1,617) | 794.9 | 669.0 | `+125.9` | 0 / 24 |
+| `greedy4` | `17..32` | 80 / 24 | 252 (406) | 6,111 (14,715, 16,629) | 872.1 | 965.9 | `-93.8` | 13 / 24 |
+| `greedy4` | `33..64` | 35 / 24 | 478 (769) | 14,370 (19,059, 20,239) | 1,001.1 | 1,502.5 | `-501.4` | 24 / 24 |
+| `greedy4` | `65..127` | 5 / 5 | 701 (1,056) | 18,740 (20,477, 20,477) | 1,207.4 | 2,074.7 | `-867.3` | 5 / 5 |
+
+## Conclusion
+
+**Stopped and dropped at Step 1.** Although 6 bits is 100% lossless (`0` differing calls across 1,200 served steps) and cuts the first-pass table read by ~154–158 µs at `1..16` rows, production's top-4 greedy check (`greedy4`) leaves `1,454` (`p50`) to `6,492` (`p90`) surviving rows at `5..8` rows (a single-stream DSpark decode step) and `2,916` (`p50`) to `9,043` (`p90`) at `9..16` rows. The scattered 12-bit exact refinement of those survivors makes `greedy4` `54.8 µs` slower at `5..8` rows, `96.2 µs` slower at `9..16` rows, and `501–867 µs` slower at `33..127` rows, missing the `>= +60 µs` gate across `5..16` rows. `cache/head-inputs-6bit` was deleted from all four nodes.
