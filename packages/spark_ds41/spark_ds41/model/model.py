@@ -3138,6 +3138,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             allocate_on_init=False,
             defer_allocation=True,
             slot_memory=eo.slot_memory,
+            pair_eviction=eo.pair_eviction,
         )
         GlobalExpertSlotPool.set_active_pool(pool)
 
