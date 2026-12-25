@@ -37,7 +37,7 @@ from .config import *  # noqa: F401,F403
 from .doctor import *  # noqa: F401,F403
 from .cluster import *  # noqa: F401,F403
 from .build import *  # noqa: F401,F403
-from . import sonar
+from . import energy, sonar
 
 BENCH_SCHEMA = 1
 
@@ -97,11 +97,17 @@ class MemoryWatch:
     """Per-node memory each second and GPU/board temperatures every fifteen.
 
     Temperatures change slowly; polling nvidia-smi less often keeps its GPU
-    queries out of more of the timed steps.
+    queries out of more of the timed steps. Power samples (energy.py) come from the
+    same loop: the GPU's from that query, the whole system's each second where the
+    dgx_spbm_power driver is loaded (a sysfs read, no GPU query).
     """
 
     SCRIPT = (
+        'p=; for l in /sys/class/hwmon/hwmon*/power*_label; do '
+        '[ "$(cat "${l%/*}/name" 2>/dev/null)" = dgx_spbm_power ] && [ "$(cat "$l" 2>/dev/null)" = sys_total ] '
+        '&& p="${l%_label}_input"; done; '
         "i=0; while :; do "
+        '[ -n "$p" ] && echo "P $(cat "$p" 2>/dev/null)"; '
         "awk '/^(MemAvailable|SwapTotal|SwapFree):/{v[$1]=$2} "
         'END{print "M", v["MemAvailable:"], v["SwapTotal:"]-v["SwapFree:"]}\' /proc/meminfo; '
         'if [ $((i % 15)) -eq 0 ]; then echo "T $(nvidia-smi --query-gpu='
@@ -121,6 +127,8 @@ class MemoryWatch:
         self.strict_thermal = os.environ.get("SPARK_DS41F_STRICT_TELEMETRY") == "1"
         self.thermal_last: dict[str, float | None] = {}
         self.thermal_errors: dict[str, str] = {}
+        # node -> energy.SCOPES key -> [(wall-clock time, watts)]
+        self.power: dict[str, dict[str, list]] = {node["name"]: {} for node in nodes["nodes"]}
         self.processes: list[subprocess.Popen] = []
         for node in nodes["nodes"]:
             process = subprocess.Popen(
@@ -147,7 +155,20 @@ class MemoryWatch:
             if kind == "M":
                 self._memory(name, rest)
             elif kind == "T":
-                self._temperature(name, parse_thermal(rest))
+                sample = parse_thermal(rest)
+                self._power(name, "gpu", sample["power_w"])
+                self._temperature(name, sample)
+            elif kind == "P":
+                self._power(name, "system", int(rest) / 1e6 if rest.isdigit() else None)
+
+    def _power(self, name: str, scope: str, watts: float | None) -> None:
+        if watts is not None and math.isfinite(watts):
+            with self.lock:
+                self.power[name].setdefault(scope, []).append((time.time(), watts))
+
+    def power_samples(self) -> dict[str, dict[str, list]]:
+        with self.lock:
+            return {name: {scope: list(taken) for scope, taken in kinds.items()} for name, kinds in self.power.items()}
 
     def _memory(self, name: str, text: str) -> None:
         try:
@@ -1245,6 +1266,16 @@ def wait_watched(process: subprocess.Popen, memory: MemoryWatch, halted: list[st
             halt("interrupted")
 
 
+def suite_energy(output: Path, windows: Path, memory: MemoryWatch) -> dict:
+    """The suite's energy per token; a failure here is recorded and never fails the run."""
+    try:
+        return energy.measure(output, energy.read_windows(windows), memory.power_samples(),
+                              sonar.module("stats").describe)
+    except Exception as error:  # noqa: BLE001 - an extra reading beside the suite's own results
+        print(f"WARN: energy per token not measured: {type(error).__name__}: {error}")
+        return {}
+
+
 def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_name: str, config_path: Path,
                 fan_control: bool) -> int:
     """Run a Sonar suite (config/suites/<name>.json, a Sonar built-in, or a JSON file) on the
@@ -1288,7 +1319,7 @@ def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_nam
     if not output.is_absolute():
         output = ROOT / output
     output.mkdir(parents=True, exist_ok=True)
-    conditions: dict = {"cooling": None, "fan_curve": []}
+    conditions: dict = {"cooling": None, "fan_curve": [], "energy": {}}
     halted: list[str] = []
     child: dict[str, subprocess.Popen] = {}
 
@@ -1343,11 +1374,16 @@ def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_nam
             })
         else:
             suite_env.pop("SPARK_BENCH_COOL", None)
+        handle, windows = tempfile.mkstemp(suffix=".jsonl")
+        os.close(handle)
+        suite_env[sonar.WINDOWS_ENV] = windows
         try:
             child["process"] = subprocess.Popen(argv, cwd=ROOT, env=suite_env)
             returncode = wait_watched(child["process"], memory, halted, halt)
+            conditions["energy"] = suite_energy(output, Path(windows), memory)
         finally:
             os.unlink(metadata)
+            os.unlink(windows)
         code = SUITE_FAILED if returncode or halted else 0
     finally:
         conditions["fan_stop_failures"] = stop_fan_curve(nodes, nodes["nodes"], conditions["fan_curve"])
@@ -1376,6 +1412,10 @@ def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_nam
     if conditions.get("reboot_cooling_error"):
         print(f"ERROR: reboot cooling failed: {conditions['reboot_cooling_error']}")
         code = code or SUITE_FAILED
+    recorded = reference_path / "conditions.json" if reference_path else None
+    reference_energy = json.loads(recorded.read_text()).get("energy") if recorded and recorded.is_file() else None
+    for line in energy.lines(conditions["energy"], reference_energy):
+        print(line)
     if reference_path:
         sonar.run("compare", str(reference_path), str(output))
         print(f"reference: {reference_path}")
