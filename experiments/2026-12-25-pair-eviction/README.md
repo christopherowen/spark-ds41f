@@ -8,7 +8,7 @@ A decode step misses fewer experts when the victim choice also knows which exper
 
 ## Intended delta
 
-One variable: `expert_offload.pair_eviction`. `false` goes back to the rule of today.
+One variable: `expert_offload.pair_eviction`, off by default. `true` turns it on.
 
 `GlobalExpertSlotPool` counts, per layer, how often each expert was used in the same step as another one or in the step after it. At every decode step it turns the counts into one weight per expert: an estimate of how much likelier than by chance the expert is while the experts of the layer's latest step are active. The victim choice multiplies the decayed use count (plus 0.05) by that weight. Experts of an earlier text tend to go first, even when they are still as warm.
 
@@ -22,7 +22,7 @@ It costs 12 MiB of host memory for 40 layers, and CPU time (below).
 
 ## Replay
 
-`replay.py` runs recorded routes of DeepSeek-V4.1-Flash-1214 through this repository's own `GlobalExpertSlotPool` and `_reader.c`: which experts each decode step used in each layer, recorded with [ds41-fast](https://github.com/knapcio/ds41-fast). It starts every arm from the bundled hotlist and counts the missing experts. Nothing is read. The recordings are not in this repository; `replay.py` describes their format. A repeat gives the same numbers. Every row is in `runs/misses.txt`.
+`replay.py` runs recorded routes of DeepSeek-V4.1-Flash-1214 through this repository's own `GlobalExpertSlotPool` and `_reader.c`: which experts each decode step used in each layer, recorded with [ds41-fast](https://github.com/knapcio/ds41-fast). It starts every arm from the bundled hotlist and counts the missing experts. Nothing is read. The recordings are not in this repository; `replay.py` describes their format, and `runs/recordings.txt` has their checksums, shapes and settings. A repeat gives the same numbers. Every row is in `runs/misses.txt`.
 
 ```sh
 PYTHONPATH=packages/spark_ds41 python3 experiments/2026-12-25-pair-eviction/replay.py RECORDINGS
@@ -68,7 +68,7 @@ The replay leaves out the read-ahead, the runner-up credit, prefills and the DSp
 
 ## CPU time
 
-The same replay on a DGX Spark: one process, no engine, no reads, no GPU, GCC 13.3 (the loop that is now `replay.py RECORDINGS cpu`). Milliseconds of routing and victim choice per decode step, all 40 layers together. Mean of two runs, order off, on, on, off; every run is in `runs/cpu.txt`:
+The same replay on a DGX Spark: one process, no engine, no reads, no GPU, GCC 13.3 (the loop that is now `replay.py RECORDINGS cpu`; the commands are in `runs/cpu-commands.txt`). Milliseconds of routing and victim choice per decode step, all 40 layers together. Mean of two runs, order off, on, on, off; every run is in `runs/cpu.txt`:
 
 | | One stream, benchmark prompts | One stream, long chat 1 | Four streams | Eight streams |
 |---|---:|---:|---:|---:|

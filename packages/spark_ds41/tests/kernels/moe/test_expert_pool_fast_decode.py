@@ -700,7 +700,7 @@ def test_phase_aware_circular_layer_distance_eviction_c_and_python_match(
 
     def _run_choice(fast_host: bool) -> tuple[list[int], list[int], list[int]]:
         pool = GlobalExpertSlotPool(
-            meta, total_slots=total_slots, lru_window_frac=0.0
+            meta, total_slots=total_slots, lru_window_frac=0.0, pair_eviction=True
         )
         try:
             pool.fast_host_route = fast_host
@@ -727,6 +727,9 @@ def test_phase_aware_circular_layer_distance_eviction_c_and_python_match(
             # Experts that hardly ever run with the current ones go first, though warm.
             pool.pair_gain[3] = 0.01
             owners = pool.slot_owner_layer.copy()
+            for s in range(total_slots):  # no ties: C and NumPy break them differently
+                if owners[s] == 3:
+                    pool.slot_score[s] = 10.0 + s
             _, victims_pair = pool.allocate_slots(
                 1, [4, 3], exclude_view_id=1, stream_synced=True, tick=103
             )

@@ -459,6 +459,8 @@ def _load_native():
     try:
         return _native.load()
     except RuntimeError as exc:
+        if "needs" not in str(exc):  # it did not build, or it is another version
+            raise
         pytest.skip(str(exc))
 
 
@@ -493,7 +495,8 @@ def test_eviction_when_a_layer_is_wider_than_the_weights(in_c: bool):
 def test_pair_eviction_is_off_beyond_1024_experts(experts: int, width: int | None):
     meta = SimpleNamespace(num_experts=experts)
     pool = GlobalExpertSlotPool(
-        meta, total_slots=16, device="cpu", allocate_on_init=False, defer_allocation=True
+        meta, total_slots=16, device="cpu", allocate_on_init=False, defer_allocation=True,
+        pair_eviction=True,
     )
     assert (None if pool.pair_gain is None else pool.pair_gain.shape[1]) == width
 
