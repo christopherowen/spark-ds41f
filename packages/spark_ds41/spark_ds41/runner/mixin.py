@@ -1814,9 +1814,15 @@ class SparkModelRunnerMixin:
             # The target's padding rows (prepare_inputs).
             tilelang_inputs.declare(tilelang_inputs.padding_rows_calls)
         if adaptive:
+            from spark_ds41.scheduler.draft_depth import short_block
+
             step_widths = tuple(
                 dict.fromkeys(
-                    (num_draft_steps, self.num_speculative_steps)
+                    (
+                        short_block(num_draft_steps),
+                        num_draft_steps,
+                        self.num_speculative_steps,
+                    )
                     if num_draft_steps > 0
                     else (self.num_speculative_steps,)
                 )
