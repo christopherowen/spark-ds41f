@@ -49,16 +49,16 @@ index 6ed6eb2..aabff17 100644
 -            + self.num_verification_tokens
 -            - self.num_speculative_tokens
 +            speculative_config is not None
-+            and speculative_config.use_dspark()
++            and speculative_config.use_dspark() is True
 +            and not speculative_config.uses_dynamic_speculative_decoding()
-+            and short_block(most) < most
++            and isinstance(most, int) and short_block(most) < most
 +        )
 +
 +    @property
 +    def num_uniform_spec_tokens(self) -> int:
 +        """Drafts of each request in a uniform decode batch: the ones every request
 +        gets, where the depth varies."""
-+        if self.varies_draft_depth:
++        if self.varies_draft_depth is True:
 +            from spark_ds41.scheduler.draft_depth import short_block
 +
 +            return short_block(self.num_spec_tokens_for_verification)
@@ -68,7 +68,7 @@ index 6ed6eb2..aabff17 100644
 +    def uniform_decode_rows(self) -> int:
 +        """Rows of the widest decode batch without copied drafts."""
 +        max_num_seqs = self.scheduler_config.max_num_seqs
-+        if self.varies_draft_depth:
++        if self.varies_draft_depth is True:
 +            from spark_ds41.scheduler.draft_depth import decode_rows
 +
 +            return decode_rows(max_num_seqs, self.num_spec_tokens_for_verification)
@@ -80,7 +80,7 @@ index 6ed6eb2..aabff17 100644
 +        copies = self.num_verification_tokens > self.num_speculative_tokens
 +        block = (
 +            self.num_uniform_spec_tokens
-+            if self.varies_draft_depth and copies
++            if self.varies_draft_depth is True and copies
 +            else self.num_speculative_tokens
          )
 +        return self.uniform_decode_rows + self.num_verification_tokens - block
@@ -111,7 +111,7 @@ index 6ed6eb2..aabff17 100644
          max_num_seqs = self.scheduler_config.max_num_seqs
          speculative_config = self.speculative_config
 +        longest = 1 + self.num_spec_tokens_for_verification
-+        if self.varies_draft_depth and decode_query_len <= longest:
++        if self.varies_draft_depth is True and decode_query_len <= longest:
 +            from spark_ds41.scheduler.draft_depth import MAX_LONG_REQUESTS
 +
 +            return {
@@ -171,7 +171,7 @@ index 321bb65..0eb212d 100644
              )
 +        self._draft_depth = (
 +            DraftDepth(self.num_spec_tokens)
-+            if getattr(vllm_config, "varies_draft_depth", False)
++            if getattr(vllm_config, "varies_draft_depth", False) is True
 +            else None
 +        )
 +        # The drafts a request is padded to before it has any.
@@ -243,7 +243,7 @@ index ac6952b..758d4e0 100644
 -            self.num_draft_steps
 +            (
 +                self.vllm_config.num_uniform_spec_tokens
-+                if self.vllm_config.varies_draft_depth
++                if self.vllm_config.varies_draft_depth is True
 +                else self.num_draft_steps
 +            )
              + self.model_state.num_new_sampled_tokens_per_step
@@ -260,7 +260,7 @@ index ac6952b..758d4e0 100644
 +            if (
 +                getattr(self, "_use_spark_tilelang", False)
 +                and num_spec_tokens < draft_tokens.shape[1]
-+                and not (num_spec_tokens and self.vllm_config.varies_draft_depth)
++                and not (num_spec_tokens and self.vllm_config.varies_draft_depth is True)
              ):
                  draft_tokens = draft_tokens[:, :num_spec_tokens]
              confidences = self.speculator.draft_token_confidence_probs
