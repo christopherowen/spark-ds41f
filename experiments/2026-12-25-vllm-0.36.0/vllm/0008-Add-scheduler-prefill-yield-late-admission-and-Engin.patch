@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
-Subject: [PATCH 08/56] Add scheduler prefill-yield, late admission, and
- EngineCore fork startup
+Subject: [PATCH] Add scheduler prefill-yield, late admission, and EngineCore
+ fork startup
 
 Delegate prefill-yield fairness and late request admission hooks from Scheduler
 to SparkSchedulerMixin, and allow EngineCoreProc to fork before CUDA is
@@ -31,8 +31,9 @@ Upstream status: Local scheduler and startup seam.
  vllm/v1/outputs.py                    |    9 +-
  vllm/v1/request.py                    |    9 +
  vllm/v1/spec_decode/metrics.py        |   23 +-
+ vllm/v1/structured_output/__init__.py |   40 +-
  vllm/v1/utils.py                      |   86 ++
- 17 files changed, 1545 insertions(+), 350 deletions(-)
+ 18 files changed, 1581 insertions(+), 354 deletions(-)
 
 diff --git a/vllm/outputs.py b/vllm/outputs.py
 index 908a61c002..362d6b651f 100644
@@ -2743,6 +2744,93 @@ index 2ee5117a6a..5a1c351ebf 100644
          for pos, counter in enumerate(
              self.counter_spec_decode_num_accepted_tokens_per_pos.get(engine_idx, [])
          ):
+diff --git a/vllm/v1/structured_output/__init__.py b/vllm/v1/structured_output/__init__.py
+index 950b07d0d7..b61c23db8d 100644
+--- a/vllm/v1/structured_output/__init__.py
++++ b/vllm/v1/structured_output/__init__.py
+@@ -355,6 +355,7 @@ class StructuredOutputManager:
+         requests: dict[str, "Request"],
+         structured_output_request_ids: list[str],
+         scheduled_spec_decode_tokens: dict[str, list[int]],
++        draft_zero_req_ids: set[str] | None = None,
+     ) -> "npt.NDArray[np.int32] | None":
+         # Prepare the structured output bitmask for this batch.
+         if not structured_output_request_ids:
+@@ -363,6 +364,13 @@ class StructuredOutputManager:
+         # Covers both speculative decoding and diffusion LLMs (canvas_length).
+         # Must match the worker's mask stride (decode_query_len).
+         max_num_spec_tokens = self.vllm_config.num_spec_tokens_for_verification
++        spec_config = self.vllm_config.speculative_config
++        if spec_config is not None and getattr(
++            spec_config, "num_verification_tokens", None
++        ):
++            max_num_spec_tokens = max(
++                max_num_spec_tokens, spec_config.num_verification_tokens
++            )
+         is_diffusion = self.vllm_config.model_config.is_diffusion
+         mask_stride = max_num_spec_tokens + (0 if is_diffusion else 1)
+ 
+@@ -388,6 +396,7 @@ class StructuredOutputManager:
+         if (
+             len(structured_output_request_ids) > self.fill_bitmask_parallel_threshold
+             and max_num_spec_tokens == 0
++            and not draft_zero_req_ids
+         ):
+             promises = []
+             batch = []
+@@ -448,18 +457,36 @@ class StructuredOutputManager:
+                     else req_tokens
+                 )
+ 
++                draft_zero = draft_zero_req_ids is not None and (
++                    req_id in draft_zero_req_ids
++                )
+                 state_advancements = 0
+                 padding_or_grammar_invalid = False
++                row_offset = 0
+                 for i, token in enumerate(tokens_to_mask):
++                    emit_row = (i > 0 or not draft_zero) and row_offset < mask_stride
+                     if padding_or_grammar_invalid:
+-                        self._fill_bitmasks(((grammar, base_index + i, False, ()),))
++                        if emit_row:
++                            self._fill_bitmasks(
++                                ((grammar, base_index + row_offset, False, ()),)
++                            )
++                            row_offset += 1
+                         continue
+ 
+                     apply_bitmask = i >= constraint_start
+                     row_masked = masked_ids if i < constraint_start else ()
+-                    self._fill_bitmasks(
+-                        ((grammar, base_index + i, apply_bitmask, row_masked),)
+-                    )
++                    if emit_row:
++                        self._fill_bitmasks(
++                            (
++                                (
++                                    grammar,
++                                    base_index + row_offset,
++                                    apply_bitmask,
++                                    row_masked,
++                                ),
++                            )
++                        )
++                        row_offset += 1
+                     if token == -1:
+                         padding_or_grammar_invalid = True
+                     elif i >= grammar_start:
+@@ -469,6 +496,11 @@ class StructuredOutputManager:
+                             state_advancements += 1
+                         else:
+                             padding_or_grammar_invalid = True
++                while row_offset < mask_stride:
++                    self._fill_bitmasks(
++                        ((grammar, base_index + row_offset, False, ()),)
++                    )
++                    row_offset += 1
+ 
+                 if state_advancements > 0:
+                     grammar.rollback(state_advancements)
 diff --git a/vllm/v1/utils.py b/vllm/v1/utils.py
 index d84f68bad2..aa8a7931dc 100644
 --- a/vllm/v1/utils.py

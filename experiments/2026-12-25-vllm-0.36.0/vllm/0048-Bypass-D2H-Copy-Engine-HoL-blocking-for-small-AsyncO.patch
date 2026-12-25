@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: XumingYE <XumingYE@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 17:57:06 +0100
-Subject: [PATCH 48/56] Bypass D2H Copy Engine HoL blocking for small
- AsyncOutput readbacks
+Subject: [PATCH] Bypass D2H Copy Engine HoL blocking for small AsyncOutput
+ readbacks
 
 Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee plus candidate-88 series (0001..0051).
 Rationale: While bulk KV-cache D2H DMA copies (CPU offload or NVMe bounce-ring

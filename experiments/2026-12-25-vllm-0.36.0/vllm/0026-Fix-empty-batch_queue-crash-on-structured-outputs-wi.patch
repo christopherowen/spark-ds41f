@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christo Mitov <christomitov@users.noreply.github.com>
 Date: Fri, 18 Dec 2026 15:39:21 -0500
-Subject: [PATCH 26/56] Fix empty batch_queue crash on structured outputs with
- sink rejection
+Subject: [PATCH] Fix empty batch_queue crash on structured outputs with sink
+ rejection
 
 Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
 Rationale: Under sink_rejection, AsyncScheduler._update_after_schedule

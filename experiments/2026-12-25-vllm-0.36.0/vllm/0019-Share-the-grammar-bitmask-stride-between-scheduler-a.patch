@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 21:56:53 +0100
-Subject: [PATCH 19/56] Share the grammar bitmask stride between scheduler and
- GPU worker
+Subject: [PATCH] Share the grammar bitmask stride between scheduler and GPU
+ worker
 
 Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
 Rationale: The scheduler fills max(num_speculative_tokens,
@@ -54,12 +54,12 @@ index 5e615ce638..d2425fd131 100644
      def max_decode_rows(self) -> int:
          return (
 diff --git a/vllm/v1/structured_output/__init__.py b/vllm/v1/structured_output/__init__.py
-index 950b07d0d7..b4b4e8cef8 100644
+index b61c23db8d..381159c199 100644
 --- a/vllm/v1/structured_output/__init__.py
 +++ b/vllm/v1/structured_output/__init__.py
-@@ -364,7 +364,7 @@ class StructuredOutputManager:
-         # Must match the worker's mask stride (decode_query_len).
-         max_num_spec_tokens = self.vllm_config.num_spec_tokens_for_verification
+@@ -372,7 +372,7 @@ class StructuredOutputManager:
+                 max_num_spec_tokens, spec_config.num_verification_tokens
+             )
          is_diffusion = self.vllm_config.model_config.is_diffusion
 -        mask_stride = max_num_spec_tokens + (0 if is_diffusion else 1)
 +        mask_stride = self.vllm_config.grammar_bitmask_stride

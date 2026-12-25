@@ -437,8 +437,11 @@ def test_full_cudagraph_decode_attn_prep_follows_kv_connector(
         SimpleNamespace(
             model_config=None,
             parallel_config=SimpleNamespace(pipeline_parallel_size=1),
+            kv_transfer_config=None,
         ),
+        SimpleNamespace(),
         {},
+        Mock(),
     )
     if has_kv_transfer_group:
         assert isinstance(connector, ActiveKVConnector)
@@ -496,6 +499,7 @@ def test_full_cudagraph_decode_attn_prep_follows_kv_connector(
         draft_tokens_handler=SimpleNamespace(begin_step=lambda *a: None),
         block_tables=SimpleNamespace(apply_staged_writes=lambda: None),
         kv_connector=connector,
+        adaptive_verification=None,
         speculator=SimpleNamespace(uses_target_attn_metadata=False),
         model_state=model_state,
         lora_config=None,
@@ -1697,6 +1701,7 @@ def test_post_capture_warmup_skips_non_graph_steps(monkeypatch):
             num_lookahead_tokens=num_spec_steps, is_mm_encoder_only=False
         ),
         kv_block_zeroer=None,
+        block_tables=SimpleNamespace(redirect_writes_to_null_block=False),
         kv_connector=SimpleNamespace(set_disabled=lambda disabled: None),
         sink=None,
     )

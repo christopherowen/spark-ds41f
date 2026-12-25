@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 14 Dec 2026 05:15:00 +0000
-Subject: [PATCH 24/56] Specialize unsteered and steered CUDA graphs via
- ModelState hooks
+Subject: [PATCH] Specialize unsteered and steered CUDA graphs via ModelState
+ hooks
 
 Allow ModelState to expose cudagraph_capture_cases, filter_secondary_cudagraph_sizes, cudagraph_capture_hook, reset_cudagraph_capture_hook, and cudagraph_dispatch_case when LoRA is not configured. Stock unsteered batches replay exact case-0 graphs with zero GLP steering launches (-166 us/step across 54 sublayers), while steered or mixed batches dispatch to compact case-1 graphs sharing the same global graph memory pool.
 
@@ -17,10 +17,10 @@ Upstream status: Local V2 ModelState CUDA-graph specialization seam.
  2 files changed, 79 insertions(+), 10 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/cudagraph_utils.py b/vllm/v1/worker/gpu/cudagraph_utils.py
-index 76b9cf8315..e899bd2a4f 100644
+index cfacdc1f2c..e1fb3a364e 100644
 --- a/vllm/v1/worker/gpu/cudagraph_utils.py
 +++ b/vllm/v1/worker/gpu/cudagraph_utils.py
-@@ -235,11 +235,13 @@ class CudaGraphManager:
+@@ -234,11 +234,13 @@ class CudaGraphManager:
          single_request_prefill_tokens: int = 0,
          *,
          decode_query_len: int | None = None,
@@ -34,7 +34,7 @@ index 76b9cf8315..e899bd2a4f 100644
          self.device = device
          self.max_num_reqs = vllm_config.scheduler_config.max_num_seqs
          self.compilation_config = vllm_config.compilation_config
-@@ -325,6 +327,12 @@ class CudaGraphManager:
+@@ -324,6 +326,12 @@ class CudaGraphManager:
              dispatch_map[n] = captured_with_lora[case_idx]
          return dispatch_map, captured_with_lora[-1]
  
@@ -47,7 +47,7 @@ index 76b9cf8315..e899bd2a4f 100644
      def _resolve_effective_loras(self, num_active_loras: int) -> int:
          """Map an actual active-LoRA count to its captured graph case."""
          if num_active_loras <= 0 or not self._lora_dispatch_map:
-@@ -413,15 +421,23 @@ class CudaGraphManager:
+@@ -412,15 +420,23 @@ class CudaGraphManager:
                  or compilation_config.max_cudagraph_capture_size
                  or 0
              )
@@ -77,7 +77,7 @@ index 76b9cf8315..e899bd2a4f 100644
                  desc = BatchExecutionDescriptor(
                      cg_mode=decode_mode,
                      num_tokens=num_tokens,
-@@ -444,9 +460,15 @@ class CudaGraphManager:
+@@ -443,9 +459,15 @@ class CudaGraphManager:
                  varlen_sizes = self.vllm_config.get_varlen_decode_cudagraph_token_sizes(
                      self.decode_query_len
                  )
@@ -93,7 +93,7 @@ index 76b9cf8315..e899bd2a4f 100644
                  desc = BatchExecutionDescriptor(
                      cg_mode=decode_mode,
                      num_tokens=num_tokens,
-@@ -470,9 +492,18 @@ class CudaGraphManager:
+@@ -469,9 +491,18 @@ class CudaGraphManager:
                  self.decode_max_reqs,
                  decode_max_tokens,
              )
@@ -112,7 +112,7 @@ index 76b9cf8315..e899bd2a4f 100644
                  desc = BatchExecutionDescriptor(
                      cg_mode=decode_mode,
                      num_tokens=n * q,
-@@ -485,9 +516,15 @@ class CudaGraphManager:
+@@ -484,9 +515,15 @@ class CudaGraphManager:
                  if ubatch_desc is not None:
                      decode_descs.append(ubatch_desc)
  
@@ -128,7 +128,7 @@ index 76b9cf8315..e899bd2a4f 100644
              if mixed_mode:
                  # for PIECEWISE graphs there is no limit on requests when replaying
                  # i.e. no request padding is needed, so we leave it as None.
-@@ -841,6 +878,7 @@ class ModelCudaGraphManager(CudaGraphManager):
+@@ -849,6 +886,7 @@ class ModelCudaGraphManager(CudaGraphManager):
          single_request_prefill_tokens: int = 0,
          *,
          decode_query_len: int | None = None,
@@ -136,7 +136,7 @@ index 76b9cf8315..e899bd2a4f 100644
      ):
          super().__init__(
              vllm_config,
-@@ -853,6 +891,7 @@ class ModelCudaGraphManager(CudaGraphManager):
+@@ -861,6 +899,7 @@ class ModelCudaGraphManager(CudaGraphManager):
              specialize_full_decode=specialize_full_decode,
              single_request_prefill_tokens=single_request_prefill_tokens,
              decode_query_len=decode_query_len,
@@ -144,7 +144,7 @@ index 76b9cf8315..e899bd2a4f 100644
          )
          self.hidden_states: torch.Tensor | None = None
          self.aux_hidden_states: list[torch.Tensor] = []
-@@ -1168,7 +1207,12 @@ class ModelCudaGraphManager(CudaGraphManager):
+@@ -1176,7 +1215,12 @@ class ModelCudaGraphManager(CudaGraphManager):
  
              return forward_fn
  

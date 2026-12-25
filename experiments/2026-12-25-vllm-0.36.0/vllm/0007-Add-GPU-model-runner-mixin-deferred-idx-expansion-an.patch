@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
-Subject: [PATCH 07/56] Add GPU model runner mixin, deferred idx expansion, and
+Subject: [PATCH] Add GPU model runner mixin, deferred idx expansion, and
  DSpark hooks
 
 Wire SparkModelRunnerMixin into GPUModelRunner with DeepSeek-V4.1 attention
@@ -23,7 +23,7 @@ Upstream status: Deferred idx expansion candidate for upstream; runner mixin loc
  vllm/v1/worker/encoder_cudagraph.py          |   18 +-
  vllm/v1/worker/gpu/async_utils.py            |  125 +-
  vllm/v1/worker/gpu/buffer_utils.py           |   99 +-
- vllm/v1/worker/gpu/cudagraph_utils.py        |  533 ++++++++-
+ vllm/v1/worker/gpu/cudagraph_utils.py        |  551 ++++++++-
  vllm/v1/worker/gpu/input_batch.py            |  298 ++++-
  vllm/v1/worker/gpu/kv_connector.py           |    2 +-
  vllm/v1/worker/gpu/model_runner.py           | 1066 +++++++++++++++---
@@ -33,7 +33,7 @@ Upstream status: Deferred idx expansion candidate for upstream; runner mixin loc
  vllm/v1/worker/gpu/sample/sampler.py         |    7 +
  vllm/v1/worker/gpu/spec_decode/__init__.py   |   11 +
  vllm/v1/worker/gpu/states.py                 |   32 +-
- 15 files changed, 2392 insertions(+), 376 deletions(-)
+ 15 files changed, 2405 insertions(+), 381 deletions(-)
 
 diff --git a/vllm/compilation/breakable_cudagraph.py b/vllm/compilation/breakable_cudagraph.py
 index d3901a07c0..f35375a333 100644
@@ -650,7 +650,7 @@ index ab028d0f94..a4e33035e6 100644
              t.clear_staged_writes()
  
 diff --git a/vllm/v1/worker/gpu/cudagraph_utils.py b/vllm/v1/worker/gpu/cudagraph_utils.py
-index ce840c144a..76b9cf8315 100644
+index ce840c144a..cfacdc1f2c 100644
 --- a/vllm/v1/worker/gpu/cudagraph_utils.py
 +++ b/vllm/v1/worker/gpu/cudagraph_utils.py
 @@ -1,11 +1,13 @@
@@ -667,7 +667,15 @@ index ce840c144a..76b9cf8315 100644
  from itertools import groupby, product
  from typing import TYPE_CHECKING, Any, NamedTuple
  
-@@ -67,6 +69,22 @@ if TYPE_CHECKING:
+@@ -49,7 +51,6 @@ from vllm.v1.kv_cache_interface import KVCacheConfig
+ from vllm.v1.worker.gpu.attn_utils import build_slot_mappings_by_layer
+ from vllm.v1.worker.gpu.block_table import BlockTables
+ from vllm.v1.worker.gpu.cp_utils import prepare_dcp_local_seq_lens
+-from vllm.v1.worker.gpu.cudagraph_warmup import descs_to_warm
+ from vllm.v1.worker.gpu.input_batch import (
+     InputBatch,
+     InputBuffers,
+@@ -67,6 +68,22 @@ if TYPE_CHECKING:
  
  logger = init_logger(__name__)
  
@@ -690,7 +698,7 @@ index ce840c144a..76b9cf8315 100644
  
  class AttentionState(NamedTuple):
      attn_metadata: dict[str, Any] | None
-@@ -89,6 +107,7 @@ class BatchExecutionDescriptor:
+@@ -89,6 +106,7 @@ class BatchExecutionDescriptor:
      num_active_loras: int = 0
      # Number of microbatches the batch is split into (DBO). 1 means no splitting.
      num_ubatches: int = 1
@@ -698,7 +706,7 @@ index ce840c144a..76b9cf8315 100644
  
      def dummy_num_reqs(self, max_num_reqs: int) -> int:
          return self.num_reqs or min(self.num_tokens, max_num_reqs)
-@@ -132,7 +151,11 @@ def _is_compatible(
+@@ -132,7 +150,11 @@ def _is_compatible(
              or (max_query_len is not None and desc.max_query_len >= max_query_len)
          )
          and (desc.num_reqs is None or desc.num_reqs >= num_reqs)
@@ -711,7 +719,7 @@ index ce840c144a..76b9cf8315 100644
          and desc.num_active_loras == num_active_loras
          and desc.num_ubatches == num_ubatches
      )
-@@ -147,6 +170,45 @@ def has_compiled_submodule(model: nn.Module) -> bool:
+@@ -147,6 +169,45 @@ def has_compiled_submodule(model: nn.Module) -> bool:
      )
  
  
@@ -757,7 +765,7 @@ index ce840c144a..76b9cf8315 100644
  class CudaGraphManager:
      """Captures and dispatches the CUDA graphs of one runner.
  
-@@ -164,19 +226,33 @@ class CudaGraphManager:
+@@ -164,19 +225,33 @@ class CudaGraphManager:
          vllm_config: VllmConfig,
          device: torch.device,
          cudagraph_mode: CUDAGraphMode,
@@ -792,7 +800,7 @@ index ce840c144a..76b9cf8315 100644
          # Uniform decode query length -> the most requests a batch of it has.
          self.decode_max_reqs = {
              q: min(max_reqs, self.max_num_reqs)
-@@ -197,6 +273,7 @@ class CudaGraphManager:
+@@ -197,6 +272,7 @@ class CudaGraphManager:
          self._lora_dispatch_map, self._max_lora_case = self._build_lora_dispatch_map()
  
          self.graphs: dict[BatchExecutionDescriptor, torch.cuda.CUDAGraph] = {}
@@ -800,7 +808,7 @@ index ce840c144a..76b9cf8315 100644
          self.pool = current_platform.get_global_graph_pool() if cudagraph_mode else None
          # The stream of the last capture; graphs replayed inside these ones (in
          # their eager breaks) can capture on it to share the pool's free blocks.
-@@ -222,7 +299,7 @@ class CudaGraphManager:
+@@ -222,7 +298,7 @@ class CudaGraphManager:
  
          # Breakable CUDA graph (PW CUDA graph without torch.compile)
          self.use_breakable_cg = (
@@ -809,7 +817,7 @@ index ce840c144a..76b9cf8315 100644
              and self.cudagraph_mode.has_piecewise_cudagraphs()
          )
          self.breakable_cg_runner: BreakableCUDAGraphWrapper | None = None
-@@ -288,12 +365,23 @@ class CudaGraphManager:
+@@ -288,12 +364,23 @@ class CudaGraphManager:
              return
  
          compilation_config = self.compilation_config
@@ -838,7 +846,7 @@ index ce840c144a..76b9cf8315 100644
              logger.warning(
                  "Dropping %s from CUDA graph capture sizes: above "
                  "max_num_seqs * max_model_len = %d.",
-@@ -304,43 +392,83 @@ class CudaGraphManager:
+@@ -304,43 +391,83 @@ class CudaGraphManager:
          decode_sizes = self.decode_request_sizes
          if decode_sizes is None:
              decode_sizes = compilation_config.decode_cudagraph_capture_request_sizes
@@ -936,7 +944,7 @@ index ce840c144a..76b9cf8315 100644
              )
              for (n, q), num_active_loras in product(
                  decode_shapes, self.lora_capture_cases
-@@ -381,6 +509,19 @@ class CudaGraphManager:
+@@ -381,6 +508,19 @@ class CudaGraphManager:
                  if ubatch_desc is not None:
                      token_keyed_descs.append(ubatch_desc)
  
@@ -956,7 +964,7 @@ index ce840c144a..76b9cf8315 100644
          descs_by_mode: defaultdict[CUDAGraphMode, list[BatchExecutionDescriptor]] = (
              defaultdict(list)
          )
-@@ -416,19 +557,44 @@ class CudaGraphManager:
+@@ -416,19 +556,44 @@ class CudaGraphManager:
                  lora_descs = [
                      d for d in mode_descs if d.num_active_loras == num_active_loras
                  ]
@@ -1007,7 +1015,7 @@ index ce840c144a..76b9cf8315 100644
      def release_graphs(self) -> None:
          """Drop the captured graphs so a later capture() can refill them.
  
-@@ -473,8 +639,13 @@ class CudaGraphManager:
+@@ -473,8 +638,13 @@ class CudaGraphManager:
              stream: Capture on this stream instead of a new one.
  
          """
@@ -1023,8 +1031,13 @@ index ce840c144a..76b9cf8315 100644
              if self.ubatch_runner is not None:
                  # Join parked threads on failure to avoid blocking later captures.
                  stack.callback(self.ubatch_runner.abort_pending_run)
-@@ -499,14 +670,26 @@ class CudaGraphManager:
-                 )
+@@ -494,19 +664,40 @@ class CudaGraphManager:
+                     # graphs; the total cost is extrapolated from their
+                     # per-graph memory deltas.
+                     descs = descs[: self._max_full_descs_to_capture]
+-                to_warm = descs_to_warm(
+-                    descs, self.compilation_config, self.max_num_reqs
+-                )
                  if is_global_first_rank():
                      descs = tqdm(descs, desc=f"{progress_bar_desc} ({mode.name})")
 +                accepts_warmup = len(inspect.signature(create_forward_fn).parameters) >= 2
@@ -1037,12 +1050,25 @@ index ce840c144a..76b9cf8315 100644
 +                )
 +                warmed_families: set[tuple[Any, ...]] = set()
                  for desc in descs:
++                    family_key = (
++                        desc.cg_mode,
++                        desc.uniform_token_count,
++                        desc.max_query_len,
++                        desc.num_active_loras,
++                        desc.num_ubatches,
++                    )
++                    need_warmup = (
++                        desc.cg_mode == CUDAGraphMode.PIECEWISE
++                        and not self.use_breakable_cg
++                    ) or family_key not in warmed_families
                      # Prepare inputs and get forward function
 -                    forward_fn = create_forward_fn(desc)
-                     if desc in to_warm:
+-                    if desc in to_warm:
++                    if need_warmup:
 +                        forward_fn = invoke_create(desc, True)
                          self._warmup_for_capture(forward_fn)
 +                        torch.accelerator.synchronize()
++                        warmed_families.add(family_key)
                          if desc.cg_mode == CUDAGraphMode.FULL or self.use_breakable_cg:
                              # The eager forward consumed the prepared state.
 -                            forward_fn = create_forward_fn(desc)
@@ -1052,7 +1078,7 @@ index ce840c144a..76b9cf8315 100644
  
                      # Capture
                      logger.debug(
-@@ -520,14 +703,19 @@ class CudaGraphManager:
+@@ -520,14 +711,19 @@ class CudaGraphManager:
                          assert desc not in self.graphs, (
                              f"Graph already captured for {desc}"
                          )
@@ -1073,7 +1099,7 @@ index ce840c144a..76b9cf8315 100644
                              capture_pool(self.pool, self.vllm_config) as pool,
                              torch.cuda.graph(
                                  graph, pool, stream=self._capture_stream(desc)
-@@ -544,9 +732,12 @@ class CudaGraphManager:
+@@ -544,9 +740,12 @@ class CudaGraphManager:
                              free_after = torch.accelerator.get_memory_info()[0]
                              self._capture_mem_samples.append(free_before - free_after)
                          self.graphs[desc] = graph
@@ -1086,7 +1112,7 @@ index ce840c144a..76b9cf8315 100644
  
      def captured_token_counts(self) -> list[int]:
          """Sorted token counts with a captured graph, ignoring LoRA variants."""
-@@ -642,10 +833,14 @@ class ModelCudaGraphManager(CudaGraphManager):
+@@ -642,10 +841,14 @@ class ModelCudaGraphManager(CudaGraphManager):
          vllm_config: VllmConfig,
          device: torch.device,
          cudagraph_mode: CUDAGraphMode,
@@ -1102,7 +1128,7 @@ index ce840c144a..76b9cf8315 100644
      ):
          super().__init__(
              vllm_config,
-@@ -655,6 +850,9 @@ class ModelCudaGraphManager(CudaGraphManager):
+@@ -655,6 +858,9 @@ class ModelCudaGraphManager(CudaGraphManager):
              lora_capture_cases=lora_capture_cases,
              varlen_decode=varlen_decode,
              ubatch_runner=ubatch_runner,
@@ -1112,7 +1138,7 @@ index ce840c144a..76b9cf8315 100644
          )
          self.hidden_states: torch.Tensor | None = None
          self.aux_hidden_states: list[torch.Tensor] = []
-@@ -665,6 +863,34 @@ class ModelCudaGraphManager(CudaGraphManager):
+@@ -665,6 +871,34 @@ class ModelCudaGraphManager(CudaGraphManager):
          self.intermediate_tensor_rows: dict[
              BatchExecutionDescriptor, dict[str, int]
          ] = {}
@@ -1147,7 +1173,7 @@ index ce840c144a..76b9cf8315 100644
  
      def capture(
          self,
-@@ -683,6 +909,9 @@ class ModelCudaGraphManager(CudaGraphManager):
+@@ -683,6 +917,9 @@ class ModelCudaGraphManager(CudaGraphManager):
      ) -> None:
          """Capture CUDA graphs for model forward pass."""
          self.use_aux_hidden_state_outputs = use_aux_hidden_state_outputs
@@ -1157,7 +1183,7 @@ index ce840c144a..76b9cf8315 100644
          if self.use_breakable_cg:
              self.init_breakable_cg_runner(model)
  
-@@ -699,14 +928,25 @@ class ModelCudaGraphManager(CudaGraphManager):
+@@ -699,14 +936,25 @@ class ModelCudaGraphManager(CudaGraphManager):
          # The first output stored (of the widest PIECEWISE graph) may be narrower
          # than the widest decode graph, so size the buffers for the widest.
          max_tokens = max(
@@ -1187,7 +1213,7 @@ index ce840c144a..76b9cf8315 100644
          def persistent_like(x: torch.Tensor) -> torch.Tensor:
              return x.new_empty((max(max_tokens, x.shape[0]), *x.shape[1:]))
  
-@@ -727,14 +967,22 @@ class ModelCudaGraphManager(CudaGraphManager):
+@@ -727,14 +975,22 @@ class ModelCudaGraphManager(CudaGraphManager):
                      hidden_states = model_output
                      aux_hidden_states = []
                  if self.hidden_states is None:
@@ -1214,7 +1240,7 @@ index ce840c144a..76b9cf8315 100644
              else:
                  # Non-last PP rank.
                  assert isinstance(model_output, IntermediateTensors)
-@@ -839,6 +1087,40 @@ class ModelCudaGraphManager(CudaGraphManager):
+@@ -839,6 +1095,40 @@ class ModelCudaGraphManager(CudaGraphManager):
                  max_query_len=desc.max_query_len or desc.uniform_token_count,
                  pcp_manager=pcp_manager,
              )
@@ -1255,7 +1281,7 @@ index ce840c144a..76b9cf8315 100644
  
              # Capture with dummy rows marked as padding.
              input_buffers.is_padding.fill_(True)
-@@ -848,9 +1130,14 @@ class ModelCudaGraphManager(CudaGraphManager):
+@@ -848,9 +1138,14 @@ class ModelCudaGraphManager(CudaGraphManager):
  
              def forward_fn(cg_mode: CUDAGraphMode) -> None:
                  batch_descriptor = None
@@ -1271,7 +1297,7 @@ index ce840c144a..76b9cf8315 100644
                          num_active_loras=desc.num_active_loras,
                      )
                  with set_forward_context(
-@@ -868,6 +1155,8 @@ class ModelCudaGraphManager(CudaGraphManager):
+@@ -868,6 +1163,8 @@ class ModelCudaGraphManager(CudaGraphManager):
                          # run_pw_graph).
                          model_output = self.run_pw_graph(model, model_inputs)
                      else:
@@ -1280,7 +1306,7 @@ index ce840c144a..76b9cf8315 100644
                          model_output = model(**model_inputs)
  
                  if cg_mode == CUDAGraphMode.PIECEWISE:
-@@ -1024,7 +1313,10 @@ _MIN_PER_GRAPH_BYTES = 1 << 20
+@@ -1024,7 +1321,10 @@ _MIN_PER_GRAPH_BYTES = 1 << 20
  
  
  @torch.inference_mode()
@@ -1292,7 +1318,7 @@ index ce840c144a..76b9cf8315 100644
      """Estimate the GPU memory needed for CUDA graph capture.
  
      Called during memory profiling, *before* the real KV cache is allocated,
-@@ -1059,13 +1351,19 @@ def profile_cudagraph_memory(runner: "GPUModelRunner") -> int:
+@@ -1059,13 +1359,19 @@ def profile_cudagraph_memory(runner: "GPUModelRunner") -> int:
      # allocator's create_or_incref_pool assert when the real capture reuses
      # that pool ("use_count > 0 INTERNAL ASSERT FAILED").
      platform_cls = type(current_platform)
@@ -1315,7 +1341,7 @@ index ce840c144a..76b9cf8315 100644
  
          manager = runner.cudagraph_manager
          assert manager is not None
-@@ -1073,14 +1371,26 @@ def profile_cudagraph_memory(runner: "GPUModelRunner") -> int:
+@@ -1073,14 +1379,26 @@ def profile_cudagraph_memory(runner: "GPUModelRunner") -> int:
          # Don't count profiling captures; the real capture_model() runs later.
          saved_num_cudagraph_captured = compilation_counter.num_cudagraph_captured
          saved_capture_triggers = compilation_counter.num_gpu_runner_capture_triggers
@@ -1343,7 +1369,7 @@ index ce840c144a..76b9cf8315 100644
              if manager.use_breakable_cg:
                  # Create the breakable runner before the wrapper pool swap so
                  # its pool is covered as well.
-@@ -1115,11 +1425,35 @@ def profile_cudagraph_memory(runner: "GPUModelRunner") -> int:
+@@ -1115,11 +1433,35 @@ def profile_cudagraph_memory(runner: "GPUModelRunner") -> int:
          finally:
              compilation_counter.num_cudagraph_captured = saved_num_cudagraph_captured
              compilation_counter.num_gpu_runner_capture_triggers = saved_capture_triggers
@@ -1382,7 +1408,7 @@ index ce840c144a..76b9cf8315 100644
              # Drop the speculator's cudagraph managers; the real
              # initialize_kv_cache re-creates them. Their profiling graphs
              # release the throwaway pool here rather than after the real init.
-@@ -1144,7 +1478,9 @@ def _extrapolate_full_graph_memory(mem_samples: list[int], total_graphs: int) ->
+@@ -1144,7 +1486,9 @@ def _extrapolate_full_graph_memory(mem_samples: list[int], total_graphs: int) ->
      return first_capture + (total_graphs - 1) * per_graph
  
  
@@ -1393,7 +1419,7 @@ index ce840c144a..76b9cf8315 100644
      """Allocate the smallest KV cache that still lets every graph be captured."""
      from vllm.v1.core.kv_cache_config_builder import get_kv_cache_config_builder
      from vllm.v1.core.kv_cache_planning import get_kv_cache_groups_from_builder
-@@ -1155,8 +1491,15 @@ def _init_minimal_kv_cache_for_profiling(runner: "GPUModelRunner") -> None:
+@@ -1155,8 +1499,15 @@ def _init_minimal_kv_cache_for_profiling(runner: "GPUModelRunner") -> None:
      )
      # At least one block per sequence is required to capture the graphs.
      min_blocks = (
@@ -1411,7 +1437,7 @@ index ce840c144a..76b9cf8315 100644
      )
      minimal_config = builder.get_kv_cache_config_from_groups(
          runner.vllm_config, kv_cache_groups, num_blocks=min_blocks
-@@ -1169,15 +1512,28 @@ def _init_minimal_kv_cache_for_profiling(runner: "GPUModelRunner") -> None:
+@@ -1169,15 +1520,28 @@ def _init_minimal_kv_cache_for_profiling(runner: "GPUModelRunner") -> None:
  def _teardown_profiling_state(runner: "GPUModelRunner") -> None:
      """Release the profiling KV cache and captured graphs while keeping model
      weights, so the real `initialize_kv_cache` starts from a clean slate."""
@@ -1440,7 +1466,7 @@ index ce840c144a..76b9cf8315 100644
      # Dropping the manager releases the profiling graphs and throwaway pool.
      runner.cudagraph_manager = None
      # Release encoder graphs captured during profiling; the real
-@@ -1190,8 +1546,77 @@ def _teardown_profiling_state(runner: "GPUModelRunner") -> None:
+@@ -1190,8 +1554,77 @@ def _teardown_profiling_state(runner: "GPUModelRunner") -> None:
      if (model := getattr(runner, "model", None)) is not None:
          layers = itertools.chain(layers, model.modules())
      clear_layer_kv_caches(layers)

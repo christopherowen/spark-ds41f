@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Thu, 24 Dec 2026 01:25:00 +0100
-Subject: [PATCH 52/56] Keep unpadded request count in
- get_num_sampled_and_rejected
+Subject: [PATCH] Keep unpadded request count in get_num_sampled_and_rejected
 
 Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee plus candidate-88 series
 (0001..0055).
@@ -17,13 +16,22 @@ Quality: 0-ULP lossless; fixes tensor shape mismatch on padded full-CUDAGraph st
 Tests: packages/spark_ds41/tests/v1/worker/test_worker_and_cudagraph_seams.py.
 Upstream status: local fix to our TileLang token-count seam in 0029.
 ---
- vllm/v1/worker/gpu/input_batch.py | 10 +++++++---
- 1 file changed, 7 insertions(+), 3 deletions(-)
+ vllm/v1/worker/gpu/input_batch.py | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/input_batch.py b/vllm/v1/worker/gpu/input_batch.py
-index 4a155529e0..aaea2ba562 100644
+index 4a155529e0..293bcb79c6 100644
 --- a/vllm/v1/worker/gpu/input_batch.py
 +++ b/vllm/v1/worker/gpu/input_batch.py
+@@ -693,7 +693,7 @@ def _get_num_sampled_and_rejected_kernel(
+     cu_num_logits_ptr,
+     idx_mapping_ptr,
+     prefill_len_ptr,
+-    IS_SINGLE_TOKEN: tl.constexpr,
++    IS_SINGLE_TOKEN: tl.constexpr = False,
+ ):
+     batch_idx = tl.program_id(0)
+     req_state_idx = tl.load(idx_mapping_ptr + batch_idx)
 @@ -725,10 +725,15 @@ def get_num_sampled_and_rejected(
      *,
      single_token: bool = False,

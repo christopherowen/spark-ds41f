@@ -1,8 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 08:45:00 +0100
-Subject: [PATCH 12/56] Balance PP+async decode microbatches across pipeline
- stages
+Subject: [PATCH] Balance PP+async decode microbatches across pipeline stages
 
 Restore spark-ds41f-1126 patch 0854 on canonical vLLM: under PP+async,
 next_decode_eligible_step enforces pp_size steps between same-request decodes

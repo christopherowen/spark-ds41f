@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: leaderlemon <97303244+leaderlemon@users.noreply.github.com>
 Date: Wed, 23 Dec 2026 17:57:06 +0100
-Subject: [PATCH 47/56] Prevent prefill layer-segment starvation under
- short-prompt traffic
+Subject: [PATCH] Prevent prefill layer-segment starvation under short-prompt
+ traffic
 
 Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee plus candidate-88 series (0001..0050).
 Rationale: Bound layer-segmented long-prefill deferral when continuous short

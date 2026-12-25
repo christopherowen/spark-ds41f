@@ -183,6 +183,7 @@ class Engine:
         return chunk, 0
 
     def schedule(self, waiting):
+        self.manager.new_step_starts()
         work = []
         for request in list(self.running):
             left = request.num_prompt_tokens - request.num_computed_tokens

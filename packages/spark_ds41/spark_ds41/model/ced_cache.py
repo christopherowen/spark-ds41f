@@ -48,7 +48,9 @@ class CEDWindowManager(SlidingWindowManager):
         first = max(0, end - self.num_retained_tokens) // self.block_size
         return first, end // self.block_size
 
-    def _seal_boundaries(self, request, num_tokens: int, *, eff_floor: int) -> None:
+    def _seal_boundaries(
+        self, request, num_tokens: int, *, eff_floor: int, materialized: bool = False
+    ) -> None:
         length = request.num_prompt_tokens
         hashed_tokens = len(request.block_hashes) * self.block_pool.hash_block_size
         blocks = self.req_to_blocks.get(request.request_id, ())
@@ -68,7 +70,13 @@ class CEDWindowManager(SlidingWindowManager):
             if not tail or any(b.is_null or b.block_hash is not None for b in tail):
                 return
             self.block_pool.cache_full_blocks(
-                request, blocks, first, stop, self.block_size, self.kv_cache_group_id
+                request,
+                blocks,
+                first,
+                stop,
+                self.block_size,
+                self.kv_cache_group_id,
+                materialized=materialized,
             )
             for block in tail:
                 if block.block_hash is not None:
@@ -119,7 +127,10 @@ class CEDWindowManager(SlidingWindowManager):
             else max(0, request.num_prompt_tokens - self.manager_config.params.replay_tokens)
         )
         self._seal_boundaries(
-            request, request.num_computed_tokens, eff_floor=eff_floor
+            request,
+            request.num_computed_tokens,
+            eff_floor=eff_floor,
+            materialized=True,
         )
 
     def restore_tail(

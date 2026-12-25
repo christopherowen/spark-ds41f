@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
-Subject: [PATCH 06/56] Add worker mixin, RoCE fail-stop guard, KV-cache
- zeroing skip, and workspace
+Subject: [PATCH] Add worker mixin, RoCE fail-stop guard, KV-cache zeroing
+ skip, and workspace
 
 Wire SparkWorkerMixin into GPU Worker with RoCE fail-stop error attribution on
 determine_available_memory, execute_model, and sample_tokens, post-capture

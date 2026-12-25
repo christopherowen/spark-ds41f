@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 15:57:00 +0100
-Subject: [PATCH 14/56] Add config-driven idle-engine concurrent burst
- coalescing seam
+Subject: [PATCH] Add config-driven idle-engine concurrent burst coalescing
+ seam
 
 Delegate idle-engine concurrent request burst coalescing to
 spark_ds41.scheduler.burst (controlled by VLLM_IDLE_BURST_COALESCE_MS, default
