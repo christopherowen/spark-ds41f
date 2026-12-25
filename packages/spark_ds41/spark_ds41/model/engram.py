@@ -290,11 +290,21 @@ def _auto_row_cache_rows() -> int:
     opens: a table opened after it must not see less memory and get a smaller cache."""
     from vllm.config import get_current_vllm_config_or_none
 
+    from spark_ds41.cluster_features import get_expert_offload_config
     from spark_ds41.direct_io import direct_loader
     from spark_ds41.tilelang.prepare import available_memory_gib
     from spark_ds41.worker.mem_utils import reclaim_uma_memory
 
     config = get_current_vllm_config_or_none()
+    if get_expert_offload_config(config).enabled:
+        # Expert-offload shapes (TP1, TP2) open Layer 1's Engram table while
+        # MemAvailable still holds the unallocated GPU expert slot pool (~85 GiB
+        # on TP1), so free memory at table open is not spare headroom.
+        logger.info(
+            "Engram row cache: cache_rows=%d per table (expert_offload enabled)",
+            _DEFAULT_ROW_CACHE_ROWS,
+        )
+        return _DEFAULT_ROW_CACHE_ROWS
     kv_bytes = getattr(
         getattr(config, "cache_config", None), "kv_cache_memory_bytes", None
     )

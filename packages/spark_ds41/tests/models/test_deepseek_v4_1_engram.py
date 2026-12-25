@@ -1744,7 +1744,7 @@ def row_cache_memory(monkeypatch):
     from spark_ds41.direct_io import direct_loader
     from spark_ds41.tilelang import prepare
 
-    def set_memory(kv_gib, *readings, held_gib=0.0):
+    def set_memory(kv_gib, *readings, held_gib=0.0, expert_offload=False):
         engram_module._auto_row_cache_rows.cache_clear()
         monkeypatch.setattr(
             direct_loader, "held_sponge_bytes", lambda: int(held_gib * 2**30)
@@ -1752,6 +1752,7 @@ def row_cache_memory(monkeypatch):
         left = list(readings)
         monkeypatch.setattr(prepare, "available_memory_gib", lambda: left.pop(0))
         config = SimpleNamespace(
+            additional_config={"expert_offload": {"slots": 108}} if expert_offload else {},
             cache_config=SimpleNamespace(
                 kv_cache_memory_bytes=None if kv_gib is None else int(kv_gib * 2**30)
             ),
@@ -1792,6 +1793,15 @@ def test_both_tables_get_the_size_the_first_one_chose(row_cache_memory):
     row_cache_memory(16.5, 39.0, 20.0)
     assert engram_module._engram_row_cache_rows() == 4_194_304
     assert engram_module._engram_row_cache_rows() == 4_194_304
+
+
+def test_expert_offload_shapes_keep_default_row_cache_before_slot_pool_allocates(
+    row_cache_memory,
+):
+    # On TP1/TP2, MemAvailable reads ~102 GiB when Layer 1 opens before
+    # GlobalExpertSlotPool allocates its GPU expert slots.
+    row_cache_memory(1.5, 102.2, held_gib=0.0, expert_offload=True)
+    assert engram_module._engram_row_cache_rows() == 262_144
 
 
 @pytest.mark.parametrize("rows", [0, 65_536, 8_388_608])
