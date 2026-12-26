@@ -94,5 +94,6 @@ The least memory available was 3.71 GiB. The answers are the same.
 
 **The 400 slots did not come back.** After the prompts 9.56 GiB were available and the slots need
 6.65, which would have left 2.91 GiB, under the 3 GiB that must stay. The engine kept decoding with
-5,000 slots: 20.6 tok/s on code with one stream in the pass after the prompts. So this shape has to
-hold fewer slots: `experiments/2026-12-26-draft-row-price/tp1-32k.json` holds 5,370.
+5,000 slots. The pass after the prompts (`chunks32-k1-again`): 16.98 and 21.48 tok/s with one stream,
+prose and code, and 23.55 and 22.89 with four, 11% and 13% under the boots with 5,520 slots. The
+answers are the same. So this shape has to hold fewer slots: `experiments/2026-12-26-draft-row-price/tp1-32k.json` holds 5,370.
