@@ -2257,6 +2257,9 @@ class ExpertDiskCache:
 READ_AHEAD_CAP_BYTES = 960 * 1024 * 1024
 # A layer's experts are read ahead when this chance or more says the next chunk uses them.
 READ_AHEAD_MIN_CHANCE = 0.6
+# A prompt gets a plan if at least this much of it follows the chunk: fewer tokens use too
+# few of a layer's experts to pay for reading the later layers' again.
+PLAN_MIN_TOKENS_LEFT = 4096
 
 
 class GlobalExpertSlotPool:
@@ -3361,15 +3364,16 @@ class GlobalExpertSlotPool:
         return landed
 
     def plan_prefill(
-        self, request: str | None, layers: int, chunks_left: int, *, alone: bool
+        self, request: str | None, layers: int, tokens_left: int, *, alone: bool
     ) -> None:
         """Tell the pool what a step of a prompt runs, before its forward.
 
-        ``layers`` is how many of the first layers this chunk and the ``chunks_left`` after
-        it run (the last chunk, which runs them all, not counted), 0 for any other step.
-        While a plan is on, the slots serve those layers alone: the others' experts are not
-        needed before the last chunk. Taking their slots costs reads there, so a plan starts
-        only with two or more chunks to come and nobody decoding, and ends when somebody does.
+        ``layers`` is how many of the first layers this chunk runs, and every chunk after it
+        but the last, which runs them all; 0 for any other step. ``tokens_left`` is how much
+        of the prompt follows the chunk. While a plan is on, the slots serve those layers
+        alone: the others' experts are not needed before the last chunk. Taking their slots
+        costs reads there, so a plan starts only if enough of the prompt follows and nobody
+        decodes, and ends when somebody does.
         """
         if self.prefill_use is None:
             return
@@ -3377,7 +3381,9 @@ class GlobalExpertSlotPool:
         self._plan_decode_steps = self.decode_steps
         views = self._n_target_views
         going_on = self.prefill_layers > 0 and request == self._plan_request
-        if quiet and 0 < layers < views and (going_on or chunks_left >= 2):
+        if quiet and 0 < layers < views and (
+            going_on or tokens_left >= PLAN_MIN_TOKENS_LEFT
+        ):
             self.prefill_layers, self._plan_request = int(layers), request
         else:
             self.prefill_layers, self._plan_request = 0, None

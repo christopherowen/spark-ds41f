@@ -32,35 +32,35 @@ def _bare_pool(slots: int = 16, *, layers: int = 4, on: bool = True) -> GlobalEx
     return pool
 
 
-def test_a_plan_starts_with_chunks_to_come_and_ends_with_a_decode_step():
+def test_a_plan_starts_with_enough_to_come_and_ends_with_a_decode_step():
     pool = _bare_pool()
-    pool.plan_prefill("a", 2, 1, alone=True)
-    assert pool.prefill_layers == 0  # one more chunk does not pay for the slots
-    pool.plan_prefill("a", 2, 2, alone=True)
+    pool.plan_prefill("a", 2, 4095, alone=True)
+    assert pool.prefill_layers == 0  # the rest does not pay for the slots
+    pool.plan_prefill("a", 2, 4096, alone=True)
     assert pool.prefill_layers == 2
-    pool.plan_prefill("a", 2, 0, alone=False)  # going on, and nobody decoded in between
+    pool.plan_prefill("a", 2, 200, alone=False)  # going on, and nobody decoded in between
     assert pool.prefill_layers == 2
-    pool.plan_prefill("b", 2, 1, alone=False)  # another prompt starts afresh
+    pool.plan_prefill("b", 2, 200, alone=False)  # another prompt starts afresh
     assert pool.prefill_layers == 0
-    pool.plan_prefill("b", 2, 5, alone=False)
+    pool.plan_prefill("b", 2, 40000, alone=False)
     assert pool.prefill_layers == 2
     pool.decode_steps += 1
-    pool.plan_prefill("b", 2, 4, alone=False)
+    pool.plan_prefill("b", 2, 30000, alone=False)
     assert pool.prefill_layers == 0
-    pool.plan_prefill("b", 2, 3, alone=False)
+    pool.plan_prefill("b", 2, 20000, alone=False)
     assert pool.prefill_layers == 2
     pool.plan_prefill(None, 0, 0, alone=True)  # the last chunk, or a decode step
     assert pool.prefill_layers == 0
-    pool.plan_prefill("b", 4, 5, alone=True)  # it runs every layer
+    pool.plan_prefill("b", 4, 40000, alone=True)  # it runs every layer
     assert pool.prefill_layers == 0
     off = _bare_pool(on=False)
-    off.plan_prefill("a", 2, 9, alone=True)
+    off.plan_prefill("a", 2, 40000, alone=True)
     assert off.prefill_layers == 0
 
 
 def test_victims_are_the_slots_the_prompt_misses_least():
     pool = _bare_pool()
-    pool.plan_prefill("a", 2, 9, alone=True)
+    pool.plan_prefill("a", 2, 40000, alone=True)
     pool.prefill_use[:2] = 50.0
     pool.prefill_use[0, 3] = 0.1  # slot 12: hardly used
     pool.slot_score[2], pool.slot_score[3] = 9.0, 0.5  # layers 2 and 3 are not planned
@@ -160,7 +160,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(tmp_path: Path):
             reads = -sum(v.misses for v in views)
 
             for left, chunk in reversed(list(enumerate(reversed(chunks[:-1])))):
-                pool.plan_prefill("a", planned, left, alone=True)
+                pool.plan_prefill("a", planned, 4096 * left + 200, alone=True)
                 assert (pool.prefill_layers == planned) == on
                 for lid in range(planned):
                     step(lid, chunk[lid])

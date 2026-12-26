@@ -570,12 +570,12 @@ class DeepseekV41ModelState(DefaultModelState):
             )
         )
         state.encoder_only = encoder_only
-        self._plan_expert_slots(input_batch, floors, encoder_only)
+        self._plan_expert_slots(input_batch, encoder_only)
         for m in getattr(self, "ced_models", ()):
             m._ced_encoder_only = encoder_only
         self._ced_batch = input_batch
 
-    def _plan_expert_slots(self, batch, floors: list[int], encoder_only: bool) -> None:
+    def _plan_expert_slots(self, batch, encoder_only: bool) -> None:
         """Tell the expert slots which layers the rest of a long prompt runs.
 
         A chunk that ends at or before the replay floor runs only the layers before the
@@ -586,16 +586,17 @@ class DeepseekV41ModelState(DefaultModelState):
         pool = GlobalExpertSlotPool.get_active_pool()
         if pool is None or pool.prefill_use is None:
             return
-        layers = chunks_left = 0
+        layers = tokens_left = 0
         if encoder_only and batch.num_reqs == 1:
-            chunk = int(batch.num_scheduled_tokens[0])
-            end = int(batch.num_computed_prefill_tokens_np[0]) + chunk
+            end = int(batch.num_computed_prefill_tokens_np[0]) + int(
+                batch.num_scheduled_tokens[0]
+            )
             layers = min(int(m.ced_decoder_start) for m in self.ced_models)
-            chunks_left = (int(floors[0]) - end) // max(chunk, 1)
+            tokens_left = int(batch.prefill_len_np[0]) - end
         pool.plan_prefill(
             batch.req_ids[0] if layers else None,
             layers,
-            chunks_left,
+            tokens_left,
             alone=len(self.__dict__.get("_live_requests", ())) == 1,
         )
 
