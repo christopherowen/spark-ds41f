@@ -1,6 +1,6 @@
 # The mHC mixes on the side stream
 
-**Status: built, tested and timed on one GPU with an older image. Not run on a cluster.** Base commit: `954444a816`.
+**Status: built, tested and timed on one GPU with an older image. Not run on a cluster.** Base commit: `954444a817`.
 
 **One variable:** where a decode entry's `fn` projection runs. Today it is inside the fused entry kernel, on the main stream. Here it runs on the Sinkhorn stream (`aux_stream`), just before the Sinkhorn kernel.
 
@@ -85,10 +85,12 @@ In the current images, with nothing replaced:
 python3 -m unittest discover -s tests
 # in the candidate image, one GPU
 python -m pytest tests/kernels/test_deepseek_v41_tilelang_mhc.py -p tests.kernels.deepseek_v41_pdl_sources
-# the bench: once with the base image and once with the candidate's in candidate.json
+# the bench: the same bundle with the base image and with the candidate image; set both tags first
 B=experiments/2026-12-25-mhc-mixes-side-stream/bundles/decode-entry
-scripts/lab.py kernel-local $B --out $B/out/base
-scripts/lab.py kernel-local $B --out $B/out/candidate
+image() { python3 -c 'import json, sys; p = sys.argv[1] + "/candidate.json"; c = json.load(open(p)); c["image"] = sys.argv[2]; json.dump(c, open(p, "w"), indent=2)' "$B" "$1"; }
+image "$BASE_IMAGE" && scripts/lab.py kernel-local $B --out $B/out/base
+image "$CANDIDATE_IMAGE" && scripts/lab.py kernel-local $B --out $B/out/candidate
+git checkout $B/candidate.json
 # the lab checks only the exit status; this must print nothing
 diff <(grep -o '"digest.*' $B/out/base/output.txt) <(grep -o '"digest.*' $B/out/candidate/output.txt)
 ```
