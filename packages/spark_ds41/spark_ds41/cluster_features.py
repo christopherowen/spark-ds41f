@@ -386,6 +386,8 @@ class ExpertOffloadConfig:
     slot_memory: str = "pinned"
     # Evict with the counts of which experts run together. Off until it is tested with the engine.
     pair_eviction: bool = False
+    # Give a long prompt's slots to the layers its next chunks run, and read ahead for them.
+    prefill_next_use: bool = False
 
     @property
     def enabled(self) -> bool:
@@ -405,6 +407,7 @@ def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
         dspark_slots=max(8, raw_dspark_slots) if raw_dspark_slots > 0 else 48,
         slot_memory=str(cfg.get("slot_memory", "pinned")),
         pair_eviction=_parse_bool(cfg.get("pair_eviction"), False),
+        prefill_next_use=_parse_bool(cfg.get("prefill_next_use"), False),
     )
 
 

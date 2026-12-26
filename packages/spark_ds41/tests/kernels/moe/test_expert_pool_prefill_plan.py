@@ -1,0 +1,178 @@
+# SPDX-License-Identifier: Apache-2.0
+"""``prefill_next_use``: the slots serve the layers that a long prompt's next chunks run."""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+
+from spark_ds41.expert_slots.cache import (
+    ExpertPackMeta,
+    GlobalExpertSlotPool,
+    pack_layer_experts,
+)
+from tests.kernels.moe.test_deepseek_v41_expert_slots import _make_random_weights
+
+EXPERTS = 64
+
+
+def _bare_pool(slots: int = 16, *, layers: int = 4, on: bool = True) -> GlobalExpertSlotPool:
+    """A pool without a GPU. Slot ``s`` holds expert ``s // layers`` of layer ``s % layers``."""
+    pool = GlobalExpertSlotPool(
+        SimpleNamespace(num_experts=EXPERTS), total_slots=slots, device="cpu",
+        allocate_on_init=False, defer_allocation=True, prefill_next_use=on,
+    )
+    pool.slot_ready_np = np.ones(slots, dtype=np.uint8)
+    pool._free_slots = []
+    pool._n_target_views = layers
+    pool.slot_owner_layer[:] = np.arange(slots) % layers
+    pool.slot_owner_expert[:] = np.arange(slots) // layers
+    return pool
+
+
+def test_a_plan_starts_with_chunks_to_come_and_ends_with_a_decode_step():
+    pool = _bare_pool()
+    pool.plan_prefill("a", 2, 1, alone=True)
+    assert pool.prefill_layers == 0  # one more chunk does not pay for the slots
+    pool.plan_prefill("a", 2, 2, alone=True)
+    assert pool.prefill_layers == 2
+    pool.plan_prefill("a", 2, 0, alone=False)  # going on, and nobody decoded in between
+    assert pool.prefill_layers == 2
+    pool.plan_prefill("b", 2, 1, alone=False)  # another prompt starts afresh
+    assert pool.prefill_layers == 0
+    pool.plan_prefill("b", 2, 5, alone=False)
+    assert pool.prefill_layers == 2
+    pool.decode_steps += 1
+    pool.plan_prefill("b", 2, 4, alone=False)
+    assert pool.prefill_layers == 0
+    pool.plan_prefill("b", 2, 3, alone=False)
+    assert pool.prefill_layers == 2
+    pool.plan_prefill(None, 0, 0, alone=True)  # the last chunk, or a decode step
+    assert pool.prefill_layers == 0
+    pool.plan_prefill("b", 4, 5, alone=True)  # it runs every layer
+    assert pool.prefill_layers == 0
+    off = _bare_pool(on=False)
+    off.plan_prefill("a", 2, 9, alone=True)
+    assert off.prefill_layers == 0
+
+
+def test_victims_are_the_slots_the_prompt_misses_least():
+    pool = _bare_pool()
+    pool.plan_prefill("a", 2, 9, alone=True)
+    pool.prefill_use[:2] = 50.0
+    pool.prefill_use[0, 3] = 0.1  # slot 12: hardly used
+    pool.slot_score[2], pool.slot_score[3] = 9.0, 0.5  # layers 2 and 3 are not planned
+    pool.slot_probationary[5] = True
+    pool.slot_owner_layer[8] = -1
+    pool._next_view = 1
+
+    order = [pool._next_use_victims(n, [])[-1:] for n in range(1, 4)]
+    assert order[0] == [8]
+    assert set(pool._next_use_victims(2, [])) == {8, 5}
+    # Then all of layers 2 and 3, the one with the most decode use last.
+    assert set(pool._next_use_victims(9, [])) == {8, 5, 3, 6, 7, 10, 11, 14, 15}
+    assert set(pool._next_use_victims(10, [])) - set(pool._next_use_victims(9, [])) == {2}
+    assert set(pool._next_use_victims(11, [])) - set(pool._next_use_victims(10, [])) == {12}
+    # Layer 0 runs after layer 1, so its experts go before layer 1's.
+    assert set(pool._next_use_victims(13, [])) - set(pool._next_use_victims(11, [])) == {0, 4}
+    assert 8 not in pool._next_use_victims(3, [8])
+    assert pool._next_use_victims(17, []) is None and pool._next_use_victims(16, [8]) is None
+
+    pool.slot_ready_np[8] = 0  # being read
+    assert 8 not in pool._next_use_victims(15, [])
+
+
+def test_use_is_an_average_over_chunks():
+    pool = _bare_pool()
+    pool.count_prefill_use(1, np.array([3, 3, 3, 3, 5]))
+    pool.count_prefill_use(1, np.array([5]))
+    assert pool.prefill_use[1, 3] == 1.0 and pool.prefill_use[1, 5] == 0.75
+    assert pool.prefill_use[0].sum() == 0.0
+
+
+@pytest.mark.usefixtures("slot_memory")
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_a_planned_prompt_reads_less_and_computes_the_same(tmp_path: Path):
+    from spark_ds41.tilelang import linear, moe
+
+    layers, planned, slots, topk, hidden, inter, rows = 4, 2, 72, 4, 256, 128, 1024
+    ref_plan = moe.MoeExpertsV41Plan(
+        EXPERTS, topk, hidden, inter, narrow_codes=False, slot_map=False
+    )
+    plan = moe.MoeExpertsV41Plan(
+        EXPERTS, topk, hidden, inter, num_slots=slots, narrow_codes=False, slot_map=True
+    )
+    ref_plan.declare_kernels()
+    plan.declare_kernels()
+    meta = ExpertPackMeta.from_plan(plan)
+    refs, packs = [], []
+    for lid in range(layers):
+        raw = _make_random_weights(EXPERTS, hidden, inter, seed=9300 + lid)
+        refs.append(ref_plan.prepare_weights(*raw))
+        packs.append(
+            pack_layer_experts(tmp_path / f"l{lid}.bin", meta, *plan.prepare_weights(*raw))
+        )
+
+    # Every chunk uses about 50 of a layer's experts, mostly the same ones.
+    rng = np.random.default_rng(11)
+    likely = [rng.permutation(1.0 / np.arange(1, EXPERTS + 1) ** 2.2) for _ in range(layers)]
+
+    def routes(lid: int, n: int) -> torch.Tensor:
+        gumbel = rng.gumbel(size=(n, EXPERTS)) + np.log(likely[lid])
+        return torch.from_numpy(np.argsort(-gumbel, axis=1)[:, :topk].astype(np.int32)).cuda()
+
+    chunks = [[routes(lid, rows) for lid in range(layers)] for _ in range(6)]
+    decode = [routes(lid, 1) for lid in range(layers)]
+    x = linear.cast_mxfp8(torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda"))
+    tw = torch.softmax(torch.randn(rows, topk, device="cuda"), dim=-1)
+    shared = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+
+    def serve(on: bool) -> tuple[int, int]:
+        pool = GlobalExpertSlotPool(
+            meta, total_slots=slots, half_life_steps=32.0, prefill_protect_rows=8,
+            prefill_next_use=on,
+        )
+        try:
+            views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
+
+            def step(lid: int, ids: torch.Tensor) -> None:
+                n = ids.shape[0]
+                got, want = (
+                    torch.empty(n, hidden, dtype=torch.bfloat16, device="cuda") for _ in range(2)
+                )
+                part = type(x)(*(t[:n] for t in x)) if isinstance(x, tuple) else x[:n]
+                views[lid].run(plan, part, ids, tw[:n], got, shared=shared[:n])
+                ref_plan.run(part, ids, tw[:n], refs[lid], want, shared=shared[:n])
+                torch.cuda.synchronize()
+                assert torch.equal(got, want), (on, lid, n)
+
+            for left, chunk in reversed(list(enumerate(reversed(chunks[:-1])))):
+                pool.plan_prefill("a", planned, left, alone=True)
+                assert (pool.prefill_layers == planned) == on
+                for lid in range(planned):
+                    step(lid, chunk[lid])
+            reads = sum(v.misses for v in views) + pool.ahead_reads
+            ahead = pool.ahead_reads
+            if on:
+                assert int((pool.slot_owner_layer < planned).sum()) == slots
+            pool.plan_prefill(None, 0, 0, alone=True)
+            for lid in range(layers):
+                step(lid, chunks[-1][lid])
+            for lid in range(layers):
+                step(lid, decode[lid])
+            assert pool._ahead_view == -1 and not pool._w2_pending
+            for lid, view in enumerate(views):
+                held = np.flatnonzero(view.expert_to_slot_np >= 0)
+                where = view.expert_to_slot_np[held]
+                assert (pool.slot_owner_layer[where] == lid).all()
+                assert (pool.slot_owner_expert[where] == held).all()
+            return reads, ahead
+        finally:
+            pool.close()
+
+    without, _ = serve(False)
+    with_plan, ahead = serve(True)
+    assert ahead > 0
+    assert with_plan < 0.8 * without, (with_plan, without)

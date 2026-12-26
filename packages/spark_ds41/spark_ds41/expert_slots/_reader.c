@@ -182,6 +182,7 @@ typedef struct {
     size_t knee_bytes;
     size_t pred_cap_bytes;
     size_t low_bg_cap_bytes;
+    size_t demand_cap_bytes;  /* demand reads in flight before the rest wait in the queue */
     size_t inflight_bytes;
     size_t bg_inflight_bytes;
 
@@ -1528,6 +1529,7 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
     r->piece_bytes = PIECE_BYTES;
     r->knee_bytes = KNEE_BYTES;
     r->pred_cap_bytes = PRED_CAP_BYTES;
+    r->demand_cap_bytes = DEMAND_INFLIGHT_CAP_BYTES;
     r->low_bg_cap_bytes = LOW_BG_CAP_BYTES;
     if (total_slots > 0) {
         r->slot_bg_w13_inf = (uint16_t *)calloc(total_slots, sizeof(uint16_t));
@@ -2093,7 +2095,7 @@ static int pump_demand_queues(
         size_t start_off = r->demand_w13_q[idx].start_off;
         bool need_meta = r->demand_w13_q[idx].need_meta;
         unsigned need_sqes = calc_range_sqes(r->w13_tiles_slot_bytes, start_off, step_sz, need_meta);
-        if (r->inflight_bytes >= DEMAND_INFLIGHT_CAP_BYTES &&
+        if (r->inflight_bytes >= r->demand_cap_bytes &&
             (r->pending_w13 + r->pending_w2) > 0u) {
             break;
         }
@@ -2150,7 +2152,7 @@ static int pump_demand_queues(
                     break;
                 }
             }
-            if (r->inflight_bytes >= DEMAND_INFLIGHT_CAP_BYTES &&
+            if (r->inflight_bytes >= r->demand_cap_bytes &&
                 (r->pending_w13 + r->pending_w2) > 0u) {
                 break;
             }
@@ -2213,16 +2215,18 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
     int is_background = 0;
     Py_buffer prom_buf = {0};
     bool has_prom = false;
+    unsigned long long cap_bytes = 0; /* of this call's first submission; 0: the usual */
 
     if (!PyArg_ParseTuple(
             args,
-            "Oy*y*y*|py*",
+            "Oy*y*y*|py*K",
             &capsule,
             &files_buf,
             &experts_buf,
             &slots_buf,
             &is_background,
-            &prom_buf
+            &prom_buf,
+            &cap_bytes
         )) {
         return NULL;
     }
@@ -2533,7 +2537,10 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
                 }
             }
             if (err == 0 && (count + prom_saved_cnt) > 0u) {
-                if (pump_demand_queues(r, true, false, err_buf, sizeof(err_buf)) < 0) {
+                if (cap_bytes > 0ull) r->demand_cap_bytes = (size_t)cap_bytes;
+                int pumped = pump_demand_queues(r, true, cap_bytes > 0ull, err_buf, sizeof(err_buf));
+                r->demand_cap_bytes = DEMAND_INFLIGHT_CAP_BYTES;
+                if (pumped < 0) {
                     err = -1;
                 } else {
                     r->lba_ordered_submissions++;

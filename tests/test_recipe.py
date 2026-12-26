@@ -1188,6 +1188,7 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             {"expert_offload": {"lru_window_frac": 1.5}},
             {"expert_offload": {"half_life": 0}},
             {"expert_offload": {"pair_eviction": 1}},
+            {"expert_offload": {"prefill_next_use": "yes"}},
             {"expert_offload": {"cache_dir": ""}},
             {"expert_offload": {"extra": 1}},
             {"sink": "bad"},

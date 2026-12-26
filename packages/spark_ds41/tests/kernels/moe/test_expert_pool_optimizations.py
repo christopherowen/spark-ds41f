@@ -550,7 +550,8 @@ def test_eviction_when_a_layer_is_wider_than_the_weights(in_c: bool):
         tiles, codes, base = (int(row.ctypes.data) for row in role)
         fields = (tiles, 4096, codes, 0, 0, 0, base, 4096, 4096)
         pool._reader = pool._mod.open_pool_reader(
-            16, *fields, *fields, int(role.ctypes.data), int(pool.slot_ready_np.ctypes.data)
+            16, *fields, *fields, int(role.ctypes.data), int(pool.slot_ready_np.ctypes.data),
+            16, 0, 0, 0,  # meta staging slots; pinned slots have no tile staging
         )
 
     pool.update_pair_gain(0, np.array([30, 39]))
