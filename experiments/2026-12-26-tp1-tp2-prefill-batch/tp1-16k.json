@@ -1,5 +1,5 @@
 {
-  "notes": "tp1 16K prefill batch candidate (mnbt=16408 = 16384 + 24 decode rows, kv=1.875 GiB [1.21x 1M contexts], global_slots=5340, prefill_layer_segments.min_tokens=4096) on r6.",
+  "notes": "tp1 16K prefill batch candidate (mnbt=16408 = 16384 + 24 decode rows, kv=1.875 GiB [1.21x 1M contexts], global_slots=5200, prefill_layer_segments.min_tokens=4096) on r6.",
   "extends": {
     "config": "experiments/2026-12-25-vllm-0.36.0/tp1.json"
   },
@@ -9,7 +9,7 @@
       "kv_cache_memory_bytes": 2013265920
     },
     "expert_offload": {
-      "global_slots": 5340
+      "global_slots": 5200
     },
     "scheduler": {
       "prefill_layer_segments": {
