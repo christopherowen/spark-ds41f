@@ -907,7 +907,7 @@ class SparkSchedulerMixin:
 
     def _max_paused_tokens(self) -> int:
         """The longest chunk that may pause between layers, or 0 for no limit."""
-        return int(getattr(self._prefill_segments_cfg, "max_tokens", 0) or 0)
+        return int(getattr(getattr(self, "_prefill_segments_cfg", None), "max_tokens", 0) or 0)
 
     def _deep_chunk_threshold(
         self,
