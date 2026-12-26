@@ -1,0 +1,36 @@
+benchmarking http://192.168.20.53:8000 (experiments/2026-12-24-candidate-90/tp1.json); writing results/private/resident-experts/tp1/base-b1-rest/bench.json
+cooling: spark-0016 68.0 C; no fan control here, waiting until all are below 57 C
+WARN: cooling: still at or above 57 C after 300 s without fan control on spark-0016: spark-0016 57.8 C; measuring from there
+cooling: spark-0016 57.8 C after 300.7 s
+sampled:
+  prose-c1: 1.072 accepted per draft
+  prose-c4: 0.9573 accepted per draft
+  code-c1: 2.6967 accepted per draft
+  code-c4: 2.4742 accepted per draft
+prefill:
+cooling: spark-0016 70.9 C; no fan control here, waiting until all are below 57 C
+WARN: cooling: still at or above 57 C after 300 s without fan control on spark-0016: spark-0016 58.8 C; measuring from there
+cooling: spark-0016 58.8 C after 300.7 s
+  prefill 131072: 1008 tok/s
+cooling: spark-0016 66.1 C; no fan control here, waiting until all are below 57 C
+WARN: cooling: still at or above 57 C after 300 s without fan control on spark-0016: spark-0016 58.8 C; measuring from there
+cooling: spark-0016 58.8 C after 300.6 s
+  prefill 32768: 862 tok/s
+cooling: spark-0016 62.8 C; no fan control here, waiting until all are below 57 C
+WARN: cooling: still at or above 57 C after 300 s without fan control on spark-0016: spark-0016 57.8 C; measuring from there
+cooling: spark-0016 57.8 C after 300.7 s
+  prefill 131072: 1007 tok/s
+cooling: spark-0016 65.0 C; no fan control here, waiting until all are below 57 C
+cooling: spark-0016 56.9 C after 260.6 s
+  prefill 32768: 991 tok/s
+sampled (accepted drafts per step, temperature 1.0):
+  prose-c1           1.072  17.39 tok/s
+  prose-c4           0.9573  39.52 tok/s
+  code-c1            2.6967  20.91 tok/s
+  code-c4            2.4742  37.91 tok/s
+prefill (tok/s):
+  32768 tokens           926.2 ±88.6% n=2  
+  131072 tokens         1007.9 ± 0.7% n=2  
+spark-0016: min MemAvailable 4.03 GiB, swap growth 0.0 GiB
+spark-0016: GPU max 68.0 C (24.0 C below its limit at the closest), board max 77.3 C, power max 32.94 W, thermal slowdown 0.0 ms
+report: results/private/resident-experts/tp1/base-b1-rest/bench.json

@@ -2079,12 +2079,14 @@ Remaining kernel-level investigations:
     over a range well past L2, sequential and at the routed-expert scatter.
   - **The lever, if one instruction is slower:** move the listed loads to the faster one.
     The bytes loaded are the same, so the outputs are bit-identical.
-- **Expert slots in pinned memory** (`TP1`, `TP2`). Sized 2026-12-26, in progress in
+- **Expert slots in pinned memory** (`TP1`, `TP2`). Measured 2026-12-26 in
   [`experiments/2026-12-26-resident-experts-gpu-memory`](experiments/2026-12-26-resident-experts-gpu-memory/README.md):
-  TMA loads from `cudaHostAlloc` slots run at 211 GB/s against 238 from `cudaMalloc`, and the
-  L2 does not cache them (232 GB/s re-read against 1,727). `io_uring` cannot write into
-  `cudaMalloc` memory on GB10, by DMA-BUF or otherwise, so the change there reads into a
-  pinned ring and copies each expert to its slot.
+  with the slots in `cudaMalloc` memory, `tp2-switched` prefills source text 13 to 25% faster
+  with the same outputs, and `tp1` decodes about 2% slower with no gain. **Open:** a choice of
+  slot memory per shape, then `tp2-direct`. TMA loads from `cudaHostAlloc` slots run at 211 GB/s
+  against 238 from `cudaMalloc`, and the L2 does not cache them (232 GB/s re-read against 1,727).
+  `io_uring` cannot write into `cudaMalloc` memory on GB10, by DMA-BUF or otherwise, so the
+  change reads into a pinned ring and copies each expert to its slot.
 
 ## Upstream and hygiene
 

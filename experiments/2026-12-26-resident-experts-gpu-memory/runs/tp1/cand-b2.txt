@@ -1,0 +1,67 @@
+benchmarking http://192.168.20.53:8000 (experiments/2026-12-26-resident-experts-gpu-memory/tp1.json); writing results/private/resident-experts/tp1/cand-b2/bench.json
+cooling: spark-0016 65.8 C; no fan control here, waiting until all are below 57 C
+cooling: spark-0016 56.9 C after 200.4 s
+decode:
+  warmup: one discarded sample per point
+  round 1: code-c1 tps ±-%, code-c4 tps ±-%, prose-c1 tps ±-%, prose-c4 tps ±-%
+  round 2: code-c1 tps ±32.25%, code-c4 tps ±41.96%, prose-c1 tps ±42.11%, prose-c4 tps ±23.52%
+  round 3: code-c1 tps ±21.87%, code-c4 tps ±9.03%, prose-c1 tps ±12.31%, prose-c4 tps ±8.66%
+  round 4: code-c1 tps ±12.16%, code-c4 tps ±11.37%, prose-c1 tps ±8.16%, prose-c4 tps ±8.05%
+  round 5: code-c1 tps ±8.53%, code-c4 tps ±9.1%, prose-c1 tps ±7.65%, prose-c4 tps ±5.85%
+  round 6: code-c1 tps ±8.41%, code-c4 tps ±6.95%, prose-c1 tps ±7.07%, prose-c4 tps ±6.61%
+  round 7: code-c1 tps ±7.09%, code-c4 tps ±5.72%, prose-c1 tps ±6.22%, prose-c4 tps ±5.32%
+  round 8: all points converged
+cooling: spark-0016 73.1 C; no fan control here, waiting until all are below 57 C
+WARN: cooling: still at or above 57 C after 300 s without fan control on spark-0016: spark-0016 58.9 C; measuring from there
+cooling: spark-0016 58.9 C after 300.7 s
+sampled:
+  prose-c1: 1.0683 accepted per draft
+  prose-c4: 1.0096 accepted per draft
+  code-c1: 2.7514 accepted per draft
+  code-c4: 2.4414 accepted per draft
+prefill:
+cooling: spark-0016 72.6 C; no fan control here, waiting until all are below 57 C
+WARN: cooling: still at or above 57 C after 300 s without fan control on spark-0016: spark-0016 58.8 C; measuring from there
+cooling: spark-0016 58.8 C after 300.7 s
+  prefill 32768: 841 tok/s
+cooling: spark-0016 63.7 C; no fan control here, waiting until all are below 57 C
+WARN: cooling: still at or above 57 C after 300 s without fan control on spark-0016: spark-0016 57.3 C; measuring from there
+cooling: spark-0016 57.3 C after 300.7 s
+  prefill 131072: 1005 tok/s
+cooling: spark-0016 65.6 C; no fan control here, waiting until all are below 57 C
+cooling: spark-0016 56.9 C after 245.6 s
+  prefill 32768: 863 tok/s
+cooling: spark-0016 62.3 C; no fan control here, waiting until all are below 57 C
+cooling: spark-0016 56.8 C after 125.3 s
+  prefill 131072: 1021 tok/s
+decode (aggregate tok/s, 95% CI):
+  prose-c1                18.0 ± 5.5% n=8  
+  prose-c4                68.7 ± 4.7% n=8  
+  code-c1                 19.9 ± 5.9% n=8  
+  code-c4                 77.7 ± 4.8% n=8  
+decode primaries (mean ±95% CI): step ms | accepted/verified | tokens/step || tok/s measured aggregate / decode window | derived
+  prose-c1              124.87 ±5.3% |    0.706 ±0.8% |    2.307 ±1.1% ||     18.0 ±5.5% /     18.5 ±5.4% |     18.5 ±5.4%
+  prose-c4              112.59 ±3.4% |    0.687 ±3.4% |    2.000 ±4.2% ||     68.7 ±4.7% /     71.1 ±5.0% |     71.1 ±5.0%
+  code-c1               189.49 ±5.5% |    0.877 ±1.1% |    3.891 ±1.7% ||     19.9 ±5.9% /     20.6 ±6.2% |     20.6 ±6.2%
+  code-c4               178.07 ±5.1% |    0.844 ±1.4% |    3.626 ±2.3% ||     77.7 ±4.8% /     81.7 ±5.1% |     81.7 ±5.1%
+step time (ms, lower is better; independent of acceptance; concurrent points are decode-window estimates):
+  prose-c1              124.87 ± 5.3% n=8  
+  prose-c4              112.59 ± 3.4% n=8  
+  code-c1               189.49 ± 5.5% n=8  
+  code-c4               178.07 ± 5.1% n=8  
+sampled (accepted drafts per step, temperature 1.0):
+  prose-c1           1.0683  17.2 tok/s
+  prose-c4           1.0096  38.65 tok/s
+  code-c1            2.7514  20.66 tok/s
+  code-c4            2.4414  37.9 tok/s
+prefill (tok/s):
+  32768 tokens           852.0 ±16.9% n=2  
+  131072 tokens         1012.6 ±10.1% n=2  
+FAIL: temperature-0 batch invariance: code-c1 solo temperature-0 output was not repeatable (8 distinct hashes: 1046f0eec70f, 1394efbc77a7, 27d9fbe55948, 369d69f4d78d)
+FAIL: temperature-0 batch invariance: prose-c1 solo temperature-0 output was not repeatable (8 distinct hashes: 03adae1a2729, 09c5c2aa044d, 947b14e693f1, a0b838aea590)
+spark-0016: min MemAvailable 4.99 GiB, swap growth 0.0 GiB
+spark-0016: GPU max 69.0 C (23.0 C below its limit at the closest), board max 80.5 C, power max 28.65 W, thermal slowdown 0.0 ms
+FAIL: regression: temperature-0 batch invariance: code-c1 solo temperature-0 output was not repeatable (8 distinct hashes: 1046f0eec70f, 1394efbc77a7, 27d9fbe55948, 369d69f4d78d)
+FAIL: regression: temperature-0 batch invariance: prose-c1 solo temperature-0 output was not repeatable (8 distinct hashes: 03adae1a2729, 09c5c2aa044d, 947b14e693f1, a0b838aea590)
+report: results/private/resident-experts/tp1/cand-b2/bench.json
+spark report {"commit": "2a41e6559052", "exit": 1, "operation": "bench", "profile": {"batch_tokens": 4128, "context": 1048576, "kv_bytes": 1610612736, "nodes": 1, "sequences": 4, "shape": "tp1", "spark_ds41_tree": "e3602d843b6c", "tp": 1, "vllm_tree": "241a38001633"}, "utc": "2026-12-26T09:53:50Z"}

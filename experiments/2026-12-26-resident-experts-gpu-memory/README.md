@@ -1,6 +1,6 @@
 # Resident expert slots in GPU memory
 
-**Status: tests pass; `tp2-switched` measured, `tp1` in progress.** Base commit: `954444a8170` (`main`, candidate-90).
+**Status: measured. `tp2-switched` prefills 24 to 25% faster at 115K to 121K tokens; `tp1` decodes about 2% slower and gains nothing. Not promoted.** Base commit: `954444a8170` (`main`, candidate-90).
 
 ## Hypothesis
 
@@ -96,10 +96,40 @@ Prefill of source text, time to first token, the same four prompts in every boot
 - Against the acceptance criteria: prefill and three of the four decode workloads pass. Code at one stream is 0.1 to 0.2 ms slower on both candidate boots while the base boots differ by 0.03 ms, so the "no workload worse" clause fails as written. The paired difference is within its confidence interval.
 - A search through old result files ran on sp6, sp7 and sp8 between 08:54:43 and 08:58:15 UTC. It overlapped the start of candidate b2's decode here, and the first 131,072-token prefill of `tp1` candidate b1. Candidate b2 agrees with candidate b1, so nothing was discarded.
 
+### `tp1` (sp8, same commit and image)
+
+Two boots per arm, in the order base, candidate, candidate, base. Reports and logs: `runs/tp1/`.
+
+Decode, 8 samples per boot, temperature 0. The change is paired by sample over the means of each arm's two boots.
+
+| Workload | Base step (ms) | Candidate step (ms) | Change (95% CI) | Base tok/s | Candidate tok/s |
+|---|---:|---:|---:|---:|---:|
+| prose, 1 stream | 123.54 / 122.82 | 125.47 / 124.87 | +1.61% (0.39) | 18.8 / 18.8 | 18.3 / 18.5 |
+| prose, 4 streams | 111.06 / 110.78 | 113.52 / 112.59 | +1.93% (0.31) | 72.4 / 72.5 | 70.8 / 71.1 |
+| code, 1 stream | 186.43 / 186.18 | 190.28 / 189.49 | +1.96% (0.55) | 20.9 / 20.9 | 20.6 / 20.6 |
+| code, 4 streams | 175.21 / 175.50 | 179.11 / 178.07 | +1.85% (0.42) | 82.9 / 82.9 | 81.2 / 81.7 |
+
+Time to first token of these short prompts: 448 to 451 ms base and 456 to 458 ms candidate for prose at one stream, 513 to 515 and 488 to 503 ms for code.
+
+Prefill of source text. Base b1 ran this suite separately and so drew other prompts: 862 and 991 tok/s at 26,298 and 42,114 tokens, 1,008 and 1,007 at 120,249 and 116,740.
+
+| Prompt tokens | Base b2 | Candidate b1 | Candidate b2 |
+|---:|---:|---:|---:|
+| 28,811 | 33.86 s, 851 tok/s | 34.71 s, 830 tok/s | 34.27 s, 841 tok/s |
+| 29,878 | 34.49 s, 866 tok/s | 34.60 s, 864 tok/s | 34.61 s, 863 tok/s |
+| 112,385 | 110.39 s, 1,018 tok/s | 109.32 s, 1,028 tok/s | 110.11 s, 1,021 tok/s |
+| 121,877 | 120.46 s, 1,012 tok/s | 121.29 s, 1,005 tok/s | 121.32 s, 1,005 tok/s |
+
+- Lowest `MemAvailable`: base 4.03 and 4.25 GiB, candidate 4.65 and 4.99.
+- Greedy outputs could not be compared: they already differ between the two base boots (next section).
+
 ### Greedy outputs do not repeat within a boot, in either arm
 
-`bench` exits 1 on every boot of both arms: the same prompt at temperature 0 gives a different output in each sample (4 of 4 on `tp2-switched`, 8 of 8 on `tp1`). On `tp2-switched` the outputs come back in the same order after a reboot. This is in the base arm, so the change does not cause it. The runs of `exp-tilelang-prefill-r13z9` and `r13z12` on these shapes, with the same client revision, seed and prompts, gave one output per prompt. The cause is not known.
+`bench` exits 1 on every boot of both arms: the same prompt at temperature 0 gives a different output in each sample (4 of 4 on `tp2-switched`, 8 of 8 on `tp1`). On `tp2-switched` the outputs come back in the same order after a reboot. On `tp1` most of them differ from boot to boot, also between the two base boots. This is in the base arm, so the change does not cause it. The runs of `exp-tilelang-prefill-r13z9` and `r13z12` on these shapes, with the same client revision, seed and prompts, gave one output per prompt. The cause is not known.
 
-### `tp1`
+## Conclusion
 
-Running on sp8.
+- **`tp2-switched`: keep.** Source-text prefill is faster on every prompt, by 13 to 25%, and no output changed. The decode gain is under 1%.
+- **`tp1`: reject.** All four decode workloads are 1.6 to 2.0% slower on both candidate boots, against a base boot difference of at most 0.6%, and prefill does not change.
+- **Likely reason, not measured:** `tp1` has slots for 36% of the experts (5,480 of 15,360) against 67% on `tp2-switched` (10,240), so more of them come from the drive, and each of those now takes a second pass through memory. Its prefill, at about 1,000 tok/s, waits for the drive more than for GPU reads.
+- The branch as it stands applies to both shapes. It needs a choice of slot memory per shape before it can enter a candidate. `tp2-direct` was not run.
