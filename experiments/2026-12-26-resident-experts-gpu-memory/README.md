@@ -1,6 +1,6 @@
 # Resident expert slots in GPU memory
 
-**Status: tests pass; engine runs in progress.** Base commit: `954444a8170` (`main`, candidate-90).
+**Status: tests pass; `tp2-switched` measured, `tp1` in progress.** Base commit: `954444a8170` (`main`, candidate-90).
 
 ## Hypothesis
 
@@ -37,9 +37,13 @@ The cost is a second pass over each expert read from the drive: GPU reads fall f
 Base arm: `experiments/2026-12-24-candidate-90/{tp1,tp2-switched}.json`, which has no two-boot record on these shapes. Candidate arm: `{tp1,tp2-switched}.json` here. Same nodes, two boots each, in the order base, candidate, candidate, base.
 
 ```bash
+bin/spark --cluster-config <arm> cluster start --apply --replace --change-shape --empty-kv-cache --unqualified-shape
 bin/spark --cluster-config <arm> bench --suites decode,sampled,prefill --decode-cases prose,code --concurrency 1,4 \
-  --prefill-text source --prefill-sizes 32768,131072 --prefill-repeats 2 --output results/private/resident-experts/<arm>-<boot>
+  --min-samples 4 --max-samples 8 --sampled-requests 8 --prefill-text source --prefill-sizes 32768,131072 --prefill-repeats 2 \
+  --cool-below 57 --cool-timeout 300 --allow-mismatch --label <shape>-<boot> --output results/private/resident-experts/<shape>/<boot>
 ```
+
+The nodes have no fan control, so a phase starts below 57 C or after 300 s of waiting, whichever comes first. The first `tp1` base boot used the default limit (49 C, 900 s) for decode only; its sampled and prefill suites ran on the same boot with the arguments above.
 
 ## Acceptance criteria
 
@@ -62,6 +66,40 @@ Read from the source, except the row cache timing.
 
 The first run, on `4ec73898df7`, had 6 failures. Four were a fault in the change: a demand read whose metadata staging was held only by running copies was taken for one that could never start, and the wait raised an error. `2a41e655905` waits for those copies. The other two were the new GPU test reading its pack file at the wrong offset.
 
-### Engine
+### `tp2-switched` (sp7 and sp6, commit `2a41e655905`, image `exp-candidate-90-r10k`)
 
-Running: `tp1` on sp8.
+Two boots per arm, in the order base, candidate, candidate, base. Reports and logs: `runs/tp2-switched/`.
+
+Decode, 4 samples per boot, temperature 0. The change is paired by sample over the means of each arm's two boots.
+
+| Workload | Base step (ms) | Candidate step (ms) | Change (95% CI) | Base tok/s | Candidate tok/s |
+|---|---:|---:|---:|---:|---:|
+| prose, 1 stream | 52.77 / 52.76 | 52.59 / 52.41 | -0.50% (0.21) | 41.4 / 41.4 | 41.5 / 41.6 |
+| prose, 4 streams | 52.53 / 52.46 | 52.07 / 51.97 | -0.91% (0.08) | 144.5 / 144.7 | 145.8 / 146.1 |
+| code, 1 stream | 63.74 / 63.71 | 63.87 / 63.86 | +0.21% (0.64) | 55.5 / 55.5 | 55.4 / 55.4 |
+| code, 4 streams | 61.65 / 61.50 | 61.20 / 61.11 | -0.68% (0.31) | 196.4 / 196.8 | 197.8 / 198.1 |
+
+The tok/s are from the first token on. Time to first token of these short prompts is unchanged (69 to 70 ms at one stream, 122 to 130 ms at four).
+
+Prefill of source text, time to first token, the same four prompts in every boot:
+
+| Prompt tokens | Base b1 | Base b2 | Candidate b1 | Candidate b2 | Rate, base b2 to candidate |
+|---:|---:|---:|---:|---:|---:|
+| 29,028 | 19.80 s | 8.02 s | 7.09 s | 7.08 s | 3,619 to 4,097 tok/s (+13%) |
+| 29,623 | 7.83 s | 7.81 s | 6.56 s | 6.49 s | 3,795 to 4,540 tok/s (+20%) |
+| 115,305 | 25.50 s | 25.39 s | 20.39 s | 20.29 s | 4,541 to 5,670 tok/s (+25%) |
+| 120,648 | 77.60 s | 26.35 s | 21.18 s | 21.16 s | 4,579 to 5,700 tok/s (+24%) |
+
+- The first two prompts of base b1 (29,028, then 120,648) took 2.5 and 2.9 times as long as in base b2 and are left out of the rates. That boot had written the 125 GB of expert files on sp7 about half an hour earlier. The cause was not checked.
+- Greedy outputs are identical in all four boots (16 of 16 samples).
+- Lowest `MemAvailable`: base 4.28 and 4.33 GiB on sp7, candidate 4.69 and 4.95. On sp6, base 5.73 and 5.61, candidate 6.44 and 6.41.
+- Against the acceptance criteria: prefill and three of the four decode workloads pass. Code at one stream is 0.1 to 0.2 ms slower on both candidate boots while the base boots differ by 0.03 ms, so the "no workload worse" clause fails as written. The paired difference is within its confidence interval.
+- A search through old result files ran on sp6, sp7 and sp8 between 08:54:43 and 08:58:15 UTC. It overlapped the start of candidate b2's decode here, and the first 131,072-token prefill of `tp1` candidate b1. Candidate b2 agrees with candidate b1, so nothing was discarded.
+
+### Greedy outputs do not repeat within a boot, in either arm
+
+`bench` exits 1 on every boot of both arms: the same prompt at temperature 0 gives a different output in each sample (4 of 4 on `tp2-switched`, 8 of 8 on `tp1`). On `tp2-switched` the outputs come back in the same order after a reboot. This is in the base arm, so the change does not cause it. The runs of `exp-tilelang-prefill-r13z9` and `r13z12` on these shapes, with the same client revision, seed and prompts, gave one output per prompt. The cause is not known.
+
+### `tp1`
+
+Running on sp8.
