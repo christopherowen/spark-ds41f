@@ -1,6 +1,6 @@
 # Resident expert slots in GPU memory
 
-**Status: measured. `tp2-switched` prefills 24 to 25% faster at 115K to 121K tokens; `tp1` decodes about 2% slower and gains nothing. Not promoted.** Base commit: `954444a8170` (`main`, candidate-90).
+**Status: measured. `tp2-switched` prefills 24 to 25% faster at 115K to 121K tokens; `tp1` decodes about 2% slower and gains nothing, so the memory is a setting of the shape. Not promoted.** Base commit: `954444a8170` (`main`, candidate-90).
 
 ## Hypothesis
 
@@ -148,7 +148,23 @@ Tests (sp7, `runs/setting-tests.txt`): 151 passed, 0 failed. The pool tests now 
 
 Greedy outputs are identical to all four earlier boots. Lowest `MemAvailable`: 4.54 and 4.89 GiB on sp7, 6.43 and 6.43 on sp6.
 
-`tp1`, `"pinned"`: two boots are queued on sp8. Not yet run.
+`tp1`, `"pinned"` (sp8, two boots, `runs/tp1/setting-*`), against the two base boots above. It is the memory candidate-90 uses, so the check is that nothing changed:
+
+| Workload | Setting step (ms) | Change (95% CI) | tok/s |
+|---|---:|---:|---:|
+| prose, 1 stream | 123.29 / 122.84 | -0.09% (0.45) | 18.8 / 18.8 |
+| prose, 4 streams | 111.09 / 110.54 | -0.08% (0.47) | 72.7 / 72.6 |
+| code, 1 stream | 187.22 / 185.45 | +0.05% (0.78) | 21.0 / 20.9 |
+| code, 4 streams | 175.07 / 174.98 | -0.20% (0.39) | 83.0 / 82.7 |
+
+| Prompt tokens | Base b2 | Setting b1 | Setting b2 |
+|---:|---:|---:|---:|
+| 28,811 | 33.86 s | 34.45 s | 34.19 s |
+| 29,878 | 34.49 s | 34.47 s | 34.47 s |
+| 112,385 | 110.39 s | 110.30 s | 110.16 s |
+| 121,877 | 120.46 s | 121.49 s | 120.80 s |
+
+Lowest `MemAvailable`: 4.24 and 4.25 GiB, against 4.03 and 4.25 for the base.
 
 ### Greedy outputs do not repeat within a boot, in either arm
 
@@ -159,4 +175,4 @@ Greedy outputs are identical to all four earlier boots. Lowest `MemAvailable`: 4
 - **`tp2-switched`: keep.** Source-text prefill is faster on every prompt, by 13 to 25%, and no output changed. The decode gain is under 1%.
 - **`tp1`: reject.** All four decode workloads are 1.6 to 2.0% slower on both candidate boots, against a base boot difference of at most 0.6%, and prefill does not change.
 - **Likely reason, not measured:** `tp1` has slots for 36% of the experts (5,480 of 15,360) against 67% on `tp2-switched` (10,240), so more of them come from the drive, and each of those now takes a second pass through memory. Its prefill, at about 1,000 tok/s, waits for the drive more than for GPU reads.
-- So the memory of the slots is a setting of the shape, `expert_offload.slot_memory`: `"device"` in `tp2-switched.json` and `tp2-direct.json` here, `"pinned"` in `tp1.json`. `tp2-direct` has the same slots as `tp2-switched` and was not run.
+- So the memory of the slots is a setting of the shape, `expert_offload.slot_memory`: `"device"` in `tp2-switched.json` and `tp2-direct.json` here, `"pinned"` in `tp1.json`. `tp2-direct` has the same slots as `tp2-switched` and was not run. Two boots of each other shape confirm the setting.
