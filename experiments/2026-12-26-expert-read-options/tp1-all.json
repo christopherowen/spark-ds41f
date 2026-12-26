@@ -1,0 +1,11 @@
+{
+  "notes": "Every option at once: the 16K arm plus pair_eviction.",
+  "extends": {
+    "config": "experiments/2026-12-26-expert-read-options/tp1-16k.json"
+  },
+  "set": {
+    "expert_offload": {
+      "pair_eviction": true
+    }
+  }
+}

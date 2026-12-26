@@ -1,0 +1,11 @@
+{
+  "notes": "The 16K arm with the expert slots in GPU memory: once a long prompt no longer waits for the drive, its compute time counts.",
+  "extends": {
+    "config": "experiments/2026-12-26-expert-read-options/tp1-16k.json"
+  },
+  "set": {
+    "expert_offload": {
+      "slot_memory": "device"
+    }
+  }
+}
