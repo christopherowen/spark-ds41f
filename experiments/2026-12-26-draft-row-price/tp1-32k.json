@@ -1,5 +1,8 @@
 {
-  "notes": "tp1 with everything kept: 32K prompt chunks, slots in the memory that prompts leave, and the measured price of a draft row.",
+  "notes": "tp1 with everything kept: 32K prompt chunks, slots in the memory that prompts leave, and the measured price of a draft row. 5,370 slots: with 5,400, 2.91 GiB would be left after a long prompt, under the 3 GiB that must stay available, so the last 400 did not get their memory back.",
   "extends": {"config": "experiments/2026-12-26-prompt-memory-slots/tp1-32k.json"},
-  "set": {"speculative": {"adaptive_verification_row_cost": 0.38}}
+  "set": {
+    "speculative": {"adaptive_verification_row_cost": 0.38},
+    "expert_offload": {"global_slots": 5370}
+  }
 }
