@@ -3,7 +3,9 @@
 """Where each layer type issues its L2 prefetch windows (``l2_prefetch``), on fake
 layers: the windows are cache hints, so what matters is the point and the plan."""
 
+import os
 from types import SimpleNamespace
+from unittest import mock
 
 import pytest
 import torch
@@ -448,44 +450,46 @@ def test_captured_decode_relaxes_limit_without_breaking_persisting_l2_reset(monk
     plan = SimpleNamespace(
         segs=SimpleNamespace(device=SimpleNamespace(index=0)), name="wo"
     )
-    try:
-        l2_prefetch.configure_from_vllm_config(SimpleNamespace(additional_config={}))
-        # 1..64: eager and captured both prefetch through real L2Prefetcher.issue
-        capturing[0] = False
-        l2_prefetch.issue(plan, 64)
-        assert len(launched) == 1
-        assert l2_prefetch._persist_dirty is True
+    with mock.patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("VLLM_DS41_L2_PREFETCH_DECODE_MAX_TOKENS", None)
+        try:
+            l2_prefetch.configure_from_vllm_config(SimpleNamespace(additional_config={}))
+            # 1..64: eager and captured both prefetch through real L2Prefetcher.issue
+            capturing[0] = False
+            l2_prefetch.issue(plan, 64)
+            assert len(launched) == 1
+            assert l2_prefetch._persist_dirty is True
 
-        # 65..256: captured FULL decode prefetches and never resets persisting L2
-        capturing[0] = True
-        for rows in (65, 192, 256):
+            # 65..256: captured FULL decode prefetches and never resets persisting L2
+            capturing[0] = True
+            for rows in (65, 192, 256):
+                launched.clear()
+                assert not l2_prefetch.maybe_reset_persisting_l2(rows)
+                l2_prefetch.issue(plan, rows)
+                assert len(launched) == 1, rows
+                # Direct l2_prefetch_base.issue() also honors decode_max_tokens
+                launched.clear()
+                l2_prefetch._l2pf.issue(plan, rows)
+                assert len(launched) == 1, rows
+            assert resets == []
+
+            # >256: captured decode stops prefetching, still never triggers reset
             launched.clear()
-            assert not l2_prefetch.maybe_reset_persisting_l2(rows)
-            l2_prefetch.issue(plan, rows)
-            assert len(launched) == 1, rows
-            # Direct l2_prefetch_base.issue() also honors decode_max_tokens
-            launched.clear()
-            l2_prefetch._l2pf.issue(plan, rows)
-            assert len(launched) == 1, rows
-        assert resets == []
+            l2_prefetch.issue(plan, 257)
+            l2_prefetch._l2pf.issue(plan, 257)
+            assert launched == []
+            assert resets == []
 
-        # >256: captured decode stops prefetching, still never triggers reset
-        launched.clear()
-        l2_prefetch.issue(plan, 257)
-        l2_prefetch._l2pf.issue(plan, 257)
-        assert launched == []
-        assert resets == []
-
-        # Eager prefill (65..256) skips prefetch and resets persisting L2 idempotently
-        capturing[0] = False
-        assert l2_prefetch.maybe_reset_persisting_l2(80) is True
-        assert l2_prefetch.maybe_reset_persisting_l2(150) is False
-        assert resets == [1]
-        l2_prefetch.issue(plan, 80)
-        l2_prefetch._l2pf.issue(plan, 80)
-        assert launched == []
-    finally:
-        l2_prefetch.configure_from_vllm_config(SimpleNamespace(additional_config={}))
+            # Eager prefill (65..256) skips prefetch and resets persisting L2 idempotently
+            capturing[0] = False
+            assert l2_prefetch.maybe_reset_persisting_l2(80) is True
+            assert l2_prefetch.maybe_reset_persisting_l2(150) is False
+            assert resets == [1]
+            l2_prefetch.issue(plan, 80)
+            l2_prefetch._l2pf.issue(plan, 80)
+            assert launched == []
+        finally:
+            l2_prefetch.configure_from_vllm_config(SimpleNamespace(additional_config={}))
 
 
 def test_breakable_capture_keeps_eager_limit_via_real_prefetcher(monkeypatch):
@@ -499,22 +503,24 @@ def test_breakable_capture_keeps_eager_limit_via_real_prefetcher(monkeypatch):
     plan = SimpleNamespace(
         segs=SimpleNamespace(device=SimpleNamespace(index=0)), name="wo"
     )
-    try:
-        l2_prefetch.configure_from_vllm_config(SimpleNamespace(additional_config={}))
-        l2_prefetch.issue(plan, 80)
-        l2_prefetch._l2pf.issue(plan, 80)
-        assert launched == []
+    with mock.patch.dict(os.environ, {}, clear=False):
+        os.environ.pop("VLLM_DS41_L2_PREFETCH_DECODE_MAX_TOKENS", None)
+        try:
+            l2_prefetch.configure_from_vllm_config(SimpleNamespace(additional_config={}))
+            l2_prefetch.issue(plan, 80)
+            l2_prefetch._l2pf.issue(plan, 80)
+            assert launched == []
 
-        l2_prefetch.issue(plan, 64)
-        assert len(launched) == 1
+            l2_prefetch.issue(plan, 64)
+            assert len(launched) == 1
 
-        # Leaving BreakableCUDAGraphCapture restores FULL-capture 256 limit
-        launched.clear()
-        breakable_active[0] = None
-        l2_prefetch.issue(plan, 80)
-        assert len(launched) == 1
-    finally:
-        l2_prefetch.configure_from_vllm_config(SimpleNamespace(additional_config={}))
+            # Leaving BreakableCUDAGraphCapture restores FULL-capture 256 limit
+            launched.clear()
+            breakable_active[0] = None
+            l2_prefetch.issue(plan, 80)
+            assert len(launched) == 1
+        finally:
+            l2_prefetch.configure_from_vllm_config(SimpleNamespace(additional_config={}))
 
 
 def test_decode_max_tokens_env_override_and_atomic_config_validation(monkeypatch):
