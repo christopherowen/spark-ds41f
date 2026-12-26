@@ -1,0 +1,22 @@
+{
+  "notes": "Arm 5: intra-step (<0.5 ms) _wake_sparknet_proxies coalescing and cached L2-prefetch dirty reference.",
+  "extends": {
+    "config": "experiments/2026-12-25-vllm-0.36.0/tp4-dev.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2026-12-26-solo-concurrency-noops/overlays/arm5/cudagraph.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/runner/cudagraph.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}

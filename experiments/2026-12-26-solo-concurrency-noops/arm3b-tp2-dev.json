@@ -1,0 +1,22 @@
+{
+  "notes": "Arm 3b: tp2-direct zero-miss PooledLayerSlotView decode fast path (skip empty bg poll/cancel and lazy hit_prot set allocation).",
+  "extends": {
+    "config": "experiments/2026-12-25-vllm-0.36.0/tp2-direct-dev.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2026-12-26-solo-concurrency-noops/overlays/arm3b/cache.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}

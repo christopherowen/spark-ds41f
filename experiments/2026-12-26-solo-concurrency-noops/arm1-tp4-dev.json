@@ -1,0 +1,32 @@
+{
+  "notes": "Arm 1: solo pure-decode late_admission no-op (skip Layer-30 StepReachedLayer wait when num_reqs==1 and waiting==0).",
+  "extends": {
+    "config": "experiments/2026-12-25-vllm-0.36.0/tp4-dev.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2026-12-26-solo-concurrency-noops/overlays/arm1/output.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/v1/core/sched/output.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-26-solo-concurrency-noops/overlays/arm1/core.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/v1/engine/core.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-26-solo-concurrency-noops/overlays/arm1/runner_mixin.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/runner/mixin.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "notes": "Arm 3a: tp2-direct (10,240 resident slots = 66.7% RAM residency) solo row_cost contention-scale no-op (single_req_row_cost_scale=1.0).",
+  "extends": {
+    "config": "experiments/2026-12-25-vllm-0.36.0/tp2-direct-dev.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2026-12-26-solo-concurrency-noops/overlays/arm3a/adaptive_verification.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/spec_decode/adaptive_verification.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
