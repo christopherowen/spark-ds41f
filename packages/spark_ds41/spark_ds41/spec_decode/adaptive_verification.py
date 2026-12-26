@@ -869,6 +869,24 @@ class AdaptiveVerificationManager:
             if req_is_lite is not None and np.all(req_is_lite[verifying_mask]):
                 # The device has one cutoff a step: lite's own needs a lite-only step.
                 cutoff = max(cutoff, lite_tau)
+        # Measurement only: vary the drafts at random, to see what a row costs by itself.
+        rng = getattr(self, "_price_rng", None)
+        if rng is None:
+            rng = self._price_rng = np.random.default_rng(5)
+        natural = (draft_budget, cutoff)
+        if one_stream:
+            cutoff *= float(rng.choice([0.4, 1.0, 1.0, 1.7]))
+        elif draft_budget > 0:
+            scale = float(rng.choice([0.0, 0.4, 0.7, 1.0, 1.0]))
+            draft_budget = int(round(draft_budget * scale))
+        taken = scores[:draft_budget]
+        logger.info(
+            "[price] t=%.4f reqs=%d base=%d drafts=%d budget=%d natural=%d cutoff=%.3f "
+            "natural_cutoff=%.3f price=%.3f expected=%.3f",
+            time.perf_counter(), num_reqs, base_rows, int(scheduled_drafts.sum()), draft_budget,
+            natural[0], cutoff, natural[1], self._calibrated_row_cost(num_reqs=max(1, cost_reqs)),
+            float(taken[taken >= cutoff].sum()),
+        )
         self._step_cutoff = cutoff
         # The confidences come from an estimator that learns only from admitted
         # live drafts, so a long run of empty budgets -- or of device DeadRows

@@ -3989,6 +3989,17 @@ class GlobalExpertSlotPool:
                 self.slot_score[slots], v.expert_scores[exps]
             )
 
+    def log_step(self, live: int, rows: int) -> None:
+        """Measurement only: called at the first layer of each decode step."""
+        main = [v for v in self.views if not v.nowait_decode]
+        logger.info(
+            "[step] t=%.4f rows=%d live=%d misses=%d guesses=%d guess_hits=%d MiB=%d",
+            time.perf_counter(), rows, live, sum(int(v.misses) for v in main),
+            sum(int(v.lookahead_submitted) for v in main),
+            sum(int(v.lookahead_hits) for v in main),
+            int(self._mod.stats(self._reader)["total_bytes_read"]) >> 20,
+        )
+
     def update_pair_gain(self, view_id: int, ids: np.ndarray) -> None:
         """Weigh a layer's experts by how often they were used together with the
         experts ``ids`` of this decode step, then count the step.
@@ -6172,6 +6183,9 @@ class PooledLayerSlotView:
             io_wait_ns += time.perf_counter_ns() - tw0
             p._w2_pending = False
         p.poll_completed_bg()
+        if self.view_id == 0:
+            routes = stage_host.numpy()[:n_elem].reshape(rows, topk)
+            p.log_step(int((routes[:, 0] >= 0).sum()), rows)
         if rows > 1:
             p._record_step_heat_snapshot(
                 self.view_id, stage_host.numpy()[:n_elem].reshape(rows, topk)
