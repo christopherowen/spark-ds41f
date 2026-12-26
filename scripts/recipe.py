@@ -856,7 +856,7 @@ PREFILL_LAYER_SEGMENTS_KEYS = frozenset({
     "boundaries",
     "max_interleave_steps",
 })
-L2_PREFETCH_KEYS = frozenset({"enabled", "wo_mb", "ffn_mb", "next_mb", "grid", "wo_bands", "max_tokens"})
+L2_PREFETCH_KEYS = frozenset({"enabled", "wo_mb", "ffn_mb", "next_mb", "grid", "wo_bands", "max_tokens", "decode_max_tokens"})
 EXPERT_OFFLOAD_KEYS = frozenset({
     "slots",
     "global_pool",
@@ -1122,7 +1122,7 @@ def _validate_l2_prefetch(l2: object) -> dict[str, object]:
             if not _is_finite_number(val) or val <= 0:
                 raise SystemExit(f"l2_prefetch.{key} must be a positive finite number, got {val!r}")
             out[key] = val
-    for key in ("grid", "max_tokens"):
+    for key in ("grid", "max_tokens", "decode_max_tokens"):
         if key in l2:
             val = l2[key]
             if not _is_int(val) or val < 1:

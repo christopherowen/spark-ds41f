@@ -995,14 +995,16 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
 
     def test_stabilization_controls_preserve_unrelated_settings(self):
         base = recipe.resolve(load("releases/spark-ds41f-1221/cluster.json"), "tp4-ring")
-        overrides = {"l2_prefetch": {"max_tokens": 256}, "c1_dinkelbach": True,
+        overrides = {"l2_prefetch": {"max_tokens": 256, "decode_max_tokens": 192}, "c1_dinkelbach": True,
                      "direct_roce": False, "sp_prefill": {"moe_slice_tokens": 16384}}
         expected = self._additional(base)
         expected["l2_prefetch"]["max_tokens"] = 256
+        expected["l2_prefetch"]["decode_max_tokens"] = 192
         expected.update({k: v for k, v in overrides.items() if k != "l2_prefetch"})
         arm = recipe.overlay({"extends": {}, "set": overrides}, base)
         self.assertEqual(self._additional(arm), expected)
         self.assertNotIn("max_tokens", self._additional(base)["l2_prefetch"])
+        self.assertNotIn("decode_max_tokens", self._additional(base)["l2_prefetch"])
         arm = recipe.overlay({"extends": {}, "set": {"sp_prefill": {"uneven_full_heads": True}}}, base)
         self.assertEqual(self._additional(arm)["sp_prefill"], {"uneven_full_heads": True})
         for mode in ("one-step", "two-step", True):
@@ -1111,6 +1113,8 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             {"l2_prefetch": {"grid": 0}},
             {"l2_prefetch": {"max_tokens": 0}},
             {"l2_prefetch": {"max_tokens": True}},
+            {"l2_prefetch": {"decode_max_tokens": 0}},
+            {"l2_prefetch": {"decode_max_tokens": True}},
             {"sp_prefill": {"moe_slice_tokens": -1}},
             {"sp_prefill": {"bad_key": 16}},
             {"sp_prefill": {"uneven_full_heads": 1}},
