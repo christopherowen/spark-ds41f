@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 26 Dec 2026 00:05:00 +0100
+Subject: [PATCH] Preserve vLLM 0.36.0 unit-test mock and positional contracts
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus series
+0001..0057.
+Rationale: Four upstream v0.36.0 unit tests exercise worker seams using either
+a positional boolean single_token sixth argument to
+get_num_sampled_and_rejected (test_gpu_input_batch_v2.py), bare object.__new__
+instances without __init__ attributes (test_gpu_kv_connector.py on AsyncOutput
+and test_gpu_worker.py on GPUModelRunner), or unittest.mock.Mock instances
+whose synthesized child attributes are truthy (test_pp_utils.py on PPHandler).
+Accept a positional boolean in get_num_sampled_and_rejected and guard the
+optional seam attributes with getattr / __dict__.get.
+Quality impact: None (0-ULP identical runtime execution on initialized
+instances).
+Tests: tests/v1/worker/test_gpu_input_batch_v2.py,
+tests/v1/worker/test_gpu_kv_connector.py, tests/v1/worker/test_gpu_worker.py,
+tests/v1/worker/test_pp_utils.py, and
+packages/spark_ds41/tests/v1/worker/test_worker_and_cudagraph_seams.py.
+Upstream status: Local seam compatibility patch for our worker patches.
+---
+diff --git a/vllm/v1/worker/gpu/async_utils.py b/vllm/v1/worker/gpu/async_utils.py
+index 6f94c0c..6ee568c 100644
+--- a/vllm/v1/worker/gpu/async_utils.py
++++ b/vllm/v1/worker/gpu/async_utils.py
+@@ -419,12 +419,12 @@ class AsyncOutput(AsyncModelRunnerOutput):
+             self.copy_draft_alloc_event.record(copy_stream)
+ 
+     def get_output(self) -> ModelRunnerOutput:
+-        if self._copy_deferred:
++        if getattr(self, "_copy_deferred", False):
+             with stream(self._copy_stream, self._main_stream):
+                 self._enqueue_d2h_copies(wait_main=True, record_copy_event=True)
+         synced_draft_alloc = bool(
+-            self.copy_draft_alloc_np is not None
+-            and self.copy_draft_alloc_event is not None
++            getattr(self, "copy_draft_alloc_np", None) is not None
++            and getattr(self, "copy_draft_alloc_event", None) is not None
+             and getattr(self, "_copy_draft_alloc_same_stream", False)
+         )
+         try:
+diff --git a/vllm/v1/worker/gpu/input_batch.py b/vllm/v1/worker/gpu/input_batch.py
+index 293bcb7..fa47813 100644
+--- a/vllm/v1/worker/gpu/input_batch.py
++++ b/vllm/v1/worker/gpu/input_batch.py
+@@ -721,10 +721,13 @@ def get_num_sampled_and_rejected(
+     cu_num_logits: torch.Tensor,
+     idx_mapping: torch.Tensor,
+     prefill_len: torch.Tensor,
+-    dead_row_cut: torch.Tensor | None = None,
++    dead_row_cut: torch.Tensor | bool | None = None,
+     *,
+     single_token: bool = False,
+ ) -> tuple[torch.Tensor, torch.Tensor]:
++    if isinstance(dead_row_cut, bool):
++        single_token = dead_row_cut
++        dead_row_cut = None
+     num_reqs = idx_mapping.shape[0]
+     # If single_token or num_sampled is None, num_sampled is output-only.
+     one = single_token or (num_sampled is None)
+diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
+index 16b7173..4bece5d 100644
+--- a/vllm/v1/worker/gpu/model_runner.py
++++ b/vllm/v1/worker/gpu/model_runner.py
+@@ -494,7 +494,12 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                 trim_held_weight_arena_sponges,
+             )
+ 
+-            with hold_weight_arena_sponge(self.device):
++            _sponge_dev = getattr(self, "device", None)
++            with (
++                hold_weight_arena_sponge(_sponge_dev)
++                if _sponge_dev is not None
++                else nullcontext()
++            ):
+                 # Capture warmup providers selected while constructing the model.
+                 with self.jit_warmup_registry.activate():
+                     self.model = model or model_loader.load_model(
+diff --git a/vllm/v1/worker/gpu/pp_utils.py b/vllm/v1/worker/gpu/pp_utils.py
+index ae924ca..3eb5d33 100644
+--- a/vllm/v1/worker/gpu/pp_utils.py
++++ b/vllm/v1/worker/gpu/pp_utils.py
+@@ -643,7 +643,7 @@ class PPHandler:
+             self.device.type == "cpu"
+             or not self._broadcast_ready
+             or (
+-                self._pp_bcast_p2p is None
++                self.__dict__.get("_pp_bcast_p2p") is None
+                 and not isinstance(self.broadcasts["sampled"], NcclBroadcast)
+             )
+         )

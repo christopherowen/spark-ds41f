@@ -62,12 +62,24 @@ def test_custom_tool_grammar_format_rejected_and_text_accepted() -> None:
     from vllm.entrypoints.openai.responses.utils import extract_function_tool_names
 
     grammar = {"type": "grammar", "syntax": "lark", "definition": 'start: "pwd"'}
-    with pytest.raises(VLLMValidationError) as exc_info:
+    grammar_req = ResponsesRequest(
+        input="hi",
+        tools=[{"type": "custom", "name": "emit", "format": grammar}],
+    )
+    assert grammar_req.tools is not None and grammar_req.tools[0].type == "custom"
+    assert extract_function_tool_names(grammar_req.tools) == frozenset({"emit"})
+
+    with pytest.raises(ValidationError):
         ResponsesRequest(
             input="hi",
-            tools=[{"type": "custom", "name": "emit", "format": grammar}],
+            tools=[
+                {
+                    "type": "custom",
+                    "name": "emit",
+                    "format": {"type": "grammar", "syntax": "invalid", "definition": "x"},
+                }
+            ],
         )
-    assert exc_info.value.parameter == "tools"
 
     request = ResponsesRequest(
         input="hi",

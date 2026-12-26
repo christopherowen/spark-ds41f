@@ -287,6 +287,7 @@ def test_a_compile_process_gets_the_key_this_process_would(tmp_path, monkeypatch
     monkeypatch.setattr(cpu_affinity, "widen_compile_process_affinity", lambda: None)
     merge = importlib.import_module("tilelang.jit")._merge_func_compile_args
     cache = _resolve_cache_dispatch(None, None, None, False)[0]
+    monkeypatch.setattr(cache, "_memory_cache", {})
     published = []
     monkeypatch.setattr(
         cache, "compile_to_disk", lambda func, *, key, **kw: published.append(key)

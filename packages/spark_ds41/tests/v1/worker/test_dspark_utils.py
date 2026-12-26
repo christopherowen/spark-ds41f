@@ -14,6 +14,7 @@ from vllm.v1.worker.gpu.spec_decode.dspark.utils import _get_dspark_parallel_con
 @dataclass
 class _FakeEPLBConfig:
     num_redundant_experts: int = 0
+    initial_placement: object = None
 
 
 @dataclass

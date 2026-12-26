@@ -61,6 +61,11 @@ def make_llm():
     llm._run_output_handler = lambda: None
     llm._request_stall_warning_s = 0
     llm._log_request_timeline = False
+
+    async def _noop_ensure_loaded(_lora_request):
+        return None
+
+    llm._dp_lora_manager = SimpleNamespace(ensure_loaded=_noop_ensure_loaded)
     sequence = 0
 
     def assign_request_id(request):
