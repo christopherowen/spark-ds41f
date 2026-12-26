@@ -1850,8 +1850,10 @@ Open levers:
     (1) when exporting `cuMemCreate` VMM ranges for CPU `mmap` access or
     ConnectX-7 RDMA registration (`ibv_reg_dmabuf_mr`), use
     `cuMemGetHandleForAddressRange(..., CU_MEM_RANGE_HANDLE_TYPE_DMA_BUF_FD, 0)` +
-    `mmap(..., MAP_SHARED, dma_buf_fd, page_offset)` (CUDA 13.3+, no external
-    kernel module required; yields a coherent cached mapping on GB10 unless
+    `mmap(..., MAP_SHARED, dma_buf_fd, page_offset)` (CUDA 13.3+ on discrete GPUs;
+    refused on GB10, where `CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED` is 0 with driver
+    580.196.07 and CUDA 13.5 (`experiments/2026-12-26-resident-experts-gpu-memory`); no external
+    kernel module required; yields a coherent cached mapping unless
     `CU_MEM_RANGE_FLAG_DMA_BUF_MAPPING_TYPE_PCIE` is set); (2) whenever the CPU
     copies to or from a Write-Combining (`pgprot_writecombine` / `Normal-NC`)
     or `Device-nGnRE` mapping on GB10's Armv9.2-A cores (such as the current DRM
@@ -2077,15 +2079,12 @@ Remaining kernel-level investigations:
     over a range well past L2, sequential and at the routed-expert scatter.
   - **The lever, if one instruction is slower:** move the listed loads to the faster one.
     The bytes loaded are the same, so the outputs are bit-identical.
-- **Stream rate of pinned host memory under TMA.** Unsized: on `TP1` and `TP2` the expert
-  slot cache (`0822`) lets `grouped_fp8_fp4_gemm` read `cudaHostAlloc` memory through TMA,
-  and no record gives that path's stream rate against device memory.
-  - **Time first:** TMA weight-tile loads from a pinned slot buffer and from the CUDA pool,
-    same tile pattern, cold L2. Stop there if the rates match.
-  - **The lever, if pinned memory is slower:** slot memory that `io_uring` can still
-    register and the GPU reads at the device rate; the DMA-BUF VMM range export under
-    "dgx1 headroom" is the first candidate. Then the `TP1` and `TP2` lean screens on two
-    boots.
+- **Expert slots in pinned memory** (`TP1`, `TP2`). Sized 2026-12-26, in progress in
+  [`experiments/2026-12-26-resident-experts-gpu-memory`](experiments/2026-12-26-resident-experts-gpu-memory/README.md):
+  TMA loads from `cudaHostAlloc` slots run at 211 GB/s against 238 from `cudaMalloc`, and the
+  L2 does not cache them (232 GB/s re-read against 1,727). `io_uring` cannot write into
+  `cudaMalloc` memory on GB10, by DMA-BUF or otherwise, so the change there reads into a
+  pinned ring and copies each expert to its slot.
 
 ## Upstream and hygiene
 
