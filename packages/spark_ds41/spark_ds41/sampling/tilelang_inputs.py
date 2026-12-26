@@ -1606,7 +1606,8 @@ def adaptive_offsets_kernel(width: int, idx_dtype: str):
                 )
                 if inside & (drafted == 0):
                     capacities[req] = 0
-                a[tx] = T.if_then_else(inside, capacity + bonus, 0)
+                nb = T.alloc_var(T.int32, init=T.if_then_else(non_draft[T.min(req, num_reqs - 1)] >= bonus, bonus, non_draft[T.min(req, num_reqs - 1)]))
+                a[tx] = T.if_then_else(inside, capacity + nb, 0)
                 b[tx] = T.if_then_else(
                     inside, capacity + non_draft[T.min(req, num_reqs - 1)], 0
                 )
@@ -1625,9 +1626,9 @@ def adaptive_offsets_kernel(width: int, idx_dtype: str):
                     query_start_loc[req + 1] = carry_b + b[tx]
                     state = T.alloc_var(idx_dtype, init=idx_mapping[req])
                     for j in T.serial(width):
-                        if j < capacity + bonus:
-                            expanded_idx_mapping[end - capacity - bonus + j] = state
-                            expanded_local_pos[end - capacity - bonus + j] = j
+                        if j < capacity + nb:
+                            expanded_idx_mapping[end - capacity - nb + j] = state
+                            expanded_local_pos[end - capacity - nb + j] = j
                 carry_a = carry_a + a[_SCAN - 1]
                 carry_b = carry_b + b[_SCAN - 1]
                 T.sync_threads()
