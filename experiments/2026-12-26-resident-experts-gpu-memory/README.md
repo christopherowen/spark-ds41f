@@ -35,7 +35,8 @@ The cost is a second pass over each expert read from the drive: GPU reads fall f
 Base arm: `experiments/2026-12-24-candidate-90/{tp1,tp2-switched}.json`, which has no two-boot record on these shapes. Candidate arm: `{tp1,tp2-switched}.json` here. Same nodes, two boots each, in the order base, candidate, candidate, base.
 
 ```bash
-bin/spark bench --cluster-config <arm> --full --concurrencies 1,4 --prefill-text source --prefill-sizes 32768,131072 --prefill-repeats 2 --skip-quality --out results/private/resident-experts/<arm>-<boot>
+bin/spark --cluster-config <arm> bench --suites decode,sampled,prefill --decode-cases prose,code --concurrency 1,4 \
+  --prefill-text source --prefill-sizes 32768,131072 --prefill-repeats 2 --output results/private/resident-experts/<arm>-<boot>
 ```
 
 ## Acceptance criteria

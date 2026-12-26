@@ -54,7 +54,7 @@ int main(){
   cudaStream_t s0,s1,g; CK(cudaStreamCreate(&s0)); CK(cudaStreamCreate(&s1)); CK(cudaStreamCreate(&g)); cudaEvent_t ev; CK(cudaEventCreate(&ev));
   auto rd=[&](void*p,size_t set,int reps,int segs){ std::vector<double> v; for(int k=0;k<5;k++){ double t=now(); for(int s=0;s<segs;s++) rd_reg<<<96,256>>>((const uint4*)((char*)p+(size_t)s*set),set,reps,sink); CK(cudaDeviceSynchronize()); v.push_back((double)set*reps*segs/(now()-t)/1e9);} return med(v); };
   printf("write-combined: DRAM %.1f L2 %.1f GB/s\n",rd(wc,big,1,1),rd(wc,12*MiB,200,1));
-  for(double m: {0.25,1.0,4.5,9.0,18.0}){ size_t n=(size_t)(m*MiB); std::vector<double> l,q; 
+  for(double m: {0.25,1.0,4.5,9.0,18.0}){ size_t n=(size_t)(m*MiB); std::vector<double> l,q;
     for(int k=0;k<60;k++){ double t=now(); CK(cudaMemcpyAsync(d,h,n,cudaMemcpyDefault,s0)); double a=now(); CK(cudaEventRecord(ev,s0)); while(cudaEventQuery(ev)==cudaErrorNotReady); l.push_back((now()-t)*1e6); q.push_back((a-t)*1e6); }
     std::vector<double> b1,b2,bk; int c=std::min<int>(64,big/n); for(int k=0;k<7;k++){ double t=now(); for(int i=0;i<c;i++) CK(cudaMemcpyAsync((char*)d+i*n,(char*)h+i*n,n,cudaMemcpyDefault,s0)); CK(cudaStreamSynchronize(s0)); b1.push_back(c*n/(now()-t)/1e9);
       t=now(); for(int i=0;i<c;i++) CK(cudaMemcpyAsync((char*)d+i*n,(char*)h+i*n,n,cudaMemcpyDefault,i&1?s1:s0)); CK(cudaStreamSynchronize(s0)); CK(cudaStreamSynchronize(s1)); b2.push_back(c*n/(now()-t)/1e9);
