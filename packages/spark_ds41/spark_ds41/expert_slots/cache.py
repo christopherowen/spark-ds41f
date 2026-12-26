@@ -3470,6 +3470,20 @@ class GlobalExpertSlotPool:
         self.ahead_reads += len(experts)
         return len(experts)
 
+    def read_ahead_until(self, tensor: torch.Tensor) -> None:
+        """Keep ``read_ahead``'s reads going until the GPU has computed ``tensor``.
+
+        Queued reads start, and the staging of finished ones empties, only when the CPU
+        looks after the queue.
+        """
+        if self._ahead_view < 0 or not tensor.is_cuda:
+            return
+        ready = torch.cuda.Event()
+        ready.record()
+        while not ready.query():
+            self._mod.drain_ready_cqes(self._reader, self._consumer_stream())
+            time.sleep(50e-6)
+
     def finish_read_ahead(self) -> None:
         """Wait for ``read_ahead``'s reads, and read as much ahead next time as fits before
         the wait."""
@@ -4991,6 +5005,7 @@ class PooledLayerSlotView:
             )
 
         t_sync0 = time.perf_counter_ns()
+        p.read_ahead_until(topk_ids)
         topk_np = topk_ids.detach().cpu().numpy()
         if not is_prefill and not self.nowait_decode:
             p.host_sync_ns += time.perf_counter_ns() - t_sync0
