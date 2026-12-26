@@ -1039,7 +1039,6 @@ EXPERT_OFFLOAD_KEYS = frozenset({
     "prefill_memory_slots",
     "offload_dspark",
     "dspark_slots",
-    "dspark_waits",
     "slot_memory",
 })
 SINK_KEYS = frozenset({
@@ -1347,7 +1346,6 @@ def _validate_expert_offload(offload: object) -> dict[str, object] | None:
         "global_pool",
         "lookahead",
         "offload_dspark",
-        "dspark_waits",
         "pair_eviction",
         "prefill_next_use",
         "prefill_scratch_in_slots",
@@ -1372,8 +1370,6 @@ def _validate_expert_offload(offload: object) -> dict[str, object] | None:
         raise SystemExit("expert_offload.prefill_scratch_in_slots needs slot_memory 'device'")
     if out.get("prefill_memory_slots") and out.get("slot_memory") != "device":
         raise SystemExit("expert_offload.prefill_memory_slots needs slot_memory 'device'")
-    if out.get("dspark_waits") and not out.get("offload_dspark"):
-        raise SystemExit("expert_offload.dspark_waits needs offload_dspark")
     if "hotlist" in offload:
         val = offload["hotlist"]
         if val is not None:

@@ -400,8 +400,6 @@ class ExpertOffloadConfig:
     prefill_protect_rows: int = 24
     offload_dspark: bool = False
     dspark_slots: int = 48
-    # Read the drafter's missing experts before it goes on. Otherwise it drafts without them.
-    dspark_waits: bool = False
     slot_memory: str = "pinned"
     # Evict with the counts of which experts run together. Off until it is tested with the engine.
     pair_eviction: bool = False
@@ -430,7 +428,6 @@ def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
         prefill_protect_rows=24 if protect_rows is None else int(protect_rows),
         offload_dspark=_parse_bool(cfg.get("offload_dspark"), False),
         dspark_slots=max(8, raw_dspark_slots) if raw_dspark_slots > 0 else 48,
-        dspark_waits=_parse_bool(cfg.get("dspark_waits"), False),
         slot_memory=str(cfg.get("slot_memory", "pinned")),
         pair_eviction=_parse_bool(cfg.get("pair_eviction"), False),
         prefill_next_use=_parse_bool(cfg.get("prefill_next_use"), False),

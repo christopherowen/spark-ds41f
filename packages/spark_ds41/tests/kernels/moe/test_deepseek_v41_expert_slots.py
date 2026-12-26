@@ -870,9 +870,8 @@ def test_mxfp4_meta_online_slot_cache_end_to_end(tmp_path: Path, monkeypatch):
         disk_cache.close()
 
 
-@pytest.mark.parametrize("draft_waits", (False, True))
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_global_expert_slot_pool_multi_layer_and_nowait(tmp_path: Path, draft_waits: bool):
+def test_global_expert_slot_pool_multi_layer_and_nowait(tmp_path: Path):
     from spark_ds41.expert_slots import GlobalExpertSlotPool
     from spark_ds41.tilelang import linear
 
@@ -936,7 +935,6 @@ def test_global_expert_slot_pool_multi_layer_and_nowait(tmp_path: Path, draft_wa
         total_slots=total_slots,
         half_life_steps=16.0,
         prefill_protect_rows=8,
-        draft_waits=draft_waits,
     )
     try:
         v0 = pool.register_layer(meta=meta16, pack_path=p0, nowait_decode=False)
@@ -981,7 +979,7 @@ def test_global_expert_slot_pool_multi_layer_and_nowait(tmp_path: Path, draft_wa
 
         # Nowait draft layer: [0, 1] resident, [4, 5] cold -> masks [4, 5] to -1
         # on first call while queueing background fetch, then matches full [0, 1, 4, 5]
-        # once background fetch lands! With ``draft_waits`` the first call has all four.
+        # once background fetch lands!
         ids_d = torch.tensor(
             [[0, 1, 4, 5], [0, 1, 4, 5], [-1, -1, -1, -1], [-1, -1, -1, -1]],
             dtype=torch.int64,
@@ -994,8 +992,7 @@ def test_global_expert_slot_pool_multi_layer_and_nowait(tmp_path: Path, draft_wa
         )
         out_ref_d_partial = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
         out_pool_d1 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
-        ids_first = ids_d if draft_waits else ids_d_hit_only
-        ref_plan8.run(x_q, ids_first, tw, ref_wd, out_ref_d_partial, shared=shared)
+        ref_plan8.run(x_q, ids_d_hit_only, tw, ref_wd, out_ref_d_partial, shared=shared)
         vd.run(pool_plan8, x_q, ids_d, tw, out_pool_d1, shared=shared)
         torch.cuda.synchronize()
         assert torch.equal(out_ref_d_partial[:2], out_pool_d1[:2])

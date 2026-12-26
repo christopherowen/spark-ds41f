@@ -232,9 +232,6 @@ class DFlashSpeculator(DraftModelSpeculator):
             # target runs eagerly; DSpark remains resident and supports full
             # decode and context CUDA graphs independently.
             wants_full = True
-        eo = get_expert_offload_config(self.vllm_config)
-        if eo.enabled and eo.offload_dspark and eo.dspark_waits:
-            wants_full = False  # a captured graph cannot wait for an expert
         supports_full = (
             self.attn_cg_support.min_cg_support.value
             >= AttentionCGSupport.UNIFORM_BATCH.value

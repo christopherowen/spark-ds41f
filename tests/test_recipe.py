@@ -1189,8 +1189,6 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             {"expert_offload": {"half_life": 0}},
             {"expert_offload": {"pair_eviction": 1}},
             {"expert_offload": {"prefill_next_use": "yes"}},
-            {"expert_offload": {"dspark_waits": 1, "offload_dspark": True}},
-            {"expert_offload": {"dspark_waits": True}},
             {"expert_offload": {"prefill_memory_slots": 1.5, "slot_memory": "device"}},
             {"expert_offload": {"prefill_memory_slots": 100}},
             {"expert_offload": {"prefill_scratch_in_slots": 1, "slot_memory": "device"}},
