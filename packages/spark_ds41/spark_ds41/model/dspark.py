@@ -673,8 +673,9 @@ class DSparkDeepseekV4Model(nn.Module):
                     }
                 logger.info(
                     "Configured DSpark %d routed MoE layers to share GlobalExpertSlotPool "
-                    "(nowait_decode=True, dir=%s)",
+                    "(nowait_decode=True, waits=%s, dir=%s)",
                     len(self.layers),
+                    pool.draft_waits,
                     pool.cache_dir,
                 )
 

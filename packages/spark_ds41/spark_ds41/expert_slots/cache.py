@@ -2328,6 +2328,7 @@ class GlobalExpertSlotPool:
         lru_window_frac: float = 0.5,
         slot_memory: str = "pinned",
         pair_eviction: bool = False,
+        draft_waits: bool = False,
         prefill_next_use: bool = False,
         prefill_scratch_in_slots: bool = False,
     ) -> None:
@@ -2423,15 +2424,19 @@ class GlobalExpertSlotPool:
         self.lookahead_cap: int = max(1, int(lookahead_cap))
         self.lru_window_frac: float = float(lru_window_frac)
         self.max_score: float = 32.0
+        # The draft layers (``nowait_decode``) wait for their missing experts like the
+        # target's. They then run eagerly: a captured graph cannot wait.
+        self.draft_waits = bool(draft_waits)
         self.has_nowait_views: bool = False
         self._pending_nowait_live_rows: int = 0
         self._n_target_views: int = 0
         self.fast_host_route: bool = True
         self.priority_io: bool = True
-        self._log_timing_steps: int = 0
+        self._log_timing_steps: int = 256
         self.decode_steps: int = 0
         self.host_sync_ns: int = 0
         self.host_route_evict_ns: int = 0
+        self.draft_wait_ns: int = 0
         self._last_timing_snap: dict[str, int] | None = None
         self._deferred_nowait_queue: collections.deque[tuple[int, int]] = (
             collections.deque()
@@ -2846,6 +2851,9 @@ class GlobalExpertSlotPool:
             "misses": misses,
             "lookahead_hits": la_hits,
             "lookahead_submitted": la_sub,
+            "draft_hits": sum(int(v.hits) for v in self.views if v.nowait_decode),
+            "draft_misses": sum(int(v.misses) for v in self.views if v.nowait_decode),
+            "draft_wait_ns": int(self.draft_wait_ns),
         }
 
     @staticmethod
@@ -3159,12 +3167,13 @@ class GlobalExpertSlotPool:
             ds = max(1, int(cur["decode_steps"]) - int(prev["decode_steps"]))
             d = {k: int(cur[k]) - int(prev.get(k, 0)) for k in cur}
         tot_routes = max(1, d["hits"] + d["misses"])
-        logger.warning(
+        logger.info(
             "[expert_pool_timing] steps=%d (+%d) sync=%.2f ms/step "
             "host_route_evict=%.2f ms/step w13_wait=%.2f ms/step "
             "(bg_busy=%.2f [%d] bg_idle=%.2f [%d]) w2_wait=%.2f ms/step "
-            "hit_rate=%.1f%% misses=%.2f/step la_hits=%.2f/step bg_MiB=%.1f/step "
-            "prom=%d cancel=%d/%d",
+            "hit_rate=%.1f%% misses=%.2f/step la_hits=%.2f/%.2f/step "
+            "draft_misses=%.2f/%.2f/step draft_wait=%.2f ms/step MiB=%.1f/step "
+            "bg_MiB=%.1f/step prom=%d cancel=%d/%d",
             int(cur["decode_steps"]),
             ds,
             d["host_sync_ns"] / (ds * 1e6),
@@ -3178,6 +3187,11 @@ class GlobalExpertSlotPool:
             100.0 * d["hits"] / tot_routes,
             d["misses"] / ds,
             d["lookahead_hits"] / ds,
+            d["lookahead_submitted"] / ds,
+            d["draft_misses"] / ds,
+            (d["draft_hits"] + d["draft_misses"]) / ds,
+            d["draft_wait_ns"] / (ds * 1e6),
+            d["total_bytes_read"] / (ds * 1048576.0),
             d["bg_bytes_read"] / (ds * 1048576.0),
             d["bg_promoted"],
             d["bg_cancelled_unstarted"],
@@ -4418,7 +4432,7 @@ class PooledLayerSlotView:
             self.hotlist_prior[exp] = 0.0
         if self.nowait_decode:
             self._explicit_min_floor = min(
-                len(uniq), 64, max(1, self.pool.total_slots // 6)
+                len(uniq), max(1, self.pool.total_slots // 6)
             )
             self.pool.layer_min_floor[self.view_id] = self._explicit_min_floor
         already_slots = [
@@ -5044,7 +5058,7 @@ class PooledLayerSlotView:
         if not self.pool._allocated:
             self.pool.finalize_allocation()
         if torch.cuda.is_current_stream_capturing():
-            if not self.nowait_decode:
+            if not self.nowait_decode or self.pool.draft_waits:
                 raise RuntimeError(
                     "Demand-paged PooledLayerSlotView cannot be captured in a CUDA graph"
                 )
@@ -5138,7 +5152,7 @@ class PooledLayerSlotView:
         # Non-blocking draft-head path: never block on NVMe for draft proposals;
         # moe_dispatch_v41 natively sets RoutePos = -1 for any ExpertToSlot[e] < 0,
         # and when eager we also opportunistically queue cold experts in bg.
-        if self.nowait_decode and not is_prefill:
+        if self.nowait_decode and not is_prefill and not p.draft_waits:
             p.poll_completed_bg()
             slots = self.expert_to_slot_np[uniq]
             hit_mask = slots >= 0
@@ -6599,6 +6613,8 @@ class PooledLayerSlotView:
                 else 0
             )
             io_wait_ns += max(0, tw_after - tw_before)
+            if self.nowait_decode:
+                p.draft_wait_ns += io_wait_ns
             shared = shared_box[0]
             if la_ticket is not None:
                 if p.priority_io:
@@ -6851,6 +6867,8 @@ class PooledLayerSlotView:
 
             wait_w2 = _wait_w2
 
+        if self.nowait_decode:
+            p.draft_wait_ns += io_wait_ns
         p.host_route_evict_ns += max(
             0, (time.perf_counter_ns() - t_host0) - io_wait_ns
         )

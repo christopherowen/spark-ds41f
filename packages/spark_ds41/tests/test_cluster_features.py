@@ -93,6 +93,7 @@ def test_full_additional_config_schema_resolution() -> None:
     assert eo.prefill_protect_rows == 24
     assert eo.offload_dspark is False
     assert eo.dspark_slots == 48  # 0 resolves to default minimum reserve 48 when unused
+    assert eo.dspark_waits is False
     assert eo.pair_eviction is False
     assert eo.prefill_next_use is False
     assert eo.prefill_scratch_in_slots is False
@@ -139,6 +140,7 @@ def test_expert_offload_on_one_spark_and_without_it(monkeypatch: pytest.MonkeyPa
                 "static_slots": 0,
                 "offload_dspark": True,
                 "dspark_slots": 96,
+                "dspark_waits": True,
                 "pair_eviction": True,
                 "prefill_next_use": True,
                 "slot_memory": "device",
@@ -151,6 +153,7 @@ def test_expert_offload_on_one_spark_and_without_it(monkeypatch: pytest.MonkeyPa
     assert eo_tp1.enabled is True
     assert eo_tp1.offload_dspark is True
     assert eo_tp1.dspark_slots == 96
+    assert eo_tp1.dspark_waits is True
     assert eo_tp1.pair_eviction is True
     assert eo_tp1.prefill_next_use is True
     assert eo_tp1.prefill_scratch_in_slots is True
