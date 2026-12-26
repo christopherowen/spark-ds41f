@@ -73,6 +73,9 @@ ONE_STREAM_RATE_ALPHA = 0.05
 DEAD_ROW_SAVING = 0.9
 # With several streams the cutoff stops at the highest value that has been measured.
 BATCH_CUTOFF_CAP = 0.25
+# With a fitted price, several streams lay out the drafts whose survival by the previous step's
+# confidences reaches this share of the cutoff.
+ONLINE_LAYOUT_SHARE = 0.5
 # The budget reads the previous step's confidences. A first draft's says little about
 # the next one's, so it is drawn this far towards the average first draft.
 CALIBRATED_STALE_FIRST_DRAFT_SHRINK = 0.25
@@ -890,6 +893,13 @@ class AdaptiveVerificationManager:
                     num_requests=cost_reqs,
                     one_stream=one_stream,
                 )
+                if self._online_cost is not None and not one_stream:
+                    # These confidences are the previous step's. Lay out drafts that may pay
+                    # by this step's as well: the device cuts by those, and a dead row reads
+                    # nothing.
+                    draft_budget = max(
+                        best, int(np.count_nonzero(scores >= ONLINE_LAYOUT_SHARE * cutoff))
+                    )
             if req_is_lite is not None and np.all(req_is_lite[verifying_mask]):
                 # The device has one cutoff a step: lite's own needs a lite-only step.
                 cutoff = max(cutoff, lite_tau)
