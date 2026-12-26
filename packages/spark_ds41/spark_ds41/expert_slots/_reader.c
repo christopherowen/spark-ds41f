@@ -1186,6 +1186,7 @@ static int pump_demand_queues(
     expert_slot_reader_t *r,
     bool allow_w2,
     bool w2_full,
+    bool wait,
     char *err_buf,
     size_t err_cap
 );
@@ -1220,7 +1221,7 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
                     (demand_w13_queued(r) == 0 && demand_w2_head_ready(r) &&
                      r->pending_w13 <= 24u && r->inflight_bytes <= DEMAND_REFILL_LOW_BYTES);
                 if (want_w13 || want_w2_lead) {
-                    if (pump_demand_queues(r, true, false, err_buf, sizeof(err_buf)) < 0) {
+                    if (pump_demand_queues(r, true, false, true, err_buf, sizeof(err_buf)) < 0) {
                         err = -1;
                         break;
                     }
@@ -1245,7 +1246,7 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
         }
         if (err == 0 && r->pending_w13 == 0 && demand_w13_queued(r) == 0) {
             if (demand_w2_queued(r) > 0) {
-                if (pump_demand_queues(r, true, true, err_buf, sizeof(err_buf)) < 0) {
+                if (pump_demand_queues(r, true, true, true, err_buf, sizeof(err_buf)) < 0) {
                     err = -1;
                 }
             }
@@ -1262,7 +1263,7 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
                 (demand_w13_queued(r) == 0 && demand_w2_head_ready(r) &&
                  (r->inflight_bytes <= DEMAND_REFILL_LOW_BYTES || r->pending_w2 == 0u));
             if (want_w13 || want_w2) {
-                if (pump_demand_queues(r, true, true, err_buf, sizeof(err_buf)) < 0) {
+                if (pump_demand_queues(r, true, true, true, err_buf, sizeof(err_buf)) < 0) {
                     err = -1;
                     break;
                 }
@@ -1295,7 +1296,7 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
                  (w2_full ? (r->inflight_bytes <= DEMAND_REFILL_LOW_BYTES || r->pending_w2 == 0u)
                           : (r->pending_w13 <= 24u && r->inflight_bytes <= DEMAND_REFILL_LOW_BYTES)));
             if (want_w13 || want_w2) {
-                if (pump_demand_queues(r, true, w2_full, err_buf, sizeof(err_buf)) < 0) {
+                if (pump_demand_queues(r, true, w2_full, true, err_buf, sizeof(err_buf)) < 0) {
                     err = -1;
                     break;
                 }
@@ -2077,10 +2078,13 @@ static int push_demand_w2(
     return 0;
 }
 
+/* Start the queued demand reads that have room. With wait, wait for copies that hold the
+ * staging they need. */
 static int pump_demand_queues(
     expert_slot_reader_t *r,
     bool allow_w2,
     bool w2_full,
+    bool wait,
     char *err_buf,
     size_t err_cap
 ) {
@@ -2100,10 +2104,10 @@ static int pump_demand_queues(
             break;
         }
         unsigned need_tiles = need_sqes - (need_meta ? 1u : 0u);
-        if (need_meta && !staging_ready(r, &r->w13_meta_free_top, 1u, true)) {
+        if (need_meta && !staging_ready(r, &r->w13_meta_free_top, 1u, wait)) {
             break;
         }
-        if (need_tiles <= r->tile_pieces && !tiles_ready(r, need_tiles, true)) {
+        if (need_tiles <= r->tile_pieces && !tiles_ready(r, need_tiles, wait)) {
             break;
         }
         if (need_sqes < RING_DEPTH) {
@@ -2157,10 +2161,10 @@ static int pump_demand_queues(
                 break;
             }
             unsigned need_tiles = need_sqes - (need_meta ? 1u : 0u);
-            if (need_meta && !staging_ready(r, &r->w2_meta_free_top, 1u, true)) {
+            if (need_meta && !staging_ready(r, &r->w2_meta_free_top, 1u, wait)) {
                 break;
             }
-            if (need_tiles <= r->tile_pieces && !tiles_ready(r, need_tiles, true)) {
+            if (need_tiles <= r->tile_pieces && !tiles_ready(r, need_tiles, wait)) {
                 break;
             }
             if (need_sqes < RING_DEPTH) {
@@ -2538,7 +2542,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
             }
             if (err == 0 && (count + prom_saved_cnt) > 0u) {
                 if (cap_bytes > 0ull) r->demand_cap_bytes = (size_t)cap_bytes;
-                int pumped = pump_demand_queues(r, true, cap_bytes > 0ull, err_buf, sizeof(err_buf));
+                int pumped = pump_demand_queues(r, true, cap_bytes > 0ull, true, err_buf, sizeof(err_buf));
                 r->demand_cap_bytes = DEMAND_INFLIGHT_CAP_BYTES;
                 if (pumped < 0) {
                     err = -1;
@@ -2777,7 +2781,7 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
         cqe = NULL;
     }
     if (err == 0 && (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u)) {
-        if (pump_demand_queues(r, true, (r->pending_w13 == 0u), err_buf, sizeof(err_buf)) < 0) {
+        if (pump_demand_queues(r, true, (r->pending_w13 == 0u), false, err_buf, sizeof(err_buf)) < 0) {
             err = -1;
         }
     }
@@ -2826,7 +2830,7 @@ static PyObject *py_pump_dspark_window(PyObject *self, PyObject *args) {
         cqe = NULL;
     }
     if (err == 0 && (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u)) {
-        if (pump_demand_queues(r, true, (r->pending_w13 == 0u), err_buf, sizeof(err_buf)) < 0) {
+        if (pump_demand_queues(r, true, (r->pending_w13 == 0u), true, err_buf, sizeof(err_buf)) < 0) {
             err = -1;
         }
     }
@@ -2897,7 +2901,7 @@ static PyObject *py_wait_slot_ready(PyObject *self, PyObject *args) {
             }
         }
         if (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u) {
-            if (pump_demand_queues(r, true, true, err_buf, sizeof(err_buf)) < 0) {
+            if (pump_demand_queues(r, true, true, true, err_buf, sizeof(err_buf)) < 0) {
                 err = -1;
                 break;
             }

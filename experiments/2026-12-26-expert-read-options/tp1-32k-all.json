@@ -1,0 +1,17 @@
+{
+  "notes": "Every option at once with 32K prompt chunks: next-use slots, lent scratch and pair_eviction. Beside decodes the chunks are 8K at most, for the memory a paused chunk holds.",
+  "extends": {
+    "config": "experiments/2026-12-26-expert-read-options/tp1-32k-lend.json"
+  },
+  "set": {
+    "expert_offload": {
+      "pair_eviction": true,
+      "global_slots": 5020
+    },
+    "scheduler": {
+      "prefill_layer_segments": {
+        "max_tokens": 8192
+      }
+    }
+  }
+}
