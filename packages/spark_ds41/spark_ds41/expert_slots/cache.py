@@ -2567,6 +2567,8 @@ class GlobalExpertSlotPool:
         self.host_route_evict_ns: int = 0
         self._gpu_marks: list[tuple[str, torch.cuda.Event]] = []  # measurement only
         self._gpu_rows = self._gpu_bytes = self._gpu_ahead = 0
+        self.host_parts_ns = [0] * 9  # measurement only
+        self._parts_prev = [0] * 9
         self.draft_wait_ns: int = 0
         self._last_timing_snap: dict[str, int] | None = None
         self._deferred_nowait_queue: collections.deque[tuple[int, int]] = (
@@ -3306,6 +3308,15 @@ class GlobalExpertSlotPool:
         else:
             ds = max(1, int(cur["decode_steps"]) - int(prev["decode_steps"]))
             d = {k: int(cur[k]) - int(prev.get(k, 0)) for k in cur}
+        parts = [(x - y) / (ds * 1e6) for x, y in zip(self.host_parts_ns, self._parts_prev)]
+        self._parts_prev = list(self.host_parts_ns)
+        logger.info(
+            "[host_parts] steps=%d ms/step: earlier waits %.2f, usage snapshot %.2f, split %.2f, "
+            "pair weights %.2f, which are missing %.2f, victims and submission %.2f, "
+            "launch of the hits and guesses %.2f, launch of the misses with w2 %.2f; "
+            "%.1f layers/step submit reads",
+            int(cur["decode_steps"]), *parts[:8], parts[8] * 1e6,
+        )
         tot_routes = max(1, d["hits"] + d["misses"])
         logger.info(
             "[expert_pool_timing] steps=%d (+%d) sync=%.2f ms/step "
@@ -6213,6 +6224,7 @@ class PooledLayerSlotView:
             p.gpu_marks_report()
         t_host0 = time.perf_counter_ns()
         io_wait_ns = 0
+        parts, t_part = p.host_parts_ns, t_host0
 
         if p._pending_nowait_live_rows > 0:
             p.drain_captured_nowait_views(stream_synced=True, tick=tick)
@@ -6223,11 +6235,13 @@ class PooledLayerSlotView:
             io_wait_ns += time.perf_counter_ns() - tw0
             p._w2_pending = False
         p.poll_completed_bg()
+        t_now = time.perf_counter_ns(); parts[0] += t_now - t_part; t_part = t_now  # earlier waits
         if rows > 1:
             p._record_step_heat_snapshot(
                 self.view_id, stage_host.numpy()[:n_elem].reshape(rows, topk)
             )
 
+        t_now = time.perf_counter_ns(); parts[1] += t_now - t_part; t_part = t_now  # usage snapshot
         split_res = p._mod.decode_split_routes(
             int(stage_host.data_ptr()),
             int(n_elem),
@@ -6279,8 +6293,10 @@ class PooledLayerSlotView:
                 hit_bytes,
             ) = split_res
             live_row_mask = (1 << min(128, max(0, int(max_live_row)))) - 1
+        t_now = time.perf_counter_ns(); parts[2] += t_now - t_part; t_part = t_now  # split
         if p.pair_gain is not None:
             p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem])
+        t_now = time.perf_counter_ns(); parts[3] += t_now - t_part; t_part = t_now  # pair weights
         self.hits += int(n_hits)
         self.lookahead_hits += int(la_promoted)
 
@@ -6579,6 +6595,7 @@ class PooledLayerSlotView:
         if raw_misses:
             fidx = self._ensure_file_registered()
             protected = set(hit_slots_list) | {s for _, s in bg_wait_slots}
+            t_now = time.perf_counter_ns(); parts[4] += t_now - t_part; t_part = t_now  # which are missing
             alloc_exps, miss_slots_allocated = p.allocate_slots(
                 self.view_id,
                 raw_misses,
@@ -6604,6 +6621,8 @@ class PooledLayerSlotView:
                 prom_bytes,
             )
             p._w2_pending = True
+            t_now = time.perf_counter_ns(); parts[5] += t_now - t_part; t_part = t_now  # victims and submission
+            parts[8] += 1
         elif prom_bytes:
             self._ensure_file_registered()
             p._mod.submit_pool_reads(
@@ -6684,6 +6703,7 @@ class PooledLayerSlotView:
                 )
 
         wait_w2: Callable[[], None] | None = None
+        t_now = time.perf_counter_ns(); parts[6] += t_now - t_part; t_part = t_now  # launch of the hits, guesses
         if p._w2_pending:
             tw0 = time.perf_counter_ns()
             p.wait_role(p._mod.ROLE_W13)
@@ -6701,6 +6721,7 @@ class PooledLayerSlotView:
             0, (time.perf_counter_ns() - t_host0) - io_wait_ns
         )
 
+        t_part = time.perf_counter_ns()
         dispatch1, layout1, y1 = plan.run_routed(
             x,
             miss_ids,
@@ -6710,6 +6731,7 @@ class PooledLayerSlotView:
             expert_to_slot=self.expert_to_slot_gpu,
             wait_w2=wait_w2,
         )
+        parts[7] += time.perf_counter_ns() - t_part  # launch of the misses, with their wait for w2
         if use_tilelang_routes:
             _tilelang_offload.copy_valid_routes(
                 y1,
