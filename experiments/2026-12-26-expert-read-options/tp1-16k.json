@@ -1,0 +1,20 @@
+{
+  "notes": "Control plus prefill_next_use, and 16K prompt chunks: one read of a layer's experts serves what were four chunks. KV cache, slots and segments sized as in 2026-12-26-tp1-tp2-prefill-batch.",
+  "extends": {
+    "config": "experiments/2026-12-26-expert-read-options/tp1-next-use.json"
+  },
+  "set": {
+    "sizing": {
+      "max_num_batched_tokens": 16416,
+      "kv_cache_memory_bytes": 2013265920
+    },
+    "expert_offload": {
+      "global_slots": 5200
+    },
+    "scheduler": {
+      "prefill_layer_segments": {
+        "min_tokens": 4096
+      }
+    }
+  }
+}
