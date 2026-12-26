@@ -1,0 +1,95 @@
+WARN: GLP steering file is not installed on spark-0016 (/home/admin/.cache/huggingface/hub/models--msuiche--DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40/snapshots/0b86f83a62ec688d6e3ea84100ec34cc415bd314/glp.dsv41-flash-1214-GLP-40-L1-30.gguf): the cluster serves deepseek-v4.1-flash, deepseek-v4.1-flash-lite, deepseek-v4.1-flash-ultra only, and a request for deepseek-v4.1-flash-weightless is refused as an unknown model. To serve it too, on each of those nodes run hf download msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40 glp.dsv41-flash-1214-GLP-40-L1-30.gguf --revision 0b86f83a62ec688d6e3ea84100ec34cc415bd314 (docs/setup.md, section 5), then start again (spark-0016: GLP vector (msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40) is a gated Hugging Face repository and no Hugging Face token is configured on spark-0016 (~/.cache/huggingface/token or HF_TOKEN) — accept the Responsible Use Agreement / terms at https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40 in a browser and run 'hf auth login')
+WARN: spark-0016: 64 KiB package versions differ: linux-tools-7.0.0-1027-nvidia-64k, linux-image-7.0.0-1027-nvidia-64k, linux-modules-7.0.0-1027-nvidia-64k, linux-headers-7.0.0-1027-nvidia-64k, linux-modules-nvidia-580-open-7.0.0-1027-nvidia-64k
+WARN: spark-0016: missing or empty /boot/vmlinuz-7.0.0-1027-nvidia-64k
+WARN: spark-0016: missing or empty /boot/initrd.img-7.0.0-1027-nvidia-64k
+WARN: spark-0016: missing or empty /boot/config-7.0.0-1027-nvidia-64k
+WARN: spark-0016: candidate headers or CONFIG_ARM64_64K_PAGES=y missing
+WARN: spark-0016: candidate cpupower tool is missing; nv-cpu-governor.service cannot run on that kernel
+WARN: spark-0016: nvidia is not prepared for 7.0.0-1027-nvidia-64k
+WARN: spark-0016: candidate nvidia driver version differs from 580.196.07
+WARN: spark-0016: nvidia_uvm is not prepared for 7.0.0-1027-nvidia-64k
+WARN: spark-0016: candidate nvidia_uvm driver version differs from 580.196.07
+WARN: spark-0016: nvidia_drm is not prepared for 7.0.0-1027-nvidia-64k
+WARN: spark-0016: candidate nvidia_drm driver version differs from 580.196.07
+WARN: spark-0016: mlx5_core is not prepared for 7.0.0-1027-nvidia-64k
+WARN: spark-0016: mlx5_ib is not prepared for 7.0.0-1027-nvidia-64k
+WARN: spark-0016: candidate is missing from GRUB
+WARN: spark-0016: normal boot is not explicitly pinned to 7.0.0-1027-nvidia-64k (GRUB default '0')
+WARN: spark-0016: memory-saver DKMS 0.4.2 is missing or not installed for 7.0.0-1027-nvidia-64k
+WARN: spark-0016: candidate UVM does not select the expected memory-saver DKMS module
+WARN: spark-0016: memory-saver module has no readable Secure Boot signer
+WARN: spark-0016: serving profile recommends 7.0.0-1019-nvidia-64k / 65536-byte pages; running '7.0.0-1027-nvidia' / 4096
+WARN: Kernel corrections (not executed):
+  spark-0016: sudo apt-get install linux-tools-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-image-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-modules-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-headers-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-modules-nvidia-580-open-7.0.0-1027-nvidia-64k
+  spark-0016: sudo update-grub
+  spark-0016: restore the configured entry in /etc/default/grub.d/zz-spark-kernel-trial.cfg, then sudo update-grub
+  spark-0016: register the pinned source using docs/memory-profiles.md#install-memory-saver; then sudo dkms install -m dgx-spark-memory-saver -v 0.4.2 -k 7.0.0-1027-nvidia-64k. For a loaded-module mismatch, stop GPU clients and reboot into the configured kernel.
+benchmarking http://192.168.20.53:8000 (experiments/2026-12-26-resident-experts-gpu-memory/tp1.json); writing results/private/slot-setting/tp1/cand-b1/bench.json
+cooling: spark-0016 67.9 C; no fan control here, waiting until all are below 57 C
+WARN: cooling: still at or above 57 C after 300 s without fan control on spark-0016: spark-0016 57.8 C; measuring from there
+cooling: spark-0016 57.8 C after 300.7 s
+decode:
+  warmup: one discarded sample per point
+  round 1: code-c1 tps ±-%, code-c4 tps ±-%, prose-c1 tps ±-%, prose-c4 tps ±-%
+  round 2: code-c1 tps ±24.84%, code-c4 tps ±47.84%, prose-c1 tps ±46.47%, prose-c4 tps ±13.45%
+  round 3: code-c1 tps ±28.72%, code-c4 tps ±9.77%, prose-c1 tps ±13.13%, prose-c4 tps ±7.11%
+  round 4: code-c1 tps ±15.23%, code-c4 tps ±11.42%, prose-c1 tps ±9.35%, prose-c4 tps ±6.72%
+  round 5: code-c1 tps ±10.33%, code-c4 tps ±9.29%, prose-c1 tps ±8.14%, prose-c4 tps ±4.79%
+  round 6: code-c1 tps ±9.82%, code-c4 tps ±7.08%, prose-c1 tps ±7.4%, prose-c4 tps ±5.94%
+  round 7: code-c1 tps ±8.25%, code-c4 tps ±5.87%, prose-c1 tps ±6.41%, prose-c4 tps ±4.8%
+  round 8: all points converged
+cooling: spark-0016 72.1 C; no fan control here, waiting until all are below 57 C
+WARN: cooling: still at or above 57 C after 300 s without fan control on spark-0016: spark-0016 60.8 C; measuring from there
+cooling: spark-0016 60.8 C after 300.6 s
+sampled:
+  prose-c1: 1.0655 accepted per draft
+  prose-c4: 0.96 accepted per draft
+  code-c1: 2.7048 accepted per draft
+  code-c4: 2.4484 accepted per draft
+prefill:
+cooling: spark-0016 72.6 C; no fan control here, waiting until all are below 57 C
+WARN: cooling: still at or above 57 C after 300 s without fan control on spark-0016: spark-0016 59.8 C; measuring from there
+cooling: spark-0016 59.8 C after 300.6 s
+  prefill 32768: 836 tok/s
+cooling: spark-0016 64.4 C; no fan control here, waiting until all are below 57 C
+WARN: cooling: still at or above 57 C after 300 s without fan control on spark-0016: spark-0016 59.7 C; measuring from there
+cooling: spark-0016 59.7 C after 300.7 s
+  prefill 131072: 1003 tok/s
+cooling: spark-0016 67.8 C; no fan control here, waiting until all are below 57 C
+WARN: cooling: still at or above 57 C after 300 s without fan control on spark-0016: spark-0016 59.0 C; measuring from there
+cooling: spark-0016 59.0 C after 300.6 s
+  prefill 32768: 867 tok/s
+cooling: spark-0016 63.1 C; no fan control here, waiting until all are below 57 C
+cooling: spark-0016 56.9 C after 260.6 s
+  prefill 131072: 1019 tok/s
+decode (aggregate tok/s, 95% CI):
+  prose-c1                18.3 ± 5.8% n=8  
+  prose-c4                70.1 ± 4.3% n=8  
+  code-c1                 20.2 ± 6.9% n=8  
+  code-c4                 78.8 ± 4.9% n=8  
+decode primaries (mean ±95% CI): step ms | accepted/verified | tokens/step || tok/s measured aggregate / decode window | derived
+  prose-c1              123.29 ±4.9% |    0.700 ±1.7% |    2.310 ±1.9% ||     18.3 ±5.8% /     18.8 ±5.7% |     18.8 ±5.6%
+  prose-c4              111.09 ±3.6% |    0.688 ±4.3% |    2.016 ±3.9% ||     70.1 ±4.3% /     72.7 ±4.5% |     72.7 ±4.5%
+  code-c1               187.22 ±5.4% |    0.877 ±0.9% |    3.915 ±2.9% ||     20.2 ±6.9% /     21.0 ±7.3% |     21.0 ±7.3%
+  code-c4               175.07 ±5.4% |    0.840 ±1.2% |    3.621 ±2.0% ||     78.8 ±4.9% /     83.0 ±5.2% |     83.0 ±5.2%
+step time (ms, lower is better; independent of acceptance; concurrent points are decode-window estimates):
+  prose-c1              123.29 ± 4.9% n=8  
+  prose-c4              111.09 ± 3.6% n=8  
+  code-c1               187.22 ± 5.4% n=8  
+  code-c4               175.07 ± 5.4% n=8  
+sampled (accepted drafts per step, temperature 1.0):
+  prose-c1           1.0655  17.4 tok/s
+  prose-c4           0.96  39.62 tok/s
+  code-c1            2.7048  20.9 tok/s
+  code-c4            2.4484  37.78 tok/s
+prefill (tok/s):
+  32768 tokens           851.6 ±22.8% n=2  
+  131072 tokens         1011.1 ± 9.9% n=2  
+FAIL: temperature-0 batch invariance: code-c1 solo temperature-0 output was not repeatable (8 distinct hashes: 1642f67c4aa8, 86eb22e79cf1, 94e6f7644686, 979267dc9b81)
+FAIL: temperature-0 batch invariance: prose-c1 solo temperature-0 output was not repeatable (7 distinct hashes: 25e867fde1a8, 502fc414555c, 5dab43daf8a2, 773ab09e35e2)
+spark-0016: min MemAvailable 4.24 GiB, swap growth 0.0 GiB
+spark-0016: GPU max 69.0 C (25.0 C below its limit at the closest), board max 79.6 C, power max 26.78 W, thermal slowdown 0.0 ms
+FAIL: regression: temperature-0 batch invariance: code-c1 solo temperature-0 output was not repeatable (8 distinct hashes: 1642f67c4aa8, 86eb22e79cf1, 94e6f7644686, 979267dc9b81)
+FAIL: regression: temperature-0 batch invariance: prose-c1 solo temperature-0 output was not repeatable (7 distinct hashes: 25e867fde1a8, 502fc414555c, 5dab43daf8a2, 773ab09e35e2)
+report: results/private/slot-setting/tp1/cand-b1/bench.json
+spark report {"commit": "453555c82c67", "exit": 1, "operation": "bench", "profile": {"batch_tokens": 4128, "context": 1048576, "kv_bytes": 1610612736, "nodes": 1, "sequences": 4, "shape": "tp1", "spark_ds41_tree": "e3602d843b6c", "tp": 1, "vllm_tree": "241a38001633"}, "utc": "2026-12-26T14:26:00Z"}
