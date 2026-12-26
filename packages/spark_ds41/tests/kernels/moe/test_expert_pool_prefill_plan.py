@@ -232,8 +232,13 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                 torch.cuda.synchronize()
                 assert torch.equal(got, want), (on, lid, n)
 
+            pool.finalize_allocation()
+            for _ in range(4):
+                pool.prepare_memory(1, prompt_under_way=False)
+            assert pool.mapped_slots == slots
             for lid in range(layers):
                 step(lid, before[lid])
+            assert pool._free_slots == []  # the last slots hold experts as well
             for slot in np.flatnonzero(pool.slot_owner_layer >= 0):  # and used in decode
                 owner = views[int(pool.slot_owner_layer[slot])]
                 owner.expert_scores[int(pool.slot_owner_expert[slot])] = 2.0
@@ -242,11 +247,6 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
             pool.call_counter = 100
             reads = -sum(v.misses for v in views)
 
-            for _ in range(4):
-                pool.prepare_memory(1, prompt_under_way=False)
-            assert pool.mapped_slots == slots
-            for lid in range(layers):  # all slots hold experts, also the last ones
-                step(lid, before[lid])
             for left, chunk in reversed(list(enumerate(reversed(chunks[:-1])))):
                 pool.prepare_memory(rows, prompt_under_way=True)
                 assert pool.mapped_slots == slots - away
