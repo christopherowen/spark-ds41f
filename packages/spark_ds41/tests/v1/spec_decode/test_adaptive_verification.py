@@ -50,7 +50,7 @@ def make_manager(
     manager.c1_concave = bool(c1_concave)
     if online_row_cost and row_cost > 0.0:
         manager._online_cost = adaptive_module.OnlineStepCostModel(row_cost)
-    manager._pending_c1_obs = None
+    manager._pending_live_rows = None
     manager._step_cutoff = None
     return manager
 
@@ -1600,6 +1600,34 @@ def test_online_row_cost_observes_the_rows_the_device_kept():
     st = mgr._online_cost._stats.get(1)
     assert st is not None and st[0] >= 1.0
     assert st[1] / st[0] == pytest.approx(1.0)
+
+
+def test_online_row_cost_counts_live_rows_of_every_stream():
+    """Dead rows cost no reads. With them in the fit, a row looks cheaper than it is."""
+    confs = np.array([[0.9, 0.9, 0.2], [0.9, 0.1, 0.9]], dtype=np.float32)
+    mgr = make_manager(confs, row_cost=0.4, online_row_cost=True)
+    mgr.calibrated_confidence = True
+    slots = np.array([0, 1])
+    # Survivals 0.9, 0.81, 0.162 and 0.9, 0.09, 0.081.
+    assert mgr._live_rows(2, 6, slots, np.array([3, 3]), 0.5) == 5
+    assert mgr._live_rows(2, 2, slots, np.array([3, 3]), 0.5) == 4  # the budget's best two
+    assert mgr._live_rows(2, 6, slots, np.array([1, 3]), 0.5) == 4  # as many as were drafted
+
+
+def test_online_row_cost_prices_every_row_alike():
+    """Each row reads its own experts: no discount past a tile, and no cap on the cutoff."""
+    confs = np.full((4, 5), 0.9, dtype=np.float32)
+    mgr = make_manager(confs, row_cost=0.4, online_row_cost=True)
+    mgr.calibrated_confidence = True
+    rows = np.array([1, 4, 16, 17, 33, 40])
+    for streams in (1, 4):
+        assert mgr._step_cost(rows, num_sampling_requests=streams) == pytest.approx(
+            1.0 + 0.4 * rows
+        )
+    # Four streams without drafts: 4 tokens for a cost of 2.6.
+    cutoff = mgr._break_even_cutoff(4 / 2.6, 4, num_requests=4, one_stream=False)
+    assert cutoff == pytest.approx(0.4 * 4 / 2.6)
+    assert cutoff > adaptive_module.BATCH_CUTOFF_CAP
 
 
 @pytest.mark.parametrize(("row_cost", "confidence"), [(0.035, 0.01), (0.25, 0.15)])

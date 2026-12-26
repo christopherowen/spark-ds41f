@@ -91,7 +91,7 @@ class OnlineStepCostModel:
 
     A concurrency-scaled prior of 2 pseudo-passes at ``x_bar +/- num_reqs``
     passing through the observed mean ``(x_bar, y_bar)`` with relative slope
-    ``min(prior_row_cost, 0.18)`` keeps the fit well-conditioned before 2+
+    ``prior_row_cost`` keeps the fit well-conditioned before 2+
     distinct row counts arrive without introducing off-center leverage or
     fixed-intercept distortion at multi-request concurrencies (c2..c16).
     """
@@ -110,7 +110,6 @@ class OnlineStepCostModel:
         self.prior_base_s = float(prior_base_s)
         self.min_row_cost = float(min_row_cost)
         self.max_row_cost = float(max_row_cost)
-        self._rc_init = min(self.prior_row_cost, 0.18)
         # Per-concurrency running sufficient statistics: [w, wx, wxx, wy, wxy].
         self._stats: dict[int, list[float]] = {}
         self._last_t: float | None = None
@@ -160,7 +159,7 @@ class OnlineStepCostModel:
         y_bar = st[3] / w
         s_xx = max(0.0, st[2] - w * x_bar * x_bar)
         s_xy = st[4] - w * x_bar * y_bar
-        rc_init = self._rc_init
+        rc_init = self.prior_row_cost
         a0 = y_bar / (1.0 + rc_init * x_bar) if y_bar > 0.0 else self.prior_base_s
         s0 = a0 * rc_init
         p_xx = 2.0 * (float(n) ** 2)
@@ -288,7 +287,7 @@ class AdaptiveVerificationManager:
         self.c1_concave = bool(c1_concave)
         if online_row_cost and row_cost > 0.0:
             self._online_cost = OnlineStepCostModel(row_cost)
-        self._pending_c1_obs: tuple[int, int, int, float] | None = None
+        self._pending_live_rows: tuple[int, int, np.ndarray, np.ndarray, float] | None = None
         self.max_cudagraph_tokens = int(max_cudagraph_tokens)
         self.lite_dead_rows_tau = (
             None if lite_dead_rows_tau is None else float(lite_dead_rows_tau)
@@ -651,6 +650,10 @@ class AdaptiveVerificationManager:
             return 1.0 + self.row_cost * _sloped(rows, 1.0, (knee, scale))
 
         price = self._calibrated_row_cost(num_reqs=num_sampling_requests)
+        if self._online_cost is not None:
+            # Reads from the drive set the price, and a row reads experts of its own
+            # wherever it lies in the step.
+            return 1.0 + price * rows
         shared_bends = [(knee, self.calibrated_high_row_cost_scale)]
         if self.wide_row_cost_knee > knee:
             shared_bends.append(
@@ -706,7 +709,28 @@ class AdaptiveVerificationManager:
         cutoff = tokens_per_cost * float(last - fewer)
         if self._online_cost is None:
             cutoff *= DEAD_ROW_SAVING
-        return cutoff if one_stream else min(cutoff, BATCH_CUTOFF_CAP)
+        if one_stream or self._online_cost is not None:
+            return cutoff
+        return min(cutoff, BATCH_CUTOFF_CAP)
+
+    def _live_rows(
+        self,
+        non_draft_rows: int,
+        draft_budget: int,
+        slots: np.ndarray,
+        drafts: np.ndarray,
+        cutoff: float,
+    ) -> int:
+        """The rows of the last step that were not dead: those are what it paid for.
+
+        The device verified the best ``draft_budget`` drafts by that step's confidences,
+        which are the snapshot now, and marked those below ``cutoff`` dead."""
+        width = int(drafts.max(initial=0))
+        confidences = self._stale_confidences[self._stale_idx].np[slots, :width]
+        survival = np.cumprod(confidences.astype(np.float64), axis=1)
+        survival = survival[np.arange(survival.shape[1])[None, :] < drafts[:, None]]
+        live = int(np.count_nonzero(survival >= cutoff))
+        return non_draft_rows + min(live, draft_budget)
 
     def get_num_tokens(
         self,
@@ -954,33 +978,25 @@ class AdaptiveVerificationManager:
         total_out_tokens = non_draft_total + draft_budget
         online = self._online_cost
         if online is not None:
-            pending = getattr(self, "_pending_c1_obs", None)
-            if (
-                pending is not None
-                and online._last_pure_decode
-                and online._last_reqs == 1
-            ):
-                prev_non_draft, prev_budget, prev_slot, prev_cutoff = pending
-                c_prev = self._stale_confidences[self._stale_idx].np[
-                    prev_slot, :prev_budget
-                ].astype(np.float64, copy=False)
-                live_prev = int(np.count_nonzero(np.cumprod(c_prev) >= prev_cutoff))
-                online._last_rows = prev_non_draft + live_prev
+            pending = getattr(self, "_pending_live_rows", None)
+            if pending is not None and online._last_pure_decode:
+                online._last_rows = self._live_rows(*pending)
 
             pure_decode = (
                 num_reqs > 0
                 and max_non_draft <= self.num_bonus_tokens
                 and int(num_sampling_requests) == num_reqs
             )
-            if one_stream and pure_decode and draft_budget > 0 and self._step_cutoff > 0.0:
-                self._pending_c1_obs = (
+            if pure_decode and draft_budget > 0 and self._step_cutoff > 0.0:
+                self._pending_live_rows = (
                     non_draft_total,
                     draft_budget,
-                    int(slots[0]),
+                    slots.copy(),
+                    scheduled_drafts.copy(),
                     self._step_cutoff,
                 )
             else:
-                self._pending_c1_obs = None
+                self._pending_live_rows = None
             online.observe(
                 now_s=time.perf_counter(),
                 num_reqs=num_reqs,
