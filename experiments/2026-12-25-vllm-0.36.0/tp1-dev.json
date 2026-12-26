@@ -1,0 +1,11 @@
+{
+  "notes": "Dev-mode (VLLM_SERVER_DEV_MODE=1) release-bench overlay extending tp1.json.",
+  "extends": {
+    "config": "experiments/2026-12-25-vllm-0.36.0/tp1.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}

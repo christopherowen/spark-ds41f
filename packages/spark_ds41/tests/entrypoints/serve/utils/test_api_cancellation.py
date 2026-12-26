@@ -739,6 +739,11 @@ async def test_async_llm_generate_streaming_disconnect_aborts_engine_core(interv
     llm._request_stall_warning_s = 0
     llm._log_request_timeline = False
 
+    async def _noop_ensure_loaded(_lora_request):
+        return None
+
+    llm._dp_lora_manager = SimpleNamespace(ensure_loaded=_noop_ensure_loaded)
+
     def assign_request_id(req):
         req.external_req_id = req.request_id
         req.request_id = f"{req.request_id}-internal"

@@ -46,11 +46,52 @@ from vllm.v1.core.kv_cache_planning import (
 from vllm.v1.core.kv_cache_utils import (
     BlockHash,
     generate_block_hash_extra_keys,
-    generate_scheduler_kv_cache_config,
     get_kv_cache_capacity,
     get_max_concurrency_for_kv_cache_config,
     init_none_hash,
 )
+
+
+def generate_scheduler_kv_cache_config(
+    kv_cache_configs: list[KVCacheConfig],
+) -> KVCacheConfig:
+    """Build the scheduler's unified KVCacheConfig from per-worker configs (v0.36+)."""
+    first = kv_cache_configs[0]
+    merged_groups: list[KVCacheGroup] = []
+    seen_specs: dict[int, set[str]] = {}
+    for cfg in kv_cache_configs:
+        for idx, group in enumerate(cfg.kv_cache_groups):
+            if idx >= len(merged_groups):
+                merged_groups.append(copy.deepcopy(group))
+                seen_specs[idx] = set(group.layer_names)
+            else:
+                extra = [n for n in group.layer_names if n not in seen_specs[idx]]
+                if extra:
+                    seen_specs[idx].update(extra)
+                    merged_specs = dict(merged_groups[idx].kv_cache_specs)
+                    for n in extra:
+                        merged_specs[n] = group.kv_cache_specs[n]
+                    merged_groups[idx] = KVCacheGroup.from_layers(merged_specs)
+    sched = KVCacheConfig(
+        num_blocks=min(cfg.num_blocks for cfg in kv_cache_configs),
+        kv_cache_tensors=[],
+        kv_cache_groups=merged_groups,
+        prefix_cache_retention_interval=first.prefix_cache_retention_interval,
+    )
+    sched.kv_cache_layout = first.kv_cache_layout
+    sched.kv_tp_replicas = first.kv_tp_replicas
+    sched.global_kv_cache_groups = first.global_kv_cache_groups or tuple(merged_groups)
+    sched.pipeline_stages = first.pipeline_stages
+    sched.needs_kv_cache_zeroing = any(
+        cfg.needs_kv_cache_zeroing
+        or cfg.has_mamba_layers
+        or (
+            cfg.has_mixed_precision_kv_cache
+            and not cfg.attention_uses_only_written_slots
+        )
+        for cfg in kv_cache_configs
+    )
+    return sched
 from vllm.v1.core.single_type_kv_cache_manager import (
     CircularBufferManager,
     FullAttentionManager,

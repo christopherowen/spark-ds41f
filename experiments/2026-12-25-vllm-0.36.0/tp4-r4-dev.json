@@ -1,0 +1,11 @@
+{
+  "notes": "TP4 r4 control arm with dev-mode collective RPC for #1507 ABBA engine grid.",
+  "extends": {
+    "config": "experiments/2026-12-25-vllm-0.36.0/tp4-r4.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}

@@ -710,8 +710,9 @@ class AdaptiveVerificationManager:
 
     def get_num_tokens(
         self,
-        num_tokens_per_req: dict[str, int],
-        draft_tokens: dict[str, list[int]],
+        num_tokens_per_req: dict[str, int] | np.ndarray,
+        draft_tokens: dict[str, list[int]] | np.ndarray,
+        slots: np.ndarray | None = None,
     ) -> int:
         """Token count once the draft budget is trimmed to fit.
 
@@ -723,22 +724,33 @@ class AdaptiveVerificationManager:
         same step, and in ``_step_cutoff`` the survival below which the device
         then marks a draft's row dead (``dead_row_args``).
         """
-        req_ids = list(num_tokens_per_req)
-        num_reqs = len(req_ids)
-        scheduled_tokens = np.fromiter(
-            num_tokens_per_req.values(), dtype=np.int32, count=num_reqs
-        )
-        scheduled_drafts = np.fromiter(
-            (len(draft_tokens.get(req_id, ())) for req_id in req_ids),
-            dtype=np.int32,
-            count=num_reqs,
-        )
-        num_non_draft_tokens = scheduled_tokens - scheduled_drafts
-        slots = np.fromiter(
-            (self.req_states.req_id_to_index[req_id] for req_id in req_ids),
-            dtype=np.int32,
-            count=len(req_ids),
-        )
+        if isinstance(num_tokens_per_req, dict):
+            assert isinstance(draft_tokens, dict)
+            req_ids: list[str] | None = list(num_tokens_per_req)
+            num_reqs = len(req_ids)
+            scheduled_tokens = np.fromiter(
+                num_tokens_per_req.values(), dtype=np.int32, count=num_reqs
+            )
+            scheduled_drafts = np.fromiter(
+                (len(draft_tokens.get(req_id, ())) for req_id in req_ids),
+                dtype=np.int32,
+                count=num_reqs,
+            )
+            num_non_draft_tokens = scheduled_tokens - scheduled_drafts
+            slots_arr = np.fromiter(
+                (self.req_states.req_id_to_index[req_id] for req_id in req_ids),
+                dtype=np.int32,
+                count=num_reqs,
+            )
+        else:
+            req_ids = None
+            scheduled_tokens = np.asarray(num_tokens_per_req, dtype=np.int32)
+            scheduled_drafts = np.asarray(draft_tokens, dtype=np.int32)
+            assert slots is not None
+            slots_arr = np.asarray(slots, dtype=np.int32)
+            num_reqs = int(scheduled_tokens.shape[0])
+            num_non_draft_tokens = scheduled_tokens - scheduled_drafts
+        slots = slots_arr
         # The scheduler's drafts, not a rank's own view of the latest proposal:
         # the budget reads only what every rank holds alike (these and the
         # confidence snapshot), so every rank lays out the same step (#852).
@@ -767,14 +779,6 @@ class AdaptiveVerificationManager:
             # Keep pure-decode verification (e.g. concurrent CopyDrafter bursts)
             # within max_cudagraph_capture_size instead of spilling to eager.
             max_draft_budget = min(max_draft_budget, max_cg - non_draft_total)
-        num_drafts_per_req = {
-            req_id: int(num_drafts)
-            for req_id, num_drafts in zip(req_ids, scheduled_drafts, strict=True)
-        }
-        num_non_draft_tokens_per_req = {
-            req_id: int(num_tokens)
-            for req_id, num_tokens in zip(req_ids, num_non_draft_tokens, strict=True)
-        }
         num_sampling_requests = np.count_nonzero(
             self.req_states.num_computed_tokens_np[slots] + num_non_draft_tokens
             >= self.req_states.prefill_len.np[slots]
@@ -783,11 +787,21 @@ class AdaptiveVerificationManager:
         num_verification_reqs = int(np.count_nonzero(verifying_mask))
         lite_ids = getattr(self, "_lite_req_ids", None)
         lite_tau = float(self.lite_dead_rows_tau or 0.0)
-        req_is_lite = (
-            np.array([rid in lite_ids for rid in req_ids], dtype=bool)
-            if (lite_ids and lite_tau > 0.0)
-            else None
-        )
+        if lite_ids and lite_tau > 0.0:
+            if req_ids is not None:
+                req_is_lite: np.ndarray | None = np.array(
+                    [rid in lite_ids for rid in req_ids], dtype=bool
+                )
+            else:
+                req_id_to_idx = self.req_states.req_id_to_index
+                lite_slots = {
+                    req_id_to_idx[rid] for rid in lite_ids if rid in req_id_to_idx
+                }
+                req_is_lite = np.array(
+                    [int(s) in lite_slots for s in slots], dtype=bool
+                )
+        else:
+            req_is_lite = None
         idle = getattr(self, "_steps_without_drafts", 0)
         dspark_verifying = verifying_mask & (scheduled_drafts <= num_draft_steps)
         self._ensure_stale_synced()
@@ -906,11 +920,28 @@ class AdaptiveVerificationManager:
             num_reqs,
             self.row_cost,
         )
-        self._batch_budget = (
-            num_drafts_per_req,
-            num_non_draft_tokens_per_req,
-            draft_budget,
-        )
+        if req_ids is not None:
+            num_drafts_per_req = {
+                req_id: int(num_drafts)
+                for req_id, num_drafts in zip(req_ids, scheduled_drafts, strict=True)
+            }
+            num_non_draft_tokens_per_req = {
+                req_id: int(num_tokens)
+                for req_id, num_tokens in zip(
+                    req_ids, num_non_draft_tokens, strict=True
+                )
+            }
+            self._batch_budget = (
+                num_drafts_per_req,
+                num_non_draft_tokens_per_req,
+                draft_budget,
+            )
+        else:
+            self._batch_budget = (
+                scheduled_drafts,
+                num_non_draft_tokens,
+                draft_budget,
+            )
         if num_reqs > 0:
             self._batch_max_query_len = int(
                 np.max(
@@ -920,7 +951,7 @@ class AdaptiveVerificationManager:
             )
         else:
             self._batch_max_query_len = None
-        total_out_tokens = sum(num_non_draft_tokens_per_req.values()) + draft_budget
+        total_out_tokens = non_draft_total + draft_budget
         online = self._online_cost
         if online is not None:
             pending = getattr(self, "_pending_c1_obs", None)
@@ -957,6 +988,42 @@ class AdaptiveVerificationManager:
                 pure_decode=pure_decode,
             )
         return total_out_tokens
+
+    def refill_draft_budget(
+        self,
+        batch_desc: Any,
+        dp_sync_state: Any,
+        num_tokens: int,
+        *,
+        decode_graph_eligible: bool,
+    ) -> int:
+        """Admit more scheduled drafts within a DP-synced varlen decode graph."""
+        batch_budget = self._batch_budget
+        if (
+            batch_budget is None
+            or dp_sync_state is None
+            or not decode_graph_eligible
+            or batch_desc.cg_mode != CUDAGraphMode.FULL
+            or batch_desc.max_query_len is None
+            or num_tokens >= batch_desc.num_tokens
+        ):
+            return num_tokens
+        drafts, non_drafts, budget = batch_budget
+        if isinstance(drafts, dict):
+            num_non_draft_tokens = int(sum(non_drafts.values()))
+            total_drafts = int(sum(drafts.values()))
+        else:
+            num_non_draft_tokens = int(non_drafts.sum())
+            total_drafts = int(drafts.sum())
+        budget_limit = min(
+            total_drafts,
+            self._max_total_logits - len(drafts) * self.num_bonus_tokens,
+            batch_desc.num_tokens - num_non_draft_tokens,
+        )
+        if budget_limit > budget:
+            self._batch_budget = (drafts, non_drafts, budget_limit)
+            budget = budget_limit
+        return num_non_draft_tokens + budget
 
     def compact_batch(
         self,
@@ -1045,25 +1112,42 @@ class AdaptiveVerificationManager:
         return capacities
 
     def reallocate_drafts(
-        self, req_ids: list[str], idx_mapping: torch.Tensor
+        self,
+        req_ids_or_idx_mapping: list[str] | torch.Tensor,
+        idx_mapping: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor, int, torch.Tensor, torch.Tensor]:
         """The step's logits offsets, query starts and draft budget, and its
         expanded state indices and positions (``expand_idx_mapping``'s), all
         from the admitted drafts."""
+        if idx_mapping is None:
+            assert isinstance(req_ids_or_idx_mapping, torch.Tensor)
+            idx_mapping = req_ids_or_idx_mapping
+            req_ids: list[str] | None = None
+        else:
+            assert isinstance(req_ids_or_idx_mapping, list)
+            req_ids = req_ids_or_idx_mapping
         batch_budget, self._batch_budget = self._batch_budget, None
         assert batch_budget is not None
-        num_drafts_per_req, num_non_draft_tokens_per_req, draft_budget = batch_budget
+        drafts_entry, non_drafts_entry, draft_budget = batch_budget
         num_reqs = idx_mapping.shape[0]
-        scheduled_drafts = np.fromiter(
-            (num_drafts_per_req[req_id] for req_id in req_ids),
-            dtype=np.int32,
-            count=num_reqs,
-        )
-        num_non_draft_tokens = np.fromiter(
-            (num_non_draft_tokens_per_req[req_id] for req_id in req_ids),
-            dtype=np.int32,
-            count=num_reqs,
-        )
+        if isinstance(drafts_entry, dict):
+            assert isinstance(non_drafts_entry, dict)
+            ordered_req_ids = (
+                req_ids if req_ids is not None else list(drafts_entry.keys())
+            )
+            scheduled_drafts = np.fromiter(
+                (drafts_entry[req_id] for req_id in ordered_req_ids),
+                dtype=np.int32,
+                count=num_reqs,
+            )
+            num_non_draft_tokens = np.fromiter(
+                (non_drafts_entry[req_id] for req_id in ordered_req_ids),
+                dtype=np.int32,
+                count=num_reqs,
+            )
+        else:
+            scheduled_drafts = np.array(drafts_entry[:num_reqs], dtype=np.int32, copy=True)
+            num_non_draft_tokens = np.asarray(non_drafts_entry[:num_reqs], dtype=np.int32)
         num_tokens = int(num_non_draft_tokens.sum()) + draft_budget
 
         # Rank draft slots by survival probability and admit the best prefix.

@@ -16,7 +16,18 @@ class Pool:
     def __init__(self):
         self.items = {}
 
-    def cache_full_blocks(self, request, blocks, first, stop, size, group):
+    def cache_full_blocks(
+        self,
+        request,
+        blocks,
+        first,
+        stop,
+        size,
+        group,
+        block_mask=None,
+        materialized=False,
+    ):
+        del block_mask, materialized
         assert size == self.hash_block_size
         for index in range(first, stop):
             b = blocks[index]

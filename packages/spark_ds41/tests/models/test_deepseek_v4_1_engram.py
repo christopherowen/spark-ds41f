@@ -1939,3 +1939,30 @@ def test_process_weights_after_loading_skips_disk_sync_for_device_engram(
         ("open_disk_rows", "device"),
         ("gather_sp_shards", None),
     ]
+
+
+def test_roce_all_gather_chunk_rows_respects_max_collective_bytes(monkeypatch):
+    """When SPARKNET_ROCE_MAX_COLLECTIVE_BYTES is tighter than world_size *
+    all_gather_max_bytes (e.g. tp3-triangle-4k at 4 MiB gathered across 3 ranks),
+    _roce_all_gather_chunk_rows slices (97, 8544) bfloat16 into <= 81-row chunks."""
+    from types import SimpleNamespace
+    import spark_ds41.model.engram as engram_module
+    import vllm.distributed as vllm_dist
+
+    fake_roce = SimpleNamespace(
+        disabled=False,
+        world_size=3,
+        all_gather_max_bytes=4194304,
+        _max_collective_bytes=lambda: 4194304,
+        should_all_gather=lambda t, d: (3 * t.numel() * t.element_size()) <= 4194304,
+    )
+    fake_tp = SimpleNamespace(
+        device_communicator=SimpleNamespace(roce_ar_comm=fake_roce)
+    )
+    monkeypatch.setattr(engram_module, "model_parallel_is_initialized", lambda: True)
+    monkeypatch.setattr(vllm_dist, "get_tp_group", lambda: fake_tp)
+
+    local_kv = torch.empty((97, 8544), dtype=torch.bfloat16)
+    step = engram_module._roce_all_gather_chunk_rows(local_kv, 0)
+    assert step == 49
+    assert fake_roce.should_all_gather(local_kv[:step], 0) is True

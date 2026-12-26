@@ -395,6 +395,11 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         self, keys: Collection[OffloadKey], req_context: ReqContext
     ) -> Mapping[OffloadKey, CacheHitSource] | None:
         if not keys:
+            if (
+                req_context is not None
+                and getattr(req_context, "req_id", None) is not None
+            ):
+                self._release_committed_pins(req_context.req_id)
             return None
         table = self._table
         unique_keys = list(dict.fromkeys(keys))
@@ -513,8 +518,9 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         req_context: ReqContext,
         *,
         trigger: StoreTrigger,
+        drain: bool = False,
     ) -> PrepareStoreOutput | None:
-        del trigger
+        del trigger, drain
         if (
             self._aborted_store_reqs
             and getattr(req_context, "req_id", None) in self._aborted_store_reqs
@@ -713,12 +719,19 @@ class SparkNVMeOffloadingManager(OffloadingManager):
                         )
                 self._save_slots(stored_slots)
                 if stored_ok:
+                    req_ctx = transfer.req_context
+                    get_pos = getattr(req_ctx, "get_offload_key_position", None)
                     events.append(
                         OffloadingEvent(
                             keys=stored_ok,
                             medium=self.medium,
                             removed=False,
-                            req_context=transfer.req_context,
+                            req_id=getattr(req_ctx, "req_id", None),
+                            positions=(
+                                [get_pos(key) for key in stored_ok]
+                                if callable(get_pos)
+                                else [None] * len(stored_ok)
+                            ),
                         )
                     )
             else:

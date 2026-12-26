@@ -21,6 +21,7 @@ rest of the batch.
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import torch
 
@@ -138,6 +139,27 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
         self._next_lookahead = None
 
     # -- support --------------------------------------------------------
+
+    @staticmethod
+    def prepare_mxfp4_weights(
+        layer: torch.nn.Module,
+        w13_weight: torch.Tensor,
+        w2_weight: torch.Tensor,
+        w13_weight_scale: torch.Tensor,
+        w2_weight_scale: torch.Tensor,
+        w13_bias: torch.Tensor | None,
+        w2_bias: torch.Tensor | None,
+        activation_key: Any = None,
+    ):
+        del layer, activation_key
+        return (
+            w13_weight.data,
+            w2_weight.data,
+            w13_weight_scale.data,
+            w2_weight_scale.data,
+            w13_bias,
+            w2_bias,
+        )
 
     @staticmethod
     def _supports_current_device() -> bool:
@@ -508,6 +530,8 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
         replace_parameter(layer, "w13_weight", t13)
         replace_parameter(layer, "w13_weight_scale", codes13)
         del t13, codes13
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         t2, tail2, codes2, byte2, narrow2, base2 = self._plan.prepare_weight(
             w2, layer.w2_weight_scale
         )
@@ -517,6 +541,8 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
         replace_parameter(layer, "w2_weight", t2)
         replace_parameter(layer, "w2_weight_scale", codes2)
         del t2, codes2
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
         self._tails = (tail13, tail2)
         self._bases = (base13, base2)
         self._codes_2bit = (byte13, byte2)

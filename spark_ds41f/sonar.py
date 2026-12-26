@@ -233,6 +233,102 @@ def _patch_matrix(matrix) -> None:
 
     matrix.Sampler.cool_phase = cool_phase
 
+    def _patched_stream_request(
+        url: str, payload: dict, stop, keep_content: bool = False
+    ) -> dict:
+        """Stream one request while deduplicating aliased ``reasoning_content`` / ``reasoning`` deltas."""
+        import hashlib
+
+        body = dict(payload, stream=True, stream_options={"include_usage": True})
+        request = matrix.urllib.request.Request(
+            url,
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        started = matrix.time.perf_counter()
+        first: float | None = None
+        last: float | None = None
+        status: int | None = None
+        usage: dict = {}
+        finish: str | None = None
+        content: list[str] = []
+        reasoning_chars = 0
+        content_chars = 0
+        digest = hashlib.sha256()
+        error: str | None = None
+        try:
+            with matrix.urllib.request.urlopen(request, timeout=matrix.TIMEOUT_SECONDS) as response:
+                status = response.status
+                for raw in response:
+                    if stop.is_set():
+                        error = "aborted by bench"
+                        break
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if not line.startswith("data: "):
+                        continue
+                    if line == "data: [DONE]":
+                        break
+                    event = json.loads(line[6:])
+                    usage = event.get("usage") or usage
+                    for choice in event.get("choices") or []:
+                        finish = choice.get("finish_reason") or finish
+                        delta = choice.get("delta") or {}
+                        rc = delta.get("reasoning_content")
+                        r = delta.get("reasoning")
+                        if isinstance(rc, str) and isinstance(r, str):
+                            reasoning_piece = rc if rc == r else rc + r
+                        elif isinstance(rc, str):
+                            reasoning_piece = rc
+                        elif isinstance(r, str):
+                            reasoning_piece = r
+                        else:
+                            reasoning_piece = None
+                        pieces = (
+                            reasoning_piece,
+                            delta.get("content"),
+                            choice.get("text"),
+                        )
+                        emitted = "".join(piece for piece in pieces if isinstance(piece, str))
+                        if first is None and (emitted or "text" in choice):
+                            first = matrix.time.perf_counter()
+                        if not emitted:
+                            continue
+                        last = matrix.time.perf_counter()
+                        digest.update(emitted.encode())
+                        if isinstance(reasoning_piece, str):
+                            reasoning_chars += len(reasoning_piece)
+                        if isinstance(delta.get("content"), str):
+                            content_chars += len(delta["content"])
+                            content.append(delta["content"])
+        except Exception as exception:  # noqa: BLE001
+            error = f"{type(exception).__name__}: {exception}"
+        ended = matrix.time.perf_counter()
+        tokens = usage.get("completion_tokens")
+        decode = None
+        if tokens and tokens > 1 and first is not None and ended > first:
+            decode = (tokens - 1) / (ended - first)
+        result = {
+            "ok": error is None and status == 200 and first is not None,
+            "ttft_s": None if first is None else round(first - started, 4),
+            "elapsed_s": round(ended - started, 4),
+            "prompt_tokens": usage.get("prompt_tokens"),
+            "completion_tokens": tokens,
+            "finish_reason": finish,
+            "decode_tps": None if decode is None else round(decode, 2),
+            "output_sha256": digest.hexdigest()[:16],
+            "reasoning_chars": reasoning_chars,
+            "content_chars": content_chars,
+            "error": error,
+            "first_at": first,
+            "last_at": last,
+        }
+        if keep_content:
+            result["content"] = "".join(content)
+        return result
+
+    matrix.stream_request = _patched_stream_request
+
     def _patched_suite_prefill(bench, options: argparse.Namespace, rng: random.Random) -> dict:
         """Cold prefill: unique uncached prompts, one output token, cooled per sample when enabled."""
         prefill_text = {"filler": matrix.filler, "novel": matrix.novel_text, "source": matrix.source_text}[options.prefill_text]

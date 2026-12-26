@@ -1,0 +1,21 @@
+{
+  "description": "A chain of 80 decode mHC entries on one GPU, each beside a prefetch, a 40 us wait and dense GEMMs at TP4 shapes. Run it in the base image and in the candidate image: the times are the comparison, the digests must be equal.",
+  "image": "spark-ds41f:exp-vllm-0-36-0-r4",
+  "env": {
+    "HF_HUB_OFFLINE": "1",
+    "PYTHONPATH": "/b:/opt/spark-ds41f/candidate/vllm",
+    "TILELANG_CACHE_DIR": "/c/tilelang-decode-entry",
+    "VLLM_DS41_KERNEL_BACKEND": "tilelang"
+  },
+  "workdir": "vllm",
+  "argv": [
+    "/b/bench.py"
+  ],
+  "verdict": "status",
+  "mounts": [
+    [
+      "bench.py",
+      "/b/bench.py"
+    ]
+  ]
+}

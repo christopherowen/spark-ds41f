@@ -1,0 +1,389 @@
+{
+  "schema_version": 1,
+  "captured_at": "2026-12-26",
+  "generated_from_baseline": "2026-12-21-spark-ds41f-1221",
+  "sources": {
+    "vllm": {
+      "kind": "git",
+      "upstream": "https://github.com/vllm-project/vllm.git",
+      "contribution_remote": "https://github.com/christopherowen/vllm.git",
+      "tracking_ref": "refs/tags/v0.36.0",
+      "revision": "770a0d5eab903ce8c34f7fd24334cb190dabae94",
+      "revision_url": "https://github.com/vllm-project/vllm/commit/770a0d5eab903ce8c34f7fd24334cb190dabae94",
+      "role": "serving source: canonical vllm-project/vllm v0.36.0 (770a0d5eab90) on CUDA 13.5 base with thin integration seam patches; Spark runtime code lives in packages/spark_ds41",
+      "patch_series": "experiments/2026-12-25-vllm-0.36.0/vllm/series",
+      "prebuilt_native": true,
+      "patch_count": 58,
+      "patchset_sha256": "d2a6ddbb7bced1b2491f64673bfb241e8b82aff64fdf0dfdf57acf0ac840b99b",
+      "patch_head": "003e87aa4b974cf558237a12d1c1d6ec577f8c52",
+      "expected_tree": "f67d2941b421da7238f0505c40759cb0a37190c4"
+    },
+    "vllm_base_image": {
+      "kind": "oci",
+      "upstream": "docker.io/vllm/vllm-openai",
+      "tag": "cu135-nightly-5443de9e975463966b139b7d0432f074b3f0cfc2",
+      "source_revision": "5443de9e975463966b139b7d0432f074b3f0cfc2",
+      "recorded_base_digest": "sha256:5a78b7a25a6b79238877e83388933ddf983e58f84135f0c953665b63b157e17e",
+      "role": "official ARM64 CUDA 13.5.37, Python 3.14, PyTorch 2.16, FlashInfer 0.7.6.post1, CuTe DSL 4.8 runtime base matching vLLM v0.36.0 branch point"
+    },
+    "spark_ds41": {
+      "kind": "local",
+      "path": "packages/spark_ds41",
+      "version": "0.1.0",
+      "expected_tree": "e6c35cd749a55220eb4d6df0d37508d7e23f5db8c0ea0d8978acd66ff230b936",
+      "role": "standalone Spark DS4.1 runtime wheel (TileLang kernels, DSpark, direct io_uring loader, O13 pool, display carve-out, GLP, scheduler, sampling)",
+      "upstream": "https://github.com/christopherowen/spark-ds41f.git"
+    },
+    "nccl": {
+      "kind": "git",
+      "upstream": "https://github.com/NVIDIA/nccl.git",
+      "contribution_remote": null,
+      "tracking_ref": "refs/tags/v2.32.3-1",
+      "revision": "12df1a11afad322be5a204a2db890161cbf8131d",
+      "revision_url": "https://github.com/NVIDIA/nccl/commit/12df1a11afad322be5a204a2db890161cbf8131d",
+      "role": "NCCL 2.32.3 (matching the cu135-nightly base), rebuilt for SM121 with IB fence and switchless ring patches",
+      "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-83/nccl/series",
+      "patch_count": 4,
+      "patch_head": "cf042e6608b67dde9f22d5893879a54b33639c03",
+      "expected_tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+      "patchset_sha256": "8a0945cfda5744d064bbfcefbd75647c2435fdd782f6d46a29bf16d3492eaa3e"
+    },
+    "model": {
+      "kind": "huggingface",
+      "upstream": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "repository": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "revision": "8108c1f477ea07125394e8be834696f6f9b13cfe",
+      "release_note": "https://www.deepseek.com/en/news/deepseek-v4-1-flash/",
+      "technical_report": "https://arxiv.org/abs/2609.19969",
+      "role": "DeepSeek-V4.1-Flash-1214 native FP8/FP4 weights and tokenizer"
+    },
+    "tilelang": {
+      "kind": "git",
+      "upstream": "https://github.com/tile-ai/tilelang.git",
+      "contribution_remote": "https://github.com/christopherowen/tilelang.git",
+      "tracking_ref": "refs/tags/v0.1.16",
+      "revision": "640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
+      "revision_url": "https://github.com/tile-ai/tilelang/commit/640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
+      "version": "0.1.16+snapshot.3535ada26855650c2700b4ef74f8e3ba704fc258",
+      "submodules": true,
+      "role": "TileLang v0.1.16 (640fdcae3cd9) with 21 functional patches (0001..0014, 0016..0022 including WS SIMT synchronous mbarrier.arrive and ThreadSync pointer-shift fix #5371) and snapshot VERSION namespace",
+      "patch_series": "experiments/2026-12-22-candidate-88-performance/tilelang-r8/series",
+      "patch_count": 23,
+      "expected_tree": "77ea965158e0df2ff571063cb1d108482a75c534",
+      "patchset_sha256": "03243df372034f2795ed6d9ecb9e15404d12336a82a076f3e4fcba0652ea0dc4",
+      "patch_head": "0e3aef8a53b96eb7a88bd643ed36e9c5f8e33f68"
+    },
+    "sparknet": {
+      "kind": "git",
+      "upstream": "https://github.com/christopherowen/dgx-spark-networking.git",
+      "contribution_remote": null,
+      "tracking_ref": "refs/heads/main",
+      "revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
+      "revision_url": "https://github.com/christopherowen/dgx-spark-networking/commit/6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
+      "version": "0.9.4",
+      "role": "sparknet 0.9.4 + 11 patches (switched/TP8 inline-828 & cyclic DirectMesh; capture-invariant direct RDMA handle, anygrid atomicInc, single-CTA system fence, and 128ns poll backoff)",
+      "patch_series": "experiments/2026-12-23-no-default-off/sparknet/series",
+      "expected_tree": "e22b3d5abdb0c3450db6f468d8596b484216b8ee",
+      "patch_head": "ee0e701e2f21b77bd75a9254a537351c72fb5ac1",
+      "patch_count": 12,
+      "patchset_sha256": "1c208f78a35c60b5a30e38b0c8f80634f8ba3dcedf245b39383547c43a9c7418"
+    }
+  },
+  "references": {
+    "sfxnz_ds41f_exl3_vllm_2x": {
+      "kind": "git-watch",
+      "url": "https://github.com/sfxnz/DeepSeek-V4.1-Flash-EXL3-vLLM-2x-DGX-Spark",
+      "observed_revision": "45d330336f0adc28012147dc054750df8c580313",
+      "added_to_watchlist": "2026-09-24",
+      "role": "disk-Engram host-path fixes, GB10 memory hygiene, and one-lever-per-boot measurement discipline on vLLM TP2; EXL3 2-bit experts and an MXFP8 LM head change quality and are not deployment inputs"
+    },
+    "tpurtell_ds41rt": {
+      "kind": "git-watch",
+      "url": "https://github.com/tpurtell/ds41rt",
+      "observed_revision": "58d929c517d5a3655403f6145f13cb0ea784d08f",
+      "observed_tag": "v14",
+      "added_to_watchlist": "2026-09-24",
+      "role": "native DeepSeek V4.1 Flash runtime with an RTX coordinator and DGX Spark expert workers; verification-cycle and host-synchronization mechanisms, dSpark policy, and A/B release methodology; not a vLLM/TileLang source"
+    },
+    "cudafast_qwen38_engine": {
+      "kind": "git-watch",
+      "url": "https://github.com/Layr-Labs/cudafast-qwen38-125b-a6b-engine",
+      "observed_revision": "5707d4f23362a7208483028e6d34519267266729",
+      "added_to_watchlist": "2026-09-24",
+      "role": "engine for the cuda.fast single-DGX-Spark optimization challenge (Qwen 3.8 Flash); GB10 decode, prefill, and speculative-decoding techniques under a sealed benchmark harness; different model"
+    },
+    "rhys_ds41f_spark8": {
+      "kind": "git-watch",
+      "url": "https://github.com/rhys101/DeepSeek-V4.1-Flash-vLLM-DGX-Spark-8",
+      "observed_revision": "3ac7546756b86af18728485925c783b54023f803",
+      "added_to_watchlist": "2026-09-20",
+      "role": "eight-Spark native-prefill, resident-Engram, RoCE scaling, long-context acceptance, and earlier-vLLM reference; current headline results use SGLang"
+    },
+    "knapcio_ds41f_spark4_tp4": {
+      "kind": "git-watch",
+      "url": "https://github.com/knapcio/DeepSeek-V4.1-Flash-4x-DGX-Spark-TP4",
+      "observed_revision": "f28d39ebe0596ecaf121dc730c60d9f284df283f",
+      "added_to_watchlist": "2026-09-20",
+      "role": "four-Spark native-weight SGLang TP4 performance, long-context, Engram, prefill, transport, and quality reference; not a vLLM TP3 deployment input"
+    },
+    "jspark3_deepseek": {
+      "kind": "git-watch",
+      "url": "https://github.com/jakejharris/jspark3-deepseek",
+      "reference": "v2.0.1",
+      "added_to_watchlist": "2026-09-20",
+      "role": "three-Spark topology, operations, and benchmark comparison"
+    },
+    "spark_vllm_docker": {
+      "kind": "git-watch",
+      "url": "https://github.com/eugr/spark-vllm-docker",
+      "added_to_watchlist": "2026-09-20",
+      "role": "DGX Spark container packaging and CUDA, NCCL, PyTorch, and vLLM version reconnaissance"
+    },
+    "oomwrap": {
+      "kind": "git-watch",
+      "url": "https://github.com/osolmaz/oomwrap",
+      "added_to_watchlist": "2026-09-20",
+      "role": "memory-pressure supervision ideas for comparison with the repository's systemd memguard"
+    },
+    "deepseek_harness": {
+      "kind": "git-watch",
+      "url": "https://github.com/deepseek-ai/deepseek-harness",
+      "observed_revision": "ddefc45fbc7f8e46dd73185e68295696d1297887",
+      "added_to_watchlist": "2026-09-20",
+      "role": "official end-to-end agent, tool-call, reasoning, and multimodal compatibility workload; not a serving microbenchmark"
+    },
+    "deepseek_flashmla": {
+      "kind": "git-watch",
+      "url": "https://github.com/deepseek-ai/FlashMLA",
+      "observed_revision": "ba89a3466e9470ad08ab39738d4e7bb66989e1e7",
+      "added_to_watchlist": "2026-09-20",
+      "role": "official DeepSeek V4.1 attention-kernel semantics and performance reference"
+    },
+    "vllm_recipes": {
+      "kind": "git-watch",
+      "url": "https://github.com/vllm-project/recipes",
+      "observed_revision": "7918dcde8a706ef09bc4a708186012661abe2077",
+      "added_to_watchlist": "2026-09-20",
+      "role": "upstream DeepSeek V4.1 serving recipe and current model-feature guidance"
+    },
+    "hawkbearpig_dgpp": {
+      "kind": "git-watch",
+      "url": "https://github.com/HawkBearPig/dgpp",
+      "observed_revision": "7c3d2e1301429c765e4f959f62f592ed7fd1afbb",
+      "added_to_watchlist": "2026-09-26",
+      "role": "DGX Spark C++/CUDA inference engine serving native DS4.1 Flash at TP4 over RoCE; mechanisms only"
+    },
+    "tensorfold": {
+      "kind": "git-watch",
+      "url": "https://github.com/ashhart/TensorFold",
+      "observed_revision": "3283e59b0e205a579b4554d15d4107b9577fe685",
+      "added_to_watchlist": "2026-09-26",
+      "role": "exact-decoding engine (MLX/Metal, and CUDA on 1-2 DGX Sparks since 0.3.0); speculative-decoding exactness gate and draft selection only"
+    },
+    "raspy135_ds41f_spark2": {
+      "kind": "git-watch",
+      "url": "https://github.com/raspy135/deepseek-v41-flash-spark_dual",
+      "observed_revision": "a345145054b6ed0428cf80232b60f3011149bee1",
+      "added_to_watchlist": "2026-09-27",
+      "role": "two-Spark DS4.1 Flash engine; adaptive draft depth, dual-rail prefill, persistent prefix cache and RoCE GID notes only; expert pruning changes output"
+    },
+    "mikehutu_looped_ds41f_tensorfold_spark2": {
+      "kind": "git-watch",
+      "url": "https://github.com/Mikehutu/Looped-DeepSeek-v4.1-Flash-2x-DGX-Sparks",
+      "observed_revision": "3e57aa0fba4c8040a0559543b5973563c861d5ec",
+      "added_to_watchlist": "2026-12-06",
+      "role": "DeepSeek V4.1 Flash on 2x Sparks with TensorFold and Jason Titus's recurrent-depth loop adapters plus LoopCD-Hidden; think-only loop gating, per-mode graphs and prefix caches, fused BF16 LoRA, lossless DSpark under the loop and its evaluation method only; EXL3 2.9 bpw weights and an output-changing loop"
+    },
+    "gaelicthunder_kalibrated_loop_ds41f_spark2": {
+      "kind": "git-watch",
+      "url": "https://github.com/GaelicThunder/Kalibrated-Loop-DeepSeek-V4.1-2x-DGX-Spark",
+      "observed_revision": "68179767eee7f6a32ffd9c116a86dbd5b761965c",
+      "added_to_watchlist": "2026-12-06",
+      "role": "Independent TensorFold port of the R5-A@300 recurrent-depth loop adapter on 2x Sparks; zeroed-adapter bit-exactness gate, reference oracle and kernel parity, cross-rank adapter agreement, looped-state isolation in spilled KV and its NLL and paired evaluation method only; abliterated EXL3 2.9 bpw weights and an output-changing loop"
+    },
+    "drowzeys_ds41f_tr3_hybrid_spark4": {
+      "kind": "git-watch",
+      "url": "https://github.com/drowzeys/keys-DeepSeekV4.1-Flash-TR3-Hybrid-1M-Context-8M-KV-Four-DGX-Sparks-with-abliterated-option",
+      "observed_revision": "4b69803bf6eca380a775e40b322ac2542dae3a59",
+      "added_to_watchlist": "2026-09-28",
+      "role": "DS4.1 TR3-Hybrid quant (EXL3 K3 tail, native MXFP4 keep experts) on 4x Sparks TP4 with 1M context; large-sample KLD fidelity gate, batched-token versus KV-pool trade and MoE block_m sweeps only; quality-changing and abliterated weights"
+    },
+    "deepseek_deepgemm": {
+      "kind": "git-watch",
+      "url": "https://github.com/deepseek-ai/DeepGEMM",
+      "observed_revision": "057ca5964aae0879ff2e0eb71ee05a3cb0ba3df7",
+      "added_to_watchlist": "2026-09-30",
+      "role": "official DeepSeek GEMM, MoE, indexer, gate and mHC kernels (SM90/SM100); numerics and fusion design reference"
+    },
+    "deepseek_deepep": {
+      "kind": "git-watch",
+      "url": "https://github.com/deepseek-ai/DeepEP",
+      "observed_revision": "93eb6eb238127e96c6d7a4a625a6dad158348509",
+      "added_to_watchlist": "2026-09-30",
+      "role": "official DeepSeek communication library V2.5; Engram buffering, batched collectives and NCCL Gin reference"
+    },
+    "deepseek_tilekernels": {
+      "kind": "git-watch",
+      "url": "https://github.com/deepseek-ai/TileKernels",
+      "observed_revision": "66258df6175d2f630ffecb04c5ab66bff8a2ae6a",
+      "added_to_watchlist": "2026-09-30",
+      "role": "official DeepSeek TileLang kernels (SM90/SM100); Engram gate, mHC, routing and quantization semantics reference, not a build source"
+    },
+    "deepseek_deepselect": {
+      "kind": "git-watch",
+      "url": "https://github.com/deepseek-ai/DeepSelect",
+      "observed_revision": "bfa4507d935f17ebfc3d0f00ff7d3c9a4d0e5c18",
+      "added_to_watchlist": "2026-09-30",
+      "role": "official DeepSeek DSA indexer and sampler top-k kernels; selection semantics and algorithm reference"
+    },
+    "deepseek_deepjit": {
+      "kind": "git-watch",
+      "url": "https://github.com/deepseek-ai/DeepJIT",
+      "observed_revision": "3732a3b9a0a2e5126396908a362ba5abdf043b2f",
+      "added_to_watchlist": "2026-09-30",
+      "role": "official DeepSeek JIT runtime; JIT cache keying, cross-node sharing and warmup reference"
+    },
+    "ptx_gym": {
+      "kind": "git-watch",
+      "url": "https://github.com/francois141/ptx_gym",
+      "observed_revision": "ee0310c93fc8cf94cac53f5ee9097544e0522dc3",
+      "added_to_watchlist": "2026-09-30",
+      "role": "PTX candidate evaluation environment (sanitizer, reference comparison, profiling); kernel-gate methodology reference"
+    },
+    "qianqu_compoundingkernel_explorer": {
+      "kind": "git-watch",
+      "url": "https://huggingface.co/spaces/QianQu/CompoundingKernel-Explorer",
+      "observed_revision": "092577af37b8431d8dc16f6e90ec3d2ba1451aaa",
+      "added_to_watchlist": "2026-11-30",
+      "role": "LLM-agent kernel search over SOL-ExecBench on B200 (archive with lineage, LLM controller, checks outside the model) and its 235 kernels; kernel-search and gate methodology reference"
+    },
+    "blake_snc_sm121_kernels": {
+      "kind": "git-watch",
+      "url": "https://github.com/blake-snc/sm121-kernels",
+      "observed_revision": "e5a28a311bf63c6e2f1a0e7ca5bc84b62b5af33f",
+      "added_to_watchlist": "2026-10-01",
+      "role": "hand-written PTX kernels for SM121; deterministic split-K GEMV/GEMM, batched verify GEMM bit-identical to one-row decode, FP8 flash attention and architecture notes"
+    },
+    "sparkring": {
+      "kind": "git-watch",
+      "url": "https://github.com/FujitsuPolycom/sparkring",
+      "observed_revision": "4efccc83ef53887f31a053e295f78bb8be8ac749",
+      "added_to_watchlist": "2026-10-02",
+      "role": "ConnectX-7 hardware forwarding for a four-node switchless ring; network mechanism only"
+    },
+    "kvcache_ktransformers": {
+      "kind": "git-watch",
+      "url": "https://github.com/kvcache-ai/ktransformers",
+      "observed_revision": "2ac8cf9c88fa7d6de106bcc3ab3ef7645e7476a0",
+      "added_to_watchlist": "2026-10-08",
+      "role": "CPU-GPU heterogeneous MoE serving (kt-kernel in SGLang): hot/cold expert placement and scheduling, native-precision CPU experts and a GPU/CPU/disk prefix cache; its capacity relies on host DRAM separate from GPU memory, which GB10's unified memory does not have"
+    },
+    "lakyfx_ds41_exl3_tp3": {
+      "kind": "git-watch",
+      "url": "https://github.com/LakyFx/deepseek-v41-flash-exl3-tp3-spark",
+      "observed_revision": "a2a53b5f95a50cee8370775988c2b3fd95e51fcf",
+      "added_to_watchlist": "2026-10-10",
+      "role": "DeepSeek V4.1 Flash with EXL3 experts (~3.51 bpw) on three GB10s at TP3 in vLLM, running dgx-spark-networking one-shot collectives (b61660f); ahead-of-time CuTe kernel loading, row-bounded L2 prefetch, Engram reader concurrency and agent-workflow benchmark reference"
+    },
+    "deepseek_deepinfer": {
+      "kind": "git-watch",
+      "url": "https://github.com/deepseek-ai/DeepInfer",
+      "observed_revision": "9bd9cf243fc53ef9afbf8f04d391d989117d6ab9",
+      "added_to_watchlist": "2026-10-25",
+      "role": "official DeepSeek inference runtime for V4.1 Flash (SM100, CUDA 13): how FlashMLA, DeepGEMM, DeepEP, TileKernels, DeepSelect and its TileLang kernels assemble; batch-invariant and deterministic modes; whole-runtime semantics reference"
+    },
+    "deepseek_deepgemm_ascend": {
+      "kind": "git-watch",
+      "url": "https://github.com/deepseek-ai/DeepGEMM-Ascend",
+      "observed_revision": "3a35326271b069b8b5bf1a754435acd6cc91575b",
+      "added_to_watchlist": "2026-10-25",
+      "role": "DeepGEMM port to Huawei Ascend 950 including MegaMoE; MegaMoE design reference only (does not run on GB10)"
+    },
+    "sglang": {
+      "kind": "git-watch",
+      "url": "https://github.com/sgl-project/sglang",
+      "observed_revision": "656331295619a4d0267b40b7da0b5cd5b549fcbc",
+      "added_to_watchlist": "2026-10-25",
+      "role": "SGLang's native DeepSeek V4.1 path (MegaAttention, DeepGEMM and its own compression, norm-RoPE, indexer, WO-A and mHC fusions) and the opt-in TRT-LLM sparse-attention backend (sglang#41603); fusion-boundary reference"
+    },
+    "sgl_nvidia_mega": {
+      "kind": "git-watch",
+      "url": "https://github.com/sgl-project/sgl-nvidia-mega",
+      "observed_revision": "6fd7ac30371a45ef246bb9db2e3559c398156feb",
+      "added_to_watchlist": "2026-10-25",
+      "role": "NVIDIA megakernel plugin for SGLang: DeepSeek V4.1 Flash DSpark verify (1-384 rows) and draft steps on GB300 TP4, Lamport-mailbox all-reduce fused with mHC post and norm, PDL; fusion and collective-protocol reference"
+    },
+    "sgl_amd_mono": {
+      "kind": "git-watch",
+      "url": "https://github.com/sgl-project/sgl-amd-mono",
+      "observed_revision": "287af0b86bc212f84b1f1fb129d1072055af8572",
+      "added_to_watchlist": "2026-10-25",
+      "role": "AMD monokernel plugin for SGLang: DeepSeek V4.1 Flash as two persistent kernels a layer (plus the indexer kernel) on MI350X/MI355X at TP2/TP4; layer-level fusion design reference"
+    },
+    "goedelmachines_sm120_block_topk": {
+      "kind": "git-watch",
+      "url": "https://github.com/GoedelMachines/sm120-block-topk",
+      "observed_revision": "fe4f30099949f3c9f0312f36335b1c1e1851fd81",
+      "added_to_watchlist": "2026-11-29",
+      "role": "Exact block top-k for the DeepSeek V4.1 Flash sparse indexer on SM120 (block maxima, top blocks, rescore); selection and graph-memory design reference"
+    },
+    "haiquanlu_loopmax": {
+      "kind": "git-watch",
+      "url": "https://github.com/haiquanlu/LoopMax",
+      "observed_revision": "0f9b5489c563179fa0377033804121858e9ea014",
+      "added_to_watchlist": "2026-12-15",
+      "role": "Speculative decoding for looped Transformers (arXiv 2612.11533): a shallow loop of the frozen target as a trained block drafter, shallow verification that gates and re-anchors further blocks before one full-depth pass, and a device-side verification window as a conditional CUDA graph; gating and graph mechanisms only, since DS4.1 has no loop and no trained drafter of this kind"
+    },
+    "nvlabs_solospec": {
+      "kind": "git-watch",
+      "url": "https://github.com/NVlabs/SoloSpec",
+      "observed_revision": "aa145d6dd803230bbb76cb178a88358a56f60d4c",
+      "added_to_watchlist": "2026-12-15",
+      "role": "NVIDIA self-speculation with a LoRA draft adapter on the frozen target, tree verification with the LiteTree head and keyed-noise sample-and-match, draft-only cost levers and a one-pass schedule (vllm#71391, #71887, #71888 open); tree verification, keyed-noise acceptance, draft-only levers and its verification checklist only; no adapter exists for DS4.1 and its exactness is distributional"
+    },
+    "nvidia_tensorrt_llm": {
+      "kind": "git-watch",
+      "url": "https://github.com/NVIDIA/TensorRT-LLM",
+      "observed_revision": "fe180a952d576d576e70b4f129c39883b49ff0aa",
+      "added_to_watchlist": "2026-10-25",
+      "role": "NVIDIA's CuTe DSL MegaMoE (also in FlashInfer moe_ep, NVFP4/MXFP8 expert-parallel MoE with communication fused) and TRT-LLM sparse attention; design reference only"
+    },
+    "local_inference_lab_b12x": {
+      "kind": "git-watch",
+      "url": "https://github.com/local-inference-lab/b12x",
+      "observed_revision": "2cc7f66aaef76a9c7cbb660a1efb865cf3f26c88",
+      "added_to_watchlist": "2026-12-13",
+      "role": "CuTe DSL kernels and RoCE transport this deployment ran until 1120; DS4.1 kernel, collective and memory ideas, not a build source"
+    },
+    "aldrise_dsv41_spark": {
+      "kind": "git-watch",
+      "url": "https://github.com/Aldrise/aldrise-dsv41-spark",
+      "observed_revision": "94e47792b826e59fc6272dfa775e2867a079e991",
+      "added_to_watchlist": "2026-12-22",
+      "role": "C++/CUDA DeepSeek V4.1 Flash engine on 4x Sparks (ring or switched); thinking-toggle prefix stability, exact LM-head screen, lossless weight codecs and packed weight cache, logical ring over a switch, draft tiers and copy drafts; not a build source"
+    },
+    "tu95_sparking": {
+      "kind": "git-watch",
+      "url": "https://github.com/tu95/sparking",
+      "observed_revision": "bc3b547f7ed4258e3fa92a10b4afcb06833c4edb",
+      "added_to_watchlist": "2026-12-22",
+      "role": "C++/CUDA DeepSeek V4.1 Flash engine on a 4x Spark switchless ring, descended from dsgb10; ConnectX-7 hardware hairpin for two-hop pairs, mixed prefill-and-decode steps, live scheduling policy, NVMe KV pool and reporting rules; not a build source"
+    },
+    "mia_ds41f_1214_4x": {
+      "kind": "git-watch",
+      "url": "https://github.com/MiaAI-Lab/DeepSeek-V4.1-Flash-1214-4x-DGX-Sparks",
+      "observed_revision": "b338f887fa36a5d562d135f04c4b956a63e9d636",
+      "added_to_watchlist": "2026-12-22",
+      "role": "Native-precision DeepSeek V4.1 Flash 1214 kit on 4x Sparks (switch or ring) on the dsgb10 engine; streaming smoothness under prefill, segmented cold prefill, cross-rank flag handshake, peer-death detection and carveout memory; not a build source"
+    },
+    "kindlingai_tessera": {
+      "kind": "git-watch",
+      "url": "https://github.com/kindlingai/tessera",
+      "observed_revision": "c20eafc0a0bb6fd14cb8e5b960f2185aacb68c9f",
+      "added_to_watchlist": "2026-12-22",
+      "role": "Multi-backend Rust engine with a DeepSeek V4.1 Flash 1214 recipe for 4x Sparks; row-scoped kernel choices, KV sizing from a measured slope, screened LM head and ring sums; not a build source"
+    }
+  },
+  "source_manifest": "experiments/2026-12-25-vllm-0.36.0/source-manifest-r4.json",
+  "updated_at": "2026-12-24"
+}

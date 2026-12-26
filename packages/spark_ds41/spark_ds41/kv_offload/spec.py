@@ -165,6 +165,29 @@ class SparkNVMeOffloadingSpec(OffloadingSpec):
     """
 
     supports_canonical_layout: ClassVar[bool] = False
+    extra_config_keys: ClassVar[frozenset[str]] = getattr(
+        OffloadingSpec, "extra_config_keys", frozenset()
+    ) | frozenset(
+        {
+            "min_offload_tokens",
+            "nvme_bounce_slot_bytes",
+            "nvme_bounce_slots",
+            "nvme_capacity_bytes",
+            "nvme_capacity_gb",
+            "nvme_defer_stores_during_expert_io",
+            "nvme_eviction_policy",
+            "nvme_identity_paths",
+            "nvme_profile_digest",
+            "nvme_read_qd",
+            "nvme_ring_dir",
+            "nvme_selective_recall",
+            "nvme_selective_recall_max_ext_tokens",
+            "nvme_selective_recall_min_blocks",
+            "nvme_selective_recall_tail_blocks",
+            "nvme_verify_crc",
+            "nvme_write_qd",
+        }
+    )
 
     def __init__(self, config: OffloadingConfig) -> None:
         super().__init__(config)

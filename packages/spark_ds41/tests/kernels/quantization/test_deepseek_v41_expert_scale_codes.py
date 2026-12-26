@@ -604,6 +604,13 @@ def test_process_weights_replaces_w13_before_preparing_w2(monkeypatch):
 
     monkeypatch.setattr(tl_moe, "_kernels", lambda: SimpleNamespace(MoeExpertsV41Plan=_Plan))
     monkeypatch.setattr(tl_moe, "replace_parameter", lambda layer, name, t: setattr(layer, name, t))
+    empty_cache_events = []
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(
+        torch.cuda,
+        "empty_cache",
+        lambda: empty_cache_events.append(len(calls)),
+    )
     layer = SimpleNamespace(
         apply_router_weight_on_input=False,
         w13_weight=w13,
@@ -624,6 +631,7 @@ def test_process_weights_replaces_w13_before_preparing_w2(monkeypatch):
     experts.fold_shared = True
     experts.process_weights_after_loading(layer)
     assert calls == [0, 1]
+    assert empty_cache_events == [1, 2]
 
 
 @pytest.mark.parametrize(
