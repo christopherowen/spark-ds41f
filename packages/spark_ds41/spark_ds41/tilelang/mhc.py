@@ -3642,6 +3642,7 @@ def _finalize_prefill(
 
 _ASYNC_SINKHORN_MAX_ROWS = 128
 _SINKHORN_STREAMS: dict[torch.device, torch.cuda.Stream] = {}
+_SINKHORN_HIGH_STREAMS: dict[torch.device, torch.cuda.Stream] = {}
 _SINKHORN_FORK_EVENTS: dict[torch.device, torch.cuda.Event] = {}
 _SINKHORN_DONE_EVENTS: dict[torch.device, torch.cuda.Event] = {}
 _SINKHORN_PENDING: dict[torch.device, bool] = {}
@@ -3668,22 +3669,38 @@ def _normalize_device(device: torch.device | None = None) -> torch.device:
     return device
 
 
-def _sinkhorn_stream(device: torch.device) -> torch.cuda.Stream:
-    device = _normalize_device(device)
-    stream = _SINKHORN_STREAMS.get(device)
-    if stream is None:
-        from vllm.utils.torch_utils import aux_stream
+def _sinkhorn_stream(
+    device: torch.device, *, with_mixes: bool = True
+) -> torch.cuda.Stream:
+    """Side stream for async mHC work.
 
-        shared = aux_stream()
-        if shared is not None and _normalize_device(shared.device) == device:
-            stream = shared
-        else:
+    Entries of 1..16 rows launch the 40-CTA ``"mixes"`` projection ahead of
+    ``finalize_sinkhorn``. Sharing vLLM's high-priority ``aux_stream`` queues
+    those 40 CTAs ahead of attention's decode KV compressor and indexer and
+    preempts ``main_stream`` at 16 rows, whereas a dedicated least-priority
+    stream overlaps behind RoCE collectives without delaying ``aux_stream``.
+    Entries above 16 rows project on ``main_stream`` and launch only the 1-CTA
+    ``finalize_sinkhorn`` kernel, which keeps ``aux_stream`` / high priority so
+    it does not starve behind full-SM MoE waves at 32+ rows.
+    """
+    device = _normalize_device(device)
+    cache = _SINKHORN_STREAMS if with_mixes else _SINKHORN_HIGH_STREAMS
+    stream = cache.get(device)
+    if stream is None:
+        if not with_mixes:
+            from vllm.utils.torch_utils import aux_stream
+
+            shared = aux_stream()
+            if shared is not None and _normalize_device(shared.device) == device:
+                stream = shared
+        if stream is None:
             try:
-                _, high_priority = torch.cuda.Stream.priority_range()
-                stream = torch.cuda.Stream(device=device, priority=high_priority)
+                least_priority, high_priority = torch.cuda.Stream.priority_range()
+                priority = least_priority if with_mixes else high_priority
+                stream = torch.cuda.Stream(device=device, priority=priority)
             except Exception:
                 stream = torch.cuda.Stream(device=device)
-        _SINKHORN_STREAMS[device] = stream
+        cache[device] = stream
     return stream
 
 
@@ -4405,7 +4422,7 @@ def _mhc_pre(
                 "[mhc] async Sinkhorn split active (max_rows=%d)",
                 _ASYNC_SINKHORN_MAX_ROWS,
             )
-        sh_stream = _sinkhorn_stream(residual.device)
+        sh_stream = _sinkhorn_stream(residual.device, with_mixes=False)
         cur_stream = torch.cuda.current_stream(residual.device)
         fork_ev, done_ev = _sinkhorn_events(residual.device)
         fork_ev.record(cur_stream)

@@ -986,6 +986,46 @@ def test_decode_entry_joins_after_a_failed_launch(mhc, monkeypatch):
     assert not mhc_module._SINKHORN_PENDING[device] and not mhc_module._SINKHORN_READS
 
 
+def test_decode_entry_separates_mixes_stream_from_aux_stream(mhc):
+    """1..16-row entries use a dedicated least-priority stream rather than
+    sharing vLLM's high-priority aux_stream, while >16-row Sinkhorn-only entries
+    retain aux_stream / high priority and interleave cleanly."""
+    from vllm.utils.torch_utils import aux_stream
+
+    device = mhc_module._normalize_device(torch.device(DEVICE))
+    mhc_module._SINKHORN_STREAMS.pop(device, None)
+    mhc_module._SINKHORN_HIGH_STREAMS.pop(device, None)
+    mix_stream = mhc_module._sinkhorn_stream(device, with_mixes=True)
+    high_stream = mhc_module._sinkhorn_stream(device, with_mixes=False)
+    shared = aux_stream()
+    assert mix_stream.cuda_stream != high_stream.cuda_stream
+    if shared is not None and mhc_module._normalize_device(shared.device) == device:
+        assert high_stream.cuda_stream == shared.cuda_stream
+        assert mix_stream.cuda_stream != shared.cuda_stream
+
+    small, parts_s, post_s, comb_s = _decode_entry_inputs(4, seed=2411)
+    large, parts_l, post_l, comb_l = _decode_entry_inputs(24, seed=2415)
+    prev_s = dict(
+        previous_output=RankOrderParts(parts_s).sum(),
+        previous_post=post_s,
+        previous_comb=comb_s,
+    )
+    prev_l = dict(
+        previous_output=RankOrderParts(parts_l).sum(),
+        previous_post=post_l,
+        previous_comb=comb_l,
+    )
+    exp_s = mhc.pre(*small, **prev_s)
+    exp_l = mhc.pre(*large, **prev_l)
+    with mhc_module.async_sinkhorn():
+        act_s = mhc.pre(*small, **prev_s)
+        act_l = mhc.pre(*large, **prev_l)
+        act_s2 = mhc.pre(*small, **prev_s)
+    _assert_same_entry(act_s, exp_s, 4)
+    _assert_same_entry(act_l, exp_l, 24)
+    _assert_same_entry(act_s2, exp_s, 4)
+
+
 @pytest.mark.parametrize("write_bf16", [True, False])
 @pytest.mark.parametrize("rank", range(4))
 @pytest.mark.parametrize("tokens", [1, 2, 4, 6, 8, 16])
