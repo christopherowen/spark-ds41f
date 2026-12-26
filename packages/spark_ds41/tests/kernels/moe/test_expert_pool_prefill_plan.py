@@ -141,8 +141,9 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
     if lend and request.getfixturevalue("slot_memory") != "device":
         pytest.skip("only GPU memory is lent")
     layers, planned, slots, topk, hidden, inter, rows = 16, 8, 256, 4, 256, 128, 1024
+    skew = 3.0
     if lend:  # smaller steps, whose scratch takes fewer of these small slots
-        rows = 256
+        rows, skew = 256, 2.0
         monkeypatch.setattr(cache, "BORROW_MIN_ROWS", rows)
     ref_plan = moe.MoeExpertsV41Plan(
         EXPERTS, topk, hidden, inter, narrow_codes=False, slot_map=False
@@ -161,9 +162,9 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
             pack_layer_experts(tmp_path / f"l{lid}.bin", meta, *plan.prepare_weights(*raw))
         )
 
-    # Every chunk uses about 40 of a layer's experts, 320 in all: more than fit.
+    # Every chunk uses 40 or more of a layer's experts, 320 or more in all: more than fit.
     rng = np.random.default_rng(11)
-    likely = [rng.permutation(1.0 / np.arange(1, EXPERTS + 1) ** 3.0) for _ in range(layers)]
+    likely = [rng.permutation(1.0 / np.arange(1, EXPERTS + 1) ** skew) for _ in range(layers)]
 
     def routes(lid: int, n: int) -> torch.Tensor:
         gumbel = rng.gumbel(size=(n, EXPERTS)) + np.log(likely[lid])
