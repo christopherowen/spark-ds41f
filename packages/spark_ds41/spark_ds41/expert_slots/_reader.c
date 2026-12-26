@@ -20,12 +20,13 @@
  * slot on a stream of its own as soon as it completes. A piece of staging is reused
  * once its copy has finished. The calls that report a slot as readable (wait_role,
  * wait_slot_ready, drain_ready_cqes, pump_dspark_window) make the caller's stream
- * wait for the copies on the GPU, so the CPU never does. On a slot miss (or cross-layer router
- * lookahead prefetch), submit_pool_reads() queues all w13 SQEs ahead of all w2 SQEs
- * in one io_uring_submit() call. wait_role(ROLE_W13) reaps until all w13 reads
- * finish so the GPU can launch gate_up_proj and SwiGLU immediately while the
- * NVMe link transfers w2 in parallel; wait_role(ROLE_W2) reaps the remaining
- * w2 CQEs before down_proj launches.
+ * wait for the copies on the GPU, so the CPU need not.
+ *
+ * On a slot miss (or cross-layer router lookahead prefetch), submit_pool_reads()
+ * queues all w13 SQEs ahead of all w2 SQEs in one io_uring_submit() call.
+ * wait_role(ROLE_W13) reaps until all w13 reads finish so the GPU can launch
+ * gate_up_proj and SwiGLU immediately while the NVMe link transfers w2 in parallel;
+ * wait_role(ROLE_W2) reaps the remaining w2 CQEs before down_proj launches.
  */
 #define _GNU_SOURCE
 #define PY_SSIZE_T_CLEAN
@@ -870,19 +871,23 @@ static int pump_bg_queue(
         if (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH) {
             break;
         }
+        /* With no read in flight only running copies can hold staging, so wait for them:
+         * nothing else would free it. */
+        bool wait = force_for_wait || r->kernel_inflight == 0u;
+        bool have_tile = staging_ready(r, &r->tile_free_top, 1u, wait);
+        bool have_w13_meta = staging_ready(r, &r->w13_meta_free_top, 1u, wait);
+        bool have_w2_meta = staging_ready(r, &r->w2_meta_free_top, 1u, wait);
         int best_idx = -1;
         for (unsigned i = 0; i < MAX_BG_QUEUE; i++) {
             const bg_req_t *q = &r->bg_queue[i];
             if (!q->active) continue;
             if (behind_w2 && q->tier != BG_TIER_PRED) continue;
-            /* Skip a request whose next piece has no staging. With no read in flight only
-             * running copies can hold it, so wait for them: nothing else would free it. */
-            const unsigned *staging =
-                (q->w13_off < r->w13_tiles_slot_bytes) ? &r->tile_free_top
-                : !q->w13_meta_sent                    ? &r->w13_meta_free_top
-                : (q->w2_off < r->w2_tiles_slot_bytes) ? &r->tile_free_top
-                                                       : &r->w2_meta_free_top;
-            if (!staging_ready(r, staging, 1u, force_for_wait || r->kernel_inflight == 0u)) continue;
+            /* Skip a request whose next piece has no staging. */
+            bool have_staging = (q->w13_off < r->w13_tiles_slot_bytes) ? have_tile
+                                : !q->w13_meta_sent                    ? have_w13_meta
+                                : (q->w2_off < r->w2_tiles_slot_bytes) ? have_tile
+                                                                       : have_w2_meta;
+            if (!have_staging) continue;
             if (best_idx < 0 || bg_req_better(q, &r->bg_queue[best_idx])) {
                 best_idx = (int)i;
             }

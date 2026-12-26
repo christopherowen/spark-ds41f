@@ -30,6 +30,68 @@ static inline int short_submit(struct io_uring *ring) {
 """
 
 
+# A GPU whose copies run late: a copy happens when an event recorded after it is waited for,
+# or on the third time that event is queried.
+LATE_COPIES = """
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <dlfcn.h>
+#include <stdlib.h>
+#include <string.h>
+static struct { void *dst; const void *src; size_t n; } late_copy[65536];
+static unsigned late_issued, late_done;
+typedef struct { unsigned upto, queries; } late_event_t;
+static void late_run(unsigned upto) {
+    for (; late_done < upto; late_done++)
+        memcpy(late_copy[late_done % 65536u].dst, late_copy[late_done % 65536u].src,
+               late_copy[late_done % 65536u].n);
+}
+static int late_memcpy(void *dst, const void *src, size_t n, int kind, void *stream) {
+    if (kind != 1 || stream != (void *)8 || late_issued - late_done >= 65536u) return 1;
+    late_copy[late_issued % 65536u].dst = dst;
+    late_copy[late_issued % 65536u].src = src;
+    late_copy[late_issued++ % 65536u].n = n;
+    return 0;
+}
+static int late_create(void **event, unsigned flags) {
+    (void)flags;
+    return (*event = calloc(1, sizeof(late_event_t))) == NULL;
+}
+static int late_record(void *event, void *stream) {
+    ((late_event_t *)event)->upto = late_issued;
+    ((late_event_t *)event)->queries = 0;
+    return stream != (void *)8;
+}
+static int late_sync(void *event) { late_run(((late_event_t *)event)->upto); return 0; }
+static int late_query(void *event) {
+    if (late_done < ((late_event_t *)event)->upto && ++((late_event_t *)event)->queries < 3) return 600;
+    return late_sync(event);
+}
+static int late_destroy(void *event) { free(event); return 0; }
+static int late_stream_sync(void *stream) { (void)stream; late_run(late_issued); return 0; }
+static int late_wait(void *stream, void *event, unsigned flags) {
+    (void)flags;
+    return stream == (void *)16 ? late_sync(event) : 1;
+}
+static int late_capturing(void *stream, int *status) { (void)stream; *status = 0; return 0; }
+static void *late_dlsym(void *library, const char *name) {
+    (void)library;
+    if (!strcmp(name, "cudaMemcpyAsync")) return (void *)late_memcpy;
+    if (!strcmp(name, "cudaEventCreateWithFlags")) return (void *)late_create;
+    if (!strcmp(name, "cudaEventRecord")) return (void *)late_record;
+    if (!strcmp(name, "cudaEventQuery")) return (void *)late_query;
+    if (!strcmp(name, "cudaEventSynchronize")) return (void *)late_sync;
+    if (!strcmp(name, "cudaEventDestroy")) return (void *)late_destroy;
+    if (!strcmp(name, "cudaStreamSynchronize")) return (void *)late_stream_sync;
+    if (!strcmp(name, "cudaStreamWaitEvent")) return (void *)late_wait;
+    return (void *)late_capturing;
+}
+#define dlsym late_dlsym
+"""
+COPY_STREAM, KERNEL_STREAM = 8, 16
+
+
 @pytest.fixture
 def disk():
     default_dir = "/cache" if Path("/cache").is_dir() or not Path("/c").is_dir() else "/c"
@@ -66,50 +128,110 @@ def _aligned(nbytes: int) -> np.ndarray:
     return raw[start : start + nbytes]
 
 
-@pytest.mark.parametrize("pieces", [600, 3], ids=["ample-staging", "short-staging"])
+class _Pool:
+    """A pool of small experts in host memory, and the pack file it reads."""
+
+    tiles, codes, base, meta = 8192, 512, 256, 4096
+
+    def __init__(self, reader, disk, experts, slots, pieces, metas, stream):
+        self.reader, self.experts, self.slots, self.stream = reader, experts, slots, stream
+        self.rng = np.random.default_rng(1)
+        self.pack = self.rng.integers(
+            0, 256, (experts, 2 * (self.tiles + self.meta)), dtype=np.uint8
+        )
+        path = disk / "layer.pack"
+        path.write_bytes(bytes(4096) + self.pack.tobytes())
+        self.held = {
+            role + name: _aligned(slots * size).reshape(slots, size)
+            for role in ("w13", "w2")
+            for name, size in (("_tiles", self.tiles), ("_codes", self.codes), ("_base", self.base))
+        }
+        self.ready = np.ones(slots, dtype=np.uint8)
+        self.staging = _aligned(metas * 2 * self.meta), _aligned(pieces << 20)
+        self.capsule = reader.open_pool_reader(
+            slots, *self._role("w13"), *self._role("w2"), self.staging[0].ctypes.data,
+            self.ready.ctypes.data, metas, self.staging[1].ctypes.data, pieces,
+            COPY_STREAM if stream else 0,
+        )
+        self.layer = reader.register_pool_file(self.capsule, str(path), experts)
+
+    def _role(self, role):
+        held = self.held
+        return (held[role + "_tiles"].ctypes.data, self.tiles, held[role + "_codes"].ctypes.data,
+                self.codes, 0, 0, held[role + "_base"].ctypes.data, self.base, self.meta)
+
+    def read(self, experts, slots, background=False):
+        experts, slots = (np.asarray(ids, dtype=np.int32) for ids in (experts, slots))
+        layers = np.full(experts.size, self.layer, dtype=np.int32)
+        self.reader.submit_pool_reads(
+            self.capsule, layers.tobytes(), experts.tobytes(), slots.tobytes(), background
+        )
+
+    def check(self, experts, slots, roles=("w13", "w2")):
+        for role in roles:
+            want = self.pack[experts, 0 if role == "w13" else self.tiles + self.meta :]
+            for name, start, size in (("_tiles", 0, self.tiles), ("_codes", self.tiles, self.codes),
+                                      ("_base", self.tiles + self.codes, self.base)):
+                assert np.array_equal(self.held[role + name][slots], want[:, start : start + size])
+
+
+@pytest.mark.parametrize("copies", ["", LATE_COPIES], ids=["host-slots", "late-copies"])
+@pytest.mark.parametrize("staging", [(600, 300), (3, 2)], ids=["ample-staging", "short-staging"])
 @pytest.mark.parametrize("shim", ["", SHORT_SUBMIT], ids=["full", "short-submit"])
 def test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue(
-    monkeypatch, disk, shim, pieces
+    monkeypatch, disk, shim, staging, copies
 ):
     from spark_ds41.expert_slots import _native
 
-    reader = _load(_native, monkeypatch, disk, shim)
-    experts, tiles, codes, base, meta = 300, 8192, 512, 256, 4096
-    generator = np.random.default_rng(1)
-    pack = generator.integers(0, 256, (experts, 2 * (tiles + meta)), dtype=np.uint8)
-    path = disk / "layer.pack"
-    path.write_bytes(bytes(4096) + pack.tobytes())
-    held = {
-        name: _aligned(experts * size)
-        for role in ("w13", "w2")
-        for name, size in ((role + "_tiles", tiles), (role + "_codes", codes), (role + "_base", base))
-    }
-    staging = _aligned(experts * 2 * meta)
-
-    def role(name):
-        return (held[name + "_tiles"].ctypes.data, tiles, held[name + "_codes"].ctypes.data, codes,
-                0, 0, held[name + "_base"].ctypes.data, base, meta)
-
-    # No copy stream: the slots are host memory, filled from staging with memcpy.
-    tile_staging = _aligned(pieces << 20)
-    capsule = reader.open_pool_reader(
-        experts, *role("w13"), *role("w2"), staging.ctypes.data, 0, experts,
-        tile_staging.ctypes.data, pieces, 0,
-    )
-    layer = reader.register_pool_file(capsule, str(path), experts)
-    order = generator.permutation(experts).astype(np.int32)
-    slots = np.arange(experts, dtype=np.int32)
-    reads = np.full(experts, layer, dtype=np.int32).tobytes(), order.tobytes(), slots.tobytes()
-    reader.submit_pool_reads(capsule, *reads)
-    reader.wait_role(capsule, 2, 0)
-    for start, name in ((0, "w13"), (tiles + meta, "w2")):
-        want = pack[order, start:]
-        assert np.array_equal(held[name + "_tiles"].reshape(experts, -1), want[:, :tiles])
-        assert np.array_equal(held[name + "_codes"].reshape(experts, -1), want[:, tiles : tiles + codes])
-        assert np.array_equal(held[name + "_base"].reshape(experts, -1),
-                              want[:, tiles + codes : tiles + codes + base])
+    reader = _load(_native, monkeypatch, disk, shim + copies)
+    experts = 300
+    pool = _Pool(reader, disk, experts, experts, *staging, stream=KERNEL_STREAM if copies else 0)
+    order, slots = pool.rng.permutation(experts), np.arange(experts)
+    pool.read(order, slots)
+    reader.wait_role(pool.capsule, reader.ROLE_W13, pool.stream)
+    pool.check(order, slots, ["w13"])
+    reader.wait_role(pool.capsule, reader.ROLE_W2, pool.stream)
+    pool.check(order, slots)
     # Closing with reads in flight waits for them.
-    reader.submit_pool_reads(capsule, *reads)
+    pool.read(order, slots)
+    reader.close_reader(pool.capsule)
+
+
+@pytest.mark.parametrize("staging", [(64, 64), (2, 1)], ids=["ample-staging", "short-staging"])
+def test_expert_slots_hold_their_last_expert_however_late_the_copies(monkeypatch, disk, staging):
+    """Slots change experts while copies into them are still to run: background reads,
+    cancelled reads and demand reads each leave a slot with the last expert asked of it."""
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, LATE_COPIES)
+    pool = _Pool(reader, disk, 200, 16, *staging, stream=KERNEL_STREAM)
+    reader.set_queue_limits(pool.capsule, 4096, 16384, 8192)
+    capsule, stream = pool.capsule, pool.stream
+    for turn in range(200):
+        slots = pool.rng.permutation(16)
+        demand, background, dropped = slots[:6], slots[6:11], slots[11:]
+        wanted = pool.rng.choice(200, 16, replace=False)
+        pool.read(wanted[11:], dropped, background=True)
+        reader.cancel_stale_bg(capsule, pool.layer, 1 << 40)
+        pool.read(wanted[6:11], background, background=True)
+        pool.read(wanted[:6], demand)
+        reader.wait_role(capsule, reader.ROLE_W13, stream)
+        pool.check(wanted[:6], demand, ["w13"])
+        reader.wait_role(capsule, reader.ROLE_W2, stream)
+        pool.check(wanted[:6], demand)
+        if turn % 2:
+            for slot in background:
+                reader.wait_slot_ready(capsule, int(slot), stream)
+        else:
+            while not pool.ready[background].all():
+                reader.drain_ready_cqes(capsule, stream)
+        pool.check(wanted[6:11], background)
+        for slot in dropped:  # a cancelled read may still be landing: its slot is not free yet
+            reader.wait_slot_ready(capsule, int(slot), stream)
+    stats = reader.stats(capsule)
+    assert stats["bg_cancelled_unstarted"] + stats["bg_aborted_partial"] > 0
+    assert stats["inflight_bytes"] == stats["pending_bg"] == 0
+    reader.sync_copies(capsule)
     reader.close_reader(capsule)
 
 
