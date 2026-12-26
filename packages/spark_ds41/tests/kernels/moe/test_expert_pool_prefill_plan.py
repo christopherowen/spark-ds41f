@@ -121,11 +121,47 @@ def test_lent_slots_hold_no_experts_until_they_come_back():
         pool._lend_slots(slots)
 
 
-def test_only_gpu_memory_lends_scratch():
+def test_memory_goes_and_comes_back():
+    """The slots start without the memory, and a refusal is not repeated at every step."""
+    pool = _bare_pool()
+    slots = pool.total_slots
+    calls = []
+    pool.memory_slots, pool.mapped_slots, pool._allocated = 4, slots - 4, True
+    answer = [False, True]
+
+    def back() -> bool:
+        calls.append("back")
+        ok = answer.pop(0)
+        pool.mapped_slots = slots if ok else slots - 4
+        return ok
+
+    def release() -> None:
+        calls.append("release")
+        pool.mapped_slots = slots - 4
+
+    pool._take_memory_back, pool._release_memory = back, release
+    pool.prepare_memory(16384, prompt_under_way=True)
+    assert calls == []  # the prompt has it already
+    for _ in range(10):
+        pool.prepare_memory(1, prompt_under_way=True)
+    assert calls == []
+    for _ in range(4 + 255):
+        pool.prepare_memory(1, prompt_under_way=False)
+    assert calls == ["back"]
+    pool.prepare_memory(1, prompt_under_way=False)
+    assert calls == ["back", "back"]
+    pool.prepare_memory(200, prompt_under_way=False)
+    assert calls == ["back", "back"]
+    pool.prepare_memory(2000, prompt_under_way=False)
+    assert calls == ["back", "back", "release"]
+
+
+@pytest.mark.parametrize("option", [{"prefill_scratch_in_slots": True}, {"prefill_memory_slots": 4}])
+def test_only_gpu_memory_is_lent(option: dict):
     with pytest.raises(ValueError, match="slot_memory"):
         GlobalExpertSlotPool(
             SimpleNamespace(num_experts=EXPERTS), total_slots=16, allocate_on_init=False, defer_allocation=True,
-            prefill_scratch_in_slots=True,
+            **option,
         )
 
 
@@ -174,10 +210,13 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
     tw = torch.softmax(torch.randn(rows, topk, device="cuda"), dim=-1)
     shared = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
 
+    away = 32 if lend else 0  # slots whose memory the prompt takes
+
     def serve(on: bool) -> tuple[int, int]:
         pool = GlobalExpertSlotPool(
             meta, total_slots=slots, half_life_steps=32.0, prefill_protect_rows=8,
             prefill_next_use=on, prefill_scratch_in_slots=lend,
+            prefill_memory_slots=away,
         )
         try:
             views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
@@ -203,7 +242,14 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
             pool.call_counter = 100
             reads = -sum(v.misses for v in views)
 
+            for _ in range(4):
+                pool.prepare_memory(1, prompt_under_way=False)
+            assert pool.mapped_slots == slots
+            for lid in range(layers):  # all slots hold experts, also the last ones
+                step(lid, before[lid])
             for left, chunk in reversed(list(enumerate(reversed(chunks[:-1])))):
+                pool.prepare_memory(rows, prompt_under_way=True)
+                assert pool.mapped_slots == slots - away
                 pool.plan_prefill("a", planned, 4096 * left + 200, alone=True)
                 assert (pool.prefill_layers == planned) == on
                 for lid in range(planned):
@@ -213,9 +259,15 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
             assert (pool.lent_slots > 0) == lend
             if on:
                 assert int((pool.slot_owner_layer < planned).sum()) == slots
+            for _ in range(8):  # a decode step between two chunks takes nothing back
+                pool.prepare_memory(1, prompt_under_way=True)
+            assert pool.mapped_slots == slots - away
             pool.plan_prefill(None, 0, 0, alone=True)
             for lid in range(layers):
                 step(lid, chunks[-1][lid])
+            for _ in range(4):
+                pool.prepare_memory(1, prompt_under_way=False)
+            assert pool.mapped_slots == slots
             for lid in range(layers):
                 step(lid, decode[lid])
             assert pool._ahead_view == -1 and not pool._w2_pending and pool.lent_slots == 0

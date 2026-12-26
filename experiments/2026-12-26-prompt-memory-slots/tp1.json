@@ -1,0 +1,5 @@
+{
+  "notes": "tp1 with 200 more slots whose memory a long prompt takes for its hidden states and gives back afterwards. While a prompt runs, the slots are those of the profile it extends.",
+  "extends": {"config": "experiments/2026-12-26-expert-read-options/tp1.json"},
+  "set": {"expert_offload": {"global_slots": 5520, "prefill_memory_slots": 200}}
+}

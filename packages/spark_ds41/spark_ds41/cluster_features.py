@@ -410,6 +410,9 @@ class ExpertOffloadConfig:
     # Keep a long prompt's scratch in the memory of the last slots, which hold experts
     # otherwise. Needs ``slot_memory`` ``"device"``.
     prefill_scratch_in_slots: bool = False
+    # How many of ``global_slots`` have memory only between long prompts, which need it for
+    # their hidden states. Needs ``slot_memory`` ``"device"``.
+    prefill_memory_slots: int = 0
 
     @property
     def enabled(self) -> bool:
@@ -432,6 +435,7 @@ def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
         pair_eviction=_parse_bool(cfg.get("pair_eviction"), False),
         prefill_next_use=_parse_bool(cfg.get("prefill_next_use"), False),
         prefill_scratch_in_slots=_parse_bool(cfg.get("prefill_scratch_in_slots"), False),
+        prefill_memory_slots=int(cfg.get("prefill_memory_slots", 0) or 0),
     )
 
 

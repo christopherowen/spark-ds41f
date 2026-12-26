@@ -570,10 +570,29 @@ class DeepseekV41ModelState(DefaultModelState):
             )
         )
         state.encoder_only = encoder_only
+        if not force_full:
+            self._prepare_slot_memory(input_batch)
         self._plan_expert_slots(input_batch, encoder_only)
         for m in getattr(self, "ced_models", ()):
             m._ced_encoder_only = encoder_only
         self._ced_batch = input_batch
+
+    def _prepare_slot_memory(self, batch) -> None:
+        """Tell the expert slots how large the step is, and whether a prompt is under way."""
+        from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+
+        pool = GlobalExpertSlotPool.get_active_pool()
+        if pool is None or pool.memory_slots == 0:
+            return
+        n = batch.num_reqs
+        rows = np.asarray(batch.num_scheduled_tokens[:n], dtype=np.int64)
+        ends = np.asarray(batch.num_computed_prefill_tokens_np[:n], dtype=np.int64) + rows
+        paused = getattr(self.model, "has_paused_prefill", None)
+        pool.prepare_memory(
+            int(rows.sum()),
+            prompt_under_way=bool((ends < np.asarray(batch.prefill_len_np[:n])).any())
+            or bool(callable(paused) and paused()),
+        )
 
     def _plan_expert_slots(self, batch, encoder_only: bool) -> None:
         """Tell the expert slots which layers the rest of a long prompt runs.
