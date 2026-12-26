@@ -370,7 +370,12 @@ def get_sparse_kv_pool_config(vllm_config: Any = None) -> SparseKVPoolConfig:
 @dataclass(frozen=True, slots=True)
 class ExpertOffloadConfig:
     """How much of the experts a one- or two-Spark deployment holds in memory. The rest
-    are read from its SSD, into one pool that all layers share."""
+    are read from its SSD, into one pool that all layers share.
+
+    ``slot_memory`` is the kind of memory that holds the pool: ``"device"`` (GPU memory,
+    faster to compute from, but each read needs a copy) or ``"pinned"`` (the SSD writes to
+    it directly). It is a setting of the shape: which is faster depends on how many of the
+    experts fit."""
 
     slots: int = 0
     global_slots: int = 0
@@ -378,6 +383,7 @@ class ExpertOffloadConfig:
     prefill_protect_rows: int = 24
     offload_dspark: bool = False
     dspark_slots: int = 48
+    slot_memory: str = "pinned"
 
     @property
     def enabled(self) -> bool:
@@ -395,6 +401,7 @@ def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
         prefill_protect_rows=24 if protect_rows is None else int(protect_rows),
         offload_dspark=_parse_bool(cfg.get("offload_dspark"), False),
         dspark_slots=max(8, raw_dspark_slots) if raw_dspark_slots > 0 else 48,
+        slot_memory=str(cfg.get("slot_memory", "pinned")),
     )
 
 

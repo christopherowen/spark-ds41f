@@ -13,14 +13,15 @@
  *      - w2_tiles  (multiple of 8 KiB = 2 x 4 KiB pages)
  *      - w2_meta   (codes2 + optional tail2 + base2, padded to 4 KiB)
  *
- * The slots are in GPU memory (cudaMalloc): the GPU's L2 caches it, and it reads
- * faster than pinned memory, but the drive cannot write to it. Every read therefore
- * lands in a small pinned staging ring registered with io_uring_register_buffers,
- * one piece (at most 1 MiB) or one role's metadata at a time, and is copied to its
- * slot on a stream of its own as soon as it completes. A piece of staging is reused
- * once its copy has finished. The calls that report a slot as readable (wait_role,
- * wait_slot_ready, drain_ready_cqes, pump_dspark_window) make the caller's stream
- * wait for the copies on the GPU, so the CPU need not.
+ * The caller allocates the slots in one of two kinds of memory. The drive can write to
+ * pinned slots (cudaHostAlloc): their tiles are registered with io_uring_register_buffers
+ * and read in place. It cannot write to slots in GPU memory (cudaMalloc), which the GPU's
+ * L2 caches and the GPU reads faster: those take tile_pieces of pinned staging. Each
+ * piece (at most 1 MiB) of a tile read lands there and is copied to its slot on a stream
+ * of its own as soon as it completes, and is reused once its copy has finished. The calls
+ * that report a slot as readable (wait_role, wait_slot_ready, drain_ready_cqes,
+ * pump_dspark_window) make the caller's stream wait for the copies on the GPU, so the CPU
+ * need not. A role's metadata passes through staging of its own in both cases.
  *
  * On a slot miss (or cross-layer router lookahead prefetch), submit_pool_reads()
  * queues all w13 SQEs ahead of all w2 SQEs in one io_uring_submit() call.
@@ -46,7 +47,7 @@
 #include <unistd.h>
 
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 7
+#define ABI_VERSION 8
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
@@ -196,8 +197,9 @@ typedef struct {
 
     char *meta_staging;
 
-    /* Staging for the tiles: tile_pieces pieces of PIECE_BYTES. tile_dst says where in a
-     * slot the piece being read or copied belongs. */
+    /* Staging for the tiles: tile_pieces pieces of PIECE_BYTES, or none when the drive
+     * reads into the slots. tile_dst says where in a slot the piece being read or copied
+     * belongs. */
     char *tile_staging;
     unsigned tile_pieces;
     char **tile_dst;
@@ -236,6 +238,13 @@ typedef struct {
     size_t pool_header_bytes[MAX_POOL_FILES];
     unsigned pool_num_experts[MAX_POOL_FILES];
     unsigned pool_file_count;
+    /* Registered buffers: tile_buffers of tiles (the staging, or the slots in w13_chunks of
+     * w13_spc slots and w2_chunks of w2_spc), then meta_chunks of metadata staging. */
+    unsigned tile_buffers;
+    unsigned w13_spc;
+    unsigned w13_chunks;
+    unsigned w2_spc;
+    unsigned w2_chunks;
     unsigned meta_spc;
     unsigned meta_chunks;
     unsigned meta_staging_slots;
@@ -322,7 +331,7 @@ enum { STAGE_TILE = 0u, STAGE_W13_META = 1u, STAGE_W2_META = 2u };
 
 static void free_staging(expert_slot_reader_t *r, unsigned what, unsigned index) {
     if (what == STAGE_TILE) {
-        r->tile_free[r->tile_free_top++] = index;
+        if (r->tile_pieces > 0u) r->tile_free[r->tile_free_top++] = index;
     } else if (what == STAGE_W13_META) {
         r->w13_meta_free[r->w13_meta_free_top++] = index;
     } else {
@@ -476,6 +485,7 @@ static int copy_w2_meta(expert_slot_reader_t *r, unsigned d, unsigned stage_slot
 static int land_read(
     expert_slot_reader_t *r, unsigned what, unsigned index, unsigned d, size_t nbytes, bool wanted
 ) {
+    if (what == STAGE_TILE && r->tile_pieces == 0u) return 0; /* The read was into the slot. */
     int ret = 0;
     if (wanted) {
         if (what == STAGE_TILE) {
@@ -492,11 +502,29 @@ static int land_read(
     return ret;
 }
 
-/* Take a staging piece for part of a slot; the caller has checked that one is free. */
-static char *take_tile_piece(expert_slot_reader_t *r, char *dst, unsigned *piece) {
-    *piece = r->tile_free[--r->tile_free_top];
-    r->tile_dst[*piece] = dst;
-    return r->tile_staging + (size_t)*piece * PIECE_BYTES;
+/* Whether need pieces of tiles can be read: see staging_ready. */
+static bool tiles_ready(expert_slot_reader_t *r, unsigned need, bool wait) {
+    return r->tile_pieces == 0u || staging_ready(r, &r->tile_free_top, need, wait);
+}
+
+typedef struct {
+    char *buf;
+    unsigned piece;     /* its staging piece, for the read's tag */
+    unsigned buf_index; /* its registered buffer */
+} tile_read_t;
+
+/* Where to read the tiles at off of slot d's role: the slot, or a piece of staging, which
+ * the caller has checked with tiles_ready. */
+static tile_read_t take_tile_read(expert_slot_reader_t *r, unsigned d, bool w2, size_t off) {
+    char *dst = w2 ? r->w2_tiles_base + (size_t)d * r->w2_tiles_slot_bytes + off
+                   : r->w13_tiles_base + (size_t)d * r->w13_tiles_slot_bytes + off;
+    if (r->tile_pieces == 0u) {
+        unsigned buf_index = w2 ? r->w13_chunks + d / r->w2_spc : d / r->w13_spc;
+        return (tile_read_t){dst, 0u, buf_index};
+    }
+    unsigned piece = r->tile_free[--r->tile_free_top];
+    r->tile_dst[piece] = dst;
+    return (tile_read_t){r->tile_staging + (size_t)piece * PIECE_BYTES, piece, 0u};
 }
 
 static inline uint64_t make_sqe_tag(unsigned d, unsigned kind, unsigned mslot, size_t nbytes) {
@@ -878,7 +906,7 @@ static int pump_bg_queue(
         /* With no read in flight only running copies can hold staging, so wait for them:
          * nothing else would free it. */
         bool wait = force_for_wait || r->kernel_inflight == 0u;
-        bool have_tile = staging_ready(r, &r->tile_free_top, 1u, wait);
+        bool have_tile = tiles_ready(r, 1u, wait);
         bool have_w13_meta = staging_ready(r, &r->w13_meta_free_top, 1u, wait);
         bool have_w2_meta = staging_ready(r, &r->w2_meta_free_top, 1u, wait);
         int best_idx = -1;
@@ -931,19 +959,16 @@ static int pump_bg_queue(
         if (best->w13_off < r->w13_tiles_slot_bytes) {
             size_t chunk = r->w13_tiles_slot_bytes - best->w13_off;
             if (chunk > step) chunk = step;
-            unsigned piece;
-            char *stage = take_tile_piece(
-                r, r->w13_tiles_base + (size_t)d * r->w13_tiles_slot_bytes + best->w13_off, &piece
-            );
+            tile_read_t tile = take_tile_read(r, d, false, best->w13_off);
             prep_pool_sqe(
                 r,
                 sqe,
                 f,
-                stage,
+                tile.buf,
                 chunk,
                 base_off + (off_t)best->w13_off,
-                0u,
-                make_sqe_tag(d, KIND_BG_W13_TILES, piece, chunk)
+                tile.buf_index,
+                make_sqe_tag(d, KIND_BG_W13_TILES, tile.piece, chunk)
             );
             best->w13_off += chunk;
             r->pending_bg++;
@@ -951,7 +976,7 @@ static int pump_bg_queue(
             sqes_queued++;
         } else if (!best->w13_meta_sent) {
             unsigned mslot = r->w13_meta_free[--r->w13_meta_free_top];
-            unsigned meta_bidx = 1u + (mslot / r->meta_spc);
+            unsigned meta_bidx = r->tile_buffers + mslot / r->meta_spc;
             prep_pool_sqe(
                 r,
                 sqe,
@@ -969,20 +994,17 @@ static int pump_bg_queue(
         } else if (best->w2_off < r->w2_tiles_slot_bytes) {
             size_t chunk = r->w2_tiles_slot_bytes - best->w2_off;
             if (chunk > step) chunk = step;
-            unsigned piece;
-            char *stage = take_tile_piece(
-                r, r->w2_tiles_base + (size_t)d * r->w2_tiles_slot_bytes + best->w2_off, &piece
-            );
+            tile_read_t tile = take_tile_read(r, d, true, best->w2_off);
             off_t w2_off = base_off + (off_t)r->w13_role_bytes + (off_t)best->w2_off;
             prep_pool_sqe(
                 r,
                 sqe,
                 f,
-                stage,
+                tile.buf,
                 chunk,
                 w2_off,
-                0u,
-                make_sqe_tag(d, KIND_BG_W2_TILES, piece, chunk)
+                tile.buf_index,
+                make_sqe_tag(d, KIND_BG_W2_TILES, tile.piece, chunk)
             );
             best->w2_off += chunk;
             r->pending_bg++;
@@ -990,7 +1012,7 @@ static int pump_bg_queue(
             sqes_queued++;
         } else {
             unsigned mslot = r->w2_meta_free[--r->w2_meta_free_top];
-            unsigned meta_bidx = 1u + (mslot / r->meta_spc);
+            unsigned meta_bidx = r->tile_buffers + mslot / r->meta_spc;
             off_t w2_meta_off =
                 base_off + (off_t)r->w13_role_bytes + (off_t)r->w2_tiles_slot_bytes;
             prep_pool_sqe(
@@ -1373,6 +1395,24 @@ static PyObject *py_stats(PyObject *self, PyObject *args) {
     );
 }
 
+/* How many slots of this size one registered buffer holds. */
+static unsigned slots_per_buffer(size_t slot_bytes) {
+    size_t n = POOL_CHUNK_TARGET / (slot_bytes ? slot_bytes : 1u);
+    return (unsigned)(n > 0 ? n : 1u);
+}
+
+/* Describe count slots from base as buffers of up to per_buffer slots; returns the next iovec. */
+static struct iovec *add_buffers(
+    struct iovec *iov, char *base, unsigned count, size_t slot_bytes, unsigned per_buffer
+) {
+    for (unsigned s0 = 0; s0 < count; s0 += per_buffer, iov++) {
+        unsigned n = (count - s0 < per_buffer) ? count - s0 : per_buffer;
+        iov->iov_base = base + (size_t)s0 * slot_bytes;
+        iov->iov_len = (size_t)n * slot_bytes;
+    }
+    return iov;
+}
+
 static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
     (void)self;
     unsigned total_slots = 0;
@@ -1435,8 +1475,12 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
         )) {
         return NULL;
     }
-    if (tile_staging_ptr == 0ull || tile_pieces == 0u || tile_pieces > 0xFFFFu) {
-        PyErr_SetString(PyExc_ValueError, "the reader needs 1 to 65535 pieces of tile staging");
+    if (tile_pieces > 0xFFFFu || (tile_staging_ptr != 0ull) != (tile_pieces > 0u) ||
+        (copy_stream_ptr != 0ull && tile_pieces == 0u)) {
+        PyErr_SetString(
+            PyExc_ValueError,
+            "tile staging is 1 to 65535 pieces, or none and no copy stream to read into the slots"
+        );
         return NULL;
     }
 
@@ -1498,11 +1542,14 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
         r->w2_meta_free = (uint32_t *)malloc((size_t)r->meta_staging_slots * sizeof(uint32_t));
         r->tile_staging = (char *)(uintptr_t)tile_staging_ptr;
         r->tile_pieces = tile_pieces;
-        r->tile_free = (uint32_t *)malloc((size_t)tile_pieces * sizeof(uint32_t));
-        r->tile_dst = (char **)calloc(tile_pieces, sizeof(char *));
+        if (tile_pieces > 0u) {
+            r->tile_free = (uint32_t *)malloc((size_t)tile_pieces * sizeof(uint32_t));
+            r->tile_dst = (char **)calloc(tile_pieces, sizeof(char *));
+        }
         r->copy_fifo_cap = tile_pieces + 2u * r->meta_staging_slots;
         r->copy_fifo = (uint32_t *)malloc((size_t)r->copy_fifo_cap * sizeof(uint32_t));
-        if (r->tile_free == NULL || r->tile_dst == NULL || r->copy_fifo == NULL ||
+        if ((tile_pieces > 0u && (r->tile_free == NULL || r->tile_dst == NULL)) ||
+            r->copy_fifo == NULL ||
             r->slot_bg_w13_inf == NULL || r->slot_bg_w2_inf == NULL ||
             r->slot_promoted == NULL || r->slot_aborted == NULL ||
             r->slot_bg_qidx == NULL || r->aborted_done == NULL ||
@@ -1560,11 +1607,19 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
     }
 
     if (total_slots > 0) {
-        size_t meta_spc_sz = POOL_CHUNK_TARGET / (r->meta_slot_stride ? r->meta_slot_stride : 1u);
-        r->meta_spc = (unsigned)(meta_spc_sz > 0 ? meta_spc_sz : 1u);
+        r->meta_spc = slots_per_buffer(r->meta_slot_stride);
         r->meta_chunks = (r->meta_staging_slots + r->meta_spc - 1u) / r->meta_spc;
+        if (tile_pieces > 0u) {
+            r->tile_buffers = 1u;
+        } else {
+            r->w13_spc = slots_per_buffer(r->w13_tiles_slot_bytes);
+            r->w2_spc = slots_per_buffer(r->w2_tiles_slot_bytes);
+            r->w13_chunks = (total_slots + r->w13_spc - 1u) / r->w13_spc;
+            r->w2_chunks = (total_slots + r->w2_spc - 1u) / r->w2_spc;
+            r->tile_buffers = r->w13_chunks + r->w2_chunks;
+        }
 
-        unsigned iov_count = 1u + r->meta_chunks;
+        unsigned iov_count = r->tile_buffers + r->meta_chunks;
         if (iov_count <= 1024u) {
             r->iovecs = (struct iovec *)calloc(iov_count, sizeof(struct iovec));
             if (r->iovecs == NULL) {
@@ -1573,17 +1628,16 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
                 return PyErr_NoMemory();
             }
             r->iovec_count = iov_count;
-            r->iovecs[0].iov_base = r->tile_staging;
-            r->iovecs[0].iov_len = (size_t)r->tile_pieces * PIECE_BYTES;
-            unsigned idx = 1;
-            for (unsigned c = 0; c < r->meta_chunks; c++) {
-                unsigned s0 = c * r->meta_spc;
-                unsigned cnt = r->meta_staging_slots - s0;
-                if (cnt > r->meta_spc) cnt = r->meta_spc;
-                r->iovecs[idx].iov_base = r->meta_staging + (size_t)s0 * r->meta_slot_stride;
-                r->iovecs[idx].iov_len = (size_t)cnt * r->meta_slot_stride;
-                idx++;
+            struct iovec *iov = r->iovecs;
+            if (tile_pieces > 0u) {
+                iov->iov_base = r->tile_staging;
+                iov->iov_len = (size_t)tile_pieces * PIECE_BYTES;
+                iov++;
+            } else {
+                iov = add_buffers(iov, r->w13_tiles_base, total_slots, r->w13_tiles_slot_bytes, r->w13_spc);
+                iov = add_buffers(iov, r->w2_tiles_base, total_slots, r->w2_tiles_slot_bytes, r->w2_spc);
             }
+            add_buffers(iov, r->meta_staging, r->meta_staging_slots, r->meta_slot_stride, r->meta_spc);
             if (io_uring_register_buffers(&r->ring, r->iovecs, iov_count) == 0) {
                 r->buffers_registered = true;
             }
@@ -1750,7 +1804,7 @@ static int submit_pool_w13_range(
         size_t chunk = r->w13_tiles_slot_bytes - off;
         if (chunk > step_sz) chunk = step_sz;
         while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
-               !staging_ready(r, &r->tile_free_top, 1u, true)) {
+               !tiles_ready(r, 1u, true)) {
             if (*sqes_added > 0u) {
                 int sret_bp = submit_queued(r);
                 if (sret_bp < 0) {
@@ -1773,19 +1827,16 @@ static int submit_pool_w13_range(
             r->submissions++;
             *sqes_added = 0;
         }
-        unsigned piece;
-        char *stage = take_tile_piece(
-            r, r->w13_tiles_base + (size_t)d * r->w13_tiles_slot_bytes + off, &piece
-        );
+        tile_read_t tile = take_tile_read(r, d, false, off);
         prep_pool_sqe(
             r,
             sqe,
             f,
-            stage,
+            tile.buf,
             chunk,
             base_off + (off_t)off,
-            0u,
-            make_sqe_tag(d, KIND_W13_TILES, piece, chunk)
+            tile.buf_index,
+            make_sqe_tag(d, KIND_W13_TILES, tile.piece, chunk)
         );
         r->pending_w13++;
         (*sqes_added)++;
@@ -1809,7 +1860,7 @@ static int submit_pool_w13_range(
             }
         }
         unsigned mslot = r->w13_meta_free[--r->w13_meta_free_top];
-        unsigned meta_bidx = 1u + (mslot / r->meta_spc);
+        unsigned meta_bidx = r->tile_buffers + mslot / r->meta_spc;
         struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
         if (sqe_meta == NULL) {
             sqe_meta = next_sqe(r, err_buf, err_cap);
@@ -1854,7 +1905,7 @@ static int submit_pool_w2_range(
         size_t chunk = r->w2_tiles_slot_bytes - off;
         if (chunk > step_sz) chunk = step_sz;
         while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
-               !staging_ready(r, &r->tile_free_top, 1u, true)) {
+               !tiles_ready(r, 1u, true)) {
             if (*sqes_added > 0u) {
                 int sret_bp = submit_queued(r);
                 if (sret_bp < 0) {
@@ -1877,19 +1928,16 @@ static int submit_pool_w2_range(
             r->submissions++;
             *sqes_added = 0;
         }
-        unsigned piece;
-        char *stage = take_tile_piece(
-            r, r->w2_tiles_base + (size_t)d * r->w2_tiles_slot_bytes + off, &piece
-        );
+        tile_read_t tile = take_tile_read(r, d, true, off);
         prep_pool_sqe(
             r,
             sqe,
             f,
-            stage,
+            tile.buf,
             chunk,
             w2_base_off + (off_t)off,
-            0u,
-            make_sqe_tag(d, KIND_W2_TILES, piece, chunk)
+            tile.buf_index,
+            make_sqe_tag(d, KIND_W2_TILES, tile.piece, chunk)
         );
         r->pending_w2++;
         (*sqes_added)++;
@@ -1913,7 +1961,7 @@ static int submit_pool_w2_range(
             }
         }
         unsigned mslot = r->w2_meta_free[--r->w2_meta_free_top];
-        unsigned meta_bidx = 1u + (mslot / r->meta_spc);
+        unsigned meta_bidx = r->tile_buffers + mslot / r->meta_spc;
         struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
         if (sqe_meta == NULL) {
             sqe_meta = next_sqe(r, err_buf, err_cap);
@@ -2053,7 +2101,7 @@ static int pump_demand_queues(
         if (need_meta && !staging_ready(r, &r->w13_meta_free_top, 1u, true)) {
             break;
         }
-        if (need_tiles <= r->tile_pieces && !staging_ready(r, &r->tile_free_top, need_tiles, true)) {
+        if (need_tiles <= r->tile_pieces && !tiles_ready(r, need_tiles, true)) {
             break;
         }
         if (need_sqes < RING_DEPTH) {
@@ -2110,7 +2158,7 @@ static int pump_demand_queues(
             if (need_meta && !staging_ready(r, &r->w2_meta_free_top, 1u, true)) {
                 break;
             }
-            if (need_tiles <= r->tile_pieces && !staging_ready(r, &r->tile_free_top, need_tiles, true)) {
+            if (need_tiles <= r->tile_pieces && !tiles_ready(r, need_tiles, true)) {
                 break;
             }
             if (need_sqes < RING_DEPTH) {
@@ -2354,9 +2402,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
              r->pending_w13 + r->pending_w2 + r->pending_bg + total_sqes < RING_DEPTH &&
              staging_ready(r, &r->w13_meta_free_top, need_w13_meta, false) &&
              staging_ready(r, &r->w2_meta_free_top, need_w2_meta, false) &&
-             staging_ready(
-                 r, &r->tile_free_top, total_sqes - need_w13_meta - need_w2_meta, false
-             ) &&
+             tiles_ready(r, total_sqes - need_w13_meta - need_w2_meta, false) &&
              io_uring_sq_space_left(&r->ring) >= total_sqes);
 
         if (fast_single_submit) {

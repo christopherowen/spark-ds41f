@@ -1,16 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""Routed MoE expert slot cache: resident experts in GPU memory, the rest on NVMe.
+"""Routed MoE expert slot cache: resident experts in memory, the rest on NVMe.
 
 On integrated-memory SM121 (GB10) all memory is the same LPDDR5x, but how it is
-allocated decides what may use it:
+allocated decides what may use it, and ``slot_memory`` says which kind holds the slots:
 
-1. ``cudaMalloc`` memory is cached by the GPU's L2 and gives kernels the full DRAM read
-   rate. The CPU and the drive cannot access it. The slots are here.
-2. ``cudaHostAlloc`` memory can be registered with ``io_uring_register_buffers`` for
-   ``O_DIRECT`` ``IORING_OP_READ_FIXED`` reads, but the L2 does not cache it, so a kernel
-   that reads a tile again reads DRAM again. Only a small staging ring is here: the C
-   reader copies each piece to its slot as it lands.
+1. ``"device"``: ``cudaMalloc`` memory is cached by the GPU's L2 and gives kernels the
+   full DRAM read rate. The CPU and the drive cannot access it, so a read lands in a small
+   pinned staging ring and the C reader copies each piece to its slot.
+2. ``"pinned"``: ``cudaHostAlloc`` memory can be registered with
+   ``io_uring_register_buffers``, so ``O_DIRECT`` ``IORING_OP_READ_FIXED`` reads go
+   straight into the slots. The L2 does not cache it, so a kernel that reads a tile again
+   reads DRAM again.
+
+``"device"`` is faster when most experts are resident, ``"pinned"`` when most are read
+from the drive and every one of them would need the copy.
 
 All layers share one pool of slots, fewer than there are experts. A slot holds one
 expert's tiles and fixed-stride 1-bit scale codes + bases (with per-layer CSR
@@ -2249,8 +2253,9 @@ class ExpertDiskCache:
 
 
 class GlobalExpertSlotPool:
-    """Shared zero-copy pinned MoE expert slot pool across all target (and optional
-    DSpark draft) layers on unified-memory SM121 (GB10)."""
+    """Shared MoE expert slot pool across all target (and optional DSpark draft) layers
+    on unified-memory SM121 (GB10). ``slot_memory`` is ``"device"`` or ``"pinned"``: see
+    the module docstring."""
 
     _active_pool: GlobalExpertSlotPool | None = None
 
@@ -2290,9 +2295,13 @@ class GlobalExpertSlotPool:
         meta_staging_slots: int = 64,
         lookahead_cap: int = 2,
         lru_window_frac: float = 0.5,
+        slot_memory: str = "pinned",
     ) -> None:
         if total_slots <= 0:
             raise ValueError(f"total_slots ({total_slots}) must be >= 1")
+        if slot_memory not in ("pinned", "device"):
+            raise ValueError(f"slot_memory ({slot_memory!r}) must be 'pinned' or 'device'")
+        self.slot_memory = slot_memory
         self.meta = meta_template
         self.total_slots = int(total_slots)
         self.half_life_steps = float(half_life_steps)
@@ -2313,6 +2322,7 @@ class GlobalExpertSlotPool:
 
         S = self.total_slots
         self._allocated = False
+        self._tile_staging_host: torch.Tensor | None = None
         self._copy_stream: torch.cuda.Stream | None = None
         self._reader = None
         self._mod = None
@@ -2431,7 +2441,10 @@ class GlobalExpertSlotPool:
         return int(S * slot_bytes + meta_bytes + tile_staging_bytes)
 
     def _staging_pieces(self) -> int:
-        """Pieces of tile staging: enough for every slot at once in a small pool."""
+        """Pieces of tile staging: enough for every slot at once in a small pool, and none
+        for pinned slots, which the drive writes to itself."""
+        if self.slot_memory == "pinned":
+            return 0
         per_slot = sum(
             -(-nbytes // STAGING_PIECE_BYTES)
             for nbytes in (self.meta.w13_tiles_slot_bytes, self.meta.w2_tiles_slot_bytes)
@@ -2448,59 +2461,69 @@ class GlobalExpertSlotPool:
         S = self.total_slots
         block_K = 128
         m = self.meta
+        # Each role's slots in the order of its pack record, as the CPU can write them.
+        self._slot_writes: dict[str, list[torch.Tensor]] = {"w13": [], "w2": []}
 
-        self.w13_tiles = alloc_device_aligned(
+        def slots(role: str, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
+            if self.slot_memory == "pinned":
+                writable, held = alloc_pinned_aligned(shape, dtype, device=self.device)
+            else:
+                writable = held = alloc_device_aligned(shape, dtype, device=self.device)
+            self._slot_writes[role].append(writable)
+            return held
+
+        self.w13_tiles = slots(
+            "w13",
             (S * m.n_blocks_13 * m.k_full_13, m.block_N, block_K // 2),
             torch.int8,
-            device=self.device,
         )
-        self.w13_codes = alloc_device_aligned(
+        self.w13_codes = slots(
+            "w13",
             (
                 S * m.n_blocks_13 * m.k_blocks_13,
                 m.block_N // 2 if m.narrow_codes else m.block_N,
             ),
             torch.uint8 if m.narrow_codes else torch.uint16,
-            device=self.device,
         )
         if m.tail_13 > 0:
-            self.w13_tails = alloc_device_aligned(
+            self.w13_tails = slots(
+                "w13",
                 (S * m.n_blocks_13, m.block_N, m.tail_13 // 2),
                 torch.uint8,
-                device=self.device,
             )
         else:
             self.w13_tails = None
-        self.w13_base = alloc_device_aligned(
+        self.w13_base = slots(
+            "w13",
             (S, 2 * m.intermediate),
             torch.uint8,
-            device=self.device,
         )
 
-        self.w2_tiles = alloc_device_aligned(
+        self.w2_tiles = slots(
+            "w2",
             (S * m.n_blocks_2 * m.k_full_2, m.block_N, block_K // 2),
             torch.int8,
-            device=self.device,
         )
-        self.w2_codes = alloc_device_aligned(
+        self.w2_codes = slots(
+            "w2",
             (
                 S * m.n_blocks_2 * m.k_blocks_2,
                 m.block_N // 2 if m.narrow_codes else m.block_N,
             ),
             torch.uint8 if m.narrow_codes else torch.uint16,
-            device=self.device,
         )
         if m.tail_2 > 0:
-            self.w2_tails = alloc_device_aligned(
+            self.w2_tails = slots(
+                "w2",
                 (S * m.n_blocks_2, m.block_N, m.tail_2 // 2),
                 torch.uint8,
-                device=self.device,
             )
         else:
             self.w2_tails = None
-        self.w2_base = alloc_device_aligned(
+        self.w2_base = slots(
+            "w2",
             (S, m.hidden),
             torch.uint8,
-            device=self.device,
         )
 
         meta_stride = m.w13_meta_aligned_bytes + m.w2_meta_aligned_bytes
@@ -2510,13 +2533,12 @@ class GlobalExpertSlotPool:
         self._meta_staging_host, _ = alloc_pinned_aligned(
             (meta_bytes,), torch.uint8, device=self.device
         )
-        self._tile_staging_pieces = self._staging_pieces()
-        self._tile_staging_host, _ = alloc_pinned_aligned(
-            (self._tile_staging_pieces * STAGING_PIECE_BYTES,),
-            torch.uint8,
-            device=self.device,
-        )
-        self._copy_stream = torch.cuda.Stream(self.device)
+        tile_pieces = self._staging_pieces()
+        if tile_pieces > 0:
+            self._tile_staging_host, _ = alloc_pinned_aligned(
+                (tile_pieces * STAGING_PIECE_BYTES,), torch.uint8, device=self.device
+            )
+            self._copy_stream = torch.cuda.Stream(self.device)
         self._slot_ready_t = torch.ones((S,), dtype=torch.uint8)
         self.slot_ready_np = self._slot_ready_t.numpy()
 
@@ -2568,9 +2590,9 @@ class GlobalExpertSlotPool:
             self._meta_staging_host.data_ptr(),
             self._slot_ready_t.data_ptr(),
             self._meta_staging_slots,
-            self._tile_staging_host.data_ptr(),
-            self._tile_staging_pieces,
-            int(self._copy_stream.cuda_stream),
+            self._tile_staging_host.data_ptr() if self._tile_staging_host is not None else 0,
+            tile_pieces,
+            int(self._copy_stream.cuda_stream) if self._copy_stream is not None else 0,
         )
         self._allocated = True
 
@@ -4055,13 +4077,8 @@ class PooledLayerSlotView:
         records = np.frombuffer(chunk_bytes, dtype=np.uint8)
         # A record is each role's tiles, then its metadata: codes, tails, bases.
         parts = []
-        for start, tiles, codes, tails, base in (
-            (0, p.w13_tiles, p.w13_codes, p.w13_tails, p.w13_base),
-            (m.w13_role_bytes, p.w2_tiles, p.w2_codes, p.w2_tails, p.w2_base),
-        ):
-            for slots in (tiles, codes, tails, base):
-                if slots is None:
-                    continue
+        for start, role in ((0, "w13"), (m.w13_role_bytes, "w2")):
+            for slots in p._slot_writes[role]:
                 flat = slots.view(torch.uint8).view(p.total_slots, -1)
                 parts.append((start, start + flat.shape[1], flat))
                 start += flat.shape[1]

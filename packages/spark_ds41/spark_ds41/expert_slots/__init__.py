@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""Zero-copy pin_memory + io_uring (READ_FIXED) routed MoE expert slot cache."""
+"""Routed MoE expert slot cache: resident experts in memory, the rest read with io_uring."""
 
 from .cache import (
     DEFAULT_PIN_ALIGN,

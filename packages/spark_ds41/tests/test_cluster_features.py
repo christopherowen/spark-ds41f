@@ -54,6 +54,7 @@ def test_full_additional_config_schema_resolution() -> None:
                 "slots": 240,
                 "global_pool": True,
                 "global_slots": 10120,
+                "slot_memory": "device",
                 "static_slots": 0,
                 "cache_dir": "/cache/ds41_expert_slots",
                 "half_life": 128,
@@ -86,6 +87,8 @@ def test_full_additional_config_schema_resolution() -> None:
     assert eo.enabled is True
     assert eo.slots == 240
     assert eo.global_slots == 10120
+    assert eo.slot_memory == "device"
+    assert cluster_features.ExpertOffloadConfig().slot_memory == "pinned"
     assert eo.cache_dir == "/cache/ds41_expert_slots"
     assert eo.prefill_protect_rows == 24
     assert eo.offload_dspark is False

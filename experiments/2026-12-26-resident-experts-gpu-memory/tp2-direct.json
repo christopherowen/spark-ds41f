@@ -1,0 +1,35 @@
+{
+  "notes": "Expert slots in GPU memory on tp2-direct: candidate-90 (r10k) with this commit's expert_slots, cluster_features.py and model.py mounted over the image's.",
+  "extends": {
+    "config": "experiments/2026-12-24-candidate-90/tp2-direct.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/expert_slots",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/cluster_features.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/cluster_features.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/model/model.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/model/model.py",
+          "ro"
+        ]
+      ]
+    },
+    "expert_offload": {
+      "slot_memory": "device"
+    }
+  }
+}

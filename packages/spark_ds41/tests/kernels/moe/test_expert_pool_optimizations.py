@@ -17,6 +17,8 @@ from spark_ds41.expert_slots.cache import (
     pack_layer_experts,
 )
 
+pytestmark = pytest.mark.usefixtures("slot_memory")
+
 
 def _make_random_weights(
     num_experts: int, hidden: int, intermediate: int, *, seed: int
@@ -375,9 +377,10 @@ def test_double_buffered_prefill_waves_and_128_row_c_split_routes(tmp_path: Path
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("slot_memory", ["device"])
 @pytest.mark.parametrize("pieces", [1, 192])
-def test_slots_are_read_after_their_copies(tmp_path: Path, monkeypatch, pieces):
-    """The slots are in GPU memory, filled from staging on a stream of its own. A kernel
+def test_slots_are_read_after_their_copies(tmp_path: Path, monkeypatch, pieces, slot_memory):
+    """Slots in GPU memory are filled from staging on a stream of its own. A kernel
     launched as soon as a read is reported done must see the new expert, however far
     behind the copies are, and one piece of staging must be enough for every read."""
     from spark_ds41.tilelang.moe import MoeExpertsV41Plan
@@ -397,10 +400,14 @@ def test_slots_are_read_after_their_copies(tmp_path: Path, monkeypatch, pieces):
     pack = pack.view(num_experts, meta.expert_stride)
 
     monkeypatch.setattr(slot_cache, "MAX_STAGING_PIECES", pieces)
-    pool = GlobalExpertSlotPool(meta, total_slots=total_slots, prefill_protect_rows=8)
+    pinned = GlobalExpertSlotPool(
+        meta, total_slots=total_slots, slot_memory="pinned", allocate_on_init=False
+    )
+    pool = GlobalExpertSlotPool(meta, total_slots=total_slots, slot_memory=slot_memory)
+    staging = pool.estimated_allocation_bytes() - pinned.estimated_allocation_bytes()
+    assert staging == min(pieces, 2 * total_slots) << 20
     try:
         view = pool.register_layer(meta=meta, pack_path=path, nowait_decode=False)
-        assert pool._tile_staging_pieces == min(pieces, 2 * total_slots)
         layer = np.full(total_slots, view._ensure_file_registered(), dtype=np.int32)
         slots = np.arange(total_slots, dtype=np.int32)
         ballast = torch.empty(1 << 29, dtype=torch.uint8, device="cuda")

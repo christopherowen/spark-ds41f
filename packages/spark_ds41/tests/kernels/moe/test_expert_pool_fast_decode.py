@@ -15,6 +15,8 @@ from spark_ds41.expert_slots.cache import (
 from spark_ds41.tilelang import linear
 from spark_ds41.tilelang.moe import MoeExpertsV41Plan
 
+pytestmark = pytest.mark.usefixtures("slot_memory")
+
 
 def _make_random_weights(
     num_experts: int, hidden: int, intermediate: int, *, seed: int

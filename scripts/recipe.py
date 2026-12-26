@@ -873,6 +873,7 @@ EXPERT_OFFLOAD_KEYS = frozenset({
     "prefill_protect_rows",
     "offload_dspark",
     "dspark_slots",
+    "slot_memory",
 })
 SINK_KEYS = frozenset({
     "enabled",
@@ -1174,6 +1175,11 @@ def _validate_expert_offload(offload: object) -> dict[str, object] | None:
             if not isinstance(val, str) or not val.strip():
                 raise SystemExit(f"expert_offload.{key} must be a non-empty string, got {val!r}")
             out[key] = val
+    if "slot_memory" in offload:
+        val = offload["slot_memory"]
+        if val not in ("pinned", "device"):
+            raise SystemExit(f"expert_offload.slot_memory must be 'pinned' or 'device', got {val!r}")
+        out["slot_memory"] = val
     if "hotlist" in offload:
         val = offload["hotlist"]
         if val is not None:
