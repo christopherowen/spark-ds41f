@@ -3584,14 +3584,17 @@ class GlobalExpertSlotPool:
         if self._ahead_view < 0:
             return
         self._ahead_view = -1
+        # Go by the reads that are left, not by the wait: that takes some milliseconds even
+        # with nothing left to read.
+        reader = self._mod.stats(self._reader)
+        left = max(int(reader["pending_w13"]), int(reader["pending_w2"]))
         start = time.perf_counter_ns()
         self.wait_all_pending()
-        waited = time.perf_counter_ns() - start
-        self.ahead_wait_ns += waited
-        if waited > 10_000_000:
-            self._ahead_budget = max(8, self._ahead_budget - 8)
-        elif waited < 2_000_000:
+        self.ahead_wait_ns += time.perf_counter_ns() - start
+        if left == 0:
             self._ahead_budget = min(self._meta_staging_slots, self._ahead_budget + 4)
+        elif left > 4:
+            self._ahead_budget = max(8, self._ahead_budget - left)
 
     def prefetch_next_target_hotlist_for_prefill(
         self,

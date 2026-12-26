@@ -139,7 +139,8 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
 
     if lend and request.getfixturevalue("slot_memory") != "device":
         pytest.skip("only GPU memory is lent")
-    layers, planned, slots, topk, hidden, inter, rows = 16, 8, 256, 4, 256, 128, 1024
+    layers, planned, slots, topk, hidden, rows = 16, 8, 256, 4, 256, 1024
+    inter = 1024 if lend else 128  # so that the scratch takes few slots
     ref_plan = moe.MoeExpertsV41Plan(
         EXPERTS, topk, hidden, inter, narrow_codes=False, slot_map=False
     )
