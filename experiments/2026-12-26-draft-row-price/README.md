@@ -14,7 +14,12 @@ read options): one stream's cutoff times 0.4, 1 or 1.7, several streams' budget 
 
 | | fixed, ms | per live row, ms | per live row, MiB | row / fixed | the engine's price |
 | --- | ---: | ---: | ---: | ---: | ---: |
-PRICE_ROWS
+| 1 stream, 2,254 steps | 62.9 ± 1.2 | 25.9 ± 0.3 | 366 | 0.41 | 0.42 |
+| 4 streams, 491 steps | 38.7 ± 7.2 | 29.5 ± 0.7 | 375 | 0.76 | 0.29 |
+
+At four streams the price rises with the rows: 187 ms at 4 live rows, 270 at 7 to 8, 430 at 12 to
+16 and 666 at 17 to 24. Up to 8 rows a row costs 0.4 of the fixed part, as with one stream. The
+drafts of one step do not make the next one slower (0 to 2 ms per row).
 
 Three things made a row look cheaper than it is with several streams:
 
