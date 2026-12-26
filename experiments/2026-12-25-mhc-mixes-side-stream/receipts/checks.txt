@@ -1,0 +1,52 @@
+Lines from the logs of 26 December 2026: one GB10, the older image, `older_image.py`.
+
+1. KERNEL TESTS (test_deepseek_v41_tilelang_mhc.py)
+
+This change, kernels by CUDA 13.5.79 with the hint, -k decode_entr
+    81 passed, 180 deselected in 20.75s
+The same, the lifetime test alone in a new process
+    1 passed, 260 deselected in 3.03s
+This change, kernels by CUDA 13.0 without the hint, the whole file
+    AttributeError: type object 'JitWarmupRegistry' has no attribute 'active'
+    ModuleNotFoundError: No module named 'vllm.model_executor.layers.fused_moe.prepare_megamoe'
+    FAILED test_declared_calls_are_the_forwards
+    FAILED test_rank_order_parts_device_and_compacted_final_collapse_sink_columns
+    2 failed, 259 passed in 151.60s (0:02:31)
+The base, those two tests: the same two errors, from names the image lacks
+    2 failed, 259 deselected in 0.20s
+The base, CUDA 13.0, -k decode_entr: what is new fails, the bits are equal
+    FAILED test_decode_entry_projects_on_the_side_stream
+    FAILED test_decode_entry_holds_what_the_side_stream_reads
+    FAILED test_decode_entry_joins_after_a_failed_launch
+    3 failed, 78 passed, 180 deselected in 49.70s
+Broken copies of this change, the lifetime and the failed-launch test
+    `fn` not held                2 failed, 259 deselected in 3.67s
+    `scale` and `base` not held  1 failed, 1 passed, 259 deselected in 3.77s
+    no `finally`                 1 failed, 1 passed, 259 deselected in 3.60s
+
+2. PASS CONFIGURATIONS
+
+diff of the source generated for project_streams(5120, "mixes") with _PASS_CONFIGS and
+with _PREFILL_CHUNK_PASS_CONFIGS
+    66d65
+    <   __syncthreads();
+    94d92
+    <   __syncthreads();
+    104d101
+    <       __syncthreads();
+
+3. THE EVICT-FIRST HINT UNDER CUDA 13.0
+
+First of the 24 hinted copies in the disassembly of project_streams, sm_121a, and the
+instructions in the whole kernel that write the two uniform registers it names
+
+    "mixes", 13.0.88: LDGSTS.E.BYPASS.128 [R66+UR0], desc[UR1][R72.64] ;   UR0, UR1: 0 writes
+    "mixes", 13.5.79: LDGSTS.E.BYPASS.128 [R66+UR6], desc[UR7][R2.64] ;   UR6, UR7: 8 writes
+    "pre", 13.0.88: LDGSTS.E.BYPASS.128 [R73+UR0], desc[UR1][R82.64] ;   UR0, UR1: 0 writes
+    "pre", 13.5.79: LDGSTS.E.BYPASS.128 [R73+UR4], desc[UR5][R4.64] ;   UR4, UR5: 11 writes
+
+4. BENCH RUNS THAT STOPPED
+
+Five runs before run 1, base and candidate, all with
+    NotImplementedError: "isfinite" not implemented for 'Float8_e4m3fn'
+The bench checked the cast bytes for NaN. It now checks the BF16 and FP32 tensors only.
