@@ -1,0 +1,39 @@
+{
+  "notes": "tp1 with the expert-read options on: 16K prompt chunks that share one read of each layer's missing experts, slots for the experts that run next, scratch lent from the slots, and eviction by which experts run together. The same settings as tp1-16k-all.json.",
+  "extends": {
+    "config": "experiments/2026-12-25-vllm-0.36.0/tp1.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    },
+    "sizing": {
+      "max_num_batched_tokens": 16416,
+      "kv_cache_memory_bytes": 2013265920
+    },
+    "expert_offload": {
+      "global_slots": 5320,
+      "slot_memory": "device",
+      "prefill_next_use": true,
+      "prefill_scratch_in_slots": true,
+      "pair_eviction": true
+    },
+    "scheduler": {
+      "prefill_layer_segments": {
+        "min_tokens": 4096,
+        "max_tokens": 8192
+      }
+    }
+  }
+}
