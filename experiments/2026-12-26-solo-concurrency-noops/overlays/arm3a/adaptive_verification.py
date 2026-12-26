@@ -1350,10 +1350,10 @@ def maybe_create_adaptive_verification_manager(
     expert_slots = get_expert_offload_config(vllm_config).slots
     online_row_cost = expert_slots > 0 and tp_size == 1
     if expert_slots >= 8192 and tp_size > 1:
-        adaptive_verification_single_req_row_cost_scale = 1.0
+        adaptive_verification_single_req_row_cost_scale = 0.60
         logger.info(
             "[solo-noop arm3a] tp%d resident-majority expert slots (%d): "
-            "single_req_row_cost_scale=1.0",
+            "single_req_row_cost_scale=0.60",
             tp_size,
             expert_slots,
         )
