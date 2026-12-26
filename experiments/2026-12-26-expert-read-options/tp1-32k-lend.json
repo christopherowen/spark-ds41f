@@ -1,0 +1,11 @@
+{
+  "notes": "The 32K arm with GPU-memory slots, and a long prompt's scratch kept in the last slots instead of in memory of its own.",
+  "extends": {
+    "config": "experiments/2026-12-26-expert-read-options/tp1-32k-device.json"
+  },
+  "set": {
+    "expert_offload": {
+      "prefill_scratch_in_slots": true
+    }
+  }
+}
