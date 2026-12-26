@@ -828,6 +828,54 @@ class ChangedTextTest(unittest.TestCase):
         self.assertEqual(len(check(distinct_only)), 1)
         self.assertIn("distinct_outputs=2", check(distinct_only)[0])
 
+    def test_matrix_stream_request_deduplicates_aliased_reasoning_fields(self) -> None:
+        import threading
+
+        matrix = spark.sonar.module("matrix")
+
+        class _FakeResp:
+            status = 200
+
+            def __init__(self, events: list[dict]) -> None:
+                self._lines = [f"data: {json.dumps(ev)}\n".encode() for ev in events] + [b"data: [DONE]\n"]
+
+            def __enter__(self):
+                return self
+
+            def __iter__(self):
+                return iter(self._lines)
+
+            def __exit__(self, *exc) -> bool:
+                return False
+
+        split_aliased = [
+            {"choices": [{"delta": {"role": "assistant", "content": ""}}]},
+            {"choices": [{"delta": {"reasoning": "alpha", "reasoning_content": "alpha"}}]},
+            {"choices": [{"delta": {"reasoning": " beta", "reasoning_content": " beta"}}]},
+            {"choices": [{"delta": {"content": "!"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 5, "completion_tokens": 3}},
+        ]
+        merged_aliased = [
+            {"choices": [{"delta": {"reasoning": "alpha beta", "reasoning_content": "alpha beta"}}]},
+            {"choices": [{"delta": {"content": "!"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 5, "completion_tokens": 3}},
+        ]
+        single_field = [
+            {"choices": [{"delta": {"reasoning": "alpha beta"}}]},
+            {"choices": [{"delta": {"content": "!"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 5, "completion_tokens": 3}},
+        ]
+
+        results = []
+        for events in (split_aliased, merged_aliased, single_field):
+            with mock.patch.object(matrix.urllib.request, "urlopen", return_value=_FakeResp(events)):
+                results.append(matrix.stream_request("http://127.0.0.1:8000/v1/chat/completions", {}, threading.Event(), keep_content=True))
+
+        for res in results:
+            self.assertTrue(res["ok"])
+            self.assertEqual(res["reasoning_chars"], 10)
+            self.assertEqual(res["content_chars"], 1)
+            self.assertEqual(res["content"], "!")
+        self.assertEqual(results[0]["output_sha256"], results[1]["output_sha256"])
+        self.assertEqual(results[0]["output_sha256"], results[2]["output_sha256"])
+
 
 if __name__ == "__main__":
     unittest.main()
