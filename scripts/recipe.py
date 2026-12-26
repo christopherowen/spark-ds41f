@@ -1034,6 +1034,7 @@ EXPERT_OFFLOAD_KEYS = frozenset({
     "pair_eviction",
     "prefill_next_use",
     "prefill_protect_rows",
+    "prefill_scratch_in_slots",
     "offload_dspark",
     "dspark_slots",
     "slot_memory",
@@ -1326,7 +1327,14 @@ def _validate_expert_offload(offload: object) -> dict[str, object] | None:
         if not _is_int(val) or val < 1:
             raise SystemExit(f"expert_offload.lookahead_topk must be an integer >= 1, got {val!r}")
         out["lookahead_topk"] = val
-    for key in ("global_pool", "lookahead", "offload_dspark", "pair_eviction", "prefill_next_use"):
+    for key in (
+        "global_pool",
+        "lookahead",
+        "offload_dspark",
+        "pair_eviction",
+        "prefill_next_use",
+        "prefill_scratch_in_slots",
+    ):
         if key in offload:
             val = offload[key]
             if not isinstance(val, bool):
@@ -1343,6 +1351,8 @@ def _validate_expert_offload(offload: object) -> dict[str, object] | None:
         if val not in ("pinned", "device"):
             raise SystemExit(f"expert_offload.slot_memory must be 'pinned' or 'device', got {val!r}")
         out["slot_memory"] = val
+    if out.get("prefill_scratch_in_slots") and out.get("slot_memory") != "device":
+        raise SystemExit("expert_offload.prefill_scratch_in_slots needs slot_memory 'device'")
     if "hotlist" in offload:
         val = offload["hotlist"]
         if val is not None:

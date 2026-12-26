@@ -162,6 +162,16 @@ def _scatter_valid_routes_bf16(
         y_all.index_copy_(0, sub_dst, y.index_select(0, sub_src))
 
 
+def prefill_scratch_bytes(plan, rows: int, topk: int) -> int:
+    """Scratch of a prompt step: the plan's, then one BF16 row per route, so that a layer
+    computed in several waves adds each row's routes in the order of its top-k."""
+    from spark_ds41.tilelang.moe import workspace_bytes
+
+    return _align_up(workspace_bytes(plan.workspace_specs(rows)), 256) + (
+        rows * topk * int(plan.hidden) * torch.bfloat16.itemsize
+    )
+
+
 def _split_prefill_workspace(
     plan,
     rows: int,
@@ -2260,6 +2270,9 @@ READ_AHEAD_MIN_CHANCE = 0.6
 # A prompt gets a plan if at least this much of it follows the chunk: fewer tokens use too
 # few of a layer's experts to pay for reading the later layers' again.
 PLAN_MIN_TOKENS_LEFT = 4096
+# Prompt steps of this many rows or more borrow their scratch from the slots, with
+# ``prefill_scratch_in_slots``.
+BORROW_MIN_ROWS = 1024
 
 
 class GlobalExpertSlotPool:
@@ -2316,12 +2329,21 @@ class GlobalExpertSlotPool:
         slot_memory: str = "pinned",
         pair_eviction: bool = False,
         prefill_next_use: bool = False,
+        prefill_scratch_in_slots: bool = False,
     ) -> None:
         if total_slots <= 0:
             raise ValueError(f"total_slots ({total_slots}) must be >= 1")
         if slot_memory not in ("pinned", "device"):
             raise ValueError(f"slot_memory ({slot_memory!r}) must be 'pinned' or 'device'")
         self.slot_memory = slot_memory
+        if prefill_scratch_in_slots and slot_memory != "device":
+            raise ValueError(
+                "prefill_scratch_in_slots needs slot_memory 'device': the GPU's L2 does not "
+                "cache pinned memory"
+            )
+        # The last ``lent_slots`` slots hold a long prompt's scratch. See ``borrow_scratch``.
+        self.prefill_scratch_in_slots = bool(prefill_scratch_in_slots)
+        self.lent_slots: int = 0
         self.meta = meta_template
         self.total_slots = int(total_slots)
         self.half_life_steps = float(half_life_steps)
@@ -3406,27 +3428,99 @@ class GlobalExpertSlotPool:
         layer comes last go first: a layer that does not fit streams through the same few
         slots, and the rest stay. The drafter's experts stay. None if the slots do not suffice.
         """
-        assert self.prefill_use is not None
         ready = self.slot_ready_np != 0
         ready[np.fromiter(protected, dtype=np.intp)] = False
         cand = np.flatnonzero(ready)
         if cand.size < count:
             return None
+        order = self._next_use_order(cand)
+        if count < cand.size:
+            cand = cand[np.argpartition(order, count - 1)[:count]]
+        return cand.tolist()
+
+    def _next_use_order(self, cand: np.ndarray) -> np.ndarray:
+        """The order in which slots ``cand`` lose their experts, lowest first: see
+        ``_next_use_victims``. Without a plan, the least used in decode first."""
         n = self.prefill_layers
         owner, expert = self.slot_owner_layer[cand], self.slot_owner_expert[cand]
         order = np.full(cand.size, 9.0)
-        planned = (owner >= 0) & (owner < n)
-        own, exp = owner[planned], expert[planned]
-        chance = 1.0 - np.exp(-self.prefill_use[own, exp].astype(np.float64))
-        wait = (own - self._next_view) % n
-        order[planned] = np.floor(chance * 32.0) / 32.0 - wait / (64.0 * n)
+        if n > 0:
+            assert self.prefill_use is not None
+            planned = (owner >= 0) & (owner < n)
+            own, exp = owner[planned], expert[planned]
+            chance = 1.0 - np.exp(-self.prefill_use[own, exp].astype(np.float64))
+            wait = (own - self._next_view) % n
+            order[planned] = np.floor(chance * 32.0) / 32.0 - wait / (64.0 * n)
         later = (owner >= n) & (owner < self._n_target_views)
         order[later] = -3.0 + self.slot_score[cand[later]] / (self.max_score + 1.0)
         order[self.slot_probationary[cand]] = -4.0
         order[owner < 0] = -5.0
-        if count < cand.size:
-            cand = cand[np.argpartition(order, count - 1)[:count]]
-        return cand.tolist()
+        return order
+
+    def lends_scratch(self, rows: int) -> bool:
+        return self.prefill_scratch_in_slots and rows >= BORROW_MIN_ROWS
+
+    def borrow_scratch(self, nbytes: int) -> torch.Tensor:
+        """``nbytes`` of scratch for a large prompt step, in the memory of the last slots.
+
+        Those slots hold no experts until ``return_scratch``. Call either one only when the
+        GPU has finished the steps before: kernels may still read an expert, or the scratch.
+        """
+        slot_bytes = self.meta.w13_tiles_slot_bytes
+        need = -(-int(nbytes) // slot_bytes)
+        if need > self.lent_slots:
+            self._lend_slots(need)
+        start = (self.total_slots - need) * slot_bytes
+        return self.w13_tiles.view(-1).view(torch.uint8)[start : start + int(nbytes)]
+
+    def _lend_slots(self, need: int) -> None:
+        """Empty the last ``need`` slots. The experts there that are worth more than the
+        least valuable ones elsewhere take their slots."""
+        if need > self.total_slots // 2:
+            raise RuntimeError(
+                f"a prompt step's scratch takes {need} of {self.total_slots} expert slots"
+            )
+        first, end = self.total_slots - need, self.total_slots - self.lent_slots
+        self.wait_all_pending()
+        for slot in list(self.bg_inflight_map.values()):
+            self.wait_slot_ready(slot)
+        self.poll_completed_bg()
+        slots = np.arange(end)
+        losers = np.zeros(end, dtype=np.bool_)
+        losers[np.argpartition(self._next_use_order(slots), end - first - 1)[: end - first]] = True
+        moving = np.flatnonzero(~losers[first:]) + first
+        into = np.flatnonzero(losers[:first])
+        memory = [
+            held.view(torch.uint8).view(self.total_slots, -1)
+            for role in ("w13", "w2")
+            for held in self._slot_writes[role]
+        ]
+        for src, dst in zip(moving.tolist(), into.tolist()):
+            for flat in memory:
+                flat[dst].copy_(flat[src], non_blocking=True)
+            layer, expert = int(self.slot_owner_layer[src]), int(self.slot_owner_expert[src])
+            self._bg_prev_owner.pop(dst, None)
+            self._clear_owner(src)
+            self._set_owner(dst, layer, expert)
+            for state in (
+                self.slot_score, self.slot_last_call, self.slot_alloc_tick, self.slot_probationary
+            ):
+                state[dst] = state[src]
+        for slot in range(first, end):
+            self._bg_prev_owner.pop(slot, None)
+            self._clear_owner(slot)
+        self.slot_probationary[first:end] = False
+        self.slot_ready_np[first:end] = 0  # never a victim
+        taken = set(into.tolist())
+        self._free_slots = [s for s in self._free_slots if s < first and s not in taken]
+        self.lent_slots = need
+
+    def return_scratch(self) -> None:
+        """Give the slots lent to ``borrow_scratch`` back to the experts, empty."""
+        first = self.total_slots - self.lent_slots
+        self.slot_ready_np[first:] = 1
+        self._free_slots[:0] = range(self.total_slots - 1, first - 1, -1)
+        self.lent_slots = 0
 
     def read_ahead(self, view_id: int, *, protected_slots: set[int] | None = None) -> int:
         """Start reading the experts that the layer after ``view_id`` will probably miss.
@@ -5011,6 +5105,10 @@ class PooledLayerSlotView:
             p.host_sync_ns += time.perf_counter_ns() - t_sync0
         t_host0 = time.perf_counter_ns()
         p.finish_read_ahead()
+        if is_prefill and not self.nowait_decode and p.lends_scratch(rows):
+            workspace = p.borrow_scratch(prefill_scratch_bytes(plan, rows, topk))
+        elif p.lent_slots > 0:
+            p.return_scratch()
         if not self.nowait_decode and p._pending_nowait_live_rows > 0:
             p.drain_captured_nowait_views(stream_synced=True, tick=tick)
         valid_flat = topk_np[topk_np >= 0]
@@ -5141,6 +5239,7 @@ class PooledLayerSlotView:
     ):
         p = self.pool
         p.wait_all_pending()
+        open_slots = p.total_slots - p.lent_slots
         planned = p.prefill_layers > 0 and self.view_id < p.prefill_layers
         if planned:
             p._next_view = (self.view_id + 1) % p.prefill_layers
@@ -5282,15 +5381,15 @@ class PooledLayerSlotView:
             int(p.layer_min_floor[v.view_id]) for v in p.views if v.nowait_decode
         )
         fair_share = (
-            max(1, p.total_slots // max(1, len(p.views)))
+            max(1, open_slots // max(1, len(p.views)))
             if self.nowait_decode
-            else max(16, (p.total_slots - nowait_reserved) // n_target)
+            else max(16, (open_slots - nowait_reserved) // n_target)
         )
         prefill_wave = max(
             1,
             min(
                 96,
-                p.total_slots,
+                open_slots,
                 max(1, fair_share // 2),
             ),
         )
@@ -5301,7 +5400,7 @@ class PooledLayerSlotView:
         try:
             if (
                 int(cold_exps.size) <= prefill_wave
-                and int(uniq.size) <= p.total_slots
+                and int(uniq.size) <= open_slots
             ):
                 init_score = 0.50 if rows <= 128 else 0.20
 
@@ -5383,7 +5482,7 @@ class PooledLayerSlotView:
             last_dispatch = None
             last_layout = None
             retain_cap = min(
-                p.total_slots, max(fair_share, min(208, int(fair_share * 1.25)))
+                open_slots, max(fair_share, min(208, int(fair_share * 1.25)))
             )
             # Bound tail-64 retention strictly within retain_cap (favoring the most
             # recent prompt tokens) so streaming all experts of one layer never
@@ -5479,7 +5578,7 @@ class PooledLayerSlotView:
                 )
                 self.hits += int(resident_exps.size)
 
-                avail_unprotected = max(0, p.total_slots - int(resident_exps.size))
+                avail_unprotected = max(0, open_slots - int(resident_exps.size))
                 wave0_len = min(prefill_wave, total_cold, avail_unprotected)
                 if wave0_len > 0:
                     batch0 = cold_exps[:wave0_len]
@@ -5570,7 +5669,7 @@ class PooledLayerSlotView:
                     self.prefill_windows += 1
                     fidx = self._ensure_file_registered()
                     tail_prot = _tail_protected_slots()
-                    if len(tail_prot) + step_len > p.total_slots:
+                    if len(tail_prot) + step_len > open_slots:
                         tail_prot = set()
                     alloc_exps, cur_wave_slots = p.allocate_slots(
                         self.view_id,
@@ -5617,7 +5716,7 @@ class PooledLayerSlotView:
                             prev_ev_box[0].synchronize()
                             prev_ev_box[0] = None
                         prot_next = set(cur_wave_slots)
-                        avail_for_next = max(0, p.total_slots - len(prot_next))
+                        avail_for_next = max(0, open_slots - len(prot_next))
                         next_len = min(
                             prefill_wave, total_cold - next_start, avail_for_next
                         )
@@ -5625,7 +5724,7 @@ class PooledLayerSlotView:
                             tail_p = _tail_protected_slots()
                             if (
                                 tail_p
-                                and len(prot_next | tail_p) + next_len <= p.total_slots
+                                and len(prot_next | tail_p) + next_len <= open_slots
                             ):
                                 prot_next = prot_next | tail_p
                             next_batch = cold_exps[next_start : next_start + next_len]
@@ -5843,6 +5942,8 @@ class PooledLayerSlotView:
         else:
             stage_host[:n_elem].copy_(topk_ids.reshape(-1))
         p.host_sync_ns += time.perf_counter_ns() - t_sync0
+        if p.lent_slots > 0:
+            p.return_scratch()
 
         t_host0 = time.perf_counter_ns()
         io_wait_ns = 0

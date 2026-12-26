@@ -92,11 +92,53 @@ def test_use_is_an_average_over_chunks():
     assert pool.prefill_use[0].sum() == 0.0
 
 
+def test_lent_slots_hold_no_experts_until_they_come_back():
+    pool = _bare_pool()
+    pool.views = [
+        SimpleNamespace(expert_to_slot_np=np.full(EXPERTS, -1), nowait_decode=False)
+        for _ in range(4)
+    ]
+    pool._slot_writes = {"w13": [], "w2": []}
+    pool.poll_completed_bg = pool.wait_all_pending = lambda: 0
+    slots = pool.total_slots
+    pool.slot_score[:] = np.arange(slots)[::-1]  # the last slots hold the least used experts
+    pool.slot_score[slots - 1] = 99.0  # but for this one
+    pool.slot_owner_layer[1] = pool.slot_owner_expert[1] = -1
+    kept = (int(pool.slot_owner_layer[-1]), int(pool.slot_owner_expert[-1]))
+    pool._free_slots = [1]
+    pool._lend_slots(3)
+    assert pool.lent_slots == 3 and pool._free_slots == []
+    assert (int(pool.slot_owner_layer[1]), int(pool.slot_owner_expert[1])) == kept
+    assert pool.slot_score[1] == 99.0
+    assert (pool.slot_owner_layer[-3:] == -1).all()
+    assert (pool.slot_ready_np[-3:] == 0).all()
+    pool._lend_slots(5)  # a larger step borrows more
+    assert pool.lent_slots == 5 and (pool.slot_ready_np[: slots - 5] == 1).all()
+    pool.return_scratch()
+    assert pool.lent_slots == 0 and (pool.slot_ready_np == 1).all()
+    assert sorted(pool._free_slots) == list(range(slots - 5, slots))
+    with pytest.raises(RuntimeError, match="expert slots"):
+        pool._lend_slots(slots)
+
+
+def test_only_gpu_memory_lends_scratch():
+    with pytest.raises(ValueError, match="slot_memory"):
+        GlobalExpertSlotPool(
+            SimpleNamespace(num_experts=EXPERTS), total_slots=16, allocate_on_init=False, defer_allocation=True,
+            prefill_scratch_in_slots=True,
+        )
+
+
+@pytest.mark.parametrize("lend", [False, True])
 @pytest.mark.usefixtures("slot_memory")
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-def test_a_planned_prompt_reads_less_and_computes_the_same(tmp_path: Path):
+def test_a_planned_prompt_reads_less_and_computes_the_same(
+    tmp_path: Path, lend: bool, request: pytest.FixtureRequest
+):
     from spark_ds41.tilelang import linear, moe
 
+    if lend and request.getfixturevalue("slot_memory") != "device":
+        pytest.skip("only GPU memory is lent")
     layers, planned, slots, topk, hidden, inter, rows = 16, 8, 256, 4, 256, 128, 1024
     ref_plan = moe.MoeExpertsV41Plan(
         EXPERTS, topk, hidden, inter, narrow_codes=False, slot_map=False
@@ -133,7 +175,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(tmp_path: Path):
     def serve(on: bool) -> tuple[int, int]:
         pool = GlobalExpertSlotPool(
             meta, total_slots=slots, half_life_steps=32.0, prefill_protect_rows=8,
-            prefill_next_use=on,
+            prefill_next_use=on, prefill_scratch_in_slots=lend,
         )
         try:
             views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
