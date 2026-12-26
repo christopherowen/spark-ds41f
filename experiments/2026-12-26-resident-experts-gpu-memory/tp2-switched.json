@@ -1,0 +1,22 @@
+{
+  "notes": "Slots in GPU memory on tp2-switched: candidate-90 (r10k) with this commit's expert_slots package mounted over the image's.",
+  "extends": {
+    "config": "experiments/2026-12-24-candidate-90/tp2-switched.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/expert_slots",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
