@@ -1347,15 +1347,17 @@ def maybe_create_adaptive_verification_manager(
 
     parallel_cfg = getattr(vllm_config, "parallel_config", None)
     tp_size = int(getattr(parallel_cfg, "tensor_parallel_size", 1) or 1)
-    expert_slots = get_expert_offload_config(vllm_config).slots
+    expert_cfg = get_expert_offload_config(vllm_config)
+    expert_slots = expert_cfg.slots
+    global_slots = expert_cfg.global_slots
     online_row_cost = expert_slots > 0 and tp_size == 1
-    if expert_slots >= 8192 and tp_size > 1:
+    if global_slots >= 8192 and tp_size > 1:
         adaptive_verification_single_req_row_cost_scale = 0.60
         logger.info(
-            "[solo-noop arm3a] tp%d resident-majority expert slots (%d): "
+            "[solo-noop arm3a] tp%d resident-majority expert global_slots (%d): "
             "single_req_row_cost_scale=0.60",
             tp_size,
-            expert_slots,
+            global_slots,
         )
     additional_config = get_additional_config(vllm_config)
     for unused in ("dead_rows_tau", "c1_dinkelbach"):
