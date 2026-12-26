@@ -787,6 +787,278 @@ def test_entry_launches_project_and_finalize(mhc, monkeypatch, tokens):
     assert not hasattr(mhc_module, "project_and_finalize_streams")
 
 
+def _assert_same_entry(actual, expected, tokens, write_bf16=True):
+    """Two entries wrote the same bits: streams, mixes, input and its cast."""
+    for name, a, b in zip(("streams", "post", "comb", "y", "pre"), actual, expected):
+        if name != "y" or write_bf16:
+            _assert_bytes_equal(a, b, f"{name}: ")
+    _assert_bytes_equal(actual[5].values[:tokens], expected[5].values[:tokens], "E4M3: ")
+    _assert_bytes_equal(
+        actual[5].scales[:tokens], expected[5].scales[:tokens], "scales: "
+    )
+
+
+def _decode_entry_inputs(tokens, seed):
+    """``_inputs`` and a previous sublayer's partials from four ranks."""
+    entry = _inputs(tokens, seed=seed)
+    g = torch.Generator(device=DEVICE).manual_seed(seed + 1)
+    parts = torch.randn(4, tokens, HIDDEN, generator=g, device=DEVICE).bfloat16()
+    post = torch.rand(tokens, 4, generator=g, device=DEVICE) * 2
+    comb = torch.softmax(torch.randn(tokens, 4, 4, generator=g, device=DEVICE), -1)
+    return entry, parts, post, comb
+
+
+@pytest.mark.parametrize("write_bf16", [True, False])
+@pytest.mark.parametrize("mode", ["pre", "post_pre"])
+@pytest.mark.parametrize("tokens", [1, 2, 4, 6, 8, 16, 17])
+def test_decode_entry_matches_two_launches(mhc, tokens, mode, write_bf16):
+    """A decode step's entry, which leaves the projection onto the mixes to the side
+    stream, writes the bits of ``project_streams`` + ``finalize``."""
+    entry, parts, post, comb = _decode_entry_inputs(tokens, seed=2350 + tokens)
+    previous = {}
+    if mode == "post_pre":
+        previous = dict(
+            previous_output=RankOrderParts(parts).sum(),
+            previous_post=post,
+            previous_comb=comb,
+        )
+    expected = mhc.pre(*entry, **previous)
+    with mhc_module.async_sinkhorn():
+        actual = mhc.pre(*entry, write_bf16=write_bf16, **previous)
+    _assert_same_entry(actual, expected, tokens, write_bf16)
+
+
+def test_decode_entry_matches_the_prefill_kernels(mhc):
+    """The chunked prefill kernels have a projection of their own: the first 16 of 128
+    rows get the bits of the same 16 rows in a decode entry."""
+    entry, parts, post, comb = _decode_entry_inputs(128, seed=2370)
+    x = RankOrderParts(parts).sum()
+
+    def run(tokens):
+        streams, *weights, pre = entry
+        return mhc.pre(
+            streams[:tokens],
+            *weights,
+            pre[:tokens],
+            previous_output=x[:tokens],
+            previous_post=post[:tokens],
+            previous_comb=comb[:tokens],
+        )
+
+    expected = run(128)
+    with mhc_module.async_sinkhorn():
+        actual = run(16)
+    _assert_same_entry(actual, [t[:16] for t in expected[:5]] + [expected[5]], 16)
+
+
+def test_decode_entries_chain(mhc):
+    """Consecutive entries read the mixes the side stream wrote and give back the
+    streams it read. One captured graph, replayed on inputs A, B and A again, writes
+    each input's own bits: nothing it reads is left over from the replay before. It
+    holds a few sets of streams, not one an entry."""
+    tokens, layers = 16, 24
+
+    def inputs(seed):
+        entry, parts, _, _ = _decode_entry_inputs(tokens, seed)
+        return (*entry, RankOrderParts(parts).sum())
+
+    def run(streams, fn, scale, base, weight, pre, x):
+        streams, post, comb, y, pre, cast = mhc.pre(
+            streams, fn, scale, base, weight, pre
+        )
+        for _ in range(layers):
+            streams, post, comb, y, pre, cast = mhc.pre(
+                streams,
+                fn,
+                scale,
+                base,
+                weight,
+                pre,
+                previous_output=x,
+                previous_post=post,
+                previous_comb=comb,
+            )
+        return streams, post, comb, y, pre, cast
+
+    sets = inputs(2380), inputs(2382)
+    expected = [run(*given) for given in sets]
+    assert not torch.equal(expected[0][4], expected[1][4])
+    with mhc_module.async_sinkhorn():
+        warm = run(*sets[0])
+    _assert_same_entry(warm, expected[0], tokens)
+    given = [tensor.clone() for tensor in sets[0]]
+    torch.cuda.empty_cache()
+    before = torch.cuda.memory_reserved()
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph), mhc_module.async_sinkhorn():
+        actual = run(*given)
+    held = torch.cuda.memory_reserved() - before
+    assert held < layers // 2 * tokens * 4 * HIDDEN * 2
+    for which in (0, 1, 0):
+        for tensor, value in zip(given, sets[which]):
+            tensor.copy_(value)
+        graph.replay()
+        torch.cuda.synchronize()
+        _assert_same_entry(actual, expected[which], tokens)
+
+
+def test_decode_entry_projects_on_the_side_stream(mhc, monkeypatch):
+    """The main stream launches the fused kernel alone. The side stream waits for it,
+    projects, runs Sinkhorn and only then reports; the join waits for that report."""
+    log = []
+    device = mhc_module._normalize_device(torch.device(DEVICE))
+
+    class Event(torch.cuda.Event):
+        def record(self, stream=None):
+            log.append((f"{self.name} recorded", stream.cuda_stream))
+            super().record(stream)
+
+        def wait(self, stream=None):
+            log.append((f"{self.name} awaited", stream.cuda_stream))
+            super().wait(stream)
+
+    for name in ("FORK", "DONE"):
+        event = Event()
+        event.name = name
+        monkeypatch.setitem(
+            getattr(mhc_module, f"_SINKHORN_{name}_EVENTS"), device, event
+        )
+    for name in ("_project", "_project_fused_norm", "_finalize_sinkhorn"):
+
+        def find(hidden, *args, _name=name, _lookup=getattr(mhc_module, name)):
+            def launch(*operands):
+                log.append((_name, torch.cuda.current_stream(DEVICE).cuda_stream))
+                return _lookup(hidden, *args)(*operands)
+
+            return launch
+
+        monkeypatch.setattr(mhc_module, name, find)
+    entry, _, _, _ = _decode_entry_inputs(4, seed=2390)
+    main = torch.cuda.current_stream(DEVICE).cuda_stream
+    side = mhc_module._sinkhorn_stream(device).cuda_stream
+    assert side != main
+    with mhc_module.async_sinkhorn():
+        mhc.pre(*entry)
+    assert log == [
+        ("_project_fused_norm", main),
+        ("FORK recorded", main),
+        ("FORK awaited", side),
+        ("_project", side),
+        ("_finalize_sinkhorn", side),
+        ("DONE recorded", side),
+        ("DONE awaited", main),
+    ]
+
+
+def test_decode_entry_holds_what_the_side_stream_reads(mhc):
+    """A caller may drop the streams and the mix parameters at once: a captured graph
+    does not hand their memory out before the join."""
+    entry, parts, post, comb = _decode_entry_inputs(4, seed=2395)
+    previous = dict(previous_post=post, previous_comb=comb)
+    previous["previous_output"] = RankOrderParts(parts).sum()
+    with mhc_module.async_sinkhorn():
+        mhc.pre(*entry, **previous)  # sizes every buffer before the capture
+    with torch.cuda.graph(torch.cuda.CUDAGraph()), mhc_module.async_sinkhorn():
+        lent = [tensor.clone() for tensor in entry[1:4]]
+        lent.append(mhc.pre(entry[0], *lent, *entry[4:], **previous)[0])
+        kinds = [(t.shape, t.dtype, t.data_ptr()) for t in lent]
+        del lent
+        fresh = [torch.empty(s, dtype=d, device=DEVICE) for s, d, _ in kinds * 4]
+        taken = {tensor.data_ptr() for tensor in fresh}
+    assert not taken & {address for _, _, address in kinds}
+    assert not mhc_module._SINKHORN_READS
+
+
+def test_decode_entry_joins_after_a_failed_launch(mhc, monkeypatch):
+    """The projection runs already when the Sinkhorn launch fails: it is joined."""
+
+    def fail(*operands):
+        raise RuntimeError("no Sinkhorn")
+
+    monkeypatch.setattr(mhc_module, "_finalize_sinkhorn", lambda *args: fail)
+    device = mhc_module._normalize_device(torch.device(DEVICE))
+    entry, _, _, _ = _decode_entry_inputs(4, seed=2397)
+    with mhc_module.async_sinkhorn():
+        with pytest.raises(RuntimeError, match="no Sinkhorn"):
+            mhc.pre(*entry)
+        assert mhc_module._SINKHORN_PENDING[device]
+        assert mhc_module._SINKHORN_READS[device][1] is entry[1]
+    assert not mhc_module._SINKHORN_PENDING[device] and not mhc_module._SINKHORN_READS
+
+
+@pytest.mark.parametrize("write_bf16", [True, False])
+@pytest.mark.parametrize("rank", range(4))
+@pytest.mark.parametrize("tokens", [1, 2, 4, 6, 8, 16])
+def test_decode_entry_reduces_staged_rows(mhc, tokens, rank, write_bf16):
+    """The entry fused with the all-reduce, as a switched fabric uses it from one row
+    on: the bits of the rank-order entry, and the slot released. The peers' rows and
+    flags are written by hand before the entry starts. The last two of five operations
+    are replays of one captured graph."""
+    world, slots = 4, 2
+    slot_bytes = tokens * HIDDEN * 2
+    entry, parts, post, comb = _decode_entry_inputs(tokens, seed=2400)
+    flag_off = (1 + world) * slots * slot_bytes
+    region = torch.zeros(flag_off + 8192, dtype=torch.uint8, device=DEVICE)
+    staged = region[:flag_off].view(torch.bfloat16).view(-1, slots, tokens, HIDDEN)
+    flags = region[flag_off : flag_off + 4096].view(torch.int32)
+    counters = torch.zeros(16, dtype=torch.int32, device=DEVICE)
+    handle = SimpleNamespace(
+        counters=counters,
+        region_base=region.data_ptr(),
+        send_off=0,
+        recv_off=slots * slot_bytes,
+        flag_off=flag_off,
+        ctrl_off=flag_off + 4096,
+        slot_bytes=slot_bytes,
+        stage_idx=1,
+        tail_idx=2,
+        rung_idx=3,
+        arrival_idx=4,
+        poller_idx=5,
+        rank=rank,
+        world=world,
+        single_lane_max_bytes=0,
+        ring4=False,
+        lanes=2,
+        neighbor_lanes=2,
+        slots=slots,
+        flag_stride=64,
+    )
+    previous = dict(previous_post=post, previous_comb=comb)
+
+    def run():
+        pending = mhc_module.DirectRocePending(
+            handle=handle, rows=tokens, hidden=HIDDEN, device=region.device
+        )
+        with mhc_module.async_sinkhorn():
+            return mhc.pre(
+                *entry, previous_output=pending, write_bf16=write_bf16, **previous
+            )
+
+    graph = torch.cuda.CUDAGraph()
+    for operation in (1, 2, 3, 4, 5):
+        rows = parts.roll(operation, dims=2)
+        slot = operation % slots
+        staged.fill_(float("nan"))
+        staged[0, slot] = rows[rank]
+        for peer in range(world):
+            if peer != rank:
+                staged[1 + peer, slot] = rows[peer]
+        flags.fill_(operation)
+        counters[handle.rung_idx] = operation
+        expected = mhc.pre(*entry, previous_output=RankOrderParts(rows), **previous)
+        if operation < 4:
+            actual = run()
+        elif operation == 4:
+            with torch.cuda.graph(graph):
+                actual = run()
+        if operation >= 4:
+            graph.replay()
+            torch.cuda.synchronize()
+        _assert_same_entry(actual, expected, tokens, write_bf16)
+        assert counters[0].item() == operation
+
+
 @pytest.mark.parametrize("world", [1, 2, 4])
 @pytest.mark.parametrize("tokens", [1, 6, 16, 33, 96])
 def test_post_pre_with_aux_matches_post_collapse(mhc, world, tokens):
