@@ -1014,6 +1014,7 @@ SCHEDULER_KEYS = frozenset({
 PREFILL_LAYER_SEGMENTS_KEYS = frozenset({
     "enabled",
     "min_tokens",
+    "max_tokens",
     "boundaries",
     "max_interleave_steps",
 })
@@ -1210,13 +1211,19 @@ def _validate_prefill_layer_segments(cfg: object) -> dict[str, object] | None:
             f"scheduler.prefill_layer_segments.enabled must be true or false, got {enabled!r}"
         )
     out: dict[str, object] = {"enabled": enabled}
-    if "min_tokens" in cfg:
-        val = cfg["min_tokens"]
-        if not _is_int(val) or val <= 0:
-            raise SystemExit(
-                f"scheduler.prefill_layer_segments.min_tokens must be a positive integer, got {val!r}"
-            )
-        out["min_tokens"] = val
+    for key in ("min_tokens", "max_tokens"):
+        if key in cfg:
+            val = cfg[key]
+            if not _is_int(val) or val <= 0:
+                raise SystemExit(
+                    f"scheduler.prefill_layer_segments.{key} must be a positive integer, got {val!r}"
+                )
+            out[key] = val
+    if out.get("max_tokens", out.get("min_tokens", 0)) < out.get("min_tokens", 0):
+        raise SystemExit(
+            "scheduler.prefill_layer_segments.max_tokens must not be below min_tokens, got "
+            f"{out['max_tokens']!r}"
+        )
     if "boundaries" in cfg:
         val = cfg["boundaries"]
         if (

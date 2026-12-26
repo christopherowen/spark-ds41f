@@ -161,10 +161,13 @@ class PrefillLayerSegmentsConfig:
 
     min_tokens: int = 4096
     boundaries: tuple[int, ...] = (2, 5, 8, 11, 14, 17, 20)
+    # The longest chunk that pauses, and the longest beside decodes: a paused chunk holds
+    # about 0.2 MiB of GPU memory per token. 0: every chunk may.
+    max_tokens: int = 0
 
 
 _PREFILL_LAYER_SEGMENTS_KEYS = frozenset(
-    {"enabled", "min_tokens", "boundaries", "max_interleave_steps"}
+    {"enabled", "min_tokens", "max_tokens", "boundaries", "max_interleave_steps"}
 )
 
 
@@ -221,6 +224,18 @@ def get_prefill_layer_segments_config(
             raw["min_tokens"], "scheduler.prefill_layer_segments.min_tokens"
         )
     )
+    max_tokens = (
+        defaults.max_tokens
+        if raw.get("max_tokens") is None
+        else _require_strict_positive_int(
+            raw["max_tokens"], "scheduler.prefill_layer_segments.max_tokens"
+        )
+    )
+    if 0 < max_tokens < min_tokens:
+        raise ValueError(
+            "scheduler.prefill_layer_segments.max_tokens must not be below min_tokens "
+            f"({min_tokens}), got {max_tokens}"
+        )
     if raw.get("boundaries") is None:
         boundaries = defaults.boundaries
     else:
@@ -249,7 +264,9 @@ def get_prefill_layer_segments_config(
                 f"it, and a paused prefill does not keep them; got {raw_boundaries!r}"
             )
         boundaries = tuple(parsed)
-    return PrefillLayerSegmentsConfig(min_tokens=min_tokens, boundaries=boundaries)
+    return PrefillLayerSegmentsConfig(
+        min_tokens=min_tokens, boundaries=boundaries, max_tokens=max_tokens
+    )
 
 
 @dataclass(frozen=True, slots=True)

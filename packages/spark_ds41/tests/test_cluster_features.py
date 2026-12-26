@@ -186,3 +186,17 @@ def test_a_prefill_never_pauses_past_the_layer_that_picks_candidates() -> None:
     assert parse(config([2, 24], candidate_source_layer_id=24)).boundaries == (2, 24)
     with pytest.raises(ValueError, match="past layer 12"):
         parse(config([2, 14], candidate_source_layer_id=12))
+
+
+def test_the_longest_chunk_that_pauses_is_not_below_the_shortest() -> None:
+    def parse(**segments):
+        return cluster_features.get_prefill_layer_segments_config(
+            NS(additional_config={"scheduler": {"prefill_layer_segments": segments}})
+        )
+
+    assert parse(min_tokens=4096).max_tokens == 0
+    assert parse(max_tokens=16384).max_tokens == 16384
+    with pytest.raises(ValueError, match="not be below min_tokens"):
+        parse(min_tokens=4096, max_tokens=4095)
+    with pytest.raises(ValueError, match="positive integer"):
+        parse(max_tokens=0)
