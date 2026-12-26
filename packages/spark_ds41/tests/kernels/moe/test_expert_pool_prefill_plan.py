@@ -123,6 +123,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(tmp_path: Path):
         gumbel = rng.gumbel(size=(n, EXPERTS)) + np.log(likely[lid])
         return torch.from_numpy(np.argsort(-gumbel, axis=1)[:, :topk].astype(np.int32)).cuda()
 
+    before = [routes(lid, rows) for lid in range(layers)]
     chunks = [[routes(lid, rows) for lid in range(layers)] for _ in range(6)]
     decode = [routes(lid, 1) for lid in range(layers)]
     x = linear.cast_mxfp8(torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda"))
@@ -148,12 +149,22 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(tmp_path: Path):
                 torch.cuda.synchronize()
                 assert torch.equal(got, want), (on, lid, n)
 
+            for lid in range(layers):
+                step(lid, before[lid])
+            for slot in np.flatnonzero(pool.slot_owner_layer >= 0):  # and used in decode
+                owner = views[int(pool.slot_owner_layer[slot])]
+                owner.expert_scores[int(pool.slot_owner_expert[slot])] = 2.0
+                pool.slot_score[slot] = 2.0
+                pool.slot_last_call[slot] = 1
+            pool.call_counter = 100
+            reads = -sum(v.misses for v in views)
+
             for left, chunk in reversed(list(enumerate(reversed(chunks[:-1])))):
                 pool.plan_prefill("a", planned, left, alone=True)
                 assert (pool.prefill_layers == planned) == on
                 for lid in range(planned):
                     step(lid, chunk[lid])
-            reads = sum(v.misses for v in views) + pool.ahead_reads
+            reads += sum(v.misses for v in views) + pool.ahead_reads
             ahead = pool.ahead_reads
             if on:
                 assert int((pool.slot_owner_layer < planned).sum()) == slots
