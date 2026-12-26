@@ -13,10 +13,14 @@
  *      - w2_tiles  (multiple of 8 KiB = 2 x 4 KiB pages)
  *      - w2_meta   (codes2 + optional tail2 + base2, padded to 4 KiB)
  *
- * Dynamic slot regions of w13_tiles and w2_tiles (allocated via cudaHostAlloc /
- * pin_memory and mapped zero-copy into the GPU address space) are registered
- * with io_uring_register_buffers as per-slot fixed buffers alongside a 4 KiB-
- * aligned metadata staging buffer. On a slot miss (or cross-layer router
+ * The slots are in GPU memory (cudaMalloc): the GPU's L2 caches it, and it reads
+ * faster than pinned memory, but the drive cannot write to it. Every read therefore
+ * lands in a small pinned staging ring registered with io_uring_register_buffers,
+ * one piece (at most 1 MiB) or one role's metadata at a time, and is copied to its
+ * slot on a stream of its own as soon as it completes. A piece of staging is reused
+ * once its copy has finished. The calls that report a slot as readable (wait_role,
+ * wait_slot_ready, drain_ready_cqes, pump_dspark_window) make the caller's stream
+ * wait for the copies on the GPU, so the CPU never does. On a slot miss (or cross-layer router
  * lookahead prefetch), submit_pool_reads() queues all w13 SQEs ahead of all w2 SQEs
  * in one io_uring_submit() call. wait_role(ROLE_W13) reaps until all w13 reads
  * finish so the GPU can launch gate_up_proj and SwiGLU immediately while the
@@ -41,7 +45,7 @@
 #include <unistd.h>
 
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 6
+#define ABI_VERSION 7
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
@@ -58,7 +62,56 @@
 #define KNEE_BYTES (24ull * 1024ull * 1024ull)
 #define PRED_CAP_BYTES (16ull * 1024ull * 1024ull)
 #define LOW_BG_CAP_BYTES (4ull * 1024ull * 1024ull)
-#define MAX_TAG_NBYTES 0xFFF000ull /* 16,773,120 (< 2^24, 4 KiB aligned) */
+#define COPY_MARKS 64u
+
+/* The CUDA runtime, found with dlsym so liburing stays the only link dependency. */
+typedef int (*cuda_memcpy_async_fn)(void *, const void *, size_t, int, void *);
+typedef int (*cuda_event_create_flags_fn)(void **, unsigned int);
+typedef int (*cuda_event_record_fn)(void *, void *);
+typedef int (*cuda_event_query_fn)(void *);
+typedef int (*cuda_event_sync_fn)(void *);
+typedef int (*cuda_event_destroy_fn)(void *);
+typedef int (*cuda_stream_sync_fn)(void *);
+typedef int (*cuda_stream_wait_event_fn)(void *, void *, unsigned int);
+typedef int (*cuda_stream_is_capturing_fn)(void *, int *);
+
+typedef struct {
+    cuda_memcpy_async_fn memcpy_async;
+    cuda_event_create_flags_fn ev_create;
+    cuda_event_record_fn ev_record;
+    cuda_event_query_fn ev_query;
+    cuda_event_sync_fn ev_sync;
+    cuda_event_destroy_fn ev_destroy;
+    cuda_stream_sync_fn stream_sync;
+    cuda_stream_wait_event_fn stream_wait_event;
+    cuda_stream_is_capturing_fn stream_is_capturing;
+} cuda_api_t;
+
+#define CUDA_EVENT_DISABLE_TIMING 2u
+#define CUDA_HOST_TO_DEVICE 1
+#define CUDA_ERROR_NOT_READY 600
+
+static bool load_cuda_api(cuda_api_t *c) {
+    void *dl = dlopen("libcudart.so", RTLD_LAZY | RTLD_NOLOAD);
+    if (dl == NULL) dl = dlopen("libcudart.so.13", RTLD_LAZY | RTLD_NOLOAD);
+    if (dl == NULL) dl = dlopen("libcudart.so.12", RTLD_LAZY | RTLD_NOLOAD);
+    if (dl == NULL) dl = dlopen(NULL, RTLD_LAZY);
+    if (dl == NULL) return false;
+    c->memcpy_async = (cuda_memcpy_async_fn)(uintptr_t)dlsym(dl, "cudaMemcpyAsync");
+    c->ev_create = (cuda_event_create_flags_fn)(uintptr_t)dlsym(dl, "cudaEventCreateWithFlags");
+    c->ev_record = (cuda_event_record_fn)(uintptr_t)dlsym(dl, "cudaEventRecord");
+    c->ev_query = (cuda_event_query_fn)(uintptr_t)dlsym(dl, "cudaEventQuery");
+    c->ev_sync = (cuda_event_sync_fn)(uintptr_t)dlsym(dl, "cudaEventSynchronize");
+    c->ev_destroy = (cuda_event_destroy_fn)(uintptr_t)dlsym(dl, "cudaEventDestroy");
+    c->stream_sync = (cuda_stream_sync_fn)(uintptr_t)dlsym(dl, "cudaStreamSynchronize");
+    c->stream_wait_event = (cuda_stream_wait_event_fn)(uintptr_t)dlsym(dl, "cudaStreamWaitEvent");
+    c->stream_is_capturing =
+        (cuda_stream_is_capturing_fn)(uintptr_t)dlsym(dl, "cudaStreamIsCapturing");
+    return c->memcpy_async != NULL && c->ev_create != NULL && c->ev_record != NULL &&
+           c->ev_query != NULL && c->ev_sync != NULL && c->ev_destroy != NULL &&
+           c->stream_sync != NULL && c->stream_wait_event != NULL &&
+           c->stream_is_capturing != NULL;
+}
 
 enum {
     BG_TIER_PRED = 0u,
@@ -142,6 +195,35 @@ typedef struct {
 
     char *meta_staging;
 
+    /* Staging for the tiles: tile_pieces pieces of PIECE_BYTES. tile_dst says where in a
+     * slot the piece being read or copied belongs. */
+    char *tile_staging;
+    unsigned tile_pieces;
+    char **tile_dst;
+    uint32_t *tile_free;
+    unsigned tile_free_top;
+
+    /* Copies from staging to the slots, all on copy_stream and so in the order they were
+     * issued. copy_fifo holds the staging each copy reads until an event recorded after it
+     * (a mark) completes. With no copy_stream the slots are host memory and a copy is a
+     * memcpy: the reader's own tests run without a GPU. */
+    cuda_api_t cuda;
+    void *copy_stream;
+    uint32_t *copy_fifo;
+    unsigned copy_fifo_cap;
+    uint64_t copy_issued;
+    uint64_t copy_marked;
+    uint64_t copy_retired;
+    struct {
+        void *event;
+        uint64_t upto;
+    } marks[COPY_MARKS];
+    unsigned mark_head;
+    unsigned mark_count;
+    /* The last copy that fenced_stream already waits for. */
+    void *fenced_stream;
+    uint64_t fenced_upto;
+
     unsigned pending_w13;
     unsigned pending_w2;
     unsigned pending_bg;
@@ -153,10 +235,6 @@ typedef struct {
     size_t pool_header_bytes[MAX_POOL_FILES];
     unsigned pool_num_experts[MAX_POOL_FILES];
     unsigned pool_file_count;
-    unsigned w13_spc;
-    unsigned w13_chunks;
-    unsigned w2_spc;
-    unsigned w2_chunks;
     unsigned meta_spc;
     unsigned meta_chunks;
     unsigned meta_staging_slots;
@@ -206,6 +284,7 @@ typedef struct {
     uint64_t bg_aborted_partial;
     uint64_t lba_ordered_submissions;
     uint64_t contiguous_slot_pairs;
+    uint64_t copy_wait_ns;
     int64_t *evict_lc_scratch;
     uint8_t *evict_prot_scratch;
 } expert_slot_reader_t;
@@ -237,27 +316,172 @@ static uint64_t monotonic_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
-static void scatter_w13_meta(expert_slot_reader_t *r, unsigned d, unsigned stage_slot) {
-    const char *src = r->meta_staging + (size_t)stage_slot * r->meta_slot_stride;
-    memcpy(r->w13_codes_base + (size_t)d * r->w13_codes_slot_bytes, src, r->w13_codes_slot_bytes);
-    src += r->w13_codes_slot_bytes;
-    if (r->w13_tails_base != NULL && r->w13_tails_slot_bytes > 0) {
-        memcpy(r->w13_tails_base + (size_t)d * r->w13_tails_slot_bytes, src, r->w13_tails_slot_bytes);
-        src += r->w13_tails_slot_bytes;
+/* What a copy_fifo entry frees: a tile piece or a role's metadata slot. */
+enum { STAGE_TILE = 0u, STAGE_W13_META = 1u, STAGE_W2_META = 2u };
+
+static void free_staging(expert_slot_reader_t *r, unsigned what, unsigned index) {
+    if (what == STAGE_TILE) {
+        r->tile_free[r->tile_free_top++] = index;
+    } else if (what == STAGE_W13_META) {
+        r->w13_meta_free[r->w13_meta_free_top++] = index;
+    } else {
+        r->w2_meta_free[r->w2_meta_free_top++] = index;
     }
-    memcpy(r->w13_base_base + (size_t)d * r->w13_base_slot_bytes, src, r->w13_base_slot_bytes);
 }
 
-static void scatter_w2_meta(expert_slot_reader_t *r, unsigned d, unsigned stage_slot) {
+/* Free the staging of finished copies. With wait, first wait for the oldest mark. */
+static int retire_copies(expert_slot_reader_t *r, bool wait) {
+    while (r->mark_count > 0u) {
+        void *event = r->marks[r->mark_head].event;
+        int ret;
+        if (wait) {
+            uint64_t t0 = monotonic_ns();
+            ret = r->cuda.ev_sync(event);
+            r->copy_wait_ns += monotonic_ns() - t0;
+            wait = false;
+        } else {
+            ret = r->cuda.ev_query(event);
+            if (ret == CUDA_ERROR_NOT_READY) return 0;
+        }
+        if (ret != 0) return -1;
+        uint64_t upto = r->marks[r->mark_head].upto;
+        for (; r->copy_retired < upto; r->copy_retired++) {
+            uint32_t entry = r->copy_fifo[r->copy_retired % r->copy_fifo_cap];
+            free_staging(r, entry >> 24, entry & 0xFFFFFFu);
+        }
+        r->mark_head = (r->mark_head + 1u) % COPY_MARKS;
+        r->mark_count--;
+    }
+    return 0;
+}
+
+/* Record an event after the copies issued since the last mark. */
+static int mark_copies(expert_slot_reader_t *r) {
+    if (r->copy_marked == r->copy_issued) return 0;
+    if (r->mark_count == COPY_MARKS && retire_copies(r, true) < 0) return -1;
+    unsigned m = (r->mark_head + r->mark_count) % COPY_MARKS;
+    if (r->cuda.ev_record(r->marks[m].event, r->copy_stream) != 0) return -1;
+    r->marks[m].upto = r->copy_issued;
+    r->mark_count++;
+    r->copy_marked = r->copy_issued;
+    return 0;
+}
+
+/* Whether *free_top reaches need, counting staging whose copies have finished. With wait,
+ * wait for copies still running; staging a read is still filling needs a completion. */
+static bool staging_ready(
+    expert_slot_reader_t *r, const unsigned *free_top, unsigned need, bool wait
+) {
+    if (*free_top >= need) return true;
+    if (r->copy_stream == NULL || mark_copies(r) < 0 || retire_copies(r, false) < 0) return false;
+    while (wait && *free_top < need && r->mark_count > 0u) {
+        if (retire_copies(r, true) < 0) return false;
+    }
+    return *free_top >= need;
+}
+
+/* Wait on the CPU for every copy issued. */
+static int sync_copies(expert_slot_reader_t *r) {
+    if (r->copy_stream == NULL) return 0;
+    if (mark_copies(r) < 0) return -1;
+    while (r->mark_count > 0u) {
+        if (retire_copies(r, true) < 0) return -1;
+    }
+    return 0;
+}
+
+/* Make stream wait on the GPU for every copy issued. */
+static int order_after_copies(expert_slot_reader_t *r, void *stream, char *err_buf, size_t err_cap) {
+    if (r->copy_stream == NULL) return 0;
+    int capturing = 0;
+    if (mark_copies(r) < 0 || retire_copies(r, false) < 0) goto failed;
+    if (r->mark_count == 0u) return 0;
+    if (stream == r->fenced_stream && r->fenced_upto == r->copy_marked) return 0;
+    if (r->cuda.stream_is_capturing(stream, &capturing) != 0) goto failed;
+    if (capturing != 0) {
+        /* A graph must not hold this wait: it is for these copies only. */
+        if (sync_copies(r) < 0) goto failed;
+        return 0;
+    }
+    unsigned last = (r->mark_head + r->mark_count - 1u) % COPY_MARKS;
+    if (r->cuda.stream_wait_event(stream, r->marks[last].event, 0u) != 0) goto failed;
+    r->fenced_stream = stream;
+    r->fenced_upto = r->copy_marked;
+    return 0;
+failed:
+    snprintf(err_buf, err_cap, "ordering the GPU after expert copies failed");
+    return -1;
+}
+
+static int copy_to_slot(expert_slot_reader_t *r, char *dst, const char *src, size_t nbytes) {
+    if (nbytes == 0u) return 0;
+    if (r->copy_stream == NULL) {
+        memcpy(dst, src, nbytes);
+        return 0;
+    }
+    return r->cuda.memcpy_async(dst, src, nbytes, CUDA_HOST_TO_DEVICE, r->copy_stream) == 0 ? 0 : -1;
+}
+
+/* The staging is free again when the copies issued so far have finished. */
+static void free_staging_after_copy(expert_slot_reader_t *r, unsigned what, unsigned index) {
+    if (r->copy_stream == NULL) {
+        free_staging(r, what, index);
+        return;
+    }
+    r->copy_fifo[r->copy_issued % r->copy_fifo_cap] = (what << 24) | index;
+    r->copy_issued++;
+}
+
+static int copy_w13_meta(expert_slot_reader_t *r, unsigned d, unsigned stage_slot) {
+    const char *src = r->meta_staging + (size_t)stage_slot * r->meta_slot_stride;
+    size_t tails = (r->w13_tails_base != NULL) ? r->w13_tails_slot_bytes : 0u;
+    size_t codes = r->w13_codes_slot_bytes;
+    size_t base = r->w13_base_slot_bytes;
+    if (copy_to_slot(r, r->w13_codes_base + (size_t)d * codes, src, codes) < 0 ||
+        copy_to_slot(r, r->w13_tails_base + (size_t)d * tails, src + codes, tails) < 0) {
+        return -1;
+    }
+    return copy_to_slot(r, r->w13_base_base + (size_t)d * base, src + codes + tails, base);
+}
+
+static int copy_w2_meta(expert_slot_reader_t *r, unsigned d, unsigned stage_slot) {
     const char *src =
         r->meta_staging + (size_t)stage_slot * r->meta_slot_stride + r->w13_meta_aligned_bytes;
-    memcpy(r->w2_codes_base + (size_t)d * r->w2_codes_slot_bytes, src, r->w2_codes_slot_bytes);
-    src += r->w2_codes_slot_bytes;
-    if (r->w2_tails_base != NULL && r->w2_tails_slot_bytes > 0) {
-        memcpy(r->w2_tails_base + (size_t)d * r->w2_tails_slot_bytes, src, r->w2_tails_slot_bytes);
-        src += r->w2_tails_slot_bytes;
+    size_t tails = (r->w2_tails_base != NULL) ? r->w2_tails_slot_bytes : 0u;
+    size_t codes = r->w2_codes_slot_bytes;
+    size_t base = r->w2_base_slot_bytes;
+    if (copy_to_slot(r, r->w2_codes_base + (size_t)d * codes, src, codes) < 0 ||
+        copy_to_slot(r, r->w2_tails_base + (size_t)d * tails, src + codes, tails) < 0) {
+        return -1;
     }
-    memcpy(r->w2_base_base + (size_t)d * r->w2_base_slot_bytes, src, r->w2_base_slot_bytes);
+    return copy_to_slot(r, r->w2_base_base + (size_t)d * base, src + codes + tails, base);
+}
+
+/* Copy what a completed read left in staging to slot d, unless the read was cancelled. */
+static int land_read(
+    expert_slot_reader_t *r, unsigned what, unsigned index, unsigned d, size_t nbytes, bool wanted
+) {
+    int ret = 0;
+    if (wanted) {
+        if (what == STAGE_TILE) {
+            ret = copy_to_slot(
+                r, r->tile_dst[index], r->tile_staging + (size_t)index * PIECE_BYTES, nbytes
+            );
+        } else {
+            ret = (what == STAGE_W13_META) ? copy_w13_meta(r, d, index) : copy_w2_meta(r, d, index);
+        }
+        free_staging_after_copy(r, what, index);
+    } else {
+        free_staging(r, what, index);
+    }
+    return ret;
+}
+
+/* Take a staging piece for part of a slot; the caller has checked that one is free. */
+static char *take_tile_piece(expert_slot_reader_t *r, char *dst, unsigned *piece) {
+    *piece = r->tile_free[--r->tile_free_top];
+    r->tile_dst[*piece] = dst;
+    return r->tile_staging + (size_t)*piece * PIECE_BYTES;
 }
 
 static inline uint64_t make_sqe_tag(unsigned d, unsigned kind, unsigned mslot, size_t nbytes) {
@@ -331,6 +555,10 @@ static int consume_cqe(
     unsigned mslot = (unsigned)((tag >> 24) & 0xFFFFu);
     size_t expected = (size_t)(tag >> 40);
     bool is_bg = (kind >= KIND_BG_W13_TILES && kind <= KIND_BG_W2_META);
+    unsigned what =
+        (kind == KIND_W13_META || kind == KIND_BG_W13_META) ? STAGE_W13_META
+        : (kind == KIND_W2_META || kind == KIND_BG_W2_META) ? STAGE_W2_META
+                                                            : STAGE_TILE;
 
     if (r->inflight_bytes >= expected) {
         r->inflight_bytes -= expected;
@@ -354,13 +582,7 @@ static int consume_cqe(
             d,
             strerror(-res)
         );
-        if ((kind == KIND_W13_META || kind == KIND_BG_W13_META) &&
-            r->w13_meta_free != NULL && r->w13_meta_free_top < r->meta_staging_slots) {
-            r->w13_meta_free[r->w13_meta_free_top++] = mslot;
-        } else if ((kind == KIND_W2_META || kind == KIND_BG_W2_META) &&
-                   r->w2_meta_free != NULL && r->w2_meta_free_top < r->meta_staging_slots) {
-            r->w2_meta_free[r->w2_meta_free_top++] = mslot;
-        }
+        free_staging(r, what, mslot);
         if (kind == KIND_W13_TILES || kind == KIND_W13_META) {
             if (r->pending_w13 > 0) r->pending_w13--;
         } else if (kind == KIND_W2_TILES || kind == KIND_W2_META) {
@@ -388,49 +610,22 @@ static int consume_cqe(
         return -1;
     }
 
-    if (kind == KIND_W13_TILES) {
-        if (r->pending_w13 > 0) r->pending_w13--;
-        r->w13_bytes_read += (uint64_t)res;
-    } else if (kind == KIND_W13_META) {
-        scatter_w13_meta(r, d, mslot);
-        if (r->w13_meta_free != NULL) {
-            r->w13_meta_free[r->w13_meta_free_top++] = mslot;
-        }
-        if (r->pending_w13 > 0) r->pending_w13--;
-        r->w13_bytes_read += (uint64_t)res;
-    } else if (kind == KIND_W2_TILES) {
-        if (r->pending_w2 > 0) r->pending_w2--;
-        r->w2_bytes_read += (uint64_t)res;
-    } else if (kind == KIND_W2_META) {
-        scatter_w2_meta(r, d, mslot);
-        if (r->w2_meta_free != NULL) {
-            r->w2_meta_free[r->w2_meta_free_top++] = mslot;
-        }
-        if (r->pending_w2 > 0) r->pending_w2--;
-        r->w2_bytes_read += (uint64_t)res;
-    } else if (kind == KIND_BG_W13_TILES) {
-        is_bg = true;
-    } else if (kind == KIND_BG_W13_META) {
-        if (r->slot_aborted == NULL || d >= r->dynamic_slots || r->slot_aborted[d] == 0u) {
-            scatter_w13_meta(r, d, mslot);
-        }
-        if (r->w13_meta_free != NULL) {
-            r->w13_meta_free[r->w13_meta_free_top++] = mslot;
-        }
-        is_bg = true;
-    } else if (kind == KIND_BG_W2_TILES) {
-        is_bg = true;
-    } else if (kind == KIND_BG_W2_META) {
-        if (r->slot_aborted == NULL || d >= r->dynamic_slots || r->slot_aborted[d] == 0u) {
-            scatter_w2_meta(r, d, mslot);
-        }
-        if (r->w2_meta_free != NULL) {
-            r->w2_meta_free[r->w2_meta_free_top++] = mslot;
-        }
-        is_bg = true;
-    } else {
+    if (kind < KIND_W13_TILES || kind > KIND_BG_W2_META) {
         snprintf(err_buf, err_cap, "unknown io_uring tag kind=%u", kind);
         return -1;
+    }
+    bool wanted =
+        !is_bg || r->slot_aborted == NULL || d >= r->dynamic_slots || r->slot_aborted[d] == 0u;
+    if (land_read(r, what, mslot, d, (size_t)res, wanted) < 0) {
+        snprintf(err_buf, err_cap, "copying an expert to its slot failed (kind=%u, slot=%u)", kind, d);
+        return -1;
+    }
+    if (kind == KIND_W13_TILES || kind == KIND_W13_META) {
+        if (r->pending_w13 > 0) r->pending_w13--;
+        r->w13_bytes_read += (uint64_t)res;
+    } else if (kind == KIND_W2_TILES || kind == KIND_W2_META) {
+        if (r->pending_w2 > 0) r->pending_w2--;
+        r->w2_bytes_read += (uint64_t)res;
     }
 
     if (is_bg) {
@@ -680,13 +875,14 @@ static int pump_bg_queue(
             const bg_req_t *q = &r->bg_queue[i];
             if (!q->active) continue;
             if (behind_w2 && q->tier != BG_TIER_PRED) continue;
-            /* Check if next piece requires a meta staging slot currently unavailable. */
-            if (q->w13_off >= r->w13_tiles_slot_bytes && !q->w13_meta_sent) {
-                if (r->w13_meta_free_top == 0u) continue;
-            } else if (q->w13_off >= r->w13_tiles_slot_bytes && q->w13_meta_sent &&
-                       q->w2_off >= r->w2_tiles_slot_bytes && !q->w2_meta_sent) {
-                if (r->w2_meta_free_top == 0u) continue;
-            }
+            /* Skip a request whose next piece has no staging. With no read in flight only
+             * running copies can hold it, so wait for them: nothing else would free it. */
+            const unsigned *staging =
+                (q->w13_off < r->w13_tiles_slot_bytes) ? &r->tile_free_top
+                : !q->w13_meta_sent                    ? &r->w13_meta_free_top
+                : (q->w2_off < r->w2_tiles_slot_bytes) ? &r->tile_free_top
+                                                       : &r->w2_meta_free_top;
+            if (!staging_ready(r, staging, 1u, force_for_wait || r->kernel_inflight == 0u)) continue;
             if (best_idx < 0 || bg_req_better(q, &r->bg_queue[best_idx])) {
                 best_idx = (int)i;
             }
@@ -726,16 +922,19 @@ static int pump_bg_queue(
         if (best->w13_off < r->w13_tiles_slot_bytes) {
             size_t chunk = r->w13_tiles_slot_bytes - best->w13_off;
             if (chunk > step) chunk = step;
-            unsigned w13_bidx = d / r->w13_spc;
+            unsigned piece;
+            char *stage = take_tile_piece(
+                r, r->w13_tiles_base + (size_t)d * r->w13_tiles_slot_bytes + best->w13_off, &piece
+            );
             prep_pool_sqe(
                 r,
                 sqe,
                 f,
-                r->w13_tiles_base + (size_t)d * r->w13_tiles_slot_bytes + best->w13_off,
+                stage,
                 chunk,
                 base_off + (off_t)best->w13_off,
-                w13_bidx,
-                make_sqe_tag(d, KIND_BG_W13_TILES, 0u, chunk)
+                0u,
+                make_sqe_tag(d, KIND_BG_W13_TILES, piece, chunk)
             );
             best->w13_off += chunk;
             r->pending_bg++;
@@ -743,7 +942,7 @@ static int pump_bg_queue(
             sqes_queued++;
         } else if (!best->w13_meta_sent) {
             unsigned mslot = r->w13_meta_free[--r->w13_meta_free_top];
-            unsigned meta_bidx = r->w13_chunks + r->w2_chunks + (mslot / r->meta_spc);
+            unsigned meta_bidx = 1u + (mslot / r->meta_spc);
             prep_pool_sqe(
                 r,
                 sqe,
@@ -761,17 +960,20 @@ static int pump_bg_queue(
         } else if (best->w2_off < r->w2_tiles_slot_bytes) {
             size_t chunk = r->w2_tiles_slot_bytes - best->w2_off;
             if (chunk > step) chunk = step;
-            unsigned w2_bidx = r->w13_chunks + (d / r->w2_spc);
+            unsigned piece;
+            char *stage = take_tile_piece(
+                r, r->w2_tiles_base + (size_t)d * r->w2_tiles_slot_bytes + best->w2_off, &piece
+            );
             off_t w2_off = base_off + (off_t)r->w13_role_bytes + (off_t)best->w2_off;
             prep_pool_sqe(
                 r,
                 sqe,
                 f,
-                r->w2_tiles_base + (size_t)d * r->w2_tiles_slot_bytes + best->w2_off,
+                stage,
                 chunk,
                 w2_off,
-                w2_bidx,
-                make_sqe_tag(d, KIND_BG_W2_TILES, 0u, chunk)
+                0u,
+                make_sqe_tag(d, KIND_BG_W2_TILES, piece, chunk)
             );
             best->w2_off += chunk;
             r->pending_bg++;
@@ -779,7 +981,7 @@ static int pump_bg_queue(
             sqes_queued++;
         } else {
             unsigned mslot = r->w2_meta_free[--r->w2_meta_free_top];
-            unsigned meta_bidx = r->w13_chunks + r->w2_chunks + (mslot / r->meta_spc);
+            unsigned meta_bidx = 1u + (mslot / r->meta_spc);
             off_t w2_meta_off =
                 base_off + (off_t)r->w13_role_bytes + (off_t)r->w2_tiles_slot_bytes;
             prep_pool_sqe(
@@ -869,6 +1071,23 @@ static void reader_close(expert_slot_reader_t *r) {
         io_uring_queue_exit(&r->ring);
         r->ring_ready = false;
     }
+    if (r->copy_stream != NULL) {
+        /* The copies read staging and write slots: finish them before either goes. */
+        (void)r->cuda.stream_sync(r->copy_stream);
+        for (unsigned i = 0; i < COPY_MARKS; i++) {
+            if (r->marks[i].event != NULL) (void)r->cuda.ev_destroy(r->marks[i].event);
+            r->marks[i].event = NULL;
+        }
+        r->mark_count = 0;
+        r->copy_stream = NULL;
+    }
+    free(r->copy_fifo);
+    r->copy_fifo = NULL;
+    free(r->tile_free);
+    r->tile_free = NULL;
+    r->tile_free_top = 0;
+    free(r->tile_dst);
+    r->tile_dst = NULL;
     for (unsigned i = 0; i < r->pool_file_count; i++) {
         if (r->pool_fds[i] >= 0) {
             close(r->pool_fds[i]);
@@ -943,8 +1162,9 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
     int role = ROLE_ALL;
+    unsigned long long stream_ptr = 0;
 
-    if (!PyArg_ParseTuple(args, "Oi", &capsule, &role)) {
+    if (!PyArg_ParseTuple(args, "OiK", &capsule, &role, &stream_ptr)) {
         return NULL;
     }
     expert_slot_reader_t *r = get_reader(capsule);
@@ -1065,12 +1285,36 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
             }
         }
     }
+    if (err == 0) {
+        err = order_after_copies(r, (void *)(uintptr_t)stream_ptr, err_buf, sizeof(err_buf));
+    }
     sync_expert_demand_flag(r);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     Py_END_ALLOW_THREADS
 
     if (err < 0) {
         PyErr_SetString(PyExc_RuntimeError, err_buf);
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *py_sync_copies(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    if (!PyArg_ParseTuple(args, "O", &capsule)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+    int err = 0;
+    Py_BEGIN_ALLOW_THREADS
+    err = sync_copies(r);
+    Py_END_ALLOW_THREADS
+    if (err < 0) {
+        PyErr_SetString(PyExc_RuntimeError, "waiting for expert copies failed");
         return NULL;
     }
     Py_RETURN_NONE;
@@ -1087,7 +1331,7 @@ static PyObject *py_stats(PyObject *self, PyObject *args) {
         return NULL;
     }
     return Py_BuildValue(
-        "{s:O,s:O,s:O,s:I,s:I,s:I,s:I,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K}",
+        "{s:O,s:O,s:O,s:I,s:I,s:I,s:I,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K}",
         "o_direct", r->o_direct ? Py_True : Py_False,
         "buffers_registered", r->buffers_registered ? Py_True : Py_False,
         "files_registered", r->files_registered ? Py_True : Py_False,
@@ -1114,7 +1358,9 @@ static PyObject *py_stats(PyObject *self, PyObject *args) {
         "bg_cancelled_unstarted", (unsigned long long)r->bg_cancelled_unstarted,
         "bg_aborted_partial", (unsigned long long)r->bg_aborted_partial,
         "lba_ordered_submissions", (unsigned long long)r->lba_ordered_submissions,
-        "contiguous_slot_pairs", (unsigned long long)r->contiguous_slot_pairs
+        "contiguous_slot_pairs", (unsigned long long)r->contiguous_slot_pairs,
+        "copies_issued", (unsigned long long)r->copy_issued,
+        "copy_wait_ns", (unsigned long long)r->copy_wait_ns
     );
 }
 
@@ -1145,10 +1391,13 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
     unsigned long long meta_staging_ptr = 0;
     unsigned long long slot_ready_ptr = 0;
     unsigned meta_staging_slots = 0;
+    unsigned long long tile_staging_ptr = 0;
+    unsigned tile_pieces = 0;
+    unsigned long long copy_stream_ptr = 0;
 
     if (!PyArg_ParseTuple(
             args,
-            "IKnKnKnKnnKnKnKnKnnKK|I",
+            "IKnKnKnKnnKnKnKnKnnKKIKIK",
             &total_slots,
             &w13_tiles_ptr,
             &w13_tiles_slot_bytes,
@@ -1170,8 +1419,15 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
             &w2_meta_aligned_bytes,
             &meta_staging_ptr,
             &slot_ready_ptr,
-            &meta_staging_slots
+            &meta_staging_slots,
+            &tile_staging_ptr,
+            &tile_pieces,
+            &copy_stream_ptr
         )) {
+        return NULL;
+    }
+    if (tile_staging_ptr == 0ull || tile_pieces == 0u || tile_pieces > 0xFFFFu) {
+        PyErr_SetString(PyExc_ValueError, "the reader needs 1 to 65535 pieces of tile staging");
         return NULL;
     }
 
@@ -1231,7 +1487,14 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
         r->evict_prot_scratch = (uint8_t *)calloc(total_slots, sizeof(uint8_t));
         r->w13_meta_free = (uint32_t *)malloc((size_t)r->meta_staging_slots * sizeof(uint32_t));
         r->w2_meta_free = (uint32_t *)malloc((size_t)r->meta_staging_slots * sizeof(uint32_t));
-        if (r->slot_bg_w13_inf == NULL || r->slot_bg_w2_inf == NULL ||
+        r->tile_staging = (char *)(uintptr_t)tile_staging_ptr;
+        r->tile_pieces = tile_pieces;
+        r->tile_free = (uint32_t *)malloc((size_t)tile_pieces * sizeof(uint32_t));
+        r->tile_dst = (char **)calloc(tile_pieces, sizeof(char *));
+        r->copy_fifo_cap = tile_pieces + 2u * r->meta_staging_slots;
+        r->copy_fifo = (uint32_t *)malloc((size_t)r->copy_fifo_cap * sizeof(uint32_t));
+        if (r->tile_free == NULL || r->tile_dst == NULL || r->copy_fifo == NULL ||
+            r->slot_bg_w13_inf == NULL || r->slot_bg_w2_inf == NULL ||
             r->slot_promoted == NULL || r->slot_aborted == NULL ||
             r->slot_bg_qidx == NULL || r->aborted_done == NULL ||
             r->evict_lc_scratch == NULL || r->evict_prot_scratch == NULL ||
@@ -1250,6 +1513,28 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
         }
         r->w13_meta_free_top = r->meta_staging_slots;
         r->w2_meta_free_top = r->meta_staging_slots;
+        for (unsigned i = 0; i < tile_pieces; i++) {
+            r->tile_free[i] = tile_pieces - 1u - i;
+        }
+        r->tile_free_top = tile_pieces;
+    }
+    if (copy_stream_ptr != 0ull) {
+        bool ok = load_cuda_api(&r->cuda);
+        for (unsigned i = 0; ok && i < COPY_MARKS; i++) {
+            ok = r->cuda.ev_create(&r->marks[i].event, CUDA_EVENT_DISABLE_TIMING) == 0;
+        }
+        if (ok) {
+            r->copy_stream = (void *)(uintptr_t)copy_stream_ptr;
+        } else {
+            for (unsigned i = 0; i < COPY_MARKS; i++) {
+                if (r->marks[i].event != NULL) (void)r->cuda.ev_destroy(r->marks[i].event);
+                r->marks[i].event = NULL;
+            }
+            reader_close(r);
+            free(r);
+            PyErr_SetString(PyExc_RuntimeError, "the expert slot reader could not set up CUDA copies");
+            return NULL;
+        }
     }
 
     int ret = init_reader_ring(&r->ring, RING_DEPTH);
@@ -1266,17 +1551,11 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
     }
 
     if (total_slots > 0) {
-        size_t w13_spc_sz = POOL_CHUNK_TARGET / (r->w13_tiles_slot_bytes ? r->w13_tiles_slot_bytes : 1u);
-        size_t w2_spc_sz = POOL_CHUNK_TARGET / (r->w2_tiles_slot_bytes ? r->w2_tiles_slot_bytes : 1u);
         size_t meta_spc_sz = POOL_CHUNK_TARGET / (r->meta_slot_stride ? r->meta_slot_stride : 1u);
-        r->w13_spc = (unsigned)(w13_spc_sz > 0 ? w13_spc_sz : 1u);
-        r->w2_spc = (unsigned)(w2_spc_sz > 0 ? w2_spc_sz : 1u);
         r->meta_spc = (unsigned)(meta_spc_sz > 0 ? meta_spc_sz : 1u);
-        r->w13_chunks = (total_slots + r->w13_spc - 1u) / r->w13_spc;
-        r->w2_chunks = (total_slots + r->w2_spc - 1u) / r->w2_spc;
         r->meta_chunks = (r->meta_staging_slots + r->meta_spc - 1u) / r->meta_spc;
 
-        unsigned iov_count = r->w13_chunks + r->w2_chunks + r->meta_chunks;
+        unsigned iov_count = 1u + r->meta_chunks;
         if (iov_count <= 1024u) {
             r->iovecs = (struct iovec *)calloc(iov_count, sizeof(struct iovec));
             if (r->iovecs == NULL) {
@@ -1285,23 +1564,9 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
                 return PyErr_NoMemory();
             }
             r->iovec_count = iov_count;
-            unsigned idx = 0;
-            for (unsigned c = 0; c < r->w13_chunks; c++) {
-                unsigned s0 = c * r->w13_spc;
-                unsigned cnt = total_slots - s0;
-                if (cnt > r->w13_spc) cnt = r->w13_spc;
-                r->iovecs[idx].iov_base = r->w13_tiles_base + (size_t)s0 * r->w13_tiles_slot_bytes;
-                r->iovecs[idx].iov_len = (size_t)cnt * r->w13_tiles_slot_bytes;
-                idx++;
-            }
-            for (unsigned c = 0; c < r->w2_chunks; c++) {
-                unsigned s0 = c * r->w2_spc;
-                unsigned cnt = total_slots - s0;
-                if (cnt > r->w2_spc) cnt = r->w2_spc;
-                r->iovecs[idx].iov_base = r->w2_tiles_base + (size_t)s0 * r->w2_tiles_slot_bytes;
-                r->iovecs[idx].iov_len = (size_t)cnt * r->w2_tiles_slot_bytes;
-                idx++;
-            }
+            r->iovecs[0].iov_base = r->tile_staging;
+            r->iovecs[0].iov_len = (size_t)r->tile_pieces * PIECE_BYTES;
+            unsigned idx = 1;
             for (unsigned c = 0; c < r->meta_chunks; c++) {
                 unsigned s0 = c * r->meta_spc;
                 unsigned cnt = r->meta_staging_slots - s0;
@@ -1338,9 +1603,9 @@ static PyObject *py_set_queue_limits(PyObject *self, PyObject *args) {
     if (r == NULL) {
         return NULL;
     }
-    if (piece <= 0 || piece % 4096 != 0 || (unsigned long long)piece > MAX_TAG_NBYTES ||
+    if (piece <= 0 || piece % 4096 != 0 || (unsigned long long)piece > PIECE_BYTES ||
         pred_cap <= 0 || low_bg_cap <= 0) {
-        PyErr_SetString(PyExc_ValueError, "a piece is a multiple of 4096 bytes, and every limit is positive");
+        PyErr_SetString(PyExc_ValueError, "a piece is a multiple of 4096 bytes up to 1 MiB, and every limit is positive");
         return NULL;
     }
     r->piece_bytes = (size_t)piece;
@@ -1471,12 +1736,12 @@ static int submit_pool_w13_range(
 ) {
     size_t step_sz = r->piece_bytes;
     off_t base_off = (off_t)(r->pool_header_bytes[f] + (size_t)e * r->expert_stride);
-    unsigned w13_bidx = d / r->w13_spc;
 
     for (size_t off = start_off; off < r->w13_tiles_slot_bytes; ) {
         size_t chunk = r->w13_tiles_slot_bytes - off;
         if (chunk > step_sz) chunk = step_sz;
-        while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH) {
+        while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
+               !staging_ready(r, &r->tile_free_top, 1u, true)) {
             if (*sqes_added > 0u) {
                 int sret_bp = submit_queued(r);
                 if (sret_bp < 0) {
@@ -1499,15 +1764,19 @@ static int submit_pool_w13_range(
             r->submissions++;
             *sqes_added = 0;
         }
+        unsigned piece;
+        char *stage = take_tile_piece(
+            r, r->w13_tiles_base + (size_t)d * r->w13_tiles_slot_bytes + off, &piece
+        );
         prep_pool_sqe(
             r,
             sqe,
             f,
-            r->w13_tiles_base + (size_t)d * r->w13_tiles_slot_bytes + off,
+            stage,
             chunk,
             base_off + (off_t)off,
-            w13_bidx,
-            make_sqe_tag(d, KIND_W13_TILES, 0u, chunk)
+            0u,
+            make_sqe_tag(d, KIND_W13_TILES, piece, chunk)
         );
         r->pending_w13++;
         (*sqes_added)++;
@@ -1516,7 +1785,7 @@ static int submit_pool_w13_range(
 
     if (need_meta) {
         while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
-               r->w13_meta_free_top == 0u) {
+               !staging_ready(r, &r->w13_meta_free_top, 1u, true)) {
             if (*sqes_added > 0u) {
                 int sret_bp = submit_queued(r);
                 if (sret_bp < 0) {
@@ -1531,7 +1800,7 @@ static int submit_pool_w13_range(
             }
         }
         unsigned mslot = r->w13_meta_free[--r->w13_meta_free_top];
-        unsigned meta_bidx = r->w13_chunks + r->w2_chunks + (mslot / r->meta_spc);
+        unsigned meta_bidx = 1u + (mslot / r->meta_spc);
         struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
         if (sqe_meta == NULL) {
             sqe_meta = next_sqe(r, err_buf, err_cap);
@@ -1571,12 +1840,12 @@ static int submit_pool_w2_range(
     size_t step_sz = r->piece_bytes;
     off_t w2_base_off =
         (off_t)(r->pool_header_bytes[f] + (size_t)e * r->expert_stride + r->w13_role_bytes);
-    unsigned w2_bidx = r->w13_chunks + (d / r->w2_spc);
 
     for (size_t off = start_off; off < r->w2_tiles_slot_bytes; ) {
         size_t chunk = r->w2_tiles_slot_bytes - off;
         if (chunk > step_sz) chunk = step_sz;
-        while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH) {
+        while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
+               !staging_ready(r, &r->tile_free_top, 1u, true)) {
             if (*sqes_added > 0u) {
                 int sret_bp = submit_queued(r);
                 if (sret_bp < 0) {
@@ -1599,15 +1868,19 @@ static int submit_pool_w2_range(
             r->submissions++;
             *sqes_added = 0;
         }
+        unsigned piece;
+        char *stage = take_tile_piece(
+            r, r->w2_tiles_base + (size_t)d * r->w2_tiles_slot_bytes + off, &piece
+        );
         prep_pool_sqe(
             r,
             sqe,
             f,
-            r->w2_tiles_base + (size_t)d * r->w2_tiles_slot_bytes + off,
+            stage,
             chunk,
             w2_base_off + (off_t)off,
-            w2_bidx,
-            make_sqe_tag(d, KIND_W2_TILES, 0u, chunk)
+            0u,
+            make_sqe_tag(d, KIND_W2_TILES, piece, chunk)
         );
         r->pending_w2++;
         (*sqes_added)++;
@@ -1616,7 +1889,7 @@ static int submit_pool_w2_range(
 
     if (need_meta) {
         while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
-               r->w2_meta_free_top == 0u) {
+               !staging_ready(r, &r->w2_meta_free_top, 1u, true)) {
             if (*sqes_added > 0u) {
                 int sret_bp = submit_queued(r);
                 if (sret_bp < 0) {
@@ -1631,7 +1904,7 @@ static int submit_pool_w2_range(
             }
         }
         unsigned mslot = r->w2_meta_free[--r->w2_meta_free_top];
-        unsigned meta_bidx = r->w13_chunks + r->w2_chunks + (mslot / r->meta_spc);
+        unsigned meta_bidx = 1u + (mslot / r->meta_spc);
         struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
         if (sqe_meta == NULL) {
             sqe_meta = next_sqe(r, err_buf, err_cap);
@@ -1767,7 +2040,11 @@ static int pump_demand_queues(
             (r->pending_w13 + r->pending_w2) > 0u) {
             break;
         }
-        if (need_meta && r->w13_meta_free_top == 0u) {
+        unsigned need_tiles = need_sqes - (need_meta ? 1u : 0u);
+        if (need_meta && !staging_ready(r, &r->w13_meta_free_top, 1u, true)) {
+            break;
+        }
+        if (need_tiles <= r->tile_pieces && !staging_ready(r, &r->tile_free_top, need_tiles, true)) {
             break;
         }
         if (need_sqes < RING_DEPTH) {
@@ -1820,7 +2097,11 @@ static int pump_demand_queues(
                 (r->pending_w13 + r->pending_w2) > 0u) {
                 break;
             }
-            if (need_meta && r->w2_meta_free_top == 0u) {
+            unsigned need_tiles = need_sqes - (need_meta ? 1u : 0u);
+            if (need_meta && !staging_ready(r, &r->w2_meta_free_top, 1u, true)) {
+                break;
+            }
+            if (need_tiles <= r->tile_pieces && !staging_ready(r, &r->tile_free_top, need_tiles, true)) {
                 break;
             }
             if (need_sqes < RING_DEPTH) {
@@ -2062,8 +2343,11 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
             (demand_w13_queued(r) == 0u && demand_w2_queued(r) == 0u &&
              r->inflight_bytes + est_bytes <= DEMAND_FAST_SUBMIT_BYTES &&
              r->pending_w13 + r->pending_w2 + r->pending_bg + total_sqes < RING_DEPTH &&
-             need_w13_meta <= r->w13_meta_free_top &&
-             need_w2_meta <= r->w2_meta_free_top &&
+             staging_ready(r, &r->w13_meta_free_top, need_w13_meta, false) &&
+             staging_ready(r, &r->w2_meta_free_top, need_w2_meta, false) &&
+             staging_ready(
+                 r, &r->tile_free_top, total_sqes - need_w13_meta - need_w2_meta, false
+             ) &&
              io_uring_sq_space_left(&r->ring) >= total_sqes);
 
         if (fast_single_submit) {
@@ -2410,7 +2694,8 @@ static PyObject *py_cancel_stale_bg(PyObject *self, PyObject *args) {
 static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
-    if (!PyArg_ParseTuple(args, "O", &capsule)) {
+    unsigned long long stream_ptr = 0;
+    if (!PyArg_ParseTuple(args, "OK", &capsule, &stream_ptr)) {
         return NULL;
     }
     expert_slot_reader_t *r = get_reader(capsule);
@@ -2440,6 +2725,9 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
             err = -1;
         }
     }
+    if (err == 0) {
+        err = order_after_copies(r, (void *)(uintptr_t)stream_ptr, err_buf, sizeof(err_buf));
+    }
     if (reaped > 0) {
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
     }
@@ -2454,8 +2742,9 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
 static PyObject *py_pump_dspark_window(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
-    unsigned long long low_cap_override = 16ull * 1024ull * 1024ull;
-    if (!PyArg_ParseTuple(args, "O|K", &capsule, &low_cap_override)) {
+    unsigned long long low_cap_override = 0;
+    unsigned long long stream_ptr = 0;
+    if (!PyArg_ParseTuple(args, "OKK", &capsule, &low_cap_override, &stream_ptr)) {
         return NULL;
     }
     expert_slot_reader_t *r = get_reader(capsule);
@@ -2494,6 +2783,9 @@ static PyObject *py_pump_dspark_window(PyObject *self, PyObject *args) {
         }
         r->low_bg_cap_bytes = saved_low_cap;
     }
+    if (err == 0) {
+        err = order_after_copies(r, (void *)(uintptr_t)stream_ptr, err_buf, sizeof(err_buf));
+    }
     if (reaped > 0) {
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
     }
@@ -2509,7 +2801,8 @@ static PyObject *py_wait_slot_ready(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
     unsigned slot = 0;
-    if (!PyArg_ParseTuple(args, "OI", &capsule, &slot)) {
+    unsigned long long stream_ptr = 0;
+    if (!PyArg_ParseTuple(args, "OIK", &capsule, &slot, &stream_ptr)) {
         return NULL;
     }
     expert_slot_reader_t *r = get_reader(capsule);
@@ -2579,6 +2872,9 @@ static PyObject *py_wait_slot_ready(PyObject *self, PyObject *args) {
             r->w13_wait_bg_idle_ns += dt;
             r->w13_waits_bg_idle++;
         }
+    }
+    if (err == 0) {
+        err = order_after_copies(r, (void *)(uintptr_t)stream_ptr, err_buf, sizeof(err_buf));
     }
     sync_expert_demand_flag(r);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
@@ -3162,13 +3458,6 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
 /* Pipelined O_DIRECT io_uring READ_FIXED into a small host-pinned bounce ring
  * with overlapped cudaMemcpyAsync (resolved dynamically via dlsym so liburing
  * stays the only link dependency) or host memcpy when stream_ptr == 0. */
-typedef int (*cuda_memcpy_async_fn)(void *, const void *, size_t, int, void *);
-typedef int (*cuda_event_create_flags_fn)(void **, unsigned int);
-typedef int (*cuda_event_record_fn)(void *, void *);
-typedef int (*cuda_event_sync_fn)(void *);
-typedef int (*cuda_event_destroy_fn)(void *);
-typedef int (*cuda_stream_sync_fn)(void *);
-
 static PyObject *py_read_file_uring_pipelined(PyObject *self, PyObject *args) {
     (void)self;
     const char *path = NULL;
@@ -3208,31 +3497,11 @@ static PyObject *py_read_file_uring_pipelined(PyObject *self, PyObject *args) {
         n_slots = 64u;
     }
 
-    cuda_memcpy_async_fn fn_memcpy_async = NULL;
-    cuda_event_create_flags_fn fn_ev_create = NULL;
-    cuda_event_record_fn fn_ev_record = NULL;
-    cuda_event_sync_fn fn_ev_sync = NULL;
-    cuda_event_destroy_fn fn_ev_destroy = NULL;
-    cuda_stream_sync_fn fn_stream_sync = NULL;
+    cuda_api_t cuda = {0};
     bool use_cuda = (dst_is_cuda != 0);
-    if (use_cuda) {
-        void *dl = dlopen("libcudart.so", RTLD_LAZY | RTLD_NOLOAD);
-        if (dl == NULL) dl = dlopen("libcudart.so.13", RTLD_LAZY | RTLD_NOLOAD);
-        if (dl == NULL) dl = dlopen("libcudart.so.12", RTLD_LAZY | RTLD_NOLOAD);
-        if (dl == NULL) dl = dlopen(NULL, RTLD_LAZY);
-        if (dl != NULL) {
-            fn_memcpy_async = (cuda_memcpy_async_fn)(uintptr_t)dlsym(dl, "cudaMemcpyAsync");
-            fn_ev_create = (cuda_event_create_flags_fn)(uintptr_t)dlsym(dl, "cudaEventCreateWithFlags");
-            fn_ev_record = (cuda_event_record_fn)(uintptr_t)dlsym(dl, "cudaEventRecord");
-            fn_ev_sync = (cuda_event_sync_fn)(uintptr_t)dlsym(dl, "cudaEventSynchronize");
-            fn_ev_destroy = (cuda_event_destroy_fn)(uintptr_t)dlsym(dl, "cudaEventDestroy");
-            fn_stream_sync = (cuda_stream_sync_fn)(uintptr_t)dlsym(dl, "cudaStreamSynchronize");
-        }
-        if (fn_memcpy_async == NULL || fn_ev_create == NULL || fn_ev_record == NULL ||
-            fn_ev_sync == NULL || fn_ev_destroy == NULL || fn_stream_sync == NULL) {
-            PyErr_SetString(PyExc_RuntimeError, "failed to resolve CUDA runtime symbols for pipelined reader");
-            return NULL;
-        }
+    if (use_cuda && !load_cuda_api(&cuda)) {
+        PyErr_SetString(PyExc_RuntimeError, "failed to resolve CUDA runtime symbols for pipelined reader");
+        return NULL;
     }
 
     int err_code = 0;
@@ -3289,7 +3558,7 @@ static PyObject *py_read_file_uring_pipelined(PyObject *self, PyObject *args) {
             memset(ev_pend, 0, sizeof(ev_pend));
             if (use_cuda) {
                 for (unsigned i = 0u; i < n_slots; i++) {
-                    if (fn_ev_create(&evs[i], 2u /* cudaEventDisableTiming */) != 0) {
+                    if (cuda.ev_create(&evs[i], 2u /* cudaEventDisableTiming */) != 0) {
                         err_code = EIO;
                         snprintf(err_buf, sizeof(err_buf), "cudaEventCreateWithFlags failed");
                         break;
@@ -3306,7 +3575,7 @@ static PyObject *py_read_file_uring_pipelined(PyObject *self, PyObject *args) {
                 while (issued < total && free_top > 0u) {
                     unsigned s = free_stack[--free_top];
                     if (use_cuda && ev_pend[s]) {
-                        if (fn_ev_sync(evs[s]) != 0) {
+                        if (cuda.ev_sync(evs[s]) != 0) {
                             err_code = EIO;
                             snprintf(err_buf, sizeof(err_buf), "cudaEventSynchronize failed");
                             break;
@@ -3385,8 +3654,8 @@ static PyObject *py_read_file_uring_pipelined(PyObject *self, PyObject *args) {
                                 char *sptr = bounce + (size_t)s * (size_t)slot_bytes;
                                 if (use_cuda) {
                                     /* cudaMemcpyHostToDevice == 1 */
-                                    if (fn_memcpy_async(dst + s_off[s], sptr, s_len[s], 1, stream) != 0 ||
-                                        fn_ev_record(evs[s], stream) != 0) {
+                                    if (cuda.memcpy_async(dst + s_off[s], sptr, s_len[s], 1, stream) != 0 ||
+                                        cuda.ev_record(evs[s], stream) != 0) {
                                         err_code = EIO;
                                         snprintf(err_buf, sizeof(err_buf), "cudaMemcpyAsync/EventRecord failed");
                                     } else {
@@ -3405,13 +3674,13 @@ static PyObject *py_read_file_uring_pipelined(PyObject *self, PyObject *args) {
             }
 
             if (use_cuda) {
-                if (err_code == 0 && fn_stream_sync(stream) != 0) {
+                if (err_code == 0 && cuda.stream_sync(stream) != 0) {
                     err_code = EIO;
                     snprintf(err_buf, sizeof(err_buf), "cudaStreamSynchronize failed");
                 }
                 for (unsigned i = 0u; i < n_slots; i++) {
                     if (evs[i] != NULL) {
-                        fn_ev_destroy(evs[i]);
+                        cuda.ev_destroy(evs[i]);
                     }
                 }
             }
@@ -3488,6 +3757,7 @@ static PyMethodDef methods[] = {
     {"decode_split_routes", py_decode_split_routes, METH_VARARGS, "Split decode routes into hit/miss views and touch resident hit slots."},
     {"pool_select_victims", py_pool_select_victims, METH_VARARGS, "Select lowest-priority eligible victim slots in O(slots) C."},
     {"set_queue_limits", py_set_queue_limits, METH_VARARGS, "Tests only: smaller queue limits."},
+    {"sync_copies", py_sync_copies, METH_VARARGS, "Wait on the CPU until every copy to a slot has finished."},
     {"stats", py_stats, METH_VARARGS, "Return reader telemetry and registration flags."},
     {"read_file_uring_pipelined", py_read_file_uring_pipelined, METH_VARARGS, "Pipelined O_DIRECT io_uring READ_FIXED into host bounce + overlapped H2D copy."},
     {"demand_io_flag_ptr", py_demand_io_flag_ptr, METH_NOARGS, "Return address of process-wide atomic demand-I/O flag."},

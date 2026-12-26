@@ -997,7 +997,7 @@ def test_global_expert_slot_pool_multi_layer_and_nowait(tmp_path: Path):
 
         # Wait for background reads to complete, then verify full bit-exactness!
         for bg_slot in list(pool.bg_inflight_map.values()):
-            pool._mod.wait_slot_ready(pool._reader, bg_slot)
+            pool.wait_slot_ready(bg_slot)
         pool.poll_completed_bg()
 
         out_ref_d_full = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
@@ -1294,7 +1294,7 @@ def test_global_pool_lru_window_and_captured_nowait_bg_warming(tmp_path: Path):
         ids_v0 = torch.tensor([[22, 23], [24, 25]], dtype=torch.int32, device="cuda")
         v0.run(pool_plan32, x_q, ids_v0, tw, out_buf)
         for _, bg_slot in list(pool.bg_inflight_map.items()):
-            pool._mod.wait_slot_ready(pool._reader, bg_slot)
+            pool.wait_slot_ready(bg_slot)
         pool.poll_completed_bg()
 
         # Expert 6 on vd was warmed automatically in the background from the captured graph,

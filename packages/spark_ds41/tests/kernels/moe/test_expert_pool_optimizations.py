@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import torch
 
+from spark_ds41.expert_slots import cache as slot_cache
 from spark_ds41.expert_slots.cache import (
     ExpertPackMeta,
     GlobalExpertSlotPool,
@@ -206,6 +207,7 @@ def test_short_single_pass_prefill_init_score_and_pump_dspark_window():
     pool.fast_host_route = False
     pool._reader = None
     pool._mod = None
+    pool._copy_stream = None
     pool._pending_rb_spans = None
     pool._free_slots = list(range(S - 1, -1, -1))
     pool.slot_owner_layer = np.full(S, -1, dtype=np.int32)
@@ -248,12 +250,12 @@ def test_short_single_pass_prefill_init_score_and_pump_dspark_window():
     calls: list[tuple[str, tuple]] = []
 
     class _FakeMod:
-        def drain_ready_cqes(self, reader):
-            calls.append(("drain_ready_cqes", (reader,)))
+        def drain_ready_cqes(self, reader, stream):
+            calls.append(("drain_ready_cqes", (reader, stream)))
             return 0
 
-        def pump_dspark_window(self, reader, cap):
-            calls.append(("pump_dspark_window", (reader, cap)))
+        def pump_dspark_window(self, reader, cap, stream):
+            calls.append(("pump_dspark_window", (reader, cap, stream)))
             pool.slot_ready_np[6] = 1
             return 1
 
@@ -274,7 +276,7 @@ def test_short_single_pass_prefill_init_score_and_pump_dspark_window():
 
     pool._w2_pending = False
     assert pool.pump_dspark_window(drain_deferred=False) == 1
-    assert ("pump_dspark_window", ("fake_reader", 16 * 1024 * 1024)) in calls
+    assert ("pump_dspark_window", ("fake_reader", 16 * 1024 * 1024, 0)) in calls
     assert int(fake_view.expert_to_slot_np[7]) == 6
 
 
@@ -368,6 +370,63 @@ def test_double_buffered_prefill_waves_and_128_row_c_split_routes(tmp_path: Path
         assert max_live_row == 96
         got_mask = (int(hi) << 64) | int(lo)
         assert got_mask == sum(1 << r for r in live_rows)
+    finally:
+        pool.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+@pytest.mark.parametrize("pieces", [1, 192])
+def test_slots_are_read_after_their_copies(tmp_path: Path, monkeypatch, pieces):
+    """The slots are in GPU memory, filled from staging on a stream of its own. A kernel
+    launched as soon as a read is reported done must see the new expert, however far
+    behind the copies are, and one piece of staging must be enough for every read."""
+    from spark_ds41.tilelang.moe import MoeExpertsV41Plan
+
+    num_experts, total_slots = 24, 8
+    plan = MoeExpertsV41Plan(
+        num_experts, 2, 256, 128, swiglu_limit=7.0, out_dtype=torch.bfloat16,
+        num_slots=total_slots, narrow_codes=False, slot_map=True,
+    )
+    meta = ExpertPackMeta.from_plan(plan)
+    weights = plan.prepare_weights(*_make_random_weights(num_experts, 256, 128, seed=77))
+    path = pack_layer_experts(tmp_path / "order.bin", meta, *weights)
+    body = np.fromfile(path, dtype=np.uint8)[slot_cache.PACK_HEADER_BYTES :]
+    pack = torch.from_numpy(body[: num_experts * meta.expert_stride]).cuda()
+    pack = pack.view(num_experts, meta.expert_stride)
+
+    monkeypatch.setattr(slot_cache, "MAX_STAGING_PIECES", pieces)
+    pool = GlobalExpertSlotPool(meta, total_slots=total_slots, prefill_protect_rows=8)
+    try:
+        view = pool.register_layer(meta=meta, pack_path=path, nowait_decode=False)
+        assert pool._tile_staging_pieces == min(pieces, 2 * total_slots)
+        layer = np.full(total_slots, view._ensure_file_registered(), dtype=np.int32)
+        slots = np.arange(total_slots, dtype=np.int32)
+        ballast = torch.empty(1 << 29, dtype=torch.uint8, device="cuda")
+        wrong = []
+        for first in range(0, 2 * num_experts, total_slots):
+            experts = (np.arange(total_slots, dtype=np.int32) + first) % num_experts
+            with torch.cuda.stream(pool._copy_stream):
+                ballast[: 1 << 28].copy_(ballast[1 << 28 :])
+            pool._mod.submit_pool_reads(
+                pool._reader, layer.tobytes(), experts.tobytes(), slots.tobytes(), False
+            )
+            want = pack[torch.from_numpy(experts.astype(np.int64)).cuda()]
+            for role, start, parts in (
+                (pool._mod.ROLE_W13, 0, pool.weights[0]),
+                (pool._mod.ROLE_W2, meta.w13_role_bytes, pool.weights[1]),
+            ):
+                pool.wait_role(role)
+                tiles, tails, codes, _, _, base = parts
+                for part in (tiles, codes, tails, base):
+                    if part is None:
+                        continue
+                    got = part.view(torch.uint8).view(total_slots, -1)
+                    wrong.append((got != want[:, start : start + got.shape[1]]).sum())
+                    start += got.shape[1]
+        assert torch.stack(wrong).tolist() == [0] * len(wrong)
+        stats = pool._mod.stats(pool._reader)
+        assert stats["copies_issued"] > 0
+        assert stats["pending_w13"] == stats["pending_w2"] == 0
     finally:
         pool.close()
 

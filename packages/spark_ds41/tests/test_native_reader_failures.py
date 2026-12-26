@@ -66,8 +66,11 @@ def _aligned(nbytes: int) -> np.ndarray:
     return raw[start : start + nbytes]
 
 
+@pytest.mark.parametrize("pieces", [600, 3], ids=["ample-staging", "short-staging"])
 @pytest.mark.parametrize("shim", ["", SHORT_SUBMIT], ids=["full", "short-submit"])
-def test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue(monkeypatch, disk, shim):
+def test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue(
+    monkeypatch, disk, shim, pieces
+):
     from spark_ds41.expert_slots import _native
 
     reader = _load(_native, monkeypatch, disk, shim)
@@ -87,13 +90,18 @@ def test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue(monkeypat
         return (held[name + "_tiles"].ctypes.data, tiles, held[name + "_codes"].ctypes.data, codes,
                 0, 0, held[name + "_base"].ctypes.data, base, meta)
 
-    capsule = reader.open_pool_reader(experts, *role("w13"), *role("w2"), staging.ctypes.data, 0)
+    # No copy stream: the slots are host memory, filled from staging with memcpy.
+    tile_staging = _aligned(pieces << 20)
+    capsule = reader.open_pool_reader(
+        experts, *role("w13"), *role("w2"), staging.ctypes.data, 0, experts,
+        tile_staging.ctypes.data, pieces, 0,
+    )
     layer = reader.register_pool_file(capsule, str(path), experts)
     order = generator.permutation(experts).astype(np.int32)
     slots = np.arange(experts, dtype=np.int32)
     reads = np.full(experts, layer, dtype=np.int32).tobytes(), order.tobytes(), slots.tobytes()
     reader.submit_pool_reads(capsule, *reads)
-    reader.wait_role(capsule, 2)
+    reader.wait_role(capsule, 2, 0)
     for start, name in ((0, "w13"), (tiles + meta, "w2")):
         want = pack[order, start:]
         assert np.array_equal(held[name + "_tiles"].reshape(experts, -1), want[:, :tiles])
