@@ -34,3 +34,31 @@ Three things made a row look cheaper than it is with several streams:
 With the fitted price (one Spark with expert slots): the fit counts live rows for any number of
 streams, every row costs the same, and the cutoff has no cap. The fit starts at 0.38. Other shapes
 do not use the fitted price and are unchanged.
+
+## Runs
+
+The client and groups of `experiments/2026-12-26-prompt-memory-slots`, 256 output tokens per prompt,
+temperature 0. Before: `slots-s1` and `slots-s2` there. Price: `76e761076a0`, `tp1.json`, boots
+`row-price-r1` and `row-price-r2` (sp5).
+
+| | before s1, s2 | price r1, r2 | |
+| --- | ---: | ---: | ---: |
+| prose, 1 stream, tok/s | 17.08, 17.10 | 17.04, 17.20 | +0.2% |
+| code, 1 stream | 22.19, 22.06 | 22.04, 22.27 | +0.1% |
+| prose, 4 streams | 26.55, 26.45 | 26.92, 26.96 | +1.7% |
+| code, 4 streams | 26.27, 26.38 | 26.91, 27.25 | +2.9% |
+| step, prose 4, ms | 264, 266 | 224, 223 | -16% |
+| step, code 4, ms | 488, 466 | 379, 370 | -21% |
+| drafts per request and step, prose 4 | 1.00, 1.04 | 0.56, 0.56 | |
+| of them accepted, prose 4 | 75%, 73% | 90%, 90% | |
+| read per token, prose 4 | 441, 444 MB | 418, 419 MB | -5.4% |
+
+All 32 answers are the same on both boots.
+
+## Laying out more drafts than the last step asked for
+
+The budget of a step comes from the confidences of the step before; the device then cuts by the
+step's own. `exp/2026-12-26-draft-row-layout` (`4fb4e239318`) lays out every draft that reaches half
+the cutoff, as a dead row reads nothing. One boot, `row-layout-l1` (sp8): prose at 4 streams 27.11,
+code at 4 streams 26.64 tok/s, one stream unchanged. Against the price alone
+that is +0.6% and -1.6%, which is no difference on one boot. Not kept.

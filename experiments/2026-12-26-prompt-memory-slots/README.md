@@ -76,3 +76,23 @@ so up to 0.5 s more may be waiting. The rest, 4.0 to 4.6 s, is GPU work. The fir
 ## Conclusion
 
 Keep for decode: +1.7 to +6.5% with the same answers. Not promoted.
+
+## 32K prompt chunks in that memory (`tp1-32k.json`)
+
+A 32,776-token chunk reads each layer's missing experts once for twice the tokens, and needs 3.6 GiB
+more while the prompt runs. 400 slots lend it: 5,400 in all. Boot `chunks32-k1` (sp7, `9f23e34404c`):
+
+| | base f1, f2 | 16K, 5,520 slots | 32K, 5,400 slots |
+| --- | ---: | ---: | ---: |
+| 26,144 tokens, first token | 18.6 s, 181 GB | 19.6 s, 191 GB | 15.5 s, 146 GB |
+| 116,869 tokens | 49.7 s, 408 GB | 50.0 s, 412 GB | 42.7 s, 306 GB |
+| 112,384 tokens, next | 46.1 s, 368 GB | 45.5 s, 364 GB | 41.6 s, 295 GB |
+| prose, 1 stream, tok/s | 16.81 | 17.09 | 17.01 |
+| code, 1 stream | 21.56 | 22.13 | 21.91 |
+
+The least memory available was 3.71 GiB. The answers are the same.
+
+**The 400 slots did not come back.** After the prompts 9.56 GiB were available and the slots need
+6.65, which would have left 2.91 GiB, under the 3 GiB that must stay. The engine kept decoding with
+5,000 slots: 20.6 tok/s on code with one stream in the pass after the prompts. So this shape has to
+hold fewer slots: `experiments/2026-12-26-draft-row-price/tp1-32k.json` holds 5,370.
