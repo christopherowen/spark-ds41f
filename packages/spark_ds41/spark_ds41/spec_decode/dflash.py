@@ -180,10 +180,7 @@ class DFlashSpeculator(DraftModelSpeculator):
             return False
         for mod in model.modules():
             sc = getattr(mod, "_slot_cache", None)
-            if sc is not None and (
-                not getattr(sc, "nowait_decode", False)
-                or getattr(getattr(sc, "pool", None), "draft_waits", False)
-            ):
+            if sc is not None and not getattr(sc, "nowait_decode", False):
                 return True
         return False
 
@@ -235,6 +232,9 @@ class DFlashSpeculator(DraftModelSpeculator):
             # target runs eagerly; DSpark remains resident and supports full
             # decode and context CUDA graphs independently.
             wants_full = True
+        eo = get_expert_offload_config(self.vllm_config)
+        if eo.enabled and eo.offload_dspark and eo.dspark_waits:
+            wants_full = False  # a captured graph cannot wait for an expert
         supports_full = (
             self.attn_cg_support.min_cg_support.value
             >= AttentionCGSupport.UNIFORM_BATCH.value
