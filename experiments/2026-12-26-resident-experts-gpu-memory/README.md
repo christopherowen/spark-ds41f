@@ -43,6 +43,14 @@ bin/spark --cluster-config <arm> bench --suites decode,sampled,prefill --decode-
 
 Step time (`step_ms`) or prefill rate better than both base boots on both candidate boots, on `tp1` or `tp2-switched`, and no workload worse on both boots by more than the base boots differ.
 
+## Other offload paths
+
+Read from the source, not measured here.
+
+- **Disk Engram** (all shapes up to `tp5`): no change needed. The row cache is ordinary CPU memory that only the reader thread touches. The GPU reads each step's rows once, from a write-combined buffer, into a tensor in GPU memory, so there is no second read for the L2 to serve. `experiments/2026-11-06-engram-step-and-cache/` timed the whole wait, gather and release on the `tp1` shape at 3.4 to 4.5 us a table for up to 48 tokens and 167 us for 2,048. With two tables that is under 0.1% of a `tp1` prefill chunk (4,128 tokens in 1.5 s at the 2,740 tok/s of `spark-ds41f-1209-tp1`).
+- **Resident Engram** (`tp6` to `tp8`): the table is already in GPU memory.
+- **KV offload**: blocks are copied through a pinned ring into GPU memory before a kernel reads them.
+
 ## Results
 
 None yet.
