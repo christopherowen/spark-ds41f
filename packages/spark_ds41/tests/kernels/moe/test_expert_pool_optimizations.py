@@ -390,7 +390,9 @@ def test_slots_are_read_after_their_copies(tmp_path: Path, monkeypatch, pieces):
     meta = ExpertPackMeta.from_plan(plan)
     weights = plan.prepare_weights(*_make_random_weights(num_experts, 256, 128, seed=77))
     path = pack_layer_experts(tmp_path / "order.bin", meta, *weights)
-    body = np.fromfile(path, dtype=np.uint8)[slot_cache.PACK_HEADER_BYTES :]
+    body = np.fromfile(path, dtype=np.uint8)
+    if body[: len(slot_cache.PACK_MAGIC)].tobytes() == slot_cache.PACK_MAGIC:
+        body = body[slot_cache.PACK_HEADER_BYTES :]
     pack = torch.from_numpy(body[: num_experts * meta.expert_stride]).cuda()
     pack = pack.view(num_experts, meta.expert_stride)
 

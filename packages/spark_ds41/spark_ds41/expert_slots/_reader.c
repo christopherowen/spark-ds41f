@@ -381,6 +381,20 @@ static bool staging_ready(
     return *free_top >= need;
 }
 
+/* The next queued demand read can start: its metadata has staging. With no read in flight
+ * only running copies can hold it, so wait for them. */
+static bool demand_w13_head_ready(expert_slot_reader_t *r) {
+    return r->demand_w13_head < r->demand_w13_tail &&
+           (!r->demand_w13_q[r->demand_w13_head].need_meta ||
+            staging_ready(r, &r->w13_meta_free_top, 1u, r->kernel_inflight == 0u));
+}
+
+static bool demand_w2_head_ready(expert_slot_reader_t *r) {
+    return r->demand_w2_head < r->demand_w2_tail &&
+           (!r->demand_w2_q[r->demand_w2_head].need_meta ||
+            staging_ready(r, &r->w2_meta_free_top, 1u, r->kernel_inflight == 0u));
+}
+
 /* Wait on the CPU for every copy issued. */
 static int sync_copies(expert_slot_reader_t *r) {
     if (r->copy_stream == NULL) return 0;
@@ -707,16 +721,6 @@ static inline void sync_expert_demand_flag(const expert_slot_reader_t *r) {
     uint32_t depth = __atomic_load_n(&g_prefill_demand_depth, __ATOMIC_RELAXED);
     uint32_t val = (busy ? 1u : 0u) | ((depth > 0u) ? 2u : 0u);
     __atomic_store_n(&g_expert_demand_active, val, __ATOMIC_RELEASE);
-}
-
-static inline bool demand_w13_head_ready(const expert_slot_reader_t *r) {
-    return r->demand_w13_head < r->demand_w13_tail &&
-           (!r->demand_w13_q[r->demand_w13_head].need_meta || r->w13_meta_free_top > 0u);
-}
-
-static inline bool demand_w2_head_ready(const expert_slot_reader_t *r) {
-    return r->demand_w2_head < r->demand_w2_tail &&
-           (!r->demand_w2_q[r->demand_w2_head].need_meta || r->w2_meta_free_top > 0u);
 }
 
 static inline unsigned calc_range_sqes(
