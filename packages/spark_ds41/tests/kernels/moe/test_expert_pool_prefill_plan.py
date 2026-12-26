@@ -97,7 +97,7 @@ def test_use_is_an_average_over_chunks():
 def test_a_planned_prompt_reads_less_and_computes_the_same(tmp_path: Path):
     from spark_ds41.tilelang import linear, moe
 
-    layers, planned, slots, topk, hidden, inter, rows = 10, 8, 256, 4, 256, 128, 1024
+    layers, planned, slots, topk, hidden, inter, rows = 16, 8, 256, 4, 256, 128, 1024
     ref_plan = moe.MoeExpertsV41Plan(
         EXPERTS, topk, hidden, inter, narrow_codes=False, slot_map=False
     )
