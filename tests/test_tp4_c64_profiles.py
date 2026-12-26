@@ -103,7 +103,9 @@ class Tp4AndLargerConcurrency64Test(unittest.TestCase):
         self.assertEqual(fn(types.SimpleNamespace(_WAITING_SCAN=64, max_num_running_reqs=32)), 64)
         self.assertEqual(fn(types.SimpleNamespace(_WAITING_SCAN=64, max_num_running_reqs=64)), 128)
 
-    def test_engram_roce_chunk_rows_slices_tp4_c64_wkv_into_balanced_4mib_shards(self):
+    def test_engram_roce_chunk_rows_slices_tp4_to_tp8_c64_wkv_within_roce_limits(self):
+        import os
+
         engram_src = (ROOT / "packages/spark_ds41/spark_ds41/model/engram.py").read_text()
         engram_tree = ast.parse(engram_src)
         fn_node = next(
@@ -111,39 +113,53 @@ class Tp4AndLargerConcurrency64Test(unittest.TestCase):
             if isinstance(n, ast.FunctionDef) and n.name == "_roce_all_gather_chunk_rows"
         )
         cap_bytes = 4 * 1024 * 1024
-        roce_comm = types.SimpleNamespace(
-            disabled=False,
-            all_gather_max_bytes=cap_bytes,
-            should_all_gather=lambda t, dim: t.numel() * t.element_size() <= cap_bytes,
-        )
-        fake_dist = types.ModuleType("vllm.distributed")
-        fake_dist.get_tp_group = lambda: types.SimpleNamespace(
-            device_communicator=types.SimpleNamespace(roce_ar_comm=roce_comm)
-        )
+        collective_cap = 16 * 1024 * 1024
+
+        def fake_bf16(rows: int, cols: int):
+            return types.SimpleNamespace(shape=(rows, cols), numel=lambda: rows * cols, element_size=lambda: 2)
+
         saved_vllm = sys.modules.get("vllm")
         saved_vllm_dist = sys.modules.get("vllm.distributed")
-        fake_vllm = types.ModuleType("vllm")
-        fake_vllm.distributed = fake_dist
-        sys.modules["vllm"] = fake_vllm
-        sys.modules["vllm.distributed"] = fake_dist
         try:
-            ns: dict = {"model_parallel_is_initialized": lambda: True, "torch": types.SimpleNamespace(Tensor=object)}
-            exec(compile(ast.Module(body=[fn_node], type_ignores=[]), "engram.py", "exec"), ns)
-            chunk_fn = ns["_roce_all_gather_chunk_rows"]
-
-            def fake_bf16(rows: int, cols: int):
-                return types.SimpleNamespace(shape=(rows, cols), numel=lambda: rows * cols, element_size=lambda: 2)
-
-            # TP4 Engram WKV shard is (rows, 6400) bf16 = 12,800 bytes/row (327 rows fit in 4 MiB).
-            self.assertEqual(chunk_fn(fake_bf16(192, 6400), 0), 192)
-            self.assertEqual(chunk_fn(fake_bf16(320, 6400), 0), 320)
-            self.assertEqual(chunk_fn(fake_bf16(384, 6400), 0), 192)
-            self.assertEqual(chunk_fn(fake_bf16(408, 6400), 0), 204)
-            # TP5..TP8 Engram WKV shards (<= 5120 cols) fit unchunked up to 408 rows.
-            self.assertEqual(chunk_fn(fake_bf16(408, 5120), 0), 408)
-            self.assertEqual(chunk_fn(fake_bf16(408, 4288), 0), 408)
-            self.assertEqual(chunk_fn(fake_bf16(408, 3680), 0), 408)
-            self.assertEqual(chunk_fn(fake_bf16(408, 3200), 0), 408)
+            for tp_size, cases in (
+                (4, [(192, 6400, 192), (320, 6400, 320), (384, 6400, 192), (408, 6400, 204)]),
+                (5, [(408, 5120, 204)]),
+                (6, [(408, 4288, 204)]),
+                (7, [(408, 3680, 204)]),
+                (8, [(408, 3200, 204)]),
+            ):
+                roce_comm = types.SimpleNamespace(
+                    disabled=False,
+                    world_size=tp_size,
+                    all_gather_max_bytes=cap_bytes,
+                    _max_collective_bytes=lambda c=collective_cap: c,
+                    should_all_gather=lambda t, dim, ws=tp_size: (
+                        t.numel() * t.element_size() <= cap_bytes
+                        and ws * t.numel() * t.element_size() <= collective_cap
+                    ),
+                )
+                fake_dist = types.ModuleType("vllm.distributed")
+                fake_dist.get_tp_group = lambda rc=roce_comm, ws=tp_size: types.SimpleNamespace(
+                    world_size=ws,
+                    device_communicator=types.SimpleNamespace(roce_ar_comm=rc),
+                )
+                fake_vllm = types.ModuleType("vllm")
+                fake_vllm.distributed = fake_dist
+                sys.modules["vllm"] = fake_vllm
+                sys.modules["vllm.distributed"] = fake_dist
+                ns: dict = {
+                    "os": os,
+                    "model_parallel_is_initialized": lambda: True,
+                    "get_tensor_model_parallel_world_size": lambda ws=tp_size: ws,
+                    "torch": types.SimpleNamespace(Tensor=object),
+                }
+                exec(compile(ast.Module(body=[fn_node], type_ignores=[]), "engram.py", "exec"), ns)
+                chunk_fn = ns["_roce_all_gather_chunk_rows"]
+                for rows, cols, expected in cases:
+                    step = chunk_fn(fake_bf16(rows, cols), 0)
+                    self.assertEqual(step, expected, (tp_size, rows, cols))
+                    self.assertLessEqual(step * cols * 2, cap_bytes)
+                    self.assertLessEqual(tp_size * step * cols * 2, collective_cap)
         finally:
             if saved_vllm is None:
                 sys.modules.pop("vllm", None)

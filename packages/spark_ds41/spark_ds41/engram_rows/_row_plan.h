@@ -23,7 +23,7 @@
 #define PLE_CACHE_MAX_TOKENS 64u
 #define PLE_CACHE_MAX_LOOKUPS (PLE_CACHE_MAX_TOKENS * PLE_COLUMNS)
 #define PLE_NO_MISS UINT32_MAX
-#define PLE_STEP_DEDUP_SLOTS 64u
+#define PLE_STEP_DEDUP_SLOTS 512u
 
 typedef struct {
     int fd;
@@ -64,6 +64,7 @@ typedef struct {
     int8_t col_to_slot[PLE_COLUMNS];
     uint8_t slot_to_col[PLE_COLUMNS];
     bool packed, has_col_map, has_staged_misses, pin_scales, is_prefetch, miss_is_prefill;
+    bool has_explicit_is_prefill, explicit_is_prefill;
     int64_t col_start[PLE_COLUMNS], col_end[PLE_COLUMNS], col_delta[PLE_COLUMNS];
     size_t weight_bytes, scale_bytes, max_lookups, max_owned_lookups, capacity;
     ple_fragment_t *fragments;
@@ -741,10 +742,15 @@ static inline bool ple_plan(ple_plan_t *reader, const char *ids, size_t count,
             }
         }
     }
-    size_t max_decode_owned =
-        (size_t)PLE_CACHE_MAX_TOKENS * (size_t)reader->owned_cols;
-    reader->miss_is_prefill =
-        !reader->is_prefetch && (live_col_lookups > max_decode_owned);
+    if (reader->is_prefetch) {
+        reader->miss_is_prefill = false;
+    } else if (reader->has_explicit_is_prefill) {
+        reader->miss_is_prefill = reader->explicit_is_prefill;
+    } else {
+        size_t max_decode_owned =
+            (size_t)PLE_CACHE_MAX_TOKENS * (size_t)reader->owned_cols;
+        reader->miss_is_prefill = live_col_lookups > max_decode_owned;
+    }
     ple_sort(reader);
     size_t cursor = 0;
     while (cursor < reader->fragment_count) {

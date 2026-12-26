@@ -14,6 +14,7 @@ from vllm.config import VllmConfig, get_layers_from_vllm_config
 from vllm.config.compilation import CUDAGraphMode
 from vllm.logger import init_logger
 from spark_ds41.model import ced
+from spark_ds41.model.engram import collect_disk_engram_stats
 from spark_ds41.model.ced import (
     CED_CUDAGRAPH_QUERY_LEN,
     CEDState,
@@ -803,11 +804,15 @@ class DeepseekV41ModelState(DefaultModelState):
                         model, input_batch, active_layers=seg_engram_layers
                     )
                 )
+                raw_has_prefill = getattr(input_batch, "has_prefill", None)
                 model.prepare_disk_engram(
                     input_batch.input_ids,
                     input_batch.query_start_loc,
                     window,
                     early,
+                    is_prefill=None
+                    if raw_has_prefill is None
+                    else bool(raw_has_prefill),
                 )
                 if seg_engram_layers is None or can_prefetch_next:
                     model._pending_engram_prefetch = self._make_engram_prefetch(
@@ -1373,3 +1378,7 @@ class DeepseekV41ModelState(DefaultModelState):
         for model in self.disk_engram_models:
             model.prepare_dummy_engram(num_tokens)
         return model_inputs
+
+    def disk_engram_stats(self) -> list[dict[str, Any]]:
+        """Read-only snapshot of the 9 native disk Engram counters per layer/rank."""
+        return collect_disk_engram_stats(getattr(self, "disk_engram_models", ()))

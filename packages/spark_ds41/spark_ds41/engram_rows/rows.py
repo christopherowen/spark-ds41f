@@ -36,6 +36,17 @@ PACKED_ROW_BYTES = ROW_BYTES + SCALE_BYTES  # 264-byte row-interleaved storage
 PACKED_ROWS_PER_PAGE = 15  # 15 * 264 = 3,960 B + 136 B padding per 4096 B NVMe page
 PACKED_PAGE_BYTES = 4096
 DEFAULT_CACHE_ROWS = 65536  # 4-way set-associative row cache (16,384 sets x 4 ways)
+ENGRAM_READER_STAT_KEYS = (
+    "cache_hits",
+    "cache_misses",
+    "read_calls",
+    "unique_blocks",
+    "read_bytes",
+    "ids_wait_seconds",
+    "read_seconds",
+    "consumed_wait_seconds",
+    "early_read_seconds",
+)
 PHASES = {
     0: "idle",
     1: "waiting for the step's row IDs",
@@ -334,11 +345,15 @@ class EngramDiskRows:
         ids: torch.Tensor,
         count: int,
         early: np.ndarray | None = None,
+        *,
+        is_prefill: bool | None = None,
     ) -> None:
         """Queue a step: ``ids`` holds its ``count`` row IDs (contiguous int64 on the
         device, written by the GPU's hash); ``early`` (``count`` int64 on the host, or
         None) the IDs the host hashed, ``host_hash.UNKNOWN`` where only the GPU knows
-        one. Returns at once; the forward's ``gather`` waits for the rows."""
+        one. When ``is_prefill`` is given, the reader uses it directly instead of
+        guessing from lookup count. Returns at once; the forward's ``gather`` waits
+        for the rows."""
         self.raise_if_failed()
         count = int(count)
         if count < 0 or count > self.max_lookups:
@@ -372,9 +387,20 @@ class EngramDiskRows:
                 self.ids[:count].copy_(ids_flat[:count], non_blocking=True)
         _check(driver.cuStreamWriteValue32(stream.cuda_stream, self._ids_seq_device, self._sequence, 0),
                "cuStreamWriteValue32")
-        self.native.submit(
-            self._reader, self._sequence, count, 60.0, early, int(has_unknown)
-        )
+        if is_prefill is None:
+            self.native.submit(
+                self._reader, self._sequence, count, 60.0, early, int(has_unknown)
+            )
+        else:
+            self.native.submit(
+                self._reader,
+                self._sequence,
+                count,
+                60.0,
+                early,
+                int(has_unknown),
+                int(bool(is_prefill)),
+            )
 
     def prefetch(self, ids: np.ndarray) -> None:
         """Warm the reader's user-space row cache in the background for ``ids`` (int64
@@ -441,6 +467,25 @@ class EngramDiskRows:
 
     def stats(self) -> dict:
         return self.native.status(self._reader)
+
+    def cache_stats(self) -> dict[str, int | float]:
+        """Read-only snapshot of the 9 native cache/I/O counters plus hit rate."""
+        if getattr(self, "_closed", False) or getattr(self, "_reader", None) is None:
+            raise RuntimeError("Engram disk reader is closed")
+        raw = self.stats()
+        hits = int(raw.get("cache_hits", 0))
+        misses = int(raw.get("cache_misses", 0))
+        total = hits + misses
+        out: dict[str, int | float] = {
+            key: raw.get(key, 0.0 if key.endswith("_seconds") else 0)
+            for key in ENGRAM_READER_STAT_KEYS
+        }
+        out["cache_hit_rate"] = float(hits) / float(total) if total > 0 else 0.0
+        out["steps"] = int(raw.get("steps", 0))
+        out["lookups"] = int(raw.get("lookups", 0))
+        out["queued"] = int(raw.get("queued", 0))
+        out["cache_rows"] = self.cache_rows
+        return out
 
     def close(self) -> None:
         """Stop the reader, then free the buffers; the GPU must be done with them."""
