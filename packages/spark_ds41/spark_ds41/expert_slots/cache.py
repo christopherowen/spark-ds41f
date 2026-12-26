@@ -2396,6 +2396,7 @@ class GlobalExpertSlotPool:
         self._next_view: int = 0
         self._ahead_view: int = -1
         self._ahead_budget: int = 32
+        self._ahead_end: int = 0
         self.ahead_reads: int = 0
         self.ahead_wait_ns: int = 0
         self._free_slots: list[int] = list(range(S - 1, -1, -1))
@@ -3550,6 +3551,10 @@ class GlobalExpertSlotPool:
         )
         if not experts:
             return 0
+        # The reader's byte count when these are all read.
+        self._ahead_end = int(self._mod.stats(self._reader)["total_bytes_read"]) + (
+            len(experts) * view.meta.expert_stride
+        )
         self._mod.submit_pool_reads(
             self._reader,
             np.full(len(experts), file_idx, dtype=np.int32).tobytes(),
@@ -3584,10 +3589,10 @@ class GlobalExpertSlotPool:
         if self._ahead_view < 0:
             return
         self._ahead_view = -1
-        # Go by the reads that are left, not by the wait: that takes some milliseconds even
-        # with nothing left to read.
-        reader = self._mod.stats(self._reader)
-        left = max(int(reader["pending_w13"]), int(reader["pending_w2"]))
+        # Go by the experts left to read, not by the wait: that takes some milliseconds even
+        # with nothing left.
+        left_bytes = self._ahead_end - int(self._mod.stats(self._reader)["total_bytes_read"])
+        left = max(0, -(-left_bytes // self.meta.expert_stride))
         start = time.perf_counter_ns()
         self.wait_all_pending()
         self.ahead_wait_ns += time.perf_counter_ns() - start

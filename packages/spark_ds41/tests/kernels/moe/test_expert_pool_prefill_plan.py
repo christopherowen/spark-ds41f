@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import torch
 
+from spark_ds41.expert_slots import cache
 from spark_ds41.expert_slots.cache import (
     ExpertPackMeta,
     GlobalExpertSlotPool,
@@ -133,14 +134,16 @@ def test_only_gpu_memory_lends_scratch():
 @pytest.mark.usefixtures("slot_memory")
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_a_planned_prompt_reads_less_and_computes_the_same(
-    tmp_path: Path, lend: bool, request: pytest.FixtureRequest
+    tmp_path: Path, lend: bool, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
 ):
     from spark_ds41.tilelang import linear, moe
 
     if lend and request.getfixturevalue("slot_memory") != "device":
         pytest.skip("only GPU memory is lent")
-    layers, planned, slots, topk, hidden, rows = 16, 8, 256, 4, 256, 1024
-    inter = 1024 if lend else 128  # so that the scratch takes few slots
+    layers, planned, slots, topk, hidden, inter, rows = 16, 8, 256, 4, 256, 128, 1024
+    if lend:  # smaller steps, whose scratch takes fewer of these small slots
+        rows = 256
+        monkeypatch.setattr(cache, "BORROW_MIN_ROWS", rows)
     ref_plan = moe.MoeExpertsV41Plan(
         EXPERTS, topk, hidden, inter, narrow_codes=False, slot_map=False
     )
@@ -209,6 +212,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                     step(lid, chunk[lid])
             reads += sum(v.misses for v in views) + pool.ahead_reads
             ahead = pool.ahead_reads
+            assert (pool.lent_slots > 0) == lend
             if on:
                 assert int((pool.slot_owner_layer < planned).sum()) == slots
             pool.plan_prefill(None, 0, 0, alone=True)
@@ -216,7 +220,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                 step(lid, chunks[-1][lid])
             for lid in range(layers):
                 step(lid, decode[lid])
-            assert pool._ahead_view == -1 and not pool._w2_pending
+            assert pool._ahead_view == -1 and not pool._w2_pending and pool.lent_slots == 0
             for lid, view in enumerate(views):
                 held = np.flatnonzero(view.expert_to_slot_np >= 0)
                 where = view.expert_to_slot_np[held]
