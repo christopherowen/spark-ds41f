@@ -1,0 +1,11 @@
+{
+  "notes": "tp1 4K control (mnbt=4120 = 4096 + 24 decode rows for usual_drafts=5, kv=1.50 GiB, global_slots=5480) on r6.",
+  "extends": {
+    "config": "experiments/2026-12-25-vllm-0.36.0/tp1.json"
+  },
+  "set": {
+    "sizing": {
+      "max_num_batched_tokens": 4120
+    }
+  }
+}

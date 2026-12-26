@@ -1,0 +1,17 @@
+{
+  "notes": "tp2-direct 32K prefill batch candidate (mnbt=32816 = 32768 + 48 decode rows, SPARKNET_ROCE_DIRECT_MESH_MB=704 for zero-copy AG + banded exchange up to 32816 rows, global_slots=9920) on r6.",
+  "extends": {
+    "config": "experiments/2026-12-25-vllm-0.36.0/tp2-direct.json"
+  },
+  "set": {
+    "sizing": {
+      "max_num_batched_tokens": 32816
+    },
+    "environment": {
+      "SPARKNET_ROCE_DIRECT_MESH_MB": "704"
+    },
+    "expert_offload": {
+      "global_slots": 9920
+    }
+  }
+}
