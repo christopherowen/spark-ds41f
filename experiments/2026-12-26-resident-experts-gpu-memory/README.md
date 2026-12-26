@@ -18,7 +18,8 @@ On `tp1` and `tp2-*` the expert slots are `cudaHostAlloc` memory, so that the dr
 
 Where the slots are. Nothing else about the pool changes: same slot count, eviction, lookahead and read order, and the same bytes in each slot.
 
-- The slots are `cudaMalloc` memory.
+`expert_offload.slot_memory` in a profile says which kind of memory holds the slots: `"pinned"` (`cudaHostAlloc`, the default, as in candidate-90) or `"device"` (`cudaMalloc`). It is a setting of the shape, because the two shapes measured here want different ones. With `"pinned"` the drive reads into the slots, with no staging and no copies. With `"device"`:
+
 - Each read lands in a pinned staging ring (192 pieces of 1 MiB) and `_reader.c` copies it to its slot on a stream of its own as soon as it completes. A miss waits for its last piece only, 27 us, since earlier pieces are copied while later ones are read.
 - The calls that report a slot as readable make the caller's stream wait for the copies on the GPU.
 
@@ -123,6 +124,32 @@ Prefill of source text. Base b1 ran this suite separately and so drew other prom
 - Lowest `MemAvailable`: base 4.03 and 4.25 GiB, candidate 4.65 and 4.99.
 - Greedy outputs could not be compared: they already differ between the two base boots (next section).
 
+### The setting, `expert_offload.slot_memory` (commit `453555c82c67`)
+
+The runs above are of a commit that always used GPU memory. The boots here use the setting, with `cluster_features.py` and `model.py` mounted as well as `expert_slots`, and the same arguments.
+
+Tests (sp7, `runs/setting-tests.txt`): 151 passed, 0 failed. The pool tests now run with the slots in each kind of memory, and the reader's failure tests also read straight into the slots. All 1,351 host tests passed on sp5.
+
+`tp2-switched`, `"device"` (sp7 and sp6, two boots, `runs/tp2-switched/setting-*`), against the two base boots above:
+
+| Workload | Setting step (ms) | Change (95% CI) | tok/s |
+|---|---:|---:|---:|
+| prose, 1 stream | 52.63 / 52.62 | -0.27% (0.20) | 41.5 / 41.5 |
+| prose, 4 streams | 52.05 / 52.06 | -0.83% (0.19) | 145.8 / 145.8 |
+| code, 1 stream | 63.85 / 63.81 | +0.16% (0.75) | 55.4 / 55.4 |
+| code, 4 streams | 61.25 / 61.16 | -0.60% (0.19) | 197.6 / 197.9 |
+
+| Prompt tokens | Setting b1 | Setting b2 | Rate, base b2 to setting |
+|---:|---:|---:|---:|
+| 29,028 | 7.18 s | 7.07 s | 3,619 to 4,076 tok/s (+13%) |
+| 29,623 | 6.64 s | 6.49 s | 3,795 to 4,515 tok/s (+19%) |
+| 115,305 | 20.41 s | 20.29 s | 4,541 to 5,666 tok/s (+25%) |
+| 120,648 | 21.19 s | 20.98 s | 4,579 to 5,722 tok/s (+25%) |
+
+Greedy outputs are identical to all four earlier boots. Lowest `MemAvailable`: 4.54 and 4.89 GiB on sp7, 6.43 and 6.43 on sp6.
+
+`tp1`, `"pinned"`: two boots are queued on sp8. Not yet run.
+
 ### Greedy outputs do not repeat within a boot, in either arm
 
 `bench` exits 1 on every boot of both arms: the same prompt at temperature 0 gives a different output in each sample (4 of 4 on `tp2-switched`, 8 of 8 on `tp1`). On `tp2-switched` the outputs come back in the same order after a reboot. On `tp1` most of them differ from boot to boot, also between the two base boots. This is in the base arm, so the change does not cause it. The runs of `exp-tilelang-prefill-r13z9` and `r13z12` on these shapes, with the same client revision, seed and prompts, gave one output per prompt. The cause is not known.
@@ -132,4 +159,4 @@ Prefill of source text. Base b1 ran this suite separately and so drew other prom
 - **`tp2-switched`: keep.** Source-text prefill is faster on every prompt, by 13 to 25%, and no output changed. The decode gain is under 1%.
 - **`tp1`: reject.** All four decode workloads are 1.6 to 2.0% slower on both candidate boots, against a base boot difference of at most 0.6%, and prefill does not change.
 - **Likely reason, not measured:** `tp1` has slots for 36% of the experts (5,480 of 15,360) against 67% on `tp2-switched` (10,240), so more of them come from the drive, and each of those now takes a second pass through memory. Its prefill, at about 1,000 tok/s, waits for the drive more than for GPU reads.
-- The branch as it stands applies to both shapes. It needs a choice of slot memory per shape before it can enter a candidate. `tp2-direct` was not run.
+- So the memory of the slots is a setting of the shape, `expert_offload.slot_memory`: `"device"` in `tp2-switched.json` and `tp2-direct.json` here, `"pinned"` in `tp1.json`. `tp2-direct` has the same slots as `tp2-switched` and was not run.

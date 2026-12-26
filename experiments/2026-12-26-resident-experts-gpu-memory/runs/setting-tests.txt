@@ -1,0 +1,76 @@
+== native
+......................                                                   [100%]
+=============================== warnings summary ===============================
+tests/test_native_reader_failures.py: 14 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 3 durations ==============================
+1.64s call     tests/test_native_reader_failures.py::test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue[full-into-slots]
+1.19s call     tests/test_native_reader_failures.py::test_failed_engram_prefetch_is_a_miss_and_a_failed_step_is_an_error[one-ring]
+1.18s call     tests/test_native_reader_failures.py::test_expert_slots_hold_their_last_expert_however_late_the_copies[into-slots]
+22 passed, 14 warnings in 14.03s
+== pool
+..............................                                           [100%]
+=============================== warnings summary ===============================
+../../../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/kernels/moe/test_expert_pool_optimizations.py: 3 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 3 durations ==============================
+34.96s call     tests/kernels/moe/test_expert_pool_optimizations.py::test_double_buffered_prefill_waves_and_128_row_c_split_routes[pinned]
+16.72s call     tests/kernels/moe/test_expert_pool_fast_decode.py::test_piece_striped_bg_queue_zero_dup_promotion_and_stale_cancellation[pinned]
+15.96s call     tests/kernels/moe/test_expert_pool_fast_decode.py::test_fast_host_route_and_victim_select_bit_exact_with_python_path[pinned-id_dtype0]
+30 passed, 17 warnings in 101.08s (0:01:41)
+== slots-pinned
+..................                                                       [100%]
+=============================== warnings summary ===============================
+../../../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/kernels/moe/test_deepseek_v41_expert_slots.py: 6 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 3 durations ==============================
+56.81s call     tests/kernels/moe/test_deepseek_v41_expert_slots.py::test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact[pinned-2304-1]
+41.79s call     tests/kernels/moe/test_deepseek_v41_expert_slots.py::test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact[pinned-1152-2]
+40.08s call     tests/kernels/moe/test_deepseek_v41_expert_slots.py::test_tilelang_experts_layer_integration_with_slot_cache[pinned]
+18 passed, 16 deselected, 20 warnings in 243.76s (0:04:03)
+== slots-device
+.................                                                        [100%]
+=============================== warnings summary ===============================
+../../../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/kernels/moe/test_deepseek_v41_expert_slots.py: 6 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 3 durations ==============================
+57.82s call     tests/kernels/moe/test_deepseek_v41_expert_slots.py::test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact[device-2304-1]
+40.65s call     tests/kernels/moe/test_deepseek_v41_expert_slots.py::test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact[device-1152-2]
+40.63s call     tests/kernels/moe/test_deepseek_v41_expert_slots.py::test_tilelang_experts_layer_integration_with_slot_cache[device]
+17 passed, 17 deselected, 20 warnings in 244.37s (0:04:04)
+== rest
+................................................................         [100%]
+=============================== warnings summary ===============================
+../../../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/kernels/moe/test_tilelang_moe_column_strips.py: 6 warnings
+tests/kernels/moe/test_tp12_vision_and_mem.py: 9 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+tests/v1/worker/test_contiguous_cuda_pool.py::test_evacuate_and_restore_preserves_cuda_tensors_and_aliases
+tests/v1/worker/test_contiguous_cuda_pool.py::test_allocate_soaked_pool_anchors_inside_pool_with_prior_cached_free
+tests/v1/worker/test_contiguous_cuda_pool.py::test_hot_tier_reservation_places_drafter_ahead_of_target_moe
+  /w/packages/spark_ds41/spark_ds41/worker/mixin.py:874: FutureWarning: `torch.distributed.reduce_op` is deprecated, please use `torch.distributed.ReduceOp` instead
+    if not isinstance(obj, torch.Tensor):
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 3 durations ==============================
+33.93s call     tests/kernels/moe/test_tp12_vision_and_mem.py::test_vision_offload_zero_ulp_parity_idle_zero_bytes_and_warm_reuse
+33.49s call     tests/kernels/moe/test_tilelang_moe_column_strips.py::test_column_strip_prefill_bit_exact[plan_dtype0-out_dtype0-False-5120-576-8-96]
+24.66s call     tests/kernels/moe/test_tilelang_moe_column_strips.py::test_column_strip_prefill_bit_exact[plan_dtype0-out_dtype0-False-512-256-32-160]
+64 passed, 32 warnings in 195.97s (0:03:15)
