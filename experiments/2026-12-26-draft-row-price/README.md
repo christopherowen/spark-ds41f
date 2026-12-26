@@ -62,3 +62,40 @@ step's own. `exp/2026-12-26-draft-row-layout` (`4fb4e239318`) lays out every dra
 the cutoff, as a dead row reads nothing. One boot, `row-layout-l1` (sp8): prose at 4 streams 27.11,
 code at 4 streams 26.64 tok/s, one stream unchanged. Against the price alone
 that is +0.6% and -1.6%, which is no difference on one boot. Not kept.
+
+## Together with 32K prompt chunks (`tp1-32k.json`)
+
+`combined-c1` (sp8, `455d7bf5afa`, 5,400 slots) and `combined-c2` (sp5, `069b9e1fd6d`, 5,370 slots),
+against the read options' `final-f1` and `final-f2`:
+
+| | base f1, f2 | combined c1, c2 | |
+| --- | ---: | ---: | ---: |
+| prose, 1 stream, tok/s | 16.84, 16.77 | 16.89, 16.94 | +0.7% |
+| code, 1 stream | 21.61, 21.51 | 21.77, 21.84 | +1.1% |
+| prose, 4 streams | 25.78, 25.59 | 26.12, 26.12 | +1.7% |
+| code, 4 streams | 24.88, 24.54 | 26.20, 26.34 | +6.3% |
+| 26,144 tokens, first token | 18.6 s | 15.47, 15.38 s | -17% |
+| 116,869 tokens | 49.59, 49.74 s | 42.74, 42.96 s | -14% |
+| 112,384 tokens, next | 46.03, 46.16 s | 41.75, 41.53 s | -10% |
+
+All answers are the same. 16K chunks leave room for 150 more slots and decode 1 to 3% faster
+(`row-price-r1`, `-r2`), but read long prompts slower. The combined profile is the one to keep.
+
+Decode after the long prompts, one pass each. `chunks32-k1` holds 5,400 slots and lost the last 400;
+`combined-c2` got them back (no warning, 3.19 GiB available at the least):
+
+| tok/s | slots lost | slots back |
+| --- | ---: | ---: |
+| prose, 1 stream | 16.98 | 17.77 |
+| code, 1 stream | 21.48 | 22.80 |
+| prose, 4 streams | 23.55 | 27.05 |
+| code, 4 streams | 22.89 | 26.33 |
+
+`chunks32-k1` ran without the row price, which is worth 2 to 3% at four streams and nothing at one.
+The prompts of this pass ran before on the same boot, so compare the two columns, not either one with
+the table above.
+
+## Conclusion
+
+Keep the price: +1.7 and +2.9% at four streams with the same answers, one stream unchanged. Not
+promoted.
