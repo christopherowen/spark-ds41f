@@ -8,7 +8,6 @@ import numpy as np
 import pytest
 import torch
 
-from spark_ds41.expert_slots import cache
 from spark_ds41.expert_slots.cache import (
     ExpertPackMeta,
     GlobalExpertSlotPool,
@@ -134,17 +133,15 @@ def test_only_gpu_memory_lends_scratch():
 @pytest.mark.usefixtures("slot_memory")
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_a_planned_prompt_reads_less_and_computes_the_same(
-    tmp_path: Path, lend: bool, request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, lend: bool, request: pytest.FixtureRequest
 ):
     from spark_ds41.tilelang import linear, moe
 
     if lend and request.getfixturevalue("slot_memory") != "device":
         pytest.skip("only GPU memory is lent")
     layers, planned, slots, topk, hidden, inter, rows = 16, 8, 256, 4, 256, 128, 1024
-    skew = 3.0
-    if lend:  # smaller steps, whose scratch takes fewer of these small slots
-        rows, skew = 256, 2.0
-        monkeypatch.setattr(cache, "BORROW_MIN_ROWS", rows)
+    if lend:
+        hidden, inter = 1024, 512  # so that the scratch takes a quarter of the slots, not most
     ref_plan = moe.MoeExpertsV41Plan(
         EXPERTS, topk, hidden, inter, narrow_codes=False, slot_map=False
     )
@@ -162,9 +159,9 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
             pack_layer_experts(tmp_path / f"l{lid}.bin", meta, *plan.prepare_weights(*raw))
         )
 
-    # Every chunk uses 40 or more of a layer's experts, 320 or more in all: more than fit.
+    # Every chunk uses about 40 of a layer's experts, 320 in all: more than fit.
     rng = np.random.default_rng(11)
-    likely = [rng.permutation(1.0 / np.arange(1, EXPERTS + 1) ** skew) for _ in range(layers)]
+    likely = [rng.permutation(1.0 / np.arange(1, EXPERTS + 1) ** 3.0) for _ in range(layers)]
 
     def routes(lid: int, n: int) -> torch.Tensor:
         gumbel = rng.gumbel(size=(n, EXPERTS)) + np.log(likely[lid])
