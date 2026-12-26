@@ -2088,6 +2088,17 @@ Remaining kernel-level investigations:
   against 238 from `cudaMalloc`, and the L2 does not cache them (232 GB/s re-read against 1,727).
   `io_uring` cannot write into `cudaMalloc` memory on GB10, by DMA-BUF or otherwise, so the
   change reads into a pinned ring and copies each expert to its slot.
+- **Expert reads on `TP1`.** Measured 2026-12-26 in
+  [`experiments/2026-12-26-expert-read-options`](experiments/2026-12-26-expert-read-options/README.md):
+  16K prompt chunks, slots for the experts that run next, prompt scratch lent from the slots
+  and eviction by which experts run together. A 117K prompt starts after 50 s, from 119 s, and
+  decode is 3 to 15% faster with the same outputs. **Open:**
+  - the first token of four short prompts at once is 0.4 to 0.8 s later, because the slots hold
+    more of the last text's experts;
+  - free memory falls by 3.4 GiB at the first long prompt, room for about 200 more experts.
+    Measure whether it comes back during decode, and what of it could be lent like the scratch;
+  - copies into GPU slots do not finish while the GPU has prompt work queued;
+  - `pair_eviction` and lending on `tp2-*`.
 
 ## Upstream and hygiene
 
