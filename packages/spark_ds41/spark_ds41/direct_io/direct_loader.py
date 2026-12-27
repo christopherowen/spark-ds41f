@@ -827,8 +827,8 @@ def _split_into_layer_blocks(
     return rest, blocks
 
 
-def layer_layout(model: torch.nn.Module) -> dict[str, dict[str, tuple[int, int]]]:
-    """First and last address of each layer's dense weights and of its experts."""
+def layer_layout(model: torch.nn.Module) -> dict[str, dict[str, list[tuple[int, int]]]]:
+    """``(address, bytes)`` of each layer's dense weights and of its experts, by address."""
     from vllm.model_executor.layers.fused_moe.fused_moe_method_base import (
         FusedMoEMethodBase,
     )
@@ -839,18 +839,20 @@ def layer_layout(model: torch.nn.Module) -> dict[str, dict[str, tuple[int, int]]
         if isinstance(getattr(module, "quant_method", None), FusedMoEMethodBase)
         for param in module.parameters()
     }
-    layout: dict[str, dict[str, tuple[int, int]]] = {}
+    layout: dict[str, dict[str, list[tuple[int, int]]]] = {}
     for name, param in model.named_parameters():
         data = param.data
         layer = _layer_prefix(name)
         nbytes = data.numel() * data.element_size()
         if layer is None or not data.is_cuda or nbytes < _PRESERVE_STORAGE_MAX_BYTES:
             continue
-        first = int(data.data_ptr())
         kind = "experts" if id(param) in experts else "dense"
-        low, high = layout.setdefault(layer, {}).get(kind, (first, first))
-        layout[layer][kind] = (min(low, first), max(high, first + nbytes))
-    return layout
+        where = layout.setdefault(layer, {"dense": [], "experts": []})[kind]
+        where.append((int(data.data_ptr()), nbytes))
+    return {
+        layer: {kind: sorted(where) for kind, where in kinds.items()}
+        for layer, kinds in layout.items()
+    }
 
 
 def bind_weight_arena(
@@ -1498,14 +1500,18 @@ class DirectModelLoader(DefaultModelLoader):
         if not logger.isEnabledFor(logging.DEBUG) or not end > start > 0:
             return
         logger.debug(
-            "GiB from the start of the pool, dense weights and experts of each layer: %s",
-            "; ".join(
-                f"{layer} "
-                + " ".join(
-                    f"{kind} {(low - start) / 2**30:.2f}-{(high - start) / 2**30:.2f}"
-                    for kind, (low, high) in sorted(kinds.items())
-                )
-                for layer, kinds in layer_layout(model).items()
+            "[MiB from the start of the pool, MiB] of each layer's weights: %s",
+            json.dumps(
+                {
+                    layer: {
+                        kind: [
+                            [round((address - start) / 2**20), round(nbytes / 2**20)]
+                            for address, nbytes in where
+                        ]
+                        for kind, where in kinds.items()
+                    }
+                    for layer, kinds in layer_layout(model).items()
+                }
             ),
         )
 

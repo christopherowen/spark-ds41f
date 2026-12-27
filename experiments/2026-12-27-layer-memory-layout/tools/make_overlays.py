@@ -24,7 +24,7 @@ def insert(text: str, before: str, added: str) -> str:
 
 def loud(text: str) -> str:
     text = text.replace("if not logger.isEnabledFor(logging.DEBUG) or not end > start > 0:", "if not end > start > 0:")
-    where = text.index("GiB from the start of the pool")
+    where = text.index("[MiB from the start of the pool, MiB]")
     start = text.rindex("logger.debug(", 0, where)
     return text[:start] + "logger.info(" + text[start + len("logger.debug("):]
 

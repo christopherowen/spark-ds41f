@@ -862,14 +862,12 @@ def test_dense_weights_lie_in_front_of_their_layers_experts(monkeypatch):
                 target, device=worker.device, sponge_min_model_bytes=1024, retain_sponge=True
             )
         layout = direct_loader.layer_layout(target)
-        parts = [layout[f"layers.{i}"][kind] for i in (0, 1) for kind in ("dense",)]
-        parts += [layout[f"layers.{i}"]["experts"] for i in (0, 1)]
-        parts += [layout["layers.2"]["dense"], layout["layers.3"]["dense"]]
-        parts += [layout["layers.2"]["experts"], layout["layers.3"]["experts"]]
-        parts += [layout["layers.4"]["dense"], layout["layers.4"]["experts"]]
+        in_order = [(i, kind) for block in ((0, 1), (2, 3), (4,)) for kind in ("dense", "experts") for i in block]
+        parts = [part for i, kind in in_order for part in layout[f"layers.{i}"][kind]]
+        assert len(parts) == 5 * 3
         assert int(arena.data_ptr()) == int(target.head.data_ptr()) < parts[0][0]
-        assert all(a[1] <= b[0] for a, b in zip(parts, parts[1:])), parts
-        assert pool_ptr <= parts[0][0] and parts[-1][1] <= pool_end
+        assert all(at + size <= after for (at, size), (after, _) in zip(parts, parts[1:])), parts
+        assert pool_ptr <= parts[0][0] and sum(parts[-1]) <= pool_end
         for i, layer in enumerate(target.layers):
             assert layer.attention._direct_arena_backed
             assert layer.norm.eq(i + 1).all() and layer.norm.numel() == int(0.01 * 2**20)
