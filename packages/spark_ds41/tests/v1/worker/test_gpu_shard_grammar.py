@@ -300,7 +300,7 @@ def _case(ranks, params, counts, masked, seed, kept=0.5):
         torch.bfloat16
     )
     allowed = torch.rand((rows, vocab), generator=gen, device=DEVICE) < kept
-    first = np.cumsum([0, *counts])
+    first = np.cumsum([0, *counts]).tolist()
     for req in range(4):
         if req not in masked:
             allowed[first[req] : first[req + 1]] = True
@@ -419,7 +419,7 @@ def test_few_tokens_allowed(monkeypatch, ranks, params, choices):
     constrained = _draws(params, counts, logits.masked_fill(~allowed, -torch.inf))
     drafts = torch.zeros(24, dtype=torch.int32, device=DEVICE)
     drafts[1:] = constrained[:-1]
-    first = np.cumsum([0, *counts])
+    first = np.cumsum([0, *counts]).tolist()
     outputs, reference = _step(
         monkeypatch, ranks, params, counts, logits, drafts,
         _grammar(allowed, first, counts, masked),
@@ -440,7 +440,7 @@ def test_tied_logits_go_to_the_first_allowed_token(monkeypatch):
     drafts = torch.zeros(8, dtype=torch.int32, device=DEVICE)
     outputs, reference = _step(
         monkeypatch, 4, GREEDY, counts, logits, drafts,
-        _grammar(allowed, np.cumsum([0, *counts]), counts, masked),
+        _grammar(allowed, [0, 2, 4, 6, 8], counts, masked),
         flags=torch.zeros(8, dtype=torch.int8, device=DEVICE), dead=None,
     )  # fmt: skip
     tokens = _same(outputs, reference)
