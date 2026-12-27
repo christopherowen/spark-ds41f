@@ -3,7 +3,9 @@
 first; without one it takes the engine as it is.
 
 ttft     a new prompt, then the same prompt again (its prefix saved); time to the first streamed token
-decode   one 200-token greedy reply per question; tokens a second after the first token
+decode   one 200-token greedy reply per question; tokens a second after the first token the client got, and the whole
+         reply's time from request to last token. Compare engines that hold the first token back with the second: the first
+         leaves the held step out
 replies  short greetings and exact-copy JSON requests, greedy and sampled: right or wrong, and sink events
 """
 import argparse, json, statistics, time, urllib.request
@@ -58,13 +60,14 @@ def main():
                         box.append(t[0] * 1000); out({"kind": "ttft", "size": len(ids), "prompt": kind, "ms": round(t[0] * 1000, 2)})
             print(f"{a.arm} prompt {len(ids)}: new {statistics.median(new):.1f} ms, again {statistics.median(again):.1f} ms", flush=True)
     if "decode" not in a.skip:
-        rates = []
+        rates, totals = [], []
         for rep in range(3):
             for q in ASKS:
                 t, text, u = stream({"prompt": turn(q), "max_tokens": 200, "ignore_eos": True, "cache_salt": f"{salt}{rep}"})
                 if rep:
-                    rates.append((u["completion_tokens"] - 1) / (t[-1] - t[0])); out({"kind": "decode", "ask": q, "tok_s": round(rates[-1], 2), "text": text})
-        print(f"{a.arm} decode {statistics.median(rates):.2f} tok/s, range {min(rates):.1f}-{max(rates):.1f}", flush=True)
+                    rates.append((u["completion_tokens"] - 1) / (t[-1] - t[0])); out({"kind": "decode", "ask": q, "tok_s": round(rates[-1], 2), "text": text,
+                                         "first_ms": round(t[0] * 1000, 1), "total_ms": round(t[-1] * 1000, 1)}); totals.append(t[-1])
+        print(f"{a.arm} decode {statistics.median(rates):.2f} tok/s, range {min(rates):.1f}-{max(rates):.1f}; whole replies {sum(totals):.2f} s", flush=True)
     if "replies" not in a.skip:
         flat = lambda t: "".join(t.split()).replace("```json", "").replace("```", "")
         right = events = 0

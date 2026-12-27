@@ -1,0 +1,145 @@
+# Do a collapsed row again off the BOS experts, and send every token when it is sampled
+
+**Question (owner, 2026-12-27):** today every sampled token is held one step, checked, and swapped for its runner-up if
+its row collapsed onto the BOS. Can blocking the experts behind the collapse replace that, and save the held step?
+
+**Rule (owner, 2026-12-27):** the output may change where DeepSeek's own arithmetic would have failed. It may not change
+where it would not have. That rules out blocking the experts for every row, which was built and measured first.
+
+**What the branch does.** Every row runs DeepSeek's arithmetic. When the detector flags a row, the token stays, and the
+next step computes that one row again with 16 of the 15,360 experts out of its reach. The token itself is never at fault
+(what its row predicts next is), so nothing has to be held: each token goes to the client in the step that samples it.
+
+Base commit dc3f0229c6f (candidate-91), image `spark-ds41f:exp-candidate-91-r1`, one Spark (sp5). The changed files are
+mounted over the image's: [redo.json](redo.json), with [redo/vllm.patch](redo/vllm.patch) for vLLM's three.
+
+## Which experts
+
+1. [screen.py](screen.py) `find` records the six experts of every row in every layer, for the BOS, for collapsed rows
+   and for ordinary text. A BOS always takes the same 240, because it sees only itself.
+2. [column.py](column.py) reads from the checkpoint how strongly each expert writes the BOS's runaway residual column, 2455.
+3. The rule: experts the BOS uses in layers 15 to 31 that write the column at least twice as strongly as the layer's
+   median expert. That gives 15 (`writers` in [lists.json](lists.json)).
+4. One more, 18:147, found by testing: with the 15 alone, 4 of 36 greetings and 3 of 48 copies still broke
+   (`trace.jsonl`, `speed.jsonl`).
+
+| Layer | 15 | 16 | 18 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 31 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| Experts | 70, 355 | 3 | 147 | 180 | 320 | 121 | 268 | 339 | 244 | 170 | 223 | 7 | 18, 243 | 370 |
+
+The numbers belong to the 1214 checkpoint, so the engine uses them only for it (`sink_experts` in `sampling/sink.py`).
+
+Prompts that collapse, by block list (the row's next-token distribution is the BOS's own):
+
+| Prompts | Nothing blocked | The 15 | The 16 |
+|---|---:|---:|---:|
+| The 145 failing points of the distance record (branch `exp/2026-12-27-bos-distance`) | 129 | 0 | 0 |
+| 288 prompts the list was not chosen on | 31 | 0 | 0 |
+| 96 short chats under 12 system prompts | 90 | 0, but 27 weak | 0 |
+
+Taking one expert out of the 15 (49 failing prompts, `loo.jsonl`): without 22:121, 18 collapse again; 21:320, 8;
+23:268, 4; 25:244 and 26:170, 1 each; the others 0.
+
+## Ruled out: blocking the experts for every row
+
+It stops every collapse in the table above and needs no detector. It also changes ordinary text. Over 27,218 tokens the
+mean log-probability moves by +0.0006 ± 0.0007, so quality is level, but the 16 serve 0.38 of a text row's 240 slots, and
+103 of 104 sampled points keep their top token with a median divergence of 0.0012. Under the owner's rule that is enough
+to drop it.
+
+## How the redo works
+
+- **Router** (`tilelang/router.py`): a row whose id is `REDO_ROW_ID` routes with the checkpoint's bias and minus infinity
+  at its layer's sink experts. Every other row, BOS and image rows included, routes as before, bit for bit.
+- **Decision step** (`sampling/tilelang_sampling.py`): a sunk draft zero is kept and marked (`tries`). A sunk row of an
+  accepted drafter token ends the step at that token, which becomes the next draft zero, marked. A row that is still sunk
+  when it is done again stands, as DeepSeek computed it.
+- **Scheduler** (`scheduler/mixin.py`, vLLM's `scheduler.py`): a token goes to the client in the step that samples it and is
+  not sent again when it is committed. A preempted request commits the token its client already has.
+
+Before building it, the redo was tried by hand on one row at a time (`redo.py`, `redo.jsonl`):
+
+| Rows | Flagged | Right after one redo |
+|---|---:|---:|
+| 28 greedy replies, 12 with nothing flagged | 16 | 16, all at 98.7% or more |
+| 241 prompts that end where the collapse strikes | 218 | 217 |
+
+Every flagged row was a real failure: DeepSeek's best guess was under 10% in the replies and at most 20% in the prompts. The
+detector missed one collapse, which led to the next section.
+
+## The detector missed weak collapses
+
+A plain "hey" with thinking off gave "How can\n can I help you today?" with nothing flagged, on this branch and on today's
+engine alike. The old rule flagged a row above 70,000 in column 2455, or above 40,000 if its hidden state was also like the
+BOS's (cosine 0.7 or more). [redo-probe.json](redo-probe.json) and [readings.py](readings.py) recorded both readings:
+
+| Rows | Collapsed | Old rule flags | Likeness to the BOS alone flags |
+|---|---:|---:|---:|
+| 404 prompts: the failing points, the short chats, 192 close variants | 291 | 284 | 291 |
+| 9,241 words of ordinary and number-heavy replies | 1 | 0 | 1 |
+
+| | Column 2455 | Likeness to the BOS |
+|---|---:|---:|
+| Collapsed rows | 17,920 to 98,816 | 0.87 to 0.99 |
+| All other rows | up to 51,712 here, 64,256 in the December survey | up to 0.17 |
+
+The column cannot separate the two, and the likeness does so with nothing in between. So the likeness now decides, and the
+column (above 5,000) only picks the rows worth comparing. This also ends the case where a large column value alone changed a
+token. The one collapse in ordinary text is real: a Chinese table came out as `| 城市 |  \x08人口`, best guess 3.6%.
+
+## Results on one Spark
+
+`today` is candidate-91's own rule (hold every token, swap a collapsed row's for its runner-up); boots 1 and 2 ran on the
+screening overlay with nothing blocked, `plain` on candidate-91 as it is. Commands: `speed.py OUT --arm LABEL`, then
+`replies.py OUT --arm LABEL --points FILES`, first thing on a fresh boot. redo-1 ran the old detector limits, on a boot that
+had already served requests and with 8 repeats, not 12.
+
+First token (median) and decode, one stream:
+
+| Boot | Repeated prompt, 60 tokens | Repeated, 930 | New, 60 | New, 930 | Decode after the first token | Four 200-token replies, twice |
+|---|---:|---:|---:|---:|---:|---:|
+@@SPEED@@
+
+- A repeated prompt's first word comes one step sooner, about 100 ms.
+- A new prompt's first word is dominated by reading experts from the drive, and the saved step is lost in the spread.
+- "Decode after the first token" flatters an engine that holds the first token, since its clock starts a step late. The
+  last column does not.
+- All of the redo boots' 200-token greedy replies are word for word today's. Those of the always-on block were not.
+
+Replies:
+
+| Boot | Exact copies right | Replies to prompts that can collapse | Words | From a collapsed row | Rows done again | Still sunk |
+|---|---:|---:|---:|---:|---:|---:|
+@@REPLIES@@
+
+[replies.py](replies.py) asks every question behind the failing points (out to 3,154 tokens), and the short chats under each
+system prompt with thinking off and on, all greedy and at temperature 1. A word counts as collapsed if its row's
+distribution was the BOS's own, read from the logprobs, so the count does not depend on the detector.
+
+The wrong copy is the same one on each boot: asked to output `{"count":3}` at temperature 1, the model talks about the JSON
+instead. The sentence is coherent and no row in it was left collapsed.
+
+## Tests
+
+On a Spark, in the candidate-91 image with this branch's files: the sampling, sampler, detector, router, verification,
+drafter and scheduler suites pass (`tests/v1/core`, `tests/v1/spec_decode`, `tests/v1/worker/gpu`, `test_gpu_*sampl*`,
+`test_gpu_sink`, `test_deepseek_v41_tilelang_router` and `_pdl`, `test_late_admission_sink`, `test_lite`,
+`test_cluster_features`, `test_prepare_kernels`). `tests/v1/core` needs `scripts/release_tests/deepseek_models.py`, or 67 of
+its tests look for models the node does not have.
+
+## Limits
+
+- **A collapsed last prompt row is not done again**, as today: its request has no token of its own yet. It happens when a
+  client sends the start of the reply itself, or the text of an earlier one.
+- A row that is still sunk the second time stands (1 of 218 above).
+- One Spark only. Three and four Sparks have not run this.
+
+## To integrate
+
+1. Merge the branch, and add [redo/vllm.patch](redo/vllm.patch) to the end of the candidate's vLLM series.
+2. Set `"sink": null` in the candidate's profiles, as [redo.json](redo.json) does. The 1221 release's profile names the old
+   limits (70,000 and 40,000), and the engine now refuses them. `scripts/recipe.py` (`_validate_sink`) and
+   `tests/test_recipe.py` still know those keys.
+3. On promotion, change what `docs/benchmarks.md` and `docs/current-state.md` say of the held token.
+4. Left for a separate change: the runner-up of every draw and the old cut (`SinkAlternates`, `sink_cut`, `cut_cols`) are still
+   computed or declared, and nothing uses them now.
