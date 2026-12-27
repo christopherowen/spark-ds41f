@@ -4,6 +4,7 @@
 sweep   the next-token distribution after a fixed reply prefix, with the filler between BOS and the
         prefix grown so the prefix's last token sits at a chosen distance from BOS
 edge    the public recipe that is flat up to the edge, with ten words and with spaces in front of BOS
+answer  the edge test's flat points with the answer left to the engine, and with a space for the BOS
 scan    the same distribution at positions stepped through whole texts, ordinary and repetitive
 repeat  chat replies to long repetitive messages; the server's Sink: log lines give the sunk rows
 live    chat replies at chosen prompt lengths; the server's Sink: log lines give the sunk rows
@@ -155,6 +156,30 @@ def edge(base, out, args):
             out(r)
 
 
+def answer(base, out, args):
+    """The edge test's flat points past 128 (--have), with the answer left to the engine: does the hold replace a
+    token of a real reply there? Then the same points with a space in place of the BOS."""
+    prior = top(base, [BOS])
+    enc = lambda s: tok(base, s)
+    ref, space = [SYSTEM] + enc("Reference."), enc(" ")
+    head, ans = [USER] + enc('Output {"ok":true}') + [ASSISTANT, THINK_END], enc('{"ok":')
+    pts = sorted({(r["word"], r["distance"]) for f in args.have for r in map(json.loads, open(f))
+                  if r["kind"] == "edge" and r["flat"] and r["distance"] > 128 and r["tail"] == "json" and not r["lead"]})
+    fill = {w: enc((" " + w) * 4200) for w in {w for w, _ in pts}}
+
+    def run(p):
+        w, d = p
+        ids = [BOS] + ref + fill[w][: d - len(ref) - len(head) - len(ans)] + head
+        c = post(base, "/v1/completions", {"model": MODEL, "prompt": ids, "max_tokens": 8, "temperature": 0})
+        swap = top(base, space + ids[1:] + ans)
+        return {"kind": "answer", "word": w, "distance": d, "prompt_tokens": len(ids), "text": c["choices"][0]["text"],
+                "sink": c["usage"].get("sink_rejection"), "id": c["id"],
+                "space_flat": is_flat(swap, prior), "space_top": swap[:3]}
+    with cf.ThreadPoolExecutor(args.streams) as ex:
+        for r in ex.map(run, pts):
+            out(r)
+
+
 def scan(base, out, args):
     prior = top(base, [BOS])
     out({"kind": "prior", "top": prior[:10]})
@@ -260,7 +285,7 @@ def ttft(base, out, args):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=("sweep", "edge", "scan", "repeat", "live", "ttft"))
+    ap.add_argument("mode", choices=("sweep", "edge", "answer", "scan", "repeat", "live", "ttft"))
     ap.add_argument("output")
     ap.add_argument("--base", default="http://127.0.0.1:8000")
     ap.add_argument("--streams", type=int, default=4)
@@ -271,7 +296,7 @@ if __name__ == "__main__":
     ap.add_argument("--words", default="blue,red,the,one,and,data,ok,hello,0,very")
     ap.add_argument("--dense", default="", help="edge: every distance of range start:stop:step instead of the default ones")
     ap.add_argument("--tails", default="", help="edge: hello, json or both")
-    ap.add_argument("--have", nargs="*", default=[], help="sweep outputs whose points are not measured again")
+    ap.add_argument("--have", nargs="*", default=[], help="sweep: outputs whose points are not measured again; answer: edge outputs to take the points from")
     ap.add_argument("--corpus", default=".")
     ap.add_argument("--docs", type=int, default=60)
     ap.add_argument("--doc-tokens", type=int, default=4000)
