@@ -1566,7 +1566,7 @@ def lldpd_warnings(node_name: str, facts: dict[str, str], cabled: bool = True) -
     ]
 
 
-FAN_CONTROL_VERSION = "0.1.5"
+FAN_CONTROL_VERSION = "0.1.7"
 # The driver logs under its own name, with hyphens; the module's name has underscores.
 FAN_CONTROL_REFUSAL_LOG = "sudo dmesg | grep -i dgx-ec"
 FAN_CONTROL_UPGRADE = ("https://github.com/christopherowen/dgx-spark-fan-control/blob/"
