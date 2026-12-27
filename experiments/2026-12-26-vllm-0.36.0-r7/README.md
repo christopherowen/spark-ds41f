@@ -8,7 +8,7 @@
 ## Shape Updates Over `r6`
 
 1. **`tp1` (`tp1.json` / `tp1-dev.json`):**
-   - `sizing`: `max_num_seqs = 8` (`1–48` PIECEWISE CUDA graphs), `max_num_batched_tokens = 32824` (`long_prefill_token_threshold = 32768`), `kv_cache_memory_bytes = 2,751,463,424` (`2.5625 GiB` GPU KV + `128 GiB` NVMe KV ring).
+   - `sizing`: `max_num_seqs = 8` (`1–48` PIECEWISE CUDA graphs), `max_num_batched_tokens = 32816` (`long_prefill_token_threshold = 32768`, 256-token block-aligned), `kv_cache_memory_bytes = 2,751,463,424` (`2.5625 GiB` GPU KV + `128 GiB` NVMe KV ring).
    - `expert_offload`: `global_slots = 5346`, `slot_memory = "device"`, `prefill_next_use = true`, `prefill_scratch_in_slots = true`, `prefill_memory_slots = 400`, `pair_eviction = true`.
    - `scheduler.prefill_layer_segments`: `min_tokens = 4096`, `max_tokens = 8192`.
    - `speculative.adaptive_verification_row_cost = 0.38` (with live-row `OnlineStepCostModel` across all stream counts and uncapped NVMe break-even cutoff).
