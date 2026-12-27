@@ -85,12 +85,12 @@ In the current images, with nothing replaced:
 python3 -m unittest discover -s tests
 # in the candidate image, one GPU
 python -m pytest tests/kernels/test_deepseek_v41_tilelang_mhc.py -p tests.kernels.deepseek_v41_pdl_sources
-# the bench: the same bundle with the base image and with the candidate image; set both tags first
-B=experiments/2026-12-25-mhc-mixes-side-stream/bundles/decode-entry
+# the bench: a copy of the bundle, once with the base image and once with the candidate image; set both tags first
+B=$(mktemp -d)/decode-entry
+cp -R experiments/2026-12-25-mhc-mixes-side-stream/bundles/decode-entry "$B"
 image() { python3 -c 'import json, sys; p = sys.argv[1] + "/candidate.json"; c = json.load(open(p)); c["image"] = sys.argv[2]; json.dump(c, open(p, "w"), indent=2)' "$B" "$1"; }
 image "$BASE_IMAGE" && scripts/lab.py kernel-local $B --out $B/out/base
 image "$CANDIDATE_IMAGE" && scripts/lab.py kernel-local $B --out $B/out/candidate
-git checkout $B/candidate.json
 # the lab checks only the exit status; this must print nothing
 diff <(grep -o '"digest.*' $B/out/base/output.txt) <(grep -o '"digest.*' $B/out/candidate/output.txt)
 ```
