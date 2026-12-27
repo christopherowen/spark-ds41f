@@ -1656,14 +1656,26 @@ def _sink_policy_kernel(
         tries = tl.load(tries_ptr + req_state_idx)
         slot = tl.minimum(tries, NUM_ALTERNATES - 1)
         state = req_state_idx * NUM_ALTERNATES
-        alternate = tl.load(alternates_ptr + state + slot)
-        rejected = draft_zero_flag & (tries < NUM_ALTERNATES) & (alternate >= 0)
+        # The same token goes through again, once.
+        alternate = tl.load(draft_ptr + start).to(tl.int64)
+        rejected = draft_zero_flag & (tries < 1) & (alternate >= 0)
         outcome = tl.where(rejected, 2, tl.where(draft_zero_flag, 3, outcome))
-        drafter_flags = tl.where(rejected, 0, accepted_flags + cut.to(tl.int32))
-        cut_row = tl.where(cut & (not rejected), num_sampled, -1)
+        # The first accepted drafter token whose own row is sunk ends the step.
+        sunk = row_flags & (rows >= 1) & (rows < num_sampled)
+        first = tl.min(tl.where(sunk, rows, PADDED_WIDTH), axis=0)
+        cut = (not rejected) & (first < num_sampled)
+        drafter_flags = cut.to(tl.int32)
+        cut_row = tl.where(cut, first, -1)
+        if cut:
+            tl.store(
+                num_rejected_ptr + req,
+                tl.load(num_rejected_ptr + req) + num_sampled - first,
+            )
+            tl.store(num_sampled_ptr + req, first)
+        num_sampled = tl.where(cut, first, num_sampled)
         if rejected:
-            # Draft zero is replaced by its next alternate; the request's
-            # position does not advance (all of its rows are rejected).
+            # Draft zero goes through again; the request's position does not
+            # advance (all of its rows are rejected).
             draft_zero = tl.load(draft_ptr + start).to(tl.int64)
             tl.store(sampled_row, alternate)
             tl.store(num_sampled_ptr + req, 1)
@@ -1679,7 +1691,7 @@ def _sink_policy_kernel(
                     tl.load(alternate_ranks_ptr + state + slot),
                 )
             # The request state already holds draft zero as its last token:
-            # take it out, so the update appends the alternate in its place.
+            # take it out, so the update appends it once.
             tl.store(
                 total_len_ptr + req_state_idx,
                 tl.load(total_len_ptr + req_state_idx) - 1,
@@ -1709,7 +1721,7 @@ def _sink_policy_kernel(
                     tl.load(new_alternate_ranks_ptr + new, mask=in_range),
                     mask=in_range,
                 )
-            tl.store(tries_ptr + req_state_idx, 0)
+            tl.store(tries_ptr + req_state_idx, cut.to(tl.int32))
             # Draft zero first, then the step's sampled tokens.
             shift = decoding.to(tl.int32)
             tokens = tl.load(sampled_row + rows, mask=rows < num_sampled)
@@ -1721,9 +1733,11 @@ def _sink_policy_kernel(
         outcome = tl.where(draft_zero_flag, 1, outcome)
         drafter_flags = accepted_flags
         cut_row = -1
-    # The largest flagged value among the rows the step judged (up to the
-    # first rejected draft) and its row, for the log line.
-    judged = row_flags & (rows <= num_sampled)
+    # The largest flagged value among the rows the step judged (its accepted
+    # tokens' own) and its row, for the log line.
+    judged = row_flags & (
+        (rows == 0) | (rows < num_sampled) | ((rows == num_sampled) & (cut_row >= 0))
+    )
     row_values = tl.load(values_ptr + start + rows, mask=rows < num_logits, other=0.0)
     value, value_row = tl.max(
         tl.where(judged, row_values, -1.0), axis=0, return_indices=True

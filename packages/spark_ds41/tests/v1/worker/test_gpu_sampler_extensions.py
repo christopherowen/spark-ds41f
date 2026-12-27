@@ -796,7 +796,7 @@ def test_shard_sampling_with_sink_rejection_matches_full_sampler(
 ):
     """1-token-per-request shard-local temp>0 sampling stays active under
     a sink sampler, produces exact Gumbel without-replacement alternates,
-    and recovers alternate 0 when the next step rejects draft zero."""
+    and keeps the token when the next step finds its row sunk."""
     from types import SimpleNamespace
 
     shard_vocab = VOCAB_SIZE - vocab_start
@@ -849,8 +849,7 @@ def test_shard_sampling_with_sink_rejection_matches_full_sampler(
     # trigger a sunk draft-zero flag on request 1's next decode step.
     runner._sink_decoding.zero_()
     runner._apply_sink(out, batch, sink_flags)
-    expected_alt0 = int(out.sink_alternates.tokens[1, 0].item())
-    assert int(runner.sink.alternates[1, 0].item()) == expected_alt0
+    token = int(out.sampled_token_ids[1, 0].item())
 
     runner._sink_decoding.fill_(1)
     next_flags = torch.tensor([0, 1, 0], dtype=torch.int8, device=DEVICE)
@@ -864,7 +863,8 @@ def test_shard_sampling_with_sink_rejection_matches_full_sampler(
     )
     next_out = runner._sample_from_shards(hidden, batch, next_flags)
     runner._apply_sink(next_out, next_batch, next_flags)
-    assert int(next_out.sampled_token_ids[1, 0].item()) == expected_alt0
+    assert int(next_out.sampled_token_ids[1, 0].item()) == token
+    assert runner.sink.tries[:3].tolist() == [0, 1, 0]
 
 
 @_SM12X
@@ -872,9 +872,8 @@ def test_shard_sampling_with_sink_rejection_matches_full_sampler(
 def test_shard_verification_with_sink_rejection_matches_full_rejection_sampler(
     monkeypatch, vocab_start
 ):
-    """Speculative temp>0 shard-local verification masks sunk drafter rows via
-    sink.cut and computes exact post-verification alternates matching
-    RejectionSampler on full logits."""
+    """Speculative temp>0 shard-local verification with sunk drafter rows, and its
+    post-verification alternates, match RejectionSampler on full logits."""
     from types import SimpleNamespace
 
     shard_vocab = VOCAB_SIZE - vocab_start
@@ -928,7 +927,7 @@ def test_shard_verification_with_sink_rejection_matches_full_rejection_sampler(
     ).to(torch.bfloat16)
     if vocab_start > 0:
         full_logits[:, :vocab_start] = float("-inf")
-    # Boost draft tokens strongly so clean drafts accept and flagged drafts get cut.
+    # Boost draft tokens strongly so drafts accept, sunk rows' own included.
     for req_base in (0, 4, 8):
         for step in range(3):
             tok = int(drafts[req_base + step + 1].item())
@@ -936,8 +935,8 @@ def test_shard_verification_with_sink_rejection_matches_full_rejection_sampler(
                 full_logits[req_base + step, tok] += 12.0
     set_logits(full_logits)
 
-    # Flag drafter row 2 of req 0 (cuts step 1) and drafter row 5 of req 1 (cuts step 0);
-    # req 2 accepts all 3 drafts and draws from its bonus row.
+    # Sunk: row 2 of req 0 and row 1 of req 1. The policy, not the verification, ends
+    # those requests' steps there.
     sink_flags = torch.tensor(
         [0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0], dtype=torch.int8, device=DEVICE
     )
@@ -1317,7 +1316,7 @@ def test_mixed_batch_split_matches_the_full_vocabulary_path(
 def test_single_collective_multirank_shard_verification_and_sampling(
     monkeypatch, use_dead_cut
 ):
-    """Multi-rank TP=4 shard-local verification (with sink cut + alternates +
+    """Multi-rank TP=4 shard-local verification (with a sunk row + alternates +
     optional dead-row cut) and 1-token sampling each execute in a single
     collective all-gather per step and match full-vocabulary reference outputs
     bit-for-bit across multiple 8192-column STATS_BLOCKs per rank."""
@@ -1404,7 +1403,7 @@ def test_single_collective_multirank_shard_verification_and_sampling(
     # 1. Speculative verification across TP=4 shards:
     # - req 0 (greedy): draft rejected on step 1 where rejected draft is 2nd-best logit
     #   (verifying greedy alternates do not mask rejected drafts);
-    # - req 1 (temp=0.7): draft cut on step 0 by sink_flags across shard boundaries;
+    # - req 1 (temp=0.7): a sunk drafter row, which the verification leaves alone;
     # - req 2 (temp=1.0): all live drafts accepted (stops at bonus row or dead_row_cut).
     cu4_np = np.array([0, 4, 8, 12], dtype=np.int32)
     cu4 = torch.from_numpy(cu4_np).to(DEVICE)
@@ -1471,7 +1470,7 @@ def test_single_collective_multirank_shard_verification_and_sampling(
     )
     torch.accelerator.synchronize()
 
-    # Precompute each rank's single verification packet (with sink.cut applied).
+    # Precompute each rank's single verification packet.
     num_cands = 4
     local_blocks = -(-shard_vocab // tr_mod.STATS_BLOCK)
     pkt_width = local_blocks * tr_mod._packet_block_stride(num_cands)
@@ -1479,8 +1478,7 @@ def test_single_collective_multirank_shard_verification_and_sampling(
     for r in range(tp_size):
         v_start = r * shard_vocab
         shard_l = full_logits[:, v_start : v_start + shard_vocab].contiguous().clone()
-        s_tmp, _, sink_tmp = _make_stack()
-        sink_tmp.cut(shard_l, sink_flags, drafts, cu4, 3, v_start, shard_vocab)
+        s_tmp, _, _ = _make_stack()
         pkt = torch.empty((12, pkt_width), dtype=torch.float32, device=DEVICE)
         tr_mod.prepare_shard_packet(
             local_packet=pkt,
