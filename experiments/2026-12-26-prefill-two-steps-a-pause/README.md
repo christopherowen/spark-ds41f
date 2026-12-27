@@ -2,7 +2,9 @@
 
 Base commit: `408d19a2` (candidate-90). Measured on 2026-12-27 on eight DGX Sparks behind one switch, driver 620.73.04, kernel 7.0.0-1028. **Result: while a 130k document is read, 4 streams write 81% faster and 8 streams 57% faster. The document takes 17% and 24% longer. The answers are the same.**
 
-**We measured an earlier form of this change,** see "What ran". The comparison is on top of the even expert split (#1519), not on plain candidate-90.
+**The rule was too wide, and we narrowed it on 2026-12-27.** It also gave two steps to short new parts of a long conversation. There the second step delays the first token by 36 to 75%, see "New parts of a conversation". Now only a prompt with more than 32,768 new tokens gets two steps. On the nodes the new parts that pause take as long as with one step again, and the 130k document keeps the numbers of the trial, see "The narrowed rule on the nodes".
+
+**The trial measured an earlier form of this change,** see "What ran". The comparison is on top of the even expert split (#1519), not on plain candidate-90.
 
 ## Hypothesis
 
@@ -16,7 +18,8 @@ With many writers the trade turns: a step of 32 takes about 85 ms, and a second 
 
 1. the profile's `max_interleave_steps`, if it sets one (only `1` is accepted, as before);
 2. one, unless the engine runs on eight nodes;
-3. two while at most eight requests write, else one.
+3. one, if the prompt has 32,768 new tokens or fewer. New tokens are those not found in the prefix cache, and the whole prompt counts, not what is left of it: the last chunk of a 130k document still gets two steps;
+4. two while at most eight requests write, else one.
 
 **The profile's number now reaches the scheduler.** `get_prefill_layer_segments_config` accepted `max_interleave_steps` and dropped it. The released `tp8-switched` inherits `1` from `tp4-ring`, so with that recipe nothing changes. A profile that wants the rule has to drop the setting:
 
@@ -28,9 +31,9 @@ With many writers the trade turns: a step of 32 takes about 85 ms, and a second 
 
 ## What ran
 
-B is what we serve: candidate-90 with the even expert split and this rule. A is the same without the rule, so the arms differ only in `scheduler/mixin.py`. `base.json` lists our site's settings.
+B is what we served until the afternoon of 2026-12-27: candidate-90 with the even expert split and this rule. A is the same without the rule, so the arms differ only in `scheduler/mixin.py`. `base.json` lists our site's settings.
 
-The measured file had the third rule above and not the first two. It ignored the `1` in the profile, as the released code does, and it did not check for eight nodes. On eight nodes with no number in the profile, it and this change give the same steps: `count_steps.py` counts them in the step loop of your `tests/test_deep_prompt_pacing.py`. While a 130k document is read, 4 and 8 streams get 64 steps and 9 and 16 streams get 32. The released code gives 32 to all of them. So with this change the profile has to drop `max_interleave_steps` to get the results below. The two conditions themselves are only covered by the tests.
+The measured file had only the fourth rule above. It ignored the `1` in the profile, as the released code does, it did not check for eight nodes, and it did not look at the length of the prompt. For a 130k document on eight nodes, with no number in the profile, it and this change give the same steps: `count_steps.py` counts them in the step loop of your `tests/test_deep_prompt_pacing.py`. 4 and 8 streams get 64 steps while the document is read, 9 and 16 streams get 32. The released code gives 32 to all of them. So with this change the profile has to drop `max_interleave_steps` to get the results below. The length of the prompt has run on the nodes since. The check for eight nodes and the profile's number are covered only by the tests and by `count_steps.py`.
 
 ## Trial
 
@@ -78,11 +81,75 @@ Alone, the document takes about 6.0 s in every boot. `runs/trial.json` has every
 
 Two boots had a few small requests of another GPU job (B1 five, A2 one). `runs/trial.json` lists them.
 
+## New parts of a conversation
+
+An agent sends its history again with a new part. Only the new part is read, but from 4,096 tokens on it pauses seven times a chunk like a document. We measured this only after the trial. One boot with one step (your scheduler) and our running engine with the rule of the trial, both with `min_tokens` 4,096, eight streams writing, medians of eight repeats.
+
+**History 40k**
+
+| New tokens | First token, one step | Two steps | | Streams while reading, tok/s, one step | Two steps | Tokens the streams lose, one step | Two steps |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 3,000 | 0.43 s | 0.46 s | +6% | 134 | 120 | 104 | 111 |
+| 3,900 | 0.52 s | 0.54 s | +5% | 95 | 100 | 139 | 142 |
+| 4,300 | 0.82 s | 1.35 s | **+65%** | 190 | 235 | 144 | 174 |
+| 6,000 | 0.88 s | 1.44 s | **+63%** | 191 | 210 | 158 | 219 |
+| 8,000 | 0.98 s | 1.51 s | **+55%** | 157 | 202 | 200 | 247 |
+| 12,000 | 1.14 s | 1.70 s | **+49%** | 143 | 180 | 253 | 315 |
+| 24,000 | 1.69 s | 2.30 s | **+36%** | 92 | 135 | 455 | 521 |
+
+**History 60k,** where a multiple of 32,768 tokens falls 6,144 tokens into the new part and cuts it there
+
+| New tokens | First token, one step | Two steps | | Streams while reading, tok/s, one step | Two steps | Tokens the streams lose, one step | Two steps |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 3,000 | 0.45 s | 0.46 s | +4% | 116 | 122 | 118 | 119 |
+| 3,900 | 0.52 s | 0.55 s | +5% | 107 | 95 | 142 | 157 |
+| 4,300 | 0.81 s | 1.41 s | **+75%** | 223 | 217 | 126 | 223 |
+| 6,000 | 0.95 s | 1.48 s | **+55%** | 203 | 219 | 169 | 244 |
+| 8,000 | 1.02 s | 1.49 s | **+46%** | 152 | 196 | 232 | 260 |
+| 12,000 | 1.53 s | 2.59 s | **+69%** | 184 | 212 | 296 | 438 |
+| 24,000 | 2.10 s | 3.17 s | **+51%** | 130 | 175 | 519 | 642 |
+
+"Tokens the streams lose" is what the eight streams did not write until the first token came, against 377 and 365 tokens/s with nothing beside them, measured in the boot with one step.
+
+**From 4,300 to 24,000 new tokens the second step costs everyone.** The first token comes 36 to 75% later, over the 25% we had set as our limit for the document. The streams mostly write faster meanwhile, but the wait is longer, and they lose more tokens in total at every size. The answers are the same in all 112 pairs. The two sizes below the threshold, which the change does not touch, differ by 4 to 6%.
+
+The limit of 32,768 was set before this measurement as "more than one chunk". Nothing between 24,000 and 130,000 new tokens is measured. `runs/new-parts.json` has every reading.
+
+## The narrowed rule on the nodes
+
+One boot on 2026-12-27, with the client, the texts and the settings of the runs above. It ran `scheduler/mixin.py` of this pull request, byte for byte, with the released config parser. That parser drops the profile's number, so nothing had to be unset.
+
+**This engine has `min_tokens` 8,192,** which is a separate change. A chunk under 8,192 tokens is read in one piece there, so only new parts with a longer chunk say something about this rule. First token beside eight streams, medians of eight:
+
+| History | New tokens | One step, `min_tokens` 4,096 | Wide rule, 8,192 | Narrowed rule, 8,192 | Narrowed against wide |
+|---|---:|---:|---:|---:|---:|
+| 40k | 12,000 | 1.14 s | 1.66 s | 1.16 s | -30% |
+| 40k | 24,000 | 1.69 s | 2.18 s | 1.69 s | -22% |
+| 60k | 24,000 | 2.10 s | 2.43 s | 1.99 s | -18% |
+
+At 60k the first 6,144 tokens are a chunk of their own and do not pause, so that row is not a clean comparison with one step. The sizes with no chunk of 8,192 tokens or more get no pauses under either rule and differ by at most 3.5%.
+
+The 130k document, median of the repeats:
+
+| Streams | | B1 / B2 of the trial | Narrowed rule |
+|---:|---|---:|---:|
+| 4 | streams while reading, tok/s together | 59.1 / 60.3 | 57.3 |
+| 4 | document, s | 8.76 / 8.65 | 8.71 |
+| 8 | streams while reading | 98.6 / 99.6 | 99.4 |
+| 8 | document | 10.02 / 9.90 | 9.87 |
+| 16 | streams while reading | 113.5 / 113.7 | 112.3 |
+| 16 | document | 8.57 / 8.50 | 8.52 |
+
+Before this run we had set these limits: the three new parts at least 10% earlier than with the wide rule and at most 10% later than with one step, the sizes read in one piece within 10% of before, the document and the streams within 10% of B1 and B2, a median longest gap of at most 0.85 s, the same answers. All are met. `runs/narrowed-rule.json` has every reading.
+
 ## Not measured
 
 - The first token of a short request that arrives while the document is read. You report it in `2026-12-15-layer-preemption`; we have no number for it.
 - More than one document at a time, any node count other than eight, Sonar.
-- This change exactly as it stands, on the nodes.
+- The profile's number on the nodes. Our engine has the released config parser, which drops it.
+- The narrowed rule with `min_tokens` 4,096, as released.
+- New parts between 24,000 and 130,000 tokens.
+- A new part that arrives while a document is read. It still waits through the document's two steps a pause. Only the start of the next chunk takes one step when a shorter part waits too.
 
 ## Earlier runs
 
@@ -105,7 +172,7 @@ Every boot differs from the others in something else: the seats, the KV size, th
 
 ## Tests
 
-`test_prefill_interleave_steps.py` has 28 cases on the pause functions: the number of writers, the node count and the profile's number. `test_cluster_features.py` checks that the number reaches the scheduler. In the candidate-90 image without a GPU, `tests/v1/core` and `tests/test_cluster_features.py` give 2,099 passed and 3 failed; the released code gives 2,070 passed and the same 3 failed. Those three need a GPU. On a machine without a GPU vLLM names no device type, so a small plugin set it to `cpu`.
+`test_prefill_interleave_steps.py` has 37 cases on the pause functions: the number of writers, the length of the new part, the node count and the profile's number. `test_cluster_features.py` checks that the number reaches the scheduler. In the candidate-90 image without a GPU, `tests/v1/core` and `tests/test_cluster_features.py` give 2,108 passed and 3 failed; the released code gives 2,070 passed and the same 3 failed. Those three need a GPU. On a machine without a GPU vLLM names no device type, so a small plugin set it to `cpu`.
 
 ## What you have already measured
 

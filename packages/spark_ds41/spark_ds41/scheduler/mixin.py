@@ -139,15 +139,18 @@ class SparkSchedulerMixin:
     # The long prompt gave a step away and no prefill has started since.
     _spark_gave_way: bool = False
     _PREFILL_SEGMENT_SHORT_DEFER_MULTIPLIER: int = 2
-    # Steps other requests get between two pieces of a paused prefill. On eight nodes, the
-    # only count we measured, two while at most ``_PREFILL_FEW_WRITERS`` requests write: a
-    # step of 32 requests takes about 85 ms there and a 32k chunk, which computes in 1.6 s,
-    # pauses seven times, so with many writers a second step would add 0.6 s to every chunk.
+    # Steps other requests get between two pieces of a paused prefill. Two on eight nodes,
+    # the only count we measured, while at most ``_PREFILL_FEW_WRITERS`` requests write and
+    # the prompt has more than ``_PREFILL_TWO_STEP_TOKENS`` new tokens: a chunk pauses seven
+    # times however long it is, so a second step holds up a short prompt by up to 75%.
+    # A step of 32 requests takes about 85 ms there and a 32k chunk, which computes in
+    # 1.6 s, so with many writers a second step would add 0.6 s to every chunk.
     # A profile that sets ``max_interleave_steps`` gets that number.
     _PREFILL_INTERLEAVE_STEPS: int = 1
     _PREFILL_INTERLEAVE_STEPS_FEW_WRITERS: int = 2
     _PREFILL_FEW_WRITERS: int = 8
     _PREFILL_TWO_STEP_NODES: int = 8
+    _PREFILL_TWO_STEP_TOKENS: int = 32_768
     # Waiting requests a step looks at: at least 64, and two full sets of seats.
     _WAITING_SCAN: int = 64
     # With more prompt tokens than this many step budgets waiting behind it, a chunk
@@ -507,8 +510,19 @@ class SparkSchedulerMixin:
             and self._spark_has_long_prefill_candidate()
         )
 
-    def _spark_interleave_steps(self) -> int:
-        """Steps other requests get between two pieces of a paused prefill."""
+    def _spark_new_prompt_tokens(self, request: "Request") -> int:
+        """The prompt tokens ``request`` did not find in the prefix cache, read or not.
+
+        After a preemption, when that count is gone, the tokens it still has to read.
+        """
+        stats = getattr(request, "prefill_stats", None)
+        if stats is not None and stats.num_prompt_tokens:
+            return stats.num_computed_tokens
+        return request.num_tokens - self._spark_waiting_computed_tokens(request)
+
+    def _spark_interleave_steps(self, *prompts: "Request") -> int:
+        """Steps other requests get between two pieces of a paused prefill, where
+        ``prompts`` are the requests whose chunk is paused or could start next."""
         fixed = getattr(self._prefill_segments_cfg, "max_interleave_steps", None)
         if fixed is not None:
             return int(fixed)
@@ -520,9 +534,22 @@ class SparkSchedulerMixin:
             not r.is_prefill_chunk and not self._needs_no_more_steps(r)
             for r in self.running
         )
-        if writers <= self._PREFILL_FEW_WRITERS:
+        if writers <= self._PREFILL_FEW_WRITERS and all(
+            self._spark_new_prompt_tokens(r) > self._PREFILL_TWO_STEP_TOKENS
+            for r in prompts
+        ):
             return self._PREFILL_INTERLEAVE_STEPS_FEW_WRITERS
         return self._PREFILL_INTERLEAVE_STEPS
+
+    def _spark_long_prefills(self) -> list["Request"]:
+        """The requests whose next chunk could be a long one."""
+        min_tokens = self._spark_prefill_segment_min_tokens()
+        running = (r for r in self.running if r.is_prefill_chunk)
+        return [
+            r
+            for r in (*running, *self._spark_waiting_to_prefill(64))
+            if r.num_tokens - self._spark_waiting_computed_tokens(r) >= min_tokens
+        ]
 
     def _spark_begin_prefill_segment_step(self, token_budget: int) -> str:
         """Decide layer-boundary prefill preemption mode for this step."""
@@ -535,7 +562,7 @@ class SparkSchedulerMixin:
         if req is None or req not in self.running:
             self._paused_prefill = None
             return "normal"
-        max_interleave = self._spark_interleave_steps()
+        max_interleave = self._spark_interleave_steps(req)
         if (
             paused.interleaved_steps < max_interleave
             and self._spark_has_runnable_non_paused(paused)
@@ -568,7 +595,7 @@ class SparkSchedulerMixin:
             return False
         if not self._spark_has_long_prefill_candidate():
             return False
-        max_interleave = self._spark_interleave_steps()
+        max_interleave = self._spark_interleave_steps(*self._spark_long_prefills())
         if self._spark_has_waiting_short_for_segments():
             max_short_defer = (
                 max(
@@ -669,7 +696,7 @@ class SparkSchedulerMixin:
         if has_other_scheduled or (
             not force_start
             and num_runnable_decodes > 0
-            and self._prefill_segment_defer_steps < self._spark_interleave_steps()
+            and self._prefill_segment_defer_steps < self._spark_interleave_steps(request)
         ):
             return "defer", is_encoder_only, segments
         return "start", is_encoder_only, segments

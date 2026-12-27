@@ -3,5 +3,5 @@
  "changes": [
   "scheduler/mixin.py: two decode steps a pause of a prompt while at most eight requests write, else one"
  ],
- "differs_from_this_pull_request": "the measured file had the same rule without two conditions: it ignored the profile's max_interleave_steps and did not check for eight nodes. On eight nodes, with no number in the profile, both give the same steps (count_steps.py)"
+ "differs_from_this_pull_request": "the measured file had the same rule without three conditions: it ignored the profile's max_interleave_steps, did not check for eight nodes, and gave two steps to prompts of any length. For a 130k document on eight nodes, with no number in the profile, both give the same steps (count_steps.py). The rule with the limit on the length ran later, see runs/narrowed-rule.json"
 }
