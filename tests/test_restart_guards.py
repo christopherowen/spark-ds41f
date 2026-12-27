@@ -106,7 +106,7 @@ class StartAndStopTest(unittest.TestCase):
         findings = findings or []
         calls = []
 
-        def run_ssh(_nodes, node, *argv, timeout=None):
+        def run_ssh(_nodes, node, *argv, timeout=None, stdin=None):
             calls.append((node["name"], argv[:2]))
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
@@ -199,7 +199,7 @@ class NodePreflightTest(unittest.TestCase):
                  profile: bool = True, committed: bool = True) -> list[str]:
         doctors = []
 
-        def run_ssh(_nodes, _node, *argv, timeout=None):
+        def run_ssh(_nodes, _node, *argv, timeout=None, stdin=None):
             if argv[:2] == ("test", "-f"):
                 return subprocess.CompletedProcess(argv, 0 if profile else 1)
             if argv[:3] == ("docker", "image", "inspect"):
@@ -398,7 +398,7 @@ class SyncProfileTest(unittest.TestCase):
                    **IMAGE_CLUSTER}
         args = argparse.Namespace(revision=None, apply=True, cluster_config="config/x.local.json")
 
-        def run_ssh(_nodes, node, *argv, timeout=None):
+        def run_ssh(_nodes, node, *argv, timeout=None, stdin=None):
             return subprocess.CompletedProcess(argv, 1 if node["name"] == "dgx2" else 0)
 
         published = subprocess.CompletedProcess([], 0, stdout="origin/main\n")
@@ -437,7 +437,7 @@ class LostConnectionTest(unittest.TestCase):
         """Run wait_for_api with replies(node, argv, round) and a clock that only sleeps advance."""
         clock = [0.0]
 
-        def run_ssh(_nodes, node, *argv, timeout=None):
+        def run_ssh(_nodes, node, *argv, timeout=None, stdin=None):
             self.assertIsNotNone(timeout)
             reply = replies(node["name"], argv, clock[0])
             if isinstance(reply, Exception):
@@ -519,7 +519,7 @@ class LostConnectionTest(unittest.TestCase):
 
     def test_a_stop_that_cannot_reach_a_node_fails(self) -> None:
         for lost in ("systemctl", "docker"):
-            def run_ssh(_nodes, node, *argv, timeout=None):
+            def run_ssh(_nodes, node, *argv, timeout=None, stdin=None):
                 if node["name"] == "dgx2" and argv[0] == lost:
                     return LOST
                 return answer(3) if argv[0] == "systemctl" else answer()
@@ -575,7 +575,7 @@ class FakeNodes:
         self.unguarded: list[str] = []
         self.lock = threading.Lock()
 
-    def run_ssh(self, _nodes, node, *argv, timeout=None):
+    def run_ssh(self, _nodes, node, *argv, timeout=None, stdin=None):
         name, verb = node["name"], " ".join(argv[:2])
         with self.lock:
             lost = self.lose.get((name, verb))
@@ -878,13 +878,21 @@ class BuddyDefragmentationBeforeLaunchTest(unittest.TestCase):
     def test_defragment_buddy_memory_runs_drop_caches_and_compact_on_every_node(self) -> None:
         seen = []
 
-        def fake_ssh(_nodes, node, *argv):
+        def fake_ssh(_nodes, node, *argv, stdin=None, timeout=None):
+            if stdin is not None:
+                self.assertIn(node["name"], [name for name, _ in seen])  # after the sweeps
+                self.assertEqual(argv, ("sudo", "-n", "python3", "-"))
+                self.assertIn("def wanted_order(", stdin)
+                ordered.append(node["name"])
+                return subprocess.CompletedProcess(argv, 0, stdout="{}", stderr="")
             seen.append((node["name"], argv))
             return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
 
+        ordered = []
         with mock.patch.object(spark, "run_ssh", side_effect=fake_ssh):
             spark.defragment_buddy_memory(NODES3, NODES3["nodes"])
 
+        self.assertEqual(sorted(ordered), ["dgx1", "dgx2", "dgx3"])
         self.assertEqual(sorted(name for name, _ in seen), ["dgx1", "dgx2", "dgx3"])
         for _, argv in seen:
             self.assertEqual(
@@ -924,7 +932,7 @@ class BuddyDefragmentationBeforeLaunchTest(unittest.TestCase):
             )
 
     def test_a_refused_node_warns_and_does_not_stop_the_others(self) -> None:
-        def fake_ssh(_nodes, node, *argv):
+        def fake_ssh(_nodes, node, *argv, stdin=None, timeout=None):
             code = 1 if node["name"] == "dgx2" else 0
             return subprocess.CompletedProcess(argv, code, stdout="", stderr="sudo: a password is required")
 
@@ -939,7 +947,7 @@ class BuddyDefragmentationBeforeLaunchTest(unittest.TestCase):
     def start(self, cluster: dict, **options) -> tuple[list, str]:
         events = []
 
-        def fake_ssh(_nodes, node, *argv):
+        def fake_ssh(_nodes, node, *argv, stdin=None, timeout=None):
             if argv[:2] == ("docker", "run"):
                 events.append(("launch", node["name"]))
             return subprocess.CompletedProcess(argv, 0, stdout="cid\n", stderr="")
@@ -986,7 +994,7 @@ class BuddyDefragmentationBeforeLaunchTest(unittest.TestCase):
                 self.assertEqual(events[0][0], "defrag")
                 self.assertEqual(sorted(events[0][1]), ["dgx1", "dgx2", "dgx3"])
                 self.assertEqual([kind for kind, _ in events].count("defrag"), 1)
-                self.assertIn("every node: drop clean caches and compact memory", out)
+                self.assertIn("every node: drop clean caches, compact memory and put it in order by DRAM half", out)
 
     def test_a_profile_can_turn_the_defragmentation_off(self) -> None:
         events, out = self.start({**CLUSTER, "host": {"defragment_before_start": False}})
@@ -1001,6 +1009,20 @@ class BuddyDefragmentationBeforeLaunchTest(unittest.TestCase):
         kinds = [kind for kind, _ in events]
         self.assertEqual(kinds.count("forget"), 1)
         self.assertLess(kinds.index("forget"), kinds.index("launch"))
+
+    def test_a_node_that_cannot_order_its_memory_warns_and_the_start_goes_on(self) -> None:
+        def fake_ssh(_nodes, node, *argv, stdin=None, timeout=None):
+            if stdin is not None and node["name"] == "dgx1":
+                raise subprocess.TimeoutExpired(argv, timeout)
+            refused = stdin is not None and node["name"] == "dgx2"
+            return subprocess.CompletedProcess(argv, int(refused), stdout="", stderr="huge pages are in use" if refused else "")
+
+        err = io.StringIO()
+        with mock.patch.object(spark, "run_ssh", side_effect=fake_ssh), contextlib.redirect_stderr(err):
+            spark.defragment_buddy_memory(NODES3, NODES3["nodes"])
+        self.assertIn("WARN: dgx1: free memory not put in order (no answer in 60 s)", err.getvalue())
+        self.assertIn("WARN: dgx2: free memory not put in order (huge pages are in use)", err.getvalue())
+        self.assertNotIn("dgx3", err.getvalue())
 
 
 if __name__ == "__main__":

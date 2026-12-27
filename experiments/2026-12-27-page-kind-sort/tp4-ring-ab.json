@@ -1,0 +1,11 @@
+{
+  "notes": "Both arms of the engine test on tp4-ring (64 KiB kernel): ab_driver.sh prepares the free memory itself, so cluster start leaves it alone.",
+  "extends": {
+    "config": "experiments/2026-12-26-vllm-0.36.0-r7/tp4.json"
+  },
+  "set": {
+    "host": {
+      "defragment_before_start": false
+    }
+  }
+}

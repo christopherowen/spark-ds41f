@@ -1,0 +1,57 @@
+benchmarking http://10.0.1.71:8000 (experiments/2026-12-27-page-kind-sort/tp4-ring-ab.json); writing results/private/page-kind-sort/tp4/3-halves/bench/bench.json
+fan curve: dgx1 started, dgx2 started, dgx3 started, dgx4 started
+decode:
+  warmup: one discarded sample per point
+  round 1: code-c1 tps ±-%, code-c8 tps ±-%, prose-c1 tps ±-%, prose-c8 tps ±-%
+  round 2: code-c1 tps ±13.65%, code-c8 tps ±6.96%, prose-c1 tps ±2.79%, prose-c8 tps ±27.26%
+  round 3: code-c1 tps ±3.42%, code-c8 tps ±1.73%, prose-c1 tps ±0.55%, prose-c8 tps ±5.79%
+  round 4: code-c1 tps ±2.36%, code-c8 tps ±2.31%, prose-c1 tps ±0.46%, prose-c8 tps ±3.08%
+  round 5: code-c1 tps ±1.6%, code-c8 tps ±1.64%, prose-c1 tps ±0.34%, prose-c8 tps ±2.13%
+  round 6: all points converged
+prefill:
+cooling: dgx1 63.6 C, dgx2 60.5 C, dgx3 68.2 C; no fan control here, waiting until all are below 57 C
+cooling: dgx1 50.8 C, dgx2 44.8 C, dgx3 56.8 C, dgx4 43.0 C after 20 s
+  prefill 131072: 16389 tok/s
+cooling: dgx1 68.7 C, dgx2 62.5 C, dgx3 74.0 C, dgx4 58.6 C; no fan control here, waiting until all are below 57 C
+cooling: dgx1 51.1 C, dgx2 45.2 C, dgx3 56.7 C, dgx4 43.8 C after 10 s
+  prefill 32768: 16074 tok/s
+cooling: dgx1 62.7 C, dgx2 57.4 C, dgx3 68.5 C; no fan control here, waiting until all are below 57 C
+cooling: dgx1 50.4 C, dgx2 44.8 C, dgx3 54.8 C, dgx4 42.8 C after 5 s
+  prefill 131072: 16694 tok/s
+cooling: dgx1 67.9 C, dgx2 62.9 C, dgx3 72.4 C, dgx4 57.8 C; no fan control here, waiting until all are below 57 C
+cooling: dgx1 51.8 C, dgx2 45.8 C, dgx3 55.8 C, dgx4 44.8 C after 5 s
+  prefill 32768: 15873 tok/s
+cooling: dgx1 63.2 C, dgx2 57.2 C, dgx3 66.5 C; no fan control here, waiting until all are below 57 C
+cooling: dgx1 50.8 C, dgx2 44.8 C, dgx3 53.9 C, dgx4 43.6 C after 5 s
+  prefill 131072: 16673 tok/s
+cooling: dgx1 68.2 C, dgx2 62.7 C, dgx3 71.1 C, dgx4 58.3 C; no fan control here, waiting until all are below 57 C
+cooling: dgx1 51.8 C, dgx2 45.8 C, dgx3 54.9 C, dgx4 44.8 C after 5 s
+  prefill 32768: 15649 tok/s
+fan curve: stopped on dgx1, dgx2, dgx3, dgx4
+decode (aggregate tok/s, 95% CI):
+  prose-c1                93.3 ± 0.3% n=6  
+  prose-c8               540.4 ± 1.8% n=6  
+  code-c1                153.6 ± 1.2% n=6  
+  code-c8                812.2 ± 1.2% n=6  
+decode primaries (mean ±95% CI): step ms | accepted/verified | tokens/step || tok/s measured aggregate / decode window | derived
+  prose-c1               24.84 ±0.5% |    0.535 ±1.7% |    2.344 ±0.4% ||     93.3 ±0.3% /     94.4 ±0.3% |     94.4 ±0.3%
+  prose-c8               31.50 ±2.2% |    0.640 ±0.8% |    2.180 ±0.6% ||    540.4 ±1.8% /    553.8 ±1.9% |    553.8 ±1.9%
+  code-c1                30.95 ±1.3% |    0.819 ±1.7% |    4.868 ±0.0% ||    153.6 ±1.2% /    157.3 ±1.3% |    157.3 ±1.3%
+  code-c8                40.51 ±1.5% |    0.818 ±0.9% |    4.290 ±1.4% ||    812.2 ±1.2% /    847.1 ±1.4% |    847.1 ±1.4%
+step time (ms, lower is better; independent of acceptance; concurrent points are decode-window estimates):
+  prose-c1               24.84 ± 0.5% n=6  
+  prose-c8               31.50 ± 2.2% n=6  
+  code-c1                30.95 ± 1.3% n=6  
+  code-c8                40.51 ± 1.5% n=6  
+prefill (tok/s):
+  32768 tokens         15865.4 ± 3.3% n=3  
+  131072 tokens        16585.3 ± 2.6% n=3  
+dgx1: min MemAvailable 10.65 GiB, swap growth 0.0 GiB
+dgx2: min MemAvailable 12.12 GiB, swap growth 0.0 GiB
+dgx3: min MemAvailable 12.16 GiB, swap growth 0.0 GiB
+dgx4: min MemAvailable 12.12 GiB, swap growth 0.0 GiB
+dgx1: GPU max 64.0 C (25.0 C below its limit at the closest), board max 74.1 C, power max 85.97 W, thermal slowdown 0.0 ms
+dgx2: GPU max 61.0 C (26.0 C below its limit at the closest), board max 69.8 C, power max 86.81 W, thermal slowdown 0.0 ms
+dgx3: GPU max 71.0 C (18.0 C below its limit at the closest), board max 77.8 C, power max 87.4 W, thermal slowdown 0.0 ms
+dgx4: GPU max 55.0 C (36.0 C below its limit at the closest), board max 62.8 C, power max 83.59 W, thermal slowdown 0.0 ms
+report: results/private/page-kind-sort/tp4/3-halves/bench/bench.json
