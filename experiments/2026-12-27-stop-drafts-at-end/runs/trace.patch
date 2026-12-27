@@ -1,0 +1,79 @@
+diff --git a/packages/spark_ds41/spark_ds41/runner/end_trace.py b/packages/spark_ds41/spark_ds41/runner/end_trace.py
+new file mode 100644
+index 00000000000..283b3099b48
+--- /dev/null
++++ b/packages/spark_ds41/spark_ds41/runner/end_trace.py
+@@ -0,0 +1,43 @@
++"""Measurement only: one line per step with every row it verified."""
++import json
++import time
++
++from vllm.utils.gpu_sync_debug import gpu_sync_allowed
++
++_out = None
++
++
++def record(runner, output, batch, started):
++    global _out
++    from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
++
++    n = batch.num_reqs
++    with gpu_sync_allowed():
++        start = batch.query_start_loc[: n + 1].tolist()
++        rows = start[n]
++        ids = batch.input_ids[:rows].tolist()
++        dead = batch.is_padding[:rows].tolist()
++        sampled = output.sampled_token_ids.tolist()
++        counts = output.num_sampled.tolist()
++        av = runner.adaptive_verification
++        conf = None
++        if not batch.has_prefill:
++            conf = av._confidence_probs[batch.idx_mapping].tolist()
++    now = time.perf_counter()
++    pool = GlobalExpertSlotPool.get_active_pool()
++    read = int(pool._mod.stats(pool._reader)["total_bytes_read"]) if pool else 0
++    reqs = []
++    for i, rid in enumerate(batch.req_ids):
++        a, b = start[i], start[i + 1]
++        if batch.has_prefill and b - a > 40:
++            reqs.append([rid, b - a, None, sampled[i][: counts[i]], None])
++            continue
++        reqs.append([
++            rid, ids[a:b], "".join("x" if d else "." for d in dead[a:b]),
++            sampled[i][: counts[i]],
++            None if conf is None else [round(c, 3) for c in conf[i][: b - a - 1]],
++        ])
++    if _out is None:
++        _out = open("/trace/steps.jsonl", "a", buffering=1)
++    _out.write(json.dumps([round(started, 5), round(now, 5), rows,
++                           batch.num_tokens_after_padding, read, reqs]) + "\n")
+diff --git a/packages/spark_ds41/spark_ds41/runner/mixin.py b/packages/spark_ds41/spark_ds41/runner/mixin.py
+index 119bb2cb4aa..95a46d5ff66 100644
+--- a/packages/spark_ds41/spark_ds41/runner/mixin.py
++++ b/packages/spark_ds41/spark_ds41/runner/mixin.py
+@@ -4059,7 +4059,16 @@ class SparkModelRunnerMixin:
+                 num_event_fields=NUM_SINK_EVENT_FIELDS,
+             )
+ 
+-    def _finalize_spark_sample(
++    def _finalize_spark_sample(self, output, sample_hidden_states, input_batch, sink_flags):
++        from spark_ds41.runner import end_trace
++
++        done = self._finalize_spark_sample_inner(
++            output, sample_hidden_states, input_batch, sink_flags
++        )
++        end_trace.record(self, done[0], input_batch, self._trace_started)
++        return done
++
++    def _finalize_spark_sample_inner(
+         self,
+         output: SamplerOutput,
+         sample_hidden_states: torch.Tensor,
+@@ -4155,6 +4164,7 @@ class SparkModelRunnerMixin:
+         return input_batch
+ 
+     def prepare_inputs(self, *args: Any, **kwargs: Any) -> InputBatch:
++        self._trace_started = time.perf_counter()
+         input_batch = super().prepare_inputs(*args, **kwargs)
+         return self._mark_contiguous_logits_rows(input_batch)
+ 
