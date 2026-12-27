@@ -883,11 +883,13 @@ committed token, step time and serving tok/s alongside the kernel timings.
       time does not show it; on one Spark 1.1 ms of a 110 to 145 ms step.
       Penalties and recorded traffic are still not sized. A grammar now masks each
       rank's vocabulary shard on that branch (not merged): steps with a schema on
-      every request 2 to 3 ms shorter at `c8` and 5 ms at `c32`. What is left at
-      `c32` is about 10 ms of waiting for the grammar's bitmask, which goes to
-      every rank over the management network: 191 rows of 16 KB a step, of which
-      19 are distinct and almost none new. Sending each distinct row once is not
-      built, and the ring's own network has not been looked at.
+      every request 2 to 3 ms shorter at `c8` and 5 ms at `c32`. What was left at
+      `c32`, about 10 ms of waiting for the grammar's bitmask, is the 2.5 Gb/s port
+      that the node map of those Sparks gave the engine's queue
+      ([record](experiments/2026-12-27-grammar-mask-wire/README.md)): at 9.5 Gb/s the
+      wait is gone, and the ring's queue runs on 10 Gb/s links. Sending each distinct
+      row once would gain nothing there and was not built. A switched cluster gets the
+      same gain by naming its ConnectX-7 address in the node map (the examples name that port).
     - **Sizing (not run).** Count the controls that recorded agent traffic
       sends. Read sampled `c1`, `c8` and `c16` with `top_p=0.95`, then with
       `top_k` and a penalty added, against the `1120` sampled reference. This
