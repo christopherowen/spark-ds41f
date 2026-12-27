@@ -1,0 +1,13 @@
+{
+ "notes": "candidate-90 on eight nodes with layer pauses only for chunks of at least 8,192 tokens",
+ "extends": {
+  "config": "experiments/2026-12-24-candidate-90/tp8-switched.json"
+ },
+ "set": {
+  "scheduler": {
+   "prefill_layer_segments": {
+    "min_tokens": 8192
+   }
+  }
+ }
+}
