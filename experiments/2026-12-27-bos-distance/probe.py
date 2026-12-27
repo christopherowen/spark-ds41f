@@ -3,6 +3,7 @@
 
 sweep   the next-token distribution after a fixed reply prefix, with the filler between BOS and the
         prefix grown so the prefix's last token sits at a chosen distance from BOS
+edge    the public recipe that is flat up to the edge, with ten words and with spaces in front of BOS
 scan    the same distribution at positions stepped through whole texts, ordinary and repetitive
 repeat  chat replies to long repetitive messages; the server's Sink: log lines give the sunk rows
 live    chat replies at chosen prompt lengths; the server's Sink: log lines give the sunk rows
@@ -117,6 +118,40 @@ def sweep(base, out, args):
             out(r)
 
 
+def edge(base, out, args):
+    """The recipe that is flat up to the edge (jinwukong's public probe): <bos><System>Reference., one word repeated,
+    then a short turn. Also with k spaces in front of BOS, which moves the BOS off position 0."""
+    prior = top(base, [BOS])
+    out({"kind": "prior", "top": prior[:10]})
+    enc = lambda s: tok(base, s)
+    ref, space = [SYSTEM] + enc("Reference."), enc(" ")
+    tail = {"hello": [USER] + enc("hello") + [ASSISTANT, THINK_END] + enc("Hello! How can"),
+            "json": [USER] + enc('Output {"ok":true}') + [ASSISTANT, THINK_END] + enc('{"ok":')}
+    near = [30, 45, 60, 75, 90, 100, 110, 115, 120, 123, 125, 126, 127, 128, 129, 130, 131, 132, 135, 140]
+    far = [150, 170, 200, 230, 256, 300, 350, 384, 450, 512, 700, 1024, 1500, 2048, 3000, 4096]
+    jobs = []
+    for w in args.words.split(","):
+        ids = enc((" " + w) * 4200)
+        for t, h in tail.items():
+            jobs += [("lead0", w, t, 0, d, [BOS] + ref + ids[: d - len(ref) - len(h)] + h) for d in near + far]
+    blue = enc(" blue" * 300)
+    for k in (24, 100, 200, 400, 1000):
+        for d in (60, 120, 125, 127, 128, 129, 130, 135, 200, 256):
+            h = tail["hello"]
+            jobs.append((f"lead{k}", "blue", "hello", k, d, space * k + [BOS] + ref + blue[: d - len(ref) - len(h)] + h))
+
+    def run(j):
+        name, w, t, k, d, ids = j
+        assert len(ids) == k + d + 1, (j[:5], len(ids))
+        dist = top(base, ids)
+        s, p1 = overlap(dist, prior)
+        return {"kind": "edge", "lead": k, "word": w, "tail": t, "distance": d, "flat": is_flat(dist, prior),
+                "shared": s, "p1": round(p1, 4), "top": dist[:3]}
+    with cf.ThreadPoolExecutor(args.streams) as ex:
+        for r in ex.map(run, jobs):
+            out(r)
+
+
 def scan(base, out, args):
     prior = top(base, [BOS])
     out({"kind": "prior", "top": prior[:10]})
@@ -222,7 +257,7 @@ def ttft(base, out, args):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=("sweep", "scan", "repeat", "live", "ttft"))
+    ap.add_argument("mode", choices=("sweep", "edge", "scan", "repeat", "live", "ttft"))
     ap.add_argument("output")
     ap.add_argument("--base", default="http://127.0.0.1:8000")
     ap.add_argument("--streams", type=int, default=4)
@@ -230,6 +265,7 @@ if __name__ == "__main__":
     ap.add_argument("--prefixes", default="how_can,json")
     ap.add_argument("--distances", default="9,16,24,32,48,64,80,96,112,120,124,126,127,128,129,130,131,132,136,144,160,200,"
                                           "256,257,320,384,385,512,768,1024,2048,4096")
+    ap.add_argument("--words", default="blue,red,the,one,and,data,ok,hello,0,very")
     ap.add_argument("--have", nargs="*", default=[], help="sweep outputs whose points are not measured again")
     ap.add_argument("--corpus", default=".")
     ap.add_argument("--docs", type=int, default=60)
