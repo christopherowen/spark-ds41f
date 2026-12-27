@@ -101,7 +101,10 @@ def sweep(base, out, args):
                     ids = [BOS] + f[:k] + [USER] + p
                 assert len(ids) == d + 1 + (2000 if fname == "late_bos" else 0), (fname, pname, d, len(ids))
                 jobs.append((fname, pname, d, ids))
-    random.Random(1).shuffle(jobs)
+    # Text by text, distances rising: one Spark holds a third of the experts, and a mixed order reads the rest
+    # from the drive for every request.
+    done = {(r["filler"], r["prefix"], r["distance"]) for f in args.have for r in map(json.loads, open(f)) if r["kind"] == "sweep"}
+    jobs = [j for j in jobs if j[:3] not in done]
 
     def run(j):
         fname, pname, d, ids = j
@@ -162,7 +165,6 @@ def repeat(base, out, args):
     """Chat replies to long repetitive messages: sglang PR 58929 says these still collapse past 256 and 384."""
     jobs = [(unit, n, think, seed) for unit in ("very ", "a ", "ha", "hello ", "\u4f60\u597d", "1 ", ". ") for n in (60, 200, 350, 450, 1200)
             for think in (False, True) for seed in range(args.seeds)]
-    random.Random(4).shuffle(jobs)
 
     def run(j):
         unit, n, think, seed = j
@@ -187,8 +189,7 @@ def live(base, out, args):
         for a in asks:
             for seed in range(args.seeds):
                 jobs.append((size, a, seed))
-    random.Random(3).shuffle(jobs)
-
+    
     def run(j):
         size, a, seed = j
         ids = [BOS] + sys_ids[:size] + [USER] + tok(base, a) + [ASSISTANT, THINK_END]
@@ -229,6 +230,7 @@ if __name__ == "__main__":
     ap.add_argument("--prefixes", default="how_can,json")
     ap.add_argument("--distances", default="9,16,24,32,48,64,80,96,112,120,124,126,127,128,129,130,131,132,136,144,160,200,"
                                           "256,257,320,384,385,512,768,1024,2048,4096")
+    ap.add_argument("--have", nargs="*", default=[], help="sweep outputs whose points are not measured again")
     ap.add_argument("--corpus", default=".")
     ap.add_argument("--docs", type=int, default=60)
     ap.add_argument("--doc-tokens", type=int, default=4000)
