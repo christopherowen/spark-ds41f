@@ -1,0 +1,60 @@
+{
+  "notes": "r7 on four switched 4 KiB-page Sparks, with the shard-side grammar mask and the sampling probe mounted beside it. The 4 KiB kernel has no Memory Saver, so the KV cache is smaller than the promoted shape's.",
+  "extends": {
+    "config": "experiments/2026-12-26-vllm-0.36.0-r7/tp4-switched-dev.json"
+  },
+  "set": {
+    "deployment": {
+      "path": "{home}/spark-lab/agents/redraw-refused-tokens/spark-ds41f"
+    },
+    "container": {
+      "name": "redraw-refused-tokens",
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{home}/projects/spark-ds41f/cache/spark-ds41f/engram-264-v1",
+          "/cache/spark-ds41f/engram-264-v1",
+          "ro"
+        ],
+        [
+          "{home}/projects/spark-ds41f/cache/ds41_expert_slots",
+          "/cache/ds41_expert_slots",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-27-redraw-refused-tokens/probe/redraw_probe.pth",
+          "/usr/local/lib/python3.14/dist-packages/redraw_probe.pth",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-27-redraw-refused-tokens/probe/redraw_probe.py",
+          "/usr/local/lib/python3.14/dist-packages/redraw_probe.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/runner/mixin.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/runner/mixin.py",
+          "ro"
+        ]
+      ]
+    },
+    "environment": {
+      "REDRAW_PROBE_DIR": "/cache/redraw-probe"
+    },
+    "sizing": {
+      "max_model_len": 262144,
+      "kv_cache_memory_bytes": 6442450944
+    },
+    "host": {
+      "kernel": {
+        "release": "7.0.0-1027-nvidia",
+        "page_size": 4096,
+        "memory_saver_required": false
+      }
+    }
+  }
+}

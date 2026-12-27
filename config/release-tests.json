@@ -309,6 +309,7 @@
     "packages/spark_ds41/tests/v1/worker/test_gpu_sampler_extensions.py": "TileLang sampling extensions: batch-sharded sampling guards, greedy verification, top-k/top-p gather, thinking budget, and trace replay",
     "packages/spark_ds41/tests/v1/worker/test_gpu_sampling_controls.py": "generation controls' TileLang kernels (penalties, bias, bad words, min tokens)",
     "packages/spark_ds41/tests/v1/worker/test_gpu_sampling_states_gather.py": "top-k and top-p parameters through the row gather",
+    "packages/spark_ds41/tests/v1/worker/test_gpu_shard_grammar.py": "shard-local grammar bitmask application and greedy/coupled/sampled parity across multi-rank vocabulary shards",
     "packages/spark_ds41/tests/v1/worker/test_gpu_sink.py": "sink detector and draft-zero rejection in the V2 runner: flags, alternates, cut, policy kernel, the collapse sequence through the real samplers",
     "packages/spark_ds41/tests/v1/worker/test_gpu_tilelang_inputs.py": "the runner's input preparation in TileLang, bit for bit",
     "packages/spark_ds41/tests/v1/worker/test_gpu_tilelang_logprob_softmax.py": "token log-softmax in TileLang (masked and unmasked)",

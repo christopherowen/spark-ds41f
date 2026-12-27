@@ -1,0 +1,8 @@
+label         x arm                    steps   rows  sample ms     p50  host ms  step ms     p50  path
+tp4-refuse32 32 greedy-json               58  127.5      1.673   1.633    0.429   143.33  149.05  {'verify_greedily': 58}
+tp4-refuse32 32 greedy-json-schema        55  128.5     17.162  16.575   10.400   167.13  166.86  {'full': 55} grammar: refused 0/6612 tokens, 0/1759 request-steps, 0/55 steps
+tp4-refuse32 32 sampled-json              56  132.9      1.831   1.789    0.451   153.55  156.07  {'verify_coupled': 56}
+tp4-refuse32 32 sampled-json-schema       53  135.6     15.610  15.379    9.800   172.21  170.73  {'full': 53} grammar: refused 0/6565 tokens, 0/1696 request-steps, 0/53 steps
+tp4-refuse32 32 sampled-min-p-0.05       111   68.1      4.988   4.737    0.767   152.91  151.05  {'full': 111} control: refused 81/6620 tokens, 81/3552 request-steps, 54/111 steps
+tp4-refuse32 32 sampled-top-k-40         116   66.0      4.924   4.805    0.735   149.82  149.78  {'full': 116} control: refused 0/6799 tokens, 0/3712 request-steps, 0/116 steps
+tp4-refuse32 32 sampled-top-p-0.95       106   65.5      5.254   5.165    0.789   150.91  151.16  {'full': 106} control: refused 59/6250 tokens, 59/3392 request-steps, 46/106 steps

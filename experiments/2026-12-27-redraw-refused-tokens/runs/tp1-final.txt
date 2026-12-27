@@ -1,0 +1,15 @@
+label         x arm                    steps   rows  sample ms     p50  host ms  step ms     p50  path
+tp1-final     1 greedy                    94    6.0      3.304   3.283    0.512   141.26  132.92  {'verify_greedily': 94}
+tp1-final     1 greedy-any                97    6.0      4.427   4.414    0.665   120.32  110.17  {'full': 97}
+tp1-final     1 greedy-json-schema        50    6.0      4.428   4.420    0.739   150.01  140.06  {'full': 49, 'verify_greedily': 1}
+tp1-final     1 sampled                   97    5.9      3.355   3.337    0.556   142.57  133.90  {'verify_coupled': 97}
+tp1-final     1 sampled-any               99    5.9      4.441   4.432    0.704   118.51  108.86  {'full': 98, 'verify_coupled': 1}
+tp1-final     1 sampled-json-schema       50    6.0      4.452   4.436    0.751   156.03  155.64  {'full': 49, 'verify_coupled': 1}
+tp1-final     4 greedy                   110    7.2      3.345   3.310    0.653   297.04  286.84  {'verify_greedily': 110}
+tp1-final     4 greedy-any               122    6.5      4.472   4.398    0.946   260.82  252.25  {'full': 122}
+tp1-final     4 greedy-json-schema        52   16.8      4.609   4.595    1.013   335.54  338.39  {'full': 52}
+tp1-final     4 sampled                   73   13.2      3.484   3.422    0.754   500.79  493.74  {'verify_coupled': 73}
+tp1-final     4 sampled-any               97    8.0      4.470   4.423    0.991   288.25  264.11  {'full': 97}
+tp1-final     4 sampled-json-schema       48   16.6      4.685   4.626    1.015   325.69  320.51  {'full': 48}
+greedy-any: 5 of 5 outputs equal the unconstrained arm's
+sampled-any: 5 of 5 outputs equal the unconstrained arm's
