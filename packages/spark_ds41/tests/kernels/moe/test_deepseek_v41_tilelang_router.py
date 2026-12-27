@@ -238,6 +238,81 @@ def test_gate_router_routes_image_tokens(plain_scratch):
     assert torch.equal(weights.view(torch.int32), expected[0].view(torch.int32))
 
 
+@pytest.mark.parametrize("rows", [1, 10, 48, 512])
+@pytest.mark.parametrize("blocked", [(), (11,), (5, 201, 383)])
+@pytest.mark.parametrize("gate_router", [True, False])
+def test_only_a_bos_row_uses_the_bos_only_experts(
+    plain_scratch, rows, blocked, gate_router
+):
+    """A BOS row routes with the checkpoint's bias bit for bit, an image row with the
+    vision bias, and every other row as if the blocked experts did not exist."""
+    gate = _Gate(384, seed=9)
+    generator = torch.Generator(device="cuda").manual_seed(rows)
+    x = torch.randn(rows, 5120, device="cuda", generator=generator).to(torch.bfloat16)
+    bias = torch.randn(384, device="cuda", generator=generator) * 0.1
+    # Every row would pick the blocked experts if it could.
+    bias[list(blocked)] += 10.0
+    bias_vl = torch.nn.Parameter(
+        torch.randn(384, device="cuda", generator=generator) * 0.1, requires_grad=False
+    )
+    input_ids = torch.randint(1, 1000, (rows,), device="cuda", generator=generator)
+    input_ids[::7] = 0
+    input_ids[3::7] = LO
+    kwargs = dict(
+        top_k=6,
+        global_num_experts=384,
+        e_score_correction_bias=bias,
+        renormalize=True,
+        routed_scaling_factor=SCALE,
+        scoring_func="sqrtsoftplus",
+        bias_vl=bias_vl,
+        image_sentinel_lo=LO,
+        image_sentinel_count=1,
+    )
+    logits, _ = gate(x)
+    if gate_router:
+        router = tilelang_router.TileLangGateRouter(
+            gate=gate, bos_only_experts=blocked, **kwargs
+        )
+        router.declare_kernels()
+        weights, ids = router._compute_routing(None, x, None, input_ids=input_ids)
+    else:
+        router = tilelang_router.TileLangRouter(bos_only_experts=blocked, **kwargs)
+        weights, ids = router._compute_routing(None, logits, None, input_ids=input_ids)
+    plain = tilelang_router.TileLangRouter(**kwargs)._compute_routing(
+        None, logits, None, input_ids=input_ids
+    )
+    text_bias = bias.clone()
+    text_bias[list(blocked)] = -torch.inf
+    without = tilelang_router.TileLangRouter(
+        **{**kwargs, "e_score_correction_bias": text_bias}
+    )._compute_routing(None, logits, None, input_ids=input_ids)
+    keeps = (input_ids == 0) | (input_ids == LO)
+    expected_ids = torch.where(keeps[:, None], plain[1], without[1])
+    expected_weights = torch.where(keeps[:, None], plain[0], without[0])
+    assert torch.equal(ids, expected_ids)
+    assert torch.equal(
+        weights.contiguous().view(torch.int32), expected_weights.view(torch.int32)
+    )
+    if blocked:
+        assert torch.isin(ids[input_ids == 0], ids.new_tensor(blocked)).any()
+        text = ids[~keeps]
+        assert not torch.isin(text, text.new_tensor(blocked)).any()
+
+
+def test_bos_only_experts_need_input_ids():
+    with pytest.raises(ValueError, match="reads input ids"):
+        tilelang_router.TileLangRouter(
+            top_k=6,
+            global_num_experts=384,
+            e_score_correction_bias=torch.zeros(384, device="cuda"),
+            renormalize=True,
+            routed_scaling_factor=SCALE,
+            scoring_func="sqrtsoftplus",
+            bos_only_experts=(1,),
+        )
+
+
 @pytest.fixture
 def padded_step(monkeypatch):
     """A forward step whose last rows pad a CUDA graph's batch."""

@@ -41,7 +41,7 @@ def test_route_partials_quarantines_non_finite_row_without_device_assert():
     kernel = route_partials(topk, experts, shards, False, False)
     ref_ids = torch.empty((rows, topk), dtype=torch.int64, device=device)
     ref_w = torch.empty((rows, topk), dtype=torch.float32, device=device)
-    kernel(partials, bias, bias, dummy_b, dummy_b, ref_ids, ref_w, 2.5)
+    kernel(partials, bias, bias, dummy_b, bias, dummy_b, ref_ids, ref_w, 2.5)
 
     # Corrupt row 6 (block [3, 0, 0] warp 0, matching the 3-req crash report)
     # with NaN and row 13 (warp 1 of block [6, 0, 0]) with +Inf.
@@ -51,7 +51,7 @@ def test_route_partials_quarantines_non_finite_row_without_device_assert():
 
     out_ids = torch.empty((rows, topk), dtype=torch.int64, device=device)
     out_w = torch.empty((rows, topk), dtype=torch.float32, device=device)
-    kernel(corrupt_partials, bias, bias, dummy_b, dummy_b, out_ids, out_w, 2.5)
+    kernel(corrupt_partials, bias, bias, dummy_b, bias, dummy_b, out_ids, out_w, 2.5)
     torch.cuda.synchronize(device)
 
     assert (out_ids[6] == -1).all()
