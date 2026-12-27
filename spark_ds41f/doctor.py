@@ -2311,6 +2311,14 @@ def split_findings(findings: list[str]) -> tuple[list[str], list[str]]:
 
 LIVE_RECOMMENDATION_RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     (
+        "upgrade NVIDIA driver to >= 580.196.07 and 64kb kernel to >= 7.0.0-1027",
+        "sudo apt-get update && sudo apt-get full-upgrade && sudo scripts/install-64k-kernel && scripts/install-memory-saver",
+        (
+            "below minimum NVIDIA",
+            "requires NVIDIA",
+        ),
+    ),
+    (
         "install 64kb page kernel",
         "sudo scripts/install-64k-kernel",
         (
@@ -2333,6 +2341,7 @@ LIVE_RECOMMENDATION_RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
             "normal boot is not explicitly pinned",
             "GRUB next-boot/recovery override",
             "running kernel/page size is outside the prepared pair",
+            "is below minimum 7.",
             "-byte pages; running",
             "qualified NVIDIA RM build",
             "NVIDIA system memory pool setting differs",

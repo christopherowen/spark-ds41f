@@ -36,17 +36,54 @@ def installed_driver():
     return ""
 
 
+def driver_version_tuple(version):
+    """Numeric tuple for an NVIDIA driver release (e.g. '580.196.07' -> (580, 196, 7))."""
+    if not isinstance(version, str) or not re.fullmatch(r"\d+(?:\.\d+)+", version.strip()):
+        return None
+    return tuple(int(part) for part in version.strip().split("."))
+
+
+def kernel_version_tuple(release):
+    """Numeric tuple (major, minor, patch, abi) for an Ubuntu kernel release."""
+    if not isinstance(release, str):
+        return None
+    match = re.match(r"^(\d+)\.(\d+)\.(\d+)-(\d+)\b", release.strip())
+    if not match:
+        return None
+    return tuple(int(part) for part in match.groups())
+
+
+def _tuple_below(actual, minimum):
+    if actual is None or minimum is None:
+        return False
+    width = max(len(actual), len(minimum))
+    padded_actual = actual + (0,) * (width - len(actual))
+    padded_min = minimum + (0,) * (width - len(minimum))
+    return padded_actual < padded_min
+
+
+def driver_below_minimum(driver, minimum):
+    """True when ``driver`` is a parseable version strictly older than ``minimum``."""
+    return bool(minimum) and _tuple_below(driver_version_tuple(driver), driver_version_tuple(minimum))
+
+
+def kernel_below_minimum(release, minimum):
+    """True when ``release`` is a parseable kernel strictly older than ``minimum``."""
+    return bool(minimum) and _tuple_below(kernel_version_tuple(release), kernel_version_tuple(minimum))
+
+
 def host_policy(policy, driver, kernel):
     """The policy for one node, by its NVIDIA driver.
 
-    Ubuntu ties each kernel's NVIDIA modules to one driver. The qualified kernel's
-    modules install only beside the qualified driver, which the archive no longer
-    carries, so a node with any other driver is prepared with an `archive_sets` entry:
-    the one for the kernel it runs, else the first. An unreadable driver changes nothing.
+    Ubuntu ties each kernel's NVIDIA modules to one driver. When ``archive_sets`` is
+    configured for newer archive drivers above the baseline, select the matching entry;
+    drivers below ``minimum_driver`` remain on the baseline policy so ``doctor`` and the
+    installers report the minimum floor directly.
     """
     base = {key: value for key, value in policy.items() if key != "archive_sets"}
     sets = policy.get("archive_sets")
-    if not sets or not driver or driver == policy["driver"]:
+    min_driver = policy.get("minimum_driver")
+    if not sets or not driver or driver == policy["driver"] or driver_below_minimum(driver, min_driver):
         return base
     chosen = next((s for s in sets if kernel in (s["candidate"], s["fallback"])), sets[0])
     return {**base, **chosen, "memory_saver": {**base["memory_saver"], **chosen["memory_saver"]}}
@@ -60,12 +97,16 @@ def node_policy(data, policy):
 def this_host_policy(path):
     """`host_policy` for the machine this runs on; the installers use it.
 
-    Exits when the policy has no kernel for the installed driver: installing one anyway
-    would move the driver's kernel packages without its libraries."""
+    Exits when the policy has no kernel for the installed driver or the installed driver
+    is below ``minimum_driver``: installing a kernel anyway would move the driver's kernel
+    packages without matching libraries."""
+    raw = json.loads(Path(path).read_text())
     driver = installed_driver()
-    policy = host_policy(json.loads(Path(path).read_text()), driver, os.uname().release)
-    if driver != policy["driver"]:
-        sys.exit(f"This node has NVIDIA {driver or '(no driver package)'} installed; {policy['candidate']} needs "
+    min_driver = raw.get("minimum_driver") or raw["driver"]
+    policy = host_policy(raw, driver, os.uname().release)
+    if not driver or driver_below_minimum(driver, min_driver) or driver != policy["driver"]:
+        below = f" (below minimum {min_driver})" if driver_below_minimum(driver, min_driver) else ""
+        sys.exit(f"This node has NVIDIA {driver or '(no driver package)'}{below} installed; {policy['candidate']} needs "
                  f"{policy['driver']}. Update the node first (sudo apt-get update && sudo apt-get full-upgrade), then "
                  "run this again. If it is up to date, this checkout has no kernel for its driver yet.")
     return policy
@@ -226,11 +267,25 @@ def findings(name, data, policy, *, fan_control):
     fixes = []
     policy = node_policy(data, policy)
     target = policy["candidate"]
+    min_kernel = policy.get("minimum_kernel")
+    min_driver = policy.get("minimum_driver") or policy["driver"]
     running = data.get("kernel")
     expected_page = 65536 if running == target else 4096 if running == policy["fallback"] else None
-    if expected_page is None or data.get("page_size") != expected_page:
+    if kernel_below_minimum(running, min_kernel):
+        issues.append(
+            f"{name}: running kernel {running!r} ({data.get('page_size')!r}-byte pages) is below minimum "
+            f"{min_kernel} (qualified: {target} / {policy['fallback']})"
+        )
+    elif expected_page is None or data.get("page_size") != expected_page:
         issues.append(f"{name}: running kernel/page size is outside the prepared pair: {running!r}/{data.get('page_size')!r}")
-    if data.get("driver") != policy["driver"]:
+    loaded_driver = data.get("driver")
+    if driver_below_minimum(loaded_driver, min_driver):
+        issues.append(f"{name}: loaded driver {loaded_driver!r} is below minimum NVIDIA {min_driver}")
+        fixes.append(
+            f"{name}: sudo apt-get update && sudo apt-get full-upgrade && "
+            "sudo scripts/install-64k-kernel && scripts/install-memory-saver"
+        )
+    elif loaded_driver != policy["driver"]:
         issues.append(f"{name}: loaded driver differs from {policy['driver']}")
     if policy.get("rm_build_note") and data.get("rm_build_note") != policy["rm_build_note"]:
         issues.append(f"{name}: loaded NVIDIA RM build differs from the required qualification build")
@@ -346,26 +401,38 @@ def profile_problems(name, data, profile, policy):
         return []
     issues = []
     policy = node_policy(data, policy)
+    min_kernel = policy.get("minimum_kernel")
+    min_driver = policy.get("minimum_driver") or policy["driver"]
+    running = data.get("kernel")
     release = profile.get("release")
     if data.get("page_size") != profile["page_size"]:
         issues.append(f"{name}: serving profile recommends {release} / {profile['page_size']}-byte pages; "
-                      f"running {data.get('kernel')!r} / {data.get('page_size')!r}")
-    elif release and data.get("kernel") != release:
-        # The same page size on another release is a kernel nobody has qualified, not a
+                      f"running {running!r} / {data.get('page_size')!r}")
+        if kernel_below_minimum(running, min_kernel):
+            issues.append(f"{name}: running kernel {running!r} is below minimum {min_kernel}")
+    elif kernel_below_minimum(running, min_kernel):
+        issues.append(
+            f"{name}: running kernel {running!r} is below minimum {min_kernel} "
+            f"(serving profile qualified on {release})"
+        )
+    elif release and running != release:
+        # The same page size on a newer release is a kernel nobody has qualified, not a
         # known fault: what the cluster needs is every node on the same one. Installing a
         # kernel would not change that, so doctor recommends no command for this line.
-        issues.append(f"{name}: kernel {data.get('kernel')} is not qualified here (the serving profile's is "
+        issues.append(f"{name}: kernel {running} is not qualified here (the serving profile's is "
                       f"{release}), which is no fault while every node runs it")
     if policy.get("rm_build_note") and data.get("rm_build_note") != policy["rm_build_note"]:
         issues.append(f"{name}: serving profile recommends the qualified NVIDIA RM build")
     if policy.get("rm_system_memory_pools") is not None and data.get("rm_system_memory_pools") != str(policy["rm_system_memory_pools"]):
         issues.append(f"{name}: NVIDIA system memory pool setting differs from the serving profile")
+    if driver_below_minimum(data.get("driver"), min_driver):
+        issues.append(f"{name}: serving profile requires NVIDIA {min_driver} or newer (running {data.get('driver')!r})")
     if profile.get("memory_saver_required"):
         if not policy.get("memory_saver"):
             issues.append(f"{name}: serving profile recommends a pinned memory-saver policy")
         else:
             issues.extend(memory_saver_problems(name, data, policy))
-        if data.get("driver") != policy["driver"]:
+        if not driver_below_minimum(data.get("driver"), min_driver) and data.get("driver") != policy["driver"]:
             issues.append(f"{name}: serving profile recommends NVIDIA {policy['driver']}")
     return issues
 

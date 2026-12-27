@@ -1680,12 +1680,21 @@ class NewUserOnboardingTest(unittest.TestCase):
         self.assertTrue(any("serving profile recommends" in w and "65536-byte pages" in w for w in warnings))
 
     def test_an_unqualified_kernel_recommends_no_reinstall(self) -> None:
-        # The kernel installer would install the kernel this node already runs.
+        # A newer kernel above the 7.0.0-1027 minimum floor recommends no reinstall.
         policy = spark.read_json("config/kernel-trial.json")
         profile = {"release": policy["candidate"], "page_size": 65536}
-        data = {"kernel": "7.0.0-1027-nvidia-64k", "page_size": 65536, "driver": "580.196.07"}
+        data = {"kernel": "7.0.0-1029-nvidia-64k", "page_size": 65536, "driver": "580.196.07"}
         warning, = spark.kernel_readiness.profile_problems("dgx1", data, profile, policy)
         self.assertEqual(spark.summarize_live_warnings([warning]), [warning])
+
+    def test_below_minimum_driver_and_kernel_recommend_upgrade(self) -> None:
+        policy = spark.read_json("config/kernel-trial.json")
+        profile = {"release": policy["candidate"], "page_size": 65536}
+        data = {"kernel": "7.0.0-1019-nvidia-64k", "page_size": 65536, "driver": "580.178.04"}
+        warnings = spark.kernel_readiness.profile_problems("dgx1", data, profile, policy)
+        summary = spark.summarize_live_warnings(warnings)
+        self.assertTrue(any("upgrade NVIDIA driver to >= 580.196.07" in line for line in summary))
+        self.assertTrue(any("install 64kb page kernel" in line for line in summary))
 
     def test_summarize_live_warnings_groups_into_user_recommendations(self) -> None:
         raw = [

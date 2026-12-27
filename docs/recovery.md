@@ -94,33 +94,34 @@ CUDA graphs.
 
 ## Kernel
 
-The nodes pin GRUB's normal default to `7.0.0-1019-nvidia-64k` in
-`/etc/default/grub.d/zz-spark-kernel-trial.cfg`. The signed memory-saver DKMS
-module is installed on every node. `config/kernel-trial.json` records the pin,
-and `doctor --live` checks both the next normal boot and the loaded kernel/module.
-The retained `7.0.0-1019-nvidia` entry uses the smaller
+The nodes pin GRUB's normal default to `7.0.0-1027-nvidia-64k` in
+`/etc/default/grub.d/zz-spark-kernel-trial.cfg` alongside NVIDIA `580.196.07`
+and `dgx-spark-memory-saver` `0.4.2`. The signed memory-saver DKMS module is
+installed on every node. `config/kernel-trial.json` records the pin and the
+`>= 7.0.0-1027` / `>= 580.196.07` minimum floor, and `doctor --live` checks
+both the next normal boot and the loaded kernel/module. The retained
+`7.0.0-1027-nvidia` entry uses the smaller
 [4 KiB serving profile](memory-profiles.md).
 
 ### An update replaced the NVIDIA driver
 
-An ordinary `apt full-upgrade` or DGX OS update on a node with 580.178.04 installs
-580.196.07 and removes the NVIDIA modules of the `7.0.0-1019` kernels. If GRUB is still
-pinned to one of those kernels, the next boot has no NVIDIA driver. If another
-64 KiB kernel boots with memory saver 0.4.1 or older, stock UVM loads: serving can start,
+An ordinary `apt full-upgrade` or DGX OS update on a node still running `580.178.04` installs
+`580.196.07` and removes the NVIDIA modules of the `7.0.0-1019` kernels. If GRUB is still
+pinned to one of those older kernels, the next boot has no NVIDIA driver. If a `7.0.0-1027`
+64 KiB kernel boots with memory saver `0.4.1` or older, stock UVM loads: serving can start,
 without the memory saving. `doctor --live` and `cluster start` warn about both.
 
-580.178.04 cannot be reinstalled from Ubuntu's archive, so move every node of the
-cluster to the 580.196.07 kernel, with the service stopped, from a clean checkout:
+Move every node of the cluster to the qualified `580.196.07` + `7.0.0-1027-nvidia-64k` +
+`dgx-spark-memory-saver` `0.4.2` stack, with the service stopped, from a clean checkout:
 
 ```sh
+sudo apt-get update && sudo apt-get full-upgrade
 sudo scripts/install-64k-kernel     # installs 7.0.0-1027-nvidia-64k and pins it in GRUB
-scripts/install-memory-saver        # replaces the older registration
+scripts/install-memory-saver        # installs dgx-spark-memory-saver 0.4.2
 sudo reboot
 ```
 
-Then run the checks in [setup.md](setup.md#2-kernel-64-kib-profiles). That kernel and
-driver are not qualified here. To stay on 580.178.04, hold its packages before updating
-(same section).
+Then run the checks in [setup.md](setup.md#2-kernel-64-kib-profiles).
 
 ### Kexec HandOver
 

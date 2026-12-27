@@ -234,85 +234,85 @@ class ReadinessTest(unittest.TestCase):
         self.assertEqual(kernel.findings("dgx1", data, dict(POLICY, default=NEW), fan_control=True), ([], []))
 
 
-class ArchiveDriverTest(unittest.TestCase):
-    """A node without the qualified driver is prepared with what the archive installs."""
+class MinimumFloorTest(unittest.TestCase):
+    """NVIDIA 580.196.07 and kernel 7.0.0-1027 form the minimum host floor."""
 
-    CURRENT = POLICY["archive_sets"][0]
+    def test_baseline_policy_pins_580_196_07_and_1027(self):
+        self.assertEqual(POLICY["driver"], "580.196.07")
+        self.assertEqual(POLICY["minimum_driver"], "580.196.07")
+        self.assertEqual(POLICY["minimum_kernel"], "7.0.0-1027")
+        self.assertEqual(POLICY["candidate"], "7.0.0-1027-nvidia-64k")
+        self.assertEqual(POLICY["fallback"], "7.0.0-1027-nvidia")
+        self.assertEqual(POLICY["memory_saver"]["version"], "0.4.2")
+        self.assertEqual(POLICY["memory_saver"]["srcversion"], "4AD25EAE1E4F8884887585E")
 
-    def node(self, chosen):
-        """A 64 KiB node with everything of one archive set installed and loaded."""
-        text = json.dumps(ready()).replace(NEW, "@new@").replace(OLD, "@old@")
-        text = text.replace("@new@", chosen["candidate"]).replace("@old@", chosen["fallback"])
-        data = json.loads(text.replace(POLICY["driver"], chosen["driver"]))
-        saver = chosen["memory_saver"]["srcversion"]
-        data.update(kernel=chosen["candidate"], page_size=65536, installed_driver=chosen["driver"],
-                    packages=chosen["packages"].copy(), uvm_leaf_packing="Y",
-                    thp="always madvise [never]", active_swap=["/swap-64k.img"], memory_service="active",
-                    memory_service_unit="spark-ds41f-kernel-memory.service")
-        data["loaded_nvidia_sources"]["nvidia_uvm"] = data["memory_saver_disk"]["srcversion"] = saver
-        return data
+    def test_version_tuple_comparisons(self):
+        self.assertTrue(kernel.driver_below_minimum("580.178.04", "580.196.07"))
+        self.assertTrue(kernel.driver_below_minimum("580.142", "580.196.07"))
+        self.assertFalse(kernel.driver_below_minimum("580.196.07", "580.196.07"))
+        self.assertFalse(kernel.driver_below_minimum("580.210.01", "580.196.07"))
+        self.assertFalse(kernel.driver_below_minimum("wrong", "580.196.07"))
 
-    def test_the_driver_chooses_the_set(self):
-        self.assertEqual(kernel.host_policy(POLICY, POLICY["driver"], NEW)["candidate"], NEW)
-        for driver in ("", None):
-            self.assertEqual(kernel.host_policy(POLICY, driver, "")["candidate"], NEW)
-        # The archive has one driver, so an older one ends up on it too.
-        for driver in (self.CURRENT["driver"], "580.142"):
-            self.assertEqual(kernel.host_policy(POLICY, driver, OLD)["candidate"], self.CURRENT["candidate"])
+        self.assertTrue(kernel.kernel_below_minimum("7.0.0-1019-nvidia-64k", "7.0.0-1027"))
+        self.assertTrue(kernel.kernel_below_minimum("7.0.0-1025-nvidia-64k", "7.0.0-1027"))
+        self.assertTrue(kernel.kernel_below_minimum("6.17.0-1032-nvidia", "7.0.0-1027"))
+        self.assertFalse(kernel.kernel_below_minimum("7.0.0-1027-nvidia-64k", "7.0.0-1027"))
+        self.assertFalse(kernel.kernel_below_minimum("7.0.0-1027-nvidia", "7.0.0-1027"))
+        self.assertFalse(kernel.kernel_below_minimum("7.0.0-1029-nvidia-64k", "7.0.0-1027"))
 
-    def test_a_node_stays_on_the_listed_kernel_it_runs(self):
-        for chosen in POLICY["archive_sets"]:
-            for running in (chosen["candidate"], chosen["fallback"]):
-                policy = kernel.host_policy(POLICY, chosen["driver"], running)
-                self.assertEqual(policy["candidate"], chosen["candidate"])
-
-    def test_the_pinned_package_carries_over_and_the_build_does_not(self):
-        saver = kernel.host_policy(POLICY, self.CURRENT["driver"], "")["memory_saver"]
-        for key in ("package", "version", "repository", "revision"):
-            self.assertEqual(saver[key], POLICY["memory_saver"][key])
-        self.assertNotEqual(saver["srcversion"], POLICY["memory_saver"]["srcversion"])
-
-    def test_every_set_lists_the_same_packages(self):
-        def kinds(policy):
-            return [name.replace(policy["candidate"], "") for name in policy["packages"]]
-
-        for chosen in POLICY["archive_sets"]:
-            self.assertEqual(kinds(chosen), kinds(POLICY))
-            self.assertEqual(chosen["default"], chosen["candidate"])
-
-    def test_a_prepared_node_is_only_told_the_kernel_is_unqualified(self):
-        profile = {"release": NEW, "page_size": 65536, "memory_saver_required": True}
-        for chosen in POLICY["archive_sets"]:
-            data = self.node(chosen)
-            self.assertEqual(kernel.findings("dgx1", data, POLICY, fan_control=True), ([], []))
-            issue, = kernel.profile_problems("dgx1", data, profile, POLICY)
-            self.assertIn(f"kernel {chosen['candidate']} is not qualified here", issue)
-
-    def test_stock_uvm_after_an_update_is_reported(self):
-        # The archive's update on a node with an older memory saver: DKMS skipped the new
-        # kernel, so the driver works and the memory saving is gone.
-        profile = {"release": NEW, "page_size": 65536, "memory_saver_required": True}
-        data = self.node(self.CURRENT)
-        data.update(uvm_leaf_packing="stock", memory_saver_dkms="")
-        data["memory_saver_disk"] = {"srcversion": "stock", "filename": "/lib/modules/x/kernel/nvidia-uvm.ko", "signer": "x"}
-        data["loaded_nvidia_sources"]["nvidia_uvm"] = "stock"
-        issues = kernel.profile_problems("dgx1", data, profile, POLICY)
-        self.assertTrue(any("packing is not enabled" in x for x in issues))
-        self.assertTrue(any(f"not installed for {self.CURRENT['candidate']}" in x for x in issues))
-
-    def test_an_updated_node_still_on_the_old_boot_is_prepared_for_the_next_one(self):
+    def test_older_driver_and_kernel_report_below_minimum_in_findings_and_profile(self):
         data = ready()
-        data.update(kernel=NEW, page_size=65536, installed_driver=self.CURRENT["driver"])
+        data.update(
+            kernel="7.0.0-1019-nvidia-64k",
+            page_size=65536,
+            driver="580.178.04",
+            installed_driver="580.178.04",
+            thp="always madvise [never]",
+            active_swap=["/swap-64k.img"],
+            memory_service="active",
+            memory_service_unit="spark-ds41f-kernel-memory.service",
+            uvm_leaf_packing="Y",
+        )
+        data["loaded_nvidia_sources"]["nvidia_uvm"] = POLICY["memory_saver"]["srcversion"]
         issues, fixes = kernel.findings("dgx1", data, POLICY, fan_control=True)
-        self.assertIn(f"dgx1: loaded driver differs from {self.CURRENT['driver']}", issues)
-        self.assertIn(f"linux-image-{self.CURRENT['candidate']}=", fixes[0])
+        self.assertTrue(any("running kernel '7.0.0-1019-nvidia-64k'" in x and "below minimum 7.0.0-1027" in x for x in issues))
+        self.assertTrue(any("loaded driver '580.178.04' is below minimum NVIDIA 580.196.07" in x for x in issues))
+        self.assertTrue(any("apt-get full-upgrade" in x for x in fixes))
 
-    def test_installers_stop_on_a_driver_without_a_kernel(self):
+        profile_64k = {"release": NEW, "page_size": 65536, "memory_saver_required": True}
+        p_issues = kernel.profile_problems("dgx1", data, profile_64k, POLICY)
+        self.assertTrue(any("below minimum 7.0.0-1027" in x for x in p_issues))
+        self.assertTrue(any("requires NVIDIA 580.196.07 or newer" in x for x in p_issues))
+
+        # 4 KiB profile enforces the minimum driver and kernel floor as well.
+        profile_4k = {"release": OLD, "page_size": 4096, "memory_saver_required": False}
+        data_4k = dict(data, kernel="7.0.0-1019-nvidia", page_size=4096)
+        p4_issues = kernel.profile_problems("dgx1", data_4k, profile_4k, POLICY)
+        self.assertTrue(any("below minimum 7.0.0-1027" in x for x in p4_issues))
+        self.assertTrue(any("requires NVIDIA 580.196.07 or newer" in x for x in p4_issues))
+
+    def test_newer_kernel_above_minimum_only_notes_unqualified(self):
+        profile = {"release": NEW, "page_size": 65536, "memory_saver_required": True}
+        data = ready()
+        data.update(
+            kernel="7.0.0-1029-nvidia-64k",
+            page_size=65536,
+            thp="always madvise [never]",
+            active_swap=["/swap-64k.img"],
+            memory_service="active",
+            memory_service_unit="spark-ds41f-kernel-memory.service",
+            uvm_leaf_packing="Y",
+        )
+        data["loaded_nvidia_sources"]["nvidia_uvm"] = POLICY["memory_saver"]["srcversion"]
+        issue, = kernel.profile_problems("dgx1", data, profile, POLICY)
+        self.assertIn("kernel 7.0.0-1029-nvidia-64k is not qualified here", issue)
+        self.assertNotIn("below minimum", issue)
+
+    def test_installers_stop_on_below_minimum_or_missing_driver(self):
         path = ROOT / "config/kernel-trial.json"
-        for driver, candidate in ((POLICY["driver"], NEW), (self.CURRENT["driver"], self.CURRENT["candidate"])):
-            with mock.patch.object(kernel, "installed_driver", return_value=driver):
-                self.assertEqual(kernel.this_host_policy(path)["candidate"], candidate)
-        for driver in ("580.142", ""):
+        with mock.patch.object(kernel, "installed_driver", return_value=POLICY["driver"]):
+            self.assertEqual(kernel.this_host_policy(path)["candidate"], NEW)
+        for driver in ("580.178.04", "580.142", ""):
             with mock.patch.object(kernel, "installed_driver", return_value=driver):
                 with self.assertRaisesRegex(SystemExit, "Update the node first"):
                     kernel.this_host_policy(path)

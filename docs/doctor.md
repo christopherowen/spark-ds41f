@@ -30,8 +30,8 @@ every node runs (or which nodes run which), and the profile's
 is the warning's to report):
 
 ```text
-kernel: 7.0.0-1019-nvidia-64k, 65536-byte pages on all 4 nodes (the qualified kernel)
-GLP: glp.deepseek-v41-flash-1017-GLP-27-L11-37-a3.5.gguf with the pinned sha256 on all 4 nodes
+kernel: 7.0.0-1027-nvidia-64k, 65536-byte pages on all 4 nodes (the qualified kernel)
+GLP: glp.dsv41-flash-1214-GLP-40-L1-30.gguf with the pinned sha256 on all 4 nodes
 WARN: dgx4: 46/48 weight shards are not at ext4's best extent count (...)
 configuration OK; live cluster matches with 1 warning
 ```
@@ -112,16 +112,18 @@ revert it.
 
 These compare each node with the kernel policy in
 [config/kernel-trial.json](../config/kernel-trial.json): the 4 KiB kernel
-`7.0.0-1019-nvidia`, the 64 KiB kernel `7.0.0-1019-nvidia-64k`, NVIDIA
-580.178.04 and memory-saver 0.4.2. A node whose installed driver is not 580.178.04 is
-compared with the policy's `archive_sets` instead, the kernels Ubuntu's archive pairs
-with its current driver: `7.0.0-1027` (or `7.0.0-1025` where it runs) and 580.196.07.
+`7.0.0-1027-nvidia`, the 64 KiB kernel `7.0.0-1027-nvidia-64k`, NVIDIA
+`580.196.07`, and `dgx-spark-memory-saver` `0.4.2`, which also define the
+minimum kernel (`>= 7.0.0-1027`) and driver (`>= 580.196.07`) floor. Nodes on
+an older kernel (such as `7.0.0-1019` or `7.0.0-1025`) or an older driver
+(such as `580.178.04`) are warned to upgrade with `apt-get full-upgrade`,
+`scripts/install-64k-kernel`, and `scripts/install-memory-saver`.
 Corrections are collected at the end under `Kernel corrections (not executed)`.
 
 | Check | Severity |
 | --- | --- |
-| The running kernel and page size are one of the prepared pair | warn |
-| Loaded NVIDIA driver, 64 KiB kernel package versions, kernel images and initramfs for both kernels, 64 KiB headers and `CONFIG_ARM64_64K_PAGES` | warn |
+| The running kernel meets the `>= 7.0.0-1027` minimum floor and its page size matches one of the prepared pair | warn |
+| Loaded NVIDIA driver meets `>= 580.196.07`, 64 KiB kernel package versions, kernel images and initramfs for both kernels, 64 KiB headers and `CONFIG_ARM64_64K_PAGES` | warn |
 | `cpupower` for the 64 KiB kernel and the `performance` CPU governor | warn |
 | NVIDIA, ConnectX and fan-control modules built for the 64 KiB kernel; fan-control DKMS installed for it; with Secure Boot, a signed fan module and an enrolled key | warn |
 | A GRUB entry for the 64 KiB kernel, normal boot pinned to the policy's default, and no pending one-shot or recovery override | warn |

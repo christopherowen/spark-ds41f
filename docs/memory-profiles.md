@@ -125,7 +125,7 @@ for fan-control. Kernel prerequisites and both swap files must already be
 prepared. Detailed independent setup/removal instructions are in
 [memory-saver](https://github.com/christopherowen/dgx-spark-memory-saver).
 
-Boot each node into that kernel (`7.0.0-1019-nvidia-64k` on our nodes), using the documented
+Boot each node into that kernel (`7.0.0-1027-nvidia-64k` on our nodes), using the documented
 [one-shot boot procedure](../experiments/2026-10-02-kernel-64k/boot-test/README.md).
 Keep serving stopped until every node has 65,536-byte pages, the expected loaded
 UVM source identity and `uvm_pack_sysmem_leaf_tables=Y`. Run CUDA validation on
@@ -151,7 +151,7 @@ and steady memory guards remain at 5 GiB and 3 GiB respectively.
 
 ## Return to the 4 KiB profile
 
-Stop all ranks, select the retained `7.0.0-1019-nvidia` GRUB entry on every
+Stop all ranks, select the retained `7.0.0-1027-nvidia` GRUB entry on every
 node and reboot. Verify 4,096-byte pages and stock UVM, then start using
 the `tp3-triangle-4k` shape. The page-aware memory service selects
 the matching swap file and host policy. A 64 KiB DKMS installation can remain
