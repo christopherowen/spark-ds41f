@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Write the loaders the arms mount over the image's: make_overlays.py <base commit> <output directory>
-"today" is the image's loader and "layers" this branch's; both log where the layers lie at INFO. Both arms also mount
+"today" is the image's loader and "layers" this branch's; both log where the layers lie at INFO, and save samples of the weights for
+find_samples.c. Both arms also mount
 "worker", the image's worker mixin told that the driver has the memory saver. The switched Sparks do not have it, and
 without it the engine takes its memory in 20 MiB segments instead of the one pool that the production nodes use."""
 import subprocess
@@ -22,7 +23,35 @@ def insert(text: str, before: str, added: str) -> str:
     return text.replace(before, added + before)
 
 
+SAMPLES = '''
+def _save_pool_samples(model: torch.nn.Module) -> None:
+    """32 bytes from every 2 MiB of the target's weights, for tools/find_samples.c, and which layer reads them."""
+    layout = layer_layout(model)
+    if len(layout) < 40:
+        return
+    step, seen, addresses, samples = 2 << 20, set(), [], []
+    for param in model.parameters():
+        storage = param.data.untyped_storage()
+        first = int(storage.data_ptr()) if param.data.is_cuda else 0
+        if not first or first in seen or storage.nbytes() < step:
+            continue
+        seen.add(first)
+        data = torch.empty(0, dtype=torch.uint8, device=param.device).set_(storage)
+        at = -first % step
+        number = (storage.nbytes() - 32 - at) // step + 1
+        if number > 0:
+            addresses += [first + at + i * step for i in range(number)]
+            samples.append(data.as_strided((number, 32), (step, 1), at).cpu())
+    Path("/tmp/pool-samples.bin").write_bytes(torch.cat(samples).numpy().tobytes())
+    Path("/tmp/pool-samples.json").write_text(json.dumps({"addresses": addresses, "layers": layout}))
+
+
+'''
+
+
 def loud(text: str) -> str:
+    text = insert(text, "def bind_weight_arena(", SAMPLES)
+    text = text.replace("        self._log_layer_layout(model)\n", "        self._log_layer_layout(model)\n        _save_pool_samples(model)\n")
     text = text.replace("if not logger.isEnabledFor(logging.DEBUG) or not end > start > 0:", "if not end > start > 0:")
     where = text.index("[MiB from the start of the pool, MiB]")
     start = text.rindex("logger.debug(", 0, where)

@@ -830,6 +830,29 @@ def layer_layout(model: torch.nn.Module) -> dict[str, dict[str, list[tuple[int, 
     }
 
 
+
+def _save_pool_samples(model: torch.nn.Module) -> None:
+    """32 bytes from every 2 MiB of the target's weights, for tools/find_samples.c, and which layer reads them."""
+    layout = layer_layout(model)
+    if len(layout) < 40:
+        return
+    step, seen, addresses, samples = 2 << 20, set(), [], []
+    for param in model.parameters():
+        storage = param.data.untyped_storage()
+        first = int(storage.data_ptr()) if param.data.is_cuda else 0
+        if not first or first in seen or storage.nbytes() < step:
+            continue
+        seen.add(first)
+        data = torch.empty(0, dtype=torch.uint8, device=param.device).set_(storage)
+        at = -first % step
+        number = (storage.nbytes() - 32 - at) // step + 1
+        if number > 0:
+            addresses += [first + at + i * step for i in range(number)]
+            samples.append(data.as_strided((number, 32), (step, 1), at).cpu())
+    Path("/tmp/pool-samples.bin").write_bytes(torch.cat(samples).numpy().tobytes())
+    Path("/tmp/pool-samples.json").write_text(json.dumps({"addresses": addresses, "layers": layout}))
+
+
 def bind_weight_arena(
     model: torch.nn.Module,
     device: torch.device,
@@ -1402,6 +1425,7 @@ class DirectModelLoader(DefaultModelLoader):
                 self._session = None
         reclaim_uma_memory(device, synchronize=True)
         self._log_layer_layout(model)
+        _save_pool_samples(model)
         from spark_ds41.expert_slots import GlobalExpertSlotPool
 
         active_pool = GlobalExpertSlotPool.get_active_pool()
