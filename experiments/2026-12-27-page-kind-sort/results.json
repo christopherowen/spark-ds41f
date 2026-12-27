@@ -1,0 +1,53 @@
+{
+  "status": "measured",
+  "runs": {
+    "tp4-ring": [
+      "runs/tp4-ring/1-today/bench/bench.json",
+      "runs/tp4-ring/2-halves/bench/bench.json",
+      "runs/tp4-ring/3-halves/bench/bench.json",
+      "runs/tp4-ring/4-today/bench/bench.json"
+    ],
+    "tp2-switched": [
+      "runs/tp2-switched/1-today/bench/bench.json",
+      "runs/tp2-switched/2-halves/bench/bench.json",
+      "runs/tp2-switched/3-halves/bench/bench.json",
+      "runs/tp2-switched/4-today/bench/bench.json"
+    ]
+  },
+  "summary": {
+    "decode_tps_per_stream": {
+      "tp4-ring": {
+        "prose": "+1.0%",
+        "code": "+0.6%"
+      },
+      "tp2-switched": {
+        "prose": "+0.4%",
+        "code": "+0.7%"
+      }
+    },
+    "decode_tps_aggregate_8_streams": {
+      "tp4-ring": {
+        "prose": "0.0%",
+        "code": "+0.3%"
+      }
+    },
+    "prefill_tps": {
+      "tp4-ring": {
+        "32768": "+1.8%",
+        "131072": "+0.6%"
+      }
+    },
+    "minimum_host_mem_available_gib": {
+      "tp4-ring": {
+        "today": 10.61,
+        "halves": 10.65
+      },
+      "tp2-switched": {
+        "today": 4.0,
+        "halves": 3.85
+      }
+    },
+    "request_failures": 0,
+    "quality_gate": "answers identical in every boot"
+  }
+}

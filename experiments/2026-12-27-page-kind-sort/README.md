@@ -1,6 +1,6 @@
 # Free memory handed out one DRAM half at a time
 
-**Status: in progress.** Base commit: `01a738b523c` (`exp/2026-12-25-vllm-0.36.0`). Memory timings are done with 4 KiB and 64 KiB pages. The engine boots are not.
+**Status: measured, works with 4 KiB and 64 KiB pages.** `tp4-ring` decodes one stream 0.6 to 1.0% faster and prefills 0.6 to 1.8% faster; eight streams gain 0 to 0.3%. Not promoted. Base commit: `01a738b523c` (`exp/2026-12-25-vllm-0.36.0`).
 
 ## Hypothesis
 
@@ -78,6 +78,34 @@ The script as `cluster start` sends it, once per node after the same scrambling 
 `runs/void-4k-today-script-missing-*.txt` are a first comparison that is void: the cleanup of the `today` arm never ran on the nodes.
 
 `docs/doctor.md` records 249 to 254 GB/s on freshly booted nodes and 229 to 237 on nodes in the slow state. The same two levels appear here, so a shuffled order probably is that slow state. That is an inference, not a test.
+
+### `tp4-ring` (`dgx1` to `dgx4`, 64 KiB kernel, image `exp-vllm-0-36-0-r7`)
+
+Boots in the order today, halves, halves, today. All runs: `runs/tp4-ring/`, side by side in `table.txt`.
+
+| tok/s | today, boots 1 and 4 | halves, boots 2 and 3 | change of the means | both sorted boots better |
+|---|---:|---:|---:|---|
+| prose, 1 stream | 92.17 / 92.34 | 93.00 / 93.35 | +1.0% | yes |
+| code, 1 stream | 153.00 / 152.74 | 154.01 / 153.64 | +0.6% | yes |
+| prose, 8 streams | 540.30 / 541.83 | 542.15 / 540.44 | 0.0% | no |
+| code, 8 streams | 807.32 / 809.84 | 809.93 / 812.16 | +0.3% | yes |
+| prefill, 32K prompt | 15,628 / 15,679 | 16,003 / 15,865 | +1.8% | yes |
+| prefill, 131K prompt | 16,444 / 16,450 | 16,512 / 16,585 | +0.6% | yes |
+
+| step (ms) | today | halves | change |
+|---|---:|---:|---:|
+| prose, 1 stream | 25.17 / 25.11 | 24.93 / 24.84 | -1.0% |
+| code, 1 stream | 31.08 / 31.12 | 30.87 / 30.95 | -0.6% |
+| prose, 8 streams | 31.50 / 31.40 | 31.38 / 31.50 | 0.0% |
+| code, 8 streams | 40.79 / 40.67 | 40.61 / 40.51 | -0.4% |
+
+Answers and draft acceptance are identical in all four boots. Lowest `MemAvailable` is 10.6 to 12.2 GiB in both arms, no swap growth, no failed request, no thermal slowdown.
+
+Two boots per arm are few for differences this small. One result where both sorted boots win would happen by chance in one of six cases. Five of the six here do, and so do both decode points on `tp2-switched`.
+
+The gain is much smaller than that of the memory timings. The likely reasons, none of them tested: a step is not only memory reads, much of what it reads comes from the L2 or in order, and with 64 KiB pages the cleanup alone already gives three of the four nodes a mostly good order.
+
+Fan control did not work in any of the four boots. The fan driver stopped getting answers from the firmware on `dgx1` during the memory timings (16:09:10Z), and on the other three nodes before this experiment. Both arms ran under the same condition, and every phase started below 57 C or after 300 s of waiting.
 
 ### `tp2-switched` (`sp1` and `sp2`, 4 KiB kernel, image `exp-vllm-0-36-0-r6`)
 
