@@ -1830,7 +1830,8 @@ def combine_sampled_and_draft_tokens_kernel(
     ``log_tau``, and rows of drafts past it become padding. A draft that would end
     the answer (``stops``) is cut with all that follow it: the row before it already
     says whether it comes out, and then nothing after it is read. Once such a token
-    did come out, the step already under way for the request has no live row at all.
+    did come out, the step already under way for the request keeps no draft: its one
+    row reads the experts of the end token, which the next turn's prompt holds.
     Without dead rows a thread takes a request; with them a block does (its first
     thread), which is how the scan's chain of logs and sums ran fastest."""
     block = _next_power_of_2(drafts + num_new)
@@ -1859,7 +1860,7 @@ def combine_sampled_and_draft_tokens_kernel(
     def request(
         b, input_ids, idx_mapping, last_sampled, query_start_loc, seq_lens, prefill_len,
         draft_tokens, cu_num_logits, logits_indices, confidence, is_padding, dead_cut,
-        log_tau, stops, cut_stops,
+        log_tau, stops, has_stops,
     ):  # fmt: skip
         req = T.alloc_var(T.int64, init=T.cast(idx_mapping[b], T.int64))
         first = T.alloc_var(T.int32, init=cu_num_logits[b])
@@ -1908,16 +1909,15 @@ def combine_sampled_and_draft_tokens_kernel(
             # Requests without drafts are never clamped.
             cut = T.alloc_var(T.int32, init=block + 1)
             stop_at = T.alloc_var(T.int32, init=num_drafts)
-            ended = T.alloc_var(T.int32, init=0)
-            if cut_stops != 0 and decoding:
+            if has_stops != 0 and decoding:
                 for s in T.unroll(STOP_COLUMNS):
                     stop = T.alloc_var(T.int64, init=T.cast(stops[req, s], T.int64))
                     if stop >= 0:
                         for j in T.unroll(drafts):
                             if j < stop_at and tokens[j] == stop:
                                 stop_at = j
-                        if stop == last and cut_stops > 1:
-                            ended = 1
+                        if stop == last:
+                            stop_at = 0
             if seq > prefill and num_drafts > 0:
                 survival = T.alloc_local((block,), T.float32)
                 for j in tuple(range(block)):
@@ -1936,13 +1936,10 @@ def combine_sampled_and_draft_tokens_kernel(
                 for j in tuple(range(block)):
                     if survival[j] >= log_tau and j < num_drafts:
                         cut = cut + 1
-                cut = T.if_then_else(ended != 0, 0, T.min(cut, stop_at))
+                cut = T.min(cut, stop_at)
                 for j in T.unroll(block):
                     if j < num_drafts and j >= cut:
                         is_padding[query_end - num_drafts + j] = T.uint8(1)
-            if num_new > 0 and cut_stops != 3:
-                if ended != 0 and seq - num_logits >= prefill:
-                    is_padding[query_end - num_logits] = T.uint8(1)
             dead_cut[b] = cut
 
     if not dead_rows:
@@ -1995,7 +1992,7 @@ def combine_sampled_and_draft_tokens_kernel(
         log_tau: T.float32,
         padded_rows: T.int32,
         clamp_capacities: T.int32,
-        cut_stops: T.int32,
+        has_stops: T.int32,
     ):
         with T.Kernel(num_reqs, threads=32) as b:
             T.import_source(_LOAD_IF + _STORE_IF)
@@ -2018,7 +2015,7 @@ def combine_sampled_and_draft_tokens_kernel(
                 request(
                     b, input_ids, idx_mapping, last_sampled, query_start_loc, seq_lens,
                     prefill_len, draft_tokens, cu_num_logits, logits_indices,
-                    confidence, is_padding, dead_cut, log_tau, stops, cut_stops,
+                    confidence, is_padding, dead_cut, log_tau, stops, has_stops,
                 )  # fmt: skip
                 if clamp_capacities != 0:
                     capacities[b] = T.min(capacities[b], dead_cut[b])
@@ -2528,7 +2525,7 @@ def combine_sampled_and_draft_tokens(
             dead_rows.log_tau,
             int(getattr(dead_rows, "padded_rows", 0)),
             1 if cap_buf is not None else 0,
-            0 if stops is None else int(dead_rows.cut_stops),
+            0 if stops is None else 1,
         ]
     _kernel(combine_sampled_and_draft_tokens_kernel, *key)(*args)
 
@@ -3561,4 +3558,3 @@ class DeadRows(NamedTuple):
     capacities: torch.Tensor | None = None
     # Each request slot's stop tokens, STOP_COLUMNS of them, -1 for none.
     stops: torch.Tensor | None = None
-    cut_stops: int = 2

@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Adaptive verification for DSpark speculative decoding."""
 
-import os
 import time
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
@@ -253,7 +252,6 @@ class AdaptiveVerificationManager:
     _calibration: RequestCalibration | None = None
     # Each slot's stop tokens (``stop_token_row``).
     _stops: StagedWriteTensor | None = None
-    _cut_stops = 0
     # Tokens per unit of step cost, averaged over one-stream steps since a request joined.
     _one_stream_rate: float | None = None
 
@@ -319,8 +317,6 @@ class AdaptiveVerificationManager:
         self._dead_row_cut = torch.empty(
             req_states.max_num_reqs, dtype=torch.int32, device=device
         )
-        # A/B only: 0 off, 1 the drafts, 2 also the step after the end.
-        self._cut_stops = int(os.environ.get("SPARK_DS41_CUT_STOPS", "2"))
         self._stops = StagedWriteTensor(
             (req_states.max_num_reqs, STOP_COLUMNS), dtype=torch.int32, device=device
         )
@@ -463,9 +459,6 @@ class AdaptiveVerificationManager:
 
     def set_stop_tokens(self, req_idx: int, sampling_params: Any) -> None:
         if self._stops is not None:
-            # A/B only: a request can choose the arm of the steps from here on.
-            arm = (getattr(sampling_params, "extra_args", None) or {}).get("cut_stops")
-            self._cut_stops = self._cut_stops if arm is None else int(arm)
             self._stops.stage_write(req_idx, 0, stop_token_row(sampling_params))
 
     def apply_staged_writes(self) -> None:
@@ -1131,8 +1124,9 @@ class AdaptiveVerificationManager:
         is unchanged. The confidences are the current drafts', broadcast from rank 0,
         so every rank marks the same rows.
 
-        A draft that would end the answer is dead too, with all after it, and so is a
-        step that was under way when the answer ended (``stop_token_row``).
+        A draft that would end the answer is dead too, with all after it, and so is
+        every draft of a step that was under way when the answer ended
+        (``stop_token_row``).
         """
         cutoff, self._step_cutoff = self._step_cutoff, None
         self._verified_clamped = False
@@ -1141,7 +1135,7 @@ class AdaptiveVerificationManager:
         if cutoff is None:
             # Outside a step: the warm-up launches the kernel, at any cutoff.
             cutoff = BATCH_CUTOFF_CAP
-        stops = self._stops.gpu if self._stops is not None and self._cut_stops else None
+        stops = None if self._stops is None else self._stops.gpu
         if cutoff <= 0.0 and stops is None:
             return None
         capacities = self._batch_draft_capacity[:num_reqs] if padded_rows > 0 else None
@@ -1154,7 +1148,6 @@ class AdaptiveVerificationManager:
             int(padded_rows),
             capacities,
             stops,
-            self._cut_stops,
         )
 
     def get_verified_draft_counts(

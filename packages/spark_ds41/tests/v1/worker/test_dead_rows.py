@@ -124,16 +124,16 @@ def test_the_lower_of_the_two_cuts_holds():
     assert _cut(drafts, last, stops, math.log(0.01))[1:] == ([4, 5], [3, 5, 9])
 
 
-def test_a_step_under_way_when_the_answer_ended_has_no_live_row():
+def test_a_step_under_way_when_the_answer_ended_keeps_no_draft():
     stops = _stops(s3=[OTHER, STOP], s0=[STOP])
     # Slot 3's last token ended its answer; the prompt chunk's slot (0) holds what the
     # slot's previous request sampled last, which says nothing about this one.
     ids, dead, cut = _cut(PLAIN, [STOP, 11, 12, STOP], stops)
     assert ids == _cut(PLAIN, [STOP, 11, 12, STOP], None)[0]
-    assert (dead, cut) == ([0, 1, 2, 3, 4, 5], [0, 5, 9])
+    assert (dead, cut) == ([1, 2, 3, 4, 5], [0, 5, 9])
     # The same when the kernel lays the padding out itself.
     _, dead, cut = _cut(PLAIN, [STOP, 11, 12, STOP], stops, padded_rows=24)
-    assert (dead, cut) == ([0, 1, 2, 3, 4, 5, 20, 21, 22, 23], [0, 5, 9])
+    assert (dead, cut) == ([1, 2, 3, 4, 5, 20, 21, 22, 23], [0, 5, 9])
     # Another request's stop token, or none, ends nothing.
     assert _cut(PLAIN, [STOP, STOP, 12, 13], stops)[1:] == ([], [5, 5, 9])
     assert _cut(PLAIN, [STOP, 11, 12, STOP], _stops())[1:] == ([], [5, 5, 9])

@@ -2106,7 +2106,7 @@ def test_a_step_without_a_cutoff_still_cuts_at_stop_tokens():
     manager._step_cutoff = 0.0
     assert manager.dead_row_args(torch.zeros(12, dtype=torch.bool), 2) is None
 
-    manager._stops, manager._cut_stops = _Table(2), 2
+    manager._stops = _Table(2)
     manager._step_cutoff = 0.0
     dead = manager.dead_row_args(torch.zeros(12, dtype=torch.bool), 2)
     assert dead.log_tau == -float("inf")
