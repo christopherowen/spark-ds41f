@@ -6,11 +6,13 @@ name=$1 profile=$2 groups=$3 out=$4/$1
 cd "$(git rev-parse --show-toplevel)"
 here=experiments/2026-12-27-one-spark-limits
 mkdir -p "$out"
-if [[ $profile == */gpu-marks.json ]]; then
-    mkdir -p cache/one-spark-limits
-    git show HEAD:packages/spark_ds41/spark_ds41/expert_slots/cache.py > cache/one-spark-limits/cache.py
-    patch -s cache/one-spark-limits/cache.py "$here/gpu-marks.patch" || exit 1
-fi
+BASE=0bf3e1ad14b
+copies=cache/one-spark-limits
+rm -rf "$copies" && mkdir -p "$copies/base" "$copies/marks"
+for copy in base marks; do
+    git archive "$BASE:packages/spark_ds41/spark_ds41" | tar -x -C "$copies/$copy" || exit 1
+done
+patch -s "$copies/marks/expert_slots/cache.py" "$here/gpu-marks.patch" || exit 1
 t0=$(date +%s.%N)
 bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --empty-kv-cache --unqualified-shape > "$out/start.txt" 2>&1
 code=$?

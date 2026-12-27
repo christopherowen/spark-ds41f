@@ -1,0 +1,33 @@
+{
+  "notes": "candidate-91's one-Spark profile in the r1 image, whose vLLM is r3's, with r3's spark_ds41 mounted from a copy that arm.sh makes.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "container": {
+      "image": "spark-ds41f:exp-candidate-91-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "a761b6c443388d066c7039262d9c2a6727b8ee7e6554e6eafe5b31c8381f3a2f",
+        "local.spark-ds41f.sparknet.tree": "e22b3d5abdb0c3450db6f468d8596b484216b8ee",
+        "local.spark-ds41f.tilelang.tree": "77ea965158e0df2ff571063cb1d108482a75c534",
+        "local.spark-ds41f.vllm.tree": "f67d2941b421da7238f0505c40759cb0a37190c4",
+        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+        "local.spark-ds41f.vllm.revision": "770a0d5eab903ce8c34f7fd24334cb190dabae94",
+        "org.opencontainers.image.base.digest": "sha256:5a78b7a25a6b79238877e83388933ddf983e58f84135f0c953665b63b157e17e",
+        "local.spark-ds41f.vllm.patch-head": "003e87aa4b974cf558237a12d1c1d6ec577f8c52"
+      },
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/one-spark-limits/base",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    }
+  }
+}

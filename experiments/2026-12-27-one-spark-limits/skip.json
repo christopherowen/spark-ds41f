@@ -1,0 +1,22 @@
+{
+  "notes": "A start with good prepared expert files leaves the checkpoint's experts unread (experiments/2026-12-27-skip-prepared-experts).",
+  "extends": {
+    "config": "experiments/2026-12-27-one-spark-limits/base.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    }
+  }
+}

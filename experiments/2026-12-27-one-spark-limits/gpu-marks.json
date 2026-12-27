@@ -1,7 +1,7 @@
 {
-  "notes": "GPU time of each part of a prompt chunk (gpu-marks.patch, applied by arm.sh to a copy in the cache folder). For measuring only.",
+  "notes": "GPU time of each part of a prompt chunk (gpu-marks.patch, which arm.sh applies to a copy). For measuring only.",
   "extends": {
-    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+    "config": "experiments/2026-12-27-one-spark-limits/base.json"
   },
   "set": {
     "container": {
@@ -12,8 +12,8 @@
           "rw"
         ],
         [
-          "{checkout}/cache/one-spark-limits/cache.py",
-          "/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py",
+          "{checkout}/cache/one-spark-limits/marks",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
           "ro"
         ]
       ]
