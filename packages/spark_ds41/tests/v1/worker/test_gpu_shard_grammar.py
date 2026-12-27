@@ -292,8 +292,8 @@ def _draws(params, counts, logits):
 
 
 def _case(ranks, params, counts, masked, seed, kept=0.5):
-    """Random logits and grammars, and drafts that follow the constrained draw except
-    where a request's list in ``wrong`` says so."""
+    """Random logits and grammars, each row's draw without and with its grammar, and
+    the requests' first rows."""
     vocab, rows = _vocab(ranks), sum(counts)
     gen = torch.Generator(device=DEVICE).manual_seed(seed)
     logits = (torch.randn((rows, vocab), generator=gen, device=DEVICE) * 3).to(
@@ -347,10 +347,11 @@ def test_refusals_inside_a_draft(monkeypatch, ranks, params, masked):
         assert raw[first[req] + 1] != constrained[first[req] + 1] or params is CONTROL
         if req != masked[0]:
             # The draft after the second refusal is the refused token itself.
-            refused_at[req] = min(3, counts[req] - 2)
+            refused_at[req] = 3 if counts[req] > 4 else 1
             row = first[req] + refused_at[req]
             drafts[row + 1] = raw[row]
-    invalid = {f"req-{req}": counts[req] - 2 - at for req, at in refused_at.items()}
+    # The grammar's validation marks the refused draft and those after it.
+    invalid = {f"req-{req}": counts[req] - 1 - at for req, at in refused_at.items()}
     outputs, reference = _step(
         monkeypatch, ranks, params, counts, logits, drafts,
         _grammar(allowed, first, counts, masked, invalid),
@@ -360,10 +361,8 @@ def test_refusals_inside_a_draft(monkeypatch, ranks, params, masked):
     for req in range(3 if params is CONTROL else 4):
         n = refused_at.get(req, counts[req] - 1) + 1
         assert tokens[req] == constrained[first[req] : first[req] + n].tolist(), req
-    for req in refused_at:
-        assert int(reference[1].input_ids[first[req + 1] - 1]) == -1 or not invalid[
-            f"req-{req}"
-        ]
+    for req, at in refused_at.items():
+        assert (reference[1].input_ids[first[req] + at + 1 : first[req + 1]] == -1).all()
 
 
 @pytest.mark.parametrize("ranks", [1, 4])
