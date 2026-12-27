@@ -994,7 +994,7 @@ class BuddyDefragmentationBeforeLaunchTest(unittest.TestCase):
                 self.assertEqual(events[0][0], "defrag")
                 self.assertEqual(sorted(events[0][1]), ["dgx1", "dgx2", "dgx3"])
                 self.assertEqual([kind for kind, _ in events].count("defrag"), 1)
-                self.assertIn("every node: drop clean caches and compact memory", out)
+                self.assertIn("every node: drop clean caches, compact memory and put it in order by DRAM half", out)
 
     def test_a_profile_can_turn_the_defragmentation_off(self) -> None:
         events, out = self.start({**CLUSTER, "host": {"defragment_before_start": False}})

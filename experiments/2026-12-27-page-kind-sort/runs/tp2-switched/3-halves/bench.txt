@@ -1,0 +1,85 @@
+WARN: GLP steering file is not installed on spark-0009, spark-0010 (/home/admin/.cache/huggingface/hub/models--msuiche--DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40/snapshots/0b86f83a62ec688d6e3ea84100ec34cc415bd314/glp.dsv41-flash-1214-GLP-40-L1-30.gguf): the cluster serves deepseek-v4.1-flash, deepseek-v4.1-flash-lite, deepseek-v4.1-flash-ultra only, and a request for deepseek-v4.1-flash-weightless is refused as an unknown model. To serve it too, on each of those nodes run hf download msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40 glp.dsv41-flash-1214-GLP-40-L1-30.gguf --revision 0b86f83a62ec688d6e3ea84100ec34cc415bd314 (docs/setup.md, section 5), then start again (spark-0009: GLP vector (msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40) is a gated Hugging Face repository and no Hugging Face token is configured on spark-0009 (~/.cache/huggingface/token or HF_TOKEN) — accept the Responsible Use Agreement / terms at https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40 in a browser and run 'hf auth login')
+WARN: spark-0009: 64 KiB package versions differ: linux-tools-7.0.0-1027-nvidia-64k, linux-image-7.0.0-1027-nvidia-64k, linux-modules-7.0.0-1027-nvidia-64k, linux-headers-7.0.0-1027-nvidia-64k, linux-modules-nvidia-580-open-7.0.0-1027-nvidia-64k
+WARN: spark-0009: missing or empty /boot/vmlinuz-7.0.0-1027-nvidia-64k
+WARN: spark-0009: missing or empty /boot/initrd.img-7.0.0-1027-nvidia-64k
+WARN: spark-0009: missing or empty /boot/config-7.0.0-1027-nvidia-64k
+WARN: spark-0009: candidate headers or CONFIG_ARM64_64K_PAGES=y missing
+WARN: spark-0009: candidate cpupower tool is missing; nv-cpu-governor.service cannot run on that kernel
+WARN: spark-0009: nvidia is not prepared for 7.0.0-1027-nvidia-64k
+WARN: spark-0009: candidate nvidia driver version differs from 580.196.07
+WARN: spark-0009: nvidia_uvm is not prepared for 7.0.0-1027-nvidia-64k
+WARN: spark-0009: candidate nvidia_uvm driver version differs from 580.196.07
+WARN: spark-0009: nvidia_drm is not prepared for 7.0.0-1027-nvidia-64k
+WARN: spark-0009: candidate nvidia_drm driver version differs from 580.196.07
+WARN: spark-0009: mlx5_core is not prepared for 7.0.0-1027-nvidia-64k
+WARN: spark-0009: mlx5_ib is not prepared for 7.0.0-1027-nvidia-64k
+WARN: spark-0009: candidate is missing from GRUB
+WARN: spark-0009: normal boot is not explicitly pinned to 7.0.0-1027-nvidia-64k (GRUB default '0')
+WARN: spark-0009: memory-saver DKMS 0.4.2 is missing or not installed for 7.0.0-1027-nvidia-64k
+WARN: spark-0009: candidate UVM does not select the expected memory-saver DKMS module
+WARN: spark-0009: memory-saver module has no readable Secure Boot signer
+WARN: spark-0009: serving profile recommends 7.0.0-1019-nvidia-64k / 65536-byte pages; running '7.0.0-1027-nvidia' / 4096
+WARN: spark-0010: 64 KiB package versions differ: linux-tools-7.0.0-1027-nvidia-64k, linux-image-7.0.0-1027-nvidia-64k, linux-modules-7.0.0-1027-nvidia-64k, linux-headers-7.0.0-1027-nvidia-64k, linux-modules-nvidia-580-open-7.0.0-1027-nvidia-64k
+WARN: spark-0010: missing or empty /boot/vmlinuz-7.0.0-1027-nvidia-64k
+WARN: spark-0010: missing or empty /boot/initrd.img-7.0.0-1027-nvidia-64k
+WARN: spark-0010: missing or empty /boot/config-7.0.0-1027-nvidia-64k
+WARN: spark-0010: candidate headers or CONFIG_ARM64_64K_PAGES=y missing
+WARN: spark-0010: candidate cpupower tool is missing; nv-cpu-governor.service cannot run on that kernel
+WARN: spark-0010: nvidia is not prepared for 7.0.0-1027-nvidia-64k
+WARN: spark-0010: candidate nvidia driver version differs from 580.196.07
+WARN: spark-0010: nvidia_uvm is not prepared for 7.0.0-1027-nvidia-64k
+WARN: spark-0010: candidate nvidia_uvm driver version differs from 580.196.07
+WARN: spark-0010: nvidia_drm is not prepared for 7.0.0-1027-nvidia-64k
+WARN: spark-0010: candidate nvidia_drm driver version differs from 580.196.07
+WARN: spark-0010: mlx5_core is not prepared for 7.0.0-1027-nvidia-64k
+WARN: spark-0010: mlx5_ib is not prepared for 7.0.0-1027-nvidia-64k
+WARN: spark-0010: candidate is missing from GRUB
+WARN: spark-0010: normal boot is not explicitly pinned to 7.0.0-1027-nvidia-64k (GRUB default '0')
+WARN: spark-0010: memory-saver DKMS 0.4.2 is missing or not installed for 7.0.0-1027-nvidia-64k
+WARN: spark-0010: candidate UVM does not select the expected memory-saver DKMS module
+WARN: spark-0010: memory-saver module has no readable Secure Boot signer
+WARN: spark-0010: serving profile recommends 7.0.0-1019-nvidia-64k / 65536-byte pages; running '7.0.0-1027-nvidia' / 4096
+WARN: Kernel corrections (not executed):
+  spark-0009: sudo apt-get install linux-tools-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-image-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-modules-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-headers-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-modules-nvidia-580-open-7.0.0-1027-nvidia-64k
+  spark-0009: sudo update-grub
+  spark-0009: restore the configured entry in /etc/default/grub.d/zz-spark-kernel-trial.cfg, then sudo update-grub
+  spark-0009: register the pinned source using docs/memory-profiles.md#install-memory-saver; then sudo dkms install -m dgx-spark-memory-saver -v 0.4.2 -k 7.0.0-1027-nvidia-64k. For a loaded-module mismatch, stop GPU clients and reboot into the configured kernel.
+  spark-0010: sudo apt-get install linux-tools-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-image-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-modules-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-headers-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-modules-nvidia-580-open-7.0.0-1027-nvidia-64k
+  spark-0010: sudo update-grub
+  spark-0010: restore the configured entry in /etc/default/grub.d/zz-spark-kernel-trial.cfg, then sudo update-grub
+  spark-0010: register the pinned source using docs/memory-profiles.md#install-memory-saver; then sudo dkms install -m dgx-spark-memory-saver -v 0.4.2 -k 7.0.0-1027-nvidia-64k. For a loaded-module mismatch, stop GPU clients and reboot into the configured kernel.
+benchmarking http://10.30.0.9:8000 (experiments/2026-12-27-page-kind-sort/tp2-switched-ab.json); writing results/private/page-kind-sort/tp2/3-halves/bench/bench.json
+decode:
+  warmup: one discarded sample per point
+  round 1: code-c1 tps ±-%, prose-c1 tps ±-%
+  round 2: code-c1 tps ±2.76%, prose-c1 tps ±10.78%
+  round 3: code-c1 tps ±4.03%, prose-c1 tps ±3.65%
+  round 4: code-c1 tps ±2.8%, prose-c1 tps ±2.2%
+  round 5: code-c1 tps ±1.98%, prose-c1 tps ±1.63%
+  round 6: all points converged
+prefill:
+cooling: spark-0009 69.5 C, spark-0010 72.8 C; no fan control here, waiting until all are below 57 C
+cooling: spark-0009 55.6 C, spark-0010 56.8 C after 35.1 s
+  prefill 32768: 3381 tok/s
+cooling: spark-0009 58.7 C, spark-0010 60.1 C; no fan control here, waiting until all are below 57 C
+cooling: spark-0009 55.8 C, spark-0010 56.9 C after 10 s
+  prefill 32768: 4040 tok/s
+cooling: spark-0009 59.8 C, spark-0010 61.8 C; no fan control here, waiting until all are below 57 C
+cooling: spark-0009 55.3 C, spark-0010 56.8 C after 15 s
+  prefill 32768: 4031 tok/s
+decode (aggregate tok/s, 95% CI):
+  prose-c1                41.3 ± 1.4% n=6  
+  code-c1                 54.8 ± 1.5% n=6  
+decode primaries (mean ±95% CI): step ms | accepted/verified | tokens/step || tok/s measured aggregate / decode window | derived
+  prose-c1               52.77 ±1.2% |    0.630 ±0.5% |    2.195 ±0.4% ||     41.3 ±1.4% /     41.6 ±1.4% |     41.6 ±1.4%
+  code-c1                63.72 ±1.5% |    0.721 ±1.4% |    3.540 ±0.6% ||     54.8 ±1.5% /     55.6 ±1.5% |     55.6 ±1.5%
+step time (ms, lower is better; independent of acceptance; concurrent points are decode-window estimates):
+  prose-c1               52.77 ± 1.2% n=6  
+  code-c1                63.72 ± 1.5% n=6  
+prefill (tok/s):
+  32768 tokens          3817.5 ±24.6% n=3  
+spark-0009: min MemAvailable 3.85 GiB, swap growth 0.0 GiB
+spark-0010: min MemAvailable 5.84 GiB, swap growth 0.0 GiB
+spark-0009: GPU max 60.0 C (34.0 C below its limit at the closest), board max 70.7 C, power max 34.49 W, thermal slowdown 0.0 ms
+spark-0010: GPU max 61.0 C (29.0 C below its limit at the closest), board max 74.2 C, power max 29.33 W, thermal slowdown 0.0 ms
+report: results/private/page-kind-sort/tp2/3-halves/bench/bench.json

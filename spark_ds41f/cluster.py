@@ -1554,7 +1554,7 @@ def start_cluster(args: argparse.Namespace, cluster: dict, nodes: dict, upstream
     print("shape:   " + (f"CHANGES {', '.join(changes)}" if changes else "new engine" if live is None else "unchanged"))
     print("start plan (fail-closed startup memory guards):")
     if defragment_before_start(cluster):
-        print("  every node: drop clean caches and compact memory (host.defragment_before_start)")
+        print("  every node: drop clean caches, compact memory and put it in order by DRAM half (host.defragment_before_start)")
     else:
         print("  no defragmentation before launch (host.defragment_before_start is false)")
     for node in order:

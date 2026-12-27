@@ -1,0 +1,1082 @@
+{
+ "schema": 1,
+ "started_utc": "20261227T155828Z",
+ "identity": {
+  "cluster_config": "experiments/2026-12-27-page-kind-sort/tp2-switched-ab.json",
+  "cluster_config_sha256": "2fca11b840e1182675a2bc9761733edf8341172543127adf625edbf2dbef381a",
+  "nodes_config": "config/nodes-switched2.local.json",
+  "topology": {
+   "schema_version": 1,
+   "ssh_user": "admin",
+   "nodes": [
+    {
+     "name": "spark-0009",
+     "rank": 0,
+     "management_ip": "10.30.0.9",
+     "head": true,
+     "management_interface": "enp1s0f0np0",
+     "roce_hcas": [
+      "rocep1s0f0",
+      "roceP2p1s0f0"
+     ],
+     "roce_subnets": {
+      "rocep1s0f0": "10.30.0.0/24",
+      "roceP2p1s0f0": "10.30.1.0/24"
+     }
+    },
+    {
+     "name": "spark-0010",
+     "rank": 1,
+     "management_ip": "10.30.0.10",
+     "head": false,
+     "management_interface": "enp1s0f0np0",
+     "roce_hcas": [
+      "rocep1s0f0",
+      "roceP2p1s0f0"
+     ],
+     "roce_subnets": {
+      "rocep1s0f0": "10.30.0.0/24",
+      "roceP2p1s0f0": "10.30.1.0/24"
+     }
+    }
+   ]
+  },
+  "transport": "oneshot-switched",
+  "kernel_backend": "tilelang",
+  "promoted_baseline": "2026-12-21-spark-ds41f-1221",
+  "image": "spark-ds41f:exp-vllm-0-36-0-r6",
+  "client_commit": "c3fdd207fba88c434d14ad12474c56bfd860d857",
+  "client_dirty": false,
+  "client_host": "spark-0009",
+  "client_stream_policy": "current",
+  "sonar": {
+   "revision": "d430736ed3af6821bf131b711add441b155a8d68",
+   "pinned": true,
+   "dirty": false
+  },
+  "nodes": {
+   "spark-0009": {
+    "image_id": "sha256:b4717ee807dec217b750d4eeb182e525e26dbaa483ee9cb87eab4a799f32ddad",
+    "container_started_at": "2026-12-27T15:55:25.879558573Z",
+    "checkout": "c3fdd207fba88c434d14ad12474c56bfd860d857",
+    "image_layers": [
+     "sha256:107ffca6dcd3fc87a7bed8c062f5ddc0d6a4b107205c82c0b49efdb7c1aff967",
+     "sha256:dc6f595091c9c22913165bf1daf78a35e9fde3e1762a147a0e4f199959db0233",
+     "sha256:b1adddf2fb22347fac375c7367cba5dca83cf9b77366b391b5f5fad2cdf69b87",
+     "sha256:fdd12d55290a0b5e3b805a372d335f0842e4062dd27548c79317dfa596701674",
+     "sha256:b8b35307df030d59b597262b04971a7a35eaf84f0f49f004dafaf2c9e63f8fb8",
+     "sha256:39bcf01c92e9c131c7b2c2c8aa41abd44897d57d70f66411dd706c7fb68a0b5c",
+     "sha256:ff6d3af3fb481b59af492fc508077a38b158491ade238d37e1e30a541852be9a",
+     "sha256:f96737081bb1f1bf2be4bdcca0bc47c4fc9691b6e664944e6337f59b2c0f9b6b",
+     "sha256:003b25c9f796b1a35bc2223eb63e833a28435ba3220c00454734aa39b37899cf",
+     "sha256:9ef5fe678d0056569a7404dc33254ceaa2329f148778c9c04071e33d115b1a12",
+     "sha256:c129403a65e9112369e7343c9b683d38cff796148938b61abd8735a502684c14",
+     "sha256:39d5dbe23eb06f12ced06346baea16a0b2ea240c0eae5e34fd9efbfb7559b70d",
+     "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+     "sha256:2acf27aa3152149471e8a3bddd78c47d4a150e451a4f3d446bfce0415d77bb6f",
+     "sha256:0207e883890b3de151ee31cbfa7f1b0b893b87d1221c8223866ec3ef6f5e2992",
+     "sha256:8a4b7ed5dbb6c97e941a0aa245bc308b02e08e4242c869c484000305bc97c4c5",
+     "sha256:e8a8461cc0bf3aa2bf69ffbc55eaa38595a6a0f8387ecffa5a2c25179326c0a2",
+     "sha256:d56c2a1ec6f545ec71fa12b6405bdb5fea43f14e8121156b100284f975e17515",
+     "sha256:d56c2a1ec6f545ec71fa12b6405bdb5fea43f14e8121156b100284f975e17515",
+     "sha256:cea6bd0daa2660eeed77e7119e57a0a38eaa517bd07b589fc62d2e3c77a72629",
+     "sha256:2b88db5623f49a855c1f398510d8b3edb87b01e6182d626baf7fc197cd1951bc",
+     "sha256:149d624a1eb3d899de6d8fca2eb967ad88d55c01074a2ab4e66d975d4308c5cc",
+     "sha256:50933e1dd1a6ba85d2e9d4b2c9890d24b1e59938eb790d29ba9b7c87102e6b03",
+     "sha256:8f088704404205f8010d4bdfdd3698e40e3ce926c7cfbfe3100d497496fc6ec1",
+     "sha256:b04ed0df402ee7de82aa2849bddd71603224848e966e6a553b9a17483d36fe6b",
+     "sha256:92dabd8804b3a5aa19bfd5de797b395e638948d7fc314c07e982326fe2832ad4",
+     "sha256:7cebde25ec65c01f6141d1bf396d5a9c60941f2ae2721f8417c9c1ee7c9b86d5",
+     "sha256:7e29b9267858e8dc828ce3f57868484f664caef33b188d211c9436693e6c236b",
+     "sha256:e21ef93adbc02cf9e3ad151d7c89eafd94fa52ae34023c38b3c03a98c3757afc",
+     "sha256:d283093dfa78601a1d2adc24ecc4b21cacec7ce5560aacb81bb8ef3e3b0de77e",
+     "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+     "sha256:90f2bbe276b3f035247ff6974aefa28ac4fae8aa846426c3583e39e879c6b182",
+     "sha256:67281d763604835ffd0888f6c7d275d23ef583ce22118b8991e92f00a806cbfa",
+     "sha256:72e259feda935f53efab330de8a4b804d0261e968b34e0930178ebfb842b4497",
+     "sha256:ec789f6aa1290efa51a271555e838cc4fdace16d96cd4b09f1870c040fcdfbda",
+     "sha256:103aa828ae3b956347f6c80f076102d7f5790e45558811511d3cf2de1f214f4e",
+     "sha256:b9772b8fe153bd42b619309e034980f2e41f5d1cc3c55f2767cba7b03b4372d3",
+     "sha256:ee3f9811bdb53386950f32179c89d598a556c889e674355aa78f014342d30e45",
+     "sha256:d3d0453c3e24d475497cd8698ed3c1edf525dc57c4606f5fb6428f6154b54c60",
+     "sha256:fedf1796387d2ace664a462debe88329619a7a42e05bb46502704084c4dc87f9",
+     "sha256:b3f7a931b66809d985f8509d8fddd92935810d5b389669ff0b996c68eb0c8abb",
+     "sha256:3924f5999e3951650638d375fb23f960c94d085fb5adc99233709118fd3a3ed5",
+     "sha256:0cc02dd35fa45ffd8d1b7504529b1e00e2a52abdfba42ba0bfc7f160f9c5e08b",
+     "sha256:1f1e30be71600be85045898665f8fc5162dc595d7bb02fbbfbb7e5d2c35fa1d9",
+     "sha256:f07a89cf1a18eb6e39915b691ab1ebaebdce6cbe643d39b0327f16f8c4ec2c3b",
+     "sha256:202e3062b9de4044263374047abe462a026acc5bd0ae500fd8112762b39a13a4",
+     "sha256:588003589803240b80dbd1a13d41bcc61317d2a8b47c2494048b0c5429ef3a1e",
+     "sha256:5f432fa3e5fc53f55004857b88b88b9cf8f8224ea750c635045840a7567266b8",
+     "sha256:f1777dcdcfc5260da689b36ef09de2d929d12934a6bcd33734ca2c200f6bacd3",
+     "sha256:f2c8c973ecba46d3f5cf533345ae9747fc35312345cd3fa9c2eb3128ef2b2dc1",
+     "sha256:417c179e841795f7e820a3ab90d05d26ff1adefa37d8844da912781162521661",
+     "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+     "sha256:5d48e78a4f7f1209d181a0b7769f3fcbd12311ca931be4d36a498a98c8aebce9",
+     "sha256:7e8e04fd3d59c9701660dfe2ba253251f42176e3018a7604a22240a4f61e73cb"
+    ],
+    "image_content_sha256": "dbc858a3bdd1b6610068f6426f59ca8e1e737b3394422038112df8202d1412ee",
+    "image_labels": {
+     "ai.vllm.build.commit": "5443de9e975463966b139b7d0432f074b3f0cfc2",
+     "ai.vllm.build.pipeline": "019d130e-464e-4ff7-b84b-492992c0c06b",
+     "ai.vllm.build.url": "https://buildkite.com/vllm/release-v2/builds/13072",
+     "ai.vllm.image.tag": "vllm/vllm-openai:cu135-nightly-5443de9e975463966b139b7d0432f074b3f0cfc2",
+     "local.spark-ds41f.nccl.patch-head": "cf042e6608b67dde9f22d5893879a54b33639c03",
+     "local.spark-ds41f.nccl.ref": "refs/tags/v2.32.3-1",
+     "local.spark-ds41f.nccl.revision": "12df1a11afad322be5a204a2db890161cbf8131d",
+     "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+     "local.spark-ds41f.nccl.upstream": "https://github.com/NVIDIA/nccl",
+     "local.spark-ds41f.spark_ds41.tree": "d1e5c348e624dc9eceb913ac7d6bcbb7325a2be96979cd45e0b60f6055d16d14",
+     "local.spark-ds41f.spark_ds41.version": "0.1.0",
+     "local.spark-ds41f.sparknet.patch-head": "ee0e701e2f21b77bd75a9254a537351c72fb5ac1",
+     "local.spark-ds41f.sparknet.ref": "main",
+     "local.spark-ds41f.sparknet.revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
+     "local.spark-ds41f.sparknet.tree": "e22b3d5abdb0c3450db6f468d8596b484216b8ee",
+     "local.spark-ds41f.sparknet.upstream": "https://github.com/christopherowen/dgx-spark-networking",
+     "local.spark-ds41f.tilelang.patch-head": "0e3aef8a53b96eb7a88bd643ed36e9c5f8e33f68",
+     "local.spark-ds41f.tilelang.ref": "refs/tags/v0.1.16",
+     "local.spark-ds41f.tilelang.revision": "640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
+     "local.spark-ds41f.tilelang.tree": "77ea965158e0df2ff571063cb1d108482a75c534",
+     "local.spark-ds41f.tilelang.upstream": "https://github.com/tile-ai/tilelang",
+     "local.spark-ds41f.vllm.patch-head": "003e87aa4b974cf558237a12d1c1d6ec577f8c52",
+     "local.spark-ds41f.vllm.ref": "refs/tags/v0.36.0",
+     "local.spark-ds41f.vllm.revision": "770a0d5eab903ce8c34f7fd24334cb190dabae94",
+     "local.spark-ds41f.vllm.tree": "f67d2941b421da7238f0505c40759cb0a37190c4",
+     "local.spark-ds41f.vllm.upstream": "https://github.com/vllm-project/vllm",
+     "maintainer": "NVIDIA CORPORATION <cudatools@nvidia.com>",
+     "org.opencontainers.image.base.digest": "sha256:5a78b7a25a6b79238877e83388933ddf983e58f84135f0c953665b63b157e17e",
+     "org.opencontainers.image.base.name": "docker.io/vllm/vllm-openai",
+     "org.opencontainers.image.revision": "4a931a407323242df3b20d749a490745ae3e10a1",
+     "org.opencontainers.image.source": "https://github.com/christopherowen/spark-ds41f",
+     "org.opencontainers.image.url": "https://buildkite.com/vllm/release-v2/builds/13072",
+     "org.opencontainers.image.version": "vllm/vllm-openai:cu135-nightly-5443de9e975463966b139b7d0432f074b3f0cfc2"
+    }
+   },
+   "spark-0010": {
+    "image_id": "sha256:b4717ee807dec217b750d4eeb182e525e26dbaa483ee9cb87eab4a799f32ddad",
+    "container_started_at": "2026-12-27T15:55:25.270142403Z",
+    "checkout": "c3fdd207fba88c434d14ad12474c56bfd860d857",
+    "image_layers": [
+     "sha256:107ffca6dcd3fc87a7bed8c062f5ddc0d6a4b107205c82c0b49efdb7c1aff967",
+     "sha256:dc6f595091c9c22913165bf1daf78a35e9fde3e1762a147a0e4f199959db0233",
+     "sha256:b1adddf2fb22347fac375c7367cba5dca83cf9b77366b391b5f5fad2cdf69b87",
+     "sha256:fdd12d55290a0b5e3b805a372d335f0842e4062dd27548c79317dfa596701674",
+     "sha256:b8b35307df030d59b597262b04971a7a35eaf84f0f49f004dafaf2c9e63f8fb8",
+     "sha256:39bcf01c92e9c131c7b2c2c8aa41abd44897d57d70f66411dd706c7fb68a0b5c",
+     "sha256:ff6d3af3fb481b59af492fc508077a38b158491ade238d37e1e30a541852be9a",
+     "sha256:f96737081bb1f1bf2be4bdcca0bc47c4fc9691b6e664944e6337f59b2c0f9b6b",
+     "sha256:003b25c9f796b1a35bc2223eb63e833a28435ba3220c00454734aa39b37899cf",
+     "sha256:9ef5fe678d0056569a7404dc33254ceaa2329f148778c9c04071e33d115b1a12",
+     "sha256:c129403a65e9112369e7343c9b683d38cff796148938b61abd8735a502684c14",
+     "sha256:39d5dbe23eb06f12ced06346baea16a0b2ea240c0eae5e34fd9efbfb7559b70d",
+     "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+     "sha256:2acf27aa3152149471e8a3bddd78c47d4a150e451a4f3d446bfce0415d77bb6f",
+     "sha256:0207e883890b3de151ee31cbfa7f1b0b893b87d1221c8223866ec3ef6f5e2992",
+     "sha256:8a4b7ed5dbb6c97e941a0aa245bc308b02e08e4242c869c484000305bc97c4c5",
+     "sha256:e8a8461cc0bf3aa2bf69ffbc55eaa38595a6a0f8387ecffa5a2c25179326c0a2",
+     "sha256:d56c2a1ec6f545ec71fa12b6405bdb5fea43f14e8121156b100284f975e17515",
+     "sha256:d56c2a1ec6f545ec71fa12b6405bdb5fea43f14e8121156b100284f975e17515",
+     "sha256:cea6bd0daa2660eeed77e7119e57a0a38eaa517bd07b589fc62d2e3c77a72629",
+     "sha256:2b88db5623f49a855c1f398510d8b3edb87b01e6182d626baf7fc197cd1951bc",
+     "sha256:149d624a1eb3d899de6d8fca2eb967ad88d55c01074a2ab4e66d975d4308c5cc",
+     "sha256:50933e1dd1a6ba85d2e9d4b2c9890d24b1e59938eb790d29ba9b7c87102e6b03",
+     "sha256:8f088704404205f8010d4bdfdd3698e40e3ce926c7cfbfe3100d497496fc6ec1",
+     "sha256:b04ed0df402ee7de82aa2849bddd71603224848e966e6a553b9a17483d36fe6b",
+     "sha256:92dabd8804b3a5aa19bfd5de797b395e638948d7fc314c07e982326fe2832ad4",
+     "sha256:7cebde25ec65c01f6141d1bf396d5a9c60941f2ae2721f8417c9c1ee7c9b86d5",
+     "sha256:7e29b9267858e8dc828ce3f57868484f664caef33b188d211c9436693e6c236b",
+     "sha256:e21ef93adbc02cf9e3ad151d7c89eafd94fa52ae34023c38b3c03a98c3757afc",
+     "sha256:d283093dfa78601a1d2adc24ecc4b21cacec7ce5560aacb81bb8ef3e3b0de77e",
+     "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+     "sha256:90f2bbe276b3f035247ff6974aefa28ac4fae8aa846426c3583e39e879c6b182",
+     "sha256:67281d763604835ffd0888f6c7d275d23ef583ce22118b8991e92f00a806cbfa",
+     "sha256:72e259feda935f53efab330de8a4b804d0261e968b34e0930178ebfb842b4497",
+     "sha256:ec789f6aa1290efa51a271555e838cc4fdace16d96cd4b09f1870c040fcdfbda",
+     "sha256:103aa828ae3b956347f6c80f076102d7f5790e45558811511d3cf2de1f214f4e",
+     "sha256:b9772b8fe153bd42b619309e034980f2e41f5d1cc3c55f2767cba7b03b4372d3",
+     "sha256:ee3f9811bdb53386950f32179c89d598a556c889e674355aa78f014342d30e45",
+     "sha256:d3d0453c3e24d475497cd8698ed3c1edf525dc57c4606f5fb6428f6154b54c60",
+     "sha256:fedf1796387d2ace664a462debe88329619a7a42e05bb46502704084c4dc87f9",
+     "sha256:b3f7a931b66809d985f8509d8fddd92935810d5b389669ff0b996c68eb0c8abb",
+     "sha256:3924f5999e3951650638d375fb23f960c94d085fb5adc99233709118fd3a3ed5",
+     "sha256:0cc02dd35fa45ffd8d1b7504529b1e00e2a52abdfba42ba0bfc7f160f9c5e08b",
+     "sha256:1f1e30be71600be85045898665f8fc5162dc595d7bb02fbbfbb7e5d2c35fa1d9",
+     "sha256:f07a89cf1a18eb6e39915b691ab1ebaebdce6cbe643d39b0327f16f8c4ec2c3b",
+     "sha256:202e3062b9de4044263374047abe462a026acc5bd0ae500fd8112762b39a13a4",
+     "sha256:588003589803240b80dbd1a13d41bcc61317d2a8b47c2494048b0c5429ef3a1e",
+     "sha256:5f432fa3e5fc53f55004857b88b88b9cf8f8224ea750c635045840a7567266b8",
+     "sha256:f1777dcdcfc5260da689b36ef09de2d929d12934a6bcd33734ca2c200f6bacd3",
+     "sha256:f2c8c973ecba46d3f5cf533345ae9747fc35312345cd3fa9c2eb3128ef2b2dc1",
+     "sha256:417c179e841795f7e820a3ab90d05d26ff1adefa37d8844da912781162521661",
+     "sha256:5f70bf18a086007016e948b04aed3b82103a36bea41755b6cddfaf10ace3c6ef",
+     "sha256:5d48e78a4f7f1209d181a0b7769f3fcbd12311ca931be4d36a498a98c8aebce9",
+     "sha256:7e8e04fd3d59c9701660dfe2ba253251f42176e3018a7604a22240a4f61e73cb"
+    ],
+    "image_content_sha256": "dbc858a3bdd1b6610068f6426f59ca8e1e737b3394422038112df8202d1412ee",
+    "image_labels": {
+     "ai.vllm.build.commit": "5443de9e975463966b139b7d0432f074b3f0cfc2",
+     "ai.vllm.build.pipeline": "019d130e-464e-4ff7-b84b-492992c0c06b",
+     "ai.vllm.build.url": "https://buildkite.com/vllm/release-v2/builds/13072",
+     "ai.vllm.image.tag": "vllm/vllm-openai:cu135-nightly-5443de9e975463966b139b7d0432f074b3f0cfc2",
+     "local.spark-ds41f.nccl.patch-head": "cf042e6608b67dde9f22d5893879a54b33639c03",
+     "local.spark-ds41f.nccl.ref": "refs/tags/v2.32.3-1",
+     "local.spark-ds41f.nccl.revision": "12df1a11afad322be5a204a2db890161cbf8131d",
+     "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+     "local.spark-ds41f.nccl.upstream": "https://github.com/NVIDIA/nccl",
+     "local.spark-ds41f.spark_ds41.tree": "d1e5c348e624dc9eceb913ac7d6bcbb7325a2be96979cd45e0b60f6055d16d14",
+     "local.spark-ds41f.spark_ds41.version": "0.1.0",
+     "local.spark-ds41f.sparknet.patch-head": "ee0e701e2f21b77bd75a9254a537351c72fb5ac1",
+     "local.spark-ds41f.sparknet.ref": "main",
+     "local.spark-ds41f.sparknet.revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
+     "local.spark-ds41f.sparknet.tree": "e22b3d5abdb0c3450db6f468d8596b484216b8ee",
+     "local.spark-ds41f.sparknet.upstream": "https://github.com/christopherowen/dgx-spark-networking",
+     "local.spark-ds41f.tilelang.patch-head": "0e3aef8a53b96eb7a88bd643ed36e9c5f8e33f68",
+     "local.spark-ds41f.tilelang.ref": "refs/tags/v0.1.16",
+     "local.spark-ds41f.tilelang.revision": "640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
+     "local.spark-ds41f.tilelang.tree": "77ea965158e0df2ff571063cb1d108482a75c534",
+     "local.spark-ds41f.tilelang.upstream": "https://github.com/tile-ai/tilelang",
+     "local.spark-ds41f.vllm.patch-head": "003e87aa4b974cf558237a12d1c1d6ec577f8c52",
+     "local.spark-ds41f.vllm.ref": "refs/tags/v0.36.0",
+     "local.spark-ds41f.vllm.revision": "770a0d5eab903ce8c34f7fd24334cb190dabae94",
+     "local.spark-ds41f.vllm.tree": "f67d2941b421da7238f0505c40759cb0a37190c4",
+     "local.spark-ds41f.vllm.upstream": "https://github.com/vllm-project/vllm",
+     "maintainer": "NVIDIA CORPORATION <cudatools@nvidia.com>",
+     "org.opencontainers.image.base.digest": "sha256:5a78b7a25a6b79238877e83388933ddf983e58f84135f0c953665b63b157e17e",
+     "org.opencontainers.image.base.name": "docker.io/vllm/vllm-openai",
+     "org.opencontainers.image.revision": "4a931a407323242df3b20d749a490745ae3e10a1",
+     "org.opencontainers.image.source": "https://github.com/christopherowen/spark-ds41f",
+     "org.opencontainers.image.url": "https://buildkite.com/vllm/release-v2/builds/13072",
+     "org.opencontainers.image.version": "vllm/vllm-openai:cu135-nightly-5443de9e975463966b139b7d0432f074b3f0cfc2"
+    }
+   }
+  },
+  "glp": {
+   "served_model_name": "deepseek-v4.1-flash-weightless",
+   "repo": "msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40",
+   "revision": "0b86f83a62ec688d6e3ea84100ec34cc415bd314",
+   "file": "glp.dsv41-flash-1214-GLP-40-L1-30.gguf",
+   "sha256": "8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633",
+   "alpha": 1.25,
+   "generation_defaults": {
+    "temperature": 0.3,
+    "top_p": 0.95
+   },
+   "boot_lines": []
+  },
+  "live_problems": [],
+  "live_warnings": [
+   "GLP steering file is not installed on spark-0009, spark-0010 (/home/admin/.cache/huggingface/hub/models--msuiche--DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40/snapshots/0b86f83a62ec688d6e3ea84100ec34cc415bd314/glp.dsv41-flash-1214-GLP-40-L1-30.gguf): the cluster serves deepseek-v4.1-flash, deepseek-v4.1-flash-lite, deepseek-v4.1-flash-ultra only, and a request for deepseek-v4.1-flash-weightless is refused as an unknown model. To serve it too, on each of those nodes run hf download msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40 glp.dsv41-flash-1214-GLP-40-L1-30.gguf --revision 0b86f83a62ec688d6e3ea84100ec34cc415bd314 (docs/setup.md, section 5), then start again (spark-0009: GLP vector (msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40) is a gated Hugging Face repository and no Hugging Face token is configured on spark-0009 (~/.cache/huggingface/token or HF_TOKEN) \u2014 accept the Responsible Use Agreement / terms at https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40 in a browser and run 'hf auth login')",
+   "spark-0009: 64 KiB package versions differ: linux-tools-7.0.0-1027-nvidia-64k, linux-image-7.0.0-1027-nvidia-64k, linux-modules-7.0.0-1027-nvidia-64k, linux-headers-7.0.0-1027-nvidia-64k, linux-modules-nvidia-580-open-7.0.0-1027-nvidia-64k",
+   "spark-0009: missing or empty /boot/vmlinuz-7.0.0-1027-nvidia-64k",
+   "spark-0009: missing or empty /boot/initrd.img-7.0.0-1027-nvidia-64k",
+   "spark-0009: missing or empty /boot/config-7.0.0-1027-nvidia-64k",
+   "spark-0009: candidate headers or CONFIG_ARM64_64K_PAGES=y missing",
+   "spark-0009: candidate cpupower tool is missing; nv-cpu-governor.service cannot run on that kernel",
+   "spark-0009: nvidia is not prepared for 7.0.0-1027-nvidia-64k",
+   "spark-0009: candidate nvidia driver version differs from 580.196.07",
+   "spark-0009: nvidia_uvm is not prepared for 7.0.0-1027-nvidia-64k",
+   "spark-0009: candidate nvidia_uvm driver version differs from 580.196.07",
+   "spark-0009: nvidia_drm is not prepared for 7.0.0-1027-nvidia-64k",
+   "spark-0009: candidate nvidia_drm driver version differs from 580.196.07",
+   "spark-0009: mlx5_core is not prepared for 7.0.0-1027-nvidia-64k",
+   "spark-0009: mlx5_ib is not prepared for 7.0.0-1027-nvidia-64k",
+   "spark-0009: candidate is missing from GRUB",
+   "spark-0009: normal boot is not explicitly pinned to 7.0.0-1027-nvidia-64k (GRUB default '0')",
+   "spark-0009: memory-saver DKMS 0.4.2 is missing or not installed for 7.0.0-1027-nvidia-64k",
+   "spark-0009: candidate UVM does not select the expected memory-saver DKMS module",
+   "spark-0009: memory-saver module has no readable Secure Boot signer",
+   "spark-0009: serving profile recommends 7.0.0-1019-nvidia-64k / 65536-byte pages; running '7.0.0-1027-nvidia' / 4096",
+   "spark-0010: 64 KiB package versions differ: linux-tools-7.0.0-1027-nvidia-64k, linux-image-7.0.0-1027-nvidia-64k, linux-modules-7.0.0-1027-nvidia-64k, linux-headers-7.0.0-1027-nvidia-64k, linux-modules-nvidia-580-open-7.0.0-1027-nvidia-64k",
+   "spark-0010: missing or empty /boot/vmlinuz-7.0.0-1027-nvidia-64k",
+   "spark-0010: missing or empty /boot/initrd.img-7.0.0-1027-nvidia-64k",
+   "spark-0010: missing or empty /boot/config-7.0.0-1027-nvidia-64k",
+   "spark-0010: candidate headers or CONFIG_ARM64_64K_PAGES=y missing",
+   "spark-0010: candidate cpupower tool is missing; nv-cpu-governor.service cannot run on that kernel",
+   "spark-0010: nvidia is not prepared for 7.0.0-1027-nvidia-64k",
+   "spark-0010: candidate nvidia driver version differs from 580.196.07",
+   "spark-0010: nvidia_uvm is not prepared for 7.0.0-1027-nvidia-64k",
+   "spark-0010: candidate nvidia_uvm driver version differs from 580.196.07",
+   "spark-0010: nvidia_drm is not prepared for 7.0.0-1027-nvidia-64k",
+   "spark-0010: candidate nvidia_drm driver version differs from 580.196.07",
+   "spark-0010: mlx5_core is not prepared for 7.0.0-1027-nvidia-64k",
+   "spark-0010: mlx5_ib is not prepared for 7.0.0-1027-nvidia-64k",
+   "spark-0010: candidate is missing from GRUB",
+   "spark-0010: normal boot is not explicitly pinned to 7.0.0-1027-nvidia-64k (GRUB default '0')",
+   "spark-0010: memory-saver DKMS 0.4.2 is missing or not installed for 7.0.0-1027-nvidia-64k",
+   "spark-0010: candidate UVM does not select the expected memory-saver DKMS module",
+   "spark-0010: memory-saver module has no readable Secure Boot signer",
+   "spark-0010: serving profile recommends 7.0.0-1019-nvidia-64k / 65536-byte pages; running '7.0.0-1027-nvidia' / 4096",
+   "Kernel corrections (not executed):\n  spark-0009: sudo apt-get install linux-tools-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-image-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-modules-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-headers-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-modules-nvidia-580-open-7.0.0-1027-nvidia-64k\n  spark-0009: sudo update-grub\n  spark-0009: restore the configured entry in /etc/default/grub.d/zz-spark-kernel-trial.cfg, then sudo update-grub\n  spark-0009: register the pinned source using docs/memory-profiles.md#install-memory-saver; then sudo dkms install -m dgx-spark-memory-saver -v 0.4.2 -k 7.0.0-1027-nvidia-64k. For a loaded-module mismatch, stop GPU clients and reboot into the configured kernel.\n  spark-0010: sudo apt-get install linux-tools-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-image-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-modules-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-headers-7.0.0-1027-nvidia-64k=7.0.0-1027.28~24.04.1 linux-modules-nvidia-580-open-7.0.0-1027-nvidia-64k\n  spark-0010: sudo update-grub\n  spark-0010: restore the configured entry in /etc/default/grub.d/zz-spark-kernel-trial.cfg, then sudo update-grub\n  spark-0010: register the pinned source using docs/memory-profiles.md#install-memory-saver; then sudo dkms install -m dgx-spark-memory-saver -v 0.4.2 -k 7.0.0-1027-nvidia-64k. For a loaded-module mismatch, stop GPU clients and reboot into the configured kernel."
+  ]
+ },
+ "workload": {
+  "url": "http://10.30.0.9:8000",
+  "suites": [
+   "decode",
+   "prefill"
+  ],
+  "seed": 0,
+  "precision_pct": 2.0,
+  "min_samples": 6,
+  "max_samples": 8,
+  "concurrency": [
+   1
+  ],
+  "decode_cases": [
+   "prose",
+   "code"
+  ],
+  "converge_on": null,
+  "prefill_text": "source",
+  "sampled_requests": 32,
+  "prefill_sizes": [
+   32768
+  ],
+  "prefill_repeats": 3,
+  "prefix_tokens": 32768,
+  "admission_tokens": 65536,
+  "admission_output_tokens": 256,
+  "admission_force_length": false,
+  "memory_floor_gib": 3.0,
+  "prompts_sha256": "cc7f29400eff69775f0d9fb016be00924f46a81be7b42dc5c15a4eb9d82da779",
+  "precision_prompts_sha256": "a8703e4bf1f55b2360c351c335f00249653557d34ceb79d4e2e749570a2c91bb",
+  "reasoning_off": {
+   "chat_template_kwargs": {
+    "thinking": false
+   }
+  }
+ },
+ "reference": null,
+ "suites": {
+  "decode": {
+   "points": {
+    "prose-c1": {
+     "step_ms": {
+      "n": 6,
+      "mean": 52.973,
+      "median": 52.638,
+      "min": 52.556,
+      "max": 53.986,
+      "sd": 0.602,
+      "ci95": 0.631,
+      "ci95_pct": 1.19
+     },
+     "accepted_per_verified": {
+      "n": 6,
+      "mean": 0.63,
+      "median": 0.63,
+      "min": 0.626,
+      "max": 0.633,
+      "sd": 0.003,
+      "ci95": 0.003,
+      "ci95_pct": 0.45
+     },
+     "tokens_per_step": {
+      "n": 6,
+      "mean": 2.195,
+      "median": 2.191,
+      "min": 2.191,
+      "max": 2.211,
+      "sd": 0.008,
+      "ci95": 0.008,
+      "ci95_pct": 0.37
+     },
+     "tps": {
+      "n": 6,
+      "mean": 41.121,
+      "median": 41.331,
+      "min": 40.266,
+      "max": 41.745,
+      "sd": 0.542,
+      "ci95": 0.569,
+      "ci95_pct": 1.38
+     },
+     "decode_window_tps": {
+      "n": 6,
+      "mean": 41.434,
+      "median": 41.632,
+      "min": 40.593,
+      "max": 42.06,
+      "sd": 0.533,
+      "ci95": 0.56,
+      "ci95_pct": 1.35
+     },
+     "derived_tps": {
+      "n": 6,
+      "mean": 41.432,
+      "median": 41.63,
+      "min": 40.59,
+      "max": 42.06,
+      "sd": 0.535,
+      "ci95": 0.561,
+      "ci95_pct": 1.36
+     },
+     "per_stream_decode_tps": {
+      "n": 6,
+      "mean": 41.432,
+      "median": 41.63,
+      "min": 40.59,
+      "max": 42.06,
+      "sd": 0.535,
+      "ci95": 0.561,
+      "ci95_pct": 1.36
+     },
+     "ttft_s": {
+      "n": 6,
+      "mean": 0.071,
+      "median": 0.069,
+      "min": 0.068,
+      "max": 0.075,
+      "sd": 0.003,
+      "ci95": 0.003,
+      "ci95_pct": 4.38
+     },
+     "accepted_per_draft": {
+      "n": 6,
+      "mean": 1.194,
+      "median": 1.191,
+      "min": 1.191,
+      "max": 1.21,
+      "sd": 0.008,
+      "ci95": 0.008,
+      "ci95_pct": 0.69
+     },
+     "verified_per_draft": {
+      "n": 6,
+      "mean": 1.897,
+      "median": 1.896,
+      "min": 1.887,
+      "max": 1.912,
+      "sd": 0.01,
+      "ci95": 0.01,
+      "ci95_pct": 0.55
+     },
+     "converge_on": "tps",
+     "max_tokens": 256,
+     "full_length_outputs": 6,
+     "failed_requests": 0,
+     "distinct_outputs": 1,
+     "reasoning_share": 1.0
+    },
+    "code-c1": {
+     "step_ms": {
+      "n": 6,
+      "mean": 64.1,
+      "median": 63.627,
+      "min": 63.503,
+      "max": 65.351,
+      "sd": 0.832,
+      "ci95": 0.874,
+      "ci95_pct": 1.36
+     },
+     "accepted_per_verified": {
+      "n": 6,
+      "mean": 0.721,
+      "median": 0.721,
+      "min": 0.706,
+      "max": 0.735,
+      "sd": 0.01,
+      "ci95": 0.01,
+      "ci95_pct": 1.42
+     },
+     "tokens_per_step": {
+      "n": 6,
+      "mean": 3.54,
+      "median": 3.548,
+      "min": 3.5,
+      "max": 3.548,
+      "sd": 0.02,
+      "ci95": 0.021,
+      "ci95_pct": 0.58
+     },
+     "tps": {
+      "n": 6,
+      "mean": 54.48,
+      "median": 54.636,
+      "min": 53.536,
+      "max": 55.119,
+      "sd": 0.709,
+      "ci95": 0.744,
+      "ci95_pct": 1.37
+     },
+     "decode_window_tps": {
+      "n": 6,
+      "mean": 55.231,
+      "median": 55.387,
+      "min": 54.293,
+      "max": 55.867,
+      "sd": 0.707,
+      "ci95": 0.742,
+      "ci95_pct": 1.34
+     },
+     "derived_tps": {
+      "n": 6,
+      "mean": 55.232,
+      "median": 55.385,
+      "min": 54.29,
+      "max": 55.87,
+      "sd": 0.708,
+      "ci95": 0.743,
+      "ci95_pct": 1.35
+     },
+     "per_stream_decode_tps": {
+      "n": 6,
+      "mean": 55.232,
+      "median": 55.385,
+      "min": 54.29,
+      "max": 55.87,
+      "sd": 0.708,
+      "ci95": 0.743,
+      "ci95_pct": 1.35
+     },
+     "ttft_s": {
+      "n": 6,
+      "mean": 0.081,
+      "median": 0.081,
+      "min": 0.079,
+      "max": 0.084,
+      "sd": 0.002,
+      "ci95": 0.002,
+      "ci95_pct": 2.82
+     },
+     "accepted_per_draft": {
+      "n": 6,
+      "mean": 2.54,
+      "median": 2.548,
+      "min": 2.5,
+      "max": 2.548,
+      "sd": 0.02,
+      "ci95": 0.021,
+      "ci95_pct": 0.81
+     },
+     "verified_per_draft": {
+      "n": 6,
+      "mean": 3.522,
+      "median": 3.53,
+      "min": 3.466,
+      "max": 3.548,
+      "sd": 0.032,
+      "ci95": 0.033,
+      "ci95_pct": 0.95
+     },
+     "converge_on": "tps",
+     "max_tokens": 256,
+     "full_length_outputs": 6,
+     "failed_requests": 0,
+     "distinct_outputs": 1,
+     "reasoning_share": 1.0
+    }
+   },
+   "samples": {
+    "prose-c1": [
+     {
+      "tps": 40.266,
+      "decode_window_tps": 40.593,
+      "accepted_per_draft": 1.1913,
+      "verified_per_draft": 1.887,
+      "accepted_per_verified": 0.6313,
+      "tokens_per_step": 2.1913,
+      "step_ms": 53.986,
+      "derived_tps": 40.59,
+      "requests": [
+       {
+        "ok": true,
+        "ttft_s": 0.0748,
+        "first_s": 0.0755,
+        "last_s": 6.3574,
+        "prompt_tokens": 68,
+        "completion_tokens": 256,
+        "decode_tps": 40.59,
+        "output_sha256": "5296a04144c2d55b",
+        "reasoning_chars": 1344,
+        "content_chars": 0,
+        "error": null,
+        "finish_reason": "length"
+       }
+      ]
+     },
+     {
+      "tps": 40.68,
+      "decode_window_tps": 41.005,
+      "accepted_per_draft": 1.1913,
+      "verified_per_draft": 1.887,
+      "accepted_per_verified": 0.6313,
+      "tokens_per_step": 2.1913,
+      "step_ms": 53.446,
+      "derived_tps": 41.0,
+      "requests": [
+       {
+        "ok": true,
+        "ttft_s": 0.0738,
+        "first_s": 0.0739,
+        "last_s": 6.2926,
+        "prompt_tokens": 68,
+        "completion_tokens": 256,
+        "decode_tps": 41.0,
+        "output_sha256": "5296a04144c2d55b",
+        "reasoning_chars": 1344,
+        "content_chars": 0,
+        "error": null,
+        "finish_reason": "length"
+       }
+      ]
+     },
+     {
+      "tps": 41.351,
+      "decode_window_tps": 41.652,
+      "accepted_per_draft": 1.1913,
+      "verified_per_draft": 1.8957,
+      "accepted_per_verified": 0.6284,
+      "tokens_per_step": 2.1913,
+      "step_ms": 52.612,
+      "derived_tps": 41.65,
+      "requests": [
+       {
+        "ok": true,
+        "ttft_s": 0.0684,
+        "first_s": 0.0687,
+        "last_s": 6.1908,
+        "prompt_tokens": 68,
+        "completion_tokens": 256,
+        "decode_tps": 41.65,
+        "output_sha256": "5296a04144c2d55b",
+        "reasoning_chars": 1344,
+        "content_chars": 0,
+        "error": null,
+        "finish_reason": "length"
+       }
+      ]
+     },
+     {
+      "tps": 41.311,
+      "decode_window_tps": 41.612,
+      "accepted_per_draft": 1.1913,
+      "verified_per_draft": 1.8957,
+      "accepted_per_verified": 0.6284,
+      "tokens_per_step": 2.1913,
+      "step_ms": 52.663,
+      "derived_tps": 41.61,
+      "requests": [
+       {
+        "ok": true,
+        "ttft_s": 0.0682,
+        "first_s": 0.0684,
+        "last_s": 6.1964,
+        "prompt_tokens": 68,
+        "completion_tokens": 256,
+        "decode_tps": 41.61,
+        "output_sha256": "5296a04144c2d55b",
+        "reasoning_chars": 1344,
+        "content_chars": 0,
+        "error": null,
+        "finish_reason": "length"
+       }
+      ]
+     },
+     {
+      "tps": 41.373,
+      "decode_window_tps": 41.68,
+      "accepted_per_draft": 1.1913,
+      "verified_per_draft": 1.9043,
+      "accepted_per_verified": 0.6256,
+      "tokens_per_step": 2.1913,
+      "step_ms": 52.574,
+      "derived_tps": 41.68,
+      "requests": [
+       {
+        "ok": true,
+        "ttft_s": 0.0689,
+        "first_s": 0.0691,
+        "last_s": 6.1872,
+        "prompt_tokens": 68,
+        "completion_tokens": 256,
+        "decode_tps": 41.68,
+        "output_sha256": "5296a04144c2d55b",
+        "reasoning_chars": 1344,
+        "content_chars": 0,
+        "error": null,
+        "finish_reason": "length"
+       }
+      ]
+     },
+     {
+      "tps": 41.745,
+      "decode_window_tps": 42.06,
+      "accepted_per_draft": 1.2105,
+      "verified_per_draft": 1.9123,
+      "accepted_per_verified": 0.633,
+      "tokens_per_step": 2.2105,
+      "step_ms": 52.556,
+      "derived_tps": 42.06,
+      "requests": [
+       {
+        "ok": true,
+        "ttft_s": 0.0692,
+        "first_s": 0.0693,
+        "last_s": 6.1321,
+        "prompt_tokens": 68,
+        "completion_tokens": 256,
+        "decode_tps": 42.06,
+        "output_sha256": "5296a04144c2d55b",
+        "reasoning_chars": 1344,
+        "content_chars": 0,
+        "error": null,
+        "finish_reason": "length"
+       }
+      ]
+     }
+    ],
+    "code-c1": [
+     {
+      "tps": 53.536,
+      "decode_window_tps": 54.293,
+      "accepted_per_draft": 2.5479,
+      "verified_per_draft": 3.4658,
+      "accepted_per_verified": 0.7352,
+      "tokens_per_step": 3.5479,
+      "step_ms": 65.351,
+      "derived_tps": 54.29,
+      "requests": [
+       {
+        "ok": true,
+        "ttft_s": 0.0844,
+        "first_s": 0.0846,
+        "last_s": 4.7813,
+        "prompt_tokens": 75,
+        "completion_tokens": 256,
+        "decode_tps": 54.29,
+        "output_sha256": "662e610e42ced242",
+        "reasoning_chars": 1136,
+        "content_chars": 0,
+        "error": null,
+        "finish_reason": "length"
+       }
+      ]
+     },
+     {
+      "tps": 53.858,
+      "decode_window_tps": 54.607,
+      "accepted_per_draft": 2.5479,
+      "verified_per_draft": 3.5068,
+      "accepted_per_verified": 0.7266,
+      "tokens_per_step": 3.5479,
+      "step_ms": 64.968,
+      "derived_tps": 54.61,
+      "requests": [
+       {
+        "ok": true,
+        "ttft_s": 0.0829,
+        "first_s": 0.0832,
+        "last_s": 4.7529,
+        "prompt_tokens": 75,
+        "completion_tokens": 256,
+        "decode_tps": 54.61,
+        "output_sha256": "662e610e42ced242",
+        "reasoning_chars": 1136,
+        "content_chars": 0,
+        "error": null,
+        "finish_reason": "length"
+       }
+      ]
+     },
+     {
+      "tps": 55.091,
+      "decode_window_tps": 55.846,
+      "accepted_per_draft": 2.5479,
+      "verified_per_draft": 3.5205,
+      "accepted_per_verified": 0.7237,
+      "tokens_per_step": 3.5479,
+      "step_ms": 63.526,
+      "derived_tps": 55.85,
+      "requests": [
+       {
+        "ok": true,
+        "ttft_s": 0.08,
+        "first_s": 0.0802,
+        "last_s": 4.6463,
+        "prompt_tokens": 75,
+        "completion_tokens": 256,
+        "decode_tps": 55.85,
+        "output_sha256": "662e610e42ced242",
+        "reasoning_chars": 1136,
+        "content_chars": 0,
+        "error": null,
+        "finish_reason": "length"
+       }
+      ]
+     },
+     {
+      "tps": 55.085,
+      "decode_window_tps": 55.834,
+      "accepted_per_draft": 2.5479,
+      "verified_per_draft": 3.5479,
+      "accepted_per_verified": 0.7181,
+      "tokens_per_step": 3.5479,
+      "step_ms": 63.548,
+      "derived_tps": 55.83,
+      "requests": [
+       {
+        "ok": true,
+        "ttft_s": 0.0789,
+        "first_s": 0.0798,
+        "last_s": 4.6469,
+        "prompt_tokens": 75,
+        "completion_tokens": 256,
+        "decode_tps": 55.83,
+        "output_sha256": "662e610e42ced242",
+        "reasoning_chars": 1136,
+        "content_chars": 0,
+        "error": null,
+        "finish_reason": "length"
+       }
+      ]
+     },
+     {
+      "tps": 55.119,
+      "decode_window_tps": 55.867,
+      "accepted_per_draft": 2.5479,
+      "verified_per_draft": 3.5479,
+      "accepted_per_verified": 0.7181,
+      "tokens_per_step": 3.5479,
+      "step_ms": 63.503,
+      "derived_tps": 55.87,
+      "requests": [
+       {
+        "ok": true,
+        "ttft_s": 0.0795,
+        "first_s": 0.0797,
+        "last_s": 4.6441,
+        "prompt_tokens": 75,
+        "completion_tokens": 256,
+        "decode_tps": 55.87,
+        "output_sha256": "662e610e42ced242",
+        "reasoning_chars": 1136,
+        "content_chars": 0,
+        "error": null,
+        "finish_reason": "length"
+       }
+      ]
+     },
+     {
+      "tps": 54.188,
+      "decode_window_tps": 54.94,
+      "accepted_per_draft": 2.5,
+      "verified_per_draft": 3.5405,
+      "accepted_per_verified": 0.7061,
+      "tokens_per_step": 3.5,
+      "step_ms": 63.706,
+      "derived_tps": 54.94,
+      "requests": [
+       {
+        "ok": true,
+        "ttft_s": 0.0823,
+        "first_s": 0.0825,
+        "last_s": 4.7239,
+        "prompt_tokens": 75,
+        "completion_tokens": 256,
+        "decode_tps": 54.94,
+        "output_sha256": "662e610e42ced242",
+        "reasoning_chars": 1136,
+        "content_chars": 0,
+        "error": null,
+        "finish_reason": "length"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "prefill": {
+   "points": {
+    "32768": {
+     "prefill_tps": {
+      "n": 3,
+      "mean": 3796.563,
+      "median": 4012.891,
+      "min": 3345.845,
+      "max": 4030.953,
+      "sd": 390.438,
+      "ci95": 969.979,
+      "ci95_pct": 25.55
+     },
+     "ttft_s": {
+      "n": 3,
+      "mean": 7.642,
+      "median": 7.276,
+      "min": 7.179,
+      "max": 8.472,
+      "sd": 0.72,
+      "ci95": 1.789,
+      "ci95_pct": 23.41
+     },
+     "prompt_tokens": 28346,
+     "failed_requests": 0
+    }
+   },
+   "samples": {
+    "32768": [
+     {
+      "ok": true,
+      "ttft_s": 8.472,
+      "first_s": 8.4724,
+      "last_s": null,
+      "prompt_tokens": 28346,
+      "completion_tokens": 1,
+      "decode_tps": null,
+      "output_sha256": "e3b0c44298fc1c14",
+      "reasoning_chars": 0,
+      "content_chars": 0,
+      "error": null,
+      "finish_reason": "stop"
+     },
+     {
+      "ok": true,
+      "ttft_s": 7.2763,
+      "first_s": 7.2769,
+      "last_s": null,
+      "prompt_tokens": 29199,
+      "completion_tokens": 1,
+      "decode_tps": null,
+      "output_sha256": "e3b0c44298fc1c14",
+      "reasoning_chars": 0,
+      "content_chars": 0,
+      "error": null,
+      "finish_reason": "stop"
+     },
+     {
+      "ok": true,
+      "ttft_s": 7.1787,
+      "first_s": 7.1793,
+      "last_s": null,
+      "prompt_tokens": 28937,
+      "completion_tokens": 1,
+      "decode_tps": null,
+      "output_sha256": "e3b0c44298fc1c14",
+      "reasoning_chars": 0,
+      "content_chars": 0,
+      "error": null,
+      "finish_reason": "stop"
+     }
+    ]
+   }
+  }
+ },
+ "cooling": [
+  {
+   "node": "spark-0009",
+   "start_c": 53.9,
+   "cooled": false,
+   "seconds": 0.0,
+   "final_c": 53.9
+  },
+  {
+   "node": "spark-0010",
+   "start_c": 55.0,
+   "cooled": false,
+   "seconds": 0.0,
+   "final_c": 55.0
+  }
+ ],
+ "fan_curve": [],
+ "between_cooling": [
+  {
+   "phase": "prefill:32768:r1",
+   "records": [
+    {
+     "node": "spark-0009",
+     "start_c": 67.3,
+     "cooled": true,
+     "seconds": 20.1,
+     "final_c": 55.8,
+     "fan_floor": null,
+     "restored": null
+    },
+    {
+     "node": "spark-0010",
+     "start_c": 70.6,
+     "cooled": true,
+     "seconds": 20.1,
+     "final_c": 56.8,
+     "fan_floor": null,
+     "restored": null
+    }
+   ]
+  },
+  {
+   "phase": "prefill:32768:r2",
+   "records": [
+    {
+     "node": "spark-0009",
+     "start_c": 58.8,
+     "cooled": true,
+     "seconds": 10.0,
+     "final_c": 55.8,
+     "fan_floor": null,
+     "restored": null
+    },
+    {
+     "node": "spark-0010",
+     "start_c": 60.0,
+     "cooled": true,
+     "seconds": 10.0,
+     "final_c": 56.8,
+     "fan_floor": null,
+     "restored": null
+    }
+   ]
+  },
+  {
+   "phase": "prefill:32768:r3",
+   "records": [
+    {
+     "node": "spark-0009",
+     "start_c": 60.0,
+     "cooled": true,
+     "seconds": 10.0,
+     "final_c": 55.8,
+     "fan_floor": null,
+     "restored": null
+    },
+    {
+     "node": "spark-0010",
+     "start_c": 61.1,
+     "cooled": true,
+     "seconds": 10.0,
+     "final_c": 56.8,
+     "fan_floor": null,
+     "restored": null
+    }
+   ]
+  }
+ ],
+ "thermal": {
+  "spark-0009": {
+   "max_gpu_c": 59.0,
+   "min_headroom_c": 35.0,
+   "max_system_c": 68.8,
+   "max_power_w": 37.26,
+   "thermal_slowdown_ms": 0.0,
+   "power_cap_ms": 0.0
+  },
+  "spark-0010": {
+   "max_gpu_c": 61.0,
+   "min_headroom_c": 32.0,
+   "max_system_c": 72.6,
+   "max_power_w": 37.28,
+   "thermal_slowdown_ms": 0.0,
+   "power_cap_ms": 0.0
+  }
+ },
+ "memory": {
+  "spark-0009": {
+   "min_available_gib": 4.0,
+   "swap_growth_gib": 0.0
+  },
+  "spark-0010": {
+   "min_available_gib": 5.68,
+   "swap_growth_gib": 0.0
+  }
+ },
+ "discarded_samples": [],
+ "finished_utc": "20261227T160101Z"
+}

@@ -78,3 +78,21 @@ The script as `cluster start` sends it, once per node after the same scrambling 
 `runs/void-4k-today-script-missing-*.txt` are a first comparison that is void: the cleanup of the `today` arm never ran on the nodes.
 
 `docs/doctor.md` records 249 to 254 GB/s on freshly booted nodes and 229 to 237 on nodes in the slow state. The same two levels appear here, so a shuffled order probably is that slow state. That is an inference, not a test.
+
+### `tp2-switched` (`sp1` and `sp2`, 4 KiB kernel, image `exp-vllm-0-36-0-r6`)
+
+Boots in the order today, halves, halves, today. All runs: `runs/tp2-switched/`, side by side in `table.txt`.
+
+| | today, boots 1 and 4 | halves, boots 2 and 3 | change |
+|---|---:|---:|---:|
+| prose, 1 stream, step (ms) | 52.97 / 53.02 | 52.79 / 52.77 | -0.4% |
+| code, 1 stream, step (ms) | 64.10 / 64.22 | 63.70 / 63.72 | -0.7% |
+| first token of a 32K prompt (s), 3 repeats | 8.47 7.28 7.18 / 8.47 7.23 7.19 | 8.39 7.21 7.13 / 8.38 7.23 7.18 | |
+
+Both boots with the sort have shorter steps than both without. The change is smaller than the spread of the samples within a boot (1.0 to 1.5%), which repeats from boot to boot because every boot measures the same requests in the same order. Answers and draft acceptance are identical in all four boots. Lowest `MemAvailable`: 4.0 and 4.35 GiB on `sp1` today, 4.32 and 3.85 GiB with the sort. No swap growth, no failed request.
+
+A small gain is what this shape can show. Its expert slots are pinned memory in this image, which the GPU reads at no more than about 163 GB/s in any order, and many steps wait for the drive.
+
+### The step inside `cluster start`
+
+The boots above ran the sort from the driver, with `host.defragment_before_start` false. One more start of `experiments/2026-12-25-vllm-0.36.0/tp2-switched.json` ran the built-in step: both nodes logged the cleanup and, 0.8 s later, `sudo python3 -`, no warning was printed, no huge page was left, and the engine was ready after 121 s and answered.
