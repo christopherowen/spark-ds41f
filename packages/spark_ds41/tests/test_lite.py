@@ -1319,6 +1319,11 @@ class LiteKernelReferenceAndIsolationTest(unittest.TestCase):
             non_dspark_runner.sampler = SimpleNamespace(use_fp64_gumbel=False)
             self.assertFalse(non_dspark_runner._coupled_verification_available())
 
+            # The dispatch assertions below exercise the lite relax path in
+            # _verify_coupled; relax acceptance is opt-in since the
+            # batch-invariance fix, so enable it explicitly for this block.
+            lite.configure_from_vllm_config(_vllm_cfg({"relax_acceptance": True}))
+
             # P1 #3 guard: _verify_coupled populates an empty (num_reqs, 0) SinkAlternates
             # when sink.num_alternates == 0.
             from unittest.mock import patch
@@ -1439,6 +1444,8 @@ class LiteKernelReferenceAndIsolationTest(unittest.TestCase):
                     lite_verify.assert_not_called()
                 self.assertIsNotNone(out.sink_alternates)
                 self.assertEqual(tuple(out.sink_alternates.tokens.shape), (n_reqs, 0))
+
+            lite.configure_from_vllm_config(_vllm_cfg(True))
 
             # 3. Verify _batch_verifies_coupled enables lossless Coupled Gumbel-Max
             # (scale=1.0, CERT=2, relax=False) for stock T > 0 batches while keeping
