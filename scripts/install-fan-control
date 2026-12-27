@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install dgx-spark-fan-control v0.1.6 as a DKMS module, following its installation guide
+# Install dgx-spark-fan-control v0.1.7 as a DKMS module, following its installation guide
 # (docs/installation.md at that tag), or upgrade an earlier version to it
 # (docs/maintenance.md). Run it on each node; it is safe to run again.
 #
@@ -13,7 +13,7 @@
 # and names what an earlier install left behind; it removes none of that itself.
 set -euo pipefail
 
-version=0.1.6
+version=0.1.7
 tag="v$version"
 module=dgx-spark-fan-control
 repo="https://github.com/christopherowen/dgx-spark-fan-control.git"

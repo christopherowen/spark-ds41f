@@ -47,7 +47,7 @@ def ready(uuid="node-a"):
             "cpu_tools": True, "governors": ["performance"],
             "modules": {m: {"vermagic": NEW + " SMP", "version": POLICY["driver"]} for m in
                         ("nvidia", "nvidia_uvm", "nvidia_drm", "mlx5_core", "mlx5_ib", "dgx_ec_fan_control")},
-            "fan_dkms": f"dgx-spark-fan-control/0.1.6, {NEW}, aarch64: installed",
+            "fan_dkms": f"dgx-spark-fan-control/0.1.7, {NEW}, aarch64: installed",
             "grub": kernel.grub_inventory(menu(uuid), "")}
 
 
@@ -143,7 +143,7 @@ class ReadinessTest(unittest.TestCase):
         self.assertTrue(any("candidate fan signature" in x for x in kernel.findings("dgx1", data, POLICY, fan_control=True)[0]))
 
     def test_site_without_fan_control_is_not_asked_for_a_fan_module(self):
-        # A 64 KiB node after `dkms remove dgx-spark-fan-control/0.1.6 --all` at a site
+        # A 64 KiB node after `dkms remove dgx-spark-fan-control/0.1.7 --all` at a site
         # with host.fan_control false: no module, no DKMS build, no signer. None of that
         # is a kernel left unprepared.
         data = ready()
