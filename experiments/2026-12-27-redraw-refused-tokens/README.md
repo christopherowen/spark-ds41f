@@ -50,6 +50,8 @@ unconstrained one, in ms: sampling, step.
 | 32 streams, `sampled-one-top-p` | +0.49, +3.1 | +0.48, +1.1 |
 
 Every arm and boot is in `runs/<boot>.txt` and `.json`; `pairs.py` prints all pairs.
+The raw rounds, probe records and logs (8 MB) are on `sp5`,
+`~/spark-lab/agents/redraw-refused-tokens/raw.tar.xz`.
 
 - `any` is a grammar that allows any text, so its replies equal the unconstrained ones token for
   token and the pair differs by the constraint's work alone. `json-schema` is compared with the same
