@@ -2019,3 +2019,101 @@ def test_spark_mixin_init_subclass_wraps_shadowed_runner_hooks():
 
     assert runner.sample_tokens(None) == "ok"
     assert ctx_events == ["start:6", "orig_sample", "finish"]
+
+
+EOS = 1
+
+
+@pytest.mark.parametrize(
+    ("options", "ignore_eos", "ids"),
+    [
+        ({}, False, [EOS]),
+        ({}, True, []),
+        ({"min_tokens": 4}, False, []),
+        ({"stop_token_ids": [50, 7]}, False, [EOS, 7, 50]),
+        ({"stop_token_ids": [50, 7]}, True, [7, 50]),
+        ({"stop_token_ids": [EOS]}, True, [EOS]),
+        ({"stop_token_ids": [50], "min_tokens": 1}, True, []),
+        ({"stop": ["END", "."]}, False, [EOS]),
+        ({"stop": ["END"]}, True, []),
+        ({"stop_token_ids": list(range(20, 40))}, False, [EOS, *range(20, 27)]),
+    ],
+)
+def test_only_what_ends_the_answer_for_the_scheduler_is_a_stop_token(
+    options, ignore_eos, ids
+):
+    from vllm.sampling_params import SamplingParams
+    from vllm.v1.core.sched.utils import check_stop
+
+    params = SamplingParams(max_tokens=100, ignore_eos=ignore_eos, **options)
+    params.update_from_generation_config({}, EOS)
+    row = adaptive_module.stop_token_row(params)
+    assert len(row) == adaptive_module.STOP_COLUMNS
+    assert row == ids + [-1] * (len(row) - len(ids))
+    for token in ids:
+        request = SimpleNamespace(
+            pooling_params=None, sampling_params=params, output_token_ids=[5, token],
+            num_tokens=10, num_output_tokens=2, max_tokens=100, status=None,
+            stop_reason=None,
+        )  # fmt: skip
+        assert check_stop(request, max_model_len=1000)
+    assert adaptive_module.stop_token_row(None) == [-1] * len(row)
+
+
+class _Table:
+    """A staged table on the host."""
+
+    def __init__(self, rows):
+        self.gpu = torch.full((rows, adaptive_module.STOP_COLUMNS), 99)
+        self.staged = []
+
+    def stage_write(self, row, start, values):
+        self.staged.append((row, start, list(values)))
+
+    def apply_write(self):
+        for row, start, values in self.staged:
+            self.gpu[row, start : start + len(values)] = torch.tensor(values)
+        self.staged.clear()
+
+
+def test_a_new_request_replaces_its_slots_stop_tokens():
+    from vllm.sampling_params import SamplingParams
+
+    manager = make_manager(np.ones((2, 5), dtype=np.float32), row_cost=0.035)
+    manager._stops = _Table(2)
+    manager._new_rows = []
+    drafter = SimpleNamespace(confidence_correction=None, set_stop_tokens=None)
+    from spark_ds41.runner.mixin import SparkModelRunnerMixin
+
+    SparkModelRunnerMixin._bind_adaptive_verification(
+        SimpleNamespace(adaptive_verification=manager, speculator=drafter)
+    )
+    for params, first in (
+        (SamplingParams(stop_token_ids=[50, 7]), [7, 50, -1]),
+        (SamplingParams(ignore_eos=True), [-1, -1, -1]),
+    ):
+        drafter.set_stop_tokens(1, params)
+        manager.apply_staged_writes()
+        assert manager._stops.gpu[1, :3].tolist() == first
+    assert manager._stops.gpu[0].tolist() == [99] * adaptive_module.STOP_COLUMNS
+
+
+def test_a_step_without_a_cutoff_still_cuts_at_stop_tokens():
+    manager = make_manager(np.ones((2, 5), dtype=np.float32), row_cost=0.035)
+    manager._batch_draft_capacity = torch.tensor([5, 4], dtype=torch.int32)
+    manager._confidence_probs = torch.ones((2, 5), dtype=torch.float32)
+    manager._dead_row_cut = torch.tensor([3, 5], dtype=torch.int32)
+    manager._step_cutoff = 0.0
+    assert manager.dead_row_args(torch.zeros(12, dtype=torch.bool), 2) is None
+
+    manager._stops, manager._cut_stops = _Table(2), 2
+    manager._step_cutoff = 0.0
+    dead = manager.dead_row_args(torch.zeros(12, dtype=torch.bool), 2)
+    assert dead.log_tau == -float("inf")
+    assert dead.stops is manager._stops.gpu
+    manager._step_cutoff = 0.25
+    dead = manager.dead_row_args(torch.zeros(12, dtype=torch.bool), 2)
+    assert np.exp(dead.log_tau) == pytest.approx(0.25)
+    # A step that verifies no draft runs the plain kernel, as before.
+    manager._has_admitted_drafts = False
+    assert manager.dead_row_args(torch.zeros(12, dtype=torch.bool), 2) is None

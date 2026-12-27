@@ -1585,6 +1585,7 @@ class SparkModelRunnerMixin:
             av._lite_req_ids = ms._lite_req_ids
         if spec is not None and hasattr(spec, "confidence_correction"):
             spec.confidence_correction = av.correct_confidences
+            spec.set_stop_tokens = av.set_stop_tokens
         cg_mgr = getattr(self, "cudagraph_manager", None)
         if (
             cg_mgr is not None

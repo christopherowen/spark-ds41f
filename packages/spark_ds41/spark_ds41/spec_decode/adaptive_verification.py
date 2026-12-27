@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Adaptive verification for DSpark speculative decoding."""
 
+import os
 import time
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any
@@ -22,12 +23,13 @@ from vllm.v1.worker.gpu.attn_utils import (
     get_attn_cg_support,
     get_query_lens_mismatch_unsupported_backend,
 )
+from vllm.v1.worker.gpu.buffer_utils import StagedWriteTensor
 from vllm.v1.worker.gpu.spec_decode.adaptive_verification import AdmittedDraftCounts
 from spark_ds41.cluster_features import (
     get_additional_config,
     get_expert_offload_config,
 )
-from spark_ds41.sampling.tilelang_inputs import DeadRows
+from spark_ds41.sampling.tilelang_inputs import STOP_COLUMNS, DeadRows
 from spark_ds41.scheduler.draft_depth import short_block
 from spark_ds41.spec_decode.request_calibration import RequestCalibration
 
@@ -82,6 +84,21 @@ _CALIBRATED_INIT_PROBS: tuple[float, ...] = (0.68, 0.55, 0.50, 0.48, 0.46)
 _ONLINE_COST_DECAY = 0.97
 _ONLINE_COST_MIN_RC = 0.02
 _ONLINE_COST_MAX_RC = 0.50
+
+
+def stop_token_row(sampling_params: Any) -> list[int]:
+    """The tokens that end this request's answer wherever they come out, STOP_COLUMNS
+    of them, -1 for none: what the scheduler's ``check_stop`` ends it on. There the end
+    token is None under ``ignore_eos``. A request with ``min_tokens`` has none here, as
+    how far it has come is not known on the device. Stop strings are matched on the
+    text, after the step, so they cut nothing either."""
+    ids: list[int] = []
+    if sampling_params is not None and not sampling_params.min_tokens:
+        if sampling_params.eos_token_id is not None:
+            ids.append(int(sampling_params.eos_token_id))
+        ids += sorted(int(i) for i in sampling_params.stop_token_ids_set if i not in ids)
+    ids = ids[:STOP_COLUMNS]
+    return ids + [-1] * (STOP_COLUMNS - len(ids))
 
 
 class OnlineStepCostModel:
@@ -234,6 +251,9 @@ class AdaptiveVerificationManager:
     lite_dead_rows_tau: float | None = None
     _online_cost: OnlineStepCostModel | None = None
     _calibration: RequestCalibration | None = None
+    # Each slot's stop tokens (``stop_token_row``).
+    _stops: StagedWriteTensor | None = None
+    _cut_stops = 0
     # Tokens per unit of step cost, averaged over one-stream steps since a request joined.
     _one_stream_rate: float | None = None
 
@@ -299,6 +319,12 @@ class AdaptiveVerificationManager:
         self._dead_row_cut = torch.empty(
             req_states.max_num_reqs, dtype=torch.int32, device=device
         )
+        # A/B only: 0 off, 1 the drafts, 2 also the step after the end.
+        self._cut_stops = int(os.environ.get("SPARK_DS41_CUT_STOPS", "2"))
+        self._stops = StagedWriteTensor(
+            (req_states.max_num_reqs, STOP_COLUMNS), dtype=torch.int32, device=device
+        )
+        self._stops.gpu.fill_(-1)
         self.query_start_loc = query_start_loc
         self._batch_budget: tuple[dict[str, int], dict[str, int], int] | None = None
         max_num_reqs = req_states.max_num_reqs
@@ -435,8 +461,14 @@ class AdaptiveVerificationManager:
         if self._calibration is not None:
             self._calibration.reset(req_idx)
 
+    def set_stop_tokens(self, req_idx: int, sampling_params: Any) -> None:
+        if self._stops is not None:
+            self._stops.stage_write(req_idx, 0, stop_token_row(sampling_params))
+
     def apply_staged_writes(self) -> None:
-        """Set the new requests' confidences to 1 in one launch."""
+        """Set the new requests' confidences to 1 in one launch, and their stop tokens."""
+        if self._stops is not None:
+            self._stops.apply_write()
         if self._new_rows:
             rows = async_tensor_h2d(
                 self._new_rows, dtype=torch.int64, device=self._confidence_probs.device
@@ -1095,6 +1127,9 @@ class AdaptiveVerificationManager:
         the request commits at most one token past its last live row. The batch shape
         is unchanged. The confidences are the current drafts', broadcast from rank 0,
         so every rank marks the same rows.
+
+        A draft that would end the answer is dead too, with all after it, and so is a
+        step that was under way when the answer ended (``stop_token_row``).
         """
         cutoff, self._step_cutoff = self._step_cutoff, None
         self._verified_clamped = False
@@ -1103,7 +1138,8 @@ class AdaptiveVerificationManager:
         if cutoff is None:
             # Outside a step: the warm-up launches the kernel, at any cutoff.
             cutoff = BATCH_CUTOFF_CAP
-        if cutoff <= 0.0:
+        stops = self._stops.gpu if self._stops is not None and self._cut_stops else None
+        if cutoff <= 0.0 and stops is None:
             return None
         capacities = self._batch_draft_capacity[:num_reqs] if padded_rows > 0 else None
         self._verified_clamped = capacities is not None
@@ -1111,9 +1147,11 @@ class AdaptiveVerificationManager:
             self._confidence_probs,
             is_padding,
             self._dead_row_cut[:num_reqs],
-            float(np.log(cutoff)),
+            float(np.log(cutoff)) if cutoff > 0.0 else -float("inf"),
             int(padded_rows),
             capacities,
+            stops,
+            self._cut_stops,
         )
 
     def get_verified_draft_counts(
