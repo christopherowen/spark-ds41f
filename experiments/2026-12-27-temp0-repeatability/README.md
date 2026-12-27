@@ -1,51 +1,49 @@
 # Repeatability at temperature 0 on one and two Sparks
 
-Base: candidate 91 r2 (`89b80720d91`). Nodes: sp3 (rank 0) and sp4 (rank 1).
+Base: candidate 91 r2 (`89b80720d91`). Nodes: sp3 (rank 0) and sp4 (rank 1), 2026-12-27 and 28, times in UTC.
 
 ## Questions
 
 1. Does candidate 91 still give different answers to one prompt at temperature 0 on `tp1` and `tp2-switched`?
 2. Does the change in pull request 1506 cure it?
-3. What does the change cost in speed?
+3. What does the cure cost in speed?
 
-## Hypothesis under test
+## What the pull request says
 
-The pull request says a request can be scheduled with `non_draft = 0` and `bonus = 1`. `adaptive_offsets` then gives it
-one more logits row than its query range holds, `combine_sampled_and_draft_tokens` puts the first row into the
-request before it, and the commit reads the wrong row. The change counts at most `non_draft` bonus rows.
+A request can be scheduled with `non_draft = 0` and `bonus = 1`. `adaptive_offsets` then gives it one more logits row
+than its query range holds, `combine_sampled_and_draft_tokens` puts the first row into the request before it, and the
+commit reads the wrong row. The change counts at most `non_draft` bonus rows: five lines in `adaptive_offsets_kernel`
+(`sampling/tilelang_inputs.py`). `pr1506.patch` holds them unchanged.
 
-## Intended delta
+## The cause on two Sparks
 
-One variable: `adaptive_offsets_kernel` in `packages/spark_ds41/spark_ds41/sampling/tilelang_inputs.py`
-(`pr1506.patch`, the contributor's five lines unchanged).
+The two nodes ran the drafter with different mask embeddings.
 
-## Arms
+- `embed_tokens` is split over two nodes. The mask token (128799) is in node 1's half, so node 0 gets its embedding
+  only from the sum over both nodes. The drafter keeps that embedding and puts it in every masked position.
+- The engine makes it twice at start: in the warm-up, and again in `DFlashSpeculator.capture()` just before the
+  drafter's graphs are captured. The second time node 0 got 5,120 zeros, on every boot.
+- The target's graph capture leaves a sum half done. Between the recorded pieces, capture runs the expert slots for
+  real (`_run_breakable_slot_cache`), and that sends this node's part to the other. The sum that takes it is only
+  recorded. The next real sum finds its sequence number already sent, and each node reads the left-over zeros as the
+  other's part. That next sum was the one for the mask embedding.
+- `out/tp2-curetrace-2` shows it in the raw buffers: before the first sum after capture is called (sequence 1924),
+  both nodes already hold the other's flag for 1925 with zeros beside it. A test sum of 1 and 2 then gives 1 on node 0
+  and 2 on node 1. The same sum right after it gives 3 on both.
 
-Image `spark-ds41f:exp-vllm-0-36-0-r6` with this branch's `packages/spark_ds41/spark_ds41` mounted over the image's.
-That image has candidate 91 r2's vLLM tree and patches, so the pair is r2's serving code. `setup.sh COMMIT` writes one
-package per arm on each node:
+What follows from it in serving:
 
-| Arm | Package |
-| --- | --- |
-| `base` | the branch |
-| `fix` | `base` and `pr1506.patch` |
-| `trace` | `base` and `trace.patch` |
-| `fixtrace` | `fix` and `trace.patch` |
+- The drafts still agree, because the drafter's logits are gathered over the nodes. The confidences do not: from the
+  second position on they differ by a nearly fixed amount.
+- Candidate 90 began to choose copied draft tokens from each node's own confidences. Where the two sides of the
+  threshold fall on different nodes, the nodes verify different draft tokens. The summed logits are then wrong, the
+  nodes accept different numbers of tokens, and the request's state is damaged from there on.
+- Both halves of the fault are older (`36c413a2ce3` and `26497c19f0a`, 2026-12-18). They did no visible harm before that.
 
-`trace.patch` changes no arithmetic. While `/trace/on` exists it writes each step's layout to a file: scheduled
-tokens, draft counts, logits offsets, query starts, positions, row token ids, each row's two best tokens and the commit.
+Only shapes with expert slots and more than one rank leave the sum half done: `tp2-direct` and `tp2-switched`. `tp3`
+splits the same table but has no expert slots. `tp4` and larger hold the whole table on each node.
 
-## Workloads
+## The cure
 
-`run.sh TAG` sends one boot's requests, always in the same order: `repeat.py` on the fresh engine, `check.py` of
-`2026-12-24-saved-prompt-end` (24 lengths), `repeat.py` again, `check.py` again.
-
-`repeat.py` sends the prompts of lengths 64, 67, 257 and 387, a prose prompt and a code prompt, six times each. It also
-sends every distinct answer back as a prompt and compares each token with the prefill's best token there. That finds an
-answer that is wrong the same way every time.
-
-## Gates
-
-- Count wrong answers, not only pass or fail.
-- At least two boots with the change and two without it on each shape.
-- An engine error, a failed request or less than 3 GiB of free memory stops the arm.
+`capture_sum.patch`, applied to the package on this branch: `DFlashSpeculator.capture()` first runs one small sum whose
+result nobody uses. It takes the left-over part, and the mask embedding is then right on both nodes.
