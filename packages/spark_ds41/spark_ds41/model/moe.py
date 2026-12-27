@@ -1292,6 +1292,11 @@ class DeepseekV4MoE(nn.Module):
                 # The router runs the gate itself; the runner passes it the
                 # hidden states in place of logits.
                 extra["gate"], runner_gate = self.gate, None
+            if getattr(self.gate, "bias_vl", None) is not None and self.image_sentinel_lo > 0:
+                # A target layer (the drafter's gates have no vision bias).
+                from spark_ds41.sampling.sink import sink_experts
+
+                extra["sink_experts"] = sink_experts(vllm_config, extract_layer_index(prefix))
             router = self.router_cls(
                 top_k=self.n_activated_experts,
                 global_num_experts=self.n_routed_experts,

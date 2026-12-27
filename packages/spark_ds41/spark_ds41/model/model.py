@@ -56,6 +56,7 @@ from vllm.models.deepseek_v41.nvidia.model import (
 from vllm.utils.gpu_sync_debug import gpu_sync_allowed
 from vllm.v1.attention.backends.registry import AttentionBackendEnum
 from spark_ds41.sampling.sink import SinkConfig
+from spark_ds41.tilelang.router import REDO_ROW_ID
 from vllm.v1.worker.ubatching import dbo_current_ubatch_id
 from vllm.v1.worker.workspace import current_workspace_manager
 
@@ -856,6 +857,7 @@ def _reusable_buffer_ranges(
             "_encoder_only_zeros",
             "_graph_outputs",
             "_sink_columns",
+            "_sink_redo_rows",
             "topk_indices_buffer",
             "prepared_engram_hashes",
         ):
@@ -1127,6 +1129,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         sink_config = SinkConfig.for_model(vllm_config)
         self._sink_column = sink_config.column if sink_config is not None else -1
         self._sink_columns: torch.Tensor | None = None
+        # This step's rows that go through again after a sink: the routers read
+        # REDO_ROW_ID for their ids.
+        self._sink_redo_rows: torch.Tensor | None = None
         self._sink_bos_hidden: torch.Tensor | None = None
         self._sink_bos_captured: bool = True
         self._sink_bos_token_id: int = int(getattr(config, "bos_token_id", 0) or 0)
@@ -1135,6 +1140,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 vllm_config.scheduler_config.max_num_batched_tokens,
                 self.hc_mult,
                 dtype=torch.float32,
+            )
+            self._sink_redo_rows = torch.zeros(
+                vllm_config.scheduler_config.max_num_batched_tokens, dtype=torch.bool
             )
             if sink_config.has_secondary_gate:
                 self._sink_bos_hidden = torch.zeros(
@@ -2197,6 +2205,15 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
 
             if l2_prefetch.ENABLED and not self._l2pf_ready:
                 self._build_l2_prefetch()
+            route_ids = input_ids
+            if (
+                self._sink_redo_rows is not None
+                and input_ids is not None
+                and not decoder_compacted
+            ):
+                route_ids = torch.where(
+                    self._sink_redo_rows[: input_ids.shape[0]], REDO_ROW_ID, input_ids
+                )
             first_layer = (
                 self.layers[loop_start] if loop_start < loop_end else None
             )
@@ -2319,7 +2336,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         else None
                     )
                     ced_input_ids = (
-                        gather_rows(input_ids, boundary_indices)
+                        gather_rows(route_ids, boundary_indices)
                         if boundary_indices is not None
                         and not boundary_encoder_only
                         and input_ids is not None
@@ -2411,7 +2428,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         hidden_states, residual, post_mix, res_mix, pre_mix = layer(
                             carry_list,
                             positions,
-                            input_ids,
+                            route_ids,
                             None,
                             None,
                             None,
@@ -2488,7 +2505,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     if boundary_indices is not None:
                         assert ced_positions is not None
                         positions = ced_positions
-                        input_ids = ced_input_ids
+                        input_ids = route_ids = ced_input_ids
                         decoder_compacted = True
                         lite_moe = getattr(self, "lite_moe", None)
                         if lite_moe is not None and lite_moe.should_launch():
@@ -3426,6 +3443,11 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
         stream, (max_num_batched_tokens, hc_mult) float32, for every token of
         the last forward; None without the detector (spark_ds41.sampling.sink)."""
         return self.model._sink_columns
+
+    def get_sink_redo_rows(self) -> torch.Tensor | None:
+        """One flag a row, set by the runner before a step: the row goes through
+        again off the sink experts."""
+        return self.model._sink_redo_rows
 
     def get_sink_bos_hidden(self) -> torch.Tensor | None:
         """Unit-normalized post-final-RMSNorm hidden vector of position-0 BOS,

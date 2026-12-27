@@ -140,18 +140,21 @@ def _image_token_mask(input_ids: torch.Tensor, lo: int, count: int) -> torch.Ten
     return mask
 
 
-def _bos_token_mask(
-    input_ids: torch.Tensor, bos_token_id: int, rows: int, sp_rows
-) -> torch.Tensor | None:
-    """The BOS rows of this step, computed once and shared by every layer."""
+# The id the model gives the routers for a row the sink detector sends through again
+# (spark_ds41.sampling.sink); no token has it.
+REDO_ROW_ID = -7
+
+
+def _redo_mask(input_ids: torch.Tensor, rows: int, sp_rows) -> torch.Tensor | None:
+    """The rows of this step done again, computed once and shared by every layer."""
     context = get_forward_context() if is_forward_context_available() else None
-    cached = getattr(context, "_ds41_bos_token_mask", None)
+    cached = getattr(context, "_ds41_redo_mask", None)
     if cached is not None and cached[0] is input_ids:
         mask = cached[1]
     else:
-        mask = input_ids == bos_token_id
+        mask = input_ids == REDO_ROW_ID
         if context is not None:
-            context._ds41_bos_token_mask = (input_ids, mask)
+            context._ds41_redo_mask = (input_ids, mask)
     return _local_mask(mask, rows, sp_rows, context=context)
 
 
@@ -370,7 +373,7 @@ def get_moe_topk_gate_forward_kernel_cuda(
     force_random_exists: bool,
     scores_exists: bool,
     use_pdl: bool = False,
-    bos_token_mask_exists: bool = False,
+    redo_mask_exists: bool = False,
 ):
     warp_size = 32
     num_warps = 2
@@ -405,8 +408,8 @@ def get_moe_topk_gate_forward_kernel_cuda(
         bias: T.Tensor[(num_routed_experts), T.float32],
         image_bias: T.Tensor[(num_routed_experts), T.float32],
         image_token_mask: T.Tensor[(num_tokens,), T.bool],
-        bos_bias: T.Tensor[(num_routed_experts), T.float32],
-        bos_token_mask: T.Tensor[(num_tokens,), T.bool],
+        redo_bias: T.Tensor[(num_routed_experts), T.float32],
+        redo_mask: T.Tensor[(num_tokens,), T.bool],
         mask: T.Tensor[(num_tokens,), T.bool],
         fix_routing_mask: T.Tensor[(num_tokens,), T.bool],
         to_physical_map: T.Tensor[
@@ -458,7 +461,7 @@ def get_moe_topk_gate_forward_kernel_cuda(
             previous_winner_idx = T.alloc_var(dtype=T.int32, init=-1)
 
             is_image_token = T.alloc_var(dtype=T.bool)
-            is_bos_token = T.alloc_var(dtype=T.bool)
+            is_redo_row = T.alloc_var(dtype=T.bool)
             other_idx = T.alloc_var(dtype=T.int32)
             topk_score_var = T.alloc_var(dtype=T.float32)
             topk_idx_var = T.alloc_var(dtype=T.int64)
@@ -483,8 +486,8 @@ def get_moe_topk_gate_forward_kernel_cuda(
                 if image_token_mask_exists
                 else False
             )
-            is_bos_token = (
-                bos_token_mask[global_token_idx] if bos_token_mask_exists else False
+            is_redo_row = (
+                redo_mask[global_token_idx] if redo_mask_exists else False
             )
 
             T.fill(idx_local, -1)
@@ -572,8 +575,8 @@ def get_moe_topk_gate_forward_kernel_cuda(
                         bias_local[i * num_vectorize + j] = (
                             image_bias[expert_idx]
                             if (image_token_mask_exists and is_image_token)
-                            else bos_bias[expert_idx]
-                            if (bos_token_mask_exists and is_bos_token)
+                            else redo_bias[expert_idx]
+                            if (redo_mask_exists and is_redo_row)
                             else bias[expert_idx]
                             if bias_exists
                             else 0
@@ -706,8 +709,8 @@ def moe_topk_gate_forward(
     bias: torch.Tensor | None = None,
     image_bias: torch.Tensor | None = None,
     image_token_mask: torch.Tensor | None = None,
-    bos_bias: torch.Tensor | None = None,
-    bos_token_mask: torch.Tensor | None = None,
+    redo_bias: torch.Tensor | None = None,
+    redo_mask: torch.Tensor | None = None,
     fix_routing_mask: torch.Tensor | None = None,
     to_physical_map: torch.Tensor | None = None,
     logical_count: torch.Tensor | None = None,
@@ -746,14 +749,14 @@ def moe_topk_gate_forward(
         assert logits.size(1) == image_bias.size(0)
         assert logits.size(0) == image_token_mask.size(0)
 
-    bos_token_mask_exists = bos_token_mask is not None
-    assert bos_token_mask_exists == (
-        bos_bias is not None
-    ), "bos_bias and bos_token_mask must be both provided or both None"
-    if bos_token_mask_exists:
-        assert bos_bias.shape == (logits.size(1),) and bos_bias.dtype == torch.float32
-        assert bos_token_mask.shape == (logits.size(0),)
-        assert bos_token_mask.is_contiguous() and bos_token_mask.dtype == torch.bool
+    redo_mask_exists = redo_mask is not None
+    assert redo_mask_exists == (
+        redo_bias is not None
+    ), "redo_bias and redo_mask must be both provided or both None"
+    if redo_mask_exists:
+        assert redo_bias.shape == (logits.size(1),) and redo_bias.dtype == torch.float32
+        assert redo_mask.shape == (logits.size(0),)
+        assert redo_mask.is_contiguous() and redo_mask.dtype == torch.bool
 
     if mask is not None:
         assert mask.numel() == logits.size(0) and mask.dtype == torch.bool
@@ -842,7 +845,7 @@ def moe_topk_gate_forward(
         force_random is not None,
         scores is not None,
         use_pdl=use_pdl,
-        bos_token_mask_exists=bos_token_mask_exists,
+        redo_mask_exists=redo_mask_exists,
     )
 
     kernel(
@@ -850,8 +853,8 @@ def moe_topk_gate_forward(
         bias,
         image_bias,
         image_token_mask,
-        bos_bias,
-        bos_token_mask,
+        redo_bias,
+        redo_mask,
         mask,
         fix_routing_mask,
         to_physical_map,
@@ -877,8 +880,8 @@ def _topk_gate(
     bias: torch.Tensor,
     image_bias: torch.Tensor | None,
     image_token_mask: torch.Tensor | None,
-    bos_bias: torch.Tensor | None = None,
-    bos_token_mask: torch.Tensor | None = None,
+    redo_bias: torch.Tensor | None = None,
+    redo_mask: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Native TileLang top-k gate as V4.1 routes: sqrtsoftplus with a correction
     bias and no shared experts."""
@@ -893,14 +896,14 @@ def _topk_gate(
         bias=bias,
         image_bias=image_bias,
         image_token_mask=image_token_mask,
-        bos_bias=bos_bias,
-        bos_token_mask=bos_token_mask,
+        redo_bias=redo_bias,
+        redo_mask=redo_mask,
     )
 
 
 @functools.cache
 def _warm_topk_gate(
-    num_topk: int, num_experts: int, image: bool, mask: bool, bos: bool = False
+    num_topk: int, num_experts: int, image: bool, mask: bool, redo: bool = False
 ) -> None:
     """The top-k gate of ``num_topk`` of ``num_experts``, run once on a zero
     row with the inputs the router passes (an image bias and mask, a routing mask),
@@ -917,8 +920,8 @@ def _warm_topk_gate(
         bias=bias,
         image_bias=bias if image else None,
         image_token_mask=flags if image else None,
-        bos_bias=bias if bos else None,
-        bos_token_mask=flags if bos else None,
+        redo_bias=bias if redo else None,
+        redo_mask=flags if redo else None,
     )
 
 
@@ -929,13 +932,9 @@ class TileLangRouter(FusedTopKBiasRouter):
 
     def __init__(self, *args, **kwargs):
         self.image_sentinel_count = kwargs.pop("image_sentinel_count", 5)
-        # Experts only a BOS row may use (None: every row routes with the
-        # checkpoint's bias), and the BOS token's id.
-        self.bos_only_experts: tuple[int, ...] | None = kwargs.pop(
-            "bos_only_experts", None
-        )
-        self.bos_token_id: int = kwargs.pop("bos_token_id", 0)
-        self._text_bias: torch.Tensor | None = None
+        # The experts a row done again is kept off (None: no row is done again).
+        self.sink_experts: tuple[int, ...] | None = kwargs.pop("sink_experts", None)
+        self._redo_bias: torch.Tensor | None = None
         super().__init__(*args, **kwargs)
         if self._hash_indices_table is not None:
             raise ValueError("DeepSeek V4.1 routing has no hash-routed layers")
@@ -947,27 +946,27 @@ class TileLangRouter(FusedTopKBiasRouter):
             raise ValueError(
                 "TileLang routing covers routed experts without EPLB only"
             )
-        if self.bos_only_experts is not None and not self._reads_ids():
-            raise ValueError("BOS-only experts need a layer that reads input ids")
+        if self.sink_experts is not None and not self._reads_ids():
+            raise ValueError("sink experts need a layer that reads input ids")
 
     def _reads_ids(self) -> bool:
         return self.bias_vl is not None and self.image_sentinel_lo > 0
 
-    def text_bias(self) -> torch.Tensor:
-        """The correction bias of a row that is neither an image token nor a BOS:
-        the checkpoint's, with minus infinity for the BOS-only experts, so the
-        top-k never picks one. Built once the weights are loaded, on an eager pass."""
+    def redo_bias(self) -> torch.Tensor:
+        """The correction bias of a row done again: the checkpoint's, with minus
+        infinity for the sink experts, so the top-k never picks one. Every other
+        row routes with the checkpoint's own. Built once the weights are loaded,
+        on an eager pass."""
         bias = self.e_score_correction_bias.data
-        if self.bos_only_experts is None:
+        if not self.sink_experts:
             return bias
-        if self._text_bias is None:
+        if self._redo_bias is None:
             if torch.cuda.is_current_stream_capturing():
-                raise RuntimeError("the text router bias is built on an eager pass")
-            text = bias.clone()
-            if self.bos_only_experts:
-                text[list(self.bos_only_experts)] = -torch.inf
-            self._text_bias = text
-        return self._text_bias
+                raise RuntimeError("the redo router bias is built on an eager pass")
+            redo = bias.clone()
+            redo[list(self.sink_experts)] = -torch.inf
+            self._redo_bias = redo
+        return self._redo_bias
 
     def _compute_routing(
         self,
@@ -992,20 +991,18 @@ class TileLangRouter(FusedTopKBiasRouter):
             ced_decoder=getattr(self, "_ds41_is_ced_decoder", False),
             sp_rows=sp_rows,
         )
-        bos = self.bos_only_experts is not None
+        redo = self.sink_experts is not None
         topk_ids, topk_weights = _topk_gate(
             router_logits,
             self.top_k,
             self.routed_scaling_factor,
             mask=mask,
-            bias=self.text_bias(),
+            bias=self.e_score_correction_bias.data,
             image_bias=image_bias,
             image_token_mask=image_token_mask,
-            bos_bias=self.e_score_correction_bias.data if bos else None,
-            bos_token_mask=_bos_token_mask(
-                input_ids, self.bos_token_id, router_logits.shape[0], sp_rows
-            )
-            if bos
+            redo_bias=self.redo_bias() if redo else None,
+            redo_mask=_redo_mask(input_ids, router_logits.shape[0], sp_rows)
+            if redo
             else None,
         )
         # The top-k gate writes int64 expert ids; the TileLang dispatch reads them.
@@ -1038,15 +1035,15 @@ def route_partials(
     image_lo: int = 0,
     image_count: int = 0,
     padding: bool = False,
-    bos_id: int | None = None,
+    redo_id: int | None = None,
 ):
     """Sum a gate's split-K partials in shard order and route each token.
 
     With ``image_ids`` (their dtype), the image tokens come from the step's input
     ids, ``image_lo <= id < image_lo + image_count``, which torch compared once a
     forward; with ``padding``, ``route_mask`` is the step's padding mask (a row it
-    sets is skipped), which torch negated once a forward. With ``bos_id``, a row of
-    that id takes ``bos_bias`` in place of ``bias``.
+    sets is skipped), which torch negated once a forward. With ``redo_id``, a row of
+    that id takes ``redo_bias`` in place of ``bias``.
 
     The routing is ``moe_topk_gate_forward``'s for sqrtsoftplus
     with a correction bias: the same scores, selection order and weights. Its
@@ -1060,7 +1057,7 @@ def route_partials(
     per_lane = tilelang.cdiv(tilelang.cdiv(num_experts, _WARP), _VECTOR) * _VECTOR
     rows, image_len, mask_len = T.dynamic("rows, image_len, mask_len")
     image_dtype = image_ids if image_ids is not None else T.bool
-    assert bos_id is None or (image_mask and image_ids is not None)
+    assert redo_id is None or (image_mask and image_ids is not None)
 
     if warps == 1 and num_experts >= 192 and num_experts % 64 == 0:
         coop_warps = num_experts // 64
@@ -1072,7 +1069,7 @@ def route_partials(
             bias: T.Tensor((num_experts,), T.float32),
             image_bias: T.Tensor((num_experts,), T.float32),
             image_token_mask: T.Tensor((image_len,), image_dtype),
-            bos_bias: T.Tensor((num_experts,), T.float32),
+            redo_bias: T.Tensor((num_experts,), T.float32),
             route_mask: T.Tensor((mask_len,), T.bool),
             topk_idx: T.Tensor((rows, num_topk), T.int64),
             topk_weights: T.Tensor((rows, num_topk), T.float32),
@@ -1112,10 +1109,10 @@ def route_partials(
                 s1 = P[0, row, e1]
                 b0 = image_bias[e0] if is_image else bias[e0]
                 b1 = image_bias[e1] if is_image else bias[e1]
-                if bos_id is not None:
-                    if image_token_mask[row] == bos_id:
-                        b0 = bos_bias[e0]
-                        b1 = bos_bias[e1]
+                if redo_id is not None:
+                    if image_token_mask[row] == redo_id:
+                        b0 = redo_bias[e0]
+                        b1 = redo_bias[e1]
                 for s in T.unroll(1, shards):
                     s0 += P[s, row, e0]
                     s1 += P[s, row, e1]
@@ -1200,7 +1197,7 @@ def route_partials(
         bias: T.Tensor((num_experts,), T.float32),
         image_bias: T.Tensor((num_experts,), T.float32),
         image_token_mask: T.Tensor((image_len,), image_dtype),
-        bos_bias: T.Tensor((num_experts,), T.float32),
+        redo_bias: T.Tensor((num_experts,), T.float32),
         route_mask: T.Tensor((mask_len,), T.bool),
         topk_idx: T.Tensor((rows, num_topk), T.int64),
         topk_weights: T.Tensor((rows, num_topk), T.float32),
@@ -1252,10 +1249,10 @@ def route_partials(
                         bias_local[i * _VECTOR + j] = (
                             image_bias[start + j] if is_image else bias[start + j]
                         )
-                    if bos_id is not None:
-                        if image_token_mask[row] == bos_id:
+                    if redo_id is not None:
+                        if image_token_mask[row] == redo_id:
                             for j in T.vectorized(_VECTOR):
-                                bias_local[i * _VECTOR + j] = bos_bias[start + j]
+                                bias_local[i * _VECTOR + j] = redo_bias[start + j]
                     for s in T.serial(1, shards):
                         for j in T.vectorized(_VECTOR):
                             scores[i * _VECTOR + j] += P[s, row, start + j]
@@ -1428,9 +1425,7 @@ class TileLangGateRouter(TileLangRouter):
                 image_lo=self.image_sentinel_lo if image else 0,
                 image_count=self.image_sentinel_count if image else 0,
                 padding=mask == "padding",
-                bos_id=self.bos_token_id
-                if self.bos_only_experts is not None
-                else None,
+                redo_id=REDO_ROW_ID if self.sink_experts is not None else None,
             )
             for ids_dtype in ids
             for mask in masks
@@ -1458,7 +1453,7 @@ class TileLangGateRouter(TileLangRouter):
                 self.gate.weight.shape[0],
                 image,
                 mask,
-                self.bos_only_experts is not None,
+                self.sink_experts is not None,
             )
 
     def _mask_calls(self) -> list[prepare.TileLangCall]:
@@ -1491,11 +1486,11 @@ class TileLangGateRouter(TileLangRouter):
         num_experts = self.gate.weight.shape[0]
         image = self.bias_vl is not None and self.image_sentinel_lo > 0
         masks = self._mask_variants
-        bos = self.bos_only_experts is not None
+        redo = self.sink_experts is not None
         warm = (
             (
                 lambda: [
-                    _warm_topk_gate(top_k, num_experts, image, m, bos) for m in masks
+                    _warm_topk_gate(top_k, num_experts, image, m, redo) for m in masks
                 ]
             )
             if self._gates_every_row()
@@ -1608,8 +1603,7 @@ class TileLangGateRouter(TileLangRouter):
         topk_weights = torch.empty(
             rows, self.top_k, dtype=torch.float32, device=x.device
         )
-        checkpoint_bias = self.e_score_correction_bias.data
-        bias = self.text_bias()
+        bias = self.e_score_correction_bias.data
         if (
             self._no_image is None
             or self._no_image.device != x.device
@@ -1630,7 +1624,7 @@ class TileLangGateRouter(TileLangRouter):
             bias,
             image_bias,
             mask,
-            checkpoint_bias,
+            self.redo_bias(),
             route_mask if route_mask is not None else self._no_image[:rows],
             topk_ids,
             topk_weights,

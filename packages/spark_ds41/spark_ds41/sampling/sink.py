@@ -10,15 +10,19 @@ decoding policy. The detector reads that column of the pre-norm residual at
 every sampled row (spark_ds41.sampling.gpu_sink), for every model in
 ``SINK_CONFIGS``.
 
-The last token a step samples is not committed when it is
-sampled: it is the request's provisional token, and the scheduler schedules it
-as draft zero of the request's next step, ahead of the drafter's tokens. It then
-goes through the speculative-decoding machinery like any draft: its KV slot is
-rolled back if it is rejected, the prefix cache and the grammar only see it once
-it is committed, and the frontend only receives it then. The verifier accepts
-draft zero unless its own row (the row whose input it is) is sunk; a sunk draft
-zero is rejected and replaced by the next alternate of the draw that produced
-it. A sunk drafter token (row j >= 1) cuts the verification at that draft.
+A sunk row's token is right; what the row samples is not. So the token stays and
+its row goes through again, once, with the routers of the target layers kept off
+the experts that write the BOS sink channel (``sink_experts``). Every other
+row runs DeepSeek's arithmetic unchanged, so the output differs from DeepSeek's
+only where a row of its own was sunk.
+
+The last token a step samples is the request's provisional token: the frontend
+receives it at once, and the scheduler schedules it as draft zero of the
+request's next step, ahead of the drafter's tokens. It then goes through the
+speculative-decoding machinery like any draft: its KV slot is rolled back if its
+row goes through again, and the prefix cache and the grammar only see it once it
+is committed. A sunk drafter token (row j >= 1) that was accepted ends the step
+there and becomes the provisional token, whose row the next step does again.
 """
 
 from __future__ import annotations
@@ -47,9 +51,9 @@ class SinkOutcome(IntEnum):
     NONE = 0
     # Row 0 was sunk and nothing was replaced: the row's input is a prompt token.
     FLAGGED = 1
-    # Draft zero was sunk and replaced by its next alternate.
+    # Draft zero was sunk: its row goes through again, off the sink experts.
     REJECTED = 2
-    # Draft zero was sunk past its alternates and committed as it is.
+    # Draft zero was sunk again after that: what its row sampled stands.
     FALLTHROUGH = 3
     # An evaluated row produced non-finite (NaN/Inf) hidden states or runaway
     # residual overflow (>= RUNAWAY_RESIDUAL_THRESHOLD): terminate only this
@@ -114,6 +118,37 @@ class SinkConfig:
     def num_alternates(self) -> int:
         """Alternates kept per provisional token."""
         return self.max_retries
+
+
+# DeepSeek-V4.1-Flash-1214's sink experts by target layer: those its BOS uses in
+# layers 15 to 31 that write column 2455 at least twice as strongly as the layer's
+# median expert, and 18:147, without which short greetings stayed broken
+# (experiments/2026-12-27-bos-expert-block).
+SINK_EXPERTS_1214: dict[int, tuple[int, ...]] = {
+    15: (70, 355),
+    16: (3,),
+    18: (147,),
+    20: (180,),
+    21: (320,),
+    22: (121,),
+    23: (268,),
+    24: (339,),
+    25: (244,),
+    26: (170,),
+    27: (223,),
+    28: (7,),
+    29: (18, 243),
+    31: (370,),
+}
+
+
+def sink_experts(vllm_config: VllmConfig, layer: int) -> tuple[int, ...] | None:
+    """The experts a sunk row of this target layer is kept off when it goes through
+    again. Expert numbers belong to one checkpoint, so any other has none."""
+    model = str(getattr(vllm_config.model_config, "model", ""))
+    if SinkConfig.for_model(vllm_config) is None or "V4.1-Flash-1214" not in model:
+        return None
+    return SINK_EXPERTS_1214.get(layer)
 
 
 # Calibrated sink channels by architecture.

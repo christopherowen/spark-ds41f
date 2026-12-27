@@ -1680,23 +1680,14 @@ class SparkSchedulerMixin:
         sink_event: Any,
     ) -> "LogprobsLists":
         """One logprobs row per generated token. Draft zero's is the row kept
-        from the step that sampled it; a rejected draft zero's replacement
-        takes that row with its own token, logprob and rank in the same
-        distribution."""
+        from the step that sampled it, also when its row is done again."""
         from spark_ds41.sampling.sink import SinkOutcome
         from vllm.v1.outputs import LogprobsLists
 
         kept = request.sink_provisional_logprobs
         if sink_event is not None and sink_event.outcome == SinkOutcome.REJECTED:
-            assert kept is not None and sink_event.recovered_logprob is not None, (
-                request.request_id
-            )
-            token_ids = kept.logprob_token_ids.copy()
-            values = kept.logprobs.copy()
-            token_ids[0, 0] = generated_token_ids[0]
-            values[0, 0] = sink_event.recovered_logprob
-            ranks = np.array([sink_event.recovered_rank])
-            return LogprobsLists(token_ids, values, ranks, None)
+            assert kept is not None, request.request_id
+            return kept
         draft_zero = draft_zero and len(generated_token_ids) > 1
         step = logprobs.slice_request(req_index, len(generated_token_ids) - draft_zero)
         if not draft_zero:
@@ -1720,6 +1711,21 @@ class SparkSchedulerMixin:
         request.sink_provisional = None
         request.sink_provisional_logprobs = None
         request.sink_draft_zero = False
+        request.sink_released = False
+
+    def _commit_released_sink_token(self, request: Request, drop: bool) -> None:
+        """A preempted request keeps the provisional token its client already has:
+        it is committed here, and the step still in flight, whose output starts
+        with it, does not commit it again (with ``drop``, that output is dropped)."""
+        token = request.sink_provisional
+        if not request.sink_released or token is None:
+            return
+        request.append_output_token_ids(token)
+        self.structured_output_manager.accept_tokens(request, [token])
+        request.sink_provisional = None
+        request.sink_released = request.num_in_flight_tokens > 0 and not drop
+        if not request.sink_released:
+            request.sink_provisional_logprobs = None
 
     def _evict_corrupted_request_caches(self, request: Request) -> None:
         """Evict every prefix-cached GPU block, saved prompt end, and NVMe

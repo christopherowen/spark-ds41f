@@ -2870,20 +2870,6 @@ def sink_policy_kernel(
                     state[0] = T.cast(idx_mapping[req], T.int64)
                     is_decoding[0] = T.if_then_else(decoding[req] != T.int8(0), 1, 0)
                     row0_flag[0] = T.if_then_else(flags[start[0]] != T.int8(0), 1, 0)
-                    # Drafter rows whose inputs were accepted (1 .. num_sampled
-                    # - 1), and the row of the first rejected draft.
-                    accepted_flags[0] = 0
-                    cut[0] = 0
-                    for r in T.serial(1, padded):
-                        # The flag is read only for the request's rows.
-                        if r < logits_n[0]:  # noqa: SIM102
-                            if flags[start[0] + r] != T.int8(0):
-                                if r < sampled_n[0]:
-                                    accepted_flags[0] = accepted_flags[0] + 1
-                                if r == sampled_n[0]:
-                                    cut[0] = 1
-                    if sampled_n[0] >= logits_n[0]:
-                        cut[0] = 0
                     draft_zero_flag[0] = is_decoding[0] & row0_flag[0]
                     # Prompt row flagged: FLAGGED; it cannot be replaced.
                     outcome[0] = T.if_then_else(
@@ -2893,10 +2879,11 @@ def sink_policy_kernel(
                     slot[0] = state[0] * alts + T.cast(
                         T.min(attempts[0], alts - 1), T.int64
                     )
-                    alternate[0] = alternates[slot[0]]
+                    # The same token goes through again, kept off the sink experts.
+                    alternate[0] = T.cast(drafts[start[0]], T.int64)
                     rejected[0] = T.if_then_else(
                         (draft_zero_flag[0] != 0)
-                        & (attempts[0] < alts)
+                        & (attempts[0] < 1)
                         & (alternate[0] >= 0),
                         1,
                         0,
@@ -2906,15 +2893,25 @@ def sink_policy_kernel(
                         2,
                         T.if_then_else(draft_zero_flag[0] != 0, 3, outcome[0]),
                     )
-                    drafter_flags[0] = T.if_then_else(
-                        rejected[0] != 0, 0, accepted_flags[0] + cut[0]
+                    # An accepted draft whose own row is sunk stays, as the request's
+                    # provisional token; what its row and the rows after it sampled goes.
+                    cut[0] = sampled_n[0]
+                    for r in T.serial(1, padded):
+                        if (r < logits_n[0]) & (r < cut[0]):  # noqa: SIM102
+                            if flags[start[0] + r] != T.int8(0):
+                                cut[0] = r
+                    accepted_flags[0] = T.if_then_else(
+                        (rejected[0] == 0) & (cut[0] < sampled_n[0]), 1, 0
                     )
-                    cut_row[0] = T.if_then_else(
-                        (cut[0] != 0) & (rejected[0] == 0), sampled_n[0], -1
-                    )
+                    drafter_flags[0] = accepted_flags[0]
+                    cut_row[0] = T.if_then_else(accepted_flags[0] != 0, cut[0], -1)
+                    if accepted_flags[0] != 0:
+                        num_rejected[req] = num_rejected[req] + sampled_n[0] - cut[0]
+                        num_sampled[req] = cut[0]
+                        sampled_n[0] = cut[0]
                     if rejected[0] != 0:
-                        # Draft zero is replaced by its next alternate; the
-                        # request's position does not advance.
+                        # Draft zero goes through again: the request's
+                        # position does not advance.
                         draft_zero[0] = T.cast(drafts[start[0]], T.int64)
                         sampled[req, 0] = alternate[0]
                         num_sampled[req] = 1
@@ -2956,7 +2953,8 @@ def sink_policy_kernel(
                                         + a * new_rank_alt_stride
                                     ]
                                 )
-                        tries[state[0]] = 0
+                        # A cut request's provisional token goes through again.
+                        tries[state[0]] = accepted_flags[0]
                         # Draft zero first, then the step's sampled tokens.
                         shift[0] = is_decoding[0]
                         for r in T.serial(width):
@@ -3249,17 +3247,6 @@ def sink_policy_with_quarantine_kernel(
                     state[0] = T.cast(idx_mapping[req], T.int64)
                     is_decoding[0] = T.if_then_else(decoding[req] != T.int8(0), 1, 0)
                     row0_flag[0] = T.if_then_else(flags[start[0]] != T.int8(0), 1, 0)
-                    accepted_flags[0] = 0
-                    cut[0] = 0
-                    for r in T.serial(1, padded):
-                        if r < logits_n[0]:  # noqa: SIM102
-                            if flags[start[0] + r] != T.int8(0):
-                                if r < sampled_n[0]:
-                                    accepted_flags[0] = accepted_flags[0] + 1
-                                if r == sampled_n[0]:
-                                    cut[0] = 1
-                    if sampled_n[0] >= logits_n[0]:
-                        cut[0] = 0
                     draft_zero_flag[0] = is_decoding[0] & row0_flag[0]
                     outcome[0] = T.if_then_else(
                         (is_decoding[0] == 0) & (row0_flag[0] != 0), 1, 0
@@ -3269,10 +3256,11 @@ def sink_policy_with_quarantine_kernel(
                     slot[0] = state[0] * alts + T.cast(
                         T.min(attempts[0], alts - 1), T.int64
                     )
-                    alternate[0] = alternates[slot[0]]
+                    # The same token goes through again, kept off the sink experts.
+                    alternate[0] = T.cast(drafts[start[0]], T.int64)
                     rejected[0] = T.if_then_else(
                         (draft_zero_flag[0] != 0)
-                        & (attempts[0] < alts)
+                        & (attempts[0] < 1)
                         & (alternate[0] >= 0),
                         1,
                         0,
@@ -3282,12 +3270,22 @@ def sink_policy_with_quarantine_kernel(
                         2,
                         T.if_then_else(draft_zero_flag[0] != 0, 3, outcome[0]),
                     )
-                    drafter_flags[0] = T.if_then_else(
-                        rejected[0] != 0, 0, accepted_flags[0] + cut[0]
+                    # An accepted draft whose own row is sunk stays, as the request's
+                    # provisional token; what its row and the rows after it sampled goes.
+                    cut[0] = sampled_n[0]
+                    for r in T.serial(1, padded):
+                        if (r < logits_n[0]) & (r < cut[0]):  # noqa: SIM102
+                            if flags[start[0] + r] != T.int8(0):
+                                cut[0] = r
+                    accepted_flags[0] = T.if_then_else(
+                        (rejected[0] == 0) & (cut[0] < sampled_n[0]), 1, 0
                     )
-                    cut_row[0] = T.if_then_else(
-                        (cut[0] != 0) & (rejected[0] == 0), sampled_n[0], -1
-                    )
+                    drafter_flags[0] = accepted_flags[0]
+                    cut_row[0] = T.if_then_else(accepted_flags[0] != 0, cut[0], -1)
+                    if accepted_flags[0] != 0:
+                        num_rejected[req] = num_rejected[req] + sampled_n[0] - cut[0]
+                        num_sampled[req] = cut[0]
+                        sampled_n[0] = cut[0]
                     if rejected[0] != 0:
                         draft_zero[0] = T.cast(drafts[start[0]], T.int64)
                         sampled[req, 0] = alternate[0]
@@ -3326,7 +3324,8 @@ def sink_policy_with_quarantine_kernel(
                                         + a * new_rank_alt_stride
                                     ]
                                 )
-                        tries[state[0]] = 0
+                        # A cut request's provisional token goes through again.
+                        tries[state[0]] = accepted_flags[0]
                         shift[0] = is_decoding[0]
                         for r in T.serial(width):
                             if r < sampled_n[0]:

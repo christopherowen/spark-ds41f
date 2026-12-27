@@ -311,16 +311,6 @@ class RejectionSampler:
                 else {}
             ),
         )
-        cut = None
-        if sink is not None:
-            assert self.sink is not None
-            cut = self.sink.cut(
-                processed_logits,
-                sink.flags,
-                draft_sampled,
-                cu_num_logits,
-                idx_mapping.shape[0],
-            )
         shared_noise = self._verifies_shared_noise(draft_logits is not None)
         if shared_noise:
             num_reqs = idx_mapping.shape[0]
@@ -370,8 +360,8 @@ class RejectionSampler:
                     draft_sampled, expanded_idx_mapping, expanded_local_pos
                 ),
             )
-        if cut is not None:
-            assert self.sink is not None and sink is not None
+        if sink is not None:
+            assert self.sink is not None
             sink.alternates = self.sink.alternates_of(
                 processed_logits,
                 cu_num_logits,
@@ -390,7 +380,6 @@ class RejectionSampler:
                     else None
                 ),
             )
-            cut.restore()
         return processed_logits, sampled, num_sampled
 
     def _verify_in_chunks(
