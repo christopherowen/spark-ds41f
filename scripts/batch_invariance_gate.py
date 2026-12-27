@@ -518,6 +518,13 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("url", nargs="?", help="Serving base URL (e.g. http://127.0.0.1:8000)")
     ap.add_argument("--model", default="deepseek-v4.1-flash")
+    ap.add_argument(
+        "--models",
+        default=None,
+        help="Comma-separated target models; runs the full gate once per model "
+        "(overrides --model). The release gate passes stock and lite so the "
+        "lite endpoint is verified as a target, not only as background traffic.",
+    )
     ap.add_argument("--repeats", type=int, default=10, help="Shuffled burst repeats per scenario (default 10)")
     ap.add_argument("--num-prompts", type=int, default=16, help="Prompts per burst (1..16, default 16)")
     ap.add_argument("--shared-prefix-tokens", type=int, default=4096)
@@ -544,6 +551,15 @@ def main(argv: list[str] | None = None) -> int:
     from spark_ds41f import api_key
 
     api_key.install()
+    if args.models:
+        worst = 0
+        for model in (m.strip() for m in args.models.split(",")):
+            if not model:
+                continue
+            args.model = model
+            print(json.dumps({"gate_model": model}, sort_keys=True), flush=True)
+            worst = max(worst, run_live_gate(args))
+        return worst
     return run_live_gate(args)
 
 
