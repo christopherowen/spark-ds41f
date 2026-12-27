@@ -8,7 +8,8 @@ step. No host synchronization: a thread reads events once they have completed.
 
 ``REDRAW_PROBE_DIR/mode`` containing ``refuse`` also counts how often a constraint refuses
 the token the row would have drawn without it. That mode launches extra kernels, so its
-timings are not used.
+timings are not used. It also counts the bitmask rows a step carries, the distinct ones
+and those not seen before.
 """
 
 import importlib.abc
@@ -34,6 +35,8 @@ class _Probe:
         self.timing = False
         self.checks = []
         self.stages = []
+        self.masks = None
+        self.seen = set()
         self.thread = None
 
     def start(self):
@@ -160,6 +163,7 @@ def _patch(module):
         PROBE.start()
         PROBE.path = None
         PROBE.stages = []
+        PROBE.masks = None
         PROBE.timing = not PROBE.refuse
         if not getattr(self, "_probe_staged", False):
             self._probe_staged = True
@@ -204,6 +208,8 @@ def _patch(module):
             "_checks": PROBE.checks,
             "_stages": PROBE.stages,
         }
+        if PROBE.masks is not None:
+            rec["mask_rows"], rec["mask_distinct"], rec["mask_new"] = PROBE.masks
         if PROBE.checks:
             rec["_num_sampled"] = _host(out[1])
             rec["_cu"] = _host(input_batch.cu_num_logits)
@@ -224,6 +230,12 @@ def _patch(module):
     def apply_grammar_bitmask(worker, logits, input_batch, req_ids, *args, **kwargs):
         if PROBE.current is None or PROBE.current[1] is not input_batch:
             return mask(worker, logits, input_batch, req_ids, *args, **kwargs)
+        bitmask = args[0] if args else kwargs["grammar_bitmask"]
+        # The rows a step sends to the other ranks, how many of them differ, and how
+        # many no earlier step sent.
+        rows = [hash(r.tobytes()) for r in bitmask[(bitmask != -1).any(axis=1)]]
+        PROBE.masks = (len(rows), len(set(rows)), len(set(rows) - PROBE.seen))
+        PROBE.seen.update(rows)
         drawn = _raw_draw(PROBE.current[0], logits, input_batch)
         result = mask(worker, logits, input_batch, req_ids, *args, **kwargs)
         refused = torch.isneginf(logits.gather(1, drawn.view(-1, 1)).view(-1))
