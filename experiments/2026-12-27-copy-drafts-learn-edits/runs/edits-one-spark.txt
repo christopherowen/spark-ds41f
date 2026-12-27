@@ -1,0 +1,98 @@
+
+JSON to table, made up: 12 conversations, 12 replies, 930 steps, 5.331 tokens/step, 217.24 ms/step, copies 0.0% of steps, refused 0.0%
+  copies never refused     steps   0.00% [0.00, 0.00]  time   0.00% [0.00, 0.00]  reply p5/50/95 0.0/0.0/0.0 worst 0.0  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  keeps its size           steps   0.00% [0.00, 0.00]  time   0.00% [0.00, 0.00]  reply p5/50/95 0.0/0.0/0.0 worst 0.0  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  resumes at 8 tokens      steps   0.00% [0.00, 0.00]  time   0.00% [0.00, 0.00]  reply p5/50/95 0.0/0.0/0.0 worst 0.0  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  resumes at 4 tokens      steps   0.00% [0.00, 0.00]  time   0.00% [0.00, 0.00]  reply p5/50/95 0.0/0.0/0.0 worst 0.0  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  find its place           steps   0.00% [0.00, 0.00]  time  -0.03% [-0.07, 0.00]  reply p5/50/95 -0.26/0.0/0.0 worst -0.26  better 0 losers 0 (+0 ms)  learner 0.11% (edits 0.0%), wrong 0.11%
+  words                    steps   0.00% [0.00, 0.00]  time  -0.03% [-0.08, 0.00]  reply p5/50/95 -0.26/0.0/0.0 worst -0.26  better 0 losers 0 (+0 ms)  learner 0.11% (edits 0.0%), wrong 0.11%
+  words, numbers           steps   0.00% [0.00, 0.00]  time  -0.03% [-0.07, 0.00]  reply p5/50/95 -0.26/0.0/0.0 worst -0.26  better 0 losers 0 (+0 ms)  learner 0.11% (edits 0.0%), wrong 0.11%
+  words, numbers, pieces   steps   0.00% [0.00, 0.00]  time  -0.03% [-0.08, 0.00]  reply p5/50/95 -0.26/0.0/0.0 worst -0.26  better 0 losers 0 (+0 ms)  learner 0.11% (edits 0.0%), wrong 0.11%
+  all edits                steps   0.00% [0.00, 0.00]  time  -0.03% [-0.08, 0.00]  reply p5/50/95 -0.26/0.0/0.0 worst -0.26  better 0 losers 0 (+0 ms)  learner 0.11% (edits 0.0%), wrong 0.11%
+  find its place, guarded  steps   0.00% [0.00, 0.00]  time   0.00% [0.00, 0.00]  reply p5/50/95 0.0/0.0/0.0 worst 0.0  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  all edits, guarded       steps   0.00% [0.00, 0.00]  time   0.00% [0.00, 0.00]  reply p5/50/95 0.0/0.0/0.0 worst 0.0  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  all edits, in hindsight  steps   1.08% [0.22, 2.17]  time   1.12% [0.43, 1.87]  reply p5/50/95 0.0/0.85/3.7 worst 0.0  better 4 losers 0 (+0 ms)  learner 1.74% (edits 0.11%), wrong 0.0%
+
+edit calls, real commit: 80 conversations, 80 replies, 5198 steps, 6.289 tokens/step, 249.78 ms/step, copies 32.65% of steps, refused 0.29%
+  copies never refused     steps   0.08% [0.00, 0.15]  time  -0.06% [-0.12, -0.01]  reply p5/50/95 0.0/0.0/0.0 worst -3.79  better 0 losers 3 (+559 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  keeps its size           steps   0.00% [0.00, 0.00]  time  -0.01% [-0.02, 0.00]  reply p5/50/95 0.0/0.0/0.0 worst -0.13  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  resumes at 8 tokens      steps   2.87% [2.00, 3.74]  time   1.07% [0.53, 1.72]  reply p5/50/95 -2.88/1.49/5.47 worst -7.78  better 46 losers 15 (+5802 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  resumes at 4 tokens      steps   3.23% [1.26, 4.93]  time   0.16% [-0.87, 1.19]  reply p5/50/95 -5.42/0.48/6.08 worst -9.1  better 34 losers 19 (+15237 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  find its place           steps   2.31% [1.55, 3.05]  time   0.27% [-0.36, 0.98]  reply p5/50/95 -3.57/0.0/6.96 worst -9.62  better 32 losers 27 (+12136 ms)  learner 4.37% (edits 0.0%), wrong 0.93%
+  words                    steps   2.58% [1.74, 3.44]  time   0.41% [-0.18, 1.04]  reply p5/50/95 -3.21/0.0/6.96 worst -4.95  better 32 losers 27 (+10438 ms)  learner 4.64% (edits 0.26%), wrong 0.95%
+  words, numbers           steps   2.56% [1.74, 3.56]  time   0.39% [-0.27, 1.02]  reply p5/50/95 -3.21/0.0/6.96 worst -4.95  better 32 losers 27 (+10501 ms)  learner 4.68% (edits 0.26%), wrong 0.99%
+  words, numbers, pieces   steps   2.54% [1.73, 3.44]  time   0.41% [-0.16, 1.16]  reply p5/50/95 -2.88/0.0/6.96 worst -3.98  better 32 losers 27 (+10253 ms)  learner 4.68% (edits 0.36%), wrong 0.99%
+  all edits                steps   2.54% [1.75, 3.46]  time   0.40% [-0.21, 1.08]  reply p5/50/95 -2.88/0.0/6.96 worst -3.98  better 32 losers 27 (+10305 ms)  learner 4.68% (edits 0.36%), wrong 0.99%
+  find its place, guarded  steps   0.92% [0.45, 1.51]  time   0.10% [-0.31, 0.64]  reply p5/50/95 -2.78/0.0/4.96 worst -5.0  better 24 losers 22 (+8033 ms)  learner 1.75% (edits 0.0%), wrong 0.5%
+  all edits, guarded       steps   1.15% [0.58, 1.82]  time   0.27% [-0.15, 0.80]  reply p5/50/95 -2.21/0.0/4.96 worst -2.87  better 24 losers 21 (+6053 ms)  learner 2.02% (edits 0.33%), wrong 0.54%
+  all edits, in hindsight  steps   7.54% [6.49, 8.67]  time   3.30% [2.78, 3.93]  reply p5/50/95 -2.55/3.85/10.0 worst -4.02  better 67 losers 6 (+2272 ms)  learner 8.24% (edits 0.27%), wrong 0.0%
+
+numbered list, made up: 12 conversations, 12 replies, 1258 steps, 5.428 tokens/step, 218.11 ms/step, copies 0.0% of steps, refused 0.0%
+  copies never refused     steps   0.00% [0.00, 0.00]  time   0.00% [0.00, 0.00]  reply p5/50/95 0.0/0.0/0.0 worst 0.0  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  keeps its size           steps   0.00% [0.00, 0.00]  time   0.00% [0.00, 0.00]  reply p5/50/95 0.0/0.0/0.0 worst 0.0  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  resumes at 8 tokens      steps   0.00% [0.00, 0.00]  time   0.00% [0.00, 0.00]  reply p5/50/95 0.0/0.0/0.0 worst 0.0  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  resumes at 4 tokens      steps   0.00% [0.00, 0.00]  time   0.00% [0.00, 0.00]  reply p5/50/95 0.0/0.0/0.0 worst 0.0  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  find its place           steps   0.00% [0.00, 0.00]  time  -0.03% [-0.09, 0.00]  reply p5/50/95 -0.33/0.0/0.0 worst -0.33  better 0 losers 0 (+0 ms)  learner 0.08% (edits 0.0%), wrong 0.0%
+  words                    steps   0.00% [0.00, 0.00]  time  -0.03% [-0.09, 0.00]  reply p5/50/95 -0.33/0.0/0.0 worst -0.33  better 0 losers 0 (+0 ms)  learner 0.08% (edits 0.0%), wrong 0.0%
+  words, numbers           steps  28.86% [22.78, 35.00]  time   8.59% [5.90, 11.33]  reply p5/50/95 0.15/8.14/16.1 worst 0.15  better 11 losers 0 (+0 ms)  learner 36.98% (edits 36.87%), wrong 4.36%
+  words, numbers, pieces   steps  28.86% [21.92, 34.99]  time   8.59% [5.56, 11.31]  reply p5/50/95 0.15/8.14/16.1 worst 0.15  better 11 losers 0 (+0 ms)  learner 36.98% (edits 36.87%), wrong 4.36%
+  all edits                steps  28.86% [22.83, 35.31]  time   8.59% [5.67, 11.27]  reply p5/50/95 0.15/8.14/16.1 worst 0.15  better 11 losers 0 (+0 ms)  learner 36.98% (edits 36.87%), wrong 4.36%
+  find its place, guarded  steps   0.00% [0.00, 0.00]  time   0.00% [0.00, 0.00]  reply p5/50/95 0.0/0.0/0.0 worst 0.0  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  all edits, guarded       steps   0.00% [0.00, 0.00]  time   0.00% [0.00, 0.00]  reply p5/50/95 0.0/0.0/0.0 worst 0.0  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  all edits, in hindsight  steps  50.16% [47.94, 52.66]  time  20.51% [18.72, 22.55]  reply p5/50/95 16.57/20.63/29.15 worst 16.57  better 12 losers 0 (+0 ms)  learner 64.27% (edits 63.8%), wrong 0.0%
+
+one field in every record, made up: 12 conversations, 12 replies, 1612 steps, 5.218 tokens/step, 228.74 ms/step, copies 49.75% of steps, refused 15.14%
+  copies never refused     steps  -5.27% [-6.73, -3.90]  time  -4.55% [-5.81, -3.21]  reply p5/50/95 -7.94/-4.19/0.0 worst -7.94  better 0 losers 11 (+16794 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  keeps its size           steps  -2.36% [-3.65, -1.35]  time  -1.63% [-2.43, -1.01]  reply p5/50/95 -3.86/-1.45/0.0 worst -3.86  better 0 losers 8 (+5735 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  resumes at 8 tokens      steps   2.61% [0.88, 4.58]  time  -1.55% [-3.11, -0.13]  reply p5/50/95 -7.25/0.16/1.65 worst -7.25  better 3 losers 6 (+7407 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  resumes at 4 tokens      steps   2.98% [1.38, 4.55]  time  -2.35% [-4.03, -0.83]  reply p5/50/95 -8.26/-1.99/1.28 worst -8.26  better 2 losers 9 (+9550 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  find its place           steps  -1.80% [-3.15, -0.44]  time  -1.19% [-2.05, -0.18]  reply p5/50/95 -3.86/-1.36/1.56 worst -3.86  better 1 losers 7 (+5084 ms)  learner 0.55% (edits 0.0%), wrong 0.18%
+  words                    steps   1.86% [-0.31, 4.37]  time  -0.32% [-1.99, 1.20]  reply p5/50/95 -5.49/0.38/4.94 worst -5.49  better 3 losers 4 (+4000 ms)  learner 17.38% (edits 16.94%), wrong 7.27%
+  words, numbers           steps  -0.87% [-2.00, 0.49]  time  -1.26% [-2.37, -0.13]  reply p5/50/95 -4.14/-1.57/2.53 worst -4.14  better 1 losers 7 (+5665 ms)  learner 4.0% (edits 3.32%), wrong 2.89%
+  words, numbers, pieces   steps  25.19% [22.22, 28.41]  time  10.28% [8.23, 12.53]  reply p5/50/95 4.37/9.86/19.53 worst 4.37  better 12 losers 0 (+0 ms)  learner 32.01% (edits 30.6%), wrong 3.9%
+  all edits                steps  25.19% [21.91, 28.43]  time  10.28% [8.33, 12.87]  reply p5/50/95 4.37/9.86/19.53 worst 4.37  better 12 losers 0 (+0 ms)  learner 32.01% (edits 30.6%), wrong 3.9%
+  find its place, guarded  steps  -1.74% [-3.03, -0.44]  time  -1.38% [-2.21, -0.42]  reply p5/50/95 -3.86/-1.46/1.56 worst -3.86  better 1 losers 8 (+5757 ms)  learner 0.79% (edits 0.0%), wrong 0.24%
+  all edits, guarded       steps  25.19% [21.81, 29.10]  time   9.95% [7.66, 12.50]  reply p5/50/95 4.2/10.47/20.57 worst 4.2  better 12 losers 0 (+0 ms)  learner 32.75% (edits 30.68%), wrong 3.9%
+  all edits, in hindsight  steps  35.24% [33.98, 36.55]  time  14.21% [13.05, 15.45]  reply p5/50/95 10.8/14.11/19.78 worst 10.8  better 12 losers 0 (+0 ms)  learner 27.68% (edits 23.56%), wrong 0.0%
+
+rename, made up: 14 conversations, 14 replies, 3402 steps, 10.882 tokens/step, 361.6 ms/step, copies 68.34% of steps, refused 0.32%
+  copies never refused     steps   0.15% [0.00, 0.33]  time  -0.01% [-0.03, 0.00]  reply p5/50/95 -0.17/0.0/0.0 worst -0.17  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  keeps its size           steps   0.06% [-0.09, 0.26]  time  -0.00% [-0.05, 0.04]  reply p5/50/95 -0.23/0.0/0.18 worst -0.23  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  resumes at 8 tokens      steps   2.88% [1.71, 4.16]  time  -0.18% [-0.65, 0.35]  reply p5/50/95 -1.54/0.01/1.7 worst -1.54  better 2 losers 3 (+4388 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  resumes at 4 tokens      steps   1.59% [-0.65, 3.86]  time  -1.59% [-2.52, -0.58]  reply p5/50/95 -4.55/-0.89/3.04 worst -4.55  better 1 losers 6 (+18504 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  find its place           steps   3.41% [2.36, 4.26]  time   0.47% [-0.09, 0.95]  reply p5/50/95 -1.54/0.79/1.77 worst -1.54  better 4 losers 1 (+1491 ms)  learner 5.45% (edits 0.0%), wrong 0.73%
+  words                    steps  23.93% [20.48, 28.29]  time   7.56% [6.19, 9.13]  reply p5/50/95 4.32/6.32/14.54 worst 4.32  better 14 losers 0 (+0 ms)  learner 19.4% (edits 14.03%), wrong 0.31%
+  words, numbers           steps  23.93% [20.45, 28.04]  time   7.56% [6.17, 9.28]  reply p5/50/95 4.32/6.32/14.54 worst 4.32  better 14 losers 0 (+0 ms)  learner 19.4% (edits 14.03%), wrong 0.31%
+  words, numbers, pieces   steps  23.93% [20.21, 27.97]  time   7.56% [6.13, 9.35]  reply p5/50/95 4.32/6.32/14.54 worst 4.32  better 14 losers 0 (+0 ms)  learner 19.4% (edits 14.03%), wrong 0.31%
+  all edits                steps  23.93% [20.18, 27.80]  time   7.56% [6.22, 9.28]  reply p5/50/95 4.32/6.32/14.54 worst 4.32  better 14 losers 0 (+0 ms)  learner 19.4% (edits 14.03%), wrong 0.31%
+  find its place, guarded  steps   2.91% [1.99, 3.75]  time   0.64% [0.24, 1.09]  reply p5/50/95 -0.61/0.78/3.28 worst -0.61  better 6 losers 0 (+0 ms)  learner 4.09% (edits 0.0%), wrong 0.54%
+  all edits, guarded       steps  23.57% [20.25, 27.26]  time   7.42% [6.06, 9.19]  reply p5/50/95 3.91/6.46/14.36 worst 3.91  better 14 losers 0 (+0 ms)  learner 19.04% (edits 14.12%), wrong 0.31%
+  all edits, in hindsight  steps  27.78% [23.93, 32.42]  time   8.87% [7.21, 10.83]  reply p5/50/95 4.8/7.68/15.71 worst 4.8  better 14 losers 0 (+0 ms)  learner 19.13% (edits 12.74%), wrong 0.0%
+
+table to JSON, made up: 12 conversations, 12 replies, 1858 steps, 5.54 tokens/step, 220.66 ms/step, copies 0.65% of steps, refused 0.16%
+  copies never refused     steps  -0.16% [-0.33, -0.05]  time  -0.12% [-0.25, 0.00]  reply p5/50/95 -0.51/0.0/0.0 worst -0.51  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  keeps its size           steps   0.00% [0.00, 0.00]  time   0.00% [0.00, 0.00]  reply p5/50/95 0.0/0.0/0.0 worst 0.0  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  resumes at 8 tokens      steps  -0.05% [-0.22, 0.11]  time  -0.03% [-0.21, 0.11]  reply p5/50/95 -0.51/0.0/0.66 worst -0.51  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  resumes at 4 tokens      steps  -0.81% [-1.55, -0.16]  time  -0.70% [-1.39, -0.17]  reply p5/50/95 -3.76/0.0/0.16 worst -3.76  better 0 losers 4 (+2720 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  find its place           steps   0.00% [0.00, 0.00]  time  -0.04% [-0.09, 0.00]  reply p5/50/95 -0.24/0.0/0.0 worst -0.24  better 0 losers 0 (+0 ms)  learner 0.05% (edits 0.0%), wrong 0.05%
+  words                    steps   0.00% [0.00, 0.00]  time  -0.01% [-0.02, 0.00]  reply p5/50/95 -0.08/0.0/0.0 worst -0.08  better 0 losers 0 (+0 ms)  learner 0.22% (edits 0.16%), wrong 0.16%
+  words, numbers           steps  -0.05% [-0.16, 0.00]  time  -0.08% [-0.21, 0.00]  reply p5/50/95 -0.68/0.0/0.0 worst -0.68  better 0 losers 0 (+0 ms)  learner 0.32% (edits 0.16%), wrong 0.32%
+  words, numbers, pieces   steps  -0.05% [-0.16, 0.00]  time  -0.07% [-0.18, 0.00]  reply p5/50/95 -0.54/0.0/0.0 worst -0.54  better 0 losers 0 (+0 ms)  learner 0.32% (edits 0.27%), wrong 0.32%
+  all edits                steps   0.38% [-0.28, 1.11]  time  -0.17% [-0.73, 0.39]  reply p5/50/95 -1.99/-0.08/1.43 worst -1.99  better 2 losers 2 (+1276 ms)  learner 2.92% (edits 2.59%), wrong 0.81%
+  find its place, guarded  steps   0.00% [0.00, 0.00]  time   0.00% [0.00, 0.00]  reply p5/50/95 0.0/0.0/0.0 worst 0.0  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  all edits, guarded       steps   0.11% [0.00, 0.32]  time   0.11% [-0.03, 0.31]  reply p5/50/95 -0.16/0.0/1.03 worst -0.16  better 1 losers 0 (+0 ms)  learner 0.38% (edits 0.38%), wrong 0.05%
+  all edits, in hindsight  steps   4.14% [2.54, 5.93]  time   2.65% [1.72, 3.70]  reply p5/50/95 0.23/2.01/6.88 worst 0.23  better 11 losers 0 (+0 ms)  learner 8.42% (edits 6.12%), wrong 0.0%
+
+whole file, real commit: 80 conversations, 80 replies, 9631 steps, 12.372 tokens/step, 392.67 ms/step, copies 74.82% of steps, refused 0.06%
+  copies never refused     steps   0.05% [0.00, 0.17]  time   0.02% [0.00, 0.07]  reply p5/50/95 0.0/0.0/0.0 worst 0.0  better 1 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  keeps its size           steps   0.02% [0.00, 0.06]  time   0.01% [0.00, 0.03]  reply p5/50/95 0.0/0.0/0.03 worst 0.0  better 0 losers 0 (+0 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  resumes at 8 tokens      steps   0.81% [0.55, 1.09]  time   0.26% [0.12, 0.42]  reply p5/50/95 -0.83/0.0/2.98 worst -1.14  better 13 losers 2 (+466 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  resumes at 4 tokens      steps   0.13% [-1.33, 1.18]  time  -0.15% [-0.55, 0.25]  reply p5/50/95 -2.14/0.0/3.08 worst -4.21  better 22 losers 13 (+15299 ms)  learner 0.0% (edits 0.0%), wrong 0.0%
+  find its place           steps   0.97% [0.66, 1.37]  time   0.24% [0.06, 0.43]  reply p5/50/95 -0.74/0.0/3.16 worst -2.13  better 23 losers 3 (+1846 ms)  learner 1.22% (edits 0.0%), wrong 0.18%
+  words                    steps   0.63% [0.05, 1.16]  time   0.12% [-0.08, 0.34]  reply p5/50/95 -1.0/0.0/3.16 worst -4.41  better 22 losers 5 (+4940 ms)  learner 1.67% (edits 0.49%), wrong 0.33%
+  words, numbers           steps   0.63% [0.09, 1.23]  time   0.12% [-0.10, 0.33]  reply p5/50/95 -1.0/0.0/3.16 worst -4.41  better 22 losers 5 (+4940 ms)  learner 1.71% (edits 0.53%), wrong 0.34%
+  words, numbers, pieces   steps   0.57% [0.08, 1.16]  time   0.10% [-0.11, 0.36]  reply p5/50/95 -1.0/0.0/3.16 worst -4.41  better 22 losers 5 (+4940 ms)  learner 1.79% (edits 0.62%), wrong 0.36%
+  all edits                steps   0.58% [0.06, 1.18]  time   0.11% [-0.11, 0.33]  reply p5/50/95 -1.0/0.0/3.16 worst -4.41  better 22 losers 5 (+4940 ms)  learner 1.79% (edits 0.62%), wrong 0.34%
+  find its place, guarded  steps   0.39% [0.20, 0.64]  time   0.08% [-0.03, 0.19]  reply p5/50/95 -0.71/0.0/1.96 worst -2.13  better 8 losers 3 (+1739 ms)  learner 0.47% (edits 0.0%), wrong 0.06%
+  all edits, guarded       steps   0.02% [-0.41, 0.37]  time  -0.04% [-0.21, 0.12]  reply p5/50/95 -0.99/0.0/1.96 worst -6.15  better 8 losers 4 (+3497 ms)  learner 0.98% (edits 0.54%), wrong 0.25%
+  all edits, in hindsight  steps   3.14% [2.56, 3.76]  time   0.90% [0.70, 1.18]  reply p5/50/95 -0.54/1.02/4.44 worst -1.17  better 40 losers 1 (+248 ms)  learner 2.9% (edits 0.09%), wrong 0.0%
