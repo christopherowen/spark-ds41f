@@ -1,0 +1,223 @@
+[
+ {
+  "label": "tp4-refuse",
+  "streams": 8,
+  "arm": "greedy-json",
+  "steps": 57,
+  "rows": 38.35087719298246,
+  "sample_ms": 1.0109298245614036,
+  "sample_ms_p50": 1.0147,
+  "host_ms": 0.44517894736842106,
+  "step_ms": 85.28131428571429,
+  "step_ms_p50": 88.65475,
+  "round_sample_ms": [
+   1.0109298245614036
+  ],
+  "round_step_ms": [
+   84.49124385964912
+  ],
+  "tok_s": 340.8740995934559,
+  "errors": 0,
+  "paths": {
+   "verify_greedily": 57
+  }
+ },
+ {
+  "label": "tp4-refuse",
+  "streams": 8,
+  "arm": "greedy-json-schema",
+  "steps": 57,
+  "rows": 38.29824561403509,
+  "sample_ms": 3.083789473684211,
+  "sample_ms_p50": 3.1924,
+  "host_ms": 1.897282456140351,
+  "step_ms": 89.1925767857143,
+  "step_ms_p50": 91.11845,
+  "round_sample_ms": [
+   3.083789473684211
+  ],
+  "round_step_ms": [
+   88.74025087719298
+  ],
+  "tok_s": 314.14620234212225,
+  "errors": 0,
+  "paths": {
+   "full": 57
+  },
+  "grammar_refused_of_committed": [
+   0,
+   1810
+  ],
+  "grammar_req_steps_refused": [
+   0,
+   455
+  ],
+  "grammar_steps_refused": [
+   0,
+   57
+  ]
+ },
+ {
+  "label": "tp4-refuse",
+  "streams": 8,
+  "arm": "sampled-json",
+  "steps": 56,
+  "rows": 39.732142857142854,
+  "sample_ms": 1.0788303571428572,
+  "sample_ms_p50": 1.06785,
+  "host_ms": 0.5935214285714286,
+  "step_ms": 87.59980909090909,
+  "step_ms_p50": 89.8662,
+  "round_sample_ms": [
+   1.0788303571428572
+  ],
+  "round_step_ms": [
+   86.69931607142857
+  ],
+  "tok_s": 352.7469336448809,
+  "errors": 0,
+  "paths": {
+   "verify_coupled": 56
+  }
+ },
+ {
+  "label": "tp4-refuse",
+  "streams": 8,
+  "arm": "sampled-json-schema",
+  "steps": 53,
+  "rows": 39.81132075471698,
+  "sample_ms": 3.3179188679245284,
+  "sample_ms_p50": 3.2855,
+  "host_ms": 1.9059584905660376,
+  "step_ms": 91.728125,
+  "step_ms_p50": 93.44380000000001,
+  "round_sample_ms": [
+   3.3179188679245284
+  ],
+  "round_step_ms": [
+   90.77351698113208
+  ],
+  "tok_s": 341.0320857657364,
+  "errors": 0,
+  "paths": {
+   "full": 53
+  },
+  "grammar_refused_of_committed": [
+   0,
+   1748
+  ],
+  "grammar_req_steps_refused": [
+   0,
+   424
+  ],
+  "grammar_steps_refused": [
+   0,
+   53
+  ]
+ },
+ {
+  "label": "tp4-refuse",
+  "streams": 8,
+  "arm": "sampled-min-p-0.05",
+  "steps": 94,
+  "rows": 24.54255319148936,
+  "sample_ms": 2.1407329787234044,
+  "sample_ms_p50": 2.10595,
+  "host_ms": 0.692018085106383,
+  "step_ms": 80.44370430107527,
+  "step_ms_p50": 81.1797,
+  "round_sample_ms": [
+   2.1407329787234044
+  ],
+  "round_step_ms": [
+   80.31920425531915
+  ],
+  "tok_s": 205.45488529155932,
+  "errors": 0,
+  "paths": {
+   "full": 94
+  },
+  "control_refused_of_committed": [
+   24,
+   1683
+  ],
+  "control_req_steps_refused": [
+   24,
+   752
+  ],
+  "control_steps_refused": [
+   24,
+   94
+  ]
+ },
+ {
+  "label": "tp4-refuse",
+  "streams": 8,
+  "arm": "sampled-top-k-40",
+  "steps": 101,
+  "rows": 23.91089108910891,
+  "sample_ms": 2.1731138613861387,
+  "sample_ms_p50": 2.1438,
+  "host_ms": 0.7015138613861387,
+  "step_ms": 79.575941,
+  "step_ms_p50": 79.91794999999999,
+  "round_sample_ms": [
+   2.1731138613861387
+  ],
+  "round_step_ms": [
+   79.46824950495049
+  ],
+  "tok_s": 199.89632287797792,
+  "errors": 0,
+  "paths": {
+   "full": 101
+  },
+  "control_refused_of_committed": [
+   0,
+   1722
+  ],
+  "control_req_steps_refused": [
+   0,
+   808
+  ],
+  "control_steps_refused": [
+   0,
+   101
+  ]
+ },
+ {
+  "label": "tp4-refuse",
+  "streams": 8,
+  "arm": "sampled-top-p-0.95",
+  "steps": 91,
+  "rows": 24.186813186813186,
+  "sample_ms": 2.294712087912088,
+  "sample_ms_p50": 2.2644,
+  "host_ms": 0.7446153846153847,
+  "step_ms": 80.10059888888888,
+  "step_ms_p50": 80.4212,
+  "round_sample_ms": [
+   2.294712087912088
+  ],
+  "round_step_ms": [
+   79.9701131868132
+  ],
+  "tok_s": 199.64760400249313,
+  "errors": 0,
+  "paths": {
+   "full": 91
+  },
+  "control_refused_of_committed": [
+   16,
+   1633
+  ],
+  "control_req_steps_refused": [
+   16,
+   728
+  ],
+  "control_steps_refused": [
+   16,
+   91
+  ]
+ }
+]

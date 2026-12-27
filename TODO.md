@@ -864,7 +864,7 @@ committed token, step time and serving tok/s alongside the kernel timings.
       goes, the fix is the ordering above or a communicator used only outside
       graphs.
 18. **Requests that set a sampling control (`top_k`, `top_p`, `min_p`, a
-    penalty, `logit_bias`).** Unmeasured. Every sampled point of
+    penalty, `logit_bias`).** Sized in part (below). Every sampled point of
     `config/suites/sampled.json` and `c32.json` sends `temperature` with
     `top_p: 1.0` and no other control, and no record says how often clients
     send one. The two paths differ:
@@ -876,6 +876,18 @@ committed token, step time and serving tok/s alongside the kernel timings.
 
     Size it before anything else, then screen the two levers only if the gap
     is material:
+    - **First sizing, 2026-12-27**
+      ([record](experiments/2026-12-27-redraw-refused-tokens/README.md)): on four
+      switched Sparks `top_p`, `top_k` or `min_p` on every request adds 0.5 ms of
+      sampling at `c1`, 1.0 to 1.2 at `c8` and 3.3 to 3.7 at `c32`, and the step
+      time does not show it; on one Spark 1.1 ms of a 110 to 145 ms step.
+      Penalties and recorded traffic are still not sized. A grammar now masks each
+      rank's vocabulary shard on that branch (not merged): steps with a schema on
+      every request 2 to 3 ms shorter at `c8` and 5 ms at `c32`. What is left at
+      `c32` is about 10 ms of waiting for the grammar's bitmask, which goes to
+      every rank over the management network: 191 rows of 16 KB a step, of which
+      19 are distinct and almost none new. Sending each distinct row once is not
+      built, and the ring's own network has not been looked at.
     - **Sizing (not run).** Count the controls that recorded agent traffic
       sends. Read sampled `c1`, `c8` and `c16` with `top_p=0.95`, then with
       `top_k` and a penalty added, against the `1120` sampled reference. This

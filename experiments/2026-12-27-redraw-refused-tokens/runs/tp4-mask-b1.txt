@@ -1,0 +1,36 @@
+label         x arm                    steps   rows  sample ms     p50  host ms  step ms     p50  path
+tp4-mask-b1   1 greedy                   192    6.0      0.890   0.877    0.429    28.12   27.81  {'verify_greedily': 192}
+tp4-mask-b1   1 greedy-any               191    6.0      1.302   1.264    0.600    28.01   27.53  {'verify_greedily': 191}
+tp4-mask-b1   1 greedy-json              136    6.1      0.914   0.912    0.454    30.28   31.45  {'verify_greedily': 136}
+tp4-mask-b1   1 greedy-json-schema       133    6.1      1.341   1.288    0.632    30.70   31.92  {'verify_greedily': 133}
+tp4-mask-b1   1 sampled                  207    6.0      0.930   0.935    0.545    28.60   28.34  {'verify_coupled': 207}
+tp4-mask-b1   1 sampled-any              207    6.0      1.287   1.270    0.559    28.57   28.37  {'verify_coupled': 207}
+tp4-mask-b1   1 sampled-json             133    6.1      0.933   0.936    0.567    31.54   32.63  {'verify_coupled': 133}
+tp4-mask-b1   1 sampled-json-schema      123    6.2      1.288   1.277    0.579    31.87   32.78  {'verify_coupled': 123}
+tp4-mask-b1   8 greedy                   180   23.9      0.952   0.931    0.461    78.02   78.69  {'verify_greedily': 180}
+tp4-mask-b1   8 greedy-any               185   24.0      1.413   1.385    1.371    78.21   78.34  {'verify_greedily': 185}
+tp4-mask-b1   8 greedy-json              110   38.2      1.022   1.021    0.456    85.20   86.69  {'verify_greedily': 110}
+tp4-mask-b1   8 greedy-json-schema       112   38.0      1.560   1.468    1.511    86.41   88.47  {'verify_greedily': 112}
+tp4-mask-b1   8 greedy-one-any           185   23.6      1.397   1.379    0.653    77.12   77.61  {'verify_greedily': 185}
+tp4-mask-b1   8 sampled                  190   25.2      1.022   1.001    0.577    79.83   79.58  {'verify_coupled': 190}
+tp4-mask-b1   8 sampled-any              193   25.0      1.443   1.405    1.361    80.10   79.82  {'verify_coupled': 193}
+tp4-mask-b1   8 sampled-json             110   39.7      1.084   1.075    1.599    88.56   90.24  {'verify_coupled': 110}
+tp4-mask-b1   8 sampled-json-schema      103   39.9      1.599   1.493    1.329    88.93   91.10  {'verify_coupled': 103}
+tp4-mask-b1   8 sampled-one-any          194   25.0      1.437   1.401    0.610    79.65   79.73  {'verify_coupled': 194}
+tp4-mask-b1   8 sampled-one-top-p        193   24.3      1.703   1.675    1.149    79.19   79.97  {'sample_split_from_shards': 193}
+tp4-mask-b1  32 greedy                   210   69.9      1.220   1.126    1.234   146.25  143.80  {'verify_greedily': 210}
+tp4-mask-b1  32 greedy-any               214   71.6     14.737  15.501    3.458   161.53  159.03  {'verify_greedily': 214}
+tp4-mask-b1  32 greedy-json              111  128.5      1.674   1.624    0.433   148.53  151.76  {'verify_greedily': 111}
+tp4-mask-b1  32 greedy-json-schema       111  129.4     11.658  11.436    3.126   161.94  162.08  {'verify_greedily': 111}
+tp4-mask-b1  32 greedy-one-any           217   70.2      1.594   1.532    0.701   145.73  143.09  {'verify_greedily': 217}
+tp4-mask-b1  32 sampled                  205   78.3      1.429   1.283    0.572   153.78  150.86  {'verify_coupled': 205}
+tp4-mask-b1  32 sampled-any              208   74.9     13.492  14.479    3.310   163.37  160.21  {'verify_coupled': 208}
+tp4-mask-b1  32 sampled-json             113  130.4      1.839   1.801    0.500   152.52  155.51  {'verify_coupled': 113}
+tp4-mask-b1  32 sampled-json-schema      102  132.4     10.676  10.367    3.135   165.71  165.23  {'verify_coupled': 102}
+tp4-mask-b1  32 sampled-one-any          214   73.9      1.616   1.536    0.665   149.28  145.15  {'verify_coupled': 214}
+tp4-mask-b1  32 sampled-one-top-p        214   70.7      1.893   1.831    1.270   149.05  145.86  {'sample_split_from_shards': 214}
+greedy-any: 82 of 82 outputs equal the unconstrained arm's
+sampled-any: 82 of 82 outputs equal the unconstrained arm's
+greedy-one-any: 80 of 80 outputs equal the unconstrained arm's
+sampled-one-any: 80 of 80 outputs equal the unconstrained arm's
+sampled-one-top-p: 78 of 80 outputs equal the unconstrained arm's

@@ -1,6 +1,21 @@
 {
-  "intended_variable": "REQUIRED",
-  "configuration_delta": {},
-  "source_delta": [],
-  "image_digest": "REQUIRED"
+  "intended_variable": "a grammar masks each rank's vocabulary shard before the draw, in place of the gathered vocabulary",
+  "configuration_delta": {
+    "container.mounts": "this branch's packages/spark_ds41/spark_ds41/runner/mixin.py over the image's, for the measurement only"
+  },
+  "source_delta": [
+    "packages/spark_ds41/spark_ds41/runner/mixin.py",
+    "packages/spark_ds41/tests/v1/worker/test_gpu_shard_grammar.py"
+  ],
+  "measured_commits": {
+    "tp4-mask-b1": "13035d8614c",
+    "tp4-mask-b2": "8271e54d888",
+    "tp1-mask-b1": "8271e54d888",
+    "tp1-mask-b2": "8271e54d888"
+  },
+  "image_digest": "sha256:28c00d95005f8596d22a5d27e241a0212826a214c893aa54d5eb8acf1ef3a9d2",
+  "profiles": [
+    "tp1-shard-mask.json",
+    "tp4-shard-mask.json"
+  ]
 }

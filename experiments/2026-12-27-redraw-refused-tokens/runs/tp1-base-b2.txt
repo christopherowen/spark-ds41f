@@ -1,0 +1,19 @@
+label         x arm                    steps   rows  sample ms     p50  host ms  step ms     p50  path
+tp1-base-b2   1 greedy                   169    6.0      3.319   3.300    0.517   147.78  128.87  {'verify_greedily': 169}
+tp1-base-b2   1 greedy-any               175    6.0      4.429   4.409    0.771   136.47  123.49  {'full': 175}
+tp1-base-b2   1 greedy-json              110    6.0      3.330   3.321    0.534   134.53  124.45  {'verify_greedily': 110}
+tp1-base-b2   1 greedy-json-schema        98    6.0      4.437   4.431    0.739   140.44  135.49  {'full': 96, 'verify_greedily': 2}
+tp1-base-b2   1 sampled                  176    5.9      3.354   3.345    0.571   139.12  123.81  {'verify_coupled': 176}
+tp1-base-b2   1 sampled-any              184    5.9      4.440   4.428    0.750   131.07  123.24  {'full': 182, 'verify_coupled': 2}
+tp1-base-b2   1 sampled-json             102    6.0      3.366   3.358    0.586   143.92  139.72  {'verify_coupled': 102}
+tp1-base-b2   1 sampled-json-schema      100    6.1      4.457   4.458    0.771   140.56  143.75  {'full': 99, 'verify_coupled': 1}
+tp1-base-b2   4 greedy                   232    7.0      3.347   3.309    0.663   285.05  272.92  {'verify_greedily': 232}
+tp1-base-b2   4 greedy-any               189    9.0      4.439   4.402    1.050   367.30  319.73  {'full': 189}
+tp1-base-b2   4 greedy-json               95   17.1      3.480   3.468    0.689   332.82  329.08  {'verify_greedily': 95}
+tp1-base-b2   4 greedy-json-schema        95   17.7      4.636   4.606    1.073   334.43  324.83  {'full': 95}
+tp1-base-b2   4 sampled                  170   10.6      3.446   3.390    0.738   424.04  398.15  {'verify_coupled': 170}
+tp1-base-b2   4 sampled-any              156   11.1      4.497   4.439    1.077   443.34  414.80  {'full': 156}
+tp1-base-b2   4 sampled-json              94   18.0      3.574   3.546    0.742   339.65  330.92  {'verify_coupled': 94}
+tp1-base-b2   4 sampled-json-schema       83   19.7      4.723   4.655    1.112   366.94  363.95  {'full': 83}
+greedy-any: 10 of 10 outputs equal the unconstrained arm's
+sampled-any: 10 of 10 outputs equal the unconstrained arm's
