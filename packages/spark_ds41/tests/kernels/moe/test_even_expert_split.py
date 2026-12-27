@@ -9,11 +9,14 @@
 3. A row has one result alone, in a decode batch and in a prompt.
 4. The down kernels that write to the network compile; one GPU cannot run them.
 5. Eight ranks' parts add up to the whole expert, in the stock layout and in the split.
+6. A deployment with expert slots keeps the stock layout, known before a layer has slots.
 """
+
+from types import SimpleNamespace
 
 import pytest
 import torch
-from spark_ds41.model.expert_split import expert_split, fill_tails
+from spark_ds41.model.expert_split import expert_split, fill_tails, layer_split
 from spark_ds41.tilelang.linear import cast_mxfp8
 from spark_ds41.tilelang.moe import w2_fused_combine_1bit_roce, workspace_bytes
 from spark_ds41.tilelang.roce_direct import DirectRoceSpec
@@ -231,3 +234,22 @@ def test_the_ranks_add_up_to_the_whole_expert(layout, rows, hidden=512, experts=
     ref = _reference(x, ids, route_weights, v13, v2, TOTAL)
     scale = ref.abs().max().item()
     torch.testing.assert_close(total, ref, rtol=3e-2, atol=3e-2 * scale)
+
+
+@pytest.mark.parametrize(
+    "offload, splits",
+    [
+        (None, True),
+        ({"slots": 0}, True),
+        ({"slots": 48}, False),
+        ({"slots": "auto"}, False),
+    ],
+    ids=["none", "zero", "some", "auto"],
+)
+def test_expert_slots_keep_the_stock_layout(offload, splits):
+    config = SimpleNamespace(
+        additional_config={} if offload is None else {"expert_offload": offload}
+    )
+    split = layer_split(config, TOTAL, WORLD, 0)
+    assert split == (expert_split(TOTAL, WORLD, 0) if splits else None)
+    assert expert_split(TOTAL, WORLD, 0) is not None

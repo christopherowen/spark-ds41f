@@ -1407,11 +1407,10 @@ class DeepseekV4MoE(nn.Module):
             and not self.use_sequence_parallel
             and 0 <= self.layer_id < config.num_hidden_layers
             and getattr(self.experts, "routed_experts", None) is not None
-            and getattr(self.experts.routed_experts, "slot_cache_config", None) is None
         ):
-            from spark_ds41.model.expert_split import attach, expert_split
+            from spark_ds41.model.expert_split import attach, layer_split
 
-            split = expert_split(orig_moe_inter, self.tp_size, self.tp_rank)
+            split = layer_split(vllm_config, orig_moe_inter, self.tp_size, self.tp_rank)
             if split is not None:
                 if split.stored != padded_per_rank:
                     raise ValueError(

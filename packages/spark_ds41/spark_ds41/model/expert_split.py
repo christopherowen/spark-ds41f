@@ -67,6 +67,20 @@ def expert_split(total: int, tp_size: int, rank: int) -> ExpertSplit | None:
     return split
 
 
+def layer_split(
+    vllm_config: Any, total: int, tp_size: int, rank: int
+) -> ExpertSplit | None:
+    """The split of a target layer under construction, or None for the stock layout.
+
+    Expert slots keep the stock layout, which their packs hold. The model gives a layer
+    its slots only after it has built all layers, so this asks the configuration."""
+    from spark_ds41.cluster_features import get_expert_offload_config
+
+    if get_expert_offload_config(vllm_config).enabled:
+        return None
+    return expert_split(total, tp_size, rank)
+
+
 def _scaled(columns: int, size: int, total: int) -> int:
     """``columns`` of ``total`` in the units of a dimension of ``size`` entries: a
     column, a packed byte or a scale block."""
@@ -150,4 +164,4 @@ def fill_tails(
     w2_scale[:, :, last] = w2_scale[:, :, last - 1]
 
 
-__all__ = ["ExpertSplit", "attach", "expert_split", "fill_tails"]
+__all__ = ["ExpertSplit", "attach", "expert_split", "fill_tails", "layer_split"]
