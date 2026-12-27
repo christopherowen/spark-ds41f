@@ -2969,13 +2969,17 @@ def sink_policy_kernel(
                                 drafts[start[0]], T.int64
                             )
                         num_out[req] = sampled_n[0] + shift[0]
-                    # The largest flagged value among the rows the step judged
-                    # (up to the first rejected draft) and its row.
+                    # The largest flagged value among the rows the step judged (its
+                    # accepted tokens' own) and its row.
                     best[0] = T.float32(-1)
                     best_row[0] = 0
                     for r in T.serial(padded):
                         value[0] = T.float32(-1)
-                        if (r < logits_n[0]) & (r <= sampled_n[0]):  # noqa: SIM102
+                        if (r < logits_n[0]) & (  # noqa: SIM102
+                            (r == 0)
+                            | (r < sampled_n[0])
+                            | ((r == sampled_n[0]) & (accepted_flags[0] != 0))
+                        ):
                             if flags[start[0] + r] != T.int8(0):
                                 value[0] = row_values[start[0] + r]
                         if (r == 0) | (value[0] > best[0]):
@@ -3343,7 +3347,11 @@ def sink_policy_with_quarantine_kernel(
                     best_row[0] = 0
                     for r in T.serial(padded):
                         value[0] = T.float32(-1)
-                        if (r < logits_n[0]) & (r <= sampled_n[0]):  # noqa: SIM102
+                        if (r < logits_n[0]) & (  # noqa: SIM102
+                            (r == 0)
+                            | (r < sampled_n[0])
+                            | ((r == sampled_n[0]) & (accepted_flags[0] != 0))
+                        ):
                             if flags[start[0] + r] != T.int8(0):
                                 value[0] = row_values[start[0] + r]
                         if (r == 0) | (value[0] > best[0]):

@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""The attention-sink detector and draft-zero rejection on the V2 model runner
-(the policy: spark_ds41.sampling.sink).
+"""The attention-sink detector and its policy on the V2 model runner (the policy:
+spark_ds41.sampling.sink).
 
 Each step the detector flags the sampled rows whose watched residual column is
-sunk. A flagged row 0 rejects draft zero and takes the next
-alternate of the draw that produced it: the same scores (the logits, plus the
-same Gumbel noise for random rows) in descending order after the sampled token,
-i.e. sampling without replacement. A flagged drafter row cuts the verification:
-its draft is masked in the row before, and restored after the verification.
+sunk. A flagged row 0 keeps draft zero and sends its row through again in the next
+step (``tries``), where the runner marks it for the routers. A flagged row of an
+accepted drafter token ends the step at that token, whose row the next step does
+again. Neither changes a token or a draw.
 Everything stays on the device; each rank counts the rows it flagged and logs
 the counts without a synchronization. That count covers every step the rank
 executes, including steps whose output the scheduler then discards (the step in

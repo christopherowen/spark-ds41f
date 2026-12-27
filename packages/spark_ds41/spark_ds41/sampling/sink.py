@@ -175,9 +175,9 @@ class SinkEvent:
     outcome: SinkOutcome
     # The kind of row 0: DRAFT_ZERO for a decoding request, PROMPT otherwise.
     row0: SinkRow
-    # Flagged drafter rows among the rows whose inputs were committed or cut.
+    # 1 if an accepted drafter token's own row was sunk.
     num_drafter_flags: int
-    # Rejection on: the drafter row at which the verification was cut, or -1.
+    # The row of that token, which ends the step and goes through again, or -1.
     cut_row: int
     # Draft zero rejected: the logprob and rank of its replacement in the
     # distribution that produced the replaced token (None without logprobs).

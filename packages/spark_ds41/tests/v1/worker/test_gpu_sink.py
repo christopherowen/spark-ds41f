@@ -680,9 +680,9 @@ def _host_tokens(result) -> list[list[int]]:
     return [row[:n] for row, n in zip(tokens, result.out.num_tokens.tolist())]
 
 
-def test_policy_rejects_a_sunk_draft_zero_and_leaves_its_neighbours():
-    """Request 1 (slot 0) has its draft zero flagged: it is replaced by the
-    next alternate of its draw and all its rows are rejected. Requests 0 and
+def test_policy_redoes_a_sunk_draft_zero_and_leaves_its_neighbours():
+    """Request 1 (slot 0) has its draft zero flagged: the token stays, goes through
+    again, and all its rows are rejected. Requests 0 and
     2 get draft zero in front of their verified tokens, and take their new
     alternates."""
     sink = _sink()
@@ -698,19 +698,17 @@ def test_policy_rejects_a_sunk_draft_zero_and_leaves_its_neighbours():
         state={0: ([60, 61, 62], 0), 4: ([70, 71, 72], 0), 6: ([80, 81, 82], 0)},
     )
     r = _apply(sink, case, logprobs=True)
-    assert _host_tokens(r) == [[30, 31, 32, 33], [60], [50, 51]]
+    assert _host_tokens(r) == [[30, 31, 32, 33], [40], [50, 51]]
     assert r.num_sampled.tolist() == [3, 1, 1]
     assert r.num_rejected.tolist() == [0, 3, 2]
-    assert r.sampled[1, 0].item() == 60
-    # The request state drops draft zero; the update appends the alternate.
+    assert r.sampled[1, 0].item() == 40
+    # The request state drops draft zero; the update appends it again.
     assert r.total_len[0].item() == 39 and r.total_len[4].item() == 40
     assert r.bin_counts[0, 40].item() == 0 and r.bin_counts[4, 30].item() == 1
     assert sink.tries[0].item() == 1
     assert sink.alternates[0].tolist() == [60, 61, 62]
     assert sink.alternates[4].tolist() == [1, 2, 3]
     assert sink.alternates[6].tolist() == [7, 8, 9]
-    assert r.out.recovered_logprobs[1].item() == -1.0
-    assert r.out.recovered_ranks[1].item() == 2
     events = events_to_dict(
         r.out.events.tolist(),
         ["a", "b", "c"],
@@ -720,11 +718,10 @@ def test_policy_rejects_a_sunk_draft_zero_and_leaves_its_neighbours():
     assert set(events) == {"b"}
     assert events["b"].outcome == SinkOutcome.REJECTED
     assert events["b"].row0 == SinkRow.DRAFT_ZERO
-    assert events["b"].recovered_rank == 2
     assert sink.counts.tolist() == [1, 0, 0]
 
 
-def test_policy_retries_then_falls_through():
+def test_policy_redoes_a_row_once():
     sink = _sink()
     case = PolicyCase(
         sampled=[[41]],
@@ -734,41 +731,40 @@ def test_policy_retries_then_falls_through():
         flags=[1],
         drafts=[40],
         new_alternates=[[4, 5, 6]],
-        state={4: ([60, 61, 62], 2)},
+        state={4: ([60, 61, 62], 0)},
     )
     r = _apply(sink, case)
-    assert _host_tokens(r) == [[62]]
-    assert sink.tries[4].item() == 3
+    assert _host_tokens(r) == [[40]]
+    assert sink.tries[4].item() == 1
     case.state = {}
     r = _apply(sink, case)
-    # Past its alternates draft zero stands: committed, new alternates taken.
+    # Sunk again: what its row sampled stands.
     assert _host_tokens(r) == [[40, 41]]
     assert r.out.events[0].tolist()[:4] == [SinkOutcome.FALLTHROUGH, 0, 0, -1]
     assert sink.tries[4].item() == 0
-    # An impossible alternate (-1) also falls through.
-    case.state = {4: ([-1, -1, -1], 0)}
-    r = _apply(sink, case)
-    assert r.out.events[0, 0].item() == SinkOutcome.FALLTHROUGH
 
 
 def test_policy_drafter_cut_prompt_row_and_prefill_chunk():
     sink = _sink()
     case = PolicyCase(
-        # Request 0: draft zero clean, d1 accepted, cut at row 2 (its draft's
-        # row flagged), recovered token 33. Request 1: finishing its prefill
-        # with a flagged prompt row. Request 2: a prefill chunk.
-        sampled=[[31, 33], [41], [51]],
-        num_sampled=[2, 1, 0],
+        # Request 0: draft zero clean, d1 and d2 accepted, d1's own row flagged.
+        # Request 1: finishing its prefill with a flagged prompt row. Request 2: a
+        # prefill chunk.
+        sampled=[[31, 32, 33], [41], [51]],
+        num_sampled=[3, 1, 0],
         rows=[3, 1, 1],
         decoding=[1, 0, 0],
-        flags=[0, 0, 1, 1, 0],
+        flags=[0, 1, 0, 1, 0],
         drafts=[30, 31, 32, 40, 50],
         new_alternates=[[1, 2, 3], [4, 5, 6], [7, 8, 9]],
     )
     r = _apply(sink, case)
-    assert _host_tokens(r) == [[30, 31, 33], [41], []]
+    # d1 stays and its row goes through again; what it and d2's row sampled goes.
+    assert _host_tokens(r) == [[30, 31], [41], []]
+    assert r.num_sampled.tolist()[0] == 1 and r.num_rejected.tolist()[0] == 2
+    assert sink.tries[4].item() == 1 and sink.tries[0].item() == 0
     events = r.out.events.tolist()
-    assert events[0][:4] == [SinkOutcome.NONE, SinkRow.DRAFT_ZERO, 1, 2]
+    assert events[0][:4] == [SinkOutcome.NONE, SinkRow.DRAFT_ZERO, 1, 1]
     assert events[1][:4] == [SinkOutcome.FLAGGED, SinkRow.PROMPT, 0, -1]
     assert events[2][0] == SinkOutcome.NONE and events[2][2] == 0
     assert sink.counts.tolist() == [0, 1, 1]
@@ -779,8 +775,8 @@ def test_policy_drafter_cut_prompt_row_and_prefill_chunk():
 
 def test_event_names_the_row_of_its_value():
     """Row 0 clean and a later drafter row flagged: the event's value is
-    that row's and names it; a flagged row past the first rejected draft is
-    not judged."""
+    that row's and names it; the flagged row of a rejected draft is not
+    judged."""
     sink = _sink()
     case = PolicyCase(
         sampled=[[31, 32, 33], [41]],
@@ -793,9 +789,8 @@ def test_event_names_the_row_of_its_value():
     )
     r = _apply(sink, case, values=[9.0, 40000.0, 90000.0, 7.0, 8.0, 95000.0])
     events = r.out.events.tolist()
-    assert events[0] == [SinkOutcome.NONE, SinkRow.DRAFT_ZERO, 1, -1, 90000, 2]
-    # Request 2 accepted no draft: its flagged row 2 lies past row 1, the
-    # first rejected draft, so nothing is judged flagged.
+    assert events[0] == [SinkOutcome.NONE, SinkRow.DRAFT_ZERO, 1, 2, 90000, 2]
+    # Request 2 accepted no draft, so its flagged row 2 is not judged.
     assert events[1] == [SinkOutcome.NONE, SinkRow.DRAFT_ZERO, 0, -1, 0, -1]
 
 
@@ -839,10 +834,10 @@ def test_warmup_rows_are_neither_logged_nor_kept(monkeypatch: pytest.MonkeyPatch
     ]
 
 
-def test_post_update_replaces_draft_zero():
-    """The real request-state update after the policy: a rejected draft zero
-    is replaced in place (same length, same computed count, the alternate as
-    the last sampled token, bin counts moved); an accepted one advances."""
+def test_post_update_keeps_a_redone_draft_zero():
+    """The real request-state update after the policy: a sunk draft zero stays in
+    place (same length, same computed count, still the last sampled token, counted
+    once); an accepted one advances."""
     k = 2
     states = RequestState(8, 64, 32, k, 64, DEVICE)
     for slot_req, (req_id, provisional) in enumerate((("a", 30), ("b", 40))):
@@ -894,10 +889,10 @@ def test_post_update_replaces_draft_zero():
     assert computed[idx_a].item() == 12 and computed[idx_b].item() == 10
     assert states.total_len.gpu[idx_a].item() == 13
     assert states.total_len.gpu[idx_b].item() == 11
-    assert states.last_sampled_tokens[idx_b].item() == 45
-    assert states.all_token_ids.gpu[idx_b, :11].tolist() == list(range(10)) + [45]
+    assert states.last_sampled_tokens[idx_b].item() == 40
+    assert states.all_token_ids.gpu[idx_b, :11].tolist() == list(range(10)) + [40]
     assert states.all_token_ids.gpu[idx_a, 10:13].tolist() == [30, 31, 33]
-    assert bin_counts[idx_b, 40].item() == 0 and bin_counts[idx_b, 45].item() == 1
+    assert bin_counts[idx_b, 40].item() == 1 and bin_counts[idx_b, 45].item() == 0
 
 
 def test_drafter_inputs_after_draft_zero_rejected():
@@ -1017,7 +1012,7 @@ CHAIN |= {TODAY: QM, QM: DOT, DOT: DOT}
 CHAIN |= _chain(600) | _chain(700) | _chain(800)
 # The runner-up of each step: `` I`` after `` How``.
 RUNNER_UP = {HOW: I_}
-REPLY = [HOW, I_, HELP, YOU, TODAY, QM, DOT]
+REPLY = [HOW, CAN, I_, HELP, YOU, TODAY, QM, DOT]
 
 
 def _table() -> torch.Tensor:
@@ -1034,8 +1029,8 @@ def _table() -> torch.Tensor:
 class MiniRunner:
     """The V2 runner's sampling layer for a few decoding requests: inputs
     [draft zero, drafts], logits from the scripted model, the detector's
-    columns, the real sampler / rejection sampler, the policy and the
-    request-state update; and the scheduler's side (commit all the step's
+    columns (a row that goes through again is clean and samples `` I``), the real
+    sampler / rejection sampler, the policy and the request-state update; and the scheduler's side (commit all the step's
     tokens but the last, hold the last)."""
 
     def __init__(
@@ -1133,6 +1128,13 @@ class MiniRunner:
             [[SUNK_VALUE if t in SUNK else CLEAN_VALUE] * 4 for t in batch.tokens],
             device=DEVICE,
         )
+        if decoding:
+            for i in (self.sink.tries[batch.idx_mapping] > 0).nonzero()[:, 0].tolist():
+                row = int(batch.cu_num_logits_np[i])
+                assert batch.tokens[row] == CAN
+                columns[row] = CLEAN_VALUE
+                logits[row, CHAIN[CAN]] = 0.0
+                logits[row, I_] = 40.0
         flags = self.sink.flags(
             columns, batch.logits_indices, batch.cu_num_logits, batch.num_reqs, None
         )
@@ -1175,8 +1177,9 @@ class MiniRunner:
             out = tokens[i][: num[i]]
             if decoding:
                 if len(out) == 1:
-                    # Draft zero rejected, replaced by the step's one token.
+                    # Draft zero goes through again.
                     assert events[req_id].outcome == SinkOutcome.REJECTED
+                    assert out[0] == self.held[req_id]
                 else:
                     assert out[0] == self.held[req_id]
             self.committed[req_id].extend(out[:-1])
@@ -1201,9 +1204,8 @@ class MiniRunner:
 @pytest.mark.parametrize("temperature", [0.0, 1.0])
 def test_collapse_sequence_draft_zero_rejected(temperature: float):
     """``How can``: the drafter misses `` can`` (it proposes 999), the step
-    samples it as its last token, the next step rejects it as draft zero and
-    replaces it by `` I``, its draw's next candidate. Nothing after `` can``
-    was committed, and the request state does not keep it."""
+    samples it as its last token, the next step finds its row sunk, and the one
+    after it does the row again. The request state keeps `` can`` once."""
     runner = MiniRunner(
         {"a": (SAY_HI_END, temperature)}, drafter_errors={("a", HOW): 999}
     )
@@ -1217,14 +1219,13 @@ def test_collapse_sequence_draft_zero_rejected(temperature: float):
     assert computed == len(prompt) + len(runner.committed["a"])
     assert tokens == prompt + runner.committed["a"] + [runner.held["a"]]
     assert last == runner.held["a"]
-    assert CAN not in tokens[len(prompt) :]
+    assert tokens[len(prompt) :].count(CAN) == 1
 
 
 @pytest.mark.parametrize("temperature", [0.0, 1.0])
 def test_collapse_sequence_drafter_cut(temperature: float):
-    """The drafter proposes `` can`` behind a clean draft zero: its own row
-    is flagged, the verification is cut there and the position recovered
-    without it."""
+    """The drafter proposes `` can`` behind a clean draft zero: it is accepted, its
+    own row is flagged, the step ends at it and the next does the row again."""
     runner = MiniRunner({"a": (SAY_HI_END, temperature)})
     runner.run(_table(), steps=5)
     assert runner.committed["a"][: len(REPLY)] == REPLY

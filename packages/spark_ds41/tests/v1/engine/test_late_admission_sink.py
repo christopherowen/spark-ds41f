@@ -184,7 +184,7 @@ def test_an_arrival_beside_a_held_draft_zero(num_drafts, arrival_call):
     for result in (late, plain):
         assert result.emitted["a"] == expected_reply(SAY_HI, 24)
         assert result.emitted["b"] == expected_reply(scripts["b"], 8)
-        assert CAN not in result.emitted["a"]
+        assert result.emitted["a"].count(CAN) == 1
         assert result.finished["a"].sink_metrics.num_draft_zero_rejections == 1
         assert result.finished["b"].sink_metrics.num_flagged_rows == 0
 
@@ -193,9 +193,8 @@ def test_an_arrival_beside_a_held_draft_zero(num_drafts, arrival_call):
 @pytest.mark.parametrize("abort_call", [2, 3, 4, 5, 6])
 def test_an_abort_while_a_token_is_held(late_admission, abort_call):
     """An abort of 'a' arrives while a step runs and 'a' holds a provisional
-    token. Late admission takes it before deciding the next step: 'a' ends
-    without emitting a token it never verified, `` can`` included, and its
-    batch neighbour's reply is unchanged."""
+    token. Late admission takes it before deciding the next step: 'a' ends with a
+    prefix of its reply, and its batch neighbour's reply is unchanged."""
     scripts = {"a": SAY_HI, "b": _script(31, 32, 33, 34)}
     scheduler = _scheduler(True, 2)
     for req_id in scripts:
@@ -208,7 +207,6 @@ def test_an_abort_while_a_token_is_held(late_admission, abort_call):
         arrivals_at={abort_call: [("abort", "a")]},
     )
     emitted = result.emitted.get("a", [])
-    assert CAN not in emitted
     assert emitted == expected_reply(SAY_HI, len(emitted))
     assert result.emitted["b"] == expected_reply(scripts["b"], 12)
     assert not scheduler.has_requests()
@@ -220,7 +218,7 @@ def test_deferred_structured_step_back_fills_draft_zero(late_admission):
     it is sampled (the engine core's deferred path), then back-fills draft
     zero, the held token, ahead of the drafts. With late admission the next
     decision waits on that deferred step. The grammar accepts the committed
-    tokens only, `` can`` never among them."""
+    tokens only, `` can`` once."""
     vocab_size = 1024
     scheduler = _scheduler(True, 2)
     grammar = ScriptedGrammar([set(c) for c in SAY_HI], vocab_size)
@@ -241,7 +239,7 @@ def test_deferred_structured_step_back_fills_draft_zero(late_admission):
     assert result.deferred > 0
     assert result.emitted["a"] == expected_reply(SAY_HI, 10)
     assert grammar.accepted == result.emitted["a"]
-    assert CAN not in grammar.accepted
+    assert grammar.accepted.count(CAN) == 1
     assert result.emitted["b"] == expected_reply(scripts["b"], 8)
     assert result.finished["a"].sink_metrics.num_draft_zero_rejections == 1
 
@@ -286,6 +284,6 @@ def test_structured_step_with_empty_batch_queue_samples_immediately(late_admissi
 
     assert emitted == expected_reply(SAY_HI, 10)
     assert grammar.accepted == emitted
-    assert CAN not in grammar.accepted
+    assert grammar.accepted.count(CAN) == 1
     assert finished is not None
     assert finished.sink_metrics.num_draft_zero_rejections == 1
