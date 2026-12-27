@@ -80,18 +80,17 @@ class SinkRow(IntEnum):
 @dataclass(frozen=True)
 class SinkConfig:
     """The residual column that runs away when a sampled token turns into an
-    attention sink, and the values above which a sampled row counts as sunk."""
+    attention sink, and when a sampled row counts as sunk."""
 
     # Column of the pre-norm residual watched at every sampled row.
     column: int
-    # |residual[column]| above which the row is sunk unconditionally.
+    # |residual[column]| above which a row may be sunk. Without bos_cos_threshold it is.
     threshold: float
     # Alternates kept per provisional token: the rejections a position may take.
     max_retries: int = 3
-    # Secondary band: a row with low_threshold < |residual[column]| <= threshold is
-    # also flagged if its post-norm hidden state has cosine similarity >=
-    # bos_cos_threshold with the model's position-0 BOS post-norm hidden state.
-    low_threshold: float | None = None
+    # Such a row is sunk if its post-norm hidden state has at least this cosine
+    # similarity with the model's own of the BOS at position 0: it then predicts what
+    # the BOS predicts, whatever the column's size.
     bos_cos_threshold: float | None = None
 
     @classmethod
@@ -108,11 +107,9 @@ class SinkConfig:
         return SINK_CONFIGS.get(vllm_config.model_config.architecture)
 
     @property
-    def has_secondary_gate(self) -> bool:
-        """Whether the secondary (low_threshold, bos_cos_threshold) gate is active."""
-        return (
-            self.low_threshold is not None and self.bos_cos_threshold is not None
-        )
+    def compares_with_bos(self) -> bool:
+        """Whether the similarity with the BOS decides."""
+        return self.bos_cos_threshold is not None
 
     @property
     def num_alternates(self) -> int:
@@ -160,8 +157,10 @@ SINK_CONFIGS: dict[str, SinkConfig] = {
     # (experiments/2026-10-19-sink-rejection-v2 in spark-ds41f).
     "DeepseekV41ForCausalLM": SinkConfig(
         column=2455,
-        threshold=70_000.0,
-        low_threshold=40_000.0,
+        # Sunk rows have shown 17,920 to 98,816 here, and 0.87 to 0.99 in similarity;
+        # ordinary ones up to 64,256, and at most 0.17
+        # (experiments/2026-12-27-bos-expert-block).
+        threshold=5_000.0,
         bos_cos_threshold=0.7,
     ),
 }

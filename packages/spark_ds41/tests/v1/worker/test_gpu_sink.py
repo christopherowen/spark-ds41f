@@ -136,23 +136,22 @@ def test_flags_match_the_torch_reference(dead: bool):
 
 @pytest.mark.parametrize("dead", [False, True])
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
-def test_secondary_bos_cosine_gate_matches_torch_reference(dead: bool, dtype):
-    """Two-tier sink gate: unconditional above threshold, BOS-cosine gated in
-    (low_threshold, threshold], untouched at or below low_threshold or on dead rows."""
+def test_similarity_with_the_bos_matches_the_torch_reference(dead: bool, dtype):
+    """A live row above the threshold is sunk if it is like the BOS, whatever its
+    value; no other row is."""
     hidden_size = 5120
     gen = torch.Generator(device=DEVICE).manual_seed(41)
     bos_raw = torch.randn(hidden_size, generator=gen, device=DEVICE, dtype=torch.float32)
     bos_unit = bos_raw / bos_raw.norm()
 
     # 8 rows across 2 requests (4 rows each):
-    # 0: above high threshold, orthogonal hidden -> flagged (Tier 1)
-    # 1: in secondary band, aligned with BOS (cos ~0.95) -> flagged (Tier 2)
-    # 2: in secondary band, orthogonal (number token, cos ~0.0) -> NOT flagged
-    # 3: below low_threshold, aligned with BOS (cos 1.0) -> NOT flagged
-    # 4: in secondary band, aligned with BOS, live row 0 of req 1 -> flagged
-    # 5: in secondary band, aligned with BOS, dead row when dead_cut=[2, 0] -> NOT flagged if dead
-    # 6: above high threshold, dead row -> NOT flagged if dead
-    # 7: in secondary band, negative alignment (cos ~-0.95) -> NOT flagged
+    # 0: far above the threshold, orthogonal (a number token) -> NOT flagged
+    # 1: above, like the BOS (cos ~0.95) -> flagged
+    # 2: above, orthogonal -> NOT flagged
+    # 3: below, like the BOS (cos 1.0) -> NOT flagged
+    # 4: above, like the BOS, live row 0 of req 1 -> flagged
+    # 5, 6: above, like the BOS, dead rows when dead_cut=[2, 0] -> NOT flagged if dead
+    # 7: above, opposite to the BOS (cos ~-0.95) -> NOT flagged
     ortho = torch.randn(hidden_size, generator=gen, device=DEVICE, dtype=torch.float32)
     ortho = ortho - (ortho @ bos_unit) * bos_unit
     ortho = ortho / ortho.norm()
@@ -165,7 +164,7 @@ def test_secondary_bos_cosine_gate_matches_torch_reference(dead: bool, dtype):
             bos_unit,
             0.90 * bos_unit + 0.43 * ortho,
             0.98 * bos_unit + 0.20 * ortho,
-            ortho,
+            0.98 * bos_unit + 0.20 * ortho,
             -0.95 * bos_unit + 0.31 * ortho,
         ],
         dim=0,
@@ -178,9 +177,8 @@ def test_secondary_bos_cosine_gate_matches_torch_reference(dead: bool, dtype):
 
     cfg = SinkConfig(
         column=2455,
-        threshold=70000.0,
+        threshold=40000.0,
         max_retries=3,
-        low_threshold=40000.0,
         bos_cos_threshold=0.75,
     )
     sink = _sink(cfg)
@@ -195,10 +193,10 @@ def test_secondary_bos_cosine_gate_matches_torch_reference(dead: bool, dtype):
         sample_hidden_states=h_rows,
         bos_hidden=bos_unit,
     )
-    expected = [1, 1, 0, 0, 1, 0 if dead else 1, 0 if dead else 1, 0]
+    expected = [0, 1, 0, 0, 1, 0 if dead else 1, 0 if dead else 1, 0]
     assert flags.tolist() == expected
     assert sink.row_cos is not None
-    # Check cosine values against PyTorch FP32 reference for active secondary-band rows.
+    # Check cosine values against PyTorch FP32 reference for live rows above the threshold.
     for r in range(8):
         live = (not dead) or ((r < 4 and r <= 2) or (r >= 4 and r - 4 <= 0))
         if col_vals[r] > 40000.0 and live:

@@ -6,9 +6,9 @@ text    number-heavy and ordinary replies: every word's readings with the distri
 """
 import concurrent.futures as cf, json, math, os, sys, time
 import chats, screen
+from readings_prompts import FIRST
 
 ROWS = screen.CONTROL + "/rows.jsonl"
-FIRST = ["hey", "Hey!", "yo", "hi there", "Hello!", "Hi!", "good morning", "ok", "thanks", "Thanks!", "sup", "hello?", "Hallo", "bonjour", "hola", "test"]
 OPEN = ["Hey there! How can", "Hello! How can", "Hi there! How can", "Hey! How can", "Hey! What can", "Hello! How may I", "Hello! What can I", "You're welcome! Is there",
         "Great! What would you", "Good morning! How can", "Hello! How's your day going? Is there", "Hello! How's your day going? Anything I can"]
 ASKS = ["Write a CSV of 30 rows with id, temperature (one decimal, some negative), humidity and pressure.", "Give a SQL schema for an invoicing system using NUMERIC(10, 2) and VARCHAR(255) columns, then 10 INSERT rows.",

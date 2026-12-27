@@ -813,21 +813,21 @@ def sink_flags(
 
 
 @tilelang.jit(pass_configs=_PASS)
-def sink_secondary_flags_kernel(dead_rows: bool, hidden_dtype: str):
-    """Secondary BOS-cosine sink gate: one threadblock per logits row.
+def sink_similarity_flags_kernel(dead_rows: bool, hidden_dtype: str):
+    """Which rows above the threshold are sunk: one threadblock per logits row.
 
-    Rows with ``values[row] <= low_threshold`` (or dead verification rows when
-    ``dead_rows=True``) exit immediately after two scalar loads. Only live rows
-    with ``values[row] > low_threshold`` compute the FP32 cosine similarity
-    between ``hidden[row]`` and the unit-norm position-0 BOS hidden vector
-    ``bos_unit``; if ``cos >= bos_cos_threshold``, ``flags[row]`` is set to 1.
+    Rows with ``values[row] <= threshold`` (or dead verification rows when
+    ``dead_rows=True``) exit after two scalar loads and keep their flag, 0. The
+    others compute the FP32 cosine similarity between ``hidden[row]`` and the
+    unit-norm position-0 BOS hidden vector ``bos_unit``, and ``flags[row]`` becomes
+    whether it reaches ``bos_cos_threshold``.
     """
     num_logits, hidden_size, hidden_stride, cu_len, cut_len = T.dynamic(
         "num_logits, hidden_size, hidden_stride, cu_len, cut_len"
     )
 
     @T.prim_func
-    def sink_secondary_flags(
+    def sink_similarity_flags(
         hidden: T.StridedTensor(
             (num_logits, hidden_size), (hidden_stride, 1), hidden_dtype
         ),
@@ -837,7 +837,7 @@ def sink_secondary_flags_kernel(dead_rows: bool, hidden_dtype: str):
         dead_cut: T.Tensor((cut_len,), T.int32),
         flags: T.Tensor((num_logits,), T.int8),
         cos_out: T.Tensor((num_logits,), T.float32),
-        low_threshold: T.float32,
+        threshold: T.float32,
         bos_cos_threshold: T.float32,
         num_reqs: T.int32,
     ):
@@ -852,7 +852,7 @@ def sink_secondary_flags_kernel(dead_rows: bool, hidden_dtype: str):
                 live = T.cast(row - cu_num_logits[req] <= dead_cut[req], T.int32)
             s_dot = T.alloc_shared((_THREADS,), T.float32)
             s_norm = T.alloc_shared((_THREADS,), T.float32)
-            if val > low_threshold and live != 0:
+            if val > threshold and live != 0:
                 acc_dot = T.alloc_var(T.float32, init=0.0)
                 acc_norm = T.alloc_var(T.float32, init=0.0)
                 iters = T.ceildiv(hidden_size, _THREADS)
@@ -875,16 +875,15 @@ def sink_secondary_flags_kernel(dead_rows: bool, hidden_dtype: str):
                     denom = T.sqrt(s_norm[0] + T.float32(1e-12))
                     cos = s_dot[0] / denom
                     cos_out[row] = cos
-                    if cos >= bos_cos_threshold:
-                        flags[row] = T.int8(1)
+                    flags[row] = T.cast(cos >= bos_cos_threshold, T.int8)
             else:
                 if tx == 0:
                     cos_out[row] = T.float32(0.0)
 
-    return sink_secondary_flags
+    return sink_similarity_flags
 
 
-def sink_secondary_flags(
+def sink_similarity_flags(
     hidden: torch.Tensor,
     bos_unit: torch.Tensor,
     values: torch.Tensor,
@@ -892,13 +891,13 @@ def sink_secondary_flags(
     num_reqs: int,
     dead_cut: torch.Tensor | None,
     flags: torch.Tensor,
-    low_threshold: float,
+    threshold: float,
     bos_cos_threshold: float,
     *,
     out_cos: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Run the secondary BOS-cosine sink gate in place on ``flags`` and return
-    per-row cosine similarities (0.0 for rows at or below ``low_threshold``)."""
+    """Keep the flags of the rows that are like the BOS, clear the others', and return
+    each row's similarity (0.0 for rows at or below ``threshold``)."""
     num_logits = int(values.shape[0])
     cos_out = (
         out_cos
@@ -906,7 +905,7 @@ def sink_secondary_flags(
         else torch.empty(num_logits, dtype=torch.float32, device=hidden.device)
     )
     if num_logits:
-        _kernel(sink_secondary_flags_kernel, dead_cut is not None, _DTYPES[hidden.dtype])(
+        _kernel(sink_similarity_flags_kernel, dead_cut is not None, _DTYPES[hidden.dtype])(
             hidden,
             bos_unit,
             values,
@@ -914,7 +913,7 @@ def sink_secondary_flags(
             cu_num_logits if dead_cut is None else dead_cut,
             flags,
             cos_out,
-            float(low_threshold),
+            float(threshold),
             float(bos_cos_threshold),
             num_reqs,
         )
@@ -6122,7 +6121,7 @@ def sink_calls(
     calls = (
         [_call(sink_flags_kernel, dead_rows) for dead_rows in (False, True)]
         + [
-            _call(sink_secondary_flags_kernel, dead_rows, dtype_name)
+            _call(sink_similarity_flags_kernel, dead_rows, dtype_name)
             for dead_rows in (False, True)
             for dtype_name in secondary_dtype_names
         ]

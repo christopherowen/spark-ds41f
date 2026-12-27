@@ -3564,7 +3564,7 @@ class SparkModelRunnerMixin:
         get_bos = getattr(self.model, "get_sink_bos_hidden", None)
         bos_hidden = (
             get_bos()
-            if self.sink.config.has_secondary_gate and callable(get_bos)
+            if self.sink.config.compares_with_bos and callable(get_bos)
             else None
         )
         flags = self.sink.flags(
@@ -4152,7 +4152,9 @@ class SparkModelRunnerMixin:
                     hidden_states, input_batch.logits_indices
                 )
             sink_flags = (
-                self._sink_flags(input_batch) if self.sink is not None else None
+                self._sink_flags(input_batch, sample_hidden_states)
+                if self.sink is not None
+                else None
             )
             num_reqs = input_batch.num_reqs
             dev = sample_hidden_states.device
@@ -4194,7 +4196,7 @@ class SparkModelRunnerMixin:
                     and any_min_tokens(input_batch.idx_mapping_np)
                 )
                 if (
-                    not self.sink.config.has_secondary_gate
+                    not self.sink.config.compares_with_bos
                     and not has_min_tokens
                     and hasattr(head, "tilelang_vocab_greedy")
                     and hasattr(head, "packed_bf16_exponent_base")

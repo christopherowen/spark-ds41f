@@ -1144,7 +1144,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             self._sink_redo_rows = torch.zeros(
                 vllm_config.scheduler_config.max_num_batched_tokens, dtype=torch.bool
             )
-            if sink_config.has_secondary_gate:
+            if sink_config.compares_with_bos:
                 self._sink_bos_hidden = torch.zeros(
                     config.hidden_size,
                     dtype=torch.float32,

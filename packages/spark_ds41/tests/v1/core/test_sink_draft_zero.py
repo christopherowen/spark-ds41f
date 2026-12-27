@@ -1499,14 +1499,13 @@ def test_sinks_are_rejected_on_every_model_with_a_calibrated_channel():
     assert SINK_CONFIGS == {
         "DeepseekV41ForCausalLM": SinkConfig(
             column=2455,
-            threshold=70000.0,
+            threshold=5000.0,
             max_retries=3,
-            low_threshold=40000.0,
             bos_cos_threshold=0.7,
         )
     }
     config = SINK_CONFIGS["DeepseekV41ForCausalLM"]
-    assert config.num_alternates == 3 and config.has_secondary_gate
+    assert config.num_alternates == 3 and config.compares_with_bos
 
 
 @pytest.mark.parametrize("rejection", [False, True])
