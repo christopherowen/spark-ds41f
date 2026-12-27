@@ -1,0 +1,85 @@
+{
+ "unit": "output tok/s, streams of 400 tokens",
+ "boot_spread_limit_percent": 1.5,
+ "trial-1": {
+  "8": {
+   "A": [
+    365.5,
+    365.0
+   ],
+   "B": [
+    379.4,
+    375.5
+   ],
+   "gain_percent": 3.34,
+   "boot_spread_percent": 1.03
+  },
+  "16": {
+   "A": [
+    491.2,
+    496.6
+   ],
+   "B": [
+    508.2,
+    507.2
+   ],
+   "gain_percent": 2.79,
+   "boot_spread_percent": 1.09
+  },
+  "32": {
+   "A": [
+    621.9,
+    622.0
+   ],
+   "B": [
+    644.1,
+    656.9
+   ],
+   "gain_percent": 4.59,
+   "boot_spread_percent": 1.97
+  },
+  "verdict": "unresolved: the B boots differ by 2.0% at 32 streams, the limit was 1.5%"
+ },
+ "trial-3": {
+  "8": {
+   "A": [
+    368.7,
+    367.0
+   ],
+   "B": [
+    379.9,
+    379.5
+   ],
+   "gain_percent": 3.22,
+   "boot_spread_percent": 0.46
+  },
+  "16": {
+   "A": [
+    491.6,
+    491.3
+   ],
+   "B": [
+    509.5,
+    507.7
+   ],
+   "gain_percent": 3.49,
+   "boot_spread_percent": 0.35
+  },
+  "32": {
+   "A": [
+    625.2,
+    630.5
+   ],
+   "B": [
+    651.3,
+    653.1
+   ],
+   "gain_percent": 3.88,
+   "boot_spread_percent": 0.84
+  },
+  "verdict": "pass"
+ },
+ "trial-2": {
+  "verdict": "void: disturbed and cut short"
+ }
+}
