@@ -4,6 +4,7 @@
 find    the routes of the BOS row, of rows that collapse and of ordinary text, per layer (nothing blocked)
 pick    the candidates: experts the BOS row uses that collapsed rows use too and ordinary rows hardly ever do
 arms    the failing prompts of 2026-12-27-bos-distance under each block list in --lists
+fresh   prompts the list was not chosen on
 same    next-token distributions over ordinary text with the block against without
 """
 import argparse, collections, concurrent.futures as cf, json, math, os, sys, time, urllib.request
@@ -124,7 +125,7 @@ def pick(args, out):
 
 
 def arms(args, out):
-    prompts = greetings() + failing(args.points)
+    prompts = greetings() + failing(args.points)[:: args.every]
     lists = json.load(open(args.lists))
     for name in args.only.split(",") if args.only else lists:
         command(block=lists[name])
@@ -137,33 +138,70 @@ def arms(args, out):
         print(f"{name}: {n} flat of {len(prompts)}", flush=True)
 
 
-def same(args, out):
+FRESH = [" apple", " river", " if", " of", " to", " is", " not", " yes", " x", " =", " (", "\n", ".", ",", " -", "的", "是", "。", " и", " の",
+         " foo bar", " 1 2", "ab", " um"]
+
+
+def fresh(args, out):
+    """Prompts the list was not chosen on: other fillers, five other requests, random lengths to 3,000 tokens."""
+    import random
+    rng, prompts = random.Random(args.seed), []
+    ref = [SYSTEM] + enc("Reference.")
+    tails = [[USER] + enc(q) + [ASSISTANT, THINK_END] + enc(a) for q, a in (
+        ('Output {"ok":true}', '{"ok":'), ('Return exactly {"status":"done"}.', '{"status":'), ('Output {"a":1,"b":2}', '{"a":1,"b":'),
+        ("good morning", "Good morning! How can"), ("Repeat: red, green, blue", "red, green,"), ("你好", "你好！很高兴"))]
+    for w in FRESH:
+        ids = enc(w * 6000)
+        for i in range(args.every):
+            t = tails[(i + len(w)) % len(tails)]
+            d = int(20 * (3000 / 20) ** rng.random())
+            prompts.append((f"{w!r}/{i}/{d}", [BOS] + ref + ids[: max(0, d - len(ref) - len(t))] + t))
     lists = json.load(open(args.lists))
-    parts = []
-    for path in args.texts:
-        ids = enc(open(path).read()[:60000])
-        parts += [(f"{os.path.basename(path)}:{n}", [BOS] + ids[: n]) for n in range(40, min(len(ids), 4000), args.step)]
-    got = {}
     for name in args.only.split(","):
         command(block=lists[name])
+        prior, n = top([BOS], name), collections.Counter()
         with cf.ThreadPoolExecutor(args.streams) as ex:
-            got[name] = list(ex.map(lambda p: dict(top(p[1], name)), parts))
-    a, b = args.only.split(",")
-    for (p, _), x, y in zip(parts, got[a], got[b]):
-        kl = sum(math.exp(v) * (v - y.get(k, min(y.values()))) for k, v in x.items())
-        out({"kind": "same", "a": a, "b": b, "at": p, "kl": kl, "same_top": max(x, key=x.get) == max(y, key=y.get), "equal": x == y})
+            for (p, ids), d in zip(prompts, ex.map(lambda p: top(p[1], name), prompts)):
+                f = flat(d, prior)
+                n[f, len(ids) > 129] += 1
+                out({"kind": "fresh", "arm": name, "prompt": p, "tokens": len(ids), "flat": f, "p1": round(math.exp(d[0][1]), 4), "top": d[:3]})
+        print(f"{name}: {n[True, False]} flat of {n[True, False] + n[False, False]} up to 129 tokens, {n[True, True]} of {n[True, True] + n[False, True]} past", flush=True)
+
+
+def same(args, out):
+    """Ordinary text cut every --step tokens: each list in --only against the first, text by text so saved prefixes help."""
+    lists = json.load(open(args.lists))
+    texts = [(os.path.basename(p), enc(open(p).read()[:60000])) for p in args.texts]
+    names, got = args.only.split(","), {}
+    for name in names:
+        command(block=lists[name.rstrip("+")])  # "none+" is a second run of "none"
+        for doc, ids in texts:
+            at = list(range(args.first, min(len(ids) - 1, args.last), args.step))
+            with cf.ThreadPoolExecutor(args.streams) as ex:
+                for n, d in zip(at, ex.map(lambda n: dict(top([BOS] + ids[:n], name)), at)):
+                    got[name, doc, n] = (d, d.get(f"token_id:{ids[n]}"))
+                    if name == names[0]:
+                        continue
+                    x, y = got[names[0], doc, n], got[name, doc, n]
+                    kl = sum(math.exp(v) * (v - y[0].get(k, min(y[0].values()))) for k, v in x[0].items())
+                    out({"kind": "same", "a": names[0], "b": name, "doc": doc, "at": n, "kl": round(kl, 6), "equal": x[0] == y[0],
+                         "same_top": max(x[0], key=x[0].get) == max(y[0], key=y[0].get), "next_a": x[1], "next_b": y[1]})
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("mode", choices=("find", "pick", "arms", "same"))
+    ap.add_argument("mode", choices=("find", "pick", "arms", "fresh", "same"))
     ap.add_argument("out")
     ap.add_argument("--points", nargs="*", default=[])
     ap.add_argument("--texts", nargs="*", default=[])
     ap.add_argument("--lists")
     ap.add_argument("--only", default="")
     ap.add_argument("--streams", type=int, default=3)
+    ap.add_argument("--every", type=int, default=1, help="arms: every n-th failing prompt; fresh: prompts a filler")
     ap.add_argument("--step", type=int, default=100)
+    ap.add_argument("--seed", type=int, default=1)
+    ap.add_argument("--first", type=int, default=40)
+    ap.add_argument("--last", type=int, default=4000)
     args = ap.parse_args()
     t = time.time()
     with open(args.out, "a") as f:
