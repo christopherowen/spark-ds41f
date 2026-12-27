@@ -1,0 +1,11 @@
+{
+  "notes": "Dev-mode overlay extending tp1-4k.json.",
+  "extends": {
+    "config": "experiments/2026-12-26-tp1-tp2-prefill-batch/tp1-4k.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}
