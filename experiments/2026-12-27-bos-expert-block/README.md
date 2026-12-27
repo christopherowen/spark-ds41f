@@ -164,6 +164,16 @@ On a Spark, in the candidate-91 image with this branch's files, and again after 
 3. Build, then on **three and four Sparks**, which have not run this: `speed.py` and `replies.py` on two fresh boots (0 words
    from a collapsed row, 0 replies still sunk), the usual suites, and repeated greedy prompts for identical output. The redo
    mark is worked out on each rank from its own copy of the detector's flags, so the ranks have to agree.
+   The prompt files are on `exp/2026-12-27-bos-distance`, in `experiments/2026-12-27-bos-distance/runs/`. On the head node, from
+   this folder:
+
+   ```bash
+   python3 speed.py OUT.jsonl --arm LABEL
+   python3 replies.py REPLIES.jsonl --arm LABEL --points R/edge.jsonl R/dense-129-420-3.jsonl R/words-0.jsonl \
+     R/words-data.jsonl R/words-red.jsonl R/words-the.jsonl R/far-the.jsonl
+   python3 right.py REPLIES.jsonl BASELINE_LABEL
+   ```
+
 4. On promotion: drop the old keys from `config/cluster.json`, `scripts/recipe.py` (`_validate_sink`) and
    `tests/test_recipe.py`, and change what `docs/benchmarks.md` and `docs/current-state.md` say of the held token.
 
