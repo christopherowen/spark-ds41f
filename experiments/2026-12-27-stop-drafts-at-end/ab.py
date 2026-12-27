@@ -1,4 +1,5 @@
-"""The arms inside one boot: 0 as it was, 1 drafts cut at the end token, 2 also the step after the end.
+"""The arms inside one boot: 0 as it was, 1 drafts cut at the end token, 2 also the whole step after the
+end, 3 that step but for the end token's own row, whose experts the next turn's prompt reads again.
 
 usage: ab.py URL OUT.json [ROUNDS]         (on the serving node)
        ab.py URL OUT.json 0 ARM ARM ...

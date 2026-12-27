@@ -1940,7 +1940,7 @@ def combine_sampled_and_draft_tokens_kernel(
                 for j in T.unroll(block):
                     if j < num_drafts and j >= cut:
                         is_padding[query_end - num_drafts + j] = T.uint8(1)
-            if num_new > 0:
+            if num_new > 0 and cut_stops != 3:
                 if ended != 0 and seq - num_logits >= prefill:
                     is_padding[query_end - num_logits] = T.uint8(1)
             dead_cut[b] = cut

@@ -43,7 +43,7 @@ for name in names + ["one stream"]:
     here = [(b, n, r) for b, n, r in runs if (r["name"] == name if name != "one stream" else not r["name"].startswith("c4"))]
     zero = [r for _, _, r in here if r["arm"] == 0]
     print(f"\n{name}: {len(zero)} runs an arm; arm 0 ends after {st.mean(end(r) for r in zero):.3f} s, reads {st.mean(r['disk_gb'] for r in zero):.2f} GB")
-    for arm in (1, 2):
+    for arm in (1, 2, 3):
         pairs = [(r, base[b, n, r["name"], r["key"]]) for b, n, r in here if r["arm"] == arm and (b, n, r["name"], r["key"]) in base]
         if not pairs:
             continue
