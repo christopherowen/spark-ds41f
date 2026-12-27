@@ -2037,6 +2037,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         from spark_ds41.tilelang.cache_writer import RECORD_BYTES, write_swa_records
         from spark_ds41.tilelang.front import sp_attention_front
         from spark_ds41.tilelang.linear import empty_mxfp8
+        from spark_ds41.tilelang.wo import defers_half_b
 
         local_rows = sp_rows.local_rows
         real = sp_rows.real_rows
@@ -2130,6 +2131,12 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             self.compressor._prefetched_sp_gathered = None
         del hidden_states
         output = self._alloc_mqa_output(q)
+        head_rows = 0
+        if isinstance(output, tuple) and defers_half_b():
+            head_rows = kernels.attention_head_rows(local_rows, sp_rows.world_size)
+            if head_rows >= real:
+                head_rows = 0
+        attend_tail: list = []
         self.forward_mqa(
             q,
             None,
@@ -2137,9 +2144,30 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             output,
             index_query=index_query,
             sp_full_heads_rows=sp_rows,
+            sp_full_head_rows=head_rows,
+            sp_full_tail=attend_tail,
         )
         del q, index_query
         then = lambda: l2_prefetch.issue(self._l2pf_ffn, num_tokens)
+        if attend_tail:
+            logger.info_once(
+                "Prompt attention in two parts: the second overlaps the expert input gather"
+            )
+            main_stream = torch.cuda.current_stream(device)
+
+            def then_join() -> None:
+                then()
+                if side is not None:
+                    # As below: before the MoE output reuses the exchange arena.
+                    main_stream.wait_stream(side)
+
+            return self._wo_projection_weights.project_sp_full_heads(
+                output,
+                sp_rows,
+                then=then_join,
+                attend_tail=attend_tail.pop(),
+                head_rows=head_rows,
+            )
         output = self._wo_projection_weights.project_sp_full_heads(
             output, sp_rows, then=then
         )
@@ -2841,8 +2869,13 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         deferred_q=None,
         finish_front=None,
         sp_full_heads_rows=None,
+        sp_full_head_rows: int = 0,
+        sp_full_tail: list | None = None,
         defer_wo_prefetch: bool = False,
     ):
+        """``sp_full_head_rows`` > 0 attends only that many leading local rows of a
+        full-head prompt step and puts the call for the rest into ``sp_full_tail``. The
+        rest reads this layer's shared metadata, so it must run before the next layer."""
         pending_aux = self.__dict__.pop("_pending_decode_aux", None)
         if (
             getattr(self, "n_local_heads", 1) == 0
@@ -3325,6 +3358,31 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             if sp_full
             else positions
         )
+        if (
+            sp_full
+            and mode == "extend"
+            and sp_full_tail is not None
+            and 0 < sp_full_head_rows < local_real
+            and local_real > self._decode_capacity
+            and not scratch
+        ):
+
+            def attend_rows(lo: int, hi: int) -> None:
+                self._attend(
+                    mode,
+                    q[lo:hi],
+                    self._slice_mqa_output(output, lo, hi),
+                    scratch=None,
+                    positions=pos_slice[lo:hi],
+                    swa_indices=swa_indices[lo:hi],
+                    swa_lengths=swa_lengths[lo:hi],
+                    **attend_kw,
+                    **{name: value[lo:hi] for name, value in kwargs.items()},
+                )
+
+            attend_rows(0, sp_full_head_rows)
+            sp_full_tail.append(lambda: attend_rows(sp_full_head_rows, local_real))
+            return output
         self._attend(
             mode,
             q,

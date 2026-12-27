@@ -163,6 +163,7 @@
     "packages/spark_ds41/tests/kernels/attention/test_deepseek_v41_candidate_blocks.py": "TileLang candidate block selection and sparse KV recall block-id extraction",
     "packages/spark_ds41/tests/kernels/attention/test_deepseek_v41_ced_replay.py": "CED replays the prompt's last 128 rows wherever its chunks end: a decoder stack on the TileLang kernels under several chunkings, bit for bit against one chunk",
     "packages/spark_ds41/tests/kernels/attention/test_deepseek_v41_tilelang.py": "TileLang indexer and sparse MLA against torch references, selected records only, NaN",
+    "packages/spark_ds41/tests/kernels/attention/test_prompt_attention_split.py": "prompt attention, WO-A and WO-B in two halves give the bits of one piece",
     "packages/spark_ds41/tests/kernels/moe/test_deepseek_v41_expert_slots.py": "TP2 io_uring expert slot cache, pack format, and disk-backed MoE lookup (changed by 0822)",
     "packages/spark_ds41/tests/kernels/moe/test_deepseek_v41_tilelang_moe.py": "TileLang MoE experts against an FP32 reference, batch invariance, shared-expert fold, NaN",
     "packages/spark_ds41/tests/kernels/moe/test_deepseek_v41_tilelang_router.py": "TileLang router and fused gate-router against DeepSeek's gate; padding and CED masks",
