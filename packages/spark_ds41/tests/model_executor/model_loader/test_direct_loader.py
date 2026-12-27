@@ -21,6 +21,7 @@ test_direct_loader_cuda.py, which needs a GPU.
 import ctypes
 import json
 import os
+from types import SimpleNamespace
 import typing
 
 import numpy as np
@@ -473,8 +474,6 @@ def _no_session(*args, **kwargs):
 
 
 def test_devices_without_host_page_tables_are_refused(monkeypatch):
-    from types import SimpleNamespace
-
     monkeypatch.setattr(direct_loader, "DirectWeightSession", _no_session)
     monkeypatch.setattr(
         direct_loader, "capabilities", lambda device: {"host_page_tables": 0}
