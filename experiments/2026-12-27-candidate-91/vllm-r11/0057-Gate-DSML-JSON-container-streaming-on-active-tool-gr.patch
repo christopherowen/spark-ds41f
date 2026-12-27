@@ -1,0 +1,555 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 25 Dec 2026 20:25:00 +0000
+Subject: [PATCH] Gate DSML JSON container streaming on active tool grammar
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (after 0001-0056).
+Rationale: Under default --tool-strict-level auto without strict tools, tool
+arguments run without xgrammar structural tags. Optimistic progressive streaming
+of string="false" JSON object/array values commits container prefixes before
+parameter close, turning a minor model JSON syntax slip into a mid-stream
+GenerationError that coding agents drop from history (#1501). Stream
+string="false" JSON containers while open only when a structural-tag grammar
+constrains tool-call arguments (--tool-strict-level function/parameter,
+per-tool strict: true, forced tool_choice, or parallel_tool_calls=false), and
+buffer string="false" containers until parameter close when unconstrained
+while keeping live streaming for string="true" parameters, reasoning, and
+content.
+Quality impact: Zero change to token generation; unconstrained malformed JSON
+containers return the raw string fallback cleanly instead of aborting the
+stream.
+Tests: pytest tests/parser/engine/test_deepseek_v41_json_values.py
+tests/parser/engine/test_deepseek_v41.py tests/parser/test_deepseek_v41_structural_closers.py
+Upstream status: local DeepSeek-V4.1 DSML parser integration patch.
+---
+ .../engine/test_deepseek_v41_json_values.py   | 131 ++++++++++++--
+ vllm/parser/deepseek_v41.py                   | 171 +++++++++++++++---
+ 2 files changed, 264 insertions(+), 38 deletions(-)
+
+diff --git a/tests/parser/engine/test_deepseek_v41_json_values.py b/tests/parser/engine/test_deepseek_v41_json_values.py
+index bbbe58764..72fad393c 100644
+--- a/tests/parser/engine/test_deepseek_v41_json_values.py
++++ b/tests/parser/engine/test_deepseek_v41_json_values.py
+@@ -32,11 +32,12 @@ def tokenizer_for(text, atom_token):
+     return MockTokenizer(vocab, tokens), tokens
+ 
+ 
+-def parser_for(tokenizer):
++def parser_for(tokenizer, *, tool_strict_level: str | None = "function"):
+     cls = ParserManager.get_parser(
+         tool_parser_name="deepseek_v41",
+         reasoning_parser_name="deepseek_v41",
+         enable_auto_tools=True,
++        tool_strict_level=tool_strict_level,
+     )
+     return cls(tokenizer, chat_template_kwargs={"thinking": False})
+ 
+@@ -53,22 +54,22 @@ def call_text(params):
+     )
+ 
+ 
+-def tool(properties):
+-    return [
+-        {
+-            "type": "function",
+-            "function": {
+-                "name": "write_doc",
+-                "parameters": {"type": "object", "properties": properties},
+-            },
+-        }
+-    ]
++def tool(properties, *, strict: bool | None = None):
++    fn = {
++        "name": "write_doc",
++        "parameters": {"type": "object", "properties": properties},
++    }
++    if strict is not None:
++        fn["strict"] = strict
++    return [{"type": "function", "function": fn}]
+ 
+ 
+-def streamed_pieces(text, tools, chunk_size, atom_token):
++def streamed_pieces(
++    text, tools, chunk_size, atom_token, *, tool_strict_level: str | None = "function"
++):
+     tokenizer, tokens = tokenizer_for(text, atom_token)
+     results = replay_streaming(
+-        parser_for(tokenizer),
++        parser_for(tokenizer, tool_strict_level=tool_strict_level),
+         tokens,
+         chunk_size=chunk_size,
+         finished_on_last=True,
+@@ -336,3 +337,107 @@ def test_streamed_container_never_closes_to_other_arguments(raw, chunk, atom_tok
+         return  # the call fails rather than delivering wrong arguments
+     # Without a failure, the client must hold what complete parsing gives.
+     assert json.loads("".join(pieces)) == {"payload": raw}
++
++
++
++# Issue #1501: unconstrained --tool-strict-level auto buffers string="false"
++# containers so model JSON typos return the raw string fallback instead of
++# raising mid-stream GenerationError, while strict/constrained requests still
++# stream containers live.
++
++
++@pytest.mark.parametrize("atom_token", [False, True])
++def test_strict_tool_streams_under_default_auto_strict_level(atom_token):
++    text = call_text([("doc", "false", json.dumps(NESTED["doc"], ensure_ascii=False))])
++    pieces = streamed_pieces(
++        text,
++        tool({"doc": {"type": "object"}}, strict=True),
++        3,
++        atom_token,
++        tool_strict_level=None,
++    )
++    assert json.loads("".join(pieces)) == NESTED
++    assert len(pieces) >= len(json.dumps(NESTED["doc"])) // 60
++
++
++@pytest.mark.parametrize("atom_token", [False, True])
++def test_unconstrained_auto_buffers_containers_and_keeps_string_streaming(atom_token):
++    long_path = "src/components/" + "nested/" * 20 + "editor.ts"
++    text = call_text(
++        [
++            ("path", "true", long_path),
++            ("doc", "false", json.dumps(NESTED["doc"], indent=2)),
++            ("note", "true", "updated " * 12),
++        ]
++    )
++    props = {
++        "path": {"type": "string"},
++        "doc": {"type": "object"},
++        "note": {"type": "string"},
++    }
++    pieces = streamed_pieces(text, tool(props), 3, atom_token, tool_strict_level=None)
++    assert json.loads("".join(pieces)) == {
++        "path": long_path,
++        **NESTED,
++        "note": "updated " * 12,
++    }
++    # string="true" parameters still stream in many chunks, while the buffered
++    # container arrives once its closing parameter tag completes.
++    assert len(pieces) > 20
++    doc_chunks = [p for p in pieces if "Harbour notes" in p]
++    assert len(doc_chunks) == 1
++
++
++@pytest.mark.parametrize("atom_token", [False, True])
++@pytest.mark.parametrize("chunk_size", [1, 7, 32])
++def test_unconstrained_malformed_edits_array_returns_raw_string_without_error(
++    chunk_size, atom_token
++):
++    from vllm.entrypoints.openai.chat_completion.protocol import ChatCompletionRequest
++    from vllm.exceptions import GenerationError
++
++    malformed_edits = (
++        '[{"op":"replace","start":10,"end":12,"lines":['
++        '"\\t`Recent conversation (last ${RECENT_TURNS} turns at most):`, '
++        '"\\t\\"\\",","\\treturn lines;"]}]'
++    )
++    text = call_text(
++        [
++            ("path", "true", "src/context.ts"),
++            ("edits", "false", malformed_edits),
++        ]
++    )
++    props = {
++        "path": {"type": "string"},
++        "edits": {"type": "array", "items": {"type": "object"}},
++    }
++    tools = tool(props)
++
++    pieces = streamed_pieces(
++        text, tools, chunk_size, atom_token, tool_strict_level=None
++    )
++    streamed_args = json.loads("".join(pieces))
++    assert streamed_args == {"path": "src/context.ts", "edits": malformed_edits}
++
++    tokenizer, tokens = tokenizer_for(text, atom_token)
++    non_stream_parser = parser_for(tokenizer, tool_strict_level=None)
++    req = ChatCompletionRequest(
++        model="test-model",
++        messages=[{"role": "user", "content": "edit"}],
++        tools=tools,
++    )
++    _, _, tool_calls = non_stream_parser.parse(
++        "".join(piece for _, piece in tokens),
++        req,
++        enable_auto_tools=True,
++        model_output_token_ids=[tid for tid, _ in tokens],
++    )
++    assert tool_calls is not None and len(tool_calls) == 1
++    assert json.loads(tool_calls[0].arguments) == streamed_args
++
++    # Under active grammar enforcement, a corrupted tail after streamed JSON
++    # still trips the consistency guard instead of silently changing shape.
++    with pytest.raises(GenerationError):
++        streamed_pieces(
++            text, tools, chunk_size, atom_token, tool_strict_level="function"
++        )
+diff --git a/vllm/parser/deepseek_v41.py b/vllm/parser/deepseek_v41.py
+index 1f2f13413..22fec9988 100644
+--- a/vllm/parser/deepseek_v41.py
++++ b/vllm/parser/deepseek_v41.py
+@@ -66,6 +66,7 @@ from vllm.parser.engine.streaming_parser_engine import _TokenOriginEvent
+ from vllm.parser.engine.token_id_scanner import DROP_TERMINAL
+ from vllm.parser.metrics import record_tool_parser_invocation
+ from vllm.tokenizers.deepseek_v41_encoding import with_thinking_mode
++from vllm.tool_parsers.tool_strict_level import ToolStrictLevel
+ from vllm.tool_parsers.utils import (
+     _TYPE_ALIASES,
+     _extract_tool_info,
+@@ -588,6 +589,18 @@ _JSON_RECONVERT_CHARS = 32
+ _MISSING = object()
+ 
+ 
++def _tool_has_strict_schema(tool) -> bool:
++    if isinstance(tool, dict):
++        if tool.get("strict") is True:
++            return True
++        fn = tool.get("function")
++        return isinstance(fn, dict) and fn.get("strict") is True
++    if getattr(tool, "strict", None) is True:
++        return True
++    fn = getattr(tool, "function", None)
++    return getattr(fn, "strict", None) is True
++
++
+ def _opens_json_container(value: str) -> bool:
+     return value.lstrip(" \t\r\n")[:1] in _JSON_CONTAINER_START
+ 
+@@ -666,9 +679,9 @@ def _has_duplicate_member(value: str) -> bool:
+     return False
+ 
+ 
+-def _partial_json_container(value: str):
++def _partial_json_container(value: str, *, stream_json_values: bool = False):
+     """An open JSON object or array value parsed as far as it is written, or _MISSING."""
+-    if not _opens_json_container(value):
++    if not stream_json_values or not _opens_json_container(value):
+         return _MISSING
+     lt = value.rfind("<")
+     if lt >= 0 and ">" not in value[lt:] and len(value) - lt < _TAG_TAIL:
+@@ -759,11 +772,11 @@ def _first_member_wins(pairs):
+     return out
+ 
+ 
+-def _loads_value(value: str):
++def _loads_value(value: str, *, stream_json_values: bool = False):
+     """json.loads for a string="false" value. While object and array values
+     stream, a duplicate member keeps its first value: a later duplicate would
+     replace text the client has already received."""
+-    if _opens_json_container(value):
++    if stream_json_values and _opens_json_container(value):
+         return json.loads(value, object_pairs_hook=_first_member_wins)
+     return json.loads(value)
+ 
+@@ -787,18 +800,28 @@ def _json_value_extender(raw_args: str) -> ArgValueExtender:
+     return extend
+ 
+ 
+-def _store(params: dict, name: str, is_str: str | None, value: str, partial: bool):
++def _store(
++    params: dict,
++    name: str,
++    is_str: str | None,
++    value: str,
++    partial: bool,
++    *,
++    stream_json_values: bool = False,
++):
+     if is_str == "true":
+         params[name] = value
+         return
+     try:
+-        params[name] = _loads_value(value)
++        params[name] = _loads_value(value, stream_json_values=stream_json_values)
+     except (json.JSONDecodeError, ValueError):
+         if not partial:
+             params[name] = value
+ 
+ 
+-def _structural_dsml_arg_converter(raw_args: str, partial: bool) -> str:
++def _structural_dsml_arg_converter(
++    raw_args: str, partial: bool, *, stream_json_values: bool = False
++) -> str:
+     """Stock's text-path converter, with the structural rule for closers."""
+     params: dict[str, object] = {}
+     pos = 0
+@@ -815,13 +838,26 @@ def _structural_dsml_arg_converter(raw_args: str, partial: bool) -> str:
+                     params[name] = value
+                 else:
+                     try:
+-                        params[name] = _loads_value(value)
++                        params[name] = _loads_value(
++                            value, stream_json_values=stream_json_values
++                        )
+                     except (json.JSONDecodeError, ValueError):
+-                        if (open_json := _partial_json_container(value)) is not _MISSING:
++                        if (
++                            open_json := _partial_json_container(
++                                value, stream_json_values=stream_json_values
++                            )
++                        ) is not _MISSING:
+                             params[name] = open_json
+             break
+         vend, pos = found
+-        _store(params, name, is_str, raw_args[m.end() : vend], partial=False)
++        _store(
++            params,
++            name,
++            is_str,
++            raw_args[m.end() : vend],
++            partial=False,
++            stream_json_values=stream_json_values,
++        )
+     return json.dumps(params, ensure_ascii=False)
+ 
+ 
+@@ -842,7 +878,9 @@ def _structural_scan(raw_args: str) -> tuple[set[str], int]:
+         last_end = pos
+ 
+ 
+-def _structural_open_value_extender(raw_args: str) -> ArgValueExtender | None:
++def _structural_open_value_extender(
++    raw_args: str, *, stream_json_values: bool = False
++) -> ArgValueExtender | None:
+     """Stock's text-path extender rule, decided with the structural rule."""
+     names, last_end = _structural_scan(raw_args)
+     head = _PARAM_HEAD_RE.search(raw_args, last_end)
+@@ -851,7 +889,7 @@ def _structural_open_value_extender(raw_args: str) -> ArgValueExtender | None:
+     if head.group(1) in names:
+         return None
+     if head.group(2) != "true":
+-        if _may_open_json_container(raw_args[head.end() :]):
++        if stream_json_values and _may_open_json_container(raw_args[head.end() :]):
+             return _json_value_extender(raw_args)
+         return None
+     if _open_value_end(raw_args, head.end()) < len(raw_args):
+@@ -906,6 +944,8 @@ def _args_from_boundaries(
+     raw_args: str,
+     partial: bool,
+     boundaries: Sequence[tuple[int, int, re.Match | None]],
++    *,
++    stream_json_values: bool = False,
+ ) -> str:
+     """Parse raw arguments from a boundary list (candidate-60's body)."""
+     params = {}
+@@ -922,21 +962,34 @@ def _args_from_boundaries(
+             params[name] = value
+         else:
+             try:
+-                params[name] = _loads_value(value)
++                params[name] = _loads_value(
++                    value, stream_json_values=stream_json_values
++                )
+             except (json.JSONDecodeError, ValueError):
+                 if complete:
+                     params[name] = value
+-                elif (open_json := _partial_json_container(value)) is not _MISSING:
++                elif (
++                    open_json := _partial_json_container(
++                        value, stream_json_values=stream_json_values
++                    )
++                ) is not _MISSING:
+                     params[name] = open_json
+     return json.dumps(params, ensure_ascii=False)
+ 
+ 
+ def _token_origin_args(
+-    raw_args: str, partial: bool, spans: Iterable[tuple[int, int]]
++    raw_args: str,
++    partial: bool,
++    spans: Iterable[tuple[int, int]],
++    *,
++    stream_json_values: bool = False,
+ ) -> str:
+     """Parse only parameter boundaries carrying a genuine DSML token atom."""
+     return _args_from_boundaries(
+-        raw_args, partial, _token_origin_boundaries(raw_args, spans)
++        raw_args,
++        partial,
++        _token_origin_boundaries(raw_args, spans),
++        stream_json_values=stream_json_values,
+     )
+ 
+ 
+@@ -973,6 +1026,7 @@ def _open_extender_for_boundaries(
+     boundaries: Sequence[tuple[int, int, re.Match | None]],
+     *,
+     allow_variants: bool = False,
++    stream_json_values: bool = False,
+ ):
+     """candidate-60's open-value test over a boundary list."""
+     if not boundaries or (head := boundaries[-1][2]) is None:
+@@ -981,7 +1035,7 @@ def _open_extender_for_boundaries(
+     if head.group(1) in names:
+         return None
+     if head.group(2) != "true":
+-        if _may_open_json_container(raw_args[head.end() :]):
++        if stream_json_values and _may_open_json_container(raw_args[head.end() :]):
+             return _json_value_extender(raw_args)
+         return None
+     if allow_variants:
+@@ -1776,13 +1830,17 @@ def deepseek_v41_config(thinking: bool = False) -> ParserEngineConfig:
+ 
+ class DeepSeekV41Parser(DeepSeekV4Parser):
+     parser_config = staticmethod(deepseek_v41_config)
++    tool_strict_level: ToolStrictLevel | str | None = None
+ 
+     def __init__(self, tokenizer, tools=None, **kwargs) -> None:
++        if "tool_strict_level" in kwargs:
++            self.tool_strict_level = kwargs.pop("tool_strict_level")
+         if (chat_kwargs := kwargs.get("chat_template_kwargs")) is not None:
+             kwargs["chat_template_kwargs"] = with_thinking_mode(chat_kwargs)
+         super().__init__(tokenizer, tools, **kwargs)
+         self._arg_value_extender = self._extend_open_value
+         self._v41_forced_tool_choice = False
++        self._v41_stream_json_values = False
+         self._v41_length_truncated = False
+         self._v41_silent_tool_stream_chars = 0
+         self._v41_held_json_state: (
+@@ -2024,6 +2082,46 @@ class DeepSeekV41Parser(DeepSeekV4Parser):
+         )
+         return self._track_silent_tool_stream(delta_text, delta, finished=False)
+ 
++    def _request_streams_json_containers(self, request) -> bool:
++        """Stream string="false" JSON objects and arrays while open only when
++        xgrammar constrains the request's tool-call arguments to valid JSON."""
++        if self.skip_tool_parsing or self._suppress_tool_calls or request is None:
++            return False
++        structured_outputs = getattr(request, "structured_outputs", None)
++        if getattr(structured_outputs, "structural_tag", None):
++            return True
++        tools = getattr(request, "tools", None) or self._tools
++        tool_choice = getattr(request, "tool_choice", None)
++        if not tools or tool_choice == "none":
++            return False
++        strict_level = self.tool_strict_level
++        if strict_level is None:
++            strict_level = ToolStrictLevel.AUTO
++        elif isinstance(strict_level, str):
++            strict_level = ToolStrictLevel.from_name(strict_level)
++        is_auto = tool_choice in (None, "auto")
++        user_so = (
++            request.extract_structured_outputs()
++            if hasattr(request, "extract_structured_outputs")
++            else None
++        )
++        if getattr(request, "parallel_tool_calls", None) is False and not (
++            is_auto and user_so is not None
++        ):
++            strict_level = max(strict_level, ToolStrictLevel.FUNCTION)
++        if (
++            is_auto
++            and strict_level == ToolStrictLevel.AUTO
++            and not any(_tool_has_strict_schema(t) for t in tools)
++        ):
++            return False
++        if is_auto and user_so is not None:
++            from vllm.parser.abstract_parser import _xgrammar_supports
++
++            if not _xgrammar_supports(user_so):
++                return False
++        return True
++
+     def _check_skip_tool_parsing(self, request) -> None:
+         super()._check_skip_tool_parsing(request)
+         tool_choice = getattr(request, "tool_choice", None)
+@@ -2034,6 +2132,7 @@ class DeepSeekV41Parser(DeepSeekV4Parser):
+             and tool_choice not in (None, "auto", "none")
+         )
+         self._v41_forced_tool_choice = forced
++        self._v41_stream_json_values = self._request_streams_json_containers(request)
+         if _STRUCTURAL_ACTIVE:
+             self._engine._v41_forced_tool_choice = forced
+ 
+@@ -2059,9 +2158,17 @@ class DeepSeekV41Parser(DeepSeekV4Parser):
+         )
+ 
+     def _convert_args(self, raw_args: str, partial: bool) -> str:
+-        if not self._token_origin:
+-            return super()._convert_args(raw_args, partial)
+         slot = self._arg_slot(raw_args)
++        stream_json = self._v41_stream_json_values
++        if not self._token_origin:
++            if not _STRUCTURAL_ACTIVE:
++                return super()._convert_args(raw_args, partial)
++            result = _structural_dsml_arg_converter(
++                raw_args, partial, stream_json_values=stream_json
++            )
++            return _unwrap_wrapper_args(
++                result, self._tools, slot.name if slot is not None else None
++            )
+         spans = slot.arg_token_id_spans if slot is not None else ()
+         if _STRUCTURAL_ACTIVE:
+             boundaries = _structural_token_origin_boundaries(
+@@ -2077,9 +2184,13 @@ class DeepSeekV41Parser(DeepSeekV4Parser):
+                     f"at argument character {boundaries[-1][0]}. "
+                     "Discard the incomplete call and retry the request."
+                 )
+-            result = _args_from_boundaries(raw_args, partial, boundaries)
++            result = _args_from_boundaries(
++                raw_args, partial, boundaries, stream_json_values=stream_json
++            )
+         else:
+-            result = _token_origin_args(raw_args, partial, spans or ())
++            result = _token_origin_args(
++                raw_args, partial, spans or (), stream_json_values=stream_json
++            )
+         return _unwrap_wrapper_args(
+             result, self._tools, slot.name if slot is not None else None
+         )
+@@ -2087,7 +2198,7 @@ class DeepSeekV41Parser(DeepSeekV4Parser):
+     def _safe_arg_prefix(self, json_str: str, string_keys: set[str] | None = None):
+         """Also stream a trailing JSON object or array value while it is written."""
+         safe, streams = super()._safe_arg_prefix(json_str, string_keys)
+-        if streams:
++        if streams or not self._v41_stream_json_values:
+             return safe, streams
+         start = _trailing_value_start(json_str)
+         if start is None or json_str[start : start + 1] not in _JSON_CONTAINER_START:
+@@ -2215,16 +2326,24 @@ class DeepSeekV41Parser(DeepSeekV4Parser):
+         slot = self._arg_slot(raw_args)
+         spans = slot.arg_token_id_spans if slot is not None else ()
+         boundaries = _token_origin_boundaries(raw_args, spans or ())
+-        return _open_extender_for_boundaries(raw_args, boundaries)
++        return _open_extender_for_boundaries(
++            raw_args, boundaries, stream_json_values=self._v41_stream_json_values
++        )
+ 
+     def _structural_extend_open_value(self, raw_args: str):
++        stream_json = self._v41_stream_json_values
+         if not self._token_origin:
+-            return _structural_open_value_extender(raw_args)
++            return _structural_open_value_extender(
++                raw_args, stream_json_values=stream_json
++            )
+         slot = self._arg_slot(raw_args)
+         spans = slot.arg_token_id_spans if slot is not None else ()
+         boundaries = _structural_token_origin_boundaries(raw_args, spans or (), True)
+         return _open_extender_for_boundaries(
+-            raw_args, boundaries, allow_variants=True
++            raw_args,
++            boundaries,
++            allow_variants=True,
++            stream_json_values=stream_json,
+         )
+ 
+     def adjust_initial_state_from_prompt(self, prompt_token_ids: Sequence[int]) -> None:
+@@ -2258,6 +2377,7 @@ class DeepSeekV41ServingParser(DelegatingParser):
+             assert tool_adapter is not None
+             self._unified_parser = tool_adapter._parser_engine
+         self._unified_parser._stream_state = self._stream_state
++        self._unified_parser.tool_strict_level = self.tool_strict_level
+         self._skip_tools_override = self._tool_parser is None
+ 
+     @property
+@@ -2278,6 +2398,7 @@ class DeepSeekV41ServingParser(DelegatingParser):
+             or not enable_auto_tools
+         )
+         self._unified_parser._suppress_tool_calls = False
++        self._unified_parser.tool_strict_level = self.tool_strict_level
+ 
+     def _sync_reasoning(self):
+         if self._reasoning_adapter is not None:

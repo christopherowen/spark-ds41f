@@ -49,4 +49,21 @@ bin/spark --cluster-config experiments/2026-12-26-tp1-tp2-prefill-batch/tp2-dire
 
 ## Results
 
-*(Measurement runs in progress; every boot and unfavorable or favorable point will be recorded below.)*
+### 1. `tp1`: `4K` (`tp1-4k-dev`) vs `16K` (`tp1-16k-dev`, `5,120` slots) across two `--empty-kv-cache` boots (`dgx4`)
+
+Wide `sonar determinism` passed 6/6 (`0` token/logprob diffs) on both arms. Across two clean `--empty-kv-cache` boots:
+
+| Measure | `4K` (`b1` / `b2`, mean) | `16K` (`b1` / `b2`, mean) | Delta |
+| --- | ---: | ---: | ---: |
+| **`source` prefill `8,192`** (tok/s) | `581.5` / `579.0` (**`580.3`**) | `871.9` / `875.8` (**`873.9`**) | **`+50.6%` (`1.51x`)** |
+| **`source` prefill `32,768`** (tok/s) | `920.6` / `920.3` (**`920.5`**) | `1,555.4` / `1,561.6` (**`1,558.5`**) | **`+69.3%` (`1.69x`)** |
+| **`source` prefill `65,536`** (tok/s) | `977.0` / `974.5` (**`975.8`**) | `1,749.6` / `1,771.4` (**`1,760.5`**) | **`+80.4%` (`1.80x`)** |
+| **`source` prefill `131,072`** (tok/s) | `1,053.6` / `1,054.0` (**`1,053.8`**) | `1,965.2` / `2,020.9` (**`1,993.1`**) | **`+89.1%` (`1.89x`)** |
+| `prose-c1` / `c2` / `c4` (tok/s) | `19.0` / `36.0` / `71.6` | `18.1` / `33.9` / `68.0` | `-4.7%`..`-5.8%` (`-360` static slots) |
+| `code-c1` / `c2` / `c4` (tok/s) | `21.7` / `37.5` / `78.9` | `20.0` / `34.4` / `72.7` | `-7.8%`..`-8.3%` (`-360` static slots) |
+| Min `MemAvailable` (`source` suite / `bench --full`) | `7.56 GiB` | `5.97 GiB` (`bench --full`) / `7.54 GiB` | Safe (`>= 3.97 GiB` above `2 GiB` guard) |
+
+### 2. Outcome in `candidate-91`
+
+- **`tp1` superseded by dynamic slot lending (`experiments/2026-12-26-one-spark-seats/`, `prompt-memory-slots/`, `expert-read-options/`):** Rather than permanently carving `-360` resident slots (`-6.0 GiB`) for static prompt workspace, `candidate-91` lends `prefill_scratch_in_slots = true` and `prefill_memory_slots = 400` out of tail slots only during `>= 1,024`-token prompt steps and returns them four decode steps later, reaching `max_num_seqs = 8`, `max_num_batched_tokens = 32816` (`32K` chunks, **`2,855 tok/s`** `131K` `source` prefill) while keeping **`5,346`** GPU device slots (`prose-c1..c8 = 18.0..126.4 tok/s`, `code-c1..c8 = 22.0..147.7 tok/s`).
+- **Keep `tp2-direct` and `tp2-switched` at `16K` (`max_num_batched_tokens = 16432`, `long_prefill_token_threshold = 16384`, `SPARKNET_ROCE_DIRECT_MESH_MB = "320"`, `global_slots = 10,240`, `slot_memory = "device"`):** `tp2-*` at `16K` chunks (`8,192` SP rows/rank) holds `66.7%` of all `15,360` MoE experts in L2-cached GPU device memory (`5,916 tok/s` `131K` `source` prefill, `276.9` prose `c8`, `368.3` code `c8`); carving `-480` slots (`-4.0 GiB`/rank) plus `+384 MiB` `DirectMesh` for `32K` chunks is not adopted.
