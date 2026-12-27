@@ -84,4 +84,5 @@ def main():
     json.dump(dict(summary=summary, log=log), open(a.out, "w"))
 
 
-main()
+if __name__ == "__main__":
+    main()
