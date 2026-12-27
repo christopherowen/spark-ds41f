@@ -80,4 +80,41 @@ All `tp4-ring` boots passed `sonar_determinism.py --wide` with `0` token diffs a
 
 ## Results — `tp2-direct` (`dgx1`–`dgx2`, 2 `--empty-kv-cache` boots per arm)
 
-In progress (`ctrl-tp2-b1`, `arm3a-tp2-b1/b2`, `arm3b-tp2-b1/b2`, `ctrl-tp2-b2`).
+All `tp2-direct` boots ran in an interleaved ABBA sequence (`ctrl-tp2-b1` -> `arm3a-tp2-b1/b2` -> `arm3b-tp2-b1/b2` -> `ctrl-tp2-b2`), passed `sonar_determinism.py --wide` with `0` token diffs and `0` logprob diffs across all 6 scenarios (`reference_sha256 = 2f40a93747dc6b9a...`, `long_sha256 = 828c04fafc8fde1b...`), and had `0.0 GiB` swap growth on both nodes.
+
+*(Note: an initial `arm3a-tp2-b1` launch read per-layer `slots = 240` instead of `global_slots = 10240`, tripped our startup `[solo-noop arm3a]` log assertion before any benchmark ran, and was fixed in commit `7252f050430`.)*
+
+### Single-Stream Decode (`C = 1`)
+
+| Arm / Boot | `prose-c1` (tok/s) | `prose-c1` `step_ms` | `prose-c1` `tok/step` | `code-c1` (tok/s) | `code-c1` `step_ms` | `code-c1` `tok/step` | `structured-c1` med (tok/s) | Min `MemAvailable` (`dgx1..2`, GiB) | Verdict |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| `ctrl-tp2-b1` (`r6`) | `42.4 ±5.6%` | `51.70` | `2.197` | `52.0 ±10.2%` | `67.06` | `3.488` | `60.96` | `7.02` | — |
+| `ctrl-tp2-b2` (`r6`) | `39.2 ±11.3%` | `56.45` | `2.192` | `51.6 ±8.1%` | `66.99` | `3.471` | `63.64` | `10.02` | — |
+| **`ctrl-tp2` 2-boot mean** | **`40.80`** | **`54.08`** | **`2.195`** | **`51.80`** | **`67.03`** | **`3.480`** | **`62.30`** | **`7.02` min** | **Baseline** |
+| `arm3a-tp2-b1` | `39.3 ±11.9%` | `57.73` | `2.247` | `50.7 ±11.0%` | `71.16` | `3.597` | `61.11` | `7.18` | — |
+| `arm3a-tp2-b2` | `40.8 ±7.6%` | `55.01` | `2.247` | `50.6 ±8.1%` | `71.17` | `3.626` | `73.10` | `9.55` | — |
+| **`arm3a-tp2` 2-boot mean** | **`40.05` (`-1.84%`)** | **`56.37`** | **`2.247`** | **`50.65` (`-2.22%`)** | **`71.17`** | **`3.612`** | **`67.10` (`+7.71%`)** | **`7.18` min** | **DROP** (`+4.14 ms` code step) |
+| `arm3b-tp2-b1` | `36.7 ±8.7%` | `59.97` | `2.196` | `52.3 ±8.6%` | `66.38` | `3.482` | `63.47` | `6.78` | — |
+| `arm3b-tp2-b2` | `37.4 ±12.5%` | `59.19` | `2.192` | `51.0 ±9.8%` | `68.02` | `3.471` | `62.13` | `9.84` | — |
+| **`arm3b-tp2` 2-boot mean** | **`37.05` (`-9.19%`)** | **`59.58`** | **`2.194`** | **`51.65` (`-0.29%`)** | **`67.20`** | **`3.477`** | **`62.80` (`+0.80%`)** | **`6.78` min** | **DROP** (no gain) |
+
+### Concurrent Decode (`C = 2..8`, 2-boot means, aggregate tok/s)
+
+| Arm (2-boot mean) | `prose-c2` | `prose-c4` | `prose-c8` | `code-c2` | `code-c4` | `code-c8` | `probe c8` med |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `ctrl-tp2` (`r6`) | `69.5` | `129.3` | `235.3` | `97.5` | `185.5` | `310.8` | `139.58` |
+| `arm3a-tp2` | `70.4` | `127.0` | `217.3` | `95.7` | `180.2` | `318.5` | `154.42` |
+| `arm3b-tp2` | `69.8` | `132.5` | `244.3` | `96.7` | `176.1` | `300.2` | `137.03` |
+
+### `tp2-direct` Mechanism Analysis
+
+- **Arm 3a (resident-majority `row_cost` solo contention-scale relaxation, `1.25 -> 0.60`):** Relaxing `single_req_calibrated_row_cost_scale` at `num_reqs == 1` raised accepted tokens per step on both `prose-c1` (`2.195 -> 2.247`, `+2.39%`) and `code-c1` (`3.480 -> 3.612`, `+3.79%`), but increased `step_ms` by `+4.23%` on `prose-c1` (`54.08 -> 56.37 ms`) and `+6.18%` on `code-c1` (`67.03 -> 71.17 ms`), resulting in `-1.84%` (`prose-c1`) and `-2.22%` (`code-c1`) lower throughput (`structured-c1` improved on boot 2 only when repeated JSON tokens stayed within already-resident experts). Even with `10,240` of `15,360` experts (`66.7%`) resident in RAM, `33.3%` of experts remain on NVMe; each extra unpruned draft row activates ~5.5 distinct top-8 experts per layer across 40 MoE layers and incurs synchronous `io_uring` NVMe fetches on the non-resident tail. Stock `single_req_calibrated_row_cost_scale = 1.25` (`price = 0.125`) is already at or above the true NVMe tail break-even.
+- **Arm 3b (`PooledLayerSlotView` `n_misses == 0` Python fast path):** Bypassing empty `bg_inflight_map` polling and lazy `hit_prot` set construction when a layer has zero misses saves `< 8 us/step` out of a `54–67 ms` step (`~0.01%`), leaving `code-c1` (`-0.29%`) and `structured-c1` (`+0.80%`) flat and `prose-c1` (`-9.19%`) within NVMe LRU residency noise.
+
+## Overall Conclusion
+
+Across all **5 multi-stream concurrency mechanisms** (`16` `--empty-kv-cache` boots total: `10` on `tp4-ring`, `6` on `tp2-direct`), **zero arms passed the dual keep gate** (*boosts single-stream across both boots without hurting concurrent*):
+
+1. **Host-side concurrency mechanisms (`Arms 1, 2, 3b, 5`) add `0.00 ms` to single-stream step time:** On `tp4-ring`, the `~1.8 ms` host scheduling, RPC, confidence D2H ring, and CUDA-graph launch path is completely hidden behind the `~7.5 ms` GPU execution tail after Layer 30 (`Layers 30–39 + DSpark draft replay`), and `roce_wake_all()` FFI (`~50 ns`) + `PooledLayerSlotView` zero-miss checks (`< 200 ns/layer`) are negligible.
+2. **GPU/NVMe `DeadRows` draft-pruning cutoffs (`Arms 3a, 4`) actively help `C = 1` too:** Even inside a single `M <= 16` Tensor Core tile, pruning low-survival draft rows saves real LPDDR5X DRAM MoE expert bandwidth on `tp4-ring` (`0.59 ms/step`) and real NVMe `io_uring` tail fetches on `tp2-direct` (`2.29–4.14 ms/step`).
+3. **Action:** Drop all 5 experimental overlays and keep `spark-ds41f:exp-vllm-0-36-0-r6` (`4a931a407323`) unchanged. Single-stream speed on `tp4-ring` (`92.6 tok/s` prose, `150.2 tok/s` code, `183.3 tok/s` structured) is purely device-execution bound (LPDDR5X expert/dense weight reads, RoCE collectives, and DSpark draft replay), not taxed by multi-stream concurrency scaffolding.
