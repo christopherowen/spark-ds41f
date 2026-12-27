@@ -1461,7 +1461,7 @@ class LiteRecipeTest(unittest.TestCase):
                 "thinking_token_budget": 512,
                 "generation_defaults": {"temperature": 0.0},
                 "moe": True,
-                "relax_acceptance": True,
+                "relax_acceptance": False,
                 "dead_rows_tau": True,
                 "gcouple_scale": True,
             },
@@ -1472,6 +1472,28 @@ class LiteRecipeTest(unittest.TestCase):
             scaled = recipe.overlay({"extends": {}, "set": {"lite": {"gcouple_scale": asked}}}, enabled)
             self.assertIs(type(self._additional(scaled)["lite"]["gcouple_scale"]), type(rendered))
             self.assertEqual(self._additional(scaled)["lite"]["gcouple_scale"], rendered)
+
+        # Relaxation is opt-in only: the boolean shorthand renders the runtime
+        # default (off); an explicit relax_acceptance: true is preserved, alone
+        # (flattened) and beside a custom threshold (typed speculative block).
+        shorthand = recipe.overlay(
+            {"extends": {}, "set": {"lite": {"speculative": True}}}, base
+        )
+        self.assertIs(self._additional(shorthand)["lite"]["relax_acceptance"], False)
+
+        opted_in = recipe.overlay(
+            {"extends": {}, "set": {"lite": {"speculative": {"relax_acceptance": True}}}}, base
+        )
+        self.assertIs(self._additional(opted_in)["lite"]["relax_acceptance"], True)
+
+        tuned_on = recipe.overlay(
+            {
+                "extends": {},
+                "set": {"lite": {"speculative": {"relax_acceptance": True, "relax_top_k": 2}}},
+            },
+            base,
+        )
+        self.assertIs(self._additional(tuned_on)["lite"]["speculative"]["relax_acceptance"], True)
 
         # Speculative drafter quantization is configurable and stripped from --speculative-config.
         dq_off = recipe.overlay(
