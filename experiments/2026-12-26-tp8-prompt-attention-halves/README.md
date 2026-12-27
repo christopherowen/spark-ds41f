@@ -1,6 +1,6 @@
 # Prompt attention in two halves past four ranks
 
-Base commit: `408d19a2` (candidate-90). Measured on 2026-12-26 and 27 on eight DGX Sparks behind one switch. **Result: measured alone, the change makes a 130k prompt 3.7% faster with the same answers, and that is settled. At 29k and 32k we have two trials that both show a gain, and no verdict.**
+Base commit: `408d19a2` (candidate-90). Measured on 2026-12-26 and 27 on eight DGX Sparks behind one switch. **Result: in two trials a 130k prompt is 2.9 and 3.7% faster with the same answers. When we then put the change into our own production, one check showed only 0.7%, and we do not know why. So we no longer call 130k settled. At 29k and 32k both trials show a gain, and there is no verdict.**
 
 ## Hypothesis
 
@@ -97,9 +97,29 @@ Only 130k decides, and we wrote that down before the run: at least 1.5% faster, 
 
 `runs/attention-alone.json` has every reading. One embedding request of another job ran during B1.
 
+## A check in production that did not confirm it
+
+On 2026-12-27 at 17:52 we started our production engine with this change and compared it with the boot right before it. Both are candidate-90 with the even expert split, your scheduler and `min_tokens` 4,096. One boot an arm and one reading a text. The three texts have about 130k tokens too, but they are not the six of the trials.
+
+| | Without | With | |
+|---|---:|---:|---|
+| 130k alone, three texts | 5.968 / 6.029 / 6.084 s | 5.925 / 6.031 / 5.986 s | **0.7% faster** (0.7, 0.0 and 1.6) |
+| 130k beside eight streams, the same texts | 7.908 / 8.266 / 8.024 s | 7.805 / 8.048 / 7.792 s | 2.6% faster (1.3, 2.6 and 2.9) |
+| Eight streams before each document, tokens/s together | 382 / 381 / 376 | 369 / 359 / 378 | **3.0% slower** |
+| Eight streams over the whole run with new parts of 3,000 to 24,000 tokens | 229 | 231 | 1.0% faster |
+| First token of those new parts, seven sizes | | | 3.4% faster to 0.5% slower |
+
+The answers are the same. The engine finished the same number of requests in both boots, 107. Before the check we had asked for at least 1.5% on the lone prompt and streams at most 2% slower. Both bold rows miss that, so we took the change out again.
+
+**This is below everything in the trials.** Take any of their five boots with the change against any of the five without it, and only the first three texts: the 25 pairs give 1.9 to 4.6%. They share ten boots and the same three texts, and single readings are sometimes 4 to 5% slow, so bad luck is possible but not likely. The boot without the change was not unusually fast either. Five other boots without it read the first text of the check in 5.99 to 6.05 s, and this one took 5.97 s.
+
+**The slow streams did not last.** Of 18 such readings in six boots without the change, 17 are between 376 and 383 tokens/s and one is 353. Later in the same boot the streams wrote at 376 and 384 tokens/s with nothing beside them, against 372 and 383 without the change. In the decode check of the first trial, with both changes in B, the streams were not slower either: at 8 streams 385 / 385 / 382 tokens/s without and 386 / 386 / 388 with. Both misses fall in about the first 100 s of the check. Perhaps the engine had not settled yet, but the boot before had the same schedule, and we can not show it.
+
+What we know to differ from the trials: the texts, 130k prompts one after another instead of between shorter ones, and the scheduler. The trials had ours from #1522, which does nothing for a lone prompt. `runs/production-check.json` has every reading.
+
 ## Answers
 
-The same in all ten boots of both trials: the prompts above, prompts of exactly 32,768, 28,672, 24,576 and 16,384 tokens, and a 130k prompt read while eight streams write, twice.
+The same in all ten boots of both trials: the prompts above, prompts of exactly 32,768, 28,672, 24,576 and 16,384 tokens, and a 130k prompt read while eight streams write, twice. The production check used other prompts; its answers are the same with and without the change.
 
 ## Memory
 
