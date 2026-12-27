@@ -47,8 +47,10 @@ def transport(cluster: dict) -> str | None:
 # on (no enable switch).
 LOCAL = "local"
 SOCKET = "nccl-socket"
+CHAIN3 = "oneshot-chain3"
 ONE_SHOT = {
     "oneshot-direct": "direct",
+    CHAIN3: "chain3",
     "oneshot-ring4": "ring4",
     "oneshot-switched": "direct",
 }
@@ -56,6 +58,11 @@ TRANSPORTS = (*ONE_SHOT, "nccl-ring", "nccl-switched", SOCKET, LOCAL)
 
 def switched(mode: str | None) -> bool:
     return mode in ("oneshot-switched", "nccl-switched")
+
+
+def chain3(mode: str | None) -> bool:
+    """Three adjacent nodes of a four-node switchless ring (1 - 0 - 2, middle control node at rank 0)."""
+    return mode == CHAIN3
 
 
 def one_shot_topology(mode: str | None) -> str | None:
@@ -297,6 +304,36 @@ def problems(cluster: dict, nodes: dict) -> list[str]:
                      "--decode-context-parallel-size", "--prefill-context-parallel-size"):
             if argument(cluster, flag) not in (None, "1"):
                 errors.append(f"{mode} requires {flag}=1 (one TP group in cable order)")
+    if mode == CHAIN3:
+        head_entries = [n for n in entries if n.get("head")]
+        if len(head_entries) == 1:
+            head_peers = set((head_entries[0].get("roce_peer_hcas") or {}))
+            if head_entries[0].get("rank") != 0 or head_peers != {"1", "2"}:
+                errors.append(
+                    f"{mode} requires the middle node (cabled to both end nodes) to be the control node (rank 0, head=true)"
+                )
+        if "NCCL_SWITCHLESS_BIDIRECTIONAL" in settings:
+            errors.append(f"{mode} must omit NCCL_SWITCHLESS_BIDIRECTIONAL")
+        # The chain3 PyNCCL relay covers some collectives (all-gather, rank-order
+        # exchange) but not every fallback: PyNcclCommunicator.all_to_all_rows
+        # still opens direct end-to-end QPs for world 3. chain3 therefore runs
+        # fail-closed SparkNet RoCE-only (one-shot + DirectMesh).
+        if settings.get("VLLM_DISABLE_PYNCCL") != "1":
+            errors.append(
+                f"{mode} currently requires VLLM_DISABLE_PYNCCL=1 "
+                "(RoCE-only; the PyNCCL chain3 fallback is not complete)"
+            )
+        if str(settings.get("VLLM_ENABLE_PCIE_ALLREDUCE", "0")) != "0":
+            errors.append(f"{mode} requires VLLM_ENABLE_PCIE_ALLREDUCE=0")
+        disabled = "--disable-custom-all-reduce" in cluster.get("serve_args", [])
+        if disabled:
+            errors.append(f"{mode} requires custom all-reduce enabled")
+        if "--enable-expert-parallel" in cluster.get("serve_args", []):
+            errors.append(f"{mode} does not support expert-parallel all-to-all")
+        for flag in ("--pipeline-parallel-size", "--data-parallel-size",
+                     "--decode-context-parallel-size", "--prefill-context-parallel-size"):
+            if argument(cluster, flag) not in (None, "1"):
+                errors.append(f"{mode} requires {flag}=1 (one TP group in chain order)")
     return errors
 
 
@@ -360,6 +397,68 @@ def gid_subnet_problems(*args: object) -> list[str]:
     return errors
 
 
+def chain3_node_map(ring4_nodes: dict, keep: tuple[int, int, int] = (0, 1, 2)) -> dict:
+    """Derive a 3-node open-chain node map (1 - 0 - 2) from a 4-node ring map.
+
+    ``keep`` names three adjacent ring ranks ``(left, middle, right)`` in cable
+    order (default ``(0, 1, 2)``). The middle node ``keep[1]`` is always assigned
+    ``rank = 0`` and ``head = True`` (the control/API head and one-shot / DirectMesh
+    relay), while ``keep[0]`` and ``keep[2]`` become end ranks ``1`` and ``2`` with
+    ``head = False``, dropping cables to the excluded fourth node so a 4-node ring
+    can serve TP=3 with zero physical recabling.
+    """
+    entries = ring4_nodes.get("nodes", [])
+    if len(entries) != 4:
+        raise ValueError(f"chain3_node_map requires a 4-node ring map, got {len(entries)} nodes")
+    if len(keep) != 3 or len(set(keep)) != 3 or any(r not in (0, 1, 2, 3) for r in keep):
+        raise ValueError(f"keep must name 3 distinct ring ranks in 0..3, got {keep!r}")
+    if (keep[1] - keep[0]) % 4 not in (1, 3) or (keep[2] - keep[1]) % 4 not in (1, 3):
+        raise ValueError(f"keep ranks {keep!r} must be three adjacent nodes in ring order")
+    by_rank = {int(entry["rank"]): entry for entry in entries}
+    left_old, mid_old, right_old = keep
+    ordered_old = (mid_old, left_old, right_old)
+    remap = {mid_old: 0, left_old: 1, right_old: 2}
+    kept_nodes = []
+    for new_rank, old_rank in enumerate(ordered_old):
+        node = json.loads(json.dumps(by_rank[old_rank]))
+        node["rank"] = new_rank
+        node["head"] = new_rank == 0
+        expected_old = [left_old, right_old] if new_rank == 0 else [mid_old]
+        old_peers = node.get("roce_peer_hcas") or {}
+        new_peers = {
+            str(remap[p]): list(old_peers[str(p)])
+            for p in expected_old
+            if str(p) in old_peers
+        }
+        node["roce_peer_hcas"] = dict(sorted(new_peers.items(), key=lambda item: int(item[0])))
+        kept_hcas = {h for route in new_peers.values() for h in route}
+        if "roce_subnets" in node:
+            node["roce_subnets"] = {
+                h: net for h, net in node["roce_subnets"].items() if h in kept_hcas
+            }
+        kept_nodes.append(node)
+    out = {k: json.loads(json.dumps(v)) for k, v in ring4_nodes.items() if k != "nodes"}
+    out["nodes"] = kept_nodes
+    return out
+
+
+def _is_chain3_map(nodes: dict) -> bool:
+    entries = nodes.get("nodes", [])
+    if len(entries) != 3:
+        return False
+    by_rank = {n.get("rank"): n for n in entries if isinstance(n.get("rank"), int)}
+    if set(by_rank) != {0, 1, 2}:
+        return False
+    return (
+        bool(by_rank[0].get("head"))
+        and not by_rank[1].get("head")
+        and not by_rank[2].get("head")
+        and set((by_rank[0].get("roce_peer_hcas") or {})) == {"1", "2"}
+        and set((by_rank[1].get("roce_peer_hcas") or {})) == {"0"}
+        and set((by_rank[2].get("roce_peer_hcas") or {})) == {"0"}
+    )
+
+
 def candidate(base: dict, nodes: dict, nodes_path: str) -> dict:
     result = copy.deepcopy(base)
     count = len(nodes["nodes"])
@@ -390,6 +489,19 @@ def candidate(base: dict, nodes: dict, nodes_path: str) -> dict:
             "NCCL_CUMEM_ENABLE": "0",
             "NCCL_MAX_NCHANNELS": "8",
             "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
+        })
+        if "--disable-custom-all-reduce" in result["serve_args"]:
+            result["serve_args"].remove("--disable-custom-all-reduce")
+    elif count == 3 and _is_chain3_map(nodes) and not switched(transport(result)):
+        result["fabric"] = {"transport": CHAIN3}
+        result.pop("benchmark_reference", None)
+        result["environment"].pop("NCCL_SWITCHLESS_BIDIRECTIONAL", None)
+        result["environment"].update({
+            **fabric(result).render.RING_ENV,
+            "VLLM_DISABLE_PYNCCL": "1",
+            "VLLM_ENABLE_PCIE_ALLREDUCE": "0",
+            "NCCL_MIN_NCHANNELS": "4",
+            "NCCL_MAX_NCHANNELS": "4",
         })
         if "--disable-custom-all-reduce" in result["serve_args"]:
             result["serve_args"].remove("--disable-custom-all-reduce")

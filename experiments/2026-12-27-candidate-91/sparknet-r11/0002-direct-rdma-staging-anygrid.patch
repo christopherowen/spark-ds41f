@@ -1,0 +1,515 @@
+From f2bd7a4a5d73a45b92f93c2d98858b8c26c3fbde Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 14:53:00 +0000
+Subject: [PATCH] Add capture-invariant direct RDMA handle and anygrid device
+ helpers
+
+Upstream base: 6838c9b796f3ad38044fdf71eb7baf6b8021b04f (v0.9.4)
+Rationale: Expose capture-invariant SparknetDirectHandle and arbitrary-grid
+modulo-resetting atomicInc doorbell/poller/tail device helpers so TileLang
+producers (wo_b, MoE combine) can stage directly into SparkNet send slots
+and consumers (mhc_project_streams_roce) can overlap peer waits with cold-L2
+stream loads.
+Quality: 0-ULP bit-exact across TP4 switched, TP4 ring4, and TP8 switched;
+0 RDMA packet_seq_err delta across 60-replay CUDA graphs including M=192
+(grid=480 > 48 SMs).
+Tests: sp1 GB10 + dual-rail CX7 multi-process loopback and CUDA graph replay.
+Upstream status: Staged for dgx-spark-networking v0.9.5 release.
+---
+ sparknet/integration/vllm/roce_all_reduce.py |  17 ++
+ sparknet/oneshot/__init__.py                 |   2 +
+ sparknet/oneshot/_device.py                  | 209 +++++++++++++++++++
+ sparknet/oneshot/runtime.py                  |  98 ++++++++-
+ 4 files changed, 324 insertions(+), 2 deletions(-)
+
+diff --git a/sparknet/integration/vllm/roce_all_reduce.py b/sparknet/integration/vllm/roce_all_reduce.py
+index 7b892dd..f38286f 100644
+--- a/sparknet/integration/vllm/roce_all_reduce.py
++++ b/sparknet/integration/vllm/roce_all_reduce.py
+@@ -410,6 +410,23 @@ class SparknetOneShotAllReduce:
+     def supports_fused_add_rms_norm(self) -> bool:
+         return False
+ 
++    def direct_handle(self):
++        """Return the capture-invariant ``SparknetDirectHandle``, or None."""
++        if self.disabled or self._runtime is None:
++            return None
++        return self._runtime.direct_handle()
++
++    def prepare_direct_op(self, nbytes: int):
++        """Validate ``nbytes``, wake proxies and order streams for a fused direct op."""
++        if self.disabled or self._runtime is None:
++            return None
++        return self._runtime.prepare_direct_op(nbytes)
++
++    def finish_direct_op(self) -> None:
++        """Record stream ordering after a fused direct consumer kernel launches."""
++        if not self.disabled and self._runtime is not None:
++            self._runtime.finish_direct_op()
++
+     @contextmanager
+     def capture(self, stream: torch.cuda.Stream | None = None):
+         if self.disabled:
+diff --git a/sparknet/oneshot/__init__.py b/sparknet/oneshot/__init__.py
+index a791ca9..669c93a 100644
+--- a/sparknet/oneshot/__init__.py
++++ b/sparknet/oneshot/__init__.py
+@@ -64,6 +64,7 @@ from .runtime import (
+     SUPPORTED_WORLD_SIZES,
+     TOPOLOGIES,
+     RoceOneshotAllReduce as AllReduce,
++    SparknetDirectHandle,
+     discover_hcas,
+     is_supported,
+ )
+@@ -104,6 +105,7 @@ __all__ = [
+     "ROCE_MESH_MAX_SEGS",
+     "SUPPORTED_DTYPES",
+     "SUPPORTED_WORLD_SIZES",
++    "SparknetDirectHandle",
+     "TOPOLOGIES",
+     "collective_kernel_builders",
+     "discover_hcas",
+diff --git a/sparknet/oneshot/_device.py b/sparknet/oneshot/_device.py
+index dd0cecb..28eab8c 100644
+--- a/sparknet/oneshot/_device.py
++++ b/sparknet/oneshot/_device.py
+@@ -31,23 +31,34 @@ FUNCTIONS = (
+     "roce_ld_relaxed_gpu_u32",
+     "roce_ld_relaxed_sys_u32",
+     "roce_atomic_add_relaxed_gpu_u32",
++    "roce_atomic_inc_relaxed_gpu_u32",
++    "roce_atomic_inc_acq_rel_gpu_u32",
+     "roce_st_release_gpu_u32",
+     "roce_st_relaxed_sys_u32",
++    "roce_st_release_sys_u32",
++    "roce_fence_acq_rel_sys",
++    "roce_fence_acq_rel_gpu",
+     "roce_fence_sc_sys",
+     "roce_fence_sc_gpu",
+     "roce_wait_until_eq_acquire_sys",
+     "roce_trap",
+     "roce_ptr",
+     "roce_copy_pack",
++    "roce_st_pack_from_ptr",
+     "roce_doorbell",
+     "roce_doorbell_exchange",
++    "roce_doorbell_anygrid",
+     "roce_wait_flags",
+     "roce_wait_device_eq",
+     "roce_wait_peers",
++    "roce_wait_peers_anygrid",
+     "roce_tail",
++    "roce_tail_anygrid",
+     "roce_reduce_pack_f32",
+     "roce_reduce_pack_f16",
+     "roce_reduce_pack_bf16",
++    "roce_reduce_pack_bf16_to_ptr",
++    "roce_reduce_pair_bf16_shfl8",
+     "roce_gather_dest",
+     "roce_stage_gather_pack",
+     "roce_gather_pack",
+@@ -107,6 +118,18 @@ __device__ __forceinline__ roce_u32 roce_atomic_add_relaxed_gpu_u32(void *p, roc
+     return prior;
+ }
+ 
++__device__ __forceinline__ roce_u32 roce_atomic_inc_relaxed_gpu_u32(void *p, roce_u32 limit) {
++    roce_u32 prior;
++    asm volatile("atom.relaxed.gpu.global.inc.u32 %0, [%1], %2;" : "=r"(prior) : "l"(p), "r"(limit) : "memory");
++    return prior;
++}
++
++__device__ __forceinline__ roce_u32 roce_atomic_inc_acq_rel_gpu_u32(void *p, roce_u32 limit) {
++    roce_u32 prior;
++    asm volatile("atom.acq_rel.gpu.global.inc.u32 %0, [%1], %2;" : "=r"(prior) : "l"(p), "r"(limit) : "memory");
++    return prior;
++}
++
+ __device__ __forceinline__ void roce_st_release_gpu_u32(void *p, roce_u32 x) {
+     asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(p), "r"(x) : "memory");
+ }
+@@ -224,6 +247,18 @@ __device__ __forceinline__ void roce_copy_pack(const void *src, void *dst) {
+     roce_st_global_pack(dst, roce_ld_global_pack(src));
+ }
+ 
++// Store one 16-byte pack from a generic pointer (register-backed local array or
++// shared memory) directly to global/pinned memory.
++__device__ __forceinline__ void roce_st_pack_from_ptr(const void *src, void *dst) {
++    const roce_u32 *s = (const roce_u32 *)src;
++    roce_pack p;
++    p.w[0] = s[0];
++    p.w[1] = s[1];
++    p.w[2] = s[2];
++    p.w[3] = s[3];
++    roce_st_global_pack(dst, p);
++}
++
+ // Conversions: round-to-nearest-even packing of the float32 sums.
+ __device__ __forceinline__ float roce_u32_as_f32(roce_u32 w) { return __uint_as_float(w); }
+ __device__ __forceinline__ roce_u32 roce_f32_as_u32(float f) { return __float_as_uint(f); }
+@@ -284,6 +319,36 @@ __device__ __forceinline__ roce_u32 roce_doorbell_exchange(void *stage_counter,
+     return roce_doorbell(stage_counter, grid, ctrl, chunk_bytes | ROCE_MODE_EXCHANGE, seq);
+ }
+ 
++// Phase 2 (arbitrary / non-power-of-two grid): hardware modulo-resetting
++// atomicInc(counter, grid - 1) == (grid - 1) eliminates 32-bit wraparound
++// hazards for non-power-of-two grids (e.g. 80, 5*M, 40*tiles). Always publishes
++// rung = seq (when rung != nullptr) so a separate consumer kernel can safely
++// wait on the doorbell regardless of grid sizes or PDL overlap.
++__device__ __forceinline__ roce_u32 roce_doorbell_anygrid(void *stage_counter, roce_u32 grid, roce_byte *ctrl,
++                                                          roce_u32 nbytes, roce_u32 seq, void *rung = nullptr) {
++    roce_fence_acq_rel_sys();
++    if (grid > 1u) {
++        roce_u32 prior = roce_atomic_inc_acq_rel_gpu_u32(stage_counter, grid - 1u);
++        if (prior != grid - 1u) {
++            return 0u;
++        }
++    }
++    roce_u32 raw = nbytes;
++#if ROCE_SINGLE_LANE_MAX_BYTES > 0
++    if ((raw & ~(ROCE_MODE_EXCHANGE | ROCE_MODE_SINGLE_LANE)) <= (roce_u32)ROCE_SINGLE_LANE_MAX_BYTES) {
++        raw |= ROCE_MODE_SINGLE_LANE;
++    }
++#endif
++    long long slot = (long long)(seq & 1u);
++    roce_st_relaxed_sys_u32(ctrl + 4, raw);
++    roce_st_relaxed_sys_u32(ctrl + 16 + slot * 4, raw);
++    roce_st_release_sys_u32(ctrl, seq);
++    if (rung != nullptr) {
++        roce_st_release_gpu_u32(rung, seq);
++    }
++    return 1u;
++}
++
+ // Phase 3: one thread per (peer, flag lane) waits for that lane's flag. A
+ // timeout writes the missing peer, its lane and the time waited, then the
+ // failed sequence, into the control record (the proxy stops relaying when it
+@@ -389,6 +454,52 @@ __device__ __forceinline__ void roce_wait_peers(int block, int tidx, const roce_
+     roce_wait_peers(block, tidx, flags, seq, ctrl, rung, arrival, nullptr, nbytes, grid);
+ }
+ 
++// Phase 3 (arbitrary / non-resident grid): the FIRST scheduled CTA elects itself
++// via atomicInc(poller_counter, grid - 1) == 0, polls rung + peer flags, and
++// publishes arrival = seq so grids larger than SM residency can never deadlock
++// waiting on an unscheduled block 0. The last CTA automatically resets
++// poller_counter back to 0.
++__device__ __forceinline__ void roce_wait_peers_anygrid(int tidx, roce_u32 *s_leader, void *poller_counter,
++                                                        roce_u32 grid, const roce_byte *flags, roce_u32 seq,
++                                                        roce_byte *ctrl, const void *rung, void *arrival,
++                                                        roce_u32 nbytes) {
++    if (grid <= 1u) {
++        if (tidx < ROCE_WORLD * ROCE_HCA_COUNT) {
++            roce_wait_device_eq(rung, seq, ctrl);
++            roce_wait_flags(tidx, flags, seq, ctrl, nullptr, nbytes);
++        }
++        return;
++    }
++    if (tidx == 0) {
++        roce_u32 prior = roce_atomic_inc_relaxed_gpu_u32(poller_counter, grid - 1u);
++        s_leader[0] = (prior == 0u) ? 1u : 0u;
++    }
++    __syncthreads();
++    if (s_leader[0] != 0u) {
++        if (tidx < ROCE_WORLD * ROCE_HCA_COUNT) {
++            roce_wait_device_eq(rung, seq, ctrl);
++            roce_wait_flags(tidx, flags, seq, ctrl, nullptr, nbytes);
++#if ROCE_WORLD * ROCE_HCA_COUNT <= 32
++            const roce_u32 mask = (ROCE_WORLD * ROCE_HCA_COUNT == 32)
++                                      ? 0xFFFFFFFFu
++                                      : ((1u << (ROCE_WORLD * ROCE_HCA_COUNT)) - 1u);
++            __syncwarp(mask);
++            if (tidx == 0) {
++                roce_st_release_gpu_u32(arrival, seq);
++            }
++#endif
++        }
++#if ROCE_WORLD * ROCE_HCA_COUNT > 32
++        __syncthreads();
++        if (tidx == 0) {
++            roce_st_release_gpu_u32(arrival, seq);
++        }
++#endif
++    } else if (tidx == 0) {
++        roce_wait_device_eq(arrival, seq, ctrl);
++    }
++}
++
+ // Phase 5: the last block to finish publishes the next epoch; returns 1 in
+ // that block.
+ __device__ __forceinline__ roce_u32 roce_tail(void *tail_counter, roce_u32 grid, void *epoch, roce_u32 seq) {
+@@ -405,6 +516,23 @@ __device__ __forceinline__ roce_u32 roce_tail(void *tail_counter, roce_u32 grid,
+     return 0u;
+ }
+ 
++// Phase 5 (arbitrary / non-power-of-two grid): hardware modulo-resetting
++// atomicInc(counter, grid - 1) == (grid - 1) publishes epoch = seq in the last
++// completing CTA and resets tail_counter back to 0.
++__device__ __forceinline__ roce_u32 roce_tail_anygrid(void *tail_counter, roce_u32 grid, void *epoch, roce_u32 seq) {
++    if (grid <= 1u) {
++        roce_st_release_gpu_u32(epoch, seq);
++        return 1u;
++    }
++    roce_fence_acq_rel_gpu();
++    roce_u32 prior = roce_atomic_inc_acq_rel_gpu_u32(tail_counter, grid - 1u);
++    if (prior == grid - 1u) {
++        roce_st_release_gpu_u32(epoch, seq);
++        return 1u;
++    }
++    return 0u;
++}
++
+ // The pack at byte offset ``offset`` of ``source``: the local input, or the peer's receive slot.
+ __device__ __forceinline__ roce_pack roce_source_pack(int source, const void *input, const void *recv,
+                                                       long long slot_bytes, roce_u32 seq, long long offset) {
+@@ -561,6 +689,87 @@ __device__ __forceinline__ void roce_reduce_pack_bf16(const void *input, const v
+     roce_st_global_pack((roce_byte *)output + offset, out);
+ }
+ 
++// Phase 4 (fused consumer, bfloat16): read self from send[slot] (ld.global,
++// L2-cached) and peers from recv[peer, slot] (ld.relaxed.sys), accumulate in
++// strict rank order 0..ROCE_WORLD-1 in float32, round once to bfloat16, and
++// write the 8 bfloat16 values into the caller's register-backed pointer.
++__device__ __forceinline__ void roce_reduce_pack_bf16_to_ptr(const void *send, const void *recv, long long slot_bytes,
++                                                             roce_u32 seq, void *out_ptr, long long offset) {
++    float acc[8];
++    long long slot = (long long)(seq & 1u);
++    const roce_byte *send_addr = (const roce_byte *)send + slot * slot_bytes + offset;
++    const roce_byte *recv_base = (const roce_byte *)recv + slot * slot_bytes + offset;
++    long long peer_stride = (long long)ROCE_SLOTS * slot_bytes;
++#pragma unroll
++    for (int first = 0; first < ROCE_WORLD; first += ROCE_REDUCE_GROUP) {
++        roce_pack p[ROCE_REDUCE_GROUP];
++#pragma unroll
++        for (int k = 0; k < ROCE_REDUCE_GROUP; k++) {
++            int source = first + k;
++            if (source < ROCE_WORLD) {
++                p[k] = (source == ROCE_RANK)
++                    ? roce_ld_global_pack(send_addr)
++                    : roce_ld_relaxed_sys_pack(recv_base + (long long)source * peer_stride);
++            }
++        }
++#pragma unroll
++        for (int k = 0; k < ROCE_REDUCE_GROUP; k++) {
++            int source = first + k;
++            if (source < ROCE_WORLD) {
++#pragma unroll
++                for (int w = 0; w < 4; w++) {
++                    float lo, hi;
++                    roce_unpack_bf16x2(p[k].w[w], lo, hi);
++                    if (source == 0) {
++                        acc[2 * w] = lo;
++                        acc[2 * w + 1] = hi;
++                    } else {
++                        acc[2 * w] = acc[2 * w] + lo;
++                        acc[2 * w + 1] = acc[2 * w + 1] + hi;
++                    }
++                }
++            }
++        }
++    }
++    roce_u32 *dst = (roce_u32 *)out_ptr;
++#pragma unroll
++    for (int w = 0; w < 4; w++) {
++        dst[w] = roce_pack_f32x2_to_bf16x2(acc[2 * w], acc[2 * w + 1]);
++    }
++}
++
++// Phase 4 (fused 8-lane warp-shuffle bfloat16 reduce for 128-element slice):
++// lanes 0..7 of each 8-thread row group cooperatively read two contiguous
++// 128-byte cache lines (packs 0..7 and packs 8..15) in strict FP32 rank order
++// 0..ROCE_WORLD-1 with a single BF16 round, then exchange via __shfl_sync so
++// lane l receives its contiguous 16 BF16 elements (packs 2*l and 2*l+1) directly
++// in registers (zero smem, zero __syncthreads(), zero padded-row sys loads).
++__device__ __forceinline__ void roce_reduce_pair_bf16_shfl8(const void *send, const void *recv, long long slot_bytes,
++                                                            roce_u32 seq, void *out_16bf16,
++                                                            long long row_h0_byte_offset, int lane8, int valid) {
++    roce_pack p0 = {{0u, 0u, 0u, 0u}};
++    roce_pack p1 = {{0u, 0u, 0u, 0u}};
++    if (valid) {
++        long long off0 = row_h0_byte_offset + (long long)lane8 * 16ll;
++        long long off1 = off0 + 128ll;
++        roce_reduce_pack_bf16_to_ptr(send, recv, slot_bytes, seq, &p0, off0);
++        roce_reduce_pack_bf16_to_ptr(send, recv, slot_bytes, seq, &p1, off1);
++    }
++    int base = (int)(threadIdx.x & 24u);
++    int src0 = base + ((lane8 & 3) * 2);
++    int src1 = src0 + 1;
++    roce_u32 *dst = (roce_u32 *)out_16bf16;
++#pragma unroll
++    for (int w = 0; w < 4; w++) {
++        roce_u32 a0 = __shfl_sync(0xFFFFFFFFu, p0.w[w], src0);
++        roce_u32 a1 = __shfl_sync(0xFFFFFFFFu, p0.w[w], src1);
++        roce_u32 b0 = __shfl_sync(0xFFFFFFFFu, p1.w[w], src0);
++        roce_u32 b1 = __shfl_sync(0xFFFFFFFFu, p1.w[w], src1);
++        dst[w] = (lane8 < 4) ? a0 : b0;
++        dst[4 + w] = (lane8 < 4) ? a1 : b1;
++    }
++}
++
+ // The output pack of source ``source`` for gather pack ``copy_index``: shard s
+ // occupies column block s of every output row (row_packs == shard_packs for a
+ // dim-0 concatenation; dst_stride_packs overrides the per-rank stride when a
+diff --git a/sparknet/oneshot/runtime.py b/sparknet/oneshot/runtime.py
+index b13d92f..3fd3189 100644
+--- a/sparknet/oneshot/runtime.py
++++ b/sparknet/oneshot/runtime.py
+@@ -35,6 +35,7 @@ import os
+ import re
+ import threading
+ from contextlib import contextmanager
++from dataclasses import dataclass
+ from pathlib import Path
+ from typing import Any, Callable, Mapping, Optional, Sequence
+ 
+@@ -44,6 +45,7 @@ from torch.distributed import ProcessGroup
+ 
+ from ..topology.gids import ANY_IPV4, ipv4_roce_v2, read_gid_table
+ from . import trace as _trace
++from ._device import default_single_lane_max_bytes
+ from ._kernels import (
+     PACK_BYTES,
+     Launch,
+@@ -53,6 +55,7 @@ from ._kernels import (
+     reduce_launcher,
+     reducescatter_launcher,
+ )
++from ._oneshot_tilelang import _lanes as _oneshot_lanes
+ from ._proxy import Layout, Proxy, load as _load_proxy_library, wake_all as _wake_proxies
+ 
+ logger = logging.getLogger(__name__)
+@@ -425,6 +428,40 @@ def _exchange(local: object, group: ProcessGroup) -> list[object]:
+     return gathered
+ 
+ 
++@dataclass(frozen=True)
++class SparknetDirectHandle:
++    """Capture-invariant descriptor for direct-to-SparkNet RDMA fusion.
++
++    Every address, offset, counter index, and topology parameter is static
++    across the lifetime of the ``RoceOneshotAllReduce`` runtime. Kernels derive
++    ``seq = counters[0] + 1`` and ``slot = seq & 1`` dynamically on-device so
++    captured CUDA graphs toggle ping-pong slots cleanly across replays.
++    """
++
++    counters: torch.Tensor
++    region_base: int
++    recv_off: int
++    flag_off: int
++    send_off: int
++    ctrl_off: int
++    slot_bytes: int
++    stage_idx: int
++    tail_idx: int
++    rung_idx: int
++    arrival_idx: int
++    poller_idx: int
++    rank: int
++    world: int
++    single_lane_max_bytes: int
++    ring4: bool
++    lanes: int
++    neighbor_lanes: int
++    slots: int
++    flag_stride: int
++    max_size: int
++    dispatch_max_bytes: int
++
++
+ class RoceOneshotAllReduce:
+     """One-shot RDMA all-reduce over the DGX Spark 200 GbE fabric."""
+ 
+@@ -542,11 +579,14 @@ class RoceOneshotAllReduce:
+             )
+             # The epoch is global. Stage and tail arrivals are separate
+             # for every power-of-two grid size because their free-running
+-            # counters use the launch grid as their modulus. The last two
++            # counters use the launch grid as their modulus. The next two
+             # words hand the sequence from one block to the others: the
+             # doorbell has rung, and block 0 has seen every peer's flags.
++            # The final three words hold dedicated modulo-resetting atomicInc
++            # counters (stage, tail, poller) for arbitrary-grid direct RDMA
++            # producer/consumer fusion.
+             self._counters = torch.zeros(
+-                3 + 2 * self._counter_classes,
++                6 + 2 * self._counter_classes,
+                 dtype=torch.int32,
+                 device=self.device,
+             )
+@@ -674,6 +714,34 @@ class RoceOneshotAllReduce:
+         if failures:
+             self.close()
+             raise RuntimeError("RoCE all-reduce connect failed: " + "; ".join(failures))
++        ring4 = self.topology == "ring4"
++        lanes, neighbor_lanes = _oneshot_lanes(self.stripe_count, ring4)
++        self._direct_handle = SparknetDirectHandle(
++            counters=self._counters,
++            region_base=int(host_ptr),
++            recv_off=int(self._layout.recv_off),
++            flag_off=int(self._layout.flag_off),
++            send_off=int(self._layout.send_off),
++            ctrl_off=int(self._layout.ctrl_off),
++            slot_bytes=int(self._slot_bytes),
++            stage_idx=3 + 2 * self._counter_classes,
++            tail_idx=4 + 2 * self._counter_classes,
++            rung_idx=1 + 2 * self._counter_classes,
++            arrival_idx=2 + 2 * self._counter_classes,
++            poller_idx=5 + 2 * self._counter_classes,
++            rank=int(self.rank),
++            world=int(self.world_size),
++            single_lane_max_bytes=int(
++                default_single_lane_max_bytes(self.stripe_count, ring4, self.world_size)
++            ),
++            ring4=bool(ring4),
++            lanes=int(lanes),
++            neighbor_lanes=int(neighbor_lanes),
++            slots=int(self._layout.slots),
++            flag_stride=int(self._layout.flag_stride),
++            max_size=int(self.max_size),
++            dispatch_max_bytes=int(self.dispatch_max_bytes),
++        )
+         if self.rank == 0:
+             logger.info(
+                 "one-shot collectives ready: world=%d hcas=%s stripes=%d gids=%s max_size=%d traffic_class=%d",
+@@ -782,6 +850,31 @@ class RoceOneshotAllReduce:
+         """False: peer auxiliary inputs (fused residual paths) are not implemented."""
+         return False
+ 
++    def direct_handle(self) -> Optional[SparknetDirectHandle]:
++        """Return the capture-invariant direct-RDMA handle, or None if unavailable."""
++        if self._closed or self._proxy is None or self._trace_base != 0:
++            return None
++        return self._direct_handle
++
++    def prepare_direct_op(self, nbytes: int) -> Optional[SparknetDirectHandle]:
++        """Validate ``nbytes``, wake proxies and order streams before a fused direct op."""
++        if self._closed or self._proxy is None or self._trace_base != 0:
++            return None
++        if not (0 < int(nbytes) <= self.dispatch_max_bytes and int(nbytes) % PACK_BYTES == 0):
++            return None
++        capturing = torch.cuda.is_current_stream_capturing()
++        if not capturing:
++            self.check_health()
++        self._order_stream(capturing)
++        return self._direct_handle
++
++    def finish_direct_op(self) -> None:
++        """Record stream ordering after a fused direct consumer kernel launches."""
++        capturing = torch.cuda.is_current_stream_capturing()
++        self._mark_stream(capturing)
++        if not capturing:
++            self.check_health()
++
+     def should_allreduce(self, inp: torch.Tensor) -> bool:
+         """Select this backend below the jointly validated dispatch ceiling."""
+         return self._accepts_allreduce(inp, self.dispatch_max_bytes)
+@@ -1869,6 +1962,7 @@ __all__ = [
+     "SUPPORTED_WORLD_SIZES",
+     "TOPOLOGIES",
+     "RoceOneshotAllReduce",
++    "SparknetDirectHandle",
+     "discover_hcas",
+     "_resolve_hca_topology",
+     "is_supported",
+-- 
+2.54.0 (Apple Git-157)
+

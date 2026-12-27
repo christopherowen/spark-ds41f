@@ -1,0 +1,133 @@
+From 547fc0d33c9babfd94e3eea1337ce697312901e6 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 12:00:00 +0000
+Subject: [PATCH] Compare every collective-routing setting across ranks
+
+Upstream base: 6838c9b796f3ad38044fdf71eb7baf6b8021b04f (v0.9.4) plus 0001-0010.
+Rationale:
+Ranks compare their one-shot size limits before they start, but not the other
+settings that pick a collective's path: SPARKNET_ROCE_DIRECT_MESH_MB,
+SPARKNET_ROCE_MAX_COLLECTIVE_BYTES and SPARKNET_ROCE_SLICED_ALLGATHER. Ranks that
+differ in one wait for different collectives and hang. The vote now carries all
+three, and a rank with an unreadable value says so in the vote instead of leaving
+its peers waiting there.
+Quality: no change when the ranks agree.
+Tests: tests/test_direct_mesh.py changes each setting on one of four ranks.
+Upstream status: local.
+---
+ sparknet/integration/vllm/roce_all_reduce.py | 39 +++++++++++++++++++++-------
+ tests/test_direct_mesh.py                    | 32 +++++++++++++++++++++++
+ 2 files changed, 61 insertions(+), 10 deletions(-)
+
+diff --git a/sparknet/integration/vllm/roce_all_reduce.py b/sparknet/integration/vllm/roce_all_reduce.py
+index c029e35..6f015d6 100644
+--- a/sparknet/integration/vllm/roce_all_reduce.py
++++ b/sparknet/integration/vllm/roce_all_reduce.py
+@@ -98,15 +98,19 @@ class SparknetOneShotAllReduce:
+             logger.info("one-shot collectives skipped: group is single-node.")
+             return
+ 
+-        mesh_mb_raw = os.environ.get("SPARKNET_ROCE_DIRECT_MESH_MB", "0").strip()
+-        mesh_mb = int(mesh_mb_raw) if mesh_mb_raw else 0
+         # Vote before the collective constructor so a rank that cannot take
+         # part fails initialization on every rank instead of leaving peers in
+-        # the runtime's setup exchange. The parsed limits travel with the vote.
++        # the runtime's setup exchange. The parsed limits and the settings that
++        # route a collective travel with the vote.
+         reason, limits = self._local_capability()
++        try:
++            routing = self._local_routing()
++        except ValueError as exc:
++            reason, routing = f"invalid one-shot setting: {exc}", {}
++        mesh_mb = routing.get("SPARKNET_ROCE_DIRECT_MESH_MB", 0)
+         if not nccl_available and mesh_mb <= 0:
+-            reason = "one-shot policy requires an available NCCL communicator or DirectMesh"
+-        verdict = self._exchange_vote(reason, limits)
++            reason = reason or "one-shot policy requires an available NCCL communicator or DirectMesh"
++        verdict = self._exchange_vote(reason, limits, routing)
+         if verdict is not None:
+             raise RuntimeError(f"one-shot policy unavailable: {verdict}")
+         max_size, max_gather = limits
+@@ -165,16 +169,31 @@ class SparknetOneShotAllReduce:
+             return f"invalid one-shot size limit: {exc}", None
+         return None, limits
+ 
+-    def _exchange_vote(self, reason: str | None, limits: tuple[int, int] | None) -> str | None:
+-        votes: list[tuple[str | None, tuple[int, int] | None]] = [(None, None)] * self.world_size
+-        dist.all_gather_object(votes, (reason, limits), group=self.group)
+-        failures = [f"rank {i}: {r}" for i, (r, _) in enumerate(votes) if r]
++    def _local_routing(self) -> dict[str, int]:
++        """This rank's settings that pick the path of a collective by its size. Ranks
++        that pick different paths wait for different collectives, forever."""
++        return {
++            "SPARKNET_ROCE_DIRECT_MESH_MB": int(os.environ.get("SPARKNET_ROCE_DIRECT_MESH_MB", "").strip() or 0),
++            "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": self._max_collective_bytes(),
++            "SPARKNET_ROCE_SLICED_ALLGATHER": int(os.environ.get("SPARKNET_ROCE_SLICED_ALLGATHER", "1") != "0"),
++        }
++
++    def _exchange_vote(
++        self, reason: str | None, limits: tuple[int, int] | None, routing: dict[str, int]
++    ) -> str | None:
++        votes: list = [(None, None, {})] * self.world_size
++        dist.all_gather_object(votes, (reason, limits, routing), group=self.group)
++        failures = [f"rank {i}: {r}" for i, (r, _, _) in enumerate(votes) if r]
+         if failures:
+             return "; ".join(failures)
+         reference = votes[0][1]
+-        differing = [f"rank {i}: {lim}" for i, (_, lim) in enumerate(votes) if lim != reference]
++        differing = [f"rank {i}: {lim}" for i, (_, lim, _) in enumerate(votes) if lim != reference]
+         if differing:
+             return f"size limits differ across ranks (rank 0: {reference}; " + "; ".join(differing) + ")"
++        for name in votes[0][2]:
++            values = [routed.get(name) for _, _, routed in votes]
++            if any(value != values[0] for value in values):
++                return f"{name} differs across ranks (by rank: {', '.join(map(str, values))})"
+         return None
+ 
+     # -- policy surface ----------------------------------------------------------
+diff --git a/tests/test_direct_mesh.py b/tests/test_direct_mesh.py
+index 8d2d7f0..2226445 100644
+--- a/tests/test_direct_mesh.py
++++ b/tests/test_direct_mesh.py
+@@ -60,6 +60,38 @@ class DirectMeshExportTest(unittest.TestCase):
+         with self.assertRaises(ValueError):
+             _resolve_mesh_timeout_ms(0)
+ 
++    @unittest.skipUnless(_HAS_TORCH, "torch not installed")
++    def test_ranks_must_agree_on_every_setting_that_routes_a_collective(self) -> None:
++        from unittest import mock
++
++        from sparknet.integration.vllm import roce_all_reduce as adapter
++
++        def verdict(**changed):
++            ranks = [{}, {}, changed, {}]
++            policy = object.__new__(adapter.SparknetOneShotAllReduce)
++            policy.group, policy.world_size = None, len(ranks)
++            votes = []
++            for environment in ranks:
++                with mock.patch.dict("os.environ", environment, clear=True):
++                    votes.append((None, (2 << 20, 4 << 20), policy._local_routing()))
++
++            def gather(out, mine, group=None):
++                out[:] = votes
++
++            with mock.patch.object(adapter.dist, "all_gather_object", gather):
++                return policy._exchange_vote(*votes[0])
++
++        self.assertIsNone(verdict())
++        self.assertIsNone(verdict(SPARKNET_ROCE_DIRECT_MESH_MB="0"))
++        for name, value in {
++            "SPARKNET_ROCE_DIRECT_MESH_MB": "64",
++            "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "32MB",
++            "SPARKNET_ROCE_SLICED_ALLGATHER": "0",
++        }.items():
++            self.assertIn(f"{name} differs across ranks", verdict(**{name: value}) or "")
++        with self.assertRaises(ValueError):
++            verdict(SPARKNET_ROCE_MAX_COLLECTIVE_BYTES="lots")
++
+     def test_roce_mesh_header_declares_v2_collectives_and_worker(self) -> None:
+         hdr = (
+             Path(__file__).resolve().parents[1]
+-- 
+2.50.1
+

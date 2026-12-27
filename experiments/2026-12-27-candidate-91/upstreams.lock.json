@@ -30,7 +30,7 @@
       "kind": "local",
       "path": "packages/spark_ds41",
       "version": "0.1.0",
-      "expected_tree": "789d8f2b443b29ee98524c657c046616d27958b9e9aeb9391682f9f44cd3a3e5",
+      "expected_tree": "bb133bd4430a312cc2d8a13d18f44167bc253540fa89ad1f9a55624b0950120e",
       "role": "standalone Spark DS4.1 runtime wheel (TileLang kernels, DSpark, direct io_uring loader, O13 pool, display carve-out, GLP, scheduler, sampling)",
       "upstream": "https://github.com/christopherowen/spark-ds41f.git"
     },
@@ -81,12 +81,12 @@
       "revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
       "revision_url": "https://github.com/christopherowen/dgx-spark-networking/commit/6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
       "version": "0.9.4",
-      "role": "sparknet 0.9.4 + 11 patches (switched/TP8 inline-828 & cyclic DirectMesh; capture-invariant direct RDMA handle, anygrid atomicInc, single-CTA system fence, and 128ns poll backoff)",
-      "patch_series": "experiments/2026-12-23-no-default-off/sparknet/series",
-      "expected_tree": "e22b3d5abdb0c3450db6f468d8596b484216b8ee",
-      "patch_head": "ee0e701e2f21b77bd75a9254a537351c72fb5ac1",
-      "patch_count": 12,
-      "patchset_sha256": "1c208f78a35c60b5a30e38b0c8f80634f8ba3dcedf245b39383547c43a9c7418"
+      "role": "sparknet 0.9.4 + 13 patches (switched/TP8 inline-828 & cyclic DirectMesh; capture-invariant direct RDMA handle, anygrid atomicInc, single-CTA system fence, 128ns poll backoff, sliced two-step exchange, and chain3 open-chain with middle rank-0 head relay)",
+      "patch_series": "experiments/2026-12-27-candidate-91/sparknet-r11/series",
+      "expected_tree": "70ad65b64ee3dfa7e7ae177f954e1d81f001e79b",
+      "patch_head": "15e8a79059fabf93480b09547c0f1f465a6a418e",
+      "patch_count": 13,
+      "patchset_sha256": "7e83cbaa98241a1a5e0a0bf527cc3e8ca64c44af06ce5c51465031c72e9141fc"
     }
   },
   "references": {

@@ -1,0 +1,2358 @@
+From 15e8a79059fabf93480b09547c0f1f465a6a418e Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Sun, 27 Dec 2026 22:20:00 +0000
+Subject: [PATCH] Add 3-node open-chain (chain3) topology with middle rank-0
+ head relay
+
+Upstream base: 6838c9b796f3ad38044fdf71eb7baf6b8021b04f (v0.9.4) plus 0001-0012.
+Rationale:
+Enable three adjacent nodes of a four-node switchless ring to serve TP=3 with
+zero recabling (oneshot-chain3 / SPARKNET_TOPOLOGY_CHAIN3 = 3), always placing
+the control/head node at the middle node (rank 0, head=true, 1 - 0 - 2):
+- One-shot proxy (_roce_proxy.c): rank-0 host relay between end ranks 1 and 2
+  across flood, non-sliced exchange, single-lane, and sliced two-step exchange,
+  using lockless ConnectX-7 extended WRs and shared peers_per_port=2 so all
+  ranks agree on two-step thresholds.
+- DirectMesh (_roce_proxy.c, mesh.py): 1-hop direct RDMA control broadcast from
+  middle rank 0 to both end ranks 1 and 2, 2-hop pipelined AllToAll exchange
+  relay via rank 0, and 2-step wave-pipelined dual-rail chain3 AllGather.
+- Topology & config (_roce_config.c, sparknet/topology, recipes): enforce that
+  rank 0 (head=true) is always the middle node cabled to {1, 2} while end ranks
+  1 and 2 route only to {0}, and automatically promote the unique middle node
+  to rank 0 (head=true) when carving a 3-node open chain subset from a ring.
+Quality: bit-identical rank-order FP32 collective numerics across all 3 ranks.
+Tests: make test-c, simulate.c (flood, exchange, sliced exchange, single-lane,
+host-op, DirectMesh), and Python topology/CLI/profile/geometry unit tests.
+Upstream status: adapted from dgx-spark-networking PR #14 with middle rank-0
+head assignment and candidate-91 sliced-exchange / two-step support.
+---
+ docs/provenance.md                        |  11 +-
+ include/sparknet_config.h                 |   5 +-
+ include/sparknet_roce_mesh.h              |  19 +-
+ recipes/README.md                         |   1 +
+ recipes/tp3-chain.json                    |  75 +++
+ sparknet/cli.py                           |   3 +-
+ sparknet/nccl/profiles.py                 |  18 +
+ sparknet/oneshot/_proxy.py                |   4 +-
+ sparknet/oneshot/_roce_config.c           |  44 +-
+ sparknet/oneshot/_roce_proxy.c            | 538 ++++++++++++++++++++--
+ sparknet/oneshot/mesh.py                  |   5 +-
+ sparknet/oneshot/runtime.py               |  32 +-
+ sparknet/oneshot/trace.py                 |  12 +-
+ sparknet/topology/examples/tp3-chain.json |  63 +++
+ sparknet/topology/nodes.py                |  96 ++--
+ sparknet/topology/render.py               |   7 +-
+ sparknet/transport/base.py                |   8 +-
+ tests/oneshot_sim/README.md               |   2 +-
+ tests/oneshot_sim/simulate.c              | 298 +++++++++++-
+ tests/test_c_api.cpp                      |  26 +-
+ tests/test_cli.py                         |  13 +
+ tests/test_nccl_profiles.py               |  12 +
+ tests/test_oneshot_cpu.py                 |  26 +-
+ tests/test_topology.py                    |  23 +
+ tests/test_trace.py                       |   6 +
+ tests/test_transport.py                   |   9 +
+ 26 files changed, 1231 insertions(+), 125 deletions(-)
+ create mode 100644 recipes/tp3-chain.json
+ create mode 100644 sparknet/topology/examples/tp3-chain.json
+
+diff --git a/docs/provenance.md b/docs/provenance.md
+index 2f13bb2..38d0db9 100644
+--- a/docs/provenance.md
++++ b/docs/provenance.md
+@@ -56,8 +56,11 @@ poll-busy prefill mode (`roce_set_host_wake`, `roce_wake_all`,
+ 256 bytes (`ROCE_MAX_INLINE_DATA`), configurable QP timeout
+ (`SPARKNET_ROCE_QP_TIMEOUT`), opt-in single-lane small-message doorbell mode
+ (`ROCE_MODE_SINGLE_LANE`), synchronous host collective helper (`roce_host_op`),
+-and standalone C/CUDA headers (`include/sparknet_roce_proxy.h`,
+-`include/sparknet_roce_device.cuh`) plus `make lib`.
++standalone C/CUDA headers (`include/sparknet_roce_proxy.h`,
++`include/sparknet_roce_device.cuh`) plus `make lib`, and 3-node open-chain
++(`chain3`, `SPARKNET_TOPOLOGY_CHAIN3 = 3`) host relay through the middle
++control node (rank 0, `head = true`, `1 - 0 - 2`) in both the one-shot proxy
++and DirectMesh.
+ 
+ Not carried: the relay streaming and progress-window patches (0012 to 0014,
+ measured slower), the mesh4 host marker and TC tooling (not recommended),
+@@ -73,7 +76,9 @@ NCCL `v2.30.7-1`; the series is spark-ds41f's `nccl-adaptive` series (patch head
+ ## Profiles (`sparknet/nccl/profiles.py`)
+ 
+ `tp3-triangle` from spark-ds41f `config/cluster.json` at baseline
+-`2026-10-02-karmic-kraken-r5o-64k`; `tp4-ring` from
++`2026-10-02-karmic-kraken-r5o-64k`; `tp3-chain` adapts `tp4-ring`'s
++`NCCL_RUNTIME_CONNECT` and four-channel ring settings for three adjacent nodes
++of a four-node ring (`1 - 0 - 2`, middle node at rank 0); `tp4-ring` from
+ `experiments/2026-10-03-balanced-policy/selected.json`; `tp4-ring-nccl-only`
+ from `experiments/2026-10-03-collective-serving` (four-channel arm).
+ 
+diff --git a/include/sparknet_config.h b/include/sparknet_config.h
+index 6960c86..0ab6ac5 100644
+--- a/include/sparknet_config.h
++++ b/include/sparknet_config.h
+@@ -27,12 +27,13 @@ typedef enum sparknet_topology_e {
+     SPARKNET_TOPOLOGY_DIRECT = 0,  /* direct / switched K_N */
+     SPARKNET_TOPOLOGY_RING4  = 1,  /* 4-node switchless ring with host relay */
+     SPARKNET_TOPOLOGY_MESH4  = 2,  /* 4-node full-mesh */
++    SPARKNET_TOPOLOGY_CHAIN3 = 3,  /* 3-node switchless open chain 1-0-2 with middle rank-0 host relay */
+ } sparknet_topology_t;
+ 
+ typedef struct sparknet_rank_config_s {
+     int      world;
+     int      rank;
+-    int      ring4;          /* sparknet_topology_t: 0=direct, 1=ring4, 2=mesh4 */
++    int      ring4;          /* sparknet_topology_t: 0=direct, 1=ring4, 2=mesh4, 3=chain3 */
+     int      n_hca;
+     int      n_stripes;
+     int      traffic_class;
+@@ -47,7 +48,7 @@ typedef struct sparknet_rank_config_s {
+  */
+ int sparknet_parse_cidr_v4(const char *cidr, uint32_t *out_net_host, int *out_prefix);
+ 
+-/* Parse a topology name ("auto", "direct", "switched", "ring4", "mesh4").
++/* Parse a topology name ("auto", "direct", "switched", "ring4", "mesh4", "chain3").
+  * Returns 0 on success, -1 on unknown name.
+  */
+ int sparknet_parse_topology(const char *name, int *out_topology);
+diff --git a/include/sparknet_roce_mesh.h b/include/sparknet_roce_mesh.h
+index efbd9c2..a9cebc1 100644
+--- a/include/sparknet_roce_mesh.h
++++ b/include/sparknet_roce_mesh.h
+@@ -11,10 +11,11 @@
+ extern "C" {
+ #endif
+ 
+-/* Direct-MR 4-node RoCE mesh with 1-hop direct neighbor RDMA, 2-hop 3-tier
+- * cut-through pipelined dual-path relay (64 x 256 KiB staging slots) for
+- * switchless tp4-ring (ring4=1), switched K4 direct mode (ring4=0), and an
+- * RDMA control broadcast channel (rank 0 -> 1..3).
++/* Direct-MR RoCE mesh with 1-hop direct neighbor RDMA, 2-hop 3-tier
++ * cut-through pipelined relay (64 x 256 KiB staging slots) for
++ * switchless tp4-ring (ring4=1) and tp3-chain (ring4=3, 1-0-2 with middle
++ * rank-0 relay), switched/direct mode (ring4=0), and an RDMA control
++ * broadcast channel (rank 0 -> 1..world-1).
+  */
+ #define SPARKNET_ROCE_MESH_ABI_VERSION 2
+ #define SPARKNET_ROCE_MESH_WORLD 4
+@@ -59,10 +60,10 @@ uint64_t roce_mesh_blob_bytes(void);
+  * gid_networks / gid_prefixes: per-HCA IPv4 subnet filter for RoCE v2 GID lookup
+  *   (host byte order network + prefix length; 0/0 matches any single IPv4 RoCE v2 GID).
+  * route_hca: flat [world * n_stripes] local HCA index for each peer and rail
+- *   (-1 / 0xff for self or ring4 opposite peer). n_stripes is 1 or 2; for
+- *   ring4=1 with n_stripes=2 (dual-PCIe-lane ConnectX-7 ports), direct rail 0
+- *   and relay hop-1 use lane 0 while direct rail 1 and relay hop-2 use lane 1,
+- *   saturating both 100G PCIe lanes (200 Gb/s per neighbor, 400 Gb/s per node).
++ *   (-1 / 0xff for self, ring4 opposite peer, or non-adjacent chain3 end peer).
++ *   n_stripes is 1 or 2; for ring4=1 / ring4=3 with n_stripes=2 (dual-PCIe-lane
++ *   ConnectX-7 ports), direct rail 0 and relay hop-1 use lane 0 while direct
++ *   rail 1 and relay hop-2 use lane 1, saturating both 100G PCIe lanes.
+  * out_blob: receives this rank's exchange blob (roce_mesh_blob_bytes() bytes).
+  */
+ roce_mesh_t *roce_mesh_create(
+@@ -96,7 +97,7 @@ roce_mesh_t *roce_mesh_create_from_config(
+ /* Connect all QPs from the gathered [world * roce_mesh_blob_bytes()] blobs. */
+ int roce_mesh_connect(roce_mesh_t *m, const void *all_blobs, size_t blobs_bytes);
+ 
+-/* Start the 2-hop relay thread (no-op when ring4 == 0). */
++/* Start the 2-hop relay thread (no-op when ring4 == 0, or on chain3 endpoints). */
+ int roce_mesh_start(roce_mesh_t *m);
+ void roce_mesh_stop(roce_mesh_t *m);
+ void roce_mesh_destroy(roce_mesh_t *m);
+diff --git a/recipes/README.md b/recipes/README.md
+index 1fb1be8..91b20a1 100644
+--- a/recipes/README.md
++++ b/recipes/README.md
+@@ -16,6 +16,7 @@ documentation addresses.
+ | `tp2-direct.json` | 2 | One-shot direct over one cable + NCCL over both | configuration path, unmeasured here |
+ | `direct-nccl-only.json` | 2 or 3 | NCCL only, every pair cabled | control |
+ | `tp3-triangle.json` | 3 | One-shot direct + NCCL | promoted spark-ds41f baseline |
++| `tp3-chain.json` | 3 | One-shot chain3 middle-head relay + DirectMesh | three adjacent nodes of a four-node ring (middle node at rank 0), zero recabling |
+ | `tp4-ring.json` | 4 | One-shot ring4 relay + balanced NCCL | measured candidate |
+ | `tp4-ring-nccl-only.json` | 4 | NCCL neighbour ring | control |
+ | `switched.json` | 2 to 16 | One-shot clique over two rails + NCCL over every rail | configuration path, unmeasured here |
+diff --git a/recipes/tp3-chain.json b/recipes/tp3-chain.json
+new file mode 100644
+index 0000000..b554dad
+--- /dev/null
++++ b/recipes/tp3-chain.json
+@@ -0,0 +1,75 @@
++{
++  "profile": "tp3-chain",
++  "transport": "oneshot-chain3",
++  "fabric": "chain3",
++  "nodes_example": "sparknet/topology/examples/tp3-chain.json",
++  "status": "switchless 3-node open chain (1-0-2, middle control node at rank 0, zero recabling from a 4-node ring): one-shot rank-0 host relay + neighbour-only runtime-connect NCCL or DirectMesh",
++  "evidence": "three adjacent nodes of a four-node switchless ring with middle rank-0 host relay; C proxy simulator and 3-Spark ConnectX-7 hardware verification",
++  "required_nccl_patches": [
++    "0001-ib-cts-nreqs-acquire-fence.patch"
++  ],
++  "common_environment": {
++    "NCCL_ALGO": "Ring",
++    "NCCL_BUFFSIZE": "4194304",
++    "NCCL_COLLNET_ENABLE": "0",
++    "NCCL_CROSS_NIC": "1",
++    "NCCL_CUMEM_ENABLE": "1",
++    "NCCL_CUMEM_HOST_ENABLE": "0",
++    "NCCL_DEBUG": "WARN",
++    "NCCL_DEBUG_SUBSYS": "INIT",
++    "NCCL_GIN_ENABLE": "0",
++    "NCCL_IB_ADDR_FAMILY": "AF_INET",
++    "NCCL_IB_DISABLE": "0",
++    "NCCL_IB_MERGE_NICS": "1",
++    "NCCL_IB_ROCE_VERSION_NUM": "2",
++    "NCCL_IB_SUBNET_AWARE_ROUTING": "1",
++    "NCCL_IB_SUBNET_PREFIX_LEN": "24",
++    "NCCL_IGNORE_CPU_AFFINITY": "1",
++    "NCCL_LL128_BUFFSIZE": "262144",
++    "NCCL_MAX_NCHANNELS": "4",
++    "NCCL_MIN_NCHANNELS": "4",
++    "NCCL_MNNVL_ENABLE": "0",
++    "NCCL_NET": "IB",
++    "NCCL_NET_PLUGIN": "none",
++    "NCCL_NVLS_ENABLE": "0",
++    "NCCL_P2P_DISABLE": "1",
++    "NCCL_PAT_ENABLE": "0",
++    "NCCL_PROTO": "^LL128",
++    "NCCL_RMA_DISABLE": "1",
++    "NCCL_RUNTIME_CONNECT": "1",
++    "NCCL_SHM_DISABLE": "1",
++    "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
++    "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "2097152",
++    "SPARKNET_ROCE_TIMEOUT_MS": "10000",
++    "TORCH_NCCL_ASYNC_ERROR_HANDLING": "1"
++  },
++  "per_node_environment": {
++    "dgx2": {
++      "GLOO_SOCKET_IFNAME": "enP7s7",
++      "NCCL_IB_HCA": "=roceP2p1s0f0,roceP2p1s0f1,rocep1s0f0,rocep1s0f1",
++      "NCCL_SOCKET_IFNAME": "=enP7s7",
++      "SPARKNET_ROCE_PEER_HCAS": "{\"1\":[\"rocep1s0f1\",\"roceP2p1s0f1\"],\"2\":[\"rocep1s0f0\",\"roceP2p1s0f0\"]}",
++      "SPARKNET_ROCE_SUBNETS": "{\"roceP2p1s0f0\":\"10.23.2.0/24\",\"roceP2p1s0f1\":\"10.12.2.0/24\",\"rocep1s0f0\":\"10.23.1.0/24\",\"rocep1s0f1\":\"10.12.1.0/24\"}",
++      "SPARKNET_ROCE_TOPOLOGY": "chain3",
++      "TP_SOCKET_IFNAME": "enP7s7"
++    },
++    "dgx1": {
++      "GLOO_SOCKET_IFNAME": "enP7s7",
++      "NCCL_IB_HCA": "=roceP2p1s0f0,rocep1s0f0",
++      "NCCL_SOCKET_IFNAME": "=enP7s7",
++      "SPARKNET_ROCE_PEER_HCAS": "{\"0\":[\"rocep1s0f0\",\"roceP2p1s0f0\"]}",
++      "SPARKNET_ROCE_SUBNETS": "{\"roceP2p1s0f0\":\"10.12.2.0/24\",\"rocep1s0f0\":\"10.12.1.0/24\"}",
++      "SPARKNET_ROCE_TOPOLOGY": "chain3",
++      "TP_SOCKET_IFNAME": "enP7s7"
++    },
++    "dgx3": {
++      "GLOO_SOCKET_IFNAME": "enP7s7",
++      "NCCL_IB_HCA": "=roceP2p1s0f1,rocep1s0f1",
++      "NCCL_SOCKET_IFNAME": "=enP7s7",
++      "SPARKNET_ROCE_PEER_HCAS": "{\"0\":[\"rocep1s0f1\",\"roceP2p1s0f1\"]}",
++      "SPARKNET_ROCE_SUBNETS": "{\"roceP2p1s0f1\":\"10.23.2.0/24\",\"rocep1s0f1\":\"10.23.1.0/24\"}",
++      "SPARKNET_ROCE_TOPOLOGY": "chain3",
++      "TP_SOCKET_IFNAME": "enP7s7"
++    }
++  }
++}
+diff --git a/sparknet/cli.py b/sparknet/cli.py
+index eda06ab..f7d8d75 100644
+--- a/sparknet/cli.py
++++ b/sparknet/cli.py
+@@ -152,7 +152,8 @@ def cmd_topology_subset(args) -> int:
+     text = json.dumps(document, indent=2) + "\n"
+     if args.out:
+         Path(args.out).write_text(text)
+-        print(f"wrote {args.out}: {len(document['nodes'])} nodes, validates as oneshot-direct")
++        kind = "oneshot-chain3" if not topology.problems(document, "oneshot-chain3") else "oneshot-direct"
++        print(f"wrote {args.out}: {len(document['nodes'])} nodes, validates as {kind}")
+     else:
+         print(text, end="")
+     return 0
+diff --git a/sparknet/nccl/profiles.py b/sparknet/nccl/profiles.py
+index 007ac7a..04990d9 100644
+--- a/sparknet/nccl/profiles.py
++++ b/sparknet/nccl/profiles.py
+@@ -88,6 +88,24 @@ PROFILES: dict[str, dict[str, Any]] = {
+         "oneshot": dict(_DIRECT_ONESHOT),
+         "evidence": "spark-ds41f manifests/baselines/2026-10-02-karmic-kraken-r5o-64k.json; experiments/2026-09-27-nccl-fence",
+     },
++    "tp3-chain": {
++        "transport": "oneshot-chain3",
++        "node_counts": (3,),
++        "status": "switchless 3-node open chain (1-0-2, middle control node at rank 0, zero recabling from a 4-node ring): one-shot rank-0 host relay + neighbour-only runtime-connect NCCL or DirectMesh",
++        "nccl": {
++            **RING_ENV,
++            "NCCL_MIN_NCHANNELS": "4",
++            "NCCL_MAX_NCHANNELS": "4",
++            "NCCL_BUFFSIZE": "4194304",
++            "NCCL_LL128_BUFFSIZE": "262144",
++            "NCCL_PROTO": "^LL128",
++            "NCCL_SWITCHLESS_BIDIRECTIONAL": None,
++            "NCCL_MIN_TRAFFIC_PER_CHANNEL": None,
++            "NCCL_THREAD_THRESHOLDS": None,
++        },
++        "oneshot": dict(_DIRECT_ONESHOT),
++        "evidence": "three adjacent nodes of a four-node switchless ring with middle rank-0 host relay; C proxy simulator and 3-Spark ConnectX-7 hardware verification",
++    },
+     "direct-nccl-only": {
+         "transport": "nccl-direct",
+         "node_counts": (2, 3),
+diff --git a/sparknet/oneshot/_proxy.py b/sparknet/oneshot/_proxy.py
+index cf78a6e..e45e6ac 100644
+--- a/sparknet/oneshot/_proxy.py
++++ b/sparknet/oneshot/_proxy.py
+@@ -429,7 +429,7 @@ class Proxy:
+         that network (``0.0.0.0/0``: any address) and fails naming the device
+         when there is none or more than one.
+         """
+-        if topology not in ("direct", "ring4", "mesh4"):
++        if topology not in ("direct", "ring4", "mesh4", "chain3"):
+             raise ValueError(f"unknown RoCE topology: {topology}")
+         self.topology = topology
+         self.traffic_class = _traffic_class()
+@@ -458,7 +458,7 @@ class Proxy:
+             networks,
+             prefixes,
+             self.traffic_class,
+-            {"direct": 0, "ring4": 1, "mesh4": 2}[topology],
++            {"direct": 0, "ring4": 1, "mesh4": 2, "chain3": 3}[topology],
+             ctypes.c_void_p(int(region_ptr)),
+             int(region_bytes),
+             int(slot_bytes),
+diff --git a/sparknet/oneshot/_roce_config.c b/sparknet/oneshot/_roce_config.c
+index 6e547dd..a20e6ae 100644
+--- a/sparknet/oneshot/_roce_config.c
++++ b/sparknet/oneshot/_roce_config.c
+@@ -77,6 +77,10 @@ int sparknet_parse_topology(const char *name, int *out_topology) {
+         *out_topology = SPARKNET_TOPOLOGY_MESH4;
+         return 0;
+     }
++    if (strcmp(name, "chain3") == 0) {
++        *out_topology = SPARKNET_TOPOLOGY_CHAIN3;
++        return 0;
++    }
+     return -1;
+ }
+ 
+@@ -287,7 +291,7 @@ int sparknet_parse_rank_config(
+         cfg_set_err(err, err_cap, "sparknet_parse_rank_config: NULL argument");
+         return -1;
+     }
+-    if (topology_override < SPARKNET_TOPOLOGY_AUTO || topology_override > SPARKNET_TOPOLOGY_MESH4) {
++    if (topology_override < SPARKNET_TOPOLOGY_AUTO || topology_override > SPARKNET_TOPOLOGY_CHAIN3) {
+         cfg_set_err(err, err_cap, "invalid topology_override: %d", topology_override);
+         return -1;
+     }
+@@ -321,7 +325,9 @@ int sparknet_parse_rank_config(
+ 
+     int world = 0;
+     int found = 0;
++    int found_rank1 = 0;
+     size_t rank_obj_start = 0, rank_obj_end = 0;
++    size_t rank1_obj_start = 0, rank1_obj_end = 0;
+     while (arr.pos < arr.len) {
+         j_skip_ws(&arr);
+         if (arr.pos >= arr.len) {
+@@ -349,6 +355,11 @@ int sparknet_parse_rank_config(
+                 return -1;
+             }
+         }
++        if (node_rank == 1) {
++            found_rank1 = 1;
++            rank1_obj_start = obj_start;
++            rank1_obj_end = obj_end;
++        }
+         if (node_rank == rank) {
+             if (found) {
+                 cfg_set_err(err, err_cap, "duplicate rank %d in nodes.json", rank);
+@@ -485,16 +496,47 @@ int sparknet_parse_rank_config(
+             } else {
+                 ring4 = SPARKNET_TOPOLOGY_DIRECT;
+             }
++        } else if (world == 3 && has_peer_hcas) {
++            if ((rank == 1 && peer_counts[0] > 0 && peer_counts[2] == 0) ||
++                (rank == 2 && peer_counts[0] > 0 && peer_counts[1] == 0)) {
++                ring4 = SPARKNET_TOPOLOGY_CHAIN3;
++            } else if (rank == 0 && found_rank1) {
++                /* Rank 0 (the head/control node) has cables to both 1 and 2 in
++                 * both a triangle and a middle-head chain; check whether rank 1
++                 * reaches rank 2 directly. */
++                size_t r1_ph = 0;
++                if (j_find_field(json_text, rank1_obj_start, rank1_obj_end, "roce_peer_hcas", &r1_ph) == 0) {
++                    size_t r1_p2 = 0;
++                    int has_p2 = j_find_field(json_text, r1_ph, rank1_obj_end, "2", &r1_p2);
++                    ring4 = (has_p2 == 1) ? SPARKNET_TOPOLOGY_CHAIN3 : SPARKNET_TOPOLOGY_DIRECT;
++                } else {
++                    ring4 = SPARKNET_TOPOLOGY_DIRECT;
++                }
++            } else {
++                ring4 = SPARKNET_TOPOLOGY_DIRECT;
++            }
+         } else {
+             ring4 = SPARKNET_TOPOLOGY_DIRECT;
+         }
+     }
+     out->ring4 = ring4;
+ 
++    if (ring4 == SPARKNET_TOPOLOGY_CHAIN3) {
++        if (world != 3) {
++            cfg_set_err(err, err_cap, "chain3 requires world == 3 (got %d)", world);
++            return -1;
++        }
++        if ((rank == 1 && peer_counts[2] > 0) || (rank == 2 && peer_counts[1] > 0)) {
++            cfg_set_err(err, err_cap, "chain3 requires middle rank 0 as head/relay; end rank %d must not route to end peer", rank);
++            return -1;
++        }
++    }
++
+     /* Populate local HCA table and flat route_hca[peer * n_stripes + lane]. */
+     for (int p = 0; p < world; p++) {
+         if (p == rank) continue;
+         if (ring4 == SPARKNET_TOPOLOGY_RING4 && p == (rank + 2) % world) continue;
++        if (ring4 == SPARKNET_TOPOLOGY_CHAIN3 && ((rank == 1 && p == 2) || (rank == 2 && p == 1))) continue;
+         if (peer_counts[p] <= 0) {
+             cfg_set_err(err, err_cap, "rank %d missing HCA route for adjacent peer %d", rank, p);
+             return -1;
+diff --git a/sparknet/oneshot/_roce_proxy.c b/sparknet/oneshot/_roce_proxy.c
+index af4d3eb..a297124 100644
+--- a/sparknet/oneshot/_roce_proxy.c
++++ b/sparknet/oneshot/_roce_proxy.c
+@@ -559,10 +559,18 @@ int roce_layout(int world, uint64_t slot_bytes, uint64_t *out) {
+ 
+ uint64_t roce_blob_bytes(void) { return sizeof(roce_blob_t); }
+ 
+-// Modes: 0 direct, 1 CPU relay, 2 NIC-forwarded mesh. Only mode 1 omits opposite QPs.
++// Modes: 0 direct, 1 ring4 CPU relay, 2 mesh4 NIC-forwarded, 3 chain3 middle rank-0 CPU relay.
+ static int adjacent(int world, int rank, int peer, int ring4) {
+-    return peer != rank && (ring4 != 1 || peer == (rank + 1) % world ||
+-                            peer == (rank + world - 1) % world);
++    if (peer == rank) {
++        return 0;
++    }
++    if (ring4 == 1) {
++        return peer == (rank + 1) % world || peer == (rank + world - 1) % world;
++    }
++    if (ring4 == 3) {
++        return rank == 0 || peer == 0;
++    }
++    return 1;
+ }
+ 
+ // The source GID of HCA h: the single IPv4 RoCE v2 entry of its port's GID
+@@ -944,7 +952,8 @@ roce_ctx_t *roce_create(int world, int rank, const char *const *hca_names, int n
+         n_stripes < 1 || n_stripes > ROCE_MAX_STRIPES || route_hca == NULL ||
+         gid_network == NULL || gid_prefix == NULL ||
+         traffic_class < 0 || traffic_class > 255 ||
+-        (ring4 < 0 || ring4 > 2) || (ring4 && world != 4) ||
++        (ring4 < 0 || ring4 > 3) || ((ring4 == 1 || ring4 == 2) && world != 4) ||
++        (ring4 == 3 && world != 3) ||
+         (n_stripes > 2 && (n_stripes != 4 || ring4 != 2 || n_hca != 4))) {
+         snprintf(err, err_len, "invalid roce runtime geometry");
+         return NULL;
+@@ -1238,9 +1247,10 @@ static int flag_lanes(const roce_ctx_t *c) {
+     return c->n_stripes * (c->ring4 == 1 ? 2 : 1);
+ }
+ 
+-static int post_fragment(roce_ctx_t *c, uint32_t seq,
+-                         int origin, int p, uint8_t *send, int lane,
+-                         uint64_t byte_offset, uint32_t stripe_bytes, int flag_lane) {
++static int post_fragment_at(roce_ctx_t *c, uint32_t seq,
++                            int origin, int p, uint8_t *src_buf, int lane,
++                            uint64_t remote_offset, uint32_t stripe_bytes,
++                            int flag_lane, uint64_t flag_suboff) {
+     uint32_t slot = seq & 1u;
+     uint32_t seq_copy = seq;
+     {
+@@ -1263,9 +1273,10 @@ static int post_fragment(roce_ctx_t *c, uint32_t seq,
+             }
+         }
+         uint64_t remote = c->peer_addr[p];
++        uint64_t tag_copy = ((uint64_t)seq << 32) | 1ull;
+         struct ibv_sge flag_sge = {
+-            .addr = (uint64_t)(uintptr_t)&seq_copy,
+-            .length = 4,
++            .addr = (uint64_t)(uintptr_t)(flag_suboff ? (const void *)&tag_copy : (const void *)&seq_copy),
++            .length = flag_suboff ? 8u : 4u,
+             .lkey = 0,
+         };
+         struct ibv_send_wr flag_wr = {
+@@ -1279,7 +1290,7 @@ static int post_fragment(roce_ctx_t *c, uint32_t seq,
+         flag_wr.wr.rdma.remote_addr =
+             remote + c->flag_off +
+             (((uint64_t)origin * ROCE_SLOTS + slot) * (uint64_t)flag_lanes(c) +
+-             (uint64_t)flag_lane) * ROCE_FLAG_STRIDE;
++             (uint64_t)flag_lane) * ROCE_FLAG_STRIDE + flag_suboff;
+         flag_wr.wr.rdma.rkey = c->peer_rkey[lane][p];
+ 
+         struct ibv_send_wr data_wr;
+@@ -1287,7 +1298,7 @@ static int post_fragment(roce_ctx_t *c, uint32_t seq,
+         struct ibv_send_wr *first_wr = &flag_wr;
+         if (stripe_bytes != 0) {
+             data_sge = (struct ibv_sge){
+-                .addr = (uint64_t)(uintptr_t)(send + byte_offset),
++                .addr = (uint64_t)(uintptr_t)src_buf,
+                 .length = stripe_bytes,
+                 .lkey = hca->mr->lkey,
+             };
+@@ -1302,7 +1313,7 @@ static int post_fragment(roce_ctx_t *c, uint32_t seq,
+             data_wr.wr.rdma.remote_addr =
+                 remote + c->recv_off +
+                 ((uint64_t)origin * ROCE_SLOTS + slot) * c->slot_bytes +
+-                byte_offset;
++                remote_offset;
+             data_wr.wr.rdma.rkey = c->peer_rkey[lane][p];
+             first_wr = &data_wr;
+         }
+@@ -1317,6 +1328,13 @@ static int post_fragment(roce_ctx_t *c, uint32_t seq,
+     return 0;
+ }
+ 
++static int post_fragment(roce_ctx_t *c, uint32_t seq,
++                         int origin, int p, uint8_t *send, int lane,
++                         uint64_t byte_offset, uint32_t stripe_bytes, int flag_lane) {
++    return post_fragment_at(c, seq, origin, p, send + byte_offset, lane,
++                            byte_offset, stripe_bytes, flag_lane, 0u);
++}
++
+ static int post_chunk_progress(roce_ctx_t *c, uint32_t seq,
+                                int origin, int p, uint8_t *send, int lane,
+                                uint64_t byte_offset, uint32_t chunk_bytes,
+@@ -1575,7 +1593,9 @@ static void stripe_range(uint32_t nbytes, int width, int lane,
+ static int post_path(roce_ctx_t *c, uint32_t seq, uint32_t nbytes,
+                      int origin, int p, uint8_t *send, int lane) {
+     int width = peer_width(c->world, c->rank, p, c->n_stripes);
+-    int slice = c->ring4 ? lane : (int)(((uint32_t)lane + seq + (uint32_t)origin + (uint32_t)p) % (uint32_t)width);
++    int slice = (c->ring4 == 1 || c->ring4 == 3)
++        ? lane
++        : (int)(((uint32_t)lane + seq + (uint32_t)origin + (uint32_t)p) % (uint32_t)width);
+     uint32_t offset, packs;
+     stripe_range(nbytes, width, slice, &offset, &packs);
+     return post_fragment(c, seq, origin, p, send, lane,
+@@ -1803,6 +1823,114 @@ static inline int relay_both_directions(roce_ctx_t *c, uint32_t seq, uint32_t nb
+     return relay_both_directions_mode(c, seq, nbytes, 0, 0);
+ }
+ 
++// 3-node open chain (1 - 0 - 2) with the middle control node at rank 0:
++// rank 0 relays rank 1 -> rank 2 and rank 2 -> rank 1.
++// In flood mode each end rank lands in rank 0's recv[origin][slot] with
++// flag[origin][slot][lane]. In exchange mode origin 1 stages chunk[2] into
++// rank 0's unused self-slot recv[0][slot] + 0 with flag[0][slot][lane] + 0,
++// and origin 2 stages chunk[1] into recv[0][slot] + nbytes with
++// flag[0][slot][lane] + 64 (disjoint cache line); rank 0 forwards both into
++// the end ranks' recv[origin][slot] with flag[origin][slot][lane] + 0, so GPU
++// flag waits match direct mode.
++typedef struct {
++    unsigned pending;
++    uint32_t nbytes;
++    int exchange;
++    int active_stripes;
++} chain3_relay_t;
++
++static void relay_chain3_init(roce_ctx_t *c, uint32_t nbytes, int exchange,
++                              int single_lane, chain3_relay_t *relay) {
++    if (c->ring4 != 3 || c->rank != 0) {
++        relay->pending = 0u;
++        return;
++    }
++    relay->active_stripes = single_lane ? 1 : c->n_stripes;
++    relay->nbytes = nbytes;
++    relay->exchange = exchange;
++    relay->pending = (1u << (2 * relay->active_stripes)) - 1u;
++}
++
++static int relay_chain3_step(roce_ctx_t *c, uint32_t seq, chain3_relay_t *relay) {
++    const int active_stripes = relay->active_stripes;
++    const uint32_t nbytes = relay->nbytes;
++    const int exchange = relay->exchange;
++    for (int fragment = 0; fragment < 2 * active_stripes; fragment++) {
++        unsigned bit = 1u << fragment;
++        if (!(relay->pending & bit)) continue;
++        int direction = fragment % 2, lane = fragment / 2;
++        int origin = direction == 0 ? 1 : 2;
++        int destination = direction == 0 ? 2 : 1;
++        int stage_slot = exchange ? 0 : origin;
++        uint64_t flag_suboff = (exchange && direction == 1) ? 64u : 0u;
++        uint8_t *flag_base = c->region + c->flag_off +
++            (((size_t)stage_slot * ROCE_SLOTS + (seq & 1u)) * (size_t)flag_lanes(c) + (size_t)lane) * ROCE_FLAG_STRIDE +
++            flag_suboff;
++        uint32_t observed;
++        if (flag_suboff) {
++            uint64_t tv = __atomic_load_n((uint64_t *)flag_base, __ATOMIC_ACQUIRE);
++            if (tv == 0ull) continue;
++            observed = (uint32_t)(tv >> 32);
++        } else {
++            observed = __atomic_load_n((uint32_t *)flag_base, __ATOMIC_ACQUIRE);
++        }
++        if ((int32_t)(observed - seq) > 0) {
++            snprintf(c->err, sizeof(c->err), "chain3 relay slot overwritten: rank %d seq %u saw %u",
++                     origin, seq, observed);
++            return -1;
++        }
++        if (observed != seq) continue;
++#if defined(__aarch64__)
++        __asm__ volatile("dmb oshld" ::: "memory");
++#elif defined(__x86_64__)
++        __asm__ volatile("lfence" ::: "memory");
++#else
++        __sync_synchronize();
++#endif
++        uint32_t offset, packs;
++        stripe_range(nbytes, active_stripes, lane, &offset, &packs);
++        uint64_t byte_off = (uint64_t)offset * 16u;
++        uint32_t rel_bytes = packs * 16u;
++        uint64_t stage_off = (exchange && direction == 1) ? (uint64_t)nbytes : 0u;
++        uint8_t *received = c->region + c->recv_off +
++            ((size_t)stage_slot * ROCE_SLOTS + (seq & 1u)) * c->slot_bytes + stage_off;
++        if (post_fragment_at(c, seq, origin, destination, received + byte_off, lane,
++                             byte_off, rel_bytes, lane, 0u) != 0)
++            return -1;
++        relay->pending &= ~bit;
++    }
++    return 0;
++}
++
++static int relay_chain3_mode(roce_ctx_t *c, uint32_t seq, uint32_t nbytes,
++                             int exchange, int single_lane) {
++    chain3_relay_t relay;
++    proxy_wait_t wait = {{0, 0}, 0, 0};
++    relay_chain3_init(c, nbytes, exchange, single_lane, &relay);
++    if (!relay.pending) return 0;
++    for (unsigned spins = 1u;; spins++) {
++        if (relay_chain3_step(c, seq, &relay) != 0) return -1;
++        if (!relay.pending) return 0;
++        if (proxy_wait_check(c, seq, spins, "chain3 relay", relay.pending, &wait) != 0) return -1;
++    }
++}
++
++static int post_chain3_far(roce_ctx_t *c, uint32_t seq, uint32_t nbytes,
++                           uint8_t *far_send, int single_lane) {
++    const int active_stripes = single_lane ? 1 : c->n_stripes;
++    const uint64_t stage_off = (c->rank == 2) ? (uint64_t)nbytes : 0u;
++    const uint64_t flag_suboff = (c->rank == 2) ? 64u : 0u;
++    for (int lane = 0; lane < active_stripes; lane++) {
++        uint32_t offset, packs;
++        stripe_range(nbytes, active_stripes, lane, &offset, &packs);
++        uint64_t byte_off = (uint64_t)offset * 16u;
++        if (post_fragment_at(c, seq, 0, 0, far_send + byte_off, lane,
++                             stage_off + byte_off, packs * 16u, lane, flag_suboff) != 0)
++            return -1;
++    }
++    return 0;
++}
++
+ // Post one peer's whole payload over the paths that reach it directly.
+ static int post_adjacent(roce_ctx_t *c, uint32_t seq, uint32_t nbytes, int p,
+                          uint8_t *peer_send, int single_lane) {
+@@ -1847,8 +1975,10 @@ static int post_sliced_exchange(roce_ctx_t *c, uint32_t seq, uint32_t nbytes,
+     volatile uint32_t *ctrl = (volatile uint32_t *)(c->region + c->ctrl_off);
+     unsigned waiting = ((1u << c->world) - 1u) & ~(1u << c->rank);
+     ring4_relay_t relay = {.pending = 0u};
++    chain3_relay_t c3_relay = {.pending = 0u};
+     proxy_wait_t wait = {{0, 0}, 0, 0};
+     if (c->ring4 == 1) relay_init(c, seq, nbytes, 1, single_lane, &relay);
++    if (c->ring4 == 3) relay_chain3_init(c, nbytes, 1, single_lane, &c3_relay);
+     for (unsigned spins = 1u;; spins++) {
+         for (int step = 1; waiting && step < c->world; step++) {
+             int p = (c->rank + step) % c->world;
+@@ -1858,14 +1988,18 @@ static int post_sliced_exchange(roce_ctx_t *c, uint32_t seq, uint32_t nbytes,
+             uint8_t *peer_send = send + (size_t)p * nbytes;
+             int rc = adjacent(c->world, c->rank, p, c->ring4)
+                 ? post_adjacent(c, seq, nbytes, p, peer_send, single_lane)
+-                : post_opposite(c, seq, nbytes, peer_send, single_lane);
++                : (c->ring4 == 3
++                    ? post_chain3_far(c, seq, nbytes, peer_send, single_lane)
++                    : post_opposite(c, seq, nbytes, peer_send, single_lane));
+             if (rc != 0) return -1;
+             waiting &= ~(1u << p);
+             if (!waiting) trace_mark(c, seq, TRACE_POSTED);
+         }
+         if (relay.pending && relay_step(c, seq, &relay) != 0) return -1;
+-        if (!waiting && !relay.pending) return 0;
+-        if (proxy_wait_check(c, seq, spins, "sliced exchange", waiting | relay.pending << 16, &wait) != 0)
++        if (c3_relay.pending && relay_chain3_step(c, seq, &c3_relay) != 0) return -1;
++        if (!waiting && !relay.pending && !c3_relay.pending) return 0;
++        if (proxy_wait_check(c, seq, spins, "sliced exchange",
++                             waiting | ((relay.pending | c3_relay.pending) << 16), &wait) != 0)
+             return -1;
+     }
+ }
+@@ -1888,10 +2022,17 @@ static int post_op(roce_ctx_t *c, uint32_t seq, uint32_t raw_nbytes) {
+     uint8_t *send = c->region + c->send_off + (size_t)slot * c->slot_bytes;
+     if (sliced) {
+         if (post_sliced_exchange(c, seq, nbytes, send, single_lane) != 0) return -1;
+-        if (c->ring4 == 1) trace_mark(c, seq, TRACE_RELAYED);
++        if (c->ring4 == 1 || (c->ring4 == 3 && c->rank == 0)) trace_mark(c, seq, TRACE_RELAYED);
+     } else {
+         int active_stripes = single_lane ? 1 : c->n_stripes;
+         int exchange_chained_direct = 0;
++        if (c->ring4 == 3 && exchange && (c->rank == 1 || c->rank == 2)) {
++            // Post the far end's chunk to middle rank 0's unused self-receive slot
++            // first so rank 0 can relay hop 2 while the direct chunk streams on the same QP.
++            int far_peer = 3 - c->rank;
++            uint8_t *far_send = send + (size_t)far_peer * nbytes;
++            if (post_chain3_far(c, seq, nbytes, far_send, single_lane) != 0) return -1;
++        }
+         if (c->ring4 == 1 && exchange) {
+             // Post the opposite rank's two disjoint halves first so the
+             // neighbours can relay hop 2 while the direct neighbour payloads
+@@ -2098,6 +2239,9 @@ static int post_op(roce_ctx_t *c, uint32_t seq, uint32_t raw_nbytes) {
+     if (!sliced && c->ring4 == 1) {
+         if (relay_both_directions_mode(c, seq, nbytes, exchange, single_lane) != 0) return -1;
+         trace_mark(c, seq, TRACE_RELAYED);
++    } else if (!sliced && c->ring4 == 3 && c->rank == 0) {
++        if (relay_chain3_mode(c, seq, nbytes, exchange, single_lane) != 0) return -1;
++        trace_mark(c, seq, TRACE_RELAYED);
+     }
+     c->ops_posted += 1;
+     for (int h = 0; h < c->n_hca; h++) {
+@@ -3950,6 +4094,16 @@ static int mesh_open_hca(roce_mesh_t *m, int h, const char *name,
+ int roce_mesh_abi_version(void) { return (int)ROCE_MESH_ABI_VERSION; }
+ int roce_mesh_blob_size(void) { return (int)sizeof(roce_mesh_blob_t); }
+ 
++static inline int mesh_uses_dir(const roce_mesh_t *m) {
++    return m->ring4 == 1 || m->ring4 == 3;
++}
++
++static inline int mesh_is_relayed_peer(const roce_mesh_t *m, int peer) {
++    if (m->ring4 == 1) return peer == (m->rank ^ 2);
++    if (m->ring4 == 3) return (m->rank == 1 && peer == 2) || (m->rank == 2 && peer == 1);
++    return 0;
++}
++
+ roce_mesh_t *roce_mesh_create(
+     int rank, int world, int ring4,
+     void *slab_ptr, size_t slab_bytes,
+@@ -3966,8 +4120,10 @@ roce_mesh_t *roce_mesh_create(
+         if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "invalid roce_mesh_create args");
+         return NULL;
+     }
+-    if ((ring4 != 0 && ring4 != 1) || (ring4 == 1 && world != 4)) {
+-        if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "roce_mesh ring4 must be 0, or 1 with world == 4");
++    if ((ring4 != 0 && ring4 != 1 && ring4 != 3) ||
++        (ring4 == 1 && world != 4) ||
++        (ring4 == 3 && world != 3)) {
++        if (err_buf && err_cap > 0) snprintf(err_buf, err_cap, "roce_mesh ring4 must be 0, 1 (world == 4), or 3 (world == 3)");
+         return NULL;
+     }
+     roce_mesh_t *m = (roce_mesh_t *)calloc(1, sizeof(*m));
+@@ -3986,14 +4142,22 @@ roce_mesh_t *roce_mesh_create(
+     atomic_store_explicit(&m->relay_parked, 0u, memory_order_relaxed);
+     atomic_store_explicit(&m->worker_parked, 0u, memory_order_relaxed);
+     atomic_store_explicit(&m->mesh_wake_epoch, 0u, memory_order_relaxed);
+-    m->dir_peer[0] = (rank + 1) & 3; /* CW */
+-    m->dir_peer[1] = (rank + 3) & 3; /* CCW */
++    if (ring4 == 3) {
++        /* 1 (left end) <-> 0 (middle head/relay) <-> 2 (right end):
++         * dir 0 moves rightward (1->0, 0->2); dir 1 moves leftward (2->0, 0->1),
++         * preserving peer_dir == (dir ^ 1) on every cabled edge. */
++        m->dir_peer[0] = (rank == 1) ? 0 : (rank == 0 ? 2 : -1);
++        m->dir_peer[1] = (rank == 2) ? 0 : (rank == 0 ? 1 : -1);
++    } else {
++        m->dir_peer[0] = (rank + 1) & 3; /* CW */
++        m->dir_peer[1] = (rank + 3) & 3; /* CCW */
++    }
+ 
+     m->ctrl_rx_off = 0u;
+     m->ctrl_tx_off = m->ctrl_rx_off + (size_t)ROCE_MESH_CTRL_SLOTS * ROCE_MESH_CTRL_SLOT_BYTES;
+     m->ctrl_fwd_off = m->ctrl_tx_off + (size_t)ROCE_MESH_MAX_WORLD * ROCE_MESH_CTRL_SLOT_BYTES;
+     size_t off = m->ctrl_fwd_off + (size_t)ROCE_MESH_CTRL_SLOTS * ROCE_MESH_CTRL_SLOT_BYTES;
+-    if (ring4 == 1) {
++    if (mesh_uses_dir(m)) {
+         size_t desc_bytes = (2u * (size_t)ROCE_MESH_RELAY_SLOTS * sizeof(roce_mesh_relay_desc_t) + 4095u) & ~(size_t)4095u;
+         m->relay_desc_off = off;
+         off += desc_bytes;
+@@ -4011,7 +4175,7 @@ roce_mesh_t *roce_mesh_create(
+     memset(aux_ptr, 0, m->aux_bytes);
+     m->aux_buf = (uint8_t *)aux_ptr;
+ 
+-    if (ring4 == 1) {
++    if (ring4 == 1 || (ring4 == 3 && rank == 0)) {
+         const char *cpu_env = getenv("SPARKNET_ROCE_MESH_RELAY_CPU");
+         if (!cpu_env || !cpu_env[0]) cpu_env = "fast";
+         int ncpu = resolve_proxy_cpus_claimed(cpu_env, m->proxy_cpu_mask,
+@@ -4047,14 +4211,15 @@ roce_mesh_t *roce_mesh_create(
+         blob.mtu[h] = (uint32_t)m->hca[h].mtu;
+     }
+ 
+-    if (ring4 == 1) {
++    if (mesh_uses_dir(m)) {
+         for (int dir = 0; dir < 2; dir++) {
+             int p = m->dir_peer[dir];
++            if (p < 0) continue;
+             for (int r = 0; r < 2; r++) {
+                 int lane = (r < n_stripes) ? r : 0;
+                 int h = route_hca[p * n_stripes + lane];
+                 if (h < 0 || h >= n_hca) {
+-                    snprintf(m->err, sizeof(m->err), "invalid ring4 neighbor HCA %d for peer %d rail %d", h, p, r);
++                    snprintf(m->err, sizeof(m->err), "invalid neighbor HCA %d for peer %d rail %d", h, p, r);
+                     goto fail;
+                 }
+                 m->dir_hca[dir][r] = h;
+@@ -4134,9 +4299,10 @@ int roce_mesh_connect(roce_mesh_t *m, const void *all_blobs, size_t blobs_bytes)
+         m->peer_aux_addr[p] = all[p].aux_addr;
+     }
+ 
+-    if (m->ring4 == 1) {
++    if (mesh_uses_dir(m)) {
+         for (int dir = 0; dir < 2; dir++) {
+             int nb = m->dir_peer[dir];
++            if (nb < 0) continue;
+             int peer_dir = dir ^ 1;
+             for (int r = 0; r < 2; r++) {
+                 int lh = m->dir_hca[dir][r];
+@@ -4321,8 +4487,9 @@ static void *mesh_relay_main(void *arg) {
+             }
+         }
+ 
+-        /* 2. On Rank 1, forward Rank 0 -> Rank 2 RDMA control packets over CW. */
+-        if (m->rank == 1) {
++        /* 2. On ring4 Rank 1, forward Rank 0 -> Rank 2 RDMA control packets over CW
++         * (on chain3, middle Rank 0 reaches both Rank 1 and Rank 2 directly in 1 hop). */
++        if (m->ring4 == 1 && m->rank == 1) {
+             uint32_t cslot = ctrl_fwd_seq & (ROCE_MESH_CTRL_SLOTS - 1u);
+             uint8_t *slot_ptr = m->aux_buf + m->ctrl_fwd_off + (size_t)cslot * ROCE_MESH_CTRL_SLOT_BYTES;
+             _Atomic uint64_t *tr = (_Atomic uint64_t *)(slot_ptr + ROCE_MESH_CTRL_TRAILER_OFF);
+@@ -4477,7 +4644,7 @@ static void *mesh_relay_main(void *arg) {
+                             has_rx = 1;
+                         }
+                     }
+-                    if (!has_rx && m->rank == 1) {
++                    if (!has_rx && m->ring4 == 1 && m->rank == 1) {
+                         uint32_t cslot = ctrl_fwd_seq & (ROCE_MESH_CTRL_SLOTS - 1u);
+                         uint8_t *slot_ptr = m->aux_buf + m->ctrl_fwd_off + (size_t)cslot * ROCE_MESH_CTRL_SLOT_BYTES;
+                         _Atomic uint64_t *tr = (_Atomic uint64_t *)(slot_ptr + ROCE_MESH_CTRL_TRAILER_OFF);
+@@ -4534,7 +4701,7 @@ static void *mesh_relay_main(void *arg) {
+ 
+ int roce_mesh_start(roce_mesh_t *m) {
+     if (!m) return -1;
+-    if (m->ring4 == 0) return 0;
++    if (m->ring4 == 0 || (m->ring4 == 3 && m->rank != 0)) return 0;
+     if (atomic_load_explicit(&m->running, memory_order_acquire)) return 0;
+     atomic_store_explicit(&m->relay_parked, 0u, memory_order_release);
+     atomic_store_explicit(&m->failed, 0, memory_order_release);
+@@ -4602,10 +4769,10 @@ int roce_mesh_post_direct_write(
+     }
+     uint32_t r = rail & 1u;
+ 
+-    /* 2-hop pipelined relay path for ring4 opposite rank (rank ^ 2). */
+-    if (m->ring4 == 1 && peer_rank == (m->rank ^ 2)) {
++    /* 2-hop pipelined relay path for ring4 opposite rank or chain3 far end (1<->2 via middle rank 0). */
++    if (mesh_is_relayed_peer(m, peer_rank)) {
+         mesh_wake(m);
+-        int dir = (int)r; /* rail 0 -> CW (FWD_CW), rail 1 -> CCW (FWD_CCW) */
++        int dir = (m->ring4 == 3) ? (m->rank == 1 ? 0 : 1) : (int)r;
+         int nb = m->dir_peer[dir];
+         roce_mesh_hca_t *hca = &m->hca[m->dir_hca[dir][0]];
+         _Atomic uint64_t *credit_ptr =
+@@ -4708,7 +4875,7 @@ int roce_mesh_post_direct_write(
+     struct ibv_qp *qp = NULL;
+     roce_mesh_hca_t *hca = NULL;
+     uint32_t remote_rkey = 0u;
+-    if (m->ring4 == 1) {
++    if (mesh_uses_dir(m)) {
+         int dir = (peer_rank == m->dir_peer[0]) ? 0 : 1;
+         qp = m->dir_direct_qp[dir][r];
+         hca = &m->hca[m->dir_hca[dir][r]];
+@@ -4769,8 +4936,8 @@ int roce_mesh_poll_direct_send_cq(
+         return -1;
+     }
+     uint32_t r = rail & 1u;
+-    if (m->ring4 == 1 && peer_rank == (m->rank ^ 2)) {
+-        int dir = (int)r;
++    if (mesh_is_relayed_peer(m, peer_rank)) {
++        int dir = (m->ring4 == 3) ? (m->rank == 1 ? 0 : 1) : (int)r;
+         if (mesh_drain_hop1_cq(m, dir) < 0) return -1;
+         int out = 0;
+         while (out < max_cqes && m->relay_done_head[dir] != m->relay_done_tail[dir]) {
+@@ -4780,7 +4947,7 @@ int roce_mesh_poll_direct_send_cq(
+         return out;
+     }
+     struct ibv_cq *cq = NULL;
+-    if (m->ring4 == 1) {
++    if (mesh_uses_dir(m)) {
+         int dir = (peer_rank == m->dir_peer[0]) ? 0 : 1;
+         cq = m->dir_direct_cq[dir][r];
+     } else {
+@@ -4822,15 +4989,16 @@ int roce_mesh_post_ctrl_send(
+     roce_mesh_hca_t *hca = NULL;
+     uint64_t rbase = 0u;
+     uint32_t rrkey = 0u;
+-    if (m->ring4 == 1) {
++    if (mesh_uses_dir(m)) {
+         mesh_wake(m);
+-        if (peer_rank == 2) {
++        if (m->ring4 == 1 && peer_rank == 2) {
+             int nb = m->dir_peer[0]; /* Rank 1 */
+             qp = m->dir_ctrl_qp[0];
+             hca = &m->hca[m->dir_hca[0][0]];
+             rbase = m->peer_aux_addr[nb] + m->ctrl_fwd_off + (size_t)cslot * ROCE_MESH_CTRL_SLOT_BYTES;
+             rrkey = m->peer_aux_rkey[nb][0];
+         } else {
++            /* On chain3, middle Rank 0 has direct 1-hop ctrl QPs to both Rank 1 (dir=1) and Rank 2 (dir=0). */
+             int dir = (peer_rank == m->dir_peer[0]) ? 0 : 1;
+             qp = m->dir_ctrl_qp[dir];
+             hca = &m->hca[m->dir_hca[dir][0]];
+@@ -4894,8 +5062,8 @@ int roce_mesh_wait_ctrl_send(roce_mesh_t *m, int peer_rank, uint32_t seq, int ti
+         return -1;
+     }
+     struct ibv_cq *cq = NULL;
+-    if (m->ring4 == 1) {
+-        int dir = (peer_rank == 2 || peer_rank == m->dir_peer[0]) ? 0 : 1;
++    if (mesh_uses_dir(m)) {
++        int dir = ((m->ring4 == 1 && peer_rank == 2) || peer_rank == m->dir_peer[0]) ? 0 : 1;
+         cq = m->dir_ctrl_cq[dir];
+     } else {
+         cq = m->sw_ctrl_cq[peer_rank];
+@@ -4957,7 +5125,7 @@ int roce_mesh_try_poll_ctrl_recv(
+     _Atomic uint64_t *tr = (_Atomic uint64_t *)(slot_ptr + ROCE_MESH_CTRL_TRAILER_OFF);
+     uint64_t tval = atomic_load_explicit(tr, memory_order_acquire);
+     if ((uint32_t)tval != (expected_seq + 1u)) {
+-        if (m->ring4 == 1 && atomic_load_explicit(&m->relay_parked, memory_order_relaxed) != 0u) {
++        if (mesh_uses_dir(m) && atomic_load_explicit(&m->relay_parked, memory_order_relaxed) != 0u) {
+             mesh_wake(m);
+         }
+         return 0;
+@@ -5003,7 +5171,7 @@ static int mesh_post_direct_raw(
+     struct ibv_qp *qp = NULL;
+     roce_mesh_hca_t *hca = NULL;
+     uint32_t remote_rkey = 0u;
+-    if (m->ring4 == 1) {
++    if (mesh_uses_dir(m)) {
+         int dir = (peer_rank == m->dir_peer[0]) ? 0 : 1;
+         qp = m->dir_direct_qp[dir][r];
+         hca = &m->hca[m->dir_hca[dir][r]];
+@@ -5063,7 +5231,7 @@ static int mesh_drain_direct_cq_exact(
+     if (needed <= 0) return 0;
+     uint32_t r = rail & 1u;
+     struct ibv_cq *cq = NULL;
+-    if (m->ring4 == 1) {
++    if (mesh_uses_dir(m)) {
+         int dir = (peer_rank == m->dir_peer[0]) ? 0 : 1;
+         cq = m->dir_direct_cq[dir][r];
+     } else {
+@@ -5345,6 +5513,85 @@ int roce_mesh_exchange_alltoall(
+         return 0;
+     }
+ 
++    if (m->ring4 == 3) {
++        mesh_wake(m);
++        int far_peer = (m->rank == 1) ? 2 : (m->rank == 2 ? 1 : -1);
++        for (int r = 0; r < n_rails; r++) {
++            for (int d = 0; d < 2; d++) {
++                int p = m->dir_peer[d];
++                if (p < 0) continue;
++                size_t lo = send_off + (size_t)p * peer_stride + r_off[r];
++                size_t ro = recv_off + (size_t)m->rank * peer_stride + r_off[r];
++                size_t fo = flag_off + (size_t)m->rank * 16u + (size_t)r * 8u;
++                if (mesh_post_direct_raw(m, p, (uint32_t)r, lo, ro, r_len[r], 1, fo, seq, 1, seq) != 0) {
++                    return -1;
++                }
++            }
++        }
++        if (far_peer >= 0) {
++            size_t lo = send_off + (size_t)far_peer * peer_stride;
++            size_t ro = recv_off + (size_t)m->rank * peer_stride;
++            size_t fo = flag_off + (size_t)m->rank * 16u;
++            if (roce_mesh_post_direct_write(m, far_peer, 0u, lo, ro, peer_bytes, fo, seq, seq) != 0) {
++                return -1;
++            }
++        }
++        for (int p = 0; p < m->world; p++) {
++            if (p == m->rank) continue;
++            if (p == far_peer) {
++                wait_offs[n_wait++] = flag_off + (size_t)p * 16u;
++            } else {
++                for (int r = 0; r < n_rails; r++) {
++                    wait_offs[n_wait++] = flag_off + (size_t)p * 16u + (size_t)r * 8u;
++                }
++            }
++        }
++        if (mesh_wait_flags_eq(m, wait_offs, n_wait, seq, timeout_ms) != 0) return -1;
++        if (far_peer >= 0) {
++            /* Signal middle rank 0 that our 2-hop relay completed so rank 0 cannot
++             * enter seq+1 and reuse flag slots while end ranks are still completing seq. */
++            size_t ack_off = flag_off + 64u + (size_t)m->rank * 8u;
++            if (mesh_post_direct_raw(m, 0, 0u, 0u, 0u, 0u, 1, ack_off, seq, 1, seq) != 0) {
++                return -1;
++            }
++        }
++        for (int r = 0; r < n_rails; r++) {
++            for (int d = 0; d < 2; d++) {
++                int p = m->dir_peer[d];
++                if (p < 0) continue;
++                int expected_cqes = (far_peer >= 0 && p == 0 && r == 0) ? 2 : 1;
++                if (mesh_drain_direct_cq_exact(m, p, (uint32_t)r, expected_cqes, timeout_ms) != 0) return -1;
++            }
++        }
++        if (m->rank == 0) {
++            size_t ack_offs[2] = {flag_off + 64u + 8u, flag_off + 64u + 16u};
++            if (mesh_wait_flags_eq(m, ack_offs, 2, seq, timeout_ms) != 0) return -1;
++        }
++        if (far_peer >= 0) {
++            uint64_t deadline = (timeout_ms > 0)
++                ? (idle_now_ns() + (uint64_t)timeout_ms * 1000000ull)
++                : 0u;
++            int got = 0;
++            uint32_t spins = 0u;
++            while (got < 1) {
++                uint64_t ids[16];
++                int n = roce_mesh_poll_direct_send_cq(m, far_peer, 0u, ids, 16);
++                if (n < 0) return -1;
++                got += n;
++                if (got < 1 && (++spins & 4095u) == 0u) {
++                    if (atomic_load_explicit(&m->failed, memory_order_acquire)) return -1;
++                    if (deadline && idle_now_ns() > deadline) {
++                        snprintf(m->err, sizeof(m->err), "chain3 exchange hop1 CQ timeout seq=%llu",
++                                 (unsigned long long)seq);
++                        atomic_store_explicit(&m->failed, 1, memory_order_release);
++                        return -1;
++                    }
++                }
++            }
++        }
++        return 0;
++    }
++
+     /* ring4 == 0: 1-hop direct dual-rail to all peers in cyclic permutation order
+      * (peer-outer so both HCAs start DMA immediately and no rank suffers N-to-1 incast). */
+     for (int step = 1; step < m->world; step++) {
+@@ -5433,6 +5680,52 @@ static inline int mesh_flags_ge(roce_mesh_t *m, size_t f0, size_t f1, int n_rail
+     return 1;
+ }
+ 
++static inline int mesh_post_ag_chain3_wave(
++    roce_mesh_t *m,
++    int dir,
++    int peer,
++    int src,
++    int from_send,
++    int n_rails,
++    const roce_mesh_seg_t *segs,
++    int n_segs,
++    size_t w_idx,
++    size_t wave_bytes,
++    size_t step_flag_base,
++    uint64_t fval
++) {
++    size_t f_off0 = step_flag_base + (dir == 0 ? 0u : 16u);
++    size_t f_off1 = step_flag_base + (dir == 0 ? 8u : 24u);
++    for (int si = 0; si < n_segs; si++) {
++        int is_last = (si == n_segs - 1);
++        size_t nb = (size_t)segs[si].nbytes;
++        size_t st = (size_t)segs[si].stride;
++        size_t w_off = (wave_bytes > 0u) ? (w_idx * wave_bytes) : 0u;
++        if (w_off > nb) w_off = nb;
++        size_t w_len = nb - w_off;
++        if (wave_bytes > 0u && w_len > wave_bytes) w_len = wave_bytes;
++
++        size_t base_lo = (size_t)(from_send ? segs[si].send_off : segs[si].recv_off) +
++                         (size_t)src * st + w_off;
++        size_t base_ro = (size_t)segs[si].recv_off +
++                         (size_t)src * st + w_off;
++
++        if (n_rails == 2) {
++            size_t q0 = (w_len >= 128u) ? mesh_align64(w_len / 2u) : w_len;
++            if (q0 > w_len) q0 = w_len;
++            size_t q1 = w_len - q0;
++            if (mesh_post_direct_raw(m, peer, 0u, base_lo, base_ro, q0,
++                                     is_last, f_off0, fval, is_last, fval) != 0) return -1;
++            if (mesh_post_direct_raw(m, peer, 1u, base_lo + q0, base_ro + q0, q1,
++                                     is_last, f_off1, fval, is_last, fval) != 0) return -1;
++        } else {
++            if (mesh_post_direct_raw(m, peer, 0u, base_lo, base_ro, w_len,
++                                     is_last, f_off0, fval, is_last, fval) != 0) return -1;
++        }
++    }
++    return 0;
++}
++
+ int roce_mesh_allgather_ring(
+     roce_mesh_t *m,
+     const roce_mesh_seg_t *segs,
+@@ -5575,6 +5868,161 @@ int roce_mesh_allgather_ring(
+         return 0;
+     }
+ 
++    if (m->ring4 == 3) {
++        mesh_wake(m);
++        /* Wave-pipelined 2-step dual-rail open-chain AllGather (1 - 0 - 2, middle rank 0).
++         * Capped at 4 waves so every wave owns dedicated step-0 and step-1 flag
++         * slots inside ROCE_MESH_OP_FLAG_STRIDE with zero intra-op slot reuse.
++         */
++        size_t max_nb = 0u;
++        for (int si = 0; si < n_segs; si++) {
++            if ((size_t)segs[si].nbytes > max_nb) max_nb = (size_t)segs[si].nbytes;
++        }
++        size_t wave_bytes = ROCE_MESH_AG_WAVE_BYTES;
++        size_t n_waves = 1u;
++        if (wave_bytes > 0u && max_nb > wave_bytes) {
++            n_waves = (max_nb + wave_bytes - 1u) / wave_bytes;
++            if (n_waves > 4u) {
++                wave_bytes = mesh_align64((max_nb + 3u) / 4u);
++                n_waves = (max_nb + wave_bytes - 1u) / wave_bytes;
++            }
++        } else {
++            wave_bytes = 0u;
++        }
++
++        int cq_posted[2][2] = {{0, 0}, {0, 0}};
++        int cq_drained[2][2] = {{0, 0}, {0, 0}};
++        uint8_t fwd_posted[2][4];
++        memset(fwd_posted, 0, sizeof(fwd_posted));
++
++        /* Step 0: every rank sends its own shard along every valid neighbor direction. */
++        for (size_t w = 0; w < n_waves; w++) {
++            uint64_t fval = (seq << 16) | (uint64_t)(w + 1u);
++            size_t fb0 = flag_off + (w * 3u + 0u) * 64u;
++            for (int dir = 0; dir < 2; dir++) {
++                int peer = m->dir_peer[dir];
++                if (peer < 0) continue;
++                if (mesh_post_ag_chain3_wave(
++                        m, dir, peer, m->rank, 1, n_rails, segs, n_segs,
++                        w, wave_bytes, fb0, fval) != 0) {
++                    return -1;
++                }
++                for (int r = 0; r < n_rails; r++) cq_posted[dir][r]++;
++            }
++        }
++
++        uint64_t deadline = (timeout_ms > 0)
++            ? (idle_now_ns() + (uint64_t)timeout_ms * 1000000ull)
++            : 0u;
++        uint32_t spins = 0u;
++        for (;;) {
++            int progressed = 0;
++            int all_done = 1;
++            for (int dir = 0; dir < 2; dir++) {
++                int peer = m->dir_peer[dir];
++                if (peer < 0) continue;
++                for (int r = 0; r < n_rails; r++) {
++                    if (cq_drained[dir][r] < cq_posted[dir][r]) {
++                        uint64_t ids[16];
++                        int got = roce_mesh_poll_direct_send_cq(m, peer, (uint32_t)r, ids, 16);
++                        if (got < 0) return -1;
++                        if (got > 0) {
++                            cq_drained[dir][r] += got;
++                            progressed = 1;
++                        }
++                    }
++                }
++            }
++            for (size_t w = 0; w < n_waves; w++) {
++                uint64_t fval = (seq << 16) | (uint64_t)(w + 1u);
++                size_t fb0 = flag_off + (w * 3u + 0u) * 64u;
++                size_t fb1 = flag_off + (w * 3u + 1u) * 64u;
++                if (m->rank == 1) {
++                    /* Left end receives shard[0] (step 0, dir=1 from rank 0) and shard[2] (step 1). */
++                    if (!mesh_flags_ge(m, fb0 + 16u, fb0 + 24u, n_rails, fval) ||
++                        !mesh_flags_ge(m, fb1 + 16u, fb1 + 24u, n_rails, fval)) {
++                        all_done = 0;
++                    }
++                } else if (m->rank == 2) {
++                    /* Right end receives shard[0] (step 0, dir=0 from rank 0) and shard[1] (step 1). */
++                    if (!mesh_flags_ge(m, fb0 + 0u, fb0 + 8u, n_rails, fval) ||
++                        !mesh_flags_ge(m, fb1 + 0u, fb1 + 8u, n_rails, fval)) {
++                        all_done = 0;
++                    }
++                } else {
++                    /* Middle rank 0 receives shard[1] (fb0 + 0/8) -> forwards to rank 2 (dir=0, fb1 + 0/8)
++                     * and receives shard[2] (fb0 + 16/24) -> forwards to rank 1 (dir=1, fb1 + 16/24). */
++                    if (!fwd_posted[0][w]) {
++                        if (mesh_flags_ge(m, fb0 + 0u, fb0 + 8u, n_rails, fval)) {
++                            if (mesh_post_ag_chain3_wave(
++                                    m, 0, m->dir_peer[0], 1, 0, n_rails, segs, n_segs,
++                                    w, wave_bytes, fb1, fval) != 0) {
++                                return -1;
++                            }
++                            fwd_posted[0][w] = 1;
++                            for (int r = 0; r < n_rails; r++) cq_posted[0][r]++;
++                            progressed = 1;
++                        } else {
++                            all_done = 0;
++                        }
++                    }
++                    if (!fwd_posted[1][w]) {
++                        if (mesh_flags_ge(m, fb0 + 16u, fb0 + 24u, n_rails, fval)) {
++                            if (mesh_post_ag_chain3_wave(
++                                    m, 1, m->dir_peer[1], 2, 0, n_rails, segs, n_segs,
++                                    w, wave_bytes, fb1, fval) != 0) {
++                                return -1;
++                            }
++                            fwd_posted[1][w] = 1;
++                            for (int r = 0; r < n_rails; r++) cq_posted[1][r]++;
++                            progressed = 1;
++                        } else {
++                            all_done = 0;
++                        }
++                    }
++                }
++            }
++            if (all_done) break;
++            if (!progressed && (++spins & 4095u) == 0u) {
++                if (atomic_load_explicit(&m->failed, memory_order_acquire)) return -1;
++                if (deadline && idle_now_ns() > deadline) {
++                    snprintf(m->err, sizeof(m->err),
++                             "roce_mesh_allgather_ring(chain3) timeout seq=%llu rank=%d",
++                             (unsigned long long)seq, m->rank);
++                    atomic_store_explicit(&m->failed, 1, memory_order_release);
++                    return -1;
++                }
++            }
++        }
++        if (m->rank != 0) {
++            /* Signal middle rank 0 that all waves have landed so rank 0 cannot enter
++             * seq+1 and overwrite recv[0] before end ranks observe seq. */
++            int ack_dir = (m->rank == 1) ? 0 : 1;
++            size_t ack_off = flag_off + 768u + (size_t)m->rank * 8u;
++            if (mesh_post_direct_raw(m, 0, 0u, 0u, 0u, 0u, 1, ack_off, seq, 1, seq) != 0) {
++                return -1;
++            }
++            cq_posted[ack_dir][0]++;
++        }
++        for (int dir = 0; dir < 2; dir++) {
++            int peer = m->dir_peer[dir];
++            if (peer < 0) continue;
++            for (int r = 0; r < n_rails; r++) {
++                int rem = cq_posted[dir][r] - cq_drained[dir][r];
++                if (rem > 0) {
++                    if (mesh_drain_direct_cq_exact(m, peer, (uint32_t)r, rem, timeout_ms) != 0) {
++                        return -1;
++                    }
++                }
++            }
++        }
++        if (m->rank == 0) {
++            size_t ack_offs[2] = {flag_off + 768u + 8u, flag_off + 768u + 16u};
++            if (mesh_wait_flags_eq(m, ack_offs, 2, seq, timeout_ms) != 0) return -1;
++        }
++        return 0;
++    }
++
+     /* ring4 == 0: 1-hop direct dual-rail AllGather in cyclic permutation order. */
+     size_t wait_offs[ROCE_MESH_MAX_WORLD * 2];
+     int n_wait = 0;
+@@ -5701,7 +6149,7 @@ static void *mesh_worker_main(void *arg) {
+             size_t flag_off = m->worker_ctrl_off + 256u + (size_t)slot * ROCE_MESH_OP_FLAG_STRIDE;
+             int rc = 0;
+             if (op.op_kind == ROCE_MESH_OP_ALLTOALL) {
+-                if (m->ring4 == 1) mesh_wake(m);
++                if (mesh_uses_dir(m)) mesh_wake(m);
+                 rc = roce_mesh_exchange_alltoall(
+                     m,
+                     (size_t)op.segs[0].send_off,
+diff --git a/sparknet/oneshot/mesh.py b/sparknet/oneshot/mesh.py
+index ba79623..8a38c51 100644
+--- a/sparknet/oneshot/mesh.py
++++ b/sparknet/oneshot/mesh.py
+@@ -272,7 +272,7 @@ class DirectMesh:
+             peer_hca_names=None,
+             topology=topo,
+         )
+-        ring4 = 1 if topo == "ring4" else 0
++        ring4 = 1 if topo == "ring4" else (3 if topo == "chain3" else 0)
+         hca_index = {name: i for i, name in enumerate(hca_names)}
+         peer_indices = []
+         for p in range(self.world_size):
+@@ -289,7 +289,8 @@ class DirectMesh:
+ 
+         subnets = _subnets_from_env()
+         gid_nets = _gid_networks(hca_names, subnets)
+-        self.ring4 = bool(ring4)
++        self.ring4 = ring4 == 1
++        self.chain3 = ring4 == 3
+         self.n_stripes = n_stripes
+ 
+         # Allocate GPU-visible mapped UMA slab. Prefer anonymous mmap +
+diff --git a/sparknet/oneshot/runtime.py b/sparknet/oneshot/runtime.py
+index cb5654b..081ce0d 100644
+--- a/sparknet/oneshot/runtime.py
++++ b/sparknet/oneshot/runtime.py
+@@ -153,7 +153,7 @@ ENV_PEER_HCAS = ("SPARKNET_ROCE_PEER_HCAS",)
+ ENV_TIMEOUT_MS = ("SPARKNET_ROCE_TIMEOUT_MS",)
+ ENV_TOPOLOGY = ("SPARKNET_ROCE_TOPOLOGY",)
+ ENV_DISPATCH = ("SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES",)
+-TOPOLOGIES = ("direct", "ring4", "mesh4")
++TOPOLOGIES = ("direct", "ring4", "mesh4", "chain3")
+ 
+ 
+ def _removed_setting_problems(environ: Mapping[str, str]) -> list[str]:
+@@ -296,14 +296,18 @@ def _resolve_hca_topology(
+     All edges use the same stripe count so GPU launch geometry remains fixed.
+     """
+ 
+-    if topology not in ("direct", "ring4", "mesh4") or (topology != "direct" and world_size != 4):
+-        raise ValueError("RoCE topology must be direct, or ring4/mesh4 with four ranks")
++    if (
++        topology not in ("direct", "ring4", "mesh4", "chain3")
++        or (topology in ("ring4", "mesh4") and world_size != 4)
++        or (topology == "chain3" and world_size != 3)
++    ):
++        raise ValueError("RoCE topology must be direct, chain3 with three ranks, or ring4/mesh4 with four ranks")
+     explicit_routes = peer_hca_names
+     if explicit_routes is None:
+         explicit_routes = _peer_hca_names_from_env()
+     if explicit_routes is None:
+         if topology != "direct":
+-            raise ValueError("ring4/mesh4 requires explicit HCA routes in cable order")
++            raise ValueError("ring4/mesh4/chain3 requires explicit HCA routes in cable order")
+         names = tuple(hca_names) if hca_names else discover_hcas()
+         names = names[:MAX_STRIPES]
+         if not names:
+@@ -314,13 +318,17 @@ def _resolve_hca_topology(
+     normalized: dict[int, tuple[str, ...]] = {
+         int(peer): tuple(names) for peer, names in explicit_routes.items()
+     }
+-    expected_peers = ({(rank - 1) % world_size, (rank + 1) % world_size}
+-                      if topology == "ring4" else set(range(world_size)) - {rank})
++    if topology == "ring4":
++        expected_peers = {(rank - 1) % world_size, (rank + 1) % world_size}
++    elif topology == "chain3":
++        expected_peers = {1, 2} if rank == 0 else {0}
++    else:
++        expected_peers = set(range(world_size)) - {rank}
+     if set(normalized) != expected_peers:
+         missing = sorted(expected_peers - set(normalized))
+         extra = sorted(set(normalized) - expected_peers)
+         raise ValueError(
+-            "peer_hca_names must name every non-self rank (direct) or both neighbours (ring4); "
++            "peer_hca_names must name every non-self rank (direct), both neighbours (ring4), or middle-head chain peers (chain3); "
+             f"missing={missing}, extra={extra}"
+         )
+     widths = {len(route) for route in normalized.values()}
+@@ -699,7 +707,9 @@ class RoceOneshotAllReduce:
+             for i, s in enumerate(statuses):
+                 peer_stripes = tuple(s[2].get("peer_stripes", ()))
+                 expected = tuple(
+-                    0 if peer == i or (self.topology == "ring4" and peer == (i + 2) % 4)
++                    0 if peer == i
++                    or (self.topology == "ring4" and peer == (i + 2) % 4)
++                    or (self.topology == "chain3" and i != 0 and peer != 0)
+                     else 2 if reference["hca_count"] == 4 and peer != (i + 2) % 4
+                     else reference["hca_count"]
+                     for peer in range(self.world_size)
+@@ -750,7 +760,11 @@ class RoceOneshotAllReduce:
+             max_size=int(self.max_size),
+             dispatch_max_bytes=int(self.dispatch_max_bytes),
+             slice_idx=6 + 2 * self._counter_classes,
+-            peers_per_port=max(1, (self.world_size - 1) * self.stripe_count // len(self.hca_names)),
++            peers_per_port=(
++                2
++                if self.topology == "chain3"
++                else max(1, (self.world_size - 1) * self.stripe_count // len(self.hca_names))
++            ),
+         )
+         if self.rank == 0:
+             logger.info(
+diff --git a/sparknet/oneshot/trace.py b/sparknet/oneshot/trace.py
+index 2e49e49..478a690 100644
+--- a/sparknet/oneshot/trace.py
++++ b/sparknet/oneshot/trace.py
+@@ -57,7 +57,7 @@ PROXY_WORDS = ("seen", "posted", "relayed", "drained")
+ # so proxy words are used only when this matches the kernel's sequence (0: older traces).
+ W_PROXY_SEQ = W_PROXY + len(PROXY_WORDS)
+ 
+-TOPOLOGY_CODES = {"direct": 0, "ring4": 1, "mesh4": 2}
++TOPOLOGY_CODES = {"direct": 0, "ring4": 1, "mesh4": 2, "chain3": 3}
+ 
+ 
+ def device_defines() -> dict[str, int]:
+@@ -183,12 +183,14 @@ def peer_arrival(row, trace: Trace, peer: int, last: bool = True) -> int:
+ 
+ 
+ def adjacent(world: int, rank: int, peer: int, topology: str) -> bool:
+-    """Peers the proxy posts to directly (the ring relays the opposite rank)."""
++    """Peers the proxy posts to directly (ring4 relays opposite ranks; chain3 relays ends 1<->2 via middle rank 0)."""
+     if peer == rank:
+         return False
+-    if topology != "ring4":
+-        return True
+-    return peer in ((rank + 1) % world, (rank - 1) % world)
++    if topology == "ring4":
++        return peer in ((rank + 1) % world, (rank - 1) % world)
++    if topology == "chain3":
++        return rank == 0 or peer == 0
++    return True
+ 
+ 
+ def phases(trace: Trace) -> dict[str, dict | None]:
+diff --git a/sparknet/topology/examples/tp3-chain.json b/sparknet/topology/examples/tp3-chain.json
+new file mode 100644
+index 0000000..9476ed9
+--- /dev/null
++++ b/sparknet/topology/examples/tp3-chain.json
+@@ -0,0 +1,63 @@
++{
++  "schema_version": 1,
++  "ssh_user": "spark",
++  "nodes": [
++    {
++      "name": "dgx2",
++      "rank": 0,
++      "management_ip": "192.0.2.2",
++      "head": true,
++      "management_interface": "enP7s7",
++      "roce_peer_hcas": {
++        "1": [
++          "rocep1s0f1",
++          "roceP2p1s0f1"
++        ],
++        "2": [
++          "rocep1s0f0",
++          "roceP2p1s0f0"
++        ]
++      },
++      "roce_subnets": {
++        "rocep1s0f0": "10.23.1.0/24",
++        "roceP2p1s0f0": "10.23.2.0/24",
++        "rocep1s0f1": "10.12.1.0/24",
++        "roceP2p1s0f1": "10.12.2.0/24"
++      }
++    },
++    {
++      "name": "dgx1",
++      "rank": 1,
++      "management_ip": "192.0.2.1",
++      "head": false,
++      "management_interface": "enP7s7",
++      "roce_peer_hcas": {
++        "0": [
++          "rocep1s0f0",
++          "roceP2p1s0f0"
++        ]
++      },
++      "roce_subnets": {
++        "rocep1s0f0": "10.12.1.0/24",
++        "roceP2p1s0f0": "10.12.2.0/24"
++      }
++    },
++    {
++      "name": "dgx3",
++      "rank": 2,
++      "management_ip": "192.0.2.3",
++      "head": false,
++      "management_interface": "enP7s7",
++      "roce_peer_hcas": {
++        "0": [
++          "rocep1s0f1",
++          "roceP2p1s0f1"
++        ]
++      },
++      "roce_subnets": {
++        "rocep1s0f1": "10.23.1.0/24",
++        "roceP2p1s0f1": "10.23.2.0/24"
++      }
++    }
++  ]
++}
+diff --git a/sparknet/topology/nodes.py b/sparknet/topology/nodes.py
+index 26b975b..46954bf 100644
+--- a/sparknet/topology/nodes.py
++++ b/sparknet/topology/nodes.py
+@@ -25,17 +25,19 @@ SCHEMA_VERSION = 1
+ TRANSPORTS = (
+     "oneshot-direct",   # 2 or 3 nodes, every pair cabled; one-shot direct + NCCL
+     "nccl-direct",        # 2 or 3 nodes, every pair cabled; NCCL only
++    "oneshot-chain3",   # 3 nodes in an open chain (1-0-2, middle head at rank 0); one-shot rank-0 relay + DirectMesh
+     "oneshot-ring4",    # 4 nodes in a loop; one-shot host relay + NCCL ring
+     "nccl-ring",          # 4 nodes in a loop; NCCL ring only
+     "oneshot-mesh4",    # 4 nodes in a loop; one-shot over NIC forwarding + NCCL ring
+     "oneshot-switched", # 2..16 nodes through a switch; one-shot direct + NCCL
+     "nccl-switched",      # 2..16 nodes through a switch; NCCL only
+ )
++CHAIN_TRANSPORTS = ("oneshot-chain3",)
+ RING_TRANSPORTS = ("nccl-ring", "oneshot-ring4", "oneshot-mesh4")
+ DIRECT_TRANSPORTS = ("oneshot-direct", "nccl-direct")
+ SWITCHED_TRANSPORTS = ("oneshot-switched", "nccl-switched")
+-CABLED_TRANSPORTS = DIRECT_TRANSPORTS + RING_TRANSPORTS
+-ONESHOT_TRANSPORTS = ("oneshot-direct", "oneshot-ring4", "oneshot-mesh4", "oneshot-switched")
++CABLED_TRANSPORTS = DIRECT_TRANSPORTS + CHAIN_TRANSPORTS + RING_TRANSPORTS
++ONESHOT_TRANSPORTS = ("oneshot-direct", "oneshot-chain3", "oneshot-ring4", "oneshot-mesh4", "oneshot-switched")
+ MAX_SWITCHED_NODES = 16  # the proxy's ROCE_MAX_PEERS
+ # DSCP 26 with ECN-capable transport, ECT(0): (26 << 2) | 2. A switch puts it in
+ # its lossless class; cabled links have no switch and send 0, the default.
+@@ -81,9 +83,11 @@ def head_node(nodes: dict) -> dict:
+ 
+ 
+ def fabric_kind(transport: str, node_count: int) -> str:
+-    """``direct2``, ``triangle3``, ``ring4``, ``mesh4`` or ``switched``."""
++    """``direct2``, ``triangle3``, ``chain3``, ``ring4``, ``mesh4`` or ``switched``."""
+     if transport in SWITCHED_TRANSPORTS:
+         return "switched"
++    if transport in CHAIN_TRANSPORTS:
++        return "chain3"
+     if transport == "oneshot-mesh4":
+         return "mesh4"
+     if transport in RING_TRANSPORTS:
+@@ -102,11 +106,13 @@ def traffic_class(transport: str) -> int | None:
+ 
+ def roce_topology(transport: str) -> str:
+     """The runtime routing mode (``SPARKNET_ROCE_TOPOLOGY``) for a transport."""
+-    return {"oneshot-ring4": "ring4", "oneshot-mesh4": "mesh4"}.get(transport, "direct")
++    return {"oneshot-chain3": "chain3", "oneshot-ring4": "ring4", "oneshot-mesh4": "mesh4"}.get(transport, "direct")
+ 
+ 
+ def expected_peers(count: int, rank: int, transport: str) -> set[int]:
+     """Ranks a node must have a physical route to under a cabled ``transport``."""
++    if transport in CHAIN_TRANSPORTS:
++        return {1, 2} if rank == 0 else {0}
+     if transport in RING_TRANSPORTS:
+         return {(rank - 1) % count, (rank + 1) % count}
+     return set(range(count)) - {rank}
+@@ -177,6 +183,9 @@ def problems(nodes: dict, transport: str, *, mesh_paths: int = 2) -> list[str]:
+     if transport in SWITCHED_TRANSPORTS:
+         if not 2 <= count <= MAX_SWITCHED_NODES:
+             errors.append(f"a switched fabric takes 2 to {MAX_SWITCHED_NODES} nodes, got {count}")
++    elif transport in CHAIN_TRANSPORTS:
++        if count != 3:
++            errors.append(f"{transport} requires exactly three nodes in an open chain, got {count}")
+     elif transport in RING_TRANSPORTS:
+         if count != 4:
+             errors.append(f"{transport} requires exactly four nodes in a cable loop, got {count}")
+@@ -261,7 +270,12 @@ def _cabled_problems(by_rank: dict[int, dict], count: int, transport: str) -> li
+         expected = expected_peers(count, rank, transport)
+         routes = node.get("roce_peer_hcas")
+         if not isinstance(routes, dict) or set(routes) != {str(p) for p in expected}:
+-            errors.append(f"{name}: roce_peer_hcas must name peers {sorted(expected)} in cable/rank order")
++            extra_note = (
++                " (oneshot-chain3 requires the middle node cabled to both ends to be rank 0 with head=true)"
++                if transport in CHAIN_TRANSPORTS and rank == 0
++                else ""
++            )
++            errors.append(f"{name}: roce_peer_hcas must name peers {sorted(expected)} in cable/rank order{extra_note}")
+             continue
+         if transport == "oneshot-mesh4" and any(len(v) != 2 for v in routes.values() if isinstance(v, list)):
+             errors.append(f"{name}: oneshot-mesh4 requires two stripes per cable")
+@@ -276,7 +290,7 @@ def _cabled_problems(by_rank: dict[int, dict], count: int, transport: str) -> li
+             back = reverse.get(str(rank)) if isinstance(reverse, dict) else None
+             if not isinstance(back, list) or len(back) != len(hcas):
+                 errors.append(f"{name}: link to rank {peer} must have reciprocal stripe counts")
+-            if transport in RING_TRANSPORTS or "roce_subnets" in node:
++            if transport in RING_TRANSPORTS or transport in CHAIN_TRANSPORTS or "roce_subnets" in node:
+                 for lane, hca in enumerate(hcas):
+                     net = _subnet(node.get("roce_subnets", {}).get(hca))
+                     if net is None:
+@@ -292,8 +306,8 @@ def _cabled_problems(by_rank: dict[int, dict], count: int, transport: str) -> li
+                 errors.append(f"{name}: nccl_hcas {problem}")
+             elif not set(all_hcas) <= set(extra):
+                 errors.append(f"{name}: nccl_hcas must include every routed HCA")
+-            elif transport in RING_TRANSPORTS and set(extra) != set(all_hcas):
+-                errors.append(f"{name}: a neighbour ring has no spare rail; nccl_hcas must equal the routed HCAs")
++            elif (transport in RING_TRANSPORTS or transport in CHAIN_TRANSPORTS) and set(extra) != set(all_hcas):
++                errors.append(f"{name}: a neighbour ring or chain has no spare rail; nccl_hcas must equal the routed HCAs")
+             else:
+                 for hca in set(extra) - set(all_hcas):
+                     if _subnet(node.get("roce_subnets", {}).get(hca)) is None:
+@@ -319,14 +333,15 @@ def _cabled_problems(by_rank: dict[int, dict], count: int, transport: str) -> li
+ 
+ 
+ def subset(nodes: dict, names: list[str]) -> dict:
+-    """A cabled map of just ``names``: a pair or a triangle carved out of a larger map.
+-
+-    Ranks follow the order given (the first name is the head); routes, subnets
+-    and NCCL devices keep only what reaches the chosen peers. Every pair must
+-    share a cable in the source map (two neighbours of a ring, any two or
+-    three nodes of a triangle), and the result validates as a direct map
+-    (``oneshot-direct`` / ``nccl-direct``), so a ring owner can measure a pair
+-    without recabling.
++    """A cabled map of just ``names``: a pair, triangle, or 3-node open chain carved out of a larger map.
++
++    When every pair shares a cable (two neighbours of a ring, any two or three
++    nodes of a triangle), ranks follow the order given (the first name is the
++    head) and the result validates as ``oneshot-direct``. When three nodes form
++    an open chain (three adjacent nodes of a 4-node ring with zero recabling),
++    the unique middle node is always assigned ``rank = 0`` and ``head = True``
++    while the two end nodes take ranks ``1`` and ``2``, validating as
++    ``oneshot-chain3``.
+     """
+     if len(names) not in (2, 3):
+         raise ValueError("a subset has two or three nodes")
+@@ -336,18 +351,41 @@ def subset(nodes: dict, names: list[str]) -> dict:
+     if any(not isinstance(node.get("roce_peer_hcas"), dict) for node in chosen):
+         raise ValueError("subset needs a cabled map (roce_peer_hcas); a switched map already reaches every peer")
+     old_rank = {node["name"]: int(node["rank"]) for node in chosen}
+-    new_rank = {name: index for index, name in enumerate(names)}
++    by_name = {node["name"]: node for node in chosen}
++    chain3 = False
++    ordered_names = list(names)
++    if len(names) == 3:
++        adj = {
++            n: [
++                p for p in names
++                if p != n
++                and isinstance(by_name[n]["roce_peer_hcas"].get(str(old_rank[p])), list)
++                and bool(by_name[n]["roce_peer_hcas"].get(str(old_rank[p])))
++            ]
++            for n in names
++        }
++        mids = [n for n in names if len(adj[n]) == 2]
++        ends = [n for n in names if len(adj[n]) == 1]
++        if len(mids) == 1 and len(ends) == 2 and all(adj[e] == mids for e in ends):
++            chain3 = True
++            ordered_names = [mids[0], *ends]
++    new_rank = {name: index for index, name in enumerate(ordered_names)}
+     result = []
+-    for node in chosen:
++    for name in ordered_names:
++        node = by_name[name]
+         routes: dict[str, list[str]] = {}
+         subnets: dict[str, str] = {}
+-        for peer_name in names:
+-            if peer_name == node["name"]:
++        my_new = new_rank[name]
++        for peer_name in ordered_names:
++            if peer_name == name:
++                continue
++            peer_new = new_rank[peer_name]
++            if chain3 and my_new != 0 and peer_new != 0:
+                 continue
+             route = node["roce_peer_hcas"].get(str(old_rank[peer_name]))
+             if not isinstance(route, list) or not route:
+                 raise ValueError(f"{node['name']} and {peer_name} share no cable in this map")
+-            routes[str(new_rank[peer_name])] = list(route)
++            routes[str(peer_new)] = list(route)
+             for hca in route:
+                 if hca in node.get("roce_subnets", {}):
+                     subnets[hca] = node["roce_subnets"][hca]
+@@ -357,13 +395,13 @@ def subset(nodes: dict, names: list[str]) -> dict:
+         peer_subnets = {net for peer in chosen if peer is not node for net in peer.get("roce_subnets", {}).values()}
+         extra = [hca for hca in node.get("nccl_hcas", []) if hca not in routed
+                  and node.get("roce_subnets", {}).get(hca) in peer_subnets]
+-        new = {"name": node["name"], "rank": new_rank[node["name"]], "management_ip": node["management_ip"],
+-               "head": new_rank[node["name"]] == 0}
++        new = {"name": node["name"], "rank": my_new, "management_ip": node["management_ip"],
++               "head": my_new == 0}
+         for key in ("management_interface",):
+             if key in node:
+                 new[key] = node[key]
+         new["roce_peer_hcas"] = dict(sorted(routes.items(), key=lambda item: int(item[0])))
+-        if extra:
++        if extra and not chain3:
+             new["nccl_hcas"] = routed + extra
+             for hca in extra:
+                 subnets[hca] = node["roce_subnets"][hca]
+@@ -371,9 +409,11 @@ def subset(nodes: dict, names: list[str]) -> dict:
+             new["roce_subnets"] = subnets
+         result.append(new)
+     document = {"schema_version": nodes.get("schema_version", SCHEMA_VERSION), "ssh_user": nodes.get("ssh_user"), "nodes": result}
+-    errors = problems(document, "oneshot-direct")
++    target_transport = "oneshot-chain3" if chain3 else "oneshot-direct"
++    errors = problems(document, target_transport)
+     if errors:
+-        raise ValueError("the subset is not a direct fabric: " + "; ".join(errors))
++        label = "chain3" if chain3 else "direct"
++        raise ValueError(f"the subset is not a {label} fabric: " + "; ".join(errors))
+     return document
+ 
+ 
+@@ -391,9 +431,9 @@ def gid_subnet_problems(node: dict, *args: object) -> list[str]:
+ 
+ 
+ __all__ = [
+-    "CABLED_TRANSPORTS", "DIRECT_TRANSPORTS", "MAX_SWITCHED_NODES", "RING_TRANSPORTS", "ONESHOT_TRANSPORTS",
++    "CABLED_TRANSPORTS", "CHAIN_TRANSPORTS", "DIRECT_TRANSPORTS", "MAX_SWITCHED_NODES", "RING_TRANSPORTS", "ONESHOT_TRANSPORTS",
+     "REMOVED_NODE_FIELDS", "SCHEMA_VERSION", "SWITCHED_TRAFFIC_CLASS", "SWITCHED_TRANSPORTS", "TRANSPORTS",
+     "VIRTUAL_INTERFACES", "expected_peers", "fabric_kind", "gid_subnet_problems", "head_node", "load",
+     "logical_peer_hcas", "mesh_path_specs", "nccl_hcas", "node_by_name", "node_by_rank", "node_hcas",
+-    "problems", "roce_topology", "traffic_class", "uses_oneshot",
++    "problems", "roce_topology", "subset", "traffic_class", "uses_oneshot",
+ ]
+diff --git a/sparknet/topology/render.py b/sparknet/topology/render.py
+index b68ce3e..bbc1028 100644
+--- a/sparknet/topology/render.py
++++ b/sparknet/topology/render.py
+@@ -5,6 +5,7 @@ from __future__ import annotations
+ import json
+ 
+ from .nodes import (
++    CHAIN_TRANSPORTS,
+     RING_TRANSPORTS,
+     SWITCHED_TRANSPORTS,
+     logical_peer_hcas,
+@@ -89,7 +90,7 @@ def node_environment(
+             subnets = {hca: declared[hca] for hca in node_hcas(node, transport) if hca in declared}
+             if subnets:
+                 put("SUBNETS", json.dumps(subnets, separators=(",", ":")))
+-    if transport in RING_TRANSPORTS:
++    if transport in RING_TRANSPORTS or transport in CHAIN_TRANSPORTS:
+         env.update(RING_ENV)
+     # '=' makes NCCL match device names exactly rather than by prefix.
+     env["NCCL_IB_HCA"] = "=" + ",".join(nccl_hcas(node, transport))
+@@ -132,12 +133,12 @@ def gid_setting_problems(env: dict[str, str]) -> list[str]:
+ def environment_problems(env: dict[str, str], transport: str, node_count: int) -> list[str]:
+     """Settings in ``env`` that contradict the transport's fabric policy."""
+     errors = gid_setting_problems(env)
+-    if transport in RING_TRANSPORTS:
++    if transport in RING_TRANSPORTS or transport in CHAIN_TRANSPORTS:
+         for key, value in RING_ENV.items():
+             if str(env.get(key)) != value:
+                 errors.append(f"{transport} requires {key}={value}")
+         channels = [str(env.get(k)) for k in ("NCCL_MIN_NCHANNELS", "NCCL_MAX_NCHANNELS")]
+-        allowed = ("1", "2", "4", "8") if node_count == 4 else ("1",)
++        allowed = ("1", "2", "4", "8") if node_count in (3, 4) else ("1",)
+         if channels[0] not in allowed or channels[0] != channels[1]:
+             errors.append(f"{transport} requires matching NCCL_MIN_NCHANNELS and NCCL_MAX_NCHANNELS in {', '.join(allowed)}")
+         for key in FORBIDDEN_RING_KEYS:
+diff --git a/sparknet/transport/base.py b/sparknet/transport/base.py
+index ace66e4..173712a 100644
+--- a/sparknet/transport/base.py
++++ b/sparknet/transport/base.py
+@@ -13,7 +13,7 @@ class Geometry:
+ 
+     world_size: int
+     rank: int
+-    topology: str  # direct | ring4 | mesh4
++    topology: str  # direct | ring4 | mesh4 | chain3
+     hca_names: tuple[str, ...]
+     peer_hca_indices: tuple[tuple[int, ...], ...]
+     stripe_count: int
+@@ -28,10 +28,12 @@ class Geometry:
+             problems.append("world_size must be 2..16")
+         if not 0 <= self.rank < self.world_size:
+             problems.append("rank must belong to the group")
+-        if self.topology not in ("direct", "ring4", "mesh4"):
++        if self.topology not in ("direct", "ring4", "mesh4", "chain3"):
+             problems.append(f"unknown topology {self.topology!r}")
+-        if self.topology != "direct" and self.world_size != 4:
++        if self.topology in ("ring4", "mesh4") and self.world_size != 4:
+             problems.append(f"{self.topology} requires four ranks")
++        if self.topology == "chain3" and self.world_size != 3:
++            problems.append("chain3 requires three ranks")
+         if not 1 <= len(self.hca_names) <= 4:
+             problems.append("1..4 local HCAs")
+         if len(self.peer_hca_indices) != self.world_size:
+diff --git a/tests/oneshot_sim/README.md b/tests/oneshot_sim/README.md
+index bbe97c1..d9b5603 100644
+--- a/tests/oneshot_sim/README.md
++++ b/tests/oneshot_sim/README.md
+@@ -2,7 +2,7 @@
+ 
+ `simulate.c` includes the production `sparknet/oneshot/_roce_proxy.c` and
+ replaces only libibverbs (`infiniband/verbs.h`) and the GPU endpoint. It runs
+-26,000 collectives across direct3, ring4 and mesh4 with one, two and four
++collectives across direct3, chain3 (middle rank-0 relay), ring4 and mesh4 with one, two and four
+ paths: delayed DMA that reads source bytes at delivery (exposing premature
+ slot reuse), independent per-direction progress, sequence wrap, a proxy that
+ misses two doorbells, mixed-ABI rejection, oversized payloads, a relay
+diff --git a/tests/oneshot_sim/simulate.c b/tests/oneshot_sim/simulate.c
+index 1fa73cb..5a7bb5f 100644
+--- a/tests/oneshot_sim/simulate.c
++++ b/tests/oneshot_sim/simulate.c
+@@ -38,6 +38,7 @@ int ibv_post_send(struct ibv_qp *qp, struct ibv_send_wr *wr, struct ibv_send_wr
+     if (mesh_mode) {
+         roce_mesh_t *c = mesh_ranks[qp->source], *d = mesh_ranks[qp->dest];
+         if (c->ring4 == 1) assert((qp->source + 2) % 4 != qp->dest);
++        if (c->ring4 == 3) assert(qp->source == 0 || qp->dest == 0);
+         pthread_mutex_lock(&lock);
+         for (; wr; wr = wr->next) {
+             assert(wr->num_sge == 1 && wr->opcode == IBV_WR_RDMA_WRITE);
+@@ -118,6 +119,7 @@ int ibv_post_send(struct ibv_qp *qp, struct ibv_send_wr *wr, struct ibv_send_wr
+         return 0;
+     }
+     if (ring4 == 1) assert((qp->source + 2) % 4 != qp->dest);
++    if (ring4 == 3) assert(qp->source == 0 || qp->dest == 0);
+     if (ring4 == 0 && !single_lane_mode) {
+         struct ibv_send_wr *last = wr;
+         while (last->next) last = last->next;
+@@ -294,7 +296,7 @@ static void setup(uint32_t seed) {
+     assert(!roce_layout(world, sim_slot_bytes, layout));
+     for (int r = 0; r < world; r++) {
+         roce_ctx_t *c = ranks[r] = calloc(1, sizeof(*c));
+-        c->world = world; c->rank = r; c->ring4 = ring4; c->n_stripes = stripes; c->n_hca = stripes == 4 ? 4 : 2 * stripes;
++        c->world = world; c->rank = r; c->ring4 = ring4; c->n_stripes = stripes; c->n_hca = stripes == 4 ? 4 : (ring4 == 3 && r != 0 ? stripes : 2 * stripes);
+         c->slot_bytes=sim_slot_bytes; c->region_bytes=layout[4]; c->region=calloc(1, layout[4]);
+         c->recv_off=layout[0]; c->flag_off=layout[1]; c->send_off=layout[2]; c->ctrl_off=layout[3];
+         memset(c->route_hca, 255, sizeof(c->route_hca));
+@@ -310,7 +312,7 @@ static void setup(uint32_t seed) {
+             for (int lane=0; lane<flag_lanes(c); lane++)
+                 for (int slot=0; slot<2; slot++) *flag(c,p,slot,lane)=seed;
+             for (int lane=0; lane<stripes; lane++) {
+-                if (p==r || (ring4 == 1 && p==(r+2)%4) ||
++                if (p==r || !adjacent(world, r, p, ring4) ||
+                     lane >= peer_width(world, r, p, stripes)) continue;
+                 int h = stripes == 4 ? (p == (r+2)%4 ? lane :
+                     (p == (r+1)%4 ? 0 : 2) + lane) : (edge % 2)*stripes+lane;
+@@ -318,7 +320,7 @@ static void setup(uint32_t seed) {
+                 struct ibv_qp *q=c->hca[h].qp[p]=calloc(1,sizeof(*q));
+                 q->source=r; q->dest=p; q->hca=h; q->cq=c->hca[h].cq; q->qp_num=1+r*16+h*4+p;
+             }
+-            if (p!=r && (ring4 != 1 || p!=(r+2)%4)) edge++;
++            if (adjacent(world, r, p, ring4)) edge++;
+         }
+         *(uint32_t *)(c->region+c->ctrl_off)=seed;
+         for (int p = 0; p < world; p++)
+@@ -1024,12 +1026,39 @@ static void cutthrough_ring4_test(uint32_t seed) {
+     cleanup();
+ }
+ 
+-static void mesh_progress(int is_ring4) {
++static void host_op_chain3_test(void) {
++    world = 3; ring4 = 3; stripes = 2; exchange_mode = 1; single_lane_mode = 0;
++    setup(0);
++    roce_set_host_wake(1);
++    roce_host_poll_busy_enter();
++    assert(roce_get_host_poll_busy() == 1);
++    for (int r = 0; r < world; r++) assert(!roce_start(ranks[r]));
++    atomic_store(&host_op_done, 0);
++    pthread_t th[3];
++    struct host_op_arg args[3];
++    for (int r = 0; r < world; r++) {
++        args[r] = (struct host_op_arg){.rank = r, .count = 200};
++        assert(pthread_create(&th[r], NULL, host_op_worker, &args[r]) == 0);
++    }
++    while (atomic_load(&host_op_done) < world) {
++        progress();
++    }
++    for (int r = 0; r < world; r++) pthread_join(th[r], NULL);
++    for (int i = 0; i < 1000; i++) progress();
++    roce_host_poll_busy_exit();
++    assert(roce_get_host_poll_busy() == 0);
++    roce_set_host_wake(0);
++    exchange_mode = 0;
++    cleanup();
++}
++
++static void mesh_progress(int mode) {
+     pthread_mutex_lock(&lock);
++    int nw = (mode == 3) ? 3 : 4;
+     for (int i = 0; i < 16; i++) {
+-        int r = random_u32() % 4;
++        int r = random_u32() % nw;
+         roce_mesh_t *m = mesh_ranks[r];
+-        if (is_ring4) {
++        if (mode == 1 || mode == 3) {
+             int dir = random_u32() % 2;
+             int which = random_u32() % 5;
+             if (which == 0) deliver(m->dir_direct_qp[dir][0]);
+@@ -1038,7 +1067,7 @@ static void mesh_progress(int is_ring4) {
+             else if (which == 3) deliver(m->dir_relay_hop2_qp[dir]);
+             else deliver(m->dir_ctrl_qp[dir]);
+         } else {
+-            int p = random_u32() % 4;
++            int p = random_u32() % nw;
+             if (p == r) continue;
+             int which = random_u32() % 3;
+             if (which == 0) deliver(m->sw_direct_qp[p][0]);
+@@ -1704,12 +1733,263 @@ static void mesh_worker_failure_test(void) {
+     free(m);
+ }
+ 
++struct mesh_coll_arg {
++    roce_mesh_t *m;
++    int op; /* 0 = alltoall, 1 = allgather */
++    size_t send_off, recv_off, peer_bytes, peer_stride, flag_off;
++    roce_mesh_seg_t segs[2];
++    int n_segs;
++    uint64_t seq;
++    int rc;
++};
++
++static void *mesh_coll_worker(void *arg) {
++    struct mesh_coll_arg *a = (struct mesh_coll_arg *)arg;
++    if (a->op == 0) {
++        a->rc = roce_mesh_exchange_alltoall(
++            a->m, a->send_off, a->recv_off, a->peer_bytes, a->peer_stride,
++            a->flag_off, a->seq, 5000);
++    } else {
++        a->rc = roce_mesh_allgather_ring(
++            a->m, a->segs, a->n_segs, a->flag_off, a->seq, 5000);
++    }
++    return NULL;
++}
++
++static void mesh_chain3_test(void) {
++    mesh_mode = 1;
++    const size_t slab_sz = 24u * 1024u * 1024u;
++    uint8_t *slabs[3];
++    roce_mesh_blob_t blobs[3];
++    for (int r = 0; r < 3; r++) {
++        assert(posix_memalign((void **)&slabs[r], 4096, slab_sz) == 0);
++        memset(slabs[r], 0, slab_sz);
++        roce_mesh_t *m = mesh_ranks[r] = calloc(1, sizeof(*m));
++        m->rank = r;
++        m->world = 3;
++        m->ring4 = 3;
++        m->n_hca = (r == 0) ? 4 : 2;
++        m->n_stripes = 2;
++        m->slab_ptr = slabs[r];
++        m->slab_bytes = slab_sz;
++        m->dir_peer[0] = (r == 1) ? 0 : (r == 0 ? 2 : -1);
++        m->dir_peer[1] = (r == 2) ? 0 : (r == 0 ? 1 : -1);
++        m->ctrl_rx_off = 0u;
++        m->ctrl_tx_off = m->ctrl_rx_off + (size_t)ROCE_MESH_CTRL_SLOTS * ROCE_MESH_CTRL_SLOT_BYTES;
++        m->ctrl_fwd_off = m->ctrl_tx_off + (size_t)ROCE_MESH_MAX_WORLD * ROCE_MESH_CTRL_SLOT_BYTES;
++        size_t off = m->ctrl_fwd_off + (size_t)ROCE_MESH_CTRL_SLOTS * ROCE_MESH_CTRL_SLOT_BYTES;
++        size_t desc_bytes = (2u * (size_t)ROCE_MESH_RELAY_SLOTS * sizeof(roce_mesh_relay_desc_t) + 4095u) & ~(size_t)4095u;
++        m->relay_desc_off = off; off += desc_bytes;
++        m->relay_credit_off = off; off += 4096u;
++        m->relay_data_off = off;
++        off += 2u * (size_t)ROCE_MESH_RELAY_SLOTS * ROCE_MESH_RELAY_CHUNK;
++        m->aux_bytes = off;
++        assert(posix_memalign((void **)&m->aux_buf, 4096, m->aux_bytes) == 0);
++        memset(m->aux_buf, 0, m->aux_bytes);
++
++        memset(&blobs[r], 0, sizeof(blobs[r]));
++        blobs[r].abi = ROCE_MESH_ABI_VERSION;
++        blobs[r].world = 3;
++        blobs[r].rank = (uint32_t)r;
++        blobs[r].ring4 = 3;
++        blobs[r].slab_addr = (uint64_t)(uintptr_t)m->slab_ptr;
++        blobs[r].slab_bytes = m->slab_bytes;
++        blobs[r].aux_addr = (uint64_t)(uintptr_t)m->aux_buf;
++        blobs[r].aux_bytes = m->aux_bytes;
++        blobs[r].n_hca = (uint8_t)m->n_hca;
++        blobs[r].n_stripes = (uint8_t)m->n_stripes;
++        for (int h = 0; h < m->n_hca; h++) {
++            m->hca[h].slab_mr = calloc(1, sizeof(struct ibv_mr));
++            m->hca[h].aux_mr = calloc(1, sizeof(struct ibv_mr));
++            m->hca[h].slab_mr->lkey = m->hca[h].slab_mr->rkey = (uint32_t)(900 + r * 8 + h);
++            m->hca[h].aux_mr->lkey = m->hca[h].aux_mr->rkey = (uint32_t)(1100 + r * 8 + h);
++            m->hca[h].gid_index = 3 + h;
++            m->hca[h].mtu = IBV_MTU_4096;
++            m->hca[h].max_inline_data = ROCE_MAX_INLINE_DATA;
++            blobs[r].slab_rkey[h] = m->hca[h].slab_mr->rkey;
++            blobs[r].aux_rkey[h] = m->hca[h].aux_mr->rkey;
++            blobs[r].mtu[h] = IBV_MTU_4096;
++        }
++        uint32_t qpn = (uint32_t)(2000 + r * 64);
++        int edge = 0;
++        for (int dir = 0; dir < 2; dir++) {
++            int nb = m->dir_peer[dir];
++            if (nb < 0) continue;
++            for (int rl = 0; rl < 2; rl++) {
++                int h = edge * 2 + rl;
++                m->dir_hca[dir][rl] = h;
++                blobs[r].dir_hca[dir][rl] = (uint8_t)h;
++                m->dir_direct_cq[dir][rl] = calloc(1, sizeof(struct ibv_cq));
++                struct ibv_qp *q = m->dir_direct_qp[dir][rl] = calloc(1, sizeof(*q));
++                q->source = r; q->dest = nb; q->hca = h; q->cq = m->dir_direct_cq[dir][rl]; q->qp_num = qpn++;
++                blobs[r].dir_direct_qpn[dir][rl] = q->qp_num;
++            }
++            int h0 = m->dir_hca[dir][0];
++            int h1 = m->dir_hca[dir][1];
++            m->dir_relay_hop1_cq[dir] = calloc(1, sizeof(struct ibv_cq));
++            struct ibv_qp *q1 = m->dir_relay_hop1_qp[dir] = calloc(1, sizeof(*q1));
++            q1->source = r; q1->dest = nb; q1->hca = h0; q1->cq = m->dir_relay_hop1_cq[dir]; q1->qp_num = qpn++;
++            blobs[r].dir_relay_hop1_qpn[dir] = q1->qp_num;
++
++            m->dir_relay_hop2_cq[dir] = calloc(1, sizeof(struct ibv_cq));
++            struct ibv_qp *q2 = m->dir_relay_hop2_qp[dir] = calloc(1, sizeof(*q2));
++            q2->source = r; q2->dest = nb; q2->hca = h1; q2->cq = m->dir_relay_hop2_cq[dir]; q2->qp_num = qpn++;
++            blobs[r].dir_relay_hop2_qpn[dir] = q2->qp_num;
++
++            m->dir_ctrl_cq[dir] = calloc(1, sizeof(struct ibv_cq));
++            struct ibv_qp *qc = m->dir_ctrl_qp[dir] = calloc(1, sizeof(*qc));
++            qc->source = r; qc->dest = nb; qc->hca = h0; qc->cq = m->dir_ctrl_cq[dir]; qc->qp_num = qpn++;
++            blobs[r].dir_ctrl_qpn[dir] = qc->qp_num;
++            edge++;
++        }
++    }
++    for (int r = 0; r < 3; r++) {
++        assert(roce_mesh_connect(mesh_ranks[r], blobs, sizeof(blobs)) == 0);
++        assert(roce_mesh_start(mesh_ranks[r]) == 0);
++    }
++
++    /* 1. Direct 1-hop control broadcast from middle rank 0 -> 1 and rank 0 -> 2. */
++    for (uint32_t cseq = 0; cseq < 70u; cseq++) {
++        size_t clen = (cseq & 1u) ? 64u : 1024u;
++        uint8_t pkt[1024];
++        for (size_t j = 0; j < clen; j++) pkt[j] = (uint8_t)((cseq * 31u + j * 5u) & 0xFFu);
++        for (int p = 1; p < 3; p++) assert(roce_mesh_post_ctrl_send(mesh_ranks[0], p, pkt, clen, cseq) == 0);
++        int recvd[3] = {1, 0, 0};
++        while (!recvd[1] || !recvd[2]) {
++            mesh_progress(3);
++            for (int p = 1; p < 3; p++) {
++                if (recvd[p]) continue;
++                const uint8_t *out_p = NULL;
++                size_t out_n = 0;
++                int rc = roce_mesh_try_poll_ctrl_recv(mesh_ranks[p], cseq, &out_p, &out_n);
++                assert(rc >= 0);
++                if (rc == 1) {
++                    assert(out_n == clen && memcmp(out_p, pkt, clen) == 0);
++                    recvd[p] = 1;
++                }
++            }
++        }
++        for (int p = 1; p < 3; p++) {
++            for (int k = 0; k < 20; k++) mesh_progress(3);
++            assert(roce_mesh_wait_ctrl_send(mesh_ranks[0], p, cseq, 5000) == 0);
++        }
++    }
++
++    /* 2. Concurrent Exchange AllToAll and Multi-Wave AllGather on chain3 (1 - 0 - 2). */
++    mesh_prog_ring4 = 3;
++    atomic_store_explicit(&mesh_prog_stop, 0, memory_order_release);
++    pthread_t pth;
++    assert(pthread_create(&pth, NULL, mesh_progress_thread, NULL) == 0);
++
++    const size_t flag_off = 23u * 1024u * 1024u;
++    const size_t ex_sizes[] = {64u, 4096u, 327680u, 1048576u};
++    uint64_t seq = 1u;
++    for (size_t si = 0; si < sizeof(ex_sizes) / sizeof(ex_sizes[0]); si++) {
++        size_t nb = ex_sizes[si];
++        size_t stride = (nb + 4095u) & ~(size_t)4095u;
++        size_t s_off = 0u;
++        size_t r_off = 3u * stride;
++        for (int r = 0; r < 3; r++) {
++            memset(slabs[r] + r_off, 0, 3u * stride);
++            for (int p = 0; p < 3; p++) if (p != r)
++                for (size_t j = 0; j < nb; j++)
++                    slabs[r][s_off + (size_t)p * stride + j] = (uint8_t)((r * 41u + p * 17u + seq * 7u + j) & 0xFFu);
++        }
++        pthread_t th[3];
++        struct mesh_coll_arg args[3];
++        for (int r = 0; r < 3; r++) {
++            args[r] = (struct mesh_coll_arg){
++                .m = mesh_ranks[r], .op = 0,
++                .send_off = s_off, .recv_off = r_off, .peer_bytes = nb, .peer_stride = stride,
++                .flag_off = flag_off, .seq = seq, .rc = -99
++            };
++            assert(pthread_create(&th[r], NULL, mesh_coll_worker, &args[r]) == 0);
++        }
++        for (int r = 0; r < 3; r++) {
++            pthread_join(th[r], NULL);
++            assert(args[r].rc == 0);
++            for (int src = 0; src < 3; src++) if (src != r) {
++                uint8_t *got = slabs[r] + r_off + (size_t)src * stride;
++                for (size_t j = 0; j < nb; j++) {
++                    uint8_t exp = (uint8_t)((src * 41u + r * 17u + seq * 7u + j) & 0xFFu);
++                    assert(got[j] == exp);
++                }
++            }
++        }
++        seq++;
++    }
++
++    const size_t ag_sizes[] = {64u, 65536u, 2560u * 1024u, 5u * 1024u * 1024u};
++    for (size_t si = 0; si < sizeof(ag_sizes) / sizeof(ag_sizes[0]); si++) {
++        size_t nb = ag_sizes[si];
++        size_t stride = (nb + 4095u) & ~(size_t)4095u;
++        int n_segs = (nb <= 65536u) ? 2 : 1;
++        size_t seg0_off = 0u;
++        size_t seg1_off = 3u * stride;
++        for (int r = 0; r < 3; r++) {
++            for (int seg = 0; seg < n_segs; seg++) {
++                size_t base = seg == 0 ? seg0_off : seg1_off;
++                memset(slabs[r] + base, 0, 3u * stride);
++                for (size_t j = 0; j < nb; j++) {
++                    slabs[r][base + (size_t)r * stride + j] =
++                        (uint8_t)((r * 59u + seg * 23u + seq * 11u + j) & 0xFFu);
++                }
++            }
++        }
++        pthread_t th[3];
++        struct mesh_coll_arg args[3];
++        for (int r = 0; r < 3; r++) {
++            args[r] = (struct mesh_coll_arg){
++                .m = mesh_ranks[r], .op = 1,
++                .flag_off = flag_off, .n_segs = n_segs, .seq = seq, .rc = -99
++            };
++            args[r].segs[0] = (roce_mesh_seg_t){seg0_off, seg0_off, nb, stride};
++            args[r].segs[1] = (roce_mesh_seg_t){seg1_off, seg1_off, nb, stride};
++            assert(pthread_create(&th[r], NULL, mesh_coll_worker, &args[r]) == 0);
++        }
++        for (int r = 0; r < 3; r++) {
++            pthread_join(th[r], NULL);
++            assert(args[r].rc == 0);
++            for (int seg = 0; seg < n_segs; seg++) {
++                size_t base = seg == 0 ? seg0_off : seg1_off;
++                for (int src = 0; src < 3; src++) {
++                    uint8_t *got = slabs[r] + base + (size_t)src * stride;
++                    for (size_t j = 0; j < nb; j++) {
++                        uint8_t exp = (uint8_t)((src * 59u + seg * 23u + seq * 11u + j) & 0xFFu);
++                        assert(got[j] == exp);
++                    }
++                }
++            }
++        }
++        seq++;
++    }
++
++    atomic_store_explicit(&mesh_prog_stop, 1, memory_order_release);
++    pthread_join(pth, NULL);
++
++    for (int r = 0; r < 3; r++) {
++        assert(!roce_mesh_failed(mesh_ranks[r]));
++        roce_mesh_stop(mesh_ranks[r]);
++    }
++    for (int k = 0; k < 256; k++) mesh_progress(3);
++    for (int r = 0; r < 3; r++) {
++        roce_mesh_destroy(mesh_ranks[r]);
++        mesh_ranks[r] = NULL;
++        free(slabs[r]);
++    }
++    mesh_mode = 0;
++}
++
+ int main(void) {
+     for(stripes=1;stripes<=2;stripes++) {
+         world=3;ring4=0;run(1000,0);
+         exchange_mode=1;run(500,0);exchange_mode=0;
+         run_sliced(500);
+         single_lane_mode=1;run(500,0);exchange_mode=1;run(300,0);exchange_mode=0;run_sliced(300);single_lane_mode=0;
++        world=3;ring4=3;run(2000,0);run(500,UINT32_MAX-100);
++        exchange_mode=1;run(1000,0);run(300,UINT32_MAX-100);exchange_mode=0;
++        run_sliced(500);
++        single_lane_mode=1;run(500,0);exchange_mode=1;run(300,0);exchange_mode=0;run_sliced(300);single_lane_mode=0;
+         world=4;ring4=1;run(3000,0);run(1000,UINT32_MAX-100);
+         exchange_mode=1;run(1000,0);run(500,UINT32_MAX-100);exchange_mode=0;
+         run_sliced(1000);
+@@ -1726,10 +2006,12 @@ int main(void) {
+     }
+     p2p_failures();
+     host_op_ring4_test();
++    host_op_chain3_test();
+     cutthrough_ring4_test(0);
+     cutthrough_ring4_test(UINT32_MAX - 4u);
+     mesh_run_test(1);
+     mesh_run_test(0);
++    mesh_chain3_test();
+     mesh_late_rank_relay_test(1, 100, 1);
+     mesh_late_rank_relay_test(1, 900, 1);
+     mesh_late_rank_relay_test(1, 900, 0);
+@@ -1740,7 +2022,7 @@ int main(void) {
+     placement();
+     gid_selection();
+     assert(inline_payloads > 0);
+-    printf("PASS: direct3/ring4/mesh4, 1/2/4 paths, single-lane+inline(%llu), cutthrough(%llu/%llu), host-op+futex, broadcast+exchange, sliced exchange(%llu), p2p credit ring, mesh worker failure, bidirectional byte balance, independent directions, no duplicate packs, wrap, delayed DMA, stop/errors, thread placement, GID selection by address (%llu writes)\n", (unsigned long long)inline_payloads, (unsigned long long)cutthrough_progress_writes, (unsigned long long)cutthrough_relay_chunks, (unsigned long long)sliced_chunks, (unsigned long long)messages);
++    printf("PASS: direct3/chain3/ring4/mesh4, 1/2/4 paths, single-lane+inline(%llu), cutthrough(%llu/%llu), host-op+futex, broadcast+exchange, sliced exchange(%llu), p2p credit ring, mesh worker failure, bidirectional byte balance, independent directions, no duplicate packs, wrap, delayed DMA, stop/errors, thread placement, GID selection by address (%llu writes)\n", (unsigned long long)inline_payloads, (unsigned long long)cutthrough_progress_writes, (unsigned long long)cutthrough_relay_chunks, (unsigned long long)sliced_chunks, (unsigned long long)messages);
+ }
+ 
+ /* Setup/teardown stubs. Contexts are supplied by setup; no fake successful NIC discovery. */
+diff --git a/tests/test_c_api.cpp b/tests/test_c_api.cpp
+index b2dcb1d..85a9543 100644
+--- a/tests/test_c_api.cpp
++++ b/tests/test_c_api.cpp
+@@ -54,6 +54,7 @@ static void test_cidr_and_topology() {
+     assert(sparknet_parse_topology("switched", &topo) == 0 && topo == SPARKNET_TOPOLOGY_DIRECT);
+     assert(sparknet_parse_topology("ring4", &topo) == 0 && topo == SPARKNET_TOPOLOGY_RING4);
+     assert(sparknet_parse_topology("mesh4", &topo) == 0 && topo == SPARKNET_TOPOLOGY_MESH4);
++    assert(sparknet_parse_topology("chain3", &topo) == 0 && topo == SPARKNET_TOPOLOGY_CHAIN3);
+     assert(sparknet_parse_topology("bogus", &topo) == -1);
+ }
+ 
+@@ -119,7 +120,30 @@ static void test_example_maps() {
+         assert(cfg.n_stripes() == 2);
+     }
+ 
+-    // 4. tp2-direct (2-node direct)
++    // 4. tp3-chain (3-node open chain 1-0-2, auto-detected chain3=3 on all ranks with middle rank 0)
++    for (int r = 0; r < 3; ++r) {
++        sparknet::RankConfig cfg;
++        std::string err;
++        bool ok = sparknet::RankConfig::from_file(
++            "sparknet/topology/examples/tp3-chain.json", r, cfg, err);
++        assert(ok && err.empty());
++        assert(cfg.world() == 3);
++        assert(cfg.rank() == r);
++        assert(cfg.ring4() == SPARKNET_TOPOLOGY_CHAIN3);
++        assert(cfg.n_stripes() == 2);
++        assert(cfg.n_hca() == (r == 0 ? 4 : 2));
++        if (r == 0) {
++            assert(cfg.route_hca(1, 0) >= 0 && cfg.route_hca(2, 0) >= 0);
++        } else if (r == 1) {
++            assert(cfg.route_hca(0, 0) >= 0 && cfg.route_hca(0, 1) >= 0);
++            assert(cfg.route_hca(2, 0) == -1);
++        } else {
++            assert(cfg.route_hca(0, 0) >= 0 && cfg.route_hca(0, 1) >= 0);
++            assert(cfg.route_hca(1, 0) == -1);
++        }
++    }
++
++    // 5. tp2-direct (2-node direct)
+     for (int r = 0; r < 2; ++r) {
+         sparknet::RankConfig cfg;
+         std::string err;
+diff --git a/tests/test_cli.py b/tests/test_cli.py
+index 8c0ee2d..b391435 100644
+--- a/tests/test_cli.py
++++ b/tests/test_cli.py
+@@ -57,6 +57,19 @@ class CliTest(unittest.TestCase):
+         self.assertEqual(run("nccl", "validate", "--profile", "switched", "--nodes", "17")[0], 1)
+ 
+     def test_examples_nccl_and_policy(self):
++        code, text = run("topology", "validate", str(EXAMPLES / "tp3-chain.json"), "--transport", "oneshot-chain3")
++        self.assertEqual(code, 0, text)
++        code, text = run("topology", "render", str(EXAMPLES / "tp3-chain.json"), "dgx2", "--transport", "oneshot-chain3", "--profile", "tp3-chain", "--json")
++        self.assertEqual(code, 0, text)
++        chain_env = json.loads(text)
++        self.assertEqual(chain_env["SPARKNET_ROCE_TOPOLOGY"], "chain3")
++        self.assertEqual(chain_env["NCCL_RUNTIME_CONNECT"], "1")
++        code, text = run("topology", "subset", EXAMPLE, "dgx1", "dgx2", "dgx3")
++        self.assertEqual(code, 0, text)
++        subset_doc = json.loads(text)
++        self.assertEqual(len(subset_doc["nodes"]), 3)
++        self.assertEqual(subset_doc["nodes"][0]["name"], "dgx2")
++        self.assertTrue(subset_doc["nodes"][0]["head"])
+         code, text = run("topology", "example", "tp4-ring")
+         self.assertEqual(code, 0)
+         self.assertEqual(len(json.loads(text)["nodes"]), 4)
+diff --git a/tests/test_nccl_profiles.py b/tests/test_nccl_profiles.py
+index 04d3003..26a2f50 100644
+--- a/tests/test_nccl_profiles.py
++++ b/tests/test_nccl_profiles.py
+@@ -44,6 +44,18 @@ class ProfileTest(unittest.TestCase):
+         self.assertEqual(profiles.problems(env, node_count=3), [])
+         self.assertEqual(profiles.required_patches(env), ["0001-ib-cts-nreqs-acquire-fence.patch"])
+ 
++    def test_tp3_chain_profile_validates(self):
++        env = profiles.environment("tp3-chain")
++        self.assertEqual(env["NCCL_ALGO"], "Ring")
++        self.assertEqual(env["NCCL_RUNTIME_CONNECT"], "1")
++        self.assertEqual(env["NCCL_CUMEM_ENABLE"], "1")
++        self.assertEqual(env["NCCL_MIN_NCHANNELS"], "4")
++        self.assertEqual(env["NCCL_MAX_NCHANNELS"], "4")
++        self.assertEqual(env["SPARKNET_ROCE_ALLGATHER_MAX_BYTES"], "4194304")
++        self.assertEqual(profiles.problems(env, node_count=3), [])
++        self.assertEqual(profiles.problems(env, node_count=3, patched_nccl=False), [])
++        self.assertEqual(profiles.required_patches(env), ["0001-ib-cts-nreqs-acquire-fence.patch"])
++
+     def test_nccl_only_profile_carries_no_oneshot_settings(self):
+         env = profiles.environment("tp4-ring-nccl-only")
+         self.assertFalse(any(k.startswith("SPARKNET_") for k in env))
+diff --git a/tests/test_oneshot_cpu.py b/tests/test_oneshot_cpu.py
+index 835fbb5..fea093c 100644
+--- a/tests/test_oneshot_cpu.py
++++ b/tests/test_oneshot_cpu.py
+@@ -44,7 +44,7 @@ class ProxySimulatorTest(unittest.TestCase):
+             self.assertEqual(build.returncode, 0, build.stderr)
+             run = subprocess.run([binary], capture_output=True, text=True, timeout=300)
+             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+-            self.assertIn("PASS: direct3/ring4/mesh4", run.stdout)
++            self.assertIn("PASS: direct3/chain3/ring4/mesh4", run.stdout)
+             self.assertIn("sliced exchange(", run.stdout)
+             self.assertIn("p2p credit ring", run.stdout)
+             self.assertIn("mesh worker failure", run.stdout)
+@@ -293,6 +293,25 @@ class TopologyResolverTest(unittest.TestCase):
+                 self.assertEqual(result[(rank + 2) % 4], ())
+                 self.assertEqual({p: result[p] for p in peers}, routes)
+ 
++    def test_chain3_routes_middle_rank0_to_both_ends(self):
++        for rank, peers in ((0, (1, 2)), (1, (0,)), (2, (0,))):
++            for width in (1, 2):
++                routes = {p: tuple(f"hca{p}_{i}" for i in range(width)) for p in peers}
++                names, result, stripes = self.resolve(world_size=3, rank=rank, hca_names=None,
++                                                      peer_hca_names=routes, topology="chain3")
++                self.assertEqual((len(names), stripes), (len(peers) * width, width))
++                self.assertEqual(result[rank], ())
++                if rank == 1:
++                    self.assertEqual(result[2], ())
++                elif rank == 2:
++                    self.assertEqual(result[1], ())
++                self.assertEqual({p: result[p] for p in peers}, routes)
++        with self.assertRaises(ValueError):
++            self.resolve(world_size=4, rank=0, hca_names=("a",), peer_hca_names={1: ("a",)}, topology="chain3")
++        with self.assertRaises(ValueError):
++            # End rank as rank 0 (only cabled to rank 1) must be rejected on chain3.
++            self.resolve(world_size=3, rank=0, hca_names=("a",), peer_hca_names={1: ("a",)}, topology="chain3")
++
+     def test_invalid_geometry_rejected(self):
+         for world, routes in ((3, {1: ("a",), 2: ("b",)}), (4, None), (4, {1: ("a",), 2: ("b",), 3: ("c",)})):
+             with self.assertRaises(ValueError):
+@@ -369,8 +388,11 @@ class LauncherGeometryTest(unittest.TestCase):
+                                                   hca_count=hca_count, neighbor_lanes=neighbor_lanes)
+                     wait = header[header.index("__device__ __forceinline__ void roce_wait_flags("):]
+                     select = wait[wait.index("int peer = tidx / ROCE_HCA_COUNT;"):wait.index("if (active) {")]
++                    skip_defines = ("#define ROCE_REDUCE_GROUP ", "#define ROCE_GATHER_GROUP ")
+                     defines = "".join(line + "\n" for line in header.splitlines()
+-                                      if line.startswith("#define ROCE_") and "(" not in line.split()[1])
++                                      if line.startswith("#define ROCE_")
++                                      and "(" not in line.split()[1]
++                                      and not line.startswith(skip_defines))
+                     program = (f"#include <stdbool.h>\n#include <stdio.h>\n{defines}"
+                                "int main(void) {\n"
+                                "    for (int tidx = 0; tidx < ROCE_WORLD * ROCE_HCA_COUNT; tidx++) {\n"
+diff --git a/tests/test_topology.py b/tests/test_topology.py
+index 6b0a8c3..7a0d40e 100644
+--- a/tests/test_topology.py
++++ b/tests/test_topology.py
+@@ -19,6 +19,7 @@ class NodeMapTest(unittest.TestCase):
+     def setUp(self):
+         self.two = example("tp2-direct")
+         self.three = example("tp3-triangle")
++        self.chain = example("tp3-chain")
+         self.four = example("tp4-ring")
+         self.switched = example("switched")
+ 
+@@ -26,6 +27,7 @@ class NodeMapTest(unittest.TestCase):
+         for transport in ("oneshot-direct", "nccl-direct"):
+             self.assertEqual(topology.problems(self.two, transport), [], transport)
+             self.assertEqual(topology.problems(self.three, transport), [], transport)
++        self.assertEqual(topology.problems(self.chain, "oneshot-chain3"), [])
+         for transport in ("oneshot-ring4", "nccl-ring", "oneshot-mesh4"):
+             self.assertEqual(topology.problems(self.four, transport), [], transport)
+         self.assertEqual(topology.problems(self.four, "oneshot-mesh4", mesh_paths=4), [])
+@@ -35,10 +37,13 @@ class NodeMapTest(unittest.TestCase):
+     def test_fabric_kinds_and_wrong_shapes(self):
+         self.assertEqual(topology.fabric_kind("oneshot-direct", 2), "direct2")
+         self.assertEqual(topology.fabric_kind("nccl-direct", 3), "triangle3")
++        self.assertEqual(topology.fabric_kind("oneshot-chain3", 3), "chain3")
++        self.assertEqual(topology.roce_topology("oneshot-chain3"), "chain3")
+         self.assertEqual(topology.fabric_kind("nccl-ring", 4), "ring4")
+         self.assertEqual(topology.fabric_kind("oneshot-mesh4", 4), "mesh4")
+         self.assertEqual(topology.fabric_kind("nccl-switched", 8), "switched")
+         self.assertTrue(any("nccl-ring, oneshot-ring4 or oneshot-mesh4" in p for p in topology.problems(self.four, "oneshot-direct")))
++        self.assertTrue(any("exactly three" in p for p in topology.problems(self.four, "oneshot-chain3")))
+         self.assertTrue(any("exactly four" in p for p in topology.problems(self.three, "oneshot-ring4")))
+         self.assertTrue(any("unknown fabric transport" in p for p in topology.problems(self.four, "switched")))
+         self.assertTrue(any("switched fabric has no per-peer cables" in p for p in topology.problems(self.four, "oneshot-switched")))
+@@ -90,6 +95,24 @@ class NodeMapTest(unittest.TestCase):
+         with self.assertRaises(KeyError):
+             topology.subset(ring, ["dgx1", "dgx9"])
+ 
++    def test_subset_carves_a_chain3_with_middle_control_node_at_rank0(self):
++        ring = example("tp4-ring")
++        chain = topology.subset(ring, ["dgx1", "dgx2", "dgx3"])
++        self.assertEqual(topology.problems(chain, "oneshot-chain3"), [])
++        self.assertEqual([n["name"] for n in chain["nodes"]], ["dgx2", "dgx1", "dgx3"])
++        self.assertEqual([n["rank"] for n in chain["nodes"]], [0, 1, 2])
++        self.assertEqual([n["head"] for n in chain["nodes"]], [True, False, False])
++        self.assertEqual(set(chain["nodes"][0]["roce_peer_hcas"]), {"1", "2"})
++        self.assertEqual(set(chain["nodes"][1]["roce_peer_hcas"]), {"0"})
++        self.assertEqual(set(chain["nodes"][2]["roce_peer_hcas"]), {"0"})
++        env0 = render.node_environment(chain, chain["nodes"][0], transport="oneshot-chain3")
++        self.assertEqual(env0["SPARKNET_ROCE_TOPOLOGY"], "chain3")
++        self.assertEqual(env0["NCCL_RUNTIME_CONNECT"], "1")
++        self.assertEqual(env0["NCCL_CUMEM_ENABLE"], "1")
++        self.assertEqual(len(env0["NCCL_IB_HCA"].lstrip("=").split(",")), 4)
++        env1 = render.node_environment(chain, chain["nodes"][1], transport="oneshot-chain3")
++        self.assertEqual(env1["NCCL_IB_HCA"], "=roceP2p1s0f0,rocep1s0f0")
++
+     def test_subset_keeps_a_triangle_and_a_second_cable(self):
+         triangle = example("tp3-triangle")
+         three = topology.subset(triangle, ["dgx3", "dgx1", "dgx2"])
+diff --git a/tests/test_trace.py b/tests/test_trace.py
+index 4400afd..aa5e750 100644
+--- a/tests/test_trace.py
++++ b/tests/test_trace.py
+@@ -171,6 +171,12 @@ class TraceAnalysisTest(unittest.TestCase):
+         self.assertTrue(trace.adjacent(4, 0, 1, "ring4"))
+         self.assertTrue(trace.adjacent(4, 0, 3, "ring4"))
+         self.assertFalse(trace.adjacent(4, 0, 2, "ring4"))
++        self.assertTrue(trace.adjacent(3, 0, 1, "chain3"))
++        self.assertTrue(trace.adjacent(3, 0, 2, "chain3"))
++        self.assertTrue(trace.adjacent(3, 1, 0, "chain3"))
++        self.assertFalse(trace.adjacent(3, 1, 2, "chain3"))
++        self.assertTrue(trace.adjacent(3, 2, 0, "chain3"))
++        self.assertFalse(trace.adjacent(3, 2, 1, "chain3"))
+         self.assertTrue(trace.adjacent(3, 0, 2, "direct"))
+ 
+ 
+diff --git a/tests/test_transport.py b/tests/test_transport.py
+index 713da88..dcf0d70 100644
+--- a/tests/test_transport.py
++++ b/tests/test_transport.py
+@@ -16,6 +16,15 @@ class GeometryTest(unittest.TestCase):
+                         gid_networks=("10.12.1.0/24", "10.12.2.0/24", "10.23.1.0/24", "10.23.2.0/24"),
+                         slot_bytes=4096, region_ptr=0, region_bytes=1 << 20)
+         self.assertEqual(good.validate(), [])
++        good_chain = Geometry(world_size=3, rank=0, topology="chain3", hca_names=("a", "b", "c", "d"),
++                              peer_hca_indices=((), (0, 1), (2, 3)), stripe_count=2,
++                              gid_networks=("10.12.1.0/24", "10.12.2.0/24", "10.23.1.0/24", "10.23.2.0/24"),
++                              slot_bytes=4096, region_ptr=0, region_bytes=1 << 20)
++        self.assertEqual(good_chain.validate(), [])
++        bad_chain = Geometry(world_size=4, rank=0, topology="chain3", hca_names=("a",),
++                             peer_hca_indices=((), (0,), (), ()), stripe_count=1,
++                             gid_networks=("10.12.1.0/24",), slot_bytes=4096, region_ptr=0, region_bytes=1 << 20)
++        self.assertTrue(any("three ranks" in p for p in bad_chain.validate()))
+         bad = Geometry(world_size=3, rank=5, topology="ring4", hca_names=(), peer_hca_indices=(), stripe_count=1,
+                        gid_networks=("10.12.1.4/24",), slot_bytes=100, region_ptr=0, region_bytes=0)
+         problems = bad.validate()
+-- 
+2.43.0
+

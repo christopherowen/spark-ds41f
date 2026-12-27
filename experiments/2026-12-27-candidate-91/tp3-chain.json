@@ -1,0 +1,23 @@
+{
+  "notes": "candidate-91 on tp3-chain (three adjacent nodes of a four-node switchless ring, 1-0-2, zero recabling, with the middle node always as rank 0 and head=true): SPARKNET_ROCE_TOPOLOGY=chain3 with middle rank-0 host relay and fail-closed SparkNet RoCE-only DirectMesh collectives (VLLM_DISABLE_PYNCCL=1) over tp3-triangle's 1M/16-stream sizing.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp3-triangle.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-chain3.local.json",
+    "fabric": {
+      "transport": "oneshot-chain3"
+    },
+    "environment": {
+      "NCCL_ALGO": "Ring",
+      "NCCL_CUMEM_ENABLE": "1",
+      "NCCL_CUMEM_HOST_ENABLE": "0",
+      "NCCL_IB_SUBNET_PREFIX_LEN": "24",
+      "NCCL_MAX_NCHANNELS": "4",
+      "NCCL_MIN_NCHANNELS": "4",
+      "NCCL_RUNTIME_CONNECT": "1",
+      "VLLM_DISABLE_PYNCCL": "1",
+      "VLLM_ENABLE_PCIE_ALLREDUCE": "0"
+    }
+  }
+}

@@ -48,6 +48,7 @@ SITE_FILE = "config/site.json"
 NODES_FILE = "config/nodes.json"
 NODE_MAP_EXAMPLES = {
     NODES_FILE: "config/nodes.example.json",
+    "config/nodes-chain3.local.json": "config/examples/nodes-chain3.json",
     "config/nodes-direct2.local.json": "config/examples/nodes-direct2.json",
     "config/nodes-ring4.local.json": "config/examples/nodes-ring4.json",
     "config/nodes-switched.local.json": "config/examples/nodes-switched.json",
@@ -2417,6 +2418,8 @@ def resolve(recipe: dict, name: str) -> dict:
                 f"--memory-swap={memory_gib}g" if arg.startswith("--memory-swap=") else arg
                 for arg in docker_args
             ]
+    if isinstance(shape.get("fabric"), dict) and shape["fabric"].get("transport") == "oneshot-chain3":
+        cluster["environment"].pop("NCCL_SWITCHLESS_BIDIRECTIONAL", None)
     if isinstance(shape.get("fabric"), dict) and shape["fabric"].get("transport") == "local":
         docker_args = cluster.get("container", {}).get("docker_run_args")
         if isinstance(docker_args, list):
@@ -2741,6 +2744,9 @@ def overlay(arm: dict, base: dict) -> dict:
     if (cluster.get("fabric", {}).get("topology") == "switched"
             and base.get("fabric", {}).get("topology") != "switched"):
         _apply_switched_direct_env(cluster, sets.get("environment", {}), arm.get("unset", ()))
+    if cluster.get("fabric", {}).get("transport") == "oneshot-chain3":
+        if "NCCL_SWITCHLESS_BIDIRECTIONAL" not in sets.get("environment", {}):
+            cluster.get("environment", {}).pop("NCCL_SWITCHLESS_BIDIRECTIONAL", None)
     if cluster.get("fabric", {}).get("transport") == "nccl-socket":
         env = cluster.get("environment", {})
         for key in list(env):

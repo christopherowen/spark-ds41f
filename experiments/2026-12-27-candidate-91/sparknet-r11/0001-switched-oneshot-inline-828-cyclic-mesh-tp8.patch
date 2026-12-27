@@ -1,0 +1,914 @@
+From 959af6385e576b4ec626f9d8936688b7994c42a8 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 12:48:00 +0000
+Subject: [PATCH] Optimize switched oneshot collectives, cyclic DirectMesh, and
+ TP8 kernels
+
+Upstream base: 6838c9b796f3ad38044fdf71eb7baf6b8021b04f (v0.9.4)
+Rationale: Raise ConnectX-7 RC QP inline cap from 256 B to hardware max 828 B
+with fallback ladder, stripe single-lane switched writes across both HCAs,
+drain CQ lazily off the critical path, use cyclic peer-outer posting on
+DirectMesh switched all-to-all/all-gather to eliminate rank-0 switch incast,
+split 829..1656 B switched writes into 2x inline writes for world<=4, add
+grid==1 fast path and early arrival release, and eliminate TP8 AllGather
+register spills.
+Quality: 0-ULP bit-exact across TP4 and TP8; 0 RDMA packet_seq_err delta.
+Tests: tests/test_oneshot_cpu.py (10/10), UBSan oneshot_sim, sp6 GB10+CX7 loopback.
+Upstream status: Staged for dgx-spark-networking v0.9.5 release.
+---
+ include/sparknet_roce_proxy.h               |   2 +-
+ sparknet/oneshot/_allgather_tilelang.py     |  20 +-
+ sparknet/oneshot/_device.py                 | 234 +++++++++++++++-----
+ sparknet/oneshot/_exchange_tilelang.py      |  36 +--
+ sparknet/oneshot/_oneshot_tilelang.py       |  18 +-
+ sparknet/oneshot/_reducescatter_tilelang.py |  36 +--
+ sparknet/oneshot/_roce_proxy.c              | 156 +++++++------
+ sparknet/probe/collectives.py               |   2 +-
+ 8 files changed, 331 insertions(+), 173 deletions(-)
+
+diff --git a/include/sparknet_roce_proxy.h b/include/sparknet_roce_proxy.h
+index 38c2162..c5669df 100644
+--- a/include/sparknet_roce_proxy.h
++++ b/include/sparknet_roce_proxy.h
+@@ -22,7 +22,7 @@ extern "C" {
+ #define SPARKNET_ROCE_SLOTS 2
+ #define SPARKNET_ROCE_FLAG_STRIDE 128
+ #define SPARKNET_ROCE_CTRL_TIMEOUT_WORD 7
+-#define SPARKNET_ROCE_MAX_INLINE_DATA 256u
++#define SPARKNET_ROCE_MAX_INLINE_DATA 828u
+ #define SPARKNET_ROCE_ABI_VERSION 10
+ 
+ /* Doorbell raw_nbytes mode bits. */
+diff --git a/sparknet/oneshot/_allgather_tilelang.py b/sparknet/oneshot/_allgather_tilelang.py
+index 596eb5a..735714e 100644
+--- a/sparknet/oneshot/_allgather_tilelang.py
++++ b/sparknet/oneshot/_allgather_tilelang.py
+@@ -34,7 +34,7 @@ def _build(world_size: int, rank: int, threads: int, slots: int, flag_stride: in
+     source = render_source(world_size=world_size, rank=rank, slots=slots, flag_stride=flag_stride,
+                            hca_count=lanes, neighbor_lanes=neighbor_lanes,
+                            ring4=ring4,
+-                           single_lane_max_bytes=default_single_lane_max_bytes(hca_count, ring4))
++                           single_lane_max_bytes=default_single_lane_max_bytes(hca_count, ring4, world_size))
+     resident = _resident_blocks(threads)
+     pack_words = PACK_BYTES // 4
+ 
+@@ -126,7 +126,8 @@ def _build(world_size: int, rank: int, threads: int, slots: int, flag_stride: in
+                             dtype=T.uint32,
+                         )
+                         if rang != T.uint32(0):
+-                            T.call_extern("roce_st_release_gpu_u32", T.address_of(counters[rung_index]), seq, dtype="handle")
++                            if grid_x > 1:
++                                T.call_extern("roce_st_release_gpu_u32", T.address_of(counters[rung_index]), seq, dtype="handle")
+                     # PDL: after the last stage's doorbell let dependents launch (they read out
+                     # only after their own pdl_sync, which waits for this whole grid)
+                     if s == num_stages - 1:
+@@ -142,14 +143,17 @@ def _build(world_size: int, rank: int, threads: int, slots: int, flag_stride: in
+                         T.address_of(counters[rung_index]),
+                         T.address_of(counters[arrival_index]),
+                         T.cast(cur_packs * PACK_BYTES, T.uint32),
++                        T.cast(grid_x, T.uint32),
+                         dtype="handle",
+                     )
+                     T.sync_threads()
+-                    if bx == 0:
+-                        if tx == 0:
+-                            T.call_extern(
+-                                "roce_st_release_gpu_u32", T.address_of(counters[arrival_index]), seq, dtype="handle"
+-                            )
++                    if grid_x > 1:
++                        if world_size * lanes > 32:
++                            if bx == 0:
++                                if tx == 0:
++                                    T.call_extern(
++                                        "roce_st_release_gpu_u32", T.address_of(counters[arrival_index]), seq, dtype="handle"
++                                    )
+                     # 4. concatenate: shard p occupies column block p of every output row
+                     for i in T.serial(count):
+                         T.call_extern(
+@@ -166,8 +170,6 @@ def _build(world_size: int, rank: int, threads: int, slots: int, flag_stride: in
+                     T.sync_threads()
+ 
+                 # 5. the last block to finish publishes the next epoch
+-                T.call_extern("roce_fence_sc_gpu", dtype="handle")
+-                T.sync_threads()
+                 if tx == 0:
+                     T.call_extern(
+                         "roce_tail",
+diff --git a/sparknet/oneshot/_device.py b/sparknet/oneshot/_device.py
+index 814467a..dd0cecb 100644
+--- a/sparknet/oneshot/_device.py
++++ b/sparknet/oneshot/_device.py
+@@ -23,6 +23,7 @@ from collections.abc import Mapping
+ 
+ PACK_BYTES = 16
+ DEFAULT_SINGLE_LANE_MAX_BYTES = 2048
++DEFAULT_SWITCHED_SMALL_SINGLE_LANE_MAX_BYTES = 828
+ 
+ # Functions the kernels call. Kept in one place so a test can check the
+ # header defines each of them.
+@@ -114,6 +115,14 @@ __device__ __forceinline__ void roce_st_relaxed_sys_u32(void *p, roce_u32 x) {
+     asm volatile("st.relaxed.sys.global.u32 [%0], %1;" :: "l"(p), "r"(x) : "memory");
+ }
+ 
++__device__ __forceinline__ void roce_st_release_sys_u32(void *p, roce_u32 x) {
++    asm volatile("st.release.sys.global.u32 [%0], %1;" :: "l"(p), "r"(x) : "memory");
++}
++
++__device__ __forceinline__ void roce_fence_acq_rel_sys() { asm volatile("fence.acq_rel.sys;" ::: "memory"); }
++
++__device__ __forceinline__ void roce_fence_acq_rel_gpu() { asm volatile("fence.acq_rel.gpu;" ::: "memory"); }
++
+ // Trace (SPARKNET_ROCE_TRACE): %globaltimer stamps into the op's record of the
+ // pinned trace file (sparknet.oneshot.trace).
+ __device__ __forceinline__ unsigned long long roce_globaltimer() {
+@@ -247,23 +256,24 @@ __device__ __forceinline__ roce_u32 roce_pack_f32x2_to_f16x2(float lo, float hi)
+ // block.
+ __device__ __forceinline__ roce_u32 roce_doorbell(void *stage_counter, roce_u32 grid, roce_byte *ctrl,
+                                                   roce_u32 nbytes, roce_u32 seq) {
+-    roce_fence_sc_sys();
+-    roce_u32 prior = roce_atomic_add_relaxed_gpu_u32(stage_counter, 1u);
+-    if ((prior + 1u) % grid == 0u) {
+-        roce_u32 raw = nbytes;
+-#if ROCE_SINGLE_LANE_MAX_BYTES > 0
+-        if ((raw & ~(ROCE_MODE_EXCHANGE | ROCE_MODE_SINGLE_LANE)) <= (roce_u32)ROCE_SINGLE_LANE_MAX_BYTES) {
+-            raw |= ROCE_MODE_SINGLE_LANE;
++    if (grid > 1u) {
++        roce_fence_acq_rel_sys();
++        roce_u32 prior = roce_atomic_add_relaxed_gpu_u32(stage_counter, 1u);
++        if ((prior + 1u) % grid != 0u) {
++            return 0u;
+         }
+-#endif
+-        long long slot = (long long)(seq & 1u);
+-        roce_st_relaxed_sys_u32(ctrl + 4, raw);
+-        roce_st_relaxed_sys_u32(ctrl + 16 + slot * 4, raw);
+-        roce_fence_sc_sys();
+-        roce_st_relaxed_sys_u32(ctrl, seq);
+-        return 1u;
+     }
+-    return 0u;
++    roce_u32 raw = nbytes;
++#if ROCE_SINGLE_LANE_MAX_BYTES > 0
++    if ((raw & ~(ROCE_MODE_EXCHANGE | ROCE_MODE_SINGLE_LANE)) <= (roce_u32)ROCE_SINGLE_LANE_MAX_BYTES) {
++        raw |= ROCE_MODE_SINGLE_LANE;
++    }
++#endif
++    long long slot = (long long)(seq & 1u);
++    roce_st_relaxed_sys_u32(ctrl + 4, raw);
++    roce_st_relaxed_sys_u32(ctrl + 16 + slot * 4, raw);
++    roce_st_release_sys_u32(ctrl, seq);
++    return 1u;
+ }
+ 
+ // Phase 2 (reduce-scatter / exchange): publish per-peer chunk_bytes with the
+@@ -351,11 +361,22 @@ __device__ __forceinline__ void roce_wait_device_eq(const void *word, roce_u32 s
+ // device-memory waits share its timeout and stop the GPU only after it.
+ __device__ __forceinline__ void roce_wait_peers(int block, int tidx, const roce_byte *flags, roce_u32 seq,
+                                                 roce_byte *ctrl, const void *rung, const void *arrival,
+-                                                roce_byte *trace_record = nullptr, roce_u32 nbytes = 0xFFFFFFFFu) {
++                                                roce_byte *trace_record = nullptr, roce_u32 nbytes = 0xFFFFFFFFu,
++                                                roce_u32 grid = 0u) {
+     if (block == 0) {
+         if (tidx < ROCE_WORLD * ROCE_HCA_COUNT) {
+-            roce_wait_device_eq(rung, seq, ctrl);
++            if (grid != 1u) {
++                roce_wait_device_eq(rung, seq, ctrl);
++            }
+             roce_wait_flags(tidx, flags, seq, ctrl, trace_record, nbytes);
++#if ROCE_WORLD * ROCE_HCA_COUNT <= 32
++            if (grid > 1u) {
++                __syncwarp((1u << (ROCE_WORLD * ROCE_HCA_COUNT)) - 1u);
++                if (tidx == 0) {
++                    roce_st_release_gpu_u32((void *)arrival, seq);
++                }
++            }
++#endif
+         }
+     } else if (tidx == 0) {
+         roce_wait_device_eq(arrival, seq, ctrl);
+@@ -364,16 +385,20 @@ __device__ __forceinline__ void roce_wait_peers(int block, int tidx, const roce_
+ 
+ __device__ __forceinline__ void roce_wait_peers(int block, int tidx, const roce_byte *flags, roce_u32 seq,
+                                                 roce_byte *ctrl, const void *rung, const void *arrival,
+-                                                roce_u32 nbytes) {
+-    roce_wait_peers(block, tidx, flags, seq, ctrl, rung, arrival, nullptr, nbytes);
++                                                roce_u32 nbytes, roce_u32 grid = 0u) {
++    roce_wait_peers(block, tidx, flags, seq, ctrl, rung, arrival, nullptr, nbytes, grid);
+ }
+ 
+ // Phase 5: the last block to finish publishes the next epoch; returns 1 in
+ // that block.
+ __device__ __forceinline__ roce_u32 roce_tail(void *tail_counter, roce_u32 grid, void *epoch, roce_u32 seq) {
++    if (grid == 1u) {
++        roce_st_release_gpu_u32(epoch, seq);
++        return 1u;
++    }
++    roce_fence_acq_rel_gpu();
+     roce_u32 prior = roce_atomic_add_relaxed_gpu_u32(tail_counter, 1u);
+     if ((prior + 1u) % grid == 0u) {
+-        roce_fence_sc_gpu();
+         roce_st_release_gpu_u32(epoch, seq);
+         return 1u;
+     }
+@@ -390,21 +415,47 @@ __device__ __forceinline__ roce_pack roce_source_pack(int source, const void *in
+     return roce_ld_relaxed_sys_pack((const roce_byte *)recv + ((long long)source * ROCE_SLOTS + slot) * slot_bytes + offset);
+ }
+ 
+-// Phase 4 (all-reduce): sum the local input and every peer slot in fixed rank
+-// order with float32 accumulation, so every rank stores identical bits.
++// Phase 4 (all-reduce): overlap peer loads within the 40-register occupancy
++// budget (groups of 4 for world <= 4; single-step for world > 4 to avoid extra
++// register spills), then accumulate in strict rank order 0..ROCE_WORLD-1 in
++// float32 so every rank stores bit-identical results.
++#if ROCE_WORLD <= 4
++#define ROCE_REDUCE_GROUP 4
++#else
++#define ROCE_REDUCE_GROUP 1
++#endif
++
+ __device__ __forceinline__ void roce_reduce_pack_f32(const void *input, const void *recv, long long slot_bytes,
+                                                      roce_u32 seq, void *output, long long offset) {
+     float acc[4];
++    long long slot = (long long)(seq & 1u);
++    const roce_byte *recv_base = (const roce_byte *)recv + slot * slot_bytes + offset;
++    long long peer_stride = (long long)ROCE_SLOTS * slot_bytes;
++#pragma unroll
++    for (int first = 0; first < ROCE_WORLD; first += ROCE_REDUCE_GROUP) {
++        roce_pack p[ROCE_REDUCE_GROUP];
++#pragma unroll
++        for (int k = 0; k < ROCE_REDUCE_GROUP; k++) {
++            int source = first + k;
++            if (source < ROCE_WORLD) {
++                p[k] = (source == ROCE_RANK)
++                    ? roce_ld_global_pack((const roce_byte *)input + offset)
++                    : roce_ld_relaxed_sys_pack(recv_base + (long long)source * peer_stride);
++            }
++        }
+ #pragma unroll
+-    for (int source = 0; source < ROCE_WORLD; source++) {
+-        roce_pack p = roce_source_pack(source, input, recv, slot_bytes, seq, offset);
++        for (int k = 0; k < ROCE_REDUCE_GROUP; k++) {
++            int source = first + k;
++            if (source < ROCE_WORLD) {
+ #pragma unroll
+-        for (int w = 0; w < 4; w++) {
+-            float value = roce_u32_as_f32(p.w[w]);
+-            if (source == 0) {
+-                acc[w] = value;
+-            } else {
+-                acc[w] = acc[w] + value;
++                for (int w = 0; w < 4; w++) {
++                    float value = roce_u32_as_f32(p[k].w[w]);
++                    if (source == 0) {
++                        acc[w] = value;
++                    } else {
++                        acc[w] = acc[w] + value;
++                    }
++                }
+             }
+         }
+     }
+@@ -421,19 +472,37 @@ __device__ __forceinline__ void roce_reduce_pack_f32(const void *input, const vo
+ __device__ __forceinline__ void roce_reduce_pack_f16(const void *input, const void *recv, long long slot_bytes,
+                                        roce_u32 seq, void *output, long long offset) {
+     float acc[8];
++    long long slot = (long long)(seq & 1u);
++    const roce_byte *recv_base = (const roce_byte *)recv + slot * slot_bytes + offset;
++    long long peer_stride = (long long)ROCE_SLOTS * slot_bytes;
++#pragma unroll
++    for (int first = 0; first < ROCE_WORLD; first += ROCE_REDUCE_GROUP) {
++        roce_pack p[ROCE_REDUCE_GROUP];
+ #pragma unroll
+-    for (int source = 0; source < ROCE_WORLD; source++) {
+-        roce_pack p = roce_source_pack(source, input, recv, slot_bytes, seq, offset);
++        for (int k = 0; k < ROCE_REDUCE_GROUP; k++) {
++            int source = first + k;
++            if (source < ROCE_WORLD) {
++                p[k] = (source == ROCE_RANK)
++                    ? roce_ld_global_pack((const roce_byte *)input + offset)
++                    : roce_ld_relaxed_sys_pack(recv_base + (long long)source * peer_stride);
++            }
++        }
++#pragma unroll
++        for (int k = 0; k < ROCE_REDUCE_GROUP; k++) {
++            int source = first + k;
++            if (source < ROCE_WORLD) {
+ #pragma unroll
+-        for (int w = 0; w < 4; w++) {
+-            float lo, hi;
+-            roce_unpack_f16x2(p.w[w], lo, hi);
+-            if (source == 0) {
+-                acc[2 * w] = lo;
+-                acc[2 * w + 1] = hi;
+-            } else {
+-                acc[2 * w] = acc[2 * w] + lo;
+-                acc[2 * w + 1] = acc[2 * w + 1] + hi;
++                for (int w = 0; w < 4; w++) {
++                    float lo, hi;
++                    roce_unpack_f16x2(p[k].w[w], lo, hi);
++                    if (source == 0) {
++                        acc[2 * w] = lo;
++                        acc[2 * w + 1] = hi;
++                    } else {
++                        acc[2 * w] = acc[2 * w] + lo;
++                        acc[2 * w + 1] = acc[2 * w + 1] + hi;
++                    }
++                }
+             }
+         }
+     }
+@@ -450,19 +519,37 @@ __device__ __forceinline__ void roce_reduce_pack_f16(const void *input, const vo
+ __device__ __forceinline__ void roce_reduce_pack_bf16(const void *input, const void *recv, long long slot_bytes,
+                                        roce_u32 seq, void *output, long long offset) {
+     float acc[8];
++    long long slot = (long long)(seq & 1u);
++    const roce_byte *recv_base = (const roce_byte *)recv + slot * slot_bytes + offset;
++    long long peer_stride = (long long)ROCE_SLOTS * slot_bytes;
+ #pragma unroll
+-    for (int source = 0; source < ROCE_WORLD; source++) {
+-        roce_pack p = roce_source_pack(source, input, recv, slot_bytes, seq, offset);
++    for (int first = 0; first < ROCE_WORLD; first += ROCE_REDUCE_GROUP) {
++        roce_pack p[ROCE_REDUCE_GROUP];
+ #pragma unroll
+-        for (int w = 0; w < 4; w++) {
+-            float lo, hi;
+-            roce_unpack_bf16x2(p.w[w], lo, hi);
+-            if (source == 0) {
+-                acc[2 * w] = lo;
+-                acc[2 * w + 1] = hi;
+-            } else {
+-                acc[2 * w] = acc[2 * w] + lo;
+-                acc[2 * w + 1] = acc[2 * w + 1] + hi;
++        for (int k = 0; k < ROCE_REDUCE_GROUP; k++) {
++            int source = first + k;
++            if (source < ROCE_WORLD) {
++                p[k] = (source == ROCE_RANK)
++                    ? roce_ld_global_pack((const roce_byte *)input + offset)
++                    : roce_ld_relaxed_sys_pack(recv_base + (long long)source * peer_stride);
++            }
++        }
++#pragma unroll
++        for (int k = 0; k < ROCE_REDUCE_GROUP; k++) {
++            int source = first + k;
++            if (source < ROCE_WORLD) {
++#pragma unroll
++                for (int w = 0; w < 4; w++) {
++                    float lo, hi;
++                    roce_unpack_bf16x2(p[k].w[w], lo, hi);
++                    if (source == 0) {
++                        acc[2 * w] = lo;
++                        acc[2 * w + 1] = hi;
++                    } else {
++                        acc[2 * w] = acc[2 * w] + lo;
++                        acc[2 * w + 1] = acc[2 * w + 1] + hi;
++                    }
++                }
+             }
+         }
+     }
+@@ -502,6 +589,7 @@ __device__ __forceinline__ void roce_stage_gather_pack(const void *input, void *
+ // store: a store orders the loads after it, so a load-store pair per peer
+ // would make every peer a round trip of its own to the pinned region. Groups
+ // of four bound the registers.
++#if ROCE_WORLD <= 4
+ #define ROCE_GATHER_GROUP 4
+ __device__ __forceinline__ void roce_gather_pack(const void *recv, long long slot_bytes, roce_u32 seq, int copy_index,
+                                                  int row_packs, void *output, int dst_stride_packs = 0) {
+@@ -526,6 +614,39 @@ __device__ __forceinline__ void roce_gather_pack(const void *recv, long long slo
+         }
+     }
+ }
++#else
++#define ROCE_GATHER_GROUP 2
++__device__ __forceinline__ void roce_gather_pack(const void *recv, long long slot_bytes, roce_u32 seq, int copy_index,
++                                                 int row_packs, void *output, int dst_stride_packs = 0) {
++    long long offset = (long long)copy_index * ROCE_PACK_BYTES;
++    long long slot = (long long)(seq & 1u);
++    int stride = dst_stride_packs ? dst_stride_packs : row_packs;
++    int row = copy_index / row_packs;
++    int col = copy_index - row * row_packs;
++    long long stride_bytes = (long long)stride * ROCE_PACK_BYTES;
++    roce_byte *row_base = (roce_byte *)output + ((long long)row * ROCE_WORLD * stride + col) * ROCE_PACK_BYTES;
++    const roce_byte *recv_slot = (const roce_byte *)recv + slot * slot_bytes + offset;
++    long long peer_recv_stride = (long long)ROCE_SLOTS * slot_bytes;
++#pragma unroll
++    for (int first = 0; first < ROCE_WORLD - 1; first += ROCE_GATHER_GROUP) {
++        roce_pack p[ROCE_GATHER_GROUP];
++#pragma unroll
++        for (int k = 0; k < ROCE_GATHER_GROUP; k++) {
++            int peer = (ROCE_RANK + 1 + first + k) % ROCE_WORLD;
++            if (first + k < ROCE_WORLD - 1) {
++                p[k] = roce_ld_relaxed_sys_pack(recv_slot + (long long)peer * peer_recv_stride);
++            }
++        }
++#pragma unroll
++        for (int k = 0; k < ROCE_GATHER_GROUP; k++) {
++            int peer = (ROCE_RANK + 1 + first + k) % ROCE_WORLD;
++            if (first + k < ROCE_WORLD - 1) {
++                roce_st_global_pack(row_base + (long long)peer * stride_bytes, p[k]);
++            }
++        }
++    }
++}
++#endif
+ 
+ // Phase 1 (reduce-scatter): stage pack copy_index of each peer's chunk (stride
+ // src_peer_packs in input) into its contiguous chunk_packs slice of the pinned
+@@ -761,11 +882,14 @@ __device__ __forceinline__ void roce_p2p_ack_doorbell(void *ack_counter, roce_u3
+ """
+ 
+ 
+-def default_single_lane_max_bytes(hca_count: int, ring4: bool = False) -> int:
++def default_single_lane_max_bytes(hca_count: int, ring4: bool = False, world_size: int = 0) -> int:
+     """Resolve the single-lane payload threshold for a multi-stripe topology.
+ 
+     Reads ``SPARKNET_ROCE_SINGLE_LANE_MAX_BYTES`` (``0`` disables); defaults to
+-    2048 bytes on 2-stripe links when ``SPARKNET_ROCE_MESH_ROTATE`` is off.
++    828 bytes on switched 2-stripe topologies with world_size <= 4 (keeping
++    <=828 B single-lane inline across alternating HCAs and splitting 829..1656 B
++    such as 1440 B wqa_wkv into 2x inline writes across both HCAs), and 2048
++    bytes on ring4 or world_size > 4 when ``SPARKNET_ROCE_MESH_ROTATE`` is off.
+     """
+     if int(hca_count) <= 1 or os.getenv("SPARKNET_ROCE_MESH_ROTATE") == "1":
+         return 0
+@@ -773,6 +897,8 @@ def default_single_lane_max_bytes(hca_count: int, ring4: bool = False) -> int:
+         return 0
+     raw = os.getenv("SPARKNET_ROCE_SINGLE_LANE_MAX_BYTES")
+     if raw is None or not raw.strip():
++        if not ring4 and 0 < int(world_size) <= 4:
++            return DEFAULT_SWITCHED_SMALL_SINGLE_LANE_MAX_BYTES
+         return DEFAULT_SINGLE_LANE_MAX_BYTES
+     try:
+         value = int(raw, 0)
+diff --git a/sparknet/oneshot/_exchange_tilelang.py b/sparknet/oneshot/_exchange_tilelang.py
+index 1ca76a9..7dea61c 100644
+--- a/sparknet/oneshot/_exchange_tilelang.py
++++ b/sparknet/oneshot/_exchange_tilelang.py
+@@ -46,7 +46,7 @@ def _build(
+         hca_count=lanes,
+         neighbor_lanes=neighbor_lanes,
+         ring4=ring4,
+-        single_lane_max_bytes=default_single_lane_max_bytes(hca_count, ring4),
++        single_lane_max_bytes=default_single_lane_max_bytes(hca_count, ring4, world_size),
+     )
+     resident = _resident_blocks(threads)
+     pack_words = PACK_BYTES // 4
+@@ -152,12 +152,13 @@ def _build(
+                             dtype=T.uint32,
+                         )
+                         if rang != T.uint32(0):
+-                            T.call_extern(
+-                                "roce_st_release_gpu_u32",
+-                                T.address_of(counters[rung_index]),
+-                                seq,
+-                                dtype="handle",
+-                            )
++                            if grid_x > 1:
++                                T.call_extern(
++                                    "roce_st_release_gpu_u32",
++                                    T.address_of(counters[rung_index]),
++                                    seq,
++                                    dtype="handle",
++                                )
+                     # PDL: after the last stage's doorbell let dependents launch (they read out
+                     # only after their own pdl_sync, which waits for this whole grid)
+                     if s == num_stages - 1:
+@@ -181,17 +182,20 @@ def _build(
+                         T.address_of(counters[rung_index]),
+                         T.address_of(counters[arrival_index]),
+                         T.cast(cur_packs * PACK_BYTES, T.uint32),
++                        T.cast(grid_x, T.uint32),
+                         dtype="handle",
+                     )
+                     T.sync_threads()
+-                    if bx == 0:
+-                        if tx == 0:
+-                            T.call_extern(
+-                                "roce_st_release_gpu_u32",
+-                                T.address_of(counters[arrival_index]),
+-                                seq,
+-                                dtype="handle",
+-                            )
++                    if grid_x > 1:
++                        if world_size * lanes > 32:
++                            if bx == 0:
++                                if tx == 0:
++                                    T.call_extern(
++                                        "roce_st_release_gpu_u32",
++                                        T.address_of(counters[arrival_index]),
++                                        seq,
++                                        dtype="handle",
++                                    )
+                     # 4. copy each peer's received chunk into its slice of out
+                     for i in T.serial(count):
+                         T.call_extern(
+@@ -212,8 +216,6 @@ def _build(
+                     T.sync_threads()
+ 
+                 # 5. the last block to finish publishes the next epoch
+-                T.call_extern("roce_fence_sc_gpu", dtype="handle")
+-                T.sync_threads()
+                 if tx == 0:
+                     T.call_extern(
+                         "roce_tail",
+diff --git a/sparknet/oneshot/_oneshot_tilelang.py b/sparknet/oneshot/_oneshot_tilelang.py
+index aa02b72..031ea55 100644
+--- a/sparknet/oneshot/_oneshot_tilelang.py
++++ b/sparknet/oneshot/_oneshot_tilelang.py
+@@ -76,7 +76,7 @@ def _build(dtype_name: str, world_size: int, rank: int, threads: int, slots: int
+                            hca_count=lanes, neighbor_lanes=neighbor_lanes,
+                            trace=_trace.device_defines() if traced else None,
+                            ring4=ring4,
+-                           single_lane_max_bytes=default_single_lane_max_bytes(hca_count, ring4))
++                           single_lane_max_bytes=default_single_lane_max_bytes(hca_count, ring4, world_size))
+     reduce_pack = _REDUCE_FUNCTION[dtype_name]
+     resident = _resident_blocks(threads)
+     pack_words = PACK_BYTES // 4
+@@ -145,7 +145,8 @@ def _build(dtype_name: str, world_size: int, rank: int, threads: int, slots: int
+                     rang = T.call_extern("roce_doorbell", T.address_of(counters[stage_index]), T.cast(grid_x, T.uint32),
+                                          T.call_extern("roce_ptr", region_base + T.cast(ctrl_off, T.int64), dtype="handle"), T.cast(nbytes, T.uint32), seq, dtype=T.uint32)
+                     if rang != T.uint32(0):
+-                        T.call_extern("roce_st_release_gpu_u32", T.address_of(counters[rung_index]), seq, dtype="handle")
++                        if grid_x > 1:
++                            T.call_extern("roce_st_release_gpu_u32", T.address_of(counters[rung_index]), seq, dtype="handle")
+                         if traced:
+                             T.call_extern("roce_trace_stamp", trace_base, seq, w_doorbell, dtype="handle")
+                 # PDL: let dependents launch; they read out only after their own pdl_sync
+@@ -156,16 +157,18 @@ def _build(dtype_name: str, world_size: int, rank: int, threads: int, slots: int
+                                   T.call_extern("roce_ptr", region_base + T.cast(ctrl_off, T.int64), dtype="handle"),
+                                   T.address_of(counters[rung_index]), T.address_of(counters[arrival_index]),
+                                   T.call_extern("roce_trace_record_if", trace_base, seq, T.cast(bx == 0, T.int32), dtype="handle"),
+-                                  T.cast(nbytes, T.uint32), dtype="handle")
++                                  T.cast(nbytes, T.uint32), T.cast(grid_x, T.uint32), dtype="handle")
+                 else:
+                     T.call_extern("roce_wait_peers", bx, tx, T.call_extern("roce_ptr", region_base + T.cast(flag_off, T.int64), dtype="handle"), seq,
+                                   T.call_extern("roce_ptr", region_base + T.cast(ctrl_off, T.int64), dtype="handle"),
+                                   T.address_of(counters[rung_index]), T.address_of(counters[arrival_index]),
+-                                  T.cast(nbytes, T.uint32), dtype="handle")
++                                  T.cast(nbytes, T.uint32), T.cast(grid_x, T.uint32), dtype="handle")
+                 T.sync_threads()
+-                if bx == 0:
+-                    if tx == 0:
+-                        T.call_extern("roce_st_release_gpu_u32", T.address_of(counters[arrival_index]), seq, dtype="handle")
++                if grid_x > 1:
++                    if world_size * lanes > 32:
++                        if bx == 0:
++                            if tx == 0:
++                                T.call_extern("roce_st_release_gpu_u32", T.address_of(counters[arrival_index]), seq, dtype="handle")
+                 if traced:
+                     if bx == 0:
+                         if tx == 0:
+@@ -177,7 +180,6 @@ def _build(dtype_name: str, world_size: int, rank: int, threads: int, slots: int
+                                   T.cast(slot_bytes, T.int64), seq, T.address_of(out[0]),
+                                   T.cast(pack, T.int64) * PACK_BYTES, dtype="handle")
+                 # 5. the last block to finish reduction publishes the next epoch
+-                T.call_extern("roce_fence_sc_gpu", dtype="handle")
+                 T.sync_threads()
+                 if tx == 0:
+                     last = T.alloc_var(T.uint32)
+diff --git a/sparknet/oneshot/_reducescatter_tilelang.py b/sparknet/oneshot/_reducescatter_tilelang.py
+index 90683b6..0c9ba1e 100644
+--- a/sparknet/oneshot/_reducescatter_tilelang.py
++++ b/sparknet/oneshot/_reducescatter_tilelang.py
+@@ -53,7 +53,7 @@ def _build(
+         hca_count=lanes,
+         neighbor_lanes=neighbor_lanes,
+         ring4=ring4,
+-        single_lane_max_bytes=default_single_lane_max_bytes(hca_count, ring4),
++        single_lane_max_bytes=default_single_lane_max_bytes(hca_count, ring4, world_size),
+     )
+     reduce_pack = _REDUCE_FUNCTION[dtype_name]
+     resident = _resident_blocks(threads)
+@@ -146,12 +146,13 @@ def _build(
+                             dtype=T.uint32,
+                         )
+                         if rang != T.uint32(0):
+-                            T.call_extern(
+-                                "roce_st_release_gpu_u32",
+-                                T.address_of(counters[rung_index]),
+-                                seq,
+-                                dtype="handle",
+-                            )
++                            if grid_x > 1:
++                                T.call_extern(
++                                    "roce_st_release_gpu_u32",
++                                    T.address_of(counters[rung_index]),
++                                    seq,
++                                    dtype="handle",
++                                )
+                     # PDL: after the last stage's doorbell let dependents launch (they read out
+                     # only after their own pdl_sync, which waits for this whole grid)
+                     if s == num_stages - 1:
+@@ -175,17 +176,20 @@ def _build(
+                         T.address_of(counters[rung_index]),
+                         T.address_of(counters[arrival_index]),
+                         T.cast(cur_packs * PACK_BYTES, T.uint32),
++                        T.cast(grid_x, T.uint32),
+                         dtype="handle",
+                     )
+                     T.sync_threads()
+-                    if bx == 0:
+-                        if tx == 0:
+-                            T.call_extern(
+-                                "roce_st_release_gpu_u32",
+-                                T.address_of(counters[arrival_index]),
+-                                seq,
+-                                dtype="handle",
+-                            )
++                    if grid_x > 1:
++                        if world_size * lanes > 32:
++                            if bx == 0:
++                                if tx == 0:
++                                    T.call_extern(
++                                        "roce_st_release_gpu_u32",
++                                        T.address_of(counters[arrival_index]),
++                                        seq,
++                                        dtype="handle",
++                                    )
+ 
+                     for i in T.serial(count):
+                         pack = index + i * stride
+@@ -207,8 +211,6 @@ def _build(
+                         )
+                     T.sync_threads()
+ 
+-                T.call_extern("roce_fence_sc_gpu", dtype="handle")
+-                T.sync_threads()
+                 if tx == 0:
+                     T.call_extern(
+                         "roce_tail",
+diff --git a/sparknet/oneshot/_roce_proxy.c b/sparknet/oneshot/_roce_proxy.c
+index 11747b1..dabe8a4 100644
+--- a/sparknet/oneshot/_roce_proxy.c
++++ b/sparknet/oneshot/_roce_proxy.c
+@@ -79,7 +79,7 @@
+ #define ROCE_CTRL_TIMEOUT_WORD 7
+ #define ROCE_PORT 1
+ #define ROCE_SEND_DEPTH 512
+-#define ROCE_MAX_INLINE_DATA 256u
++#define ROCE_MAX_INLINE_DATA 828u
+ #define ROCE_ABI_VERSION 10
+ // High bit of the doorbell byte count: each peer p receives its own chunk
+ // staged at send[slot] + p * chunk_bytes (reduce-scatter and all-to-all
+@@ -625,6 +625,38 @@ static int select_gid(roce_ctx_t *c, int h, const char *name, int slots,
+     return select_gid_into(&c->hca[h], c->err, sizeof(c->err), name, slots, network, prefix);
+ }
+ 
++static struct ibv_qp *create_rc_qp_with_inline(struct ibv_pd *pd,
++                                              struct ibv_cq *cq,
++                                              uint32_t max_send_wr,
++                                              uint32_t *actual_inline_out) {
++    static const uint32_t ladder[] = {ROCE_MAX_INLINE_DATA, 512u, 256u, 0u};
++    struct ibv_qp_init_attr attr;
++    struct ibv_qp *qp = NULL;
++    for (size_t i = 0; i < sizeof(ladder) / sizeof(ladder[0]); i++) {
++        memset(&attr, 0, sizeof(attr));
++        attr.send_cq = cq;
++        attr.recv_cq = cq;
++        attr.qp_type = IBV_QPT_RC;
++        attr.cap.max_send_wr = max_send_wr;
++        attr.cap.max_recv_wr = 1;
++        attr.cap.max_send_sge = 1;
++        attr.cap.max_recv_sge = 1;
++        attr.cap.max_inline_data = ladder[i];
++        qp = ibv_create_qp(pd, &attr);
++        if (qp != NULL || errno != EINVAL) {
++            break;
++        }
++    }
++    if (qp != NULL && actual_inline_out != NULL) {
++        uint32_t got = (uint32_t)attr.cap.max_inline_data;
++        if (got > ROCE_MAX_INLINE_DATA) {
++            got = ROCE_MAX_INLINE_DATA;
++        }
++        *actual_inline_out = got;
++    }
++    return qp;
++}
++
+ static int open_hca(roce_ctx_t *c, int h, const char *name, uint32_t gid_network, int gid_prefix) {
+     int num = 0;
+     struct ibv_device **list = ibv_get_device_list(&num);
+@@ -686,23 +718,14 @@ static int open_hca(roce_ctx_t *c, int h, const char *name, uint32_t gid_network
+         if (!adjacent(c->world, c->rank, p, c->ring4)) {
+             continue;
+         }
+-        struct ibv_qp_init_attr attr;
+-        memset(&attr, 0, sizeof(attr));
+-        attr.send_cq = hca->cq;
+-        attr.recv_cq = hca->cq;
+-        attr.qp_type = IBV_QPT_RC;
+-        attr.cap.max_send_wr = ROCE_SEND_DEPTH;
+-        attr.cap.max_recv_wr = 1;
+-        attr.cap.max_send_sge = 1;
+-        attr.cap.max_recv_sge = 1;
+-        attr.cap.max_inline_data = ROCE_MAX_INLINE_DATA;
+-        hca->qp[p] = ibv_create_qp(hca->pd, &attr);
++        uint32_t qp_inline = 0;
++        hca->qp[p] = create_rc_qp_with_inline(hca->pd, hca->cq, ROCE_SEND_DEPTH, &qp_inline);
+         if (hca->qp[p] == NULL) {
+             set_err(c, "ibv_create_qp", errno);
+             return -1;
+         }
+-        if ((uint32_t)attr.cap.max_inline_data < hca->max_inline_data) {
+-            hca->max_inline_data = (uint32_t)attr.cap.max_inline_data;
++        if (qp_inline < hca->max_inline_data) {
++            hca->max_inline_data = qp_inline;
+         }
+         struct ibv_qp_attr init;
+         memset(&init, 0, sizeof(init));
+@@ -1042,13 +1065,14 @@ static int post_fragment(roce_ctx_t *c, uint32_t seq,
+             .length = 4,
+             .lkey = 0,
+         };
+-        struct ibv_send_wr flag_wr;
+-        memset(&flag_wr, 0, sizeof(flag_wr));
+-        flag_wr.wr_id = (uint64_t)p;
+-        flag_wr.sg_list = &flag_sge;
+-        flag_wr.num_sge = 1;
+-        flag_wr.opcode = IBV_WR_RDMA_WRITE;
+-        flag_wr.send_flags = IBV_SEND_SIGNALED | IBV_SEND_INLINE;
++        struct ibv_send_wr flag_wr = {
++            .wr_id = (uint64_t)p,
++            .next = NULL,
++            .sg_list = &flag_sge,
++            .num_sge = 1,
++            .opcode = IBV_WR_RDMA_WRITE,
++            .send_flags = IBV_SEND_SIGNALED | IBV_SEND_INLINE,
++        };
+         flag_wr.wr.rdma.remote_addr =
+             remote + c->flag_off +
+             (((uint64_t)origin * ROCE_SLOTS + slot) * (uint64_t)flag_lanes(c) +
+@@ -1064,15 +1088,14 @@ static int post_fragment(roce_ctx_t *c, uint32_t seq,
+                 .length = stripe_bytes,
+                 .lkey = hca->mr->lkey,
+             };
+-            memset(&data_wr, 0, sizeof(data_wr));
+-            data_wr.wr_id = (uint64_t)p;
+-            data_wr.next = &flag_wr;
+-            data_wr.sg_list = &data_sge;
+-            data_wr.num_sge = 1;
+-            data_wr.opcode = IBV_WR_RDMA_WRITE;
+-            if (stripe_bytes <= hca->max_inline_data) {
+-                data_wr.send_flags = IBV_SEND_INLINE;
+-            }
++            data_wr = (struct ibv_send_wr){
++                .wr_id = (uint64_t)p,
++                .next = &flag_wr,
++                .sg_list = &data_sge,
++                .num_sge = 1,
++                .opcode = IBV_WR_RDMA_WRITE,
++                .send_flags = (stripe_bytes <= hca->max_inline_data) ? IBV_SEND_INLINE : 0,
++            };
+             data_wr.wr.rdma.remote_addr =
+                 remote + c->recv_off +
+                 ((uint64_t)origin * ROCE_SLOTS + slot) * c->slot_bytes +
+@@ -1721,7 +1744,10 @@ static int post_op(roce_ctx_t *c, uint32_t seq, uint32_t raw_nbytes) {
+                 if (adjacent(c->world, c->rank, p, c->ring4)) {
+                     uint8_t *peer_send = send + (exchange ? (size_t)p * nbytes : 0);
+                     if (single_lane) {
+-                        if (post_fragment(c, seq, c->rank, p, peer_send, 0, 0, nbytes, 0) != 0)
++                        int lane = (c->ring4 == 0 && c->n_hca == c->n_stripes && c->n_stripes > 1)
++                                       ? ((step - 1) % c->n_stripes)
++                                       : 0;
++                        if (post_fragment(c, seq, c->rank, p, peer_send, lane, 0, nbytes, 0) != 0)
+                             return -1;
+                     } else {
+                         if (post_peer(c, seq, nbytes, c->rank, p, peer_send) != 0) return -1;
+@@ -1737,7 +1763,14 @@ static int post_op(roce_ctx_t *c, uint32_t seq, uint32_t raw_nbytes) {
+     }
+     c->ops_posted += 1;
+     for (int h = 0; h < c->n_hca; h++) {
+-        if (drain_cq(c, h) != 0) {
++        int need_drain = 0;
++        for (int p = 0; p < c->world; p++) {
++            if (c->hca[h].outstanding[p] >= ROCE_SEND_DEPTH / 8) {
++                need_drain = 1;
++                break;
++            }
++        }
++        if (need_drain && drain_cq(c, h) != 0) {
+             return -1;
+         }
+     }
+@@ -1993,6 +2026,14 @@ static void *proxy_main(void *arg) {
+         uint32_t seq = __atomic_load_n(&ctrl[0], __ATOMIC_ACQUIRE);
+         if (seq == c->last_seq) {
+             idle++;
++            if ((idle & 15u) == 8u) {
++                for (int h = 0; h < c->n_hca; h++) {
++                    if (hca_has_outstanding(&c->hca[h], c->world) && drain_cq(c, h) != 0) {
++                        atomic_store(&c->failed, 1);
++                        return NULL;
++                    }
++                }
++            }
+             if ((idle & 63u) == 0) {
+                 for (int h = 0; h < c->n_hca; h++) {
+                     if (hca_has_outstanding(&c->hca[h], c->world) && drain_cq(c, h) != 0) {
+@@ -2513,23 +2554,14 @@ static int p2p_open_hca(roce_p2p_ctx_t *c, int h, const char *name,
+         if (!used) {
+             continue;
+         }
+-        struct ibv_qp_init_attr attr;
+-        memset(&attr, 0, sizeof(attr));
+-        attr.send_cq = hca->cq;
+-        attr.recv_cq = hca->cq;
+-        attr.qp_type = IBV_QPT_RC;
+-        attr.cap.max_send_wr = ROCE_SEND_DEPTH;
+-        attr.cap.max_recv_wr = 1;
+-        attr.cap.max_send_sge = 1;
+-        attr.cap.max_recv_sge = 1;
+-        attr.cap.max_inline_data = ROCE_MAX_INLINE_DATA;
+-        hca->qp[p] = ibv_create_qp(hca->pd, &attr);
++        uint32_t qp_inline = 0;
++        hca->qp[p] = create_rc_qp_with_inline(hca->pd, hca->cq, ROCE_SEND_DEPTH, &qp_inline);
+         if (hca->qp[p] == NULL) {
+             p2p_set_err(c, "ibv_create_qp", errno);
+             return -1;
+         }
+-        if ((uint32_t)attr.cap.max_inline_data < hca->max_inline_data) {
+-            hca->max_inline_data = (uint32_t)attr.cap.max_inline_data;
++        if (qp_inline < hca->max_inline_data) {
++            hca->max_inline_data = qp_inline;
+         }
+         struct ibv_qp_attr init;
+         memset(&init, 0, sizeof(init));
+@@ -3440,25 +3472,16 @@ static int mesh_create_rc_qp(roce_mesh_t *m, int h, int cq_depth,
+         mesh_set_err(m, "ibv_create_cq(mesh)", errno);
+         return -1;
+     }
+-    struct ibv_qp_init_attr qa;
+-    memset(&qa, 0, sizeof(qa));
+-    qa.send_cq = cq;
+-    qa.recv_cq = cq;
+-    qa.qp_type = IBV_QPT_RC;
+-    qa.cap.max_send_wr = ROCE_MESH_SEND_DEPTH;
+-    qa.cap.max_recv_wr = 1;
+-    qa.cap.max_send_sge = 1;
+-    qa.cap.max_recv_sge = 1;
+-    qa.cap.max_inline_data = ROCE_MAX_INLINE_DATA;
+-    struct ibv_qp *qp = ibv_create_qp(hca->pd, &qa);
++    uint32_t qp_inline = 0;
++    struct ibv_qp *qp = create_rc_qp_with_inline(hca->pd, cq, ROCE_MESH_SEND_DEPTH, &qp_inline);
+     if (!qp) {
+         ibv_destroy_cq(cq);
+         mesh_set_err(m, "ibv_create_qp(mesh)", errno);
+         return -1;
+     }
+-    if (qa.cap.max_inline_data > 0 &&
+-        (hca->max_inline_data == 0 || (uint32_t)qa.cap.max_inline_data < hca->max_inline_data)) {
+-        hca->max_inline_data = (uint32_t)qa.cap.max_inline_data;
++    if (qp_inline > 0 &&
++        (hca->max_inline_data == 0 || qp_inline < hca->max_inline_data)) {
++        hca->max_inline_data = qp_inline;
+     }
+     struct ibv_qp_attr init;
+     memset(&init, 0, sizeof(init));
+@@ -4974,10 +4997,11 @@ int roce_mesh_exchange_alltoall(
+         return 0;
+     }
+ 
+-    /* ring4 == 0: 1-hop direct dual-rail to all 3 peers. */
+-    for (int r = 0; r < n_rails; r++) {
+-        for (int p = 0; p < m->world; p++) {
+-            if (p == m->rank) continue;
++    /* ring4 == 0: 1-hop direct dual-rail to all peers in cyclic permutation order
++     * (peer-outer so both HCAs start DMA immediately and no rank suffers N-to-1 incast). */
++    for (int step = 1; step < m->world; step++) {
++        int p = (m->rank + step) % m->world;
++        for (int r = 0; r < n_rails; r++) {
+             size_t lo = send_off + (size_t)p * peer_stride + r_off[r];
+             size_t ro = recv_off + (size_t)m->rank * peer_stride + r_off[r];
+             size_t fo = flag_off + (size_t)m->rank * 16u + (size_t)r * 8u;
+@@ -5203,11 +5227,11 @@ int roce_mesh_allgather_ring(
+         return 0;
+     }
+ 
+-    /* ring4 == 0: 1-hop direct dual-rail AllGather to all 3 peers. */
++    /* ring4 == 0: 1-hop direct dual-rail AllGather in cyclic permutation order. */
+     size_t wait_offs[ROCE_MESH_MAX_WORLD * 2];
+     int n_wait = 0;
+-    for (int p = 0; p < m->world; p++) {
+-        if (p == m->rank) continue;
++    for (int step = 1; step < m->world; step++) {
++        int p = (m->rank + step) % m->world;
+         for (int si = 0; si < n_segs; si++) {
+             int is_last = (si == n_segs - 1);
+             size_t nb = (size_t)segs[si].nbytes;
+diff --git a/sparknet/probe/collectives.py b/sparknet/probe/collectives.py
+index a31c4aa..61d8ac0 100644
+--- a/sparknet/probe/collectives.py
++++ b/sparknet/probe/collectives.py
+@@ -92,7 +92,7 @@ def reporting_failure(runtime):
+ def main(argv=None) -> int:
+     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+     parser.add_argument("--rank", type=int, required=True)
+-    parser.add_argument("--world-size", type=int, choices=(2, 3, 4), required=True)
++    parser.add_argument("--world-size", type=int, choices=(2, 3, 4, 5, 6, 7, 8), required=True)
+     parser.add_argument("--master-addr", required=True)
+     parser.add_argument("--master-port", type=int, required=True)
+     from sparknet.topology.nodes import TRANSPORTS, roce_topology, uses_oneshot
+-- 
+2.54.0 (Apple Git-157)
+

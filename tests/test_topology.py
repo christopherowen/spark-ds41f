@@ -368,5 +368,113 @@ class TopologyTest(unittest.TestCase):
         two_direct_cand = topology.candidate(direct_base, two_direct, "config/nodes.json")
         self.assertEqual(topology.problems(two_direct_cand, two_direct), [])
 
+    def test_tp3_chain_always_places_middle_node_as_control_head_and_renders(self):
+        chain_example = spark.read_json("config/examples/nodes-chain3.json")
+        derived = topology.chain3_node_map(self.four)
+        self.assertEqual(derived, chain_example)
+        self.assertEqual([n["name"] for n in derived["nodes"]], ["dgx2", "dgx1", "dgx3"])
+        self.assertEqual([n["rank"] for n in derived["nodes"]], [0, 1, 2])
+        self.assertEqual([n["head"] for n in derived["nodes"]], [True, False, False])
+
+        rotated = topology.chain3_node_map(self.four, keep=(1, 2, 3))
+        self.assertEqual([n["name"] for n in rotated["nodes"]], ["dgx3", "dgx2", "dgx4"])
+        self.assertEqual([n["rank"] for n in rotated["nodes"]], [0, 1, 2])
+        self.assertEqual([n["head"] for n in rotated["nodes"]], [True, False, False])
+
+        dgx1_middle = topology.chain3_node_map(self.four, keep=(3, 0, 1))
+        self.assertEqual([n["name"] for n in dgx1_middle["nodes"]], ["dgx1", "dgx4", "dgx2"])
+        self.assertEqual([n["rank"] for n in dgx1_middle["nodes"]], [0, 1, 2])
+        self.assertEqual([n["head"] for n in dgx1_middle["nodes"]], [True, False, False])
+
+        with self.assertRaises(ValueError):
+            topology.chain3_node_map(self.four, keep=(0, 2, 3))
+
+        cluster = spark.read_cluster("experiments/2026-12-27-candidate-91/tp3-chain.json")
+        cluster["distributed"]["master_addr"] = chain_example["nodes"][0]["management_ip"]
+        self.assertEqual(topology.transport(cluster), "oneshot-chain3")
+        self.assertEqual(spark.doctor._cluster_shape(cluster), "tp3-chain")
+        self.assertNotIn("NCCL_SWITCHLESS_BIDIRECTIONAL", cluster["environment"])
+        self.assertEqual(topology.problems(cluster, chain_example), [])
+
+        for node in chain_example["nodes"]:
+            env = topology.node_environment(cluster, node)
+            self.assertEqual(env["SPARKNET_ROCE_TOPOLOGY"], "chain3")
+            self.assertEqual(env["NCCL_RUNTIME_CONNECT"], "1")
+            expected_peers = {"1", "2"} if node["rank"] == 0 else {"0"}
+            self.assertEqual(set(json.loads(env["SPARKNET_ROCE_PEER_HCAS"])), expected_peers)
+            expected_hca_count = 4 if node["rank"] == 0 else 2
+            self.assertEqual(len(env["NCCL_IB_HCA"].lstrip("=").split(",")), expected_hca_count)
+
+        cand_base = copy.deepcopy(self.base)
+        cand_base["upstreams_config"] = cluster["upstreams_config"]
+        cand = topology.candidate(cand_base, chain_example, "config/examples/nodes-chain3.json")
+        self.assertEqual(topology.transport(cand), "oneshot-chain3")
+        self.assertEqual(topology.problems(cand, chain_example), [])
+
+        # Putting an end node at rank 0 (head=true) must be refused on oneshot-chain3.
+        end_head = {
+            **chain_example,
+            "nodes": [
+                {
+                    "name": "dgx1",
+                    "rank": 0,
+                    "management_ip": "192.0.2.1",
+                    "head": True,
+                    "roce_peer_hcas": {"1": ["rocep1s0f0", "roceP2p1s0f0"]},
+                    "roce_subnets": {"rocep1s0f0": "10.40.0.0/24", "roceP2p1s0f0": "10.41.0.0/24"},
+                },
+                {
+                    "name": "dgx2",
+                    "rank": 1,
+                    "management_ip": "192.0.2.2",
+                    "head": False,
+                    "roce_peer_hcas": {
+                        "0": ["rocep1s0f1", "roceP2p1s0f1"],
+                        "2": ["rocep1s0f0", "roceP2p1s0f0"],
+                    },
+                    "roce_subnets": {
+                        "rocep1s0f0": "10.40.1.0/24",
+                        "roceP2p1s0f0": "10.41.1.0/24",
+                        "rocep1s0f1": "10.40.0.0/24",
+                        "roceP2p1s0f1": "10.41.0.0/24",
+                    },
+                },
+                {
+                    "name": "dgx3",
+                    "rank": 2,
+                    "management_ip": "192.0.2.3",
+                    "head": False,
+                    "roce_peer_hcas": {"1": ["rocep1s0f1", "roceP2p1s0f1"]},
+                    "roce_subnets": {"rocep1s0f1": "10.40.1.0/24", "roceP2p1s0f1": "10.41.1.0/24"},
+                },
+            ],
+        }
+        end_head_cluster = copy.deepcopy(cluster)
+        end_head_cluster["distributed"]["master_addr"] = "192.0.2.1"
+        end_head_problems = topology.problems(end_head_cluster, end_head)
+        self.assertTrue(any("middle node" in p for p in end_head_problems), end_head_problems)
+
+        bad_edge = copy.deepcopy(chain_example)
+        bad_edge["nodes"][1]["roce_peer_hcas"]["2"] = ["rocep1s0f1", "roceP2p1s0f1"]
+        self.assertTrue(any("roce_peer_hcas must name peers" in p
+                            for p in topology.problems(cluster, bad_edge)))
+
+        bad_stripe = copy.deepcopy(chain_example)
+        bad_stripe["nodes"][1]["roce_peer_hcas"]["0"].reverse()
+        self.assertTrue(any("same stripe position" in p for p in topology.problems(cluster, bad_stripe)))
+
+        bad_env = copy.deepcopy(cluster)
+        bad_env["environment"]["NCCL_SWITCHLESS_BIDIRECTIONAL"] = "1"
+        self.assertTrue(any("NCCL_SWITCHLESS_BIDIRECTIONAL" in p for p in topology.problems(bad_env, chain_example)))
+
+        bad_disabled = copy.deepcopy(cluster)
+        bad_disabled["serve_args"].append("--disable-custom-all-reduce")
+        self.assertTrue(any("custom all-reduce enabled" in p for p in topology.problems(bad_disabled, chain_example)))
+
+        bad_pynccl = copy.deepcopy(cluster)
+        bad_pynccl["environment"]["VLLM_DISABLE_PYNCCL"] = "0"
+        self.assertTrue(any("VLLM_DISABLE_PYNCCL=1" in p
+                            for p in topology.problems(bad_pynccl, chain_example)))
+
 if __name__ == "__main__":
     unittest.main()

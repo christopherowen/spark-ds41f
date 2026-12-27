@@ -1,0 +1,816 @@
+From 5db8800ff4479faf09c4e9853cec9226ff69e6d4 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 04:00:00 +0000
+Subject: [PATCH] Send each peer's chunk of an exchange as soon as it is staged
+
+Upstream base: 6838c9b796f3ad38044fdf71eb7baf6b8021b04f (v0.9.4) plus 0001-0005.
+Rationale:
+An exchange doorbell rings once the whole send slot is staged, so the network
+idles while the last chunks are computed. ROCE_MODE_SLICED rings when the first
+peer's chunk is staged. The GPU stores the sequence in one control word per
+peer (words 16-31 of the control record, unused until now) as each chunk is
+complete, and the proxy posts that chunk while it keeps relaying the
+neighbours' chunks on ring4. roce_doorbell_sliced counts the staged pieces of
+each chunk in one device counter per rank.
+The relay loop is split into relay_init, relay_step and proxy_wait_check so
+that both the plain and the sliced exchange run it. The direct handle gains
+slice_idx, the first of the new counters, and peers_per_port, the number of
+peers that share one cable.
+Quality: the bytes, the flags and the relay's progress words are those of a
+plain exchange, so the wire ABI stays at 10 and a rank may ring either way.
+Tests: tests/oneshot_sim stages the chunks at random times and in random order
+on direct3, ring4 and mesh4 with 1, 2 and 4 paths, over the sequence wrap, at
+cut-through sizes to 512 KiB, and times out when a chunk never comes. The
+device function has not run on a GPU.
+Upstream status: local, unmeasured.
+---
+ include/sparknet_roce_proxy.h  |   3 +
+ sparknet/oneshot/_device.py    |  45 +++++
+ sparknet/oneshot/_roce_proxy.c | 325 ++++++++++++++++++++++-----------
+ sparknet/oneshot/runtime.py    |  13 +-
+ tests/oneshot_sim/simulate.c   |  89 +++++++--
+ tests/test_oneshot_cpu.py      |  23 +++
+ 6 files changed, 369 insertions(+), 129 deletions(-)
+
+diff --git a/include/sparknet_roce_proxy.h b/include/sparknet_roce_proxy.h
+index c5669df..1594ffa 100644
+--- a/include/sparknet_roce_proxy.h
++++ b/include/sparknet_roce_proxy.h
+@@ -28,6 +28,9 @@ extern "C" {
+ /* Doorbell raw_nbytes mode bits. */
+ #define SPARKNET_ROCE_MODE_EXCHANGE 0x80000000u
+ #define SPARKNET_ROCE_MODE_SINGLE_LANE 0x40000000u
++/* With MODE_EXCHANGE: peer p's chunk is staged once control word CTRL_SLICE_WORD + p holds the sequence. */
++#define SPARKNET_ROCE_MODE_SLICED 0x20000000u
++#define SPARKNET_ROCE_CTRL_SLICE_WORD 16
+ 
+ /* P2P constants. */
+ #define SPARKNET_ROCE_P2P_SLOTS 4
+diff --git a/sparknet/oneshot/_device.py b/sparknet/oneshot/_device.py
+index 3b9d740..2df615a 100644
+--- a/sparknet/oneshot/_device.py
++++ b/sparknet/oneshot/_device.py
+@@ -49,6 +49,7 @@ FUNCTIONS = (
+     "roce_doorbell",
+     "roce_doorbell_exchange",
+     "roce_doorbell_anygrid",
++    "roce_doorbell_sliced",
+     "roce_wait_flags",
+     "roce_wait_device_eq",
+     "roce_wait_peers",
+@@ -92,6 +93,8 @@ _HEADER = r"""
+ #define ROCE_PACK_BYTES 16
+ #define ROCE_MODE_EXCHANGE 0x80000000u
+ #define ROCE_MODE_SINGLE_LANE 0x40000000u
++#define ROCE_MODE_SLICED 0x20000000u
++#define ROCE_CTRL_SLICE_BYTES 64
+ 
+ typedef unsigned int roce_u32;
+ typedef unsigned char roce_byte;
+@@ -358,6 +361,48 @@ __device__ __forceinline__ roce_u32 roce_doorbell_anygrid(void *stage_counter, r
+     return 1u;
+ }
+ 
++// Sliced exchange doorbell. Every CTA reports how many of the ``goal`` pieces of
++// peer ``part``'s chunk it has just staged (``done`` of them); the CTA that
++// completes the chunk publishes it to the proxy, which posts it while the rest
++// of the grid still runs. The first chunk to complete rings the doorbell, and
++// the others store the same words again. Returns 1 in the one CTA that completes
++// the last of the ROCE_WORLD chunks (this rank's own chunk counts, but is not
++// sent). ``slice_counters`` holds one counter per rank; every counter is back at
++// zero when that CTA returns. Only one part per call.
++__device__ __forceinline__ roce_u32 roce_doorbell_sliced(void *slice_counters, int part, roce_u32 done, roce_u32 goal,
++                                                         void *parts_counter, roce_byte *ctrl, roce_u32 nbytes,
++                                                         roce_u32 seq, void *rung = nullptr) {
++    roce_byte *counter = (roce_byte *)slice_counters + (long long)part * 4;
++    roce_fence_acq_rel_gpu();
++    roce_u32 prior = roce_atomic_add_acq_rel_gpu_u32(counter, done);
++    if (prior + done != goal) {
++        return 0u;
++    }
++    roce_st_release_gpu_u32(counter, 0u);
++    if (part != ROCE_RANK) {
++        roce_fence_acq_rel_sys();
++        roce_u32 raw = nbytes | ROCE_MODE_EXCHANGE | ROCE_MODE_SLICED;
++#if ROCE_SINGLE_LANE_MAX_BYTES > 0
++        if (nbytes <= (roce_u32)ROCE_SINGLE_LANE_MAX_BYTES) {
++            raw |= ROCE_MODE_SINGLE_LANE;
++        }
++#endif
++        long long slot = (long long)(seq & 1u);
++        roce_st_relaxed_sys_u32(ctrl + 4, raw);
++        roce_st_relaxed_sys_u32(ctrl + 16 + slot * 4, raw);
++        roce_st_release_sys_u32(ctrl + ROCE_CTRL_SLICE_BYTES + (long long)part * 4, seq);
++        roce_st_release_sys_u32(ctrl, seq);
++    }
++    prior = roce_atomic_inc_acq_rel_gpu_u32(parts_counter, (roce_u32)ROCE_WORLD - 1u);
++    if (prior != (roce_u32)ROCE_WORLD - 1u) {
++        return 0u;
++    }
++    if (rung != nullptr) {
++        roce_st_release_gpu_u32(rung, seq);
++    }
++    return 1u;
++}
++
+ // Phase 3: one thread per (peer, flag lane) waits for that lane's flag. A
+ // timeout writes the missing peer, its lane and the time waited, then the
+ // failed sequence, into the control record (the proxy stops relaying when it
+diff --git a/sparknet/oneshot/_roce_proxy.c b/sparknet/oneshot/_roce_proxy.c
+index 50771b1..1c514e1 100644
+--- a/sparknet/oneshot/_roce_proxy.c
++++ b/sparknet/oneshot/_roce_proxy.c
+@@ -102,6 +102,14 @@
+ // Direct neighbours write flag_lane 0; ring4 opposite peers write flag_lanes 0
+ // and 1 (CW and CCW halves). Ignored when mesh_rotate is active.
+ #define ROCE_MODE_SINGLE_LANE 0x40000000u
++// Bit 29, with ROCE_MODE_EXCHANGE: the doorbell rings when the first peer's
++// chunk is staged. The GPU stores seq in control word ROCE_CTRL_SLICE_WORD + p
++// once peer p's chunk is staged, and the proxy posts each chunk as its word
++// arrives. The writes and flags are those of a plain exchange, so a peer cannot
++// tell the two apart. The words fill the control record's second cache line.
++#define ROCE_MODE_SLICED 0x20000000u
++#define ROCE_CTRL_SLICE_WORD 16
++#define ROCE_MODE_BITS (ROCE_MODE_EXCHANGE | ROCE_MODE_SINGLE_LANE | ROCE_MODE_SLICED)
+ // Wall-clock active spin before parking the proxy thread on a futex.
+ // Active decode/prefill steps leave multi-millisecond gaps (vocab, drafter,
+ // prefill chunks, Engram reads); spin for 500 ms across active gaps, then park
+@@ -1634,12 +1642,20 @@ typedef struct {
+     int fragment;
+ } ring4_frag_desc_t;
+ 
+-static int relay_both_directions_mode(roce_ctx_t *c, uint32_t seq, uint32_t nbytes,
+-                                      int exchange, int single_lane) {
+-    struct timespec start = {0, 0}, now;
+-    int have_start = 0;
+-    volatile uint32_t *ctrl = (volatile uint32_t *)(c->region + c->ctrl_off);
+-    int64_t limit_ns = 0;
++typedef struct {
++    ring4_frag_desc_t desc[2 * ROCE_MAX_STRIPES];
++    int n_frags;
++    unsigned pending;
++} ring4_relay_t;
++
++typedef struct {
++    struct timespec start;
++    int64_t limit_ns;
++    int have_start;
++} proxy_wait_t;
++
++static void relay_init(roce_ctx_t *c, uint32_t seq, uint32_t nbytes,
++                       int exchange, int single_lane, ring4_relay_t *relay) {
+     const int active_stripes = single_lane ? 1 : c->n_stripes;
+     const int n_frags = 2 * active_stripes;
+     const int prev = (c->rank + c->world - 1) % c->world;
+@@ -1647,7 +1663,7 @@ static int relay_both_directions_mode(roce_ctx_t *c, uint32_t seq, uint32_t nbyt
+     const size_t slot = (size_t)(seq & 1u);
+     const size_t fl = (size_t)flag_lanes(c);
+ 
+-    ring4_frag_desc_t desc[2 * ROCE_MAX_STRIPES];
++    ring4_frag_desc_t *desc = relay->desc;
+     for (int fragment = 0; fragment < n_frags; fragment++) {
+         int direction = fragment & 1;
+         int lane = fragment >> 1;
+@@ -1681,67 +1697,36 @@ static int relay_both_directions_mode(roce_ctx_t *c, uint32_t seq, uint32_t nbyt
+         };
+     }
+ 
+-    unsigned pending = (1u << n_frags) - 1u;
+-    for (unsigned spins = 1u;; spins++) {
+-        // Do not wait for one direction before progressing the other. Each
+-        // fragment can forward as soon as its own first-hop lane (or cut-through
+-        // chunk) has arrived.
+-        for (int fragment = 0; fragment < n_frags; fragment++) {
+-            unsigned bit = 1u << fragment;
+-            if (!(pending & bit)) continue;
+-            ring4_frag_desc_t *d = &desc[fragment];
+-            if (d->chunk > 0u) {
+-                uint64_t pv = __atomic_load_n(d->prog, __ATOMIC_ACQUIRE);
+-                if (pv == 0ull) continue;
+-                uint32_t pseq = (uint32_t)(pv >> 32);
+-                if (pseq != seq) {
+-                    if ((int32_t)(pseq - seq) > 0) {
+-                        snprintf(c->err, sizeof(c->err), "relay slot overwritten: rank %d seq %u saw %u", d->origin, seq, pseq);
+-                        return -1;
+-                    }
+-                    continue;
+-                }
+-                uint32_t avail = (uint32_t)pv;
+-                if (avail <= d->fwd_chunks) continue;
+-                if (avail > d->n_chunks) {
+-                    snprintf(c->err, sizeof(c->err), "relay chunk progress out of range: %u > %u", avail, d->n_chunks);
++    relay->n_frags = n_frags;
++    relay->pending = (1u << n_frags) - 1u;
++}
++
++// Forward every fragment that has arrived since the last call.
++static int relay_step(roce_ctx_t *c, uint32_t seq, ring4_relay_t *relay) {
++    // Do not wait for one direction before progressing the other. Each
++    // fragment can forward as soon as its own first-hop lane (or cut-through
++    // chunk) has arrived.
++    for (int fragment = 0; fragment < relay->n_frags; fragment++) {
++        unsigned bit = 1u << fragment;
++        if (!(relay->pending & bit)) continue;
++        ring4_frag_desc_t *d = &relay->desc[fragment];
++        if (d->chunk > 0u) {
++            uint64_t pv = __atomic_load_n(d->prog, __ATOMIC_ACQUIRE);
++            if (pv == 0ull) continue;
++            uint32_t pseq = (uint32_t)(pv >> 32);
++            if (pseq != seq) {
++                if ((int32_t)(pseq - seq) > 0) {
++                    snprintf(c->err, sizeof(c->err), "relay slot overwritten: rank %d seq %u saw %u", d->origin, seq, pseq);
+                     return -1;
+                 }
+-#if defined(__aarch64__)
+-                __asm__ volatile("dmb oshld" ::: "memory");
+-#elif defined(__x86_64__)
+-                __asm__ volatile("lfence" ::: "memory");
+-#else
+-                __sync_synchronize();
+-#endif
+-                uint32_t start_off = d->fwd_chunks * d->chunk;
+-                uint32_t end_off = (avail == d->n_chunks) ? d->rel_bytes : (avail * d->chunk);
+-                uint32_t sub_bytes = end_off - start_off;
+-                uint64_t byte_off = d->base_byte_off + (uint64_t)start_off;
+-                if (avail < d->n_chunks) {
+-                    if (post_fragment_data_only(c, seq, d->origin, d->destination, d->received, d->lane,
+-                                                byte_off, sub_bytes) != 0)
+-                        return -1;
+-                    d->fwd_chunks = avail;
+-                } else {
+-                    if (post_fragment(c, seq, d->origin, d->destination, d->received, d->lane,
+-                                      byte_off, sub_bytes, d->fragment) != 0)
+-                        return -1;
+-                    d->fwd_chunks = avail;
+-                    pending &= ~bit;
+-                }
+                 continue;
+             }
+-            uint32_t observed = __atomic_load_n(d->flag, __ATOMIC_ACQUIRE);
+-            if (observed != seq) {
+-                if ((int32_t)(observed - seq) > 0) {
+-                    snprintf(c->err, sizeof(c->err), "relay slot overwritten: rank %d seq %u saw %u", d->origin, seq, observed);
+-                    return -1;
+-                }
+-                continue;
++            uint32_t avail = (uint32_t)pv;
++            if (avail <= d->fwd_chunks) continue;
++            if (avail > d->n_chunks) {
++                snprintf(c->err, sizeof(c->err), "relay chunk progress out of range: %u > %u", avail, d->n_chunks);
++                return -1;
+             }
+-            // Match rdma-core's device-to-CPU barrier after observing ordered
+-            // DMA flags; normal C acquire alone need not include the NIC domain.
+ #if defined(__aarch64__)
+             __asm__ volatile("dmb oshld" ::: "memory");
+ #elif defined(__x86_64__)
+@@ -1749,65 +1734,195 @@ static int relay_both_directions_mode(roce_ctx_t *c, uint32_t seq, uint32_t nbyt
+ #else
+             __sync_synchronize();
+ #endif
+-            // Preserve the original source's slot. Its N+2 cannot begin until
+-            // the opposite GPU has consumed BOTH fragments of N. Zero-length
+-            // fragments still publish a flag, including the 16-byte case.
+-            if (post_fragment(c, seq, d->origin, d->destination, d->received, d->lane,
+-                              d->base_byte_off, d->rel_bytes, d->fragment) != 0)
+-                return -1;
+-            pending &= ~bit;
+-        }
+-        if (!pending) return 0;
+-        if ((spins & 63u) == 32u) {
+-            for (int h = 0; h < c->n_hca; h++) {
+-                if (hca_has_outstanding(&c->hca[h], c->world) && drain_cq(c, h) != 0) return -1;
++            uint32_t start_off = d->fwd_chunks * d->chunk;
++            uint32_t end_off = (avail == d->n_chunks) ? d->rel_bytes : (avail * d->chunk);
++            uint32_t sub_bytes = end_off - start_off;
++            uint64_t byte_off = d->base_byte_off + (uint64_t)start_off;
++            if (avail < d->n_chunks) {
++                if (post_fragment_data_only(c, seq, d->origin, d->destination, d->received, d->lane,
++                                            byte_off, sub_bytes) != 0)
++                    return -1;
++                d->fwd_chunks = avail;
++            } else {
++                if (post_fragment(c, seq, d->origin, d->destination, d->received, d->lane,
++                                  byte_off, sub_bytes, d->fragment) != 0)
++                    return -1;
++                d->fwd_chunks = avail;
++                relay->pending &= ~bit;
+             }
++            continue;
+         }
+-        if ((spins & 255u) == 0u) {
+-            if (!atomic_load_explicit(&c->running, memory_order_relaxed)) {
+-                snprintf(c->err, sizeof(c->err), "relay stopped at seq %u: the runtime is closing", seq);
+-                return -1;
+-            }
+-            uint32_t failed = __atomic_load_n(&ctrl[2], __ATOMIC_ACQUIRE);
+-            if (failed != 0) {
+-                snprintf(c->err, sizeof(c->err),
+-                         "relay stopped at seq %u: this rank's collective at seq %u timed out", seq, failed);
++        uint32_t observed = __atomic_load_n(d->flag, __ATOMIC_ACQUIRE);
++        if (observed != seq) {
++            if ((int32_t)(observed - seq) > 0) {
++                snprintf(c->err, sizeof(c->err), "relay slot overwritten: rank %d seq %u saw %u", d->origin, seq, observed);
+                 return -1;
+             }
++            continue;
+         }
+-        if ((spins & 4095u) == 0u) {
+-            if (!have_start) {
+-                clock_gettime(CLOCK_MONOTONIC, &start);
+-                limit_ns = 1000LL * (int64_t)__atomic_load_n(&ctrl[ROCE_CTRL_TIMEOUT_WORD], __ATOMIC_RELAXED);
+-                have_start = 1;
+-            } else {
+-                clock_gettime(CLOCK_MONOTONIC, &now);
+-                if ((now.tv_sec - start.tv_sec) * 1000000000LL + now.tv_nsec - start.tv_nsec >= limit_ns) {
+-                    snprintf(c->err, sizeof(c->err), "relay timed out after %.3f s: seq %u pending 0x%x",
+-                             (double)limit_ns / 1e9, seq, pending);
+-                    return -1;
+-                }
++        // Match rdma-core's device-to-CPU barrier after observing ordered
++        // DMA flags; normal C acquire alone need not include the NIC domain.
++#if defined(__aarch64__)
++        __asm__ volatile("dmb oshld" ::: "memory");
++#elif defined(__x86_64__)
++        __asm__ volatile("lfence" ::: "memory");
++#else
++        __sync_synchronize();
++#endif
++        // Preserve the original source's slot. Its N+2 cannot begin until
++        // the opposite GPU has consumed BOTH fragments of N. Zero-length
++        // fragments still publish a flag, including the 16-byte case.
++        if (post_fragment(c, seq, d->origin, d->destination, d->received, d->lane,
++                          d->base_byte_off, d->rel_bytes, d->fragment) != 0)
++            return -1;
++        relay->pending &= ~bit;
++    }
++    return 0;
++}
++
++// Between polls of a wait inside an op: drain completions, and stop when the
++// runtime closes, when this rank's GPU has given up, or at the wait timeout.
++static int proxy_wait_check(roce_ctx_t *c, uint32_t seq, unsigned spins, const char *what,
++                            unsigned pending, proxy_wait_t *w) {
++    volatile uint32_t *ctrl = (volatile uint32_t *)(c->region + c->ctrl_off);
++    struct timespec now;
++    if ((spins & 63u) == 32u) {
++        for (int h = 0; h < c->n_hca; h++) {
++            if (hca_has_outstanding(&c->hca[h], c->world) && drain_cq(c, h) != 0) return -1;
++        }
++    }
++    if ((spins & 255u) == 0u) {
++        if (!atomic_load_explicit(&c->running, memory_order_relaxed)) {
++            snprintf(c->err, sizeof(c->err), "%s stopped at seq %u: the runtime is closing", what, seq);
++            return -1;
++        }
++        uint32_t failed = __atomic_load_n(&ctrl[2], __ATOMIC_ACQUIRE);
++        if (failed != 0) {
++            snprintf(c->err, sizeof(c->err),
++                     "%s stopped at seq %u: this rank's collective at seq %u timed out", what, seq, failed);
++            return -1;
++        }
++    }
++    if ((spins & 4095u) == 0u) {
++        if (!w->have_start) {
++            clock_gettime(CLOCK_MONOTONIC, &w->start);
++            w->limit_ns = 1000LL * (int64_t)__atomic_load_n(&ctrl[ROCE_CTRL_TIMEOUT_WORD], __ATOMIC_RELAXED);
++            w->have_start = 1;
++        } else {
++            clock_gettime(CLOCK_MONOTONIC, &now);
++            if ((now.tv_sec - w->start.tv_sec) * 1000000000LL + now.tv_nsec - w->start.tv_nsec >= w->limit_ns) {
++                snprintf(c->err, sizeof(c->err), "%s timed out after %.3f s: seq %u pending 0x%x",
++                         what, (double)w->limit_ns / 1e9, seq, pending);
++                return -1;
+             }
+         }
+     }
++    return 0;
++}
++
++static int relay_both_directions_mode(roce_ctx_t *c, uint32_t seq, uint32_t nbytes,
++                                      int exchange, int single_lane) {
++    ring4_relay_t relay;
++    proxy_wait_t wait = {{0, 0}, 0, 0};
++    relay_init(c, seq, nbytes, exchange, single_lane, &relay);
++    for (unsigned spins = 1u;; spins++) {
++        if (relay_step(c, seq, &relay) != 0) return -1;
++        if (!relay.pending) return 0;
++        if (proxy_wait_check(c, seq, spins, "relay", relay.pending, &wait) != 0) return -1;
++    }
+ }
+ 
+ static inline int relay_both_directions(roce_ctx_t *c, uint32_t seq, uint32_t nbytes) {
+     return relay_both_directions_mode(c, seq, nbytes, 0, 0);
+ }
+ 
++// Post one peer's whole payload over the paths that reach it directly.
++static int post_adjacent(roce_ctx_t *c, uint32_t seq, uint32_t nbytes, int p,
++                         uint8_t *peer_send, int single_lane) {
++    if (!single_lane) return post_peer(c, seq, nbytes, c->rank, p, peer_send);
++    int step = (p + c->world - c->rank) % c->world;
++    int lane = (c->ring4 == 0 && c->n_hca == c->n_stripes && c->n_stripes > 1)
++                   ? ((step - 1) % c->n_stripes)
++                   : 0;
++    return post_fragment(c, seq, c->rank, p, peer_send, lane, 0, nbytes, 0);
++}
++
++// Post the ring4 opposite rank's chunk: half of each lane through each
++// neighbour, with the progress word that lets the neighbour forward it.
++static int post_opposite(roce_ctx_t *c, uint32_t seq, uint32_t nbytes,
++                         uint8_t *opp_send, int single_lane) {
++    const int active_stripes = single_lane ? 1 : c->n_stripes;
++    for (int lane = 0; lane < active_stripes; lane++) {
++        uint32_t offset, packs;
++        stripe_range(nbytes, active_stripes, lane, &offset, &packs);
++        uint32_t first = (packs + ((seq + (uint32_t)lane) & 1u)) / 2;
++        for (int dir = 0; dir < 2; dir++) {
++            int nb = (c->rank + (dir == 0 ? 1 : c->world - 1)) % c->world;
++            uint64_t off = (uint64_t)(dir == 0 ? offset : offset + first) * 16u;
++            uint32_t len = (dir == 0 ? first : packs - first) * 16u;
++            uint32_t chunk = single_lane ? 0u : ring4_cutthrough_chunk(nbytes, len);
++            // The half is complete, so its progress word counts every chunk of it.
++            uint64_t whole = ((uint64_t)seq << 32) | (chunk ? (len + chunk - 1u) / chunk : 0u);
++            int rc = chunk
++                ? post_chunk_progress(c, seq, nb, nb, opp_send, lane, off, len, 2 * lane + dir, whole)
++                : post_fragment(c, seq, nb, nb, opp_send, lane, off, len, 2 * lane + dir);
++            if (rc != 0) return -1;
++        }
++    }
++    return 0;
++}
++
++// An exchange whose chunks the GPU stages one peer at a time: post each as its
++// word arrives and keep forwarding the neighbours' chunks meanwhile. A word one
++// op ahead also counts: this rank's GPU needs only the peers' payloads to go on.
++static int post_sliced_exchange(roce_ctx_t *c, uint32_t seq, uint32_t nbytes,
++                                uint8_t *send, int single_lane) {
++    volatile uint32_t *ctrl = (volatile uint32_t *)(c->region + c->ctrl_off);
++    unsigned waiting = ((1u << c->world) - 1u) & ~(1u << c->rank);
++    ring4_relay_t relay = {.pending = 0u};
++    proxy_wait_t wait = {{0, 0}, 0, 0};
++    if (c->ring4 == 1) relay_init(c, seq, nbytes, 1, single_lane, &relay);
++    for (unsigned spins = 1u;; spins++) {
++        for (int step = 1; waiting && step < c->world; step++) {
++            int p = (c->rank + step) % c->world;
++            if (!(waiting & (1u << p))) continue;
++            uint32_t staged = __atomic_load_n(&ctrl[ROCE_CTRL_SLICE_WORD + p], __ATOMIC_ACQUIRE);
++            if (staged - seq >= ROCE_SLOTS) continue;
++            uint8_t *peer_send = send + (size_t)p * nbytes;
++            int rc = adjacent(c->world, c->rank, p, c->ring4)
++                ? post_adjacent(c, seq, nbytes, p, peer_send, single_lane)
++                : post_opposite(c, seq, nbytes, peer_send, single_lane);
++            if (rc != 0) return -1;
++            waiting &= ~(1u << p);
++            if (!waiting) trace_mark(c, seq, TRACE_POSTED);
++        }
++        if (relay.pending && relay_step(c, seq, &relay) != 0) return -1;
++        if (!waiting && !relay.pending) return 0;
++        if (proxy_wait_check(c, seq, spins, "sliced exchange", waiting | relay.pending << 16, &wait) != 0)
++            return -1;
++    }
++}
++
+ static int post_op(roce_ctx_t *c, uint32_t seq, uint32_t raw_nbytes) {
+     int exchange = (raw_nbytes & ROCE_MODE_EXCHANGE) != 0;
++    int sliced = (raw_nbytes & ROCE_MODE_SLICED) != 0;
+     int single_lane = ((raw_nbytes & ROCE_MODE_SINGLE_LANE) != 0) && !c->mesh_rotate;
+-    uint32_t nbytes = raw_nbytes & ~(ROCE_MODE_EXCHANGE | ROCE_MODE_SINGLE_LANE);
++    uint32_t nbytes = raw_nbytes & ~ROCE_MODE_BITS;
+     size_t required = exchange ? (size_t)c->world * (size_t)nbytes : (size_t)nbytes;
+     if (nbytes == 0 || nbytes % 16 != 0 || required > c->slot_bytes) {
+         snprintf(c->err, sizeof(c->err), "invalid RoCE payload size %u (slot %zu)", nbytes, c->slot_bytes);
+         return -1;
+     }
++    if (sliced && !exchange) {
++        snprintf(c->err, sizeof(c->err), "a sliced doorbell must be an exchange (seq %u)", seq);
++        return -1;
++    }
+     uint32_t slot = seq & 1u;
+     uint8_t *send = c->region + c->send_off + (size_t)slot * c->slot_bytes;
+-    if (c->mesh_rotate) {
++    if (sliced) {
++        if (post_sliced_exchange(c, seq, nbytes, send, single_lane) != 0) return -1;
++        if (c->ring4 == 1) trace_mark(c, seq, TRACE_RELAYED);
++    } else if (c->mesh_rotate) {
+         // Equal byte striping is independent of submission order. Give each
+         // HCA one write before the next round; rotate first HCA and class.
+         int opposite = (c->rank + 2) % c->world;
+@@ -2025,21 +2140,13 @@ static int post_op(roce_ctx_t *c, uint32_t seq, uint32_t raw_nbytes) {
+                 int p = (c->rank + step) % c->world;
+                 if (adjacent(c->world, c->rank, p, c->ring4)) {
+                     uint8_t *peer_send = send + (exchange ? (size_t)p * nbytes : 0);
+-                    if (single_lane) {
+-                        int lane = (c->ring4 == 0 && c->n_hca == c->n_stripes && c->n_stripes > 1)
+-                                       ? ((step - 1) % c->n_stripes)
+-                                       : 0;
+-                        if (post_fragment(c, seq, c->rank, p, peer_send, lane, 0, nbytes, 0) != 0)
+-                            return -1;
+-                    } else {
+-                        if (post_peer(c, seq, nbytes, c->rank, p, peer_send) != 0) return -1;
+-                    }
++                    if (post_adjacent(c, seq, nbytes, p, peer_send, single_lane) != 0) return -1;
+                 }
+             }
+         }
+     }
+-    trace_mark(c, seq, TRACE_POSTED);
+-    if (c->ring4 == 1) {
++    if (!sliced) trace_mark(c, seq, TRACE_POSTED);
++    if (!sliced && c->ring4 == 1) {
+         if (relay_both_directions_mode(c, seq, nbytes, exchange, single_lane) != 0) return -1;
+         trace_mark(c, seq, TRACE_RELAYED);
+     }
+diff --git a/sparknet/oneshot/runtime.py b/sparknet/oneshot/runtime.py
+index 3fd3189..b39213f 100644
+--- a/sparknet/oneshot/runtime.py
++++ b/sparknet/oneshot/runtime.py
+@@ -460,6 +460,10 @@ class SparknetDirectHandle:
+     flag_stride: int
+     max_size: int
+     dispatch_max_bytes: int
++    # One counter per rank for ``roce_doorbell_sliced``, from this index on.
++    slice_idx: int = 0
++    # Peers that share one cable: 1 on a triangle, every peer behind a switch.
++    peers_per_port: int = 1
+ 
+ 
+ class RoceOneshotAllReduce:
+@@ -582,11 +586,12 @@ class RoceOneshotAllReduce:
+             # counters use the launch grid as their modulus. The next two
+             # words hand the sequence from one block to the others: the
+             # doorbell has rung, and block 0 has seen every peer's flags.
+-            # The final three words hold dedicated modulo-resetting atomicInc
++            # The next three words hold dedicated modulo-resetting atomicInc
+             # counters (stage, tail, poller) for arbitrary-grid direct RDMA
+-            # producer/consumer fusion.
++            # producer/consumer fusion, and the last ``world_size`` words count
++            # the staged pieces of each peer's chunk in a sliced exchange.
+             self._counters = torch.zeros(
+-                6 + 2 * self._counter_classes,
++                6 + 2 * self._counter_classes + self.world_size,
+                 dtype=torch.int32,
+                 device=self.device,
+             )
+@@ -741,6 +746,8 @@ class RoceOneshotAllReduce:
+             flag_stride=int(self._layout.flag_stride),
+             max_size=int(self.max_size),
+             dispatch_max_bytes=int(self.dispatch_max_bytes),
++            slice_idx=6 + 2 * self._counter_classes,
++            peers_per_port=max(1, (self.world_size - 1) * self.stripe_count // len(self.hca_names)),
+         )
+         if self.rank == 0:
+             logger.info(
+diff --git a/tests/oneshot_sim/simulate.c b/tests/oneshot_sim/simulate.c
+index 867121f..cfa314c 100644
+--- a/tests/oneshot_sim/simulate.c
++++ b/tests/oneshot_sim/simulate.c
+@@ -23,8 +23,8 @@ static roce_p2p_ctx_t *p2p_ranks[4];
+ static roce_mesh_t *mesh_ranks[4];
+ static uint32_t rng = 1;
+ static unsigned random_u32(void) { rng ^= rng << 13; rng ^= rng >> 17; return rng ^= rng << 5; }
+-static int world, ring4, stripes, rotate, exchange_mode, single_lane_mode, p2p_mode, mesh_mode;
+-static uint64_t messages, inline_payloads, cutthrough_progress_writes, cutthrough_relay_chunks;
++static int world, ring4, stripes, rotate, exchange_mode, single_lane_mode, sliced_mode, p2p_mode, mesh_mode;
++static uint64_t messages, sliced_chunks, inline_payloads, cutthrough_progress_writes, cutthrough_relay_chunks;
+ static size_t sim_slot_bytes = 4096;
+ static unsigned posted_in_round[4];
+ static uint32_t posted_seq[4];
+@@ -130,8 +130,10 @@ int ibv_post_send(struct ibv_qp *qp, struct ibv_send_wr *wr, struct ibv_send_wr
+         }
+         unsigned ordinal = posted_in_round[r]++;
+         assert(ordinal < 8);
+-        assert(qp->hca == (r + (int)(seq & 3u) + (int)(ordinal % 4)) % 4);
+-        assert((qp->dest == (r+2)%4) == ((ordinal / 4 + (seq & 1u)) % 2));
++        if (!sliced_mode) {  // a sliced exchange posts in the order the chunks are staged
++            assert(qp->hca == (r + (int)(seq & 3u) + (int)(ordinal % 4)) % 4);
++            assert((qp->dest == (r+2)%4) == ((ordinal / 4 + (seq & 1u)) % 2));
++        }
+     } else if (ring4 == 0 && !single_lane_mode) {
+         struct ibv_send_wr *last = wr;
+         while (last->next) last = last->next;
+@@ -145,7 +147,7 @@ int ibv_post_send(struct ibv_qp *qp, struct ibv_send_wr *wr, struct ibv_send_wr
+         }
+         unsigned ordinal = posted_in_round[r]++;
+         assert(ordinal < per_op);
+-        assert(qp->dest == (r + 1 + (int)(ordinal / (unsigned)stripes)) % world);
++        assert(sliced_mode || qp->dest == (r + 1 + (int)(ordinal / (unsigned)stripes)) % world);
+     }
+     pthread_mutex_lock(&lock);
+     for (; wr; wr = wr->next) {
+@@ -335,6 +337,8 @@ static void setup(uint32_t seed) {
+             if (p!=r && (ring4 != 1 || p!=(r+2)%4)) edge++;
+         }
+         *(uint32_t *)(c->region+c->ctrl_off)=seed;
++        for (int p = 0; p < world; p++)
++            ((uint32_t *)(c->region+c->ctrl_off))[ROCE_CTRL_SLICE_WORD+p]=seed;
+         // The runtime sets the wait timeout before any collective (10 s, in us).
+         ((uint32_t *)(c->region+c->ctrl_off))[ROCE_CTRL_TIMEOUT_WORD]=10000000;
+     }
+@@ -367,6 +371,7 @@ static void cleanup(void) {
+ static void run(unsigned count, uint32_t seed) {
+     setup(seed);
+     uint32_t next[4]; unsigned done[4]={0}; int active[4]={0};
++    unsigned unstaged[4]={0};  // sliced: the peers whose chunk is still to be staged
+     for(int r=0;r<world;r++) {next[r]=seed+1; assert(!roce_start(ranks[r]));}
+     // Stop rank 0's proxy until its GPU has rung two pending doorbells. This
+     // exercises the actual catch-up path, rather than assuming lockstep hosts.
+@@ -384,18 +389,32 @@ static void run(unsigned count, uint32_t seed) {
+             uint32_t seq=next[r]; unsigned bytes=size_at(seq);
+             if(!active[r] && done[r]<count && random_u32()%5==0) {
+                 uint8_t *send=c->region+c->send_off+(seq&1)*c->slot_bytes;
+-                if (exchange_mode) {
++                if (sliced_mode) {
++                    // Nothing is staged yet: the chunks follow below, in any order.
++                    for(int p=0;p<world;p++) if(p!=r) memset(send+(size_t)p*bytes,0xee,bytes);
++                    unstaged[r]=((1u<<world)-1u)&~(1u<<r);
++                } else if (exchange_mode) {
+                     for(int p=0;p<world;p++) if(p!=r)
+                         for(unsigned i=0;i<bytes;i++) send[(size_t)p*bytes+i]=pattern_ex(r,p,seq,i);
+                 } else {
+                     for(unsigned i=0;i<bytes;i++) send[i]=pattern(r,seq,i);
+                 }
+                 uint32_t *ctrl=(uint32_t *)(c->region+c->ctrl_off);
+-                uint32_t raw_nb = bytes | (exchange_mode ? ROCE_MODE_EXCHANGE : 0u) | (single_lane_mode ? ROCE_MODE_SINGLE_LANE : 0u);
++                uint32_t raw_nb = bytes | (exchange_mode ? ROCE_MODE_EXCHANGE : 0u) | (single_lane_mode ? ROCE_MODE_SINGLE_LANE : 0u) | (sliced_mode ? ROCE_MODE_SLICED : 0u);
+                 __atomic_store_n(&ctrl[4+(seq&1)],raw_nb,__ATOMIC_RELEASE);
+                 __atomic_store_n(ctrl,seq,__ATOMIC_RELEASE); active[r]=1;
+             }
+-            if(active[r]) {
++            if(active[r] && unstaged[r] && random_u32()%4==0) {
++                int p=random_u32()%world;
++                if(unstaged[r]&(1u<<p)) {
++                    uint8_t *chunk=c->region+c->send_off+(seq&1)*c->slot_bytes+(size_t)p*bytes;
++                    for(unsigned i=0;i<bytes;i++) chunk[i]=pattern_ex(r,p,seq,i);
++                    uint32_t *ctrl=(uint32_t *)(c->region+c->ctrl_off);
++                    __atomic_store_n(&ctrl[ROCE_CTRL_SLICE_WORD+p],seq,__ATOMIC_RELEASE);
++                    unstaged[r]&=~(1u<<p); sliced_chunks++;
++                }
++            }
++            if(active[r] && !unstaged[r]) {
+                 int ready=1;
+                 for(int p=0;p<world;p++) if(p!=r) for(int l=0;l<receive_lanes(r,p);l++)
+                     ready &= __atomic_load_n(flag(c,p,seq,l),__ATOMIC_ACQUIRE)==seq;
+@@ -446,11 +465,21 @@ static void run(unsigned count, uint32_t seed) {
+     }
+     cleanup();
+ }
++// The same payload checks as a plain exchange, with each chunk staged and
++// signalled on its own, at a random time and in a random order; also over the
++// sequence wrap.
++static void run_sliced(unsigned count) {
++    exchange_mode=1; sliced_mode=1;
++    run(count,0); run(count/2+200,UINT32_MAX-100);
++    exchange_mode=0; sliced_mode=0;
++}
+ static void failures(void) {
+     setup(0); roce_ctx_t *c=ranks[0];
+     atomic_store(&c->running,1);
+     assert(post_op(c,1,4096+16)==-1);
+     assert(post_op(c,1,(1024+16)|ROCE_MODE_EXCHANGE)==-1);
++    assert(post_op(c,1,16|ROCE_MODE_SLICED)==-1);
++    assert(strstr(c->err, "must be an exchange"));
+     atomic_store(&c->running,0);
+     assert(!roce_start(c));
+     uint32_t *ctrl=(uint32_t *)(c->region+c->ctrl_off);
+@@ -471,6 +500,12 @@ static void failures(void) {
+     assert(relay_both_directions(c,1,16)==-1);
+     assert(strstr(c->err, "relay timed out after 0.002 s"));
+     atomic_store(&c->running,0); cleanup();
++    // So does a sliced exchange whose GPU never stages a chunk (here 2 ms).
++    setup(0); c=ranks[0]; atomic_store(&c->running,1);
++    ctrl=(uint32_t *)(c->region+c->ctrl_off); ctrl[ROCE_CTRL_TIMEOUT_WORD]=2000;
++    assert(post_op(c,1,16|ROCE_MODE_EXCHANGE|ROCE_MODE_SLICED)==-1);
++    assert(strstr(c->err, "sliced exchange timed out after 0.002 s"));
++    atomic_store(&c->running,0); cleanup();
+     setup(0); c=ranks[0]; atomic_store(&c->running,1);
+     __atomic_store_n(flag(c,3,1,0),3,__ATOMIC_RELEASE);
+     assert(relay_both_directions(c,1,16)==-1); atomic_store(&c->running,0); cleanup();
+@@ -915,11 +950,24 @@ static void host_op_ring4_test(void) {
+ 
+ struct cutthrough_arg { int rank; uint32_t seed; };
+ static atomic_int cutthrough_done;
++struct stage_arg { int rank; uint32_t seq; };
++static void *stage_worker(void *arg) {
++    struct stage_arg *a = (struct stage_arg *)arg;
++    uint32_t *ctrl = (uint32_t *)(ranks[a->rank]->region + ranks[a->rank]->ctrl_off);
++    for (int step = 0; step < world; step++) {
++        int p = (a->rank * 3 + (int)a->seq + step) & 3;  // another order on every rank and op
++        if (p == a->rank) continue;
++        usleep(20);
++        __atomic_store_n(&ctrl[ROCE_CTRL_SLICE_WORD + p], a->seq, __ATOMIC_RELEASE);
++    }
++    return NULL;
++}
+ static void *cutthrough_worker(void *arg) {
+     struct cutthrough_arg *a = (struct cutthrough_arg *)arg;
+     roce_ctx_t *c = ranks[a->rank];
+     const uint32_t bc_sizes[] = {8192u, 15360u, 30720u, 163840u, 524288u, 1048576u, 163856u};
+-    const uint32_t ex_sizes[] = {8192u, 30720u, 163840u, 524288u, 262160u};
++    const uint32_t ex_sizes[] = {8192u, 30720u, 163840u, 524288u, 262160u,
++                                 8192u, 30720u, 163840u, 524288u, 262160u};
+     uint32_t seq = a->seed;
+     for (unsigned i = 0; i < 7; i++) {
+         seq++;
+@@ -939,8 +987,9 @@ static void *cutthrough_worker(void *arg) {
+             }
+         }
+     }
+-    for (unsigned i = 0; i < 5; i++) {
++    for (unsigned i = 0; i < 10; i++) {
+         seq++;
++        const int sliced = i >= 5;
+         uint32_t bytes = ex_sizes[i];
+         uint8_t *send = c->region + c->send_off + (seq & 1u) * c->slot_bytes;
+         for (int p = 0; p < world; p++) if (p != a->rank) {
+@@ -950,7 +999,11 @@ static void *cutthrough_worker(void *arg) {
+                 send[(size_t)p * bytes + j + 15u] = (uint8_t)(v ^ (uint8_t)(j >> 4));
+             }
+         }
+-        assert(roce_host_op(c, seq, bytes | ROCE_MODE_EXCHANGE, 10000000ull) == 0);
++        pthread_t stager;
++        struct stage_arg stage = {.rank = a->rank, .seq = seq};
++        if (sliced) assert(pthread_create(&stager, NULL, stage_worker, &stage) == 0);
++        assert(roce_host_op(c, seq, bytes | ROCE_MODE_EXCHANGE | (sliced ? ROCE_MODE_SLICED : 0u), 10000000ull) == 0);
++        if (sliced) pthread_join(stager, NULL);
+         for (int p = 0; p < world; p++) if (p != a->rank) {
+             uint8_t *recv = c->region + c->recv_off + ((size_t)p * 2 + (seq & 1u)) * c->slot_bytes;
+             for (uint32_t j = 0; j < bytes; j += 16u) {
+@@ -1646,18 +1699,20 @@ int main(void) {
+     for(stripes=1;stripes<=2;stripes++) {
+         world=3;ring4=0;run(1000,0);
+         exchange_mode=1;run(500,0);exchange_mode=0;
+-        single_lane_mode=1;run(500,0);exchange_mode=1;run(300,0);exchange_mode=0;single_lane_mode=0;
++        run_sliced(500);
++        single_lane_mode=1;run(500,0);exchange_mode=1;run(300,0);exchange_mode=0;run_sliced(300);single_lane_mode=0;
+         world=4;ring4=1;run(3000,0);run(1000,UINT32_MAX-100);
+         exchange_mode=1;run(1000,0);run(500,UINT32_MAX-100);exchange_mode=0;
+-        single_lane_mode=1;run(1000,0);exchange_mode=1;run(500,0);exchange_mode=0;single_lane_mode=0;
++        run_sliced(1000);
++        single_lane_mode=1;run(1000,0);exchange_mode=1;run(500,0);exchange_mode=0;run_sliced(500);single_lane_mode=0;
+         failures(); independent_directions();
+         world=4;ring4=2;run(3000,0);run(1000,UINT32_MAX-100);
+-        exchange_mode=1;run(500,0);exchange_mode=0;
++        exchange_mode=1;run(500,0);exchange_mode=0;run_sliced(500);
+     }
+     stripes=4;world=4;ring4=2;run(3000,0);run(1000,UINT32_MAX-100);
+-    exchange_mode=1;run(500,0);exchange_mode=0;
++    exchange_mode=1;run(500,0);exchange_mode=0;run_sliced(500);
+     rotate=1;run(3000,0);run(1000,UINT32_MAX-100);
+-    exchange_mode=1;run(500,0);exchange_mode=0;rotate=0;
++    exchange_mode=1;run(500,0);exchange_mode=0;run_sliced(500);rotate=0;
+     for(stripes=1;stripes<=2;stripes++) {
+         world=2;p2p_run(500,0);p2p_run(200,UINT32_MAX-100);
+         world=4;p2p_run(200,0);p2p_run(100,UINT32_MAX-100);
+@@ -1677,7 +1732,7 @@ int main(void) {
+     placement();
+     gid_selection();
+     assert(inline_payloads > 0);
+-    printf("PASS: direct3/ring4/mesh4, 1/2/4 paths, single-lane+inline(%llu), cutthrough(%llu/%llu), host-op+futex, broadcast+exchange, p2p credit ring, bidirectional byte balance, independent directions, no duplicate packs, wrap, delayed DMA, stop/errors, thread placement, GID selection by address (%llu writes)\n", (unsigned long long)inline_payloads, (unsigned long long)cutthrough_progress_writes, (unsigned long long)cutthrough_relay_chunks, (unsigned long long)messages);
++    printf("PASS: direct3/ring4/mesh4, 1/2/4 paths, single-lane+inline(%llu), cutthrough(%llu/%llu), host-op+futex, broadcast+exchange, sliced exchange(%llu), p2p credit ring, bidirectional byte balance, independent directions, no duplicate packs, wrap, delayed DMA, stop/errors, thread placement, GID selection by address (%llu writes)\n", (unsigned long long)inline_payloads, (unsigned long long)cutthrough_progress_writes, (unsigned long long)cutthrough_relay_chunks, (unsigned long long)sliced_chunks, (unsigned long long)messages);
+ }
+ 
+ /* Setup/teardown stubs. Contexts are supplied by setup; no fake successful NIC discovery. */
+diff --git a/tests/test_oneshot_cpu.py b/tests/test_oneshot_cpu.py
+index 6c6f7ae..5163e65 100644
+--- a/tests/test_oneshot_cpu.py
++++ b/tests/test_oneshot_cpu.py
+@@ -45,6 +45,7 @@ class ProxySimulatorTest(unittest.TestCase):
+             run = subprocess.run([binary], capture_output=True, text=True, timeout=300)
+             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+             self.assertIn("PASS: direct3/ring4/mesh4", run.stdout)
++            self.assertIn("sliced exchange(", run.stdout)
+             self.assertIn("p2p credit ring", run.stdout)
+             self.assertIn("thread placement", run.stdout)
+             self.assertIn("GID selection by address", run.stdout)
+@@ -66,6 +67,28 @@ class ProxySimulatorTest(unittest.TestCase):
+         self.assertNotIn("b12x.", (ROCE / "runtime.py").read_text())
+ 
+ 
++class SlicedDoorbellTest(unittest.TestCase):
++    """The GPU and the proxy must agree on the mode bit and on where the slice words are."""
++
++    def test_device_and_proxy_agree(self):
++        device = (ROCE / "_device.py").read_text()
++        proxy = (ROCE / "_roce_proxy.c").read_text()
++        header = (ROOT / "include" / "sparknet_roce_proxy.h").read_text()
++        for source, prefix in ((device, ""), (proxy, ""), (header, "SPARKNET_")):
++            self.assertIn(f"#define {prefix}ROCE_MODE_SLICED 0x20000000u", source)
++        self.assertIn("#define ROCE_CTRL_SLICE_BYTES 64", device)
++        self.assertIn("#define ROCE_CTRL_SLICE_WORD 16", proxy)
++        self.assertIn("#define SPARKNET_ROCE_CTRL_SLICE_WORD 16", header)
++
++    def test_slice_words_fit_the_control_record(self):
++        proxy = (ROCE / "_roce_proxy.c").read_text()
++        peers = int(proxy.split("#define ROCE_MAX_PEERS ")[1].split()[0])
++        self.assertLessEqual(4 * (16 + peers), 128)
++        runtime = (ROCE / "runtime.py").read_text()
++        waited = int(runtime.split("CTRL_WAITED_WORD = ")[1].split()[0]) if "CTRL_WAITED_WORD = " in runtime else 8
++        self.assertLess(waited, 16)
++
++
+ def _module(path: Path):
+     """Import one module file directly (the package __init__ needs torch)."""
+     import importlib.util
+-- 
+2.54.0 (Apple Git-157)
+
