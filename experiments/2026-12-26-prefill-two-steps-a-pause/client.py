@@ -10,11 +10,15 @@ each boot gets the same prompts, at temperature 0. Every prompt is cold: a new
 A document starts six seconds after the last stream's first token. The rate while reading
 counts the tokens of all streams from sending the document to its first token. The longest
 gap is the longest wait of any stream for its next text in that time.
+
+The result file must not exist yet. It is saved as the run goes on, and ``complete`` in it is
+true only when every check passed.
 """
 
 import argparse
 import hashlib
 import json
+import os
 import random
 import threading
 import time
@@ -24,6 +28,7 @@ import uuid
 REPEATS = {4: 3, 8: 3, 16: 2}  # streams -> repeats
 STREAM_TOKENS = {4: 1100, 8: 800, 16: 600}  # enough to write past the document's first token
 DOCUMENT, ANSWER = 130_000, 64
+TEMPLATE = {"thinking": False}  # for the requests and for counting their tokens
 RUN_UP_S, BEFORE_S, LIMIT_S = 6.0, 5.0, 120.0
 WORDS = (
     "platforma silownik czujnik ruch serwis klient zamowienie magazyn faktura dostawa "
@@ -45,6 +50,36 @@ TOPICS = [
 ]
 
 
+class Record:
+    """The result file. It must not exist yet, so an earlier run is never overwritten.
+
+    What is measured is saved as the run goes on. ``complete`` turns true only at the end,
+    and what stops a run is kept as ``error``.
+    """
+
+    def __init__(self, path):
+        self.path, self.data = path, {"complete": False}
+        with open(path, "x", encoding="utf-8"):
+            pass
+        self.save()
+
+    def save(self):
+        part = f"{self.path}.part"
+        with open(part, "w", encoding="utf-8") as out:
+            json.dump(self.data, out, indent=1)
+        os.replace(part, self.path)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, error, trace):
+        if error is None:
+            self.data["complete"] = True
+        else:
+            self.data["error"] = repr(error)
+        self.save()
+
+
 class Request:
     """One streamed answer: when it was sent, its tokens over time, and its text."""
 
@@ -60,7 +95,7 @@ class Request:
             "temperature": 0,
             "ignore_eos": True,
             "stream_options": {"include_usage": True, "continuous_usage_stats": True},
-            "chat_template_kwargs": {"thinking": False},
+            "chat_template_kwargs": TEMPLATE,
             "messages": [{"role": "user", "content": self.content}],
         }
         done, self.sent = False, time.perf_counter()
@@ -102,8 +137,12 @@ class Client:
         )
 
     def count(self, text):
-        messages = [{"role": "user", "content": text}]
-        with self.post("/tokenize", {"messages": messages, "add_generation_prompt": True}) as reply:
+        body = {
+            "messages": [{"role": "user", "content": text}],
+            "add_generation_prompt": True,
+            "chat_template_kwargs": TEMPLATE,
+        }
+        with self.post("/tokenize", body) as reply:
             return len(json.load(reply)["tokens"])
 
     def document(self, seed):
@@ -122,7 +161,8 @@ class Client:
             n += int((DOCUMENT - 20 - got) / 38) or (1 if got < DOCUMENT else -1)
         raise RuntimeError(f"no text of {DOCUMENT} tokens, the last one has {got}")
 
-    def beside(self, count, repeat, text):
+    def beside(self, count, repeat, text, row, save):
+        """``row`` gets the document's time as soon as there is one, and the rest at the end."""
         streams = [
             Request(self, f"{TOPICS[i % 8]} Wariant {count}-{repeat}-{i}.", STREAM_TOKENS[count])
             for i in range(count)
@@ -137,6 +177,9 @@ class Client:
             time.sleep(0.01)
         time.sleep(RUN_UP_S)
         document = Request(self, text, ANSWER).run()
+        if not document.error:
+            row["document_s"] = round(document.trace[0][0] - document.sent, 3)
+            save()
         for thread in threads:
             thread.join(max(0.0, end - time.perf_counter()))
         errors = [each.error for each in (*streams, document) if each.error]
@@ -153,17 +196,34 @@ class Client:
             for (at, _), (after, _) in zip(each.trace, each.trace[1:])
             if after > start and at < first
         ]
-        return {
-            "document_s": round(first - start, 3),
-            "streams_tok_s_before": round(before / BEFORE_S, 1),
-            "streams_tok_s_while_reading": round(sum(wrote) / (first - start), 2),
-            "longest_gap_s": round(max(gaps), 3),
-            "answers_sha": sha([each.text for each in (*streams, document)]),
-        }
+        row["streams_tok_s_before"] = round(before / BEFORE_S, 1)
+        row["streams_tok_s_while_reading"] = round(sum(wrote) / (first - start), 2)
+        row["longest_gap_s"] = round(max(gaps), 3)
+        row["answers_sha"] = sha([each.text for each in (*streams, document)])
+        save()
 
 
 def sha(value):
     return hashlib.sha256(json.dumps(value).encode()).hexdigest()[:12]
+
+
+def measure(client, record):
+    result = record.data
+    texts = [client.document(940_000 + i) for i in range(max(REPEATS.values()))]
+    for _ in range(2):  # the first is a warm-up, the second counts
+        alone = Request(client, texts[0], ANSWER).run()
+        if alone.error:
+            raise RuntimeError(alone.error)
+    first = round(alone.trace[0][0] - alone.sent, 3)
+    result["document_alone"] = {"document_s": first, "answer_sha": sha(alone.text)}
+    record.save()
+    for count, repeats in REPEATS.items():
+        result[f"{count} streams"] = rows = []
+        for i in range(repeats):
+            rows.append({})
+            client.beside(count, i, texts[i], rows[-1], record.save)
+            print(count, "streams", rows[-1], flush=True)
+        time.sleep(1)
 
 
 def main():
@@ -172,22 +232,8 @@ def main():
     parser.add_argument("--model", required=True)
     parser.add_argument("--out", required=True)
     args = parser.parse_args()
-    client = Client(args.url, args.model)
-    texts = [client.document(940_000 + i) for i in range(max(REPEATS.values()))]
-    for _ in range(2):  # the first is a warm-up, the second counts
-        alone = Request(client, texts[0], ANSWER).run()
-        if alone.error:
-            raise RuntimeError(alone.error)
-    first = round(alone.trace[0][0] - alone.sent, 3)
-    result = {"document_alone": {"document_s": first, "answer_sha": sha(alone.text)}}
-    for count, repeats in REPEATS.items():
-        result[f"{count} streams"] = rows = []
-        for i in range(repeats):
-            rows.append(client.beside(count, i, texts[i]))
-            print(count, "streams", rows[-1], flush=True)
-        time.sleep(1)
-    with open(args.out, "w", encoding="utf-8") as out:
-        json.dump(result, out, indent=1)
+    with Record(args.out) as record:
+        measure(Client(args.url, args.model), record)
 
 
 if __name__ == "__main__":

@@ -40,7 +40,11 @@ Four boots, A1 B1 B2 A2. In each boot one 130k document alone, then beside 4 str
 python3 client.py --url http://127.0.0.1:PORT --model SERVED_NAME --out A1.json
 ```
 
-`client.py` is an English copy of the script we ran: against a stand-in server both send the same requests and get the same answer hashes.
+`client.py` is an English copy of the script we ran: against a stand-in server both send the model the same 78 requests and get the same answer hashes. It differs from that script in three ways:
+
+- It counts tokens with thinking off, as the requests are sent. The script we ran did not send that setting to `/tokenize`. Our server has thinking off by default, so the documents are the same. On a server without that default the old count is 26 tokens too high, and all three documents come out different.
+- `--out` must name a new file. The script we ran replaced an old one.
+- The file is saved as the run goes on. `complete` in it is false until every check has passed, and what stops a run is kept as `error`.
 
 Marks, set before the trial. A boot counts as the median of its repeats:
 
