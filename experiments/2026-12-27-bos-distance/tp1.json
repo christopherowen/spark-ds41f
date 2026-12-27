@@ -1,0 +1,10 @@
+{
+  "notes": "The r6 image on one Spark, unchanged, from this task's own checkout with the node's usual cache.",
+  "extends": {"config": "experiments/2026-12-25-vllm-0.36.0/tp1.json"},
+  "set": {
+    "container": {
+      "mounts": [["{home}/projects/spark-ds41f/cache", "/cache", "rw"]]
+    },
+    "deployment": {"path": "{home}/spark-lab/agents/bos-distance/repo"}
+  }
+}

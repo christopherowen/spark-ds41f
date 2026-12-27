@@ -1,0 +1,211 @@
+#!/usr/bin/env python3
+"""Where does the BOS collapse happen? Read-only requests to a served DeepSeek-V4.1-Flash-1214.
+
+sweep   the next-token distribution after a fixed reply prefix, with the filler between BOS and the
+        prefix grown so the prefix's last token sits at a chosen distance from BOS
+scan    prompt logprobs over whole texts: every position whose prediction is the BOS-only prior
+live    chat replies at chosen prompt lengths; the server's Sink: log lines give the sunk rows
+ttft    first streamed token with and without the hold (max_tokens 1 commits at once)
+
+A request with max_tokens 1 shows the raw distribution: the detector replaces sampled tokens only,
+and a prompt row's flag replaces nothing. "Flat" is judged against the BOS-only prior measured in the
+same run, not against a list of tokens.
+"""
+import argparse, concurrent.futures as cf, glob, json, math, os, random, sys, time, urllib.request
+
+BOS, USER, ASSISTANT, THINK_END, SYSTEM = 0, 128803, 128804, 128822, 128799
+MODEL = "deepseek-v4.1-flash"
+
+
+def post(base, path, body, timeout=900):
+    req = urllib.request.Request(base + path, json.dumps(body).encode(), {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return json.load(r)
+
+
+def tok(base, text):
+    return post(base, "/tokenize", {"model": MODEL, "prompt": text, "add_special_tokens": False})["tokens"]
+
+
+def top(base, ids, n=20):
+    c = post(base, "/v1/completions", {"model": MODEL, "prompt": ids, "max_tokens": 1, "temperature": 0,
+                                       "logprobs": n, "return_tokens_as_token_ids": True})
+    assert c["usage"]["prompt_tokens"] == len(ids), (c["usage"], len(ids))
+    lp = c["choices"][0]["logprobs"]["top_logprobs"][0]
+    return sorted(((k, v) for k, v in lp.items()), key=lambda kv: -kv[1])
+
+
+def overlap(dist, prior):
+    """Probability mass shared with the BOS-only prior's top tokens, and the top-1 probability."""
+    p = {k: math.exp(v) for k, v in dist}
+    q = {k: math.exp(v) for k, v in prior}
+    shared = sum(1 for k in list(p)[:10] if k in list(q)[:10])
+    return shared, math.exp(dist[0][1])
+
+
+def is_flat(dist, prior):
+    shared, p1 = overlap(dist, prior)
+    return shared >= 5 and p1 < 0.5
+
+
+PROSE = ("You are a careful assistant for a small harbour office. Answer questions about tides, berths and "
+         "opening hours. The office opens at eight and closes at five, except on Sundays. Visiting boats "
+         "should call on channel twelve before they enter. The inner basin dries at low water, so deep "
+         "boats wait outside. Fuel is sold on the east quay in the morning. Showers are free for guests. "
+         "If you do not know an answer, say so and give the office telephone number. ")
+CODE = ("def load(path):\n    with open(path) as f:\n        rows = [line.split(',') for line in f]\n"
+        "    return {r[0]: float(r[1]) for r in rows if len(r) > 1}\n\n")
+ZH = "你是港口办公室的助手。请回答关于潮汐、泊位和开放时间的问题。办公室早上八点开门，下午五点关门。"
+NUM = "12.5, 13.0, 9.75, 1,024, 3.1%, 07:45, 2026-12-27, "
+
+
+def sweep(base, out, args):
+    prior = top(base, [BOS])
+    out({"kind": "prior", "top": prior[:10]})
+    enc = lambda s: tok(base, s)
+    hi, hello = enc("hi"), enc("hello")
+    head = {
+        "how_can": hi + [ASSISTANT, THINK_END] + enc("Hello! How can"),
+        "json": enc('Output {"ok":true}') + [ASSISTANT, THINK_END] + enc('{"ok":'),
+        "count": enc("Count from 1 to 20, digits only.") + [ASSISTANT, THINK_END] + enc("1 2 3 4"),
+        "may_i": hello + [ASSISTANT, THINK_END] + enc("Hello! How may I"),
+    }
+    turn = [USER] + hi + [ASSISTANT, THINK_END] + enc("Hello! How can I help you today?") + [1]
+    fill = {k: enc(v * 700) for k, v in {"prose": PROSE, "code": CODE, "chinese": ZH, "numbers": NUM}.items()}
+    fill["very"] = enc(" very" * 9000)
+    fill["a_x"] = enc(" a" * 9000)
+    fill["newline"] = enc(".\n" * 9000)
+    fill["greetings"] = turn * 700
+    ds = sorted(set(list(range(8, 120, 6)) + list(range(120, 141)) + [150, 160, 180, 200, 230, 256, 257, 300, 350, 384,
+                    385, 450, 512, 640, 768, 1024, 1536, 2048, 4096, 8192]))
+    jobs = []
+    for fname, f in fill.items():
+        for pname, p in head.items():
+            for d in ds:
+                k = d + 1 - 2 - len(p)  # BOS and USER
+                if fname == "greetings":  # whole earlier turns in front of the last one
+                    k = d + 1 - 2 - len(p)
+                    if k < 0: continue
+                    ids = [BOS] + (f[len(f) - k:] if k else []) + [USER] + p
+                elif fname in ("very", "a_x", "newline"):  # inside the user's message
+                    if k < 0: continue
+                    ids = [BOS, USER] + f[:k] + p
+                else:  # a system prompt
+                    if k < 0: continue
+                    ids = [BOS] + f[:k] + [USER] + p
+                assert len(ids) == d + 1, (fname, pname, d, len(ids))
+                jobs.append((fname, pname, d, ids))
+    random.Random(1).shuffle(jobs)
+
+    def run(j):
+        fname, pname, d, ids = j
+        dist = top(base, ids)
+        s, p1 = overlap(dist, prior)
+        return {"kind": "sweep", "filler": fname, "prefix": pname, "distance": d, "flat": is_flat(dist, prior),
+                "shared": s, "p1": round(p1, 4), "top": dist[:4]}
+    with cf.ThreadPoolExecutor(args.streams) as ex:
+        for r in ex.map(run, jobs):
+            out(r)
+
+
+def scan(base, out, args):
+    prior = [k for k, _ in top(base, [BOS])[:10]]
+    out({"kind": "prior", "top": prior})
+    docs = []
+    rng = random.Random(2)
+    files = sorted(glob.glob(args.corpus + "/**/*", recursive=True))
+    files = [f for f in files if os.path.isfile(f) and f.rsplit(".", 1)[-1] in ("py", "md", "json", "txt", "csv", "h", "sh")
+             and 2000 < os.path.getsize(f) < 400000]
+    rng.shuffle(files)
+    for f in files[: args.docs]:
+        text = open(f, errors="replace").read()
+        docs.append((os.path.relpath(f, args.corpus), tok(base, text[: args.doc_tokens * 5])[: args.doc_tokens]))
+    for name, unit in (("rep:very", " very"), ("rep:a", " a"), ("rep:newline", "\n"), ("rep:ha", "ha"), ("rep:hash", "# "),
+                       ("rep:dash", "-"), ("rep:zero", "0"), ("rep:hello", "Hello! "), ("rep:the", " the"),
+                       ("rep:lt", "<"), ("rep:json", '{"ok":true}\n'), ("rep:hi_turn", None)):
+        if unit is None:
+            t = [USER] + tok(base, "hi") + [ASSISTANT, THINK_END] + tok(base, "Hello! How can I help you today?") + [1]
+            docs.append((name, (t * (args.doc_tokens // len(t) + 1))[: args.doc_tokens]))
+        else:
+            docs.append((name, tok(base, unit * args.doc_tokens * 2)[: args.doc_tokens]))
+
+    def run(d):
+        name, body = d
+        ids = [BOS, USER] + body if not name.startswith("rep:hi_turn") else [BOS] + body
+        c = post(base, "/v1/completions", {"model": MODEL, "prompt": ids, "max_tokens": 1, "temperature": 0,
+                                           "prompt_logprobs": 10, "return_tokens_as_token_ids": True})
+        rows = c["choices"][0]["prompt_logprobs"]
+        flat = []
+        for i, row in enumerate(rows):  # row i predicts token i, so its input sits at distance i - 1
+            if not row or i < 2:
+                continue
+            best = sorted(((k, v["logprob"], v.get("rank")) for k, v in row.items()), key=lambda t: -t[1])[:10]
+            # keys are token ids; the prior's keys are "token_id:N"
+            shared = sum(1 for k, _, _ in best if f"token_id:{k}" in prior)
+            if shared >= 5 and math.exp(best[0][1]) < 0.5:
+                flat.append((i - 1, shared, round(math.exp(best[0][1]), 3)))
+        return {"kind": "scan", "doc": name, "tokens": len(ids), "flat": flat}
+    with cf.ThreadPoolExecutor(args.streams) as ex:
+        for r in ex.map(run, docs):
+            out(r)
+
+
+def live(base, out, args):
+    asks = ["hi", "Hello", "ok", "Thanks!", "Say hi.", "How are you?", "Hey", "good morning"]
+    sys_ids = tok(base, PROSE * 60)
+    jobs = []
+    for size in (0, 40, 100, 130, 180, 260, 600, 2000):
+        for a in asks:
+            for seed in range(args.seeds):
+                jobs.append((size, a, seed))
+    random.Random(3).shuffle(jobs)
+
+    def run(j):
+        size, a, seed = j
+        ids = [BOS] + sys_ids[:size] + [USER] + tok(base, a) + [ASSISTANT, THINK_END]
+        c = post(base, "/v1/completions", {"model": MODEL, "prompt": ids, "max_tokens": args.reply, "temperature": 1.0,
+                                           "seed": seed, "request_id": f"live-{size}-{asks.index(a)}-{seed}"})
+        return {"kind": "live", "system": size, "ask": a, "seed": seed, "id": c["id"], "prompt_tokens": len(ids),
+                "completion_tokens": c["usage"]["completion_tokens"], "sink": c["usage"].get("sink_rejection"),
+                "text": c["choices"][0]["text"]}
+    with cf.ThreadPoolExecutor(args.streams) as ex:
+        for r in ex.map(run, jobs):
+            out(r)
+
+
+def ttft(base, out, args):
+    ids0 = tok(base, PROSE * 60)
+    for size in (200, 1000):
+        for rep in range(args.seeds):
+            for mt in ((1, 32) if rep % 2 else (32, 1)):
+                ids = [BOS, USER] + tok(base, f"Run {size} {rep} {mt} {time.time()}. ") + ids0[:size] + [ASSISTANT, THINK_END]
+                for warm in (False, True):
+                    body = {"model": MODEL, "prompt": ids, "max_tokens": mt, "temperature": 0, "stream": True, "ignore_eos": True}
+                    req = urllib.request.Request(base + "/v1/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
+                    t0 = time.perf_counter(); first = None
+                    with urllib.request.urlopen(req, timeout=300) as r:
+                        for line in r:
+                            if line.startswith(b"data: {") and first is None:
+                                first = time.perf_counter() - t0
+                    out({"kind": "ttft", "size": size, "max_tokens": mt, "warm": warm, "ms": round(first * 1000, 1)})
+
+
+if __name__ == "__main__":
+    ap = argparse.ArgumentParser()
+    ap.add_argument("mode", choices=("sweep", "scan", "live", "ttft"))
+    ap.add_argument("output")
+    ap.add_argument("--base", default="http://127.0.0.1:8000")
+    ap.add_argument("--streams", type=int, default=4)
+    ap.add_argument("--corpus", default=".")
+    ap.add_argument("--docs", type=int, default=60)
+    ap.add_argument("--doc-tokens", type=int, default=4000)
+    ap.add_argument("--seeds", type=int, default=6)
+    ap.add_argument("--reply", type=int, default=48)
+    a = ap.parse_args()
+    f = open(a.output, "w")
+
+    def out(r):
+        f.write(json.dumps(r, ensure_ascii=False) + "\n"); f.flush()
+    t = time.time()
+    globals()[a.mode](a.base, out, a)
+    print(a.mode, "done in", round(time.time() - t), "s")
