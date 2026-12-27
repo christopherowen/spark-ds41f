@@ -76,6 +76,7 @@ def sweep(base, out, args):
     fill["a_x"] = enc(" a" * 9000)
     fill["newline"] = enc(".\n" * 9000)
     fill["greetings"] = turn * 700
+    fill["late_bos"] = fill["prose"]  # a second BOS 2,000 tokens in; the distance counts from it
     ds = [int(d) for d in args.distances.split(",")]
     fill = {k: v for k, v in fill.items() if k in args.fillers.split(",")}
     head = {k: v for k, v in head.items() if k in args.prefixes.split(",")}
@@ -88,13 +89,16 @@ def sweep(base, out, args):
                     k = d + 1 - 2 - len(p)
                     if k < 0: continue
                     ids = [BOS] + (f[len(f) - k:] if k else []) + [USER] + p
+                elif fname == "late_bos":
+                    if k < 0: continue
+                    ids = [BOS] + f[:1999] + [BOS] + f[:k] + [USER] + p
                 elif fname in ("very", "a_x", "newline"):  # inside the user's message
                     if k < 0: continue
                     ids = [BOS, USER] + f[:k] + p
                 else:  # a system prompt
                     if k < 0: continue
                     ids = [BOS] + f[:k] + [USER] + p
-                assert len(ids) == d + 1, (fname, pname, d, len(ids))
+                assert len(ids) == d + 1 + (2000 if fname == "late_bos" else 0), (fname, pname, d, len(ids))
                 jobs.append((fname, pname, d, ids))
     random.Random(1).shuffle(jobs)
 
