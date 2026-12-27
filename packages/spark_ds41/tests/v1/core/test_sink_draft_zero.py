@@ -131,6 +131,7 @@ class ScriptedWorker:
         max_retries: int = 3,
         draft_errors: dict[tuple[str, int], int] | None = None,
         no_drafts: frozenset[str] = frozenset(),
+        stay_sunk: frozenset[int] = frozenset(),
         logprobs: bool = False,
         logprob_token_ids: list[int] | None = None,
     ):
@@ -140,6 +141,8 @@ class ScriptedWorker:
         self.max_retries = max_retries
         self.draft_errors = draft_errors or {}
         self.no_drafts = no_drafts
+        # Sunk tokens whose row is still sunk when it goes through again.
+        self.stay_sunk = stay_sunk
         self.logprobs = logprobs
         # As the V2 runner's samplers: each row holds the sampled token, then
         # these ids (instead of the draw's best), scored in its draw.
@@ -274,27 +277,13 @@ class ScriptedWorker:
             # Synchronous scheduling: the scheduler holds the same token.
             assert spec[0] == draft_zero, (req_id, spec, draft_zero)
         position = len(st.committed)
-        if (
-            draft_zero in SUNK
-            and st.tries < self.max_retries
-            and st.tries < len(st.alternates)
-        ):
-            alternate = st.alternates[st.tries]
-            rank = st.alternate_ranks[st.tries]
-            st.tries += 1
-            st.provisional = alternate
-            event = SinkEvent(
-                SinkOutcome.REJECTED,
-                SinkRow.DRAFT_ZERO,
-                0,
-                -1,
-                recovered_logprob=logprob_of(rank),
-                recovered_rank=rank,
-            )
-            # The step's own row for it is the sunk row's: the scheduler
-            # must not use it.
-            return [alternate], [(alternate, 99, -1, -1)], event
-        outcome = SinkOutcome.FALLTHROUGH if draft_zero in SUNK else SinkOutcome.NONE
+        sunk = draft_zero in SUNK and (st.tries < 1 or draft_zero in self.stay_sunk)
+        if sunk and st.tries < 1:
+            st.tries = 1
+            event = SinkEvent(SinkOutcome.REJECTED, SinkRow.DRAFT_ZERO, 0, -1)
+            # The step's own row is the sunk row's: the scheduler must not use it.
+            return [draft_zero], [(draft_zero, 99, -1, -1)], event
+        outcome = SinkOutcome.FALLTHROUGH if sunk else SinkOutcome.NONE
         st.committed.append(draft_zero)
         drafts = st.drafts[: len(spec) - 1]
         out = [draft_zero]
@@ -308,12 +297,12 @@ class ScriptedWorker:
                 step_rows.append((draft, 1, best, q))
                 st.committed.append(draft)
                 continue
+            row = self._draw(st, req_id, q)
             if draft == best:
-                # The draft's own row is sunk: cut, recover without it.
+                # The accepted draft's own row is sunk: the step ends at it, and
+                # its row goes through again.
                 cut_row = j
-                row = self._draw(st, req_id, q, exclude=(draft,))
-            else:
-                row = self._draw(st, req_id, q)
+                st.tries = 1
             break
         else:
             row = self._draw(st, req_id, position + len(drafts) + 1)
@@ -424,8 +413,9 @@ def _script(*greedy: int, length: int = 64) -> list[list[int]]:
 
 
 def expected_reply(script: list[list[int]], length: int) -> list[int]:
-    """Position by position, the first candidate that is not a sink."""
-    return [next(c for c in script[q] if c not in SUNK) for q in range(length)]
+    """Position by position, the draw's first candidate: a sunk row changes no
+    token, its own or another."""
+    return [script[q][0] for q in range(length)]
 
 
 @dataclass
@@ -529,8 +519,8 @@ SAY_HI = _script(HOW, CAN, I_, HELP, YOU, TODAY, QM)
 @pytest.mark.parametrize("num_drafts", [None, 1, 5])
 def test_collapse_sequence_draft_zero_rejected(async_scheduling, num_drafts):
     """`` can`` is sampled as the last token of a step (the drafter missed
-    it), held back, flagged as draft zero and replaced by its draw's next
-    candidate; `` can`` is never emitted and nothing was committed after it."""
+    it) and goes out at once; its row is sunk, goes through again, and samples the
+    next token. `` can`` is emitted once."""
     scheduler = _scheduler(async_scheduling, num_drafts)
     request = _make_request("a", max_tokens=12)
     scheduler.add_request(request)
@@ -556,8 +546,8 @@ def test_collapse_sequence_draft_zero_rejected(async_scheduling, num_drafts):
 
 @pytest.mark.parametrize("async_scheduling", [False, True])
 def test_collapse_sequence_drafter_cut(async_scheduling):
-    """The drafter proposes `` can`` behind a clean draft zero: the
-    verification is cut at it and its position recovered without it."""
+    """The drafter proposes `` can`` behind a clean draft zero: it is accepted, the
+    step ends at it, and its row goes through again in the next."""
     scheduler = _scheduler(async_scheduling, 3)
     scheduler.add_request(_make_request("a", max_tokens=12))
     worker = ScriptedWorker(scheduler, {"a": SAY_HI}, 3)
@@ -569,20 +559,44 @@ def test_collapse_sequence_drafter_cut(async_scheduling):
 
 
 @pytest.mark.parametrize("async_scheduling", [False, True])
-def test_alternates_used_up_falls_through(async_scheduling):
-    """A position whose draw has only sinks left commits the sunk token as it
-    is and counts the fallthrough."""
-    script = _script(HOW, CAN)
-    script[1] = [CAN, 9, 400, 401]
+def test_row_sunk_again_falls_through(async_scheduling):
+    """A row that is sunk again when it goes through again stands, and counts the
+    fallthrough."""
     scheduler = _scheduler(async_scheduling, None)
     scheduler.add_request(_make_request("a", max_tokens=6))
-    worker = ScriptedWorker(scheduler, {"a": script}, 0, max_retries=1)
+    worker = ScriptedWorker(scheduler, {"a": SAY_HI}, 0, stay_sunk=frozenset({CAN}))
     run = drive(scheduler, worker, async_scheduling=async_scheduling)
-    # CAN is replaced by 9, also a sink: past one retry, 9 stands.
-    assert run.emitted["a"][:2] == [HOW, 9]
+    assert run.emitted["a"] == expected_reply(SAY_HI, 6)
     assert run.finished["a"].sink_metrics == RequestSinkMetrics(
         num_flagged_draft_zero=2, num_draft_zero_rejections=1, num_fallthroughs=1
     )
+
+
+@pytest.mark.parametrize("async_scheduling", [False, True])
+@pytest.mark.parametrize("num_drafts", [None, 3])
+def test_every_token_goes_out_when_it_is_sampled(async_scheduling, num_drafts):
+    """The step that samples a token emits it, the prompt's first token included,
+    and the step that commits it does not emit it again."""
+    scheduler = _scheduler(async_scheduling, num_drafts)
+    scheduler.add_request(_make_request("a", max_tokens=12))
+    worker = ScriptedWorker(scheduler, {"a": SAY_HI}, num_drafts or 0)
+    emitted: list[int] = []
+
+    def check(so: SchedulerOutput, mro: ModelRunnerOutput) -> None:
+        request = scheduler.requests.get("a")
+        sampled = mro.sampled_token_ids[0] if mro.sampled_token_ids else []
+        if request is not None and sampled:
+            held = request.sink_provisional
+            emitted.append(request.num_output_tokens + (held is not None))
+            assert held is None or request.sink_released
+
+    run = drive(
+        scheduler, worker, async_scheduling=async_scheduling, on_output=check
+    )
+    assert run.emitted["a"] == expected_reply(SAY_HI, 12)
+    assert run.outputs["a"][0].new_token_ids == [HOW]
+    # A step that only does a row again emits nothing, so sends no output.
+    assert all(out.new_token_ids or out.finish_reason for out in run.outputs["a"])
 
 
 @pytest.mark.parametrize("async_scheduling", [False, True])
@@ -594,7 +608,7 @@ def test_neighbours_unchanged_by_a_rejection(async_scheduling):
         scheduler = _scheduler(async_scheduling, 3)
         scripts = {
             "a": _script(11, 12, 13, 14),
-            "b": _script(HOW, CAN if with_sink else I_, I_, HELP),
+            "b": _script(HOW, CAN if with_sink else YOU, I_, HELP),
             "c": _script(21, 22, 23, 24),
         }
         for req_id in scripts:
@@ -604,8 +618,10 @@ def test_neighbours_unchanged_by_a_rejection(async_scheduling):
 
     clean = run_batch(False)
     sunk = run_batch(True)
-    for req_id in "abc":
+    for req_id in "ac":
         assert sunk.emitted[req_id] == clean.emitted[req_id]
+    assert clean.emitted["b"][1] == YOU and sunk.emitted["b"][1] == CAN
+    assert sunk.emitted["b"][2:] == clean.emitted["b"][2:]
     assert sunk.finished["b"].sink_metrics.num_draft_zero_rejections == 1
     assert sunk.finished["a"].sink_metrics.num_flagged_rows == 0
     assert sunk.finished["c"].sink_metrics.num_flagged_rows == 0
@@ -724,7 +740,8 @@ def test_stops_on_next_token_mirrors_check_stop():
 
 @pytest.mark.parametrize("async_scheduling", [False, True])
 def test_abort_while_provisional(async_scheduling):
-    """An abort drops the held token: it was never emitted."""
+    """An abort commits nothing more: the client has the provisional token, the
+    request's own record ends before it."""
     scheduler = _scheduler(async_scheduling, 2)
     request = _make_request("a", max_tokens=20)
     scheduler.add_request(request)
@@ -744,18 +761,15 @@ def test_abort_while_provisional(async_scheduling):
         on_output=abort_when_holding,
     )
     assert held
-    assert run.emitted["a"] == list(request.output_token_ids)
-    reply = expected_reply(SAY_HI, 20)
-    # The held token is the next one of the reply, never emitted.
-    assert held[0] == reply[len(run.emitted["a"])]
+    assert run.emitted["a"] == [*request.output_token_ids, held[0]]
+    assert run.emitted["a"] == expected_reply(SAY_HI, len(run.emitted["a"]))
     assert request.status == RequestStatus.FINISHED_ABORTED
 
 
 @pytest.mark.parametrize("async_scheduling", [False, True])
 def test_logprobs_of_committed_provisional_tokens(async_scheduling):
-    """A held token carries the logprobs of the step that drew it until it is
-    committed; a rejected one's replacement carries its own logprob and rank
-    in that same draw (not the sunk row's)."""
+    """Every token goes out with the logprobs of the draw that sampled it, also one
+    whose own row goes through again (not the sunk row's)."""
     scheduler = _scheduler(async_scheduling, 2)
     request = _make_request("a", max_tokens=8, logprobs=1)
     scheduler.add_request(request)
@@ -781,18 +795,14 @@ def test_logprobs_of_committed_provisional_tokens(async_scheduling):
                 )
             )
     assert [token for token, *_ in rows] == tokens
-    # `` I`` replaced `` can`` at position 1: rank 2 of `` can``'s draw, whose
-    # best (top-1 column) is `` can``.
-    assert rows[1] == (I_, pytest.approx(logprob_of(2)), 2, CAN)
-    assert all(rank == 1 for i, (_, _, rank, _) in enumerate(rows) if i != 1)
+    assert rows == [(t, pytest.approx(logprob_of(1)), 1, t) for t in tokens]
 
 
 @pytest.mark.parametrize("async_scheduling", [False, True])
 def test_logprob_token_ids_of_every_token(async_scheduling):
     """With ``logprob_token_ids`` (as the chat API sends them, ``logprobs``
-    unset), every committed token carries the requested ids' logprobs from
-    the draw that chose it, through the held token and a rejected draft zero's
-    replacement. The response then has one logprobs entry per token: with
+    unset), every token carries the requested ids' logprobs from the draw that
+    chose it, also one whose own row goes through again. The response then has one logprobs entry per token: with
     fewer, the chat completion fails with HTTP 500."""
     ids = [100, 1000, 3000]
     scheduler = _scheduler(async_scheduling, 2)
@@ -846,9 +856,9 @@ def test_logprob_token_ids_of_every_token(async_scheduling):
             assert position[token_id].logprob == pytest.approx(
                 logprob_of_id(q, token_id)
             )
-    # `` I`` replaced `` can`` at position 1: rank 2 of `` can``'s draw.
-    assert final.logprobs[1][I_].rank == 2
-    assert final.logprobs[1][I_].logprob == pytest.approx(logprob_of(2))
+    # `` can``'s own row was sunk: it keeps the logprob of the draw that chose it.
+    assert final.logprobs[1][CAN].rank == 1
+    assert final.logprobs[1][CAN].logprob == pytest.approx(logprob_of(1))
 
     chat = object.__new__(OpenAIServingChat)
     content = chat._create_chat_logprobs(
@@ -909,7 +919,7 @@ def test_corrupt_prefill_drops_only_its_prompt_scores(async_scheduling, kind):
 
     batch = scheduler.update_from_output(so, out)[bad.client_index]
     decoded = MsgpackDecoder(EngineCoreOutputs).decode(MsgpackEncoder().encode(batch))
-    (failed,) = decoded.outputs
+    failed, first = sorted(decoded.outputs, key=lambda output: output.request_id)
     assert failed.request_id == "a" and failed.finish_reason == FinishReason.ERROR
     assert failed.error.code == "numerical_corruption" and not failed.new_token_ids
     assert "during prefill" in failed.error.message
@@ -920,7 +930,9 @@ def test_corrupt_prefill_drops_only_its_prompt_scores(async_scheduling, kind):
     assert "a" not in out.prompt_token_id_logprobs_dict
     assert ("a" in original) == (kind != "token_ids")
     assert ("a" in ids) == (kind != "scores")
-    assert peer.sink_prompt_logprobs is original["b"]
+    # The peer's first token goes out in this step, with its prompt logprobs.
+    assert first.request_id == "b" and first.new_token_ids == [HOW]
+    assert first.new_prompt_logprobs_tensors is not None
     assert not peer.is_finished()
 
 
@@ -1229,10 +1241,10 @@ def test_prompt_logprobs_reach_the_response(async_scheduling, output_kind):
 
 
 @pytest.mark.parametrize("async_scheduling", [False, True])
-def test_prompt_logprobs_held_across_a_preemption(async_scheduling):
-    """A request preempted while its first token is held has committed
-    nothing, so its resumed prompt returns its logprobs again: those replace
-    the ones held, and go out once, with the first token."""
+def test_prompt_logprobs_once_when_preempted_after_the_first_token(async_scheduling):
+    """A request preempted before the step that commits its first token: the client
+    has that token and the prompt logprobs, so the request keeps the token and its
+    resumed prompt does not return them again."""
     scheduler = _scheduler(async_scheduling, 2)
     request = _make_request("a", max_tokens=8, prompt_logprobs=1)
     scheduler.add_request(request)
@@ -1244,17 +1256,16 @@ def test_prompt_logprobs_held_across_a_preemption(async_scheduling):
             return
         returned.append(mro.prompt_logprobs_dict["a"])
         if len(returned) == 1:
-            assert request.sink_prompt_logprobs is returned[0]
-            assert not request.output_token_ids
+            assert not request.output_token_ids and request.sink_provisional == HOW
             scheduler.reset_prefix_cache(reset_running_requests=True)
+            assert list(request.output_token_ids) == [HOW]
 
     run = drive(
         scheduler, worker, async_scheduling=async_scheduling, on_output=on_output
     )
-    assert request.num_preemptions == 1 and len(returned) == 2
+    assert request.num_preemptions == 1 and len(returned) == 1
     assert run.emitted["a"] == expected_reply(SAY_HI, 8)
     _assert_prompt_logprobs_once(run, request)
-    assert run.outputs["a"][0].new_prompt_logprobs_tensors is returned[1]
 
 
 def test_prompt_logprobs_once_across_preemptions():
@@ -1314,8 +1325,7 @@ def test_two_sequences_of_one_request(async_scheduling):
 @pytest.mark.parametrize("async_scheduling", [False, True])
 @pytest.mark.parametrize("stream_interval", [1, 3])
 def test_streamed_tokens_with_stream_interval(async_scheduling, stream_interval):
-    """The frontend streams the committed tokens as they come, held tokens
-    never; with a stream interval above one, every delta but the first and
+    """The frontend streams every token when it is sampled, and once; with a stream interval above one, every delta but the first and
     the last holds at least that many tokens."""
     scheduler = _scheduler(async_scheduling, 2)
     request = _make_request("a", max_tokens=12)
@@ -1394,7 +1404,7 @@ def test_grammar_sees_committed_tokens_only():
     run = drive(scheduler, worker, async_scheduling=False, on_schedule=build_masks)
     assert run.emitted["a"] == expected_reply(script, 10)
     assert grammar.accepted == run.emitted["a"]
-    assert CAN not in grammar.accepted
+    assert grammar.accepted.count(CAN) == 1
     assert masks
 
 
@@ -1441,10 +1451,10 @@ def test_async_backfill_puts_draft_zero_first():
     assert checked
 
 
-def test_preempted_request_drops_its_held_token():
-    """Async scheduling under KV pressure: a preempted request's output in
-    flight (stale) commits its verified tokens, drops the held one, and the
-    resumed request draws that position again."""
+def test_preempted_request_keeps_its_released_token():
+    """Async scheduling under KV pressure: a preempted request commits the token
+    its client already has, the output in flight (stale) adds its verified tokens
+    without that one, and no position goes out twice or is drawn anew."""
     scheduler = _scheduler(True, 2, num_blocks=7)
     scripts = {"a": SAY_HI, "b": _script(HOW, I_, HELP, YOU)}
     requests = {r: _make_request(r, max_tokens=40) for r in scripts}

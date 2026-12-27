@@ -1,0 +1,96 @@
+{
+  "notes": "redo.json with both readings of the detector written for every sampled row (screen/probe.py); slower, not for timing.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/model/model.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/model/model.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/model/moe.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/model/moe.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/model/vl_model.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/model/vl_model.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/runner/mixin.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/runner/mixin.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/sampling/rejection_sampler.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/sampling/rejection_sampler.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/sampling/sink.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/sampling/sink.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/sampling/tilelang_sampling.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/sampling/tilelang_sampling.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/scheduler/mixin.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/scheduler/mixin.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/tilelang/router.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/tilelang/router.py",
+          "ro"
+        ],
+        [
+          "{home}/spark-lab/agents/bos-expert-block/vllm/v1/core/sched/scheduler.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/v1/core/sched/scheduler.py",
+          "ro"
+        ],
+        [
+          "{home}/spark-lab/agents/bos-expert-block/vllm/v1/request.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/v1/request.py",
+          "ro"
+        ],
+        [
+          "{home}/spark-lab/agents/bos-expert-block/vllm/v1/worker/gpu/model_runner.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/v1/worker/gpu/model_runner.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/sampling/gpu_sink.py",
+          "/bos/gpu_sink.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-27-bos-expert-block/screen/probe.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/sampling/gpu_sink.py",
+          "ro"
+        ],
+        [
+          "{home}/spark-lab/agents/bos-expert-block/control",
+          "/control",
+          "rw"
+        ]
+      ]
+    },
+    "deployment": {
+      "path": "{home}/spark-lab/agents/bos-expert-block/repo"
+    },
+    "kv_offload": null
+  }
+}

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""First token, step time and replies at one stream, with a block list set first. speed.py OUT.jsonl --lists F --list NAME --arm LABEL
+"""First token, step time and replies at one stream. speed.py OUT.jsonl --arm LABEL [--lists F --list NAME]: sets that block list
+first; without one it takes the engine as it is.
 
 ttft     a new prompt, then the same prompt again (its prefix saved); time to the first streamed token
 decode   one 200-token greedy reply per question; tokens a second after the first token
@@ -39,7 +40,8 @@ def main():
     ap.add_argument("--reps", type=int, default=12); ap.add_argument("--skip", default="")
     ap.add_argument("--thinking", action="store_true")
     a = ap.parse_args()
-    screen.command(block=json.load(open(a.lists))[a.list])
+    if a.lists:
+        screen.command(block=json.load(open(a.lists))[a.list])
     f = open(a.out, "a")
     out = lambda r: (f.write(json.dumps({"arm": a.arm, "list": a.list, **r}, ensure_ascii=False) + "\n"), f.flush())
     salt = f"{a.arm}-{time.time()}"
