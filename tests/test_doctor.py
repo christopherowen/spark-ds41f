@@ -1169,7 +1169,7 @@ class ClusterReplaceTest(unittest.TestCase):
         calls = []
         guards = set()
 
-        def run_ssh(_nodes, node, *command, timeout=None):
+        def run_ssh(_nodes, node, *command, timeout=None, stdin=None):
             calls.append((node["name"], command[:2]))
             code = 0
             if command[:2] == ("docker", "rename") and node["name"] == fail_rename_on:
@@ -1272,7 +1272,7 @@ class MemoryRecoveryTest(unittest.TestCase):
 
         clock = [0.0]
 
-        def run_ssh(_nodes, node, *command, timeout=None):
+        def run_ssh(_nodes, node, *command, timeout=None, stdin=None):
             kib = int(readings[node["name"]].pop(0) * 1048576)
             return subprocess.CompletedProcess(command, 0, stdout=f"{kib}\n", stderr="")
 
@@ -1355,7 +1355,7 @@ class GLPTest(unittest.TestCase):
     def node(self, cluster: dict, returncode: int, stdout: str = "", stderr: str = "") -> list[str]:
         calls = []
 
-        def run_ssh(nodes, node, *argv):
+        def run_ssh(nodes, node, *argv, stdin=None):
             calls.append(argv)
             return spark.subprocess.CompletedProcess(argv, returncode, stdout, stderr)
 
@@ -1450,7 +1450,7 @@ class GLPReaderTest(unittest.TestCase):
         cluster["container"]["image"] = self.IMAGE
         calls = []
 
-        def run_ssh(nodes, node, *argv):
+        def run_ssh(nodes, node, *argv, stdin=None):
             calls.append(argv)
             if argv[0] == "sha256sum":
                 return subprocess.CompletedProcess(argv, 0, f"{digest}  {self.GLP}\n", "")
@@ -1543,7 +1543,7 @@ class ServingProblemsTest(unittest.TestCase):
     def problems(self, launches=("a" * 32,) * 3, failing=()) -> list[str]:
         self.calls = []
 
-        def run_ssh(_nodes, node, *command, timeout=None):
+        def run_ssh(_nodes, node, *command, timeout=None, stdin=None):
             self.calls.append((node["name"], command[0], command[-1]))
             for name, last, code in failing:
                 if (name, last) == (node["name"], command[-1]):

@@ -999,6 +999,9 @@ def defragment_buddy_memory(nodes: dict, target_nodes: list[dict]) -> None:
     compaction and the 512 MiB hugepage sweep; without that flip, SLUB sprays
     unreclaimable slabs across the empty ``Unmovable`` pageblocks and collapses
     ``O13`` to 0 across restarts.
+    Last, the free blocks are put in order, one half of the DRAM after the other
+    (``free_memory.py``): the sweeps leave them shuffled, and the GPU reads a weight
+    pool that mixes the halves more slowly.
     Runs only after any existing serving container has stopped and before rank launch.
     """
     if not target_nodes:
@@ -1042,8 +1045,16 @@ def defragment_buddy_memory(nodes: dict, target_nodes: list[dict]) -> None:
         if res.returncode:
             detail = (res.stderr or res.stdout).strip() or f"exit {res.returncode}"
             return f"{node['name']}: buddy memory defragmentation skipped ({detail})"
+        try:
+            res = run_ssh(nodes, node, "sudo", "-n", "python3", "-", stdin=order_script, timeout=60)
+        except subprocess.TimeoutExpired:
+            return f"{node['name']}: free memory not put in order (no answer in 60 s)"
+        if res.returncode:
+            detail = (res.stderr or res.stdout).strip() or f"exit {res.returncode}"
+            return f"{node['name']}: free memory not put in order ({detail})"
         return None
 
+    order_script = Path(__file__).with_name("free_memory.py").read_text(encoding="utf-8")
     with concurrent.futures.ThreadPoolExecutor(max_workers=len(target_nodes)) as pool:
         warnings = [w for w in pool.map(compact_one, target_nodes) if w]
     for warning in warnings:
