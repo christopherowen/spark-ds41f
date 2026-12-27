@@ -463,6 +463,9 @@ class AdaptiveVerificationManager:
 
     def set_stop_tokens(self, req_idx: int, sampling_params: Any) -> None:
         if self._stops is not None:
+            # A/B only: a request can choose the arm of the steps from here on.
+            arm = (getattr(sampling_params, "extra_args", None) or {}).get("cut_stops")
+            self._cut_stops = self._cut_stops if arm is None else int(arm)
             self._stops.stage_write(req_idx, 0, stop_token_row(sampling_params))
 
     def apply_staged_writes(self) -> None:
