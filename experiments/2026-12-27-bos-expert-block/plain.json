@@ -7,6 +7,15 @@
     "deployment": {
       "path": "{home}/spark-lab/agents/bos-expert-block/repo"
     },
-    "kv_offload": null
+    "kv_offload": null,
+    "container": {
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ]
+      ]
+    }
   }
 }
