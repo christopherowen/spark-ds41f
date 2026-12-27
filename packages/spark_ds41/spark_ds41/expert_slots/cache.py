@@ -1250,10 +1250,12 @@ def verify_spot_experts(
     expected_checkpoint_key: str | None = None,
     spot_seed: int | None = None,
     rng_seed: int | None = None,
+    experts: Sequence[int] | None = None,
 ) -> tuple[bool, str, list[int]]:
     """Validate the 4 KiB header of ``pack_path`` and compare 4 spot-checked
     experts (``0``, ``1``, ``sampled``, ``E - 1``) byte-for-byte against fresh
-    post-load preparation from the raw checkpoint weights."""
+    post-load preparation from the raw checkpoint weights. With ``experts`` the
+    weights hold those experts only, in that order, and all of them are compared."""
     target = Path(pack_path)
     ckpt_key = (
         checkpoint_key
@@ -1267,14 +1269,19 @@ def verify_spot_experts(
     if not ok_hdr:
         return False, reason, []
 
-    spot_ids = select_spot_check_experts(meta.num_experts, seed=seed)
+    if experts is None:
+        spot_ids = select_spot_check_experts(meta.num_experts, seed=seed)
+        rows = spot_ids
+    else:
+        spot_ids = [int(e) for e in experts]
+        rows = list(range(len(spot_ids)))
     if not spot_ids:
         return True, "ok", []
 
     target_dev = getattr(w13, "device", torch.device("cpu"))
     if target_dev.type == "cpu" and torch.cuda.is_available():
         target_dev = torch.device("cuda")
-    idx = torch.tensor(spot_ids, dtype=torch.long, device=w13.device)
+    idx = torch.tensor(rows, dtype=torch.long, device=w13.device)
     w13_sub = w13.index_select(0, idx).to(target_dev)
     s13_sub = w13_scale.index_select(0, idx).to(target_dev)
     w2_sub = w2.index_select(0, idx).to(target_dev)
@@ -2185,7 +2192,12 @@ class ExpertDiskCache:
         checkpoint_key: str = "",
         spot_check_seed: int | None = None,
         background_write: bool = True,
+        checked_experts: Sequence[int] | None = None,
     ) -> PooledLayerSlotView:
+        """The layer's view of the pool, from its prepared file or, without a good
+        one, from the weights. ``checked_experts`` are those a start has compared
+        with the checkpoint already (``adopt_prepared_layers``): the file is used
+        as it is and the weights, which were not read, are not touched."""
         pack_path = (
             Path(layer_name)
             if Path(layer_name).is_absolute()
@@ -2198,18 +2210,21 @@ class ExpertDiskCache:
         if initial_slot_count > 0:
             init_list = init_list[:initial_slot_count]
 
-        if pack_path.exists():
-            ok, reason, spot_ids = verify_spot_experts(
-                pack_path,
-                meta,
-                plan,
-                w13_weight,
-                w13_scale,
-                w2_weight,
-                w2_scale,
-                expected_checkpoint_key=checkpoint_key,
-                rng_seed=spot_check_seed,
-            )
+        if checked_experts is not None or pack_path.exists():
+            if checked_experts is not None:
+                ok, reason, spot_ids = True, "ok", list(checked_experts)
+            else:
+                ok, reason, spot_ids = verify_spot_experts(
+                    pack_path,
+                    meta,
+                    plan,
+                    w13_weight,
+                    w13_scale,
+                    w2_weight,
+                    w2_scale,
+                    expected_checkpoint_key=checkpoint_key,
+                    rng_seed=spot_check_seed,
+                )
             if ok:
                 with self._lock:
                     self.cached_starts += 1

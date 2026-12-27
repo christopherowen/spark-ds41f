@@ -1312,6 +1312,41 @@ class DirectModelLoader(DefaultModelLoader):
             )
         )
         self._session = None
+        # Checkpoint tensors this load leaves out, by name.
+        self._unread_weights = frozenset()
+
+    def _skips(self, name):
+        return name in self._unread_weights or should_skip_weight(
+            name, self.local_expert_ids
+        )
+
+    def _adopt_prepared_experts(self, model, model_config):
+        """Let ``model`` take the experts it has prepared on disk; returns the names
+        of the checkpoint tensors that need no reading then."""
+        adopt = getattr(model, "adopt_prepared_experts", None)
+        if adopt is None:
+            return frozenset()
+        folder, files, *_ = self._prepare_weights(
+            model_config.model,
+            None,
+            model_config.revision,
+            False,
+            getattr(model, "allow_patterns_overrides", None),
+        )
+        index_path = Path(folder) / SAFE_WEIGHTS_INDEX_NAME
+        if not index_path.is_file():
+            return frozenset()
+        weight_map = json.loads(index_path.read_text())["weight_map"]
+
+        def read(names):
+            shards = {(index_path.parent / weight_map[n]).resolve() for n in names}
+            return self._session.weights(
+                [path for path in files if Path(path).resolve() in shards],
+                index_path=index_path,
+                skip=lambda name: name not in names,
+            )
+
+        return adopt(weight_map, read)
 
     def create_model(self, vllm_config, model_config, prefix=""):
         device = torch.device(
@@ -1422,7 +1457,6 @@ class DirectModelLoader(DefaultModelLoader):
                     indexed_paths[indexed_file] = resolved_indexed
                 names_by_path.setdefault(resolved_indexed, []).append(name)
         prefixes = getattr(source, "weight_name_prefixes", None)
-        local_expert_ids = self.local_expert_ids
         file_filter = getattr(source, "file_weight_filter", None) or getattr(self, "_active_file_weight_filter", None)
         for path in files:
             resolved_path = Path(path).resolve()
@@ -1432,7 +1466,7 @@ class DirectModelLoader(DefaultModelLoader):
                     name
                     for name in indexed_names
                     if (not prefixes or name.startswith(prefixes))
-                    and not should_skip_weight(name, local_expert_ids)
+                    and not self._skips(name)
                 ]
                 if not candidate_names:
                     continue
@@ -1457,7 +1491,7 @@ class DirectModelLoader(DefaultModelLoader):
                     name
                     for name in sorted(sources)
                     if (not prefixes or name.startswith(prefixes))
-                    and not should_skip_weight(name, local_expert_ids)
+                    and not self._skips(name)
                 ]
             file_names = {name for name in selected if file_filter(name)}
             ordinary_names = {name for name in selected if name not in file_names}
@@ -1492,6 +1526,11 @@ class DirectModelLoader(DefaultModelLoader):
             self._init_ep_weight_filter(model, model_config)
             self._init_mm_encoder_only_weight_filter(model, model_config)
             try:
+                if self.counter_before_loading_weights == 0.0:
+                    self.counter_before_loading_weights = time.perf_counter()
+                self._unread_weights = self._adopt_prepared_experts(
+                    model, model_config
+                )
                 loaded_weights = model.load_weights(
                     self.get_all_weights(model_config, model)
                 )
@@ -1525,6 +1564,7 @@ class DirectModelLoader(DefaultModelLoader):
                 self.track_weights_loading(model, loaded_weights)
         finally:
             self._active_file_weight_filter = None
+            self._unread_weights = frozenset()
 
     def _get_weights_iterator(self, source):
         session = self._session
@@ -1550,5 +1590,5 @@ class DirectModelLoader(DefaultModelLoader):
             prefix=source.prefix,
             index_path=index_path,
             needs_values=self._needs_values,
-            skip=lambda name: should_skip_weight(name, self.local_expert_ids),
+            skip=self._skips,
         )
