@@ -1,6 +1,11 @@
 # Nothing after the end of an answer
 
-**Status: TBD-STATUS**
+**Status: measured on `tp1` (4 boots) and `tp2-switched` (2 boots); kept in the code of this branch,
+without a switch; not promoted.** The engine did run rows after the end of nearly every answer. Cutting
+them ends an answer 0.11 to 0.16 s sooner on one Spark (2 to 3%, about 10% for short answers) and
+0.026 s sooner on two (1.6%), with the same tokens. The step after the end still costs about 150 ms on
+one Spark: dropping its last row as well slowed the next turn, so that row stays. `tp3` and `tp4` were not measured. The
+saved-end gate fails on `tp2` before and after the change (see "The gates on two Sparks").
 
 Base commit: `01a738b523c`, profile `experiments/2026-12-26-vllm-0.36.0-r7/tp1.json`. The runs mount this branch's
 `spark_ds41` over the r6 image, which differs from r7 only in that package.
@@ -188,6 +193,45 @@ before this goes into a build for it.
   near tie, and the answer depended on where the cache ends before this change as well: arm 0's
   differs from the answer without a cache at some of the ends.
 
+## The gates on two Sparks
+
+`scripts/batch_invariance_gate.py` (3 repeats, 7 scenarios) passes with the final code on `tp2`: 0
+mismatches.
+
+`experiments/2026-12-24-saved-prompt-end/check.py` **fails on `tp2`, with the final code and with the
+engine before the change** (`tp2-base.json`: the base commit's package in the same image):
+
+| Boot | run | wrong answers | at lengths |
+| --- | --- | ---: | --- |
+| base | 1, fresh boot | 2 | 387, 32858 |
+| base | 2, right after | 9 | 67, 258, 387, 8196 |
+| final, boot 1 | 1, after `traps.py` | 10 | 64, 67, 257, 387 |
+| final, boot 1 | 2, after the batch gate | 10 | 64, 67, 257, 387, 8196 |
+| final, boot 2 | 1, after `near.py` twice | 6 | 67, 258, 387 |
+
+`near.py` asks the prompts of four of those lengths 6 times each, cold, from the cache, and as a next
+turn, 96 answers a run:
+
+- on a fresh boot all 96 are the same with the base and with the final code;
+- after more requests both engines give two answers to the 67-token prompt, the same two, parting at
+  the same token: base 3 of 6 cold and 1 of 6 repeats, final 3 of 6 repeats (and 1 of 6 next turns).
+  The best token leads the second by 4.5 there, so this is not a near tie.
+
+Side by side, wrong answers per run of the gate: **2 and 9 before the change, 10, 10 and 6 after it**.
+An increase is not excluded: the runs are few, they did not have the same history of requests before
+them, and lengths 64 and 257 failed on one boot of the final code only. The gate's requests all have
+`ignore_eos` and no stop ids, so for them the change cuts nothing; all it does is send the steps
+without a draft cutoff through the dead-row form of the kernel.
+
+The fault itself is older than this change. It resembles one known since 2026-12-26: candidate-90
+(r10k) gave different answers at temperature 0 to one repeated prompt on `tp1` and `tp2-switched`,
+where builds up to r13z12 did not, and `tp4` is clean. The cause is unknown and was not looked for
+here. The gate was not run on `tp1`.
+
+Kept for whoever does: the raw answers of `near.py` with the 67-token prompt's, and the gate's outputs
+on both engines, on sp3 in `~/spark-lab/evidence/2026-12-27-tp2-not-repeatable/` (`SHA256SUMS`
+beside them). The same files are in `runs/` (`near-*`, `check-*`).
+
 ## Tests
 
 In the r6 image with the final code mounted (4 KiB kernel):
@@ -199,3 +243,23 @@ In the r6 image with the final code mounted (4 KiB kernel):
 - `runs/mutants.txt`: five deliberate breakages of the change, each caught by the new tests.
 - the drafting, rejection, kernel-preparation and step-input files: 1,747 pass, 2 skipped.
 TBD-TESTS
+
+## Reproduce
+
+```bash
+bin/spark --cluster-config experiments/2026-12-27-stop-drafts-at-end/tp1-dev.json cluster start --replace --change-shape --unqualified-shape --empty-kv-cache --apply
+python3 ab.py http://127.0.0.1:8000 OUT.json 0 3 2 1 0 0 1 2 3     # by list; the arms need commit bb16932f8e7
+python3 list_report.py [--skip-first] runs/ab-2.json.gz runs/ab-3.json.gz runs/ab-4.json.gz
+python3 traps.py http://127.0.0.1:8000 OUT.json 3 && python3 traps_same.py runs/traps-1.json 0 OUT.json 3
+python3 trace_pair.py runs/trace-1-steps.jsonl.gz runs/trace-2-steps.jsonl.gz
+```
+
+With the final code the arm in a request is ignored. `tp2-dev.json` is the two-Spark profile, started
+from sp3.
+
+## Known limits
+
+- The fit of a row's price on `tp1` still counts the rows cut at an end token as live, in the last
+  steps of an answer.
+- A step in which no draft is admitted runs the plain kernel, as before; it has no draft to cut.
+- `--empty-kv-cache` forgot the conversations saved on sp4 at each boot. On sp3 there were none.
