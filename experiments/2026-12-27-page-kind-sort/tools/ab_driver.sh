@@ -1,6 +1,6 @@
 #!/bin/bash
 # Engine boots that differ only in the order of free memory. Runs on the head node, in its deployment checkout.
-#   ab_driver.sh <profile> <output directory> <other nodes, comma separated> <arm>...
+#   BENCH="<bench arguments>" ab_driver.sh <profile> <output directory> <other nodes, comma separated> <arm>...
 # Every boot starts from the same scrambled memory, then: "today" runs the cleanup cluster start had before,
 # "halves" runs that cleanup and free_memory.py after it.
 set -uo pipefail
@@ -24,7 +24,7 @@ for arm in "$@"; do
   bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --unqualified-shape --empty-kv-cache > "$run/start.txt" 2>&1 || { echo "start failed"; tail -5 "$run/start.txt"; continue; }
   docker logs spark-ds41f > "$run/engine.txt" 2>&1
   echo "$(date -u +%H:%M:%S) serving"
-  bin/spark --cluster-config "$profile" bench --suites decode,prefill --concurrency 1 --prefill-text source --prefill-sizes 32768 --prefill-repeats 4 --min-samples 6 --max-samples 10 --compare none --output "$run/bench" > "$run/bench.txt" 2>&1; echo "bench exit $?"
+  bin/spark --cluster-config "$profile" bench $BENCH --cool-below 57 --cool-timeout 300 --allow-mismatch --label "$number-$arm" --output "$run/bench" > "$run/bench.txt" 2>&1; echo "bench exit $?"
   tail -25 "$run/bench.txt"
 done
 echo "$(date -u +%H:%M:%S) done"

@@ -1,0 +1,11 @@
+{
+  "notes": "Both arms of the engine test on tp4-switched: ab_driver.sh prepares the free memory itself, so cluster start leaves it alone.",
+  "extends": {
+    "config": "experiments/2026-12-25-vllm-0.36.0/tp4-switched.json"
+  },
+  "set": {
+    "host": {
+      "defragment_before_start": false
+    }
+  }
+}
