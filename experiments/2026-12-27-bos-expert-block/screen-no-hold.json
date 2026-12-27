@@ -1,0 +1,46 @@
+{
+  "notes": "screen.json without the detector and its one-step hold (screen/sink.py).",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/tilelang/router.py",
+          "/bos/router.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-27-bos-expert-block/screen/router.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/tilelang/router.py",
+          "ro"
+        ],
+        [
+          "{home}/spark-lab/agents/bos-expert-block/control",
+          "/control",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/sampling/sink.py",
+          "/bos/sink.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-27-bos-expert-block/screen/sink.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/sampling/sink.py",
+          "ro"
+        ]
+      ]
+    },
+    "deployment": {
+      "path": "{home}/spark-lab/agents/bos-expert-block/repo"
+    },
+    "kv_offload": null
+  }
+}
