@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Short chats with many system prompts, cut where the collapse strikes. trace.py OUT.jsonl LISTS NAME[,NAME...] [routes]
+"""Short chats with many system prompts, cut where the collapse strikes. chats.py OUT.jsonl LISTS NAME[,NAME...] [routes]
 Under each block list: is the expected next token still the likely one, and (routes) which BOS experts did the last row use."""
 import collections, json, math, sys
 import screen
@@ -44,4 +44,5 @@ def main():
                 if c: print("  layer", k, c)
 
 
-main()
+if __name__ == "__main__":
+    main()
