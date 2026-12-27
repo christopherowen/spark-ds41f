@@ -1,0 +1,57 @@
+{
+  "pass": true,
+  "served_models": [
+    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-weightless",
+    "deepseek-v4.1-flash-lite",
+    "deepseek-v4.1-flash-ultra"
+  ],
+  "prompts_tested": 3,
+  "ultra_diverged_from_flash": 3,
+  "max_flash_abs_logprob_diff_under_4way_cobatch": 0.0,
+  "max_ultra_abs_logprob_diff_under_4way_cobatch": 0.0,
+  "cases": [
+    {
+      "prompt_idx": 0,
+      "flash_tokens_exact": true,
+      "ultra_tokens_exact": true,
+      "flash_max_abs_logprob_diff": 0.0,
+      "ultra_max_abs_logprob_diff": 0.0,
+      "ultra_differs_from_flash": true,
+      "cobatch_seconds": {
+        "deepseek-v4.1-flash": 9.072,
+        "deepseek-v4.1-flash-weightless": 9.939,
+        "deepseek-v4.1-flash-lite": 9.386,
+        "deepseek-v4.1-flash-ultra": 9.499
+      }
+    },
+    {
+      "prompt_idx": 1,
+      "flash_tokens_exact": true,
+      "ultra_tokens_exact": true,
+      "flash_max_abs_logprob_diff": 0.0,
+      "ultra_max_abs_logprob_diff": 0.0,
+      "ultra_differs_from_flash": true,
+      "cobatch_seconds": {
+        "deepseek-v4.1-flash": 11.364,
+        "deepseek-v4.1-flash-weightless": 13.115,
+        "deepseek-v4.1-flash-lite": 13.114,
+        "deepseek-v4.1-flash-ultra": 12.554
+      }
+    },
+    {
+      "prompt_idx": 2,
+      "flash_tokens_exact": true,
+      "ultra_tokens_exact": true,
+      "flash_max_abs_logprob_diff": 0.0,
+      "ultra_max_abs_logprob_diff": 0.0,
+      "ultra_differs_from_flash": true,
+      "cobatch_seconds": {
+        "deepseek-v4.1-flash": 5.61,
+        "deepseek-v4.1-flash-weightless": 5.494,
+        "deepseek-v4.1-flash-lite": 5.751,
+        "deepseek-v4.1-flash-ultra": 5.608
+      }
+    }
+  ]
+}
