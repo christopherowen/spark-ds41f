@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install dgx-spark-fan-control v0.1.5 as a DKMS module, following its installation guide
+# Install dgx-spark-fan-control v0.1.6 as a DKMS module, following its installation guide
 # (docs/installation.md at that tag), or upgrade an earlier version to it
 # (docs/maintenance.md). Run it on each node; it is safe to run again.
 #
@@ -13,7 +13,7 @@
 # and names what an earlier install left behind; it removes none of that itself.
 set -euo pipefail
 
-version=0.1.5
+version=0.1.6
 tag="v$version"
 module=dgx-spark-fan-control
 repo="https://github.com/christopherowen/dgx-spark-fan-control.git"
@@ -111,8 +111,10 @@ unload it, then run this script again:
   dgx-fan-control status                    # require state=0/12
   sudo modprobe -r dgx_ec_fan_control
 
-Do not go on if the restore or the readback fails. Afterwards, start
-dgx-fan-control.service again if this node runs the performance curve.
+Do not go on if the restore or the readback fails. If they time out, the driver has
+lost the fan controller, which versions before 0.1.6 cannot repair on kernel
+7.0.0-1022 or later: reboot the idle node, then run these commands soon after it is up.
+Afterwards, start dgx-fan-control.service again if this node runs the performance curve.
 Guide: $upgrade_guide#update-this-projects-source
 EOF
   exit 2
