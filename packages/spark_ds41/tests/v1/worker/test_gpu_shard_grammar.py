@@ -108,6 +108,8 @@ def _runner(rank, ranks, params, flags, dead_row_cut):
     rejection.shared_noise_drafts = True
 
     class _Runner(SparkModelRunnerMixin):
+        _use_spark_tilelang = True
+
         def _sync_lite_thinking_budget(self, batch):
             pass
 
@@ -123,7 +125,6 @@ def _runner(rank, ranks, params, flags, dead_row_cut):
     runner.speculator = SimpleNamespace(draft_logits=None, _coupled_temperature=1.0)
     runner.batch_sharder = runner.masked_token_ids = None
     runner.vocab_size = vocab
-    runner._use_spark_tilelang = True
     runner._greedy_verification = runner._sampled_verification = True
     runner._coupled_verification = True
     runner._dead_row_cut = dead_row_cut
