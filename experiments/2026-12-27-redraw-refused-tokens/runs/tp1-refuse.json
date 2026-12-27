@@ -1,0 +1,239 @@
+[
+ {
+  "label": "tp1-refuse",
+  "streams": 1,
+  "arm": "greedy-json",
+  "steps": 106,
+  "rows": 5.990566037735849,
+  "sample_ms": 3.33155,
+  "sample_ms_p50": 3.3164,
+  "host_ms": 0.5199745283018868,
+  "step_ms": 140.2774125,
+  "step_ms_p50": 137.89440000000002,
+  "round_sample_ms": [
+   3.3117089285714285,
+   3.353772
+  ],
+  "round_step_ms": [
+   163.9557017857143,
+   126.40339599999999
+  ],
+  "tok_s": 24.72914782074381,
+  "errors": 0,
+  "paths": {
+   "verify_greedily": 106
+  }
+ },
+ {
+  "label": "tp1-refuse",
+  "streams": 1,
+  "arm": "greedy-json-schema",
+  "steps": 94,
+  "rows": 6.159574468085107,
+  "sample_ms": 4.4337531914893615,
+  "sample_ms_p50": 4.434200000000001,
+  "host_ms": 0.8108936170212766,
+  "step_ms": 131.1753315217391,
+  "step_ms_p50": 136.2808,
+  "round_sample_ms": [
+   4.433723913043479,
+   4.43378125
+  ],
+  "round_step_ms": [
+   134.6841456521739,
+   132.57356875
+  ],
+  "tok_s": 30.503592912639224,
+  "errors": 0,
+  "paths": {
+   "full": 92,
+   "verify_greedily": 2
+  },
+  "grammar_refused_of_committed": [
+   0,
+   383
+  ],
+  "grammar_req_steps_refused": [
+   0,
+   92
+  ],
+  "grammar_steps_refused": [
+   0,
+   92
+  ]
+ },
+ {
+  "label": "tp1-refuse",
+  "streams": 1,
+  "arm": "sampled-json",
+  "steps": 94,
+  "rows": 6.095744680851064,
+  "sample_ms": 3.375887234042553,
+  "sample_ms_p50": 3.36165,
+  "host_ms": 0.5491946808510638,
+  "step_ms": 131.51992717391303,
+  "step_ms_p50": 137.62345,
+  "round_sample_ms": [
+   3.373904444444445,
+   3.3777081632653063
+  ],
+  "round_step_ms": [
+   137.90416444444443,
+   128.80995510204082
+  ],
+  "tok_s": 30.617543633931895,
+  "errors": 0,
+  "paths": {
+   "verify_coupled": 94
+  }
+ },
+ {
+  "label": "tp1-refuse",
+  "streams": 1,
+  "arm": "sampled-json-schema",
+  "steps": 100,
+  "rows": 6.13,
+  "sample_ms": 4.466806,
+  "sample_ms_p50": 4.465999999999999,
+  "host_ms": 0.86906,
+  "step_ms": 143.76476734693878,
+  "step_ms_p50": 135.83769999999998,
+  "round_sample_ms": [
+   4.458504081632653,
+   4.474782352941176
+  ],
+  "round_step_ms": [
+   129.2871326530612,
+   175.2796294117647
+  ],
+  "tok_s": 25.085139217528024,
+  "errors": 0,
+  "paths": {
+   "full": 99,
+   "verify_coupled": 1
+  },
+  "grammar_refused_of_committed": [
+   0,
+   383
+  ],
+  "grammar_req_steps_refused": [
+   0,
+   99
+  ],
+  "grammar_steps_refused": [
+   0,
+   99
+  ]
+ },
+ {
+  "label": "tp1-refuse",
+  "streams": 1,
+  "arm": "sampled-min-p-0.05",
+  "steps": 193,
+  "rows": 5.953367875647668,
+  "sample_ms": 4.487675647668394,
+  "sample_ms_p50": 4.4672,
+  "host_ms": 0.835059067357513,
+  "step_ms": 116.29068010471204,
+  "step_ms_p50": 108.4907,
+  "round_sample_ms": [
+   4.487963366336634,
+   4.487359782608696
+  ],
+  "round_step_ms": [
+   116.66924059405942,
+   116.48098369565217
+  ],
+  "tok_s": 17.041436370323375,
+  "errors": 0,
+  "paths": {
+   "full": 193
+  },
+  "control_refused_of_committed": [
+   5,
+   383
+  ],
+  "control_req_steps_refused": [
+   5,
+   193
+  ],
+  "control_steps_refused": [
+   5,
+   193
+  ]
+ },
+ {
+  "label": "tp1-refuse",
+  "streams": 1,
+  "arm": "sampled-top-k-40",
+  "steps": 193,
+  "rows": 5.937823834196891,
+  "sample_ms": 4.501801554404145,
+  "sample_ms_p50": 4.5004,
+  "host_ms": 0.8058264248704663,
+  "step_ms": 117.48985235602093,
+  "step_ms_p50": 110.1923,
+  "round_sample_ms": [
+   4.496059813084112,
+   4.5089453488372095
+  ],
+  "round_step_ms": [
+   113.47173644859814,
+   123.05558023255813
+  ],
+  "tok_s": 16.875374781549656,
+  "errors": 0,
+  "paths": {
+   "full": 193
+  },
+  "control_refused_of_committed": [
+   0,
+   388
+  ],
+  "control_req_steps_refused": [
+   0,
+   193
+  ],
+  "control_steps_refused": [
+   0,
+   193
+  ]
+ },
+ {
+  "label": "tp1-refuse",
+  "streams": 1,
+  "arm": "sampled-top-p-0.95",
+  "steps": 178,
+  "rows": 5.949438202247191,
+  "sample_ms": 4.5023078651685395,
+  "sample_ms_p50": 4.48625,
+  "host_ms": 0.9254780898876404,
+  "step_ms": 138.05981704545454,
+  "step_ms_p50": 122.25739999999999,
+  "round_sample_ms": [
+   4.500819318181818,
+   4.503763333333334
+  ],
+  "round_step_ms": [
+   163.88799318181816,
+   114.84988
+  ],
+  "tok_s": 15.491960663235352,
+  "errors": 0,
+  "paths": {
+   "full": 178
+  },
+  "control_refused_of_committed": [
+   5,
+   385
+  ],
+  "control_req_steps_refused": [
+   5,
+   178
+  ],
+  "control_steps_refused": [
+   5,
+   178
+  ]
+ }
+]

@@ -2149,6 +2149,51 @@ class SparkModelRunnerMixin:
             )
         return layouts
 
+    def _grammar_masks_on_shard(self) -> bool:
+        """Whether a grammar's bitmask masks this rank's vocabulary shard. A shard has
+        to start on a bitmask word; the padded width decides that, the same on every
+        rank. One rank holds the whole vocabulary and has no gather to save."""
+        if (
+            get_tensor_model_parallel_world_size() == 1
+            or getattr(self, "structured_outputs_worker", None) is None
+            or getattr(self, "masked_token_ids", None) is not None
+        ):
+            return False
+        shard = self._language_model().lm_head.shard_indices
+        return shard.num_elements_padded % 32 == 0
+
+    def _grammar_shard_logits(
+        self,
+        sample_hidden_states: torch.Tensor,
+        input_batch: InputBatch,
+        grammar_output: GrammarOutput | None,
+    ) -> torch.Tensor | None:
+        """This rank's vocabulary shard of the sampled rows' logits with the tokens
+        each grammar refuses at -inf, or None for a step without a grammar. A bitmask
+        clears single tokens, so a draw over the masked shards is the draw over the
+        masked vocabulary. Marks the refused draft inputs too: call it before the
+        drafts are read."""
+        if grammar_output is None:
+            return None
+        shard = self._language_model().lm_head.shard_indices
+        cols = shard.num_org_elements
+        worker = getattr(self, "_shard_structured_outputs", None)
+        if worker is None:
+            full = self.structured_outputs_worker
+            worker = type(full)(cols, full.mask_stride, full.num_bonus_tokens)
+            self._shard_structured_outputs = worker
+        local_logits = self.model.compute_logits_local(sample_hidden_states)
+        if local_logits.shape[0] > 0:
+            word = shard.org_vocab_start_index // 32
+            worker.apply_grammar_bitmask(
+                local_logits[:, :cols],
+                input_batch,
+                grammar_output.structured_output_request_ids,
+                grammar_output.grammar_bitmask[:, word : word + -(-cols // 32)],
+                getattr(grammar_output, "num_invalid_spec_tokens", None),
+            )
+        return local_logits
+
     def _batch_verifies_greedily(
         self,
         idx_mapping_np: np.ndarray,
@@ -2157,7 +2202,7 @@ class SparkModelRunnerMixin:
         has_structured_output: bool,
     ) -> bool:
         if (
-            has_structured_output
+            (has_structured_output and not self._grammar_masks_on_shard())
             or num_reqs == 0
             or num_draft_tokens == 0
             or not self._greedy_verification_available()
@@ -2331,10 +2376,13 @@ class SparkModelRunnerMixin:
         sink_flags: torch.Tensor | None = None,
         *,
         cut_cols: torch.Tensor | None = None,
+        local_logits: torch.Tensor | None = None,
     ) -> SamplerOutput:
         """The rejection sampler's output for an all-greedy step, without the
         logits all-gather: exact argmax for stock requests, and guarded near-tie
-        top-K acceptance for marked ``lite`` requests."""
+        top-K acceptance for marked ``lite`` requests. ``local_logits``: the shard
+        a grammar masked, from which every request verifies exactly."""
+        masked = local_logits is not None
         assert self.rejection_sampler is not None and self.sampler is not None
         head = self._language_model().lm_head
         shard = head.shard_indices
@@ -2356,11 +2404,11 @@ class SparkModelRunnerMixin:
             and lite_reqs_buf is not None
             and not lite_ids.isdisjoint(input_batch.req_ids)
             and not has_min_tokens
+            and not masked
             and hasattr(head, "tilelang_vocab_greedy")
             and hasattr(head, "packed_bf16_exponent_base")
             and (not rejection or self.sink.num_candidates <= 16)
         )
-        local_logits: torch.Tensor | None = None
         row_topk: torch.Tensor | None = None
         pairs: torch.Tensor | None = None
         lite_top_k: int = 0
@@ -2392,6 +2440,7 @@ class SparkModelRunnerMixin:
             )
         elif (
             not has_min_tokens
+            and not masked
             and hasattr(head, "tilelang_vocab_greedy")
             and (
                 not rejection
@@ -2434,7 +2483,8 @@ class SparkModelRunnerMixin:
                     tp_size,
                 )
         else:
-            local_logits = self.model.compute_logits_local(sample_hidden_states)
+            if local_logits is None:
+                local_logits = self.model.compute_logits_local(sample_hidden_states)
             if has_min_tokens:
                 if hasattr(input_batch, "ensure_expanded_idx_mapping"):
                     input_batch.ensure_expanded_idx_mapping(self.input_buffers)
@@ -2597,9 +2647,9 @@ class SparkModelRunnerMixin:
         (CERT=2, relax=False for stock T > 0 batches, which stay lossless: the
         draft's temperature divisor changes only which drafts agree; lite T == 0
         in mixed batches retains guarded near-tie relaxation; requires no top_p/
-        top_k/penalties, grammar, or logprobs)."""
+        top_k/penalties or logprobs, and only a grammar the shard can mask)."""
         if (
-            has_structured_output
+            (has_structured_output and not self._grammar_masks_on_shard())
             or num_reqs == 0
             or num_draft_tokens == 0
             or not self._coupled_verification_available()
@@ -2685,14 +2735,18 @@ class SparkModelRunnerMixin:
         sample_hidden_states: torch.Tensor,
         input_batch: InputBatch,
         sink_flags: torch.Tensor | None = None,
+        local_logits: torch.Tensor | None = None,
     ) -> SamplerOutput:
         """Exact Coupled Gumbel-Max verification across mixed ``T == 0`` and
         ``T > 0`` batches containing ``lite`` requests, using lossless ``CERT=2``
         ``W_q`` Cauchy-Schwarz screening when ``rows <= cert_max_rows()``, while
-        preserving guarded near-tie top-K relaxation on ``T == 0`` lite rows."""
+        preserving guarded near-tie top-K relaxation on ``T == 0`` lite rows.
+        ``local_logits``: the shard a grammar masked, from which every request
+        verifies exactly."""
         from spark_ds41.tilelang.vocab import cert_max_rows, is_cert_sampled_enabled
 
         assert self.rejection_sampler is not None and self.sampler is not None
+        masked = local_logits is not None
         if hasattr(input_batch, "ensure_expanded_idx_mapping"):
             input_batch.ensure_expanded_idx_mapping(self.input_buffers)
         head = self._language_model().lm_head
@@ -2717,6 +2771,7 @@ class SparkModelRunnerMixin:
             and tcfg.enabled
             and lite_reqs_buf is not None
             and not has_min_tokens
+            and not masked
             and hasattr(head, "packed_bf16_exponent_base")
             and (not rejection or self.sink.num_candidates <= 16)
         ):
@@ -2745,6 +2800,7 @@ class SparkModelRunnerMixin:
             is_cert_sampled_enabled()
             and num_rows <= cert_max_rows()
             and not has_min_tokens
+            and not masked
             and hasattr(head, "packed_bf16_exponent_base")
             and top_k <= 16
         )
@@ -2779,7 +2835,8 @@ class SparkModelRunnerMixin:
             else:
                 pairs = out
         else:
-            local_logits = self.model.compute_logits_local(sample_hidden_states)
+            if local_logits is None:
+                local_logits = self.model.compute_logits_local(sample_hidden_states)
             if has_min_tokens:
                 self.sampler.apply_shard_min_tokens_mask(
                     local_logits,
@@ -3188,7 +3245,7 @@ class SparkModelRunnerMixin:
         processing or logprobs."""
         del sink_flags
         if (
-            grammar_output is not None
+            (grammar_output is not None and not self._grammar_masks_on_shard())
             or input_batch.num_reqs == 0
             or input_batch.num_draft_tokens != 0
             or not self._sampled_verification_available()
@@ -3310,7 +3367,7 @@ class SparkModelRunnerMixin:
         """A mixed step in which the requests that need full-vocabulary logits hold at
         most half of the rows: the others stay on the shard-local path."""
         if (
-            grammar_output is not None
+            (grammar_output is not None and not self._grammar_masks_on_shard())
             or input_batch.num_reqs < 2
             or getattr(self, "masked_token_ids", None) is not None
             or not self._sampled_verification_available()
@@ -3336,10 +3393,12 @@ class SparkModelRunnerMixin:
         sample_hidden_states: torch.Tensor,
         input_batch: InputBatch,
         sink_flags: torch.Tensor | None = None,
+        local_logits: torch.Tensor | None = None,
     ) -> SamplerOutput:
         """A mixed step in two passes: every request from this rank's vocabulary
         shard, then the control requests alone from full-vocabulary logits, whose
-        results replace the first pass's."""
+        results replace the first pass's. ``local_logits``: the shard a grammar
+        masked, for both passes."""
         from dataclasses import replace
 
         assert self.sampler is not None and self.rejection_sampler is not None
@@ -3352,7 +3411,8 @@ class SparkModelRunnerMixin:
             input_batch.cu_num_logits, reqs, request_rows_bound(input_batch, control)
         )
 
-        local_logits = self.model.compute_logits_local(sample_hidden_states)
+        if local_logits is None:
+            local_logits = self.model.compute_logits_local(sample_hidden_states)
         # Copied first: the shard pass masks its logits in place.
         logits = local_logits.index_select(0, rows)
         verifies = input_batch.num_draft_tokens > 0
@@ -4239,7 +4299,8 @@ class SparkModelRunnerMixin:
                     and any_min_tokens(input_batch.idx_mapping_np)
                 )
                 if (
-                    not self.sink.config.has_secondary_gate
+                    grammar_output is None
+                    and not self.sink.config.has_secondary_gate
                     and not has_min_tokens
                     and hasattr(head, "tilelang_vocab_greedy")
                     and hasattr(head, "packed_bf16_exponent_base")
@@ -4255,7 +4316,13 @@ class SparkModelRunnerMixin:
                 else:
                     sink_flags = self._sink_flags(input_batch, sample_hidden_states)
             output = self._verify_greedily(
-                sample_hidden_states, input_batch, sink_flags, cut_cols=cut_cols
+                sample_hidden_states,
+                input_batch,
+                sink_flags,
+                cut_cols=cut_cols,
+                local_logits=self._grammar_shard_logits(
+                    sample_hidden_states, input_batch, grammar_output
+                ),
             )
             return self._finalize_spark_sample(
                 output, sample_hidden_states, input_batch, sink_flags
@@ -4269,7 +4336,12 @@ class SparkModelRunnerMixin:
             input_batch.ensure_expanded_idx_mapping(self.input_buffers)
         if self._verifies_coupled(input_batch, grammar_output):
             output = self._verify_coupled(
-                sample_hidden_states, input_batch, sink_flags
+                sample_hidden_states,
+                input_batch,
+                sink_flags,
+                local_logits=self._grammar_shard_logits(
+                    sample_hidden_states, input_batch, grammar_output
+                ),
             )
             return self._finalize_spark_sample(
                 output, sample_hidden_states, input_batch, sink_flags
@@ -4283,14 +4355,24 @@ class SparkModelRunnerMixin:
             )
         if self._samples_from_shards(input_batch, grammar_output, sink_flags):
             output = self._sample_from_shards(
-                sample_hidden_states, input_batch, sink_flags
+                sample_hidden_states,
+                input_batch,
+                sink_flags,
+                local_logits=self._grammar_shard_logits(
+                    sample_hidden_states, input_batch, grammar_output
+                ),
             )
             return self._finalize_spark_sample(
                 output, sample_hidden_states, input_batch, sink_flags
             )
         if self._samples_split_from_shards(input_batch, grammar_output):
             output = self._sample_split_from_shards(
-                sample_hidden_states, input_batch, sink_flags
+                sample_hidden_states,
+                input_batch,
+                sink_flags,
+                local_logits=self._grammar_shard_logits(
+                    sample_hidden_states, input_batch, grammar_output
+                ),
             )
             return self._finalize_spark_sample(
                 output, sample_hidden_states, input_batch, sink_flags

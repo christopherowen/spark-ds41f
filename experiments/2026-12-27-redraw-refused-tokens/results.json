@@ -1,0 +1,281 @@
+{
+  "status": "complete",
+  "runs": [
+    {
+      "label": "tp1-boot1",
+      "arm": "base",
+      "shape": "tp1",
+      "summary": "runs/tp1-boot1.json"
+    },
+    {
+      "label": "tp1-base-b2",
+      "arm": "base",
+      "shape": "tp1",
+      "summary": "runs/tp1-base-b2.json"
+    },
+    {
+      "label": "tp1-mask-b1",
+      "arm": "candidate",
+      "shape": "tp1",
+      "summary": "runs/tp1-mask-b1.json"
+    },
+    {
+      "label": "tp1-mask-b2",
+      "arm": "candidate",
+      "shape": "tp1",
+      "summary": "runs/tp1-mask-b2.json"
+    },
+    {
+      "label": "tp4-boot1",
+      "arm": "base",
+      "shape": "tp4-switched",
+      "summary": "runs/tp4-boot1.json"
+    },
+    {
+      "label": "tp4-base-b2",
+      "arm": "base",
+      "shape": "tp4-switched",
+      "summary": "runs/tp4-base-b2.json"
+    },
+    {
+      "label": "tp4-mask-b1",
+      "arm": "candidate",
+      "shape": "tp4-switched",
+      "summary": "runs/tp4-mask-b1.json"
+    },
+    {
+      "label": "tp4-mask-b2",
+      "arm": "candidate",
+      "shape": "tp4-switched",
+      "summary": "runs/tp4-mask-b2.json"
+    },
+    {
+      "label": "tp1-refuse",
+      "arm": "base",
+      "purpose": "refused draws; timings not used",
+      "summary": "runs/tp1-refuse.json"
+    },
+    {
+      "label": "tp4-refuse",
+      "arm": "base",
+      "purpose": "refused draws; timings not used",
+      "summary": "runs/tp4-refuse.json"
+    },
+    {
+      "label": "tp4-refuse32",
+      "arm": "base",
+      "purpose": "refused draws; timings not used",
+      "summary": "runs/tp4-refuse32.json"
+    },
+    {
+      "label": "tp1-final",
+      "arm": "final code",
+      "shape": "tp1",
+      "summary": "runs/tp1-final.json"
+    }
+  ],
+  "summary": {
+    "tp4_switched": {
+      "x1 greedy-json-schema": {
+        "sample_ms": {
+          "base": [
+            1.41,
+            1.42
+          ],
+          "candidate": [
+            1.34,
+            1.31
+          ]
+        },
+        "step_ms": {
+          "base": [
+            32.0,
+            31.46
+          ],
+          "candidate": [
+            30.7,
+            30.53
+          ]
+        },
+        "tok_s": {
+          "base": [
+            115.1,
+            122.3
+          ],
+          "candidate": [
+            124.49,
+            125.04
+          ]
+        }
+      },
+      "x8 greedy-json-schema": {
+        "sample_ms": {
+          "base": [
+            3.02,
+            2.95
+          ],
+          "candidate": [
+            1.56,
+            1.52
+          ]
+        },
+        "step_ms": {
+          "base": [
+            89.45,
+            88.73
+          ],
+          "candidate": [
+            86.41,
+            86.33
+          ]
+        },
+        "tok_s": {
+          "base": [
+            323.03,
+            334.42
+          ],
+          "candidate": [
+            337.66,
+            341.65
+          ]
+        }
+      },
+      "x8 sampled-json-schema": {
+        "sample_ms": {
+          "base": [
+            3.1,
+            3.14
+          ],
+          "candidate": [
+            1.6,
+            1.57
+          ]
+        },
+        "step_ms": {
+          "base": [
+            90.74,
+            91.33
+          ],
+          "candidate": [
+            88.93,
+            88.86
+          ]
+        },
+        "tok_s": {
+          "base": [
+            336.69,
+            331.97
+          ],
+          "candidate": [
+            334.83,
+            331.38
+          ]
+        }
+      },
+      "x32 greedy-one-any": {
+        "sample_ms": {
+          "base": [
+            4.29,
+            4.25
+          ],
+          "candidate": [
+            1.59,
+            1.57
+          ]
+        },
+        "step_ms": {
+          "base": [
+            149.4,
+            148.43
+          ],
+          "candidate": [
+            145.73,
+            144.86
+          ]
+        },
+        "tok_s": {
+          "base": [
+            377.74,
+            378.03
+          ],
+          "candidate": [
+            385.97,
+            386.56
+          ]
+        }
+      },
+      "x32 greedy-json-schema": {
+        "sample_ms": {
+          "base": [
+            16.17,
+            16.17
+          ],
+          "candidate": [
+            11.66,
+            11.47
+          ]
+        },
+        "step_ms": {
+          "base": [
+            166.83,
+            166.67
+          ],
+          "candidate": [
+            161.94,
+            161.99
+          ]
+        },
+        "tok_s": {
+          "base": [
+            634.09,
+            636.69
+          ],
+          "candidate": [
+            658.17,
+            657.27
+          ]
+        }
+      },
+      "x32 sampled-json-schema": {
+        "sample_ms": {
+          "base": [
+            14.76,
+            14.6
+          ],
+          "candidate": [
+            10.68,
+            9.86
+          ]
+        },
+        "step_ms": {
+          "base": [
+            171.17,
+            171.03
+          ],
+          "candidate": [
+            165.71,
+            165.87
+          ]
+        },
+        "tok_s": {
+          "base": [
+            632.12,
+            633.93
+          ],
+          "candidate": [
+            643.06,
+            650.23
+          ]
+        }
+      }
+    },
+    "ttft_seconds": null,
+    "minimum_host_mem_available_gib": null,
+    "request_failures": 0,
+    "quality_gate": "replies equal token for token: 896 of 896 for both pairs of boots on four Sparks, 48 of 48 and 80 of 80 on one"
+  },
+  "not_measured": [
+    "ttft_seconds",
+    "minimum_host_mem_available_gib"
+  ]
+}

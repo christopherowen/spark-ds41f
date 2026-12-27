@@ -1,0 +1,60 @@
+label         x arm                    steps   rows  sample ms     p50  host ms  step ms     p50  path
+tp4-boot1     1 greedy                   293    6.0      0.883   0.868    0.511    28.16   27.39  {'verify_greedily': 293}
+tp4-boot1     1 greedy-any               289    6.0      1.398   1.373    0.579    29.29   28.82  {'full': 286, 'verify_greedily': 3}
+tp4-boot1     1 greedy-json              201    6.1      0.892   0.876    0.447    30.82   31.78  {'verify_greedily': 201}
+tp4-boot1     1 greedy-json-schema       195    6.1      1.408   1.392    0.567    32.00   32.94  {'full': 194, 'verify_greedily': 1}
+tp4-boot1     1 sampled                  298    6.0      0.915   0.900    0.658    29.02   28.96  {'verify_coupled': 298}
+tp4-boot1     1 sampled-any              300    6.0      1.401   1.387    0.544    30.05   30.18  {'full': 299, 'verify_coupled': 1}
+tp4-boot1     1 sampled-json             193    6.1      0.923   0.903    0.565    32.26   33.06  {'verify_coupled': 193}
+tp4-boot1     1 sampled-json-schema      183    6.2      1.412   1.401    0.581    32.81   33.87  {'full': 182, 'verify_coupled': 1}
+tp4-boot1     1 sampled-min-p-0.05       308    6.0      1.384   1.375    0.549    29.17   28.77  {'full': 308}
+tp4-boot1     1 sampled-min-p-tiny       313    6.0      1.378   1.374    0.545    29.05   28.83  {'full': 313}
+tp4-boot1     1 sampled-top-k-40         316    6.0      1.423   1.413    0.558    29.10   28.70  {'full': 316}
+tp4-boot1     1 sampled-top-k-wide       314    6.0      1.726   1.719    0.539    29.12   28.79  {'full': 314}
+tp4-boot1     1 sampled-top-p-0.95       308    6.0      1.403   1.398    0.677    28.88   28.28  {'full': 308}
+tp4-boot1     1 sampled-top-p-1e-6       315    6.0      1.416   1.409    0.596    28.74   28.35  {'full': 315}
+tp4-boot1     8 greedy                   275   24.3      0.956   0.929    0.460    78.94   79.27  {'verify_greedily': 275}
+tp4-boot1     8 greedy-any               273   24.3      1.930   1.895    1.449    79.48   79.85  {'full': 273}
+tp4-boot1     8 greedy-json              163   38.5      1.024   1.016    0.482    86.14   88.94  {'verify_greedily': 163}
+tp4-boot1     8 greedy-json-schema       166   38.7      3.020   3.062    1.705    89.45   91.17  {'full': 166}
+tp4-boot1     8 greedy-one-any           274   24.1      1.905   1.878    0.588    78.87   79.16  {'full': 273, 'verify_greedily': 1}
+tp4-boot1     8 sampled                  295   25.9      1.015   0.999    0.827    80.95   80.28  {'verify_coupled': 295}
+tp4-boot1     8 sampled-any              296   25.7      2.018   1.946    1.467    81.42   81.14  {'full': 296}
+tp4-boot1     8 sampled-json             171   39.7      1.090   1.069    1.224    87.63   89.44  {'verify_coupled': 171}
+tp4-boot1     8 sampled-json-schema      157   39.9      3.104   3.130    1.606    90.74   92.36  {'full': 157}
+tp4-boot1     8 sampled-min-p-0.05       296   24.4      2.065   2.036    0.589    80.34   80.87  {'full': 296}
+tp4-boot1     8 sampled-min-p-tiny       298   24.4      2.063   2.035    0.592    80.71   80.98  {'full': 298}
+tp4-boot1     8 sampled-one-any          296   25.5      1.987   1.925    0.598    81.04   80.48  {'full': 295, 'verify_coupled': 1}
+tp4-boot1     8 sampled-one-top-p        290   25.4      1.696   1.668    1.391    81.40   81.13  {'sample_split_from_shards': 290}
+tp4-boot1     8 sampled-top-k-40         297   24.0      2.094   2.072    0.610    80.04   79.91  {'full': 297}
+tp4-boot1     8 sampled-top-k-wide       297   24.1      2.448   2.426    0.600    80.31   80.88  {'full': 297}
+tp4-boot1     8 sampled-top-p-0.95       295   23.7      2.178   2.179    0.636    78.62   78.91  {'full': 295}
+tp4-boot1     8 sampled-top-p-1e-6       298   23.9      2.252   2.236    0.651    79.62   79.72  {'full': 298}
+tp4-boot1    32 greedy                   215   71.0      1.215   1.106    1.249   147.13  143.76  {'verify_greedily': 215}
+tp4-boot1    32 greedy-any               209   70.8     17.368  18.106    4.899   163.43  160.91  {'full': 209}
+tp4-boot1    32 greedy-json              110  132.1      1.679   1.643    0.447   149.83  151.72  {'verify_greedily': 110}
+tp4-boot1    32 greedy-json-schema       108  130.5     16.173  15.848    4.485   166.83  167.12  {'full': 108}
+tp4-boot1    32 greedy-one-any           203   71.0      4.285   3.994    0.730   149.40  146.42  {'full': 202, 'verify_greedily': 1}
+tp4-boot1    32 sampled                  205   81.4      1.474   1.651    0.556   156.54  157.29  {'verify_coupled': 205}
+tp4-boot1    32 sampled-any              206   79.3     15.729  15.835    4.712   169.01  165.45  {'full': 206}
+tp4-boot1    32 sampled-json             112  132.0      1.829   1.791    0.496   153.58  155.62  {'verify_coupled': 112}
+tp4-boot1    32 sampled-json-schema      103  135.1     14.756  14.652    4.470   171.17  171.05  {'full': 103}
+tp4-boot1    32 sampled-min-p-0.05       212   69.2      4.841   4.569    0.674   150.62  147.88  {'full': 212}
+tp4-boot1    32 sampled-min-p-tiny       222   69.5      4.882   4.569    0.677   150.71  148.01  {'full': 222}
+tp4-boot1    32 sampled-one-any          207   80.2      4.747   5.214    0.705   158.03  156.03  {'full': 207}
+tp4-boot1    32 sampled-one-top-p        200   82.6      1.966   2.010    1.232   159.61  164.41  {'sample_split_from_shards': 200}
+tp4-boot1    32 sampled-top-k-40         219   68.3      4.908   4.658    0.673   150.04  148.79  {'full': 219}
+tp4-boot1    32 sampled-top-k-wide       221   67.4      6.128   5.924    0.675   150.26  149.58  {'full': 221}
+tp4-boot1    32 sampled-top-p-0.95       209   66.1      5.099   4.996    1.551   148.24  148.36  {'full': 209}
+tp4-boot1    32 sampled-top-p-1e-6       226   66.6      5.375   5.116    0.735   149.60  148.73  {'full': 226}
+greedy-any: 91 of 91 outputs equal the unconstrained arm's
+sampled-any: 91 of 91 outputs equal the unconstrained arm's
+sampled-top-p-0.95: 11 of 91 outputs equal the unconstrained arm's
+sampled-top-p-1e-6: 91 of 91 outputs equal the unconstrained arm's
+sampled-top-k-40: 88 of 91 outputs equal the unconstrained arm's
+sampled-top-k-wide: 91 of 91 outputs equal the unconstrained arm's
+sampled-min-p-0.05: 9 of 91 outputs equal the unconstrained arm's
+sampled-min-p-tiny: 91 of 91 outputs equal the unconstrained arm's
+greedy-one-any: 88 of 88 outputs equal the unconstrained arm's
+sampled-one-any: 88 of 88 outputs equal the unconstrained arm's
+sampled-one-top-p: 85 of 88 outputs equal the unconstrained arm's
