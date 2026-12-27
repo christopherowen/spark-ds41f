@@ -161,6 +161,9 @@ class PrefillLayerSegmentsConfig:
 
     min_tokens: int = 4096
     boundaries: tuple[int, ...] = (2, 5, 8, 11, 14, 17, 20)
+    # Steps the requests beside it get in each pause: 1, as ``_SETTLED`` refuses any other
+    # number, or None, which lets the scheduler choose.
+    max_interleave_steps: int | None = None
 
 
 _PREFILL_LAYER_SEGMENTS_KEYS = frozenset(
@@ -249,7 +252,14 @@ def get_prefill_layer_segments_config(
                 f"it, and a paused prefill does not keep them; got {raw_boundaries!r}"
             )
         boundaries = tuple(parsed)
-    return PrefillLayerSegmentsConfig(min_tokens=min_tokens, boundaries=boundaries)
+    steps = raw.get("max_interleave_steps")
+    if steps is not None:
+        steps = _require_strict_positive_int(
+            steps, "scheduler.prefill_layer_segments.max_interleave_steps"
+        )
+    return PrefillLayerSegmentsConfig(
+        min_tokens=min_tokens, boundaries=boundaries, max_interleave_steps=steps
+    )
 
 
 @dataclass(frozen=True, slots=True)

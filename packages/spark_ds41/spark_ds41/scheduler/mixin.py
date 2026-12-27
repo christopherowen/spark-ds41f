@@ -139,8 +139,15 @@ class SparkSchedulerMixin:
     # The long prompt gave a step away and no prefill has started since.
     _spark_gave_way: bool = False
     _PREFILL_SEGMENT_SHORT_DEFER_MULTIPLIER: int = 2
-    # Steps other requests get between two pieces of a paused prefill.
+    # Steps other requests get between two pieces of a paused prefill. On eight nodes, the
+    # only count we measured, two while at most ``_PREFILL_FEW_WRITERS`` requests write: a
+    # step of 32 requests takes about 85 ms there and a 32k chunk, which computes in 1.6 s,
+    # pauses seven times, so with many writers a second step would add 0.6 s to every chunk.
+    # A profile that sets ``max_interleave_steps`` gets that number.
     _PREFILL_INTERLEAVE_STEPS: int = 1
+    _PREFILL_INTERLEAVE_STEPS_FEW_WRITERS: int = 2
+    _PREFILL_FEW_WRITERS: int = 8
+    _PREFILL_TWO_STEP_NODES: int = 8
     # Waiting requests a step looks at: at least 64, and two full sets of seats.
     _WAITING_SCAN: int = 64
     # With more prompt tokens than this many step budgets waiting behind it, a chunk
@@ -500,6 +507,23 @@ class SparkSchedulerMixin:
             and self._spark_has_long_prefill_candidate()
         )
 
+    def _spark_interleave_steps(self) -> int:
+        """Steps other requests get between two pieces of a paused prefill."""
+        fixed = getattr(self._prefill_segments_cfg, "max_interleave_steps", None)
+        if fixed is not None:
+            return int(fixed)
+        parallel = getattr(getattr(self, "vllm_config", None), "parallel_config", None)
+        nodes = getattr(parallel, "tensor_parallel_size", 1)
+        if nodes != self._PREFILL_TWO_STEP_NODES:
+            return self._PREFILL_INTERLEAVE_STEPS
+        writers = sum(
+            not r.is_prefill_chunk and not self._needs_no_more_steps(r)
+            for r in self.running
+        )
+        if writers <= self._PREFILL_FEW_WRITERS:
+            return self._PREFILL_INTERLEAVE_STEPS_FEW_WRITERS
+        return self._PREFILL_INTERLEAVE_STEPS
+
     def _spark_begin_prefill_segment_step(self, token_budget: int) -> str:
         """Decide layer-boundary prefill preemption mode for this step."""
         if not self._prefill_segments_enabled() or token_budget <= 0:
@@ -511,12 +535,7 @@ class SparkSchedulerMixin:
         if req is None or req not in self.running:
             self._paused_prefill = None
             return "normal"
-        raw_interleave = getattr(
-            self._prefill_segments_cfg,
-            "max_interleave_steps",
-            self._PREFILL_INTERLEAVE_STEPS,
-        )
-        max_interleave = int(raw_interleave or 0)
+        max_interleave = self._spark_interleave_steps()
         if (
             paused.interleaved_steps < max_interleave
             and self._spark_has_runnable_non_paused(paused)
@@ -549,12 +568,7 @@ class SparkSchedulerMixin:
             return False
         if not self._spark_has_long_prefill_candidate():
             return False
-        raw_interleave = getattr(
-            self._prefill_segments_cfg,
-            "max_interleave_steps",
-            self._PREFILL_INTERLEAVE_STEPS,
-        )
-        max_interleave = int(raw_interleave or 0)
+        max_interleave = self._spark_interleave_steps()
         if self._spark_has_waiting_short_for_segments():
             max_short_defer = (
                 max(
@@ -655,7 +669,7 @@ class SparkSchedulerMixin:
         if has_other_scheduled or (
             not force_start
             and num_runnable_decodes > 0
-            and self._prefill_segment_defer_steps < self._PREFILL_INTERLEAVE_STEPS
+            and self._prefill_segment_defer_steps < self._spark_interleave_steps()
         ):
             return "defer", is_encoder_only, segments
         return "start", is_encoder_only, segments

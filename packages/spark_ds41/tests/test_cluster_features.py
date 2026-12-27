@@ -156,6 +156,21 @@ def test_expert_offload_on_one_spark_and_without_it(monkeypatch: pytest.MonkeyPa
     assert cluster_features.get_expert_offload_config() == resident
 
 
+def test_the_scheduler_sees_the_steps_a_pause_the_profile_sets() -> None:
+    def steps(**segments):
+        served = NS(
+            additional_config={"scheduler": {"prefill_layer_segments": segments}}
+        )
+        parse = cluster_features.get_prefill_layer_segments_config
+        return parse(served).max_interleave_steps
+
+    assert steps(max_interleave_steps=1) == 1
+    assert steps(max_interleave_steps=None) is None
+    assert steps(min_tokens=4096) is None
+    with pytest.raises(ValueError, match="max_interleave_steps must be a positive"):
+        steps(max_interleave_steps=0)
+
+
 def test_a_prefill_never_pauses_past_the_layer_that_picks_candidates() -> None:
     def config(boundaries, **text_config):
         return NS(

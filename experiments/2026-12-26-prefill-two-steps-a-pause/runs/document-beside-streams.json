@@ -1,0 +1,163 @@
+{
+ "unit note": "one 130k-token document beside streams that write a long story; every line is one repeat",
+ "one step a pause": [
+  {
+   "boot": "2026-12-25 22:36",
+   "setup": "stock candidate-90, 32 sequences, 6 GiB KV",
+   "repeats": [
+    {
+     "streams": 4,
+     "document_s": 7.7,
+     "streams_tok_s_before": 274,
+     "streams_tok_s_while_reading": 33,
+     "longest_gap_s": 0.4,
+     "median_of_each_streams_longest_gap_s": 0.4
+    },
+    {
+     "streams": 4,
+     "document_s": 7.7,
+     "streams_tok_s_before": 269,
+     "streams_tok_s_while_reading": 34,
+     "longest_gap_s": 0.4,
+     "median_of_each_streams_longest_gap_s": 0.4
+    },
+    {
+     "streams": 4,
+     "document_s": 8.1,
+     "streams_tok_s_before": 279,
+     "streams_tok_s_while_reading": 33,
+     "longest_gap_s": 0.5,
+     "median_of_each_streams_longest_gap_s": 0.4
+    },
+    {
+     "streams": 4,
+     "document_s": 7.7,
+     "streams_tok_s_before": 283,
+     "streams_tok_s_while_reading": 35,
+     "longest_gap_s": 0.5,
+     "median_of_each_streams_longest_gap_s": 0.5
+    }
+   ]
+  },
+  {
+   "boot": "2026-12-26 12:02",
+   "setup": "as above, with the profiler and development mode on, and another split of the experts that we later dropped",
+   "repeats": [
+    {
+     "streams": 4,
+     "document_s": 7.8,
+     "streams_tok_s_before": 288,
+     "streams_tok_s_while_reading": 35,
+     "longest_gap_s": 0.4,
+     "median_of_each_streams_longest_gap_s": 0.4
+    },
+    {
+     "streams": 4,
+     "document_s": 7.8,
+     "streams_tok_s_before": 282,
+     "streams_tok_s_while_reading": 32,
+     "longest_gap_s": 0.5,
+     "median_of_each_streams_longest_gap_s": 0.5
+    }
+   ]
+  }
+ ],
+ "two steps, however many write": [
+  {
+   "boot": "2026-12-26 12:09",
+   "setup": "32 sequences, 6 GiB KV, profiler and development mode on; also l2_prefetch.max_tokens 256 instead of 64",
+   "repeats": [
+    {
+     "streams": 4,
+     "document_s": 9.0,
+     "streams_tok_s_before": 275,
+     "streams_tok_s_while_reading": 59,
+     "longest_gap_s": 0.6,
+     "median_of_each_streams_longest_gap_s": 0.6
+    },
+    {
+     "streams": 4,
+     "document_s": 9.1,
+     "streams_tok_s_before": 281,
+     "streams_tok_s_while_reading": 54,
+     "longest_gap_s": 0.3,
+     "median_of_each_streams_longest_gap_s": 0.3
+    }
+   ]
+  }
+ ],
+ "two steps up to eight writers (this change)": [
+  {
+   "boot": "2026-12-26 12:47",
+   "setup": "64 sequences, 12 GiB KV, profiler and development mode on, priority scheduling",
+   "repeats": [
+    {
+     "streams": 4,
+     "document_s": 9.1,
+     "streams_tok_s_before": 275,
+     "streams_tok_s_while_reading": 61,
+     "longest_gap_s": 0.5,
+     "median_of_each_streams_longest_gap_s": 0.5
+    },
+    {
+     "streams": 16,
+     "document_s": 8.5,
+     "streams_tok_s_before": 557,
+     "streams_tok_s_while_reading": 112,
+     "longest_gap_s": 0.5,
+     "median_of_each_streams_longest_gap_s": 0.5
+    }
+   ]
+  }
+ ],
+ "two steps up to eight writers, beside eight streams, no comparison with one step": {
+  "night": "2026-12-26/27",
+  "temperature": 0,
+  "driver": "620.73.04",
+  "kernel": "7.0.0-1028",
+  "boots": [
+   {
+    "setup": "as served",
+    "document_s": [
+     10.14,
+     10.33
+    ]
+   },
+   {
+    "setup": "as served",
+    "document_s": [
+     10.06,
+     9.97
+    ]
+   },
+   {
+    "setup": "as served",
+    "document_s": [
+     10.1,
+     10.3
+    ]
+   },
+   {
+    "setup": "as served, with two more kernel changes (#1520 and one not sent)",
+    "document_s": [
+     9.99,
+     10.27
+    ]
+   },
+   {
+    "setup": "as served, with two more kernel changes (#1520 and one not sent)",
+    "document_s": [
+     10.0,
+     10.07
+    ]
+   },
+   {
+    "setup": "as served, with two more kernel changes (#1520 and one not sent)",
+    "document_s": [
+     9.72,
+     10.04
+    ]
+   }
+  ]
+ }
+}
