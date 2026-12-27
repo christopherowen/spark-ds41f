@@ -262,6 +262,38 @@ class BatchInvarianceGateTests(unittest.TestCase):
             with self.subTest(models=bad), self.assertRaises(SystemExit):
                 gate.main(["http://127.0.0.1:8000", "--models", bad])
 
+    def test_models_repeated_target_is_an_error(self) -> None:
+        with mock.patch("urllib.request.urlopen") as urlopen_mock:
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                with self.assertRaises(SystemExit) as cm:
+                    gate.main(
+                        [
+                            "http://127.0.0.1:8000",
+                            "--models",
+                            "deepseek-v4.1-flash,deepseek-v4.1-flash",
+                        ]
+                    )
+        self.assertEqual(cm.exception.code, 2)
+        urlopen_mock.assert_not_called()
+        self.assertIn("deepseek-v4.1-flash", err.getvalue())
+        self.assertIn("collide", err.getvalue())
+
+    def test_models_sanitized_tag_collision_is_an_error(self) -> None:
+        with mock.patch("urllib.request.urlopen") as urlopen_mock:
+            with mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                with self.assertRaises(SystemExit) as cm:
+                    gate.main(
+                        [
+                            "http://127.0.0.1:8000",
+                            "--models",
+                            "org/model,org_model",
+                        ]
+                    )
+        self.assertEqual(cm.exception.code, 2)
+        urlopen_mock.assert_not_called()
+        self.assertIn("org/model", err.getvalue())
+        self.assertIn("org_model", err.getvalue())
+
     def _fake_urlopen_deterministic(self, seen_payloads: list[dict]):
         def fake_urlopen(req_or_url, timeout: float = 30.0):
             if isinstance(req_or_url, str):

@@ -559,6 +559,16 @@ def main(argv: list[str] | None = None) -> int:
         models = [m.strip() for m in args.models.split(",") if m.strip()]
         if not models:
             ap.error("--models must name at least one target model")
+        seen_tags: dict[str, str] = {}
+        for model in models:
+            model_tag = re.sub(r"[^A-Za-z0-9._-]+", "_", model)
+            if model_tag in seen_tags:
+                ap.error(
+                    f"--models targets {seen_tags[model_tag]!r} and {model!r} collide: "
+                    f"both sanitize to mismatch-file tag {model_tag!r}; "
+                    "rename one target or run them in separate invocations"
+                )
+            seen_tags[model_tag] = model
         worst = 0
         per_model: list[dict[str, Any]] = []
         for model in models:
