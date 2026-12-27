@@ -242,7 +242,15 @@ In the r6 image with the final code mounted (4 KiB kernel):
   a slot's reuse, steps without a cutoff). 34 pass in the first two files.
 - `runs/mutants.txt`: five deliberate breakages of the change, each caught by the new tests.
 - the drafting, rejection, kernel-preparation and step-input files: 1,747 pass, 2 skipped.
-TBD-TESTS
+- the package tests except `tests/kernels`, which were **not run** (`runs/tests.txt`): all of `tests/v1`
+  and the other directories. 63 fail, the same 63 on the base commit: they need `io_uring`, which the
+  test container may not use. 79 more needed small hub models and pass with
+  `scripts/release_tests/deepseek_models.py`. No failure comes from the change.
+- the repository's unit tests: 1,353 pass, 2 skipped; `bin/spark doctor` passes for every shape and for
+  the profiles here.
+
+Not done: the image build and `bin/spark build check` (nothing in `patches/` changed), the 64 KiB
+kernel, `tp2-direct`, `tp3` and `tp4`.
 
 ## Reproduce
 
