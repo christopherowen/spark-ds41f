@@ -1,6 +1,6 @@
 # Prompt attention in two halves past four ranks
 
-Base commit: `408d19a2` (candidate-90). Measured on 2026-12-26 and 27 on eight DGX Sparks behind one switch. **Result: in two trials a 130k prompt is 2.9 and 3.7% faster with the same answers. When we then put the change into our own production, one check showed only 0.7%, and we do not know why. So we no longer call 130k settled. At 29k and 32k both trials show a gain, and there is no verdict.**
+Base commit: `408d19a2` (candidate-90). Measured from 2026-12-26 to 28 on eight DGX Sparks behind one switch. **Result: in three trials a 130k prompt is 2.9, 3.7 and 3.4% faster with the same answers. One check in our production between the last two showed only 0.7%, and we do not know why. Whether streams write slower with the change is open: in the third trial eight streams wrote 0.63% slower, but one boot was off, so by our own rule there is no verdict. At 29k and 32k the first two trials show a gain, and there is no verdict.**
 
 ## Hypothesis
 
@@ -117,9 +117,38 @@ The answers are the same. The engine finished the same number of requests in bot
 
 What we know to differ from the trials: the texts, 130k prompts one after another instead of between shorter ones, and the scheduler. The trials had ours from #1522, which does nothing for a lone prompt. `runs/production-check.json` has every reading.
 
+To make the prompts again: the three texts are the first documents of `client.py` in `2026-12-26-prefill-two-steps-a-pause` at `21238aa8` (#1522, seeds 940000 to 940002), each read once alone after a warm-up and then once beside its eight streams, and the new parts are `client.py --history 39820` of `2026-12-27-tp8-pause-threshold` at `c86bc89f` (#1527). We ran them from our own script, which is not here.
+
+## A third trial, with the streams
+
+Six boots in the night from 2026-12-27 to 28, in the order B1 A1 A2 B2 B3 A3. A is candidate-90 with the even expert split, your scheduler and `min_tokens` 4,096, B adds this change. Each boot has three parts: the readings of the production check right after the start, then the streams, then 12 prompts of about 130k tokens, one at a time. Six of those texts are the ones of the first two trials, three are those of the production check and three are new (seeds 950000 to 950002).
+
+**The marks, set before the trial:**
+
+- 130k: at least 1.5% faster text by text, and every B boot faster than every A boot.
+- Streams: at most 0.75% slower at 8 and at 32, mean of the boots.
+- Boots of one arm: at most 1.5% apart at 130k and 2.5% for the streams, else no verdict for that part. We had first written 1.0 and 1.5%. We widened them before the trial, because in a simulation on our earlier readings those limits left one trial in four without a verdict from noise alone.
+- The same answers. The change passes only if both parts do.
+
+| | A1 / A2 / A3 | B1 / B2 / B3 | | A boots apart | B boots apart | Verdict |
+|---|---:|---:|---:|---:|---:|---|
+| 130k alone, median of 12 texts | 6.107 / 6.102 / 6.113 s | 5.942 / 5.881 / 5.918 s | **3.43% faster** | 0.18% | 1.04% | yes |
+| 8 streams, tokens/s together | 377.2 / 378.5 / 380.0 | 366.6 / 379.3 / 382.7 | 0.63% slower | 0.74% | **4.39%** | **none** |
+| 32 streams, tokens/s together | 659.3 / 657.3 / 658.9 | 657.8 / 658.2 / 654.3 | 0.26% slower | 0.30% | 0.60% | within the mark |
+
+**130k passes.** All 12 texts are faster, by 0.5 to 5.6%, and each of the nine pairs of boots gives 2.6 to 3.9%. With the first limit of 1.0% this part would have had no verdict, because the B boots are 1.04% apart.
+
+**The streams have no verdict, and so the trial has none.** B1 wrote at 366.6 tokens/s with eight streams, the other five boots between 377 and 383. Its slow rounds are spread over the whole measurement, not only at the start. We do not know the reason. The boot stays in the mean.
+
+**Right after the start** we had set no mark. The lone prompts were 3.5% faster (the three texts of the production check; minutes later the same three gave 2.0%), and the prompts beside eight streams 2.7%. The streams wrote 1.3% slower before those prompts, with one B reading of 346 tokens/s among nine, and 1.9% faster while they were read. So the time since the start does not explain the 0.7% of the production check.
+
+**An attempt earlier the same night was stopped.** After B1, A1 and A2 the engine had other requests during B2. The three complete boots do not count for the trial: 5.928 s against 6.107 and 6.093 at 130k, 381.1 tokens/s against 381.6 and 381.9 with 8 streams, 655.8 against 660.2 and 658.0 with 32. The answers are the same as in the six boots.
+
+The prompts come from the same text function as `client.py` here. The streams were 19 rounds of 8 and 7 rounds of 32 short questions, 400 tokens each at `T=0`; that script is not here, as in the first trial. `runs/third-trial.json` has every reading, the round times and what the stopped boot printed.
+
 ## Answers
 
-The same in all ten boots of both trials: the prompts above, prompts of exactly 32,768, 28,672, 24,576 and 16,384 tokens, and a 130k prompt read while eight streams write, twice. The production check used other prompts; its answers are the same with and without the change.
+The same in all ten boots of both trials: the prompts above, prompts of exactly 32,768, 28,672, 24,576 and 16,384 tokens, and a 130k prompt read while eight streams write, twice. The production check and the third trial also used other prompts; their answers are the same with and without the change.
 
 ## Memory
 
