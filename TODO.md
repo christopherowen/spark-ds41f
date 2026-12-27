@@ -2217,6 +2217,10 @@ Don't repeat these without a new reason:
   serving gain is measured. It costs the grid `+0.37..+0.48%` from its per-step
   capture, and its end of turn costs nothing measurable once its communicator
   is made after startup; made at load, `+1.06%`, see Decode #17).
+- **Weight placement:** each layer's dense weights next to its experts, on top of
+  the sorted free memory (`experiments/2026-12-27-layer-memory-layout`): 0 to
+  +0.4% decode on `tp3-switched`, prefill unchanged. The experts of a layer are
+  already 95 to 97% in one half of the memory after the sort alone.
 - **Decode kernels:** 1-launch atomic last-CTA `mHC project_and_finalize_streams`
   for `M <= 16` (`experiments/2026-11-06-mhc-project-finalize`, #946: 12–34%
   slower than 2-launch PDL due to atomic/fence serialization and register

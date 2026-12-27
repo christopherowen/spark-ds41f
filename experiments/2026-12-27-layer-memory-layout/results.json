@@ -1,0 +1,43 @@
+{
+  "status": "measured, not adopted",
+  "runs": [
+    "runs/tp3-switched/1-layers/bench/bench.json",
+    "runs/tp3-switched/2-halves/bench/bench.json",
+    "runs/tp3-switched/3-today/bench/bench.json",
+    "runs/tp3-switched/4-today/bench/bench.json",
+    "runs/tp3-switched/5-halves/bench/bench.json",
+    "runs/tp3-switched/6-layers/bench/bench.json"
+  ],
+  "summary": {
+    "layers_against_halves": {
+      "decode_tps_1_stream": {
+        "prose": "+0.4%",
+        "code": "+0.1%"
+      },
+      "decode_tps_8_streams": {
+        "prose": "+0.1%",
+        "code": "0.0%"
+      },
+      "prefill_tps": {
+        "32768": "0.0%",
+        "131072": "0.0%"
+      }
+    },
+    "halves_against_today": {
+      "decode_tps_1_stream": {
+        "prose": "+0.7%",
+        "code": "+0.9%"
+      },
+      "decode_tps_8_streams": {
+        "prose": "+1.1%",
+        "code": "+1.3%"
+      },
+      "prefill_tps": {
+        "32768": "-0.8%",
+        "131072": "-0.7%"
+      }
+    },
+    "request_failures": 0,
+    "quality_gate": "answers identical in every boot"
+  }
+}
