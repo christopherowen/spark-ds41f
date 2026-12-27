@@ -2150,11 +2150,12 @@ class SparkModelRunnerMixin:
         return layouts
 
     def _grammar_masks_on_shard(self) -> bool:
-        """Whether a grammar's bitmask can mask this rank's vocabulary shard. A shard
-        has to start on a bitmask word; the padded width decides that, the same on
-        every rank."""
+        """Whether a grammar's bitmask masks this rank's vocabulary shard. A shard has
+        to start on a bitmask word; the padded width decides that, the same on every
+        rank. One rank holds the whole vocabulary and has no gather to save."""
         if (
-            getattr(self, "structured_outputs_worker", None) is None
+            get_tensor_model_parallel_world_size() == 1
+            or getattr(self, "structured_outputs_worker", None) is None
             or getattr(self, "masked_token_ids", None) is not None
         ):
             return False

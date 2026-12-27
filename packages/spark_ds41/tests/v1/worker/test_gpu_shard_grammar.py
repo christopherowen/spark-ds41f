@@ -326,7 +326,7 @@ def _grammar(allowed, first, counts, masked, invalid=None):
     )
 
 
-@pytest.mark.parametrize("ranks", [1, 4])
+@pytest.mark.parametrize("ranks", [2, 4])
 @pytest.mark.parametrize("params", [GREEDY, SAMPLED, CONTROL], ids=["greedy", "seeded", "top_p"])
 @pytest.mark.parametrize("masked", [(1,), (0, 2), (0, 1, 2, 3)], ids=str)
 def test_refusals_inside_a_draft(monkeypatch, ranks, params, masked):
@@ -365,7 +365,7 @@ def test_refusals_inside_a_draft(monkeypatch, ranks, params, masked):
         assert (reference[1].input_ids[first[req] + at + 1 : first[req + 1]] == -1).all()
 
 
-@pytest.mark.parametrize("ranks", [1, 4])
+@pytest.mark.parametrize("ranks", [2, 4])
 @pytest.mark.parametrize("params", [GREEDY, SAMPLED, CONTROL], ids=["greedy", "seeded", "top_p"])
 @pytest.mark.parametrize("dead", [False, True])
 def test_sunk_drafts_and_dead_rows(monkeypatch, ranks, params, dead):
@@ -385,7 +385,7 @@ def test_sunk_drafts_and_dead_rows(monkeypatch, ranks, params, dead):
     _same(outputs, reference)
 
 
-@pytest.mark.parametrize("ranks", [1, 4])
+@pytest.mark.parametrize("ranks", [2, 4])
 @pytest.mark.parametrize("params", [GREEDY, SAMPLED, CONTROL], ids=["greedy", "seeded", "top_p"])
 def test_a_step_without_drafts(monkeypatch, ranks, params):
     counts, masked = [1, 1, 1, 1], (0, 2)
@@ -403,7 +403,7 @@ def test_a_step_without_drafts(monkeypatch, ranks, params):
     assert [t[0] for t in tokens[:3]] == constrained[:3].tolist()
 
 
-@pytest.mark.parametrize("ranks", [1, 4])
+@pytest.mark.parametrize("ranks", [2, 4])
 @pytest.mark.parametrize("params", [GREEDY, SAMPLED], ids=["greedy", "seeded"])
 @pytest.mark.parametrize("choices", [1, 2, 3])
 def test_few_tokens_allowed(monkeypatch, ranks, params, choices):
@@ -446,8 +446,15 @@ def test_tied_logits_go_to_the_first_allowed_token(monkeypatch):
     assert [t[0] for t in tokens] == [SHARD, 3 * SHARD + 5, SHARD - 1, SHARD - 1]
 
 
-def test_shards_that_split_a_bitmask_word_keep_the_gathered_vocabulary():
-    runner = _runner(0, 1, GREEDY, None, None)
+def test_steps_that_keep_the_whole_vocabulary(monkeypatch):
+    """One rank, a shard that splits a bitmask word, and an engine-wide token mask."""
+    world = [1]
+    monkeypatch.setattr(
+        runner_mixin, "get_tensor_model_parallel_world_size", lambda: world[0]
+    )
+    runner = _runner(0, 2, GREEDY, None, None)
+    assert not runner._grammar_masks_on_shard()
+    world[0] = 2
     assert runner._grammar_masks_on_shard()
     runner.model.lm_head.shard_indices.num_elements_padded = SHARD + 16
     assert not runner._grammar_masks_on_shard()
