@@ -1,6 +1,6 @@
 # Free memory handed out one DRAM half at a time
 
-**Status: in progress.** Base commit: `01a738b523c` (`exp/2026-12-25-vllm-0.36.0`). Memory timings on `sp1` and `sp2` are done. Engine boots and the 64 KiB kernel are not.
+**Status: in progress.** Base commit: `01a738b523c` (`exp/2026-12-25-vllm-0.36.0`). Memory timings are done with 4 KiB and 64 KiB pages. The engine boots are not.
 
 ## Hypothesis
 
@@ -31,7 +31,7 @@ gcc -O2 -pthread -o find_markers tools/find_markers.c
 LOCATE=1 ./page_kind_classify 64 malloc 0 0 auto
 ```
 
-Engine boots: `tools/ab_driver.sh` on the head node, two boots per arm in the order today, halves, halves, today, image `spark-ds41f:exp-vllm-0-36-0-r6`, profiles `tp2-switched-ab.json` and `tp4-switched-ab.json`.
+Engine boots: `tools/ab_driver.sh` on the head node, two boots per arm in the order today, halves, halves, today, image `spark-ds41f:exp-vllm-0-36-0-r6`, profile `tp2-switched-ab.json` on `sp1` and `sp2`, and image `spark-ds41f:exp-vllm-0-36-0-r7`, profile `tp4-ring-ab.json` on `dgx1` to `dgx4`. `tools/ab_table.py` prints every run of the boots side by side.
 
 ## Acceptance criteria
 
@@ -44,6 +44,23 @@ Engine boots: `tools/ab_driver.sh` on the head node, two boots per arm in the or
 `tools/page_kind_classify.cu` sorts 2 MiB pieces into two kinds by timing pairs of them, and `tools/find_markers.c` finds their physical addresses. On about 61,000 pieces on `sp1` and `sp2`, the kind is the side of `0x1080000000` in 99.99% of the cases.
 
 `tools/page_kind_probe.cu` looked for the kind in pinned huge pages first and found a pattern of address bits 21, 28, 33, 34 and 35 with an effect of 2%. That is something else. It does not tell the kind of GPU memory (52% agreement).
+
+### Memory timings, 64 KiB kernel
+
+`dgx1` to `dgx4`, kernel `7.0.0-1027-nvidia-64k`, `tools/memory_ab.sh` on every node, GB/s, two runs per arm (`runs/64k-used-then-today-or-halves-*.txt`). The last two columns say how much of a 512 MiB window of the allocation is one half on average.
+
+| | today | halves | | one half, today | one half, halves |
+|---|---:|---:|---:|---:|---:|
+| `dgx1` spread | 251.4 / 251.3 | 252.4 / 253.2 | +0.6% | 90, 90% | 93, 93% |
+| `dgx1` slices | 244.9 / 243.5 | 255.2 / 255.7 | +4.6% | 90, 90% | 93, 93% |
+| `dgx2` spread | 252.4 / 237.9 | 253.6 / 253.4 | +3.4% | 86, 81% | 94, 94% |
+| `dgx2` slices | 254.6 / 253.6 | 256.1 / 256.1 | +0.8% | 86, 81% | 94, 94% |
+| `dgx3` spread | 232.6 / 232.0 | 247.2 / 247.7 | +6.5% | 76, 71% | 95, 95% |
+| `dgx3` slices | 234.3 / 233.9 | 250.0 / 250.2 | +6.8% | 76, 71% | 95, 95% |
+| `dgx4` spread | 246.4 / 242.1 | 247.2 / 247.6 | +1.3% | 83, 88% | 94, 95% |
+| `dgx4` slices | 237.8 / 238.7 | 250.1 / 249.5 | +4.8% | 83, 88% | 94, 95% |
+
+The border is at the same address. No run with the sort is slower than a run without it on the same node. The gain is less even than with 4 KiB pages: this kernel merges free memory into blocks of up to 512 MiB, so the cleanup alone sometimes leaves a good order, and the scrambling has less to mix. The sort takes 1.7 to 2.0 s and leaves no huge page behind. Most free memory still comes back as 2 MiB pages (42,000 to 59,000 of them, against 1 to 67 of 512 MiB), so both sizes matter here.
 
 ### Memory timings, 4 KiB kernel
 
