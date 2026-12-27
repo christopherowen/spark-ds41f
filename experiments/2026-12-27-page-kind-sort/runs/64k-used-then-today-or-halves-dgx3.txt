@@ -1,0 +1,42 @@
+103876d38
+experiments/2026-12-27-page-kind-sort/tools/page_kind_classify.cu(88): warning #177-D: function "large" was declared but never referenced
+  static size_t large() { return free_blocks(true); }
+                ^
+
+Remark: The warnings can be suppressed with "-diag-suppress <warning-number>"
+
+######## today
+{"page_kib": 64, "order": "mixed", "border": "0x1080000000", "blocks": {"524288": 126, "2048": 26603}, "free_gib": {"lower": 53.9, "upper": 61.1}, "first": "upper", "took_s": 0.98, "gave_back_s": 0.41}
+changes of half: 1141; windows of 512 MiB are 75.7% one half on average
+  L63636363L63L636U3L6U3636UU36U363L6U363L6U36U36653985495L38539995LL4995LL37954954549534LLL594L59894444448444LL42L58988252LLLLL68
+== 64 GiB from malloc, handles of 0 MiB, after a soak of 40.0 GiB
+spread   8 warps/SM:  as allocated 232.6 [230.4 248.6]  half and half 228.6 [227.2 229.7]  one kind 243.9 [236.8 245.4] GB/s
+slices   8 warps/SM:  as allocated 234.3 [233.0 250.7]  half and half 231.6 [231.0 232.3]  one kind 246.4 [235.2 248.5] GB/s
+in order 8 warps/SM:  as allocated 248.3 [238.4 255.6]  half and half 230.5 [228.5 231.8]  one kind 232.5 [228.9 239.5] GB/s
+######## halves
+{"page_kib": 64, "order": "mixed", "border": "0x1080000000", "blocks": {"524288": 66, "2048": 42593}, "free_gib": {"lower": 54.2, "upper": 62.0}, "first": "upper", "took_s": 1.09, "gave_back_s": 0.64}
+{"lower_gib": 54.1, "upper_gib": 61.4, "blocks": {"512": 67, "2": 41996}, "seconds": 1.7}
+changes of half: 1630; windows of 512 MiB are 94.8% one half on average
+  9U9999998999U999899998999999999989989899993LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL6U8899788988889892LLLLLLLLLLLL6886887
+== 64 GiB from malloc, handles of 0 MiB, after a soak of 40.0 GiB
+spread   8 warps/SM:  as allocated 247.2 [245.8 249.3]  half and half 228.7 [227.7 229.5]  one kind 237.8 [235.2 244.8] GB/s
+slices   8 warps/SM:  as allocated 250.0 [248.4 251.2]  half and half 231.6 [231.1 232.5]  one kind 246.8 [234.3 248.5] GB/s
+in order 8 warps/SM:  as allocated 251.8 [240.8 258.4]  half and half 232.0 [230.0 233.4]  one kind 231.4 [228.1 243.3] GB/s
+######## halves
+{"page_kib": 64, "order": "mixed", "border": "0x1080000000", "blocks": {"524288": 53, "2048": 45747}, "free_gib": {"lower": 54.3, "upper": 61.6}, "first": "upper", "took_s": 1.09, "gave_back_s": 0.69}
+{"lower_gib": 54.1, "upper_gib": 61.4, "blocks": {"512": 55, "2": 45069}, "seconds": 1.8}
+changes of half: 1545; windows of 512 MiB are 94.6% one half on average
+  9U99U89999899U999U999989989999994LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL498789U99978888889893LLLLLLLLLLLL5887887
+== 64 GiB from malloc, handles of 0 MiB, after a soak of 40.0 GiB
+spread   8 warps/SM:  as allocated 247.7 [246.2 249.8]  half and half 228.9 [227.9 229.7]  one kind 238.2 [235.7 245.2] GB/s
+slices   8 warps/SM:  as allocated 250.2 [249.1 251.1]  half and half 231.6 [231.1 232.4]  one kind 236.4 [235.1 248.1] GB/s
+in order 8 warps/SM:  as allocated 256.1 [240.1 258.5]  half and half 232.9 [231.2 233.8]  one kind 247.9 [226.3 250.0] GB/s
+######## today
+{"page_kib": 64, "order": "mixed", "border": "0x1080000000", "blocks": {"524288": 59, "2048": 44376}, "free_gib": {"lower": 54.3, "upper": 61.9}, "first": "upper", "took_s": 1.04, "gave_back_s": 0.67}
+changes of half: 1467; windows of 512 MiB are 70.6% one half on average
+  5L4U535L45354535L45LL4953954U5L454954545L454999995L3545LLL45454545LL495L44L44444U984L49U944448434484444453573LL389898835342LL581
+== 64 GiB from malloc, handles of 0 MiB, after a soak of 40.0 GiB
+spread   8 warps/SM:  as allocated 232.0 [230.0 248.3]  half and half 228.7 [227.9 229.4]  one kind 238.3 [236.2 244.6] GB/s
+slices   8 warps/SM:  as allocated 233.9 [232.7 250.7]  half and half 231.5 [230.7 232.2]  one kind 236.9 [234.9 248.3] GB/s
+in order 8 warps/SM:  as allocated 248.0 [239.8 258.3]  half and half 230.2 [228.0 231.4]  one kind 239.0 [227.4 241.9] GB/s
+huge pages left: 0 0 0 
