@@ -9,7 +9,7 @@ for f in nodes-tp1 nodes-switched2; do cp -n ~/projects/spark-ds41f/config/$f.lo
 cp -n ~/projects/spark-ds41f/config/site.json config/ 2>/dev/null || true
 for arm in base fix cure trace fixtrace curetrace; do
   rm -rf ../pkg/$arm; mkdir -p ../pkg/$arm
-  git archive HEAD packages/spark_ds41/spark_ds41 | tar x -C ../pkg/$arm
+  git archive 89b80720d91 packages/spark_ds41/spark_ds41 | tar x -C ../pkg/$arm
   case $arm in cure*) patch -sp1 -d ../pkg/$arm < $X/capture_sum.patch;; esac
   case $arm in fix*) patch -sp1 -d ../pkg/$arm < $X/pr1506.patch;; esac
   case $arm in *trace) patch -sp1 -d ../pkg/$arm < $X/trace.patch;; esac
