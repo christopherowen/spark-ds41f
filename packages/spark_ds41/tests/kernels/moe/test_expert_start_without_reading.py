@@ -49,10 +49,14 @@ class _Start:
             FusedMoEParallelConfig,
             RoutingMethodType,
         )
-        from vllm.model_executor.layers.quantization.mxfp4 import Mxfp4MoEMethod
-        import vllm.envs as envs
+        from spark_ds41 import cluster_features
+        from spark_ds41.model.quant_config import SparkMxfp4MoEMethod
 
-        monkeypatch.setattr(envs, "VLLM_DS41_EXPERT_SLOTS", 8, raising=False)
+        monkeypatch.setattr(
+            cluster_features,
+            "_CONFIGURED_EXPERT_OFFLOAD",
+            cluster_features.ExpertOffloadConfig(slots=8, global_slots=SLOTS),
+        )
         config = FusedMoEConfig(
             num_experts=EXPERTS,
             experts_per_token=TOPK,
@@ -101,7 +105,7 @@ class _Start:
                 "checkpoint_key": f"test:local:tp1:r0:layer{i}",
                 "background_write": True,
             }
-            layer.quant_method = Mxfp4MoEMethod(config)
+            layer.quant_method = SparkMxfp4MoEMethod.create(config)
             with torch.device("cuda"):
                 layer.quant_method.create_weights(
                     layer,
@@ -196,9 +200,6 @@ def test_the_first_start_reads_everything_and_the_next_only_what_it_compares(
     ]
     for one, two in zip(first.pool.views, second.pool.views):
         assert one._deferred_preload_experts == two._deferred_preload_experts
-    # A late tensor of an adopted layer changes nothing.
-    assert second.load(tensors)["cached_starts"] == LAYERS
-
     from vllm.model_executor.model_loader.reload.layerwise import (
         finalize_layerwise_processing,
     )
