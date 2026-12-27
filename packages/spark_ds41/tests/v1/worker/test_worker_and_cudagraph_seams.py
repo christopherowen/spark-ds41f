@@ -2326,8 +2326,10 @@ def test_drafter_capture_takes_the_exchange_the_target_left_open(monkeypatch, ra
             return part + other
 
     group = Group()
-    monkeypatch.setattr(dflash, "get_tensor_model_parallel_world_size", lambda: ranks)
-    monkeypatch.setattr(dflash, "get_tp_group", lambda: group)
+    monkeypatch.setattr(
+        dflash, "get_tensor_model_parallel_world_size", lambda: ranks, raising=False
+    )
+    monkeypatch.setattr(dflash, "get_tp_group", lambda: group, raising=False)
     made = []
 
     def cache_mask_embed(token_id):
