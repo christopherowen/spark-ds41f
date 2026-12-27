@@ -1,0 +1,21 @@
+== drafts not cut
+FAILED tests/v1/worker/test_dead_rows.py::test_drafts_are_cut_at_a_stop_token
+FAILED tests/v1/worker/test_dead_rows.py::test_the_lower_of_the_two_cuts_holds
+FAILED tests/v1/worker/test_dead_rows.py::test_a_step_under_way_when_the_answer_ended_keeps_no_draft
+FAILED tests/v1/worker/test_dead_rows.py::test_a_cut_commits_the_tokens_the_whole_step_would_have
+4 failed, 4 passed, 14 warnings in 12.76s
+== one row too few
+FAILED tests/v1/worker/test_dead_rows.py::test_drafts_are_cut_at_a_stop_token
+FAILED tests/v1/worker/test_dead_rows.py::test_the_lower_of_the_two_cuts_holds
+FAILED tests/v1/worker/test_dead_rows.py::test_a_cut_commits_the_tokens_the_whole_step_would_have
+3 failed, 5 passed, 14 warnings in 6.65s
+== the step after the end kept
+FAILED tests/v1/worker/test_dead_rows.py::test_a_step_under_way_when_the_answer_ended_keeps_no_draft
+1 failed, 7 passed, 14 warnings in 6.74s
+== min_tokens ignored
+FAILED tests/v1/spec_decode/test_adaptive_verification.py::test_only_what_ends_the_answer_for_the_scheduler_is_a_stop_token[options2-False-ids2]
+FAILED tests/v1/spec_decode/test_adaptive_verification.py::test_only_what_ends_the_answer_for_the_scheduler_is_a_stop_token[options6-True-ids6]
+2 failed, 85 passed, 1 skipped, 93 warnings in 8.98s
+== the row before the last token not run
+FAILED tests/v1/core/test_saved_ends.py::test_the_next_turn_needs_nothing_of_the_last_tokens_row
+1 failed, 25 passed in 3.63s

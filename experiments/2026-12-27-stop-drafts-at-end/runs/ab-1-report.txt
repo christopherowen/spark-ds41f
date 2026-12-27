@@ -1,0 +1,61 @@
+prompts: 43 | with one and the same answer in every run: 43
+
+short: 24 runs an arm; arm 0 ends after 0.923 s, reads 6.21 GB
+  arm 1: first answer ended, s -0.155 ± 0.050 (median -0.140, lower in 24/24)
+  arm 1: read from the SSD, GB -2.534 ± 0.865 (median -2.028, lower in 23/24)
+  arm 2: first answer ended, s -0.230 ± 0.054 (median -0.176, lower in 24/24)
+  arm 2: read from the SSD, GB -3.366 ± 0.922 (median -2.715, lower in 23/24)
+
+medium: 20 runs an arm; arm 0 ends after 7.487 s, reads 71.20 GB
+  arm 1: first answer ended, s -0.077 ± 0.626 (median -0.103, lower in 12/20)
+  arm 1: read from the SSD, GB -1.190 ± 9.752 (median -1.504, lower in 11/20)
+  arm 2: first answer ended, s -0.133 ± 0.707 (median -0.289, lower in 12/20)
+  arm 2: read from the SSD, GB -2.476 ± 11.323 (median -4.869, lower in 11/20)
+
+tools: 12 runs an arm; arm 0 ends after 7.749 s, reads 89.95 GB
+  arm 1: first answer ended, s -0.144 ± 0.114 (median -0.134, lower in 8/12)
+  arm 1: read from the SSD, GB -2.174 ± 1.642 (median -2.006, lower in 8/12)
+  arm 2: first answer ended, s -0.273 ± 0.085 (median -0.310, lower in 12/12)
+  arm 2: read from the SSD, GB -4.115 ± 1.196 (median -4.407, lower in 12/12)
+
+think: 6 runs an arm; arm 0 ends after 6.245 s, reads 69.20 GB
+  arm 1: first answer ended, s -0.196 ± 1.044 (median -0.541, lower in 4/6)
+  arm 1: read from the SSD, GB -3.012 ± 14.415 (median -8.350, lower in 4/6)
+  arm 2: first answer ended, s -0.286 ± 0.911 (median -0.376, lower in 4/6)
+  arm 2: read from the SSD, GB -4.782 ± 12.888 (median -7.861, lower in 4/6)
+
+turns: 12 runs an arm; arm 0 ends after 2.844 s, reads 60.43 GB
+  arm 1: first answer ended, s -0.123 ± 0.075 (median -0.112, lower in 9/12)
+  arm 1: next turn's first, s  -0.014 ± 0.046 (median -0.028, lower in 7/12)
+  arm 1: next turn ended, s    -0.186 ± 0.112 (median -0.089, lower in 12/12)
+  arm 1: cached tokens differ in 4 of 12
+  arm 1: read from the SSD, GB -4.572 ± 2.828 (median -4.071, lower in 9/12)
+  arm 2: first answer ended, s -0.282 ± 0.122 (median -0.210, lower in 11/12)
+  arm 2: next turn's first, s  +0.019 ± 0.059 (median +0.002, lower in 6/12)
+  arm 2: next turn ended, s    -0.268 ± 0.098 (median -0.230, lower in 11/12)
+  arm 2: cached tokens differ in 4 of 12
+  arm 2: read from the SSD, GB -8.582 ± 3.884 (median -7.304, lower in 11/12)
+
+c4-short: 2 runs an arm; arm 0 ends after 3.499 s, reads 50.37 GB
+  arm 1: all four ended, s    -0.179 ± 3.209 (median -0.179, lower in 1/2)
+  arm 1: read from the SSD, GB -2.262 ± 41.437 (median -2.262, lower in 1/2)
+  arm 2: all four ended, s    -1.019 ± 1.595 (median -1.019, lower in 2/2)
+  arm 2: read from the SSD, GB -13.152 ± 20.375 (median -13.152, lower in 2/2)
+
+c4-medium: 2 runs an arm; arm 0 ends after 11.932 s, reads 239.43 GB
+  arm 1: all four ended, s    -0.252 ± 2.583 (median -0.252, lower in 1/2)
+  arm 1: read from the SSD, GB -8.991 ± 27.943 (median -8.991, lower in 1/2)
+  arm 2: all four ended, s    -0.618 ± 1.626 (median -0.618, lower in 1/2)
+  arm 2: read from the SSD, GB -4.635 ± 28.217 (median -4.635, lower in 1/2)
+
+long: 4 runs an arm; arm 0 ends after 55.445 s, reads 489.26 GB
+  arm 1: first answer ended, s -1.731 ± 3.467 (median -1.918, lower in 3/4)
+  arm 1: read from the SSD, GB -18.858 ± 54.430 (median -26.104, lower in 3/4)
+  arm 2: first answer ended, s -2.440 ± 3.717 (median -2.601, lower in 3/4)
+  arm 2: read from the SSD, GB -29.036 ± 58.550 (median -33.520, lower in 3/4)
+
+one stream: 78 runs an arm; arm 0 ends after 7.157 s, reads 73.72 GB
+  arm 1: first answer ended, s -0.212 ± 0.247 (median -0.145, lower in 60/78)
+  arm 1: read from the SSD, GB -3.321 ± 3.740 (median -2.422, lower in 58/78)
+  arm 2: first answer ended, s -0.337 ± 0.276 (median -0.222, lower in 66/78)
+  arm 2: read from the SSD, GB -5.481 ± 4.234 (median -4.146, lower in 64/78)

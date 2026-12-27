@@ -91,3 +91,111 @@ Boots 2 and 3 show arm 2 (no live row in the step after the end) slowing the nex
 
 (Commit `4c2182c9be7`. Arm 3 was in fact added while boot 2 ran, from that boot's first half; boot 3
 was its first.)
+
+By that rule arm 3 is kept:
+
+- arm 2 is out: next first token +0.095 ± 0.063 s over the three boots;
+- arm 3 ends single answers 0.047 ± 0.033 s before arm 1 (boots 3 and 4, 31 prompts; 0.049 ± 0.038
+  without each boot's first pass), and the next turn's first token is unchanged (-0.001 ± 0.025).
+
+The margin of arm 3 over arm 1 is thin. The two boots do not agree on it with all passes counted
+(+0.082 and -0.177 s), as arm 3 was the first pass of boot 3 and arm 1 of boot 4, and a boot's first
+pass is slow. Without first passes both boots favour arm 3 (-0.023 and -0.076 s). Over two turns arm 1
+measured lower, inside the noise (arm 3 +0.10 ± 0.25 s). On `tp2` arm 3 reads less than arm 1
+(-0.19 ± 0.06 GB an answer) and takes the same time.
+
+Why the end token's row is worth running although its output is dropped: the next turn's prompt holds
+that token, and its row in the step after the end is what brings its experts into memory.
+
+## Results on one Spark (`tp1`, sp4)
+
+Boots 2 to 4, against arm 0, seconds (`runs/list-tp1.txt`). Arm 3 ran in boots 3 and 4.
+
+| | arm 0 | arm 1 | arm 2 | **arm 3, kept** |
+| --- | ---: | ---: | ---: | ---: |
+| single answers (31 prompts), ended | 5.57 | -0.116 ± 0.057 | -0.282 ± 0.075 | **-0.107 ± 0.074** |
+| the same without each boot's first pass | 5.54 | -0.120 ± 0.054 | -0.252 ± 0.072 | **-0.160 ± 0.073** |
+| short (12) | 1.65 | -0.149 ± 0.093 | -0.304 ± 0.090 | -0.159 ± 0.093 |
+| medium (10) | 8.35 | -0.157 ± 0.084 | -0.297 ± 0.156 | -0.061 ± 0.172 |
+| tool calls (6) | 8.35 | -0.107 ± 0.092 | -0.364 ± 0.174 | -0.192 ± 0.073 |
+| thinking (3) | 6.42 | +0.133 ± 0.588 | +0.016 ± 0.708 | +0.115 ± 0.806 |
+| read per single answer, GB | 60.1 | -1.56 ± 0.82 | -3.87 ± 1.00 | -1.72 ± 1.12 |
+| two turns (12): next turn's first token | 0.830 | -0.014 ± 0.018 | **+0.095 ± 0.063** | -0.001 ± 0.025 |
+| two turns: both answers | 7.13 | -0.318 ± 0.257 | -0.099 ± 0.265 | -0.223 ± 0.307 |
+| four at once (2 groups), all ended | 13.6 | -0.59 | -1.04 | -0.23 |
+
+So an answer ends 0.11 to 0.16 s sooner, 2 to 3% over all and about 10% for the short ones. Not
+shown by these runs: a gain for thinking answers (3 prompts), for arm 3 on medium answers, on two
+turns taken together, or with four at once (2 groups, too few for an interval worth giving).
+
+Boot 1, paired, arms 1 and 2 only (`runs/ab-1-report.txt`): arm 1 -0.212 ± 0.247 s, arm 2
+-0.337 ± 0.276 s over 78 runs; its intervals are over runs, not prompts.
+
+The trace again on the final code (`runs/trace-2-*`, `trace_pair.py`), 50 answers with one stream:
+
+| | before | final code | |
+| --- | ---: | ---: | ---: |
+| last step: live rows | 5.0 | 3.0 | 0 from the end token on, in all 50 |
+| last step: ms | 259 | 138 | -121 ± 24, lower in 48 of 50 |
+| last step: MiB | 2,857 | 1,140 | -1,717 ± 321 |
+| step after the end: live rows | 2.2 | 1.0 | 1 in all 50 |
+| step after the end: ms | 160 | 152 | -9 ± 23 |
+| step after the end: MiB | 1,568 | 1,481 | -86 ± 341 |
+
+The saving is in the last step. The step after the end still costs about 150 ms: nearly all of it was
+the end token's own row, which is kept for the next turn. **That part of the waste is still there.**
+It could be had for answers that nobody follows up, but the engine cannot tell which those are.
+
+## Results on two Sparks (`tp2-switched`, sp3 and sp4)
+
+Two boots; each starts with a pass that is not counted (`runs/list-tp2.txt`). Reads are of sp3 alone.
+
+| | arm 0 | arm 1 | **arm 3, kept** |
+| --- | ---: | ---: | ---: |
+| single answers (31), ended | 1.620 | -0.022 ± 0.012 | **-0.026 ± 0.009** |
+| read per single answer, GB | 8.43 | -0.24 ± 0.11 | -0.43 ± 0.13 |
+| two turns (12): next turn's first token | 0.219 | +0.005 ± 0.005 | -0.001 ± 0.006 |
+| two turns: both answers | 2.355 | -0.048 ± 0.014 | -0.053 ± 0.009 |
+| four at once (2), all ended | 3.43 | -0.06 | -0.12 |
+
+Two thirds of the experts are in memory there (10,240 slots for 15,360 experts; `tp1` holds about a
+third), so a row costs far less: 1.6% per answer, about 6% for the short ones.
+
+Three and four Sparks were **not measured**. Their shapes keep every expert in memory, so there is
+nothing to read and only the routed work of a few rows to save. The code path is the same for them:
+steps that had no draft cutoff now also launch the dead-row form of the input kernel. Measure `tp4`
+before this goes into a build for it.
+
+## What must not change
+
+- **Answers.** Every prompt gave one and the same answer in every arm, pass and boot: 49 on `tp1`
+  (22 passes by list and the paired boot) and 45 on `tp2` (14 passes), alone and four at once. All 61
+  answers of the traced run are the same with the final code as before the change.
+- **`ignore_eos`, `min_tokens`, one, three and twelve stop ids, stop strings, sampled answers with a
+  seed, and four of these side by side** (`traps.py`): 11 cases, token for token the same as arm 0, on
+  `tp1` with the final code (`traps_same.py`) and on `tp2` with arm 3.
+- **Follow-up turns.** The next turn does start from other rows than before. An accepted end token
+  used to have its row run, so the saved end could include it. Now it never does, and as saved ends
+  lie on even places, a turn after an answer that ends on an even place finds 2 tokens less in the
+  cache (10 of 18 ends in `traps.py`; two just before a block's edge find 2 more). The time does not
+  show it (tables above).
+- **Can the next turn's answer change? Yes, now and then, but not by the cut.** After those 18 ends the
+  next answer differed from arm 0's in 2 on `tp1` and 3 on `tp2`. In every one the cached count
+  differed too. `cache_place.py` asks the same next turn after a first answer that was stopped by
+  `max_tokens` just before its end token, so that no end token was ever involved: whenever two runs
+  found the same number of cached tokens they gave the same answer, whatever the arm (`tp2`, arms 0, 1
+  and 3, `runs/cache-place-tp2.txt`; `tp1`, final code, `runs/cache-place-tp1.txt`). The question is a
+  near tie, and the answer depended on where the cache ends before this change as well: arm 0's
+  differs from the answer without a cache at some of the ends.
+
+## Tests
+
+In the r6 image with the final code mounted (4 KiB kernel):
+
+- new: `test_dead_rows.py` (the cut, the lower of two cuts, the step after the end, the tokens
+  committed), `test_saved_ends.py` (the next turn needs nothing of the last token's row),
+  `test_adaptive_verification.py` (what counts as a stop token against the scheduler's `check_stop`,
+  a slot's reuse, steps without a cutoff). 34 pass in the first two files.
+- `runs/mutants.txt`: five deliberate breakages of the change, each caught by the new tests.
+- the drafting, rejection, kernel-preparation and step-input files: 1,747 pass, 2 skipped.
+TBD-TESTS
