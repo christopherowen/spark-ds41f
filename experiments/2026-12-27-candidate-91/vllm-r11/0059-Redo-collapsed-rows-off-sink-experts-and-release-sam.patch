@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 00:45:00 +0100
+Subject: [PATCH] Redo collapsed rows off sink experts and release sampled
+ tokens immediately
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus series
+0001..0058.
+Rationale: When the BOS-collapse detector flags a row, the sampled token itself
+is valid while its row's next-token prediction collapsed; re-running that one
+row on the next step with the 16 BOS sink experts masked lets every sampled
+token stream to the client immediately in the step that samples it instead of
+holding every token back by one step and swapping collapsed tokens for their
+runner-up. Track request.sink_released in the scheduler so an immediately
+streamed provisional token is not emitted twice when committed (and commits
+cleanly across preemption), and mark redo rows in GPUModelRunner before the
+forward pass.
+Quality impact: Identical greedy output wherever no row is flagged; eliminates
+runner-up token corruption on collapsed rows (exact-JSON copies and short
+chats) while delivering the first token one step sooner on cached prompts.
+Tests: packages/spark_ds41/tests/v1/core/test_sink_draft_zero.py,
+packages/spark_ds41/tests/v1/worker/test_gpu_sink.py,
+packages/spark_ds41/tests/kernels/moe/test_deepseek_v41_tilelang_router.py,
+and experiments/2026-12-27-bos-expert-block/{speed.py,replies.py,right.py}.
+Upstream status: Local DeepSeek-V4.1-Flash-1214 numerical stability seam for
+spark_ds41 sink redo.
+---
+--- a/vllm/v1/core/sched/scheduler.py
++++ b/vllm/v1/core/sched/scheduler.py
+@@ -2620,6 +2620,7 @@
+             request.spec_token_ids = []
+         self._spark_forget_request(request.request_id)
+         request.sink_draft_zero = False
++        self._commit_released_sink_token(request, drop_stale_output)
+         request.copy_draft_alloc = 0
+         # Async scheduling: mark all in-flight output as stale. Its tokens are
+         # still delivered on return (dropping them would perturb spec-decode
+@@ -3407,6 +3408,8 @@
+ 
+             held_token: int | None = None
+             sink_logprobs = None
++            # Sink rejection: 1 if the client already has this step's first token.
++            num_released = 0
+             if self.sink_rejection and generated_token_ids:
+                 if (
+                     request.sampling_params is not None
+@@ -3427,9 +3430,13 @@
+                         generated_token_ids,
+                         request.sink_provisional,
+                     )
++                num_released = int(request.sink_released and draft_zero)
++                request.sink_released = False
+                 request.sink_provisional = None
+                 request.sink_provisional_logprobs = None
+-                new_token_ids = generated_token_ids[:-1]
++                # A preempted request's released token is committed already.
++                first = int(num_released and output_is_stale)
++                new_token_ids = generated_token_ids[first:-1]
+                 held_token = generated_token_ids[-1]
+ 
+             status_before_stop = request.status
+@@ -3453,6 +3460,7 @@
+                             if sink_logprobs is not None
+                             else None,
+                         )
++                        request.sink_released = True
+                 if (
+                     request.status == RequestStatus.RUNNING
+                     and not output_is_stale
+@@ -3491,6 +3499,15 @@
+                 request.status = RequestStatus.FINISHED_STOPPED
+                 stopped = True
+ 
++            # What the client gets: a held token goes out when it is sampled (a row
++            # that is done again keeps its token), and not again once committed.
++            out_token_ids = new_token_ids
++            if self.sink_rejection and generated_token_ids:
++                if request.sink_released:
++                    out_token_ids = generated_token_ids[num_released:]
++                elif not output_is_stale:
++                    out_token_ids = new_token_ids[num_released:]
++
+             if new_token_ids and not self.structured_output_manager.accept_tokens(
+                 request, new_token_ids
+             ):
+@@ -3507,7 +3524,7 @@
+             routed_experts = None
+             aux_objects = None
+             should_emit_output = bool(
+-                new_token_ids or pooler_output is not None or stopped
++                out_token_ids or pooler_output is not None or stopped
+             )
+             if self.aux_output_connector is not None and should_emit_output:
+                 routed_experts = self.aux_output_connector.take_output(
+@@ -3538,8 +3555,10 @@
+             ):
+                 if sink_logprobs is None:
+                     num_logprob_positions = len(new_token_ids)
+-                elif new_token_ids:
+-                    new_logprobs = sink_logprobs.slice_request(0, len(new_token_ids))
++                elif out_token_ids:
++                    new_logprobs = sink_logprobs.slice_request(
++                        num_released, len(out_token_ids)
++                    )
+ 
+             finish_reason = None
+             if stopped:
+@@ -3600,7 +3619,7 @@
+                 client_outputs.append(
+                     EngineCoreOutput(
+                         request_id=req_id,
+-                        new_token_ids=new_token_ids,
++                        new_token_ids=out_token_ids,
+                         finish_reason=finish_reason,
+                         new_sampling_mask=new_sampling_mask,
+                         new_prompt_logprobs_tensors=prompt_logprobs_tensors,
+--- a/vllm/v1/request.py	2026-12-27 21:58:20
++++ b/vllm/v1/request.py	2026-12-27 21:58:20
+@@ -245,6 +245,8 @@
+         self.sink_prompt_logprobs: Any = None
+         self.sink_prompt_token_id_logprobs: Any = None
+         self.sink_draft_zero: bool = False
++        # The client already has the provisional token.
++        self.sink_released: bool = False
+         # Copy drafts: drafts requested by the worker copy state for next steps.
+         self.copy_draft_alloc = 0
+ 
+--- a/vllm/v1/worker/gpu/model_runner.py
++++ b/vllm/v1/worker/gpu/model_runner.py
+@@ -2131,6 +2131,8 @@
+             dead_rows=dead_rows,
+             out=self.input_buffers.logits_indices,
+         )
++        if self.sink is not None:
++            self._mark_sink_redo(query_start_loc, idx_mapping, num_reqs)
+ 
+         fast_prefill = None
+         if self.fast_prefill is not None:

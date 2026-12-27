@@ -428,7 +428,7 @@ def test_bf16_partials_edges_are_programmatic():
     def router_chain():
         entry(x, streams, post_in, comb_in, pre_in)
         k_part(entry.y, w_router, p_router)
-        k_route(p_router, bias, bias, dummy, dummy, rids, rw, 2.5)
+        k_route(p_router, bias, bias, dummy, bias, dummy, rids, rw, 2.5)
         k_red(p_router, reduced)
 
     edges = _edges(_graph(router_chain, keep=True))

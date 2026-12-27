@@ -1,14 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""The attention-sink detector and draft-zero rejection on the V2 model runner
-(the policy: spark_ds41.sampling.sink).
+"""The attention-sink detector and its policy on the V2 model runner (the policy:
+spark_ds41.sampling.sink).
 
 Each step the detector flags the sampled rows whose watched residual column is
-sunk. A flagged row 0 rejects draft zero and takes the next
-alternate of the draw that produced it: the same scores (the logits, plus the
-same Gumbel noise for random rows) in descending order after the sampled token,
-i.e. sampling without replacement. A flagged drafter row cuts the verification:
-its draft is masked in the row before, and restored after the verification.
+sunk. A flagged row 0 keeps draft zero and sends its row through again in the next
+step (``tries``), where the runner marks it for the routers. A flagged row of an
+accepted drafter token ends the step at that token, whose row the next step does
+again. Neither changes a token or a draw.
 Everything stays on the device; each rank counts the rows it flagged and logs
 the counts without a synchronization. That count covers every step the rank
 executes, including steps whose output the scheduler then discards (the step in
@@ -145,7 +144,7 @@ class SinkSampler:
         self.warming = False
         # Each logits row's largest |column| of the last flags() call.
         self.row_values: torch.Tensor | None = None
-        # Secondary-gate BOS cosine similarity for rows above low_threshold.
+        # The similarity with the BOS of rows above the threshold (0 below it).
         self.row_cos: torch.Tensor | None = None
         self._ring_size = 8
         self._flags_ring_idx = 0
@@ -193,9 +192,9 @@ class SinkSampler:
         bos_hidden: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """One int8 flag per logits row: some residual stream has
-        ``|residual[token, column]| > threshold``, or (when the secondary BOS
-        cosine gate is configured) ``low_threshold < |residual| <= threshold``
-        and ``cos(sample_hidden_states[row], bos_hidden) >= bos_cos_threshold``.
+        ``|residual[token, column]| > threshold`` and (with ``bos_cos_threshold``)
+        ``cos(sample_hidden_states[row], bos_hidden) >= bos_cos_threshold``. Until
+        the model has its BOS hidden state (its warmup) nothing is flagged.
         Rows past a request's live drafts (``dead_cut``) are never flagged."""
         from spark_ds41.sampling import tilelang_sampling
 
@@ -219,14 +218,16 @@ class SinkSampler:
             self.config.threshold,
             out=out_pair,
         )
-        if (
-            self.config.has_secondary_gate
-            and sample_hidden_states is not None
-            and bos_hidden is not None
-        ):
-            assert self.config.low_threshold is not None
-            assert self.config.bos_cos_threshold is not None
-            self.row_cos = tilelang_sampling.sink_secondary_flags(
+        self.row_cos = None
+        if not self.config.compares_with_bos:
+            return flags
+        assert self.config.bos_cos_threshold is not None
+        if bos_hidden is None:
+            flags.zero_()
+        else:
+            if sample_hidden_states is None:
+                raise ValueError("the sink detector needs the rows' hidden states")
+            self.row_cos = tilelang_sampling.sink_similarity_flags(
                 sample_hidden_states,
                 bos_hidden,
                 self.row_values,
@@ -234,12 +235,10 @@ class SinkSampler:
                 num_reqs,
                 dead_cut,
                 flags,
-                self.config.low_threshold,
+                self.config.threshold,
                 self.config.bos_cos_threshold,
                 out_cos=out_cos,
             )
-        else:
-            self.row_cos = None
         return flags
 
     def flags_and_cut_cols(

@@ -10,15 +10,19 @@ decoding policy. The detector reads that column of the pre-norm residual at
 every sampled row (spark_ds41.sampling.gpu_sink), for every model in
 ``SINK_CONFIGS``.
 
-The last token a step samples is not committed when it is
-sampled: it is the request's provisional token, and the scheduler schedules it
-as draft zero of the request's next step, ahead of the drafter's tokens. It then
-goes through the speculative-decoding machinery like any draft: its KV slot is
-rolled back if it is rejected, the prefix cache and the grammar only see it once
-it is committed, and the frontend only receives it then. The verifier accepts
-draft zero unless its own row (the row whose input it is) is sunk; a sunk draft
-zero is rejected and replaced by the next alternate of the draw that produced
-it. A sunk drafter token (row j >= 1) cuts the verification at that draft.
+A sunk row's token is right; what the row samples is not. So the token stays and
+its row goes through again, once, with the routers of the target layers kept off
+the experts that write the BOS sink channel (``sink_experts``). Every other
+row runs DeepSeek's arithmetic unchanged, so the output differs from DeepSeek's
+only where a row of its own was sunk.
+
+The last token a step samples is the request's provisional token: the frontend
+receives it at once, and the scheduler schedules it as draft zero of the
+request's next step, ahead of the drafter's tokens. It then goes through the
+speculative-decoding machinery like any draft: its KV slot is rolled back if its
+row goes through again, and the prefix cache and the grammar only see it once it
+is committed. A sunk drafter token (row j >= 1) that was accepted ends the step
+there and becomes the provisional token, whose row the next step does again.
 """
 
 from __future__ import annotations
@@ -47,9 +51,9 @@ class SinkOutcome(IntEnum):
     NONE = 0
     # Row 0 was sunk and nothing was replaced: the row's input is a prompt token.
     FLAGGED = 1
-    # Draft zero was sunk and replaced by its next alternate.
+    # Draft zero was sunk: its row goes through again, off the sink experts.
     REJECTED = 2
-    # Draft zero was sunk past its alternates and committed as it is.
+    # Draft zero was sunk again after that: what its row sampled stands.
     FALLTHROUGH = 3
     # An evaluated row produced non-finite (NaN/Inf) hidden states or runaway
     # residual overflow (>= RUNAWAY_RESIDUAL_THRESHOLD): terminate only this
@@ -76,18 +80,17 @@ class SinkRow(IntEnum):
 @dataclass(frozen=True)
 class SinkConfig:
     """The residual column that runs away when a sampled token turns into an
-    attention sink, and the values above which a sampled row counts as sunk."""
+    attention sink, and when a sampled row counts as sunk."""
 
     # Column of the pre-norm residual watched at every sampled row.
     column: int
-    # |residual[column]| above which the row is sunk unconditionally.
+    # |residual[column]| above which a row may be sunk. Without bos_cos_threshold it is.
     threshold: float
     # Alternates kept per provisional token: the rejections a position may take.
     max_retries: int = 3
-    # Secondary band: a row with low_threshold < |residual[column]| <= threshold is
-    # also flagged if its post-norm hidden state has cosine similarity >=
-    # bos_cos_threshold with the model's position-0 BOS post-norm hidden state.
-    low_threshold: float | None = None
+    # Such a row is sunk if its post-norm hidden state has at least this cosine
+    # similarity with the model's own of the BOS at position 0: it then predicts what
+    # the BOS predicts, whatever the column's size.
     bos_cos_threshold: float | None = None
 
     @classmethod
@@ -104,16 +107,45 @@ class SinkConfig:
         return SINK_CONFIGS.get(vllm_config.model_config.architecture)
 
     @property
-    def has_secondary_gate(self) -> bool:
-        """Whether the secondary (low_threshold, bos_cos_threshold) gate is active."""
-        return (
-            self.low_threshold is not None and self.bos_cos_threshold is not None
-        )
+    def compares_with_bos(self) -> bool:
+        """Whether the similarity with the BOS decides."""
+        return self.bos_cos_threshold is not None
 
     @property
     def num_alternates(self) -> int:
         """Alternates kept per provisional token."""
         return self.max_retries
+
+
+# DeepSeek-V4.1-Flash-1214's sink experts by target layer: those its BOS uses in
+# layers 15 to 31 that write column 2455 at least twice as strongly as the layer's
+# median expert, and 18:147, without which short greetings stayed broken
+# (experiments/2026-12-27-bos-expert-block).
+SINK_EXPERTS_1214: dict[int, tuple[int, ...]] = {
+    15: (70, 355),
+    16: (3,),
+    18: (147,),
+    20: (180,),
+    21: (320,),
+    22: (121,),
+    23: (268,),
+    24: (339,),
+    25: (244,),
+    26: (170,),
+    27: (223,),
+    28: (7,),
+    29: (18, 243),
+    31: (370,),
+}
+
+
+def sink_experts(vllm_config: VllmConfig, layer: int) -> tuple[int, ...] | None:
+    """The experts a sunk row of this target layer is kept off when it goes through
+    again. Expert numbers belong to one checkpoint, so any other has none."""
+    model = str(getattr(vllm_config.model_config, "model", ""))
+    if SinkConfig.for_model(vllm_config) is None or "V4.1-Flash-1214" not in model:
+        return None
+    return SINK_EXPERTS_1214.get(layer)
 
 
 # Calibrated sink channels by architecture.
@@ -125,8 +157,10 @@ SINK_CONFIGS: dict[str, SinkConfig] = {
     # (experiments/2026-10-19-sink-rejection-v2 in spark-ds41f).
     "DeepseekV41ForCausalLM": SinkConfig(
         column=2455,
-        threshold=70_000.0,
-        low_threshold=40_000.0,
+        # Sunk rows have shown 17,920 to 98,816 here, and 0.87 to 0.99 in similarity;
+        # ordinary ones up to 64,256, and at most 0.17
+        # (experiments/2026-12-27-bos-expert-block).
+        threshold=5_000.0,
         bos_cos_threshold=0.7,
     ),
 }
@@ -140,9 +174,9 @@ class SinkEvent:
     outcome: SinkOutcome
     # The kind of row 0: DRAFT_ZERO for a decoding request, PROMPT otherwise.
     row0: SinkRow
-    # Flagged drafter rows among the rows whose inputs were committed or cut.
+    # 1 if an accepted drafter token's own row was sunk.
     num_drafter_flags: int
-    # Rejection on: the drafter row at which the verification was cut, or -1.
+    # The row of that token, which ends the step and goes through again, or -1.
     cut_row: int
     # Draft zero rejected: the logprob and rank of its replacement in the
     # distribution that produced the replaced token (None without logprobs).

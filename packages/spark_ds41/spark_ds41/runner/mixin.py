@@ -2374,8 +2374,6 @@ class SparkModelRunnerMixin:
         sample_hidden_states: torch.Tensor,
         input_batch: InputBatch,
         sink_flags: torch.Tensor | None = None,
-        *,
-        cut_cols: torch.Tensor | None = None,
         local_logits: torch.Tensor | None = None,
     ) -> SamplerOutput:
         """The rejection sampler's output for an all-greedy step, without the
@@ -2420,22 +2418,12 @@ class SparkModelRunnerMixin:
             )
             if rejection:
                 assert self.sink is not None and sink_flags is not None
-                if cut_cols is None:
-                    cut_cols = self.sink.cut_cols(
-                        sink_flags,
-                        drafts,
-                        input_batch.cu_num_logits,
-                        input_batch.num_reqs,
-                        shard.org_vocab_start_index,
-                        shard.num_org_elements,
-                    )
             row_topk = vocab_parallel_topk_from_head(
                 head,
                 sample_hidden_states,
                 shard.num_org_elements,
                 shard.org_vocab_start_index,
                 tp_size,
-                cut_cols=cut_cols if rejection else None,
                 top_k=lite_top_k,
             )
         elif (
@@ -2456,22 +2444,12 @@ class SparkModelRunnerMixin:
                     "Using certified W_q screened greedy verification under sink rejection (top_k=%d)",
                     self.sink.num_candidates,
                 )
-                if cut_cols is None:
-                    cut_cols = self.sink.cut_cols(
-                        sink_flags,
-                        drafts,
-                        input_batch.cu_num_logits,
-                        input_batch.num_reqs,
-                        shard.org_vocab_start_index,
-                        shard.num_org_elements,
-                    )
                 row_topk = vocab_parallel_topk_from_head(
                     head,
                     sample_hidden_states,
                     shard.num_org_elements,
                     shard.org_vocab_start_index,
                     tp_size,
-                    cut_cols=cut_cols,
                     top_k=self.sink.num_candidates,
                 )
             else:
@@ -2498,16 +2476,6 @@ class SparkModelRunnerMixin:
                 )
             if rejection:
                 assert self.sink is not None and sink_flags is not None
-                # The rank that holds a sunk draft's column masks it.
-                self.sink.cut(
-                    local_logits,
-                    sink_flags,
-                    drafts,
-                    input_batch.cu_num_logits,
-                    input_batch.num_reqs,
-                    shard.org_vocab_start_index,
-                    shard.num_org_elements,
-                )
             pairs = vocab_parallel_pairs(
                 local_logits,
                 shard.num_org_elements,
@@ -2806,17 +2774,6 @@ class SparkModelRunnerMixin:
         )
         row_topk: torch.Tensor | None = None
         if use_cert:
-            cut_cols = None
-            if rejection:
-                assert self.sink is not None and sink_flags is not None
-                cut_cols = self.sink.cut_cols(
-                    sink_flags,
-                    drafts,
-                    input_batch.cu_num_logits,
-                    input_batch.num_reqs,
-                    shard.org_vocab_start_index,
-                    shard.num_org_elements,
-                )
             out = vocab_parallel_coupled_pairs_from_head(
                 head,
                 sample_hidden_states,
@@ -2827,7 +2784,6 @@ class SparkModelRunnerMixin:
                 self.sampler.sampling_states.temperature.gpu,
                 self.sampler.sampling_states.seeds.gpu,
                 pos,
-                cut_cols=cut_cols,
                 top_k=top_k,
             )
             if top_k > 1:
@@ -2848,15 +2804,6 @@ class SparkModelRunnerMixin:
                 )
             if rejection:
                 assert self.sink is not None and sink_flags is not None
-                self.sink.cut(
-                    local_logits,
-                    sink_flags,
-                    drafts,
-                    input_batch.cu_num_logits,
-                    input_batch.num_reqs,
-                    shard.org_vocab_start_index,
-                    shard.num_org_elements,
-                )
             out = vocab_parallel_coupled_pairs(
                 local_logits,
                 shard.num_org_elements,
@@ -3131,15 +3078,6 @@ class SparkModelRunnerMixin:
         )
         if rejection:
             assert self.sink is not None and sink_flags is not None
-            self.sink.cut(
-                local_logits,
-                sink_flags,
-                draft_sampled,
-                input_batch.cu_num_logits,
-                input_batch.num_reqs,
-                shard.org_vocab_start_index,
-                shard.num_org_elements,
-            )
         kernel_steps = None
         drafts_per_req = input_batch.num_draft_tokens_per_req
         step_draft_steps = min(
@@ -3659,6 +3597,23 @@ class SparkModelRunnerMixin:
         first_zero = int(np.argmin(decoding)) if not decoding.all() else num_reqs
         self._sink_decoding_ones_prefix = first_zero
 
+    def _mark_sink_redo(
+        self, query_start_loc: torch.Tensor, idx_mapping: torch.Tensor, num_reqs: int
+    ) -> None:
+        """Marks this step's rows that go through again: the first row of each
+        decoding request whose provisional token was sunk (the policy kernel
+        counts it in ``tries``). The routers keep them off the sink experts."""
+        assert self.sink is not None
+        from spark_ds41.sampling import tilelang_sampling
+
+        tilelang_sampling.sink_redo_rows(
+            query_start_loc,
+            idx_mapping[:num_reqs],
+            self.sink.tries,
+            self._sink_decoding,
+            self.model.get_sink_redo_rows(),
+        )
+
     def _sink_flags(
         self,
         input_batch: InputBatch,
@@ -3669,7 +3624,7 @@ class SparkModelRunnerMixin:
         get_bos = getattr(self.model, "get_sink_bos_hidden", None)
         bos_hidden = (
             get_bos()
-            if self.sink.config.has_secondary_gate and callable(get_bos)
+            if self.sink.config.compares_with_bos and callable(get_bos)
             else None
         )
         flags = self.sink.flags(
@@ -3682,23 +3637,6 @@ class SparkModelRunnerMixin:
             bos_hidden=bos_hidden,
         )
         return flags
-
-    def _sink_flags_and_cut_cols(
-        self, input_batch: InputBatch, vocab_start: int, vocab_cols: int
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        assert self.sink is not None
-        columns = self.model.get_sink_residual_columns()
-        drafts, _ = logits_rows(input_batch)
-        return self.sink.flags_and_cut_cols(
-            columns,
-            input_batch.logits_indices,
-            drafts,
-            input_batch.cu_num_logits,
-            input_batch.num_reqs,
-            getattr(self, "_dead_row_cut", None),
-            vocab_start=vocab_start,
-            vocab_cols=vocab_cols,
-        )
 
     @staticmethod
     def _check_sink_flags_across_ranks(flags: torch.Tensor) -> None:
@@ -3805,24 +3743,12 @@ class SparkModelRunnerMixin:
                     and self.sink.num_candidates <= 16
                 ):
                     dummy_drafts = self.input_buffers.input_ids[:num_reqs]
-                    dummy_flags = torch.zeros(
-                        num_reqs, dtype=torch.int8, device=self.device
-                    )
-                    cut_cols = self.sink.cut_cols(
-                        dummy_flags,
-                        dummy_drafts,
-                        dummy_input_batch.cu_num_logits,
-                        num_reqs,
-                        shard.org_vocab_start_index,
-                        shard.num_org_elements,
-                    )
                     dummy_topk = vocab_parallel_topk_from_head(
                         head,
                         hidden_states,
                         shard.num_org_elements,
                         shard.org_vocab_start_index,
                         tp_size,
-                        cut_cols=cut_cols,
                         top_k=self.sink.num_candidates,
                     )
                     if self.sampler is not None:
@@ -4257,7 +4183,9 @@ class SparkModelRunnerMixin:
                     hidden_states, input_batch.logits_indices
                 )
             sink_flags = (
-                self._sink_flags(input_batch) if self.sink is not None else None
+                self._sink_flags(input_batch, sample_hidden_states)
+                if self.sink is not None
+                else None
             )
             num_reqs = input_batch.num_reqs
             dev = sample_hidden_states.device
@@ -4287,39 +4215,15 @@ class SparkModelRunnerMixin:
                 hidden_states, input_batch.logits_indices
             )
         if self._verifies_greedily(input_batch, grammar_output):
-            sink_flags: torch.Tensor | None = None
-            cut_cols: torch.Tensor | None = None
-            if self.sink is not None:
-                head = self._language_model().lm_head
-                any_min_tokens = getattr(
-                    self.sampler, "any_shard_min_tokens_mask", None
-                )
-                has_min_tokens = bool(
-                    callable(any_min_tokens)
-                    and any_min_tokens(input_batch.idx_mapping_np)
-                )
-                if (
-                    grammar_output is None
-                    and not self.sink.config.has_secondary_gate
-                    and not has_min_tokens
-                    and hasattr(head, "tilelang_vocab_greedy")
-                    and hasattr(head, "packed_bf16_exponent_base")
-                    and self.sink.num_candidates <= 16
-                    and hasattr(self.sink, "flags_and_cut_cols")
-                ):
-                    shard = head.shard_indices
-                    sink_flags, cut_cols = self._sink_flags_and_cut_cols(
-                        input_batch,
-                        shard.org_vocab_start_index,
-                        shard.num_org_elements,
-                    )
-                else:
-                    sink_flags = self._sink_flags(input_batch, sample_hidden_states)
+            sink_flags = (
+                self._sink_flags(input_batch, sample_hidden_states)
+                if self.sink is not None
+                else None
+            )
             output = self._verify_greedily(
                 sample_hidden_states,
                 input_batch,
                 sink_flags,
-                cut_cols=cut_cols,
                 local_logits=self._grammar_shard_logits(
                     sample_hidden_states, input_batch, grammar_output
                 ),

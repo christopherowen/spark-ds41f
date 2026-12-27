@@ -813,21 +813,21 @@ def sink_flags(
 
 
 @tilelang.jit(pass_configs=_PASS)
-def sink_secondary_flags_kernel(dead_rows: bool, hidden_dtype: str):
-    """Secondary BOS-cosine sink gate: one threadblock per logits row.
+def sink_similarity_flags_kernel(dead_rows: bool, hidden_dtype: str):
+    """Which rows above the threshold are sunk: one threadblock per logits row.
 
-    Rows with ``values[row] <= low_threshold`` (or dead verification rows when
-    ``dead_rows=True``) exit immediately after two scalar loads. Only live rows
-    with ``values[row] > low_threshold`` compute the FP32 cosine similarity
-    between ``hidden[row]`` and the unit-norm position-0 BOS hidden vector
-    ``bos_unit``; if ``cos >= bos_cos_threshold``, ``flags[row]`` is set to 1.
+    Rows with ``values[row] <= threshold`` (or dead verification rows when
+    ``dead_rows=True``) exit after two scalar loads and keep their flag, 0. The
+    others compute the FP32 cosine similarity between ``hidden[row]`` and the
+    unit-norm position-0 BOS hidden vector ``bos_unit``, and ``flags[row]`` becomes
+    whether it reaches ``bos_cos_threshold``.
     """
     num_logits, hidden_size, hidden_stride, cu_len, cut_len = T.dynamic(
         "num_logits, hidden_size, hidden_stride, cu_len, cut_len"
     )
 
     @T.prim_func
-    def sink_secondary_flags(
+    def sink_similarity_flags(
         hidden: T.StridedTensor(
             (num_logits, hidden_size), (hidden_stride, 1), hidden_dtype
         ),
@@ -837,7 +837,7 @@ def sink_secondary_flags_kernel(dead_rows: bool, hidden_dtype: str):
         dead_cut: T.Tensor((cut_len,), T.int32),
         flags: T.Tensor((num_logits,), T.int8),
         cos_out: T.Tensor((num_logits,), T.float32),
-        low_threshold: T.float32,
+        threshold: T.float32,
         bos_cos_threshold: T.float32,
         num_reqs: T.int32,
     ):
@@ -852,7 +852,7 @@ def sink_secondary_flags_kernel(dead_rows: bool, hidden_dtype: str):
                 live = T.cast(row - cu_num_logits[req] <= dead_cut[req], T.int32)
             s_dot = T.alloc_shared((_THREADS,), T.float32)
             s_norm = T.alloc_shared((_THREADS,), T.float32)
-            if val > low_threshold and live != 0:
+            if val > threshold and live != 0:
                 acc_dot = T.alloc_var(T.float32, init=0.0)
                 acc_norm = T.alloc_var(T.float32, init=0.0)
                 iters = T.ceildiv(hidden_size, _THREADS)
@@ -875,16 +875,15 @@ def sink_secondary_flags_kernel(dead_rows: bool, hidden_dtype: str):
                     denom = T.sqrt(s_norm[0] + T.float32(1e-12))
                     cos = s_dot[0] / denom
                     cos_out[row] = cos
-                    if cos >= bos_cos_threshold:
-                        flags[row] = T.int8(1)
+                    flags[row] = T.cast(cos >= bos_cos_threshold, T.int8)
             else:
                 if tx == 0:
                     cos_out[row] = T.float32(0.0)
 
-    return sink_secondary_flags
+    return sink_similarity_flags
 
 
-def sink_secondary_flags(
+def sink_similarity_flags(
     hidden: torch.Tensor,
     bos_unit: torch.Tensor,
     values: torch.Tensor,
@@ -892,13 +891,13 @@ def sink_secondary_flags(
     num_reqs: int,
     dead_cut: torch.Tensor | None,
     flags: torch.Tensor,
-    low_threshold: float,
+    threshold: float,
     bos_cos_threshold: float,
     *,
     out_cos: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Run the secondary BOS-cosine sink gate in place on ``flags`` and return
-    per-row cosine similarities (0.0 for rows at or below ``low_threshold``)."""
+    """Keep the flags of the rows that are like the BOS, clear the others', and return
+    each row's similarity (0.0 for rows at or below ``threshold``)."""
     num_logits = int(values.shape[0])
     cos_out = (
         out_cos
@@ -906,7 +905,7 @@ def sink_secondary_flags(
         else torch.empty(num_logits, dtype=torch.float32, device=hidden.device)
     )
     if num_logits:
-        _kernel(sink_secondary_flags_kernel, dead_cut is not None, _DTYPES[hidden.dtype])(
+        _kernel(sink_similarity_flags_kernel, dead_cut is not None, _DTYPES[hidden.dtype])(
             hidden,
             bos_unit,
             values,
@@ -914,11 +913,52 @@ def sink_secondary_flags(
             cu_num_logits if dead_cut is None else dead_cut,
             flags,
             cos_out,
-            float(low_threshold),
+            float(threshold),
             float(bos_cos_threshold),
             num_reqs,
         )
     return cos_out
+
+
+@tilelang.jit(pass_configs=_PASS)
+def sink_redo_rows_kernel():
+    """A thread a request: whether its first row goes through again, that is, it
+    decodes and its provisional token's row was sunk (``tries``)."""
+    starts_len, reqs, states, dec_len, rows = T.dynamic(
+        "starts_len, reqs, states, dec_len, rows"
+    )
+
+    @T.prim_func
+    def sink_redo_rows(
+        query_start_loc: T.Tensor((starts_len,), T.int32),
+        idx_mapping: T.Tensor((reqs,), T.int64),
+        tries: T.Tensor((states,), T.int32),
+        decoding: T.Tensor((dec_len,), T.int8),
+        redo_rows: T.Tensor((rows,), T.bool),
+    ):
+        with T.Kernel(T.ceildiv(reqs, _THREADS), threads=_THREADS) as bx:
+            req = bx * _THREADS + T.get_thread_binding()
+            if req < reqs:
+                redo_rows[query_start_loc[req]] = (tries[idx_mapping[req]] > 0) & (
+                    decoding[req] != T.int8(0)
+                )
+
+    return sink_redo_rows
+
+
+def sink_redo_rows(
+    query_start_loc: torch.Tensor,
+    idx_mapping: torch.Tensor,
+    tries: torch.Tensor,
+    decoding: torch.Tensor,
+    redo_rows: torch.Tensor,
+) -> None:
+    """Set ``redo_rows`` for a step: only the rows that go through again are true."""
+    redo_rows.zero_()
+    if idx_mapping.shape[0]:
+        _kernel(sink_redo_rows_kernel)(
+            query_start_loc, idx_mapping, tries, decoding, redo_rows
+        )
 
 
 _QUARANTINE_LDG128_HEADER = r"""
@@ -2870,20 +2910,6 @@ def sink_policy_kernel(
                     state[0] = T.cast(idx_mapping[req], T.int64)
                     is_decoding[0] = T.if_then_else(decoding[req] != T.int8(0), 1, 0)
                     row0_flag[0] = T.if_then_else(flags[start[0]] != T.int8(0), 1, 0)
-                    # Drafter rows whose inputs were accepted (1 .. num_sampled
-                    # - 1), and the row of the first rejected draft.
-                    accepted_flags[0] = 0
-                    cut[0] = 0
-                    for r in T.serial(1, padded):
-                        # The flag is read only for the request's rows.
-                        if r < logits_n[0]:  # noqa: SIM102
-                            if flags[start[0] + r] != T.int8(0):
-                                if r < sampled_n[0]:
-                                    accepted_flags[0] = accepted_flags[0] + 1
-                                if r == sampled_n[0]:
-                                    cut[0] = 1
-                    if sampled_n[0] >= logits_n[0]:
-                        cut[0] = 0
                     draft_zero_flag[0] = is_decoding[0] & row0_flag[0]
                     # Prompt row flagged: FLAGGED; it cannot be replaced.
                     outcome[0] = T.if_then_else(
@@ -2893,10 +2919,11 @@ def sink_policy_kernel(
                     slot[0] = state[0] * alts + T.cast(
                         T.min(attempts[0], alts - 1), T.int64
                     )
-                    alternate[0] = alternates[slot[0]]
+                    # The same token goes through again, kept off the sink experts.
+                    alternate[0] = T.cast(drafts[start[0]], T.int64)
                     rejected[0] = T.if_then_else(
                         (draft_zero_flag[0] != 0)
-                        & (attempts[0] < alts)
+                        & (attempts[0] < 1)
                         & (alternate[0] >= 0),
                         1,
                         0,
@@ -2906,15 +2933,25 @@ def sink_policy_kernel(
                         2,
                         T.if_then_else(draft_zero_flag[0] != 0, 3, outcome[0]),
                     )
-                    drafter_flags[0] = T.if_then_else(
-                        rejected[0] != 0, 0, accepted_flags[0] + cut[0]
+                    # An accepted draft whose own row is sunk stays, as the request's
+                    # provisional token; what its row and the rows after it sampled goes.
+                    cut[0] = sampled_n[0]
+                    for r in T.serial(1, padded):
+                        if (r < logits_n[0]) & (r < cut[0]):  # noqa: SIM102
+                            if flags[start[0] + r] != T.int8(0):
+                                cut[0] = r
+                    accepted_flags[0] = T.if_then_else(
+                        (rejected[0] == 0) & (cut[0] < sampled_n[0]), 1, 0
                     )
-                    cut_row[0] = T.if_then_else(
-                        (cut[0] != 0) & (rejected[0] == 0), sampled_n[0], -1
-                    )
+                    drafter_flags[0] = accepted_flags[0]
+                    cut_row[0] = T.if_then_else(accepted_flags[0] != 0, cut[0], -1)
+                    if accepted_flags[0] != 0:
+                        num_rejected[req] = num_rejected[req] + sampled_n[0] - cut[0]
+                        num_sampled[req] = cut[0]
+                        sampled_n[0] = cut[0]
                     if rejected[0] != 0:
-                        # Draft zero is replaced by its next alternate; the
-                        # request's position does not advance.
+                        # Draft zero goes through again: the request's
+                        # position does not advance.
                         draft_zero[0] = T.cast(drafts[start[0]], T.int64)
                         sampled[req, 0] = alternate[0]
                         num_sampled[req] = 1
@@ -2956,7 +2993,8 @@ def sink_policy_kernel(
                                         + a * new_rank_alt_stride
                                     ]
                                 )
-                        tries[state[0]] = 0
+                        # A cut request's provisional token goes through again.
+                        tries[state[0]] = accepted_flags[0]
                         # Draft zero first, then the step's sampled tokens.
                         shift[0] = is_decoding[0]
                         for r in T.serial(width):
@@ -2971,13 +3009,17 @@ def sink_policy_kernel(
                                 drafts[start[0]], T.int64
                             )
                         num_out[req] = sampled_n[0] + shift[0]
-                    # The largest flagged value among the rows the step judged
-                    # (up to the first rejected draft) and its row.
+                    # The largest flagged value among the rows the step judged (its
+                    # accepted tokens' own) and its row.
                     best[0] = T.float32(-1)
                     best_row[0] = 0
                     for r in T.serial(padded):
                         value[0] = T.float32(-1)
-                        if (r < logits_n[0]) & (r <= sampled_n[0]):  # noqa: SIM102
+                        if (r < logits_n[0]) & (  # noqa: SIM102
+                            (r == 0)
+                            | (r < sampled_n[0])
+                            | ((r == sampled_n[0]) & (accepted_flags[0] != 0))
+                        ):
                             if flags[start[0] + r] != T.int8(0):
                                 value[0] = row_values[start[0] + r]
                         if (r == 0) | (value[0] > best[0]):
@@ -3249,17 +3291,6 @@ def sink_policy_with_quarantine_kernel(
                     state[0] = T.cast(idx_mapping[req], T.int64)
                     is_decoding[0] = T.if_then_else(decoding[req] != T.int8(0), 1, 0)
                     row0_flag[0] = T.if_then_else(flags[start[0]] != T.int8(0), 1, 0)
-                    accepted_flags[0] = 0
-                    cut[0] = 0
-                    for r in T.serial(1, padded):
-                        if r < logits_n[0]:  # noqa: SIM102
-                            if flags[start[0] + r] != T.int8(0):
-                                if r < sampled_n[0]:
-                                    accepted_flags[0] = accepted_flags[0] + 1
-                                if r == sampled_n[0]:
-                                    cut[0] = 1
-                    if sampled_n[0] >= logits_n[0]:
-                        cut[0] = 0
                     draft_zero_flag[0] = is_decoding[0] & row0_flag[0]
                     outcome[0] = T.if_then_else(
                         (is_decoding[0] == 0) & (row0_flag[0] != 0), 1, 0
@@ -3269,10 +3300,11 @@ def sink_policy_with_quarantine_kernel(
                     slot[0] = state[0] * alts + T.cast(
                         T.min(attempts[0], alts - 1), T.int64
                     )
-                    alternate[0] = alternates[slot[0]]
+                    # The same token goes through again, kept off the sink experts.
+                    alternate[0] = T.cast(drafts[start[0]], T.int64)
                     rejected[0] = T.if_then_else(
                         (draft_zero_flag[0] != 0)
-                        & (attempts[0] < alts)
+                        & (attempts[0] < 1)
                         & (alternate[0] >= 0),
                         1,
                         0,
@@ -3282,12 +3314,22 @@ def sink_policy_with_quarantine_kernel(
                         2,
                         T.if_then_else(draft_zero_flag[0] != 0, 3, outcome[0]),
                     )
-                    drafter_flags[0] = T.if_then_else(
-                        rejected[0] != 0, 0, accepted_flags[0] + cut[0]
+                    # An accepted draft whose own row is sunk stays, as the request's
+                    # provisional token; what its row and the rows after it sampled goes.
+                    cut[0] = sampled_n[0]
+                    for r in T.serial(1, padded):
+                        if (r < logits_n[0]) & (r < cut[0]):  # noqa: SIM102
+                            if flags[start[0] + r] != T.int8(0):
+                                cut[0] = r
+                    accepted_flags[0] = T.if_then_else(
+                        (rejected[0] == 0) & (cut[0] < sampled_n[0]), 1, 0
                     )
-                    cut_row[0] = T.if_then_else(
-                        (cut[0] != 0) & (rejected[0] == 0), sampled_n[0], -1
-                    )
+                    drafter_flags[0] = accepted_flags[0]
+                    cut_row[0] = T.if_then_else(accepted_flags[0] != 0, cut[0], -1)
+                    if accepted_flags[0] != 0:
+                        num_rejected[req] = num_rejected[req] + sampled_n[0] - cut[0]
+                        num_sampled[req] = cut[0]
+                        sampled_n[0] = cut[0]
                     if rejected[0] != 0:
                         draft_zero[0] = T.cast(drafts[start[0]], T.int64)
                         sampled[req, 0] = alternate[0]
@@ -3326,7 +3368,8 @@ def sink_policy_with_quarantine_kernel(
                                         + a * new_rank_alt_stride
                                     ]
                                 )
-                        tries[state[0]] = 0
+                        # A cut request's provisional token goes through again.
+                        tries[state[0]] = accepted_flags[0]
                         shift[0] = is_decoding[0]
                         for r in T.serial(width):
                             if r < sampled_n[0]:
@@ -3344,7 +3387,11 @@ def sink_policy_with_quarantine_kernel(
                     best_row[0] = 0
                     for r in T.serial(padded):
                         value[0] = T.float32(-1)
-                        if (r < logits_n[0]) & (r <= sampled_n[0]):  # noqa: SIM102
+                        if (r < logits_n[0]) & (  # noqa: SIM102
+                            (r == 0)
+                            | (r < sampled_n[0])
+                            | ((r == sampled_n[0]) & (accepted_flags[0] != 0))
+                        ):
                             if flags[start[0] + r] != T.int8(0):
                                 value[0] = row_values[start[0] + r]
                         if (r == 0) | (value[0] > best[0]):
@@ -6113,9 +6160,10 @@ def sink_calls(
     )
     secondary_dtype_names = tuple(_DTYPES[dt] for dt in quarantine_dtypes)
     calls = (
-        [_call(sink_flags_kernel, dead_rows) for dead_rows in (False, True)]
+        [_call(sink_redo_rows_kernel)]
+        + [_call(sink_flags_kernel, dead_rows) for dead_rows in (False, True)]
         + [
-            _call(sink_secondary_flags_kernel, dead_rows, dtype_name)
+            _call(sink_similarity_flags_kernel, dead_rows, dtype_name)
             for dead_rows in (False, True)
             for dtype_name in secondary_dtype_names
         ]

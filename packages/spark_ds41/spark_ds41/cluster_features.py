@@ -103,9 +103,9 @@ _SETTLED: dict[str, Any] = {
     "sink.enabled": True,
     "sink.rejection": True,
     "sink.column": 2455,
-    "sink.threshold": 70_000,
+    "sink.threshold": 5_000,
     "sink.max_retries": 3,
-    "sink.low_threshold": 40_000,
+    "sink.low_threshold": None,
     "sink.bos_cos_threshold": 0.7,
 }
 

@@ -7,16 +7,16 @@
   "set": {
     "upstreams_config": "experiments/2026-12-27-candidate-91/upstreams.lock.json",
     "container": {
-      "image": "spark-ds41f:exp-candidate-91-r3",
+      "image": "spark-ds41f:exp-candidate-91-r4",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "bb133bd4430a312cc2d8a13d18f44167bc253540fa89ad1f9a55624b0950120e",
+        "local.spark-ds41f.spark_ds41.tree": "1cfdd454f70d0a170b2339315bd60cbe607855ef2aa3ea1dbadcfa425931ce57",
         "local.spark-ds41f.sparknet.tree": "70ad65b64ee3dfa7e7ae177f954e1d81f001e79b",
         "local.spark-ds41f.tilelang.tree": "77ea965158e0df2ff571063cb1d108482a75c534",
-        "local.spark-ds41f.vllm.tree": "f67d2941b421da7238f0505c40759cb0a37190c4",
+        "local.spark-ds41f.vllm.tree": "92ceaa8738717fadbe818f5b49401f728adf84ff",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
         "local.spark-ds41f.vllm.revision": "770a0d5eab903ce8c34f7fd24334cb190dabae94",
         "org.opencontainers.image.base.digest": "sha256:5a78b7a25a6b79238877e83388933ddf983e58f84135f0c953665b63b157e17e",
-        "local.spark-ds41f.vllm.patch-head": "003e87aa4b974cf558237a12d1c1d6ec577f8c52"
+        "local.spark-ds41f.vllm.patch-head": "4d506b050df6298cfa18c2cdfd43a744ae8f64aa"
       }
     },
     "glp": {
@@ -41,6 +41,7 @@
     },
     "expert_offload": {
       "slot_memory": "device"
-    }
+    },
+    "sink": null
   }
 }
