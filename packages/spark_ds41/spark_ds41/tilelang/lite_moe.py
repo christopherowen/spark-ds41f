@@ -4,8 +4,10 @@
 ``mark_lite_rows`` populates ``rows[t]`` per forward token:
 - ``0``: stock or steered request, prefill chunk, graph padding, or special/image/DSML
   token (``>= IMAGE_SENTINEL_BASE_ID``) — left 0-ULP untouched;
-- ``1``: ``lite`` decode anchor token (``t == query_start_loc[r]``);
-- ``2``: ``lite`` speculative verification draft token (``t > query_start_loc[r]``).
+- ``1``: ``lite`` decode token. Every marked decode row takes the anchor
+  mode: a token's pruning must not depend on its position within the step,
+  which varies with batch composition and acceptance history. (Mode ``2``
+  remains understood by the pruner for rows marked by other producers.)
 
 ``prune_lite_routes`` runs on covered intermediate MoE layers only in Case-1
 specialized CUDA graphs or active eager lite steps. For rows with ``rows[t] > 0``
@@ -62,7 +64,7 @@ def mark_lite_rows_kernel(idx_dtype: str, input_dtype: str):
                             if (marks[slot] != 0) & (
                                 num_computed_tokens[slot] >= prefill_len[slot]
                             ):
-                                mode = T.if_then_else(t == q0, 1, 2)
+                                mode = T.int32(1)
                 rows[t] = mode
 
     return mark_lite_rows

@@ -65,6 +65,7 @@ class LitePolicyStdlibTest(unittest.TestCase):
         self.assertEqual(cfg.reasoning_effort, "low")
         self.assertEqual(cfg.thinking_token_budget, 512)
         self.assertEqual(cfg.generation_defaults_dict, {"temperature": 0.0})
+        self.assertFalse(cfg.speculative.relax_acceptance)
         self.assertEqual(cfg.speculative.relax_top_k, 4)
         self.assertAlmostEqual(cfg.speculative.relax_max_gap, 0.75)
         self.assertAlmostEqual(cfg.speculative.think_relax_max_gap, 0.35)
@@ -140,6 +141,15 @@ class LitePolicyStdlibTest(unittest.TestCase):
                 "gcouple_scale": True,
             }
         )
+        self.assertTrue(flat_on.speculative.relax_acceptance)
+        relaxed_off = lite.parse_lite_config(
+            {
+                "enabled": True,
+                "served_model_name": LITE,
+                "speculative": {"relax_acceptance": False},
+            }
+        )
+        self.assertFalse(relaxed_off.speculative.relax_acceptance)
         self.assertIsInstance(flat_on.speculative.dead_rows_tau, float)
         self.assertIsInstance(flat_on.speculative.gcouple_scale, float)
         self.assertAlmostEqual(float(flat_on.speculative.dead_rows_tau), 0.30)
@@ -169,10 +179,8 @@ class LitePolicyStdlibTest(unittest.TestCase):
             {"speculative": {"cert_max_rows": 16}},
             {"speculative": False},
             {"speculative": False, "relax_acceptance": True},
-            {"relax_acceptance": False},
             {"moe": False},
             {"moe": {"enabled": False}},
-            {"relax_acceptance": False, "speculative": {"relax_acceptance": True}},
             {"moe": {"anchor_top_k": 3, "draft_top_k": 4}},
             {"moe": {"draft_top_k": 2, "min_top_k": 3}},
             {"moe": {"min_weight_share": 0.7}},
@@ -1681,12 +1689,13 @@ class LiteTileLangCudaEquivalenceTest(unittest.TestCase):
         qsl = torch.tensor([0, 2, 4, 6], dtype=torch.int32, device=dev)
         marks = torch.tensor([0, 1, 1], dtype=torch.int32, device=dev)
         # Slot 0: stock decode; Slot 1: lite prefill (computed 4 < prefill 8 -> mode 0);
-        # Slot 2: lite decode (computed 8 >= prefill 8 -> row 4 mode 1, row 5 mode 2).
+        # Slot 2: lite decode (computed 8 >= prefill 8 -> rows 4 and 5 both mode 1:
+        # pruning no longer depends on a token's position within the step).
         computed = torch.tensor([8, 4, 8], dtype=torch.int32, device=dev)
         prefill = torch.tensor([8, 8, 8], dtype=torch.int32, device=dev)
         input_ids = torch.tensor([10, 11, 12, 13, 14, 15], dtype=torch.int32, device=dev)
         mark_lite_rows(rows, idx_mapping, qsl, marks, computed, prefill, input_ids)
-        self.assertEqual(rows.cpu().tolist(), [0, 0, 0, 0, 1, 2])
+        self.assertEqual(rows.cpu().tolist(), [0, 0, 0, 0, 1, 1])
         rows_i32 = torch.zeros_like(rows)
         mark_lite_rows(
             rows_i32,
@@ -1697,7 +1706,7 @@ class LiteTileLangCudaEquivalenceTest(unittest.TestCase):
             prefill,
             input_ids,
         )
-        self.assertEqual(rows_i32.cpu().tolist(), [0, 0, 0, 0, 1, 2])
+        self.assertEqual(rows_i32.cpu().tolist(), [0, 0, 0, 0, 1, 1])
 
         ids = torch.tensor(
             [
