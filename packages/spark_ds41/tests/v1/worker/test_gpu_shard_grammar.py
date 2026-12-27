@@ -123,7 +123,7 @@ def _runner(rank, ranks, params, flags, dead_row_cut):
     runner.sampler, runner.rejection_sampler, runner.sink = sampler, rejection, sink
     runner.req_states = req_states
     runner.speculator = SimpleNamespace(draft_logits=None, _coupled_temperature=1.0)
-    runner.batch_sharder = runner.masked_token_ids = None
+    runner.batch_sharder = runner.masked_token_ids = runner.input_buffers = None
     runner.vocab_size = vocab
     runner._greedy_verification = runner._sampled_verification = True
     runner._coupled_verification = True
