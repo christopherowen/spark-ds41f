@@ -31,7 +31,9 @@ class _Probe:
         self.previous = None
         self.current = None
         self.refuse = False
+        self.timing = False
         self.checks = []
+        self.stages = []
         self.thread = None
 
     def start(self):
@@ -62,6 +64,9 @@ class _Probe:
                     rec["sample_ms"] = round(e0.elapsed_time(e1), 4)
                     if prev is not None:
                         rec["step_ms"] = round(prev.elapsed_time(e0), 4)
+                    for stage, host_ms, s0, s1 in rec.pop("_stages"):
+                        rec[f"{stage}_ms"] = round(s0.elapsed_time(s1), 4)
+                        rec[f"{stage}_host_ms"] = host_ms
                     checks = rec.pop("_checks")
                     if checks:
                         sampled = rec.pop("_num_sampled").tolist()
@@ -132,9 +137,38 @@ def _patch(module):
     ):
         named(name)
 
+    def staged(name, inner):
+        """``inner`` with its own pair of events: a stage of the step's sampling."""
+
+        def call(*args, **kwargs):
+            if not PROBE.timing:
+                return inner(*args, **kwargs)
+            s0 = torch.cuda.Event(enable_timing=True)
+            s1 = torch.cuda.Event(enable_timing=True)
+            host = time.perf_counter()
+            s0.record()
+            result = inner(*args, **kwargs)
+            s1.record()
+            PROBE.stages.append(
+                (name, round(1000 * (time.perf_counter() - host), 4), s0, s1)
+            )
+            return result
+
+        return call
+
     def try_sample(self, hidden_states, input_batch, grammar_output):
         PROBE.start()
         PROBE.path = None
+        PROBE.stages = []
+        PROBE.timing = not PROBE.refuse
+        if not getattr(self, "_probe_staged", False):
+            self._probe_staged = True
+            self.model_state.compute_sample_logits = staged(
+                "logits", self.model_state.compute_sample_logits
+            )
+            self.model.compute_logits_local = staged(
+                "shard_logits", self.model.compute_logits_local
+            )
         PROBE.checks = []
         PROBE.current = (self, input_batch) if PROBE.refuse else None
         e0 = torch.cuda.Event(enable_timing=True)
@@ -145,6 +179,7 @@ def _patch(module):
         e1.record()
         host1 = time.perf_counter()
         PROBE.current = None
+        PROBE.timing = False
         if out is None or input_batch.num_reqs == 0:
             PROBE.previous = e0
             return out
@@ -167,6 +202,7 @@ def _patch(module):
             "_e1": e1,
             "_prev": PROBE.previous,
             "_checks": PROBE.checks,
+            "_stages": PROBE.stages,
         }
         if PROBE.checks:
             rec["_num_sampled"] = _host(out[1])
@@ -195,7 +231,7 @@ def _patch(module):
         PROBE.checks.append(("grammar", [where[r] for r in req_ids], _host(refused)))
         return result
 
-    StructuredOutputsWorker.apply_grammar_bitmask = apply_grammar_bitmask
+    StructuredOutputsWorker.apply_grammar_bitmask = staged("mask", apply_grammar_bitmask)
 
     process = Sampler.apply_sampling_params
 
@@ -213,7 +249,7 @@ def _patch(module):
             PROBE.checks.append(("control", reqs, _host(refused)))
         return result
 
-    Sampler.apply_sampling_params = apply_sampling_params
+    Sampler.apply_sampling_params = staged("params", apply_sampling_params)
     print(f"[redraw_probe] active in pid {os.getpid()}", flush=True)
 
 
