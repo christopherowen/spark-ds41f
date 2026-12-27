@@ -22,6 +22,7 @@
   "defragment_before_start": false,
   "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": 2097152,
   "scheduling_policy": "priority",
+  "default_chat_template_kwargs": {"thinking": false, "enable_thinking": false, "reasoning_effort": 100},
   "local_overlays": "scheduler/mixin.py runs two decode steps instead of one at each pause of a prompt while up to 8 streams write; a middleware rewrites request fields"
  },
  "on_both_arms": "the even expert split (experiments/2026-12-26-tp8-even-expert-split)"

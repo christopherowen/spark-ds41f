@@ -57,7 +57,13 @@ One request at a time, seeded random words, every prompt cold through a new `cac
 python3 client.py --url http://127.0.0.1:PORT --model SERVED_NAME --out A1.json
 ```
 
-It holds the seeds, the word list and the request parameters, and it also makes the prompts of exact lengths and the prompt beside eight streams. It is an English copy of the script we ran: against a stand-in server both send the same requests and write the same hashes. The decode check at 8, 16 and 32 streams used another script, which is not here.
+It holds the seeds, the word list and the request parameters, and it also makes the prompts of exact lengths and the prompt beside eight streams. It is an English copy of the script we ran: against a stand-in server both send the model the same 81 requests and write the same hashes. The decode check at 8, 16 and 32 streams used another script, which is not here.
+
+It differs from the script we ran in three ways:
+
+- It counts tokens with thinking off, as the requests are sent. The script we ran sent that setting to `/tokenize` only for the prompts of exact lengths. Our server has thinking off by default, so the recorded lengths are right: a recount with the model's tokenizer gives all 36 lengths in `runs/trial.json`. On a server without that default the old count is 26 tokens too high, and 30 of the 36 texts come out different.
+- `--out` must name a new file. The script we ran replaced an old one.
+- The file is saved as the run goes on. `complete` in it is false until every check has passed, and what stops a run is kept as `error`.
 
 Median time to the first token in ms, boot order B1 A1 A2 B2 B3 A3:
 

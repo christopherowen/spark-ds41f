@@ -8,12 +8,15 @@ the server has read. Nothing else may use the server.
 
     python3 client.py --url http://127.0.0.1:8000 --model NAME --out A1.json
 
-``first_token_ms`` counts from sending the request to the first streamed text.
+``first_token_ms`` counts from sending the request to the first streamed text. The file must
+not exist yet. It is saved as the run goes on, and ``complete`` in it is true only when every
+check passed.
 """
 
 import argparse
 import hashlib
 import json
+import os
 import random
 import statistics
 import threading
@@ -26,6 +29,7 @@ PROMPTS = {29_300: 15, 32_700: 15, 130_000: 6}
 EXACT = (32_768, 28_672, 24_576, 16_384)  # twice each; the answers are compared, not the time
 EXACT_SLACK = 7
 ANSWER = 64
+TEMPLATE = {"thinking": False}  # for the requests and for counting their tokens
 STREAMS, STREAM_TOKENS, ALONE_TOKENS = 8, 600, 300
 WORDS = (
     "platforma silownik czujnik ruch serwis klient zamowienie magazyn faktura dostawa "
@@ -47,9 +51,40 @@ TOPICS = [
 ]
 
 
+class Record:
+    """The result file. It must not exist yet, so an earlier run is never overwritten.
+
+    What is measured is saved as the run goes on. ``complete`` turns true only at the end,
+    and what stops a run is kept as ``error``.
+    """
+
+    def __init__(self, path):
+        self.path, self.data = path, {"complete": False}
+        with open(path, "x", encoding="utf-8"):
+            pass
+        self.save()
+
+    def save(self):
+        part = f"{self.path}.part"
+        with open(part, "w", encoding="utf-8") as out:
+            json.dump(self.data, out, indent=1)
+        os.replace(part, self.path)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, error, trace):
+        if error is None:
+            self.data["complete"] = True
+        else:
+            self.data["error"] = repr(error)
+        self.save()
+
+
 class Client:
     def __init__(self, url, model):
         self.url, self.model = url.rstrip("/"), model
+        self.errors = []  # of the streams
 
     def _request(self, path, body):
         body = {"model": self.model, **body}
@@ -59,9 +94,13 @@ class Client:
     def _open(self, path, body):
         return urllib.request.urlopen(self._request(path, body), timeout=600)
 
-    def count(self, text, **extra):
+    def count(self, text):
         messages = [{"role": "user", "content": text}]
-        body = {"messages": messages, "add_generation_prompt": True, **extra}
+        body = {
+            "messages": messages,
+            "add_generation_prompt": True,
+            "chat_template_kwargs": TEMPLATE,
+        }
         with self._open("/tokenize", body) as reply:
             return len(json.load(reply)["tokens"])
 
@@ -89,7 +128,7 @@ class Client:
             "max_tokens": tokens,
             "temperature": 0,
             "ignore_eos": True,
-            "chat_template_kwargs": {"thinking": False},
+            "chat_template_kwargs": TEMPLATE,
             "messages": [{"role": "user", "content": text}],
         }
         request = self._request("/v1/chat/completions", body)
@@ -122,13 +161,13 @@ class Client:
             pad = 0
             for _ in range(8):
                 text = base + " a" * pad + QUESTION
-                got = self.count(text, chat_template_kwargs={"thinking": False}) + off
+                got = self.count(text) + off
                 if got == tokens:
                     break
                 pad = max(0, pad + tokens - got)
             body = {
                 "messages": [{"role": "user", "content": text}],
-                "chat_template_kwargs": {"thinking": False},
+                "chat_template_kwargs": TEMPLATE,
                 "cache_salt": uuid.uuid4().hex,
                 "max_tokens": ANSWER,
                 "temperature": 0,
@@ -149,56 +188,57 @@ class Client:
 
         def one(i):
             text = f"{TOPICS[i]} Wariant {number}-{i}."
-            answers[i] = self.ask(text, tokens, salt, times[i])[1]
+            try:
+                answers[i] = self.ask(text, tokens, salt, times[i])[1]
+            except Exception as error:  # a thread must not end unseen
+                self.errors.append(repr(error))
 
         threads = [threading.Thread(target=one, args=(i,), daemon=True) for i in range(STREAMS)]
         for thread in threads:
             thread.start()
         return threads, answers, times
 
-    def beside(self, number, document):
-        """A long prompt while eight streams write, then the same streams without it."""
+    def beside(self, number, document, row, save):
+        """A long prompt while eight streams write, then the same streams without it.
+
+        ``row`` gets each reading as soon as there is one.
+        """
         salt = uuid.uuid4().hex
         threads, answers, times = self.streams(number, STREAM_TOKENS, salt)
         while min(map(len, times)) < 8:
             if not all(thread.is_alive() for thread in threads):
-                raise RuntimeError("a stream ended before the prompt was sent")
+                raise RuntimeError(f"a stream ended before the prompt was sent {self.errors}")
             time.sleep(0.01)
         start = time.perf_counter()
         first, answer = self.ask(document, ANSWER, salt)
+        row.update(first_token_s=round(first, 2), document_sha=sha(answer))
+        save()
         for thread in threads:
             thread.join(240)
         if not all(answers):
-            raise RuntimeError("a stream failed beside the prompt")
+            raise RuntimeError(f"a stream failed beside the prompt {self.errors}")
         if any(each[-1] < start + first for each in times):
             raise RuntimeError("a stream ended before the prompt was read")
+        row["streams_sha"] = sha(answers)
+        save()
         threads, alone, _ = self.streams(number, ALONE_TOKENS, uuid.uuid4().hex)
         for thread in threads:
             thread.join(240)
         if not all(alone):
-            raise RuntimeError("a stream failed without the prompt")
-        return {
-            "first_token_s": round(first, 2),
-            "document_sha": sha(answer),
-            "streams_sha": sha(answers),
-            "streams_alone_sha": sha(alone),
-        }
+            raise RuntimeError(f"a stream failed without the prompt {self.errors}")
+        row["streams_alone_sha"] = sha(alone)
+        save()
 
 
 def sha(value):
     return hashlib.sha256(json.dumps(value).encode()).hexdigest()[:12]
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--url", required=True)
-    parser.add_argument("--model", required=True)
-    parser.add_argument("--out", required=True)
-    args = parser.parse_args()
-    client = Client(args.url, args.model)
-
+def measure(client, record):
+    result = record.data
     texts = {n: [client.text(n, 1000 * i + n) for i in range(k)] for n, k in PROMPTS.items()}
-    result = {n: {"tokens": [t[1] for t in v], "first_token_ms": []} for n, v in texts.items()}
+    for n, each in texts.items():
+        result[n] = {"tokens": [t[1] for t in each], "first_token_ms": []}
     answers = {n: [] for n in texts}
     for n in texts:
         client.ask(client.text(n, 7)[0])  # warm-up, not counted
@@ -207,21 +247,34 @@ def main():
             first, answer = client.ask(texts[n][i][0])
             result[n]["first_token_ms"].append(round(1000 * first, 1))
             answers[n].append(answer)
-    for n, each in result.items():
-        each["answers_sha"] = sha(answers[n])
-        print(n, statistics.median(each["first_token_ms"]), "ms", each["answers_sha"])
+            result[n]["answers_sha"] = sha(answers[n])
+            record.save()
+    for n in texts:
+        print(n, statistics.median(result[n]["first_token_ms"]), "ms", result[n]["answers_sha"])
 
     for i, n in enumerate(EXACT):
-        pairs = [client.exact(n, 900_000 + 10 * i + j) for j in range(2)]
-        result[f"exactly {n}"] = {
-            "tokens": [t for t, _ in pairs],
-            "answers_sha": sha([a for _, a in pairs]),
-        }
+        result[f"exactly {n}"] = row = {"tokens": []}
+        pair = []
+        for j in range(2):
+            counted, answer = client.exact(n, 900_000 + 10 * i + j)
+            row["tokens"].append(counted)
+            pair.append(answer)
+            row["answers_sha"] = sha(pair)
+            record.save()
     for i in (4, 5):
         document = client.text(130_000, 910_000 + i)[0]
-        result[f"beside eight streams {i - 3}"] = client.beside(i, document)
-    with open(args.out, "w", encoding="utf-8") as out:
-        json.dump(result, out, indent=1)
+        result[f"beside eight streams {i - 3}"] = row = {}
+        client.beside(i, document, row, record.save)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--url", required=True)
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--out", required=True)
+    args = parser.parse_args()
+    with Record(args.out) as record:
+        measure(Client(args.url, args.model), record)
 
 
 if __name__ == "__main__":
