@@ -1,6 +1,6 @@
 # Two decode steps a pause while few requests write
 
-Base commit: `408d19a2` (candidate-90). Measured on 2026-12-27 on eight DGX Sparks behind one switch, driver 620.73.04, kernel 7.0.0-1028. **Result: while a 130k document is read, 4 streams write 81% faster and 8 streams 57% faster. The document takes 17% and 24% longer. The answers are the same.**
+Base commit: `408d19a2` (candidate-90). Measured on 2026-12-27 on eight DGX Sparks behind one switch, driver 620.73.04, kernel 7.0.0-1028. **Result: while a 130k document is read, 4 streams write 81% faster and 8 streams 57% faster. The document takes 17% and 24% longer, and by the time it is read the streams have lost 3 to 6% and 7 to 10% more tokens in total. The answers are the same.**
 
 **The rule was too wide, and we narrowed it on 2026-12-27.** It also gave two steps to short new parts of a long conversation. There the second step delays the first token by 36 to 75%, see "New parts of a conversation". Now only a prompt with more than 32,768 new tokens gets two steps. On the nodes the new parts that pause take as long as with one step again, and the 130k document keeps the numbers of the trial, see "The narrowed rule on the nodes".
 
@@ -76,6 +76,18 @@ The boots, median of the repeats:
 Alone, the document takes about 6.0 s in every boot. `runs/trial.json` has every repeat.
 
 **Eight streams only just pass.** 24.1% is close to our limit of 25%, and B1 against A2 alone gives 25.0%. The document takes about 1.9 s longer beside eight streams and 1.2 s beside four, so each of its 32 extra steps costs about 60 and 39 ms. A lower limit than eight writers would trade less; we have not measured one.
+
+**The second step does not give the streams more text in total.** They write faster while the document is read, but it is read for longer. We counted this after the trial and had set no mark for it: the tokens the streams did not write until the document was read, against their rate just before it (289, 379 and 511 tokens/s together, the mean of all runs).
+
+| Streams | Tokens the streams lose, one step | Two steps | |
+|---:|---:|---:|---:|
+| 4 | 1,909 | 1,998 | +5% |
+| 8 | 2,531 | 2,790 | +10% |
+| 16 (one step in both) | 3,408 | 3,390 | -1% |
+
+These are medians of the repeats, the mean of two boots. The percentage depends on the count: with means instead of medians, or with the rate before each single run, it is 3 to 6% beside 4 streams and 7 to 10% beside 8. Mostly the first repeat of a boot moves it. The tokens written during the document are counted directly: beside eight streams they write 500 tokens in 8.03 s with one step and 986 in 9.96 s with two. The extra 1.93 s bring 486 tokens, and with no document the streams write about 730 in that time.
+
+What the streams get is a steadier flow: beside eight streams each one writes 12 tokens/s during the document instead of 8.
 
 **Sixteen streams write 2.5% faster, and we see no cause in the code.** In your step loop both versions run 32 steps beside 16 streams. The difference is about 25 tokens a document, less than one step. It may be chance: with two boots an arm, both B boots land above both A boots one time in six. We did not record the steps of the engine.
 
