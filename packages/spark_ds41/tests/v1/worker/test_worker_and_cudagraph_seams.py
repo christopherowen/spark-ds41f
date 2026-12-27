@@ -2311,6 +2311,44 @@ def test_make_dummy_preserves_profile_num_reqs_with_padded_buffers():
     assert batch.seq_lens_cpu_upper_bound[4:].tolist() == [0] * 12
 
 
+@pytest.mark.parametrize("ranks", [1, 2])
+def test_drafter_capture_takes_the_exchange_the_target_left_open(monkeypatch, ranks):
+    """The target's capture leaves the other rank's part unread, and the first sum after it
+    returns this rank's part alone. That must not be the drafter's mask embedding."""
+    from spark_ds41.spec_decode import dflash
+
+    class Group:
+        left_open = True
+
+        def all_reduce(self, part):
+            other = 0.0 if self.left_open else 3.0
+            self.left_open = False
+            return part + other
+
+    group = Group()
+    monkeypatch.setattr(dflash, "get_tensor_model_parallel_world_size", lambda: ranks)
+    monkeypatch.setattr(dflash, "get_tp_group", lambda: group)
+    made = []
+
+    def cache_mask_embed(token_id):
+        own = torch.zeros(4) if ranks > 1 else torch.full((4,), 3.0)
+        made.append((token_id, group.all_reduce(own) if ranks > 1 else own))
+
+    speculator = dflash.DFlashSpeculator.__new__(dflash.DFlashSpeculator)
+    speculator.device = torch.device("cpu")
+    speculator.sample_indices = torch.ones(2, dtype=torch.int64)
+    speculator.sample_pos = torch.ones(2, dtype=torch.int64)
+    speculator.sample_idx_mapping = torch.ones(2, dtype=torch.int64)
+    speculator.model = SimpleNamespace(cache_mask_embed=cache_mask_embed)
+    speculator.parallel_drafting_token_id = 7
+    speculator.query_cudagraph_manager = SimpleNamespace(needs_capture=lambda: False)
+    speculator.capture()
+
+    assert [token for token, _ in made] == [7]
+    assert made[0][1].tolist() == [3.0] * 4
+    assert group.left_open is (ranks == 1)
+
+
 def test_dspark_can_replay_truncated_graph_policy():
     """Greedy DSpark without logit-reading estimator retains FULL graph replay when K < max."""
     from spark_ds41.spec_decode.dflash import DFlashSpeculator
