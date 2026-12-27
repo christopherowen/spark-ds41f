@@ -1,5 +1,7 @@
 # Decision
 
-Inconclusive. At 32k the boots spread more than our limit (0.87% against 0.71%, pooled over both arms), and the slowest B boot is not faster than the fastest A boot. By our rule the change does not go in, whatever the averages say. We do not run it in production.
+At 130k the change is confirmed. Alone it makes the prompt 3.7% faster, with boots of one arm at most 0.7% apart and the same answers.
 
-The 130k result is clear on its own (2.88%, boots within 0.17%). A run that repeats better at 32k would settle it.
+At 29k and 32k there is no verdict. The first trial spread too much at 32k (0.87% against our limit of 0.71%, pooled over both arms), and its slowest B boot was not faster than its fastest A boot. The second trial shows 3.1% and 3.4%, but before it we had decided that only 130k would count.
+
+We do not run it in production yet.

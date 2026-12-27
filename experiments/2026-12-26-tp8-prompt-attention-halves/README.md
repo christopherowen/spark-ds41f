@@ -1,6 +1,6 @@
 # Prompt attention in two halves past four ranks
 
-Base commit: `408d19a2` (candidate-90). Measured on 2026-12-26 and 27 on eight DGX Sparks behind one switch. **Result: the same answers, 1.8 to 3.0% faster prompts, but unresolved by our own rule.**
+Base commit: `408d19a2` (candidate-90). Measured on 2026-12-26 and 27 on eight DGX Sparks behind one switch. **Result: measured alone, the change makes a 130k prompt 3.7% faster with the same answers, and that is settled. At 29k and 32k we have two trials that both show a gain, and no verdict.**
 
 ## Hypothesis
 
@@ -49,7 +49,7 @@ TILELANG_CACHE_DIR=/tmp/tilelang VLLM_DS41_KERNEL_BACKEND=tilelang \
 
 ## Eight nodes
 
-Both arms ran with the even expert split. B also carried a second change in the same boots, a dense copy of the down projection tail (`2026-12-26-tp8-dense-down-tail`). Only decode kernels of up to 768 rows read that copy. We conclude that from the code; we did not measure the two apart, so the gains below are those of both together. Beside eight streams the decode steps do read it; there we compare only the answers and claim no gain.
+Both arms ran with the even expert split. B also carried a second change in the same boots, a dense copy of the down projection tail (`2026-12-26-tp8-dense-down-tail`). Only decode kernels of up to 768 rows read that copy. We conclude that from the code; we did not measure the two apart, so the gains in this section are those of both together. "The change alone" below measures this one. Beside eight streams the decode steps do read it; there we compare only the answers and claim no gain.
 
 One request at a time, seeded random words, every prompt cold through a new `cache_salt`, the same texts in every boot: 15 of about 29k tokens, 15 of about 32k and 6 of about 130k. We used `client.py` here, not Sonar, so compare the two arms and not these rates with yours. Once per boot, on the first node, after a warm-up prompt and the decode check, with nothing else on the server:
 
@@ -65,7 +65,7 @@ It differs from the script we ran in three ways:
 - `--out` must name a new file. The script we ran replaced an old one.
 - The file is saved as the run goes on. `complete` in it is false until every check has passed, and what stops a run is kept as `error`.
 
-Median time to the first token in ms, boot order B1 A1 A2 B2 B3 A3:
+Median time to the first token in ms of the first trial, with both changes in B, boot order B1 A1 A2 B2 B3 A3:
 
 | Prompt | A1 / A2 / A3 | B1 / B2 / B3 | Faster | One boot's deviation, pooled | Every B faster than every A |
 |---|---:|---:|---:|---:|---|
@@ -77,9 +77,29 @@ Median time to the first token in ms, boot order B1 A1 A2 B2 B3 A3:
 
 Two more A2 boots were thrown away because another GPU job ran during them. Their answers are the same as in the six boots. `runs/discarded.json` has their medians, answer hashes and the two readings beside eight streams; the single first-token times are lost, because our script overwrote them when it repeated the boot.
 
+## The change alone
+
+The first trial had two changes in B. On 2026-12-27 we ran this one without the dense down tail: A is the even expert split, B adds `model/attention.py`, `model/kernels.py` and `tilelang/wo.py` of this change and nothing else. Same texts, same client, boot order A1 B1 B2 A2, no decode check. Both arms had `min_tokens` at 8,192, and 4,096 in the first trial. It makes no difference here: every chunk of these prompts is longer than 8,192 tokens.
+
+Only 130k decides, and we wrote that down before the run: at least 1.5% faster, both B boots faster than both A boots, two boots of one arm at most 1.0% apart, the same answers everywhere. In the first trial boots differed by more than 1.0% at 29k and 32k, so we did not expect a verdict there and report those two without one.
+
+| Prompt | A1 / A2 | B1 / B2 | Faster, text by text | From the medians shown | A boots apart | B boots apart | Every B faster than every A |
+|---|---:|---:|---:|---:|---:|---:|---|
+| 29k | 1434.9 / 1430.8 | 1396.3 / 1400.7 | 3.08% | 2.40% | 0.29% | 0.31% | yes |
+| 32k | 1636.4 / 1625.5 | 1565.1 / 1573.1 | 3.36% | 3.79% | 0.67% | 0.51% | yes |
+| 130k | 6122.9 / 6081.9 | 5886.5 / 5888.0 | 3.67% | 3.53% | 0.67% | 0.03% | yes |
+
+"Text by text" is the mark, as in the first trial: for each text the two B readings against the two A readings, then the median over the 15, 15 and 6 texts. "From the medians" compares the medians in the row. The two differ because single readings scatter by a few percent from text to text; at 29k and 32k they are off in opposite directions.
+
+**All of the gain comes from this change, as far as we can see.** The first trial gave 2.96%, 1.76% and 2.88% text by text for both changes together, this one 3.08%, 3.36% and 3.67% without the dense down tail. The trials ran at different times, so the differences between them are not a measurement. But nothing here points to a gain from the dense down tail on these prompts, which is what the code says.
+
+**130k meets every mark.** The four pairs of boots give 3.2 to 3.9%. 29k and 32k would have met the marks of the first trial too this time, but we had said they would not count.
+
+`runs/attention-alone.json` has every reading. One embedding request of another job ran during B1.
+
 ## Answers
 
-The same in all six boots: the prompts above, prompts of exactly 32,768, 28,672, 24,576 and 16,384 tokens, and a 130k prompt read while eight streams write, twice.
+The same in all ten boots of both trials: the prompts above, prompts of exactly 32,768, 28,672, 24,576 and 16,384 tokens, and a 130k prompt read while eight streams write, twice.
 
 ## Memory
 

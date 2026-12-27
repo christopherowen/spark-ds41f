@@ -48,5 +48,59 @@
    "texts": 6
   }
  },
- "verdict": "unresolved, see decision.md"
+ "verdict": "confirmed at 130k by the run of the change alone; no verdict at 29k and 32k, see decision.md",
+ "the_change_alone": {
+  "unit": "median first token, ms, two boots an arm; faster_percent is the median over the texts of 1 - (B1 + B2) / (A1 + A2) for one text; faster_percent_from_boot_medians compares the means of the medians shown here",
+  "verdict_only_at": "130k, decided before the run",
+  "prompts": {
+   "29k": {
+    "A": [
+     1434.9,
+     1430.8
+    ],
+    "B": [
+     1396.3,
+     1400.7
+    ],
+    "faster_percent": 3.08,
+    "boots_apart_percent": {
+     "A": 0.29,
+     "B": 0.31
+    },
+    "faster_percent_from_boot_medians": 2.4
+   },
+   "32k": {
+    "A": [
+     1636.4,
+     1625.5
+    ],
+    "B": [
+     1565.1,
+     1573.1
+    ],
+    "faster_percent": 3.36,
+    "boots_apart_percent": {
+     "A": 0.67,
+     "B": 0.51
+    },
+    "faster_percent_from_boot_medians": 3.79
+   },
+   "130k": {
+    "A": [
+     6122.9,
+     6081.9
+    ],
+    "B": [
+     5886.5,
+     5888.0
+    ],
+    "faster_percent": 3.67,
+    "boots_apart_percent": {
+     "A": 0.67,
+     "B": 0.03
+    },
+    "faster_percent_from_boot_medians": 3.53
+   }
+  }
+ }
 }
