@@ -76,8 +76,9 @@ def sweep(base, out, args):
     fill["a_x"] = enc(" a" * 9000)
     fill["newline"] = enc(".\n" * 9000)
     fill["greetings"] = turn * 700
-    ds = sorted(set(list(range(8, 120, 6)) + list(range(120, 141)) + [150, 160, 180, 200, 230, 256, 257, 300, 350, 384,
-                    385, 450, 512, 640, 768, 1024, 1536, 2048, 4096, 8192]))
+    ds = [int(d) for d in args.distances.split(",")]
+    fill = {k: v for k, v in fill.items() if k in args.fillers.split(",")}
+    head = {k: v for k, v in head.items() if k in args.prefixes.split(",")}
     jobs = []
     for fname, f in fill.items():
         for pname, p in head.items():
@@ -154,7 +155,7 @@ def live(base, out, args):
     asks = ["hi", "Hello", "ok", "Thanks!", "Say hi.", "How are you?", "Hey", "good morning"]
     sys_ids = tok(base, PROSE * 60)
     jobs = []
-    for size in (0, 40, 100, 130, 180, 260, 600, 2000):
+    for size in [int(x) for x in args.sizes.split(",")]:
         for a in asks:
             for seed in range(args.seeds):
                 jobs.append((size, a, seed))
@@ -196,11 +197,16 @@ if __name__ == "__main__":
     ap.add_argument("output")
     ap.add_argument("--base", default="http://127.0.0.1:8000")
     ap.add_argument("--streams", type=int, default=4)
+    ap.add_argument("--fillers", default="prose,code,chinese,numbers,very,a_x,newline,greetings")
+    ap.add_argument("--prefixes", default="how_can,json")
+    ap.add_argument("--distances", default="9,16,24,32,48,64,80,96,112,120,124,126,127,128,129,130,131,132,136,144,160,200,"
+                                          "256,257,320,384,385,512,768,1024,2048,4096")
     ap.add_argument("--corpus", default=".")
     ap.add_argument("--docs", type=int, default=60)
     ap.add_argument("--doc-tokens", type=int, default=4000)
     ap.add_argument("--seeds", type=int, default=6)
     ap.add_argument("--reply", type=int, default=48)
+    ap.add_argument("--sizes", default="0,60,130,180,600")
     a = ap.parse_args()
     f = open(a.output, "w")
 
