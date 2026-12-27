@@ -4,7 +4,9 @@ Mounted over ``spark_ds41/tilelang/router.py``; the branch's own file is mounted
 unchanged. Every target layer gets the BOS variant with an empty block list, so nothing changes until a command does.
 ``/control/cmd.json`` holds one command, ``{"id": n, ...}``; the answer goes to ``/control/ack-<n>.json``:
 
-- ``block``: ``{layer: [experts]}``, the BOS-only experts from now on (all others are released);
+- ``block``: ``{layer: [experts]}``, the BOS-only experts from now on (all others are released); with ``rows``, only those
+  rows of a pass (positions, when nothing is cached) are kept off them: every other row is routed exactly as a BOS is,
+  by the checkpoint's own bias;
 - ``read``: the routes of the last forward, per layer: the BOS row's, the last row's, and every other row's counts.
 
 Send commands only while no request runs.
@@ -41,7 +43,13 @@ def _screen_init(self, *args, **kwargs):
 
 
 def _screen_route(self, hidden_states, router_logits, indices_type, *, input_ids=None, sp_rows=None):
-    weights, ids = _route(self, hidden_states, router_logits, indices_type, input_ids=input_ids, sp_rows=sp_rows)
+    seen = input_ids
+    if self.screen_layer is not None and input_ids is not None:
+        if "own" not in _state:
+            assert not torch.cuda.is_current_stream_capturing()  # noqa: F821
+            _state["own"] = torch.zeros(_ROWS, dtype=torch.bool, device=input_ids.device)  # noqa: F821
+        seen = input_ids.masked_fill(_state["own"][: input_ids.shape[0]], 0)
+    weights, ids = _route(self, hidden_states, router_logits, indices_type, input_ids=seen, sp_rows=sp_rows)
     layer = self.screen_layer
     if layer is not None and input_ids is not None:
         if "routes" not in _state:
@@ -55,7 +63,11 @@ def _screen_route(self, hidden_states, router_logits, indices_type, *, input_ids
     return weights, ids
 
 
-def _block(blocked: dict) -> dict:
+def _block(blocked: dict, rows: list | None = None) -> dict:
+    if "own" in _state:
+        _state["own"].fill_(rows is not None)
+        if rows:
+            _state["own"][list(rows)] = False
     for layer, router in enumerate(_routers):
         text = router.text_bias()
         text.copy_(router.e_score_correction_bias.data)
@@ -99,7 +111,7 @@ def _serve() -> None:
         try:
             with torch.inference_mode():  # noqa: F821
                 torch.cuda.synchronize()  # noqa: F821
-                result = _block(command["block"]) if "block" in command else _read()
+                result = _block(command["block"], command.get("rows")) if "block" in command else _read()
                 torch.cuda.synchronize()  # noqa: F821
         except Exception:
             result = {"error": _traceback.format_exc()}
