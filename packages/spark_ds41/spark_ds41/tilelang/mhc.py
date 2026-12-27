@@ -182,22 +182,24 @@ _MHC_FUSED_NORM_HEADER = r"""
 __device__ __forceinline__ void tl_mhc_grid_barrier_seq(
     uint32_t* __restrict__ ctrl, uint32_t expected) {
   __syncthreads();
-  if (threadIdx.x == 0) {
-    __threadfence();
-    uint32_t gen = atomicAdd(&ctrl[0], 1u);
-    uint32_t cur_epoch = gen / expected;
-    uint32_t next_epoch = cur_epoch + 1u;
-    if ((gen % expected) + 1u == expected) {
+  if (expected > 1u && threadIdx.x == 0) {
+    uint32_t old;
+    asm volatile("atom.acq_rel.gpu.global.add.u32 %0, [%1], 1;"
+                 : "=r"(old) : "l"(&ctrl[0]) : "memory");
+    uint32_t sense = old & 0x80000000u;
+    if ((old & 0x7FFFFFFFu) + 1u == expected) {
+      uint32_t next_word = sense ^ 0x80000000u;
       asm volatile("st.release.gpu.global.u32 [%0], %1;"
-                   :: "l"(&ctrl[1]), "r"(next_epoch) : "memory");
+                   :: "l"(&ctrl[0]), "r"(next_word) : "memory");
     } else {
       uint32_t v;
-      do {
+      for (;;) {
         asm volatile("ld.acquire.gpu.global.u32 %0, [%1];"
-                     : "=r"(v) : "l"(&ctrl[1]) : "memory");
-      } while (static_cast<int32_t>(v - next_epoch) < 0);
+                     : "=r"(v) : "l"(&ctrl[0]) : "memory");
+        if ((v & 0x80000000u) != sense) break;
+        asm volatile("nanosleep.u32 32;");
+      }
     }
-    __threadfence();
   }
   __syncthreads();
 }
