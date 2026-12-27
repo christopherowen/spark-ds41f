@@ -22,7 +22,7 @@ It costs 12 MiB of host memory for 40 layers, and CPU time (below).
 
 ## Replay
 
-`replay.py` runs recorded routes of DeepSeek-V4.1-Flash-1214 through this repository's own `GlobalExpertSlotPool` and `_reader.c`: which experts each decode step used in each layer, recorded with [ds41-fast](https://github.com/knapcio/ds41-fast). It starts every arm from the bundled hotlist and counts the missing experts. Nothing is read. The recordings are not in this repository; `replay.py` describes their format, and `runs/recordings.txt` has their checksums, shapes and settings. A repeat gives the same numbers. Every row is in `runs/misses.txt`.
+`replay.py` runs recorded routes of DeepSeek-V4.1-Flash-1214 through this repository's own `GlobalExpertSlotPool` and `_reader.c`: which experts each decode step used in each layer, from offline step-by-layer route traces. It starts every arm from the bundled hotlist and counts the missing experts. Nothing is read. The recordings are not in this repository; `replay.py` describes their format, and `runs/recordings.txt` has their checksums, shapes and settings. A repeat gives the same numbers. Every row is in `runs/misses.txt`.
 
 ```sh
 PYTHONPATH=packages/spark_ds41 python3 experiments/2026-12-25-pair-eviction/replay.py RECORDINGS
