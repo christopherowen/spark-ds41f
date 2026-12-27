@@ -3119,7 +3119,10 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         )
         budgets = plan_layer_slot_budgets(
             layer_biases,
-            max(len(moe_entries), pool_total_slots - dspark_reserve),
+            max(
+                len(moe_entries),
+                pool_total_slots - dspark_reserve - eo.prefill_memory_slots,
+            ),
             min_slots_per_layer=min(32, num_experts),
             max_slots_per_layer=num_experts,
             dynamic_slots_per_layer=dynamic_req,
@@ -3137,6 +3140,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             tp_rank=tp_rank,
             allocate_on_init=False,
             defer_allocation=True,
+            slot_memory=eo.slot_memory,
+            pair_eviction=eo.pair_eviction,
+            prefill_next_use=eo.prefill_next_use,
+            prefill_scratch_in_slots=eo.prefill_scratch_in_slots,
+            prefill_memory_slots=eo.prefill_memory_slots,
         )
         GlobalExpertSlotPool.set_active_pool(pool)
 

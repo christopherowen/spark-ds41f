@@ -467,6 +467,7 @@ class VisionTowerOffloader:
         pool = GlobalExpertSlotPool.get_active_pool()
         if pool is not None and pool._allocated:
             pool.wait_all_pending()
+            pool.sync_copies()
             ms = getattr(pool, "_meta_staging_host", None)
             if (
                 ms is not None

@@ -1014,6 +1014,7 @@ SCHEDULER_KEYS = frozenset({
 PREFILL_LAYER_SEGMENTS_KEYS = frozenset({
     "enabled",
     "min_tokens",
+    "max_tokens",
     "boundaries",
     "max_interleave_steps",
 })
@@ -1031,9 +1032,14 @@ EXPERT_OFFLOAD_KEYS = frozenset({
     "lookahead_cap",
     "lookahead_topk",
     "lru_window_frac",
+    "pair_eviction",
+    "prefill_next_use",
     "prefill_protect_rows",
+    "prefill_scratch_in_slots",
+    "prefill_memory_slots",
     "offload_dspark",
     "dspark_slots",
+    "slot_memory",
 })
 SINK_KEYS = frozenset({
     "enabled",
@@ -1206,13 +1212,19 @@ def _validate_prefill_layer_segments(cfg: object) -> dict[str, object] | None:
             f"scheduler.prefill_layer_segments.enabled must be true or false, got {enabled!r}"
         )
     out: dict[str, object] = {"enabled": enabled}
-    if "min_tokens" in cfg:
-        val = cfg["min_tokens"]
-        if not _is_int(val) or val <= 0:
-            raise SystemExit(
-                f"scheduler.prefill_layer_segments.min_tokens must be a positive integer, got {val!r}"
-            )
-        out["min_tokens"] = val
+    for key in ("min_tokens", "max_tokens"):
+        if key in cfg:
+            val = cfg[key]
+            if not _is_int(val) or val <= 0:
+                raise SystemExit(
+                    f"scheduler.prefill_layer_segments.{key} must be a positive integer, got {val!r}"
+                )
+            out[key] = val
+    if out.get("max_tokens", out.get("min_tokens", 0)) < out.get("min_tokens", 0):
+        raise SystemExit(
+            "scheduler.prefill_layer_segments.max_tokens must not be below min_tokens, got "
+            f"{out['max_tokens']!r}"
+        )
     if "boundaries" in cfg:
         val = cfg["boundaries"]
         if (
@@ -1307,7 +1319,14 @@ def _validate_expert_offload(offload: object) -> dict[str, object] | None:
     if unknown:
         raise SystemExit(f"expert_offload has unsupported keys: {', '.join(unknown)}")
     out: dict[str, object] = {}
-    for key in ("slots", "global_slots", "lookahead_cap", "prefill_protect_rows", "dspark_slots"):
+    for key in (
+        "slots",
+        "global_slots",
+        "lookahead_cap",
+        "prefill_memory_slots",
+        "prefill_protect_rows",
+        "dspark_slots",
+    ):
         if key in offload:
             val = offload[key]
             if not _is_int(val) or val < 0:
@@ -1323,7 +1342,14 @@ def _validate_expert_offload(offload: object) -> dict[str, object] | None:
         if not _is_int(val) or val < 1:
             raise SystemExit(f"expert_offload.lookahead_topk must be an integer >= 1, got {val!r}")
         out["lookahead_topk"] = val
-    for key in ("global_pool", "lookahead", "offload_dspark"):
+    for key in (
+        "global_pool",
+        "lookahead",
+        "offload_dspark",
+        "pair_eviction",
+        "prefill_next_use",
+        "prefill_scratch_in_slots",
+    ):
         if key in offload:
             val = offload[key]
             if not isinstance(val, bool):
@@ -1335,6 +1361,15 @@ def _validate_expert_offload(offload: object) -> dict[str, object] | None:
             if not isinstance(val, str) or not val.strip():
                 raise SystemExit(f"expert_offload.{key} must be a non-empty string, got {val!r}")
             out[key] = val
+    if "slot_memory" in offload:
+        val = offload["slot_memory"]
+        if val not in ("pinned", "device"):
+            raise SystemExit(f"expert_offload.slot_memory must be 'pinned' or 'device', got {val!r}")
+        out["slot_memory"] = val
+    if out.get("prefill_scratch_in_slots") and out.get("slot_memory") != "device":
+        raise SystemExit("expert_offload.prefill_scratch_in_slots needs slot_memory 'device'")
+    if out.get("prefill_memory_slots") and out.get("slot_memory") != "device":
+        raise SystemExit("expert_offload.prefill_memory_slots needs slot_memory 'device'")
     if "hotlist" in offload:
         val = offload["hotlist"]
         if val is not None:

@@ -1,0 +1,5 @@
+{
+  "notes": "tp1 with all 384 of the drafter's experts in memory: nothing to leave out and nothing to wait for, for 192 fewer slots for the rest of the model.",
+  "extends": {"config": "experiments/2026-12-26-expert-read-options/tp1.json"},
+  "set": {"expert_offload": {"dspark_slots": 128}}
+}

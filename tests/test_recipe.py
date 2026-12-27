@@ -1061,6 +1061,15 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             arm = recipe.overlay({"extends": {}, "set": {"direct_roce": mode}}, base)
             self.assertEqual(self._additional(arm)["direct_roce"], mode)
 
+    def test_a_shape_says_which_memory_holds_its_expert_slots(self):
+        for shape, kind in (("tp1", "pinned"), ("tp2-direct", "device"), ("tp2-switched", "device")):
+            base = recipe.resolve(load("releases/spark-ds41f-1221/cluster.json"), shape)
+            expected = {**self._additional(base)["expert_offload"], "slot_memory": kind}
+            arm = recipe.overlay({"extends": {}, "set": {"expert_offload": {"slot_memory": kind}}}, base)
+            self.assertEqual(self._additional(arm)["expert_offload"], expected)
+        with self.assertRaisesRegex(SystemExit, "slot_memory must be 'pinned' or 'device'"):
+            recipe.overlay({"extends": {}, "set": {"expert_offload": {"slot_memory": "gpu"}}}, base)
+
     def test_overlay_and_unset_update_additional_config_cleanly(self):
         c82 = load(self.CANDIDATE_82)
         tp2 = recipe.resolve(c82, "tp2-direct")
@@ -1178,6 +1187,12 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             {"expert_offload": {"lru_window_frac": 0.0}},
             {"expert_offload": {"lru_window_frac": 1.5}},
             {"expert_offload": {"half_life": 0}},
+            {"expert_offload": {"pair_eviction": 1}},
+            {"expert_offload": {"prefill_next_use": "yes"}},
+            {"expert_offload": {"prefill_memory_slots": 1.5, "slot_memory": "device"}},
+            {"expert_offload": {"prefill_memory_slots": 100}},
+            {"expert_offload": {"prefill_scratch_in_slots": 1, "slot_memory": "device"}},
+            {"expert_offload": {"prefill_scratch_in_slots": True}},
             {"expert_offload": {"cache_dir": ""}},
             {"expert_offload": {"extra": 1}},
             {"sink": "bad"},

@@ -613,15 +613,12 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     getattr(sc_pool, "prefill_protect_rows", 24),
                 )
             )
-            if M > prot_rows:
-                aligned_off = (nbytes + 255) // 256 * 256
-                hidden = int(self._plan.hidden)
-                # Always size trailing per-route BF16 staging space so multi-wave
-                # prefills reduce routes in exact k=0..topk-1 slot order (0-ULP
-                # bit-identical across cache residency and wave splits) while
-                # keeping plan.workspace_specs 2-stripped.
-                trailing_bytes = M * int(topk) * hidden * torch.bfloat16.itemsize
-                nbytes = aligned_off + trailing_bytes
+            if sc_pool is not None and sc_pool.lends_scratch(M):
+                nbytes = 1  # the slots lend it: see GlobalExpertSlotPool.borrow_scratch
+            elif M > prot_rows:
+                from spark_ds41.expert_slots.cache import prefill_scratch_bytes
+
+                nbytes = prefill_scratch_bytes(self._plan, M, int(topk))
         itemsize = self.workspace_dtype(self.output_dtype).itemsize
         return (0,), ((nbytes + itemsize - 1) // itemsize,), (M, K)
 

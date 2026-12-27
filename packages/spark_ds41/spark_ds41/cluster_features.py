@@ -161,10 +161,13 @@ class PrefillLayerSegmentsConfig:
 
     min_tokens: int = 4096
     boundaries: tuple[int, ...] = (2, 5, 8, 11, 14, 17, 20)
+    # The longest chunk that pauses, and the longest beside decodes: a paused chunk holds
+    # about 0.2 MiB of GPU memory per token. 0: every chunk may.
+    max_tokens: int = 0
 
 
 _PREFILL_LAYER_SEGMENTS_KEYS = frozenset(
-    {"enabled", "min_tokens", "boundaries", "max_interleave_steps"}
+    {"enabled", "min_tokens", "max_tokens", "boundaries", "max_interleave_steps"}
 )
 
 
@@ -221,6 +224,18 @@ def get_prefill_layer_segments_config(
             raw["min_tokens"], "scheduler.prefill_layer_segments.min_tokens"
         )
     )
+    max_tokens = (
+        defaults.max_tokens
+        if raw.get("max_tokens") is None
+        else _require_strict_positive_int(
+            raw["max_tokens"], "scheduler.prefill_layer_segments.max_tokens"
+        )
+    )
+    if 0 < max_tokens < min_tokens:
+        raise ValueError(
+            "scheduler.prefill_layer_segments.max_tokens must not be below min_tokens "
+            f"({min_tokens}), got {max_tokens}"
+        )
     if raw.get("boundaries") is None:
         boundaries = defaults.boundaries
     else:
@@ -249,7 +264,9 @@ def get_prefill_layer_segments_config(
                 f"it, and a paused prefill does not keep them; got {raw_boundaries!r}"
             )
         boundaries = tuple(parsed)
-    return PrefillLayerSegmentsConfig(min_tokens=min_tokens, boundaries=boundaries)
+    return PrefillLayerSegmentsConfig(
+        min_tokens=min_tokens, boundaries=boundaries, max_tokens=max_tokens
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -370,7 +387,12 @@ def get_sparse_kv_pool_config(vllm_config: Any = None) -> SparseKVPoolConfig:
 @dataclass(frozen=True, slots=True)
 class ExpertOffloadConfig:
     """How much of the experts a one- or two-Spark deployment holds in memory. The rest
-    are read from its SSD, into one pool that all layers share."""
+    are read from its SSD, into one pool that all layers share.
+
+    ``slot_memory`` is the kind of memory that holds the pool: ``"device"`` (GPU memory,
+    faster to compute from, but each read needs a copy) or ``"pinned"`` (the SSD writes to
+    it directly). It is a setting of the shape: which is faster depends on how many of the
+    experts fit."""
 
     slots: int = 0
     global_slots: int = 0
@@ -378,6 +400,17 @@ class ExpertOffloadConfig:
     prefill_protect_rows: int = 24
     offload_dspark: bool = False
     dspark_slots: int = 48
+    slot_memory: str = "pinned"
+    # Evict with the counts of which experts run together. Off until it is tested with the engine.
+    pair_eviction: bool = False
+    # Give a long prompt's slots to the layers its next chunks run, and read ahead for them.
+    prefill_next_use: bool = False
+    # Keep a long prompt's scratch in the memory of the last slots, which hold experts
+    # otherwise. Needs ``slot_memory`` ``"device"``.
+    prefill_scratch_in_slots: bool = False
+    # How many of ``global_slots`` have memory only between long prompts, which need it for
+    # their hidden states. Needs ``slot_memory`` ``"device"``.
+    prefill_memory_slots: int = 0
 
     @property
     def enabled(self) -> bool:
@@ -395,6 +428,11 @@ def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
         prefill_protect_rows=24 if protect_rows is None else int(protect_rows),
         offload_dspark=_parse_bool(cfg.get("offload_dspark"), False),
         dspark_slots=max(8, raw_dspark_slots) if raw_dspark_slots > 0 else 48,
+        slot_memory=str(cfg.get("slot_memory", "pinned")),
+        pair_eviction=_parse_bool(cfg.get("pair_eviction"), False),
+        prefill_next_use=_parse_bool(cfg.get("prefill_next_use"), False),
+        prefill_scratch_in_slots=_parse_bool(cfg.get("prefill_scratch_in_slots"), False),
+        prefill_memory_slots=int(cfg.get("prefill_memory_slots", 0) or 0),
     )
 
 

@@ -1,0 +1,145 @@
+diff --git a/packages/spark_ds41/spark_ds41/expert_slots/_reader.c b/packages/spark_ds41/spark_ds41/expert_slots/_reader.c
+index b67c10fa168..9e8cdfed14c 100644
+--- a/packages/spark_ds41/spark_ds41/expert_slots/_reader.c
++++ b/packages/spark_ds41/spark_ds41/expert_slots/_reader.c
+@@ -1363,7 +1363,7 @@ static PyObject *py_stats(PyObject *self, PyObject *args) {
+         return NULL;
+     }
+     return Py_BuildValue(
+-        "{s:O,s:O,s:O,s:I,s:I,s:I,s:I,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K}",
++        "{s:O,s:O,s:O,s:I,s:I,s:I,s:I,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K}",
+         "o_direct", r->o_direct ? Py_True : Py_False,
+         "buffers_registered", r->buffers_registered ? Py_True : Py_False,
+         "files_registered", r->files_registered ? Py_True : Py_False,
+@@ -1392,7 +1392,8 @@ static PyObject *py_stats(PyObject *self, PyObject *args) {
+         "lba_ordered_submissions", (unsigned long long)r->lba_ordered_submissions,
+         "contiguous_slot_pairs", (unsigned long long)r->contiguous_slot_pairs,
+         "copies_issued", (unsigned long long)r->copy_issued,
+-        "copy_wait_ns", (unsigned long long)r->copy_wait_ns
++        "copy_wait_ns", (unsigned long long)r->copy_wait_ns,
++        "copies_retired", (unsigned long long)r->copy_retired
+     );
+ }
+ 
+diff --git a/packages/spark_ds41/spark_ds41/expert_slots/cache.py b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
+index 8989028f9f9..730a3c8aa91 100644
+--- a/packages/spark_ds41/spark_ds41/expert_slots/cache.py
++++ b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
+@@ -74,7 +74,7 @@ DEFAULT_PIN_ALIGN = 65536
+ # Tile staging of the reader, in pieces of 1 MiB (PIECE_BYTES in _reader.c). The reader's
+ # queue limits keep at most about 135 MiB of reads in flight; the rest covers copies.
+ STAGING_PIECE_BYTES = 1 << 20
+-MAX_STAGING_PIECES = 192
++MAX_STAGING_PIECES = 1024
+ 
+ _TYPESTR = {
+     torch.uint8: "|u1",
+@@ -2275,6 +2275,11 @@ PLAN_MIN_TOKENS_LEFT = 4096
+ BORROW_MIN_ROWS = 1024
+ 
+ 
++_T: dict = {}
++_TL: list = [0, None]
++_TR: list = []
++
++
+ class GlobalExpertSlotPool:
+     """Shared MoE expert slot pool across all target (and optional DSpark draft) layers
+     on unified-memory SM121 (GB10). ``slot_memory`` is ``"device"`` or ``"pinned"``: see
+@@ -2399,6 +2404,7 @@ class GlobalExpertSlotPool:
+         self._ahead_end: int = 0
+         self.ahead_reads: int = 0
+         self.ahead_wait_ns: int = 0
++        self.trace_wait_ns: int = 0
+         self._free_slots: list[int] = list(range(S - 1, -1, -1))
+         self.bg_inflight_map: dict[tuple[int, int], int] = {}
+         self.bg_slot_to_key: dict[int, tuple[int, int]] = {}
+@@ -2601,7 +2607,7 @@ class GlobalExpertSlotPool:
+             self._tile_staging_host, _ = alloc_pinned_aligned(
+                 (tile_pieces * STAGING_PIECE_BYTES,), torch.uint8, device=self.device
+             )
+-            self._copy_stream = torch.cuda.Stream(self.device)
++            self._copy_stream = torch.cuda.Stream(self.device, priority=-1)
+         self._slot_ready_t = torch.ones((S,), dtype=torch.uint8)
+         self.slot_ready_np = self._slot_ready_t.numpy()
+ 
+@@ -3579,9 +3585,14 @@ class GlobalExpertSlotPool:
+             return
+         ready = torch.cuda.Event()
+         ready.record()
++        n = got = 0; worst = 0.0; t_in = time.perf_counter()
+         while not ready.query():
+-            self._mod.drain_ready_cqes(self._reader, self._consumer_stream())
++            t_d = time.perf_counter()
++            got += self._mod.drain_ready_cqes(self._reader, self._consumer_stream())
++            worst = max(worst, time.perf_counter() - t_d); n += 1
+             time.sleep(50e-6)
++        st = self._mod.stats(self._reader)
++        _T["loop"] = (n, got, round(worst * 1e3, 1), round((time.perf_counter() - t_in) * 1e3), "unretired", st["copies_issued"] - st["copies_retired"], "unread", max(0, self._ahead_end - st["total_bytes_read"]) >> 20)
+ 
+     def finish_read_ahead(self) -> None:
+         """Wait for ``read_ahead``'s reads, and read as much ahead next time as fits before
+@@ -3734,7 +3745,9 @@ class GlobalExpertSlotPool:
+         return int(torch.cuda.current_stream(self.device).cuda_stream)
+ 
+     def wait_role(self, role: int) -> None:
++        t0 = time.perf_counter_ns()
+         self._mod.wait_role(self._reader, role, self._consumer_stream())
++        self.trace_wait_ns += time.perf_counter_ns() - t0
+ 
+     def wait_slot_ready(self, slot: int) -> None:
+         self._mod.wait_slot_ready(self._reader, int(slot), self._consumer_stream())
+@@ -5107,12 +5120,20 @@ class PooledLayerSlotView:
+             )
+ 
+         t_sync0 = time.perf_counter_ns()
++        if rows >= 1024:
++            _T.clear(); _T["in"] = t_sync0; _T["pre"] = t_sync0 - _TL[0]
++            _T["ev"] = torch.cuda.Event(enable_timing=True); _T["ev"].record()
+         p.read_ahead_until(topk_ids)
+         topk_np = topk_ids.detach().cpu().numpy()
++        if rows >= 1024:
++            _T["sync"] = time.perf_counter_ns() - t_sync0
++            a0, r0 = p.ahead_reads, p.ahead_wait_ns
+         if not is_prefill and not self.nowait_decode:
+             p.host_sync_ns += time.perf_counter_ns() - t_sync0
+         t_host0 = time.perf_counter_ns()
+         p.finish_read_ahead()
++        if rows >= 1024:
++            _T["ahead_ms"] = (p.ahead_wait_ns - r0) / 1e6
+         if is_prefill and not self.nowait_decode and p.lends_scratch(rows):
+             workspace = p.borrow_scratch(prefill_scratch_bytes(plan, rows, topk))
+         elif p.lent_slots > 0:
+@@ -5195,7 +5216,11 @@ class PooledLayerSlotView:
+             )
+ 
+         if is_prefill:
+-            return self._run_prefill(
++            if rows >= 1024:
++                m0, w0, h0, t0 = self.misses, p.trace_wait_ns, self.hits, time.perf_counter_ns()
++                a0 = p.ahead_reads
++                ev0 = torch.cuda.Event(enable_timing=True); ev0.record()
++            res = self._run_prefill(
+                 plan,
+                 x,
+                 topk_ids,
+@@ -5209,6 +5234,19 @@ class PooledLayerSlotView:
+                 allow_banded=allow_banded,
+                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
+             )
++            if rows >= 1024:
++                now = time.perf_counter_ns()
++                ev1 = torch.cuda.Event(enable_timing=True); ev1.record()
++                prev = _TL[1]; _TL[1] = ev1
++                _TR.append((self.view_id, rows, int(uniq.size), self.misses - m0, p.ahead_reads - a0, p._ahead_budget, _T["pre"] / 1e6, _T["sync"] / 1e6, _T["ahead_ms"], (now - t0) / 1e6, (p.trace_wait_ns - w0) / 1e6, prev, _T["ev"], ev0, ev1, _T.get("loop")))
++                _TL[0] = now
++                if len(_TR) >= 20:
++                    torch.cuda.synchronize()
++                    for r in _TR:
++                        g = "%.0f %.0f %.0f" % (r[11].elapsed_time(r[12]) if r[11] is not None else 0, r[12].elapsed_time(r[13]), r[13].elapsed_time(r[14]))
++                        logger.warning("[ptrace] view=%d rows=%d uniq=%d miss=%d ahead=%d budget=%d host_pre=%.0f sync=%.0f aheadwait=%.0f run=%.0f iowait=%.0f gpu(between,sync,run)=%s loop(n,cqes,worst ms,ms)=%s", *r[:11], g, r[15])
++                    _TR.clear()
++            return res
+         if rows > 1 and not self.nowait_decode:
+             p._record_step_heat_snapshot(self.view_id, topk_np)
+         p.update_pair_gain(self.view_id, uniq)

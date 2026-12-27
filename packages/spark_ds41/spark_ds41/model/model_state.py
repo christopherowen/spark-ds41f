@@ -356,6 +356,7 @@ class DeepseekV41ModelState(DefaultModelState):
 
     def add_request(self, req_index: int, new_req_data: NewRequestData) -> None:
         super().add_request(req_index, new_req_data)
+        self.__dict__.setdefault("_live_requests", set()).add(new_req_data.req_id)
         if self.disk_engram_models:
             if new_req_data.prefill_token_ids is not None:
                 tokens = np.asarray(new_req_data.prefill_token_ids, dtype=np.int32)
@@ -450,6 +451,7 @@ class DeepseekV41ModelState(DefaultModelState):
 
     def remove_request(self, req_id: str) -> None:
         super().remove_request(req_id)
+        self.__dict__.setdefault("_live_requests", set()).discard(req_id)
         self._prefill_tokens.pop(req_id, None)
         cached = getattr(self, "_prefetched_engram_ids", None)
         if cached is not None and any(req[0] == req_id for req in cached[0][2]):
@@ -568,9 +570,54 @@ class DeepseekV41ModelState(DefaultModelState):
             )
         )
         state.encoder_only = encoder_only
+        if not force_full:
+            self._prepare_slot_memory(input_batch)
+        self._plan_expert_slots(input_batch, encoder_only)
         for m in getattr(self, "ced_models", ()):
             m._ced_encoder_only = encoder_only
         self._ced_batch = input_batch
+
+    def _prepare_slot_memory(self, batch) -> None:
+        """Tell the expert slots how large the step is, and whether a prompt is under way."""
+        from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+
+        pool = GlobalExpertSlotPool.get_active_pool()
+        if pool is None or pool.memory_slots == 0:
+            return
+        n = batch.num_reqs
+        rows = np.asarray(batch.num_scheduled_tokens[:n], dtype=np.int64)
+        ends = np.asarray(batch.num_computed_prefill_tokens_np[:n], dtype=np.int64) + rows
+        paused = getattr(self.model, "has_paused_prefill", None)
+        pool.prepare_memory(
+            int(rows.sum()),
+            prompt_under_way=bool((ends < np.asarray(batch.prefill_len_np[:n])).any())
+            or bool(callable(paused) and paused()),
+        )
+
+    def _plan_expert_slots(self, batch, encoder_only: bool) -> None:
+        """Tell the expert slots which layers the rest of a long prompt runs.
+
+        A chunk that ends at or before the replay floor runs only the layers before the
+        decoder's first, so until the prompt's last chunk no other layer needs experts.
+        """
+        from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+
+        pool = GlobalExpertSlotPool.get_active_pool()
+        if pool is None or pool.prefill_use is None:
+            return
+        layers = tokens_left = 0
+        if encoder_only and batch.num_reqs == 1:
+            end = int(batch.num_computed_prefill_tokens_np[0]) + int(
+                batch.num_scheduled_tokens[0]
+            )
+            layers = min(int(m.ced_decoder_start) for m in self.ced_models)
+            tokens_left = int(batch.prefill_len_np[0]) - end
+        pool.plan_prefill(
+            batch.req_ids[0] if layers else None,
+            layers,
+            tokens_left,
+            alone=len(self.__dict__.get("_live_requests", ())) == 1,
+        )
 
     def stage_full_cudagraph_attn(self, input_batch: InputBatch) -> None:
         state = self.ced_state

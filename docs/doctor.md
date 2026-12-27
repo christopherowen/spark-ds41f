@@ -113,8 +113,10 @@ revert it.
 These compare each node with the kernel policy in
 [config/kernel-trial.json](../config/kernel-trial.json): the 4 KiB kernel
 `7.0.0-1019-nvidia`, the 64 KiB kernel `7.0.0-1019-nvidia-64k`, NVIDIA
-580.178.04 and memory-saver 0.4.1. Corrections are collected at the end under
-`Kernel corrections (not executed)`.
+580.178.04 and memory-saver 0.4.2. A node whose installed driver is not 580.178.04 is
+compared with the policy's `archive_sets` instead, the kernels Ubuntu's archive pairs
+with its current driver: `7.0.0-1027` (or `7.0.0-1025` where it runs) and 580.196.07.
+Corrections are collected at the end under `Kernel corrections (not executed)`.
 
 | Check | Severity |
 | --- | --- |
@@ -125,7 +127,7 @@ These compare each node with the kernel policy in
 | A GRUB entry for the 64 KiB kernel, normal boot pinned to the policy's default, and no pending one-shot or recovery override | warn |
 | On 64 KiB: THP `never`, `vm.min_free_kbytes=45166`, `/swap-64k.img` active and `spark-ds41f-kernel-memory.service` active (`spark3-kernel-memory.service` counts as the same policy, with a rename warning) | warn |
 | Memory-saver DKMS installed for the 64 KiB kernel and selected for UVM; with Secure Boot, signed; on 64 KiB, loaded with leaf-table packing on | warn |
-| **The selected profile's kernel recommendations**: the running kernel and page size equal the profile's `host.kernel`; for a profile with `memory_saver_required`, the memory saver is loaded with packing on and the driver is 580.178.04 | warn |
+| **The selected profile's kernel recommendations**: the running kernel and page size equal the profile's `host.kernel`; for a profile with `memory_saver_required`, the memory saver is loaded with packing on and the driver is the policy's for that node | warn |
 | All nodes agree on kernel, page size, driver, loaded NVIDIA module sources, packing, THP, free-memory reserve, Secure Boot state and CPU governors | error |
 
 The 64 KiB kernel and memory saver are recommended for the 1M-context profiles,

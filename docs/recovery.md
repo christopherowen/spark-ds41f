@@ -101,6 +101,29 @@ and `doctor --live` checks both the next normal boot and the loaded kernel/modul
 The retained `7.0.0-1019-nvidia` entry uses the smaller
 [4 KiB serving profile](memory-profiles.md).
 
+### An update replaced the NVIDIA driver
+
+An ordinary `apt full-upgrade` or DGX OS update on a node with 580.178.04 installs
+580.196.07 and removes the NVIDIA modules of the `7.0.0-1019` kernels. If GRUB is still
+pinned to one of those kernels, the next boot has no NVIDIA driver. If another
+64 KiB kernel boots with memory saver 0.4.1 or older, stock UVM loads: serving can start,
+without the memory saving. `doctor --live` and `cluster start` warn about both.
+
+580.178.04 cannot be reinstalled from Ubuntu's archive, so move every node of the
+cluster to the 580.196.07 kernel, with the service stopped, from a clean checkout:
+
+```sh
+sudo scripts/install-64k-kernel     # installs 7.0.0-1027-nvidia-64k and pins it in GRUB
+scripts/install-memory-saver        # replaces the older registration
+sudo reboot
+```
+
+Then run the checks in [setup.md](setup.md#2-kernel-64-kib-profiles). That kernel and
+driver are not qualified here. To stay on 580.178.04, hold its packages before updating
+(same section).
+
+### Kexec HandOver
+
 The 7.0 kernel enables Kexec HandOver by default
 (`CONFIG_KEXEC_HANDOVER_ENABLE_DEFAULT=y`) with no CMA area
 (`CONFIG_CMA_SIZE_MBYTES=0`). Its scratch pages stay migrate-CMA without being

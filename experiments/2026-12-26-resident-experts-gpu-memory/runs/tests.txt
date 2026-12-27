@@ -1,0 +1,57 @@
+== native
+............                                                             [100%]
+=============================== warnings summary ===============================
+tests/test_native_reader_failures.py: 14 warnings
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 3 durations ==============================
+1.45s call     tests/test_native_reader_failures.py::test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue[full-ample-staging-host-slots]
+0.83s call     tests/test_native_reader_failures.py::test_expert_slots_hold_their_last_expert_however_late_the_copies[short-staging]
+0.70s call     tests/test_native_reader_failures.py::test_expert_slots_hold_their_last_expert_however_late_the_copies[ample-staging]
+12 passed, 14 warnings in 8.73s
+== reader
+................                                                         [100%]
+=============================== warnings summary ===============================
+../../../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/kernels/moe/test_expert_pool_optimizations.py: 3 warnings
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 3 durations ==============================
+8.02s call     tests/kernels/moe/test_expert_pool_optimizations.py::test_double_buffered_prefill_waves_and_128_row_c_split_routes
+3.14s call     tests/kernels/moe/test_expert_pool_fast_decode.py::test_piece_striped_bg_queue_zero_dup_promotion_and_stale_cancellation
+1.96s call     tests/kernels/moe/test_expert_pool_fast_decode.py::test_fast_host_route_and_victim_select_bit_exact_with_python_path[id_dtype0]
+16 passed, 17 warnings in 19.52s
+== rest
+.....................................................................    [100%]
+=============================== warnings summary ===============================
+../../../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/kernels/moe/test_tilelang_moe_column_strips.py: 6 warnings
+tests/kernels/moe/test_tp12_vision_and_mem.py: 9 warnings
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+tests/v1/worker/test_contiguous_cuda_pool.py::test_evacuate_and_restore_preserves_cuda_tensors_and_aliases
+tests/v1/worker/test_contiguous_cuda_pool.py::test_allocate_soaked_pool_anchors_inside_pool_with_prior_cached_free
+tests/v1/worker/test_contiguous_cuda_pool.py::test_hot_tier_reservation_places_drafter_ahead_of_target_moe
+    if not isinstance(obj, torch.Tensor):
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 3 durations ==============================
+5.76s call     tests/kernels/moe/test_tilelang_moe_column_strips.py::test_column_strip_prefill_bit_exact[plan_dtype0-out_dtype0-False-5120-576-8-96]
+3.46s call     tests/kernels/moe/test_tilelang_moe_column_strips.py::test_run_banded_on_stripped_slot_map_plan_when_bf16_rows_exceeds_layout_rows
+3.32s call     tests/kernels/moe/test_tilelang_moe_column_strips.py::test_column_strip_prefill_bit_exact[plan_dtype0-out_dtype0-False-512-256-32-160]
+69 passed, 32 warnings in 34.82s
+== slots
+.................                                                        [100%]
+=============================== warnings summary ===============================
+../../../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/kernels/moe/test_deepseek_v41_expert_slots.py: 6 warnings
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 3 durations ==============================
+21.17s call     tests/kernels/moe/test_deepseek_v41_expert_slots.py::test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact[2304-1]
+12.99s call     tests/kernels/moe/test_deepseek_v41_expert_slots.py::test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact[1152-2]
+4.78s call     tests/kernels/moe/test_deepseek_v41_expert_slots.py::test_tilelang_experts_layer_integration_with_slot_cache
+17 passed, 20 warnings in 56.52s

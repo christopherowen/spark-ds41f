@@ -148,6 +148,18 @@ def test_a_chat_with_steps_left_gets_the_pauses(steps, action):
     assert _Scheduler([long, _chat(steps=steps)]).plan(long)[0] == action
 
 
+def test_a_chunk_longer_than_max_tokens_never_pauses():
+    long = _prompt("long", 54_400)
+    scheduler = _Scheduler([long, _chat()])
+    for max_tokens, action in ((CHUNK, "start"), (CHUNK - 1, "normal")):
+        scheduler._prefill_segments_cfg.max_tokens = max_tokens
+        assert scheduler.plan(long)[0] == action
+        # The chunks beside decodes are at most this long, so the pauses are kept there.
+        assert scheduler._deep_chunk_threshold(32_784, 0, 1) == max_tokens
+        assert scheduler._deep_chunk_threshold(32_784, 0, 0) == 32_784
+        assert scheduler._deep_chunk_threshold(4_104, 0, 1) == 4_104
+
+
 def test_a_waiting_prompt_counts_by_what_it_has_left_to_prefill():
     long = _prompt("long", 54_400)
     follow_up = _prompt("follow-up", 60_000)

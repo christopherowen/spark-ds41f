@@ -1,0 +1,22 @@
+{
+  "notes": "tp1 of r6 with this commit's spark_ds41 mounted over the image's and every option off: the control.",
+  "extends": {
+    "config": "experiments/2026-12-25-vllm-0.36.0/tp1.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    }
+  }
+}

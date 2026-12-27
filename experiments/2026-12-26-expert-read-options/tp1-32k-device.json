@@ -1,0 +1,15 @@
+{
+  "notes": "The 16K arm with GPU-memory slots, and 32K prompt chunks: half the reads per token again. KV cache for two 32K chunks in flight beside one 1M context.",
+  "extends": {
+    "config": "experiments/2026-12-26-expert-read-options/tp1-16k-device.json"
+  },
+  "set": {
+    "sizing": {
+      "max_num_batched_tokens": 32800,
+      "kv_cache_memory_bytes": 2751463424
+    },
+    "expert_offload": {
+      "global_slots": 5020
+    }
+  }
+}

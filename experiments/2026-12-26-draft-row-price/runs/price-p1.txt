@@ -1,0 +1,24 @@
+joined steps 2855
+
+== 1 streams: 2254 steps, mean 138 ms, 1115 MiB, live rows 2.9, engine's price 0.419, its cutoff 0.426
+  ms   fixed 62.92±1.19  per live row 25.86±0.31  per live row of the step before -0.83±0.31  (n=2221)   relative price 0.411, with the after-effect 0.398
+  mib  fixed 66.47±20.42  per live row 366.30±5.34  per live row of the step before -14.97±5.34  (n=2236)   relative price 5.511, with the after-effect 5.286
+  miss fixed -2.77±0.78  per live row 13.99±0.20  per live row of the step before -0.34±0.20  (n=2218)   relative price -5.053, with the after-effect -4.929
+    live  1..1  n  542  ms   86.5  MiB    385  misses  11.9
+    live  2..2  n  586  ms  113.5  MiB    779  misses  24.4
+    live  3..3  n  393  ms  139.9  MiB   1149  misses  37.9
+    live  4..4  n  275  ms  165.4  MiB   1480  misses  52.4
+    live  5..5  n  162  ms  191.5  MiB   1835  misses  67.4
+    live  6..6  n  273  ms  223.4  MiB   2292  misses  87.0
+    live  7..8  n   23  ms  265.2  MiB   2832  misses 114.1
+
+== 4 streams: 491 steps, mean 292 ms, 3078 MiB, live rows 8.0, engine's price 0.291, its cutoff 0.250
+  ms   fixed 38.70±7.24  per live row 29.45±0.71  per live row of the step before 2.38±0.70  (n=489)   relative price 0.761, with the after-effect 0.822
+  mib  fixed -169.72±98.30  per live row 375.16±9.70  per live row of the step before 32.81±9.53  (n=489)   relative price -2.210, with the after-effect -2.404
+  miss fixed -38.39±5.04  per live row 19.06±0.50  per live row of the step before 1.48±0.49  (n=490)   relative price -0.497, with the after-effect -0.535
+    live  4..4  n  112  ms  187.0  MiB   1698  misses  58.6
+    live  6..6  n   45  ms  230.4  MiB   2304  misses  85.6
+    live  7..8  n  190  ms  270.0  MiB   2811  misses 109.5
+    live  9..11 n   38  ms  338.0  MiB   3718  misses 153.6
+    live 12..16 n   82  ms  430.4  MiB   4863  misses 216.2
+    live 17..24 n   17  ms  666.0  MiB   7712  misses 377.0

@@ -54,6 +54,7 @@ def test_full_additional_config_schema_resolution() -> None:
                 "slots": 240,
                 "global_pool": True,
                 "global_slots": 10120,
+                "slot_memory": "device",
                 "static_slots": 0,
                 "cache_dir": "/cache/ds41_expert_slots",
                 "half_life": 128,
@@ -86,10 +87,16 @@ def test_full_additional_config_schema_resolution() -> None:
     assert eo.enabled is True
     assert eo.slots == 240
     assert eo.global_slots == 10120
+    assert eo.slot_memory == "device"
+    assert cluster_features.ExpertOffloadConfig().slot_memory == "pinned"
     assert eo.cache_dir == "/cache/ds41_expert_slots"
     assert eo.prefill_protect_rows == 24
     assert eo.offload_dspark is False
     assert eo.dspark_slots == 48  # 0 resolves to default minimum reserve 48 when unused
+    assert eo.prefill_memory_slots == 0
+    assert eo.pair_eviction is False
+    assert eo.prefill_next_use is False
+    assert eo.prefill_scratch_in_slots is False
 
     fp = cluster_features.provenance_fingerprint(cfg)
     assert "dead_rows_tau" not in fp  # accepted from older profiles, and unused
@@ -133,6 +140,11 @@ def test_expert_offload_on_one_spark_and_without_it(monkeypatch: pytest.MonkeyPa
                 "static_slots": 0,
                 "offload_dspark": True,
                 "dspark_slots": 96,
+                "prefill_memory_slots": 200,
+                "pair_eviction": True,
+                "prefill_next_use": True,
+                "slot_memory": "device",
+                "prefill_scratch_in_slots": True,
             }
         }
     )
@@ -141,6 +153,10 @@ def test_expert_offload_on_one_spark_and_without_it(monkeypatch: pytest.MonkeyPa
     assert eo_tp1.enabled is True
     assert eo_tp1.offload_dspark is True
     assert eo_tp1.dspark_slots == 96
+    assert eo_tp1.prefill_memory_slots == 200
+    assert eo_tp1.pair_eviction is True
+    assert eo_tp1.prefill_next_use is True
+    assert eo_tp1.prefill_scratch_in_slots is True
     assert os.environ["VLLM_DS41_EXPERT_SLOTS"] == "-1"
 
     # A process that has no config at hand sees what it was configured with.
@@ -173,3 +189,17 @@ def test_a_prefill_never_pauses_past_the_layer_that_picks_candidates() -> None:
     assert parse(config([2, 24], candidate_source_layer_id=24)).boundaries == (2, 24)
     with pytest.raises(ValueError, match="past layer 12"):
         parse(config([2, 14], candidate_source_layer_id=12))
+
+
+def test_the_longest_chunk_that_pauses_is_not_below_the_shortest() -> None:
+    def parse(**segments):
+        return cluster_features.get_prefill_layer_segments_config(
+            NS(additional_config={"scheduler": {"prefill_layer_segments": segments}})
+        )
+
+    assert parse(min_tokens=4096).max_tokens == 0
+    assert parse(max_tokens=16384).max_tokens == 16384
+    with pytest.raises(ValueError, match="not be below min_tokens"):
+        parse(min_tokens=4096, max_tokens=4095)
+    with pytest.raises(ValueError, match="positive integer"):
+        parse(max_tokens=0)

@@ -1,0 +1,8 @@
+{
+  "notes": "On tp1.json of this experiment: 32K prompt chunks, with the memory they need while a prompt runs taken from 400 of 5,400 slots. KV cache as in tp1-32k-device.json of the read options.",
+  "extends": {"config": "experiments/2026-12-26-prompt-memory-slots/tp1.json"},
+  "set": {
+    "sizing": {"max_num_batched_tokens": 32800, "kv_cache_memory_bytes": 2751463424},
+    "expert_offload": {"global_slots": 5400, "prefill_memory_slots": 400}
+  }
+}

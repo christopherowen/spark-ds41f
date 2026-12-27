@@ -1,0 +1,27 @@
+sp2 (GB10, driver 580.196.07, kernel 7.0.0-1027-nvidia, 4 KiB pages), 2026-12-26, GPU at 2,190 MHz.
+memory-types/types.cu, one process per type, medians of 4 after a discarded first run. GB/s.
+"DRAM" reads 960 MiB once, "L2" reads 12 MiB 200 times, "4x" reads 80 pieces of 12 MiB 4 times each.
+"wrong sums": 12 MiB cached by the L2, overwritten by an O_DIRECT read, then summed on the GPU.
+
+type                     | register loads       | bulk (TMA) copies    | drive can write
+                         | DRAM   L2      4x    | DRAM   L2      4x    |
+cudaMalloc               | 240.4  1919.9  682.6 | 238.1  1727.3  651.2 | no
+cudaMalloc (repeat)      | 240.8  1919.5  681.1 | 236.8  1727.9  647.9 | no
+cuMemCreate DEVICE       | 240.4  1928.6  683.6 | 238.5  1725.8  650.8 | no (host access refused, error 801)
+cudaHostAlloc            | 223.3   221.9  213.5 | 210.5   231.7  224.6 | yes, wrong sums 0/24
+cudaHostAlloc WC         | 231.7   235.7        |                      | not tried
+cuMemCreate HOST_NUMA    | 241.1   241.5  238.4 | 237.8   241.6  237.3 | "Bad address", host access not granted in the test
+cudaMallocManaged        | 162.9  1858.7  384.9 | 165.6  1606.0  376.7 | O_DIRECT yes, io_uring registration "Bad address", wrong sums 0/24
+mmap, huge pages (ATS)   | 163.8  1903.7  413.7 | 165.6  1715.1  384.8 | yes, wrong sums 0/24
+mmap + cudaHostRegister  | 162.4  1904.4  414.1 | 165.0  1704.3  358.1 | yes, wrong sums 0/24
+
+An earlier run of the first two on the same node: cudaMalloc 239 / 1,897 / 676, cudaHostAlloc 215 / 223 / 230.
+
+memory-types/copy.cu, cudaHostAlloc to cudaMalloc:
+copy  0.25 MiB: one 11 us  | batch 39.8, two streams 37.1, kernel  49.4 GB/s
+copy  1.00 MiB: one 27 us  | batch 49.7, two streams 46.7, kernel  83.6 GB/s
+copy  4.50 MiB: one 95 us  | batch 53.0, two streams 51.3, kernel  98.5 GB/s
+copy  9.00 MiB: one 182 us | batch 53.5, two streams 52.6, kernel 100.2 GB/s
+copy 18.00 MiB: one 356 us | batch 53.8, two streams 53.2, kernel 103.1 GB/s
+A cudaMemcpyAsync call costs the CPU 1.4 to 1.5 us.
+GPU reads of cudaMalloc memory beside copies: 242.1 GB/s alone, 230.4 at 6 GB/s of copies, 218.0 at 12 GB/s.

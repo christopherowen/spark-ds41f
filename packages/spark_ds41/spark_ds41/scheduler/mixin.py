@@ -639,6 +639,9 @@ class SparkSchedulerMixin:
         min_tokens = int(getattr(cfg, "min_tokens", 0) or 0)
         if num_new_tokens < min_tokens:
             return "normal", False, ()
+        # Longer chunks start only without decodes: a prompt that arrives waits for one.
+        if 0 < self._max_paused_tokens() < num_new_tokens:
+            return "normal", False, ()
         if seg_mode == "normal" and not self._spark_has_concurrent_work_for_segments(
             request,
             has_other_scheduled=has_other_scheduled,
@@ -902,6 +905,10 @@ class SparkSchedulerMixin:
             num_runnable_decodes,
         )
 
+    def _max_paused_tokens(self) -> int:
+        """The longest chunk that may pause between layers, or 0 for no limit."""
+        return int(getattr(getattr(self, "_prefill_segments_cfg", None), "max_tokens", 0) or 0)
+
     def _deep_chunk_threshold(
         self,
         base_threshold: int,
@@ -913,7 +920,14 @@ class SparkSchedulerMixin:
         Chunks shrink past 256K and 512K tokens only where they cannot pause between
         layers (pipeline shapes). Elsewhere the pauses already bound a decode's wait,
         and a smaller chunk has as many of them, so shrinking only slows the prompt.
+
+        ``prefill_layer_segments.max_tokens`` limits the chunks beside decodes: a paused
+        chunk holds its hidden states in GPU memory.
         """
+        if num_runnable_decodes > 0 and base_threshold > 0:
+            cap = SparkSchedulerMixin._max_paused_tokens(self)
+            if 0 < cap < base_threshold:
+                base_threshold = cap
         if (
             base_threshold <= SparkSchedulerMixin._DEEP_CONTEXT_CHUNK_GRID
             or num_runnable_decodes <= 0

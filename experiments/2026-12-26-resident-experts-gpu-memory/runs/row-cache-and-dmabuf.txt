@@ -1,0 +1,48 @@
+spark-0016 7.0.0-1027-nvidia driver 580.196.07, 208 MHz page 4096
+/usr/bin/cc
+/usr/bin/gcc
+/usr/bin/pkg-config
+cudaMalloc: export 1
+cuMemCreate(DEVICE): export 1
+dmabuf exit 0
+core 9
+run 1
+  262144 rows  4 KiB pages  one by one  write-combined:  36: 1.8 us  144: 6.9 us  576: 27.7 us  99072: 5860.7 us
+  262144 rows  4 KiB pages  one by one  cached host   :  36: 2.0 us  144: 7.6 us  576: 29.8 us  99072: 5571.2 us
+  262144 rows  4 KiB pages  prefetched  write-combined:  36: 1.9 us  144: 7.3 us  576: 28.9 us  99072: 5874.0 us
+  262144 rows  4 KiB pages  prefetched  cached host   :  36: 2.0 us  144: 7.5 us  576: 29.8 us  99072: 5548.2 us
+  262144 rows  2 MiB pages  one by one  write-combined:  36: 1.8 us  144: 7.0 us  576: 27.5 us  99072: 5829.2 us
+  262144 rows  2 MiB pages  one by one  cached host   :  36: 2.0 us  144: 7.6 us  576: 29.7 us  99072: 5571.1 us
+  262144 rows  2 MiB pages  prefetched  write-combined:  36: 1.9 us  144: 7.4 us  576: 28.9 us  99072: 5856.6 us
+  262144 rows  2 MiB pages  prefetched  cached host   :  36: 2.0 us  144: 7.4 us  576: 29.8 us  99072: 5596.0 us
+ 4194304 rows  4 KiB pages  one by one  write-combined:  36: 2.7 us  144: 10.0 us  576: 38.6 us  99072: 7337.1 us
+ 4194304 rows  4 KiB pages  one by one  cached host   :  36: 2.7 us  144: 10.3 us  576: 39.8 us  99072: 7375.5 us
+ 4194304 rows  4 KiB pages  prefetched  write-combined:  36: 2.5 us  144: 10.0 us  576: 39.2 us  99072: 7338.0 us
+ 4194304 rows  4 KiB pages  prefetched  cached host   :  36: 2.6 us  144: 10.1 us  576: 39.2 us  99072: 7223.0 us
+ 4194304 rows  2 MiB pages  one by one  write-combined:  36: 2.2 us  144: 8.9 us  576: 35.5 us  99072: 6845.5 us
+ 4194304 rows  2 MiB pages  one by one  cached host   :  36: 2.3 us  144: 9.3 us  576: 36.9 us  99072: 6808.9 us
+ 4194304 rows  2 MiB pages  prefetched  write-combined:  36: 2.4 us  144: 9.3 us  576: 36.9 us  99072: 6892.8 us
+ 4194304 rows  2 MiB pages  prefetched  cached host   :  36: 2.4 us  144: 9.4 us  576: 37.1 us  99072: 6850.7 us
+AnonHugePages:   1189888 kB
+run 2
+  262144 rows  4 KiB pages  one by one  write-combined:  36: 1.8 us  144: 6.8 us  576: 27.6 us  99072: 5846.3 us
+  262144 rows  4 KiB pages  one by one  cached host   :  36: 2.0 us  144: 7.5 us  576: 29.8 us  99072: 5564.8 us
+  262144 rows  4 KiB pages  prefetched  write-combined:  36: 1.9 us  144: 7.3 us  576: 28.9 us  99072: 5862.4 us
+  262144 rows  4 KiB pages  prefetched  cached host   :  36: 2.0 us  144: 7.5 us  576: 29.7 us  99072: 5562.4 us
+  262144 rows  2 MiB pages  one by one  write-combined:  36: 1.8 us  144: 7.0 us  576: 27.4 us  99072: 5853.4 us
+  262144 rows  2 MiB pages  one by one  cached host   :  36: 2.0 us  144: 7.4 us  576: 29.7 us  99072: 5582.1 us
+  262144 rows  2 MiB pages  prefetched  write-combined:  36: 1.9 us  144: 7.3 us  576: 28.9 us  99072: 5855.3 us
+  262144 rows  2 MiB pages  prefetched  cached host   :  36: 2.0 us  144: 7.5 us  576: 29.6 us  99072: 5553.2 us
+ 4194304 rows  4 KiB pages  one by one  write-combined:  36: 2.7 us  144: 9.9 us  576: 38.7 us  99072: 7256.2 us
+ 4194304 rows  4 KiB pages  one by one  cached host   :  36: 2.6 us  144: 9.8 us  576: 38.9 us  99072: 7179.2 us
+ 4194304 rows  4 KiB pages  prefetched  write-combined:  36: 2.5 us  144: 9.7 us  576: 38.5 us  99072: 7231.9 us
+ 4194304 rows  4 KiB pages  prefetched  cached host   :  36: 2.6 us  144: 9.9 us  576: 38.8 us  99072: 7159.5 us
+ 4194304 rows  2 MiB pages  one by one  write-combined:  36: 2.3 us  144: 9.0 us  576: 36.0 us  99072: 6893.1 us
+ 4194304 rows  2 MiB pages  one by one  cached host   :  36: 2.4 us  144: 9.4 us  576: 37.0 us  99072: 6819.5 us
+ 4194304 rows  2 MiB pages  prefetched  write-combined:  36: 2.3 us  144: 9.3 us  576: 37.0 us  99072: 6891.2 us
+ 4194304 rows  2 MiB pages  prefetched  cached host   :  36: 2.4 us  144: 9.4 us  576: 37.2 us  99072: 6865.7 us
+AnonHugePages:   1189888 kB
+
+DMA-BUF support, sp8: CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED is 0 on the host (CUDA 13.0) and in the
+exp-candidate-90-r10k image (CUDA 13.5); cuMemGetHandleForAddressRange on cuMemAlloc memory of 2 and
+64 MiB returns 1 (invalid value) with flags 0 and 1.

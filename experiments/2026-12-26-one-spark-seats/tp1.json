@@ -1,0 +1,8 @@
+{
+  "notes": "The combined one-Spark profile with 8 requests at a time instead of 4. 24 slots pay for the graphs of 28 to 48 rows; the prompt chunk stays 32,776 tokens.",
+  "extends": {"config": "experiments/2026-12-26-draft-row-price/tp1-32k.json"},
+  "set": {
+    "sizing": {"max_num_seqs": 8, "max_num_batched_tokens": 32824},
+    "expert_offload": {"global_slots": 5346}
+  }
+}

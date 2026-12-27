@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Install the pinned 64 KiB kernel packages from config/kernel-trial.json and pin GRUB default.
+# The installed NVIDIA driver decides which set: the qualified kernel's NVIDIA modules install
+# only beside the qualified driver, and every other node gets the archive's current set.
 set -euo pipefail
 
 if [[ "$(id -u)" -ne 0 ]]; then
@@ -7,14 +9,17 @@ if [[ "$(id -u)" -ne 0 ]]; then
 fi
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-readarray -t specs < <(python3 - "$root/config/kernel-trial.json" <<'PY'
-import json, sys
-policy = json.load(open(sys.argv[1]))
+readarray -t specs < <(python3 -B - "$root" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1] + "/scripts")
+import kernel_readiness
+policy = kernel_readiness.this_host_policy(sys.argv[1] + "/config/kernel-trial.json")
 print(policy["candidate"])
 for pkg, ver in policy["packages"].items():
     print(pkg if pkg.startswith("linux-modules-nvidia-") else f"{pkg}={ver}")
 PY
 )
+[ "${#specs[@]}" -gt 0 ] || exit 2
 
 candidate=${specs[0]}
 packages=("${specs[@]:1}")

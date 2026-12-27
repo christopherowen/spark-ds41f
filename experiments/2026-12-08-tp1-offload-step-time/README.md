@@ -10,6 +10,7 @@
 1. **`cudaHostAlloc` vs `cudaMalloc` TMA load bandwidth (`SM121` GB10 unified LPDDR5X):**
    - `GlobalExpertSlotPool` allocates expert tile/code/base buffers via `alloc_pinned_aligned` (`cudaHostAllocMapped` + `cudaHostGetDevicePointer`) so `io_uring` `IORING_OP_READ_FIXED` DMAs NVMe pages straight into zero-copy GPU-addressable LPDDR5X with zero `cudaMemcpyAsync` bounce.
    - Because GB10 shares one physical 256-bit LPDDR5X memory controller across CPU and GPU, hardware TMA descriptors read device-mapped pinned pages over the exact same coherent memory path and L2 cache as `cudaMalloc`.
+   - **Correction (2026-12-26):** this was argued, not measured, and it is wrong. TMA loads read `cudaHostAlloc` memory at 211 GB/s against 238 from `cudaMalloc`, and the L2 does not cache it: 232 GB/s re-read against 1,727 (`experiments/2026-12-26-resident-experts-gpu-memory/runs/memory-types.txt`).
 2. **`ld.global.v4` vs `cp.async` vs hardware TMA in routed MoE GEMM (`SM121`):**
    - Active routed MoE kernels (`spark_ds41/tilelang/moe.py`) already lower `T.copy` through hardware `cp.async.bulk.tensor` (`TMA`) on 128-byte-aligned 4-bit tiles/activations and `cp.async.ca.shared.global` on 16-byte scale/tail vectors (`stages=2` on `gate_up`, `stages=3` on `down_proj`).
 
