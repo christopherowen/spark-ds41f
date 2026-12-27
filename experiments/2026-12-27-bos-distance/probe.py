@@ -133,9 +133,12 @@ def edge(base, out, args):
     for w in args.words.split(","):
         ids = enc((" " + w) * 4200)
         for t, h in tail.items():
-            jobs += [("lead0", w, t, 0, d, [BOS] + ref + ids[: d - len(ref) - len(h)] + h) for d in near + far]
+            if args.tails and t not in args.tails.split(","):
+                continue
+            at = list(range(*map(int, args.dense.split(":")))) if args.dense else near + far
+            jobs += [("lead0", w, t, 0, d, [BOS] + ref + ids[: d - len(ref) - len(h)] + h) for d in at]
     blue = enc(" blue" * 300)
-    for k in (24, 100, 200, 400, 1000):
+    for k in () if args.dense else (24, 100, 200, 400, 1000):
         for d in (60, 120, 125, 127, 128, 129, 130, 135, 200, 256):
             h = tail["hello"]
             jobs.append((f"lead{k}", "blue", "hello", k, d, space * k + [BOS] + ref + blue[: d - len(ref) - len(h)] + h))
@@ -266,6 +269,8 @@ if __name__ == "__main__":
     ap.add_argument("--distances", default="9,16,24,32,48,64,80,96,112,120,124,126,127,128,129,130,131,132,136,144,160,200,"
                                           "256,257,320,384,385,512,768,1024,2048,4096")
     ap.add_argument("--words", default="blue,red,the,one,and,data,ok,hello,0,very")
+    ap.add_argument("--dense", default="", help="edge: every distance of range start:stop:step instead of the default ones")
+    ap.add_argument("--tails", default="", help="edge: hello, json or both")
     ap.add_argument("--have", nargs="*", default=[], help="sweep outputs whose points are not measured again")
     ap.add_argument("--corpus", default=".")
     ap.add_argument("--docs", type=int, default=60)
