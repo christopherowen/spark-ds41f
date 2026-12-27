@@ -60,7 +60,7 @@ Engine boots: `tools/ab_driver.sh` on the head node, two boots per arm in the or
 | `dgx4` spread | 246.4 / 242.1 | 247.2 / 247.6 | +1.3% | 83, 88% | 94, 95% |
 | `dgx4` slices | 237.8 / 238.7 | 250.1 / 249.5 | +4.8% | 83, 88% | 94, 95% |
 
-The border is at the same address. No run with the sort is slower than a run without it on the same node. The gain is less even than with 4 KiB pages: this kernel merges free memory into blocks of up to 512 MiB, so the cleanup alone sometimes leaves a good order, and the scrambling has less to mix. The sort takes 1.7 to 2.0 s and leaves no huge page behind. Most free memory still comes back as 2 MiB pages (42,000 to 59,000 of them, against 1 to 67 of 512 MiB), so both sizes matter here.
+The border is at the same address. In `spread` and `slices` no run with the sort is slower than a run without it on the same node. `in order` varies between 241 and 257 GB/s in both arms and shows no clear change. The gain is less even than with 4 KiB pages: this kernel merges free memory into blocks of up to 512 MiB, so the cleanup alone sometimes leaves a good order, and the scrambling has less to mix. The sort takes 1.7 to 2.0 s and leaves no huge page behind. Most free memory still comes back as 2 MiB pages (42,000 to 59,000 of them, against 1 to 67 of 512 MiB), so both sizes matter here.
 
 ### Memory timings, 4 KiB kernel
 
