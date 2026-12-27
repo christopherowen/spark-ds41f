@@ -3,7 +3,8 @@
 
 sweep   the next-token distribution after a fixed reply prefix, with the filler between BOS and the
         prefix grown so the prefix's last token sits at a chosen distance from BOS
-scan    prompt logprobs over whole texts: every position whose prediction is the BOS-only prior
+scan    the same distribution at positions stepped through whole texts, ordinary and repetitive
+repeat  chat replies to long repetitive messages; the server's Sink: log lines give the sunk rows
 live    chat replies at chosen prompt lengths; the server's Sink: log lines give the sunk rows
 ttft    first streamed token with and without the hold (max_tokens 1 commits at once)
 
@@ -114,8 +115,8 @@ def sweep(base, out, args):
 
 
 def scan(base, out, args):
-    prior = [k for k, _ in top(base, [BOS])[:10]]
-    out({"kind": "prior", "top": prior})
+    prior = top(base, [BOS])
+    out({"kind": "prior", "top": prior[:10]})
     docs = []
     rng = random.Random(2)
     files = sorted(glob.glob(args.corpus + "/**/*", recursive=True))
@@ -134,24 +135,47 @@ def scan(base, out, args):
         else:
             docs.append((name, tok(base, unit * args.doc_tokens * 2)[: args.doc_tokens]))
 
+    # One request a position: the text up to it, a cached prefix of the next one. (prompt_logprobs would score
+    # every position in one request, but ranks 1,024 rows at a time and needs about 5.5 GiB for it.)
     def run(d):
         name, body = d
         ids = [BOS, USER] + body if not name.startswith("rep:hi_turn") else [BOS] + body
-        c = post(base, "/v1/completions", {"model": MODEL, "prompt": ids, "max_tokens": 1, "temperature": 0,
-                                           "prompt_logprobs": 10, "return_tokens_as_token_ids": True})
-        rows = c["choices"][0]["prompt_logprobs"]
-        flat = []
-        for i, row in enumerate(rows):  # row i predicts token i, so its input sits at distance i - 1
-            if not row or i < 2:
-                continue
-            best = sorted(((k, v["logprob"], v.get("rank")) for k, v in row.items()), key=lambda t: -t[1])[:10]
-            # keys are token ids; the prior's keys are "token_id:N"
-            shared = sum(1 for k, _, _ in best if f"token_id:{k}" in prior)
-            if shared >= 5 and math.exp(best[0][1]) < 0.5:
-                flat.append((i - 1, shared, round(math.exp(best[0][1]), 3)))
-        return {"kind": "scan", "doc": name, "tokens": len(ids), "flat": flat}
+        rep, flat, near, n, last = name.startswith("rep:"), [], [], 0, None
+        at = list(range(40, 140, 25)) + list(range(140, 700, 20 if rep else 80)) + list(range(700, len(ids), 330 if rep else 400))
+        for d in at:
+            if d >= len(ids):
+                break
+            dist = top(base, ids[: d + 1])
+            s, p1 = overlap(dist, prior)
+            n += 1
+            if is_flat(dist, prior):
+                flat.append((d, s, round(p1, 3)))
+            elif s >= 4:
+                near.append((d, s, round(p1, 3), dist[0][0]))
+        return {"kind": "scan", "doc": name, "tokens": len(ids), "read": n, "first": at[0], "flat": flat, "near": near}
     with cf.ThreadPoolExecutor(args.streams) as ex:
         for r in ex.map(run, docs):
+            out(r)
+
+
+def repeat(base, out, args):
+    """Chat replies to long repetitive messages: sglang PR 58929 says these still collapse past 256 and 384."""
+    jobs = [(unit, n, think, seed) for unit in ("very ", "a ", "ha", "hello ", "\u4f60\u597d", "1 ", ". ") for n in (60, 200, 350, 450, 1200)
+            for think in (False, True) for seed in range(args.seeds)]
+    random.Random(4).shuffle(jobs)
+
+    def run(j):
+        unit, n, think, seed = j
+        c = post(base, "/v1/chat/completions", {
+            "model": MODEL, "messages": [{"role": "user", "content": unit * n}], "max_tokens": args.reply,
+            "temperature": 0 if seed == 0 else 1.0, "seed": seed, "chat_template_kwargs": {"thinking": think}})
+        m = c["choices"][0]["message"]
+        return {"kind": "repeat", "unit": unit, "n": n, "think": think, "seed": seed, "id": c["id"],
+                "prompt_tokens": c["usage"]["prompt_tokens"], "completion_tokens": c["usage"]["completion_tokens"],
+                "sink": c["usage"].get("sink_rejection"),
+                "text": (m.get("reasoning") or m.get("reasoning_content") or "") + "|" + (m.get("content") or "")}
+    with cf.ThreadPoolExecutor(args.streams) as ex:
+        for r in ex.map(run, jobs):
             out(r)
 
 
@@ -197,7 +221,7 @@ def ttft(base, out, args):
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
-    ap.add_argument("mode", choices=("sweep", "scan", "live", "ttft"))
+    ap.add_argument("mode", choices=("sweep", "scan", "repeat", "live", "ttft"))
     ap.add_argument("output")
     ap.add_argument("--base", default="http://127.0.0.1:8000")
     ap.add_argument("--streams", type=int, default=4)
