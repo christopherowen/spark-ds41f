@@ -1,0 +1,31 @@
+{
+  "notes": "tp3-switched with each layer's dense weights near its experts, for the arm layers. Otherwise tp3-today.json.",
+  "extends": {
+    "config": "experiments/2026-12-25-vllm-0.36.0/tp3-switched.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-layer-layout.local.json",
+    "host": {
+      "defragment_before_start": false
+    },
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2026-12-27-layer-memory-layout/overlay/layers/direct_loader.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/direct_io/direct_loader.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-27-layer-memory-layout/overlay/worker/mixin.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/worker/mixin.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}

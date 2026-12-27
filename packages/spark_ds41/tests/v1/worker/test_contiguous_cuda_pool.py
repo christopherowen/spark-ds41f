@@ -782,3 +782,99 @@ def test_release_held_buddy_sponges_and_offload_front_guard_cleanup(monkeypatch)
         assert not hasattr(model, "_direct_pool_front_guard")
     finally:
         GlobalExpertSlotPool.set_active_pool(None)
+
+
+def test_layer_blocks_keep_layers_whole_and_in_order():
+    arena = {i: (10, []) for i in range(9)}
+    moe = {100 + i: (90, []) for i in range(7)}
+    layer_of = {0: None, 8: "model.layers.99"} | {i: f"model.layers.{i}" for i in range(1, 8)}
+    layer_of |= {100 + i: f"model.layers.{i + 1}" for i in range(6)} | {106: None}
+    rest, blocks = direct_loader._split_into_layer_blocks(arena, moe, layer_of, 4)
+    # A layer without experts (7, 99) and what belongs to no layer stay outside.
+    assert (list(rest[0]), list(rest[1])) == ([0, 7, 8], [106])
+    assert [(list(a), list(m)) for a, m in blocks] == [
+        ([1, 2, 3, 4], [100, 101, 102, 103]),
+        ([5, 6], [104, 105]),
+    ]
+    assert direct_loader._layer_prefix("model.layers.12.mlp.gate.weight") == "model.layers.12"
+    assert direct_loader._layer_prefix("lm_head.weight") is None
+
+
+def test_dense_weights_lie_in_front_of_their_layers_experts(monkeypatch):
+    """In the pre-allocated pool the target's layers lie one block after the other,
+    dense weights first, and keep their values."""
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    from vllm.model_executor.layers.fused_moe.fused_moe_method_base import (
+        FusedMoEMethodBase,
+    )
+
+    class _MoEMethod(FusedMoEMethodBase):
+        moe = None
+
+        def create_weights(self, *a, **kw):
+            pass
+
+        def apply(self, *a, **kw):
+            pass
+
+        def get_fused_moe_quant_config(self, *a, **kw):
+            return None
+
+    def weight(mib: float) -> torch.nn.Parameter:
+        return torch.nn.Parameter(
+            torch.zeros(int(mib * 2**20), dtype=torch.uint8, device="cuda:0"),
+            requires_grad=False,
+        )
+
+    class _Layer(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.attention, self.norm = weight(4), weight(0.01)
+            self.experts = torch.nn.Module()
+            self.experts.quant_method = _MoEMethod.__new__(_MoEMethod)
+            self.experts.w13, self.experts.w2 = weight(24), weight(12)
+
+    class _Target(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.layers = torch.nn.ModuleList(_Layer() for _ in range(5))
+            self.head = weight(8)
+
+    split = direct_loader._split_into_layer_blocks
+    monkeypatch.setattr(
+        direct_loader, "_split_into_layer_blocks", lambda a, m, of: split(a, m, of, 2)
+    )
+    worker = _make_worker(requested_gib=4.0, kv_gib=0.0, tp_size=3)
+    worker.device = torch.device("cuda:0")
+    pool_bytes = int(1.5 * (1024**3))
+    try:
+        worker._allocate_soaked_contiguous_pool(pool_bytes)
+        pool_ptr, pool_end = worker._contiguous_pool_range
+        direct_loader.set_preallocated_cuda_pool_bytes(
+            pool_bytes, front_clean=False, pool_range=(pool_ptr, pool_end)
+        )
+        target = _Target()
+        for i, layer in enumerate(target.layers):
+            layer.norm.data.fill_(i + 1)
+        with direct_loader.hold_weight_arena_sponge(worker.device):
+            arena = direct_loader.bind_weight_arena(
+                target, device=worker.device, sponge_min_model_bytes=1024, retain_sponge=True
+            )
+        layout = direct_loader.layer_layout(target)
+        parts = [layout[f"layers.{i}"][kind] for i in (0, 1) for kind in ("dense",)]
+        parts += [layout[f"layers.{i}"]["experts"] for i in (0, 1)]
+        parts += [layout["layers.2"]["dense"], layout["layers.3"]["dense"]]
+        parts += [layout["layers.2"]["experts"], layout["layers.3"]["experts"]]
+        parts += [layout["layers.4"]["dense"], layout["layers.4"]["experts"]]
+        assert int(arena.data_ptr()) == int(target.head.data_ptr()) < parts[0][0]
+        assert all(a[1] <= b[0] for a, b in zip(parts, parts[1:])), parts
+        assert pool_ptr <= parts[0][0] and parts[-1][1] <= pool_end
+        for i, layer in enumerate(target.layers):
+            assert layer.attention._direct_arena_backed
+            assert layer.norm.eq(i + 1).all() and layer.norm.numel() == int(0.01 * 2**20)
+        del target, arena
+    finally:
+        direct_loader.set_preallocated_cuda_pool_bytes(0)
+        worker._release_contiguous_cuda_pool()
+        torch.cuda.empty_cache()

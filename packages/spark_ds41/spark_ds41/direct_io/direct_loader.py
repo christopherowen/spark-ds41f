@@ -39,8 +39,10 @@ import dataclasses
 import gc
 import heapq
 import json
+import logging
 import math
 import os
+import re
 import time
 import weakref
 from pathlib import Path
@@ -76,6 +78,9 @@ _SPONGE_RESERVE_HIGH_MAX_BYTES = 512 << 20
 _NVIDIA_MIN_SYS_ALLOC_BYTES = 65536
 _GPU_HUGEPAGE_BYTES = 1 << 21
 _HIGH_ORDER_SPONGE_TARGETS_64K = tuple(65536 << order for order in range(13, 5, -1))
+# Consecutive MoE layers whose dense weights lie in front of their experts.
+_LAYERS_PER_BLOCK = 5
+_LAYER_PREFIX = re.compile(r".*?\blayers\.\d+(?=\.)")
 _HELD_SPONGE_STACK: list[list[torch.nn.Module]] = []
 _HELD_TAIL_MASK_STACK: list[list[torch.Tensor]] = []
 # Models whose ``_direct_buddy_sponge`` was kept after their weights loaded.
@@ -794,6 +799,60 @@ def _refresh_module_weight_views(model: torch.nn.Module) -> None:
             refresh()
 
 
+def _layer_prefix(name: str) -> str | None:
+    """``model.layers.7`` for a parameter of that layer, None outside the layers."""
+    match = _LAYER_PREFIX.match(name)
+    return match.group(0) if match else None
+
+
+def _split_into_layer_blocks(
+    arena_groups: dict[int, tuple],
+    moe_groups: dict[int, tuple],
+    layer_of: dict[int, str | None],
+    layers_per_block: int = _LAYERS_PER_BLOCK,
+) -> tuple[tuple[dict, dict], list[tuple[dict, dict]]]:
+    """Return ``(rest, blocks)``, each a pair of dense and MoE groups. A block holds
+    ``layers_per_block`` consecutive MoE layers, ``rest`` what belongs to none."""
+    layers = dict.fromkeys(layer_of.get(ptr) for ptr in moe_groups)
+    layers.pop(None, None)
+    block_of = {layer: i // layers_per_block for i, layer in enumerate(layers)}
+    rest: tuple[dict, dict] = ({}, {})
+    blocks: list[tuple[dict, dict]] = [
+        ({}, {}) for _ in range(math.ceil(len(layers) / layers_per_block))
+    ]
+    for kind, groups in enumerate((arena_groups, moe_groups)):
+        for ptr, group in groups.items():
+            block = block_of.get(layer_of.get(ptr))
+            (rest if block is None else blocks[block])[kind][ptr] = group
+    return rest, blocks
+
+
+def layer_layout(model: torch.nn.Module) -> dict[str, dict[str, tuple[int, int]]]:
+    """First and last address of each layer's dense weights and of its experts."""
+    from vllm.model_executor.layers.fused_moe.fused_moe_method_base import (
+        FusedMoEMethodBase,
+    )
+
+    experts = {
+        id(param)
+        for module in model.modules()
+        if isinstance(getattr(module, "quant_method", None), FusedMoEMethodBase)
+        for param in module.parameters()
+    }
+    layout: dict[str, dict[str, tuple[int, int]]] = {}
+    for name, param in model.named_parameters():
+        data = param.data
+        layer = _layer_prefix(name)
+        nbytes = data.numel() * data.element_size()
+        if layer is None or not data.is_cuda or nbytes < _PRESERVE_STORAGE_MAX_BYTES:
+            continue
+        first = int(data.data_ptr())
+        kind = "experts" if id(param) in experts else "dense"
+        low, high = layout.setdefault(layer, {}).get(kind, (first, first))
+        layout[layer][kind] = (min(low, first), max(high, first + nbytes))
+    return layout
+
+
 def bind_weight_arena(
     model: torch.nn.Module,
     device: torch.device,
@@ -812,6 +871,11 @@ def bind_weight_arena(
     pre-tile weights can be freed during post-processing, but are re-allocated largest
     first under the same Order-13 buddy sponge. Display carve-out tensors and file-backed
     ``load_view`` parameters are left untouched.
+
+    In the pre-allocated pool the target's dense weights are not one arena: those of
+    ``_LAYERS_PER_BLOCK`` layers lie in front of the experts of these layers. A Spark
+    reads faster from one 64 GiB half of its memory than from both at once, and a layer
+    reads its shared expert together with its routed experts.
     """
     from vllm.model_executor.layers.fused_moe.fused_moe_method_base import (
         FusedMoEMethodBase,
@@ -884,7 +948,8 @@ def bind_weight_arena(
             ],
         ],
     ] = {}
-    for param in model.parameters():
+    layer_of: dict[int, str | None] = {}
+    for name, param in model.named_parameters():
         if hasattr(param, "load_view"):
             continue
         data = param.data
@@ -904,6 +969,7 @@ def bind_weight_arena(
                 target = moe_groups
             else:
                 target = arena_groups
+            layer_of[ptr] = _layer_prefix(name)
             target[ptr] = (
                 nbytes,
                 [
@@ -936,6 +1002,7 @@ def bind_weight_arena(
             target = arena_groups
         if ptr not in target:
             target[ptr] = (nbytes, [])
+            layer_of[ptr] = _layer_prefix(name)
         target[ptr][1].append(
             (
                 param,
@@ -1079,14 +1146,18 @@ def bind_weight_arena(
     kept_sponge = False
     try:
         with torch.no_grad():
-            def _alloc_arena() -> torch.Tensor | None:
-                if arena_bytes <= 0:
+            def _alloc_arena(groups=arena_groups) -> torch.Tensor | None:
+                nbytes_all = sum(
+                    _align_up(nbytes, _ARENA_ALIGN_BYTES)
+                    for nbytes, _ in groups.values()
+                )
+                if nbytes_all <= 0:
                     return None
-                buf = torch.empty((arena_bytes,), dtype=torch.uint8, device=device)
+                buf = torch.empty((nbytes_all,), dtype=torch.uint8, device=device)
                 buf.zero_()
                 arena_storage = buf.untyped_storage()
                 offset = 0
-                for ptr, (nbytes, views) in arena_groups.items():
+                for ptr, (nbytes, views) in groups.items():
                     if ptr in cpu_snapshots:
                         buf[offset : offset + nbytes].copy_(cpu_snapshots.pop(ptr))
                     for param, elem_size, orig_offset, shape, stride in views:
@@ -1100,10 +1171,9 @@ def bind_weight_arena(
                         if hasattr(param, "_direct_deferred_alloc"):
                             delattr(param, "_direct_deferred_alloc")
                     offset += _align_up(nbytes, _ARENA_ALIGN_BYTES)
-                model._direct_weight_arena = buf
                 return buf
 
-            def _alloc_moe(*, preserve_module_order: bool = False) -> None:
+            def _alloc_offload() -> None:
                 if offload_bytes > 0:
                     # Allocate offloadable vision+aligner parameters in one
                     # dedicated contiguous storage NOT pinned on model._direct_weight_arena
@@ -1131,11 +1201,15 @@ def bind_weight_arena(
                                 delattr(param, "_direct_deferred_alloc")
                         off_offset += _align_up(nbytes, _ARENA_ALIGN_BYTES)
                     del off_buf, off_storage
+
+            def _alloc_moe(
+                groups=moe_groups, *, preserve_module_order: bool = False
+            ) -> None:
                 ordered_items = (
-                    list(moe_groups.items())
+                    list(groups.items())
                     if preserve_module_order
                     else sorted(
-                        moe_groups.items(), key=lambda item: item[1][0], reverse=True
+                        groups.items(), key=lambda item: item[1][0], reverse=True
                     )
                 )
                 for ptr, (nbytes, views) in ordered_items:
@@ -1163,10 +1237,12 @@ def bind_weight_arena(
                 #   [0 .. ~512 MiB)          : unprivileged Unmovable low-order prefix
                 #   [512 MiB .. o13_end)     : contiguous 512 MiB Order-13 blocks
                 #   [o13_end .. pool_end)    : descending Order-12..Order-5 tail
-                # Guard the Unmovable front prefix, place dense MLA/heads arena first,
-                # reserve an Order-13 hot-tier window for DSpark + WorkspaceManager,
-                # and leave one layer-sized repack slot ahead of module-ordered MoE
-                # storages so post-load repacking dominoes monotonically in-place.
+                # Guard the Unmovable front prefix, place the dense weights outside the
+                # MoE layers (heads) first, reserve an Order-13 hot-tier window for
+                # DSpark + WorkspaceManager, and leave one layer-sized repack slot ahead
+                # of the layer blocks so post-load repacking dominoes monotonically.
+                # Repacked experts are smaller, and what they free stays behind in
+                # front of the next block: more blocks would leave smaller holes.
                 live_free = max(
                     0,
                     int(torch.cuda.memory_reserved(device))
@@ -1194,7 +1270,10 @@ def bind_weight_arena(
                         if fg is not None:
                             model._direct_pool_front_guard = fg
                             slack_bytes = max(0, slack_bytes - front_guard_bytes)
-                    arena = _alloc_arena()
+                    rest, blocks = _split_into_layer_blocks(
+                        arena_groups, moe_groups, layer_of
+                    )
+                    arena = _alloc_arena(rest[0])
                     hot_budget = max(0, slack_bytes - repack_need - safety_bytes)
                     hot_bytes = min(
                         int(4.25 * (1024**3)),
@@ -1209,7 +1288,16 @@ def bind_weight_arena(
                         repack_guard = _alloc_in_pool_range(
                             repack_need, device, pool_range
                         )
-                    _alloc_moe(preserve_module_order=(repack_guard is not None))
+                    in_order = repack_guard is not None
+                    _alloc_offload()
+                    _alloc_moe(rest[1], preserve_module_order=in_order)
+                    layer_arenas = []
+                    for dense, experts in blocks:
+                        layer_arenas.append(_alloc_arena(dense))
+                        _alloc_moe(experts, preserve_module_order=in_order)
+                    model._direct_layer_arenas = layer_arenas
+                    if arena is None:
+                        arena = next((a for a in layer_arenas if a is not None), None)
                     del repack_guard
                 else:
                     arena = _alloc_arena()
@@ -1217,20 +1305,25 @@ def bind_weight_arena(
                         repack_guard = _alloc_in_pool_range(
                             repack_need, device, pool_range
                         )
+                    _alloc_offload()
                     _alloc_moe(preserve_module_order=(repack_guard is not None))
                     del repack_guard
             elif use_preallocated_pool and _PREALLOCATED_CUDA_POOL_FRONT_CLEAN:
                 # Front of the pre-allocated segment is pure 512 MiB order-13
                 # blocks: place the dense arena at the aligned front first.
                 arena = _alloc_arena()
+                _alloc_offload()
                 _alloc_moe()
             else:
                 # Either no pre-allocated pool or unsoaked Unmovable sub-O13
                 # remains at offset 0: place temporary pre-tile MoE storages
                 # first so the permanent dense arena lands in the 512 MiB band.
+                _alloc_offload()
                 _alloc_moe()
                 arena = _alloc_arena()
 
+            if arena is not None:
+                model._direct_weight_arena = arena
             _refresh_module_weight_views(model)
 
         if sponge or total_bytes > 0:
@@ -1365,6 +1458,7 @@ class DirectModelLoader(DefaultModelLoader):
             finally:
                 self._session = None
         reclaim_uma_memory(device, synchronize=True)
+        self._log_layer_layout(model)
         from spark_ds41.expert_slots import GlobalExpertSlotPool
 
         active_pool = GlobalExpertSlotPool.get_active_pool()
@@ -1397,6 +1491,23 @@ class DirectModelLoader(DefaultModelLoader):
         )
         logger.debug("Direct loader I/O counters: %s", stats)
         return model
+
+    @staticmethod
+    def _log_layer_layout(model: torch.nn.Module) -> None:
+        start, end = _PREALLOCATED_CUDA_POOL_RANGE
+        if not logger.isEnabledFor(logging.DEBUG) or not end > start > 0:
+            return
+        logger.debug(
+            "GiB from the start of the pool, dense weights and experts of each layer: %s",
+            "; ".join(
+                f"{layer} "
+                + " ".join(
+                    f"{kind} {(low - start) / 2**30:.2f}-{(high - start) / 2**30:.2f}"
+                    for kind, (low, high) in sorted(kinds.items())
+                )
+                for layer, kinds in layer_layout(model).items()
+            ),
+        )
 
     @staticmethod
     def _needs_values(entry):
