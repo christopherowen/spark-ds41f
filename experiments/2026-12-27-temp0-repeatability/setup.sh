@@ -7,9 +7,10 @@ mkdir -p $R/{logs,out,pkg,trace}; cd $R
 cd repo; git fetch -q origin "$1"; git checkout -q --detach FETCH_HEAD; git log --oneline -1
 for f in nodes-tp1 nodes-switched2; do cp -n ~/projects/spark-ds41f/config/$f.local.json config/ 2>/dev/null || true; done
 cp -n ~/projects/spark-ds41f/config/site.json config/ 2>/dev/null || true
-for arm in base fix trace fixtrace; do
+for arm in base fix cure trace fixtrace curetrace; do
   rm -rf ../pkg/$arm; mkdir -p ../pkg/$arm
   git archive HEAD packages/spark_ds41/spark_ds41 | tar x -C ../pkg/$arm
+  case $arm in cure*) patch -sp1 -d ../pkg/$arm < $X/mask_embed.patch;; esac
   case $arm in fix*) patch -sp1 -d ../pkg/$arm < $X/pr1506.patch;; esac
   case $arm in *trace) patch -sp1 -d ../pkg/$arm < $X/trace.patch;; esac
   mv ../pkg/$arm/packages/spark_ds41/spark_ds41 ../pkg/$arm/ && rm -r ../pkg/$arm/packages

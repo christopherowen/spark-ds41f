@@ -1,0 +1,49 @@
+diff --git a/packages/spark_ds41/spark_ds41/model/dspark.py b/packages/spark_ds41/spark_ds41/model/dspark.py
+index 725b22e5b6b..7701b14bb3d 100644
+--- a/packages/spark_ds41/spark_ds41/model/dspark.py
++++ b/packages/spark_ds41/spark_ds41/model/dspark.py
+@@ -22,10 +22,12 @@ import torch.nn as nn
+ from vllm.config import VllmConfig, get_current_vllm_config
+ from vllm.config.compilation import CUDAGraphMode
+ from vllm.distributed import (
++    get_tp_group,
+     get_tensor_model_parallel_rank,
+     get_tensor_model_parallel_world_size,
+     tensor_model_parallel_all_gather,
+ )
++from vllm.utils.gpu_sync_debug import gpu_sync_allowed
+ from vllm.utils.torch_utils import aux_stream
+ from vllm.logger import init_logger
+ from vllm.model_executor.layers.fused_moe import (
+@@ -769,9 +771,28 @@ class DSparkDeepseekV4Model(nn.Module):
+             mask_id = torch.tensor(
+                 [self._mask_token_id], dtype=torch.int32, device=weight.device
+             )
+-            self._cached_mask_embed = (
+-                self.embed_tokens(mask_id).detach().clone().contiguous()
+-            )
++            self._cached_mask_embed = self._lookup_then_sum(mask_id)
++
++    def _lookup_then_sum(self, ids: torch.Tensor) -> torch.Tensor:
++        """``embed_tokens(ids)``, with this rank's lookup finished before the ranks' sum
++        reads it. The first sum after graph capture waits on the capture stream's event,
++        and a lookup launched just before that wait can still be running when the sum
++        takes its input: the other ranks then get zeros for this rank's tokens."""
++        embed = self.embed_tokens
++        reduce_results = bool(getattr(embed, "reduce_results", False))
++        if reduce_results:
++            embed.reduce_results = False
++        try:
++            rows = embed(ids)
++        finally:
++            if reduce_results:
++                embed.reduce_results = True
++        if reduce_results and int(getattr(embed, "tp_size", 1)) > 1:
++            with gpu_sync_allowed():
++                torch.cuda.current_stream(rows.device).synchronize()
++            group = getattr(embed, "parallel_group", None) or get_tp_group()
++            rows = group.all_reduce(rows)
++        return rows.detach().clone().contiguous()
+ 
+     def embed_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
+         assert self.embed_tokens is not None
