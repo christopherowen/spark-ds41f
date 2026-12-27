@@ -32,10 +32,10 @@ index 30850c6..526b008 100644
          sample_hidden_states: torch.Tensor,
 diff --git a/packages/spark_ds41/spark_ds41/runner/step_trace.py b/packages/spark_ds41/spark_ds41/runner/step_trace.py
 new file mode 100644
-index 0000000..d3da480
+index 0000000..fba576e
 --- /dev/null
 +++ b/packages/spark_ds41/spark_ds41/runner/step_trace.py
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,183 @@
 +"""Measurement only: one line per step with its offsets, rows and committed tokens.
 +
 +Records while /trace/on exists, so one boot can serve with and without it.
@@ -43,6 +43,7 @@ index 0000000..d3da480
 +import hashlib
 +import json
 +import os
++import traceback
 +import time
 +
 +import torch
@@ -94,12 +95,47 @@ index 0000000..d3da480
 +    return dict(token=model._mask_token_id, cached=say(cached), now=say(now))
 +
 +
++def _watch_mask(speculator):
++    """One line per making of the drafter's mask embedding (this node's share, the sum, its stream) and one after each capture."""
++    model, graphs = speculator.model.model, speculator.query_cudagraph_manager
++    path = f"/trace/mask-{os.uname().nodename}.jsonl"
++    say = lambda t: None if t is None else dict(sha=_digest(t), zeros=int((t == 0).sum()), at=t.data_ptr())
++
++    def note(**line):
++        with open(path, "a") as f:
++            f.write(json.dumps(line) + "\n")
++
++    make = model.cache_mask_embed
++
++    def cache_mask_embed(token_id=None):
++        old = say(model._cached_mask_embed)
++        make(token_id)
++        torch.cuda.current_stream().synchronize()
++        ids = torch.tensor([model._mask_token_id], dtype=torch.int32, device=model._cached_mask_embed.device)
++        share = model.embed_tokens._fused_embedding(ids) if model.embed_tokens.tp_size > 1 else None
++        calls = [f"{f.name}:{f.lineno}" for f in traceback.extract_stack()[-7:-1]]
++        note(what="made", old=old, new=say(model._cached_mask_embed), share=say(share), stream=str(torch.cuda.current_stream()), calls=calls)
++
++    model.cache_mask_embed = cache_mask_embed
++    if graphs is not None:
++        capture = graphs.capture
++
++        def traced(*args, **kwargs):
++            note(what="before capture", now=say(model._cached_mask_embed))
++            result = capture(*args, **kwargs)
++            note(what="after capture", now=say(model._cached_mask_embed))
++            return result
++
++        graphs.capture = traced
++
++
 +def _watch_proposals(runner):
 +    """Once: write what each copy proposal decides from, on a line of its own after the step's."""
 +    drafter = getattr(runner, "copy_drafter", None)
 +    if drafter is None or getattr(drafter, "_traced", False):
 +        return
 +    drafter._traced, drafter._probes, inner = True, 0, drafter.propose
++    _watch_mask(runner.speculator)
 +
 +    def propose(idx_mapping, drafts, confidences):
 +        n = idx_mapping.shape[0]
@@ -117,6 +153,7 @@ index 0000000..d3da480
 +                    "margins": _tolist(getattr(runner.speculator, "_draft_top2_margins_flat", None), n * drafts.shape[1]),
 +                    "embeds": _digest(getattr(runner.speculator, "_markov_confidence_embeds_flat", None)),
 +                }
++                line["mask_sha"] = _digest(runner.speculator.model.model._cached_mask_embed)
 +                if drafter._probes % 400 == 0:
 +                    line["mask"] = _mask(runner.speculator)
 +                drafter._probes += 1
