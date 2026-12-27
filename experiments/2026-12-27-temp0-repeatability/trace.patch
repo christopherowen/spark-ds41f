@@ -1,5 +1,5 @@
 diff --git a/packages/spark_ds41/spark_ds41/runner/mixin.py b/packages/spark_ds41/spark_ds41/runner/mixin.py
-index 30850c67266..526b0082bfa 100644
+index 30850c6..526b008 100644
 --- a/packages/spark_ds41/spark_ds41/runner/mixin.py
 +++ b/packages/spark_ds41/spark_ds41/runner/mixin.py
 @@ -175,6 +175,9 @@ class SparkModelRunnerMixin:
@@ -32,10 +32,10 @@ index 30850c67266..526b0082bfa 100644
          sample_hidden_states: torch.Tensor,
 diff --git a/packages/spark_ds41/spark_ds41/runner/step_trace.py b/packages/spark_ds41/spark_ds41/runner/step_trace.py
 new file mode 100644
-index 00000000000..5e1d3aac094
+index 0000000..6345c85
 --- /dev/null
 +++ b/packages/spark_ds41/spark_ds41/runner/step_trace.py
-@@ -0,0 +1,89 @@
+@@ -0,0 +1,121 @@
 +"""Measurement only: one line per step with its offsets, rows and committed tokens.
 +
 +Records while /trace/on exists, so one boot can serve with and without it.
@@ -58,6 +58,7 @@ index 00000000000..5e1d3aac094
 +    _sched = None
 +    if not os.path.exists("/trace/on"):
 +        return
++    _watch_proposals(runner)
 +    so = args[0] if args else kwargs["scheduler_output"]
 +    av = runner.adaptive_verification
 +    budget = getattr(av, "_batch_budget", None)
@@ -71,6 +72,37 @@ index 00000000000..5e1d3aac094
 +        "cutoff": getattr(av, "_step_cutoff", None),
 +        "computed": runner.req_states.num_computed_tokens_np.copy(),
 +    }
++
++
++def _watch_proposals(runner):
++    """Once: write what each copy proposal decides from, on a line of its own after the step's."""
++    drafter = getattr(runner, "copy_drafter", None)
++    if drafter is None or getattr(drafter, "_traced", False):
++        return
++    drafter._traced, inner = True, drafter.propose
++
++    def propose(idx_mapping, drafts, confidences):
++        n = idx_mapping.shape[0]
++        on = _out is not None and _sched is not None
++        if on:
++            with gpu_sync_allowed():
++                fit = getattr(runner.speculator, "acceptance_estimator", None)
++                shift = getattr(runner.adaptive_verification, "_calibration", None)
++                line = {
++                    "after": _step - 1, "slots": idx_mapping.tolist(),
++                    "drafts": drafts[:n].tolist(), "conf": confidences[:n].tolist(),
++                    "chosen": drafter.chosen[:n].tolist(), "estimates": drafter.estimates[:n].tolist(),
++                    "fit": None if fit is None else fit._param_buf.tolist(),
++                    "shift": None if shift is None else [float(shift.shift[s]) for s in idx_mapping.tolist()],
++                }
++        done = inner(idx_mapping, drafts, confidences)
++        if on:
++            with gpu_sync_allowed():
++                line["out"] = [[t for t in r if t >= 0] for r in done[0].tolist()]
++            _out.write(json.dumps(line) + "\n")
++        return done
++
++    drafter.propose = propose
 +
 +
 +def record(runner, output, hidden, batch):

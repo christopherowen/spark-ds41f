@@ -11,7 +11,7 @@ import argparse, collections, json
 p = argparse.ArgumentParser()
 p.add_argument("ranks", nargs="+"); p.add_argument("--show", type=int, default=12)
 a = p.parse_args()
-ranks = [[json.loads(l) for l in open(f)] for f in a.ranks]
+ranks = [[l for l in map(json.loads, open(f)) if "step" in l] for f in a.ranks]
 count, shown, history, first_pos = collections.Counter(), collections.Counter(), {}, {}
 
 
@@ -26,7 +26,7 @@ for lines in zip(*ranks):
     s = lines[0]
     if any(l["step"] != s["step"] for l in lines):
         raise SystemExit("ranks are not at the same step")
-    for key in ("reqs", "sched", "spec", "qsl", "cu", "cut", "sampled", "num_sampled", "ids", "dead"):
+    for key in ("reqs", "sched", "spec", "qsl", "cu", "cut", "num_sampled", "ids", "dead"):
         if any(l.get(key) != s.get(key) for l in lines):
             show("ranks differ", s["step"], key, [l.get(key) for l in lines])
     # The best token of each row over the ranks' vocabulary shards.
