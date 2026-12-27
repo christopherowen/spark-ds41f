@@ -37,7 +37,9 @@ BENCH="--suites decode,prefill --concurrency 1,8 --prefill-sizes 32768,131072 --
   tools/ab_driver.sh <output> <other nodes> layers halves today today halves layers
 ```
 
-These Sparks do not have the memory saver, and without it the engine takes its memory in 20 MiB segments instead of the pool that this change is about. All arms therefore mount a worker file that takes the memory saver for loaded (`overlay/worker`), so that they use the pool as the production nodes do. All arms also log the position of every weight (`tools/make_overlays.py` writes the overlays, `tools/layout_table.py` reads the logs).
+These Sparks do not have the memory saver, and without it the engine takes its memory in 20 MiB segments instead of the pool that this change is about. All arms therefore mount a worker file that takes the memory saver for loaded (`overlay/worker`), so that they use the pool as the production nodes do. Every timed phase starts when all three nodes are below 62 C: `sp7` cools to 57 C, the limit of the earlier experiment, only after five minutes. A first series was stopped in its first boot for that reason.
+
+All arms also log the position of every weight (`tools/make_overlays.py` writes the overlays, `tools/layout_table.py` reads the logs).
 
 ## Acceptance criteria
 

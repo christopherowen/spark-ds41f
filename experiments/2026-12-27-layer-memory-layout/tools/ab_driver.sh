@@ -27,7 +27,7 @@ for arm in "$@"; do
   bin/spark --cluster-config "$profile" cluster start --apply --replace ${START-"--change-shape"} --unqualified-shape --empty-kv-cache > "$run/start.txt" 2>&1 || { echo "start failed"; tail -5 "$run/start.txt"; continue; }
   for n in "" $others; do ${n:+ssh -n -o BatchMode=yes "$n"} docker logs spark-ds41f > "$run/engine-${n:-head}.txt" 2>&1; done
   echo "$(date -u +%H:%M:%S) serving"
-  bin/spark --cluster-config "$profile" bench $BENCH --cool-below 57 --cool-timeout 300 --allow-mismatch --label "$number-$arm" --output "$run/bench" > "$run/bench.txt" 2>&1; echo "bench exit $?"
+  bin/spark --cluster-config "$profile" bench $BENCH --cool-below 62 --cool-timeout 300 --allow-mismatch --label "$number-$arm" --output "$run/bench" > "$run/bench.txt" 2>&1; echo "bench exit $?"
   tail -25 "$run/bench.txt"
 done
 echo "$(date -u +%H:%M:%S) done"
