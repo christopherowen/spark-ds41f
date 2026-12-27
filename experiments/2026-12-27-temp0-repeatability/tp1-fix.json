@@ -1,0 +1,29 @@
+{
+  "notes": "candidate-91-r2 on tp1 over the r6 image (r6, candidate-91 r1 and r2 differ only in spark_ds41), mounting the same with pull request 1506's clamp (pr1506.patch).",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1-dev.json"
+  },
+  "set": {
+    "container": {
+      "image": "spark-ds41f:exp-vllm-0-36-0-r6",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "d1e5c348e624dc9eceb913ac7d6bcbb7325a2be96979cd45e0b60f6055d16d14"
+      },
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{home}/spark-lab/agents/temp0-repeatability/pkg/fix/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    },
+    "deployment": {
+      "path": "{home}/spark-lab/agents/temp0-repeatability/repo"
+    }
+  }
+}

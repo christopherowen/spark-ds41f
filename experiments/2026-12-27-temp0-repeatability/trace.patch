@@ -1,0 +1,127 @@
+diff --git a/packages/spark_ds41/spark_ds41/runner/mixin.py b/packages/spark_ds41/spark_ds41/runner/mixin.py
+index 30850c67266..526b0082bfa 100644
+--- a/packages/spark_ds41/spark_ds41/runner/mixin.py
++++ b/packages/spark_ds41/spark_ds41/runner/mixin.py
+@@ -175,6 +175,9 @@ class SparkModelRunnerMixin:
+         ):
+ 
+             def _wrapped_prepare_inputs(self, *args: Any, **kwargs: Any) -> InputBatch:
++                from spark_ds41.runner import step_trace
++
++                step_trace.begin(self, args, kwargs)
+                 input_batch = orig_prepare_inputs(self, *args, **kwargs)
+                 return SparkModelRunnerMixin._mark_contiguous_logits_rows(
+                     self, input_batch
+@@ -4119,7 +4122,16 @@ class SparkModelRunnerMixin:
+                 num_event_fields=NUM_SINK_EVENT_FIELDS,
+             )
+ 
+-    def _finalize_spark_sample(
++    def _finalize_spark_sample(self, output, sample_hidden_states, input_batch, sink_flags):
++        from spark_ds41.runner import step_trace
++
++        done = self._finalize_spark_sample_inner(
++            output, sample_hidden_states, input_batch, sink_flags
++        )
++        step_trace.record(self, done[0], sample_hidden_states, input_batch)
++        return done
++
++    def _finalize_spark_sample_inner(
+         self,
+         output: SamplerOutput,
+         sample_hidden_states: torch.Tensor,
+diff --git a/packages/spark_ds41/spark_ds41/runner/step_trace.py b/packages/spark_ds41/spark_ds41/runner/step_trace.py
+new file mode 100644
+index 00000000000..5e1d3aac094
+--- /dev/null
++++ b/packages/spark_ds41/spark_ds41/runner/step_trace.py
+@@ -0,0 +1,89 @@
++"""Measurement only: one line per step with its offsets, rows and committed tokens.
++
++Records while /trace/on exists, so one boot can serve with and without it.
++"""
++import json
++import os
++import time
++
++import torch
++from vllm.utils.gpu_sync_debug import gpu_sync_allowed
++
++_out = None
++_sched = None
++_step = 0
++
++
++def begin(runner, args, kwargs):
++    """Before prepare_inputs: what the scheduler and the budget hand to the offsets."""
++    global _sched
++    _sched = None
++    if not os.path.exists("/trace/on"):
++        return
++    so = args[0] if args else kwargs["scheduler_output"]
++    av = runner.adaptive_verification
++    budget = getattr(av, "_batch_budget", None)
++    if budget is not None and not isinstance(budget[0], dict):
++        budget = [[int(x) for x in budget[0]], [int(x) for x in budget[1]], int(budget[2])]
++    _sched = {
++        "tokens": dict(so.num_scheduled_tokens),
++        "spec": {r: len(t) for r, t in so.scheduled_spec_decode_tokens.items()},
++        "zero": sorted(so.sink_draft_zero_req_ids or ()),
++        "budget": budget,
++        "cutoff": getattr(av, "_step_cutoff", None),
++        "computed": runner.req_states.num_computed_tokens_np.copy(),
++    }
++
++
++def record(runner, output, hidden, batch):
++    if _sched is None:
++        return
++    try:
++        _record(runner, output, hidden, batch)
++    except Exception as x:
++        print("step_trace", repr(x), flush=True)
++
++
++def _record(runner, output, hidden, batch):
++    global _out, _step
++    n = batch.num_reqs
++    with gpu_sync_allowed():
++        starts = batch.query_start_loc[: n + 1].tolist()
++        cu = batch.cu_num_logits[: n + 1].tolist()
++        rows = starts[n]
++        line = {
++            "step": _step, "t": round(time.time(), 4), "prefill": bool(batch.has_prefill),
++            "reqs": list(batch.req_ids), "slots": batch.idx_mapping.tolist(),
++            "sched": [_sched["tokens"][r] for r in batch.req_ids],
++            "spec": [_sched["spec"].get(r, 0) for r in batch.req_ids],
++            "zero": [r in _sched["zero"] for r in batch.req_ids],
++            "budget": _sched["budget"], "cutoff": _sched["cutoff"],
++            "computed_cpu": [int(_sched["computed"][s]) for s in batch.idx_mapping_np],
++            "qsl": starts, "cu": cu, "rows": rows, "padded": batch.num_tokens_after_padding,
++            "seq": batch.seq_lens[:n].tolist(),
++            "logits_indices": batch.logits_indices.tolist(),
++            "steps": [getattr(runner.adaptive_verification, "step_steps", None), getattr(runner, "_step_draft_steps", None)],
++            "sampled": output.sampled_token_ids.tolist(),
++            "num_sampled": output.num_sampled.tolist(), "num_rejected": output.num_rejected.tolist(),
++        }
++        cut = getattr(runner, "_dead_row_cut", None)
++        line["cut"] = None if cut is None else cut[:n].tolist()
++        if rows <= 600:
++            line["ids"] = batch.input_ids[:rows].tolist()
++            line["pos"] = batch.positions[:rows].tolist()
++            line["dead"] = "".join("x" if d else "." for d in batch.is_padding[:rows].tolist())
++        local = runner.model.compute_logits_local(hidden)
++        top = torch.topk(local.float(), 2, dim=-1)
++        shard = runner._language_model().lm_head.shard_indices
++        line["top"] = [[int(i) + int(shard.org_vocab_start_index) for i in r] for r in top.indices.tolist()]
++        line["val"] = [[round(v, 4) for v in r] for r in top.values.tolist()]
++        sink = getattr(output, "sink", None)
++        if sink is not None:
++            line["sink"] = sink.events.tolist()
++        alts = getattr(output, "sink_alternates", None)
++        if alts is not None:
++            line["alts"] = alts.tokens.tolist()
++    if _out is None:
++        _out = open(f"/trace/steps-{os.uname().nodename}.jsonl", "a", buffering=1)
++    _out.write(json.dumps(line) + "\n")
++    _step += 1
