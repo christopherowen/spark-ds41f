@@ -1,5 +1,6 @@
 {
  "why": "two A2 boots thrown away: about 140 requests of another GPU job ran during each",
+ "single_requests": "the single first-token times are lost: the repeated boot overwrote them",
  "first": {
   "29k": {
    "median_first_token_ms": 1439.3,
@@ -12,6 +13,46 @@
   "130k": {
    "median_first_token_ms": 6128.5,
    "answers_sha": "fc9d4423547d"
+  },
+  "answers only": {
+   "exactly 32768": {
+    "tokens": [
+     32768,
+     32768
+    ],
+    "answers_sha": "1074c1e3e92c"
+   },
+   "exactly 28672": {
+    "tokens": [
+     28672,
+     28672
+    ],
+    "answers_sha": "4301ef6ccd2b"
+   },
+   "exactly 24576": {
+    "tokens": [
+     24576,
+     24576
+    ],
+    "answers_sha": "f54bb68a9dc7"
+   },
+   "exactly 16384": {
+    "tokens": [
+     16384,
+     16384
+    ],
+    "answers_sha": "bb6b68bf268a"
+   },
+   "130k beside 8 streams, 1": {
+    "document_sha": "960d5cd259a2",
+    "streams_sha": "a4ae4c6e2243",
+    "first_token_s": 9.99
+   },
+   "130k beside 8 streams, 2": {
+    "document_sha": "e98c5dff586a",
+    "streams_sha": "7c7f21d7d2a6",
+    "first_token_s": 10.04
+   }
   }
  },
  "second": {
@@ -26,6 +67,46 @@
   "130k": {
    "median_first_token_ms": 6078.6,
    "answers_sha": "fc9d4423547d"
+  },
+  "answers only": {
+   "exactly 32768": {
+    "tokens": [
+     32768,
+     32768
+    ],
+    "answers_sha": "1074c1e3e92c"
+   },
+   "exactly 28672": {
+    "tokens": [
+     28672,
+     28672
+    ],
+    "answers_sha": "4301ef6ccd2b"
+   },
+   "exactly 24576": {
+    "tokens": [
+     24576,
+     24576
+    ],
+    "answers_sha": "f54bb68a9dc7"
+   },
+   "exactly 16384": {
+    "tokens": [
+     16384,
+     16384
+    ],
+    "answers_sha": "bb6b68bf268a"
+   },
+   "130k beside 8 streams, 1": {
+    "document_sha": "960d5cd259a2",
+    "streams_sha": "a4ae4c6e2243",
+    "first_token_s": 12.64
+   },
+   "130k beside 8 streams, 2": {
+    "document_sha": "e98c5dff586a",
+    "streams_sha": "7c7f21d7d2a6",
+    "first_token_s": 10.0
+   }
   }
  }
 }

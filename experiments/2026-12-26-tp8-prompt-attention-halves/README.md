@@ -49,9 +49,15 @@ TILELANG_CACHE_DIR=/tmp/tilelang VLLM_DS41_KERNEL_BACKEND=tilelang \
 
 ## Eight nodes
 
-Both arms ran with the even expert split. B also carried a second change in the same boots, a dense copy of the down projection tail (`2026-12-26-tp8-dense-down-tail`). Only decode kernels of up to 768 rows read that copy. We conclude that from the code; we did not measure the two apart.
+Both arms ran with the even expert split. B also carried a second change in the same boots, a dense copy of the down projection tail (`2026-12-26-tp8-dense-down-tail`). Only decode kernels of up to 768 rows read that copy. We conclude that from the code; we did not measure the two apart, so the gains below are those of both together. Beside eight streams the decode steps do read it; there we compare only the answers and claim no gain.
 
-One request at a time, seeded random words, every prompt cold through a new `cache_salt`, the same texts in every boot: 15 of about 29k tokens, 15 of about 32k and 6 of about 130k. We used a small script of our own, not Sonar, so compare the two arms and not these rates with yours.
+One request at a time, seeded random words, every prompt cold through a new `cache_salt`, the same texts in every boot: 15 of about 29k tokens, 15 of about 32k and 6 of about 130k. We used `client.py` here, not Sonar, so compare the two arms and not these rates with yours. Once per boot, on the first node, after a warm-up prompt and the decode check, with nothing else on the server:
+
+```
+python3 client.py --url http://127.0.0.1:PORT --model SERVED_NAME --out A1.json
+```
+
+It holds the seeds, the word list and the request parameters, and it also makes the prompts of exact lengths and the prompt beside eight streams. It is an English copy of the script we ran: against a stand-in server both send the same requests and write the same hashes. The decode check at 8, 16 and 32 streams used another script, which is not here.
 
 Median time to the first token in ms, boot order B1 A1 A2 B2 B3 A3:
 
@@ -63,7 +69,7 @@ Median time to the first token in ms, boot order B1 A1 A2 B2 B3 A3:
 
 "Faster" is the median over the texts, so it differs a little from the medians in the row. All nine B-A pairs, taken in boot order, are positive.
 
-Two more A2 boots were thrown away because another GPU job ran during them (`runs/discarded.json`).
+Two more A2 boots were thrown away because another GPU job ran during them. Their answers are the same as in the six boots. `runs/discarded.json` has their medians, answer hashes and the two readings beside eight streams; the single first-token times are lost, because our script overwrote them when it repeated the boot.
 
 ## Answers
 
