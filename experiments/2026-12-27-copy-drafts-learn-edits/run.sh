@@ -25,6 +25,8 @@ py sets.py transcripts $T "/transcripts/$TRAIN" /data/tuning.ids.jsonl 0 40
 
 for set in tuning held-out; do py fit.py $T /data/$set.ids.jsonl > "$out/baseline-$set.txt"; done
 for shape in agentx ring; do py fit.py $T /data/recorded.ids.jsonl '{}' '{}' $shape > "$out/baseline-recorded-$shape.txt"; done
+py sets.py rewrites /data/edits.ids.jsonl /data/rewrites.ids.jsonl
+py fit.py $T /data/rewrites.ids.jsonl '{}' '{}' ring-five > "$out/baseline-rewrites.txt"
 py chances.py $T /data/tuning.ids.jsonl > "$out/chances-tuning.txt"
 
 for set in held-out recorded edits; do
@@ -38,7 +40,8 @@ for set in held-out edits; do
   replay "$set-dspark-worse" "$set" --seeds 1 --shift -0.6
   replay "$set-dspark-lost-at-edits" "$set" --seeds 1 --model '{"differ": 1.5}'
   replay "$set-dspark-knows-edits" "$set" --seeds 1 --model '{"differ": -1.5}'
-  replay "$set-dspark-copies-less" "$set" --seeds 1 --model '{"agree4": 1.8, "agree8": 2.8, "agree16": 2.8}'
+  replay "$set-dspark-copies-less" "$set" --seeds 1 --model '{"agree4": 3.2, "agree8": 3.2, "agree16": 3.2}'
+  replay "$set-dspark-copies-more" "$set" --seeds 1 --model '{"agree4": 5.0, "agree8": 6.0, "agree16": 6.0}'
   # One Spark: 15 copied drafts at most, every row reads experts from the drive.
   py replay.py "/data/$set.ids.jsonl" --tokenizer $T --out "/data/$set-one-spark.jsonl" --seeds 1 --shape one
   py report.py "/data/$set-one-spark.jsonl" --clock "ms one" --json "/out/$set-one-spark.json" > "$out/$set-one-spark.txt"

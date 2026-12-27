@@ -20,6 +20,11 @@ BINS = ((0, "none"), (4, "4-5"), (6, "6-7"), (8, "8-11"), (12, "12-15"), (16, "1
 RECORDED = {"none": (86.6, 2.27, None, None), "4-5": (3.7, 3.42, 0.641, 2.64), "6-7": (1.6, 4.10, 0.793, 3.78),
             "8-11": (2.2, 4.35, 0.849, 4.40), "12-15": (1.2, 4.67, 0.872, 5.21), "16+": (4.7, 11.2, 0.950, 6.79)}
 
+# DSpark alone where the reply repeats earlier text: 4.96 to 5.41 tokens a step with five drafts over
+# whole replies (experiments/2026-10-23-next-release, copy probe), 4.4 to 4.6 of five right.
+# The rows for longer matches are not fitted: these transcripts' matches go wrong more often.
+COPIED = 4.4
+
 
 def one(args):
     line, tokenizer, model, levels, shape = args
@@ -41,7 +46,7 @@ def one(args):
         lv = [levels.get(k, model["level"]) for s, e, k in kinds if a <= s < b for _ in range(e - s)]
         d = replay.Drafter(hist, a, b, model, f"{conv['id']}/{n}/0", lv)
         trace, out = [], defaultdict(lambda: defaultdict(float))
-        replay.walk(hist, offs, blob, None, None, a, b, d, replay.ARMS[0], shape, kinds_at, shape.name != "agentx", out,
+        replay.walk(hist, offs, blob, None, None, a, b, d, replay.ARMS[0], shape, kinds_at, shape.seven, out,
                     model["late"], trace)
         for k, v in out.items():
             by[k][0] += v["steps"]
@@ -62,6 +67,9 @@ def one(args):
                     ok += 1
                 g[2] += ok > 0
                 g[3] += ok
+            if run >= 8 and p + 5 < b and ids[src : src + 5] == ids[p : p + 5]:
+                chain["copied"] += 1
+                chain["copied right"] += min(right, 5)
             chain["steps"] += 1
             chain["rows"] += 1 + live
             chain[kind] += 1
@@ -94,7 +102,8 @@ def error(got, chain):
     s = [chain[f"right{j}"] / chain["blocks"] for j in range(6)]
     pairs = [(y / x, r) for x, y, r in zip(s, s[1:], (0.674, 0.657, 0.650, 0.660, 0.672))]
     pairs += [(chain["after first"] / chain["after"], 0.887), (chain["after five"] / chain["after"], 0.421)]
-    pairs += [(got[k][1] / got[k][0], RECORDED[k][1]) for k in ("none", "4-5", "6-7", "8-11", "12-15")]
+    pairs += [(got[k][1] / got[k][0], RECORDED[k][1]) for k in ("none", "4-5", "6-7")]
+    pairs += [(chain["copied right"] / chain["copied"], COPIED)] * 2
     return sum((x / y - 1) ** 2 for x, y in pairs)
 
 
@@ -110,6 +119,7 @@ def search(pool, lines, tokenizer, tries=240):
         for name in rng.sample(sorted(step), rng.choice((1, 2, 3))):
             new[name] = round(new[name] + rng.gauss(0, step[name] * (1 - 0.6 * k / tries)), 3)
         new["shared"], new["carry"] = min(max(new["shared"], 0.0), 1.0), min(max(new["carry"], 0.0), 0.99)
+        new["agree16"] = new["agree8"]
         new["spread"], new["fade"], new["differ"] = max(new["spread"], 0.2), max(new["fade"], 0.0), max(new["differ"], 0.0)
         e = error(*measure(pool, lines, tokenizer, new, {}, "agentx")[:2])
         if e < low:
@@ -143,6 +153,8 @@ def main():
     print("draft right given the ones before:", " ".join(f"{y / x:.3f}" for x, y in zip(s, s[1:])),
           "(rec 0.674 0.657 0.650 0.660 0.672)")
     print("drafts right:", " ".join(f"{100 * (x - y):.1f}" for x, y in zip(s, s[1:] + [0])), "(rec 33.0 23.3 15.5 9.8 6.2 12.2)")
+    if chain["copied"]:
+        print(f"right of five where the text repeats: {chain['copied right'] / chain['copied']:.2f} (rec 4.0 to 4.6)")
     if chain["after"]:
         print(f"after a full block: first right {chain['after first'] / chain['after']:.3f} (rec 0.887), "
               f"five again {chain['after five'] / chain['after']:.3f} (rec 0.421)")

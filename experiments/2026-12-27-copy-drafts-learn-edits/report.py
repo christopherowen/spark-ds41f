@@ -56,13 +56,14 @@ def table(rows, clock):
         entry = result[kind] = {
             "conversations": len({k[0] for k in base}), "replies": len(base), "steps": round(steps / seeds),
             "tokens_per_step": round(tokens / steps, 3), "ms_per_step": round(sum(v[clock] for v in base.values()) / steps, 2),
-            "copy_steps_pct": round(100 * sum(v["copy"] for v in base.values()) / steps, 2), "arms": {}}
+            "copy_steps_pct": round(100 * sum(v["copy"] for v in base.values()) / steps, 2), "refused_copy_steps_pct": round(100 * sum(v["refused"] for v in base.values()) / steps, 2), "arms": {}}
         for arm, new in rows[kind].items():
             if arm == "today":
                 continue
             each = sorted(100 * (v[clock] - new[k][clock]) / v[clock] for k, v in base.items() if v[clock])
             q = lambda f: round(each[min(len(each) - 1, int(f * len(each)))], 2)  # noqa: E731
             lost = [k for k, v in base.items() if new[k][clock] > 1.01 * v[clock]]
+            middle = lambda x: round(sorted(x)[len(x) // 2]) if x else None  # noqa: E731
             entry["arms"][arm] = {
                 "steps_saved_pct": round(saved(base, new, "steps", base), 2),
                 "steps_ci": [round(x, 2) for x in interval(base, new, "steps", rng)],
@@ -72,6 +73,8 @@ def table(rows, clock):
                 "worst_reply": round(each[0], 2) if each else None,
                 "winners": sum(new[k][clock] < 0.99 * v[clock] for k, v in base.items()),
                 "losers": len(lost), "losers_added_ms": round(sum(new[k][clock] - base[k][clock] for k in lost) / seeds),
+                "tokens_of_the_median_loser": middle([base[k]["tokens"] / seeds for k in lost]),
+                "tokens_of_the_median_reply": middle([v["tokens"] / seeds for v in base.values()]),
                 "added_live_rows_per_step_saved": None,
                 "learner_steps_pct": round(100 * sum(v["edit"] + v["find"] for v in new.values()) / sum(v["steps"] for v in new.values()), 2),
                 "edit_steps_pct": round(100 * sum(v["edit"] for v in new.values()) / sum(v["steps"] for v in new.values()), 2),
@@ -97,7 +100,7 @@ def main():
             f.write("\n")
     for kind, e in result.items():
         print(f"\n{kind}: {e['conversations']} conversations, {e['replies']} replies, {e['steps']} steps, "
-              f"{e['tokens_per_step']} tokens/step, {e['ms_per_step']} ms/step, copies {e['copy_steps_pct']}% of steps")
+              f"{e['tokens_per_step']} tokens/step, {e['ms_per_step']} ms/step, copies {e['copy_steps_pct']}% of steps, refused {e['refused_copy_steps_pct']}%")
         for arm, a in e["arms"].items():
             if args.arms and arm not in args.arms:
                 continue

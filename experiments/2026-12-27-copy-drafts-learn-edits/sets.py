@@ -4,6 +4,7 @@
   sets.py recorded REPOSITORY LINEUP OUT   replies our engine wrote, from committed records (text)
   sets.py edits REPOSITORY COMMIT OUT      constructed: real commits and made-up edits (text)
   sets.py tokenize TOKENIZER IN OUT        text to tokens
+  sets.py rewrites IN OUT                  whole Python files among the edits, cut to 1,600 tokens
   sets.py transcripts TOKENIZER IN OUT [FIRST COUNT]   agent transcripts that are tokens already
 
 Text form: one conversation a line, ``parts`` = [[text, class or null], ...]; null is what the engine
@@ -192,6 +193,21 @@ def tokenize(tokenizer, source, out):
     print({k: v for k, v in n.items()}, "tokens")
 
 
+def rewrites(source, out, length=1600):
+    """Whole Python files cut to the length of the recorded rewrites (copy-resume-after-edit, gate 2)."""
+    n = 0
+    with open(out, "w") as f:
+        for line in open(source):
+            r = json.loads(line)
+            a, b = r["turns"][0]
+            if r["kinds"][0][2] == "whole file, real commit" and r["id"].endswith(".py") and b - a >= length:
+                r["ids"], r["turns"] = r["ids"][: a + length], [[a, a + length]]
+                r["kinds"] = [[a, a + length, r["kinds"][0][2]]]
+                f.write(json.dumps(r) + "\n")
+                n += 1
+    print(n, "files")
+
+
 CALLS = {"write": "agent: file writes", "edit": "agent: file edits", "bash": "agent: commands", "codemode": "agent: commands"}
 
 
@@ -245,5 +261,5 @@ def transcripts(tokenizer, source, out, first=0, count=10**9):
 
 if __name__ == "__main__":
     what, *rest = sys.argv[1:]
-    {"recorded": recorded, "edits": edits, "tokenize": tokenize,
+    {"recorded": recorded, "edits": edits, "tokenize": tokenize, "rewrites": rewrites,
      "transcripts": lambda a, b, c, d=0, e=10**9: transcripts(a, b, c, int(d), int(e))}[what](*rest)

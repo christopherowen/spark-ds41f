@@ -44,6 +44,9 @@ class Shape:
             self.cap, self.price, self.shared, self.online = 15, 0.41, 0.41, True
         elif name == "agentx":  # candidate-60 at the AgentX hour: cap 16, five drafts
             self.cap, self.price, self.shared, self.online = 16, 0.0875, 0.0875, False
+        elif name == "ring-five":  # the ring before the seven-draft rule, as its rewrites were recorded
+            self.cap, self.price, self.shared, self.online = 30, 0.0875, 0.035, False
+        self.seven = name in ("ring", "one")
         self.costs = [self.cost(r) for r in range(80)]
 
     def cost(self, rows):
@@ -105,18 +108,18 @@ class History:
 
 
 # Log-odds that a draft is right: level, spread, the part of the spread that carries on from token to
-# token, and how much; then what a match adds where it is right (4, 8 and 16 tokens or more) and takes
-# away where it is wrong; ``fade`` is lost with every place in the block, ``late`` is what a sixth and
-# seventh draft keep. Fitted in fit.py.
-MODEL = {"level": 0.687, "spread": 0.737, "shared": 0.452, "carry": 0.853,
-         "agree4": 2.811, "agree8": 5.456, "agree16": 4.216, "differ": 0.0, "fade": 0.347, "late": 0.9}
+# token, and how much; the level where the text's own past says what comes (after a match of 4, 8 and
+# 16 tokens or more), whatever the text; what a match takes away where it is wrong; ``fade`` is lost
+# with every place in the block, ``late`` is what a sixth and seventh draft keep. Fitted in fit.py.
+MODEL = {"level": 0.83, "spread": 0.865, "shared": 0.925, "carry": 0.979,
+         "agree4": 4.05, "agree8": 4.05, "agree16": 4.05, "differ": 0.0, "fade": 0.453, "late": 0.9}
 # The level of the text we have recorded steps for: prose 2.23 tokens a step, code 3.87, structured
 # 5.45, tool use 3.70, all with five drafts. Agent transcripts keep the level fitted to AgentX.
-LEVELS = {"prose": 0.7, "plain code": 2.15, "structured text": 4.2,
-          "tool use: answers": 1.95, "tool use: calls": 1.95, "tool use: thinking": 1.95,
-          "whole file, real commit": 2.15, "edit calls, real commit": 2.15, "rename, made up": 2.15,
-          "one field in every record, made up": 4.2, "table to JSON, made up": 4.2,
-          "JSON to table, made up": 4.2, "numbered list, made up": 4.2}
+LEVELS = {"prose": 0.72, "plain code": 2.3, "structured text": 4.3,
+          "tool use: answers": 2.2, "tool use: calls": 2.2, "tool use: thinking": 2.2,
+          "whole file, real commit": 2.3, "edit calls, real commit": 2.3, "rename, made up": 2.3,
+          "one field in every record, made up": 4.3, "table to JSON, made up": 4.3,
+          "JSON to table, made up": 4.3, "numbered list, made up": 4.3}
 
 
 class Drafter:
@@ -133,17 +136,17 @@ class Drafter:
         ids = history.ids
         for t in range(a, b):
             x = k * x + keep * rng.gauss(0, 1)
-            z = levels[t - a] + model["spread"] * (s1 * x + s2 * rng.gauss(0, 1))
+            z, noise = levels[t - a], model["spread"] * (s1 * x + s2 * rng.gauss(0, 1))
             run, e = history.match(t, 16)
             self.matches.append((run, e))
             if run < GRAM:
                 run, e = history.near(t)
             if run >= 4:
                 if ids[e] == ids[t]:
-                    z += model["agree4" if run < 8 else "agree8" if run < 16 else "agree16"]
+                    z = max(z, model["agree4" if run < 8 else "agree8" if run < 16 else "agree16"])
                 else:
                     z -= model["differ"]
-            self.q.append(1 / (1 + math.exp(-z)))
+            self.q.append(1 / (1 + math.exp(-z - noise)))
             self.u.append(rng.random())
             self.v.append(rng.random())
 
@@ -168,17 +171,19 @@ class Drafter:
 class Arm:
     """name, what the learner may learn (None: today's rules), and its guards."""
 
-    def __init__(self, name, kinds=None, solid=8, margin=1.0, prior=5.0, rows=True, hindsight=False, keep=0, least=MIN_MATCH,
+    def __init__(self, name, kinds=None, solid=8, margin=1.0, prior=5.0, rows=True, hindsight=False, keep=0, least=MIN_MATCH, always=False,
                  recent=0):
         self.name, self.kinds, self.solid, self.margin = name, kinds, solid, margin
         self.keep = keep  # without a learner: the copy's size survives this many steps without one
         self.least = least  # and a match this long is enough within them
+        self.always = always  # a full copy is taken whatever DSpark expects of its own drafts
         self.recent = recent  # the learner drafts only this many steps after a full copy
         self.prior, self.rows, self.hindsight = prior, rows, hindsight
 
 
 ARMS = [
     Arm("today"),
+    Arm("copies never refused", always=True),
     Arm("keeps its size", keep=8),
     Arm("resumes at 8 tokens", keep=8, least=8),
     Arm("resumes at 4 tokens", keep=8, least=4),
@@ -244,7 +249,7 @@ def walk(hist, offs, blob, text, enc, a, b, drafter, arm, shape, kinds_at, depth
         if exact:
             distance = p - src
             offered = min(cap, distance)
-            if survival_sum([est] * offered) >= d_yield:
+            if arm.always or survival_sum([est] * offered) >= d_yield:
                 since = 0 if run >= MIN_MATCH or learner is None else since
                 kind, tokens, conf = "copy", ids[src : src + offered], [est] * offered
                 after = min(2 * cap, cap_max, distance)
@@ -404,6 +409,7 @@ def walk(hist, offs, blob, text, enc, a, b, drafter, arm, shape, kinds_at, depth
         row["rows"] += 1 + live
         row[kind] += 1
         row[kind + " tokens"] += take
+        row["refused"] += exact and kind == "dspark"
         row["ms"] += ms[0]
         row["ms price"] += ms[1]
         row["ms one"] += ms[2]
@@ -505,7 +511,7 @@ def main():
     ap.add_argument("data", nargs="+")
     ap.add_argument("--tokenizer", required=True)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--shape", default="ring", choices=("ring", "one", "agentx"))
+    ap.add_argument("--shape", default="ring", choices=("ring", "one", "agentx", "ring-five"))
     ap.add_argument("--seeds", type=int, default=3)
     ap.add_argument("--procs", type=int, default=18)
     ap.add_argument("--arms", nargs="*", help="only these")
@@ -514,7 +520,7 @@ def main():
     ap.add_argument("--shift", type=float, default=0.0, help="add this to every level: a better or worse DSpark")
     args = ap.parse_args()
     opts = {"tokenizer": args.tokenizer, "shape": args.shape, "seeds": args.seeds,
-            "model": MODEL | args.model | {"level": (MODEL | args.model)["level"] + args.shift}, "levels": {k: v + args.shift for k, v in (LEVELS | args.levels).items()}, "depth_rule": args.shape != "agentx",
+            "model": MODEL | args.model | {"level": (MODEL | args.model)["level"] + args.shift}, "levels": {k: v + args.shift for k, v in (LEVELS | args.levels).items()}, "depth_rule": Shape(args.shape).seven,
             "arms": [x for x in ARMS if not args.arms or x.name in args.arms]}
     lines = [line for path in args.data for line in open(path)]
     lines.sort(key=len, reverse=True)
