@@ -24,6 +24,7 @@ import gzip
 import hashlib
 import json
 import random
+import re
 import sys
 import time
 import urllib.error
@@ -209,7 +210,7 @@ def scenario_params(name: str) -> dict[str, Any]:
     raise ValueError(f"unknown scenario {name!r}")
 
 
-def run_live_gate(args: argparse.Namespace) -> int:
+def run_live_gate(args: argparse.Namespace, *, emit_summary: bool = True) -> tuple[int, dict[str, Any]]:
     base_url = normalize_base_url(args.url)
     served = fetch_served_models(base_url)
     model = args.model or "deepseek-v4.1-flash"
@@ -221,6 +222,7 @@ def run_live_gate(args: argparse.Namespace) -> int:
 
     prefix_str = build_shared_prefix(args.shared_prefix_tokens)
     mismatch_dir = Path(args.mismatch_dir) if args.mismatch_dir else None
+    model_tag = re.sub(r"[^A-Za-z0-9._-]+", "_", model)
     rng = random.Random(args.seed)
 
     total_solo_pairs = 0
@@ -241,6 +243,7 @@ def run_live_gate(args: argparse.Namespace) -> int:
         margins = solo.get("top_margins") or logprob_margins_by_prompt.get(pid) or []
         margin_at_diff = margins[diff_idx] if (diff_idx is not None and diff_idx < len(margins)) else None
         rec = {
+            "model": model,
             "kind": kind,
             "scenario": scenario,
             "prompt_id": pid,
@@ -257,7 +260,7 @@ def run_live_gate(args: argparse.Namespace) -> int:
             "solo_text": solo.get("text"),
             "other_text": other.get("text"),
         }
-        fname = f"{scenario}-{kind}-r{repeat:02d}-pos{pos:02d}-{pid}.json"
+        fname = f"{model_tag}-{scenario}-{kind}-r{repeat:02d}-pos{pos:02d}-{pid}.json"
         fpath = mismatch_dir / fname
         fpath.write_text(json.dumps(rec, indent=2) + "\n", encoding="utf-8")
         saved_mismatches.append(str(fpath))
@@ -421,8 +424,9 @@ def run_live_gate(args: argparse.Namespace) -> int:
         "scenarios": scenario_summaries,
         "saved_mismatches": saved_mismatches,
     }
-    print(json.dumps(summary, sort_keys=True), flush=True)
-    return 0 if identical else 1
+    if emit_summary:
+        print(json.dumps(summary, sort_keys=True), flush=True)
+    return (0 if identical else 1), summary
 
 
 def load_sonar_model_outputs(path: Path) -> dict[str, str]:
@@ -551,16 +555,49 @@ def main(argv: list[str] | None = None) -> int:
     from spark_ds41f import api_key
 
     api_key.install()
-    if args.models:
+    if args.models is not None:
+        models = [m.strip() for m in args.models.split(",") if m.strip()]
+        if not models:
+            ap.error("--models must name at least one target model")
         worst = 0
-        for model in (m.strip() for m in args.models.split(",")):
-            if not model:
-                continue
+        per_model: list[dict[str, Any]] = []
+        for model in models:
             args.model = model
             print(json.dumps({"gate_model": model}, sort_keys=True), flush=True)
-            worst = max(worst, run_live_gate(args))
+            code, summary = run_live_gate(args, emit_summary=False)
+            worst = max(worst, code)
+            per_model.append({"model": model, **summary})
+        # One aggregate summary record for the whole invocation: the evidence
+        # consumers (candidate.parse_determinism, functional_evidence.evaluate)
+        # read exactly one summary per gate output, so per-model summaries
+        # would hide an earlier model's failure behind a later pass in one and
+        # read as ambiguous in the other. Every model's own verdict and totals
+        # stay preserved under "models".
+        aggregate = {
+            "summary": "temperature-0 batch invariance",
+            "identical": all(s["identical"] for s in per_model),
+            "models": per_model,
+            "repeats": args.repeats,
+            "prompts_per_scenario": per_model[0]["prompts_per_scenario"],
+            "solo_mismatches": sum(s["solo_mismatches"] for s in per_model),
+            "batch_mismatches": sum(s["batch_mismatches"] for s in per_model),
+            "truncated_count": sum(s["truncated_count"] for s in per_model),
+            "total_solo_pairs": sum(s["total_solo_pairs"] for s in per_model),
+            "total_batch_compared": sum(s["total_batch_compared"] for s in per_model),
+            "scenarios": {
+                name: {
+                    "solo_mismatches": sum(s["scenarios"][name]["solo_mismatches"] for s in per_model),
+                    "batch_mismatches": sum(s["scenarios"][name]["batch_mismatches"] for s in per_model),
+                    "truncated_count": sum(s["scenarios"][name]["truncated_count"] for s in per_model),
+                }
+                for name in per_model[0]["scenarios"]
+            },
+            "saved_mismatches": [path for s in per_model for path in s["saved_mismatches"]],
+        }
+        print(json.dumps(aggregate, sort_keys=True), flush=True)
         return worst
-    return run_live_gate(args)
+    code, _summary = run_live_gate(args)
+    return code
 
 
 if __name__ == "__main__":
