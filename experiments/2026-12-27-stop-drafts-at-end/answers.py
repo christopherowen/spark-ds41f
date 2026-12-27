@@ -98,7 +98,7 @@ def counters():
 
 def ask(messages, salt, think=False, tools=None, limit=4096, **extra):
     body = dict(model=MODEL, messages=messages, max_tokens=limit, temperature=0, cache_salt=salt, stream=True,
-                stream_options={"include_usage": True}, chat_template_kwargs=dict(thinking=think, enable_thinking=think), **extra)
+                stream_options={"include_usage": True}, chat_template_kwargs=dict(thinking=think, enable_thinking=think)) | extra
     if tools:
         body["tools"] = tools
     req = urllib.request.Request(URL + "/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
