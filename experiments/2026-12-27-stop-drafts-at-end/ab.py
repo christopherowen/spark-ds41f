@@ -38,9 +38,10 @@ def one(name, key, arm, position, round_, run, measured=True):
            if "error" not in o else o["error"] for o in out], flush=True)
 
 
-def turns(pair, ask):
+def turns(pair, ask, pause=0):
     key = a.salt()
     first = ask(a.user(pair[0]), key)
+    time.sleep(pause)
     follow = a.user(pair[0]) + [dict(role="assistant", content=first["text"])] + a.user(pair[1])
     return [first, ask(follow, key)]
 
@@ -50,6 +51,8 @@ work += [("medium", p, lambda ask, p=p: [ask(a.user(p), a.salt())]) for p in a.M
 work += [("tools", p, lambda ask, p=p: [ask(a.user(p), a.salt(), tools=a.TOOLS)]) for p in a.CALLS]
 work += [("think", p, lambda ask, p=p: [ask(a.user(p), a.salt(), think=True)]) for p in a.THINK]
 work += [("turns", p[0], lambda ask, p=p: turns(p, ask)) for p in a.TURNS]
+# The next turn a second later: the step after the end is over, what is left is the cache it finds.
+work += [("turns-later", p[0], lambda ask, p=p: turns(p, ask, 1)) for p in a.TURNS]
 for name, prompts in (("c4-short", a.SHORT[:4]), ("c4-medium", a.MEDIUM[:4])):
     work.append((name, name, lambda ask, prompts=prompts: a.together([lambda p=p: ask(a.user(p), a.salt()) for p in prompts])))
 long_work = [("long", p, lambda ask, p=p: [ask(a.user(p), a.salt())]) for p in a.LONG]
@@ -62,7 +65,7 @@ for r in range(ROUNDS):
     for i, (name, key, run) in enumerate(work + (long_work if r == 0 else [])):
         order = ARMS[i % 3:] + ARMS[:i % 3]
         order = order[::-1] if r % 2 else order
-        if name in ("short", "tools", "turns"):
+        if name in ("short", "tools", "turns", "turns-later"):
             one(name, key[:40], order[0], -1, r, run, False)
         for k, arm in enumerate(order):
             one(name, key[:40], arm, k, r, run)

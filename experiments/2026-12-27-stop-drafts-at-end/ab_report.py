@@ -10,6 +10,15 @@ def spread(xs):
     return f"{st.mean(xs):+.3f} ± {half:.3f} (median {st.median(xs):+.3f}, lower in {sum(x < 0 for x in xs)}/{len(xs)})"
 
 
+def said(calls):
+    """A tool call's text, however the stream cut it into pieces."""
+    out, at, decode = "", 0, json.JSONDecoder().raw_decode
+    while at < len(calls):
+        piece, at = decode(calls, at)
+        out += "".join((f or {}).get("name", "") + (f or {}).get("arguments", "") for f in piece)
+    return out
+
+
 runs, shas, base = [], defaultdict(set), {}
 for boot, path in enumerate(sys.argv[1:]):
     seen = defaultdict(int)
@@ -19,7 +28,7 @@ for boot, path in enumerate(sys.argv[1:]):
             nth = seen[row["name"], row["key"], row["arm"]]
             seen[row["name"], row["key"], row["arm"]] += 1
             runs.append((boot, nth, row))
-            shas[row["name"], row["key"]].add(tuple(q["sha"] for q in row["requests"]))
+            shas[row["name"], row["key"]].add(tuple((q["out"], q["text"], said(q["calls"])) for q in row["requests"]))
             if row["arm"] == 0:
                 base[boot, nth, row["name"], row["key"]] = row
 print("prompts:", len(shas), "| with one and the same answer in every run:", sum(len(v) == 1 for v in shas.values()))
@@ -42,7 +51,7 @@ for name in names + ["one stream"]:
             print(f"  arm {arm}: all four ended, s   ", spread([p["wall"] - q["wall"] for p, q in pairs]))
         else:
             print(f"  arm {arm}: first answer ended, s", spread([end(p) - end(q) for p, q in pairs]))
-        if name == "turns":
+        if name.startswith("turns"):
             print(f"  arm {arm}: next turn's first, s ", spread([first(p, 1) - first(q, 1) for p, q in pairs]))
             print(f"  arm {arm}: next turn ended, s   ", spread([end(p, 1) - end(q, 1) for p, q in pairs]))
             print(f"  arm {arm}: cached tokens differ in", sum(p["requests"][1]["cached"] != q["requests"][1]["cached"] for p, q in pairs), "of", len(pairs))
