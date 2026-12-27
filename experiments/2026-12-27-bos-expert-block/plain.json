@@ -1,0 +1,12 @@
+{
+  "notes": "candidate-91 r1 on one Spark as it is, from this folder's checkout: the baseline of speed.py and replies.py.",
+  "extends": {
+    "config": "experiments/2026-12-27-bos-expert-block/candidate-91-r1.json"
+  },
+  "set": {
+    "deployment": {
+      "path": "{home}/spark-lab/agents/bos-expert-block/repo"
+    },
+    "kv_offload": null
+  }
+}

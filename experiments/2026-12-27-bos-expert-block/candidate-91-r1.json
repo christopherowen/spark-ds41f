@@ -1,0 +1,60 @@
+{
+  "notes": "candidate-91 r1 on one Spark, as every run in this folder was measured.",
+  "extends": {
+    "config": "releases/spark-ds41f-1221/cluster.json",
+    "shape": "tp1"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-27-bos-expert-block/candidate-91-r1.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-candidate-91-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "a761b6c443388d066c7039262d9c2a6727b8ee7e6554e6eafe5b31c8381f3a2f",
+        "local.spark-ds41f.sparknet.tree": "e22b3d5abdb0c3450db6f468d8596b484216b8ee",
+        "local.spark-ds41f.tilelang.tree": "77ea965158e0df2ff571063cb1d108482a75c534",
+        "local.spark-ds41f.vllm.tree": "f67d2941b421da7238f0505c40759cb0a37190c4",
+        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+        "local.spark-ds41f.vllm.revision": "770a0d5eab903ce8c34f7fd24334cb190dabae94",
+        "org.opencontainers.image.base.digest": "sha256:5a78b7a25a6b79238877e83388933ddf983e58f84135f0c953665b63b157e17e",
+        "local.spark-ds41f.vllm.patch-head": "003e87aa4b974cf558237a12d1c1d6ec577f8c52"
+      }
+    },
+    "glp": {
+      "alpha": 1.25,
+      "revision": "0b86f83a62ec688d6e3ea84100ec34cc415bd314",
+      "file": "glp.dsv41-flash-1214-GLP-40-L1-30.gguf",
+      "sha256": "8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633",
+      "notes": "candidate-91 r1 on one Spark, as every run in this folder was measured."
+    },
+    "environment": {},
+    "usual_drafts": 5,
+    "host": {
+      "kernel": {
+        "release": "7.0.0-1027-nvidia-64k"
+      }
+    },
+    "sizing": {
+      "max_num_seqs": 8,
+      "max_num_batched_tokens": 32816,
+      "kv_cache_memory_bytes": 2751463424,
+      "renderer_num_workers": "auto"
+    },
+    "speculative": {
+      "adaptive_verification_row_cost": 0.38
+    },
+    "expert_offload": {
+      "global_slots": 5346,
+      "slot_memory": "device",
+      "prefill_next_use": true,
+      "prefill_scratch_in_slots": true,
+      "prefill_memory_slots": 400,
+      "pair_eviction": true
+    },
+    "scheduler": {
+      "prefill_layer_segments": {
+        "min_tokens": 4096,
+        "max_tokens": 8192
+      }
+    }
+  }
+}

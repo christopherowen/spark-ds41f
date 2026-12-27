@@ -10,8 +10,10 @@ where it would not have. That rules out blocking the experts for every row, whic
 next step computes that one row again with 16 of the 15,360 experts out of its reach. The token itself is never at fault
 (what its row predicts next is), so nothing has to be held: each token goes to the client in the step that samples it.
 
-Base commit dc3f0229c6f (candidate-91), image `spark-ds41f:exp-candidate-91-r1`, one Spark (sp5). The changed files are
-mounted over the image's: [redo.json](redo.json), with [redo/vllm.patch](redo/vllm.patch) for vLLM's three.
+Measured on base commit dc3f0229c6f (candidate-91 r1), image `spark-ds41f:exp-candidate-91-r1`, one Spark (sp5). The changed
+files are mounted over the image's: [redo.json](redo.json), with [redo/vllm.patch](redo/vllm.patch) for vLLM's three.
+Candidate-91 r2 is merged since. It changes one engine file, `runner/mixin.py` (grammars mask the vocabulary shard), and
+only for two Sparks or more.
 
 ## Which experts
 
@@ -136,10 +138,19 @@ its tests look for models the node does not have.
 
 ## To integrate
 
-1. Merge the branch, and add [redo/vllm.patch](redo/vllm.patch) to the end of the candidate's vLLM series.
-2. Set `"sink": null` in the candidate's profiles, as [redo.json](redo.json) does. The 1221 release's profile names the old
-   limits (70,000 and 40,000), and the engine now refuses them. `scripts/recipe.py` (`_validate_sink`) and
-   `tests/test_recipe.py` still know those keys.
-3. On promotion, change what `docs/benchmarks.md` and `docs/current-state.md` say of the held token.
-4. Left for a separate change: the runner-up of every draw and the old cut (`SinkAlternates`, `sink_cut`, `cut_cols`) are still
-   computed or declared, and nothing uses them now.
+1. Merge this branch into the candidate (r2 is already merged here), and add [redo/vllm.patch](redo/vllm.patch) to the end of
+   its vLLM series (`experiments/2026-12-27-candidate-91/vllm-r11/series` for candidate-91). It changes `scheduler.py`,
+   `request.py` and `model_runner.py`, and applies without fuzz on that series.
+2. Set `"sink": null` in every profile of the candidate, as [redo.json](redo.json) does. They inherit the 1221 release's old
+   limits (70,000 and 40,000), and the engine now refuses to start with them.
+3. Build, then on **three and four Sparks**, which have not run this: `speed.py` and `replies.py` on two fresh boots (0 words
+   from a collapsed row, 0 replies still sunk), the usual suites, and repeated greedy prompts for identical output. The redo
+   mark is worked out on each rank from its own copy of the detector's flags, so the ranks have to agree.
+4. On promotion: drop the old keys from `config/cluster.json`, `scripts/recipe.py` (`_validate_sink`) and
+   `tests/test_recipe.py`, and change what `docs/benchmarks.md` and `docs/current-state.md` say of the held token.
+
+Separate changes, not needed for this one:
+
+- The runner-up of every draw and the old cut (`SinkAlternates`, `sink_cut`, `cut_cols`) are still computed or declared, and
+  nothing uses them now.
+- Doing a collapsed last prompt row again (see Limits).
