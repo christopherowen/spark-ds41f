@@ -1,0 +1,38 @@
+diff --git a/packages/spark_ds41/spark_ds41/spec_decode/dflash.py b/packages/spark_ds41/spark_ds41/spec_decode/dflash.py
+index 602e83e7d20..92eb5d99c2e 100644
+--- a/packages/spark_ds41/spark_ds41/spec_decode/dflash.py
++++ b/packages/spark_ds41/spark_ds41/spec_decode/dflash.py
+@@ -10,6 +10,7 @@ import torch.nn as nn
+ 
+ from vllm.config import VllmConfig, replace
+ from vllm.config.compilation import CUDAGraphMode
++from vllm.distributed import get_tensor_model_parallel_world_size, get_tp_group
+ from vllm.forward_context import BatchDescriptor, set_forward_context
+ from vllm.logger import init_logger
+ from vllm.v1.attention.backend import AttentionCGSupport
+@@ -266,12 +267,25 @@ class DFlashSpeculator(DraftModelSpeculator):
+             return False
+         return True
+ 
++    def _take_left_over_exchange(self) -> None:
++        """Finish the sum across nodes that the target's graph capture leaves open.
++
++        Between the recorded pieces, capture runs the expert slots for real, and that
++        sends this node's part to the others. The sum that takes it is only recorded.
++        The next sum then finds its sequence number already sent, and every node reads
++        the left-over part in place of the others' real one. Nobody uses this one's result."""
++        if get_tensor_model_parallel_world_size() > 1:
++            get_tp_group().all_reduce(
++                torch.zeros(64, dtype=torch.bfloat16, device=self.device)
++            )
++
+     def capture(self) -> None:
+         logger.info("Capturing model for %s speculator...", self._speculator_name)
+         # Padded sample rows must not scatter into a live request during capture.
+         self.sample_indices.zero_()
+         self.sample_pos.zero_()
+         self.sample_idx_mapping.fill_(-1)
++        self._take_left_over_exchange()
+         cache_mask = getattr(self.model, "cache_mask_embed", None)
+         if callable(cache_mask) and self.parallel_drafting_token_id is not None:
+             cache_mask(self.parallel_drafting_token_id)

@@ -32,10 +32,10 @@ index 30850c6..526b008 100644
          sample_hidden_states: torch.Tensor,
 diff --git a/packages/spark_ds41/spark_ds41/runner/step_trace.py b/packages/spark_ds41/spark_ds41/runner/step_trace.py
 new file mode 100644
-index 0000000..f815651
+index 0000000..a1b9bbd
 --- /dev/null
 +++ b/packages/spark_ds41/spark_ds41/runner/step_trace.py
-@@ -0,0 +1,227 @@
+@@ -0,0 +1,188 @@
 +"""Measurement only: one line per step with its offsets, rows and committed tokens.
 +
 +Records while /trace/on exists, so one boot can serve with and without it.
@@ -111,41 +111,6 @@ index 0000000..f815651
 +    group = get_tp_group()
 +    runtime = getattr(getattr(group.device_communicator, "roce_ar_comm", None), "_runtime", None)
 +
-+    def sums(where):
-+        """The lookup and a sum with a known answer (1 + 2 = 3), three times in a row, with the runtime's sequence number."""
-+        out = []
-+        for _ in range(3):
-+            seq = None if runtime is None else int(runtime._counters[0])
-+            ids = torch.tensor([model._mask_token_id], dtype=torch.int32, device=model.embed_tokens.weight.device)
-+            looked = model.embed_tokens(ids).detach().clone()
-+            known = group.all_reduce(torch.full_like(looked, group.rank_in_group + 1)).clone()
-+            torch.cuda.synchronize()
-+            out.append(dict(seq=seq, looked=_digest(looked), known=sorted(set(known.flatten().tolist()))[:4]))
-+        note(what="sums", where=where, reduces=getattr(model.embed_tokens, "reduce_results", None), own_group=model.embed_tokens.parallel_group is not None,
-+             last_stream=str(getattr(runtime, "_last_stream", None)), stream=str(torch.cuda.current_stream()), sums=out)
-+
-+    def raw():
-+        """Both slots of the runtime's pinned buffers as the CPU sees them: what this node staged, what the other's NIC wrote, the flags."""
-+        lay, size, out = runtime._layout, runtime._slot_bytes, {}
-+        for slot in (0, 1):
-+            say = lambda at: runtime._region[at:at + 10240].view(torch.bfloat16)
-+            for name, at in dict(send=lay.send_off + slot * size, **{f"recv from {p}": lay.recv_off + (p * lay.slots + slot) * size
-+                                                                    for p in range(runtime.world_size) if p != runtime.rank}).items():
-+                out[f"slot {slot} {name}"] = [_digest(say(at)), say(at)[:2].tolist()]
-+        flags = runtime._region[lay.flag_off:lay.flag_off + runtime.world_size * lay.slots * 4 * lay.flag_stride].view(torch.int32)
-+        return dict(out, flags=sorted({int(x) for x in flags.tolist() if x}), seq=int(runtime._counters[0]))
-+
-+    def first_sum():
-+        """The first sum after the target's capture, with inputs that are long written: this node gives its rank + 1."""
-+        mine = torch.full_like(model._cached_mask_embed, group.rank_in_group + 1)
-+        torch.cuda.synchronize()
-+        before = raw()
-+        for n in (1, 2):
-+            total = group.all_reduce(mine).clone()
-+            torch.cuda.synchronize()
-+            note(what="first sum", n=n, last_stream=str(runtime._last_stream), total=sorted(set(total.flatten().tolist()))[:4], before=before, after=raw())
-+            before = raw()
-+
 +    def cache_mask_embed(token_id=None):
 +        old = say(model._cached_mask_embed)
 +        seq = None if runtime is None else (int(runtime._counters[0]), str(runtime._last_stream))
@@ -155,19 +120,15 @@ index 0000000..f815651
 +        share = model.embed_tokens._fused_embedding(ids) if model.embed_tokens.tp_size > 1 else None
 +        calls = [f"{f.name}:{f.lineno}" for f in traceback.extract_stack()[-7:-1]]
 +        note(what="made", old=old, new=say(model._cached_mask_embed), share=say(share), stream=str(torch.cuda.current_stream()), seq=seq, calls=calls)
-+        sums("made")
 +
 +    model.cache_mask_embed = cache_mask_embed
 +    if graphs is not None:
 +        capture = graphs.capture
 +
 +        def traced(*args, **kwargs):
-+            if runtime is not None:
-+                first_sum()
 +            note(what="before capture", now=say(model._cached_mask_embed))
 +            result = capture(*args, **kwargs)
 +            note(what="after capture", now=say(model._cached_mask_embed))
-+            sums("after capture")
 +            return result
 +
 +        graphs.capture = traced
