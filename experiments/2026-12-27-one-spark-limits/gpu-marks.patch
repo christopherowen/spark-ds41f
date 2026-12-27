@@ -1,0 +1,123 @@
+diff --git a/packages/spark_ds41/spark_ds41/expert_slots/cache.py b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
+index 9e962a9e5a6..e95178d23e7 100644
+--- a/packages/spark_ds41/spark_ds41/expert_slots/cache.py
++++ b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
+@@ -2576,6 +2576,9 @@ class GlobalExpertSlotPool:
+         self.decode_steps: int = 0
+         self.host_sync_ns: int = 0
+         self.host_route_evict_ns: int = 0
++        self._gpu_marks: list[tuple[str, torch.cuda.Event]] = []  # measurement only
++        self._gpu_rows = self._gpu_bytes = self._gpu_ahead = 0
++        self.draft_wait_ns: int = 0
+         self._last_timing_snap: dict[str, int] | None = None
+         self._deferred_nowait_queue: collections.deque[tuple[int, int]] = (
+             collections.deque()
+@@ -3797,6 +3800,32 @@ class GlobalExpertSlotPool:
+             self._mod.drain_ready_cqes(self._reader, self._consumer_stream())
+             time.sleep(50e-6)
+ 
++    def gpu_mark(self, label: str) -> None:
++        """Measurement only: when the GPU reaches this point of the stream."""
++        event = torch.cuda.Event(enable_timing=True)
++        event.record()
++        self._gpu_marks.append((label, event))
++
++    def gpu_marks_report(self) -> None:
++        """Measurement only: the GPU time between the marks of the last prompt chunk."""
++        marks, self._gpu_marks = self._gpu_marks, []
++        if len(marks) < 2:
++            return
++        marks[-1][1].synchronize()
++        spent: dict[str, float] = {}
++        count: dict[str, int] = {}
++        for (a, ea), (b, eb) in zip(marks, marks[1:]):
++            key = f"{a}>{b}"
++            spent[key] = spent.get(key, 0.0) + ea.elapsed_time(eb)
++            count[key] = count.get(key, 0) + 1
++        now = int(self._mod.stats(self._reader)["total_bytes_read"])
++        logger.info(
++            "[prompt_gpu] rows=%d total=%.0f ms GB=%.1f ahead=%d budget=%d | %s", self._gpu_rows,
++            marks[0][1].elapsed_time(marks[-1][1]), (now - self._gpu_bytes) / 1e9,
++            self.ahead_reads - self._gpu_ahead, self._ahead_budget,
++            " ".join(f"{k}={v:.0f}[{count[k]}]" for k, v in spent.items()),
++        )
++
+     def finish_read_ahead(self) -> None:
+         """Wait for ``read_ahead``'s reads, and read as much ahead next time as fits before
+         the wait."""
+@@ -5320,6 +5349,15 @@ class PooledLayerSlotView:
+                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
+             )
+ 
++        marked = rows >= 1024 and not self.nowait_decode
++        if marked:
++            p.gpu_mark("in")
++            if self.view_id == 0:
++                last = p._gpu_marks.pop()
++                p.gpu_marks_report()
++                p._gpu_marks = [last]
++                p._gpu_rows, p._gpu_ahead = rows, p.ahead_reads
++                p._gpu_bytes = int(p._mod.stats(p._reader)["total_bytes_read"])
+         t_sync0 = time.perf_counter_ns()
+         p.read_ahead_until(topk_ids)
+         topk_np = topk_ids.detach().cpu().numpy()
+@@ -5832,6 +5870,8 @@ class PooledLayerSlotView:
+                     p._w2_pending = True
+                     prefetched_next = (batch0, wave0_slots)
+ 
++                if rows >= 1024:
++                    p.gpu_mark("hits")
+                 mask_np = self._prefill_masks_host[ping].numpy()
+                 mask_np[:] = False
+                 mask_np[resident_exps] = True
+@@ -5866,6 +5906,8 @@ class PooledLayerSlotView:
+                     )
+                 if callable(shared):
+                     shared = shared()
++                if rows >= 1024:
++                    p.gpu_mark("hits_end")
+                 if self._prefill_events is not None:
+                     ev0 = self._prefill_events[ping]
+                     ev0.record()
+@@ -5929,10 +5971,14 @@ class PooledLayerSlotView:
+                     if wait_done[0]:
+                         return
+                     wait_done[0] = True
++                    if rows >= 1024:
++                        p.gpu_mark("w13_end")
+                     if p._w2_pending:
+                         p.wait_role(p._mod.ROLE_W2)
+                         p._w2_pending = False
+                         p.poll_completed_bg()
++                    if rows >= 1024:
++                        p.gpu_mark("w2")
+                     if next_start < total_cold:
+                         if prev_ev_box[0] is not None:
+                             prev_ev_box[0].synchronize()
+@@ -5988,6 +6034,8 @@ class PooledLayerSlotView:
+                             protected_slots=set(cur_wave_slots),
+                         )
+ 
++                if rows >= 1024:
++                    p.gpu_mark("wave")
+                 mask_np = self._prefill_masks_host[ping].numpy()
+                 mask_np[:] = False
+                 mask_np[batch_arr] = True
+@@ -6021,6 +6069,8 @@ class PooledLayerSlotView:
+                         y, last_layout["route_pos"], y_all, plan.hidden
+                     )
+                 _wait_w2_and_prefetch_next()
++                if rows >= 1024:
++                    p.gpu_mark("wave_end")
+                 is_final_wave = next_start >= total_cold
+                 _demote_excess_wave_slots(
+                     cur_wave_slots,
+@@ -6167,6 +6217,8 @@ class PooledLayerSlotView:
+         if p.lent_slots > 0:
+             p.return_scratch()
+ 
++        if self.view_id == 0 and p._gpu_marks:
++            p.gpu_marks_report()
+         t_host0 = time.perf_counter_ns()
+         io_wait_ns = 0
+ 
