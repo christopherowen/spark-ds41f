@@ -71,8 +71,8 @@ detector missed one collapse, which led to the next section.
 
 ## The detector missed weak collapses
 
-A plain "hey" with thinking off gave "How can\n can I help you today?" with nothing flagged, on this branch and on today's
-engine alike. The old rule flagged a row above 70,000 in column 2455, or above 40,000 if its hidden state was also like the
+A plain "hey" with thinking off gave "How can\n can I help you today?" with nothing flagged, on this branch's first build and on
+candidate-91 alike. The old rule flagged a row above 70,000 in column 2455, or above 40,000 if its hidden state was also like the
 BOS's (cosine 0.7 or more). [redo-probe.json](redo-probe.json) and [readings.py](readings.py) recorded both readings:
 
 | Rows | Collapsed | Old rule flags | Likeness to the BOS alone flags |
@@ -91,50 +91,66 @@ token. The one collapse in ordinary text is real: a Chinese table came out as `|
 
 ## Results on one Spark
 
-`today` is candidate-91's own rule (hold every token, swap a collapsed row's for its runner-up); boots 1 and 2 ran on the
-screening overlay with nothing blocked, `plain` on candidate-91 as it is. Commands: `speed.py OUT --arm LABEL`, then
-`replies.py OUT --arm LABEL --points FILES`, first thing on a fresh boot. redo-1 ran the old detector limits, on a boot that
-had already served requests and with 8 repeats, not 12.
+`plain` is candidate-91 as it is ([plain.json](plain.json)): it holds every token a step and swaps a collapsed row's for its
+runner-up. `redo` is this branch at 967db350594 ([redo.json](redo.json)). Each boot was fresh and ran `speed.py`, then
+`replies.py`.
 
-First token (median) and decode, one stream:
+**Replies.** [replies.py](replies.py) asks every question behind the failing points (out to 3,154 tokens), and the short chats
+under each system prompt with thinking off and on, all greedy and at temperature 1: 680 replies a boot. These prompts were
+chosen because they collapse, so the counts are not a rate for ordinary use. [right.py](right.py) scores them.
 
-| Boot | Repeated prompt, 60 tokens | Repeated, 930 | New, 60 | New, 930 | Decode after the first token | Four 200-token replies, twice |
+| | redo, boot 2 | redo, boot 3 | plain, boot 1 |
+|---|---:|---:|---:|
+| Exact JSON after a long prompt, right | 176 of 178 | 176 of 178 | 1 of 178 |
+| Exact JSON in a short chat, right | 92 of 96 | 92 of 96 | 26 of 96 |
+| `speed.py`'s exact copies, right | 47 of 48 | 47 of 48 | 30 of 48 (both boots) |
+| The same with thinking on | 48 of 48 | 48 of 48 | not run |
+| Words drawn from a collapsed row | 0 of 13,158 | 0 of 13,158 | 3 of 13,489 |
+| Rows done again (`plain`: tokens swapped) | 473 | 473 | 760 |
+| Still sunk the second time | 0 | 0 | |
+
+- The swap is what breaks `plain`'s JSON: the runner-up of a right token is a wrong one, as in `{"ok":[true]}`.
+- A word counts as collapsed if its row's distribution was the BOS's own, read from the logprobs, not from the detector.
+- `redo`'s misses are all at temperature 1 and coherent: the model talks about the JSON instead of repeating it.
+- **Where DeepSeek does not fail, nothing changes.** Of the greedy replies, 101 had no flagged row on either engine, and all
+  101 are word for word the same. So are the four 200-token replies of `speed.py`, on every boot. The always-on block
+  changed all four.
+
+**Speed**, one stream, medians:
+
+| Boot | Repeated prompt, 60 tokens | Repeated, 930 | New, 60 | New, 930 | Eight 200-token replies, whole | Tokens/s after the first |
 |---|---:|---:|---:|---:|---:|---:|
-@@SPEED@@
+| redo-1 | 92.8 ms | 91.8 ms | 1,724 ms | 8,194 ms | | 17.41 |
+| redo-2 | 96.9 ms | 80.0 ms | 1,956 ms | 7,974 ms | 96.47 s | 17.76 |
+| redo-3 | 100.8 ms | 80.9 ms | 1,862 ms | 7,875 ms | 96.68 s | 17.72 |
+| plain-1 | 195.6 ms | 163.4 ms | 2,080 ms | 8,195 ms | 96.78 s | 18.04 |
+| plain-2 | 184.5 ms | 157.7 ms | 1,974 ms | 8,035 ms | 95.88 s | 18.08 |
+| today-1 | 196.5 ms | 185.0 ms | 1,782 ms | 8,418 ms | | 17.82 |
+| today-2 | 202.7 ms | 176.0 ms | 2,151 ms | 8,328 ms | | 18.08 |
 
-- A repeated prompt's first word comes one step sooner, about 100 ms.
-- A new prompt's first word is dominated by reading experts from the drive, and the saved step is lost in the spread.
-- "Decode after the first token" flatters an engine that holds the first token, since its clock starts a step late. The
-  last column does not.
-- All of the redo boots' 200-token greedy replies are word for word today's. Those of the always-on block were not.
-
-Replies:
-
-| Boot | Exact copies right | Replies to prompts that can collapse | Words | From a collapsed row | Rows done again | Still sunk |
-|---|---:|---:|---:|---:|---:|---:|
-@@REPLIES@@
-
-[replies.py](replies.py) asks every question behind the failing points (out to 3,154 tokens), and the short chats under each
-system prompt with thinking off and on, all greedy and at temperature 1. A word counts as collapsed if its row's
-distribution was the BOS's own, read from the logprobs, so the count does not depend on the detector.
-
-The wrong copy is the same one on each boot: asked to output `{"count":3}` at temperature 1, the model talks about the JSON
-instead. The sentence is coherent and no row in it was left collapsed.
+- **The first word comes one step sooner:** about half the wait for a prompt already saved. For a new prompt the step saved
+  is lost in the spread at these sizes. For the 20-token questions of the 200-token replies it is about 1.25 s, not 1.5 s.
+- **Decode is level.** Whole replies average 96.58 s against 96.33 s, with 0.9 s between the two `plain` boots. The last
+  column reads 2% lower only because its clock starts at the first word, which `plain` sends a step late.
+- **The redo adds about 0.04 ms to a step** ([step_cost.py](step_cost.py), `runs/step-cost.txt`): 0.5 us in each of 40
+  routers and 14 us once.
+- redo-1 ran the old detector limits, on a boot that had already served requests, and with 8 repeats instead of 12.
+  today-1 and today-2 are candidate-91's rule on the screening overlay, with nothing blocked.
 
 ## Tests
 
-On a Spark, in the candidate-91 image with this branch's files: the sampling, sampler, detector, router, verification,
-drafter and scheduler suites pass (`tests/v1/core`, `tests/v1/spec_decode`, `tests/v1/worker/gpu`, `test_gpu_*sampl*`,
-`test_gpu_sink`, `test_deepseek_v41_tilelang_router` and `_pdl`, `test_late_admission_sink`, `test_lite`,
-`test_cluster_features`, `test_prepare_kernels`). `tests/v1/core` needs `scripts/release_tests/deepseek_models.py`, or 67 of
-its tests look for models the node does not have.
+On a Spark, in the candidate-91 image with this branch's files, and again after merging r2 with its grammar tests, these pass:
+`tests/v1/core`, `tests/v1/engine`, `tests/v1/spec_decode`, `tests/v1/worker/gpu`, `test_gpu_tilelang_sampling`,
+`test_gpu_sampler_extensions`, `test_gpu_sink`, `test_gpu_shard_grammar`, `test_deepseek_v41_tilelang_router` and `_pdl`,
+`test_lite`, `test_cluster_features` and `test_prepare_kernels`. `tests/v1/core` needs
+`scripts/release_tests/deepseek_models.py`, or 67 of its tests look for models the node does not have.
 
 ## Limits
 
 - **A collapsed last prompt row is not done again**, as today: its request has no token of its own yet. It happens when a
   client sends the start of the reply itself, or the text of an earlier one.
 - A row that is still sunk the second time stands (1 of 218 above).
-- One Spark only. Three and four Sparks have not run this.
+- One Spark only. Three and four Sparks have not run this. The merge with r2 has passed the tests but has not served.
 
 ## To integrate
 
