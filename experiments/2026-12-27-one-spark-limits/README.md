@@ -31,10 +31,10 @@ Ranges are for a drive of 10.0 and 8.7 GB/s. The GPU work of a 32K chunk is not 
 
 ## Commands
 
-On one Spark, at one pushed commit, with Sonar's checkout for the prompts' text:
+On one Spark, at one pushed commit, with Sonar's checkout (`config/sonar.json`'s revision) for the prompts' text:
 
 ```bash
-SONAR=$HOME/spark-lab/sonar experiments/2026-12-27-one-spark-limits/arm.sh <name> <profile> <groups> <output folder>
+SONAR=$HOME/spark-lab/sonar experiments/2026-12-27-one-spark-limits/block.sh <output folder>
 ```
 
-Order of the boots: base, `kv-to-slots`, `copy30`, `copy30`, `kv-to-slots`, base, `gpu-marks`. Groups: `copy,c1,c4` for base, `c1,c4` for `kv-to-slots`, `copy,c4` for `copy30`, `long` for `gpu-marks`.
+`block.sh` lists the boots, two an arm, in an order that mirrors itself so that a slow drift of the node falls on all arms alike. It also boots `skip.json`, the start-up change of `experiments/2026-12-27-skip-prepared-experts`. Every arm runs in the r1 image, whose vLLM is r3's, with `spark_ds41` mounted from Git.

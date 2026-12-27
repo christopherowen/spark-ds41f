@@ -1,20 +1,22 @@
 #!/usr/bin/env bash
-# One boot of one arm on this node: arm.sh NAME PROFILE GROUPS OUTDIR
+# One boot of one arm on this node: arm.sh NAME ARM GROUPS OUTDIR
 # Starts the engine, times the start, runs client.py, keeps the log and stops the engine.
 set -uo pipefail
-name=$1 profile=$2 groups=$3 out=$4/$1
+name=$1 groups=$3 out=$4/$1
 cd "$(git rev-parse --show-toplevel)"
 here=experiments/2026-12-27-one-spark-limits
+profile=$here/$2.json
 mkdir -p "$out"
 BASE=0bf3e1ad14b
 copies=cache/one-spark-limits
+mkdir -p cache/one-spark-limits-kv
 rm -rf "$copies" && mkdir -p "$copies/base" "$copies/marks"
 for copy in base marks; do
     git archive "$BASE:packages/spark_ds41/spark_ds41" | tar -x -C "$copies/$copy" || exit 1
 done
 patch -s "$copies/marks/expert_slots/cache.py" "$here/gpu-marks.patch" || exit 1
 t0=$(date +%s.%N)
-bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --empty-kv-cache --unqualified-shape > "$out/start.txt" 2>&1
+bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --unqualified-shape > "$out/start.txt" 2>&1
 code=$?
 echo "start exit $code after $(echo "$(date +%s.%N) - $t0" | bc) s" | tee "$out/summary.txt"
 if [[ $code == 0 ]]; then

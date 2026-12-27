@@ -1,5 +1,5 @@
 {
-  "notes": "candidate-91's one-Spark profile in the r1 image, whose vLLM is r3's, with r3's spark_ds41 mounted from a copy that arm.sh makes.",
+  "notes": "candidate-91's one-Spark profile in the r1 image, whose vLLM is r3's, with r3's spark_ds41 mounted from a copy that arm.sh makes. Saved conversations go to a folder of their own, so the node's stay.",
   "extends": {
     "config": "experiments/2026-12-27-candidate-91/tp1.json"
   },
@@ -20,6 +20,11 @@
         [
           "{checkout}/cache",
           "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/one-spark-limits-kv",
+          "/cache/ds41_kv_nvme",
           "rw"
         ],
         [
