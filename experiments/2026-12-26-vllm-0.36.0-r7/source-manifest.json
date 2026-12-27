@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-12-27",
+  "captured_at": "2026-12-26",
   "vllm": {
     "base_revision": "770a0d5eab903ce8c34f7fd24334cb190dabae94",
     "patch_series": "experiments/2026-12-25-vllm-0.36.0/vllm/series",
-    "verification": "Run build prepare --lock on the pushed commit to derive the patch head and tree before building.",
+    "verification": "bin/spark build prepare applies the 58 seam patches to canonical vllm-project/vllm v0.36.0 (770a0d5eab90) and checks patch head and tree; image label local.spark-ds41f.vllm.tree matches",
     "capabilities": [
       "packed-bf16-lm-head",
       "streamed-vocabulary-weights",
@@ -203,9 +203,9 @@
     "flashinfer_evidence": "installed in the cu135-nightly runtime base image; not rebuilt",
     "cutlass_dsl_version": "4.8.0",
     "build_recipe": "bin/spark build (docker/Dockerfile runtime-core-canonical)",
-    "build_deployment_commit": "ab6c8b2f3dbed8af352b9f5cf2427c6e8071c1c1",
-    "cuda_toolkit_version": "13.5.79",
-    "cuda_toolkit_evidence": "native in docker.io/vllm/vllm-openai:cu135-nightly-f07ca06331e194be6b7ef56504f38a0f258535ee"
+    "build_deployment_commit": "a6d5d1cf9cc1607c8b09374dd33ef28169db849d",
+    "cuda_toolkit_version": "13.5.37",
+    "cuda_toolkit_evidence": "native in docker.io/vllm/vllm-openai:cu135-nightly-5443de9e975463966b139b7d0432f074b3f0cfc2"
   },
   "deployment_artifacts": {},
   "tilelang": {
@@ -226,18 +226,18 @@
       "3rdparty/tvm/3rdparty/tvm-ffi/3rdparty/dlpack": "84d107bf416c6bab9ae68ad285876600d230490d",
       "3rdparty/tvm/3rdparty/tvm-ffi/3rdparty/libbacktrace": "793921876c981ce49759114d7bb89bb89b2d3a2d"
     },
-    "verification": "bin/spark build prepare applies the 21-patch series (SM120/SM121 MMA, prepare/frozen cache, IKET, sync, warp-specialized synchronous mbarrier.arrive fix, packed-FP4 SMEM mxf8f6f4, and snapshot VERSION) to pinned tile-ai/tilelang v0.1.16 (640fdcae3cd9) and checks patch head and tree; image label local.spark-ds41f.tilelang.tree matches",
+    "verification": "bin/spark build prepare applies the 23-patch series (SM120/SM121 MMA, prepare/frozen cache, IKET, sync, warp-specialized synchronous mbarrier.arrive fix, packed-FP4 SMEM mxf8f6f4, ThreadSync pointer-shift fix, and snapshot VERSION) to pinned tile-ai/tilelang v0.1.16 (640fdcae3cd9) and checks patch head and tree; image label local.spark-ds41f.tilelang.tree matches",
     "patch_count": 23,
     "patch_head": "0e3aef8a53b96eb7a88bd643ed36e9c5f8e33f68"
   },
   "sparknet": {
     "base_revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
-    "verification": "9-patch series applied cleanly over sparknet 6838c9b796f3 (DirectMesh timeout, low-CPU ring4 relay wait, split-gather quarter-arena cap, and sliced RoCE exchange)",
+    "verification": "12-patch series applied cleanly over sparknet 6838c9b796f3 (DirectMesh timeout, low-CPU ring4 relay wait, split-gather quarter-arena cap, and sliced RoCE exchange)",
     "patch_count": 12,
     "patchset_sha256": "1c208f78a35c60b5a30e38b0c8f80634f8ba3dcedf245b39383547c43a9c7418",
     "patch_head": "ee0e701e2f21b77bd75a9254a537351c72fb5ac1",
     "expected_tree": "e22b3d5abdb0c3450db6f468d8596b484216b8ee",
     "patch_series": "experiments/2026-12-23-no-default-off/sparknet/series",
-    "tree": "b9729b7a7c7fa95f2df1721d57700b80a6ac10ca"
+    "tree": "e22b3d5abdb0c3450db6f468d8596b484216b8ee"
   }
 }
