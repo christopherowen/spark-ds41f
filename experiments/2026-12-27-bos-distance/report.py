@@ -17,19 +17,33 @@ if sw:
         nxt = min((x for x in d if last is not None and x > last), default=None)
         print(f"  {k[0]:10} {k[1]:8} tested {len(d):3} flat {len(flat):3} last flat {last} next sharp {nxt} "
               f"past 130: {[x for x in flat if x > 130]}")
-sc = by("scan")
-if sc:
-    print("scan: positions whose prediction is the BOS-only prior")
-    for name, sel in (("ordinary text", lambda r: not r["doc"].startswith("rep:")), ("repeated text", lambda r: r["doc"].startswith("rep:"))):
-        s = [r for r in sc if sel(r)]
-        near = sum(min(r["tokens"] - 2, 127) for r in s); far = sum(max(0, r["tokens"] - 2 - 127) for r in s)
-        fl = [(d, r["doc"]) for r in s for d, _, _ in r["flat"]]
-        a = [x for x in fl if x[0] <= 129]; b = [x for x in fl if x[0] > 129]
-        print(f"  {name}: {len(s)} texts; distance <=129: {len(a)} flat of {near}; past 129: {len(b)} flat of {far}")
-        c = collections.Counter(x[1] for x in b)
-        for doc, n in c.most_common(8):
-            ds = sorted(x[0] for x in b if x[1] == doc)
-            print(f"     {doc}: {n} past 129, distances {ds[:6]} ... {ds[-3:]}")
+ed = by("edge")
+if ed:
+    print("edge: flat positions by distance from BOS")
+    g = collections.defaultdict(dict)
+    for r in ed:
+        g[r["tail"], r["word"], r["lead"]][r["distance"]] = r
+    bands = ((0, 128), (129, 384), (385, 1024), (1025, 4200))
+    for k in sorted(g):
+        d = g[k]; flat = sorted(x for x in d if d[x]["flat"])
+        cells = []
+        for lo, hi in bands:
+            at = [x for x in d if lo <= x <= hi]
+            cells.append(f"{lo}-{hi}: {sum(d[x]['flat'] for x in at)}/{len(at)}")
+        print(f"  {k[0]:5} {k[1]:14} {k[2]:5} before BOS | {'  '.join(cells)} | furthest flat {flat[-1] if flat else None}")
+an = by("answer")
+if an:
+    ev = [r for r in an if any((r["sink"] or {}).values())]
+    print(f"answer: {len(an)} replies at flat points past 128, sink event in {len(ev)}, "
+          f"exact {sum(r['text'].strip() == '{' + chr(34) + 'ok' + chr(34) + ':true}' for r in an)}; "
+          f"flat with a space for the BOS {sum(r['space_flat'] for r in an)}")
+sh = by("short")
+if sh:
+    norm = lambda t: t.replace(" ", "").replace("\n", "").replace("```json", "").replace("```", "")
+    ok = lambda r: norm(r["want"]) in norm(r["text"])
+    ev = [r for r in sh if any(r["sink"].values())]
+    print(f"short: {len(sh)} exact-copy requests, sink event in {len(ev)} ({sum(ok(r) for r in ev)} right); "
+          f"no event in {len(sh) - len(ev)} ({sum(ok(r) for r in sh if r not in ev)} right)")
 lv = by("live")
 if lv:
     print("live: replies by system prompt length; sink events reported in usage")
