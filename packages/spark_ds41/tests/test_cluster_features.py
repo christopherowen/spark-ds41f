@@ -72,7 +72,7 @@ def test_full_additional_config_schema_resolution() -> None:
                 "enabled": True,
                 "rejection": True,
                 "column": 2455,
-                "threshold": 70000.0,
+                "threshold": 5000.0,
                 "max_retries": 3,
             },
         }
@@ -123,6 +123,9 @@ def test_a_former_setting_may_only_name_the_path_that_is_left() -> None:
         refuse(NS(additional_config=add_cfg))
     with pytest.raises(ValueError, match="prefill_layer_segments.enabled is False"):
         refuse(_served({"scheduler": {"prefill_layer_segments": {"enabled": False}}}))
+    for sink in ({"threshold": 70000.0}, {"low_threshold": 40000.0}):
+        with pytest.raises(ValueError, match="this runtime only has"):
+            refuse(NS(additional_config={"sink": sink}))
     other = NS(additional_config={"ced": {"prefix_extend": False}})
     with pytest.raises(ValueError, match="ced.prefix_extend is False"):
         refuse(other)

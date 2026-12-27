@@ -719,6 +719,24 @@ def test_policy_redoes_a_sunk_draft_zero_and_leaves_its_neighbours():
     assert sink.counts.tolist() == [1, 0, 0]
 
 
+def test_only_the_first_row_of_a_sunk_request_goes_through_again():
+    from spark_ds41.sampling import tilelang_sampling
+
+    tries = torch.zeros(8, dtype=torch.int32, device=DEVICE)
+    tries[torch.tensor([4, 6])] = 1
+    redo_rows = torch.ones(32, dtype=torch.bool, device=DEVICE)
+    tilelang_sampling.sink_redo_rows(
+        _cu([3, 3, 1, 5]),
+        # Slot 4: sunk. Slot 0: not. Slot 6: sunk, but a new request took the slot
+        # and this step is its prompt's. Slot 5: not.
+        torch.tensor([4, 0, 6, 5], dtype=torch.int64, device=DEVICE),
+        tries,
+        torch.tensor([1, 1, 0, 1, 1, 1, 1, 1], dtype=torch.int8, device=DEVICE),
+        redo_rows,
+    )
+    assert redo_rows.nonzero()[:, 0].tolist() == [0]
+
+
 def test_policy_redoes_a_row_once():
     sink = _sink()
     case = PolicyCase(

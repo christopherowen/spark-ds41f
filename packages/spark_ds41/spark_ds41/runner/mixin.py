@@ -3548,11 +3548,15 @@ class SparkModelRunnerMixin:
         decoding request whose provisional token was sunk (the policy kernel
         counts it in ``tries``). The routers keep them off the sink experts."""
         assert self.sink is not None
-        redo_rows = self.model.get_sink_redo_rows()
-        redo_rows.zero_()
-        redo_rows[query_start_loc[:num_reqs].long()] = (
-            self.sink.tries[idx_mapping[:num_reqs]] > 0
-        ) & (self._sink_decoding[:num_reqs] != 0)
+        from spark_ds41.sampling import tilelang_sampling
+
+        tilelang_sampling.sink_redo_rows(
+            query_start_loc,
+            idx_mapping[:num_reqs],
+            self.sink.tries,
+            self._sink_decoding,
+            self.model.get_sink_redo_rows(),
+        )
 
     def _sink_flags(
         self,

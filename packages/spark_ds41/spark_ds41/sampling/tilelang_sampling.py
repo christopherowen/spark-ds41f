@@ -920,6 +920,47 @@ def sink_similarity_flags(
     return cos_out
 
 
+@tilelang.jit(pass_configs=_PASS)
+def sink_redo_rows_kernel():
+    """A thread a request: whether its first row goes through again, that is, it
+    decodes and its provisional token's row was sunk (``tries``)."""
+    starts_len, reqs, states, dec_len, rows = T.dynamic(
+        "starts_len, reqs, states, dec_len, rows"
+    )
+
+    @T.prim_func
+    def sink_redo_rows(
+        query_start_loc: T.Tensor((starts_len,), T.int32),
+        idx_mapping: T.Tensor((reqs,), T.int64),
+        tries: T.Tensor((states,), T.int32),
+        decoding: T.Tensor((dec_len,), T.int8),
+        redo_rows: T.Tensor((rows,), T.bool),
+    ):
+        with T.Kernel(T.ceildiv(reqs, _THREADS), threads=_THREADS) as bx:
+            req = bx * _THREADS + T.get_thread_binding()
+            if req < reqs:
+                redo_rows[query_start_loc[req]] = (tries[idx_mapping[req]] > 0) & (
+                    decoding[req] != T.int8(0)
+                )
+
+    return sink_redo_rows
+
+
+def sink_redo_rows(
+    query_start_loc: torch.Tensor,
+    idx_mapping: torch.Tensor,
+    tries: torch.Tensor,
+    decoding: torch.Tensor,
+    redo_rows: torch.Tensor,
+) -> None:
+    """Set ``redo_rows`` for a step: only the rows that go through again are true."""
+    redo_rows.zero_()
+    if idx_mapping.shape[0]:
+        _kernel(sink_redo_rows_kernel)(
+            query_start_loc, idx_mapping, tries, decoding, redo_rows
+        )
+
+
 _QUARANTINE_LDG128_HEADER = r"""
 #ifndef VLLM_DS41_QUARANTINE_LDG128_H_
 #define VLLM_DS41_QUARANTINE_LDG128_H_
@@ -6119,7 +6160,8 @@ def sink_calls(
     )
     secondary_dtype_names = tuple(_DTYPES[dt] for dt in quarantine_dtypes)
     calls = (
-        [_call(sink_flags_kernel, dead_rows) for dead_rows in (False, True)]
+        [_call(sink_redo_rows_kernel)]
+        + [_call(sink_flags_kernel, dead_rows) for dead_rows in (False, True)]
         + [
             _call(sink_similarity_flags_kernel, dead_rows, dtype_name)
             for dead_rows in (False, True)
