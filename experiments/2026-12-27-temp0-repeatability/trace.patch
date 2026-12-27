@@ -32,10 +32,10 @@ index 30850c6..526b008 100644
          sample_hidden_states: torch.Tensor,
 diff --git a/packages/spark_ds41/spark_ds41/runner/step_trace.py b/packages/spark_ds41/spark_ds41/runner/step_trace.py
 new file mode 100644
-index 0000000..fba576e
+index 0000000..431cdd1
 --- /dev/null
 +++ b/packages/spark_ds41/spark_ds41/runner/step_trace.py
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,203 @@
 +"""Measurement only: one line per step with its offsets, rows and committed tokens.
 +
 +Records while /trace/on exists, so one boot can serve with and without it.
@@ -106,15 +106,34 @@ index 0000000..fba576e
 +            f.write(json.dumps(line) + "\n")
 +
 +    make = model.cache_mask_embed
++    from vllm.distributed.parallel_state import get_tp_group
++
++    group = get_tp_group()
++    runtime = getattr(getattr(group.device_communicator, "roce_ar_comm", None), "_runtime", None)
++
++    def sums(where):
++        """The lookup and a sum with a known answer (1 + 2 = 3), three times in a row, with the runtime's sequence number."""
++        out = []
++        for _ in range(3):
++            seq = None if runtime is None else int(runtime._counters[0])
++            ids = torch.tensor([model._mask_token_id], dtype=torch.int32, device=model.embed_tokens.weight.device)
++            looked = model.embed_tokens(ids).detach().clone()
++            known = group.all_reduce(torch.full_like(looked, group.rank_in_group + 1)).clone()
++            torch.cuda.synchronize()
++            out.append(dict(seq=seq, looked=_digest(looked), known=sorted(set(known.flatten().tolist()))[:4]))
++        note(what="sums", where=where, reduces=getattr(model.embed_tokens, "reduce_results", None), own_group=model.embed_tokens.parallel_group is not None,
++             last_stream=str(getattr(runtime, "_last_stream", None)), stream=str(torch.cuda.current_stream()), sums=out)
 +
 +    def cache_mask_embed(token_id=None):
 +        old = say(model._cached_mask_embed)
++        seq = None if runtime is None else (int(runtime._counters[0]), str(runtime._last_stream))
 +        make(token_id)
 +        torch.cuda.current_stream().synchronize()
 +        ids = torch.tensor([model._mask_token_id], dtype=torch.int32, device=model._cached_mask_embed.device)
 +        share = model.embed_tokens._fused_embedding(ids) if model.embed_tokens.tp_size > 1 else None
 +        calls = [f"{f.name}:{f.lineno}" for f in traceback.extract_stack()[-7:-1]]
-+        note(what="made", old=old, new=say(model._cached_mask_embed), share=say(share), stream=str(torch.cuda.current_stream()), calls=calls)
++        note(what="made", old=old, new=say(model._cached_mask_embed), share=say(share), stream=str(torch.cuda.current_stream()), seq=seq, calls=calls)
++        sums("made")
 +
 +    model.cache_mask_embed = cache_mask_embed
 +    if graphs is not None:
@@ -124,6 +143,7 @@ index 0000000..fba576e
 +            note(what="before capture", now=say(model._cached_mask_embed))
 +            result = capture(*args, **kwargs)
 +            note(what="after capture", now=say(model._cached_mask_embed))
++            sums("after capture")
 +            return result
 +
 +        graphs.capture = traced
