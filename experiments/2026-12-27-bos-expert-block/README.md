@@ -123,6 +123,7 @@ chosen because they collapse, so the counts are not a rate for ordinary use. [ri
 | redo-1 | 92.8 ms | 91.8 ms | 1,724 ms | 8,194 ms | | 17.41 |
 | redo-2 | 96.9 ms | 80.0 ms | 1,956 ms | 7,974 ms | 96.47 s | 17.76 |
 | redo-3 | 100.8 ms | 80.9 ms | 1,862 ms | 7,875 ms | 96.68 s | 17.72 |
+| merged | 115.3 ms | 81.5 ms | 2,544 ms | 7,870 ms | 96.41 s | 17.83 |
 | plain-1 | 195.6 ms | 163.4 ms | 2,080 ms | 8,195 ms | 96.78 s | 18.04 |
 | plain-2 | 184.5 ms | 157.7 ms | 1,974 ms | 8,035 ms | 95.88 s | 18.08 |
 | today-1 | 196.5 ms | 185.0 ms | 1,782 ms | 8,418 ms | | 17.82 |
@@ -134,6 +135,7 @@ chosen because they collapse, so the counts are not a rate for ordinary use. [ri
   column reads 2% lower only because its clock starts at the first word, which `plain` sends a step late.
 - **The redo adds about 0.04 ms to a step** ([step_cost.py](step_cost.py), `runs/step-cost.txt`): 0.5 us in each of 40
   routers and 14 us once.
+- merged is this branch at cf936acac61, with r2 merged, and 4 repeats instead of 12: 47 of 48 copies right.
 - redo-1 ran the old detector limits, on a boot that had already served requests, and with 8 repeats instead of 12.
   today-1 and today-2 are candidate-91's rule on the screening overlay, with nothing blocked.
 
@@ -150,7 +152,7 @@ On a Spark, in the candidate-91 image with this branch's files, and again after 
 - **A collapsed last prompt row is not done again**, as today: its request has no token of its own yet. It happens when a
   client sends the start of the reply itself, or the text of an earlier one.
 - A row that is still sunk the second time stands (1 of 218 above).
-- One Spark only. Three and four Sparks have not run this. The merge with r2 has passed the tests but has not served.
+- One Spark only. Three and four Sparks have not run this.
 
 ## To integrate
 
