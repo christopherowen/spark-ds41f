@@ -99,8 +99,8 @@ at boot, and the doctor checks it. **Not run and set on no node.** By calculatio
 | **768** | 8.2 MiB | 164 MiB | 164 MiB | 47,476 | 1,483 |
 | 1,024 | 6.1 MiB | 122 MiB | 122 MiB | 47,487 | 1,499 |
 
-A fixed value switches the slow shrinking off (`high_min` equals `high_max`), so pages below the limit can stay for good. That speaks against 128. Above 768 the kernel can
-no longer take 96 pages at a time.
+A fixed value switches the slow shrinking off (`high_min` equals `high_max`), so pages below the limit can stay for good. That speaks against 128. From about
+1,000 on the kernel can no longer take 96 pages at a time.
 
 `limits.sh` measures both settings: the time of every step, what `MemAvailable` misses, the same beside 8 busy processes, and what is left after a minute. It changes the
 setting of the node and needs the owner's yes. It puts the old value back at the end.
