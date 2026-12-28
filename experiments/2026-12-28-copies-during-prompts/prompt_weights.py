@@ -1,8 +1,10 @@
 """The time of a prompt layer's expert kernels by the kind of memory that holds the experts.
 
-    prompt_weights.py ROUNDS [ROWS]      in the engine's image, no engine running
+    prompt_weights.py ROUNDS [ROWS] [HEIGHT]      in the engine's image, no engine running
 
-The plan is the one-Spark engine's (384 experts, six a row), with the tall kernels that a chunk of 32K rows runs. Experts hold random
+The plan is the one-Spark engine's (384 experts, six a row). Its kernels take 64 rows of an expert at a time: the 96-row ones exist only
+where a step of 512 rows has more routes than the 32-row ones start at, which with a table of slots is not so. HEIGHT 96 moves that start
+to 8,192 rows, and the plan then has them. Experts hold random
 bytes, the same in each kind of memory. Routes: some experts are popular and some are not (log-normal, sigma 1), as in prompts. A wave is
 96 experts: the most used, the least used or a random draw; "all" is the whole layer at once. Copies: 96 experts from pinned to GPU memory by a kernel on
 the same stream, the cost of moving them there instead."""
@@ -13,10 +15,12 @@ import torch
 
 from spark_ds41.expert_slots import cache
 from spark_ds41.expert_slots.cache import ExpertPackMeta, GlobalExpertSlotPool, _scatter_valid_routes_bf16
-from spark_ds41.tilelang import linear
+from spark_ds41.tilelang import linear, moe
 from spark_ds41.tilelang.moe import MoeExpertsV41Plan, workspace_bytes
 
-ROUNDS, ROWS = int(sys.argv[1]), int(sys.argv[2]) if len(sys.argv) > 2 else 32768
+ROUNDS, ROWS, HEIGHT = (int(a) for a in (sys.argv[1:] + ["32768", "64"][len(sys.argv) - 2:])[:3])
+if HEIGHT == 96:
+    moe.TALL_PREFILL_ROWS = 8192
 E, TOPK, HIDDEN, INTER, WAVE = 384, 6, 5120, 2304, 96
 device = torch.device("cuda", 0)
 torch.cuda.init()
@@ -24,11 +28,13 @@ gen = torch.Generator(device).manual_seed(20261228)
 
 plan = MoeExpertsV41Plan(E, TOPK, HIDDEN, INTER, swiglu_limit=10.0, out_dtype=torch.bfloat16, idx_dtypes=(torch.int64,),
                          world_size=1, num_slots=E, slot_map=True)
-tall_only = {k: v for k, v in plan.kernels().items() if k in ("tall_gate_up", "tall_down")}
-plan.kernels = lambda: tall_only
-plan._dispatches = lambda: tuple(plan.tall_dispatch.values())
+names = "tall_" if HEIGHT == 96 else "prefill_"
+wanted_kernels = {k: v for k, v in plan.kernels().items() if k.startswith(names)}
+plan.kernels = lambda: wanted_kernels
+dispatches = tuple(plan._dispatch_for(ROWS, t) for t in plan.idx_dtypes)
+plan._dispatches = lambda: dispatches
 plan.declare_kernels()
-assert plan._uses_column_strips(ROWS) and plan.tile_height(ROWS) == 96, "not the kernels of a long chunk"
+assert plan._uses_column_strips(ROWS) and plan.tile_height(ROWS) == HEIGHT, "not the kernels that were asked for"
 meta = ExpertPackMeta.from_plan(plan)
 print(f"an expert: {meta.expert_stride / 1e6:.1f} MB; a tile: {plan.tile_height(ROWS)} rows", flush=True)
 
@@ -104,7 +110,7 @@ uses = torch.bincount(ids.reshape(-1), minlength=E)
 order = uses.argsort(descending=True)
 waves = {"most used": order[:WAVE], "random": torch.randperm(E, device=device, generator=gen)[:WAVE], "least used": order[-WAVE:], "all": order}
 print("routes an expert: median", int(uses.median()), "| a wave's routes and the times its weights are read:",
-      ", ".join(f"{n} {int(uses[w].sum())} / {float((uses[w] / 96).ceil().sum() / len(w)):.1f}" for n, w in waves.items()), flush=True)
+      ", ".join(f"{n} {int(uses[w].sum())} / {float((uses[w] / HEIGHT).ceil().sum() / len(w)):.1f}" for n, w in waves.items()), flush=True)
 x = linear.cast_mxfp8(torch.randn(ROWS, HIDDEN, dtype=torch.bfloat16, device=device, generator=gen))
 route_weights = torch.softmax(torch.randn(ROWS, TOPK, device=device, generator=gen), -1)
 workspace = torch.empty(workspace_bytes(plan.workspace_specs(ROWS, torch.int64)), dtype=torch.uint8, device=device)
