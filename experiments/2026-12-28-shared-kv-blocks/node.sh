@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Shared window blocks and ends on the drive against the build they go into, with 64 KiB pages, on one node.
 #   node.sh tests                       the unit tests, no GPU, about two minutes
-#   node.sh all SLOTS PROMPT_SLOTS      those if they have not passed, then boots: without, with, with, without; at most MINUTES (80)
+#   node.sh all SLOTS PROMPT_SLOTS      those if out/tests-passed does not name the package's commit, then boots: without, with, with, without; at most MINUTES (80)
 # SLOTS and PROMPT_SLOTS are those of the build; the change gets 88 more SLOTS. How to start it: README.md.
 # Needs the r12 image, the packed Engram files for one Spark and 58 GiB of free disk. Runs only while the holder in ~/spark-hold.json names
 # "kv-memory-for-experts"; it writes neither the hold nor its heartbeat, uses a container name of its own (spark-ds41f-kv-blocks) and never touches
@@ -121,14 +121,12 @@ boot() {  # boot NAME COMMIT SLOTS PROMPT_SLOTS KV_BYTES GROUPS
     grep -qx ok "$dir/client.txt" 2> /dev/null || stop "boot $1 failed, see $1/"
 }
 
+[[ ${1:-} == tests || ${1:-} == all ]] || { sed -n 2,11p "$0"; exit 2; }
 setup
-case ${1:-} in
-tests) tests; exit ;;
-all) slots=${2:?SLOTS of the build} prompts=${3:?PROMPT_SLOTS of the build} ;;
-*) sed -n 2,11p "$0"; exit 2 ;;
-esac
-change=$(git log -1 --format=%h -- packages/spark_ds41/spark_ds41)
+change=$(git log -1 --format=%h --abbrev=11 -- packages/spark_ds41/spark_ds41)
+[[ $1 == tests ]] || { slots=${2:?SLOTS of the build} prompts=${3:?PROMPT_SLOTS of the build}; }
 if ! grep -qs "^$change\$" "$out/tests-passed"; then tests && echo "$change" > "$out/tests-passed" || stop "tests failed, see out/tests"; fi
+[[ $1 == all ]] || { say "TESTS DONE"; exit; }
 talks=c1,c4,chats,short,long,huge,back
 boot base-1 $BASE "$slots" "$prompts" $KV_BASE $talks,full,back,once
 boot shared-1 "$change" $(( slots + MORE )) "$prompts" $KV_SHARED $talks,full,back,once
