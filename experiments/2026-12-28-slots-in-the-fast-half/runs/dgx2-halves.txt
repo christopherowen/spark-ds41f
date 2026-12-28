@@ -1,0 +1,24 @@
+{"page_kib": 64, "order": "mixed", "border": "0x1080000000", "blocks": {"524288": 0, "2048": 50825}, "free_gib": {"lower": 53.3, "upper": 46.0}, "first": "lower", "took_s": 0.89, "gave_back_s": 0.78}
+{"lower_gib": 53.5, "upper_gib": 61.1, "blocks": {"512": 0, "2": 58664}, "seconds": 1.9}
+1536 handles of 64 MiB: create 2.34 s, map 0.00 s, access 0.30 s; 96.85 GiB of memory gone for 96 GiB
+map them once more in another order 0.30 s, unmap 0.46 s
+located 100.000% of the memory
+GiB: whole pieces lower 30.0 upper 52.4; small ones lower 5.1 upper 8.5; from both halves 0.0
+  stretches of 2 MiB in one half: 100.0%
+  stretches of 64 MiB in one half: 99.3%
+  stretches of 16 MiB in one half: 99.8%
+  stretches of 32 MiB in one half: 99.6%
+  stretches of 64 MiB in one half: 99.3%
+  stretches of 512 MiB in one half: 94.3%
+  by 512 MiB in the order of allocation: 2UUUUUUUUUUUUUUUUUUU5LLLLLLLLLLL5UUUUUUUUUUUUU9UUUUUUUUUUUUUU9UU9UUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUU7LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL6UUUUUUUUUUUUUUUUUUUUUUUUUUU90LLLLLLLLLLLLL
+== halves by timing: references 165 and 76 after 0.15 s; kind 0: 165 of 165 in the upper half; kind 1: 0 of 76 in the upper half
+  1 sweeps: 87.626% of 49142 pieces right, last sweep 0.90 s, us per pair p10 16.80 p50 17.86 p90 20.19
+  2 sweeps: 96.412% of 49142 pieces right, last sweep 0.93 s, us per pair p10 16.93 p50 19.01 p90 20.42
+  3 sweeps: 98.046% of 49142 pieces right, last sweep 0.90 s, us per pair p10 16.80 p50 17.82 p90 20.19
+  4 sweeps: 99.314% of 49142 pieces right, last sweep 0.93 s, us per pair p10 16.93 p50 19.01 p90 20.42
+  5 sweeps: 99.693% of 49142 pieces right, last sweep 0.90 s, us per pair p10 16.80 p50 17.82 p90 20.16
+  6 sweeps: 99.864% of 49142 pieces right, last sweep 0.93 s, us per pair p10 16.93 p50 19.01 p90 20.38
+  7 sweeps: 99.927% of 49142 pieces right, last sweep 0.90 s, us per pair p10 16.80 p50 17.82 p90 20.16
+  8 sweeps: 99.963% of 49142 pieces right, last sweep 0.93 s, us per pair p10 16.93 p50 19.01 p90 20.42
+guard: lowest 21.2 GiB available
+2411 MHz, 44, 0x0000000000000000
