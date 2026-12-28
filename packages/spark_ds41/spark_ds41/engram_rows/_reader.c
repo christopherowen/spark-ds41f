@@ -41,6 +41,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -57,7 +58,7 @@ static void system_error(failure_t *failure, const char *operation) {
 #include "_row_plan.h"
 
 #define READER_CAPSULE "vllm.engram_rows.reader"
-#define ABI_VERSION 8
+#define ABI_VERSION 9
 
 /* Control block: 32-bit words in mapped host memory, one 64-byte line per writer. */
 #define CTRL_IDS_SEQ 0      /* the GPU stream: the step whose row IDs are on the host */
@@ -89,6 +90,7 @@ typedef struct {
     int64_t *early;   /* the host's IDs (UNKNOWN_ID where only the GPU knows), or NULL */
     bool has_unknown; /* some lookup needs the GPU's ID */
     bool is_prefetch; /* warm the user-space row cache without publishing a GPU step */
+    bool is_trim;     /* give the memory that only large steps use back */
 } step_t;
 
 typedef struct {
@@ -831,8 +833,14 @@ static bool take_early(reader_t *reader, uint32_t count) {
     if (large_early.rows < rows) {
         free(large_early.weights);
         free(large_early.scales);
-        large_early.weights = malloc(rows * 256u);
+        large_early.weights = NULL;
         large_early.scales = malloc(rows * 8u);
+        /* Huge pages: zeroing 192 MiB takes 4 ms with them and 27 ms without. */
+        void *weights = NULL;
+        if (posix_memalign(&weights, 2u << 20, rows * 256u) == 0) {
+            madvise(weights, rows * 256u, MADV_HUGEPAGE);
+            large_early.weights = weights;
+        }
         large_early.rows = large_early.weights && large_early.scales ? rows : 0;
     }
     reader->early_weights = large_early.weights;
@@ -841,6 +849,35 @@ static bool take_early(reader_t *reader, uint32_t count) {
     snprintf(reader->plan.failure.message, sizeof(reader->plan.failure.message),
              "no memory for the rows of %zu Engram lookups", rows);
     return false;
+}
+
+/* The whole pages of a buffer read as zeros from now on, and take memory again when written. */
+static void drop_pages(void *buffer, size_t bytes) {
+    uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+    uintptr_t begin = ((uintptr_t)buffer + page - 1) & ~(page - 1);
+    uintptr_t end = ((uintptr_t)buffer + bytes) & ~(page - 1);
+    if (buffer && begin < end) madvise((void *)begin, end - begin, MADV_DONTNEED);
+}
+
+/* Give back what a prompt chunk's step used and small steps do not. Rows prefetched for a
+ * step still to come stay. On the worker, between two steps. */
+static void trim(reader_t *reader) {
+    if (!reader->plan.miss_count) {
+        drop_pages(reader->plan.fragments, reader->plan.capacity * sizeof(*reader->plan.fragments));
+        drop_pages(reader->plan.jobs, reader->plan.capacity * sizeof(*reader->plan.jobs));
+        if (reader->plan.cache_sets) {
+            size_t rows = reader->plan.max_owned_lookups;
+            drop_pages(reader->plan.miss_lookups, rows * sizeof(*reader->plan.miss_lookups));
+            drop_pages(reader->plan.miss_ids, rows * sizeof(*reader->plan.miss_ids));
+        }
+    }
+    drop_pages(reader->late, reader->plan.max_owned_lookups * sizeof(*reader->late));
+    pthread_mutex_lock(&large_early.mutex);
+    if (!large_early.holder || !large_early.holder->prefetched_count) {
+        drop_pages(large_early.weights, large_early.rows * 256u);
+        drop_pages(large_early.scales, large_early.rows * 8u);
+    }
+    pthread_mutex_unlock(&large_early.mutex);
 }
 
 static failure_t read_rows(reader_t *reader, const char *ids, uint32_t count, bool ids_compact) {
@@ -1384,7 +1421,8 @@ static void *worker_main(void *arg) {
         pthread_mutex_lock(&job.reader->mutex);
         bool failed = job.reader->failure.message[0] != 0;
         pthread_mutex_unlock(&job.reader->mutex);
-        if (!failed) serve(job.reader, job.step);
+        if (!failed && job.step.is_trim) trim(job.reader);
+        else if (!failed) serve(job.reader, job.step);
         free(job.step.early);
         pthread_mutex_lock(&queue.mutex);
         job.reader->pending--;
@@ -1906,7 +1944,7 @@ static PyObject *py_submit(PyObject *self, PyObject *args) {
         }
         if (!problem) {
             __atomic_store_n(&reader->started, true, __ATOMIC_RELAXED);
-            queue.jobs[queue.tail % QUEUE] = (job_t){reader, {sequence, count, early, has_unknown, false}};
+            queue.jobs[queue.tail % QUEUE] = (job_t){reader, {sequence, count, early, has_unknown, false, false}};
             early = NULL;
             queue.tail++;
             reader->pending++;
@@ -1918,6 +1956,23 @@ static PyObject *py_submit(PyObject *self, PyObject *args) {
     free(early); /* not queued */
     if (failure.message[0]) return PyErr_Format(PyExc_RuntimeError, "%s", failure.message);
     if (problem) return PyErr_Format(PyExc_RuntimeError, "%s", problem);
+    Py_RETURN_NONE;
+}
+
+/* trim(reader): after the steps queued so far, give back the memory that only large steps
+ * use. Skipped when the worker has nothing to give back yet or is far behind. */
+static PyObject *py_trim(PyObject *self, PyObject *capsule) {
+    (void)self;
+    reader_t *reader = get_reader(capsule);
+    if (!reader) return NULL;
+    pthread_mutex_lock(&queue.mutex);
+    if (queue.started && queue.tail - queue.head < QUEUE) {
+        queue.jobs[queue.tail % QUEUE] = (job_t){reader, {0, 0, NULL, false, false, true}};
+        queue.tail++;
+        reader->pending++;
+        pthread_cond_signal(&queue.wake);
+    }
+    pthread_mutex_unlock(&queue.mutex);
     Py_RETURN_NONE;
 }
 
@@ -1986,7 +2041,7 @@ static PyObject *py_prefetch(PyObject *self, PyObject *args) {
         }
         if (!problem) {
             __atomic_store_n(&reader->started, true, __ATOMIC_RELAXED);
-            queue.jobs[queue.tail % QUEUE] = (job_t){reader, {0, (uint32_t)total, early, false, true}};
+            queue.jobs[queue.tail % QUEUE] = (job_t){reader, {0, (uint32_t)total, early, false, true, false}};
             early = NULL;
             queue.tail++;
             reader->pending++;
@@ -2112,6 +2167,7 @@ static PyMethodDef methods[] = {
     {"has_unknown", py_has_unknown, METH_O, NULL},
     {"submit", py_submit, METH_VARARGS, NULL},
     {"prefetch", py_prefetch, METH_VARARGS, NULL},
+    {"trim", py_trim, METH_O, NULL},
     {"pause_timeout", py_pause_timeout, METH_O, NULL},
     {"resume_timeout", py_resume_timeout, METH_O, NULL},
     {"status", py_status, METH_O, NULL},
