@@ -130,7 +130,7 @@ for text in WARM if "nowarm" not in GROUPS else ():
     group("warm", [chat_job(text, 192)])
 if "sizes" in GROUPS:
     # The second prompts of 30K and 110K tokens and the one of 50K are answered at length: decode right after a prompt.
-    for i, (tokens, out) in enumerate(((2000, 48), (4000, 48), (8000, 48), (16000, 48), (30000, 48), (30000, 192), (50000, 192),
+    for i, (tokens, out) in enumerate(((2000, 48), (4000, 48), (8000, 48), (12000, 48), (30000, 48), (30000, 192), (50000, 192),
                                        (110000, 48), (110000, 192), (380000, 48))):
         group(f"prompt-{tokens // 1000}k" + ("-long-answer" if out > 48 else ""), [prompt_job(tokens, 80 + i, out=out)])
 if "several" in GROUPS:  # at once

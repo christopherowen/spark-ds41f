@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Boots in the given order: run.sh OUTDIR [ARM...]   An arm that has finished is skipped, so the script goes on where it
-# stopped. Needs SONAR. Each arm is the one before it and one change more:
+# stopped. Needs SONAR. GROUPS_ASKED: client.py's groups. Each arm is the one before it and one change more:
 #   base    candidate-91 r10
 #   tall    the 96-row prompt kernels
 #   even    a long prompt's missing experts spread over the layers
@@ -16,7 +16,7 @@ for b in tall:tall-prompt-kernels even:even-misses gaps:prompt-gaps drive:prompt
     version[${b%%:*}]=$(git rev-parse "origin/exp/2026-12-28-${b#*:}") || exit 1
 done
 for arm; do
-    kind=${arm%-*}; groups=sizes,several,mid,c1,c4,arrive1
+    kind=${arm%-*}; groups=${GROUPS_ASKED:-sizes,c1,c4}
     grep -q "^done" "$out/$arm/client.txt" 2>/dev/null && continue
     [[ -e ~/copies-stop ]] && { echo "stopped before $arm"; exit 0; }
     echo "$(date -u +%T) $arm ${version[$kind]:0:11}"

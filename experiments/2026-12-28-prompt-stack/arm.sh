@@ -15,13 +15,17 @@ if [[ -n ${MARKS:-} ]]; then  # the second patch fits versions with 2026-12-28-p
     patch -s -p1 -d cache/stack/engine < "$here/$marks" || exit 1
 fi
 until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done
-{ date -u +%FT%TZ; hostname; git rev-parse HEAD "$version"; echo "profile $profile marks ${MARKS:-no}"; } > "$out/summary.txt"
+health() {  # the drive slows itself down when it gets hot
+    echo "$1: $(sudo -n nvme smart-log /dev/nvme0n1 | awk -F: '/^temperature|Trans Count|Total Time/{gsub(/[ \t]+/, " "); printf "%s;", $0}') gpu $(nvidia-smi --query-gpu=temperature.gpu,clocks.sm --format=csv,noheader)"
+}
+{ date -u +%FT%TZ; health before; hostname; git rev-parse HEAD "$version"; echo "profile $profile marks ${MARKS:-no}"; } > "$out/summary.txt"
 bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --unqualified-shape > "$out/start.txt" 2>&1
 code=$?
 echo "start exit $code" | tee -a "$out/summary.txt"
 if [[ $code == 0 ]]; then
     PYTHONPATH=${SONAR:?} python3 "$here/client.py" http://127.0.0.1:8000 "$out/client.json" "$groups" 2>&1 | tee "$out/client.txt"
 fi
+health after >> "$out/summary.txt"
 docker logs --timestamps spark-ds41f > "$out/engine.log" 2>&1
 grep -E "\[prompt_(gpu|mem)\]" "$out/engine.log" | cut -c1-1200 >> "$out/summary.txt"
 grep -E "init engine|startup complete|memory_breakdown|global_slots|prompt_memory\]|stay without memory|KV cache size" "$out/engine.log" | cut -c1-420 | tail -16 >> "$out/summary.txt"
