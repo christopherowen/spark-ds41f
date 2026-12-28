@@ -131,7 +131,7 @@ the end.
 | the 8 processes beside the moves, GiB/s | 73.0 / 75.4 | 74.0 / 73.9 | 73.9 / 74.0 |
 
 The four moves are: the slots free 8.7 GiB, the prompt takes 7.7, frees it, and the slots take theirs (sums of the medians). With one busy thread the setting costs nothing that shows.
-Beside eight processes that do nothing but take and free memory, a long prompt loses about 24 ms with either limit. One Spark needs more than 10 s for such a prompt.
+Beside eight processes that do nothing but take and free memory, a long prompt loses about 24 ms with either limit. On one Spark the first token of a prompt of 30K tokens takes about 16 s.
 
 In `limit.py` the row "another CPU" is not the worst case: there the thread frees on CPUs that never took memory, and their lists stay short. `PART=worst` measures it.
 
