@@ -2,16 +2,18 @@
 //
 // Does the GPU ever read wrong words from ordinary process memory while the kernel drops, swaps or moves its pages?
 //
-//   nvcc -O2 -std=c++17 -o wrong_words wrong_words.cu && ./wrong_words DIR KIND EVENT SECONDS [MIB]
+//   nvcc -O2 -std=c++17 -o wrong_words wrong_words.cu && ./wrong_words DIR KIND EVENT SECONDS [MIB [read|write]]
 //
-// KIND   private | shared | file | locked (private, mlock) | registered (private, cudaHostRegister) | cuda (cudaHostAlloc)
+// KIND   private | shared | file | locked (private, mlock) | registered (private, cudaHostRegister) | cuda (cudaHostAlloc) |
+//        device-pointer (private, set to 0, cudaHostRegister with cudaHostRegisterMapped, read through cudaHostGetDevicePointer)
 // EVENT  none | cold | pageout | drop (file: unmap the pages and drop them from the page cache) | move (fragment free memory and
-//        leave its compaction to the kernel, or to a loop on the host that writes to /proc/sys/vm/compact_memory)
+//        leave its compaction to the kernel) | short (a second thread writes 6 GiB over and over; for a container with less memory than that)
 //
 // Every word names its page, its place in the page and the round in which it was written, so a wrong word tells whether it is zero,
 // old, from another page or from elsewhere. A round: the CPU writes every word (a file: only once), then the GPU reads every word
 // several times and checks it, while a second thread makes the events. If a read lasts over 20 ms, that thread calls fork(), which
 // flushes the process's address translations: file and shared memory would hang otherwise (unmapped_page_loop.cu).
+// With "write" the GPU writes the words, one pass a round, and the CPU checks them.
 #include <cuda_runtime.h>
 #include <atomic>
 #include <chrono>
@@ -53,6 +55,11 @@ __global__ void check_words(const word *memory, word words, word per_page, word 
         }
 }
 
+__global__ void write_words(word *memory, word words, word per_page, word round) {
+    const word threads = (word)gridDim.x * blockDim.x;
+    for (word at = (word)blockIdx.x * blockDim.x + threadIdx.x; at < words; at += threads) memory[at] = name(round, at / per_page, at % per_page);
+}
+
 static void check(cudaError_t e, const char *what) {
     if (e != cudaSuccess) { printf("%s: %s\n", what, cudaGetErrorString(e)); exit(1); }
 }
@@ -72,11 +79,12 @@ static long long pages_where(const std::vector<word> &a, const std::vector<word>
 }
 
 int main(int argc, char **argv) {
-    if (argc < 5) { printf("usage: wrong_words DIR KIND EVENT SECONDS [MIB]\n"); return 2; }
+    if (argc < 5) { printf("usage: wrong_words DIR KIND EVENT SECONDS [MIB [read|write]]\n"); return 2; }
     const std::string dir = argv[1], kind = argv[2], event = argv[3];
     const double seconds = atof(argv[4]);
     const size_t size = (size_t)(argc > 5 ? atoi(argv[5]) : 256) << 20, page = sysconf(_SC_PAGESIZE);
     const word words = size / sizeof(word), per_page = page / sizeof(word);
+    const bool gpu_writes = argc > 6 && !strcmp(argv[6], "write");
     int fd = -1;
     char *memory;
     if (kind == "cuda") {
@@ -98,6 +106,14 @@ int main(int argc, char **argv) {
     if (fd >= 0) fsync(fd);
     if (kind == "locked" && mlock(memory, size)) { perror("mlock"); return 1; }
     if (kind == "registered") check(cudaHostRegister(memory, size, cudaHostRegisterDefault), "cudaHostRegister");
+    char *seen = memory;  // the address the GPU uses
+    if (kind == "device-pointer") {
+        memset(memory, 0, size);
+        write_all(0);
+        check(cudaHostRegister(memory, size, cudaHostRegisterMapped), "cudaHostRegister");
+        check(cudaHostGetDevicePointer((void **)&seen, memory, 0), "cudaHostGetDevicePointer");
+        printf("host %p, device pointer %p: %s\n", memory, seen, seen == memory ? "the same" : "different");
+    }
     const int pagemap = open("/proc/self/pagemap", O_RDONLY);
     auto frames = [&] { std::vector<word> f(size / page); (void)!pread(pagemap, f.data(), f.size() * 8, (word)memory / page * 8); return f; };
 
@@ -116,6 +132,12 @@ int main(int argc, char **argv) {
         std::vector<char *> filler;
         const size_t piece = 1 << 20;
         while (!stop && event != "none") {
+            if (event == "short") {
+                static char *more = (char *)mmap(nullptr, 6ull << 30, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+                for (size_t at = 0; at < 6ull << 30 && !stop; at += page) more[at]++;
+                events++;
+                continue;
+            }
             if (event == "move") {  // small pieces between which every second one is given back: free memory full of holes
                 for (int i = 0; i < 4096 && !stop; i++) {
                     char *p = (char *)mmap(nullptr, piece, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -147,13 +169,26 @@ int main(int argc, char **argv) {
     const int passes = 4;
     std::vector<word> before = frames();
     while (elapsed() < seconds) {
-        if (kind != "file") write_all(++round);
+        if (gpu_writes) round++; else if (kind != "file") write_all(++round);
         *count = 0;
         const long long t = now();
         reading_since = t;
-        check_words<<<4096, 256>>>((const word *)memory, words, per_page, round, passes, count, wrong);
+        if (gpu_writes) write_words<<<4096, 256>>>((word *)seen, words, per_page, round);
+        else check_words<<<4096, 256>>>((const word *)seen, words, per_page, round, passes, count, wrong);
         check(cudaDeviceSynchronize(), "the read");
         reading_since = 0;
+        if (gpu_writes) {
+            std::atomic<word> n{0};
+            std::vector<std::thread> readers;
+            for (int t = 0; t < 8; t++) readers.emplace_back([&, t] {
+                for (word at = words / 8 * t; at < words / 8 * (t + 1); at++) {
+                    const word got = ((volatile word *)memory)[at];
+                    if (got != name(round, at / per_page, at % per_page)) { const word k = n++; if (k < kept) wrong[k] = {at, got, 0}; }
+                }
+            });
+            for (auto &reader : readers) reader.join();
+            *count = n;
+        }
         longest = std::max(longest, (now() - t) / 1e3);
         std::vector<word> after = frames();
         moved += pages_where(before, after);
@@ -175,8 +210,8 @@ int main(int argc, char **argv) {
     }
     stop = true;
     eventer.join(); flusher.join();
-    printf("RESULT %s %s: %.0f s, rounds %lld, %lld events, %lld pages changed place, %lld pages moved on the node, %lld page faults, %lld flushes, longest read %.1f ms; wrong: %lld rounds, %lld words\n",
-           kind.c_str(), event.c_str(), elapsed(), rounds, (long long)events, moved, counter("pgmigrate_success") - migrated, counter("pgfault") - faults,
+    printf("RESULT %s %s%s: %.0f s, rounds %lld, %lld events, %lld pages changed place, %lld pages moved on the node, %lld page faults, %lld flushes, longest read %.1f ms; wrong: %lld rounds, %lld words\n",
+           kind.c_str(), event.c_str(), gpu_writes ? ", GPU writes" : "", elapsed(), rounds, (long long)events, moved, counter("pgmigrate_success") - migrated, counter("pgfault") - faults,
            (long long)flushes, longest, bad_rounds, bad_words);
     fflush(stdout);
     _exit(bad_rounds != 0);

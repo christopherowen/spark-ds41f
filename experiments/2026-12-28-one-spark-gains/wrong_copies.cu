@@ -4,9 +4,9 @@
 //
 //   nvcc -O2 -std=c++17 -o wrong_copies wrong_copies.cu && ./wrong_copies KIND EVENT SECONDS BYTES OFFSET [CALL]
 //
-// KIND   private | cuda (cudaHostAlloc)      EVENT  none | cold | pageout
+// KIND   private | registered (posix_memalign, cudaHostRegister) | cuda (cudaHostAlloc)      EVENT  none | cold | pageout
 // BYTES  length of one copy                  OFFSET start of each copy within its first 64 KiB page (a multiple of 8)
-// CALL   sync (default, cudaMemcpy) | async (cudaMemcpyAsync and a wait)
+// CALL   sync (default, cudaMemcpy) | async (cudaMemcpyAsync and a wait) | back (cudaMemcpyAsync from the GPU; the CPU checks)
 //
 // The names of the words and the helper that flushes after 20 ms are those of wrong_words.cu. Copies go to GPU memory, where a
 // kernel checks them, so the check itself reads no ordinary memory. "faults" are the page faults of the whole node.
@@ -50,6 +50,11 @@ __global__ void check_words(const word *copy, word words, word first, word per_p
     }
 }
 
+__global__ void write_words(word *copy, word words, word first, word per_page, word round) {
+    const word threads = (word)gridDim.x * blockDim.x;
+    for (word i = (word)blockIdx.x * blockDim.x + threadIdx.x; i < words; i += threads) copy[i] = name(round, (first + i) / per_page, (first + i) % per_page);
+}
+
 static void check(cudaError_t e, const char *what) {
     if (e != cudaSuccess) { printf("%s: %s\n", what, cudaGetErrorString(e)); exit(1); }
 }
@@ -71,7 +76,11 @@ int main(int argc, char **argv) {
     const word words = size / 8, per_page = page / 8;
     char *memory;
     if (kind == "cuda") check(cudaHostAlloc((void **)&memory, size, cudaHostAllocMapped), "cudaHostAlloc");
-    else {
+    else if (kind == "registered") {
+        if (posix_memalign((void **)&memory, 4096, size)) return 1;
+        memset(memory, 0, size);
+        check(cudaHostRegister(memory, size, cudaHostRegisterDefault), "cudaHostRegister");
+    } else {
         memory = (char *)mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (memory == MAP_FAILED) { perror("mmap"); return 1; }
     }
@@ -117,15 +126,26 @@ int main(int argc, char **argv) {
         for (size_t n = 0; n < std::min<size_t>(places, 4096) && now() - round_began < 500000; n++) {
             const size_t from = random() % places * stride + offset;
             if (from + bytes > size) continue;
+            const word stamp = call == "back" ? copies & 0xFFFF : round;
+            if (call == "back") {
+                write_words<<<std::min<size_t>(4096, (bytes / 8 + 255) / 256), 256>>>((word *)device, bytes / 8, from / 8, per_page, stamp);
+                check(cudaDeviceSynchronize(), "the write");
+            }
             const long long t = now();
             copying_since = t;
+            if (call == "back") { check(cudaMemcpyAsync(memory + from, device, bytes, cudaMemcpyDeviceToHost, 0), "copy"); check(cudaStreamSynchronize(0), "wait"); } else
             if (call == "async") { check(cudaMemcpyAsync(device, memory + from, bytes, cudaMemcpyHostToDevice, 0), "copy"); check(cudaStreamSynchronize(0), "wait"); }
             else check(cudaMemcpy(device, memory + from, bytes, cudaMemcpyHostToDevice), "copy");
             copying_since = 0;
             longest = std::max(longest, (now() - t) / 1e3);
             copies++;
             *count = 0;
-            check_words<<<std::min<size_t>(4096, (bytes / 8 + 255) / 256), 256>>>((const word *)device, bytes / 8, from / 8, per_page, round, count, wrong);
+            if (call == "back") {
+                for (word i = 0; i < bytes / 8; i++) {
+                    const word at = from / 8 + i, got = ((volatile word *)memory)[at];
+                    if (got != name(stamp, at / per_page, at % per_page)) { if (*count < kept) wrong[*count] = {at, got}; ++*count; }
+                }
+            } else check_words<<<std::min<size_t>(4096, (bytes / 8 + 255) / 256), 256>>>((const word *)device, bytes / 8, from / 8, per_page, round, count, wrong);
             check(cudaDeviceSynchronize(), "the check");
             if (*count) {
                 bad++; bad_words += *count;
