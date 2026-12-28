@@ -3739,6 +3739,7 @@ class GlobalExpertSlotPool:
         torch.cuda.synchronize(self.device)
         if self.lent_slots > 0:
             self.return_scratch()
+        prompt_memory.back_workspaces()
         torch.cuda.empty_cache()
         need = (
             sum(array.tail_bytes for array in self._mapped_arrays)

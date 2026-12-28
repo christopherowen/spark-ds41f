@@ -103,14 +103,19 @@ def chunk_buffer(
     return out
 
 
-def back_workspaces(manager: Any) -> None:
+def back_workspaces() -> None:
     """Back vLLM's scratch workspaces the same way, once they have their final size and before
-    any graph uses them.
+    any graph uses them: when the slots first take their memory, or else before the capture.
 
     What a small step takes of a workspace does not go by its rows. So each keeps what the
     captured graphs and the small steps have asked for.
     """
-    if not enabled() or getattr(manager, "_prompt_memory", None) is not None:
+    from vllm.v1.worker.workspace import current_workspace_manager, is_workspace_manager_initialized
+
+    if not enabled() or not is_workspace_manager_initialized():
+        return
+    manager = current_workspace_manager()
+    if getattr(manager, "_prompt_memory", None) is not None:
         return
     from spark_ds41.expert_slots.cache import _MappedDeviceArray
 

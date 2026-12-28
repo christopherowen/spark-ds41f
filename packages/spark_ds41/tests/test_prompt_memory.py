@@ -75,13 +75,18 @@ def test_a_dropped_buffer_frees_its_memory():
     assert not prompt_memory._buffers
 
 
-def test_a_workspace_keeps_what_small_steps_and_graphs_ask_for():
-    from vllm.v1.worker.workspace import WorkspaceManager
+def test_a_workspace_keeps_what_small_steps_and_graphs_ask_for(monkeypatch):
+    from vllm.v1.worker import workspace
 
-    manager = WorkspaceManager(torch.device("cuda:0"))
+    manager = workspace.WorkspaceManager(torch.device("cuda:0"))
+    monkeypatch.setattr(workspace, "_manager", manager)
     (big,) = manager.get_simultaneous(((300 << 20,), torch.uint8))
     del big
-    prompt_memory.back_workspaces(manager)
+    prompt_memory.back_workspaces()
+    prompt_memory.unmap_tails()  # the slots take their memory before the capture
+    backed = manager._current_workspaces[0].data_ptr()
+    prompt_memory.back_workspaces()
+    assert manager._current_workspaces[0].data_ptr() == backed
     manager.lock()
     graph = torch.cuda.CUDAGraph()
     out = torch.zeros(1, device="cuda")
@@ -89,6 +94,7 @@ def test_a_workspace_keeps_what_small_steps_and_graphs_ask_for():
         (a,) = manager.get_simultaneous(((5 << 20,), torch.float32))
         a.fill_(1)
         out.copy_(a.sum())
+    prompt_memory.map_tails()
     before = free()
     prompt_memory.unmap_tails()
     assert free() - before > 250 << 20
@@ -111,8 +117,7 @@ def test_the_runner_backs_the_workspaces_before_it_captures(monkeypatch):
     from spark_ds41.runner import mixin
 
     calls = []
-    monkeypatch.setattr(mixin, "current_workspace_manager", lambda: "manager")
-    monkeypatch.setattr(prompt_memory, "back_workspaces", calls.append)
+    monkeypatch.setattr(prompt_memory, "back_workspaces", lambda: calls.append("back"))
 
     class Runner(mixin.SparkModelRunnerMixin):
         def needs_cudagraph_capture(self):
@@ -125,7 +130,7 @@ def test_the_runner_backs_the_workspaces_before_it_captures(monkeypatch):
     Runner().capture_model(profile_only=True)
     assert calls == ["capture"]
     Runner().capture_model()
-    assert calls == ["capture", "manager", "capture"]
+    assert calls == ["capture", "back", "capture"]
 
 
 def test_layers_of_a_slot_pool_share_the_ticket_scratch(monkeypatch):
