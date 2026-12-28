@@ -31,6 +31,8 @@ if [[ $code == 0 ]]; then
     python3 "$here/client.py" http://127.0.0.1:8000 "$out/client.json" "$groups" 2>&1 | tee "$out/client.txt"
     sudo -n python3 "$here/breakdown.py" > "$out/memory-end.txt" 2>&1
     if [[ ${HEAP:-0} == 1 ]]; then
+        sudo -n touch cache/memory/list-tensors; sleep 20
+        sudo -n sh -c "cat cache/memory/tensors-*.txt" > "$out/tensors.txt"
         for process in VLLM::EngineCore "vllm serve"; do
             sudo -n python3 "$here/areas.py" "$(pgrep -of "$process")" > "$out/areas-${process//[^A-Za-z]/}.txt" 2>&1
             sudo -n python3 "$here/heap.py" "$(pgrep -of "$process")" 20 > "$out/heap-${process//[^A-Za-z]/}.txt" 2>&1

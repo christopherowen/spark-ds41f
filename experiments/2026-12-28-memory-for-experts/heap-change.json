@@ -1,5 +1,5 @@
 {
-  "notes": "The change with fewer expert slots, so that heap.py and areas.py have memory to read the engine's.",
+  "notes": "The change with fewer expert slots, so that heap.py and areas.py have memory to read the engine's, and with tensor_list.py in the engine.",
   "extends": {
     "config": "experiments/2026-12-27-candidate-91/tp1-4k.json"
   },
@@ -30,6 +30,16 @@
         [
           "{checkout}/cache/memory/vllm/vllm/tokenizers/deepseek_v41.py",
           "/opt/spark-ds41f/candidate/vllm/vllm/tokenizers/deepseek_v41.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-28-memory-for-experts/tensor_list.py",
+          "/usr/local/lib/python3.14/dist-packages/tensor_list.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-28-memory-for-experts/tensor_list.pth",
+          "/usr/local/lib/python3.14/dist-packages/tensor_list.pth",
           "ro"
         ]
       ],
