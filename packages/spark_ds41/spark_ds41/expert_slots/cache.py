@@ -4294,34 +4294,44 @@ class GlobalExpertSlotPool:
     def wait_role(self, role: int) -> None:
         self._mod.wait_role(self._reader, role, self._consumer_stream())
 
-    def role_waits(self) -> tuple[Callable[[], None] | None, Callable[[], None] | None]:
+    def role_waits(
+        self, *, queue_w2: bool = True
+    ) -> tuple[Callable[[], None] | None, Callable[[], None] | None]:
         """``wait_w13`` and ``wait_w2`` for the kernels of this layer's missing experts, or
         ``None`` twice when it waits for no read.
 
-        With slots in GPU memory the kernels up to SwiGLU are launched before W1 and W3 are
-        there: the GPU waits for them, and the CPU does before it launches the last kernel."""
+        With slots in GPU memory the kernels are launched before their weights are there and
+        the GPU waits for them; ``finish_role_waits`` then waits for the reads and lets them
+        run. Until then this thread must do nothing that waits for the GPU, such as freeing
+        memory. Without ``queue_w2`` the CPU waits before it launches the last kernel."""
         if not self._w2_pending:
             return None, None
         mod = self._mod
 
-        def queue_w13() -> None:
-            mod.queue_role_wait(self._reader, mod.ROLE_W13, self._consumer_stream())
+        def on_gpu(role: int) -> None:
+            mod.queue_role_wait(self._reader, role, self._consumer_stream())
 
-        def wait_w2() -> None:
-            if self._copy_stream is not None:
-                self.wait_role(mod.ROLE_W13)
-            self.wait_role(mod.ROLE_W2)
+        if self._copy_stream is None:
+            return lambda: self.wait_role(mod.ROLE_W13), self.finish_role_waits
+        return (
+            lambda: on_gpu(mod.ROLE_W13),
+            (lambda: on_gpu(mod.ROLE_W2)) if queue_w2 else self.finish_role_waits,
+        )
+
+    def finish_role_waits(self) -> None:
+        """Wait for the reads of this layer's missing experts, if that is still to do."""
+        if self._w2_pending:
+            self.wait_role(self._mod.ROLE_W13)
+            self.wait_role(self._mod.ROLE_W2)
             self._w2_pending = False
-
-        if self._copy_stream is not None:
-            return queue_w13, wait_w2
-        return lambda: self.wait_role(mod.ROLE_W13), wait_w2
 
     @contextlib.contextmanager
     def launching(self) -> Iterator[None]:
-        """Around the launch of kernels with ``role_waits``: an error lets those run that wait."""
+        """Around the launch of kernels with ``role_waits``: waits for their experts at the end.
+        After an error the kernels that wait run too."""
         try:
             yield
+            self.finish_role_waits()
         except BaseException:
             self._mod.let_all_run(self._reader)
             raise
@@ -6838,7 +6848,7 @@ class PooledLayerSlotView:
                         max_bg_inflight=_la_inf,
                     )
 
-            wait_w13, wait_w2 = p.role_waits()
+            wait_w13, wait_w2 = p.role_waits(queue_w2=direct_roce is None)
             p.host_route_evict_ns += max(
                 0, (time.perf_counter_ns() - t_host0) - io_wait_ns
             )
@@ -7023,7 +7033,8 @@ class PooledLayerSlotView:
                     max_bg_inflight=4,
                 )
 
-        wait_w13, wait_w2 = p.role_waits()
+        # Index operations allocate, and the allocator may have to free memory.
+        wait_w13, wait_w2 = p.role_waits(queue_w2=use_tilelang_routes)
         p.host_route_evict_ns += max(
             0, (time.perf_counter_ns() - t_host0) - io_wait_ns
         )
@@ -7039,19 +7050,19 @@ class PooledLayerSlotView:
                 wait_w13=wait_w13,
                 wait_w2=wait_w2,
             )
-        if use_tilelang_routes:
-            _tilelang_offload.copy_valid_routes(
-                y1,
-                layout1["route_pos"],
-                y_all,
-                plan.hidden,
-            )
-        else:
-            flat_pos1 = layout1["route_pos"].reshape(-1)
-            safe_src1 = flat_pos1.clamp(min=0).to(torch.long)
-            y_all = torch.where(
-                (flat_pos1 >= 0).unsqueeze(1), y1.index_select(0, safe_src1), y_all
-            )
+            if use_tilelang_routes:
+                _tilelang_offload.copy_valid_routes(
+                    y1,
+                    layout1["route_pos"],
+                    y_all,
+                    plan.hidden,
+                )
+            else:
+                flat_pos1 = layout1["route_pos"].reshape(-1)
+                safe_src1 = flat_pos1.clamp(min=0).to(torch.long)
+                y_all = torch.where(
+                    (flat_pos1 >= 0).unsqueeze(1), y1.index_select(0, safe_src1), y_all
+                )
 
         combine_layout = {
             "route_pos": combine_route_pos,
