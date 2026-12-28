@@ -1,0 +1,1798 @@
+{
+ "sampler": {
+  "near": [
+   300,
+   329,
+   361
+  ],
+  "far": [
+   840,
+   880,
+   934
+  ],
+  "limit": 604,
+  "near_wrong": 0.0,
+  "far_wrong": 0.00937500037252903
+ },
+ "set-aside the driver starts with, bytes": 4718592,
+ "held after two reads, by class and size": [
+  {
+   "loaded": "no hint",
+   "mb": 4,
+   "held": 0.7524305582046509
+  },
+  {
+   "loaded": "no hint",
+   "mb": 9,
+   "held": 0.36041667064030963
+  },
+  {
+   "loaded": "no hint",
+   "mb": 12,
+   "held": 0.2847222288449605
+  },
+  {
+   "loaded": "no hint",
+   "mb": 16,
+   "held": 0.2340277781089147
+  },
+  {
+   "loaded": "no hint",
+   "mb": 20,
+   "held": 0.19548611342906952
+  },
+  {
+   "loaded": "no hint",
+   "mb": 24,
+   "held": 0.1836805542310079
+  },
+  {
+   "loaded": "evict_first",
+   "mb": 4,
+   "held": 0.7552083333333334
+  },
+  {
+   "loaded": "evict_first",
+   "mb": 9,
+   "held": 0.35902778307596844
+  },
+  {
+   "loaded": "evict_first",
+   "mb": 12,
+   "held": 0.27916666865348816
+  },
+  {
+   "loaded": "evict_first",
+   "mb": 16,
+   "held": 0.24583333730697632
+  },
+  {
+   "loaded": "evict_first",
+   "mb": 20,
+   "held": 0.1982638935248057
+  },
+  {
+   "loaded": "evict_first",
+   "mb": 24,
+   "held": 0.1767361064751943
+  },
+  {
+   "loaded": "evict_normal",
+   "mb": 4,
+   "held": 1.0
+  },
+  {
+   "loaded": "evict_normal",
+   "mb": 9,
+   "held": 1.0
+  },
+  {
+   "loaded": "evict_normal",
+   "mb": 12,
+   "held": 1.0
+  },
+  {
+   "loaded": "evict_normal",
+   "mb": 16,
+   "held": 1.0
+  },
+  {
+   "loaded": "evict_normal",
+   "mb": 20,
+   "held": 0.9888888796170553
+  },
+  {
+   "loaded": "evict_normal",
+   "mb": 24,
+   "held": 0.9430555502573649
+  },
+  {
+   "loaded": "evict_last",
+   "mb": 4,
+   "held": 1.0
+  },
+  {
+   "loaded": "evict_last",
+   "mb": 9,
+   "held": 1.0
+  },
+  {
+   "loaded": "evict_last",
+   "mb": 12,
+   "held": 1.0
+  },
+  {
+   "loaded": "evict_last",
+   "mb": 16,
+   "held": 1.0
+  },
+  {
+   "loaded": "evict_last",
+   "mb": 20,
+   "held": 0.9895833333333334
+  },
+  {
+   "loaded": "evict_last",
+   "mb": 24,
+   "held": 0.9392361243565878
+  }
+ ],
+ "left after other reads": [
+  {
+   "12 MB by": "prefetch evict_last",
+   "then 96 MB of": "evict_normal",
+   "held before": 0.49409722288449603,
+   "held after": 0.3517361084620158
+  },
+  {
+   "12 MB by": "prefetch evict_last",
+   "then 96 MB of": "evict_first",
+   "held before": 0.443750003973643,
+   "held after": 0.4506944417953491
+  },
+  {
+   "12 MB by": "prefetch evict_normal",
+   "then 96 MB of": "evict_normal",
+   "held before": 0.48229166865348816,
+   "held after": 0.0017361111628512542
+  },
+  {
+   "12 MB by": "prefetch evict_normal",
+   "then 96 MB of": "evict_first",
+   "held before": 0.48402777314186096,
+   "held after": 0.49166666467984516
+  },
+  {
+   "12 MB by": "prefetch evict_first",
+   "then 96 MB of": "evict_normal",
+   "held before": 0.4836805562178294,
+   "held after": 0.0017361112016563613
+  },
+  {
+   "12 MB by": "prefetch evict_first",
+   "then 96 MB of": "evict_first",
+   "held before": 0.5052083333333334,
+   "held after": 0.5135416686534882
+  },
+  {
+   "12 MB by": "read evict_last",
+   "then 96 MB of": "evict_normal",
+   "held before": 1.0,
+   "held after": 0.3961805502573649
+  },
+  {
+   "12 MB by": "read evict_last",
+   "then 96 MB of": "evict_first",
+   "held before": 1.0,
+   "held after": 0.9833333293596903
+  },
+  {
+   "12 MB by": "read no hint",
+   "then 96 MB of": "evict_normal",
+   "held before": 0.26840277512868244,
+   "held after": 0.0006944444806625446
+  },
+  {
+   "12 MB by": "read no hint",
+   "then 96 MB of": "evict_first",
+   "held before": 0.265625,
+   "held after": 0.018750000124176342
+  }
+ ],
+ "a window beside expert reads": [
+  {
+   "window mb": 8,
+   "expert mb read since": 0,
+   "held": 0.5232638915379842
+  },
+  {
+   "window mb": 8,
+   "expert mb read since": 50,
+   "held": 0.5163194338480631
+  },
+  {
+   "window mb": 8,
+   "expert mb read since": 150,
+   "held": 0.5340277751286825
+  },
+  {
+   "window mb": 8,
+   "expert mb read since": 300,
+   "held": 0.522569457689921
+  },
+  {
+   "window mb": 12,
+   "expert mb read since": 0,
+   "held": 0.4951388935248057
+  },
+  {
+   "window mb": 12,
+   "expert mb read since": 50,
+   "held": 0.4895833333333333
+  },
+  {
+   "window mb": 12,
+   "expert mb read since": 150,
+   "held": 0.49097223083178204
+  },
+  {
+   "window mb": 12,
+   "expert mb read since": 300,
+   "held": 0.493749996026357
+  },
+  {
+   "window mb": 16,
+   "expert mb read since": 0,
+   "held": 0.46736110250155133
+  },
+  {
+   "window mb": 16,
+   "expert mb read since": 50,
+   "held": 0.4642361104488373
+  },
+  {
+   "window mb": 16,
+   "expert mb read since": 150,
+   "held": 0.4850694437821706
+  },
+  {
+   "window mb": 16,
+   "expert mb read since": 300,
+   "held": 0.47604167461395264
+  },
+  {
+   "window mb": 18,
+   "expert mb read since": 0,
+   "held": 0.4739583432674408
+  },
+  {
+   "window mb": 18,
+   "expert mb read since": 50,
+   "held": 0.46215277910232544
+  },
+  {
+   "window mb": 18,
+   "expert mb read since": 150,
+   "held": 0.46736111243565875
+  },
+  {
+   "window mb": 18,
+   "expert mb read since": 300,
+   "held": 0.47465277711550397
+  },
+  {
+   "window mb": 20,
+   "expert mb read since": 0,
+   "held": 0.4618055621782939
+  },
+  {
+   "window mb": 20,
+   "expert mb read since": 50,
+   "held": 0.47951388359069824
+  },
+  {
+   "window mb": 20,
+   "expert mb read since": 150,
+   "held": 0.46736111243565875
+  },
+  {
+   "window mb": 20,
+   "expert mb read since": 300,
+   "held": 0.4881944457689921
+  },
+  {
+   "window mb": 22,
+   "expert mb read since": 0,
+   "held": 0.4569444457689921
+  },
+  {
+   "window mb": 22,
+   "expert mb read since": 50,
+   "held": 0.4607638915379842
+  },
+  {
+   "window mb": 22,
+   "expert mb read since": 150,
+   "held": 0.443750003973643
+  },
+  {
+   "window mb": 22,
+   "expert mb read since": 300,
+   "held": 0.45902777711550397
+  }
+ ],
+ "does a reader release a prefetched line": [
+  {
+   "set-aside": "as started",
+   "read by": "nobody",
+   "with": "-",
+   "held before": 0.4923611084620158,
+   "held after 96 MB": 0.3395833373069763
+  },
+  {
+   "set-aside": "as started",
+   "read by": "load",
+   "with": "no hint",
+   "held before": 0.6111111044883728,
+   "held after 96 MB": 0.34166666865348816
+  },
+  {
+   "set-aside": "as started",
+   "read by": "load",
+   "with": "evict_first",
+   "held before": 0.6135416626930237,
+   "held after 96 MB": 0.3569444417953491
+  },
+  {
+   "set-aside": "as started",
+   "read by": "load",
+   "with": "evict_normal",
+   "held before": 1.0,
+   "held after 96 MB": 0.0010416667209938169
+  },
+  {
+   "set-aside": "as started",
+   "read by": "load",
+   "with": "evict_last",
+   "held before": 1.0,
+   "held after 96 MB": 0.3930555582046509
+  },
+  {
+   "set-aside": "as started",
+   "read by": "load",
+   "with": "evict_unchanged",
+   "held before": 1.0,
+   "held after 96 MB": 0.3454861144224803
+  },
+  {
+   "set-aside": "as started",
+   "read by": "cp.async",
+   "with": "no hint",
+   "held before": 1.0,
+   "held after 96 MB": 0.35902778307596844
+  },
+  {
+   "set-aside": "as started",
+   "read by": "cp.async",
+   "with": "evict_first",
+   "held before": 0.6197916666666666,
+   "held after 96 MB": 0.3479166626930237
+  },
+  {
+   "set-aside": "as started",
+   "read by": "cp.async",
+   "with": "evict_normal",
+   "held before": 1.0,
+   "held after 96 MB": 0.0006944444806625446
+  },
+  {
+   "set-aside": "as started",
+   "read by": "cp.async",
+   "with": "evict_last",
+   "held before": 0.9996527830759684,
+   "held after 96 MB": 0.3954861064751943
+  },
+  {
+   "set-aside": "as started",
+   "read by": "cp.async",
+   "with": "evict_unchanged",
+   "held before": 1.0,
+   "held after 96 MB": 0.3489583333333333
+  },
+  {
+   "set-aside": 0,
+   "read by": "nobody",
+   "with": "-",
+   "held before": 0.4868055582046509,
+   "held after 96 MB": 0.12673610697189966
+  },
+  {
+   "set-aside": 0,
+   "read by": "load",
+   "with": "no hint",
+   "held before": 0.5555555621782938,
+   "held after 96 MB": 0.12777777512868246
+  },
+  {
+   "set-aside": 0,
+   "read by": "load",
+   "with": "evict_first",
+   "held before": 0.5631944338480631,
+   "held after 96 MB": 0.12951388955116272
+  },
+  {
+   "set-aside": 0,
+   "read by": "load",
+   "with": "evict_normal",
+   "held before": 1.0,
+   "held after 96 MB": 0.0034722223257025084
+  },
+  {
+   "set-aside": 0,
+   "read by": "load",
+   "with": "evict_last",
+   "held before": 1.0,
+   "held after 96 MB": 0.1288194457689921
+  },
+  {
+   "set-aside": 0,
+   "read by": "load",
+   "with": "evict_unchanged",
+   "held before": 1.0,
+   "held after 96 MB": 0.1374999980131785
+  },
+  {
+   "set-aside": 0,
+   "read by": "cp.async",
+   "with": "no hint",
+   "held before": 1.0,
+   "held after 96 MB": 0.1288194457689921
+  },
+  {
+   "set-aside": 0,
+   "read by": "cp.async",
+   "with": "evict_first",
+   "held before": 0.5534722208976746,
+   "held after 96 MB": 0.12569444626569748
+  },
+  {
+   "set-aside": 0,
+   "read by": "cp.async",
+   "with": "evict_normal",
+   "held before": 1.0,
+   "held after 96 MB": 0.0006944444806625446
+  },
+  {
+   "set-aside": 0,
+   "read by": "cp.async",
+   "with": "evict_last",
+   "held before": 1.0,
+   "held after 96 MB": 0.13298611342906952
+  },
+  {
+   "set-aside": 0,
+   "read by": "cp.async",
+   "with": "evict_unchanged",
+   "held before": 1.0,
+   "held after 96 MB": 0.12395833681027095
+  },
+  {
+   "set-aside": 12582912,
+   "read by": "nobody",
+   "with": "-",
+   "held before": 0.4833333392937978,
+   "held after 96 MB": 0.48749999205271405
+  },
+  {
+   "set-aside": 12582912,
+   "read by": "load",
+   "with": "no hint",
+   "held before": 0.6815972129503886,
+   "held after 96 MB": 0.49166666467984516
+  },
+  {
+   "set-aside": 12582912,
+   "read by": "load",
+   "with": "evict_first",
+   "held before": 0.6697916785875956,
+   "held after 96 MB": 0.4819444417953491
+  },
+  {
+   "set-aside": 12582912,
+   "read by": "load",
+   "with": "evict_normal",
+   "held before": 1.0,
+   "held after 96 MB": 0.0006944444806625446
+  },
+  {
+   "set-aside": 12582912,
+   "read by": "load",
+   "with": "evict_last",
+   "held before": 1.0,
+   "held after 96 MB": 0.8743055462837219
+  },
+  {
+   "set-aside": 12582912,
+   "read by": "load",
+   "with": "evict_unchanged",
+   "held before": 1.0,
+   "held after 96 MB": 0.5135416587193807
+  },
+  {
+   "set-aside": 12582912,
+   "read by": "cp.async",
+   "with": "no hint",
+   "held before": 1.0,
+   "held after 96 MB": 0.5020833313465118
+  },
+  {
+   "set-aside": 12582912,
+   "read by": "cp.async",
+   "with": "evict_first",
+   "held before": 0.6812500158945719,
+   "held after 96 MB": 0.4930555621782939
+  },
+  {
+   "set-aside": 12582912,
+   "read by": "cp.async",
+   "with": "evict_normal",
+   "held before": 1.0,
+   "held after 96 MB": 0.0031250001629814506
+  },
+  {
+   "set-aside": 12582912,
+   "read by": "cp.async",
+   "with": "evict_last",
+   "held before": 1.0,
+   "held after 96 MB": 0.8697916666666666
+  },
+  {
+   "set-aside": 12582912,
+   "read by": "cp.async",
+   "with": "evict_unchanged",
+   "held before": 1.0,
+   "held after 96 MB": 0.49340277910232544
+  }
+ ],
+ "three windows": [
+  {
+   "window mb": 8,
+   "first read with": "not read",
+   "first, done": 0.4965277711550395,
+   "second, still needed": 0.659375011920929,
+   "third": 0.6857638756434122
+  },
+  {
+   "window mb": 8,
+   "first read with": "evict_first",
+   "first, done": 0.462499996026357,
+   "second, still needed": 0.5072916547457377,
+   "third": 0.5288194417953491
+  },
+  {
+   "window mb": 8,
+   "first read with": "evict_normal",
+   "first, done": 0.9940972129503886,
+   "second, still needed": 0.5246527592341105,
+   "third": 0.5291666686534882
+  },
+  {
+   "window mb": 8,
+   "first read with": "no hint",
+   "first, done": 0.9934027791023254,
+   "second, still needed": 0.515624980131785,
+   "third": 0.521875003973643
+  },
+  {
+   "window mb": 10,
+   "first read with": "not read",
+   "first, done": 0.5010416805744171,
+   "second, still needed": 0.5211805601914724,
+   "third": 0.5333333313465118
+  },
+  {
+   "window mb": 10,
+   "first read with": "evict_first",
+   "first, done": 0.39791666467984516,
+   "second, still needed": 0.5059027771155039,
+   "third": 0.5274305542310079
+  },
+  {
+   "window mb": 10,
+   "first read with": "evict_normal",
+   "first, done": 0.9732638994852701,
+   "second, still needed": 0.4930555522441864,
+   "third": 0.5197916626930237
+  },
+  {
+   "window mb": 10,
+   "first read with": "no hint",
+   "first, done": 0.9694444537162781,
+   "second, still needed": 0.5177083313465118,
+   "third": 0.5253472129503886
+  },
+  {
+   "window mb": 12,
+   "first read with": "not read",
+   "first, done": 0.4774305423100789,
+   "second, still needed": 0.5065972208976746,
+   "third": 0.5229166646798452
+  },
+  {
+   "window mb": 12,
+   "first read with": "evict_first",
+   "first, done": 0.33958332737286884,
+   "second, still needed": 0.4739583333333333,
+   "third": 0.484375
+  },
+  {
+   "window mb": 12,
+   "first read with": "evict_normal",
+   "first, done": 0.8680555621782938,
+   "second, still needed": 0.4899305502573649,
+   "third": 0.4982639054457347
+  },
+  {
+   "window mb": 12,
+   "first read with": "no hint",
+   "first, done": 0.8673611283302307,
+   "second, still needed": 0.48402778307596844,
+   "third": 0.48645833134651184
+  }
+ ],
+ "beside old lines": [
+  {
+   "old evict_last mb": 0,
+   "9.2 MB read with": "evict_first",
+   "us": 40.70844501256943,
+   "held": 0.3954861064751943,
+   "old held": 0.0
+  },
+  {
+   "old evict_last mb": 0,
+   "9.2 MB read with": "no hint",
+   "us": 6.1966727351584625,
+   "held": 1.0,
+   "old held": 0.0
+  },
+  {
+   "old evict_last mb": 4,
+   "9.2 MB read with": "evict_first",
+   "us": 40.854222244686554,
+   "held": 0.39652777711550397,
+   "old held": 0.6128472288449606
+  },
+  {
+   "old evict_last mb": 4,
+   "9.2 MB read with": "no hint",
+   "us": 6.181965820622025,
+   "held": 1.0,
+   "old held": 0.6225694219271342
+  },
+  {
+   "old evict_last mb": 8,
+   "9.2 MB read with": "evict_first",
+   "us": 40.9377771947119,
+   "held": 0.3940972189108531,
+   "old held": 0.5291666587193807
+  },
+  {
+   "old evict_last mb": 8,
+   "9.2 MB read with": "no hint",
+   "us": 6.218327972275472,
+   "held": 1.0,
+   "old held": 0.5128472447395325
+  },
+  {
+   "old evict_last mb": 12,
+   "9.2 MB read with": "evict_first",
+   "us": 42.47822281387118,
+   "held": 0.3947916626930237,
+   "old held": 0.4041666587193807
+  },
+  {
+   "old evict_last mb": 12,
+   "9.2 MB read with": "no hint",
+   "us": 6.167719238682797,
+   "held": 1.0,
+   "old held": 0.48749999205271405
+  },
+  {
+   "old evict_last mb": 16,
+   "9.2 MB read with": "evict_first",
+   "us": 40.63555598258972,
+   "held": 0.39097221692403156,
+   "old held": 0.46041666467984516
+  },
+  {
+   "old evict_last mb": 16,
+   "9.2 MB read with": "no hint",
+   "us": 6.182035071807995,
+   "held": 1.0,
+   "old held": 0.4652777810891469
+  },
+  {
+   "old evict_last mb": 20,
+   "9.2 MB read with": "evict_first",
+   "us": 40.6577777531412,
+   "held": 0.3961805502573649,
+   "old held": 0.4663194417953491
+  },
+  {
+   "old evict_last mb": 20,
+   "9.2 MB read with": "no hint",
+   "us": 6.160280814296321,
+   "held": 1.0,
+   "old held": 0.42743056019147235
+  },
+  {
+   "old evict_last mb": 24,
+   "9.2 MB read with": "evict_first",
+   "us": 40.763555301560295,
+   "held": 0.38958332935969037,
+   "old held": 0.459375003973643
+  },
+  {
+   "old evict_last mb": 24,
+   "9.2 MB read with": "no hint",
+   "us": 6.163147488179368,
+   "held": 1.0,
+   "old held": 0.4427083233992259
+  }
+ ],
+ "written data": [
+  {
+   "old evict_last mb": 0,
+   "written mb": 0.25,
+   "held": 1.0,
+   "after 4 MB no hint": 1.0,
+   "after 20 MB evict_first": 1.0
+  },
+  {
+   "old evict_last mb": 0,
+   "written mb": 1,
+   "held": 1.0,
+   "after 4 MB no hint": 1.0,
+   "after 20 MB evict_first": 1.0
+  },
+  {
+   "old evict_last mb": 0,
+   "written mb": 4,
+   "held": 1.0,
+   "after 4 MB no hint": 1.0,
+   "after 20 MB evict_first": 1.0
+  },
+  {
+   "old evict_last mb": 24,
+   "written mb": 0.25,
+   "held": 1.0,
+   "after 4 MB no hint": 1.0,
+   "after 20 MB evict_first": 1.0
+  },
+  {
+   "old evict_last mb": 24,
+   "written mb": 1,
+   "held": 1.0,
+   "after 4 MB no hint": 1.0,
+   "after 20 MB evict_first": 1.0
+  },
+  {
+   "old evict_last mb": 24,
+   "written mb": 4,
+   "held": 1.0,
+   "after 4 MB no hint": 1.0,
+   "after 20 MB evict_first": 1.0
+  }
+ ],
+ "fused Q-A/KV by layer, 5 rows": [
+  {
+   "hint": "evict_first",
+   "layer": 0,
+   "address": "0x34b156000",
+   "clean us": 31.604825031189694,
+   "clean held": 0.612847218910853,
+   "old lines us": 40.50933321317037,
+   "old lines held": 0.39826388160387677,
+   "after the reset us": 40.14844447374344
+  },
+  {
+   "hint": "evict_first",
+   "layer": 1,
+   "address": "0x355086000",
+   "clean us": 40.52266644106971,
+   "clean held": 0.40729167064030963,
+   "old lines us": 40.44266624583138,
+   "old lines held": 0.4024305542310079,
+   "after the reset us": 40.2746664153205
+  },
+  {
+   "hint": "evict_first",
+   "layer": 2,
+   "address": "0x35efb6000",
+   "clean us": 41.47288865513272,
+   "clean held": 0.40763888756434125,
+   "old lines us": 41.41688926352395,
+   "old lines held": 0.4270833333333333,
+   "after the reset us": 41.05599969625473
+  },
+  {
+   "hint": "evict_first",
+   "layer": 3,
+   "address": "0x368ee6000",
+   "clean us": 40.736889673603905,
+   "clean held": 0.4069444437821706,
+   "old lines us": 40.738667050997414,
+   "old lines held": 0.40659721692403156,
+   "after the reset us": 40.74844386842516
+  },
+  {
+   "hint": "evict_first",
+   "layer": 4,
+   "address": "0x372e16000",
+   "clean us": 40.67199925581614,
+   "clean held": 0.3788194457689921,
+   "old lines us": 41.12977782885233,
+   "old lines held": 0.38402777910232544,
+   "after the reset us": 40.62400013208389
+  },
+  {
+   "hint": "evict_first",
+   "layer": 5,
+   "address": "0x37cd46000",
+   "clean us": 41.62311140033933,
+   "clean held": 0.4236111144224803,
+   "old lines us": 46.069155633449554,
+   "old lines held": 0.4079861144224803,
+   "after the reset us": 41.901925647700274
+  },
+  {
+   "hint": "evict_first",
+   "layer": 6,
+   "address": "0x386c76000",
+   "clean us": 41.12977782885233,
+   "clean held": 0.390625,
+   "old lines us": 40.79111168781916,
+   "old lines held": 0.3836805522441864,
+   "after the reset us": 41.86702271302541
+  },
+  {
+   "hint": "evict_first",
+   "layer": 7,
+   "address": "0x390ba6000",
+   "clean us": 40.08800039688746,
+   "clean held": 0.4097222189108531,
+   "old lines us": 40.14399978849623,
+   "old lines held": 0.3798611064751943,
+   "after the reset us": 40.05777753061719
+  },
+  {
+   "hint": "evict_first",
+   "layer": 8,
+   "address": "0x39aad6000",
+   "clean us": 40.73066761096319,
+   "clean held": 0.40486111243565875,
+   "old lines us": 40.74488911363813,
+   "old lines held": 0.39965277910232544,
+   "after the reset us": 40.71644445260366
+  },
+  {
+   "hint": "evict_first",
+   "layer": 9,
+   "address": "0x3a4a06000",
+   "clean us": 40.550222827328575,
+   "clean held": 0.4045138955116272,
+   "old lines us": 40.50933321317037,
+   "old lines held": 0.39965277910232544,
+   "after the reset us": 42.492445144388405
+  },
+  {
+   "hint": "evict_first",
+   "layer": 10,
+   "address": "0x3ae936000",
+   "clean us": 42.383999460273316,
+   "clean held": 0.4045138855775197,
+   "old lines us": 47.10650489185796,
+   "old lines held": 0.412500003973643,
+   "after the reset us": 46.94036311573453
+  },
+  {
+   "hint": "evict_first",
+   "layer": 11,
+   "address": "0x3b8866000",
+   "clean us": 42.17923289597636,
+   "clean held": 0.3940972189108531,
+   "old lines us": 43.2515549990866,
+   "old lines held": 0.3913194437821706,
+   "after the reset us": 41.45955459939109
+  },
+  {
+   "hint": "evict_first",
+   "layer": 12,
+   "address": "0x3c2796000",
+   "clean us": 40.59466636843152,
+   "clean held": 0.4086805482705434,
+   "old lines us": 40.77955583731333,
+   "old lines held": 0.3958333333333333,
+   "after the reset us": 40.531555811564125
+  },
+  {
+   "hint": "evict_first",
+   "layer": 13,
+   "address": "0x3cc6c6000",
+   "clean us": 41.016889115174614,
+   "clean held": 0.4055555562178294,
+   "old lines us": 41.02488855520884,
+   "old lines held": 0.3954861064751943,
+   "after the reset us": 41.13600071933535
+  },
+  {
+   "hint": "evict_first",
+   "layer": 14,
+   "address": "0x3d65f6000",
+   "clean us": 40.71555617782805,
+   "clean held": 0.3888888855775197,
+   "old lines us": 40.6284448173311,
+   "old lines held": 0.3815972109635671,
+   "after the reset us": 40.68711151679357
+  },
+  {
+   "hint": "evict_first",
+   "layer": 15,
+   "address": "0x3e0526000",
+   "clean us": 40.22755556636387,
+   "clean held": 0.3930555482705434,
+   "old lines us": 40.235555006398094,
+   "old lines held": 0.3913194537162781,
+   "after the reset us": 40.30208563448017
+  },
+  {
+   "hint": "evict_first",
+   "layer": 16,
+   "address": "0x3ea456000",
+   "clean us": 40.426667365762924,
+   "clean held": 0.3986111084620158,
+   "old lines us": 40.310223069455894,
+   "old lines held": 0.3930555482705434,
+   "after the reset us": 40.400000082121956
+  },
+  {
+   "hint": "evict_first",
+   "layer": 17,
+   "address": "0x3f4386000",
+   "clean us": 39.64800101060134,
+   "clean held": 0.3874999980131785,
+   "old lines us": 39.666599124415306,
+   "old lines held": 0.39444443583488464,
+   "after the reset us": 39.567591288150886
+  },
+  {
+   "hint": "evict_first",
+   "layer": 18,
+   "address": "0x3fe2b6000",
+   "clean us": 40.89244455099106,
+   "clean held": 0.41215277711550397,
+   "old lines us": 40.87911132309172,
+   "old lines held": 0.39965277910232544,
+   "after the reset us": 40.80000023047129
+  },
+  {
+   "hint": "evict_first",
+   "layer": 19,
+   "address": "0x4081e6000",
+   "clean us": 40.535111394193436,
+   "clean held": 0.40590278307596844,
+   "old lines us": 40.33777780003018,
+   "old lines held": 0.412500003973643,
+   "after the reset us": 40.33333311478297
+  },
+  {
+   "hint": "evict_first",
+   "layer": 20,
+   "address": "0x412116000",
+   "clean us": 46.75709079913418,
+   "clean held": 0.3878472149372101,
+   "old lines us": 41.23111069202423,
+   "old lines held": 0.39548611640930176,
+   "after the reset us": 40.514667001035484
+  },
+  {
+   "hint": "evict_first",
+   "layer": 21,
+   "address": "0x41c046000",
+   "clean us": 42.02755457825131,
+   "clean held": 0.4156250059604645,
+   "old lines us": 44.97155613369412,
+   "old lines held": 0.39444445570309955,
+   "after the reset us": 41.413332853052346
+  },
+  {
+   "hint": "evict_first",
+   "layer": 22,
+   "address": "0x425f76000",
+   "clean us": 40.678221318456856,
+   "clean held": 0.38958332935969037,
+   "old lines us": 40.597332848442925,
+   "old lines held": 0.3777777850627899,
+   "after the reset us": 40.557333164744904
+  },
+  {
+   "hint": "evict_first",
+   "layer": 23,
+   "address": "0x42fea6000",
+   "clean us": 40.66577802101771,
+   "clean held": 0.40312500794728595,
+   "old lines us": 40.621332824230194,
+   "old lines held": 0.4180555542310079,
+   "after the reset us": 40.45511119895511
+  },
+  {
+   "hint": "evict_first",
+   "layer": 24,
+   "address": "0x439dd6000",
+   "clean us": 41.10844433307648,
+   "clean held": 0.40208332737286884,
+   "old lines us": 41.34222202830844,
+   "old lines held": 0.40034722288449603,
+   "after the reset us": 41.05244494146771
+  },
+  {
+   "hint": "evict_first",
+   "layer": 25,
+   "address": "0x443d06000",
+   "clean us": 41.31733377774557,
+   "clean held": 0.3888888855775197,
+   "old lines us": 41.65155606137382,
+   "old lines held": 0.40902777512868244,
+   "after the reset us": 41.77155594031016
+  },
+  {
+   "hint": "evict_first",
+   "layer": 26,
+   "address": "0x44dc36000",
+   "clean us": 46.42311235268911,
+   "clean held": 0.4170138935248057,
+   "old lines us": 42.43830282880803,
+   "old lines held": 0.39444443583488464,
+   "after the reset us": 44.5715549091498
+  },
+  {
+   "hint": "evict_first",
+   "layer": 27,
+   "address": "0x457b66000",
+   "clean us": 43.71555480692121,
+   "clean held": 0.3982638915379842,
+   "old lines us": 46.81155582269033,
+   "old lines held": 0.3975694378217061,
+   "after the reset us": 45.37995987468295
+  },
+  {
+   "hint": "evict_first",
+   "layer": 28,
+   "address": "0x461a96000",
+   "clean us": 48.9663991663191,
+   "clean held": 0.4038194417953491,
+   "old lines us": 45.35244446661738,
+   "old lines held": 0.3993055522441864,
+   "after the reset us": 46.74275484349992
+  },
+  {
+   "hint": "evict_first",
+   "layer": 29,
+   "address": "0x46b9c6000",
+   "clean us": 50.31781696309947,
+   "clean held": 0.3874999980131785,
+   "old lines us": 50.222224659389916,
+   "old lines held": 0.3850694497426351,
+   "after the reset us": 51.50618189663598
+  },
+  {
+   "hint": "evict_first",
+   "layer": 30,
+   "address": "0x4758f6000",
+   "clean us": 43.49422247873412,
+   "clean held": 0.4111111064751943,
+   "old lines us": 46.368888682789276,
+   "old lines held": 0.40312498807907104,
+   "after the reset us": 42.30844477812449
+  },
+  {
+   "hint": "evict_first",
+   "layer": 31,
+   "address": "0x47f826000",
+   "clean us": 44.914424720436635,
+   "clean held": 0.381250003973643,
+   "old lines us": 42.197066628270676,
+   "old lines held": 0.3802083333333333,
+   "after the reset us": 42.35630800836106
+  },
+  {
+   "hint": "evict_first",
+   "layer": 32,
+   "address": "0x489756000",
+   "clean us": 43.17377880215645,
+   "clean held": 0.4149305522441864,
+   "old lines us": 46.26548124684228,
+   "old lines held": 0.4093750019868215,
+   "after the reset us": 45.738908678594264
+  },
+  {
+   "hint": "evict_first",
+   "layer": 33,
+   "address": "0x493686000",
+   "clean us": 45.583021723561814,
+   "clean held": 0.4027777810891469,
+   "old lines us": 48.801422119140625,
+   "old lines held": 0.39826388160387677,
+   "after the reset us": 45.014517726721586
+  },
+  {
+   "hint": "evict_first",
+   "layer": 34,
+   "address": "0x49d5b6000",
+   "clean us": 46.592711408933006,
+   "clean held": 0.40625,
+   "old lines us": 45.60315149902093,
+   "old lines held": 0.39548611640930176,
+   "after the reset us": 46.257066064410736
+  },
+  {
+   "hint": "evict_first",
+   "layer": 35,
+   "address": "0x4a74e6000",
+   "clean us": 42.67466730541653,
+   "clean held": 0.39027777314186096,
+   "old lines us": 46.49617787864474,
+   "old lines held": 0.38645832737286884,
+   "after the reset us": 45.54400096337
+  },
+  {
+   "hint": "evict_first",
+   "layer": 36,
+   "address": "0x4b1416000",
+   "clean us": 41.32000025775698,
+   "clean held": 0.4010416666666667,
+   "old lines us": 41.260444455676605,
+   "old lines held": 0.3951388994852702,
+   "after the reset us": 41.57422317398919
+  },
+  {
+   "hint": "evict_first",
+   "layer": 37,
+   "address": "0x4bb346000",
+   "clean us": 45.839112665918144,
+   "clean held": 0.4079861144224803,
+   "old lines us": 45.13139360480838,
+   "old lines held": 0.38472222288449603,
+   "after the reset us": 45.55253369940652
+  },
+  {
+   "hint": "evict_first",
+   "layer": 38,
+   "address": "0x4c5276000",
+   "clean us": 45.33475471867456,
+   "clean held": 0.39201388756434125,
+   "old lines us": 47.64622118737963,
+   "old lines held": 0.3916666607062022,
+   "after the reset us": 45.57724454336696
+  },
+  {
+   "hint": "evict_first",
+   "layer": 39,
+   "address": "0x4cf1a6000",
+   "clean us": 45.92888885074191,
+   "clean held": 0.41006943583488464,
+   "old lines us": 41.80614093337396,
+   "old lines held": 0.4138889014720917,
+   "after the reset us": 41.48711015780767
+  },
+  {
+   "hint": "no hint",
+   "layer": 0,
+   "address": "0x34b156000",
+   "clean us": 13.806774218877157,
+   "clean held": 1.0,
+   "old lines us": 13.791999930427188,
+   "old lines held": 1.0,
+   "after the reset us": 13.77533756050409
+  },
+  {
+   "hint": "no hint",
+   "layer": 1,
+   "address": "0x355086000",
+   "clean us": 13.783161696933563,
+   "clean held": 1.0,
+   "old lines us": 13.81150455701919,
+   "old lines held": 1.0,
+   "after the reset us": 14.349926125120234
+  },
+  {
+   "hint": "no hint",
+   "layer": 2,
+   "address": "0x35efb6000",
+   "clean us": 13.724647817157566,
+   "clean held": 1.0,
+   "old lines us": 13.751161949975149,
+   "old lines held": 1.0,
+   "after the reset us": 13.70891511505206
+  },
+  {
+   "hint": "no hint",
+   "layer": 3,
+   "address": "0x368ee6000",
+   "clean us": 14.008380969365438,
+   "clean held": 0.9996527830759684,
+   "old lines us": 16.62019037065052,
+   "old lines held": 0.9878472288449606,
+   "after the reset us": 15.705757481015587
+  },
+  {
+   "hint": "no hint",
+   "layer": 4,
+   "address": "0x372e16000",
+   "clean us": 13.795657101131622,
+   "clean held": 1.0,
+   "old lines us": 13.766095184144518,
+   "old lines held": 1.0,
+   "after the reset us": 13.740867833611825
+  },
+  {
+   "hint": "no hint",
+   "layer": 5,
+   "address": "0x37cd46000",
+   "clean us": 13.906285592487881,
+   "clean held": 1.0,
+   "old lines us": 14.484114306313652,
+   "old lines held": 0.9934027791023254,
+   "after the reset us": 16.59137273536009
+  },
+  {
+   "hint": "no hint",
+   "layer": 6,
+   "address": "0x386c76000",
+   "clean us": 14.02369954672848,
+   "clean held": 1.0,
+   "old lines us": 15.397790500095914,
+   "old lines held": 0.9940972129503886,
+   "after the reset us": 14.353882448346008
+  },
+  {
+   "hint": "no hint",
+   "layer": 7,
+   "address": "0x390ba6000",
+   "clean us": 13.911466655277072,
+   "clean held": 1.0,
+   "old lines us": 13.885669456142672,
+   "old lines held": 1.0,
+   "after the reset us": 13.871058821678162
+  },
+  {
+   "hint": "no hint",
+   "layer": 8,
+   "address": "0x39aad6000",
+   "clean us": 13.8079819726009,
+   "clean held": 1.0,
+   "old lines us": 13.882209573473249,
+   "old lines held": 1.0,
+   "after the reset us": 13.868029277865626
+  },
+  {
+   "hint": "no hint",
+   "layer": 9,
+   "address": "0x3a4a06000",
+   "clean us": 13.887865344683329,
+   "clean held": 1.0,
+   "old lines us": 13.895009812854587,
+   "old lines held": 1.0,
+   "after the reset us": 13.871847731726511
+  },
+  {
+   "hint": "no hint",
+   "layer": 10,
+   "address": "0x3ae936000",
+   "clean us": 13.768228746595836,
+   "clean held": 1.0,
+   "old lines us": 13.794133492878506,
+   "old lines held": 1.0,
+   "after the reset us": 13.781071032481217
+  },
+  {
+   "hint": "no hint",
+   "layer": 11,
+   "address": "0x3b8866000",
+   "clean us": 13.699845389491704,
+   "clean held": 1.0,
+   "old lines us": 13.805104721160163,
+   "old lines held": 1.0,
+   "after the reset us": 13.747504779270718
+  },
+  {
+   "hint": "no hint",
+   "layer": 12,
+   "address": "0x3c2796000",
+   "clean us": 13.814130751024775,
+   "clean held": 1.0,
+   "old lines us": 13.922742718742008,
+   "old lines held": 1.0,
+   "after the reset us": 13.848542290575365
+  },
+  {
+   "hint": "no hint",
+   "layer": 13,
+   "address": "0x3cc6c6000",
+   "clean us": 13.776152474539622,
+   "clean held": 1.0,
+   "old lines us": 13.844419093359084,
+   "old lines held": 1.0,
+   "after the reset us": 13.776761861074538
+  },
+  {
+   "hint": "no hint",
+   "layer": 14,
+   "address": "0x3d65f6000",
+   "clean us": 13.867581174487158,
+   "clean held": 1.0,
+   "old lines us": 13.90293354079837,
+   "old lines held": 1.0,
+   "after the reset us": 13.870745187713986
+  },
+  {
+   "hint": "no hint",
+   "layer": 15,
+   "address": "0x3e0526000",
+   "clean us": 13.874590396881104,
+   "clean held": 1.0,
+   "old lines us": 13.909073270001665,
+   "old lines held": 1.0,
+   "after the reset us": 13.803276277723768
+  },
+  {
+   "hint": "no hint",
+   "layer": 16,
+   "address": "0x3ea456000",
+   "clean us": 13.853257326852708,
+   "clean held": 1.0,
+   "old lines us": 13.814856892540341,
+   "old lines held": 1.0,
+   "after the reset us": 13.831170733903301
+  },
+  {
+   "hint": "no hint",
+   "layer": 17,
+   "address": "0x3f4386000",
+   "clean us": 13.87215228307815,
+   "clean held": 1.0,
+   "old lines us": 13.87611400513422,
+   "old lines held": 1.0,
+   "after the reset us": 13.84267117462906
+  },
+  {
+   "hint": "no hint",
+   "layer": 18,
+   "address": "0x3fe2b6000",
+   "clean us": 16.843023832599908,
+   "clean held": 0.9815972050031027,
+   "old lines us": 14.450013204326007,
+   "old lines held": 1.0,
+   "after the reset us": 13.773248750696737
+  },
+  {
+   "hint": "no hint",
+   "layer": 19,
+   "address": "0x4081e6000",
+   "clean us": 13.894399858656385,
+   "clean held": 1.0,
+   "old lines us": 13.874590680712744,
+   "old lines held": 1.0,
+   "after the reset us": 13.807798007493297
+  },
+  {
+   "hint": "no hint",
+   "layer": 20,
+   "address": "0x412116000",
+   "clean us": 13.895637039042988,
+   "clean held": 1.0,
+   "old lines us": 13.945061986853764,
+   "old lines held": 1.0,
+   "after the reset us": 13.885660565533891
+  },
+  {
+   "hint": "no hint",
+   "layer": 21,
+   "address": "0x41c046000",
+   "clean us": 13.784685589018324,
+   "clean held": 1.0,
+   "old lines us": 13.829028440846336,
+   "old lines held": 1.0,
+   "after the reset us": 13.821299626398337
+  },
+  {
+   "hint": "no hint",
+   "layer": 22,
+   "address": "0x425f76000",
+   "clean us": 13.807112646370042,
+   "clean held": 1.0,
+   "old lines us": 13.8889861540968,
+   "old lines held": 1.0,
+   "after the reset us": 13.831737527140865
+  },
+  {
+   "hint": "no hint",
+   "layer": 23,
+   "address": "0x42fea6000",
+   "clean us": 13.919695218404135,
+   "clean held": 1.0,
+   "old lines us": 13.929142838432675,
+   "old lines held": 1.0,
+   "after the reset us": 13.865564275188605
+  },
+  {
+   "hint": "no hint",
+   "layer": 24,
+   "address": "0x439dd6000",
+   "clean us": 13.976784021246667,
+   "clean held": 1.0,
+   "old lines us": 13.999847571055094,
+   "old lines held": 1.0,
+   "after the reset us": 13.93798103853434
+  },
+  {
+   "hint": "no hint",
+   "layer": 25,
+   "address": "0x443d06000",
+   "clean us": 15.997890769234298,
+   "clean held": 0.9951388835906982,
+   "old lines us": 13.909046305995695,
+   "old lines held": 1.0,
+   "after the reset us": 15.399443363558506
+  },
+  {
+   "hint": "no hint",
+   "layer": 26,
+   "address": "0x44dc36000",
+   "clean us": 13.668571483521234,
+   "clean held": 1.0,
+   "old lines us": 13.727999868847073,
+   "old lines held": 1.0,
+   "after the reset us": 13.592228805892681
+  },
+  {
+   "hint": "no hint",
+   "layer": 27,
+   "address": "0x457b66000",
+   "clean us": 14.315749490679762,
+   "clean held": 0.9989583293596903,
+   "old lines us": 15.31784108706883,
+   "old lines held": 1.0,
+   "after the reset us": 13.934198589552016
+  },
+  {
+   "hint": "no hint",
+   "layer": 28,
+   "address": "0x461a96000",
+   "clean us": 15.37109167888911,
+   "clean held": 0.9965277711550394,
+   "old lines us": 14.46369517417181,
+   "old lines held": 1.0,
+   "after the reset us": 13.79705549789076
+  },
+  {
+   "hint": "no hint",
+   "layer": 29,
+   "address": "0x46b9c6000",
+   "clean us": 13.7359238806225,
+   "clean held": 1.0,
+   "old lines us": 13.731083649547159,
+   "old lines held": 1.0,
+   "after the reset us": 13.772495020003547
+  },
+  {
+   "hint": "no hint",
+   "layer": 30,
+   "address": "0x4758f6000",
+   "clean us": 13.890133301417032,
+   "clean held": 1.0,
+   "old lines us": 13.847861052895126,
+   "old lines held": 1.0,
+   "after the reset us": 13.8754368380264
+  },
+  {
+   "hint": "no hint",
+   "layer": 31,
+   "address": "0x47f826000",
+   "clean us": 13.844419093359084,
+   "clean held": 1.0,
+   "old lines us": 13.856812570460889,
+   "old lines held": 1.0,
+   "after the reset us": 13.83027463567023
+  },
+  {
+   "hint": "no hint",
+   "layer": 32,
+   "address": "0x489756000",
+   "clean us": 13.823999961217245,
+   "clean held": 1.0,
+   "old lines us": 13.784381037666684,
+   "old lines held": 1.0,
+   "after the reset us": 13.793952097560327
+  },
+  {
+   "hint": "no hint",
+   "layer": 33,
+   "address": "0x493686000",
+   "clean us": 13.753904615129743,
+   "clean held": 1.0,
+   "old lines us": 13.731226917742347,
+   "old lines held": 1.0,
+   "after the reset us": 13.735189283984937
+  },
+  {
+   "hint": "no hint",
+   "layer": 34,
+   "address": "0x49d5b6000",
+   "clean us": 14.04281911395845,
+   "clean held": 1.0,
+   "old lines us": 14.03365838093584,
+   "old lines held": 1.0,
+   "after the reset us": 14.031238215310232
+  },
+  {
+   "hint": "no hint",
+   "layer": 35,
+   "address": "0x4a74e6000",
+   "clean us": 13.844114258175805,
+   "clean held": 1.0,
+   "old lines us": 13.896837972459338,
+   "old lines held": 1.0,
+   "after the reset us": 13.841371593021213
+  },
+  {
+   "hint": "no hint",
+   "layer": 36,
+   "address": "0x4b1416000",
+   "clean us": 13.808062856270817,
+   "clean held": 1.0,
+   "old lines us": 13.82527314648241,
+   "old lines held": 1.0,
+   "after the reset us": 13.845279654201006
+  },
+  {
+   "hint": "no hint",
+   "layer": 37,
+   "address": "0x4bb346000",
+   "clean us": 13.914872609934553,
+   "clean held": 1.0,
+   "old lines us": 13.889219079698835,
+   "old lines held": 1.0,
+   "after the reset us": 13.867329958440209
+  },
+  {
+   "hint": "no hint",
+   "layer": 38,
+   "address": "0x4c5276000",
+   "clean us": 13.864228555134366,
+   "clean held": 1.0,
+   "old lines us": 13.803383833220025,
+   "old lines held": 1.0,
+   "after the reset us": 13.83109255961974
+  },
+  {
+   "hint": "no hint",
+   "layer": 39,
+   "address": "0x4cf1a6000",
+   "clean us": 13.787428538004557,
+   "clean held": 1.0,
+   "old lines us": 13.770971695582071,
+   "old lines held": 1.0,
+   "after the reset us": 14.392470395197721
+  }
+ ],
+ "fused Q-A/KV by rows, clean cache": [
+  {
+   "hint": "evict_first",
+   "rows": 1,
+   "warm us": 41.70186618963878,
+   "from memory us": 41.48024022579193
+  },
+  {
+   "hint": "evict_first",
+   "rows": 2,
+   "warm us": 40.82319935162862,
+   "from memory us": 41.23215995336834
+  },
+  {
+   "hint": "evict_first",
+   "rows": 3,
+   "warm us": 40.36373396714528,
+   "from memory us": 40.44927954673767
+  },
+  {
+   "hint": "evict_first",
+   "rows": 4,
+   "warm us": 40.29760013024013,
+   "from memory us": 41.561796943346664
+  },
+  {
+   "hint": "evict_first",
+   "rows": 5,
+   "warm us": 45.047999918460846,
+   "from memory us": 40.48703968524933
+  },
+  {
+   "hint": "evict_first",
+   "rows": 6,
+   "warm us": 40.375467141469315,
+   "from memory us": 40.45895993709564
+  },
+  {
+   "hint": "evict_first",
+   "rows": 7,
+   "warm us": 40.31466643015544,
+   "from memory us": 40.455599427223206
+  },
+  {
+   "hint": "evict_first",
+   "rows": 8,
+   "warm us": 40.33493349949519,
+   "from memory us": 40.4204797744751
+  },
+  {
+   "hint": "evict_first",
+   "rows": 9,
+   "warm us": 40.49653311570485,
+   "from memory us": 40.45351982116699
+  },
+  {
+   "hint": "evict_first",
+   "rows": 10,
+   "warm us": 40.36320000886917,
+   "from memory us": 40.44727981090546
+  },
+  {
+   "hint": "evict_first",
+   "rows": 11,
+   "warm us": 40.31466692686081,
+   "from memory us": 40.49176037311554
+  },
+  {
+   "hint": "evict_first",
+   "rows": 12,
+   "warm us": 40.40053288141886,
+   "from memory us": 40.52832007408142
+  },
+  {
+   "hint": "evict_first",
+   "rows": 13,
+   "warm us": 40.33973316351573,
+   "from memory us": 40.50239980220795
+  },
+  {
+   "hint": "evict_first",
+   "rows": 14,
+   "warm us": 40.32906691233317,
+   "from memory us": 40.4993599653244
+  },
+  {
+   "hint": "evict_first",
+   "rows": 15,
+   "warm us": 40.31946609417597,
+   "from memory us": 40.53640007972717
+  },
+  {
+   "hint": "evict_first",
+   "rows": 16,
+   "warm us": 40.35040040810903,
+   "from memory us": 40.53592026233673
+  },
+  {
+   "hint": "no hint",
+   "rows": 1,
+   "warm us": 15.823476810476539,
+   "from memory us": 40.59383928775787
+  },
+  {
+   "hint": "no hint",
+   "rows": 2,
+   "warm us": 15.504890717566013,
+   "from memory us": 40.55343985557556
+  },
+  {
+   "hint": "no hint",
+   "rows": 3,
+   "warm us": 14.874574134193674,
+   "from memory us": 40.53824007511139
+  },
+  {
+   "hint": "no hint",
+   "rows": 4,
+   "warm us": 15.038712732093307,
+   "from memory us": 40.586000084877014
+  },
+  {
+   "hint": "no hint",
+   "rows": 5,
+   "warm us": 13.749074439207712,
+   "from memory us": 40.531519651412964
+  },
+  {
+   "hint": "no hint",
+   "rows": 6,
+   "warm us": 13.289725007893285,
+   "from memory us": 40.52535951137543
+  },
+  {
+   "hint": "no hint",
+   "rows": 7,
+   "warm us": 12.813556976336287,
+   "from memory us": 40.55239915847778
+  },
+  {
+   "hint": "no hint",
+   "rows": 8,
+   "warm us": 12.897828488632516,
+   "from memory us": 40.519999861717224
+  },
+  {
+   "hint": "no hint",
+   "rows": 9,
+   "warm us": 12.103525423706198,
+   "from memory us": 40.5455207824707
+  },
+  {
+   "hint": "no hint",
+   "rows": 10,
+   "warm us": 11.866222760429242,
+   "from memory us": 40.58023989200592
+  },
+  {
+   "hint": "no hint",
+   "rows": 11,
+   "warm us": 11.648712421373101,
+   "from memory us": 40.546159744262695
+  },
+  {
+   "hint": "no hint",
+   "rows": 12,
+   "warm us": 11.385592129953096,
+   "from memory us": 40.59503972530365
+  },
+  {
+   "hint": "no hint",
+   "rows": 13,
+   "warm us": 10.460021931832806,
+   "from memory us": 40.56391954421997
+  },
+  {
+   "hint": "no hint",
+   "rows": 14,
+   "warm us": 10.345513676092079,
+   "from memory us": 40.594799518585205
+  },
+  {
+   "hint": "no hint",
+   "rows": 15,
+   "warm us": 10.307160460990769,
+   "from memory us": 40.56895911693573
+  },
+  {
+   "hint": "no hint",
+   "rows": 16,
+   "warm us": 9.868774221155281,
+   "from memory us": 40.56120038032532
+  }
+ ],
+ "does the projection release its prefetched weight": [
+  {
+   "hint": "evict_first",
+   "prefetched, held": 0.5235416650772095,
+   "after the projection": 0.6835416674613952,
+   "after 96 MB more": 0.4079166650772095
+  },
+  {
+   "hint": "no hint",
+   "prefetched, held": 0.51541668176651,
+   "after the projection": 1.0,
+   "after 96 MB more": 0.4024999916553497
+  }
+ ],
+ "seconds": 8.7
+}

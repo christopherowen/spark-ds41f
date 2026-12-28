@@ -11,6 +11,8 @@ library = ctypes.CDLL(os.environ.get("L2_PROBE", "/w/libl2probe.so"))
 u64, integer, u32, pointer = ctypes.c_uint64, ctypes.c_int, ctypes.c_uint32, ctypes.c_void_p
 library.l2_read.argtypes = library.l2_copy.argtypes = library.l2_write.argtypes = [u64, u64, integer, pointer]
 library.l2_prefetch.argtypes = [u64, u64, integer, integer, pointer]
+library.l2_prefetch_even.argtypes = library.l2_fill.argtypes = [u64, u64, integer, integer, integer, integer, pointer]
+library.l2_spin.argtypes, library.l2_timer.argtypes = [integer, pointer], [pointer, integer, pointer]
 library.l2_sample.argtypes = [u64, u64, integer, u32, pointer, u32, pointer, pointer]
 LIMIT = [0]  # cycles below which a load came from the L2; set by calibrate()
 
@@ -33,6 +35,18 @@ def read(t, kind=NONE, bytes=None, start=0): ok(library.l2_read(*span(t, bytes, 
 def copy(t, kind=FIRST, bytes=None, start=0): ok(library.l2_copy(*span(t, bytes, start), kind, stream()))
 def write(t, kind=NONE, bytes=None, start=0): ok(library.l2_write(*span(t, bytes, start), kind, stream()))
 def prefetch(t, kind=LAST, bytes=None, start=0, delay_ns=200): ok(library.l2_prefetch(*span(t, bytes, start), kind, delay_ns, stream()))
+
+
+
+def even(t, kind=LAST, bytes=None, start=0, blocks=4, chunk=65536, cycles=2200):
+    ok(library.l2_prefetch_even(*span(t, bytes, start), kind, blocks, chunk, cycles, stream()))
+
+
+def fill(t, kind=LAST, bytes=None, start=0, blocks=4, chunk=16384, depth=4):
+    ok(library.l2_fill(*span(t, bytes, start), kind, blocks, chunk, depth, stream()))
+
+
+def spin(cycles): ok(library.l2_spin(cycles, stream()))
 
 
 seeds = iter(range(1, 1 << 31))

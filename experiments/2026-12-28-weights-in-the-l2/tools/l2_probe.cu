@@ -88,6 +88,61 @@ __global__ void prefetch_range(u64 base, u64 bytes, int delay_ns) {
     }
 }
 
+// The same with requests of any size, paced by the SM's own clock: block b sends its n-th request at n * cycles, all blocks evenly spread in time.
+template <int CLASS>
+__global__ void prefetch_even(u64 base, u64 bytes, int chunk, int cycles) {
+    if (threadIdx.x != 0) return;
+    const u64 p = policy<CLASS>(), from = clock64() - (u64)cycles * (gridDim.x - blockIdx.x) / gridDim.x;
+    u64 n = 0;
+    for (u64 at = (u64)blockIdx.x * chunk; at < bytes; at += (u64)gridDim.x * chunk) {
+        const int size = (int)((bytes - at < (u64)chunk ? bytes - at : (u64)chunk) & ~15ull);
+        if (!size) break;
+        for (++n; clock64() - from < n * cycles;) {}
+        asm volatile("cp.async.bulk.prefetch.L2.global.L2::cache_hint [%0], %1, %2;" ::"l"(base + at), "r"(size), "l"(p));
+    }
+}
+
+// A fill that cannot be dropped: bulk copies into shared memory, `depth` of them under way in a block, the next one sent when the oldest has landed.
+template <int CLASS>
+__global__ void fill_range(u64 base, u64 bytes, int chunk, int depth) {
+    extern __shared__ __align__(128) unsigned char room[];
+    if (threadIdx.x != 0) return;
+    const u64 p = policy<CLASS>();
+    auto shared = [&](int offset) { u64 a; asm volatile("cvta.to.shared.u64 %0, %1;" : "=l"(a) : "l"((u64)&room[offset])); return a; };
+    for (int d = 0; d < depth; ++d) asm volatile("mbarrier.init.shared::cta.b64 [%0], 1;" ::"l"(shared(d * 8)));
+    asm volatile("fence.mbarrier_init.release.cluster;");
+    int n = 0;
+    auto wait = [&](int i) {
+        uint32_t done = 0;
+        while (!done)
+            asm volatile("{ .reg .pred q; mbarrier.try_wait.parity.shared::cta.b64 q, [%1], %2; selp.u32 %0, 1, 0, q; }" : "=r"(done) : "l"(shared(i % depth * 8)), "r"((i / depth) & 1));
+    };
+    for (u64 at = (u64)blockIdx.x * chunk; at < bytes; at += (u64)gridDim.x * chunk, ++n) {
+        const int size = (int)((bytes - at < (u64)chunk ? bytes - at : (u64)chunk) & ~15ull);
+        if (!size) break;
+        if (n >= depth) wait(n - depth);
+        const u64 bar = shared(n % depth * 8);
+        asm volatile("{ .reg .b64 t; mbarrier.arrive.expect_tx.shared::cta.b64 t, [%0], %1; }" ::"l"(bar), "r"(size));
+        asm volatile("cp.async.bulk.shared::cluster.global.L2::cache_hint.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3], %4;"
+                     ::"l"(shared(128 + n % depth * chunk)), "l"(base + at), "r"(size), "l"(bar), "l"(p));
+    }
+    for (int i = n > depth ? n - depth : 0; i < n; ++i) wait(i);
+}
+
+// Holds a stream for a time, as latency-bound kernels do that leave the memory idle.
+__global__ void spin(int cycles) { const u64 from = clock64(); while (clock64() - from < (u64)cycles) {} }
+
+// The moments at which %globaltimer changes: (globaltimer ns, clock64) pairs.
+__global__ void timer_steps(u64* out, int n) {
+    if (threadIdx.x != 0) return;
+    u64 last, now;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(last));
+    for (int i = 0; i < n;) {
+        asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
+        if (now != last) { out[2 * i] = now; out[2 * i + 1] = clock64(); last = now; ++i; }
+    }
+}
+
 __device__ __forceinline__ uint32_t mix(uint32_t x) {
     x ^= x >> 16; x *= 0x7feb352du; x ^= x >> 15; x *= 0x846ca68bu; return x ^ (x >> 16);
 }
@@ -135,6 +190,18 @@ int l2_read(u64 base, u64 bytes, int kind, cudaStream_t stream) { BY_CLASS(read_
 int l2_copy(u64 base, u64 bytes, int kind, cudaStream_t stream) { BY_CLASS(copy_range, 192, 256, base, bytes, sink()) }
 int l2_write(u64 base, u64 bytes, int kind, cudaStream_t stream) { BY_CLASS(write_range, 192, 256, base, bytes) }
 int l2_prefetch(u64 base, u64 bytes, int kind, int delay_ns, cudaStream_t stream) { BY_CLASS(prefetch_range, 4, 32, base, bytes, delay_ns) }
+int l2_prefetch_even(u64 base, u64 bytes, int kind, int blocks, int chunk, int cycles, cudaStream_t stream) { BY_CLASS(prefetch_even, blocks, 32, base, bytes, chunk, cycles) }
+int l2_fill(u64 base, u64 bytes, int kind, int blocks, int chunk, int depth, cudaStream_t stream) {
+    const int room = 128 + chunk * depth;
+    switch (kind) {
+        case 1: fill_range<1><<<blocks, 32, room, stream>>>(base, bytes, chunk, depth); break;
+        case 2: fill_range<2><<<blocks, 32, room, stream>>>(base, bytes, chunk, depth); break;
+        default: fill_range<3><<<blocks, 32, room, stream>>>(base, bytes, chunk, depth);
+    }
+    return (int)cudaGetLastError();
+}
+int l2_spin(int cycles, cudaStream_t stream) { spin<<<1, 32, 0, stream>>>(cycles); return (int)cudaGetLastError(); }
+int l2_timer(u64* out, int n, cudaStream_t stream) { timer_steps<<<1, 32, 0, stream>>>(out, n); return (int)cudaGetLastError(); }
 int l2_sample(u64 base, u64 bytes, int samples, uint32_t seed, uint32_t* cycles, uint32_t limit, uint32_t* counts, cudaStream_t stream) {
     sample_range<<<samples < 48 ? samples : 48, 32, 0, stream>>>(base, bytes, samples, seed, cycles, limit, counts);
     return (int)cudaGetLastError();

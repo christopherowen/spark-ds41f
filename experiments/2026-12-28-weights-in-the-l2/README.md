@@ -1,9 +1,52 @@
 # Which weights the L2 keeps in decode, and what old lines cost
 
 - **Date:** 2026-12-28
-- **Status:** open. No run yet.
+- **Status:** open. The cause of the slow launches is found; the first probe also shows that the decode prefetch loses about half of its lines. No engine run yet.
 - **Base commit:** `3110838d417` (`exp/2026-12-27-candidate-91`, r10).
-- **One variable:** the eviction class of the lines that the decode prefetch and its readers leave in the L2. No arithmetic changes.
+- **One variable a run.** Only which weights are in the L2, and when a kernel starts, change. No arithmetic changes.
+
+## Findings so far
+
+`spark-0015`, driver 580.196.07, no engine (`runs/probe-1/`, made by `tools/run.sh OUTDIR cache_states.py`; random bytes in weights of the engine's sizes, from
+the engine's allocator, not the checkpoint's). A sampler reads single lines and times them: a line in the L2 takes about 330 cycles, one in memory about 880.
+`runs/probe-0-wrong-limit/` is the first try with a wrong limit between the two. Its shares are not usable.
+
+### 1. The slow launches: the reader's `evict_first`, not the weight
+
+| fused Q-A/KV, 5 rows, launched in a row, 40 layers | time, us: least, median, most | share of the weight in the L2 |
+| --- | --- | --- |
+| tile as served, reads with `evict_first` | 31.6, 41.3, 50.3 | 0.40 |
+| the same tile without the hint | 13.7, 13.9, 16.8 | 1.00 |
+
+- **No layer, address or memory half is different.** With the hint every layer is slow, without it every layer is fast. That is the switch.
+- **Why:** a line read with `evict_first` is the first to go, also before older lines that nobody needs. In a cache full of ordinary lines such a read
+  only ever replaces its own lines. In a cache with free lines, or full of `evict_first` lines as after a prompt, the weight stays. So whole steps look fast or slow.
+- **The theory below was wrong.** Old `evict_last` lines of the prefetch change nothing here: 41.3 us with 24 MB of them requested and 41.3 without.
+- **In the engine this costs nothing by itself.** A layer's weight is read once a step, and 40 layers do not fit, so no reader finds its weight from the step before.
+  The hint is right there: 300 MB read with it took nothing from a prefetched window. It is wrong for a weight that is read several times in a row.
+
+### 2. The prefetch loses about half of its lines
+
+The L2 holds 44 to 53% of a prefetched window of 8 to 22 MB, with every eviction class. The package's own kernel does the same to the reader
+(`runs/pace-first-look.txt`), 12 MB:
+
+| before the read | time of the read, us |
+| --- | --- |
+| nothing | 60.2 |
+| the engine's prefetch | 36.4 |
+| the engine's prefetch twice | 19.4 |
+| the range read once with `evict_last` | 15.6 |
+
+- **Why, as far as measured:** the requests are paced 200 ns apart in each of four blocks. They are all sent within 24 us, 500 GB/s, and the memory
+  gives about 250. A prefetch is a hint, and what the queue cannot take is dropped without a sign. With 800 ns 83% arrives, with 1,600 ns everything.
+- **What does not fit yet:** in the engine's traces the same fill takes 55 to 60 us, and `wo_a` is as fast as if its whole window arrived. Either the pace differs
+  under the tracer, which would hide the loss from every trace, or it differs in the engine. `tools/prefetch_pace.py` asks that, and which pace or form of fill loses nothing.
+- The first launch in a process kept 98%, for a reason not known yet.
+
+### 3. For others
+
+- A window loaded with `evict_last` outlasts any amount of reads with `evict_first` (0 to 300 MB tried, no loss). So weights can be prefetched before a layer's experts.
+- New device memory empties the L2. A test that allocates between loading and timing measures a cold cache.
 
 ## The question
 
@@ -11,7 +54,7 @@ The same decode projection, with the same tile and weight shape, takes about 45 
 follow each other and the weight should be in the 24 MB L2 (`runs/shapes.tsv` of `exp/2026-12-28-mma-throughput`). Why, and how do we get the short
 time everywhere?
 
-## What the raw files of those runs say, before any run of ours
+## What the raw files of those runs say, before any run of ours (the conclusion was wrong, see above)
 
 `tools/order.py` lists that run's raw files (`runs/first/`, `0f456b6a6fa`) in the order in which the kernels were timed. This is a reading of
 recorded data, not a test:
