@@ -46,6 +46,8 @@ class MappedTable:
     def __init__(self, source: FileTensorSource, device: torch.device) -> None:
         self.rows, width = source.shape
         self.row_bytes = width * source.dtype.itemsize
+        if source.offset % 16:  # the lookup loads 16 bytes at a time
+            raise ValueError(f"the token table must start at a multiple of 16: {source}")
         start = source.offset // _PAGE * _PAGE
         self._first = source.offset - start
         length = self._first + self.rows * self.row_bytes

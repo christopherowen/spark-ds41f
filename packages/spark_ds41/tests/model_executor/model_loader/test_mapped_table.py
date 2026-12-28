@@ -5,6 +5,7 @@ import mmap
 import os
 import threading
 import time
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -29,8 +30,12 @@ def table_file(tmp_path):
     table = torch.randint(-32768, 32767, (4096, 512), generator=generator, dtype=torch.int16)
     table = table.view(torch.bfloat16)
     path = tmp_path / "model.safetensors"
-    save_file({"a": torch.zeros(24, dtype=torch.uint8), "embed.weight": table}, path)
-    return table, safetensors_file_sources(str(path))["embed.weight"]
+    for name in ("z", 9 * "z"):  # with one of them the table starts at a multiple of 16
+        save_file({"embed.weight": table, name: torch.zeros(24, dtype=torch.uint8)}, path)
+        source = safetensors_file_sources(str(path))["embed.weight"]
+        if source.offset % 16 == 0:
+            return table, source
+    raise AssertionError(source)
 
 
 def _drop(table: mapped_table.MappedTable, source) -> None:
@@ -89,6 +94,13 @@ def test_a_truncated_file_is_refused(table_file):
     os.truncate(source.path, source.offset + 1000)
     with pytest.raises(ValueError, match="ends inside"):
         mapped_table.MappedTable(source, torch.device("cuda"))
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+def test_rows_the_lookup_cannot_load_are_refused(table_file):
+    _, source = table_file
+    with pytest.raises(ValueError, match="multiple of 16"):
+        mapped_table.MappedTable(replace(source, offset=source.offset + 8), torch.device("cuda"))
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
