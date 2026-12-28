@@ -83,6 +83,9 @@ _CALIBRATED_INIT_PROBS: tuple[float, ...] = (0.68, 0.55, 0.50, 0.48, 0.46)
 _ONLINE_COST_DECAY = 0.97
 _ONLINE_COST_MIN_RC = 0.02
 _ONLINE_COST_MAX_RC = 0.50
+# A row's price in steps with long copies until their own times say more: their many rows
+# share experts.
+_ONLINE_COST_COPY_RC = 0.09
 
 
 def stop_token_row(sampling_params: Any) -> list[int]:
@@ -101,15 +104,19 @@ def stop_token_row(sampling_params: Any) -> list[int]:
 
 
 class OnlineStepCostModel:
-    """Exponentially decayed weighted least-squares fit of ``step_s = a + s * rows``
-    for single-rank expert-offload shapes, where NVMe miss latency dominates marginal
-    verification row cost and varies across prompts (e.g. code vs prose).
+    """Fit of ``step_s = a + s * rows`` to the recent steps of a single rank whose experts
+    come from the drive; ``row_cost`` is ``s / a``.
 
-    A concurrency-scaled prior of 2 pseudo-passes at ``x_bar +/- num_reqs``
-    passing through the observed mean ``(x_bar, y_bar)`` with relative slope
-    ``prior_row_cost`` keeps the fit well-conditioned before 2+
-    distinct row counts arrive without introducing off-center leverage or
-    fixed-intercept distortion at multi-request concurrencies (c2..c16).
+    A step's time is the time until the next step is prepared. It enters the fit when the
+    step only decoded and nothing came between the two: ``forget`` says that something
+    did (a request that joined, a step without drafts). How long it took decides nothing.
+    A pause between two requests may be as short as a step, and a step with four long
+    copies as long as a pause.
+
+    A step changes the slope as far as its size differs from the others' and no further:
+    steps of one size move the means and leave the slope as it was. Two pseudo-steps at
+    ``x_mean +/- num_reqs`` on the line of ``prior_row_cost`` hold it until the sizes
+    differ. Steps with long copies (``copying``) have a fit and a prior of their own.
     """
 
     def __init__(
@@ -117,21 +124,24 @@ class OnlineStepCostModel:
         prior_row_cost: float,
         *,
         decay: float = _ONLINE_COST_DECAY,
-        prior_base_s: float = 0.10,
         min_row_cost: float = _ONLINE_COST_MIN_RC,
         max_row_cost: float = _ONLINE_COST_MAX_RC,
     ) -> None:
         self.prior_row_cost = max(min_row_cost, min(max_row_cost, float(prior_row_cost)))
         self.decay = float(decay)
-        self.prior_base_s = float(prior_base_s)
         self.min_row_cost = float(min_row_cost)
         self.max_row_cost = float(max_row_cost)
-        # Per-concurrency running sufficient statistics: [w, wx, wxx, wy, wxy].
-        self._stats: dict[int, list[float]] = {}
+        # By requests and ``copying``: [weight, mean rows, mean s, s_xx, s_xy].
+        self._stats: dict[tuple[int, bool], list[float]] = {}
+        self.copying = False  # the step being planned
         self._last_t: float | None = None
-        self._last_reqs: int = 0
+        self._last_key: tuple[int, bool] = (0, False)
         self._last_rows: int = 0
         self._last_pure_decode: bool = False
+
+    def forget(self) -> None:
+        """The time until the next step is not the last step's alone."""
+        self._last_t = None
 
     def observe(
         self,
@@ -144,50 +154,44 @@ class OnlineStepCostModel:
         if (
             self._last_t is not None
             and self._last_pure_decode
-            and self._last_reqs > 0
+            and self._last_key[0] > 0
             and self._last_rows > 0
+            and now_s > self._last_t
         ):
-            dt = float(now_s - self._last_t)
-            if 0.005 <= dt <= 1.5:
-                st = self._stats.get(self._last_reqs)
-                if st is None:
-                    st = [0.0, 0.0, 0.0, 0.0, 0.0]
-                    self._stats[self._last_reqs] = st
-                g = self.decay
-                x = float(self._last_rows)
-                st[0] = st[0] * g + 1.0
-                st[1] = st[1] * g + x
-                st[2] = st[2] * g + x * x
-                st[3] = st[3] * g + dt
-                st[4] = st[4] * g + x * dt
+            self._learn(self._last_key, float(self._last_rows), now_s - self._last_t)
         self._last_t = float(now_s)
-        self._last_reqs = int(num_reqs)
+        self._last_key = (int(num_reqs), self.copying)
         self._last_rows = int(rows)
         self._last_pure_decode = bool(pure_decode)
 
+    def _learn(self, key: tuple[int, bool], rows: float, step_s: float) -> None:
+        st = self._stats.setdefault(key, [0.0, 0.0, 0.0, 0.0, 0.0])
+        old = st[0] * self.decay
+        st[0] = old + 1.0
+        dx, dy = rows - st[1], step_s - st[2]
+        st[1] += dx / st[0]
+        st[2] += dy / st[0]
+        # What the fit knows of the slope fades by as much as this step can replace.
+        told = min(1.0, dx * dx * st[0] / st[3]) if st[3] > 0.0 else 1.0
+        keep = 1.0 - (1.0 - self.decay) * told
+        st[3] = st[3] * keep + dx * dx * old / st[0]
+        st[4] = st[4] * keep + dx * dy * old / st[0]
+
     def row_cost(self, num_reqs: int) -> float:
         n = max(1, int(num_reqs))
-        st = self._stats.get(n)
-        if st is None or st[0] < 1.0:
-            return self.prior_row_cost
-        w = st[0]
-        x_bar = st[1] / w
-        y_bar = st[3] / w
-        s_xx = max(0.0, st[2] - w * x_bar * x_bar)
-        s_xy = st[4] - w * x_bar * y_bar
-        rc_init = self.prior_row_cost
-        a0 = y_bar / (1.0 + rc_init * x_bar) if y_bar > 0.0 else self.prior_base_s
-        s0 = a0 * rc_init
-        p_xx = 2.0 * (float(n) ** 2)
-        denom = s_xx + p_xx
-        if denom <= 1e-9:
-            return self.prior_row_cost
-        s = (s_xy + p_xx * s0) / denom
-        a = y_bar - s * x_bar
-        if a <= 0.005 or s <= 0.0:
-            return self.min_row_cost if s <= 0.0 else self.prior_row_cost
-        rc = s / a
-        return max(self.min_row_cost, min(self.max_row_cost, float(rc)))
+        prior = _ONLINE_COST_COPY_RC if self.copying else self.prior_row_cost
+        st = self._stats.get((n, self.copying))
+        if st is None:
+            return prior
+        _, x_mean, y_mean, s_xx, s_xy = st
+        p_xx = 2.0 * n * n
+        s = (s_xy + p_xx * prior * y_mean / (1.0 + prior * x_mean)) / (s_xx + p_xx)
+        a = y_mean - s * x_mean
+        if s <= 0.0:
+            return self.min_row_cost
+        if a <= 0.005:
+            return prior
+        return max(self.min_row_cost, min(self.max_row_cost, s / a))
 
 
 def _sloped(
@@ -249,6 +253,8 @@ class AdaptiveVerificationManager:
     c1_concave = False
     lite_dead_rows_tau: float | None = None
     _online_cost: OnlineStepCostModel | None = None
+    # Whether the step being prepared came to the budget (``step_prepared``).
+    _budgeted = False
     _calibration: RequestCalibration | None = None
     # Each slot's stop tokens (``stop_token_row``).
     _stops: StagedWriteTensor | None = None
@@ -454,8 +460,18 @@ class AdaptiveVerificationManager:
         self._new_rows.append(req_idx)
         # Ranks warm up differently and must cut alike.
         self._one_stream_rate = None
+        if self._online_cost is not None:
+            # Its prompt, and any pause before it, lie between the last step and the next.
+            self._online_cost.forget()
         if self._calibration is not None:
             self._calibration.reset(req_idx)
+
+    def step_prepared(self) -> None:
+        """The runner has laid out a step's inputs. One without drafts never came to
+        ``get_num_tokens``, and its time would pass for the step's before it."""
+        if self._online_cost is not None and not self._budgeted:
+            self._online_cost.forget()
+        self._budgeted = False
 
     def set_stop_tokens(self, req_idx: int, sampling_params: Any) -> None:
         if self._stops is not None:
@@ -815,6 +831,10 @@ class AdaptiveVerificationManager:
             step_steps = num_draft_steps
         else:
             step_steps = self.num_speculative_steps
+        self._budgeted = True
+        if self._online_cost is not None:
+            # Only a copy brings a request more drafts than the drafter makes.
+            self._online_cost.copying = max_scheduled_drafts > num_draft_steps
         max_draft_budget = min(
             int(scheduled_drafts.sum()),
             max(0, self._max_total_logits - num_reqs * self.num_bonus_tokens),
