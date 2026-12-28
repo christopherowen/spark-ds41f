@@ -51,12 +51,33 @@ def test_names_the_experts_of_this_step_and_the_next():
         text.keep(layer, prompt[layer, 120:] if layer < 2 else prompt[layer, -30:])
     _note(text, 3, 210, 51, 15)  # row 0 is the last token before the copy, at 50
     assert _begin_copy(text, 16)
-    np.testing.assert_array_equal(text.named(1, 0), np.unique(prompt[1, 50:66]))
-    np.testing.assert_array_equal(text.named(1, 1), np.unique(prompt[1, 66:82]))
-    np.testing.assert_array_equal(text.named(2, 0), np.unique(prompt[2, 50:66]))
+    np.testing.assert_array_equal(np.sort(text.named(1, 0)), np.unique(prompt[1, 50:66]))
+    np.testing.assert_array_equal(np.sort(text.named(1, 1)), np.unique(prompt[1, 66:82]))
+    np.testing.assert_array_equal(np.sort(text.named(2, 0)), np.unique(prompt[2, 50:66]))
     _note(text, 3, 210, 175, 15)
     assert _begin_copy(text, 16)
-    np.testing.assert_array_equal(text.named(3, 0), np.unique(prompt[3, 174:190]))
+    np.testing.assert_array_equal(np.sort(text.named(3, 0)), np.unique(prompt[3, 174:190]))
+
+
+def test_names_that_are_seldom_right_are_left_out():
+    """In layer 1 only the experts that two rows name come back."""
+    text, prompt = CopiedText(LAYERS), _routes(400)
+    prompt[1, :, 0] = np.arange(400) // 2 % 300  # two rows in a row
+    _step(text, [("a", 400, 0)], prompt, prompt=True)
+    for at in range(0, 320, 16):
+        _note(text, 0, 401, at + 1, 15)
+        assert _begin_copy(text, 16)
+        if at == 0:  # nothing learned yet: the experts that most rows name come first
+            names, rows = np.unique(prompt[0, :16], return_counts=True)
+            order = rows[np.searchsorted(names, text.named(0, 0))]
+            assert len(order) == len(names) and (np.diff(order) <= 0).all()
+        used = prompt[:, at : at + 16].copy()
+        used[1, :, 1:] = 383
+        for layer in range(LAYERS):
+            text.learn(layer, used[layer])
+    assert set(text.named(0, 1)) == set(prompt[0, 320:336].ravel())
+    twice, rows = np.unique(prompt[1, 320:336], return_counts=True)
+    assert set(text.named(1, 1)) <= set(twice[rows > 1]) and text.named(1, 1).size >= 8
 
 
 def test_short_steps_drafted_steps_and_unknown_text_are_not_followed():
@@ -143,10 +164,12 @@ def test_the_pool_asks_for_the_nearest_layers_first_and_keeps_what_is_there():
     np.testing.assert_array_equal(np.flatnonzero(pool.pair_gain[0] > 1), later[0])
     pool.views[1].expert_to_slot_np[now[1][3:]] = 1  # three are missing
     pool.read_copied_ahead(0, 40, None)
-    assert asked[1] == [(int(e), 41) for e in now[1][:3]]
-    assert asked[2] == [(int(e), 42) for e in now[2][: slot_cache.COPY_READS_WAITING - 3]]
+    assert sorted(asked[1]) == [(int(e), 41) for e in now[1][:3]]
+    surest = pool.copied.named(2, 0)[: slot_cache.COPY_READS_WAITING - 3]
+    assert asked[2] == [(int(e), 42) for e in surest]
     pool.bg_inflight_map.clear()
     for layer in (1, 2, 3):
         pool.views[layer].expert_to_slot_np[now[layer]] = 1
     pool.read_copied_ahead(1, 41, None)  # all there: the next step's first layer
-    assert asked[0] == [(int(e), 44) for e in later[0][: slot_cache.COPY_READS_WAITING]]
+    surest = pool.copied.named(0, 1)[: slot_cache.COPY_READS_WAITING]
+    assert asked[0] == [(int(e), 44) for e in surest]

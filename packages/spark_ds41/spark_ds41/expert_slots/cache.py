@@ -4377,6 +4377,7 @@ class GlobalExpertSlotPool:
             for layer in range(1, text.layers) if self._copying else ():
                 self.pair_gain[layer][text.named(layer, 0)] *= COPY_KEEP
         if self._copying:
+            text.learn(view_id, ids)
             self.pair_gain[view_id][text.named(view_id, 1)] *= COPY_KEEP
         text.keep(view_id, ids)
 

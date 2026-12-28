@@ -22,6 +22,12 @@ import torch
 
 TEXT_ROWS = 32768  # the latest rows of a request that are kept: 0.4 MB a layer
 TEXTS = 8  # requests, the latest used
+# How often an expert is used again that 1, 2, ... rows of a step name: a first guess,
+# worth so many names, then learned layer by layer. Fewer than half are not worth a read.
+RIGHT = np.array([0.6, 0.75, 0.85, 0.9, 0.95, 0.97])
+RIGHT_WORTH = 4.0
+RIGHT_DECAY = 0.98  # a step
+RIGHT_LEAST = 0.5
 
 
 class _Text:
@@ -62,7 +68,9 @@ class CopiedText:
         self._noted = 0
         self._slot_of: Mapping[str, int] = {}
         self._copies: list[tuple[_Text, int, int]] = []  # text, first row's source, rows
-        self._named: dict[tuple[int, int], np.ndarray] = {}
+        self._named: dict[tuple[int, int], tuple[np.ndarray, np.ndarray]] = {}
+        self._asked = np.full((layers, len(RIGHT)), RIGHT_WORTH)
+        self._right = RIGHT * self._asked
 
     def note_sources(
         self,
@@ -137,13 +145,31 @@ class CopiedText:
             # A layer that runs fewer of a prompt's rows runs the last ones.
             text.put(layer, start + rows - len(mine) if prompt else start, mine)
 
-    def named(self, layer: int, steps_ahead: int) -> np.ndarray:
-        """The experts of the rows that this step copies (0), or that the step after it
-        copies if all of this one's are accepted (1)."""
+    def _names(self, layer: int, steps_ahead: int) -> tuple[np.ndarray, np.ndarray]:
+        """The experts that the source's rows used, and by how many rows (less one)."""
         key = (layer, steps_ahead)
         if key not in self._named:
             ids = [t.get(layer, at + steps_ahead * n, n) for t, at, n in self._copies]
-            self._named[key] = (
-                np.unique(np.concatenate(ids)) if ids else np.empty(0, dtype=np.int16)
+            names, rows = np.unique(
+                np.concatenate(ids) if ids else np.empty(0, dtype=np.int16), return_counts=True
             )
+            self._named[key] = names, np.minimum(rows, len(RIGHT)) - 1
         return self._named[key]
+
+    def named(self, layer: int, steps_ahead: int) -> np.ndarray:
+        """The experts of the rows that this step copies (0), or that the step after it
+        copies if all of this one's are accepted (1): those that are right often enough,
+        the surest first."""
+        names, rows = self._names(layer, steps_ahead)
+        right = (self._right[layer] / self._asked[layer])[rows]
+        order = np.argsort(-right, kind="stable")
+        return names[order[right[order] >= RIGHT_LEAST]]
+
+    def learn(self, layer: int, ids: np.ndarray) -> None:
+        """Count how many of the layer's names the step's routes ``ids`` used."""
+        names, rows = self._names(layer, 0)
+        if names.size:
+            self._asked[layer] *= RIGHT_DECAY
+            self._right[layer] *= RIGHT_DECAY
+            np.add.at(self._asked[layer], rows, 1.0)
+            np.add.at(self._right[layer], rows, np.isin(names, ids))
