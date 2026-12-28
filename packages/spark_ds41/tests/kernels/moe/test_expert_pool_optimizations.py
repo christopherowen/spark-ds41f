@@ -479,7 +479,7 @@ def _pair_pool(native=None, S: int = 16, E: int = 20) -> GlobalExpertSlotPool:
     pool.max_score = 32.0
     pool.lru_window_frac = 0.5
     pool._n_target_views = 2
-    pool.held_since = 0
+    pool.held_since = pool.call_counter = 0
     pool.pair_gain = np.ones((2, 32), dtype=np.float32)
     pool.views = [
         SimpleNamespace(

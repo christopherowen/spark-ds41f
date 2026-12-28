@@ -100,6 +100,42 @@ def test_answers_that_run_beside_the_prompt_keep_their_experts(pool, answering):
     assert (used > coming) == answering
 
 
+def test_the_latest_step_of_running_answers_stays(pool):
+    """A prompt runs in parts with a step of the answers between them. What that step used goes
+    after everything but the running layer's experts, though the answers used it only once and
+    the prompt has run its layer; the step before it no longer counts."""
+
+    def answers_step(experts):
+        pool.start_answers()
+        for layer in range(LAYERS):
+            pool.slot_last_call[layer * HELD + np.array(experts)] = pool.step_tick()
+
+    def prompt_layer(layer):
+        pool.prompt_tick = pool.step_tick(is_prefill=True)
+        pool.slot_last_call[layer * HELD + np.arange(4)] = pool.prompt_tick
+        pool.count_prompt_rows(layer, np.tile([0, 1, 2, 3], (2000, 1)))
+
+    def held():
+        return {tuple(x) for x in np.argwhere(pool._answers_used).tolist()}
+
+    answers_step([5])
+    answers_step([0, 6])
+    start(pool, [2000], answering=True)
+    of_step = {(layer, e) for layer in range(LAYERS) for e in (0, 6)}
+    assert held() == of_step
+    prompt_layer(0)
+    pool.count_prompt_rows(1, np.tile([0, 1, 2, 3], (2000, 1)))
+    everything = {(layer, e) for layer in range(LAYERS) for e in range(HELD)}
+    assert victims(pool, 32 - 8 - 3, 1) == everything - of_step - {(1, 1), (1, 2), (1, 3)}
+    start(pool, [2000], answering=True)  # no step of the answers since: theirs is the same
+    assert held() == of_step
+    answers_step([7])
+    start(pool, [2000], answering=True)
+    assert held() == {(layer, 7) for layer in range(LAYERS)}
+    start(pool, [2000], answering=False)
+    assert not held()
+
+
 def test_free_then_probationary_slots_go_first_and_the_drafter_keeps_its_own(pool):
     start(pool, [100])
     pool.slot_owner_layer[[3, 9]] = [-1, LAYERS]
@@ -128,7 +164,8 @@ def test_a_paused_step_remembers_the_layers_that_have_run(pool):
     start(pool, [2000])
     pool.count_prompt_rows(0, np.full((2000, 1), 5))
     need = pool._prompt_need.copy()
-    pool.runs_prompt = False  # a step of running answers
+    pool.start_answers()
+    assert not pool.runs_prompt
     start(pool, [2000])
     assert pool.runs_prompt
     np.testing.assert_array_equal(pool._prompt_need, need)
@@ -146,11 +183,12 @@ def test_the_rate_follows_the_prompts(pool):
 def test_the_model_names_the_rows_of_a_prompt_step(monkeypatch):
     from spark_ds41.model.model_state import DeepseekV41ModelState
 
-    calls = []
+    calls, answers = [], []
     pool = SimpleNamespace(
         pause_first_fill=lambda: None, memory_slots=0,
         set_step_requests=lambda *a: None,
         start_prompt=lambda *a, answering: calls.append((*a, answering)),
+        start_answers=lambda: answers.append(1),
     )
     monkeypatch.setattr(GlobalExpertSlotPool, "_active_pool", pool)
     state = object.__new__(DeepseekV41ModelState)
@@ -170,7 +208,7 @@ def test_the_model_names_the_rows_of_a_prompt_step(monkeypatch):
     assert rows.tolist() == [900, 3] and later_rows.tolist() == [128, 3] and answering
     batch.num_computed_prefill_tokens_np[0] = 900
     state._prepare_slot_memory(batch)
-    assert len(calls) == 1 and not pool.runs_prompt
+    assert len(calls) == len(answers) == 1
     # Two prompts together are not answers. A third request, between two of its steps, is.
     batch.num_computed_prefill_tokens_np[:] = 0
     state._prepare_slot_memory(batch)

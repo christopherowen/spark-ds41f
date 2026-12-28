@@ -607,8 +607,9 @@ class DeepseekV41ModelState(DefaultModelState):
             and rows.sum() <= IDLE_PROMPT_ROWS
             and in_prompt.all()
         )
-        pool.runs_prompt = False
-        if in_prompt.any():
+        if not in_prompt.any():
+            pool.start_answers()
+        else:
             _, _, limits = self._ced_rows(batch)
             pool.start_prompt(
                 (tuple(batch.req_ids[:n]), tuple(starts.tolist())),
