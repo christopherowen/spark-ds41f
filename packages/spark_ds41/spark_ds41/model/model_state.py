@@ -9,6 +9,7 @@ import torch.nn as nn
 
 from spark_ds41 import lite, prompt_memory
 from spark_ds41.direct_io import lora_endpoint, weightless
+from spark_ds41.direct_io.position_table import PositionReader
 from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
 from vllm.config import VllmConfig, get_layers_from_vllm_config
 from vllm.config.compilation import CUDAGraphMode
@@ -165,6 +166,14 @@ class DeepseekV41ModelState(DefaultModelState):
             ),
             None,
         )
+
+        # Its position tables, in files too: the rows of long requests are read ahead.
+        tables = {
+            id(table): table
+            for module in model.modules()
+            if (table := getattr(module, "position_table", None)) is not None
+        }
+        self._position_reader = PositionReader(tables.values()) if tables else None
 
         self.disk_engram_models = tuple(
             module
@@ -383,6 +392,13 @@ class DeepseekV41ModelState(DefaultModelState):
         token_table = getattr(self, "_token_table", None)
         if token_table is not None and new_req_data.prefill_token_ids is not None:
             token_table.fetch(np.asarray(new_req_data.prefill_token_ids, dtype=np.int64))
+        position_reader = getattr(self, "_position_reader", None)
+        if position_reader is not None and new_req_data.prefill_token_ids is not None:
+            position_reader.add(
+                new_req_data.req_id,
+                new_req_data.num_computed_tokens,
+                len(new_req_data.prefill_token_ids),
+            )
         if self.disk_engram_models:
             if new_req_data.prefill_token_ids is not None:
                 tokens = np.asarray(new_req_data.prefill_token_ids, dtype=np.int32)
@@ -478,6 +494,8 @@ class DeepseekV41ModelState(DefaultModelState):
     def remove_request(self, req_id: str) -> None:
         super().remove_request(req_id)
         self.__dict__.setdefault("_live_requests", set()).discard(req_id)
+        if getattr(self, "_position_reader", None) is not None:
+            self._position_reader.drop(req_id)
         self._prefill_tokens.pop(req_id, None)
         cached = getattr(self, "_prefetched_engram_ids", None)
         if cached is not None and any(req[0] == req_id for req in cached[0][2]):
@@ -598,6 +616,7 @@ class DeepseekV41ModelState(DefaultModelState):
         state.encoder_only = encoder_only
         if not force_full:
             self._prepare_slot_memory(input_batch)
+            self._read_positions_ahead(input_batch)
         self._plan_expert_slots(input_batch, encoder_only)
         for m in getattr(self, "ced_models", ()):
             m._ced_encoder_only = encoder_only
@@ -628,6 +647,14 @@ class DeepseekV41ModelState(DefaultModelState):
             prompt_under_way=bool((ends < np.asarray(batch.prefill_len_np[:n])).any())
             or bool(callable(paused) and paused()),
         )
+
+    def _read_positions_ahead(self, batch) -> None:
+        reader = getattr(self, "_position_reader", None)
+        if reader is None:
+            return
+        for i in range(batch.num_reqs):
+            if batch.num_computed_prefill_tokens_np[i] >= batch.prefill_len_np[i]:
+                reader.advance(batch.req_ids[i], int(batch.num_scheduled_tokens[i]))
 
     def _plan_expert_slots(self, batch, encoder_only: bool) -> None:
         """Tell the expert slots which layers the rest of a long prompt runs.
