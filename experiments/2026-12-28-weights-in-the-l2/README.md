@@ -201,6 +201,21 @@ loaded while a layer waits for the drive (`be5109df3e4`). Not timed either; it i
 - Window sizes and `wo_bands` were tuned with a fill that lost half of its lines. Tune them again afterwards.
 - With an L2 full of written lines 0.61 of the window arrives instead of 0.23, not all of it.
 
+### One Spark, dgx3, 2026-12-28 19:42 to 20:29 UTC
+
+candidate-91 r12, 64 KiB pages, 5,640 slots, order before, fill, fill, before; `runs/dgx3`, table in `runs/dgx3/compare.txt`.
+
+| tok/s after the first token | before | with 220 GB/s | |
+|---|---:|---:|---:|
+| one request, prose and code | 20.370, 20.413 | 20.413, 20.336 | -0.1% |
+| four requests, prose and code | 28.519, 28.448 | 28.794, 28.690 | +0.9% |
+| after 400 to 3,500 tokens | 18.654, 18.162 | 18.473, 18.586 | +0.7%, within the spread |
+
+First tokens are the same (1.644 to 1.646 s with one request; 3.309 to 3.337 s with four) and all 44 answers too. In the window bench of the same node the saving is within its spread:
+5 to 6 us a window at 220 GB/s for one, two and three Sparks and -11 us for four, against 4 to 13 us between two passes of the same prefetch.
+
+**One Spark gains nothing with one request and about 0.9% with four, and loses nothing.** What it does on three and four Sparks is not measured.
+
 ## Questions, in order
 
 1. Is it the state of the cache and not the weight? The same kernel over the weights of 40 layers, in a clean cache and in one with old lines.
