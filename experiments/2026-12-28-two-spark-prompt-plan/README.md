@@ -2,7 +2,10 @@
 
 - **Date:** 2026-12-28
 - **Status:** rule, check of the two ranks, profiles and scripts written; nothing run yet.
-- **Base commit:** `3110838d417` (candidate-91 r10)
+- **Base commit:** `df4128d1feb` (candidate-91 r12). Written on r10 (`3110838d417`); r12 was merged before the first run. What it changed, the
+  transport under the exchanges and the guesses of decode, leaves the check of the two ranks and the plan's code as they are.
+- **Where:** `tp2-direct` on two neighbours of the dgx ring (dgx3 and dgx4), 64 KiB pages. Planned for `tp2-switched` on Spaceport, which is no
+  longer available; nothing ran there.
 - **One variable:** `expert_offload.prefill_next_use` in the two-Spark profiles, off (`off.json`) and on (`on.json`).
 
 ## Question
@@ -118,10 +121,12 @@ is built in groups of two on `exp/2026-12-28-two-chunks-a-layer`.
 
 ## How to run
 
-On each node: `setup.sh COMMIT HEAD PEER [FIX...]`, from a copy of the script. Then, in the checkout on the head node:
+On each node `setup.sh COMMIT dgx3 dgx4 [FIX...]`, from a copy of the script. Then, in the checkout on the head node:
 
 ```
 PKG=last experiments/2026-12-28-two-spark-prompt-plan/unit.sh OUT/unit.txt tests/kernels/moe/test_expert_pool_prefill_plan.py
-experiments/2026-12-28-two-spark-prompt-plan/arm.sh off-1 off decode,prompts,beside OUT     # then on-1, last-1, last-2, on-2, off-2
+experiments/2026-12-28-two-spark-prompt-plan/all.sh OUT off-1 on-1 on-2 off-2 last-1 last-2
 experiments/2026-12-28-two-spark-prompt-plan/compare.py OUT off-1 off-2 on-1 on-2 last-1 last-2
 ```
+
+The plan alone goes first, in the order without, with, with, without, because the window may end early. An arm takes about 12 minutes.
