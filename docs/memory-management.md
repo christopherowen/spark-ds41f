@@ -241,27 +241,33 @@ there.
 - `MemFree`, `MemAvailable` and CUDA's free number leave these lists out.
 - **Nothing is lost.** The next allocation on the same CPU takes the pages. 60 simulated long
   prompts in a row changed the total by 6 MiB.
-- The problem starts when the thread changes CPUs between freeing and taking. In the worst case,
-  forced on every move, 13.7 GiB were on the lists after ten prompts.
-- Beside a serving engine it was harmless: 130 to 249 MiB in the median, and the lowest reading
-  was at most 136 MiB too low. While an engine starts, up to 1.9 GiB lie there and the lowest
-  reading is 0.8 GiB too low.
+- The problem starts when a thread frees on one CPU and takes on another. In the worst case, forced on
+  every move in a test program, 13.7 GiB were on the lists after ten prompts.
+- **While the engine serves, this does not happen.** One thread moves all the GPU memory, and since
+  2026-12-10 it is kept on one CPU: 19 on one Spark, 18 on several (`worker/cpu_affinity.py`;
+  checked in two running engines). The lists held 130 to 249 MiB in the median, and the lowest
+  reading was at most 136 MiB too low.
+- **While the engine starts, it does.** Up to 1.9 GiB lie on the lists, and the lowest reading is 0.8
+  GiB too low. Most of it is on the CPUs of the processes that compile kernels, probably memory they
+  freed when they ended.
 
-**Why it matters.** Before it takes memory back from a long prompt, the engine checks that 3 GiB
-stay available, and the guard on one and two Sparks stops an engine below 2 GiB. One Spark with
-64 KiB pages comes close to both lines (next section), so a few hundred hidden MiB can matter.
+**Why it matters.** The guard stops a start below 3 GiB on one and two Sparks, and the number of
+compile processes is chosen by the same reading. While serving, the engine checks that 3 GiB stay
+available before it takes memory back from a long prompt, and the guard acts below 2 GiB. One Spark
+with 64 KiB pages comes close to both lines (next section).
 
 **The guard must not simply add the lists.** If nothing else can be freed, Linux can kill a process
 while the lists are still full.
 
 **What the code does** (`exp/2026-12-28-fix-memory-count`, part of the fixes for candidate-91): the
-thread stays on one CPU while memory moves between slots and prompts, and the check counts the list
-of that CPU, whose pages the slots get first.
+engine's check counts the list of its own CPU, whose pages the slots get first. It also keeps the
+thread on one CPU while memory moves, which only matters where nothing else does, as in tests.
 
-**What it does not cover yet:** PyTorch takes and frees some of a prompt's memory outside that
-section, and the start of an engine has no such protection. A code change for both is being
-written. The Linux setting `vm.percpu_pagelist_high_fraction=768` would also cover them; it was
-tested on `dgx1` and works, but we decided on 2026-12-29 not to require it.
+**What is left is the start.** `exp/2026-12-29-memory-on-one-cpu` empties the lists in code at two
+points of the start: before the number of compile processes is chosen, and before the KV cache is
+allocated. It is written and has not run yet. The Linux setting `vm.percpu_pagelist_high_fraction=768`
+would cover the start too. It was tested on `dgx1` and works, but we decided on 2026-12-29 not to
+require it.
 
 ## Memory that is lent
 
@@ -369,7 +375,7 @@ they can take turns with one set:
 | Need | How it is met | Can code replace it? |
 |---|---|---|
 | Kernels read correct host memory | Locked and registered in code (in work) | yes |
-| Per-CPU lists | One CPU per memory move in code (partly done) | yes, the rest is in work |
+| Per-CPU lists | Serving: the main thread stays on one CPU. Start: in work | yes |
 | Memory in order at the start | `cluster start` | already code |
 | No swap, unlimited locked memory | Container flags that `bin/spark` sets | already ours |
 | 64 KiB pages and the memory saver | Kernel and driver module on the host | no; without them the 4 KiB profiles run with fewer slots |
@@ -393,7 +399,7 @@ they can take turns with one set:
 
 ## Open questions
 
-1. The code change for per-CPU lists at the start and in PyTorch's part of a prompt.
+1. The code change that empties the per-CPU lists while the engine starts.
 2. Building and testing the locked memory in SparkNet, then a run on several Sparks.
 3. A trace of GPU faults on two to four Sparks, with pictures and with LoRA.
 4. The timed boots of the current set of freed memory, and the KV pair with 64 KiB pages.
