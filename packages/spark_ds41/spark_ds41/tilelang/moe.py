@@ -9106,18 +9106,10 @@ class MoeExpertsV41Plan:
                     sc13 = (c13, c13_2, n13, b13)
                     sc2 = (c2, c2_2, n2, b2)
         rows = topk_ids.shape[0]
-        # A step split over the Sparks asks for its rows later (``out`` None): these
-        # kernels then write ``defer_out``, and the combine copies from it. They add the
-        # shared expert to every row, so not where a Spark holds its own rows of it only.
-        target = out
-        if out is None and shared_span is None:
-            from spark_ds41.model.moe import local_sp_shared_active
-
-            target = None if local_sp_shared_active() else defer_out
         if (
             self.has_decode_1bit
-            and target is not None
-            and target.dtype == torch.bfloat16
+            and out is not None
+            and out.dtype == torch.bfloat16
             and wait_w2 is None
             and sc13 is not None
             and sc2 is not None
@@ -9127,29 +9119,22 @@ class MoeExpertsV41Plan:
             )
             and hasattr(self, "decode_w13_1bit")
         ):
-            if not skip_shared and shared is None and target.dtype != self.out_dtype:
+            if not skip_shared and shared is None and out.dtype != self.out_dtype:
                 raise AssertionError(
                     "only a shared input folds a wider combine into BF16"
                 )
-            done = self._run_decode_1bit(
+            return self._run_decode_1bit(
                 x,
                 topk_ids,
                 topk_weights,
                 weights,
                 (sc13, sc2),
-                target,
+                out,
                 workspace=workspace,
                 shared=None if skip_shared else shared,
-                direct_roce=None if skip_shared or out is None else direct_roce,
+                direct_roce=None if skip_shared else direct_roce,
                 expert_to_slot=expert_to_slot,
             )
-            if out is not None:
-                return done
-
-            def combine(start, stop, rows_out):
-                rows_out.copy_(target[start:stop])
-
-            return combine
         if self._uses_column_strips(rows):
             return self._run_stripped(
                 x,

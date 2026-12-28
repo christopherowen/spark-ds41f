@@ -1414,11 +1414,9 @@ def test_decode_1bit_parity_deadrows_and_cudagraph_replay(hidden: int, intermedi
 
 @pytest.mark.parametrize("rows", [411, 768])
 @pytest.mark.parametrize("intermediate, sparks", [(1152, 2), (768, 3), (576, 4)])
-def test_a_split_step_gets_the_one_bit_kernels(monkeypatch, intermediate, sparks, rows):
-    """A step split over the Sparks takes the one-bit kernels up to their row limit, with
-    the bits of the combine that the exchange launches itself, with the shared expert's rows
-    and without. Where a Spark holds its own shared rows only, the other kernels run, and
-    add them to those rows alone."""
+def test_a_sparks_own_shared_rows_reach_only_those_rows(intermediate, sparks, rows):
+    """Where a Spark holds only its own rows of the shared expert, a step split over the
+    Sparks adds them to those rows alone, also with column strips."""
     from spark_ds41.model.moe import provide_local_sp_shared
 
     num_experts, topk, hidden = 32, 6, 5120
@@ -1437,11 +1435,6 @@ def test_a_split_step_gets_the_one_bit_kernels(monkeypatch, intermediate, sparks
     ids, route_weights = _routes(rows, num_experts, topk, 4, torch.int32)
     ids[7], ids[rows - 1, 2:5] = -1, -1
     tokens = cast_mxfp8(x)
-    calls = []
-    one_bit = plan._run_decode_1bit
-    monkeypatch.setattr(
-        plan, "_run_decode_1bit", lambda *a, **k: calls.append(1) or one_bit(*a, **k)
-    )
     cuts = [rows * r // sparks for r in range(sparks + 1)]
 
     def pieces(combine):
@@ -1455,24 +1448,13 @@ def test_a_split_step_gets_the_one_bit_kernels(monkeypatch, intermediate, sparks
             tokens, ids, route_weights, weights, None, shared=addend, **slots, **options
         )
 
-    whole = lambda: torch.full(
-        (rows, hidden), float("nan"), dtype=torch.bfloat16, device=DEVICE
-    )
     full, bare = pieces(run(shared)), pieces(run(None, skip_shared=True))
-    assert calls == []
-    assert torch.equal(pieces(run(shared, defer_out=whole())), full)
-    assert torch.equal(pieces(run(lambda: shared, defer_out=whole())), full)
-    assert torch.equal(pieces(run(None, skip_shared=True, defer_out=whole())), bare)
-    assert len(calls) == 3
-    assert int(plan._decode_done_cnt.sum().item()) == 0
     for start, stop in zip(cuts, cuts[1:]):
         local = shared[start:stop].clone()
         want = bare.clone()
         want[start:stop] = full[start:stop]
-        for options in ({}, {"defer_out": whole()}):
-            with provide_local_sp_shared(None, local, start, stop):
-                assert torch.equal(pieces(run(local, **options)), want), (start, options.keys())
-    assert len(calls) == 3
+        with provide_local_sp_shared(None, local, start, stop):
+            assert torch.equal(pieces(run(local)), want), start
 
 
 @pytest.mark.parametrize("intermediate, world_size", [(2304, 1), (1152, 2)])

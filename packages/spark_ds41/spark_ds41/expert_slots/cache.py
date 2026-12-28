@@ -5595,7 +5595,6 @@ class PooledLayerSlotView:
         runner_up_ids: Sequence[int] | np.ndarray | torch.Tensor | None = None,
         allow_banded: bool = False,
         direct_roce=None,
-        defer_out: torch.Tensor | None = None,
     ):
         if not self.pool._allocated:
             self.pool.finalize_allocation()
@@ -5770,7 +5769,6 @@ class PooledLayerSlotView:
                 tick,
                 topk_np=topk_np,
                 allow_banded=allow_banded,
-                defer_out=defer_out,
                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
         if rows > 1 and not self.nowait_decode:
@@ -5808,7 +5806,6 @@ class PooledLayerSlotView:
         topk_np: np.ndarray | None = None,
         allow_banded: bool = False,
         direct_roce=None,
-        defer_out: torch.Tensor | None = None,
     ):
         p = self.pool
         p.wait_all_pending()
@@ -5925,7 +5922,6 @@ class PooledLayerSlotView:
                 expert_to_slot=self.expert_to_slot_gpu,
                 wait_w2=wait_w2_cb,
                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
-                **({"defer_out": defer_out} if out is None else {}),
             )
 
         if cold_exps.size == 0:
