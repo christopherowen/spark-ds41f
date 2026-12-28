@@ -1,0 +1,44 @@
+{
+  "notes": "candidate-91 r10 on tp2-switched, for two nodes with 4 KiB pages, with this commit's spark_ds41 and without the plan. The image is r6's, which differs from r10 only in spark_ds41. Checkout, container and saved conversations are this experiment's own; kernels and expert files are the nodes' shared ones.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp2-switched.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-two-spark-prompt-plan.local.json",
+    "deployment": {
+      "path": "{home}/spark-lab/agents/two-spark-prompt-plan/repo"
+    },
+    "container": {
+      "name": "spark-ds41f-prompt-plan",
+      "image": "spark-ds41f:exp-candidate-91-r6",
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/prompt-plan-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ],
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "1448b684b8bec5075fe9d41a172701527b96e4905acd22e06b1b69946c1a6965"
+      }
+    },
+    "host": {
+      "display_carveout_weights": false,
+      "kernel": {
+        "release": "7.0.0-1027-nvidia",
+        "page_size": 4096,
+        "memory_saver_required": false
+      }
+    }
+  }
+}

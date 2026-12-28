@@ -1,0 +1,11 @@
+{
+  "notes": "The same with the plan: while a long prompt runs, the slots serve the layers that its next chunks run.",
+  "extends": {
+    "config": "experiments/2026-12-28-two-spark-prompt-plan/off.json"
+  },
+  "set": {
+    "expert_offload": {
+      "prefill_next_use": true
+    }
+  }
+}

@@ -1,9 +1,9 @@
 # Long prompts: plan the expert slots for the layers that run
 
 - **Date:** 2026-12-28
-- **Status:** rule written, nothing run yet.
+- **Status:** rule, check of the two ranks, profiles and scripts written; nothing run yet.
 - **Base commit:** `3110838d417` (candidate-91 r10)
-- **One variable:** `expert_offload.prefill_next_use` in the two-Spark profiles, off (r10) and on.
+- **One variable:** `expert_offload.prefill_next_use` in the two-Spark profiles, off (`off.json`) and on (`on.json`).
 
 ## Question
 
@@ -18,9 +18,26 @@ One Spark already has a plan for this, `prefill_next_use` (`2026-12-26-expert-re
 - the experts of layers 0 to 19 stay, because other slots always suffice;
 - it ends with the last chunk, or as soon as somebody decodes.
 
-So no new code is needed to test the idea. The plan's read-ahead goes by the time the drive takes, so the two ranks can hold different
-experts for a while. That is already so in r10 (`prefetch_next_target_hotlist_for_prefill`), each rank's waves are its own, and the ranks
-meet once a layer, when the sums are combined. Once the 20 layers are in memory there is nothing left to read ahead.
+So the idea can be tested without new code for the plan itself. Once the 20 layers are in memory there is nothing left to read ahead.
+
+## Can the two ranks take different paths?
+
+Yes, and by the source it is harmless. This was read, not run; the boots below test it.
+
+- **What can differ.** The plan's read-ahead goes by the time the drive takes, so the ranks can hold different experts, and one rank can run a
+  layer in one wave while the other needs several. r10 also has reads that depend on time (`prefetch_next_target_hotlist_for_prefill`).
+- **Where the ranks meet.** Several times a layer, not once: before attention, after it, for the rows and routes before the experts, and for the
+  experts' sum. All of these go by row counts, which are the same on both ranks. The sum is exchanged once, after the last wave of a rank. The one
+  exchange whose pattern followed the waves (banded) has been off for experts read from the drive since `7e677527325`. So no rank can
+  wait for an exchange that the other does not make.
+- **When the plan starts and ends.** By the scheduler's output and the row counts, so in the same step on both ranks.
+- **The sum itself.** One wave and several add a row's experts in the same order. `test_the_ranks_need_not_hold_the_same_experts` compares the bits.
+- `worker/mixin.py` and `2026-12-28-idle-expert-loads` say that all ranks must hold the same experts. The source gives no reason for that any more.
+
+**One fault found, and fixed for both arms.** Where a layer runs in one wave, the sum was launched before anything waited for the
+second half of the shared expert's rows, which another stream computes. It is in r10 too, but the plan makes one wave the normal case.
+The other stream has a long head start, so a wrong sum was never seen; nothing guaranteed it. `_run_stripped` now waits first. Both arms run
+with the fix, so the option stays the only variable, and "without" is r10 plus this wait.
 
 ## What to expect
 
@@ -78,5 +95,5 @@ that is held (1.57 GiB of state and 0.64 GiB of window records):
 Two at a time already save more than 30% of the reads from 512K tokens on. Bands of three layers gain nothing over single layers.
 
 **In time it is worth far less.** In a steady chunk of 9.7 to 10.1 s the GPU waits 1.1 to 1.3 s, about 12% (`2026-12-27-one-spark-limits`). That
-is the most that any saving of reads can give. In the same record a 60K chunk read 24% less a token and was 8% faster. So
-grouping comes after the work on decode, in groups of two, and only for prompts well above 100K tokens.
+is the most that any saving of reads can give. In the same record a 60K chunk read 24% less a token and was 8% faster. It
+is built in groups of two on `exp/2026-12-28-two-chunks-a-layer`.
