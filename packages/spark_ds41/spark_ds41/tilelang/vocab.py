@@ -918,9 +918,9 @@ FIRST_HALF_CONFIGS = {
 }
 SECOND_HALF_CONFIGS = {
     16: dict(block_N=8, threads=32, step_groups=2, grid_x=384),
-    32: dict(block_N=32, threads=128, step_groups=1, grid_x=192),
-    64: dict(block_N=32, threads=256, step_groups=1, grid_x=192),
-    128: dict(block_N=32, threads=256, step_groups=1, grid_x=192),
+    32: dict(block_N=16, threads=64, step_groups=2, grid_x=192),
+    64: dict(block_N=32, threads=128, step_groups=2, grid_x=96),
+    128: dict(block_N=32, threads=128, step_groups=2, grid_x=96),
 }
 
 
