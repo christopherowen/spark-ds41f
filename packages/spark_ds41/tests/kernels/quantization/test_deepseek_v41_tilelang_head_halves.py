@@ -190,7 +190,10 @@ def test_the_first_pass_scores_are_those_of_its_tables(way):
             values, bound = (both, table.row_bound_both) if one_pass else (coarse, table.row_bound)
             norms = H._buffers(layer, part).x_norms.double()
             want = part.double() @ values.double().T + norms @ bound.double().T
-            assert (wrote - want).abs().max() < 2e-3, (rows, top_k, (wrote - want).abs().max())
+            cut = wrote == float("-inf")  # the one column a row may never pick
+            assert (cut.sum(1) <= 1).all() and torch.isfinite(wrote[~cut]).all()
+            off = (wrote - want)[~cut].abs().max()
+            assert off < 2e-3, (rows, top_k, off)
 
 
 @pytest.mark.parametrize("which", ["first", "second"])
