@@ -580,9 +580,10 @@ def _routes(rng, rows: int) -> np.ndarray:
 def test_pair_gain_is_the_same_in_c_and_python():
     """Same weights and counts to the bit, for int32 and int64 routes, one to four
     requests, dead rows, padding, a step or a request without a live row, an unknown
-    expert and the halving of the counts after 4,096 rows."""
+    expert and the halving of the counts when an expert has 4,096 uses."""
     c, py = _pair_pool(_load_native()), _pair_pool()
     rng = np.random.default_rng(5)
+    counted = 0
     for step in range(1000):
         rows = rng.integers(1, 5, size=1 + step % 4)
         names = [f"r{step // 50 + i}" for i in range(rows.size)]
@@ -594,15 +595,37 @@ def test_pair_gain_is_the_same_in_c_and_python():
             ids[0] = 25  # beyond the layer's 20 experts, inside the table
         elif step % 10 == 3:
             ids[: rows[0]] = -1
+        counted += int((ids[: rows.sum()] >= 0).any(1).sum())
         for pool, dtype in ((c, np.int32 if step % 2 else np.int64), (py, np.int64)):
             pool.set_step_requests(names, rows)
             pool.update_pair_gain(0, ids.astype(dtype), weigh=step % 7 > 0)
         np.testing.assert_array_equal(c.pair_gain, py.pair_gain)
     a, b = c.views[0], py.views[0]
-    assert a.pair_steps == b.pair_steps < 4096
+    assert a.pair_steps == b.pair_steps < counted
     np.testing.assert_array_equal(a.pair_counts, b.pair_counts)
     np.testing.assert_array_equal(a.pair_uses, b.pair_uses)
     np.testing.assert_array_equal(a.pair_past, b.pair_past)
+
+
+@pytest.mark.parametrize("in_c", [False, True])
+def test_pair_counts_are_halved_after_many_rows_and_never_overflow(in_c: bool):
+    """A table of 16-bit counts: rows of rare experts halve it after PAIR_HALVE_ROWS, one expert
+    in every row after PAIR_HALVE_USES, when its count with itself is near 13 a row."""
+    rows, uses = slot_cache.PAIR_HALVE_ROWS, slot_cache.PAIR_HALVE_USES
+    rare = np.arange(rows).reshape(-1, 1) % 16
+    for ids, after in ((rare, rows), (np.zeros((uses, 1), dtype=np.int64), uses)):
+        pool = _pair_pool(_load_native() if in_c else None)
+        view = pool.views[0]
+        pool.set_step_requests(["a"], np.array([after - 1]))
+        pool.update_pair_gain(0, ids[: after - 1])
+        assert view.pair_steps == after - 1
+        top = int(view.pair_counts.max())
+        pool.set_step_requests(["a"], np.array([1]))
+        pool.update_pair_gain(0, ids[after - 1 : after])
+        assert view.pair_steps == after // 2
+        assert top // 2 <= view.pair_counts.max() <= (top + 13) // 2
+        assert top == 13 * (uses - 1) - 78 if ids is not rare else top < uses
+    assert 13 * uses + 13 < 1 << 16
 
 
 @pytest.mark.parametrize("in_c", [False, True])

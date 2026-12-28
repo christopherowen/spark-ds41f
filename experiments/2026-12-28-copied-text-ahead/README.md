@@ -3,6 +3,8 @@
 - **Date:** 2026-12-28
 - **Status:** open; no engine has run with it
 - **Base commit:** `51e9076626d` (`exp/2026-12-28-pair-counts-on-decode`)
+  `8192954d4fe` is that base with this change alone. The tip of the branch also has the four later changes of the base's branch, up to `148876b9107`: compare the
+  tip with `148876b9107`, never with `51e9076626d`.
 - **Change:** `6bd9c48b8fd`: `expert_slots/copied_text.py`, its calls in `expert_slots/cache.py`, and one note each in `model/model_state.py`
   and `sampling/copy_drafts.py`.
 

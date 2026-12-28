@@ -609,6 +609,16 @@ class DeepseekV41ModelState(DefaultModelState):
             and rows.sum() <= IDLE_PROMPT_ROWS
             and in_prompt.all()
         )
+        pool.runs_prompt = False
+        if in_prompt.any():
+            _, _, limits = self._ced_rows(batch)
+            pool.start_prompt(
+                (tuple(batch.req_ids[:n]), tuple(starts.tolist())),
+                run,
+                min(int(m.ced_decoder_start) for m in self.ced_models),
+                np.minimum(run, limits),
+                answering=not in_prompt.all() or any(r not in batch.req_ids[:n] for r in live),
+            )
         if pool.memory_slots == 0:
             return
         paused = getattr(self.model, "has_paused_prefill", None)
