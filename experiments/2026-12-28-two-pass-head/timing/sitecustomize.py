@@ -131,7 +131,31 @@ def _wrap_runner(module):
     _around(module.SparkModelRunnerMixin, "_run_spark_sample_tokens", steps.begin, steps.end)
 
 
-TARGETS = {TARGET: _wrap, "spark_ds41.spec_decode.dspark": _wrap_drafter, "spark_ds41.runner.mixin": _wrap_runner}
+def _wrap_budget(module):
+    """The fitted price of a row after every step, as the draft budget reads it: ``prices.jsonl`` gets [requests, rows of the
+    step just timed, its ms, price]."""
+    original, kept, last = module.OnlineStepCostModel.observe, [], [None]
+
+    def write():
+        if kept:
+            with open(os.path.join(DIRECTORY, "prices.jsonl"), "a") as f:
+                f.write("\n".join(json.dumps(k) for k in kept) + "\n")
+            kept.clear()
+
+    def observe(self, *, now_s, num_reqs, rows, pure_decode):
+        timed_rows, timed_reqs = self._last_rows, self._last_reqs
+        original(self, now_s=now_s, num_reqs=num_reqs, rows=rows, pure_decode=pure_decode)
+        ms = 0.0 if last[0] is None else round((now_s - last[0]) * 1e3, 2)
+        last[0] = now_s
+        kept.append([timed_reqs, timed_rows, ms, round(self.row_cost(max(1, num_reqs)), 4)])
+        if len(kept) >= 256:
+            write()
+
+    atexit.register(write)
+    module.OnlineStepCostModel.observe = observe
+
+
+TARGETS = {TARGET: _wrap, "spark_ds41.spec_decode.adaptive_verification": _wrap_budget, "spark_ds41.spec_decode.dspark": _wrap_drafter, "spark_ds41.runner.mixin": _wrap_runner}
 
 
 class _Finder(importlib.abc.MetaPathFinder):

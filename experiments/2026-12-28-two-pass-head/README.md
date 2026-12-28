@@ -1,11 +1,12 @@
 # One Spark: read the output head's screening copy in two halves of 4 bits
 
-Status: open, nothing promoted.
+Status: measured on one Spark, kept for the stacked build, nothing promoted.
 
 - **Base commit:** `3110838d417` (candidate-91, r10), shape `tp1`, 4 KiB kernel, profile
   `experiments/2026-12-27-candidate-91/tp1-4k.json`.
 - **One variable:** how the certified first pass over the output head reads its 8 bits a weight: at once (today) or the upper
   4 bits of every row first and the lower 4 bits only of the rows that can still win.
+  A second change came out of the runs and is timed with it: greedy steps ask for the best token instead of the best four.
 
 ## Question
 
@@ -16,10 +17,11 @@ Can it take about 1 ms less without changing a token?
 `experiments/2026-12-22-head-screen-4bit` measured the split for four Sparks and dropped it: a rank compares with its own best
 row there, and 89 to 114% of the bytes were left. With the best score of the whole head known the same data gave 55% at 1 to 4
 rows and 69% at 5 to 16. One Spark always knows that score. `experiments/2026-12-24-six-bit-head-screen` was dropped because
-greedy steps asked for the best four rows (the sink check) on every rank. The one-Spark profile has `"sink": null`, but **its greedy steps ask for the
-best four all the same**: relaxed acceptance is on by default and looks at them. The first boots showed it (2,724 of 2,727 greedy calls with up to
-8 rows). An earlier version of this page said that they ask for the best row only. That was wrong, and the "best four" lines of the tables below are the
-ones that count for ordinary requests.
+greedy steps asked for the best four rows (the sink check) on every rank. In r10
+**greedy steps on one Spark ask for the best four too**: `"sink": null` in the profile means the model's own default, which is on, and the sink check
+kept three spare tokens a step. Nothing reads them since a sunk row is done again with its own token, so the last change here asks for one
+("One candidate a row" below). Two earlier versions of this page were wrong about it: first that greedy steps ask for the best row only, then that
+relaxed acceptance is what asks for four.
 
 ## Rule
 
@@ -172,7 +174,80 @@ there and deleted at the end.
    needs is 331 MB, about 19 expert slots.
 11. **Sweep of settings**: stopped with an error, one setting needs more shared memory than a block may have. Not repeated yet.
 
-@@RUNS@@
+The next runs are on dgx4 (64 KiB pages, image `spark-ds41f:exp-candidate-91-r10`), 19:44 to 21:33 UTC. Its numbers are not compared with those above.
+
+12. **Unit tests** (`node.sh tests`, `more`, `checked`): 30 of 30 on `d7bb5d70`, 36 of 36 on `8b60f311` and on `74300e35`. The first builds of the
+   one-pass kernel failed (two names for the same 16-bit type; the scale is passed by address now). The drafter's test failed once: one of its rows holds a
+   weight of 10,000, 23 times the row's mean size, and 4 bits of a shared scale lose that row's other weights. In the real head no row goes above
+   3.2 times. The kernel matches its table, so the test keeps that row for the drafter's own copy only.
+13. **One pass over both halves**, adding the halves before the products (`bench-one-pass.json`): 2.88 ms against 2.73 for the best four at 9 to 16
+   rows, 0.15 slower than today's kernel and 0.09 faster than its first version was against its own baseline. A sweep of tile, stage and thread settings
+   (`sweep-both.json`) finds nothing faster than the setting served, and every setting of the second pass is within 0.02 ms.
+14. **Two passes again, with the certificate near the best** (`node.sh more`, `held-*.json`, `gap-*.json`). No pair differs in a bit on any of the 2,048
+   steps; with the distance, no pair within it. Whole head in ms, cold L2, alternating. The last five columns are timed with directions fitted on the other two
+   kinds of text; for the greedy best four they have the distance of 0.75:
+
+   | Request | Rows a step | Steps | Today | Shipped directions | Held out, no distance | Held out, as served | slower than today | Left | Full rows today | Full rows now |
+   | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+   | greedy, best 1 | 2 to 2 | 5 | 2.69 | 1.54 | 1.57 | 1.57 | 0 of 5 | 1,123 | 3 | 4 |
+   | greedy, best 1 | 3 to 4 | 27 | 2.70 | 1.55 | 1.61 | 1.61 | 0 of 27 | 6,202 | 6 | 16 |
+   | greedy, best 1 | 5 to 8 | 1194 | 2.70 | 1.59 | 1.78 | 1.78 | 1 of 90 | 15,326 | 12 | 50 |
+   | greedy, best 1 | 9 to 16 | 93 | 2.72 | 1.56 | 1.68 | 1.68 | 1 of 59 | 8,457 | 15 | 33 |
+   | greedy, best 1 | 17 to 32 | 1 | 2.81 | 1.85 | 2.23 | 2.23 | 0 of 1 | 30,594 | 34 | 101 |
+   | greedy, best 4 | 2 to 2 | 5 | 2.71 | 1.52 | 1.81 | 1.54 | 0 of 5 | 1,613 | 13 | 9 |
+   | greedy, best 4 | 3 to 4 | 27 | 2.72 | 1.57 | 2.16 | 1.66 | 0 of 27 | 7,986 | 26 | 27 |
+   | **greedy, best 4** | **5 to 8** | 1194 | **2.73** | **1.64** | 2.32 | **1.88** | 4 of 90 | 19,765 | 45 | 83 |
+   | greedy, best 4 | 9 to 16 | 93 | 2.76 | 1.59 | 3.05 | 1.75 | 2 of 59 | 10,973 | 72 | 62 |
+   | greedy, best 4 | 17 to 32 | 1 | 2.84 | 1.97 | 3.80 | 2.43 | 0 of 1 | 37,479 | 132 | 193 |
+   | sampled, best 1 | 5 to 8 | 583 | 2.72 | 1.60 | 1.76 | 1.76 | 1 of 90 | 12,895 | 12 | 42 |
+   | sampled, best 1 | 9 to 16 | 121 | 2.74 | 1.68 | 1.83 | 1.83 | 1 of 90 | 12,908 | 16 | 41 |
+   | sampled, best 4 | 3 to 4 | 14 | 2.74 | 1.94 | 2.20 | 2.20 | 2 of 14 | 37,465 | 30 | 110 |
+   | sampled, best 4 | 5 to 8 | 583 | 2.75 | 1.83 | 2.31 | 2.31 | 15 of 90 | 42,856 | 47 | 174 |
+   | sampled, best 4 | 9 to 16 | 121 | 2.76 | 2.38 | 2.98 | 2.84, one pass | 30 of 30 | 174 | 75 | 174 |
+
+   Captured steps joined to wider ones (`join*.json`, `held-*-join*.json`), today against two passes: 24 rows, greedy best four near the best,
+   held out 2.86 to 2.13 (code), 2.44 (prose), 2.65 (other languages); 48 rows 3.18 to 2.98, 3.99 and 3.55; 48 rows, best token 3.14 to 2.84, 3.18 and 3.36. 100 rows
+   with the shipped directions: 3.94 to 5.02 in two passes, 3.92 to 4.20 in one. Hence the limit of 32 rows.
+15. **The drafter on the same table** (`bench-drafter.json`): 1.46 ms against 1.79, best token among its 16 candidates for every row in both, mean error of a
+   score 0.251 against 0.278.
+16. **Engine boots** (`node.sh boots`, `arms`, `checked`; `boot.sh` holds the exact commands), 5,640 slots, no saved conversations, prompts that are none of
+   the captured ones. In the order they ran:
+
+   | Boot | Package | One request, tok/s | prose | code | Four requests, tok/s | First token, one / four | Steps, one request | Drafts a step | ms a step | GB read a step | Same answers |
+   | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+   | base-1 | r10 | 19.53 | 17.80 | 21.63 | 27.61 | 1.639 / 3.13 s | 1287 | 2.40 | 162.3 | 1.311 | 32 of 32 |
+   | base-2 | r10 | 19.56 | 17.85 | 21.63 | 27.91 | 1.636 / 3.19 s | 1260 | 2.37 | 165.6 | 1.320 | 32 of 32 |
+   | change-2 | two halves | 19.32 | 17.62 | 21.39 | 27.18 | 1.641 / 3.15 s | 1261 | 2.38 | 167.5 | 1.327 | 32 of 32 |
+   | base-3 | r10 | 19.29 | 17.56 | 21.41 | 27.21 | 1.642 / 3.14 s | 1288 | 2.40 | 164.2 | 1.316 | 32 of 32 |
+   | head-1 | two halves | 19.28 | 17.63 | 21.28 | 27.51 | 1.639 / 3.18 s | 1269 | 2.36 | 166.7 | 1.319 | 32 of 32 |
+   | gap-1 | two halves, distance | 19.34 | 17.64 | 21.40 | 27.60 | 1.645 / 3.18 s | 1277 | 2.41 | 165.2 | 1.323 | 32 of 32 |
+   | base-4 | r10 | 19.14 | 17.52 | 21.10 | 27.28 | 1.640 / 3.16 s | 1276 | 2.36 | 167.0 | 1.317 | 32 of 32 |
+   | one-1 | two halves, one candidate | 19.43 | 17.77 | 21.44 | 27.44 | 1.640 / 3.17 s | 1270 | 2.37 | 165.3 | 1.319 | 32 of 32 |
+   | base-5 | r10 | 19.22 | 17.49 | 21.32 | 27.47 | 1.642 / 3.16 s | 1269 | 2.37 | 167.3 | 1.321 | 32 of 32 |
+
+   - `change-1` failed at its start and gave no numbers. `change-3` was planned and not run; the time went to `gap-1`.
+   - `change-2` was disturbed: files were being deleted on the node from 20:29:43 to 20:36:29, during its requests. Listed, not used.
+   - `gap-1` was meant to test the distance, which did not act: the sink check, on by default, asked for the best four however far down.
+     That is how the last change ("One candidate a row") was found.
+   - `base-3` has no marks at the borders of its steps.
+   - Unchanged boots span 19.14 to 19.56 tok/s with one request and 27.21 to 27.91 with four. All 32 answers at temperature 0 are those of `base-1` in every boot.
+
+   The change is smaller than the spread between boots of one build, so it is read from the GPU's own marks, in greedy steps of equal width. The parts of the 5 to 8 row steps:
+
+   | Boot | Head, 5 to 8 rows, ms | Head, 9 to 16 rows, ms | Drafter, ms | Forward pass, ms | Whole step, ms |
+   | --- | ---: | ---: | ---: | ---: | ---: |
+   | base-4 | 2.95 | 2.91 | 6.59 | 131.94 | 141.73 |
+   | base-5 | 2.96 | 2.91 | 6.61 | 132.87 | 142.70 |
+   | head-1, best four | 2.45 | 2.97 | 6.66 | 130.92 | 140.28 |
+   | gap-1, best four | 2.49 | 3.01 | 6.43 | 133.81 | 143.00 |
+   | **one-1, one candidate** | **1.90** | **1.81** | **6.39** | 131.67 | 140.26 |
+
+   Of steps wider than 16 rows a boot has 3 to 5, too few to time (`one-1`: 3.3 and 3.9 ms, `base-4`: 3.0 and 3.5).
+17. **One candidate a row** (`node.sh one`, `52820df0c5d`): unit tests 210 passed, 3 skipped, 36 subtests passed. On all 2,048 recorded steps the best
+    token asked for alone is the first of the four, with the same bits (`one-of-four.json`). In `one-1` and `base-5` 64 more replies whose rows collapse onto the BOS,
+    16 each greedy, with logprobs, drawn and with relaxed acceptance: the same bytes in 64 of 64, 46 of them with a flagged row (11, 11, 12, 12). In one reply of
+    each kind the collapse is caught at a sampled token instead of at a draft; the text is the same.
+
 ## The directions are fitted offline, and change speed only
 
 The package ships a file, `head_directions.bin`: 256 directions in the space of the head's inputs, along which the bound is split. It is **fitted
@@ -187,13 +262,27 @@ allowed for; every vocabulary row that could still win is read in full, whatever
 costs on text unlike the recorded one is the "held out" column: each kind of text timed with directions fitted on the other two.
 The prompts of the engine boots are none of the twelve.
 
-## Why the best four need only a certificate near the best
+## One candidate a row
+
+The sink check flags a row that collapsed onto the BOS. Before `experiments/2026-12-27-bos-expert-block` it swapped the token for a runner-up, so every step kept
+the three next best tokens of each draw. Since then the token stays and its row is done again. Who reads the three:
+
+| Reader | Reads them? |
+| --- | --- |
+| Decision kernels (`sink_policy`, and the one that also looks for corrupt rows) | no: they store the tokens and put the sunk token itself back |
+| Steps that return logprobs or top logprobs | they read the *logprobs* of the three, from the full logits; such steps do not verify from the head and are unchanged |
+| Steps drawn with a temperature, verified from the head | no; the head was asked for four all the same |
+| Steps drawn from whole rows (top-p, grammars, minimum length) | no; they rank from logits they have anyway and are left as they are |
+| Relaxed acceptance (the `-lite` model name) | needs its own four, and still gets them |
+| First-token hold, redo, scheduler, counters | read the events, not the tokens; not touched |
+| Two, three and four Sparks | the same code; they ask for four a rank today and one with the change |
+
+Commit `316556961ab` on `exp/2026-12-28-one-candidate-per-row`, on top of `exp/2026-12-28-one-spark-gains` (`22cf6915478`), without the two-pass head; cherry-picked here,
+where it was tested. With today's 8-bit table it saves 0.03 ms a step on one Spark; with the two halves it is what makes them pay.
 
 Relaxed acceptance takes a draft that is not the best token only if its score is at most `relax_max_gap` (0.75) below the best, or 0.35 while the model
-thinks, and its rank counts only tokens that score higher. A row further than 0.75 below the best changes no decision. So the threshold of a greedy
-step is the higher of two: the fourth best certified score, and the best one less 0.75 (and 0.001 for rounding). All rows within that distance are
-still read in full, and the pairs there have the same bits as today's. The code does this only where nothing else reads the four pairs: sampled steps with
-rejection and the sink check still get the full best four (`a2f46a34cb8`).
+thinks, and its rank counts only tokens that score higher. So its greedy steps certify the best four only down to 0.75 below the best (`a2f46a34cb8`), which costs
+about as much as the best one.
 
 ## Which kernel reads which step
 
@@ -201,9 +290,9 @@ Chosen in the code by what the step holds (`vocab_halves.in_one_pass`), from the
 
 | Step | Way |
 | --- | --- |
-| up to 32 rows, each row's best token | two passes |
-| up to 32 rows, best four within a distance of the best (ordinary greedy requests) | two passes |
-| up to 8 rows, best four however far down (sampled steps with rejection) | two passes |
+| up to 32 rows, each row's best token (ordinary requests, greedy or drawn) | two passes |
+| up to 32 rows, best four within a distance of the best (relaxed acceptance) | two passes |
+| up to 8 rows, best four however far down (relaxed acceptance beside drawn requests) | two passes |
 | 9 to 32 rows, best four however far down | both halves at once |
 | more than 32 rows | both halves at once |
 
@@ -212,4 +301,35 @@ Two passes lose at more rows because a vocabulary row is read again when any row
 today's kernel at these widths, for it decodes two buffers instead of one. The 8-bit copy is not kept beside the halves for them: that would take 662 MB, about 38
 expert slots. Steps of more than 16 rows were 5 of about 3,000 in a boot.
 
-@@TAIL@@
+## What a step gains
+
+At 5 to 8 rows the head takes 1.90 ms instead of 2.96, at 9 to 16 rows 1.81 instead of 2.91, and the drafter about 0.2 ms less because it reads the same
+table: together 1.3 of about 142 ms a step, 0.9%. The two changes need each other: with four candidates the halves save 0.5 ms at 5 to 8 rows and
+nothing above, and one candidate on today's table saves 0.03. In tok/s it does not show: `one-1` lies inside the range of the unchanged boots, whose
+forward pass alone differs by more from boot to boot.
+
+## Two states of the draft budget
+
+Boots of one build fell into two groups: in the tenth answer three boots verified 219 drafts and six 195 or 196. That is not the head: both groups hold
+unchanged boots, and among those alone 17 of 20 single requests differ in their drafts. The draft budget
+fitted a row's price to step times and counted any interval up to 1.5 s as a step, the pause between two requests as well. The interval before that answer was
+1,497 to 1,502 ms in the first group and 1,504 to 1,513 in the second, where it was looked up. Cause, repair and a fixed price are on `exp/2026-12-28-fix-draft-price`, their record on
+`exp/2026-12-28-draft-price-boots`.
+
+## Two, three and four Sparks
+
+Not booted there. By the timings of `experiments/2026-12-24-six-bit-head-screen` (four Sparks, slowest rank, 5 to 8 rows) the best four take 0.784 ms
+and the best one 0.776: they ask for four a rank today, and asking for one saves about 0.01 ms. But the 6-bit table of that experiment took 0.683 ms
+for the best one, 0.09 less than today, and 0.839 for the best four, and was dropped for the four. Nobody reads the four any more, so it is worth taking up again.
+
+## Conclusion
+
+Keep both: the head in two halves of 4 bits, and one candidate a row. No token and no score differs on any recorded step or in any boot, and a step is
+about 1.3 ms shorter. Both are in `exp/2026-12-28-one-spark-safe-stack`; nothing is promoted.
+
+Open:
+
+- a second boot of the final state: `one-1` is a single one;
+- steps wider than 16 rows in an engine, and 6 bits on three and four Sparks with one candidate a row;
+- the middle pass (`exp/2026-12-28-head-middle-pass`), never compiled or run;
+- steps drawn from whole rows (top-p, grammars, minimum length) still rank four candidates.
