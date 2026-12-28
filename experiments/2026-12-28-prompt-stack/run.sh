@@ -20,7 +20,8 @@ for arm; do
     grep -q "^done" "$out/$arm/client.txt" 2>/dev/null && continue
     [[ -e ~/copies-stop ]] && { echo "stopped before $arm"; exit 0; }
     echo "$(date -u +%T) $arm ${version[$kind]:0:11}"
-    PROFILE=${profile[$kind]:-engine.json} $here/arm.sh "$arm" "${version[$kind]}" "$groups" "$out" > "$out/$arm.log" 2>&1
+    PROFILE=${profile[$kind]:-engine.json}; [[ $(getconf PAGESIZE) == 65536 ]] && PROFILE=${PROFILE%.json}-64k.json
+    PROFILE=$PROFILE $here/arm.sh "$arm" "${version[$kind]}" "$groups" "$out" > "$out/$arm.log" 2>&1
     tail -1 "$out/$arm.log"
 done
 echo "$(date -u +%T) all arms done"
