@@ -3835,10 +3835,11 @@ class GlobalExpertSlotPool:
                 landed += 1
         return landed
 
-    def poll_completed_bg(self) -> int:
+    def poll_completed_bg(self, *, send: bool = True) -> int:
+        """Land the background reads that have arrived; with ``send``, start queued ones."""
         if self._reader is None:
             return 0
-        self._mod.drain_ready_cqes(self._reader, self._consumer_stream())
+        self._mod.drain_ready_cqes(self._reader, self._consumer_stream(), send)
         return self._land_ready_bg_slots()
 
     def pump_dspark_window(
@@ -6530,7 +6531,9 @@ class PooledLayerSlotView:
             p.wait_role(p._mod.ROLE_ALL)
             io_wait_ns += time.perf_counter_ns() - tw0
             p._w2_pending = False
-        p.poll_completed_bg()
+        # What has arrived counts as resident. Nothing is sent before the layer has asked for
+        # its own experts: a queued guess may be one of them, or outdated by these routes.
+        p.poll_completed_bg(send=False)
         if rows > 1:
             p._record_step_heat_snapshot(
                 self.view_id, stage_host.numpy()[:n_elem].reshape(rows, topk)
@@ -6678,6 +6681,8 @@ class PooledLayerSlotView:
                     allow_behind_demand=False,
                     max_bg_inflight=_la_inf,
                 )
+            if la_sub == 0:
+                p.poll_completed_bg()  # starts the background reads that are still queued
             if p.priority_io and la_sub == 0:
                 p.drain_deferred_nowait_if_idle(
                     max_inflight=2,

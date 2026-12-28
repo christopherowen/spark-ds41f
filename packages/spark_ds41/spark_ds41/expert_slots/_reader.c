@@ -47,7 +47,7 @@
 #include <unistd.h>
 
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 9
+#define ABI_VERSION 10
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
@@ -2758,11 +2758,14 @@ static PyObject *py_cancel_stale_bg(PyObject *self, PyObject *args) {
     );
 }
 
+/* drain_ready_cqes(reader, stream, send=True): collect the reads that have arrived; with
+ * send, also start queued background reads. */
 static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
     unsigned long long stream_ptr = 0;
-    if (!PyArg_ParseTuple(args, "OK", &capsule, &stream_ptr)) {
+    int send = 1;
+    if (!PyArg_ParseTuple(args, "OK|p", &capsule, &stream_ptr, &send)) {
         return NULL;
     }
     expert_slot_reader_t *r = get_reader(capsule);
@@ -2786,7 +2789,7 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
             err = -1;
         }
     }
-    if (err == 0 && r->bg_queue_active > 0 && r->pending_w13 == 0 && r->pending_w2 == 0 &&
+    if (err == 0 && send && r->bg_queue_active > 0 && r->pending_w13 == 0 && r->pending_w2 == 0 &&
         demand_w13_queued(r) == 0u && demand_w2_queued(r) == 0u) {
         if (pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
             err = -1;
@@ -3939,7 +3942,7 @@ static PyMethodDef methods[] = {
     {"submit_pool_reads", py_submit_pool_reads, METH_VARARGS, "Submit role-major or background reads into global pool slots."},
     {"enqueue_pool_bg_reads", py_enqueue_pool_bg_reads, METH_VARARGS, "Enqueue priority-ordered background reads striped in 2 MiB pieces."},
     {"cancel_stale_bg", py_cancel_stale_bg, METH_VARARGS, "Cancel unstarted and abort in-flight stale background predictions."},
-    {"drain_ready_cqes", py_drain_ready_cqes, METH_VARARGS, "Non-blockingly reap any completed CQEs on the ring."},
+    {"drain_ready_cqes", py_drain_ready_cqes, METH_VARARGS, "Collect the reads that have arrived; unless told not to, start queued background reads."},
     {"pump_dspark_window", py_pump_dspark_window, METH_VARARGS, "Reap completed CQEs and pump background queue with a temporary draft-window low-tier cap."},
     {"wait_slot_ready", py_wait_slot_ready, METH_VARARGS, "Wait until an in-flight background slot finishes reading."},
     {"wait_role", py_wait_role, METH_VARARGS, "Wait for w13 (0), w2 (1), or all (2) pending reads."},

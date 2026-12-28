@@ -253,7 +253,7 @@ def test_short_single_pass_prefill_init_score_and_pump_dspark_window():
     calls: list[tuple[str, tuple]] = []
 
     class _FakeMod:
-        def drain_ready_cqes(self, reader, stream):
+        def drain_ready_cqes(self, reader, stream, send=True):
             calls.append(("drain_ready_cqes", (reader, stream)))
             return 0
 
