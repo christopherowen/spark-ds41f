@@ -91,14 +91,14 @@ def _run_breakable_slot_cache(
     capturing_break = (
         direct_roce is not None and BreakableCUDAGraphCapture.is_active()
     )
+    num_rows = int(x_mxfp8.rows.shape[0])
+    hidden = int(output.shape[-1])
     direct_comm = None
     try:
         if capturing_break:
             from spark_ds41.tilelang import roce_direct
 
-            direct_comm, _ = roce_direct.prepare_direct_roce(
-                int(x_mxfp8.rows), int(output.shape[-1])
-            )
+            direct_comm, _ = roce_direct.prepare_direct_roce(num_rows, hidden)
         with provide_mxfp8(x_mxfp8):
             slot_cache.run(
                 plan,
@@ -121,8 +121,8 @@ def _run_breakable_slot_cache(
             # counters[0] 1-to-1 and no half-open exchange leaks past target capture.
             roce_direct.DirectRocePending.staged(
                 handle=direct_roce,
-                rows=int(x_mxfp8.rows),
-                hidden=int(output.shape[-1]),
+                rows=num_rows,
+                hidden=hidden,
                 device=output.device,
                 comm=direct_comm,
             ).materialize()
