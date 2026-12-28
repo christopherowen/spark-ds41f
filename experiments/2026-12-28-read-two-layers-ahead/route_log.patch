@@ -1,0 +1,167 @@
+diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/expert_slots/cache.py b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
+--- a/packages/spark_ds41/spark_ds41/expert_slots/cache.py	2026-12-28 14:38:37
++++ b/packages/spark_ds41/spark_ds41/expert_slots/cache.py	2026-12-28 14:38:37
+@@ -54,7 +54,7 @@
+ import torch
+ import torch.nn.functional as F
+ 
+-from spark_ds41 import prompt_memory
++from spark_ds41 import prompt_memory, route_log
+ 
+ from . import _native
+ 
+@@ -5757,6 +5757,7 @@
+             )
+ 
+         if is_prefill:
++            route_log.prompt(self, lookahead_hidden, topk_np)
+             return self._run_prefill(
+                 plan,
+                 x,
+@@ -6482,6 +6483,7 @@
+         is_i64 = topk_ids.dtype == torch.int64
+ 
+         t_sync0 = time.perf_counter_ns()
++        route_log.before_sync(lookahead_hidden)
+         if is_i64:
+             stage_host = p._topk_stage_i64_host
+             stage_gpu = p._topk_stage_i64_gpu
+@@ -6583,6 +6585,10 @@
+                 hit_bytes,
+             ) = split_res
+             live_row_mask = (1 << min(128, max(0, int(max_live_row)))) - 1
++        route_log.layer(
++            p, self, stage_host.numpy()[:n_elem].reshape(rows, topk), np.frombuffer(miss_bytes, dtype=np.int32),
++            next_lookahead[0] if next_lookahead is not None else None, t_host0 / 1e9,
++        )
+         if p.pair_gain is not None:
+             p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem])
+         if p.counts_prompt:
+diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/route_log.py b/packages/spark_ds41/spark_ds41/route_log.py
+--- a/packages/spark_ds41/spark_ds41/route_log.py	1970-01-01 01:00:00
++++ b/packages/spark_ds41/spark_ds41/route_log.py	2026-12-28 14:39:15
+@@ -0,0 +1,124 @@
++"""Measurement only: what each main layer of a decode step saw, asked for and waited for.
++
++/cache/route-log/mode names the recording. Records are pickles, one after the other, in /cache/route-log/<mode>.pkl:
++    ("prompt", time, view, rows, sampled row numbers, their router inputs, their routes)
++    ("step", time, step) with one dict per layer (see ``layer``) and, in order, every call that asks for reads or waits:
++        (kind, start, end, files, experts, flag)
++Router inputs are the bits of BF16 as int16, one row of 5,120 numbers for each live row (``live`` has their numbers).
++"""
++import os
++import pickle
++import time
++
++import numpy as np
++import torch
++
++DIR = "/cache/route-log"
++ROWS = 24  # rows of a decode step that are kept
++SAMPLE = 2048  # rows of a prompt chunk that are kept
++try:
++    MODE = open(f"{DIR}/mode").read().strip()
++except OSError:
++    MODE = ""
++_file = _step = _stage = None
++_entry = 0.0
++spent = 0.0
++
++
++class Logged:
++    """The reader module, with the time of every call that asks for reads or waits for them."""
++
++    def __init__(self, mod):
++        self._inner, self.calls = mod, []
++
++    def __getattr__(self, name):
++        return getattr(self._inner, name)
++
++    def _timed(self, kind, call, files, experts, flag):
++        t0 = time.perf_counter()
++        out = call()
++        self.calls.append((kind, t0, time.perf_counter(), files, experts, flag))
++        return out
++
++    def submit_pool_reads(self, reader, files, experts, slots, ahead, *rest):
++        waits = len(rest[0]) // 4 if rest else 0
++        return self._timed("ask", lambda: self._inner.submit_pool_reads(reader, files, experts, slots, ahead, *rest), files, experts, waits)
++
++    def enqueue_pool_bg_reads(self, reader, files, experts, slots, *rest):
++        return self._timed("ahead", lambda: self._inner.enqueue_pool_bg_reads(reader, files, experts, slots, *rest), files, experts, rest[-1])
++
++    def wait_role(self, reader, role, stream):
++        return self._timed("wait", lambda: self._inner.wait_role(reader, role, stream), b"", b"", role)
++
++
++def _write(record) -> None:
++    global _file
++    if _file is None:
++        _file = open(f"{DIR}/{MODE}.pkl", "ab", buffering=1 << 20)
++    pickle.dump(record, _file, protocol=5)
++
++
++def before_sync(state) -> None:
++    """A main decode layer, before the wait for its routes: copy its router input along."""
++    global _entry, _stage, spent
++    if not MODE:
++        return
++    t0 = _entry = time.perf_counter()
++    if state is not None:
++        x = state.reshape(-1, state.shape[-1])
++        n = min(ROWS, x.shape[0])
++        if _stage is None:
++            _stage = torch.zeros((ROWS, x.shape[-1]), dtype=torch.int16, pin_memory=True)
++        _stage[:n].copy_(x[:n].to(torch.bfloat16).view(torch.int16), non_blocking=True)
++    spent += time.perf_counter() - t0
++
++
++def layer(pool, view, routes, missing, guesser, t_routes) -> None:
++    """The same layer once its routes are split, before it takes slots."""
++    global _step, spent
++    if not MODE:
++        return
++    t0 = time.perf_counter()
++    main = [v.view_id for v in pool.views if not v.nowait_decode] if _step is None else _step["main"]
++    if view.view_id == main[0]:
++        if _step is not None:
++            _write(("step", _step["t"], _step))
++        if not isinstance(pool._mod, Logged):
++            pool._mod = Logged(pool._mod)
++        pool._mod.calls = []
++        stats = pool._mod.stats(pool._reader)
++        _step = dict(
++            main=main, files=[v.file_idx for v in pool.views], t=_entry, rows=len(routes), layers=[], spent=spent,
++            held=sum(int((v.expert_to_slot_np >= 0).sum()) for v in pool.views if not v.nowait_decode),
++            bytes=int(stats["total_bytes_read"]),
++        )
++    if _step is None:
++        return
++    at = main.index(view.view_id)
++    n = min(ROWS, len(routes))
++    live = np.flatnonzero(routes[:n, 0] >= 0)
++    later = main[at + 1 : at + 4]
++    _step["layers"].append(dict(
++        entry=_entry, routes_at=t_routes, routes=np.array(routes, dtype=np.int16), missing=np.array(missing, dtype=np.int16),
++        live=live.astype(np.int16), state=_stage.numpy()[live] if _stage is not None else None,
++        named=None if guesser is None or guesser._pinned_topk_np is None else guesser._pinned_topk_np[:n].astype(np.int16),
++        # which experts of the next three layers are in memory now, and which reads are still under way
++        held=[np.packbits(pool.views[v].expert_to_slot_np >= 0) for v in later],
++        under_way=[k for k in pool.bg_inflight_map if k[0] in (view.view_id, *later)],
++    ))
++    if view.view_id == main[-1]:
++        _step["calls"] = pool._mod.calls  # goes on filling until the next step's first layer writes it
++    spent += time.perf_counter() - t0
++
++
++def prompt(view, state, routes) -> None:
++    """A layer of a prompt chunk: router inputs and routes of up to SAMPLE rows, evenly spaced."""
++    if not MODE or view.nowait_decode or state is None:
++        return
++    x = state.reshape(-1, state.shape[-1])
++    if x.shape[0] != routes.shape[0]:
++        return
++    rows = np.unique(np.linspace(0, len(routes) - 1, min(SAMPLE, len(routes))).astype(np.int64))
++    kept = x.index_select(0, torch.as_tensor(rows, device=x.device)).to(torch.bfloat16).view(torch.int16).cpu().numpy()
++    _write(("prompt", time.perf_counter(), view.view_id, len(routes), rows, kept, routes[rows].astype(np.int16)))
++    _file.flush()

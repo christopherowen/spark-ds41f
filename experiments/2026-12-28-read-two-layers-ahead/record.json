@@ -1,0 +1,36 @@
+{
+  "notes": "Candidate 91 r10 on one Spark with 4 KiB pages: spark_ds41 of r10 with route_log.patch, which arm.sh unpacks. The image is r7's, which differs from r10's only in spark_ds41. For recordings.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1-4k.json"
+  },
+  "set": {
+    "container": {
+      "image": "spark-ds41f:exp-candidate-91-r7",
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/read-ahead-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/read-ahead/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ],
+        [
+          "{checkout}/cache/route-log",
+          "/cache/route-log",
+          "rw"
+        ]
+      ],
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "11b62fa30e655ee2eaef24d87cd46249204f3d78c315e13872b30abe2eb37457"
+      }
+    }
+  }
+}
