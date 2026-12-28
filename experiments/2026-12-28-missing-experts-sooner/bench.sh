@@ -10,7 +10,8 @@ here=experiments/2026-12-28-missing-experts-sooner experts=${EXPERTS:?}
 until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 100 * 1048576 )); do sleep 2; done
 for arm in "$@"; do
     dir=$PWD/cache/sooner-arms/${arm%%=*}; rm -rf "$dir"; mkdir -p "$dir"
-    if [[ ${arm#*=} == here ]]; then cp -r packages/spark_ds41/spark_ds41/. "$dir"
+    if [[ ${arm#*=} == /* ]]; then cp -r "${arm#*=}/." "$dir"  # a changed copy, for tries that are not kept
+    elif [[ ${arm#*=} == here ]]; then cp -r packages/spark_ds41/spark_ds41/. "$dir"
     else git archive "${arm#*=}:packages/spark_ds41/spark_ds41" | tar -x -C "$dir" || exit 1; fi
 done
 for ((turn = 1; turn <= turns; turn++)); do
