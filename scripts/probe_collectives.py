@@ -183,13 +183,21 @@ def main() -> None:
     # a dead path is invisible in the summed counters but stalls an all-reduce.
     carried_hcas = set()
     custom_cases = 0
+    rt = adapter._runtime
+    max_coll = (
+        int(adapter._max_collective_bytes())
+        if hasattr(adapter, "_max_collective_bytes")
+        else 64 * 1024 * 1024
+    )
+    ar_graph_max = int(getattr(rt, "dispatch_max_bytes", rt.max_size))
+    ag_graph_max = int(rt.max_gather_bytes)
+    rs_graph_max = min(int(getattr(rt, "_slot_bytes", rt.max_gather_bytes)), max_coll)
     for dtype in (torch.bfloat16, torch.float32):
-        limits = ()
-        if adapter:
-            limits = (adapter._runtime.max_size, adapter._runtime.max_gather_bytes,
-                      getattr(adapter._runtime, "dispatch_max_bytes", adapter._runtime.max_size))
+        limits = (rt.max_size, rt.max_gather_bytes, ar_graph_max)
         for shape in correctness_shapes(dtype.itemsize, limits):
             length = shape[0] * shape[1]
+            local_bytes = length * dtype.itemsize
+            scattered_bytes = local_bytes * args.world_size
             pattern = (torch.arange(length, device=device) % 7).to(dtype).reshape(shape)
             local = pattern + args.rank + 1
             scattered = torch.cat([local + 8 * peer for peer in range(args.world_size)])
@@ -201,27 +209,41 @@ def main() -> None:
             def verify(outputs, increment=0):
                 ar, ag, rs = outputs
                 synchronize()
-                torch.testing.assert_close(ar, pattern * args.world_size + total + increment * args.world_size,
-                                           rtol=0, atol=0)
-                torch.testing.assert_close(ag, torch.cat([pattern + peer + 1 + increment
-                                                         for peer in range(args.world_size)]), rtol=0, atol=0)
-                expected = pattern * args.world_size + total + (8 * args.rank + increment) * args.world_size
-                torch.testing.assert_close(rs, expected, rtol=0, atol=0)
+                if ar is not None:
+                    torch.testing.assert_close(ar, pattern * args.world_size + total + increment * args.world_size,
+                                               rtol=0, atol=0)
+                if ag is not None:
+                    torch.testing.assert_close(ag, torch.cat([pattern + peer + 1 + increment
+                                                             for peer in range(args.world_size)]), rtol=0, atol=0)
+                if rs is not None:
+                    expected = pattern * args.world_size + total + (8 * args.rank + increment) * args.world_size
+                    torch.testing.assert_close(rs, expected, rtol=0, atol=0)
 
             # Warm every size before capture so connection setup is outside it.
             verify(collect())
-            graph = torch.cuda.CUDAGraph()
-            with graph_capture(device=device) as context:
-                with torch.cuda.graph(graph, stream=context.stream):
-                    outputs = collect()
-            for step in range(1, 5):
-                local.add_(1)
-                scattered.add_(1)
-                graph.replay()
-                verify(outputs, step)
+            graph_ar = local_bytes <= ar_graph_max
+            graph_ag = local_bytes <= ag_graph_max and scattered_bytes <= max_coll
+            graph_rs = scattered_bytes <= rs_graph_max
+            graph_replays = 0
+            if graph_ar or graph_ag or graph_rs:
+                graph = torch.cuda.CUDAGraph()
+                with graph_capture(device=device) as context:
+                    with torch.cuda.graph(graph, stream=context.stream):
+                        outputs = (
+                            group.all_reduce(local) if graph_ar else None,
+                            group.all_gather(local, dim=0) if graph_ag else None,
+                            group.reduce_scatter(scattered, dim=0) if graph_rs else None,
+                        )
+                for step in range(1, 5):
+                    local.add_(1)
+                    scattered.add_(1)
+                    graph.replay()
+                    verify(outputs, step)
+                graph_replays = 4
+                del graph, outputs
             checks.append({"dtype": str(dtype), "elements_per_rank": length,
-                           "eager": True, "graph_replays": 4})
-            del graph, outputs, local, scattered, pattern
+                           "eager": True, "graph_replays": graph_replays})
+            del local, scattered, pattern
 
     numerical_checks = []
     if args.numerics:
@@ -264,23 +286,32 @@ def main() -> None:
         # analysis takes the slowest rank per sample, then the median.
         for dtype in (torch.bfloat16, torch.float32):
             for length in args.lengths:
+                local_bytes = length * dtype.itemsize
+                scattered_bytes = local_bytes * args.world_size
                 local = torch.full(packed_shape(length, dtype.itemsize), args.rank + 1,
                                    device=device, dtype=dtype)
                 scattered = torch.cat([local + 8 * p for p in range(args.world_size)])
                 operations = {
-                    'all_reduce': lambda: group.all_reduce(local),
-                    'all_gather': lambda: group.all_gather(local, dim=0),
-                    'reduce_scatter': lambda: group.reduce_scatter(scattered, dim=0),
+                    'all_reduce': (lambda: group.all_reduce(local), local_bytes <= ar_graph_max),
+                    'all_gather': (lambda: group.all_gather(local, dim=0),
+                                   local_bytes <= ag_graph_max and scattered_bytes <= max_coll),
+                    'reduce_scatter': (lambda: group.reduce_scatter(scattered, dim=0),
+                                       scattered_bytes <= rs_graph_max),
                 }
-                for name, operation in operations.items():
+                for name, (operation, graphable) in operations.items():
                     operation()
                     synchronize()
-                    graph = torch.cuda.CUDAGraph()
-                    with graph_capture(device=device) as context:
-                        with torch.cuda.graph(graph, stream=context.stream):
-                            outputs = [operation() for _ in range(16)]
-                    for _ in range(4): graph.replay()
-                    synchronize()
+                    if graphable:
+                        graph = torch.cuda.CUDAGraph()
+                        with graph_capture(device=device) as context:
+                            with torch.cuda.graph(graph, stream=context.stream):
+                                outputs = [operation() for _ in range(16)]
+                        for _ in range(4): graph.replay()
+                        synchronize()
+                    else:
+                        graph = None
+                        outputs = [operation() for _ in range(4)]
+                        synchronize()
                     if args.counter_samples or args.port_samples:
                         dist.barrier(group=group.cpu_group)
                     counters_before = rdma_error_counters() if args.counter_samples else None
@@ -293,11 +324,16 @@ def main() -> None:
                         end = torch.cuda.Event(enable_timing=True)
                         wake_transport()
                         start.record()
-                        for _ in range(16): graph.replay()
+                        if graph is not None:
+                            for _ in range(16): graph.replay()
+                            calls_timed = 256
+                        else:
+                            outputs = [operation() for _ in range(16)]
+                            calls_timed = 16
                         end.record()
                         wake_transport()
                         end.synchronize()
-                        samples.append(start.elapsed_time(end) * 1000 / 256)
+                        samples.append(start.elapsed_time(end) * 1000 / calls_timed)
                     expected = (torch.full_like(local, total) if name == 'all_reduce'
                                 else torch.cat([torch.full_like(local, p + 1) for p in range(args.world_size)])
                                 if name == 'all_gather' else
@@ -306,7 +342,8 @@ def main() -> None:
                         torch.testing.assert_close(output, expected, rtol=0, atol=0)
                     row = {'dtype': str(dtype), 'elements_per_rank': length,
                            'operation': name, 'microseconds_per_call': samples,
-                           'calls_per_graph': 16, 'replays_per_sample': 16}
+                           'calls_per_graph': 16 if graph is not None else 0,
+                           'replays_per_sample': 16}
                     if args.counter_samples or args.port_samples:
                         dist.barrier(group=group.cpu_group)
                     if counters_before is not None:
