@@ -1056,7 +1056,7 @@ def test_multi_wave_run_stripped_scatter_no_overwrite_and_tall_512_agreement():
 @pytest.mark.parametrize(
     "intermediate, world_size, slots, heights",
     [
-        (2304, 1, 5472, {255: 16, 256: 32, 1023: 32, 1024: 64, 1535: 64, 2047: 64, 2048: 96}),
+        (2304, 1, 5472, {95: 16, 96: 32, 191: 32, 192: 64, 1279: 64, 1280: 96, 2048: 96}),
         (1152, 2, 10240, {511: 16, 512: 32, 1023: 32, 1024: 64, 1535: 64, 2047: 64, 2048: 96}),
         (768, 3, None, {85: 16, 86: 32, 511: 32, 512: 96, 1536: 96, 2048: 96}),
         (576, 4, None, {85: 16, 86: 32, 511: 32, 512: 96, 1536: 96, 2048: 96}),
@@ -1078,7 +1078,7 @@ def test_long_prompts_take_the_tall_tiles_on_every_shape(
     assert {"tall_gate_up", "tall_down"} <= plan.kernels().keys()
     sizes = [
         workspace_bytes(plan.workspace_specs(rows, torch.int64))
-        for rows in (255, 256, 511, 512, 768, 1023, 1024, 1535, 1536, 2047, 2048, 3000, 4096, 8192, 16384, 32768)
+        for rows in (48, 95, 96, 191, 192, 255, 256, 511, 512, 768, 1023, 1024, 1279, 1280, 1535, 1536, 2047, 2048, 3000, 4096, 8192, 16384, 32768)
     ]
     assert sizes == sorted(sizes)
 
@@ -1100,7 +1100,7 @@ def test_tall_tiles_give_the_same_bits_from_slots(monkeypatch):
     waves = [torch.where((ids < 24) == first, ids, -1) for first in (True, False)]
 
     def outputs(start: int, height: int):
-        monkeypatch.setattr(moe, "TALL_SLOT_PREFILL_ROWS", start)
+        monkeypatch.setattr(moe, "TALL_SLOT_WIDE_PREFILL_ROWS", start)
         plan = _bound_plan(
             num_experts, topk, hidden, intermediate, swiglu_limit=LIMIT,
             out_dtype=torch.bfloat16, idx_dtypes=(torch.int64,), num_slots=num_experts,
