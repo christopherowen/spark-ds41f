@@ -86,6 +86,11 @@ IDLE_KEEP_SHARE = 0.25  # and never in place of one that this share used
 # has. Starting a read takes the CPU 0.2 ms an expert, and the drive needs 0.6 ms for this
 # much: the wait for the rest, after the launch, starts them in time.
 READS_BEFORE_LAUNCH_BYTES = 8 * 1024 * 1024
+# A guess for the next layer is worth reading from this chance on that the layer needs it. A
+# wrong one costs drive time that nothing else would have used, if it is sent after the needed
+# reads; how many go out is limited by how many still wait for the drive.
+GUESS_LEAST_CHANCE = 0.2
+MAX_BG_INFLIGHT = 64  # guesses asked for and not landed: only a bound, the drive is the limit
 DEFAULT_PIN_ALIGN = 65536
 # Tile staging of the reader, in pieces of 1 MiB (PIECE_BYTES in _reader.c). The reader's
 # queue limits keep at most about 135 MiB of reads in flight; the rest covers copies.
@@ -1759,7 +1764,16 @@ def compute_uma_slot_budget(
 
 
 class RouterLookaheadPredictor:
-    """Cross-layer router lookahead using layer L+1's gate weights on layer L's state."""
+    """Cross-layer router lookahead using layer L+1's gate weights on layer L's state.
+
+    What that gets wrong is partly the same from step to step, so ``shift`` corrects the
+    guessed logits of each expert: when layer L+1 has routed the same rows itself, it moves
+    by ``SHIFT_RATE`` of the way to the mean difference (``learn_captured_gpu``). ``raw``
+    keeps the guessed logits until then. One layer guesses at a time, so all predictors of
+    a model can share it.
+    """
+
+    SHIFT_RATE = 0.3
 
     def __init__(
         self,
@@ -1768,8 +1782,12 @@ class RouterLookaheadPredictor:
         *,
         top_k: int = 6,
         max_rows: int = 128,
+        raw: torch.Tensor | None = None,
     ) -> None:
         self.gate_weight = gate_weight
+        self.raw = raw
+        self.shift: torch.Tensor | None = None
+        self._raw_rows = 0
         self.bias = e_score_correction_bias
         self.top_k = int(top_k)
         num_e = int(gate_weight.shape[0])
@@ -1788,6 +1806,8 @@ class RouterLookaheadPredictor:
         self._pinned_topk_host: torch.Tensor | None = None
         self._pinned_topk_gpu: torch.Tensor | None = None
         self._pinned_topk_np: np.ndarray | None = None
+        self._pinned_score_host: torch.Tensor | None = None
+        self._pinned_score_gpu: torch.Tensor | None = None
         self._ready_event: torch.cuda.Event | None = None
         if self.gate_weight.is_cuda and torch.cuda.is_available():
             self._ensure_async_buffers()
@@ -1806,6 +1826,17 @@ class RouterLookaheadPredictor:
             device=w.device,
         )
         self._pinned_topk_np = self._pinned_topk_host.numpy()
+        self._pinned_score_host, self._pinned_score_gpu = alloc_pinned_aligned(
+            (self.max_rows, self._capture_k),
+            torch.float32,
+            device=w.device,
+        )
+        num_e = int(w.shape[0])
+        self.shift = torch.zeros(num_e, dtype=torch.float32, device=w.device)
+        if self.raw is None:
+            self.raw = torch.zeros(
+                (self.max_rows, num_e), dtype=torch.float32, device=w.device
+            )
         self._ready_event = torch.cuda.Event()
         if (
             _HAS_TILELANG_OFFLOAD
@@ -1822,7 +1853,10 @@ class RouterLookaheadPredictor:
                 _tilelang_offload.router_lookahead_topk(
                     dummy_logits,
                     self._bias_f32_1d,
+                    self.shift,
+                    self.raw,
                     self._pinned_topk_gpu,
+                    self._pinned_score_gpu,
                     self._capture_k,
                 )
 
@@ -1847,21 +1881,57 @@ class RouterLookaheadPredictor:
             _tilelang_offload.router_lookahead_topk(
                 logits,
                 self._bias_f32_1d,
+                self.shift,
+                self.raw,
                 self._pinned_topk_gpu,
+                self._pinned_score_gpu,
                 self._capture_k,
             )
         else:
             logits_f = logits.float()
+            self.raw[:rows].copy_(logits_f)
+            logits_f = logits_f + self.shift
             scores = torch.sqrt(
                 torch.where(logits_f > 20.0, logits_f, F.softplus(logits_f))
             )
             if self._bias_f32 is not None:
                 scores = scores + self._bias_f32
-            _, topk_ids = torch.topk(
+            top, topk_ids = torch.topk(
                 scores, k=self._capture_k, dim=-1, largest=True, sorted=True
             )
             self._pinned_topk_gpu[:rows].copy_(topk_ids, non_blocking=True)
+            self._pinned_score_gpu[:rows].copy_(top, non_blocking=True)
+        self._raw_rows = rows
         return rows
+
+    def take_guessed_rows(self) -> int:
+        """The rows of the last guess, once: the layer it was for is about to route."""
+        rows, self._raw_rows = self._raw_rows, 0
+        return rows
+
+    @torch.no_grad()
+    def learn_captured_gpu(
+        self, partials: torch.Tensor, routes: torch.Tensor, guessed_rows: int
+    ) -> None:
+        """Correct the next guess for this layer by what the last one got wrong: called
+        when the layer has routed, with its router's split-K partials and its routes
+        (CUDA-graph capture safe). The guess was for the first ``guessed_rows`` rows."""
+        count = min(int(guessed_rows), int(routes.shape[0]))
+        if count <= 0 or self.shift is None or not _HAS_TILELANG_OFFLOAD:
+            return
+        _tilelang_offload.router_guess_shift(
+            partials, self.raw, routes, self.shift, count, self.SHIFT_RATE
+        )
+
+    def pinned_guess(self) -> tuple[int, int, int]:
+        """Where the last guess lies once the stream has been waited for: the addresses of
+        the experts and of their scores, and the columns of both."""
+        assert self._pinned_topk_host is not None and self._pinned_score_host is not None
+        return (
+            int(self._pinned_topk_host.data_ptr()),
+            int(self._pinned_score_host.data_ptr()),
+            self._capture_k,
+        )
 
     def collect_pre_synced_runner_ups_cpu(
         self,
@@ -2616,6 +2686,7 @@ class GlobalExpertSlotPool:
         )
         self._la_col_tot = np.full((4, 8), 32.0, dtype=np.float64)
         self._la_col_hits = 32.0 * np.broadcast_to(_prior_la, (4, 8)).copy()
+        self._guess = None  # how likely a guess is needed: see _guess.h
         # Per-step pre-mutation heat journal for rejected-draft rollback (rows > 1).
         self._step_heat_journal: dict[int, tuple[np.ndarray, dict[int, tuple[float, int, int, bool]]]] = {}
         self._pending_rb_host: torch.Tensor | None = None
@@ -3308,7 +3379,13 @@ class GlobalExpertSlotPool:
         la_sub = sum(
             int(v.lookahead_submitted) for v in self.views if not v.nowait_decode
         )
+        judged, needed, expected = (
+            self._mod.guess_stats(self._guess) if self._guess is not None else (0, 0, 0.0)
+        )
         return {
+            "guess_judged": int(judged),
+            "guess_needed": int(needed),
+            "guess_expected": int(expected),
             "decode_steps": int(self.decode_steps),
             "host_sync_ns": int(self.host_sync_ns),
             "host_route_evict_ns": int(self.host_route_evict_ns),
@@ -3370,6 +3447,12 @@ class GlobalExpertSlotPool:
                     self._la_col_tot[b, c] += 1.0
                     if ei in actual_experts:
                         self._la_col_hits[b, c] += 1.0
+
+    def guess_model(self):
+        """The model of how likely a guessed expert is needed, one for all layers."""
+        if self._guess is None:
+            self._guess = self._mod.open_guess(len(self.views))
+        return self._guess
 
     def scaled_lookahead_budget(
         self, live_rows: int, *, behind_demand: bool
@@ -3647,7 +3730,8 @@ class GlobalExpertSlotPool:
             "host_route_evict=%.2f ms/step w13_wait=%.2f ms/step "
             "(bg_busy=%.2f [%d] bg_idle=%.2f [%d]) w2_wait=%.2f ms/step "
             "hit_rate=%.1f%% misses=%.2f/step la_hits=%.2f/%.2f/step "
-            "draft_misses=%.2f/%.2f/step MiB=%.1f/step bg_MiB=%.1f/step prom=%d cancel=%d/%d",
+            "draft_misses=%.2f/%.2f/step MiB=%.1f/step bg_MiB=%.1f/step prom=%d cancel=%d/%d "
+            "guesses: %d experts, %d needed, %d expected",
             int(cur["decode_steps"]),
             ds,
             d["host_sync_ns"] / (ds * 1e6),
@@ -3669,6 +3753,9 @@ class GlobalExpertSlotPool:
             d["bg_promoted"],
             d["bg_cancelled_unstarted"],
             d["bg_aborted_partial"],
+            d["guess_judged"],
+            d["guess_needed"],
+            d["guess_expected"],
         )
 
     def enqueue_deferred_nowait(
@@ -5368,7 +5455,6 @@ class PooledLayerSlotView:
         live_rows: int,
         pre_staged_la_rows: int,
         tick: int,
-        behind_demand: bool,
         protected_slots: set[int] | None = None,
         live_row_mask: int | None = None,
     ) -> int:
@@ -5400,40 +5486,49 @@ class PooledLayerSlotView:
                 return 0
         else:
             n_live = n_pred_rows
-        ranked_cols, grid = predictor.collect_pre_synced_ranked_with_col_cpu(
+        runner_ups = predictor.collect_pre_synced_runner_ups_cpu(
             n_pred_rows, max_pred_rows=max_pred, live_row_mask=live_row_mask
         )
-        ru_fn = getattr(predictor, "collect_pre_synced_runner_ups_cpu", None)
-        if callable(ru_fn):
-            runner_ups = ru_fn(
-                n_pred_rows, max_pred_rows=max_pred, live_row_mask=live_row_mask
-            )
-            if runner_ups:
-                next_view.record_runner_up_shadow_heat(runner_ups)
-        if grid is not None:
-            next_view._last_la_grid = (n_live, grid)
-        if not ranked_cols:
-            return 0
-        min_prob = 0.72 if behind_demand else 0.56
-        cap, max_inf = p.scaled_lookahead_budget(
-            n_live, behind_demand=behind_demand
+        if runner_ups:
+            next_view.record_runner_up_shadow_heat(runner_ups)
+        experts_ptr, scores_ptr, columns = predictor.pinned_guess()
+        all_rows = (1 << 128) - 1
+        live = all_rows if live_row_mask is None else int(live_row_mask) & all_rows
+        experts, chances = p._mod.guess_experts(
+            p.guess_model(),
+            next_view.view_id,
+            int(tick),
+            experts_ptr,
+            scores_ptr,
+            n_pred_rows,
+            columns,
+            int(predictor.top_k),
+            live & ((1 << 64) - 1),
+            live >> 64,
+            int(next_view.expert_to_slot_host.data_ptr()),
+            int(next_view.num_experts),
+            GUESS_LEAST_CHANCE,
         )
-        ranked_probs: list[tuple[int, float]] = []
-        for ei, col in ranked_cols:
-            pr = p.la_emp_prob(n_live, col)
-            if pr >= min_prob:
-                ranked_probs.append((ei, pr))
-        if not ranked_probs:
+        # Only so many guesses wait for the drive: what limits a layer is what the drive
+        # can still read before the next one runs, and later guesses are better ones.
+        most, _ = p.scaled_lookahead_budget(n_live, behind_demand=True)
+        room = most - int(p._mod.guesses_waiting(p._reader))
+        if not experts or room <= 0:
             return 0
         return next_view.prefetch_async(
             (),
-            max_prefetch=cap,
+            max_prefetch=room,
             exclude_view_id=self.view_id,
             protected_slots=protected_slots,
             allow_behind_demand=True,
-            max_bg_inflight=max_inf,
+            max_bg_inflight=MAX_BG_INFLIGHT,
             stream_synced=True,
-            ranked_with_probs=ranked_probs,
+            ranked_with_probs=list(
+                zip(
+                    np.frombuffer(experts, dtype=np.int32).tolist(),
+                    np.frombuffer(chances, dtype=np.float32).tolist(),
+                )
+            ),
             target_step=tick + 1,
             bg_tier=int(getattr(p._mod, "BG_TIER_PRED", 0)),
         )
@@ -6597,6 +6692,16 @@ class PooledLayerSlotView:
         self.hits += int(n_hits)
         self.lookahead_hits += int(la_promoted)
 
+        if p._guess is not None:
+            p._mod.learn_guess(
+                p._guess,
+                self.view_id,
+                int(tick),
+                int(stage_host.data_ptr()),
+                1 if is_i64 else 0,
+                rows,
+                topk,
+            )
         if self._last_la_grid is not None:
             la_r, la_g = self._last_la_grid
             self._last_la_grid = None
@@ -6667,7 +6772,6 @@ class PooledLayerSlotView:
                     live_rows=max_live_row,
                     pre_staged_la_rows=pre_staged_la_rows,
                     tick=tick,
-                    behind_demand=False,
                     protected_slots=hit_prot,
                     live_row_mask=int(live_row_mask),
                 )
@@ -6792,7 +6896,6 @@ class PooledLayerSlotView:
                         live_rows=max_live_row,
                         pre_staged_la_rows=pre_staged_la_rows,
                         tick=tick,
-                        behind_demand=bool(raw_misses_0 or prom_bytes_0),
                         protected_slots=prot_all0,
                         live_row_mask=int(live_row_mask),
                     )
@@ -6990,7 +7093,6 @@ class PooledLayerSlotView:
                     live_rows=max_live_row,
                     pre_staged_la_rows=pre_staged_la_rows,
                     tick=tick,
-                    behind_demand=bool(raw_misses or prom_bytes),
                     protected_slots=prot_all,
                     live_row_mask=int(live_row_mask),
                 )

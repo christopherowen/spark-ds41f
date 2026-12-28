@@ -46,8 +46,10 @@
 #include <dlfcn.h>
 #include <unistd.h>
 
+#include "_guess.h"
+
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 10
+#define ABI_VERSION 11
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
@@ -2681,6 +2683,27 @@ static PyObject *py_enqueue_pool_bg_reads(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
+/* guesses_waiting(reader): guessed experts not completely with the drive yet. */
+static PyObject *py_guesses_waiting(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    if (!PyArg_ParseTuple(args, "O", &capsule)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+    long waiting = 0;
+    unsigned left = r->bg_queue_active;
+    for (unsigned i = 0; i < MAX_BG_QUEUE && left > 0u; i++) {
+        if (!r->bg_queue[i].active) continue;
+        left--;
+        if (r->bg_queue[i].tier == BG_TIER_PRED) waiting++;
+    }
+    return PyLong_FromLong(waiting);
+}
+
 static PyObject *py_cancel_stale_bg(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
@@ -3942,6 +3965,11 @@ static PyMethodDef methods[] = {
     {"submit_pool_reads", py_submit_pool_reads, METH_VARARGS, "Submit role-major or background reads into global pool slots."},
     {"enqueue_pool_bg_reads", py_enqueue_pool_bg_reads, METH_VARARGS, "Enqueue priority-ordered background reads striped in 2 MiB pieces."},
     {"cancel_stale_bg", py_cancel_stale_bg, METH_VARARGS, "Cancel unstarted and abort in-flight stale background predictions."},
+    {"guesses_waiting", py_guesses_waiting, METH_VARARGS, "Guessed experts not completely with the drive yet."},
+    {"open_guess", py_open_guess, METH_VARARGS, "A model of how likely a guessed expert is needed."},
+    {"guess_experts", py_guess_experts, METH_VARARGS, "The experts a layer probably needs and that are not in memory, the surest first."},
+    {"learn_guess", py_learn_guess, METH_VARARGS, "Compare the last guess with its layer's routes."},
+    {"guess_stats", py_guess_stats, METH_VARARGS, "Experts judged, needed, and expected to be needed."},
     {"drain_ready_cqes", py_drain_ready_cqes, METH_VARARGS, "Collect the reads that have arrived; unless told not to, start queued background reads."},
     {"pump_dspark_window", py_pump_dspark_window, METH_VARARGS, "Reap completed CQEs and pump background queue with a temporary draft-window low-tier cap."},
     {"wait_slot_ready", py_wait_slot_ready, METH_VARARGS, "Wait until an in-flight background slot finishes reading."},

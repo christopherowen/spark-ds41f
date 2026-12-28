@@ -26,7 +26,7 @@ _LOCK = threading.Lock()
 _SOURCE = Path(__file__).with_name("_reader.c")
 _NAME = "_expert_slots_reader"
 _DEFAULT_PREBUILT_ROOT = Path("/opt/spark-ds41f/native")
-ABI_VERSION = 10
+ABI_VERSION = 11
 
 
 def _pkg_config(*args: str) -> str:
@@ -95,7 +95,7 @@ def _build(*, ignore_prebuilt: bool = False) -> Path:
             f"the expert slot reader needs the Python headers in {include}"
         )
     cflags = shlex.split(_pkg_config("--cflags"))
-    ldflags = shlex.split(_pkg_config("--libs"))
+    ldflags = [*shlex.split(_pkg_config("--libs")), "-lm"]
     flags = [
         "-O2",
         "-std=c99",
