@@ -206,6 +206,7 @@ int main(int argc, char** argv) {
     for (uint32_t i = 0; i < handles; ++i) CHECK(cuMemMap(va + i * handle, handle, 0, h[i], 0)); const double mapped = seconds() - t; t = seconds();
     CHECK(cuMemSetAccess(va, bytes, &a, 1)); const double access = seconds() - t; d = reinterpret_cast<uint8_t*>(va); CHECK(cudaMemset(d, 1, bytes)); CHECK(cudaDeviceSynchronize());
     std::printf("%u handles of %zu MiB: create %.2f s, map %.2f s, access %.2f s; %.2f GiB of memory gone for %.0f GiB\n", handles, handle >> 20, made, mapped, access, before - available_gib(), bytes / 1073741824.0);
+    if (std::getenv("COST_ONLY")) return 0;
     {   // the same handles at other addresses, in another order
         t = seconds(); List o(handles); std::iota(o.begin(), o.end(), 0u); std::shuffle(o.begin(), o.end(), rng); for (uint32_t i = 0; i < handles; ++i) CHECK(cuMemMap(vb + i * handle, handle, 0, h[o[i]], 0)); CHECK(cuMemSetAccess(vb, bytes, &a, 1)); const double again = seconds() - t; t = seconds();
         CHECK(cudaDeviceSynchronize()); CHECK(cuMemUnmap(vb, bytes)); std::printf("map them once more in another order %.2f s, unmap %.2f s\n", again, seconds() - t); }

@@ -1,0 +1,29 @@
+18:56:14 47104 pieces of 2 MiB in 5.6 s, 99.999% found; GiB by kind: U 58.2, L 31.8, s 2.1
+18:56:17 kernels ready: gate_up down swiglu late_gate_up late_down decode_down_l2_ticket decode_w13_1bit decode_w13_1bit_m1 decode_w2_1bit decode_mega_1bit
+18:56:18 share in the upper half by region, W1/W3 and W2: {'UL': [1.0, 0.0], 'LU': [0.0, 1.0], 'UU': [1.0, 1.0], 'LL': [0.0, 0.0]}
+18:56:18 inputs are MXFP8Rows
+18:56:18 memory left on the node: 73.3 GiB
+18:56:45 round 1 done
+18:57:12 round 2 done
+18:57:39 round 3 done
+18:58:06 round 4 done
+18:58:34 round 5 done
+| path | live rows | part | mixed/LLLLL | UL/LLLLL | UL/ULLLL | UL/LULLL | UL/LLULL | UL/LLLUL | UL/LLLLU | UL/LUULL | UL/UUULL | UL/UUUUU | LU/LLLLL | LU/LLLUL | LU/LLLUU |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| no miss | 3 | both | 34.92 | 33.96 | 33.93 | 33.62 | 33.96 | 34.21 | 33.95 | 33.69 | 33.61 | 33.96 | 33.98 | 33.74 | 33.70 |
+| no miss | 3 | W1/W3 | 23.21 | 22.66 | 22.64 | 22.36 | 22.63 | 22.65 | 22.65 | 22.39 | 22.37 | 22.34 | 22.21 | 22.19 | 22.21 |
+| no miss | 3 | W2 | 11.77 | 11.32 | 11.32 | 11.32 | 11.32 | 11.58 | 11.32 | 11.32 | 11.32 | 11.58 | 11.67 | 11.43 | 11.43 |
+| misses | 3 | both | 35.70 | 34.73 | 34.66 | 34.34 | 34.71 | 35.03 | 34.72 | 34.38 | 34.31 | 34.57 | 34.64 | 34.44 | 34.44 |
+| misses | 3 | W1/W3 | 23.96 | 23.32 | 23.28 | 22.94 | 23.34 | 23.33 | 23.29 | 23.06 | 22.99 | 23.11 | 22.97 | 22.98 | 22.96 |
+| misses | 3 | W2 | 12.22 | 11.72 | 11.72 | 11.72 | 11.73 | 11.99 | 11.72 | 11.72 | 11.72 | 11.99 | 12.03 | 11.83 | 11.85 |
+
+Milliseconds a step of 40 layers (15.3 without a missing expert, 24.7 with) is shorter than with `mixed/LLLLL`:
+
+| live rows | UL/LLLLL | UL/ULLLL | UL/LULLL | UL/LLULL | UL/LLLUL | UL/LLLLU | UL/LUULL | UL/UUULL | UL/UUUUU | LU/LLLLL | LU/LLLUL | LU/LLLUU |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 3 | +0.97 ± 0.11 | +1.02 ± 0.05 | +1.34 ± 0.06 | +0.98 ± 0.06 | +0.69 ± 0.04 | +0.98 ± 0.05 | +1.29 ± 0.06 | +1.36 ± 0.07 | +1.07 ± 0.05 | +1.02 ± 0.05 | +1.23 ± 0.06 | +1.25 ± 0.05 |
+
+outputs that differ between arms: 0
+exit 0
+lowest memory available: 21.9 GiB
+2190 MHz, 59, 0x0000000000000000
