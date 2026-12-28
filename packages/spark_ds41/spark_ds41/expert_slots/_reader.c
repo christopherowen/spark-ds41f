@@ -23,6 +23,12 @@
  * pump_dspark_window) make the caller's stream wait for the copies on the GPU, so the CPU
  * need not. A role's metadata passes through staging of its own in both cases.
  *
+ * With add_frames() the tiles and metadata of a layer's missing experts are read into frames,
+ * which hold whole experts in the layout of the slots. The layer's kernels read them there; the
+ * copies to the slots, slow beside kernels that read memory, are for later layers and steps. A
+ * frame is taken again when its copies are done, and for a layer whose routes the CPU has read
+ * after the kernels of all layers before.
+ *
  * The kernels of a layer's missing experts are launched before the experts are there.
  * queue_role_wait() makes their stream wait on the GPU, between the kernels, for a word in
  * pinned memory; wait_role() starts the reads, copies what arrives and lets the stream go on
@@ -225,6 +231,20 @@ typedef struct {
     uint32_t *tile_free;
     unsigned tile_free_top;
 
+    /* Frames: staging for whole experts, laid out array by array as the slots are, so that kernels
+     * can read an expert there while it is still to be copied to its slot. A role's arrays are its
+     * tiles, codes, tails and base. The tiles of the frames are pieces too, frame_pieces a frame,
+     * numbered from tile_pieces on. */
+    unsigned frames;
+    unsigned frame_w13_pieces;
+    unsigned frame_pieces;
+    unsigned frame_buffer;  /* the registered buffer of the W13 tiles; the next has the W2 tiles */
+    char *frame_arrays[2][4];
+    unsigned *frame_reads;  /* per frame, reads that have not completed */
+    unsigned *frame_copies; /* per frame, pieces that are still to be copied */
+    int16_t *slot_frame;    /* per slot, the frame its reads go to, or -1 */
+    bool framed;            /* the kernels of the experts waited for read frames */
+
     /* Copies from staging to the slots, all on copy_stream and so in the order they were
      * issued. copy_fifo holds the staging each copy reads until an event recorded after it
      * (a mark) completes. With no copy_stream the slots are host memory and a copy is a
@@ -355,7 +375,9 @@ static uint64_t monotonic_ns(void) {
 enum { STAGE_TILE = 0u, STAGE_W13_META = 1u, STAGE_W2_META = 2u };
 
 static void free_staging(expert_slot_reader_t *r, unsigned what, unsigned index) {
-    if (what == STAGE_TILE) {
+    if (what == STAGE_TILE && r->tile_pieces > 0u && index >= r->tile_pieces) {
+        r->frame_copies[(index - r->tile_pieces) / r->frame_pieces]--;
+    } else if (what == STAGE_TILE) {
         if (r->tile_pieces > 0u) r->tile_free[r->tile_free_top++] = index;
     } else if (what == STAGE_W13_META) {
         r->w13_meta_free[r->w13_meta_free_top++] = index;
@@ -462,11 +484,12 @@ failed:
     return -1;
 }
 
-/* Let the kernels that wait for role run: on the GPU, once the copies issued so far are done. */
+/* Let the kernels that wait for role run: at once when they read frames, else on the GPU once the
+ * copies issued so far are done. */
 static int let_role_run(expert_slot_reader_t *r, int role, char *err_buf, size_t err_cap) {
     uint32_t value = r->role_waited[role];
     if (value == r->role_written[role]) return 0;
-    if (r->copy_stream == NULL) {
+    if (r->copy_stream == NULL || r->framed) {
         __atomic_store_n(&r->role_words[role], value, __ATOMIC_RELEASE);
     } else if (r->cuda.stream_write_value(
                    r->copy_stream, (unsigned long long)(uintptr_t)&r->role_words[role], value, 0u
@@ -536,18 +559,47 @@ static int copy_w2_meta(expert_slot_reader_t *r, unsigned d, unsigned stage_slot
     return copy_to_slot(r, r->w2_base_base + (size_t)d * base, src + codes + tails, base);
 }
 
-/* Copy what a completed read left in staging to slot d, unless the read was cancelled. */
+static char *tile_address(const expert_slot_reader_t *r, unsigned piece) {
+    if (piece < r->tile_pieces) return r->tile_staging + (size_t)piece * PIECE_BYTES;
+    unsigned k = (piece - r->tile_pieces) % r->frame_pieces;
+    size_t frame = (piece - r->tile_pieces) / r->frame_pieces;
+    if (k < r->frame_w13_pieces) {
+        return r->frame_arrays[ROLE_W13][0] + frame * r->w13_tiles_slot_bytes + (size_t)k * PIECE_BYTES;
+    }
+    return r->frame_arrays[ROLE_W2][0] + frame * r->w2_tiles_slot_bytes +
+           (size_t)(k - r->frame_w13_pieces) * PIECE_BYTES;
+}
+
+/* A role's metadata goes to its frame at once: the CPU has time while the tiles are read. */
+static void fill_frame(expert_slot_reader_t *r, int role, unsigned frame, unsigned stage_slot) {
+    const size_t nbytes[2][3] = {
+        {r->w13_codes_slot_bytes, r->w13_tails_slot_bytes, r->w13_base_slot_bytes},
+        {r->w2_codes_slot_bytes, r->w2_tails_slot_bytes, r->w2_base_slot_bytes},
+    };
+    const char *src = r->meta_staging + (size_t)stage_slot * r->meta_slot_stride +
+                      (role == ROLE_W2 ? r->w13_meta_aligned_bytes : 0u);
+    for (int i = 0; i < 3; i++) {
+        size_t n = r->frame_arrays[role][i + 1] != NULL ? nbytes[role][i] : 0u;
+        if (n > 0u) memcpy(r->frame_arrays[role][i + 1] + (size_t)frame * n, src, n);
+        src += n;
+    }
+}
+
+/* Copy what a completed read left in staging to slot d, unless the read was cancelled. frame is
+ * where kernels will read the expert, or -1 for the slot. */
 static int land_read(
-    expert_slot_reader_t *r, unsigned what, unsigned index, unsigned d, size_t nbytes, bool wanted
+    expert_slot_reader_t *r, unsigned what, unsigned index, unsigned d, int frame, size_t nbytes,
+    bool wanted
 ) {
     if (what == STAGE_TILE && r->tile_pieces == 0u) return 0; /* The read was into the slot. */
     int ret = 0;
     if (wanted) {
         if (what == STAGE_TILE) {
-            ret = copy_to_slot(
-                r, r->tile_dst[index], r->tile_staging + (size_t)index * PIECE_BYTES, nbytes
-            );
+            ret = copy_to_slot(r, r->tile_dst[index], tile_address(r, index), nbytes);
         } else {
+            if (frame >= 0) {
+                fill_frame(r, what == STAGE_W13_META ? ROLE_W13 : ROLE_W2, (unsigned)frame, index);
+            }
             ret = (what == STAGE_W13_META) ? copy_w13_meta(r, d, index) : copy_w2_meta(r, d, index);
         }
         free_staging_after_copy(r, what, index);
@@ -568,8 +620,37 @@ typedef struct {
     unsigned buf_index; /* its registered buffer */
 } tile_read_t;
 
-/* Where to read the tiles at off of slot d's role: the slot, or a piece of staging, which
- * the caller has checked with tiles_ready. */
+static bool has_frame(const expert_slot_reader_t *r, unsigned d) {
+    return r->slot_frame != NULL && r->slot_frame[d] >= 0;
+}
+
+static bool frame_vacant(const expert_slot_reader_t *r, unsigned f) {
+    return r->frame_reads[f] == 0u && r->frame_copies[f] == 0u;
+}
+
+/* Give each of count experts a frame and note it in frame_of. False, and nothing changes, when
+ * there are too few: some may still be copied from. */
+static bool claim_frames(
+    expert_slot_reader_t *r, const pool_slot_req_t *reqs, unsigned count, int32_t *frame_of
+) {
+    if (count == 0u || count > r->frames || r->piece_bytes != PIECE_BYTES) return false;
+    if (mark_copies(r) < 0 || retire_copies(r, false) < 0) return false;
+    unsigned vacant = 0u;
+    for (unsigned f = 0; f < r->frames; f++) vacant += frame_vacant(r, f) ? 1u : 0u;
+    if (vacant < count) return false;
+    for (unsigned f = 0, i = 0; i < count; f++) {
+        if (!frame_vacant(r, f)) continue;
+        r->frame_reads[f] = r->frame_pieces + 2u; /* and the metadata of two roles */
+        r->frame_copies[f] = r->frame_pieces;
+        r->slot_frame[reqs[i].dyn_slot] = (int16_t)f;
+        frame_of[reqs[i].expert] = (int32_t)f;
+        i++;
+    }
+    return true;
+}
+
+/* Where to read the tiles at off of slot d's role: the slot, its frame, or a piece of staging,
+ * which the caller has checked with tiles_ready. */
 static tile_read_t take_tile_read(expert_slot_reader_t *r, unsigned d, bool w2, size_t off) {
     char *dst = w2 ? r->w2_tiles_base + (size_t)d * r->w2_tiles_slot_bytes + off
                    : r->w13_tiles_base + (size_t)d * r->w13_tiles_slot_bytes + off;
@@ -577,9 +658,16 @@ static tile_read_t take_tile_read(expert_slot_reader_t *r, unsigned d, bool w2, 
         unsigned buf_index = w2 ? r->w13_chunks + d / r->w2_spc : d / r->w13_spc;
         return (tile_read_t){dst, 0u, buf_index};
     }
-    unsigned piece = r->tile_free[--r->tile_free_top];
+    unsigned piece, buf_index = 0u;
+    if (has_frame(r, d)) {
+        piece = r->tile_pieces + (unsigned)r->slot_frame[d] * r->frame_pieces +
+                (w2 ? r->frame_w13_pieces : 0u) + (unsigned)(off / PIECE_BYTES);
+        buf_index = r->frame_buffer + (w2 ? 1u : 0u);
+    } else {
+        piece = r->tile_free[--r->tile_free_top];
+    }
     r->tile_dst[piece] = dst;
-    return (tile_read_t){r->tile_staging + (size_t)piece * PIECE_BYTES, piece, 0u};
+    return (tile_read_t){tile_address(r, piece), piece, buf_index};
 }
 
 static inline uint64_t make_sqe_tag(unsigned d, unsigned kind, unsigned mslot, size_t nbytes) {
@@ -657,6 +745,8 @@ static int consume_cqe(
         (kind == KIND_W13_META || kind == KIND_BG_W13_META) ? STAGE_W13_META
         : (kind == KIND_W2_META || kind == KIND_BG_W2_META) ? STAGE_W2_META
                                                             : STAGE_TILE;
+    int frame = (!is_bg && d < r->dynamic_slots && has_frame(r, d)) ? r->slot_frame[d] : -1;
+    if (frame >= 0 && --r->frame_reads[frame] == 0u) r->slot_frame[d] = -1;
 
     if (r->inflight_bytes >= expected) {
         r->inflight_bytes -= expected;
@@ -714,7 +804,7 @@ static int consume_cqe(
     }
     bool wanted =
         !is_bg || r->slot_aborted == NULL || d >= r->dynamic_slots || r->slot_aborted[d] == 0u;
-    if (land_read(r, what, mslot, d, (size_t)res, wanted) < 0) {
+    if (land_read(r, what, mslot, d, frame, (size_t)res, wanted) < 0) {
         snprintf(err_buf, err_cap, "copying an expert to its slot failed (kind=%u, slot=%u)", kind, d);
         return -1;
     }
@@ -1188,6 +1278,13 @@ static void reader_close(expert_slot_reader_t *r) {
     r->tile_free_top = 0;
     free(r->tile_dst);
     r->tile_dst = NULL;
+    free(r->frame_reads);
+    r->frame_reads = NULL;
+    free(r->frame_copies);
+    r->frame_copies = NULL;
+    free(r->slot_frame);
+    r->slot_frame = NULL;
+    r->frames = 0;
     for (unsigned i = 0; i < r->pool_file_count; i++) {
         if (r->pool_fds[i] >= 0) {
             close(r->pool_fds[i]);
@@ -1435,9 +1532,12 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
     }
     if (err == 0 && role != ROLE_W2) err = let_role_run(r, ROLE_W13, err_buf, sizeof(err_buf));
     if (err == 0 && role != ROLE_W13) err = let_role_run(r, ROLE_W2, err_buf, sizeof(err_buf));
-    if (err == 0) {
+    /* Kernels that read frames need no copy: the next call that orders a stream does it for the
+     * slots. */
+    if (err == 0 && !(r->framed && role != ROLE_ALL)) {
         err = order_after_copies(r, (void *)(uintptr_t)stream_ptr, err_buf, sizeof(err_buf));
     }
+    if (role != ROLE_W13) r->framed = false;
     if (err < 0) let_all_run(r);
     sync_expert_demand_flag(r);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
@@ -1801,6 +1901,66 @@ static PyObject *py_set_queue_limits(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
+/* add_frames(reader, frames, w13_tiles, w13_codes, w13_tails, w13_base, and the same of w2):
+ * pinned memory for that many whole experts, before the reader's first read. */
+static PyObject *py_add_frames(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    unsigned frames = 0;
+    unsigned long long arrays[2][4] = {{0}};
+    if (!PyArg_ParseTuple(
+            args, "OIKKKKKKKK", &capsule, &frames, &arrays[0][0], &arrays[0][1], &arrays[0][2],
+            &arrays[0][3], &arrays[1][0], &arrays[1][1], &arrays[1][2], &arrays[1][3]
+        )) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+    unsigned w13_pieces = (unsigned)((r->w13_tiles_slot_bytes + PIECE_BYTES - 1u) / PIECE_BYTES);
+    unsigned pieces = w13_pieces + (unsigned)((r->w2_tiles_slot_bytes + PIECE_BYTES - 1u) / PIECE_BYTES);
+    if (r->tile_pieces == 0u || r->frames > 0u || r->copy_issued > 0u || r->kernel_inflight > 0u ||
+        frames == 0u || frames > INT16_MAX || r->tile_pieces + frames * pieces > 0xFFFFu) {
+        PyErr_SetString(PyExc_ValueError, "frames go with staging, once, before the first read");
+        return NULL;
+    }
+    unsigned total = r->tile_pieces + frames * pieces;
+    char **tile_dst = (char **)realloc(r->tile_dst, (size_t)total * sizeof(char *));
+    if (tile_dst != NULL) r->tile_dst = tile_dst;
+    unsigned fifo_cap = r->copy_fifo_cap + frames * pieces;
+    uint32_t *copy_fifo = (uint32_t *)realloc(r->copy_fifo, (size_t)fifo_cap * sizeof(uint32_t));
+    if (copy_fifo != NULL) r->copy_fifo = copy_fifo;
+    r->frame_reads = (unsigned *)calloc(frames, sizeof(unsigned));
+    r->frame_copies = (unsigned *)calloc(frames, sizeof(unsigned));
+    r->slot_frame = (int16_t *)malloc((size_t)r->dynamic_slots * sizeof(int16_t));
+    if (tile_dst == NULL || copy_fifo == NULL || r->frame_reads == NULL ||
+        r->frame_copies == NULL || r->slot_frame == NULL) {
+        return PyErr_NoMemory(); /* r->frames is 0: the reader works without, and frees them */
+    }
+    for (unsigned d = 0; d < r->dynamic_slots; d++) r->slot_frame[d] = -1;
+    r->copy_fifo_cap = fifo_cap;
+    for (int role = 0; role < 2; role++) {
+        for (int i = 0; i < 4; i++) r->frame_arrays[role][i] = (char *)(uintptr_t)arrays[role][i];
+    }
+    if (r->buffers_registered) {
+        struct iovec *iov =
+            (struct iovec *)realloc(r->iovecs, ((size_t)r->iovec_count + 2u) * sizeof(struct iovec));
+        if (iov == NULL) return PyErr_NoMemory();
+        r->iovecs = iov;
+        iov[r->iovec_count] = (struct iovec){r->frame_arrays[0][0], frames * r->w13_tiles_slot_bytes};
+        iov[r->iovec_count + 1u] = (struct iovec){r->frame_arrays[1][0], frames * r->w2_tiles_slot_bytes};
+        r->frame_buffer = r->iovec_count;
+        r->iovec_count += 2u;
+        (void)io_uring_unregister_buffers(&r->ring);
+        r->buffers_registered = io_uring_register_buffers(&r->ring, iov, r->iovec_count) == 0;
+    }
+    r->frame_w13_pieces = w13_pieces;
+    r->frame_pieces = pieces;
+    r->frames = frames;
+    Py_RETURN_NONE;
+}
+
 static PyObject *py_register_pool_file(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
@@ -1910,6 +2070,57 @@ static int enqueue_one_bg_req(
     return 0;
 }
 
+static int submit_pool_w13_meta(
+    expert_slot_reader_t *r,
+    unsigned f,
+    unsigned e,
+    unsigned d,
+    unsigned *sqes_added,
+    char *err_buf,
+    size_t err_cap
+) {
+    off_t base_off = (off_t)(r->pool_header_bytes[f] + (size_t)e * r->expert_stride);
+    while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
+           !staging_ready(r, &r->w13_meta_free_top, 1u, true)) {
+        if (*sqes_added > 0u) {
+            int sret_bp = submit_queued(r);
+            if (sret_bp < 0) {
+                snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
+                return -1;
+            }
+            r->submissions++;
+            *sqes_added = 0;
+        }
+        if (reap_cqe_batch(r, 32u, err_buf, err_cap) < 0) {
+            return -1;
+        }
+    }
+    unsigned mslot = r->w13_meta_free[--r->w13_meta_free_top];
+    unsigned meta_bidx = r->tile_buffers + mslot / r->meta_spc;
+    struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
+    if (sqe_meta == NULL) {
+        sqe_meta = next_sqe(r, err_buf, err_cap);
+        if (sqe_meta == NULL) {
+            return -1;
+        }
+        r->submissions++;
+        *sqes_added = 0;
+    }
+    prep_pool_sqe(
+        r,
+        sqe_meta,
+        f,
+        r->meta_staging + (size_t)mslot * r->meta_slot_stride,
+        r->w13_meta_aligned_bytes,
+        base_off + (off_t)r->w13_tiles_slot_bytes,
+        meta_bidx,
+        make_sqe_tag(d, KIND_W13_META, mslot, r->w13_meta_aligned_bytes)
+    );
+    r->pending_w13++;
+    (*sqes_added)++;
+    return 0;
+}
+
 static int submit_pool_w13_range(
     expert_slot_reader_t *r,
     unsigned f,
@@ -1924,11 +2135,15 @@ static int submit_pool_w13_range(
     size_t step_sz = r->piece_bytes;
     off_t base_off = (off_t)(r->pool_header_bytes[f] + (size_t)e * r->expert_stride);
 
+    /* Kernels need the metadata in the frame, which takes the CPU a moment: read it first. */
+    bool meta_first = need_meta && has_frame(r, d);
+    if (meta_first && submit_pool_w13_meta(r, f, e, d, sqes_added, err_buf, err_cap) < 0) return -1;
+
     for (size_t off = start_off; off < r->w13_tiles_slot_bytes; ) {
         size_t chunk = r->w13_tiles_slot_bytes - off;
         if (chunk > step_sz) chunk = step_sz;
         while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
-               !tiles_ready(r, 1u, true)) {
+               (!has_frame(r, d) && !tiles_ready(r, 1u, true))) {
             if (*sqes_added > 0u) {
                 int sret_bp = submit_queued(r);
                 if (sret_bp < 0) {
@@ -1967,46 +2182,59 @@ static int submit_pool_w13_range(
         off += chunk;
     }
 
-    if (need_meta) {
-        while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
-               !staging_ready(r, &r->w13_meta_free_top, 1u, true)) {
-            if (*sqes_added > 0u) {
-                int sret_bp = submit_queued(r);
-                if (sret_bp < 0) {
-                    snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
-                    return -1;
-                }
-                r->submissions++;
-                *sqes_added = 0;
-            }
-            if (reap_cqe_batch(r, 32u, err_buf, err_cap) < 0) {
-                return -1;
-            }
-        }
-        unsigned mslot = r->w13_meta_free[--r->w13_meta_free_top];
-        unsigned meta_bidx = r->tile_buffers + mslot / r->meta_spc;
-        struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
-        if (sqe_meta == NULL) {
-            sqe_meta = next_sqe(r, err_buf, err_cap);
-            if (sqe_meta == NULL) {
+    if (need_meta && !meta_first && submit_pool_w13_meta(r, f, e, d, sqes_added, err_buf, err_cap) < 0) return -1;
+    return 0;
+}
+
+static int submit_pool_w2_meta(
+    expert_slot_reader_t *r,
+    unsigned f,
+    unsigned e,
+    unsigned d,
+    unsigned *sqes_added,
+    char *err_buf,
+    size_t err_cap
+) {
+    off_t w2_base_off =
+        (off_t)(r->pool_header_bytes[f] + (size_t)e * r->expert_stride + r->w13_role_bytes);
+    while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
+           !staging_ready(r, &r->w2_meta_free_top, 1u, true)) {
+        if (*sqes_added > 0u) {
+            int sret_bp = submit_queued(r);
+            if (sret_bp < 0) {
+                snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
                 return -1;
             }
             r->submissions++;
             *sqes_added = 0;
         }
-        prep_pool_sqe(
-            r,
-            sqe_meta,
-            f,
-            r->meta_staging + (size_t)mslot * r->meta_slot_stride,
-            r->w13_meta_aligned_bytes,
-            base_off + (off_t)r->w13_tiles_slot_bytes,
-            meta_bidx,
-            make_sqe_tag(d, KIND_W13_META, mslot, r->w13_meta_aligned_bytes)
-        );
-        r->pending_w13++;
-        (*sqes_added)++;
+        if (reap_cqe_batch(r, 32u, err_buf, err_cap) < 0) {
+            return -1;
+        }
     }
+    unsigned mslot = r->w2_meta_free[--r->w2_meta_free_top];
+    unsigned meta_bidx = r->tile_buffers + mslot / r->meta_spc;
+    struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
+    if (sqe_meta == NULL) {
+        sqe_meta = next_sqe(r, err_buf, err_cap);
+        if (sqe_meta == NULL) {
+            return -1;
+        }
+        r->submissions++;
+        *sqes_added = 0;
+    }
+    prep_pool_sqe(
+        r,
+        sqe_meta,
+        f,
+        r->meta_staging + (size_t)mslot * r->meta_slot_stride + r->w13_meta_aligned_bytes,
+        r->w2_meta_aligned_bytes,
+        w2_base_off + (off_t)r->w2_tiles_slot_bytes,
+        meta_bidx,
+        make_sqe_tag(d, KIND_W2_META, mslot, r->w2_meta_aligned_bytes)
+    );
+    r->pending_w2++;
+    (*sqes_added)++;
     return 0;
 }
 
@@ -2025,11 +2253,15 @@ static int submit_pool_w2_range(
     off_t w2_base_off =
         (off_t)(r->pool_header_bytes[f] + (size_t)e * r->expert_stride + r->w13_role_bytes);
 
+    /* Kernels need the metadata in the frame, which takes the CPU a moment: read it first. */
+    bool meta_first = need_meta && has_frame(r, d);
+    if (meta_first && submit_pool_w2_meta(r, f, e, d, sqes_added, err_buf, err_cap) < 0) return -1;
+
     for (size_t off = start_off; off < r->w2_tiles_slot_bytes; ) {
         size_t chunk = r->w2_tiles_slot_bytes - off;
         if (chunk > step_sz) chunk = step_sz;
         while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
-               !tiles_ready(r, 1u, true)) {
+               (!has_frame(r, d) && !tiles_ready(r, 1u, true))) {
             if (*sqes_added > 0u) {
                 int sret_bp = submit_queued(r);
                 if (sret_bp < 0) {
@@ -2068,46 +2300,7 @@ static int submit_pool_w2_range(
         off += chunk;
     }
 
-    if (need_meta) {
-        while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
-               !staging_ready(r, &r->w2_meta_free_top, 1u, true)) {
-            if (*sqes_added > 0u) {
-                int sret_bp = submit_queued(r);
-                if (sret_bp < 0) {
-                    snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
-                    return -1;
-                }
-                r->submissions++;
-                *sqes_added = 0;
-            }
-            if (reap_cqe_batch(r, 32u, err_buf, err_cap) < 0) {
-                return -1;
-            }
-        }
-        unsigned mslot = r->w2_meta_free[--r->w2_meta_free_top];
-        unsigned meta_bidx = r->tile_buffers + mslot / r->meta_spc;
-        struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
-        if (sqe_meta == NULL) {
-            sqe_meta = next_sqe(r, err_buf, err_cap);
-            if (sqe_meta == NULL) {
-                return -1;
-            }
-            r->submissions++;
-            *sqes_added = 0;
-        }
-        prep_pool_sqe(
-            r,
-            sqe_meta,
-            f,
-            r->meta_staging + (size_t)mslot * r->meta_slot_stride + r->w13_meta_aligned_bytes,
-            r->w2_meta_aligned_bytes,
-            w2_base_off + (off_t)r->w2_tiles_slot_bytes,
-            meta_bidx,
-            make_sqe_tag(d, KIND_W2_META, mslot, r->w2_meta_aligned_bytes)
-        );
-        r->pending_w2++;
-        (*sqes_added)++;
-    }
+    if (need_meta && !meta_first && submit_pool_w2_meta(r, f, e, d, sqes_added, err_buf, err_cap) < 0) return -1;
     return 0;
 }
 
@@ -2228,7 +2421,7 @@ static int pump_demand_queues(
         if (need_meta && !staging_ready(r, &r->w13_meta_free_top, 1u, wait)) {
             break;
         }
-        if (need_tiles <= r->tile_pieces && !tiles_ready(r, need_tiles, wait)) {
+        if (need_tiles <= r->tile_pieces && !has_frame(r, d) && !tiles_ready(r, need_tiles, wait)) {
             break;
         }
         if (need_sqes < RING_DEPTH) {
@@ -2285,7 +2478,7 @@ static int pump_demand_queues(
             if (need_meta && !staging_ready(r, &r->w2_meta_free_top, 1u, wait)) {
                 break;
             }
-            if (need_tiles <= r->tile_pieces && !tiles_ready(r, need_tiles, wait)) {
+            if (need_tiles <= r->tile_pieces && !has_frame(r, d) && !tiles_ready(r, need_tiles, wait)) {
                 break;
             }
             if (need_sqes < RING_DEPTH) {
@@ -2341,17 +2534,19 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
     Py_buffer prom_buf = {0};
     bool has_prom = false;
     unsigned long long cap_bytes = 0; /* of this call's first submission; 0: the usual */
+    unsigned long long frame_of = 0;  /* int32 per expert, for the frames; 0: read for the slots */
 
     if (!PyArg_ParseTuple(
             args,
-            "Oy*y*y*|py*K",
+            "Oy*y*y*|py*KK",
             &capsule,
             &files_buf,
             &experts_buf,
             &slots_buf,
             &is_background,
             &prom_buf,
-            &cap_bytes
+            &cap_bytes,
+            &frame_of
         )) {
         return NULL;
     }
@@ -2499,6 +2694,11 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
             }
         }
 
+        /* A guess under way is on its way to its slot, and the layer's kernels take one set of
+         * arrays: with one, or with too few frames, all of them read slots. */
+        r->framed = frame_of != 0ull && prom_count == 0u &&
+                    claim_frames(r, reqs, count, (int32_t *)(uintptr_t)frame_of);
+
         size_t step_sz = r->piece_bytes;
         unsigned total_w13_sqes = 0u;
         unsigned total_w2_sqes = 0u;
@@ -2532,7 +2732,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
              r->pending_w13 + r->pending_w2 + r->pending_bg + total_sqes < RING_DEPTH &&
              staging_ready(r, &r->w13_meta_free_top, need_w13_meta, false) &&
              staging_ready(r, &r->w2_meta_free_top, need_w2_meta, false) &&
-             tiles_ready(r, total_sqes - need_w13_meta - need_w2_meta, false) &&
+             (r->framed || tiles_ready(r, total_sqes - need_w13_meta - need_w2_meta, false)) &&
              io_uring_sq_space_left(&r->ring) >= total_sqes);
 
         if (fast_single_submit) {
@@ -2688,7 +2888,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
         PyErr_SetString(PyExc_RuntimeError, err_buf);
         return NULL;
     }
-    Py_RETURN_NONE;
+    return PyBool_FromLong(!is_background && r->framed);
 }
 
 static PyObject *py_enqueue_pool_bg_reads(PyObject *self, PyObject *args) {
@@ -2883,7 +3083,8 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
     unsigned long long stream_ptr = 0;
-    if (!PyArg_ParseTuple(args, "OK", &capsule, &stream_ptr)) {
+    int order = 1; /* 0: the caller launches nothing that reads slots before its next call */
+    if (!PyArg_ParseTuple(args, "OK|p", &capsule, &stream_ptr, &order)) {
         return NULL;
     }
     expert_slot_reader_t *r = get_reader(capsule);
@@ -2913,7 +3114,7 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
             err = -1;
         }
     }
-    if (err == 0) {
+    if (err == 0 && order) {
         err = order_after_copies(r, (void *)(uintptr_t)stream_ptr, err_buf, sizeof(err_buf));
     }
     if (reaped > 0) {
@@ -4057,7 +4258,8 @@ static PyObject *py_close_reader(PyObject *self, PyObject *args) {
 static PyMethodDef methods[] = {
     {"open_pool_reader", py_open_pool_reader, METH_VARARGS, "Open a shared multi-file O_DIRECT io_uring expert pool reader."},
     {"register_pool_file", py_register_pool_file, METH_VARARGS, "Register a layer pack file into a shared pool reader."},
-    {"submit_pool_reads", py_submit_pool_reads, METH_VARARGS, "Submit role-major or background reads into global pool slots."},
+    {"add_frames", py_add_frames, METH_VARARGS, "Pinned memory where kernels can read experts before they are in their slots."},
+    {"submit_pool_reads", py_submit_pool_reads, METH_VARARGS, "Submit role-major or background reads into global pool slots; whether kernels are to read them in frames."},
     {"enqueue_pool_bg_reads", py_enqueue_pool_bg_reads, METH_VARARGS, "Enqueue priority-ordered background reads striped in 2 MiB pieces."},
     {"cancel_stale_bg", py_cancel_stale_bg, METH_VARARGS, "Cancel unstarted and abort in-flight stale background predictions."},
     {"drain_ready_cqes", py_drain_ready_cqes, METH_VARARGS, "Non-blockingly reap any completed CQEs on the ring."},

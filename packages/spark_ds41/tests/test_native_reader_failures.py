@@ -180,7 +180,7 @@ class _Pool:
 
     tiles, codes, base, meta = 8192, 512, 256, 4096
 
-    def __init__(self, reader, disk, experts, slots, pieces, metas, stream):
+    def __init__(self, reader, disk, experts, slots, pieces, metas, stream, frames=0):
         self.reader, self.experts, self.slots, self.stream = reader, experts, slots, stream
         self.rng = np.random.default_rng(1)
         self.pack = self.rng.integers(
@@ -202,17 +202,29 @@ class _Pool:
             COPY_STREAM if stream else 0, self.words.ctypes.data,
         )
         self.layer = reader.register_pool_file(self.capsule, str(path), experts)
+        self.frame_of = np.full(experts, -1, dtype=np.int32)
+        if frames:
+            self.frames = {
+                name: _aligned(frames * held.shape[1]).reshape(frames, -1)
+                for name, held in self.held.items()
+            }
+            at = lambda name: self.frames[name].ctypes.data
+            reader.add_frames(
+                self.capsule, frames, at("w13_tiles"), at("w13_codes"), 0, at("w13_base"),
+                at("w2_tiles"), at("w2_codes"), 0, at("w2_base"),
+            )
 
     def _role(self, role):
         held = self.held
         return (held[role + "_tiles"].ctypes.data, self.tiles, held[role + "_codes"].ctypes.data,
                 self.codes, 0, 0, held[role + "_base"].ctypes.data, self.base, self.meta)
 
-    def read(self, experts, slots, background=False, first=0):
+    def read(self, experts, slots, background=False, first=0, framed=False):
         experts, slots = (np.asarray(ids, dtype=np.int32) for ids in (experts, slots))
         layers = np.full(experts.size, self.layer, dtype=np.int32)
-        self.reader.submit_pool_reads(
-            self.capsule, layers.tobytes(), experts.tobytes(), slots.tobytes(), background, b"", first
+        return self.reader.submit_pool_reads(
+            self.capsule, layers.tobytes(), experts.tobytes(), slots.tobytes(), background, b"", first,
+            self.frame_of.ctypes.data if framed else 0,
         )
 
     def launch(self):
@@ -222,12 +234,13 @@ class _Pool:
         self.launches = getattr(self, "launches", 0) + 1
         return self.launches
 
-    def check(self, experts, slots, roles=("w13", "w2")):
+    def check(self, experts, slots, roles=("w13", "w2"), held=None):
+        held = self.held if held is None else held
         for role in roles:
             want = self.pack[experts, 0 if role == "w13" else self.tiles + self.meta :]
             for name, start, size in (("_tiles", 0, self.tiles), ("_codes", self.tiles, self.codes),
                                       ("_base", self.tiles + self.codes, self.base)):
-                assert np.array_equal(self.held[role + name][slots], want[:, start : start + size])
+                assert np.array_equal(held[role + name][slots], want[:, start : start + size])
 
 
 @pytest.mark.parametrize(
@@ -456,3 +469,67 @@ def test_kernels_that_wait_for_a_failed_read_are_let_go(monkeypatch, disk, fault
     if fault != "close":
         submits.limit = 4096
         reader.close_reader(pool.capsule)
+
+
+def test_frames_hold_the_experts_before_their_slots_do(monkeypatch, disk):
+    """Kernels read missing experts in frames while the copies to the slots are still to run. A
+    frame is taken again only when its copies are done, a slot that changes its expert while a copy
+    into it is under way ends with the last one, and without enough frames the slots are read."""
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, LATE_COPIES)
+    pool = _Pool(reader, disk, 200, 16, 64, 64, stream=KERNEL_STREAM, frames=8)
+    capsule, stream = pool.capsule, pool.stream
+    in_frames = {True: 0, False: 0}
+    late = 0
+    for turn in range(200):
+        slots = pool.rng.permutation(16)
+        count = int(pool.rng.integers(1, 11))
+        wanted = pool.rng.choice(200, 16, replace=False)
+        demand, guessed = slots[:count], slots[count : count + 3]
+        framed = pool.read(wanted[:count], demand, first=turn % 3, framed=True)
+        in_frames[framed] += 1
+        assert not framed or count <= 8
+        if turn % 2:
+            pool.read(wanted[count : count + 3], guessed, background=True)
+        launch = pool.launch()
+        for role, name in ((reader.ROLE_W13, "w13"), (reader.ROLE_W2, "w2")):
+            reader.wait_role(capsule, role, stream)
+            assert pool.words[role] == launch
+            if framed:
+                places = pool.frame_of[wanted[:count]]
+                assert len(set(places)) == count
+                pool.check(wanted[:count], places, [name], pool.frames)
+                late += not np.array_equal(
+                    pool.held[name + "_tiles"][demand], pool.frames[name + "_tiles"][places]
+                )
+            else:
+                pool.check(wanted[:count], demand, [name])
+        reader.drain_ready_cqes(capsule, stream, False)
+        if turn % 3 == 0:  # the next layer: its kernels are ordered after the copies
+            for slot in guessed if turn % 2 else ():
+                reader.wait_slot_ready(capsule, int(slot), stream)
+            reader.drain_ready_cqes(capsule, stream)
+            pool.check(wanted[:count], demand)
+        else:
+            for slot in guessed if turn % 2 else ():
+                reader.wait_slot_ready(capsule, int(slot), stream)
+    assert min(in_frames.values()) > 20 and late > 20
+    assert reader.stats(capsule)["inflight_bytes"] == 0
+    reader.close_reader(capsule)
+
+
+@pytest.mark.parametrize("role", ["w13", "w2"])
+def test_a_failed_read_into_a_frame_lets_its_kernels_go(monkeypatch, disk, role):
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, LATE_COPIES)
+    pool = _Pool(reader, disk, 60, 8, 64, 64, stream=KERNEL_STREAM, frames=8)
+    os.truncate(disk / "layer.pack", 4096 + pool.pack.size - (4 if role == "w13" else 1) * 4096)
+    assert pool.read(np.arange(52, 60), np.arange(8), first=1, framed=True)
+    launch = pool.launch()
+    with pytest.raises(RuntimeError, match="short"):
+        reader.wait_role(pool.capsule, reader.ROLE_W13, pool.stream)
+        reader.wait_role(pool.capsule, reader.ROLE_W2, pool.stream)
+    assert list(pool.words) == [launch, launch]
+    reader.close_reader(pool.capsule)
