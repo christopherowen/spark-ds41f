@@ -1,4 +1,4 @@
-From 935a6408d02c87aa981955c95c5121b3ba0537aa Mon Sep 17 00:00:00 2001
+From cd49220a9177734973388f2d69e6d95dfd6a3143 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 14:14:45 +0000
 Subject: [PATCH] Add variable-split DirectMesh all-to-all and PyTorch CUDA
@@ -36,14 +36,14 @@ training and serving qualification.
  include/sparknet_roce_mesh.h          |  24 +
  sparknet/distributed/__init__.py      |  19 +
  sparknet/distributed/torch_backend.py | 425 +++++++++++++++++
- sparknet/oneshot/_roce_proxy.c        | 310 ++++++++++++-
+ sparknet/oneshot/_roce_proxy.c        | 314 ++++++++++++-
  sparknet/oneshot/mesh.py              | 645 +++++++++++++++++++++++---
  sparknet/topology/render.py           |  52 ++-
  tests/oneshot_sim/simulate.c          | 229 ++++++++-
  tests/test_direct_mesh.py             |  30 ++
  tests/test_oneshot_cpu.py             |   3 +-
  tests/test_topology.py                |  24 +
- 10 files changed, 1673 insertions(+), 88 deletions(-)
+ 10 files changed, 1677 insertions(+), 88 deletions(-)
  create mode 100644 sparknet/distributed/__init__.py
  create mode 100644 sparknet/distributed/torch_backend.py
 
@@ -553,7 +553,7 @@ index 0000000..972e1f8
 +        group=group,
 +    )
 diff --git a/sparknet/oneshot/_roce_proxy.c b/sparknet/oneshot/_roce_proxy.c
-index a297124..acda114 100644
+index a297124..9d31c32 100644
 --- a/sparknet/oneshot/_roce_proxy.c
 +++ b/sparknet/oneshot/_roce_proxy.c
 @@ -3783,6 +3783,7 @@ typedef enum sparknet_roce_mesh_op_kind_e {
@@ -584,17 +584,19 @@ index a297124..acda114 100644
                  if (cur_epoch != seen_wake_epoch) {
                      seen_wake_epoch = cur_epoch;
                      idle_since_ns = now;
-@@ -4665,7 +4670,8 @@ static void *mesh_relay_main(void *arg) {
-                      * never reaches the opposite rank (issue #13). The relay
+@@ -4666,7 +4671,10 @@ static void *mesh_relay_main(void *arg) {
                       * therefore always uses a bounded wait, host wake or not,
                       * and rechecks incoming descriptors after it. */
--                    if (recheck_pending) {
-+                    if (recheck_pending &&
-+                        atomic_load_explicit(&g_host_poll_busy, memory_order_relaxed) > 0) {
-                         struct timespec ts = {0, (long)(ROCE_POLL_BUSY_SLEEP_US * 1000ull)};
+                     if (recheck_pending) {
+-                        struct timespec ts = {0, (long)(ROCE_POLL_BUSY_SLEEP_US * 1000ull)};
++                        long sleep_ns = (atomic_load_explicit(&g_host_poll_busy, memory_order_relaxed) > 0)
++                            ? (long)(ROCE_POLL_BUSY_SLEEP_US * 1000ull)
++                            : 25000L;
++                        struct timespec ts = {0, sleep_ns};
                          futex_wait_private(&m->relay_parked, 1u, &ts);
                      } else if (max_sleep_us > 0u) {
-@@ -5616,6 +5622,235 @@ int roce_mesh_exchange_alltoall(
+                         struct timespec ts = {
+@@ -5616,6 +5624,235 @@ int roce_mesh_exchange_alltoall(
      return 0;
  }
  
@@ -830,7 +832,7 @@ index a297124..acda114 100644
  #define ROCE_MESH_AG_WAVE_BYTES (2u * 1024u * 1024u)
  #define ROCE_MESH_PREFILL_SPIN_NS (60ull * 1000000ull)
  
-@@ -6169,6 +6404,19 @@ static void *mesh_worker_main(void *arg) {
+@@ -6169,6 +6406,19 @@ static void *mesh_worker_main(void *arg) {
                      next_seq,
                      m->worker_timeout_ms
                  );
@@ -850,7 +852,7 @@ index a297124..acda114 100644
              }
              if (rc != 0) {
                  fprintf(stderr, "[sparknet-mesh rank=%d] op=%d seq=%llu failed: %s\n",
-@@ -6197,7 +6445,9 @@ static void *mesh_worker_main(void *arg) {
+@@ -6197,7 +6447,9 @@ static void *mesh_worker_main(void *arg) {
              uint64_t cur_epoch = atomic_load_explicit(&m->mesh_wake_epoch, memory_order_acquire);
              int op_pending =
                  atomic_load_explicit(&m->worker_enq_seq, memory_order_acquire) >= next_seq;
@@ -861,17 +863,19 @@ index a297124..acda114 100644
              if (cur_epoch != seen_wake_epoch) {
                  seen_wake_epoch = cur_epoch;
                  idle_since_ns = now;
-@@ -6216,7 +6466,8 @@ static void *mesh_worker_main(void *arg) {
-                     idle_since_ns = idle_now_ns();
+@@ -6217,7 +6469,10 @@ static void *mesh_worker_main(void *arg) {
                      continue;
                  }
--                if (recheck_pending) {
-+                if (recheck_pending &&
-+                    atomic_load_explicit(&g_host_poll_busy, memory_order_relaxed) > 0) {
-                     struct timespec ts = {0, (long)(ROCE_POLL_BUSY_SLEEP_US * 1000ull)};
+                 if (recheck_pending) {
+-                    struct timespec ts = {0, (long)(ROCE_POLL_BUSY_SLEEP_US * 1000ull)};
++                    long sleep_ns = (atomic_load_explicit(&g_host_poll_busy, memory_order_relaxed) > 0)
++                        ? (long)(ROCE_POLL_BUSY_SLEEP_US * 1000ull)
++                        : 25000L;
++                    struct timespec ts = {0, sleep_ns};
                      futex_wait_private(&m->worker_parked, 1u, &ts);
                  } else if (host_wake) {
-@@ -6329,6 +6580,57 @@ int roce_mesh_worker_enqueue(
+                     futex_wait_private(&m->worker_parked, 1u, NULL);
+@@ -6329,6 +6584,57 @@ int roce_mesh_worker_enqueue(
      return 0;
  }
  
