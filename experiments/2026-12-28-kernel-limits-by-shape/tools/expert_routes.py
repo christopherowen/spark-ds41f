@@ -11,7 +11,6 @@ import torch
 
 import ab
 from ab import compare
-from base import fit
 from expert_tiers import DEVICE, EXPERTS, HIDDEN, TOPK, experts
 from spark_ds41.tilelang import moe
 from spark_ds41.tilelang.linear import cast_mxfp8
@@ -30,7 +29,7 @@ def main():
     first = lambda stages, packed=False, threads=None: moe.w13_fused_swiglu_1bit(2 * inter, HIDDEN, topk=TOPK, block_M=16, block_N=128, num_stages=stages, swiglu_limit=10.0,
                                                                                  slot_map=slotted, packed_b=packed)
     second = lambda stages: moe.w2_fused_combine_1bit(HIDDEN, inter, topk=TOPK, block_M=16, block_N=128, num_stages=stages, slot_map=slotted)
-    fused = lambda blocks, packed=False: moe._mega_decode_moe_1bit_impl(HIDDEN, inter, topk=TOPK, num_sms=blocks, w2_slabs_per_task=1, swiglu_limit=10.0, slot_map=slotted, packed_b=packed)
+    fused = lambda blocks, packed=False: moe.mega_decode_moe_1bit(HIDDEN, inter, topk=TOPK, num_sms=blocks, w2_slabs_per_task=1, swiglu_limit=10.0, slot_map=slotted, packed_b=packed)
     arms = {
         "fused72": dict(mega_max_rows=768, decode_mega_1bit=lambda: fused(72)), "fused96": dict(mega_max_rows=768, decode_mega_1bit=lambda: fused(96)),
         "fused144": dict(mega_max_rows=768, decode_mega_1bit=lambda: fused(144)),
@@ -51,8 +50,6 @@ def main():
             try:
                 for key, value in changes.items():
                     setattr(plan, key, value() if callable(value) else value)
-                if key.startswith("decode_"):
-                    print(name, fit({key: getattr(plan, key)}), flush=True)
             except Exception as error:  # a pipeline that does not fit or compile
                 print(name, type(error).__name__, str(error)[:200], flush=True)
                 continue
