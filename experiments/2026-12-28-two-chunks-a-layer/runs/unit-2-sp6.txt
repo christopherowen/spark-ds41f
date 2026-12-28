@@ -1,0 +1,1370 @@
+...F.............................FFFFFFF.F..........F.......FsFF........ [ 64%]
+.........FFFFFFF
+=================================== FAILURES ===================================
+_______________________ test_a_finished_prompt_is_reused _______________________
+
+engine = <function engine.<locals>.build at 0xe2754965b110>
+
+    def test_a_finished_prompt_is_reused(engine):
+        utils, scheduler = engine()
+        first = _add(utils, scheduler, "first", 40000, offset=10, max_tokens=1)
+        while not first.is_finished():
+            _complete_step(scheduler, scheduler.schedule())
+        again = _add(utils, scheduler, "again", 40000, offset=10)
+        out = scheduler.schedule()
+>       assert again.num_cached_tokens >= 40000 - 256
+               ^^^^^^^^^^^^^^^^^^^^^^^
+E       AttributeError: 'Request' object has no attribute 'num_cached_tokens'. Did you mean: 'num_computed_tokens'?
+
+tests/v1/core/test_long_chunks.py:126: AttributeError
+_____________________ test_rows_past_the_body_come_and_go ______________________
+
+    def test_rows_past_the_body_come_and_go():
+        x = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.bfloat16, device="cuda")
+        address = x.data_ptr()
+        assert x.shape == (32816, 5120) and not x.any()
+        x.fill_(3)
+        tail = prompt_memory.mapped_tail_bytes()
+        assert tail > 270 << 20
+        before = free()
+        prompt_memory.unmap_tails()
+        assert free() - before > tail * 0.9 and prompt_memory.mapped_tail_bytes() == 0
+>       assert (x[:BODY_ROWS] == 3).all()  # small steps keep their rows
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamSynchronize
+
+tests/test_prompt_memory.py:33: AcceleratorError
+_________ test_rows_past_a_usual_chunk_have_memory_only_for_a_long_one _________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe27548f43af0>
+
+    def test_rows_past_a_usual_chunk_have_memory_only_for_a_long_one(monkeypatch):
+        sizes = cluster_features.ChunkSizes(32768, 61440, 32816, 61488)
+        monkeypatch.setattr(cluster_features, "get_chunk_sizes", lambda: sizes)
+>       x = prompt_memory.chunk_buffer(61488, 5120, dtype=torch.bfloat16, device="cuda", fill=7)
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_prompt_memory.py:46: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+rows = 61488, dtype = torch.bfloat16, device = 'cuda', fill = 7
+row_shape = (5120,)
+
+    def chunk_buffer(
+        rows: int,
+        *row_shape: int,
+        dtype: torch.dtype,
+        device: torch.device | str | None = None,
+        fill: float | None = 0,
+    ) -> torch.Tensor:
+        """A ``[rows, *row_shape]`` tensor of ``fill`` (``None``: any values).
+    
+        Its rows from ``BODY_ROWS`` on are ``fill`` again at the start of every long prompt.
+        """
+        dev = torch.get_default_device() if device is None else torch.device(device)
+        row_bytes = math.prod(row_shape) * dtype.itemsize
+        if (
+            dev.type != "cuda"
+            or (rows - BODY_ROWS) * row_bytes < MIN_TAIL_BYTES
+            or not enabled()
+        ):
+            if fill is None:
+                return torch.empty((rows, *row_shape), dtype=dtype, device=dev)
+            return torch.full((rows, *row_shape), fill, dtype=dtype, device=dev)
+        from spark_ds41.cluster_features import get_chunk_sizes
+        from spark_ds41.expert_slots.cache import _MappedDeviceArray
+    
+        index = torch.cuda.current_device() if dev.index is None else dev.index
+        marks = [BODY_ROWS * row_bytes, (get_chunk_sizes().usual_rows or rows) * row_bytes]
+        array = _MappedDeviceArray(rows * row_bytes, marks, index)
+        array.map_to(array.size)
+        out = torch.as_tensor(array, device=f"cuda:{index}").view(dtype).view(rows, *row_shape)
+        if fill is not None:
+>           out.fill_(fill)
+E           torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E           Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E           CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E           For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+
+/usr/local/lib/python3.14/dist-packages/spark_ds41/prompt_memory.py:125: AcceleratorError
+_______________ test_a_workspace_gives_a_chunk_what_it_asks_for ________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe27548f43bd0>
+
+    def test_a_workspace_gives_a_chunk_what_it_asks_for(monkeypatch):
+        """Its need may not go by the rows, so the share of a usual chunk is only where it starts."""
+        from vllm.v1.worker import workspace
+    
+        sizes = cluster_features.ChunkSizes(32768, 61440, 32816, 61488)
+        monkeypatch.setattr(cluster_features, "get_chunk_sizes", lambda: sizes)
+        manager = workspace.WorkspaceManager(torch.device("cuda:0"))
+        monkeypatch.setattr(workspace, "_manager", manager)
+>       (big,) = manager.get_simultaneous(((300 << 20,), torch.uint8))
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_prompt_memory.py:72: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/opt/spark-ds41f/candidate/vllm/vllm/v1/worker/workspace.py:286: in get_simultaneous
+    current_workspace = self._ensure_workspace_size(total_bytes)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/spark-ds41f/candidate/vllm/vllm/v1/worker/workspace.py:571: in _ensure_workspace_size
+    torch.accelerator.empty_cache()
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def empty_cache() -> None:
+        r"""Release all unoccupied cached memory currently held by the caching
+        allocator so that those can be used in other applications.
+    
+        .. note:: This function is a no-op if the memory allocator for the current
+            :ref:`accelerator <accelerators>` has not been initialized.
+        """
+        if not torch._C._accelerator_isAllocatorInitialized():
+            return
+>       torch._C._accelerator_emptyCache()
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuMemFree_v2
+
+/usr/local/lib/python3.14/dist-packages/torch/accelerator/memory.py:33: AcceleratorError
+____________ test_a_captured_graph_keeps_working_on_the_first_rows _____________
+
+    def test_a_captured_graph_keeps_working_on_the_first_rows():
+>       x = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_prompt_memory.py:87: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+rows = 32816, dtype = torch.float32, device = 'cuda', fill = 0
+row_shape = (5120,)
+
+    def chunk_buffer(
+        rows: int,
+        *row_shape: int,
+        dtype: torch.dtype,
+        device: torch.device | str | None = None,
+        fill: float | None = 0,
+    ) -> torch.Tensor:
+        """A ``[rows, *row_shape]`` tensor of ``fill`` (``None``: any values).
+    
+        Its rows from ``BODY_ROWS`` on are ``fill`` again at the start of every long prompt.
+        """
+        dev = torch.get_default_device() if device is None else torch.device(device)
+        row_bytes = math.prod(row_shape) * dtype.itemsize
+        if (
+            dev.type != "cuda"
+            or (rows - BODY_ROWS) * row_bytes < MIN_TAIL_BYTES
+            or not enabled()
+        ):
+            if fill is None:
+                return torch.empty((rows, *row_shape), dtype=dtype, device=dev)
+            return torch.full((rows, *row_shape), fill, dtype=dtype, device=dev)
+        from spark_ds41.cluster_features import get_chunk_sizes
+        from spark_ds41.expert_slots.cache import _MappedDeviceArray
+    
+        index = torch.cuda.current_device() if dev.index is None else dev.index
+        marks = [BODY_ROWS * row_bytes, (get_chunk_sizes().usual_rows or rows) * row_bytes]
+        array = _MappedDeviceArray(rows * row_bytes, marks, index)
+        array.map_to(array.size)
+        out = torch.as_tensor(array, device=f"cuda:{index}").view(dtype).view(rows, *row_shape)
+        if fill is not None:
+>           out.fill_(fill)
+E           torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E           Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E           CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E           For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+
+/usr/local/lib/python3.14/dist-packages/spark_ds41/prompt_memory.py:125: AcceleratorError
+______________ test_small_buffers_and_other_shapes_stay_ordinary _______________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe27548ffd010>
+
+    def test_small_buffers_and_other_shapes_stay_ordinary(monkeypatch):
+>       assert not prompt_memory.chunk_buffer(32816, dtype=torch.int32, device="cuda").any()
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_prompt_memory.py:105: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+rows = 32816, dtype = torch.int32, device = 'cuda', fill = 0, row_shape = ()
+
+    def chunk_buffer(
+        rows: int,
+        *row_shape: int,
+        dtype: torch.dtype,
+        device: torch.device | str | None = None,
+        fill: float | None = 0,
+    ) -> torch.Tensor:
+        """A ``[rows, *row_shape]`` tensor of ``fill`` (``None``: any values).
+    
+        Its rows from ``BODY_ROWS`` on are ``fill`` again at the start of every long prompt.
+        """
+        dev = torch.get_default_device() if device is None else torch.device(device)
+        row_bytes = math.prod(row_shape) * dtype.itemsize
+        if (
+            dev.type != "cuda"
+            or (rows - BODY_ROWS) * row_bytes < MIN_TAIL_BYTES
+            or not enabled()
+        ):
+            if fill is None:
+                return torch.empty((rows, *row_shape), dtype=dtype, device=dev)
+>           return torch.full((rows, *row_shape), fill, dtype=dtype, device=dev)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E           Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E           CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E           For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+
+/usr/local/lib/python3.14/dist-packages/spark_ds41/prompt_memory.py:115: AcceleratorError
+____________________ test_a_dropped_buffer_frees_its_memory ____________________
+
+    def test_a_dropped_buffer_frees_its_memory():
+>       before = free()
+                 ^^^^^^
+
+tests/test_prompt_memory.py:112: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_prompt_memory.py:19: in free
+    torch.cuda.synchronize()
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+device = None
+
+    def synchronize(device: Device = None) -> None:
+        r"""Wait for all kernels in all streams on a CUDA device to complete.
+    
+        Args:
+            device (torch.device or int, optional): device for which to synchronize.
+                It uses the current device, given by :func:`~torch.cuda.current_device`,
+                if :attr:`device` is ``None`` (default).
+        """
+        _lazy_init()
+        with torch.cuda.device(device):
+>           return torch._C._cuda_synchronize()
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E           torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E           Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E           CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E           For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E           The CUDA driver logged these messages, which may provide useful details:
+E           Sticky error detected
+E           Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuCtxSynchronize_v2
+
+/usr/local/lib/python3.14/dist-packages/torch/cuda/__init__.py:1385: AcceleratorError
+__________ test_a_workspace_keeps_what_small_steps_and_graphs_ask_for __________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe27548ffd160>
+
+    def test_a_workspace_keeps_what_small_steps_and_graphs_ask_for(monkeypatch):
+        from vllm.v1.worker import workspace
+    
+        manager = workspace.WorkspaceManager(torch.device("cuda:0"))
+        monkeypatch.setattr(workspace, "_manager", manager)
+>       (big,) = manager.get_simultaneous(((300 << 20,), torch.uint8))
+                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/test_prompt_memory.py:126: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/opt/spark-ds41f/candidate/vllm/vllm/v1/worker/workspace.py:286: in get_simultaneous
+    current_workspace = self._ensure_workspace_size(total_bytes)
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/opt/spark-ds41f/candidate/vllm/vllm/v1/worker/workspace.py:571: in _ensure_workspace_size
+    torch.accelerator.empty_cache()
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def empty_cache() -> None:
+        r"""Release all unoccupied cached memory currently held by the caching
+        allocator so that those can be used in other applications.
+    
+        .. note:: This function is a no-op if the memory allocator for the current
+            :ref:`accelerator <accelerators>` has not been initialized.
+        """
+        if not torch._C._accelerator_isAllocatorInitialized():
+            return
+>       torch._C._accelerator_emptyCache()
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuMemFree_v2
+
+/usr/local/lib/python3.14/dist-packages/torch/accelerator/memory.py:33: AcceleratorError
+_____________ test_layers_of_a_slot_pool_share_the_ticket_scratch ______________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe27548ffe510>
+
+    def test_layers_of_a_slot_pool_share_the_ticket_scratch(monkeypatch):
+        from types import SimpleNamespace
+    
+        from spark_ds41.tilelang import moe
+    
+        monkeypatch.setattr(moe, "_pool_ticket_buffers", None)
+    
+        def layer(slot_map):
+            plan = SimpleNamespace(
+                slot_map=slot_map, max_rows=32816, _l2_band_fp32=None, _l2_tickets=None, _l2_work_ctrs=None
+            )
+            return moe.MoeExpertsV41Plan._ensure_l2_ticket_buffers(
+                plan, 600, 16, torch.device("cuda:0")
+            )
+    
+>       (band, tickets, _), (band2, tickets2, _) = layer(True), layer(True)
+                                                   ^^^^^^^^^^^
+
+tests/test_prompt_memory.py:194: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+tests/test_prompt_memory.py:190: in layer
+    return moe.MoeExpertsV41Plan._ensure_l2_ticket_buffers(
+/usr/local/lib/python3.14/dist-packages/spark_ds41/tilelang/moe.py:9532: in _ensure_l2_ticket_buffers
+    band_fp32, tickets = _slot_pool_ticket_buffers(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+rows = 32816, device = device(type='cuda', index=0)
+
+    def _slot_pool_ticket_buffers(
+        rows: int, device: torch.device
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """The L2-ticket kernel's scratch, one for all layers whose experts share a slot pool.
+    
+        Those layers run one after the other, and the kernel leaves every ticket at zero.
+        """
+        from spark_ds41.prompt_memory import chunk_buffer
+    
+        global _pool_ticket_buffers
+        kept = _pool_ticket_buffers
+        if kept is None or kept[0].shape[0] < rows or kept[0].device != device:
+            kept = _pool_ticket_buffers = (
+                chunk_buffer(rows, 256, dtype=torch.float32, device=device, fill=None),
+>               torch.zeros((rows,), dtype=torch.uint32, device=device),
+                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            )
+E           torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E           Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E           CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E           For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E           The CUDA driver logged these messages, which may provide useful details:
+E           Sticky error detected
+E           Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuMemsetD8Async
+
+/usr/local/lib/python3.14/dist-packages/spark_ds41/tilelang/moe.py:7865: AcceleratorError
+_______________________ test_memory_goes_and_comes_back ________________________
+
+    def test_memory_goes_and_comes_back():
+        """The slots start without the memory, and a refusal is not repeated at every step."""
+        pool = _bare_pool()
+        slots = pool.total_slots
+        calls = []
+        pool.memory_slots, pool.mapped_slots, pool._allocated = 4, slots - 4, True
+        answer = [False, True]
+    
+        def back(mapped: int) -> bool:
+            assert mapped == slots
+            calls.append("back")
+            ok = answer.pop(0)
+            pool.mapped_slots = slots if ok else slots - 4
+            return ok
+    
+        def release(mapped: int, rows: int) -> None:
+            assert (mapped, rows) == (slots - 4, 4096)
+            calls.append("release")
+            pool.mapped_slots = mapped
+    
+        pool._take_memory_back, pool._release_memory = back, release
+        pool.prepare_memory(16384, prompt_under_way=True)
+        assert calls == []  # the prompt has it already
+        for _ in range(10):
+            pool.prepare_memory(1, prompt_under_way=True)
+        assert calls == []
+        for _ in range(4 + 255):
+            pool.prepare_memory(1, prompt_under_way=False)
+        assert calls == ["back"]
+        pool.prepare_memory(1, prompt_under_way=False)
+        assert calls == ["back", "back"]
+        for rows in (200, 2000, 4095):  # the buffers always have the rows of these steps
+>           pool.prepare_memory(rows, prompt_under_way=False)
+
+tests/kernels/moe/test_expert_pool_prefill_plan.py:156: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/usr/local/lib/python3.14/dist-packages/spark_ds41/expert_slots/cache.py:4075: in prepare_memory
+    torch.cuda.empty_cache()
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def empty_cache() -> None:
+        r"""Release all unoccupied cached memory currently held by the caching
+        allocator so that those can be used in other GPU application and visible in
+        `nvidia-smi`.
+    
+        .. note::
+            :func:`~torch.cuda.empty_cache` doesn't increase the amount of GPU
+            memory available for PyTorch. However, it may help reduce fragmentation
+            of GPU memory in certain cases. See :ref:`cuda-memory-management` for
+            more details about GPU memory management.
+        """
+        if is_initialized():
+>           torch._C._cuda_emptyCache()
+E           torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E           Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E           CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E           For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E           The CUDA driver logged these messages, which may provide useful details:
+E           Sticky error detected
+E           Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuMemFree_v2
+
+/usr/local/lib/python3.14/dist-packages/torch/cuda/memory.py:234: AcceleratorError
+_____ test_a_planned_prompt_reads_less_and_computes_the_same[pinned-False] _____
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_a_planned_prompt_reads_le0')
+lend = False
+request = <FixtureRequest for <Function test_a_planned_prompt_reads_less_and_computes_the_same[pinned-False]>>
+
+    @pytest.mark.parametrize("lend", [False, True])
+    @pytest.mark.usefixtures("slot_memory")
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+    def test_a_planned_prompt_reads_less_and_computes_the_same(
+        tmp_path: Path, lend: bool, request: pytest.FixtureRequest
+    ):
+        from spark_ds41.tilelang import linear, moe
+    
+        if lend and request.getfixturevalue("slot_memory") != "device":
+            pytest.skip("only GPU memory is lent")
+        layers, planned, slots, topk, hidden, inter, rows = 16, 8, 256, 4, 256, 128, 1024
+        if lend:
+            hidden, inter = 1024, 512  # so that the scratch takes a quarter of the slots, not most
+        ref_plan = moe.MoeExpertsV41Plan(
+            EXPERTS, topk, hidden, inter, narrow_codes=False, slot_map=False
+        )
+        plan = moe.MoeExpertsV41Plan(
+            EXPERTS, topk, hidden, inter, num_slots=slots, narrow_codes=False, slot_map=True
+        )
+        ref_plan.declare_kernels()
+        plan.declare_kernels()
+        meta = ExpertPackMeta.from_plan(plan)
+        refs, packs = [], []
+        for lid in range(layers):
+>           raw = _make_random_weights(EXPERTS, hidden, inter, seed=9300 + lid)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/kernels/moe/test_expert_pool_prefill_plan.py:269: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+num_experts = 64, hidden = 256, intermediate = 128, seed = 9300
+
+    def _make_random_weights(
+        num_experts: int, hidden: int, intermediate: int, *, seed: int = 17
+    ):
+        gen = torch.Generator(device="cpu").manual_seed(seed)
+        w13 = torch.randint(
+            -128,
+            127,
+            (num_experts, 2 * intermediate, hidden // 2),
+            dtype=torch.int8,
+            generator=gen,
+>       ).cuda()
+          ^^^^^^
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamIsCapturing
+
+tests/kernels/moe/test_deepseek_v41_expert_slots.py:45: AcceleratorError
+----------------------------- Captured stdout call -----------------------------
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_swiglu_cast_kernel` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_swiglu_cast_kernel` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_swiglu_cast_kernel` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 18:05:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:21  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:21  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 18:05:21  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 18:05:21  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:22  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_swiglu_cast_kernel`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:22  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_swiglu_cast_kernel`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:22  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_swiglu_cast_kernel`
+2026-12-28 18:05:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:23  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:23  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:23  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:23  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:23  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:23  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:23  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:23  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:23  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:23  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 18:05:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 18:05:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 18:05:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 18:05:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `copy_valid_routes` with `out_idx=None`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `router_lookahead_topk` with `out_idx=None`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `router_lookahead_topk` with `out_idx=None`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `router_lookahead_topk` with `out_idx=None`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `router_lookahead_topk` with `out_idx=None`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 18:05:27  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 18:05:28  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 18:05:28  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `copy_valid_routes`
+2026-12-28 18:05:28  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `router_lookahead_topk`
+2026-12-28 18:05:28  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `router_lookahead_topk`
+2026-12-28 18:05:28  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `router_lookahead_topk`
+2026-12-28 18:05:28  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `router_lookahead_topk`
+------------------------------ Captured log call -------------------------------
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_swiglu_cast_kernel` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_swiglu_cast_kernel` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_swiglu_cast_kernel` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_combine`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_combine`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+WARNING  tilelang.cache.kernel_cache:kernel_cache.py:536 Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_swiglu_cast_kernel`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+WARNING  tilelang.cache.kernel_cache:kernel_cache.py:536 Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_swiglu_cast_kernel`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+WARNING  tilelang.cache.kernel_cache:kernel_cache.py:536 Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_swiglu_cast_kernel`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `copy_valid_routes` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `router_lookahead_topk` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `router_lookahead_topk` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `router_lookahead_topk` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `router_lookahead_topk` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_combine`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_combine`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_combine`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_combine`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_dispatch`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `copy_valid_routes`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `router_lookahead_topk`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `router_lookahead_topk`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `router_lookahead_topk`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `router_lookahead_topk`
+_____ test_a_planned_prompt_reads_less_and_computes_the_same[device-False] _____
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_a_planned_prompt_reads_le2')
+lend = False
+request = <FixtureRequest for <Function test_a_planned_prompt_reads_less_and_computes_the_same[device-False]>>
+
+    @pytest.mark.parametrize("lend", [False, True])
+    @pytest.mark.usefixtures("slot_memory")
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+    def test_a_planned_prompt_reads_less_and_computes_the_same(
+        tmp_path: Path, lend: bool, request: pytest.FixtureRequest
+    ):
+        from spark_ds41.tilelang import linear, moe
+    
+        if lend and request.getfixturevalue("slot_memory") != "device":
+            pytest.skip("only GPU memory is lent")
+        layers, planned, slots, topk, hidden, inter, rows = 16, 8, 256, 4, 256, 128, 1024
+        if lend:
+            hidden, inter = 1024, 512  # so that the scratch takes a quarter of the slots, not most
+        ref_plan = moe.MoeExpertsV41Plan(
+            EXPERTS, topk, hidden, inter, narrow_codes=False, slot_map=False
+        )
+        plan = moe.MoeExpertsV41Plan(
+            EXPERTS, topk, hidden, inter, num_slots=slots, narrow_codes=False, slot_map=True
+        )
+        ref_plan.declare_kernels()
+        plan.declare_kernels()
+        meta = ExpertPackMeta.from_plan(plan)
+        refs, packs = [], []
+        for lid in range(layers):
+>           raw = _make_random_weights(EXPERTS, hidden, inter, seed=9300 + lid)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/kernels/moe/test_expert_pool_prefill_plan.py:269: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+num_experts = 64, hidden = 256, intermediate = 128, seed = 9300
+
+    def _make_random_weights(
+        num_experts: int, hidden: int, intermediate: int, *, seed: int = 17
+    ):
+        gen = torch.Generator(device="cpu").manual_seed(seed)
+        w13 = torch.randint(
+            -128,
+            127,
+            (num_experts, 2 * intermediate, hidden // 2),
+            dtype=torch.int8,
+            generator=gen,
+>       ).cuda()
+          ^^^^^^
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamIsCapturing
+
+tests/kernels/moe/test_deepseek_v41_expert_slots.py:45: AcceleratorError
+_____ test_a_planned_prompt_reads_less_and_computes_the_same[device-True] ______
+
+tmp_path = PosixPath('/tmp/pytest-of-root/pytest-0/test_a_planned_prompt_reads_le3')
+lend = True
+request = <FixtureRequest for <Function test_a_planned_prompt_reads_less_and_computes_the_same[device-True]>>
+
+    @pytest.mark.parametrize("lend", [False, True])
+    @pytest.mark.usefixtures("slot_memory")
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+    def test_a_planned_prompt_reads_less_and_computes_the_same(
+        tmp_path: Path, lend: bool, request: pytest.FixtureRequest
+    ):
+        from spark_ds41.tilelang import linear, moe
+    
+        if lend and request.getfixturevalue("slot_memory") != "device":
+            pytest.skip("only GPU memory is lent")
+        layers, planned, slots, topk, hidden, inter, rows = 16, 8, 256, 4, 256, 128, 1024
+        if lend:
+            hidden, inter = 1024, 512  # so that the scratch takes a quarter of the slots, not most
+        ref_plan = moe.MoeExpertsV41Plan(
+            EXPERTS, topk, hidden, inter, narrow_codes=False, slot_map=False
+        )
+        plan = moe.MoeExpertsV41Plan(
+            EXPERTS, topk, hidden, inter, num_slots=slots, narrow_codes=False, slot_map=True
+        )
+        ref_plan.declare_kernels()
+        plan.declare_kernels()
+        meta = ExpertPackMeta.from_plan(plan)
+        refs, packs = [], []
+        for lid in range(layers):
+>           raw = _make_random_weights(EXPERTS, hidden, inter, seed=9300 + lid)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/kernels/moe/test_expert_pool_prefill_plan.py:269: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+num_experts = 64, hidden = 1024, intermediate = 512, seed = 9300
+
+    def _make_random_weights(
+        num_experts: int, hidden: int, intermediate: int, *, seed: int = 17
+    ):
+        gen = torch.Generator(device="cpu").manual_seed(seed)
+        w13 = torch.randint(
+            -128,
+            127,
+            (num_experts, 2 * intermediate, hidden // 2),
+            dtype=torch.int8,
+            generator=gen,
+>       ).cuda()
+          ^^^^^^
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamIsCapturing
+
+tests/kernels/moe/test_deepseek_v41_expert_slots.py:45: AcceleratorError
+----------------------------- Captured stdout call -----------------------------
+2026-12-28 18:05:30  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_swiglu_cast_kernel` with `out_idx=None`
+2026-12-28 18:05:30  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:30  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 18:05:30  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:30  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:30  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:30  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:30  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:30  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_swiglu_cast_kernel` with `out_idx=None`
+2026-12-28 18:05:30  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_swiglu_cast_kernel` with `out_idx=None`
+2026-12-28 18:05:30  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:30  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:30  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 18:05:30  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 18:05:30  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 18:05:31  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 18:05:31  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 18:05:31  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 18:05:31  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 18:05:31  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_swiglu_cast_kernel`
+2026-12-28 18:05:31  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_swiglu_cast_kernel`
+2026-12-28 18:05:31  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_swiglu_cast_kernel`
+2026-12-28 18:05:31  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:32  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:32  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:32  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:32  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:32  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:32  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:32  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:34  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:34  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:34  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 18:05:34  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 18:05:34  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:34  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:34  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 18:05:34  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:34  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:34  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:34  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 18:05:34  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 18:05:35  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 18:05:35  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 18:05:35  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 18:05:35  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 18:05:35  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:35  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:35  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:35  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:35  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:35  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:35  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 18:05:36  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+------------------------------ Captured log call -------------------------------
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_swiglu_cast_kernel` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_swiglu_cast_kernel` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_swiglu_cast_kernel` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_combine`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_combine`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_combine`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_combine`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_swiglu_cast_kernel`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_swiglu_cast_kernel`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_swiglu_cast_kernel`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_combine`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_combine`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_combine`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_combine`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+_ test_five_segment_forward_bit_identical_with_intervening_decodes_and_buffer_clobber[False] _
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe2778eb12b30>
+compact = False
+
+    @pytest.mark.parametrize("compact", [False, True])
+    def test_five_segment_forward_bit_identical_with_intervening_decodes_and_buffer_clobber(
+        monkeypatch, compact
+    ):
+        reset_l2_calls: list[int] = []
+        monkeypatch.setattr(
+            native.l2_prefetch,
+            "maybe_reset_persisting_l2",
+            lambda n: reset_l2_calls.append(int(n)) or False,
+        )
+    
+        tokens = 12
+        ids = torch.arange(10, 10 + tokens, dtype=torch.int32)
+        positions = torch.arange(100, 100 + tokens, dtype=torch.int64)
+        qsl = torch.tensor([0, tokens], dtype=torch.int32)
+        lb = torch.full((1, 3), -1, dtype=torch.int32)
+        ced_indices = torch.tensor([2, 5, 9, 11, -1, -1], dtype=torch.int64) if compact else None
+    
+        # Reference unsplit [0, 40) forward.
+        ref_h = _build_synthetic_model(monkeypatch, with_engram=True, with_sink=True, with_glp=True)
+        ref_h.model.glp.rows[:tokens].copy_(torch.tensor([i % 2 for i in range(tokens)], dtype=torch.int32))
+        ref_h.model.glp.step_active = True
+>       ref_h.model.prepare_disk_engram(ids, qsl, lb, early=None)
+
+tests/models/test_deepseek_v4_1_layer_segments.py:823: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/usr/local/lib/python3.14/dist-packages/spark_ds41/model/model.py:1457: in prepare_disk_engram
+    if torch.cuda.is_current_stream_capturing():
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def is_current_stream_capturing() -> bool:
+        r"""Return True if CUDA graph capture is underway on the current CUDA stream, False otherwise.
+    
+        If a CUDA context does not exist on the current device, returns False without initializing the context.
+        """
+>       return _cuda_isCurrentStreamCapturing()
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamIsCapturing
+
+/usr/local/lib/python3.14/dist-packages/torch/cuda/graphs.py:92: AcceleratorError
+_ test_five_segment_forward_bit_identical_with_intervening_decodes_and_buffer_clobber[True] _
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe27547b42200>
+compact = True
+
+    @pytest.mark.parametrize("compact", [False, True])
+    def test_five_segment_forward_bit_identical_with_intervening_decodes_and_buffer_clobber(
+        monkeypatch, compact
+    ):
+        reset_l2_calls: list[int] = []
+        monkeypatch.setattr(
+            native.l2_prefetch,
+            "maybe_reset_persisting_l2",
+            lambda n: reset_l2_calls.append(int(n)) or False,
+        )
+    
+        tokens = 12
+        ids = torch.arange(10, 10 + tokens, dtype=torch.int32)
+        positions = torch.arange(100, 100 + tokens, dtype=torch.int64)
+        qsl = torch.tensor([0, tokens], dtype=torch.int32)
+        lb = torch.full((1, 3), -1, dtype=torch.int32)
+        ced_indices = torch.tensor([2, 5, 9, 11, -1, -1], dtype=torch.int64) if compact else None
+    
+        # Reference unsplit [0, 40) forward.
+        ref_h = _build_synthetic_model(monkeypatch, with_engram=True, with_sink=True, with_glp=True)
+        ref_h.model.glp.rows[:tokens].copy_(torch.tensor([i % 2 for i in range(tokens)], dtype=torch.int32))
+        ref_h.model.glp.step_active = True
+>       ref_h.model.prepare_disk_engram(ids, qsl, lb, early=None)
+
+tests/models/test_deepseek_v4_1_layer_segments.py:823: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/usr/local/lib/python3.14/dist-packages/spark_ds41/model/model.py:1457: in prepare_disk_engram
+    if torch.cuda.is_current_stream_capturing():
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def is_current_stream_capturing() -> bool:
+        r"""Return True if CUDA graph capture is underway on the current CUDA stream, False otherwise.
+    
+        If a CUDA context does not exist on the current device, returns False without initializing the context.
+        """
+>       return _cuda_isCurrentStreamCapturing()
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamIsCapturing
+
+/usr/local/lib/python3.14/dist-packages/torch/cuda/graphs.py:92: AcceleratorError
+_________ test_resident_engram_rows_survive_a_decode_between_segments __________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe27546ccdf60>
+
+    def test_resident_engram_rows_survive_a_decode_between_segments(monkeypatch):
+        """Resuming at layer 14 looks up every prefill row, not the decode step's count."""
+        # The query starts come from the forward context, which this harness has none of;
+        # the synthetic hash ignores them.
+        monkeypatch.setattr(
+            native, "_resolve_engram_query_start_loc", lambda *_args: (None, None)
+        )
+        tokens = 12
+        ids = torch.arange(10, 10 + tokens, dtype=torch.int32)
+        positions = torch.arange(100, 100 + tokens, dtype=torch.int64)
+    
+        def build():
+            return _build_synthetic_model(
+                monkeypatch, with_engram=True, resident_engram=True, with_sink=False
+            )
+    
+        ref_h = build()
+>       ref_out, ref_aux = ref_h.model(ids, positions, None)
+                           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/models/test_deepseek_v4_1_layer_segments.py:895: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/usr/local/lib/python3.14/dist-packages/torch/nn/modules/module.py:1787: in _wrapped_call_impl
+    return self._call_impl(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/local/lib/python3.14/dist-packages/torch/nn/modules/module.py:1798: in _call_impl
+    return forward_call(*args, **kwargs)
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+/usr/local/lib/python3.14/dist-packages/spark_ds41/model/model.py:2648: in forward
+    and not torch.cuda.is_current_stream_capturing()
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def is_current_stream_capturing() -> bool:
+        r"""Return True if CUDA graph capture is underway on the current CUDA stream, False otherwise.
+    
+        If a CUDA context does not exist on the current device, returns False without initializing the context.
+        """
+>       return _cuda_isCurrentStreamCapturing()
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamIsCapturing
+
+/usr/local/lib/python3.14/dist-packages/torch/cuda/graphs.py:92: AcceleratorError
+____________ test_rank_order_parts_unreduced_sp_carry_bit_identity _____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe27548fd9fd0>
+
+    def test_rank_order_parts_unreduced_sp_carry_bit_identity(monkeypatch):
+        tokens = 12
+        ids = torch.arange(20, 20 + tokens, dtype=torch.int32)
+        positions = torch.arange(200, 200 + tokens, dtype=torch.int64)
+        qsl = torch.tensor([0, tokens], dtype=torch.int32)
+        lb = torch.full((1, 3), -1, dtype=torch.int32)
+    
+        ref_h = _build_synthetic_model(
+            monkeypatch,
+            with_engram=True,
+            with_sink=True,
+            sp_min_rows=8,
+            sp_world_size=4,
+            sp_rank=1,
+            sp_unreduced=True,
+        )
+>       ref_h.model.prepare_disk_engram(ids, qsl, lb, early=None)
+
+tests/models/test_deepseek_v4_1_layer_segments.py:938: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/usr/local/lib/python3.14/dist-packages/spark_ds41/model/model.py:1457: in prepare_disk_engram
+    if torch.cuda.is_current_stream_capturing():
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def is_current_stream_capturing() -> bool:
+        r"""Return True if CUDA graph capture is underway on the current CUDA stream, False otherwise.
+    
+        If a CUDA context does not exist on the current device, returns False without initializing the context.
+        """
+>       return _cuda_isCurrentStreamCapturing()
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamIsCapturing
+
+/usr/local/lib/python3.14/dist-packages/torch/cuda/graphs.py:92: AcceleratorError
+_______________ test_encoder_only_segment_early_exit[segments0] ________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe27546d5b1c0>
+segments = [((0, 2), False), ((2, 8), False), ((8, 14), False), ((14, 21), True)]
+
+    @pytest.mark.parametrize(
+        "segments",
+        [
+            # Coalesced 4-segment encoder_only path ([20, 21) folded into [14, 21)).
+            [
+                ((0, 2), False),
+                ((2, 8), False),
+                ((8, 14), False),
+                ((14, 21), True),
+            ],
+            # Legacy explicit 5-segment encoder_only path.
+            [
+                ((0, 2), False),
+                ((2, 8), False),
+                ((8, 14), False),
+                ((14, 20), False),
+                ((20, 21), True),
+            ],
+        ],
+    )
+    def test_encoder_only_segment_early_exit(monkeypatch, segments):
+        tokens = 12
+        ids = torch.arange(30, 30 + tokens, dtype=torch.int32)
+        positions = torch.arange(300, 300 + tokens, dtype=torch.int64)
+        qsl = torch.tensor([0, tokens], dtype=torch.int32)
+        lb = torch.full((1, 3), -1, dtype=torch.int32)
+        ced_indices = torch.tensor([0, 1], dtype=torch.int64)
+    
+        # Reference unsplit encoder_only run.
+        ref_h = _build_synthetic_model(monkeypatch, with_engram=True, with_sink=False)
+        ref_h.model._ced_encoder_only = True
+>       ref_h.model.prepare_disk_engram(ids, qsl, lb, early=None)
+
+tests/models/test_deepseek_v4_1_layer_segments.py:1020: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/usr/local/lib/python3.14/dist-packages/spark_ds41/model/model.py:1457: in prepare_disk_engram
+    if torch.cuda.is_current_stream_capturing():
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def is_current_stream_capturing() -> bool:
+        r"""Return True if CUDA graph capture is underway on the current CUDA stream, False otherwise.
+    
+        If a CUDA context does not exist on the current device, returns False without initializing the context.
+        """
+>       return _cuda_isCurrentStreamCapturing()
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamIsCapturing
+
+/usr/local/lib/python3.14/dist-packages/torch/cuda/graphs.py:92: AcceleratorError
+_______________ test_encoder_only_segment_early_exit[segments1] ________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe27546d5b8c0>
+segments = [((0, 2), False), ((2, 8), False), ((8, 14), False), ((14, 20), False), ((20, 21), True)]
+
+    @pytest.mark.parametrize(
+        "segments",
+        [
+            # Coalesced 4-segment encoder_only path ([20, 21) folded into [14, 21)).
+            [
+                ((0, 2), False),
+                ((2, 8), False),
+                ((8, 14), False),
+                ((14, 21), True),
+            ],
+            # Legacy explicit 5-segment encoder_only path.
+            [
+                ((0, 2), False),
+                ((2, 8), False),
+                ((8, 14), False),
+                ((14, 20), False),
+                ((20, 21), True),
+            ],
+        ],
+    )
+    def test_encoder_only_segment_early_exit(monkeypatch, segments):
+        tokens = 12
+        ids = torch.arange(30, 30 + tokens, dtype=torch.int32)
+        positions = torch.arange(300, 300 + tokens, dtype=torch.int64)
+        qsl = torch.tensor([0, tokens], dtype=torch.int32)
+        lb = torch.full((1, 3), -1, dtype=torch.int32)
+        ced_indices = torch.tensor([0, 1], dtype=torch.int64)
+    
+        # Reference unsplit encoder_only run.
+        ref_h = _build_synthetic_model(monkeypatch, with_engram=True, with_sink=False)
+        ref_h.model._ced_encoder_only = True
+>       ref_h.model.prepare_disk_engram(ids, qsl, lb, early=None)
+
+tests/models/test_deepseek_v4_1_layer_segments.py:1020: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/usr/local/lib/python3.14/dist-packages/spark_ds41/model/model.py:1457: in prepare_disk_engram
+    if torch.cuda.is_current_stream_capturing():
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def is_current_stream_capturing() -> bool:
+        r"""Return True if CUDA graph capture is underway on the current CUDA stream, False otherwise.
+    
+        If a CUDA context does not exist on the current device, returns False without initializing the context.
+        """
+>       return _cuda_isCurrentStreamCapturing()
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamIsCapturing
+
+/usr/local/lib/python3.14/dist-packages/torch/cuda/graphs.py:92: AcceleratorError
+________ test_the_rest_of_a_chunk_in_one_piece_is_bit_identical[1-True] ________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe27546d867b0>
+encoder_only = True, pauses = 1
+
+    @pytest.mark.parametrize("encoder_only", [True, False])
+    @pytest.mark.parametrize("pauses", range(1, 8))
+    def test_the_rest_of_a_chunk_in_one_piece_is_bit_identical(
+        monkeypatch, encoder_only, pauses
+    ):
+        """The scheduler runs what is left of a chunk in one piece once nothing could
+        use its pauses, from any of the recipe's boundaries."""
+        boundaries = (2, 5, 8, 11, 14, 17, 20)
+        if encoder_only and pauses == len(boundaries):
+            pytest.skip("an encoder-only chunk has no boundary at 20")
+        tokens, end = 12, 21 if encoder_only else 40
+        ids = torch.arange(30, 30 + tokens, dtype=torch.int32)
+        positions = torch.arange(300, 300 + tokens, dtype=torch.int64)
+        qsl = torch.tensor([0, tokens], dtype=torch.int32)
+        lb = torch.full((1, 3), -1, dtype=torch.int32)
+        ced_indices = torch.tensor([0, 1], dtype=torch.int64)
+    
+        def build():
+            h = _build_synthetic_model(monkeypatch, with_engram=True, with_sink=False)
+            h.model._ced_encoder_only = encoder_only
+            return h
+    
+        whole = build()
+>       whole.model.prepare_disk_engram(ids, qsl, lb, early=None)
+
+tests/models/test_deepseek_v4_1_layer_segments.py:1076: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+/usr/local/lib/python3.14/dist-packages/spark_ds41/model/model.py:1457: in prepare_disk_engram
+    if torch.cuda.is_current_stream_capturing():
+       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+    def is_current_stream_capturing() -> bool:
+        r"""Return True if CUDA graph capture is underway on the current CUDA stream, False otherwise.
+    
+        If a CUDA context does not exist on the current device, returns False without initializing the context.
+        """
+>       return _cuda_isCurrentStreamCapturing()
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       torch.AcceleratorError: CUDA error: an illegal memory access was encountered
+E       Search for `cudaErrorIllegalAddress' in https://docs.nvidia.com/cuda/cuda-runtime-api/group__CUDART__TYPES.html for more information.
+E       CUDA kernel errors might be asynchronously reported at some other API call, so the stacktrace below might be incorrect.
+E       For debugging consider passing CUDA_LAUNCH_BLOCKING=1
+E       The CUDA driver logged these messages, which may provide useful details:
+E       Sticky error detected
+E       Returning 700 (CUDA_ERROR_ILLEGAL_ADDRESS) from cuStreamIsCapturing
+
+/usr/local/lib/python3.14/dist-packages/torch/cuda/graphs.py:92: AcceleratorError
+=============================== warnings summary ===============================
+../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/v1/core/test_long_chunks.py::test_a_finished_prompt_is_reused - ...
+FAILED tests/test_prompt_memory.py::test_rows_past_the_body_come_and_go - tor...
+FAILED tests/test_prompt_memory.py::test_rows_past_a_usual_chunk_have_memory_only_for_a_long_one
+FAILED tests/test_prompt_memory.py::test_a_workspace_gives_a_chunk_what_it_asks_for
+FAILED tests/test_prompt_memory.py::test_a_captured_graph_keeps_working_on_the_first_rows
+FAILED tests/test_prompt_memory.py::test_small_buffers_and_other_shapes_stay_ordinary
+FAILED tests/test_prompt_memory.py::test_a_dropped_buffer_frees_its_memory - ...
+FAILED tests/test_prompt_memory.py::test_a_workspace_keeps_what_small_steps_and_graphs_ask_for
+FAILED tests/test_prompt_memory.py::test_layers_of_a_slot_pool_share_the_ticket_scratch
+FAILED tests/kernels/moe/test_expert_pool_prefill_plan.py::test_memory_goes_and_comes_back
+FAILED tests/kernels/moe/test_expert_pool_prefill_plan.py::test_a_planned_prompt_reads_less_and_computes_the_same[pinned-False]
+FAILED tests/kernels/moe/test_expert_pool_prefill_plan.py::test_a_planned_prompt_reads_less_and_computes_the_same[device-False]
+FAILED tests/kernels/moe/test_expert_pool_prefill_plan.py::test_a_planned_prompt_reads_less_and_computes_the_same[device-True]
+FAILED tests/models/test_deepseek_v4_1_layer_segments.py::test_five_segment_forward_bit_identical_with_intervening_decodes_and_buffer_clobber[False]
+FAILED tests/models/test_deepseek_v4_1_layer_segments.py::test_five_segment_forward_bit_identical_with_intervening_decodes_and_buffer_clobber[True]
+FAILED tests/models/test_deepseek_v4_1_layer_segments.py::test_resident_engram_rows_survive_a_decode_between_segments
+FAILED tests/models/test_deepseek_v4_1_layer_segments.py::test_rank_order_parts_unreduced_sp_carry_bit_identity
+FAILED tests/models/test_deepseek_v4_1_layer_segments.py::test_encoder_only_segment_early_exit[segments0]
+FAILED tests/models/test_deepseek_v4_1_layer_segments.py::test_encoder_only_segment_early_exit[segments1]
+FAILED tests/models/test_deepseek_v4_1_layer_segments.py::test_the_rest_of_a_chunk_in_one_piece_is_bit_identical[1-True]
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 20 failures !!!!!!!!!!!!!!!!!!!!!!!!!!
+20 failed, 67 passed, 1 skipped, 14 warnings in 31.72s
+exit 1

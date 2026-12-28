@@ -1,0 +1,2073 @@
+........................................................................ [  3%]
+........................................................................ [  6%]
+.................FF.....FFFF.................F.......................... [  9%]
+........................................................................ [ 13%]
+........................................................................ [ 16%]
+........................................................................ [ 19%]
+........................................................................ [ 23%]
+........................................................................ [ 26%]
+........................................................................ [ 29%]
+........................................................................ [ 33%]
+........................................................................ [ 36%]
+........................................................................ [ 39%]
+........................................................................ [ 43%]
+........................................................................ [ 46%]
+........................................................................ [ 49%]
+........................................................................ [ 53%]
+........................................................................ [ 56%]
+........................................................................ [ 59%]
+........................................................................ [ 63%]
+........................................................................ [ 66%]
+........................................................................ [ 69%]
+........................................................................ [ 73%]
+........................................................................ [ 76%]
+..........................FFFFFFFFFFFFF
+=================================== FAILURES ===================================
+_______ test_swa_capacity_bounds_blocks_held_under_async_chunked_prefill _______
+
+    def test_swa_capacity_bounds_blocks_held_under_async_chunked_prefill():
+        budget, block_size = 64, 16
+        layer = sliding_window_layer(
+            AttentionSpec(
+                block_size=block_size,
+                num_kv_heads=1,
+                head_size=1,
+                dtype=torch.float32,
+            ),
+            sliding_window=32,
+        )
+>       scheduler = create_scheduler(
+            max_num_seqs=4,
+            max_num_batched_tokens=budget,
+            block_size=block_size,
+            max_model_len=1024,
+            num_blocks=1000,
+            async_scheduling=True,
+            kv_cache_layer_config=layer,
+        )
+
+tests/v1/core/test_kv_cache_ds41_seams.py:900: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+model = 'facebook/opt-125m', max_num_seqs = 4, max_num_active_seqs = None
+max_num_batched_tokens = 64, enable_chunked_prefill = True
+enable_prefix_caching = False, long_prefill_token_threshold = 0
+long_prefill_token_threshold_adaptive = False, disable_chunked_mm_input = False
+mm_encoder_only = False, use_kv_connector = None, kv_role = 'kv_both'
+num_blocks = 1000, block_size = 16, max_model_len = 1024
+num_speculative_tokens = None, speculative_method = None
+skip_tokenizer_init = False, async_scheduling = True, pipeline_parallel_size = 1
+data_parallel_size = 1, num_speculative_tokens_per_batch_size = None
+use_ec_connector = False, ec_role = None
+kv_cache_layer_config = KVCacheLayerConfig(manager_config=ManagerConfig(manager_cls=<class 'vllm.v1.core.single_type_kv_cache_manager.SlidingW..., uses_only_written_slots=False, cache_role=None, topk_buffer_width=None, is_index_group_leader=False), is_draft=False)
+mamba_layer_config = None, runner = 'auto'
+per_request_spec_decode_metrics = 'none', cache_aware_admission_window = 0
+cache_aware_admission_threshold = 0.5, enable_prefill_hold = False
+prefill_hold_max_wait = 1.0, scheduling_policy = 'fcfs'
+diffusion_canvas_length = None, scheduler_cls = None, lora_config = None
+speculative_config = None, encoder_cache_size = None
+prefix_cache_retention_interval = None, enable_logging_iteration_details = False
+
+    def create_scheduler(
+        model: str = "facebook/opt-125m",
+        max_num_seqs: int = 16,
+        max_num_active_seqs: int | None = None,
+        max_num_batched_tokens: int = 8192,
+        enable_chunked_prefill: bool = True,
+        enable_prefix_caching: bool = False,
+        long_prefill_token_threshold: int = 0,
+        long_prefill_token_threshold_adaptive: bool = False,
+        disable_chunked_mm_input: bool = False,
+        mm_encoder_only: bool = False,
+        use_kv_connector: None | bool | str | MockKVConfig = None,
+        kv_role: str = "kv_both",
+        num_blocks: int = 10000,
+        block_size: int = 16,
+        max_model_len: int | None = None,
+        num_speculative_tokens: int | None = None,
+        speculative_method: str | None = None,
+        skip_tokenizer_init: bool = False,
+        async_scheduling: bool = False,
+        pipeline_parallel_size: int = 1,
+        data_parallel_size: int = 1,
+        num_speculative_tokens_per_batch_size: list[tuple[int, int, int]] | None = None,
+        use_ec_connector: bool | ECTransferConfig = False,
+        ec_role: str | None = None,
+        kv_cache_layer_config: KVCacheLayerConfig | None = None,
+        mamba_layer_config: KVCacheLayerConfig | None = None,
+        runner: RunnerOption = "auto",
+        per_request_spec_decode_metrics: str = "none",
+        cache_aware_admission_window: int = 0,
+        cache_aware_admission_threshold: float = 0.5,
+        enable_prefill_hold: bool = False,
+        prefill_hold_max_wait: float = 1.0,
+        scheduling_policy: SchedulerPolicy = "fcfs",
+        diffusion_canvas_length: int | None = None,
+        scheduler_cls: type[Scheduler] | None = None,
+        lora_config: LoRAConfig | None = None,
+        speculative_config: SpeculativeConfig | None = None,
+        encoder_cache_size: int | None = None,
+        prefix_cache_retention_interval: int | None = None,
+        enable_logging_iteration_details: bool = False,
+    ) -> Scheduler | AsyncScheduler:
+        """Create scheduler under test.
+    
+        Args:
+          model: model under test
+          max_num_seqs: max sequences to schedule
+          max_num_batch_tokens: max num tokens to batch
+          enable_prefix_caching: optionally force APC config
+                                 (True/False) or use default
+                                 (False)
+          long_prefill_token_threshold: cap on prefill chunk size
+          long_prefill_token_threshold_adaptive: floor the cap at a
+                                 fair share of the token budget
+    
+        Returns:
+          {class}`Scheduler` instance
+    
+        """
+>       model_config = ModelConfig(
+            model=model,
+            dtype="float16",
+            seed=42,
+            skip_tokenizer_init=skip_tokenizer_init,
+            # The scheduler reads model_config.max_model_len, not the
+            # SchedulerConfig one, so both must agree.
+            max_model_len=max_model_len,
+            runner=runner,
+        )
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'facebook/opt-125m'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'model': ...1024, 'runner': 'auto'}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+/opt/spark-ds41f/candidate/vllm/tests/v1/core/utils.py:126: ValidationError
+______ test_get_kv_cache_configs_preserves_model_sliding_window_retention ______
+
+    def test_get_kv_cache_configs_preserves_model_sliding_window_retention():
+>       model_config = ModelConfig(max_model_len=4096)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'Qwen/Qwen3-0.6B'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'max_model_len': 4096}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+tests/v1/core/test_kv_cache_ds41_seams.py:971: ValidationError
+__________ test_kv_cache_reserves_null_block_for_max_model_len[True] ___________
+
+use_override = True
+
+    @pytest.mark.parametrize("use_override", [True, False])
+    def test_kv_cache_reserves_null_block_for_max_model_len(use_override):
+        block_size = 16
+        max_model_len = 512
+>       vllm_config = VllmConfig(model_config=ModelConfig(max_model_len=max_model_len))
+                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'Qwen/Qwen3-0.6B'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'max_model_len': 512}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+tests/v1/core/test_kv_cache_ds41_seams.py:1110: ValidationError
+__________ test_kv_cache_reserves_null_block_for_max_model_len[False] __________
+
+use_override = False
+
+    @pytest.mark.parametrize("use_override", [True, False])
+    def test_kv_cache_reserves_null_block_for_max_model_len(use_override):
+        block_size = 16
+        max_model_len = 512
+>       vllm_config = VllmConfig(model_config=ModelConfig(max_model_len=max_model_len))
+                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'Qwen/Qwen3-0.6B'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'max_model_len': 512}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+tests/v1/core/test_kv_cache_ds41_seams.py:1110: ValidationError
+_______________ test_auto_fit_max_model_len_reserves_null_block ________________
+
+    def test_auto_fit_max_model_len_reserves_null_block():
+        block_size = 16
+>       model_config = ModelConfig(max_model_len=1024)
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'Qwen/Qwen3-0.6B'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'max_model_len': 1024}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+tests/v1/core/test_kv_cache_ds41_seams.py:1128: ValidationError
+____________ test_check_enough_kv_cache_memory_reserves_null_block _____________
+
+    def test_check_enough_kv_cache_memory_reserves_null_block():
+        check_enough = getattr(
+            kv_cache_planning, "check_enough_kv_cache_memory", None
+        ) or getattr(kv_cache_utils, "check_enough_kv_cache_memory")
+        block_size = 16
+        max_model_len = 512
+>       vllm_config = VllmConfig(model_config=ModelConfig(max_model_len=max_model_len))
+                                              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'Qwen/Qwen3-0.6B'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'max_model_len': 512}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+tests/v1/core/test_kv_cache_ds41_seams.py:1147: ValidationError
+_______________________ test_a_finished_prompt_is_reused _______________________
+
+engine = <function engine.<locals>.build at 0xe388be493740>
+
+    def test_a_finished_prompt_is_reused(engine):
+        utils, scheduler = engine()
+        first = _add(utils, scheduler, "first", 40000, offset=10, max_tokens=1)
+        while not first.is_finished():
+            _complete_step(scheduler, scheduler.schedule())
+        again = _add(utils, scheduler, "again", 40000, offset=10)
+        out = scheduler.schedule()
+>       assert again.num_cached_tokens >= 40000 - 256
+               ^^^^^^^^^^^^^^^^^^^^^^^
+E       AttributeError: 'Request' object has no attribute 'num_cached_tokens'. Did you mean: 'num_computed_tokens'?
+
+tests/v1/core/test_long_chunks.py:126: AttributeError
+_ test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus1-spec1-sync] _
+
+async_scheduling = False, num_spec = 1, prompt_offset_from_boundary = 1
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe388c9e4a740>
+
+    @pytest.mark.parametrize("async_scheduling", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("num_spec", [1, 2, 3, 5], ids=["spec1", "spec2", "spec3", "spec5"])
+    @pytest.mark.parametrize(
+        "prompt_offset_from_boundary",
+        [1, 2, 3, 4, 5, 6],
+        ids=["minus1", "minus2", "minus3", "minus4", "minus5", "minus6"],
+    )
+    def test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step(
+        async_scheduling: bool,
+        num_spec: int,
+        prompt_offset_from_boundary: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Regression test for Bug 3: when a running request with speculative
+        decoding (1..5 draft tokens + 1 bonus token = 2..6 tokens/step) crosses a
+        block boundary via accepted draft tokens and finishes on that exact step
+        (reaching max_tokens), Scheduler._update_request_with_output and
+        AsyncScheduler._update_request_with_output must call cache_blocks before
+        _free_request so the newly completed full block is hashed and cached for
+        subsequent requests.
+        """
+        block_size = 16
+>       scheduler = create_scheduler(
+            enable_prefix_caching=True,
+            block_size=block_size,
+            long_prefill_token_threshold=4096,
+            num_speculative_tokens=num_spec,
+            speculative_method="ngram_gpu" if async_scheduling else "ngram",
+            async_scheduling=async_scheduling,
+        )
+
+tests/v1/core/test_prefix_cache_retention_probe.py:351: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+model = 'facebook/opt-125m', max_num_seqs = 16, max_num_active_seqs = None
+max_num_batched_tokens = 8192, enable_chunked_prefill = True
+enable_prefix_caching = True, long_prefill_token_threshold = 4096
+long_prefill_token_threshold_adaptive = False, disable_chunked_mm_input = False
+mm_encoder_only = False, use_kv_connector = None, kv_role = 'kv_both'
+num_blocks = 10000, block_size = 16, max_model_len = None
+num_speculative_tokens = 1, speculative_method = 'ngram'
+skip_tokenizer_init = False, async_scheduling = False
+pipeline_parallel_size = 1, data_parallel_size = 1
+num_speculative_tokens_per_batch_size = None, use_ec_connector = False
+ec_role = None, kv_cache_layer_config = None, mamba_layer_config = None
+runner = 'auto', per_request_spec_decode_metrics = 'none'
+cache_aware_admission_window = 0, cache_aware_admission_threshold = 0.5
+enable_prefill_hold = False, prefill_hold_max_wait = 1.0
+scheduling_policy = 'fcfs', diffusion_canvas_length = None, scheduler_cls = None
+lora_config = None, speculative_config = None, encoder_cache_size = None
+prefix_cache_retention_interval = None, enable_logging_iteration_details = False
+
+    def create_scheduler(
+        model: str = "facebook/opt-125m",
+        max_num_seqs: int = 16,
+        max_num_active_seqs: int | None = None,
+        max_num_batched_tokens: int = 8192,
+        enable_chunked_prefill: bool = True,
+        enable_prefix_caching: bool = False,
+        long_prefill_token_threshold: int = 0,
+        long_prefill_token_threshold_adaptive: bool = False,
+        disable_chunked_mm_input: bool = False,
+        mm_encoder_only: bool = False,
+        use_kv_connector: None | bool | str | MockKVConfig = None,
+        kv_role: str = "kv_both",
+        num_blocks: int = 10000,
+        block_size: int = 16,
+        max_model_len: int | None = None,
+        num_speculative_tokens: int | None = None,
+        speculative_method: str | None = None,
+        skip_tokenizer_init: bool = False,
+        async_scheduling: bool = False,
+        pipeline_parallel_size: int = 1,
+        data_parallel_size: int = 1,
+        num_speculative_tokens_per_batch_size: list[tuple[int, int, int]] | None = None,
+        use_ec_connector: bool | ECTransferConfig = False,
+        ec_role: str | None = None,
+        kv_cache_layer_config: KVCacheLayerConfig | None = None,
+        mamba_layer_config: KVCacheLayerConfig | None = None,
+        runner: RunnerOption = "auto",
+        per_request_spec_decode_metrics: str = "none",
+        cache_aware_admission_window: int = 0,
+        cache_aware_admission_threshold: float = 0.5,
+        enable_prefill_hold: bool = False,
+        prefill_hold_max_wait: float = 1.0,
+        scheduling_policy: SchedulerPolicy = "fcfs",
+        diffusion_canvas_length: int | None = None,
+        scheduler_cls: type[Scheduler] | None = None,
+        lora_config: LoRAConfig | None = None,
+        speculative_config: SpeculativeConfig | None = None,
+        encoder_cache_size: int | None = None,
+        prefix_cache_retention_interval: int | None = None,
+        enable_logging_iteration_details: bool = False,
+    ) -> Scheduler | AsyncScheduler:
+        """Create scheduler under test.
+    
+        Args:
+          model: model under test
+          max_num_seqs: max sequences to schedule
+          max_num_batch_tokens: max num tokens to batch
+          enable_prefix_caching: optionally force APC config
+                                 (True/False) or use default
+                                 (False)
+          long_prefill_token_threshold: cap on prefill chunk size
+          long_prefill_token_threshold_adaptive: floor the cap at a
+                                 fair share of the token budget
+    
+        Returns:
+          {class}`Scheduler` instance
+    
+        """
+>       model_config = ModelConfig(
+            model=model,
+            dtype="float16",
+            seed=42,
+            skip_tokenizer_init=skip_tokenizer_init,
+            # The scheduler reads model_config.max_model_len, not the
+            # SchedulerConfig one, so both must agree.
+            max_model_len=max_model_len,
+            runner=runner,
+        )
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'facebook/opt-125m'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'model': ...None, 'runner': 'auto'}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+/opt/spark-ds41f/candidate/vllm/tests/v1/core/utils.py:126: ValidationError
+_ test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus1-spec1-async] _
+
+async_scheduling = True, num_spec = 1, prompt_offset_from_boundary = 1
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe388c9e483d0>
+
+    @pytest.mark.parametrize("async_scheduling", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("num_spec", [1, 2, 3, 5], ids=["spec1", "spec2", "spec3", "spec5"])
+    @pytest.mark.parametrize(
+        "prompt_offset_from_boundary",
+        [1, 2, 3, 4, 5, 6],
+        ids=["minus1", "minus2", "minus3", "minus4", "minus5", "minus6"],
+    )
+    def test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step(
+        async_scheduling: bool,
+        num_spec: int,
+        prompt_offset_from_boundary: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Regression test for Bug 3: when a running request with speculative
+        decoding (1..5 draft tokens + 1 bonus token = 2..6 tokens/step) crosses a
+        block boundary via accepted draft tokens and finishes on that exact step
+        (reaching max_tokens), Scheduler._update_request_with_output and
+        AsyncScheduler._update_request_with_output must call cache_blocks before
+        _free_request so the newly completed full block is hashed and cached for
+        subsequent requests.
+        """
+        block_size = 16
+>       scheduler = create_scheduler(
+            enable_prefix_caching=True,
+            block_size=block_size,
+            long_prefill_token_threshold=4096,
+            num_speculative_tokens=num_spec,
+            speculative_method="ngram_gpu" if async_scheduling else "ngram",
+            async_scheduling=async_scheduling,
+        )
+
+tests/v1/core/test_prefix_cache_retention_probe.py:351: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+model = 'facebook/opt-125m', max_num_seqs = 16, max_num_active_seqs = None
+max_num_batched_tokens = 8192, enable_chunked_prefill = True
+enable_prefix_caching = True, long_prefill_token_threshold = 4096
+long_prefill_token_threshold_adaptive = False, disable_chunked_mm_input = False
+mm_encoder_only = False, use_kv_connector = None, kv_role = 'kv_both'
+num_blocks = 10000, block_size = 16, max_model_len = None
+num_speculative_tokens = 1, speculative_method = 'ngram_gpu'
+skip_tokenizer_init = False, async_scheduling = True, pipeline_parallel_size = 1
+data_parallel_size = 1, num_speculative_tokens_per_batch_size = None
+use_ec_connector = False, ec_role = None, kv_cache_layer_config = None
+mamba_layer_config = None, runner = 'auto'
+per_request_spec_decode_metrics = 'none', cache_aware_admission_window = 0
+cache_aware_admission_threshold = 0.5, enable_prefill_hold = False
+prefill_hold_max_wait = 1.0, scheduling_policy = 'fcfs'
+diffusion_canvas_length = None, scheduler_cls = None, lora_config = None
+speculative_config = None, encoder_cache_size = None
+prefix_cache_retention_interval = None, enable_logging_iteration_details = False
+
+    def create_scheduler(
+        model: str = "facebook/opt-125m",
+        max_num_seqs: int = 16,
+        max_num_active_seqs: int | None = None,
+        max_num_batched_tokens: int = 8192,
+        enable_chunked_prefill: bool = True,
+        enable_prefix_caching: bool = False,
+        long_prefill_token_threshold: int = 0,
+        long_prefill_token_threshold_adaptive: bool = False,
+        disable_chunked_mm_input: bool = False,
+        mm_encoder_only: bool = False,
+        use_kv_connector: None | bool | str | MockKVConfig = None,
+        kv_role: str = "kv_both",
+        num_blocks: int = 10000,
+        block_size: int = 16,
+        max_model_len: int | None = None,
+        num_speculative_tokens: int | None = None,
+        speculative_method: str | None = None,
+        skip_tokenizer_init: bool = False,
+        async_scheduling: bool = False,
+        pipeline_parallel_size: int = 1,
+        data_parallel_size: int = 1,
+        num_speculative_tokens_per_batch_size: list[tuple[int, int, int]] | None = None,
+        use_ec_connector: bool | ECTransferConfig = False,
+        ec_role: str | None = None,
+        kv_cache_layer_config: KVCacheLayerConfig | None = None,
+        mamba_layer_config: KVCacheLayerConfig | None = None,
+        runner: RunnerOption = "auto",
+        per_request_spec_decode_metrics: str = "none",
+        cache_aware_admission_window: int = 0,
+        cache_aware_admission_threshold: float = 0.5,
+        enable_prefill_hold: bool = False,
+        prefill_hold_max_wait: float = 1.0,
+        scheduling_policy: SchedulerPolicy = "fcfs",
+        diffusion_canvas_length: int | None = None,
+        scheduler_cls: type[Scheduler] | None = None,
+        lora_config: LoRAConfig | None = None,
+        speculative_config: SpeculativeConfig | None = None,
+        encoder_cache_size: int | None = None,
+        prefix_cache_retention_interval: int | None = None,
+        enable_logging_iteration_details: bool = False,
+    ) -> Scheduler | AsyncScheduler:
+        """Create scheduler under test.
+    
+        Args:
+          model: model under test
+          max_num_seqs: max sequences to schedule
+          max_num_batch_tokens: max num tokens to batch
+          enable_prefix_caching: optionally force APC config
+                                 (True/False) or use default
+                                 (False)
+          long_prefill_token_threshold: cap on prefill chunk size
+          long_prefill_token_threshold_adaptive: floor the cap at a
+                                 fair share of the token budget
+    
+        Returns:
+          {class}`Scheduler` instance
+    
+        """
+>       model_config = ModelConfig(
+            model=model,
+            dtype="float16",
+            seed=42,
+            skip_tokenizer_init=skip_tokenizer_init,
+            # The scheduler reads model_config.max_model_len, not the
+            # SchedulerConfig one, so both must agree.
+            max_model_len=max_model_len,
+            runner=runner,
+        )
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'facebook/opt-125m'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'model': ...None, 'runner': 'auto'}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+/opt/spark-ds41f/candidate/vllm/tests/v1/core/utils.py:126: ValidationError
+_ test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus1-spec2-sync] _
+
+async_scheduling = False, num_spec = 2, prompt_offset_from_boundary = 1
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe388be930980>
+
+    @pytest.mark.parametrize("async_scheduling", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("num_spec", [1, 2, 3, 5], ids=["spec1", "spec2", "spec3", "spec5"])
+    @pytest.mark.parametrize(
+        "prompt_offset_from_boundary",
+        [1, 2, 3, 4, 5, 6],
+        ids=["minus1", "minus2", "minus3", "minus4", "minus5", "minus6"],
+    )
+    def test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step(
+        async_scheduling: bool,
+        num_spec: int,
+        prompt_offset_from_boundary: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Regression test for Bug 3: when a running request with speculative
+        decoding (1..5 draft tokens + 1 bonus token = 2..6 tokens/step) crosses a
+        block boundary via accepted draft tokens and finishes on that exact step
+        (reaching max_tokens), Scheduler._update_request_with_output and
+        AsyncScheduler._update_request_with_output must call cache_blocks before
+        _free_request so the newly completed full block is hashed and cached for
+        subsequent requests.
+        """
+        block_size = 16
+>       scheduler = create_scheduler(
+            enable_prefix_caching=True,
+            block_size=block_size,
+            long_prefill_token_threshold=4096,
+            num_speculative_tokens=num_spec,
+            speculative_method="ngram_gpu" if async_scheduling else "ngram",
+            async_scheduling=async_scheduling,
+        )
+
+tests/v1/core/test_prefix_cache_retention_probe.py:351: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+model = 'facebook/opt-125m', max_num_seqs = 16, max_num_active_seqs = None
+max_num_batched_tokens = 8192, enable_chunked_prefill = True
+enable_prefix_caching = True, long_prefill_token_threshold = 4096
+long_prefill_token_threshold_adaptive = False, disable_chunked_mm_input = False
+mm_encoder_only = False, use_kv_connector = None, kv_role = 'kv_both'
+num_blocks = 10000, block_size = 16, max_model_len = None
+num_speculative_tokens = 2, speculative_method = 'ngram'
+skip_tokenizer_init = False, async_scheduling = False
+pipeline_parallel_size = 1, data_parallel_size = 1
+num_speculative_tokens_per_batch_size = None, use_ec_connector = False
+ec_role = None, kv_cache_layer_config = None, mamba_layer_config = None
+runner = 'auto', per_request_spec_decode_metrics = 'none'
+cache_aware_admission_window = 0, cache_aware_admission_threshold = 0.5
+enable_prefill_hold = False, prefill_hold_max_wait = 1.0
+scheduling_policy = 'fcfs', diffusion_canvas_length = None, scheduler_cls = None
+lora_config = None, speculative_config = None, encoder_cache_size = None
+prefix_cache_retention_interval = None, enable_logging_iteration_details = False
+
+    def create_scheduler(
+        model: str = "facebook/opt-125m",
+        max_num_seqs: int = 16,
+        max_num_active_seqs: int | None = None,
+        max_num_batched_tokens: int = 8192,
+        enable_chunked_prefill: bool = True,
+        enable_prefix_caching: bool = False,
+        long_prefill_token_threshold: int = 0,
+        long_prefill_token_threshold_adaptive: bool = False,
+        disable_chunked_mm_input: bool = False,
+        mm_encoder_only: bool = False,
+        use_kv_connector: None | bool | str | MockKVConfig = None,
+        kv_role: str = "kv_both",
+        num_blocks: int = 10000,
+        block_size: int = 16,
+        max_model_len: int | None = None,
+        num_speculative_tokens: int | None = None,
+        speculative_method: str | None = None,
+        skip_tokenizer_init: bool = False,
+        async_scheduling: bool = False,
+        pipeline_parallel_size: int = 1,
+        data_parallel_size: int = 1,
+        num_speculative_tokens_per_batch_size: list[tuple[int, int, int]] | None = None,
+        use_ec_connector: bool | ECTransferConfig = False,
+        ec_role: str | None = None,
+        kv_cache_layer_config: KVCacheLayerConfig | None = None,
+        mamba_layer_config: KVCacheLayerConfig | None = None,
+        runner: RunnerOption = "auto",
+        per_request_spec_decode_metrics: str = "none",
+        cache_aware_admission_window: int = 0,
+        cache_aware_admission_threshold: float = 0.5,
+        enable_prefill_hold: bool = False,
+        prefill_hold_max_wait: float = 1.0,
+        scheduling_policy: SchedulerPolicy = "fcfs",
+        diffusion_canvas_length: int | None = None,
+        scheduler_cls: type[Scheduler] | None = None,
+        lora_config: LoRAConfig | None = None,
+        speculative_config: SpeculativeConfig | None = None,
+        encoder_cache_size: int | None = None,
+        prefix_cache_retention_interval: int | None = None,
+        enable_logging_iteration_details: bool = False,
+    ) -> Scheduler | AsyncScheduler:
+        """Create scheduler under test.
+    
+        Args:
+          model: model under test
+          max_num_seqs: max sequences to schedule
+          max_num_batch_tokens: max num tokens to batch
+          enable_prefix_caching: optionally force APC config
+                                 (True/False) or use default
+                                 (False)
+          long_prefill_token_threshold: cap on prefill chunk size
+          long_prefill_token_threshold_adaptive: floor the cap at a
+                                 fair share of the token budget
+    
+        Returns:
+          {class}`Scheduler` instance
+    
+        """
+>       model_config = ModelConfig(
+            model=model,
+            dtype="float16",
+            seed=42,
+            skip_tokenizer_init=skip_tokenizer_init,
+            # The scheduler reads model_config.max_model_len, not the
+            # SchedulerConfig one, so both must agree.
+            max_model_len=max_model_len,
+            runner=runner,
+        )
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'facebook/opt-125m'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'model': ...None, 'runner': 'auto'}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+/opt/spark-ds41f/candidate/vllm/tests/v1/core/utils.py:126: ValidationError
+_ test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus1-spec2-async] _
+
+async_scheduling = True, num_spec = 2, prompt_offset_from_boundary = 1
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe388be9bfee0>
+
+    @pytest.mark.parametrize("async_scheduling", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("num_spec", [1, 2, 3, 5], ids=["spec1", "spec2", "spec3", "spec5"])
+    @pytest.mark.parametrize(
+        "prompt_offset_from_boundary",
+        [1, 2, 3, 4, 5, 6],
+        ids=["minus1", "minus2", "minus3", "minus4", "minus5", "minus6"],
+    )
+    def test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step(
+        async_scheduling: bool,
+        num_spec: int,
+        prompt_offset_from_boundary: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Regression test for Bug 3: when a running request with speculative
+        decoding (1..5 draft tokens + 1 bonus token = 2..6 tokens/step) crosses a
+        block boundary via accepted draft tokens and finishes on that exact step
+        (reaching max_tokens), Scheduler._update_request_with_output and
+        AsyncScheduler._update_request_with_output must call cache_blocks before
+        _free_request so the newly completed full block is hashed and cached for
+        subsequent requests.
+        """
+        block_size = 16
+>       scheduler = create_scheduler(
+            enable_prefix_caching=True,
+            block_size=block_size,
+            long_prefill_token_threshold=4096,
+            num_speculative_tokens=num_spec,
+            speculative_method="ngram_gpu" if async_scheduling else "ngram",
+            async_scheduling=async_scheduling,
+        )
+
+tests/v1/core/test_prefix_cache_retention_probe.py:351: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+model = 'facebook/opt-125m', max_num_seqs = 16, max_num_active_seqs = None
+max_num_batched_tokens = 8192, enable_chunked_prefill = True
+enable_prefix_caching = True, long_prefill_token_threshold = 4096
+long_prefill_token_threshold_adaptive = False, disable_chunked_mm_input = False
+mm_encoder_only = False, use_kv_connector = None, kv_role = 'kv_both'
+num_blocks = 10000, block_size = 16, max_model_len = None
+num_speculative_tokens = 2, speculative_method = 'ngram_gpu'
+skip_tokenizer_init = False, async_scheduling = True, pipeline_parallel_size = 1
+data_parallel_size = 1, num_speculative_tokens_per_batch_size = None
+use_ec_connector = False, ec_role = None, kv_cache_layer_config = None
+mamba_layer_config = None, runner = 'auto'
+per_request_spec_decode_metrics = 'none', cache_aware_admission_window = 0
+cache_aware_admission_threshold = 0.5, enable_prefill_hold = False
+prefill_hold_max_wait = 1.0, scheduling_policy = 'fcfs'
+diffusion_canvas_length = None, scheduler_cls = None, lora_config = None
+speculative_config = None, encoder_cache_size = None
+prefix_cache_retention_interval = None, enable_logging_iteration_details = False
+
+    def create_scheduler(
+        model: str = "facebook/opt-125m",
+        max_num_seqs: int = 16,
+        max_num_active_seqs: int | None = None,
+        max_num_batched_tokens: int = 8192,
+        enable_chunked_prefill: bool = True,
+        enable_prefix_caching: bool = False,
+        long_prefill_token_threshold: int = 0,
+        long_prefill_token_threshold_adaptive: bool = False,
+        disable_chunked_mm_input: bool = False,
+        mm_encoder_only: bool = False,
+        use_kv_connector: None | bool | str | MockKVConfig = None,
+        kv_role: str = "kv_both",
+        num_blocks: int = 10000,
+        block_size: int = 16,
+        max_model_len: int | None = None,
+        num_speculative_tokens: int | None = None,
+        speculative_method: str | None = None,
+        skip_tokenizer_init: bool = False,
+        async_scheduling: bool = False,
+        pipeline_parallel_size: int = 1,
+        data_parallel_size: int = 1,
+        num_speculative_tokens_per_batch_size: list[tuple[int, int, int]] | None = None,
+        use_ec_connector: bool | ECTransferConfig = False,
+        ec_role: str | None = None,
+        kv_cache_layer_config: KVCacheLayerConfig | None = None,
+        mamba_layer_config: KVCacheLayerConfig | None = None,
+        runner: RunnerOption = "auto",
+        per_request_spec_decode_metrics: str = "none",
+        cache_aware_admission_window: int = 0,
+        cache_aware_admission_threshold: float = 0.5,
+        enable_prefill_hold: bool = False,
+        prefill_hold_max_wait: float = 1.0,
+        scheduling_policy: SchedulerPolicy = "fcfs",
+        diffusion_canvas_length: int | None = None,
+        scheduler_cls: type[Scheduler] | None = None,
+        lora_config: LoRAConfig | None = None,
+        speculative_config: SpeculativeConfig | None = None,
+        encoder_cache_size: int | None = None,
+        prefix_cache_retention_interval: int | None = None,
+        enable_logging_iteration_details: bool = False,
+    ) -> Scheduler | AsyncScheduler:
+        """Create scheduler under test.
+    
+        Args:
+          model: model under test
+          max_num_seqs: max sequences to schedule
+          max_num_batch_tokens: max num tokens to batch
+          enable_prefix_caching: optionally force APC config
+                                 (True/False) or use default
+                                 (False)
+          long_prefill_token_threshold: cap on prefill chunk size
+          long_prefill_token_threshold_adaptive: floor the cap at a
+                                 fair share of the token budget
+    
+        Returns:
+          {class}`Scheduler` instance
+    
+        """
+>       model_config = ModelConfig(
+            model=model,
+            dtype="float16",
+            seed=42,
+            skip_tokenizer_init=skip_tokenizer_init,
+            # The scheduler reads model_config.max_model_len, not the
+            # SchedulerConfig one, so both must agree.
+            max_model_len=max_model_len,
+            runner=runner,
+        )
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'facebook/opt-125m'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'model': ...None, 'runner': 'auto'}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+/opt/spark-ds41f/candidate/vllm/tests/v1/core/utils.py:126: ValidationError
+_ test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus1-spec3-sync] _
+
+async_scheduling = False, num_spec = 3, prompt_offset_from_boundary = 1
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe388beccea50>
+
+    @pytest.mark.parametrize("async_scheduling", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("num_spec", [1, 2, 3, 5], ids=["spec1", "spec2", "spec3", "spec5"])
+    @pytest.mark.parametrize(
+        "prompt_offset_from_boundary",
+        [1, 2, 3, 4, 5, 6],
+        ids=["minus1", "minus2", "minus3", "minus4", "minus5", "minus6"],
+    )
+    def test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step(
+        async_scheduling: bool,
+        num_spec: int,
+        prompt_offset_from_boundary: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Regression test for Bug 3: when a running request with speculative
+        decoding (1..5 draft tokens + 1 bonus token = 2..6 tokens/step) crosses a
+        block boundary via accepted draft tokens and finishes on that exact step
+        (reaching max_tokens), Scheduler._update_request_with_output and
+        AsyncScheduler._update_request_with_output must call cache_blocks before
+        _free_request so the newly completed full block is hashed and cached for
+        subsequent requests.
+        """
+        block_size = 16
+>       scheduler = create_scheduler(
+            enable_prefix_caching=True,
+            block_size=block_size,
+            long_prefill_token_threshold=4096,
+            num_speculative_tokens=num_spec,
+            speculative_method="ngram_gpu" if async_scheduling else "ngram",
+            async_scheduling=async_scheduling,
+        )
+
+tests/v1/core/test_prefix_cache_retention_probe.py:351: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+model = 'facebook/opt-125m', max_num_seqs = 16, max_num_active_seqs = None
+max_num_batched_tokens = 8192, enable_chunked_prefill = True
+enable_prefix_caching = True, long_prefill_token_threshold = 4096
+long_prefill_token_threshold_adaptive = False, disable_chunked_mm_input = False
+mm_encoder_only = False, use_kv_connector = None, kv_role = 'kv_both'
+num_blocks = 10000, block_size = 16, max_model_len = None
+num_speculative_tokens = 3, speculative_method = 'ngram'
+skip_tokenizer_init = False, async_scheduling = False
+pipeline_parallel_size = 1, data_parallel_size = 1
+num_speculative_tokens_per_batch_size = None, use_ec_connector = False
+ec_role = None, kv_cache_layer_config = None, mamba_layer_config = None
+runner = 'auto', per_request_spec_decode_metrics = 'none'
+cache_aware_admission_window = 0, cache_aware_admission_threshold = 0.5
+enable_prefill_hold = False, prefill_hold_max_wait = 1.0
+scheduling_policy = 'fcfs', diffusion_canvas_length = None, scheduler_cls = None
+lora_config = None, speculative_config = None, encoder_cache_size = None
+prefix_cache_retention_interval = None, enable_logging_iteration_details = False
+
+    def create_scheduler(
+        model: str = "facebook/opt-125m",
+        max_num_seqs: int = 16,
+        max_num_active_seqs: int | None = None,
+        max_num_batched_tokens: int = 8192,
+        enable_chunked_prefill: bool = True,
+        enable_prefix_caching: bool = False,
+        long_prefill_token_threshold: int = 0,
+        long_prefill_token_threshold_adaptive: bool = False,
+        disable_chunked_mm_input: bool = False,
+        mm_encoder_only: bool = False,
+        use_kv_connector: None | bool | str | MockKVConfig = None,
+        kv_role: str = "kv_both",
+        num_blocks: int = 10000,
+        block_size: int = 16,
+        max_model_len: int | None = None,
+        num_speculative_tokens: int | None = None,
+        speculative_method: str | None = None,
+        skip_tokenizer_init: bool = False,
+        async_scheduling: bool = False,
+        pipeline_parallel_size: int = 1,
+        data_parallel_size: int = 1,
+        num_speculative_tokens_per_batch_size: list[tuple[int, int, int]] | None = None,
+        use_ec_connector: bool | ECTransferConfig = False,
+        ec_role: str | None = None,
+        kv_cache_layer_config: KVCacheLayerConfig | None = None,
+        mamba_layer_config: KVCacheLayerConfig | None = None,
+        runner: RunnerOption = "auto",
+        per_request_spec_decode_metrics: str = "none",
+        cache_aware_admission_window: int = 0,
+        cache_aware_admission_threshold: float = 0.5,
+        enable_prefill_hold: bool = False,
+        prefill_hold_max_wait: float = 1.0,
+        scheduling_policy: SchedulerPolicy = "fcfs",
+        diffusion_canvas_length: int | None = None,
+        scheduler_cls: type[Scheduler] | None = None,
+        lora_config: LoRAConfig | None = None,
+        speculative_config: SpeculativeConfig | None = None,
+        encoder_cache_size: int | None = None,
+        prefix_cache_retention_interval: int | None = None,
+        enable_logging_iteration_details: bool = False,
+    ) -> Scheduler | AsyncScheduler:
+        """Create scheduler under test.
+    
+        Args:
+          model: model under test
+          max_num_seqs: max sequences to schedule
+          max_num_batch_tokens: max num tokens to batch
+          enable_prefix_caching: optionally force APC config
+                                 (True/False) or use default
+                                 (False)
+          long_prefill_token_threshold: cap on prefill chunk size
+          long_prefill_token_threshold_adaptive: floor the cap at a
+                                 fair share of the token budget
+    
+        Returns:
+          {class}`Scheduler` instance
+    
+        """
+>       model_config = ModelConfig(
+            model=model,
+            dtype="float16",
+            seed=42,
+            skip_tokenizer_init=skip_tokenizer_init,
+            # The scheduler reads model_config.max_model_len, not the
+            # SchedulerConfig one, so both must agree.
+            max_model_len=max_model_len,
+            runner=runner,
+        )
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'facebook/opt-125m'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'model': ...None, 'runner': 'auto'}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+/opt/spark-ds41f/candidate/vllm/tests/v1/core/utils.py:126: ValidationError
+_ test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus1-spec3-async] _
+
+async_scheduling = True, num_spec = 3, prompt_offset_from_boundary = 1
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe388be9bf310>
+
+    @pytest.mark.parametrize("async_scheduling", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("num_spec", [1, 2, 3, 5], ids=["spec1", "spec2", "spec3", "spec5"])
+    @pytest.mark.parametrize(
+        "prompt_offset_from_boundary",
+        [1, 2, 3, 4, 5, 6],
+        ids=["minus1", "minus2", "minus3", "minus4", "minus5", "minus6"],
+    )
+    def test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step(
+        async_scheduling: bool,
+        num_spec: int,
+        prompt_offset_from_boundary: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Regression test for Bug 3: when a running request with speculative
+        decoding (1..5 draft tokens + 1 bonus token = 2..6 tokens/step) crosses a
+        block boundary via accepted draft tokens and finishes on that exact step
+        (reaching max_tokens), Scheduler._update_request_with_output and
+        AsyncScheduler._update_request_with_output must call cache_blocks before
+        _free_request so the newly completed full block is hashed and cached for
+        subsequent requests.
+        """
+        block_size = 16
+>       scheduler = create_scheduler(
+            enable_prefix_caching=True,
+            block_size=block_size,
+            long_prefill_token_threshold=4096,
+            num_speculative_tokens=num_spec,
+            speculative_method="ngram_gpu" if async_scheduling else "ngram",
+            async_scheduling=async_scheduling,
+        )
+
+tests/v1/core/test_prefix_cache_retention_probe.py:351: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+model = 'facebook/opt-125m', max_num_seqs = 16, max_num_active_seqs = None
+max_num_batched_tokens = 8192, enable_chunked_prefill = True
+enable_prefix_caching = True, long_prefill_token_threshold = 4096
+long_prefill_token_threshold_adaptive = False, disable_chunked_mm_input = False
+mm_encoder_only = False, use_kv_connector = None, kv_role = 'kv_both'
+num_blocks = 10000, block_size = 16, max_model_len = None
+num_speculative_tokens = 3, speculative_method = 'ngram_gpu'
+skip_tokenizer_init = False, async_scheduling = True, pipeline_parallel_size = 1
+data_parallel_size = 1, num_speculative_tokens_per_batch_size = None
+use_ec_connector = False, ec_role = None, kv_cache_layer_config = None
+mamba_layer_config = None, runner = 'auto'
+per_request_spec_decode_metrics = 'none', cache_aware_admission_window = 0
+cache_aware_admission_threshold = 0.5, enable_prefill_hold = False
+prefill_hold_max_wait = 1.0, scheduling_policy = 'fcfs'
+diffusion_canvas_length = None, scheduler_cls = None, lora_config = None
+speculative_config = None, encoder_cache_size = None
+prefix_cache_retention_interval = None, enable_logging_iteration_details = False
+
+    def create_scheduler(
+        model: str = "facebook/opt-125m",
+        max_num_seqs: int = 16,
+        max_num_active_seqs: int | None = None,
+        max_num_batched_tokens: int = 8192,
+        enable_chunked_prefill: bool = True,
+        enable_prefix_caching: bool = False,
+        long_prefill_token_threshold: int = 0,
+        long_prefill_token_threshold_adaptive: bool = False,
+        disable_chunked_mm_input: bool = False,
+        mm_encoder_only: bool = False,
+        use_kv_connector: None | bool | str | MockKVConfig = None,
+        kv_role: str = "kv_both",
+        num_blocks: int = 10000,
+        block_size: int = 16,
+        max_model_len: int | None = None,
+        num_speculative_tokens: int | None = None,
+        speculative_method: str | None = None,
+        skip_tokenizer_init: bool = False,
+        async_scheduling: bool = False,
+        pipeline_parallel_size: int = 1,
+        data_parallel_size: int = 1,
+        num_speculative_tokens_per_batch_size: list[tuple[int, int, int]] | None = None,
+        use_ec_connector: bool | ECTransferConfig = False,
+        ec_role: str | None = None,
+        kv_cache_layer_config: KVCacheLayerConfig | None = None,
+        mamba_layer_config: KVCacheLayerConfig | None = None,
+        runner: RunnerOption = "auto",
+        per_request_spec_decode_metrics: str = "none",
+        cache_aware_admission_window: int = 0,
+        cache_aware_admission_threshold: float = 0.5,
+        enable_prefill_hold: bool = False,
+        prefill_hold_max_wait: float = 1.0,
+        scheduling_policy: SchedulerPolicy = "fcfs",
+        diffusion_canvas_length: int | None = None,
+        scheduler_cls: type[Scheduler] | None = None,
+        lora_config: LoRAConfig | None = None,
+        speculative_config: SpeculativeConfig | None = None,
+        encoder_cache_size: int | None = None,
+        prefix_cache_retention_interval: int | None = None,
+        enable_logging_iteration_details: bool = False,
+    ) -> Scheduler | AsyncScheduler:
+        """Create scheduler under test.
+    
+        Args:
+          model: model under test
+          max_num_seqs: max sequences to schedule
+          max_num_batch_tokens: max num tokens to batch
+          enable_prefix_caching: optionally force APC config
+                                 (True/False) or use default
+                                 (False)
+          long_prefill_token_threshold: cap on prefill chunk size
+          long_prefill_token_threshold_adaptive: floor the cap at a
+                                 fair share of the token budget
+    
+        Returns:
+          {class}`Scheduler` instance
+    
+        """
+>       model_config = ModelConfig(
+            model=model,
+            dtype="float16",
+            seed=42,
+            skip_tokenizer_init=skip_tokenizer_init,
+            # The scheduler reads model_config.max_model_len, not the
+            # SchedulerConfig one, so both must agree.
+            max_model_len=max_model_len,
+            runner=runner,
+        )
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'facebook/opt-125m'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'model': ...None, 'runner': 'auto'}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+/opt/spark-ds41f/candidate/vllm/tests/v1/core/utils.py:126: ValidationError
+_ test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus1-spec5-sync] _
+
+async_scheduling = False, num_spec = 5, prompt_offset_from_boundary = 1
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe388be930d00>
+
+    @pytest.mark.parametrize("async_scheduling", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("num_spec", [1, 2, 3, 5], ids=["spec1", "spec2", "spec3", "spec5"])
+    @pytest.mark.parametrize(
+        "prompt_offset_from_boundary",
+        [1, 2, 3, 4, 5, 6],
+        ids=["minus1", "minus2", "minus3", "minus4", "minus5", "minus6"],
+    )
+    def test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step(
+        async_scheduling: bool,
+        num_spec: int,
+        prompt_offset_from_boundary: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Regression test for Bug 3: when a running request with speculative
+        decoding (1..5 draft tokens + 1 bonus token = 2..6 tokens/step) crosses a
+        block boundary via accepted draft tokens and finishes on that exact step
+        (reaching max_tokens), Scheduler._update_request_with_output and
+        AsyncScheduler._update_request_with_output must call cache_blocks before
+        _free_request so the newly completed full block is hashed and cached for
+        subsequent requests.
+        """
+        block_size = 16
+>       scheduler = create_scheduler(
+            enable_prefix_caching=True,
+            block_size=block_size,
+            long_prefill_token_threshold=4096,
+            num_speculative_tokens=num_spec,
+            speculative_method="ngram_gpu" if async_scheduling else "ngram",
+            async_scheduling=async_scheduling,
+        )
+
+tests/v1/core/test_prefix_cache_retention_probe.py:351: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+model = 'facebook/opt-125m', max_num_seqs = 16, max_num_active_seqs = None
+max_num_batched_tokens = 8192, enable_chunked_prefill = True
+enable_prefix_caching = True, long_prefill_token_threshold = 4096
+long_prefill_token_threshold_adaptive = False, disable_chunked_mm_input = False
+mm_encoder_only = False, use_kv_connector = None, kv_role = 'kv_both'
+num_blocks = 10000, block_size = 16, max_model_len = None
+num_speculative_tokens = 5, speculative_method = 'ngram'
+skip_tokenizer_init = False, async_scheduling = False
+pipeline_parallel_size = 1, data_parallel_size = 1
+num_speculative_tokens_per_batch_size = None, use_ec_connector = False
+ec_role = None, kv_cache_layer_config = None, mamba_layer_config = None
+runner = 'auto', per_request_spec_decode_metrics = 'none'
+cache_aware_admission_window = 0, cache_aware_admission_threshold = 0.5
+enable_prefill_hold = False, prefill_hold_max_wait = 1.0
+scheduling_policy = 'fcfs', diffusion_canvas_length = None, scheduler_cls = None
+lora_config = None, speculative_config = None, encoder_cache_size = None
+prefix_cache_retention_interval = None, enable_logging_iteration_details = False
+
+    def create_scheduler(
+        model: str = "facebook/opt-125m",
+        max_num_seqs: int = 16,
+        max_num_active_seqs: int | None = None,
+        max_num_batched_tokens: int = 8192,
+        enable_chunked_prefill: bool = True,
+        enable_prefix_caching: bool = False,
+        long_prefill_token_threshold: int = 0,
+        long_prefill_token_threshold_adaptive: bool = False,
+        disable_chunked_mm_input: bool = False,
+        mm_encoder_only: bool = False,
+        use_kv_connector: None | bool | str | MockKVConfig = None,
+        kv_role: str = "kv_both",
+        num_blocks: int = 10000,
+        block_size: int = 16,
+        max_model_len: int | None = None,
+        num_speculative_tokens: int | None = None,
+        speculative_method: str | None = None,
+        skip_tokenizer_init: bool = False,
+        async_scheduling: bool = False,
+        pipeline_parallel_size: int = 1,
+        data_parallel_size: int = 1,
+        num_speculative_tokens_per_batch_size: list[tuple[int, int, int]] | None = None,
+        use_ec_connector: bool | ECTransferConfig = False,
+        ec_role: str | None = None,
+        kv_cache_layer_config: KVCacheLayerConfig | None = None,
+        mamba_layer_config: KVCacheLayerConfig | None = None,
+        runner: RunnerOption = "auto",
+        per_request_spec_decode_metrics: str = "none",
+        cache_aware_admission_window: int = 0,
+        cache_aware_admission_threshold: float = 0.5,
+        enable_prefill_hold: bool = False,
+        prefill_hold_max_wait: float = 1.0,
+        scheduling_policy: SchedulerPolicy = "fcfs",
+        diffusion_canvas_length: int | None = None,
+        scheduler_cls: type[Scheduler] | None = None,
+        lora_config: LoRAConfig | None = None,
+        speculative_config: SpeculativeConfig | None = None,
+        encoder_cache_size: int | None = None,
+        prefix_cache_retention_interval: int | None = None,
+        enable_logging_iteration_details: bool = False,
+    ) -> Scheduler | AsyncScheduler:
+        """Create scheduler under test.
+    
+        Args:
+          model: model under test
+          max_num_seqs: max sequences to schedule
+          max_num_batch_tokens: max num tokens to batch
+          enable_prefix_caching: optionally force APC config
+                                 (True/False) or use default
+                                 (False)
+          long_prefill_token_threshold: cap on prefill chunk size
+          long_prefill_token_threshold_adaptive: floor the cap at a
+                                 fair share of the token budget
+    
+        Returns:
+          {class}`Scheduler` instance
+    
+        """
+>       model_config = ModelConfig(
+            model=model,
+            dtype="float16",
+            seed=42,
+            skip_tokenizer_init=skip_tokenizer_init,
+            # The scheduler reads model_config.max_model_len, not the
+            # SchedulerConfig one, so both must agree.
+            max_model_len=max_model_len,
+            runner=runner,
+        )
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'facebook/opt-125m'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'model': ...None, 'runner': 'auto'}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+/opt/spark-ds41f/candidate/vllm/tests/v1/core/utils.py:126: ValidationError
+_ test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus1-spec5-async] _
+
+async_scheduling = True, num_spec = 5, prompt_offset_from_boundary = 1
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe388c9f21a20>
+
+    @pytest.mark.parametrize("async_scheduling", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("num_spec", [1, 2, 3, 5], ids=["spec1", "spec2", "spec3", "spec5"])
+    @pytest.mark.parametrize(
+        "prompt_offset_from_boundary",
+        [1, 2, 3, 4, 5, 6],
+        ids=["minus1", "minus2", "minus3", "minus4", "minus5", "minus6"],
+    )
+    def test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step(
+        async_scheduling: bool,
+        num_spec: int,
+        prompt_offset_from_boundary: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Regression test for Bug 3: when a running request with speculative
+        decoding (1..5 draft tokens + 1 bonus token = 2..6 tokens/step) crosses a
+        block boundary via accepted draft tokens and finishes on that exact step
+        (reaching max_tokens), Scheduler._update_request_with_output and
+        AsyncScheduler._update_request_with_output must call cache_blocks before
+        _free_request so the newly completed full block is hashed and cached for
+        subsequent requests.
+        """
+        block_size = 16
+>       scheduler = create_scheduler(
+            enable_prefix_caching=True,
+            block_size=block_size,
+            long_prefill_token_threshold=4096,
+            num_speculative_tokens=num_spec,
+            speculative_method="ngram_gpu" if async_scheduling else "ngram",
+            async_scheduling=async_scheduling,
+        )
+
+tests/v1/core/test_prefix_cache_retention_probe.py:351: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+model = 'facebook/opt-125m', max_num_seqs = 16, max_num_active_seqs = None
+max_num_batched_tokens = 8192, enable_chunked_prefill = True
+enable_prefix_caching = True, long_prefill_token_threshold = 4096
+long_prefill_token_threshold_adaptive = False, disable_chunked_mm_input = False
+mm_encoder_only = False, use_kv_connector = None, kv_role = 'kv_both'
+num_blocks = 10000, block_size = 16, max_model_len = None
+num_speculative_tokens = 5, speculative_method = 'ngram_gpu'
+skip_tokenizer_init = False, async_scheduling = True, pipeline_parallel_size = 1
+data_parallel_size = 1, num_speculative_tokens_per_batch_size = None
+use_ec_connector = False, ec_role = None, kv_cache_layer_config = None
+mamba_layer_config = None, runner = 'auto'
+per_request_spec_decode_metrics = 'none', cache_aware_admission_window = 0
+cache_aware_admission_threshold = 0.5, enable_prefill_hold = False
+prefill_hold_max_wait = 1.0, scheduling_policy = 'fcfs'
+diffusion_canvas_length = None, scheduler_cls = None, lora_config = None
+speculative_config = None, encoder_cache_size = None
+prefix_cache_retention_interval = None, enable_logging_iteration_details = False
+
+    def create_scheduler(
+        model: str = "facebook/opt-125m",
+        max_num_seqs: int = 16,
+        max_num_active_seqs: int | None = None,
+        max_num_batched_tokens: int = 8192,
+        enable_chunked_prefill: bool = True,
+        enable_prefix_caching: bool = False,
+        long_prefill_token_threshold: int = 0,
+        long_prefill_token_threshold_adaptive: bool = False,
+        disable_chunked_mm_input: bool = False,
+        mm_encoder_only: bool = False,
+        use_kv_connector: None | bool | str | MockKVConfig = None,
+        kv_role: str = "kv_both",
+        num_blocks: int = 10000,
+        block_size: int = 16,
+        max_model_len: int | None = None,
+        num_speculative_tokens: int | None = None,
+        speculative_method: str | None = None,
+        skip_tokenizer_init: bool = False,
+        async_scheduling: bool = False,
+        pipeline_parallel_size: int = 1,
+        data_parallel_size: int = 1,
+        num_speculative_tokens_per_batch_size: list[tuple[int, int, int]] | None = None,
+        use_ec_connector: bool | ECTransferConfig = False,
+        ec_role: str | None = None,
+        kv_cache_layer_config: KVCacheLayerConfig | None = None,
+        mamba_layer_config: KVCacheLayerConfig | None = None,
+        runner: RunnerOption = "auto",
+        per_request_spec_decode_metrics: str = "none",
+        cache_aware_admission_window: int = 0,
+        cache_aware_admission_threshold: float = 0.5,
+        enable_prefill_hold: bool = False,
+        prefill_hold_max_wait: float = 1.0,
+        scheduling_policy: SchedulerPolicy = "fcfs",
+        diffusion_canvas_length: int | None = None,
+        scheduler_cls: type[Scheduler] | None = None,
+        lora_config: LoRAConfig | None = None,
+        speculative_config: SpeculativeConfig | None = None,
+        encoder_cache_size: int | None = None,
+        prefix_cache_retention_interval: int | None = None,
+        enable_logging_iteration_details: bool = False,
+    ) -> Scheduler | AsyncScheduler:
+        """Create scheduler under test.
+    
+        Args:
+          model: model under test
+          max_num_seqs: max sequences to schedule
+          max_num_batch_tokens: max num tokens to batch
+          enable_prefix_caching: optionally force APC config
+                                 (True/False) or use default
+                                 (False)
+          long_prefill_token_threshold: cap on prefill chunk size
+          long_prefill_token_threshold_adaptive: floor the cap at a
+                                 fair share of the token budget
+    
+        Returns:
+          {class}`Scheduler` instance
+    
+        """
+>       model_config = ModelConfig(
+            model=model,
+            dtype="float16",
+            seed=42,
+            skip_tokenizer_init=skip_tokenizer_init,
+            # The scheduler reads model_config.max_model_len, not the
+            # SchedulerConfig one, so both must agree.
+            max_model_len=max_model_len,
+            runner=runner,
+        )
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'facebook/opt-125m'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'model': ...None, 'runner': 'auto'}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+/opt/spark-ds41f/candidate/vllm/tests/v1/core/utils.py:126: ValidationError
+_ test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus2-spec1-sync] _
+
+async_scheduling = False, num_spec = 1, prompt_offset_from_boundary = 2
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe388c9f23700>
+
+    @pytest.mark.parametrize("async_scheduling", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("num_spec", [1, 2, 3, 5], ids=["spec1", "spec2", "spec3", "spec5"])
+    @pytest.mark.parametrize(
+        "prompt_offset_from_boundary",
+        [1, 2, 3, 4, 5, 6],
+        ids=["minus1", "minus2", "minus3", "minus4", "minus5", "minus6"],
+    )
+    def test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step(
+        async_scheduling: bool,
+        num_spec: int,
+        prompt_offset_from_boundary: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Regression test for Bug 3: when a running request with speculative
+        decoding (1..5 draft tokens + 1 bonus token = 2..6 tokens/step) crosses a
+        block boundary via accepted draft tokens and finishes on that exact step
+        (reaching max_tokens), Scheduler._update_request_with_output and
+        AsyncScheduler._update_request_with_output must call cache_blocks before
+        _free_request so the newly completed full block is hashed and cached for
+        subsequent requests.
+        """
+        block_size = 16
+>       scheduler = create_scheduler(
+            enable_prefix_caching=True,
+            block_size=block_size,
+            long_prefill_token_threshold=4096,
+            num_speculative_tokens=num_spec,
+            speculative_method="ngram_gpu" if async_scheduling else "ngram",
+            async_scheduling=async_scheduling,
+        )
+
+tests/v1/core/test_prefix_cache_retention_probe.py:351: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+model = 'facebook/opt-125m', max_num_seqs = 16, max_num_active_seqs = None
+max_num_batched_tokens = 8192, enable_chunked_prefill = True
+enable_prefix_caching = True, long_prefill_token_threshold = 4096
+long_prefill_token_threshold_adaptive = False, disable_chunked_mm_input = False
+mm_encoder_only = False, use_kv_connector = None, kv_role = 'kv_both'
+num_blocks = 10000, block_size = 16, max_model_len = None
+num_speculative_tokens = 1, speculative_method = 'ngram'
+skip_tokenizer_init = False, async_scheduling = False
+pipeline_parallel_size = 1, data_parallel_size = 1
+num_speculative_tokens_per_batch_size = None, use_ec_connector = False
+ec_role = None, kv_cache_layer_config = None, mamba_layer_config = None
+runner = 'auto', per_request_spec_decode_metrics = 'none'
+cache_aware_admission_window = 0, cache_aware_admission_threshold = 0.5
+enable_prefill_hold = False, prefill_hold_max_wait = 1.0
+scheduling_policy = 'fcfs', diffusion_canvas_length = None, scheduler_cls = None
+lora_config = None, speculative_config = None, encoder_cache_size = None
+prefix_cache_retention_interval = None, enable_logging_iteration_details = False
+
+    def create_scheduler(
+        model: str = "facebook/opt-125m",
+        max_num_seqs: int = 16,
+        max_num_active_seqs: int | None = None,
+        max_num_batched_tokens: int = 8192,
+        enable_chunked_prefill: bool = True,
+        enable_prefix_caching: bool = False,
+        long_prefill_token_threshold: int = 0,
+        long_prefill_token_threshold_adaptive: bool = False,
+        disable_chunked_mm_input: bool = False,
+        mm_encoder_only: bool = False,
+        use_kv_connector: None | bool | str | MockKVConfig = None,
+        kv_role: str = "kv_both",
+        num_blocks: int = 10000,
+        block_size: int = 16,
+        max_model_len: int | None = None,
+        num_speculative_tokens: int | None = None,
+        speculative_method: str | None = None,
+        skip_tokenizer_init: bool = False,
+        async_scheduling: bool = False,
+        pipeline_parallel_size: int = 1,
+        data_parallel_size: int = 1,
+        num_speculative_tokens_per_batch_size: list[tuple[int, int, int]] | None = None,
+        use_ec_connector: bool | ECTransferConfig = False,
+        ec_role: str | None = None,
+        kv_cache_layer_config: KVCacheLayerConfig | None = None,
+        mamba_layer_config: KVCacheLayerConfig | None = None,
+        runner: RunnerOption = "auto",
+        per_request_spec_decode_metrics: str = "none",
+        cache_aware_admission_window: int = 0,
+        cache_aware_admission_threshold: float = 0.5,
+        enable_prefill_hold: bool = False,
+        prefill_hold_max_wait: float = 1.0,
+        scheduling_policy: SchedulerPolicy = "fcfs",
+        diffusion_canvas_length: int | None = None,
+        scheduler_cls: type[Scheduler] | None = None,
+        lora_config: LoRAConfig | None = None,
+        speculative_config: SpeculativeConfig | None = None,
+        encoder_cache_size: int | None = None,
+        prefix_cache_retention_interval: int | None = None,
+        enable_logging_iteration_details: bool = False,
+    ) -> Scheduler | AsyncScheduler:
+        """Create scheduler under test.
+    
+        Args:
+          model: model under test
+          max_num_seqs: max sequences to schedule
+          max_num_batch_tokens: max num tokens to batch
+          enable_prefix_caching: optionally force APC config
+                                 (True/False) or use default
+                                 (False)
+          long_prefill_token_threshold: cap on prefill chunk size
+          long_prefill_token_threshold_adaptive: floor the cap at a
+                                 fair share of the token budget
+    
+        Returns:
+          {class}`Scheduler` instance
+    
+        """
+>       model_config = ModelConfig(
+            model=model,
+            dtype="float16",
+            seed=42,
+            skip_tokenizer_init=skip_tokenizer_init,
+            # The scheduler reads model_config.max_model_len, not the
+            # SchedulerConfig one, so both must agree.
+            max_model_len=max_model_len,
+            runner=runner,
+        )
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'facebook/opt-125m'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'model': ...None, 'runner': 'auto'}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+/opt/spark-ds41f/candidate/vllm/tests/v1/core/utils.py:126: ValidationError
+_ test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus2-spec1-async] _
+
+async_scheduling = True, num_spec = 1, prompt_offset_from_boundary = 2
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe388c9f21780>
+
+    @pytest.mark.parametrize("async_scheduling", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("num_spec", [1, 2, 3, 5], ids=["spec1", "spec2", "spec3", "spec5"])
+    @pytest.mark.parametrize(
+        "prompt_offset_from_boundary",
+        [1, 2, 3, 4, 5, 6],
+        ids=["minus1", "minus2", "minus3", "minus4", "minus5", "minus6"],
+    )
+    def test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step(
+        async_scheduling: bool,
+        num_spec: int,
+        prompt_offset_from_boundary: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Regression test for Bug 3: when a running request with speculative
+        decoding (1..5 draft tokens + 1 bonus token = 2..6 tokens/step) crosses a
+        block boundary via accepted draft tokens and finishes on that exact step
+        (reaching max_tokens), Scheduler._update_request_with_output and
+        AsyncScheduler._update_request_with_output must call cache_blocks before
+        _free_request so the newly completed full block is hashed and cached for
+        subsequent requests.
+        """
+        block_size = 16
+>       scheduler = create_scheduler(
+            enable_prefix_caching=True,
+            block_size=block_size,
+            long_prefill_token_threshold=4096,
+            num_speculative_tokens=num_spec,
+            speculative_method="ngram_gpu" if async_scheduling else "ngram",
+            async_scheduling=async_scheduling,
+        )
+
+tests/v1/core/test_prefix_cache_retention_probe.py:351: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+model = 'facebook/opt-125m', max_num_seqs = 16, max_num_active_seqs = None
+max_num_batched_tokens = 8192, enable_chunked_prefill = True
+enable_prefix_caching = True, long_prefill_token_threshold = 4096
+long_prefill_token_threshold_adaptive = False, disable_chunked_mm_input = False
+mm_encoder_only = False, use_kv_connector = None, kv_role = 'kv_both'
+num_blocks = 10000, block_size = 16, max_model_len = None
+num_speculative_tokens = 1, speculative_method = 'ngram_gpu'
+skip_tokenizer_init = False, async_scheduling = True, pipeline_parallel_size = 1
+data_parallel_size = 1, num_speculative_tokens_per_batch_size = None
+use_ec_connector = False, ec_role = None, kv_cache_layer_config = None
+mamba_layer_config = None, runner = 'auto'
+per_request_spec_decode_metrics = 'none', cache_aware_admission_window = 0
+cache_aware_admission_threshold = 0.5, enable_prefill_hold = False
+prefill_hold_max_wait = 1.0, scheduling_policy = 'fcfs'
+diffusion_canvas_length = None, scheduler_cls = None, lora_config = None
+speculative_config = None, encoder_cache_size = None
+prefix_cache_retention_interval = None, enable_logging_iteration_details = False
+
+    def create_scheduler(
+        model: str = "facebook/opt-125m",
+        max_num_seqs: int = 16,
+        max_num_active_seqs: int | None = None,
+        max_num_batched_tokens: int = 8192,
+        enable_chunked_prefill: bool = True,
+        enable_prefix_caching: bool = False,
+        long_prefill_token_threshold: int = 0,
+        long_prefill_token_threshold_adaptive: bool = False,
+        disable_chunked_mm_input: bool = False,
+        mm_encoder_only: bool = False,
+        use_kv_connector: None | bool | str | MockKVConfig = None,
+        kv_role: str = "kv_both",
+        num_blocks: int = 10000,
+        block_size: int = 16,
+        max_model_len: int | None = None,
+        num_speculative_tokens: int | None = None,
+        speculative_method: str | None = None,
+        skip_tokenizer_init: bool = False,
+        async_scheduling: bool = False,
+        pipeline_parallel_size: int = 1,
+        data_parallel_size: int = 1,
+        num_speculative_tokens_per_batch_size: list[tuple[int, int, int]] | None = None,
+        use_ec_connector: bool | ECTransferConfig = False,
+        ec_role: str | None = None,
+        kv_cache_layer_config: KVCacheLayerConfig | None = None,
+        mamba_layer_config: KVCacheLayerConfig | None = None,
+        runner: RunnerOption = "auto",
+        per_request_spec_decode_metrics: str = "none",
+        cache_aware_admission_window: int = 0,
+        cache_aware_admission_threshold: float = 0.5,
+        enable_prefill_hold: bool = False,
+        prefill_hold_max_wait: float = 1.0,
+        scheduling_policy: SchedulerPolicy = "fcfs",
+        diffusion_canvas_length: int | None = None,
+        scheduler_cls: type[Scheduler] | None = None,
+        lora_config: LoRAConfig | None = None,
+        speculative_config: SpeculativeConfig | None = None,
+        encoder_cache_size: int | None = None,
+        prefix_cache_retention_interval: int | None = None,
+        enable_logging_iteration_details: bool = False,
+    ) -> Scheduler | AsyncScheduler:
+        """Create scheduler under test.
+    
+        Args:
+          model: model under test
+          max_num_seqs: max sequences to schedule
+          max_num_batch_tokens: max num tokens to batch
+          enable_prefix_caching: optionally force APC config
+                                 (True/False) or use default
+                                 (False)
+          long_prefill_token_threshold: cap on prefill chunk size
+          long_prefill_token_threshold_adaptive: floor the cap at a
+                                 fair share of the token budget
+    
+        Returns:
+          {class}`Scheduler` instance
+    
+        """
+>       model_config = ModelConfig(
+            model=model,
+            dtype="float16",
+            seed=42,
+            skip_tokenizer_init=skip_tokenizer_init,
+            # The scheduler reads model_config.max_model_len, not the
+            # SchedulerConfig one, so both must agree.
+            max_model_len=max_model_len,
+            runner=runner,
+        )
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'facebook/opt-125m'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'model': ...None, 'runner': 'auto'}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+/opt/spark-ds41f/candidate/vllm/tests/v1/core/utils.py:126: ValidationError
+_ test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus2-spec2-sync] _
+
+async_scheduling = False, num_spec = 2, prompt_offset_from_boundary = 2
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe388c9e4ae40>
+
+    @pytest.mark.parametrize("async_scheduling", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("num_spec", [1, 2, 3, 5], ids=["spec1", "spec2", "spec3", "spec5"])
+    @pytest.mark.parametrize(
+        "prompt_offset_from_boundary",
+        [1, 2, 3, 4, 5, 6],
+        ids=["minus1", "minus2", "minus3", "minus4", "minus5", "minus6"],
+    )
+    def test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step(
+        async_scheduling: bool,
+        num_spec: int,
+        prompt_offset_from_boundary: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Regression test for Bug 3: when a running request with speculative
+        decoding (1..5 draft tokens + 1 bonus token = 2..6 tokens/step) crosses a
+        block boundary via accepted draft tokens and finishes on that exact step
+        (reaching max_tokens), Scheduler._update_request_with_output and
+        AsyncScheduler._update_request_with_output must call cache_blocks before
+        _free_request so the newly completed full block is hashed and cached for
+        subsequent requests.
+        """
+        block_size = 16
+>       scheduler = create_scheduler(
+            enable_prefix_caching=True,
+            block_size=block_size,
+            long_prefill_token_threshold=4096,
+            num_speculative_tokens=num_spec,
+            speculative_method="ngram_gpu" if async_scheduling else "ngram",
+            async_scheduling=async_scheduling,
+        )
+
+tests/v1/core/test_prefix_cache_retention_probe.py:351: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+model = 'facebook/opt-125m', max_num_seqs = 16, max_num_active_seqs = None
+max_num_batched_tokens = 8192, enable_chunked_prefill = True
+enable_prefix_caching = True, long_prefill_token_threshold = 4096
+long_prefill_token_threshold_adaptive = False, disable_chunked_mm_input = False
+mm_encoder_only = False, use_kv_connector = None, kv_role = 'kv_both'
+num_blocks = 10000, block_size = 16, max_model_len = None
+num_speculative_tokens = 2, speculative_method = 'ngram'
+skip_tokenizer_init = False, async_scheduling = False
+pipeline_parallel_size = 1, data_parallel_size = 1
+num_speculative_tokens_per_batch_size = None, use_ec_connector = False
+ec_role = None, kv_cache_layer_config = None, mamba_layer_config = None
+runner = 'auto', per_request_spec_decode_metrics = 'none'
+cache_aware_admission_window = 0, cache_aware_admission_threshold = 0.5
+enable_prefill_hold = False, prefill_hold_max_wait = 1.0
+scheduling_policy = 'fcfs', diffusion_canvas_length = None, scheduler_cls = None
+lora_config = None, speculative_config = None, encoder_cache_size = None
+prefix_cache_retention_interval = None, enable_logging_iteration_details = False
+
+    def create_scheduler(
+        model: str = "facebook/opt-125m",
+        max_num_seqs: int = 16,
+        max_num_active_seqs: int | None = None,
+        max_num_batched_tokens: int = 8192,
+        enable_chunked_prefill: bool = True,
+        enable_prefix_caching: bool = False,
+        long_prefill_token_threshold: int = 0,
+        long_prefill_token_threshold_adaptive: bool = False,
+        disable_chunked_mm_input: bool = False,
+        mm_encoder_only: bool = False,
+        use_kv_connector: None | bool | str | MockKVConfig = None,
+        kv_role: str = "kv_both",
+        num_blocks: int = 10000,
+        block_size: int = 16,
+        max_model_len: int | None = None,
+        num_speculative_tokens: int | None = None,
+        speculative_method: str | None = None,
+        skip_tokenizer_init: bool = False,
+        async_scheduling: bool = False,
+        pipeline_parallel_size: int = 1,
+        data_parallel_size: int = 1,
+        num_speculative_tokens_per_batch_size: list[tuple[int, int, int]] | None = None,
+        use_ec_connector: bool | ECTransferConfig = False,
+        ec_role: str | None = None,
+        kv_cache_layer_config: KVCacheLayerConfig | None = None,
+        mamba_layer_config: KVCacheLayerConfig | None = None,
+        runner: RunnerOption = "auto",
+        per_request_spec_decode_metrics: str = "none",
+        cache_aware_admission_window: int = 0,
+        cache_aware_admission_threshold: float = 0.5,
+        enable_prefill_hold: bool = False,
+        prefill_hold_max_wait: float = 1.0,
+        scheduling_policy: SchedulerPolicy = "fcfs",
+        diffusion_canvas_length: int | None = None,
+        scheduler_cls: type[Scheduler] | None = None,
+        lora_config: LoRAConfig | None = None,
+        speculative_config: SpeculativeConfig | None = None,
+        encoder_cache_size: int | None = None,
+        prefix_cache_retention_interval: int | None = None,
+        enable_logging_iteration_details: bool = False,
+    ) -> Scheduler | AsyncScheduler:
+        """Create scheduler under test.
+    
+        Args:
+          model: model under test
+          max_num_seqs: max sequences to schedule
+          max_num_batch_tokens: max num tokens to batch
+          enable_prefix_caching: optionally force APC config
+                                 (True/False) or use default
+                                 (False)
+          long_prefill_token_threshold: cap on prefill chunk size
+          long_prefill_token_threshold_adaptive: floor the cap at a
+                                 fair share of the token budget
+    
+        Returns:
+          {class}`Scheduler` instance
+    
+        """
+>       model_config = ModelConfig(
+            model=model,
+            dtype="float16",
+            seed=42,
+            skip_tokenizer_init=skip_tokenizer_init,
+            # The scheduler reads model_config.max_model_len, not the
+            # SchedulerConfig one, so both must agree.
+            max_model_len=max_model_len,
+            runner=runner,
+        )
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'facebook/opt-125m'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'model': ...None, 'runner': 'auto'}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+/opt/spark-ds41f/candidate/vllm/tests/v1/core/utils.py:126: ValidationError
+_ test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus2-spec2-async] _
+
+async_scheduling = True, num_spec = 2, prompt_offset_from_boundary = 2
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe388ca1741a0>
+
+    @pytest.mark.parametrize("async_scheduling", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("num_spec", [1, 2, 3, 5], ids=["spec1", "spec2", "spec3", "spec5"])
+    @pytest.mark.parametrize(
+        "prompt_offset_from_boundary",
+        [1, 2, 3, 4, 5, 6],
+        ids=["minus1", "minus2", "minus3", "minus4", "minus5", "minus6"],
+    )
+    def test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step(
+        async_scheduling: bool,
+        num_spec: int,
+        prompt_offset_from_boundary: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Regression test for Bug 3: when a running request with speculative
+        decoding (1..5 draft tokens + 1 bonus token = 2..6 tokens/step) crosses a
+        block boundary via accepted draft tokens and finishes on that exact step
+        (reaching max_tokens), Scheduler._update_request_with_output and
+        AsyncScheduler._update_request_with_output must call cache_blocks before
+        _free_request so the newly completed full block is hashed and cached for
+        subsequent requests.
+        """
+        block_size = 16
+>       scheduler = create_scheduler(
+            enable_prefix_caching=True,
+            block_size=block_size,
+            long_prefill_token_threshold=4096,
+            num_speculative_tokens=num_spec,
+            speculative_method="ngram_gpu" if async_scheduling else "ngram",
+            async_scheduling=async_scheduling,
+        )
+
+tests/v1/core/test_prefix_cache_retention_probe.py:351: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+model = 'facebook/opt-125m', max_num_seqs = 16, max_num_active_seqs = None
+max_num_batched_tokens = 8192, enable_chunked_prefill = True
+enable_prefix_caching = True, long_prefill_token_threshold = 4096
+long_prefill_token_threshold_adaptive = False, disable_chunked_mm_input = False
+mm_encoder_only = False, use_kv_connector = None, kv_role = 'kv_both'
+num_blocks = 10000, block_size = 16, max_model_len = None
+num_speculative_tokens = 2, speculative_method = 'ngram_gpu'
+skip_tokenizer_init = False, async_scheduling = True, pipeline_parallel_size = 1
+data_parallel_size = 1, num_speculative_tokens_per_batch_size = None
+use_ec_connector = False, ec_role = None, kv_cache_layer_config = None
+mamba_layer_config = None, runner = 'auto'
+per_request_spec_decode_metrics = 'none', cache_aware_admission_window = 0
+cache_aware_admission_threshold = 0.5, enable_prefill_hold = False
+prefill_hold_max_wait = 1.0, scheduling_policy = 'fcfs'
+diffusion_canvas_length = None, scheduler_cls = None, lora_config = None
+speculative_config = None, encoder_cache_size = None
+prefix_cache_retention_interval = None, enable_logging_iteration_details = False
+
+    def create_scheduler(
+        model: str = "facebook/opt-125m",
+        max_num_seqs: int = 16,
+        max_num_active_seqs: int | None = None,
+        max_num_batched_tokens: int = 8192,
+        enable_chunked_prefill: bool = True,
+        enable_prefix_caching: bool = False,
+        long_prefill_token_threshold: int = 0,
+        long_prefill_token_threshold_adaptive: bool = False,
+        disable_chunked_mm_input: bool = False,
+        mm_encoder_only: bool = False,
+        use_kv_connector: None | bool | str | MockKVConfig = None,
+        kv_role: str = "kv_both",
+        num_blocks: int = 10000,
+        block_size: int = 16,
+        max_model_len: int | None = None,
+        num_speculative_tokens: int | None = None,
+        speculative_method: str | None = None,
+        skip_tokenizer_init: bool = False,
+        async_scheduling: bool = False,
+        pipeline_parallel_size: int = 1,
+        data_parallel_size: int = 1,
+        num_speculative_tokens_per_batch_size: list[tuple[int, int, int]] | None = None,
+        use_ec_connector: bool | ECTransferConfig = False,
+        ec_role: str | None = None,
+        kv_cache_layer_config: KVCacheLayerConfig | None = None,
+        mamba_layer_config: KVCacheLayerConfig | None = None,
+        runner: RunnerOption = "auto",
+        per_request_spec_decode_metrics: str = "none",
+        cache_aware_admission_window: int = 0,
+        cache_aware_admission_threshold: float = 0.5,
+        enable_prefill_hold: bool = False,
+        prefill_hold_max_wait: float = 1.0,
+        scheduling_policy: SchedulerPolicy = "fcfs",
+        diffusion_canvas_length: int | None = None,
+        scheduler_cls: type[Scheduler] | None = None,
+        lora_config: LoRAConfig | None = None,
+        speculative_config: SpeculativeConfig | None = None,
+        encoder_cache_size: int | None = None,
+        prefix_cache_retention_interval: int | None = None,
+        enable_logging_iteration_details: bool = False,
+    ) -> Scheduler | AsyncScheduler:
+        """Create scheduler under test.
+    
+        Args:
+          model: model under test
+          max_num_seqs: max sequences to schedule
+          max_num_batch_tokens: max num tokens to batch
+          enable_prefix_caching: optionally force APC config
+                                 (True/False) or use default
+                                 (False)
+          long_prefill_token_threshold: cap on prefill chunk size
+          long_prefill_token_threshold_adaptive: floor the cap at a
+                                 fair share of the token budget
+    
+        Returns:
+          {class}`Scheduler` instance
+    
+        """
+>       model_config = ModelConfig(
+            model=model,
+            dtype="float16",
+            seed=42,
+            skip_tokenizer_init=skip_tokenizer_init,
+            # The scheduler reads model_config.max_model_len, not the
+            # SchedulerConfig one, so both must agree.
+            max_model_len=max_model_len,
+            runner=runner,
+        )
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'facebook/opt-125m'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'model': ...None, 'runner': 'auto'}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+/opt/spark-ds41f/candidate/vllm/tests/v1/core/utils.py:126: ValidationError
+_ test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus2-spec3-sync] _
+
+async_scheduling = False, num_spec = 3, prompt_offset_from_boundary = 2
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe388c9e4af90>
+
+    @pytest.mark.parametrize("async_scheduling", [False, True], ids=["sync", "async"])
+    @pytest.mark.parametrize("num_spec", [1, 2, 3, 5], ids=["spec1", "spec2", "spec3", "spec5"])
+    @pytest.mark.parametrize(
+        "prompt_offset_from_boundary",
+        [1, 2, 3, 4, 5, 6],
+        ids=["minus1", "minus2", "minus3", "minus4", "minus5", "minus6"],
+    )
+    def test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step(
+        async_scheduling: bool,
+        num_spec: int,
+        prompt_offset_from_boundary: int,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        """Regression test for Bug 3: when a running request with speculative
+        decoding (1..5 draft tokens + 1 bonus token = 2..6 tokens/step) crosses a
+        block boundary via accepted draft tokens and finishes on that exact step
+        (reaching max_tokens), Scheduler._update_request_with_output and
+        AsyncScheduler._update_request_with_output must call cache_blocks before
+        _free_request so the newly completed full block is hashed and cached for
+        subsequent requests.
+        """
+        block_size = 16
+>       scheduler = create_scheduler(
+            enable_prefix_caching=True,
+            block_size=block_size,
+            long_prefill_token_threshold=4096,
+            num_speculative_tokens=num_spec,
+            speculative_method="ngram_gpu" if async_scheduling else "ngram",
+            async_scheduling=async_scheduling,
+        )
+
+tests/v1/core/test_prefix_cache_retention_probe.py:351: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+model = 'facebook/opt-125m', max_num_seqs = 16, max_num_active_seqs = None
+max_num_batched_tokens = 8192, enable_chunked_prefill = True
+enable_prefix_caching = True, long_prefill_token_threshold = 4096
+long_prefill_token_threshold_adaptive = False, disable_chunked_mm_input = False
+mm_encoder_only = False, use_kv_connector = None, kv_role = 'kv_both'
+num_blocks = 10000, block_size = 16, max_model_len = None
+num_speculative_tokens = 3, speculative_method = 'ngram'
+skip_tokenizer_init = False, async_scheduling = False
+pipeline_parallel_size = 1, data_parallel_size = 1
+num_speculative_tokens_per_batch_size = None, use_ec_connector = False
+ec_role = None, kv_cache_layer_config = None, mamba_layer_config = None
+runner = 'auto', per_request_spec_decode_metrics = 'none'
+cache_aware_admission_window = 0, cache_aware_admission_threshold = 0.5
+enable_prefill_hold = False, prefill_hold_max_wait = 1.0
+scheduling_policy = 'fcfs', diffusion_canvas_length = None, scheduler_cls = None
+lora_config = None, speculative_config = None, encoder_cache_size = None
+prefix_cache_retention_interval = None, enable_logging_iteration_details = False
+
+    def create_scheduler(
+        model: str = "facebook/opt-125m",
+        max_num_seqs: int = 16,
+        max_num_active_seqs: int | None = None,
+        max_num_batched_tokens: int = 8192,
+        enable_chunked_prefill: bool = True,
+        enable_prefix_caching: bool = False,
+        long_prefill_token_threshold: int = 0,
+        long_prefill_token_threshold_adaptive: bool = False,
+        disable_chunked_mm_input: bool = False,
+        mm_encoder_only: bool = False,
+        use_kv_connector: None | bool | str | MockKVConfig = None,
+        kv_role: str = "kv_both",
+        num_blocks: int = 10000,
+        block_size: int = 16,
+        max_model_len: int | None = None,
+        num_speculative_tokens: int | None = None,
+        speculative_method: str | None = None,
+        skip_tokenizer_init: bool = False,
+        async_scheduling: bool = False,
+        pipeline_parallel_size: int = 1,
+        data_parallel_size: int = 1,
+        num_speculative_tokens_per_batch_size: list[tuple[int, int, int]] | None = None,
+        use_ec_connector: bool | ECTransferConfig = False,
+        ec_role: str | None = None,
+        kv_cache_layer_config: KVCacheLayerConfig | None = None,
+        mamba_layer_config: KVCacheLayerConfig | None = None,
+        runner: RunnerOption = "auto",
+        per_request_spec_decode_metrics: str = "none",
+        cache_aware_admission_window: int = 0,
+        cache_aware_admission_threshold: float = 0.5,
+        enable_prefill_hold: bool = False,
+        prefill_hold_max_wait: float = 1.0,
+        scheduling_policy: SchedulerPolicy = "fcfs",
+        diffusion_canvas_length: int | None = None,
+        scheduler_cls: type[Scheduler] | None = None,
+        lora_config: LoRAConfig | None = None,
+        speculative_config: SpeculativeConfig | None = None,
+        encoder_cache_size: int | None = None,
+        prefix_cache_retention_interval: int | None = None,
+        enable_logging_iteration_details: bool = False,
+    ) -> Scheduler | AsyncScheduler:
+        """Create scheduler under test.
+    
+        Args:
+          model: model under test
+          max_num_seqs: max sequences to schedule
+          max_num_batch_tokens: max num tokens to batch
+          enable_prefix_caching: optionally force APC config
+                                 (True/False) or use default
+                                 (False)
+          long_prefill_token_threshold: cap on prefill chunk size
+          long_prefill_token_threshold_adaptive: floor the cap at a
+                                 fair share of the token budget
+    
+        Returns:
+          {class}`Scheduler` instance
+    
+        """
+>       model_config = ModelConfig(
+            model=model,
+            dtype="float16",
+            seed=42,
+            skip_tokenizer_init=skip_tokenizer_init,
+            # The scheduler reads model_config.max_model_len, not the
+            # SchedulerConfig one, so both must agree.
+            max_model_len=max_model_len,
+            runner=runner,
+        )
+E       pydantic_core._pydantic_core.ValidationError: 1 validation error for ModelConfig
+E         Value error, Invalid repository ID or local directory specified: 'facebook/opt-125m'.
+E       Please verify the following requirements:
+E       1. Provide a valid Hugging Face repository ID.
+E       2. Specify a local directory that contains a recognized configuration file.
+E          - For Hugging Face models: ensure the presence of a 'config.json'.
+E          - For Mistral models: ensure the presence of a 'params.json'.
+E        [type=value_error, input_value=ArgsKwargs((), {'model': ...None, 'runner': 'auto'}), input_type=ArgsKwargs]
+E           For further information visit https://errors.pydantic.dev/2.14/v/value_error
+
+/opt/spark-ds41f/candidate/vllm/tests/v1/core/utils.py:126: ValidationError
+=============================== warnings summary ===============================
+../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/v1/core/test_kv_cache_ds41_seams.py::test_swa_capacity_bounds_blocks_held_under_async_chunked_prefill
+FAILED tests/v1/core/test_kv_cache_ds41_seams.py::test_get_kv_cache_configs_preserves_model_sliding_window_retention
+FAILED tests/v1/core/test_kv_cache_ds41_seams.py::test_kv_cache_reserves_null_block_for_max_model_len[True]
+FAILED tests/v1/core/test_kv_cache_ds41_seams.py::test_kv_cache_reserves_null_block_for_max_model_len[False]
+FAILED tests/v1/core/test_kv_cache_ds41_seams.py::test_auto_fit_max_model_len_reserves_null_block
+FAILED tests/v1/core/test_kv_cache_ds41_seams.py::test_check_enough_kv_cache_memory_reserves_null_block
+FAILED tests/v1/core/test_long_chunks.py::test_a_finished_prompt_is_reused - ...
+FAILED tests/v1/core/test_prefix_cache_retention_probe.py::test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus1-spec1-sync]
+FAILED tests/v1/core/test_prefix_cache_retention_probe.py::test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus1-spec1-async]
+FAILED tests/v1/core/test_prefix_cache_retention_probe.py::test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus1-spec2-sync]
+FAILED tests/v1/core/test_prefix_cache_retention_probe.py::test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus1-spec2-async]
+FAILED tests/v1/core/test_prefix_cache_retention_probe.py::test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus1-spec3-sync]
+FAILED tests/v1/core/test_prefix_cache_retention_probe.py::test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus1-spec3-async]
+FAILED tests/v1/core/test_prefix_cache_retention_probe.py::test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus1-spec5-sync]
+FAILED tests/v1/core/test_prefix_cache_retention_probe.py::test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus1-spec5-async]
+FAILED tests/v1/core/test_prefix_cache_retention_probe.py::test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus2-spec1-sync]
+FAILED tests/v1/core/test_prefix_cache_retention_probe.py::test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus2-spec1-async]
+FAILED tests/v1/core/test_prefix_cache_retention_probe.py::test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus2-spec2-sync]
+FAILED tests/v1/core/test_prefix_cache_retention_probe.py::test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus2-spec2-async]
+FAILED tests/v1/core/test_prefix_cache_retention_probe.py::test_scheduler_spec_decode_caches_boundary_crossed_on_stopping_step[minus2-spec3-sync]
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 20 failures !!!!!!!!!!!!!!!!!!!!!!!!!!
+20 failed, 1675 passed, 14 warnings in 28.56s
+exit 1
