@@ -228,13 +228,12 @@ def test_two_that_wait_for_the_same_end():
 
 def test_a_block_is_not_handed_out_before_its_save_has_read_it():
     engine = DriveEngine(num_blocks=140)
-    engine.drive.late = 9
+    engine.drive.late = 60
     prompt, answer = words(600), words(40, 2)
     first = engine.request(prompt, answer)
     # The others take every block that is left, the first one's too.
     others = [engine.request(words(2600, 5 + i), words(4, 6)) for i in range(8)]
-    engine.run(first)
-    engine.run(*others)
+    engine.run(first, *others)
     assert engine.drive.flushed
     [start] = engine.run(engine.request(prompt + answer + words(9, 7), words(5, 8)))
     assert start >= 636
@@ -335,7 +334,7 @@ def test_random_conversations_read_only_their_own_history(make):
         loads += engine.drive.loads
         flushed += engine.drive.flushed
         assert all(b.ref_cnt == 0 for b in engine.pool.blocks if not b.is_null)
-    assert loads > 15 and better > 40, (loads, flushed, better)
+    assert loads > 15 and flushed > 3 and better > 40, (loads, flushed, better)
 
 
 # -- the drive itself --------------------------------------------------------------
