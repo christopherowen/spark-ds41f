@@ -108,7 +108,7 @@ forms = {"none": None} | {f"before, {n} blocks": by(launch) for n, launch in bef
 forms |= {f"even {r} GB/s": at_rate(r) for r in (160, 180, 200, 220, 240, 260, 280, 320, 400)}
 forms |= {f"even {r} GB/s, {b} blocks of {c >> 10} KiB": at_rate(r, b, c) for r in (220, 250) for b, c in ((1, 65536), (2, 65536), (8, 65536), (4, 16384), (4, 4096), (8, 16384))}
 forms |= {f"landed, {b} blocks, {d} of {c >> 10} KiB": (lambda b, c, d: lambda mb: fill(A, LAST, mb * MB, blocks=b, chunk=c, depth=d))(b, c, d)
-          for b, c, d in ((2, 16384, 4), (4, 16384, 2), (4, 16384, 4), (4, 32768, 4), (8, 8192, 4), (8, 16384, 4), (4, 8192, 8), (2, 32768, 4))}
+          for b, c, d in ((2, 16384, 4), (4, 16384, 2), (4, 16384, 4), (4, 32768, 2), (8, 8192, 4), (8, 16384, 4), (4, 8192, 8), (2, 32768, 2))}
 table("12 MB, 60 us, alone", [row(n, f, 12, 60, 0) for n, f in forms.items()])
 table("12 MB, 60 us, beside a reader of 24 MB", [row(n, f, 12, 60, 24) for n, f in forms.items()])
 few = {n: f for n, f in forms.items() if n in ("none", "before, 4 blocks", "before, 2 blocks", "before, 1 blocks", "landed, 4 blocks, 4 of 16 KiB", "landed, 8 blocks, 4 of 16 KiB") or n.startswith("now")}
