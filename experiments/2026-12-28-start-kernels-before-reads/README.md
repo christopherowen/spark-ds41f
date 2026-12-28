@@ -237,6 +237,42 @@ Six boots on one node, in the order first, second, third, third, second, first s
 request, the first token of a long prompt and decode with four requests are not slower by more than the spread of the second step's two boots, and every answer at temperature 0 is the
 same in all six boots. If layers with missing experts lose time, the trace has to show why. The rule of the second step is read from the same six boots, against the first step.
 
+### Second version: in two passes
+
+Written at 18:45 UTC, after the first boot of this step (`f734f7318f0`) had lost: 1.8% with one request and 4.0% with four against the second step's first boot. The thread waited
+3.3 ms a step longer for the routes. The likely cause is the W13 half that is thrown away: the experts in memory of a layer with a missing one start behind it.
+
+The kernel of the W2 half already sums a row only when the last of its routes is there, and it counts them. So nothing has to be thrown away:
+
+- A new variant of the layout kernel keeps the place of a route whose expert has no slot, and leaves only its tiles empty. The layout is then the same whichever experts are in memory.
+- The first pass computes the experts in memory, from before the routes are known. It sums the rows whose experts are all there.
+- The second pass computes the experts that were not, when the drive has delivered them, over the same buffers, and with it the other rows. A guess that lands behind the launch belongs to it too.
+- Both passes use the fused kernels. Before, a layer with a missing expert took the plain ones, copied its routes together and summed them with one more kernel: 0.76 ms in the
+  traces above for the experts in memory, against 0.47 for a whole layer with the fused ones.
+
+It stays off where a layer sends its sum to another node by itself (two Sparks), because that count is made for one pass.
+
+**Rule:** the same as above, with two boots of this version (`three-b-1` and `three-b-2`) on the same node, against both boots of the second step.
+
+## Merging with `exp/2026-12-28-send-guesses-well`
+
+That branch builds on the first step. Tried at its `70ac82563d7` with `git merge-tree`, for the second step (`00551075fe3`). The two do not contradict each other. Four files conflict:
+
+- `_native.py`, `_reader.c`: only `ABI_VERSION`, 10 here and 12 there. Take 13.
+- `test_native_reader_failures.py`: both add tests at the same place. Keep both.
+- `cache.py`, `_run_resident_first_decode_fast`:
+  1. The wait for the routes. Here an event is recorded, the guesses that have arrived are landed, and then the thread waits for the event. There `p.wait_stream()` records an event of its
+     own and collects reads while it waits. Take both, but the event of `wait_stream` has to be recorded where `_routes_event` is, before the landing, or the thread also waits for the
+     copies of what landed. So split `wait_stream` into a call that records and one that waits. With the third step, `dispatched` is the call that records.
+  2. The poll behind the routes: `if p.poll_completed_bg(send=False): before = None`. The early poll, before the routes, also with `send=False`: these guesses may be of this layer.
+  3. `learn_guess` goes to the start of `count_routes`. That still runs before the next layer's guesses are chosen.
+  4. Two calls of `_submit_pre_synced_lookahead`: without `behind_demand`, as there. The protected slots are the same set.
+
+After the merge `host_path.py` has to choose the same as that branch alone, because landing is the only thing whose time changes.
+
+Staging in huge pages is one more commit for the same code (`bf2cd6c9bce`, `exp/2026-12-28-staging-in-huge-pages`, on `51b6e00999b`). It halves the time the CPU takes to hand reads to
+the drive, from 92 to 49 us for 8 MiB. It was not timed here.
+
 ## Commands
 
 The boots of the second and third step run from a checkout of their own, `~/start-kernels/repo`, with a node map for one Spark (`config/nodes-tp1.local.json`).

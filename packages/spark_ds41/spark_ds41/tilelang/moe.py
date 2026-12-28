@@ -456,6 +456,7 @@ def moe_dispatch_v41(
     route_output: bool = False,
     sort_descending: bool = True,
     rank_by_expert: bool = False,
+    every_route: bool = False,
 ):
     """Build one dispatch kernel.
 
@@ -548,7 +549,7 @@ def moe_dispatch_v41(
                     else:
                         asc_rank = slot
                     if expert >= 0:
-                        if ExpertToSlot is not None:
+                        if ExpertToSlot is not None and not every_route:
                             if ExpertToSlot[expert] >= 0:
                                 Order[scan[expert] + rank] = (
                                     tok * topk + asc_rank if rank_by_expert else tx
@@ -1350,6 +1351,19 @@ class MoeDispatchV41Plan:
                 sort_descending=self.sort_descending,
                 rank_by_expert=True,
             )
+            # Of a call that computes its experts in two passes, as they come into memory.
+            kernels["fused_every_route"] = prepare.call(
+                moe_dispatch_v41,
+                num_experts,
+                topk,
+                block_M,
+                "fused",
+                tl_idx,
+                slot_map=True,
+                sort_descending=self.sort_descending,
+                rank_by_expert=True,
+                every_route=True,
+            )
         if "scatter" in kernels:
             sm_kw = {"slot_map": True} if self.slot_map else {}
             if self.dual_scatter:
@@ -1505,9 +1519,12 @@ class MoeDispatchV41Plan:
         expert_to_slot=None,
         *,
         rank_by_expert: bool = False,
+        every_route: bool = False,
     ):
         """Lay the routes out by expert in ``workspace`` (from ``workspace_specs``).
 
+        With ``every_route`` a route whose expert has no slot keeps its place, and only its
+        tiles are empty: the layout is the same whichever experts have slots.
         Returns the named layout.
         """
         rows = topk_idx.shape[0]
@@ -1517,7 +1534,9 @@ class MoeDispatchV41Plan:
             raise ValueError("slot_map dispatch requires expert_to_slot")
         if rows * self.topk <= _CHUNK:
             fused_fn = (
-                self.fused_rank
+                self.fused_every_route
+                if every_route
+                else self.fused_rank
                 if (rank_by_expert and hasattr(self, "fused_rank"))
                 else self.fused
             )
@@ -9226,18 +9245,27 @@ class MoeExpertsV41Plan:
         weights,
         workspace,
         *,
-        expert_to_slot=None,
+        expert_to_slot,
         dispatched=None,
     ):
-        """Launch the first kernels of ``run`` for a decode call into BF16 rows.
+        """Launch the first kernels of a decode call for the experts ``expert_to_slot`` names.
 
-        For a caller that does not know yet whether every routed expert has a slot: a route
-        whose expert has none is left out. ``dispatched()`` is called behind the only launch
-        that reads ``expert_to_slot``. Returns what ``finish_decode`` takes. Returns None, with
-        nothing launched, where ``run`` takes other kernels.
+        A call may run in two passes over the same ``workspace``: one for the experts in memory,
+        which may start before the caller knows the routes, and one for the others, with a map
+        that names only those. ``finish_decode`` of a pass sums the rows whose routes are all
+        there, so the last pass completes the call, with the bits of one call of ``run``.
+        ``dispatched()`` is called behind the only launch that reads the map. Returns what
+        ``finish_decode`` takes, or None, with nothing launched, for a call this does not fit.
         """
         rows = topk_ids.shape[0]
-        codes = self._decode_1bit_codes(rows, weights) if rows else None
+        dispatch = getattr(self, "decode_dispatch", {}).get(topk_ids.dtype)
+        if (
+            not 0 < rows * self.topk <= _CHUNK
+            or not hasattr(dispatch, "fused_every_route")
+            or workspace is None
+        ):
+            return None
+        codes = self._decode_1bit_codes(rows, weights)
         if codes is None:
             return None
         return self._start_decode_1bit(
@@ -9249,12 +9277,15 @@ class MoeExpertsV41Plan:
             workspace=workspace,
             expert_to_slot=expert_to_slot,
             dispatched=dispatched,
+            in_passes=True,
         )
 
-    def finish_decode(self, started, out, *, shared=None, direct_roce=None):
-        """Launch the rest: with ``start_decode`` the same kernels as one call of ``run``."""
+    def finish_decode(self, started, out, *, shared=None, wait_w2=None, direct_roce=None):
+        """Launch the rest of a pass. ``wait_w2()`` is called before the first use of W2."""
         if shared is None and out.dtype != self.out_dtype:
             raise AssertionError("only a shared input folds a wider combine into BF16")
+        if wait_w2 is not None:
+            wait_w2()
         return self._finish_decode_1bit(started, out, shared=shared, direct_roce=direct_roce)
 
     def _run_decode_1bit(
@@ -9297,6 +9328,7 @@ class MoeExpertsV41Plan:
         workspace=None,
         expert_to_slot=None,
         dispatched=None,
+        in_passes: bool = False,
     ):
         rows = topk_ids.shape[0]
         dispatch = self.decode_dispatch[topk_ids.dtype]
@@ -9322,6 +9354,7 @@ class MoeExpertsV41Plan:
                 buffers[:count],
                 expert_to_slot=expert_to_slot,
                 rank_by_expert=not dispatch.sort_descending,
+                every_route=in_passes,
             )
             if self.slot_map
             else dispatch.dispatch(
@@ -9357,7 +9390,8 @@ class MoeExpertsV41Plan:
 
         # One kernel does both halves and the sum of two rows, so it comes after the shared experts.
         fuses_all = (
-            rows == 2
+            not in_passes
+            and rows == 2
             and self.has_mega_decode_1bit
             and hasattr(self, "decode_mega_1bit")
         )

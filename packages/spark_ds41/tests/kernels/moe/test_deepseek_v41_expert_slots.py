@@ -1721,8 +1721,7 @@ def test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact(
 
 
 def test_a_layer_starts_before_its_routes_are_known(tmp_path: Path, monkeypatch):
-    """The first kernels of a layer count if every routed expert was in memory at their launch.
-    Otherwise the layer is computed again, with the same bits as without them."""
+    """The experts in memory first, and the others in a second pass: the bits of one call."""
     num_experts, topk, hidden, intermediate = 12, 2, 5120, 2304
     weights = _make_random_weights(num_experts, hidden, intermediate, seed=77)
     sizes = dict(swiglu_limit=10.0, out_dtype=torch.bfloat16, narrow_codes=True, world_size=1)
@@ -1767,15 +1766,19 @@ def test_a_layer_starts_before_its_routes_are_known(tmp_path: Path, monkeypatch)
             assert torch.equal(got, ref)
 
         view.preload_experts_from_disk(range(8))
-        ahead = ["start_decode", "finish_decode"]
+        ahead = ["start_decode", "finish_decode"]  # once for each pass
         for rows in (1, 2, 3, 5):  # one, two and more rows have kernels of their own
             check([[r, r + 1] for r in range(rows)], ahead)
         check([[-1, -1], [4, 0], [-1, -1]], ahead)
-        check([[0, 8], [1, 2], [3, 4]], ["start_decode", "run_routed", "run_routed"])
+        check([[0, 8], [1, 2], [3, 4]], ahead * 2)
         check([[8, 0], [2, 1], [4, 3]], ahead)
-        check([[9, 10], [10, 9], [9, 10]], ["start_decode", "run", "run_routed"])
+        check([[9, 10], [10, 9], [9, 10]], ahead * 2)
+        for rows in (1, 2, 5):
+            view.preload_experts_from_disk(range(8))
+            check([[r, 11 - r % 2] for r in range(rows)], ahead * 2)
 
         # A guess that lands behind the launch: in memory for the thread, not for the kernels.
+        check([[9, 10]], ahead if view.expert_to_slot_np[[9, 10]].min() >= 0 else ahead * 2)
         slot, poll, polls = int(view.expert_to_slot_np[9]), pool.poll_completed_bg, []
 
         def land():
@@ -1784,7 +1787,7 @@ def test_a_layer_starts_before_its_routes_are_known(tmp_path: Path, monkeypatch)
             return poll() + (len(polls) == 2)
 
         monkeypatch.setattr(pool, "poll_completed_bg", land)
-        check([[9, 10], [10, 9], [9, 10]], ["start_decode", "run"])
+        check([[9, 10], [10, 9], [9, 10]], ahead * 2)
         assert len(polls) >= 2 and view.expert_to_slot_np[9] == slot
     finally:
         pool.close()
