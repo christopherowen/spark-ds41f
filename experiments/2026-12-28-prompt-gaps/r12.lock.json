@@ -11,12 +11,12 @@
       "revision": "770a0d5eab903ce8c34f7fd24334cb190dabae94",
       "revision_url": "https://github.com/vllm-project/vllm/commit/770a0d5eab903ce8c34f7fd24334cb190dabae94",
       "role": "serving source: canonical vllm-project/vllm v0.36.0 (770a0d5eab90) on CUDA 13.5 base with thin integration seam patches; Spark runtime code lives in packages/spark_ds41",
-      "patch_series": "experiments/2026-12-27-candidate-91/vllm-r11/series",
+      "patch_series": "experiments/2026-12-27-candidate-91/vllm-r12/series",
       "prebuilt_native": true,
-      "patch_count": 58,
-      "patchset_sha256": "4b18e6a2b43df4e9118d8eab291919e887562b90b4c6786c67f47407eeba6ab7",
-      "patch_head": "4d506b050df6298cfa18c2cdfd43a744ae8f64aa",
-      "expected_tree": "92ceaa8738717fadbe818f5b49401f728adf84ff"
+      "patch_count": 60,
+      "patchset_sha256": "1a4b348a9774c48615442af2f385584ff418e29ca2cb4e6651d95076b37f6a06",
+      "patch_head": "7c879988ab981412dbab7c0bc4cb167dba9db762",
+      "expected_tree": "61694c53d044b9605394ff9f247eabb2a3bc55aa"
     },
     "vllm_base_image": {
       "kind": "oci",
@@ -30,23 +30,9 @@
       "kind": "local",
       "path": "packages/spark_ds41",
       "version": "0.1.0",
-      "expected_tree": "35c6b5a0532713da0fbe6252dddcfd1463931d7386e2da8459446f1bd73cc05e",
+      "expected_tree": "b5f4d98f11700a98ce3287dffe555a24a4287c893696b30d379add7b9f6ea7c4",
       "role": "standalone Spark DS4.1 runtime wheel (TileLang kernels, DSpark, direct io_uring loader, O13 pool, display carve-out, GLP, scheduler, sampling)",
       "upstream": "https://github.com/christopherowen/spark-ds41f.git"
-    },
-    "nccl": {
-      "kind": "git",
-      "upstream": "https://github.com/NVIDIA/nccl.git",
-      "contribution_remote": null,
-      "tracking_ref": "refs/tags/v2.32.3-1",
-      "revision": "12df1a11afad322be5a204a2db890161cbf8131d",
-      "revision_url": "https://github.com/NVIDIA/nccl/commit/12df1a11afad322be5a204a2db890161cbf8131d",
-      "role": "NCCL 2.32.3 (matching the cu135-nightly base), rebuilt for SM121 with IB fence and switchless ring patches",
-      "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-83/nccl/series",
-      "patch_count": 4,
-      "patch_head": "cf042e6608b67dde9f22d5893879a54b33639c03",
-      "expected_tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
-      "patchset_sha256": "8a0945cfda5744d064bbfcefbd75647c2435fdd782f6d46a29bf16d3492eaa3e"
     },
     "model": {
       "kind": "huggingface",
@@ -81,12 +67,12 @@
       "revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
       "revision_url": "https://github.com/christopherowen/dgx-spark-networking/commit/6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
       "version": "0.9.4",
-      "role": "sparknet 0.9.4 + 13 patches (switched/TP8 inline-828 & cyclic DirectMesh; capture-invariant direct RDMA handle, anygrid atomicInc, single-CTA system fence, 128ns poll backoff, sliced two-step exchange, and chain3 open-chain with middle rank-0 head relay)",
-      "patch_series": "experiments/2026-12-27-candidate-91/sparknet-r11/series",
-      "expected_tree": "70ad65b64ee3dfa7e7ae177f954e1d81f001e79b",
-      "patch_head": "15e8a79059fabf93480b09547c0f1f465a6a418e",
-      "patch_count": 13,
-      "patchset_sha256": "7e83cbaa98241a1a5e0a0bf527cc3e8ca64c44af06ce5c51465031c72e9141fc"
+      "role": "sparknet 0.9.4 + 14 patches (DirectMesh variable-split alltoallv across direct/switched/chain3/ring4, 3-slot pipelined RoCE collectives, sparknet.distributed PyTorch ProcessGroup backend, NCCL-free topology rendering, capture-invariant direct RDMA handle, sliced two-step exchange, and chain3 middle rank-0 head relay)",
+      "patch_series": "experiments/2026-12-27-candidate-91/sparknet-r12/series",
+      "expected_tree": "d069462c32beb17aef9c4e9435336cd219b5f257",
+      "patch_head": "e1fd4e396f95ddfac994ea22cc9e76545d46e2a9",
+      "patch_count": 14,
+      "patchset_sha256": "2fd05aeaa08b5a001d7c5e8a385816b40c12cf6fe07a728477ace549c5f4842c"
     }
   },
   "references": {
@@ -384,6 +370,6 @@
       "role": "Multi-backend Rust engine with a DeepSeek V4.1 Flash 1214 recipe for 4x Sparks; row-scoped kernel choices, KV sizing from a measured slope, screened LM head and ring sums; not a build source"
     }
   },
-  "source_manifest": "experiments/2026-12-28-prompt-gaps/r10-source-manifest.json",
+  "source_manifest": "experiments/2026-12-28-prompt-gaps/r12-source-manifest.json",
   "updated_at": "2026-12-28"
 }
