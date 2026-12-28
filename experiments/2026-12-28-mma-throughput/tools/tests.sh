@@ -7,7 +7,7 @@ cd "$(git rev-parse --show-toplevel)"
 image=${IMAGE:-spark-ds41f:exp-candidate-91-r7}
 cache=$HOME/mma-throughput/tilelang; mkdir -p "$out" "$cache"
 run() {  # NAME FILE...
-    local name=$1; shift
+    local name; name=$(basename "$1" | sed 's/\.py//; s/[^A-Za-z0-9_.-]/-/g'); shift
     docker run --rm --name "mma-$name" --gpus all --ipc host --network none --ulimit memlock=-1:-1 --security-opt seccomp=unconfined \
         --memory 100g -w /w/packages/spark_ds41 -v "$PWD:/w:ro" -v "$PWD/packages/spark_ds41/spark_ds41:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro" \
         -v "$PWD/experiments/2026-12-28-mma-throughput/tools:/b:ro" -v "$cache:/c/tilelang" -v "$out:/out" \
@@ -19,9 +19,9 @@ run() {  # NAME FILE...
 if [[ $mode == compare ]]; then
     for f in "$@"; do
         while (( $(jobs -rp | wc -l) >= ${JOBS:-4} )); do wait -n; done
-        run "$(basename "$f" .py)" "$f" &
+        run "$f" "$f" &
     done
     wait
 else
-    for f in "$@"; do run "$(basename "$f" .py)" "$f"; done
+    for f in "$@"; do run "$f" "$f"; done
 fi
