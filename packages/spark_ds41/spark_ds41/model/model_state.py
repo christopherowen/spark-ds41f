@@ -595,6 +595,9 @@ class DeepseekV41ModelState(DefaultModelState):
         rows = np.asarray(batch.num_scheduled_tokens[:n], dtype=np.int64)
         starts = np.asarray(batch.num_computed_prefill_tokens_np[:n], dtype=np.int64)
         ends = starts + rows
+        live = self.__dict__.get("_live_requests", ())
+        served = all(req_id in live for req_id in batch.req_ids[:n])  # else the warm-up's
+        pool.set_step_requests(batch.req_ids[:n] if served else (), rows if served else rows[:0])
         pool.counts_prompt = bool(
             n > 0
             and rows.sum() <= IDLE_PROMPT_ROWS
