@@ -13,3 +13,7 @@ dgx4: startup memguard active for prompt-gaps (threshold 3 GiB, interval 0.25s, 
 dgx4: launched d81054aa6f6da4dc1d80638f0af49429b687c746b6de3680a9055c235bf55662 (+7.8s)
 waiting up to 3600s for dgx4 API readiness. A first start compiles every kernel into the JIT cache and can take 45 minutes; later starts take about two minutes. Leave it running: a second `cluster start` does not speed it up
 still starting after 1m00s; dgx4 (MemAvailable 13.7 GiB): (EngineCore pid=82) INFO 12-28 23:34:58 [prepare.py:675] TileLang process compile: 193 of 370 kernels left, 5 worker(s)
+API ready; JIT/autotuning startup has completed
+API ready at +105.7s
+dgx4: steady memguard active for prompt-gaps (threshold 2 GiB, interval 2s, no warn line, mode running)
+cluster ready; memory guards are active on all nodes (+106.0s)
