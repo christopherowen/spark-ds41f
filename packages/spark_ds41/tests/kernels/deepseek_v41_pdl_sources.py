@@ -111,7 +111,6 @@ EARLY_PARAMETERS: dict[str, set[str]] = {
         "weight",
     },
     "compress_gather_partial_state": {"counts", "positions", "starts", "table"},
-    "gemm_mxfp8_rope_mxfp4": {"CosSin", "Positions"},
     "gemm_packed_bf16_partials": {"exception_entries", "row_offsets"},
     "indexer_mxfp4_quantize": {"CosSin", "Positions", "Slots", "Weight"},
     "mhc_finalize": {"base", "scale", "weight"},
