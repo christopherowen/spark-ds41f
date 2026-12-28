@@ -81,6 +81,143 @@ def test_tilelang_prefetch_64k_paced_default():
         assert torch.equal(t, ref)
 
 
+_LINE_CYCLES = r"""
+#include <stdint.h>
+
+__device__ __forceinline__ uint32_t line_load(const uint8_t* at, unsigned long long policy) {
+    uint32_t x;
+    asm volatile("ld.global.L1::no_allocate.L2::cache_hint.u32 %0, [%1], %2;" : "=r"(x) : "l"(at), "l"(policy));
+    return x;
+}
+
+// Fills the L2 with ordinary lines of a range. Lines left by a write would go back to memory while
+// a window comes in, and take the room its requests need.
+__device__ void read_range(const uint8_t* base, int64_t bytes, int32_t* sink) {
+    unsigned long long policy;
+    asm("createpolicy.fractional.L2::evict_normal.b64 %0, 1.0;" : "=l"(policy));
+    uint32_t x = 0;
+    for (int64_t at = ((int64_t)blockIdx.x * blockDim.x + threadIdx.x) * 128; at < bytes; at += (int64_t)gridDim.x * blockDim.x * 128)
+        x ^= line_load(base + at, policy);
+    if (x == 0x9E3779B9u) sink[0] = x;
+}
+
+// The cycles of one load from each line, one load at a time on an SM. The line 2 KiB away is
+// loaded first, for the page's translation. evict_unchanged leaves the L2 as it was found.
+__device__ void line_cycles(const uint8_t* base, const int64_t* lines, int32_t* cycles, int count) {
+    if (threadIdx.x != 0) return;
+    __shared__ volatile uint32_t keep;
+    unsigned long long policy;
+    asm("createpolicy.fractional.L2::evict_unchanged.b64 %0, 1.0;" : "=l"(policy));
+    for (int i = blockIdx.x; i < count; i += gridDim.x) {
+        const uint8_t* at = base + lines[i] * 128;
+        keep = line_load(base + ((lines[i] * 128) ^ 2048), policy);
+        unsigned long long start = clock64();
+        keep = line_load(at + (keep & 0), policy);
+        cycles[i] = (int32_t)(clock64() - start);
+    }
+}
+"""
+
+
+def _l2_probe():
+    """``read(tensor)`` loads a tensor into the L2 as ordinary lines, and ``cycles(tensor)``
+    says how long a load takes from lines spread at random over a tensor."""
+    import tilelang
+    import tilelang.language as T
+
+    count = 1920
+
+    @tilelang.jit(target="cuda")
+    def line_cycles_kernel():
+        nbytes = T.dynamic("nbytes")
+
+        @T.prim_func
+        def sample(
+            data: T.Tensor((nbytes,), T.uint8),
+            lines: T.Tensor((count,), T.int64),
+            cycles: T.Tensor((count,), T.int32),
+        ):
+            with T.Kernel(48, threads=32) as _bx:
+                T.import_source(_LINE_CYCLES)
+                T.call_extern("line_cycles", data, lines, cycles, count, dtype="handle")
+
+        return sample
+
+    @tilelang.jit(target="cuda")
+    def read_range_kernel():
+        nbytes = T.dynamic("nbytes")
+
+        @T.prim_func
+        def read(data: T.Tensor((nbytes,), T.uint8), sink: T.Tensor((count,), T.int32)):
+            with T.Kernel(192, threads=256) as _bx:
+                T.import_source(_LINE_CYCLES)
+                T.call_extern("read_range", data, nbytes, sink, dtype="handle")
+
+        return read
+
+    kernel, reader = line_cycles_kernel(), read_range_kernel()
+    out = torch.empty(count, dtype=torch.int32, device="cuda")
+
+    def cycles(tensor):
+        # Whole 4 KiB pages, so that the line 2 KiB away is in the tensor too.
+        pages = tensor.numel() // 4096
+        lines = torch.randint(0, pages * 32, (count,), device="cuda")
+        kernel(tensor[: pages * 4096], lines, out)
+        return out.cpu().float()
+
+    return (lambda tensor: reader(tensor, out)), cycles
+
+
+def test_a_decode_window_arrives_in_the_l2():
+    """The L2 holds what a window prefetched. A prefetch is dropped without a sign when the
+    memory has no room for it: with requests at twice its rate, half of a window's lines were
+    missing while every other test passed."""
+    from spark_ds41.model.l2_prefetch import reset_persisting_l2
+    from spark_ds41.tilelang import l2_prefetch_base as l2pf
+
+    if not l2pf.ENABLED:
+        pytest.skip("decode windows are sized for GB10's L2")
+    read, cycles = _l2_probe()
+    other = torch.ones(96_000_000, dtype=torch.uint8, device="cuda")
+    near = torch.ones(4_096_000, dtype=torch.uint8, device="cuda")
+    # A window as large as WO's, over two weights.
+    weights = [
+        torch.randint(0, 255, (size,), dtype=torch.uint8, device="cuda")
+        for size in (8_388_608, 6_291_456)
+    ]
+    plan = _plan(*weights)
+    launch = l2pf._get_launcher()
+    side = torch.cuda.Stream()
+
+    def empty_l2():
+        torch.cuda.synchronize()
+        assert reset_persisting_l2()
+        read(other)
+
+    cycles(near)  # the first call allocates
+    empty_l2()
+    read(near)
+    hit = cycles(near).median()
+    empty_l2()
+    miss = cycles(near).median()
+    assert miss > 1.5 * hit, (hit, miss)
+    limit = (hit + miss) / 2
+
+    def held():
+        return [float((cycles(w) < limit).float().mean()) for w in weights]
+
+    empty_l2()
+    assert max(held()) < 0.05
+    shares = []
+    for _ in range(5):
+        empty_l2()
+        torch.cuda.synchronize()
+        launch(plan.segs, side.cuda_stream)
+        torch.cuda.synchronize()
+        shares.append(held())
+    assert min(min(s) for s in shares[1:]) > 0.95, shares
+
+
 def test_tilelang_prefetch_captures_and_replays_in_breakable_cudagraph():
     """BreakableCUDAGraphCapture captures in-piece prefetches (joining before
     each eager break) and eager-break prefetches without unjoined/isolation

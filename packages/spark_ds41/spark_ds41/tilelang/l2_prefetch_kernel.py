@@ -3,12 +3,16 @@
 """TileLang bulk L2 prefetch, the TileLang counterpart of the CuTe DSL kernel in
 ``l2_prefetch.py``.
 
-A single issuer thread (CTA 0, lane 0) walks the (ptr, bytes) segment table and
-issues one ``cp.async.bulk.prefetch.L2`` with an ``evict_last`` cache policy per
-64 KiB chunk (rounded down to 16 bytes for segment tails), pacing chunks via
-``%globaltimer`` after an initial 128 KiB burst so side-stream prefetches do not
-overflow the hardware TMA prefetch FIFO or stall concurrent kernels. Cache hints
-only; nothing is written.
+Lane 0 of every CTA walks the (ptr, bytes) segment table and issues its share of the
+64 KiB chunks (rounded down to 16 bytes for segment tails), each as one
+``cp.async.bulk.prefetch.L2`` with an ``evict_last`` cache policy. Cache hints only;
+nothing is written.
+
+A prefetch is dropped without a sign when the memory cannot take it. Four CTAs that each
+waited 200 ns after a chunk asked for 500 GB/s, twice what the memory gives, and about half
+of the lines never came (experiments/2026-12-28-weights-in-the-l2 in spark-ds41f). So all
+CTAs follow one schedule: a chunk goes out when the bytes before it have had their time at
+``_FILL_GB_S``.
 """
 
 # No `from __future__ import annotations`: TileLang reads the prim_func
@@ -18,8 +22,7 @@ import tilelang.language as T
 import torch
 
 _BULK_CHUNK_BYTES = 65536
-_BURST_CHUNKS = 2
-_PACE_DELAY_NS = 200
+_FILL_GB_S = 220  # the rate at which all CTAs together ask for bytes; at 260 the kernels beside a fill wait
 
 # createpolicy has no side effects (the compiler may hoist it); the prefetch does.
 _HEADER = r"""
@@ -43,7 +46,7 @@ __device__ __forceinline__ void l2pf_bulk_prefetch(long long address, int bytes,
                  :: "l"(address), "r"(bytes), "l"(policy));
 }
 
-template <int GRID, int CHUNK_BYTES, int BURST_CHUNKS, int DELAY_NS>
+template <int GRID, int CHUNK_BYTES, int GB_S>
 __device__ __forceinline__ void l2_prefetch_segments_paced(
     const int64_t* __restrict__ segs,
     int nseg2) {
@@ -51,27 +54,21 @@ __device__ __forceinline__ void l2_prefetch_segments_paced(
     int bid = (int)blockIdx.x;
     if (bid >= GRID) return;
     unsigned long long policy = l2pf_policy_evict_last();
+    unsigned long long start = l2_prefetch_globaltimer();
     int nseg = nseg2 >> 1;
-    int issued = 0;
     int chunk_idx = 0;
+    unsigned long long before = 0;  // bytes in the chunks before this one; a GB/s is a byte a ns
     for (int s = 0; s < nseg; ++s) {
         long long base = (long long)segs[2 * s];
         long long nbytes = (long long)segs[2 * s + 1];
         for (long long off = 0; off < nbytes; off += (long long)CHUNK_BYTES) {
-            if ((chunk_idx % GRID) == bid) {
-                long long rem = nbytes - off;
-                int size = (int)((rem < (long long)CHUNK_BYTES ? rem : (long long)CHUNK_BYTES) & ~15LL);
-                if (size > 0) {
-                    l2pf_bulk_prefetch(base + off, size, policy);
-                    ++issued;
-                    if (DELAY_NS > 0 && issued >= BURST_CHUNKS &&
-                        (off + (long long)CHUNK_BYTES < nbytes || s + 1 < nseg)) {
-                        unsigned long long t0 = l2_prefetch_globaltimer();
-                        while ((l2_prefetch_globaltimer() - t0) < (unsigned long long)DELAY_NS) {}
-                    }
-                }
+            long long rem = nbytes - off;
+            int size = (int)((rem < (long long)CHUNK_BYTES ? rem : (long long)CHUNK_BYTES) & ~15LL);
+            if (size > 0 && (chunk_idx++ % GRID) == bid) {
+                while (l2_prefetch_globaltimer() - start < before / GB_S) {}
+                l2pf_bulk_prefetch(base + off, size, policy);
             }
-            ++chunk_idx;
+            before += (unsigned long long)size;
         }
     }
 }
@@ -81,9 +78,7 @@ __device__ __forceinline__ void l2_prefetch_segments_paced(
 @tilelang.jit(target="cuda")
 def l2_prefetch_kernel(grid: int, block: int, chunk: int):
     """The prefetch of a shape-dynamic segment table in 64 KiB bulk-prefetch
-    requests paced by ``%globaltimer`` (``grid`` CTAs, 200 ns pacing per CTA
-    finishes 12 MiB in ~29 us at grid=4 so prefetch completes inside the ~42 us
-    decode allreduce without overflowing the TMA prefetch FIFO)."""
+    requests paced by ``%globaltimer`` to ``_FILL_GB_S``, however many CTAs share them."""
     g = max(1, int(grid))
     nseg2 = T.dynamic("nseg2")
     step = max(int(chunk), _BULK_CHUNK_BYTES)
@@ -93,7 +88,7 @@ def l2_prefetch_kernel(grid: int, block: int, chunk: int):
         with T.Kernel(g, threads=32) as _bx:
             T.import_source(_HEADER)
             T.call_extern(
-                f"l2_prefetch_segments_paced<{g}, {step}, {_BURST_CHUNKS}, {_PACE_DELAY_NS}>",
+                f"l2_prefetch_segments_paced<{g}, {step}, {_FILL_GB_S}>",
                 segs,
                 nseg2,
                 dtype="handle",
