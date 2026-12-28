@@ -9,12 +9,13 @@ run() {
   docker run --rm --name "fix-gpu-host-reads-$name" --gpus all --network=none \
     --memory=24g --memory-swap=24g --ulimit=memlock=-1:-1 --cap-add=IPC_LOCK \
     -v "$tree:/sparknet:ro" -v "$checkout:/checkout:ro" -e PYTHONPATH=/sparknet \
+    -v "$checkout/packages/spark_ds41/spark_ds41:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro" \
     -e PYTHONDONTWRITEBYTECODE=1 -w /tmp --entrypoint bash "$image" -c "$*" >"$out/$name.txt" 2>&1
   echo "$name: exit $?, $(grep -E '^(Ran|OK|FAILED|[0-9]+ passed|=+ .*(passed|failed))' "$out/$name.txt" | tail -2 | tr '\n' ' ')"
 }
-cpu='cp -r /sparknet /tmp/s && cd /tmp/s && export PYTHONPATH=/tmp/s && python -m unittest discover -s tests -p "test_*.py"'
+cpu='cp -r /sparknet /tmp/s && cd /tmp/s && export PYTHONPATH=/tmp/s && python3 -m unittest discover -s tests -p "test_*.py"'
 run cpu-base "$base" "$cpu"
 run cpu-new "$new" "$cpu"
-run locked "$new" 'cd /sparknet && python -m unittest -v tests.test_host_memory tests.test_direct_mesh'
-run package "$new" 'cp -r /checkout/packages/spark_ds41/tests/test_host_memory_for_kernels.py /tmp && python -m pytest -q -p no:cacheprovider /tmp/test_host_memory_for_kernels.py'
-run speed "$new" 'python /sparknet/tests/gpu/test_host_memory_speed.py'
+run locked "$new" 'cd /sparknet && python3 -m unittest -v tests.test_host_memory tests.test_direct_mesh'
+run package "$new" 'cp -r /checkout/packages/spark_ds41/tests/test_host_memory_for_kernels.py /tmp && python3 -m pytest -q -p no:cacheprovider /tmp/test_host_memory_for_kernels.py'
+run speed "$new" 'python3 /sparknet/tests/gpu/test_host_memory_speed.py'
