@@ -91,46 +91,54 @@ for l in range(nL):
         today += sum(len(set(a) & set(b)) for a, b in zip(top.tolist(), named.tolist())); n_today += top.size
 say(f"own router gives the routes: {own / n_own:.4f}; scaled router gives the engine's guesses: {today / n_today:.4f}")
 
-# --- c: ridge from the state at L to what the scaled router gets wrong at L+d
+# --- c: ridge from the state at L to what the scaled router gets wrong at L+d. The fit prompts are split in two halves:
+# each half is guessed by a fit on the other, so limits and chances chosen on fit prompts are not chosen on what was
+# learned. The test prompts are guessed by a fit on all fit prompts.
+half = np.array([asked[steps[i]["q"]]["nth"] % 2 for i in row_step])
 fit_rows = np.flatnonzero(~row_test)
-fits = np.unique(row_step[fit_rows]); cut = fits[int(len(fits) * 0.85)]  # the last fit steps choose the penalty
-choose = fit_rows[row_step[fit_rows] >= cut]; learn = fit_rows[row_step[fit_rows] < cut]
+PEN = (3.0, 10.0, 30.0, 100.0, 300.0)
 fix, lam_used = {}, {}
-def prompt_rows(l, other):
+def prompt_rows(l, other, part):
     """Prompt rows of layer l whose state layer ``other`` has too: the last layers see only the end of a prompt."""
     a, b = prompts[main[l]], prompts[main[other]]
-    keep = [x[0] for x, y in zip(a, b) if x[2] == y[2] and np.array_equal(x[1], y[1])] if len(a) == len(b) else []
+    keep = [x[0] for x, y in zip(a, b) if x[2] == y[2] and np.array_equal(x[1], y[1]) and asked[max(0, x[3])]["nth"] % 2 == part] if len(a) == len(b) else []
     return bf(np.concatenate(keep)) if keep else torch.zeros((0, 5120), device=DEV)
+rows_used = {}
+eye = torch.eye(5120, device=DEV, dtype=torch.float64)
 for L in range(nL - 1):
     x = bf(state[L]); ds = [d for d in (1, 2, 3) if L + d < nL]
-    eye = torch.eye(x.shape[1], device=DEV, dtype=torch.float64)
-    err, sw, gram, scale, size = {}, {}, {}, {}, {}
+    G, R, M, S = {}, {}, {}, {}
     for d in ds:
-        sw[d] = scaled_gate(L, d); xl = torch.cat([x[learn], prompt_rows(L, L + d)]); size[d] = xl.shape[0]
-        if d > 1 and size[d] == size[1]:
-            gram[d], scale[d] = gram[1], scale[1]
-        else:
-            gram[d] = (xl.T @ xl).double(); scale[d] = float(xl.pow(2).mean() * size[d]) / 100
-        want = torch.cat([bf(state[L + d])[learn], prompt_rows(L + d, L)]) @ gate[L + d].T
-        err[d] = (xl.T @ (want - xl @ sw[d].T)).double()
-    best = {}
-    for lam in (1.0, 3.0, 10.0, 30.0, 100.0, 300.0):
-        chol = {}
-        for d in ds:
-            if size[d] not in chol:
-                chol[size[d]] = torch.linalg.cholesky(gram[d] + eye * lam * scale[d])
-            b = torch.cholesky_solve(err[d], chol[size[d]]).float()
-            top = score(x[choose] @ (sw[d].T + b), L + d).topk(K).indices
-            hit = (top[:, :, None] == torch.from_numpy(routes[L + d][choose].astype(np.int64)).to(DEV)[:, None, :]).any(-1).float().mean().item()
-            if d not in best or hit > best[d][0]:
-                best[d] = (hit, lam, b)
+        sw = scaled_gate(L, d); S[d] = sw; own_t = bf(state[L + d])
+        for part in (0, 1):
+            pick = fit_rows[half[fit_rows] == part]
+            xl = torch.cat([x[pick], prompt_rows(L, L + d, part)]); M[d, part] = xl.shape[0]
+            G[d, part] = G[1, part] if d > 1 and M[d, part] == M[1, part] else (xl.T @ xl).double()
+            want = torch.cat([own_t[pick], prompt_rows(L + d, L, part)]) @ gate[L + d].T
+            R[d, part] = (xl.T @ (want - xl @ sw.T)).double()
+    chol = {}
+    def solve(d, parts, lam):
+        g = sum(G[d, p] for p in parts); key = (parts, sum(M[d, p] for p in parts), lam)
+        if key not in chol:
+            chol[key] = torch.linalg.cholesky(g + eye * lam * float(g.diagonal().mean()) / 100)
+        return torch.cholesky_solve(sum(R[d, p] for p in parts), chol[key]).float()
     for d in ds:
-        fix[L, d] = best[d][2]; lam_used[f"{L},{d}"] = best[d][1]
+        r = torch.from_numpy(routes[L + d].astype(np.int64)).to(DEV); best = None
+        for lam in PEN:
+            b = [solve(d, (1,), lam), solve(d, (0,), lam)]; hit = 0.0  # b[part]: learned on the other half
+            for part in (0, 1):
+                pick = torch.from_numpy(fit_rows[half[fit_rows] == part]).to(DEV)
+                top = score(x[pick] @ (S[d].T + b[part]), L + d).topk(K).indices
+                hit += (top[:, :, None] == r[pick][:, None, :]).any(-1).float().sum().item()
+            if best is None or hit > best[0]:
+                best = (hit, lam, b)
+        lam_used[f"{L},{d}"] = best[1]; rows_used[f"{L},{d}"] = M[d, 0] + M[d, 1]
+        fix[L, d] = [*best[2], solve(d, (0, 1), best[1])]
     if L % 13 == 0:
-        say("ridge", L, {d: (round(best[d][0], 3), best[d][1]) for d in ds}, "rows", size)
+        say("ridge", L, {d: (lam_used[f"{L},{d}"], rows_used[f"{L},{d}"]) for d in ds})
 
 # --- scores of every live row, for each guesser: logits first, then the moving average in serving order
-RATES = (0.03, 0.1, 0.3)
+RATES = (0.1, 0.3, 0.5)
 def averaged(logits, true, rate):
     """logits, true: [rows, E] in serving order; the correction of a step comes from the steps before it."""
     out, c = torch.empty_like(logits), torch.zeros(E, device=DEV)
@@ -163,7 +171,10 @@ for d in (1, 2, 3):
         T = L + d
         x = bf(state[L]); true = bf(state[T]) @ gate[T].T
         r = torch.from_numpy(routes[T].astype(np.int64)).to(DEV)
-        a = x @ scaled_gate(L, d).T; c = a + x @ fix[L, d]
+        a = x @ scaled_gate(L, d).T; c = a + x @ fix[L, d][2]
+        for part in (0, 1):
+            pick = torch.from_numpy(np.flatnonzero(~row_test & (half == part))).to(DEV)
+            c[pick] = a[pick] + x[pick] @ fix[L, d][part]
         cand = {("a", 0): a, ("c", 0): c}
         for rate in RATES:
             cand["b", rate] = averaged(a, true, rate); cand["cb", rate] = averaged(c, true, rate)
@@ -186,7 +197,7 @@ def logistic(X, y, rounds=30):
         w = w - torch.linalg.solve(H, g)
     return w
 result = dict(prompts=dict(fit=sum(not q["test"] for q in asked), test=sum(q["test"] for q in asked)), steps=len(steps),
-              test_steps=int(sum(asked[s["q"]]["test"] for s in steps)), rates=rate, penalties=lam_used, tables=[])
+              test_steps=int(sum(asked[s["q"]]["test"] for s in steps)), rates=rate, penalties=lam_used, rows=rows_used, tables=[])
 test_step = np.array([asked[s["q"]]["test"] for s in steps])
 for n in NAMES:
     for d in (1, 2, 3):
