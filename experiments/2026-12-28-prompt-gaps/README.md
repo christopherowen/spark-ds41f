@@ -3,7 +3,7 @@
 - **Date:** 2026-12-28
 - **Status:** written, not run yet
 - **Base commit:** `exp/2026-12-28-tall-prompt-kernels` at `86cd7bbeeaa` (candidate-91 r10 with the 96-row prompt kernels)
-- **One variable:** what the CPU does between a layer's routes and its expert kernels in a prompt chunk. Three steps, a commit each.
+- **One variable:** what the CPU does between a layer's routes and its expert kernels in a prompt chunk. Three steps.
 
 ## Question
 
