@@ -76,13 +76,6 @@ typedef int (*cuda_event_destroy_fn)(void *);
 typedef int (*cuda_stream_sync_fn)(void *);
 typedef int (*cuda_stream_wait_event_fn)(void *, void *, unsigned int);
 typedef int (*cuda_stream_is_capturing_fn)(void *, int *);
-/* The CUDA driver: it loads and launches the copy kernel. */
-typedef int (*cu_module_load_data_fn)(void **, const void *);
-typedef int (*cu_module_get_function_fn)(void **, void *, const char *);
-typedef int (*cu_module_unload_fn)(void *);
-typedef int (*cu_launch_kernel_fn)(
-    void *, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, unsigned, void *, void **, void **
-);
 
 typedef struct {
     cuda_memcpy_async_fn memcpy_async;
@@ -94,52 +87,7 @@ typedef struct {
     cuda_stream_sync_fn stream_sync;
     cuda_stream_wait_event_fn stream_wait_event;
     cuda_stream_is_capturing_fn stream_is_capturing;
-    cu_module_load_data_fn module_load;
-    cu_module_get_function_fn module_function;
-    cu_module_unload_fn module_unload;
-    cu_launch_kernel_fn launch;
 } cuda_api_t;
-
-/* Copies n bytes from src to dst, 16 at a time; all three are multiples of 16.
- *
- * Expert copies run as a kernel because the GPU's copy engine takes the copies of all streams
- * in one order: a copy that the engine's main stream has queued behind a layer's kernels
- * would hold up every expert copy issued after it. */
-#define COPY_KERNEL_BLOCKS 96u
-#define COPY_KERNEL_THREADS 256u
-#define COPY_KERNEL_GRAIN 16u
-static const char COPY_KERNEL_PTX[] =
-    ".version 8.0\n"
-    ".target sm_90\n"
-    ".address_size 64\n"
-    ".visible .entry expert_copy(.param .u64 p_dst, .param .u64 p_src, .param .u64 p_n) {\n"
-    "  .reg .pred %p;\n"
-    "  .reg .b32 %a, %b, %c, %d;\n"
-    "  .reg .b32 %r<4>;\n"
-    "  .reg .b64 %dst, %src, %n, %at, %step, %from, %to;\n"
-    "  ld.param.u64 %dst, [p_dst];\n"
-    "  ld.param.u64 %src, [p_src];\n"
-    "  ld.param.u64 %n, [p_n];\n"
-    "  mov.u32 %a, %ctaid.x;\n"
-    "  mov.u32 %b, %ntid.x;\n"
-    "  mov.u32 %c, %tid.x;\n"
-    "  mov.u32 %d, %nctaid.x;\n"
-    "  mad.lo.u32 %c, %a, %b, %c;\n"
-    "  mul.wide.u32 %at, %c, 16;\n"
-    "  mul.lo.u32 %d, %d, %b;\n"
-    "  mul.wide.u32 %step, %d, 16;\n"
-    "LOOP:\n"
-    "  setp.ge.u64 %p, %at, %n;\n"
-    "  @%p bra DONE;\n"
-    "  add.u64 %from, %src, %at;\n"
-    "  add.u64 %to, %dst, %at;\n"
-    "  ld.global.v4.b32 {%r0, %r1, %r2, %r3}, [%from];\n"
-    "  st.global.v4.b32 [%to], {%r0, %r1, %r2, %r3};\n"
-    "  add.u64 %at, %at, %step;\n"
-    "  bra LOOP;\n"
-    "DONE:\n"
-    "  ret;\n"
-    "}\n";
 
 #define CUDA_EVENT_DISABLE_TIMING 2u
 #define CUDA_HOST_TO_DEVICE 1
@@ -165,23 +113,6 @@ static bool load_cuda_api(cuda_api_t *c) {
            c->ev_query != NULL && c->ev_sync != NULL && c->ev_destroy != NULL &&
            c->stream_sync != NULL && c->stream_wait_event != NULL &&
            c->stream_is_capturing != NULL;
-}
-
-/* The kernel that copies experts, or an error text. */
-static const char *load_copy_kernel(cuda_api_t *c, void **module, void **function) {
-    void *dl = dlopen("libcuda.so.1", RTLD_LAZY);
-    if (dl == NULL) return "libcuda.so.1 is not there";
-    c->module_load = (cu_module_load_data_fn)(uintptr_t)dlsym(dl, "cuModuleLoadData");
-    c->module_function = (cu_module_get_function_fn)(uintptr_t)dlsym(dl, "cuModuleGetFunction");
-    c->module_unload = (cu_module_unload_fn)(uintptr_t)dlsym(dl, "cuModuleUnload");
-    c->launch = (cu_launch_kernel_fn)(uintptr_t)dlsym(dl, "cuLaunchKernel");
-    if (c->module_load == NULL || c->module_function == NULL || c->module_unload == NULL ||
-        c->launch == NULL) {
-        return "the CUDA driver has no functions for modules";
-    }
-    if (c->module_load(module, COPY_KERNEL_PTX) != 0) return "the driver did not compile the copy kernel";
-    if (c->module_function(function, *module, "expert_copy") != 0) return "the copy kernel has no entry";
-    return NULL;
 }
 
 enum {
@@ -282,8 +213,6 @@ typedef struct {
      * memcpy: the reader's own tests run without a GPU. */
     cuda_api_t cuda;
     void *copy_stream;
-    void *copy_module;
-    void *copy_kernel;
     uint32_t *copy_fifo;
     unsigned copy_fifo_cap;
     uint64_t copy_issued;
@@ -515,15 +444,7 @@ static int copy_to_slot(expert_slot_reader_t *r, char *dst, const char *src, siz
         memcpy(dst, src, nbytes);
         return 0;
     }
-    if ((((uintptr_t)dst | (uintptr_t)src | nbytes) & (COPY_KERNEL_GRAIN - 1u)) != 0u) {
-        return r->cuda.memcpy_async(dst, src, nbytes, CUDA_HOST_TO_DEVICE, r->copy_stream) == 0 ? 0 : -1;
-    }
-    void *args[] = {&dst, &src, &nbytes};
-    size_t blocks = (nbytes / COPY_KERNEL_GRAIN + COPY_KERNEL_THREADS - 1u) / COPY_KERNEL_THREADS;
-    unsigned grid = blocks < COPY_KERNEL_BLOCKS ? (unsigned)blocks : COPY_KERNEL_BLOCKS;
-    return r->cuda.launch(
-               r->copy_kernel, grid, 1u, 1u, COPY_KERNEL_THREADS, 1u, 1u, 0u, r->copy_stream, args, NULL
-           ) == 0 ? 0 : -1;
+    return r->cuda.memcpy_async(dst, src, nbytes, CUDA_HOST_TO_DEVICE, r->copy_stream) == 0 ? 0 : -1;
 }
 
 /* The staging is free again when the copies issued so far have finished. */
@@ -1191,8 +1112,6 @@ static void reader_close(expert_slot_reader_t *r) {
         }
         r->mark_count = 0;
         r->copy_stream = NULL;
-        if (r->copy_module != NULL) (void)r->cuda.module_unload(r->copy_module);
-        r->copy_module = NULL;
     }
     free(r->copy_fifo);
     r->copy_fifo = NULL;
@@ -1660,13 +1579,8 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
     }
     if (copy_stream_ptr != 0ull) {
         bool ok = load_cuda_api(&r->cuda);
-        const char *why = "the CUDA runtime lacks a function";
         for (unsigned i = 0; ok && i < COPY_MARKS; i++) {
             ok = r->cuda.ev_create(&r->marks[i].event, CUDA_EVENT_DISABLE_TIMING) == 0;
-        }
-        if (ok) {
-            why = load_copy_kernel(&r->cuda, &r->copy_module, &r->copy_kernel);
-            ok = why == NULL;
         }
         if (ok) {
             r->copy_stream = (void *)(uintptr_t)copy_stream_ptr;
@@ -1677,7 +1591,7 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
             }
             reader_close(r);
             free(r);
-            PyErr_Format(PyExc_RuntimeError, "the expert slot reader could not set up CUDA copies: %s", why);
+            PyErr_SetString(PyExc_RuntimeError, "the expert slot reader could not set up CUDA copies");
             return NULL;
         }
     }

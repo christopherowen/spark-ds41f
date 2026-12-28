@@ -54,21 +54,6 @@ static int late_memcpy(void *dst, const void *src, size_t n, int kind, void *str
     late_copy[late_issued++ % 65536u].n = n;
     return 0;
 }
-static int late_load(void **module, const void *image) {
-    *module = (void *)4;
-    return strstr((const char *)image, "expert_copy") == NULL;
-}
-static int late_function(void **function, void *module, const char *name) {
-    *function = (void *)12;
-    return module != (void *)4 || strcmp(name, "expert_copy");
-}
-static int late_unload(void *module) { return module != (void *)4; }
-static int late_launch(void *function, unsigned x, unsigned y, unsigned z, unsigned threads, unsigned ty,
-                       unsigned tz, unsigned shared, void *stream, void **args, void **extra) {
-    size_t n = *(size_t *)args[2];
-    if (function != (void *)12 || x == 0 || y * z * ty * tz != 1 || threads != 256 || shared || extra) return 1;
-    return n % 16 ? 1 : late_memcpy(*(void **)args[0], *(void **)args[1], n, 1, stream);
-}
 static int late_create(void **event, unsigned flags) {
     (void)flags;
     return (*event = calloc(1, sizeof(late_event_t))) == NULL;
@@ -93,10 +78,6 @@ static int late_capturing(void *stream, int *status) { (void)stream; *status = 0
 static void *late_dlsym(void *library, const char *name) {
     (void)library;
     if (!strcmp(name, "cudaMemcpyAsync")) return (void *)late_memcpy;
-    if (!strcmp(name, "cuModuleLoadData")) return (void *)late_load;
-    if (!strcmp(name, "cuModuleGetFunction")) return (void *)late_function;
-    if (!strcmp(name, "cuModuleUnload")) return (void *)late_unload;
-    if (!strcmp(name, "cuLaunchKernel")) return (void *)late_launch;
     if (!strcmp(name, "cudaEventCreateWithFlags")) return (void *)late_create;
     if (!strcmp(name, "cudaEventRecord")) return (void *)late_record;
     if (!strcmp(name, "cudaEventQuery")) return (void *)late_query;
@@ -106,9 +87,7 @@ static void *late_dlsym(void *library, const char *name) {
     if (!strcmp(name, "cudaStreamWaitEvent")) return (void *)late_wait;
     return (void *)late_capturing;
 }
-static void *late_dlopen(const char *name, int flags) { (void)name; (void)flags; return (void *)1; }
 #define dlsym late_dlsym
-#define dlopen late_dlopen
 """
 COPY_STREAM, KERNEL_STREAM = 8, 16
 
