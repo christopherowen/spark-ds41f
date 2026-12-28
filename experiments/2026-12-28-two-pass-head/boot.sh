@@ -31,5 +31,6 @@ docker logs --timestamps spark-ds41f > "$out/engine.log" 2>&1
 grep -E "expert_pool_timing|init engine|startup complete|memory_breakdown|global_slots|carve-?out" "$out/engine.log" | cut -c1-420 | tail -30 >> "$out/summary.txt"
 bin/spark --cluster-config "$profile" cluster stop --apply > "$out/stop.txt" 2>&1
 cp ~/two-pass-head/times/times.jsonl "$out/head-times.jsonl"
+cp ~/two-pass-head/times/steps.jsonl "$out/steps.jsonl" 2> /dev/null
 sudo -n rm -f ~/two-pass-head/kv/kv_slots.bin
 echo "boot $name done $(date -u +%T), client $(tail -1 "$out/client.txt" 2>/dev/null)"

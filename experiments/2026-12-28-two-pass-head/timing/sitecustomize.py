@@ -1,7 +1,8 @@
 """Time the output heads' own calls on the GPU; changes no computation.
 
 Loaded through PYTHONPATH by boot.json in every arm. Puts a CUDA event before and after each call of the target's certified
-head and of the drafter's approximate one, and appends sums by call, best asked for and row count to times.jsonl.
+head and of the drafter's approximate one, and appends sums by call, best asked for and row count to times.jsonl. From the
+boot base-3 on it also marks the borders of every step (``_Steps``).
 """
 
 import atexit
@@ -44,9 +45,14 @@ def _wrap(module):
             if getattr(args[0], "tilelang_markov_head", False) and name != "draft" or torch.cuda.is_current_stream_capturing():
                 return original(*args, **kwargs)
             begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            if name != "draft":
+                steps.mark("head0")
+                steps.rows = steps.rows or len(x)
             begin.record()
             out = original(*args, **kwargs)
             end.record()
+            if name != "draft":
+                steps.mark("head1")
             band = next((b for b in BANDS if len(x) <= b), 0)
             waiting.append(((name, int(kwargs.get("top_k", 1)), band), begin, end))
             calls += 1
@@ -60,17 +66,84 @@ def _wrap(module):
         setattr(module, name, timed(short, getattr(module, name), 1))
 
 
+class _Steps:
+    """One GPU mark at each border of a step; ``steps.jsonl`` gets [rows, ms between neighbouring marks...] for every step.
+
+    Borders: end of the step before, sampling begins (the target's forward lies between), head begins, head ends,
+    drafter begins, drafter ends, sampling ends."""
+
+    NAMES = ("forward", "before_head", "head", "to_draft", "draft", "after")
+
+    def __init__(self):
+        self.last, self.open, self.rows, self.done = None, None, 0, deque()
+
+    def mark(self, name):
+        import torch
+
+        if self.open is None or name in self.open or torch.cuda.is_current_stream_capturing():
+            return
+        event = torch.cuda.Event(enable_timing=True)
+        event.record()
+        self.open[name] = event
+
+    def begin(self):
+        self.open, self.rows = {}, 0
+        self.mark("sampling")
+
+    def end(self):
+        self.mark("end")
+        got, before, self.open = self.open, self.last, None
+        self.last = got.get("end")
+        chain = [before] + [got.get(k) for k in ("sampling", "head0", "head1", "draft0", "draft1", "end")]
+        if all(chain):
+            self.done.append((self.rows, chain))
+        if len(self.done) >= 256:
+            lines = []
+            while self.done and self.done[0][1][-1].query():
+                rows, chain = self.done.popleft()
+                lines.append(json.dumps([rows] + [round(a.elapsed_time(b), 3) for a, b in zip(chain, chain[1:])]))
+            with open(os.path.join(DIRECTORY, "steps.jsonl"), "a") as f:
+                f.write("\n".join(lines) + "\n")
+
+
+steps = _Steps()
+
+
+def _around(owner, name, before, after):
+    original = getattr(owner, name)
+
+    def wrapped(*args, **kwargs):
+        before()
+        try:
+            return original(*args, **kwargs)
+        finally:
+            after()
+
+    setattr(owner, name, wrapped)
+
+
+def _wrap_drafter(module):
+    _around(module.DSparkSpeculator, "propose", lambda: steps.mark("draft0"), lambda: steps.mark("draft1"))
+
+
+def _wrap_runner(module):
+    _around(module.SparkModelRunnerMixin, "sample_tokens", steps.begin, steps.end)
+
+
+TARGETS = {TARGET: _wrap, "spark_ds41.spec_decode.dspark": _wrap_drafter, "spark_ds41.runner.mixin": _wrap_runner}
+
+
 class _Finder(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path, target=None):
-        if fullname != TARGET:
+        if fullname not in TARGETS:
             return None
-        sys.meta_path.remove(self)
+        wrap = TARGETS.pop(fullname)
         spec = importlib.util.find_spec(fullname)
         execute = spec.loader.exec_module
 
         def exec_module(module):
             execute(module)
-            _wrap(module)
+            wrap(module)
 
         spec.loader.exec_module = exec_module
         return spec
