@@ -1,22 +1,30 @@
 #!/usr/bin/env bash
 # run.sh OUT.jsonl TOOL.py [ARG...]   one timing tool in the image, with this checkout's package; on a node held for it
 # run.sh OUT.txt test [PYTEST ARG...] the package's tests
-# run.sh all                          the tests, then every timing of this record, into runs/
+# run.sh all                          every test and timing of this record, into runs/; a kernel whose tests fail is not timed
 # MODEL_DIR=a snapshot in the Hub cache: tile_heights.py times the checkpoint's experts
 set -uo pipefail
-cd "$(git rev-parse --show-toplevel)"
+out=$(realpath -m "$1")
+cd "$(git -C "$(dirname "$(realpath "$0")")" rev-parse --show-toplevel)" || exit 1
 here=$PWD/experiments/2026-12-28-kernel-limits-next
 if [[ $1 == all ]]; then
-    again() { "$here/run.sh" "$here/runs/$1" "${@:2}" || exit 1; }
-    again tests.txt test tests/kernels/attention/test_deepseek_v41_tilelang.py -k "sparse_mla or indexer"
-    grep -Eq '[0-9]+ passed' "$here/runs/tests.txt" && ! grep -Eq '[0-9]+ (failed|error)' "$here/runs/tests.txt" || exit 1
-    again attention.jsonl attention_segments.py 64 32 24 16
-    again index.jsonl index_routes.py plan 524288
-    again index-candidates.jsonl index_routes.py plan 1048576 candidates
-    for sparks in 1 2 3 4; do again "tiles-$sparks.jsonl" tile_heights.py "$sparks"; done
+    # UNTIL=<epoch seconds>: no part starts after it, and the part that runs then is ended
+    again() {
+        local left=$(( ${UNTIL:-$(( $(date +%s) + 7200 ))} - $(date +%s) ))
+        (( left > 60 )) || { echo "$(date -u +%T) no time left for $1"; exit 3; }
+        timeout "$left" "$here/run.sh" "$here/runs/$1" "${@:2}"; local code=$?
+        echo "$(date -u +%T) $1 ended with $code"
+        (( code == 124 )) && docker rm -f kernel-limits-next > /dev/null 2>&1
+        return $code
+    }
+    passed() { again "$1" test tests/kernels/attention/test_deepseek_v41_tilelang.py -k "$2" && grep -Eq '[0-9]+ passed' "$here/runs/$1"; }
+    passed tests-attention.txt sparse_mla && attention=1; passed tests-index.txt "indexer or topk" && index=1
+    [[ ${attention:-} ]] && again attention.jsonl attention_segments.py 64 32 24 16
+    [[ ${index:-} ]] && again index.jsonl index_routes.py plan 524288 && again index-candidates.jsonl index_routes.py plan 1048576 candidates
+    for sparks in 1 4 3 2; do again "tiles-$sparks.jsonl" tile_heights.py "$sparks"; done
     exit 0
 fi
-out=$(realpath -m "$1") tool=$2; shift 2
+tool=$2; shift 2
 image=${IMAGE:-spark-ds41f:exp-candidate-91-r12} base=3474b662da9 tools=$PWD/experiments/2026-12-28-kernel-limits-by-shape/tools
 model=${MODEL_DIR:-$(ls -d "$HOME"/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/*/ 2>/dev/null | head -1)}
 [[ -n $model ]] || { echo "no checkpoint: set MODEL_DIR"; exit 1; }

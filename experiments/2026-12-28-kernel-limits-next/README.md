@@ -65,7 +65,8 @@ On a node held for this work, without an engine, from a clean checkout of this b
 
     experiments/2026-12-28-kernel-limits-next/run.sh all
 
-It runs the attention and index tests, stops if one fails, and then times part 3, part 1 and part 2 into `runs/`.
+It runs the attention and index tests, does not time a kernel whose tests fail, and then times part 3, part 1 and part 2 into `runs/`. Part 3 is timed cold and with
+the queries in the cache, part 1 cold. `node.sh` does the same after the unit tests of `exp/2026-12-28-kernel-limits-on-gains` and ends everything after 58 minutes.
 
 ## Results
 

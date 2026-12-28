@@ -33,7 +33,7 @@ def main():
         print(heads, "heads", sources(kernels), fit(kernels), flush=True)
         for rows, lives in LIVE.items():
             for live in lives:
-                for indexed in (512, 100):
+                for indexed in (512, 100) if live == 3 else (512,):
                     copies = [mla_rows.case(heads, rows, live, indexed, gen) for _ in range(COPIES)]
                     scratch = [torch.empty(s, dtype=t, device=D) for s, t in several.scratch_specs(rows, "decode")]
 
@@ -44,7 +44,7 @@ def main():
                                      idx_lengths=c["idx_len"], idx_page_table=c["table"], kernel=route, scratch=scratch)
                         return launch
 
-                    compare({name: arm(*how) for name, how in arms.items()}, "one", lambda i: copies[i]["out"], count=COPIES,
+                    compare({name: arm(*how) for name, how in arms.items()}, "one", lambda i: copies[i]["out"], count=COPIES, states=("cold", "served"),
                             served=lambda i: copies[i]["q"].copy_(copies[i]["q_source"]),
                             note=dict(heads=heads, rows=rows, live=live, indexed=indexed, served=served.kernel_for(rows)))
 
