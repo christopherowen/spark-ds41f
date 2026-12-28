@@ -17,6 +17,7 @@ drive() { sudo -n nvme smart-log /dev/nvme0 2>/dev/null | grep -iE "^temperature
 drive >> "$out/summary.txt"
 # The profile's own guard looks every 0.25 s while the engine starts and every 2 s afterwards; this one every 10 ms.
 sudo -n python3 $here/guard.py --container $own 2.5 40 > "$out/guard.txt" 2>&1 &
+guard=$!
 bin/spark --cluster-config "$profile" cluster start --apply --change-shape --unqualified-shape > "$out/start.txt" 2>&1
 code=$?
 echo "start exit $code" | tee -a "$out/summary.txt"
@@ -29,6 +30,7 @@ grep -E "Sorted |no two halves|init engine|startup complete|memory_breakdown|glo
 bin/spark --cluster-config "$profile" cluster stop --apply > "$out/stop.txt" 2>&1
 docker rm $own >> "$out/stop.txt" 2>&1
 drive >> "$out/summary.txt"
-sleep 1; cat "$out/guard.txt" >> "$out/summary.txt"
+sleep 1; left=$(pgrep -P $guard) && sudo -n kill $left  # it still waits if the engine did not start
+cat "$out/guard.txt" >> "$out/summary.txt"
 echo "arm $name done, client $(tail -1 "$out/client.txt" 2>/dev/null)"
 [[ $code == 0 && $(tail -1 "$out/client.txt" 2>/dev/null) == ok ]]
