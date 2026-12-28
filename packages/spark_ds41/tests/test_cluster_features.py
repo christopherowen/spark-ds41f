@@ -117,6 +117,25 @@ def test_late_admission_runs_wherever_a_step_can_queue(monkeypatch) -> None:
         assert os.environ["VLLM_LATE_ADMISSION_LAYER"] == layer
 
 
+def test_the_start_of_the_former_fit_is_no_price_for_one_spark() -> None:
+    def config(price, *, slots=108, ranks=1):
+        return NS(
+            additional_config={"expert_offload": {"slots": slots}},
+            parallel_config=NS(tensor_parallel_size=ranks),
+            speculative_config=NS(adaptive_verification_row_cost=price),
+        )
+
+    refuse = cluster_features.refuse_fitted_row_cost
+    for served in (config(0.2), config(0.17), config(None), config(0.38, slots=0), config(0.38, ranks=2)):
+        refuse(served)
+    refuse(NS(additional_config={"expert_offload": {"slots": 108}}, speculative_config=None))
+    for slots in (108, "auto"):
+        with pytest.raises(ValueError, match="row_cost is 0.38.*Set 0.2"):
+            refuse(config(0.38, slots=slots))
+    with pytest.raises(ValueError, match="no longer the start of a fit"):
+        cluster_features.configure_cluster_features(config(0.38))
+
+
 def test_a_former_setting_may_only_name_the_path_that_is_left() -> None:
     refuse = cluster_features.refuse_other_paths
     for add_cfg in ({}, {"ced": None}, {"ced": {}}, {"ced": {"prefix_extend": True}}):

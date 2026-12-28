@@ -1282,7 +1282,7 @@ def maybe_create_adaptive_verification_manager(
     tp_size = int(getattr(parallel_cfg, "tensor_parallel_size", 1) or 1)
     offload = get_expert_offload_config(vllm_config)
     drive_row_cost_knee = (
-        max(1, offload.prefill_protect_rows) if offload.slots > 0 and tp_size == 1 else 0
+        max(1, offload.prefill_protect_rows) if offload.enabled and tp_size == 1 else 0
     )
     additional_config = get_additional_config(vllm_config)
     for unused in ("dead_rows_tau", "c1_dinkelbach"):

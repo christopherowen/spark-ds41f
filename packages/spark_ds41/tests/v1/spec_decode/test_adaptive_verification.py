@@ -11,6 +11,7 @@ import pytest
 import torch
 from pydantic import ValidationError
 
+from spark_ds41.cluster_features import ExpertOffloadConfig
 from spark_ds41.spec_decode import adaptive_verification as adaptive_module
 from spark_ds41.spec_decode.adaptive_verification import (
     AdaptiveVerificationManager,
@@ -1555,7 +1556,7 @@ def recorded_steps(name: str) -> list[list[float]]:
 
 def make_drive_manager(confs, *, row_cost: float = 0.2) -> AdaptiveVerificationManager:
     """One Spark with experts on the drive, its requests past their first tokens."""
-    mgr = make_manager(confs, row_cost=row_cost, drive_row_cost_knee=24)
+    mgr = make_manager(confs, row_cost=row_cost, drive_row_cost_knee=32)
     mgr.calibrated_confidence = True
     mgr.num_draft_steps = 5
     mgr.req_states.req_id_to_index = {f"r{i}": i for i in range(len(confs))}
@@ -1574,10 +1575,10 @@ def budget_step(mgr, drafts: int, num_reqs: int = 1) -> tuple[int, float]:
 
 def test_rows_from_the_drive_have_one_price_and_a_lower_one_past_the_knee():
     mgr = make_drive_manager(np.full((4, 5), 0.9, dtype=np.float32))
-    rows = np.array([1, 4, 16, 24, 25, 40, 64])
+    rows = np.array([1, 4, 16, 32, 33, 40, 64])
     for streams in (1, 4):
         assert mgr._step_cost(rows, num_sampling_requests=streams) == pytest.approx(
-            1.0 + 0.2 * np.array([1, 4, 16, 24, 24.7, 35.2, 52.0])
+            1.0 + 0.2 * np.array([1, 4, 16, 32, 32.7, 37.6, 54.4])
         )
     # Four streams without drafts: 4 tokens for a cost of 1.8, and no cap on the cutoff.
     cutoff = mgr._break_even_cutoff(4 / 1.8, 4, num_requests=4, one_stream=False)
@@ -1642,7 +1643,7 @@ def test_the_budget_does_not_depend_on_how_long_steps_and_pauses_take(monkeypatc
 
 
 @pytest.mark.parametrize(
-    ("slots", "world_size", "knee"), [(141, 1, 24), (0, 1, 0), (256, 2, 0), (0, 4, 0)]
+    ("slots", "world_size", "knee"), [(108, 1, 32), (-1, 1, 32), (0, 1, 0), (256, 2, 0), (0, 4, 0)]
 )
 def test_only_one_spark_with_experts_on_the_drive_has_the_drive_price(
     monkeypatch, slots, world_size, knee
@@ -1656,7 +1657,7 @@ def test_only_one_spark_with_experts_on_the_drive_has_the_drive_price(
     monkeypatch.setattr(
         adaptive_module,
         "get_expert_offload_config",
-        lambda _config: SimpleNamespace(slots=slots, prefill_protect_rows=24),
+        lambda _config: ExpertOffloadConfig(slots=slots, prefill_protect_rows=32),
     )
     maybe_create_adaptive_verification_manager(
         enable_adaptive_verification=True,
