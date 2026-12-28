@@ -1,0 +1,50 @@
+# One Spark: spread a long prompt's missing experts evenly over the layers
+
+- **Date:** 2026-12-28
+- **Status:** written, not run yet
+- **Base commit:** `exp/2026-12-28-tall-prompt-kernels` at `86cd7bbeeaa` (candidate-91 r10 with the 96-row prompt kernels)
+- **One variable:** which experts give up their slots while a long prompt runs.
+
+## Question
+
+A steady 32K chunk uses about 7,300 of the 7,680 experts of its 20 layers, and about 4,900 slots hold experts, so it reads 2,600 to 2,900 of them again. The order in which slots are given up
+(`prefill_next_use`) keeps that number small, but puts all of it into few layers. The marks (`2026-12-27-one-spark-limits/runs/chunk-64k-1`) show 9 to 10 layers that miss nothing and
+10 to 11 that miss 230 and more. Such a layer reads 4 to 5 GB, 350 to 400 ms for the drive, and the GPU waits for it. In the other layers the drive has nothing to do.
+
+If each layer missed about 130 instead, 185 ms for the drive, its reads would fit beside the layer's own work of 430 ms.
+
+## Change
+
+Among experts that the next chunk almost surely uses, the first to go are now those of layers that have run in this chunk and hold more than an equal share of the slots, the fullest
+layer first. Then as before those whose layer comes last. After the first chunk the first layers are complete and the last ones nearly empty. In the second chunk the last layers
+take slots from the first, and from then on all hold about as many. The number of experts read stays the same; experts of layers that are still to come in the chunk are not taken for this.
+
+The change is in `_next_use_order` (`expert_slots/cache.py`). It acts only with `prefill_next_use` and while a prompt's plan runs, so three and four Sparks are not touched.
+
+## Expected
+
+`layers.py` models the slots, the drive and the GPU with the times of the marks (`runs/layers.txt`, calculated, nothing measured):
+
+| | Steady chunk | of it waiting |
+|---|---:|---:|
+| today | 9.6 to 9.8 s | 0.5 to 0.8 s |
+| misses spread evenly | 9.1 s | 0.06 s |
+| up to 160 experts read ahead instead of 14 (`exp/2026-12-28-copies-during-prompts`) | 9.0 to 9.2 s | 0 to 0.1 s |
+| both | 9.0 s | 0 |
+
+The marks show 1.35 to 1.8 s of waiting, more than the model, as the real misses are in fewer layers. The first chunk reads everything and gains only from reading ahead. So a prompt of 110K tokens has two chunks
+that can gain, one of 380K tokens ten.
+
+## Rule, written before any run
+
+Two boots with the change and two without, alternating, on one node, with the requests of `2026-12-28-prompt-stack` (branch `exp/2026-12-28-prompt-stack`). It stays if prompts of some length start sooner
+in both boots with it than in both without, nothing else is slower beyond the spread of the boots without (other lengths, the tokens after a prompt, decode with one and four requests),
+and all answers at temperature 0 are the same. There is no smallest gain.
+
+## Commands
+
+```bash
+D=experiments/2026-12-28-even-misses
+$D/layers.py [CHUNKS [SLOTS]]      # the model
+$D/unit.sh ~/even-runs/unit.txt    # the unit tests, on a Spark without an engine
+```

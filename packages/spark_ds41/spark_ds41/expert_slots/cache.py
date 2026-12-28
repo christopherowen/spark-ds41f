@@ -4090,9 +4090,11 @@ class GlobalExpertSlotPool:
 
         Free and probationary slots go first, then the experts of layers the plan does not
         run, the least used in decode first, then the experts least likely to be used by the
-        next chunk. Experts that it almost surely uses are alike, and of those the ones whose
-        layer comes last go first: a layer that does not fit streams through the same few
-        slots, and the rest stay. The drafter's experts stay. None if the slots do not suffice.
+        next chunk. Experts that it almost surely uses are alike. Of those the layers that have
+        run and hold more than their share give theirs first, the fullest layer before the
+        others: then every layer misses about as many, and the drive reads them while the layer
+        before computes. After them go the experts whose layer comes last. The drafter's experts
+        stay. None if the slots do not suffice.
         """
         ready = self.slot_ready_np != 0
         ready[np.fromiter(protected, dtype=np.intp)] = False
@@ -4115,13 +4117,28 @@ class GlobalExpertSlotPool:
             planned = (owner >= 0) & (owner < n)
             own, exp = owner[planned], expert[planned]
             chance = 1.0 - np.exp(-self.prefill_use[own, exp].astype(np.float64))
-            wait = (own - self._next_view) % n
-            order[planned] = np.floor(chance * 32.0) / 32.0 - wait / (64.0 * n)
+            first = ((own - self._next_view) % n) / (64.0 * n)
+            level = self._fill_levels(own, chance)
+            over = level * n > int(self.layer_slot_count[:n].sum())
+            if self._next_view > 0:
+                over &= own < self._next_view
+            first[over] = 1.0 / 64.0 + level[over] / (128.0 * self.prefill_use.shape[1])
+            order[planned] = np.floor(chance * 32.0) / 32.0 - first
         later = (owner >= n) & (owner < self._n_target_views)
         order[later] = -3.0 + self.slot_score[cand[later]] / (self.max_score + 1.0)
         order[self.slot_probationary[cand]] = -4.0
         order[owner < 0] = -5.0
         return order
+
+    def _fill_levels(self, layer: np.ndarray, chance: np.ndarray) -> np.ndarray:
+        """For experts in slots, how many their layer holds once the less likely ones of
+        ``layer`` are gone."""
+        by_layer = np.lexsort((chance, layer))
+        before = np.bincount(layer, minlength=self.layer_slot_count.size).cumsum()
+        rank = np.empty(layer.size, dtype=np.int64)
+        rank[by_layer] = np.arange(layer.size)
+        rank -= np.concatenate(([0], before[:-1]))[layer]
+        return self.layer_slot_count[layer] - rank
 
     def lends_scratch(self, rows: int) -> bool:
         return self.prefill_scratch_in_slots and rows >= BORROW_MIN_ROWS
