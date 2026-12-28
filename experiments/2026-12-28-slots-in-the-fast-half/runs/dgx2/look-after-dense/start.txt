@@ -1,0 +1,18 @@
+profile: experiments/2026-12-28-slots-in-the-fast-half/engine.json on dgx2
+live:    no engine container on the head node
+plan:    1 nodes, TP1, context 1,048,576, KV 2.6 GiB, image spark-ds41f:exp-candidate-91-r12
+shape:   new engine
+start plan (fail-closed startup memory guards):
+  every node: drop clean caches, compact memory and put it in order by DRAM half (host.defragment_before_start)
+  dgx2: pre-arm startup memguard, launch rank 0
+  API key: none, any is accepted (set.server.api_key of config/site.json)
+  wait for API/JIT readiness, then switch every node to steady memguard
+  conversations saved on NVMe: kept if this image, model and settings wrote them
+dgx2: startup memguard active for spark-ds41f-fast-half (threshold 3 GiB, interval 0.25s, no warn line, mode prelaunch)
+dgx2: launched 4d9096bc3a21ae255ae7e505f080f4c5809e2a884b0c35387978bcbf76617dff (+2.7s)
+waiting up to 3600s for dgx2 API readiness. A first start compiles every kernel into the JIT cache and can take 45 minutes; later starts take about two minutes. Leave it running: a second `cluster start` does not speed it up
+still starting after 1m00s; dgx2 (MemAvailable 12.3 GiB): 2026-12-28 21:07:50  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, 
+API ready; JIT/autotuning startup has completed
+API ready at +111.8s
+dgx2: steady memguard active for spark-ds41f-fast-half (threshold 2 GiB, interval 2s, no warn line, mode running)
+cluster ready; memory guards are active on all nodes (+112.0s)
