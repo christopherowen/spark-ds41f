@@ -1,0 +1,64 @@
+...........................................s............................ [ 66%]
+.....................................                                    [100%]
+=============================== warnings summary ===============================
+../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+tests/v1/spec_decode/test_adaptive_verification.py: 41 warnings
+  /usr/local/lib/python3.14/dist-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/_moe_utils/moe_kernel_builder.py:410: DeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator.capacity_in_bytes is deprecated; use cutlass.memory.SmemAllocator.capacity_in_bytes instead. It will be removed in a future release.
+    capacity = cutlass.utils.SmemAllocator.capacity_in_bytes() - cls.MBAR_RESERVE
+
+tests/v1/spec_decode/test_adaptive_verification.py: 12 warnings
+  /usr/local/lib/python3.14/dist-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/_moe_utils/moe_epilogue.py:332: DeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+    cutlass.utils.LayoutEnum.COL_MAJOR, out_dtype, tile[0]
+
+tests/v1/spec_decode/test_adaptive_verification.py::test_sampler_hands_configured_seed_to_sampling_states
+tests/v1/spec_decode/test_adaptive_verification.py::test_sampler_hands_configured_seed_to_sampling_states
+tests/v1/spec_decode/test_adaptive_verification.py::test_sampler_hands_configured_seed_to_sampling_states
+tests/v1/spec_decode/test_adaptive_verification.py::test_sampler_hands_configured_seed_to_sampling_states
+tests/v1/spec_decode/test_adaptive_verification.py::test_sampler_hands_configured_seed_to_sampling_states
+  /usr/local/lib/python3.14/dist-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/_moe_utils/moe_kernel_builder.py:225: DeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator.capacity_in_bytes is deprecated; use cutlass.memory.SmemAllocator.capacity_in_bytes instead. It will be removed in a future release.
+    assert self.smem_bytes <= cutlass.utils.SmemAllocator.capacity_in_bytes()
+
+tests/v1/spec_decode/test_adaptive_verification.py::test_sampler_hands_configured_seed_to_sampling_states
+tests/v1/spec_decode/test_adaptive_verification.py::test_sampler_hands_configured_seed_to_sampling_states
+  /usr/local/lib/python3.14/dist-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/_moe_utils/moe_kernel_builder.py:259: DeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator.capacity_in_bytes is deprecated; use cutlass.memory.SmemAllocator.capacity_in_bytes instead. It will be removed in a future release.
+    > cutlass.utils.SmemAllocator.capacity_in_bytes()
+
+tests/v1/spec_decode/test_adaptive_verification.py: 10 warnings
+  /usr/local/lib/python3.14/dist-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/kernel_moe_mxfp8_mxfp4_fc2_finalize.py:68: DeprecationWarning: cutlass.utils.smem_allocator.SmemAllocator.capacity_in_bytes is deprecated; use cutlass.memory.SmemAllocator.capacity_in_bytes instead. It will be removed in a future release.
+    cutlass.utils.SmemAllocator.capacity_in_bytes() - Sm12xGemmConfig.MBAR_RESERVE
+
+tests/v1/spec_decode/test_adaptive_verification.py::test_sampler_hands_configured_seed_to_sampling_states
+  /usr/local/lib/python3.14/dist-packages/flashinfer/fused_moe/cute_dsl/blackwell_sm12x/_moe_utils/moe_epilogue.py:376: DeprecationWarning: cutlass.utils.LayoutEnum is deprecated; use cutlass.tensor_utils.LayoutEnum instead. It will be removed in a future release.
+    cutlass.utils.LayoutEnum.COL_MAJOR, out_dtype, tile[0]
+
+tests/v1/spec_decode/test_adaptive_verification.py::test_sampler_hands_configured_seed_to_sampling_states
+  /usr/local/lib/python3.14/dist-packages/flashinfer/gemm/kernels/cute_dsl/low_latency_blockscaled_gemm.py:120: DeprecationWarning: cutlass.utils.smem_allocator.get_smem_capacity_in_bytes is deprecated; use cutlass.memory.get_smem_capacity_in_bytes instead. It will be removed in a future release.
+    _SMEM_CAPACITY_BYTES = cutlass.utils.get_smem_capacity_in_bytes("sm_100")
+
+tests/v1/spec_decode/test_adaptive_verification.py::test_sampler_hands_configured_seed_to_sampling_states
+tests/v1/spec_decode/test_adaptive_verification.py::test_sampler_hands_configured_seed_to_sampling_states
+  /usr/local/lib/python3.14/dist-packages/flashinfer/gdn_kernels/blackwell/gated_delta_net_chunked.py:95: DeprecationWarning: cutlass.utils.TensorMapUpdateMode is deprecated; use cutlass.tensor_utils.TensorMapUpdateMode instead. It will be removed in a future release.
+    from cutlass.utils import TensorMapManager, TensorMapUpdateMode
+
+tests/v1/spec_decode/test_adaptive_verification.py::test_sampler_hands_configured_seed_to_sampling_states
+  /usr/local/lib/python3.14/dist-packages/flashinfer/gdn_kernels/delta_rule_dsl/collective_store_tma.py:6: DeprecationWarning: cutlass.utils.tensormap_manager.TensorMapUpdateMode is deprecated; use cutlass.tensor_utils.TensorMapUpdateMode instead. It will be removed in a future release.
+    from cutlass.utils.tensormap_manager import TensorMapManager, TensorMapUpdateMode
+
+tests/v1/spec_decode/test_adaptive_verification.py::test_sampler_hands_configured_seed_to_sampling_states
+  /usr/local/lib/python3.14/dist-packages/flashinfer/gdn_kernels/delta_rule_dsl/delta_rule_sm120.py:9: DeprecationWarning: cutlass.utils.tensormap_manager.TensorMapUpdateMode is deprecated; use cutlass.tensor_utils.TensorMapUpdateMode instead. It will be removed in a future release.
+    from cutlass.utils.tensormap_manager import TensorMapManager, TensorMapUpdateMode
+
+tests/v1/spec_decode/test_adaptive_verification.py::test_sampler_hands_configured_seed_to_sampling_states
+tests/v1/spec_decode/test_adaptive_verification.py::test_sampler_hands_configured_seed_to_sampling_states
+  /usr/local/lib/python3.14/dist-packages/flashinfer/gdn_kernels/blackwell/gated_delta_net_cp_prefill.py:55: DeprecationWarning: cutlass.utils.TensorMapUpdateMode is deprecated; use cutlass.tensor_utils.TensorMapUpdateMode instead. It will be removed in a future release.
+    from cutlass.utils import TensorMapManager, TensorMapUpdateMode
+
+tests/v1/spec_decode/test_adaptive_verification.py::test_sampler_hands_configured_seed_to_sampling_states
+  /usr/local/lib/python3.14/dist-packages/flashinfer/cute_dsl/availability.py:136: DeprecationWarning: Arch from arch.py is deprecated. Use Arch from enums.py instead.
+    from cutlass.base_dsl.arch import Arch
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+108 passed, 1 skipped, 93 warnings in 32.86s
