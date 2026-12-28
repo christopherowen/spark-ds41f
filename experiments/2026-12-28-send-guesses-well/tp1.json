@@ -1,9 +1,10 @@
 {
-  "notes": "candidate-91 r10's one-Spark profile for 4 KiB pages, with the spark_ds41 that arm.sh unpacks for a step. The image is r6's, which differs from r10 only in spark_ds41.",
+  "notes": "candidate-91 r10's one-Spark profile for 4 KiB pages, with the spark_ds41 that arm.sh unpacks for a step. The image is r6's, which differs from r10 only in spark_ds41. The node map is spark-0016's own.",
   "extends": {
     "config": "experiments/2026-12-27-candidate-91/tp1-4k.json"
   },
   "set": {
+    "nodes_config": "config/nodes-tp1-sp8.local.json",
     "container": {
       "image": "spark-ds41f:exp-candidate-91-r6",
       "mounts": [
