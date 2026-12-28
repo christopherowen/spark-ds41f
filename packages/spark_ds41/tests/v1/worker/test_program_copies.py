@@ -12,11 +12,6 @@ import torch
 DIRECTORY = os.environ.get("PROGRAM_COPIES_TEST_DIR", "/cache")
 
 
-def _anonymous_mib() -> int:
-    with open("/proc/self/status") as f:
-        return int(re.search(r"RssAnon:\s+(\d+)", f.read())[1]) // 1024
-
-
 def _child() -> None:
     from spark_ds41.worker.program_copies import find_programs, move_programs_to_file
 
@@ -33,12 +28,10 @@ def _child() -> None:
 
     first = kernels()
     torch.cuda.synchronize()
-    before = _anonymous_mib()
-    count, moved = move_programs_to_file(DIRECTORY)
-    freed = before - _anonymous_mib()
-    print(f"{count} programs, {moved >> 20} MiB moved, {freed} MiB freed")
+    count, moved, freed = move_programs_to_file(DIRECTORY)
+    print(f"{count} programs, {moved >> 20} MiB moved, {freed >> 20} MiB freed")
     assert count > 4 and moved > 100 << 20
-    assert freed > (moved >> 20) * 0.9
+    assert freed > moved * 0.9
     left = [end - start for start, end in find_programs() if end - start > 1 << 20]
     assert not left, left
     # The same kernels, others of the moved programs, and programs not loaded before.

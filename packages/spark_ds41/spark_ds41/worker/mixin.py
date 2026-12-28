@@ -338,13 +338,15 @@ def _move_program_copies(worker: Any) -> None:
         return
     started = time.perf_counter()
     try:
-        count, moved = move_programs_to_file(config.cache_dir)
+        count, moved, freed = move_programs_to_file(config.cache_dir)
     except OSError as error:
         logger.warning("The host's copies of the GPU programs stay in memory: %s", error)
         return
     logger.info(
-        "Moved %d host copies of GPU programs, %s GiB, to a file in %s in %.1f s",
+        "Moved %d host copies of GPU programs, %s GiB, to a file in %s in %.1f s; the engine's "
+        "ordinary memory fell by %s GiB",
         count, format_gib(moved), config.cache_dir, time.perf_counter() - started,
+        format_gib(freed),
     )
 
 

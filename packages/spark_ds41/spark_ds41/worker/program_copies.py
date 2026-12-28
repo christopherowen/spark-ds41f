@@ -123,9 +123,16 @@ def _libc() -> ctypes.CDLL:
     return libc
 
 
-def move_programs_to_file(directory: str) -> tuple[int, int]:
+def _anonymous_bytes() -> int:
+    with open("/proc/self/status") as f:
+        return int(re.search(r"RssAnon:\s+(\d+) kB", f.read())[1]) << 10
+
+
+def move_programs_to_file(directory: str) -> tuple[int, int, int]:
     """Give the whole pages of every GPU program in this process's memory a file in
-    ``directory`` instead. Returns the number of programs and the bytes moved."""
+    ``directory`` instead. Returns the number of programs, the bytes moved and by how much
+    the process's anonymous memory fell."""
+    before = _anonymous_bytes()
     programs = find_programs()
     libc = _libc()
     moved = offset = 0
@@ -156,4 +163,4 @@ def move_programs_to_file(directory: str) -> tuple[int, int]:
             os.posix_fadvise(fd, begin, offset - begin, os.POSIX_FADV_DONTNEED)
     finally:
         os.close(fd)
-    return len(programs), moved
+    return len(programs), moved, before - _anonymous_bytes()
