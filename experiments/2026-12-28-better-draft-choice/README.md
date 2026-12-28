@@ -46,14 +46,15 @@ except the confidences' starting values, which are the engine's own.
 The last row shows that a price by each draft's own missing experts has little left to give once the reads of rejected drafts are used.
 
 The best share moves with the load, so the pool counts it while serving: an expert that leaves with its last use at the read that brought it was lost.
-The class as written in the engine (`replay/real.py`), prose and code mixed:
+The reads of wrong drafts are lost less often than reads in general, 0.74 to 0.85 times as often at one to eight requests and both sizes
+(`replay/ratio.py`). That ratio, 0.77, is the one number taken from the recordings. The class as written in the engine (`replay/real.py`), prose and code mixed:
 
 | Requests at once | one Spark (5,212 slots) | 10,240 slots, as two Sparks have |
 |---:|---:|---:|
-| 1 | +3.1% | +2.7% |
-| 2 | +2.0% | +1.9% |
-| 4 | +1.1% | +1.7% |
-| 8 | +0.4% | +1.2% |
+| 1 | +3.3% | +2.8% |
+| 2 | +2.3% | +2.0% |
+| 4 | +1.2% | +1.7% |
+| 8 | +0.2% | +1.3% |
 
 5% or 10% noise in the step times changes none of these by more than 0.4 points. Two Sparks get only the first change from this branch (+1.1% to +0.3%): their price is
 a fixed setting, because the ranks must agree on it.
@@ -83,7 +84,7 @@ partly wrong at random it loses, so it needs a guesser that is measured, not ass
 ## Changes on this branch
 
 1. `a19f111aad0` The experts of rejected drafts stay in memory. It removes the rollback and its journal (300 lines).
-2. `71a5ca9f013` The price of a verified draft is its row and the reads that are lost, over the step's fixed part.
+2. `71a5ca9f013` and `5cb6491bf99` The price of a verified draft is its row and the reads that are lost, over the step's fixed part.
 
 Neither changes what is computed. Neither has a switch.
 
