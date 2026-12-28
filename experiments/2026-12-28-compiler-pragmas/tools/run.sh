@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # run.sh survey OUTDIR [NAME_PATTERN]            every kernel family of the node's TileLang cache under each compiler setting
 # run.sh compare|time OUTDIR SETTINGS.json TEST...  kernel tests with the named kernels built with each setting (compare: no timing)
+# run.sh scorers OUTDIR SETTINGS.json             the attention index scorers at the shapes we serve
 # On a node held for it. The image is candidate-91 r7 with this checkout's package mounted.
 set -uo pipefail
 mode=$1 out=$(realpath -m "$2"); shift 2
@@ -13,9 +14,10 @@ box=(docker run --rm --name "pragmas-$mode" --gpus all --network none --ipc host
 case $mode in
 survey)
     "${box[@]}" -v "${CACHE:-$HOME/projects/spark-ds41f/cache/spark-ds41f/jit/tilelang}:/c:ro" "$image" /b/survey.py /c /out/survey.json 14 "$@" 2>&1 | tee "$out/survey.log";;
-compare|time)
+compare|time|scorers)
     settings=$1; shift
+    command=(-m pytest -q --maxfail=20 -p pairs -p no:cacheprovider "$@"); [[ $mode == scorers ]] && command=(-m scorers)
     "${box[@]}" -w /w/packages/spark_ds41 -v "$work/tilelang:/c" -v "$(realpath "$settings"):/settings.json:ro" \
         -e PYTHONPATH=/b:/opt/spark-ds41f/candidate/vllm -e TILELANG_CACHE_DIR=/c -e PAIRS_SETTINGS=/settings.json -e PAIRS_OUT=/out \
-        -e PAIRS_TIME="$([[ $mode == time ]] && echo 1 || echo 0)" "$image" -m pytest -q --maxfail=20 -p pairs -p no:cacheprovider "$@" 2>&1 | tee "$out/$mode.log" | tail -3;;
+        -e PAIRS_TIME="$([[ $mode == compare ]] && echo 0 || echo 1)" "$image" "${command[@]}" 2>&1 | tee "$out/$mode.log" | tail -3;;
 esac

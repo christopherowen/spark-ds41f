@@ -1,0 +1,6 @@
+{
+  "attention_front_kernel": ["restrict inputs"],
+  "norm_forward_and_per_token_cast_kernel_kernel": ["min 1"],
+  "indexer_score_kernel": ["min 1"],
+  "indexer_score_blockmax_kernel": ["min 1", "min 4"]
+}

@@ -17,6 +17,11 @@ A setting stays only if, for that kernel at the shapes we serve,
 At a shape we serve where a setting is slower with the whole spread below zero, it is dropped for that kernel, whatever it gains elsewhere.
 A winner is written into the kernel source, without a switch. At most ten kernels are timed in this stage.
 
+### Timing short kernels
+
+The first timing run was stopped after two test files and its numbers are not used (`runs/first`). It timed one launch after the 64 MiB write, and the timer reads such a launch in steps of 1 to 2 µs: 5.82, 7.87 or 9.95 µs and nothing between (`tools/timer_steps.py`). That turned a difference of a few nanoseconds into "35% faster".
+Since then a cold sample is up to 16 launches, each on its own cold copy of the arguments, and a block compares means without the lowest and the highest sample. Warm launches are queued behind the same write and one untimed launch, because an idle GPU runs short kernels at the host's launch rate, about 6 µs each. The rule is unchanged.
+
 ## Every pragma
 
 Sources: PTX ISA 9.5, sections 11.5 and 12; CUDA Programming Guide 13.5, sections 5.4 and 5.5; the nvcc 13.5 manual, section 4.2; TileLang's code generation at `640fdcae3cd9`.

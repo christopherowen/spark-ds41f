@@ -10,7 +10,7 @@ At a launch of a named kernel, the plain source and each setting are built. Then
 - with PAIRS_TIME=1 the plain build and each setting are timed in alternating pairs: 10 blocks of 8 pairs, cold L2 (64 MiB written first) and warm.
 
 Settings: `min N` and `bounds none` change the launch bounds; `plain N` writes `#pragma unroll N` before every loop without a pragma; `restrict` marks
-every pointer parameter; `nounroll` puts the module-wide pragma into the PTX. {"name": ..., "replace": [[old, new], ...]} edits the source by text.
+every pointer parameter, `restrict inputs` the const ones; `nounroll` puts the module-wide pragma into the PTX. {"name": ..., "replace": [[old, new], ...]} edits the source by text.
 PAIRS_OUT: directory for one JSON file a process. PAIRS_GATE: a file; nothing happens until it exists. PAIRS_SHAPES: timed cases a configuration (8).
 """
 import atexit, hashlib, importlib, importlib.abc, importlib.util, json, os, re, statistics, struct, sys, threading, time
@@ -21,7 +21,7 @@ BLOCKS, PAIRS, FLUSH = 10, 8, 64 << 20
 WANTED = json.load(open(os.environ["PAIRS_SETTINGS"])) if "PAIRS_SETTINGS" in os.environ else {}
 ENTRY = re.compile(r"__global__\s+void\s+(?:__launch_bounds__\([^)]*\)\s*)?(\w+)\s*\(")
 state, lock = threading.local(), threading.RLock()
-builds, configs, cases, calls, buffers = {}, {}, {}, {}, []
+builds, configs, cases, calls, makers, buffers = {}, {}, {}, {}, {}, []
 
 
 def parameters(source):
@@ -45,9 +45,11 @@ def edited(source, setting):
         return re.sub(r"__launch_bounds__\((\d+), \d+\)", r"__launch_bounds__(\1)", source)
     if kind == "min":
         return re.sub(r"__launch_bounds__\((\d+), \d+\)", rf"__launch_bounds__(\1, {value})", source)
-    if kind == "restrict":
+    if kind == "restrict":  # `restrict`: every pointer; `restrict inputs`: only what the kernel does not write
         for start, end in reversed(list(parameters(source))):
-            source = source[:start] + re.sub(r"\*(?!\s*__restrict__)", "* __restrict__", source[start:end]) + source[end:]
+            params = [p if value == "inputs" and "const" not in p.split("*")[0] else re.sub(r"\*(?!\s*__restrict__)", "* __restrict__", p)
+                      for p in source[start:end].split(",")]
+            source = source[:start] + ",".join(params) + source[end:]
         return source
     if kind == "plain":
         lines, before = [], ""
@@ -88,11 +90,19 @@ def machine_code(cubin):
     return b"".join(cubin[r[4]: r[4] + r[5]] for r in table if name(r).startswith(b".text"))
 
 
+def function_of(kernel):
+    """The kernel's IR. The engine loads kernels with an empty stub and drops the IR later: made again from the recorded call."""
+    if not getattr(kernel._pairs_func, "params", None):
+        implementation, args, kwargs = makers[id(kernel)]
+        kernel._pairs_func = implementation.get_tir(*args, **kwargs)
+    return kernel._pairs_func
+
+
 def build(kernel, setting):
     from tilelang.jit.kernel import JITKernel
     state.setting, state.binary = setting, None
     try:
-        made = JITKernel(func=kernel.prim_func, out_idx=getattr(kernel, "_pairs_out_idx", None), execution_backend=kernel.execution_backend,
+        made = JITKernel(func=function_of(kernel), out_idx=kernel._pairs_out_idx, execution_backend=kernel.execution_backend,
                          target=kernel.target, target_host=kernel.target_host, pass_configs=kernel.pass_configs, compile_flags=kernel.compile_flags)
         return made, machine_code(state.binary)
     finally:
@@ -108,10 +118,13 @@ def arms(kernel):
     settings = next((WANTED[n] for n in names if n in WANTED), None)
     if settings:
         written = {re.findall(r"\w+", p)[-1] for a, b in parameters(source) for p in source[a:b].split(",") if "*" in p and "const" not in p.split("*")[0]}
-        params = [str(p.name) for p in kernel.prim_func.params]
+        params = [str(p.name).removesuffix("_handle") for p in function_of(kernel).params]
+        returned = kernel._pairs_out_idx
+        returned = [i % len(params) for i in (returned if isinstance(returned, (list, tuple)) else [] if returned is None else [returned])]
+        passed = [n for i, n in enumerate(params) if i not in returned]  # what the caller hands over; the rest comes back as the result
         plain, code = build(kernel, "")
         entry = {"config": hashlib.sha256(source.encode()).hexdigest()[:12], "name": names[0], "plain": plain, "arms": {},
-                 "writes": [i for i, n in enumerate(params) if n in written]}
+                 "writes": [i for i, n in enumerate(passed) if n in written]}
         note = {"name": names[0], "call": calls.get(id(kernel)), "writes": sorted(written), "missing": sorted(written - set(params)), "settings": {}, "timed": 0}
         for setting in settings:
             try:
@@ -128,16 +141,38 @@ def arms(kernel):
     return entry
 
 
-def timed(torch, kernel, args, cold, repeats):
-    if cold:
-        buffers[0].zero_()
+def timed(torch, kernel, launches, cold):
+    """Microseconds a launch, over one launch for each argument list in `launches`.
+
+    The 64 MiB write empties the L2 cache and keeps the GPU busy while the host queues the launches: otherwise a short kernel is timed at the
+    host's launch rate. A warm sample brings its data back with one launch before the clock starts."""
+    buffers[0].zero_()
+    if not cold:
+        kernel.torch_function(*launches[0])
     begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
     begin.record()
-    for _ in range(repeats):
+    for args in launches:
         kernel.torch_function(*args)
     end.record()
     end.synchronize()
-    return begin.elapsed_time(end) * 1e3 / repeats
+    return begin.elapsed_time(end) * 1e3 / len(launches)
+
+
+def cold_copies(torch, kernel, args):
+    """Argument lists to launch one after another on a cold cache. A single short launch reads in steps of 1 to 2 us, so it gets up to 16 copies."""
+    size = sum(a.numel() * a.element_size() for a in args if isinstance(a, torch.Tensor))
+    count = min(16, int(150 / max(timed(torch, kernel, [args], True), 1)) + 1, max(1, (2 << 30) // max(size, 1)))
+    try:
+        copies = [[a.clone() if isinstance(a, torch.Tensor) else a for a in args] for _ in range(count)] if count > 1 else [args]
+        timed(torch, kernel, copies, True)
+        return copies
+    except Exception:  # a layout that a copy does not keep
+        return [args]
+
+
+def middle(values):
+    """Mean without the lowest and the highest value."""
+    return statistics.mean(sorted(values)[1:-1])
 
 
 def measure(torch, plain, other, args, restore):
@@ -145,19 +180,19 @@ def measure(torch, plain, other, args, restore):
         buffers.append(torch.empty(FLUSH, dtype=torch.uint8, device="cuda"))
     until, out = time.time() + 0.05, {}
     while time.time() < until:  # clocks up, both builds loaded
-        timed(torch, plain, args, False, 1), timed(torch, other, args, False, 1)
+        timed(torch, plain, [args], False), timed(torch, other, [args], False)
     for cold in (True, False):
-        repeats = 1 if cold else max(1, min(8, int(60 / max(timed(torch, plain, args, False, 1), 1))))
+        launches = cold_copies(torch, plain, args) if cold else [args] * max(1, min(8, int(60 / max(timed(torch, plain, [args], False), 1))))
         blocks, samples = [], ([], [])
         for _ in range(BLOCKS):
             restore()
             block = ([], [])
             for p in range(PAIRS):
                 for arm in ((0, 1) if p % 2 else (1, 0)):
-                    block[arm].append(timed(torch, (plain, other)[arm], args, cold, repeats))
-            blocks.append(100 * (statistics.median(block[0]) / statistics.median(block[1]) - 1))
+                    block[arm].append(timed(torch, (plain, other)[arm], launches, cold))
+            blocks.append(100 * (middle(block[0]) / middle(block[1]) - 1))
             samples[0].extend(block[0]), samples[1].extend(block[1])
-        out["cold" if cold else "warm"] = {"plain_us": round(statistics.median(samples[0]), 3), "with_us": round(statistics.median(samples[1]), 3),
+        out["cold" if cold else "warm"] = {"plain_us": round(middle(samples[0]), 3), "with_us": round(middle(samples[1]), 3), "launches": len(launches),
                                            "faster_pct": round(statistics.median(blocks), 2), "spread_pct": [round(min(blocks), 2), round(max(blocks), 2)]}
     return out
 
@@ -234,13 +269,14 @@ def install():
     init, launch, make, last = kernels.JITKernel.__init__, kernels.JITKernel.__call__, jit.JITImpl.__call__, [time.time()]
 
     def remember(self, func=None, out_idx=None, *args, **kwargs):
-        self._pairs_out_idx = out_idx
+        self._pairs_out_idx, self._pairs_func = out_idx, func
         return init(self, func, out_idx, *args, **kwargs)
 
     def made(self, *args, **kwargs):
         kernel = make(self, *args, **kwargs)
         if isinstance(kernel, kernels.JITKernel) and id(kernel) not in calls:
             name = getattr(getattr(self.func, "orig_func", self.func), "__name__", "?")
+            makers[id(kernel)] = self, args, dict(kwargs)
             calls[id(kernel)] = f"{name}({', '.join([*map(repr, args), *(f'{k}={v!r}' for k, v in kwargs.items())])})"[:1500]
         return kernel
 

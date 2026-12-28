@@ -1,0 +1,4363 @@
+{
+ "configs": {
+  "1b4da8417872": {
+   "name": "attention_front_kernel",
+   "call": "attention_front_kernel(1e-06, 128, 'int64')",
+   "writes": [
+    "cache",
+    "kv",
+    "q_scales",
+    "q_values",
+    "qn",
+    "words"
+   ],
+   "missing": [],
+   "settings": {
+    "restrict": "1240 to 1248 instructions"
+   },
+   "timed": 8
+  },
+  "1d70fb74f1a7": {
+   "name": "attention_front_kernel",
+   "call": "attention_front_kernel(1e-06, 128, 'int32')",
+   "writes": [
+    "cache",
+    "kv",
+    "q_scales",
+    "q_values",
+    "qn",
+    "words"
+   ],
+   "missing": [],
+   "settings": {
+    "restrict": "1248 to 1248 instructions"
+   },
+   "timed": 8
+  },
+  "2fbee7ebb4a9": {
+   "name": "attention_front_kernel",
+   "call": "context_kv_front_kernel(1e-06, 128, 'int64')",
+   "writes": [
+    "cache",
+    "words"
+   ],
+   "missing": [],
+   "settings": {
+    "restrict": "832 to 728 instructions"
+   },
+   "timed": 8
+  },
+  "33293036aaa9": {
+   "name": "attention_front_kernel",
+   "call": "context_kv_front_kernel(1e-06, 128, 'int32')",
+   "writes": [
+    "cache",
+    "words"
+   ],
+   "missing": [],
+   "settings": {
+    "restrict": "800 to 736 instructions"
+   },
+   "timed": 8
+  },
+  "9dc33ee472f3": {
+   "name": "attention_front_kernel",
+   "call": "sp_attention_front_kernel(1e-06)",
+   "writes": [
+    "q_scales",
+    "q_values",
+    "records",
+    "words"
+   ],
+   "missing": [],
+   "settings": {
+    "restrict": "1144 to 1144 instructions"
+   },
+   "timed": 8
+  },
+  "ac33833bcb7e": {
+   "name": "attention_front_kernel",
+   "call": "context_kv_front_3layer_kernel(1e-06, 128, 'int64')",
+   "writes": [
+    "c0",
+    "c1",
+    "c2",
+    "u0",
+    "u1",
+    "u2"
+   ],
+   "missing": [],
+   "settings": {
+    "restrict": "2464 to 2152 instructions"
+   },
+   "timed": 4
+  },
+  "407efe41ac0d": {
+   "name": "attention_front_kernel",
+   "call": "context_kv_front_3layer_kernel(1e-06, 128, 'int32')",
+   "writes": [
+    "c0",
+    "c1",
+    "c2",
+    "u0",
+    "u1",
+    "u2"
+   ],
+   "missing": [],
+   "settings": {
+    "restrict": "2376 to 2176 instructions"
+   },
+   "timed": 4
+  }
+ },
+ "cases": [
+  {
+   "case": [
+    "attention_front_kernel",
+    "1b4da8417872",
+    [
+     [
+      1,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      1
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      1280
+     ],
+     [
+      1,
+      1280
+     ],
+     [
+      1,
+      40
+     ],
+     [
+      1,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.84,
+      "with_us": 5.856,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -1.09,
+       2.75
+      ]
+     },
+     "warm": {
+      "plain_us": 6.861,
+      "with_us": 6.87,
+      "faster_pct": -0.23,
+      "spread_pct": [
+       -1.11,
+       0.0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1d70fb74f1a7",
+    [
+     [
+      1,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      1
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      1280
+     ],
+     [
+      1,
+      1280
+     ],
+     [
+      1,
+      40
+     ],
+     [
+      1,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.824,
+      "with_us": 5.824,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -0.55,
+       0.27
+      ]
+     },
+     "warm": {
+      "plain_us": 6.848,
+      "with_us": 6.838,
+      "faster_pct": 0.62,
+      "spread_pct": [
+       0.05,
+       1.36
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1b4da8417872",
+    [
+     [
+      2,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      2
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      2
+     ],
+     [
+      2,
+      1280
+     ],
+     [
+      2,
+      1280
+     ],
+     [
+      2,
+      40
+     ],
+     [
+      2,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.824,
+      "with_us": 5.824,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -0.55,
+       0.55
+      ]
+     },
+     "warm": {
+      "plain_us": 6.931,
+      "with_us": 6.941,
+      "faster_pct": -0.18,
+      "spread_pct": [
+       -1.41,
+       0.64
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1d70fb74f1a7",
+    [
+     [
+      2,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      2
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      2
+     ],
+     [
+      2,
+      1280
+     ],
+     [
+      2,
+      1280
+     ],
+     [
+      2,
+      40
+     ],
+     [
+      2,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.824,
+      "with_us": 5.824,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       0.0,
+       0.55
+      ]
+     },
+     "warm": {
+      "plain_us": 6.925,
+      "with_us": 6.928,
+      "faster_pct": 0.07,
+      "spread_pct": [
+       -0.46,
+       0.47
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1b4da8417872",
+    [
+     [
+      3,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      3
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      3
+     ],
+     [
+      3,
+      1280
+     ],
+     [
+      3,
+      1280
+     ],
+     [
+      3,
+      40
+     ],
+     [
+      3,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.824,
+      "with_us": 5.824,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -0.55,
+       0.55
+      ]
+     },
+     "warm": {
+      "plain_us": 6.931,
+      "with_us": 6.982,
+      "faster_pct": -0.8,
+      "spread_pct": [
+       -1.37,
+       0.51
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1d70fb74f1a7",
+    [
+     [
+      3,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      3
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      3
+     ],
+     [
+      3,
+      1280
+     ],
+     [
+      3,
+      1280
+     ],
+     [
+      3,
+      40
+     ],
+     [
+      3,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.824,
+      "with_us": 5.824,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -0.55,
+       0.55
+      ]
+     },
+     "warm": {
+      "plain_us": 6.842,
+      "with_us": 6.826,
+      "faster_pct": 0.33,
+      "spread_pct": [
+       -0.28,
+       0.84
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1b4da8417872",
+    [
+     [
+      6,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      6
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      6
+     ],
+     [
+      6,
+      1280
+     ],
+     [
+      6,
+      1280
+     ],
+     [
+      6,
+      40
+     ],
+     [
+      6,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.824,
+      "with_us": 5.824,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -0.55,
+       0.55
+      ]
+     },
+     "warm": {
+      "plain_us": 6.867,
+      "with_us": 6.874,
+      "faster_pct": -0.14,
+      "spread_pct": [
+       -0.93,
+       0.28
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1d70fb74f1a7",
+    [
+     [
+      6,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      6
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      6
+     ],
+     [
+      6,
+      1280
+     ],
+     [
+      6,
+      1280
+     ],
+     [
+      6,
+      40
+     ],
+     [
+      6,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 6.016,
+      "with_us": 6.0,
+      "faster_pct": 1.23,
+      "spread_pct": [
+       -14.42,
+       75.0
+      ]
+     },
+     "warm": {
+      "plain_us": 6.886,
+      "with_us": 6.861,
+      "faster_pct": 0.21,
+      "spread_pct": [
+       -4.13,
+       4.42
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1b4da8417872",
+    [
+     [
+      8,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      8
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      8
+     ],
+     [
+      8,
+      1280
+     ],
+     [
+      8,
+      1280
+     ],
+     [
+      8,
+      40
+     ],
+     [
+      8,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.824,
+      "with_us": 5.824,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -0.55,
+       0.55
+      ]
+     },
+     "warm": {
+      "plain_us": 6.816,
+      "with_us": 6.835,
+      "faster_pct": -0.21,
+      "spread_pct": [
+       -0.89,
+       0.19
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1d70fb74f1a7",
+    [
+     [
+      8,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      8
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      8
+     ],
+     [
+      8,
+      1280
+     ],
+     [
+      8,
+      1280
+     ],
+     [
+      8,
+      40
+     ],
+     [
+      8,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.824,
+      "with_us": 5.824,
+      "faster_pct": 0.14,
+      "spread_pct": [
+       -0.55,
+       3.02
+      ]
+     },
+     "warm": {
+      "plain_us": 6.854,
+      "with_us": 6.832,
+      "faster_pct": 0.05,
+      "spread_pct": [
+       -0.28,
+       0.61
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1b4da8417872",
+    [
+     [
+      9,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      9
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      9
+     ],
+     [
+      9,
+      1280
+     ],
+     [
+      9,
+      1280
+     ],
+     [
+      9,
+      40
+     ],
+     [
+      9,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.824,
+      "with_us": 5.824,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -0.55,
+       2.19
+      ]
+     },
+     "warm": {
+      "plain_us": 6.822,
+      "with_us": 6.842,
+      "faster_pct": -0.16,
+      "spread_pct": [
+       -0.89,
+       0.56
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1d70fb74f1a7",
+    [
+     [
+      9,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      9
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      9
+     ],
+     [
+      9,
+      1280
+     ],
+     [
+      9,
+      1280
+     ],
+     [
+      9,
+      40
+     ],
+     [
+      9,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.824,
+      "with_us": 5.824,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -0.55,
+       3.03
+      ]
+     },
+     "warm": {
+      "plain_us": 6.851,
+      "with_us": 6.826,
+      "faster_pct": 0.28,
+      "spread_pct": [
+       -0.56,
+       0.7
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1b4da8417872",
+    [
+     [
+      16,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      16
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      16
+     ],
+     [
+      16,
+      1280
+     ],
+     [
+      16,
+      1280
+     ],
+     [
+      16,
+      40
+     ],
+     [
+      16,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.824,
+      "with_us": 5.824,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -0.55,
+       0.83
+      ]
+     },
+     "warm": {
+      "plain_us": 6.829,
+      "with_us": 6.845,
+      "faster_pct": -0.23,
+      "spread_pct": [
+       -0.61,
+       0.42
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1d70fb74f1a7",
+    [
+     [
+      16,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      16
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      16
+     ],
+     [
+      16,
+      1280
+     ],
+     [
+      16,
+      1280
+     ],
+     [
+      16,
+      40
+     ],
+     [
+      16,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.824,
+      "with_us": 5.84,
+      "faster_pct": -0.27,
+      "spread_pct": [
+       -0.81,
+       0.55
+      ]
+     },
+     "warm": {
+      "plain_us": 6.922,
+      "with_us": 6.918,
+      "faster_pct": 0.21,
+      "spread_pct": [
+       -2.0,
+       0.56
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1b4da8417872",
+    [
+     [
+      24,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      24
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      24
+     ],
+     [
+      24,
+      1280
+     ],
+     [
+      24,
+      1280
+     ],
+     [
+      24,
+      40
+     ],
+     [
+      24,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.824,
+      "with_us": 5.84,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -0.55,
+       0.55
+      ]
+     },
+     "warm": {
+      "plain_us": 6.877,
+      "with_us": 6.874,
+      "faster_pct": -0.07,
+      "spread_pct": [
+       -0.78,
+       3.88
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1d70fb74f1a7",
+    [
+     [
+      24,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      24
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      24
+     ],
+     [
+      24,
+      1280
+     ],
+     [
+      24,
+      1280
+     ],
+     [
+      24,
+      40
+     ],
+     [
+      24,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.856,
+      "with_us": 5.968,
+      "faster_pct": -1.47,
+      "spread_pct": [
+       -24.74,
+       16.22
+      ]
+     },
+     "warm": {
+      "plain_us": 6.835,
+      "with_us": 6.832,
+      "faster_pct": 0.19,
+      "spread_pct": [
+       -0.33,
+       1.03
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1b4da8417872",
+    [
+     [
+      48,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      48
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      48
+     ],
+     [
+      48,
+      1280
+     ],
+     [
+      48,
+      1280
+     ],
+     [
+      48,
+      40
+     ],
+     [
+      48,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1d70fb74f1a7",
+    [
+     [
+      48,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      48
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      48
+     ],
+     [
+      48,
+      1280
+     ],
+     [
+      48,
+      1280
+     ],
+     [
+      48,
+      40
+     ],
+     [
+      48,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1b4da8417872",
+    [
+     [
+      64,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      64
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      64
+     ],
+     [
+      64,
+      1280
+     ],
+     [
+      64,
+      1280
+     ],
+     [
+      64,
+      40
+     ],
+     [
+      64,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1d70fb74f1a7",
+    [
+     [
+      64,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      64
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      64
+     ],
+     [
+      64,
+      1280
+     ],
+     [
+      64,
+      1280
+     ],
+     [
+      64,
+      40
+     ],
+     [
+      64,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1b4da8417872",
+    [
+     [
+      65,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      65
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      65
+     ],
+     [
+      65,
+      1280
+     ],
+     [
+      65,
+      1280
+     ],
+     [
+      65,
+      40
+     ],
+     [
+      65,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1d70fb74f1a7",
+    [
+     [
+      65,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      65
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      65
+     ],
+     [
+      65,
+      1280
+     ],
+     [
+      65,
+      1280
+     ],
+     [
+      65,
+      40
+     ],
+     [
+      65,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1b4da8417872",
+    [
+     [
+      512,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      512
+     ],
+     [
+      512,
+      1280
+     ],
+     [
+      512,
+      1280
+     ],
+     [
+      512,
+      40
+     ],
+     [
+      512,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "1d70fb74f1a7",
+    [
+     [
+      512,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      512
+     ],
+     [
+      512,
+      1280
+     ],
+     [
+      512,
+      1280
+     ],
+     [
+      512,
+      40
+     ],
+     [
+      512,
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "2fbee7ebb4a9",
+    [
+     [
+      1,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      1
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      1
+     ]
+    ]
+   ],
+   "launches": 10,
+   "compared": 6,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.856,
+      "with_us": 5.856,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -2.67,
+       5.21
+      ]
+     },
+     "warm": {
+      "plain_us": 5.824,
+      "with_us": 5.827,
+      "faster_pct": -0.38,
+      "spread_pct": [
+       -1.03,
+       -0.06
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "33293036aaa9",
+    [
+     [
+      1,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      1
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      1
+     ]
+    ]
+   ],
+   "launches": 10,
+   "compared": 6,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.824,
+      "with_us": 5.824,
+      "faster_pct": -0.14,
+      "spread_pct": [
+       -3.68,
+       3.01
+      ]
+     },
+     "warm": {
+      "plain_us": 5.856,
+      "with_us": 5.837,
+      "faster_pct": 0.16,
+      "spread_pct": [
+       -0.27,
+       0.88
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "2fbee7ebb4a9",
+    [
+     [
+      6,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      6
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      6
+     ]
+    ]
+   ],
+   "launches": 10,
+   "compared": 6,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.888,
+      "with_us": 5.856,
+      "faster_pct": 34.88,
+      "spread_pct": [
+       33.61,
+       35.89
+      ]
+     },
+     "warm": {
+      "plain_us": 5.579,
+      "with_us": 5.611,
+      "faster_pct": -0.48,
+      "spread_pct": [
+       -1.22,
+       0.0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "33293036aaa9",
+    [
+     [
+      6,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      6
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      6
+     ]
+    ]
+   ],
+   "launches": 10,
+   "compared": 6,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.872,
+      "with_us": 5.856,
+      "faster_pct": 33.11,
+      "spread_pct": [
+       4.88,
+       35.16
+      ]
+     },
+     "warm": {
+      "plain_us": 5.573,
+      "with_us": 5.563,
+      "faster_pct": 0.26,
+      "spread_pct": [
+       -0.91,
+       0.82
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "2fbee7ebb4a9",
+    [
+     [
+      16,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      16
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      16
+     ]
+    ]
+   ],
+   "launches": 10,
+   "compared": 6,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.904,
+      "with_us": 5.856,
+      "faster_pct": 34.75,
+      "spread_pct": [
+       31.38,
+       35.71
+      ]
+     },
+     "warm": {
+      "plain_us": 5.75,
+      "with_us": 5.766,
+      "faster_pct": -0.28,
+      "spread_pct": [
+       -1.31,
+       -0.06
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "33293036aaa9",
+    [
+     [
+      16,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      16
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      16
+     ]
+    ]
+   ],
+   "launches": 10,
+   "compared": 6,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.872,
+      "with_us": 5.952,
+      "faster_pct": 33.47,
+      "spread_pct": [
+       28.13,
+       34.79
+      ]
+     },
+     "warm": {
+      "plain_us": 5.597,
+      "with_us": 5.584,
+      "faster_pct": -0.29,
+      "spread_pct": [
+       -1.04,
+       16.11
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "2fbee7ebb4a9",
+    [
+     [
+      24,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      24
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      24
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.872,
+      "with_us": 5.856,
+      "faster_pct": 33.88,
+      "spread_pct": [
+       31.2,
+       34.97
+      ]
+     },
+     "warm": {
+      "plain_us": 5.584,
+      "with_us": 5.608,
+      "faster_pct": -0.38,
+      "spread_pct": [
+       -0.86,
+       0.48
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "33293036aaa9",
+    [
+     [
+      24,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      24
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      24
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.872,
+      "with_us": 5.856,
+      "faster_pct": 33.38,
+      "spread_pct": [
+       6.83,
+       34.79
+      ]
+     },
+     "warm": {
+      "plain_us": 5.688,
+      "with_us": 5.701,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -1.24,
+       0.95
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "2fbee7ebb4a9",
+    [
+     [
+      64,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      64
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      64
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.904,
+      "with_us": 7.872,
+      "faster_pct": 1.02,
+      "spread_pct": [
+       -0.2,
+       31.62
+      ]
+     },
+     "warm": {
+      "plain_us": 5.568,
+      "with_us": 5.576,
+      "faster_pct": -0.0,
+      "spread_pct": [
+       -0.86,
+       0.38
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "33293036aaa9",
+    [
+     [
+      64,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      64
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      64
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.904,
+      "with_us": 7.872,
+      "faster_pct": 0.41,
+      "spread_pct": [
+       -0.2,
+       12.59
+      ]
+     },
+     "warm": {
+      "plain_us": 5.613,
+      "with_us": 5.603,
+      "faster_pct": 0.05,
+      "spread_pct": [
+       -0.52,
+       0.76
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "2fbee7ebb4a9",
+    [
+     [
+      96,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      96
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      96
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.904,
+      "with_us": 7.904,
+      "faster_pct": 0.2,
+      "spread_pct": [
+       -3.52,
+       2.44
+      ]
+     },
+     "warm": {
+      "plain_us": 5.589,
+      "with_us": 5.595,
+      "faster_pct": -0.1,
+      "spread_pct": [
+       -0.85,
+       0.53
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "33293036aaa9",
+    [
+     [
+      96,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      96
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      96
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.904,
+      "with_us": 7.904,
+      "faster_pct": 0.1,
+      "spread_pct": [
+       -1.79,
+       3.64
+      ]
+     },
+     "warm": {
+      "plain_us": 5.557,
+      "with_us": 5.557,
+      "faster_pct": 0.12,
+      "spread_pct": [
+       -0.53,
+       0.48
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "2fbee7ebb4a9",
+    [
+     [
+      256,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      256
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      256
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 9.952,
+      "with_us": 9.92,
+      "faster_pct": 0.16,
+      "spread_pct": [
+       -2.97,
+       2.57
+      ]
+     },
+     "warm": {
+      "plain_us": 5.563,
+      "with_us": 5.584,
+      "faster_pct": -0.48,
+      "spread_pct": [
+       -0.76,
+       -0.1
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "33293036aaa9",
+    [
+     [
+      256,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      256
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      256
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 9.952,
+      "with_us": 9.952,
+      "faster_pct": 0.16,
+      "spread_pct": [
+       -1.11,
+       2.73
+      ]
+     },
+     "warm": {
+      "plain_us": 5.589,
+      "with_us": 5.579,
+      "faster_pct": 0.12,
+      "spread_pct": [
+       -0.05,
+       0.67
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "9dc33ee472f3",
+    [
+     [
+      1,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      1
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      1,
+      1280
+     ],
+     [
+      1,
+      40
+     ],
+     [
+      1,
+      528
+     ],
+     [
+      1,
+      132
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.856,
+      "with_us": 5.856,
+      "faster_pct": -0.14,
+      "spread_pct": [
+       -2.67,
+       6.08
+      ]
+     },
+     "warm": {
+      "plain_us": 6.166,
+      "with_us": 6.157,
+      "faster_pct": 0.26,
+      "spread_pct": [
+       -11.93,
+       1.39
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "9dc33ee472f3",
+    [
+     [
+      2,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      2
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      2,
+      1280
+     ],
+     [
+      2,
+      40
+     ],
+     [
+      2,
+      528
+     ],
+     [
+      2,
+      132
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.856,
+      "with_us": 5.856,
+      "faster_pct": 0.14,
+      "spread_pct": [
+       -4.69,
+       2.75
+      ]
+     },
+     "warm": {
+      "plain_us": 6.198,
+      "with_us": 6.173,
+      "faster_pct": 0.08,
+      "spread_pct": [
+       -0.21,
+       0.78
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "9dc33ee472f3",
+    [
+     [
+      3,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      3
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      3,
+      1280
+     ],
+     [
+      3,
+      40
+     ],
+     [
+      3,
+      528
+     ],
+     [
+      3,
+      132
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.856,
+      "with_us": 5.84,
+      "faster_pct": 0.14,
+      "spread_pct": [
+       -0.55,
+       1.92
+      ]
+     },
+     "warm": {
+      "plain_us": 6.23,
+      "with_us": 6.211,
+      "faster_pct": 0.13,
+      "spread_pct": [
+       -0.47,
+       1.72
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "9dc33ee472f3",
+    [
+     [
+      6,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      6
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      1280
+     ],
+     [
+      6,
+      40
+     ],
+     [
+      6,
+      528
+     ],
+     [
+      6,
+      132
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.856,
+      "with_us": 5.856,
+      "faster_pct": 0.14,
+      "spread_pct": [
+       -0.55,
+       2.74
+      ]
+     },
+     "warm": {
+      "plain_us": 6.182,
+      "with_us": 6.17,
+      "faster_pct": 0.23,
+      "spread_pct": [
+       -0.41,
+       0.57
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "9dc33ee472f3",
+    [
+     [
+      8,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      8
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      8,
+      1280
+     ],
+     [
+      8,
+      40
+     ],
+     [
+      8,
+      528
+     ],
+     [
+      8,
+      132
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.856,
+      "with_us": 5.856,
+      "faster_pct": -0.68,
+      "spread_pct": [
+       -5.21,
+       0.55
+      ]
+     },
+     "warm": {
+      "plain_us": 6.147,
+      "with_us": 6.147,
+      "faster_pct": 0.23,
+      "spread_pct": [
+       -0.93,
+       0.47
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "9dc33ee472f3",
+    [
+     [
+      9,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      9
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      9,
+      1280
+     ],
+     [
+      9,
+      40
+     ],
+     [
+      9,
+      528
+     ],
+     [
+      9,
+      132
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.824,
+      "with_us": 5.84,
+      "faster_pct": -0.27,
+      "spread_pct": [
+       -3.68,
+       3.56
+      ]
+     },
+     "warm": {
+      "plain_us": 6.17,
+      "with_us": 6.157,
+      "faster_pct": 0.18,
+      "spread_pct": [
+       -0.1,
+       0.57
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "9dc33ee472f3",
+    [
+     [
+      16,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      16
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      16,
+      1280
+     ],
+     [
+      16,
+      40
+     ],
+     [
+      16,
+      528
+     ],
+     [
+      16,
+      132
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.824,
+      "with_us": 5.824,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -0.55,
+       0.27
+      ]
+     },
+     "warm": {
+      "plain_us": 5.784,
+      "with_us": 5.776,
+      "faster_pct": 0.19,
+      "spread_pct": [
+       -0.75,
+       2.67
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "9dc33ee472f3",
+    [
+     [
+      24,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      24
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      24,
+      1280
+     ],
+     [
+      24,
+      40
+     ],
+     [
+      24,
+      528
+     ],
+     [
+      24,
+      132
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 5.824,
+      "with_us": 5.856,
+      "faster_pct": -0.55,
+      "spread_pct": [
+       -3.96,
+       3.29
+      ]
+     },
+     "warm": {
+      "plain_us": 6.138,
+      "with_us": 6.138,
+      "faster_pct": -0.21,
+      "spread_pct": [
+       -0.52,
+       0.68
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "9dc33ee472f3",
+    [
+     [
+      48,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      48
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      48,
+      1280
+     ],
+     [
+      48,
+      40
+     ],
+     [
+      48,
+      528
+     ],
+     [
+      48,
+      132
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "9dc33ee472f3",
+    [
+     [
+      64,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      64
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      64,
+      1280
+     ],
+     [
+      64,
+      40
+     ],
+     [
+      64,
+      528
+     ],
+     [
+      64,
+      132
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "9dc33ee472f3",
+    [
+     [
+      65,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      65
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      65,
+      1280
+     ],
+     [
+      65,
+      40
+     ],
+     [
+      65,
+      528
+     ],
+     [
+      65,
+      132
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "9dc33ee472f3",
+    [
+     [
+      512,
+      1792
+     ],
+     [
+      1280
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      512,
+      1280
+     ],
+     [
+      512,
+      40
+     ],
+     [
+      512,
+      528
+     ],
+     [
+      512,
+      132
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "2fbee7ebb4a9",
+    [
+     [
+      48,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      48
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      48
+     ]
+    ]
+   ],
+   "launches": 9,
+   "compared": 6,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.904,
+      "with_us": 5.984,
+      "faster_pct": 31.78,
+      "spread_pct": [
+       29.17,
+       39.51
+      ]
+     },
+     "warm": {
+      "plain_us": 5.547,
+      "with_us": 5.557,
+      "faster_pct": -0.17,
+      "spread_pct": [
+       -0.62,
+       0.58
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "33293036aaa9",
+    [
+     [
+      48,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      48
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      48
+     ]
+    ]
+   ],
+   "launches": 9,
+   "compared": 6,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.904,
+      "with_us": 6.144,
+      "faster_pct": 28.81,
+      "spread_pct": [
+       1.22,
+       32.17
+      ]
+     },
+     "warm": {
+      "plain_us": 5.552,
+      "with_us": 5.557,
+      "faster_pct": -0.12,
+      "spread_pct": [
+       -0.53,
+       0.58
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "ac33833bcb7e",
+    [
+     [
+      1,
+      512
+     ],
+     [
+      1,
+      512
+     ],
+     [
+      1,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      1
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      1
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.872,
+      "with_us": 5.824,
+      "faster_pct": 35.08,
+      "spread_pct": [
+       32.61,
+       35.16
+      ]
+     },
+     "warm": {
+      "plain_us": 8.228,
+      "with_us": 8.084,
+      "faster_pct": 1.71,
+      "spread_pct": [
+       0.79,
+       2.08
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "407efe41ac0d",
+    [
+     [
+      1,
+      512
+     ],
+     [
+      1,
+      512
+     ],
+     [
+      1,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      1
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      1
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.872,
+      "with_us": 5.824,
+      "faster_pct": 35.16,
+      "spread_pct": [
+       34.79,
+       35.16
+      ]
+     },
+     "warm": {
+      "plain_us": 8.104,
+      "with_us": 8.052,
+      "faster_pct": 1.18,
+      "spread_pct": [
+       -1.83,
+       2.97
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "ac33833bcb7e",
+    [
+     [
+      6,
+      512
+     ],
+     [
+      6,
+      512
+     ],
+     [
+      6,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      6
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      6
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      6
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      6
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.872,
+      "with_us": 5.824,
+      "faster_pct": 35.16,
+      "spread_pct": [
+       34.43,
+       35.44
+      ]
+     },
+     "warm": {
+      "plain_us": 8.096,
+      "with_us": 7.98,
+      "faster_pct": 1.05,
+      "spread_pct": [
+       0.05,
+       2.57
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "407efe41ac0d",
+    [
+     [
+      6,
+      512
+     ],
+     [
+      6,
+      512
+     ],
+     [
+      6,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      6
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      6
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      6
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      6
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.872,
+      "with_us": 5.824,
+      "faster_pct": 35.16,
+      "spread_pct": [
+       32.97,
+       35.54
+      ]
+     },
+     "warm": {
+      "plain_us": 8.072,
+      "with_us": 7.92,
+      "faster_pct": 1.95,
+      "spread_pct": [
+       1.16,
+       2.39
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "ac33833bcb7e",
+    [
+     [
+      16,
+      512
+     ],
+     [
+      16,
+      512
+     ],
+     [
+      16,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      16
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      16
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      16
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      16
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.872,
+      "with_us": 5.824,
+      "faster_pct": 34.79,
+      "spread_pct": [
+       33.88,
+       35.16
+      ]
+     },
+     "warm": {
+      "plain_us": 7.808,
+      "with_us": 7.731,
+      "faster_pct": 1.05,
+      "spread_pct": [
+       0.21,
+       1.88
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "407efe41ac0d",
+    [
+     [
+      16,
+      512
+     ],
+     [
+      16,
+      512
+     ],
+     [
+      16,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      16
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      16
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      16
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      16
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.872,
+      "with_us": 5.888,
+      "faster_pct": 33.88,
+      "spread_pct": [
+       29.95,
+       34.7
+      ]
+     },
+     "warm": {
+      "plain_us": 7.834,
+      "with_us": 7.709,
+      "faster_pct": 1.68,
+      "spread_pct": [
+       -0.94,
+       2.5
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "ac33833bcb7e",
+    [
+     [
+      48,
+      512
+     ],
+     [
+      48,
+      512
+     ],
+     [
+      48,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      48
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      48
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      48
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      48
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.872,
+      "with_us": 7.872,
+      "faster_pct": 0.1,
+      "spread_pct": [
+       -0.2,
+       0.41
+      ]
+     },
+     "warm": {
+      "plain_us": 7.84,
+      "with_us": 7.757,
+      "faster_pct": 0.81,
+      "spread_pct": [
+       0.04,
+       2.3
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "407efe41ac0d",
+    [
+     [
+      48,
+      512
+     ],
+     [
+      48,
+      512
+     ],
+     [
+      48,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      48
+     ],
+     [
+      4096,
+      64
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      48
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      48
+     ],
+     [
+      6,
+      67584
+     ],
+     [
+      6,
+      16896
+     ],
+     [
+      48
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict": {
+     "cold": {
+      "plain_us": 7.872,
+      "with_us": 7.872,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       0.0,
+       0.41
+      ]
+     },
+     "warm": {
+      "plain_us": 8.112,
+      "with_us": 7.976,
+      "faster_pct": 1.83,
+      "spread_pct": [
+       -1.58,
+       29.3
+      ]
+     }
+    }
+   }
+  }
+ ]
+}
