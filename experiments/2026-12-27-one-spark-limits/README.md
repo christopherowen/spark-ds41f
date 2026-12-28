@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Lend idle conversation memory to the experts | 123 more experts: +1 to 2% with one stream, +1.5% (prose) and +4.4% (code) with four, on both boots | build it, after the prompt buffers, which are larger and simpler (`experiments/2026-12-28-prompt-buffers`) |
 | Copied text at most 30 drafts long | copying +4 to 5%, but four code requests after copying -7 to -11% | no: it fails its rule |
-| Read each expert once for two prompt chunks | a 60K chunk reads 17% less; long prompts 7 to 11% faster, answers 3 to 6% slower with one stream (446 fewer experts) | decide with the prompt buffers in place |
+| Read each expert once for two prompt chunks | a 60K chunk reads 17% less; prompts of 104K tokens and more 7 to 11% faster, those of 24K to 29K 5% slower, answers 4 to 6% slower with one stream (446 fewer experts) | decide with the prompt buffers in place |
 
 Each of these ideas for `tp1` needs either a setting or a good deal of new code. This experiment measures the most each could gain, before any of that code is written.
 
@@ -48,7 +48,7 @@ sp5, 2026-12-27 23:45 to 2026-12-28 03:08 UTC. Rates are tok/s after the first t
 
 | Boot | Why |
 |---|---|
-| `kv-to-slots-1` | profile mistake: it did not start |
+| `kv-to-slots-1` | the KV cache of 0.5 GiB cannot hold one request of the 196,608 tokens it still allowed; the context became 16,384 |
 | `kv-to-slots-2` | the 32K chunk did not fit the shortened context of 16,384; the arm then ran with chunks of 16,384 |
 | `chunk-64k-1` | the KV cache was 0.2 GiB too small for one chunk |
 | `chunk-64k-2`, `-3` | stopped by the memory guard: the chunk's own buffers were not counted |
