@@ -1,0 +1,164 @@
+
+== one stream
+answers that ended: 50 | end token was drafted: 47 | came out of a draft row: 47
+live rows from the end token on, last step: n 50, mean 2.18, median 2.00, max 7
+rows from the end token on, dead ones too:  n 50, mean 3.58, median 4.00, max 7
+steps with a drafted end token that was refused: 30 | live rows from it on: n 30, mean 0.37, median 0.00, max 2
+steps after the end: 50 | live rows: n 50, mean 2.24, median 2.00, max 6 | ms: n 50, mean 160.38, median 138.10, max 355.1 | MiB: n 50, mean 1567.60, median 1286.50, max 4148
+
+== several streams
+answers that ended: 9 | end token was drafted: 5 | came out of a draft row: 5
+live rows from the end token on, last step: n 9, mean 0.67, median 1.00, max 2
+rows from the end token on, dead ones too:  n 9, mean 0.67, median 1.00, max 2
+steps with a drafted end token that was refused: 0 | live rows from it on: none
+steps after the end: 9 | live rows: n 9, mean 1.00, median 1.00, max 1 | ms: n 9, mean 328.81, median 390.50, max 469.8 | MiB: n 9, mean 3708.00, median 4522.00, max 5464
+
+one-stream decode steps: 2752 ms: 67.7 + 25.2 per live row | MiB: 201.6 + 340.5 per live row
+final {"step": 172, "req": "b9d117b9", "streams": 1, "live": 4, "rows": 6, "ms": 390.3, "mib": 4567, "at": 2, "drafted": 5, "wasted_live": 2, "wasted_rows": 4, "end_conf": 0.907, "after": [0.488, 0.522, 0.354], "end_from": "draft", "got": 3}
+final {"step": 175, "req": "86b5658a", "streams": 1, "live": 6, "rows": 6, "ms": 298.9, "mib": 3422, "end_from": "last", "got": 6}
+final {"step": 181, "req": "bae045e7", "streams": 1, "live": 2, "rows": 6, "ms": 103.9, "mib": 588, "at": 1, "drafted": 5, "wasted_live": 1, "wasted_rows": 5, "end_conf": 1.0, "after": [0.248, 0.607, 0.079, 0.413], "end_from": "draft", "got": 2}
+final {"step": 189, "req": "a779ee58", "streams": 1, "live": 5, "rows": 6, "ms": 309.7, "mib": 3514, "at": 3, "drafted": 5, "wasted_live": 2, "wasted_rows": 3, "end_conf": 0.991, "after": [0.271, 0.232], "end_from": "draft", "got": 4}
+final {"step": 199, "req": "b782baff", "streams": 1, "live": 5, "rows": 6, "ms": 226.2, "mib": 2375, "at": 4, "drafted": 5, "wasted_live": 1, "wasted_rows": 2, "end_conf": 0.63, "after": [0.217], "end_from": "draft", "got": 5}
+final {"step": 205, "req": "85bedbed", "streams": 1, "live": 4, "rows": 6, "ms": 257.3, "mib": 2916, "at": 1, "drafted": 5, "wasted_live": 3, "wasted_rows": 5, "end_conf": 1.0, "after": [0.729, 0.174, 0.23, 0.113], "end_from": "draft", "got": 2}
+final {"step": 212, "req": "b98ba415", "streams": 1, "live": 4, "rows": 6, "ms": 260.0, "mib": 2931, "at": 1, "drafted": 5, "wasted_live": 3, "wasted_rows": 5, "end_conf": 0.994, "after": [0.508, 0.176, 0.255, 0.116], "end_from": "draft", "got": 2}
+final {"step": 216, "req": "86e2f2c0", "streams": 1, "live": 6, "rows": 6, "ms": 263.8, "mib": 2962, "at": 4, "drafted": 5, "wasted_live": 2, "wasted_rows": 2, "end_conf": 1.0, "after": [0.874], "end_from": "draft", "got": 5}
+final {"step": 219, "req": "a3ca3b09", "streams": 1, "live": 6, "rows": 6, "ms": 307.0, "mib": 3546, "at": 2, "drafted": 5, "wasted_live": 4, "wasted_rows": 4, "end_conf": 1.0, "after": [0.667, 0.252, 0.329], "end_from": "draft", "got": 3}
+final {"step": 222, "req": "96a04ef6", "streams": 1, "live": 6, "rows": 6, "ms": 229.8, "mib": 2496, "at": 3, "drafted": 5, "wasted_live": 3, "wasted_rows": 3, "end_conf": 0.987, "after": [0.694, 0.932], "end_from": "draft", "got": 4}
+final {"step": 237, "req": "8cbd4f2c", "streams": 1, "live": 4, "rows": 6, "ms": 153.8, "mib": 1361, "at": 3, "drafted": 5, "wasted_live": 1, "wasted_rows": 3, "end_conf": 0.995, "after": [0.617, 0.761], "end_from": "draft", "got": 4}
+final {"step": 240, "req": "a4d95c55", "streams": 1, "live": 3, "rows": 6, "ms": 177.2, "mib": 1828, "at": 1, "drafted": 5, "wasted_live": 2, "wasted_rows": 5, "end_conf": 1.0, "after": [0.795, 0.148, 0.638, 0.886], "end_from": "draft", "got": 2}
+final {"step": 252, "req": "aece654c", "streams": 1, "live": 5, "rows": 6, "ms": 227.8, "mib": 2440, "at": 4, "drafted": 5, "wasted_live": 1, "wasted_rows": 2, "end_conf": 0.996, "after": [0.135], "end_from": "draft", "got": 5}
+final {"step": 270, "req": "91496cad", "streams": 1, "live": 6, "rows": 6, "ms": 218.2, "mib": 2263, "at": 5, "drafted": 5, "wasted_live": 1, "wasted_rows": 1, "end_conf": 0.999, "after": [], "end_from": "draft", "got": 6}
+final {"step": 350, "req": "8240e85a", "streams": 1, "live": 2, "rows": 6, "ms": 131.3, "mib": 1065, "at": 1, "drafted": 5, "wasted_live": 1, "wasted_rows": 5, "end_conf": 0.909, "after": [0.145, 0.228, 0.168, 0.031], "end_from": "draft", "got": 2}
+final {"step": 384, "req": "bca2e77b", "streams": 1, "live": 4, "rows": 6, "ms": 215.9, "mib": 2312, "at": 3, "drafted": 5, "wasted_live": 1, "wasted_rows": 3, "end_conf": 0.985, "after": [0.103, 0.82], "end_from": "draft", "got": 4}
+final {"step": 412, "req": "a5d89601", "streams": 1, "live": 4, "rows": 6, "ms": 199.0, "mib": 2114, "at": 3, "drafted": 5, "wasted_live": 1, "wasted_rows": 3, "end_conf": 0.999, "after": [0.281, 0.928], "end_from": "draft", "got": 4}
+final {"step": 436, "req": "bab1e5a8", "streams": 1, "live": 4, "rows": 8, "ms": 222.6, "mib": 2325, "at": 2, "drafted": 7, "wasted_live": 2, "wasted_rows": 6, "end_conf": 1.0, "after": [0.584, 0.917, 0.114, 0.124, 0.724], "end_from": "draft", "got": 3}
+final {"step": 489, "req": "8f0766ff", "streams": 1, "live": 2, "rows": 6, "ms": 163.5, "mib": 1769, "at": 1, "drafted": 5, "wasted_live": 1, "wasted_rows": 5, "end_conf": 1.0, "after": [0.229, 0.919, 0.442, 0.801], "end_from": "draft", "got": 2}
+final {"step": 533, "req": "916964a0", "streams": 1, "live": 8, "rows": 8, "ms": 444.7, "mib": 5194, "at": 6, "drafted": 7, "wasted_live": 2, "wasted_rows": 2, "end_conf": 0.999, "after": [0.67], "end_from": "draft", "got": 7}
+final {"step": 578, "req": "a21474ee", "streams": 1, "live": 3, "rows": 6, "ms": 300.7, "mib": 3463, "at": 1, "drafted": 5, "wasted_live": 2, "wasted_rows": 5, "end_conf": 1.0, "after": [0.71, 0.125, 0.588, 0.066], "end_from": "draft", "got": 2}
+final {"step": 702, "req": "9c03da8f", "streams": 1, "live": 5, "rows": 6, "ms": 346.9, "mib": 4025, "at": 4, "drafted": 5, "wasted_live": 1, "wasted_rows": 2, "end_conf": 0.976, "after": [0.259], "end_from": "draft", "got": 5}
+final {"step": 1057, "req": "93a938ae", "streams": 1, "live": 2, "rows": 6, "ms": 268.4, "mib": 3090, "at": 1, "drafted": 5, "wasted_live": 1, "wasted_rows": 5, "end_conf": 1.0, "after": [0.169, 0.623, 0.188, 0.079], "end_from": "draft", "got": 2}
+final {"step": 1271, "req": "9cb54642", "streams": 1, "live": 3, "rows": 6, "ms": 143.7, "mib": 1264, "at": 2, "drafted": 5, "wasted_live": 1, "wasted_rows": 4, "end_conf": 0.99, "after": [0.09, 0.342, 0.413], "end_from": "draft", "got": 3}
+final {"step": 1609, "req": "ab3f942f", "streams": 1, "live": 3, "rows": 6, "ms": 268.7, "mib": 3104, "at": 2, "drafted": 5, "wasted_live": 1, "wasted_rows": 4, "end_conf": 0.685, "after": [0.254, 0.415, 0.731], "end_from": "draft", "got": 3}
+final {"step": 2155, "req": "a805c3ef", "streams": 1, "live": 4, "rows": 6, "ms": 480.9, "mib": 5624, "at": 2, "drafted": 5, "wasted_live": 2, "wasted_rows": 4, "end_conf": 0.987, "after": [0.753, 0.317, 0.23], "end_from": "draft", "got": 3}
+final {"step": 2170, "req": "83993698", "streams": 1, "live": 8, "rows": 8, "ms": 401.3, "mib": 4659, "at": 5, "drafted": 7, "wasted_live": 3, "wasted_rows": 3, "end_conf": 1.0, "after": [1.0, 0.969], "end_from": "draft", "got": 6}
+final {"step": 2182, "req": "a69addbb", "streams": 1, "live": 8, "rows": 8, "ms": 316.0, "mib": 3638, "at": 6, "drafted": 7, "wasted_live": 2, "wasted_rows": 2, "end_conf": 0.994, "after": [0.975], "end_from": "draft", "got": 7}
+final {"step": 2194, "req": "90e928d6", "streams": 1, "live": 8, "rows": 8, "ms": 341.7, "mib": 3899, "at": 1, "drafted": 7, "wasted_live": 7, "wasted_rows": 7, "end_conf": 1.0, "after": [1.0, 1.0, 0.999, 0.989, 1.0, 0.661], "end_from": "draft", "got": 2}
+final {"step": 2207, "req": "bab11626", "streams": 1, "live": 7, "rows": 8, "ms": 213.4, "mib": 2239, "at": 4, "drafted": 7, "wasted_live": 3, "wasted_rows": 4, "end_conf": 1.0, "after": [0.998, 1.0, 0.408], "end_from": "draft", "got": 5}
+final {"step": 2217, "req": "804d4ac9", "streams": 1, "live": 8, "rows": 8, "ms": 261.6, "mib": 2885, "at": 4, "drafted": 7, "wasted_live": 4, "wasted_rows": 4, "end_conf": 1.0, "after": [0.989, 1.0, 0.387], "end_from": "draft", "got": 5}
+final {"step": 2234, "req": "87eb65a0", "streams": 1, "live": 7, "rows": 8, "ms": 298.2, "mib": 3415, "at": 1, "drafted": 7, "wasted_live": 6, "wasted_rows": 7, "end_conf": 1.0, "after": [1.0, 0.999, 1.0, 0.973, 0.999, 0.422], "end_from": "draft", "got": 2}
+final {"step": 2252, "req": "9d3b882f", "streams": 1, "live": 6, "rows": 6, "ms": 211.4, "mib": 2245, "end_from": "last", "got": 6}
+final {"step": 2286, "req": "86622bc9", "streams": 1, "live": 4, "rows": 6, "ms": 195.2, "mib": 2202, "at": 3, "drafted": 5, "wasted_live": 1, "wasted_rows": 3, "end_conf": 0.974, "after": [0.441, 0.119], "end_from": "draft", "got": 4}
+final {"step": 2295, "req": "ac81136f", "streams": 1, "live": 5, "rows": 6, "ms": 192.9, "mib": 2006, "at": 1, "drafted": 5, "wasted_live": 4, "wasted_rows": 5, "end_conf": 0.996, "after": [0.788, 0.519, 0.844, 0.501], "end_from": "draft", "got": 2}
+final {"step": 2320, "req": "abf46e65", "streams": 1, "live": 4, "rows": 6, "ms": 209.4, "mib": 2329, "at": 3, "drafted": 5, "wasted_live": 1, "wasted_rows": 3, "end_conf": 0.937, "after": [0.389, 0.589], "end_from": "draft", "got": 4}
+final {"step": 2331, "req": "be721620", "streams": 1, "live": 6, "rows": 6, "ms": 365.7, "mib": 4226, "at": 2, "drafted": 5, "wasted_live": 4, "wasted_rows": 4, "end_conf": 0.948, "after": [0.284, 0.611, 0.873], "end_from": "draft", "got": 3}
+final {"step": 2392, "req": "bf96ba38", "streams": 1, "live": 5, "rows": 6, "ms": 435.8, "mib": 5099, "at": 3, "drafted": 5, "wasted_live": 2, "wasted_rows": 3, "end_conf": 0.974, "after": [0.667, 0.745], "end_from": "draft", "got": 4}
+final {"step": 2462, "req": "981c019c", "streams": 1, "live": 4, "rows": 6, "ms": 290.5, "mib": 3332, "at": 2, "drafted": 5, "wasted_live": 2, "wasted_rows": 4, "end_conf": 0.973, "after": [0.89, 0.653, 0.782], "end_from": "draft", "got": 3}
+final {"step": 2467, "req": "a733f8eb", "streams": 1, "live": 6, "rows": 6, "ms": 234.1, "mib": 2606, "end_from": "last", "got": 6}
+final {"step": 2479, "req": "af1186de", "streams": 1, "live": 5, "rows": 6, "ms": 201.8, "mib": 2040, "at": 3, "drafted": 5, "wasted_live": 2, "wasted_rows": 3, "end_conf": 0.998, "after": [0.408, 0.331], "end_from": "draft", "got": 4}
+final {"step": 2485, "req": "873c83f6", "streams": 1, "live": 6, "rows": 6, "ms": 257.3, "mib": 2912, "at": 3, "drafted": 5, "wasted_live": 3, "wasted_rows": 3, "end_conf": 0.998, "after": [0.837, 0.439], "end_from": "draft", "got": 4}
+final {"step": 2492, "req": "9cc86552", "streams": 1, "live": 8, "rows": 8, "ms": 262.9, "mib": 2899, "at": 4, "drafted": 7, "wasted_live": 4, "wasted_rows": 4, "end_conf": 1.0, "after": [0.869, 0.425, 0.396], "end_from": "draft", "got": 5}
+final {"step": 2496, "req": "99e5de35", "streams": 1, "live": 6, "rows": 6, "ms": 225.1, "mib": 2422, "at": 4, "drafted": 5, "wasted_live": 2, "wasted_rows": 2, "end_conf": 0.984, "after": [0.98], "end_from": "draft", "got": 5}
+final {"step": 2501, "req": "b57e513b", "streams": 1, "live": 5, "rows": 6, "ms": 164.9, "mib": 1498, "at": 1, "drafted": 5, "wasted_live": 4, "wasted_rows": 5, "end_conf": 1.0, "after": [0.501, 0.288, 0.694, 0.648], "end_from": "draft", "got": 2}
+final {"step": 2507, "req": "ac4ab5a9", "streams": 1, "live": 6, "rows": 6, "ms": 329.3, "mib": 3816, "at": 2, "drafted": 5, "wasted_live": 4, "wasted_rows": 4, "end_conf": 1.0, "after": [0.846, 0.445, 0.4], "end_from": "draft", "got": 3}
+final {"step": 2513, "req": "8cd25885", "streams": 1, "live": 6, "rows": 6, "ms": 244.9, "mib": 2737, "at": 2, "drafted": 5, "wasted_live": 4, "wasted_rows": 4, "end_conf": 0.998, "after": [0.907, 0.341, 0.261], "end_from": "draft", "got": 3}
+final {"step": 2517, "req": "bf96f6fb", "streams": 4, "live": 5, "rows": 5, "ms": 530.4, "mib": 6225, "at": 4, "drafted": 4, "wasted_live": 1, "wasted_rows": 1, "end_conf": 0.903, "after": [], "end_from": "draft", "got": 5}
+final {"step": 2517, "req": "a103fef0", "streams": 4, "live": 4, "rows": 4, "ms": 530.4, "mib": 6225, "at": 3, "drafted": 3, "wasted_live": 1, "wasted_rows": 1, "end_conf": 0.965, "after": [], "end_from": "draft", "got": 4}
+final {"step": 2519, "req": "8bf00551", "streams": 2, "live": 5, "rows": 5, "ms": 378.4, "mib": 4360, "end_from": "last", "got": 5}
+final {"step": 2522, "req": "b0230066", "streams": 1, "live": 6, "rows": 6, "ms": 281.5, "mib": 3151, "at": 3, "drafted": 5, "wasted_live": 3, "wasted_rows": 3, "end_conf": 0.993, "after": [0.44, 0.287], "end_from": "draft", "got": 4}
+final {"step": 2540, "req": "945792f0", "streams": 4, "live": 4, "rows": 4, "ms": 598.0, "mib": 6989, "end_from": "last", "got": 4}
+final {"step": 2544, "req": "97a1c9f5", "streams": 3, "live": 6, "rows": 6, "ms": 529.1, "mib": 6185, "at": 4, "drafted": 5, "wasted_live": 2, "wasted_rows": 2, "end_conf": 0.999, "after": [0.855], "end_from": "draft", "got": 5}
+final {"step": 2564, "req": "98215066", "streams": 2, "live": 3, "rows": 3, "ms": 210.9, "mib": 2244, "end_from": "last", "got": 3}
+final {"step": 2601, "req": "9aab95c0", "streams": 1, "live": 2, "rows": 6, "ms": 127.9, "mib": 1065, "at": 1, "drafted": 5, "wasted_live": 1, "wasted_rows": 5, "end_conf": 0.905, "after": [0.181, 0.371, 0.344, 0.059], "end_from": "draft", "got": 2}
+final {"step": 2604, "req": "9df768c2", "streams": 4, "live": 3, "rows": 3, "ms": 513.0, "mib": 5985, "at": 2, "drafted": 2, "wasted_live": 1, "wasted_rows": 1, "end_conf": 1.0, "after": [], "end_from": "draft", "got": 3}
+final {"step": 2605, "req": "b31378ac", "streams": 4, "live": 2, "rows": 2, "ms": 415.9, "mib": 4753, "at": 1, "drafted": 1, "wasted_live": 1, "wasted_rows": 1, "end_conf": 1.0, "after": [], "end_from": "draft", "got": 2}
+final {"step": 2656, "req": "b390a618", "streams": 2, "live": 8, "rows": 8, "ms": 407.0, "mib": 4710, "end_from": "last", "got": 8}
+final {"step": 2955, "req": "80c8aafe", "streams": 1, "live": 2, "rows": 6, "ms": 258.8, "mib": 2954, "at": 1, "drafted": 5, "wasted_live": 1, "wasted_rows": 5, "end_conf": 1.0, "after": [0.258, 0.685, 0.282, 0.159], "end_from": "draft", "got": 2}
+refused {"step": 196, "req": "b782baff", "streams": 1, "live": 4, "rows": 6, "ms": 202.5, "mib": 2193, "at": 2, "drafted": 5, "wasted_live": 2, "wasted_rows": 4, "end_conf": 0.894, "after": [0.562, 0.103, 0.071]}
+refused {"step": 197, "req": "b782baff", "streams": 1, "live": 6, "rows": 6, "ms": 311.2, "mib": 3582, "at": 4, "drafted": 5, "wasted_live": 2, "wasted_rows": 2, "end_conf": 0.651, "after": [0.387]}
+refused {"step": 198, "req": "b782baff", "streams": 1, "live": 4, "rows": 6, "ms": 247.5, "mib": 2845, "at": 5, "drafted": 5, "wasted_live": 0, "wasted_rows": 1, "end_conf": 0.609, "after": []}
+refused {"step": 236, "req": "8cbd4f2c", "streams": 1, "live": 2, "rows": 6, "ms": 141.2, "mib": 1391, "at": 4, "drafted": 5, "wasted_live": 0, "wasted_rows": 2, "end_conf": 0.974, "after": [0.536]}
+refused {"step": 347, "req": "8240e85a", "streams": 1, "live": 1, "rows": 6, "ms": 79.9, "mib": 305, "at": 5, "drafted": 5, "wasted_live": 0, "wasted_rows": 1, "end_conf": 0.572, "after": []}
+refused {"step": 348, "req": "8240e85a", "streams": 1, "live": 1, "rows": 6, "ms": 82.1, "mib": 402, "at": 4, "drafted": 5, "wasted_live": 0, "wasted_rows": 2, "end_conf": 0.527, "after": [0.421]}
+refused {"step": 349, "req": "8240e85a", "streams": 1, "live": 1, "rows": 6, "ms": 80.5, "mib": 283, "at": 2, "drafted": 5, "wasted_live": 0, "wasted_rows": 4, "end_conf": 0.84, "after": [0.342, 0.797, 0.625]}
+refused {"step": 380, "req": "bca2e77b", "streams": 1, "live": 2, "rows": 6, "ms": 90.0, "mib": 407, "at": 4, "drafted": 5, "wasted_live": 0, "wasted_rows": 2, "end_conf": 0.783, "after": [0.327]}
+refused {"step": 381, "req": "bca2e77b", "streams": 1, "live": 3, "rows": 6, "ms": 111.3, "mib": 661, "at": 5, "drafted": 5, "wasted_live": 0, "wasted_rows": 1, "end_conf": 0.913, "after": []}
+refused {"step": 382, "req": "bca2e77b", "streams": 1, "live": 2, "rows": 6, "ms": 92.4, "mib": 407, "at": 5, "drafted": 5, "wasted_live": 0, "wasted_rows": 1, "end_conf": 0.93, "after": []}
+refused {"step": 383, "req": "bca2e77b", "streams": 1, "live": 1, "rows": 6, "ms": 81.0, "mib": 322, "at": 4, "drafted": 5, "wasted_live": 0, "wasted_rows": 2, "end_conf": 0.9, "after": [0.307]}
+refused {"step": 488, "req": "8f0766ff", "streams": 1, "live": 1, "rows": 6, "ms": 79.2, "mib": 306, "at": 4, "drafted": 5, "wasted_live": 0, "wasted_rows": 2, "end_conf": 0.9, "after": [0.593]}
+refused {"step": 577, "req": "a21474ee", "streams": 1, "live": 2, "rows": 6, "ms": 103.7, "mib": 607, "at": 4, "drafted": 5, "wasted_live": 0, "wasted_rows": 2, "end_conf": 0.943, "after": [0.543]}
+refused {"step": 1262, "req": "9cb54642", "streams": 1, "live": 2, "rows": 6, "ms": 105.2, "mib": 680, "at": 3, "drafted": 5, "wasted_live": 0, "wasted_rows": 3, "end_conf": 0.634, "after": [0.196, 0.66]}
+refused {"step": 1263, "req": "9cb54642", "streams": 1, "live": 2, "rows": 6, "ms": 266.7, "mib": 3086, "at": 1, "drafted": 5, "wasted_live": 1, "wasted_rows": 5, "end_conf": 0.4, "after": [0.178, 0.355, 0.101, 0.138]}
+refused {"step": 1270, "req": "9cb54642", "streams": 1, "live": 6, "rows": 6, "ms": 355.9, "mib": 4100, "at": 5, "drafted": 5, "wasted_live": 1, "wasted_rows": 1, "end_conf": 0.954, "after": []}
+refused {"step": 2153, "req": "a805c3ef", "streams": 1, "live": 3, "rows": 6, "ms": 125.2, "mib": 1009, "at": 5, "drafted": 5, "wasted_live": 0, "wasted_rows": 1, "end_conf": 0.92, "after": []}
+refused {"step": 2154, "req": "a805c3ef", "streams": 1, "live": 2, "rows": 6, "ms": 110.9, "mib": 790, "at": 3, "drafted": 5, "wasted_live": 0, "wasted_rows": 3, "end_conf": 0.981, "after": [0.549, 0.164]}
+refused {"step": 2294, "req": "ac81136f", "streams": 1, "live": 4, "rows": 6, "ms": 208.1, "mib": 2287, "at": 2, "drafted": 5, "wasted_live": 2, "wasted_rows": 4, "end_conf": 0.994, "after": [0.668, 0.537, 0.38]}
+refused {"step": 2319, "req": "abf46e65", "streams": 1, "live": 3, "rows": 6, "ms": 143.1, "mib": 1482, "at": 5, "drafted": 5, "wasted_live": 0, "wasted_rows": 1, "end_conf": 0.835, "after": []}
+refused {"step": 2327, "req": "be721620", "streams": 1, "live": 6, "rows": 6, "ms": 284.8, "mib": 3191, "at": 5, "drafted": 5, "wasted_live": 1, "wasted_rows": 1, "end_conf": 0.806, "after": []}
+refused {"step": 2390, "req": "bf96ba38", "streams": 1, "live": 2, "rows": 6, "ms": 125.6, "mib": 1049, "at": 5, "drafted": 5, "wasted_live": 0, "wasted_rows": 1, "end_conf": 0.829, "after": []}
+refused {"step": 2391, "req": "bf96ba38", "streams": 1, "live": 1, "rows": 6, "ms": 104.1, "mib": 764, "at": 4, "drafted": 5, "wasted_live": 0, "wasted_rows": 2, "end_conf": 0.924, "after": [0.627]}
+refused {"step": 2446, "req": "981c019c", "streams": 1, "live": 2, "rows": 6, "ms": 164.3, "mib": 1779, "at": 5, "drafted": 5, "wasted_live": 0, "wasted_rows": 1, "end_conf": 0.62, "after": []}
+refused {"step": 2447, "req": "981c019c", "streams": 1, "live": 3, "rows": 6, "ms": 184.4, "mib": 1988, "at": 5, "drafted": 5, "wasted_live": 0, "wasted_rows": 1, "end_conf": 0.795, "after": []}
+refused {"step": 2448, "req": "981c019c", "streams": 1, "live": 3, "rows": 6, "ms": 217.9, "mib": 2461, "at": 2, "drafted": 5, "wasted_live": 1, "wasted_rows": 4, "end_conf": 0.917, "after": [0.332, 0.901, 0.113]}
+refused {"step": 2457, "req": "981c019c", "streams": 1, "live": 6, "rows": 6, "ms": 299.4, "mib": 3408, "at": 5, "drafted": 5, "wasted_live": 1, "wasted_rows": 1, "end_conf": 0.948, "after": []}
+refused {"step": 2598, "req": "9aab95c0", "streams": 1, "live": 1, "rows": 6, "ms": 77.9, "mib": 254, "at": 5, "drafted": 5, "wasted_live": 0, "wasted_rows": 1, "end_conf": 0.618, "after": []}
+refused {"step": 2599, "req": "9aab95c0", "streams": 1, "live": 1, "rows": 6, "ms": 85.6, "mib": 469, "at": 4, "drafted": 5, "wasted_live": 0, "wasted_rows": 2, "end_conf": 0.693, "after": [0.474]}
+refused {"step": 2600, "req": "9aab95c0", "streams": 1, "live": 1, "rows": 6, "ms": 80.2, "mib": 298, "at": 2, "drafted": 5, "wasted_live": 0, "wasted_rows": 4, "end_conf": 0.816, "after": [0.491, 0.876, 0.663]}
+after {"step": 173, "req": "b9d117b9", "streams": 1, "live": 1, "rows": 6, "ms": 99.6, "mib": 667}
+after {"step": 176, "req": "86b5658a", "streams": 1, "live": 3, "rows": 6, "ms": 251.7, "mib": 2914}
+after {"step": 182, "req": "bae045e7", "streams": 1, "live": 1, "rows": 6, "ms": 92.7, "mib": 572}
+after {"step": 190, "req": "a779ee58", "streams": 1, "live": 2, "rows": 6, "ms": 124.6, "mib": 1050}
+after {"step": 200, "req": "b782baff", "streams": 1, "live": 3, "rows": 6, "ms": 248.8, "mib": 2857}
+after {"step": 206, "req": "85bedbed", "streams": 1, "live": 3, "rows": 6, "ms": 172.0, "mib": 1743}
+after {"step": 213, "req": "b98ba415", "streams": 1, "live": 2, "rows": 8, "ms": 131.8, "mib": 1210}
+after {"step": 217, "req": "86e2f2c0", "streams": 1, "live": 6, "rows": 6, "ms": 298.4, "mib": 3469}
+after {"step": 220, "req": "a3ca3b09", "streams": 1, "live": 2, "rows": 6, "ms": 106.4, "mib": 628}
+after {"step": 223, "req": "96a04ef6", "streams": 1, "live": 2, "rows": 6, "ms": 119.1, "mib": 870}
+after {"step": 238, "req": "8cbd4f2c", "streams": 1, "live": 1, "rows": 6, "ms": 140.6, "mib": 1386}
+after {"step": 241, "req": "a4d95c55", "streams": 1, "live": 1, "rows": 6, "ms": 92.4, "mib": 552}
+after {"step": 253, "req": "aece654c", "streams": 1, "live": 4, "rows": 6, "ms": 258.8, "mib": 2989}
+after {"step": 271, "req": "91496cad", "streams": 1, "live": 2, "rows": 6, "ms": 111.4, "mib": 724}
+after {"step": 351, "req": "8240e85a", "streams": 1, "live": 1, "rows": 6, "ms": 120.3, "mib": 1006}
+after {"step": 385, "req": "bca2e77b", "streams": 1, "live": 6, "rows": 6, "ms": 355.1, "mib": 4148}
+after {"step": 413, "req": "a5d89601", "streams": 1, "live": 2, "rows": 6, "ms": 166.3, "mib": 1747}
+after {"step": 437, "req": "bab1e5a8", "streams": 1, "live": 1, "rows": 8, "ms": 125.9, "mib": 1034}
+after {"step": 490, "req": "8f0766ff", "streams": 1, "live": 1, "rows": 6, "ms": 102.9, "mib": 832}
+after {"step": 534, "req": "916964a0", "streams": 1, "live": 2, "rows": 8, "ms": 136.5, "mib": 1166}
+after {"step": 579, "req": "a21474ee", "streams": 1, "live": 1, "rows": 6, "ms": 93.1, "mib": 611}
+after {"step": 703, "req": "9c03da8f", "streams": 1, "live": 1, "rows": 6, "ms": 84.9, "mib": 351}
+after {"step": 1058, "req": "93a938ae", "streams": 1, "live": 2, "rows": 6, "ms": 222.5, "mib": 2495}
+after {"step": 1272, "req": "9cb54642", "streams": 1, "live": 1, "rows": 6, "ms": 166.1, "mib": 1809}
+after {"step": 1610, "req": "ab3f942f", "streams": 1, "live": 2, "rows": 6, "ms": 215.8, "mib": 2506}
+after {"step": 2156, "req": "a805c3ef", "streams": 1, "live": 3, "rows": 6, "ms": 223.4, "mib": 2486}
+after {"step": 2171, "req": "83993698", "streams": 1, "live": 1, "rows": 8, "ms": 87.7, "mib": 441}
+after {"step": 2183, "req": "a69addbb", "streams": 1, "live": 1, "rows": 8, "ms": 90.8, "mib": 633}
+after {"step": 2195, "req": "90e928d6", "streams": 1, "live": 2, "rows": 8, "ms": 221.6, "mib": 2427}
+after {"step": 2208, "req": "bab11626", "streams": 1, "live": 1, "rows": 6, "ms": 76.8, "mib": 254}
+after {"step": 2218, "req": "804d4ac9", "streams": 1, "live": 1, "rows": 6, "ms": 84.8, "mib": 458}
+after {"step": 2235, "req": "87eb65a0", "streams": 1, "live": 1, "rows": 8, "ms": 183.1, "mib": 2019}
+after {"step": 2253, "req": "9d3b882f", "streams": 1, "live": 1, "rows": 6, "ms": 139.5, "mib": 1460}
+after {"step": 2287, "req": "86622bc9", "streams": 1, "live": 2, "rows": 6, "ms": 124.4, "mib": 1087}
+after {"step": 2296, "req": "ac81136f", "streams": 1, "live": 2, "rows": 6, "ms": 128.5, "mib": 1023}
+after {"step": 2321, "req": "abf46e65", "streams": 1, "live": 4, "rows": 6, "ms": 274.7, "mib": 3142}
+after {"step": 2332, "req": "be721620", "streams": 1, "live": 3, "rows": 6, "ms": 151.4, "mib": 1517}
+after {"step": 2393, "req": "bf96ba38", "streams": 1, "live": 1, "rows": 6, "ms": 99.6, "mib": 732}
+after {"step": 2463, "req": "981c019c", "streams": 1, "live": 1, "rows": 6, "ms": 193.0, "mib": 2161}
+after {"step": 2468, "req": "a733f8eb", "streams": 1, "live": 2, "rows": 6, "ms": 135.2, "mib": 1363}
+after {"step": 2480, "req": "af1186de", "streams": 1, "live": 2, "rows": 6, "ms": 114.0, "mib": 775}
+after {"step": 2486, "req": "873c83f6", "streams": 1, "live": 2, "rows": 8, "ms": 120.7, "mib": 1087}
+after {"step": 2493, "req": "9cc86552", "streams": 1, "live": 4, "rows": 8, "ms": 189.6, "mib": 1988}
+after {"step": 2497, "req": "99e5de35", "streams": 1, "live": 4, "rows": 6, "ms": 192.1, "mib": 1962}
+after {"step": 2502, "req": "b57e513b", "streams": 1, "live": 4, "rows": 6, "ms": 140.4, "mib": 1139}
+after {"step": 2508, "req": "ac4ab5a9", "streams": 1, "live": 3, "rows": 8, "ms": 136.7, "mib": 1200}
+after {"step": 2514, "req": "8cd25885", "streams": 1, "live": 6, "rows": 8, "ms": 225.1, "mib": 2495}
+after {"step": 2518, "req": "bf96f6fb", "streams": 4, "live": 1, "rows": 1, "ms": 397.0, "mib": 4611}
+after {"step": 2518, "req": "a103fef0", "streams": 4, "live": 1, "rows": 2, "ms": 397.0, "mib": 4611}
+after {"step": 2520, "req": "8bf00551", "streams": 2, "live": 1, "rows": 5, "ms": 121.7, "mib": 989}
+after {"step": 2523, "req": "b0230066", "streams": 1, "live": 5, "rows": 6, "ms": 212.7, "mib": 2270}
+after {"step": 2541, "req": "945792f0", "streams": 4, "live": 1, "rows": 2, "ms": 339.4, "mib": 3916}
+after {"step": 2545, "req": "97a1c9f5", "streams": 3, "live": 1, "rows": 1, "ms": 469.8, "mib": 5464}
+after {"step": 2565, "req": "98215066", "streams": 2, "live": 1, "rows": 3, "ms": 145.4, "mib": 1380}
+after {"step": 2602, "req": "9aab95c0", "streams": 1, "live": 1, "rows": 6, "ms": 219.4, "mib": 2508}
+after {"step": 2605, "req": "9df768c2", "streams": 4, "live": 1, "rows": 2, "ms": 415.9, "mib": 4753}
+after {"step": 2606, "req": "b31378ac", "streams": 3, "live": 1, "rows": 1, "ms": 282.6, "mib": 3126}
+after {"step": 2657, "req": "b390a618", "streams": 2, "live": 1, "rows": 3, "ms": 390.5, "mib": 4522}
+after {"step": 2956, "req": "80c8aafe", "streams": 1, "live": 2, "rows": 6, "ms": 215.9, "mib": 2417}

@@ -1,0 +1,13 @@
+{
+  "notes": "tp1-dev with a per-step trace (runs/trace.patch) in the mounted spark_ds41. Not for timing comparisons: it waits for the GPU after every step.",
+  "extends": {"config": "experiments/2026-12-27-stop-drafts-at-end/tp1-dev.json"},
+  "set": {
+    "container": {
+      "mounts": [
+        ["{home}/projects/spark-ds41f/cache", "/cache", "rw"],
+        ["{home}/spark-lab/agents/stop-drafts-at-end/overlay/spark_ds41", "/usr/local/lib/python3.14/dist-packages/spark_ds41", "ro"],
+        ["{home}/spark-lab/agents/stop-drafts-at-end/trace", "/trace", "rw"]
+      ]
+    }
+  }
+}

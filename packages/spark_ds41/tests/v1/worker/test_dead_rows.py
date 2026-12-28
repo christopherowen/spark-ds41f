@@ -6,6 +6,7 @@ import math
 import pytest
 import torch
 
+from spark_ds41.sampling.tilelang_inputs import STOP_COLUMNS
 from vllm.v1.worker.gpu.input_batch import (
     DeadRows,
     combine_sampled_and_draft_tokens,
@@ -50,6 +51,121 @@ def test_dead_rows_mark_rows_past_the_survival_cut():
     expected[3:6] = True    # request 0: rows of drafts 3-5
     expected[7:12] = True   # request 1: rows of drafts 1-5
     assert torch.equal(is_padding.cpu(), expected)
+
+
+STOP, OTHER = 7, 9
+ALL_LIVE = -float("inf")
+
+
+def _stops(**by_slot):
+    stops = torch.full((4, STOP_COLUMNS), -1, dtype=torch.int32, device="cuda")
+    for slot, ids in by_slot.items():
+        stops[int(slot[1:]), : len(ids)] = torch.tensor(ids, dtype=torch.int32)
+    return stops
+
+
+def _cut(drafts, last, stops, log_tau=ALL_LIVE, confidence=None, padded_rows=0):
+    """Two decoding requests in slots 3 and 1 with 5 drafts each and a prompt chunk in
+    slot 0: the ids, the dead rows and the cut."""
+    dev = "cuda"
+    if confidence is None:
+        confidence = torch.full((4, 5), 0.5, device=dev)
+    padding = torch.zeros(24, dtype=torch.bool, device=dev)
+    cut = torch.empty(3, dtype=torch.int32, device=dev)
+    ids = torch.zeros(24, dtype=torch.int32, device=dev)
+    combine_sampled_and_draft_tokens(
+        ids,
+        torch.tensor([3, 1, 0], dtype=torch.int32, device=dev),
+        torch.tensor(last, dtype=torch.int32, device=dev),
+        torch.tensor([0, 6, 12, 20], dtype=torch.int32, device=dev),
+        torch.tensor([106, 206, 8], dtype=torch.int32, device=dev),
+        torch.tensor([50, 100, 0, 100], dtype=torch.int32, device=dev),
+        torch.tensor(drafts, dtype=torch.int32, device=dev),
+        torch.tensor([0, 6, 12, 13], dtype=torch.int32, device=dev),
+        13, 1,
+        dead_rows=DeadRows(
+            confidence, padding, cut, log_tau, padded_rows=padded_rows, stops=stops
+        ),
+    )  # fmt: skip
+    return ids.tolist(), [i for i, dead in enumerate(padding.tolist()) if dead], cut.tolist()
+
+
+PLAIN = [[STOP] * 5, [21, 22, 23, 24, 25], [STOP] * 5, [31, 32, 33, 34, 35]]
+
+
+def test_drafts_are_cut_at_a_stop_token():
+    drafts = [row[:] for row in PLAIN]
+    drafts[3] = [31, 32, STOP, 34, STOP]
+    last = [STOP, 11, STOP, 13]
+    whole, none, _ = _cut(drafts, last, None)
+    assert none == []
+    # Slot 3 stops at its third draft: that row and the two after it are dead. The
+    # other request, whose slot has no stop token, and the prompt's are untouched.
+    ids, dead, cut = _cut(drafts, last, _stops(s3=[STOP], s0=[STOP]))
+    assert (ids, dead, cut) == (whole, [3, 4, 5], [2, 5, 9])
+    # Any of several stop tokens cuts, the earliest one first.
+    ids, dead, cut = _cut(drafts, last, _stops(s3=[OTHER, STOP, 32], s1=[25, 21]))
+    assert (ids, dead, cut) == (whole, [2, 3, 4, 5, 7, 8, 9, 10, 11], [1, 0, 9])
+    # Without its stop token (ignore_eos, min_tokens) nothing is cut, and an empty
+    # column matches no draft, not even one that was never made.
+    drafts[3][3] = -1
+    assert _cut(drafts, last, _stops())[1:] == ([], [5, 5, 9])
+
+
+def test_the_lower_of_the_two_cuts_holds():
+    drafts = [row[:] for row in PLAIN]
+    drafts[3] = [31, 32, 33, STOP, 35]
+    stops = _stops(s3=[STOP])
+    last = [10, 11, 12, 13]
+    # Survival 0.5, 0.25, 0.125, ...
+    assert _cut(drafts, last, stops, math.log(0.2))[1:] == (
+        [3, 4, 5, 9, 10, 11], [2, 2, 9],
+    )  # fmt: skip
+    assert _cut(drafts, last, stops, math.log(0.01))[1:] == ([4, 5], [3, 5, 9])
+
+
+def test_a_step_under_way_when_the_answer_ended_keeps_no_draft():
+    stops = _stops(s3=[OTHER, STOP], s0=[STOP])
+    # Slot 3's last token ended its answer; the prompt chunk's slot (0) holds what the
+    # slot's previous request sampled last, which says nothing about this one.
+    ids, dead, cut = _cut(PLAIN, [STOP, 11, 12, STOP], stops)
+    assert ids == _cut(PLAIN, [STOP, 11, 12, STOP], None)[0]
+    assert (dead, cut) == ([1, 2, 3, 4, 5], [0, 5, 9])
+    # The same when the kernel lays the padding out itself.
+    _, dead, cut = _cut(PLAIN, [STOP, 11, 12, STOP], stops, padded_rows=24)
+    assert (dead, cut) == ([1, 2, 3, 4, 5, 20, 21, 22, 23], [0, 5, 9])
+    # Another request's stop token, or none, ends nothing.
+    assert _cut(PLAIN, [STOP, STOP, 12, 13], stops)[1:] == ([], [5, 5, 9])
+    assert _cut(PLAIN, [STOP, 11, 12, STOP], _stops())[1:] == ([], [5, 5, 9])
+
+
+def test_a_cut_commits_the_tokens_the_whole_step_would_have():
+    """Whatever the verification says, up to the end token both steps commit the same
+    tokens, and the cut one commits none past it."""
+    dev = "cuda"
+    drafts = [row[:] for row in PLAIN]
+    drafts[3] = [31, 32, STOP, 34, 35]
+    cut = torch.tensor(_cut(drafts, [10, 11, 12, 13], _stops(s3=[STOP]))[2][:2])
+    for accepted in range(6):
+        # The verifier's tokens: the accepted drafts, then its own choice.
+        said = [*drafts[3][:accepted], 40 + accepted]
+        num = torch.tensor([accepted + 1, 6], dtype=torch.int32, device=dev)
+        args = (
+            num,
+            torch.tensor([106, 206], dtype=torch.int32, device=dev),
+            torch.tensor([0, 6, 12], dtype=torch.int32, device=dev),
+            torch.tensor([0, 1], dtype=torch.int32, device=dev),
+            torch.tensor([10, 10], dtype=torch.int32, device=dev),
+        )
+        whole, _ = get_num_sampled_and_rejected(*args)
+        part, rejected = get_num_sampled_and_rejected(
+            *args, dead_row_cut=cut.to(torch.int32).to(dev)
+        )
+        whole, part = whole.tolist(), part.tolist()
+        end = said.index(STOP) + 1 if STOP in said else len(said)
+        assert said[: whole[0]][:end] == said[: part[0]]
+        assert part[1] == whole[1] == 6
+        assert rejected.tolist() == [6 - part[0], 0]
 
 
 def test_dead_row_cut_clamps_committed_tokens():

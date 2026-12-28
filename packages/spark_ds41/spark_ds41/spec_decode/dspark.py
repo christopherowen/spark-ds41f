@@ -298,6 +298,10 @@ class DSparkSpeculator(DFlashSpeculator):
 
     def add_request(self, req_index: int, new_req_data: Any) -> None:
         super().add_request(req_index, new_req_data)
+        if self.set_stop_tokens is not None:
+            self.set_stop_tokens(
+                req_index, getattr(new_req_data, "sampling_params", None)
+            )
         if hasattr(self, "_lite_slot_mask"):
             from spark_ds41 import lite
 

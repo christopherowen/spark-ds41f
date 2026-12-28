@@ -51,6 +51,9 @@ class DFlashSpeculator(DraftModelSpeculator):
     # Corrects a step's draft confidences in place, given them and the requests' slots
     # (AdaptiveVerificationManager.correct_confidences). None: nothing reads them.
     confidence_correction = None
+    # Takes a new request's slot and sampling parameters
+    # (AdaptiveVerificationManager.set_stop_tokens). None: no drafts are cut.
+    set_stop_tokens = None
     # The step ran no model pass: its rows' context K/V came with the cached pages.
     context_rows_restored = False
 

@@ -126,6 +126,10 @@ def history(tokens, images=()):
 
 
 class Engine:
+    # Whether a step still runs the row of an answer's last token, as it did before
+    # drafts were cut at an end token: a draft accepted beside others has its row run.
+    runs_the_last_row = True
+
     def __init__(self, num_blocks=400, seed=0):
         self.manager = make_manager(num_blocks)
         scheduler = NS(
@@ -259,9 +263,13 @@ class Engine:
                 right = count
             else:
                 known = len(state.stream) - start
+                if not self.runs_the_last_row:
+                    known -= 1
                 right = min(1 + self.random.randint(0, drafts), max(known, 1))
+            unrun = None if self.runs_the_last_row else len(state.stream) - 1
             for position in range(start, start + count):
                 good = position - start < right and position < len(state.history)
+                good = good and (position < prompt or position != unrun)
                 value = state.history[position] if good else object()
                 for gid, table in enumerate(tables):
                     if gid in (DECODER, DRAFT) and position < state.floor:
@@ -459,6 +467,23 @@ def test_the_next_turn_continues_from_the_answer():
         # The last answer token was sampled. Its row belongs to a step that was still
         # in flight when the request finished, so it does not count as computed.
         assert start == (len(prompt) + len(answer) - 1) // 2 * 2
+
+
+def test_the_next_turn_needs_nothing_of_the_last_tokens_row():
+    """The same hits whether or not the row of the answer's last token was ever run, at
+    every place it can take in a block, and every row they read is the turn's own."""
+    prompt = words(700)
+    for count in (1, 2, *range(HALF - 6, HALF + 6), *range(2 * BLOCK - 4, 2 * BLOCK + 4)):
+        answer, starts = words(count, 2), []
+        for runs in (True, False):
+            engine = Engine(seed=count)
+            engine.runs_the_last_row = runs
+            engine.run(engine.request(prompt, answer))
+            follow = prompt + answer + words(40, 3)
+            starts.append(engine.run(engine.request(follow, words(9, 4))))
+            starts.append(engine.run(engine.request(follow + words(9, 4) + words(40, 5))))
+        assert starts[:2] == starts[2:], count
+        assert starts[0] == [(len(prompt) + count - 1) // 2 * 2]
 
 
 def test_a_turn_that_reopens_the_answer_differently():
