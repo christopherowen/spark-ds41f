@@ -259,15 +259,29 @@ until `e9eecfcd3da`.
   full context still runs (engine).
 - Decoding is 1.1 to 2.7% faster (0.3 to 1.3% right after the full context), the first token 0.4 to
   2.7% sooner, and the next turn after a very long prompt starts in 0.6 s instead of 4.5 s. This is one pair of boots, so it needs a second.
-- Slower: the 64 tokens of the `back` turns decode at 20.6 instead of 21.2 tok/s, and at 20.4
-  instead of 21.4 for the short questions. After the long prompt base has just computed 189 to 377
-  tokens and with them read experts that the answer uses. The whole turn is still 4 seconds shorter.
+- Slower: the tokens behind the first one of a turn right after the long prompt. They take 2.95
+  instead of 2.64 s for the conversations and 2.26 instead of 1.55 s for the short questions (table
+  below). Base has just computed 189 to 377 tokens and with them read experts that the answer uses.
+  The whole turn is still 3.2 to 3.6 seconds shorter. (Corrected 2026-12-28, 20:45 UTC: this said
+  20.6 instead of 21.2 tok/s, and 20.4 instead of 21.4, which are averages over the turns before
+  and after the long prompt.)
   The first token of two short questions took 1.526 instead of 1.514 s, within the spread.
 - Each finished request writes its ends, about 7 MB, to the drive.
 - Step 4 would give 52 more slots (140 in all) while no request needs more than about 1,000 blocks.
   It is off unless `kv_memory_kept_bytes` is set.
 
+The whole returning turn of 64 tokens (`back` and `back-short`), first token + the others:
+
+| | base | shared | whole turn |
+|---|---|---|---|
+| Four conversations of 6,000 tokens, everything in memory | 0.71 + 3.31 = 4.02 s | 0.67 + 3.16 = 3.83 s | -5% |
+| The same after the 1,047,000 tokens | 4.50 + 2.64 = 7.15 s | 0.59 + 2.95 = 3.53 s | -51% |
+| Two short questions, everything in memory | 0.92 + 4.33 = 5.25 s | 0.86 + 3.91 = 4.78 s | -9% |
+| The same after the 1,047,000 tokens | 4.93 + 1.55 = 6.47 s | 0.99 + 2.26 = 3.26 s | -50% |
+
 ## Next
+
+Steps 1 and 3 without step 4 are on `exp/2026-12-28-shared-kv-blocks`, on the day's one-Spark gains.
 
 1. The second pair, `tp1-base` and `tp1-shared`, on a Spark with 64 KiB pages, 25 minutes a boot.
 2. The first boot of `tp1-lent`, with the group `full`, to see the parts go and come back.
