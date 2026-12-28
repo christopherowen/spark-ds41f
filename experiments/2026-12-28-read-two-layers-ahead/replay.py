@@ -7,7 +7,7 @@ with every constant taken from the recording. Reads leave the drive in the order
 less with under six reads under way). Guessed reads wait behind the missing experts, and at most ``window`` MiB of them
 are with the drive. Today they are only issued when the CPU calls the reader ("calls"), which it also does when a layer's routes are known and its missing experts not yet asked for
 ("hush" leaves that call out); "always" issues the next one as
-soon as there is room. The fit prompts choose the constants and the limits of each policy, the test prompts give the
+soon as there is room while the CPU waits, for reads or for the next routes, but not while it launches work. The fit prompts choose the constants and the limits of each policy, the test prompts give the
 numbers.
 """
 import json, pickle, sys
@@ -102,6 +102,8 @@ def fit(use):
     w13 = robust(np.stack([np.ones_like(k), k], 1), t13); wall = robust(np.stack([np.ones_like(k), k], 1), t2)
     c["mib_per_ms"] = float((P13 + P2) / wall[1]); c["mib_per_ms_13"] = float(P13 / w13[1]); c["latency"] = float(max(0.05, wall[0])); c["latency13"] = float(w13[0])
     c["drive_samples"] = len(q)
+    launch = [steps[s["i"]]["layers"][l + 1]["entry"] * 1e3 - (s["w2"][l] or s["T"][l] + c["ask_delay"]) for s in use for l in range(nL - 1)]
+    c["launch"] = float(np.median(launch)); c["launch_p90"] = float(np.quantile(launch, 0.9))
     c["tail"] = {}
     return c
 
@@ -212,8 +214,11 @@ def replay(s, c, policy):
                 x13 -= c["own13"] * (k - 1); x2 -= c["own2"] * (k - 1)
             end = max(end, a13 + x13, a2 + x2) + c["over"]
         end += policy.get("gpu", 0.0)
-        if d.always:
-            d.pump(cpu, end)
+        if d.always:  # also while the CPU waits for the next routes, but not while it launches the layer's work
+            d.pump(cpu, cpu)
+            if waiting:
+                d.pump(max(a13, cpu), max(a2, a13, cpu))
+            d.pump(max(a2, cpu) + c["launch"], end)
         else:
             d.pump(cpu, cpu)
             if waiting:
@@ -350,6 +355,16 @@ def main():
                 name = f"best of {'/'.join(gs)}, distance {label}, {pump}"
                 many([(name, p)] + ([(name + f", {o}", dict(p, order=o)) for o in ("first come", "w13 first")] + [(name + ", first come, needed too", dict(p, order="first come", strict=True))]
                      + [(name + f", window {w}", dict(p, window=w)) for w in (2, 4, 8, 16, 24) if w != p["window"]] + [(name + ", start each", dict(p, each=True))]))
+        print("--- what each part gives, and how much the numbers lean on the assumptions")
+        d1 = min(((k, v) for k, v in best.items() if k[1] == "1" and k[2] in "ab"), key=lambda kv: kv[1][0])[1][1]
+        far = min(((k, v) for k, v in best.items() if k[1] in ("2", "2+3", "1+2", "1+2+3") and k[2] in "ab"), key=lambda kv: kv[1][0])[1][1]
+        many([("better names for the next layer, sent as today", dict(d1, pump="calls", window=16, hush=False)), ("  and nothing before the needed reads", dict(d1, pump="calls", window=16, hush=True)),
+              ("  and sent while the CPU waits", d1), ("  and further layers", far), ("further layers, names free", dict(far, gpu=0.0)), ("further layers, names cost three times as much", dict(far, gpu=3 * far["gpu"]))])
+        for label, change in (("drive 15% slower", dict(rate=c["rate"] * 0.85)), ("drive 10% faster", dict(rate=c["rate"] * 1.1)), ("launching takes twice as long", dict(launch=2 * c["launch"]))):
+            c2 = dict(c, **change); zs = pool.map(job, [(True, p, c2, 1) for p in (today, d1, far)])
+            print(f"{label}: next layer {100 * (1 - cost(zs[1]) / cost(zs[0])):.1f}%, further layers {100 * (1 - cost(zs[2]) / cost(zs[0])):.1f}%")
+        zs = pool.map(job, [(True, p, c, 1) for p in (today, d1, far)]); k3 = lambda z: float(z[:, 0].mean() + 3 * SLOT * z[:, 3].mean() * c["per_missing"])
+        print(f"a slot three times as dear: next layer {100 * (1 - k3(zs[1]) / k3(zs[0])):.1f}%, further layers {100 * (1 - k3(zs[2]) / k3(zs[0])):.1f}%")
     json.dump(report, open(OUT, "w"), indent=1)
 
 
