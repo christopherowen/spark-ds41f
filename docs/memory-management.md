@@ -248,10 +248,8 @@ there.
   reading is 0.8 GiB too low.
 
 **Why it matters.** Before it takes memory back from a long prompt, the engine checks that 3 GiB
-stay available, and the guard on one and two Sparks stops an engine below 2 GiB. The lowest reading
-of one Spark with 64 KiB pages is 3.1 to 3.3 GiB with prompts of up to 120,000 tokens, and it was
-2.33 GiB in a boot with a prompt of 1,047,000. So a few hundred hidden MiB could make the slots go
-without their memory, or bring the guard closer. We have not seen either happen in serving.
+stay available, and the guard on one and two Sparks stops an engine below 2 GiB. One Spark with
+64 KiB pages comes close to both lines (next section), so a few hundred hidden MiB can matter.
 
 **The guard must not simply add the lists.** If nothing else can be freed, Linux can kill a process
 while the lists are still full.
@@ -276,7 +274,23 @@ rest holds expert slots between long prompts:
 - The addresses never change, only the memory behind them, so captured CUDA graphs stay valid.
 - All four moves of a long prompt together take about 0.5 s for 8.7 GiB with 64 KiB pages.
 - If too little is available afterwards, the slots stay without memory and the engine logs it. So
-  always time decode again **after** long prompts.
+  always time decode again **after** long prompts. It happened once in a boot on `dgx2`: 0.03 GiB
+  were missing, and all 526 slots stayed away for about 80 s.
+
+**The tightest point is a prompt just under 4,096 tokens.** Up to there the slots keep their memory,
+and PyTorch takes the step's memory on top. One Spark, 64 KiB pages, 5,640 slots, new prompts after
+long ones; the guard's line is 2 GiB:
+
+| Prompt, tokens | Lowest `MemAvailable` |
+|---:|---:|
+| 787 | 2.94 GiB |
+| 1,875 | 2.62 GiB |
+| 4,044 | 2.32 GiB |
+| 5,774, the slots make room | 3.15 GiB |
+| 1,046,941, the slots make room | 2.92 GiB |
+
+The slot count had been chosen with long prompts, where 3.1 to 3.3 GiB were left. Size it with prompts
+of about 4,000 tokens after a long one. A change that needs less memory there is being written.
 
 | Step | Slots | Decode |
 |---|---|---|
@@ -388,8 +402,7 @@ they can take turns with one set:
 7. Lending the KV blocks that only a very long context needs: 52 more slots, written, never run.
 8. Slots the drive writes directly, without staging: built, never run in an engine.
 9. Proof of the driver fault, and whether to report it to NVIDIA.
-10. The 2.33 GiB left on one Spark in a boot with a prompt of the full context: only 0.33 GiB above
-    the guard's line. Slot counts have to be sized with such a prompt.
+10. Prompts just under 4,096 tokens leave one Spark only 0.32 GiB above the guard's line.
 
 ## Sources
 
@@ -402,7 +415,7 @@ Folders are under `experiments/`. "On main's line" means the record is in candid
 | Per-CPU lists | `2026-12-28-freed-pages-on-cpu-lists` | `exp/2026-12-28-freed-pages-on-cpu-lists` |
 | Freed memory | `2026-12-28-memory-for-experts` | `exp/2026-12-28-one-spark-gains-64k` |
 | Lent memory | `2026-12-26-prompt-memory-slots`, `2026-12-28-prompt-buffers`, `2026-12-28-tp1-64k-slots` | on main's line |
-| KV pool | `2026-12-28-kv-memory-for-experts`, `2026-12-28-shared-kv-blocks` | `exp/2026-12-28-kv-memory-for-experts`, `exp/2026-12-28-shared-kv-blocks-no-memory` |
+| KV pool, tightest point | `2026-12-28-kv-memory-for-experts`, `2026-12-28-shared-kv-blocks` | `exp/2026-12-28-kv-memory-for-experts`, `exp/2026-12-28-shared-kv-blocks-no-memory` |
 | Kinds of memory, slots | `2026-12-26-resident-experts-gpu-memory`, `2026-12-26-expert-read-options` | on main's line |
 | Copies, drive-written slots | `2026-12-28-copies-during-prompts` | `exp/2026-12-28-copies-during-prompts` |
 | Memory halves | `2026-12-27-page-kind-sort` | on main's line |
