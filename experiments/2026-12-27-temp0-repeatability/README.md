@@ -8,6 +8,9 @@ Base: candidate 91 r2 (`89b80720d91`). Nodes: sp3 (rank 0) and sp4 (rank 1), 202
 2. Does the change in pull request 1506 cure it?
 3. What does the cure cost in speed?
 
+A change passes when no prompt gets two different answers in any of its runs, on two boots, and it is not slower than the
+base. The fault is rare on a fresh engine, so a clean fresh run alone proves nothing.
+
 ## What the pull request says
 
 A request can be scheduled with `non_draft = 0` and `bonus = 1`. `adaptive_offsets` then gives it one more logits row
@@ -105,14 +108,15 @@ image's. `-trace` arms add `trace.patch`, which writes each step's rows, drafts 
 | `base` | candidate 91 r2 |
 | `fix` | with `pr1506.patch` |
 | `cure` | with `capture_sum.patch` |
-| `c90` | none: `spark-ds41f:exp-candidate-90-r10k` as built |
+| `c90` | none: `spark-ds41f:exp-candidate-90-r10k` as built, on `tp1` only |
+| `r1221mask` | none but `mask_probe.patch`: `spark-ds41f:exp-tilelang-prefill-r13z12`, which has release 1221's source trees |
 
 ## Commands
 
 ```bash
 setup.sh COMMIT                       # on each node: checkout and packages
 boot.sh tp2-base                      # bin/spark cluster start --replace --change-shape --unqualified-shape --empty-kv-cache --apply
-run.sh tp2-base-1 [check|short|mid]   # one boot's requests, always in this order
+run.sh tp2-base-1 [check|short|mid|late]   # one boot's requests, always in this order
 chain.sh AFTER TAG[:MODE] ...         # boots one after another
 trace_ranks.py R0 R1                  # request steps in which the two nodes hold different values
 trace_same.py STEPS                   # committed rows seen again: their logits must be equal
@@ -127,8 +131,76 @@ collect.py out results.json
 4. `solo.py`, `repeat.py` (76 answers) and `mixed.py` again, on the engine that has served.
 5. `check.py` (`experiments/2026-12-24-saved-prompt-end/`), 24 prompt lengths, on the second boot of each `tp2` arm.
 
-Two counts matter:
+Three counts matter:
 
 - **unlike**: an answer that differs from the other answers to the same prompt. This is the fault.
 - **wrong**: an answer whose token is not the best one when the whole text is judged by one prefill. It also counts steady
   near ties, where decode and prefill rank two tokens differently by under 1 logit but every answer is the same.
+- **wrong and varying**: the wrong answers to prompts that got more than one answer in the same step. This is the fault
+  without the steady near ties, and it counts a prompt whose answers are mostly wrong in full.
+
+`check.py` counts for itself: an answer that differs from the same tokens asked cold or alone.
+
+## Results on two Sparks (`tp2-switched`)
+
+Each boot gives 476 answers; `check.py` ran on the second boot of each arm, after them.
+
+| Boot | unlike | wrong and varying | `check.py` wrong |
+|---|---|---|---|
+| base 1 | 11 | 19 | - |
+| base 2 | 6 | 16 | 6 (lengths 67, 258, 387, 8196) |
+| pull request 1506, 1 | 11 | 19 | - |
+| pull request 1506, 2 | 10 | 18 | 13 (lengths 67, 257, 258, 387, 32771) |
+| cure 1 | 0 | 0 | - |
+| cure 2 | 0 | 0 | 0 |
+
+- Every boot without the cure went wrong under the first mixed load and again after serving. All forty answers of the
+  benchmark's own two questions were right on every boot, so `bin/spark bench` does not see this fault.
+- In `repeat.py` the 67-token prompt got a wrong answer 11 times in 13 on all four boots without the cure, and the
+  257-token prompt 2 or 3 times in 13 on three of them. Length 64 did not fail here.
+- The steady near ties are the same in every arm: 7 prompts, 28 answers per mixed load.
+
+What the traces say (two nodes, request steps in which the nodes hold different drafts, positions or tokens):
+
+| Traced boot | request steps | nodes differ | same rows, other logits |
+|---|---|---|---|
+| base (`tp2-trace-2`) | 14,365 | 50 | 43 of 3,129 |
+| pull request 1506 (`tp2-fixtrace-1`) | 9,506 | 26 | FIXSAME |
+| first idea (`tp2-curetrace-1`) | 6,613 | 22 | 39 of 2,599 |
+| second idea (`tp2-curetrace-2`) | 7,204 | 0 | 0 of 3,075 |
+| the cure (`tp2-curetrace-3`) | 10,441 | 0 | 0 of 3,085 |
+
+The first idea (`881fa6dfaae`) waited for each node's lookup before the sum. It rested on a wrong guess at the cause and
+changed nothing. The second (`dd9435dace2`) kept the mask embedding of the warm-up. It works, but it leaves the exchange open
+for whichever sum comes next, so the cure takes that part instead. Neither is in the package on this branch.
+
+`non_draft` was never 0 in the traced steps of any arm (5,726 on the base, 3,107 with the pull request's change), and the
+runner asserts against it. The pull request's own kernel test does show that the old kernel miscounts if such a row is given
+to it (`runs/prtest-base.txt`, `runs/prtest-fix.txt`). So the change closes a case that serving does not reach.
+
+The four settings the pull request lists were not varied: the cause was found without them.
+
+## Results on one Spark (`tp1`)
+
+ONESPARK
+
+## Speed on two Sparks
+
+tok/s on the benchmark's two questions, and seconds for the 160 answers of a mixed load; both boots of each arm.
+
+| | base | pull request 1506 | cure | cure against base |
+|---|---|---|---|---|
+| fresh, prose, 1 stream | 41.9, 42.0 | 41.9, 41.9 | 42.4, 42.5 | +1.2% |
+| fresh, prose, 4 streams | 146.0, 145.7 | 145.2, 145.5 | 152.2, 152.3 | +4.4% |
+| fresh, code, 1 stream | 55.5, 55.4 | 55.2, 55.3 | 63.6, 63.7 | +14.8% |
+| fresh, code, 4 streams | 196.0, 195.9 | 195.4, 195.6 | 204.0, 204.4 | +4.2% |
+| served, prose, 1 stream | 39.2, 39.2 | 39.1, 38.1 | 39.3, 39.6 | +0.6% |
+| served, prose, 4 streams | 141.3, 141.3 | 140.8, 139.3 | 148.4, 148.6 | +5.1% |
+| served, code, 1 stream | 52.4, 52.5 | 52.0, 51.0 | 61.0, 60.8 | +16.1% |
+| served, code, 4 streams | 176.6, 178.3 | 178.4, 171.2 | 189.2, 189.9 | +6.8% |
+| mixed load, first | 92.1, 92.1 s | 92.4, 92.6 s | 89.9, 89.5 s | 2.6% shorter |
+| mixed load, after serving | 86.9, 86.7 s | 87.2, 87.0 s | 84.5, 84.2 s | 2.8% shorter |
+
+The cure costs nothing and gains speed, because the drafter's positions are right on both nodes and more drafts are
+accepted: 2.87 to 2.96 tokens per step against 2.59 on one chat stream (traced boots). The rates are whole-request rates of
+this experiment's own client, for comparing the arms with each other only.

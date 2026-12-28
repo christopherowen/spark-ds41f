@@ -16,12 +16,7 @@ for arm in base fix cure trace fixtrace curetrace; do
   mv ../pkg/$arm/packages/spark_ds41/spark_ds41 ../pkg/$arm/ && rm -r ../pkg/$arm/packages
   echo "$arm $(cd ../pkg/$arm && find . -type f | sort | xargs sha256sum | sha256sum | cut -c1-12)"
 done
-# Candidate 90 as built needs no package; its fix arm mounts the one file the pull request changes.
-rm -rf ../pkg/c90fix; mkdir -p ../pkg/c90fix/packages/spark_ds41/spark_ds41/sampling
-docker run --rm --entrypoint cat spark-ds41f:exp-candidate-90-r10k /usr/local/lib/python3.14/dist-packages/spark_ds41/sampling/tilelang_inputs.py > ../pkg/c90fix/packages/spark_ds41/spark_ds41/sampling/tilelang_inputs.py
-patch -sp1 -d ../pkg/c90fix < $X/pr1506.patch
-mv ../pkg/c90fix/packages/spark_ds41/spark_ds41/sampling/tilelang_inputs.py ../pkg/c90fix/ && rm -r ../pkg/c90fix/packages
-echo "c90fix $(sha256sum < ../pkg/c90fix/tilelang_inputs.py | cut -c1-12)"
+# Candidate 90 runs as built and needs no package.
 # Release 1221 with a line that prints the drafter's mask embedding.
 F=packages/spark_ds41/spark_ds41/model/dspark.py
 rm -rf ../pkg/r1221mask; mkdir -p ../pkg/r1221mask/$(dirname $F)
