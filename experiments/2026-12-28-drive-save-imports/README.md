@@ -30,6 +30,14 @@ Read, not run:
   mutex after every wake-up, without the interpreter's lock. A save that has to give way to reads writes at least one block every 50 ms.
 - What it does wait for without a limit is the GPU: the stream that wrote the blocks, and its own copies. If the GPU stands still, so does the save, as everything else does.
 
+## Where else
+
+- The package starts seven more threads in Python (writing expert files, the first fill of the expert slots, idle reads, the record of saved slots, the check of the display memory, two watchers, the
+  start's heartbeat). Three of them import one small module when they begin (`worker/cpu_affinity.py`: `expert_slots/cache.py` `_worker_loop`, `worker/display_carveout.py` `_run`, `worker/mixin.py`
+  `_watch_loop`).
+- 734 imports stand inside functions, many of them on the path of a step. Which of them the first requests run is measured: the boots of `exp/2026-12-28-shared-kv-blocks-no-memory` start with
+  `PYTHONPROFILEIMPORTTIME=1`, and `late_imports.py` lists what was imported after the server was ready, with times.
+
 ## The fix
 
 A package that nobody imported has no reads under way, so the questions look into `sys.modules` and import nothing. If the packages are there the answers are the same as before.
@@ -37,7 +45,7 @@ A package that nobody imported has no reads under way, so the questions look int
 
 ## The run, written before it
 
-`run.sh IMAGE OUT 9f61dd05632 FIX` on one node without a GPU, about five minutes. What has to come out if the cause is right:
+`run.sh IMAGE OUT 9f61dd05632 FIX READ_FILE` on one node, about seven minutes. What has to come out if the cause is right:
 
 | Case, code before the fix | Expected |
 |---|---|
@@ -47,5 +55,8 @@ A package that nobody imported has no reads under way, so the questions look int
 | `paused`: the caller sleeps 1 ms between polls | the seconds an import takes |
 | the fix, `plain` | well under a second, no module imported |
 | the new test | fails before the fix, passes with it |
+
+The native engine (`native.py`, code before the fix): every save and load ends and every block comes back as it was, alone in a few milliseconds, and also while its flag says that experts are read. With
+the flag set all the time a save has to give way for at most 50 ms before each block it writes, so at most 32 x 50 ms = 1.6 s.
 
 If `plain` is fast, or `short` is as slow as `plain`, the cause is another one.
