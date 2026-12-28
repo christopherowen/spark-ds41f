@@ -10,6 +10,7 @@ say "commit $(git rev-parse --short HEAD) image $image steps $*"
 files=(tests/kernels/attention/test_deepseek_v41_{tilelang,candidate_blocks}.py tests/kernels/quantization/test_deepseek_v41_{tilelang_vocab,tilelang_linear,tilelang_wo,block_scale_words}.py
     tests/kernels/test_deepseek_v41_{tilelang_front,tilelang_mhc,tilelang_dspark_context,tilelang_engram,engram_rows,tilelang_pdl,tilelang_metadata,postload_startup}.py
     tests/kernels/test_prepare_memory_awareness.py tests/kernels/moe/test_deepseek_v41_{expert_slots,tilelang_router,tilelang_moe}.py tests/test_lite.py
+    tests/kernels/moe/test_{tilelang_moe_column_strips,expert_pool_prefill_plan}.py tests/models/test_deepseek_v4_1_sp_prefill.py tests/model_executor/test_tensor_parallel_padding.py
     tests/models/test_deepseek_v4_1_{attention,compressor,engram}.py tests/v1/worker/test_{dspark_greedy_markov,prepare_kernels}.py)
 run() {  # NAME PACKAGE_ROOT FILE
     docker run --rm --name "limits-$1" --gpus all --ipc host --network none --ulimit memlock=-1:-1 --security-opt seccomp=unconfined --memory 60g \
