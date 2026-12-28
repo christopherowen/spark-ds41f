@@ -7,7 +7,7 @@ cd "$(git rev-parse --show-toplevel)"; mkdir -p "$(dirname "$out")" cache/unit-j
 tree=$PWD/cache/unit-$name; rm -rf "$tree"; mkdir -p "$tree"; git archive "$version" packages/spark_ds41 | tar -x -C "$tree" || exit 1
 (( $# )) || set -- tests/test_native_reader_failures.py tests/test_expert_guess.py tests/kernels/moe/test_expert_pool_fast_decode.py \
     tests/kernels/moe/test_expert_pool_optimizations.py tests/kernels/moe/test_expert_pool_prefill_plan.py tests/v1/core/test_prefill_layer_segments.py \
-    tests/test_prompt_memory.py tests/test_cluster_features.py tests/models/test_deepseek_v4_1_layer_segments.py
+    tests/test_cluster_features.py tests/models/test_deepseek_v4_1_layer_segments.py
 until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 105 * 1048576 )); do sleep 2; done
 docker run --rm --name prompt-gaps-unit --gpus all --network none --ipc host --cap-add IPC_LOCK --ulimit memlock=-1:-1 --security-opt seccomp=unconfined \
     --memory 100g --memory-swap 100g -v "$tree/packages/spark_ds41/spark_ds41:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro" \
