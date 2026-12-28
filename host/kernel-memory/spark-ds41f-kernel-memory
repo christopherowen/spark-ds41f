@@ -9,6 +9,9 @@ case "$(getconf PAGESIZE)" in
     # minimum free-memory reserve as the original 4 KiB profile.
     echo never > /sys/kernel/mm/transparent_hugepage/enabled
     echo 45166 > /proc/sys/vm/min_free_kbytes
+    # Freed GPU memory goes back in single 64 KiB pages here, and each CPU may keep
+    # 0.8 GiB of them on a list that MemAvailable leaves out. Keep 8 MiB instead.
+    echo 768 > /proc/sys/vm/percpu_pagelist_high_fraction
     ;;
   *) echo 'Unsupported base page size' >&2; exit 1 ;;
 esac
