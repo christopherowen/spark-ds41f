@@ -25,5 +25,5 @@ the load of a waiting request it has not set that count yet. With 0 the text sti
 
 It was turned off on 2026-12-22 (`0873c54f6f2`) because blocks could stay in the GPU's cache without their main part and ranks could disagree about it. It was never measured on a GPU.
 
-What it could save at most, calculated: 184,320 of a block's 227,840 bytes come later. At the 10.4 GB/s at which the native engine loaded 32 blocks on dgx2 (0.7 ms), that is 3 ms for a conversation
+What it could save at most, calculated: 184,320 of a block's 227,840 bytes come later. At the 10.4 GB/s at which the native engine loaded 32 blocks on dgx2 (0.7 ms), that is 2 ms for a conversation
 of 32,768 tokens, 7 ms for 100,000 and 72 ms for 1,047,000.
