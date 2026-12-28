@@ -1,0 +1,69 @@
+{"page_kib": 4, "order": "mixed", "border": "0x1080000000", "blocks": {"32768": 777, "2048": 38958}, "free_gib": {"lower": 48.7, "upper": 51.7}, "first": "upper", "took_s": 1.0, "gave_back_s": 0.71}
+{"lower_gib": 49.3, "upper_gib": 51.8, "blocks": {"32": 783, "2": 39229}, "seconds": 1.6}
+49152 handles of 2 MiB: create 3.58 s, map 0.03 s, access 1.66 s; 99.13 GiB of memory gone for 96 GiB
+map them once more in another order 1.69 s, unmap 1.76 s
+located 100.000% of the memory
+GiB: whole pieces lower 35.6 upper 36.2; small ones lower 7.4 upper 9.2; from both halves 7.6
+  stretches of 2 MiB in one half: 92.1%
+  stretches of 2 MiB in one half: 92.1%
+  stretches of 16 MiB in one half: 90.0%
+  stretches of 32 MiB in one half: 89.5%
+  stretches of 64 MiB in one half: 88.6%
+  stretches of 512 MiB in one half: 82.3%
+  by 512 MiB in the order of allocation: 00L0L00110001014111398UUU9UUUUUUUUU9UUU9LLLLLLLLLLLLLLLLLLLLLLLLLLLLL3UUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUU9LLLLLLLLLLLLLLLLLLLLLLLL1UUUUUUUUUUUUUUUUUU2LLLLLLLLLLLLLLLLLLLL5U9UUUUUUUUUUUUUU6LLLLLLL
+== halves by timing: references 106 and 120 after 0.15 s; kind 0: 106 of 106 in the upper half; kind 1: 0 of 119 in the upper half
+  1 sweeps: 87.518% of 45256 pieces right, last sweep 0.93 s, us per pair p10 17.15 p50 18.62 p90 20.58
+  2 sweeps: 96.012% of 45256 pieces right, last sweep 0.92 s, us per pair p10 17.09 p50 18.62 p90 20.48
+  3 sweeps: 97.801% of 45256 pieces right, last sweep 0.92 s, us per pair p10 17.12 p50 18.56 p90 20.54
+  4 sweeps: 99.220% of 45256 pieces right, last sweep 0.92 s, us per pair p10 17.09 p50 18.62 p90 20.48
+  5 sweeps: 99.434% of 45256 pieces right, last sweep 0.94 s, us per pair p10 17.22 p50 18.75 p90 20.74
+  6 sweeps: 99.748% of 45256 pieces right, last sweep 0.92 s, us per pair p10 17.12 p50 18.66 p90 20.51
+  7 sweeps: 99.848% of 45256 pieces right, last sweep 0.92 s, us per pair p10 17.15 p50 18.62 p90 20.58
+  8 sweeps: 99.916% of 45256 pieces right, last sweep 0.92 s, us per pair p10 17.09 p50 18.62 p90 20.48
+2190 MHz, 49, 0x0000000000000000
+{"page_kib": 4, "order": "mixed", "border": "0x1080000000", "blocks": {"32768": 778, "2048": 38884}, "free_gib": {"lower": 48.7, "upper": 51.6}, "first": "upper", "took_s": 0.96, "gave_back_s": 0.7}
+{"lower_gib": 48.9, "upper_gib": 51.8, "blocks": {"32": 784, "2": 38987}, "seconds": 1.6}
+3072 handles of 32 MiB: create 2.91 s, map 0.00 s, access 0.63 s; 97.97 GiB of memory gone for 96 GiB
+map them once more in another order 0.66 s, unmap 0.79 s
+located 100.000% of the memory
+GiB: whole pieces lower 33.1 upper 33.7; small ones lower 10.0 upper 11.7; from both halves 7.6
+  stretches of 2 MiB in one half: 92.1%
+  stretches of 32 MiB in one half: 89.3%
+  stretches of 16 MiB in one half: 89.9%
+  stretches of 32 MiB in one half: 89.3%
+  stretches of 64 MiB in one half: 88.5%
+  stretches of 512 MiB in one half: 81.2%
+  by 512 MiB in the order of allocation: L0000L00200010039610138UUUUUUUUUUUUUU9UU3LLLLLLLLLLLLLLLLLLLLLLLLLLLLL9UUUUUUUUUUUUUUUUUUUUUUUUUUUUUUU93LLLLLLLLLLLLLLLLLLLLLLLL6UUUUUUUUUUUUUUUU97LLLLLLLLLLLLLLLLLLLL0UUUUUUUUUUUUUUUUU1LLLLLL
+== halves by timing: references 122 and 104 after 0.15 s; kind 0: 0 of 121 in the upper half; kind 1: 102 of 102 in the upper half
+  1 sweeps: 86.884% of 45256 pieces right, last sweep 0.92 s, us per pair p10 16.96 p50 18.53 p90 20.54
+  2 sweeps: 93.241% of 45256 pieces right, last sweep 0.92 s, us per pair p10 17.09 p50 18.53 p90 20.67
+  3 sweeps: 96.946% of 45256 pieces right, last sweep 0.92 s, us per pair p10 16.96 p50 18.53 p90 20.54
+  4 sweeps: 98.380% of 45256 pieces right, last sweep 0.94 s, us per pair p10 17.15 p50 18.72 p90 20.83
+  5 sweeps: 98.882% of 45256 pieces right, last sweep 0.92 s, us per pair p10 16.96 p50 18.53 p90 20.54
+  6 sweeps: 99.483% of 45256 pieces right, last sweep 0.92 s, us per pair p10 17.09 p50 18.56 p90 20.70
+  7 sweeps: 99.691% of 45256 pieces right, last sweep 0.92 s, us per pair p10 16.96 p50 18.53 p90 20.54
+  8 sweeps: 99.865% of 45256 pieces right, last sweep 0.92 s, us per pair p10 17.09 p50 18.56 p90 20.67
+2190 MHz, 49, 0x0000000000000000
+{"page_kib": 4, "order": "mixed", "border": "0x1080000000", "blocks": {"32768": 780, "2048": 38994}, "free_gib": {"lower": 48.7, "upper": 51.8}, "first": "upper", "took_s": 0.98, "gave_back_s": 0.71}
+{"lower_gib": 49.0, "upper_gib": 51.8, "blocks": {"32": 786, "2": 39025}, "seconds": 1.7}
+192 handles of 512 MiB: create 2.81 s, map 0.00 s, access 0.55 s; 97.21 GiB of memory gone for 96 GiB
+map them once more in another order 0.52 s, unmap 0.73 s
+located 99.999% of the memory
+GiB: whole pieces lower 35.4 upper 35.6; small ones lower 7.9 upper 9.5; from both halves 7.7
+  stretches of 2 MiB in one half: 92.0%
+  stretches of 512 MiB in one half: 77.6%
+  stretches of 16 MiB in one half: 89.6%
+  stretches of 32 MiB in one half: 88.8%
+  stretches of 64 MiB in one half: 87.7%
+  stretches of 512 MiB in one half: 77.6%
+  by 512 MiB in the order of allocation: L000L000200010031100898UUUUUU9UUUUUUUUUU4LLLLLLLLLLLLLLLLLLLLLLLLLLLLL6UUUUUUUUUUUUUUUUUUUUU9UUUUUUUUUU2LLLLLLLLLLLLLLLLLLLLLLLL5UU9UUUUUUUUUUUUU95LLLLLLLLLLLLLLLLLLLL0UUUUUUUUUUUUUU99U1LLLLLL
+== halves by timing: references 128 and 100 after 0.15 s; kind 0: 126 of 126 in the upper half; kind 1: 0 of 99 in the upper half
+  1 sweeps: 89.583% of 45216 pieces right, last sweep 0.92 s, us per pair p10 17.12 p50 18.62 p90 20.42
+  2 sweeps: 93.027% of 45216 pieces right, last sweep 0.92 s, us per pair p10 17.02 p50 18.69 p90 20.48
+  3 sweeps: 96.968% of 45216 pieces right, last sweep 0.92 s, us per pair p10 17.12 p50 18.62 p90 20.45
+  4 sweeps: 98.589% of 45216 pieces right, last sweep 0.92 s, us per pair p10 16.99 p50 18.62 p90 20.42
+  5 sweeps: 99.095% of 45216 pieces right, last sweep 0.93 s, us per pair p10 17.18 p50 18.78 p90 20.64
+  6 sweeps: 99.551% of 45216 pieces right, last sweep 0.92 s, us per pair p10 16.99 p50 18.59 p90 20.42
+  7 sweeps: 99.768% of 45216 pieces right, last sweep 0.92 s, us per pair p10 17.12 p50 18.62 p90 20.45
+  8 sweeps: 99.858% of 45216 pieces right, last sweep 0.92 s, us per pair p10 16.99 p50 18.62 p90 20.42
+2190 MHz, 50, 0x0000000000000000

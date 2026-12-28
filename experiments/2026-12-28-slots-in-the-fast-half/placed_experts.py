@@ -41,7 +41,7 @@ say(memory.story)
 if len(memory.free["s"]) > 4000:  # enough for the W1/W3 of a region
     REGIONS.append("sL")
 SLOTS = REGION * len(REGIONS)
-ARMS = [f"{region}/{other}" for region in ("mixed", *REGIONS) for other in "UL"]
+ARMS = os.environ["ARMS"].split(",") if os.environ.get("ARMS") else [f"{region}/{other}" for region in ("mixed", *REGIONS) for other in "UL"]
 
 plan = MoeExpertsV41Plan(E, TOPK, HIDDEN, INTER, swiglu_limit=10.0, out_dtype=torch.bfloat16, idx_dtypes=(torch.int64,),
                          world_size=1, num_slots=SLOTS, slot_map=True)
@@ -119,13 +119,21 @@ def moved(value, half):
 
 
 class Buffers:
+    """``half``: one letter for all, or one each for the inputs, W1/W3's scale codes, the workspace, W2's scale codes and the outputs."""
+
+    made = {}
+
+    def once(self, name, half, make):
+        return self.made.setdefault((name, half), None) or self.made.__setitem__((name, half), make(half)) or self.made[name, half]
+
     def __init__(self, half):
-        packed = [moved(v, half) for v in x] if isinstance(x[0], (torch.Tensor, tuple)) else x
-        self.x, self.shared, self.weight = packed, moved(shared, half), moved(weight, half)
-        self.out = memory.tensor(half, (LAYERS, ROWS, HIDDEN), torch.bfloat16)
-        self.y_all = memory.tensor(half, (ROWS * TOPK, HIDDEN), torch.bfloat16)
-        self.workspace = memory.tensor(half, (workspace_bytes(plan.workspace_specs(ROWS, torch.int64)),), torch.uint8)
-        self.codes = [memory.tensor(half, t.shape, t.dtype) for t in (pool.w13_codes, pool.w13_base, pool.w2_codes, pool.w2_base)]
+        inputs, codes13, work, codes2, outputs = half if len(half) == 5 else half * 5
+        self.x, self.shared, self.weight = self.once("inputs", inputs, lambda h: ([moved(v, h) for v in x], moved(shared, h), moved(weight, h)))
+        self.out, self.y_all = self.once("outputs", outputs, lambda h: (memory.tensor(h, (LAYERS, ROWS, HIDDEN), torch.bfloat16),
+                                                                        memory.tensor(h, (ROWS * TOPK, HIDDEN), torch.bfloat16)))
+        self.workspace = self.once("workspace", work, lambda h: (memory.tensor(h, (workspace_bytes(plan.workspace_specs(ROWS, torch.int64)),), torch.uint8),))[0]
+        self.codes = [t for name, h, of in (("codes13", codes13, (pool.w13_codes, pool.w13_base)), ("codes2", codes2, (pool.w2_codes, pool.w2_base)))
+                      for t in self.once(name, h, lambda h, of=of: tuple(memory.tensor(h, t.shape, t.dtype) for t in of))]
 
     def copy_codes(self):
         for mine, t in zip(self.codes, (pool.w13_codes, pool.w13_base, pool.w2_codes, pool.w2_base)):
@@ -137,7 +145,7 @@ class Buffers:
 
 
 say("inputs are", type(x[0]).__name__)
-buffers = {half: Buffers(half) for half in "UL"}
+buffers = {half: Buffers(half) for half in dict.fromkeys(arm.split("/")[1] for arm in ARMS)}
 memory.release_rest()
 say(f"memory left on the node: {cache._mem_available_bytes() / 2**30:.1f} GiB")
 
@@ -259,7 +267,7 @@ def mean(values):
 lines = ["| path | live rows | part | " + " | ".join(ARMS) + " |", "|---|---:|---|" + "---:|" * len(ARMS)]
 for (path, live, part), rounds in results.items():
     lines.append(f"| {path} | {live} | {part} | " + " | ".join(f"{np.mean([r[arm] for r in rounds]):.2f}" for arm in ARMS) + " |")
-lines += ["", "Milliseconds a step of 40 layers (15.3 without a missing expert, 24.7 with) is shorter than with `mixed/U`:", "",
+lines += ["", f"Milliseconds a step of 40 layers (15.3 without a missing expert, 24.7 with) is shorter than with `{ARMS[0]}`:", "",
           "| live rows | " + " | ".join(ARMS[1:]) + " |", "|---:|" + "---:|" * (len(ARMS) - 1)]
 for live in LIVE:
     hit, miss = results["no miss", live, "both"], results["misses", live, "both"]

@@ -1,0 +1,56 @@
+{"page_kib": 4, "order": "mixed", "border": "0x1080000000", "blocks": {"32768": 3747, "2048": 69}, "free_gib": {"lower": 55.8, "upper": 61.4}, "first": "upper", "took_s": 0.93, "gave_back_s": 0.19}
+{"lower_gib": 54.7, "upper_gib": 60.3, "blocks": {"32": 3677, "2": 20}, "seconds": 1.1}
+2880 handles of 32 MiB: create 2.38 s, map 0.00 s, access 0.57 s; 91.81 GiB of memory gone for 90 GiB
+map them once more in another order 0.58 s, unmap 0.73 s
+located 100.000% of the memory
+GiB: whole pieces lower 29.7 upper 56.7; small ones lower 1.0 upper 2.5; from both halves 0.0
+  stretches of 2 MiB in one half: 100.0%
+  stretches of 32 MiB in one half: 99.8%
+  stretches of 16 MiB in one half: 99.9%
+  stretches of 32 MiB in one half: 99.8%
+  stretches of 64 MiB in one half: 99.5%
+  stretches of 512 MiB in one half: 97.2%
+  by 512 MiB in the order of allocation: 8UUUU9UUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUUU9UUUUUUUUUUUUUUUUUUUU7LLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLLL
+== reads alone (300 rounds; GB/s, median [10% 90%]; difference to `0.0% in the upper half`, 95%)
+  0.0% in the upper half              251.8 [250.7 252.7]  +0.00% +- 0.00
+  6.2% in the upper half              242.3 [241.2 243.1]  -3.77% +- 0.09
+  12.5% in the upper half             238.3 [237.3 239.1]  -5.37% +- 0.07
+  25.0% in the upper half             233.2 [232.2 234.0]  -7.41% +- 0.08
+  50.0% in the upper half             229.8 [228.8 230.4]  -8.69% +- 0.10
+  75.0% in the upper half             233.3 [232.3 234.1]  -7.32% +- 0.10
+  87.5% in the upper half             238.2 [237.2 239.1]  -5.42% +- 0.11
+  93.8% in the upper half             241.9 [240.9 242.6]  -3.91% +- 0.09
+  100.0% in the upper half            248.6 [247.7 249.2]  -1.26% +- 0.10
+  small pieces, lower half            254.6 [252.2 256.1]  +0.99% +- 0.10
+  small pieces, upper half            249.4 [248.3 250.5]  -0.94% +- 0.10
+== with other traffic (300 rounds; GB/s, median [10% 90%]; difference to `read lower, nothing else`, 95%)
+  read lower, nothing else            251.9 [250.8 252.9]  +0.00% +- 0.00
+  read lower, 3% other reads in lower  250.8 [249.9 251.6]  -0.41% +- 0.09
+  read lower, 3% other reads in upper  250.3 [249.5 251.2]  -0.56% +- 0.09
+  read lower, 3% writes in lower      250.0 [249.1 250.7]  -0.70% +- 0.09
+  read lower, 3% writes in upper      250.4 [249.5 251.3]  -0.56% +- 0.08
+  read upper, nothing else            248.6 [247.7 249.3]  -1.25% +- 0.09
+  read upper, 3% other reads in lower  247.8 [246.9 248.4]  -1.58% +- 0.09
+  read upper, 3% other reads in upper  248.1 [247.4 248.7]  -1.47% +- 0.07
+  read upper, 3% writes in lower      247.7 [247.0 248.4]  -1.60% +- 0.09
+  read upper, 3% writes in upper      247.3 [246.5 247.9]  -1.78% +- 0.08
+== stretches of 512 bytes in random order (300 rounds; GB/s, median [10% 90%]; difference to `50% in the upper half`, 95%)
+  50% in the upper half               226.7 [225.3 227.5]  +0.00% +- 0.00
+  0% in the upper half                248.6 [247.1 249.6]  +9.60% +- 0.12
+  100% in the upper half              247.2 [246.0 248.1]  +9.02% +- 0.08
+== copies (300 rounds; GB/s, median [10% 90%]; difference to `both halves to both halves`, 95%)
+  both halves to both halves          214.8 [213.6 215.8]  +0.00% +- 0.00
+  lower to lower                      222.9 [221.6 224.2]  +3.81% +- 0.09
+  upper to upper                      222.7 [221.3 223.7]  +3.70% +- 0.08
+  lower to upper                      232.4 [231.0 233.6]  +8.24% +- 0.09
+  upper to lower                      231.3 [229.8 232.5]  +7.70% +- 0.09
+== halves by timing: references 174 and 72 after 0.15 s; kind 0: 174 of 174 in the upper half; kind 1: 0 of 72 in the upper half
+  1 sweeps: 89.219% of 46073 pieces right, last sweep 0.86 s, us per pair p10 17.12 p50 18.14 p90 20.58
+  2 sweeps: 95.913% of 46073 pieces right, last sweep 0.88 s, us per pair p10 17.09 p50 19.26 p90 20.58
+  3 sweeps: 98.179% of 46073 pieces right, last sweep 0.86 s, us per pair p10 17.12 p50 18.14 p90 20.54
+  4 sweeps: 99.312% of 46073 pieces right, last sweep 0.88 s, us per pair p10 17.09 p50 19.23 p90 20.58
+  5 sweeps: 99.670% of 46073 pieces right, last sweep 0.86 s, us per pair p10 17.12 p50 18.14 p90 20.58
+  6 sweeps: 99.822% of 46073 pieces right, last sweep 0.88 s, us per pair p10 17.12 p50 19.30 p90 20.61
+  7 sweeps: 99.889% of 46073 pieces right, last sweep 0.86 s, us per pair p10 17.12 p50 18.14 p90 20.58
+  8 sweeps: 99.963% of 46073 pieces right, last sweep 0.88 s, us per pair p10 17.09 p50 19.26 p90 20.58
+2190 MHz, 50, 0x0000000000000000
