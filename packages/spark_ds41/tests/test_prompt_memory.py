@@ -13,6 +13,8 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a G
 def on(monkeypatch):
     monkeypatch.setattr(prompt_memory, "enabled", lambda: True)
     monkeypatch.setattr(prompt_memory, "_buffers", [])
+    # Not those of an engine that an earlier test configured.
+    monkeypatch.setattr(cluster_features, "get_chunk_sizes", cluster_features.ChunkSizes)
 
 
 def free() -> int:

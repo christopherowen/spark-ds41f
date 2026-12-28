@@ -123,7 +123,7 @@ def test_a_finished_prompt_is_reused(engine):
         _complete_step(scheduler, scheduler.schedule())
     again = _add(utils, scheduler, "again", 40000, offset=10)
     out = scheduler.schedule()
-    assert again.num_cached_tokens >= 40000 - 256
+    assert again.num_computed_tokens >= 40000 - 256
     assert out.num_scheduled_tokens["again"] <= 256
 
 

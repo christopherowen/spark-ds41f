@@ -117,7 +117,8 @@ def chunk_buffer(
     from spark_ds41.expert_slots.cache import _MappedDeviceArray
 
     index = torch.cuda.current_device() if dev.index is None else dev.index
-    marks = [BODY_ROWS * row_bytes, (get_chunk_sizes().usual_rows or rows) * row_bytes]
+    usual_rows = max(BODY_ROWS, get_chunk_sizes().usual_rows or rows)
+    marks = [BODY_ROWS * row_bytes, usual_rows * row_bytes]
     array = _MappedDeviceArray(rows * row_bytes, marks, index)
     array.map_to(array.size)
     out = torch.as_tensor(array, device=f"cuda:{index}").view(dtype).view(rows, *row_shape)
