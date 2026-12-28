@@ -1,0 +1,18 @@
+22:27:37
+commit 738fd74789b, exit 1
+E       AssertionError
+E       AssertionError
+E               AssertionError
+E       AssertionError
+FAILED tests/test_prompt_memory.py::test_long_prompts_leave_no_memory_on_other_cpus
+FAILED tests/test_prompt_memory.py::test_the_slots_get_their_memory_back_if_the_scheduler_moves_the_thread
+FAILED tests/test_prompt_memory.py::test_the_thread_gets_its_cpus_back_even_if_a_move_fails
+FAILED tests/test_prompt_memory.py::test_the_slots_count_what_waits_for_their_cpu
+4 failed, 7 passed, 14 warnings in 11.71s
+commit 738fd74789b, exit 0
+7 passed, 14 warnings in 7.21s
+commit 6eb2002558c, exit 1
+E       AssertionError
+FAILED tests/test_prompt_memory.py::test_long_prompts_leave_no_memory_on_other_cpus
+1 failed, 10 passed, 14 warnings in 11.70s
+22:28:17

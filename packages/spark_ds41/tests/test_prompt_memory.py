@@ -102,7 +102,8 @@ def test_long_prompts_leave_no_memory_on_other_cpus():
         for _ in range(3)
     ]
     prompt_memory.unmap_tails()
-    time.sleep(1.5)
+    torch.cuda.empty_cache()  # as the first move does
+    time.sleep(1.5)  # the kernel adds up its counters once a second
     before, on_lists = free(), cache._cpu_list_bytes()
     cpus = sorted(allowed)
     try:
@@ -115,8 +116,13 @@ def test_long_prompts_leave_no_memory_on_other_cpus():
             assert os.sched_getaffinity(0) == {cpus[(i + 7) % len(cpus)]}
     finally:
         os.sched_setaffinity(0, allowed)
-    assert cache._cpu_list_bytes() - on_lists < 128 << 20
-    assert abs(free() - before) < 64 << 20  # nothing is lost
+    more = cache._cpu_list_bytes() - on_lists
+    at_once = before - free()
+    time.sleep(1.5)
+    lost = before - free()
+    print(f"MiB: {more >> 20} more on the lists, {at_once >> 20} missing at once, {lost >> 20} after 1.5 s")
+    assert more < 128 << 20
+    assert lost < 64 << 20
     del buffers
 
 

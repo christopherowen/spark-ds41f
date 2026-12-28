@@ -1,0 +1,134 @@
+....FFFF...                                                              [100%]
+=================================== FAILURES ===================================
+_______________ test_long_prompts_leave_no_memory_on_other_cpus ________________
+
+    def test_long_prompts_leave_no_memory_on_other_cpus():
+        """The thread may run on any CPU when a prompt starts and on another when it ends."""
+        allowed = os.sched_getaffinity(0)
+        pool = _pool_with_a_tail(2 << 30)
+        buffers = [
+            prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
+            for _ in range(3)
+        ]
+        prompt_memory.unmap_tails()
+        time.sleep(1.5)
+        before, on_lists = free(), cache._cpu_list_bytes()
+        cpus = sorted(allowed)
+        try:
+            for i, cpu in enumerate(cpus):
+                os.sched_setaffinity(0, {cpu})
+                pool._release_memory()
+                assert prompt_memory.mapped_tail_bytes() > 1600 << 20
+                os.sched_setaffinity(0, {cpus[(i + 7) % len(cpus)]})
+                assert pool._take_memory_back()
+                assert os.sched_getaffinity(0) == {cpus[(i + 7) % len(cpus)]}
+        finally:
+            os.sched_setaffinity(0, allowed)
+        assert cache._cpu_list_bytes() - on_lists < 128 << 20
+>       assert abs(free() - before) < 64 << 20  # nothing is lost
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError
+
+tests/test_prompt_memory.py:119: AssertionError
+____ test_the_slots_get_their_memory_back_if_the_scheduler_moves_the_thread ____
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe9f865835650>
+
+    def test_the_slots_get_their_memory_back_if_the_scheduler_moves_the_thread(monkeypatch):
+        """With 64 KiB pages, 0.7 GiB used to stay behind and the slots were refused their memory."""
+        pool = _pool_with_a_tail(2 << 30)
+        buffers = [
+            prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
+            for _ in range(3)
+        ]
+        prompt_memory.unmap_tails()
+        pool._mapped_arrays[0].unmap_tail()
+        pool._mapped_arrays[0].map_tail()
+        # All but 0.3 GiB of what is available now has to stay available.
+        room = cache._mem_available_bytes() - (300 << 20)
+        monkeypatch.setattr(cache, "MEMORY_BACK_MIN_AVAILABLE", room)
+        map_tails = prompt_memory.map_tails
+    
+        def moved_before_the_buffers_take_their_memory():
+            _another_cpu_if_allowed()
+            map_tails()
+    
+        monkeypatch.setattr(prompt_memory, "map_tails", moved_before_the_buffers_take_their_memory)
+        pool._release_memory()
+>       assert pool._take_memory_back()
+               ^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError
+
+tests/test_prompt_memory.py:153: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  spark_ds41.expert_slots.cache:cache.py:3979 1 expert slots stay without memory: 112.15 GiB is available and they need 0.35
+___________ test_the_thread_gets_its_cpus_back_even_if_a_move_fails ____________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe9f865836150>
+
+    def test_the_thread_gets_its_cpus_back_even_if_a_move_fails(monkeypatch):
+        def cpus_of_all_threads():
+            return {int(tid): os.sched_getaffinity(int(tid)) for tid in os.listdir("/proc/self/task")}
+    
+        def left_on_one_cpu(before):
+            return {t for t, cpus in cpus_of_all_threads().items() if cpus != before.get(t, some)}
+    
+        allowed = os.sched_getaffinity(0)
+        some = set(sorted(allowed)[-3:])  # not all: exactly these have to come back
+        os.sched_setaffinity(0, some)
+        try:
+            pool = _pool_with_a_tail(64 << 20)
+            before, seen = cpus_of_all_threads(), []
+            monkeypatch.setattr(cache, "MEMORY_BACK_MIN_AVAILABLE", 0)
+            pool._release_memory()
+            assert pool._take_memory_back()
+            assert not left_on_one_cpu(before)  # nor a thread that started meanwhile
+    
+            def fails():
+                seen.append(os.sched_getaffinity(0))
+                raise RuntimeError("no memory")
+    
+            monkeypatch.setattr(prompt_memory, "map_tails", fails)
+            monkeypatch.setattr(prompt_memory, "unmap_tails", fails)
+            for move in (pool._release_memory, pool._take_memory_back):
+                with pytest.raises(RuntimeError, match="no memory"):
+                    move()
+>               assert len(seen.pop()) == 1 and os.sched_getaffinity(0) == some
+                       ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               AssertionError
+
+tests/test_prompt_memory.py:184: AssertionError
+________________ test_the_slots_count_what_waits_for_their_cpu _________________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe9f865822210>
+
+    def test_the_slots_count_what_waits_for_their_cpu(monkeypatch):
+        pool = _pool_with_a_tail(1 << 30)
+        pool._release_memory()
+        room = cache.MEMORY_BACK_MIN_AVAILABLE + (1 << 30)
+        monkeypatch.setattr(cache, "_mem_available_bytes", lambda: room - (100 << 20))
+        waits = {"bytes": 50 << 20}
+        monkeypatch.setattr(cache, "_cpu_list_bytes", lambda cpu=None: waits["bytes"])
+        assert not pool._take_memory_back() and not pool._mapped_arrays[0].tail_mapped
+        waits["bytes"] = 150 << 20
+>       assert pool._take_memory_back() and pool._mapped_arrays[0].tail_mapped
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError
+
+tests/test_prompt_memory.py:199: AssertionError
+------------------------------ Captured log call -------------------------------
+WARNING  spark_ds41.expert_slots.cache:cache.py:3979 1 expert slots stay without memory: 3.90 GiB is available and they need 1.00
+WARNING  spark_ds41.expert_slots.cache:cache.py:3979 1 expert slots stay without memory: 3.90 GiB is available and they need 1.00
+=============================== warnings summary ===============================
+../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_prompt_memory.py::test_long_prompts_leave_no_memory_on_other_cpus
+FAILED tests/test_prompt_memory.py::test_the_slots_get_their_memory_back_if_the_scheduler_moves_the_thread
+FAILED tests/test_prompt_memory.py::test_the_thread_gets_its_cpus_back_even_if_a_move_fails
+FAILED tests/test_prompt_memory.py::test_the_slots_count_what_waits_for_their_cpu
+4 failed, 7 passed, 14 warnings in 11.71s
+commit 738fd74789b, exit 1
