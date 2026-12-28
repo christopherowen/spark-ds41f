@@ -502,6 +502,71 @@ def first_half_partials(
 
 
 @_JIT
+def first_half_scores(N: int, K: int, block_M: int = 16, block_N: int = 32, num_stages: int = 4, threads: int = 128,
+                      step_groups: int = 2, act_stages: int | None = None):
+    """Approximate BF16 logits from ``hi`` alone: the drafter's base scores, whose best 16 are scored again in full."""
+    assert block_N == TILE_ROWS
+    STEP = GROUP * step_groups
+    steps = K // STEP
+    slices = HALF // VEC
+    items = block_N * step_groups * slices
+    num_tiles = (N + block_N - 1) // block_N
+    M = T.dynamic("M")
+    source = V._GREEDY_HEADER + _HEADER
+    if block_M == 16 and N * K > V._SINGLE_TILE_EVICT_MIN_ELEMS:
+        source += V._EVICT_FIRST_16B_HEADER
+
+    @T.prim_func
+    def vocab_first_half_scores(
+        A: T.Tensor((M, K), T.bfloat16),
+        W_hi: T.Tensor((num_tiles, K // GROUP, TILE_ROWS, HALF), T.uint8),
+        row_scale: T.Tensor((N,), T.float32),
+        scores: T.Tensor((M, N), T.bfloat16),
+    ):
+        with T.Kernel(num_tiles, T.ceildiv(M, block_M), threads=threads) as (bx, by):
+            pdl.chain()
+            T.import_source(source)
+            A_shared = T.alloc_shared((block_M, STEP), T.bfloat16)
+            q_shared = T.alloc_shared((step_groups, block_N, HALF), T.uint8)
+            B_shared = T.alloc_shared((block_N, STEP), T.bfloat16)
+            C_local = T.alloc_fragment((block_M, block_N), T.float32)
+            codes = T.alloc_local((VEC,), T.uint8)
+            out_a = T.alloc_local((VEC,), T.bfloat16)
+            out_b = T.alloc_local((VEC,), T.bfloat16)
+            tx = T.get_thread_binding()
+            T.clear(C_local)
+            last = num_stages - 1
+            act_stage = 0 if act_stages is None else last - act_stages + 1
+            for s in (
+                T.serial(steps) if num_stages <= 1
+                else T.Pipelined(steps, order=[0, 1, 2, 3], stage=[act_stage, 0, last, last])
+            ):
+                T.copy(A[by * block_M, s * STEP], A_shared)
+                T.copy(W_hi[bx, s * step_groups : (s + 1) * step_groups, :, :], q_shared)
+                for step in T.serial(T.ceildiv(items, threads)):
+                    item = step * threads + tx
+                    if items % threads == 0 or item < items:
+                        j = item // (step_groups * slices)
+                        g = item // slices % step_groups
+                        c = item % slices * VEC
+                        for v in T.vectorized(VEC):
+                            codes[v] = q_shared[g, j, c + v]
+                        T.call_extern("handle", "vllm_vocab_decode_q4_vec32", T.address_of(codes[0]),
+                                      T.address_of(out_a[0]), T.address_of(out_b[0]))
+                        for v in T.vectorized(VEC):
+                            B_shared[j, g * GROUP + c + v] = out_a[v]
+                        for v in T.vectorized(VEC):
+                            B_shared[j, g * GROUP + HALF + c + v] = out_b[v]
+                T.gemm(A_shared, B_shared, C_local, transpose_B=True)
+            for i, j in T.Parallel(block_M, block_N):
+                row, col = by * block_M + i, bx * block_N + j
+                if row < M and col < N:
+                    scores[row, col] = T.Cast(T.bfloat16, C_local[i, j] * row_scale[col])
+
+    return vocab_first_half_scores
+
+
+@_JIT
 def second_half_columns(N: int, K: int, block_M: int = 16, block_N: int = 8, threads: int = 32, step_groups: int = 2, grid_x: int = 384):
     """The lower halves of ``active_cols`` against every token row: the columns that some row can still pick, compacted."""
     STEP = GROUP * step_groups
@@ -595,6 +660,22 @@ def other_calls(n: int, k: int, row_tiles: tuple[int, ...]) -> dict:
         "norms": prepare.call(input_norms, k),
         **{tile: prepare.call(second_half_columns, n, k, block_M=tile, **SECOND_CONFIGS[tile]) for tile in row_tiles},
     }
+
+
+def score_calls(n: int, k: int) -> dict:
+    """``first_half_scores`` for every token tile the drafter launches."""
+    return {
+        tile: prepare.call(first_half_scores, n, k, block_M=tile, **V.screen_tile_config(tile, k, FIRST_CONFIGS))
+        for tile in V.ROW_TILES
+    }
+
+
+def approximate_scores(layer: nn.Module, kernels: dict, x: torch.Tensor, out: torch.Tensor | None = None) -> torch.Tensor:
+    halves = ensure(layer)
+    if out is None:
+        out = torch.empty((len(x), len(halves.lo)), dtype=torch.bfloat16, device=x.device)
+    kernels[V.row_tile(len(x))](x, halves.hi, halves.scale_hi, out)
+    return out
 
 
 @dataclasses.dataclass(frozen=True)
