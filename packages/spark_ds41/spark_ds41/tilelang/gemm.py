@@ -152,6 +152,12 @@ __device__ __forceinline__ void dsv41_cp_async_evict_first(
 """
 
 
+def _live_row(row, rows, load):
+    """``load`` for a live row, zero without a read for the padding of a tile. Padding
+    that repeats the last row instead puts every SM on that row's L2 lines."""
+    return T.if_then_else(row < rows, load, T.cast(0, load.dtype))
+
+
 def _mxfp8_gemm(
     N: int,
     K: int,
@@ -186,8 +192,8 @@ def _mxfp8_gemm(
 
     With ``padded_rows``, ``A`` and ``SFA`` have ``Mp >= M`` rows, a multiple
     of ``block_M`` (the decode workspace). Producers need write only the ``M``
-    live rows: unused MMA lanes repeat the last live activation and scale row,
-    and only live results are stored. No padded scratch contents are read.
+    live rows: unused MMA lanes hold zeros, and only live results are stored. No
+    padded scratch contents are read.
 
     Each output accumulates over K in the same order whatever the tile shape
     or padding, so a row's result does not depend on M or the configuration.
@@ -466,10 +472,11 @@ def _mxfp8_gemm(
             for ko in T.Pipelined(k_blocks, num_stages=num_stages):
                 if padded_rows:
                     for i, k in T.Parallel(block_M, block_K):
-                        A_shared[i, k] = A[
-                            T.min(by * block_M + i, M - 1),
-                            a_k + ko * block_K + k,
-                        ]
+                        A_shared[i, k] = _live_row(
+                            by * block_M + i,
+                            M,
+                            A[T.min(by * block_M + i, M - 1), a_k + ko * block_K + k],
+                        )
                 else:
                     T.copy(A[by * block_M, a_k + ko * block_K], A_shared)
                 if not tile_contiguous:
@@ -514,10 +521,11 @@ def _mxfp8_gemm(
                 # last block row when the tile runs past N.
                 word0 = ko * block_K // SF_WORD_K
                 for i, w in T.Parallel(block_M, block_words):
-                    SFA_shared[i, w] = SFA[
-                        T.min(by * block_M + i, M - 1),
-                        a_word + T.min(word0 + w, sf_words - 1),
-                    ]
+                    SFA_shared[i, w] = _live_row(
+                        by * block_M + i,
+                        M,
+                        SFA[T.min(by * block_M + i, M - 1), a_word + T.min(word0 + w, sf_words - 1)],
+                    )
                 for j, w in T.Parallel(block_N, block_words):
                     row = T.min(bx * block_N + j, total_N - 1)
                     SFB_shared[j, w] = SFB[
@@ -619,16 +627,19 @@ def _mxfp8_gemm_partials(
             for kb in T.Pipelined(shard_blocks, num_stages=num_stages):
                 ko = s * shard_blocks + kb
                 for i, k in T.Parallel(block_M, block_K):
-                    A_shared[i, k] = A[
-                        T.min(by * block_M + i, M - 1), ko * block_K + k
-                    ]
+                    A_shared[i, k] = _live_row(
+                        by * block_M + i,
+                        M,
+                        A[T.min(by * block_M + i, M - 1), ko * block_K + k],
+                    )
                 T.copy(B[bx * block_N, ko * block_K], B_shared)
                 word0 = ko * block_K // SF_WORD_K
                 for i, w in T.Parallel(block_M, block_words):
-                    SFA_shared[i, w] = SFA[
-                        T.min(by * block_M + i, M - 1),
-                        T.min(word0 + w, sf_words - 1),
-                    ]
+                    SFA_shared[i, w] = _live_row(
+                        by * block_M + i,
+                        M,
+                        SFA[T.min(by * block_M + i, M - 1), T.min(word0 + w, sf_words - 1)],
+                    )
                 for j, w in T.Parallel(block_N, block_words):
                     # Same block-grid address as gemm_mxfp8; clamp, then // 32.
                     row = T.min(bx * block_N + j, N - 1)
@@ -821,10 +832,11 @@ def mxfp8_gemm_prefill_wide(
                         T.copy(B[bx * block_N, ko * block_K], B_shared)
                         word0 = ko * block_K // SF_WORD_K
                         for i, w in T.Parallel(block_M, block_words):
-                            SFA_shared[i, w] = SFA[
-                                T.min(by * block_M + i, M - 1),
-                                T.min(word0 + w, sf_words - 1),
-                            ]
+                            SFA_shared[i, w] = _live_row(
+                                by * block_M + i,
+                                M,
+                                SFA[T.min(by * block_M + i, M - 1), T.min(word0 + w, sf_words - 1)],
+                            )
                         for j, w in T.Parallel(block_N, block_words):
                             row = T.min(bx * block_N + j, N - 1)
                             SFB_shared[j, w] = SFB[
@@ -957,10 +969,11 @@ def _mxfp8_grouped_cast(
             for ko in T.Pipelined(k_blocks, num_stages=num_stages):
                 if use_clamped_a:
                     for i, k in T.Parallel(block_M, block_K):
-                        A_shared[i, k] = A[
-                            T.min(by * block_M + i, M - 1),
-                            a_k + ko * block_K + k,
-                        ]
+                        A_shared[i, k] = _live_row(
+                            by * block_M + i,
+                            M,
+                            A[T.min(by * block_M + i, M - 1), a_k + ko * block_K + k],
+                        )
                 else:
                     T.copy(A[by * block_M, a_k + ko * block_K], A_shared)
                 if not tile_contiguous:
@@ -991,9 +1004,11 @@ def _mxfp8_grouped_cast(
                         )
                 word0 = ko * block_words
                 for i, w in T.Parallel(block_M, block_words):
-                    SFA_shared[i, w] = SFA[
-                        T.min(by * block_M + i, M - 1), a_word + word0 + w
-                    ]
+                    SFA_shared[i, w] = _live_row(
+                        by * block_M + i,
+                        M,
+                        SFA[T.min(by * block_M + i, M - 1), a_word + word0 + w],
+                    )
                 for j, w in T.Parallel(block_N, block_words):
                     SFB_shared[j, w] = SFB[(n0 + j) // SF_BLOCK, word0 + w]
                 T.mma_gemm_blockscaled(
@@ -1154,15 +1169,19 @@ def mxfp8_grouped_partials(
             for kb in T.Pipelined(shard_blocks, num_stages=num_stages):
                 ko = s * shard_blocks + kb
                 for i, k in T.Parallel(block_M, block_K):
-                    A_shared[i, k] = A[
-                        T.min(by * block_M + i, M - 1), a_k + ko * block_K + k
-                    ]
+                    A_shared[i, k] = _live_row(
+                        by * block_M + i,
+                        M,
+                        A[T.min(by * block_M + i, M - 1), a_k + ko * block_K + k],
+                    )
                 T.copy(W[n0, ko * block_K], B_shared)
                 word0 = ko * block_words
                 for i, w in T.Parallel(block_M, block_words):
-                    SFA_shared[i, w] = SFA[
-                        T.min(by * block_M + i, M - 1), a_word + word0 + w
-                    ]
+                    SFA_shared[i, w] = _live_row(
+                        by * block_M + i,
+                        M,
+                        SFA[T.min(by * block_M + i, M - 1), a_word + word0 + w],
+                    )
                 for j, w in T.Parallel(block_N, block_words):
                     SFB_shared[j, w] = SFB[(n0 + j) // SF_BLOCK, word0 + w]
                 T.mma_gemm_blockscaled(
@@ -1346,10 +1365,11 @@ def _mxfp8_gemm_rope_mxfp4_decode(
             for ko in T.Pipelined(k_blocks, num_stages=num_stages):
                 if padded_rows:
                     for i, k in T.Parallel(block_M, block_K):
-                        A_shared[i, k] = A[
-                            T.min(by * block_M + i, M - 1),
-                            ko * block_K + k,
-                        ]
+                        A_shared[i, k] = _live_row(
+                            by * block_M + i,
+                            M,
+                            A[T.min(by * block_M + i, M - 1), ko * block_K + k],
+                        )
                 else:
                     T.copy(A[by * block_M, ko * block_K], A_shared)
                 if not tile_contiguous:
@@ -1380,10 +1400,11 @@ def _mxfp8_gemm_rope_mxfp4_decode(
                         )
                 word0 = ko * block_K // SF_WORD_K
                 for i, w in T.Parallel(block_M, block_words):
-                    SFA_shared[i, w] = SFA[
-                        T.min(by * block_M + i, M - 1),
-                        T.min(word0 + w, sf_words - 1),
-                    ]
+                    SFA_shared[i, w] = _live_row(
+                        by * block_M + i,
+                        M,
+                        SFA[T.min(by * block_M + i, M - 1), T.min(word0 + w, sf_words - 1)],
+                    )
                 for j, w in T.Parallel(block_N, block_words):
                     row = T.min(bx * block_N + j, N - 1)
                     SFB_shared[j, w] = SFB[

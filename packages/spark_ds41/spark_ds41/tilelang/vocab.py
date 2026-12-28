@@ -7179,6 +7179,8 @@ def drafter_mxfp4_lm_head_kernel(
             if e < a_segments:
                 r = e // (block_K // 16)
                 g = e % (block_K // 16)
+                # Rows past M are zeros without a read. Reading the last row for each of
+                # them puts all SMs on one L2 line.
                 T.ptx_cp_async(
                     T.access_ptr(A_sh[s, r, g * 16], "w", 16),
                     T.access_ptr(
@@ -7187,6 +7189,7 @@ def drafter_mxfp4_lm_head_kernel(
                         16,
                     ),
                     16,
+                    predicate=by * block_M + r < M,
                 )
         for c in T.unroll(sfa_copies):
             i = c * threads + tx
@@ -7195,6 +7198,7 @@ def drafter_mxfp4_lm_head_kernel(
                     T.access_ptr(SFA_sh[s, i, 0], "w", 1),
                     T.access_ptr(SFA[T.min(by * block_M + i, M - 1), ko], "r", 1),
                     1,
+                    predicate=by * block_M + i < M,
                 )
         for c in T.unroll(sfb_copies):
             v = c * threads + tx
@@ -7301,12 +7305,14 @@ def drafter_mxfp4_lm_head_pp256_kernel(
                     T.access_ptr(A_sh[buf, r, g * 16], "w", 16),
                     T.access_ptr(A[T.min(row0 + r, M - 1), ko * block_K + g * 16], "r", 16),
                     16,
+                    predicate=row0 + r < M,
                 )
         if tx < sub_M:
             T.ptx_cp_async(
                 T.access_ptr(SFA_sh[buf, tx, 0], "w", 1),
                 T.access_ptr(SFA[T.min(row0 + tx, M - 1), ko], "r", 1),
                 1,
+                predicate=row0 + tx < M,
             )
         T.ptx_commit_group()
 
@@ -7395,36 +7401,39 @@ def drafter_mxfp4_lm_head_pp256_kernel(
                 T.sync_threads()
 
                 load_a(A, SFA, A_sh, SFA_sh, base_r + 2 * sub_M, ko, 0, tx)
-                T.mma_gemm_blockscaled(
-                    A_sh[1, :, :], B_sh[bs, :, :], C1,
-                    SFA_sh[1, :, :], SFB_sh[bs, :, :],
-                    transpose_B=True, k_start=0,
-                    sf_a_granularity_k=_DRAFTER_SF_BLOCK,
-                    sf_b_granularity_k=_DRAFTER_SF_BLOCK,
-                )
+                if base_r + 1 * sub_M < M:
+                    T.mma_gemm_blockscaled(
+                        A_sh[1, :, :], B_sh[bs, :, :], C1,
+                        SFA_sh[1, :, :], SFB_sh[bs, :, :],
+                        transpose_B=True, k_start=0,
+                        sf_a_granularity_k=_DRAFTER_SF_BLOCK,
+                        sf_b_granularity_k=_DRAFTER_SF_BLOCK,
+                    )
                 T.ptx_wait_group(0)
                 T.sync_threads()
 
                 load_a(A, SFA, A_sh, SFA_sh, base_r + 3 * sub_M, ko, 1, tx)
-                T.mma_gemm_blockscaled(
-                    A_sh[0, :, :], B_sh[bs, :, :], C2,
-                    SFA_sh[0, :, :], SFB_sh[bs, :, :],
-                    transpose_B=True, k_start=0,
-                    sf_a_granularity_k=_DRAFTER_SF_BLOCK,
-                    sf_b_granularity_k=_DRAFTER_SF_BLOCK,
-                )
+                if base_r + 2 * sub_M < M:
+                    T.mma_gemm_blockscaled(
+                        A_sh[0, :, :], B_sh[bs, :, :], C2,
+                        SFA_sh[0, :, :], SFB_sh[bs, :, :],
+                        transpose_B=True, k_start=0,
+                        sf_a_granularity_k=_DRAFTER_SF_BLOCK,
+                        sf_b_granularity_k=_DRAFTER_SF_BLOCK,
+                    )
                 T.ptx_wait_group(0)
                 T.sync_threads()
 
                 if ko + 1 < k_blocks:
                     load_a(A, SFA, A_sh, SFA_sh, base_r, ko + 1, 0, tx)
-                T.mma_gemm_blockscaled(
-                    A_sh[1, :, :], B_sh[bs, :, :], C3,
-                    SFA_sh[1, :, :], SFB_sh[bs, :, :],
-                    transpose_B=True, k_start=0,
-                    sf_a_granularity_k=_DRAFTER_SF_BLOCK,
-                    sf_b_granularity_k=_DRAFTER_SF_BLOCK,
-                )
+                if base_r + 3 * sub_M < M:
+                    T.mma_gemm_blockscaled(
+                        A_sh[1, :, :], B_sh[bs, :, :], C3,
+                        SFA_sh[1, :, :], SFB_sh[bs, :, :],
+                        transpose_B=True, k_start=0,
+                        sf_a_granularity_k=_DRAFTER_SF_BLOCK,
+                        sf_b_granularity_k=_DRAFTER_SF_BLOCK,
+                    )
                 T.sync_threads()
 
             for i, j in T.Parallel(sub_M, block_N):

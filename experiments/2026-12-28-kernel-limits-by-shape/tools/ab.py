@@ -16,12 +16,14 @@ import torch
 
 BLOCKS, PAIRS, FLUSH = int(os.environ.get("AB_BLOCKS", "10")), 8, 64 << 20
 TRAIN_US, TICK_US = 500, 1.024
+HOST_US, FLUSH_US = 10, 250  # at most, to queue a launch; at least, a 64 MiB write
 OUT = os.environ.get("AB_OUT")
 buffers = []
 
 
 def timed(launch, count, state, served):
-    buffers[0].zero_()
+    for _ in range(1 + count * HOST_US // FLUSH_US):  # the GPU must be busy until the host has queued the whole train
+        buffers[0].zero_()
     if state == "warm":
         launch(0)
     elif state == "served":
