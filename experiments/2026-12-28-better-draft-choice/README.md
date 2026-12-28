@@ -110,7 +110,10 @@ $here/compare.py OUTDIR 1-r10 6-r10 2-keep 5-keep 3-price 4-price
 
 **On top of better guesses.** `2026-12-28-send-guesses-well` changes the reads of a step as well, so the two gains may not add up. Both changes were put on
 its state of 18:20 UTC (`8afb8847666`) on `exp/2026-12-28-better-draft-choice-on-guesses` (`9791b86ce39`; the same lines are added and removed as on r10).
-After the six boots, in the order guesses, both, both, guesses, as far as the time on the node goes. They add up if both beats guesses by about as much as price beats r10.
+They add up if the build with a change beats guesses by about as much as the change beats r10 (or, for both, as price beats r10).
+
+**Order changed at 19:02 UTC**, with r10 and keep booted once each and price running: keep, r10, then the first change alone on top of the guesses (`5f0283e6fc9`,
+step guesses-keep), guesses, and only then price again and both. The first change is to be decided first, by its own two pairs.
 
 ## Recording
 
