@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Boots of the experiment, one after the other: block.sh OUTDIR [LIST]   (LIST: ideas or chunks)
+# Boots of the experiment, one after the other: block.sh OUTDIR [LIST]   (LIST: ideas, chunks or repeats)
 cd "$(dirname "$0")" || exit 1
 while read -r list name arm groups; do
     [[ $list == "${2:-ideas}" ]] || continue
@@ -15,6 +15,9 @@ ideas skip-2 skip c1,c4
 ideas base-2 base copy,c1,c4
 ideas gpu-marks-1 gpu-marks long
 ideas kv-to-slots-3 kv-to-slots c1,c4
+repeats kv-to-slots-4 kv-to-slots c1,c4
+repeats copy30-3 copy30 c1,c4
+repeats base-5 base copy,c1,c4
 chunks chunk-64k-1 chunk-64k short,c1,prefill,long,again
 chunks base-3 base short,c1,prefill,long,again
 chunks chunk-64k-2 chunk-64k short,c1,prefill,long,again
