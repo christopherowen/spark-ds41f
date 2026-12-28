@@ -31,6 +31,7 @@ from vllm.v1.kv_offload.base import (
     TransferResult,
 )
 
+from spark_ds41.kv_offload.end_transfers import END_JOBS, EndTransfers
 from spark_ds41.kv_offload.spec import (
     DEFAULT_BOUNCE_SLOT_BYTES,
     DEFAULT_BOUNCE_SLOTS,
@@ -874,6 +875,8 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
         self._sub_to_public: dict[int, int] = {}
         self._ready_public_results: deque[TransferResult] = deque()
         self._internal_main_results: dict[int, TransferResult] = {}
+        # Finished jobs of saved ends, and whether each could (kv_offload/ends.py).
+        self._end_results: dict[int, bool] = {}
         self._inflight_store_d2h: dict[int, Any] = {}
         self._draining_completions: bool = False
 
@@ -1726,7 +1729,43 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
         self._drain_engine_completions()
         out: list[TransferResult] = []
         while self._ready_public_results:
-            out.append(self._ready_public_results.popleft())
+            result = self._ready_public_results.popleft()
+            if result.job_id >= END_JOBS:
+                self._end_results[int(result.job_id)] = bool(result.success)
+            else:
+                out.append(result)
+        return out
+
+    def _pool_pointers(self, block_ids: list[int]) -> DevicePointers:
+        """Whole blocks of the pool that every KV group takes its blocks from."""
+        count = len(block_ids)
+        return DevicePointers(
+            ptrs=array.array(
+                "Q", (self._g0_base_ptr + b * self._g0_stride for b in block_ids)
+            ),
+            sizes=array.array("Q", [self._payload_bytes] * count),
+            group_block_counts=(count,),
+            group_data_ref_counts=(1,),
+            block_indices=(0,),
+        )
+
+    def begin_end_transfers(self, ends: EndTransfers) -> None:
+        """Start a step's transfers of saved ends, before the step writes any block:
+        first the saves, then the wait for those whose blocks the step writes, and the
+        loads last, for they write blocks themselves."""
+        for job, block_ids, spec in ends.stores:
+            if not self.submit_store(job, self._pool_pointers(block_ids), spec):
+                self._end_results[job] = False
+        if ends.flush:
+            self.wait(ends.flush)
+        for job, block_ids, spec in ends.loads:
+            if not self.submit_load(
+                job, spec, self._pool_pointers(block_ids), expedited=True
+            ):
+                self._end_results[job] = False
+
+    def take_end_results(self) -> dict[int, bool]:
+        out, self._end_results = self._end_results, {}
         return out
 
     def wait(self, job_ids: set[int]) -> None:

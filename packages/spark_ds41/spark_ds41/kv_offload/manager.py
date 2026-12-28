@@ -34,6 +34,7 @@ from vllm.v1.kv_offload.base import (
 )
 from vllm.v1.metrics.cache_hit_source import CacheHitSource
 
+from spark_ds41.kv_offload.end_transfers import is_end_key
 from spark_ds41.kv_offload.saved_slots import SavedSlot, SavedSlots
 from spark_ds41.kv_offload.slot_table import (
     DEFAULT_SESSION_SLOTS,
@@ -222,9 +223,13 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         return acquired_slots, evicted_keys
 
     def _save_slots(self, slots: list[int]) -> None:
-        if self._saved is None or not slots:
+        if self._saved is None:
             return
         table = self._table
+        # Only this run's scheduler knows what a saved end's key stands for.
+        slots = [slot for slot in slots if not is_end_key(table.slot_keys[slot])]
+        if not slots:
+            return
         self._saved.put(
             [
                 SavedSlot(

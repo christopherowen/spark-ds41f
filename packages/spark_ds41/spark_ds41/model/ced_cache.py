@@ -339,5 +339,9 @@ def install_prefix_restore(scheduler) -> None:
     manager.get_num_cached_tokens = count
     # Past the last whole block, a hit goes on to where the cached sequence ended.
     scheduler._saved_ends = install_saved_ends(
-        manager, groups, _eligible, keep_rows=_model_pass_can_be_skipped(scheduler)
+        manager,
+        groups,
+        _eligible,
+        keep_rows=_model_pass_can_be_skipped(scheduler),
+        connector=connector,
     )
