@@ -163,8 +163,17 @@ PATHS = {"no miss": (layer_without_misses, ("decode_w13_1bit",), ("decode_w2_1bi
          "misses": (layer_with_misses, ("late_gate_up", "gate_up", "swiglu"), ("late_down", "down"))}
 
 
+spare = torch.zeros(1, device=device)
+
+
 def nothing(*_, **__):
-    return None
+    """In place of a kernel that is left out. It must be a kernel: ``decode_w2_1bit`` reads its tiles before it waits, which is safe
+    only when the dispatch is over by then; if not, it leaves its counters of finished routes wrong for every later call."""
+    spare.add_(1)
+
+
+def counters_left():
+    return int(torch.count_nonzero(plan._decode_done_cnt))
 
 
 def sweep(run, ids, maps):
@@ -200,6 +209,13 @@ def check(ids, maps, experts, slots, live):
                     torch.cuda.synchronize()
             torch.cuda.synchronize()
             return out[:, :live].clone()
+        if path == "no miss" and live == 3 and os.environ["CHECK"] == "2":  # what leaving out W1/W3 without a kernel in its place does
+            kernel, plan.decode_w13_1bit = plan.decode_w13_1bit, lambda *_: None
+            for _ in range(20):
+                outputs("any", False, True)
+            plan.decode_w13_1bit = kernel
+            say(f"W2 straight after the dispatch, 20 sweeps: {counters_left()} counters left over")
+            plan._decode_done_cnt.zero_()
         reference = outputs("any", True, False)
         for cold in (False, True):
             for wait in (True, False):
@@ -269,6 +285,7 @@ for number in range(ROUNDS):
                     assert seen["any"].float().abs().sum() > 0
                 for k, kernel in kept.items():
                     setattr(plan, k, kernel)
+                assert counters_left() == 0, f"{path}, {part}: counters of finished routes left over"
                 results.setdefault((path, live, part), []).append({arm: float(np.median(v)) for arm, v in ms.items()})
 
 
