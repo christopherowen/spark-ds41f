@@ -57,15 +57,19 @@ def reset():
 
 
 def calibrate(small, other):
-    """The limit between a load from the L2 and one from memory: halfway between their medians."""
-    reset(); read(other); read(small); read(small)
+    """The limit between a load from the L2 and one from memory: halfway between their medians. The lines that should be held are loaded
+    with evict_normal, because a range loaded without a hint or with evict_first may not be kept."""
+    reset(); read(other, NORMAL); read(small, NORMAL); read(small, NORMAL)
     near = cycles(small).float()
-    read(other); read(other)
+    read(other, NORMAL); read(other, NORMAL)
     far = cycles(small).float()
     LIMIT[0] = int((near.median() + far.median()) / 2)
     part = lambda x, q: int(x.quantile(q))
-    return {"near": [part(near, q) for q in (.05, .5, .95)], "far": [part(far, q) for q in (.05, .5, .95)], "limit": LIMIT[0],
-            "near_wrong": float((near >= LIMIT[0]).float().mean()), "far_wrong": float((far < LIMIT[0]).float().mean())}
+    result = {"near": [part(near, q) for q in (.05, .5, .95)], "far": [part(far, q) for q in (.05, .5, .95)], "limit": LIMIT[0],
+              "near_wrong": float((near >= LIMIT[0]).float().mean()), "far_wrong": float((far < LIMIT[0]).float().mean())}
+    if result["near_wrong"] > .05 or result["far_wrong"] > .05:
+        raise SystemExit(f"the sampler cannot tell the L2 from memory: {result}")
+    return result
 
 
 def train(launch, us=500, most=256):

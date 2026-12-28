@@ -1,5 +1,5 @@
 // Reads, writes and prefetches of a memory range with a chosen L2 eviction class, and a sampler that tells how much of a range the L2 holds.
-// A shared library for Python (ctypes): nvcc -O3 -std=c++17 -shared -fPIC -o libl2probe.so l2_probe.cu
+// A shared library for Python (ctypes): nvcc -O3 -std=c++17 -arch=sm_121 -shared -Xcompiler -fPIC -o libl2probe.so l2_probe.cu
 //
 // Classes: 0 none given, 1 evict_first, 2 evict_normal, 3 evict_last, 4 evict_unchanged.
 #include <cuda.h>
@@ -45,12 +45,13 @@ __global__ void copy_range(u64 base, u64 bytes, uint32_t* sink) {
     __shared__ uint4 room[256];
     const u64 step = (u64)gridDim.x * blockDim.x * 16;
     const u64 p = policy<CLASS>();
-    const uint32_t to = (uint32_t)(threadIdx.x * 16);
+    u64 to;  // the address itself, so that the compiler keeps the room
+    asm volatile("cvta.to.shared.u64 %0, %1;" : "=l"(to) : "l"((u64)&room[threadIdx.x]));
     for (u64 at = ((u64)blockIdx.x * blockDim.x + threadIdx.x) * 16; at < bytes; at += step) {
         if constexpr (CLASS == 0)
-            asm volatile("cp.async.cg.shared.global.L2::128B [%0], [%1], 16;" ::"r"(to), "l"(base + at));
+            asm volatile("cp.async.cg.shared.global.L2::128B [%0], [%1], 16;" ::"l"(to), "l"(base + at));
         else
-            asm volatile("cp.async.cg.shared.global.L2::cache_hint.L2::128B [%0], [%1], 16, %2;" ::"r"(to), "l"(base + at), "l"(p));
+            asm volatile("cp.async.cg.shared.global.L2::cache_hint.L2::128B [%0], [%1], 16, %2;" ::"l"(to), "l"(base + at), "l"(p));
         asm volatile("cp.async.wait_all;");
     }
     if (room[threadIdx.x].x == 0x9E3779B9u) sink[threadIdx.x] = 1;
