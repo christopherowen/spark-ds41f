@@ -154,8 +154,8 @@ there and deleted at the end.
    | columns with the largest final norm weight | 15,534 | 48,410 | 27,389 | 84,616 | 101,541 | 104 |
    | input embedding | 15,629 | 48,584 | 27,515 | 84,812 | 101,678 | 106 |
 
-   Directions from the checkpoint alone need no captures but leave twice the rows of held-out fitted ones, about 0.3 ms more a step at 5 to 8
-   rows, so the fitted ones are kept.
+   Directions from the checkpoint alone need no captures but leave twice the rows of held-out fitted ones, an estimated 0.3 ms more a step at 5 to 8
+   rows (16,500 rows more at the measured 130 GB/s; not timed), so the fitted ones are kept.
 
    Why one uncertain row costs the whole step: at 5 to 8 rows 4,039 vocabulary rows are left, and the step's most uncertain row alone accounts
    for 3,368 of them; without it 1,505 would be left. Reading its survivors for that row only saves nothing, because the cost is the

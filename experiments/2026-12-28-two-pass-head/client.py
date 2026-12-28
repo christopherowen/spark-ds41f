@@ -1,28 +1,34 @@
-"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of straight, four, sampled, mid, long)
+"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of straight, four, kinds, sampled, mid, long)
 
 Prose and code at temperature 0: one request at a time (straight), four at once with a pause before
-(four), four at temperature 0.8 with fixed seeds, one at a time (sampled), prompts of 400 to 3,500 tokens after a pause (mid) and one of about 30,000 (long). Each group
+(four), four other kinds of text, one at a time (kinds), four at temperature 0.8 with fixed seeds, one at a time
+(sampled), prompts of 400 to 3,500 tokens after a pause (mid) and one of about 30,000 (long). Each group
 records its first-token time, token rate and the drive's reads before the first token, after it
-and while nothing ran, and a hash of every answer. Runs on the serving node."""
+and while nothing ran, and a hash of every answer. Runs on the serving node.
+No prompt here is one of capture_client.py's: the head's directions were fitted on those."""
 import hashlib, json, re, sys, threading, time, urllib.request, uuid
 
 URL, OUT, GROUPS = sys.argv[1].rstrip("/"), sys.argv[2], sys.argv[3].split(",")
-PROSE = ["Explain how tides form and why some coasts have two high tides a day while others have one.",
+PROSE = ["Explain how glaciers carve valleys and what they leave behind when they melt.",
          "Describe the causes and consequences of the fall of Constantinople in 1453.",
-         "Explain how vaccines train the immune system, from injection to long-term memory.",
-         "Write an essay on how railways changed the economy of nineteenth-century Europe.",
+         "Explain how the human ear turns sound into nerve signals, step by step.",
+         "Write an essay on what the invention of refrigeration did to diets and cities.",
          "Explain why the sky is blue and sunsets are red, for a curious twelve-year-old.",
-         "Describe how the printing press changed religion and politics in early modern Europe.",
-         "Explain how central banks use interest rates to slow inflation, and what can go wrong.",
-         "Write a short story about a lighthouse keeper who finds a message in a bottle."]
-CODE = ["Write a complete Python implementation of an LRU cache using only the standard library, with type hints and tests.",
-        "Write a Go HTTP middleware that rate-limits requests per client IP with a token bucket, with comments.",
-        "Write a Rust function that parses a CSV line with quoted fields, and unit tests for the edge cases.",
+         "Describe how the spice trade shaped the cities around the Indian Ocean.",
+         "Explain how bees choose a new nest site, and what engineers have learned from it.",
+         "Write a short story about a clockmaker who repairs a clock that runs backwards."]
+CODE = ["Write a Python priority queue with changeable priorities using only the standard library, with type hints and tests.",
+        "Write a Go worker pool that retries failed jobs with exponential backoff, with comments.",
+        "Write a Rust function that merges overlapping intervals, and unit tests for the edge cases.",
         "Write a TypeScript React hook that fetches paginated data with caching and cancellation.",
         "Write a Python script that finds duplicate files in a folder tree by size and then by hash.",
-        "Write a SQL schema and queries for a library that lends books, with overdue notices.",
+        "Write a Java class that evaluates arithmetic expressions with parentheses, with tests.",
         "Write a C function that parses an IPv4 address without library calls, with tests.",
         "Write a Bash script that rotates log files by size and keeps the last five, with comments."]
+KINDS = ["Prove that the square root of three is irrational, then generalise the proof to any prime.",
+         "Return a JSON array of ten fictional employees with name, department, salary and start date, and nothing else.",
+         "Écris un dialogue entre un boulanger et un client qui se plaint du prix du pain.",
+         "Make a table that compares copper, aluminium and steel by density, conductivity, price and typical uses."]
 WARM = ["Summarise the plot of Hamlet.", "Write a Python script that renames photos by date.",
         "Explain how a heat pump works.", "Write a C++ matrix class with operator overloading."]
 get = lambda p: urllib.request.urlopen(URL + p, timeout=30).read().decode()
@@ -129,6 +135,9 @@ if "four" in GROUPS:
     for name, texts in (("prose", PROSE), ("code", CODE)):
         group(f"four-{name}", texts[:4], 4)
         group(f"four-{name}", texts[4:], 4)
+if "kinds" in GROUPS:
+    for text in KINDS:
+        group("kinds", [text], 0)
 if "sampled" in GROUPS:
     for i, text in enumerate((PROSE[0], CODE[0], PROSE[3], CODE[3])):
         group("sampled", [text], 0, temperature=0.8, seed=1000 + i)
