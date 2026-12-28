@@ -1078,8 +1078,11 @@ def test_tma_single_read_packed_projection_0ulp(out_dtype):
         assert torch.equal(actual, expected), f"0-ULP mismatch at rows={rows}, dtype={out_dtype}"
 
 
-@pytest.mark.parametrize("head_dtype", [torch.bfloat16, torch.float32])
-def test_drafter_accelerated_heads_dual_exact_and_cudagraph(head_dtype):
+@pytest.mark.parametrize(
+    "head_dtype,halves",
+    [(torch.bfloat16, False), (torch.float32, False), (torch.float32, True)],
+)
+def test_drafter_accelerated_heads_dual_exact_and_cudagraph(head_dtype, halves):
     """Drafter-only MXFP4 lm_head + MXFP8 markov_w2 + Dual-Exact Top-16 rescore:
     leaves target lm_head untouched 0-ULP, supports both BF16 and FP32 heads,
     encodes global indices as FP32 matching ``project_head_markov_greedy_pairs``
@@ -1098,13 +1101,18 @@ def test_drafter_accelerated_heads_dual_exact_and_cudagraph(head_dtype):
     vocab = n - 17
     w_lm = (torch.randn(n, k_lm, device=DEVICE) * 0.15).bfloat16()
     w_lm[0, 5] = 1e-12
-    w_lm[vocab - 1, k_lm - 1] = 1e4
+    if not halves:
+        # The upper halves have one 4-bit scale a row, so one weight 23 times the row's rms leaves the row's rough score mostly
+        # rounding, and the draft can miss it. The served head's rows stay at or below 3.2 times; the random ones here reach that.
+        w_lm[vocab - 1, k_lm - 1] = 1e4
     w_mw = (torch.randn(n, k_mw, device=DEVICE) * 0.35).bfloat16()
     w_mw[7, 13] = 1e-12
 
     lm_layer = _packed_layer(w_lm)
     mw_layer = _packed_layer(w_mw)
     mw_layer.tilelang_markov_head = True
+    # A head that one rank holds whole lends the drafter its upper halves.
+    lm_layer.tilelang_head_halves = halves
     prepare_packed_head(lm_layer, head_dtype)
     prepare_packed_head(mw_layer, head_dtype)
 
@@ -1116,6 +1124,7 @@ def test_drafter_accelerated_heads_dual_exact_and_cudagraph(head_dtype):
     # Target lm_head must be strictly 0-ULP untouched
     assert torch.equal(project_head(lm_layer, x_check), target_before)
     assert not hasattr(lm_layer, "_drafter_mxfp4_lm_weights")
+    assert hasattr(mw_layer, "_drafter_mxfp4_lm_weights") is not halves
 
     # Realistic signal so top-1 and runner-up are well separated across tiles
     r, steps = 4, 5

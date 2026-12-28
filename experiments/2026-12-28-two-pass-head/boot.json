@@ -1,0 +1,45 @@
+{
+  "notes": "candidate-91 r10's one-Spark profile for 64 KiB pages with the spark_ds41 that boot.sh unpacks from a commit, and the head's own time a step written by timing/sitecustomize.py in every arm. Slots stay at tp1.json's 5,640 in all arms.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-two-pass.local.json",
+    "container": {
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{home}/two-pass-head/kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{home}/two-pass-head/arm/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-28-two-pass-head/timing",
+          "/opt/head-timing",
+          "ro"
+        ],
+        [
+          "{home}/two-pass-head/times",
+          "/head-times",
+          "rw"
+        ]
+      ]
+    },
+    "environment": {
+      "PYTHONPATH": "/opt/head-timing:/opt/spark-ds41f/candidate/vllm",
+      "HEAD_TIMES_DIR": "/head-times"
+    },
+    "deployment": {
+      "path": "{home}/two-pass-head/repo"
+    }
+  }
+}
