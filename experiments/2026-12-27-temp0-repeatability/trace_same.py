@@ -3,7 +3,7 @@
 
     trace_same.py STEPS.jsonl [--show N] [--from STEP] [--to STEP]
 
-A decode row is known by the prompt (its length and its last row's best tokens), every token after it and its own
+A decode row is known by the prompt (its length and its last row's best tokens and logit), every token after it and its own
 position. Rows known by the same key
 are compared by their two best logits. Rows behind a refused draft are left out: the engine may skip their work. For each key with more than one value: the values, how often each came, and
 for the rare ones the step, the rows in the batch, the row's place and the requests beside it.
@@ -35,7 +35,7 @@ for s in map(json.loads, open(a.steps)):
                         (s["step"], rid, len(s["ids"]), s["qsl"][i] + j, j, len(s["reqs"])))
                     rows += 1
         if n:
-            if rid not in history: history[rid], start[rid] = [], (s["seq"][i], tuple(s["top"][s["cu"][i + 1] - 1]), round(s["val"][s["cu"][i + 1] - 1][0]))
+            if rid not in history: history[rid], start[rid] = [], (s["seq"][i], tuple(s["top"][s["cu"][i + 1] - 1]), round(s["val"][s["cu"][i + 1] - 1][0], 2))
             history[rid] = history[rid] + got
 again = {k: v for k, v in seen.items() if sum(map(len, v.values())) > 1}
 unlike = {k: v for k, v in again.items() if len(v) > 1}

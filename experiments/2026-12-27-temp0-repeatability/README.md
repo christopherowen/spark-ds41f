@@ -15,6 +15,21 @@ than its query range holds, `combine_sampled_and_draft_tokens` puts the first ro
 commit reads the wrong row. The change counts at most `non_draft` bonus rows: five lines in `adaptive_offsets_kernel`
 (`sampling/tilelang_inputs.py`). `pr1506.patch` holds them unchanged.
 
+## The report on `tp1` was the benchmark's hash, not the engine
+
+Candidate 90 was reported to give 8 different answers in 8 samples on `tp1` and 4 in 4 on `tp2-switched`. The text was
+the same every time. In the recorded runs (`experiments/2026-12-26-resident-experts-gpu-memory/runs/`) all "different"
+answers have the same length: 2,754 and 2,216 characters on `tp1`, 2,688 and 2,272 on `tp2-switched`.
+
+- Since candidate 90 (`0059-Preserve-reasoning_content-and-tolerate-length-trunc.patch`) the server sends the
+  reasoning twice in every chunk, as `reasoning_content` and as `reasoning`.
+- Sonar's `stream_request` (`sonar/matrix.py`) joins both fields of each chunk before it hashes. Its hash therefore
+  depends on where the chunks end, and that depends on how many drafts each step accepted.
+- `tp1` and `tp2` price a draft row by measured step times, so their chunks end elsewhere on every run. `tp4` does not,
+  so its hash stayed the same.
+- `bench_hash.py` sends the benchmark's own request and hashes it both ways. On candidate 90 on `tp1`: 4 different
+  hashes for 4 requests by the benchmark's way, 1 by the text (`runs/tp1-c90-1-hash.txt`).
+
 ## The cause on two Sparks
 
 The two nodes ran the drafter with different mask embeddings.
