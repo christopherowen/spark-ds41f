@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One boot on this node: arm.sh NAME COMMIT DRAFTS GROUPS OUTDIR [record]
 # Starts the engine with COMMIT's spark_ds41 and at most DRAFTS copied drafts a step, runs client.py, keeps the log and
-# stops the engine. "record": with step_log.patch, for counters and routes, not for times.
+# stops the engine. "record": with step_log.py, for counters and routes, not for times.
 set -uo pipefail
 name=$1 commit=$2 drafts=$3 groups=$4 out=$5/$1 mode=${6:+$1}
 cd "$(git rev-parse --show-toplevel)"
@@ -12,7 +12,7 @@ mkdir -p "$out" cache/long-copies-kv cache/step-log
 sudo -n rm -f cache/long-copies-kv/kv_slots.bin
 rm -rf cache/long-copies && mkdir -p cache/long-copies
 git archive "$commit:packages/spark_ds41" spark_ds41 | tar -x -C cache/long-copies || exit 1
-if [[ -n $mode ]]; then patch -s -d cache/long-copies/spark_ds41 -p4 < $here/step_log.patch || exit 1; fi
+if [[ -n $mode ]]; then python3 $here/add_step_log.py cache/long-copies/spark_ds41 || exit 1; fi
 echo "$mode" > cache/step-log/mode
 until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done
 echo "$(date -u +%FT%TZ) commit $commit drafts $drafts groups $groups ${mode:+recording}" > "$out/summary.txt"
