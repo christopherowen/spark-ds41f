@@ -43,7 +43,7 @@ class BuildDirectoryTest(unittest.TestCase):
             rf"^vllm-{self.promoted_inputs['vllm']['revision'][:12]}-[0-9a-f]{{8}}$",
         )
         changed = copy.deepcopy(self.promoted_inputs)
-        changed["nccl"]["revision"] = "0" * 40
+        changed["vllm"]["revision"] = "0" * 40
         self.assertNotEqual(directory, spark.build_directory(changed))
 
     def test_tree_digest_ignores_git_metadata(self) -> None:
@@ -87,7 +87,7 @@ class TileLangCoreBuildTest(unittest.TestCase):
     def setUp(self) -> None:
         self.lock = spark.read_json("upstreams.lock.json")
 
-    def plan(self, lock: dict, max_compile_jobs=None) -> str:
+    def plan(self, lock: dict, max_compile_jobs=None, *, drop_nccl_label: bool = False) -> str:
         import argparse
         import contextlib
         import io
@@ -95,6 +95,8 @@ class TileLangCoreBuildTest(unittest.TestCase):
 
         output = io.StringIO()
         cluster = spark.read_cluster("config/cluster.json", "tp4-ring")
+        if drop_nccl_label:
+            cluster["container"]["expected_labels"].pop("local.spark-ds41f.nccl.tree", None)
         with mock.patch.object(spark, "configuration", return_value=(cluster, None, lock)), \
                 mock.patch.object(spark, "build_problems", return_value=[]), \
                 mock.patch.object(spark, "repository_dirty", return_value=""), \
@@ -106,7 +108,8 @@ class TileLangCoreBuildTest(unittest.TestCase):
 
     def test_inputs_contexts_and_directory_follow_active_projects(self) -> None:
         inputs = spark.build_inputs(self.lock)
-        self.assertEqual(spark.build_projects(inputs), ("vllm", "nccl", "tilelang", "sparknet"))
+        self.assertEqual(spark.build_projects(inputs), ("vllm", "tilelang", "sparknet"))
+        self.assertNotIn("nccl-source", spark.build_contexts(inputs))
         name = spark.build_directory(inputs).name
         self.assertRegex(name, rf"^vllm-{inputs['vllm']['revision'][:12]}-[0-9a-f]{{8}}$")
 
@@ -119,18 +122,34 @@ class TileLangCoreBuildTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             spark.runtime_stage(bare)
 
-    def test_image_plan_uses_runtime_core_base_stage(self) -> None:
+    def test_image_plan_uses_runtime_core_base_stage_without_nccl(self) -> None:
         rendered = self.plan(self.lock)
         self.assertIn("TILELANG_BASE_STAGE=runtime-core-canonical", rendered)
         self.assertIn("RUNTIME_STAGE=runtime-tilelang-sparknet", rendered)
+        for absent in ("nccl-source=", "NCCL_SOURCE_REVISION=", "NCCL_COMPILE_JOBS=", "NCCL_VERSION_CODE="):
+            self.assertNotIn(absent, rendered)
 
-    def test_opt_in_job_cap_covers_nccl_without_changing_default(self) -> None:
+    def test_opt_in_job_cap_bounds_vllm_and_tilelang_without_changing_default(self) -> None:
         original, capped = self.plan(self.lock), self.plan(self.lock, 2)
         self.assertNotIn("NCCL_COMPILE_JOBS=", original)
-        self.assertIn("NCCL_COMPILE_JOBS=2", capped)
+        self.assertNotIn("NCCL_COMPILE_JOBS=", capped)
         self.assertIn("VLLM_COMPILE_JOBS=", capped)
         self.assertIn("TILELANG_COMPILE_JOBS=", capped)
         self.assertIn("at most 2; sized from MemAvailable", capped)
+
+    def test_dockerfile_has_no_nccl_builder_or_custom_nccl_labels(self) -> None:
+        text = (ROOT / "docker/Dockerfile").read_text()
+        stages = {}
+        for block in text.split("\nFROM ")[1:]:
+            header = block.splitlines()[0]
+            code = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("#"))
+            stages[header.split(" AS ")[-1] if " AS " in header else "final"] = code
+        self.assertNotIn("nccl-builder", stages)
+        self.assertNotIn("runtime-core-canonical-sparknet", stages)
+        for stage_name in ("runtime-core", "runtime-core-cuda-13-5-torch-2-16", "runtime-core-canonical"):
+            self.assertNotIn("nccl-builder", stages[stage_name])
+            self.assertNotIn("local.spark-ds41f.nccl.", stages[stage_name])
+            self.assertNotIn("NCCL_VERSION_CODE", stages[stage_name])
 
     def test_smoke_imports_ds41_modules_cleanly(self) -> None:
         script = spark.smoke_script(self.lock)
@@ -419,7 +438,7 @@ class CudaToolkitTest(unittest.TestCase):
         self.assertIn("\nARG RUNTIME_CORE_STAGE=runtime-core\n", text)
         # The default is the base image itself: no instruction of its own.
         self.assertEqual(stages["base"].strip(), "${BASE_IMAGE} AS base")
-        for name in ("vllm-native-builder", "nccl-builder", "tilelang-builder", "sparknet-builder", "runtime-core"):
+        for name in ("vllm-native-builder", "tilelang-builder", "sparknet-builder", "runtime-core"):
             self.assertTrue(stages[name].startswith(f"${{CUDA_STAGE}} AS {name}"), name)
         self.assertTrue(stages["runtime-core-cuda-13-5"].startswith("runtime-core AS runtime-core-cuda-13-5"))
         self.assertEqual([name for name, code in stages.items() if "cuda-toolkit-debs" in code], ["cuda-13-5"])
@@ -447,11 +466,6 @@ class CudaToolkitTest(unittest.TestCase):
                          [install for _, install, _ in spark.TORCH_STAGES.values()])
         self.assertEqual([name for name, code in stages.items() if "torch.version" in code],
                          [check for _, _, check in spark.TORCH_STAGES.values()])
-        # The NCCL release is the lock's: the base image's unless the build passes another.
-        self.assertIn("\nARG NCCL_VERSION_CODE=23007\n", stages["runtime-core"])
-        self.assertEqual(spark.nccl_version_code({"nccl": {"tracking_ref": "refs/tags/v2.30.7-1"}}), 23007)
-        self.assertEqual(spark.nccl_version_code({"nccl": {"tracking_ref": "refs/tags/v2.32.3-1"}}), 23203)
-        self.assertEqual(spark.nccl_version_code({"nccl": {"tracking_ref": "refs/heads/main"}}), 23007)
 
 
 TORCH_SOURCE = {
@@ -492,21 +506,17 @@ class TorchWheelsTest(unittest.TestCase):
         self.assertTrue(torch["url"].startswith("https://download.pytorch.org/whl/nightly/cu135/torch-2.16.0"))
         self.assertIn("nvidia_nccl_cu13-2.32.3-py3-none-manylinux_2_27_aarch64.whl", wheels)
 
-    def test_cuda_13_5_lock_supports_torch_wheel_override_with_matching_nccl(self) -> None:
+    def test_cuda_13_5_lock_supports_torch_wheel_override(self) -> None:
         lock = copy.deepcopy(spark.read_json("releases/spark-ds41f-1107/upstreams.lock.json"))
         lock["sources"]["cuda_toolkit"] = dict(CUDA_TOOLKIT_SOURCE)
-        lock["sources"]["nccl"]["tracking_ref"] = "refs/tags/v2.30.7-1"
         self.assertEqual(spark.torch_problems(lock["sources"]), [])
         inputs = spark.build_inputs(lock)
         self.assertNotIn("torch", inputs)
-        self.assertEqual(spark.nccl_version_code(inputs), 23007)
         self.assertEqual(spark.cuda_stages(inputs), ("cuda-13-5", "runtime-core-cuda-13-5"))
         with_torch = self.with_torch(lock)
-        with_torch["sources"]["nccl"]["tracking_ref"] = "refs/tags/v2.32.3-1"
         self.assertEqual(spark.torch_problems(with_torch["sources"]), [])
         torch_inputs = spark.build_inputs(with_torch)
         self.assertEqual(torch_inputs["torch"]["version"], "2.16.0.dev20261113+cu135")
-        self.assertEqual(spark.nccl_version_code(torch_inputs), 23203)
         self.assertNotIn("torch", spark.build_inputs(spark.read_json("upstreams.lock.json")))
 
     def test_malformed_torch_sources_and_lockfiles_are_refused(self) -> None:
@@ -631,13 +641,15 @@ class BuildResourcePolicyTest(unittest.TestCase):
             stack.enter_context(contextlib.redirect_stdout(io.StringIO()))
             self.assertEqual(spark.command_build_image(argparse.Namespace(cluster_config="named.json", tag="example:capped", apply=True, max_compile_jobs=2)), 0)
             argv = build.call_args.args[0]
-            for value in ("VLLM_COMPILE_JOBS=2", "TILELANG_COMPILE_JOBS=2", "NCCL_COMPILE_JOBS=2"):
+            for value in ("VLLM_COMPILE_JOBS=2", "TILELANG_COMPILE_JOBS=2"):
                 self.assertIn(value, argv)
+            self.assertNotIn("NCCL_COMPILE_JOBS=2", argv)
             self.assertEqual(build.call_args.args[1], spark.BUILD_RESERVE_GIB)
             self.assertEqual(smoke.call_args.kwargs["max_cpus"], 2)
             receipt = json.loads(next((directory / "images").glob("*.json")).read_text())
-            self.assertEqual({k: receipt[k] for k in ("compile_jobs", "max_compile_jobs", "nccl_compile_jobs", "smoke_cpu_limit")},
-                             {"compile_jobs": 2, "max_compile_jobs": 2, "nccl_compile_jobs": 2, "smoke_cpu_limit": 2})
+            self.assertNotIn("nccl_compile_jobs", receipt)
+            self.assertEqual({k: receipt[k] for k in ("compile_jobs", "max_compile_jobs", "smoke_cpu_limit")},
+                             {"compile_jobs": 2, "max_compile_jobs": 2, "smoke_cpu_limit": 2})
 
 
 

@@ -33,7 +33,7 @@ CACHE_ENVIRONMENT = "TILELANG_CACHE_DIR"
 SOURCES = ("tilelang",)
 # Sources the build no longer installs. A lock written before their removal may
 # list one: its image carries the source, so the image tree is still checked.
-RETIRED_SOURCES = ("tile_kernels",)
+RETIRED_SOURCES = ("tile_kernels", "nccl")
 CAPABILITY = "tilelang-kernels"
 # A vLLM series whose DS4.1 model has no kernel-family switch: TileLang is its only
 # family and VLLM_DS41_KERNEL_BACKEND is gone.

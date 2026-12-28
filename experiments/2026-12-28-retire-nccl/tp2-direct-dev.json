@@ -1,0 +1,11 @@
+{
+  "notes": "retire-nccl dev-mode (VLLM_SERVER_DEV_MODE=1) overlay extending tp2-direct.json.",
+  "extends": {
+    "config": "experiments/2026-12-28-retire-nccl/tp2-direct.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}

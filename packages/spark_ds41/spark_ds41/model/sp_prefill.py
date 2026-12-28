@@ -284,10 +284,10 @@ class SPRows:
         return tensor_model_parallel_all_gather(x, dim=0)[: self.num_tokens]
 
     def can_gather_async(self, device: torch.device | None = None) -> bool:
-        """Whether ``gather_many_async`` can run asynchronously (DirectMesh or PyNCCL)."""
+        """Whether ``gather_many_async`` can run asynchronously over DirectMesh."""
         if not model_parallel_is_initialized():
             return False
-        if _tp_direct_mesh() is None and _tp_pynccl_comm() is None:
+        if _tp_direct_mesh() is None:
             return False
         if not torch.cuda.is_available() or torch.cuda.is_current_stream_capturing():
             return False
@@ -303,7 +303,7 @@ class SPRows:
 
     def _prepare_gather_many(
         self, *tensors: torch.Tensor, padded_rows: tuple[int, ...] = ()
-    ) -> tuple[list[torch.Tensor], tuple[int, ...], object | None]:
+    ) -> tuple[list[torch.Tensor], tuple[int, ...]]:
         inputs = []
         for x in tensors:
             x = materialize(x)
@@ -313,68 +313,14 @@ class SPRows:
                 )
             inputs.append(x)
         limits = padded_rows + (self.num_tokens,) * (len(inputs) - len(padded_rows))
-        comm = (
-            getattr(get_tp_group().device_communicator, "pynccl_comm", None)
-            if model_parallel_is_initialized()
-            else None
-        )
-        if comm is not None and getattr(comm, "disabled", False):
-            comm = None
-        return inputs, limits, comm
-
-    def _launch_pynccl_gather(
-        self,
-        inputs: list[torch.Tensor],
-        limits: tuple[int, ...],
-        comm,
-        *,
-        stream: torch.cuda.Stream | None = None,
-        ready_event: torch.cuda.Event | None = None,
-        done_event: torch.cuda.Event | None = None,
-    ) -> tuple[torch.Tensor, ...]:
-        outs = []
-        pairs = []
-        for x, rows in zip(inputs, limits):
-            inp = x.contiguous()
-            alloc_rows = max(self.padded_rows, rows)
-            out = torch.empty(
-                (alloc_rows, *inp.shape[1:]), dtype=inp.dtype, device=inp.device
-            )
-
-            outs.append(out[:rows])
-            pairs.append((out[: self.padded_rows], inp))
-        if stream is not None:
-            main = torch.cuda.current_stream(inputs[0].device)
-            if ready_event is not None:
-                ready_event.record(main)
-                stream.wait_event(ready_event)
-            else:
-                stream.wait_stream(main)
-        from spark_ds41.tilelang import collectives
-
-        if self.world_size == 3 and collectives.chain3_relay():
-            for dst, src in pairs:
-                collectives.all_gather_chain3(comm, dst, src, self.rank, stream=stream)
-        else:
-            comm.group_start()
-            for dst, src in pairs:
-                if stream is None:
-                    comm.all_gather(dst, src)
-                else:
-                    comm.all_gather(dst, src, stream=stream)
-            comm.group_end()
-        if stream is not None and done_event is not None:
-            done_event.record(stream)
-        return tuple(outs)
+        return inputs, limits
 
     def gather_many(
         self, *tensors: torch.Tensor, padded_rows: tuple[int, ...] = ()
     ) -> tuple[torch.Tensor, ...]:
         """All-gather several L-row tensors into their first T rows (or ``padded_rows``
-        when given for a tensor) in one grouped collective when available."""
-        inputs, limits, comm = self._prepare_gather_many(
-            *tensors, padded_rows=padded_rows
-        )
+        when given for a tensor) in one grouped DirectMesh collective when available."""
+        inputs, limits = self._prepare_gather_many(*tensors, padded_rows=padded_rows)
         mesh = _tp_direct_mesh() if inputs else None
         if (
             mesh is not None
@@ -384,63 +330,30 @@ class SPRows:
             outs, wait = mesh.allgather_many_async(inputs, out_rows=limits)
             wait()
             return tuple(o.clone() for o in outs)
-        if comm is None:
-            outs = []
-            for x, rows in zip(inputs, limits):
-                gathered = tensor_model_parallel_all_gather(x, dim=0)
-                if rows > gathered.shape[0]:
-                    padded = x.new_empty((rows, *x.shape[1:]))
-                    padded[: gathered.shape[0]].copy_(gathered)
-                    outs.append(padded)
-                else:
-                    outs.append(gathered[:rows])
-            return tuple(outs)
-        return self._launch_pynccl_gather(inputs, limits, comm)
+        outs = []
+        for x, rows in zip(inputs, limits):
+            gathered = tensor_model_parallel_all_gather(x, dim=0)
+            if rows > gathered.shape[0]:
+                padded = x.new_empty((rows, *x.shape[1:]))
+                padded[: gathered.shape[0]].copy_(gathered)
+                outs.append(padded)
+            else:
+                outs.append(gathered[:rows])
+        return tuple(outs)
 
     def gather_many_async(
         self, *tensors: torch.Tensor, padded_rows: tuple[int, ...] = ()
     ) -> tuple[tuple[torch.Tensor, ...], Callable[[], None]]:
-        """Start an async grouped all-gather (Zero-SM DirectMesh when available,
-        else PyNCCL on ``_side_stream``) and return ``(outs, wait_fn)``."""
-        inputs, limits, comm = self._prepare_gather_many(
-            *tensors, padded_rows=padded_rows
-        )
+        """Start an async grouped all-gather over Zero-SM DirectMesh when available
+        and return ``(outs, wait_fn)``."""
+        inputs, limits = self._prepare_gather_many(*tensors, padded_rows=padded_rows)
         if not inputs or not self.can_gather_async(inputs[0].device):
             return self.gather_many(*tensors, padded_rows=padded_rows), (lambda: None)
         mesh = _tp_direct_mesh()
         if mesh is not None and mesh.can_allgather_many(inputs, padded_rows=limits):
             outs, mesh_wait = mesh.allgather_many_async(inputs, out_rows=limits)
             return outs, lambda: mesh_wait()
-        if comm is None:
-            return self.gather_many(*tensors, padded_rows=padded_rows), (lambda: None)
-        inputs = [x.contiguous() for x in inputs]
-        device = inputs[0].device
-        side = _side_stream(device)
-        ready_ev, done_ev = _next_gather_events(device)
-        outs = self._launch_pynccl_gather(
-            inputs,
-            limits,
-            comm,
-            stream=side,
-            ready_event=ready_ev,
-            done_event=done_ev,
-        )
-        # Keep both contiguous sources and outputs alive until main waits on done_ev
-        # so the caching allocator cannot recycle them on main mid-transfer.
-        held: tuple[list[torch.Tensor], tuple[torch.Tensor, ...]] | None = (
-            inputs,
-            outs,
-        )
-        waited = False
-
-        def wait() -> None:
-            nonlocal waited, held
-            if not waited:
-                waited = True
-                torch.cuda.current_stream(device).wait_event(done_ev)
-                held = None
-
-        return outs, wait
+        return self.gather_many(*tensors, padded_rows=padded_rows), (lambda: None)
 
     def gather_mxfp8(self, x_q, *extra: torch.Tensor):
         """All-gather this rank's L-row ``MXFP8Rows`` (and any ``extra`` L-row
@@ -525,85 +438,17 @@ class SPRows:
         of all T rows, ``[N, L, *row_shape]``, [s] from rank s.
 
         ``project(start, stop, out)`` writes this rank's column block of rows
-        ``start:stop`` into ``out``. Each slice's peer blocks are projected into a send
-        buffer and exchanged into ``out[:, lo:hi]`` on a side stream (``copy_self=False``)
-        while this rank's own block of the slice is projected straight into
-        ``out[rank, lo : lo + real]`` without allocating a full-row intermediate or
-        copying the self-block. ``then()`` runs on the current stream after the last
-        projection, before the last exchange is awaited. Rows past this rank's real
-        rows are not written.
-
-        Under the one-shot RoCE policy, one slice is one full-row projection,
-        ``then()`` and the TP group's row exchange (``exchange_rows``, one-shot RoCE
-        when the rows fit, else PyNCCL); two or more slices take the PyNCCL
-        pipeline above."""
-        local, world, tokens = self.local_rows, self.world_size, self.num_tokens
-        comm = _tp_pynccl_comm()
-        slices = max(slices, 1)
-        roce_rows = (
-            getattr(_tp_roce_comm(), "should_all_to_all_rows", None) is not None
-        )
-        if comm is None or (roce_rows and slices == 1):
-            local_kv = torch.empty((tokens, *row_shape), dtype=dtype, device=device)
-            if tokens:
-                project(0, tokens, local_kv)
-            if then is not None:
-                then()
-            return self.exchange_rows(local_kv)
-        out = torch.empty((world, local, *row_shape), dtype=dtype, device=device)
-        send = torch.empty((world * local, *row_shape), dtype=dtype, device=device)
-        bounds = [local * i // slices for i in range(slices + 1)]
-        use_cuda_streams = device.type == "cuda" and torch.cuda.is_available()
-        main = torch.cuda.current_stream(device) if use_cuda_streams else None
-        side = _side_stream(device) if use_cuda_streams else None
-        try:
-            for lo, hi in zip(bounds, bounds[1:]):
-                slice_rows = hi - lo
-                if slice_rows == 0:
-                    continue
-                send_slice = send[world * lo : world * hi].view(
-                    world, slice_rows, *row_shape
-                )
-                slice_total = 0
-                for owner in range(world):
-                    real = max(0, min(hi, tokens - owner * local) - lo)
-                    slice_total += real
-                    if owner != self.rank and real:
-                        start = owner * local + lo
-                        project(start, start + real, send_slice[owner, :real])
-                if slice_total:
-                    flat_send = send_slice.view(world * slice_rows, *row_shape)[
-                        :slice_total
-                    ]
-                    if use_cuda_streams:
-                        side.wait_stream(main)
-                        with torch.cuda.stream(side):
-                            comm.all_to_all_rows(
-                                out[:, lo:hi],
-                                flat_send,
-                                slice_rows,
-                                stream=side,
-                                copy_self=False,
-                            )
-                    else:
-                        comm.all_to_all_rows(
-                            out[:, lo:hi],
-                            flat_send,
-                            slice_rows,
-                            stream=None,
-                            copy_self=False,
-                        )
-                real_me = max(0, min(hi, tokens - self.rank * local) - lo)
-                if real_me:
-                    start = self.rank * local + lo
-                    project(start, start + real_me, out[self.rank, lo : lo + real_me])
-            if then is not None:
-                then()
-        finally:
-            if use_cuda_streams:
-                # send and out are freed only after this wait, on this stream.
-                main.wait_stream(side)
-        return out
+        ``start:stop`` into ``out``, ``then()`` runs on the current stream after the
+        projection, and the TP group's SparkNet RoCE row exchange (one-shot or
+        DirectMesh) delivers every rank's real rows."""
+        del slices
+        tokens = self.num_tokens
+        local_kv = torch.empty((tokens, *row_shape), dtype=dtype, device=device)
+        if tokens:
+            project(0, tokens, local_kv)
+        if then is not None:
+            then()
+        return self.exchange_rows(local_kv)
 
     def empty_padded(
         self, row_shape: tuple[int, ...], dtype: torch.dtype, device: torch.device
@@ -741,7 +586,6 @@ class SPRows:
         of it are projected, while this rank's own block and the next slice
         are."""
         from spark_ds41.tilelang import columns
-        from spark_ds41.tilelang.collectives import exchange_into
 
         local, world, tokens = self.local_rows, self.world_size, self.num_tokens
         send = torch.empty((world, local, *row_shape), dtype=dtype, device=device)
@@ -1080,10 +924,6 @@ class SPRows:
 
     def exchange_into(self, send: torch.Tensor, recv) -> None:
         """Exchange ``send[peer]`` into ``recv[peer]`` for every peer ``!= rank``."""
-        from spark_ds41.tilelang.collectives import exchange_into
-
-        dev_comm = get_tp_group().device_communicator
-        comm = dev_comm.pynccl_comm
         roce_comm = _tp_roce_comm()
         if (
             isinstance(recv, torch.Tensor)
@@ -1094,112 +934,24 @@ class SPRows:
             return
         if self._roce_exchange_list(roce_comm, send, recv):
             return
-        if comm is None or getattr(comm, "disabled", False):
-            shape_desc = (
-                tuple(send.shape)
-                if isinstance(send, torch.Tensor)
-                else [tuple(t.shape) for t in send]
-            )
-            dtype_desc = (
-                send.dtype
-                if isinstance(send, torch.Tensor)
-                else (send[0].dtype if send else None)
-            )
-            raise RuntimeError(
-                f"SparkNet RoCE-only policy cannot exchange {shape_desc} {dtype_desc}"
-            )
-        exchange_into(comm, send, recv, self.rank, self.world_size)
+        shape_desc = (
+            tuple(send.shape)
+            if isinstance(send, torch.Tensor)
+            else [tuple(t.shape) for t in send]
+        )
+        dtype_desc = (
+            send.dtype
+            if isinstance(send, torch.Tensor)
+            else (send[0].dtype if send else None)
+        )
+        raise RuntimeError(
+            f"SparkNet RoCE-only policy cannot exchange {shape_desc} {dtype_desc}"
+        )
 
     def exchange_many_into(self, *pairs) -> None:
-        """Exchange multiple `(send, recv)` pairs in one collective group when possible."""
-        if not pairs:
-            return
-        if (
-            len(pairs) == 1
-            or not model_parallel_is_initialized()
-            or type(self).exchange_into is not _DEFAULT_EXCHANGE_INTO
-            or "exchange_into" in self.__dict__
-        ):
-            for send, recv in pairs:
-                self.exchange_into(send, recv)
-            return
-        from spark_ds41.tilelang import collectives
-
-        dev_comm = get_tp_group().device_communicator
-        comm = dev_comm.pynccl_comm
-        roce_comm = _tp_roce_comm()
-        nccl_pairs = []
+        """Exchange multiple `(send, recv)` pairs over SparkNet RoCE."""
         for send, recv in pairs:
-            if (
-                isinstance(recv, torch.Tensor)
-                and roce_comm is not None
-                and _roce_should_exchange(roce_comm, send, recv)
-            ):
-                roce_comm.exchange_into(send, recv)
-            elif self._roce_exchange_list(roce_comm, send, recv):
-                pass
-            else:
-                nccl_pairs.append((send, recv))
-        if not nccl_pairs:
-            return
-        if comm is None or getattr(comm, "disabled", False):
-            raise RuntimeError(
-                f"SparkNet RoCE-only policy cannot exchange {len(nccl_pairs)} pair(s) without PyNCCL"
-            )
-        if (
-            len(nccl_pairs) == 1
-            or (self.world_size == 4 and collectives.ring4_relay())
-            or (self.world_size == 3 and collectives.chain3_relay())
-            or not hasattr(comm, "group_start")
-        ):
-            for send, recv in nccl_pairs:
-                collectives.exchange_into(
-                    comm, send, recv, self.rank, self.world_size
-                )
-            return
-        comm.group_start()
-        for send, recv in nccl_pairs:
-            for peer in range(self.world_size):
-                if peer != self.rank:
-                    collectives._send(comm, send[peer], peer)
-                    collectives._recv(comm, recv[peer], peer)
-        comm.group_end()
-
-    def exchange_many_ring4_phased(
-        self, side: torch.cuda.Stream, *pairs
-    ) -> torch.cuda.Event | None:
-        """Run grouped 2-phase ring4_relay on ``side`` and return an event recorded
-        after Phase 1 (when recv[nxt] and recv[prv] are ready), or None if fallback."""
-        if (
-            self.world_size != 4
-            or not model_parallel_is_initialized()
-            or not all(isinstance(recv, torch.Tensor) for _, recv in pairs)
-        ):
-            return None
-        from spark_ds41.tilelang import collectives
-
-        if not collectives.ring4_relay():
-            return None
-        roce_comm = _tp_roce_comm()
-        if roce_comm is not None and any(
-            _roce_should_exchange(roce_comm, send, recv) for send, recv in pairs
-        ):
-            return None
-        dev_comm = get_tp_group().device_communicator
-        comm = dev_comm.pynccl_comm
-        if comm is None or getattr(comm, "disabled", False) or not hasattr(comm, "group_start"):
-            return None
-        ev_p1 = torch.cuda.Event(enable_timing=False)
-        with torch.cuda.stream(side):
-            collectives.exchange_many_into_ring4(
-                comm,
-                pairs,
-                self.rank,
-                self.world_size,
-                phase1_event=ev_p1,
-                stream=side,
-            )
-        return ev_p1
+            self.exchange_into(send, recv)
 
 
 _DEFAULT_GATHER_MXFP8 = SPRows.gather_mxfp8
@@ -1402,18 +1154,6 @@ def _tp_direct_mesh():
     if mesh is None or getattr(mesh, "failed", False):
         return None
     return mesh
-
-
-def _tp_pynccl_comm():
-    """The TP group's PyNCCL communicator when active, else None."""
-    try:
-        dev_comm = get_tp_group().device_communicator
-    except Exception:
-        return None
-    comm = getattr(dev_comm, "pynccl_comm", None)
-    if comm is None or getattr(comm, "disabled", False):
-        return None
-    return comm
 
 
 def _roce_should_exchange(

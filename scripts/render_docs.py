@@ -954,7 +954,14 @@ def render_current_state_active_settings(data: dict[str, Any]) -> str:
         if tk_u else ""
     )
     sn_u = up_map["sparknet"]
-    nccl_u = up_map["nccl"]
+    nccl_u = up_map.get("nccl")
+    nccl_note = (
+        f", NCCL {nccl_u.get('version') or '2.30.7'} "
+        f"({nccl_u['patch_count'] or 0} {'patch' if (nccl_u['patch_count'] or 0) == 1 else 'patches'}, "
+        f"tree `{nccl_u['tree'][:8]}`)"
+        if nccl_u
+        else ""
+    )
     cuda_u = up_map.get("cuda_toolkit")
     cuda_note = f", CUDA {cuda_u['version']}" if cuda_u else ""
     hosts = data["hosts"]
@@ -1029,7 +1036,7 @@ def render_current_state_active_settings(data: dict[str, Any]) -> str:
                     if "vllm-project/vllm" in (vllm_u.get("upstream") or "")
                     else f"Local Inference Lab `integration/karmic-kraken-beta` vLLM `{vllm_u['revision'][:8]}` + `{vllm_u['patch_series']}` ({vllm_u['patch_count']} patches, patch head `{vllm_u['patch_head'][:8]}`, tree `{vllm_u['tree'][:8]}`)"
                 )
-                + f", TileLang {tl_u['version']} ({tl_u['patch_count'] or 0} {'patch' if (tl_u['patch_count'] or 0) == 1 else 'patches'}){tk_sources}, sparknet {sn_u['version']} ({sn_u['patch_count'] or 0} {'patch' if (sn_u['patch_count'] or 0) == 1 else 'patches'}), NCCL {nccl_u.get('version') or '2.30.7'} ({nccl_u['patch_count'] or 0} {'patch' if (nccl_u['patch_count'] or 0) == 1 else 'patches'}, tree `{nccl_u['tree'][:8]}`){cuda_note}; direct checkpoint loader (`--load-format direct`, `VLLM_PLUGINS` empty)"
+                + f", TileLang {tl_u['version']} ({tl_u['patch_count'] or 0} {'patch' if (tl_u['patch_count'] or 0) == 1 else 'patches'}){tk_sources}, sparknet {sn_u['version']} ({sn_u['patch_count'] or 0} {'patch' if (sn_u['patch_count'] or 0) == 1 else 'patches'}){nccl_note}{cuda_note}; direct checkpoint loader (`--load-format direct`, `VLLM_PLUGINS` empty)"
             ),
         ),
         (
