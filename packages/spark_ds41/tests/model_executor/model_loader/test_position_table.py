@@ -130,6 +130,17 @@ def test_rows_locked_later_have_their_values_and_are_registered(tmp_path):
             assert attributes.type == cudart.cudaMemoryType.cudaMemoryTypeHost
 
 
+def test_a_dropped_table_gives_its_memory_back(tmp_path):
+    before = _locked_bytes()
+    for _ in range(3):  # the next one may get the same addresses
+        table = PositionTable(_values(20_000), str(tmp_path), locked_rows=1_000)
+        table.lock(20_000)
+        assert _locked_bytes() - before == 20_000 * 256 // mmap.PAGESIZE * mmap.PAGESIZE + mmap.PAGESIZE
+        torch.cuda.synchronize()
+        del table
+        assert _locked_bytes() == before
+
+
 def test_a_step_does_not_start_without_its_rows(tmp_path, monkeypatch):
     table = PositionTable(_values(30_000), str(tmp_path), locked_rows=16_384)
     lock = PositionLock([table])

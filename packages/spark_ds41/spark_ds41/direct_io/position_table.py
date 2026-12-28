@@ -22,7 +22,7 @@ from collections.abc import Iterable
 import numpy as np
 import torch
 
-from spark_ds41.worker.mem_utils import lock_for_kernels
+from spark_ds41.worker.mem_utils import lock_for_kernels, unlock_for_kernels
 
 logger = logging.getLogger("vllm." + __name__)
 
@@ -30,6 +30,12 @@ LOCKED_ROWS = 128 * 1024
 AHEAD_ROWS = 8 * 1024  # locked past a request's last position when more are needed
 _DRAFT_ROWS = 64  # more than a step's drafts reach past its last position
 _WRITE_BYTES = 32 << 20
+
+
+def _release(mapping: mmap.mmap, blocks: list[tuple[int, int]]) -> None:
+    """Take back what ``lock`` did; ``mapping`` is only named so that it goes last."""
+    for address, nbytes in blocks:
+        unlock_for_kernels(address, nbytes)
 
 
 class PositionTable:
@@ -44,6 +50,7 @@ class PositionTable:
         nbytes = self.rows * self.row_bytes
         self._fd = os.open(directory, os.O_TMPFILE | os.O_RDWR | os.O_CLOEXEC, 0o600)
         weakref.finalize(self, os.close, self._fd)
+        self._blocks: list[tuple[int, int]] = []  # registered: address and size
         step = max(1, _WRITE_BYTES // self.row_bytes)
         for first in range(0, self.rows, step):
             piece = memoryview(values[first : first + step].cpu().contiguous().numpy()).cast("B")
@@ -57,6 +64,8 @@ class PositionTable:
         self._protect(0, -(-nbytes // mmap.PAGESIZE) * mmap.PAGESIZE, 0)
         self._bytes = memoryview(self._map)
         self._base = np.frombuffer(self._map, dtype=np.uint8).ctypes.data
+        # A registration outlives its mapping, and would then refuse the next one there.
+        weakref.finalize(self, _release, self._map, self._blocks).atexit = False
         self._locked_bytes = self.locked_rows = 0
         self.lock(locked_rows)
         storage = torch._C._construct_storage_from_data_pointer(self._base, values.device, nbytes)
@@ -86,6 +95,7 @@ class PositionTable:
             at += got
         os.posix_fadvise(self._fd, begin, last - begin, os.POSIX_FADV_DONTNEED)
         lock_for_kernels(self._base + begin, stop - begin)
+        self._blocks.append((self._base + begin, stop - begin))
         self._locked_bytes = stop
         self.locked_rows = min(self.rows, stop // self.row_bytes)
 
