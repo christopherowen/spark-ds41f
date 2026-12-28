@@ -1,7 +1,7 @@
 # One Spark: do not hold up the GPU while reads are handed to the drive
 
 - **Date:** 2026-12-28
-- **Status:** the first step meets its rule and can be merged by itself (`3b74032670b`; its code is `36ea7f81485`). The second step is open.
+- **Status:** the first step meets its rule and can be merged by itself (`3b74032670b`; its code is `36ea7f81485`). The second and third are open.
 - **Base commit:** `3110838d417` (candidate-91 r10)
 - **One variable:** `spark_ds41` with and without the change (`change.json`, `base.json`).
 
@@ -160,11 +160,11 @@ first step the thread still does its bookkeeping between the routes and that rea
 
 ### Rule, written before any boot
 
-Four boots on one node, in the order without, with, with, without. Keep it if
+Two boots without and two with it on one node, in an order that is the same backwards. Keep it if
 
 - both boots with it beat both without it in decode with one request,
 - the first token of a long prompt and decode with four requests are not slower by more than the spread of the two boots without it,
-- every answer at temperature 0 is the same in all four boots,
+- every answer at temperature 0 is the same in these boots,
 - and `host_path.py` chooses the same slots, for reads and for guesses, in every layer of the recording.
 
 ### Where the time goes
@@ -212,6 +212,31 @@ read and every guess, and all tables of the pool are equal after every step, bit
 
 (Unit tests ran beside the full replay. On the quiet node 200 steps gave 81 and 12 us with one missing expert.) What is left is mostly the copy of the state before the step, 11 us.
 
+## Third step: the experts before the routes are known
+
+**Base commit:** `00551075fe3` (the second step). **One variable:** `spark_ds41` with and without the third step.
+
+### Why
+
+A layer whose experts are all in memory still waits: the thread learns the routes 7 us after the router, and the first expert kernel starts 80 us after that. In the traces of the
+first step the thread is far ahead of the GPU when it starts to wait for the routes: 0.80 ms in the median, 0.43 ms in the shortest tenth of these layers. So the first expert
+kernels can be queued before the routes are known, and the GPU goes from the router to the experts without a pause.
+
+### What changed
+
+- `start_decode` launches the first two kernels of such a layer, the layout of the routes and the W13 half, while the GPU is still computing the routes. The layout kernel reads the
+  map from experts to slots and leaves out an expert that has none.
+- When the thread knows the routes it compares them with the map as it was at the launch. If every routed expert had a slot, `finish_decode` launches the rest: the same kernels on the
+  same inputs as before, so the same bits.
+- If one had none, the layer is computed as before, and the W13 half that was started is thrown away. That costs the GPU about 0.3 ms in a layer that waits longer than that for the drive.
+- The routes count as known only behind the layout kernel. So nobody changes the map while the GPU reads it, and no slot is given away before the thread has seen the routes.
+
+### Rule, written before any boot
+
+Six boots on one node, in the order first, second, third, third, second, first step. The third step is kept if both of its boots beat both boots of the second step in decode with one
+request, the first token of a long prompt and decode with four requests are not slower by more than the spread of the second step's two boots, and every answer at temperature 0 is the
+same in all six boots. If layers with missing experts lose time, the trace has to show why. The rule of the second step is read from the same six boots, against the first step.
+
 ## Commands
 
 ```bash
@@ -229,7 +254,8 @@ experiments/2026-12-28-start-kernels-before-reads/compare.py RUNS base-1 change-
 experiments/2026-12-28-start-kernels-before-reads/trace.sh base|change OUTDIR
 by_missing.py base=base-1.sqlite,base-2.sqlite change=change-1.sqlite,change-2.sqlite
 
-# Second step: the host's part alone, with each version of spark_ds41 mounted in the image (RECORDING is `natural.pkl`), and a boot without the step
+# Second and third step: the host's part alone, with each version of spark_ds41 mounted in the image (RECORDING is `natural.pkl`), and a boot without the step
 host_path.py RECORDING OUT.json
-BASE=36ea7f81485 experiments/2026-12-28-start-kernels-before-reads/arm.sh NAME base straight,four,mid,long OUTDIR
+# of the first (36ea7f81485) or second step (00551075fe3); `change` is the third
+BASE=COMMIT experiments/2026-12-28-start-kernels-before-reads/arm.sh NAME base straight,four,mid,long OUTDIR
 ```

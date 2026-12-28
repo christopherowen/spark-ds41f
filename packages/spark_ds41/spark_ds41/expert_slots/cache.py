@@ -6583,12 +6583,36 @@ class PooledLayerSlotView:
         else:
             stage_host[:n_elem].copy_(topk_ids.reshape(-1))
         before = None
+        started = held = None
         if not p._w2_pending:
             # While the GPU computes the routes, do what does not need them.
             p.poll_completed_bg()
             if rows > 1:
                 p.apply_pending_rejected_draft_rollback()
                 before = p._heat_of_layer(self.view_id)
+            if (
+                topk_ids.is_cuda
+                and out is not None
+                and out.dtype == torch.bfloat16
+                and p.lent_slots == 0
+                and p._pending_nowait_live_rows == 0
+            ):
+                # The layer's experts, before it is known that all of them are in memory. Most
+                # often the GPU is still far from here, and then it goes on without a pause.
+                # Routes to other experts are left out, and such a layer starts again below.
+                # The GPU reads the map of the slots until the event: nobody writes it before.
+                held = self.expert_to_slot_np.copy()
+                started = plan.start_decode(
+                    x,
+                    topk_ids,
+                    topk_weights,
+                    self.weights,
+                    workspace,
+                    expert_to_slot=self.expert_to_slot_gpu,
+                    dispatched=lambda: p._routes_event.record(
+                        torch.cuda.current_stream(self.device)
+                    ),
+                )
         if topk_ids.is_cuda:
             p._routes_event.synchronize()
         p.host_sync_ns += time.perf_counter_ns() - t_sync0
@@ -6668,15 +6692,15 @@ class PooledLayerSlotView:
             live_row_mask = (1 << min(128, max(0, int(max_live_row)))) - 1
         if n_misses > 0:
             self._start_first_read(miss_bytes)
+        routes = stage_host.numpy()[:n_elem]
         if p.pair_gain is not None:
-            p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem])
+            p.update_pair_gain(self.view_id, routes)
         if n_misses > 0:
             raw_misses, miss_slots = self._read_missing(miss_bytes, hit_bytes, tick)
 
         def count_routes() -> None:
             """What the choice of the slots does not need. Runs when the layer's first
             read and first kernels are on their way, before the next layer's guesses."""
-            routes = stage_host.numpy()[:n_elem]
             if p.counts_prompt:
                 p.count_prompt_experts(self.view_id, routes)
             self.hits += int(n_hits)
@@ -6731,18 +6755,21 @@ class PooledLayerSlotView:
                     live_rows_hint=max_live_row,
                     live_row_mask=int(live_row_mask),
                 )
-            res = plan.run(
-                x,
-                topk_ids,
-                topk_weights,
-                self.weights,
-                out,
-                workspace=workspace,
-                shared=shared,
-                expert_to_slot=self.expert_to_slot_gpu,
-                wait_w2=None,
-                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
-            )
+            if started is not None and held[routes[routes >= 0]].min() >= 0:
+                res = plan.finish_decode(started, out, shared=shared, direct_roce=direct_roce)
+            else:
+                res = plan.run(
+                    x,
+                    topk_ids,
+                    topk_weights,
+                    self.weights,
+                    out,
+                    workspace=workspace,
+                    shared=shared,
+                    expert_to_slot=self.expert_to_slot_gpu,
+                    wait_w2=None,
+                    **({"direct_roce": direct_roce} if direct_roce is not None else {}),
+                )
             count_routes()
             if looks_ahead and pre_staged_la_rows > 0:
                 # After the launch, because starting reads takes time. The kernels under way
