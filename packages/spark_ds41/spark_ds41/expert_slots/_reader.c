@@ -3543,8 +3543,9 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
  * mean over the step's requests. log2 is read from the float's bits (linear between
  * powers of two) and summed as integers. The Python fallback gives the same bits if the
  * compiler does not fuse a product and a sum (checked: GCC 13.3 on aarch64 with the
- * flags of _native.py). Called once per layer and decode step, after routing and before
- * the eviction. The arrays' length is a multiple of PAIR_BLOCK, so that -O2 vectorizes
+ * flags of _native.py). Called once per layer and step, after routing and before the
+ * eviction; a prompt step (weigh = 0) only counts, at most the last PAIR_PROMPT_ROWS rows
+ * of each request, because it picks its victims by another rule. The arrays' length is a multiple of PAIR_BLOCK, so that -O2 vectorizes
  * the inner loops. A count grows by at most PAIR_ROWS_BACK + 1 a row, so the halving
  * keeps it below 65,536. */
 #define PAIR_BLOCK 16
@@ -3554,6 +3555,7 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
 #define PAIR_SMOOTH 128.0f
 #define PAIR_EXPERTS 12
 #define PAIR_HALVE_ROWS 4096
+#define PAIR_PROMPT_ROWS 256
 #define PAIR_MAX_LOG2 (20 * 8192)
 
 static inline int32_t float_bits(float x) {
@@ -3572,11 +3574,11 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
     unsigned long long ids_ptr = 0, ends_ptr = 0, seats_ptr = 0;
     unsigned long long counts_ptr = 0, uses_ptr = 0, past_ptr = 0, gain_ptr = 0;
     int n_rows = 0, topk = 0, is_int64 = 0, n_reqs = 0, n_seats = 0;
-    int n_experts = 0, width = 0, steps = 0;
+    int n_experts = 0, width = 0, steps = 0, weigh = 0;
     if (!PyArg_ParseTuple(
-            args, "KiiiKKiiiiKKKKi", &ids_ptr, &n_rows, &topk, &is_int64, &ends_ptr,
+            args, "KiiiKKiiiiKKKKip", &ids_ptr, &n_rows, &topk, &is_int64, &ends_ptr,
             &seats_ptr, &n_reqs, &n_seats, &n_experts, &width, &counts_ptr, &uses_ptr,
-            &past_ptr, &gain_ptr, &steps
+            &past_ptr, &gain_ptr, &steps, &weigh
         )) {
         return NULL;
     }
@@ -3602,57 +3604,63 @@ static PyObject *py_update_pair_gain(PyObject *self, PyObject *args) {
         }
     }
 
-    float lift[1024];
-    float total[1024] = {0};
-    int weighed = 0;
-    const float scaled_steps = 16.0f * (float)(steps + 1);
-    for (int e = 0; e < width; e++) {
-        lift[e] = scaled_steps / (float)(uses[e] + 1);
-    }
-    for (int r = 0; r < n_reqs; r++) {
-        uint8_t cur[1024] = {0};
-        int32_t sum[1024] = {0};
-        int n_cur = 0;
-        const size_t stop = (size_t)ends[r] * (size_t)topk;
-        for (size_t i = r > 0 ? (size_t)ends[r - 1] * (size_t)topk : 0; i < stop; i++) {
-            const int f = pair_id(ids, is_int64, i, n_experts);
-            if (f < 0 || cur[f]) continue;
-            cur[f] = 1u;
-            n_cur++;
-            const uint16_t *row = counts + (size_t)f * (size_t)width;
-            const float by_chance = PAIR_CHANCE * (float)uses[f];
-            const int32_t expected = float_bits(by_chance + PAIR_SMOOTH);
-            for (int b = 0; b < width; b += PAIR_BLOCK) {
-                for (int e = b; e < b + PAIR_BLOCK; e++) {
-                    const float seen = (float)row[e] * lift[e];
-                    sum[e] += (float_bits(seen + PAIR_SMOOTH) - expected) >> 10;
+    if (weigh) {
+        float lift[1024];
+        float total[1024] = {0};
+        int weighed = 0;
+        const float scaled_steps = 16.0f * (float)(steps + 1);
+        for (int e = 0; e < width; e++) {
+            lift[e] = scaled_steps / (float)(uses[e] + 1);
+        }
+        for (int r = 0; r < n_reqs; r++) {
+            uint8_t cur[1024] = {0};
+            int32_t sum[1024] = {0};
+            int n_cur = 0;
+            const size_t stop = (size_t)ends[r] * (size_t)topk;
+            for (size_t i = r > 0 ? (size_t)ends[r - 1] * (size_t)topk : 0; i < stop; i++) {
+                const int f = pair_id(ids, is_int64, i, n_experts);
+                if (f < 0 || cur[f]) continue;
+                cur[f] = 1u;
+                n_cur++;
+                const uint16_t *row = counts + (size_t)f * (size_t)width;
+                const float by_chance = PAIR_CHANCE * (float)uses[f];
+                const int32_t expected = float_bits(by_chance + PAIR_SMOOTH);
+                for (int b = 0; b < width; b += PAIR_BLOCK) {
+                    for (int e = b; e < b + PAIR_BLOCK; e++) {
+                        const float seen = (float)row[e] * lift[e];
+                        sum[e] += (float_bits(seen + PAIR_SMOOTH) - expected) >> 10;
+                    }
                 }
             }
+            if (n_cur == 0) continue;
+            weighed++;
+            /* 1/4 of the sum, less above PAIR_EXPERTS experts: 8192 per power of two. */
+            const int32_t share =
+                PAIR_EXPERTS * 1024 / (n_cur > PAIR_EXPERTS ? n_cur : PAIR_EXPERTS);
+            for (int e = 0; e < width; e++) {
+                int32_t log2_gain = (int32_t)(((int64_t)sum[e] * share) >> 12);
+                if (log2_gain > PAIR_MAX_LOG2) log2_gain = PAIR_MAX_LOG2;
+                if (log2_gain < -PAIR_MAX_LOG2) log2_gain = -PAIR_MAX_LOG2;
+                const int32_t bits = 0x3F800000 + log2_gain * 1024;
+                float weight;
+                memcpy(&weight, &bits, sizeof(weight));
+                total[e] += weight;
+            }
         }
-        if (n_cur == 0) continue;
-        weighed++;
-        /* 1/4 of the sum, less above PAIR_EXPERTS experts: 8192 per power of two. */
-        const int32_t share = PAIR_EXPERTS * 1024 / (n_cur > PAIR_EXPERTS ? n_cur : PAIR_EXPERTS);
-        for (int e = 0; e < width; e++) {
-            int32_t log2_gain = (int32_t)(((int64_t)sum[e] * share) >> 12);
-            if (log2_gain > PAIR_MAX_LOG2) log2_gain = PAIR_MAX_LOG2;
-            if (log2_gain < -PAIR_MAX_LOG2) log2_gain = -PAIR_MAX_LOG2;
-            const int32_t bits = 0x3F800000 + log2_gain * 1024;
-            float weight;
-            memcpy(&weight, &bits, sizeof(weight));
-            total[e] += weight;
+        if (weighed == 0) {
+            return PyLong_FromLong(steps);
         }
+        const float per_request = 1.0f / (float)weighed;
+        for (int e = 0; e < width; e++) gain[e] = total[e] * per_request;
     }
-    if (weighed == 0) {
-        return PyLong_FromLong(steps);
-    }
-    const float per_request = 1.0f / (float)weighed;
-    for (int e = 0; e < width; e++) gain[e] = total[e] * per_request;
 
     int request = 0;
     const int counted = n_reqs > 0 ? ends[n_reqs - 1] : 0;
     for (int i = 0; i < counted; i++) {
         while (i >= ends[request]) request++;
+        if (!weigh && i < ends[request] - PAIR_PROMPT_ROWS) {
+            i = ends[request] - PAIR_PROMPT_ROWS;
+        }
         int16_t row_ids[PAIR_TOPK_MAX];
         int n_row = 0;
         for (int k = 0; k < topk; k++) {
