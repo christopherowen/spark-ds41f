@@ -24,6 +24,11 @@ DESIGNS = {  # name: (bits of the first pass, directions coded, their bits, grou
     "3+256@8 g6": (3, 256, 8, (128, 256, 512, 1024, 2048, ALL)), "3+512@4 g6": (3, 512, 4, (128, 256, 512, 1024, 2048, ALL)),
 }
 
+if "--more" in sys.argv:
+    DESIGNS = {"4": DESIGNS["4"]} | {f"4 {ends}": (4, 0, 0, (*ends, ALL)) for ends in (
+        (64,), (128,), (256,), (16, 128), (32, 128), (32, 256), (16, 64, 256), (4, 32, 256), (1, 8, 32, 128), (1, 4, 16, 64, 256))} | {
+        f"4 {d}@4 {ends}": (4, d, 4, (*ends, ALL)) for d, ends in ((32, (32, 256)), (64, (64,)), (64, (64, 256)), (128, (32, 128)), (128, (128, 256)), (128, (16, 128, 256)))}
+
 
 def main():
     torch.set_grad_enabled(False)
@@ -103,5 +108,22 @@ def main():
     json.dump(out, open(sys.argv[1], "w"), indent=1)
 
 
+def fit(path):
+    """The directions the kernels ship with: principal ones of all captured inputs, 8 bits a value."""
+    steps = [s for p in sorted(Path("/head-inputs").glob("steps-*.pt")) for s in torch.load(p, weights_only=True)]
+    x = torch.cat([s["x"] for s in steps]).to(D).double()
+    x /= torch.linalg.vector_norm(x, dim=1, keepdim=True)
+    values, vectors = torch.linalg.eigh(x.T @ x / len(x))
+    u = vectors.flip(1)[:, :256].T
+    code = torch.round(u / u.abs().amax(1, keepdim=True) * 127).to(torch.int8)
+    back = torch.linalg.qr(code.double().T).Q
+    print("rows", len(x), "energy", [round(((x @ back[:, :d]) ** 2).sum(1).mean().item(), 4) for d in (1, 16, 32, 64, 128, 256)])
+    torch.save(code.cpu(), path)
+
+
 if __name__ == "__main__":
-    main()
+    if "--fit" in sys.argv:
+        torch.set_grad_enabled(False)
+        fit(sys.argv[1])
+    else:
+        main()
