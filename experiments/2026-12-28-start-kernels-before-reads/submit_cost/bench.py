@@ -1,6 +1,8 @@
 """What handing expert reads to the drive costs the engine's thread, and when the experts arrive.
 
-usage (in the engine image, GPU idle): bench.py PACK_DIR OUT.json [ROUNDS]
+usage (in the engine image, GPU idle): bench.py PACK_DIR OUT.json ROUNDS BUSY_US [WAY...]
+
+BUSY_US: how long the thread stays busy after each call, as it does when it launches kernels.
 
 Builds _reader.c with variants.patch once per way to submit, and reads random experts of the real
 expert files into GPU slots through each, in turn. Per case: the call that asks for the experts, the
@@ -16,7 +18,7 @@ import torch
 
 from spark_ds41.expert_slots import _native, cache
 
-PACKS, OUT, ROUNDS = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 40
+PACKS, OUT, ROUNDS, BUSY = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]), int(sys.argv[4]) * 1000
 # Fast cores are 5-9 and 15-19; the engine's thread sits on 19 and the API process on 18.
 WAYS = {
     "today": "-DSUBMIT_BY=0",
@@ -25,8 +27,13 @@ WAYS = {
     "workers-2": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=2 -DSUBMIT_CPUS=0x18000u",
     "workers-4": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=4 -DSUBMIT_CPUS=0x183e0u",
     "workers-2-slow": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=2 -DSUBMIT_CPUS=0x1fu",
+    "workers-1-any": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=1 -DSUBMIT_CPUS=0u",
     "workers-2-any": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=2 -DSUBMIT_CPUS=0u",
+    "workers-2-fast": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=2 -DSUBMIT_CPUS=0x383e0u",
+    "workers-2-near": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=2 -DSUBMIT_CPUS=0x38000u",
+    "workers-2-far": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=2 -DSUBMIT_CPUS=0x3e0u",
 }
+WAYS = {way: flags for way, flags in WAYS.items() if way in (sys.argv[5:] or WAYS)}
 SLOTS, PIECES, METAS = 96, 512, 64
 CASES = [(1, 0), (2, 0), (3, 0), (5, 0), (1, 2), (2, 2), (0, 1), (0, 2)]
 
@@ -95,6 +102,14 @@ for way in WAYS:
 
 i32 = lambda v: np.asarray(v, dtype=np.int32).tobytes()
 now = time.perf_counter_ns
+
+
+def busy():
+    end = now() + BUSY
+    while now() < end:
+        pass
+
+
 random.seed(1)
 
 
@@ -109,12 +124,14 @@ def once(way, n, guesses):
         module.submit_pool_reads(capsule, i32([random.choice(layers)] * n), i32(experts), i32(slots[:n]), False)
         row["call"] = now() - t0
         row["submit"] = module.submit_clock()[0]
+        busy()
     if guesses:
         t1 = now()
         experts = random.sample(range(head["num_experts"]), guesses)
         module.enqueue_pool_bg_reads(capsule, i32([random.choice(layers)] * guesses), i32(experts), i32(slots[n:]),
                                      np.full(guesses, 1, dtype=np.int64).tobytes(), np.full(guesses, 0.8, dtype=np.float32).tobytes(), 0)
         row["guess call"] = now() - t1
+        busy()
     if n:
         module.wait_role(capsule, module.ROLE_W13, consumer); row["w13"] = now() - t0
         row["w13 submit"] = module.submit_clock()[0]
