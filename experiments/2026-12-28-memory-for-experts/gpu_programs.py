@@ -100,8 +100,25 @@ def exchange(spans, directory):
 mem = os.open("/proc/self/mem", os.O_RDONLY)
 t = time.perf_counter(); spans = programs(); t1 = time.perf_counter()
 print(f"{len(spans)} programs, {sum(e - s for s, e in spans) / 2**20:.0f} MiB, found in {t1 - t:.2f} s", flush=True)
+print("before the exchange:", {k: int(v) // 1024 for k, v in re.findall(r"^(MemFree|MemAvailable|Cached|AnonPages|Mapped): +(\d+)", open("/proc/meminfo").read(), re.M)}, flush=True)
 step("exchange", lambda: print(f"{exchange(spans, '/cache') / 2**20:.0f} MiB exchanged"))
 print(f"in {time.perf_counter() - t1:.2f} s", flush=True)
+
+
+def meminfo():
+    return {k: int(v) / 1024 for k, v in re.findall(r"^(MemFree|MemAvailable|Cached|AnonPages|Mapped|Dirty|Writeback|Unevictable|Active\(file\)|Inactive\(file\)|Slab): +(\d+)", open("/proc/meminfo").read(), re.M)}
+
+
+before = meminfo()
+print("after the exchange:", {k: round(v) for k, v in before.items()}, flush=True)
+for s, e in spans:
+    a, b = -(-s // 4096) * 4096, e // 4096 * 4096
+    if b > a:
+        libc.madvise(ctypes.c_void_p(a), ctypes.c_size_t(b - a), 21)  # MADV_PAGEOUT
+time.sleep(0.5)
+after = meminfo()
+print("after paging the mappings out, change in MiB:", {k: round(after[k] - before[k]) for k in after}, flush=True)
+last = now()
 again = {
     "index_select of floats": lambda: torch.index_select(x.float(), 0, i), "x[i] of ints": lambda: i[i % 32],
     "matmul, other shape": lambda: x[:7, :33] @ x[:9, :33].T, "sort of floats": lambda: x.float().sort(-1), "sum of ints": lambda: i.sum(),

@@ -12,12 +12,17 @@ Status: open, nothing promoted.
   itself before the slots are raised.
 
 An expert slot takes 17 MiB, so 1 GiB is 60 slots. Out of scope: the KV memory
-(measured on `exp/2026-12-28-lend-kv-memory` and rejected there).
+(worked on in `exp/2026-12-28-kv-memory-for-experts`).
 
 ## Rule, written before the runs
 
 Keep it if both boots with it beat both without it in one-request decode, nothing else is
 slower beyond the spread, and all answers at temperature 0 are identical.
+
+Changed on 2026-12-28, after the first memory measurements and before any timed run: there
+is no minimum gain. Every part that frees memory for good counts, however few slots it
+gives, as long as nothing else gets slower. Each part is a commit that merges alone. A part
+that costs something is not dropped before a variant without the cost has been looked for.
 
 Final runs: two boots with and two without, alternating, on one node: 5,472 slots against
 the raised number, with MemAvailable while serving never below the base's lowest. One
@@ -59,4 +64,28 @@ Parts looked at, in the order they are tried:
 
 ## Runs
 
-None yet.
+All on spark-0014, in the image `spark-ds41f:exp-candidate-91-r6`.
+
+Boots for the memory lists, with 5,100 slots so that the lists themselves have memory:
+
+| boot | commit | lowest MemAvailable while serving | captures | capture memory |
+|---|---|---:|---:|---:|
+| `heap-base` | r10's package | 10.18 GiB | 52 | 1.80 GiB |
+| `heap-change` | `c0f577cb541` | 12.85 GiB | 28 | 1.59 GiB |
+
+`base-0` (r10, 5,472 slots, `a20a9c5180e`) was stopped by the memory guard after six timed
+requests: `heap.py` held a copy of the heap while the engine served. Its numbers do not
+count. The tool now reads in pieces and only runs in boots with fewer slots.
+
+What the engine's host memory holds (found with `heap.py` and `areas.py`):
+
+- The mostly-zero area is the Engram row reader's: two buffers of 192 MiB for rows on
+  their way into the row cache, zeroed at the start and nearly never used, beside the row
+  caches (2 x 64 MiB), the readers' io_uring buffers (2 x 32 MiB) and the lanes' (4 x 16).
+- 882 MiB are compiled GPU programs: 1,249 copies of 782 different ones (430 MiB). Most
+  are torch's and cuBLAS's own, loaded whole at an operation's first use.
+
+Reading token rows from a mapping of the checkpoint file (`mapped_table.py`): as fast as
+GPU memory once the rows are in the page table and marked as used (5 rows 20 us, 4,096
+rows 0.6 ms). A row that is not there costs the GPU 0.3 to 1 ms. `MADV_POPULATE_READ`
+alone does not avoid that (4,096 rows: 355 ms after it); loads by the CPU do.
