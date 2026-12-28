@@ -66,4 +66,5 @@ def main():
                         note=dict(experts=inter, sparks=sparks, rows=rows, uneven=uneven, height=base.tile_height(rows)))
 
 
-main()
+if __name__ == "__main__":
+    main()
