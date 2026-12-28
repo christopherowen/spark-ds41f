@@ -9,6 +9,7 @@ Each branch also merges into r14 alone.
 | `exp/2026-12-28-fix-tall-expert-kernels` | `c9fdc342ef1` | Since 2026-12-20 one and two Sparks no longer use the 96-row expert kernels for long prompts. They start at 2,048 rows again. |
 | `exp/2026-12-28-early-constant-reads` | `6c86d696c80` | Kernels mark buffers `__restrict__` that the kernel before them writes, which allows the compiler to read them ahead of the wait. No kernel does so today; the marks are gone and a test looks for early reads. |
 | `exp/2026-12-28-drive-save-imports` | `0a7af165438` | The Python drive engine imports modules on the thread of a transfer, which can stretch a save to minutes. |
+| `exp/2026-12-28-offload-test-context` | `8187fc640e3` | Six tests of saved conversations stop before they check anything, because their stand-in for a request does not fit vLLM 0.36.0 (since 2026-12-25). Tests only. |
 
 Two more follow as branches of their own and are not in this merge yet: the price of a draft
 (`exp/2026-12-28-fix-draft-price`), and kernels that read host memory CUDA did not allocate
