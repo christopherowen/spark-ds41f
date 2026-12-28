@@ -20,6 +20,80 @@ A change is built if it gains in the replay on prompts that nothing was fitted o
 
 Whatever is fitted offline is named as such. What the engine learns while serving is preferred.
 
+## What the replay says (no engine; 28 prompts of the older recording)
+
+`replay/` walks the recorded answers with the engine's own rules: the pool's scores, pair gain and victims, the learned confidences and the learned price. It
+reproduces the recorded engine: 56.3 missing experts a step against 56.3, 18.9 tokens per second against 19.0. The gains below are means over eight starting
+positions of each answer, which brings their error to about 0.1%. "Fit" is the first half of the prompts and "test" the second; nothing was fitted on either
+except the confidences' starting values, which are the engine's own.
+
+**Two things in the engine are off, and they belong together.**
+
+1. **The experts of a rejected draft are thrown out first.** The pool gives them their old score back and marks what was read for them as the next to go.
+   But 36% of those reads are used in the very next step, where the right token is verified in place of the wrong one, against 17% of the reads of accepted rows.
+   With the rollback 63% of them leave memory unused, without it 30%.
+2. **A draft is priced as if every read it brings were its own.** A right draft's experts are needed one step later anyway, and most of a wrong one's soon after.
+   Only the reads that nothing uses again are lost, about 0.3 to 0.4 of them.
+
+| One request | fit | test | prose | code | drafts verified a step |
+|---|---:|---:|---:|---:|---:|
+| r10 | 0 | 0 | 0 | 0 | 1.76 |
+| Rejected drafts' experts stay | +2.1% | +2.8% | +2.6% | +2.3% | 1.78 |
+| Only the price, 0.3 of the reads | +0.3% | +0.9% | +0.4% | +0.9% | 2.27 |
+| Both, 0.3 of the reads | +3.6% | +4.7% | +4.1% | +4.2% | 2.30 |
+| Both, and the true reads of each draft known | +3.7% | +5.1% | +4.4% | +4.4% | 2.27 |
+
+The last row shows that a price by each draft's own missing experts has little left to give once the reads of rejected drafts are used.
+
+The best share moves with the load, so the pool counts it while serving: an expert that leaves with its last use at the read that brought it was lost.
+The class as written in the engine (`replay/real.py`), prose and code mixed:
+
+| Requests at once | one Spark (5,212 slots) | 10,240 slots, as two Sparks have |
+|---:|---:|---:|
+| 1 | +3.1% | +2.7% |
+| 2 | +2.0% | +1.9% |
+| 4 | +1.1% | +1.7% |
+| 8 | +0.4% | +1.2% |
+
+5% or 10% noise in the step times changes none of these by more than 0.4 points. Two Sparks get only the first change from this branch (+1.1% to +0.3%): their price is
+a fixed setting, because the ranks must agree on it.
+
+**Tried in the replay and not built:**
+
+| Idea | Result |
+|---|---|
+| More signals for a draft's chance: the confidences before and after it, the last steps' results, whether the recent text or the last step's unverified drafts agree, prose or code | none lowers the error of the confidence on held-back drafts by more than 0.5% (AUC 0.889 to 0.890) |
+| A perfect correction of the confidence for each answer | -0.4%: the learned correction has nothing left |
+| The recent text's token in place of the draft where the two differ | right in 0 to 7% of the places |
+| Other half-lives and recency windows of the pool, with the rollback gone | 128 steps and one half are still best, within 0.15% |
+| Rejected drafts' experts get part of the score | the same as the whole score, so the simplest is built: every row counts the same |
+
+A better estimate of a draft's chance would pay (+0.5% for 0.01 of AUC, +1.9% for 0.02, +6% for 0.05). What the drafter's own states and the model's last state add
+needs the new recording.
+
+**Longer blocks.** The drafter makes seven drafts only after two steps that accepted all five. With drafts 6 and 7 simulated (`replay/depth.py`: right as often as the
+40 recorded ones) seven at every step give +0.7% on fit and +0.3% on test, +1.4% in code and -0.2% in prose. The new recording has them.
+
+## Changes on this branch
+
+1. `a19f111aad0` The experts of rejected drafts stay in memory. It removes the rollback and its journal (300 lines).
+2. `71a5ca9f013` The price of a verified draft is its row and the reads that are lost, over the step's fixed part.
+
+Neither changes what is computed. Neither has a switch.
+
+## Timed boots
+
+`arm.sh` on one node, candidate 91 r10's profile and image, in the order r10, keep, price, price, keep, r10 (`steps.txt`), with `timed.py` (the client of
+`2026-12-28-start-kernels-before-reads`): 8 prose and 8 code prompts one at a time, the same four at once, prompts of 400 to 3,500 tokens and two of 30,000.
+About 15 minutes a boot.
+
+```bash
+here=experiments/2026-12-28-better-draft-choice
+$here/unit.sh OUTFILE
+n=0; for step in r10 keep price price keep r10; do n=$((n+1)); $here/arm.sh $n-$step $step straight,four,mid,long OUTDIR; done
+$here/compare.py OUTDIR 1-r10 6-r10 2-keep 5-keep 3-price 4-price
+```
+
 ## Recording
 
 `record.sh` with `route_log.patch` (measurement only, not applied on this branch) keeps one token of each step, so every position of a text shows the drafts the
