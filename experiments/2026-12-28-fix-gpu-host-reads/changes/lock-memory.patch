@@ -1,3 +1,20 @@
+From d8b95cb8fca9488c7bdcc915ddb4896a4e10782a Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 23:56:20 +0100
+Subject: [PATCH 2/2] Lock the host memory that kernels read
+
+---
+ sparknet/oneshot/host_memory.py     | 133 ++++++++++++++++++++++++++++
+ sparknet/oneshot/mesh.py            | 127 ++++----------------------
+ sparknet/oneshot/runtime.py         |  23 ++---
+ tests/gpu/test_host_memory_speed.py |  91 +++++++++++++++++++
+ tests/test_direct_mesh.py           |   9 +-
+ tests/test_host_memory.py           | 120 +++++++++++++++++++++++++
+ 6 files changed, 371 insertions(+), 132 deletions(-)
+ create mode 100644 sparknet/oneshot/host_memory.py
+ create mode 100644 tests/gpu/test_host_memory_speed.py
+ create mode 100644 tests/test_host_memory.py
+
 diff --git a/sparknet/oneshot/host_memory.py b/sparknet/oneshot/host_memory.py
 new file mode 100644
 index 0000000..47cdf7b
@@ -138,7 +155,7 @@ index 0000000..47cdf7b
 +            self._map.close()
 +        self._map = None
 diff --git a/sparknet/oneshot/mesh.py b/sparknet/oneshot/mesh.py
-index 98107f0..88b97dd 100644
+index 01001d0..5f2380a 100644
 --- a/sparknet/oneshot/mesh.py
 +++ b/sparknet/oneshot/mesh.py
 @@ -1,6 +1,6 @@
@@ -244,7 +261,7 @@ index 98107f0..88b97dd 100644
  
          self.device = device or torch.device("cuda", torch.cuda.current_device())
          ctrl_bytes = int(self._lib.roce_mesh_worker_ctrl_bytes())
-@@ -243,10 +193,8 @@ class DirectMesh:
+@@ -243,10 +193,7 @@ class DirectMesh:
          self._ctrl_off = self.usable_bytes
          self._timeout_ms = int(timeout_ms)
          self._mesh = None
@@ -253,11 +270,10 @@ index 98107f0..88b97dd 100644
 -        self._mmap_bytes = 0
 -        self._libc = _load_libc()
 +        self._memory: LockedHostMemory | None = None
-+        self._closed = False
+         self._closed = False  # from here on ``close`` releases what a failed setup took
  
          # Resolve fabric configuration identically to RoceAllReduce.
-         topo = os.environ.get("SPARKNET_ROCE_TOPOLOGY", "").strip().lower()
-@@ -281,50 +229,12 @@ class DirectMesh:
+@@ -282,50 +229,12 @@ class DirectMesh:
          self.ring4 = bool(ring4)
          self.n_stripes = n_stripes
  
@@ -313,14 +329,6 @@ index 98107f0..88b97dd 100644
              self.slab_tensor = torch.as_tensor(
                  _CudaArrayView(self._dev_ptr.value, self.usable_bytes),
                  device=self.device,
-@@ -411,7 +321,6 @@ class DirectMesh:
-         self._ex_base = self._ag_end
-         self._ex_bytes = self.usable_bytes - self._ex_base
-         self._ex_parity = 0
--        self._closed = False
- 
-     def view(
-         self, offset: int, shape: tuple[int, ...], dtype: torch.dtype
 @@ -927,15 +836,9 @@ class DirectMesh:
          if self._mesh:
              self._lib.roce_mesh_destroy(self._mesh)
@@ -504,6 +512,38 @@ index 0000000..9089468
 +
 +if __name__ == "__main__":
 +    main()
+diff --git a/tests/test_direct_mesh.py b/tests/test_direct_mesh.py
+index 032a950..481dd8b 100644
+--- a/tests/test_direct_mesh.py
++++ b/tests/test_direct_mesh.py
+@@ -76,15 +76,14 @@ class DirectMeshFailedSetupTest(unittest.TestCase):
+         lib.roce_mesh_worker_ctrl_bytes.return_value = 65536
+         lib.roce_mesh_blob_bytes.return_value = 64
+         lib.roce_mesh_create.return_value = None
+-        cudart = mock.MagicMock()
+-        cudart.cudaHostRegister.return_value = 0
+-        cudart.cudaHostGetDevicePointer.return_value = 0
++        memory = mock.MagicMock(address=4096, device_address=4096)
+         with (
+             mock.patch.multiple(
+                 mesh,
+                 _load_proxy_library=lambda: lib,
+                 _bind_mesh_symbols=lambda _lib: None,
+-                _load_cuda_libs=lambda: (mock.MagicMock(), cudart),
++                _load_libcuda=mock.MagicMock,
++                LockedHostMemory=lambda *_: memory,
+                 _resolve_hca_topology=lambda **_: (("hca",), ((), ("hca",)), 1),
+                 _subnets_from_env=lambda: None,
+                 _gid_networks=lambda *_: ((0, 0),),
+@@ -96,7 +95,7 @@ class DirectMeshFailedSetupTest(unittest.TestCase):
+             self.assertRaisesRegex(RuntimeError, "roce_mesh_create failed"),
+         ):
+             mesh.DirectMesh(mock.sentinel.group, slab_bytes=1 << 20, device=mesh.torch.device("cuda", 0))
+-        cudart.cudaHostUnregister.assert_called_once()
++        memory.close.assert_called_once()
+ 
+ 
+ if __name__ == "__main__":
 diff --git a/tests/test_host_memory.py b/tests/test_host_memory.py
 new file mode 100644
 index 0000000..087719d
@@ -630,3 +670,6 @@ index 0000000..087719d
 +
 +if __name__ == "__main__":
 +    unittest.main()
+-- 
+2.54.0 (Apple Git-157)
+
