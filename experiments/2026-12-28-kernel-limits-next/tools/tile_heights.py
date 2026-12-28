@@ -40,7 +40,7 @@ def plans(sparks):
     inter, slotted = {1: 2304, 2: 1152, 3: 768, 4: 576}[sparks], sparks <= 2
     options = dict(swiglu_limit=10.0, idx_dtypes=(torch.int32,), num_slots=EXPERTS, narrow_codes=True, slot_map=slotted, world_size=sparks)
     make = lambda: moe.MoeExpertsV41Plan(EXPERTS, TOPK, HIDDEN, inter, **options)
-    names = ("SLOT_WIDE_MID_ROWS", "SLOT_MID_ROUTES", "SLOT_WIDE_PREFILL_ROWS", "SLOT_PREFILL_ROUTES", "TALL_SLOT_WIDE_PREFILL_ROWS", "TALL_SLOT_PREFILL_ROWS", "TALL_PREFILL_ROWS")
+    names = ("SLOT_WIDE_MID_ROWS", "SLOT_MID_ROWS", "SLOT_WIDE_PREFILL_ROWS", "SLOT_PREFILL_ROWS", "TALL_SLOT_PREFILL_ROWS", "TALL_PREFILL_ROWS")
     served = {n: getattr(moe, n) for n in names}
 
     def with_starts(**starts):
@@ -54,8 +54,7 @@ def plans(sparks):
 
     if slotted:
         from_routes = lambda mid, prefill, tall=2048: with_starts(
-            SLOT_WIDE_MID_ROWS=64 * mid, SLOT_MID_ROUTES=mid, SLOT_WIDE_PREFILL_ROWS=64 * prefill, SLOT_PREFILL_ROUTES=prefill,
-            TALL_SLOT_WIDE_PREFILL_ROWS=tall, TALL_SLOT_PREFILL_ROWS=tall)
+            SLOT_WIDE_MID_ROWS=64 * mid, SLOT_MID_ROWS=64 * mid, SLOT_WIDE_PREFILL_ROWS=64 * prefill, SLOT_PREFILL_ROWS=64 * prefill, TALL_SLOT_PREFILL_ROWS=tall)
         return {"base": (make(), 0, 1 << 20), "16": (from_routes(16, 24), 0, 1023), "32": (from_routes(1, 24), 64, 1535),
                 "64": (from_routes(1, 2), 128, 2047), "96": (from_routes(1, 2, 1025), 1025, 1 << 20)}
     taller = with_starts()
