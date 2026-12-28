@@ -1550,18 +1550,19 @@ def test_online_step_cost_model_converges_and_ignores_outliers():
     from spark_ds41.spec_decode.adaptive_verification import OnlineStepCostModel
 
     model = OnlineStepCostModel(prior_row_cost=0.25)
+    no_reads = {"reads": 0, "lost": 0.0}
     assert model.row_cost(1) == pytest.approx(0.25)
 
     # Simulate low marginal NVMe slope (code-like: a=0.10s, s=0.010s -> rc=0.10).
     t = 100.0
     for step in range(40):
         rows = 2 if (step % 2 == 0) else 6
-        model.observe(now_s=t, num_reqs=1, rows=rows, pure_decode=True)
+        model.observe(now_s=t, num_reqs=1, rows=rows, pure_decode=True, **no_reads)
         t += 0.10 + 0.010 * rows
     # Inject a prefill outlier (pure_decode=False) and an idle gap (dt=5.0s).
-    model.observe(now_s=t, num_reqs=1, rows=1024, pure_decode=False)
+    model.observe(now_s=t, num_reqs=1, rows=1024, pure_decode=False, **no_reads)
     t += 5.0
-    model.observe(now_s=t, num_reqs=1, rows=4, pure_decode=True)
+    model.observe(now_s=t, num_reqs=1, rows=4, pure_decode=True, **no_reads)
     fitted = model.row_cost(1)
     assert 0.08 <= fitted <= 0.14
     # Unseen concurrency falls back cleanly to prior.
@@ -1571,9 +1572,9 @@ def test_online_step_cost_model_converges_and_ignores_outliers():
     # off-center prior leverage distortion (true rc = 0.008 / 0.16 = 0.05).
     for step in range(40):
         rows_c8 = 16 if (step % 2 == 0) else 48
-        model.observe(now_s=t, num_reqs=8, rows=rows_c8, pure_decode=True)
+        model.observe(now_s=t, num_reqs=8, rows=rows_c8, pure_decode=True, **no_reads)
         t += 0.16 + 0.008 * rows_c8
-    model.observe(now_s=t, num_reqs=8, rows=32, pure_decode=True)
+    model.observe(now_s=t, num_reqs=8, rows=32, pure_decode=True, **no_reads)
     assert 0.04 <= model.row_cost(8) <= 0.07
 
 
@@ -1598,8 +1599,8 @@ def test_online_row_cost_observes_the_rows_the_device_kept():
     # Step 1 observes step 0's one-row execution before recording step 1.
     mgr.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]})
     st = mgr._online_cost._stats.get(1)
-    assert st is not None and st[0] >= 1.0
-    assert st[1] / st[0] == pytest.approx(1.0)
+    assert st is not None and st[0, 0] >= 1.0
+    assert st[0, 1] / st[0, 0] == pytest.approx(1.0)
 
 
 def test_online_row_cost_counts_live_rows_of_every_stream():

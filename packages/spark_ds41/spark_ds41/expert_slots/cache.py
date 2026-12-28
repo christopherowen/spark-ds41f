@@ -2522,6 +2522,10 @@ class GlobalExpertSlotPool:
     # ``prefill_next_use``. See ``plan_prefill``.
     prefill_use: np.ndarray | None = None
     prefill_layers: int = 0
+    # Experts read for decode rows that have left memory again, and those of them that no
+    # later row had used: recent ones, starting from what one Spark shows.
+    _reads_gone: float = 1000.0
+    _reads_lost: float = 400.0
     _ahead_view: int = -1
 
     @classmethod
@@ -2687,9 +2691,6 @@ class GlobalExpertSlotPool:
         self._la_col_tot = np.full((4, 8), 32.0, dtype=np.float64)
         self._la_col_hits = 32.0 * np.broadcast_to(_prior_la, (4, 8)).copy()
         self._guess = None  # how likely a guess is needed: see _guess.h
-        # Experts read for decode rows that have left memory again, and those of them that no
-        # later row had used: recent ones, starting from what one Spark shows.
-        self._reads_gone, self._reads_lost = 1000.0, 400.0
         self._la_turnover_steps: int = max(16, int(S // 64))
         self.call_counter: int = 1
         self._decay_counter: int = 0
