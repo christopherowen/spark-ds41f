@@ -1,0 +1,14 @@
+    from cutlass.utils import TensorMapManager, TensorMapUpdateMode
+
+tests/v1/spec_decode/test_adaptive_verification.py::test_sampler_hands_configured_seed_to_sampling_states
+  /usr/local/lib/python3.14/dist-packages/flashinfer/cute_dsl/availability.py:136: DeprecationWarning: Arch from arch.py is deprecated. Use Arch from enums.py instead.
+    from cutlass.base_dsl.arch import Arch
+
+tests/v1/spec_decode/test_rejection_sampler_dead_rows.py::test_insert_resampled_exact_tokens_and_counts[index_dtype0-value_dtype0-1]
+  /usr/local/lib/python3.14/dist-packages/triton/knobs.py:504: UserWarning: TRITON_DEFAULT_FP_FUSION is unset: defaulting to FP fusion ENABLED for backward compatibility in Triton 3.9. The default wil
+    warn_once(FP_FUSION_DEFAULT_WARNING)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/v1/spec_decode/test_verify_and_finish_shard_guard.py::test_verify_and_finish_shard_greedy_stop_pos_steps_guard
+1 failed, 1034 passed, 1 skipped, 103 warnings in 90.96s (0:01:30)

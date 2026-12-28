@@ -1,0 +1,14 @@
+11.14s call     tests/v1/spec_decode/test_verify_and_finish_shard_guard.py::test_verify_and_finish_shard_cuda_greedy_kernel_steps_lt_num_drafts[True-1]
+=========================== short test summary info ============================
+FAILED tests/v1/spec_decode/test_adaptive_verification.py::test_online_step_cost_model_converges_and_ignores_outliers
+FAILED tests/v1/spec_decode/test_adaptive_verification.py::test_online_row_cost_observes_the_rows_the_device_kept
+FAILED tests/v1/spec_decode/test_verify_and_finish_shard_guard.py::test_verify_and_finish_shard_greedy_stop_pos_steps_guard
+FAILED tests/kernels/moe/test_expert_pool_optimizations.py::test_eviction_keeps_the_experts_that_run_together[pinned-True]
+FAILED tests/kernels/moe/test_expert_pool_optimizations.py::test_eviction_keeps_the_experts_that_run_together[pinned-False]
+FAILED tests/kernels/moe/test_expert_pool_optimizations.py::test_eviction_keeps_the_experts_that_run_together[device-True]
+FAILED tests/kernels/moe/test_expert_pool_optimizations.py::test_eviction_keeps_the_experts_that_run_together[device-False]
+FAILED tests/kernels/moe/test_expert_pool_optimizations.py::test_eviction_when_a_layer_is_wider_than_the_weights[pinned-False]
+FAILED tests/kernels/moe/test_expert_pool_optimizations.py::test_eviction_when_a_layer_is_wider_than_the_weights[pinned-True]
+FAILED tests/kernels/moe/test_expert_pool_optimizations.py::test_eviction_when_a_layer_is_wider_than_the_weights[device-False]
+FAILED tests/kernels/moe/test_expert_pool_optimizations.py::test_eviction_when_a_layer_is_wider_than_the_weights[device-True]
+11 failed, 988 passed, 1 skipped, 103 warnings in 249.00s (0:04:08)
