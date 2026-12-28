@@ -1,4 +1,4 @@
-"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of sizes, mid, small, prompts, long, c1, c4, arrive, arrive3, nowarm)
+"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of sizes, several, mid, small, prompts, long, c1, c4, arrive, arrive1, nowarm)
 
 Prompts of ordinary source text and decode of prose and code, at temperature 0. Each group records
 its first-token time, token rate, the drive's reads (all, and up to the first token), the lowest
@@ -129,8 +129,13 @@ def chat_job(text, out=256, wait=0.0):
 for text in WARM if "nowarm" not in GROUPS else ():
     group("warm", [chat_job(text, 192)])
 if "sizes" in GROUPS:
-    for i, tokens in enumerate((1000, 2000, 3000, 5000, 8000, 16000, 30000, 30000, 50000, 110000, 110000, 380000)):
-        group(f"prompt-{tokens // 1000}k", [prompt_job(tokens, 80 + i)])
+    # The second prompts of 30K and 110K tokens and the one of 50K are answered at length: decode right after a prompt.
+    for i, (tokens, out) in enumerate(((2000, 48), (4000, 48), (8000, 48), (16000, 48), (30000, 48), (30000, 192), (50000, 192),
+                                       (110000, 48), (110000, 192), (380000, 48))):
+        group(f"prompt-{tokens // 1000}k" + ("-long-answer" if out > 48 else ""), [prompt_job(tokens, 80 + i, out=out)])
+if "several" in GROUPS:  # at once
+    group("three-40k", [prompt_job(40000, 101 + i) for i in range(3)])
+    group("four-10k", [prompt_job(10000, 105 + i) for i in range(4)])
 if "small" in GROUPS:
     for i, tokens in enumerate((900, 1800, 3600, 7000, 14000)):
         group(f"prompt-{tokens}", [prompt_job(tokens, 50 + i)])
@@ -151,10 +156,8 @@ if "c4" in GROUPS:
         group(name, [chat_job(t) for t in texts])
 if "mid" in GROUPS:
     group("mid-c4", [prompt_job(tokens, 70 + j, out=64) for j, tokens in enumerate((300, 900, 1500, 2600))])
-if "arrive3" in GROUPS:
-    for i, wait in enumerate((4, 20)):
-        group("arrive-short", [prompt_job(110000, 41 + i), chat_job(PROSE[i], 64, wait)])
-    group("arrive-10k", [prompt_job(110000, 44), prompt_job(10000, 47, 7)])
+if "arrive1" in GROUPS:
+    group("arrive-short", [prompt_job(110000, 41), chat_job(PROSE[0], 64, 14)])
 if "arrive" in GROUPS:  # the second request comes while the first one's prompt runs
     for i, wait in enumerate((4, 12, 20)):
         group("arrive-short", [prompt_job(120000, 41 + i), chat_job(PROSE[i], 64, wait)])

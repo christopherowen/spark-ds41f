@@ -63,9 +63,9 @@
 +            torch.cuda.memory_reserved() / gib, self.mapped_slots, self.lent_slots, _mem_available_bytes() / gib,
 +        )
 +        torch.cuda.reset_peak_memory_stats()
-+        logger.info("[prompt_gpu] host ms: %s | layer:ahead/used/missed %s",
++        logger.info("[prompt_gpu] host ms: %s | layer:ahead/used/missed %s | in memory now, by layer %s",
 +                    " ".join(f"{k}={v:.1f}/{self._host_gb[k]:.1f}GB" for k, v in self._host_ms.items()),
-+                    " ".join(self._ahead_by_layer))
++                    " ".join(self._ahead_by_layer), self.layer_slot_count[:40].tolist())
 +        self._ahead_by_layer, self._host_ms, self._host_gb = [], {}, {}
  
 +    def host_mark(self, label: str) -> None:
