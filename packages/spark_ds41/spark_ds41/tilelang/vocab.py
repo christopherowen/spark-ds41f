@@ -37,6 +37,7 @@ from vllm.v1.worker.workspace import (
 
 from . import pdl, prepare, vocab_halves
 from .gemm import bf16_gemm, bf16_gemm_decode
+from .throughput import MMA_THROUGHPUT_HEADER, mma_throughput
 
 
 # At 64 rows the greedy 8-bit first pass takes 0.81 ms. Reading the full head takes about 1 ms
@@ -7557,6 +7558,10 @@ def drafter_mxfp8_markov_partials_kernel(
     base_stride = T.dynamic("base_stride", "int64")
     idx_stride, pos_stride = T.dynamic("idx_stride, pos_stride", "int64")
     gumbel_header = _drafter_gumbel_header()
+    # Half a vocabulary in 32-row tiles gains from the directive while its
+    # weights are in the L2 cache, but loses 3 to 9% when they are not.
+    throughput = (N_pad, block_M) != (64640, 32)
+    throughput_header = MMA_THROUGHPUT_HEADER if throughput else ""
 
     @T.prim_func
     def vocab_drafter_mxfp8_markov_partials(
@@ -7576,9 +7581,16 @@ def drafter_mxfp8_markov_partials_kernel(
     ):
         with T.Kernel(grid_x, T.ceildiv(M, block_M), threads=threads) as (gx_raw, by):
             pdl.chain()
+            if throughput:
+                mma_throughput()
             gx = T.if_then_else(reverse != 0, grid_x - 1 - gx_raw, gx_raw)
             T.import_source(
-                gumbel_header + "\n" + _GREEDY_HEADER + "\n" + _DRAFTER_IN_CTA_CAST_HEADER
+                gumbel_header
+                + "\n"
+                + _GREEDY_HEADER
+                + "\n"
+                + _DRAFTER_IN_CTA_CAST_HEADER
+                + throughput_header
             )
             A_lin = T.alloc_shared((block_M, K), T.float8_e4m3fn)
             SFA_all = T.alloc_shared((block_M, sf_words), T.uint32)
