@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 
+import json
 from contextlib import nullcontext
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -1546,10 +1548,28 @@ def test_c1_concave_preserves_short_rows_and_unblocks_wide_copy():
     assert admitted_concave > 16
 
 
-def test_online_step_cost_model_converges_and_ignores_outliers():
-    from spark_ds41.spec_decode.adaptive_verification import OnlineStepCostModel
+def recorded_steps(name: str) -> list[list[float]]:
+    """Steps recorded on one Spark: [requests, rows, ms, whether a request made a long
+    copy, whether the ms hold the pause and the prompt that followed]."""
+    path = Path(__file__).with_name("recorded_steps.json")
+    return json.loads(path.read_text())[name]
 
-    model = OnlineStepCostModel(prior_row_cost=0.25)
+
+def online_prices(model, steps, pause_s=None) -> list[float]:
+    """The price before each recorded step, with its pauses made ``pause_s`` long."""
+    t, prices = 0.0, []
+    for reqs, rows, ms, copying, pause in steps:
+        model.copying = bool(copying)
+        prices.append(model.row_cost(reqs))
+        model.observe(now_s=t, num_reqs=reqs, rows=rows, pure_decode=True)
+        t += pause_s if pause and pause_s is not None else ms / 1e3
+        if pause:
+            model.forget()
+    return prices
+
+
+def test_online_step_cost_model_converges():
+    model = adaptive_module.OnlineStepCostModel(prior_row_cost=0.25)
     assert model.row_cost(1) == pytest.approx(0.25)
 
     # Simulate low marginal NVMe slope (code-like: a=0.10s, s=0.010s -> rc=0.10).
@@ -1558,12 +1578,11 @@ def test_online_step_cost_model_converges_and_ignores_outliers():
         rows = 2 if (step % 2 == 0) else 6
         model.observe(now_s=t, num_reqs=1, rows=rows, pure_decode=True)
         t += 0.10 + 0.010 * rows
-    # Inject a prefill outlier (pure_decode=False) and an idle gap (dt=5.0s).
+    # A step with prompt rows (pure_decode=False) is not timed.
     model.observe(now_s=t, num_reqs=1, rows=1024, pure_decode=False)
     t += 5.0
     model.observe(now_s=t, num_reqs=1, rows=4, pure_decode=True)
-    fitted = model.row_cost(1)
-    assert 0.08 <= fitted <= 0.14
+    assert 0.08 <= model.row_cost(1) <= 0.14
     # Unseen concurrency falls back cleanly to prior.
     assert model.row_cost(4) == pytest.approx(0.25)
 
@@ -1575,6 +1594,109 @@ def test_online_step_cost_model_converges_and_ignores_outliers():
         t += 0.16 + 0.008 * rows_c8
     model.observe(now_s=t, num_reqs=8, rows=32, pure_decode=True)
     assert 0.04 <= model.row_cost(8) <= 0.07
+
+
+@pytest.mark.parametrize("pause_s", [0.1, 1.4, 1.502, 1.504, 30.0])
+def test_the_length_of_a_pause_does_not_change_the_price(pause_s):
+    """A pause up to 1.5 s used to count as a step: 1.502 s and 1.504 s before one request
+    left two boots of one build with 219 and 196 drafts in it."""
+    steps = recorded_steps("one_request")
+    assert sum(step[4] for step in steps) == 10
+    expected = online_prices(adaptive_module.OnlineStepCostModel(0.38), steps)
+    prices = online_prices(adaptive_module.OnlineStepCostModel(0.38), steps, pause_s)
+    assert prices == pytest.approx(expected, abs=1e-6)
+
+
+def make_budgeting_manager(confs) -> AdaptiveVerificationManager:
+    mgr = make_manager(confs, row_cost=0.38, online_row_cost=True)
+    mgr.calibrated_confidence = True
+    mgr.num_draft_steps = 5
+    mgr.req_states.req_id_to_index = {f"r{i}": i for i in range(len(confs))}
+    # What ``add_request`` writes besides.
+    mgr._ring_state = lambda: (0, [], [])
+    mgr._initial_stale_values = lambda: None
+    mgr._pending_resets, mgr._new_rows = [], []
+    return mgr
+
+
+@pytest.mark.parametrize("between", ["nothing", "a request joins", "a step without drafts"])
+def test_a_step_is_timed_only_if_nothing_came_before_the_next(monkeypatch, between):
+    now = [0.0]
+    monkeypatch.setattr(adaptive_module.time, "perf_counter", lambda: now[0])
+    mgr = make_budgeting_manager(np.full((1, 5), 0.6, dtype=np.float32))
+
+    def step():
+        mgr.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]})
+        mgr.step_prepared()
+
+    step()
+    now[0] += 0.15
+    if between == "a request joins":
+        mgr.add_request(0)
+    elif between == "a step without drafts":
+        mgr.step_prepared()
+    step()
+    # Whatever came between, the step after it is timed again.
+    timed = mgr._online_cost._stats.get((1, False), [0.0])[0]
+    assert timed == (1.0 if between == "nothing" else 0.0)
+    now[0] += 0.15
+    step()
+    assert mgr._online_cost._stats[1, False][0] > timed
+
+
+def test_steps_of_one_size_leave_the_price_as_it_was():
+    model = adaptive_module.OnlineStepCostModel(prior_row_cost=0.38)
+    t = 0.0
+
+    def run(steps, rows_of):
+        nonlocal t
+        for step in range(steps):
+            rows = rows_of(step)
+            model.observe(now_s=t, num_reqs=4, rows=rows, pure_decode=True)
+            t += 0.3 + 0.03 * rows
+
+    run(60, lambda i: 6 + i % 9)
+    before = model.row_cost(4)
+    assert before == pytest.approx(0.1, abs=0.02)
+    run(300, lambda i: 12)
+    assert model.row_cost(4) == pytest.approx(before, abs=0.005)
+
+
+@pytest.mark.parametrize("rows", [40, 64])
+def test_long_copies_of_one_size_keep_their_price(rows):
+    """Four requests copy, 1.3 or 1.9 s a step, and offer the same drafts in every step."""
+    model = adaptive_module.OnlineStepCostModel(prior_row_cost=0.38)
+    t = 0.0
+    for step in range(60):  # other steps first: 0.27 s + 0.019 s a row
+        model.observe(now_s=t, num_reqs=4, rows=6 + step % 9, pure_decode=True)
+        t += 0.27 + 0.019 * (6 + step % 9)
+    before = model.row_cost(4)
+    for _ in range(200):
+        model.copying = True
+        assert model.row_cost(4) == pytest.approx(0.09, abs=0.01)
+        model.observe(now_s=t, num_reqs=4, rows=rows, pure_decode=True)
+        t += 0.33 + 0.025 * rows
+    assert model._stats[4, True][0] > 30  # steps above 1.5 s count as well
+    model.copying = False
+    assert model.row_cost(4) == pytest.approx(before, abs=0.001)
+
+
+def test_recorded_steps_with_long_copies_have_a_price_of_their_own():
+    steps = recorded_steps("four_requests")
+    prices = online_prices(adaptive_module.OnlineStepCostModel(0.38), steps)
+    copying = [p for p, step in zip(prices, steps, strict=True) if step[3]]
+    others = [p for p, step in zip(prices, steps, strict=True) if not step[3]]
+    assert np.mean(copying) < 0.2 < 0.3 < np.mean(others)
+
+
+def test_a_step_is_a_copying_one_when_a_request_copies_a_long_passage():
+    mgr = make_budgeting_manager(np.full((2, 15), 0.95, dtype=np.float32))
+    for drafts, copying in ((5, False), (15, True), (6, True), (3, False)):
+        mgr.get_num_tokens(
+            {"r0": 1 + drafts, "r1": 6},
+            {"r0": list(range(drafts)), "r1": [1, 2, 3, 4, 5]},
+        )
+        assert mgr._online_cost.copying is copying
 
 
 def test_online_row_cost_observes_the_rows_the_device_kept():
@@ -1597,9 +1719,9 @@ def test_online_row_cost_observes_the_rows_the_device_kept():
     _time.sleep(0.008)
     # Step 1 observes step 0's one-row execution before recording step 1.
     mgr.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]})
-    st = mgr._online_cost._stats.get(1)
-    assert st is not None and st[0] >= 1.0
-    assert st[1] / st[0] == pytest.approx(1.0)
+    weight, mean_rows, *_ = mgr._online_cost._stats[1, False]
+    assert weight == 1.0
+    assert mean_rows == pytest.approx(1.0)
 
 
 def test_online_row_cost_counts_live_rows_of_every_stream():
@@ -2014,8 +2136,11 @@ def test_spark_mixin_init_subclass_wraps_shadowed_runner_hooks():
     runner.cudagraph_manager.dispatch(1, 6, None, 0, max_query_len=8)
     assert dispatched == [6]
 
+    prepared = []
+    mgr.step_prepared = lambda: prepared.append(True)
     batch = runner.prepare_inputs()
     assert getattr(batch, "_logits_rows_contiguous", False) is True
+    assert prepared == [True]
 
     assert runner.sample_tokens(None) == "ok"
     assert ctx_events == ["start:6", "orig_sample", "finish"]
