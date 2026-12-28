@@ -151,4 +151,5 @@ if "arrive" in GROUPS:  # the second request comes while the first one's prompt 
         group("arrive-short", [prompt_job(120000, 41 + i), chat_job(PROSE[i], 64, wait)])
     for i, wait in enumerate((7, 17)):
         group("arrive-10k", [prompt_job(120000, 44 + i), prompt_job(10000, 47 + i, wait)])
+    group("arrive-30k", [prompt_job(120000, 49), prompt_job(30000, 60, 7)])
 print("done", time.strftime("%T"))
