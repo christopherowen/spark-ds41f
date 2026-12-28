@@ -160,7 +160,8 @@ on every node (`sudo -n sh -c 'sync; echo 3 > /proc/sys/vm/drop_caches; echo 1 >
 pageblocks otherwise keep weight loading from finding whole 2 MiB blocks. Then
 `spark_ds41f/free_memory.py` puts the free blocks in order, one 64 GiB half of the
 DRAM after the other: the GPU reads an allocation that mixes the halves 7 to 9% slower
-(`experiments/2026-12-27-page-kind-sort`). It takes about 2 s. This is
+(`experiments/2026-12-27-page-kind-sort`). It takes about 2 s. On one Spark, whose slots
+fill both halves, it gives nothing (`experiments/2026-12-28-sorted-memory-one-spark`). This is
 `host.defragment_before_start`: true by default, and a profile sets it false to
 skip. A node that refuses `sudo -n` prints a warning and starts without it. Do not repeat a coordinated launch after management-path loss until
 the failure is isolated with bounded tests and the owner explicitly authorizes

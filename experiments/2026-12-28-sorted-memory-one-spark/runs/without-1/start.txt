@@ -1,0 +1,18 @@
+1798465794.937 profile: experiments/2026-12-28-sorted-memory-one-spark/base.json on spark-0013
+1798465794.940 live:    stopped: 1 nodes, TP1, context 1,048,576, KV 2.6 GiB, image spark-ds41f:exp-candidate-91-r6, started from experiments/2026-12-28-sorted-memory-one-spark/normal.json
+1798465794.942 plan:    1 nodes, TP1, context 1,048,576, KV 2.6 GiB, image spark-ds41f:exp-candidate-91-r6
+1798465794.944 shape:   unchanged
+1798465794.946 start plan (fail-closed startup memory guards):
+1798465794.947   no defragmentation before launch (host.defragment_before_start is false)
+1798465794.949   spark-0013: pre-arm startup memguard, launch rank 0
+1798465794.951   API key: none, any is accepted (set.server.api_key of config/site.json)
+1798465794.952   wait for API/JIT readiness, then switch every node to steady memguard
+1798465794.954   conversations saved on NVMe: kept if this image, model and settings wrote them
+1798465811.718 spark-0013: MemAvailable 118.1 GiB after the old engine stopped
+1798465811.904 spark-0013: startup memguard active for spark-ds41f (threshold 3 GiB, interval 0.25s, no warn line, mode prelaunch)
+1798465812.256 spark-0013: launched 3c0f606248e87c5663e0ca651e9bcfddeeb416fd4b94e2a57caa608727f5be3e (+5.6s)
+1798465812.258 waiting up to 3600s for spark-0013 API readiness. A first start compiles every kernel into the JIT cache and can take 45 minutes; later starts take about two minutes. Leave it running: a second `cluster start` does not speed it up
+1798465868.346 API ready; JIT/autotuning startup has completed
+1798465868.348 API ready at +61.7s
+1798465868.544 spark-0013: steady memguard active for spark-ds41f (threshold 2 GiB, interval 2s, no warn line, mode running)
+1798465868.768 cluster ready; memory guards are active on all nodes (+62.1s)

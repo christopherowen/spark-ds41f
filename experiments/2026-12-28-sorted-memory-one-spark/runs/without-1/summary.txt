@@ -1,0 +1,12 @@
+without: start exit 0 after 74.533438121 s; clean-up .767635463 s, sort .004620901 s
+2190 MHz, 66, 0x0000000000000000
+/sys/kernel/mm/hugepages/hugepages-1048576kB/nr_hugepages:0
+/sys/kernel/mm/hugepages/hugepages-2048kB/nr_hugepages:0
+/sys/kernel/mm/hugepages/hugepages-32768kB/nr_hugepages:0
+/sys/kernel/mm/hugepages/hugepages-64kB/nr_hugepages:0
+276480 samples of the files, 0 with the bytes of another
+2026-12-28T13:50:25.948697652Z (EngineCore pid=85) INFO 12-28 13:50:25 [mixin.py:520] Enabled PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True,garbage_collection_threshold:0.6 (4 KiB page kernel without memory-saver; live_allocator=False)
+2026-12-28T13:50:33.176535772Z (EngineCore pid=85) INFO 12-28 13:50:33 [direct_loader.py:490] Buddy hugepage sponge soaked 8704.0 MiB (68 chunks) in 0.35 s so 10828.2 MiB of weights draw >= 2.0 MiB contiguous physical blocks (104874.0 MiB available)
+2026-12-28T13:50:41.429195353Z (EngineCore pid=85) INFO 12-28 13:50:41 [direct_loader.py:490] Buddy hugepage sponge soaked 6400.0 MiB (50 chunks) in 0.31 s so 850.5 MiB of weights draw >= 2.0 MiB contiguous physical blocks (93476.0 MiB available)
+2026-12-28T13:51:06.811376818Z (EngineCore pid=85) INFO 12-28 13:51:06 [mixin.py:391] [memory_breakdown] rank=0 weights=11.4 GiB kv_cache=2.56 GiB workspace=0.66 GiB other_torch_allocated=0.0 GiB torch_allocated=14.09 GiB torch_reserved=14.21 GiB torch_allocator_slack=0.12 GiB peak_activation=0.0 GiB cudagraph=1.6 GiB non_torch_cuda=104.62 GiB free_memory=4.35 GiB
+2026-12-28T13:51:08.034718695Z INFO:     Application startup complete.

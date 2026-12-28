@@ -1,0 +1,18 @@
+1798465516.614 profile: experiments/2026-12-28-sorted-memory-one-spark/normal.json on spark-0013
+1798465516.616 live:    no engine container on the head node
+1798465516.618 plan:    1 nodes, TP1, context 1,048,576, KV 2.6 GiB, image spark-ds41f:exp-candidate-91-r6
+1798465516.620 shape:   new engine
+1798465516.622 start plan (fail-closed startup memory guards):
+1798465516.624   every node: drop clean caches, compact memory and put it in order by DRAM half (host.defragment_before_start)
+1798465516.626   spark-0013: pre-arm startup memguard, launch rank 0
+1798465516.628   API key: none, any is accepted (set.server.api_key of config/site.json)
+1798465516.630   wait for API/JIT readiness, then switch every node to steady memguard
+1798465516.633   conversations saved on NVMe: kept if this image, model and settings wrote them
+1798465528.762 spark-0013: startup memguard active for spark-ds41f (threshold 3 GiB, interval 0.25s, no warn line, mode prelaunch)
+1798465529.193 spark-0013: launched fe907ab38fad8c4bd5d1e5e96f4d5e0f2e0b119181c4450fe3b767a181cc1721 (+3.3s)
+1798465529.195 waiting up to 3600s for spark-0013 API readiness. A first start compiles every kernel into the JIT cache and can take 45 minutes; later starts take about two minutes. Leave it running: a second `cluster start` does not speed it up
+1798465589.411 still starting after 1m00s; spark-0013 (MemAvailable 14.5 GiB): 2026-12-28 13:46:23  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, 
+1798465636.270 API ready; JIT/autotuning startup has completed
+1798465636.272 API ready at +110.4s
+1798465636.451 spark-0013: steady memguard active for spark-ds41f (threshold 2 GiB, interval 2s, no warn line, mode running)
+1798465636.453 cluster ready; memory guards are active on all nodes (+110.6s)

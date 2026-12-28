@@ -32,7 +32,7 @@ print("| | without, boots 1 and 4 | with, boots 2 and 3 | change | |\n|---|---:|
 for label, group in (("prose, 1 request", "c1-prose"), ("code, 1 request", "c1-code"), ("both, 1 request", "c1"),
                      ("prose, 4 requests", "c4-prose"), ("code, 4 requests", "c4-code"), ("both, 4 requests", "c4")):
     row(f"{label}: decode, tok/s", [1000 / ms_per_token(n, group) for n in NAMES], False)
-for label, group in (("25K-token prompts", "long-25k"), ("100K-token prompts", "long-100k"),
+for label, group in (("prompts of 29K and 32K tokens", "long-25k"), ("prompts of 119K and 124K tokens", "long-100k"),
                      ("short prompts, 1 request", "c1"), ("short prompts, 4 requests", "c4")):
     row(f"{label}: first token, s", [mean(n, group, "ttft") for n in NAMES], True, 3)
 for label, group in (("1 request", "c1"), ("4 requests", "c4"), ("long prompts", "long")):
