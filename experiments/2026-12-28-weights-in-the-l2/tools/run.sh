@@ -10,7 +10,7 @@ docker run --rm --name l2-probe --gpus all --network none --ipc host --ulimit me
     -v "$here:/b:ro" -v "$out:/out" -v "$PWD/cache/weights-in-the-l2:/w" -v "$PWD/packages/spark_ds41/spark_ds41:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro" \
     -e PYTHONDONTWRITEBYTECODE=1 -e TILELANG_CACHE_DIR=/w/tilelang -e HF_HUB_OFFLINE=1 -e VLLM_PLUGINS= \
     -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True,garbage_collection_threshold:0.6 --entrypoint bash "$image" -c '
-    [[ /w/libl2probe.so -nt /b/l2_probe.cu ]] || nvcc -O3 -std=c++17 -shared -Xcompiler -fPIC -o /w/libl2probe.so /b/l2_probe.cu || exit 1
+    [[ /w/libl2probe.so -nt /b/l2_probe.cu ]] || nvcc -O3 -std=c++17 -arch=sm_121 -shared -Xcompiler -fPIC -o /w/libl2probe.so /b/l2_probe.cu || exit 1
     script=$1; shift; exec python3 "/b/$script" "/out/${script%.py}.json" "$@"' run "$script" "$@" > "$out/${script%.py}.txt" 2>&1
 code=$?
 nvidia-smi --query-gpu=clocks.sm,temperature.gpu,clocks_event_reasons.active,driver_version --format=csv,noheader >> "$out/${script%.py}.txt"
