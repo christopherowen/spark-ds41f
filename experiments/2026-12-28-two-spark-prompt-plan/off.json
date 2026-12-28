@@ -1,5 +1,5 @@
 {
-  "notes": "candidate-91 r12 on tp2-direct, on two neighbours of the ring, with the wait for the shared expert's rows and without the plan. setup.sh puts the package in place. Checkout, container and saved conversations are this experiment's own; kernels and expert files are the nodes' shared ones.",
+  "notes": "candidate-91 r12 on tp2-direct (dgx1 and dgx2), with the wait for the shared expert's rows and without the plan. setup.sh puts the package in place. Checkout, container and saved conversations are this experiment's own; kernels and expert files are the nodes' shared ones. The saved conversations get 16 GB, because their file takes its space at once and dgx1 has 125 GB free.",
   "extends": {
     "config": "experiments/2026-12-27-candidate-91/tp2-direct.json"
   },
@@ -27,6 +27,9 @@
           "ro"
         ]
       ]
+    },
+    "kv_offload": {
+      "capacity_gb": 16
     }
   }
 }

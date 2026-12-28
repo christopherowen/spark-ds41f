@@ -9,11 +9,19 @@ peer=$(python3 -c 'import json; n = json.load(open("config/nodes-two-spark-promp
 free='awk "/MemAvailable/{print int(\$2 / 1048576)}" /proc/meminfo'
 rm -rf cache/prompt-plan-source && mkdir -p cache/prompt-plan-source
 git archive 3110838d417 docs spark_ds41f scripts packages/spark_ds41 | tar -x -C cache/prompt-plan-source || exit 1
-until (( $(eval "$free") >= 110 && $(ssh "$peer" "$free") >= 110 )); do sleep 2; done
+for ((i = 0; ; i++)); do  # an engine that was stopped gives its memory back over some seconds
+    here_free=$(eval "$free") there_free=$(ssh "$peer" "$free")
+    (( here_free >= 110 && there_free >= 110 )) && break
+    if (( i >= 100 )); then
+        (( here_free >= 105 && there_free >= 105 )) && break
+        echo "only $here_free and $there_free GiB are available" | tee "$out/client.txt"; exit 1
+    fi
+    sleep 2
+done
 { date -u +%FT%TZ; git rev-parse HEAD; ssh "$peer" "git -C '$PWD' rev-parse HEAD"; } | tee "$out/summary.txt"
 python3 "$here/sample.py" "$out/head.samples" & sampler=$!
 ssh "$peer" "exec python3 '$here/sample.py' /tmp/two-spark-prompt-plan.samples" & far=$!
-stop() { kill $sampler 2>/dev/null; ssh "$peer" "pkill -f two-spark-prompt-plan.samples"; kill $far 2>/dev/null; }
+stop() { sleep 6; kill $sampler 2>/dev/null; ssh "$peer" "pkill -f '[t]wo-spark-prompt-plan.samples'"; kill $far 2>/dev/null; }  # samples are written every 5 s
 trap stop EXIT
 bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --unqualified-shape --empty-kv-cache > "$out/start.txt" 2>&1
 code=$?

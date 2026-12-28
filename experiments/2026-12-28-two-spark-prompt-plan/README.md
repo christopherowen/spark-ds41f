@@ -1,10 +1,10 @@
 # Long prompts: plan the expert slots for the layers that run
 
 - **Date:** 2026-12-28
-- **Status:** rule, check of the two ranks, profiles and scripts written; nothing run yet.
+- **Status:** rule, check of the two ranks, both changes, profiles and scripts written; no test and no boot has run yet. Waits for dgx1 and dgx2.
 - **Base commit:** `df4128d1feb` (candidate-91 r12). Written on r10 (`3110838d417`); r12 was merged before the first run. What it changed, the
   transport under the exchanges and the guesses of decode, leaves the check of the two ranks and the plan's code as they are.
-- **Where:** `tp2-direct` on two neighbours of the dgx ring (dgx3 and dgx4), 64 KiB pages. Planned for `tp2-switched` on Spaceport, which is no
+- **Where:** `tp2-direct` on two neighbours of the dgx ring (dgx1 and dgx2, which have the two-Spark expert files), 64 KiB pages. Planned for `tp2-switched` on Spaceport, which is no
   longer available; nothing ran there.
 - **One variable:** `expert_offload.prefill_next_use` in the two-Spark profiles, off (`off.json`) and on (`on.json`).
 
@@ -121,7 +121,15 @@ is built in groups of two on `exp/2026-12-28-two-chunks-a-layer`.
 
 ## How to run
 
-On each node `setup.sh COMMIT dgx3 dgx4 [FIX...]`, from a copy of the script. Then, in the checkout on the head node:
+On dgx1, when `~/spark-hold.json` names this work on dgx1 and dgx2 and no engine runs there, from a folder with `window.sh`, `setup.sh`
+and `node_map.py`:
+
+```
+bash window.sh COMMIT [FIX...]
+```
+
+It checks the two nodes and their expert files, runs `setup.sh` on both, then the tests, then the arms, and prints the comparison. By hand, in the
+checkout on dgx1:
 
 ```
 PKG=last experiments/2026-12-28-two-spark-prompt-plan/unit.sh OUT/unit.txt tests/kernels/moe/test_expert_pool_prefill_plan.py
