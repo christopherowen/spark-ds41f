@@ -127,10 +127,13 @@ sending while the CPU waits loses 2.4%, because the drive stands still sooner.
 
 ## Still open
 
-- `second-node.sh` was meant to do the following on spark-0014. It was stopped at 19:25 UTC while it waited for the node, before any boot, because the Spaceport nodes are going away. The work moves to
+- `second-node.sh` was meant to do the first two points on spark-0014. It was stopped at 19:25 UTC while it waited for the node, before any boot, because the Spaceport nodes are going away. The work moves to
   the DGX nodes, and the script and its profile (`tp1-spark-0014.json`) have to be adapted to them.
-- Four boots of all-d without, with, with and without the copy kernel, then the replays of `2026-12-28-read-two-layers-ahead`: what step 3 gains if it also learns
-  from guesses for experts already in memory, what it gains if experts of rejected drafts are kept or dropped, and how many experts could be read for the first layers during the head and the drafter.
+- Four boots of all-d without, with, with and without the copy kernel.
+- Replays of `2026-12-28-read-two-layers-ahead` that need a GPU or torch: what step 3 gains if it also learns from guesses for experts already in memory, what the engine gains if experts of rejected
+  drafts keep their slot until the next visit, and a correction that is fitted or learned in another way.
+- Answered since, by a replay in that folder: guesses for the first three layers, read in the 11 ms between two steps, would give 0.3 to 0.6% if they came from what each token used before (assumed quality), and 2.8% if all
+  were right. Not built.
 - Step 3 learns only from guesses for experts that are not in memory, row by row, also from those below the least chance.
 - **Guesses two layers ahead** are left for later: the replay gives 0.3 points more, with the time of the second router counted.
 
