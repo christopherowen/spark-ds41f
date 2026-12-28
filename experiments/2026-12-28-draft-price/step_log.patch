@@ -1,0 +1,38 @@
+--- a/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py	2026-12-28 18:08:05
++++ b/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py	2026-12-28 20:19:43
+@@ -106,6 +106,27 @@
+         ids += sorted(int(i) for i in sampling_params.stop_token_ids_set if i not in ids)
+     ids = ids[:STOP_COLUMNS]
+     return ids + [-1] * (STOP_COLUMNS - len(ids))
++
++
++_STEP_LOG: list = []
++
++
++def _log_step(*what) -> None:
++    """Of every step as it begins: time, what it holds, and the pool's counts up to then."""
++    import json
++
++    from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
++
++    pool = GlobalExpertSlotPool.get_active_pool()
++    if pool is None:
++        return
++    views = [v for v in pool.views if not v.nowait_decode]
++    counts = [sum(int(getattr(v, k)) for v in views) for k in ("misses", "hits", "lookahead_hits", "lookahead_submitted")]
++    _STEP_LOG.append([time.time(), *(float(x) for x in what), *counts])
++    if len(_STEP_LOG) >= 8:
++        with open("/cache/better-drafts-steps.jsonl", "a") as out:
++            out.writelines(json.dumps(x) + "\n" for x in _STEP_LOG)
++        _STEP_LOG.clear()
+ 
+ 
+ class OnlineStepCostModel:
+@@ -1012,6 +1033,7 @@
+         else:
+             self._batch_max_query_len = None
+         total_out_tokens = non_draft_total + draft_budget
++        _log_step(num_reqs, non_draft_total, draft_budget, self._step_cutoff)
+         online = self._online_cost
+         if online is not None:
+             pending = getattr(self, "_pending_live_rows", None)
