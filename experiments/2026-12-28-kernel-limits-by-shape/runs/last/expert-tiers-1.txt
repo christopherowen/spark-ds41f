@@ -1,0 +1,170 @@
+[19:29:10] /workspace/tilelang/src/transform/verify_buffer_init.cc:394: Warning: Buffer read before initialization: 3 buffer(s) read before anything writes them
+  [1] `sfa_r` is read before anything writes it
+  [2] `slab_tile_base` is read before anything writes it
+  [3] `exc_tile_base` is read before anything writes it
+Initialize the buffer before its first read (for example with `T.clear`, `T.fill`, or a `T.copy` into it). If you believe this is a false positive, disable the check by setting `PassConfigKey.TL_DISABLE_BUFFER_INIT_CHECK` in the pass config.
+[19:29:10] /workspace/tilelang/src/transform/verify_buffer_init.cc:394: Warning: Buffer read before initialization: 3 buffer(s) read before anything writes them
+  [1] `sfa_r` is read before anything writes it
+  [2] `slab_tile_base` is read before anything writes it
+  [3] `exc_tile_base` is read before anything writes it
+Initialize the buffer before its first read (for example with `T.clear`, `T.fill`, or a `T.copy` into it). If you believe this is a false positive, disable the check by setting `PassConfigKey.TL_DISABLE_BUFFER_INIT_CHECK` in the pass config.
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_swiglu_cast_kernel` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `ws_gate_up_96` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `w2_l2_ticket_band` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `w2_l2_ticket_band` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `ws_gate_up_96` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_w13_fused_swiglu_1bit` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `w2_l2_ticket_band` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `w2_l2_ticket_band` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_w13_fused_swiglu_1bit` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_mega_decode_1bit` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:29:10  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_w2_fused_combine_1bit` with `out_idx=None`
+2026-12-28 19:29:11  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:29:11  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:29:11  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:29:11  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:29:11  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:29:12  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:29:12  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_swiglu_cast_kernel`
+2026-12-28 19:29:12  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `w2_l2_ticket_band`
+2026-12-28 19:29:12  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_w2_fused_combine_1bit`
+2026-12-28 19:29:12  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `w2_l2_ticket_band`
+2026-12-28 19:29:12  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:29:12  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 19:29:12  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 19:29:12  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+2026-12-28 19:29:12  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:29:12  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 19:29:12  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 19:29:12  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_w13_fused_swiglu_1bit`
+2026-12-28 19:29:12  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 19:29:12  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 19:29:12  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `w2_l2_ticket_band`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:29:13  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_w13_fused_swiglu_1bit`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `router_lookahead_topk` with `out_idx=None`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `router_lookahead_topk` with `out_idx=None`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `w2_l2_ticket_band`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `ws_gate_up_96`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_mega_decode_1bit`
+2026-12-28 19:29:13  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 19:29:14  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:29:14  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 19:29:14  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 19:29:14  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 19:29:14  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:29:14  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 19:29:15  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `router_lookahead_topk`
+2026-12-28 19:29:15  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `router_lookahead_topk`
+2026-12-28 19:29:16  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `ws_gate_up_96`
+2026-12-28 19:29:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_swiglu_cast_kernel` with `out_idx=None`
+2026-12-28 19:29:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:29:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 19:29:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 19:29:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 19:29:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 19:29:20  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:29:21  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_swiglu_cast_kernel`
+2026-12-28 19:29:21  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:29:21  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:29:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 19:29:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 19:29:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 19:29:22  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 19:29:24  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_swiglu_cast_kernel` with `out_idx=None`
+2026-12-28 19:29:24  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:29:24  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:29:24  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 19:29:24  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 19:29:24  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 19:29:24  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 19:29:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:29:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_swiglu_cast_kernel`
+2026-12-28 19:29:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:29:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 19:29:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 19:29:25  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 19:29:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+1 tiers start at routes 6144 9216 96-row tiles False
+2026-12-28 19:29:28  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `per_token_cast_kernel` with `out_idx=None`
+2026-12-28 19:29:29  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `per_token_cast_kernel`
+experts=2304 sparks=1 rows=48 uneven=0.0 height=16         control          same  cold 35178.49 > 35186.14 us   -0.1% [-4.0, +0.3]
+experts=2304 sparks=1 rows=48 uneven=0.0 height=16         tile32           same  cold 35257.33 > 32908.37 us   +7.3% [+6.9, +7.7]
+experts=2304 sparks=1 rows=48 uneven=0.0 height=16         tile64           same  cold 35189.74 > 34916.74 us   +0.8% [+0.7, +1.0]
+experts=2304 sparks=1 rows=48 uneven=1.0 height=16         control          same  cold 28097.13 > 28095.63 us   +0.0% [-0.1, +0.1]
+experts=2304 sparks=1 rows=48 uneven=1.0 height=16         tile32           same  cold 28091.18 > 26257.49 us   +7.0% [+7.0, +7.0]
+experts=2304 sparks=1 rows=48 uneven=1.0 height=16         tile64           same  cold 28086.37 > 27878.78 us   +0.8% [-0.2, +0.8]
+experts=2304 sparks=1 rows=64 uneven=0.0 height=16         control          same  cold 40932.64 > 40920.25 us   +0.1% [-0.0, +0.6]
+experts=2304 sparks=1 rows=64 uneven=0.0 height=16         tile32           same  cold 41071.81 > 38274.65 us   +6.9% [+2.9, +9.9]
+experts=2304 sparks=1 rows=64 uneven=0.0 height=16         tile64           same  cold 41286.54 > 40657.52 us   +1.6% [-2.2, +2.2]
+experts=2304 sparks=1 rows=64 uneven=1.0 height=16         control          same  cold 32124.60 > 32123.49 us   +0.0% [-0.0, +0.1]
+experts=2304 sparks=1 rows=64 uneven=1.0 height=16         tile32           same  cold 32125.95 > 30032.59 us   +7.0% [+7.0, +7.0]
+experts=2304 sparks=1 rows=64 uneven=1.0 height=16         tile64           same  cold 32507.67 > 32154.42 us   +0.5% [-0.7, +4.8]
+experts=2304 sparks=1 rows=86 uneven=0.0 height=16         control          same  cold 49108.07 > 49103.46 us   +0.0% [-0.0, +0.1]
+experts=2304 sparks=1 rows=86 uneven=0.0 height=16         tile32           same  cold 49096.93 > 45893.41 us   +7.0% [+6.9, +7.0]
+experts=2304 sparks=1 rows=86 uneven=0.0 height=16         tile64           same  cold 49118.11 > 48682.38 us   +0.9% [+0.9, +1.4]
+experts=2304 sparks=1 rows=86 uneven=1.0 height=16         control          same  cold 38193.73 > 38126.58 us   +0.0% [-0.8, +0.0]
+experts=2304 sparks=1 rows=86 uneven=1.0 height=16         tile32           same  cold 38111.01 > 35523.75 us   +7.3% [+7.3, +7.4]
+experts=2304 sparks=1 rows=86 uneven=1.0 height=16         tile64           same  cold 38120.21 > 37762.26 us   +0.8% [-1.5, +1.2]
+experts=2304 sparks=1 rows=128 uneven=0.0 height=16        control          same  cold 56845.41 > 56849.57 us   -0.0% [-0.1, -0.0]
+experts=2304 sparks=1 rows=128 uneven=0.0 height=16        tile32           same  cold 56852.70 > 53058.73 us   +7.1% [+7.0, +7.2]
+experts=2304 sparks=1 rows=128 uneven=0.0 height=16        tile64           same  cold 56950.37 > 56348.46 us   +1.1% [-0.6, +1.1]
+experts=2304 sparks=1 rows=128 uneven=1.0 height=16        control          same  cold 46631.68 > 46644.92 us   +0.0% [-0.0, +1.3]
+experts=2304 sparks=1 rows=128 uneven=1.0 height=16        tile32           same  cold 46624.17 > 43318.80 us   +7.6% [+7.6, +7.7]
+experts=2304 sparks=1 rows=128 uneven=1.0 height=16        tile64           same  cold 46942.11 > 46321.26 us   +1.2% [-2.2, +2.1]
+experts=2304 sparks=1 rows=192 uneven=0.0 height=16        control          same  cold 63813.75 > 63807.56 us   +0.0% [-0.1, +0.1]
+experts=2304 sparks=1 rows=192 uneven=0.0 height=16        tile32           same  cold 63865.53 > 59495.39 us   +7.4% [+7.3, +13.3]
+experts=2304 sparks=1 rows=192 uneven=0.0 height=16        tile64           same  cold 63821.11 > 63059.56 us   +1.2% [+0.9, +1.3]
+experts=2304 sparks=1 rows=192 uneven=1.0 height=16        control          same  cold 51662.71 > 51646.57 us   +0.0% [-0.0, +0.1]
+experts=2304 sparks=1 rows=192 uneven=1.0 height=16        tile32           same  cold 51677.08 > 47677.26 us   +8.4% [+8.2, +8.5]
+experts=2304 sparks=1 rows=192 uneven=1.0 height=16        tile64           same  cold 51650.14 > 50481.13 us   +2.3% [+2.3, +2.5]
+experts=2304 sparks=1 rows=256 uneven=0.0 height=16        control          same  cold 65584.23 > 65587.29 us   +0.0% [-0.1, +5.0]
+experts=2304 sparks=1 rows=256 uneven=0.0 height=16        tile32           same  cold 65592.70 > 61001.90 us   +7.5% [+7.5, +7.5]
+experts=2304 sparks=1 rows=256 uneven=0.0 height=16        tile64           same  cold 65806.41 > 64835.55 us   +1.5% [+1.4, +3.4]
+experts=2304 sparks=1 rows=256 uneven=1.0 height=16        control          same  cold 56480.35 > 56492.12 us   -0.0% [-4.0, +0.0]
+experts=2304 sparks=1 rows=256 uneven=1.0 height=16        tile32           same  cold 56469.41 > 51495.62 us   +9.7% [+9.6, +9.7]
+experts=2304 sparks=1 rows=256 uneven=1.0 height=16        tile64           same  cold 56699.97 > 54701.55 us   +3.6% [+3.2, +4.3]
+experts=2304 sparks=1 rows=384 uneven=0.0 height=16        control          same  cold 67723.55 > 67716.80 us   +0.0% [-0.0, +0.1]
+experts=2304 sparks=1 rows=384 uneven=0.0 height=16        tile32           same  cold 67744.85 > 62739.70 us   +8.0% [+8.0, +8.0]
+experts=2304 sparks=1 rows=384 uneven=0.0 height=16        tile64           same  cold 68232.19 > 66972.29 us   +2.0% [+1.2, +7.3]
+experts=2304 sparks=1 rows=384 uneven=1.0 height=16        control          same  cold 64741.97 > 64748.01 us   -0.0% [-0.1, -0.0]
+experts=2304 sparks=1 rows=384 uneven=1.0 height=16        tile32           same  cold 64789.39 > 57480.88 us  +12.7% [+12.7, +19.8]
+experts=2304 sparks=1 rows=384 uneven=1.0 height=16        tile64           same  cold 65005.57 > 60574.58 us   +7.4% [+6.7, +9.8]
+experts=2304 sparks=1 rows=512 uneven=0.0 height=16        control          same  cold 68135.94 > 68126.72 us   +0.0% [-0.0, +2.6]
+experts=2304 sparks=1 rows=512 uneven=0.0 height=16        tile32           same  cold 68162.86 > 62888.63 us   +8.4% [+8.3, +8.4]
+experts=2304 sparks=1 rows=512 uneven=0.0 height=16        tile64           same  cold 68527.52 > 67192.81 us   +2.0% [+1.5, +2.9]
+experts=2304 sparks=1 rows=512 uneven=1.0 height=16        control          same  cold 67788.06 > 67790.10 us   +0.0% [-0.1, +0.0]
+experts=2304 sparks=1 rows=512 uneven=1.0 height=16        tile32           same  cold 67823.18 > 58473.84 us  +16.0% [+15.9, +17.2]
+experts=2304 sparks=1 rows=512 uneven=1.0 height=16        tile64           same  cold 68267.13 > 61206.10 us  +11.0% [+7.7, +11.8]
+experts=2304 sparks=1 rows=640 uneven=0.0 height=16        control          same  cold 68835.52 > 68841.46 us   -0.0% [-0.1, +0.0]
+experts=2304 sparks=1 rows=640 uneven=0.0 height=16        tile32           same  cold 68898.83 > 63051.92 us   +9.3% [+9.2, +13.4]
+experts=2304 sparks=1 rows=640 uneven=0.0 height=16        tile64           same  cold 69279.71 > 67030.01 us   +3.1% [+3.0, +6.4]
+/usr/lib/python3.14/multiprocessing/resource_tracker.py:475: UserWarning: resource_tracker: There appear to be 1 leaked semaphore objects to clean up at shutdown: {'/mp-33sbgulw'}
+  warnings.warn(
