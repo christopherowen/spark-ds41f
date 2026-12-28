@@ -1,7 +1,8 @@
 # One Spark: do not hold up the GPU while reads are handed to the drive
 
 - **Date:** 2026-12-28
-- **Status:** the first step meets its rule and can be merged by itself (`3b74032670b`; its code is `36ea7f81485`). The second and third are open.
+- **Status:** the first and the second step meet their rules. Merge `00551075fe3`, which holds both on candidate-91 r10; the code commits are `36ea7f81485`,
+  then `c0cc62e8990` and `00551075fe3`. The third step, everything behind `00551075fe3` in `packages/`, is slower and stays out. Its second version has never run.
 - **Base commit:** `3110838d417` (candidate-91 r10)
 - **One variable:** `spark_ds41` with and without the change (`change.json`, `base.json`).
 
@@ -212,6 +213,37 @@ read and every guess, and all tables of the pool are equal after every step, bit
 
 (Unit tests ran beside the full replay. On the quiet node 200 steps gave 81 and 12 us with one missing expert.) What is left is mostly the copy of the state before the step, 11 us.
 
+### Tests
+
+- `c0cc62e8990`: `tests/kernels/moe` and `tests/test_native_reader_failures.py` of the package 462 passed, 1 skipped. New are
+  `test_a_read_starts_before_its_slot_is_chosen` and `test_a_read_without_room_waits_for_its_slot` (the reader, two cases each) and
+  `test_the_first_read_leaves_before_the_slots_are_chosen` (the decode path).
+- `0f10e47038a`, the same code: the repository's own tests 1,373 passed, 2 skipped.
+- `00551075fe3`, which changes only when the state before the step is copied, had no full run by itself. The third step's first version (`f734f7318f0`), which contains it, passed the
+  84 tests of the reader, of the fast decode path and of the expert slots on `spark-0015`, and `00551075fe3` ran the replay above and two boots.
+
+### Result: the rule is met
+
+Six boots on `spark-0015`, in the order first, second, third, third, second, first step, 12 minutes each (`runs/boots-second-third.txt`). All 44 answers are the same in all six.
+
+| tok/s while decoding | first step | second step | change |
+| --- | --- | --- | --- |
+| one request, prose and code | 19.065, 19.155 | 19.430, 19.481 | **+1.8%** |
+| one request, prose | 17.398, 17.518 | 17.791, 17.808 | +2.0% |
+| one request, code | 21.086, 21.130 | 21.403, 21.502 | +1.6% |
+| four requests | 26.637, 26.781 | 26.794, 27.095 | +0.9% |
+| prompts of 400 to 3,500 tokens | 17.693, 17.672 | 18.131, 17.918 | +1.9% |
+| prompts of about 30,000 tokens | 15.107, 15.436 | 15.337, 15.673 | +1.5% |
+
+| first token, s | first step | second step |
+| --- | --- | --- |
+| one request | 1.689, 1.690 | 1.675, 1.678 |
+| four requests | 3.390, 3.370 | 3.376, 3.387 |
+| prompts of 400 to 3,500 tokens | 7.713, 7.722 | 7.697, 7.714 |
+| prompts of about 30,000 tokens | 14.261, 14.212 | 14.218, 14.235 |
+
+Lowest free memory 3.87 to 3.92 GiB with and without it. No trace was taken of this step, so how the time without work on the GPU changes is not measured.
+
 ## Third step: the experts before the routes are known
 
 **Base commit:** `00551075fe3` (the second step). **One variable:** `spark_ds41` with and without the third step.
@@ -237,9 +269,35 @@ Six boots on one node, in the order first, second, third, third, second, first s
 request, the first token of a long prompt and decode with four requests are not slower by more than the spread of the second step's two boots, and every answer at temperature 0 is the
 same in all six boots. If layers with missing experts lose time, the trace has to show why. The rule of the second step is read from the same six boots, against the first step.
 
-### Second version: in two passes
+### Result: slower, not kept
 
-Written at 18:45 UTC, after the first boot of this step (`f734f7318f0`) had lost: 1.8% with one request and 4.0% with four against the second step's first boot. The thread waited
+`three-1` and `three-2` of the six boots, first version (`f734f7318f0`):
+
+| tok/s while decoding | first step | second step | third step | against the second |
+| --- | --- | --- | --- | --- |
+| one request, prose and code | 19.065, 19.155 | 19.430, 19.481 | 19.078, 19.076 | **-1.9%** |
+| one request, prose | 17.398, 17.518 | 17.791, 17.808 | 17.550, 17.562 | -1.4% |
+| one request, code | 21.086, 21.130 | 21.403, 21.502 | 20.896, 20.876 | -2.6% |
+| four requests | 26.637, 26.781 | 26.794, 27.095 | 25.733, 25.702 | **-4.6%** |
+
+Prompts are not slower. What the engine counts every 256 steps (`runs/counters-second-third.txt`) shows where the time goes, in ms a step, both boots:
+
+| | second step | third step |
+| --- | --- | --- |
+| one request: waiting for the routes, so for the GPU | 41.5, 41.8 | 44.8, 44.8 |
+| one request: waiting for the W13 halves, so for the drive | 31.7, 34.2 | 30.3, 33.0 |
+| four requests, first 256 steps: for the GPU | 45.4, 45.3 | 57.1, 57.8 |
+| four requests, next 256 steps: for the GPU | 49.8, 49.5 | 64.6, 64.7 |
+| four requests, for the drive (W13) | 62.4 and 61.5, 67.0 and 66.8 | 61.6 and 62.7, 66.2 and 68.5 |
+
+So the loss is on the GPU, 3 ms a step with one request and 12 to 15 with four, and not at the drive. The only work this step adds there is the layout and the W13 half of a layer that turns
+out to have a missing expert, which are thrown away and done again. That fits who loses: the recording has reads in 22 of 40 layers of a step with one request. Code has 4.1 rows a step
+and prose 2.8, so more of its layers miss an expert and each throws away more. Four requests have the most rows. This is concluded from the counters; no trace was taken of it.
+
+### Second version: in two passes, written but never run
+
+
+Written at 18:38 UTC, after the first boot of this step (`f734f7318f0`) had lost: 1.8% with one request and 4.0% with four against the second step's first boot. The thread waited
 3.3 ms a step longer for the routes. The likely cause is the W13 half that is thrown away: the experts in memory of a layer with a missing one start behind it.
 
 The kernel of the W2 half already sums a row only when the last of its routes is there, and it counts them. So nothing has to be thrown away:
@@ -247,12 +305,15 @@ The kernel of the W2 half already sums a row only when the last of its routes is
 - A new variant of the layout kernel keeps the place of a route whose expert has no slot, and leaves only its tiles empty. The layout is then the same whichever experts are in memory.
 - The first pass computes the experts in memory, from before the routes are known. It sums the rows whose experts are all there.
 - The second pass computes the experts that were not, when the drive has delivered them, over the same buffers, and with it the other rows. A guess that lands behind the launch belongs to it too.
-- Both passes use the fused kernels. Before, a layer with a missing expert took the plain ones, copied its routes together and summed them with one more kernel: 0.76 ms in the
+- Both passes use the fused kernels. In the first two steps, a layer with a missing expert took the plain ones, copied its routes together and summed them with one more kernel: 0.76 ms in the
   traces above for the experts in memory, against 0.47 for a whole layer with the fused ones.
 
 It stays off where a layer sends its sum to another node by itself (two Sparks), because that count is made for one pass.
 
-**Rule:** the same as above, with two boots of this version (`three-b-1` and `three-b-2`) on the same node, against both boots of the second step.
+**Rule:** the same as above, with two boots of this version on one node with two of the second step.
+
+**State:** `0b43d2d065e`, `9efb14c779b` and `5d9cc412feb`. Nothing of it has been compiled for the GPU, tested or booted: the node went to other work. Its test is
+`test_a_layer_starts_before_its_routes_are_known`.
 
 ## Merging with `exp/2026-12-28-send-guesses-well`
 
@@ -271,7 +332,7 @@ That branch builds on the first step. Tried at its `70ac82563d7` with `git merge
 After the merge `host_path.py` has to choose the same as that branch alone, because landing is the only thing whose time changes.
 
 Staging in huge pages is one more commit for the same code (`bf2cd6c9bce`, `exp/2026-12-28-staging-in-huge-pages`, on `51b6e00999b`). It halves the time the CPU takes to hand reads to
-the drive, from 92 to 49 us for 8 MiB. It was not timed here.
+the drive, from 92 to 49 us for 8 MiB. It was not timed here, and its unit test has not run on that base.
 
 ## Commands
 
@@ -287,6 +348,9 @@ docker run --rm --gpus all --security-opt seccomp=unconfined --ulimit memlock=-1
 # One boot
 experiments/2026-12-28-start-kernels-before-reads/arm.sh NAME base|change straight,four,mid,long OUTDIR
 experiments/2026-12-28-start-kernels-before-reads/compare.py RUNS base-1 change-1 change-2 base-2
+
+# The six boots of the second and third step side by side, and the counters in their engine logs (the logs are not kept here)
+experiments/2026-12-28-start-kernels-before-reads/counters.py RUNS one-1 one-2 two-1 two-2 three-1 three-2
 
 # One trace of each, then the layers by missing experts (needs steps.py of 2026-12-28-one-spark-step-time beside it)
 experiments/2026-12-28-start-kernels-before-reads/trace.sh base|change OUTDIR
