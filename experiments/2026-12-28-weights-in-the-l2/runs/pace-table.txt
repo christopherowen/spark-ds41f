@@ -1,0 +1,712 @@
+
+beside latency-bound kernels
+(None, None, 15, 20)         none                           held 0.00 0.00  walk   18.8   18.7  read   67.4   67.4  both against old  -11.2  -11.5
+(None, None, 15, 20)         before, 1 blocks               held 1.00 0.98  walk   59.9   58.2  read   21.2   23.3  both against old  -16.2  -16.1
+(None, None, 15, 20)         before, 2 blocks               held 0.93 0.92  walk   80.1   80.5  read   14.1   14.2  both against old   -3.1   -3.0
+(None, None, 15, 20)         before, 4 blocks               held 0.47 0.48  walk   59.5   59.0  read   37.9   38.7  both against old   +0.0   +0.0
+(None, None, 15, 20)         now, 180 GB/s                  held 1.00 0.99  walk   42.7   44.4  read   58.6   58.9  both against old   +3.9   +5.6
+(None, None, 15, 20)         now, 200 GB/s                  held 1.00 0.99  walk   42.9   43.9  read   51.9   50.7  both against old   -2.6   -3.0
+(None, None, 15, 20)         now, 220 GB/s                  held 1.00 0.99  walk   44.4   44.5  read   44.1   44.3  both against old   -8.8   -8.8
+(None, None, 15, 20)         now, 240 GB/s                  held 1.00 0.99  walk   47.3   46.1  read   36.4   37.9  both against old  -13.6  -13.6
+(None, None, 15, 20)         now, 260 GB/s                  held 0.99 0.99  walk   81.2   79.3  read   11.2   11.9  both against old   -5.0   -6.4
+(None, None, 15, 20)         landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   35.4   35.9  read   55.2   55.3  both against old   -6.8   -6.5
+(None, None, 15, 20)         landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk   59.3   59.1  read   18.5   18.8  both against old  -19.6  -19.7
+(None, None, 15, 100)        none                           held 0.00 0.00  walk   59.4   58.9  read   67.4   67.4  both against old  -10.1  -10.5
+(None, None, 15, 100)        before, 1 blocks               held 1.00 0.99  walk  108.7  105.9  read   12.1   12.1  both against old  -16.1  -18.8
+(None, None, 15, 100)        before, 2 blocks               held 0.93 0.93  walk  119.8  119.7  read   14.1   14.1  both against old   -3.0   -3.0
+(None, None, 15, 100)        before, 4 blocks               held 0.49 0.49  walk   99.0   98.3  read   37.9   38.6  both against old   +0.0   +0.0
+(None, None, 15, 100)        now, 180 GB/s                  held 1.00 0.99  walk   89.7   89.8  read   14.2   13.7  both against old  -33.0  -33.4
+(None, None, 15, 100)        now, 200 GB/s                  held 1.00 0.99  walk   90.2   89.8  read   13.2   13.4  both against old  -33.5  -33.7
+(None, None, 15, 100)        now, 220 GB/s                  held 1.00 0.99  walk   91.0   89.7  read   12.1   12.1  both against old  -33.8  -35.1
+(None, None, 15, 100)        now, 240 GB/s                  held 1.00 0.99  walk   93.7   93.2  read   12.1   12.1  both against old  -31.1  -31.6
+(None, None, 15, 100)        now, 260 GB/s                  held 1.00 0.99  walk  119.1  117.3  read   12.1   12.1  both against old   -5.7   -7.5
+(None, None, 15, 100)        landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   81.4   80.8  read   15.6   15.6  both against old  -39.8  -40.4
+(None, None, 15, 100)        landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk  106.0  105.3  read   12.1   12.1  both against old  -18.8  -19.5
+(None, None, 15, 200)        none                           held 0.00 0.00  walk  110.0  108.7  read   66.6   67.3  both against old  -10.5  -10.3
+(None, None, 15, 200)        before, 1 blocks               held 1.00 0.99  walk  157.9  155.2  read   12.1   12.1  both against old  -17.1  -19.0
+(None, None, 15, 200)        before, 2 blocks               held 0.93 0.93  walk  168.9  169.5  read   14.1   14.1  both against old   -4.0   -2.7
+(None, None, 15, 200)        before, 4 blocks               held 0.49 0.48  walk  148.4  148.6  read   38.6   37.7  both against old   +0.0   +0.0
+(None, None, 15, 200)        now, 180 GB/s                  held 1.00 0.99  walk  140.0  140.1  read   12.1   12.1  both against old  -34.9  -34.1
+(None, None, 15, 200)        now, 200 GB/s                  held 1.00 0.99  walk  140.2  139.8  read   12.1   12.1  both against old  -34.8  -34.5
+(None, None, 15, 200)        now, 220 GB/s                  held 1.00 0.99  walk  140.2  140.2  read   12.1   12.1  both against old  -34.8  -34.1
+(None, None, 15, 200)        now, 240 GB/s                  held 1.00 0.99  walk  144.1  142.8  read   12.1   12.1  both against old  -30.8  -31.4
+(None, None, 15, 200)        now, 260 GB/s                  held 1.00 0.99  walk  167.9  168.1  read   12.1   12.1  both against old   -7.1   -6.2
+(None, None, 15, 200)        landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk  131.3  131.6  read   12.1   12.1  both against old  -43.7  -42.7
+(None, None, 15, 200)        landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk  153.8  154.8  read   12.1   12.1  both against old  -21.1  -19.4
+
+mean change of a window over its walks, us, a run each
+(None, None)     none                            -10.6  -10.8
+(None, None)     before, 1 blocks                -16.5  -18.0
+(None, None)     before, 2 blocks                 -3.4   -2.9
+(None, None)     before, 4 blocks                 +0.0   +0.0
+(None, None)     now, 180 GB/s                   -21.3  -20.6
+(None, None)     now, 200 GB/s                   -23.6  -23.7
+(None, None)     now, 220 GB/s                   -25.8  -26.0
+(None, None)     now, 240 GB/s                   -25.2  -25.5
+(None, None)     now, 260 GB/s                    -5.9   -6.7
+(None, None)     landed, 4 blocks, 4 of 16 KiB   -30.1  -29.9
+(None, None)     landed, 8 blocks, 4 of 16 KiB   -19.8  -19.5
+
+the windows of a layer by the number of Sparks
+(1, 'WO', 15, 20)            none                           held 0.00 0.00  walk   19.3   18.4  read  324.4  323.2  both against old  -11.5  -12.5
+(1, 'WO', 15, 20)            before, 1 blocks               held 1.00 0.99  walk   58.7   53.2  read  278.0  282.9  both against old  -18.6  -18.0
+(1, 'WO', 15, 20)            before, 2 blocks               held 0.92 0.88  walk   79.7   81.6  read  269.1  271.4  both against old   -6.4   -1.1
+(1, 'WO', 15, 20)            before, 4 blocks               held 0.49 0.50  walk   59.4   59.4  read  295.9  294.7  both against old   +0.0   +0.0
+(1, 'WO', 15, 20)            now, 180 GB/s                  held 1.00 0.99  walk   42.4   43.4  read  316.7  315.5  both against old   +3.9   +4.8
+(1, 'WO', 15, 20)            now, 200 GB/s                  held 1.00 0.99  walk   43.3   43.3  read  308.1  307.6  both against old   -3.9   -3.3
+(1, 'WO', 15, 20)            now, 220 GB/s                  held 1.00 0.99  walk   44.5   43.4  read  300.2  301.1  both against old  -10.6   -9.7
+(1, 'WO', 15, 20)            now, 240 GB/s                  held 1.00 0.99  walk   51.3   46.6  read  294.2  292.5  both against old   -9.8  -15.0
+(1, 'WO', 15, 20)            now, 260 GB/s                  held 1.00 0.99  walk   80.9   79.5  read  267.2  267.7  both against old   -7.2   -6.9
+(1, 'WO', 15, 20)            landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   35.2   35.1  read  340.4  339.4  both against old  +20.4  +20.4
+(1, 'WO', 15, 20)            landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk   59.7   58.0  read  273.1  273.5  both against old  -22.5  -22.6
+(1, 'WO', 15, 50)            none                           held 0.00 0.00  walk   33.2   34.6  read  324.4  322.4  both against old  -12.8  -11.7
+(1, 'WO', 15, 50)            before, 1 blocks               held 1.00 0.99  walk   84.9   83.2  read  268.9  267.1  both against old  -16.6  -18.4
+(1, 'WO', 15, 50)            before, 2 blocks               held 0.93 0.93  walk   94.9   94.7  read  269.1  269.1  both against old   -6.3   -5.0
+(1, 'WO', 15, 50)            before, 4 blocks               held 0.48 0.49  walk   73.6   75.0  read  296.8  293.7  both against old   +0.0   +0.0
+(1, 'WO', 15, 50)            now, 180 GB/s                  held 1.00 0.99  walk   59.8   60.0  read  297.6  295.6  both against old  -13.0  -13.2
+(1, 'WO', 15, 50)            now, 200 GB/s                  held 1.00 0.99  walk   61.2   61.3  read  288.8  288.0  both against old  -20.4  -19.5
+(1, 'WO', 15, 50)            now, 220 GB/s                  held 1.00 0.99  walk   62.4   62.0  read  281.0  281.1  both against old  -27.0  -25.6
+(1, 'WO', 15, 50)            now, 240 GB/s                  held 1.00 0.99  walk   68.8   66.4  read  269.4  272.1  both against old  -32.2  -30.2
+(1, 'WO', 15, 50)            now, 260 GB/s                  held 0.99 0.99  walk   93.4   93.9  read  269.1  267.1  both against old   -7.9   -7.8
+(1, 'WO', 15, 50)            landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   52.5   53.2  read  308.2  306.4  both against old   -9.7   -9.1
+(1, 'WO', 15, 50)            landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk   81.6   80.8  read  268.1  267.1  both against old  -20.7  -20.9
+(1, 'WO', 15, 100)           none                           held 0.00 0.00  walk   59.4   59.0  read  323.4  323.4  both against old  -12.4  -10.9
+(1, 'WO', 15, 100)           before, 1 blocks               held 1.00 0.99  walk  108.7  106.1  read  269.1  267.1  both against old  -17.4  -20.2
+(1, 'WO', 15, 100)           before, 2 blocks               held 0.92 0.93  walk  118.9  119.6  read  269.1  268.1  both against old   -7.2   -5.7
+(1, 'WO', 15, 100)           before, 4 blocks               held 0.48 0.49  walk   99.3   99.6  read  295.9  293.8  both against old   +0.0   +0.0
+(1, 'WO', 15, 100)           now, 180 GB/s                  held 1.00 0.99  walk   89.4   89.4  read  269.3  269.8  both against old  -36.6  -34.1
+(1, 'WO', 15, 100)           now, 200 GB/s                  held 1.00 0.98  walk   90.8   91.3  read  268.5  267.4  both against old  -36.0  -34.7
+(1, 'WO', 15, 100)           now, 220 GB/s                  held 1.00 0.99  walk   91.2   90.9  read  268.9  267.1  both against old  -35.1  -35.3
+(1, 'WO', 15, 100)           now, 240 GB/s                  held 1.00 0.99  walk   93.4   92.6  read  267.1  268.1  both against old  -34.7  -32.6
+(1, 'WO', 15, 100)           now, 260 GB/s                  held 1.00 0.98  walk  118.7  117.8  read  269.1  268.1  both against old   -7.5   -7.5
+(1, 'WO', 15, 100)           landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   82.6   82.3  read  269.7  267.9  both against old  -43.0  -43.2
+(1, 'WO', 15, 100)           landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk  105.8  105.7  read  267.1  267.1  both against old  -22.4  -20.6
+(1, 'WO', 15, 150)           none                           held 0.00 0.00  walk   83.9   84.6  read  323.4  322.4  both against old  -12.2  -11.6
+(1, 'WO', 15, 150)           before, 1 blocks               held 1.00 0.99  walk  134.6  131.6  read  268.1  267.2  both against old  -16.9  -19.9
+(1, 'WO', 15, 150)           before, 2 blocks               held 0.93 0.93  walk  145.0  144.9  read  269.2  269.1  both against old   -5.4   -4.6
+(1, 'WO', 15, 150)           before, 4 blocks               held 0.49 0.49  walk  123.6  123.9  read  295.9  294.7  both against old   +0.0   +0.0
+(1, 'WO', 15, 150)           now, 180 GB/s                  held 1.00 0.99  walk  115.4  115.1  read  268.1  267.1  both against old  -36.0  -36.5
+(1, 'WO', 15, 150)           now, 200 GB/s                  held 0.98 0.99  walk  115.4  115.2  read  268.1  268.1  both against old  -36.1  -35.3
+(1, 'WO', 15, 150)           now, 220 GB/s                  held 1.00 0.99  walk  115.2  115.5  read  268.1  267.1  both against old  -36.3  -36.1
+(1, 'WO', 15, 150)           now, 240 GB/s                  held 1.00 0.99  walk  120.2  118.1  read  267.1  268.1  both against old  -32.2  -32.4
+(1, 'WO', 15, 150)           now, 260 GB/s                  held 1.00 0.99  walk  143.6  143.3  read  268.1  268.1  both against old   -7.8   -7.2
+(1, 'WO', 15, 150)           landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk  106.9  106.8  read  268.1  268.1  both against old  -44.5  -43.8
+(1, 'WO', 15, 150)           landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk  129.8  129.8  read  268.1  267.1  both against old  -21.7  -21.7
+(1, 'FFN', 12, 20)           none                           held 0.00 0.00  walk   18.9   18.6  read  174.0  173.9  both against old  -12.8  -11.9
+(1, 'FFN', 12, 20)           before, 1 blocks               held 1.00 1.00  walk   59.5   53.2  read  131.7  133.7  both against old  -14.4  -17.5
+(1, 'FFN', 12, 20)           before, 2 blocks               held 0.94 0.95  walk   71.4   71.0  read  130.9  129.9  both against old   -3.3   -3.5
+(1, 'FFN', 12, 20)           before, 4 blocks               held 0.50 0.51  walk   54.1   54.0  read  151.6  150.3  both against old   +0.0   +0.0
+(1, 'FFN', 12, 20)           now, 180 GB/s                  held 1.00 1.00  walk   43.0   43.0  read  161.4  161.2  both against old   -1.2   -0.1
+(1, 'FFN', 12, 20)           now, 200 GB/s                  held 1.00 1.00  walk   42.9   43.4  read  155.7  154.0  both against old   -7.0   -7.0
+(1, 'FFN', 12, 20)           now, 220 GB/s                  held 1.00 1.00  walk   44.5   43.3  read  149.3  149.4  both against old  -11.8  -11.7
+(1, 'FFN', 12, 20)           now, 240 GB/s                  held 1.00 1.00  walk   47.8   46.3  read  141.4  142.5  both against old  -16.4  -15.6
+(1, 'FFN', 12, 20)           now, 260 GB/s                  held 0.97 1.00  walk   70.1   68.9  read  129.9  129.9  both against old   -5.7   -5.6
+(1, 'FFN', 12, 20)           landed, 4 blocks, 4 of 16 KiB  held 1.00 1.00  walk   35.7   35.3  read  176.6  177.5  both against old   +6.7   +8.4
+(1, 'FFN', 12, 20)           landed, 8 blocks, 4 of 16 KiB  held 0.99 1.00  walk   58.3   57.8  read  133.5  130.7  both against old  -13.9  -15.9
+(1, 'FFN', 12, 50)           none                           held 0.00 0.00  walk   47.6   34.6  read  176.0  173.9  both against old   +0.9  -12.1
+(1, 'FFN', 12, 50)           before, 1 blocks               held 0.97 1.00  walk   89.1   75.7  read  135.1  128.9  both against old   +1.6  -15.9
+(1, 'FFN', 12, 50)           before, 2 blocks               held 0.86 0.95  walk   98.3   86.0  read  147.5  129.9  both against old  +23.1   -4.6
+(1, 'FFN', 12, 50)           before, 4 blocks               held 0.48 0.50  walk   69.3   70.2  read  153.4  150.4  both against old   +0.0   +0.0
+(1, 'FFN', 12, 50)           now, 180 GB/s                  held 1.00 1.00  walk   60.7   60.3  read  144.9  141.9  both against old  -17.1  -18.4
+(1, 'FFN', 12, 50)           now, 200 GB/s                  held 1.00 1.00  walk   62.0   61.2  read  138.2  136.5  both against old  -22.4  -22.8
+(1, 'FFN', 12, 50)           now, 220 GB/s                  held 1.00 1.00  walk   63.6   62.0  read  132.9  131.3  both against old  -26.2  -27.3
+(1, 'FFN', 12, 50)           now, 240 GB/s                  held 1.00 1.00  walk   67.8   66.3  read  130.7  130.0  both against old  -24.2  -24.3
+(1, 'FFN', 12, 50)           now, 260 GB/s                  held 1.00 1.00  walk   84.3   83.6  read  130.9  129.9  both against old   -7.6   -7.1
+(1, 'FFN', 12, 50)           landed, 4 blocks, 4 of 16 KiB  held 1.00 1.00  walk   53.9   53.3  read  144.8  143.6  both against old  -24.0  -23.6
+(1, 'FFN', 12, 50)           landed, 8 blocks, 4 of 16 KiB  held 1.00 1.00  walk   73.9   72.5  read  129.9  129.9  both against old  -18.9  -18.2
+(1, 'FFN', 12, 100)          none                           held 0.00 0.00  walk   59.1   59.4  read  174.9  173.9  both against old  -11.3  -11.3
+(1, 'FFN', 12, 100)          before, 1 blocks               held 1.00 1.00  walk  103.3  100.2  read  129.9  129.0  both against old  -12.2  -15.4
+(1, 'FFN', 12, 100)          before, 2 blocks               held 0.93 0.95  walk  111.2  110.0  read  130.9  129.9  both against old   -3.3   -4.7
+(1, 'FFN', 12, 100)          before, 4 blocks               held 0.49 0.50  walk   94.8   94.2  read  150.5  150.3  both against old   +0.0   +0.0
+(1, 'FFN', 12, 100)          now, 180 GB/s                  held 1.00 1.00  walk   88.5   87.6  read  129.9  129.9  both against old  -26.9  -27.1
+(1, 'FFN', 12, 100)          now, 200 GB/s                  held 1.00 1.00  walk   88.8   87.6  read  129.9  129.9  both against old  -26.7  -27.1
+(1, 'FFN', 12, 100)          now, 220 GB/s                  held 1.00 1.00  walk   88.5   88.2  read  129.9  129.9  both against old  -26.9  -26.5
+(1, 'FFN', 12, 100)          now, 240 GB/s                  held 1.00 1.00  walk   91.6   89.9  read  129.9  128.8  both against old  -23.9  -25.8
+(1, 'FFN', 12, 100)          now, 260 GB/s                  held 1.00 1.00  walk  109.4  108.5  read  129.9  128.9  both against old   -6.0   -7.1
+(1, 'FFN', 12, 100)          landed, 4 blocks, 4 of 16 KiB  held 1.00 1.00  walk   80.4   79.4  read  129.9  129.8  both against old  -35.1  -35.4
+(1, 'FFN', 12, 100)          landed, 8 blocks, 4 of 16 KiB  held 1.00 1.00  walk   98.1   97.0  read  129.9  129.9  both against old  -17.4  -17.7
+(1, 'FFN', 12, 150)          none                           held 0.00 0.00  walk   84.3   84.1  read  173.9  173.8  both against old  -11.6  -11.7
+(1, 'FFN', 12, 150)          before, 1 blocks               held 1.00 1.00  walk  127.2  124.7  read  129.9  128.9  both against old  -12.7  -16.0
+(1, 'FFN', 12, 150)          before, 2 blocks               held 0.94 0.95  walk  135.4  135.8  read  130.9  129.9  both against old   -3.6   -3.9
+(1, 'FFN', 12, 150)          before, 4 blocks               held 0.49 0.49  walk  119.4  119.3  read  150.5  150.3  both against old   +0.0   +0.0
+(1, 'FFN', 12, 150)          now, 180 GB/s                  held 1.00 1.00  walk  112.7  112.6  read  130.9  129.0  both against old  -26.2  -28.1
+(1, 'FFN', 12, 150)          now, 200 GB/s                  held 1.00 1.00  walk  112.6  114.0  read  130.8  128.8  both against old  -26.5  -26.8
+(1, 'FFN', 12, 150)          now, 220 GB/s                  held 1.00 1.00  walk  113.3  111.9  read  129.9  129.9  both against old  -26.7  -27.9
+(1, 'FFN', 12, 150)          now, 240 GB/s                  held 1.00 1.00  walk  115.8  114.9  read  129.9  129.9  both against old  -24.1  -24.8
+(1, 'FFN', 12, 150)          now, 260 GB/s                  held 1.00 1.00  walk  134.8  133.2  read  129.9  129.9  both against old   -5.2   -6.5
+(1, 'FFN', 12, 150)          landed, 4 blocks, 4 of 16 KiB  held 1.00 1.00  walk  105.0  104.9  read  130.9  128.8  both against old  -34.0  -35.9
+(1, 'FFN', 12, 150)          landed, 8 blocks, 4 of 16 KiB  held 1.00 1.00  walk  123.0  121.3  read  129.9  129.8  both against old  -17.0  -18.5
+(1, 'NEXT', 12, 20)          none                           held 0.00 0.00  walk   19.2   19.4  read  229.2  228.2  both against old  -10.7  -10.8
+(1, 'NEXT', 12, 20)          before, 1 blocks               held 1.00 1.00  walk   60.8   55.3  read  187.8  187.8  both against old  -10.4  -15.3
+(1, 'NEXT', 12, 20)          before, 2 blocks               held 0.94 0.94  walk   70.7   71.3  read  185.2  184.2  both against old   -3.3   -2.9
+(1, 'NEXT', 12, 20)          before, 4 blocks               held 0.48 0.50  walk   54.5   53.8  read  204.6  204.6  both against old   +0.0   +0.0
+(1, 'NEXT', 12, 20)          now, 180 GB/s                  held 1.00 1.00  walk   42.6   42.9  read  216.3  215.6  both against old   -0.2   +0.1
+(1, 'NEXT', 12, 20)          now, 200 GB/s                  held 1.00 1.00  walk   43.2   43.1  read  212.0  209.1  both against old   -4.0   -6.1
+(1, 'NEXT', 12, 20)          now, 220 GB/s                  held 1.00 1.00  walk   44.4   44.0  read  204.2  203.9  both against old  -10.5  -10.5
+(1, 'NEXT', 12, 20)          now, 240 GB/s                  held 1.00 1.00  walk   47.7   45.3  read  197.0  198.4  both against old  -14.4  -14.6
+(1, 'NEXT', 12, 20)          now, 260 GB/s                  held 1.00 1.00  walk   69.6   69.1  read  185.2  184.1  both against old   -4.4   -5.2
+(1, 'NEXT', 12, 20)          landed, 4 blocks, 4 of 16 KiB  held 1.00 1.00  walk   35.6   35.2  read  231.9  232.0  both against old   +8.4   +8.8
+(1, 'NEXT', 12, 20)          landed, 8 blocks, 4 of 16 KiB  held 0.99 1.00  walk   58.1   57.8  read  187.7  184.2  both against old  -13.3  -16.3
+(1, 'NEXT', 12, 50)          none                           held 0.00 0.00  walk   34.8   34.7  read  233.4  228.2  both against old   -8.5  -10.8
+(1, 'NEXT', 12, 50)          before, 1 blocks               held 1.00 1.00  walk   78.2   75.4  read  186.2  184.1  both against old  -12.4  -14.1
+(1, 'NEXT', 12, 50)          before, 2 blocks               held 0.93 0.95  walk   86.4   85.5  read  187.2  185.2  both against old   -3.2   -3.0
+(1, 'NEXT', 12, 50)          before, 4 blocks               held 0.48 0.50  walk   69.3   69.1  read  207.5  204.6  both against old   +0.0   +0.0
+(1, 'NEXT', 12, 50)          now, 180 GB/s                  held 1.00 1.00  walk   60.4   60.1  read  199.9  196.9  both against old  -16.4  -16.6
+(1, 'NEXT', 12, 50)          now, 200 GB/s                  held 1.00 1.00  walk   61.4   61.2  read  191.9  190.7  both against old  -23.4  -21.8
+(1, 'NEXT', 12, 50)          now, 220 GB/s                  held 1.00 1.00  walk   61.9   62.2  read  187.3  185.2  both against old  -27.6  -26.2
+(1, 'NEXT', 12, 50)          now, 240 GB/s                  held 1.00 1.00  walk   67.1   66.0  read  185.2  183.9  both against old  -24.5  -23.7
+(1, 'NEXT', 12, 50)          now, 260 GB/s                  held 1.00 1.00  walk   85.6   83.6  read  184.3  184.1  both against old   -6.8   -5.9
+(1, 'NEXT', 12, 50)          landed, 4 blocks, 4 of 16 KiB  held 1.00 1.00  walk   53.7   53.2  read  199.7  198.9  both against old  -23.4  -21.6
+(1, 'NEXT', 12, 50)          landed, 8 blocks, 4 of 16 KiB  held 1.00 1.00  walk   73.3   72.9  read  184.2  185.5  both against old  -19.4  -15.3
+(1, 'NEXT', 12, 100)         none                           held 0.00 0.00  walk   59.0   59.4  read  229.2  229.2  both against old  -10.9  -11.3
+(1, 'NEXT', 12, 100)         before, 1 blocks               held 1.00 1.00  walk  101.4  101.6  read  185.1  185.2  both against old  -12.7  -13.2
+(1, 'NEXT', 12, 100)         before, 2 blocks               held 0.94 0.94  walk  110.9  110.4  read  185.2  186.1  both against old   -3.1   -3.4
+(1, 'NEXT', 12, 100)         before, 4 blocks               held 0.49 0.50  walk   94.3   94.2  read  204.8  205.7  both against old   +0.0   +0.0
+(1, 'NEXT', 12, 100)         now, 180 GB/s                  held 1.00 1.00  walk   88.4   87.0  read  185.1  186.1  both against old  -25.7  -26.8
+(1, 'NEXT', 12, 100)         now, 200 GB/s                  held 1.00 1.00  walk   87.6   87.2  read  184.1  185.2  both against old  -27.5  -27.6
+(1, 'NEXT', 12, 100)         now, 220 GB/s                  held 1.00 1.00  walk   89.0   88.3  read  184.2  184.1  both against old  -26.0  -27.5
+(1, 'NEXT', 12, 100)         now, 240 GB/s                  held 1.00 1.00  walk   91.2   91.0  read  185.2  184.2  both against old  -22.8  -24.7
+(1, 'NEXT', 12, 100)         now, 260 GB/s                  held 1.00 1.00  walk  108.8  109.5  read  185.2  184.2  both against old   -5.2   -6.2
+(1, 'NEXT', 12, 100)         landed, 4 blocks, 4 of 16 KiB  held 1.00 1.00  walk   80.3   81.0  read  184.2  184.1  both against old  -34.7  -34.8
+(1, 'NEXT', 12, 100)         landed, 8 blocks, 4 of 16 KiB  held 1.00 1.00  walk   98.9   97.4  read  184.2  184.1  both against old  -16.1  -18.4
+(1, 'NEXT', 12, 150)         none                           held 0.00 0.00  walk   83.9   84.1  read  229.2  228.2  both against old  -12.9  -12.0
+(1, 'NEXT', 12, 150)         before, 1 blocks               held 1.00 1.00  walk  126.5  126.1  read  185.0  183.1  both against old  -14.5  -15.0
+(1, 'NEXT', 12, 150)         before, 2 blocks               held 0.94 0.95  walk  135.5  136.3  read  185.2  184.2  both against old   -5.4   -3.8
+(1, 'NEXT', 12, 150)         before, 4 blocks               held 0.51 0.50  walk  119.4  119.6  read  206.7  204.6  both against old   +0.0   +0.0
+(1, 'NEXT', 12, 150)         now, 180 GB/s                  held 1.00 0.91  walk  113.6  113.5  read  184.1  187.2  both against old  -28.3  -23.5
+(1, 'NEXT', 12, 150)         now, 200 GB/s                  held 1.00 0.98  walk  113.2  132.4  read  185.2  187.2  both against old  -27.7   -4.6
+(1, 'NEXT', 12, 150)         now, 220 GB/s                  held 1.00 0.89  walk  113.2  171.3  read  184.2  196.4  both against old  -28.7  +43.4
+(1, 'NEXT', 12, 150)         now, 240 GB/s                  held 1.00 1.00  walk  116.1  116.8  read  185.2  185.1  both against old  -24.8  -22.3
+(1, 'NEXT', 12, 150)         now, 260 GB/s                  held 1.00 1.00  walk  134.5  134.5  read  186.2  186.2  both against old   -5.3   -3.6
+(1, 'NEXT', 12, 150)         landed, 4 blocks, 4 of 16 KiB  held 1.00 1.00  walk  104.1  105.8  read  184.2  186.3  both against old  -37.8  -32.1
+(1, 'NEXT', 12, 150)         landed, 8 blocks, 4 of 16 KiB  held 1.00 1.00  walk  122.2  122.1  read  185.1  184.1  both against old  -18.8  -18.0
+(2, 'WO', 18, 20)            none                           held 0.00 0.00  walk   18.2   18.5  read  164.5  163.6  both against old  -11.1  -11.7
+(2, 'WO', 18, 20)            before, 1 blocks               held 0.97 0.99  walk   64.1   57.2  read  113.1  119.6  both against old  -16.7  -17.2
+(2, 'WO', 18, 20)            before, 2 blocks               held 0.90 0.91  walk   89.7   90.5  read   99.2   98.1  both against old   -5.0   -5.2
+(2, 'WO', 18, 20)            before, 4 blocks               held 0.48 0.48  walk   64.0   65.0  read  129.9  128.9  both against old   +0.0   +0.0
+(2, 'WO', 18, 20)            now, 180 GB/s                  held 0.98 0.99  walk   42.1   42.5  read  161.2  162.2  both against old   +9.5  +10.9
+(2, 'WO', 18, 20)            now, 200 GB/s                  held 0.98 0.99  walk   43.3   42.6  read  150.8  151.6  both against old   +0.2   +0.3
+(2, 'WO', 18, 20)            now, 220 GB/s                  held 0.98 0.99  walk   45.5   44.8  read  141.1  141.3  both against old   -7.3   -7.7
+(2, 'WO', 18, 20)            now, 240 GB/s                  held 0.98 0.99  walk   47.8   46.8  read  132.6  132.6  both against old  -13.4  -14.4
+(2, 'WO', 18, 20)            now, 260 GB/s                  held 0.97 0.99  walk   89.4   89.2  read   97.5   96.7  both against old   -6.9   -8.0
+(2, 'WO', 18, 20)            landed, 4 blocks, 4 of 16 KiB  held 0.98 0.99  walk   35.1   35.9  read  170.9  169.6  both against old  +12.1  +11.6
+(2, 'WO', 18, 20)            landed, 8 blocks, 4 of 16 KiB  held 0.98 0.99  walk   58.9   58.6  read  113.7  113.7  both against old  -21.2  -21.6
+(2, 'WO', 18, 50)            none                           held 0.00 0.00  walk   33.8   34.9  read  163.5  163.8  both against old  -11.1  -10.2
+(2, 'WO', 18, 50)            before, 1 blocks               held 0.98 0.99  walk   92.6   98.3  read   97.1   97.1  both against old  -18.7  -13.5
+(2, 'WO', 18, 50)            before, 2 blocks               held 0.91 0.92  walk  104.5  104.4  read   99.2   99.1  both against old   -4.7   -5.4
+(2, 'WO', 18, 50)            before, 4 blocks               held 0.48 0.47  walk   78.5   79.0  read  129.9  129.9  both against old   +0.0   +0.0
+(2, 'WO', 18, 50)            now, 180 GB/s                  held 0.98 0.99  walk   60.8   60.5  read  141.8  140.8  both against old   -5.8   -7.6
+(2, 'WO', 18, 50)            now, 200 GB/s                  held 0.98 0.99  walk   61.5   61.2  read  131.7  130.4  both against old  -15.2  -17.4
+(2, 'WO', 18, 50)            now, 220 GB/s                  held 0.98 0.99  walk   62.9   61.8  read  122.0  123.1  both against old  -23.5  -24.1
+(2, 'WO', 18, 50)            now, 240 GB/s                  held 0.98 0.99  walk   68.7   66.6  read  110.7  112.0  both against old  -29.0  -30.4
+(2, 'WO', 18, 50)            now, 260 GB/s                  held 0.98 0.99  walk  103.7  103.9  read   97.1   96.1  both against old   -7.6   -9.0
+(2, 'WO', 18, 50)            landed, 4 blocks, 4 of 16 KiB  held 0.98 0.99  walk   53.4   52.9  read  152.4  151.6  both against old   -2.6   -4.4
+(2, 'WO', 18, 50)            landed, 8 blocks, 4 of 16 KiB  held 0.98 0.99  walk   89.1   89.3  read   97.1   96.2  both against old  -22.2  -23.5
+(2, 'WO', 18, 100)           none                           held 0.00 0.00  walk   59.3   59.3  read  163.7  162.6  both against old  -10.7  -12.0
+(2, 'WO', 18, 100)           before, 1 blocks               held 0.98 0.99  walk  117.4  114.5  read   97.1   96.1  both against old  -19.2  -23.4
+(2, 'WO', 18, 100)           before, 2 blocks               held 0.91 0.92  walk  128.2  129.6  read  100.2   98.1  both against old   -5.4   -6.3
+(2, 'WO', 18, 100)           before, 4 blocks               held 0.47 0.48  walk  103.8  105.1  read  129.9  128.9  both against old   +0.0   +0.0
+(2, 'WO', 18, 100)           now, 180 GB/s                  held 0.97 0.99  walk   89.4   89.4  read  111.8  109.6  both against old  -32.5  -34.9
+(2, 'WO', 18, 100)           now, 200 GB/s                  held 0.98 0.99  walk   91.5   90.1  read  101.5  101.8  both against old  -40.7  -42.0
+(2, 'WO', 18, 100)           now, 220 GB/s                  held 0.98 0.99  walk   93.7   92.4  read   96.4   96.9  both against old  -43.6  -44.6
+(2, 'WO', 18, 100)           now, 240 GB/s                  held 0.98 0.99  walk   98.8   97.5  read   97.1   96.1  both against old  -37.8  -40.4
+(2, 'WO', 18, 100)           now, 260 GB/s                  held 0.98 0.99  walk  129.2  129.2  read   98.1   96.1  both against old   -6.3   -8.7
+(2, 'WO', 18, 100)           landed, 4 blocks, 4 of 16 KiB  held 0.98 0.99  walk   82.8   81.7  read  107.9  107.9  both against old  -43.0  -44.4
+(2, 'WO', 18, 100)           landed, 8 blocks, 4 of 16 KiB  held 0.98 0.99  walk  113.4  112.9  read   97.1   96.1  both against old  -23.2  -25.0
+(2, 'WO', 18, 150)           none                           held 0.00 0.00  walk   83.6   84.7  read  163.6  162.7  both against old  -11.3  -10.8
+(2, 'WO', 18, 150)           before, 1 blocks               held 0.98 0.99  walk  142.2  138.9  read   97.1   96.1  both against old  -19.3  -23.1
+(2, 'WO', 18, 150)           before, 2 blocks               held 0.90 0.92  walk  153.2  153.6  read  100.2   99.1  both against old   -5.2   -5.4
+(2, 'WO', 18, 150)           before, 4 blocks               held 0.47 0.48  walk  129.5  128.3  read  129.1  129.8  both against old   +0.0   +0.0
+(2, 'WO', 18, 150)           now, 180 GB/s                  held 0.98 0.99  walk  118.4  118.7  read   97.1   96.1  both against old  -43.1  -43.3
+(2, 'WO', 18, 150)           now, 200 GB/s                  held 0.98 0.99  walk  117.6  117.5  read   97.1   96.1  both against old  -43.9  -44.5
+(2, 'WO', 18, 150)           now, 220 GB/s                  held 0.98 0.99  walk  118.4  117.9  read   97.1   96.1  both against old  -43.1  -44.1
+(2, 'WO', 18, 150)           now, 240 GB/s                  held 0.98 0.99  walk  122.7  121.8  read   97.1   96.1  both against old  -38.8  -40.2
+(2, 'WO', 18, 150)           now, 260 GB/s                  held 0.98 0.99  walk  153.1  153.2  read   97.1   96.1  both against old   -8.4   -8.8
+(2, 'WO', 18, 150)           landed, 4 blocks, 4 of 16 KiB  held 0.98 0.99  walk  109.3  109.0  read   97.1   96.1  both against old  -52.3  -53.0
+(2, 'WO', 18, 150)           landed, 8 blocks, 4 of 16 KiB  held 0.98 0.99  walk  137.5  136.7  read   97.1   96.1  both against old  -23.9  -25.3
+(2, 'FFN', 15, 20)           none                           held 0.00 0.00  walk   19.0   18.8  read   99.1   99.1  both against old  -10.9  -11.4
+(2, 'FFN', 15, 20)           before, 1 blocks               held 1.00 0.99  walk   59.9   56.8  read   52.2   56.2  both against old  -17.0  -16.4
+(2, 'FFN', 15, 20)           before, 2 blocks               held 0.93 0.93  walk   80.6   81.2  read   44.9   44.9  both against old   -3.6   -3.3
+(2, 'FFN', 15, 20)           before, 4 blocks               held 0.48 0.49  walk   58.9   59.7  read   70.2   69.6  both against old   +0.0   +0.0
+(2, 'FFN', 15, 20)           now, 180 GB/s                  held 1.00 0.99  walk   42.2   42.4  read   92.5   92.6  both against old   +5.6   +5.6
+(2, 'FFN', 15, 20)           now, 200 GB/s                  held 1.00 0.99  walk   43.4   42.5  read   83.6   84.1  both against old   -2.1   -2.8
+(2, 'FFN', 15, 20)           now, 220 GB/s                  held 1.00 0.99  walk   44.9   44.4  read   75.3   76.1  both against old   -8.9   -8.9
+(2, 'FFN', 15, 20)           now, 240 GB/s                  held 1.00 0.99  walk   47.9   45.4  read   67.1   69.6  both against old  -14.0  -14.4
+(2, 'FFN', 15, 20)           now, 260 GB/s                  held 0.99 0.99  walk   81.6   80.2  read   42.9   43.9  both against old   -4.6   -5.3
+(2, 'FFN', 15, 20)           landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   35.7   35.7  read   94.0   94.5  both against old   +0.7   +0.9
+(2, 'FFN', 15, 20)           landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk   59.5   58.8  read   49.0   49.1  both against old  -20.5  -21.5
+(2, 'FFN', 15, 50)           none                           held 0.00 0.00  walk   35.1   34.7  read   99.2   99.1  both against old   -9.1  -10.7
+(2, 'FFN', 15, 50)           before, 1 blocks               held 1.00 0.99  walk   85.1   82.7  read   43.8   43.8  both against old  -14.4  -18.0
+(2, 'FFN', 15, 50)           before, 2 blocks               held 0.93 0.93  walk   95.0   94.8  read   44.9   45.9  both against old   -3.4   -3.8
+(2, 'FFN', 15, 50)           before, 4 blocks               held 0.48 0.49  walk   73.7   75.0  read   69.6   69.5  both against old   +0.0   +0.0
+(2, 'FFN', 15, 50)           now, 180 GB/s                  held 1.00 0.99  walk   60.5   60.6  read   72.2   72.1  both against old  -10.6  -11.8
+(2, 'FFN', 15, 50)           now, 200 GB/s                  held 1.00 0.99  walk   60.9   61.0  read   63.9   64.0  both against old  -18.6  -19.6
+(2, 'FFN', 15, 50)           now, 220 GB/s                  held 1.00 0.99  walk   62.8   62.9  read   56.3   56.5  both against old  -24.2  -25.1
+(2, 'FFN', 15, 50)           now, 240 GB/s                  held 1.00 0.99  walk   67.8   66.7  read   46.6   47.7  both against old  -29.0  -30.1
+(2, 'FFN', 15, 50)           now, 260 GB/s                  held 1.00 0.99  walk   93.2   93.5  read   43.8   44.9  both against old   -6.2   -6.1
+(2, 'FFN', 15, 50)           landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   53.6   53.0  read   74.9   75.6  both against old  -14.8  -16.0
+(2, 'FFN', 15, 50)           landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk   81.1   80.1  read   43.8   44.0  both against old  -18.4  -20.4
+(2, 'FFN', 15, 100)          none                           held 0.00 0.00  walk   58.8   58.7  read   99.1   99.1  both against old  -11.0  -11.6
+(2, 'FFN', 15, 100)          before, 1 blocks               held 1.00 0.99  walk  109.8  107.6  read   43.8   43.8  both against old  -15.3  -17.9
+(2, 'FFN', 15, 100)          before, 2 blocks               held 0.92 0.93  walk  119.7  120.1  read   44.9   44.9  both against old   -4.3   -4.4
+(2, 'FFN', 15, 100)          before, 4 blocks               held 0.48 0.48  walk   98.6   99.7  read   70.4   69.6  both against old   +0.0   +0.0
+(2, 'FFN', 15, 100)          now, 180 GB/s                  held 1.00 0.99  walk   89.4   89.2  read   45.2   45.4  both against old  -34.4  -34.8
+(2, 'FFN', 15, 100)          now, 200 GB/s                  held 1.00 0.99  walk   90.8   91.3  read   43.4   44.0  both against old  -34.8  -34.0
+(2, 'FFN', 15, 100)          now, 220 GB/s                  held 1.00 0.99  walk   91.1   91.0  read   42.9   43.9  both against old  -35.0  -34.5
+(2, 'FFN', 15, 100)          now, 240 GB/s                  held 1.00 0.99  walk   95.1   93.7  read   43.9   44.0  both against old  -30.0  -31.7
+(2, 'FFN', 15, 100)          now, 260 GB/s                  held 1.00 0.99  walk  118.9  119.6  read   43.9   43.8  both against old   -6.1   -6.0
+(2, 'FFN', 15, 100)          landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   82.8   81.8  read   44.7   45.0  both against old  -41.5  -42.6
+(2, 'FFN', 15, 100)          landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk  105.4  105.6  read   43.8   43.8  both against old  -19.7  -19.9
+(2, 'FFN', 15, 150)          none                           held 0.00 0.00  walk   84.1   83.9  read   99.2   99.1  both against old  -10.2  -10.5
+(2, 'FFN', 15, 150)          before, 1 blocks               held 1.00 0.99  walk  134.4  132.3  read   43.9   43.8  both against old  -15.2  -17.4
+(2, 'FFN', 15, 150)          before, 2 blocks               held 0.93 0.93  walk  144.8  144.6  read   44.9   45.9  both against old   -3.8   -3.1
+(2, 'FFN', 15, 150)          before, 4 blocks               held 0.47 0.48  walk  123.9  124.1  read   69.6   69.5  both against old   +0.0   +0.0
+(2, 'FFN', 15, 150)          now, 180 GB/s                  held 1.00 0.99  walk  114.9  115.6  read   43.9   43.8  both against old  -34.7  -34.0
+(2, 'FFN', 15, 150)          now, 200 GB/s                  held 1.00 0.99  walk  115.6  115.4  read   43.8   43.8  both against old  -34.0  -34.3
+(2, 'FFN', 15, 150)          now, 220 GB/s                  held 1.00 0.99  walk  115.9  116.0  read   43.8   43.8  both against old  -33.8  -33.7
+(2, 'FFN', 15, 150)          now, 240 GB/s                  held 1.00 0.99  walk  119.3  118.9  read   43.9   43.9  both against old  -30.4  -30.8
+(2, 'FFN', 15, 150)          now, 260 GB/s                  held 0.99 0.99  walk  143.9  144.2  read   43.8   43.8  both against old   -5.8   -5.5
+(2, 'FFN', 15, 150)          landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk  107.1  106.2  read   43.9   44.7  both against old  -42.5  -42.6
+(2, 'FFN', 15, 150)          landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk  129.1  129.6  read   43.8   44.6  both against old  -20.6  -19.3
+(2, 'NEXT', 15, 20)          none                           held 0.00 0.00  walk   19.2   19.0  read  140.1  138.9  both against old  -10.2  -12.3
+(2, 'NEXT', 15, 20)          before, 1 blocks               held 1.00 0.99  walk   60.2   55.0  read   93.1   97.7  both against old  -16.3  -17.5
+(2, 'NEXT', 15, 20)          before, 2 blocks               held 0.93 0.93  walk   80.6   80.2  read   85.9   85.8  both against old   -3.0   -4.2
+(2, 'NEXT', 15, 20)          before, 4 blocks               held 0.49 0.49  walk   58.9   59.8  read  110.6  110.4  both against old   +0.0   +0.0
+(2, 'NEXT', 15, 20)          now, 180 GB/s                  held 1.00 0.99  walk   42.6   42.2  read  132.4  133.2  both against old   +5.5   +5.2
+(2, 'NEXT', 15, 20)          now, 200 GB/s                  held 0.96 0.99  walk   43.0   43.5  read  125.2  123.8  both against old   -1.3   -2.9
+(2, 'NEXT', 15, 20)          now, 220 GB/s                  held 1.00 0.99  walk   44.5   43.7  read  116.5  117.0  both against old   -8.4   -9.5
+(2, 'NEXT', 15, 20)          now, 240 GB/s                  held 1.00 0.99  walk   47.7   45.8  read  107.7  109.8  both against old  -14.0  -14.6
+(2, 'NEXT', 15, 20)          now, 260 GB/s                  held 0.99 0.99  walk   80.7   80.7  read   84.4   83.8  both against old   -4.3   -5.8
+(2, 'NEXT', 15, 20)          landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   35.4   35.5  read  142.2  142.3  both against old   +8.1   +7.5
+(2, 'NEXT', 15, 20)          landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk   59.7   56.5  read   89.2   91.8  both against old  -20.6  -21.9
+(2, 'NEXT', 15, 50)          none                           held 0.00 0.00  walk   34.4   34.5  read  140.1  139.1  both against old  -11.2  -11.5
+(2, 'NEXT', 15, 50)          before, 1 blocks               held 0.99 0.99  walk   85.5   82.7  read   84.8   84.8  both against old  -15.4  -17.6
+(2, 'NEXT', 15, 50)          before, 2 blocks               held 0.93 0.93  walk   95.0   94.6  read   85.9   85.6  both against old   -4.8   -4.9
+(2, 'NEXT', 15, 50)          before, 4 blocks               held 0.48 0.49  walk   74.2   74.7  read  111.5  110.4  both against old   +0.0   +0.0
+(2, 'NEXT', 15, 50)          now, 180 GB/s                  held 1.00 0.99  walk   61.0   60.8  read  112.9  111.9  both against old  -11.8  -12.4
+(2, 'NEXT', 15, 50)          now, 200 GB/s                  held 1.00 0.99  walk   60.8   61.3  read  104.6  104.0  both against old  -20.2  -19.8
+(2, 'NEXT', 15, 50)          now, 220 GB/s                  held 1.00 0.99  walk   63.0   62.2  read   97.2   97.5  both against old  -25.4  -25.3
+(2, 'NEXT', 15, 50)          now, 240 GB/s                  held 1.00 0.99  walk   67.1   67.0  read   87.7   87.6  both against old  -30.8  -30.5
+(2, 'NEXT', 15, 50)          now, 260 GB/s                  held 1.00 0.99  walk   93.8   94.4  read   84.8   83.8  both against old   -7.1   -6.9
+(2, 'NEXT', 15, 50)          landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   53.7   53.0  read  122.3  122.5  both against old   -9.7   -9.6
+(2, 'NEXT', 15, 50)          landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk   81.1   79.4  read   84.8   84.7  both against old  -19.8  -21.0
+(2, 'NEXT', 15, 100)         none                           held 0.00 0.00  walk   59.3   59.6  read  140.1  139.1  both against old  -10.6  -10.9
+(2, 'NEXT', 15, 100)         before, 1 blocks               held 1.00 0.99  walk  112.4  107.5  read   83.8   83.8  both against old  -13.7  -18.3
+(2, 'NEXT', 15, 100)         before, 2 blocks               held 0.93 0.93  walk  119.5  120.1  read   85.9   84.8  both against old   -4.6   -4.7
+(2, 'NEXT', 15, 100)         before, 4 blocks               held 0.47 0.48  walk   98.5   99.2  read  111.5  110.4  both against old   +0.0   +0.0
+(2, 'NEXT', 15, 100)         now, 180 GB/s                  held 1.00 0.99  walk   89.6   89.5  read   85.4   85.4  both against old  -34.9  -34.8
+(2, 'NEXT', 15, 100)         now, 200 GB/s                  held 1.00 0.99  walk   90.9   91.6  read   84.5   84.2  both against old  -34.6  -33.8
+(2, 'NEXT', 15, 100)         now, 220 GB/s                  held 1.00 0.99  walk   90.7   90.2  read   84.7   84.6  both against old  -34.6  -34.8
+(2, 'NEXT', 15, 100)         now, 240 GB/s                  held 1.00 0.99  walk   94.8   93.3  read   84.8   84.8  both against old  -30.3  -31.5
+(2, 'NEXT', 15, 100)         now, 260 GB/s                  held 1.00 0.99  walk  119.1  118.0  read   84.8   84.6  both against old   -6.1   -7.0
+(2, 'NEXT', 15, 100)         landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   82.4   82.2  read   86.2   85.3  both against old  -41.3  -42.0
+(2, 'NEXT', 15, 100)         landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk  104.9  105.1  read   84.8   84.8  both against old  -20.2  -19.7
+(2, 'NEXT', 15, 150)         none                           held 0.00 0.00  walk   83.6   84.5  read  140.1  139.2  both against old  -10.8  -10.8
+(2, 'NEXT', 15, 150)         before, 1 blocks               held 0.99 0.99  walk  135.4  132.3  read   83.9   83.8  both against old  -15.1  -18.3
+(2, 'NEXT', 15, 150)         before, 2 blocks               held 0.93 0.93  walk  144.5  144.1  read   85.9   85.8  both against old   -4.0   -4.5
+(2, 'NEXT', 15, 150)         before, 4 blocks               held 0.48 0.49  walk  123.8  124.0  read  110.6  110.4  both against old   +0.0   +0.0
+(2, 'NEXT', 15, 150)         now, 180 GB/s                  held 1.00 0.99  walk  115.3  116.2  read   84.8   83.8  both against old  -34.3  -34.4
+(2, 'NEXT', 15, 150)         now, 200 GB/s                  held 1.00 0.99  walk  114.9  115.1  read   84.8   84.6  both against old  -34.7  -34.7
+(2, 'NEXT', 15, 150)         now, 220 GB/s                  held 1.00 0.99  walk  115.4  115.1  read   84.8   84.6  both against old  -34.2  -34.7
+(2, 'NEXT', 15, 150)         now, 240 GB/s                  held 1.00 0.99  walk  119.1  117.8  read   84.8   84.8  both against old  -30.5  -31.8
+(2, 'NEXT', 15, 150)         now, 260 GB/s                  held 1.00 0.99  walk  144.4  143.8  read   83.8   83.8  both against old   -6.2   -6.9
+(2, 'NEXT', 15, 150)         landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk  107.3  106.9  read   84.8   83.8  both against old  -42.3  -43.7
+(2, 'NEXT', 15, 150)         landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk  129.6  129.3  read   84.8   84.8  both against old  -20.0  -20.3
+(3, 'WO', 15, 20)            none                           held 0.00 0.00  walk   18.3   19.6  read  110.3  110.4  both against old  -11.1  -10.7
+(3, 'WO', 15, 20)            before, 1 blocks               held 1.00 0.99  walk   59.7   56.8  read   62.7   67.1  both against old  -17.3  -16.7
+(3, 'WO', 15, 20)            before, 2 blocks               held 0.93 0.93  walk   79.7   80.9  read   56.0   56.2  both against old   -4.0   -3.6
+(3, 'WO', 15, 20)            before, 4 blocks               held 0.47 0.49  walk   58.9   59.1  read   80.7   81.5  both against old   +0.0   +0.0
+(3, 'WO', 15, 20)            now, 180 GB/s                  held 1.00 0.99  walk   42.6   42.9  read  102.8  102.8  both against old   +5.7   +5.0
+(3, 'WO', 15, 20)            now, 200 GB/s                  held 1.00 0.99  walk   43.3   42.8  read   94.4   95.1  both against old   -2.0   -2.8
+(3, 'WO', 15, 20)            now, 220 GB/s                  held 0.92 0.99  walk   45.3   44.7  read   87.3   87.2  both against old   -7.1   -8.8
+(3, 'WO', 15, 20)            now, 240 GB/s                  held 0.87 0.95  walk   52.0   46.4  read   75.4   80.8  both against old  -12.2  -13.5
+(3, 'WO', 15, 20)            now, 260 GB/s                  held 0.86 0.97  walk   83.3   79.9  read   66.4   55.1  both against old  +10.1   -5.6
+(3, 'WO', 15, 20)            landed, 4 blocks, 4 of 16 KiB  held 0.99 0.99  walk   44.0   34.4  read  116.9  113.6  both against old  +21.2   +7.4
+(3, 'WO', 15, 20)            landed, 8 blocks, 4 of 16 KiB  held 0.98 0.98  walk   59.7   56.7  read   66.3   66.3  both against old  -13.7  -17.6
+(3, 'WO', 15, 50)            none                           held 0.00 0.00  walk   73.9   40.9  read  113.1  114.9  both against old  +29.2  -24.3
+(3, 'WO', 15, 50)            before, 1 blocks               held 1.00 0.91  walk   94.0  142.5  read   56.1   63.2  both against old   -7.7  +25.8
+(3, 'WO', 15, 50)            before, 2 blocks               held 0.86 0.80  walk   96.7   99.2  read   59.2   61.3  both against old   -1.9  -19.5
+(3, 'WO', 15, 50)            before, 4 blocks               held 0.47 0.49  walk   75.1   88.0  read   82.8   92.0  both against old   +0.0   +0.0
+(3, 'WO', 15, 50)            now, 180 GB/s                  held 0.93 0.99  walk   60.5   62.2  read   84.3   84.4  both against old  -13.0  -33.4
+(3, 'WO', 15, 50)            now, 200 GB/s                  held 0.81 0.99  walk   71.3   62.8  read   75.0   74.8  both against old  -11.6  -42.4
+(3, 'WO', 15, 50)            now, 220 GB/s                  held 1.00 0.95  walk   63.9   65.2  read   66.7   66.8  both against old  -27.3  -47.9
+(3, 'WO', 15, 50)            now, 240 GB/s                  held 1.00 0.99  walk   70.3   90.8  read   56.3   59.4  both against old  -31.3  -29.8
+(3, 'WO', 15, 50)            now, 260 GB/s                  held 0.99 0.88  walk   95.8   96.8  read   54.2   63.7  both against old   -7.8  -19.5
+(3, 'WO', 15, 50)            landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   54.9   54.5  read   87.8   88.3  both against old  -15.1  -37.2
+(3, 'WO', 15, 50)            landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk   82.0   81.8  read   54.2   55.4  both against old  -21.6  -42.9
+(3, 'WO', 15, 100)           none                           held 0.00 0.00  walk   59.9   59.6  read  109.4  110.4  both against old  -11.9  -10.8
+(3, 'WO', 15, 100)           before, 1 blocks               held 1.00 0.99  walk  114.6  110.5  read   55.1   55.1  both against old  -11.4  -15.3
+(3, 'WO', 15, 100)           before, 2 blocks               held 0.91 0.93  walk  121.1  120.5  read   56.3   57.0  both against old   -3.7   -3.3
+(3, 'WO', 15, 100)           before, 4 blocks               held 0.48 0.49  walk   99.4   99.1  read   81.8   81.7  both against old   +0.0   +0.0
+(3, 'WO', 15, 100)           now, 180 GB/s                  held 1.00 0.99  walk   90.1   89.7  read   55.8   56.7  both against old  -35.3  -34.5
+(3, 'WO', 15, 100)           now, 200 GB/s                  held 1.00 0.99  walk   90.5   90.8  read   55.3   55.5  both against old  -35.3  -34.6
+(3, 'WO', 15, 100)           now, 220 GB/s                  held 1.00 0.99  walk   91.8   91.0  read   55.1   55.1  both against old  -34.2  -34.8
+(3, 'WO', 15, 100)           now, 240 GB/s                  held 1.00 0.99  walk   95.6   95.6  read   55.1   54.2  both against old  -30.4  -31.0
+(3, 'WO', 15, 100)           now, 260 GB/s                  held 0.99 0.99  walk  119.5  120.4  read   54.1   55.1  both against old   -7.6   -5.4
+(3, 'WO', 15, 100)           landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   83.1   82.8  read   55.6   55.6  both against old  -42.5  -42.4
+(3, 'WO', 15, 100)           landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk  105.6  105.8  read   55.1   54.1  both against old  -20.5  -21.0
+(3, 'WO', 15, 150)           none                           held 0.00 0.00  walk   84.0   84.1  read  110.4  111.4  both against old  -11.1  -10.0
+(3, 'WO', 15, 150)           before, 1 blocks               held 1.00 0.99  walk  136.9  133.5  read   55.1   55.1  both against old  -13.6  -17.0
+(3, 'WO', 15, 150)           before, 2 blocks               held 0.92 0.93  walk  145.5  145.4  read   56.2   56.2  both against old   -3.8   -4.0
+(3, 'WO', 15, 150)           before, 4 blocks               held 0.48 0.48  walk  123.8  123.8  read   81.8   81.7  both against old   +0.0   +0.0
+(3, 'WO', 15, 150)           now, 180 GB/s                  held 1.00 0.99  walk  115.8  115.3  read   54.1   55.0  both against old  -35.6  -35.3
+(3, 'WO', 15, 150)           now, 200 GB/s                  held 1.00 0.99  walk  115.1  115.9  read   55.1   55.1  both against old  -35.4  -34.5
+(3, 'WO', 15, 150)           now, 220 GB/s                  held 1.00 0.99  walk  115.9  115.7  read   54.1   55.1  both against old  -35.6  -34.7
+(3, 'WO', 15, 150)           now, 240 GB/s                  held 1.00 0.99  walk  120.0  119.1  read   55.1   55.1  both against old  -30.5  -31.3
+(3, 'WO', 15, 150)           now, 260 GB/s                  held 0.99 0.99  walk  143.6  145.2  read   55.1   55.1  both against old   -6.8   -5.2
+(3, 'WO', 15, 150)           landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk  108.3  107.0  read   55.1   55.1  both against old  -42.2  -43.5
+(3, 'WO', 15, 150)           landed, 8 blocks, 4 of 16 KiB  held 1.00 0.98  walk  129.8  129.7  read   55.0   55.1  both against old  -20.8  -20.7
+(3, 'FFN', 15, 20)           none                           held 0.00 0.00  walk   19.2   19.0  read   73.7   75.3  both against old  -12.9  -10.5
+(3, 'FFN', 15, 20)           before, 1 blocks               held 1.00 0.99  walk   62.8   61.5  read   24.8   26.3  both against old  -18.2  -17.2
+(3, 'FFN', 15, 20)           before, 2 blocks               held 0.81 0.91  walk   81.2   81.2  read   20.3   20.3  both against old   -4.2   -3.4
+(3, 'FFN', 15, 20)           before, 4 blocks               held 0.48 0.48  walk   59.9   60.0  read   45.9   44.9  both against old   +0.0   +0.0
+(3, 'FFN', 15, 20)           now, 180 GB/s                  held 1.00 0.99  walk   42.7   42.9  read   67.0   67.2  both against old   +3.9   +5.2
+(3, 'FFN', 15, 20)           now, 200 GB/s                  held 1.00 0.99  walk   43.1   43.7  read   58.6   58.5  both against old   -4.0   -2.6
+(3, 'FFN', 15, 20)           now, 220 GB/s                  held 1.00 0.99  walk   44.9   43.9  read   50.7   51.6  both against old  -10.2   -9.3
+(3, 'FFN', 15, 20)           now, 240 GB/s                  held 1.00 0.99  walk   48.2   46.9  read   42.2   44.1  both against old  -15.4  -14.0
+(3, 'FFN', 15, 20)           now, 260 GB/s                  held 1.00 0.99  walk   80.4   80.8  read   19.3   18.4  both against old   -6.1   -5.7
+(3, 'FFN', 15, 20)           landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   35.9   35.6  read   63.5   64.4  both against old   -6.4   -4.9
+(3, 'FFN', 15, 20)           landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk   58.6   57.8  read   24.7   25.5  both against old  -22.5  -21.6
+(3, 'FFN', 15, 50)           none                           held 0.00 0.00  walk   34.5   34.8  read   74.6   74.6  both against old   -9.7  -10.8
+(3, 'FFN', 15, 50)           before, 1 blocks               held 1.00 0.99  walk   86.7   86.2  read   19.2   18.3  both against old  -12.9  -15.7
+(3, 'FFN', 15, 50)           before, 2 blocks               held 0.93 0.92  walk   94.8   95.4  read   20.3   21.3  both against old   -3.6   -3.6
+(3, 'FFN', 15, 50)           before, 4 blocks               held 0.48 0.48  walk   73.9   74.3  read   44.9   45.9  both against old   +0.0   +0.0
+(3, 'FFN', 15, 50)           now, 180 GB/s                  held 0.98 0.99  walk   60.9   60.8  read   47.6   47.6  both against old  -10.3  -11.9
+(3, 'FFN', 15, 50)           now, 200 GB/s                  held 1.00 0.99  walk   61.4   61.5  read   39.1   39.4  both against old  -18.3  -19.3
+(3, 'FFN', 15, 50)           now, 220 GB/s                  held 1.00 0.99  walk   64.0   63.8  read   30.8   31.1  both against old  -23.9  -25.3
+(3, 'FFN', 15, 50)           now, 240 GB/s                  held 1.00 0.99  walk   70.2   68.5  read   20.2   21.1  both against old  -28.4  -30.6
+(3, 'FFN', 15, 50)           now, 260 GB/s                  held 0.99 0.99  walk   94.5   95.5  read   19.3   19.3  both against old   -5.0   -5.5
+(3, 'FFN', 15, 50)           landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   53.8   53.9  read   44.7   44.5  both against old  -20.3  -21.8
+(3, 'FFN', 15, 50)           landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk   80.5   80.4  read   19.2   19.2  both against old  -19.0  -20.6
+(3, 'FFN', 15, 100)          none                           held 0.00 0.00  walk   59.4   59.0  read   74.6   75.6  both against old  -10.8  -10.4
+(3, 'FFN', 15, 100)          before, 1 blocks               held 1.00 0.99  walk  114.1  110.6  read   18.3   18.4  both against old  -12.3  -16.0
+(3, 'FFN', 15, 100)          before, 2 blocks               held 0.92 0.93  walk  120.6  119.6  read   21.2   21.2  both against old   -2.9   -4.2
+(3, 'FFN', 15, 100)          before, 4 blocks               held 0.48 0.49  walk   98.8   99.9  read   45.9   45.1  both against old   +0.0   +0.0
+(3, 'FFN', 15, 100)          now, 180 GB/s                  held 1.00 0.99  walk   90.2   89.8  read   19.8   20.7  both against old  -34.7  -34.5
+(3, 'FFN', 15, 100)          now, 200 GB/s                  held 1.00 0.99  walk   91.7   90.8  read   19.3   19.4  both against old  -33.8  -34.8
+(3, 'FFN', 15, 100)          now, 220 GB/s                  held 1.00 0.99  walk   91.4   91.3  read   19.3   18.4  both against old  -34.0  -35.3
+(3, 'FFN', 15, 100)          now, 240 GB/s                  held 1.00 0.99  walk   96.0   93.6  read   19.3   19.3  both against old  -29.5  -32.2
+(3, 'FFN', 15, 100)          now, 260 GB/s                  held 0.99 0.99  walk  120.0  119.4  read   19.3   19.3  both against old   -5.5   -6.4
+(3, 'FFN', 15, 100)          landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   82.9   83.0  read   19.8   19.9  both against old  -42.0  -42.1
+(3, 'FFN', 15, 100)          landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk  106.2  106.0  read   19.2   19.3  both against old  -19.3  -19.7
+(3, 'FFN', 15, 150)          none                           held 0.00 0.00  walk   84.5   84.2  read   74.6   74.6  both against old  -10.0  -10.8
+(3, 'FFN', 15, 150)          before, 1 blocks               held 0.99 0.99  walk  138.7  133.6  read   19.3   18.4  both against old  -11.2  -17.6
+(3, 'FFN', 15, 150)          before, 2 blocks               held 0.92 0.93  walk  146.5  144.9  read   20.4   20.3  both against old   -2.3   -4.4
+(3, 'FFN', 15, 150)          before, 4 blocks               held 0.48 0.49  walk  124.3  123.8  read   44.9   45.9  both against old   +0.0   +0.0
+(3, 'FFN', 15, 150)          now, 180 GB/s                  held 1.00 0.99  walk  116.4  116.0  read   19.3   18.4  both against old  -33.5  -35.3
+(3, 'FFN', 15, 150)          now, 200 GB/s                  held 1.00 0.99  walk  116.1  115.4  read   19.2   19.3  both against old  -33.9  -35.0
+(3, 'FFN', 15, 150)          now, 220 GB/s                  held 1.00 0.98  walk  117.3  115.4  read   19.2   19.1  both against old  -32.7  -35.1
+(3, 'FFN', 15, 150)          now, 240 GB/s                  held 1.00 0.99  walk  121.8  118.4  read   19.2   19.3  both against old  -28.2  -32.0
+(3, 'FFN', 15, 150)          now, 260 GB/s                  held 0.99 0.99  walk  146.3  144.5  read   19.3   18.3  both against old   -3.6   -6.8
+(3, 'FFN', 15, 150)          landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk  108.7  106.8  read   18.3   19.3  both against old  -42.2  -43.6
+(3, 'FFN', 15, 150)          landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk  130.5  129.5  read   19.1   19.3  both against old  -19.6  -20.9
+(3, 'NEXT', 15, 20)          none                           held 0.00 0.00  walk   19.4   18.5  read  110.5  110.4  both against old  -11.6  -11.8
+(3, 'NEXT', 15, 20)          before, 1 blocks               held 0.99 0.99  walk   65.5   56.3  read   58.7   67.4  both against old  -17.2  -17.0
+(3, 'NEXT', 15, 20)          before, 2 blocks               held 0.92 0.93  walk   81.1   80.4  read   56.3   55.9  both against old   -4.0   -4.4
+(3, 'NEXT', 15, 20)          before, 4 blocks               held 0.49 0.49  walk   59.6   59.8  read   81.8   80.9  both against old   +0.0   +0.0
+(3, 'NEXT', 15, 20)          now, 180 GB/s                  held 1.00 0.99  walk   42.8   42.2  read  102.8  103.7  both against old   +4.2   +5.2
+(3, 'NEXT', 15, 20)          now, 200 GB/s                  held 1.00 0.99  walk   43.6   43.4  read   93.9   94.5  both against old   -3.9   -2.8
+(3, 'NEXT', 15, 20)          now, 220 GB/s                  held 1.00 0.99  walk   45.0   44.5  read   86.8   87.3  both against old   -9.6   -8.9
+(3, 'NEXT', 15, 20)          now, 240 GB/s                  held 1.00 0.99  walk   48.5   46.1  read   77.6   79.8  both against old  -15.3  -14.8
+(3, 'NEXT', 15, 20)          now, 260 GB/s                  held 0.99 0.98  walk   81.1   81.2  read   54.4   54.2  both against old   -5.9   -5.3
+(3, 'NEXT', 15, 20)          landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   35.7   35.7  read  106.8  107.5  both against old   +1.1   +2.5
+(3, 'NEXT', 15, 20)          landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk   59.1   58.4  read   59.8   60.0  both against old  -22.5  -22.3
+(3, 'NEXT', 15, 50)          none                           held 0.00 0.00  walk   34.7   34.7  read  109.4  110.4  both against old  -10.9  -11.2
+(3, 'NEXT', 15, 50)          before, 1 blocks               held 1.00 0.99  walk   85.3   83.0  read   55.1   55.1  both against old  -14.6  -18.1
+(3, 'NEXT', 15, 50)          before, 2 blocks               held 0.93 0.92  walk   95.8   95.1  read   55.2   56.1  both against old   -4.0   -5.1
+(3, 'NEXT', 15, 50)          before, 4 blocks               held 0.48 0.49  walk   74.3   74.5  read   80.7   81.8  both against old   +0.0   +0.0
+(3, 'NEXT', 15, 50)          now, 180 GB/s                  held 1.00 0.99  walk   60.6   60.4  read   83.2   83.1  both against old  -11.3  -12.8
+(3, 'NEXT', 15, 50)          now, 200 GB/s                  held 1.00 0.99  walk   61.4   61.1  read   74.8   75.1  both against old  -18.9  -20.0
+(3, 'NEXT', 15, 50)          now, 220 GB/s                  held 1.00 0.99  walk   63.3   63.0  read   67.4   67.3  both against old  -24.4  -25.9
+(3, 'NEXT', 15, 50)          now, 240 GB/s                  held 1.00 0.99  walk   69.3   66.8  read   56.0   58.1  both against old  -29.7  -31.4
+(3, 'NEXT', 15, 50)          now, 260 GB/s                  held 0.99 0.99  walk   94.8   94.7  read   54.2   55.1  both against old   -6.0   -6.4
+(3, 'NEXT', 15, 50)          landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   53.9   52.9  read   87.9   88.7  both against old  -13.3  -14.7
+(3, 'NEXT', 15, 50)          landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk   80.3   80.8  read   55.1   55.0  both against old  -19.7  -20.4
+(3, 'NEXT', 15, 100)         none                           held 0.00 0.00  walk   60.0   59.5  read  109.6  109.5  both against old  -11.0  -11.3
+(3, 'NEXT', 15, 100)         before, 1 blocks               held 1.00 0.99  walk  112.3  107.6  read   55.1   54.2  both against old  -13.2  -18.4
+(3, 'NEXT', 15, 100)         before, 2 blocks               held 0.92 0.93  walk  121.2  120.1  read   56.1   56.1  both against old   -3.3   -4.0
+(3, 'NEXT', 15, 100)         before, 4 blocks               held 0.48 0.49  walk   98.9   99.3  read   81.7   81.0  both against old   +0.0   +0.0
+(3, 'NEXT', 15, 100)         now, 180 GB/s                  held 1.00 0.99  walk   89.6   89.8  read   55.7   55.8  both against old  -35.2  -34.7
+(3, 'NEXT', 15, 100)         now, 200 GB/s                  held 1.00 0.99  walk   91.4   90.3  read   54.5   55.3  both against old  -34.7  -34.7
+(3, 'NEXT', 15, 100)         now, 220 GB/s                  held 1.00 0.99  walk   92.0   90.6  read   54.1   55.1  both against old  -34.5  -34.6
+(3, 'NEXT', 15, 100)         now, 240 GB/s                  held 1.00 0.99  walk   95.9   94.8  read   55.1   54.2  both against old  -29.6  -31.3
+(3, 'NEXT', 15, 100)         now, 260 GB/s                  held 0.99 0.99  walk  119.2  118.7  read   54.9   55.1  both against old   -6.4   -6.5
+(3, 'NEXT', 15, 100)         landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   82.7   81.9  read   55.7   55.6  both against old  -42.2  -42.8
+(3, 'NEXT', 15, 100)         landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk  106.5  104.4  read   54.1   55.1  both against old  -20.0  -20.8
+(3, 'NEXT', 15, 150)         none                           held 0.00 0.00  walk   83.7   83.7  read  110.4  110.4  both against old  -11.0  -11.4
+(3, 'NEXT', 15, 150)         before, 1 blocks               held 1.00 0.99  walk  135.4  132.1  read   55.0   55.1  both against old  -14.7  -18.2
+(3, 'NEXT', 15, 150)         before, 2 blocks               held 0.92 0.93  walk  144.1  145.2  read   56.1   56.1  both against old   -4.9   -4.1
+(3, 'NEXT', 15, 150)         before, 4 blocks               held 0.48 0.48  walk  124.4  124.7  read   80.7   80.7  both against old   +0.0   +0.0
+(3, 'NEXT', 15, 150)         now, 180 GB/s                  held 1.00 0.99  walk  114.9  115.0  read   55.0   55.1  both against old  -35.2  -35.4
+(3, 'NEXT', 15, 150)         now, 200 GB/s                  held 1.00 0.99  walk  115.3  114.5  read   55.1   55.1  both against old  -34.7  -35.9
+(3, 'NEXT', 15, 150)         now, 220 GB/s                  held 1.00 0.99  walk  115.8  115.6  read   55.1   55.0  both against old  -34.2  -34.8
+(3, 'NEXT', 15, 150)         now, 240 GB/s                  held 1.00 0.99  walk  119.6  117.5  read   55.1   55.0  both against old  -30.3  -32.9
+(3, 'NEXT', 15, 150)         now, 260 GB/s                  held 0.99 0.99  walk  144.0  143.6  read   55.1   55.1  both against old   -6.0   -6.7
+(3, 'NEXT', 15, 150)         landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk  107.0  106.9  read   55.0   55.0  both against old  -43.1  -43.5
+(3, 'NEXT', 15, 150)         landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk  131.1  129.7  read   54.1   55.1  both against old  -19.9  -20.6
+(4, 'WO', 15, 20)            none                           held 0.00 0.00  walk   18.4   19.3  read   83.8   82.9  both against old  -11.6  -11.8
+(4, 'WO', 15, 20)            before, 1 blocks               held 1.00 0.99  walk   61.2   57.3  read   35.4   39.8  both against old  -17.2  -16.9
+(4, 'WO', 15, 20)            before, 2 blocks               held 0.93 0.93  walk   80.2   80.5  read   29.5   29.5  both against old   -4.0   -3.9
+(4, 'WO', 15, 20)            before, 4 blocks               held 0.48 0.47  walk   59.6   58.9  read   54.1   55.1  both against old   +0.0   +0.0
+(4, 'WO', 15, 20)            now, 180 GB/s                  held 1.00 0.99  walk   42.5   42.5  read   76.1   77.1  both against old   +4.9   +5.6
+(4, 'WO', 15, 20)            now, 200 GB/s                  held 1.00 0.99  walk   42.8   42.9  read   67.6   68.0  both against old   -3.3   -3.0
+(4, 'WO', 15, 20)            now, 220 GB/s                  held 1.00 0.99  walk   44.5   44.4  read   60.1   60.6  both against old   -9.1   -8.9
+(4, 'WO', 15, 20)            now, 240 GB/s                  held 1.00 0.99  walk   47.9   46.0  read   51.3   53.2  both against old  -14.5  -14.8
+(4, 'WO', 15, 20)            now, 260 GB/s                  held 0.99 0.99  walk   81.1   81.0  read   27.5   27.7  both against old   -5.2   -5.2
+(4, 'WO', 15, 20)            landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   36.0   35.9  read   74.8   74.9  both against old   -2.8   -3.1
+(4, 'WO', 15, 20)            landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk   59.1   57.6  read   33.7   34.4  both against old  -21.0  -22.0
+(4, 'WO', 15, 50)            none                           held 0.00 0.00  walk   34.0   34.8  read   83.6   82.8  both against old  -10.7  -10.4
+(4, 'WO', 15, 50)            before, 1 blocks               held 1.00 0.99  walk   85.0   83.1  read   28.4   28.4  both against old  -14.9  -16.5
+(4, 'WO', 15, 50)            before, 2 blocks               held 0.93 0.93  walk   95.0   95.7  read   29.5   29.5  both against old   -3.8   -2.8
+(4, 'WO', 15, 50)            before, 4 blocks               held 0.48 0.49  walk   74.2   74.0  read   54.1   54.0  both against old   +0.0   +0.0
+(4, 'WO', 15, 50)            now, 180 GB/s                  held 1.00 0.99  walk   60.5   60.3  read   56.6   56.7  both against old  -11.2  -10.9
+(4, 'WO', 15, 50)            now, 200 GB/s                  held 1.00 0.99  walk   61.3   61.4  read   48.3   48.4  both against old  -18.7  -18.2
+(4, 'WO', 15, 50)            now, 220 GB/s                  held 1.00 0.99  walk   62.6   62.8  read   40.6   41.4  both against old  -25.1  -23.8
+(4, 'WO', 15, 50)            now, 240 GB/s                  held 1.00 0.99  walk   68.1   66.9  read   30.5   32.2  both against old  -29.7  -29.0
+(4, 'WO', 15, 50)            now, 260 GB/s                  held 1.00 0.99  walk   94.0   93.5  read   28.4   28.5  both against old   -5.9   -6.0
+(4, 'WO', 15, 50)            landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   53.7   53.5  read   55.6   55.9  both against old  -19.1  -18.5
+(4, 'WO', 15, 50)            landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk   81.0   79.8  read   28.5   28.5  both against old  -18.8  -19.7
+(4, 'WO', 15, 100)           none                           held 0.00 0.00  walk   59.3   59.5  read   82.8   83.8  both against old  -10.8  -10.2
+(4, 'WO', 15, 100)           before, 1 blocks               held 1.00 0.99  walk  110.0  106.5  read   27.5   28.4  both against old  -15.5  -18.6
+(4, 'WO', 15, 100)           before, 2 blocks               held 0.93 0.93  walk  118.9  119.6  read   29.5   29.5  both against old   -4.5   -4.4
+(4, 'WO', 15, 100)           before, 4 blocks               held 0.48 0.48  walk   98.7   99.4  read   54.3   54.1  both against old   +0.0   +0.0
+(4, 'WO', 15, 100)           now, 180 GB/s                  held 1.00 0.99  walk   89.5   89.7  read   28.9   29.2  both against old  -34.5  -34.5
+(4, 'WO', 15, 100)           now, 200 GB/s                  held 1.00 0.99  walk   91.3   91.0  read   27.8   28.9  both against old  -33.8  -33.6
+(4, 'WO', 15, 100)           now, 220 GB/s                  held 1.00 0.99  walk   91.7   90.9  read   27.5   28.5  both against old  -33.7  -34.1
+(4, 'WO', 15, 100)           now, 240 GB/s                  held 1.00 0.99  walk   95.7   94.0  read   28.3   28.4  both against old  -28.9  -31.1
+(4, 'WO', 15, 100)           now, 260 GB/s                  held 1.00 0.99  walk  119.4  118.7  read   27.5   28.4  both against old   -6.1   -6.4
+(4, 'WO', 15, 100)           landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk   82.9   81.8  read   29.2   29.8  both against old  -40.8  -41.9
+(4, 'WO', 15, 100)           landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk  106.3  105.0  read   27.5   28.5  both against old  -19.1  -20.0
+(4, 'WO', 15, 150)           none                           held 0.00 0.00  walk   83.6   83.6  read   83.8   83.8  both against old  -10.6  -10.8
+(4, 'WO', 15, 150)           before, 1 blocks               held 1.00 0.99  walk  136.3  132.4  read   27.5   28.5  both against old  -14.2  -17.4
+(4, 'WO', 15, 150)           before, 2 blocks               held 0.93 0.93  walk  144.9  145.2  read   28.6   29.5  both against old   -4.5   -3.6
+(4, 'WO', 15, 150)           before, 4 blocks               held 0.48 0.49  walk  123.9  124.0  read   54.1   54.2  both against old   +0.0   +0.0
+(4, 'WO', 15, 150)           now, 180 GB/s                  held 0.98 0.99  walk  115.1  115.3  read   28.4   28.5  both against old  -34.5  -34.4
+(4, 'WO', 15, 150)           now, 200 GB/s                  held 1.00 0.99  walk  115.6  114.7  read   27.5   28.4  both against old  -34.9  -35.2
+(4, 'WO', 15, 150)           now, 220 GB/s                  held 1.00 0.99  walk  116.4  115.4  read   27.5   28.5  both against old  -34.2  -34.3
+(4, 'WO', 15, 150)           now, 240 GB/s                  held 1.00 0.99  walk  119.2  119.4  read   28.4   28.5  both against old  -30.4  -30.3
+(4, 'WO', 15, 150)           now, 260 GB/s                  held 1.00 0.99  walk  144.4  143.2  read   27.5   28.5  both against old   -6.2   -6.6
+(4, 'WO', 15, 150)           landed, 4 blocks, 4 of 16 KiB  held 1.00 0.99  walk  107.8  106.8  read   27.5   28.5  both against old  -42.8  -42.9
+(4, 'WO', 15, 150)           landed, 8 blocks, 4 of 16 KiB  held 1.00 0.99  walk  129.5  130.0  read   27.5   27.6  both against old  -21.0  -20.7
+(4, 'FFN', 12, 20)           none                           held 0.00 0.00  walk   18.2   18.6  read   62.1   62.3  both against old  -12.2  -11.5
+(4, 'FFN', 12, 20)           before, 1 blocks               held 1.00 1.00  walk   62.0   56.7  read   19.0   20.9  both against old  -11.6  -14.8
+(4, 'FFN', 12, 20)           before, 2 blocks               held 0.94 0.95  walk   71.4   72.0  read   18.3   18.3  both against old   -2.9   -2.1
+(4, 'FFN', 12, 20)           before, 4 blocks               held 0.50 0.51  walk   54.8   54.7  read   37.7   37.7  both against old   +0.0   +0.0
+(4, 'FFN', 12, 20)           now, 180 GB/s                  held 1.00 1.00  walk   42.3   42.4  read   50.1   50.5  both against old   -0.2   +0.5
+(4, 'FFN', 12, 20)           now, 200 GB/s                  held 1.00 1.00  walk   43.3   43.0  read   43.4   43.3  both against old   -5.8   -6.1
+(4, 'FFN', 12, 20)           now, 220 GB/s                  held 1.00 1.00  walk   44.7   44.5  read   36.8   37.0  both against old  -11.1  -10.9
+(4, 'FFN', 12, 20)           now, 240 GB/s                  held 1.00 1.00  walk   48.0   46.5  read   29.1   30.8  both against old  -15.5  -15.1
+(4, 'FFN', 12, 20)           now, 260 GB/s                  held 1.00 1.00  walk   69.9   70.0  read   18.2   17.2  both against old   -4.4   -5.1
+(4, 'FFN', 12, 20)           landed, 4 blocks, 4 of 16 KiB  held 1.00 1.00  walk   36.3   36.1  read   48.2   49.1  both against old   -8.1   -7.1
+(4, 'FFN', 12, 20)           landed, 8 blocks, 4 of 16 KiB  held 1.00 1.00  walk   58.3   57.5  read   18.5   19.1  both against old  -15.8  -15.8
+(4, 'FFN', 12, 50)           none                           held 0.00 0.00  walk   34.2   34.0  read   62.3   62.3  both against old  -11.3  -10.9
+(4, 'FFN', 12, 50)           before, 1 blocks               held 1.00 1.00  walk   78.8   76.7  read   17.2   17.2  both against old  -11.8  -13.4
+(4, 'FFN', 12, 50)           before, 2 blocks               held 0.94 0.95  walk   86.4   86.6  read   18.3   18.2  both against old   -3.1   -2.5
+(4, 'FFN', 12, 50)           before, 4 blocks               held 0.48 0.50  walk   69.0   69.6  read   38.8   37.7  both against old   +0.0   +0.0
+(4, 'FFN', 12, 50)           now, 180 GB/s                  held 1.00 1.00  walk   60.8   60.7  read   31.1   30.9  both against old  -15.9  -15.7
+(4, 'FFN', 12, 50)           now, 200 GB/s                  held 1.00 1.00  walk   61.4   61.0  read   24.5   24.7  both against old  -21.8  -21.6
+(4, 'FFN', 12, 50)           now, 220 GB/s                  held 1.00 1.00  walk   63.1   63.0  read   18.5   18.7  both against old  -26.2  -25.5
+(4, 'FFN', 12, 50)           now, 240 GB/s                  held 1.00 1.00  walk   68.1   66.6  read   18.0   17.7  both against old  -21.7  -22.9
+(4, 'FFN', 12, 50)           now, 260 GB/s                  held 0.99 1.00  walk   84.1   84.5  read   18.1   17.2  both against old   -5.6   -5.5
+(4, 'FFN', 12, 50)           landed, 4 blocks, 4 of 16 KiB  held 1.00 1.00  walk   53.4   53.2  read   30.2   30.3  both against old  -24.2  -23.7
+(4, 'FFN', 12, 50)           landed, 8 blocks, 4 of 16 KiB  held 1.00 1.00  walk   74.3   73.0  read   17.2   17.2  both against old  -16.3  -17.1
+(4, 'FFN', 12, 100)          none                           held 0.00 0.00  walk   59.7   59.9  read   61.4   61.4  both against old  -11.3  -10.3
+(4, 'FFN', 12, 100)          before, 1 blocks               held 1.00 1.00  walk  102.1  101.5  read   18.2   17.2  both against old  -12.0  -12.9
+(4, 'FFN', 12, 100)          before, 2 blocks               held 0.94 0.95  walk  111.1  110.6  read   18.3   19.1  both against old   -3.0   -1.9
+(4, 'FFN', 12, 100)          before, 4 blocks               held 0.49 0.49  walk   94.6   94.0  read   37.8   37.7  both against old   +0.0   +0.0
+(4, 'FFN', 12, 100)          now, 180 GB/s                  held 1.00 1.00  walk   87.4   88.8  read   18.1   17.2  both against old  -26.8  -25.6
+(4, 'FFN', 12, 100)          now, 200 GB/s                  held 1.00 1.00  walk   87.6   87.6  read   18.2   17.2  both against old  -26.6  -26.8
+(4, 'FFN', 12, 100)          now, 220 GB/s                  held 1.00 1.00  walk   88.9   88.6  read   18.2   17.2  both against old  -25.2  -25.8
+(4, 'FFN', 12, 100)          now, 240 GB/s                  held 1.00 1.00  walk   92.2   90.8  read   18.1   17.2  both against old  -22.0  -23.6
+(4, 'FFN', 12, 100)          now, 260 GB/s                  held 1.00 1.00  walk  109.2  109.2  read   17.2   17.2  both against old   -6.0   -5.2
+(4, 'FFN', 12, 100)          landed, 4 blocks, 4 of 16 KiB  held 1.00 1.00  walk   80.3   80.0  read   17.2   17.2  both against old  -34.8  -34.4
+(4, 'FFN', 12, 100)          landed, 8 blocks, 4 of 16 KiB  held 1.00 1.00  walk   97.0   97.7  read   18.2   17.2  both against old  -17.2  -16.7
+(4, 'FFN', 12, 150)          none                           held 0.00 0.00  walk   83.6   84.1  read   62.3   61.2  both against old  -11.9  -12.4
+(4, 'FFN', 12, 150)          before, 1 blocks               held 1.00 1.00  walk  127.4  125.9  read   18.2   17.2  both against old  -12.2  -14.6
+(4, 'FFN', 12, 150)          before, 2 blocks               held 0.94 0.95  walk  135.8  136.6  read   18.3   18.3  both against old   -3.7   -2.8
+(4, 'FFN', 12, 150)          before, 4 blocks               held 0.49 0.50  walk  119.0  119.0  read   38.7   38.7  both against old   +0.0   +0.0
+(4, 'FFN', 12, 150)          now, 180 GB/s                  held 1.00 1.00  walk  113.9  112.8  read   17.2   17.2  both against old  -26.6  -27.7
+(4, 'FFN', 12, 150)          now, 200 GB/s                  held 1.00 1.00  walk  113.3  113.6  read   17.2   17.2  both against old  -27.2  -26.9
+(4, 'FFN', 12, 150)          now, 220 GB/s                  held 1.00 1.00  walk  113.1  112.2  read   18.2   17.2  both against old  -26.5  -28.3
+(4, 'FFN', 12, 150)          now, 240 GB/s                  held 1.00 1.00  walk  117.2  115.9  read   17.2   17.2  both against old  -23.3  -24.6
+(4, 'FFN', 12, 150)          now, 260 GB/s                  held 1.00 1.00  walk  134.7  133.4  read   17.2   17.2  both against old   -5.8   -7.1
+(4, 'FFN', 12, 150)          landed, 4 blocks, 4 of 16 KiB  held 1.00 1.00  walk  104.6  104.6  read   18.1   17.2  both against old  -35.1  -35.9
+(4, 'FFN', 12, 150)          landed, 8 blocks, 4 of 16 KiB  held 1.00 1.00  walk  123.0  122.1  read   17.3   17.2  both against old  -17.5  -18.4
+(4, 'NEXT', 12, 20)          none                           held 0.00 0.00  walk   19.7   19.5  read   94.2   95.1  both against old  -12.4  -11.6
+(4, 'NEXT', 12, 20)          before, 1 blocks               held 1.00 1.00  walk   61.5   56.2  read   52.1   54.5  both against old  -12.9  -15.4
+(4, 'NEXT', 12, 20)          before, 2 blocks               held 0.94 0.95  walk   71.2   70.6  read   51.0   52.0  both against old   -4.2   -3.5
+(4, 'NEXT', 12, 20)          before, 4 blocks               held 0.49 0.49  walk   54.8   54.5  read   71.7   71.6  both against old   +0.0   +0.0
+(4, 'NEXT', 12, 20)          now, 180 GB/s                  held 1.00 1.00  walk   42.7   42.9  read   82.5   83.0  both against old   -1.2   -0.1
+(4, 'NEXT', 12, 20)          now, 200 GB/s                  held 1.00 1.00  walk   42.8   43.4  read   76.9   76.1  both against old   -6.8   -6.6
+(4, 'NEXT', 12, 20)          now, 220 GB/s                  held 1.00 1.00  walk   44.6   43.8  read   70.5   70.8  both against old  -11.4  -11.4
+(4, 'NEXT', 12, 20)          now, 240 GB/s                  held 1.00 1.00  walk   48.4   46.0  read   61.9   64.8  both against old  -16.2  -15.4
+(4, 'NEXT', 12, 20)          now, 260 GB/s                  held 1.00 1.00  walk   70.0   69.4  read   51.0   52.0  both against old   -5.5   -4.6
+(4, 'NEXT', 12, 20)          landed, 4 blocks, 4 of 16 KiB  held 1.00 1.00  walk   35.7   35.6  read   88.5   90.1  both against old   -2.2   -0.3
+(4, 'NEXT', 12, 20)          landed, 8 blocks, 4 of 16 KiB  held 1.00 1.00  walk   58.4   58.2  read   52.3   52.1  both against old  -15.8  -15.8
+(4, 'NEXT', 12, 50)          none                           held 0.00 0.00  walk   34.7   34.9  read   95.1   95.1  both against old  -10.7  -11.2
+(4, 'NEXT', 12, 50)          before, 1 blocks               held 0.86 1.00  walk   78.2   76.2  read   51.0   51.0  both against old  -11.3  -14.0
+(4, 'NEXT', 12, 50)          before, 2 blocks               held 0.95 0.95  walk   85.7   86.5  read   51.9   52.1  both against old   -3.0   -2.6
+(4, 'NEXT', 12, 50)          before, 4 blocks               held 0.50 0.50  walk   69.0   69.7  read   71.5   71.5  both against old   +0.0   +0.0
+(4, 'NEXT', 12, 50)          now, 180 GB/s                  held 1.00 1.00  walk   60.7   60.7  read   63.9   63.6  both against old  -15.9  -16.8
+(4, 'NEXT', 12, 50)          now, 200 GB/s                  held 1.00 1.00  walk   60.4   61.5  read   58.5   57.4  both against old  -21.5  -22.3
+(4, 'NEXT', 12, 50)          now, 220 GB/s                  held 1.00 1.00  walk   62.8   62.6  read   51.5   52.5  both against old  -26.3  -26.1
+(4, 'NEXT', 12, 50)          now, 240 GB/s                  held 1.00 1.00  walk   67.7   67.3  read   50.0   51.0  both against old  -22.8  -22.9
+(4, 'NEXT', 12, 50)          now, 260 GB/s                  held 1.00 1.00  walk   84.2   84.3  read   51.0   51.0  both against old   -5.3   -5.9
+(4, 'NEXT', 12, 50)          landed, 4 blocks, 4 of 16 KiB  held 1.00 1.00  walk   53.7   53.6  read   65.6   65.6  both against old  -21.3  -22.0
+(4, 'NEXT', 12, 50)          landed, 8 blocks, 4 of 16 KiB  held 1.00 1.00  walk   73.7   74.1  read   51.0   51.0  both against old  -15.8  -16.0
+(4, 'NEXT', 12, 100)         none                           held 0.00 0.00  walk   59.3   59.0  read   95.1   95.0  both against old  -11.7  -11.5
+(4, 'NEXT', 12, 100)         before, 1 blocks               held 1.00 1.00  walk  103.4  101.0  read   50.0   51.0  both against old  -12.6  -13.5
+(4, 'NEXT', 12, 100)         before, 2 blocks               held 0.94 0.95  walk  110.4  111.0  read   52.0   52.0  both against old   -3.6   -2.5
+(4, 'NEXT', 12, 100)         before, 4 blocks               held 0.49 0.51  walk   94.3   94.0  read   71.7   71.5  both against old   +0.0   +0.0
+(4, 'NEXT', 12, 100)         now, 180 GB/s                  held 1.00 1.00  walk   88.0   88.4  read   50.2   51.0  both against old  -27.8  -26.1
+(4, 'NEXT', 12, 100)         now, 200 GB/s                  held 1.00 1.00  walk   87.0   87.4  read   51.0   51.8  both against old  -28.0  -26.3
+(4, 'NEXT', 12, 100)         now, 220 GB/s                  held 1.00 1.00  walk   88.3   88.5  read   50.9   51.0  both against old  -26.8  -26.0
+(4, 'NEXT', 12, 100)         now, 240 GB/s                  held 1.00 1.00  walk   92.3   89.5  read   50.0   52.0  both against old  -23.7  -24.0
+(4, 'NEXT', 12, 100)         now, 260 GB/s                  held 1.00 1.00  walk  109.0  110.2  read   51.0   51.0  both against old   -6.0   -4.3
+(4, 'NEXT', 12, 100)         landed, 4 blocks, 4 of 16 KiB  held 1.00 1.00  walk   79.9   80.4  read   51.0   51.0  both against old  -35.1  -34.2
+(4, 'NEXT', 12, 100)         landed, 8 blocks, 4 of 16 KiB  held 1.00 1.00  walk   97.9   97.4  read   51.0   51.9  both against old  -17.1  -16.2
+(4, 'NEXT', 12, 150)         none                           held 0.00 0.00  walk   83.8   84.2  read   95.1   95.2  both against old  -12.1  -11.6
+(4, 'NEXT', 12, 150)         before, 1 blocks               held 1.00 1.00  walk  127.6  126.4  read   51.0   51.1  both against old  -12.3  -13.4
+(4, 'NEXT', 12, 150)         before, 2 blocks               held 0.94 0.95  walk  135.6  135.6  read   52.1   52.1  both against old   -3.3   -3.3
+(4, 'NEXT', 12, 150)         before, 4 blocks               held 0.49 0.50  walk  119.4  119.5  read   71.5   71.5  both against old   +0.0   +0.0
+(4, 'NEXT', 12, 150)         now, 180 GB/s                  held 1.00 1.00  walk  113.1  112.8  read   50.9   51.0  both against old  -26.9  -27.1
+(4, 'NEXT', 12, 150)         now, 200 GB/s                  held 1.00 1.00  walk  113.2  112.6  read   50.0   52.0  both against old  -27.7  -26.3
+(4, 'NEXT', 12, 150)         now, 220 GB/s                  held 1.00 0.98  walk  113.5  113.5  read   50.0   51.0  both against old  -27.5  -26.4
+(4, 'NEXT', 12, 150)         now, 240 GB/s                  held 1.00 1.00  walk  116.6  114.8  read   50.9   52.0  both against old  -23.5  -24.1
+(4, 'NEXT', 12, 150)         now, 260 GB/s                  held 1.00 1.00  walk  134.1  133.3  read   51.0   52.0  both against old   -5.8   -5.6
+(4, 'NEXT', 12, 150)         landed, 4 blocks, 4 of 16 KiB  held 1.00 1.00  walk  104.7  104.9  read   51.0   52.0  both against old  -35.2  -34.1
+(4, 'NEXT', 12, 150)         landed, 8 blocks, 4 of 16 KiB  held 1.00 1.00  walk  123.6  121.9  read   51.0   51.0  both against old  -16.4  -18.1
+
+mean change of a window over its walks, us, a run each
+(1, 'WO')        none                            -12.2  -11.7
+(1, 'WO')        before, 1 blocks                -17.4  -19.1
+(1, 'WO')        before, 2 blocks                 -6.3   -4.1
+(1, 'WO')        before, 4 blocks                 +0.0   +0.0
+(1, 'WO')        now, 180 GB/s                   -20.4  -19.8
+(1, 'WO')        now, 200 GB/s                   -24.1  -23.2
+(1, 'WO')        now, 220 GB/s                   -27.2  -26.7
+(1, 'WO')        now, 240 GB/s                   -27.2  -27.6
+(1, 'WO')        now, 260 GB/s                    -7.6   -7.4
+(1, 'WO')        landed, 4 blocks, 4 of 16 KiB   -19.2  -18.9
+(1, 'WO')        landed, 8 blocks, 4 of 16 KiB   -21.8  -21.5
+(1, 'FFN')       none                             -8.7  -11.7
+(1, 'FFN')       before, 1 blocks                 -9.4  -16.2
+(1, 'FFN')       before, 2 blocks                 +3.2   -4.2
+(1, 'FFN')       before, 4 blocks                 +0.0   +0.0
+(1, 'FFN')       now, 180 GB/s                   -17.9  -18.4
+(1, 'FFN')       now, 200 GB/s                   -20.6  -20.9
+(1, 'FFN')       now, 220 GB/s                   -22.9  -23.3
+(1, 'FFN')       now, 240 GB/s                   -22.2  -22.6
+(1, 'FFN')       now, 260 GB/s                    -6.1   -6.6
+(1, 'FFN')       landed, 4 blocks, 4 of 16 KiB   -21.6  -21.6
+(1, 'FFN')       landed, 8 blocks, 4 of 16 KiB   -16.8  -17.6
+(1, 'NEXT')      none                            -10.8  -11.2
+(1, 'NEXT')      before, 1 blocks                -12.5  -14.4
+(1, 'NEXT')      before, 2 blocks                 -3.7   -3.3
+(1, 'NEXT')      before, 4 blocks                 +0.0   +0.0
+(1, 'NEXT')      now, 180 GB/s                   -17.7  -16.7
+(1, 'NEXT')      now, 200 GB/s                   -20.6  -15.0
+(1, 'NEXT')      now, 220 GB/s                   -23.2   -5.2
+(1, 'NEXT')      now, 240 GB/s                   -21.6  -21.3
+(1, 'NEXT')      now, 260 GB/s                    -5.4   -5.2
+(1, 'NEXT')      landed, 4 blocks, 4 of 16 KiB   -21.9  -19.9
+(1, 'NEXT')      landed, 8 blocks, 4 of 16 KiB   -16.9  -17.0
+(2, 'WO')        none                            -11.1  -11.2
+(2, 'WO')        before, 1 blocks                -18.5  -19.3
+(2, 'WO')        before, 2 blocks                 -5.1   -5.6
+(2, 'WO')        before, 4 blocks                 +0.0   +0.0
+(2, 'WO')        now, 180 GB/s                   -18.0  -18.8
+(2, 'WO')        now, 200 GB/s                   -24.9  -25.9
+(2, 'WO')        now, 220 GB/s                   -29.4  -30.1
+(2, 'WO')        now, 240 GB/s                   -29.8  -31.3
+(2, 'WO')        now, 260 GB/s                    -7.3   -8.6
+(2, 'WO')        landed, 4 blocks, 4 of 16 KiB   -21.4  -22.5
+(2, 'WO')        landed, 8 blocks, 4 of 16 KiB   -22.6  -23.8
+(2, 'FFN')       none                            -10.3  -11.0
+(2, 'FFN')       before, 1 blocks                -15.5  -17.4
+(2, 'FFN')       before, 2 blocks                 -3.8   -3.7
+(2, 'FFN')       before, 4 blocks                 +0.0   +0.0
+(2, 'FFN')       now, 180 GB/s                   -18.5  -18.8
+(2, 'FFN')       now, 200 GB/s                   -22.4  -22.7
+(2, 'FFN')       now, 220 GB/s                   -25.5  -25.5
+(2, 'FFN')       now, 240 GB/s                   -25.8  -26.7
+(2, 'FFN')       now, 260 GB/s                    -5.7   -5.7
+(2, 'FFN')       landed, 4 blocks, 4 of 16 KiB   -24.5  -25.1
+(2, 'FFN')       landed, 8 blocks, 4 of 16 KiB   -19.8  -20.3
+(2, 'NEXT')      none                            -10.7  -11.4
+(2, 'NEXT')      before, 1 blocks                -15.1  -17.9
+(2, 'NEXT')      before, 2 blocks                 -4.1   -4.6
+(2, 'NEXT')      before, 4 blocks                 +0.0   +0.0
+(2, 'NEXT')      now, 180 GB/s                   -18.9  -19.1
+(2, 'NEXT')      now, 200 GB/s                   -22.7  -22.8
+(2, 'NEXT')      now, 220 GB/s                   -25.7  -26.1
+(2, 'NEXT')      now, 240 GB/s                   -26.4  -27.1
+(2, 'NEXT')      now, 260 GB/s                    -5.9   -6.6
+(2, 'NEXT')      landed, 4 blocks, 4 of 16 KiB   -21.3  -22.0
+(2, 'NEXT')      landed, 8 blocks, 4 of 16 KiB   -20.2  -20.8
+(3, 'WO')        none                             -1.2  -14.0
+(3, 'WO')        before, 1 blocks                -12.5   -5.8
+(3, 'WO')        before, 2 blocks                 -3.4   -7.6
+(3, 'WO')        before, 4 blocks                 +0.0   +0.0
+(3, 'WO')        now, 180 GB/s                   -19.6  -24.5
+(3, 'WO')        now, 200 GB/s                   -21.1  -28.6
+(3, 'WO')        now, 220 GB/s                   -26.0  -31.5
+(3, 'WO')        now, 240 GB/s                   -26.1  -26.4
+(3, 'WO')        now, 260 GB/s                    -3.0   -8.9
+(3, 'WO')        landed, 4 blocks, 4 of 16 KiB   -19.6  -28.9
+(3, 'WO')        landed, 8 blocks, 4 of 16 KiB   -19.1  -25.6
+(3, 'FFN')       none                            -10.8  -10.6
+(3, 'FFN')       before, 1 blocks                -13.7  -16.6
+(3, 'FFN')       before, 2 blocks                 -3.2   -3.9
+(3, 'FFN')       before, 4 blocks                 +0.0   +0.0
+(3, 'FFN')       now, 180 GB/s                   -18.7  -19.1
+(3, 'FFN')       now, 200 GB/s                   -22.5  -22.9
+(3, 'FFN')       now, 220 GB/s                   -25.2  -26.3
+(3, 'FFN')       now, 240 GB/s                   -25.4  -27.2
+(3, 'FFN')       now, 260 GB/s                    -5.0   -6.1
+(3, 'FFN')       landed, 4 blocks, 4 of 16 KiB   -27.7  -28.1
+(3, 'FFN')       landed, 8 blocks, 4 of 16 KiB   -20.1  -20.7
+(3, 'NEXT')      none                            -11.1  -11.4
+(3, 'NEXT')      before, 1 blocks                -14.9  -17.9
+(3, 'NEXT')      before, 2 blocks                 -4.1   -4.4
+(3, 'NEXT')      before, 4 blocks                 +0.0   +0.0
+(3, 'NEXT')      now, 180 GB/s                   -19.4  -19.4
+(3, 'NEXT')      now, 200 GB/s                   -23.0  -23.3
+(3, 'NEXT')      now, 220 GB/s                   -25.7  -26.1
+(3, 'NEXT')      now, 240 GB/s                   -26.2  -27.6
+(3, 'NEXT')      now, 260 GB/s                    -6.1   -6.2
+(3, 'NEXT')      landed, 4 blocks, 4 of 16 KiB   -24.4  -24.6
+(3, 'NEXT')      landed, 8 blocks, 4 of 16 KiB   -20.5  -21.0
+(4, 'WO')        none                            -10.9  -10.8
+(4, 'WO')        before, 1 blocks                -15.4  -17.4
+(4, 'WO')        before, 2 blocks                 -4.2   -3.7
+(4, 'WO')        before, 4 blocks                 +0.0   +0.0
+(4, 'WO')        now, 180 GB/s                   -18.8  -18.6
+(4, 'WO')        now, 200 GB/s                   -22.7  -22.5
+(4, 'WO')        now, 220 GB/s                   -25.5  -25.3
+(4, 'WO')        now, 240 GB/s                   -25.9  -26.3
+(4, 'WO')        now, 260 GB/s                    -5.8   -6.1
+(4, 'WO')        landed, 4 blocks, 4 of 16 KiB   -26.4  -26.6
+(4, 'WO')        landed, 8 blocks, 4 of 16 KiB   -20.0  -20.6
+(4, 'FFN')       none                            -11.7  -11.3
+(4, 'FFN')       before, 1 blocks                -11.9  -13.9
+(4, 'FFN')       before, 2 blocks                 -3.2   -2.3
+(4, 'FFN')       before, 4 blocks                 +0.0   +0.0
+(4, 'FFN')       now, 180 GB/s                   -17.4  -17.1
+(4, 'FFN')       now, 200 GB/s                   -20.4  -20.3
+(4, 'FFN')       now, 220 GB/s                   -22.3  -22.6
+(4, 'FFN')       now, 240 GB/s                   -20.6  -21.5
+(4, 'FFN')       now, 260 GB/s                    -5.4   -5.7
+(4, 'FFN')       landed, 4 blocks, 4 of 16 KiB   -25.6  -25.3
+(4, 'FFN')       landed, 8 blocks, 4 of 16 KiB   -16.7  -17.0
+(4, 'NEXT')      none                            -11.7  -11.5
+(4, 'NEXT')      before, 1 blocks                -12.3  -14.1
+(4, 'NEXT')      before, 2 blocks                 -3.5   -3.0
+(4, 'NEXT')      before, 4 blocks                 +0.0   +0.0
+(4, 'NEXT')      now, 180 GB/s                   -18.0  -17.6
+(4, 'NEXT')      now, 200 GB/s                   -21.0  -20.4
+(4, 'NEXT')      now, 220 GB/s                   -23.0  -22.5
+(4, 'NEXT')      now, 240 GB/s                   -21.5  -21.6
+(4, 'NEXT')      now, 260 GB/s                    -5.6   -5.1
+(4, 'NEXT')      landed, 4 blocks, 4 of 16 KiB   -23.4  -22.6
+(4, 'NEXT')      landed, 8 blocks, 4 of 16 KiB   -16.3  -16.5

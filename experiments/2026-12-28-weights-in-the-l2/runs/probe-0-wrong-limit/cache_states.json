@@ -1,0 +1,202 @@
+{
+ "sampler": {
+  "near": [
+   835,
+   884,
+   3862
+  ],
+  "far": [
+   336,
+   880,
+   937
+  ],
+  "limit": 882,
+  "near_wrong": 0.5333333611488342,
+  "far_wrong": 0.5208333134651184
+ },
+ "set-aside the driver starts with, bytes": 4718592,
+ "held after two reads, by class and size": [
+  {
+   "loaded": "no hint",
+   "mb": 4,
+   "held": 0.7673611044883728
+  },
+  {
+   "loaded": "no hint",
+   "mb": 9,
+   "held": 0.6743055780728658
+  },
+  {
+   "loaded": "no hint",
+   "mb": 12,
+   "held": 0.6322916547457377
+  },
+  {
+   "loaded": "no hint",
+   "mb": 16,
+   "held": 0.6107639074325562
+  },
+  {
+   "loaded": "no hint",
+   "mb": 20,
+   "held": 0.5659722288449606
+  },
+  {
+   "loaded": "no hint",
+   "mb": 24,
+   "held": 0.5885416865348816
+  },
+  {
+   "loaded": "evict_first",
+   "mb": 4,
+   "held": 0.8572916587193807
+  },
+  {
+   "loaded": "evict_first",
+   "mb": 9,
+   "held": 0.6802083253860474
+  },
+  {
+   "loaded": "evict_first",
+   "mb": 12,
+   "held": 0.6315972208976746
+  },
+  {
+   "loaded": "evict_first",
+   "mb": 16,
+   "held": 0.6020833253860474
+  },
+  {
+   "loaded": "evict_first",
+   "mb": 20,
+   "held": 0.6013888915379842
+  },
+  {
+   "loaded": "evict_first",
+   "mb": 24,
+   "held": 0.5625
+  },
+  {
+   "loaded": "evict_normal",
+   "mb": 4,
+   "held": 1.0
+  },
+  {
+   "loaded": "evict_normal",
+   "mb": 9,
+   "held": 1.0
+  },
+  {
+   "loaded": "evict_normal",
+   "mb": 12,
+   "held": 1.0
+  },
+  {
+   "loaded": "evict_normal",
+   "mb": 16,
+   "held": 0.9965277711550394
+  },
+  {
+   "loaded": "evict_normal",
+   "mb": 20,
+   "held": 0.9916666746139526
+  },
+  {
+   "loaded": "evict_normal",
+   "mb": 24,
+   "held": 0.9739583333333334
+  },
+  {
+   "loaded": "evict_last",
+   "mb": 4,
+   "held": 0.9993055661519369
+  },
+  {
+   "loaded": "evict_last",
+   "mb": 9,
+   "held": 1.0
+  },
+  {
+   "loaded": "evict_last",
+   "mb": 12,
+   "held": 1.0
+  },
+  {
+   "loaded": "evict_last",
+   "mb": 16,
+   "held": 0.9972222050031027
+  },
+  {
+   "loaded": "evict_last",
+   "mb": 20,
+   "held": 0.9909722208976746
+  },
+  {
+   "loaded": "evict_last",
+   "mb": 24,
+   "held": 0.9760416746139526
+  }
+ ],
+ "left after other reads": [
+  {
+   "12 MB by": "prefetch evict_last",
+   "then 96 MB of": "evict_normal",
+   "held before": 0.762499988079071,
+   "held after": 0.6579861243565878
+  },
+  {
+   "12 MB by": "prefetch evict_last",
+   "then 96 MB of": "evict_first",
+   "held before": 0.7527777751286825,
+   "held after": 0.7697916626930237
+  },
+  {
+   "12 MB by": "prefetch evict_normal",
+   "then 96 MB of": "evict_normal",
+   "held before": 0.7454861203829447,
+   "held after": 0.5100694398085276
+  },
+  {
+   "12 MB by": "prefetch evict_normal",
+   "then 96 MB of": "evict_first",
+   "held before": 0.6868055661519369,
+   "held after": 0.7315972248713175
+  },
+  {
+   "12 MB by": "prefetch evict_first",
+   "then 96 MB of": "evict_normal",
+   "held before": 0.7138889034589132,
+   "held after": 0.4513888855775197
+  },
+  {
+   "12 MB by": "prefetch evict_first",
+   "then 96 MB of": "evict_first",
+   "held before": 0.7395833134651184,
+   "held after": 0.7472222050031027
+  },
+  {
+   "12 MB by": "read evict_last",
+   "then 96 MB of": "evict_normal",
+   "held before": 0.9993055462837219,
+   "held after": 0.6385416587193807
+  },
+  {
+   "12 MB by": "read evict_last",
+   "then 96 MB of": "evict_first",
+   "held before": 1.0,
+   "held after": 0.9993055661519369
+  },
+  {
+   "12 MB by": "read no hint",
+   "then 96 MB of": "evict_normal",
+   "held before": 0.6010416746139526,
+   "held after": 0.4913194477558136
+  },
+  {
+   "12 MB by": "read no hint",
+   "then 96 MB of": "evict_first",
+   "held before": 0.6225694616635641,
+   "held after": 0.5152777830759684
+  }
+ ]
+}

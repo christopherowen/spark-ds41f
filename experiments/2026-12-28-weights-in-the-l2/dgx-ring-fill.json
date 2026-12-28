@@ -1,0 +1,27 @@
+{
+  "notes": "candidate-91 r12 on the ring of four, and the two prefetch files of this checkout over the image's. The arm without them is candidate-91's tp4-dev.json itself.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp4-dev.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/tilelang/l2_prefetch_base.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/tilelang/l2_prefetch_base.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/tilelang/l2_prefetch_kernel.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/tilelang/l2_prefetch_kernel.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
