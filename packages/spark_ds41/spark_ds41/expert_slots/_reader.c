@@ -36,6 +36,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <liburing.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -885,10 +886,11 @@ static int init_reader_ring(struct io_uring *ring, unsigned entries) {
     return io_uring_queue_init(entries, ring, 0u);
 }
 
-static int pump_bg_queue(
+static int pump_bg_pieces(
     expert_slot_reader_t *r,
     bool do_submit,
     bool force_for_wait,
+    unsigned most, /* start at most so many reads now */
     char *err_buf,
     size_t err_cap
 ) {
@@ -906,7 +908,7 @@ static int pump_bg_queue(
     unsigned sqes_queued = 0;
     size_t step = r->piece_bytes;
 
-    while (r->bg_queue_active > 0) {
+    while (r->bg_queue_active > 0 && most-- > 0u) {
         if (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH) {
             break;
         }
@@ -1062,6 +1064,12 @@ static int pump_bg_queue(
         r->submissions++;
     }
     return 0;
+}
+
+static int pump_bg_queue(
+    expert_slot_reader_t *r, bool do_submit, bool force_for_wait, char *err_buf, size_t err_cap
+) {
+    return pump_bg_pieces(r, do_submit, force_for_wait, UINT_MAX, err_buf, err_cap);
 }
 
 static void finalize_promoted_slots(expert_slot_reader_t *r) {
@@ -1251,7 +1259,9 @@ static PyObject *py_wait_stream(PyObject *self, PyObject *args) {
         if (err == 0 && (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u)) {
             err = pump_demand_queues(r, true, r->pending_w13 == 0u, false, err_buf, sizeof(err_buf));
         }
-        if (err == 0) err = pump_bg_queue(r, true, false, err_buf, sizeof(err_buf));
+        /* One read a turn: starting one takes 12 us, and the caller has a layer to launch as
+         * soon as the GPU is done. */
+        if (err == 0) err = pump_bg_pieces(r, true, false, 1u, err_buf, sizeof(err_buf));
     }
     if (err < 0) state = r->cuda.ev_sync(r->stream_event);
     if (err == 0 && state != 0) {
@@ -1331,6 +1341,7 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
         /* Background reads stay queued: starting them takes 0.2 ms an expert, and the
          * caller has kernels to launch now. The wait for W2 starts them. */
     } else if (role == ROLE_W2) {
+        bool first_turn = true;
         while (err == 0 && (r->pending_w2 > 0 || demand_w2_queued(r) > 0)) {
             bool want_w13 =
                 (demand_w13_head_ready(r) &&
@@ -1348,10 +1359,11 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
                 break;
             }
             /* Guesses follow what is needed while the CPU waits for it. */
-            if (pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
+            if (pump_bg_pieces(r, true, false, first_turn ? UINT_MAX : 1u, err_buf, sizeof(err_buf)) < 0) {
                 err = -1;
                 break;
             }
+            first_turn = false;
             if (reap_cqe_batch(r, 32u, err_buf, sizeof(err_buf)) < 0) {
                 err = -1;
                 break;
