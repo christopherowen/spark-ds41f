@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # file_pages.py (for programs-copies: program_reads.py) in the image, one container an arm: file_pages.sh OUT.txt SPARK_DS41_DIR ARM:SECONDS...
-# If a wait lasts over a second, the kernel functions that take page faults are counted for a second, by process.
+# If a wait lasts over a second, the page faults are counted for a second by process, address and result, with the way into the kernel.
 set -uo pipefail
 out=$(realpath -m "$1") package=$2; shift 2
 here=$(cd "$(dirname "$0")" && pwd); work=~/one-spark-gains; mkdir -p "$(dirname "$out")" $work/jit
 root=$(ls -d ~/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/*/ | head -1)
 [[ $root ]] || { echo "no snapshot"; exit 2; }
 root=/hub/$(realpath --relative-to="$HOME/.cache/huggingface/hub" -s "$root")
-count='kprobe:handle_mm_fault { @[comm] = count(); @from[comm, kstack(7)] = count(); } interval:s:1 { exit(); }'
+count='kprobe:handle_mm_fault { @[comm] = count(); @from[comm, kstack(7)] = count(); @page[comm, arg1] = count(); }
+kretprobe:handle_mm_fault { @returned[comm, retval] = count(); }
+interval:s:1 { print(@); print(@from, 6); print(@page, 12); print(@returned, 8); clear(@); clear(@from); clear(@page); clear(@returned); exit(); }'
 for arm in "$@"; do
     limit=100g; [[ $arm == *-short:* || $arm == *-locked:* ]] && limit=4g
     log=$out.${arm%:*} script=file_pages.py; [[ $arm == programs-* ]] && script=program_reads.py
