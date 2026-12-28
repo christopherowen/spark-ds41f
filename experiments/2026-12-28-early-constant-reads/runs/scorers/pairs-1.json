@@ -1,0 +1,795 @@
+{
+ "configs": {
+  "846cbd1ee697": {
+   "name": "indexer_score_kernel",
+   "call": "indexer_score_v41(524288, 128, False, max_ctas=144, row_group=3)",
+   "writes": [
+    "Active",
+    "KPool",
+    "KScale",
+    "Lengths",
+    "PageTable",
+    "Q",
+    "QScale",
+    "Scores",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "1456 to 1456 instructions",
+    "all but weights": "1456 to 1456 instructions"
+   },
+   "timed": 8
+  }
+ },
+ "cases": [
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      2,
+      32,
+      64
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      19,
+      8704
+     ],
+     [
+      19,
+      2176
+     ],
+     [
+      2,
+      4096
+     ],
+     [
+      2
+     ],
+     [
+      1
+     ],
+     [
+      2,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 5.623,
+      "with_us": 6.145,
+      "launches": 16,
+      "faster_pct": -7.09,
+      "spread_pct": [
+       -18.52,
+       2.14
+      ]
+     },
+     "warm": {
+      "plain_us": 3.566,
+      "with_us": 3.521,
+      "launches": 8,
+      "faster_pct": 0.57,
+      "spread_pct": [
+       -3.07,
+       11.88
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 5.572,
+      "with_us": 5.999,
+      "launches": 16,
+      "faster_pct": -7.21,
+      "spread_pct": [
+       -7.96,
+       -6.76
+      ]
+     },
+     "warm": {
+      "plain_us": 3.497,
+      "with_us": 3.447,
+      "launches": 8,
+      "faster_pct": 1.57,
+      "spread_pct": [
+       0.02,
+       3.12
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      2,
+      32,
+      64
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      131,
+      8704
+     ],
+     [
+      131,
+      2176
+     ],
+     [
+      2,
+      4096
+     ],
+     [
+      2
+     ],
+     [
+      1
+     ],
+     [
+      2,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 14.683,
+      "with_us": 15.256,
+      "launches": 8,
+      "faster_pct": -1.79,
+      "spread_pct": [
+       -10.77,
+       -0.17
+      ]
+     },
+     "warm": {
+      "plain_us": 5.597,
+      "with_us": 5.665,
+      "launches": 7,
+      "faster_pct": -0.46,
+      "spread_pct": [
+       -2.14,
+       -0.03
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 14.515,
+      "with_us": 14.688,
+      "launches": 8,
+      "faster_pct": -1.35,
+      "spread_pct": [
+       -1.67,
+       0.12
+      ]
+     },
+     "warm": {
+      "plain_us": 5.615,
+      "with_us": 5.67,
+      "launches": 7,
+      "faster_pct": -0.65,
+      "spread_pct": [
+       -1.63,
+       0.39
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      2,
+      32,
+      64
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      515,
+      8704
+     ],
+     [
+      515,
+      2176
+     ],
+     [
+      2,
+      4096
+     ],
+     [
+      2
+     ],
+     [
+      1
+     ],
+     [
+      2,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 42.085,
+      "with_us": 42.145,
+      "launches": 3,
+      "faster_pct": -0.25,
+      "spread_pct": [
+       -0.63,
+       0.97
+      ]
+     },
+     "warm": {
+      "plain_us": 15.037,
+      "with_us": 14.889,
+      "launches": 3,
+      "faster_pct": 0.2,
+      "spread_pct": [
+       -0.12,
+       3.88
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 42.003,
+      "with_us": 42.037,
+      "launches": 3,
+      "faster_pct": 0.19,
+      "spread_pct": [
+       -2.43,
+       1.13
+      ]
+     },
+     "warm": {
+      "plain_us": 14.841,
+      "with_us": 14.843,
+      "launches": 3,
+      "faster_pct": 0.02,
+      "spread_pct": [
+       -0.73,
+       0.99
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      2,
+      32,
+      64
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      1027,
+      8704
+     ],
+     [
+      1027,
+      2176
+     ],
+     [
+      2,
+      4096
+     ],
+     [
+      2
+     ],
+     [
+      1
+     ],
+     [
+      2,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 69.619,
+      "with_us": 69.829,
+      "launches": 3,
+      "faster_pct": -0.31,
+      "spread_pct": [
+       -1.78,
+       0.88
+      ]
+     },
+     "warm": {
+      "plain_us": 30.079,
+      "with_us": 30.191,
+      "launches": 1,
+      "faster_pct": -0.12,
+      "spread_pct": [
+       -2.21,
+       1.06
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 80.176,
+      "with_us": 80.361,
+      "launches": 2,
+      "faster_pct": -0.24,
+      "spread_pct": [
+       -1.4,
+       0.97
+      ]
+     },
+     "warm": {
+      "plain_us": 30.178,
+      "with_us": 30.244,
+      "launches": 1,
+      "faster_pct": -0.09,
+      "spread_pct": [
+       -1.31,
+       1.08
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      6,
+      32,
+      64
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      19,
+      8704
+     ],
+     [
+      19,
+      2176
+     ],
+     [
+      6,
+      4096
+     ],
+     [
+      6
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 6.112,
+      "with_us": 6.957,
+      "launches": 16,
+      "faster_pct": -12.2,
+      "spread_pct": [
+       -12.86,
+       -11.44
+      ]
+     },
+     "warm": {
+      "plain_us": 4.188,
+      "with_us": 4.18,
+      "launches": 8,
+      "faster_pct": 0.07,
+      "spread_pct": [
+       -0.94,
+       1.07
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 6.148,
+      "with_us": 6.981,
+      "launches": 15,
+      "faster_pct": -11.96,
+      "spread_pct": [
+       -12.86,
+       -10.84
+      ]
+     },
+     "warm": {
+      "plain_us": 4.233,
+      "with_us": 4.284,
+      "launches": 7,
+      "faster_pct": -1.14,
+      "spread_pct": [
+       -5.02,
+       1.06
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      6,
+      32,
+      64
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      131,
+      8704
+     ],
+     [
+      131,
+      2176
+     ],
+     [
+      6,
+      4096
+     ],
+     [
+      6
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 18.064,
+      "with_us": 19.446,
+      "launches": 7,
+      "faster_pct": -4.94,
+      "spread_pct": [
+       -16.65,
+       -3.26
+      ]
+     },
+     "warm": {
+      "plain_us": 9.893,
+      "with_us": 10.074,
+      "launches": 5,
+      "faster_pct": -1.06,
+      "spread_pct": [
+       -3.42,
+       -0.03
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 17.79,
+      "with_us": 18.743,
+      "launches": 7,
+      "faster_pct": -5.2,
+      "spread_pct": [
+       -5.7,
+       -4.47
+      ]
+     },
+     "warm": {
+      "plain_us": 10.021,
+      "with_us": 10.278,
+      "launches": 4,
+      "faster_pct": -2.58,
+      "spread_pct": [
+       -3.43,
+       -0.81
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      6,
+      32,
+      64
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      515,
+      8704
+     ],
+     [
+      515,
+      2176
+     ],
+     [
+      6,
+      4096
+     ],
+     [
+      6
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 48.755,
+      "with_us": 50.231,
+      "launches": 3,
+      "faster_pct": -2.3,
+      "spread_pct": [
+       -5.91,
+       -1.56
+      ]
+     },
+     "warm": {
+      "plain_us": 23.612,
+      "with_us": 23.547,
+      "launches": 2,
+      "faster_pct": -0.06,
+      "spread_pct": [
+       -1.44,
+       2.05
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 48.872,
+      "with_us": 49.67,
+      "launches": 3,
+      "faster_pct": -1.49,
+      "spread_pct": [
+       -2.61,
+       -0.36
+      ]
+     },
+     "warm": {
+      "plain_us": 23.502,
+      "with_us": 23.684,
+      "launches": 2,
+      "faster_pct": -0.41,
+      "spread_pct": [
+       -1.44,
+       1.12
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      6,
+      32,
+      64
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      1027,
+      8704
+     ],
+     [
+      1027,
+      2176
+     ],
+     [
+      6,
+      4096
+     ],
+     [
+      6
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 87.387,
+      "with_us": 88.387,
+      "launches": 2,
+      "faster_pct": -1.32,
+      "spread_pct": [
+       -1.93,
+       -0.09
+      ]
+     },
+     "warm": {
+      "plain_us": 42.706,
+      "with_us": 42.779,
+      "launches": 1,
+      "faster_pct": -0.02,
+      "spread_pct": [
+       -0.16,
+       0.05
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 87.352,
+      "with_us": 88.32,
+      "launches": 2,
+      "faster_pct": -1.06,
+      "spread_pct": [
+       -1.83,
+       0.41
+      ]
+     },
+     "warm": {
+      "plain_us": 42.708,
+      "with_us": 42.813,
+      "launches": 1,
+      "faster_pct": -0.01,
+      "spread_pct": [
+       -0.82,
+       0.09
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

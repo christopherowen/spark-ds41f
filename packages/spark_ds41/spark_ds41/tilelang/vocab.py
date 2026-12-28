@@ -1071,8 +1071,8 @@ __device__ __forceinline__ void vllm_vocab_tile_argmax(
 }
 
 __device__ __forceinline__ void vllm_vocab_partials_top2_reduce(
-    const float* __restrict__ partial_vals,
-    const int* __restrict__ partial_idxs,
+    const float* partial_vals,
+    const int* partial_idxs,
     float* __restrict__ smem_v,
     int* __restrict__ smem_i,
     float* __restrict__ smem_v2,
@@ -1263,8 +1263,8 @@ __device__ __forceinline__ void vllm_vocab_tile_second_from_clocal(
 
 template <int THREADS, int PAIR_WIDTH>
 __device__ __forceinline__ void vllm_vocab_finish_argmax(
-    const float* __restrict__ partial_vals,
-    const int* __restrict__ partial_idxs,
+    const float* partial_vals,
+    const int* partial_idxs,
     float* __restrict__ pairs,
     int row, int num_tiles, int vocab_start, int tx,
     float* __restrict__ smem_v, int* __restrict__ smem_i) {
@@ -1319,8 +1319,8 @@ __device__ __forceinline__ void vllm_vocab_finish_argmax(
 // the PART-column part ``skip_part`` (-1: none), in every thread.
 template <int THREADS, int PART>
 __device__ __forceinline__ void vllm_vocab_block_first_argmax(
-    const float* __restrict__ vals,
-    const int* __restrict__ idxs,
+    const float* vals,
+    const int* idxs,
     int count, int skip_part, int tx,
     float* __restrict__ smem_v, int* __restrict__ smem_i,
     float& out_v, int& out_i) {
@@ -1372,8 +1372,8 @@ __device__ __forceinline__ void vllm_vocab_block_first_argmax(
 // 3 (index 2**30 when the shard has no other part).
 template <int THREADS, int PAIR_WIDTH, int PART>
 __device__ __forceinline__ void vllm_vocab_finish_argmax_top2(
-    const float* __restrict__ partial_vals,
-    const int* __restrict__ partial_idxs,
+    const float* partial_vals,
+    const int* partial_idxs,
     float* __restrict__ pairs,
     int row, int num_tiles, int vocab_start, int tx,
     float* __restrict__ smem_v, int* __restrict__ smem_i) {
@@ -1400,9 +1400,9 @@ __device__ __forceinline__ void vllm_vocab_finish_argmax_top2(
 
 template <int THREADS, int PAIR_WIDTH, bool TOP2_PAIRS = false>
 __device__ __forceinline__ void vllm_vocab_finish_active_argmax(
-    const float* __restrict__ partial_vals,
-    const int* __restrict__ partial_idxs,
-    const float* __restrict__ refined_vals,
+    const float* partial_vals,
+    const int* partial_idxs,
+    const float* refined_vals,
     const int* __restrict__ active_cols,
     const int* __restrict__ active_count,
     int block_N, int N, int top_k,
@@ -1628,8 +1628,8 @@ __device__ __forceinline__ void vllm_vocab_screen_tile_epilogue(
     const float* __restrict__ c_frag,
     const float* __restrict__ row_scale,
     const RB* __restrict__ row_bound,
-    const XN* __restrict__ x_norm,
-    const int* __restrict__ cut_cols,
+    const XN* x_norm,
+    const int* cut_cols,
     float* __restrict__ u_buf,
     float* __restrict__ smem_v,
     int* __restrict__ smem_i,
@@ -1920,8 +1920,8 @@ __device__ __forceinline__ void vllm_vocab_row_thresholds(
     const int* __restrict__ row_offsets,
     const float* __restrict__ x_norm,
     const float* __restrict__ row_mma_tol,
-    const float* __restrict__ partial_vals,
-    const int* __restrict__ partial_idxs,
+    const float* partial_vals,
+    const int* partial_idxs,
     float* __restrict__ tile_max_u,
     float* __restrict__ u_buf,
     float* __restrict__ row_thresh,
@@ -1929,7 +1929,7 @@ __device__ __forceinline__ void vllm_vocab_row_thresholds(
     int* __restrict__ smem_i,
     int* __restrict__ smem_chosen,
     int m, int N, int vocab, int num_tiles, int E, int top_k, float gap, int tx,
-    const float* __restrict__ bias_buf = nullptr) {
+    const float* bias_buf = nullptr) {
   constexpr int WARPS = THREADS >> 5;
   const int warp_id = tx >> 5;
   const int lane = tx & 31;
@@ -2092,9 +2092,9 @@ __device__ __forceinline__ void vllm_vocab_row_thresholds(
 
 template <int GRID_BLOCKS, int THREADS, int BN, int MAX_ROWS>
 __device__ __forceinline__ void vllm_vocab_compact_tiles(
-    const float* __restrict__ row_thresh,
-    const float* __restrict__ tile_max_u,
-    const float* __restrict__ u_buf,
+    const float* row_thresh,
+    const float* tile_max_u,
+    const float* u_buf,
     int* __restrict__ active_cols,
     int* __restrict__ active_count,
     float* __restrict__ T_smem,
@@ -6839,11 +6839,11 @@ _DRAFTER_IN_CTA_CAST_HEADER = r"""
 
 template <int BM, int K, int THREADS>
 __device__ __forceinline__ void vllm_drafter_cast_bf16_to_mxfp8_lin(
-    const void* __restrict__ A_gmem_raw,
+    const void* A_gmem_raw,
     void* __restrict__ A_lin_raw,
     unsigned int* __restrict__ A_sf_sh,
     int row_start, int M, int tx) {
-  const __nv_bfloat16* __restrict__ A_gmem = reinterpret_cast<const __nv_bfloat16*>(A_gmem_raw);
+  const __nv_bfloat16* A_gmem = reinterpret_cast<const __nv_bfloat16*>(A_gmem_raw);
   __nv_fp8_e4m3* __restrict__ A_lin = reinterpret_cast<__nv_fp8_e4m3*>(A_lin_raw);
   constexpr int NB = K / 32;
   constexpr int TOTAL_BLOCKS = BM * NB;
@@ -6943,8 +6943,8 @@ __device__ __forceinline__ float vllm_drafter_warp_dot_12b(
 
 template <int TOPK>
 __device__ __forceinline__ void vllm_drafter_select_top16(
-    const float* __restrict__ part_val,
-    const int* __restrict__ part_idx,
+    const float* part_val,
+    const int* part_idx,
     int* __restrict__ cand_idx_out,
     int row, int S, int tx,
     float* __restrict__ s_pool_v,
@@ -6965,8 +6965,8 @@ __device__ __forceinline__ void vllm_drafter_select_top16(
     float v1 = -INFINITY, v2 = -INFINITY;
     int i1 = -1, i2 = -1;
     for (int idx = warp + lane * WARPS; idx < S; idx += THREADS) {
-      const float v = __ldg(part_val + p_off + idx);
-      const int ci = __ldg(part_idx + p_off + idx);
+      const float v = (*(part_val + p_off + idx));
+      const int ci = (*(part_idx + p_off + idx));
       if (ci >= 0 && ci < 2147483647) {
         if (v > v1 || (v == v1 && (i1 < 0 || ci < i1))) {
           v2 = v1; i2 = i1; v1 = v; i1 = ci;
@@ -7031,7 +7031,7 @@ __device__ __forceinline__ void vllm_drafter_rescore_1cand(
     const unsigned char* __restrict__ W_mw,
     const int* __restrict__ exc_mw,
     const int* __restrict__ off_mw,
-    const int* __restrict__ cand_idx_buf,
+    const int* cand_idx_buf,
     float* __restrict__ exact_score_buf,
     const int* __restrict__ idx_map, int64_t idx_stride,
     const int64_t* __restrict__ sample_pos, int64_t pos_stride,
@@ -7039,7 +7039,7 @@ __device__ __forceinline__ void vllm_drafter_rescore_1cand(
     const int64_t* __restrict__ seeds,
     int vocab_start,
     int row, int k, int lane) {
-  const int col = __ldg(cand_idx_buf + (long long)row * TOPK + k);
+  const int col = (*(cand_idx_buf + (long long)row * TOPK + k));
   float total = -INFINITY;
   if (col >= 0) {
     const __nv_bfloat16* x_ptr =
@@ -7074,7 +7074,7 @@ __device__ __forceinline__ void vllm_drafter_rescore_1cand(
 template <int TOPK>
 __device__ __forceinline__ void vllm_drafter_pick_top2(
     const int* __restrict__ cand_idx_buf,
-    const float* __restrict__ exact_score_buf,
+    const float* exact_score_buf,
     float* __restrict__ pairs,
     int row, int vocab_start, long long pair_stride, int write_top2, int lane) {
   const long long base = (long long)row * TOPK;
@@ -8236,10 +8236,10 @@ __device__ __forceinline__ void vllm_vocab_coupled_screen_tile_epilogue(
     const float* __restrict__ c_frag,
     const float* __restrict__ row_scale,
     const RB* __restrict__ row_bound,
-    const XN* __restrict__ x_norm,
-    const float* __restrict__ row_temp,
-    const unsigned int* __restrict__ row_word_seed,
-    const int* __restrict__ cut_cols,
+    const XN* x_norm,
+    const float* row_temp,
+    const unsigned int* row_word_seed,
+    const int* cut_cols,
     float* __restrict__ u_buf,
     float* __restrict__ smem_v,
     int* __restrict__ smem_i,
@@ -8379,8 +8379,8 @@ __device__ __forceinline__ void vllm_vocab_coupled_row_thresholds(
     const float* __restrict__ row_mma_tol,
     const float* __restrict__ row_temp,
     const unsigned int* __restrict__ row_word_seed,
-    const float* __restrict__ partial_vals,
-    const int* __restrict__ partial_idxs,
+    const float* partial_vals,
+    const int* partial_idxs,
     float* __restrict__ local_top_lo,
     float* __restrict__ smem_v,
     int* __restrict__ smem_i,
@@ -8735,9 +8735,9 @@ __device__ __forceinline__ void vllm_vocab_coupled_refine_tile_argmax(
 
 template <int THREADS, int PAIR_WIDTH>
 __device__ __forceinline__ void vllm_vocab_finish_active_coupled_argmax(
-    const float* __restrict__ partial_vals,
-    const int* __restrict__ partial_idxs,
-    const float* __restrict__ refined_vals,
+    const float* partial_vals,
+    const int* partial_idxs,
+    const float* refined_vals,
     const int* __restrict__ active_cols,
     const int* __restrict__ active_count,
     int block_N, int N, int top_k,
