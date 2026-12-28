@@ -2526,6 +2526,9 @@ def sparse_mla_fwd_v41(
     return sparse_mla
 
 
+# Routes built from the ``extend`` schedule: one block a row and head group, no workspaces.
+SCANNING = ("extend", "extend_compact", "many")
+
 # Heads a node: the rows up to which a pair of kernels is launched on 48 SMs, and the most
 # live rows with which its decode kernel does the work.
 PAIR_ROWS = {64: (12, 8), 32: (24, 18), 24: (48, 22), 16: (48, 30), 8: (48, 30)}
@@ -2764,7 +2767,7 @@ class SparseMlaV41Plan:
 
     def scratch_specs(self, rows, kernel=None):
         """``Partial`` and ``PartialStats`` for a decode launch; nothing for extend."""
-        if (kernel or self.kernel_for(rows)) in ("extend", "extend_compact"):
+        if (kernel or self.kernel_for(rows)) in SCANNING:
             return ()
         return (
             ((rows, self.segments, self.heads, HEAD_DIM), torch.float32),
@@ -2831,7 +2834,7 @@ class SparseMlaV41Plan:
             cos_sin,
         )
         out_args = out if isinstance(out, tuple) else (out,)
-        if kernel in ("extend", "extend_compact"):
+        if kernel in SCANNING:
             self.kernels[kernel](*args, *out_args)
         else:
             limit = max(self.decode_max_rows, self.pair_max_rows)
