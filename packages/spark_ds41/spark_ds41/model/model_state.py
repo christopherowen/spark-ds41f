@@ -585,17 +585,23 @@ class DeepseekV41ModelState(DefaultModelState):
 
     def _prepare_slot_memory(self, batch) -> None:
         """Tell the expert slots how large the step is, and whether a prompt is under way."""
-        from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+        from spark_ds41.expert_slots.cache import IDLE_PROMPT_ROWS, GlobalExpertSlotPool
 
         pool = GlobalExpertSlotPool.get_active_pool()
         if pool is None:
             return
         pool.pause_first_fill()
-        if pool.memory_slots == 0:
-            return
         n = batch.num_reqs
         rows = np.asarray(batch.num_scheduled_tokens[:n], dtype=np.int64)
-        ends = np.asarray(batch.num_computed_prefill_tokens_np[:n], dtype=np.int64) + rows
+        starts = np.asarray(batch.num_computed_prefill_tokens_np[:n], dtype=np.int64)
+        ends = starts + rows
+        pool.counts_prompt = bool(
+            n > 0
+            and rows.sum() <= IDLE_PROMPT_ROWS
+            and (starts < np.asarray(batch.prefill_len_np[:n])).all()
+        )
+        if pool.memory_slots == 0:
+            return
         paused = getattr(self.model, "has_paused_prefill", None)
         pool.prepare_memory(
             int(rows.sum()),
