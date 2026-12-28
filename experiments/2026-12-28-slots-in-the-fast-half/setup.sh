@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# setup.sh: in this checkout on the node, the base commit and a node map that has only this node.
+# setup.sh [COMMIT ...]: in this checkout on the node, these commits (full names; r12 without one) and a node map that has only this node.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-git cat-file -e df4128d1feb^{commit} 2>/dev/null || git fetch -q --depth 1 origin df4128d1feb55ddf71567550b8c58b1b2a3bd20f
+for commit in "${@:-df4128d1feb55ddf71567550b8c58b1b2a3bd20f}"; do
+    git cat-file -e "$commit^{commit}" 2>/dev/null || git fetch -q --depth 1 origin "$commit"
+done
 python3 - "$HOME/projects/spark-ds41f/config" <<'P'
 import glob, json, subprocess, sys
 mine = subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split()
