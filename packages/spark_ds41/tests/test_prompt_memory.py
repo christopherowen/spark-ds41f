@@ -13,6 +13,7 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a G
 def on(monkeypatch):
     monkeypatch.setattr(prompt_memory, "enabled", lambda: True)
     monkeypatch.setattr(prompt_memory, "_buffers", [])
+    monkeypatch.setattr(prompt_memory, "_trimmers", [])
 
 
 def free() -> int:
@@ -154,3 +155,41 @@ def test_layers_of_a_slot_pool_share_the_ticket_scratch(monkeypatch):
     assert prompt_memory.mapped_tail_bytes() > 24 << 20
     (own, _, _), (own2, _, _) = layer(False), layer(False)
     assert own.data_ptr() != own2.data_ptr()
+
+
+def test_host_rows_past_the_body_come_and_go():
+    device = torch.device("cuda", 0)
+    assert prompt_memory.host_rows(BODY_ROWS * 24 + 100, 256, 24, device) is None
+    rows = prompt_memory.host_rows(32816 * 24, 256, 24, device)
+    body = BODY_ROWS * 24
+    assert rows.device_view.device == device and rows.device_view.shape == (32816 * 24, 256)
+    rows.host[:body].fill_(3)
+    prompt_memory.map_tails()
+    rows.host[body:].fill_(5)
+    assert (rows.device_view[:body] == 3).all() and (rows.device_view[body:] == 5).all()
+    tail = prompt_memory.mapped_tail_bytes()
+    assert tail > 160 << 20
+    torch.cuda.synchronize()
+    prompt_memory.unmap_tails()
+    assert prompt_memory.mapped_tail_bytes() == 0
+    assert (rows.device_view[:body] == 3).all()
+    prompt_memory.map_tails()
+    # The huge page that holds the body's last row keeps its old values.
+    assert not rows.host[body + (2 << 20) // 256 :].any()
+    rows.close()
+    rows.close()
+
+
+def test_a_trim_is_forgotten_with_its_owner():
+    calls = []
+
+    class Owner:
+        def trim(self):
+            calls.append(1)
+
+    owner = Owner()
+    prompt_memory.trim_after_prompts(owner.trim)
+    prompt_memory.trim()
+    del owner
+    prompt_memory.trim()
+    assert calls == [1]
