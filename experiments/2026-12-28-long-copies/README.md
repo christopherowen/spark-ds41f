@@ -197,3 +197,64 @@ The timed pair has fewer groups, because the node had to be given back at 20:30 
     ./boots.sh OUT four,copy1,four,one pair-1-without:3110838d417:15 pair-2-with:933baa606a0:15 \
         pair-3-with:933baa606a0:15 pair-4-without:3110838d417:15
     ./compare.py OUT pair-1-without pair-2-with pair-3-with pair-4-without
+
+### The timed pair
+
+sp1, 2026-12-28 19:30 to 20:09 UTC. `with` is `933baa606a0`: A, A2, B and E together. 15 copied drafts in all boots. All
+numbers are in `runs/compare-pair.txt`. The 31 answers are the same in all four boots.
+
+Decode, tok/s, in the order of the groups:
+
+| group | without (1st, 4th boot) | with (2nd, 3rd) | |
+| --- | --- | --- | --- |
+| warm-up, one request | 17.17, 17.35 | 18.29, 18.23 | +5.8% |
+| four prose, before copying | 24.65, 24.78 | 26.38, 26.33 | +6.6% |
+| four code, before copying | 27.59, 27.22 | 28.80, 29.04 | +5.5% |
+| copying, one request | 35.70, 35.84 | 37.66, 37.68 | +5.3% |
+| four prose, after copying | 26.89, 27.00 | 26.83, 27.45 | +0.7%, within the spread |
+| four code, after copying | 28.83, 28.60 | 29.40, 29.74 | +3.0% |
+| one prose, after copying | 17.92, 18.03 | 18.74, 18.72 | +4.2% |
+| one code, after copying | 22.78, 22.70 | 23.70, 23.61 | +4.0% |
+
+First token, seconds:
+
+| group | without | with | |
+| --- | --- | --- | --- |
+| warm-up | 1.323, 1.322 | 1.445, 1.451 | **+9.5%, slower** |
+| four prose, before | 4.644, 4.688 | 4.635, 4.646 | -0.5% |
+| four code, before | 4.330, 4.338 | 4.382, 4.347 | +0.7% |
+| copying | 9.012, 9.024 | 8.856, 8.835 | -1.9% |
+| four prose, after | 4.665, 4.719 | 4.335, 4.387 | -7.0% |
+| four code, after | 4.218, 4.218 | 4.161, 4.161 | -1.4% |
+| one prose, after | 2.011, 1.984 | 1.950, 1.950 | -2.4% |
+| one code, after | 1.933, 1.932 | 1.980, 1.992 | **+2.8%, slower** |
+
+A whole group, first token included, takes 1.4 to 5.7% less time everywhere; all groups together 259.4 s without and 249.6 s
+with. The drive reads 1 to 8% less.
+
+## Conclusion
+
+- **Faster decode in seven of eight groups, in both boots, with the same answers.** By the rule above the change does not
+  pass as it stands, because the first token is slower beyond the spread in two groups: 0.13 s in the warm-up and 0.05 s for
+  one code request. Whole answers of 130 to 260 tokens are faster all the same. Whether that trade is wanted is a decision
+  for whoever merges it.
+- **The first question is only half answered.** The recording shows both ways in which a long copy changes later work. But
+  the pair does not show that later work was slow because of the copying: without the change four requests ran *faster*
+  after the copying than before it (27.0 against 24.7, 28.7 against 27.4 tok/s), and the change gained more before the
+  copying than after it. The drop from 29.1 to 27.0 tok/s in `rec-base` came in an order that also had four requests
+  copying at once, which the pair left out for time. There was no boot without any copying. So what is proven is that the
+  engine is faster, not that the loss after copying is gone.
+- **The pair does not say which part gained what.** Four parts ran together. In the replay of the whole boot the kept
+  experts of rejected drafts (E) save 1.2% of the misses and the counts by row (A, A2) 7.5% on top.
+
+## Not measured
+
+- C, 20, 24 and 30 drafts. The profiles are here (`copy20.json`, `copy24.json`, `copy30.json`).
+- D, reading a copy's experts ahead: `exp/2026-12-28-copied-text-ahead`, unit tests passed on `dddc9e78422`, never run in an
+  engine. In `rec-base` the source's routes name 64% of a copy's missing experts in layers 0 to 9 and 48% in 10 to 19; 83
+  and 59% of the names are used. With these names the model above gives about 9% more tokens a second while copying, with
+  only the names that prove right half the time 10%. Layers 20 to 39 have no routes for most of a prompt, and names from a
+  token's earlier routes add nothing there.
+- A and A2 by themselves, on top of the changes that other branches have: `exp/2026-12-28-pair-counts-by-row`.
+- Anything on 64 KiB pages or on two Sparks. A and A2 act only with `pair_eviction` (one Spark). E acts wherever experts are
+  read from a drive, so on two Sparks as well.
