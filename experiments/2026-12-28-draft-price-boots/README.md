@@ -34,7 +34,7 @@ never which token is chosen. They act only on one rank with experts in slots; tw
 | one | +0.8% | +1.6% |
 | two | +1.4% | +2.1% |
 | four | +0.3% (prose -0.8, code +2.5) | +1.0% (prose -0.4, code +3.9) |
-| eight | see the file | -0.4 ±0.4% |
+| eight | -0.7 ±0.4% | -0.4 ±0.4% |
 | four copies | -3.3% | -3.3% |
 | two copies and ordinary requests, two at once | +0.6% | +0.9% |
 | copies and ordinary requests, four at once | -0.9 ±0.6% | -0.8 ±0.4% |
@@ -48,6 +48,8 @@ expert), the replay gives 31 to 32 tok/s for the recorded plans; measured was 28
 35.1 at 15, but 29.9 at 7: steps of 28 to 32 rows run as decode steps and miss 21 experts a token, wider ones 18. When two copies are left, all their drafts make
 exactly 32 rows. So the sum may come out on either side, and `copy-two` was added to the client to see it. A limit of 24 rows is no way out: four copies +3.0%,
 two copies -3.4%, eight requests -1.1%.
+
+The scripts of the replays are not kept here: their input is a recording of served requests, which is deleted when this is done.
 
 ## Rules, set before the boots
 
