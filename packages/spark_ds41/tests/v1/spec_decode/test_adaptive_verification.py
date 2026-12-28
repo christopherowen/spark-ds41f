@@ -2149,3 +2149,31 @@ def test_online_price_starts_at_the_prior_and_stands_noise():
     assert _online_price(0.4, noise=0.05) == pytest.approx(0.29, rel=0.35)
     # A few steps already give a price, held by the typical costs.
     assert 0.05 < _online_price(0.4, steps=4) < 0.50
+
+
+def test_online_price_counts_every_read_while_a_first_token_waits():
+    """The step after a prompt checks the answer's first token before it is sent."""
+    confs = np.array([[0.9, 0.8, 0.7, 0.6, 0.5]], dtype=np.float32)
+    mgr = make_manager(confs, row_cost=0.38, online_row_cost=True)
+    mgr.req_states.req_id_to_index = {"r0": 0}
+    mgr.calibrated_confidence = True
+    online = mgr._online_cost
+    t, reads = 0.0, 0
+    for step in range(60):
+        rows = 1 + step % 5
+        online.observe(
+            now_s=t, num_reqs=1, rows=rows, pure_decode=True, reads=reads, lost=0.3
+        )
+        added = 14 * rows + 5 * (step % 3)
+        t += 0.060 + 0.007 * rows + 0.001 * added
+        reads += added
+    assert online.row_cost(1, every_read=True) > 1.3 * online.row_cost(1)
+
+    drafts = [1, 2, 3, 4, 5]
+    computed = mgr.req_states.num_computed_tokens_np
+    computed[0] = mgr.req_states.prefill_len.np[0]
+    mgr.get_num_tokens({"r0": 6}, {"r0": drafts})
+    assert mgr._calibrated_row_cost() == online.row_cost(1, every_read=True)
+    computed[0] += 3
+    mgr.get_num_tokens({"r0": 6}, {"r0": drafts})
+    assert mgr._calibrated_row_cost() == online.row_cost(1)
