@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-28
 - **Status:** written, not run yet
-- **Base commit:** `exp/2026-12-28-tall-prompt-kernels` at `86cd7bbeeaa` (candidate-91 r10 with the 96-row prompt kernels)
+- **Base commit:** `exp/2026-12-28-even-misses` (candidate-91 r10 with the 96-row prompt kernels and a long prompt's missing experts spread over the layers), merged in
 - **One variable:** what the CPU does between a layer's routes and its expert kernels in a prompt chunk. Three steps.
 
 ## Question
@@ -10,7 +10,7 @@
 The marks of steady 32K chunks (`2026-12-27-one-spark-limits/runs/chunk-64k-1`) show the GPU idle for 18 to 21 ms between a layer's routes and the first expert
 kernel (`in>hits=182[10]`) in the ten layers that miss more than 96 experts. The other ten need the same work on the CPU, but the marks do not show it apart (`in>in`). At 18 ms a layer it
 would be 0.36 s of a chunk's 9.9 s. Where layers wait for the drive anyway, a shorter gap gains nothing. It counts in layers that miss nothing or little, and
-those become the rule once more is read ahead (`exp/2026-12-28-copies-during-prompts`).
+those become the rule once every layer misses about as many (`exp/2026-12-28-even-misses`).
 
 ## Steps
 
@@ -29,7 +29,7 @@ Outputs do not change: which path a layer takes has always depended on what is i
 ## Rule, written before any run
 
 - Step 1 stays if `host_routes.py` shows it faster at every size and the counts are the same.
-- Steps 2 and 3 are measured in the engine on top of the slots that the drive writes, two boots with and two without, alternating. They stay if prompts of some length start
+- All steps are measured in the engine against `exp/2026-12-28-even-misses`, two boots with and two without, alternating. They stay if prompts of some length start
   sooner in both boots with them, nothing else is slower beyond the spread of the boots without, and all answers at temperature 0 are the same. There is no smallest gain.
 
 ## Commands
