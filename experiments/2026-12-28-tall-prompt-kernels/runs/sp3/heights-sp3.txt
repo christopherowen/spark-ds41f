@@ -1,0 +1,71 @@
+[19:07:43] /workspace/tilelang/src/transform/verify_buffer_init.cc:394: Warning: Buffer read before initialization: 3 buffer(s) read before anything writes them
+  [1] `sfa_r` is read before anything writes it
+  [2] `slab_tile_base` is read before anything writes it
+  [3] `exc_tile_base` is read before anything writes it
+Initialize the buffer before its first read (for example with `T.clear`, `T.fill`, or a `T.copy` into it). If you believe this is a false positive, disable the check by setting `PassConfigKey.TL_DISABLE_BUFFER_INIT_CHECK` in the pass config.
+[19:07:51] /workspace/tilelang/src/transform/verify_buffer_init.cc:394: Warning: Buffer read before initialization: 3 buffer(s) read before anything writes them
+  [1] `sfa_r` is read before anything writes it
+  [2] `slab_tile_base` is read before anything writes it
+  [3] `exc_tile_base` is read before anything writes it
+Initialize the buffer before its first read (for example with `T.clear`, `T.fill`, or a `T.copy` into it). If you believe this is a false positive, disable the check by setting `PassConfigKey.TL_DISABLE_BUFFER_INIT_CHECK` in the pass config.
+2026-12-28 19:07:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `w2_l2_ticket_band` with `out_idx=None`
+2026-12-28 19:07:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:07:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `ws_gate_up_96` with `out_idx=None`
+2026-12-28 19:07:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:07:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 19:07:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `w2_l2_ticket_band` with `out_idx=None`
+2026-12-28 19:07:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:07:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 19:07:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:07:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 19:07:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `copy_valid_routes` with `out_idx=None`
+2026-12-28 19:07:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 19:07:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `router_lookahead_topk` with `out_idx=None`
+2026-12-28 19:07:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `router_lookahead_topk` with `out_idx=None`
+2026-12-28 19:07:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `router_lookahead_topk` with `out_idx=None`
+2026-12-28 19:07:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_combine` with `out_idx=None`
+2026-12-28 19:07:43  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `router_lookahead_topk` with `out_idx=None`
+2026-12-28 19:07:44  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 19:07:44  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `copy_valid_routes`
+2026-12-28 19:07:44  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:07:44  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 19:07:44  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:07:44  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:07:44  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 19:07:44  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:07:44  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_combine`
+2026-12-28 19:07:45  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `router_lookahead_topk`
+2026-12-28 19:07:45  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `router_lookahead_topk`
+2026-12-28 19:07:45  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `router_lookahead_topk`
+2026-12-28 19:07:45  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `router_lookahead_topk`
+2026-12-28 19:07:45  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 19:07:45  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `w2_l2_ticket_band`
+2026-12-28 19:07:45  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `w2_l2_ticket_band`
+2026-12-28 19:07:48  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `ws_gate_up_96`
+2026-12-28 19:07:51  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+2026-12-28 19:07:51  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `w2_l2_ticket_band` with `out_idx=None`
+2026-12-28 19:07:51  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:07:51  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:07:51  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 19:07:51  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `w2_l2_ticket_band` with `out_idx=None`
+2026-12-28 19:07:51  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `ws_gate_up_96` with `out_idx=None`
+2026-12-28 19:07:51  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_dispatch` with `out_idx=None`
+2026-12-28 19:07:52  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:07:52  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:07:52  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_dispatch`
+2026-12-28 19:07:52  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 19:07:53  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `w2_l2_ticket_band`
+2026-12-28 19:07:53  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `w2_l2_ticket_band`
+2026-12-28 19:07:56  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `ws_gate_up_96`
+  rows path       64, ms   96, ms  change   work space, MiB  bits
+2026-12-28 19:07:59  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `per_token_cast_kernel` with `out_idx=None`
+2026-12-28 19:08:00  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `per_token_cast_kernel`
+  2048 strips      32.22    30.98   -3.8%      289      316  same
+  2048 tickets     32.97    32.71   -0.8%      289      316  same
+2026-12-28 19:08:07  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `per_token_cast_kernel` with `out_idx=None`
+2026-12-28 19:08:08  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `per_token_cast_kernel`
+  8192 strips      52.74    46.31  -12.2%      525      435  same
+  8192 tickets     52.52    47.53   -9.5%      525      435  same
+ 32768 strips     156.09   133.71  -14.3%     1582     1492  same
+ 32768 tickets    161.76   141.70  -12.4%     1582     1492  same
+exit 0
