@@ -217,3 +217,224 @@ limit 64 | drafts a request: tokens a step, missing a token, tok/s
    13: 56 rows, 56 with fill,  21.2,  30.0
    14: 60 rows, 64 with fill,  21.2,  29.9
    15: 64 rows, 64 with fill,  21.3,  30.0
+
+===== After the correction of the pool's size and of the time a step takes (see README.md)
+
+### gap4
+rec-base 5640 slots: 20.1 missing a token, 31.2 tok/s (wide steps 19.9) | recorded 21.9, 28.7 tok/s (wide 21.6)
+rec-base 5400 slots: 21.8 missing a token, 29.0 tok/s (wide steps 21.6) | recorded 21.9, 28.7 tok/s (wide 21.6)
+rec-base 5212 slots: 23.3 missing a token, 27.4 tok/s (wide steps 23.0) | recorded 21.9, 28.7 tok/s (wide 21.6)
+rec-base 5000 slots: 25.0 missing a token, 25.7 tok/s (wide steps 24.7) | recorded 21.9, 28.7 tok/s (wide 21.6)
+rec-a2 5640 slots: 19.3 missing a token, 32.2 tok/s (wide steps 18.9) | recorded 22.5, 28.7 tok/s (wide 21.1)
+rec-a2 5400 slots: 21.1 missing a token, 29.9 tok/s (wide steps 20.6) | recorded 22.5, 28.7 tok/s (wide 21.1)
+rec-a2 5212 slots: 22.5 missing a token, 28.2 tok/s (wide steps 21.9) | recorded 22.5, 28.7 tok/s (wide 21.1)
+rec-a2 5000 slots: 24.2 missing a token, 26.4 tok/s (wide steps 23.6) | recorded 22.5, 28.7 tok/s (wide 21.1)
+slots of the main layers 5380 | drafts a request: missing a token, tok/s
+    5: 24 rows  22.1  28.6
+    7: 32 rows  23.4  27.4
+    8: 36 rows  20.2  30.8
+    9: 40 rows  20.2  31.3
+   11: 48 rows  19.9  31.8
+   13: 56 rows  19.8  31.9
+   15: 64 rows  19.7  32.1
+slots of the main layers 5212 | drafts a request: missing a token, tok/s
+    5: 24 rows  24.3  26.3
+    7: 32 rows  24.9  25.9
+    8: 36 rows  21.6  29.1
+    9: 40 rows  21.5  29.6
+   11: 48 rows  21.2  30.1
+   13: 56 rows  21.2  30.1
+   15: 64 rows  21.1  30.2
+
+### plane4
+(1, 'copy') 569 steps, rows 15.4, missing 243 (15.8 a row): measured 417 ms, model 396 ms | own fit 56.2 + 4.77 rows + 1.186 missing
+(1, 'text') 4504 steps, rows 6.0, missing 51 (8.5 a row): measured 137 ms, model 152 ms | own fit 55.0 + 2.93 rows + 1.255 missing
+(2, 'text') 73 steps, rows 4.2, missing 81 (19.5 a row): measured 173 ms, model 166 ms | own fit 67.8 + 3.35 rows + 1.125 missing
+(3, 'text') 79 steps, rows 7.2, missing 162 (22.4 a row): measured 285 ms, model 262 ms | own fit 64.3 + 2.65 rows + 1.247 missing
+(4, 'copy') 158 steps, rows 40.5, missing 873 (21.6 a row): measured 1372 ms, model 1160 ms | own fit 16.5 + 3.60 rows + 1.386 missing
+(4, 'text') 1225 steps, rows 10.4, missing 214 (20.6 a row): measured 361 ms, model 334 ms | own fit 67.1 + 1.54 rows + 1.297 missing
+(8, 'text') 201 steps, rows 15.9, missing 515 (32.5 a row): measured 783 ms, model 652 ms | own fit 28.5 + 1.09 rows + 1.430 missing
+all text 6155 steps: [57.163  1.999  1.327]
+
+### p5380-keep-text
+== limit 32 rows, heat of rejected drafts kept | in use: 32
+text 1 at once
+now                                   19.95 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  1.89 right 0.79 price 0.367 ±0.100 cutoff 0.399 first step 277 ms
+0.14, lower past 32, first 0.45       20.21 tok/s  +1.32 ±0.08%  prose +1.73 code +0.77 copy  +nan drafts  2.54 right 0.69 price 0.143 ±0.033 cutoff 0.236 first step 278 ms
+0.17, lower past 32, first 0.45       20.23 tok/s  +1.44 ±0.06%  prose +1.72 code +1.06 copy  +nan drafts  2.42 right 0.71 price 0.173 ±0.029 cutoff 0.267 first step 275 ms
+0.2, lower past 32, first 0.45        20.25 tok/s  +1.51 ±0.07%  prose +1.48 code +1.54 copy  +nan drafts  2.30 right 0.73 price 0.203 ±0.026 cutoff 0.293 first step 273 ms
+0.25, lower past 32, first 0.45       20.16 tok/s  +1.05 ±0.06%  prose +0.84 code +1.33 copy  +nan drafts  2.13 right 0.75 price 0.252 ±0.020 cutoff 0.331 first step 267 ms
+0.3, lower past 32, first 0.45        20.08 tok/s  +0.69 ±0.06%  prose +0.34 code +1.16 copy  +nan drafts  2.01 right 0.78 price 0.302 ±0.015 cutoff 0.364 first step 265 ms
+text 2 at once
+now                                   22.68 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  2.21 right 0.89 price 0.409 ±0.097 cutoff 0.566 first step 244 ms
+0.14, lower past 32, first 0.45       23.26 tok/s  +2.56 ±0.19%  prose +1.69 code +4.35 copy  +nan drafts  3.32 right 0.80 price 0.146 ±0.042 cutoff 0.366 first step 244 ms
+0.17, lower past 32, first 0.45       23.23 tok/s  +2.40 ±0.16%  prose +1.80 code +3.81 copy  +nan drafts  3.07 right 0.82 price 0.175 ±0.037 cutoff 0.402 first step 248 ms
+0.2, lower past 32, first 0.45        23.14 tok/s  +2.02 ±0.21%  prose +1.50 code +3.20 copy  +nan drafts  2.91 right 0.84 price 0.204 ±0.033 cutoff 0.434 first step 247 ms
+0.25, lower past 32, first 0.45       22.95 tok/s  +1.18 ±0.24%  prose +1.03 code +1.70 copy  +nan drafts  2.61 right 0.86 price 0.253 ±0.026 cutoff 0.476 first step 243 ms
+0.3, lower past 32, first 0.45        22.83 tok/s  +0.65 ±0.18%  prose +0.54 code +0.94 copy  +nan drafts  2.44 right 0.87 price 0.302 ±0.019 cutoff 0.512 first step 240 ms
+text 4 at once
+now                                   23.97 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  3.43 right 0.94 price 0.434 ±0.085 cutoff 0.699 first step 345 ms
+0.14, lower past 32, first 0.45       24.04 tok/s  +0.28 ±0.17%  prose -1.64 code +4.03 copy  +nan drafts  4.96 right 0.87 price 0.150 ±0.054 cutoff 0.495 first step 336 ms
+0.17, lower past 32, first 0.45       24.12 tok/s  +0.63 ±0.12%  prose -1.23 code +4.21 copy  +nan drafts  4.64 right 0.88 price 0.178 ±0.048 cutoff 0.533 first step 330 ms
+0.2, lower past 32, first 0.45        24.12 tok/s  +0.63 ±0.15%  prose -0.69 code +3.15 copy  +nan drafts  4.40 right 0.90 price 0.207 ±0.042 cutoff 0.566 first step 345 ms
+0.25, lower past 32, first 0.45       24.14 tok/s  +0.71 ±0.17%  prose -0.31 code +2.67 copy  +nan drafts  4.09 right 0.91 price 0.256 ±0.033 cutoff 0.608 first step 340 ms
+0.3, lower past 32, first 0.45        24.05 tok/s  +0.31 ±0.13%  prose -0.48 code +1.84 copy  +nan drafts  3.85 right 0.92 price 0.304 ±0.025 cutoff 0.642 first step 338 ms
+
+### p5380-keep-rest
+== limit 32 rows, heat of rejected drafts kept | in use: 32
+text 8 at once
+now                                   24.22 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  5.50 right 0.96 price 0.403 ±0.108 cutoff 0.762 first step 596 ms
+0.14, lower past 32, first 0.45       23.97 tok/s  -1.03 ±0.19%  prose -2.52 code +1.67 copy  +nan drafts  7.67 right 0.92 price 0.153 ±0.061 cutoff 0.612 first step 601 ms
+0.17, lower past 32, first 0.45       24.11 tok/s  -0.47 ±0.34%  prose -1.66 code +1.66 copy  +nan drafts  7.15 right 0.93 price 0.181 ±0.055 cutoff 0.645 first step 582 ms
+0.2, lower past 32, first 0.45        23.99 tok/s  -0.95 ±0.42%  prose -1.71 code +0.37 copy  +nan drafts  6.72 right 0.94 price 0.210 ±0.048 cutoff 0.672 first step 596 ms
+0.25, lower past 32, first 0.45       24.13 tok/s  -0.38 ±0.30%  prose -0.94 code +0.63 copy  +nan drafts  6.33 right 0.95 price 0.258 ±0.039 cutoff 0.708 first step 593 ms
+0.3, lower past 32, first 0.45        24.01 tok/s  -0.90 ±0.19%  prose -1.25 code -0.27 copy  +nan drafts  5.93 right 0.95 price 0.306 ±0.029 cutoff 0.734 first step 593 ms
+
+### p5380-keep-mix
+four true copies, measured cost of wide steps, heat keep | limit 32 | W (60.5, 7.21, 0.926)
+pure 4 at once
+now                                   30.32 tok/s  +0.00 ±0.00%  prose  +nan code  +nan copy +0.00 drafts 28.71 right 1.00 price 0.380 ±0.000 cutoff 0.858 first step 1822 ms
+0.17, first 0.45                      29.99 tok/s  -1.07 ±0.32%  prose  +nan code  +nan copy -1.07 drafts 44.71 right 1.00 price 0.176 ±0.042 cutoff 0.714 first step 1619 ms
+0.2, first 0.45                       29.99 tok/s  -1.07 ±0.32%  prose  +nan code  +nan copy -1.07 drafts 44.71 right 1.00 price 0.206 ±0.037 cutoff 0.727 first step 1619 ms
+0.25, first 0.45                      29.99 tok/s  -1.07 ±0.32%  prose  +nan code  +nan copy -1.07 drafts 44.71 right 1.00 price 0.255 ±0.030 cutoff 0.743 first step 1619 ms
+pure 2 at once
+now                                   30.51 tok/s  +0.00 ±0.00%  prose  +nan code  +nan copy +0.00 drafts 24.00 right 1.00 price 0.380 ±0.000 cutoff 0.831 first step 1633 ms
+0.17, first 0.45                      29.59 tok/s  -3.05 ±0.47%  prose  +nan code  +nan copy -3.05 drafts 29.81 right 1.00 price 0.177 ±0.042 cutoff 0.758 first step 1194 ms
+0.2, first 0.45                       29.59 tok/s  -3.05 ±0.47%  prose  +nan code  +nan copy -3.05 drafts 29.81 right 1.00 price 0.206 ±0.038 cutoff 0.776 first step 1194 ms
+0.25, first 0.45                      29.59 tok/s  -3.05 ±0.47%  prose  +nan code  +nan copy -3.05 drafts 29.81 right 1.00 price 0.255 ±0.030 cutoff 0.797 first step 1194 ms
+mix 4 at once
+now                                   23.09 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy +0.00 drafts  7.70 right 0.97 price 0.409 ±0.093 cutoff 0.707 first step 699 ms
+0.17, first 0.45                      22.45 tok/s  -2.76 ±0.46%  prose -5.11 code +0.22 copy +0.46 drafts  9.04 right 0.96 price 0.177 ±0.045 cutoff 0.578 first step 667 ms
+0.2, first 0.45                       22.54 tok/s  -2.36 ±0.50%  prose -4.78 code +0.88 copy +1.04 drafts  8.94 right 0.96 price 0.207 ±0.040 cutoff 0.610 first step 664 ms
+0.25, first 0.45                      22.53 tok/s  -2.40 ±0.47%  prose -4.59 code +0.24 copy +1.23 drafts  8.54 right 0.97 price 0.255 ±0.032 cutoff 0.645 first step 677 ms
+mix 2 at once
+now                                   23.89 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy +0.00 drafts  4.86 right 0.95 price 0.381 ±0.103 cutoff 0.593 first step 470 ms
+0.17, first 0.45                      24.20 tok/s  +1.30 ±0.24%  prose +0.62 code +3.09 copy +1.44 drafts  5.76 right 0.93 price 0.175 ±0.039 cutoff 0.464 first step 475 ms
+0.2, first 0.45                       24.12 tok/s  +0.96 ±0.19%  prose +0.46 code +2.16 copy +1.08 drafts  5.54 right 0.93 price 0.205 ±0.034 cutoff 0.490 first step 470 ms
+0.25, first 0.45                      24.05 tok/s  +0.68 ±0.23%  prose -0.27 code +2.42 copy +1.56 drafts  5.25 right 0.94 price 0.254 ±0.027 cutoff 0.532 first step 464 ms
+
+### p5380-roll-text
+== limit 32 rows, heat of rejected drafts taken back | in use: 32
+text 1 at once
+now                                   19.41 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  1.88 right 0.79 price 0.374 ±0.103 cutoff 0.402 first step 271 ms
+0.14, lower past 32, first 0.45       19.37 tok/s  -0.17 ±0.09%  prose +0.13 code -0.57 copy  +nan drafts  2.54 right 0.69 price 0.143 ±0.033 cutoff 0.236 first step 274 ms
+0.17, lower past 32, first 0.45       19.48 tok/s  +0.35 ±0.08%  prose +0.59 code +0.03 copy  +nan drafts  2.42 right 0.71 price 0.173 ±0.029 cutoff 0.267 first step 271 ms
+0.2, lower past 32, first 0.45        19.55 tok/s  +0.74 ±0.10%  prose +0.69 code +0.80 copy  +nan drafts  2.30 right 0.73 price 0.203 ±0.026 cutoff 0.293 first step 269 ms
+0.25, lower past 32, first 0.45       19.54 tok/s  +0.67 ±0.07%  prose +0.52 code +0.87 copy  +nan drafts  2.13 right 0.75 price 0.252 ±0.020 cutoff 0.331 first step 264 ms
+0.3, lower past 32, first 0.45        19.53 tok/s  +0.63 ±0.06%  prose +0.42 code +0.91 copy  +nan drafts  2.01 right 0.78 price 0.302 ±0.015 cutoff 0.364 first step 263 ms
+text 2 at once
+now                                   22.43 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  2.23 right 0.89 price 0.412 ±0.100 cutoff 0.566 first step 247 ms
+0.14, lower past 32, first 0.45       22.67 tok/s  +1.04 ±0.12%  prose +0.05 code +3.04 copy  +nan drafts  3.32 right 0.80 price 0.146 ±0.042 cutoff 0.366 first step 244 ms
+0.17, lower past 32, first 0.45       22.72 tok/s  +1.27 ±0.13%  prose +0.57 code +2.85 copy  +nan drafts  3.07 right 0.82 price 0.175 ±0.037 cutoff 0.402 first step 249 ms
+0.2, lower past 32, first 0.45        22.70 tok/s  +1.19 ±0.18%  prose +0.60 code +2.47 copy  +nan drafts  2.91 right 0.84 price 0.204 ±0.033 cutoff 0.434 first step 248 ms
+0.25, lower past 32, first 0.45       22.59 tok/s  +0.70 ±0.17%  prose +0.47 code +1.35 copy  +nan drafts  2.61 right 0.86 price 0.253 ±0.026 cutoff 0.476 first step 243 ms
+0.3, lower past 32, first 0.45        22.53 tok/s  +0.42 ±0.14%  prose +0.26 code +0.81 copy  +nan drafts  2.44 right 0.87 price 0.302 ±0.019 cutoff 0.512 first step 241 ms
+text 4 at once
+now                                   23.76 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  3.33 right 0.94 price 0.436 ±0.081 cutoff 0.697 first step 340 ms
+0.14, lower past 32, first 0.45       23.66 tok/s  -0.44 ±0.20%  prose -2.66 code +3.95 copy  +nan drafts  4.96 right 0.87 price 0.150 ±0.054 cutoff 0.495 first step 339 ms
+0.17, lower past 32, first 0.45       23.79 tok/s  +0.12 ±0.11%  prose -2.05 code +4.34 copy  +nan drafts  4.64 right 0.88 price 0.178 ±0.048 cutoff 0.533 first step 333 ms
+0.2, lower past 32, first 0.45        23.85 tok/s  +0.36 ±0.11%  prose -1.28 code +3.53 copy  +nan drafts  4.40 right 0.90 price 0.207 ±0.042 cutoff 0.566 first step 348 ms
+0.25, lower past 32, first 0.45       23.91 tok/s  +0.63 ±0.17%  prose -0.71 code +3.21 copy  +nan drafts  4.09 right 0.91 price 0.256 ±0.033 cutoff 0.608 first step 341 ms
+0.3, lower past 32, first 0.45        23.85 tok/s  +0.38 ±0.10%  prose -0.72 code +2.54 copy  +nan drafts  3.85 right 0.92 price 0.304 ±0.025 cutoff 0.642 first step 339 ms
+
+### p5380-roll-rest
+== limit 32 rows, heat of rejected drafts taken back | in use: 32
+text 8 at once
+now                                   24.05 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  5.34 right 0.96 price 0.417 ±0.101 cutoff 0.768 first step 602 ms
+0.14, lower past 32, first 0.45       23.85 tok/s  -0.84 ±0.33%  prose -2.63 code +2.40 copy  +nan drafts  7.67 right 0.92 price 0.153 ±0.061 cutoff 0.612 first step 603 ms
+0.17, lower past 32, first 0.45       24.00 tok/s  -0.23 ±0.32%  prose -1.70 code +2.42 copy  +nan drafts  7.15 right 0.93 price 0.181 ±0.055 cutoff 0.645 first step 584 ms
+0.2, lower past 32, first 0.45        23.89 tok/s  -0.67 ±0.34%  prose -1.71 code +1.16 copy  +nan drafts  6.72 right 0.94 price 0.210 ±0.048 cutoff 0.672 first step 598 ms
+0.25, lower past 32, first 0.45       24.05 tok/s  +0.00 ±0.34%  prose -0.84 code +1.50 copy  +nan drafts  6.33 right 0.95 price 0.258 ±0.039 cutoff 0.708 first step 594 ms
+0.3, lower past 32, first 0.45        23.94 tok/s  -0.48 ±0.31%  prose -1.11 code +0.62 copy  +nan drafts  5.93 right 0.95 price 0.306 ±0.029 cutoff 0.734 first step 594 ms
+
+### w-keep-text
+== limit 32 rows, heat of rejected drafts kept | in use: 32
+text 1 at once
+now                                   19.73 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  1.86 right 0.80 price 0.393 ±0.109 cutoff 0.412 first step 333 ms
+0.1, lower past 32, first 0.45        20.05 tok/s  +1.64 ±0.07%  prose +2.18 code +0.96 copy  +nan drafts  2.74 right 0.66 price 0.104 ±0.037 cutoff 0.189 first step 343 ms
+0.14, lower past 32, first 0.45       20.10 tok/s  +1.88 ±0.06%  prose +2.39 code +1.22 copy  +nan drafts  2.54 right 0.69 price 0.143 ±0.033 cutoff 0.236 first step 341 ms
+0.17, lower past 32, first 0.45       20.11 tok/s  +1.93 ±0.06%  prose +2.26 code +1.51 copy  +nan drafts  2.42 right 0.71 price 0.173 ±0.029 cutoff 0.267 first step 337 ms
+0.2, lower past 32, first 0.45        20.11 tok/s  +1.94 ±0.04%  prose +1.90 code +1.99 copy  +nan drafts  2.30 right 0.73 price 0.203 ±0.026 cutoff 0.293 first step 334 ms
+0.25, lower past 32, first 0.45       20.01 tok/s  +1.42 ±0.06%  prose +1.13 code +1.79 copy  +nan drafts  2.13 right 0.75 price 0.252 ±0.020 cutoff 0.331 first step 326 ms
+0.3, lower past 32, first 0.45        19.93 tok/s  +1.00 ±0.07%  prose +0.51 code +1.64 copy  +nan drafts  2.01 right 0.78 price 0.302 ±0.015 cutoff 0.364 first step 323 ms
+text 2 at once
+now                                   21.29 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  2.12 right 0.90 price 0.428 ±0.097 cutoff 0.574 first step 280 ms
+0.1, lower past 32, first 0.45        21.83 tok/s  +2.53 ±0.17%  prose +1.87 code +3.91 copy  +nan drafts  3.74 right 0.77 price 0.107 ±0.048 cutoff 0.305 first step 286 ms
+0.14, lower past 32, first 0.45       21.89 tok/s  +2.81 ±0.20%  prose +1.66 code +4.91 copy  +nan drafts  3.32 right 0.80 price 0.146 ±0.042 cutoff 0.366 first step 286 ms
+0.17, lower past 32, first 0.45       21.86 tok/s  +2.68 ±0.21%  prose +1.79 code +4.41 copy  +nan drafts  3.07 right 0.82 price 0.175 ±0.037 cutoff 0.402 first step 291 ms
+0.2, lower past 32, first 0.45        21.77 tok/s  +2.25 ±0.17%  prose +1.44 code +3.74 copy  +nan drafts  2.91 right 0.84 price 0.204 ±0.033 cutoff 0.434 first step 289 ms
+0.25, lower past 32, first 0.45       21.61 tok/s  +1.48 ±0.20%  prose +1.02 code +2.37 copy  +nan drafts  2.61 right 0.86 price 0.253 ±0.026 cutoff 0.476 first step 284 ms
+0.3, lower past 32, first 0.45        21.50 tok/s  +0.99 ±0.20%  prose +0.57 code +1.65 copy  +nan drafts  2.44 right 0.87 price 0.302 ±0.019 cutoff 0.512 first step 280 ms
+text 4 at once
+now                                   21.40 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  3.31 right 0.94 price 0.453 ±0.075 cutoff 0.706 first step 390 ms
+0.1, lower past 32, first 0.45        21.42 tok/s  +0.10 ±0.13%  prose -2.27 code +4.89 copy  +nan drafts  5.62 right 0.84 price 0.111 ±0.062 cutoff 0.429 first step 386 ms
+0.14, lower past 32, first 0.45       21.46 tok/s  +0.28 ±0.23%  prose -1.77 code +4.35 copy  +nan drafts  4.96 right 0.87 price 0.150 ±0.054 cutoff 0.495 first step 393 ms
+0.17, lower past 32, first 0.45       21.55 tok/s  +0.69 ±0.15%  prose -1.30 code +4.60 copy  +nan drafts  4.64 right 0.88 price 0.178 ±0.048 cutoff 0.533 first step 384 ms
+0.2, lower past 32, first 0.45        21.54 tok/s  +0.66 ±0.10%  prose -0.79 code +3.51 copy  +nan drafts  4.40 right 0.90 price 0.207 ±0.042 cutoff 0.566 first step 403 ms
+0.25, lower past 32, first 0.45       21.58 tok/s  +0.84 ±0.20%  prose -0.33 code +3.14 copy  +nan drafts  4.09 right 0.91 price 0.256 ±0.033 cutoff 0.608 first step 397 ms
+0.3, lower past 32, first 0.45        21.49 tok/s  +0.42 ±0.11%  prose -0.52 code +2.31 copy  +nan drafts  3.85 right 0.92 price 0.304 ±0.025 cutoff 0.642 first step 394 ms
+
+### w-keep-rest
+== limit 32 rows, heat of rejected drafts kept | in use: 32
+text 8 at once
+now                                   20.96 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  5.33 right 0.96 price 0.407 ±0.109 cutoff 0.762 first step 707 ms
+0.1, lower past 32, first 0.45        20.39 tok/s  -2.70 ±0.54%  prose -5.10 code +1.71 copy  +nan drafts  8.54 right 0.90 price 0.115 ±0.071 cutoff 0.549 first step 709 ms
+0.14, lower past 32, first 0.45       20.64 tok/s  -1.47 ±0.38%  prose -3.24 code +1.71 copy  +nan drafts  7.67 right 0.92 price 0.153 ±0.061 cutoff 0.612 first step 716 ms
+0.17, lower past 32, first 0.45       20.79 tok/s  -0.78 ±0.36%  prose -2.26 code +1.83 copy  +nan drafts  7.15 right 0.93 price 0.181 ±0.055 cutoff 0.645 first step 691 ms
+0.2, lower past 32, first 0.45        20.67 tok/s  -1.33 ±0.57%  prose -2.36 code +0.47 copy  +nan drafts  6.72 right 0.94 price 0.210 ±0.048 cutoff 0.672 first step 709 ms
+0.25, lower past 32, first 0.45       20.82 tok/s  -0.64 ±0.32%  prose -1.51 code +0.87 copy  +nan drafts  6.33 right 0.95 price 0.258 ±0.039 cutoff 0.708 first step 705 ms
+0.3, lower past 32, first 0.45        20.70 tok/s  -1.19 ±0.40%  prose -1.85 code -0.06 copy  +nan drafts  5.93 right 0.95 price 0.306 ±0.029 cutoff 0.734 first step 707 ms
+
+### w-roll-text
+== limit 32 rows, heat of rejected drafts taken back | in use: 32
+text 1 at once
+now                                   19.04 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  1.84 right 0.80 price 0.403 ±0.110 cutoff 0.417 first step 329 ms
+0.1, lower past 32, first 0.45        18.75 tok/s  -1.50 ±0.10%  prose -1.10 code -2.02 copy  +nan drafts  2.74 right 0.66 price 0.104 ±0.037 cutoff 0.189 first step 337 ms
+0.14, lower past 32, first 0.45       18.98 tok/s  -0.32 ±0.09%  prose +0.21 code -1.01 copy  +nan drafts  2.54 right 0.69 price 0.143 ±0.033 cutoff 0.236 first step 335 ms
+0.17, lower past 32, first 0.45       19.09 tok/s  +0.27 ±0.08%  prose +0.72 code -0.31 copy  +nan drafts  2.42 right 0.71 price 0.173 ±0.029 cutoff 0.267 first step 332 ms
+0.2, lower past 32, first 0.45        19.17 tok/s  +0.71 ±0.12%  prose +0.85 code +0.54 copy  +nan drafts  2.30 right 0.73 price 0.203 ±0.026 cutoff 0.293 first step 329 ms
+0.25, lower past 32, first 0.45       19.18 tok/s  +0.73 ±0.09%  prose +0.73 code +0.73 copy  +nan drafts  2.13 right 0.75 price 0.252 ±0.020 cutoff 0.331 first step 322 ms
+0.3, lower past 32, first 0.45        19.18 tok/s  +0.75 ±0.06%  prose +0.67 code +0.85 copy  +nan drafts  2.01 right 0.78 price 0.302 ±0.015 cutoff 0.364 first step 320 ms
+text 2 at once
+now                                   21.01 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  2.15 right 0.89 price 0.429 ±0.098 cutoff 0.575 first step 281 ms
+0.1, lower past 32, first 0.45        20.93 tok/s  -0.38 ±0.12%  prose -1.22 code +1.43 copy  +nan drafts  3.74 right 0.77 price 0.107 ±0.048 cutoff 0.305 first step 289 ms
+0.14, lower past 32, first 0.45       21.17 tok/s  +0.75 ±0.15%  prose -0.55 code +3.26 copy  +nan drafts  3.32 right 0.80 price 0.146 ±0.042 cutoff 0.366 first step 287 ms
+0.17, lower past 32, first 0.45       21.25 tok/s  +1.12 ±0.11%  prose +0.11 code +3.20 copy  +nan drafts  3.07 right 0.82 price 0.175 ±0.037 cutoff 0.402 first step 293 ms
+0.2, lower past 32, first 0.45        21.24 tok/s  +1.07 ±0.20%  prose +0.18 code +2.85 copy  +nan drafts  2.91 right 0.84 price 0.204 ±0.033 cutoff 0.434 first step 292 ms
+0.25, lower past 32, first 0.45       21.17 tok/s  +0.76 ±0.16%  prose +0.20 code +1.95 copy  +nan drafts  2.61 right 0.86 price 0.253 ±0.026 cutoff 0.476 first step 284 ms
+0.3, lower past 32, first 0.45        21.14 tok/s  +0.59 ±0.18%  prose +0.10 code +1.53 copy  +nan drafts  2.44 right 0.87 price 0.302 ±0.019 cutoff 0.512 first step 281 ms
+text 4 at once
+now                                   21.25 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  3.37 right 0.94 price 0.445 ±0.083 cutoff 0.701 first step 403 ms
+0.1, lower past 32, first 0.45        20.87 tok/s  -1.78 ±0.08%  prose -4.16 code +2.95 copy  +nan drafts  5.62 right 0.84 price 0.111 ±0.062 cutoff 0.429 first step 393 ms
+0.14, lower past 32, first 0.45       21.04 tok/s  -1.00 ±0.16%  prose -3.07 code +3.03 copy  +nan drafts  4.96 right 0.87 price 0.150 ±0.054 cutoff 0.495 first step 396 ms
+0.17, lower past 32, first 0.45       21.18 tok/s  -0.34 ±0.14%  prose -2.35 code +3.53 copy  +nan drafts  4.64 right 0.88 price 0.178 ±0.048 cutoff 0.533 first step 388 ms
+0.2, lower past 32, first 0.45        21.24 tok/s  -0.06 ±0.11%  prose -1.55 code +2.76 copy  +nan drafts  4.40 right 0.90 price 0.207 ±0.042 cutoff 0.566 first step 407 ms
+0.25, lower past 32, first 0.45       21.32 tok/s  +0.33 ±0.16%  prose -0.86 code +2.59 copy  +nan drafts  4.09 right 0.91 price 0.256 ±0.033 cutoff 0.608 first step 399 ms
+0.3, lower past 32, first 0.45        21.27 tok/s  +0.10 ±0.12%  prose -0.86 code +1.95 copy  +nan drafts  3.85 right 0.92 price 0.304 ±0.025 cutoff 0.642 first step 396 ms
+
+### shipped
+stack (heat kept), 5380 slots; pauses in the replay, ms: [1754, 1428, 1538, 2081, 1699, 1809, 1619, 1579, 1643, 2052, 1543, 2055]
+## recorded pauses
+text 1 at once
+repaired fit                          19.73 tok/s  -0.02 ±0.02%  prose +0.01 code -0.07 copy  +nan drafts  1.86 right 0.80 price 0.391 ±0.110 cutoff 0.411 first step 332 ms
+shipped fit                           19.73 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  1.86 right 0.79 price 0.390 ±0.111 cutoff 0.411 first step 332 ms
+0.2, lower past 32, first 0.45        20.10 tok/s  +1.89 ±0.05%  prose +1.85 code +1.95 copy  +nan drafts  2.30 right 0.73 price 0.203 ±0.026 cutoff 0.293 first step 334 ms
+text 4 at once
+repaired fit                          21.40 tok/s  -0.18 ±0.08%  prose +0.15 code -0.69 copy  +nan drafts  3.31 right 0.94 price 0.457 ±0.070 cutoff 0.708 first step 390 ms
+shipped fit                           21.44 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  3.35 right 0.94 price 0.450 ±0.075 cutoff 0.704 first step 396 ms
+0.2, lower past 32, first 0.45        21.54 tok/s  +0.46 ±0.11%  prose -0.70 code +2.87 copy  +nan drafts  4.41 right 0.90 price 0.207 ±0.042 cutoff 0.566 first step 400 ms
+
+### kinds4
+stack (heat kept), 5380 slots; pauses in the replay, ms: [1754, 1428, 1538, 2081, 1699, 1809, 1619, 1579, 1643, 2052, 1543, 2055]
+four requests of prose | heat of rejected drafts taken back (r10, r14)
+shipped fit                           29.22 tok/s  +0.00 ±0.00%  prose +0.00 code  +nan copy  +nan drafts  1.83 right 0.91 price 0.441 ±0.077 cutoff 0.667 first step 257 ms
+0.2, lower past 32, first 0.45        29.57 tok/s  +1.20 ±0.42%  prose +1.20 code  +nan copy  +nan drafts  2.64 right 0.86 price 0.206 ±0.037 cutoff 0.518 first step 246 ms
+four requests of code | heat of rejected drafts taken back (r10, r14)
+shipped fit                           27.23 tok/s  +0.00 ±0.00%  prose  +nan code +0.00 copy  +nan drafts  7.16 right 0.93 price 0.254 ±0.115 cutoff 0.623 first step 417 ms
+0.2, lower past 32, first 0.45        27.19 tok/s  -0.13 ±0.44%  prose  +nan code -0.13 copy  +nan drafts  7.09 right 0.93 price 0.209 ±0.048 cutoff 0.612 first step 373 ms
+four requests of prose | heat of rejected drafts kept (stack)
+shipped fit                           29.32 tok/s  +0.00 ±0.00%  prose +0.00 code  +nan copy  +nan drafts  1.87 right 0.90 price 0.430 ±0.090 cutoff 0.655 first step 249 ms
+0.2, lower past 32, first 0.45        29.88 tok/s  +1.92 ±0.25%  prose +1.92 code  +nan copy  +nan drafts  2.64 right 0.86 price 0.206 ±0.037 cutoff 0.518 first step 245 ms
+four requests of code | heat of rejected drafts kept (stack)
+shipped fit                           27.49 tok/s  +0.00 ±0.00%  prose  +nan code +0.00 copy  +nan drafts  7.31 right 0.92 price 0.246 ±0.121 cutoff 0.606 first step 424 ms
+0.2, lower past 32, first 0.45        27.52 tok/s  +0.14 ±0.16%  prose  +nan code +0.14 copy  +nan drafts  7.09 right 0.93 price 0.209 ±0.048 cutoff 0.612 first step 369 ms

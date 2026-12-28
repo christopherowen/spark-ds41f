@@ -49,6 +49,36 @@ expert), the replay gives 31 to 32 tok/s for the recorded plans; measured was 28
 exactly 32 rows. So the sum may come out on either side, and `copy-two` was added to the client to see it. A limit of 24 rows is no way out: four copies +3.0%,
 two copies -3.4%, eight requests -1.1%.
 
+## What the replay left out, and the price again
+
+The copies ran 12% faster in the replay than in boots. It was not a part of the step but the pool: the replay gave the model's layers all 5,640 slots. The drafter's
+experts live in the same pool, about 260 of them, and the recorded boots had 5,472 in all, so 5,212 for the model. With those the replay gives 27.4 and 28.2 tok/s for
+the two recorded groups; measured was 28.7 in both. The served 5,640 are 5,380 for the model.
+
+A second error hid behind it: the time of a step. The replay charged 7.2 ms a row and 0.93 a missing expert. Recorded steps of ordinary text say 57 ms + 2 to 3
+a row + 1.3 a missing expert. With one request the two errors cancel; elsewhere they do not. With both corrected, against boots of r10 on one node:
+
+| | replay | boots |
+| --- | ---: | ---: |
+| one request: price the fit arrives at / rows a step | 0.39 / 2.86 | 0.39 / 2.94 |
+| four requests of prose | 29.2 tok/s | 27.6 |
+| four requests of code | 27.2 tok/s | 27.2 |
+
+(The tables above mix prose with code in a batch of four or eight. Such requests share fewer experts, so they run at 21 to 24 tok/s.)
+
+The price was chosen again with both corrections, from 0.10 to 0.30. 0.20 stays: the best for one request, and never more than 0.8% below the best for two, four and
+eight. The change against the *shipped* fit, for the stack, is what the boots should show:
+
+| Requests | Predicted, `with` against `without` |
+| --- | ---: |
+| one | +1.9% (prose +1.9, code +2.0) |
+| four of prose / four of code | +1.9% / +0.1% |
+| four copies / two copies | -1.1% / -3.1% |
+| four different ones, prose and code together (not in the client) | +0.5% (prose -0.7, code +2.9) |
+| eight different ones (not in the client) | -1.3 ±0.6%, against the repaired fit |
+
+The copies were not repeated with the second correction, because their steps already had a time of their own.
+
 The scripts of the replays are not kept here: their input is a recording of served requests, which is deleted when this is done.
 
 ## Rules, set before the boots
