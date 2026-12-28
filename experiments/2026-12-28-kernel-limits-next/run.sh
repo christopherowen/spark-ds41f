@@ -18,7 +18,7 @@ if [[ $1 == all ]]; then
 fi
 out=$(realpath -m "$1") tool=$2; shift 2
 image=${IMAGE:-spark-ds41f:exp-candidate-91-r12} base=3474b662da9 tools=$PWD/experiments/2026-12-28-kernel-limits-by-shape/tools
-model=${MODEL_DIR:-$(ls -d "$HOME"/.cache/huggingface/hub/models--*1214*/snapshots/*/ 2>/dev/null | head -1)}
+model=${MODEL_DIR:-$(ls -d "$HOME"/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/*/ 2>/dev/null | head -1)}
 [[ -n $model ]] || { echo "no checkpoint: set MODEL_DIR"; exit 1; }
 work=$HOME/kernel-limits-next; mkdir -p "$(dirname "$out")" "$work/tilelang" "$work/base" "$work/cache"
 for name in indexer sparse_mla; do
