@@ -1,11 +1,32 @@
 # Matrix-multiply kernels compiled for throughput
 
 - **Date:** 2026-12-28
-- **Status:** kernels timed, compared and chosen; the directive is on for the winners. Not done: the engine with it (see "Boots").
+- **Status:** kernels timed, compared and chosen; the directive is on for 38 of them, compile check and kernel tests done. Not done: the engine with it (see "Boots").
 - **Base commit:** `df4128d1feb` (`exp/2026-12-27-candidate-91`, r12). The first and second runs used `3110838d417` (r10) and r7's image.
 - **Nodes:** the projections and the first runs on a Spaceport node (4 KiB pages), the rest on dgx1 (64 KiB pages, driver 580.196.07, 2,411 MHz). Every
   pair holds its own run without the directive on the same node, so no timing of one node is compared with one of the other.
 - **One variable:** the PTX directive `.pragma "mma_throughput";` in the entry function of a TileLang kernel, chosen kernel by kernel.
+
+## Result
+
+The directive is on for 38 kernel configurations (`runs/winners.json`) and nowhere else. All outputs are the same bytes. There is no switch.
+
+| Kernels | On | Gain in the state they are served in | Where |
+| --- | --- | --- | --- |
+| Drafter's Markov partials | 7 | +0.7 to +18% warm; one Spark's at 1 to 8 rows +0.5 to +1.8% | all shapes |
+| Grouped projections, 1024 x 4096 | 3 | up to +17% warm at 65 to 96 rows and +12% at 49 to 64, mean +9.8 and +7.7%; the third +0.7% | the first two on four Sparks |
+| Prefill's candidate scores | 1 | +5.5 and +7.4% | prompts; timed in the one-Spark engine only |
+| Wide prompt projection, 32768 x 1280 | 1 | +3.6 to +5.6% from 512 rows | four Sparks, prompts |
+| Other decode projections | 13 | +0.3 to +5.3% warm | four Sparks; five of them on one too, up to +0.5% |
+| Sparse attention | 11 | +1.0 to +2.8% | all shapes |
+| Expert strips of long prompts, 96-row tiles | 2 | four Sparks +0.1 to +0.7%, three up to +0.14% | prompts from 8,192 rows |
+
+**What it is worth in the engine is not measured.** By the shares of the one-Spark trace the gains there add up to under 0.3% of the GPU time, less than a
+boot resolves. For four Sparks, where the larger gains are, there is no trace to weigh them by. The large groups are level: steps' expert kernels (39% of the time with the prompts') and the head's screening pass.
+
+**For the integration agent:** take the package changes of `exp/2026-12-28-mma-throughput` against `df4128d1feb` (six files in
+`packages/spark_ds41/spark_ds41/tilelang/`: `throughput.py` is new, `gemm.py`, `indexer.py`, `moe.py`, `sparse_mla.py`, `vocab.py`); the cache keys of the 38 kernels
+change by themselves, no cache has to be cleared, and `tools/check_branch.sh` must end with "0 wrong" on the merged package.
 
 ## Why
 
@@ -125,6 +146,36 @@ itself does), because the key does not see those: `tools/mma_pairs.py` therefore
 | All cached | 1,798 | 774 |
 | Served on one Spark | 617 | 247 |
 | Served on four Sparks | 704 | 280 |
+
+### The branch's package
+
+`tools/check_branch.sh` builds every kernel of the changed modules from the branch and compares its machine code with the build that was timed. On dgx1, image r12:
+38 winners, all with the timed machine code and a new cache key, no other kernel with the directive (`runs/third/branch-check.json.gz`).
+
+The first form of this check did not say so when a winner lacked the directive, and that had happened: `decode_body` in `sparse_mla.py` builds two entry
+functions, and neither had it, so six of the attention kernels were listed but unchanged. The harness had timed them with it in both, and both have
+it now. The check reads the winners from `runs/winners.json` and fails on that package (five kernels named, the sixth is the same call under another text).
+
+TileLang gives two scratch buffers of `sparse_mla_kernel` their names in either order from build to build, so the machine code of one configuration can
+differ although nothing changed. The check therefore also compares a kernel with its own source without the directive.
+
+### Kernel tests
+
+`tools/branch_tests.sh` on dgx1: every test file that names a changed kernel maker, and those for the kernels' start-up, cache and PDL. They ran on
+the package before the decode kernels' fix, and the seven files that use sparse attention again after it. All tests of kernel outputs pass.
+
+These fail, none of them on a kernel's output (logs in `runs/third/test-logs.tar.gz`):
+
+| Test | Branch | Base commit | Why |
+| --- | --- | --- | --- |
+| `test_kv_cache_ds41_seams.py` | 6 of 92 | the same 6 | wants two small models from the Hub; the test container has no network |
+| `test_prepare_memory_awareness.py`, efficiency cores | 1 of 16 | the same | the test expects core 19 for the network proxy in a made-up CPU layout (`cpu_affinity`); not looked into |
+| `test_display_carveout.py`, isolation across processes | 1 of 28 | the same | the display memory cannot hold 1,968 MiB on this node |
+| `test_deepseek_v41_postload_startup.py`, one case | 1 of 8 | passes | out of memory with up to eight test containers at once; alone, all 8 pass (`tests-3`) |
+
+`bin/spark doctor` on dgx1 with that node's site map: configuration OK (without `--live`).
+
+### All kernels
 
 Among the 774, registers let fewer blocks run on an SM in 62 kernels and more in 63, and 32 spill registers to a stack or spill more (`tools/blocks.py`).
 
@@ -285,8 +336,8 @@ Every served kernel at the row counts it serves, three runs on dgx1 (`runs/third
 | 64 heads, window 128, index 512, page 256, `decode` 32 x 256 | faa8416466dc | 1 to 16 | 13 to 53 | -3.1 -3.6 -1.6 -1.0 | -2.32 | -1.55 | 2 | no |
 | 64 heads, window 128, index 512, page 128, `decode` 32 x 256 | 3be599ee092a | 1 to 16 | 13 to 50 | -3.6 -2.8 -2.4 -1.8 | -2.65 | -0.34 | 3 | no |
 
-- **Gain:** the kernels with the four-word Q/K path (index 512, `extend`, 32 x 256), +1.8 to +2.1% in both states; and most of those without an index
-  part, +1.0 to +2.8%. The first group had the directive since the first runs; the eight others are new in `THROUGHPUT_SPARSE_MLA`.
+- **On:** the first eleven. The kernels with the four-word Q/K path (index 512, `extend`, 32 x 256), +1.8 to +2.1% in both states; and most of those without an index
+  part, +1.0 to +2.8%. The first group had the directive since the first runs; the eight others are listed in `THROUGHPUT_SPARSE_MLA`.
 - **Lose:** kernels with an index part and without the four-word path: level to -2.7%. They stay without it.
 - `0c5d81368c85` passes the rule by its letter, but +0.24% is no more than the harness's noise, so it stays off, like the projection `9079177c71be`.
 - The outputs were identical in every launch compared.
