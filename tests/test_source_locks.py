@@ -104,6 +104,16 @@ HISTORICAL_PROFILES = {
     "experiments/2026-12-23-two-step-sliced-send/tp8-switched-two-step.json",
     "experiments/2026-12-23-two-step-sliced-send/tp8-switched.json",
     "experiments/2026-12-23-two-step-sliced-send/two-step-dev/tp4.json",
+    # Record-only candidate-91 r1 sub-round probe overlays before candidate-91/tp1.json advanced to r4..r7.
+    "experiments/2026-12-27-one-spark-limits/base.json",
+    "experiments/2026-12-27-one-spark-limits/chunk-64k.json",
+    "experiments/2026-12-27-one-spark-limits/copy30.json",
+    "experiments/2026-12-27-one-spark-limits/gpu-marks-64k.json",
+    "experiments/2026-12-27-one-spark-limits/gpu-marks.json",
+    "experiments/2026-12-27-one-spark-limits/kv-to-slots.json",
+    "experiments/2026-12-27-one-spark-limits/live-blocks.json",
+    "experiments/2026-12-27-one-spark-limits/skip.json",
+    "experiments/2026-12-27-one-spark-limits/start-marks.json",
 }
 
 # Experiments whose locks pointed at a mutable series before per-experiment or later edits.

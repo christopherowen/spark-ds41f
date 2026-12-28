@@ -1,0 +1,21 @@
+{
+  "notes": "The r6 image on one Spark from this task's own checkout, with the node's usual kernel and expert caches. Saved conversations on NVMe are off: the probe needs none, and the node's stored ones stay as they are.",
+  "extends": {
+    "config": "experiments/2026-12-25-vllm-0.36.0/tp1.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ]
+      ]
+    },
+    "deployment": {
+      "path": "{home}/spark-lab/agents/bos-distance/repo"
+    },
+    "kv_offload": null
+  }
+}

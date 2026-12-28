@@ -1,0 +1,2347 @@
+{
+ "agent: answers": {
+  "conversations": 39,
+  "replies": 600,
+  "steps": 16777,
+  "tokens_per_step": 2.358,
+  "ms_per_step": 27.37,
+  "copy_steps_pct": 2.54,
+  "refused_copy_steps_pct": 1.03,
+  "arms": {
+   "copies never refused": {
+    "steps_saved_pct": 0.6,
+    "steps_ci": [
+     0.0,
+     1.7
+    ],
+    "time_saved_pct": 0.27,
+    "time_ci": [
+     -0.23,
+     1.2
+    ],
+    "reply_time_p5_p50_p95": [
+     -2.65,
+     0.0,
+     0.0
+    ],
+    "worst_reply": -134.41,
+    "winners": 17,
+    "losers": 41,
+    "losers_added_ms": 1024,
+    "tokens_of_the_median_loser": 16,
+    "tokens_of_the_median_reply": 16,
+    "added_live_rows_per_step_saved": 7.7,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "keeps its size": {
+    "steps_saved_pct": 0.04,
+    "steps_ci": [
+     0.0,
+     0.07
+    ],
+    "time_saved_pct": 0.04,
+    "time_ci": [
+     -0.02,
+     0.09
+    ],
+    "reply_time_p5_p50_p95": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "worst_reply": -52.22,
+    "winners": 9,
+    "losers": 5,
+    "losers_added_ms": 223,
+    "tokens_of_the_median_loser": 59,
+    "tokens_of_the_median_reply": 16,
+    "added_live_rows_per_step_saved": -1.3,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "resumes at 8 tokens": {
+    "steps_saved_pct": 0.83,
+    "steps_ci": [
+     0.15,
+     2.04
+    ],
+    "time_saved_pct": 0.48,
+    "time_ci": [
+     0.04,
+     1.25
+    ],
+    "reply_time_p5_p50_p95": [
+     -17.51,
+     0.0,
+     13.69
+    ],
+    "worst_reply": -197.8,
+    "winners": 59,
+    "losers": 71,
+    "losers_added_ms": 1955,
+    "tokens_of_the_median_loser": 16,
+    "tokens_of_the_median_reply": 16,
+    "added_live_rows_per_step_saved": 5.2,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "resumes at 4 tokens": {
+    "steps_saved_pct": 0.85,
+    "steps_ci": [
+     0.0,
+     2.07
+    ],
+    "time_saved_pct": -0.26,
+    "time_ci": [
+     -1.02,
+     0.46
+    ],
+    "reply_time_p5_p50_p95": [
+     -51.36,
+     0.0,
+     29.71
+    ],
+    "worst_reply": -194.57,
+    "winners": 98,
+    "losers": 170,
+    "losers_added_ms": 6301,
+    "tokens_of_the_median_loser": 18,
+    "tokens_of_the_median_reply": 16,
+    "added_live_rows_per_step_saved": 21.8,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "find its place": {
+    "steps_saved_pct": 0.69,
+    "steps_ci": [
+     -0.24,
+     2.17
+    ],
+    "time_saved_pct": -0.65,
+    "time_ci": [
+     -1.34,
+     0.07
+    ],
+    "reply_time_p5_p50_p95": [
+     -50.84,
+     0.0,
+     13.55
+    ],
+    "worst_reply": -167.62,
+    "winners": 66,
+    "losers": 176,
+    "losers_added_ms": 7161,
+    "tokens_of_the_median_loser": 22,
+    "tokens_of_the_median_reply": 16,
+    "added_live_rows_per_step_saved": 32.2,
+    "learner_steps_pct": 4.8,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 1.61
+   },
+   "words": {
+    "steps_saved_pct": 0.7,
+    "steps_ci": [
+     -0.28,
+     2.02
+    ],
+    "time_saved_pct": -0.64,
+    "time_ci": [
+     -1.35,
+     0.28
+    ],
+    "reply_time_p5_p50_p95": [
+     -50.84,
+     0.0,
+     14.29
+    ],
+    "worst_reply": -152.52,
+    "winners": 68,
+    "losers": 178,
+    "losers_added_ms": 7268,
+    "tokens_of_the_median_loser": 22,
+    "tokens_of_the_median_reply": 16,
+    "added_live_rows_per_step_saved": 32.1,
+    "learner_steps_pct": 4.85,
+    "edit_steps_pct": 0.29,
+    "worse_than_dspark_steps_pct": 1.66
+   },
+   "words, numbers": {
+    "steps_saved_pct": 0.68,
+    "steps_ci": [
+     -0.32,
+     2.27
+    ],
+    "time_saved_pct": -0.71,
+    "time_ci": [
+     -1.5,
+     0.18
+    ],
+    "reply_time_p5_p50_p95": [
+     -52.53,
+     0.0,
+     14.34
+    ],
+    "worst_reply": -197.8,
+    "winners": 67,
+    "losers": 183,
+    "losers_added_ms": 7629,
+    "tokens_of_the_median_loser": 22,
+    "tokens_of_the_median_reply": 16,
+    "added_live_rows_per_step_saved": 34.7,
+    "learner_steps_pct": 4.89,
+    "edit_steps_pct": 0.28,
+    "worse_than_dspark_steps_pct": 1.66
+   },
+   "words, numbers, pieces": {
+    "steps_saved_pct": 0.63,
+    "steps_ci": [
+     -0.35,
+     2.22
+    ],
+    "time_saved_pct": -0.75,
+    "time_ci": [
+     -1.51,
+     0.06
+    ],
+    "reply_time_p5_p50_p95": [
+     -53.65,
+     0.0,
+     14.39
+    ],
+    "worst_reply": -197.8,
+    "winners": 72,
+    "losers": 188,
+    "losers_added_ms": 7788,
+    "tokens_of_the_median_loser": 20,
+    "tokens_of_the_median_reply": 16,
+    "added_live_rows_per_step_saved": 37.7,
+    "learner_steps_pct": 4.86,
+    "edit_steps_pct": 0.57,
+    "worse_than_dspark_steps_pct": 1.69
+   },
+   "all edits": {
+    "steps_saved_pct": 0.63,
+    "steps_ci": [
+     -0.41,
+     2.15
+    ],
+    "time_saved_pct": -0.72,
+    "time_ci": [
+     -1.39,
+     0.3
+    ],
+    "reply_time_p5_p50_p95": [
+     -53.65,
+     0.0,
+     14.39
+    ],
+    "worst_reply": -197.8,
+    "winners": 72,
+    "losers": 187,
+    "losers_added_ms": 7627,
+    "tokens_of_the_median_loser": 20,
+    "tokens_of_the_median_reply": 16,
+    "added_live_rows_per_step_saved": 36.3,
+    "learner_steps_pct": 4.84,
+    "edit_steps_pct": 0.56,
+    "worse_than_dspark_steps_pct": 1.69
+   },
+   "find its place, guarded": {
+    "steps_saved_pct": 0.52,
+    "steps_ci": [
+     -0.16,
+     1.78
+    ],
+    "time_saved_pct": -0.23,
+    "time_ci": [
+     -0.79,
+     0.37
+    ],
+    "reply_time_p5_p50_p95": [
+     -29.5,
+     0.0,
+     2.11
+    ],
+    "worst_reply": -109.12,
+    "winners": 34,
+    "losers": 112,
+    "losers_added_ms": 4129,
+    "tokens_of_the_median_loser": 22,
+    "tokens_of_the_median_reply": 16,
+    "added_live_rows_per_step_saved": 24.0,
+    "learner_steps_pct": 1.75,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.7
+   },
+   "all edits, guarded": {
+    "steps_saved_pct": 0.48,
+    "steps_ci": [
+     -0.29,
+     1.93
+    ],
+    "time_saved_pct": -0.28,
+    "time_ci": [
+     -0.99,
+     0.52
+    ],
+    "reply_time_p5_p50_p95": [
+     -34.17,
+     0.0,
+     3.17
+    ],
+    "worst_reply": -152.52,
+    "winners": 42,
+    "losers": 128,
+    "losers_added_ms": 4669,
+    "tokens_of_the_median_loser": 20,
+    "tokens_of_the_median_reply": 16,
+    "added_live_rows_per_step_saved": 27.0,
+    "learner_steps_pct": 1.84,
+    "edit_steps_pct": 0.38,
+    "worse_than_dspark_steps_pct": 0.8
+   },
+   "all edits, in hindsight": {
+    "steps_saved_pct": 2.67,
+    "steps_ci": [
+     1.14,
+     4.91
+    ],
+    "time_saved_pct": 2.08,
+    "time_ci": [
+     0.77,
+     3.89
+    ],
+    "reply_time_p5_p50_p95": [
+     -48.21,
+     0.0,
+     28.62
+    ],
+    "worst_reply": -168.69,
+    "winners": 134,
+    "losers": 103,
+    "losers_added_ms": 4106,
+    "tokens_of_the_median_loser": 16,
+    "tokens_of_the_median_reply": 16,
+    "added_live_rows_per_step_saved": 1.0,
+    "learner_steps_pct": 3.08,
+    "edit_steps_pct": 0.31,
+    "worse_than_dspark_steps_pct": 0.0
+   }
+  }
+ },
+ "agent: commands": {
+  "conversations": 24,
+  "replies": 333,
+  "steps": 30338,
+  "tokens_per_step": 3.166,
+  "ms_per_step": 28.98,
+  "copy_steps_pct": 9.74,
+  "refused_copy_steps_pct": 1.59,
+  "arms": {
+   "copies never refused": {
+    "steps_saved_pct": 0.74,
+    "steps_ci": [
+     0.41,
+     1.01
+    ],
+    "time_saved_pct": 0.42,
+    "time_ci": [
+     0.19,
+     0.61
+    ],
+    "reply_time_p5_p50_p95": [
+     -1.0,
+     0.0,
+     2.97
+    ],
+    "worst_reply": -11.43,
+    "winners": 40,
+    "losers": 16,
+    "losers_added_ms": 574,
+    "tokens_of_the_median_loser": 138,
+    "tokens_of_the_median_reply": 215,
+    "added_live_rows_per_step_saved": 5.2,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "keeps its size": {
+    "steps_saved_pct": 0.06,
+    "steps_ci": [
+     0.02,
+     0.11
+    ],
+    "time_saved_pct": 0.02,
+    "time_ci": [
+     -0.03,
+     0.08
+    ],
+    "reply_time_p5_p50_p95": [
+     -0.83,
+     0.0,
+     0.81
+    ],
+    "worst_reply": -5.81,
+    "winners": 14,
+    "losers": 13,
+    "losers_added_ms": 433,
+    "tokens_of_the_median_loser": 189,
+    "tokens_of_the_median_reply": 215,
+    "added_live_rows_per_step_saved": 16.6,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "resumes at 8 tokens": {
+    "steps_saved_pct": 1.56,
+    "steps_ci": [
+     1.18,
+     2.02
+    ],
+    "time_saved_pct": 0.88,
+    "time_ci": [
+     0.68,
+     1.19
+    ],
+    "reply_time_p5_p50_p95": [
+     -2.22,
+     0.0,
+     7.95
+    ],
+    "worst_reply": -24.49,
+    "winners": 114,
+    "losers": 37,
+    "losers_added_ms": 2687,
+    "tokens_of_the_median_loser": 213,
+    "tokens_of_the_median_reply": 215,
+    "added_live_rows_per_step_saved": 4.3,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "resumes at 4 tokens": {
+    "steps_saved_pct": 1.06,
+    "steps_ci": [
+     0.5,
+     1.76
+    ],
+    "time_saved_pct": -0.61,
+    "time_ci": [
+     -1.08,
+     -0.13
+    ],
+    "reply_time_p5_p50_p95": [
+     -7.72,
+     0.0,
+     9.39
+    ],
+    "worst_reply": -24.58,
+    "winners": 100,
+    "losers": 132,
+    "losers_added_ms": 14820,
+    "tokens_of_the_median_loser": 280,
+    "tokens_of_the_median_reply": 215,
+    "added_live_rows_per_step_saved": 25.4,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "find its place": {
+    "steps_saved_pct": 2.22,
+    "steps_ci": [
+     1.56,
+     2.58
+    ],
+    "time_saved_pct": 1.13,
+    "time_ci": [
+     0.65,
+     1.45
+    ],
+    "reply_time_p5_p50_p95": [
+     -3.39,
+     0.33,
+     11.52
+    ],
+    "worst_reply": -12.76,
+    "winners": 139,
+    "losers": 61,
+    "losers_added_ms": 3416,
+    "tokens_of_the_median_loser": 217,
+    "tokens_of_the_median_reply": 215,
+    "added_live_rows_per_step_saved": 4.6,
+    "learner_steps_pct": 6.1,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 1.74
+   },
+   "words": {
+    "steps_saved_pct": 2.52,
+    "steps_ci": [
+     2.04,
+     2.87
+    ],
+    "time_saved_pct": 1.38,
+    "time_ci": [
+     0.98,
+     1.68
+    ],
+    "reply_time_p5_p50_p95": [
+     -3.82,
+     0.5,
+     12.8
+    ],
+    "worst_reply": -12.76,
+    "winners": 145,
+    "losers": 68,
+    "losers_added_ms": 3860,
+    "tokens_of_the_median_loser": 204,
+    "tokens_of_the_median_reply": 215,
+    "added_live_rows_per_step_saved": 3.9,
+    "learner_steps_pct": 6.44,
+    "edit_steps_pct": 0.99,
+    "worse_than_dspark_steps_pct": 1.89
+   },
+   "words, numbers": {
+    "steps_saved_pct": 2.44,
+    "steps_ci": [
+     1.96,
+     2.85
+    ],
+    "time_saved_pct": 1.34,
+    "time_ci": [
+     0.9,
+     1.69
+    ],
+    "reply_time_p5_p50_p95": [
+     -4.01,
+     0.5,
+     12.45
+    ],
+    "worst_reply": -12.76,
+    "winners": 145,
+    "losers": 68,
+    "losers_added_ms": 3904,
+    "tokens_of_the_median_loser": 204,
+    "tokens_of_the_median_reply": 215,
+    "added_live_rows_per_step_saved": 3.9,
+    "learner_steps_pct": 6.38,
+    "edit_steps_pct": 0.98,
+    "worse_than_dspark_steps_pct": 1.88
+   },
+   "words, numbers, pieces": {
+    "steps_saved_pct": 2.59,
+    "steps_ci": [
+     1.98,
+     3.15
+    ],
+    "time_saved_pct": 1.45,
+    "time_ci": [
+     0.81,
+     1.97
+    ],
+    "reply_time_p5_p50_p95": [
+     -4.78,
+     0.39,
+     12.8
+    ],
+    "worst_reply": -13.08,
+    "winners": 143,
+    "losers": 72,
+    "losers_added_ms": 4176,
+    "tokens_of_the_median_loser": 204,
+    "tokens_of_the_median_reply": 215,
+    "added_live_rows_per_step_saved": 3.8,
+    "learner_steps_pct": 6.71,
+    "edit_steps_pct": 1.88,
+    "worse_than_dspark_steps_pct": 1.99
+   },
+   "all edits": {
+    "steps_saved_pct": 2.6,
+    "steps_ci": [
+     1.95,
+     3.2
+    ],
+    "time_saved_pct": 1.49,
+    "time_ci": [
+     0.76,
+     2.13
+    ],
+    "reply_time_p5_p50_p95": [
+     -4.07,
+     0.38,
+     12.8
+    ],
+    "worst_reply": -13.08,
+    "winners": 144,
+    "losers": 68,
+    "losers_added_ms": 4030,
+    "tokens_of_the_median_loser": 217,
+    "tokens_of_the_median_reply": 215,
+    "added_live_rows_per_step_saved": 3.5,
+    "learner_steps_pct": 6.59,
+    "edit_steps_pct": 1.76,
+    "worse_than_dspark_steps_pct": 1.93
+   },
+   "find its place, guarded": {
+    "steps_saved_pct": 1.12,
+    "steps_ci": [
+     0.81,
+     1.41
+    ],
+    "time_saved_pct": 0.56,
+    "time_ci": [
+     0.3,
+     0.83
+    ],
+    "reply_time_p5_p50_p95": [
+     -2.74,
+     0.0,
+     5.66
+    ],
+    "worst_reply": -11.17,
+    "winners": 78,
+    "losers": 47,
+    "losers_added_ms": 2012,
+    "tokens_of_the_median_loser": 200,
+    "tokens_of_the_median_reply": 215,
+    "added_live_rows_per_step_saved": 5.2,
+    "learner_steps_pct": 2.13,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.58
+   },
+   "all edits, guarded": {
+    "steps_saved_pct": 1.27,
+    "steps_ci": [
+     0.82,
+     1.62
+    ],
+    "time_saved_pct": 0.66,
+    "time_ci": [
+     0.17,
+     0.98
+    ],
+    "reply_time_p5_p50_p95": [
+     -3.7,
+     0.0,
+     7.71
+    ],
+    "worst_reply": -13.08,
+    "winners": 79,
+    "losers": 58,
+    "losers_added_ms": 2717,
+    "tokens_of_the_median_loser": 198,
+    "tokens_of_the_median_reply": 215,
+    "added_live_rows_per_step_saved": 5.0,
+    "learner_steps_pct": 2.69,
+    "edit_steps_pct": 1.01,
+    "worse_than_dspark_steps_pct": 0.83
+   },
+   "all edits, in hindsight": {
+    "steps_saved_pct": 6.16,
+    "steps_ci": [
+     5.51,
+     6.85
+    ],
+    "time_saved_pct": 5.59,
+    "time_ci": [
+     4.97,
+     6.29
+    ],
+    "reply_time_p5_p50_p95": [
+     -0.32,
+     4.75,
+     20.28
+    ],
+    "worst_reply": -5.35,
+    "winners": 275,
+    "losers": 9,
+    "losers_added_ms": 232,
+    "tokens_of_the_median_loser": 107,
+    "tokens_of_the_median_reply": 215,
+    "added_live_rows_per_step_saved": -2.7,
+    "learner_steps_pct": 5.0,
+    "edit_steps_pct": 1.05,
+    "worse_than_dspark_steps_pct": 0.0
+   }
+  }
+ },
+ "agent: file edits": {
+  "conversations": 8,
+  "replies": 35,
+  "steps": 3284,
+  "tokens_per_step": 3.569,
+  "ms_per_step": 29.86,
+  "copy_steps_pct": 13.34,
+  "refused_copy_steps_pct": 1.61,
+  "arms": {
+   "copies never refused": {
+    "steps_saved_pct": 0.88,
+    "steps_ci": [
+     0.16,
+     1.7
+    ],
+    "time_saved_pct": 0.57,
+    "time_ci": [
+     0.0,
+     1.01
+    ],
+    "reply_time_p5_p50_p95": [
+     0.0,
+     0.0,
+     4.71
+    ],
+    "worst_reply": -0.9,
+    "winners": 6,
+    "losers": 0,
+    "losers_added_ms": 0,
+    "tokens_of_the_median_loser": null,
+    "tokens_of_the_median_reply": 249,
+    "added_live_rows_per_step_saved": 2.6,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "keeps its size": {
+    "steps_saved_pct": 0.27,
+    "steps_ci": [
+     0.04,
+     0.52
+    ],
+    "time_saved_pct": 0.24,
+    "time_ci": [
+     -0.06,
+     0.51
+    ],
+    "reply_time_p5_p50_p95": [
+     -0.84,
+     0.0,
+     4.57
+    ],
+    "worst_reply": -1.23,
+    "winners": 3,
+    "losers": 1,
+    "losers_added_ms": 31,
+    "tokens_of_the_median_loser": 227,
+    "tokens_of_the_median_reply": 249,
+    "added_live_rows_per_step_saved": 2.0,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "resumes at 8 tokens": {
+    "steps_saved_pct": 0.52,
+    "steps_ci": [
+     -2.86,
+     2.69
+    ],
+    "time_saved_pct": 0.03,
+    "time_ci": [
+     -2.18,
+     1.45
+    ],
+    "reply_time_p5_p50_p95": [
+     -2.03,
+     0.2,
+     6.4
+    ],
+    "worst_reply": -5.79,
+    "winners": 14,
+    "losers": 5,
+    "losers_added_ms": 1048,
+    "tokens_of_the_median_loser": 177,
+    "tokens_of_the_median_reply": 249,
+    "added_live_rows_per_step_saved": 15.2,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "resumes at 4 tokens": {
+    "steps_saved_pct": 0.4,
+    "steps_ci": [
+     -2.52,
+     3.42
+    ],
+    "time_saved_pct": -1.31,
+    "time_ci": [
+     -3.37,
+     0.84
+    ],
+    "reply_time_p5_p50_p95": [
+     -7.65,
+     0.0,
+     8.22
+    ],
+    "worst_reply": -8.71,
+    "winners": 13,
+    "losers": 16,
+    "losers_added_ms": 2722,
+    "tokens_of_the_median_loser": 292,
+    "tokens_of_the_median_reply": 249,
+    "added_live_rows_per_step_saved": 79.2,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "find its place": {
+    "steps_saved_pct": 2.25,
+    "steps_ci": [
+     0.4,
+     4.32
+    ],
+    "time_saved_pct": 0.44,
+    "time_ci": [
+     -1.16,
+     1.92
+    ],
+    "reply_time_p5_p50_p95": [
+     -3.79,
+     -0.36,
+     4.69
+    ],
+    "worst_reply": -3.89,
+    "winners": 10,
+    "losers": 14,
+    "losers_added_ms": 853,
+    "tokens_of_the_median_loser": 249,
+    "tokens_of_the_median_reply": 249,
+    "added_live_rows_per_step_saved": 10.7,
+    "learner_steps_pct": 8.38,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 2.55
+   },
+   "words": {
+    "steps_saved_pct": 3.93,
+    "steps_ci": [
+     0.49,
+     8.24
+    ],
+    "time_saved_pct": 1.9,
+    "time_ci": [
+     -1.01,
+     5.27
+    ],
+    "reply_time_p5_p50_p95": [
+     -4.23,
+     -0.35,
+     14.27
+    ],
+    "worst_reply": -9.89,
+    "winners": 11,
+    "losers": 14,
+    "losers_added_ms": 924,
+    "tokens_of_the_median_loser": 249,
+    "tokens_of_the_median_reply": 249,
+    "added_live_rows_per_step_saved": 5.1,
+    "learner_steps_pct": 9.16,
+    "edit_steps_pct": 2.31,
+    "worse_than_dspark_steps_pct": 2.69
+   },
+   "words, numbers": {
+    "steps_saved_pct": 3.32,
+    "steps_ci": [
+     0.46,
+     6.45
+    ],
+    "time_saved_pct": 1.44,
+    "time_ci": [
+     -1.16,
+     4.22
+    ],
+    "reply_time_p5_p50_p95": [
+     -4.23,
+     -0.35,
+     14.27
+    ],
+    "worst_reply": -9.89,
+    "winners": 11,
+    "losers": 14,
+    "losers_added_ms": 924,
+    "tokens_of_the_median_loser": 249,
+    "tokens_of_the_median_reply": 249,
+    "added_live_rows_per_step_saved": 6.0,
+    "learner_steps_pct": 8.79,
+    "edit_steps_pct": 1.57,
+    "worse_than_dspark_steps_pct": 2.61
+   },
+   "words, numbers, pieces": {
+    "steps_saved_pct": 3.05,
+    "steps_ci": [
+     -0.04,
+     6.29
+    ],
+    "time_saved_pct": 0.93,
+    "time_ci": [
+     -2.09,
+     3.81
+    ],
+    "reply_time_p5_p50_p95": [
+     -5.41,
+     0.0,
+     13.0
+    ],
+    "worst_reply": -9.89,
+    "winners": 11,
+    "losers": 14,
+    "losers_added_ms": 1235,
+    "tokens_of_the_median_loser": 249,
+    "tokens_of_the_median_reply": 249,
+    "added_live_rows_per_step_saved": 8.4,
+    "learner_steps_pct": 9.42,
+    "edit_steps_pct": 3.55,
+    "worse_than_dspark_steps_pct": 2.86
+   },
+   "all edits": {
+    "steps_saved_pct": 2.86,
+    "steps_ci": [
+     0.1,
+     5.87
+    ],
+    "time_saved_pct": 0.82,
+    "time_ci": [
+     -2.18,
+     3.0
+    ],
+    "reply_time_p5_p50_p95": [
+     -5.41,
+     0.0,
+     9.6
+    ],
+    "worst_reply": -9.89,
+    "winners": 12,
+    "losers": 14,
+    "losers_added_ms": 1226,
+    "tokens_of_the_median_loser": 249,
+    "tokens_of_the_median_reply": 249,
+    "added_live_rows_per_step_saved": 8.6,
+    "learner_steps_pct": 9.28,
+    "edit_steps_pct": 3.45,
+    "worse_than_dspark_steps_pct": 2.79
+   },
+   "find its place, guarded": {
+    "steps_saved_pct": 2.19,
+    "steps_ci": [
+     0.58,
+     3.77
+    ],
+    "time_saved_pct": 1.19,
+    "time_ci": [
+     -0.12,
+     2.16
+    ],
+    "reply_time_p5_p50_p95": [
+     -2.71,
+     0.0,
+     4.94
+    ],
+    "worst_reply": -3.07,
+    "winners": 10,
+    "losers": 7,
+    "losers_added_ms": 287,
+    "tokens_of_the_median_loser": 216,
+    "tokens_of_the_median_reply": 249,
+    "added_live_rows_per_step_saved": 4.0,
+    "learner_steps_pct": 3.64,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.78
+   },
+   "all edits, guarded": {
+    "steps_saved_pct": 2.31,
+    "steps_ci": [
+     0.0,
+     4.2
+    ],
+    "time_saved_pct": 1.09,
+    "time_ci": [
+     -0.7,
+     2.5
+    ],
+    "reply_time_p5_p50_p95": [
+     -3.74,
+     0.0,
+     6.1
+    ],
+    "worst_reply": -6.84,
+    "winners": 12,
+    "losers": 10,
+    "losers_added_ms": 703,
+    "tokens_of_the_median_loser": 292,
+    "tokens_of_the_median_reply": 249,
+    "added_live_rows_per_step_saved": 5.2,
+    "learner_steps_pct": 4.52,
+    "edit_steps_pct": 1.9,
+    "worse_than_dspark_steps_pct": 1.15
+   },
+   "all edits, in hindsight": {
+    "steps_saved_pct": 8.86,
+    "steps_ci": [
+     5.89,
+     12.27
+    ],
+    "time_saved_pct": 7.93,
+    "time_ci": [
+     5.5,
+     10.65
+    ],
+    "reply_time_p5_p50_p95": [
+     0.0,
+     6.58,
+     21.15
+    ],
+    "worst_reply": -0.8,
+    "winners": 30,
+    "losers": 0,
+    "losers_added_ms": 0,
+    "tokens_of_the_median_loser": null,
+    "tokens_of_the_median_reply": 249,
+    "added_live_rows_per_step_saved": -3.1,
+    "learner_steps_pct": 7.02,
+    "edit_steps_pct": 2.17,
+    "worse_than_dspark_steps_pct": 0.0
+   }
+  }
+ },
+ "agent: file writes": {
+  "conversations": 11,
+  "replies": 57,
+  "steps": 45633,
+  "tokens_per_step": 2.72,
+  "ms_per_step": 27.94,
+  "copy_steps_pct": 5.13,
+  "refused_copy_steps_pct": 0.96,
+  "arms": {
+   "copies never refused": {
+    "steps_saved_pct": 0.58,
+    "steps_ci": [
+     0.19,
+     0.98
+    ],
+    "time_saved_pct": 0.42,
+    "time_ci": [
+     0.12,
+     0.76
+    ],
+    "reply_time_p5_p50_p95": [
+     0.0,
+     0.02,
+     2.36
+    ],
+    "worst_reply": -0.16,
+    "winners": 3,
+    "losers": 0,
+    "losers_added_ms": 0,
+    "tokens_of_the_median_loser": null,
+    "tokens_of_the_median_reply": 1962,
+    "added_live_rows_per_step_saved": 2.6,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "keeps its size": {
+    "steps_saved_pct": 0.05,
+    "steps_ci": [
+     0.02,
+     0.07
+    ],
+    "time_saved_pct": 0.02,
+    "time_ci": [
+     0.0,
+     0.04
+    ],
+    "reply_time_p5_p50_p95": [
+     -0.29,
+     0.0,
+     0.3
+    ],
+    "worst_reply": -0.97,
+    "winners": 0,
+    "losers": 0,
+    "losers_added_ms": 0,
+    "tokens_of_the_median_loser": null,
+    "tokens_of_the_median_reply": 1962,
+    "added_live_rows_per_step_saved": 13.5,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "resumes at 8 tokens": {
+    "steps_saved_pct": 0.14,
+    "steps_ci": [
+     -0.25,
+     0.45
+    ],
+    "time_saved_pct": 0.0,
+    "time_ci": [
+     -0.19,
+     0.22
+    ],
+    "reply_time_p5_p50_p95": [
+     -1.62,
+     0.18,
+     3.33
+    ],
+    "worst_reply": -2.48,
+    "winners": 10,
+    "losers": 7,
+    "losers_added_ms": 4132,
+    "tokens_of_the_median_loser": 3165,
+    "tokens_of_the_median_reply": 1962,
+    "added_live_rows_per_step_saved": 15.7,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "resumes at 4 tokens": {
+    "steps_saved_pct": -1.27,
+    "steps_ci": [
+     -1.59,
+     -0.88
+    ],
+    "time_saved_pct": -1.39,
+    "time_ci": [
+     -1.58,
+     -1.15
+    ],
+    "reply_time_p5_p50_p95": [
+     -3.86,
+     -1.43,
+     4.38
+    ],
+    "worst_reply": -8.27,
+    "winners": 7,
+    "losers": 34,
+    "losers_added_ms": 18489,
+    "tokens_of_the_median_loser": 2516,
+    "tokens_of_the_median_reply": 1962,
+    "added_live_rows_per_step_saved": null,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "find its place": {
+    "steps_saved_pct": 1.0,
+    "steps_ci": [
+     0.45,
+     1.46
+    ],
+    "time_saved_pct": 0.11,
+    "time_ci": [
+     -0.43,
+     0.5
+    ],
+    "reply_time_p5_p50_p95": [
+     -1.49,
+     0.0,
+     4.17
+    ],
+    "worst_reply": -2.38,
+    "winners": 9,
+    "losers": 8,
+    "losers_added_ms": 1786,
+    "tokens_of_the_median_loser": 897,
+    "tokens_of_the_median_reply": 1962,
+    "added_live_rows_per_step_saved": 12.7,
+    "learner_steps_pct": 4.79,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 1.55
+   },
+   "words": {
+    "steps_saved_pct": 1.56,
+    "steps_ci": [
+     0.68,
+     2.28
+    ],
+    "time_saved_pct": 0.61,
+    "time_ci": [
+     -0.09,
+     1.27
+    ],
+    "reply_time_p5_p50_p95": [
+     -1.49,
+     0.18,
+     9.87
+    ],
+    "worst_reply": -2.38,
+    "winners": 15,
+    "losers": 7,
+    "losers_added_ms": 1700,
+    "tokens_of_the_median_loser": 897,
+    "tokens_of_the_median_reply": 1962,
+    "added_live_rows_per_step_saved": 7.5,
+    "learner_steps_pct": 5.13,
+    "edit_steps_pct": 0.91,
+    "worse_than_dspark_steps_pct": 1.59
+   },
+   "words, numbers": {
+    "steps_saved_pct": 1.49,
+    "steps_ci": [
+     0.72,
+     2.28
+    ],
+    "time_saved_pct": 0.56,
+    "time_ci": [
+     -0.11,
+     1.22
+    ],
+    "reply_time_p5_p50_p95": [
+     -1.49,
+     0.15,
+     7.6
+    ],
+    "worst_reply": -2.38,
+    "winners": 15,
+    "losers": 8,
+    "losers_added_ms": 2045,
+    "tokens_of_the_median_loser": 2113,
+    "tokens_of_the_median_reply": 1962,
+    "added_live_rows_per_step_saved": 7.9,
+    "learner_steps_pct": 5.09,
+    "edit_steps_pct": 0.87,
+    "worse_than_dspark_steps_pct": 1.58
+   },
+   "words, numbers, pieces": {
+    "steps_saved_pct": 1.51,
+    "steps_ci": [
+     0.71,
+     2.23
+    ],
+    "time_saved_pct": 0.57,
+    "time_ci": [
+     -0.14,
+     1.18
+    ],
+    "reply_time_p5_p50_p95": [
+     -1.49,
+     0.16,
+     7.6
+    ],
+    "worst_reply": -2.38,
+    "winners": 15,
+    "losers": 8,
+    "losers_added_ms": 2164,
+    "tokens_of_the_median_loser": 2113,
+    "tokens_of_the_median_reply": 1962,
+    "added_live_rows_per_step_saved": 7.7,
+    "learner_steps_pct": 5.16,
+    "edit_steps_pct": 1.45,
+    "worse_than_dspark_steps_pct": 1.59
+   },
+   "all edits": {
+    "steps_saved_pct": 1.46,
+    "steps_ci": [
+     0.65,
+     2.1
+    ],
+    "time_saved_pct": 0.55,
+    "time_ci": [
+     -0.15,
+     1.23
+    ],
+    "reply_time_p5_p50_p95": [
+     -1.49,
+     0.14,
+     7.6
+    ],
+    "worst_reply": -2.38,
+    "winners": 14,
+    "losers": 9,
+    "losers_added_ms": 2466,
+    "tokens_of_the_median_loser": 1962,
+    "tokens_of_the_median_reply": 1962,
+    "added_live_rows_per_step_saved": 7.8,
+    "learner_steps_pct": 5.09,
+    "edit_steps_pct": 1.39,
+    "worse_than_dspark_steps_pct": 1.56
+   },
+   "find its place, guarded": {
+    "steps_saved_pct": 0.98,
+    "steps_ci": [
+     0.48,
+     1.47
+    ],
+    "time_saved_pct": 0.58,
+    "time_ci": [
+     0.19,
+     0.99
+    ],
+    "reply_time_p5_p50_p95": [
+     -0.72,
+     0.21,
+     4.82
+    ],
+    "worst_reply": -2.19,
+    "winners": 12,
+    "losers": 2,
+    "losers_added_ms": 312,
+    "tokens_of_the_median_loser": 1962,
+    "tokens_of_the_median_reply": 1962,
+    "added_live_rows_per_step_saved": 4.3,
+    "learner_steps_pct": 1.32,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.32
+   },
+   "all edits, guarded": {
+    "steps_saved_pct": 1.28,
+    "steps_ci": [
+     0.53,
+     2.1
+    ],
+    "time_saved_pct": 0.85,
+    "time_ci": [
+     0.28,
+     1.57
+    ],
+    "reply_time_p5_p50_p95": [
+     -0.68,
+     0.24,
+     10.71
+    ],
+    "worst_reply": -2.19,
+    "winners": 14,
+    "losers": 1,
+    "losers_added_ms": 215,
+    "tokens_of_the_median_loser": 897,
+    "tokens_of_the_median_reply": 1962,
+    "added_live_rows_per_step_saved": 2.9,
+    "learner_steps_pct": 1.61,
+    "edit_steps_pct": 0.69,
+    "worse_than_dspark_steps_pct": 0.38
+   },
+   "all edits, in hindsight": {
+    "steps_saved_pct": 3.88,
+    "steps_ci": [
+     2.89,
+     4.69
+    ],
+    "time_saved_pct": 3.55,
+    "time_ci": [
+     2.85,
+     4.2
+    ],
+    "reply_time_p5_p50_p95": [
+     0.99,
+     3.12,
+     16.59
+    ],
+    "worst_reply": 0.71,
+    "winners": 54,
+    "losers": 0,
+    "losers_added_ms": 0,
+    "tokens_of_the_median_loser": null,
+    "tokens_of_the_median_reply": 1962,
+    "added_live_rows_per_step_saved": -2.1,
+    "learner_steps_pct": 2.92,
+    "edit_steps_pct": 0.76,
+    "worse_than_dspark_steps_pct": 0.0
+   }
+  }
+ },
+ "agent: other calls": {
+  "conversations": 23,
+  "replies": 161,
+  "steps": 4962,
+  "tokens_per_step": 5.5,
+  "ms_per_step": 33.91,
+  "copy_steps_pct": 33.13,
+  "refused_copy_steps_pct": 3.79,
+  "arms": {
+   "copies never refused": {
+    "steps_saved_pct": 1.89,
+    "steps_ci": [
+     0.91,
+     2.79
+    ],
+    "time_saved_pct": 1.0,
+    "time_ci": [
+     0.34,
+     1.56
+    ],
+    "reply_time_p5_p50_p95": [
+     -0.22,
+     0.0,
+     5.1
+    ],
+    "worst_reply": -5.47,
+    "winners": 24,
+    "losers": 5,
+    "losers_added_ms": 70,
+    "tokens_of_the_median_loser": 135,
+    "tokens_of_the_median_reply": 102,
+    "added_live_rows_per_step_saved": 3.6,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "keeps its size": {
+    "steps_saved_pct": 0.83,
+    "steps_ci": [
+     0.41,
+     1.42
+    ],
+    "time_saved_pct": 0.68,
+    "time_ci": [
+     0.2,
+     1.29
+    ],
+    "reply_time_p5_p50_p95": [
+     -1.79,
+     0.0,
+     3.61
+    ],
+    "worst_reply": -6.64,
+    "winners": 21,
+    "losers": 15,
+    "losers_added_ms": 355,
+    "tokens_of_the_median_loser": 170,
+    "tokens_of_the_median_reply": 102,
+    "added_live_rows_per_step_saved": 1.0,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "resumes at 8 tokens": {
+    "steps_saved_pct": 8.04,
+    "steps_ci": [
+     6.83,
+     9.31
+    ],
+    "time_saved_pct": 5.05,
+    "time_ci": [
+     3.74,
+     6.2
+    ],
+    "reply_time_p5_p50_p95": [
+     -3.81,
+     2.92,
+     12.79
+    ],
+    "worst_reply": -9.19,
+    "winners": 98,
+    "losers": 20,
+    "losers_added_ms": 542,
+    "tokens_of_the_median_loser": 97,
+    "tokens_of_the_median_reply": 102,
+    "added_live_rows_per_step_saved": 1.7,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "resumes at 4 tokens": {
+    "steps_saved_pct": 8.48,
+    "steps_ci": [
+     5.92,
+     11.31
+    ],
+    "time_saved_pct": 4.79,
+    "time_ci": [
+     2.83,
+     7.22
+    ],
+    "reply_time_p5_p50_p95": [
+     -10.01,
+     2.15,
+     17.82
+    ],
+    "worst_reply": -65.35,
+    "winners": 88,
+    "losers": 43,
+    "losers_added_ms": 2778,
+    "tokens_of_the_median_loser": 94,
+    "tokens_of_the_median_reply": 102,
+    "added_live_rows_per_step_saved": 2.6,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "find its place": {
+    "steps_saved_pct": 8.87,
+    "steps_ci": [
+     6.31,
+     10.61
+    ],
+    "time_saved_pct": 6.21,
+    "time_ci": [
+     4.2,
+     7.75
+    ],
+    "reply_time_p5_p50_p95": [
+     -7.68,
+     0.0,
+     18.76
+    ],
+    "worst_reply": -16.49,
+    "winners": 75,
+    "losers": 30,
+    "losers_added_ms": 1024,
+    "tokens_of_the_median_loser": 94,
+    "tokens_of_the_median_reply": 102,
+    "added_live_rows_per_step_saved": -1.0,
+    "learner_steps_pct": 9.91,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 1.77
+   },
+   "words": {
+    "steps_saved_pct": 8.54,
+    "steps_ci": [
+     6.13,
+     10.08
+    ],
+    "time_saved_pct": 6.05,
+    "time_ci": [
+     4.49,
+     7.49
+    ],
+    "reply_time_p5_p50_p95": [
+     -8.61,
+     0.0,
+     19.92
+    ],
+    "worst_reply": -18.4,
+    "winners": 75,
+    "losers": 34,
+    "losers_added_ms": 1441,
+    "tokens_of_the_median_loser": 98,
+    "tokens_of_the_median_reply": 102,
+    "added_live_rows_per_step_saved": -1.2,
+    "learner_steps_pct": 11.48,
+    "edit_steps_pct": 2.56,
+    "worse_than_dspark_steps_pct": 2.23
+   },
+   "words, numbers": {
+    "steps_saved_pct": 8.79,
+    "steps_ci": [
+     6.6,
+     10.38
+    ],
+    "time_saved_pct": 6.6,
+    "time_ci": [
+     4.68,
+     8.09
+    ],
+    "reply_time_p5_p50_p95": [
+     -7.92,
+     0.1,
+     18.76
+    ],
+    "worst_reply": -18.4,
+    "winners": 77,
+    "losers": 33,
+    "losers_added_ms": 1372,
+    "tokens_of_the_median_loser": 98,
+    "tokens_of_the_median_reply": 102,
+    "added_live_rows_per_step_saved": -2.2,
+    "learner_steps_pct": 11.05,
+    "edit_steps_pct": 2.63,
+    "worse_than_dspark_steps_pct": 2.03
+   },
+   "words, numbers, pieces": {
+    "steps_saved_pct": 7.74,
+    "steps_ci": [
+     5.6,
+     9.58
+    ],
+    "time_saved_pct": 5.52,
+    "time_ci": [
+     3.79,
+     7.03
+    ],
+    "reply_time_p5_p50_p95": [
+     -7.92,
+     0.0,
+     18.76
+    ],
+    "worst_reply": -21.14,
+    "winners": 73,
+    "losers": 35,
+    "losers_added_ms": 1531,
+    "tokens_of_the_median_loser": 99,
+    "tokens_of_the_median_reply": 102,
+    "added_live_rows_per_step_saved": -1.3,
+    "learner_steps_pct": 11.93,
+    "edit_steps_pct": 4.57,
+    "worse_than_dspark_steps_pct": 2.34
+   },
+   "all edits": {
+    "steps_saved_pct": 7.38,
+    "steps_ci": [
+     5.6,
+     8.84
+    ],
+    "time_saved_pct": 5.25,
+    "time_ci": [
+     3.82,
+     6.79
+    ],
+    "reply_time_p5_p50_p95": [
+     -9.13,
+     0.0,
+     18.64
+    ],
+    "worst_reply": -21.14,
+    "winners": 74,
+    "losers": 34,
+    "losers_added_ms": 1545,
+    "tokens_of_the_median_loser": 99,
+    "tokens_of_the_median_reply": 102,
+    "added_live_rows_per_step_saved": -1.3,
+    "learner_steps_pct": 11.23,
+    "edit_steps_pct": 3.83,
+    "worse_than_dspark_steps_pct": 2.11
+   },
+   "find its place, guarded": {
+    "steps_saved_pct": 8.65,
+    "steps_ci": [
+     6.8,
+     10.2
+    ],
+    "time_saved_pct": 6.02,
+    "time_ci": [
+     4.44,
+     7.65
+    ],
+    "reply_time_p5_p50_p95": [
+     -7.65,
+     0.0,
+     19.01
+    ],
+    "worst_reply": -35.5,
+    "winners": 73,
+    "losers": 31,
+    "losers_added_ms": 1015,
+    "tokens_of_the_median_loser": 91,
+    "tokens_of_the_median_reply": 102,
+    "added_live_rows_per_step_saved": -0.9,
+    "learner_steps_pct": 9.29,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 1.37
+   },
+   "all edits, guarded": {
+    "steps_saved_pct": 7.46,
+    "steps_ci": [
+     5.43,
+     9.85
+    ],
+    "time_saved_pct": 5.32,
+    "time_ci": [
+     3.37,
+     7.7
+    ],
+    "reply_time_p5_p50_p95": [
+     -8.63,
+     0.0,
+     20.65
+    ],
+    "worst_reply": -35.5,
+    "winners": 70,
+    "losers": 36,
+    "losers_added_ms": 1503,
+    "tokens_of_the_median_loser": 94,
+    "tokens_of_the_median_reply": 102,
+    "added_live_rows_per_step_saved": -1.3,
+    "learner_steps_pct": 10.54,
+    "edit_steps_pct": 3.75,
+    "worse_than_dspark_steps_pct": 1.72
+   },
+   "all edits, in hindsight": {
+    "steps_saved_pct": 14.85,
+    "steps_ci": [
+     12.95,
+     16.27
+    ],
+    "time_saved_pct": 12.27,
+    "time_ci": [
+     10.53,
+     13.6
+    ],
+    "reply_time_p5_p50_p95": [
+     -1.11,
+     9.43,
+     25.2
+    ],
+    "worst_reply": -10.27,
+    "winners": 123,
+    "losers": 9,
+    "losers_added_ms": 174,
+    "tokens_of_the_median_loser": 56,
+    "tokens_of_the_median_reply": 102,
+    "added_live_rows_per_step_saved": -3.7,
+    "learner_steps_pct": 11.67,
+    "edit_steps_pct": 2.56,
+    "worse_than_dspark_steps_pct": 0.0
+   }
+  }
+ },
+ "agent: thinking": {
+  "conversations": 39,
+  "replies": 591,
+  "steps": 145512,
+  "tokens_per_step": 1.914,
+  "ms_per_step": 26.43,
+  "copy_steps_pct": 0.15,
+  "refused_copy_steps_pct": 0.02,
+  "arms": {
+   "copies never refused": {
+    "steps_saved_pct": 0.01,
+    "steps_ci": [
+     0.0,
+     0.03
+    ],
+    "time_saved_pct": 0.01,
+    "time_ci": [
+     0.0,
+     0.02
+    ],
+    "reply_time_p5_p50_p95": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "worst_reply": 0.0,
+    "winners": 0,
+    "losers": 0,
+    "losers_added_ms": 0,
+    "tokens_of_the_median_loser": null,
+    "tokens_of_the_median_reply": 137,
+    "added_live_rows_per_step_saved": 1.6,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "keeps its size": {
+    "steps_saved_pct": -0.0,
+    "steps_ci": [
+     -0.01,
+     0.0
+    ],
+    "time_saved_pct": -0.0,
+    "time_ci": [
+     -0.01,
+     0.0
+    ],
+    "reply_time_p5_p50_p95": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "worst_reply": -0.3,
+    "winners": 0,
+    "losers": 0,
+    "losers_added_ms": 0,
+    "tokens_of_the_median_loser": null,
+    "tokens_of_the_median_reply": 137,
+    "added_live_rows_per_step_saved": null,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "resumes at 8 tokens": {
+    "steps_saved_pct": 0.0,
+    "steps_ci": [
+     -0.0,
+     0.01
+    ],
+    "time_saved_pct": -0.0,
+    "time_ci": [
+     -0.01,
+     0.0
+    ],
+    "reply_time_p5_p50_p95": [
+     0.0,
+     0.0,
+     0.0
+    ],
+    "worst_reply": -0.72,
+    "winners": 0,
+    "losers": 0,
+    "losers_added_ms": 0,
+    "tokens_of_the_median_loser": null,
+    "tokens_of_the_median_reply": 137,
+    "added_live_rows_per_step_saved": 53.0,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "resumes at 4 tokens": {
+    "steps_saved_pct": -0.03,
+    "steps_ci": [
+     -0.06,
+     -0.01
+    ],
+    "time_saved_pct": -0.06,
+    "time_ci": [
+     -0.1,
+     -0.02
+    ],
+    "reply_time_p5_p50_p95": [
+     -0.19,
+     0.0,
+     0.0
+    ],
+    "worst_reply": -3.23,
+    "winners": 2,
+    "losers": 4,
+    "losers_added_ms": 298,
+    "tokens_of_the_median_loser": 488,
+    "tokens_of_the_median_reply": 137,
+    "added_live_rows_per_step_saved": null,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "find its place": {
+    "steps_saved_pct": -0.3,
+    "steps_ci": [
+     -0.39,
+     -0.23
+    ],
+    "time_saved_pct": -0.58,
+    "time_ci": [
+     -0.67,
+     -0.5
+    ],
+    "reply_time_p5_p50_p95": [
+     -5.91,
+     -0.51,
+     0.15
+    ],
+    "worst_reply": -35.87,
+    "winners": 17,
+    "losers": 203,
+    "losers_added_ms": 10316,
+    "tokens_of_the_median_loser": 81,
+    "tokens_of_the_median_reply": 137,
+    "added_live_rows_per_step_saved": null,
+    "learner_steps_pct": 2.1,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.78
+   },
+   "words": {
+    "steps_saved_pct": -0.3,
+    "steps_ci": [
+     -0.38,
+     -0.23
+    ],
+    "time_saved_pct": -0.58,
+    "time_ci": [
+     -0.67,
+     -0.5
+    ],
+    "reply_time_p5_p50_p95": [
+     -5.91,
+     -0.52,
+     0.15
+    ],
+    "worst_reply": -35.87,
+    "winners": 17,
+    "losers": 203,
+    "losers_added_ms": 10316,
+    "tokens_of_the_median_loser": 81,
+    "tokens_of_the_median_reply": 137,
+    "added_live_rows_per_step_saved": null,
+    "learner_steps_pct": 2.1,
+    "edit_steps_pct": 0.02,
+    "worse_than_dspark_steps_pct": 0.78
+   },
+   "words, numbers": {
+    "steps_saved_pct": -0.3,
+    "steps_ci": [
+     -0.37,
+     -0.23
+    ],
+    "time_saved_pct": -0.58,
+    "time_ci": [
+     -0.66,
+     -0.51
+    ],
+    "reply_time_p5_p50_p95": [
+     -5.91,
+     -0.52,
+     0.15
+    ],
+    "worst_reply": -35.87,
+    "winners": 17,
+    "losers": 203,
+    "losers_added_ms": 10316,
+    "tokens_of_the_median_loser": 81,
+    "tokens_of_the_median_reply": 137,
+    "added_live_rows_per_step_saved": null,
+    "learner_steps_pct": 2.1,
+    "edit_steps_pct": 0.02,
+    "worse_than_dspark_steps_pct": 0.78
+   },
+   "words, numbers, pieces": {
+    "steps_saved_pct": -0.3,
+    "steps_ci": [
+     -0.38,
+     -0.23
+    ],
+    "time_saved_pct": -0.58,
+    "time_ci": [
+     -0.67,
+     -0.49
+    ],
+    "reply_time_p5_p50_p95": [
+     -5.91,
+     -0.51,
+     0.15
+    ],
+    "worst_reply": -35.87,
+    "winners": 17,
+    "losers": 203,
+    "losers_added_ms": 10311,
+    "tokens_of_the_median_loser": 81,
+    "tokens_of_the_median_reply": 137,
+    "added_live_rows_per_step_saved": null,
+    "learner_steps_pct": 2.1,
+    "edit_steps_pct": 0.17,
+    "worse_than_dspark_steps_pct": 0.78
+   },
+   "all edits": {
+    "steps_saved_pct": -0.3,
+    "steps_ci": [
+     -0.38,
+     -0.22
+    ],
+    "time_saved_pct": -0.58,
+    "time_ci": [
+     -0.68,
+     -0.5
+    ],
+    "reply_time_p5_p50_p95": [
+     -5.91,
+     -0.51,
+     0.15
+    ],
+    "worst_reply": -35.87,
+    "winners": 17,
+    "losers": 203,
+    "losers_added_ms": 10330,
+    "tokens_of_the_median_loser": 81,
+    "tokens_of_the_median_reply": 137,
+    "added_live_rows_per_step_saved": null,
+    "learner_steps_pct": 2.1,
+    "edit_steps_pct": 0.17,
+    "worse_than_dspark_steps_pct": 0.78
+   },
+   "find its place, guarded": {
+    "steps_saved_pct": -0.01,
+    "steps_ci": [
+     -0.01,
+     0.0
+    ],
+    "time_saved_pct": -0.02,
+    "time_ci": [
+     -0.02,
+     -0.01
+    ],
+    "reply_time_p5_p50_p95": [
+     -0.01,
+     0.0,
+     0.0
+    ],
+    "worst_reply": -4.3,
+    "winners": 0,
+    "losers": 4,
+    "losers_added_ms": 106,
+    "tokens_of_the_median_loser": 81,
+    "tokens_of_the_median_reply": 137,
+    "added_live_rows_per_step_saved": null,
+    "learner_steps_pct": 0.04,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.02
+   },
+   "all edits, guarded": {
+    "steps_saved_pct": -0.01,
+    "steps_ci": [
+     -0.01,
+     0.0
+    ],
+    "time_saved_pct": -0.02,
+    "time_ci": [
+     -0.02,
+     -0.01
+    ],
+    "reply_time_p5_p50_p95": [
+     -0.01,
+     0.0,
+     0.0
+    ],
+    "worst_reply": -4.3,
+    "winners": 0,
+    "losers": 4,
+    "losers_added_ms": 106,
+    "tokens_of_the_median_loser": 81,
+    "tokens_of_the_median_reply": 137,
+    "added_live_rows_per_step_saved": null,
+    "learner_steps_pct": 0.04,
+    "edit_steps_pct": 0.01,
+    "worse_than_dspark_steps_pct": 0.02
+   },
+   "all edits, in hindsight": {
+    "steps_saved_pct": 0.51,
+    "steps_ci": [
+     0.46,
+     0.6
+    ],
+    "time_saved_pct": 0.53,
+    "time_ci": [
+     0.48,
+     0.61
+    ],
+    "reply_time_p5_p50_p95": [
+     0.0,
+     0.0,
+     2.63
+    ],
+    "worst_reply": -0.43,
+    "winners": 80,
+    "losers": 0,
+    "losers_added_ms": 0,
+    "tokens_of_the_median_loser": null,
+    "tokens_of_the_median_reply": 137,
+    "added_live_rows_per_step_saved": -3.5,
+    "learner_steps_pct": 0.59,
+    "edit_steps_pct": 0.06,
+    "worse_than_dspark_steps_pct": 0.0
+   }
+  }
+ },
+ "all agent replies": {
+  "conversations": 39,
+  "replies": 600,
+  "steps": 246506,
+  "tokens_per_step": 2.342,
+  "ms_per_step": 27.28,
+  "copy_steps_pct": 3.25,
+  "refused_copy_steps_pct": 0.55,
+  "arms": {
+   "copies never refused": {
+    "steps_saved_pct": 0.29,
+    "steps_ci": [
+     0.15,
+     0.43
+    ],
+    "time_saved_pct": 0.19,
+    "time_ci": [
+     0.1,
+     0.27
+    ],
+    "reply_time_p5_p50_p95": [
+     -0.29,
+     0.0,
+     0.96
+    ],
+    "worst_reply": -4.04,
+    "winners": 28,
+    "losers": 6,
+    "losers_added_ms": 162,
+    "tokens_of_the_median_loser": 163,
+    "tokens_of_the_median_reply": 465,
+    "added_live_rows_per_step_saved": 4.2,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "keeps its size": {
+    "steps_saved_pct": 0.04,
+    "steps_ci": [
+     0.03,
+     0.06
+    ],
+    "time_saved_pct": 0.03,
+    "time_ci": [
+     0.01,
+     0.05
+    ],
+    "reply_time_p5_p50_p95": [
+     -0.4,
+     0.0,
+     0.69
+    ],
+    "worst_reply": -3.03,
+    "winners": 22,
+    "losers": 8,
+    "losers_added_ms": 261,
+    "tokens_of_the_median_loser": 323,
+    "tokens_of_the_median_reply": 465,
+    "added_live_rows_per_step_saved": 7.4,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "resumes at 8 tokens": {
+    "steps_saved_pct": 0.44,
+    "steps_ci": [
+     0.31,
+     0.67
+    ],
+    "time_saved_pct": 0.27,
+    "time_ci": [
+     0.18,
+     0.45
+    ],
+    "reply_time_p5_p50_p95": [
+     -1.2,
+     0.04,
+     5.05
+    ],
+    "worst_reply": -11.03,
+    "winners": 158,
+    "losers": 40,
+    "losers_added_ms": 5985,
+    "tokens_of_the_median_loser": 326,
+    "tokens_of_the_median_reply": 465,
+    "added_live_rows_per_step_saved": 4.4,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "resumes at 4 tokens": {
+    "steps_saved_pct": 0.11,
+    "steps_ci": [
+     -0.04,
+     0.32
+    ],
+    "time_saved_pct": -0.3,
+    "time_ci": [
+     -0.39,
+     -0.13
+    ],
+    "reply_time_p5_p50_p95": [
+     -3.68,
+     0.0,
+     5.9
+    ],
+    "worst_reply": -14.6,
+    "winners": 147,
+    "losers": 154,
+    "losers_added_ms": 34107,
+    "tokens_of_the_median_loser": 453,
+    "tokens_of_the_median_reply": 465,
+    "added_live_rows_per_step_saved": 62.7,
+    "learner_steps_pct": 0.0,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.0
+   },
+   "find its place": {
+    "steps_saved_pct": 0.54,
+    "steps_ci": [
+     0.29,
+     0.79
+    ],
+    "time_saved_pct": -0.05,
+    "time_ci": [
+     -0.22,
+     0.12
+    ],
+    "reply_time_p5_p50_p95": [
+     -2.85,
+     -0.24,
+     6.72
+    ],
+    "worst_reply": -8.58,
+    "winners": 141,
+    "losers": 124,
+    "losers_added_ms": 11279,
+    "tokens_of_the_median_loser": 297,
+    "tokens_of_the_median_reply": 465,
+    "added_live_rows_per_step_saved": 16.1,
+    "learner_steps_pct": 3.49,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 1.13
+   },
+   "words": {
+    "steps_saved_pct": 0.69,
+    "steps_ci": [
+     0.38,
+     0.98
+    ],
+    "time_saved_pct": 0.1,
+    "time_ci": [
+     -0.16,
+     0.36
+    ],
+    "reply_time_p5_p50_p95": [
+     -3.06,
+     -0.19,
+     6.8
+    ],
+    "worst_reply": -8.58,
+    "winners": 153,
+    "losers": 127,
+    "losers_added_ms": 12008,
+    "tokens_of_the_median_loser": 303,
+    "tokens_of_the_median_reply": 465,
+    "added_live_rows_per_step_saved": 12.0,
+    "learner_steps_pct": 3.63,
+    "edit_steps_pct": 0.39,
+    "worse_than_dspark_steps_pct": 1.17
+   },
+   "words, numbers": {
+    "steps_saved_pct": 0.67,
+    "steps_ci": [
+     0.36,
+     0.95
+    ],
+    "time_saved_pct": 0.09,
+    "time_ci": [
+     -0.16,
+     0.36
+    ],
+    "reply_time_p5_p50_p95": [
+     -3.06,
+     -0.19,
+     6.79
+    ],
+    "worst_reply": -8.58,
+    "winners": 155,
+    "losers": 129,
+    "losers_added_ms": 12520,
+    "tokens_of_the_median_loser": 303,
+    "tokens_of_the_median_reply": 465,
+    "added_live_rows_per_step_saved": 12.3,
+    "learner_steps_pct": 3.61,
+    "edit_steps_pct": 0.38,
+    "worse_than_dspark_steps_pct": 1.17
+   },
+   "words, numbers, pieces": {
+    "steps_saved_pct": 0.66,
+    "steps_ci": [
+     0.38,
+     0.93
+    ],
+    "time_saved_pct": 0.07,
+    "time_ci": [
+     -0.16,
+     0.3
+    ],
+    "reply_time_p5_p50_p95": [
+     -3.1,
+     -0.23,
+     7.52
+    ],
+    "worst_reply": -8.59,
+    "winners": 148,
+    "losers": 139,
+    "losers_added_ms": 13819,
+    "tokens_of_the_median_loser": 319,
+    "tokens_of_the_median_reply": 465,
+    "added_live_rows_per_step_saved": 12.8,
+    "learner_steps_pct": 3.68,
+    "edit_steps_pct": 0.76,
+    "worse_than_dspark_steps_pct": 1.19
+   },
+   "all edits": {
+    "steps_saved_pct": 0.64,
+    "steps_ci": [
+     0.39,
+     0.88
+    ],
+    "time_saved_pct": 0.06,
+    "time_ci": [
+     -0.18,
+     0.29
+    ],
+    "reply_time_p5_p50_p95": [
+     -3.1,
+     -0.23,
+     7.79
+    ],
+    "worst_reply": -8.59,
+    "winners": 148,
+    "losers": 137,
+    "losers_added_ms": 13567,
+    "tokens_of_the_median_loser": 308,
+    "tokens_of_the_median_reply": 465,
+    "added_live_rows_per_step_saved": 12.9,
+    "learner_steps_pct": 3.64,
+    "edit_steps_pct": 0.72,
+    "worse_than_dspark_steps_pct": 1.18
+   },
+   "find its place, guarded": {
+    "steps_saved_pct": 0.56,
+    "steps_ci": [
+     0.37,
+     0.74
+    ],
+    "time_saved_pct": 0.33,
+    "time_ci": [
+     0.19,
+     0.46
+    ],
+    "reply_time_p5_p50_p95": [
+     -1.41,
+     0.0,
+     5.02
+    ],
+    "worst_reply": -10.19,
+    "winners": 116,
+    "losers": 44,
+    "losers_added_ms": 2257,
+    "tokens_of_the_median_loser": 217,
+    "tokens_of_the_median_reply": 465,
+    "added_live_rows_per_step_saved": 4.3,
+    "learner_steps_pct": 0.87,
+    "edit_steps_pct": 0.0,
+    "worse_than_dspark_steps_pct": 0.23
+   },
+   "all edits, guarded": {
+    "steps_saved_pct": 0.6,
+    "steps_ci": [
+     0.37,
+     0.86
+    ],
+    "time_saved_pct": 0.37,
+    "time_ci": [
+     0.2,
+     0.56
+    ],
+    "reply_time_p5_p50_p95": [
+     -1.74,
+     0.0,
+     6.16
+    ],
+    "worst_reply": -10.19,
+    "winners": 111,
+    "losers": 54,
+    "losers_added_ms": 3843,
+    "tokens_of_the_median_loser": 303,
+    "tokens_of_the_median_reply": 465,
+    "added_live_rows_per_step_saved": 4.1,
+    "learner_steps_pct": 1.03,
+    "edit_steps_pct": 0.38,
+    "worse_than_dspark_steps_pct": 0.28
+   },
+   "all edits, in hindsight": {
+    "steps_saved_pct": 2.38,
+    "steps_ci": [
+     2.04,
+     2.68
+    ],
+    "time_saved_pct": 2.27,
+    "time_ci": [
+     2.01,
+     2.58
+    ],
+    "reply_time_p5_p50_p95": [
+     0.0,
+     2.39,
+     12.32
+    ],
+    "worst_reply": -2.42,
+    "winners": 442,
+    "losers": 2,
+    "losers_added_ms": 34,
+    "tokens_of_the_median_loser": 182,
+    "tokens_of_the_median_reply": 465,
+    "added_live_rows_per_step_saved": -2.5,
+    "learner_steps_pct": 1.98,
+    "edit_steps_pct": 0.39,
+    "worse_than_dspark_steps_pct": 0.0
+   }
+  }
+ }
+}

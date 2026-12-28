@@ -1,0 +1,27 @@
+{
+  "notes": "Lists the live PyTorch buffers after the start by the code that allocated them (live-blocks.patch, which arm.sh applies to a copy). For measuring only.",
+  "extends": {
+    "config": "experiments/2026-12-27-one-spark-limits/base.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/one-spark-limits-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/one-spark-limits/live-blocks",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    }
+  }
+}

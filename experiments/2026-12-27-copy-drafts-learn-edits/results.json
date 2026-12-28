@@ -1,0 +1,1585 @@
+{
+ "status": "reject",
+ "kind": "offline replay, CPU only; DSpark is simulated; no engine run",
+ "base_commit": "01a738b523c",
+ "replay_commit": "e44bb14a063040bd32655d8a641de8f2a776f707",
+ "runs": [
+  "runs/held-out.json",
+  "runs/recorded.json",
+  "runs/edits.json",
+  "runs/tuning.json"
+ ],
+ "superseded_runs": [
+  "runs/first-fit/held-out.json",
+  "runs/first-fit/recorded.json",
+  "runs/first-fit/edits.json"
+ ],
+ "summary": {
+  "agent: file edits": {
+   "replies": 35,
+   "conversations": 8,
+   "steps_today": 2864,
+   "arms": {
+    "all edits": {
+     "steps_saved_pct": 2.21,
+     "steps_ci": [
+      -0.27,
+      4.83
+     ],
+     "time_saved_pct": 0.46,
+     "time_ci": [
+      -1.91,
+      2.18
+     ],
+     "reply_time_p5_p50_p95": [
+      -4.44,
+      -0.75,
+      4.93
+     ],
+     "worst_reply": -4.81,
+     "winners": 8,
+     "losers": 15
+    },
+    "all edits, guarded": {
+     "steps_saved_pct": 2.22,
+     "steps_ci": [
+      0.49,
+      3.88
+     ],
+     "time_saved_pct": 0.96,
+     "time_ci": [
+      -0.26,
+      2.03
+     ],
+     "reply_time_p5_p50_p95": [
+      -4.44,
+      0.05,
+      3.89
+     ],
+     "worst_reply": -4.73,
+     "winners": 13,
+     "losers": 8
+    },
+    "resumes at 8 tokens": {
+     "steps_saved_pct": 1.44,
+     "steps_ci": [
+      -1.52,
+      3.66
+     ],
+     "time_saved_pct": 0.54,
+     "time_ci": [
+      -1.43,
+      2.06
+     ],
+     "reply_time_p5_p50_p95": [
+      -2.31,
+      0.3,
+      8.84
+     ],
+     "worst_reply": -5.49,
+     "winners": 14,
+     "losers": 5
+    },
+    "all edits, in hindsight": {
+     "steps_saved_pct": 8.78,
+     "steps_ci": [
+      5.86,
+      12.0
+     ],
+     "time_saved_pct": 7.59,
+     "time_ci": [
+      5.22,
+      10.06
+     ],
+     "reply_time_p5_p50_p95": [
+      1.02,
+      5.89,
+      18.92
+     ],
+     "worst_reply": 0.0,
+     "winners": 34,
+     "losers": 0
+    }
+   }
+  },
+  "agent: file writes": {
+   "replies": 57,
+   "conversations": 11,
+   "steps_today": 39282,
+   "arms": {
+    "all edits": {
+     "steps_saved_pct": 1.3,
+     "steps_ci": [
+      0.51,
+      1.93
+     ],
+     "time_saved_pct": 0.39,
+     "time_ci": [
+      -0.28,
+      1.08
+     ],
+     "reply_time_p5_p50_p95": [
+      -1.33,
+      -0.29,
+      8.88
+     ],
+     "worst_reply": -1.44,
+     "winners": 13,
+     "losers": 7
+    },
+    "all edits, guarded": {
+     "steps_saved_pct": 1.41,
+     "steps_ci": [
+      0.7,
+      2.07
+     ],
+     "time_saved_pct": 0.82,
+     "time_ci": [
+      0.24,
+      1.44
+     ],
+     "reply_time_p5_p50_p95": [
+      -0.69,
+      0.22,
+      11.43
+     ],
+     "worst_reply": -1.1,
+     "winners": 13,
+     "losers": 1
+    },
+    "resumes at 8 tokens": {
+     "steps_saved_pct": 0.69,
+     "steps_ci": [
+      0.13,
+      1.16
+     ],
+     "time_saved_pct": 0.3,
+     "time_ci": [
+      -0.1,
+      0.64
+     ],
+     "reply_time_p5_p50_p95": [
+      -0.95,
+      0.13,
+      4.88
+     ],
+     "worst_reply": -3.51,
+     "winners": 12,
+     "losers": 1
+    },
+    "all edits, in hindsight": {
+     "steps_saved_pct": 4.1,
+     "steps_ci": [
+      3.11,
+      4.87
+     ],
+     "time_saved_pct": 3.56,
+     "time_ci": [
+      2.79,
+      4.24
+     ],
+     "reply_time_p5_p50_p95": [
+      1.48,
+      3.02,
+      16.0
+     ],
+     "worst_reply": 1.1,
+     "winners": 57,
+     "losers": 0
+    }
+   }
+  },
+  "agent: commands": {
+   "replies": 333,
+   "conversations": 24,
+   "steps_today": 26625,
+   "arms": {
+    "all edits": {
+     "steps_saved_pct": 1.68,
+     "steps_ci": [
+      1.05,
+      2.12
+     ],
+     "time_saved_pct": 0.74,
+     "time_ci": [
+      0.18,
+      1.19
+     ],
+     "reply_time_p5_p50_p95": [
+      -3.46,
+      0.13,
+      7.53
+     ],
+     "worst_reply": -14.37,
+     "winners": 121,
+     "losers": 75
+    },
+    "all edits, guarded": {
+     "steps_saved_pct": 1.06,
+     "steps_ci": [
+      0.66,
+      1.39
+     ],
+     "time_saved_pct": 0.48,
+     "time_ci": [
+      0.1,
+      0.75
+     ],
+     "reply_time_p5_p50_p95": [
+      -2.59,
+      0.0,
+      5.31
+     ],
+     "worst_reply": -14.71,
+     "winners": 75,
+     "losers": 55
+    },
+    "resumes at 8 tokens": {
+     "steps_saved_pct": 1.62,
+     "steps_ci": [
+      1.25,
+      2.14
+     ],
+     "time_saved_pct": 0.79,
+     "time_ci": [
+      0.6,
+      1.13
+     ],
+     "reply_time_p5_p50_p95": [
+      -2.21,
+      0.02,
+      6.72
+     ],
+     "worst_reply": -12.5,
+     "winners": 122,
+     "losers": 41
+    },
+    "all edits, in hindsight": {
+     "steps_saved_pct": 6.0,
+     "steps_ci": [
+      5.37,
+      6.72
+     ],
+     "time_saved_pct": 5.32,
+     "time_ci": [
+      4.67,
+      5.82
+     ],
+     "reply_time_p5_p50_p95": [
+      0.0,
+      5.11,
+      18.43
+     ],
+     "worst_reply": -6.79,
+     "winners": 300,
+     "losers": 2
+    }
+   }
+  },
+  "agent: other calls": {
+   "replies": 161,
+   "conversations": 23,
+   "steps_today": 4672,
+   "arms": {
+    "all edits": {
+     "steps_saved_pct": 5.57,
+     "steps_ci": [
+      3.89,
+      6.65
+     ],
+     "time_saved_pct": 3.6,
+     "time_ci": [
+      2.57,
+      4.46
+     ],
+     "reply_time_p5_p50_p95": [
+      -5.44,
+      1.38,
+      13.25
+     ],
+     "worst_reply": -24.52,
+     "winners": 86,
+     "losers": 32
+    },
+    "all edits, guarded": {
+     "steps_saved_pct": 5.57,
+     "steps_ci": [
+      4.06,
+      6.87
+     ],
+     "time_saved_pct": 3.6,
+     "time_ci": [
+      2.42,
+      4.86
+     ],
+     "reply_time_p5_p50_p95": [
+      -4.85,
+      1.01,
+      11.88
+     ],
+     "worst_reply": -25.32,
+     "winners": 82,
+     "losers": 25
+    },
+    "resumes at 8 tokens": {
+     "steps_saved_pct": 8.08,
+     "steps_ci": [
+      6.4,
+      9.7
+     ],
+     "time_saved_pct": 4.81,
+     "time_ci": [
+      3.24,
+      6.06
+     ],
+     "reply_time_p5_p50_p95": [
+      -3.78,
+      2.76,
+      11.31
+     ],
+     "worst_reply": -12.66,
+     "winners": 96,
+     "losers": 25
+    },
+    "all edits, in hindsight": {
+     "steps_saved_pct": 13.79,
+     "steps_ci": [
+      11.88,
+      15.45
+     ],
+     "time_saved_pct": 11.19,
+     "time_ci": [
+      9.73,
+      12.76
+     ],
+     "reply_time_p5_p50_p95": [
+      -0.09,
+      8.56,
+      23.66
+     ],
+     "worst_reply": -2.93,
+     "winners": 147,
+     "losers": 4
+    }
+   }
+  },
+  "agent: answers": {
+   "replies": 600,
+   "conversations": 39,
+   "steps_today": 14015,
+   "arms": {
+    "all edits": {
+     "steps_saved_pct": -0.06,
+     "steps_ci": [
+      -0.31,
+      0.24
+     ],
+     "time_saved_pct": -1.0,
+     "time_ci": [
+      -1.28,
+      -0.73
+     ],
+     "reply_time_p5_p50_p95": [
+      -30.68,
+      -0.08,
+      10.23
+     ],
+     "worst_reply": -104.18,
+     "winners": 81,
+     "losers": 241
+    },
+    "all edits, guarded": {
+     "steps_saved_pct": -0.14,
+     "steps_ci": [
+      -0.3,
+      0.03
+     ],
+     "time_saved_pct": -0.71,
+     "time_ci": [
+      -1.0,
+      -0.45
+     ],
+     "reply_time_p5_p50_p95": [
+      -24.73,
+      0.0,
+      5.59
+     ],
+     "worst_reply": -99.28,
+     "winners": 56,
+     "losers": 188
+    },
+    "resumes at 8 tokens": {
+     "steps_saved_pct": 0.37,
+     "steps_ci": [
+      0.22,
+      0.53
+     ],
+     "time_saved_pct": 0.11,
+     "time_ci": [
+      -0.02,
+      0.25
+     ],
+     "reply_time_p5_p50_p95": [
+      -15.76,
+      0.0,
+      11.51
+     ],
+     "worst_reply": -98.9,
+     "winners": 107,
+     "losers": 112
+    },
+    "all edits, in hindsight": {
+     "steps_saved_pct": 2.1,
+     "steps_ci": [
+      1.18,
+      3.05
+     ],
+     "time_saved_pct": 1.59,
+     "time_ci": [
+      0.73,
+      2.64
+     ],
+     "reply_time_p5_p50_p95": [
+      -28.83,
+      0.0,
+      19.24
+     ],
+     "worst_reply": -98.9,
+     "winners": 209,
+     "losers": 144
+    }
+   }
+  },
+  "agent: thinking": {
+   "replies": 591,
+   "conversations": 39,
+   "steps_today": 119683,
+   "arms": {
+    "all edits": {
+     "steps_saved_pct": -0.28,
+     "steps_ci": [
+      -0.36,
+      -0.24
+     ],
+     "time_saved_pct": -0.46,
+     "time_ci": [
+      -0.53,
+      -0.41
+     ],
+     "reply_time_p5_p50_p95": [
+      -4.86,
+      -0.55,
+      0.0
+     ],
+     "worst_reply": -33.03,
+     "winners": 9,
+     "losers": 192
+    },
+    "all edits, guarded": {
+     "steps_saved_pct": -0.0,
+     "steps_ci": [
+      -0.01,
+      0.0
+     ],
+     "time_saved_pct": -0.01,
+     "time_ci": [
+      -0.02,
+      -0.0
+     ],
+     "reply_time_p5_p50_p95": [
+      -0.02,
+      0.0,
+      0.0
+     ],
+     "worst_reply": -2.04,
+     "winners": 0,
+     "losers": 4
+    },
+    "resumes at 8 tokens": {
+     "steps_saved_pct": -0.0,
+     "steps_ci": [
+      -0.01,
+      0.0
+     ],
+     "time_saved_pct": -0.01,
+     "time_ci": [
+      -0.02,
+      -0.0
+     ],
+     "reply_time_p5_p50_p95": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "worst_reply": -0.89,
+     "winners": 0,
+     "losers": 0
+    },
+    "all edits, in hindsight": {
+     "steps_saved_pct": 0.43,
+     "steps_ci": [
+      0.38,
+      0.48
+     ],
+     "time_saved_pct": 0.45,
+     "time_ci": [
+      0.4,
+      0.51
+     ],
+     "reply_time_p5_p50_p95": [
+      0.0,
+      0.05,
+      2.57
+     ],
+     "worst_reply": -0.4,
+     "winners": 78,
+     "losers": 0
+    }
+   }
+  },
+  "all agent replies": {
+   "replies": 600,
+   "conversations": 39,
+   "steps_today": 207141,
+   "arms": {
+    "all edits": {
+     "steps_saved_pct": 0.45,
+     "steps_ci": [
+      0.21,
+      0.65
+     ],
+     "time_saved_pct": -0.04,
+     "time_ci": [
+      -0.25,
+      0.2
+     ],
+     "reply_time_p5_p50_p95": [
+      -2.66,
+      -0.3,
+      4.47
+     ],
+     "worst_reply": -9.52,
+     "winners": 117,
+     "losers": 128
+    },
+    "all edits, guarded": {
+     "steps_saved_pct": 0.55,
+     "steps_ci": [
+      0.35,
+      0.74
+     ],
+     "time_saved_pct": 0.28,
+     "time_ci": [
+      0.15,
+      0.47
+     ],
+     "reply_time_p5_p50_p95": [
+      -1.45,
+      0.0,
+      3.71
+     ],
+     "worst_reply": -7.49,
+     "winners": 107,
+     "losers": 52
+    },
+    "resumes at 8 tokens": {
+     "steps_saved_pct": 0.56,
+     "steps_ci": [
+      0.45,
+      0.68
+     ],
+     "time_saved_pct": 0.31,
+     "time_ci": [
+      0.23,
+      0.43
+     ],
+     "reply_time_p5_p50_p95": [
+      -1.13,
+      0.05,
+      4.61
+     ],
+     "worst_reply": -5.9,
+     "winners": 164,
+     "losers": 34
+    },
+    "all edits, in hindsight": {
+     "steps_saved_pct": 2.37,
+     "steps_ci": [
+      2.04,
+      2.63
+     ],
+     "time_saved_pct": 2.19,
+     "time_ci": [
+      1.96,
+      2.43
+     ],
+     "reply_time_p5_p50_p95": [
+      0.11,
+      2.46,
+      11.68
+     ],
+     "worst_reply": -1.24,
+     "winners": 476,
+     "losers": 2
+    }
+   }
+  },
+  "all tool use": {
+   "replies": 1276,
+   "conversations": 323,
+   "steps_today": 58533,
+   "arms": {
+    "all edits": {
+     "steps_saved_pct": -0.35,
+     "steps_ci": [
+      -0.41,
+      -0.28
+     ],
+     "time_saved_pct": -0.52,
+     "time_ci": [
+      -0.59,
+      -0.45
+     ],
+     "reply_time_p5_p50_p95": [
+      -4.98,
+      -0.08,
+      0.48
+     ],
+     "worst_reply": -16.87,
+     "winners": 45,
+     "losers": 321
+    },
+    "all edits, guarded": {
+     "steps_saved_pct": -0.03,
+     "steps_ci": [
+      -0.06,
+      -0.01
+     ],
+     "time_saved_pct": -0.07,
+     "time_ci": [
+      -0.1,
+      -0.04
+     ],
+     "reply_time_p5_p50_p95": [
+      -0.05,
+      0.0,
+      0.0
+     ],
+     "worst_reply": -18.58,
+     "winners": 7,
+     "losers": 22
+    },
+    "resumes at 8 tokens": {
+     "steps_saved_pct": 0.03,
+     "steps_ci": [
+      -0.01,
+      0.06
+     ],
+     "time_saved_pct": -0.01,
+     "time_ci": [
+      -0.04,
+      0.02
+     ],
+     "reply_time_p5_p50_p95": [
+      -0.1,
+      0.0,
+      0.0
+     ],
+     "worst_reply": -15.02,
+     "winners": 19,
+     "losers": 18
+    },
+    "all edits, in hindsight": {
+     "steps_saved_pct": 1.06,
+     "steps_ci": [
+      0.93,
+      1.21
+     ],
+     "time_saved_pct": 1.02,
+     "time_ci": [
+      0.89,
+      1.15
+     ],
+     "reply_time_p5_p50_p95": [
+      0.0,
+      0.1,
+      7.11
+     ],
+     "worst_reply": -4.62,
+     "winners": 384,
+     "losers": 7
+    }
+   }
+  },
+  "plain code": {
+   "replies": 341,
+   "conversations": 341,
+   "steps_today": 20834,
+   "arms": {
+    "all edits": {
+     "steps_saved_pct": -0.27,
+     "steps_ci": [
+      -0.34,
+      -0.17
+     ],
+     "time_saved_pct": -0.43,
+     "time_ci": [
+      -0.52,
+      -0.35
+     ],
+     "reply_time_p5_p50_p95": [
+      -2.0,
+      -0.05,
+      0.33
+     ],
+     "worst_reply": -5.82,
+     "winners": 5,
+     "losers": 62
+    },
+    "all edits, guarded": {
+     "steps_saved_pct": 0.01,
+     "steps_ci": [
+      -0.02,
+      0.05
+     ],
+     "time_saved_pct": -0.04,
+     "time_ci": [
+      -0.08,
+      0.0
+     ],
+     "reply_time_p5_p50_p95": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "worst_reply": -1.09,
+     "winners": 0,
+     "losers": 2
+    },
+    "resumes at 8 tokens": {
+     "steps_saved_pct": 0.12,
+     "steps_ci": [
+      0.03,
+      0.23
+     ],
+     "time_saved_pct": -0.02,
+     "time_ci": [
+      -0.08,
+      0.05
+     ],
+     "reply_time_p5_p50_p95": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "worst_reply": -1.81,
+     "winners": 1,
+     "losers": 3
+    },
+    "all edits, in hindsight": {
+     "steps_saved_pct": 1.09,
+     "steps_ci": [
+      0.89,
+      1.28
+     ],
+     "time_saved_pct": 1.05,
+     "time_ci": [
+      0.9,
+      1.2
+     ],
+     "reply_time_p5_p50_p95": [
+      0.0,
+      0.07,
+      2.82
+     ],
+     "worst_reply": -0.63,
+     "winners": 92,
+     "losers": 0
+    }
+   }
+  },
+  "structured text": {
+   "replies": 15,
+   "conversations": 15,
+   "steps_today": 1191,
+   "arms": {
+    "all edits": {
+     "steps_saved_pct": 0.5,
+     "steps_ci": [
+      0.14,
+      0.84
+     ],
+     "time_saved_pct": 0.56,
+     "time_ci": [
+      0.18,
+      0.9
+     ],
+     "reply_time_p5_p50_p95": [
+      -0.28,
+      0.3,
+      2.09
+     ],
+     "worst_reply": -0.28,
+     "winners": 4,
+     "losers": 0
+    },
+    "all edits, guarded": {
+     "steps_saved_pct": 0.0,
+     "steps_ci": [
+      0.0,
+      0.0
+     ],
+     "time_saved_pct": 0.0,
+     "time_ci": [
+      0.0,
+      0.0
+     ],
+     "reply_time_p5_p50_p95": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "worst_reply": 0.0,
+     "winners": 0,
+     "losers": 0
+    },
+    "resumes at 8 tokens": {
+     "steps_saved_pct": 0.0,
+     "steps_ci": [
+      0.0,
+      0.0
+     ],
+     "time_saved_pct": 0.0,
+     "time_ci": [
+      0.0,
+      0.0
+     ],
+     "reply_time_p5_p50_p95": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "worst_reply": 0.0,
+     "winners": 0,
+     "losers": 0
+    },
+    "all edits, in hindsight": {
+     "steps_saved_pct": 3.72,
+     "steps_ci": [
+      2.75,
+      4.66
+     ],
+     "time_saved_pct": 3.56,
+     "time_ci": [
+      2.65,
+      4.39
+     ],
+     "reply_time_p5_p50_p95": [
+      0.4,
+      3.65,
+      6.03
+     ],
+     "worst_reply": 0.4,
+     "winners": 14,
+     "losers": 0
+    }
+   }
+  },
+  "prose": {
+   "replies": 15,
+   "conversations": 15,
+   "steps_today": 5306,
+   "arms": {
+    "all edits": {
+     "steps_saved_pct": -0.3,
+     "steps_ci": [
+      -0.4,
+      -0.21
+     ],
+     "time_saved_pct": -0.41,
+     "time_ci": [
+      -0.49,
+      -0.31
+     ],
+     "reply_time_p5_p50_p95": [
+      -0.69,
+      -0.39,
+      -0.05
+     ],
+     "worst_reply": -0.69,
+     "winners": 0,
+     "losers": 0
+    },
+    "all edits, guarded": {
+     "steps_saved_pct": 0.0,
+     "steps_ci": [
+      0.0,
+      0.0
+     ],
+     "time_saved_pct": 0.0,
+     "time_ci": [
+      0.0,
+      0.0
+     ],
+     "reply_time_p5_p50_p95": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "worst_reply": 0.0,
+     "winners": 0,
+     "losers": 0
+    },
+    "resumes at 8 tokens": {
+     "steps_saved_pct": 0.0,
+     "steps_ci": [
+      0.0,
+      0.0
+     ],
+     "time_saved_pct": 0.0,
+     "time_ci": [
+      0.0,
+      0.0
+     ],
+     "reply_time_p5_p50_p95": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "worst_reply": 0.0,
+     "winners": 0,
+     "losers": 0
+    },
+    "all edits, in hindsight": {
+     "steps_saved_pct": 0.08,
+     "steps_ci": [
+      0.03,
+      0.12
+     ],
+     "time_saved_pct": 0.08,
+     "time_ci": [
+      0.04,
+      0.13
+     ],
+     "reply_time_p5_p50_p95": [
+      -0.0,
+      0.09,
+      0.31
+     ],
+     "worst_reply": -0.0,
+     "winners": 0,
+     "losers": 0
+    }
+   }
+  },
+  "edit calls, real commit": {
+   "replies": 80,
+   "conversations": 80,
+   "steps_today": 4314,
+   "arms": {
+    "all edits": {
+     "steps_saved_pct": 5.27,
+     "steps_ci": [
+      4.01,
+      6.74
+     ],
+     "time_saved_pct": 3.31,
+     "time_ci": [
+      2.36,
+      4.52
+     ],
+     "reply_time_p5_p50_p95": [
+      -1.69,
+      4.52,
+      9.54
+     ],
+     "worst_reply": -2.46,
+     "winners": 59,
+     "losers": 7
+    },
+    "all edits, guarded": {
+     "steps_saved_pct": 2.15,
+     "steps_ci": [
+      1.39,
+      2.93
+     ],
+     "time_saved_pct": 1.07,
+     "time_ci": [
+      0.39,
+      1.75
+     ],
+     "reply_time_p5_p50_p95": [
+      -2.73,
+      1.51,
+      5.52
+     ],
+     "worst_reply": -3.88,
+     "winners": 47,
+     "losers": 12
+    },
+    "resumes at 8 tokens": {
+     "steps_saved_pct": 5.48,
+     "steps_ci": [
+      4.53,
+      6.64
+     ],
+     "time_saved_pct": 3.2,
+     "time_ci": [
+      2.56,
+      3.87
+     ],
+     "reply_time_p5_p50_p95": [
+      -0.09,
+      3.26,
+      7.07
+     ],
+     "worst_reply": -3.35,
+     "winners": 70,
+     "losers": 4
+    },
+    "all edits, in hindsight": {
+     "steps_saved_pct": 11.29,
+     "steps_ci": [
+      9.87,
+      12.67
+     ],
+     "time_saved_pct": 8.61,
+     "time_ci": [
+      7.57,
+      9.68
+     ],
+     "reply_time_p5_p50_p95": [
+      3.09,
+      9.69,
+      14.99
+     ],
+     "worst_reply": 2.16,
+     "winners": 80,
+     "losers": 0
+    }
+   }
+  },
+  "whole file, real commit": {
+   "replies": 80,
+   "conversations": 80,
+   "steps_today": 6057,
+   "arms": {
+    "all edits": {
+     "steps_saved_pct": 1.9,
+     "steps_ci": [
+      0.84,
+      2.94
+     ],
+     "time_saved_pct": 0.54,
+     "time_ci": [
+      -0.31,
+      1.31
+     ],
+     "reply_time_p5_p50_p95": [
+      -0.94,
+      1.23,
+      5.16
+     ],
+     "worst_reply": -8.67,
+     "winners": 43,
+     "losers": 4
+    },
+    "all edits, guarded": {
+     "steps_saved_pct": 0.36,
+     "steps_ci": [
+      -0.52,
+      1.23
+     ],
+     "time_saved_pct": -0.17,
+     "time_ci": [
+      -0.9,
+      0.42
+     ],
+     "reply_time_p5_p50_p95": [
+      -1.15,
+      0.45,
+      2.66
+     ],
+     "worst_reply": -8.85,
+     "winners": 24,
+     "losers": 6
+    },
+    "resumes at 8 tokens": {
+     "steps_saved_pct": 1.65,
+     "steps_ci": [
+      1.2,
+      2.21
+     ],
+     "time_saved_pct": 0.68,
+     "time_ci": [
+      0.43,
+      1.0
+     ],
+     "reply_time_p5_p50_p95": [
+      -0.31,
+      0.63,
+      2.53
+     ],
+     "worst_reply": -1.32,
+     "winners": 27,
+     "losers": 1
+    },
+    "all edits, in hindsight": {
+     "steps_saved_pct": 5.94,
+     "steps_ci": [
+      5.05,
+      7.09
+     ],
+     "time_saved_pct": 3.29,
+     "time_ci": [
+      2.77,
+      3.95
+     ],
+     "reply_time_p5_p50_p95": [
+      0.61,
+      3.77,
+      8.89
+     ],
+     "worst_reply": -1.17,
+     "winners": 74,
+     "losers": 1
+    }
+   }
+  },
+  "rename, made up": {
+   "replies": 14,
+   "conversations": 14,
+   "steps_today": 2375,
+   "arms": {
+    "all edits": {
+     "steps_saved_pct": 44.1,
+     "steps_ci": [
+      39.75,
+      48.64
+     ],
+     "time_saved_pct": 27.66,
+     "time_ci": [
+      24.37,
+      31.96
+     ],
+     "reply_time_p5_p50_p95": [
+      20.11,
+      24.9,
+      41.03
+     ],
+     "worst_reply": 20.11,
+     "winners": 14,
+     "losers": 0
+    },
+    "all edits, guarded": {
+     "steps_saved_pct": 43.88,
+     "steps_ci": [
+      39.28,
+      48.81
+     ],
+     "time_saved_pct": 27.6,
+     "time_ci": [
+      24.04,
+      31.37
+     ],
+     "reply_time_p5_p50_p95": [
+      19.45,
+      25.08,
+      41.0
+     ],
+     "worst_reply": 19.45,
+     "winners": 14,
+     "losers": 0
+    },
+    "resumes at 8 tokens": {
+     "steps_saved_pct": 8.1,
+     "steps_ci": [
+      6.74,
+      9.89
+     ],
+     "time_saved_pct": 3.44,
+     "time_ci": [
+      2.38,
+      4.57
+     ],
+     "reply_time_p5_p50_p95": [
+      0.29,
+      4.02,
+      9.73
+     ],
+     "worst_reply": 0.29,
+     "winners": 12,
+     "losers": 0
+    },
+    "all edits, in hindsight": {
+     "steps_saved_pct": 45.3,
+     "steps_ci": [
+      41.27,
+      49.67
+     ],
+     "time_saved_pct": 28.58,
+     "time_ci": [
+      25.73,
+      32.43
+     ],
+     "reply_time_p5_p50_p95": [
+      20.99,
+      25.52,
+      41.53
+     ],
+     "worst_reply": 20.99,
+     "winners": 14,
+     "losers": 0
+    }
+   }
+  },
+  "one field in every record, made up": {
+   "replies": 12,
+   "conversations": 12,
+   "steps_today": 1382,
+   "arms": {
+    "all edits": {
+     "steps_saved_pct": 30.11,
+     "steps_ci": [
+      28.27,
+      31.89
+     ],
+     "time_saved_pct": 22.97,
+     "time_ci": [
+      21.03,
+      24.75
+     ],
+     "reply_time_p5_p50_p95": [
+      16.76,
+      23.89,
+      29.03
+     ],
+     "worst_reply": 16.76,
+     "winners": 12,
+     "losers": 0
+    },
+    "all edits, guarded": {
+     "steps_saved_pct": 28.88,
+     "steps_ci": [
+      27.04,
+      30.78
+     ],
+     "time_saved_pct": 21.88,
+     "time_ci": [
+      20.02,
+      23.93
+     ],
+     "reply_time_p5_p50_p95": [
+      17.05,
+      21.06,
+      29.25
+     ],
+     "worst_reply": 17.05,
+     "winners": 12,
+     "losers": 0
+    },
+    "resumes at 8 tokens": {
+     "steps_saved_pct": 17.2,
+     "steps_ci": [
+      15.47,
+      19.26
+     ],
+     "time_saved_pct": 9.56,
+     "time_ci": [
+      8.08,
+      10.95
+     ],
+     "reply_time_p5_p50_p95": [
+      4.85,
+      9.9,
+      13.43
+     ],
+     "worst_reply": 4.85,
+     "winners": 12,
+     "losers": 0
+    },
+    "all edits, in hindsight": {
+     "steps_saved_pct": 37.83,
+     "steps_ci": [
+      35.88,
+      40.23
+     ],
+     "time_saved_pct": 30.03,
+     "time_ci": [
+      28.45,
+      31.77
+     ],
+     "reply_time_p5_p50_p95": [
+      25.05,
+      30.22,
+      34.86
+     ],
+     "worst_reply": 25.05,
+     "winners": 12,
+     "losers": 0
+    }
+   }
+  },
+  "numbered list, made up": {
+   "replies": 12,
+   "conversations": 12,
+   "steps_today": 1145,
+   "arms": {
+    "all edits": {
+     "steps_saved_pct": 61.12,
+     "steps_ci": [
+      60.05,
+      62.09
+     ],
+     "time_saved_pct": 44.75,
+     "time_ci": [
+      43.93,
+      45.53
+     ],
+     "reply_time_p5_p50_p95": [
+      42.34,
+      44.77,
+      47.94
+     ],
+     "worst_reply": 42.34,
+     "winners": 12,
+     "losers": 0
+    },
+    "all edits, guarded": {
+     "steps_saved_pct": 0.0,
+     "steps_ci": [
+      0.0,
+      0.0
+     ],
+     "time_saved_pct": 0.0,
+     "time_ci": [
+      0.0,
+      0.0
+     ],
+     "reply_time_p5_p50_p95": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "worst_reply": 0.0,
+     "winners": 0,
+     "losers": 0
+    },
+    "resumes at 8 tokens": {
+     "steps_saved_pct": 0.0,
+     "steps_ci": [
+      0.0,
+      0.0
+     ],
+     "time_saved_pct": 0.0,
+     "time_ci": [
+      0.0,
+      0.0
+     ],
+     "reply_time_p5_p50_p95": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "worst_reply": 0.0,
+     "winners": 0,
+     "losers": 0
+    },
+    "all edits, in hindsight": {
+     "steps_saved_pct": 65.75,
+     "steps_ci": [
+      64.89,
+      66.66
+     ],
+     "time_saved_pct": 52.26,
+     "time_ci": [
+      51.49,
+      53.1
+     ],
+     "reply_time_p5_p50_p95": [
+      49.8,
+      52.49,
+      55.07
+     ],
+     "worst_reply": 49.8,
+     "winners": 12,
+     "losers": 0
+    }
+   }
+  },
+  "table to JSON, made up": {
+   "replies": 12,
+   "conversations": 12,
+   "steps_today": 1703,
+   "arms": {
+    "all edits": {
+     "steps_saved_pct": 0.45,
+     "steps_ci": [
+      -0.08,
+      0.97
+     ],
+     "time_saved_pct": -0.05,
+     "time_ci": [
+      -0.46,
+      0.48
+     ],
+     "reply_time_p5_p50_p95": [
+      -1.33,
+      -0.08,
+      1.68
+     ],
+     "worst_reply": -1.33,
+     "winners": 1,
+     "losers": 2
+    },
+    "all edits, guarded": {
+     "steps_saved_pct": 0.18,
+     "steps_ci": [
+      -0.1,
+      0.47
+     ],
+     "time_saved_pct": 0.05,
+     "time_ci": [
+      -0.18,
+      0.31
+     ],
+     "reply_time_p5_p50_p95": [
+      -1.02,
+      0.0,
+      1.05
+     ],
+     "worst_reply": -1.02,
+     "winners": 1,
+     "losers": 1
+    },
+    "resumes at 8 tokens": {
+     "steps_saved_pct": -0.33,
+     "steps_ci": [
+      -0.51,
+      -0.16
+     ],
+     "time_saved_pct": -0.27,
+     "time_ci": [
+      -0.41,
+      -0.14
+     ],
+     "reply_time_p5_p50_p95": [
+      -0.77,
+      -0.29,
+      0.03
+     ],
+     "worst_reply": -0.77,
+     "winners": 0,
+     "losers": 0
+    },
+    "all edits, in hindsight": {
+     "steps_saved_pct": 3.39,
+     "steps_ci": [
+      2.69,
+      4.06
+     ],
+     "time_saved_pct": 3.16,
+     "time_ci": [
+      2.62,
+      3.76
+     ],
+     "reply_time_p5_p50_p95": [
+      1.52,
+      3.37,
+      4.5
+     ],
+     "worst_reply": 1.52,
+     "winners": 12,
+     "losers": 0
+    }
+   }
+  },
+  "JSON to table, made up": {
+   "replies": 12,
+   "conversations": 12,
+   "steps_today": 819,
+   "arms": {
+    "all edits": {
+     "steps_saved_pct": 0.0,
+     "steps_ci": [
+      0.0,
+      0.0
+     ],
+     "time_saved_pct": -0.01,
+     "time_ci": [
+      -0.04,
+      0.0
+     ],
+     "reply_time_p5_p50_p95": [
+      -0.14,
+      0.0,
+      0.0
+     ],
+     "worst_reply": -0.14,
+     "winners": 0,
+     "losers": 0
+    },
+    "all edits, guarded": {
+     "steps_saved_pct": 0.0,
+     "steps_ci": [
+      0.0,
+      0.0
+     ],
+     "time_saved_pct": 0.0,
+     "time_ci": [
+      0.0,
+      0.0
+     ],
+     "reply_time_p5_p50_p95": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "worst_reply": 0.0,
+     "winners": 0,
+     "losers": 0
+    },
+    "resumes at 8 tokens": {
+     "steps_saved_pct": 0.0,
+     "steps_ci": [
+      0.0,
+      0.0
+     ],
+     "time_saved_pct": 0.0,
+     "time_ci": [
+      0.0,
+      0.0
+     ],
+     "reply_time_p5_p50_p95": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "worst_reply": 0.0,
+     "winners": 0,
+     "losers": 0
+    },
+    "all edits, in hindsight": {
+     "steps_saved_pct": 0.45,
+     "steps_ci": [
+      0.0,
+      0.95
+     ],
+     "time_saved_pct": 0.62,
+     "time_ci": [
+      0.21,
+      1.09
+     ],
+     "reply_time_p5_p50_p95": [
+      -0.66,
+      0.56,
+      2.37
+     ],
+     "worst_reply": -0.66,
+     "winners": 3,
+     "losers": 0
+    }
+   }
+  }
+ }
+}

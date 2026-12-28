@@ -1,0 +1,24 @@
+--- a/model/model_state.py
++++ b/model/model_state.py
+@@ -584,6 +584,21 @@ class DeepseekV41ModelState(DefaultModelState):
+         from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+ 
+         pool = GlobalExpertSlotPool.get_active_pool()
++        rows = int(sum(int(n) for n in batch.num_scheduled_tokens[: batch.num_reqs]))
++        if pool is not None and (rows >= 1024 or getattr(self, "_mem_log", 0) > 0):
++            self._mem_log = 3 if rows >= 1024 else self._mem_log - 1
++            avail = next(
++                int(x.split()[1]) for x in open("/proc/meminfo") if x.startswith("MemAvailable")
++            )
++            g = 1 / (1 << 30)
++            logger.info(
++                "[prompt_memory] rows=%d allocated=%.2f peak=%.2f reserved=%.2f "
++                "peak_reserved=%.2f gpu_free=%.2f available=%.2f lent_slots=%d GiB",
++                rows, torch.cuda.memory_allocated() * g, torch.cuda.max_memory_allocated() * g,
++                torch.cuda.memory_reserved() * g, torch.cuda.max_memory_reserved() * g,
++                torch.cuda.mem_get_info()[0] * g, avail / 1048576, pool.lent_slots,
++            )
++            torch.cuda.reset_peak_memory_stats()
+         if pool is None or pool.prefill_use is None:
+             return
+         layers = tokens_left = 0

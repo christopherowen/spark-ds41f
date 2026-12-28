@@ -1,0 +1,16 @@
+{
+  "notes": "Upper bound for lending idle conversation memory: four fifths of it hold 123 more experts for good. For measuring only: what is left fits prompts of at most 16,384 tokens, so a prompt chunk is 16K too.",
+  "extends": {
+    "config": "experiments/2026-12-27-one-spark-limits/base.json"
+  },
+  "set": {
+    "sizing": {
+      "kv_cache_memory_bytes": 549453824,
+      "max_model_len": 16384,
+      "max_num_batched_tokens": 16432
+    },
+    "expert_offload": {
+      "global_slots": 5469
+    }
+  }
+}
