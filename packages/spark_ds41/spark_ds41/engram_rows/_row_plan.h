@@ -12,7 +12,10 @@
 #include <fcntl.h>
 #include <time.h>
 #define PLE_BLOCK 4096u
-#define PLE_READ_MAX 65536u
+/* The longest read: every slot of every ring has a registered buffer of this size. Hashed rows
+ * are far apart: a 32K prompt chunk reads 3% of a column's pages, so four in a row are one in
+ * a million. */
+#define PLE_READ_MAX 16384u
 #define PLE_COLUMNS 24u
 #define PLE_ALL_COLUMNS ((1u << PLE_COLUMNS) - 1u)
 #define PLE_PACKED_ROW_BYTES 264u
