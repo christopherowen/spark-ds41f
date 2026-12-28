@@ -8,7 +8,7 @@ here=experiments/2026-12-28-start-kernels-before-reads profile=$here/trace-$arm.
 step=70f7c55a13b:experiments/2026-12-28-one-spark-step-time
 rm -rf cache/start-kernels && mkdir -p "$out" cache/start-kernels/base cache/start-kernels-kv cache/start-kernels-trace
 sudo -n rm -f cache/start-kernels-kv/kv_slots.bin
-git archive 3110838d417:packages/spark_ds41/spark_ds41 | tar -x -C cache/start-kernels/base || exit 1
+git archive ${BASE:-3110838d417}:packages/spark_ds41/spark_ds41 | tar -x -C cache/start-kernels/base || exit 1
 for f in nsys-vllm client.py steps.py gaps.py; do git show "$step/$f" > cache/start-kernels/$f || exit 1; done
 chmod +x cache/start-kernels/nsys-vllm
 until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done

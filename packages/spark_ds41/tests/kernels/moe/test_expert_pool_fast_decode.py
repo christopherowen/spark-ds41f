@@ -172,6 +172,58 @@ def test_fast_host_route_and_victim_select_bit_exact_with_python_path(
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_the_first_read_leaves_before_the_slots_are_chosen(tmp_path: Path, monkeypatch):
+    """A layer's order: first read, choice of the slots, the experts in memory, the rest."""
+    hidden, intermediate, topk = 256, 128, 2
+    weights = _make_random_weights(12, hidden, intermediate, seed=6161)
+    plan = dict(swiglu_limit=7.0, out_dtype=torch.bfloat16)
+    ref_plan = MoeExpertsV41Plan(12, topk, hidden, intermediate, **plan)
+    pool_plan = MoeExpertsV41Plan(
+        12, topk, hidden, intermediate, num_slots=8, narrow_codes=False, slot_map=True, **plan
+    )
+    ref_plan.declare_kernels()
+    pool_plan.declare_kernels()
+    meta = ExpertPackMeta.from_plan(pool_plan)
+    pack = pack_layer_experts(tmp_path / "layer.bin", meta, *pool_plan.prepare_weights(*weights))
+    pool = GlobalExpertSlotPool(meta, total_slots=8, prefill_protect_rows=8, pair_eviction=True)
+    try:
+        view = pool.register_layer(meta=meta, pack_path=pack)
+        view.preload_experts_from_disk(range(8))
+        order = []
+
+        def note(owner, name):
+            call = getattr(owner, name)
+
+            def noted(*args, **kwargs):
+                order.append(name)
+                return call(*args, **kwargs)
+
+            monkeypatch.setattr(owner, name, noted)
+
+        for name in ("start_first_half", "pool_select_victims", "submit_pool_reads"):
+            note(pool._mod, name)
+        note(pool_plan, "run_routed")
+        read = ["start_first_half", "pool_select_victims", "submit_pool_reads"]
+        x = linear.cast_mxfp8(torch.randn(2, hidden, dtype=torch.bfloat16, device="cuda"))
+        share = torch.full((2, topk), 0.5, device="cuda")
+        for routes, want in (
+            ([[0, 1], [2, 3]], ["run_routed"]),
+            ([[0, 8], [9, 3]], [*read, "run_routed", "run_routed"]),  # some are in memory
+            ([[10, 11], [11, 10]], [*read, "run_routed"]),  # none is
+        ):
+            ids = torch.tensor(routes, dtype=torch.int32, device="cuda")
+            got, ref = (torch.empty(2, hidden, dtype=torch.bfloat16, device="cuda") for _ in "ab")
+            order.clear()
+            view.run(pool_plan, x, ids, share, got)
+            assert order == want
+            ref_plan.run(x, ids, share, ref_plan.prepare_weights(*weights), ref)
+            torch.cuda.synchronize()
+            assert torch.equal(got, ref)
+    finally:
+        pool.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_priority_io_defers_captured_nowait_behind_demand_misses(tmp_path: Path):
     """Verify priority_io does not dump captured nowait draft misses into io_uring
     ahead of a demand-miss target layer, and drains them cleanly once demand finishes."""
