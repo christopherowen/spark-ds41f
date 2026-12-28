@@ -40,7 +40,7 @@ def main():
         own[16 if len(x) <= 16 else 32](xq, xs, q, sf, out)
         return out
 
-    ways = {"own MXFP4": mxfp4, "upper halves": lambda x: H.approximate_scores(layer, shared, x)}
+    ways = {"own MXFP4": mxfp4, "upper halves": lambda x: H.approximate_scores(H.ensure(layer), shared, x)}
     times, hits, rows, off = {w: [] for w in ways}, defaultdict(int), 0, defaultdict(list)
     for i, x in enumerate(steps):
         exact = V.project_head(layer, x)

@@ -7820,7 +7820,9 @@ def prepare_drafter_accelerated_heads(
     weights and pure-TileLang Dual-Exact Top-16 rescore kernels.
 
     Target ``lm_head`` weights and kernels are never mutated; all drafter-only
-    quantized weights and compiled kernels are stored on ``markov_w2``.
+    quantized weights and compiled kernels are stored on ``markov_w2``. A head
+    whose screening copy is two halves (``vocab_halves``) lends the drafter its
+    upper halves, so there is no MXFP4 copy.
     """
     if hasattr(markov_w2, "tilelang_drafter_mxfp4_lm"):
         return True
@@ -7851,9 +7853,10 @@ def prepare_drafter_accelerated_heads(
     base_lm = int(lm_head.packed_bf16_exponent_base)
     base_mw = int(markov_w2.packed_bf16_exponent_base)
 
+    shares_halves = vocab_halves.reads_halves(lm_head)
     conv_lm_call = prepare.call(packed_bf16_to_mxfp4_kernel, n, n_pad, k_lm, base_lm)
     conv_mw_call = prepare.call(packed_bf16_to_mxfp8_kernel, n, n_pad, k_mw, base_mw)
-    lm_calls = {
+    lm_calls = vocab_halves.score_calls(n, k_lm) if shares_halves else {
         16: prepare.call(drafter_mxfp4_lm_head_kernel, n_pad, k_lm, block_M=16, block_N=64, block_K=128, stages=4, threads=128),
         32: prepare.call(drafter_mxfp4_lm_head_kernel, n_pad, k_lm, block_M=32, block_N=64, block_K=128, stages=4, threads=128),
         64: prepare.call(drafter_mxfp4_lm_head_kernel, n_pad, k_lm, block_M=64, block_N=64, block_K=128, stages=4, threads=128),
@@ -7879,38 +7882,42 @@ def prepare_drafter_accelerated_heads(
 
     def bind() -> None:
         device = lm_head.weight.device
-        conv_lm = conv_lm_call[0](*conv_lm_call[1], **conv_lm_call[2])
         conv_mw = conv_mw_call[0](*conv_mw_call[1], **conv_mw_call[2])
         from spark_ds41.worker import display_carveout
 
-        w_lm_q = display_carveout.allocate(
-            (n_pad, k_lm // 2), torch.uint8, device, optional=True, cacheable=True
-        )
-        if w_lm_q is None:
-            w_lm_q = torch.empty((n_pad, k_lm // 2), dtype=torch.uint8, device=device)
-        w_lm_sf_u8 = torch.empty(
-            (n_pad, k_lm // _DRAFTER_SF_BLOCK), dtype=torch.uint8, device=device
-        )
-        conv_lm(
-            lm_head.weight,
-            _nonempty_exc_entries(lm_head),
-            lm_head.weight_row_offsets,
-            w_lm_q,
-            w_lm_sf_u8,
-        )
-        w_lm_sf_t = (
-            w_lm_sf_u8.view(torch.uint32)
-            .view(num_tiles, 64, k_lm // 128)
-            .permute(0, 2, 1)
-        )
-        w_lm_sf = display_carveout.allocate(
-            tuple(w_lm_sf_t.shape), torch.uint32, device, optional=True, cacheable=True
-        )
-        if w_lm_sf is None:
-            w_lm_sf = w_lm_sf_t.contiguous()
+        if not shares_halves:
+            conv_lm = conv_lm_call[0](*conv_lm_call[1], **conv_lm_call[2])
+            w_lm_q = display_carveout.allocate(
+                (n_pad, k_lm // 2), torch.uint8, device, optional=True, cacheable=True
+            )
+            if w_lm_q is None:
+                w_lm_q = torch.empty((n_pad, k_lm // 2), dtype=torch.uint8, device=device)
+            w_lm_sf_u8 = torch.empty(
+                (n_pad, k_lm // _DRAFTER_SF_BLOCK), dtype=torch.uint8, device=device
+            )
+            conv_lm(
+                lm_head.weight,
+                _nonempty_exc_entries(lm_head),
+                lm_head.weight_row_offsets,
+                w_lm_q,
+                w_lm_sf_u8,
+            )
+            w_lm_sf_t = (
+                w_lm_sf_u8.view(torch.uint32)
+                .view(num_tiles, 64, k_lm // 128)
+                .permute(0, 2, 1)
+            )
+            w_lm_sf = display_carveout.allocate(
+                tuple(w_lm_sf_t.shape), torch.uint32, device, optional=True, cacheable=True
+            )
+            if w_lm_sf is None:
+                w_lm_sf = w_lm_sf_t.contiguous()
+            else:
+                w_lm_sf.copy_(w_lm_sf_t)
+            del w_lm_sf_t, w_lm_sf_u8
+            markov_w2._drafter_mxfp4_lm_weights = (w_lm_q, w_lm_sf, n, k_lm)
         else:
-            w_lm_sf.copy_(w_lm_sf_t)
-        del w_lm_sf_t, w_lm_sf_u8
+            markov_w2._drafter_shared_halves = vocab_halves.ensure(lm_head)
 
         w_mw_q = display_carveout.allocate(
             (n_pad, k_mw), torch.float8_e4m3fn, device, optional=True, cacheable=True
@@ -7935,7 +7942,6 @@ def prepare_drafter_accelerated_heads(
         )
         del w_mw_sf_u8
 
-        markov_w2._drafter_mxfp4_lm_weights = (w_lm_q, w_lm_sf, n, k_lm)
         markov_w2._drafter_mxfp8_mw_weights = (w_mw_q, w_mw_sf, num_tiles)
         markov_w2.tilelang_drafter_mxfp4_lm = {
             bm: fn(*a, **kw) for bm, (fn, a, kw) in lm_calls.items()
@@ -7957,7 +7963,8 @@ def prepare_drafter_accelerated_heads(
     lm_head._tilelang_drafter_accel_declared = True
     markov_w2._tilelang_drafter_accel_declared = True
     all_calls = (
-        [conv_lm_call, conv_mw_call, select_call, rescore_cand_call, pick_call]
+        ([] if shares_halves else [conv_lm_call])
+        + [conv_mw_call, select_call, rescore_cand_call, pick_call]
         + list(lm_calls.values())
         + list(mw_calls.values())
     )
@@ -7971,9 +7978,15 @@ def drafter_mxfp4_project_base(
     *,
     out: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Drafter-only approximate base logits via TMA MXFP4 ``lm_head``."""
+    """Drafter-only approximate base logits via TMA MXFP4 ``lm_head``, or via
+    the upper halves of the target head's screening copy where it has them."""
     if not x_normed.is_contiguous():
         x_normed = x_normed.contiguous()
+    halves = getattr(markov_w2, "_drafter_shared_halves", None)
+    if halves is not None:
+        return vocab_halves.approximate_scores(
+            halves, markov_w2.tilelang_drafter_mxfp4_lm, x_normed, out
+        )
     w_lm_q, w_lm_sf, n, k_lm = markov_w2._drafter_mxfp4_lm_weights
     rows = x_normed.shape[0]
     device = x_normed.device

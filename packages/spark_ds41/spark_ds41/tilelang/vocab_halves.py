@@ -798,8 +798,8 @@ def score_calls(n: int, k: int) -> dict:
     }
 
 
-def approximate_scores(layer: nn.Module, kernels: dict, x: torch.Tensor, out: torch.Tensor | None = None) -> torch.Tensor:
-    halves = ensure(layer)
+def approximate_scores(halves: HeadHalves, kernels: dict, x: torch.Tensor, out: torch.Tensor | None = None) -> torch.Tensor:
+    """``x`` times the upper halves: scores good enough to name the 16 candidates that are scored again in full."""
     if out is None:
         out = torch.empty((len(x), len(halves.lo)), dtype=torch.bfloat16, device=x.device)
     kernels[V.row_tile(len(x))](x, halves.hi, halves.scale_hi, out)
