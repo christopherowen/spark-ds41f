@@ -1,4 +1,4 @@
-"""Which configurations gain, from repeated sweeps: verdict.py NULL_DIR RUN_DIR RUN_DIR...
+"""Which configurations gain, from repeated sweeps: verdict.py NULL RUN RUN...  (each a result directory or a file of runs/second/)
 
 The control (a build timed against itself) gives the noise: the 90th percentile of what it reads as a gain or loss. A row count's gain is the
 mean over the runs that timed it. Verdicts, on the state the kernel is served in (prefill kernels cold, the rest warm):
@@ -9,12 +9,12 @@ mean over the runs that timed it. Verdicts, on the state the kernel is served in
 "rule" marks what also meets the rule written before any timing: at least 1% over the row counts, the whole spread above zero wherever a
 row count is not level, and no loss at all in the other state's median.
 """
-import glob, json, statistics, sys
+import glob, gzip, json, statistics, sys
 
 
 def load(folder):
-    for path in glob.glob(f"{folder}/**/pairs-*.json", recursive=True):
-        found = json.load(open(path))
+    for path in [folder] if folder.endswith(".gz") else glob.glob(f"{folder}/**/pairs-*.json", recursive=True):
+        found = json.load((gzip.open if path.endswith(".gz") else open)(path))
         for case in found["cases"]:
             if case.get("time"):
                 name, config, shape = case["json_key"]

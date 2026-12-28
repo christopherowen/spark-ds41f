@@ -91,6 +91,11 @@ Three more faults of the harness, found in the second runs and corrected before 
   reset inside, whose own time is measured and taken off, and short single launches use a mean that cuts only outliers.
 - Tiles with `evict_first=False` serve calls taller than the tile, but were timed at the tile's own row counts.
 
+The second runs are in `runs/second/` (`null` is the control, `sweep`, `fine-1` and `fine-2` the projections). Of these, `vocab` and `attention` are
+kept for the record only, because of the first two faults. The projections' verdicts come from:
+
+    cd runs/second && python3 ../../tools/verdict.py null.json.gz sweep.json.gz fine-1.json.gz fine-2.json.gz
+
 ### The cache key
 
 Nothing about TileLang's cache key changes. `spark_ds41/tilelang/throughput.py` writes the directive through `import_source` and `call_extern`, so it is
