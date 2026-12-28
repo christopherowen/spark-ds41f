@@ -88,7 +88,17 @@ def _run_breakable_slot_cache(
     if deferred_se is not None:
         deferred_se._deferred_input = lookahead_hidden
         shared_arg = deferred_se.run_deferred_now
+    capturing_break = (
+        direct_roce is not None and BreakableCUDAGraphCapture.is_active()
+    )
+    direct_comm = None
     try:
+        if capturing_break:
+            from spark_ds41.tilelang import roce_direct
+
+            direct_comm, _ = roce_direct.prepare_direct_roce(
+                int(x_mxfp8.rows), int(output.shape[-1])
+            )
         with provide_mxfp8(x_mxfp8):
             slot_cache.run(
                 plan,
@@ -104,6 +114,18 @@ def _run_breakable_slot_cache(
                 pre_staged_la_rows=int(pre_staged_la_rows),
                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
+        if capturing_break:
+            # PIECEWISE capture pauses recording to run this break for real, while
+            # the consumer after the break (mhc.project_streams_roce) is only
+            # recorded. Complete the eager send here so every capture layer advances
+            # counters[0] 1-to-1 and no half-open exchange leaks past target capture.
+            roce_direct.DirectRocePending.staged(
+                handle=direct_roce,
+                rows=int(x_mxfp8.rows),
+                hidden=int(output.shape[-1]),
+                device=output.device,
+                comm=direct_comm,
+            ).materialize()
     finally:
         if deferred_se is not None:
             deferred_se._deferred_input = None

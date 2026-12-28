@@ -2311,44 +2311,128 @@ def test_make_dummy_preserves_profile_num_reqs_with_padded_buffers():
     assert batch.seq_lens_cpu_upper_bound[4:].tolist() == [0] * 12
 
 
-@pytest.mark.parametrize("ranks", [1, 2])
-def test_drafter_capture_takes_the_exchange_the_target_left_open(monkeypatch, ranks):
-    """The target's capture leaves the other rank's part unread, and the first sum after it
-    returns this rank's part alone. That must not be the drafter's mask embedding."""
+def test_breakable_slot_cache_completes_direct_roce_during_capture(monkeypatch):
+    """During BreakableCUDAGraphCapture, _run_breakable_slot_cache runs Stage A for real
+    while Stage B (mhc.project_streams_roce) is only recorded; it must materialize and
+    close its own direct_roce send 1-to-1 during capture (and leave it open for Stage B
+    during live graph replay), so post-capture collectives need no Speculator drain."""
     from spark_ds41.spec_decode import dflash
+    from spark_ds41.tilelang import moe_experts, roce_direct
 
-    class Group:
-        left_open = True
+    state = {"in_flight": 0, "prepared": 0, "materialized": 0}
+    handle = SimpleNamespace(part_tiles=0)
+    comm = SimpleNamespace()
 
-        def all_reduce(self, part):
-            other = 0.0 if self.left_open else 3.0
-            self.left_open = False
-            return part + other
+    class SlotCache:
+        def run(self, plan, x_mxfp8, *args, **kwargs):
+            if kwargs.get("direct_roce") is not None:
+                state["in_flight"] += 1
 
-    group = Group()
+    class FakePending:
+        @classmethod
+        def staged(cls, *, handle, rows, hidden, device, comm=None, **kwargs):
+            assert rows == 3 and hidden == 16
+            return cls()
+
+        def materialize(self, out=None):
+            assert state["in_flight"] == 1
+            state["in_flight"] -= 1
+            state["materialized"] += 1
+            return torch.zeros((3, 16), dtype=torch.bfloat16, device="cuda" if torch.cuda.is_available() else "cpu")
+
     monkeypatch.setattr(
-        dflash, "get_tensor_model_parallel_world_size", lambda: ranks, raising=False
+        roce_direct,
+        "prepare_direct_roce",
+        lambda rows, hidden: (state.__setitem__("prepared", state["prepared"] + 1) or (comm, handle)),
     )
-    monkeypatch.setattr(dflash, "get_tp_group", lambda: group, raising=False)
+    monkeypatch.setattr(roce_direct, "DirectRocePending", FakePending)
+
+    dev = "cuda" if torch.cuda.is_available() else "cpu"
+    vals = torch.zeros((3, 16), dtype=torch.uint8, device=dev)
+    scales = torch.zeros((3, 1), dtype=torch.uint8, device=dev)
+    topk_ids = torch.zeros((3, 2), dtype=torch.int32, device=dev)
+    topk_w = torch.ones((3, 2), dtype=torch.float32, device=dev)
+    out = torch.zeros((3, 16), dtype=torch.bfloat16, device=dev)
+    ws = torch.zeros(64, dtype=torch.uint8, device=dev)
+    la_h = torch.zeros((3, 16), dtype=torch.bfloat16, device=dev)
+    slot_cache = SlotCache()
+    plan = SimpleNamespace()
+
+    if torch.cuda.is_available():
+        torch.cuda.synchronize()
+        cap_stream = torch.cuda.Stream()
+        cap = moe_experts.BreakableCUDAGraphCapture()
+        with torch.cuda.stream(cap_stream), cap:
+            out.zero_()
+            moe_experts._run_breakable_slot_cache(
+                slot_cache,
+                plan,
+                (3, vals, scales),
+                topk_ids,
+                topk_w,
+                out,
+                ws,
+                None,
+                None,
+                None,
+                la_h,
+                0,
+                0,
+                handle,
+            )
+            out.add_(1)
+        torch.cuda.synchronize()
+        assert cap.num_graphs == 2
+        assert state == {"in_flight": 0, "prepared": 1, "materialized": 1}
+
+        # Live replay of the captured breakable graph must NOT materialize inside the break;
+        # the recorded post-break consumer (mhc.project_streams_roce) consumes it at replay.
+        cap.replay()
+        torch.cuda.synchronize()
+        assert state == {"in_flight": 1, "prepared": 1, "materialized": 1}
+        state["in_flight"] = 0
+    else:
+        raw_fn = getattr(moe_experts._run_breakable_slot_cache, "__wrapped__")
+        monkeypatch.setattr(
+            moe_experts.BreakableCUDAGraphCapture,
+            "is_active",
+            classmethod(lambda cls: True),
+        )
+        raw_fn(
+            slot_cache, plan, (3, vals, scales), topk_ids, topk_w, out, ws,
+            None, None, None, la_h, 0, 0, handle,
+        )
+        assert state == {"in_flight": 0, "prepared": 1, "materialized": 1}
+        monkeypatch.setattr(
+            moe_experts.BreakableCUDAGraphCapture,
+            "is_active",
+            classmethod(lambda cls: False),
+        )
+        raw_fn(
+            slot_cache, plan, (3, vals, scales), topk_ids, topk_w, out, ws,
+            None, None, None, la_h, 0, 0, handle,
+        )
+        assert state == {"in_flight": 1, "prepared": 1, "materialized": 1}
+        state["in_flight"] = 0
+
+    # With in_flight == 0 after target capture, DFlashSpeculator.capture()'s
+    # cache_mask_embed receives the peer's real contribution without any drain.
     made = []
-
-    def cache_mask_embed(token_id):
-        own = torch.zeros(4) if ranks > 1 else torch.full((4,), 3.0)
-        made.append((token_id, group.all_reduce(own) if ranks > 1 else own))
-
     speculator = dflash.DFlashSpeculator.__new__(dflash.DFlashSpeculator)
     speculator.device = torch.device("cpu")
     speculator.sample_indices = torch.ones(2, dtype=torch.int64)
     speculator.sample_pos = torch.ones(2, dtype=torch.int64)
     speculator.sample_idx_mapping = torch.ones(2, dtype=torch.int64)
-    speculator.model = SimpleNamespace(cache_mask_embed=cache_mask_embed)
+    speculator.model = SimpleNamespace(
+        cache_mask_embed=lambda tid: made.append(
+            (tid, torch.zeros(4) + (0.0 if state["in_flight"] else 3.0))
+        )
+    )
     speculator.parallel_drafting_token_id = 7
     speculator.query_cudagraph_manager = SimpleNamespace(needs_capture=lambda: False)
     speculator.capture()
-
-    assert [token for token, _ in made] == [7]
+    assert [t for t, _ in made] == [7]
     assert made[0][1].tolist() == [3.0] * 4
-    assert group.left_open is (ranks == 1)
 
 
 def test_dspark_can_replay_truncated_graph_policy():
