@@ -9808,10 +9808,6 @@ class MoeExpertsV41Plan:
             )
             if strip_idx == 0 and callable(shared):
                 shared = shared()
-            if strip_idx == 0 and shared_span is None and isinstance(shared, torch.Tensor):
-                from spark_ds41.model.moe import provided_local_sp_shared_span
-
-                shared_span = provided_local_sp_shared_span(shared)
             if skip_shared:
                 dispatch.combine(
                     y,
