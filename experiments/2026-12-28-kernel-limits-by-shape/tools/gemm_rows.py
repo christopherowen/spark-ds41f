@@ -5,15 +5,15 @@ import sys
 import torch
 
 from ab import compare
-from base import load, sources
+from base import fit, load, sources
 from spark_ds41.tilelang import gemm as new
 from tests.kernels.deepseek_v41_contracts import rope_table
 from vllm.config import VllmConfig, set_current_vllm_config
 
 DEVICE = "cuda"
-tile = lambda n, k, m, **kw: ("_mxfp8_gemm_decode", (n, k), dict(block_M=m, threads=128, padded_rows=True) | kw)
-cast = lambda groups, m, **kw: ("_mxfp8_grouped_cast_decode", (1024, 4096, groups), dict(shards=4, tile_contiguous=True, threads=128, block_M=m) | kw)
-part = lambda m, **kw: ("_mxfp8_gemm_partials", (1536, 5120, 5), dict(block_M=m, threads=128) | kw)
+tile = lambda n, k, m, **kw: ("mxfp8_gemm_decode", (n, k), dict(block_M=m, threads=128, padded_rows=True) | kw)
+cast = lambda groups, m, **kw: ("mxfp8_grouped_cast_decode", (1024, 4096, groups), dict(shards=4, tile_contiguous=True, threads=128, block_M=m) | kw)
+part = lambda m, **kw: ("mxfp8_gemm_partials", (1536, 5120, 5), dict(block_M=m, threads=128) | kw)
 C = dict(groups=1, tile_contiguous=True)
 ROPE = "mxfp8_gemm_rope_mxfp4_decode"
 rope = lambda n, **kw: (ROPE, (n, 1280), dict(block_M=16, threads=128, padded_rows=True, block_N=32) | kw)
@@ -59,12 +59,12 @@ def main():
     with set_current_vllm_config(VllmConfig()):
         for (function, args, options), row_counts in CASES[sys.argv[1]]:
             n, k, *rest = args
-            groups = rest[0] if function == "_mxfp8_grouped_cast_decode" else 1
+            groups = rest[0] if function == "mxfp8_grouped_cast_decode" else 1
             words = -(-k // 128)
             kernels = {"base": getattr(old, function)(*args, **options), "new": getattr(new, function)(*args, **options)}
             if function == ROPE:  # the block of the other decode tiles, with as much shared memory as now and with twice as much
                 kernels |= {f"wide{stages}": getattr(new, function)(*args, **options | dict(block_K=256, num_stages=stages)) for stages in (2, 3, 4)}
-            print(function, args, sources(kernels), flush=True)
+            print(function, args, sources(kernels), fit(kernels), flush=True)
             size = groups * n * k
             count = max(1, min(8, (400 << 20) // size))
             shape = (size // 128, 128) if options.get("tile_contiguous") else (groups * n, k)
@@ -73,7 +73,7 @@ def main():
                 pad = -(-rows // options["block_M"]) * options["block_M"]
                 x = [(fp8(pad, groups * k), scales(pad, groups * words)) for _ in range(count)]
                 keep = [tuple(t.clone() for t in pair) for pair in x]
-                if function == "_mxfp8_grouped_cast_decode":
+                if function == "mxfp8_grouped_cast_decode":
                     out = [(torch.empty((rows, groups * n), dtype=torch.float8_e4m3fn, device=DEVICE),
                             torch.empty((rows, groups * n // 32), dtype=torch.uint8, device=DEVICE)) for _ in range(count)]
                     call = lambda kernel, i: kernel(x[i][0][:rows], x[i][1][:rows], *weights[i], *out[i])
@@ -82,7 +82,7 @@ def main():
                     positions = [torch.randint(0, 4096, (rows,), generator=gen, device=DEVICE) for _ in range(count)]
                     call = lambda kernel, i: kernel(x[i][0], weights[i][0], x[i][1], weights[i][1], positions[i], table, *out[i])
                 else:
-                    first = (rest[0],) if function == "_mxfp8_gemm_partials" else ()
+                    first = (rest[0],) if function == "mxfp8_gemm_partials" else ()
                     out = [(torch.empty((*first, rows, n), dtype=torch.float32 if first else torch.bfloat16, device=DEVICE),) for _ in range(count)]
                     call = lambda kernel, i: kernel(x[i][0], weights[i][0], x[i][1], weights[i][1], *out[i])
 
@@ -92,7 +92,7 @@ def main():
 
                 run = lambda kernel: lambda i: call(kernel, i)
                 compare({name: run(kernel) for name, kernel in kernels.items()}, "base", lambda i: list(out[i]), count=count, served=served,
-                        note=dict(kernel=function.strip("_").removeprefix("mxfp8_"), size=f"{groups}x{n}x{k}", tile=options["block_M"], rows=rows))
+                        note=dict(kernel=function.removeprefix("mxfp8_"), size=f"{groups}x{n}x{k}", tile=options["block_M"], rows=rows))
             del weights
             torch.cuda.empty_cache()
 

@@ -1,11 +1,13 @@
-"""The drafter's 4-bit head by rows: the base commit's kernel against the changed one. `head_rows.py`
+"""The drafter's 4-bit head by rows: the base commit's kernel against the changed one. `head_rows.py [FEWEST ROWS]`
 
 5 drafts a request. One Spark holds the whole vocabulary (129,280 rows) and serves 8 requests; four Sparks hold a quarter each and serve 32.
 """
+import sys
+
 import torch
 
 from ab import compare, copies
-from base import load, sources
+from base import fit, load, sources
 from spark_ds41.tilelang import vocab as new
 from vllm.config import VllmConfig, set_current_vllm_config
 
@@ -18,7 +20,7 @@ def main():
     bytes_ = lambda *shape, low=0, high=256: torch.randint(low, high, shape, generator=gen, device=DEVICE, dtype=torch.uint8)
     old = load("vocab")
     with set_current_vllm_config(VllmConfig()):
-        for n, rows in CASES:
+        for n, rows in CASES if len(sys.argv) < 2 else [c for c in CASES if c[1] >= int(sys.argv[1])]:
             pad = -(-n // 64) * 64
             weight, scales = bytes_(pad, K // 2), bytes_(pad // 64, K // 128, 64 * 4, low=124, high=131).view(torch.uint32)
             x = bytes_(rows, K, low=0, high=0x7F).view(torch.float8_e4m3fn)  # no NaN
@@ -28,6 +30,11 @@ def main():
             make = lambda module: (module.drafter_mxfp4_lm_head_pp256_kernel(pad, K, block_N=64, block_K=128, threads=256) if height == 256 else
                                    module.drafter_mxfp4_lm_head_kernel(pad, K, block_M=height, **CONFIG.get(height, {})))
             kernels = {"base": make(old), "new": make(new)}
+            if height == 256:
+                big = lambda **skip: new.drafter_mxfp4_lm_head_pp256_kernel(pad, K, block_N=64, block_K=128, threads=256, **skip)
+                kernels |= {"reads": big(skip_products=False), "products": big(skip_reads=False)}
+                if rows in (130, 256):
+                    print(fit(kernels), flush=True)
             if 32 < rows <= 48:  # seven to nine requests: a tile between 32 and 64 rows, which the engine does not build
                 kernels["tile48"] = new.drafter_mxfp4_lm_head_kernel(pad, K, block_M=48)
             sets = copies([x, x_scales, weight, scales, out], most=4)

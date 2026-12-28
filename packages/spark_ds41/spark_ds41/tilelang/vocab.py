@@ -7281,6 +7281,8 @@ def drafter_mxfp4_lm_head_pp256_kernel(
     block_N: int = 64,
     block_K: int = 128,
     threads: int = 256,
+    skip_reads: bool = True,
+    skip_products: bool = True,
 ):
     assert N_pad % block_N == 0 and K % block_K == 0 and block_K == 128 and block_N % 4 == 0
     sub_M = 64
@@ -7294,6 +7296,9 @@ def drafter_mxfp4_lm_head_pp256_kernel(
     M = T.dynamic("M")
     N_out = T.dynamic("N_out")
 
+    def _live(row, rows):
+        return row < rows if skip_products else True
+
     @T.macro
     def load_a(A, SFA, A_sh, SFA_sh, row0, ko, buf, tx):
         for c in T.unroll(a_copies):
@@ -7305,14 +7310,14 @@ def drafter_mxfp4_lm_head_pp256_kernel(
                     T.access_ptr(A_sh[buf, r, g * 16], "w", 16),
                     T.access_ptr(A[T.min(row0 + r, M - 1), ko * block_K + g * 16], "r", 16),
                     16,
-                    predicate=row0 + r < M,
+                    predicate=row0 + r < M if skip_reads else None,
                 )
         if tx < sub_M:
             T.ptx_cp_async(
                 T.access_ptr(SFA_sh[buf, tx, 0], "w", 1),
                 T.access_ptr(SFA[T.min(row0 + tx, M - 1), ko], "r", 1),
                 1,
-                predicate=row0 + tx < M,
+                predicate=row0 + tx < M if skip_reads else None,
             )
         T.ptx_commit_group()
 
@@ -7401,7 +7406,7 @@ def drafter_mxfp4_lm_head_pp256_kernel(
                 T.sync_threads()
 
                 load_a(A, SFA, A_sh, SFA_sh, base_r + 2 * sub_M, ko, 0, tx)
-                if base_r + 1 * sub_M < M:
+                if _live(base_r + 1 * sub_M, M):
                     T.mma_gemm_blockscaled(
                         A_sh[1, :, :], B_sh[bs, :, :], C1,
                         SFA_sh[1, :, :], SFB_sh[bs, :, :],
@@ -7413,7 +7418,7 @@ def drafter_mxfp4_lm_head_pp256_kernel(
                 T.sync_threads()
 
                 load_a(A, SFA, A_sh, SFA_sh, base_r + 3 * sub_M, ko, 1, tx)
-                if base_r + 2 * sub_M < M:
+                if _live(base_r + 2 * sub_M, M):
                     T.mma_gemm_blockscaled(
                         A_sh[0, :, :], B_sh[bs, :, :], C2,
                         SFA_sh[0, :, :], SFB_sh[bs, :, :],
@@ -7426,7 +7431,7 @@ def drafter_mxfp4_lm_head_pp256_kernel(
 
                 if ko + 1 < k_blocks:
                     load_a(A, SFA, A_sh, SFA_sh, base_r, ko + 1, 0, tx)
-                if base_r + 3 * sub_M < M:
+                if _live(base_r + 3 * sub_M, M):
                     T.mma_gemm_blockscaled(
                         A_sh[1, :, :], B_sh[bs, :, :], C3,
                         SFA_sh[1, :, :], SFB_sh[bs, :, :],
