@@ -30,6 +30,26 @@ recorded data, not a test:
 That fits **lines the prefetch left behind**. The windows load with `evict_last`, and `2026-10-25-moe-overlap` measured what such lines do: with 20 MB
 of them in the cache, 16 MB of ordinary data was read again at memory speed (75 us against 17.7).
 
+### Known before
+
+- `2026-10-25-moe-overlap` found the effect, `2026-12-01-canonical-vllm-opt` its cost for prompts: a 512-row projection right after decode is 20 to 35% slower,
+  and the reset that candidate has since then cures it. What the old lines cost inside decode was never measured, nor whether today's readers release them.
+- `2026-10-25-pdl` wrote down the condition: "Each fill should hold only lines whose consumer has not yet run."
+
+### On the way: repeated rows (for `kernel-limits-by-shape`)
+
+The same files show a second effect that is not the cache. A decode tile that is not full repeats its last live row in the unused lanes, and every block reads
+that one row again and again from the same few cache lines. In the kernel tests, weight in the L2:
+
+| 1792 x 5120, us | 16-row tile | 32-row tile | 48-row tile | 64-row tile |
+| --- | --- | --- | --- | --- |
+| tile full | 12.3 | 14.4 | 18.0 | 21.4 |
+| 6 rows | 20.4 | 26.8 | 34.9 | 45.0 |
+| 1 row | 22.4 | | | |
+
+About 0.5 us for each repeated row. So the 45 us of a 64-row tile with 6 rows in that table come from there and not from the cache. With the weight in memory
+the difference is hidden (68 to 72 us in all). It matters where a weight was prefetched. `tools/cache_states.py` times every row count from 1 to 16.
+
 ## Questions, in order
 
 1. Is it the state of the cache and not the weight? The same kernel over the weights of 40 layers, in a clean cache and in one with old lines.
