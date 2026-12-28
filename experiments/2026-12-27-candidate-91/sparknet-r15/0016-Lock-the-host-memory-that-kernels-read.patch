@@ -20,23 +20,23 @@ Tests: tests/test_host_memory.py, tests/test_direct_mesh.py and
 tests/gpu/test_host_memory_speed.py.
 Upstream status: candidate for upstream dgx-spark-networking.
 ---
- sparknet/oneshot/host_memory.py     | 133 ++++++++++++++++++++++++++++
- sparknet/oneshot/mesh.py            | 127 ++++----------------------
+ sparknet/oneshot/host_memory.py     | 141 ++++++++++++++++++++++++++++
+ sparknet/oneshot/mesh.py            | 127 +++----------------------
  sparknet/oneshot/runtime.py         |  23 ++---
- tests/gpu/test_host_memory_speed.py |  91 +++++++++++++++++++
+ tests/gpu/test_host_memory_speed.py |  91 ++++++++++++++++++
  tests/test_direct_mesh.py           |   9 +-
- tests/test_host_memory.py           | 120 +++++++++++++++++++++++++
- 6 files changed, 371 insertions(+), 132 deletions(-)
+ tests/test_host_memory.py           | 129 +++++++++++++++++++++++++
+ 6 files changed, 388 insertions(+), 132 deletions(-)
  create mode 100644 sparknet/oneshot/host_memory.py
  create mode 100644 tests/gpu/test_host_memory_speed.py
  create mode 100644 tests/test_host_memory.py
 
 diff --git a/sparknet/oneshot/host_memory.py b/sparknet/oneshot/host_memory.py
 new file mode 100644
-index 0000000..47cdf7b
+index 0000000..818582d
 --- /dev/null
 +++ b/sparknet/oneshot/host_memory.py
-@@ -0,0 +1,133 @@
+@@ -0,0 +1,141 @@
 +"""The one place that takes host memory for kernels to read: fast and never aged.
 +
 +Do not remove the lock: registering alone gave kernels wrong words. On GB10 a kernel
@@ -52,6 +52,7 @@ index 0000000..47cdf7b
 +
 +from __future__ import annotations
 +
++import contextlib
 +import ctypes
 +import mmap
 +import os
@@ -132,6 +133,7 @@ index 0000000..47cdf7b
 +    def __init__(self, nbytes: int, purpose: str, *, mapping: mmap.mmap | None = None) -> None:
 +        self.nbytes = int(nbytes)
 +        self.address = self.device_address = 0
++        self._anchor = None
 +        self._own = mapping is None
 +        self._map = mapping
 +        if mapping is None:
@@ -170,6 +172,12 @@ index 0000000..47cdf7b
 +        if self._own and self._map is not None:
 +            self._map.close()
 +        self._map = None
++
++    def __del__(self) -> None:
++        # Memory unmapped while registered leaves its address registered, and CUDA
++        # refuses the next buffer there.
++        with contextlib.suppress(Exception):
++            self.close()
 diff --git a/sparknet/oneshot/mesh.py b/sparknet/oneshot/mesh.py
 index d3be5f6..5bf312c 100644
 --- a/sparknet/oneshot/mesh.py
@@ -562,15 +570,16 @@ index f54352a..eb68531 100644
  if __name__ == "__main__":
 diff --git a/tests/test_host_memory.py b/tests/test_host_memory.py
 new file mode 100644
-index 0000000..087719d
+index 0000000..7865b0d
 --- /dev/null
 +++ b/tests/test_host_memory.py
-@@ -0,0 +1,120 @@
+@@ -0,0 +1,129 @@
 +"""CPU tests for the locked host memory that kernels read."""
 +
 +from __future__ import annotations
 +
 +import ctypes
++import gc
 +import mmap
 +import re
 +import sys
@@ -637,6 +646,14 @@ index 0000000..087719d
 +        memory.close()
 +        self.assertEqual(cudart.registered, set())
 +        self.assertFalse(host_memory.is_locked(address, NBYTES))
++
++    def test_dropped_memory_is_unregistered(self) -> None:
++        cudart = _Cudart()
++        memory = self._take(cudart)
++        self.assertEqual(len(cudart.registered), 1)
++        del memory
++        gc.collect()
++        self.assertEqual(cudart.registered, set())
 +
 +    def test_a_shared_file_is_locked_and_stays_open(self) -> None:
 +        with tempfile.TemporaryFile(dir="/dev/shm") as file:
