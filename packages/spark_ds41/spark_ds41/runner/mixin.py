@@ -158,6 +158,9 @@ class SparkModelRunnerMixin:
                 if pool is not None:
                     pool.pause_first_fill()  # no other thread may use CUDA during a capture
                 if not profile_only:
+                    from spark_ds41.worker.mixin import move_program_copies
+
+                    move_program_copies(self.vllm_config)  # the captures need the memory
                     prompt_memory.back_workspaces()
                 if orig_needs is not None and orig_needs(self):
                     return orig_capture(self, profile_only=profile_only)

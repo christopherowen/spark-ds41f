@@ -323,6 +323,33 @@ class _RoceCheckedAsyncOutput(AsyncModelRunnerOutput):
         return self._inner.get_kv_connector_output()
 
 
+def move_program_copies(vllm_config: Any) -> None:
+    """On one Spark, where every GiB holds 60 more experts, keep the host's copies of the
+    loaded GPU programs in a file. For the start, while no other thread uses CUDA."""
+    from spark_ds41.cluster_features import get_expert_offload_config
+    from spark_ds41.worker.program_copies import move_programs_to_file
+
+    config = get_expert_offload_config(vllm_config)
+    if (
+        not config.enabled
+        or not config.cache_dir
+        or vllm_config.parallel_config.tensor_parallel_size != 1
+    ):
+        return
+    started = time.perf_counter()
+    try:
+        count, moved, freed = move_programs_to_file(config.cache_dir)
+    except OSError as error:
+        logger.warning("The host's copies of the GPU programs stay in memory: %s", error)
+        return
+    logger.info(
+        "Moved %d host copies of GPU programs, %s GiB, to a file in %s in %.1f s; the engine's "
+        "ordinary memory fell by %s GiB",
+        count, format_gib(moved), config.cache_dir, time.perf_counter() - started,
+        format_gib(freed),
+    )
+
+
 def log_startup_memory_breakdown(
     worker: Any,
     cuda_graph_memory_bytes: int = 0,
@@ -336,6 +363,7 @@ def log_startup_memory_breakdown(
 
     gc.collect()
     trim_host_heap()
+    move_program_copies(worker.vllm_config)
 
     snapshot = MemorySnapshot(device=device)
     model_runner = getattr(worker, "model_runner", None)
