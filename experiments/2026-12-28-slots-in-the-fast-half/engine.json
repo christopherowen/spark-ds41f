@@ -1,5 +1,5 @@
 {
-  "notes": "candidate-91 r12's one-Spark profile for 64 KiB pages (5,640 slots), with the spark_ds41 that arm.sh unpacks. setup.sh writes the node map of the node it runs on.",
+  "notes": "candidate-91 r12's one-Spark profile for 64 KiB pages (5,640 slots), with the spark_ds41 that arm.sh unpacks. setup.sh writes the node map of the node it runs on. The file for saved conversations is 16 GiB in every boot, not 128: the first boot filled the node's disk with it.",
   "extends": {
     "config": "experiments/2026-12-27-candidate-91/tp1.json"
   },
@@ -27,6 +27,9 @@
           "ro"
         ]
       ]
+    },
+    "kv_offload": {
+      "capacity_gb": 16
     }
   }
 }

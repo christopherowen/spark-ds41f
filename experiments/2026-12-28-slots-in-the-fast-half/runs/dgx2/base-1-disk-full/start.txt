@@ -1,0 +1,24 @@
+profile: experiments/2026-12-28-slots-in-the-fast-half/engine.json on dgx2
+live:    no engine container on the head node
+plan:    1 nodes, TP1, context 1,048,576, KV 2.6 GiB, image spark-ds41f:exp-candidate-91-r12
+shape:   new engine
+start plan (fail-closed startup memory guards):
+  every node: drop clean caches, compact memory and put it in order by DRAM half (host.defragment_before_start)
+  dgx2: pre-arm startup memguard, launch rank 0
+  API key: none, any is accepted (set.server.api_key of config/site.json)
+  wait for API/JIT readiness, then switch every node to steady memguard
+  conversations saved on NVMe: kept if this image, model and settings wrote them
+dgx2: startup memguard active for spark-ds41f-fast-half (threshold 3 GiB, interval 0.25s, no warn line, mode prelaunch)
+dgx2: launched 9ebeea23aa71b0f583aee9d0a2c58bf6d313a5e88a76152b874d9c1a816194d8 (+2.9s)
+waiting up to 3600s for dgx2 API readiness. A first start compiles every kernel into the JIT cache and can take 45 minutes; later starts take about two minutes. Leave it running: a second `cluster start` does not speed it up
+still starting after 1m00s; dgx2 (MemAvailable 103.4 GiB): (EngineCore pid=97) INFO 12-28 19:55:10 [engram.py:313] Engram row cache: cache_rows=262144 per table (expert_offload enabled)
+still starting after 2m00s; dgx2 (MemAvailable 103.0 GiB): (EngineCore pid=97) INFO 12-28 19:56:27 [engram.py:999] Engram packed rows layer=1 tp=1 rank=0 layout=264-v1 bytes=104859287552 written_bytes=104859287552 reuse
+still starting after 3m00s; dgx2 (MemAvailable 102.8 GiB): (EngineCore pid=97) INFO 12-28 19:56:27 [engram.py:999] Engram packed rows layer=1 tp=1 rank=0 layout=264-v1 bytes=104859287552 written_bytes=104859287552 reuse
+still starting after 4m00s; dgx2 (MemAvailable 11.6 GiB): Initialize the buffer before its first read (for example with `T.clear`, `T.fill`, or a `T.copy` into it). If you believe this is a false positive, disable the 
+still starting after 5m00s; dgx2 (MemAvailable 14.6 GiB): 2026-12-28 19:59:26  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `vision_gemv`
+still starting after 6m00s; dgx2 (MemAvailable 13.2 GiB): 2026-12-28 20:00:23  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `copy_apply`
+still starting after 7m00s; dgx2 (MemAvailable 3.8 GiB): INFO:     Application startup complete.
+API ready; JIT/autotuning startup has completed
+API ready at +423.6s
+dgx2: steady memguard active for spark-ds41f-fast-half (threshold 2 GiB, interval 2s, no warn line, mode running)
+cluster ready; memory guards are active on all nodes (+423.8s)

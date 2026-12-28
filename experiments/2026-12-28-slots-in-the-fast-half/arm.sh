@@ -10,6 +10,8 @@ rm -rf cache/fast-half/engine && mkdir -p "$out" cache/fast-half/engine cache/fa
 sudo -n rm -f cache/fast-half-kv/kv_slots.bin
 git archive "$version:packages/spark_ds41/spark_ds41" | tar -x -C cache/fast-half/engine || exit 1
 [[ -z $(docker ps -q) ]] || { echo "a container runs on this node: nothing started"; exit 1; }
+room=$(df --output=avail -BG . | tail -1 | tr -dc 0-9)  # the engine reserves 16 GiB for conversations, and its first start on a node writes 196 GiB of Engram rows
+(( room > 80 + ($(ls ../spark-ds41f/cache/spark-ds41f/engram-264-v1/*-tp1-rank0-*.packed 2>/dev/null | wc -l) < 2 ? 196 : 0) )) || { echo "only $room GiB free on the disk: nothing started"; exit 1; }
 for i in {1..300}; do (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )) && break; sleep 2; done
 (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )) || { echo "less than 110 GiB available: nothing started"; exit 1; }
 { date -u +%FT%TZ; hostname; git rev-parse HEAD "$version"; } > "$out/summary.txt"
