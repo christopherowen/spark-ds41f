@@ -135,6 +135,25 @@ if "four" in GROUPS:
     for name, texts in (("prose", PROSE), ("code", CODE)):
         group(f"four-{name}", texts[:4], 4)
         group(f"four-{name}", texts[4:], 4)
+if "sunk" in GROUPS:  # rows that collapse onto the BOS and are done again: greedy, with logprobs, drawn, and with relaxed acceptance
+    counted, result["sunk"] = {}, []
+    for system in (None, "You are helpful.", "Be brief.", "Reply politely and never use emoji."):
+        for text in ("hi", "Hello", 'Return exactly {"ok":true}.', 'Output {"count":3}'):
+            messages = ([dict(role="system", content=system)] if system else []) + [dict(role="user", content=text)]
+            for mode, more in (("greedy", {}), ("logprobs", dict(logprobs=True, top_logprobs=10)), ("drawn", dict(temperature=1.0, seed=7)),
+                               ("relaxed", dict(model=MODEL + "-lite"))):
+                body = dict(dict(model=MODEL, temperature=0), messages=messages, max_tokens=16, cache_salt="sunk", return_tokens_as_token_ids=True,
+                            chat_template_kwargs=dict(thinking=False, enable_thinking=False), **more)
+                req = urllib.request.Request(URL + "/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
+                reply = json.loads(urllib.request.urlopen(req, timeout=300).read())
+                choice, sunk = reply["choices"][0], reply["usage"].get("sink_rejection") or {}
+                whole = json.dumps([choice["message"].get("content"), choice.get("logprobs"), choice.get("finish_reason"), reply["usage"]["completion_tokens"]], sort_keys=True)
+                result["sunk"].append(dict(mode=mode, sha=hashlib.sha256(whole.encode()).hexdigest()[:12], sink=sunk))
+                for k, v in sunk.items():
+                    if isinstance(v, (int, float)):
+                        counted[mode, k] = counted.get((mode, k), 0) + v
+    json.dump(result, open(OUT, "w"), indent=1)
+    print("sunk", len(result["sunk"]), {" ".join(k): v for k, v in counted.items()}, flush=True)
 if "kinds" in GROUPS:
     for text in KINDS:
         group("kinds", [text], 0)

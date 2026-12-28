@@ -2419,9 +2419,8 @@ class SparkModelRunnerMixin:
                 shard.org_vocab_start_index,
                 tp_size,
                 top_k=lite_top_k,
-                # Relaxed acceptance takes a token at most this far below the best and counts only those above it. The sink's
-                # alternates read the whole table.
-                gap=float("inf") if rejection else max(tcfg.speculative.relax_max_gap, tcfg.speculative.think_relax_max_gap),
+                # Relaxed acceptance takes a token at most this far below the best and counts only those above it.
+                gap=max(tcfg.speculative.relax_max_gap, tcfg.speculative.think_relax_max_gap),
             )
         elif (
             not has_min_tokens

@@ -145,7 +145,7 @@ def main():
     groups = defaultdict(list)
     for s in steps:
         groups[s["kind"], next(b for b in BANDS if len(s["x"]) <= b[1])].append(s)
-    differ, out = 0, dict(options=vars(opt), cases=[])
+    differ, alone, out = 0, 0, dict(options=vars(opt), cases=[])
     for (kind, band), got in sorted(groups.items()):
         for top_k in (1, 4):
             chosen = got[:: max(1, len(got) // opt.timed)][: opt.timed]
@@ -153,6 +153,8 @@ def main():
             for s in got if opt.check else chosen:
                 a = head(old, s, top_k).clone(); full = left(old, s, top_k)[1]
                 b = head(new, s, top_k).clone(); counts.append((full, *left(new, s, top_k)))
+                if top_k > 1:  # asked for alone, the best token must be the first of the best four
+                    alone += not (torch.equal(head(old, s, 1), a[:, [0, 4]]) and torch.equal(head(new, s, 1), a[:, [0, 4]]))
                 if opt.gap and top_k > 1 and kind == "greedy":  # what ``best - value <= gap`` can see
                     seen, there = (t[:, :1] - t[:, :4] <= opt.gap for t in (a, b))
                     differ += not (torch.equal(seen, there) and torch.equal(a[:, :4][seen], b[:, :4][seen]) and torch.equal(a[:, 4:][seen], b[:, 4:][seen]))
@@ -187,10 +189,10 @@ def main():
                 entry["parts_us"] = {k: round(statistics.fmean(v), 1) for k, v in parts.items()}
             out["cases"].append(entry)
             print(json.dumps(entry), flush=True)
-    out["differ"] = differ
-    print("steps", len(steps), "compared steps that differ", differ, flush=True)
+    out["differ"], out["alone_differs"] = differ, alone
+    print("steps", len(steps), "compared steps that differ", differ, "best token alone against first of four", alone, flush=True)
     json.dump(out, open(opt.out, "w"), indent=1)
-    return differ != 0
+    return differ + alone != 0
 
 
 if __name__ == "__main__":

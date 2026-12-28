@@ -71,6 +71,16 @@ arms() {  # arms NAME:COMMIT...: more boots, one request and four at a time only
         $here/boot.sh ${arm%%:*} ${arm##*:} boot straight,four $out
     done
 }
+one() {  # one NAME:COMMIT...: the tests of asking for one candidate a row, then boots that end with 64 replies whose rows collapse
+    local arm w=/t/tests/v1/worker
+    run unit-one -m pytest -q $w/test_gpu_sink.py $w/test_gpu_shard_grammar.py $w/test_gpu_sampler_extensions.py $w/test_dead_rows.py $w/gpu/test_greedy_verification.py /t/tests/test_lite.py -p no:cacheprovider
+    run one-of-four bench.py /t/here/one-of-four.json --gap 0.75 --check || exit 1
+    for arm in "$@"; do
+        ours || { echo "the hold has changed hands; stopping before ${arm%%:*}"; exit 1; }
+        (( $(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) >= 40 )) || { echo "less than 40 GiB free; stopping before ${arm%%:*}"; exit 1; }
+        $here/boot.sh ${arm%%:*} ${arm##*:} boot straight,four,sunk $out
+    done
+}
 checked() {
     run unit-halves-3 -m pytest -q $tests/test_deepseek_v41_tilelang_head_halves.py -p no:cacheprovider || exit 1
     run gap-served bench.py /t/here/gap-served.json --gap 0.75 --check || exit 1
@@ -83,5 +93,6 @@ all) tests && boots ;;
 more) more ;;
 arms) shift; arms "$@" ;;
 checked) shift; checked "$@" ;;
+one) shift; one "$@" ;;
 *) sed -n 2,13p "$0"; exit 2 ;;
 esac
