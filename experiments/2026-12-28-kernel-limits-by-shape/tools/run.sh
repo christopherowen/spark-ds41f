@@ -6,6 +6,7 @@ set -uo pipefail
 out=$(realpath -m "$1") tool=$2; shift 2
 cd "$(git rev-parse --show-toplevel)"
 image=${IMAGE:-spark-ds41f:exp-candidate-91-r7} here=$PWD/experiments/2026-12-28-kernel-limits-by-shape
+[[ $tool == order ]] && AB_BLOCKS=${AB_BLOCKS:-4}
 work=$HOME/kernel-limits; mkdir -p "$(dirname "$out")" "$work/tilelang" "$work/base"
 for name in ${BASE_FILES:-indexer sparse_mla vocab gemm front mhc engram}; do
     git show "3110838d417:packages/spark_ds41/spark_ds41/tilelang/$name.py" > "$work/base/$name.py" 2>/dev/null || rm -f "$work/base/$name.py"
@@ -20,7 +21,7 @@ elif [[ $tool == order ]]; then
     mkdir -p "$out.d" "$work/pragmas"
     git show 77e4e1ee75d:experiments/2026-12-28-compiler-pragmas/tools/pairs.py > "$work/pragmas/pairs.py"
     "${box[@]:0:5}" -v "$work/pragmas:/pragmas:ro" -v "$out.d:/order" -e PAIRS_OUT=/order -e PAIRS_TIME=1 -e PAIRS_COMPARE=2 -e PAIRS_SHAPES="${PAIRS_SHAPES:-4}" \
-        -e AB_BLOCKS="${AB_BLOCKS:-4}" "${box[@]:5}" -m pytest -q -p order -p no:cacheprovider "$@" 2>&1 | tee "$out" | tail -3
+        "${box[@]:5}" -m pytest -q -p order -p no:cacheprovider "$@" 2>&1 | tee "$out" | tail -3
 else
     "${box[@]:0:5}" -e AB_OUT="/out/$(basename "$out")" "${box[@]:5}" "/b/$tool" "$@" 2>&1 | tee "${out%.jsonl}.txt"
 fi
