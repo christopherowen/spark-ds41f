@@ -70,16 +70,19 @@ def fit(use):
     """The constants, from the fit prompts' steps."""
     c = {}
     n_of = lambda s: min(s["live"], 8)
-    rows = [(l, n_of(s), s["T"][l + 1] - s["T"][l]) for s in use for l in range(nL) if s["missing"][l] == 0]
-    A = np.zeros((len(rows), nL + 1)); y = np.array([r[2] for r in rows])
-    for k, (l, n, _) in enumerate(rows):
-        A[k, l] = 1; A[k, nL] = n
+    rows = [(l, n_of(s), s["T"][l + 1] - s["T"][l], len(s["ahead"][l])) for s in use for l in range(nL) if s["missing"][l] == 0]
+    A = np.zeros((len(rows), nL + 3)); y = np.array([r[2] for r in rows])
+    for k, (l, n, _, g) in enumerate(rows):
+        A[k, l] = 1; A[k, nL] = n; A[k, nL + 1] = g > 0; A[k, nL + 2] = max(0, g - 1)
     keep = np.ones(len(y), bool)
     for _ in range(4):  # least squares without the stragglers
-        w = np.linalg.lstsq(A[keep].T @ A[keep] + 1e-3 * np.eye(nL + 1), A[keep].T @ y[keep], rcond=None)[0]
+        w = np.linalg.lstsq(A[keep].T @ A[keep] + 1e-3 * np.eye(nL + 3), A[keep].T @ y[keep], rcond=None)[0]
         r = y - A @ w; keep = np.abs(r) < 4 * np.median(np.abs(r)) + 0.05
     c["res_layer"], c["res_row"] = w[:nL].tolist(), float(w[nL])
     c["res_mean_miss"] = float(np.mean(y - A @ w))
+    c["send"], c["send_more"] = float(w[nL + 1]), float(w[nL + 2])  # guesses are sent before the layer's work is launched
+    cpu = np.array([(len(s["ahead"][l]), steps[s["i"]]["layers"][l + 1]["entry"] * 1e3 - s["T"][l], s["T"][l + 1] - steps[s["i"]]["layers"][l + 1]["entry"] * 1e3) for s in use for l in range(nL - 1) if s["missing"][l] == 0])
+    print("layers with nothing missing, by guesses sent: count, ms until the CPU reaches the next layer, ms it then waits for the GPU", {k: (int((cpu[:, 0] == k).sum()), *np.round(np.median(cpu[cpu[:, 0] == k, 1:], 0), 3).tolist()) for k in (0, 1, 2, 3)})
     c["ask_delay"] = float(np.median([s["ask"][l] - s["T"][l] for s in use for l in range(nL) if s["ask"][l]]))
     # after the last matrix 2: what is left of the layer and the way to the next routes
     late = [(l, n_of(s), s["missing"][l], s["T"][l + 1] - s["w2"][l], s["T"][l + 1] - s["w13"][l], s["w2"][l] - s["w13"][l]) for s in use for l in range(nL) if s["w2"][l] and s["w13"][l]]
@@ -201,11 +204,14 @@ def replay(s, c, policy):
             for _ in range(k): f = d.issue(cpu, S2)
             f2.append(f)
         if need2: d.busy2 = d.free
+        before = number
         for T, e, p in policy["guess"](s, l, bool(waiting), len(d.queue)):
             if (T, e) not in have:
                 number += 1; g = [T, e, 0, 0.0, 0.0, False, p, number, []]; have[T, e] = g; d.queue.append(g)
         end = t + c["res_layer"][l] + c["res_row"] * n + c["res_mean_miss"]
         a13 = a2 = cpu
+        if not waiting and d.queue and number > before and not policy.get("launch_first"):
+            end += c["send"] + c["send_more"] * (number - before - 1)
         if waiting:
             a13, a2 = max(f13), max(f2); w13, w2, k = c["after13"], c["after2"], waiting
             x13 = w13[0] + w13[1] * n + w13[2] * k + w13[3] * c["res_layer"][l]
@@ -335,12 +341,12 @@ def main():
         P = lambda far, pump, **k: dict(kind="perfect", far=far, pump=pump, **k)
         many([("today", today), ("no guesses", P(0, "calls")), ("today, start each expert as it arrives", dict(today, each=True)), ("today, sent at any time", dict(today, pump="always")),
               ("today, sent at any time, 4 MiB with the drive", dict(today, pump="always", window=4)), ("today, W13 of all guesses first", dict(today, order="w13 first")),
-              ("today, nothing sent before the needed reads", dict(today, hush=True)), ("today, the same, 8 MiB with the drive", dict(today, hush=True, window=8)), ("today, the same, 24 MiB with the drive", dict(today, hush=True, window=24))]
+              ("today, nothing sent before the needed reads", dict(today, hush=True)), ("today, the layer's work launched before guesses are sent", dict(today, launch_first=True)), ("today, both", dict(today, hush=True, launch_first=True)), ("today, the same, 8 MiB with the drive", dict(today, hush=True, window=8)), ("today, the same, 24 MiB with the drive", dict(today, hush=True, window=24))]
              + [(f"perfect to distance {f}, {p}", P(f, p, window=w)) for p, w in (("calls", 16), ("always", 8)) for f in (1, 2, 3)] + [("perfect to distance 3, always, each", P(3, "always", each=True))])
         GPU = {(): 0.0, (2,): 0.010, (2, 3): 0.015}  # ms a layer: the next routers stacked on the one the engine runs already (router_cost.py)
         best = {}
         for pump in ("calls", "always"):
-            H = dict(hush=True) if pump == "calls" else {}
+            H = dict(hush=True, launch_first=True) if pump == "calls" else dict(launch_first=True)
             for label, far, near in (("2", (2,), False), ("2+3", (2, 3), False), ("1", (), True), ("1+2", (2,), True), ("1+2+3", (2, 3), True)):
                 for g in ("a", "b", "c", "cb"):
                     grid = [dict(kind="guess", guesser=g, far=far, near=g if near else None, limit=lim, limit1=l1, most=most, pump=pump, window=w, **H, gpu=GPU[far] + (0.010 if "b" in g else 0.0))
@@ -358,7 +364,7 @@ def main():
         print("--- what each part gives, and how much the numbers lean on the assumptions")
         d1 = min(((k, v) for k, v in best.items() if k[1] == "1" and k[2] in "ab"), key=lambda kv: kv[1][0])[1][1]
         far = min(((k, v) for k, v in best.items() if k[1] in ("2", "2+3", "1+2", "1+2+3") and k[2] in "ab"), key=lambda kv: kv[1][0])[1][1]
-        many([("better names for the next layer, sent as today", dict(d1, pump="calls", window=16, hush=False)), ("  and nothing before the needed reads", dict(d1, pump="calls", window=16, hush=True)),
+        many([("better names for the next layer, sent as today", dict(d1, pump="calls", window=16, hush=False, launch_first=False)), ("  and the layer's work launched first", dict(d1, pump="calls", window=16, hush=False)), ("  and nothing before the needed reads", dict(d1, pump="calls", window=16, hush=True)),
               ("  and sent while the CPU waits", d1), ("  and further layers", far), ("further layers, names free", dict(far, gpu=0.0)), ("further layers, names cost three times as much", dict(far, gpu=3 * far["gpu"]))])
         for label, change in (("drive 15% slower", dict(rate=c["rate"] * 0.85)), ("drive 10% faster", dict(rate=c["rate"] * 1.1)), ("launching takes twice as long", dict(launch=2 * c["launch"]))):
             c2 = dict(c, **change); zs = pool.map(job, [(True, p, c2, 1) for p in (today, d1, far)])
