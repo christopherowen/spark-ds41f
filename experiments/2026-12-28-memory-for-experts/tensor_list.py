@@ -9,7 +9,7 @@ def _list(path):
     seen, holders = {}, collections.defaultdict(set)
 
     def add(value, name, depth=0):
-        if isinstance(value, torch.Tensor):
+        if issubclass(type(value), torch.Tensor):
             try:
                 if value.device.type != "cuda":
                     return
@@ -18,23 +18,23 @@ def _list(path):
                 holders[storage.data_ptr()].add(f"{name} {str(value.dtype)[6:]}{list(value.shape)}")
             except Exception:
                 pass
-        elif depth < 2 and isinstance(value, (list, tuple)):
+        elif depth < 2 and type(value) in (list, tuple):
             for item in value[:200]:
                 add(item, name + "[]", depth + 1)
-        elif depth < 2 and isinstance(value, dict):
+        elif depth < 2 and type(value) is dict:
             for key, item in list(value.items())[:200]:
                 add(item, f"{name}[{str(key)[:30]}]", depth + 1)
 
     gc.unfreeze()  # the engine freezes what it started with, which hides it from the list
     for thing in gc.get_objects():
         try:
-            if isinstance(thing, torch.Tensor):
+            if issubclass(type(thing), torch.Tensor):  # isinstance would load lazy modules
                 add(thing, "?")
                 continue
             held = object.__getattribute__(thing, "__dict__")
         except Exception:
             continue
-        if isinstance(held, dict) and not isinstance(thing, type(sys)):
+        if type(held) is dict and not issubclass(type(thing), type(sys)):
             for key, value in list(held.items()):
                 add(value, f"{type(thing).__name__}.{key}")
     kinds = collections.defaultdict(lambda: [0, 0])
