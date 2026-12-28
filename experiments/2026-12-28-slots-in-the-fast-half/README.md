@@ -2,8 +2,8 @@
 
 **Status: open.** Kernels timed; the layout is built but neither its tests nor an engine has run.
 
-- Base commit: `3110838d417` (`exp/2026-12-27-candidate-91`, r10). Shape: `tp1` with 4 KiB pages
-  (`experiments/2026-12-27-candidate-91/tp1-4k.json`, 5,472 expert slots in GPU memory).
+- Base commit: `3110838d417` (`exp/2026-12-27-candidate-91`, r10) for the kernel timings on `spark-0011`, `tp1` with 4 KiB pages (`tp1-4k.json`, 5,472
+  expert slots in GPU memory). `df4128d1feb` (r12), merged into this branch, for the boots, `tp1` with 64 KiB pages (`tp1.json`, 5,640 slots).
 - One variable: which physical memory the engine's slot pool puts behind its addresses. No arithmetic, no address of a tensor and no choice
   of a victim changes.
 
@@ -98,7 +98,7 @@ before the reboot and 99.5% after it. So the pool takes its memory in pieces of 
 ### One failure
 
 The first kernel timing took the slots' memory twice, its own and the pool's, used up the node's memory, and `spark-0011` rebooted at 18:44 UTC. `kernels.sh` now ends
-the container when less than 5 GiB is available. The memory after a reboot is much less fragmented: runs before and after it are not one series.
+the container before that (see "Keeping the node up"). The memory after a reboot is much less fragmented: runs before and after it are not one series.
 
 ## The layout as built
 
@@ -107,7 +107,45 @@ their halves (`expert_slots/halves.py`), keeps W1/W3's tiles and codes from the 
 first to go. The last 526 slots get memory again after a long prompt; it is sorted the same way, against pieces of the pool that are known. Pools under 8 GiB and
 memory without two halves are left as they were.
 
-Not run yet: the unit tests (`packages/spark_ds41/tests/test_memory_halves.py` and those beside it) and the four boots. `turn.sh OUTDIR` does both in one turn on a node.
+Not run yet: the unit tests (`packages/spark_ds41/tests/test_memory_halves.py` and those beside it) and the four boots.
+
+## Nodes with 64 KiB pages
+
+The boots run on one of `dgx1` to `dgx4`. Nothing of this experiment has run there. What is known comes from `exp/2026-12-27-page-kind-sort`
+(`runs/64k-used-then-today-or-halves-dgx*.txt`, 2026-12-27, free memory shuffled on purpose, then cleaned up as `cluster start` does):
+
+- **The border is the same**, `0x1080000000`, and reads from one half are as much faster: 238 to 256 GB/s against 229 to 235 mixed.
+- **Free memory:** 53.3 to 54.3 GiB in the lower half, 59.0 to 62.0 in the upper.
+- **Blocks:** nearly all of 2 MiB (26,600 to 58,900 a node), 0 to 126 of 512 MiB. A block is always in one half.
+- **Order:** a stretch of 512 MiB lay in one half for 71 to 90% after today's cleanup and 93 to 95% after the sort that `cluster start` now ends with. The rest is
+  small pieces.
+
+**So the slots can be sorted there too, by the figures.** GiB for 5,640 slots, tiles only (codes add about 0.7):
+
+| | always mapped, 5,114 slots | last 526 slots |
+| --- | ---: | ---: |
+| W1/W3, upper half | 56.2 | 5.8 |
+| W2, lower half | 28.1 | 2.9 |
+
+The first column fits. With the last slots W1/W3 needs 62 of the upper half's 59 to 62 GiB, less what the system uses, so some of the last 526 slots will have W1/W3
+in the wrong half. The lower half has room for W2, the dense weights (11.4) and the KV cache (2.6).
+
+Three things are open until a node is free: whether the timing tells the halves as well with these pages, what handles of 64 MiB cost under the memory saver, and how pure
+their stretches are. `turn.sh` checks the first against physical addresses before anything else and stops below 99%.
+
+## Keeping the node up
+
+GPU memory took `spark-0011` down under a container limit of 114 GiB, so a limit alone does not protect a node. Every script now has several guards:
+
+- **`guard.py`** starts a command only if the node can give what it takes and keep a floor (10 GiB for the timings, 6 for the tests), looks at `MemAvailable` every
+  10 ms, and kills it below the floor. Its own memory is locked.
+- **A hard limit of 40 GiB without swap** on every container, the engine's too (`docker update` as soon as it runs). The engine's need is an estimate; a boot shows whether it is enough.
+- **The engine** is watched by `guard.py` as well, with a floor of 2.5 GiB, beside its own guard (3 GiB every 0.25 s at the start, 2 GiB every 2 s later).
+- **The new code** looks at `MemAvailable` before every 64 MiB. While it chooses at the start it leaves the node 8 GiB, and with less than 7.5 GiB it ends the start with an
+  error. After a prompt it leaves 3 GiB, and with less than 2.5 the last slots stay without memory, as today.
+- **`turn.sh` and `arm.sh`** start nothing while a container runs, never replace an engine, and `turn.sh` runs only under the exact holder it was given.
+
+What they cannot stop: one single large allocation, once it has begun.
 
 ## Commands
 
@@ -116,5 +154,5 @@ E=experiments/2026-12-28-slots-in-the-fast-half
 $E/halves.sh OUT.txt 96 2                      # reads by half; SORT_ONLY=1: telling the halves; COST_ONLY=1 with several sizes: handles
 EXPERTS=DIR $E/kernels.sh OUTDIR               # the expert kernels, all layouts
 EXPERTS=DIR LIVE=3 ROUNDS=5 ARMS=mixed/LLLLL,UL/LLLLL,UL/ULLLL,UL/LULLL,UL/LLULL,UL/LLLUL,UL/LLLLU,UL/LUULL,UL/UUULL,UL/UUUUU,LU/LLLLL,LU/LLLUL,LU/LLLUU $E/kernels.sh OUTDIR
-$E/turn.sh OUTDIR                              # unit tests, then boots: without, with, with, without
+$E/turn.sh OUTDIR HOLDER                       # 64 KiB pages: the halves, unit tests, boots: without, with, with, without
 ```

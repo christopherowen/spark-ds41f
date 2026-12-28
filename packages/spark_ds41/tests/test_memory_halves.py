@@ -147,6 +147,48 @@ def test_sides_lie_apart_and_the_rest_is_freed(monkeypatch):
 
 
 @needs_gpu
+def test_it_stops_before_the_node_runs_out(monkeypatch):
+    left, made = [6 * LARGE], []
+
+    def create(cuda, nbytes, device_id):
+        made.append(_create_memory(cuda, nbytes, device_id))
+        left[0] -= nbytes
+        return made[-1]
+
+    monkeypatch.setattr(cache, "_create_memory", create)
+    monkeypatch.setattr(cache, "_mem_available_bytes", lambda: left[0])
+    monkeypatch.setattr(cache, "KEEP_TOLERANCE", 0)
+    torch.cuda.init()
+    before = _free()
+    with pytest.raises(MemoryError):
+        _SortedMemory([(6 * LARGE, 0)], 0, most=0, keep=2 * LARGE)
+    assert len(made) == 4  # and these are free again
+    assert before - _free() < LARGE
+    left[0], made[:] = 6 * LARGE, []
+    memory = _SortedMemory([(2 * LARGE, 0)], 0, most=100 * LARGE, keep=2 * LARGE)
+    assert len(made) == 4  # two to choose from, and no more
+    memory.release()
+
+
+@needs_gpu
+def test_without_room_the_prompt_buffers_keep_their_memory(monkeypatch):
+    pool = _pool(total=64, tail=8)
+    pool._ensure_allocated()
+    calls = []
+
+    def no_room():
+        raise MemoryError("no room")
+
+    monkeypatch.setattr(pool, "_map_tails", no_room)
+    monkeypatch.setattr(cache, "_mem_available_bytes", lambda: 100 << 30)
+    monkeypatch.setattr(cache.prompt_memory, "back_workspaces", lambda: None)
+    monkeypatch.setattr(cache.prompt_memory, "unmap_tails", lambda: calls.append("unmap"))
+    monkeypatch.setattr(cache.prompt_memory, "map_tails", lambda: calls.append("map"))
+    assert pool._take_memory_back() is False
+    assert calls == ["unmap", "map"] and pool.mapped_slots == 56
+
+
+@needs_gpu
 def test_a_small_pool_takes_its_memory_as_it_comes():
     pool = _pool(total=64, tail=8)
     pool.reserve_memory()
@@ -158,8 +200,10 @@ def test_a_small_pool_takes_its_memory_as_it_comes():
 
 
 @needs_gpu
-def test_a_pool_has_its_tiles_apart_and_keeps_that_after_a_prompt():
-    """The real thing on this node's memory, with enough slots to tell the halves."""
+def test_a_pool_has_its_tiles_apart_and_keeps_that_after_a_prompt(monkeypatch):
+    """The real thing on 45 GiB of this node's memory, with enough slots to tell the halves."""
+    keep = max(cache.RESERVE_KEEP_AVAILABLE, cache._mem_available_bytes() - (45 << 30))
+    monkeypatch.setattr(cache, "RESERVE_KEEP_AVAILABLE", keep)
     pool = _pool(total=1200, tail=100)
     pool.reserve_memory()
     reserved = sum(size for pieces in pool._reserved for _, size in pieces)

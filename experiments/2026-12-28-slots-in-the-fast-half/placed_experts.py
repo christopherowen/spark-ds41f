@@ -75,20 +75,9 @@ class Placed:
         self.__cuda_array_interface__ = {"shape": (nbytes,), "typestr": "|u1", "data": (self.behind.data_ptr(), False), "version": 3}
 
 
-class NoSorting:
-    """In place of the pool's own sorted memory: ``Placed`` brings the memory."""
-
-    def __init__(self, *_):
-        pass
-
-    def __bool__(self):
-        return False
-
-    def release(self):
-        pass
-
-
-cache._MappedDeviceArray, cache._SortedPieces = Placed, NoSorting
+cache._MappedDeviceArray = Placed
+# ``Placed`` brings the memory: the pool must not take its own beside it.
+GlobalExpertSlotPool.reserve_memory = lambda pool: setattr(pool, "_reserved", [()] * len(pool._array_slot_bytes()))
 pool = GlobalExpertSlotPool(meta, total_slots=SLOTS, slot_memory="device", prefill_memory_slots=8, device=device)
 views = [pool.register_layer(meta=meta, pack_path=EXPERTS / f"layer_{layer:03d}.bin") for layer in range(LAYERS)]
 for view in views:

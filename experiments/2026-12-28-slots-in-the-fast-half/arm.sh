@@ -8,20 +8,22 @@ here=experiments/2026-12-28-slots-in-the-fast-half profile=$here/engine.json
 rm -rf cache/fast-half/engine && mkdir -p "$out" cache/fast-half/engine cache/fast-half-kv
 sudo -n rm -f cache/fast-half-kv/kv_slots.bin
 git archive "$version:packages/spark_ds41/spark_ds41" | tar -x -C cache/fast-half/engine || exit 1
-until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done
+[[ -z $(docker ps -q) ]] || { echo "a container runs on this node: nothing started"; exit 1; }
+for i in {1..300}; do (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )) && break; sleep 2; done
+(( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )) || { echo "less than 110 GiB available: nothing started"; exit 1; }
 { date -u +%FT%TZ; hostname; git rev-parse HEAD "$version"; } > "$out/summary.txt"
-bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --unqualified-shape > "$out/start.txt" 2>&1
+# The profile's own guard looks every 0.25 s while the engine starts and every 2 s afterwards; this one every 10 ms.
+sudo -n python3 $here/guard.py --container spark-ds41f 2.5 40 > "$out/guard.txt" 2>&1 &
+bin/spark --cluster-config "$profile" cluster start --apply --change-shape --unqualified-shape > "$out/start.txt" 2>&1
 code=$?
 echo "start exit $code" | tee -a "$out/summary.txt"
 if [[ $code == 0 ]]; then
-    ( while docker ps -q | grep -q .; do awk '/MemAvailable/{print $2}' /proc/meminfo; sleep 0.2; done > "$out/available.txt" ) & watch=$!
     python3 "$here/client.py" http://127.0.0.1:8000 "$out/client.json" "$groups" 2>&1 | tee "$out/client.txt"
-    kill $watch 2>/dev/null
-    echo "lowest available: $(sort -n "$out/available.txt" | awk 'NR == 1 {printf "%.2f GiB", $1 / 1048576}')" >> "$out/summary.txt"; rm "$out/available.txt"
     nvidia-smi --query-gpu=clocks.sm,temperature.gpu,clocks_event_reasons.active --format=csv,noheader >> "$out/summary.txt"
 fi
 docker logs --timestamps spark-ds41f > "$out/engine.log" 2>&1
 grep -E "Sorted |no two halves|init engine|startup complete|memory_breakdown|global_slots|stay without memory|KV cache size" "$out/engine.log" | cut -c1-420 | tail -30 >> "$out/summary.txt"
 bin/spark --cluster-config "$profile" cluster stop --apply > "$out/stop.txt" 2>&1
+sleep 1; cat "$out/guard.txt" >> "$out/summary.txt"
 echo "arm $name done, client $(tail -1 "$out/client.txt" 2>/dev/null)"
 [[ $code == 0 && $(tail -1 "$out/client.txt" 2>/dev/null) == ok ]]

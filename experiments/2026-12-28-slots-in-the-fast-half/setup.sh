@@ -2,7 +2,7 @@
 # setup.sh: in this checkout on the node, the base commit and a node map that has only this node.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
-git cat-file -e 3110838d417^{commit} 2>/dev/null || git fetch -q --depth 1 origin 3110838d417eda62f04c5a92cdba4a6d224b832d
+git cat-file -e df4128d1feb^{commit} 2>/dev/null || git fetch -q --depth 1 origin df4128d1feb55ddf71567550b8c58b1b2a3bd20f
 python3 - "$HOME/projects/spark-ds41f/config" <<'P'
 import glob, json, subprocess, sys
 mine = subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split()

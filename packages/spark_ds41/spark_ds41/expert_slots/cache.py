@@ -588,7 +588,7 @@ class _SortedMemory:
 
     A process gets memory from either half and is not told from which. So this takes more than
     it needs, up to ``most`` bytes and while the node has ``keep`` bytes available, finds
-    out where each piece lies, and frees the rest.
+    out where each piece lies, and frees the rest. ``MemoryError`` if the node has too little.
     Pieces that mix both halves are used last. Side 0 gets the half with more memory, or that
     of ``known[0]``: addresses of pieces of either half, if they are known already.
     """
@@ -619,12 +619,16 @@ class _SortedMemory:
         try:
             for size, count, extra in ((self.LARGE, large, spare), (self.SMALL, small, small)):
                 for i in range(count + extra):
-                    if (
-                        i >= count
-                        and i * size % self.LARGE == 0
-                        and _mem_available_bytes() < keep + self.LARGE
-                    ):
-                        break
+                    # The node goes down if the GPU takes all of its memory: look before each step.
+                    if i * size % self.LARGE == 0:
+                        available = _mem_available_bytes() - self.LARGE
+                        if i >= count and available < keep:
+                            break
+                        if available < keep - KEEP_TOLERANCE:
+                            raise MemoryError(
+                                f"{need / 2**30:.1f} GiB for expert slots would leave the node "
+                                f"less than {(keep - KEEP_TOLERANCE) / 2**30:.1f} GiB"
+                            )
                     self._free[size].append(_create_memory(self._cuda, size, device_id))
             made = time.perf_counter()
             pieces = [(handle, size) for size, free in self._free.items() for handle in free]
@@ -2657,6 +2661,8 @@ BORROW_MIN_ROWS = 1024
 # under way, if this much stays available. After a refusal they ask again that many steps later.
 MEMORY_BACK_STEPS = 4
 MEMORY_BACK_MIN_AVAILABLE = 3 << 30
+# What the memory for the slots may cost beyond its own size (page tables and bookkeeping).
+KEEP_TOLERANCE = 512 << 20
 # Memory that is taken beyond the last slots' need, to choose from, and given back at once.
 TAIL_SPARE = 1 << 30
 # Slots with less memory than this are not worth sorting it.
@@ -4396,7 +4402,12 @@ class GlobalExpertSlotPool:
             )
             return False
         prompt_memory.unmap_tails()
-        self._map_tails()
+        try:
+            self._map_tails()
+        except MemoryError as error:
+            prompt_memory.map_tails()
+            logger.warning("%d expert slots stay without memory: %s", self.memory_slots, error)
+            return False
         self._open_slots(self.mapped_slots, self.total_slots)
         self.mapped_slots = self.total_slots
         return True
