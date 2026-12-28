@@ -5,7 +5,8 @@ matrices 1 and 3 of all of them ("W13"), then matrix 2 ("W2"). The next layer's 
     max(t + resident(layer, rows), last W13 + after13(rows, missing), last W2 + after2(rows, missing))
 with every constant taken from the recording. Reads leave the drive in the order they were issued, at one rate (drive.py:
 less with under six reads under way). Guessed reads wait behind the missing experts, and at most ``window`` MiB of them
-are with the drive. Today they are only issued when the CPU calls the reader ("calls"); "always" issues the next one as
+are with the drive. Today they are only issued when the CPU calls the reader ("calls"), which it also does when a layer's routes are known and its missing experts not yet asked for
+("hush" leaves that call out); "always" issues the next one as
 soon as there is room. The fit prompts choose the constants and the limits of each policy, the test prompts give the
 numbers.
 """
@@ -167,6 +168,8 @@ def replay(s, c, policy):
                 if g[0] != l:
                     while g[2] < N13 + N2: d.send(g, cpu, False)
             d.queue = [g for g in d.queue if g[2] < N13 + N2]
+        if not d.always and not policy.get("hush"):
+            d.pump(t + 0.05, t + 0.05)  # poll_completed_bg sends more guesses here, before anybody looked at the routes
         lead = max(0.0, d.free - cpu)  # what the drive still has to do when this layer asks
         for e in cold:
             g = have.get((l, e))
@@ -326,14 +329,16 @@ def main():
         z0 = z[:, 0] + SLOT * z[:, 3] * c["per_missing"]
         P = lambda far, pump, **k: dict(kind="perfect", far=far, pump=pump, **k)
         many([("today", today), ("no guesses", P(0, "calls")), ("today, start each expert as it arrives", dict(today, each=True)), ("today, sent at any time", dict(today, pump="always")),
-              ("today, sent at any time, 4 MiB with the drive", dict(today, pump="always", window=4)), ("today, W13 of all guesses first", dict(today, order="w13 first"))]
-             + [(f"perfect to distance {f}, {p}", P(f, p, window=w)) for p, w in (("calls", 16), ("always", 16)) for f in (1, 2, 3)] + [("perfect to distance 3, always, each", P(3, "always", each=True))])
+              ("today, sent at any time, 4 MiB with the drive", dict(today, pump="always", window=4)), ("today, W13 of all guesses first", dict(today, order="w13 first")),
+              ("today, nothing sent before the needed reads", dict(today, hush=True)), ("today, the same, 8 MiB with the drive", dict(today, hush=True, window=8)), ("today, the same, 24 MiB with the drive", dict(today, hush=True, window=24))]
+             + [(f"perfect to distance {f}, {p}", P(f, p, window=w)) for p, w in (("calls", 16), ("always", 8)) for f in (1, 2, 3)] + [("perfect to distance 3, always, each", P(3, "always", each=True))])
         GPU = {(): 0.0, (2,): 0.010, (2, 3): 0.015}  # ms a layer: the next routers stacked on the one the engine runs already (router_cost.py)
         best = {}
         for pump in ("calls", "always"):
+            H = dict(hush=True) if pump == "calls" else {}
             for label, far, near in (("2", (2,), False), ("2+3", (2, 3), False), ("1", (), True), ("1+2", (2,), True), ("1+2+3", (2, 3), True)):
                 for g in ("a", "b", "c", "cb"):
-                    grid = [dict(kind="guess", guesser=g, far=far, near=g if near else None, limit=lim, limit1=l1, most=most, pump=pump, window=w, gpu=GPU[far] + (0.010 if "b" in g else 0.0))
+                    grid = [dict(kind="guess", guesser=g, far=far, near=g if near else None, limit=lim, limit1=l1, most=most, pump=pump, window=w, **H, gpu=GPU[far] + (0.010 if "b" in g else 0.0))
                             for lim in ((0.3, 0.45, 0.6, 0.75) if far else (1.0,)) for l1 in ((0.2, 0.3, 0.45, 0.6) if near else (0.5,)) for most in (2, 4, 8) for w in ((8, 16, 24) if pump == "calls" else (3, 4, 8, 16))]
                     zs = pool.map(job, [(False, p, c, 4) for p in grid], chunksize=1)
                     p = grid[int(np.argmin([cost(z) for z in zs]))]; best[pump, label, g] = (min(cost(z) for z in zs), p)
