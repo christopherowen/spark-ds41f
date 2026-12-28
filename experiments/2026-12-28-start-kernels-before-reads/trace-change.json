@@ -8,7 +8,7 @@
       "image": "spark-ds41f:exp-candidate-91-r6",
       "mounts": [
         [
-          "{checkout}/cache",
+          "{home}/projects/spark-ds41f/cache",
           "/cache",
           "rw"
         ],
@@ -47,6 +47,9 @@
     },
     "host": {
       "fan_control": false
+    },
+    "deployment": {
+      "path": "{home}/start-kernels/repo"
     }
   }
 }

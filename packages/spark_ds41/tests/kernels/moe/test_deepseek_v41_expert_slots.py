@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Tests for the zero-copy ``pin_memory`` + ``io_uring`` (``READ_FIXED``) MoE expert slot cache."""
 
+import gc
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -105,17 +106,21 @@ def test_staging_is_in_huge_pages_or_else_pinned(monkeypatch, huge):
         def refuse(nbytes):
             raise RuntimeError("none left")
 
-        monkeypatch.setattr(cache, "_HugePages", refuse)
+        monkeypatch.setattr(cache, "_HugeStaging", refuse)
     nbytes = (5 << 20) + 12345
     staging = cache.alloc_staging(nbytes, device=torch.device("cuda", 0))
     assert staging.numel() == nbytes and staging.is_pinned()
     if huge:
         assert staging.data_ptr() % (2 << 20) == 0
-    staging.copy_(torch.randint(0, 256, (nbytes,), dtype=torch.uint8))
-    on_gpu = staging.to("cuda", non_blocking=True)
+    expected = torch.randint(0, 256, (nbytes,), dtype=torch.uint8)
+    staging.copy_(expected)
+    gc.collect()  # the memory lives as long as a tensor that views it
+    part = staging[1 << 20 :]
+    del staging
+    gc.collect()
+    on_gpu = part.to("cuda", non_blocking=True)
     torch.cuda.synchronize()
-    assert torch.equal(on_gpu.cpu(), staging)
-    del staging  # gives the memory back
+    assert torch.equal(on_gpu.cpu(), expected[1 << 20 :])
 
 
 def test_tilelang_experts_layer_integration_with_slot_cache(tmp_path: Path):
@@ -1737,5 +1742,75 @@ def test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact(
             view.run(slot_plan, x_q, ids, tw, got_out, shared=sh)
             torch.cuda.synchronize()
             assert torch.equal(ref_out.view(torch.int16), got_out.view(torch.int16))
+    finally:
+        pool.close()
+
+
+def test_a_layer_starts_before_its_routes_are_known(tmp_path: Path, monkeypatch):
+    """The first kernels of a layer count if every routed expert was in memory at their launch.
+    Otherwise the layer is computed again, with the same bits as without them."""
+    num_experts, topk, hidden, intermediate = 12, 2, 5120, 2304
+    weights = _make_random_weights(num_experts, hidden, intermediate, seed=77)
+    sizes = dict(swiglu_limit=10.0, out_dtype=torch.bfloat16, narrow_codes=True, world_size=1)
+    ref_plan = MoeExpertsV41Plan(num_experts, topk, hidden, intermediate, slot_map=False, **sizes)
+    plan = MoeExpertsV41Plan(num_experts, topk, hidden, intermediate, slot_map=True, **sizes)
+    ref_plan.declare_kernels()
+    plan.declare_kernels()
+    ref_weights = ref_plan.prepare_weights(*weights)
+    meta = ExpertPackMeta.from_plan(plan)
+    pool = _pool(meta, 10)
+    disk = ExpertDiskCache(tmp_path, chunk_experts=8, min_free_bytes=0)
+    view = disk.build_or_load_pooled_layer(
+        pool, "layer0", meta, plan, *(w.cpu() for w in weights)
+    )
+    try:
+        order = []
+
+        def note(name):
+            call = getattr(plan, name)
+
+            def noted(*args, **kwargs):
+                order.append(name)
+                return call(*args, **kwargs)
+
+            monkeypatch.setattr(plan, name, noted)
+
+        for name in ("start_decode", "finish_decode", "run", "run_routed"):
+            note(name)
+
+        def check(routes, want):
+            rows = len(routes)
+            ids = torch.tensor(routes, dtype=torch.int32, device="cuda")
+            x = linear.cast_mxfp8((torch.randn(rows, hidden, device="cuda") * 0.5).bfloat16())
+            shared = (torch.randn(rows, hidden, device="cuda") * 0.1).bfloat16()
+            share = torch.softmax(torch.randn(rows, topk, device="cuda"), dim=-1)
+            got, ref = (torch.empty_like(shared) for _ in range(2))
+            order.clear()
+            view.run(plan, x, ids, share, got, shared=lambda: shared)
+            assert order == want
+            ref_plan.run(x, ids, share, ref_weights, ref, shared=shared)
+            torch.cuda.synchronize()
+            assert torch.equal(got, ref)
+
+        view.preload_experts_from_disk(range(8))
+        ahead = ["start_decode", "finish_decode"]
+        for rows in (1, 2, 3, 5):  # one, two and more rows have kernels of their own
+            check([[r, r + 1] for r in range(rows)], ahead)
+        check([[-1, -1], [4, 0], [-1, -1]], ahead)
+        check([[0, 8], [1, 2], [3, 4]], ["start_decode", "run_routed", "run_routed"])
+        check([[8, 0], [2, 1], [4, 3]], ahead)
+        check([[9, 10], [10, 9], [9, 10]], ["start_decode", "run", "run_routed"])
+
+        # A guess that lands behind the launch: in memory for the thread, not for the kernels.
+        slot, poll, polls = int(view.expert_to_slot_np[9]), pool.poll_completed_bg, []
+
+        def land():
+            polls.append(1)
+            view.expert_to_slot_np[9] = -1 if len(polls) == 1 else slot
+            return poll() + (len(polls) == 2)
+
+        monkeypatch.setattr(pool, "poll_completed_bg", land)
+        check([[9, 10], [10, 9], [9, 10]], ["start_decode", "run"])
+        assert len(polls) >= 2 and view.expert_to_slot_np[9] == slot
     finally:
         pool.close()
