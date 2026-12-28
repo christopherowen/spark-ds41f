@@ -78,7 +78,11 @@ import torch
 
 from . import pdl, prepare
 from .gemm import _AMAX_FLOOR, _FP8_MAX_INV, _reference_roundtrip
-from .throughput import MMA_THROUGHPUT_HEADER, mma_throughput
+from .throughput import (
+    MMA_THROUGHPUT_HEADER,
+    THROUGHPUT_SPARSE_MLA,
+    mma_throughput,
+)
 
 # Two conversions in TileLang's CUDA templates, and what replaces them.
 _FP4_TO_BF16 = (
@@ -565,6 +569,12 @@ def sparse_mla_fwd_v41(
         and threads == 256
         and not pad_heads
     )
+    throughput = use_smla4_qk or (
+        (heads, swa_width, idx_width, schedule, block_H, threads, compact_smem)
+        in THROUGHPUT_SPARSE_MLA
+        and not apply_q_rope
+    )
+    split_sums = use_fast_extend and not use_smla4_qk
     use_compact_decode = (
         compact_smem
         and schedule == "decode"
@@ -1223,7 +1233,9 @@ def sparse_mla_fwd_v41(
                 T.import_source(_SMLA_4W_QK_HEADER + MMA_THROUGHPUT_HEADER)
                 red_max_sh = T.alloc_shared([block_H, 20], accum_dtype)
                 red_sum_sh = T.alloc_shared([3, block_H], accum_dtype)
-            elif use_fast_extend:
+            elif throughput:
+                T.import_source(MMA_THROUGHPUT_HEADER)
+            if split_sums:
                 # Stride 20 (BI // 2 + 4): 8 rows x 4 cols per warp map to all 32
                 # distinct SMEM banks (0 bank conflicts vs stride 17's 2-way conflict).
                 red_max_sh = T.alloc_shared([block_H, 20], accum_dtype)
@@ -1254,7 +1266,7 @@ def sparse_mla_fwd_v41(
                 cs_shared[i] = CosSin[pos_ext, i]
 
             pdl.chain()
-            if use_smla4_qk:
+            if throughput:
                 mma_throughput()
 
             if row_active(SwaLengths, IdxLengths, row):
