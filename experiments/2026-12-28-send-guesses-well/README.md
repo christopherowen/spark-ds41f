@@ -30,8 +30,8 @@ own, so it is the base here, and the two boots of r10 are a reference only. Keep
 The boots between only show where a loss comes from. If the final state fails, a step that passes by itself needs its own
 two boots before it is kept.
 
-**Changed at 16:12 UTC**, with r10's first boot and step 1's first boot measured and the third running: the minimum of 3% is
-gone. Each step is judged by itself against the step before it, and is kept if both of its boots beat both boots of that step
+**Changed at 16:10 UTC**, when the first boot of r10 was measured, that of step 1 nearly, and none of steps 2 to 4: the minimum
+of 3% is gone. Each step is judged by itself against the step before it, and is kept if both of its boots beat both boots of that step
 in decode with one request, however little, and nothing else gets slower beyond the spread. For that, steps 1+2 and 1+2+3 get
 a second boot after the eight.
 
