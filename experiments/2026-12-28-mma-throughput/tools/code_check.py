@@ -1,6 +1,7 @@
 """usage: code_check.py CACHE_DIR OUT.json   Which cached kernels get other machine code with the directive?
 
-Compiles every distinct device source under a TileLang cache twice, as it is and with the directive, on all cores."""
+Compiles every distinct device source under a TileLang cache twice, as it is and with the directive, on all cores, through TileLang's own
+compile call: with TILELANG_CACHE_DIR set, both builds stay in its binary cache for mma_pairs.py."""
 import concurrent.futures, hashlib, json, os, pathlib, sys
 
 import mma_pairs as pairs
@@ -9,13 +10,13 @@ CACHE, OUT = pathlib.Path(sys.argv[1]), sys.argv[2]
 
 
 def check(path):
-    from tilelang.contrib import nvcc
+    from tilelang.cuda.backend import tilelang_callback_cuda_compile as compile_cuda
+    from tilelang.utils.target import determine_target
     source = path.read_text()
     row = {"config": hashlib.sha256(source.encode()).hexdigest()[:12], "name": next(pairs.entries(source))[0], "key": path.parent.name, "mma": pairs.has_mma(source)}
     try:
-        options = nvcc.default_compile_options(None)
-        plain, fast = (nvcc.compile_cuda(code, "cubin", ["-gencode", "arch=compute_121a,code=sm_121a"], options=options, verbose=False)
-                       for code in (source, pairs.with_directive(source)))
+        target = determine_target("auto", return_object=True)
+        plain, fast = (compile_cuda(code, target) for code in (source, pairs.with_directive(source)))
         a, b = pairs.text_sections(plain), pairs.text_sections(fast)
         row |= {"changed": a != b, "bytes": [sum(map(len, a.values())), sum(map(len, b.values()))], "registers_stack": [pairs.usage(plain), pairs.usage(fast)]}
     except Exception as error:
