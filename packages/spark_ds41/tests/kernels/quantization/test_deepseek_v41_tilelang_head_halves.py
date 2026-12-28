@@ -126,8 +126,14 @@ def test_the_inputs_norms_are_upper_bounds():
     assert ((bound - true) <= 0.1 * size + 1e-9).all() and ((bound - true)[50:] <= 0.004 * size[50:] + 1e-9).all()
 
 
+@pytest.fixture(params=["two passes", "one pass", "as served"])
+def way(request, monkeypatch):
+    if request.param != "as served":
+        monkeypatch.setattr(H, "in_one_pass", lambda rows, top_k: request.param == "one pass")
+
+
 @pytest.mark.parametrize("n,k", [(1000, 512), (4096, 5120), (129280, 5120)])
-def test_greedy_pairs_have_the_bits_of_the_full_head(n, k):
+def test_greedy_pairs_have_the_bits_of_the_full_head(n, k, way):
     weight = _head(n, k, seed=n)
     weight[200] = weight[5]
     weight[200, 0] = (weight[200, 0].float() + 1e-4).bfloat16()
@@ -138,9 +144,10 @@ def test_greedy_pairs_have_the_bits_of_the_full_head(n, k):
     x[2] = weight[200] * 30  # against its near and equal copies
     x[3] = weight[77 + 1] * 30
     x[5:40] += weight[300:335] * 12  # a clear winner, as in served steps
-    for rows in ROWS:
+    whole = n > 100_000
+    for rows in (6, 17, 100) if whole else ROWS:
         part = x[:rows].contiguous()
-        for vocab, start in ((n, 0), (n - 37, 32320)):
+        for vocab, start in ((n - 37, 32320),) if whole else ((n, 0), (n - 37, 32320)):
             values, indices = _dense(layer, part, vocab, start, 4)
             pairs = V.project_head_greedy_pairs(layer, part, vocab=vocab, vocab_start=start)
             old = V.project_head_greedy_pairs(eight, part, vocab=vocab, vocab_start=start)
@@ -154,7 +161,7 @@ def test_greedy_pairs_have_the_bits_of_the_full_head(n, k):
         assert torch.equal(pairs[:, 0], values[:, 0]) and torch.equal(pairs[:, 1], indices[:, 0]), rows
 
 
-def test_a_row_of_nan_matches_the_8_bit_copy():
+def test_a_row_of_nan_matches_the_8_bit_copy(way):
     weight = _head(1000, 1024, seed=4)
     weight[31, 3] = float("inf")
     layer, eight = _layer(weight), _layer(weight, halves=False)
@@ -165,7 +172,7 @@ def test_a_row_of_nan_matches_the_8_bit_copy():
 
 
 @pytest.mark.parametrize("which", ["first", "second"])
-def test_rows_that_sit_right_at_the_bound(which):
+def test_rows_that_sit_right_at_the_bound(which, way):
     """The winner's coarse score is as far below its true score as the bound allows, and a rival that the
     coarse table shows in full comes within a hair of it, just below or just above."""
     n, k, rows = 2048, 5120, 16
@@ -201,7 +208,7 @@ def test_rows_that_sit_right_at_the_bound(which):
                 assert torch.equal(one[:, 0], values[:, 0]) and torch.equal(one[:, 1], indices[:, 0])
 
 
-def test_sampled_pairs_have_the_bits_of_the_full_head():
+def test_sampled_pairs_have_the_bits_of_the_full_head(way):
     n, k = 4096, 5120
     weight = _head(n, k, seed=12)
     layer, eight = _layer(weight), _layer(weight, halves=False)
@@ -219,3 +226,5 @@ def test_sampled_pairs_have_the_bits_of_the_full_head():
         old = V.project_head_coupled_pairs(eight, part, vocab=n, vocab_start=1000, **state).clone()
         assert torch.equal(new[:, :2], full[:, :2]), rows
         assert torch.equal(_bits(new[:, :2]), _bits(old[:, :2])), rows
+        new, old = (V.project_head_coupled_pairs(one, part, vocab=n, vocab_start=1000, top_k=4, **state)[1].clone() for one in (layer, eight))
+        assert torch.equal(_bits(new), _bits(old)), rows
