@@ -28,7 +28,10 @@ part() {
 }
 { git log -1 --format="commit %H"; echo "image $image"; date -u +%FT%TZ; } > "$out/summary.txt"
 K=tests/kernels failed=0 jobs=()
+began=$(date +%s)
 part memory tests/test_prompt_memory.py || failed=1
+beside=$(docker events --since "$began" --until "$(date +%s)" --filter event=start --format '{{.Actor.Attributes.name}}' | grep -vx candidate-fixes-memory)
+[[ -z $beside ]] || { echo "the memory tests do not count, another container ran beside them: $beside" | tee -a "$out/summary.txt"; failed=1; }
 part constants $K/test_deepseek_v41_tilelang_constant_reads.py & jobs+=($!)
 part experts $K/moe/test_tilelang_moe_column_strips.py $K/moe/test_deepseek_v41_tilelang_moe.py & jobs+=($!)
 part index-head $K/attention/test_deepseek_v41_candidate_blocks.py $K/quantization/test_deepseek_v41_tilelang_vocab.py tests/v1/worker/test_dspark_greedy_markov.py & jobs+=($!)

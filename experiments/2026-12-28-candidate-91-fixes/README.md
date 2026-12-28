@@ -20,4 +20,25 @@ exist on other branches; those branches are unchanged.
 
 ## Tests
 
-`./tests.sh OUTDIR HOLDER` on one node without an engine. Results: to be added.
+`./tests.sh OUTDIR HOLDER` on one node without an engine. It puts this checkout's `spark_ds41` over the image
+`exp-candidate-91-r12`; an image of r14 with the fixes has not been built, and no engine has been started with them.
+
+Results on dgx1, 2026-12-28, commit `77767a23be1`:
+
+| Part | Result |
+|---|---|
+| Expert kernels | 186 passed |
+| Index and output head kernels | 181 passed |
+| Early constant reads | 7 passed |
+| Imports of the drive engine | 10 passed |
+| Saved conversations | 19 passed, `test_kv_saved_slots.py` not collected (below) |
+| Memory of long prompts | 10 passed, 1 failed (below) |
+
+**The memory test that failed.** `test_long_prompts_leave_no_memory_on_other_cpus` compares the free memory of the whole
+node before and after, and missed 226 MiB (64 allowed). Docker's log shows another container of the same image from
+22:45:17 to 22:45:22 UTC, in the middle of the test (22:45:09 to 22:45:25); who started it is not known. The same test
+passed the next six times, one of them with the one-Spark changes on top: in the five repeats that kept their numbers,
+8 MiB were missing at most. `tests.sh` now says when another container ran beside these tests, and then fails.
+
+**The test that was not collected.** `spark_ds41f/lab.py` asked git for its commit as soon as it was imported, and the
+image has no git. It now loads without git (`970a1a1f806`). On the node itself the 30 tests of the file pass.
