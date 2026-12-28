@@ -5,7 +5,9 @@
 set -uo pipefail
 out=$(realpath -m "$1"); mkdir -p "$out" ~/mma-throughput/tilelang-tests; cd "$(git rev-parse --show-toplevel)"
 image=${IMAGE:-$(jq -r .set.container.image experiments/2026-12-27-candidate-91/tp1.json)}
-files=(tests/kernels/attention/test_deepseek_v41_{tilelang,candidate_blocks,ced_replay}.py
+files=(tests/kernels/moe/test_{deepseek_v41_tilelang_moe,tilelang_moe_column_strips,expert_pool_optimizations}.py
+    tests/kernels/quantization/test_deepseek_v41_expert_scale_codes.py
+    tests/kernels/attention/test_deepseek_v41_{tilelang,candidate_blocks,ced_replay}.py
     tests/kernels/quantization/test_deepseek_v41_{tilelang_vocab,tilelang_linear,tilelang_wo,block_scale_words}.py
     tests/kernels/test_deepseek_v41_{tilelang_pdl,tilelang_iket,tilelang_metadata,tilelang_ced,tilelang_cache_writer,postload_startup}.py
     tests/kernels/test_prepare_memory_awareness.py tests/test_lite.py tests/models/test_deepseek_v4_1_compressor.py

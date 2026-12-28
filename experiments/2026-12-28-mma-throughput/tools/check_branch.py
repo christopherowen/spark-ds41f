@@ -5,7 +5,7 @@ changed: is its machine code the one that was timed (the old source with the dir
 cache? Exits 1 if a kernel changed without the directive, has other machine code than the timed build or kept its key."""
 import collections, concurrent.futures, glob, hashlib, json, os, pathlib, re, sys, tempfile
 
-MODULES = ("sparse_mla", "vocab", "indexer", "gemm")
+MODULES = ("sparse_mla", "vocab", "indexer", "gemm", "moe")
 old_kernels = sys.argv[2]
 
 

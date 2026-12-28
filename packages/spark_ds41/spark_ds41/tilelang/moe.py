@@ -65,6 +65,7 @@ from .scale_codes import (
     pack_scale_codes,
     tile_byte_codes,
 )
+from .throughput import MMA_THROUGHPUT_HEADER, mma_throughput
 
 # Routes handled by one CTA of the dispatch kernels.
 _CHUNK = 512
@@ -2160,6 +2161,11 @@ def _grouped_fp8_fp4_gemm(
         _hdr_parts.append(_FUSED_SWIGLU_EPILOGUE_HEADER)
     if tail > 0 and not packed_b and eviction_policy == "evict_first":
         _hdr_parts.append(_MOE_CP_ASYNC_8B_EF_HEADER)
+    # The 96-row strips of long prompts gain 0.1 to 0.4% from the directive. The
+    # other tiles of this kernel do not (experiments/2026-12-28-mma-throughput).
+    throughput = strip_N is not None and block_M == 96
+    if throughput:
+        _hdr_parts.append(MMA_THROUGHPUT_HEADER)
     kernel_header = "\n".join(_hdr_parts)
     has_kernel_header = bool(kernel_header)
 
@@ -2542,6 +2548,8 @@ def _grouped_fp8_fp4_gemm(
                     pdl.wait()
                 else:
                     pdl.chain()
+            if throughput:
+                mma_throughput()
             A_shared = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
             B_shared = T.alloc_shared(
                 (stages, block_N, block_K),
