@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# session.sh OUTDIR count|tests|timings...   the runs of this record in order, on a node held for it, from a clean checkout of the branch
+# session.sh OUTDIR count|tests|timings|tiers...   the runs of this record in order, on a node held for it, from a clean checkout of the branch
 # count: checkpoint weights outside the 12-bit window. tests: kernel tests of the changed files, four at once; a file that fails runs again with the
 # base commit's package. timings: every driver, one after another, nothing else on the node.
 set -uo pipefail
@@ -44,6 +44,8 @@ for step in "$@"; do
         timing small small_rows.py; timing context context_rows.py; timing lookahead lookahead_rows.py; timing rope gemm_rows.py rope; timing packed packed_rows.py
         timing scorer scorer_rows.py score; timing plan scorer_rows.py plan; timing head head_rows.py
         timing gemm-one gemm_rows.py one; timing gemm-four gemm_rows.py four; timing attention mla_rows.py 64 32 24 16;;
+    tiers)
+        for sparks in 1 2 3 4; do timing "tiers-$sparks" tiers.py $sparks; timing "expert-tiers-$sparks" expert_tiers.py $sparks; done;;
     esac
 done
 say done
