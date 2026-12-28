@@ -1,11 +1,12 @@
-"""usage: guess.py RECORDING.pkl CLIENT.json MODEL_DIR OUT_DIR    How well can the experts of layer T be named at layer T-d?
+"""usage: guess.py RECORDING.pkl CLIENT.json MODEL_DIR OUT_DIR [absent|all]    How well can the experts of layer T be named at layer T-d?
 
 Reads the recording of route_log.patch and scores three guessers for d = 1, 2, 3 on prompts they were not fitted on:
   a  the router of layer T on the state of layer T-d, scaled by the ratio of the norm weights, as the engine does for d = 1
   b  a plus a correction per expert, a moving average of its earlier errors, learned in the order the steps were served
   c  a plus a linear correction fitted on the fit prompts (ridge); cb is c with b's moving average on top
 "Missing" is an expert of layer T that is not in memory when layer T-d runs. Writes guesses.pkl for replay.py and
-guess.json. Needs torch and a GPU; the engine must be stopped.
+guess.json. The chance that a guess is right is learned from guessed experts that are not in memory ("absent"), or from all
+of them. Needs torch and a GPU; the engine must be stopped.
 """
 import glob, json, pickle, sys, time
 from collections import defaultdict
@@ -16,6 +17,7 @@ import torch.nn.functional as F
 from safetensors import safe_open
 
 REC, CLIENT, MODEL, OUT = sys.argv[1:5]
+FROM = sys.argv[5] if len(sys.argv) > 5 else "absent"
 DEV, E, K, TOP = "cuda", 384, 6, 16
 torch.set_grad_enabled(False)
 t0 = time.time()
@@ -218,7 +220,7 @@ for n in NAMES:
         cat = lambda k: torch.cat([q[k].reshape(-1) for q in rows])
         g, rel, rk, hit, free, st = cat("gap"), cat("rel"), cat("rank"), cat("hit"), cat("free"), cat("st")
         lay = torch.cat([torch.full((q["e"].numel(),), q["T"], device=DEV) for q in rows])
-        fitting = torch.from_numpy(~test_step).to(DEV)[st] & free
+        fitting = torch.from_numpy(~test_step).to(DEV)[st] & (free if FROM == "absent" else torch.ones_like(free))
         X = torch.cat([torch.stack([torch.ones_like(g), g * 10, rel * 4, (g * 10).clamp(-3, 3) ** 2 * g.sign()], 1), F.one_hot(rk, TOP).float(), F.one_hot(lay, nL).float() * 0.5], 1)
         w = logistic(X[fitting], hit[fitting])
         prob = torch.sigmoid(X.double() @ w).float()
