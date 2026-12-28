@@ -1,6 +1,7 @@
 """usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated, run in the order given)
 
 one, four, eight: prose and code answers, that many requests at a time. copy1, copy4: a passage repeated word by word.
+ask1, ask4: a question about a passage.
 All at temperature 0. A group records the time to the first token, the decode rate from there on, the drive's reads, the
 draft counters and a hash of every answer. Runs on the serving node, whose Python library is the text to copy."""
 import hashlib, json, pathlib, random, re, sys, sysconfig, threading, time, urllib.request, uuid
@@ -103,6 +104,11 @@ def copy(seed, tokens):
     return lambda: chat("Repeat the following text exactly, from its first character to its last, and write nothing else.\n\n" + text, tokens - 100)
 
 
+def ask(seed, tokens):
+    text = source_text(tokens, seed)
+    return lambda: chat(text + "\n\nExplain what this code does and suggest three improvements, with code.", 256, ignore_eos=True)
+
+
 for text in WARM:
     group(0, "warm", [lambda: chat(text, 192, ignore_eos=True)])
 for at, name in enumerate(GROUPS, 1):
@@ -118,6 +124,11 @@ for at, name in enumerate(GROUPS, 1):
             group(at, "copy1", [copy(seed, 1500)])
     elif name == "copy4":
         group(at, "copy4", [copy(seed, 900) for seed in (21, 22, 23, 24)])
+    elif name == "ask1":
+        for seed in (31, 32, 33):
+            group(at, "ask1", [ask(seed, 1500)])
+    elif name == "ask4":
+        group(at, "ask4", [ask(seed, 1500) for seed in (41, 42, 43, 44)])
     else:
         sys.exit(f"unknown group {name}")
 print("ok")

@@ -79,7 +79,7 @@ copied back.
 
 `client.py` has the requests, `arm.sh` one boot. Every boot asks for the same groups in the same order:
 
-    one,four,copy1,copy4,four,one,eight
+    one,four,ask1,copy1,copy4,four,one,eight,ask4
 
-    ./arm.sh rec-base 3110838d417 15 one,four,copy1,copy4,four,one,eight runs record
+    ./arm.sh rec-base 3110838d417 15 one,four,ask1,copy1,copy4,four,one,eight,ask4 runs record
 

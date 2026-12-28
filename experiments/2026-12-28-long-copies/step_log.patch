@@ -1,4 +1,4 @@
-diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/expert_slots/cache.py b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
+diff -ruN a/packages/spark_ds41/spark_ds41/expert_slots/cache.py b/packages/spark_ds41/spark_ds41/expert_slots/cache.py
 --- a/packages/spark_ds41/spark_ds41/expert_slots/cache.py	2026-12-28 14:06:43
 +++ b/packages/spark_ds41/spark_ds41/expert_slots/cache.py	2026-12-28 17:35:37
 @@ -54,7 +54,7 @@
@@ -26,7 +26,7 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/expert_slots/cache.py b/
          if p.pair_gain is not None:
              p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem])
          if p.counts_prompt:
-diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py b/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py
+diff -ruN a/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py b/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py
 --- a/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py	2026-12-28 14:06:43
 +++ b/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py	2026-12-28 17:35:37
 @@ -9,6 +9,8 @@
@@ -46,9 +46,9 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/spec_decode/adaptive_ver
              online.observe(
                  now_s=time.perf_counter(),
                  num_reqs=num_reqs,
-diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/step_log.py b/packages/spark_ds41/spark_ds41/step_log.py
+diff -ruN a/packages/spark_ds41/spark_ds41/step_log.py b/packages/spark_ds41/spark_ds41/step_log.py
 --- a/packages/spark_ds41/spark_ds41/step_log.py	1970-01-01 01:00:00
-+++ b/packages/spark_ds41/spark_ds41/step_log.py	2026-12-28 17:35:37
++++ b/packages/spark_ds41/spark_ds41/step_log.py	2026-12-28 17:40:15
 @@ -0,0 +1,43 @@
 +"""Measurement only: the rows, drafts and price of every step, and every main layer's routes.
 +
@@ -62,7 +62,7 @@ diff --color=auto -ruN a/packages/spark_ds41/spark_ds41/step_log.py b/packages/s
 +import numpy as np
 +
 +DIR = "/cache/step-log"
-+ROWS = 256
++ROWS = 4096
 +try:
 +    MODE = open(f"{DIR}/mode").read().strip()
 +except OSError:
