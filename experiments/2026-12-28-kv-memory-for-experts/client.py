@@ -32,7 +32,7 @@ ASK = "Say in a few sentences what this text is about.\n\n"
 TURNS = ["Which numbers in it matter most, and why?", "What would you try next, given these results?",
          "Write that up as three short points for a colleague.", "Which of the three is the least certain?"]
 TEXT = "".join(open(p, errors="replace").read() for p in sorted(glob.glob("experiments/2026-1[01]*/README.md")))
-FULL_CHARS = 3_900_000  # about a million tokens
+FULL_TOKENS = 1_047_000  # of the 1,048,576; the next turn needs some
 MODEL = json.loads(urllib.request.urlopen(URL + "/v1/models", timeout=30).read())["data"][0]["id"]
 
 
@@ -64,6 +64,22 @@ def ask(messages, n, salt):
     return dict(t0=t0, first=first or end, last=last or end, prompt=usage.get("prompt_tokens"),
                 cached=(usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
                 out=usage.get("completion_tokens"), text=text, sha=hashlib.sha256(text.encode()).hexdigest()[:12])
+
+
+def tokens_of(text):
+    body = dict(model=MODEL, prompt=text, add_special_tokens=False)
+    req = urllib.request.Request(URL + "/tokenize", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    return json.loads(urllib.request.urlopen(req, timeout=600).read())["count"]
+
+
+def full_text():
+    text = (TEXT * 3)[:3_400_000]
+    for _ in range(4):
+        count = tokens_of(ASK + text)
+        if FULL_TOKENS - 300 <= count <= FULL_TOKENS:
+            break
+        text = (TEXT * 3)[:int(len(text) * (FULL_TOKENS - 100) / count)]
+    return ASK + text
 
 
 result = dict(started=time.strftime("%FT%TZ", time.gmtime()), groups=[])
@@ -143,7 +159,7 @@ for name in GROUPS:
         group("huge", [ASK + TEXT[500_000:][:400_000]], 64)
         group("after-huge", [PROSE[7]], 64)
     elif name == "full":
-        salt, text = uuid.uuid4().hex, ASK + (TEXT * 3)[:FULL_CHARS]
+        salt, text = uuid.uuid4().hex, full_text()
         answer, = group("full", [text], 64, [salt])
         messages = [dict(role="user", content=text), dict(role="assistant", content=answer), dict(role="user", content=TURNS[0])]
         group("full-next", [messages], 64, [salt])
