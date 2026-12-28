@@ -67,4 +67,5 @@ def main():
                             served=lambda i: copies[i]["q"].copy_(copies[i]["q_source"]), note=dict(heads=heads, rows=rows, live=live, indexed=indexed, route=served.kernel_for(rows)))
 
 
-main()
+if __name__ == "__main__":
+    main()

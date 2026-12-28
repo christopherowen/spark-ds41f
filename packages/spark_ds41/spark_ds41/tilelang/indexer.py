@@ -252,6 +252,7 @@ _DECODE_SCORE_MAX_ROWS = 96
 _BLOCKMAX_MIN_ROWS = _DECODE_SCORE_MAX_ROWS + 1  # keep short-context <=96 decode on R=3/4
 _BLOCKMAX_DECODE_MIN_ROWS = 6
 _BLOCKMAX_DECODE_MIN_CELLS = 4_194_304  # >=4M cells (e.g. M>=16@262K, M>=8@524K, M>=6@1M)
+_REQUEST_ROWS = 6  # a decode step launches the next token and five drafts of every request
 _DECODE_SCORE_ROW_GROUP = 3
 _DECODE_SCORE_ROW_GROUP_ALT = 4
 _PREFILL_SCORE_ROW_GROUP = 4
@@ -5392,30 +5393,34 @@ class IndexerV41Plan:
         return calls
 
     def _should_use_blockmax(self, rows: int) -> bool:
+        """Block maxima for prompt chunks and for one request's copied text, all positions for
+        a decode step of whole requests. A group of rows shares its reads of the text. The
+        block-maxima scorer groups four rows, so with six rows a request some of its groups
+        read two texts; the scorer of all positions groups three."""
         return self._blockmax and (
             rows >= _BLOCKMAX_MIN_ROWS
             or (
-                rows >= _BLOCKMAX_DECODE_MIN_ROWS
+                rows % _REQUEST_ROWS != 0
+                and rows >= _BLOCKMAX_DECODE_MIN_ROWS
                 and rows * self.width >= _BLOCKMAX_DECODE_MIN_CELLS
             )
         )
 
     def peak_scratch_specs(self, max_rows: int) -> tuple[tuple, ...]:
-        """Scratch spec tuples covering both ``max_rows`` and, when ``max_rows``
-        crosses into BlockMax pruning, the largest un-pruned row count below it
-        so ``WorkspaceManager`` never grows after memory profiling."""
-        out = [self.scratch_specs(max_rows)]
-        if self._should_use_blockmax(max_rows) and max_rows > 1:
-            r_prev = min(
-                max_rows - 1,
-                max(
-                    _BLOCKMAX_DECODE_MIN_ROWS - 1,
-                    (_BLOCKMAX_DECODE_MIN_CELLS - 1) // self.width,
-                ),
-            )
-            if r_prev >= 1 and not self._should_use_blockmax(r_prev):
-                out.append(self.scratch_specs(r_prev))
-        return tuple(out)
+        """Scratch of ``max_rows`` rows and of the largest smaller row count that takes the
+        other route, so ``WorkspaceManager`` never grows after memory profiling."""
+        route = self._should_use_blockmax(max_rows)
+        other = next(
+            (
+                rows
+                for rows in range(min(max_rows, _BLOCKMAX_MIN_ROWS) - 1, 0, -1)
+                if self._should_use_blockmax(rows) != route
+            ),
+            None,
+        )
+        return tuple(
+            self.scratch_specs(rows) for rows in (max_rows, other) if rows is not None
+        )
 
     def scratch_specs(self, rows):
         if self._should_use_blockmax(rows):

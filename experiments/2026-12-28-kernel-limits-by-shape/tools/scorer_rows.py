@@ -138,4 +138,5 @@ def main():
                     compare({k: run(k) for k in plans}, "base", lambda i: [t for t in sets[i][-3:] if t is not None], count=len(sets), note=note, same=selected_only(args[5]))
 
 
-main()
+if __name__ == "__main__":
+    main()

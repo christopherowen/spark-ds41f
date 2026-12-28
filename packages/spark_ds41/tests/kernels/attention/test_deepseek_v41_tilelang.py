@@ -8,6 +8,7 @@ The sparse MLA stores WO-A's input: its output rotated back and through
 ``act_quant`` (``wo_input``), checked bit for bit on its own.
 """
 
+import math
 import os
 import shutil
 import subprocess
@@ -667,6 +668,57 @@ def test_indexer_publishes_candidates(page_size=64, rows=2, context=20000):
     blocks, block_counts = _ref_topk(scores, extent, CANDIDATE_BLOCKS, CANDIDATE_BLOCK)
     assert torch.equal(candidate_out, blocks)
     assert torch.equal(counts, block_counts)
+
+
+@pytest.mark.parametrize("candidate_blocks", [False, True])
+def test_indexer_routes_agree_on_whole_requests(
+    monkeypatch, candidate_blocks, requests=2, page_size=128, context=20000
+):
+    """Rows of whole requests take the scorer of all positions, copied text and prompt
+    chunks block maxima. Two requests of six rows, each with its own pages and with dead
+    rows after its kept drafts, select the same positions by either."""
+    rows, width = 6 * requests, 524_288
+    inp = _index_inputs(rows, context, page_size)
+    first = torch.arange(rows, device=DEVICE) // 6 * 6
+    inp["page_table"] = inp["page_table"][first].contiguous()
+    kept = torch.arange(rows, device=DEVICE) % 6 < 3
+    inp["lengths"] = torch.where(kept, inp["lengths"][first], 0).to(torch.int32)
+    plan = IndexerV41Plan(width, page_size, candidate_blocks=candidate_blocks)
+    assert [plan._should_use_blockmax(n) for n in (6, 12, 24, 48, 96)] == [False] * 5
+    assert [plan._should_use_blockmax(n) for n in (16, 31, 97, 128)] == [True] * 4
+    keys = ("q_packed", "q_scales", "weights", "pool", "page_table", "lengths", "active")
+    outs = []
+    for blockmax in (False, True):
+        monkeypatch.setattr(
+            IndexerV41Plan, "_should_use_blockmax", lambda _plan, _rows, b=blockmax: b
+        )
+        extra = {}
+        if candidate_blocks:
+            extra = dict(
+                candidate_out=torch.zeros(
+                    (rows, CANDIDATE_BLOCKS), dtype=torch.int32, device=DEVICE
+                ),
+                candidate_out_lengths=torch.zeros(
+                    (rows,), dtype=torch.int32, device=DEVICE
+                ),
+            )
+        out, _ = plan.run(*(inp[k] for k in keys), **extra)
+        outs.append([out[kept]] + [value[kept] for value in extra.values()])
+    for dense, pruned in zip(*outs):
+        assert torch.equal(dense, pruned)
+
+
+def test_indexer_peak_scratch_covers_every_smaller_launch(page_size=128):
+    """What is reserved for the largest launch holds each smaller one, by either route."""
+
+    def size(specs):
+        return sum(math.prod(shape) * dtype.itemsize for shape, dtype in specs)
+
+    for candidate_blocks in (False, True):
+        plan = IndexerV41Plan(524_288, page_size, candidate_blocks=candidate_blocks)
+        for most in (6, 16, 31, 48, 96, 97, 128, 256):
+            peak = max(size(specs) for specs in plan.peak_scratch_specs(most))
+            assert all(size(plan.scratch_specs(n)) <= peak for n in range(1, most + 1))
 
 
 def _poison_past_live(page_table, lengths, page_size, seed=11):
@@ -1497,6 +1549,23 @@ def test_sparse_mla_short_indexed_segments_match_across_routes(heads, rows=6):
     )
     for kernel, out in outs.items():
         assert torch.equal(out, outs["extend"]), f"{kernel} differs from extend"
+
+
+@pytest.mark.parametrize("heads", [16, 24, 32, 64])
+@pytest.mark.parametrize("rows", [12, 24, 48])
+@pytest.mark.parametrize("live", [1, 3, 6])
+def test_sparse_mla_decode_takes_several_segments_a_block(heads, rows, live):
+    """A decode block takes more of its row's segments the more rows are live. Requests
+    of six rows with ``live`` kept ones give the same bits on every route, and zeros in
+    the rows that are not live."""
+    case = _mla_case(512, heads, rows)
+    dead = torch.arange(rows, device=DEVICE) % 6 >= live
+    case["swa_len"] = case["swa_len"].masked_fill(dead, 0)
+    case["idx_len"] = case["idx_len"].masked_fill(dead, 0)
+    outs = _mla_run(case)
+    for kernel, out in outs.items():
+        assert torch.equal(out, outs["extend"]), f"{kernel} differs from extend"
+        assert not out[dead].any(), f"{kernel} writes rows that are not live"
 
 
 def test_sparse_mla_tp3_default_cutoff_matches_forced_routes():
