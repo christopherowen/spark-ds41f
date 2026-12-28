@@ -73,11 +73,15 @@ of answer. Prose and code with one and four requests, before and after the long 
 
 Keep a step if
 
-- in both boots with it the 120K and 260K prompts start at least 5% sooner than in both without it,
+- in both boots with it the 120K and 260K prompts start sooner than in both without it,
 - no shorter prompt starts later, and no answer decodes slower, by more than the spread of the two boots without it,
 - all answers at temperature 0 are the same, and `MemAvailable` stays above the profile's floor.
 
 The bytes each rank read per prompt are recorded, but they do not decide.
+
+**Changed on the same day, still before any run:** the first line asked for at least 5%. There is no minimum any more; gains are stacked in one
+build later. If long prompts gain and shorter ones lose, the plan is not dropped: find where the loss comes from, and use the plan only
+where it wins (step 2) or shape the last chunk so that it does not lose (step 3).
 
 ## One Spark: the same saving with less memory
 
