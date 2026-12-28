@@ -51,12 +51,54 @@ def _list(path):
                 print(f"{size / 2**20:9.1f} MiB {count:5d} x {name}", file=f)
 
 
+def _owners(path):
+    """What refers to the large blocks that no attribute holds, up to four steps away."""
+    import torch
+    from types import CellType, FrameType, FunctionType
+
+    def name(thing):
+        kind = type(thing)
+        if kind is dict:
+            return "dict" + str([str(k)[:24] for k in list(thing)[:6]])
+        if kind is FunctionType:
+            return f"function {thing.__qualname__} {thing.__code__.co_filename[-30:]}:{thing.__code__.co_firstlineno}"
+        if kind in (list, tuple):
+            return f"{kind.__name__}({len(thing)})" + str([type(x).__name__ for x in thing[:6]])
+        return f"{kind.__module__}.{kind.__qualname__}"
+
+    blocks = [t for t in gc.get_objects() if type(t) is torch.Tensor and t.device.type == "cuda"
+              and t.dtype == torch.uint8 and 3 << 20 < t.untyped_storage().nbytes() < 80 << 20]
+    done = set()
+    with open(path, "a") as f:
+        for block in blocks:
+            storage = block.untyped_storage()
+            if storage.data_ptr() in done or len(done) > 24:
+                continue
+            done.add(storage.data_ptr())
+            print(f"block {storage.nbytes()} view {list(block.shape)}", file=f)
+            level, seen = [block], {id(blocks), id(block)}
+            for depth in range(1, 5):
+                above = []
+                for thing in level[:12]:
+                    for holder in gc.get_referrers(thing):
+                        if id(holder) in seen or type(holder) is FrameType or holder is level or holder is above:
+                            continue
+                        seen.add(id(holder))
+                        above.append(holder)
+                for holder in above[:8]:
+                    print("  " * depth + name(holder), file=f)
+                level = above
+                if not level:
+                    break
+
+
 def _wait():
     while True:
         time.sleep(2)
         if os.path.exists("/cache/memory/list-tensors") and "torch" in sys.modules:
             try:
                 _list(f"/cache/memory/tensors-{os.getpid()}.txt")
+                _owners(f"/cache/memory/tensors-{os.getpid()}.txt")
             except Exception as error:
                 print("tensor list failed:", error, file=sys.stderr, flush=True)
             return
