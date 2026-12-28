@@ -10,6 +10,7 @@ A family is a set of entry function names; the source of median length stands fo
   mma                   .pragma "mma_throughput" in every entry function (for reference: timed in 2026-12-28-mma-throughput)
   plain1                `#pragma unroll 1` before every loop that has no pragma
   dropall               every `#pragma unroll` taken out
+  restrict              `__restrict__` on every pointer parameter (shows which kernels lack it; only right where buffers do not overlap)
 
 Blocks per SM come from the driver (cuOccupancyMaxActiveBlocksPerMultiprocessor) with the shared memory of the kernel's launch.
 """
@@ -69,7 +70,21 @@ def ptx_edit(ptx, name):
     return re.sub(r"(\.entry[^{]*?\)[^{]*)\{", lambda m: m[1] + '{\n.pragma "%s";\n' % directive, ptx, flags=re.S)
 
 
+def parameters(source):
+    """(start, end) of the parameter list of every entry function."""
+    for match in ENTRY.finditer(source):
+        depth, end = 1, match.end()
+        while depth:
+            depth += {"(": 1, ")": -1}.get(source[end], 0)
+            end += 1
+        yield match.end(), end - 1
+
+
 def source_edit(source, name):
+    if name == "restrict":
+        for start, end in reversed(list(parameters(source))):
+            source = source[:start] + re.sub(r"\*(?!\s*__restrict__)", "* __restrict__", source[start:end]) + source[end:]
+        return source
     start = ENTRY.search(source).start()
     head, text = source[:start], source[start:]
     if name == "dropall":
@@ -131,7 +146,7 @@ class Driver:
         return out
 
 
-SOURCE_SETTINGS = ("plain1", "dropall")
+SOURCE_SETTINGS = ("plain1", "dropall", "restrict")
 PTX_SETTINGS = ("none", "2", "3", "4", "6", "8", "nounroll", "smem", "mma")
 
 
@@ -155,6 +170,8 @@ def compile_family(job):
                               "-o", name + ".ptx", name + ".cu")
     out = {"names": names, "path": path, "mma": bool(MMA.search(source)), "loops": loops(body_of(source)),
            "bounds": re.findall(r"__launch_bounds__\((\d+),\s*(\d+)\)", source),
+           "pointers": sum(source[a:b].count("*") for a, b in parameters(source)),
+           "restrict": sum(source[a:b].count("__restrict__") for a, b in parameters(source)),
            "maxnreg": "setmaxnreg" in source, "dynamic": "buf_dyn_shmem" in source,
            "fixed_shared": len(re.findall(r"^\s*(?:static\s+)?__shared__\s", body_of(source), re.M)), "settings": {}}
     open(base + ".cu", "w").write(source)
