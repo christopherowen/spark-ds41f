@@ -19,19 +19,19 @@ for job in "$@"; do
         null) MMA_NULL=1 bash $here/tools/sweep.sh "$root/null" ;;
         sweep*) bash $here/tools/sweep.sh "$root/$job" ;;
         fine-*) SWEEP_ONLY=$(cat ~/mma-throughput/candidates.txt) bash $here/tools/sweep.sh "$root/$job" ;;
-        vocab*) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" time /w/$here/tools/test_vocab_widths.py ;;
-        head*) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" time /w/$here/tools/test_head_widths.py ;;
-        attention*) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" time /w/$here/tools/test_attention_widths.py ;;
-        indexer*) MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" time $attention::test_candidate_chain_matches_the_release_positions \
+        vocab*) MMA_SHAPES=99 MMA_COMPARE=${MMA_COMPARE:-2} bash $here/tools/tests.sh "$root/$job" time /w/$here/tools/test_vocab_widths.py ;;
+        head*) MMA_SHAPES=99 MMA_COMPARE=${MMA_COMPARE:-2} bash $here/tools/tests.sh "$root/$job" time /w/$here/tools/test_head_widths.py ;;
+        attention*) MMA_SHAPES=99 MMA_COMPARE=${MMA_COMPARE:-2} bash $here/tools/tests.sh "$root/$job" time /w/$here/tools/test_attention_widths.py ;;
+        indexer*) MMA_COMPARE=${MMA_COMPARE:-2} bash $here/tools/tests.sh "$root/$job" time $attention::test_candidate_chain_matches_the_release_positions \
                      $attention::test_indexer_publishes_candidates $attention::test_indexer_scores_ignore_rows_past_the_extent
-                 MMA_FIT=3 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job-three-blocks" time $attention::test_candidate_chain_matches_the_release_positions ;;
+                 MMA_FIT=3 MMA_COMPARE=${MMA_COMPARE:-2} bash $here/tools/tests.sh "$root/$job-three-blocks" time $attention::test_candidate_chain_matches_the_release_positions ;;
         warm*)  # fills the compile cache four at a time and compares outputs; the compile check beside it. Nothing is timed.
             mapfile -t cases < <(for c in "${experts[@]}"; do echo "/w/$here/tools/test_expert_shapes.py::test_experts[$c]"; done)
             PACKAGE= bash $here/tools/check_branch.sh "$root/branch" > /dev/null &
-            MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" compare "${cases[@]}" /w/$here/tools/test_attention_widths.py /w/$here/tools/test_vocab_widths.py /w/$here/tools/test_head_widths.py \
+            MMA_SHAPES=99 MMA_COMPARE=${MMA_COMPARE:-2} bash $here/tools/tests.sh "$root/$job" compare "${cases[@]}" /w/$here/tools/test_attention_widths.py /w/$here/tools/test_vocab_widths.py /w/$here/tools/test_head_widths.py \
                 $attention::test_candidate_chain_matches_the_release_positions $attention::test_indexer_publishes_candidates $attention::test_indexer_scores_ignore_rows_past_the_extent; wait ;;
-        experts-*) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/experts" time "/w/$here/tools/test_expert_shapes.py::test_experts[${job#experts-}]" ;;
-        again-*) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/experts-2" time "/w/$here/tools/test_expert_shapes.py::test_experts[${job#again-}]" ;;  # the second run
+        experts-*) MMA_SHAPES=99 MMA_COMPARE=${MMA_COMPARE:-2} bash $here/tools/tests.sh "$root/experts" time "/w/$here/tools/test_expert_shapes.py::test_experts[${job#experts-}]" ;;
+        again-*) MMA_SHAPES=99 MMA_COMPARE=${MMA_COMPARE:-2} bash $here/tools/tests.sh "$root/experts-2" time "/w/$here/tools/test_expert_shapes.py::test_experts[${job#again-}]" ;;  # the second run
         tests*) bash $here/tools/branch_tests.sh "$root/$job" ;;
         eager) bash $here/tools/eager.sh "$root/eager" ;;
         *) echo "unknown job $job" ;;
