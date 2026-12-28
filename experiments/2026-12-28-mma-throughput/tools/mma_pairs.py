@@ -288,6 +288,9 @@ def on_launch(kernel, args, kwargs):
     time_it = TIME and "time" not in case and (SERVED is None or entry["config"] in SERVED)
     if "skip" in entry or (case["compared"] >= COMPARE and not time_it):
         return
+    if OUT:  # names the kernel if the process dies in the next lines
+        with open(f"{OUT}/last-{os.getpid()}.txt", "w") as f:
+            f.write(key)
     outputs = [args[i] for i in entry["writes"] if i < len(args) and isinstance(args[i], torch.Tensor)]
     size = sum(t.numel() * t.element_size() for t in outputs)
     free = torch.cuda.mem_get_info()[0]

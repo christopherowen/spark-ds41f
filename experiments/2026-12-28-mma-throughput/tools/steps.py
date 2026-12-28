@@ -19,7 +19,11 @@ def ask(text, into, i):
             "messages": [{"role": "user", "content": text}]}
     request = urllib.request.Request(URL + "/v1/chat/completions", json.dumps(body).encode(), {"Content-Type": "application/json"})
     t0 = time.time()
-    answer = json.loads(urllib.request.urlopen(request, timeout=3600).read())
+    try:
+        answer = json.loads(urllib.request.urlopen(request, timeout=3600).read())
+    except OSError as error:
+        into[i] = {"error": str(error)}
+        return
     message = answer["choices"][0]["message"]
     words = (message.get("reasoning") or message.get("reasoning_content") or "") + (message.get("content") or "")
     into[i] = {"seconds": round(time.time() - t0, 2), "prompt": answer["usage"]["prompt_tokens"], "tokens": answer["usage"]["completion_tokens"],
@@ -36,3 +40,5 @@ for group in GROUPS:
     results[group] = into
     print(group, json.dumps(into), flush=True)
     json.dump(results, open(OUT, "w"), indent=1)
+    if any("error" in row for row in into):
+        sys.exit("a request failed: is the engine alive?")
