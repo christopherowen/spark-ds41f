@@ -66,6 +66,15 @@ def written(source):
     return names
 
 
+def registers(cubin):
+    """The most registers an entry function of the cubin uses (from its .text section headers)."""
+    cubin = bytes(cubin)
+    offset, = struct.unpack_from("<Q", cubin, 0x28)
+    size, count, _ = struct.unpack_from("<HHH", cubin, 0x3A)
+    flags = [struct.unpack_from("<IIQQQQII", cubin, offset + i * size) for i in range(count)]
+    return max((h[7] >> 24 for h in flags if h[1] == 1 and h[2] & 4), default=0)
+
+
 def text_sections(cubin):
     """The machine code of a cubin: its .text sections by name."""
     cubin = bytes(cubin)
@@ -118,7 +127,7 @@ def pair(kernel):
                 a, b = text_sections(code), text_sections(fast_code)
                 entry["text_bytes"] = [sum(map(len, a.values())), sum(map(len, b.values()))]
                 entry["skip" if a == b else "changed"] = "same machine code" if a == b else True
-            names = [str(p.name) for p in kernel.prim_func.params]
+            names = [str(p.name).removesuffix("_handle") for p in kernel.prim_func.params]
             entry.update(plain=plain, fast=fast, writes=[i for i, n in enumerate(names) if n in written(source)], params=names)
             missing = written(source) - set(names)
             if missing and "skip" not in entry:
