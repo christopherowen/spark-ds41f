@@ -136,8 +136,10 @@ for a million positions) and, in host memory, the rows of the largest prompt chu
 - Rotary kernel with its table in a file (`position_rows.py`): the same time as in GPU memory
   within 1%, for 1 to 32,768 rows, with a warm and a cold L2.
 - Gather of Engram rows from ordinary memory instead of page-locked (`gather_rows.py`): the same
-  within 1% for 1 to 24 and for 32,768 tokens, 4 to 6% slower for 4,096 (0.02 ms). The CPU
-  zeroes the 192 MiB in 4 ms with huge pages and in 27 ms without.
+  within 1% for 1 to 24 and for 32,768 tokens, 4 to 6% slower for 4,096 (0.02 ms). The reader's
+  thread writes the rows more slowly: 3.8 against 1.8 us for 5 tokens, 8.4 against 2.8 for 24,
+  about 0.79 against 0.77 ms for 4,096. That is one table; a step has two. The CPU zeroes the
+  192 MiB in 4 ms with huge pages and in 27 ms without.
 
 API server: a tokenizer renderer took 53.5 MiB and now 34.3, the first prompt 204 MiB and now
 57. The whole process went from 1,083 to 917 MiB when measured alone, but from 0.98 to only 0.94
