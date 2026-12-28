@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The second timing, job after job: rest.sh OUTDIR JOB...   (on the node, with its hold). Stops before a job when the hold is not
 # mine, when someone asks for the node, or after MINUTES. AGREED: a requester whose turn is already settled in the order all sessions agreed on.
-# A job's name can end in -N for another run. Jobs: branch null sweep fine-N (the configurations of ~/mma-throughput/candidates.txt) vocab attention indexer experts tests eager
+# A job's name can end in -N for another run. Jobs: branch null sweep fine-N (the configurations of ~/mma-throughput/candidates.txt) vocab head attention indexer experts tests eager
 set -uo pipefail
 root=$(realpath -m "$1"); shift; cd "$(git rev-parse --show-toplevel)"
 here=experiments/2026-12-28-mma-throughput; mkdir -p "$root"
@@ -20,6 +20,7 @@ for job in "$@"; do
         sweep*) bash $here/tools/sweep.sh "$root/$job" ;;
         fine-*) SWEEP_ONLY=$(cat ~/mma-throughput/candidates.txt) bash $here/tools/sweep.sh "$root/$job" ;;
         vocab*) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" time /w/$here/tools/test_vocab_widths.py ;;
+        head*) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" time /w/$here/tools/test_head_widths.py ;;
         attention*) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" time /w/$here/tools/test_attention_widths.py ;;
         indexer*) MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" time $attention::test_candidate_chain_matches_the_release_positions \
                      $attention::test_indexer_publishes_candidates $attention::test_indexer_scores_ignore_rows_past_the_extent
@@ -27,7 +28,7 @@ for job in "$@"; do
         warm*)  # fills the compile cache four at a time and compares outputs; the compile check beside it. Nothing is timed.
             mapfile -t cases < <(for c in "${experts[@]}"; do echo "/w/$here/tools/test_expert_shapes.py::test_experts[$c]"; done)
             PACKAGE= bash $here/tools/check_branch.sh "$root/branch" > /dev/null &
-            MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" compare "${cases[@]}" /w/$here/tools/test_attention_widths.py /w/$here/tools/test_vocab_widths.py \
+            MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" compare "${cases[@]}" /w/$here/tools/test_attention_widths.py /w/$here/tools/test_vocab_widths.py /w/$here/tools/test_head_widths.py \
                 $attention::test_candidate_chain_matches_the_release_positions $attention::test_indexer_publishes_candidates $attention::test_indexer_scores_ignore_rows_past_the_extent; wait ;;
         experts-*) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/experts" time "/w/$here/tools/test_expert_shapes.py::test_experts[${job#experts-}]" ;;
         tests*) bash $here/tools/branch_tests.sh "$root/$job" ;;
