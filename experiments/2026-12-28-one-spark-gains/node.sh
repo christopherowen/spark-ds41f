@@ -48,7 +48,8 @@ setup() {
 unpack() {  # unpack COMMIT: what the boot's containers mount
     rm -rf $work/arm; mkdir -p $work/arm
     git archive "$1:packages/spark_ds41" spark_ds41 | tar -x -C $work/arm || stop "unpacking $1"
-    if git diff --quiet $BASE "$1" -- packages; then cp -r $work/vllm-plain $work/arm/vllm; else cp -r $work/vllm-patched $work/arm/vllm; fi
+    # The patched tokenizer files go with the commits that hold their patch.
+    if git cat-file -e "$1:$tools/vllm" 2> /dev/null; then cp -r $work/vllm-patched $work/arm/vllm; else cp -r $work/vllm-plain $work/arm/vllm; fi
 }
 
 profile() {  # profile SLOTS PROMPT_SLOTS
@@ -61,7 +62,8 @@ boot() {  # boot NAME COMMIT SLOTS PROMPT_SLOTS GROUPS
     local dir=$out/$1 began code n=1
     grep -qx ok "$dir/client.txt" 2> /dev/null && return
     ready 40
-    while [[ -e $dir ]]; do mv "$dir" "$out/$1.failed-$n" 2> /dev/null && break; (( n++ )); done
+    while [[ -e $out/$1.failed-$n ]]; do (( n++ )); done
+    [[ -e $dir ]] && mv "$dir" "$out/$1.failed-$n"
     mkdir -p "$dir"
     sudo -n rm -f $work/kv/kv_slots.bin
     unpack "$2"; profile "$3" "$4"; until_free
