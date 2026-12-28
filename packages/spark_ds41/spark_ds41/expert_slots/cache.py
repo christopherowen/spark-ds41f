@@ -442,6 +442,59 @@ class _CUmemAccess(ctypes.Structure):
 
 
 MAP_GRANULE = 2 << 20
+# CUDA reserves the addresses it is asked for when they are a multiple of this.
+ADDRESS_STEP = 512 << 20
+
+
+class _HugePages:
+    """Memory of the process in huge pages at ``address``, registered with CUDA.
+
+    The drive and the CPU can write it, and the GPU's L2 keeps it, as it does not keep what
+    ``cudaHostAlloc`` or CUDA's own memory of the host's node gives.
+    """
+
+    def __init__(self, address: int, nbytes: int) -> None:
+        self.address, self.nbytes, self._registered = address, nbytes, False
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.mmap.restype = ctypes.c_void_p
+        libc.mmap.argtypes = [
+            ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long,
+        ]
+        libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+        self._libc = libc
+        fixed_noreplace, hugepage, populate_write, collapse = 0x100000, 14, 23, 25
+        got = libc.mmap(
+            address, nbytes, mmap.PROT_READ | mmap.PROT_WRITE,
+            mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | fixed_noreplace, -1, 0,
+        )
+        if got != address:
+            error = os.strerror(ctypes.get_errno())
+            if got is not None and got != ctypes.c_void_p(-1).value:
+                libc.munmap(got, nbytes)
+            self.address = 0
+            raise RuntimeError(f"no huge pages at {address:#x}: {error}")
+        libc.madvise(address, nbytes, hugepage)
+        if libc.madvise(address, nbytes, populate_write) != 0:
+            raise RuntimeError(f"{nbytes} bytes of huge pages: {os.strerror(ctypes.get_errno())}")
+        libc.madvise(address, nbytes, collapse)  # what came in small pages, if it can
+        self._cudart = _get_cudart()
+        mapped = 2  # cudaHostRegisterMapped
+        err = self._cudart.cudaHostRegister(
+            ctypes.c_void_p(address), ctypes.c_size_t(nbytes), ctypes.c_uint(mapped)
+        )
+        if err != 0:
+            raise RuntimeError(f"cudaHostRegister failed with CUDA error {err}")
+        self._registered = True
+
+    def __del__(self) -> None:
+        with contextlib.suppress(Exception):
+            if self._registered:
+                self._cudart.cudaHostUnregister(ctypes.c_void_p(self.address))
+                self._registered = False
+            if self.address:
+                self._libc.munmap(self.address, self.nbytes)
+                self.address = 0
 
 
 class _MappedDeviceArray:
@@ -450,9 +503,8 @@ class _MappedDeviceArray:
     ``map_tail`` and ``unmap_tail`` allocate and free it. Nothing may use the tail while it
     is unmapped, and the GPU must be idle when it goes.
 
-    The first ``head`` bytes are memory of the host's node instead, which the drive and the
-    CPU can write at the same address. The GPU reads it as fast as its own, but its L2 does
-    not keep it.
+    The first ``head`` bytes are huge pages of the process instead, right before the GPU's
+    memory: the drive and the CPU can write them.
     """
 
     def __init__(self, nbytes: int, body: int, device_id: int, head: int = 0) -> None:
@@ -466,37 +518,66 @@ class _MappedDeviceArray:
         self.body = min(self.size, _align_up(self._start + body, MAP_GRANULE))
         self.device_id = int(device_id)
         self._handles: dict[int, tuple[ctypes.c_uint64, int]] = {}
-        self._base = ctypes.c_uint64()
-        self._call(
-            "cuMemAddressReserve", ctypes.byref(self._base), ctypes.c_size_t(self.size),
-            ctypes.c_size_t(MAP_GRANULE), ctypes.c_uint64(0), ctypes.c_uint64(0),
-        )
-        self._map(0, self.head, on_host=True)
+        self._reserved = ctypes.c_uint64()
+        self._pages: _HugePages | None = None
+        self._base = self._reserve()
         self._map(self.head, self.body - self.head)
         self.__cuda_array_interface__ = {
             "shape": (nbytes,),
             "typestr": "|u1",
-            "data": (int(self._base.value) + self._start, False),
+            "data": (self._base + self._start, False),
             "version": 3,
         }
+
+    def _reserve(self) -> int:
+        """Addresses for the whole array, with its head in place."""
+        behind = ctypes.c_size_t(self.size - self.head)
+
+        def ask(address: int) -> int:
+            if behind.value > 0:
+                self._call(
+                    "cuMemAddressReserve", ctypes.byref(self._reserved), behind,
+                    ctypes.c_size_t(MAP_GRANULE), ctypes.c_uint64(address), ctypes.c_uint64(0),
+                )
+            return int(self._reserved.value) if behind.value > 0 else address
+
+        if self.head == 0:
+            return ask(0)
+        error: Exception | None = None
+        for _ in range(8):
+            # A free place of the process, with the border where CUDA takes a wish as it is.
+            flags = mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | mmap.MAP_NORESERVE
+            with mmap.mmap(-1, self.size + ADDRESS_STEP, flags=flags, prot=mmap.PROT_READ) as place:
+                raw = np.frombuffer(place, dtype=np.uint8)
+                start = int(raw.ctypes.data)
+                del raw
+            border = _align_up(start + self.head, ADDRESS_STEP)
+            try:
+                if ask(border) != border:
+                    raise RuntimeError(f"CUDA gave {self._reserved.value:#x} for {border:#x}")
+                self._pages = _HugePages(border - self.head, self.head)
+                return border - self.head
+            except RuntimeError as failed:
+                error = failed
+                self._free_addresses()
+        raise RuntimeError("no address range for slots that the drive can write") from error
+
+    def _free_addresses(self) -> None:
+        if self._reserved.value:
+            self._cuda.cuMemAddressFree(self._reserved, ctypes.c_size_t(self.size - self.head))
+            self._reserved.value = 0
 
     def _call(self, name: str, *args: Any) -> None:
         err = getattr(self._cuda, name)(*args)
         if err != 0:
             raise RuntimeError(f"{name} failed with CUDA error {err}")
 
-    def _map(self, start: int, nbytes: int, *, on_host: bool = False) -> None:
+    def _map(self, start: int, nbytes: int) -> None:
         if nbytes <= 0 or start in self._handles:
             return
-        # CU_MEM_LOCATION_TYPE_DEVICE is 1, _HOST_NUMA 3; both may read and write.
-        users = [_CUmemAccess(1, self.device_id, 3)]
-        if on_host:
-            prop = _CUmemProp(type=1, location_type=3, location_id=0)
-            users.append(_CUmemAccess(3, 0, 3))
-        else:
-            prop = _CUmemProp(type=1, location_type=1, location_id=self.device_id)
+        prop = _CUmemProp(type=1, location_type=1, location_id=self.device_id)
         handle, size = ctypes.c_uint64(), ctypes.c_size_t(nbytes)
-        address = ctypes.c_uint64(self._base.value + start)
+        address = ctypes.c_uint64(self._base + start)
         self._call(
             "cuMemCreate", ctypes.byref(handle), size, ctypes.byref(prop), ctypes.c_uint64(0)
         )
@@ -508,15 +589,13 @@ class _MappedDeviceArray:
             self._cuda.cuMemRelease(handle)
             raise
         self._handles[start] = (handle, nbytes)
-        for access in users:
-            self._call(
-                "cuMemSetAccess", address, size, ctypes.byref(access), ctypes.c_size_t(1)
-            )
+        access = _CUmemAccess(1, self.device_id, 3)
+        self._call("cuMemSetAccess", address, size, ctypes.byref(access), ctypes.c_size_t(1))
 
     def _unmap(self, start: int) -> None:
         if start in self._handles:
             handle, nbytes = self._handles.pop(start)
-            address = ctypes.c_uint64(self._base.value + start)
+            address = ctypes.c_uint64(self._base + start)
             self._call("cuMemUnmap", address, ctypes.c_size_t(nbytes))
             self._call("cuMemRelease", handle)
 
@@ -548,9 +627,8 @@ class _MappedDeviceArray:
         with contextlib.suppress(Exception):
             for start in list(self._handles):
                 self._unmap(start)
-            if self._base.value:
-                self._cuda.cuMemAddressFree(self._base, ctypes.c_size_t(self.size))
-                self._base.value = 0
+            self._free_addresses()
+            self._pages = None
 
 
 @dataclass(frozen=True)

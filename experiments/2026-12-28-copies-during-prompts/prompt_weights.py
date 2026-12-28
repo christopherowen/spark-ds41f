@@ -19,7 +19,7 @@ from spark_ds41.tilelang import linear, moe
 from spark_ds41.tilelang.moe import MoeExpertsV41Plan, workspace_bytes
 
 ROUNDS, ROWS, HEIGHT = (int(a) for a in (sys.argv[1:4] + ["32768", "64"][len(sys.argv[:4]) - 2:])[:3])
-KINDS = sys.argv[4].split(",") if len(sys.argv) > 4 else ["device", "pinned", "host-node", "huge-pages"]
+KINDS = sys.argv[4].split(",") if len(sys.argv) > 4 else ["device", "pinned", "host-node", "huge-pages", "half-huge"]
 if HEIGHT == 96:
     moe.TALL_PREFILL_ROWS = min(ROWS, 8192)
 E, TOPK, HIDDEN, INTER, WAVE = 384, 6, 5120, 2304, 96
@@ -38,6 +38,22 @@ plan.declare_kernels()
 assert plan._uses_column_strips(ROWS) and plan.tile_height(ROWS) == HEIGHT, "not the kernels that were asked for"
 meta = ExpertPackMeta.from_plan(plan)
 print(f"an expert: {meta.expert_stride / 1e6:.1f} MB; a tile: {plan.tile_height(ROWS)} rows", flush=True)
+
+
+class HostNode(cache._MappedDeviceArray):
+    """Memory of the host's node from CUDA."""
+
+    def __init__(self, nbytes):
+        super().__init__(nbytes, nbytes, 0)
+
+    def _map(self, start, nbytes):
+        prop, handle = cache._CUmemProp(type=1, location_type=3, location_id=0), ctypes.c_uint64()
+        size, address = ctypes.c_size_t(nbytes), ctypes.c_uint64(self._reserved.value + start)
+        self._call("cuMemCreate", ctypes.byref(handle), size, ctypes.byref(prop), ctypes.c_uint64(0))
+        self._call("cuMemMap", address, size, ctypes.c_size_t(0), handle, ctypes.c_uint64(0))
+        self._handles[start] = (handle, nbytes)
+        access = cache._CUmemAccess(1, self.device_id, 3)
+        self._call("cuMemSetAccess", address, size, ctypes.byref(access), ctypes.c_size_t(1))
 
 
 class HugePages:
@@ -64,7 +80,7 @@ def held_by(make):
     return alloc
 
 
-makers = {"device": None, "pinned": None, "host-node": held_by(lambda n: cache._MappedDeviceArray(n, n, 0, n)), "huge-pages": held_by(HugePages)}
+makers = {"device": None, "pinned": None, "half-huge": held_by(lambda n: cache._MappedDeviceArray(n, n, 0, n // 2)), "host-node": held_by(HostNode), "huge-pages": held_by(HugePages)}
 # Scale codes outside an expert's two values, a table for each layer in GPU memory: none here.
 no_exceptions = [(torch.zeros(E * n * k + 1, dtype=torch.int32, device=device), torch.zeros(1, dtype=torch.uint32, device=device))
                  for n, k in ((meta.n_blocks_13, meta.k_blocks_13), (meta.n_blocks_2, meta.k_blocks_2))]
