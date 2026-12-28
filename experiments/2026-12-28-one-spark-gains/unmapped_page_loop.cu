@@ -9,9 +9,9 @@
 //
 // DIR is a folder on a local drive, for a temporary file. One line a case: how long the GPU took to read one word of every page,
 // the page faults of the whole node meanwhile, and whether the read ended before a second thread helped it, 4 s after its start:
-//   HELP=flush    (default) mprotect of the range to read-only, which flushes its translations
+//   HELP=flush    (default) MADV_COLD on the range: clears the accessed flags, which flushes the translations of its pages
 //   HELP=touch    the CPU reads every page
-//   HELP=other    mprotect of another range of the process
+//   HELP=other    the same MADV_COLD on another range of the process
 // If the first help does not end the read, the flush follows 4 s later.
 #include <cuda_runtime.h>
 #include <cstdio>
@@ -112,11 +112,11 @@ int main(int argc, char **argv) {
                     for (int i = 0; i < pages; i++) (void)*(volatile word *)(memory + i * page);
                 } else if (help == "other") {
                     ended_by = "a flush elsewhere after 4 s";
-                    mprotect(other, size, PROT_READ);
+                    madvise(other, size, MADV_COLD);
                 }
                 if (help != "flush" && !wait(4000)) return;
                 ended_by = help == "flush" ? "the flush after 4 s" : "the flush after 8 s";
-                mprotect(memory, size, PROT_READ);
+                madvise(memory, size, MADV_COLD);
             });
             const long long faults = node_faults();
             const auto t = std::chrono::steady_clock::now();
