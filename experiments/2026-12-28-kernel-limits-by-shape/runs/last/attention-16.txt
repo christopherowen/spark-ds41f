@@ -1,0 +1,14 @@
+16 heads: split to 9 decode to 12 compact to 0 {'decode': '9afbad59', 'extend': '1067bbde'}
+Traceback (most recent call last):
+  File "/b/mla_rows.py", line 70, in <module>
+    main()
+    ~~~~^^
+  File "/b/mla_rows.py", line 66, in main
+    compare({route: arm(route) for route in plans}, served.kernel_for(rows), lambda i: copies[i]["out"], count=COPIES,
+    ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+            served=lambda i: copies[i]["q"].copy_(copies[i]["q_source"]), note=dict(heads=heads, rows=rows, live=live, indexed=indexed, route=served.kernel_for(rows)))
+            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/b/ab.py", line 103, in compare
+    written["control"] = written[base]
+                         ~~~~~~~^^^^^^
+KeyError: 'split'
