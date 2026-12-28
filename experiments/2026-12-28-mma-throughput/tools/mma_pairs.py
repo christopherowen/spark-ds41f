@@ -11,7 +11,8 @@ Use as a pytest plugin (`-p mma_pairs`) or in every process through a .pth line 
 
 MMA_OUT: directory of the results, one JSON file a process. MMA_GATE: a file; nothing happens until it exists (engine start-up launches kernels
 on made-up inputs). MMA_COMPARE: launches compared for each case (default 12). MMA_BLOCKS, MMA_PAIRS: timing blocks and pairs a block (10, 8).
-MMA_SHAPES: timed shapes for each configuration (default 8).
+MMA_SHAPES: timed shapes for each configuration (default 8). MMA_KNOWN: output of code_check.py; kernels it found unchanged are not built again.
+MMA_SERVED: a file of configurations (one a line); only these are timed.
 """
 import atexit, hashlib, importlib.abc, importlib.util, json, os, re, statistics, struct, sys, threading, time
 
@@ -21,6 +22,8 @@ TIME = os.environ.get("MMA_TIME") == "1"
 COMPARE = int(os.environ.get("MMA_COMPARE", "12"))
 BLOCKS, PAIRS = int(os.environ.get("MMA_BLOCKS", "10")), int(os.environ.get("MMA_PAIRS", "8"))
 SHAPES = int(os.environ.get("MMA_SHAPES", "8"))
+KNOWN = {row["config"]: row.get("changed") for row in json.load(open(os.environ["MMA_KNOWN"]))} if os.environ.get("MMA_KNOWN") else {}
+SERVED = set(open(os.environ["MMA_SERVED"]).read().split()) if os.environ.get("MMA_SERVED") else None
 FLUSH = 64 << 20
 
 DIRECTIVE = 'asm volatile(".pragma \\"mma_throughput\\";");'
@@ -122,6 +125,8 @@ def pair(kernel):
         entry["skip"] = "no matrix multiply"
     elif "roce" in entry["name"]:
         entry["skip"] = "writes to the network"
+    elif KNOWN.get(entry["config"]) is False:
+        entry["skip"] = "same machine code"
     else:
         try:
             t0 = time.time()
@@ -225,7 +230,8 @@ def on_launch(kernel, args, kwargs):
     if kwargs:
         case["note"] = "called with keyword arguments, not compared"
         return
-    if "skip" in entry or (case["compared"] >= COMPARE and ("time" in case or not TIME)):
+    time_it = TIME and "time" not in case and (SERVED is None or entry["config"] in SERVED)
+    if "skip" in entry or (case["compared"] >= COMPARE and not time_it):
         return
     outputs = [args[i] for i in entry["writes"] if i < len(args) and isinstance(args[i], torch.Tensor)]
     size = sum(t.numel() * t.element_size() for t in outputs)
@@ -245,7 +251,7 @@ def on_launch(kernel, args, kwargs):
             case["differs"] += 1
         case["compared"] += 1
         del first, fast
-    if TIME and "time" not in case:
+    if time_it:
         shapes = configs[entry["config"]].setdefault("timed", 0)
         if shapes < SHAPES:
             configs[entry["config"]]["timed"] += 1
