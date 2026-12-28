@@ -249,8 +249,9 @@ there.
 
 **Why it matters.** Before it takes memory back from a long prompt, the engine checks that 3 GiB
 stay available, and the guard on one and two Sparks stops an engine below 2 GiB. The lowest reading
-of one Spark with 64 KiB pages is 3.1 to 3.3 GiB, so a few hundred hidden MiB could make the slots go
-without their memory. We have not seen it happen in serving.
+of one Spark with 64 KiB pages is 3.1 to 3.3 GiB with prompts of up to 120,000 tokens, and it was
+2.33 GiB in a boot with a prompt of 1,047,000. So a few hundred hidden MiB could make the slots go
+without their memory, or bring the guard closer. We have not seen either happen in serving.
 
 **The guard must not simply add the lists.** If nothing else can be freed, Linux can kill a process
 while the lists are still full.
@@ -387,6 +388,8 @@ they can take turns with one set:
 7. Lending the KV blocks that only a very long context needs: 52 more slots, written, never run.
 8. Slots the drive writes directly, without staging: built, never run in an engine.
 9. Proof of the driver fault, and whether to report it to NVIDIA.
+10. The 2.33 GiB left on one Spark in a boot with a prompt of the full context: only 0.33 GiB above
+    the guard's line. Slot counts have to be sized with such a prompt.
 
 ## Sources
 
