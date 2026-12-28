@@ -234,7 +234,7 @@ def _experts():
             count, topk, hidden, intermediate, swiglu_limit=moe.LIMIT, out_dtype=dtype
         )
         weights = plan.prepare_weights(w13, w13_scales, w2, w2_scales)
-        for rows in (1, 12, 64, 600):
+        for rows in (1, 2, 12, 64, 600):
             x = (torch.randn((rows, hidden), device=DEVICE) * 0.5).bfloat16()
             ids, routes = moe._routes(rows, count, topk, rows, torch.int32)
             tokens = moe.cast_mxfp8(x)
