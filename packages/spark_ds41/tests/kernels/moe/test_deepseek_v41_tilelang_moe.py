@@ -1402,6 +1402,81 @@ def test_decode_1bit_parity_deadrows_and_cudagraph_replay(hidden: int, intermedi
             assert int(plan._decode_ready_q.sum().item()) == 0
 
 
+@pytest.mark.parametrize("rows", [411, 768])
+@pytest.mark.parametrize("intermediate, sparks", [(1152, 2), (768, 3), (576, 4)])
+def test_a_split_step_gets_the_one_bit_kernels(monkeypatch, intermediate, sparks, rows):
+    """A step split over the Sparks takes the one-bit kernels up to their row limit, with
+    the bits of the combine that the exchange launches itself: with every shared row, of
+    which the second half is there only once somebody waits for it, with this Spark's
+    shared rows only, and with none."""
+    from spark_ds41.model import kernels
+    from spark_ds41.model.moe import provide_local_sp_shared
+
+    num_experts, topk, hidden = 32, 6, 5120
+    w13_packed, w13_sf, _ = _experts(num_experts, 2 * intermediate, hidden, 211)
+    w2_packed, w2_sf, _ = _experts(num_experts, hidden, intermediate, 212)
+    plan = _plan(
+        num_experts, topk, hidden, intermediate, swiglu_limit=LIMIT,
+        out_dtype=torch.float32,
+    )  # fmt: skip
+    weights = plan.prepare_weights(w13_packed, w13_sf, w2_packed, w2_sf)
+    x = (torch.randn((rows, hidden), generator=_gen(3), device=DEVICE) * 0.5).bfloat16()
+    shared = torch.randn((rows, hidden), generator=_gen(5), device=DEVICE).bfloat16()
+    ids, route_weights = _routes(rows, num_experts, topk, 4, torch.int32)
+    ids[7], ids[rows - 1, 2:5] = -1, -1
+    tokens = cast_mxfp8(x)
+    calls = []
+    one_bit = plan._run_decode_1bit
+    monkeypatch.setattr(
+        plan, "_run_decode_1bit", lambda *a, **k: calls.append(1) or one_bit(*a, **k)
+    )
+    cuts = [rows * r // sparks for r in range(sparks + 1)]
+
+    def pieces(combine):
+        out = torch.full((rows, hidden), float("nan"), dtype=torch.bfloat16, device=DEVICE)
+        for start, stop in zip(cuts, cuts[1:]):
+            combine(start, stop, out[start:stop])
+        return out.view(torch.int16)
+
+    def run(addend, **options):
+        return plan.run(
+            tokens, ids, route_weights, weights, None, shared=addend, **options
+        )
+
+    whole = lambda: torch.full(
+        (rows, hidden), float("nan"), dtype=torch.bfloat16, device=DEVICE
+    )
+    want = pieces(run(shared))
+    assert calls == []
+
+    late, waits = shared.clone(), []
+    late[rows // 2 :] = float("nan")
+
+    def wait():
+        if not waits:
+            late[rows // 2 :].copy_(shared[rows // 2 :])
+        waits.append(1)
+
+    state = kernels._AB_FFN_STATE.set((rows // sparks // 2, wait))
+    try:
+        got = pieces(run(late, defer_out=whole()))
+    finally:
+        kernels._AB_FFN_STATE.reset(state)
+    assert waits and torch.equal(got, want)
+
+    for rank in range(sparks):
+        start, stop = cuts[rank], cuts[rank + 1]
+        local = shared[start:stop].clone()
+        with provide_local_sp_shared(None, local, start, stop):
+            want = pieces(run(local))
+            got = pieces(run(local, defer_out=whole()))
+        assert torch.equal(got, want)
+    want = pieces(run(None, skip_shared=True))
+    assert torch.equal(pieces(run(None, skip_shared=True, defer_out=whole())), want)
+    assert len(calls) == sparks + 2
+    assert int(plan._decode_done_cnt.sum().item()) == 0
+
+
 @pytest.mark.parametrize("intermediate, world_size", [(2304, 1), (1152, 2)])
 def test_slot_map_1bit_decode_and_l2_ticket_tp1_tp2_bit_exact(
     intermediate: int, world_size: int

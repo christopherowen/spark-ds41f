@@ -53,13 +53,16 @@ def main():
                 run = lambda plan: lambda i: plan.run(tokens, ids, routed, weights, out, shared=shared, **slots)
                 whole, cuts = torch.empty_like(out), [rows * r // sparks for r in range(sparks + 1)]
 
-                def deferred(i):  # a prompt split over Sparks: no output yet, the exchange asks for each Spark's rows (no one-bit kernels on this path)
-                    combine = base.run(tokens, ids, routed, weights, None, shared=shared, defer_out=whole, **slots)
-                    for start, stop in zip(cuts, cuts[1:]):
-                        combine(start, stop, out[start:stop])
+                def deferred(target):  # a prompt split over Sparks: the exchange asks for each Spark's rows. Without a target: as before the change, no one-bit kernels
+                    def launch(i):
+                        combine = base.run(tokens, ids, routed, weights, None, shared=shared, defer_out=target, **slots)
+                        for start, stop in zip(cuts, cuts[1:]):
+                            combine(start, stop, out[start:stop])
+                    return launch
 
+                split = {"split_before": deferred(None), "split_after": deferred(whole)} if sparks > 1 else {}
                 ab.BLOCKS, ab.PAIRS = 4, 3
-                compare({name: run(plan) for name, plan in plans.items()} | ({"deferred": deferred} if sparks > 1 else {}), "base", lambda i: [out], count=1, states=("cold",),
+                compare({name: run(plan) for name, plan in plans.items()} | split, "base", lambda i: [out], count=1, states=("cold",),
                         note=dict(experts=inter, sparks=sparks, rows=rows, uneven=uneven, height=base.tile_height(rows)))
 
 

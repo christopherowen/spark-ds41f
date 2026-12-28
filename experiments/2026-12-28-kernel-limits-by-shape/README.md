@@ -86,7 +86,10 @@ is for `tools/tiers.py` and `tools/expert_tiers.py` to say. Known before and fix
 3. **Experts, short prompts on several Sparks.** Up to 768 rows the one-bit kernels are meant to run, and `moe_experts.py` turns the banded route off for them. But a step that is split
    over the Sparks (from about 410 tokens) asks for its result later, and `run` takes the one-bit kernels only when it is handed an output. So steps of about 410 to 768 tokens get neither:
    32-row tiles, from 512 rows 96-row tiles. Every Spark runs its share of each expert over all rows of the step, so these are whole prompts, last chunks and new turns of that length.
-   (An earlier version of this list gave 412 to 3,072 tokens, from dividing the rows by four; that was wrong.) Whether it costs time is not measured: `expert_tiers.py`, arm `deferred`.
+   (An earlier version of this list gave 412 to 3,072 tokens, from dividing the rows by four; that was wrong.) The comment at
+   `DECODE_1BIT_MAX_ROWS` records what the one-bit kernels gained where they ran: 5.7 ms over 40 layers at 512 rows, 28.3 ms on a 568-row prompt. Fix, written and not yet run: `run` gives them
+   `defer_out`, and the exchange copies its rows from there; the kernel's sum can now add the shared expert to a part of the rows (a Spark may hold its own only), and `run` waits for the second
+   half of the shared expert first. `expert_tiers.py`, arms `split_before` and `split_after`; test `test_a_split_step_gets_the_one_bit_kernels`.
 4. **Experts on one and two Sparks:** 16-row tiles up to 1,023 rows, as the slot table moves the start of the 32-row ones from 86 to 1,024 rows. With 384 experts and 6 routes a row
    that is up to 16 routes an expert, so many experts are read twice.
 5. **Attention** counts launched rows, and work is in the live ones. The split kernel of one Spark serves up to 4 rows, and the smallest decode launch has 6: decode never uses it. Four Sparks
