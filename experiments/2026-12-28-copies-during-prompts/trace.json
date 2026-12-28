@@ -1,0 +1,52 @@
+{
+  "notes": "engine.json under nsys, with 300 slots fewer for the tracer's memory.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1-4k.json"
+  },
+  "set": {
+    "container": {
+      "image": "spark-ds41f:exp-candidate-91-r6",
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/copies-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/copies/engine",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ],
+        [
+          "/opt/nvidia/nsight-systems/2025.3.2",
+          "/nsys",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-28-copies-during-prompts/nsys-vllm",
+          "/usr/local/bin/vllm",
+          "ro"
+        ],
+        [
+          "{checkout}/cache/copies-trace",
+          "/trace",
+          "rw"
+        ]
+      ],
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "1448b684b8bec5075fe9d41a172701527b96e4905acd22e06b1b69946c1a6965"
+      }
+    },
+    "expert_offload": {
+      "global_slots": 5172
+    },
+    "host": {
+      "fan_control": false
+    }
+  }
+}
