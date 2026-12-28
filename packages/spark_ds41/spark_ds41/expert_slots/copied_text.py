@@ -43,9 +43,12 @@ class _Text:
         if self.routes[layer] is None:
             self.routes[layer] = np.empty((TEXT_ROWS, ids.shape[1]), dtype=np.int16)
             self.at[layer] = np.full(TEXT_ROWS, -1, dtype=np.int32)
-        where = np.arange(first, first + len(ids))
-        self.routes[layer][where % TEXT_ROWS] = ids
-        self.at[layer][where % TEXT_ROWS] = where
+        while len(ids):  # twice where the rows go round the end
+            row = first % TEXT_ROWS
+            n = min(len(ids), TEXT_ROWS - row)
+            self.routes[layer][row : row + n] = ids[:n]
+            self.at[layer][row : row + n] = np.arange(first, first + n)
+            first, ids = first + n, ids[n:]
 
     def get(self, layer: int, first: int, count: int) -> np.ndarray:
         """The experts of ``count`` rows from ``first``, as far as they are known."""
@@ -138,10 +141,13 @@ class CopiedText:
             first += rows
             if start is None:
                 continue
-            text = self._texts.pop(req_id, None) or _Text(self.layers)
-            self._texts[req_id] = text  # the latest used last
-            if len(self._texts) > TEXTS:
-                self._texts.popitem(last=False)
+            text = self._texts.get(req_id)
+            if text is None:
+                text = self._texts[req_id] = _Text(self.layers)
+                if len(self._texts) > TEXTS:
+                    self._texts.popitem(last=False)
+            elif layer == 0:
+                self._texts.move_to_end(req_id)  # the latest used last
             # A layer that runs fewer of a prompt's rows runs the last ones.
             text.put(layer, start + rows - len(mine) if prompt else start, mine)
 
