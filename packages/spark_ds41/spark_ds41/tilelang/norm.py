@@ -192,8 +192,6 @@ def get_norm_forward_and_per_token_cast_kernel_cuda(
                 T.assume(residual_out_stride % 16 == 0)
                 T.assume(residual_out_batch_stride % 16 == 0)
             T.annotate_min_blocks_per_sm(5)
-            if use_pdl:
-                T.pdl_sync()
             tid = T.get_thread_binding()
             row_id = tid // row_threads
             row_offset = tid % row_threads
@@ -223,14 +221,25 @@ def get_norm_forward_and_per_token_cast_kernel_cuda(
             y_local = T.alloc_local((num_thread_vec, vec_size), x_dtype)
             sum_local = T.alloc_local((2,), T.float32)
             if with_residual:
-                residual_local = T.alloc_local((vec_size,), x_dtype)
+                residual_local = T.alloc_local((num_thread_vec, vec_size), x_dtype)
             if with_weight:
-                weight_local = T.alloc_local((vec_size,), x_dtype)
+                weight_local = T.alloc_local((num_thread_vec, vec_size), x_dtype)
             if out_config.with_sf:
                 sf_local = T.alloc_local((num_thread_vec,), out_config.sf_dtype)
                 amax_local = T.alloc_local((num_thread_vec,), T.float32)
 
-            T.clear(sum_local)
+            # The weight does not depend on the kernel before: read while that one runs.
+            if with_weight:
+                for vi in T.unroll(num_thread_vec):
+                    token_offset = (vi * row_threads + row_offset) * vec_size
+                    if token_offset < hidden:
+                        for j in T.vectorized(vec_size):
+                            weight_local[vi, j] = weight[token_offset + j]
+            if use_pdl:
+                T.pdl_sync()
+
+            # All reads before the first store and the barrier: no load moves over either, so
+            # read vector by vector, each would wait for L2 behind the one before it.
             for vi in T.unroll(num_thread_vec):
                 token_offset = (vi * row_threads + row_offset) * vec_size
                 if token_id < num_tokens and token_offset < hidden:
@@ -238,17 +247,23 @@ def get_norm_forward_and_per_token_cast_kernel_cuda(
                         x_local[vi, j] = x[batch_id, token_id, token_offset + j]
                     if with_residual:
                         for j in T.vectorized(vec_size):
-                            residual_local[j] = residual[
+                            residual_local[vi, j] = residual[
                                 batch_id, token_id, token_offset + j
                             ]
+                else:
+                    T.clear(x_local[vi, :])
+
+            T.clear(sum_local)
+            for vi in T.unroll(num_thread_vec):
+                token_offset = (vi * row_threads + row_offset) * vec_size
+                if with_residual:
+                    if token_id < num_tokens and token_offset < hidden:
                         for j in T.vectorized(vec_size):
-                            x_local[vi, j] += residual_local[j]
+                            x_local[vi, j] += residual_local[vi, j]
                         for j in T.vectorized(vec_size):
                             residual_out[batch_id, token_id, token_offset + j] = (
                                 x_local[vi, j]
                             )
-                else:
-                    T.clear(x_local[vi, :])
                 for j in T.vectorized(vec_size):
                     sum_local[j % 2] += T.float32(x_local[vi, j]) * T.float32(
                         x_local[vi, j]
@@ -289,14 +304,11 @@ def get_norm_forward_and_per_token_cast_kernel_cuda(
                 token_offset = (vi * row_threads + row_offset) * vec_size
                 is_valid = token_id < num_tokens and token_offset < hidden
                 if with_weight:
-                    if token_offset < hidden:
-                        for j in T.vectorized(vec_size):
-                            weight_local[j] = weight[token_offset + j]
                     for j in T.vectorized(vec_size):
                         y_fp32_local[j] = (
                             T.float32(x_local[vi, j])
                             * rstd_value
-                            * (T.float32(weight_local[j]) * out_scale)
+                            * (T.float32(weight_local[vi, j]) * out_scale)
                         )
                 else:
                     for j in T.vectorized(vec_size):
