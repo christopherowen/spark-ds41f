@@ -59,6 +59,7 @@ def reset():
 def calibrate(small, other):
     """The limit between a load from the L2 and one from memory: halfway between their medians. The lines that should be held are loaded
     with evict_normal, because a range loaded without a hint or with evict_first may not be kept."""
+    cycles(small); cycles(small, 480)  # new device memory for the results empties the L2, so it is allocated before
     reset(); read(other, NORMAL); read(small, NORMAL); read(small, NORMAL)
     near = cycles(small).float()
     read(other, NORMAL); read(other, NORMAL)
