@@ -74,6 +74,26 @@ class Calls:
 calls = Calls(pool._mod) if os.environ.get("HOST") else None
 if calls:
     pool._mod = calls
+
+    def noted(owner, name):
+        f = getattr(owner, name, None)
+
+        def call(*args, **kw):
+            a = now()
+            try:
+                return f(*args, **kw)
+            finally:
+                calls.log.append((name, a, now()))
+
+        if f is not None:
+            setattr(owner, name, call)
+
+    noted(plan, "run_routed")
+    noted(pool, "allocate_slots")
+    noted(pool, "cancel_stale_bg_for_view")
+    for view in views:
+        noted(view, "_read_missing")
+        noted(view, "_ensure_file_registered")
 host_table = {}
 
 # Ways to wait that were tried (VARIANT), without a version of the engine for each.
