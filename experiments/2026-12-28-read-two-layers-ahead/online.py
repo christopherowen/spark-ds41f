@@ -32,7 +32,7 @@ def teach(W, c, x, err, rate, batch):
 
 
 results = []
-for rate, use_prompts, batch in ((0.0, False, 1), (0.02, False, 64), (0.05, False, 64), (0.1, False, 64), (0.2, False, 64), (0.05, True, 64), (0.1, True, 64), (0.1, True, 256), (0.2, True, 256)):
+for rate, use_prompts, batch in ((0.05, False, 64), (0.2, False, 64), (0.1, True, 256), (0.3, True, 256)):
     hits = 0.0
     for L in range(nL - 1):
         T = L + 1; x = bf(state[L]); true = bf(state[T]) @ gate[T].T; sw = scaled_gate(L, 1).T
