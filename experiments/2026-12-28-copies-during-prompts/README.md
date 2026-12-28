@@ -1,9 +1,9 @@
 # One Spark: experts that wait for their copy while a prompt runs
 
 - **Date:** 2026-12-28
-- **Status:** open; the first idea is refuted by its probe, a second one is being measured
-- **Base commit:** `3110838d417` (candidate-91 r10)
-- **One variable:** how an expert read from the drive gets from the staging buffer to its slot while a prompt runs.
+- **Status:** open. The first idea is refuted, the copy rates are measured, and slots that the drive writes are built. No engine has run them.
+- **Base commit:** `3110838d417` (candidate-91 r10), and `exp/2026-12-28-tall-prompt-kernels` since `7b3e05540a3`
+- **One variable:** how an expert read from the drive gets to its slot while a prompt runs.
 
 ## Question
 
@@ -50,6 +50,22 @@ copy engine and for a kernel, and what the copies cost the kernels.
 The first run of `copy_rate.cu` did not compile (`copy-queue-3.txt`: its kernel asked for 64 KiB of shared memory, 48 is the limit). The rest of
 that run, with long kernels that are long and with copies of a third stream that wait for the compute stream, shows no late copy either.
 
+**Result** (`runs/copy-rate-2.txt`, sp6): what matters is whether the kernels beside the copies read memory.
+
+| Kernels beside the copies | Copy engine | Copies by a kernel |
+|---|---:|---:|
+| none | 47.9 GB/s | 100.4 GB/s |
+| that only compute | 48 to 49 GB/s | 73 to 76 GB/s |
+| that read memory, or read and write it | 10 to 12 GB/s | 24 to 27 GB/s |
+
+- Beside kernels that read memory the copy engine is no faster than the drive (12.5 GB/s). A second stream does not change that.
+- A copy kernel is more than twice as fast there, but slows the kernels beside it more: from 211 to 281 ms against 233 ms with the copy engine, for bulk reads.
+- 10 GB/s would still move about 100 experts during attention. So this does not explain why only 14 are read ahead; that stays open.
+
+The copy kernel (`3a775cc76bd`) was taken out of this branch because it was not measured here, not because it lost. `exp/2026-12-28-send-guesses-copy-kernel`
+(`fc0faffed7c`) carries it and measures it in decode, where a first short screen gained 0.5% (20.111 against 20.019 tok/s, one run each). For prompts it stays open: the reads of a layer whose
+routes are known still go through copies.
+
 ## Third idea: no copy
 
 Sized with the marks of steady 32K chunks (`gpu-marks-2`, the two of the 110K prompt): the GPU waits 1.47 and 1.77 s a chunk, all of it in the
@@ -65,6 +81,36 @@ where the drive could read 100 experts and reads 14. Reads that need no staging 
 - The cost: the L2 does not keep pinned memory, and a tile of 96 rows reads an expert's weights once, so an expert with 500 rows is read six times. `prompt_weights.py`
   measures the kernels with each kind of memory, for much used and little used experts.
 - One range of addresses has to hold both kinds of slots, since kernels find an expert by its slot's number. `slot_memory.cu` tries two ways.
+
+**Both ways work** (`runs/slot-memory-1.txt`, `-2.txt`, sp6). In each the GPU's sum across the border is right, io_uring registers the memory, and of 20 direct reads by the
+drive into bytes that the L2 held before, none left an old one:
+
+| Slots that the drive can write | GPU reads, once | Pieces of 12 MiB, four times |
+|---|---:|---:|
+| CUDA's memory of the host's node, access granted to the CPU | 207 to 212 GB/s | 236 GB/s: the L2 does not keep it |
+| huge pages of the process, right before GPU memory | 159 GB/s | 429 GB/s: the L2 keeps it |
+| for comparison, GPU memory | 217 GB/s | 695 GB/s |
+
+The prompt kernels, 32K rows, one Spark's sizes, 96 rows a tile, both kernels of a layer together (`runs/prompt-weights-96-1.txt`; 64 rows a tile in `-1.txt`):
+
+| Experts | GPU memory | Huge pages | Host's node | Pinned |
+|---|---:|---:|---:|---:|
+| 96 most used (13.8 reads of each) | 79.7 ms | 80.0 | 123.6 | 124.1 |
+| 96 at random (5.1) | 30.2 | 31.6 | 45.9 | 46.3 |
+| 96 least used (1.5) | 11.4 | 15.7 | 14.0 | 14.7 |
+| all 384 (5.8) | 132.4 | 137.5 | 203.8 | 204.7 |
+
+- Huge pages cost 1.4 ms for 96 experts, and copying those 96 by a kernel takes 16. So they stay where the drive wrote them, whatever their rows.
+- Experts with few rows pay more in huge pages, since they are read about once and the memory itself is slower that way (159 against 217 GB/s). That is why not all slots are made of them:
+  decode reads every expert once. How much of a cold read in decode this is worth has not been measured.
+- The same probe showed that one Spark did not have the 96-row kernels at all. That became a change of its own, `exp/2026-12-28-tall-prompt-kernels`.
+
+## The change
+
+`expert_offload.drive_slots` (256 in `drive.json`): so many of the first slots are huge pages. Only what is read ahead goes there, straight from the drive, and takes the place of what was
+read ahead for the layers before. A layer's reads after its routes are known, and all of decode's, use the slots as before. The number read ahead still follows what the drive gets done, up to
+160 a layer. Every chunk of 1,024 rows and more reads ahead, also in a prompt without a plan and in the last chunk. The last chunk has fewer rows for layers 21 to 39: how many of its guesses are right is
+counted first (`MARKS=1`, `right=` in the log), before it reads as far ahead as the others.
 
 ## Steps
 
