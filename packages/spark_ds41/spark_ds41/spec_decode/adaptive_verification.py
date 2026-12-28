@@ -83,6 +83,11 @@ _CALIBRATED_INIT_PROBS: tuple[float, ...] = (0.68, 0.55, 0.50, 0.48, 0.46)
 _ONLINE_COST_DECAY = 0.97
 _ONLINE_COST_MIN_RC = 0.02
 _ONLINE_COST_MAX_RC = 0.50
+# What a step costs on one Spark until its own times say more: a row, a read, and the
+# reads a row adds (experiments/2026-12-28-better-draft-choice).
+_ONLINE_COST_ROW_S = 0.0075
+_ONLINE_COST_READ_S = 0.0010
+_ONLINE_COST_READS_PER_ROW = 15
 
 
 def stop_token_row(sampling_params: Any) -> list[int]:
@@ -101,15 +106,18 @@ def stop_token_row(sampling_params: Any) -> list[int]:
 
 
 class OnlineStepCostModel:
-    """Exponentially decayed weighted least-squares fit of ``step_s = a + s * rows``
-    for single-rank expert-offload shapes, where NVMe miss latency dominates marginal
-    verification row cost and varies across prompts (e.g. code vs prose).
+    """What a verified draft costs a single rank that reads its experts from a drive, as a
+    fraction of a step's fixed cost, learned from the steps themselves.
 
-    A concurrency-scaled prior of 2 pseudo-passes at ``x_bar +/- num_reqs``
-    passing through the observed mean ``(x_bar, y_bar)`` with relative slope
-    ``prior_row_cost`` keeps the fit well-conditioned before 2+
-    distinct row counts arrive without introducing off-center leverage or
-    fixed-intercept distortion at multi-request concurrencies (c2..c16).
+    A least-squares fit of ``step_s = a + b * rows + c * reads``, forgotten exponentially,
+    for each number of requests. A draft costs its row, ``b``, and the reads its row adds.
+    But a read is only lost if the expert leaves memory before another row uses it: a draft
+    that is right needs its experts in the next step anyway, and many experts of a wrong one
+    are needed soon after. So the price is ``(b + lost * c * reads per row) / a``, with the
+    share of reads that the pool saw lost.
+
+    Two pseudo-steps to either side of the mean, at typical costs, hold the fit until rows
+    and reads have varied enough.
     """
 
     def __init__(
@@ -117,17 +125,17 @@ class OnlineStepCostModel:
         prior_row_cost: float,
         *,
         decay: float = _ONLINE_COST_DECAY,
-        prior_base_s: float = 0.10,
         min_row_cost: float = _ONLINE_COST_MIN_RC,
         max_row_cost: float = _ONLINE_COST_MAX_RC,
     ) -> None:
         self.prior_row_cost = max(min_row_cost, min(max_row_cost, float(prior_row_cost)))
         self.decay = float(decay)
-        self.prior_base_s = float(prior_base_s)
         self.min_row_cost = float(min_row_cost)
         self.max_row_cost = float(max_row_cost)
-        # Per-concurrency running sufficient statistics: [w, wx, wxx, wy, wxy].
-        self._stats: dict[int, list[float]] = {}
+        # By number of requests: the decayed sum of outer products of (1, rows, reads, seconds).
+        self._stats: dict[int, np.ndarray] = {}
+        self._lost = 1.0
+        self._reads = 0
         self._last_t: float | None = None
         self._last_reqs: int = 0
         self._last_rows: int = 0
@@ -140,7 +148,11 @@ class OnlineStepCostModel:
         num_reqs: int,
         rows: int,
         pure_decode: bool,
+        reads: int,
+        lost: float,
     ) -> None:
+        """A step of ``rows`` begins. ``reads`` counts the experts read for decode rows since
+        the start, and ``lost`` is the share of them that nothing used again."""
         if (
             self._last_t is not None
             and self._last_pure_decode
@@ -149,17 +161,11 @@ class OnlineStepCostModel:
         ):
             dt = float(now_s - self._last_t)
             if 0.005 <= dt <= 1.5:
-                st = self._stats.get(self._last_reqs)
-                if st is None:
-                    st = [0.0, 0.0, 0.0, 0.0, 0.0]
-                    self._stats[self._last_reqs] = st
-                g = self.decay
-                x = float(self._last_rows)
-                st[0] = st[0] * g + 1.0
-                st[1] = st[1] * g + x
-                st[2] = st[2] * g + x * x
-                st[3] = st[3] * g + dt
-                st[4] = st[4] * g + x * dt
+                step = np.array([1.0, self._last_rows, reads - self._reads, dt])
+                stats = self._stats.get(self._last_reqs, 0.0)
+                self._stats[self._last_reqs] = self.decay * stats + np.outer(step, step)
+        self._lost = float(lost)
+        self._reads = int(reads)
         self._last_t = float(now_s)
         self._last_reqs = int(num_reqs)
         self._last_rows = int(rows)
@@ -167,27 +173,26 @@ class OnlineStepCostModel:
 
     def row_cost(self, num_reqs: int) -> float:
         n = max(1, int(num_reqs))
-        st = self._stats.get(n)
-        if st is None or st[0] < 1.0:
+        stats = self._stats.get(n)
+        if stats is None:
             return self.prior_row_cost
-        w = st[0]
-        x_bar = st[1] / w
-        y_bar = st[3] / w
-        s_xx = max(0.0, st[2] - w * x_bar * x_bar)
-        s_xy = st[4] - w * x_bar * y_bar
-        rc_init = self.prior_row_cost
-        a0 = y_bar / (1.0 + rc_init * x_bar) if y_bar > 0.0 else self.prior_base_s
-        s0 = a0 * rc_init
-        p_xx = 2.0 * (float(n) ** 2)
-        denom = s_xx + p_xx
-        if denom <= 1e-9:
+        steps = stats[0, 0]
+        mean = stats[0, 1:] / steps
+        spread = stats[1:, 1:] - steps * np.outer(mean, mean)
+        held = 2.0 * np.array([n, n * _ONLINE_COST_READS_PER_ROW], dtype=np.float64) ** 2
+        typical = np.array([_ONLINE_COST_ROW_S, _ONLINE_COST_READ_S])
+        row_s, read_s = np.maximum(
+            np.linalg.solve(
+                spread[:2, :2] + np.diag(held), spread[:2, 2] + held * typical
+            ),
+            0.0,
+        )
+        rows, reads, step_s = mean
+        fixed_s = step_s - row_s * rows - read_s * reads
+        if fixed_s <= 0.005:
             return self.prior_row_cost
-        s = (s_xy + p_xx * s0) / denom
-        a = y_bar - s * x_bar
-        if a <= 0.005 or s <= 0.0:
-            return self.min_row_cost if s <= 0.0 else self.prior_row_cost
-        rc = s / a
-        return max(self.min_row_cost, min(self.max_row_cost, float(rc)))
+        price = (row_s + self._lost * read_s * reads / rows) / fixed_s
+        return max(self.min_row_cost, min(self.max_row_cost, float(price)))
 
 
 def _sloped(
@@ -1025,11 +1030,17 @@ class AdaptiveVerificationManager:
                 )
             else:
                 self._pending_live_rows = None
+            from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+
+            pool = GlobalExpertSlotPool.get_active_pool()
+            reads, lost = (0, 1.0) if pool is None else pool.decode_reads()
             online.observe(
                 now_s=time.perf_counter(),
                 num_reqs=num_reqs,
                 rows=total_out_tokens,
                 pure_decode=pure_decode,
+                reads=reads,
+                lost=lost,
             )
         return total_out_tokens
 

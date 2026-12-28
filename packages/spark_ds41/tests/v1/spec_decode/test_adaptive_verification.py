@@ -2117,3 +2117,33 @@ def test_a_step_without_a_cutoff_still_cuts_at_stop_tokens():
     # A step that verifies no draft runs the plain kernel, as before.
     manager._has_admitted_drafts = False
     assert manager.dead_row_args(torch.zeros(12, dtype=torch.bool), 2) is None
+
+
+def _online_price(lost, *, requests=1, noise=0.0, steps=400):
+    """The price after ``steps`` steps of 50 ms, 8 ms a row and 1.2 ms a read, with 18 reads a row."""
+    rng = np.random.default_rng(7)
+    model = adaptive_module.OnlineStepCostModel(0.38)
+    now = reads = 0.0
+    for _ in range(steps):
+        rows = requests + int(rng.integers(0, 5 * requests + 1))
+        model.observe(
+            now_s=now, num_reqs=requests, rows=rows, pure_decode=True, reads=int(reads), lost=lost
+        )
+        step_reads = int(rng.poisson(18 * rows))
+        now += (0.050 + 0.008 * rows + 0.0012 * step_reads) * (1 + noise * rng.normal())
+        reads += step_reads
+    return model.row_cost(requests)
+
+
+@pytest.mark.parametrize("requests", [1, 4])
+@pytest.mark.parametrize("lost", [0.0, 0.4, 1.0])
+def test_online_price_is_the_row_and_the_reads_that_are_lost(requests, lost):
+    expected = min(0.50, (0.008 + lost * 0.0012 * 18) / 0.050)
+    assert _online_price(lost, requests=requests) == pytest.approx(expected, rel=0.12)
+
+
+def test_online_price_starts_at_the_prior_and_stands_noise():
+    assert adaptive_module.OnlineStepCostModel(0.38).row_cost(1) == 0.38
+    assert _online_price(0.4, noise=0.05) == pytest.approx(0.33, rel=0.35)
+    # A few steps already give a price, held by the typical costs.
+    assert 0.05 < _online_price(0.4, steps=4) < 0.50
