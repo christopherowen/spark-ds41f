@@ -19,6 +19,11 @@ docker run --rm --name placed-kernels --gpus all --network none --ipc host --cap
     -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True,garbage_collection_threshold:0.6 -e TILELANG_CACHE_DIR=/cache/spark-ds41f/jit/tilelang \
     -e CUDA_CACHE_PATH=/cache/spark-ds41f/jit/nv-compute -e OMP_NUM_THREADS=8 -e LIVE -e ROUNDS -e REPEATS -e GIB \
     --entrypoint python3 "$image" "/b/$script" /experts /out > "$out/log.txt" 2>&1 & run=$!
+( # The kernel cannot stop a process that takes GPU memory: end it before the node runs out.
+    while kill -0 $run 2>/dev/null; do
+        if (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) < 5 * 1048576 )); then echo "stopped: less than 5 GiB available" >> "$out/log.txt"; docker kill placed-kernels; fi
+        sleep 0.05
+    done ) &
 while kill -0 $run 2>/dev/null; do
     if [[ -e $out/magic ]]; then
         magic=$(cat "$out/magic"); rm -f "$out/magic"
