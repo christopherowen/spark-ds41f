@@ -28,9 +28,9 @@ MIDDLE = (128, 256, 512, 1024)
 
 def principal(x, low=False):
     """Eigenvectors of x'x by falling eigenvalue (rising if ``low``)."""
-    x = x.to(D).double()
-    vectors = torch.linalg.eigh(x.T @ x).eigenvectors
-    return (vectors if low else vectors.flip(1)).float()
+    x = x.to(D).float()
+    vectors = torch.linalg.eigh(x.T @ x).eigenvectors  # in FP32: FP64 takes half a minute a source here
+    return torch.linalg.qr(vectors if low else vectors.flip(1)).Q
 
 
 def unit(x):
@@ -70,9 +70,9 @@ def checkpoint_sources(head):
     for name, x in (("embed", load("embed.weight")), ("writers", torch.cat(writers)), ("gates", torch.cat(gates))):
         out[name] = principal(x); out[name + "*"] = principal(x * gamma)
     # Written by the last layers and little read by the head: the generalised eigenvectors of the two.
-    c, m = (torch.cat(writers) * gamma).double(), head.double()
+    c, m = torch.cat(writers) * gamma, head
     c, m = c.T @ c, m.T @ m
-    m = m / m.trace() * ALL + 0.05 * torch.eye(ALL, dtype=torch.float64, device=D)
+    m = m / m.trace() * ALL + 0.05 * torch.eye(ALL, device=D)
     half = torch.linalg.inv(torch.linalg.cholesky(m))
     vectors = torch.linalg.eigh(half @ c @ half.T).eigenvectors.flip(1)
     out["writers* over head"] = torch.linalg.qr(half.T @ vectors).Q.float()
@@ -84,25 +84,25 @@ def main():
     torch.set_grad_enabled(False)
     torch.cuda.set_per_process_memory_fraction(0.7)
     steps = [s for p in sorted(Path("/head-inputs").glob("steps-*.pt")) for s in torch.load(p, weights_only=True)]
+    kinds = sorted({s["label"].split("/")[0] for s in steps})
+    inputs = {kind: unit(torch.cat([s["x"] for s in steps if s["label"].startswith(kind)])) for kind in kinds}
+    if "--save" in sys.argv:  # for bench.py --directions KIND, rounded as the shipped ones are; ends here
+        os.makedirs("/cache/directions", exist_ok=True)
+        for kind in kinds:
+            u = principal(torch.cat([x for other, x in inputs.items() if other != kind]))[:, :256]
+            torch.save(torch.round(u / u.abs().amax(0) * 127).to(torch.int8).cpu(), f"/cache/directions/without-{kind}.pt")
+        print("saved", kinds); return
     head = load_head(); w = head.float(); n, k = w.shape
     slack = torch.linalg.vector_norm(w, dim=1) * 5e-4 + 1e-7
     hi = torch.cat([coarse(p) for p in w.split(4096)])
     lo = torch.cat([coarse(p) for p in (w - hi).split(4096)])
     r1 = w - hi
     r2 = r1 - lo
-    kinds = sorted({s["label"].split("/")[0] for s in steps})
-    inputs = {kind: unit(torch.cat([s["x"] for s in steps if s["label"].startswith(kind)])) for kind in kinds}
     sources = checkpoint_sources(w)
     sources["served"] = principal(torch.cat(list(inputs.values())))
     for kind in kinds:
         sources[f"without {kind}"] = principal(torch.cat([x for other, x in inputs.items() if other != kind]))
         sources[f"only {kind}"] = principal(inputs[kind])
-    if "--save" in sys.argv:  # for bench.py --directions KIND, rounded as the shipped ones are; ends here
-        os.makedirs("/cache/directions", exist_ok=True)
-        for kind in kinds:
-            u = sources[f"without {kind}"][:, :256]
-            torch.save(torch.round(u / u.abs().amax(0) * 127).to(torch.int8).cpu(), f"/cache/directions/without-{kind}.pt")
-        print("saved", kinds); return
     at = [0, 15, 63, 255, 1023]
     energy = {name: {kind: [round(v, 3) for v in ((x @ u[:, :1024]) ** 2).mean(0).cumsum(0)[at].tolist()] for kind, x in inputs.items()} for name, u in sources.items()}
     print("energy of the inputs in the first 1, 16, 64, 256, 1024 directions")
