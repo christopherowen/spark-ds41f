@@ -1,10 +1,11 @@
-"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of c1, c4, chats, short, long, huge, full, two, back, after)
+"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of c1, c4, chats, short, long, huge, full, two, back, after, same)
 
 Temperature 0. c1: prose and code, one request at a time. c4: four at once. chats: four chats of
 four turns that start with about 6,000 tokens. short: two short questions. long and huge: a prompt of about 30K (100K) tokens
 and a short request right after it. full: a prompt of nearly the full context, and its next turn.
 two: two prompts of about 60K tokens at once, beside a short question that is being answered.
-back: every chat and short question goes on. after: c1 again. Each group records its first-token time, token rate, the drive's reads
+back: every chat and short question goes on. same: the same next turn from memory, from the
+drive after long prompts have taken the pool, and without any cache. after: c1 again. Each group records its first-token time, token rate, the drive's reads
 and the memory available, each request its cached tokens and a hash of its answer. Runs on the
 serving node."""
 import glob, hashlib, json, sys, threading, time, urllib.request, uuid
@@ -169,6 +170,21 @@ for name in GROUPS:
         group("full-next", [messages], 64, [salt])
     elif name == "two":
         group("two", [PROSE[6], ASK + TEXT[900_000:][:240_000], ASK + TEXT[1_200_000:][:240_000]], 128)
+    elif name == "same":
+        texts = [[dict(role="user", content=ASK + TEXT[2_000_000 + i * 30_000:][:n])]
+                 for i, n in enumerate((3_000, 5_000, 7_000, 9_000, 12_000, 15_000, 20_000))] + [talks[4], talks[5]]
+        kept, away, turns = uuid.uuid4().hex, uuid.uuid4().hex, []
+        for i, talk in enumerate(texts):
+            answer, = group("same-first", [talk], 48, [kept])
+            again, = group("same-first", [talk], 48, [away])
+            assert again == answer
+            turns.append([*talk, dict(role="assistant", content=answer), dict(role="user", content=TURNS[i % 4])])
+        memory = [group("same-memory", [turn], 96, [kept])[0] for turn in turns]
+        for i in range(3):
+            group("same-fill", [ASK + TEXT[600_000 + i * 700_000:][:680_000]], 8)
+        drive = [group("same-drive", [turn], 96, [away])[0] for turn in turns]
+        fresh = [group("same-fresh", [turn], 96)[0] for turn in turns]
+        print("memory = drive", [a == b for a, b in zip(memory, drive)], "memory = fresh", [a == b for a, b in zip(memory, fresh)])
     elif name == "back":
         for i in range(4):
             turn(i, "back", TURNS[3])
