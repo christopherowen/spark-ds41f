@@ -39,7 +39,7 @@ def ready(uuid="node-a"):
             "memory_saver_dkms": f"dgx-spark-memory-saver/{POLICY['memory_saver']['version']}, {NEW}, aarch64: installed (Original modules exist)",
             "memory_saver_disk": {"srcversion": POLICY['memory_saver']['srcversion'],
                                   "filename": f"/lib/modules/{NEW}/updates/dkms/nvidia-uvm.ko.zst", "signer": "Fleet key"},
-            "thp": "always [madvise] never", "min_free_kbytes": "45166",
+            "thp": "always [madvise] never", "min_free_kbytes": "45166", "percpu_pagelist_high_fraction": "768",
             "secure_boot": "SecureBoot enabled", "fan_signer": "Fleet key", "fan_key_enrolled": True,
             "errors": [], "packages": POLICY["packages"].copy(),
             "files": {f"/boot/{kind}-{release}": True for kind in ("config", "vmlinuz", "initrd.img") for release in (OLD, NEW)},
@@ -183,6 +183,23 @@ class ReadinessTest(unittest.TestCase):
         data["uvm_leaf_packing"] = "Y"
         data["loaded_nvidia_sources"]["nvidia_uvm"] = POLICY["memory_saver"]["srcversion"]
         self.assertEqual(kernel.findings("dgx1", data, POLICY, fan_control=True), ([], []))
+
+    def test_64k_limits_the_per_cpu_page_lists(self):
+        data = ready()
+        data.update(kernel=NEW, page_size=65536, thp="always madvise [never]", active_swap=["/swap-64k.img"],
+                    memory_service="active", memory_service_unit="spark-ds41f-kernel-memory.service",
+                    uvm_leaf_packing="Y", percpu_pagelist_high_fraction="0")
+        data["loaded_nvidia_sources"]["nvidia_uvm"] = POLICY["memory_saver"]["srcversion"]
+        issues, fixes = kernel.findings("dgx1", data, POLICY, fan_control=True)
+        self.assertEqual(len(issues), 1)
+        self.assertIn("per-CPU page lists are not limited", issues[0])
+        self.assertTrue(any("systemctl restart spark-ds41f-kernel-memory.service" in x for x in fixes))
+        policy = (ROOT / "host/kernel-memory/spark-ds41f-kernel-memory").read_text()
+        only_64k = policy.split("65536)")[1].split(";;")[0]
+        self.assertIn("echo 768 > /proc/sys/vm/percpu_pagelist_high_fraction", only_64k)
+        self.assertEqual(policy.count("percpu_pagelist_high_fraction"), 1)
+        data.update(kernel=OLD, page_size=4096, active_swap=["/swap.img"], thp="always [madvise] never", uvm_leaf_packing="stock")
+        self.assertFalse(any("per-CPU" in x for x in kernel.findings("dgx1", data, POLICY, fan_control=True)[0]))
 
     def test_legacy_spark3_memory_service_is_the_same_policy(self):
         data = ready()

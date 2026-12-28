@@ -216,6 +216,8 @@ def collect(policy):
     data["grub"] = grub_inventory(grub, environment)
     data["thp"] = read("THP", "cat", "/sys/kernel/mm/transparent_hugepage/enabled")
     data["min_free_kbytes"] = read("memory reserve", "cat", "/proc/sys/vm/min_free_kbytes")
+    data["percpu_pagelist_high_fraction"] = read(
+        "per-CPU page lists", "cat", "/proc/sys/vm/percpu_pagelist_high_fraction")
     swaps = read("active swap", "cat", "/proc/swaps")
     data["active_swap"] = [line.split()[0] for line in swaps.splitlines()[1:] if line.split()]
     data["swap_64k_ready"] = (
@@ -346,6 +348,10 @@ def findings(name, data, policy, *, fan_control):
     if data.get("page_size") == 65536:
         if "[never]" not in data.get("thp", "") or data.get("min_free_kbytes") != "45166":
             issues.append(f"{name}: 64 KiB THP/reserve policy differs from never/45166 KiB")
+        if data.get("percpu_pagelist_high_fraction") != "768":
+            issues.append(f"{name}: 64 KiB per-CPU page lists are not limited (vm.percpu_pagelist_high_fraction is not 768); "
+                          "each CPU can hide 0.8 GiB from the memory guard. Install the current policy with "
+                          "sudo scripts/configure-swap")
         if data.get("active_swap") != ["/swap-64k.img"] or data.get("memory_service") != "active":
             issues.append(f"{name}: 64 KiB swap or boot memory service is not active")
         elif data.get("memory_service_unit") == "spark3-kernel-memory.service":
@@ -354,7 +360,7 @@ def findings(name, data, policy, *, fan_control):
                 "the policy is the same, rename it with "
                 "sudo scripts/configure-swap"
             )
-        if any("64 KiB THP" in x or "64 KiB swap" in x or "spark3-kernel-memory" in x for x in issues):
+        if any("64 KiB THP" in x or "64 KiB swap" in x or "64 KiB per-CPU" in x or "spark3-kernel-memory" in x for x in issues):
             unit = data.get("memory_service_unit") or "spark-ds41f-kernel-memory.service"
             fixes.append(
                 f"{name}: inspect journalctl -u {unit}; after correcting its inputs, "
@@ -439,7 +445,7 @@ def profile_problems(name, data, profile, policy):
 
 def alignment(inventories):
     issues = []
-    for field in ("kernel", "page_size", "driver", "loaded_nvidia_sources", "uvm_leaf_packing", "thp", "min_free_kbytes", "secure_boot", "governors"):
+    for field in ("kernel", "page_size", "driver", "loaded_nvidia_sources", "uvm_leaf_packing", "thp", "min_free_kbytes", "percpu_pagelist_high_fraction", "secure_boot", "governors"):
         values = {name: data.get(field) for name, data in inventories.items()}
         if any(value in (None, "") for value in values.values()) or len({str(v) for v in values.values()}) > 1:
             issues.append("nodes differ or are unreadable for " + field + ": " + ", ".join(f"{n}={v!r}" for n, v in values.items()))
