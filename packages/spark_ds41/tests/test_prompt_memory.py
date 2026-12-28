@@ -161,21 +161,28 @@ def test_layers_of_a_slot_pool_share_the_ticket_scratch(monkeypatch):
     assert own.data_ptr() != own2.data_ptr()
 
 
+def _locked_bytes() -> int:
+    with open("/proc/self/status") as f:
+        return next(int(line.split()[1]) << 10 for line in f if line.startswith("VmLck"))
+
+
 def test_host_rows_past_the_body_come_and_go():
     device = torch.device("cuda", 0)
     assert prompt_memory.host_rows(BODY_ROWS * 24 + 100, 256, 24, device) is None
     rows = prompt_memory.host_rows(32816 * 24, 256, 24, device)
     body = BODY_ROWS * 24
     assert rows.device_view.device == device and rows.device_view.shape == (32816 * 24, 256)
+    held = _locked_bytes()
     rows.host[:body].fill_(3)
     prompt_memory.map_tails()
     rows.host[body:].fill_(5)
     assert (rows.device_view[:body] == 3).all() and (rows.device_view[body:] == 5).all()
     tail = prompt_memory.mapped_tail_bytes()
     assert tail > 160 << 20
+    assert _locked_bytes() - held == rows.size - rows.body  # kernels read the tail too
     torch.cuda.synchronize()
     prompt_memory.unmap_tails()
-    assert prompt_memory.mapped_tail_bytes() == 0
+    assert prompt_memory.mapped_tail_bytes() == 0 and _locked_bytes() == held
     assert (rows.device_view[:body] == 3).all()
     prompt_memory.map_tails()
     # The huge page that holds the body's last row keeps its old values.

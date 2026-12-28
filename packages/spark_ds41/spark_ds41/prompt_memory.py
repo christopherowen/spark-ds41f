@@ -19,7 +19,7 @@ from typing import Any
 
 import torch
 
-from spark_ds41.worker.mem_utils import mlock_memory, munlock_memory
+from spark_ds41.worker.mem_utils import lock_for_kernels, unlock_for_kernels
 
 logger = logging.getLogger("vllm." + __name__)
 
@@ -111,8 +111,8 @@ def chunk_buffer(
 
 
 class HostRows:
-    """Ordinary host memory ``[rows, row_bytes]`` that the GPU reads in place, as fast as
-    page-locked memory on GB10. Its bytes from ``body`` on have memory only while a long prompt
+    """Private host memory ``[rows, row_bytes]`` that the GPU reads in place, locked and
+    registered (``lock_for_kernels``). Its bytes from ``body`` on have memory only while a long prompt
     runs, like the rest of a ``chunk_buffer``."""
 
     _HUGE = 2 << 20
@@ -133,8 +133,7 @@ class HostRows:
         start = np.frombuffer(self._map, dtype=np.uint8).ctypes.data
         self.pointer = -(-start // self._HUGE) * self._HUGE
         self._offset = self.pointer - start
-        self._populate(0, self.body)
-        mlock_memory(self.pointer, self.body)
+        self._take(0, self.body)
         self.host, self.device_view = (
             torch.empty(0, dtype=torch.uint8, device=where).set_(
                 torch._C._construct_storage_from_data_pointer(self.pointer, where, self.nbytes),
@@ -144,20 +143,23 @@ class HostRows:
         )
         _buffers.append(_ChunkBuffer(self, torch.uint8, None))
 
-    def _populate(self, begin: int, end: int) -> None:
+    def _take(self, begin: int, end: int) -> None:
         populate_write = 23  # MADV_POPULATE_WRITE, since Linux 5.14
         if begin < end:
-            with contextlib.suppress(OSError):  # then its pages come when they are written
+            with contextlib.suppress(OSError):  # then mlock brings its pages
                 self._map.madvise(populate_write, self._offset + begin, end - begin)
+            lock_for_kernels(self.pointer + begin, end - begin)
 
     def map_tail(self) -> None:
-        self._populate(self.body, self.size)
+        if not self.tail_mapped:
+            self._take(self.body, self.size)
         self.tail_mapped = True
 
     def unmap_tail(self) -> None:
         import mmap
 
-        if self.body < self.size:
+        if self.tail_mapped and self.body < self.size:
+            unlock_for_kernels(self.pointer + self.body, self.size - self.body)
             self._map.madvise(mmap.MADV_DONTNEED, self._offset + self.body, self.size - self.body)
         self.tail_mapped = False
 
@@ -167,8 +169,8 @@ class HostRows:
     def close(self) -> None:
         """Free the memory; the GPU must be done with it."""
         if self.pointer:
-            munlock_memory(self.pointer, self.body)
             self.unmap_tail()
+            unlock_for_kernels(self.pointer, self.body)
             self.pointer = 0
 
 

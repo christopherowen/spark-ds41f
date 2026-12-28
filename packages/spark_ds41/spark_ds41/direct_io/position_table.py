@@ -1,28 +1,28 @@
 # SPDX-License-Identifier: Apache-2.0
-"""One Spark's rotary position tables in files instead of GPU memory.
+"""One Spark's rotary position tables in host memory of which only the rows in use exist.
 
 The cosines and sines of a million positions take 256 MiB, and there are two such tables. A
-request uses the rows up to its own length. GB10's GPU reads pageable memory through the
-host's page tables, so a table can lie in a file of which only the rows in use take memory.
-
-The GPU must never meet a page that is not there: it would stop in the middle of a step until
-the kernel has read it. So every row that a step can use is locked in memory before the step
-is launched: the first ``LOCKED_ROWS`` from the start, more when a request comes near their
-end. Rows once locked stay so, since a step may still be reading them when its request ends.
+request uses the rows up to its own length. So a table's values wait in a file, and the GPU
+reads a private copy of the rows in use, which are locked and registered (``lock_for_kernels``)
+before the step that needs them is launched: the first ``LOCKED_ROWS`` from the start, more
+when a request comes near their end. The GPU never reads the file's own pages: the kernel may
+drop those at any time, and the GPU would then wait in the middle of a step. Rows once there
+stay, since a step may still be reading them when its request ends.
 """
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import mmap
 import os
-import zlib
+import weakref
 from collections.abc import Iterable
 
 import numpy as np
 import torch
 
-from spark_ds41.worker.mem_utils import mlock_memory
+from spark_ds41.worker.mem_utils import lock_for_kernels
 
 logger = logging.getLogger("vllm." + __name__)
 
@@ -33,7 +33,8 @@ _WRITE_BYTES = 32 << 20
 
 
 class PositionTable:
-    """``[positions, width]`` values as a CUDA tensor over a mapping of an unlinked file."""
+    """``[positions, width]`` values as a CUDA tensor, of which the rows up to
+    ``locked_rows`` can be read."""
 
     def __init__(
         self, values: torch.Tensor, directory: str, *, locked_rows: int = LOCKED_ROWS
@@ -41,49 +42,57 @@ class PositionTable:
         self.rows, width = values.shape
         self.row_bytes = width * values.element_size()
         nbytes = self.rows * self.row_bytes
-        fd = os.open(directory, os.O_TMPFILE | os.O_RDWR | os.O_CLOEXEC, 0o600)
-        try:
-            step = max(1, _WRITE_BYTES // self.row_bytes)
-            for first in range(0, self.rows, step):
-                piece = memoryview(values[first : first + step].cpu().contiguous().numpy()).cast("B")
-                if os.pwrite(fd, piece, first * self.row_bytes) != piece.nbytes:
-                    raise OSError(f"cannot write a position table to {directory}")
-            os.fdatasync(fd)  # a clean page can be dropped
-            self._map = mmap.mmap(fd, nbytes, mmap.MAP_SHARED, mmap.PROT_READ)
-            os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED)
-        finally:
-            os.close(fd)
+        self._fd = os.open(directory, os.O_TMPFILE | os.O_RDWR | os.O_CLOEXEC, 0o600)
+        weakref.finalize(self, os.close, self._fd)
+        step = max(1, _WRITE_BYTES // self.row_bytes)
+        for first in range(0, self.rows, step):
+            piece = memoryview(values[first : first + step].cpu().contiguous().numpy()).cast("B")
+            if os.pwrite(self._fd, piece, first * self.row_bytes) != piece.nbytes:
+                raise OSError(f"cannot write a position table to {directory}")
+        os.fdatasync(self._fd)  # a clean page can be dropped
+        os.posix_fadvise(self._fd, 0, 0, os.POSIX_FADV_DONTNEED)
+        # Addresses for every row, memory only for those that ``lock`` fills. A read of another
+        # row is an error of the GPU, not a row of zeros.
+        self._map = mmap.mmap(-1, nbytes, mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+        self._protect(0, -(-nbytes // mmap.PAGESIZE) * mmap.PAGESIZE, 0)
         self._bytes = memoryview(self._map)
-        self.locked_rows = 0
-        base = np.frombuffer(self._map, dtype=np.uint8).ctypes.data
-        if not self.lock(locked_rows):
-            raise OSError("cannot lock the first rows of a position table in memory")
-        storage = torch._C._construct_storage_from_data_pointer(base, values.device, nbytes)
+        self._base = np.frombuffer(self._map, dtype=np.uint8).ctypes.data
+        self._locked_bytes = self.locked_rows = 0
+        self.lock(locked_rows)
+        storage = torch._C._construct_storage_from_data_pointer(self._base, values.device, nbytes)
         self.tensor = torch.empty(0, dtype=values.dtype, device=values.device).set_(
             storage, 0, (self.rows, width), (width, 1)
         )
 
-    def lock(self, end: int) -> bool:
-        """Have the rows up to ``end`` in memory for good. Returns with every page there."""
+    def _protect(self, begin: int, end: int, access: int) -> None:
+        libc = ctypes.CDLL(None, use_errno=True)
+        base = np.frombuffer(self._map, dtype=np.uint8).ctypes.data
+        if libc.mprotect(ctypes.c_void_p(base + begin), ctypes.c_size_t(end - begin), access):
+            raise OSError(ctypes.get_errno(), "mprotect of a position table")
+
+    def lock(self, end: int) -> None:
+        """Have the rows up to ``end`` in memory for good, or raise."""
         end = min(end, self.rows)
         if end <= self.locked_rows:
-            return True
-        begin = self.locked_rows * self.row_bytes // mmap.PAGESIZE * mmap.PAGESIZE
-        stop = end * self.row_bytes
-        self._map.madvise(mmap.MADV_WILLNEED, begin, stop - begin)
-        base = np.frombuffer(self._map, dtype=np.uint8).ctypes.data
-        locked = mlock_memory(base + begin, stop - begin)
-        # The CPU's own loads mark the pages as used. Without the mark the GPU's first load
-        # of a page faults although the page is there.
-        zlib.crc32(self._bytes[begin:stop])
-        if locked:
-            self.locked_rows = end
-        return locked
+            return
+        begin, nbytes = self._locked_bytes, self.rows * self.row_bytes
+        stop = -(-end * self.row_bytes // mmap.PAGESIZE) * mmap.PAGESIZE
+        self._protect(begin, stop, mmap.PROT_READ | mmap.PROT_WRITE)
+        at, last = begin, min(stop, nbytes)
+        while at < last:
+            got = os.preadv(self._fd, [self._bytes[at:last]], at)
+            if got <= 0:
+                raise OSError("the file of a position table is too short")
+            at += got
+        os.posix_fadvise(self._fd, begin, last - begin, os.POSIX_FADV_DONTNEED)
+        lock_for_kernels(self._base + begin, stop - begin)
+        self._locked_bytes = stop
+        self.locked_rows = min(self.rows, stop // self.row_bytes)
 
 
 def keep_in_file(rotary_emb: torch.nn.Module) -> None:
-    """Move the table of ``rotary_emb``, which several layers share, to a file: on one Spark,
-    where its memory is worth more as expert slots."""
+    """Move the table of ``rotary_emb``, which several layers share, out of GPU memory: on one
+    Spark, where the memory of its unused rows is worth more as expert slots."""
     from vllm.distributed import get_tensor_model_parallel_world_size
 
     from spark_ds41.cluster_features import get_expert_offload_config
@@ -102,7 +111,7 @@ def keep_in_file(rotary_emb: torch.nn.Module) -> None:
     os.makedirs(config.cache_dir, exist_ok=True)
     try:
         table = PositionTable(values, config.cache_dir)
-    except OSError as error:
+    except (OSError, RuntimeError) as error:
         logger.warning("The position table stays in GPU memory: %s", error)
         return
     rotary_emb.cos_sin_cache = table.tensor
@@ -131,8 +140,8 @@ class PositionLock:
         if end + _DRAFT_ROWS <= self.locked_rows:
             return
         end += AHEAD_ROWS
-        if not all([table.lock(end) for table in self.tables]):
-            logger.warning("Rows of a position table up to %d are not locked in memory", end)
+        for table in self.tables:
+            table.lock(end)
         self.locked_rows = end
 
     def drop(self, req_id: str) -> None:
