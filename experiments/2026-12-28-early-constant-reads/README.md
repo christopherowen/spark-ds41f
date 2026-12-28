@@ -22,3 +22,82 @@
 **Constant reads after the wait.** The wait makes earlier writes visible to ordinary reads. For constant reads the manual gives no such promise. A small probe checks whether one placed after the wait can return old data.
 
 **Changing answers.** This is named as a possible cause only for a kernel of verdict 1, or if the probe returns old data in a pattern our kernels have.
+
+## Result
+
+- **No kernel reads such a buffer too early today.** In the machine code of all 2,990 waiting kernels of the cache examined, not one read of a buffer from the table below stands before the wait. There is no kernel of verdict 1.
+- **37 pairs of kernel and buffer were safe by luck.** The buffer is written by the kernel launched directly before and was read as constant memory. Only the compiler's order kept those reads behind the wait. All of them are fixed.
+- **The fix costs no measurable time.** The index scorer needed a second change and is now 0 to 7% faster than before.
+- **Changing answers: this does not explain them.** See the last section.
+
+### Which buffers
+
+Machine code: 2,964 distinct sources from the serving cache of one node (TileLang `0.1.16+snapshot.3535ada2`, nvcc 13.5.79, `sm_121a`); 915 kernels have constant reads. "Kernels" is the number of cached builds with that reader. Before the change, every read in the table stood after the wait (`ACQBULK`).
+
+Written by the kernel launched directly before, read as constant memory, **safe by luck, fixed**:
+
+| Reader | Kernels | Buffers | Written by |
+|---|---|---|---|
+| `vocab_screen_greedy_partials` | 63 | `x_norm`, `cut_cols` (default) | `vocab_x_norm` |
+| `vocab_row_thresholds` | 26 | `partial_vals`, `partial_idxs` | `vocab_screen_greedy_partials` |
+| `vocab_markov_row_thresholds` | 14 | `partial_vals`, `partial_idxs`, `bias_buf` | `vocab_packed_markov_screen_partials`, bf16 form |
+| `vocab_compact_tiles` | 9 | `tile_max_u`, `u_buf` | `vocab_row_thresholds`, `vocab_markov_row_thresholds` |
+| `vocab_active_greedy_finish` | 19 | `partial_vals`, `partial_idxs`, `refined_vals` | `vocab_packed_refine_partials`, `vocab_packed_markov_refine_partials` |
+| `vocab_greedy_finish` | 7 | `partial_vals`, `partial_idxs` | `vocab_packed_markov_greedy_partials`, bf16 form |
+| `finish_packed_markov_top2_exact`, bf16 form | 13, 6 | `partial_vals`, `partial_idxs` | the same |
+| `vocab_screen_coupled_partials` | 33 | `x_norm`, `cut_cols` (default), `row_temp`, `row_word_seed` | `vocab_coupled_x_norm` |
+| `vocab_coupled_row_thresholds` | 14 | `partial_vals`, `partial_idxs` | `vocab_screen_coupled_partials` |
+| `vocab_active_coupled_finish` | 11 | `partial_vals`, `partial_idxs`, `refined_vals` | `vocab_packed_coupled_refine_partials` |
+| `vocab_drafter_mxfp8_markov_partials` | 8 | `A_bf16` | `markov_anchor_embed`, `select_first_argmax_embed` |
+| `vocab_drafter_select_top16` | 4 | `part_val`, `part_idx` | `vocab_drafter_mxfp8_markov_partials` |
+| `vocab_drafter_rescore_cand` | 3 | `cand_idx` | `vocab_drafter_select_top16` |
+| `vocab_drafter_pick_top2` | 1 | `exact_score` | `vocab_drafter_rescore_cand` |
+| `indexer_score` (dense path) | 36 | `Q` | `indexer_mxfp4_quantize` |
+| `moe_w13_fused_swiglu_1bit` | 44 | `Weights` (routing weights) | `moe_dispatch` |
+| `moe_grouped_fp8_fp4_gemm` with SwiGLU | 35 | `Weights` (routing weights) | `moe_dispatch` |
+| `moe_mega_decode_1bit`, `_roce` | 16, 4 | `Weights` (routing weights) | `moe_dispatch` |
+
+The earlier review counted the `Weights` of the expert kernels as model weights. They are the routing weights that the dispatch kernel has just written.
+
+Read as constant memory but **not written by a kernel that can still run**, so the marking stays:
+
+| Reader | Buffers | Written by |
+|---|---|---|
+| `vocab_row_thresholds`, coupled and Markov forms | `x_norm`, `row_temp`, `row_word_seed` | `vocab_x_norm` or `vocab_coupled_x_norm`, two launches back or more |
+| the three `refine` kernels | `cut_cols`, `row_temp`, `row_word_seed` | three launches back or more, or the runner |
+| `vocab_packed_markov_screen_partials`, bf16 form | `x_norm` | `vocab_x_norm`, two launches back |
+| the two `active` finish kernels | `active_cols` | `vocab_compact_tiles`, two launches back |
+| `vocab_drafter_pick_top2` | `cand_idx` | `vocab_drafter_select_top16`, two launches back |
+| `vocab_drafter_rescore_cand` | `M_emb`, `X_step`, `idx_map`, `sample_pos`, `seeds`, `temperature` | three launches back or more, or the runner |
+| `vocab_logits_greedy_pairs` | `cut_cols` | two launches back, or a constant |
+| `indexer_score` | `Lengths` | two launches back or more, or the runner |
+| `vocab_coupled_x_norm` | `idx_mapping`, `pos`, `seeds`, `temperature` | the runner, before the forward pass |
+| all | `W`, `W_lm`, `W_mw`, `SFBase`, `row_offsets`, `off_*`, `exception_entries`, `exc_*`, `row_scale`, `row_bound`, `row_mma_tol` | checkpoint weights and tables made from them |
+
+How this was checked: the launch order from the source, and then by recording the launches of the kernel tests (`tests/kernels/deepseek_v41_pdl_launches.py`): for each launch, which buffers it shares with the launch before, and from the compiled PTX which of them the earlier kernel stores to and the later one reads through `ld.global.nc`. Both agree.
+
+**Ordinary reads before the wait** exist by design in ten kernels (attention front, compress, rope, index quantizer, sparse attention, mHC finalize, the SwiGLU cast, the grouped expert kernel, the second expert kernel, the combine). The machine code reads only weights, positions, slots and the tile lists of the dispatch there, and the expert kernels that directly follow the dispatch read nothing before their wait.
+
+### Constant reads after the wait
+
+`tools/probe.cu` launches a slow writer and a reader early, 2,000 rounds for each case (`runs/probe.log`).
+
+- After the wait, ordinary and constant reads never returned old data, whether the writer had read the buffer before or not.
+- An ordinary read before the wait returned old data in PROBE of 2,000 rounds, so the probe does see early reads.
+- A constant read written *before* the wait in the source returned none: in the machine code the compiler had moved it behind the wait. So it does move constant reads across the wait. Here it moved them to the safe side.
+
+## The fix
+
+The parameters in the first table lose `__restrict__`, or `__ldg(p)` becomes `*(p)`. Everything else, weights included, keeps its marking. No arithmetic changes.
+
+**Index scorer.** Without the marking alone it was up to 12% slower with a cold cache (6.03 to 6.89 us for 6 rows and a 4K context). The loop reads the query of one row, waits at a barrier, and goes on to the next row. The marking had let the compiler start the reads of all rows together. The source now does that itself: query, scales and weights of every row are read before the first barrier. Four forms were tried:
+
+| Form (all without the marking) | Cases of 16 slower / faster | Runs |
+|---|---|---|
+| nothing else changed | 7 / 0, 7 / 0, 4 / 0, 4 / 0 | 4 |
+| all rows of `Q` first, as `fp4_e2_32_t` | 5 / 0, 6 / 0, 2 / 0 | 3 |
+| all rows of `Q`, scales and weights first, as `fp4_e2_32_t` | 8 / 0, 8 / 1, 8 / 2 | 3 |
+| all rows of `Q` first, as `uint4` | 0 / 0, 0 / 0 | 2 |
+| **all rows of `Q` as `uint4`, scales and weights first** (kept) | **0 / 7, 0 / 8** | 2 |
+
+`fp4_e2_32_t` is a struct of bytes, which the compiler takes apart and puts together again when it is held in registers.
