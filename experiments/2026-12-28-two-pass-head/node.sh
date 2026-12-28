@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Everything this change still needs, on one node: node.sh tests|boots|all
+# Everything this change still needs, on one node: node.sh tests|boots|all|wide
 #   tests  unit tests, then the kernels on the captured inputs in ~/two-pass-head/inputs; no engine; about 20 minutes
 #   boots  four boots of the one-Spark engine, without and with the change in turn; about 80 minutes
 #   all    boots after the tests, only if none failed
+#   wide   unit tests again, then steps joined to 48 rows with directions fitted on other text, and to 100 rows as served; about 10 minutes
 # Runs only while the holder in ~/spark-hold.json is "one-spark work: two-pass-head" (or "... output head"), keeps its heartbeat while it
 # runs, and stops at the first failed test. It never stops an engine it did not start. Results: ~/two-pass-head/out.
 set -uo pipefail
@@ -44,9 +45,18 @@ boots() {
     done
     python3 $here/compare.py $out base-1 change-1 base-2 change-2 | tee $out/compare.txt
 }
+wide() {
+    run unit-halves-2 -m pytest -q $tests/test_deepseek_v41_tilelang_head_halves.py -p no:cacheprovider || exit 1
+    run fit directions.py /t/here/fit-held-out.json --save || exit 1
+    for kind in code prose other; do for rows in 24 48; do
+        run held-$kind-join$rows bench.py /t/here/held-$kind-join$rows.json --directions $kind --one-pass never --join $rows
+    done; done
+    run join100-served bench.py /t/here/join100-served.json --join 100 --check
+}
 case ${1:-} in
 tests) tests ;;
 boots) boots ;;
 all) tests && boots ;;
-*) sed -n 2,8p "$0"; exit 2 ;;
+wide) wide ;;
+*) sed -n 2,9p "$0"; exit 2 ;;
 esac

@@ -255,9 +255,9 @@ class HeadHalves:
 
 def in_one_pass(rows: int, top_k: int) -> bool:
     """Whether a step reads both halves of every row at once, as the 8-bit copy was read, instead of ``lo`` for the rows that can
-    still win. For each row's best token two passes are faster at every width measured (2 to 32 rows). The best few of many
-    rows leave most of the vocabulary to the second pass, and then one pass is."""
-    return top_k > 1 and rows > 8
+    still win. For each row's best token two passes are faster up to 64 rows. The second pass reads a vocabulary row when any
+    row of the step needs it, so wide steps, and the best few of more than 8 rows, leave it too many, and one pass is faster."""
+    return rows > 64 or (top_k > 1 and rows > 8)
 
 
 def reads_halves(layer: nn.Module) -> bool:
