@@ -33,6 +33,9 @@ part constants $K/test_deepseek_v41_tilelang_constant_reads.py & jobs+=($!)
 part experts $K/moe/test_tilelang_moe_column_strips.py $K/moe/test_deepseek_v41_tilelang_moe.py & jobs+=($!)
 part index-head $K/attention/test_deepseek_v41_candidate_blocks.py $K/quantization/test_deepseek_v41_tilelang_vocab.py tests/v1/worker/test_dspark_greedy_markov.py & jobs+=($!)
 part drive tests/v1/worker/test_drive_save_imports.py tests/v1/worker/test_nvme_inflight_d2h.py tests/v1/core/test_kv_offload_prefill_segments.py & jobs+=($!)
-work=/repo part offload tests/test_kv_nvme_offload.py tests/test_nvme_sparse_kv_levers.py tests/test_kv_saved_slots.py & jobs+=($!)
+work=/repo part offload tests/test_kv_nvme_offload.py tests/test_nvme_sparse_kv_levers.py & jobs+=($!)
 for job in "${jobs[@]}"; do wait "$job" || failed=1; done
+# This one calls git, which the image does not have: on the host, with the stand-ins for vLLM.
+timeout 600 python3 -m unittest tests.test_kv_saved_slots > "$out/saved-slots.txt" 2>&1; code=$?
+echo "$(date -u +%T) saved-slots exit $code $(tail -1 "$out/saved-slots.txt")" | tee -a "$out/summary.txt"; (( code == 0 )) || failed=1
 exit $failed
