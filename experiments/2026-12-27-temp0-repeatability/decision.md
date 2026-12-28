@@ -15,7 +15,7 @@ Pull request 1506 does not cure it: 19 and 18 wrong answers on two boots, 13 in 
 closes in the traced steps. Its change did no harm here and cost no speed, so whether to take it as hardening is the
 owner's choice. Nothing of it is taken over on this branch.
 
-`tp1` does not have the fault. The report that candidate 90 is not repeatable there came from the benchmark's hash.
+`tp1` does not have the fault: 0 varying answers on nine boots, and 0 wrong in `check.py`. The report that candidate 90 is not repeatable there came from the benchmark's hash.
 
 Open:
 

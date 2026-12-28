@@ -1,0 +1,1447 @@
+{
+ "status": "complete",
+ "runs": [
+  {
+   "label": "tp1-base-1",
+   "marks": "runs/tp1-base-1-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp1-base-1-solo1.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 224.5,
+     "at": "2026-12-28T00:30:34Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 18.4,
+      "prose-c4": 67.9,
+      "code-c1": 22.1,
+      "code-c4": 85.7
+     }
+    },
+    "mixed1": {
+     "file": "runs/tp1-base-1-mixed1.txt",
+     "answers": 160,
+     "wrong": 32,
+     "unlike": 0,
+     "prompts_wrong": 8,
+     "serving_seconds": 239.8,
+     "seconds": 285.5,
+     "at": "2026-12-28T00:34:19Z",
+     "wrong_and_varying": 0
+    }
+   },
+   "benchmark_hash": {
+    "file": "runs/tp1-base-1-hash.txt",
+    "prose": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    },
+    "code": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    }
+   },
+   "answers": 200,
+   "unlike": 0,
+   "wrong": 32,
+   "wrong_and_varying": 0
+  },
+  {
+   "label": "tp1-base-2",
+   "marks": "runs/tp1-base-2-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp1-base-2-solo1.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 224.2,
+     "at": "2026-12-28T00:41:31Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 18.5,
+      "prose-c4": 68.6,
+      "code-c1": 22.1,
+      "code-c4": 84.9
+     }
+    },
+    "mixed1": {
+     "file": "runs/tp1-base-2-mixed1.txt",
+     "answers": 160,
+     "wrong": 32,
+     "unlike": 0,
+     "prompts_wrong": 8,
+     "serving_seconds": 239.8,
+     "seconds": 285.6,
+     "at": "2026-12-28T00:45:15Z",
+     "wrong_and_varying": 0
+    }
+   },
+   "benchmark_hash": {
+    "file": "runs/tp1-base-2-hash.txt",
+    "prose": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    },
+    "code": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    }
+   },
+   "answers": 200,
+   "unlike": 0,
+   "wrong": 32,
+   "wrong_and_varying": 0
+  },
+  {
+   "label": "tp1-base-3",
+   "marks": "runs/tp1-base-3-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp1-base-3-solo1.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 224.8,
+     "at": "2026-12-28T03:33:44Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 18.5,
+      "prose-c4": 67.9,
+      "code-c1": 22.1,
+      "code-c4": 85.2
+     }
+    },
+    "mixed1": {
+     "file": "runs/tp1-base-3-mixed1.txt",
+     "answers": 160,
+     "wrong": 32,
+     "unlike": 0,
+     "prompts_wrong": 8,
+     "serving_seconds": 241.3,
+     "seconds": 287.0,
+     "at": "2026-12-28T03:37:29Z",
+     "wrong_and_varying": 0
+    },
+    "check": {
+     "file": "runs/tp1-base-3-check.txt",
+     "summary": "cached prompts asked again",
+     "lengths": 24,
+     "first_token_s": {
+      "64": {
+       "no_model_pass": 0.1773,
+       "model_pass": null
+      },
+      "256": {
+       "no_model_pass": 0.16849999999999998,
+       "model_pass": 0.24414999999999998
+      },
+      "8192": {
+       "no_model_pass": 0.1486,
+       "model_pass": 0.23595
+      },
+      "32768": {
+       "no_model_pass": 0.15794999999999998,
+       "model_pass": 0.23975000000000002
+      }
+     },
+     "check_wrong": 0
+    }
+   },
+   "benchmark_hash": {
+    "file": "runs/tp1-base-3-hash.txt",
+    "prose": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    },
+    "code": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    }
+   },
+   "answers": 200,
+   "unlike": 0,
+   "wrong": 32,
+   "wrong_and_varying": 0,
+   "check_wrong": 0
+  },
+  {
+   "label": "tp1-c90-1",
+   "marks": "runs/tp1-c90-1-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp1-c90-1-solo1.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 253.1,
+     "at": "2026-12-28T00:15:41Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 15.8,
+      "prose-c4": 66.8,
+      "code-c1": 19.2,
+      "code-c4": 68.2
+     }
+    }
+   },
+   "benchmark_hash": {
+    "file": "runs/tp1-c90-1-hash.txt",
+    "prose": {
+     "different_by_hash": 4,
+     "different_by_text": 1
+    }
+   },
+   "answers": 40,
+   "unlike": 0,
+   "wrong": 0,
+   "wrong_and_varying": 0
+  },
+  {
+   "label": "tp1-fix-1",
+   "marks": "runs/tp1-fix-1-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp1-fix-1-solo1.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 225.5,
+     "at": "2026-12-28T00:28:19Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 18.4,
+      "prose-c4": 67.7,
+      "code-c1": 22.0,
+      "code-c4": 84.6
+     }
+    },
+    "mixed1": {
+     "file": "runs/tp1-fix-1-mixed1.txt",
+     "answers": 160,
+     "wrong": 32,
+     "unlike": 0,
+     "prompts_wrong": 8,
+     "serving_seconds": 240.5,
+     "seconds": 286.2,
+     "at": "2026-12-28T00:32:05Z",
+     "wrong_and_varying": 0
+    }
+   },
+   "benchmark_hash": {
+    "file": "runs/tp1-fix-1-hash.txt",
+    "prose": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    },
+    "code": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    }
+   },
+   "answers": 200,
+   "unlike": 0,
+   "wrong": 32,
+   "wrong_and_varying": 0
+  },
+  {
+   "label": "tp1-fix-2",
+   "marks": "runs/tp1-fix-2-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp1-fix-2-solo1.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 222.9,
+     "at": "2026-12-28T00:43:44Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 18.7,
+      "prose-c4": 69.2,
+      "code-c1": 22.2,
+      "code-c4": 84.9
+     }
+    },
+    "mixed1": {
+     "file": "runs/tp1-fix-2-mixed1.txt",
+     "answers": 160,
+     "wrong": 32,
+     "unlike": 0,
+     "prompts_wrong": 8,
+     "serving_seconds": 238.8,
+     "seconds": 284.5,
+     "at": "2026-12-28T00:47:27Z",
+     "wrong_and_varying": 0
+    }
+   },
+   "benchmark_hash": {
+    "file": "runs/tp1-fix-2-hash.txt",
+    "prose": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    },
+    "code": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    }
+   },
+   "answers": 200,
+   "unlike": 0,
+   "wrong": 32,
+   "wrong_and_varying": 0
+  },
+  {
+   "label": "tp1-fix-3",
+   "marks": "runs/tp1-fix-3-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp1-fix-3-solo1.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 224.1,
+     "at": "2026-12-28T03:32:30Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 18.6,
+      "prose-c4": 68.3,
+      "code-c1": 22.1,
+      "code-c4": 85.3
+     }
+    },
+    "mixed1": {
+     "file": "runs/tp1-fix-3-mixed1.txt",
+     "answers": 160,
+     "wrong": 32,
+     "unlike": 0,
+     "prompts_wrong": 8,
+     "serving_seconds": 241.2,
+     "seconds": 286.9,
+     "at": "2026-12-28T03:36:14Z",
+     "wrong_and_varying": 0
+    },
+    "check": {
+     "file": "runs/tp1-fix-3-check.txt",
+     "summary": "cached prompts asked again",
+     "lengths": 24,
+     "first_token_s": {
+      "64": {
+       "no_model_pass": 0.1742,
+       "model_pass": null
+      },
+      "256": {
+       "no_model_pass": 0.17265,
+       "model_pass": 0.24309999999999998
+      },
+      "8192": {
+       "no_model_pass": 0.1492,
+       "model_pass": 0.2259
+      },
+      "32768": {
+       "no_model_pass": 0.15875,
+       "model_pass": 0.24215000000000003
+      }
+     },
+     "check_wrong": 0
+    }
+   },
+   "benchmark_hash": {
+    "file": "runs/tp1-fix-3-hash.txt",
+    "prose": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    },
+    "code": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    }
+   },
+   "answers": 200,
+   "unlike": 0,
+   "wrong": 32,
+   "wrong_and_varying": 0,
+   "check_wrong": 0
+  },
+  {
+   "label": "tp1-trace-1",
+   "marks": "runs/tp1-trace-1-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp1-trace-1-solo1.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 248.2,
+     "at": "2026-12-28T00:00:43Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 16.0,
+      "prose-c4": 64.1,
+      "code-c1": 21.0,
+      "code-c4": 72.0
+     }
+    },
+    "mixed1": {
+     "file": "runs/tp1-trace-1-mixed1.txt",
+     "answers": 160,
+     "wrong": 32,
+     "unlike": 0,
+     "prompts_wrong": 8,
+     "serving_seconds": 246.8,
+     "seconds": 292.7,
+     "at": "2026-12-28T00:04:51Z",
+     "wrong_and_varying": 0
+    },
+    "solo2": {
+     "file": "runs/tp1-trace-1-solo2.txt",
+     "incomplete": true,
+     "wrong_and_varying": 0
+    }
+   },
+   "stopped": "2026-12-28T00:10:01Z stopped by hand after the first mixed load",
+   "answers": 200,
+   "unlike": 0,
+   "wrong": 32,
+   "wrong_and_varying": 0
+  },
+  {
+   "label": "tp1-trace-1-sp4",
+   "marks": "runs/tp1-trace-1-sp4-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp1-trace-1-sp4-solo1.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 247.9,
+     "at": "2026-12-28T00:03:35Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 16.0,
+      "prose-c4": 64.0,
+      "code-c1": 21.0,
+      "code-c4": 72.3
+     }
+    },
+    "mixed1": {
+     "file": "runs/tp1-trace-1-sp4-mixed1.txt",
+     "answers": 160,
+     "wrong": 32,
+     "unlike": 0,
+     "prompts_wrong": 8,
+     "serving_seconds": 246.1,
+     "seconds": 291.9,
+     "at": "2026-12-28T00:07:43Z",
+     "wrong_and_varying": 0
+    },
+    "solo2": {
+     "file": "runs/tp1-trace-1-sp4-solo2.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 246.6,
+     "at": "2026-12-28T00:12:35Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 16.3,
+      "prose-c4": 62.6,
+      "code-c1": 20.9,
+      "code-c4": 74.7
+     }
+    },
+    "served": {
+     "file": "runs/tp1-trace-1-sp4-served.txt",
+     "answers": 76,
+     "wrong": 19,
+     "unlike": 0,
+     "seconds": 232.4,
+     "at": "2026-12-28T00:16:42Z",
+     "wrong_and_varying": 0
+    },
+    "mixed2": {
+     "file": "runs/tp1-trace-1-sp4-mixed2.txt",
+     "answers": 160,
+     "wrong": 32,
+     "unlike": 0,
+     "prompts_wrong": 8,
+     "serving_seconds": 239.3,
+     "seconds": 285.2,
+     "at": "2026-12-28T00:20:34Z",
+     "wrong_and_varying": 0
+    }
+   },
+   "answers": 476,
+   "unlike": 0,
+   "wrong": 83,
+   "wrong_and_varying": 0
+  },
+  {
+   "label": "tp2-base-1",
+   "marks": "runs/tp2-base-1-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp2-base-1-solo1.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 93.9,
+     "at": "2026-12-28T00:56:48Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 41.9,
+      "prose-c4": 146.0,
+      "code-c1": 55.5,
+      "code-c4": 196.0
+     }
+    },
+    "mixed1": {
+     "file": "runs/tp2-base-1-mixed1.txt",
+     "answers": 160,
+     "wrong": 30,
+     "unlike": 2,
+     "prompts_wrong": 9,
+     "serving_seconds": 92.1,
+     "seconds": 105.2,
+     "at": "2026-12-28T00:58:22Z",
+     "wrong_and_varying": 2
+    },
+    "solo2": {
+     "file": "runs/tp2-base-1-solo2.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 99.9,
+     "at": "2026-12-28T01:00:07Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 39.2,
+      "prose-c4": 141.3,
+      "code-c1": 52.4,
+      "code-c4": 176.6
+     }
+    },
+    "served": {
+     "file": "runs/tp2-base-1-served.txt",
+     "answers": 76,
+     "wrong": 17,
+     "unlike": 9,
+     "seconds": 111.8,
+     "at": "2026-12-28T01:01:47Z",
+     "wrong_and_varying": 17
+    },
+    "mixed2": {
+     "file": "runs/tp2-base-1-mixed2.txt",
+     "answers": 160,
+     "wrong": 28,
+     "unlike": 0,
+     "prompts_wrong": 7,
+     "serving_seconds": 86.9,
+     "seconds": 99.4,
+     "at": "2026-12-28T01:03:39Z",
+     "wrong_and_varying": 0
+    }
+   },
+   "benchmark_hash": {
+    "file": "runs/tp2-base-1-hash.txt",
+    "prose": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    },
+    "code": {
+     "different_by_hash": 1,
+     "different_by_text": 1
+    }
+   },
+   "answers": 476,
+   "unlike": 11,
+   "wrong": 75,
+   "wrong_and_varying": 19
+  },
+  {
+   "label": "tp2-base-2",
+   "marks": "runs/tp2-base-2-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp2-base-2-solo1.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 93.9,
+     "at": "2026-12-28T02:15:42Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 42.0,
+      "prose-c4": 145.7,
+      "code-c1": 55.4,
+      "code-c4": 195.9
+     }
+    },
+    "mixed1": {
+     "file": "runs/tp2-base-2-mixed1.txt",
+     "answers": 160,
+     "wrong": 32,
+     "unlike": 2,
+     "prompts_wrong": 9,
+     "serving_seconds": 92.1,
+     "seconds": 105.3,
+     "at": "2026-12-28T02:17:16Z",
+     "wrong_and_varying": 4
+    },
+    "solo2": {
+     "file": "runs/tp2-base-2-solo2.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 99.6,
+     "at": "2026-12-28T02:19:01Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 39.2,
+      "prose-c4": 141.3,
+      "code-c1": 52.5,
+      "code-c4": 178.3
+     }
+    },
+    "served": {
+     "file": "runs/tp2-base-2-served.txt",
+     "answers": 76,
+     "wrong": 11,
+     "unlike": 3,
+     "seconds": 109.5,
+     "at": "2026-12-28T02:20:41Z",
+     "wrong_and_varying": 11
+    },
+    "mixed2": {
+     "file": "runs/tp2-base-2-mixed2.txt",
+     "answers": 160,
+     "wrong": 29,
+     "unlike": 1,
+     "prompts_wrong": 8,
+     "serving_seconds": 86.7,
+     "seconds": 99.5,
+     "at": "2026-12-28T02:22:31Z",
+     "wrong_and_varying": 1
+    },
+    "check": {
+     "file": "runs/tp2-base-2-check.txt",
+     "summary": "cached prompts asked again",
+     "lengths": 24,
+     "first_token_s": {
+      "64": {
+       "no_model_pass": 0.09275,
+       "model_pass": null
+      },
+      "256": {
+       "no_model_pass": 0.0571,
+       "model_pass": 0.13695000000000002
+      },
+      "8192": {
+       "no_model_pass": 0.09455,
+       "model_pass": 0.11909999999999998
+      },
+      "32768": {
+       "no_model_pass": 0.10375000000000001,
+       "model_pass": 0.1507
+      }
+     },
+     "check_wrong": 6
+    }
+   },
+   "benchmark_hash": {
+    "file": "runs/tp2-base-2-hash.txt",
+    "prose": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    },
+    "code": {
+     "different_by_hash": 1,
+     "different_by_text": 1
+    }
+   },
+   "answers": 476,
+   "unlike": 6,
+   "wrong": 72,
+   "wrong_and_varying": 16,
+   "check_wrong": 6
+  },
+  {
+   "label": "tp2-cure-1",
+   "marks": "runs/tp2-cure-1-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp2-cure-1-solo1.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 89.3,
+     "at": "2026-12-28T01:08:58Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 42.4,
+      "prose-c4": 152.2,
+      "code-c1": 63.6,
+      "code-c4": 204.0
+     }
+    },
+    "mixed1": {
+     "file": "runs/tp2-cure-1-mixed1.txt",
+     "answers": 160,
+     "wrong": 28,
+     "unlike": 0,
+     "prompts_wrong": 7,
+     "serving_seconds": 89.9,
+     "seconds": 102.7,
+     "at": "2026-12-28T01:10:28Z",
+     "wrong_and_varying": 0
+    },
+    "solo2": {
+     "file": "runs/tp2-cure-1-solo2.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 94.0,
+     "at": "2026-12-28T01:12:10Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 39.3,
+      "prose-c4": 148.4,
+      "code-c1": 61.0,
+      "code-c4": 189.2
+     }
+    },
+    "served": {
+     "file": "runs/tp2-cure-1-served.txt",
+     "answers": 76,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 105.4,
+     "at": "2026-12-28T01:13:44Z",
+     "wrong_and_varying": 0
+    },
+    "mixed2": {
+     "file": "runs/tp2-cure-1-mixed2.txt",
+     "answers": 160,
+     "wrong": 28,
+     "unlike": 0,
+     "prompts_wrong": 7,
+     "serving_seconds": 84.5,
+     "seconds": 96.9,
+     "at": "2026-12-28T01:15:30Z",
+     "wrong_and_varying": 0
+    }
+   },
+   "benchmark_hash": {
+    "file": "runs/tp2-cure-1-hash.txt",
+    "prose": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    },
+    "code": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    }
+   },
+   "answers": 476,
+   "unlike": 0,
+   "wrong": 56,
+   "wrong_and_varying": 0
+  },
+  {
+   "label": "tp2-cure-2",
+   "marks": "runs/tp2-cure-2-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp2-cure-2-solo1.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 89.1,
+     "at": "2026-12-28T01:54:20Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 42.5,
+      "prose-c4": 152.3,
+      "code-c1": 63.7,
+      "code-c4": 204.4
+     }
+    },
+    "mixed1": {
+     "file": "runs/tp2-cure-2-mixed1.txt",
+     "answers": 160,
+     "wrong": 28,
+     "unlike": 0,
+     "prompts_wrong": 7,
+     "serving_seconds": 89.5,
+     "seconds": 102.2,
+     "at": "2026-12-28T01:55:49Z",
+     "wrong_and_varying": 0
+    },
+    "solo2": {
+     "file": "runs/tp2-cure-2-solo2.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 93.8,
+     "at": "2026-12-28T01:57:31Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 39.6,
+      "prose-c4": 148.6,
+      "code-c1": 60.8,
+      "code-c4": 189.9
+     }
+    },
+    "served": {
+     "file": "runs/tp2-cure-2-served.txt",
+     "answers": 76,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 106.5,
+     "at": "2026-12-28T01:59:05Z",
+     "wrong_and_varying": 0
+    },
+    "mixed2": {
+     "file": "runs/tp2-cure-2-mixed2.txt",
+     "answers": 160,
+     "wrong": 28,
+     "unlike": 0,
+     "prompts_wrong": 7,
+     "serving_seconds": 84.2,
+     "seconds": 96.6,
+     "at": "2026-12-28T02:00:52Z",
+     "wrong_and_varying": 0
+    },
+    "check": {
+     "file": "runs/tp2-cure-2-check.txt",
+     "summary": "cached prompts asked again",
+     "lengths": 24,
+     "first_token_s": {
+      "64": {
+       "no_model_pass": 0.09179999999999999,
+       "model_pass": null
+      },
+      "256": {
+       "no_model_pass": 0.09415,
+       "model_pass": 0.13855
+      },
+      "8192": {
+       "no_model_pass": 0.0945,
+       "model_pass": 0.11674999999999999
+      },
+      "32768": {
+       "no_model_pass": 0.10245,
+       "model_pass": 0.15184999999999998
+      }
+     },
+     "check_wrong": 0
+    }
+   },
+   "benchmark_hash": {
+    "file": "runs/tp2-cure-2-hash.txt",
+    "prose": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    },
+    "code": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    }
+   },
+   "answers": 476,
+   "unlike": 0,
+   "wrong": 56,
+   "wrong_and_varying": 0,
+   "check_wrong": 0
+  },
+  {
+   "label": "tp2-curetrace-1",
+   "marks": "runs/tp2-curetrace-1-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp2-curetrace-1-solo1.txt",
+     "answers": 16,
+     "wrong": 0,
+     "unlike": 0,
+     "distinct": 2,
+     "seconds": 98.2,
+     "at": "2026-12-27T23:23:28Z",
+     "wrong_and_varying": 0
+    },
+    "mixed1": {
+     "file": "runs/tp2-curetrace-1-mixed1.txt",
+     "answers": 160,
+     "wrong": 29,
+     "unlike": 1,
+     "prompts_wrong": 8,
+     "serving_seconds": 95.9,
+     "seconds": 109.1,
+     "at": "2026-12-27T23:25:28Z",
+     "wrong_and_varying": 1
+    },
+    "solo2": {
+     "file": "runs/tp2-curetrace-1-solo2.txt",
+     "answers": 8,
+     "wrong": 0,
+     "unlike": 0,
+     "distinct": 2,
+     "seconds": 52.2,
+     "at": "2026-12-27T23:27:17Z",
+     "wrong_and_varying": 0
+    }
+   },
+   "stopped": "2026-12-27T23:28:00Z stopped by hand to boot the next arm",
+   "answers": 184,
+   "unlike": 1,
+   "wrong": 29,
+   "wrong_and_varying": 1
+  },
+  {
+   "label": "tp2-curetrace-2",
+   "marks": "runs/tp2-curetrace-2-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp2-curetrace-2-solo1.txt",
+     "answers": 8,
+     "wrong": 0,
+     "unlike": 0,
+     "distinct": 2,
+     "seconds": 48.5,
+     "at": "2026-12-27T23:31:22Z",
+     "wrong_and_varying": 0
+    },
+    "fresh": {
+     "file": "runs/tp2-curetrace-2-fresh.txt",
+     "answers": 76,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 114.8,
+     "at": "2026-12-27T23:32:11Z",
+     "wrong_and_varying": 0
+    },
+    "mixed1": {
+     "file": "runs/tp2-curetrace-2-mixed1.txt",
+     "answers": 160,
+     "wrong": 28,
+     "unlike": 0,
+     "prompts_wrong": 7,
+     "serving_seconds": 87.7,
+     "seconds": 100.2,
+     "at": "2026-12-27T23:34:06Z",
+     "wrong_and_varying": 0
+    },
+    "solo2": {
+     "file": "runs/tp2-curetrace-2-solo2.txt",
+     "incomplete": true,
+     "wrong_and_varying": 0
+    }
+   },
+   "stopped": "2026-12-27T23:36:11Z stopped by hand after the first mixed load",
+   "answers": 244,
+   "unlike": 0,
+   "wrong": 28,
+   "wrong_and_varying": 0
+  },
+  {
+   "label": "tp2-curetrace-3",
+   "marks": "runs/tp2-curetrace-3-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp2-curetrace-3-solo1.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 99.7,
+     "at": "2026-12-27T23:39:24Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 37.5,
+      "prose-c4": 138.0,
+      "code-c1": 57.5,
+      "code-c4": 178.7
+     }
+    },
+    "fresh": {
+     "file": "runs/tp2-curetrace-3-fresh.txt",
+     "answers": 76,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 113.1,
+     "at": "2026-12-27T23:41:04Z",
+     "wrong_and_varying": 0
+    },
+    "mixed1": {
+     "file": "runs/tp2-curetrace-3-mixed1.txt",
+     "answers": 160,
+     "wrong": 28,
+     "unlike": 0,
+     "prompts_wrong": 7,
+     "serving_seconds": 87.9,
+     "seconds": 100.4,
+     "at": "2026-12-27T23:42:57Z",
+     "wrong_and_varying": 0
+    },
+    "solo2": {
+     "file": "runs/tp2-curetrace-3-solo2.txt",
+     "incomplete": true,
+     "wrong_and_varying": 0
+    }
+   },
+   "stopped": "2026-12-27T23:44:53Z stopped by hand after the first mixed load",
+   "answers": 276,
+   "unlike": 0,
+   "wrong": 28,
+   "wrong_and_varying": 0
+  },
+  {
+   "label": "tp2-fix-1",
+   "marks": "runs/tp2-fix-1-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp2-fix-1-solo1.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 94.2,
+     "at": "2026-12-28T01:20:52Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 41.9,
+      "prose-c4": 145.2,
+      "code-c1": 55.2,
+      "code-c4": 195.4
+     }
+    },
+    "mixed1": {
+     "file": "runs/tp2-fix-1-mixed1.txt",
+     "answers": 160,
+     "wrong": 30,
+     "unlike": 2,
+     "prompts_wrong": 8,
+     "serving_seconds": 92.4,
+     "seconds": 105.6,
+     "at": "2026-12-28T01:22:27Z",
+     "wrong_and_varying": 2
+    },
+    "solo2": {
+     "file": "runs/tp2-fix-1-solo2.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 99.9,
+     "at": "2026-12-28T01:24:12Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 39.1,
+      "prose-c4": 140.8,
+      "code-c1": 52.0,
+      "code-c4": 178.4
+     }
+    },
+    "served": {
+     "file": "runs/tp2-fix-1-served.txt",
+     "answers": 76,
+     "wrong": 16,
+     "unlike": 8,
+     "seconds": 112.7,
+     "at": "2026-12-28T01:25:52Z",
+     "wrong_and_varying": 16
+    },
+    "mixed2": {
+     "file": "runs/tp2-fix-1-mixed2.txt",
+     "answers": 160,
+     "wrong": 29,
+     "unlike": 1,
+     "prompts_wrong": 8,
+     "serving_seconds": 87.2,
+     "seconds": 99.9,
+     "at": "2026-12-28T01:27:45Z",
+     "wrong_and_varying": 1
+    }
+   },
+   "benchmark_hash": {
+    "file": "runs/tp2-fix-1-hash.txt",
+    "prose": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    },
+    "code": {
+     "different_by_hash": 1,
+     "different_by_text": 1
+    }
+   },
+   "answers": 476,
+   "unlike": 11,
+   "wrong": 75,
+   "wrong_and_varying": 19
+  },
+  {
+   "label": "tp2-fix-2",
+   "marks": "runs/tp2-fix-2-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp2-fix-2-solo1.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 94.1,
+     "at": "2026-12-28T01:32:06Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 41.9,
+      "prose-c4": 145.5,
+      "code-c1": 55.3,
+      "code-c4": 195.6
+     }
+    },
+    "mixed1": {
+     "file": "runs/tp2-fix-2-mixed1.txt",
+     "answers": 160,
+     "wrong": 30,
+     "unlike": 2,
+     "prompts_wrong": 8,
+     "serving_seconds": 92.6,
+     "seconds": 106.3,
+     "at": "2026-12-28T01:33:40Z",
+     "wrong_and_varying": 2
+    },
+    "solo2": {
+     "file": "runs/tp2-fix-2-solo2.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 102.7,
+     "at": "2026-12-28T01:35:26Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 38.1,
+      "prose-c4": 139.3,
+      "code-c1": 51.0,
+      "code-c4": 171.2
+     }
+    },
+    "served": {
+     "file": "runs/tp2-fix-2-served.txt",
+     "answers": 76,
+     "wrong": 16,
+     "unlike": 8,
+     "seconds": 113.5,
+     "at": "2026-12-28T01:37:09Z",
+     "wrong_and_varying": 16
+    },
+    "mixed2": {
+     "file": "runs/tp2-fix-2-mixed2.txt",
+     "answers": 160,
+     "wrong": 28,
+     "unlike": 0,
+     "prompts_wrong": 7,
+     "serving_seconds": 87.0,
+     "seconds": 99.6,
+     "at": "2026-12-28T01:39:03Z",
+     "wrong_and_varying": 0
+    },
+    "check": {
+     "file": "runs/tp2-fix-2-check.txt",
+     "summary": "cached prompts asked again",
+     "lengths": 24,
+     "first_token_s": {
+      "64": {
+       "no_model_pass": 0.0932,
+       "model_pass": null
+      },
+      "256": {
+       "no_model_pass": 0.05725,
+       "model_pass": 0.1374
+      },
+      "8192": {
+       "no_model_pass": 0.0945,
+       "model_pass": 0.11885
+      },
+      "32768": {
+       "no_model_pass": 0.1035,
+       "model_pass": 0.14475
+      }
+     },
+     "check_wrong": 13
+    }
+   },
+   "benchmark_hash": {
+    "file": "runs/tp2-fix-2-hash.txt",
+    "prose": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    },
+    "code": {
+     "different_by_hash": 1,
+     "different_by_text": 1
+    }
+   },
+   "answers": 476,
+   "unlike": 10,
+   "wrong": 74,
+   "wrong_and_varying": 18,
+   "check_wrong": 13
+  },
+  {
+   "label": "tp2-fixtrace-1",
+   "marks": "runs/tp2-fixtrace-1-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp2-fixtrace-1-solo1.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 101.1,
+     "at": "2026-12-28T02:38:51Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 38.8,
+      "prose-c4": 134.2,
+      "code-c1": 52.0,
+      "code-c4": 182.6
+     }
+    },
+    "mixed1": {
+     "file": "runs/tp2-fixtrace-1-mixed1.txt",
+     "answers": 160,
+     "wrong": 30,
+     "unlike": 2,
+     "prompts_wrong": 8,
+     "serving_seconds": 95.5,
+     "seconds": 108.5,
+     "at": "2026-12-28T02:40:33Z",
+     "wrong_and_varying": 2
+    }
+   },
+   "benchmark_hash": {
+    "file": "runs/tp2-fixtrace-1-hash.txt",
+    "prose": {
+     "different_by_hash": 2,
+     "different_by_text": 1
+    },
+    "code": {
+     "different_by_hash": 1,
+     "different_by_text": 1
+    }
+   },
+   "answers": 200,
+   "unlike": 2,
+   "wrong": 30,
+   "wrong_and_varying": 2
+  },
+  {
+   "label": "tp2-r1221mask-1",
+   "marks": "runs/tp2-r1221mask-1-marks.txt",
+   "steps": {
+    "solo1": {
+     "file": "runs/tp2-r1221mask-1-solo1.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 107.4,
+     "at": "2026-12-28T03:17:57Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 37.5,
+      "prose-c4": 128.0,
+      "code-c1": 47.8,
+      "code-c4": 167.0
+     }
+    },
+    "mixed1": {
+     "file": "runs/tp2-r1221mask-1-mixed1.txt",
+     "answers": 160,
+     "wrong": 30,
+     "unlike": 2,
+     "prompts_wrong": 9,
+     "serving_seconds": 102.4,
+     "seconds": 119.4,
+     "at": "2026-12-28T03:19:45Z",
+     "wrong_and_varying": 2
+    },
+    "solo2": {
+     "file": "runs/tp2-r1221mask-1-solo2.txt",
+     "answers": 40,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 110.7,
+     "at": "2026-12-28T03:21:44Z",
+     "wrong_and_varying": 0,
+     "tok_s": {
+      "prose-c1": 36.2,
+      "prose-c4": 124.9,
+      "code-c1": 46.4,
+      "code-c4": 161.0
+     }
+    },
+    "served": {
+     "file": "runs/tp2-r1221mask-1-served.txt",
+     "answers": 76,
+     "wrong": 12,
+     "unlike": 5,
+     "seconds": 116.5,
+     "at": "2026-12-28T03:23:35Z",
+     "wrong_and_varying": 12
+    },
+    "mixed2": {
+     "file": "runs/tp2-r1221mask-1-mixed2.txt",
+     "answers": 160,
+     "wrong": 28,
+     "unlike": 0,
+     "prompts_wrong": 7,
+     "serving_seconds": 96.1,
+     "seconds": 112.1,
+     "at": "2026-12-28T03:25:31Z",
+     "wrong_and_varying": 0
+    }
+   },
+   "benchmark_hash": {
+    "file": "runs/tp2-r1221mask-1-hash.txt",
+    "prose": {
+     "different_by_hash": 1,
+     "different_by_text": 1
+    },
+    "code": {
+     "different_by_hash": 1,
+     "different_by_text": 1
+    }
+   },
+   "answers": 476,
+   "unlike": 7,
+   "wrong": 70,
+   "wrong_and_varying": 14
+  },
+  {
+   "label": "tp2-trace-1",
+   "marks": "runs/tp2-trace-1-marks.txt",
+   "steps": {
+    "fresh": {
+     "file": "runs/tp2-trace-1-fresh.txt",
+     "answers": 88,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 190.0,
+     "at": "2026-12-27T22:38:00Z",
+     "wrong_and_varying": 0
+    }
+   },
+   "stopped": "2026-12-27T22:47:56Z stopped by hand: check cut short, no served repeat",
+   "answers": 88,
+   "unlike": 0,
+   "wrong": 0,
+   "wrong_and_varying": 0
+  },
+  {
+   "label": "tp2-trace-2",
+   "marks": "runs/tp2-trace-2-marks.txt",
+   "steps": {
+    "fresh": {
+     "file": "runs/tp2-trace-2-fresh.txt",
+     "answers": 76,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 116.6,
+     "at": "2026-12-27T22:51:01Z",
+     "wrong_and_varying": 0
+    },
+    "mixed1": {
+     "file": "runs/tp2-trace-2-mixed1.txt",
+     "answers": 160,
+     "wrong": 28,
+     "unlike": 0,
+     "prompts_wrong": 7,
+     "serving_seconds": 89.7,
+     "seconds": 102.2,
+     "at": "2026-12-27T22:52:57Z",
+     "wrong_and_varying": 0
+    },
+    "served": {
+     "file": "runs/tp2-trace-2-served.txt",
+     "answers": 88,
+     "wrong": 2,
+     "unlike": 2,
+     "seconds": 191.2,
+     "at": "2026-12-27T22:54:40Z",
+     "wrong_and_varying": 2
+    },
+    "mixed2": {
+     "file": "runs/tp2-trace-2-mixed2.txt",
+     "answers": 160,
+     "wrong": 28,
+     "unlike": 0,
+     "prompts_wrong": 7,
+     "serving_seconds": 96.2,
+     "seconds": 109.1,
+     "at": "2026-12-27T22:57:51Z",
+     "wrong_and_varying": 0
+    }
+   },
+   "answers": 484,
+   "unlike": 2,
+   "wrong": 58,
+   "wrong_and_varying": 2
+  },
+  {
+   "label": "tp2-trace-3",
+   "marks": "runs/tp2-trace-3-marks.txt",
+   "steps": {
+    "fresh": {
+     "file": "runs/tp2-trace-3-fresh.txt",
+     "answers": 76,
+     "wrong": 0,
+     "unlike": 0,
+     "seconds": 116.7,
+     "at": "2026-12-27T23:03:09Z",
+     "wrong_and_varying": 0
+    }
+   },
+   "stopped": "2026-12-27T23:05:09Z run stopped by hand after the fresh repeat",
+   "answers": 76,
+   "unlike": 0,
+   "wrong": 0,
+   "wrong_and_varying": 0
+  },
+  {
+   "label": "tp2-trace-4",
+   "marks": "runs/tp2-trace-4-marks.txt",
+   "steps": {
+    "fresh": {
+     "file": "runs/tp2-trace-4-fresh.txt",
+     "incomplete": true,
+     "wrong_and_varying": 0
+    },
+    "mixed1": {
+     "file": "runs/tp2-trace-4-mixed1.txt",
+     "incomplete": true,
+     "wrong_and_varying": 0
+    },
+    "served": {
+     "file": "runs/tp2-trace-4-served.txt",
+     "incomplete": true,
+     "wrong_and_varying": 0
+    },
+    "mixed2": {
+     "file": "runs/tp2-trace-4-mixed2.txt",
+     "incomplete": true,
+     "wrong_and_varying": 0
+    }
+   },
+   "stopped": "2026-12-27T23:10:13Z stopped by hand to boot the next probe",
+   "answers": 0,
+   "unlike": 0,
+   "wrong": 0,
+   "wrong_and_varying": 0
+  },
+  {
+   "label": "tp2-trace-4x",
+   "marks": "runs/tp2-trace-4x-marks.txt",
+   "steps": {},
+   "answers": 0,
+   "unlike": 0,
+   "wrong": 0,
+   "wrong_and_varying": 0
+  }
+ ]
+}

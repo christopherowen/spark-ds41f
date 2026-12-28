@@ -52,7 +52,7 @@ The two nodes ran the drafter with different mask embeddings.
   real (`_run_breakable_slot_cache`), and that sends this node's part to the other. The sum that takes it is only
   recorded. The next real sum finds its sequence number already sent, and each node reads the left-over zeros as the
   other's part. That next sum was the one for the mask embedding.
-- `out/tp2-curetrace-2` shows it in the raw buffers: before the first sum after capture is called (sequence 1924),
+- `tp2-curetrace-2` shows it in the raw buffers: before the first sum after capture is called (sequence 1924),
   both nodes already hold the other's flag for 1925 with zeros beside it. A test sum of 1 and 2 then gives 1 on node 0
   and 2 on node 1. The same sum right after it gives 3 on both.
 
@@ -131,7 +131,8 @@ collect.py out results.json
 2. `solo.py`: the benchmark's prose and code questions at one and four streams, 40 answers, on the fresh engine.
 3. `mixed.py`: 40 prompts four times under load, 160 answers.
 4. `solo.py`, `repeat.py` (76 answers) and `mixed.py` again, on the engine that has served.
-5. `check.py` (`experiments/2026-12-24-saved-prompt-end/`), 24 prompt lengths, on the second boot of each `tp2` arm.
+5. `check.py` (`experiments/2026-12-24-saved-prompt-end/`), 24 prompt lengths, on the second boot of each `tp2` arm and the
+   third of each `tp1` arm.
 
 Three counts matter:
 
@@ -188,7 +189,30 @@ The four settings the pull request lists were not varied: the cause was found wi
 
 ## Results on one Spark (`tp1`)
 
-ONESPARK
+No prompt got two different answers on any boot, and the pull request's change makes no difference to answers or speed.
+
+| Boot | answers | unlike | wrong and varying | `check.py` wrong |
+|---|---|---|---|---|
+| base 1, 2 | 200 each | 0 | 0 | - |
+| base 3 | 200 | 0 | 0 | 0 |
+| pull request 1506, 1 and 2 | 200 each | 0 | 0 | - |
+| pull request 1506, 3 | 200 | 0 | 0 | 0 |
+| base, traced, with the served steps | 476 | 0 | 0 | - |
+| base, traced, stopped after the first mixed load | 200 | 0 | 0 | - |
+| candidate 90 as built | 40 | 0 | 0 | - |
+
+- The untraced boots stop after the first mixed load. The traced boot (`tp1-trace-1-sp4`) went through all steps, and
+  `check.py` ran after a mixed load on both third boots.
+- 0 of 3,176 rows seen again in the traced boot had other logits.
+- Steady near ties: 8 prompts, 32 answers per mixed load, in both arms.
+
+| | base, 3 boots | pull request 1506, 3 boots |
+|---|---|---|
+| prose, 1 stream, tok/s | 18.4, 18.5, 18.5 | 18.4, 18.7, 18.6 |
+| prose, 4 streams, tok/s | 67.9, 68.6, 67.9 | 67.7, 69.2, 68.3 |
+| code, 1 stream, tok/s | 22.1, 22.1, 22.1 | 22.0, 22.2, 22.1 |
+| code, 4 streams, tok/s | 85.7, 84.9, 85.2 | 84.6, 84.9, 85.3 |
+| mixed load, s | 239.8, 239.8, 241.3 | 240.5, 238.8, 241.2 |
 
 ## Speed on two Sparks
 
@@ -231,3 +255,10 @@ this experiment's own client, for comparing the arms with each other only.
 What these boots changed on sp3 and sp4 outside this experiment's folder: `--empty-kv-cache` cleared the saved
 conversations, new kernels and about 300 GB of `tp1` expert files are in the shared cache, and the older stopped
 `spark-ds41f` containers were replaced.
+
+## Where the raw files are
+
+`runs/` has every step's printed result and `results.json` the counts and speeds per boot, stopped runs included. The full
+answers, boot logs and step traces (32 MB) are on sp3 in `~/spark-lab/evidence/2026-12-28-temp0-repeatability/`: `sp3.tgz`
+(sha256 `ca40e20e06dd…`) and `sp4.tgz` (`63f01b74521a…`). The nodes' kernel, driver and images are in `runs/nodes.txt`: 4 KiB
+pages on both, so nothing here was run on the 64 KiB kernel.
