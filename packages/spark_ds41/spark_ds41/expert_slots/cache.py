@@ -4291,6 +4291,18 @@ class GlobalExpertSlotPool:
     def wait_role(self, role: int) -> None:
         self._mod.wait_role(self._reader, role, self._consumer_stream())
 
+    def role_waits(self) -> tuple[Callable[[], None] | None, Callable[[], None] | None]:
+        """``wait_w13`` and ``wait_w2`` for the kernels of this layer's missing experts, or
+        ``None`` twice when it waits for no read."""
+        if not self._w2_pending:
+            return None, None
+
+        def wait_w2() -> None:
+            self.wait_role(self._mod.ROLE_W2)
+            self._w2_pending = False
+
+        return lambda: self.wait_role(self._mod.ROLE_W13), wait_w2
+
     def wait_slot_ready(self, slot: int) -> None:
         self._mod.wait_slot_ready(self._reader, int(slot), self._consumer_stream())
 
@@ -6802,19 +6814,7 @@ class PooledLayerSlotView:
                         max_bg_inflight=_la_inf,
                     )
 
-            wait_w2_0: Callable[[], None] | None = None
-            if p._w2_pending:
-                tw0 = time.perf_counter_ns()
-                p.wait_role(p._mod.ROLE_W13)
-                io_wait_ns += time.perf_counter_ns() - tw0
-
-                def _wait_w2_only() -> None:
-                    if p._w2_pending:
-                        p.wait_role(p._mod.ROLE_W2)
-                        p._w2_pending = False
-
-                wait_w2_0 = _wait_w2_only
-
+            wait_w13, wait_w2 = p.role_waits()
             p.host_route_evict_ns += max(
                 0, (time.perf_counter_ns() - t_host0) - io_wait_ns
             )
@@ -6827,7 +6827,8 @@ class PooledLayerSlotView:
                 workspace=workspace,
                 shared=shared,
                 expert_to_slot=self.expert_to_slot_gpu,
-                wait_w2=wait_w2_0,
+                wait_w13=wait_w13,
+                wait_w2=wait_w2,
                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
             p.poll_completed_bg()  # starts the background reads that are still queued
@@ -6997,19 +6998,7 @@ class PooledLayerSlotView:
                     max_bg_inflight=4,
                 )
 
-        wait_w2: Callable[[], None] | None = None
-        if p._w2_pending:
-            tw0 = time.perf_counter_ns()
-            p.wait_role(p._mod.ROLE_W13)
-            io_wait_ns += time.perf_counter_ns() - tw0
-
-            def _wait_w2() -> None:
-                if p._w2_pending:
-                    p.wait_role(p._mod.ROLE_W2)
-                    p._w2_pending = False
-
-            wait_w2 = _wait_w2
-
+        wait_w13, wait_w2 = p.role_waits()
         p.host_route_evict_ns += max(
             0, (time.perf_counter_ns() - t_host0) - io_wait_ns
         )
@@ -7021,6 +7010,7 @@ class PooledLayerSlotView:
             self.weights,
             workspace=workspace,
             expert_to_slot=self.expert_to_slot_gpu,
+            wait_w13=wait_w13,
             wait_w2=wait_w2,
         )
         if use_tilelang_routes:
