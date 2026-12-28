@@ -20,6 +20,11 @@ Nothing is pinned. A tail block counts as free as soon as its requests are gone;
 only waits at the end of the eviction queue with the hashed blocks, and the pool says
 when it hands the block out again, which forgets every end that used it.
 
+With a drive (``kv_offload/ends.py``) it is not forgotten. The ends of a finished
+request are saved there in idle time. An end whose blocks are gone stays in the table,
+and the prompt that continues from it waits while they are read back into free blocks,
+together with those hashed blocks before them that memory no longer has.
+
 A prompt that is cached to its very last token needs no model pass at all. The workers
 keep the last row of each remembered prompt (``runner/prompt_rows.py``), which is all
 the sampler and the next step read of it. When such a prompt is alone in its step, the
@@ -34,11 +39,13 @@ from dataclasses import dataclass
 from itertools import zip_longest
 from typing import Any
 
+from spark_ds41.kv_offload.end_transfers import end_key
 from spark_ds41.model.shared_window import END_SLACK
 from spark_ds41.runner.prompt_rows import MAX_ENDS, PromptRow
 from vllm.logger import init_logger
 from vllm.v1.core.kv_cache_utils import (
     generate_block_hash_extra_keys,
+    make_block_hash_with_group_id,
     resolve_block_hashes,
 )
 from vllm.v1.core.single_type_kv_cache_manager import (
@@ -46,6 +53,7 @@ from vllm.v1.core.single_type_kv_cache_manager import (
     FullAttentionManager,
     SlidingWindowManager,
 )
+from vllm.v1.kv_offload.base import make_offload_key
 from vllm.v1.request import RequestStatus
 
 logger = init_logger(__name__)
@@ -62,6 +70,11 @@ MIN_ROWS = 2
 ROW_PAIR = 2
 # A step's layer slice when it runs none of them.
 NO_LAYERS = (1 << 20, 1 << 20)
+# Rows a read from the drive must spare the prompt beyond what memory has of it. A read
+# holds the prompt back for a step or two.
+WORTH_A_READ = 128
+# Free blocks that a read leaves for the requests that run.
+SPARE_BLOCKS = 64
 # Where an image that is not there begins: past every position.
 NOWHERE = 1 << 62
 # An image's first position, the one past its last, and which image it is.
@@ -71,7 +84,9 @@ Image = tuple[int, int, str]
 @dataclass(eq=False, slots=True)
 class SavedEnd:
     """Where one sequence ended. ``tails`` maps a KV group to the index of its first
-    kept block and the blocks from there to the end."""
+    kept block and the blocks from there to the end. ``keys`` has the drive's name of
+    each of them once they are being saved, ``on_drive`` says that they are, and
+    ``away`` that memory has them no more."""
 
     key: Any
     base: int
@@ -82,6 +97,9 @@ class SavedEnd:
     tails: dict[int, tuple[int, list[Any]]]
     owner: str
     slot: int | None = None
+    keys: dict[int, list[Any]] | None = None
+    on_drive: bool = False
+    away: bool = False
 
     @property
     def length(self) -> int:
@@ -158,6 +176,13 @@ class SavedEnds:
         self._slots: dict[str, int] = {}
         # Hits that hold every row of their prompt, and where they start.
         self._whole: dict[str, tuple[SavedEnd, int]] = {}
+        # The drive, if there is one, the blocks its saves still read, the requests
+        # that wait for an end, and those that had their one read.
+        self.drive: Any = None
+        self._read_by: dict[int, int] = {}
+        self._waiting: set[str] = set()
+        self._served: set[str] = set()
+        self._serial = 0
 
     @classmethod
     def supports(cls, manager: Any, decoder_groups: tuple[Any, ...]) -> bool:
@@ -231,6 +256,10 @@ class SavedEnds:
         images = _images(request, base)
         for known in self._by_key.get((blocks, key), ()):
             if known.tokens == tokens and known.images == images:
+                if known.away:
+                    # Memory has it again, in this request's blocks.
+                    self.forget(known)
+                    break
                 # The request came from this end, or computed the same one again.
                 self._ends.move_to_end(id(known))
                 return known
@@ -255,15 +284,30 @@ class SavedEnds:
         )
         self._ends[id(saved)] = saved
         self._by_key.setdefault(saved.key, []).append(saved)
-        for _, held in tails.values():
+        self._watch(saved)
+        while len(self._ends) > MAX_ENDS:
+            self.forget(next(iter(self._ends.values())))
+        return saved
+
+    def _watch(self, saved: SavedEnd) -> None:
+        for _, held in saved.tails.values():
             for block in held:
                 users = self._by_block.setdefault(block.block_id, [])
                 if saved not in users:
                     users.append(saved)
                 self.pool._reuse_watchers[block.block_id] = self._on_reuse
-        while len(self._ends) > MAX_ENDS:
-            self.forget(next(iter(self._ends.values())))
-        return saved
+
+    def _unwatch(self, saved: SavedEnd) -> None:
+        for _, held in saved.tails.values():
+            for block in held:
+                users = self._by_block.get(block.block_id)
+                if users is None or saved not in users:
+                    continue
+                users.remove(saved)
+                if not users:
+                    del self._by_block[block.block_id]
+                    if block.block_id not in self._read_by:
+                        self.pool._reuse_watchers.pop(block.block_id, None)
 
     def _save_prompt(self, request: Any) -> None:
         saved = self.save(request, request.num_prompt_tokens)
@@ -286,19 +330,18 @@ class SavedEnds:
         same.remove(saved)
         if not same:
             del self._by_key[saved.key]
-        for _, held in saved.tails.values():
-            for block in held:
-                users = self._by_block.get(block.block_id)
-                if users is None or saved not in users:
-                    continue
-                users.remove(saved)
-                if not users:
-                    del self._by_block[block.block_id]
-                    self.pool._reuse_watchers.pop(block.block_id, None)
+        self._unwatch(saved)
 
     def _on_reuse(self, block: Any) -> None:
+        job = self._read_by.pop(block.block_id, None)
+        if job is not None:
+            self.drive.flush(job)
         for saved in tuple(self._by_block.get(block.block_id, ())):
-            self.forget(saved)
+            if saved.keys is None:
+                self.forget(saved)
+            else:
+                self._unwatch(saved)
+                saved.away = True
 
     def forget_request_blocks(
         self, request: Any, evicted_block_ids: Iterable[int] = ()
@@ -356,7 +399,7 @@ class SavedEnds:
         seen_blocks: set[int] = set()
         while pending_ends:
             cur = pending_ends.pop()
-            for _, held in cur.tails.values():
+            for _, held in () if cur.away else cur.tails.values():
                 for blk in held:
                     if getattr(blk, "is_null", True) or blk.block_id in seen_blocks:
                         continue
@@ -384,13 +427,163 @@ class SavedEnds:
             ]:
                 self._whole.pop(other_id, None)
 
+    # -- the drive ------------------------------------------------------------
+
+    def use_drive(self, connector: Any) -> None:
+        keep = getattr(connector, "keep_ends", None)
+        if keep is not None:
+            self.drive = keep(self._waiting.__contains__)
+
+    def _dense_keys(self, request: Any, stop: int) -> Any:
+        """Each dense group's whole blocks below position ``stop``: the group, the
+        block's index, its hash and the drive's key."""
+        for gid, manager in self.dense.items():
+            size = manager.block_size
+            hashes = resolve_block_hashes(
+                request.block_hashes, self.pool.hash_block_size, size
+            )
+            for index in range(stop // size):
+                yield gid, index, hashes[index], make_offload_key(hashes[index], gid)
+
+    def _save_to_drive(self, request: Any) -> None:
+        """Save the ends of a request that gives its blocks back. Of a prompt too short
+        for the connector the whole blocks before them go along."""
+        request_id = request.request_id
+        ends = [
+            saved
+            for saved in self._ends.values()
+            if saved.owner == request_id and saved.keys is None
+        ]
+        if not ends:
+            return
+        self._serial += 1
+        blocks: dict[int, Any] = {}
+        names: dict[int, Any] = {}
+        for saved in ends:
+            keys = {}
+            for gid, (first, held) in saved.tails.items():
+                for index, block in enumerate(held, first):
+                    if block.block_id not in names:
+                        names[block.block_id] = end_key(self._serial, gid, index)
+                        blocks[block.block_id] = block
+                keys[gid] = [names[block.block_id] for block in held]
+            saved.keys = keys
+        sources = {name: block for block, name in names.items()}
+        if request.num_prompt_tokens < self.drive.min_prompt_tokens:
+            tables = self.coordinator.single_type_managers
+            stop = max(saved.base for saved in ends)
+            for gid, index, _, key in self._dense_keys(request, stop):
+                block = tables[gid].req_to_blocks[request_id][index]
+                sources[key] = block.block_id
+
+        def done(ok: bool) -> None:
+            for block_id in sources.values():
+                if self._read_by.get(block_id) == job:
+                    del self._read_by[block_id]
+                    if block_id not in self._by_block:
+                        self.pool._reuse_watchers.pop(block_id, None)
+            for saved in ends:
+                saved.on_drive = ok
+                if not ok:
+                    saved.keys = None
+                    if saved.away:
+                        self.forget(saved)
+
+        job = self.drive.store(
+            request_id, list(sources), list(sources.values()), done
+        )
+        if job is None:
+            for saved in ends:
+                saved.keys = None
+            return
+        for block_id in sources.values():
+            self._read_by[block_id] = job
+            self.pool._reuse_watchers[block_id] = self._on_reuse
+
+    def _missing(self, request: Any, saved: SavedEnd) -> tuple | None:
+        """What a hit on ``saved`` needs that memory lacks, if the drive has it all: the
+        dense blocks before the tail with their keys. And the ones memory has."""
+        if self.drive is None:
+            return None
+        if saved.away and not saved.on_drive:
+            return None
+        missing, present = [], []
+        for gid, index, block_hash, key in self._dense_keys(request, saved.base):
+            cached = self.pool.get_cached_block(block_hash, [gid])
+            if cached:
+                present.append(cached[0])
+            else:
+                missing.append((gid, index, block_hash, key))
+        keys = [key for *_, key in missing]
+        if saved.away:
+            keys += {key: None for held in saved.keys.values() for key in held}
+        return (missing, present) if self.drive.holds(keys) else None
+
+    def _read_back(self, request: Any, saved: SavedEnd) -> None:
+        """Start reading what ``saved`` lacks. The connector holds ``request`` back
+        until it is there; then the plain search finds it in memory."""
+        needed = self._missing(request, saved)
+        if needed is None:
+            return
+        missing, present = needed
+        pool, request_id = self.pool, request.request_id
+        tail_keys: list[Any] = []
+        if saved.away:
+            tail_keys = list(
+                dict.fromkeys(key for held in saved.keys.values() for key in held)
+            )
+        else:
+            tails = [b for _, held in saved.tails.values() for b in held]
+            present += {b.block_id: b for b in tails}.values()
+        # The blocks that are there must not be handed out for those that are not.
+        pool.touch(present)
+        count = len(missing) + len(tail_keys)
+        if count + SPARE_BLOCKS > pool.get_num_free_blocks():
+            pool.free_blocks(present[::-1])
+            return
+        blocks = pool.get_new_blocks(count)
+        dense, tail = blocks[: len(missing)], blocks[len(missing) :]
+
+        def done(ok: bool) -> None:
+            self._waiting.discard(request_id)
+            known = id(saved) in self._ends
+            if ok and known:
+                for (gid, index, block_hash, _), block in zip(missing, dense):
+                    pool._insert_block_hash(
+                        make_block_hash_with_group_id(block_hash, gid),
+                        block,
+                        num_tokens=(index + 1) * self.dense[gid].block_size,
+                    )
+                if tail and saved.away:
+                    at = dict(zip(tail_keys, tail))
+                    saved.tails = {
+                        gid: (first, [at[key] for key in saved.keys[gid]])
+                        for gid, (first, _) in saved.tails.items()
+                    }
+                    saved.away = False
+                    self._watch(saved)
+            elif known:
+                self.forget(saved)
+            pool.free_blocks([*tail, *(present + dense)[::-1]])
+
+        self._waiting.add(request_id)
+        self.drive.load(
+            request_id,
+            [key for *_, key in missing] + tail_keys,
+            [block.block_id for block in blocks],
+            done,
+        )
+
     # -- finding --------------------------------------------------------------
 
     def find(self, request: Any, bound: int | None = None) -> tuple | None:
         """The furthest position ``request`` can continue from: its blocks for every
         group, that position, the floor its decoder rows were rebuilt from (None where
         the request rebuilds them itself), and the end it was found in if the workers
-        keep that end's last row and it is this very prompt's, to the last token."""
+        keep that end's last row and it is this very prompt's, to the last token.
+
+        Where the drive has blocks that memory lacks, None stands for the blocks, and
+        the last value is the end to read back."""
         length = request.num_prompt_tokens
         cap = min(request.get_max_cache_hit_length(bound), length - MIN_ROWS)
         if not self._ends or cap <= 0:
@@ -400,7 +593,7 @@ class SavedEnds:
             known = self._by_key.get((blocks, self._key(request, blocks)))
             if known is None:
                 continue
-            best = None
+            usable = []
             tokens: list[int] = []
             images = _images(request, blocks * self.unit)
             for saved in known:
@@ -422,16 +615,23 @@ class SavedEnds:
                 # Of two equally far, the one whose last row the workers keep.
                 same = saved.slot is not None and shared == length == saved.length
                 rank = (start, same)
-                if start >= max(saved.low, 1) and (best is None or rank > best[0]):
-                    best = (rank, saved)
-            if best is not None:
-                (start, same), saved = best
-                found = self._hit_blocks(request, saved, start, start > rebuilt_from)
-                if found is None:
-                    return None
+                if start >= max(saved.low, 1):
+                    usable.append((*rank, not saved.away, saved))
+            usable.sort(key=lambda end: end[:3], reverse=True)
+            for start, same, _, saved in usable:
+                found = None
+                if not saved.away:
+                    found = self._hit_blocks(
+                        request, saved, start, start > rebuilt_from
+                    )
+                if found is None and (
+                    request.request_id in self._served
+                    or self._missing(request, saved) is None
+                ):
+                    continue
                 self._ends.move_to_end(id(saved))
                 floor = saved.floor if start > rebuilt_from else None
-                return found, start, floor, saved if same else None
+                return found, start, floor, saved if same or found is None else None
         return None
 
     def _holds_every_row(self, request: Any, start: int) -> bool:
@@ -547,6 +747,7 @@ class SavedEnds:
         saved_prompt = request_id in self._past_prompt
         self._past_prompt.discard(request_id)
         self._whole.pop(request_id, None)
+        self._served.discard(request_id)
         if request.status == RequestStatus.FINISHED_ERROR:
             for saved in [s for s in self._ends.values() if s.owner == request_id]:
                 self.forget(saved)
@@ -564,6 +765,8 @@ class SavedEnds:
                 self._save_prompt(request)
             if written > prompt:
                 self.save(request, written)
+            if self.drive is not None:
+                self._save_to_drive(request)
         self._release_slot(request_id)
 
     def install(self) -> None:
@@ -590,6 +793,13 @@ class SavedEnds:
             if hit is None:
                 return look_up(request, max_cache_hit_length)
             blocks, start, floor, same = hit
+            if blocks is None:
+                # One read a request. What memory has is the answer until it is done.
+                self._served.add(request.request_id)
+                known = get_computed_blocks(request, max_cache_hit_length)
+                if start - known[1] >= WORTH_A_READ:
+                    self._read_back(request, same)
+                return known
             if not beats_whole_blocks(request, start):
                 whole = look_up(request, max_cache_hit_length)
                 if whole[1] >= start:
@@ -603,6 +813,9 @@ class SavedEnds:
             hit = self.find(request) if self._may_look_up(request) else None
             if hit is None:
                 return count(request)
+            if hit[0] is None:
+                whole = count(request)
+                return hit[1] if hit[1] - whole >= WORTH_A_READ else whole
             if beats_whole_blocks(request, hit[1]):
                 return hit[1]
             return max(hit[1], count(request))
@@ -658,6 +871,7 @@ def install_saved_ends(
     decoder_groups: tuple[Any, ...],
     eligible: Any,
     keep_rows: bool = False,
+    connector: Any = None,
 ) -> SavedEnds | None:
     if not SavedEnds.supports(manager, decoder_groups):
         logger.info(
@@ -666,5 +880,6 @@ def install_saved_ends(
         )
         return None
     ends = SavedEnds(manager, decoder_groups, eligible, keep_rows)
+    ends.use_drive(connector)
     ends.install()
     return ends
