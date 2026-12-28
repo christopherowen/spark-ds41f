@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# One boot on this node: arm.sh NAME PROFILE GROUPS OUTDIR   (PROFILE: base, change, slots, heap, heap-change)
+# One boot on this node: arm.sh NAME PROFILE GROUPS OUTDIR   (PROFILE: base, change, slots, heap, heap-change;
+# with 64 KiB pages, on candidate-91 r12: base-64k, change-64k, and IMAGE=spark-ds41f:exp-candidate-91-r12)
 # Starts the engine, records its memory by owner, runs client.py, records the memory again,
 # keeps the log and stops the engine. With HEAP=1 it also lists what the large areas hold.
 set -uo pipefail
@@ -10,11 +11,12 @@ profile=$here/$2.json
 mkdir -p "$out" cache/memory-kv
 sudo -n rm -f cache/memory-kv/kv_slots.bin
 BASE=3110838d417  # candidate-91 r10, without the change
+IMAGE=${IMAGE:-spark-ds41f:exp-candidate-91-r6}  # the profile's
 rm -rf cache/memory && mkdir -p cache/memory/base
 git archive "$BASE:packages/spark_ds41/spark_ds41" | tar -x -C cache/memory/base || exit 1
 # The image's vLLM files that the change patches.
 mkdir -p cache/memory/vllm
-docker run --rm --network none --entrypoint tar spark-ds41f:exp-candidate-91-r6 -C /opt/spark-ds41f/candidate/vllm \
+docker run --rm --network none --entrypoint tar "$IMAGE" -C /opt/spark-ds41f/candidate/vllm \
     -c vllm/tokenizers tests/tokenizers_ | tar -x -C cache/memory/vllm || exit 1
 for change in "$here"/vllm/*.patch; do patch -s -p1 -d cache/memory/vllm < "$change" || exit 1; done
 until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done

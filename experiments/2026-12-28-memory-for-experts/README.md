@@ -162,6 +162,34 @@ API server: a tokenizer renderer took 53.5 MiB and now 34.3, the first prompt 20
 57. The whole process went from 1,083 to 917 MiB when measured alone, but from 0.98 to only 0.94
 GiB in the engine's boots.
 
+## With 64 KiB pages (the `tp1` profile, not measured yet)
+
+Read from the code; `base-64k.json` and `change-64k.json` are for the measurement. That profile
+serves 5,640 slots and keeps weights in the display memory (1,968 MiB of it).
+
+- **Ends of the tables, drafter's token table:** nothing to gain. The tables lie in the display
+  memory there and give their ends back already.
+- **Token rows:** the table leaves the display memory. The 947 MiB it had there should go to the
+  head's 8-bit copy (631 MiB) and the drafter's 4-bit head (316 MiB), which are in ordinary memory
+  now and take room in the display memory when there is any. To be checked in the first boot: the
+  room left is close to nothing. The start's check of the display memory counted a table in its
+  file as missing there; it now leaves it out. That check does not run in the profile for 4 KiB
+  pages, so no boot here has tested it.
+- **A row that is not in memory** brings 64 KiB with it instead of 12 (a row is 10 KiB). The table
+  is read whole after the first prompt in both cases. `mapped_table.py` has to be run again.
+- **Program copies:** only whole pages move to the file, so up to one page a program stays: at
+  most about 75 MiB less for 1,188 programs, and programs below 64 KiB stay as they are.
+- **Lent host memory:** 2 MiB pages come from `MADV_HUGEPAGE` with 4 KiB pages. With 64 KiB pages
+  that call gives 512 MiB pages or none, so the memory is made of 64 KiB pages. Zeroing 192 MiB then
+  takes a time that `gather_rows.py` has to show; it happens once at the start of a long prompt.
+- **Position tables, row reader, graphs, tokenizers:** nothing depends on the page size. The reader's
+  16 KiB are a size on the drive.
+- **Network ports:** the 310 MiB of receive pages a port were read with 4 KiB pages. The driver
+  sizes its buffers by the page, so the number there is not known, and two ports carry the ring.
+
+So about 3.7 of the 4.5 GiB should be there too. The slots follow from one boot of `base-64k` and
+one of `change-64k`.
+
 ## Looked at and left
 
 - **The exact output head** (947 MiB beside its 8-bit copy, 631). Using the head's own upper
