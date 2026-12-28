@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# run.sh OUTDIR HOLDER [PARTS]: lists.py on this node, about 6 minutes for all parts. Needs 25 GiB of free memory and no engine.
+# run.sh OUTDIR HOLDER [PARTS]: lists.py on this node, about 4 minutes for all parts. Needs 25 GiB of free memory and no engine.
 # HOLDER is the exact `holder` of ~/spark-hold.json under which it may run. Changes no setting of the node.
 set -uo pipefail
 out=$(realpath -m "$1") holder=$2 parts=${3:-sizes,decay,prompts} image=${IMAGE:-spark-ds41f:exp-candidate-91-r12}

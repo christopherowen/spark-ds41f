@@ -171,6 +171,7 @@ def split(before, after, nbytes):
     """What a free of ``nbytes`` returned, in MiB."""
     free, on = after["free"] - before["free"], after["lists"] - before["lists"]
     return {"size": mib(nbytes), "free": mib(free), "lists": mib(on), "missing": mib(nbytes - free - on),
+            "pages": nbytes // PAGE, "free_pages": free // PAGE, "list_pages": on // PAGE, "missing_pages": (nbytes - free - on) // PAGE,
             "available": mib(after["available"] - before["available"])}
 
 
@@ -178,7 +179,7 @@ def sizes(out):
     """Take and free blocks of growing size on one CPU, then the same size again."""
     print("\nWhat a free returns, MiB. 'after 1.5 s' is read once the kernel has added up its counters")
     print(f"{'call':>7} {'size':>7} | {'MemFree':>8} {'lists':>7} {'missing':>8} {'MemAvail':>8} {'CUDA free':>9} | after 1.5 s: "
-          f"{'MemFree':>8} {'lists':>7} {'missing':>8}")
+          f"{'MemFree':>8} {'lists':>7} | pages {'given':>7} {'MemFree':>8} {'lists':>7} {'missing':>8}")
     c = Child()
     c.do("cpu", {CPUS[-1]})
     for kind, size in [("map", s) for s in (2, 16, 64, 282, 640, 2048, 8192, 640, 282)] + [("malloc", 640), ("malloc", 8192)]:
@@ -193,11 +194,11 @@ def sizes(out):
         out.append(row)
         later = row["later"]
         print(f"{kind:>7} {size:7} | {row['free']:8} {row['lists']:7} {row['missing']:8} {row['available']:8} {row['cuda']:9} |              "
-              f"{later['free']:8} {later['lists']:7} {later['missing']:8}", flush=True)
+              f"{later['free']:8} {later['lists']:7} |       {later['pages']:7} {later['free_pages']:8} {later['list_pages']:7} {later['missing_pages']:8}", flush=True)
     c.end()
 
 
-def decay(out, seconds=170):
+def decay(out, seconds=100):
     """How long the pages stay: one CPU idle after the free, one busy, one whose process has ended."""
     cpus = {"idle": CPUS[-2], "busy": CPUS[-3], "ended": CPUS[-4]}
     start = now()
@@ -212,7 +213,7 @@ def decay(out, seconds=170):
     children["busy"].pipe.send(("spin", seconds + 5))
     print("\nSeconds after the free, MiB on the CPU's lists: " + ", ".join(f"{n} (cpu {c})" for n, c in cpus.items()))
     begin = time.monotonic()
-    for at in [0, 1, 2, 5, 10, 20, 30, 45, 60, 80, 100, 120, 140, 160, seconds]:
+    for at in [0, 1, 2, 5, 10, 20, 30, 45, 60, 80, seconds]:
         time.sleep(max(0, begin + at - time.monotonic()))
         state = now()
         row = {"s": at} | {n: mib(state["by_cpu"][c]) for n, c in cpus.items()} | {
