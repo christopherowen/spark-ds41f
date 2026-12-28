@@ -4376,6 +4376,14 @@ class GlobalExpertSlotPool:
             return 0
         return int(torch.cuda.current_stream(self.device).cuda_stream)
 
+    def wait_stream(self) -> None:
+        """Wait until the GPU has run what the current stream holds; the drive goes on."""
+        stream = torch.cuda.current_stream(self.device)
+        if self._reader is None:
+            stream.synchronize()
+        else:
+            self._mod.wait_stream(self._reader, int(stream.cuda_stream))
+
     def wait_role(self, role: int) -> None:
         self._mod.wait_role(self._reader, role, self._consumer_stream())
 
@@ -6608,7 +6616,7 @@ class PooledLayerSlotView:
                         pre_staged_la_rows = int(
                             enq_cap(lookahead_hidden, max_pred_rows=la_max_rows)
                         )
-            torch.cuda.current_stream(self.device).synchronize()
+            p.wait_stream()
         else:
             stage_host[:n_elem].copy_(topk_ids.reshape(-1))
         p.host_sync_ns += time.perf_counter_ns() - t_sync0

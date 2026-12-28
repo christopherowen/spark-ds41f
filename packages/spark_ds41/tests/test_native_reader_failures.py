@@ -62,7 +62,8 @@ class _Submits(ctypes.Structure):
 
 
 # A GPU whose copies run late: a copy happens when an event recorded after it is waited for,
-# or on the third time that event is queried.
+# or on the third time that event is queried. The kernels' stream is busy for ``late_busy``
+# queries.
 LATE_COPIES = """
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -72,7 +73,8 @@ LATE_COPIES = """
 #include <string.h>
 static struct { void *dst; const void *src; size_t n; } late_copy[65536];
 static unsigned late_issued, late_done;
-typedef struct { unsigned upto, queries; } late_event_t;
+unsigned late_busy;
+typedef struct { unsigned upto, queries, busy; } late_event_t;
 static void late_run(unsigned upto) {
     for (; late_done < upto; late_done++)
         memcpy(late_copy[late_done % 65536u].dst, late_copy[late_done % 65536u].src,
@@ -90,12 +92,14 @@ static int late_create(void **event, unsigned flags) {
     return (*event = calloc(1, sizeof(late_event_t))) == NULL;
 }
 static int late_record(void *event, void *stream) {
-    ((late_event_t *)event)->upto = late_issued;
+    ((late_event_t *)event)->upto = stream == (void *)8 ? late_issued : 0;
     ((late_event_t *)event)->queries = 0;
-    return stream != (void *)8;
+    ((late_event_t *)event)->busy = stream == (void *)8 ? 0 : late_busy;
+    return stream != (void *)8 && stream != (void *)16;
 }
 static int late_sync(void *event) { late_run(((late_event_t *)event)->upto); return 0; }
 static int late_query(void *event) {
+    if (((late_event_t *)event)->busy > 0) { ((late_event_t *)event)->busy--; return 600; }
     if (late_done < ((late_event_t *)event)->upto && ++((late_event_t *)event)->queries < 3) return 600;
     return late_sync(event);
 }
@@ -322,6 +326,35 @@ def test_collecting_what_has_arrived_starts_no_guess_unless_told_to(monkeypatch,
     while not pool.ready[guessed].all():
         reader.drain_ready_cqes(pool.capsule, 0)
     pool.check(guessed, guessed)
+    reader.close_reader(pool.capsule)
+
+
+@pytest.mark.parametrize("staging", [(64, 64), (2, 1), (0, 64)], ids=["ample-staging", "short-staging", "into-slots"])
+def test_guesses_are_sent_while_the_cpu_waits_for_the_gpu(monkeypatch, disk, staging):
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, NOTED_SUBMIT + LATE_COPIES)
+    stream = KERNEL_STREAM if staging[0] else 0
+    pool, submits = _Pool(reader, disk, 60, 12, *staging, stream=stream), _Submits.of(reader)
+    busy = ctypes.c_uint.in_dll(ctypes.CDLL(reader.__file__), "late_busy")
+    reader.set_queue_limits(pool.capsule, 4096, 8192, 8192)  # two pieces of a guess at a time
+    guessed = np.arange(12)
+    reader.wait_stream(pool.capsule, KERNEL_STREAM)  # nothing to do, and the GPU is done
+    pool.read(guessed, guessed, background=True)
+    assert submits.count <= 2 and reader.guesses_waiting(pool.capsule) == 12
+    reader.wait_stream(pool.capsule, KERNEL_STREAM)
+    assert submits.count <= 2  # the GPU was done at once: no time to send
+    busy.value = 1_000_000
+    reader.wait_stream(pool.capsule, KERNEL_STREAM)
+    assert submits.count == 12 * 6 and reader.guesses_waiting(pool.capsule) == 0
+    reader.drain_ready_cqes(pool.capsule, pool.stream, False)
+    assert pool.ready[guessed].all()
+    pool.check(guessed, guessed)
+    # A read that fails is an error of the wait, raised once the GPU is done.
+    os.truncate(disk / "layer.pack", 4096 + 30 * pool.pack.shape[1])
+    pool.read([50], [1], background=True)
+    with pytest.raises(RuntimeError, match="short io_uring read"):
+        reader.wait_stream(pool.capsule, KERNEL_STREAM)
     reader.close_reader(pool.capsule)
 
 

@@ -49,7 +49,7 @@
 #include "_guess.h"
 
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 11
+#define ABI_VERSION 12
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
@@ -64,7 +64,9 @@
 #define POOL_CHUNK_TARGET (384ull * 1024ull * 1024ull)
 #define PIECE_BYTES (1ull * 1024ull * 1024ull)
 #define KNEE_BYTES (24ull * 1024ull * 1024ull)
-#define PRED_CAP_BYTES (16ull * 1024ull * 1024ull)
+/* Guesses with the drive at a time: what is there goes before the next layer's own reads.
+ * It is enough, because every wait of the CPU sends the next piece (send_while_waiting). */
+#define PRED_CAP_BYTES (8ull * 1024ull * 1024ull)
 #define LOW_BG_CAP_BYTES (4ull * 1024ull * 1024ull)
 #define COPY_MARKS 64u
 
@@ -214,6 +216,8 @@ typedef struct {
      * (a mark) completes. With no copy_stream the slots are host memory and a copy is a
      * memcpy: the reader's own tests run without a GPU. */
     cuda_api_t cuda;
+    bool cuda_loaded;
+    void *stream_event; /* of wait_stream */
     void *copy_stream;
     uint32_t *copy_fifo;
     unsigned copy_fifo_cap;
@@ -1105,6 +1109,10 @@ static void reader_close(expert_slot_reader_t *r) {
         io_uring_queue_exit(&r->ring);
         r->ring_ready = false;
     }
+    if (r->stream_event != NULL) {
+        (void)r->cuda.ev_destroy(r->stream_event);
+        r->stream_event = NULL;
+    }
     if (r->copy_stream != NULL) {
         /* The copies read staging and write slots: finish them before either goes. */
         (void)r->cuda.stream_sync(r->copy_stream);
@@ -1193,6 +1201,73 @@ static int pump_demand_queues(
     size_t err_cap
 );
 
+/* Collect the reads that have arrived without waiting for any. */
+static int collect_arrived(expert_slot_reader_t *r, unsigned *count, char *err_buf, size_t err_cap) {
+    struct io_uring_cqe *cqe = NULL;
+    while (io_uring_peek_cqe(&r->ring, &cqe) == 0 && cqe != NULL) {
+        if (consume_cqe(r, cqe, err_buf, err_cap) < 0) return -1;
+        (*count)++;
+        cqe = NULL;
+    }
+    return 0;
+}
+
+/* wait_stream(reader, stream): wait on the CPU until the GPU has run everything the stream
+ * holds. Meanwhile collect the reads that arrive and send the next ones: the drive would
+ * stand still otherwise once it has read what it was given. */
+static PyObject *py_wait_stream(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    unsigned long long stream_ptr = 0;
+    if (!PyArg_ParseTuple(args, "OK", &capsule, &stream_ptr)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+    if (!r->cuda_loaded) r->cuda_loaded = load_cuda_api(&r->cuda);
+    if (!r->cuda_loaded ||
+        (r->stream_event == NULL &&
+         r->cuda.ev_create(&r->stream_event, CUDA_EVENT_DISABLE_TIMING) != 0) ||
+        r->cuda.ev_record(r->stream_event, (void *)(uintptr_t)stream_ptr) != 0) {
+        PyErr_SetString(PyExc_RuntimeError, "the expert slot reader could not mark the stream");
+        return NULL;
+    }
+    char err_buf[256] = {0};
+    int err = 0;
+    Py_BEGIN_ALLOW_THREADS
+    unsigned arrived = 0;
+    int state;
+    while ((state = r->cuda.ev_query(r->stream_event)) == CUDA_ERROR_NOT_READY && err == 0) {
+        if (r->kernel_inflight == 0u && r->bg_queue_active == 0u) {
+            state = r->cuda.ev_sync(r->stream_event); /* the drive has nothing to do */
+            break;
+        }
+        /* With IORING_SETUP_COOP_TASKRUN a finished read shows up only once this thread has
+         * been in the kernel. */
+        if (r->kernel_inflight > 0u) (void)io_uring_get_events(&r->ring);
+        err = collect_arrived(r, &arrived, err_buf, sizeof(err_buf));
+        if (err == 0 && (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u)) {
+            err = pump_demand_queues(r, true, r->pending_w13 == 0u, false, err_buf, sizeof(err_buf));
+        }
+        if (err == 0) err = pump_bg_queue(r, true, false, err_buf, sizeof(err_buf));
+    }
+    if (err < 0) state = r->cuda.ev_sync(r->stream_event);
+    if (err == 0 && state != 0) {
+        snprintf(err_buf, sizeof(err_buf), "waiting for the stream failed: CUDA error %d", state);
+        err = -1;
+    }
+    sync_expert_demand_flag(r);
+    if (arrived > 0u) __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    Py_END_ALLOW_THREADS
+    if (err < 0) {
+        PyErr_SetString(PyExc_RuntimeError, err_buf);
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
 static PyObject *py_wait_role(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
@@ -1256,10 +1331,6 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
         /* Background reads stay queued: starting them takes 0.2 ms an expert, and the
          * caller has kernels to launch now. The wait for W2 starts them. */
     } else if (role == ROLE_W2) {
-        if ((r->pending_w2 > 0 || demand_w2_queued(r) > 0) &&
-            pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
-            err = -1;
-        }
         while (err == 0 && (r->pending_w2 > 0 || demand_w2_queued(r) > 0)) {
             bool want_w13 =
                 (demand_w13_head_ready(r) &&
@@ -1274,6 +1345,11 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
                 }
             }
             if (r->pending_w2 == 0 && demand_w2_queued(r) == 0) {
+                break;
+            }
+            /* Guesses follow what is needed while the CPU waits for it. */
+            if (pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
+                err = -1;
                 break;
             }
             if (reap_cqe_batch(r, 32u, err_buf, sizeof(err_buf)) < 0) {
@@ -1580,7 +1656,7 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
         r->tile_free_top = tile_pieces;
     }
     if (copy_stream_ptr != 0ull) {
-        bool ok = load_cuda_api(&r->cuda);
+        bool ok = r->cuda_loaded = load_cuda_api(&r->cuda);
         for (unsigned i = 0; ok && i < COPY_MARKS; i++) {
             ok = r->cuda.ev_create(&r->marks[i].event, CUDA_EVENT_DISABLE_TIMING) == 0;
         }
@@ -2796,17 +2872,8 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
         return NULL;
     }
     char err_buf[256] = {0};
-    int err = 0;
     unsigned reaped = 0;
-    struct io_uring_cqe *cqe = NULL;
-    while (io_uring_peek_cqe(&r->ring, &cqe) == 0 && cqe != NULL) {
-        if (consume_cqe(r, cqe, err_buf, sizeof(err_buf)) < 0) {
-            err = -1;
-            break;
-        }
-        reaped++;
-        cqe = NULL;
-    }
+    int err = collect_arrived(r, &reaped, err_buf, sizeof(err_buf));
     if (err == 0 && (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u)) {
         if (pump_demand_queues(r, true, (r->pending_w13 == 0u), false, err_buf, sizeof(err_buf)) < 0) {
             err = -1;
@@ -2845,17 +2912,8 @@ static PyObject *py_pump_dspark_window(PyObject *self, PyObject *args) {
         return NULL;
     }
     char err_buf[256] = {0};
-    int err = 0;
     unsigned reaped = 0;
-    struct io_uring_cqe *cqe = NULL;
-    while (io_uring_peek_cqe(&r->ring, &cqe) == 0 && cqe != NULL) {
-        if (consume_cqe(r, cqe, err_buf, sizeof(err_buf)) < 0) {
-            err = -1;
-            break;
-        }
-        reaped++;
-        cqe = NULL;
-    }
+    int err = collect_arrived(r, &reaped, err_buf, sizeof(err_buf));
     if (err == 0 && (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u)) {
         if (pump_demand_queues(r, true, (r->pending_w13 == 0u), true, err_buf, sizeof(err_buf)) < 0) {
             err = -1;
@@ -3973,6 +4031,7 @@ static PyMethodDef methods[] = {
     {"drain_ready_cqes", py_drain_ready_cqes, METH_VARARGS, "Collect the reads that have arrived; unless told not to, start queued background reads."},
     {"pump_dspark_window", py_pump_dspark_window, METH_VARARGS, "Reap completed CQEs and pump background queue with a temporary draft-window low-tier cap."},
     {"wait_slot_ready", py_wait_slot_ready, METH_VARARGS, "Wait until an in-flight background slot finishes reading."},
+    {"wait_stream", py_wait_stream, METH_VARARGS, "Wait for the GPU to finish a stream's work, sending queued reads meanwhile."},
     {"wait_role", py_wait_role, METH_VARARGS, "Wait for w13 (0), w2 (1), or all (2) pending reads."},
     {"decode_split_routes", py_decode_split_routes, METH_VARARGS, "Split decode routes into hit/miss views and touch resident hit slots."},
     {"update_pair_gain", py_update_pair_gain, METH_VARARGS, "Weigh a layer's experts by how often they were used together with this step's experts, then count the step."},
