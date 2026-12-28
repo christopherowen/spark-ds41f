@@ -6,8 +6,9 @@ names = sys.argv[2:]
 rows = {}
 for n in names:
     windows = []
-    for line in open(Path(sys.argv[1]) / n / "engine.log", errors="replace"):
-        if "[expert_pool_timing]" not in line:
+    log = Path(sys.argv[1]) / n / "pool-timing.txt"  # these lines of engine.log
+    for line in open(log if log.exists() else log.with_name("engine.log"), errors="replace"):
+        if "w13_wait=" not in line:
             continue
         v = {}
         steps = int(re.search(r"steps=(\d+)", line)[1])
