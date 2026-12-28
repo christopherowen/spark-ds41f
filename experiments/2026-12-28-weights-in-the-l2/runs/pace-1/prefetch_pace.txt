@@ -1,0 +1,724 @@
+[   1.0s] sampler
+    near=[298, 329, 364]  far=[837, 880, 932]  limit=604  near_wrong=0.00  far_wrong=0.01
+[   1.0s] globaltimer
+    ns a step, median=32.00  least=32.00  most=64.00  cycles a step, median=78.00  cycles a ns=2.19
+[   1.4s] 12 MB, 60 us, alone
+    fill=none  mb=12  wait us=60  beside mb=0  held=0.00  fill us=0.00  read us=54.11  both us=123.14
+    fill=before, 1 blocks  mb=12  wait us=60  beside mb=0  held=1.00  fill us=67.52  read us=10.05  both us=102.69
+    fill=before, 2 blocks  mb=12  wait us=60  beside mb=0  held=0.94  fill us=66.21  read us=12.10  both us=107.17
+    fill=before, 4 blocks  mb=12  wait us=60  beside mb=0  held=0.49  fill us=45.34  read us=30.56  both us=133.92
+    fill=now, 180 GB/s  mb=12  wait us=60  beside mb=0  held=0.94  fill us=85.34  read us=10.08  both us=99.68
+    fill=now, 200 GB/s  mb=12  wait us=60  beside mb=0  held=1.00  fill us=79.10  read us=10.05  both us=99.55
+    fill=now, 220 GB/s  mb=12  wait us=60  beside mb=0  held=1.00  fill us=74.56  read us=10.05  both us=99.26
+    fill=now, 240 GB/s  mb=12  wait us=60  beside mb=0  held=1.00  fill us=69.34  read us=10.05  both us=100.03
+    fill=now, 260 GB/s  mb=12  wait us=60  beside mb=0  held=1.00  fill us=67.74  read us=10.05  both us=102.78
+    fill=even 160 GB/s  mb=12  wait us=60  beside mb=0  held=1.00  fill us=87.84  read us=9.89  both us=92.10
+    fill=even 180 GB/s  mb=12  wait us=60  beside mb=0  held=1.00  fill us=79.68  read us=10.05  both us=92.16
+    fill=even 200 GB/s  mb=12  wait us=60  beside mb=0  held=1.00  fill us=73.57  read us=10.05  both us=92.00
+    fill=even 220 GB/s  mb=12  wait us=60  beside mb=0  held=1.00  fill us=67.39  read us=10.05  both us=91.94
+    fill=even 240 GB/s  mb=12  wait us=60  beside mb=0  held=0.99  fill us=63.49  read us=10.11  both us=93.95
+    fill=even 260 GB/s  mb=12  wait us=60  beside mb=0  held=1.00  fill us=61.38  read us=10.05  both us=94.05
+    fill=even 280 GB/s  mb=12  wait us=60  beside mb=0  held=0.94  fill us=59.01  read us=12.10  both us=98.62
+    fill=even 320 GB/s  mb=12  wait us=60  beside mb=0  held=0.82  fill us=53.95  read us=16.22  both us=108.38
+    fill=even 400 GB/s  mb=12  wait us=60  beside mb=0  held=0.67  fill us=46.91  read us=22.37  both us=116.67
+    fill=even 220 GB/s, 1 blocks of 64 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=67.39  read us=10.05  both us=92.03
+    fill=even 220 GB/s, 2 blocks of 64 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=67.36  read us=10.05  both us=91.94
+    fill=even 220 GB/s, 8 blocks of 64 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=67.33  read us=10.05  both us=91.90
+    fill=even 220 GB/s, 4 blocks of 16 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=67.49  read us=10.05  both us=92.03
+    fill=even 220 GB/s, 4 blocks of 4 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=67.42  read us=10.05  both us=92.00
+    fill=even 220 GB/s, 8 blocks of 16 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=67.58  read us=10.02  both us=92.13
+    fill=even 250 GB/s, 1 blocks of 64 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=61.73  read us=10.05  both us=94.53
+    fill=even 250 GB/s, 2 blocks of 64 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=61.44  read us=10.05  both us=94.14
+    fill=even 250 GB/s, 8 blocks of 64 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=61.70  read us=10.05  both us=94.62
+    fill=even 250 GB/s, 4 blocks of 16 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=61.89  read us=10.05  both us=94.59
+    fill=even 250 GB/s, 4 blocks of 4 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=67.39  read us=10.05  both us=92.13
+    fill=even 250 GB/s, 8 blocks of 16 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=61.18  read us=10.02  both us=93.57
+    fill=landed, 2 blocks, 4 of 16 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=148.86  read us=28.77  both us=112.48
+    fill=landed, 4 blocks, 2 of 16 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=95.78  read us=12.70  both us=96.13
+    fill=landed, 4 blocks, 4 of 16 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=76.29  read us=10.05  both us=92.38
+    fill=landed, 4 blocks, 2 of 32 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=75.90  read us=10.05  both us=92.77
+    fill=landed, 8 blocks, 4 of 8 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=75.94  read us=10.05  both us=92.32
+    fill=landed, 8 blocks, 4 of 16 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=63.17  read us=10.02  both us=96.74
+    fill=landed, 4 blocks, 8 of 8 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=142.27  read us=28.64  both us=111.39
+    fill=landed, 2 blocks, 2 of 32 KiB  mb=12  wait us=60  beside mb=0  held=1.00  fill us=128.32  read us=24.03  both us=106.98
+[   2.0s] 12 MB, 60 us, beside a reader of 24 MB
+    fill=none  mb=12  wait us=60  beside mb=24  held=0.00  fill us=0.00  read us=56.38  both us=165.25
+    fill=before, 1 blocks  mb=12  wait us=60  beside mb=24  held=0.75  fill us=155.87  read us=21.60  both us=168.19
+    fill=before, 2 blocks  mb=12  wait us=60  beside mb=24  held=0.75  fill us=155.71  read us=21.92  both us=168.22
+    fill=before, 4 blocks  mb=12  wait us=60  beside mb=24  held=0.74  fill us=150.94  read us=21.22  both us=168.99
+    fill=now, 180 GB/s  mb=12  wait us=60  beside mb=24  held=0.76  fill us=151.26  read us=21.18  both us=168.99
+    fill=now, 200 GB/s  mb=12  wait us=60  beside mb=24  held=0.74  fill us=152.38  read us=21.38  both us=168.70
+    fill=now, 220 GB/s  mb=12  wait us=60  beside mb=24  held=0.73  fill us=151.74  read us=21.02  both us=168.99
+    fill=now, 240 GB/s  mb=12  wait us=60  beside mb=24  held=0.74  fill us=150.88  read us=20.99  both us=169.34
+    fill=now, 260 GB/s  mb=12  wait us=60  beside mb=24  held=0.74  fill us=150.66  read us=20.61  both us=169.22
+    fill=even 160 GB/s  mb=12  wait us=60  beside mb=24  held=0.74  fill us=151.39  read us=26.24  both us=167.97
+    fill=even 180 GB/s  mb=12  wait us=60  beside mb=24  held=0.72  fill us=151.36  read us=22.50  both us=168.67
+    fill=even 200 GB/s  mb=12  wait us=60  beside mb=24  held=0.74  fill us=149.22  read us=25.12  both us=169.22
+    fill=even 220 GB/s  mb=12  wait us=60  beside mb=24  held=0.73  fill us=150.40  read us=23.36  both us=169.02
+    fill=even 240 GB/s  mb=12  wait us=60  beside mb=24  held=0.73  fill us=151.74  read us=21.86  both us=168.16
+    fill=even 260 GB/s  mb=12  wait us=60  beside mb=24  held=0.73  fill us=143.36  read us=23.58  both us=168.70
+    fill=even 280 GB/s  mb=12  wait us=60  beside mb=24  held=0.73  fill us=150.59  read us=22.11  both us=168.22
+    fill=even 320 GB/s  mb=12  wait us=60  beside mb=24  held=0.74  fill us=150.30  read us=23.20  both us=168.96
+    fill=even 400 GB/s  mb=12  wait us=60  beside mb=24  held=0.72  fill us=149.79  read us=23.33  both us=167.65
+    fill=even 220 GB/s, 1 blocks of 64 KiB  mb=12  wait us=60  beside mb=24  held=0.74  fill us=156.32  read us=26.30  both us=167.68
+    fill=even 220 GB/s, 2 blocks of 64 KiB  mb=12  wait us=60  beside mb=24  held=0.75  fill us=154.50  read us=23.68  both us=169.02
+    fill=even 220 GB/s, 8 blocks of 64 KiB  mb=12  wait us=60  beside mb=24  held=0.65  fill us=116.10  read us=29.38  both us=167.55
+    fill=even 220 GB/s, 4 blocks of 16 KiB  mb=12  wait us=60  beside mb=24  held=0.76  fill us=153.09  read us=23.39  both us=169.44
+    fill=even 220 GB/s, 4 blocks of 4 KiB  mb=12  wait us=60  beside mb=24  held=0.75  fill us=152.10  read us=25.31  both us=168.38
+    fill=even 220 GB/s, 8 blocks of 16 KiB  mb=12  wait us=60  beside mb=24  held=0.67  fill us=116.22  read us=30.30  both us=167.39
+    fill=even 250 GB/s, 1 blocks of 64 KiB  mb=12  wait us=60  beside mb=24  held=0.76  fill us=152.77  read us=24.90  both us=168.35
+    fill=even 250 GB/s, 2 blocks of 64 KiB  mb=12  wait us=60  beside mb=24  held=0.73  fill us=157.22  read us=27.81  both us=169.02
+    fill=even 250 GB/s, 8 blocks of 64 KiB  mb=12  wait us=60  beside mb=24  held=0.65  fill us=114.72  read us=29.47  both us=168.51
+    fill=even 250 GB/s, 4 blocks of 16 KiB  mb=12  wait us=60  beside mb=24  held=0.75  fill us=152.00  read us=26.88  both us=170.98
+    fill=even 250 GB/s, 4 blocks of 4 KiB  mb=12  wait us=60  beside mb=24  held=0.79  fill us=154.94  read us=21.66  both us=171.68
+    fill=even 250 GB/s, 8 blocks of 16 KiB  mb=12  wait us=60  beside mb=24  held=0.69  fill us=128.38  read us=32.26  both us=174.88
+    fill=landed, 2 blocks, 4 of 16 KiB  mb=12  wait us=60  beside mb=24  held=0.99  fill us=335.26  read us=48.80  both us=227.74
+    fill=landed, 4 blocks, 2 of 16 KiB  mb=12  wait us=60  beside mb=24  held=0.99  fill us=357.89  read us=55.26  both us=241.15
+    fill=landed, 4 blocks, 4 of 16 KiB  mb=12  wait us=60  beside mb=24  held=0.99  fill us=185.73  read us=12.77  both us=192.86
+    fill=landed, 4 blocks, 2 of 32 KiB  mb=12  wait us=60  beside mb=24  held=1.00  fill us=181.63  read us=11.90  both us=187.90
+    fill=landed, 8 blocks, 4 of 8 KiB  mb=12  wait us=60  beside mb=24  held=0.99  fill us=187.94  read us=14.05  both us=188.74
+    fill=landed, 8 blocks, 4 of 16 KiB  mb=12  wait us=60  beside mb=24  held=1.00  fill us=168.03  read us=10.21  both us=186.69
+    fill=landed, 4 blocks, 8 of 8 KiB  mb=12  wait us=60  beside mb=24  held=1.00  fill us=256.26  read us=35.65  both us=210.02
+    fill=landed, 2 blocks, 2 of 32 KiB  mb=12  wait us=60  beside mb=24  held=1.00  fill us=320.00  read us=48.22  both us=230.05
+[   2.8s] by the time and size of the window
+    fill=none  mb=12  wait us=20  beside mb=0  held=0.00  fill us=0.00  read us=55.20  both us=83.87
+    fill=before, 1 blocks  mb=12  wait us=20  beside mb=0  held=1.00  fill us=68.19  read us=14.53  both us=72.00
+    fill=before, 2 blocks  mb=12  wait us=20  beside mb=0  held=0.93  fill us=66.56  read us=11.33  both us=75.74
+    fill=before, 4 blocks  mb=12  wait us=20  beside mb=0  held=0.49  fill us=45.25  read us=30.72  both us=93.50
+    fill=now, 180 GB/s  mb=12  wait us=20  beside mb=0  held=1.00  fill us=85.18  read us=33.12  both us=83.42
+    fill=now, 200 GB/s  mb=12  wait us=20  beside mb=0  held=1.00  fill us=79.55  read us=26.75  both us=77.70
+    fill=now, 220 GB/s  mb=12  wait us=20  beside mb=0  held=1.00  fill us=73.60  read us=22.85  both us=74.37
+    fill=now, 240 GB/s  mb=12  wait us=20  beside mb=0  held=1.00  fill us=69.89  read us=17.34  both us=69.89
+    fill=now, 260 GB/s  mb=12  wait us=20  beside mb=0  held=1.00  fill us=67.87  read us=13.28  both us=74.43
+    fill=landed, 4 blocks, 4 of 16 KiB  mb=12  wait us=20  beside mb=0  held=1.00  fill us=88.86  read us=30.69  both us=74.78
+    fill=landed, 8 blocks, 4 of 16 KiB  mb=12  wait us=20  beside mb=0  held=1.00  fill us=64.22  read us=15.46  both us=66.40
+    fill=none  mb=12  wait us=40  beside mb=0  held=0.00  fill us=0.00  read us=55.10  both us=103.62
+    fill=before, 1 blocks  mb=12  wait us=40  beside mb=0  held=1.00  fill us=68.00  read us=10.05  both us=82.56
+    fill=before, 2 blocks  mb=12  wait us=40  beside mb=0  held=0.94  fill us=65.76  read us=12.10  both us=87.17
+    fill=before, 4 blocks  mb=12  wait us=40  beside mb=0  held=0.48  fill us=44.54  read us=30.69  both us=113.66
+    fill=now, 180 GB/s  mb=12  wait us=40  beside mb=0  held=1.00  fill us=85.31  read us=14.75  both us=85.79
+    fill=now, 200 GB/s  mb=12  wait us=40  beside mb=0  held=1.00  fill us=79.01  read us=11.62  both us=82.40
+    fill=now, 220 GB/s  mb=12  wait us=40  beside mb=0  held=1.00  fill us=74.56  read us=10.91  both us=82.59
+    fill=now, 240 GB/s  mb=12  wait us=40  beside mb=0  held=1.00  fill us=68.83  read us=10.05  both us=80.93
+    fill=now, 260 GB/s  mb=12  wait us=40  beside mb=0  held=1.00  fill us=68.03  read us=10.05  both us=82.69
+    fill=landed, 4 blocks, 4 of 16 KiB  mb=12  wait us=40  beside mb=0  held=1.00  fill us=78.02  read us=14.88  both us=78.62
+    fill=landed, 8 blocks, 4 of 16 KiB  mb=12  wait us=40  beside mb=0  held=1.00  fill us=63.26  read us=10.02  both us=77.18
+    fill=none  mb=15  wait us=40  beside mb=0  held=0.00  fill us=0.00  read us=67.39  both us=115.84
+    fill=before, 1 blocks  mb=15  wait us=40  beside mb=0  held=0.99  fill us=79.30  read us=13.31  both us=88.96
+    fill=before, 2 blocks  mb=15  wait us=40  beside mb=0  held=0.92  fill us=76.93  read us=13.28  both us=90.91
+    fill=before, 4 blocks  mb=15  wait us=40  beside mb=0  held=0.47  fill us=50.11  read us=38.75  both us=120.67
+    fill=now, 180 GB/s  mb=15  wait us=40  beside mb=0  held=1.00  fill us=102.24  read us=28.48  both us=99.26
+    fill=now, 200 GB/s  mb=15  wait us=40  beside mb=0  held=1.00  fill us=94.30  read us=23.62  both us=93.31
+    fill=now, 220 GB/s  mb=15  wait us=40  beside mb=0  held=1.00  fill us=86.91  read us=16.77  both us=87.90
+    fill=now, 240 GB/s  mb=15  wait us=40  beside mb=0  held=1.00  fill us=82.88  read us=12.99  both us=85.09
+    fill=now, 260 GB/s  mb=15  wait us=40  beside mb=0  held=0.99  fill us=80.86  read us=12.32  both us=90.30
+    fill=landed, 4 blocks, 4 of 16 KiB  mb=15  wait us=40  beside mb=0  held=1.00  fill us=99.04  read us=27.04  both us=90.27
+    fill=landed, 8 blocks, 4 of 16 KiB  mb=15  wait us=40  beside mb=0  held=1.00  fill us=77.15  read us=13.89  both us=83.58
+    fill=none  mb=15  wait us=60  beside mb=0  held=0.00  fill us=0.00  read us=67.39  both us=135.81
+    fill=before, 1 blocks  mb=15  wait us=60  beside mb=0  held=1.00  fill us=78.78  read us=12.10  both us=101.28
+    fill=before, 2 blocks  mb=15  wait us=60  beside mb=0  held=0.93  fill us=77.28  read us=14.14  both us=107.33
+    fill=before, 4 blocks  mb=15  wait us=60  beside mb=0  held=0.47  fill us=49.92  read us=38.62  both us=139.87
+    fill=now, 180 GB/s  mb=15  wait us=60  beside mb=0  held=1.00  fill us=103.14  read us=14.37  both us=103.94
+    fill=now, 200 GB/s  mb=15  wait us=60  beside mb=0  held=1.00  fill us=94.98  read us=13.34  both us=103.49
+    fill=now, 220 GB/s  mb=15  wait us=60  beside mb=0  held=1.00  fill us=87.14  read us=12.13  both us=101.22
+    fill=now, 240 GB/s  mb=15  wait us=60  beside mb=0  held=1.00  fill us=81.66  read us=12.10  both us=101.82
+    fill=now, 260 GB/s  mb=15  wait us=60  beside mb=0  held=0.99  fill us=79.58  read us=12.10  both us=104.96
+    fill=landed, 4 blocks, 4 of 16 KiB  mb=15  wait us=60  beside mb=0  held=1.00  fill us=92.48  read us=13.79  both us=96.96
+    fill=landed, 8 blocks, 4 of 16 KiB  mb=15  wait us=60  beside mb=0  held=1.00  fill us=75.36  read us=12.06  both us=98.27
+    fill=none  mb=15  wait us=80  beside mb=0  held=0.00  fill us=0.00  read us=68.32  both us=156.10
+    fill=before, 1 blocks  mb=15  wait us=80  beside mb=0  held=1.00  fill us=79.97  read us=12.10  both us=122.37
+    fill=before, 2 blocks  mb=15  wait us=80  beside mb=0  held=0.93  fill us=77.15  read us=14.18  both us=128.61
+    fill=before, 4 blocks  mb=15  wait us=80  beside mb=0  held=0.47  fill us=50.40  read us=37.79  both us=159.97
+    fill=now, 180 GB/s  mb=15  wait us=80  beside mb=0  held=1.00  fill us=103.07  read us=12.10  both us=121.63
+    fill=now, 200 GB/s  mb=15  wait us=80  beside mb=0  held=1.00  fill us=94.72  read us=12.10  both us=121.38
+    fill=now, 220 GB/s  mb=15  wait us=80  beside mb=0  held=1.00  fill us=86.98  read us=12.10  both us=121.63
+    fill=now, 240 GB/s  mb=15  wait us=80  beside mb=0  held=1.00  fill us=81.60  read us=12.10  both us=121.86
+    fill=now, 260 GB/s  mb=15  wait us=80  beside mb=0  held=1.00  fill us=79.84  read us=12.10  both us=125.15
+    fill=landed, 4 blocks, 4 of 16 KiB  mb=15  wait us=80  beside mb=0  held=1.00  fill us=91.71  read us=12.10  both us=114.66
+    fill=landed, 8 blocks, 4 of 16 KiB  mb=15  wait us=80  beside mb=0  held=1.00  fill us=75.90  read us=12.10  both us=118.34
+    fill=none  mb=20  wait us=80  beside mb=0  held=0.00  fill us=0.00  read us=87.78  both us=175.58
+    fill=before, 1 blocks  mb=20  wait us=80  beside mb=0  held=0.98  fill us=98.88  read us=16.19  both us=125.54
+    fill=before, 2 blocks  mb=20  wait us=80  beside mb=0  held=0.91  fill us=94.66  read us=16.22  both us=129.98
+    fill=before, 4 blocks  mb=20  wait us=80  beside mb=0  held=0.46  fill us=58.75  read us=50.02  both us=172.13
+    fill=now, 180 GB/s  mb=20  wait us=80  beside mb=0  held=0.98  fill us=130.21  read us=20.77  both us=130.72
+    fill=now, 200 GB/s  mb=20  wait us=80  beside mb=0  held=0.98  fill us=121.76  read us=15.71  both us=125.79
+    fill=now, 220 GB/s  mb=20  wait us=80  beside mb=0  held=0.98  fill us=111.04  read us=16.19  both us=125.70
+    fill=now, 240 GB/s  mb=20  wait us=80  beside mb=0  held=0.98  fill us=103.17  read us=16.19  both us=126.11
+    fill=now, 260 GB/s  mb=20  wait us=80  beside mb=0  held=0.98  fill us=99.01  read us=16.19  both us=129.47
+    fill=landed, 4 blocks, 4 of 16 KiB  mb=20  wait us=80  beside mb=0  held=0.98  fill us=121.02  read us=19.84  both us=123.10
+    fill=landed, 8 blocks, 4 of 16 KiB  mb=20  wait us=80  beside mb=0  held=0.98  fill us=95.49  read us=16.19  both us=122.11
+    fill=none  mb=20  wait us=110  beside mb=0  held=0.00  fill us=0.00  read us=87.81  both us=205.57
+    fill=before, 1 blocks  mb=20  wait us=110  beside mb=0  held=0.98  fill us=98.98  read us=16.19  both us=156.32
+    fill=before, 2 blocks  mb=20  wait us=110  beside mb=0  held=0.91  fill us=94.91  read us=16.22  both us=160.86
+    fill=before, 4 blocks  mb=20  wait us=110  beside mb=0  held=0.47  fill us=59.10  read us=50.05  both us=201.18
+    fill=now, 180 GB/s  mb=20  wait us=110  beside mb=0  held=0.98  fill us=129.92  read us=16.19  both us=154.66
+    fill=now, 200 GB/s  mb=20  wait us=110  beside mb=0  held=0.98  fill us=119.42  read us=16.19  both us=154.56
+    fill=now, 220 GB/s  mb=20  wait us=110  beside mb=0  held=0.98  fill us=109.63  read us=16.19  both us=154.46
+    fill=now, 240 GB/s  mb=20  wait us=110  beside mb=0  held=0.98  fill us=103.33  read us=16.19  both us=155.39
+    fill=now, 260 GB/s  mb=20  wait us=110  beside mb=0  held=0.97  fill us=98.98  read us=16.19  both us=158.75
+    fill=landed, 4 blocks, 4 of 16 KiB  mb=20  wait us=110  beside mb=0  held=0.98  fill us=116.74  read us=16.19  both us=148.00
+    fill=landed, 8 blocks, 4 of 16 KiB  mb=20  wait us=110  beside mb=0  held=0.98  fill us=95.87  read us=16.19  both us=152.77
+[   3.2s] beside latency-bound kernels
+    fill=none  mb=15  beside mb=0  held=0.00  fill us=0.00  read us=67.39  both us=86.18  walk of loads=20  walk us=18.78
+    fill=before, 1 blocks  mb=15  beside mb=0  held=1.00  fill us=80.42  read us=21.22  both us=81.12  walk of loads=20  walk us=59.90
+    fill=before, 2 blocks  mb=15  beside mb=0  held=0.93  fill us=76.96  read us=14.14  both us=94.24  walk of loads=20  walk us=80.10
+    fill=before, 4 blocks  mb=15  beside mb=0  held=0.47  fill us=50.40  read us=37.89  both us=97.34  walk of loads=20  walk us=59.46
+    fill=now, 180 GB/s  mb=15  beside mb=0  held=1.00  fill us=102.53  read us=58.59  both us=101.28  walk of loads=20  walk us=42.69
+    fill=now, 200 GB/s  mb=15  beside mb=0  held=1.00  fill us=94.24  read us=51.87  both us=94.75  walk of loads=20  walk us=42.88
+    fill=now, 220 GB/s  mb=15  beside mb=0  held=1.00  fill us=87.52  read us=44.10  both us=88.54  walk of loads=20  walk us=44.45
+    fill=now, 240 GB/s  mb=15  beside mb=0  held=1.00  fill us=82.56  read us=36.45  both us=83.71  walk of loads=20  walk us=47.26
+    fill=now, 260 GB/s  mb=15  beside mb=0  held=0.99  fill us=80.26  read us=11.23  both us=92.38  walk of loads=20  walk us=81.15
+    fill=landed, 4 blocks, 4 of 16 KiB  mb=15  beside mb=0  held=1.00  fill us=125.57  read us=55.17  both us=90.59  walk of loads=20  walk us=35.42
+    fill=landed, 8 blocks, 4 of 16 KiB  mb=15  beside mb=0  held=1.00  fill us=76.83  read us=18.46  both us=77.79  walk of loads=20  walk us=59.33
+    fill=none  mb=15  beside mb=0  held=0.00  fill us=0.00  read us=67.42  both us=126.82  walk of loads=100  walk us=59.39
+    fill=before, 1 blocks  mb=15  beside mb=0  held=1.00  fill us=78.98  read us=12.10  both us=120.80  walk of loads=100  walk us=108.70
+    fill=before, 2 blocks  mb=15  beside mb=0  held=0.93  fill us=76.80  read us=14.14  both us=133.92  walk of loads=100  walk us=119.78
+    fill=before, 4 blocks  mb=15  beside mb=0  held=0.49  fill us=50.30  read us=37.89  both us=136.90  walk of loads=100  walk us=99.01
+    fill=now, 180 GB/s  mb=15  beside mb=0  held=1.00  fill us=102.69  read us=14.18  both us=103.90  walk of loads=100  walk us=89.73
+    fill=now, 200 GB/s  mb=15  beside mb=0  held=1.00  fill us=94.85  read us=13.22  both us=103.39  walk of loads=100  walk us=90.18
+    fill=now, 220 GB/s  mb=15  beside mb=0  held=1.00  fill us=87.01  read us=12.10  both us=103.07  walk of loads=100  walk us=90.98
+    fill=now, 240 GB/s  mb=15  beside mb=0  held=1.00  fill us=81.95  read us=12.10  both us=105.82  walk of loads=100  walk us=93.73
+    fill=now, 260 GB/s  mb=15  beside mb=0  held=1.00  fill us=80.19  read us=12.10  both us=131.17  walk of loads=100  walk us=119.07
+    fill=landed, 4 blocks, 4 of 16 KiB  mb=15  beside mb=0  held=1.00  fill us=93.73  read us=15.62  both us=97.06  walk of loads=100  walk us=81.44
+    fill=landed, 8 blocks, 4 of 16 KiB  mb=15  beside mb=0  held=1.00  fill us=75.94  read us=12.10  both us=118.05  walk of loads=100  walk us=105.95
+    fill=none  mb=15  beside mb=0  held=0.00  fill us=0.00  read us=66.59  both us=176.58  walk of loads=200  walk us=109.98
+    fill=before, 1 blocks  mb=15  beside mb=0  held=1.00  fill us=79.14  read us=12.10  both us=169.95  walk of loads=200  walk us=157.86
+    fill=before, 2 blocks  mb=15  beside mb=0  held=0.93  fill us=76.51  read us=14.14  both us=183.01  walk of loads=200  walk us=168.86
+    fill=before, 4 blocks  mb=15  beside mb=0  held=0.49  fill us=50.59  read us=38.62  both us=187.04  walk of loads=200  walk us=148.42
+    fill=now, 180 GB/s  mb=15  beside mb=0  held=1.00  fill us=103.49  read us=12.10  both us=152.10  walk of loads=200  walk us=140.00
+    fill=now, 200 GB/s  mb=15  beside mb=0  held=1.00  fill us=94.91  read us=12.10  both us=152.29  walk of loads=200  walk us=140.19
+    fill=now, 220 GB/s  mb=15  beside mb=0  held=1.00  fill us=87.04  read us=12.10  both us=152.29  walk of loads=200  walk us=140.19
+    fill=now, 240 GB/s  mb=15  beside mb=0  held=1.00  fill us=82.50  read us=12.10  both us=156.19  walk of loads=200  walk us=144.10
+    fill=now, 260 GB/s  mb=15  beside mb=0  held=1.00  fill us=79.94  read us=12.10  both us=179.97  walk of loads=200  walk us=167.87
+    fill=landed, 4 blocks, 4 of 16 KiB  mb=15  beside mb=0  held=1.00  fill us=92.42  read us=12.10  both us=143.36  walk of loads=200  walk us=131.26
+    fill=landed, 8 blocks, 4 of 16 KiB  mb=15  beside mb=0  held=1.00  fill us=75.71  read us=12.10  both us=165.92  walk of loads=200  walk us=153.82
+[   9.8s] the windows of a layer by the number of Sparks
+    sparks=1  window=WO  reads mb=75.50  walk of loads=20  fill=none  mb=15  held=0.00  fill us=0.00  read us=324.45  both us=343.78
+    sparks=1  window=WO  reads mb=75.50  walk of loads=20  fill=before, 1 blocks  mb=15  held=1.00  fill us=92.13  read us=278.02  both us=336.67
+    sparks=1  window=WO  reads mb=75.50  walk of loads=20  fill=before, 2 blocks  mb=15  held=0.92  fill us=77.18  read us=269.12  both us=348.86
+    sparks=1  window=WO  reads mb=75.50  walk of loads=20  fill=before, 4 blocks  mb=15  held=0.49  fill us=50.18  read us=295.90  both us=355.26
+    sparks=1  window=WO  reads mb=75.50  walk of loads=20  fill=now, 180 GB/s  mb=15  held=1.00  fill us=121.95  read us=316.74  both us=359.17
+    sparks=1  window=WO  reads mb=75.50  walk of loads=20  fill=now, 200 GB/s  mb=15  held=1.00  fill us=110.30  read us=308.13  both us=351.39
+    sparks=1  window=WO  reads mb=75.50  walk of loads=20  fill=now, 220 GB/s  mb=15  held=1.00  fill us=102.11  read us=300.19  both us=344.67
+    sparks=1  window=WO  reads mb=75.50  walk of loads=20  fill=now, 240 GB/s  mb=15  held=1.00  fill us=95.62  read us=294.24  both us=345.50
+    sparks=1  window=WO  reads mb=75.50  walk of loads=20  fill=now, 260 GB/s  mb=15  held=1.00  fill us=80.29  read us=267.20  both us=348.10
+    sparks=1  window=WO  reads mb=75.50  walk of loads=20  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=317.89  read us=340.45  both us=375.65
+    sparks=1  window=WO  reads mb=75.50  walk of loads=20  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=91.68  read us=273.06  both us=332.74
+    sparks=1  window=WO  reads mb=75.50  walk of loads=50  fill=none  mb=15  held=0.00  fill us=0.00  read us=324.42  both us=357.63
+    sparks=1  window=WO  reads mb=75.50  walk of loads=50  fill=before, 1 blocks  mb=15  held=1.00  fill us=78.98  read us=268.93  both us=353.79
+    sparks=1  window=WO  reads mb=75.50  walk of loads=50  fill=before, 2 blocks  mb=15  held=0.93  fill us=76.70  read us=269.12  both us=364.06
+    sparks=1  window=WO  reads mb=75.50  walk of loads=50  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.78  read us=296.80  both us=370.40
+    sparks=1  window=WO  reads mb=75.50  walk of loads=50  fill=now, 180 GB/s  mb=15  held=1.00  fill us=118.72  read us=297.57  both us=357.38
+    sparks=1  window=WO  reads mb=75.50  walk of loads=50  fill=now, 200 GB/s  mb=15  held=1.00  fill us=109.02  read us=288.77  both us=350.02
+    sparks=1  window=WO  reads mb=75.50  walk of loads=50  fill=now, 220 GB/s  mb=15  held=1.00  fill us=101.38  read us=281.02  both us=343.42
+    sparks=1  window=WO  reads mb=75.50  walk of loads=50  fill=now, 240 GB/s  mb=15  held=1.00  fill us=93.34  read us=269.41  both us=338.18
+    sparks=1  window=WO  reads mb=75.50  walk of loads=50  fill=now, 260 GB/s  mb=15  held=0.99  fill us=80.38  read us=269.12  both us=362.53
+    sparks=1  window=WO  reads mb=75.50  walk of loads=50  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=211.87  read us=308.16  both us=360.67
+    sparks=1  window=WO  reads mb=75.50  walk of loads=50  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=76.03  read us=268.13  both us=349.70
+    sparks=1  window=WO  reads mb=75.50  walk of loads=100  fill=none  mb=15  held=0.00  fill us=0.00  read us=323.42  both us=382.82
+    sparks=1  window=WO  reads mb=75.50  walk of loads=100  fill=before, 1 blocks  mb=15  held=1.00  fill us=79.49  read us=269.09  both us=377.79
+    sparks=1  window=WO  reads mb=75.50  walk of loads=100  fill=before, 2 blocks  mb=15  held=0.92  fill us=77.28  read us=269.09  both us=388.03
+    sparks=1  window=WO  reads mb=75.50  walk of loads=100  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.18  read us=295.94  both us=395.23
+    sparks=1  window=WO  reads mb=75.50  walk of loads=100  fill=now, 180 GB/s  mb=15  held=1.00  fill us=114.98  read us=269.28  both us=358.66
+    sparks=1  window=WO  reads mb=75.50  walk of loads=100  fill=now, 200 GB/s  mb=15  held=1.00  fill us=95.17  read us=268.51  both us=359.26
+    sparks=1  window=WO  reads mb=75.50  walk of loads=100  fill=now, 220 GB/s  mb=15  held=1.00  fill us=87.14  read us=268.86  both us=360.10
+    sparks=1  window=WO  reads mb=75.50  walk of loads=100  fill=now, 240 GB/s  mb=15  held=1.00  fill us=82.62  read us=267.10  both us=360.54
+    sparks=1  window=WO  reads mb=75.50  walk of loads=100  fill=now, 260 GB/s  mb=15  held=1.00  fill us=80.00  read us=269.12  both us=387.78
+    sparks=1  window=WO  reads mb=75.50  walk of loads=100  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=94.72  read us=269.66  both us=352.26
+    sparks=1  window=WO  reads mb=75.50  walk of loads=100  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=75.84  read us=267.10  both us=372.86
+    sparks=1  window=WO  reads mb=75.50  walk of loads=150  fill=none  mb=15  held=0.00  fill us=0.00  read us=323.42  both us=407.36
+    sparks=1  window=WO  reads mb=75.50  walk of loads=150  fill=before, 1 blocks  mb=15  held=1.00  fill us=80.61  read us=268.10  both us=402.66
+    sparks=1  window=WO  reads mb=75.50  walk of loads=150  fill=before, 2 blocks  mb=15  held=0.93  fill us=76.80  read us=269.15  both us=414.14
+    sparks=1  window=WO  reads mb=75.50  walk of loads=150  fill=before, 4 blocks  mb=15  held=0.49  fill us=50.21  read us=295.94  both us=419.55
+    sparks=1  window=WO  reads mb=75.50  walk of loads=150  fill=now, 180 GB/s  mb=15  held=1.00  fill us=103.10  read us=268.13  both us=383.55
+    sparks=1  window=WO  reads mb=75.50  walk of loads=150  fill=now, 200 GB/s  mb=15  held=0.98  fill us=94.98  read us=268.10  both us=383.49
+    sparks=1  window=WO  reads mb=75.50  walk of loads=150  fill=now, 220 GB/s  mb=15  held=1.00  fill us=87.14  read us=268.10  both us=383.30
+    sparks=1  window=WO  reads mb=75.50  walk of loads=150  fill=now, 240 GB/s  mb=15  held=1.00  fill us=81.82  read us=267.10  both us=387.33
+    sparks=1  window=WO  reads mb=75.50  walk of loads=150  fill=now, 260 GB/s  mb=15  held=1.00  fill us=80.16  read us=268.13  both us=411.71
+    sparks=1  window=WO  reads mb=75.50  walk of loads=150  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=92.38  read us=268.10  both us=375.04
+    sparks=1  window=WO  reads mb=75.50  walk of loads=150  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=75.84  read us=268.13  both us=397.89
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=20  fill=none  mb=12  held=0.00  fill us=0.00  read us=173.95  both us=192.86
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=20  fill=before, 1 blocks  mb=12  held=1.00  fill us=68.38  read us=131.74  both us=191.26
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=20  fill=before, 2 blocks  mb=12  held=0.94  fill us=66.56  read us=130.91  both us=202.30
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=20  fill=before, 4 blocks  mb=12  held=0.50  fill us=44.93  read us=151.55  both us=205.63
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=20  fill=now, 180 GB/s  mb=12  held=1.00  fill us=100.74  read us=161.41  both us=204.38
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=20  fill=now, 200 GB/s  mb=12  held=1.00  fill us=94.08  read us=155.68  both us=198.62
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=20  fill=now, 220 GB/s  mb=12  held=1.00  fill us=87.39  read us=149.31  both us=193.79
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=20  fill=now, 240 GB/s  mb=12  held=1.00  fill us=82.08  read us=141.41  both us=189.22
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=20  fill=now, 260 GB/s  mb=12  held=0.97  fill us=67.78  read us=129.89  both us=199.97
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=20  fill=landed, 4 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=208.22  read us=176.58  both us=212.29
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=20  fill=landed, 8 blocks, 4 of 16 KiB  mb=12  held=0.99  fill us=65.02  read us=133.47  both us=191.78
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=50  fill=none  mb=12  held=0.00  fill us=0.00  read us=175.97  both us=223.62
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=50  fill=before, 1 blocks  mb=12  held=0.97  fill us=68.96  read us=135.14  both us=224.26
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=50  fill=before, 2 blocks  mb=12  held=0.86  fill us=66.50  read us=147.52  both us=245.79
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=50  fill=before, 4 blocks  mb=12  held=0.48  fill us=45.18  read us=153.41  both us=222.69
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=50  fill=now, 180 GB/s  mb=12  held=1.00  fill us=100.45  read us=144.93  both us=205.60
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=50  fill=now, 200 GB/s  mb=12  held=1.00  fill us=92.06  read us=138.21  both us=200.26
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=50  fill=now, 220 GB/s  mb=12  held=1.00  fill us=82.37  read us=132.90  both us=196.45
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=50  fill=now, 240 GB/s  mb=12  held=1.00  fill us=69.31  read us=130.66  both us=198.46
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=50  fill=now, 260 GB/s  mb=12  held=1.00  fill us=68.29  read us=130.88  both us=215.14
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=50  fill=landed, 4 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=123.94  read us=144.77  both us=198.66
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=50  fill=landed, 8 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=63.90  read us=129.89  both us=203.81
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=100  fill=none  mb=12  held=0.00  fill us=0.00  read us=174.94  both us=234.05
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=100  fill=before, 1 blocks  mb=12  held=1.00  fill us=68.48  read us=129.86  both us=233.18
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=100  fill=before, 2 blocks  mb=12  held=0.93  fill us=66.43  read us=130.91  both us=242.08
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=100  fill=before, 4 blocks  mb=12  held=0.49  fill us=44.93  read us=150.53  both us=245.38
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=100  fill=now, 180 GB/s  mb=12  held=1.00  fill us=86.43  read us=129.89  both us=218.43
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=100  fill=now, 200 GB/s  mb=12  held=1.00  fill us=79.07  read us=129.89  both us=218.69
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=100  fill=now, 220 GB/s  mb=12  held=1.00  fill us=74.78  read us=129.89  both us=218.43
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=100  fill=now, 240 GB/s  mb=12  held=1.00  fill us=69.09  read us=129.89  both us=221.50
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=100  fill=now, 260 GB/s  mb=12  held=1.00  fill us=68.03  read us=129.89  both us=239.33
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=100  fill=landed, 4 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=76.10  read us=129.89  both us=210.24
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=100  fill=landed, 8 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=63.62  read us=129.89  both us=228.00
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=150  fill=none  mb=12  held=0.00  fill us=0.00  read us=173.92  both us=258.21
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=150  fill=before, 1 blocks  mb=12  held=1.00  fill us=67.01  read us=129.89  both us=257.12
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=150  fill=before, 2 blocks  mb=12  held=0.94  fill us=66.43  read us=130.91  both us=266.30
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=150  fill=before, 4 blocks  mb=12  held=0.49  fill us=44.90  read us=150.50  both us=269.86
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=150  fill=now, 180 GB/s  mb=12  held=1.00  fill us=85.70  read us=130.88  both us=243.62
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=150  fill=now, 200 GB/s  mb=12  held=1.00  fill us=79.26  read us=130.82  both us=243.39
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=150  fill=now, 220 GB/s  mb=12  held=1.00  fill us=74.30  read us=129.89  both us=243.17
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=150  fill=now, 240 GB/s  mb=12  held=1.00  fill us=69.25  read us=129.89  both us=245.73
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=150  fill=now, 260 GB/s  mb=12  held=1.00  fill us=68.03  read us=129.89  both us=264.64
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=150  fill=landed, 4 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=76.38  read us=130.91  both us=235.90
+    sparks=1  window=FFN  reads mb=40.30  walk of loads=150  fill=landed, 8 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=63.62  read us=129.89  both us=252.86
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=20  fill=none  mb=12  held=0.00  fill us=0.00  read us=229.18  both us=248.38
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=20  fill=before, 1 blocks  mb=12  held=1.00  fill us=66.98  read us=187.84  both us=248.67
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=20  fill=before, 2 blocks  mb=12  held=0.94  fill us=66.37  read us=185.15  both us=255.84
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=20  fill=before, 4 blocks  mb=12  held=0.48  fill us=45.09  read us=204.64  both us=259.10
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=20  fill=now, 180 GB/s  mb=12  held=1.00  fill us=102.18  read us=216.29  both us=258.91
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=20  fill=now, 200 GB/s  mb=12  held=1.00  fill us=93.47  read us=211.97  both us=255.14
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=20  fill=now, 220 GB/s  mb=12  held=1.00  fill us=87.74  read us=204.19  both us=248.61
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=20  fill=now, 240 GB/s  mb=12  held=1.00  fill us=82.27  read us=196.96  both us=244.67
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=20  fill=now, 260 GB/s  mb=12  held=1.00  fill us=67.97  read us=185.15  both us=254.72
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=20  fill=landed, 4 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=227.20  read us=231.90  both us=267.52
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=20  fill=landed, 8 blocks, 4 of 16 KiB  mb=12  held=0.99  fill us=64.19  read us=187.71  both us=245.82
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=50  fill=none  mb=12  held=0.00  fill us=0.00  read us=233.44  both us=268.29
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=50  fill=before, 1 blocks  mb=12  held=1.00  fill us=68.38  read us=186.21  both us=264.45
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=50  fill=before, 2 blocks  mb=12  held=0.93  fill us=65.86  read us=187.23  both us=273.60
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=50  fill=before, 4 blocks  mb=12  held=0.48  fill us=44.96  read us=207.52  both us=276.80
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=50  fill=now, 180 GB/s  mb=12  held=1.00  fill us=99.84  read us=199.94  both us=260.38
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=50  fill=now, 200 GB/s  mb=12  held=1.00  fill us=91.71  read us=191.94  both us=253.38
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=50  fill=now, 220 GB/s  mb=12  held=1.00  fill us=83.04  read us=187.33  both us=249.25
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=50  fill=now, 240 GB/s  mb=12  held=1.00  fill us=69.31  read us=185.18  both us=252.32
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=50  fill=now, 260 GB/s  mb=12  held=1.00  fill us=68.35  read us=184.32  both us=269.95
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=50  fill=landed, 4 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=126.27  read us=199.68  both us=253.38
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=50  fill=landed, 8 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=63.58  read us=184.16  both us=257.44
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=100  fill=none  mb=12  held=0.00  fill us=0.00  read us=229.18  both us=288.22
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=100  fill=before, 1 blocks  mb=12  held=1.00  fill us=68.19  read us=185.09  both us=286.50
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=100  fill=before, 2 blocks  mb=12  held=0.94  fill us=65.89  read us=185.18  both us=296.06
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=100  fill=before, 4 blocks  mb=12  held=0.49  fill us=45.22  read us=204.83  both us=299.17
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=100  fill=now, 180 GB/s  mb=12  held=1.00  fill us=86.08  read us=185.09  both us=273.44
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=100  fill=now, 200 GB/s  mb=12  held=1.00  fill us=78.94  read us=184.13  both us=271.71
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=100  fill=now, 220 GB/s  mb=12  held=1.00  fill us=74.78  read us=184.16  both us=273.15
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=100  fill=now, 240 GB/s  mb=12  held=1.00  fill us=69.86  read us=185.15  both us=276.38
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=100  fill=now, 260 GB/s  mb=12  held=1.00  fill us=68.10  read us=185.18  both us=293.98
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=100  fill=landed, 4 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=76.35  read us=184.16  both us=264.48
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=100  fill=landed, 8 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=63.87  read us=184.16  both us=283.04
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=150  fill=none  mb=12  held=0.00  fill us=0.00  read us=229.22  both us=313.15
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=150  fill=before, 1 blocks  mb=12  held=1.00  fill us=67.01  read us=185.02  both us=311.55
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=150  fill=before, 2 blocks  mb=12  held=0.94  fill us=66.21  read us=185.18  both us=320.64
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=150  fill=before, 4 blocks  mb=12  held=0.51  fill us=45.06  read us=206.66  both us=326.02
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=150  fill=now, 180 GB/s  mb=12  held=1.00  fill us=86.88  read us=184.13  both us=297.73
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=150  fill=now, 200 GB/s  mb=12  held=1.00  fill us=79.36  read us=185.18  both us=298.34
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=150  fill=now, 220 GB/s  mb=12  held=1.00  fill us=74.56  read us=184.16  both us=297.34
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=150  fill=now, 240 GB/s  mb=12  held=1.00  fill us=69.06  read us=185.18  both us=301.25
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=150  fill=now, 260 GB/s  mb=12  held=1.00  fill us=68.35  read us=186.18  both us=320.67
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=150  fill=landed, 4 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=76.03  read us=184.16  both us=288.22
+    sparks=1  window=NEXT  reads mb=53.10  walk of loads=150  fill=landed, 8 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=63.71  read us=185.06  both us=307.23
+    sparks=2  window=WO  reads mb=37.80  walk of loads=20  fill=none  mb=18  held=0.00  fill us=0.00  read us=164.54  both us=182.72
+    sparks=2  window=WO  reads mb=37.80  walk of loads=20  fill=before, 1 blocks  mb=18  held=0.97  fill us=106.78  read us=113.06  both us=177.12
+    sparks=2  window=WO  reads mb=37.80  walk of loads=20  fill=before, 2 blocks  mb=18  held=0.90  fill us=87.62  read us=99.17  both us=188.86
+    sparks=2  window=WO  reads mb=37.80  walk of loads=20  fill=before, 4 blocks  mb=18  held=0.48  fill us=56.26  read us=129.89  both us=193.86
+    sparks=2  window=WO  reads mb=37.80  walk of loads=20  fill=now, 180 GB/s  mb=18  held=0.98  fill us=140.77  read us=161.25  both us=203.36
+    sparks=2  window=WO  reads mb=37.80  walk of loads=20  fill=now, 200 GB/s  mb=18  held=0.98  fill us=126.72  read us=150.78  both us=194.05
+    sparks=2  window=WO  reads mb=37.80  walk of loads=20  fill=now, 220 GB/s  mb=18  held=0.98  fill us=117.25  read us=141.06  both us=186.56
+    sparks=2  window=WO  reads mb=37.80  walk of loads=20  fill=now, 240 GB/s  mb=18  held=0.98  fill us=110.02  read us=132.61  both us=180.45
+    sparks=2  window=WO  reads mb=37.80  walk of loads=20  fill=now, 260 GB/s  mb=18  held=0.97  fill us=92.80  read us=97.54  both us=186.91
+    sparks=2  window=WO  reads mb=37.80  walk of loads=20  fill=landed, 4 blocks, 4 of 16 KiB  mb=18  held=0.98  fill us=231.36  read us=170.91  both us=205.98
+    sparks=2  window=WO  reads mb=37.80  walk of loads=20  fill=landed, 8 blocks, 4 of 16 KiB  mb=18  held=0.98  fill us=113.22  read us=113.73  both us=172.67
+    sparks=2  window=WO  reads mb=37.80  walk of loads=50  fill=none  mb=18  held=0.00  fill us=0.00  read us=163.52  both us=197.31
+    sparks=2  window=WO  reads mb=37.80  walk of loads=50  fill=before, 1 blocks  mb=18  held=0.98  fill us=91.17  read us=97.09  both us=189.66
+    sparks=2  window=WO  reads mb=37.80  walk of loads=50  fill=before, 2 blocks  mb=18  held=0.91  fill us=87.94  read us=99.17  both us=203.71
+    sparks=2  window=WO  reads mb=37.80  walk of loads=50  fill=before, 4 blocks  mb=18  held=0.48  fill us=55.78  read us=129.86  both us=208.38
+    sparks=2  window=WO  reads mb=37.80  walk of loads=50  fill=now, 180 GB/s  mb=18  held=0.98  fill us=139.49  read us=141.79  both us=202.62
+    sparks=2  window=WO  reads mb=37.80  walk of loads=50  fill=now, 200 GB/s  mb=18  held=0.98  fill us=127.71  read us=131.68  both us=193.15
+    sparks=2  window=WO  reads mb=37.80  walk of loads=50  fill=now, 220 GB/s  mb=18  held=0.98  fill us=117.34  read us=121.95  both us=184.86
+    sparks=2  window=WO  reads mb=37.80  walk of loads=50  fill=now, 240 GB/s  mb=18  held=0.98  fill us=109.38  read us=110.72  both us=179.39
+    sparks=2  window=WO  reads mb=37.80  walk of loads=50  fill=now, 260 GB/s  mb=18  held=0.98  fill us=92.51  read us=97.12  both us=200.80
+    sparks=2  window=WO  reads mb=37.80  walk of loads=50  fill=landed, 4 blocks, 4 of 16 KiB  mb=18  held=0.98  fill us=214.37  read us=152.42  both us=205.82
+    sparks=2  window=WO  reads mb=37.80  walk of loads=50  fill=landed, 8 blocks, 4 of 16 KiB  mb=18  held=0.98  fill us=88.03  read us=97.12  both us=186.21
+    sparks=2  window=WO  reads mb=37.80  walk of loads=100  fill=none  mb=18  held=0.00  fill us=0.00  read us=163.68  both us=223.01
+    sparks=2  window=WO  reads mb=37.80  walk of loads=100  fill=before, 1 blocks  mb=18  held=0.98  fill us=91.52  read us=97.09  both us=214.46
+    sparks=2  window=WO  reads mb=37.80  walk of loads=100  fill=before, 2 blocks  mb=18  held=0.91  fill us=87.68  read us=100.16  both us=228.32
+    sparks=2  window=WO  reads mb=37.80  walk of loads=100  fill=before, 4 blocks  mb=18  held=0.47  fill us=56.03  read us=129.89  both us=233.70
+    sparks=2  window=WO  reads mb=37.80  walk of loads=100  fill=now, 180 GB/s  mb=18  held=0.97  fill us=133.18  read us=111.81  both us=201.18
+    sparks=2  window=WO  reads mb=37.80  walk of loads=100  fill=now, 200 GB/s  mb=18  held=0.98  fill us=123.58  read us=101.47  both us=192.99
+    sparks=2  window=WO  reads mb=37.80  walk of loads=100  fill=now, 220 GB/s  mb=18  held=0.98  fill us=104.45  read us=96.38  both us=190.08
+    sparks=2  window=WO  reads mb=37.80  walk of loads=100  fill=now, 240 GB/s  mb=18  held=0.98  fill us=94.05  read us=97.09  both us=195.87
+    sparks=2  window=WO  reads mb=37.80  walk of loads=100  fill=now, 260 GB/s  mb=18  held=0.98  fill us=92.35  read us=98.11  both us=227.36
+    sparks=2  window=WO  reads mb=37.80  walk of loads=100  fill=landed, 4 blocks, 4 of 16 KiB  mb=18  held=0.98  fill us=143.68  read us=107.87  both us=190.69
+    sparks=2  window=WO  reads mb=37.80  walk of loads=100  fill=landed, 8 blocks, 4 of 16 KiB  mb=18  held=0.98  fill us=88.16  read us=97.09  both us=210.46
+    sparks=2  window=WO  reads mb=37.80  walk of loads=150  fill=none  mb=18  held=0.00  fill us=0.00  read us=163.65  both us=247.26
+    sparks=2  window=WO  reads mb=37.80  walk of loads=150  fill=before, 1 blocks  mb=18  held=0.98  fill us=91.04  read us=97.09  both us=239.26
+    sparks=2  window=WO  reads mb=37.80  walk of loads=150  fill=before, 2 blocks  mb=18  held=0.90  fill us=87.78  read us=100.16  both us=253.38
+    sparks=2  window=WO  reads mb=37.80  walk of loads=150  fill=before, 4 blocks  mb=18  held=0.47  fill us=56.48  read us=129.12  both us=258.59
+    sparks=2  window=WO  reads mb=37.80  walk of loads=150  fill=now, 180 GB/s  mb=18  held=0.98  fill us=119.74  read us=97.12  both us=215.49
+    sparks=2  window=WO  reads mb=37.80  walk of loads=150  fill=now, 200 GB/s  mb=18  held=0.98  fill us=109.86  read us=97.09  both us=214.66
+    sparks=2  window=WO  reads mb=37.80  walk of loads=150  fill=now, 220 GB/s  mb=18  held=0.98  fill us=101.38  read us=97.12  both us=215.52
+    sparks=2  window=WO  reads mb=37.80  walk of loads=150  fill=now, 240 GB/s  mb=18  held=0.98  fill us=95.10  read us=97.12  both us=219.78
+    sparks=2  window=WO  reads mb=37.80  walk of loads=150  fill=now, 260 GB/s  mb=18  held=0.98  fill us=91.87  read us=97.12  both us=250.18
+    sparks=2  window=WO  reads mb=37.80  walk of loads=150  fill=landed, 4 blocks, 4 of 16 KiB  mb=18  held=0.98  fill us=106.82  read us=97.06  both us=206.34
+    sparks=2  window=WO  reads mb=37.80  walk of loads=150  fill=landed, 8 blocks, 4 of 16 KiB  mb=18  held=0.98  fill us=88.26  read us=97.12  both us=234.66
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=20  fill=none  mb=15  held=0.00  fill us=0.00  read us=99.14  both us=118.14
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=20  fill=before, 1 blocks  mb=15  held=1.00  fill us=92.38  read us=52.16  both us=112.10
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=20  fill=before, 2 blocks  mb=15  held=0.93  fill us=77.31  read us=44.86  both us=125.50
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=20  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.18  read us=70.18  both us=129.06
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=20  fill=now, 180 GB/s  mb=15  held=1.00  fill us=120.45  read us=92.48  both us=134.69
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=20  fill=now, 200 GB/s  mb=15  held=1.00  fill us=110.34  read us=83.58  both us=126.98
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=20  fill=now, 220 GB/s  mb=15  held=1.00  fill us=101.79  read us=75.30  both us=120.16
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=20  fill=now, 240 GB/s  mb=15  held=1.00  fill us=94.75  read us=67.14  both us=115.07
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=20  fill=now, 260 GB/s  mb=15  held=0.99  fill us=79.94  read us=42.91  both us=124.48
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=20  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=154.66  read us=93.98  both us=129.73
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=20  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=88.45  read us=49.02  both us=108.51
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=50  fill=none  mb=15  held=0.00  fill us=0.00  read us=99.17  both us=134.24
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=50  fill=before, 1 blocks  mb=15  held=1.00  fill us=79.20  read us=43.84  both us=128.96
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=50  fill=before, 2 blocks  mb=15  held=0.93  fill us=76.83  read us=44.90  both us=139.94
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=50  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.82  read us=69.63  both us=143.33
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=50  fill=now, 180 GB/s  mb=15  held=1.00  fill us=118.34  read us=72.16  both us=132.70
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=50  fill=now, 200 GB/s  mb=15  held=1.00  fill us=108.61  read us=63.90  both us=124.77
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=50  fill=now, 220 GB/s  mb=15  held=1.00  fill us=101.15  read us=56.32  both us=119.10
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=50  fill=now, 240 GB/s  mb=15  held=1.00  fill us=94.18  read us=46.56  both us=114.34
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=50  fill=now, 260 GB/s  mb=15  held=1.00  fill us=79.87  read us=43.84  both us=137.09
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=50  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=137.79  read us=74.91  both us=128.54
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=50  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=76.54  read us=43.84  both us=124.96
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=100  fill=none  mb=15  held=0.00  fill us=0.00  read us=99.14  both us=157.95
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=100  fill=before, 1 blocks  mb=15  held=1.00  fill us=80.61  read us=43.84  both us=153.63
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=100  fill=before, 2 blocks  mb=15  held=0.92  fill us=76.67  read us=44.90  both us=164.64
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=100  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.27  read us=70.37  both us=168.96
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=100  fill=now, 180 GB/s  mb=15  held=1.00  fill us=114.62  read us=45.15  both us=134.59
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=100  fill=now, 200 GB/s  mb=15  held=1.00  fill us=94.94  read us=43.39  both us=134.21
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=100  fill=now, 220 GB/s  mb=15  held=1.00  fill us=87.10  read us=42.91  both us=133.98
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=100  fill=now, 240 GB/s  mb=15  held=1.00  fill us=82.46  read us=43.87  both us=138.98
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=100  fill=now, 260 GB/s  mb=15  held=1.00  fill us=80.03  read us=43.87  both us=162.82
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=100  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=92.58  read us=44.74  both us=127.49
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=100  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=75.74  read us=43.84  both us=149.22
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=150  fill=none  mb=15  held=0.00  fill us=0.00  read us=99.17  both us=183.30
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=150  fill=before, 1 blocks  mb=15  held=1.00  fill us=79.49  read us=43.87  both us=178.30
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=150  fill=before, 2 blocks  mb=15  held=0.93  fill us=77.54  read us=44.90  both us=189.73
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=150  fill=before, 4 blocks  mb=15  held=0.47  fill us=50.27  read us=69.63  both us=193.54
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=150  fill=now, 180 GB/s  mb=15  held=1.00  fill us=103.33  read us=43.87  both us=158.82
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=150  fill=now, 200 GB/s  mb=15  held=1.00  fill us=95.14  read us=43.84  both us=159.49
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=150  fill=now, 220 GB/s  mb=15  held=1.00  fill us=88.38  read us=43.84  both us=159.74
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=150  fill=now, 240 GB/s  mb=15  held=1.00  fill us=82.66  read us=43.87  both us=163.14
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=150  fill=now, 260 GB/s  mb=15  held=0.99  fill us=79.87  read us=43.84  both us=187.78
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=150  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=92.51  read us=43.87  both us=151.01
+    sparks=2  window=FFN  reads mb=22.60  walk of loads=150  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=76.22  read us=43.84  both us=172.96
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=20  fill=none  mb=15  held=0.00  fill us=0.00  read us=140.13  both us=159.33
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=20  fill=before, 1 blocks  mb=15  held=1.00  fill us=91.30  read us=93.06  both us=153.22
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=20  fill=before, 2 blocks  mb=15  held=0.93  fill us=77.22  read us=85.86  both us=166.46
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=20  fill=before, 4 blocks  mb=15  held=0.49  fill us=50.34  read us=110.59  both us=169.50
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=20  fill=now, 180 GB/s  mb=15  held=1.00  fill us=120.96  read us=132.42  both us=175.01
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=20  fill=now, 200 GB/s  mb=15  held=0.96  fill us=114.82  read us=125.18  both us=168.19
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=20  fill=now, 220 GB/s  mb=15  held=1.00  fill us=101.79  read us=116.54  both us=161.06
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=20  fill=now, 240 GB/s  mb=15  held=1.00  fill us=95.42  read us=107.74  both us=155.46
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=20  fill=now, 260 GB/s  mb=15  held=0.99  fill us=80.38  read us=84.45  both us=165.18
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=20  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=193.28  read us=142.24  both us=177.63
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=20  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=90.34  read us=89.15  both us=148.86
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=50  fill=none  mb=15  held=0.00  fill us=0.00  read us=140.13  both us=174.50
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=50  fill=before, 1 blocks  mb=15  held=0.99  fill us=79.33  read us=84.80  both us=170.30
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=50  fill=before, 2 blocks  mb=15  held=0.93  fill us=76.90  read us=85.86  both us=180.86
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=50  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.21  read us=111.46  both us=185.66
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=50  fill=now, 180 GB/s  mb=15  held=1.00  fill us=119.55  read us=112.93  both us=173.89
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=50  fill=now, 200 GB/s  mb=15  held=1.00  fill us=108.48  read us=104.61  both us=165.44
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=50  fill=now, 220 GB/s  mb=15  held=1.00  fill us=100.26  read us=97.22  both us=160.22
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=50  fill=now, 240 GB/s  mb=15  held=1.00  fill us=94.08  read us=87.71  both us=154.85
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=50  fill=now, 260 GB/s  mb=15  held=1.00  fill us=79.74  read us=84.80  both us=178.59
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=50  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=176.48  read us=122.27  both us=175.97
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=50  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=75.78  read us=84.80  both us=165.89
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=100  fill=none  mb=15  held=0.00  fill us=0.00  read us=140.10  both us=199.36
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=100  fill=before, 1 blocks  mb=15  held=1.00  fill us=80.67  read us=83.81  both us=196.26
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=100  fill=before, 2 blocks  mb=15  held=0.93  fill us=77.28  read us=85.86  both us=205.34
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=100  fill=before, 4 blocks  mb=15  held=0.47  fill us=50.75  read us=111.46  both us=209.95
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=100  fill=now, 180 GB/s  mb=15  held=1.00  fill us=114.62  read us=85.41  both us=175.01
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=100  fill=now, 200 GB/s  mb=15  held=1.00  fill us=95.10  read us=84.51  both us=175.39
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=100  fill=now, 220 GB/s  mb=15  held=1.00  fill us=87.04  read us=84.67  both us=175.39
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=100  fill=now, 240 GB/s  mb=15  held=1.00  fill us=81.63  read us=84.83  both us=179.62
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=100  fill=now, 260 GB/s  mb=15  held=1.00  fill us=80.22  read us=84.80  both us=203.87
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=100  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=94.50  read us=86.21  both us=168.64
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=100  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=76.13  read us=84.83  both us=189.73
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=150  fill=none  mb=15  held=0.00  fill us=0.00  read us=140.10  both us=223.65
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=150  fill=before, 1 blocks  mb=15  held=0.99  fill us=80.48  read us=83.90  both us=219.33
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=150  fill=before, 2 blocks  mb=15  held=0.93  fill us=77.02  read us=85.86  both us=230.40
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=150  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.37  read us=110.59  both us=234.40
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=150  fill=now, 180 GB/s  mb=15  held=1.00  fill us=103.33  read us=84.80  both us=200.06
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=150  fill=now, 200 GB/s  mb=15  held=1.00  fill us=95.01  read us=84.83  both us=199.71
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=150  fill=now, 220 GB/s  mb=15  held=1.00  fill us=87.33  read us=84.80  both us=200.22
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=150  fill=now, 240 GB/s  mb=15  held=1.00  fill us=81.60  read us=84.80  both us=203.90
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=150  fill=now, 260 GB/s  mb=15  held=1.00  fill us=80.13  read us=83.81  both us=228.16
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=150  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=92.29  read us=84.80  both us=192.10
+    sparks=2  window=NEXT  reads mb=32.10  walk of loads=150  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=75.74  read us=84.80  both us=214.43
+    sparks=3  window=WO  reads mb=25.20  walk of loads=20  fill=none  mb=15  held=0.00  fill us=0.00  read us=110.27  both us=128.58
+    sparks=3  window=WO  reads mb=25.20  walk of loads=20  fill=before, 1 blocks  mb=15  held=1.00  fill us=92.48  read us=62.66  both us=122.34
+    sparks=3  window=WO  reads mb=25.20  walk of loads=20  fill=before, 2 blocks  mb=15  held=0.93  fill us=77.15  read us=55.97  both us=135.71
+    sparks=3  window=WO  reads mb=25.20  walk of loads=20  fill=before, 4 blocks  mb=15  held=0.47  fill us=50.50  read us=80.74  both us=139.68
+    sparks=3  window=WO  reads mb=25.20  walk of loads=20  fill=now, 180 GB/s  mb=15  held=1.00  fill us=123.14  read us=102.75  both us=145.38
+    sparks=3  window=WO  reads mb=25.20  walk of loads=20  fill=now, 200 GB/s  mb=15  held=1.00  fill us=109.66  read us=94.43  both us=137.70
+    sparks=3  window=WO  reads mb=25.20  walk of loads=20  fill=now, 220 GB/s  mb=15  held=0.92  fill us=103.01  read us=87.30  both us=132.61
+    sparks=3  window=WO  reads mb=25.20  walk of loads=20  fill=now, 240 GB/s  mb=15  held=0.87  fill us=95.94  read us=75.42  both us=127.46
+    sparks=3  window=WO  reads mb=25.20  walk of loads=20  fill=now, 260 GB/s  mb=15  held=0.86  fill us=80.70  read us=66.43  both us=149.76
+    sparks=3  window=WO  reads mb=25.20  walk of loads=20  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=0.99  fill us=203.10  read us=116.86  both us=160.86
+    sparks=3  window=WO  reads mb=25.20  walk of loads=20  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=0.98  fill us=110.53  read us=66.27  both us=126.02
+    sparks=3  window=WO  reads mb=25.20  walk of loads=50  fill=none  mb=15  held=0.00  fill us=0.00  read us=113.12  both us=187.04
+    sparks=3  window=WO  reads mb=25.20  walk of loads=50  fill=before, 1 blocks  mb=15  held=1.00  fill us=82.88  read us=56.13  both us=150.11
+    sparks=3  window=WO  reads mb=25.20  walk of loads=50  fill=before, 2 blocks  mb=15  held=0.86  fill us=76.86  read us=59.23  both us=155.94
+    sparks=3  window=WO  reads mb=25.20  walk of loads=50  fill=before, 4 blocks  mb=15  held=0.47  fill us=51.33  read us=82.75  both us=157.86
+    sparks=3  window=WO  reads mb=25.20  walk of loads=50  fill=now, 180 GB/s  mb=15  held=0.93  fill us=118.43  read us=84.32  both us=144.83
+    sparks=3  window=WO  reads mb=25.20  walk of loads=50  fill=now, 200 GB/s  mb=15  held=0.81  fill us=109.15  read us=74.98  both us=146.30
+    sparks=3  window=WO  reads mb=25.20  walk of loads=50  fill=now, 220 GB/s  mb=15  held=1.00  fill us=101.57  read us=66.69  both us=130.59
+    sparks=3  window=WO  reads mb=25.20  walk of loads=50  fill=now, 240 GB/s  mb=15  held=1.00  fill us=85.95  read us=56.29  both us=126.56
+    sparks=3  window=WO  reads mb=25.20  walk of loads=50  fill=now, 260 GB/s  mb=15  held=0.99  fill us=79.65  read us=54.24  both us=150.08
+    sparks=3  window=WO  reads mb=25.20  walk of loads=50  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=148.54  read us=87.84  both us=142.78
+    sparks=3  window=WO  reads mb=25.20  walk of loads=50  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=76.16  read us=54.18  both us=136.22
+    sparks=3  window=WO  reads mb=25.20  walk of loads=100  fill=none  mb=15  held=0.00  fill us=0.00  read us=109.41  both us=169.28
+    sparks=3  window=WO  reads mb=25.20  walk of loads=100  fill=before, 1 blocks  mb=15  held=1.00  fill us=80.58  read us=55.14  both us=169.73
+    sparks=3  window=WO  reads mb=25.20  walk of loads=100  fill=before, 2 blocks  mb=15  held=0.91  fill us=77.63  read us=56.29  both us=177.41
+    sparks=3  window=WO  reads mb=25.20  walk of loads=100  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.75  read us=81.76  both us=181.15
+    sparks=3  window=WO  reads mb=25.20  walk of loads=100  fill=now, 180 GB/s  mb=15  held=1.00  fill us=114.78  read us=55.78  both us=145.89
+    sparks=3  window=WO  reads mb=25.20  walk of loads=100  fill=now, 200 GB/s  mb=15  held=1.00  fill us=94.82  read us=55.33  both us=145.82
+    sparks=3  window=WO  reads mb=25.20  walk of loads=100  fill=now, 220 GB/s  mb=15  held=1.00  fill us=87.07  read us=55.14  both us=146.98
+    sparks=3  window=WO  reads mb=25.20  walk of loads=100  fill=now, 240 GB/s  mb=15  held=1.00  fill us=81.82  read us=55.10  both us=150.75
+    sparks=3  window=WO  reads mb=25.20  walk of loads=100  fill=now, 260 GB/s  mb=15  held=0.99  fill us=80.61  read us=54.08  both us=173.57
+    sparks=3  window=WO  reads mb=25.20  walk of loads=100  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=94.82  read us=55.55  both us=138.69
+    sparks=3  window=WO  reads mb=25.20  walk of loads=100  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=76.10  read us=55.07  both us=160.67
+    sparks=3  window=WO  reads mb=25.20  walk of loads=150  fill=none  mb=15  held=0.00  fill us=0.00  read us=110.43  both us=194.46
+    sparks=3  window=WO  reads mb=25.20  walk of loads=150  fill=before, 1 blocks  mb=15  held=1.00  fill us=80.83  read us=55.10  both us=191.97
+    sparks=3  window=WO  reads mb=25.20  walk of loads=150  fill=before, 2 blocks  mb=15  held=0.92  fill us=77.28  read us=56.19  both us=201.73
+    sparks=3  window=WO  reads mb=25.20  walk of loads=150  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.05  read us=81.76  both us=205.57
+    sparks=3  window=WO  reads mb=25.20  walk of loads=150  fill=now, 180 GB/s  mb=15  held=1.00  fill us=103.26  read us=54.11  both us=169.92
+    sparks=3  window=WO  reads mb=25.20  walk of loads=150  fill=now, 200 GB/s  mb=15  held=1.00  fill us=95.14  read us=55.10  both us=170.21
+    sparks=3  window=WO  reads mb=25.20  walk of loads=150  fill=now, 220 GB/s  mb=15  held=1.00  fill us=87.36  read us=54.11  both us=169.98
+    sparks=3  window=WO  reads mb=25.20  walk of loads=150  fill=now, 240 GB/s  mb=15  held=1.00  fill us=82.82  read us=55.10  both us=175.07
+    sparks=3  window=WO  reads mb=25.20  walk of loads=150  fill=now, 260 GB/s  mb=15  held=0.99  fill us=80.06  read us=55.10  both us=198.72
+    sparks=3  window=WO  reads mb=25.20  walk of loads=150  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=92.54  read us=55.10  both us=163.39
+    sparks=3  window=WO  reads mb=25.20  walk of loads=150  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=76.03  read us=55.01  both us=184.80
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=20  fill=none  mb=15  held=0.00  fill us=0.00  read us=73.66  both us=92.90
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=20  fill=before, 1 blocks  mb=15  held=1.00  fill us=85.18  read us=24.80  both us=87.55
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=20  fill=before, 2 blocks  mb=15  held=0.81  fill us=77.34  read us=20.32  both us=101.54
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=20  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.88  read us=45.86  both us=105.76
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=20  fill=now, 180 GB/s  mb=15  held=1.00  fill us=109.09  read us=66.98  both us=109.70
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=20  fill=now, 200 GB/s  mb=15  held=1.00  fill us=100.45  read us=58.62  both us=101.76
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=20  fill=now, 220 GB/s  mb=15  held=1.00  fill us=93.34  read us=50.69  both us=95.55
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=20  fill=now, 240 GB/s  mb=15  held=1.00  fill us=87.78  read us=42.18  both us=90.34
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=20  fill=now, 260 GB/s  mb=15  held=1.00  fill us=80.51  read us=19.26  both us=99.65
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=20  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=131.33  read us=63.52  both us=99.39
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=20  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=82.05  read us=24.67  both us=83.30
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=50  fill=none  mb=15  held=0.00  fill us=0.00  read us=74.56  both us=109.09
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=50  fill=before, 1 blocks  mb=15  held=1.00  fill us=79.62  read us=19.23  both us=105.89
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=50  fill=before, 2 blocks  mb=15  held=0.93  fill us=77.41  read us=20.32  both us=115.17
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=50  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.08  read us=44.90  both us=118.75
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=50  fill=now, 180 GB/s  mb=15  held=0.98  fill us=107.33  read us=47.55  both us=108.42
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=50  fill=now, 200 GB/s  mb=15  held=1.00  fill us=98.82  read us=39.10  both us=100.48
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=50  fill=now, 220 GB/s  mb=15  held=1.00  fill us=92.74  read us=30.85  both us=94.82
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=50  fill=now, 240 GB/s  mb=15  held=1.00  fill us=87.33  read us=20.19  both us=90.40
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=50  fill=now, 260 GB/s  mb=15  held=0.99  fill us=80.29  read us=19.26  both us=113.76
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=50  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=114.50  read us=44.67  both us=98.50
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=50  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=77.15  read us=19.23  both us=99.71
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=100  fill=none  mb=15  held=0.00  fill us=0.00  read us=74.56  both us=133.95
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=100  fill=before, 1 blocks  mb=15  held=1.00  fill us=80.93  read us=18.30  both us=132.42
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=100  fill=before, 2 blocks  mb=15  held=0.92  fill us=77.15  read us=21.25  both us=141.86
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=100  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.53  read us=45.92  both us=144.74
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=100  fill=now, 180 GB/s  mb=15  held=1.00  fill us=107.55  read us=19.81  both us=110.05
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=100  fill=now, 200 GB/s  mb=15  held=1.00  fill us=94.94  read us=19.26  both us=110.94
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=100  fill=now, 220 GB/s  mb=15  held=1.00  fill us=87.30  read us=19.26  both us=110.69
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=100  fill=now, 240 GB/s  mb=15  held=1.00  fill us=81.57  read us=19.26  both us=115.26
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=100  fill=now, 260 GB/s  mb=15  held=0.99  fill us=80.61  read us=19.26  both us=139.23
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=100  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=92.58  read us=19.81  both us=102.72
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=100  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=76.70  read us=19.23  both us=125.47
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=150  fill=none  mb=15  held=0.00  fill us=0.00  read us=74.59  both us=159.14
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=150  fill=before, 1 blocks  mb=15  held=0.99  fill us=80.96  read us=19.26  both us=157.95
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=150  fill=before, 2 blocks  mb=15  held=0.92  fill us=77.22  read us=20.38  both us=166.91
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=150  fill=before, 4 blocks  mb=15  held=0.48  fill us=49.95  read us=44.90  both us=169.18
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=150  fill=now, 180 GB/s  mb=15  held=1.00  fill us=103.23  read us=19.26  both us=135.65
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=150  fill=now, 200 GB/s  mb=15  held=1.00  fill us=94.98  read us=19.17  both us=135.26
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=150  fill=now, 220 GB/s  mb=15  held=1.00  fill us=87.42  read us=19.20  both us=136.48
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=150  fill=now, 240 GB/s  mb=15  held=1.00  fill us=82.05  read us=19.23  both us=140.99
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=150  fill=now, 260 GB/s  mb=15  held=0.99  fill us=80.26  read us=19.30  both us=165.60
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=150  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=92.32  read us=18.27  both us=126.98
+    sparks=3  window=FFN  reads mb=16.70  walk of loads=150  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=77.41  read us=19.14  both us=149.60
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=20  fill=none  mb=15  held=0.00  fill us=0.00  read us=110.46  both us=129.82
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=20  fill=before, 1 blocks  mb=15  held=0.99  fill us=84.16  read us=58.69  both us=124.16
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=20  fill=before, 2 blocks  mb=15  held=0.92  fill us=76.77  read us=56.29  both us=137.34
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=20  fill=before, 4 blocks  mb=15  held=0.49  fill us=51.10  read us=81.76  both us=141.38
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=20  fill=now, 180 GB/s  mb=15  held=1.00  fill us=122.66  read us=102.82  both us=145.57
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=20  fill=now, 200 GB/s  mb=15  held=1.00  fill us=109.28  read us=93.92  both us=137.47
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=20  fill=now, 220 GB/s  mb=15  held=1.00  fill us=101.66  read us=86.75  both us=131.74
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=20  fill=now, 240 GB/s  mb=15  held=1.00  fill us=95.87  read us=77.57  both us=126.08
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=20  fill=now, 260 GB/s  mb=15  held=0.99  fill us=80.70  read us=54.40  both us=135.49
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=20  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=165.63  read us=106.75  both us=142.43
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=20  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=91.81  read us=59.78  both us=118.85
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=50  fill=none  mb=15  held=0.00  fill us=0.00  read us=109.41  both us=144.13
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=50  fill=before, 1 blocks  mb=15  held=1.00  fill us=79.65  read us=55.10  both us=140.45
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=50  fill=before, 2 blocks  mb=15  held=0.93  fill us=77.18  read us=55.23  both us=151.04
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=50  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.11  read us=80.74  both us=155.07
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=50  fill=now, 180 GB/s  mb=15  held=1.00  fill us=119.52  read us=83.20  both us=143.81
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=50  fill=now, 200 GB/s  mb=15  held=1.00  fill us=107.87  read us=74.82  both us=136.19
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=50  fill=now, 220 GB/s  mb=15  held=1.00  fill us=101.79  read us=67.42  both us=130.72
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=50  fill=now, 240 GB/s  mb=15  held=1.00  fill us=93.60  read us=56.03  both us=125.38
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=50  fill=now, 260 GB/s  mb=15  held=0.99  fill us=80.35  read us=54.21  both us=149.06
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=50  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=148.19  read us=87.87  both us=141.79
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=50  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=76.16  read us=55.07  both us=135.36
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=100  fill=none  mb=15  held=0.00  fill us=0.00  read us=109.57  both us=169.57
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=100  fill=before, 1 blocks  mb=15  held=1.00  fill us=80.70  read us=55.10  both us=167.42
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=100  fill=before, 2 blocks  mb=15  held=0.92  fill us=77.34  read us=56.13  both us=177.28
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=100  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.40  read us=81.66  both us=180.58
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=100  fill=now, 180 GB/s  mb=15  held=1.00  fill us=114.59  read us=55.74  both us=145.38
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=100  fill=now, 200 GB/s  mb=15  held=1.00  fill us=94.98  read us=54.50  both us=145.89
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=100  fill=now, 220 GB/s  mb=15  held=1.00  fill us=87.17  read us=54.11  both us=146.08
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=100  fill=now, 240 GB/s  mb=15  held=1.00  fill us=81.82  read us=55.10  both us=150.98
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=100  fill=now, 260 GB/s  mb=15  held=0.99  fill us=80.64  read us=54.94  both us=174.18
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=100  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=95.36  read us=55.74  both us=138.40
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=100  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=76.03  read us=54.11  both us=160.61
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=150  fill=none  mb=15  held=0.00  fill us=0.00  read us=110.37  both us=194.05
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=150  fill=before, 1 blocks  mb=15  held=1.00  fill us=80.45  read us=55.04  both us=190.43
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=150  fill=before, 2 blocks  mb=15  held=0.92  fill us=77.22  read us=56.10  both us=200.19
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=150  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.27  read us=80.74  both us=205.09
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=150  fill=now, 180 GB/s  mb=15  held=1.00  fill us=103.55  read us=55.04  both us=169.92
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=150  fill=now, 200 GB/s  mb=15  held=1.00  fill us=95.01  read us=55.10  both us=170.40
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=150  fill=now, 220 GB/s  mb=15  held=1.00  fill us=87.07  read us=55.10  both us=170.88
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=150  fill=now, 240 GB/s  mb=15  held=1.00  fill us=81.86  read us=55.10  both us=174.75
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=150  fill=now, 260 GB/s  mb=15  held=0.99  fill us=80.19  read us=55.10  both us=199.07
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=150  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=92.58  read us=54.98  both us=161.98
+    sparks=3  window=NEXT  reads mb=25.20  walk of loads=150  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=76.38  read us=54.11  both us=185.18
+    sparks=4  window=WO  reads mb=18.90  walk of loads=20  fill=none  mb=15  held=0.00  fill us=0.00  read us=83.81  both us=102.18
+    sparks=4  window=WO  reads mb=18.90  walk of loads=20  fill=before, 1 blocks  mb=15  held=1.00  fill us=92.13  read us=35.42  both us=96.58
+    sparks=4  window=WO  reads mb=18.90  walk of loads=20  fill=before, 2 blocks  mb=15  held=0.93  fill us=77.15  read us=29.54  both us=109.70
+    sparks=4  window=WO  reads mb=18.90  walk of loads=20  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.21  read us=54.08  both us=113.73
+    sparks=4  window=WO  reads mb=18.90  walk of loads=20  fill=now, 180 GB/s  mb=15  held=1.00  fill us=115.71  read us=76.10  both us=118.62
+    sparks=4  window=WO  reads mb=18.90  walk of loads=20  fill=now, 200 GB/s  mb=15  held=1.00  fill us=107.39  read us=67.62  both us=110.43
+    sparks=4  window=WO  reads mb=18.90  walk of loads=20  fill=now, 220 GB/s  mb=15  held=1.00  fill us=101.09  read us=60.06  both us=104.61
+    sparks=4  window=WO  reads mb=18.90  walk of loads=20  fill=now, 240 GB/s  mb=15  held=1.00  fill us=95.17  read us=51.33  both us=99.20
+    sparks=4  window=WO  reads mb=18.90  walk of loads=20  fill=now, 260 GB/s  mb=15  held=0.99  fill us=80.70  read us=27.46  both us=108.51
+    sparks=4  window=WO  reads mb=18.90  walk of loads=20  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=139.23  read us=74.85  both us=110.88
+    sparks=4  window=WO  reads mb=18.90  walk of loads=20  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=89.28  read us=33.66  both us=92.74
+    sparks=4  window=WO  reads mb=18.90  walk of loads=50  fill=none  mb=15  held=0.00  fill us=0.00  read us=83.62  both us=117.66
+    sparks=4  window=WO  reads mb=18.90  walk of loads=50  fill=before, 1 blocks  mb=15  held=1.00  fill us=79.42  read us=28.35  both us=113.38
+    sparks=4  window=WO  reads mb=18.90  walk of loads=50  fill=before, 2 blocks  mb=15  held=0.93  fill us=76.83  read us=29.54  both us=124.54
+    sparks=4  window=WO  reads mb=18.90  walk of loads=50  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.14  read us=54.11  both us=128.32
+    sparks=4  window=WO  reads mb=18.90  walk of loads=50  fill=now, 180 GB/s  mb=15  held=1.00  fill us=114.43  read us=56.61  both us=117.15
+    sparks=4  window=WO  reads mb=18.90  walk of loads=50  fill=now, 200 GB/s  mb=15  held=1.00  fill us=106.82  read us=48.32  both us=109.66
+    sparks=4  window=WO  reads mb=18.90  walk of loads=50  fill=now, 220 GB/s  mb=15  held=1.00  fill us=100.61  read us=40.61  both us=103.23
+    sparks=4  window=WO  reads mb=18.90  walk of loads=50  fill=now, 240 GB/s  mb=15  held=1.00  fill us=93.98  read us=30.46  both us=98.59
+    sparks=4  window=WO  reads mb=18.90  walk of loads=50  fill=now, 260 GB/s  mb=15  held=1.00  fill us=80.64  read us=28.38  both us=122.43
+    sparks=4  window=WO  reads mb=18.90  walk of loads=50  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=122.40  read us=55.55  both us=109.25
+    sparks=4  window=WO  reads mb=18.90  walk of loads=50  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=75.94  read us=28.48  both us=109.47
+    sparks=4  window=WO  reads mb=18.90  walk of loads=100  fill=none  mb=15  held=0.00  fill us=0.00  read us=82.78  both us=142.11
+    sparks=4  window=WO  reads mb=18.90  walk of loads=100  fill=before, 1 blocks  mb=15  held=1.00  fill us=79.07  read us=27.52  both us=137.47
+    sparks=4  window=WO  reads mb=18.90  walk of loads=100  fill=before, 2 blocks  mb=15  held=0.93  fill us=77.12  read us=29.50  both us=148.45
+    sparks=4  window=WO  reads mb=18.90  walk of loads=100  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.34  read us=54.27  both us=152.93
+    sparks=4  window=WO  reads mb=18.90  walk of loads=100  fill=now, 180 GB/s  mb=15  held=1.00  fill us=114.75  read us=28.93  both us=118.40
+    sparks=4  window=WO  reads mb=18.90  walk of loads=100  fill=now, 200 GB/s  mb=15  held=1.00  fill us=94.91  read us=27.84  both us=119.10
+    sparks=4  window=WO  reads mb=18.90  walk of loads=100  fill=now, 220 GB/s  mb=15  held=1.00  fill us=87.26  read us=27.49  both us=119.23
+    sparks=4  window=WO  reads mb=18.90  walk of loads=100  fill=now, 240 GB/s  mb=15  held=1.00  fill us=81.66  read us=28.32  both us=124.03
+    sparks=4  window=WO  reads mb=18.90  walk of loads=100  fill=now, 260 GB/s  mb=15  held=1.00  fill us=80.64  read us=27.49  both us=146.85
+    sparks=4  window=WO  reads mb=18.90  walk of loads=100  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=94.53  read us=29.15  both us=112.10
+    sparks=4  window=WO  reads mb=18.90  walk of loads=100  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=76.19  read us=27.49  both us=133.82
+    sparks=4  window=WO  reads mb=18.90  walk of loads=150  fill=none  mb=15  held=0.00  fill us=0.00  read us=83.78  both us=167.39
+    sparks=4  window=WO  reads mb=18.90  walk of loads=150  fill=before, 1 blocks  mb=15  held=1.00  fill us=80.61  read us=27.49  both us=163.78
+    sparks=4  window=WO  reads mb=18.90  walk of loads=150  fill=before, 2 blocks  mb=15  held=0.93  fill us=76.77  read us=28.58  both us=173.47
+    sparks=4  window=WO  reads mb=18.90  walk of loads=150  fill=before, 4 blocks  mb=15  held=0.48  fill us=50.40  read us=54.11  both us=178.02
+    sparks=4  window=WO  reads mb=18.90  walk of loads=150  fill=now, 180 GB/s  mb=15  held=0.98  fill us=103.55  read us=28.45  both us=143.55
+    sparks=4  window=WO  reads mb=18.90  walk of loads=150  fill=now, 200 GB/s  mb=15  held=1.00  fill us=94.94  read us=27.49  both us=143.10
+    sparks=4  window=WO  reads mb=18.90  walk of loads=150  fill=now, 220 GB/s  mb=15  held=1.00  fill us=87.39  read us=27.49  both us=143.84
+    sparks=4  window=WO  reads mb=18.90  walk of loads=150  fill=now, 240 GB/s  mb=15  held=1.00  fill us=82.30  read us=28.45  both us=147.62
+    sparks=4  window=WO  reads mb=18.90  walk of loads=150  fill=now, 260 GB/s  mb=15  held=1.00  fill us=80.00  read us=27.49  both us=171.84
+    sparks=4  window=WO  reads mb=18.90  walk of loads=150  fill=landed, 4 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=92.45  read us=27.49  both us=135.26
+    sparks=4  window=WO  reads mb=18.90  walk of loads=150  fill=landed, 8 blocks, 4 of 16 KiB  mb=15  held=1.00  fill us=75.94  read us=27.46  both us=156.99
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=20  fill=none  mb=12  held=0.00  fill us=0.00  read us=62.11  both us=80.35
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=20  fill=before, 1 blocks  mb=12  held=1.00  fill us=68.16  read us=19.01  both us=80.96
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=20  fill=before, 2 blocks  mb=12  held=0.94  fill us=65.98  read us=18.27  both us=89.66
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=20  fill=before, 4 blocks  mb=12  held=0.50  fill us=44.96  read us=37.73  both us=92.58
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=20  fill=now, 180 GB/s  mb=12  held=1.00  fill us=91.30  read us=50.11  both us=92.38
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=20  fill=now, 200 GB/s  mb=12  held=1.00  fill us=85.02  read us=43.42  both us=86.75
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=20  fill=now, 220 GB/s  mb=12  held=1.00  fill us=79.33  read us=36.80  both us=81.47
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=20  fill=now, 240 GB/s  mb=12  held=1.00  fill us=75.07  read us=29.09  both us=77.12
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=20  fill=now, 260 GB/s  mb=12  held=1.00  fill us=67.87  read us=18.24  both us=88.16
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=20  fill=landed, 4 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=104.06  read us=48.19  both us=84.45
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=20  fill=landed, 8 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=63.46  read us=18.46  both us=76.74
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=50  fill=none  mb=12  held=0.00  fill us=0.00  read us=62.30  both us=96.51
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=50  fill=before, 1 blocks  mb=12  held=1.00  fill us=68.51  read us=17.25  both us=96.00
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=50  fill=before, 2 blocks  mb=12  held=0.94  fill us=66.40  read us=18.27  both us=104.64
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=50  fill=before, 4 blocks  mb=12  held=0.48  fill us=45.06  read us=38.75  both us=107.78
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=50  fill=now, 180 GB/s  mb=12  held=1.00  fill us=90.50  read us=31.10  both us=91.90
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=50  fill=now, 200 GB/s  mb=12  held=1.00  fill us=83.90  read us=24.54  both us=85.95
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=50  fill=now, 220 GB/s  mb=12  held=1.00  fill us=79.52  read us=18.53  both us=81.60
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=50  fill=now, 240 GB/s  mb=12  held=1.00  fill us=70.14  read us=18.02  both us=86.08
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=50  fill=now, 260 GB/s  mb=12  held=0.99  fill us=67.87  read us=18.14  both us=102.21
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=50  fill=landed, 4 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=87.71  read us=30.21  both us=83.58
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=50  fill=landed, 8 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=64.26  read us=17.25  both us=91.52
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=100  fill=none  mb=12  held=0.00  fill us=0.00  read us=61.38  both us=121.09
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=100  fill=before, 1 blocks  mb=12  held=1.00  fill us=68.06  read us=18.24  both us=120.35
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=100  fill=before, 2 blocks  mb=12  held=0.94  fill us=66.18  read us=18.27  both us=129.41
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=100  fill=before, 4 blocks  mb=12  held=0.49  fill us=44.90  read us=37.76  both us=132.38
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=100  fill=now, 180 GB/s  mb=12  held=1.00  fill us=86.53  read us=18.11  both us=105.54
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=100  fill=now, 200 GB/s  mb=12  held=1.00  fill us=78.66  read us=18.24  both us=105.79
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=100  fill=now, 220 GB/s  mb=12  held=1.00  fill us=74.62  read us=18.21  both us=107.14
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=100  fill=now, 240 GB/s  mb=12  held=1.00  fill us=69.15  read us=18.14  both us=110.37
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=100  fill=now, 260 GB/s  mb=12  held=1.00  fill us=67.84  read us=17.25  both us=126.40
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=100  fill=landed, 4 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=76.32  read us=17.22  both us=97.54
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=100  fill=landed, 8 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=63.84  read us=18.24  both us=115.23
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=150  fill=none  mb=12  held=0.00  fill us=0.00  read us=62.27  both us=145.89
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=150  fill=before, 1 blocks  mb=12  held=1.00  fill us=68.03  read us=18.18  both us=145.60
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=150  fill=before, 2 blocks  mb=12  held=0.94  fill us=66.11  read us=18.27  both us=154.08
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=150  fill=before, 4 blocks  mb=12  held=0.49  fill us=45.54  read us=38.72  both us=157.76
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=150  fill=now, 180 GB/s  mb=12  held=1.00  fill us=86.56  read us=17.25  both us=131.17
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=150  fill=now, 200 GB/s  mb=12  held=1.00  fill us=79.07  read us=17.25  both us=130.56
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=150  fill=now, 220 GB/s  mb=12  held=1.00  fill us=74.14  read us=18.18  both us=131.23
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=150  fill=now, 240 GB/s  mb=12  held=1.00  fill us=69.09  read us=17.25  both us=134.43
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=150  fill=now, 260 GB/s  mb=12  held=1.00  fill us=67.94  read us=17.25  both us=151.94
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=150  fill=landed, 4 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=76.29  read us=18.08  both us=122.66
+    sparks=4  window=FFN  reads mb=13.80  walk of loads=150  fill=landed, 8 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=63.81  read us=17.28  both us=140.29
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=20  fill=none  mb=12  held=0.00  fill us=0.00  read us=94.24  both us=113.98
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=20  fill=before, 1 blocks  mb=12  held=1.00  fill us=68.54  read us=52.06  both us=113.57
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=20  fill=before, 2 blocks  mb=12  held=0.94  fill us=66.02  read us=51.04  both us=122.21
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=20  fill=before, 4 blocks  mb=12  held=0.49  fill us=45.47  read us=71.68  both us=126.43
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=20  fill=now, 180 GB/s  mb=12  held=1.00  fill us=100.54  read us=82.46  both us=125.18
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=20  fill=now, 200 GB/s  mb=12  held=1.00  fill us=93.41  read us=76.86  both us=119.62
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=20  fill=now, 220 GB/s  mb=12  held=1.00  fill us=87.84  read us=70.46  both us=115.04
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=20  fill=now, 240 GB/s  mb=12  held=1.00  fill us=82.78  read us=61.86  both us=110.27
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=20  fill=now, 260 GB/s  mb=12  held=1.00  fill us=67.90  read us=51.01  both us=120.96
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=20  fill=landed, 4 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=135.55  read us=88.51  both us=124.26
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=20  fill=landed, 8 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=63.71  read us=52.29  both us=110.66
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=50  fill=none  mb=12  held=0.00  fill us=0.00  read us=95.07  both us=129.79
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=50  fill=before, 1 blocks  mb=12  held=0.86  fill us=67.84  read us=51.01  both us=129.22
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=50  fill=before, 2 blocks  mb=12  held=0.95  fill us=66.27  read us=51.87  both us=137.54
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=50  fill=before, 4 blocks  mb=12  held=0.50  fill us=44.99  read us=71.49  both us=140.51
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=50  fill=now, 180 GB/s  mb=12  held=1.00  fill us=99.71  read us=63.90  both us=124.64
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=50  fill=now, 200 GB/s  mb=12  held=1.00  fill us=91.78  read us=58.53  both us=118.98
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=50  fill=now, 220 GB/s  mb=12  held=1.00  fill us=86.02  read us=51.49  both us=114.24
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=50  fill=now, 240 GB/s  mb=12  held=1.00  fill us=69.28  read us=49.98  both us=117.73
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=50  fill=now, 260 GB/s  mb=12  held=1.00  fill us=67.94  read us=50.98  both us=135.20
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=50  fill=landed, 4 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=116.96  read us=65.57  both us=119.23
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=50  fill=landed, 8 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=63.49  read us=51.01  both us=124.70
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=100  fill=none  mb=12  held=0.00  fill us=0.00  read us=95.07  both us=154.34
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=100  fill=before, 1 blocks  mb=12  held=1.00  fill us=68.32  read us=50.02  both us=153.41
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=100  fill=before, 2 blocks  mb=12  held=0.94  fill us=66.37  read us=52.03  both us=162.43
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=100  fill=before, 4 blocks  mb=12  held=0.49  fill us=44.58  read us=71.68  both us=166.02
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=100  fill=now, 180 GB/s  mb=12  held=1.00  fill us=86.69  read us=50.21  both us=138.21
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=100  fill=now, 200 GB/s  mb=12  held=1.00  fill us=78.98  read us=51.01  both us=137.98
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=100  fill=now, 220 GB/s  mb=12  held=1.00  fill us=74.27  read us=50.91  both us=139.23
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=100  fill=now, 240 GB/s  mb=12  held=1.00  fill us=69.15  read us=50.02  both us=142.34
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=100  fill=now, 260 GB/s  mb=12  held=1.00  fill us=68.26  read us=51.04  both us=160.03
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=100  fill=landed, 4 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=76.16  read us=51.01  both us=130.88
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=100  fill=landed, 8 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=63.90  read us=51.01  both us=148.93
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=150  fill=none  mb=12  held=0.00  fill us=0.00  read us=95.07  both us=178.85
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=150  fill=before, 1 blocks  mb=12  held=1.00  fill us=68.06  read us=51.01  both us=178.66
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=150  fill=before, 2 blocks  mb=12  held=0.94  fill us=66.02  read us=52.06  both us=187.65
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=150  fill=before, 4 blocks  mb=12  held=0.49  fill us=44.58  read us=71.52  both us=190.94
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=150  fill=now, 180 GB/s  mb=12  held=1.00  fill us=86.69  read us=50.94  both us=164.06
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=150  fill=now, 200 GB/s  mb=12  held=1.00  fill us=78.91  read us=50.02  both us=163.20
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=150  fill=now, 220 GB/s  mb=12  held=1.00  fill us=74.59  read us=50.02  both us=163.49
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=150  fill=now, 240 GB/s  mb=12  held=1.00  fill us=69.09  read us=50.91  both us=167.49
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=150  fill=now, 260 GB/s  mb=12  held=1.00  fill us=68.16  read us=51.01  both us=185.12
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=150  fill=landed, 4 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=76.10  read us=51.01  both us=155.74
+    sparks=4  window=NEXT  reads mb=21.70  walk of loads=150  fill=landed, 8 blocks, 4 of 16 KiB  mb=12  held=1.00  fill us=64.03  read us=51.01  both us=174.56
+2177 MHz, 56, 0x0000000000000000, 580.196.07
