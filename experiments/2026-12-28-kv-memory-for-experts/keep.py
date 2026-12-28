@@ -1,7 +1,7 @@
 """A simulation, not a measurement: how many earlier conversations each KV pool can continue.
 
 The real KV cache manager, shared window blocks, saved ends and lent blocks run without a GPU, with
-the engine's 17 groups. Conversations of 300 to 6,000 tokens and an answer of 300 come one after the
+the engine's groups (17 with window blocks of 128 rows, 10 with 64, 6 with 32). Conversations of 300 to 6,000 tokens and an answer of 300 come one after the
 other. Then every one gets its next turn, oldest first, after GAP others came in between; in the
 second table a prompt of 100,000 tokens comes just before it. A turn continues "from memory", "from
 the drive", or neither, and is then computed again from the start or from a whole block.
@@ -9,20 +9,25 @@ the drive", or neither, and is then computed again from the start or from a whol
     keep.py [GAP ...]      in the image, with the package's tests as `tests` on the path
 """
 import random, sys, time
-from collections import deque
+from collections import defaultdict, deque
 
 from spark_ds41.model.lent_blocks import install_lent_blocks
 from tests.v1.core import test_shared_window as tsw
 from tests.v1.core.test_ends_on_drive import WithDrive
 from tests.v1.core.test_saved_ends import NS, words
 
-tsw.KINDS = ("dense", *["encoder"] * 7, *["decoder"] * 8, "ring")
-tsw.ENCODERS = [g for g, k in enumerate(tsw.KINDS) if k == "encoder"]
 tsw.CHUNK = CHUNK = 32768
 
 
 class Quick(tsw.SerialEngine):
     """Without the rows' contents."""
+
+    def __init__(self, *args, size=128, **kwargs):
+        layers = 3 * 128 // size  # that share a pool block
+        tsw.KINDS = ("dense", *["encoder"] * -(-20 // layers), *["decoder"] * -(-23 // layers), "ring")
+        tsw.ENCODERS = [g for g, k in enumerate(tsw.KINDS) if k == "encoder"]
+        super().__init__(*args, size=size, **kwargs)
+        self.pages = defaultdict(dict)
 
     def execute(self):
         copies, rows, output = self.queue.popleft()

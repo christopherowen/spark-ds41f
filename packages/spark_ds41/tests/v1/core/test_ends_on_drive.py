@@ -227,15 +227,15 @@ def test_two_that_wait_for_the_same_end():
 
 
 def test_a_block_is_not_handed_out_before_its_save_has_read_it():
-    engine = DriveEngine(num_blocks=60)
+    engine = DriveEngine(num_blocks=140)
     engine.drive.late = 9
     prompt, answer = words(600), words(40, 2)
     first = engine.request(prompt, answer)
-    # The second prompt takes every block that is left, the first one's too.
-    others = [engine.request(words(2600, 5 + i), words(4, 6)) for i in range(4)]
+    # The others take every block that is left, the first one's too.
+    others = [engine.request(words(2600, 5 + i), words(4, 6)) for i in range(8)]
     engine.run(first)
     engine.run(*others)
-    assert engine.drive.flushed or engine.drive.count
+    assert engine.drive.flushed
     [start] = engine.run(engine.request(prompt + answer + words(9, 7), words(5, 8)))
     assert start >= 636
 
