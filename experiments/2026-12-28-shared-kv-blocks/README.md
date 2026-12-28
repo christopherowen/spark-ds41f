@@ -94,6 +94,17 @@ In a third boot (`results/sp4/same-1`) the same next turn gave the same answer f
 - `compare.py` gives each group's boots side by side and every returning turn as a whole.
 - All four start with `PYTHONPROFILEIMPORTTIME=1`, which logs every import, to see what the first requests import (`exp/2026-12-28-drive-save-imports`).
 
+### Written after `base-1` and before the results of `shared-1` (dgx2, 23:00 UTC)
+
+In `base-1`, without the change, 10 of 22 next turns differ the second time. All 10 are turns of chats that came back from the drive in the meantime: the drive had their blocks only up to a multiple
+of 256 tokens, and up to 322 tokens after that, which decoding had computed the first time, were computed again as a prompt. Of 16 such turns 6 have the same answer. The other 6 of the 22 used the same blocks both times, and all 6 have
+the same answer. So these differences come from what was computed again, not from wrong words, if this is right:
+
+- With the change the drive gives back the exact end of a conversation. Nothing is computed again, and the second answers of `shared-1` and `shared-2` have to be the same, all 22 and all 18.
+- `base-2` has to show the same kind of difference as `base-1`.
+
+A different answer in a boot with the change, where the number of cached tokens is the same both times, would be a fault to look for.
+
 ## Unit tests
 
 On dgx1 at 21:39 UTC, without an engine, on `2d91ecdd6d3` of `exp/2026-12-28-shared-kv-blocks` (`results/dgx1-tests`): 42 + 71 + 1,771 (1 skipped) + 263 + 11 + 33 passed. One of the 33,
