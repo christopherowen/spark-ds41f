@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
 # One boot on this node: arm.sh NAME COMMIT|here GROUPS OUTDIR
 # Starts the engine with that commit's spark_ds41, runs client.py, keeps the log and stops the engine. Needs SONAR.
+# PROFILE=drive.json: with slots that the drive can write.
 set -uo pipefail
 name=$1 version=$2 groups=$3; out=$(realpath -m "$4")/$1
 cd "$(git rev-parse --show-toplevel)"
-here=experiments/2026-12-28-copies-during-prompts profile=$here/engine.json
+here=experiments/2026-12-28-copies-during-prompts profile=$here/${PROFILE:-engine.json}
 [[ $version == here ]] && version=HEAD
 rm -rf cache/copies/engine && mkdir -p "$out" cache/copies/engine cache/copies-kv
 sudo -n rm -f cache/copies-kv/kv_slots.bin
 git archive "$version:packages/spark_ds41/spark_ds41" | tar -x -C cache/copies/engine || exit 1
 if [[ -n ${MARKS:-} ]]; then patch -s -p1 -d cache/copies/engine < "$here/marks.patch" || exit 1; fi
 until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done
-{ date -u +%FT%TZ; hostname; git rev-parse HEAD "$version"; echo "marks: ${MARKS:-no}"; } > "$out/summary.txt"
+{ date -u +%FT%TZ; hostname; git rev-parse HEAD "$version"; echo "marks: ${MARKS:-no} profile: $profile"; } > "$out/summary.txt"
 bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --unqualified-shape > "$out/start.txt" 2>&1
 code=$?
 echo "start exit $code" | tee -a "$out/summary.txt"

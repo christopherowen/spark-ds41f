@@ -449,12 +449,21 @@ class _MappedDeviceArray:
 
     ``map_tail`` and ``unmap_tail`` allocate and free it. Nothing may use the tail while it
     is unmapped, and the GPU must be idle when it goes.
+
+    The first ``head`` bytes are memory of the host's node instead, which the drive and the
+    CPU can write at the same address. The GPU reads it as fast as its own, but its L2 does
+    not keep it.
     """
 
-    def __init__(self, nbytes: int, body: int, device_id: int) -> None:
+    def __init__(self, nbytes: int, body: int, device_id: int, head: int = 0) -> None:
         self._cuda = ctypes.CDLL("libcuda.so.1")
-        self.size = _align_up(max(1, nbytes), MAP_GRANULE)
-        self.body = min(self.size, _align_up(body, MAP_GRANULE))
+        # The array starts so far into its first granule that the head ends with one.
+        self._start = -head % MAP_GRANULE
+        if self._start % 128:
+            raise ValueError(f"a head of {head} bytes leaves the array unaligned")
+        self.head = self._start + head
+        self.size = _align_up(max(1, self._start + nbytes), MAP_GRANULE)
+        self.body = min(self.size, _align_up(self._start + body, MAP_GRANULE))
         self.device_id = int(device_id)
         self._handles: dict[int, tuple[ctypes.c_uint64, int]] = {}
         self._base = ctypes.c_uint64()
@@ -462,11 +471,12 @@ class _MappedDeviceArray:
             "cuMemAddressReserve", ctypes.byref(self._base), ctypes.c_size_t(self.size),
             ctypes.c_size_t(MAP_GRANULE), ctypes.c_uint64(0), ctypes.c_uint64(0),
         )
-        self._map(0, self.body)
+        self._map(0, self.head, on_host=True)
+        self._map(self.head, self.body - self.head)
         self.__cuda_array_interface__ = {
             "shape": (nbytes,),
             "typestr": "|u1",
-            "data": (int(self._base.value), False),
+            "data": (int(self._base.value) + self._start, False),
             "version": 3,
         }
 
@@ -475,11 +485,16 @@ class _MappedDeviceArray:
         if err != 0:
             raise RuntimeError(f"{name} failed with CUDA error {err}")
 
-    def _map(self, start: int, nbytes: int) -> None:
+    def _map(self, start: int, nbytes: int, *, on_host: bool = False) -> None:
         if nbytes <= 0 or start in self._handles:
             return
-        prop = _CUmemProp(type=1, location_type=1, location_id=self.device_id)
-        access = _CUmemAccess(1, self.device_id, 3)
+        # CU_MEM_LOCATION_TYPE_DEVICE is 1, _HOST_NUMA 3; both may read and write.
+        users = [_CUmemAccess(1, self.device_id, 3)]
+        if on_host:
+            prop = _CUmemProp(type=1, location_type=3, location_id=0)
+            users.append(_CUmemAccess(3, 0, 3))
+        else:
+            prop = _CUmemProp(type=1, location_type=1, location_id=self.device_id)
         handle, size = ctypes.c_uint64(), ctypes.c_size_t(nbytes)
         address = ctypes.c_uint64(self._base.value + start)
         self._call(
@@ -493,7 +508,10 @@ class _MappedDeviceArray:
             self._cuda.cuMemRelease(handle)
             raise
         self._handles[start] = (handle, nbytes)
-        self._call("cuMemSetAccess", address, size, ctypes.byref(access), ctypes.c_size_t(1))
+        for access in users:
+            self._call(
+                "cuMemSetAccess", address, size, ctypes.byref(access), ctypes.c_size_t(1)
+            )
 
     def _unmap(self, start: int) -> None:
         if start in self._handles:
@@ -519,7 +537,7 @@ class _MappedDeviceArray:
 
     def grow_body(self, nbytes: int) -> None:
         """Keep the first ``nbytes`` from now on. The tail must be unmapped."""
-        nbytes = min(self.size, _align_up(nbytes, MAP_GRANULE))
+        nbytes = min(self.size, _align_up(self._start + nbytes, MAP_GRANULE))
         if nbytes > self.body:
             if self.tail_mapped:
                 raise RuntimeError("the body grows only while the tail is unmapped")
@@ -2495,6 +2513,7 @@ class GlobalExpertSlotPool:
         prefill_next_use: bool = False,
         prefill_scratch_in_slots: bool = False,
         prefill_memory_slots: int = 0,
+        drive_slots: int = 0,
     ) -> None:
         if total_slots <= 0:
             raise ValueError(f"total_slots ({total_slots}) must be >= 1")
@@ -2523,6 +2542,17 @@ class GlobalExpertSlotPool:
                 f"at most half of the {total_slots} slots"
             )
         self.mapped_slots = self.total_slots - self.memory_slots
+        # The first ``drive_slots`` slots are memory that the drive can write, for what
+        # ``read_ahead`` reads: that needs no staging, whose copies finish late while a prompt
+        # runs.
+        self.drive_slots = int(drive_slots)
+        if self.drive_slots and (
+            slot_memory != "device" or not 0 < self.drive_slots <= self.mapped_slots // 2
+        ):
+            raise ValueError(
+                f"drive_slots ({drive_slots}) needs slot_memory 'device' and at most half of "
+                f"the {self.mapped_slots} slots"
+            )
         self._mapped_arrays: list[_MappedDeviceArray] = []
         self._small_steps: int = 0
         self.half_life_steps = float(half_life_steps)
@@ -2997,10 +3027,13 @@ class GlobalExpertSlotPool:
         def slots(role: str, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
             if self.slot_memory == "pinned":
                 writable, held = alloc_pinned_aligned(shape, dtype, device=self.device)
-            elif self.memory_slots > 0:
+            elif self.memory_slots > 0 or self.drive_slots > 0:
                 nbytes = math.prod(shape) * dtype.itemsize
                 array = _MappedDeviceArray(
-                    nbytes, nbytes // S * self.mapped_slots, self.device.index or 0
+                    nbytes,
+                    nbytes // S * self.mapped_slots,
+                    self.device.index or 0,
+                    head=nbytes // S * self.drive_slots,
                 )
                 self._mapped_arrays.append(array)
                 raw = torch.as_tensor(array, device=self.device)
@@ -3138,6 +3171,7 @@ class GlobalExpertSlotPool:
             self._tile_staging_host.data_ptr() if self._tile_staging_host is not None else 0,
             self._staging_pieces(),
             int(self._copy_stream.cuda_stream) if self._copy_stream is not None else 0,
+            self.drive_slots,
         )
 
     @property
@@ -3916,9 +3950,10 @@ class GlobalExpertSlotPool:
             self._prefill_rows[view_id] = 0.5 * (self._prefill_rows[view_id] + rows)
 
     def _next_use_victims(
-        self, count: int, protected: Iterable[int]
+        self, count: int, protected: Iterable[int], end: int | None = None
     ) -> list[int] | None:
-        """The ``count`` slots whose experts the rest of a planned prompt misses least.
+        """The ``count`` slots, of those before ``end``, whose experts the rest of a planned
+        prompt misses least.
 
         Free and probationary slots go first, then the experts of layers the plan does not
         run, the least used in decode first, then the experts least likely to be used by the
@@ -3928,7 +3963,7 @@ class GlobalExpertSlotPool:
         """
         ready = self.slot_ready_np != 0
         ready[np.fromiter(protected, dtype=np.intp)] = False
-        cand = np.flatnonzero(ready)
+        cand = np.flatnonzero(ready[:end])
         if cand.size < count:
             return None
         order = self._next_use_order(cand)
@@ -4099,6 +4134,10 @@ class GlobalExpertSlotPool:
         ``rows`` is the size of a prompt step without a plan. Decode may follow it, so the
         slots of such reads are the first to go once the layer has run, like those of the
         layer's own later waves.
+
+        With ``drive_slots`` the experts go into those, and take the place of what was read
+        ahead for the layers before: they are needed last. The layers' other reads leave these
+        slots alone.
         """
         if self._reader is None or self._w2_pending or self.prefill_use is None:
             return 0
@@ -4111,6 +4150,12 @@ class GlobalExpertSlotPool:
         )
         cold = cold[np.argsort(-use[cold], kind="stable")][: self._ahead_budget]
         experts = [int(e) for e in cold if (view.view_id, int(e)) not in self.bg_inflight_map]
+        victims = None
+        if self.drive_slots > 0:
+            protected = [s for s in protected_slots or () if s < self.drive_slots]
+            usable = int(np.count_nonzero(self.slot_ready_np[: self.drive_slots])) - len(protected)
+            experts = experts[: max(0, usable)]
+            victims = self._next_use_victims(len(experts), protected, end=self.drive_slots)
         if not experts:
             return 0
         file_idx = view._ensure_file_registered()
@@ -4121,6 +4166,7 @@ class GlobalExpertSlotPool:
             is_prefill=True,
             stream_synced=True,
             tick=self.call_counter,
+            victims=victims,
         )
         if not experts:
             return 0
@@ -4467,7 +4513,10 @@ class GlobalExpertSlotPool:
         tick: int,
         candidate_probs: dict[int, float] | None = None,
         prefill_init_score: float = 0.20,
+        victims: list[int] | None = None,
     ) -> tuple[list[int], list[int]]:
+        """Slots for ``experts``: the experts, sorted, and the slot of each. ``victims`` are the
+        slots to use, if the caller has chosen them."""
         k = len(experts)
         if k == 0:
             return [], []
@@ -4479,10 +4528,16 @@ class GlobalExpertSlotPool:
         exps_sorted = sorted(int(e) for e in experts)
         chosen: list[int] = []
         picked_victims: list[int] = []
-        while self._free_slots and len(chosen) < k:
+        if victims is not None:
+            picked_victims = [int(s) for s in victims]
+            if len(picked_victims) != k:
+                raise ValueError(f"{len(picked_victims)} slots for {k} experts")
+            taken = set(picked_victims)
+            self._free_slots = [s for s in self._free_slots if s not in taken]
+        while victims is None and self._free_slots and len(chosen) < k:
             chosen.append(self._free_slots.pop())
 
-        rem = k - len(chosen)
+        rem = k - len(chosen) - len(picked_victims)
         if rem > 0:
             if not stream_synced and torch.cuda.is_available():
                 torch.cuda.current_stream(self.device).synchronize()
@@ -5866,6 +5921,12 @@ class PooledLayerSlotView:
             if waited_bg:
                 p.poll_completed_bg()
         rows, topk = topk_ids.shape
+        # The slots of ``read_ahead``, which no read of this layer may take.
+        drive_slots = (
+            set(range(p.drive_slots))
+            if rows >= READ_AHEAD_MIN_ROWS and not self.nowait_decode
+            else set()
+        )
         # Identify experts routed by the last ~64 prompt tokens (ordered from the
         # final prompt token backwards so decode-adjacent tokens have top priority).
         tail_exps_ordered: list[int] = []
@@ -6203,7 +6264,7 @@ class PooledLayerSlotView:
                     alloc0_exps, wave0_slots = p.allocate_slots(
                         self.view_id,
                         batch0.tolist(),
-                        protected_slots=set(hit_slots.tolist()),
+                        protected_slots=drive_slots.union(hit_slots.tolist()),
                         is_prefill=True,
                         probationary=False,
                         stream_synced=True,
@@ -6291,7 +6352,7 @@ class PooledLayerSlotView:
                     alloc_exps, cur_wave_slots = p.allocate_slots(
                         self.view_id,
                         batch_arr.tolist(),
-                        protected_slots=tail_prot if tail_prot else None,
+                        protected_slots=(tail_prot | drive_slots) or None,
                         is_prefill=True,
                         probationary=False,
                         stream_synced=True,
@@ -6349,7 +6410,7 @@ class PooledLayerSlotView:
                             alloc_next_exps, next_wave_slots = p.allocate_slots(
                                 self.view_id,
                                 next_batch.tolist(),
-                                protected_slots=prot_next,
+                                protected_slots=prot_next | drive_slots,
                                 is_prefill=True,
                                 probationary=False,
                                 stream_synced=True,

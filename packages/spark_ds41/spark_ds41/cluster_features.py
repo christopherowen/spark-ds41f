@@ -412,6 +412,9 @@ class ExpertOffloadConfig:
     # their hidden states and for the buffers of ``prompt_memory``. Needs ``slot_memory``
     # ``"device"``.
     prefill_memory_slots: int = 0
+    # How many of ``global_slots`` are memory that the drive can write. A long prompt's experts
+    # are read ahead into them. Needs ``slot_memory`` ``"device"``.
+    drive_slots: int = 0
 
     @property
     def enabled(self) -> bool:
@@ -434,6 +437,7 @@ def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
         prefill_next_use=_parse_bool(cfg.get("prefill_next_use"), False),
         prefill_scratch_in_slots=_parse_bool(cfg.get("prefill_scratch_in_slots"), False),
         prefill_memory_slots=int(cfg.get("prefill_memory_slots", 0) or 0),
+        drive_slots=int(cfg.get("drive_slots", 0) or 0),
     )
 
 

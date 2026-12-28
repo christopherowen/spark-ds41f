@@ -158,8 +158,10 @@ def test_memory_goes_and_comes_back():
     assert calls == ["back", "back", "release"]
 
 
-@pytest.mark.parametrize("option", [{"prefill_scratch_in_slots": True}, {"prefill_memory_slots": 4}])
-def test_only_gpu_memory_is_lent(option: dict):
+@pytest.mark.parametrize(
+    "option", [{"prefill_scratch_in_slots": True}, {"prefill_memory_slots": 4}, {"drive_slots": 4}]
+)
+def test_some_options_need_slots_in_gpu_memory(option: dict):
     with pytest.raises(ValueError, match="slot_memory"):
         GlobalExpertSlotPool(
             SimpleNamespace(num_experts=EXPERTS), total_slots=16, allocate_on_init=False, defer_allocation=True,
@@ -167,16 +169,16 @@ def test_only_gpu_memory_is_lent(option: dict):
         )
 
 
-@pytest.mark.parametrize("lend", [False, True])
+@pytest.mark.parametrize("lend, drive", [(False, 0), (True, 0), (False, 48), (True, 48)])
 @pytest.mark.usefixtures("slot_memory")
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_a_planned_prompt_reads_less_and_computes_the_same(
-    tmp_path: Path, lend: bool, request: pytest.FixtureRequest
+    tmp_path: Path, lend: bool, drive: int, request: pytest.FixtureRequest
 ):
     from spark_ds41.tilelang import linear, moe
 
-    if lend and request.getfixturevalue("slot_memory") != "device":
-        pytest.skip("only GPU memory is lent")
+    if (lend or drive) and request.getfixturevalue("slot_memory") != "device":
+        pytest.skip("only GPU memory is lent, or has a part that the drive can write")
     layers, planned, slots, topk, hidden, inter, rows = 16, 8, 256, 4, 256, 128, 1024
     if lend:
         hidden, inter = 1024, 512  # so that the scratch takes a quarter of the slots, not most
@@ -218,8 +220,16 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
         pool = GlobalExpertSlotPool(
             meta, total_slots=slots, half_life_steps=32.0, prefill_protect_rows=8,
             prefill_next_use=on, prefill_scratch_in_slots=lend,
-            prefill_memory_slots=away,
+            prefill_memory_slots=away, drive_slots=drive,
         )
+        chosen: list[int] = []  # the slots that read_ahead chose
+        allocate = pool.allocate_slots
+
+        def allocate_slots(*args, **kwargs):
+            chosen.extend(kwargs.get("victims") or ())
+            return allocate(*args, **kwargs)
+
+        pool.allocate_slots = allocate_slots
         try:
             views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
 
@@ -259,6 +269,8 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
             reads += sum(v.misses for v in views) + pool.ahead_reads
             ahead = pool.ahead_reads
             assert (pool.lent_slots > 0) == lend
+            assert bool(chosen) == (on and drive > 0)
+            assert max(chosen, default=0) <= drive
             if on:
                 assert int((pool.slot_owner_layer < planned).sum()) == slots
             for _ in range(8):  # a decode step between two chunks takes nothing back
@@ -333,6 +345,40 @@ def test_a_prompt_without_a_plan_reads_ahead_what_such_prompts_use():
     # The same routes from forty times the rows: a small step hardly uses any of them.
     pool._prefill_rows[1] = 80000
     assert ahead(2000) == 0 and read == []
+
+
+def test_read_ahead_goes_to_the_slots_the_drive_can_write():
+    pool, read, _ = _reading_pool()
+    pool.allocate_slots = lambda _v, experts, victims, **_: (list(experts), victims)
+    pool.drive_slots, pool.prompt_layers, pool._ahead_budget = 24, 2, 10
+    pool.slot_probationary[[1, 20, 40]] = True  # what was read ahead for the layer before
+    pool.slot_score[:] = 5.0
+    pool.slot_score[2:8] = 1.0
+    pool.prefetch_next_target_hotlist_for_prefill(0, rows=1000, protected_slots={3, 50})
+    experts, slots = read.pop()
+    assert len(experts) == len(slots) == 10
+    assert {1, 20, 2, 4, 5, 6, 7} < set(slots) < set(range(24)) - {3}
+    # No more than there are slots.
+    pool._w2_pending, pool._ahead_budget = False, 100
+    pool.prefetch_next_target_hotlist_for_prefill(0, rows=1000, protected_slots={3, 50})
+    assert set(read.pop()[1]) == set(range(24)) - {3}
+
+
+def test_slots_the_caller_chose_are_no_longer_free():
+    pool = _bare_pool()
+    pool.views = [
+        SimpleNamespace(
+            expert_to_slot_np=np.full(EXPERTS, -1), expert_scores=np.zeros(EXPERTS), nowait_decode=False
+        )
+        for _ in range(4)
+    ]
+    pool.slot_owner_layer[2] = pool.slot_owner_expert[2] = -1
+    pool._free_slots = [9, 2]
+    experts, slots = pool.allocate_slots(
+        1, [30, 20], is_prefill=True, stream_synced=True, tick=3, victims=[2, 5]
+    )
+    assert (experts, slots) == ([20, 30], [2, 5]) and pool._free_slots == [9]
+    assert pool.slot_owner_expert[[2, 5]].tolist() == [20, 30]
 
 
 def test_read_ahead_follows_what_the_drive_gets_done():

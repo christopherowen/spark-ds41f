@@ -130,11 +130,12 @@ def _aligned(nbytes: int) -> np.ndarray:
 
 class _Pool:
     """A pool of small experts in host memory, and the pack file it reads. With no pieces
-    of staging the reader reads tiles straight into the slots."""
+    of staging the reader reads tiles straight into the slots, and with some still into the
+    first ``direct`` ones."""
 
     tiles, codes, base, meta = 8192, 512, 256, 4096
 
-    def __init__(self, reader, disk, experts, slots, pieces, metas, stream):
+    def __init__(self, reader, disk, experts, slots, pieces, metas, stream, direct=0):
         self.reader, self.experts, self.slots, self.stream = reader, experts, slots, stream
         self.rng = np.random.default_rng(1)
         self.pack = self.rng.integers(
@@ -152,7 +153,7 @@ class _Pool:
         self.capsule = reader.open_pool_reader(
             slots, *self._role("w13"), *self._role("w2"), self.staging[0].ctypes.data,
             self.ready.ctypes.data, metas, self.staging[1].ctypes.data if pieces else 0, pieces,
-            COPY_STREAM if stream else 0,
+            COPY_STREAM if stream else 0, direct,
         )
         self.layer = reader.register_pool_file(self.capsule, str(path), experts)
 
@@ -184,14 +185,17 @@ class _Pool:
          "host-slots-short-staging", "late-copies-ample-staging", "late-copies-short-staging"],
 )
 @pytest.mark.parametrize("shim", ["", SHORT_SUBMIT], ids=["full", "short-submit"])
+@pytest.mark.parametrize("direct", [0, 120], ids=["", "some-direct"])
 def test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue(
-    monkeypatch, disk, shim, staging, copies
+    monkeypatch, disk, shim, staging, copies, direct
 ):
     from spark_ds41.expert_slots import _native
 
     reader = _load(_native, monkeypatch, disk, shim + copies)
     experts = 300
-    pool = _Pool(reader, disk, experts, experts, *staging, stream=KERNEL_STREAM if copies else 0)
+    pool = _Pool(
+        reader, disk, experts, experts, *staging, KERNEL_STREAM if copies else 0, direct
+    )
     order, slots = pool.rng.permutation(experts), np.arange(experts)
     pool.read(order, slots)
     reader.wait_role(pool.capsule, reader.ROLE_W13, pool.stream)
@@ -204,15 +208,19 @@ def test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue(
 
 
 @pytest.mark.parametrize(
-    "staging", [(64, 64), (2, 1), (0, 1)], ids=["ample-staging", "short-staging", "into-slots"]
+    ("staging", "direct"),
+    [((64, 64), 0), ((2, 1), 0), ((0, 1), 0), ((64, 64), 7), ((2, 1), 7)],
+    ids=["ample-staging", "short-staging", "into-slots", "some-direct", "some-direct-short-staging"],
 )
-def test_expert_slots_hold_their_last_expert_however_late_the_copies(monkeypatch, disk, staging):
+def test_expert_slots_hold_their_last_expert_however_late_the_copies(
+    monkeypatch, disk, staging, direct
+):
     """Slots change experts while copies into them are still to run: background reads,
     cancelled reads and demand reads each leave a slot with the last expert asked of it."""
     from spark_ds41.expert_slots import _native
 
     reader = _load(_native, monkeypatch, disk, LATE_COPIES)
-    pool = _Pool(reader, disk, 200, 16, *staging, stream=KERNEL_STREAM if staging[0] else 0)
+    pool = _Pool(reader, disk, 200, 16, *staging, KERNEL_STREAM if staging[0] else 0, direct)
     reader.set_queue_limits(pool.capsule, 4096, 16384, 8192)
     capsule, stream = pool.capsule, pool.stream
     for turn in range(200):
@@ -241,6 +249,27 @@ def test_expert_slots_hold_their_last_expert_however_late_the_copies(monkeypatch
     assert stats["inflight_bytes"] == stats["pending_bg"] == 0
     reader.sync_copies(capsule)
     reader.close_reader(capsule)
+
+
+def test_direct_slots_need_neither_copies_nor_staging(monkeypatch, disk):
+    """All staging waits for copies that never run by themselves; the direct slots fill anyway."""
+    from spark_ds41.expert_slots import _native
+
+    never = LATE_COPIES.replace("->queries < 3", "->queries < 1000000000")
+    reader = _load(_native, monkeypatch, disk, never)
+    pool = _Pool(reader, disk, 40, 40, 4, 40, KERNEL_STREAM, direct=30)
+    staged, direct = np.arange(30, 32), np.arange(30)
+    pool.read(staged, staged)
+    while reader.stats(pool.capsule)["total_bytes_read"] < 2 * pool.pack.shape[1]:
+        reader.drain_ready_cqes(pool.capsule, COPY_STREAM + 100)  # no stream may wait yet
+    pool.read(direct, direct)
+    while reader.stats(pool.capsule)["total_bytes_read"] < 32 * pool.pack.shape[1]:
+        reader.drain_ready_cqes(pool.capsule, COPY_STREAM + 100)
+    pool.check(direct, direct)
+    assert not pool.held["w13_tiles"][staged].any()
+    reader.wait_role(pool.capsule, reader.ROLE_ALL, pool.stream)
+    pool.check(staged, staged)
+    reader.close_reader(pool.capsule)
 
 
 @pytest.mark.parametrize("tokens", [2, 64], ids=["one-ring", "parallel-rings"])

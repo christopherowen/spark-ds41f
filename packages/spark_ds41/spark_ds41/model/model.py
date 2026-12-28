@@ -3163,6 +3163,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             prefill_next_use=eo.prefill_next_use,
             prefill_scratch_in_slots=eo.prefill_scratch_in_slots,
             prefill_memory_slots=eo.prefill_memory_slots,
+            drive_slots=eo.drive_slots,
         )
         GlobalExpertSlotPool.set_active_pool(pool)
 
