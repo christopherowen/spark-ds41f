@@ -221,12 +221,12 @@
   },
   "sparknet": {
     "base_revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
-    "verification": "14-patch series applied cleanly over sparknet 6838c9b796f3 (DirectMesh variable-split alltoallv, 3-slot pipelined RoCE collectives, sparknet.distributed PyTorch ProcessGroup backend, NCCL-free topology rendering, sliced RoCE exchange, and chain3 middle rank-0 head relay)",
-    "patch_count": 14,
-    "patchset_sha256": "2fd05aeaa08b5a001d7c5e8a385816b40c12cf6fe07a728477ace549c5f4842c",
-    "patch_head": "e1fd4e396f95ddfac994ea22cc9e76545d46e2a9",
-    "expected_tree": "d069462c32beb17aef9c4e9435336cd219b5f257",
-    "patch_series": "experiments/2026-12-27-candidate-91/sparknet-r12/series",
-    "tree": "d069462c32beb17aef9c4e9435336cd219b5f257"
+    "verification": "15-patch series applied cleanly over sparknet 6838c9b796f3 (DirectMesh variable-split alltoallv, 3-slot pipelined RoCE collectives, sparknet.distributed PyTorch ProcessGroup backend, NCCL-free topology rendering, sliced RoCE exchange, and chain3 middle rank-0 head relay; since r15: DirectMesh releases its region when its setup fails)",
+    "patch_count": 15,
+    "patchset_sha256": "e84dd3f1027e7dc05ef0c7aac3c5b15a048fe937893aedc4c79624e8331b6838",
+    "patch_head": "a5ef37ec123fb6254b740bc167a33835311e2369",
+    "expected_tree": "2f2b7675123834a2e583246829bbb07588f6399d",
+    "patch_series": "experiments/2026-12-27-candidate-91/sparknet-r15/series",
+    "tree": "2f2b7675123834a2e583246829bbb07588f6399d"
   }
 }
