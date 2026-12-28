@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One boot on this node: arm.sh NAME PROFILE GROUPS OUTDIR   (PROFILE: base, change, slots, heap)
+# One boot on this node: arm.sh NAME PROFILE GROUPS OUTDIR   (PROFILE: base, change, slots, heap, heap-change)
 # Starts the engine, records its memory by owner, runs client.py, records the memory again,
 # keeps the log and stops the engine. With HEAP=1 it also lists what the large areas hold.
 set -uo pipefail
@@ -27,6 +27,7 @@ if [[ $code == 0 ]]; then
     sudo -n python3 "$here/breakdown.py" > "$out/memory-end.txt" 2>&1
     if [[ ${HEAP:-0} == 1 ]]; then
         for process in VLLM::EngineCore "vllm serve"; do
+            sudo -n python3 "$here/areas.py" "$(pgrep -of "$process")" > "$out/areas-${process//[^A-Za-z]/}.txt" 2>&1
             sudo -n python3 "$here/heap.py" "$(pgrep -of "$process")" 20 > "$out/heap-${process//[^A-Za-z]/}.txt" 2>&1
         done
     fi
