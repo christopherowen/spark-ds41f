@@ -98,11 +98,48 @@ def exchange(spans, directory):
 
 
 mem = os.open("/proc/self/mem", os.O_RDONLY)
+
+
+def others(spans):
+    """malloc's own mappings that are not programs: size, header, and whether their content also lies in a program."""
+    text = [(s, e, ctypes.string_at(s, e - s)) for s, e in spans]
+    total = 0
+    for line in open("/proc/self/maps").readlines():
+        m = re.match(r"([0-9a-f]+)-([0-9a-f]+) rw-p \S+ 00:00 0\s*$", line)
+        if not m:
+            continue
+        at, e = int(m[1], 16), int(m[2], 16)
+        while at + 4096 <= e:
+            try:
+                prev, size = struct.unpack("<QQ", os.pread(mem, 16, at))
+            except OSError:
+                break
+            n = size & ~7
+            if prev or size & 7 != 2 or n % 4096 or n < 1 << 17 or at + n > e:
+                at += 4096
+                continue
+            data = os.pread(mem, n, at)
+            if data[16:20] != b"\x7fELF":
+                resident = n - 4096 * sum(data.count(bytes(4096), k, k + 4096) for k in range(0, n, 4096))
+                if resident > 1 << 20:
+                    total += resident
+                    found = []
+                    for share in (0.1, 0.3, 0.5, 0.7, 0.9):
+                        k = int(n * share) // 16 * 16
+                        piece = data[k: k + 48]
+                        hit = [(s, blob.find(piece)) for s, _, blob in text if any(piece) and blob.find(piece) >= 0]
+                        found.append(f"{hit[0][1] - k:+d} of a {len([1 for h in hit])}-fold program" if hit else "no")
+                    print(f"  {n / 2**20:7.2f} MiB, not zero {resident / 2**20:7.2f}, words {struct.unpack('<8Q', data[16:80])}, in programs: {found}", flush=True)
+            at += n
+    print(f"  together {total / 2**20:.0f} MiB", flush=True)
 t = time.perf_counter(); spans = programs(); t1 = time.perf_counter()
 print(f"{len(spans)} programs, {sum(e - s for s, e in spans) / 2**20:.0f} MiB, found in {t1 - t:.2f} s", flush=True)
 print("before the exchange:", {k: int(v) // 1024 for k, v in re.findall(r"^(MemFree|MemAvailable|Cached|AnonPages|Mapped): +(\d+)", open("/proc/meminfo").read(), re.M)}, flush=True)
 step("exchange", lambda: print(f"{exchange(spans, '/cache') / 2**20:.0f} MiB exchanged"))
 print(f"in {time.perf_counter() - t1:.2f} s", flush=True)
+print("other large pieces:", flush=True)
+others(spans)
+print("anonymous areas left, MiB:", sorted((int(n) // 1024 for n in re.findall(r"^Anonymous: +(\d+)", open("/proc/self/smaps").read(), re.M)), reverse=True)[:30], flush=True)
 
 
 def meminfo():
