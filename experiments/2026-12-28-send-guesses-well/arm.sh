@@ -5,6 +5,7 @@ set -uo pipefail
 name=$1 step=$2 groups=$3 out=$4/$1
 cd "$(git rev-parse --show-toplevel)"
 here=experiments/2026-12-28-send-guesses-well
+profile=$here/${PROFILE:-tp1.json} # tp1-spark-0014.json on that node
 client=experiments/2026-12-28-start-kernels-before-reads/client.py
 declare -A commit; while read -r key value _; do commit[$key]=$value; done < $here/steps.txt
 IFS=: read -r -a parts <<< "$step"
@@ -22,7 +23,7 @@ while docker ps --format '{{.Names}}' | grep -q .; do echo "waiting for: $(docke
 if docker container inspect spark-ds41f > /dev/null 2>&1; then docker logs --timestamps spark-ds41f > "$out/replaced-container.log" 2>&1; fi
 until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done
 { date -u +%FT%TZ; hostname; echo "step $step, spark_ds41 of $source"; journalctl -u fstrim --since "-1 hour" -q --no-pager | tail -1; } > "$out/summary.txt"
-bin/spark --cluster-config "$here/tp1.json" cluster start --apply --replace --change-shape --unqualified-shape > "$out/start.txt" 2>&1
+bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --unqualified-shape > "$out/start.txt" 2>&1
 code=$?
 echo "start exit $code" | tee -a "$out/summary.txt"
 if [[ $code == 0 ]]; then
@@ -35,5 +36,5 @@ fi
 docker logs --timestamps spark-ds41f > "$out/engine.log" 2>&1
 grep -E "expert_pool_timing|init engine|startup complete|memory_breakdown|global_slots|Traceback|Error" "$out/engine.log" | cut -c1-600 | tail -14 >> "$out/summary.txt"
 grep MemAvailable /proc/meminfo >> "$out/summary.txt"
-bin/spark --cluster-config "$here/tp1.json" cluster stop --apply > "$out/stop.txt" 2>&1
+bin/spark --cluster-config "$profile" cluster stop --apply > "$out/stop.txt" 2>&1
 echo "arm $name done, client $(tail -1 "$out/client.txt" 2>/dev/null)"
