@@ -14,10 +14,10 @@ def randn(*shape, dtype=torch.float32, scale=1.0):
     return (torch.randn(shape, generator=gen, device="cuda") * scale).to(dtype)
 
 
-@pytest.mark.parametrize("rows", [1, 4, 8])
+@pytest.mark.parametrize("rows,tile", [(1, 16), (4, 16), (8, 16), (24, 32), (32, 32)])
 @pytest.mark.parametrize("n", WIDTHS)
-def test_drafter_partials(n, rows):
-    kernel = vocab.drafter_mxfp8_markov_partials_kernel(n, 256, block_M=16, block_N=64, block_K=128, threads=128, tiles_per_cta=4)
+def test_drafter_partials(n, rows, tile):
+    kernel = vocab.drafter_mxfp8_markov_partials_kernel(n, 256, block_M=tile, block_N=64, block_K=128, threads=128, tiles_per_cta=4)
     tiles = n // 64
     values, places = torch.zeros((rows, tiles), device="cuda"), torch.zeros((rows, tiles), dtype=torch.int32, device="cuda")
     kernel(randn(rows, 256, dtype=torch.bfloat16), randn(n, 256).to(torch.float8_e4m3fn), torch.full((tiles, 2, 64), 0x7F7F7F7F, dtype=torch.uint32, device="cuda"),
