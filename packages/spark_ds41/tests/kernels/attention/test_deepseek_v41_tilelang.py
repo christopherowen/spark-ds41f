@@ -53,6 +53,7 @@ from spark_ds41.tilelang.indexer import (  # noqa: E402
 from spark_ds41.tilelang.sparse_mla import (  # noqa: E402
     HEAD_DIM,
     IDX_GROUP,
+    PAIR_ROWS,
     ROPE_DIM,
     SWA_GROUP,
     SparseMlaV41Plan,
@@ -1104,7 +1105,7 @@ def _idx_slots(case, logical):
     return torch.where(logical >= 0, pages * page + logical.long() % page, -1)
 
 
-def _mla_run(case, swa_pool=None, idx_pool=None, swa_idx=None, idx_logical=None):
+def _mla_run(case, swa_pool=None, idx_pool=None, swa_idx=None, idx_logical=None, kernels=None):
     """Every route's output, from the case's caches unless pools are given."""
     plan, rows = case["plan"], case["q"].shape[0]
     indexed = {}
@@ -1119,9 +1120,9 @@ def _mla_run(case, swa_pool=None, idx_pool=None, swa_idx=None, idx_logical=None)
         )
     pool = _paged(case["swa"], case["swa_page"]) if swa_pool is None else swa_pool
     outs = {}
-    for kernel in plan.kernels:
-        out = torch.empty(
-            (rows, case["q"].shape[1], HEAD_DIM), dtype=torch.bfloat16, device=DEVICE
+    for kernel in kernels or plan.kernels:
+        out = torch.full(
+            (rows, case["q"].shape[1], HEAD_DIM), 7, dtype=torch.bfloat16, device=DEVICE
         )
         plan.run(
             case["q"],
@@ -1552,20 +1553,27 @@ def test_sparse_mla_short_indexed_segments_match_across_routes(heads, rows=6):
 
 
 @pytest.mark.parametrize("heads", [16, 24, 32, 64])
-@pytest.mark.parametrize("rows", [12, 24, 48])
-@pytest.mark.parametrize("live", [1, 3, 6])
-def test_sparse_mla_decode_takes_several_segments_a_block(heads, rows, live):
-    """A decode block takes more of its row's segments the more rows are live. Requests
-    of six rows with ``live`` kept ones give the same bits on every route, and zeros in
-    the rows that are not live."""
+@pytest.mark.parametrize("live", [1, 2, 3, 4, 6])
+def test_sparse_mla_pair_leaves_the_work_to_one_kernel(heads, live):
+    """Above the decode kernel's rows a pair is launched, and the live rows decide which
+    of the two works. Requests of six rows with ``live`` kept ones give the scanning
+    kernel's bits either way, and zeros in the rows that are not live."""
+    rows = PAIR_ROWS[heads][0]
     case = _mla_case(512, heads, rows)
     dead = torch.arange(rows, device=DEVICE) % 6 >= live
     case["swa_len"] = case["swa_len"].masked_fill(dead, 0)
     case["idx_len"] = case["idx_len"].masked_fill(dead, 0)
-    outs = _mla_run(case)
-    for kernel, out in outs.items():
-        assert torch.equal(out, outs["extend"]), f"{kernel} differs from extend"
-        assert not out[dead].any(), f"{kernel} writes rows that are not live"
+    case["plan"] = plan = SparseMlaV41Plan(
+        heads, 128, 512, case["idx_page"], swa_page_size=case["swa_page"], max_rows=rows
+    )
+    assert plan.kernel_for(rows) == "pair" and plan.kernel_for(plan.decode_max_rows) == "decode"
+    few, many, want = (_mla_run(case, kernels=[name])[name] for name in ("few", "many", "extend"))
+    assert torch.equal(_mla_run(case, kernels=["pair"])["pair"], want)
+    assert not want[dead].any()
+    # One kernel of the two writes everything, the other one nothing.
+    works = few if live * rows // 6 <= PAIR_ROWS[heads][1] else many
+    rests = many if works is few else few
+    assert torch.equal(works, want) and (rests == 7).all()
 
 
 def test_sparse_mla_tp3_default_cutoff_matches_forced_routes():
@@ -1583,7 +1591,7 @@ def test_sparse_mla_tp3_default_cutoff_matches_forced_routes():
     assert plan.decode_max_rows == expected_cutoff
     assert "split" not in plan.kernels
     assert plan.kernel_for(expected_cutoff) == "decode"
-    assert plan.kernel_for(rows_ext) == "extend"
+    assert plan.kernel_for(rows_ext) == "pair"
 
     case = _mla_case(512, 24, rows_ext)
     case["idx_len"][0] = 0

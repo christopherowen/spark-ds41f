@@ -19,7 +19,7 @@ if [[ $1 == all ]]; then
     }
     passed() { again "$1" test tests/kernels/attention/test_deepseek_v41_tilelang.py -k "$2" && grep -Eq '[0-9]+ passed' "$here/runs/$1"; }
     passed tests-attention.txt sparse_mla && attention=1; passed tests-index.txt "indexer or topk" && index=1
-    [[ ${attention:-} ]] && again attention.jsonl attention_segments.py 64 32 24 16
+    [[ ${attention:-} ]] && again attention.jsonl attention_pair.py 16 24 32 64
     [[ ${index:-} ]] && again index.jsonl index_routes.py plan 524288 && again index-candidates.jsonl index_routes.py plan 1048576 candidates
     for sparks in 1 4 3 2; do again "tiles-$sparks.jsonl" tile_heights.py "$sparks"; done
     exit 0
