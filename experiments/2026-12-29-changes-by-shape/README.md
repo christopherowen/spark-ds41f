@@ -1,0 +1,81 @@
+# Changes of 28 and 29 December by cluster shape
+
+Every change keeps its own branch, also after it went into a combined one, so that it can be judged for each cluster shape.
+This page says what each change needs, which shapes it acts on, where it was measured, and what is left to test on the others.
+
+- **Base:** candidate-91 r14 (`9f61dd05632`), unless a row says otherwise. Older branches start at r10, r12 or r13.
+- **Combined, for tests only:** `exp/2026-12-28-one-spark-safe-stack` (one Spark), `exp/2026-12-28-candidate-91-fixes` (fixes for candidate-91).
+- **"Acts on"** comes from the code and the profiles, **"measured on"** from the records. A shape that is not named under "measured on" has no result.
+- Branch names below leave out `exp/`. "Code" is the last commit that changes the engine or its tests.
+
+What decides whether a change can matter on a shape:
+
+| | One Spark | Two | Three | Four |
+|---|---|---|---|---|
+| Experts live in slots, the rest on the drive | yes, 5,640 slots | yes, 10,240 a Spark | no | no |
+| Eviction by expert pairs (`pair_eviction`) | on | off | - | - |
+| Plan of a long prompt's reads (`prefill_next_use`) | on | off | - | - |
+| Memory lent from slots to prompts (`prefill_memory_slots`) | 526 slots | none | - | - |
+| Next turns continue from cached decoder rows (`prefix_extend`) | on | on | on | on |
+
+## Fixes
+
+| Change | Branch | Code | Builds on | Acts on | Measured on | Left to test |
+|---|---|---|---|---|---|---|
+| No constant reads of buffers that the kernel before just wrote | `2026-12-28-early-constant-reads` | `710e9b79f92` | r10 | all | kernel tests with the sizes of all shapes | a boot on two to four |
+| Memory that moves between slots and prompts stays off other CPUs' lists | `2026-12-28-fix-memory-count` | `b43785f1423` | r14 | one (lent slots) | one | nothing while no other shape lends slots |
+| 96-row expert kernels for long prompts again | `2026-12-28-fix-tall-expert-kernels` | `c9fdc342ef1` | r14 | one, two | one | two: first token of prompts above 2,048 rows |
+| Nothing is imported on the thread of a drive transfer | `2026-12-28-drive-save-imports` | `3e6e094f695` | r14 | all with KV on the drive | unit tests and the reader alone on one node | a boot; the code is the same on every shape |
+| Kernels read host memory only when it is locked and registered | `2026-12-28-fix-gpu-host-reads` | `8e590b602fd` | r14 | SparkNet on two and more; tables on one | tests under way on one node | ring tests on four, the pair on two |
+| Staging memory of the KV offload from CUDA | `2026-12-28-kv-staging-memory` | `125755e1230` | r14 | all with KV on the drive | nothing | not needed so far: 5.5 million GPU copies from and to ordinary memory had no wrong word |
+| A next turn's rows see their whole window | `2026-12-29-fix-continued-turns` | `d529ffd7950` | candidate-91 fixes | all | nothing yet; tests and two boots on one Spark are next | two to four: `turns.py` of `2026-12-29-prompt-against-decode` |
+
+## Decode
+
+| Change | Branch | Code | Builds on | Acts on | Measured on | Left to test |
+|---|---|---|---|---|---|---|
+| Experts in memory start first, first read before its slot is chosen, rejected drafts' experts are kept | `2026-12-28-one-spark-decode` | `9e6aa4fc667` | r13 | one, two | one: +7.6 to +9.9% with one request, +4.8 to +6.1% with four | two: only a replay of the kept experts |
+| Pair counts by row and request | `2026-12-28-pair-counts-by-row` | `aa5c4b3b326` | decode, an older draft price | one (needs `pair_eviction`) | one | two, with `pair_eviction` on |
+| Idle time's reads also after an answer that read ahead | `2026-12-28-pair-counts-on-decode` | `5aff3c52cf7` | decode, pair counts | one | unit tests; boot open | as pair counts |
+| Experts of copied text are named and read ahead | `2026-12-28-copied-text-on-decode` | `51e9076626d` | decode, pair counts | one (needs `pair_eviction`) | unit tests; boot open | as pair counts |
+| Fixed price of a drafted row | `2026-12-28-fix-draft-price` | `a63c35b9f47` | r14 | one; other shapes have a fixed price already | unit tests; six boots open | nothing, their price is untouched |
+| Experts of the step before are evicted last | `2026-12-28-hold-last-step` | `c6dd16df650` | r14 | one, two | replays on one: level with 1 to 4 answers, up to +12% with copies | two: a replay with 10,240 slots, then boots |
+| Output head in two passes, one candidate a row | `2026-12-28-two-pass-head` | `43cc108a1cf` | r10 | one, which holds the whole head | one | four: another way, a Spark there does not know the best score of the others |
+| `mma_throughput` in 38 configurations | `2026-12-28-mma-throughput` | `101393b6d39` | r12 | all; the largest gains are four Sparks' projections, up to +17% a kernel | kernels of all shapes, no boot | **four Sparks first**, then three and two |
+| Kernel limits by shape: expert tiles, attention, drafter's head | `2026-12-28-kernel-limits-by-shape` | `7ccd30479d9` | r10 | all, with a limit for each | kernels of all shapes | four: 80 to 200 rows (16 and more requests) and attention; two: tiles from 512 rows |
+| Pace of the decode prefetch | `2026-12-28-prefetch-fill-rate` | `f673afb8e80` | r12 | all; about half of the lines are lost on every shape | one, two boots: level with one request, +0.9% with four, same answers | **four Sparks**, where the pace mattered before, then three |
+| Split attention kernel up to 24 rows | `2026-12-28-attention-route` | `e7657ca7cef` | the one-Spark gains | three, four | kernels: 0.4 to 1 ms a step at most; no engine has run it | boots on four, then three |
+
+## Long prompts
+
+| Change | Branch | Code | Builds on | Acts on | Measured on | Left to test |
+|---|---|---|---|---|---|---|
+| Missing experts spread evenly over the layers | `2026-12-28-even-misses-r13` | `45182f57d33` | decode | one (needs `prefill_next_use`) | one, two boots: first token 4.5 to 8.1% sooner above 100,000 tokens | two: nothing would change, its slots hold all experts of the 20 layers |
+| Less time between a layer's routes and its experts | `2026-12-28-prompt-gaps-r13` | `a65149c3195` | even misses | one | one, two boots: 5.2 to 8.8% together with even misses | two: from 1,024 rows, after its prompt plan |
+| Two Sparks keep the experts of the first 20 layers through a prompt | `2026-12-28-two-spark-prompt-plan` | `42804f6b4a7` | r12 | two (turns `prefill_next_use` on) | arithmetic only | **two Sparks**, its script is ready |
+
+## Memory
+
+| Change | Branch | Code | Builds on | Acts on | Measured on | Left to test |
+|---|---|---|---|---|---|---|
+| Freed memory for more slots, 11 parts | `2026-12-28-one-spark-gains-64k` | `dc0597a3b74` | the combined one-Spark branch | see below | one, boots under way | see below |
+| The same parts on their own, before the host memory was made safe | `2026-12-28-memory-for-experts-r12` | `569d197ceb2` | r12 | see below | one, 4 KiB pages | do not use with 64 KiB pages |
+| Window blocks shared by layers, ends of conversations on the drive | `2026-12-28-shared-kv-blocks-no-memory` | `7c5b8fb938d` | decode | all | one: a pair with 4 KiB pages, a second with 64 KiB pages is ending | four: `ring.sh four`; two and three have 0.6 to 0.7 GiB to gain |
+| As many lent slots return as fit | `2026-12-29-memory-of-middle-prompts` | `f23d2c129ac` | candidate-91 fixes | one | not run yet | nothing while no other shape lends slots |
+| Free memory on CPU lists comes back during the start | `2026-12-29-memory-on-one-cpu` | `443f9e94ab8` | candidate-91 fixes | all | not run yet | two to four: lowest free memory of a start |
+
+Parts of the freed memory by shape, each in commits of its own:
+
+- **All shapes:** the row reader's large cache rows wait in its early buffers, its rings share their buffers, the readers share the early buffers for large steps, 16 KiB a read, one vocabulary for the API server's tokenizers.
+- **By profile:** the ends of the packed vocabulary tables where these tables are in ordinary memory, the drafter's token table where `display_carveout_weights` is off.
+- **One Spark only:** one set of secondary graphs, host copies of GPU programs in a file, rotary tables for the rows in use, the row readers' host memory lent to the slots.
+
+Three and four Sparks have no expert slots. What is freed there can go to the KV cache, which nobody has measured.
+
+Branches that a later one replaced, or whose idea did not work, are not listed. Their records say why.
+
+## What to try first on other shapes
+
+1. **Four Sparks:** `mma_throughput`, kernel limits, the prefetch's pace, shared window blocks. After the SparkNet part of the host memory fix, since that is a fault there.
+2. **Two Sparks:** the prompt plan, 96-row kernels, the decode gains, experts of the step before. After those, `pair_eviction` with the pair counts and copied text.
+3. **Three Sparks:** what gains on four, with its own kernel limits.
