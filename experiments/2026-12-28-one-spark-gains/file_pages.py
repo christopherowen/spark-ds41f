@@ -12,6 +12,7 @@ Every wait over 5 ms is printed with the number of page faults of the whole node
                     kernel does by itself when memory is short, while the GPU reads random rows
   tokens-populate   its pages are dropped and brought back by MADV_POPULATE_READ, which leaves them unmarked; again and again
   anon-cold, anon-resident    the same rows in ordinary memory without a file
+  tokens-burst, anon-burst    the pieces are marked for 0.3 s, then left alone for up to 3 s while the GPU reads; again and again
   positions-cold    a position table's rows past the locked ones
   positions-drop, positions-short    the same for a position table, rows past the locked ones
   positions-locked  its locked rows, with memory short; where rows are locked on demand, all of them
@@ -112,7 +113,7 @@ def drop():
         os.posix_fadvise(fd, start, length, os.POSIX_FADV_DONTNEED)
 
 
-def cool(end):
+def cool(end, tell=True):
     low = 0 if kind != "positions" else -(-table.locked_rows * table.row_bytes // mmap.PAGESIZE) * mmap.PAGESIZE
     marked = 0
     while time.perf_counter() < end:
@@ -122,7 +123,8 @@ def cool(end):
             raise OSError(ctypes.get_errno(), "MADV_COLD")
         marked += size
         time.sleep(0.0002)
-    say(f"marked {marked / length:.0f} times the table as not used lately")
+    if tell:
+        say(f"marked {marked / length:.0f} times the table as not used lately")
 
 
 now = {"since": None, "ids": None}
@@ -187,10 +189,13 @@ while time.perf_counter() < end:
             say(f"after a drop {cached().mean():.1%} of the pages are left")
     if how == "populate" and libc.madvise(ctypes.c_void_p(base), ctypes.c_size_t(length), MADV_POPULATE_READ) != 0:
         raise OSError(ctypes.get_errno(), "MADV_POPULATE_READ")
+    if how == "burst":
+        reader = threading.Thread(target=cool, args=(time.perf_counter() + 0.3, False))
+        reader.start()
     if how == "drop":
         reader = threading.Thread(target=read_all)
         reader.start()
-    until = time.perf_counter() + (1.0 if how != "drop" else 0.2)
+    until = time.perf_counter() + {"drop": 0.2, "burst": 0.6}.get(how, 1.0)
     while time.perf_counter() < until or (reader and reader.is_alive()):
         ids = [rng.randrange(first_row, rows) for _ in range(rng.choice((1, 1, 2, 5, 24)))]
         gpu_ids = torch.tensor(ids, dtype=torch.int32, device="cuda")
