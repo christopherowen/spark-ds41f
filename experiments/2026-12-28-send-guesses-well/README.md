@@ -57,12 +57,18 @@ Two boots of each step on spark-0016, 15:40 to 18:57 UTC, in the order r10-1, 1-
 - **Step 3 is kept.** Both boots beat both of step 2 with one request (+0.8%). With four requests the two steps are equal (means 27.57 and 27.47).
 - **Step 4 is kept in the changed form all-d.** Both boots beat both of step 3 with one request (+1.0%).
 - **All four steps** give 5.7% on the one boot of r10 with one request, and steps 2 to 4 give 4.3% on step 1. The replay's times would give 5.4% for steps 2 to 4.
-- **The slow run with four requests, all-d-2 (25.70 tok/s).** Its two prose groups were normal (27.58 and 27.73 tok/s; 27.31 and 27.61 in all-d-1). Its two code groups were
-  not (24.74 and 23.32; 29.86 and 26.66 in all-d-1). In each of them the drive gave only 7 to 9 GB/s while busy, for about 14 seconds (18:53:48 and 18:54:42 UTC), where it gives 13. The engine read
-  the same amount as in all-d-1, and no other phase like this fell into a decode group while the drive was sampled (from 17:54 UTC on). The kernel log has no message about it, and its cause is not known. So
-  the claim that all-d is not slower with four requests rests on one undisturbed boot. The two boots of all-d on spark-0014 this evening repeat it.
+- **The slow run with four requests, all-d-2 (25.70 tok/s).** Its two prose groups were normal (27.58 and 27.73 tok/s; 27.31 and 27.61 in all-d-1). Its two code groups were not (24.74 and
+  23.32; 29.86 and 26.66 in all-d-1): their last answers came 7.0 and 5.4 s later, with nearly the same GB read. In each of them the drive fell to a flat 6.3 to 6.5 GB/s, from 18:53:48 to 18:54:02 and from
+  18:54:42 to 18:54:54 UTC, where it gives 12 under the same load (`runs/disk-all-d-2.txt`). About 67 GB less in each phase is 5.5 s or more at 12 GB/s, so the phases explain the loss.
+  - It is not the engine asking for less or for more: the size of the reads stays at 127 KiB, almost nothing is written, and in the ten minutes before, the drive had read no more than in the other boots. No
+    other decode group shows such a phase while the drive was sampled (from 17:54 UTC on: all-d-1, 123-2, 12-2 and two screens).
+  - A flat cap at half the speed that ends when the load ends looks like the drive protecting itself from heat, but that is **not shown**: the kernel log has nothing, and the drive's own counters were not read. A few
+    minutes after the boot its sensors read 68 and 73 degrees C.
+  - All requests in the engine's log come from the node itself. Short logins every 12 and every 32 s ran through the whole boot, also through the normal groups; they are not from this experiment, whose own
+    logins (18:49:46, 18:53:14 and 18:56:11) fall outside both phases.
+  - So the claim that all-d is not slower with four requests rests on one undisturbed boot, and needs one more.
 - **A small cost:** the first token of short prompts comes about 0.01 s (0.6%) later from step 3 on, with 0.2 to 0.4 GB more read before it. Of long prompts it is unchanged within the spread.
-- **Not run:** the second boots of r10, a reference only, and of step 4 as planned and all-b, which were replaced by all-d after one boot each: 19.800 and 19.792 tok/s with one request, 27.434 and 27.672 with
+- **Eleven full boots** are in `runs/`. Not run: the second boots of r10, a reference only, and of step 4 as planned and all-b, which were replaced by all-d after one boot each: 19.800 and 19.792 tok/s with one request, 27.434 and 27.672 with
   four, first tokens 7.73 and 7.70 s (400 to 3,500 tokens) and 14.27 and 14.19 s (30,000), 40 of 40 answers as in step 1.
 - `all-2` and the first tries of `all-b-1` and `123-2` were refused or stopped before they had a result, because the list of boots was changed while one started. `runs/` does not have them.
 
