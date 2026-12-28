@@ -167,6 +167,9 @@ GiB in the engine's boots.
 - **A second copy of the routers** (146 MiB), scaled, for the read-ahead of the next layer. A
   separate scaling step would cost more than its 8 slots give. Branch
   `exp/2026-12-28-send-guesses-well` changes that code.
+- **The staging of expert reads** (192 MiB, some 11 experts under way). Less of it would hold the
+  drive's reads back. Slots that the drive writes directly would need none of it; branch
+  `exp/2026-12-28-copies-during-prompts` tests such memory.
 - **The API server's imports** (about 300 MiB for the configuration): they come with vLLM's own
   configuration, not with this package.
 - **Unused network ports** hold about 1.8 GiB on a node (receive pages 310 MiB and firmware pages
