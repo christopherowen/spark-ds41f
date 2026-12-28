@@ -1,0 +1,52 @@
+diff --color=auto -ruN live.orig/expert_slots/cache.py live/expert_slots/cache.py
+--- a/expert_slots/cache.py	2026-12-28 04:27:12
++++ b/expert_slots/cache.py	2026-12-28 04:27:12
+@@ -3735,8 +3735,35 @@
+         prompt_memory.map_tails()
+         self.mapped_slots = first
+ 
++    def _list_live_blocks(self) -> None:
++        """Measurement only: the live PyTorch blocks, and what changed since the last list."""
++        groups: dict[str, int] = {}
++        for segment in torch.cuda.memory._snapshot()["segments"]:
++            for block in segment["blocks"]:
++                if block["state"] != "active_allocated":
++                    continue
++                frames = [
++                    f"{'/'.join(f['filename'].split('/')[-2:])}:{f['line']}({f['name']})"
++                    for f in block.get("frames", ())
++                    if "/torch/" not in f["filename"] and f["filename"] != "??"
++                ]
++                where = " < ".join(frames[:5]) or "no stack"
++                groups[where] = groups.get(where, 0) + int(block["size"])
++        last = getattr(self, "_live_blocks", {})
++        change = {w: groups.get(w, 0) - last.get(w, 0) for w in {*groups, *last}}
++        logger.info(
++            "[live_after] torch %.1f MiB live, %.1f reserved, %.2f GiB available",
++            torch.cuda.memory_allocated() / 2**20, torch.cuda.memory_reserved() / 2**20,
++            _mem_available_bytes() / 2**30,
++        )
++        for where, size in sorted(change.items(), key=lambda g: -abs(g[1]))[:25]:
++            if last and abs(size) >= 1 << 20:
++                logger.info("[live_after] %+9.1f MiB | %s", size / 2**20, where)
++        self._live_blocks = groups
++
+     def _take_memory_back(self) -> bool:
+         torch.cuda.synchronize(self.device)
++        self._list_live_blocks()
+         if self.lent_slots > 0:
+             self.return_scratch()
+         torch.cuda.empty_cache()
+diff --color=auto -ruN live.orig/model/model.py live/model/model.py
+--- a/model/model.py	2026-12-28 04:27:12
++++ b/model/model.py	2026-12-28 04:27:12
+@@ -997,6 +997,9 @@
+ 
+     def __init__(self, *, vllm_config: VllmConfig, prefix: str = ""):
+         super().__init__()
++        torch.cuda.memory._record_memory_history(  # measurement only
++            enabled="state", context="state", stacks="python"
++        )
+         from spark_ds41.cluster_features import configure_cluster_features
+ 
+         self._vllm_config = vllm_config
