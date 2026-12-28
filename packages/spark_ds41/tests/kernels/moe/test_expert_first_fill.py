@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: Apache-2.0
-"""The first experts are read beside the rest of the start (``wait_first_fill``)."""
+"""The first experts are read beside other work, until a step needs the slots."""
 from __future__ import annotations
 
 import threading
+import time
 from pathlib import Path
 
 import numpy as np
 import pytest
 import torch
 
+from spark_ds41.expert_slots import cache
 from spark_ds41.expert_slots.cache import (
     ExpertPackMeta,
     GlobalExpertSlotPool,
@@ -77,10 +79,38 @@ def owners(pool: GlobalExpertSlotPool) -> list[tuple[int, int]]:
     return list(zip(pool.slot_owner_layer.tolist(), pool.slot_owner_expert.tolist()))
 
 
-def test_a_step_right_after_the_start_has_the_first_experts(parts):
+def finish(pool: GlobalExpertSlotPool) -> None:
+    """Let the fill read everything, then use the slots."""
+    pool._first_fill.join()
+    pool.pause_first_fill()
+
+
+@pytest.fixture
+def held(monkeypatch):
+    """Reads two experts at a time. The second batch waits for ``go``, or for a pause."""
+    monkeypatch.setattr(cache, "FIRST_FILL_BATCH", 2)
+    read, batches, second, go = (
+        GlobalExpertSlotPool._read_experts, [], threading.Event(), threading.Event()
+    )
+
+    def one_batch(self, reader, reads):
+        if threading.current_thread() is not threading.main_thread():
+            batches.append(reads)
+            if len(batches) == 2:
+                second.set()
+                while not go.is_set() and not self._first_fill_stop.is_set():
+                    time.sleep(0.01)
+        read(self, reader, reads)
+
+    monkeypatch.setattr(GlobalExpertSlotPool, "_read_experts", one_batch)
+    return batches, second, go
+
+
+def test_a_step_after_the_fill_has_the_first_experts(parts):
     pool_with, step = parts
     pool, views = pool_with([[0, 1, 2], [3, 4, 5]])
     pool.finalize_allocation()
+    finish(pool)
     step(views, 0, [[0, 1], [2, 0], [1, 2]])
     step(views, 1, [[3, 4], [5, 3], [4, 5]])
     assert [v.misses for v in views] == [0, 0]
@@ -89,24 +119,53 @@ def test_a_step_right_after_the_start_has_the_first_experts(parts):
     assert views[0].misses == 2
 
 
-def test_a_start_goes_on_beside_the_reads_and_a_step_waits(parts, monkeypatch):
+def test_a_step_ends_the_fill_and_reads_its_own_experts(parts, held):
     pool_with, step = parts
-    pool, views = pool_with([[0, 1, 2], [3, 4, 5]])
-    go, main, readers = threading.Event(), threading.get_ident(), []
-    read = GlobalExpertSlotPool._read_pairs
-
-    def held(self, reader, file_idx, pairs):
-        readers.append(threading.get_ident())
-        assert go.wait(30)
-        read(self, reader, file_idx, pairs)
-
-    monkeypatch.setattr(GlobalExpertSlotPool, "_read_pairs", held)
+    batches, second, _ = held
+    pool, views = pool_with([[0, 1, 2, 3], [4, 5, 6, 7]])
     pool.finalize_allocation()
-    assert pool._allocated and pool._first_fill.is_alive()
-    threading.Timer(0.3, go.set).start()
-    step(views, 1, [[3, 4], [5, 3]])
-    assert pool._first_fill is None
-    assert len(readers) == 2 and main not in readers
+    assert second.wait(30)
+    step(views, 1, [[8, 9], [4, 10]])
+    assert pool._first_fill is None and len(batches) == 2
+    # Each layer has its best two, and the step's experts took slots of the unread ones.
+    assert views[0].resident_experts() == {0, 1}
+    assert views[1].resident_experts() == {4, 5, 8, 9, 10}
+    assert views[1].misses == 3
+    assert len(pool._free_slots) == SLOTS - 7
+    step(views, 0, [[0, 1], [2, 3]])
+    assert views[0].misses == 2
+
+
+def test_a_fill_that_the_start_paused_goes_on_after_it(parts, held):
+    pool_with, step = parts
+    _, second, go = held
+    pool, views = pool_with([[0, 1, 2], [4, 5, 6]])
+    pool.finalize_allocation()
+    assert second.wait(30)
+    step(views, 0, [[0, 8], [1, 0]])
+    go.set()
+    pool.resume_first_fill()
+    finish(pool)
+    assert views[0].resident_experts() == {0, 1, 2, 8}
+    assert views[1].resident_experts() == {4, 5, 6}
+    misses = [v.misses for v in views]
+    step(views, 0, [[0, 1], [2, 8]])
+    step(views, 1, [[4, 5], [6, 4]])
+    assert [v.misses for v in views] == misses
+
+
+def test_the_end_of_the_start_leaves_a_running_fill_alone(parts, held):
+    pool_with, _ = parts
+    _, second, go = held
+    pool, views = pool_with([[0, 1, 2], [4, 5, 6]])
+    pool.finalize_allocation()
+    assert second.wait(30)
+    fill = pool._first_fill
+    pool.resume_first_fill()
+    assert pool._first_fill is fill
+    go.set()
+    finish(pool)
+    assert [v.resident_experts() for v in views] == [{0, 1, 2}, {4, 5, 6}]
 
 
 def test_the_slots_are_those_of_reading_layer_by_layer(parts):
@@ -114,7 +173,7 @@ def test_the_slots_are_those_of_reading_layer_by_layer(parts):
     first = [[0, 1, 2, 3, 4], [5, 6, 7, 8, 9]]  # two more than there are slots
     pool, views = pool_with(first)
     pool.finalize_allocation()
-    pool.wait_first_fill()
+    finish(pool)
 
     one_by_one, its_views = pool_with([[], []])
     one_by_one.finalize_allocation()
@@ -127,15 +186,16 @@ def test_the_slots_are_those_of_reading_layer_by_layer(parts):
             assert torch.equal(mine, theirs)
 
 
-def test_a_failed_read_stops_the_first_step(parts, monkeypatch):
+def test_a_failed_read_stops_every_step(parts, monkeypatch):
     pool_with, step = parts
     pool, views = pool_with([[0, 1, 2], [3, 4, 5]])
 
-    def broken(self, reader, file_idx, pairs):
+    def broken(self, reader, reads):
         raise OSError("the drive is gone")
 
-    monkeypatch.setattr(GlobalExpertSlotPool, "_read_pairs", broken)
+    monkeypatch.setattr(GlobalExpertSlotPool, "_read_experts", broken)
     pool.finalize_allocation()
-    for _ in range(2):  # and every step after it
+    pool._first_fill.join()
+    for _ in range(2):
         with pytest.raises(RuntimeError, match="first experts"):
             step(views, 0, [[0, 1]])

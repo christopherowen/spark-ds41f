@@ -21,7 +21,7 @@
 
 ## The changes
 
-1. **The first experts are read beside the rest of the start** (`expert_slots/cache.py`). `finalize_allocation` gives every first expert its slot as before and then hands the reads to a thread with a reader of its own. The first step, graph capture, and whatever else uses the slots or the staging wait for it (`wait_first_fill`). The experts and their slots are the same as before. It applies wherever experts are offloaded (`tp1` and `tp2-*`).
+1. **The first experts are read beside other work, until a request comes** (`expert_slots/cache.py`). `finalize_allocation` gives every first expert its slot as before and then hands the reads to a thread with a reader of its own, each layer's most used experts first. Whatever uses the slots or the staging ends the fill after the batch it is reading (64 experts, about 1 GB), and the experts not yet read give their slots up (`pause_first_fill`). A step of the start itself or graph capture only pauses it: it goes on when the start is over (`resume_first_fill`). A request ends it for good, because the request's own experts are the better guess, and they go into the free slots. It applies wherever experts are offloaded (`tp1` and `tp2-*`).
 2. **The checks before a start run beside each other** (`spark_ds41f/cluster.py`): this checkout's, the kernels' and the nodes', and on each node the doctor beside the other questions. The findings and their order are the same, and every one of them still comes before the start touches a node.
 
 The two act on different parts of a start, and `start.txt` and the engine's log time each part, so one pair of boots measures both.

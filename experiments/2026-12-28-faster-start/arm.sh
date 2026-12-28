@@ -16,7 +16,7 @@ if [[ $code == 0 ]]; then
     PYTHONPATH=${SONAR:?} python3 "$here/client.py" http://127.0.0.1:8000 "$out/client.json" "$groups" 2>&1 | tee "$out/client.txt"
 fi
 docker logs --timestamps spark-ds41f > "$out/engine.log" 2>&1
-grep -E "Loading weights took|Direct loader: weights|stay unread|first [0-9]* experts|the first experts|Prepared expert file|init engine|startup complete|memory_breakdown" "$out/engine.log" | cut -c1-420 >> "$out/summary.txt"
+grep -E "Loading weights took|Direct loader: weights|stay unread|of the first [0-9]* experts|Prepared expert file|init engine|startup complete|memory_breakdown" "$out/engine.log" | cut -c1-420 >> "$out/summary.txt"
 head -1 "$out/engine.log" | cut -c1-31 >> "$out/summary.txt"
 bin/spark --cluster-config "$profile" cluster stop --apply > "$out/stop.txt" 2>&1
 echo "arm $name done, client $(tail -1 "$out/client.txt" 2>/dev/null)"

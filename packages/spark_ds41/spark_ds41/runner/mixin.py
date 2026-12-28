@@ -146,7 +146,7 @@ class SparkModelRunnerMixin:
 
                 pool = GlobalExpertSlotPool.get_active_pool()
                 if pool is not None:
-                    pool.wait_first_fill()  # no other thread may use CUDA during a capture
+                    pool.pause_first_fill()  # no other thread may use CUDA during a capture
                 if orig_needs is not None and orig_needs(self):
                     return orig_capture(self, profile_only=profile_only)
                 if not SparkModelRunnerMixin._speculator_needs_cudagraph_capture(self):
