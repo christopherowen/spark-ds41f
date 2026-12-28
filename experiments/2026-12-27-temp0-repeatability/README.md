@@ -67,7 +67,9 @@ What follows from it in serving:
 
 Two commits of 2026-12-18 brought it in: `36c413a2ce3` lets the expert slots send their part themselves, also during
 capture, and `26497c19f0a` makes the mask embedding again in `capture()` and adds the choice by confidence. So release
-1221, candidates 87 to 91 and `main` contain all three parts, and release 1214 none (read from the tags).
+1221, candidates 87 to 91 and `main` contain all three parts, and release 1214 none (read from the tags). Release 1221 was
+also run: its source trees on `tp2-switched` with a line that prints the mask embedding after capture. Node 0 had 5,120
+zeros of 5,120, node 1 none (`runs/tp2-r1221mask-1-probe.txt`).
 
 Only shapes with expert slots and more than one rank leave the sum half done: `tp2-direct` and `tp2-switched`. `tp3`
 splits the same table but has no expert slots. `tp4` and larger hold the whole table on each node.
@@ -143,12 +145,13 @@ Three counts matter:
 
 ## Results on two Sparks (`tp2-switched`)
 
-Each boot gives 476 answers; `check.py` ran on the second boot of each arm, after them.
+Each boot gives 476 answers; `check.py` ran on the second boot of each arm, after them. Release 1221 was booted once.
 
 | Boot | unlike | wrong and varying | `check.py` wrong |
 |---|---|---|---|
 | base 1 | 11 | 19 | - |
 | base 2 | 6 | 16 | 6 (lengths 67, 258, 387, 8196) |
+| release 1221 | 7 | 14 | - |
 | pull request 1506, 1 | 11 | 19 | - |
 | pull request 1506, 2 | 10 | 18 | 13 (lengths 67, 257, 258, 387, 32771) |
 | cure 1 | 0 | 0 | - |
@@ -156,8 +159,11 @@ Each boot gives 476 answers; `check.py` ran on the second boot of each arm, afte
 
 - Every boot without the cure went wrong under the first mixed load and again after serving. All forty answers of the
   benchmark's own two questions were right on every boot, so `bin/spark bench` does not see this fault.
-- In `repeat.py` the 67-token prompt got a wrong answer 11 times in 13 on all four boots without the cure, and the
-  257-token prompt 2 or 3 times in 13 on three of them. Length 64 did not fail here.
+- In `repeat.py` the 67-token prompt got a wrong answer 11 times in 13 on all four boots of the base and the pull request's
+  change, and 10 times in 13 on release 1221. The 257-token prompt failed 2 or 3 times in 13 on three of those four boots.
+  Length 64 did not fail here.
+- Release 1221 sends the reasoning in one field, and there the benchmark's hash equals the text's hash, whatever the number
+  of chunks (`runs/tp2-r1221mask-1-hash.txt`). That confirms the explanation of the `tp1` report from the other side.
 - The steady near ties are the same in every arm: 7 prompts, 28 answers per mixed load.
 
 What the traces say (two nodes, request steps in which the nodes hold different drafts, positions or tokens):
@@ -165,7 +171,7 @@ What the traces say (two nodes, request steps in which the nodes hold different 
 | Traced boot | request steps | nodes differ | same rows, other logits |
 |---|---|---|---|
 | base (`tp2-trace-2`) | 14,365 | 50 | 43 of 3,129 |
-| pull request 1506 (`tp2-fixtrace-1`) | 9,506 | 26 | FIXSAME |
+| pull request 1506 (`tp2-fixtrace-1`) | 9,506 | 26 | 19 of 2,612 |
 | first idea (`tp2-curetrace-1`) | 6,613 | 22 | 39 of 2,599 |
 | second idea (`tp2-curetrace-2`) | 7,204 | 0 | 0 of 3,075 |
 | the cure (`tp2-curetrace-3`) | 10,441 | 0 | 0 of 3,085 |
@@ -204,3 +210,24 @@ tok/s on the benchmark's two questions, and seconds for the 160 answers of a mix
 The cure costs nothing and gains speed, because the drafter's positions are right on both nodes and more drafts are
 accepted: 2.87 to 2.96 tokens per step against 2.59 on one chat stream (traced boots). The rates are whole-request rates of
 this experiment's own client, for comparing the arms with each other only.
+
+## Tests
+
+- The new test alone: without the cure the two-rank case fails and the one-rank case passes; with it both pass. The whole
+  file passes with the cure, 113 tests (`runs/unittest-cure.txt`). An earlier log (`runs/unittest-capture-sum.txt`) lost its
+  last lines to a filter.
+- The pull request's test on its own change and on the base: `runs/prtest-fix.txt`, `runs/prtest-base.txt`.
+- `bin/spark doctor` on sp3: configuration OK (`runs/doctor.txt`).
+
+## What went wrong on the way
+
+- 22:33 on the 27th: I interrupted my own `cluster start` on sp3. Its rollback started the older container that had been
+  stopped there, one rank of a four-node group another session held. I stopped it after 80 seconds; it never joined its group.
+- A few small result files were copied from sp3 and sp4 while the first `tp1` boots were under load (about 00:46). The
+  `tp1` times of both arms agree within 1%.
+- Boots `tp2-trace-4`, `-5` and `-6` were probes of the sum itself and gave no answers to count. `tp2-trace-4x` is the
+  request script of `tp2-trace-4`, which ran on against a stopped engine.
+
+What these boots changed on sp3 and sp4 outside this experiment's folder: `--empty-kv-cache` cleared the saved
+conversations, new kernels and about 300 GB of `tp1` expert files are in the shared cache, and the older stopped
+`spark-ds41f` containers were replaced.
