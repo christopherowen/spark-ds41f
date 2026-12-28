@@ -11,7 +11,10 @@ since=$(date -u +%FT%TZ)
 ( while mine; do write "$ME"; sleep 45; done ) & heart=$!
 mkdir -p "$R"; cd "$(git rev-parse --show-toplevel)"; echo "$since holder on $(hostname), $(git rev-parse --short=11 HEAD)"
 failed=" "
-for step in first keep; do bash experiments/2026-12-28-one-spark-decode/unit.sh $step "$R/unit-$step.txt" || failed+="$step "; done
+for step in first keep; do
+    [[ $(tail -n 1 "$R/unit-$step.txt" 2>/dev/null) == "exit 0" ]] && { echo "the tests of $step passed in an earlier try"; continue; }
+    bash experiments/2026-12-28-one-spark-decode/unit.sh $step "$R/unit-$step.txt" || failed+="$step "
+done
 echo "tests done $(date -u +%T), failed:$failed"
 for arm in "$@"; do
     read -r name step <<< "$arm"
