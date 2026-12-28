@@ -1,0 +1,226 @@
+diff --git a/packages/spark_ds41/spark_ds41/runner/mixin.py b/packages/spark_ds41/spark_ds41/runner/mixin.py
+index 30850c6..526b008 100644
+--- a/packages/spark_ds41/spark_ds41/runner/mixin.py
++++ b/packages/spark_ds41/spark_ds41/runner/mixin.py
+@@ -175,6 +175,9 @@ class SparkModelRunnerMixin:
+         ):
+ 
+             def _wrapped_prepare_inputs(self, *args: Any, **kwargs: Any) -> InputBatch:
++                from spark_ds41.runner import step_trace
++
++                step_trace.begin(self, args, kwargs)
+                 input_batch = orig_prepare_inputs(self, *args, **kwargs)
+                 return SparkModelRunnerMixin._mark_contiguous_logits_rows(
+                     self, input_batch
+@@ -4119,7 +4122,16 @@ class SparkModelRunnerMixin:
+                 num_event_fields=NUM_SINK_EVENT_FIELDS,
+             )
+ 
+-    def _finalize_spark_sample(
++    def _finalize_spark_sample(self, output, sample_hidden_states, input_batch, sink_flags):
++        from spark_ds41.runner import step_trace
++
++        done = self._finalize_spark_sample_inner(
++            output, sample_hidden_states, input_batch, sink_flags
++        )
++        step_trace.record(self, done[0], sample_hidden_states, input_batch)
++        return done
++
++    def _finalize_spark_sample_inner(
+         self,
+         output: SamplerOutput,
+         sample_hidden_states: torch.Tensor,
+diff --git a/packages/spark_ds41/spark_ds41/runner/step_trace.py b/packages/spark_ds41/spark_ds41/runner/step_trace.py
+new file mode 100644
+index 0000000..a1b9bbd
+--- /dev/null
++++ b/packages/spark_ds41/spark_ds41/runner/step_trace.py
+@@ -0,0 +1,188 @@
++"""Measurement only: one line per step with its offsets, rows and committed tokens.
++
++Records while /trace/on exists, so one boot can serve with and without it.
++"""
++import hashlib
++import json
++import os
++import traceback
++import time
++
++import torch
++from vllm.utils.gpu_sync_debug import gpu_sync_allowed
++
++_out = None
++_sched = None
++_step = 0
++
++
++def begin(runner, args, kwargs):
++    """Before prepare_inputs: what the scheduler and the budget hand to the offsets."""
++    global _sched
++    _sched = None
++    if not os.path.exists("/trace/on"):
++        return
++    _watch_proposals(runner)
++    so = args[0] if args else kwargs["scheduler_output"]
++    av = runner.adaptive_verification
++    budget = getattr(av, "_batch_budget", None)
++    if budget is not None and not isinstance(budget[0], dict):
++        budget = [[int(x) for x in budget[0]], [int(x) for x in budget[1]], int(budget[2])]
++    _sched = {
++        "tokens": dict(so.num_scheduled_tokens),
++        "spec": {r: len(t) for r, t in so.scheduled_spec_decode_tokens.items()},
++        "zero": sorted(so.sink_draft_zero_req_ids or ()),
++        "budget": budget,
++        "cutoff": getattr(av, "_step_cutoff", None),
++        "computed": runner.req_states.num_computed_tokens_np.copy(),
++    }
++
++
++def _tolist(t, n):
++    return None if t is None else t[:n].tolist()
++
++
++def _digest(t):
++    return None if t is None else hashlib.sha256(t.float().cpu().numpy().tobytes()).hexdigest()[:12]
++
++
++def _mask(speculator):
++    """The drafter's cached mask embedding beside the one the embedding table gives now (every rank asks together)."""
++    model = speculator.model.model
++    cached = model._cached_mask_embed
++    ids = torch.tensor([model._mask_token_id], dtype=torch.int32, device=cached.device)
++    now = model.embed_tokens(ids).detach().clone()
++    torch.cuda.current_stream().synchronize()
++    say = lambda t: dict(sha=_digest(t), zeros=int((t == 0).sum()), norm=float(t.float().norm()), head=t.flatten()[:4].tolist())
++    return dict(token=model._mask_token_id, cached=say(cached), now=say(now))
++
++
++def _watch_mask(speculator):
++    """One line per making of the drafter's mask embedding (this node's share, the sum, its stream) and one after each capture."""
++    model, graphs = speculator.model.model, speculator.query_cudagraph_manager
++    path = f"/trace/mask-{os.uname().nodename}.jsonl"
++    say = lambda t: None if t is None else dict(sha=_digest(t), zeros=int((t == 0).sum()), at=t.data_ptr())
++
++    def note(**line):
++        with open(path, "a") as f:
++            f.write(json.dumps(line) + "\n")
++
++    make = model.cache_mask_embed
++    from vllm.distributed.parallel_state import get_tp_group
++
++    group = get_tp_group()
++    runtime = getattr(getattr(group.device_communicator, "roce_ar_comm", None), "_runtime", None)
++
++    def cache_mask_embed(token_id=None):
++        old = say(model._cached_mask_embed)
++        seq = None if runtime is None else (int(runtime._counters[0]), str(runtime._last_stream))
++        make(token_id)
++        torch.cuda.current_stream().synchronize()
++        ids = torch.tensor([model._mask_token_id], dtype=torch.int32, device=model._cached_mask_embed.device)
++        share = model.embed_tokens._fused_embedding(ids) if model.embed_tokens.tp_size > 1 else None
++        calls = [f"{f.name}:{f.lineno}" for f in traceback.extract_stack()[-7:-1]]
++        note(what="made", old=old, new=say(model._cached_mask_embed), share=say(share), stream=str(torch.cuda.current_stream()), seq=seq, calls=calls)
++
++    model.cache_mask_embed = cache_mask_embed
++    if graphs is not None:
++        capture = graphs.capture
++
++        def traced(*args, **kwargs):
++            note(what="before capture", now=say(model._cached_mask_embed))
++            result = capture(*args, **kwargs)
++            note(what="after capture", now=say(model._cached_mask_embed))
++            return result
++
++        graphs.capture = traced
++
++
++def _watch_proposals(runner):
++    """Once: write what each copy proposal decides from, on a line of its own after the step's."""
++    drafter = getattr(runner, "copy_drafter", None)
++    if drafter is None or getattr(drafter, "_traced", False):
++        return
++    drafter._traced, drafter._probes, inner = True, 0, drafter.propose
++    _watch_mask(runner.speculator)
++
++    def propose(idx_mapping, drafts, confidences):
++        n = idx_mapping.shape[0]
++        on = _out is not None and _sched is not None
++        if on:
++            with gpu_sync_allowed():
++                fit = getattr(runner.speculator, "acceptance_estimator", None)
++                shift = getattr(runner.adaptive_verification, "_calibration", None)
++                line = {
++                    "after": _step - 1, "slots": idx_mapping.tolist(),
++                    "drafts": drafts[:n].tolist(), "conf": confidences[:n].tolist(),
++                    "chosen": drafter.chosen[:n].tolist(), "estimates": drafter.estimates[:n].tolist(),
++                    "fit": None if fit is None else fit._param_buf.tolist(),
++                    "shift": None if shift is None else [float(shift.shift[s]) for s in idx_mapping.tolist()],
++                    "margins": _tolist(getattr(runner.speculator, "_draft_top2_margins_flat", None), n * drafts.shape[1]),
++                    "embeds": _digest(getattr(runner.speculator, "_markov_confidence_embeds_flat", None)),
++                }
++                line["mask_sha"] = _digest(runner.speculator.model.model._cached_mask_embed)
++                if drafter._probes % 400 == 0:
++                    line["mask"] = _mask(runner.speculator)
++                drafter._probes += 1
++        done = inner(idx_mapping, drafts, confidences)
++        if on:
++            with gpu_sync_allowed():
++                line["out"] = [[t for t in r if t >= 0] for r in done[0].tolist()]
++            _out.write(json.dumps(line) + "\n")
++        return done
++
++    drafter.propose = propose
++
++
++def record(runner, output, hidden, batch):
++    if _sched is None:
++        return
++    try:
++        _record(runner, output, hidden, batch)
++    except Exception as x:
++        print("step_trace", repr(x), flush=True)
++
++
++def _record(runner, output, hidden, batch):
++    global _out, _step
++    n = batch.num_reqs
++    with gpu_sync_allowed():
++        starts = batch.query_start_loc[: n + 1].tolist()
++        cu = batch.cu_num_logits[: n + 1].tolist()
++        rows = starts[n]
++        line = {
++            "step": _step, "t": round(time.time(), 4), "prefill": bool(batch.has_prefill),
++            "reqs": list(batch.req_ids), "slots": batch.idx_mapping.tolist(),
++            "sched": [_sched["tokens"][r] for r in batch.req_ids],
++            "spec": [_sched["spec"].get(r, 0) for r in batch.req_ids],
++            "zero": [r in _sched["zero"] for r in batch.req_ids],
++            "budget": _sched["budget"], "cutoff": _sched["cutoff"],
++            "computed_cpu": [int(_sched["computed"][s]) for s in batch.idx_mapping_np],
++            "qsl": starts, "cu": cu, "rows": rows, "padded": batch.num_tokens_after_padding,
++            "seq": batch.seq_lens[:n].tolist(),
++            "logits_indices": batch.logits_indices.tolist(),
++            "steps": [getattr(runner.adaptive_verification, "step_steps", None), getattr(runner, "_step_draft_steps", None)],
++            "sampled": output.sampled_token_ids.tolist(),
++            "num_sampled": output.num_sampled.tolist(), "num_rejected": output.num_rejected.tolist(),
++        }
++        cut = getattr(runner, "_dead_row_cut", None)
++        line["cut"] = None if cut is None else cut[:n].tolist()
++        if rows <= 600:
++            line["ids"] = batch.input_ids[:rows].tolist()
++            line["pos"] = batch.positions[:rows].tolist()
++            line["dead"] = "".join("x" if d else "." for d in batch.is_padding[:rows].tolist())
++        local = runner.model.compute_logits_local(hidden)
++        top = torch.topk(local.float(), 2, dim=-1)
++        shard = runner._language_model().lm_head.shard_indices
++        line["top"] = [[int(i) + int(shard.org_vocab_start_index) for i in r] for r in top.indices.tolist()]
++        line["val"] = [[round(v, 4) for v in r] for r in top.values.tolist()]
++        sink = getattr(output, "sink", None)
++        if sink is not None:
++            line["sink"] = sink.events.tolist()
++        alts = getattr(output, "sink_alternates", None)
++        if alts is not None:
++            line["alts"] = alts.tokens.tolist()
++    if _out is None:
++        _out = open(f"/trace/steps-{os.uname().nodename}.jsonl", "a", buffering=1)
++    _out.write(json.dumps(line) + "\n")
++    _step += 1

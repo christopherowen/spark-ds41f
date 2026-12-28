@@ -1,0 +1,30 @@
+== base
+    
+        def cache_mask_embed(token_id):
+            own = torch.zeros(4) if ranks > 1 else torch.full((4,), 3.0)
+            made.append((token_id, group.all_reduce(own) if ranks > 1 else own))
+    
+        speculator = dflash.DFlashSpeculator.__new__(dflash.DFlashSpeculator)
+        speculator.device = torch.device("cpu")
+        speculator.sample_indices = torch.ones(2, dtype=torch.int64)
+        speculator.sample_pos = torch.ones(2, dtype=torch.int64)
+        speculator.sample_idx_mapping = torch.ones(2, dtype=torch.int64)
+        speculator.model = SimpleNamespace(cache_mask_embed=cache_mask_embed)
+        speculator.parallel_drafting_token_id = 7
+        speculator.query_cudagraph_manager = SimpleNamespace(needs_capture=lambda: False)
+        speculator.capture()
+    
+        assert [token for token, _ in made] == [7]
+>       assert made[0][1].tolist() == [3.0] * 4
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError
+
+tests/v1/worker/test_worker_and_cudagraph_seams.py:2350: AssertionError
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+=========================== short test summary info ============================
+FAILED tests/v1/worker/test_worker_and_cudagraph_seams.py::test_drafter_capture_takes_the_exchange_the_target_left_open[2]
+== cure
+..                                                                       [100%]
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
