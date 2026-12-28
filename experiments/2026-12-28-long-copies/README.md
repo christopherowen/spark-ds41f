@@ -20,8 +20,12 @@ temperature 0 stay the same, byte for byte. There is no minimum gain. Time to th
 apart. Each part is one variable and one commit:
 
 - A. the pair counts of the slot pool count rows instead of steps, each request by itself (`expert_slots`);
+- A2. the same counts also take the last 256 rows of prompt steps, and with them the large steps of several requests that
+  copy, which today count nothing;
 - B. how steps with copied rows enter the fit of the price of a row (`spec_decode/adaptive_verification.py`);
-- C. the number of copied drafts a step: 15, 20, 24, 30 (`copy_drafts_max_drafts`).
+- C. the number of copied drafts a step: 15, 20, 24, 30 (`copy_drafts_max_drafts`);
+- D. the experts of copied text are named from the routes it had where it was first, read ahead and kept
+  (`expert_slots/copied_text.py`).
 
 ## What outlives a request
 
@@ -74,6 +78,43 @@ rows), another half-life or window of the use counts. The result hardly depends 
 With several requests the CPU does not know exactly which row belongs to which request, because the GPU hands out the drafts.
 An even split in place of the true one changes the misses by 0.1% (178.8 and 178.9 with four requests), so nothing has to be
 copied back.
+
+The counts of the pool's code are the replay's, number for number, on 586 steps of one request and 60 of four; the weights
+differ by at most 0.12 powers of two, because the code takes powers of two by the cheap way it always did.
+
+On recordings and orders that were not used to choose (missing experts a step, prose / code): 24 other answers 75.9 / 72.3
+to 73.9 / 71.2; the answers in reverse order 43.8 / 78.4 to 40.3 / 77.3; from a cold start 77.9 / 73.2 to 75.9 / 71.6.
+
+**What a copy leaves behind, in the replay.** Four requests after eight copied answers, missing experts a step:
+
+| copied before, one request at a time | today | A |
+| --- | --- | --- |
+| 8 rows a step | 150.9 | 142.1 |
+| 16 rows | 152.7 | 141.9 |
+| 20 / 24 rows | 157.5 / 162.5 | 141.9 / 141.9 |
+| 31 rows | 170.5 | 142.1 |
+
+So today's counts do get worse with the size of a copied step, by 12% from 16 to 31 rows, and with rows counted the size no
+longer matters.
+
+**Four requests that copy together** take the prompt path. It reads less for them than the decode path would (21.6 against
+25.4 missing experts a token at 16 rows each, 18.2 against 23.2 at 31), so they stay there. But their rows are worth
+counting (A2): four requests that go on with the same kind of text then miss 146 instead of 170 a step, with another kind
+139 instead of 137.
+
+**Reading a copy's experts ahead (D).** A model of the time, not only of the misses: 40 layers, one drive, the measured
+costs (GPU 47.4 ms and 7.6 a row, 1.12 ms a missing expert, 0.47 a layer that waits, 1.31 ms of the drive for an expert read
+ahead), names always right unless given. The prompt has routes for the first 20 layers; for the decoder's 20 only its last
+128 rows do, and text that the answer itself wrote.
+
+| rows a step | A | names for 20 layers | the same, 80% right | names for 40 layers |
+| --- | --- | --- | --- | --- |
+| 8 | 36.9 tok/s | 47.0 | 43.2 | 62.3 |
+| 16 | 42.9 | 55.0 | 50.4 | 69.1 |
+| 24 | 45.4 | 58.0 | 53.5 | 70.7 |
+| 31 | 46.1 | 57.5 | 52.8 | 70.9 |
+
+How often the routes of the source are those of the copy is not known yet: the first boot records it (`named.py`).
 
 ## Runs
 
