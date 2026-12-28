@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-12-27",
+  "captured_at": "2026-12-28",
   "vllm": {
     "base_revision": "770a0d5eab903ce8c34f7fd24334cb190dabae94",
-    "patch_series": "experiments/2026-12-27-candidate-91/vllm-r11/series",
-    "verification": "bin/spark build prepare applies the 58 seam patches to canonical vllm-project/vllm v0.36.0 (770a0d5eab90) and checks patch head and tree; image label local.spark-ds41f.vllm.tree matches",
+    "patch_series": "experiments/2026-12-27-candidate-91/vllm-r12/series",
+    "verification": "bin/spark build prepare applies the 60 seam patches to canonical vllm-project/vllm v0.36.0 (770a0d5eab90) and checks patch head and tree; image label local.spark-ds41f.vllm.tree matches",
     "capabilities": [
       "packed-bf16-lm-head",
       "streamed-vocabulary-weights",
@@ -180,21 +180,10 @@
       "dsml-strict-container-streaming",
       "vllm-0.36-release-test-mock-contracts"
     ],
-    "patchset_sha256": "4b18e6a2b43df4e9118d8eab291919e887562b90b4c6786c67f47407eeba6ab7",
-    "patch_count": 59,
-    "patch_head": "4d506b050df6298cfa18c2cdfd43a744ae8f64aa",
-    "expected_tree": "92ceaa8738717fadbe818f5b49401f728adf84ff"
-  },
-  "nccl": {
-    "base_revision": "12df1a11afad322be5a204a2db890161cbf8131d",
-    "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-83/nccl/series",
-    "patchset_sha256": "8a0945cfda5744d064bbfcefbd75647c2435fdd782f6d46a29bf16d3492eaa3e",
-    "patch_head": "cf042e6608b67dde9f22d5893879a54b33639c03",
-    "expected_tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
-    "verification": "bin/spark build prepare applies the 4 NCCL patches to v2.32.3-1 and checks patch head and tree; image label local.spark-ds41f.nccl.tree matches",
-    "capabilities": [
-      "switchless-bidirectional-ring"
-    ]
+    "patchset_sha256": "1a4b348a9774c48615442af2f385584ff418e29ca2cb4e6651d95076b37f6a06",
+    "patch_count": 60,
+    "patch_head": "7c879988ab981412dbab7c0bc4cb167dba9db762",
+    "expected_tree": "61694c53d044b9605394ff9f247eabb2a3bc55aa"
   },
   "runtime_foundation": {
     "vllm_base_image_digest": "sha256:5a78b7a25a6b79238877e83388933ddf983e58f84135f0c953665b63b157e17e",
@@ -232,12 +221,12 @@
   },
   "sparknet": {
     "base_revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
-    "verification": "13-patch series applied cleanly over sparknet 6838c9b796f3 (DirectMesh timeout, low-CPU ring4 relay wait, split-gather quarter-arena cap, sliced RoCE exchange, and chain3 3-node open chain with middle rank-0 head relay)",
-    "patch_count": 13,
-    "patchset_sha256": "7e83cbaa98241a1a5e0a0bf527cc3e8ca64c44af06ce5c51465031c72e9141fc",
-    "patch_head": "15e8a79059fabf93480b09547c0f1f465a6a418e",
-    "expected_tree": "70ad65b64ee3dfa7e7ae177f954e1d81f001e79b",
-    "patch_series": "experiments/2026-12-27-candidate-91/sparknet-r11/series",
-    "tree": "70ad65b64ee3dfa7e7ae177f954e1d81f001e79b"
+    "verification": "14-patch series applied cleanly over sparknet 6838c9b796f3 (DirectMesh variable-split alltoallv, 3-slot pipelined RoCE collectives, sparknet.distributed PyTorch ProcessGroup backend, NCCL-free topology rendering, sliced RoCE exchange, and chain3 middle rank-0 head relay)",
+    "patch_count": 14,
+    "patchset_sha256": "2fd05aeaa08b5a001d7c5e8a385816b40c12cf6fe07a728477ace549c5f4842c",
+    "patch_head": "e1fd4e396f95ddfac994ea22cc9e76545d46e2a9",
+    "expected_tree": "d069462c32beb17aef9c4e9435336cd219b5f257",
+    "patch_series": "experiments/2026-12-27-candidate-91/sparknet-r12/series",
+    "tree": "d069462c32beb17aef9c4e9435336cd219b5f257"
   }
 }

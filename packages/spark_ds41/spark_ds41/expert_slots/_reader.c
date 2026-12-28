@@ -36,6 +36,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <liburing.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -46,8 +47,10 @@
 #include <dlfcn.h>
 #include <unistd.h>
 
+#include "_guess.h"
+
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 9
+#define ABI_VERSION 13
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
@@ -62,9 +65,17 @@
 #define POOL_CHUNK_TARGET (384ull * 1024ull * 1024ull)
 #define PIECE_BYTES (1ull * 1024ull * 1024ull)
 #define KNEE_BYTES (24ull * 1024ull * 1024ull)
-#define PRED_CAP_BYTES (16ull * 1024ull * 1024ull)
+/* Guesses with the drive at a time: what is there goes before the next layer's own reads.
+ * It is enough, because the CPU sends the next one while it waits (wait_stream, wait_role). */
+#define PRED_CAP_BYTES (8ull * 1024ull * 1024ull)
+/* What is still being read when the next layer's routes arrive holds up that layer's own
+ * reads. The drive needs this long for PRED_CAP_BYTES, so a guess that starts later than that
+ * before the routes must be more likely right than wrong. */
+#define LATE_GUESS_NS 700000ull
+#define LATE_GUESS_CHANCE 0.5f
 #define LOW_BG_CAP_BYTES (4ull * 1024ull * 1024ull)
 #define COPY_MARKS 64u
+#define MAX_HALF_PIECES 64u
 
 /* The CUDA runtime, found with dlsym so liburing stays the only link dependency. */
 typedef int (*cuda_memcpy_async_fn)(void *, const void *, size_t, int, void *);
@@ -207,11 +218,30 @@ typedef struct {
     uint32_t *tile_free;
     unsigned tile_free_top;
 
+    /* The W13 tiles that start_first_half reads before their expert has a slot: the staging
+     * pieces in order, each without a tile_dst, and how much of each has arrived. Empty
+     * again when submit_pool_reads names the slot. */
+    struct {
+        unsigned pieces;
+        unsigned file_idx;
+        unsigned expert;
+        unsigned piece[MAX_HALF_PIECES];
+        size_t arrived[MAX_HALF_PIECES];
+    } unplaced;
+
     /* Copies from staging to the slots, all on copy_stream and so in the order they were
      * issued. copy_fifo holds the staging each copy reads until an event recorded after it
      * (a mark) completes. With no copy_stream the slots are host memory and a copy is a
      * memcpy: the reader's own tests run without a GPU. */
     cuda_api_t cuda;
+    bool cuda_loaded;
+    void *stream_event; /* of wait_stream */
+    /* When the GPU last got work that waits for nothing, whether that was after a wait for a
+     * layer's own experts, and how long the GPU then takes until the next routes (the middle
+     * of what was seen, for both cases). */
+    uint64_t launch_ns;
+    bool launch_waited;
+    double until_routes_ns[2];
     void *copy_stream;
     uint32_t *copy_fifo;
     unsigned copy_fifo_cap;
@@ -304,6 +334,7 @@ typedef struct {
     int32_t file_idx;
     int32_t expert;
     int32_t dyn_slot;
+    size_t w13_off; /* its W13 tiles from here on are still to read */
 } pool_slot_req_t;
 
 static int cmp_pool_slot_req(const void *a, const void *b) {
@@ -489,6 +520,13 @@ static int land_read(
     if (what == STAGE_TILE && r->tile_pieces == 0u) return 0; /* The read was into the slot. */
     int ret = 0;
     if (wanted) {
+        if (what == STAGE_TILE && r->tile_dst[index] == NULL) {
+            /* No slot yet: place_first_half copies it. */
+            for (unsigned i = 0; i < r->unplaced.pieces; i++) {
+                if (r->unplaced.piece[i] == index) r->unplaced.arrived[i] = nbytes;
+            }
+            return 0;
+        }
         if (what == STAGE_TILE) {
             ret = copy_to_slot(
                 r, r->tile_dst[index], r->tile_staging + (size_t)index * PIECE_BYTES, nbytes
@@ -501,6 +539,22 @@ static int land_read(
         free_staging(r, what, index);
     }
     return ret;
+}
+
+/* Slot d is where the tiles of start_first_half belong: copy those that have arrived. */
+static int place_first_half(expert_slot_reader_t *r, unsigned d) {
+    unsigned pieces = r->unplaced.pieces;
+    r->unplaced.pieces = 0u;
+    for (unsigned i = 0; i < pieces; i++) {
+        unsigned piece = r->unplaced.piece[i];
+        r->tile_dst[piece] =
+            r->w13_tiles_base + (size_t)d * r->w13_tiles_slot_bytes + (size_t)i * r->piece_bytes;
+        if (r->unplaced.arrived[i] > 0u &&
+            land_read(r, STAGE_TILE, piece, d, r->unplaced.arrived[i], true) < 0) {
+            return -1;
+        }
+    }
+    return 0;
 }
 
 /* Whether need pieces of tiles can be read: see staging_ready. */
@@ -879,10 +933,12 @@ static int init_reader_ring(struct io_uring *ring, unsigned entries) {
     return io_uring_queue_init(entries, ring, 0u);
 }
 
-static int pump_bg_queue(
+static int pump_bg_pieces(
     expert_slot_reader_t *r,
     bool do_submit,
     bool force_for_wait,
+    unsigned most,      /* start at most so many reads now */
+    float least_chance, /* of guesses */
     char *err_buf,
     size_t err_cap
 ) {
@@ -900,7 +956,7 @@ static int pump_bg_queue(
     unsigned sqes_queued = 0;
     size_t step = r->piece_bytes;
 
-    while (r->bg_queue_active > 0) {
+    while (r->bg_queue_active > 0 && most-- > 0u) {
         if (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH) {
             break;
         }
@@ -915,6 +971,7 @@ static int pump_bg_queue(
             const bg_req_t *q = &r->bg_queue[i];
             if (!q->active) continue;
             if (behind_w2 && q->tier != BG_TIER_PRED) continue;
+            if (q->tier == BG_TIER_PRED && q->prob < least_chance) continue;
             /* Skip a request whose next piece has no staging. */
             bool have_staging = (q->w13_off < r->w13_tiles_slot_bytes) ? have_tile
                                 : !q->w13_meta_sent                    ? have_w13_meta
@@ -1058,6 +1115,12 @@ static int pump_bg_queue(
     return 0;
 }
 
+static int pump_bg_queue(
+    expert_slot_reader_t *r, bool do_submit, bool force_for_wait, char *err_buf, size_t err_cap
+) {
+    return pump_bg_pieces(r, do_submit, force_for_wait, UINT_MAX, 0.0f, err_buf, err_cap);
+}
+
 static void finalize_promoted_slots(expert_slot_reader_t *r) {
     for (unsigned i = 0; i < r->promoted_active_cnt; i++) {
         unsigned d = r->promoted_active[i];
@@ -1102,6 +1165,10 @@ static void reader_close(expert_slot_reader_t *r) {
         }
         io_uring_queue_exit(&r->ring);
         r->ring_ready = false;
+    }
+    if (r->stream_event != NULL) {
+        (void)r->cuda.ev_destroy(r->stream_event);
+        r->stream_event = NULL;
     }
     if (r->copy_stream != NULL) {
         /* The copies read staging and write slots: finish them before either goes. */
@@ -1191,6 +1258,126 @@ static int pump_demand_queues(
     size_t err_cap
 );
 
+/* Collect up to ``most`` of the reads that have arrived, without waiting for any. */
+static int collect_arrived(
+    expert_slot_reader_t *r, unsigned most, unsigned *count, char *err_buf, size_t err_cap
+) {
+    struct io_uring_cqe *cqe = NULL;
+    while (most-- > 0u && io_uring_peek_cqe(&r->ring, &cqe) == 0 && cqe != NULL) {
+        if (consume_cqe(r, cqe, err_buf, err_cap) < 0) return -1;
+        (*count)++;
+        cqe = NULL;
+    }
+    return 0;
+}
+
+/* Mark what the stream holds now, for the next wait_stream. */
+static bool mark_stream(expert_slot_reader_t *r, unsigned long long stream_ptr) {
+    if (!r->cuda_loaded) r->cuda_loaded = load_cuda_api(&r->cuda);
+    if (!r->cuda_loaded ||
+        (r->stream_event == NULL &&
+         r->cuda.ev_create(&r->stream_event, CUDA_EVENT_DISABLE_TIMING) != 0) ||
+        r->cuda.ev_record(r->stream_event, (void *)(uintptr_t)stream_ptr) != 0) {
+        PyErr_SetString(PyExc_RuntimeError, "the expert slot reader could not mark the stream");
+        return false;
+    }
+    return true;
+}
+
+/* mark_stream(reader, stream): what the stream gets from here on is not waited for by
+ * wait_stream(reader, stream, True). */
+static PyObject *py_mark_stream(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    unsigned long long stream_ptr = 0;
+    if (!PyArg_ParseTuple(args, "OK", &capsule, &stream_ptr)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL || !mark_stream(r, stream_ptr)) {
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+/* wait_stream(reader, stream, marked=False): wait on the CPU until the GPU has run everything
+ * the stream holds, or, if marked, what it held at mark_stream. Meanwhile collect the reads that arrive and send the next ones: the drive would
+ * stand still otherwise once it has read what it was given. */
+static PyObject *py_wait_stream(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    unsigned long long stream_ptr = 0;
+    int marked = 0;
+    if (!PyArg_ParseTuple(args, "OK|p", &capsule, &stream_ptr, &marked)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+    if (marked && r->stream_event == NULL) {
+        PyErr_SetString(PyExc_ValueError, "no mark to wait for");
+        return NULL;
+    }
+    if (!marked && !mark_stream(r, stream_ptr)) {
+        return NULL;
+    }
+    char err_buf[256] = {0};
+    int err = 0;
+    Py_BEGIN_ALLOW_THREADS
+    unsigned arrived = 0;
+    int state;
+    bool waited = false;
+    double *until_routes = &r->until_routes_ns[r->launch_waited ? 1 : 0];
+    while ((state = r->cuda.ev_query(r->stream_event)) == CUDA_ERROR_NOT_READY && err == 0) {
+        waited = true;
+        if (r->kernel_inflight == 0u && r->bg_queue_active == 0u) {
+            state = r->cuda.ev_sync(r->stream_event); /* the drive has nothing to do */
+            break;
+        }
+        /* With IORING_SETUP_COOP_TASKRUN a finished read shows up only once this thread has
+         * been in the kernel. */
+        if (r->kernel_inflight > 0u) (void)io_uring_get_events(&r->ring);
+        err = collect_arrived(r, 1u, &arrived, err_buf, sizeof(err_buf));
+        if (err == 0 && (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u)) {
+            err = pump_demand_queues(r, true, r->pending_w13 == 0u, false, err_buf, sizeof(err_buf));
+        }
+        /* One read a turn: starting one takes 12 us and copying one to its slot about as much,
+         * and the caller has a layer to launch as soon as the GPU is done. */
+        if (err == 0) {
+            double gone = (double)(monotonic_ns() - r->launch_ns);
+            bool late = *until_routes > 0.0 && gone + (double)LATE_GUESS_NS > *until_routes;
+            err = pump_bg_pieces(
+                r, true, false, 1u, late ? LATE_GUESS_CHANCE : 0.0f, err_buf, sizeof(err_buf)
+            );
+        }
+    }
+    if (err < 0) state = r->cuda.ev_sync(r->stream_event);
+    uint64_t now = monotonic_ns();
+    if (r->launch_ns != 0u) {
+        /* A step of 2% towards each new time ends at their middle; the few long ones (the
+         * drafter between two steps, a prompt) do not move it. */
+        bool longer = (double)(now - r->launch_ns) > *until_routes;
+        if (*until_routes == 0.0) *until_routes = 1e6;
+        else if (!longer) *until_routes *= 0.98;
+        else if (waited) *until_routes *= 1.02;
+    }
+    r->launch_ns = now;
+    r->launch_waited = false;
+    if (err == 0 && state != 0) {
+        snprintf(err_buf, sizeof(err_buf), "waiting for the stream failed: CUDA error %d", state);
+        err = -1;
+    }
+    sync_expert_demand_flag(r);
+    if (arrived > 0u) __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    Py_END_ALLOW_THREADS
+    if (err < 0) {
+        PyErr_SetString(PyExc_RuntimeError, err_buf);
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
 static PyObject *py_wait_role(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
@@ -1250,12 +1437,12 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
                     err = -1;
                 }
             }
-            if (err == 0 && pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
-                err = -1;
-            }
         }
+        /* Background reads stay queued: starting them takes 0.2 ms an expert, and the
+         * caller has kernels to launch now. The wait for W2 starts them. */
     } else if (role == ROLE_W2) {
-        while (r->pending_w2 > 0 || demand_w2_queued(r) > 0) {
+        bool first_turn = true;
+        while (err == 0 && (r->pending_w2 > 0 || demand_w2_queued(r) > 0)) {
             bool want_w13 =
                 (demand_w13_head_ready(r) &&
                  (r->inflight_bytes <= DEMAND_REFILL_LOW_BYTES || r->pending_w13 == 0u));
@@ -1271,18 +1458,23 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
             if (r->pending_w2 == 0 && demand_w2_queued(r) == 0) {
                 break;
             }
+            /* Guesses follow what is needed while the CPU waits for it. */
+            if (pump_bg_pieces(r, true, false, first_turn ? UINT_MAX : 1u, 0.0f, err_buf, sizeof(err_buf)) < 0) {
+                err = -1;
+                break;
+            }
+            first_turn = false;
             if (reap_cqe_batch(r, 32u, err_buf, sizeof(err_buf)) < 0) {
                 err = -1;
                 break;
             }
         }
-        r->w2_wait_ns += monotonic_ns() - t0;
+        r->launch_ns = monotonic_ns();
+        r->launch_waited = true;
+        r->w2_wait_ns += r->launch_ns - t0;
         if (err == 0 && r->pending_w13 == 0 && r->pending_w2 == 0 &&
             demand_w13_queued(r) == 0 && demand_w2_queued(r) == 0) {
-            finalize_promoted_slots(r);
-            if (pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
-                err = -1;
-            }
+            finalize_promoted_slots(r); /* and kernels to launch again: see above */
         }
     } else {
         while (r->pending_w13 > 0 || r->pending_w2 > 0 ||
@@ -1578,7 +1770,7 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
         r->tile_free_top = tile_pieces;
     }
     if (copy_stream_ptr != 0ull) {
-        bool ok = load_cuda_api(&r->cuda);
+        bool ok = r->cuda_loaded = load_cuda_api(&r->cuda);
         for (unsigned i = 0; ok && i < COPY_MARKS; i++) {
             ok = r->cuda.ev_create(&r->marks[i].event, CUDA_EVENT_DISABLE_TIMING) == 0;
         }
@@ -2210,6 +2402,64 @@ static int pump_demand_queues(
     return 0;
 }
 
+/* start_first_half(reader, file_idx, expert): start to read an expert's W13 tiles into staging
+ * before its slot is chosen. The caller names the slot with its next submit_pool_reads for
+ * that expert, which reads the rest. Does nothing, and returns False, without staging or when
+ * the reads would have to wait for room. */
+static PyObject *py_start_first_half(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    unsigned f = 0;
+    unsigned e = 0;
+    if (!PyArg_ParseTuple(args, "OII", &capsule, &f, &e)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+    if (f >= r->pool_file_count || r->pool_fds[f] < 0 || e >= r->pool_num_experts[f]) {
+        PyErr_Format(PyExc_ValueError, "no expert %u in pool file %u", e, f);
+        return NULL;
+    }
+    char err_buf[256] = {0};
+    int err = 0;
+    bool started = false;
+    Py_BEGIN_ALLOW_THREADS
+    unsigned pieces = calc_range_sqes(r->w13_tiles_slot_bytes, 0u, r->piece_bytes, false);
+    if (r->tile_pieces > 0u && r->unplaced.pieces == 0u && pieces <= MAX_HALF_PIECES &&
+        demand_w13_queued(r) == 0u && demand_w2_queued(r) == 0u &&
+        r->pending_w13 + r->pending_w2 + r->pending_bg + pieces < RING_DEPTH &&
+        tiles_ready(r, pieces, false) && io_uring_sq_space_left(&r->ring) >= pieces) {
+        for (unsigned i = 0; i < pieces; i++) {
+            r->unplaced.piece[i] = r->tile_free[r->tile_free_top - 1u - i];
+            r->unplaced.arrived[i] = 0u;
+        }
+        unsigned sqes_added = 0u;
+        err = submit_pool_w13_range(r, f, e, 0u, 0u, false, &sqes_added, err_buf, sizeof(err_buf));
+        if (err == 0) {
+            for (unsigned i = 0; i < pieces; i++) r->tile_dst[r->unplaced.piece[i]] = NULL;
+            r->unplaced.pieces = pieces;
+            r->unplaced.file_idx = f;
+            r->unplaced.expert = e;
+            int sret = submit_queued(r);
+            if (sret < 0) {
+                snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(-sret));
+                err = -1;
+            }
+            r->submissions++;
+            started = true;
+        }
+    }
+    sync_expert_demand_flag(r);
+    Py_END_ALLOW_THREADS
+    if (err < 0) {
+        PyErr_SetString(PyExc_RuntimeError, err_buf);
+        return NULL;
+    }
+    return PyBool_FromLong(started);
+}
+
 static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
@@ -2316,6 +2566,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
         reqs[i].file_idx = fidxs[i];
         reqs[i].expert = experts[i];
         reqs[i].dyn_slot = slots[i];
+        reqs[i].w13_off = 0u;
     }
     if (count > 1) {
         qsort(reqs, (size_t)count, sizeof(pool_slot_req_t), cmp_pool_slot_req);
@@ -2351,6 +2602,17 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
         /* Demand read + zero-duplicate promotion of any in-flight/queued bg slots. */
         bg_req_t prom_saved[64];
         unsigned prom_saved_cnt = 0;
+
+        for (unsigned i = 0; i < count && r->unplaced.pieces > 0u; i++) {
+            if ((unsigned)reqs[i].file_idx == r->unplaced.file_idx &&
+                (unsigned)reqs[i].expert == r->unplaced.expert) {
+                reqs[i].w13_off = r->w13_tiles_slot_bytes;
+                if (place_first_half(r, (unsigned)reqs[i].dyn_slot) < 0) {
+                    snprintf(err_buf, sizeof(err_buf), "copying an expert to its slot failed");
+                    err = -1;
+                }
+            }
+        }
 
         for (unsigned i = 0; i < prom_count; i++) {
             unsigned d = (unsigned)prom_slots[i];
@@ -2405,7 +2667,8 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
         unsigned total_sqes = total_w13_sqes + total_w2_sqes;
         size_t est_bytes = (size_t)(count + prom_saved_cnt) * r->expert_stride;
         bool fast_single_submit =
-            (demand_w13_queued(r) == 0u && demand_w2_queued(r) == 0u &&
+            ((cap_bytes == 0ull || est_bytes <= cap_bytes) &&
+             demand_w13_queued(r) == 0u && demand_w2_queued(r) == 0u &&
              r->inflight_bytes + est_bytes <= DEMAND_FAST_SUBMIT_BYTES &&
              r->pending_w13 + r->pending_w2 + r->pending_bg + total_sqes < RING_DEPTH &&
              staging_ready(r, &r->w13_meta_free_top, need_w13_meta, false) &&
@@ -2441,7 +2704,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
                         (unsigned)reqs[i].file_idx,
                         (unsigned)reqs[i].expert,
                         d,
-                        0u,
+                        reqs[i].w13_off,
                         true,
                         &sqes_added,
                         err_buf,
@@ -2516,7 +2779,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
             for (unsigned i = 0; i < count && err == 0; i++) {
                 if (push_demand_w13(
                         r, (unsigned)reqs[i].file_idx, (unsigned)reqs[i].expert,
-                        (unsigned)reqs[i].dyn_slot, 0u, true, err_buf, sizeof(err_buf)
+                        (unsigned)reqs[i].dyn_slot, reqs[i].w13_off, true, err_buf, sizeof(err_buf)
                     ) < 0) {
                     err = -1;
                 }
@@ -2680,6 +2943,27 @@ static PyObject *py_enqueue_pool_bg_reads(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
+/* guesses_waiting(reader): guessed experts not completely with the drive yet. */
+static PyObject *py_guesses_waiting(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    if (!PyArg_ParseTuple(args, "O", &capsule)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+    long waiting = 0;
+    unsigned left = r->bg_queue_active;
+    for (unsigned i = 0; i < MAX_BG_QUEUE && left > 0u; i++) {
+        if (!r->bg_queue[i].active) continue;
+        left--;
+        if (r->bg_queue[i].tier == BG_TIER_PRED) waiting++;
+    }
+    return PyLong_FromLong(waiting);
+}
+
 static PyObject *py_cancel_stale_bg(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
@@ -2757,11 +3041,14 @@ static PyObject *py_cancel_stale_bg(PyObject *self, PyObject *args) {
     );
 }
 
+/* drain_ready_cqes(reader, stream, send=True): collect the reads that have arrived; with
+ * send, also start queued background reads. */
 static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
     unsigned long long stream_ptr = 0;
-    if (!PyArg_ParseTuple(args, "OK", &capsule, &stream_ptr)) {
+    int send = 1;
+    if (!PyArg_ParseTuple(args, "OK|p", &capsule, &stream_ptr, &send)) {
         return NULL;
     }
     expert_slot_reader_t *r = get_reader(capsule);
@@ -2769,23 +3056,14 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
         return NULL;
     }
     char err_buf[256] = {0};
-    int err = 0;
     unsigned reaped = 0;
-    struct io_uring_cqe *cqe = NULL;
-    while (io_uring_peek_cqe(&r->ring, &cqe) == 0 && cqe != NULL) {
-        if (consume_cqe(r, cqe, err_buf, sizeof(err_buf)) < 0) {
-            err = -1;
-            break;
-        }
-        reaped++;
-        cqe = NULL;
-    }
+    int err = collect_arrived(r, UINT_MAX, &reaped, err_buf, sizeof(err_buf));
     if (err == 0 && (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u)) {
         if (pump_demand_queues(r, true, (r->pending_w13 == 0u), false, err_buf, sizeof(err_buf)) < 0) {
             err = -1;
         }
     }
-    if (err == 0 && r->bg_queue_active > 0 && r->pending_w13 == 0 && r->pending_w2 == 0 &&
+    if (err == 0 && send && r->bg_queue_active > 0 && r->pending_w13 == 0 && r->pending_w2 == 0 &&
         demand_w13_queued(r) == 0u && demand_w2_queued(r) == 0u) {
         if (pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
             err = -1;
@@ -2818,17 +3096,8 @@ static PyObject *py_pump_dspark_window(PyObject *self, PyObject *args) {
         return NULL;
     }
     char err_buf[256] = {0};
-    int err = 0;
     unsigned reaped = 0;
-    struct io_uring_cqe *cqe = NULL;
-    while (io_uring_peek_cqe(&r->ring, &cqe) == 0 && cqe != NULL) {
-        if (consume_cqe(r, cqe, err_buf, sizeof(err_buf)) < 0) {
-            err = -1;
-            break;
-        }
-        reaped++;
-        cqe = NULL;
-    }
+    int err = collect_arrived(r, UINT_MAX, &reaped, err_buf, sizeof(err_buf));
     if (err == 0 && (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u)) {
         if (pump_demand_queues(r, true, (r->pending_w13 == 0u), true, err_buf, sizeof(err_buf)) < 0) {
             err = -1;
@@ -3935,12 +4204,20 @@ static PyObject *py_close_reader(PyObject *self, PyObject *args) {
 static PyMethodDef methods[] = {
     {"open_pool_reader", py_open_pool_reader, METH_VARARGS, "Open a shared multi-file O_DIRECT io_uring expert pool reader."},
     {"register_pool_file", py_register_pool_file, METH_VARARGS, "Register a layer pack file into a shared pool reader."},
+    {"start_first_half", py_start_first_half, METH_VARARGS, "Start to read an expert's w13 tiles before its slot is chosen."},
     {"submit_pool_reads", py_submit_pool_reads, METH_VARARGS, "Submit role-major or background reads into global pool slots."},
     {"enqueue_pool_bg_reads", py_enqueue_pool_bg_reads, METH_VARARGS, "Enqueue priority-ordered background reads striped in 2 MiB pieces."},
     {"cancel_stale_bg", py_cancel_stale_bg, METH_VARARGS, "Cancel unstarted and abort in-flight stale background predictions."},
-    {"drain_ready_cqes", py_drain_ready_cqes, METH_VARARGS, "Non-blockingly reap any completed CQEs on the ring."},
+    {"guesses_waiting", py_guesses_waiting, METH_VARARGS, "Guessed experts not completely with the drive yet."},
+    {"open_guess", py_open_guess, METH_VARARGS, "A model of how likely a guessed expert is needed."},
+    {"guess_experts", py_guess_experts, METH_VARARGS, "The experts a layer probably needs and that are not in memory, the surest first."},
+    {"learn_guess", py_learn_guess, METH_VARARGS, "Compare the last guess with its layer's routes."},
+    {"guess_stats", py_guess_stats, METH_VARARGS, "Experts judged, needed, and expected to be needed."},
+    {"drain_ready_cqes", py_drain_ready_cqes, METH_VARARGS, "Collect the reads that have arrived; unless told not to, start queued background reads."},
     {"pump_dspark_window", py_pump_dspark_window, METH_VARARGS, "Reap completed CQEs and pump background queue with a temporary draft-window low-tier cap."},
     {"wait_slot_ready", py_wait_slot_ready, METH_VARARGS, "Wait until an in-flight background slot finishes reading."},
+    {"mark_stream", py_mark_stream, METH_VARARGS, "Mark what a stream holds now, for wait_stream."},
+    {"wait_stream", py_wait_stream, METH_VARARGS, "Wait for the GPU to finish a stream's work, sending queued reads meanwhile."},
     {"wait_role", py_wait_role, METH_VARARGS, "Wait for w13 (0), w2 (1), or all (2) pending reads."},
     {"decode_split_routes", py_decode_split_routes, METH_VARARGS, "Split decode routes into hit/miss views and touch resident hit slots."},
     {"update_pair_gain", py_update_pair_gain, METH_VARARGS, "Weigh a layer's experts by how often they were used together with this step's experts, then count the step."},

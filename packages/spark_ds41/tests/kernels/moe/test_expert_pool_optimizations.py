@@ -211,7 +211,6 @@ def test_short_single_pass_prefill_init_score_and_pump_dspark_window():
     pool._reader = None
     pool._mod = None
     pool._copy_stream = None
-    pool._pending_rb_spans = None
     pool._free_slots = list(range(S - 1, -1, -1))
     pool.slot_owner_layer = np.full(S, -1, dtype=np.int32)
     pool.slot_owner_expert = np.full(S, -1, dtype=np.int32)
@@ -253,7 +252,7 @@ def test_short_single_pass_prefill_init_score_and_pump_dspark_window():
     calls: list[tuple[str, tuple]] = []
 
     class _FakeMod:
-        def drain_ready_cqes(self, reader, stream):
+        def drain_ready_cqes(self, reader, stream, send=True):
             calls.append(("drain_ready_cqes", (reader, stream)))
             return 0
 
@@ -465,7 +464,6 @@ def _pair_pool(native=None) -> GlobalExpertSlotPool:
     pool.fast_host_route = native is not None
     pool._reader = None
     pool._mod = native
-    pool._pending_rb_spans = None
     pool._free_slots = []
     pool.slot_ready_np = np.ones(S, dtype=np.uint8)
     pool.slot_owner_layer = np.zeros(S, dtype=np.int32)

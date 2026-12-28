@@ -80,9 +80,7 @@ RUN --mount=type=bind,from=cuda-toolkit-debs,target=/tmp/cuda-toolkit-debs \
 # torch, every package it requires at the version it requires, and the torchvision,
 # torchaudio and torchcodec builds of its date. pip installs exactly that set, with no
 # index and no dependency resolution, so a wheel the set lacks fails the import below.
-# The set's NCCL is the stock release torch was compiled against; runtime-core replaces
-# it with the patched build of the lock's NCCL, which must be that release. The set's
-# CUDA libraries are this toolkit's own versions, and nvidia/cu13 is wired to
+# The set's CUDA libraries are this toolkit's own versions, and nvidia/cu13 is wired to
 # /usr/local/cuda-13.5 again so one copy is what torch, nvcc and cuda.pathfinder resolve.
 # Every builder stage starts here, so each native extension is built against this torch.
 FROM cuda-13-5 AS cuda-13-5-torch-2-16
@@ -154,23 +152,6 @@ RUN --mount=type=secret,id=github_token,required=false \
     test -f /opt/vllm-native/vllm/_C_stable_libtorch.abi3.so; \
     test -f /opt/vllm-native/vllm/_moe_C_stable_libtorch.abi3.so
 
-# NCCL 2.30.7 (the base image's nvidia-nccl-cu13 wheel), rebuilt from the
-# pinned release tag with patches/nccl for SM121 only. The runtime stage
-# replaces the wheel's libnccl.so.2 with it.
-FROM ${CUDA_STAGE} AS nccl-builder
-
-USER root
-
-COPY --from=nccl-source . /workspace/nccl/
-ARG NCCL_COMPILE_JOBS=4
-RUN set -eux; \
-    make -C /workspace/nccl -j${NCCL_COMPILE_JOBS} src.build \
-      CUDA_HOME=/usr/local/cuda \
-      NVCC_GENCODE="-gencode=arch=compute_121,code=sm_121"; \
-    mkdir -p /opt/nccl; \
-    cp -L /workspace/nccl/build/lib/libnccl.so.2 /opt/nccl/libnccl.so.2; \
-    sha256sum /opt/nccl/libnccl.so.2 | cut -d" " -f1 > /opt/nccl/libnccl.so.2.sha256
-
 # TileLang from tile-ai/tilelang with the lock's patch series and its pinned
 # submodules, as a wheel for the TileLang kernel backend. TileLang's CUDA
 # stubs leave kernel compilation to run time, so no GPU architecture is fixed
@@ -211,7 +192,7 @@ RUN python3 -m pip wheel --no-cache-dir --no-deps --wheel-dir /opt/spark_ds41 /w
     ls /opt/spark_ds41/spark_ds41-*.whl
 
 # Core runtime stage: the candidate vLLM tree with its two rebuilt native
-# extensions, the patched NCCL and the hash-locked CuTe DSL wheels.
+# extensions and the hash-locked CuTe DSL wheels.
 # The TileLang runtime builds directly on this stage.
 FROM ${CUDA_STAGE} AS runtime-core
 
@@ -226,15 +207,7 @@ ARG VLLM_REF=unrecorded
 ARG VLLM_REVISION=unrecorded
 ARG VLLM_PATCH_HEAD=unrecorded
 ARG VLLM_TREE=unrecorded
-ARG NCCL_UPSTREAM=unrecorded
-ARG NCCL_REF=unrecorded
-ARG NCCL_REVISION=unrecorded
-ARG NCCL_PATCH_HEAD=unrecorded
-ARG NCCL_TREE=unrecorded
 ARG DEPLOYMENT_COMMIT=uncommitted
-# NCCL_VERSION_CODE of the lock's NCCL tag; `bin/spark build image` passes it when the
-# lock tracks another release than the base image's 2.30.7.
-ARG NCCL_VERSION_CODE=23007
 
 LABEL org.opencontainers.image.source="https://github.com/christopherowen/spark-ds41f" \
       org.opencontainers.image.revision="${DEPLOYMENT_COMMIT}" \
@@ -244,12 +217,7 @@ LABEL org.opencontainers.image.source="https://github.com/christopherowen/spark-
       local.spark-ds41f.vllm.ref="${VLLM_REF}" \
       local.spark-ds41f.vllm.revision="${VLLM_REVISION}" \
       local.spark-ds41f.vllm.patch-head="${VLLM_PATCH_HEAD}" \
-      local.spark-ds41f.vllm.tree="${VLLM_TREE}" \
-      local.spark-ds41f.nccl.upstream="${NCCL_UPSTREAM}" \
-      local.spark-ds41f.nccl.ref="${NCCL_REF}" \
-      local.spark-ds41f.nccl.revision="${NCCL_REVISION}" \
-      local.spark-ds41f.nccl.patch-head="${NCCL_PATCH_HEAD}" \
-      local.spark-ds41f.nccl.tree="${NCCL_TREE}"
+      local.spark-ds41f.vllm.tree="${VLLM_TREE}"
 
 USER root
 
@@ -261,12 +229,6 @@ COPY --from=vllm-native-builder \
   /opt/vllm-native/vllm/_moe_C_stable_libtorch.abi3.so \
   /opt/spark-ds41f/candidate/vllm/vllm/_moe_C_stable_libtorch.abi3.so
 COPY --from=cutlass-dsl-wheels . /tmp/cutlass-dsl-wheels/
-COPY --from=nccl-builder /opt/nccl/ /opt/spark-ds41f/nccl/
-RUN set -eux; \
-    target=/usr/local/lib/python3.12/dist-packages/nvidia/nccl/lib/libnccl.so.2; \
-    test -f "$target"; \
-    install -m 0755 /opt/spark-ds41f/nccl/libnccl.so.2 "$target"; \
-    rm /opt/spark-ds41f/nccl/libnccl.so.2
 
 # vLLM's direct loader and Engram disk row reader build their io_uring C helpers
 # into VLLM_NATIVE_CACHE_DIR below so no compiler runs on first boot.
@@ -327,10 +289,7 @@ ENV PYTHONPATH=/opt/spark-ds41f/candidate/vllm
 ENV VLLM_NATIVE_CACHE_DIR=/opt/spark-ds41f/native
 
 RUN LIBRARY_PATH=/usr/local/cuda/lib64/stubs python3 - <<'PY'
-import ctypes
-import hashlib
 import importlib.metadata as metadata
-import os
 import subprocess
 
 assert metadata.version("nvidia-cutlass-dsl") == "4.7.1"
@@ -339,15 +298,6 @@ import quack.compile_utils  # noqa: F401
 from vllm.model_executor.model_loader.direct_io import _native as direct_native
 from vllm.models.deepseek_v4_1.engram_rows import _native as engram_native
 
-# torch.cuda.nccl.version() reports the NCCL torch was compiled against, so
-# ask the installed library itself (NCCL_VERSION_CODE 2.30.7 = 23007).
-nccl = "/usr/local/lib/python3.12/dist-packages/nvidia/nccl/lib/libnccl.so.2"
-version = ctypes.c_int()
-assert ctypes.CDLL(nccl).ncclGetVersion(ctypes.byref(version)) == 0
-assert version.value == int(os.environ["NCCL_VERSION_CODE"]), version.value
-with open(nccl, "rb") as handle:
-    built = open("/opt/spark-ds41f/nccl/libnccl.so.2.sha256").read().strip()
-    assert hashlib.sha256(handle.read()).hexdigest() == built, "NCCL is not the patched build"
 for name in ("_C_stable_libtorch", "_moe_C_stable_libtorch"):
     with open(f"/opt/spark-ds41f/candidate/vllm/vllm/{name}.abi3.so", "rb") as handle:
         assert handle.read(4) == b"\x7fELF"
@@ -399,41 +349,28 @@ print("CUDA 13.5 build checks passed")
 PY
 
 # A build with the lock's torch (RUNTIME_CORE_STAGE=runtime-core-cuda-13-5-torch-2-16):
-# the installed torch is the lock's, compiled for this toolkit and for the NCCL release
-# the patched library is, and it loads that library (libtorch_cuda.so binds NCCL's
-# symbols when it loads, so the import fails on a release that lacks one).
+# the installed torch is the lock's, compiled for this toolkit.
 FROM runtime-core-cuda-13-5 AS runtime-core-cuda-13-5-torch-2-16
 
-ARG NCCL_VERSION_CODE=23007
 LABEL local.spark-ds41f.torch.version="2.16.0.dev20261113+cu135"
 
 RUN python3 - <<'PY'
-import ctypes
-import os
-
 import torch
 import torchaudio  # noqa: F401
 import torchvision
 
 assert torch.__version__ == "2.16.0.dev20261113+cu135", torch.__version__
 assert torch.version.cuda == "13.5", torch.version.cuda
-compiled = torch.cuda.nccl.version()
-code = int(os.environ["NCCL_VERSION_CODE"])
-assert tuple(compiled[:3]) == (code // 10000, code // 100 % 100, code % 100), (compiled, code)
-nccl = "/usr/local/lib/python3.12/dist-packages/nvidia/nccl/lib/libnccl.so.2"
-loaded = [line.split()[-1] for line in open("/proc/self/maps") if "libnccl.so" in line]
-assert loaded and set(loaded) == {nccl}, loaded
-version = ctypes.c_int()
-assert ctypes.CDLL(nccl).ncclGetVersion(ctypes.byref(version)) == 0 and version.value == code, version.value
 boxes = torch.tensor([[0.0, 0.0, 1.0, 1.0], [0.0, 0.0, 1.0, 1.0]])
 assert torchvision.ops.nms(boxes, torch.tensor([1.0, 0.5]), 0.5).tolist() == [0]
 print("torch build checks passed")
 PY
 
 # Canonical vLLM nightly base (native CUDA 13.5, PyTorch 2.16, CuTe DSL 4.8,
-# matching prebuilt vLLM C++ extensions) plus thin vLLM seam patches, rebased
-# NCCL and the standalone spark_ds41 wheel. Selected when the lock lists
-# spark_ds41 and uses the base image's prebuilt vLLM native extensions.
+# matching prebuilt vLLM C++ extensions) plus thin vLLM seam patches and the
+# standalone spark_ds41 wheel. Selected when the lock lists spark_ds41 and uses
+# the base image's prebuilt vLLM native extensions. SparkNet carries every
+# multi-node serving and training collective over ConnectX-7 RoCE.
 FROM ${CUDA_STAGE} AS runtime-core-canonical
 
 ENV VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
@@ -445,15 +382,9 @@ ARG VLLM_REF=unrecorded
 ARG VLLM_REVISION=unrecorded
 ARG VLLM_PATCH_HEAD=unrecorded
 ARG VLLM_TREE=unrecorded
-ARG NCCL_UPSTREAM=unrecorded
-ARG NCCL_REF=unrecorded
-ARG NCCL_REVISION=unrecorded
-ARG NCCL_PATCH_HEAD=unrecorded
-ARG NCCL_TREE=unrecorded
 ARG SPARK_DS41_TREE=unrecorded
 ARG SPARK_DS41_VERSION=unrecorded
 ARG DEPLOYMENT_COMMIT=uncommitted
-ARG NCCL_VERSION_CODE=23203
 
 LABEL org.opencontainers.image.source="https://github.com/christopherowen/spark-ds41f" \
       org.opencontainers.image.revision="${DEPLOYMENT_COMMIT}" \
@@ -464,11 +395,6 @@ LABEL org.opencontainers.image.source="https://github.com/christopherowen/spark-
       local.spark-ds41f.vllm.revision="${VLLM_REVISION}" \
       local.spark-ds41f.vllm.patch-head="${VLLM_PATCH_HEAD}" \
       local.spark-ds41f.vllm.tree="${VLLM_TREE}" \
-      local.spark-ds41f.nccl.upstream="${NCCL_UPSTREAM}" \
-      local.spark-ds41f.nccl.ref="${NCCL_REF}" \
-      local.spark-ds41f.nccl.revision="${NCCL_REVISION}" \
-      local.spark-ds41f.nccl.patch-head="${NCCL_PATCH_HEAD}" \
-      local.spark-ds41f.nccl.tree="${NCCL_TREE}" \
       local.spark-ds41f.spark_ds41.tree="${SPARK_DS41_TREE}" \
       local.spark-ds41f.spark_ds41.version="${SPARK_DS41_VERSION}"
 
@@ -476,12 +402,6 @@ USER root
 
 COPY --from=vllm-source . /opt/spark-ds41f/candidate/vllm/
 COPY --from=spark_ds41-source . /opt/spark-ds41f/candidate/spark_ds41/
-COPY --from=nccl-builder /opt/nccl/ /opt/spark-ds41f/nccl/
-RUN set -eux; \
-    target=$(python3 -c 'from pathlib import Path; import nvidia.nccl; print(Path(nvidia.nccl.__path__[0]) / "lib/libnccl.so.2")'); \
-    test -f "$target"; \
-    install -m 0755 /opt/spark-ds41f/nccl/libnccl.so.2 "$target"; \
-    rm /opt/spark-ds41f/nccl/libnccl.so.2
 
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
@@ -508,18 +428,14 @@ ENV PYTHONPATH=/opt/spark-ds41f/candidate/vllm
 ENV VLLM_NATIVE_CACHE_DIR=/opt/spark-ds41f/native
 
 RUN LIBRARY_PATH=/usr/local/cuda/lib64/stubs \
-    NCCL_VERSION_CODE=${NCCL_VERSION_CODE} \
     SPARK_DS41_VERSION=${SPARK_DS41_VERSION} \
     python3 - <<'PY'
-import ctypes
-import hashlib
 import importlib.metadata as metadata
 import os
 import subprocess
 from pathlib import Path
 
-import nvidia.nccl
-import torch
+import torch  # noqa: F401
 from packaging.requirements import Requirement
 
 SHARED = ("nvidia-cutlass-dsl", "quack-kernels")
@@ -542,16 +458,7 @@ import cutlass.base_dsl.enums  # noqa: F401
 import quack.compile_utils  # noqa: F401
 
 assert metadata.version("spark-ds41") == os.environ["SPARK_DS41_VERSION"]
-nccl = str(Path(nvidia.nccl.__path__[0]) / "lib/libnccl.so.2")
-code = int(os.environ["NCCL_VERSION_CODE"])
-compiled = torch.cuda.nccl.version()
-assert tuple(compiled[:3]) == (code // 10000, code // 100 % 100, code % 100), (compiled, code)
-version = ctypes.c_int()
-assert ctypes.CDLL(nccl).ncclGetVersion(ctypes.byref(version)) == 0
-assert version.value == code, version.value
-with open(nccl, "rb") as handle:
-    built = open("/opt/spark-ds41f/nccl/libnccl.so.2.sha256").read().strip()
-    assert hashlib.sha256(handle.read()).hexdigest() == built, "NCCL is not the patched build"
+assert not Path("/opt/spark-ds41f/nccl").exists()
 for name in ("_C_stable_libtorch", "_moe_C_stable_libtorch"):
     with open(f"/opt/spark-ds41f/candidate/vllm/vllm/{name}.abi3.so", "rb") as handle:
         assert handle.read(4) == b"\x7fELF"

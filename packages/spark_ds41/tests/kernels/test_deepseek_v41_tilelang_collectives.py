@@ -102,7 +102,7 @@ def topology(monkeypatch):
     """``SPARKNET_ROCE_TOPOLOGY`` for one test, unset unless the test sets it (None
     unsets): the exchange reads it through ``ring4_relay``, which caches its answer,
     so the cache is cleared around every setting."""
-    from vllm.distributed.device_communicators.pynccl import ring4_relay
+    from spark_ds41.tilelang.collectives import ring4_relay
 
     def set_topology(value):
         if value is None:

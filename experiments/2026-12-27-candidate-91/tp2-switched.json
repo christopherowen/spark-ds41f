@@ -7,16 +7,15 @@
   "set": {
     "upstreams_config": "experiments/2026-12-27-candidate-91/upstreams.lock.json",
     "container": {
-      "image": "spark-ds41f:exp-candidate-91-r10",
+      "image": "spark-ds41f:exp-candidate-91-r12",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "35c6b5a0532713da0fbe6252dddcfd1463931d7386e2da8459446f1bd73cc05e",
-        "local.spark-ds41f.sparknet.tree": "70ad65b64ee3dfa7e7ae177f954e1d81f001e79b",
+        "local.spark-ds41f.spark_ds41.tree": "b5f4d98f11700a98ce3287dffe555a24a4287c893696b30d379add7b9f6ea7c4",
+        "local.spark-ds41f.sparknet.tree": "d069462c32beb17aef9c4e9435336cd219b5f257",
         "local.spark-ds41f.tilelang.tree": "77ea965158e0df2ff571063cb1d108482a75c534",
-        "local.spark-ds41f.vllm.tree": "92ceaa8738717fadbe818f5b49401f728adf84ff",
-        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+        "local.spark-ds41f.vllm.tree": "61694c53d044b9605394ff9f247eabb2a3bc55aa",
         "local.spark-ds41f.vllm.revision": "770a0d5eab903ce8c34f7fd24334cb190dabae94",
         "org.opencontainers.image.base.digest": "sha256:5a78b7a25a6b79238877e83388933ddf983e58f84135f0c953665b63b157e17e",
-        "local.spark-ds41f.vllm.patch-head": "4d506b050df6298cfa18c2cdfd43a744ae8f64aa"
+        "local.spark-ds41f.vllm.patch-head": "7c879988ab981412dbab7c0bc4cb167dba9db762"
       }
     },
     "glp": {
@@ -43,5 +42,36 @@
       "slot_memory": "device"
     },
     "sink": null
-  }
+  },
+  "unset": [
+    "container.expected_labels.local.spark-ds41f.nccl.tree",
+    "environment.NCCL_BUFFSIZE",
+    "environment.NCCL_COLLNET_ENABLE",
+    "environment.NCCL_CROSS_NIC",
+    "environment.NCCL_CUMEM_ENABLE",
+    "environment.NCCL_DEBUG",
+    "environment.NCCL_DEBUG_SUBSYS",
+    "environment.NCCL_GIN_ENABLE",
+    "environment.NCCL_IB_ADDR_FAMILY",
+    "environment.NCCL_IB_DISABLE",
+    "environment.NCCL_IB_MERGE_NICS",
+    "environment.NCCL_IB_ROCE_VERSION_NUM",
+    "environment.NCCL_IB_SUBNET_AWARE_ROUTING",
+    "environment.NCCL_IGNORE_CPU_AFFINITY",
+    "environment.NCCL_MAX_NCHANNELS",
+    "environment.NCCL_MNNVL_ENABLE",
+    "environment.NCCL_NET",
+    "environment.NCCL_NET_PLUGIN",
+    "environment.NCCL_NVLS_ENABLE",
+    "environment.NCCL_P2P_DISABLE",
+    "environment.NCCL_PAT_ENABLE",
+    "environment.NCCL_PROTO",
+    "environment.NCCL_PROXY_CPUSET",
+    "environment.NCCL_RMA_DISABLE",
+    "environment.NCCL_RUNTIME_CONNECT",
+    "environment.NCCL_SHM_DISABLE",
+    "environment.NCCL_SOCKET_IFNAME",
+    "environment.TORCH_NCCL_ASYNC_ERROR_HANDLING",
+    "environment.VLLM_SHARE_PYNCCL_COMMS"
+  ]
 }

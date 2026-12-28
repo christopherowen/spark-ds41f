@@ -71,6 +71,14 @@ def current_ab_ffn_state() -> tuple[int, object | None]:
     return _AB_FFN_STATE.get()
 
 
+def wait_shared_rows() -> None:
+    """Before a kernel that reads the shared expert's rows: make the stream wait for the
+    second half of them, which ``run_ab_ffn_sp`` computes beside the routed experts."""
+    _, wait = _AB_FFN_STATE.get()
+    if wait is not None:
+        wait()
+
+
 def _get_ab_scratch(
     device: torch.device,
     M: int,
