@@ -1,5 +1,5 @@
 {
-  "notes": "candidate-91's one-Spark profile for 64 KiB pages in the r12 image, with the spark_ds41 and the two tokenizer files that node.sh unpacks for the boot, and 16 GB of the drive for saved conversations instead of 128. node.sh writes boot.local.json from this with the boot's slots and the size of its KV pool.",
+  "notes": "candidate-91's one-Spark profile for 64 KiB pages in the r12 image, with the spark_ds41 and the two tokenizer files that node.sh unpacks for the boot, and 16 GB of the drive for saved conversations instead of 128. node.sh writes boot.local.json from this with the boot's slots and the size of its KV pool. PYTHONPROFILEIMPORTTIME logs every import with its time, in all four boots, to see what the first requests import.",
   "extends": {
     "config": "experiments/2026-12-27-candidate-91/tp1.json"
   },
@@ -44,6 +44,9 @@
           "ro"
         ]
       ]
+    },
+    "environment": {
+      "PYTHONPROFILEIMPORTTIME": "1"
     }
   }
 }

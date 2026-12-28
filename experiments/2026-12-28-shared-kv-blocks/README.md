@@ -2,7 +2,8 @@
 
 - **Date:** 2026-12-28
 - **Status:** open; one pair of boots on one Spark with 4 KiB pages is done, the pairs with 64 KiB pages and the test on the ring are written and have not run
-- **Base commit:** `22cf6915478` (`exp/2026-12-28-one-spark-gains`: candidate-91 r13 with the day's one-Spark gains)
+- **Base commit:** `f952a8872d0` (`exp/2026-12-28-one-spark-gains-no-memory`: candidate-91 r13 with the day's decode gains, without the freed memory). `exp/2026-12-28-shared-kv-blocks` has the
+  same ten commits on `22cf6915478`, which also has the freed memory
 - **One variable:** how many blocks the KV pool of one Spark needs. The change is only complete with both parts, since a small pool alone loses conversations. What the pool gives up becomes expert slots.
 
 These are the two measured steps of `exp/2026-12-28-kv-memory-for-experts`, whose record has the plan, the closed step (smaller window blocks) and the step
@@ -81,8 +82,7 @@ In a third boot (`results/sp4/same-1`) the same next turn gave the same answer f
 ## Runs with 64 KiB pages, written before the first one
 
 `node.sh` on dgx2, image of candidate-91 r12 with each arm's `spark_ds41` mounted over it. Four boots in the order without, with, with, without (`base-1`, `shared-1`, `shared-2`, `base-2`), at most
-80 minutes with the unit tests. The slots without the change are those that `exp/2026-12-28-one-spark-gains-64k` finds for the build (`~/one-spark-gains/out/slots` on dgx3), or 5,640 if it has not found them when the window
-opens; the change has 88 more and a pool of 5,040 blocks.
+80 minutes with the unit tests. Without the change 5,640 slots, the number of candidate-91's own profile, 526 of them for prompts; with it 5,728 and a pool of 5,040 blocks.
 
 - All four: one and four requests, chats, short questions, prompts of 30,000 and 100,000 tokens, next turns.
 - `base-1` and `shared-1` also run the prompt of 1,047,000 tokens with the next turns after it. `base-2` and `shared-2` run the same next turns without it. So the answers of `base-1` and `base-2`
@@ -90,6 +90,12 @@ opens; the change has 88 more and a pool of 5,040 blocks.
 - `base-2` also runs seven next turns from memory and once more without a cache: the check of `same-1` on the engine without the change.
 - Two of the short questions go on for the first time after the long prompt, from about 80 tokens. That is the read of an end that spares 16 tokens or more.
 - `compare.py` gives each group's boots side by side and every returning turn as a whole.
+- All four start with `PYTHONPROFILEIMPORTTIME=1`, which logs every import, to see what the first requests import (`exp/2026-12-28-drive-save-imports`).
+
+## Unit tests
+
+On dgx1 at 21:39 UTC, without an engine, on `2d91ecdd6d3` of `exp/2026-12-28-shared-kv-blocks` (`results/dgx1-tests`): 42 + 71 + 1,771 (1 skipped) + 263 + 11 + 33 passed. One of the 33,
+`test_blocks_come_back_as_they_were`, took 236 s and is not counted as passed: a debug script had been attached to it seconds before it ended. `exp/2026-12-28-drive-save-imports` looks for the cause.
 
 The engine reserves 16 GB of the drive for saved conversations. Everything a boot sends would fill about a quarter of it: at most 4,096 blocks of the full context, seven window blocks for every
 1,024 tokens, and 60 ends of 7 MB, together below 4 GB (arithmetic; the client records what is written).
@@ -98,7 +104,7 @@ On the node, whose hold names `kv-memory-for-experts`:
 
 ```bash
 main=~/projects/spark-ds41f; work=~/shared-kv-blocks; mkdir -p $work
-git -C $main fetch -q origin exp/2026-12-28-shared-kv-blocks
+git -C $main fetch -q origin exp/2026-12-28-shared-kv-blocks-no-memory
 [[ -d $work/repo ]] || git clone -q --shared --no-checkout $main $work/repo
 git -C $work/repo checkout -q --detach COMMIT && cp $work/repo/experiments/2026-12-28-shared-kv-blocks/node.sh $work/
 setsid -f bash $work/node.sh all SLOTS PROMPT_SLOTS > $work/node.txt 2>&1 < /dev/null      # or: node.sh tests
@@ -117,7 +123,7 @@ setsid -f bash $work/node.sh all SLOTS PROMPT_SLOTS > $work/node.txt 2>&1 < /dev
 On the ring's head, with holds on all its nodes that name `shared-kv-blocks` or `kv-memory-for-experts`:
 
 ```bash
-mkdir -p ~/shared-kv-blocks && cd ~/projects/spark-ds41f && git fetch -q origin exp/2026-12-28-shared-kv-blocks
+mkdir -p ~/shared-kv-blocks && cd ~/projects/spark-ds41f && git fetch -q origin exp/2026-12-28-shared-kv-blocks-no-memory
 git show FETCH_HEAD:experiments/2026-12-28-shared-kv-blocks/ring.sh > ~/shared-kv-blocks/ring.sh
 setsid -f bash ~/shared-kv-blocks/ring.sh four > ~/shared-kv-blocks/ring.txt 2>&1 < /dev/null
 ```

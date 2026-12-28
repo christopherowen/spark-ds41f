@@ -8,7 +8,7 @@
 # another container. Stops at the first boot that fails and before a boot that finds less than 40 GiB of free disk. The same command goes on after a
 # stop: a boot that ended well is not repeated. Results: ~/shared-kv-blocks/out. The engine's 16 GB for saved conversations go when the script ends.
 set -uo pipefail
-BASE=${BASE:-22cf6915478} MORE=88 KV_BASE=2751463424 KV_SHARED=1148313600 MINUTES=${MINUTES:-80}
+BASE=${BASE:-f952a8872d0} MORE=88 KV_BASE=2751463424 KV_SHARED=1148313600 MINUTES=${MINUTES:-80}
 IMAGE=spark-ds41f:exp-candidate-91-r12 name=spark-ds41f-kv-blocks
 main=~/projects/spark-ds41f work=~/shared-kv-blocks repo=~/shared-kv-blocks/repo out=~/shared-kv-blocks/out
 here=experiments/2026-12-28-shared-kv-blocks patches=experiments/2026-12-28-memory-for-experts/vllm
@@ -39,7 +39,8 @@ setup() {
     if [[ ! -e $work/vllm/patched ]]; then
         rm -rf $work/vllm; mkdir -p $work/vllm
         docker run --rm --network none --entrypoint tar "$IMAGE" -C /opt/spark-ds41f/candidate/vllm -c vllm/tokenizers tests/tokenizers_ | tar -x -C $work/vllm || stop "the image's tokenizers"
-        local change; for change in "$patches"/*.patch; do patch -s -p1 -d $work/vllm < "$change" || stop "$change does not apply to the image"; done
+        # a base without these patches runs the image's own two files
+        local change; for change in "$patches"/*.patch; do [[ -e $change ]] || continue; patch -s -p1 -d $work/vllm < "$change" || stop "$change does not apply to the image"; done
         touch $work/vllm/patched
     fi
     say "$(hostname), $(uname -r), $(git log -1 --format='%h %s')"
@@ -63,7 +64,7 @@ tests() {
             -e TILELANG_CACHE_DIR=/c/tilelang -e ENGRAM_ROWS_TEST_DIR=/c/engram -e DIRECT_IO_TEST_DIR=/c/direct -e READER_TEST_DIR=/c \
             -v "$repo/scripts/release_tests:/b:ro" -v "$out/tests/$n:/c" "${mounts[@]}" \
             -v "$repo/packages/spark_ds41/spark_ds41:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro" -v "$repo/packages/spark_ds41:/opt/spark-ds41f/candidate/spark_ds41:ro" \
-            -w /opt/spark-ds41f/candidate/spark_ds41 --entrypoint timeout "$IMAGE" 600 python3 -m pytest -q -rfE --durations=3 -p no:cacheprovider -p tblib_stub -p offline_skip -p deepseek_models \
+            -w /opt/spark-ds41f/candidate/spark_ds41 --entrypoint timeout "$IMAGE" 600 python3 -m pytest -q -rfE --durations=3 -o faulthandler_timeout=20 -p no:cacheprovider -p tblib_stub -p offline_skip -p deepseek_models \
             --basetemp=/c/tmp "$@" > "$out/tests/$n.txt" 2>&1
         code=$?; echo "$code $n: $(tail -1 "$out/tests/$n.txt")" >> "$out/tests/all.txt"; sudo -n rm -rf "$out/tests/$n"
     }
