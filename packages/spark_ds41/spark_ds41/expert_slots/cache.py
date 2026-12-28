@@ -451,6 +451,30 @@ def _cpu_list_bytes(cpu: int | None = None) -> int:
     return pages * os.sysconf("SC_PAGE_SIZE")
 
 
+_memory_cpu = -1
+
+
+@contextlib.contextmanager
+def _on_memory_cpu():
+    """Free and take GPU memory on the same CPU every time, whichever this thread runs on.
+
+    The kernel keeps up to 0.8 GiB of what a CPU frees for that CPU (``_cpu_list_bytes``). What
+    the slots and the buffers of a long prompt give each other then stays on one such list, and
+    the next of them takes it from there. Yields the CPU.
+    """
+    global _memory_cpu
+    allowed = os.sched_getaffinity(0)
+    if _memory_cpu not in allowed:
+        _memory_cpu = ctypes.CDLL(None).sched_getcpu()
+        if _memory_cpu not in allowed:
+            _memory_cpu = max(allowed)
+    os.sched_setaffinity(0, {_memory_cpu})
+    try:
+        yield _memory_cpu
+    finally:
+        os.sched_setaffinity(0, allowed)
+
+
 class _CUmemProp(ctypes.Structure):
     _fields_ = [
         ("type", ctypes.c_int),
@@ -3953,6 +3977,10 @@ class GlobalExpertSlotPool:
                 self._small_steps = MEMORY_BACK_STEPS - MEMORY_BACK_RETRY_STEPS
 
     def _release_memory(self) -> None:
+        with _on_memory_cpu():
+            self._give_memory_to_the_prompt()
+
+    def _give_memory_to_the_prompt(self) -> None:
         torch.cuda.synchronize(self.device)  # no kernel may read the slots, or their scratch
         if self.lent_slots > 0:
             self.return_scratch()
@@ -3965,6 +3993,10 @@ class GlobalExpertSlotPool:
         self.mapped_slots = first
 
     def _take_memory_back(self) -> bool:
+        with _on_memory_cpu() as cpu:
+            return self._take_memory_on(cpu)
+
+    def _take_memory_on(self, cpu: int) -> bool:
         torch.cuda.synchronize(self.device)
         if self.lent_slots > 0:
             self.return_scratch()
@@ -3974,7 +4006,9 @@ class GlobalExpertSlotPool:
             sum(array.tail_bytes for array in self._mapped_arrays)
             - prompt_memory.mapped_tail_bytes()
         )
-        available = _mem_available_bytes()
+        # The slots take this CPU's list first. What lies on the others is no help at once, and
+        # the memory guard does not count it.
+        available = _mem_available_bytes() + _cpu_list_bytes(cpu)
         if available - need < MEMORY_BACK_MIN_AVAILABLE:
             logger.warning(
                 "%d expert slots stay without memory: %.2f GiB is available and they need %.2f",
