@@ -20,7 +20,9 @@ def uses(node, tensors):
         elif isinstance(n, ast.Call):
             called = ast.unparse(n.func)
             whole = {a.id for a in [*n.args, *(k.value for k in n.keywords)] if isinstance(a, ast.Name) and a.id in tensors}
-            if called in ("T.copy", "T.async_copy") and len(n.args) == 2:
+            if called.startswith("T.stg") and n.args:
+                stores |= names(n.args[0]) & tensors
+            elif called in ("T.copy", "T.async_copy") and len(n.args) == 2:
                 a, b = (names(x) & tensors for x in n.args)
                 reads |= a
                 stores |= b
@@ -35,13 +37,11 @@ def main():
             if not (isinstance(kernel, ast.FunctionDef) and any("prim_func" in ast.unparse(d) for d in kernel.decorator_list)):
                 continue
             tensors = {a.arg for a in kernel.args.args if a.annotation is not None and "Tensor" in ast.unparse(a.annotation)}
-            text = ast.unparse(kernel)
-            if "pdl." not in text:
-                continue
             for loop in ast.walk(kernel):
                 if not (isinstance(loop, ast.For) and any(w in ast.unparse(loop.iter) for w in ("unroll", "serial", "range", "vectorized", "Parallel"))):
                     continue
                 reads, stores, passed = uses(ast.Module(body=loop.body, type_ignores=[]), tensors)
+                reads -= {t for t in reads & stores if len(reads) > 1}
                 if reads and (stores or passed):
                     print(f"{path.name}:{loop.lineno} {kernel.name} | {ast.unparse(loop.iter)} | reads {' '.join(sorted(reads))} | stores {' '.join(sorted(stores))}"
                           + (f" | hands on {' '.join(sorted(passed))}" if passed else ""))

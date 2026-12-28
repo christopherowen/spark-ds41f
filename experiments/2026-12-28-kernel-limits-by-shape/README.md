@@ -50,9 +50,17 @@ Every kernel below has a fault of its own at the row counts where a setting won.
    each of four stores. No load moves over a barrier or over a store that might be to the same address. `__restrict__` lifts that by promising that nobody
    writes the inputs, which is not true of a chained kernel. Reading all of them into registers right after the wait needs no promise. The attention front already does it,
    which is why `__restrict__` gained nothing there.
-4. **`mhc_finalize_prefill`** reads its row in five steps with stores between them: the same fault.
+4. **`mhc_finalize_prefill`** reads its row in five steps with stores between them: the same fault. **`mhc_finalize`**, its decode form, does it in seven steps,
+   48 times a decode step at 10 us each.
 5. **`mhc_post_collapse_norm`:** one block a row. Up to 48 rows an SM holds one block, so a register limit can only cost (up to 18%); at 64 and 96 rows it gains 5 to 12% warm; from
    300 rows memory decides. Decode launches 6 to 48 rows, so there is nothing to win from the limit where we serve.
+6. **The index query's projection with its rotation** (`gemm_mxfp8_rope_mxfp4`, 8 launches a step of 27 us, the same size on every number of Sparks) reads each row's position and
+   then the sines at that position after the multiply, though neither depends on it. Read right after the wait, they arrive with the first weights. Its block of 128 columns
+   is also half of what the other decode tiles read at a time; a wider one is timed beside it.
+7. **The guess of the next layer's experts** (`router_lookahead_topk`, 39 launches a step of 8 us, one and two Sparks) finds each of its 6 or 8 picks in eight stages with a barrier at each.
+   Five of them stay inside a warp and need none.
+
+`tools/chained.py` lists every loop of the package that reads an input tensor and stores to an output tensor in turn, the pattern of 3 and 4.
 
 ## Before any run: what a trace of real decode steps shows
 
