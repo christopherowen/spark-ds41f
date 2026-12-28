@@ -368,8 +368,10 @@ if __name__ == "__main__":
 
     # The recorded engine against the replay of its rule.
     nat = np.array([[len(a["steps"]) - 1, sum(s["live"] - 1 for s in a["steps"][:-1]), sum(s["missing"].sum() for s in a["steps"][:-1]),
-                     a["steps"][-1]["at"] - a["steps"][0]["at"], 1e3 * (a["steps"][-1]["t"] - a["steps"][0]["t"])] for a in natural], float)
-    real = np.arange(len(names))[[n != "warm" for n in names]]
+                     a["steps"][-1]["at"] - a["steps"][0]["at"], 1e3 * (a["steps"][-1]["t"] - a["steps"][0]["t"])] if a["steps"] else [0] * 5 for a in natural], float)
+    # The end of a recording is lost with the recorder's last buffer, so compare the answers that `natural` holds whole.
+    real = np.array([i for i, n in enumerate(names) if n != "warm" and nat[i, 3] > 240])
+    print(f"answers `natural` holds whole: {len(real)} of 24")
     collect, prices = [], []
     today = walk(ANSWERS, SLOTS, W, FITS, ("today",), collect, prices)
     engine = np.array([(s["plan"]["price"], s["plan"]["cutoff"]) for a in natural if a["name"] != "warm" for s in a["steps"] if s["plan"].get("one_stream")])
