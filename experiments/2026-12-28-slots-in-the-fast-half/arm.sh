@@ -30,7 +30,8 @@ bin/spark --cluster-config "$profile" cluster start --apply --change-shape --unq
 code=$?
 echo "start exit $code" | tee -a "$out/summary.txt"
 if [[ $code == 0 ]]; then
-    python3 "$here/client.py" http://127.0.0.1:8000 "$out/client.json" "$groups" 2>&1 | tee "$out/client.txt"
+    if [[ $groups == nothing ]]; then echo ok > "$out/client.txt"
+    else python3 "$here/client.py" http://127.0.0.1:8000 "$out/client.json" "$groups" 2>&1 | tee "$out/client.txt"; fi
     if [[ $name == look-* ]]; then
         sleep 5; touch cache/fast-half-kv/look; for i in {1..120}; do [[ -e cache/fast-half-kv/look.json ]] && break; sleep 1; done; cp cache/fast-half-kv/look.json "$out/"
     fi
