@@ -137,8 +137,12 @@ class WithDrive:
         super().execute()
         self.drive.answer()
 
+    def run_on(self, *requests):
+        """Without waiting for the drive at the end."""
+        return super().run(*requests)
+
     def run(self, *requests):
-        out = super().run(*requests)
+        out = self.run_on(*requests)
         while self.drive.asked or self.drive.jobs:
             self.schedule(deque())
             self.execute()
@@ -229,11 +233,14 @@ def test_two_that_wait_for_the_same_end():
 def test_a_block_is_not_handed_out_before_its_save_has_read_it():
     engine = DriveEngine(num_blocks=140)
     engine.drive.late = 60
+    engine.drive.random = SimpleNamespace(randint=lambda low, high: high)
     prompt, answer = words(600), words(40, 2)
     first = engine.request(prompt, answer)
-    # The others take every block that is left, the first one's too.
+    # The others take every block, also the first one's, whose save has not begun.
     others = [engine.request(words(2600, 5 + i), words(4, 6)) for i in range(8)]
-    engine.run(first, *others)
+    engine.run_on(first)
+    assert engine.ends._read_by
+    engine.run(*others)
     assert engine.drive.flushed
     [start] = engine.run(engine.request(prompt + answer + words(9, 7), words(5, 8)))
     assert start >= 636
@@ -328,9 +335,11 @@ def test_random_conversations_read_only_their_own_history(make):
                 answer = words(source.randrange(1, 90), source.randrange(10**6))
                 known.append(prompt + answer)
                 batch.append(engine.request(prompt, answer))
-            better += sum(start % BLOCK != 0 for start in engine.run(*batch))
+            run = engine.run if source.random() < 0.5 else engine.run_on
+            better += sum(start % BLOCK != 0 for start in run(*batch))
             if source.random() < 0.3:
                 engine.forget_memory()
+        engine.run()
         loads += engine.drive.loads
         flushed += engine.drive.flushed
         assert all(b.ref_cnt == 0 for b in engine.pool.blocks if not b.is_null)
