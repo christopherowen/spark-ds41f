@@ -36,7 +36,7 @@ from spark_ds41.tilelang import pdl, prepare
 from spark_ds41.tilelang import vocab as V
 
 GROUP, HALF = 128, 64  # as in vocab.py, which imports this module
-VEC = 32  # columns a 16-byte load of codes holds
+VEC = 16  # columns of each half that one 16-byte load of codes holds
 DIRECTIONS = 256
 GROUP_ENDS = (16, 64, DIRECTIONS)  # the last group is everything outside the directions
 GROUPS = len(GROUP_ENDS) + 1
