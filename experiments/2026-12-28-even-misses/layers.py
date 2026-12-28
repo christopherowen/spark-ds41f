@@ -8,7 +8,7 @@ import math
 import random
 import sys
 
-LAYERS, EXPERTS, WAVE = 21, 384, 96
+LAYERS, EXPERTS, WAVE = 20, 384, 96
 REST, PER_EXPERT, READ = 200.0, 250.0 / 365, 17.8 / 12.5
 CHUNKS = int(sys.argv[1]) if len(sys.argv) > 1 else 8
 SLOTS = int(sys.argv[2]) if len(sys.argv) > 2 else 4946
