@@ -8862,10 +8862,10 @@ class MoeExpertsV41Plan:
             need_mega = (
                 self._decode_exp_done is None
                 or self._decode_exp_done.device != device
-                or (rows <= 16 and self._decode_exp_done.shape[0] < tiles)
+                or (rows <= max(16, self.mega_max_rows) and self._decode_exp_done.shape[0] < tiles)
             )
             if need_mega:
-                tcap = max(tiles if rows <= 16 else 0, mega_tiles)
+                tcap = max(tiles if rows <= max(16, self.mega_max_rows) else 0, mega_tiles)
                 self._decode_exp_done = torch.zeros(
                     (tcap,), dtype=torch.uint32, device=device
                 )

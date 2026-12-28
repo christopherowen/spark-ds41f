@@ -11,12 +11,13 @@ import torch
 
 import ab
 from ab import compare
+from base import fit
 from expert_tiers import DEVICE, EXPERTS, HIDDEN, TOPK, experts
 from spark_ds41.tilelang import moe
 from spark_ds41.tilelang.linear import cast_mxfp8
 from vllm.config import VllmConfig, set_current_vllm_config
 
-CASES = [(6, 2), (6, 3), (6, 1), (6, 6), (12, 3), (2, 2), (12, 6), (24, 3), (16, 16), (1, 1)]
+CASES = [(6, 3), (6, 1), (6, 6), (12, 3), (2, 2), (1, 1), (24, 3), (16, 16), (48, 3), (256, 256), (768, 768)]
 SETS = 8
 
 
@@ -29,12 +30,14 @@ def main():
     first = lambda stages, packed=False, threads=None: moe.w13_fused_swiglu_1bit(2 * inter, HIDDEN, topk=TOPK, block_M=16, block_N=128, num_stages=stages, swiglu_limit=10.0,
                                                                                  slot_map=slotted, packed_b=packed)
     second = lambda stages: moe.w2_fused_combine_1bit(HIDDEN, inter, topk=TOPK, block_M=16, block_N=128, num_stages=stages, slot_map=slotted)
-    fused = lambda blocks: moe.mega_decode_moe_1bit(HIDDEN, inter, topk=TOPK, num_sms=blocks, w2_slabs_per_task=1, swiglu_limit=10.0, slot_map=slotted)
+    fused = lambda blocks, packed=False: moe._mega_decode_moe_1bit_impl(HIDDEN, inter, topk=TOPK, num_sms=blocks, w2_slabs_per_task=1, swiglu_limit=10.0, slot_map=slotted, packed_b=packed)
     arms = {
-        "fused": dict(mega_max_rows=24), "fused48": dict(mega_max_rows=24, decode_mega_1bit=lambda: fused(48)), "fused96": dict(mega_max_rows=24, decode_mega_1bit=lambda: fused(96)),
-        "first2": dict(decode_w13_1bit=lambda: first(2)), "first4": dict(decode_w13_1bit=lambda: first(4)),
-        "packed3": dict(decode_w13_1bit=lambda: first(3, True)), "packed4": dict(decode_w13_1bit=lambda: first(4, True)),
-        "second2": dict(decode_w2_1bit=lambda: second(2)), "second4": dict(decode_w2_1bit=lambda: second(4)),
+        "fused72": dict(mega_max_rows=768, decode_mega_1bit=lambda: fused(72)), "fused96": dict(mega_max_rows=768, decode_mega_1bit=lambda: fused(96)),
+        "fused144": dict(mega_max_rows=768, decode_mega_1bit=lambda: fused(144)),
+        "packed96": dict(mega_max_rows=768, decode_mega_1bit=lambda: fused(96, True)), "packed144": dict(mega_max_rows=768, decode_mega_1bit=lambda: fused(144, True)),
+        "packed192": dict(mega_max_rows=768, decode_mega_1bit=lambda: fused(192, True)), "packed240": dict(mega_max_rows=768, decode_mega_1bit=lambda: fused(240, True)),
+        "both2": dict(decode_w13_1bit=lambda: first(2), decode_w2_1bit=lambda: second(2)),
+        "both2packed": dict(decode_w13_1bit=lambda: first(2, True), decode_w2_1bit=lambda: second(2)),
     }
     ab.BLOCKS, ab.PAIRS, ab.HOST_US = 5, 2, 200
     with set_current_vllm_config(VllmConfig()):
@@ -48,6 +51,8 @@ def main():
             try:
                 for key, value in changes.items():
                     setattr(plan, key, value() if callable(value) else value)
+                if key.startswith("decode_"):
+                    print(name, fit({key: getattr(plan, key)}), flush=True)
             except Exception as error:  # a pipeline that does not fit or compile
                 print(name, type(error).__name__, str(error)[:200], flush=True)
                 continue
