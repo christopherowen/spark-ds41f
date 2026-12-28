@@ -36,3 +36,18 @@ sha = {b: [r["sha"] for g in data[b] for r in g["requests"]] for b in boots}  # 
 for b in boots[1:]:
     same = sum(x == y for x, y in zip(sha[boots[0]], sha[b]))
     say(same == len(sha[b]), f"5. {b}: {same} of {len(sha[b])} answers as in {boots[0]}")
+
+# The arm `held`: the experts of the step before stay. Against `with`, which has the same price.
+arm = {a: [b for b in boots if b.rsplit("-", 1)[0] == a] for a in ("with", "held")}
+if all(arm.values()):
+    pair = lambda f, *names: ([f(named(b, *names)) for b in arm["held"]], [f(named(b, *names)) for b in arm["with"]])
+    text = lambda v, form=".2f": ", ".join(f"{x:{form}}" for x in v)
+    for name in ("copy-two", "copy-four", "mix-four", "eight"):  # 6
+        h, w = pair(speed, name)
+        say(min(h) > max(w), f"6. {name}: held {text(h)} against with {text(w)} tok/s ({100 * (sum(h) * len(w) / sum(w) / len(h) - 1):+.1f}%)")
+    for name in ("straight-prose", "straight-code", "four-prose", "four-code", "copy-one"):  # 7
+        h, w = pair(speed, name)
+        say(sum(h) / len(h) >= min(w), f"7. {name}: held {text(h)} against with {text(w)} tok/s")
+    for title, names in (("one", ["straight-prose", "straight-code"]), ("four", ["four-prose", "four-code"]), ("copies", ["copy-one", "copy-two", "copy-four"]), ("eight", ["eight"])):  # 8
+        h, w = pair(first, *names)
+        say(sum(h) / len(h) <= max(w) + 0.02, f"8. first token, {title}: held {text(h, '.3f')} against with {text(w, '.3f')} s")

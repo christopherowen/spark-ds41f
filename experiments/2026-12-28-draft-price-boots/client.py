@@ -1,7 +1,8 @@
 """usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of straight, four, mid, long, copy)
 
 The client of 2026-12-28-pair-counts-by-row, unchanged, and at its very end two copying requests at once (`copy-two`): with all their
-drafts they make steps of 32 rows, the widest that run as decode steps.
+drafts they make steps of 32 rows, the widest that run as decode steps. Then two copies beside two answers (`mix-four`) and eight answers
+at once (`eight`), whose steps use more than half of the slots as well.
 Prose and code at temperature 0: one request at a time (straight), four at once with a pause before
 (four), prompts of 400 to 3,500 tokens after a pause (mid) and one of about 30,000 (long). Each group
 records its first-token time, token rate and the drive's reads before the first token, after it
@@ -97,7 +98,7 @@ def group(name, texts, pause, tokens=256, **more):
     c0, got = counters(), [None] * len(texts)
 
     def one(i):
-        got[i] = chat(texts[i], tokens, **{"ignore_eos": True, **more})
+        got[i] = chat(texts[i], tokens if isinstance(tokens, int) else tokens[i], **{"ignore_eos": True, **more})
 
     threads = [threading.Thread(target=one, args=(i,)) for i in range(len(texts))]
     [t.start() for t in threads]; [t.join() for t in threads]
@@ -154,4 +155,6 @@ if "copy" in GROUPS:
     group("after-four-prose", PROSE[:4], 4)
     group("after-four-code", CODE[:4], 4)
     group("copy-two", [repeat(seed, 1000) for seed in (31, 32)], 0, tokens=900, ignore_eos=False)
+    group("mix-four", [repeat(41, 1000), PROSE[1], repeat(42, 1000), CODE[1]], 4, tokens=[600, 160, 600, 160])
+    group("eight", PROSE[:4] + CODE[:4], 4, tokens=160)
 print("ok")

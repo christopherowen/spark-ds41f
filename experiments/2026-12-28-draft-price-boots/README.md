@@ -1,13 +1,14 @@
-# One Spark: a fixed price for a drafted row, booted against the fitted one
+# One Spark: a fixed price for a drafted row, and the experts of the step before held
 
 Status: prepared, not booted. Nothing promoted.
 
 - **Base commit:** `acfd7e80c68` (`exp/2026-12-28-one-spark-safe-stack`: candidate-91 r14 with the day's gains), one Spark, 64 KiB pages.
 - **Image:** `spark-ds41f:exp-candidate-91-r12`; r14 was not built. It equals r14 here: from r12 to r14 the patches, the Docker files, the requirements and the lock are the
   same, and only the `spark_ds41` package changed. Each arm puts its commit's whole package over the image's, and the reader in C is compiled from it at the start.
-- **One variable:** the draft budget's price of a row. `without`: the stack, fitted to step times from 0.38. `with`: `a2da0e417b6`, the stack with
+- **One variable an arm.** First the draft budget's price of a row. `without`: the stack, fitted to step times from 0.38. `with`: `a2da0e417b6`, the stack with
   `exp/2026-12-28-fix-draft-price` merged (`7b8794e3f0b` the repair of the fit, `5c38cdf9a92` the fixed price, `a63c35b9f47` the stop for the old value), at 0.2.
   Each arm has its own profile, which names its price; the rendered starts differ in nothing else.
+- **Then the choice of the experts that leave the slots.** `held`: `4de50690145`, `with` and `exp/2026-12-28-hold-last-step` (`c0c41aece75`) merged, at the same price.
 
 ## Why
 
@@ -82,22 +83,70 @@ The copies were not repeated with the second correction, because their steps alr
 
 The scripts of the replays are not kept here: their input is a recording of served requests, which is deleted when this is done.
 
+## Why steps of 28 to 32 rows were slow, and copies with them
+
+Such steps missed more experts a token than narrower and wider ones. It is not a kernel's boundary (the misses are counted, not timed), nor the order of the reads, nor
+drafts that are wrong (all drafts of the replayed copies are right), nor the counts of experts used together (without them it is the same). It is the rule for which
+experts leave the slots. In a decode step only the slots outside the newer half could be emptied. That is meant to keep what was used lately, but a step of 28 to 32 rows
+uses 2,900 to 3,300 experts, more than half of the model's 5,380 slots. So the older half held experts that the step before had used and the next one needs. From 33 rows
+on a step counts as a prompt's, and that rule holds the last 40 ticks' experts, so wider steps were better again. Four copies, a fixed number of drafts:
+
+| rows a step | experts a step | evicted ones the step before had used | missing a token | with the step before's held |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 2,151 | 0% | 21.1 | 21.1 |
+| 24 | 2,770 | 45% | 21.5 | 20.0 |
+| 28 | 3,034 | 71% | 22.5 | 19.8 |
+| 32 | 3,281 | 75% | 22.6 | 19.8 |
+| 40, by the decode rule | 3,706 | 80% | 22.6 | 19.6 |
+| 64, by the decode rule | 4,740 | 87% | 22.4 | 19.4 |
+
+**The fix** evicts last what has been used since the running layer ran before, in decode steps and in prompts. That is one step's experts, however many. The layer's own
+last run is the measure and not 40 ticks: the drafter's layers tick as well, and by 40 ticks the held ones lacked just the layers that run next. The window of half the slots
+stays: without it one and two requests lose 0.4 and 0.7%.
+
+**Copies need no price of their own.** With the experts held, a copied token misses 19.4 to 20.0 experts in steps of 24 to 64 rows. A row that is right brings its reads
+forward and adds none, so more rows cost only their computing, 3 to 4 ms each, 0.06 of a step's fixed time. A price in two parts, one for every row and one for a wrong
+one, says that in one formula and would tell copies from guesses by itself. It was tried in 16 settings for one, two, four and eight requests, copies and mixtures of both:
+the best are within 0.6% of the plain 0.2 everywhere but in one place (two copies, +1.3%, where the replay's formula for a step's time changes between 24 and 28 rows). So
+the plain price stays. The copies lost with it because of the eviction, not because of the price:
+
+| Requests, against the repaired fit | 0.2 as in `with` | 0.2 and held |
+| --- | ---: | ---: |
+| four copies | -0.3% | +5.6% |
+| two copies | -3.1% | +9.0% |
+| copies and ordinary requests, four at once | -1.7% | +2.8% |
+| eight ordinary requests | -0.2% | +2.5% |
+
+These replays, unlike those above, count pairs of experts by row, as the stack does. `held` against `with`, which is what the boots should show:
+
+| Requests | Predicted, `held` against `with` |
+| --- | ---: |
+| one, two, four ordinary ones | 0.0% (the same experts leave) |
+| eight ordinary ones | +2.6 ±0.2% |
+| copies and ordinary requests, four at once | +4.6 ±0.3% |
+| four copies / two copies | +6.1 ±0.9% / +12.4 ±1.1% |
+
 ## Rules, set before the boots
 
-`check.py` applies them. Order: without, with, with, without.
+`check.py` applies them. Order: without, with, with, without, held, held. The two held boots come last, so a drift of the node would count for or against them; `without-2`
+against `without-1` shows how large it is.
 
 1. Both `with` boots verify the same number of drafts in every single request. (In two boots of one older build with the fit, 19 to 21 of 30 differ.)
 2. One request, prose and code: both `with` boots at least as fast as the faster `without`. Four requests: not slower than the slower `without`.
 3. Copies: four keep at least 13 of 15 drafts and are faster in both boots; two and one are not slower. The aim of 34 tok/s for four was set on the first,
    wrong replay. Recorded boots reach 28.3 to 30.7, and more drafts add 5% at best, so 32 is the most to expect.
 4. The first token is not later: one request, four, four copies.
-5. All answers at temperature 0 are the same in all four boots.
+5. All answers at temperature 0 are the same in all boots.
+6. `held` is faster than `with`, both boots against both, for two copies, four copies, the mixture and eight requests.
+7. `held` is not slower than the slower `with` for one and four ordinary requests and one copy.
+8. `held` does not send the first token later.
 
-If only the copies fail, the price stays for ordinary requests and copying steps get a rule of their own; if rule 2 fails, the fixed price is dropped and the repair stays.
+If `with` fails rule 3 and `held` passes 6 to 8, both go in together, the hold first. If rule 2 fails, the fixed price is dropped and the repair stays; the hold does not
+depend on it.
 
 ## Commands
 
-On the node, under the hold of its holder, about 70 minutes:
+On the node, under the hold of its holder, about two hours (20 minutes a boot, and the unit tests of the hold before its first one):
 
     H=$(python3 -c 'import json, os; print(json.load(open(os.path.expanduser("~/spark-hold.json")))["holder"])')
     cd ~/projects/draft-price && experiments/2026-12-28-draft-price-boots/turn.sh ~/draft-price-out "$H"

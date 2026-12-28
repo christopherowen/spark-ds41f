@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One boot on this node: arm.sh NAME-NUMBER COMMIT OUTDIR   (NAME: with or without, the profile of that name in this folder)
+# One boot on this node: arm.sh NAME-NUMBER COMMIT OUTDIR   (NAME: with, without or held, the profile of that name in this folder)
 # Starts the engine with that commit's spark_ds41, runs client.py, keeps the log and stops the engine.
 set -uo pipefail
 name=$1 commit=$2; out=$(realpath -m "$3")/$1
@@ -22,7 +22,7 @@ sudo -n python3 $tools/guard.py --container $own 2.5 40 > "$out/guard.txt" 2>&1 
 guard=$!
 engine_start > "$out/start.txt" 2>&1; code=$?; echo "start exit $code" | tee -a "$out/summary.txt"
 if [[ $code == 0 ]]; then
-    for file in spec_decode/adaptive_verification.py cluster_features.py; do
+    for file in spec_decode/adaptive_verification.py cluster_features.py expert_slots/cache.py expert_slots/_reader.c; do
         [[ $(docker exec $own sha256sum /usr/local/lib/python3.14/dist-packages/spark_ds41/$file | cut -c1-16) == $(git show "$commit:packages/spark_ds41/spark_ds41/$file" | sha256sum | cut -c1-16) ]] || { echo "the engine does not run $commit's $file"; code=1; }
     done
     # The price has to be the arm's own: an overlay that does not act would compare one build with itself.
