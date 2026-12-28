@@ -16,7 +16,7 @@ run() {  # NAME FILE...
         -v "${PACKAGE:-$PWD/packages/spark_ds41/spark_ds41}:/w/packages/spark_ds41/spark_ds41:ro" \
         -v "$PWD/experiments/2026-12-28-mma-throughput/tools:/b:ro" -v "$cache:/c/tilelang" -v "$out:/out" \
         -e PYTHONPATH=/b:/opt/spark-ds41f/candidate/vllm -e PYTHONDONTWRITEBYTECODE=1 -e HF_HUB_OFFLINE=1 -e TILELANG_CACHE_DIR=/c/tilelang \
-        -v "$HOME/mma-throughput:/mma:ro" ${MMA_KNOWN:+-e MMA_KNOWN=/mma/$MMA_KNOWN} ${MMA_SERVED:+-e MMA_SERVED=/mma/$MMA_SERVED} -e MMA_COMPARE -e MMA_SHAPES -e MMA_FIT -e MMA_NULL -e MMA_PAIRS -e MMA_BLOCKS -e ROWS \
+        -v "$HOME/mma-throughput:/mma:ro" ${MMA_KNOWN:+-e MMA_KNOWN=/mma/$MMA_KNOWN} ${MMA_SERVED:+-e MMA_SERVED=/mma/$MMA_SERVED} -e MMA_COMPARE -e MMA_SHAPES -e MMA_FIT -e MMA_NULL -e MMA_PAIRS -e MMA_BLOCKS -e MMA_CALLS -e ROWS \
         -e MMA_OUT="/out/$name" -e MMA_TIME="$([[ $mode == time ]] && echo 1 || echo 0)" \
         --entrypoint python3 "$image" -m pytest -q -x --maxfail=20 -p mma_pairs -p no:cacheprovider "$@" > "$out/$name.log" 2>&1
     echo "$name exit $? $(tail -1 "$out/$name.log" | cut -c1-200)"

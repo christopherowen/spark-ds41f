@@ -185,8 +185,24 @@ what is left in it depends on which ends last. The build without the directive d
 base commit, `runs/served-tp*.json.gz` the served kernels with their configurations, `runs/trace-one-spark-*.txt` the GPU time by kernel of two one-Spark
 traces, `runs/node-logs.tar.gz` all logs. The traces themselves (28 MB) and the disassembled indexer kernels are kept outside the repository.
 
-The rest runs on a node with 64 KiB pages: `tools/prepare_node.sh BASE` sets it up, then `tools/rest.sh` and `tools/boots.sh`. The profiles take the image and
-expert slots of `tp1.json` and keep the KV file at 16 GB, in the boots with and without the directive alike, because not every node has room for 128 GB.
+`runs/third/` holds the runs on dgx1, in the order of their numbers. `tools/prepare_node.sh BASE` sets a node up; the jobs were
+
+    tools/rest.sh OUT experts-4-6-counts0 experts-1-6-counts0 attention head vocab indexer
+    tools/rest.sh OUT attention-2 attention-3 again-4-6-counts0
+    MMA_COMPARE=0 MMA_SERVED=strips.txt tools/rest.sh OUT again-1-6-counts0       # the 96-row kernels and the 64-row strips alone
+    MMA_COMPARE=0 MMA_SERVED=small.txt tools/rest.sh OUT vocab-2 vocab-3 head-2 head-3
+    RUN=1 tools/rest.sh OUT long-4-6-counts0 longnull-4-6-counts0; RUN=2 tools/rest.sh OUT long-4-6-counts0; RUN=1 tools/rest.sh OUT long-1-6-counts0
+    MMA_COMPARE=0 MMA_SERVED=thresholds.txt tools/rest.sh OUT vocab-4 vocab-5
+    tools/check_branch.sh OUT/branch; tools/rest.sh OUT tests
+
+Not timed: the expert kernels of two and three Sparks, the experts of the drafter (3 a token), and the kernels that post to the network.
+
+## Boots
+
+Not run yet. `tools/boots.sh OUT off all all off` starts one Spark four times, two boots without the directive and two with it on **every** kernel, so also on
+those that read level alone: only the engine shows whether kernels that overlap, or wait for each other's memory, gain together. Decode and prefill are read
+apart and every answer is compared (`tools/compare_boots.py`). The profiles take the image and expert slots of `tp1.json` and keep the KV file at 16 GB in all boots,
+because not every node has room for 128 GB.
 
 ## Sparse attention
 
@@ -206,7 +222,22 @@ The first of the three runs lacks the 16-head kernels with an index part: the ha
 
 ## Output head, vocabulary, drafter, indexer
 
-@@HEAD@@
+Launches of the kernel tests' plans (`tools/test_vocab_widths.py`, `tools/test_head_widths.py`), first run on dgx1:
+
+@@VOCAB@@
+
+- **Drafter's Markov partials (on since the first runs):** they gain on dgx1 as on Spaceport at all four vocabulary shares but one, `a406f49acde0`
+  (two Sparks, 24 to 32 rows), which reads
+  +0.3 to +12% warm and -3 to -9% cold in every run on both nodes. It had the directive after the first runs, against the rule; it is off now. In a step its
+  16 MB of weights can be in the cache or not.
+- **Output head's screening pass**, 3.3% of the one-Spark trace: level, 0.0 to +0.3%. Its refinement and finish passes lose 0.1 to 22% on launches of 5 to 7 us.
+- **Row thresholds:** @@THRESHOLDS@@
+- **Indexer:** decode's scores and top-k are level or slower, as on Spaceport (next section). Prefill's candidate scores gained 5.5 and 7.4% in the
+  one-Spark engine; no kernel test launches that size, so dgx1 did not time them.
+
+Another fault of the harness showed here. Before each launch of a train it put back every array the kernel may write, and for the row thresholds
+it counted the packed vocabulary, 1 GB, among them: 8,700 us of copying around a kernel of 10 us. Those warm times (`vocab-1`, `head-1`) are void. It
+now puts back only what a launch changes. No other verdict depends on such times: the next largest share, 18 times the kernel, is on a kernel that is level.
 
 
 ## Why the indexer's scores get slower

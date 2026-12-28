@@ -13,6 +13,7 @@ MMA_OUT: directory of the results, one JSON file a process. MMA_GATE: a file; no
 on made-up inputs). MMA_COMPARE: launches compared for each case (default 12). MMA_BLOCKS, MMA_PAIRS: timing blocks and pairs a block (10, 8).
 MMA_SHAPES: timed shapes for each configuration (default 8). MMA_KNOWN: output of code_check.py; kernels it found unchanged are not built again.
 MMA_SERVED: a file of configurations (one a line); only these are timed. MMA_DONE: the same; these are left alone.
+MMA_CALLS: a regular expression; only kernels whose maker's call matches it are timed.
 MMA_FIT: blocks an SM the build with the directive must allow (launch bounds), to tell a lost block from other changes.
 MMA_NULL=1: times the plain build against itself, to see what the timing alone produces.
 MMA_ALL: a directory. Instead of all that, every kernel this process compiles gets the directive, with a line for each in compiled-PID.txt there.
@@ -29,6 +30,7 @@ BLOCKS, PAIRS = int(os.environ.get("MMA_BLOCKS", "10")), int(os.environ.get("MMA
 SHAPES = int(os.environ.get("MMA_SHAPES", "8"))
 KNOWN = {row["config"]: row.get("changed") for row in json.load(open(os.environ["MMA_KNOWN"]))} if os.environ.get("MMA_KNOWN") else {}
 SERVED = set(open(os.environ["MMA_SERVED"]).read().split()) if os.environ.get("MMA_SERVED") else None
+CALLS = os.environ.get("MMA_CALLS", "")
 DONE = set(open(os.environ["MMA_DONE"]).read().split()) if os.environ.get("MMA_DONE") else set()
 FIT = os.environ.get("MMA_FIT")
 FLUSH, PAGE = 64 << 20, 2 << 20
@@ -350,7 +352,7 @@ def on_launch(kernel, args, kwargs):
     if kwargs:
         case["note"] = "called with keyword arguments, not compared"
         return
-    time_it = TIME and "time" not in case and (SERVED is None or entry["config"] in SERVED)
+    time_it = TIME and "time" not in case and (SERVED is None or entry["config"] in SERVED) and re.search(CALLS, calls.get(id(kernel), ""))
     if "skip" in entry or (case["compared"] >= COMPARE and not time_it):
         return
     if OUT:  # names the kernel if the process dies in the next lines
