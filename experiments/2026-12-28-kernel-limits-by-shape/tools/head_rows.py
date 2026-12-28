@@ -10,7 +10,7 @@ from spark_ds41.tilelang import vocab as new
 from vllm.config import VllmConfig, set_current_vllm_config
 
 K, DEVICE = 5120, "cuda"
-CASES = [(129280, r) for r in (5, 10, 15, 20, 30, 40)] + [(32320, r) for r in (5, 20, 40, 60, 80, 100, 130, 145, 160, 200, 240, 256)] + [(64640, 80), (43136, 80)]
+CASES = [(129280, r) for r in (5, 10, 15, 20, 30, 40)] + [(32320, r) for r in (5, 20, 35, 40, 45, 60, 80, 100, 130, 145, 160, 200, 240, 256)] + [(64640, 80), (43136, 80)]
 
 
 def main():
@@ -28,10 +28,12 @@ def main():
             make = lambda module: (module.drafter_mxfp4_lm_head_pp256_kernel(pad, K, block_N=64, block_K=128, threads=256) if height == 256 else
                                    module.drafter_mxfp4_lm_head_kernel(pad, K, block_M=height, **CONFIG.get(height, {})))
             kernels = {"base": make(old), "new": make(new)}
+            if 32 < rows <= 48:  # seven to nine requests: a tile between 32 and 64 rows, which the engine does not build
+                kernels["tile48"] = new.drafter_mxfp4_lm_head_kernel(pad, K, block_M=48)
             run = lambda kernel: lambda i: kernel(x, x_scales, weight, scales, out)
             keep = x.clone(), x_scales.clone()
             compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: [out], count=1,
-                    served=lambda i: (x.copy_(keep[0]), x_scales.copy_(keep[1])), note=dict(vocabulary=n, rows=rows, tile=height, sources=sources(kernels)))
+                    served=lambda i: (x.copy_(keep[0]), x_scales.copy_(keep[1])), note=dict(vocabulary=n, rows=rows, tile=height, sources=sources({k: v for k, v in kernels.items() if k != "tile48"})))
             del weight, scales, out
             torch.cuda.empty_cache()
 

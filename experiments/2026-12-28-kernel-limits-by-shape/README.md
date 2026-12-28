@@ -92,7 +92,9 @@ is for `tools/tiers.py` and `tools/expert_tiers.py` to say. Known before and fix
 5. **Attention** counts launched rows, and work is in the live ones. The split kernel of one Spark serves up to 4 rows, and the smallest decode launch has 6: decode never uses it. Four Sparks
    go to one block a row from 13 rows, 18 to 48 blocks for three to eight requests, about half of them without work.
 6. **The index scorer** counts rows times the plan's width, and the plan is as wide as the longest context allowed: with 1M that is block maxima from two requests, however short the text.
-7. **Tile heights:** the projections have a 48-row tile for six to eight requests; the attention output's first half, the head and the drafter's head go from 32 to 64.
+7. **Tile heights:** the projections have a 48-row tile for six to eight requests; the attention output's first half, the head and the drafter's head go from 32 to 64. Both heads read their
+   whole weight for few rows, so memory should set their time and not the tile: `head_rows.py` times a 48-row tile to check that for the drafter's.
+8. **mHC:** chunk kernels from 128 rows, the side-stream Sinkhorn up to 128, L2 chunks from 512. None depends on the number of Sparks. Read only, not timed.
 
 ## Before any run: what a trace of real decode steps shows
 
