@@ -1690,7 +1690,7 @@ template <int BLOCK_M, int ROW_STEP, bool HAS_LIMIT>
 __device__ __forceinline__ void __tl_fused_swiglu_epilogue(
     const bfloat16_t* __restrict__ C_shared,
     const int* __restrict__ rows_shared,
-    const float* __restrict__ Weights,
+    const float* Weights,
     fp8_e4_t* __restrict__ C,
     unsigned char* __restrict__ C_sf,
     int t,
@@ -4720,7 +4720,7 @@ template <int BLOCK_M, int ROW_STEP, bool HAS_LIMIT>
 __device__ __forceinline__ void tl_m_swiglu_cg_and_signal(
     const bfloat16_t* __restrict__ C_shared,
     const int* __restrict__ rows_shared,
-    const float* __restrict__ Weights,
+    const float* Weights,
     fp8_e4_t* __restrict__ C,
     unsigned char* __restrict__ C_sf,
     uint32_t* __restrict__ exp_done,
