@@ -1025,8 +1025,6 @@ def _nbytes(tensor: torch.Tensor) -> int:
 
 
 def _is_mandatory_vocab_module(module: torch.nn.Module) -> bool:
-    if getattr(getattr(module, "quant_method", None), "reads_rows_from_file", False):
-        return False  # one Spark's token table: the checkpoint file's own pages
     return isinstance(module, VocabParallelEmbedding) or (
         isinstance(module, torch.nn.Embedding)
         and getattr(module, "_display_carveout_required", False)

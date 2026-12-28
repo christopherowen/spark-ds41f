@@ -155,19 +155,7 @@ class DeepseekV41ModelState(DefaultModelState):
             )
         from .model import DeepseekV4Model
 
-        # One Spark's token rows, in the checkpoint file: a prompt's are read ahead.
-        self._token_table = next(
-            (
-                table
-                for module in model.modules()
-                if isinstance(module, DeepseekV4Model)
-                and (table := getattr(module.embed_tokens.quant_method, "mapped_table", None))
-                is not None
-            ),
-            None,
-        )
-
-        # Its position tables, in files too: the rows of long requests are read ahead.
+        # One Spark's position tables, in files: the rows of long requests are read ahead.
         tables = {
             id(table): table
             for module in model.modules()
@@ -389,9 +377,6 @@ class DeepseekV41ModelState(DefaultModelState):
     def add_request(self, req_index: int, new_req_data: NewRequestData) -> None:
         super().add_request(req_index, new_req_data)
         self.__dict__.setdefault("_live_requests", set()).add(new_req_data.req_id)
-        token_table = getattr(self, "_token_table", None)
-        if token_table is not None and new_req_data.prefill_token_ids is not None:
-            token_table.fetch(np.asarray(new_req_data.prefill_token_ids, dtype=np.int64))
         position_reader = getattr(self, "_position_reader", None)
         if position_reader is not None and new_req_data.prefill_token_ids is not None:
             position_reader.add(
