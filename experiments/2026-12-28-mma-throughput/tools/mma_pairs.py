@@ -123,8 +123,8 @@ def pair(kernel):
     entry = {"kernel": kernel, "name": next(entries(source))[0] if ENTRY.search(source) else "?", "config": hashlib.sha256(source.encode()).hexdigest()[:12], "mma": has_mma(source)}
     if entry["name"] == "?":
         entry["skip"] = "no entry function found"
-    elif "roce" in entry["name"]:
-        entry["skip"] = "writes to the network"
+    elif "roce" in entry["name"] or "oneshot" in entry["name"] or '"trap' in source:  # a second launch would wait for what comes once
+        entry["skip"] = "waits for the host or the network"
     elif KNOWN.get(entry["config"]) is False:
         entry["skip"] = "same machine code"
     else:
