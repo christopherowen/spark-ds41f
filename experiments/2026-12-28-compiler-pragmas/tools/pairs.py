@@ -50,13 +50,13 @@ def edited(source, setting):
             source = source[:start] + re.sub(r"\*(?!\s*__restrict__)", "* __restrict__", source[start:end]) + source[end:]
         return source
     if kind == "plain":
-        start, lines, before = ENTRY.search(source).start(), [], ""
-        for line in source[start:].splitlines():
+        lines, before = [], ""
+        for line in source.splitlines():
             if re.match(r"\s*for\s*\(", line) and "#pragma" not in before:
                 lines.append(f"#pragma unroll {value}")
             lines.append(line)
             before = line if line.strip() else before
-        return source[:start] + "\n".join(lines) + "\n"
+        return "\n".join(lines) + "\n"
     raise ValueError(setting)
 
 

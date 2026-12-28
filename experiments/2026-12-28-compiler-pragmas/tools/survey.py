@@ -21,7 +21,6 @@ import tilelang.contrib.nvcc as nvcc
 
 ENTRY = re.compile(r"__global__\s+void\s+(?:__launch_bounds__\([^)]*\)\s*)?(\w+)\s*\(")
 MMA = re.compile(r"mma_sync|warp_gemm|mma_nv|mma_mx")
-LOOP = re.compile(r"^(?P<indent>[ \t]*)for\s*\(", re.M)
 UNROLL = re.compile(r"^[ \t]*#pragma unroll[ \t]*(\S*)[ \t]*$", re.M)
 OPTIONS = nvcc.default_compile_options()
 
@@ -29,11 +28,6 @@ OPTIONS = nvcc.default_compile_options()
 def run(*command, timeout=600):
     done = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
     return done.returncode, done.stdout + done.stderr
-
-
-def body_of(source):
-    """The generated part of a device source: from the first entry function's definition on."""
-    return source[ENTRY.search(source).start():]
 
 
 def loops(text):
@@ -85,18 +79,16 @@ def source_edit(source, name):
         for start, end in reversed(list(parameters(source))):
             source = source[:start] + re.sub(r"\*(?!\s*__restrict__)", "* __restrict__", source[start:end]) + source[end:]
         return source
-    start = ENTRY.search(source).start()
-    head, text = source[:start], source[start:]
     if name == "dropall":
-        return head + UNROLL.sub("", text)
+        return UNROLL.sub("", source)
     lines, before = [], ""
-    for line in text.splitlines():
+    for line in source.splitlines():
         if re.match(r"\s*for\s*\(", line) and "#pragma" not in before:
             lines.append("#pragma unroll 1")
         lines.append(line)
         if line.strip():
             before = line
-    return head + "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n"
 
 
 def sections(path):
@@ -168,12 +160,12 @@ def compile_family(job):
     base = os.path.join(work, str(index))
     to_ptx = lambda name: run("nvcc", "--ptx", "-O3", "-lineinfo", "-gencode", "arch=compute_121a,code=sm_121a", *OPTIONS,
                               "-o", name + ".ptx", name + ".cu")
-    out = {"names": names, "path": path, "mma": bool(MMA.search(source)), "loops": loops(body_of(source)),
+    out = {"names": names, "path": path, "mma": bool(MMA.search(source)), "loops": loops(source),
            "bounds": re.findall(r"__launch_bounds__\((\d+),\s*(\d+)\)", source),
            "pointers": sum(source[a:b].count("*") for a, b in parameters(source)),
            "restrict": sum(source[a:b].count("__restrict__") for a, b in parameters(source)),
            "maxnreg": "setmaxnreg" in source, "dynamic": "buf_dyn_shmem" in source,
-           "fixed_shared": len(re.findall(r"^\s*(?:static\s+)?__shared__\s", body_of(source), re.M)), "settings": {}}
+           "fixed_shared": len(re.findall(r"^\s*(?:static\s+)?__shared__\s", source, re.M)), "settings": {}}
     open(base + ".cu", "w").write(source)
     code, log = to_ptx(base)
     if code:
