@@ -13,6 +13,7 @@ run() {  # NAME FILE...
     local name; name=$(basename "$1" | sed 's/\.py//; s/[^A-Za-z0-9_.-]/-/g'); shift
     docker run --rm --name "mma-$name" --gpus all --ipc host --network none --ulimit memlock=-1:-1 --security-opt seccomp=unconfined \
         --memory 100g -w /w/packages/spark_ds41 -v "$PWD:/w:ro" -v "${PACKAGE:-$PWD/packages/spark_ds41/spark_ds41}:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro" \
+        -v "${PACKAGE:-$PWD/packages/spark_ds41/spark_ds41}:/w/packages/spark_ds41/spark_ds41:ro" \
         -v "$PWD/experiments/2026-12-28-mma-throughput/tools:/b:ro" -v "$cache:/c/tilelang" -v "$out:/out" \
         -e PYTHONPATH=/b:/opt/spark-ds41f/candidate/vllm -e PYTHONDONTWRITEBYTECODE=1 -e HF_HUB_OFFLINE=1 -e TILELANG_CACHE_DIR=/c/tilelang \
         -v "$HOME/mma-throughput:/mma:ro" ${MMA_KNOWN:+-e MMA_KNOWN=/mma/$MMA_KNOWN} ${MMA_SERVED:+-e MMA_SERVED=/mma/$MMA_SERVED} -e MMA_COMPARE -e MMA_SHAPES -e MMA_FIT -e MMA_NULL \

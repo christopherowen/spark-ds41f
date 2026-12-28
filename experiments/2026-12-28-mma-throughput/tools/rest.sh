@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The second timing, job after job: rest.sh OUTDIR JOB...   (on the node, with its hold). Stops before a job when someone asks for the node.
-# Jobs: branch null sweep fine-N (the configurations of ~/mma-throughput/candidates.txt) vocab attention indexer eager
+# A job's name can end in -N for another run. Jobs: branch null sweep fine-N (the configurations of ~/mma-throughput/candidates.txt) vocab attention indexer eager
 set -uo pipefail
 root=$(realpath -m "$1"); shift; cd "$(git rev-parse --show-toplevel)"
 here=experiments/2026-12-28-mma-throughput; mkdir -p "$root"
@@ -14,11 +14,11 @@ for job in "$@"; do
         null) MMA_NULL=1 bash $here/tools/sweep.sh "$root/null" ;;
         sweep) bash $here/tools/sweep.sh "$root/sweep" ;;
         fine-*) SWEEP_ONLY=$(cat ~/mma-throughput/candidates.txt) bash $here/tools/sweep.sh "$root/$job" ;;
-        vocab) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/vocab" time /w/$here/tools/test_vocab_widths.py ;;
-        attention) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/attention" time /w/$here/tools/test_attention_widths.py ;;
-        indexer) MMA_COMPARE=2 bash $here/tools/tests.sh "$root/indexer" time $attention::test_candidate_chain_matches_the_release_positions \
+        vocab*) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" time /w/$here/tools/test_vocab_widths.py ;;
+        attention*) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" time /w/$here/tools/test_attention_widths.py ;;
+        indexer*) MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" time $attention::test_candidate_chain_matches_the_release_positions \
                      $attention::test_indexer_publishes_candidates $attention::test_indexer_scores_ignore_rows_past_the_extent
-                 MMA_FIT=3 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/indexer-three-blocks" time $attention::test_candidate_chain_matches_the_release_positions ;;
+                 MMA_FIT=3 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job-three-blocks" time $attention::test_candidate_chain_matches_the_release_positions ;;
         eager) bash $here/tools/eager.sh "$root/eager" ;;
         *) echo "unknown job $job" ;;
     esac
