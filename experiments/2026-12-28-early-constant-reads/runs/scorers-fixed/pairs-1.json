@@ -1,0 +1,431 @@
+{
+ "configs": {
+  "b2dbe029cf94": {
+   "name": "indexer_score_kernel",
+   "call": "indexer_score_v41(524288, 128, False, max_ctas=144, row_group=3)",
+   "writes": [
+    "Active",
+    "KPool",
+    "KScale",
+    "Lengths",
+    "PageTable",
+    "Q",
+    "QScale",
+    "Scores",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "same machine code",
+    "all but weights": "1456 to 1456 instructions",
+    "unmarked, all rows of Q read first": "ValueError: not in the source:     #pragma unroll\n    for (int r = 0; r < R; ++r) {\n        int row = row0 + r;",
+    "unmarked, all rows of Q, scales and weights read first": "ValueError: not in the source:     #pragma unroll\n    for (int r = 0; r < R; ++r) {\n        int row = row0 + r;",
+    "unmarked, all rows of Q read first as uint4": "ValueError: not in the source:     #pragma unroll\n    for (int r = 0; r < R; ++r) {\n        int row = row0 + r;",
+    "unmarked, all rows of Q as uint4, scales and weights read first": "ValueError: not in the source:     #pragma unroll\n    for (int r = 0; r < R; ++r) {\n        int row = row0 + r;"
+   },
+   "timed": 0
+  }
+ },
+ "cases": [
+  {
+   "case": [
+    "indexer_score_kernel",
+    "b2dbe029cf94",
+    [
+     [
+      2,
+      32,
+      64
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      19,
+      8704
+     ],
+     [
+      19,
+      2176
+     ],
+     [
+      2,
+      4096
+     ],
+     [
+      2
+     ],
+     [
+      1
+     ],
+     [
+      2,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "b2dbe029cf94",
+    [
+     [
+      2,
+      32,
+      64
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      131,
+      8704
+     ],
+     [
+      131,
+      2176
+     ],
+     [
+      2,
+      4096
+     ],
+     [
+      2
+     ],
+     [
+      1
+     ],
+     [
+      2,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "b2dbe029cf94",
+    [
+     [
+      2,
+      32,
+      64
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      515,
+      8704
+     ],
+     [
+      515,
+      2176
+     ],
+     [
+      2,
+      4096
+     ],
+     [
+      2
+     ],
+     [
+      1
+     ],
+     [
+      2,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "b2dbe029cf94",
+    [
+     [
+      2,
+      32,
+      64
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      1027,
+      8704
+     ],
+     [
+      1027,
+      2176
+     ],
+     [
+      2,
+      4096
+     ],
+     [
+      2
+     ],
+     [
+      1
+     ],
+     [
+      2,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "b2dbe029cf94",
+    [
+     [
+      6,
+      32,
+      64
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      19,
+      8704
+     ],
+     [
+      19,
+      2176
+     ],
+     [
+      6,
+      4096
+     ],
+     [
+      6
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "b2dbe029cf94",
+    [
+     [
+      6,
+      32,
+      64
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      131,
+      8704
+     ],
+     [
+      131,
+      2176
+     ],
+     [
+      6,
+      4096
+     ],
+     [
+      6
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "b2dbe029cf94",
+    [
+     [
+      6,
+      32,
+      64
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      515,
+      8704
+     ],
+     [
+      515,
+      2176
+     ],
+     [
+      6,
+      4096
+     ],
+     [
+      6
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "b2dbe029cf94",
+    [
+     [
+      6,
+      32,
+      64
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      1027,
+      8704
+     ],
+     [
+      1027,
+      2176
+     ],
+     [
+      6,
+      4096
+     ],
+     [
+      6
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  }
+ ]
+}

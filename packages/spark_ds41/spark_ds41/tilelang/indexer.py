@@ -596,8 +596,8 @@ __device__ __forceinline__ void __tl_store_k_shared(
 
 template <int R>
 __device__ __forceinline__ void __tl_score_rows_dense_fast(
-    const fp4_e2_t* __restrict__ Q,
-    const uint* __restrict__ QScale,
+    const fp4_e2_t* Q,
+    const uint* QScale,
     const bfloat16_t* __restrict__ Weights,
     const void* __restrict__ KPool,
     const uint* __restrict__ KScale,
@@ -649,19 +649,14 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
     int ld_q_base = (((tx >> 6) * 1024) + (((tx & 31) >> 4) * 512) + ((tx & 7) * 64) + ((((((tx & 15) >> 3) + ((tx & 3) >> 1)) & 1) * 16)));
     int sfq_idx0 = ((tx >> 6) * 16) + ((tx & 31) >> 2);
 
+    // The kernel launched just before writes Q and QScale, so neither is marked __restrict__: that would allow
+    // reading them before this kernel's wait. The reads of every row go out here, before the first barrier, and overlap.
+    uint4 q_words[R];
     #pragma unroll
     for (int r = 0; r < R; ++r) {
         int row = row0 + r;
         if (row < rows) {
-            *(fp4_e2_32_t*)(((fp4_e2_t*)Q_shared) + smem_q_off) = *(const fp4_e2_32_t*)(Q + (int64_t)row * 2048 + tx * 16);
-        }
-        __syncthreads();
-        #pragma unroll
-        for (int ki = 0; ki < 2; ++ki) {
-            int ld_q_off = ld_q_base + (((((tx & 7) >> 2) + ki) & 1) * 32);
-            tl::ptx_ldmatrix_x4(&(((fp4_e2_t*)Q_shared)[ld_q_off]), &(B_reg[r][ki][0]));
-        }
-        if (row < rows) {
+            q_words[r] = *(const uint4*)(Q + (int64_t)row * 2048 + tx * 16);
             const uint* qsc = QScale + (int64_t)row * 32;
             sfq_reg[r][0] = qsc[sfq_idx0];
             sfq_reg[r][1] = qsc[sfq_idx0 + 8];
@@ -676,6 +671,20 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
             sfq_reg[r][1] = 0;
             w2_reg[r][0] = __float2bfloat162_rn(0.0f);
             w2_reg[r][1] = __float2bfloat162_rn(0.0f);
+        }
+    }
+
+    #pragma unroll
+    for (int r = 0; r < R; ++r) {
+        int row = row0 + r;
+        if (row < rows) {
+            *(uint4*)(((fp4_e2_t*)Q_shared) + smem_q_off) = q_words[r];
+        }
+        __syncthreads();
+        #pragma unroll
+        for (int ki = 0; ki < 2; ++ki) {
+            int ld_q_off = ld_q_base + (((((tx & 7) >> 2) + ki) & 1) * 32);
+            tl::ptx_ldmatrix_x4(&(((fp4_e2_t*)Q_shared)[ld_q_off]), &(B_reg[r][ki][0]));
         }
         __syncthreads();
     }

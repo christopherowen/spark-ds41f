@@ -1,0 +1,1535 @@
+{
+ "configs": {
+  "846cbd1ee697": {
+   "name": "indexer_score_kernel",
+   "call": "indexer_score_v41(524288, 128, False, max_ctas=144, row_group=3)",
+   "writes": [
+    "Active",
+    "KPool",
+    "KScale",
+    "Lengths",
+    "PageTable",
+    "Q",
+    "QScale",
+    "Scores",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "1456 to 1456 instructions",
+    "all but weights": "1456 to 1456 instructions",
+    "unmarked, all rows of Q read first": "1456 to 1592 instructions",
+    "unmarked, all rows of Q, scales and weights read first": "1456 to 1600 instructions",
+    "unmarked, all rows of Q read first as uint4": "1456 to 1456 instructions",
+    "unmarked, all rows of Q as uint4, scales and weights read first": "1456 to 1456 instructions"
+   },
+   "timed": 8
+  }
+ },
+ "cases": [
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      2,
+      32,
+      64
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      19,
+      8704
+     ],
+     [
+      19,
+      2176
+     ],
+     [
+      2,
+      4096
+     ],
+     [
+      2
+     ],
+     [
+      1
+     ],
+     [
+      2,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0,
+    "unmarked, all rows of Q read first": 0,
+    "unmarked, all rows of Q, scales and weights read first": 0,
+    "unmarked, all rows of Q read first as uint4": 0,
+    "unmarked, all rows of Q as uint4, scales and weights read first": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 5.817,
+      "with_us": 6.081,
+      "launches": 16,
+      "faster_pct": -6.45,
+      "spread_pct": [
+       -6.91,
+       15.08
+      ]
+     },
+     "warm": {
+      "plain_us": 3.537,
+      "with_us": 3.519,
+      "launches": 8,
+      "faster_pct": 0.03,
+      "spread_pct": [
+       -1.17,
+       3.1
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 5.683,
+      "with_us": 6.244,
+      "launches": 16,
+      "faster_pct": -6.8,
+      "spread_pct": [
+       -33.1,
+       -6.05
+      ]
+     },
+     "warm": {
+      "plain_us": 3.53,
+      "with_us": 3.517,
+      "launches": 8,
+      "faster_pct": 0.05,
+      "spread_pct": [
+       -0.98,
+       1.96
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first": {
+     "cold": {
+      "plain_us": 5.618,
+      "with_us": 5.743,
+      "launches": 16,
+      "faster_pct": -2.22,
+      "spread_pct": [
+       -2.58,
+       -1.84
+      ]
+     },
+     "warm": {
+      "plain_us": 3.523,
+      "with_us": 3.589,
+      "launches": 8,
+      "faster_pct": -1.26,
+      "spread_pct": [
+       -4.55,
+       0.0
+      ]
+     }
+    },
+    "unmarked, all rows of Q, scales and weights read first": {
+     "cold": {
+      "plain_us": 5.618,
+      "with_us": 5.777,
+      "launches": 16,
+      "faster_pct": -2.58,
+      "spread_pct": [
+       -3.92,
+       -2.11
+      ]
+     },
+     "warm": {
+      "plain_us": 3.595,
+      "with_us": 3.564,
+      "launches": 8,
+      "faster_pct": 0.06,
+      "spread_pct": [
+       -1.43,
+       9.76
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first as uint4": {
+     "cold": {
+      "plain_us": 5.624,
+      "with_us": 5.638,
+      "launches": 16,
+      "faster_pct": 0.01,
+      "spread_pct": [
+       -1.07,
+       0.39
+      ]
+     },
+     "warm": {
+      "plain_us": 3.531,
+      "with_us": 3.55,
+      "launches": 8,
+      "faster_pct": -0.02,
+      "spread_pct": [
+       -2.9,
+       1.26
+      ]
+     }
+    },
+    "unmarked, all rows of Q as uint4, scales and weights read first": {
+     "cold": {
+      "plain_us": 5.61,
+      "with_us": 5.291,
+      "launches": 16,
+      "faster_pct": 6.05,
+      "spread_pct": [
+       5.64,
+       6.25
+      ]
+     },
+     "warm": {
+      "plain_us": 3.531,
+      "with_us": 3.361,
+      "launches": 8,
+      "faster_pct": 5.91,
+      "spread_pct": [
+       2.5,
+       7.79
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      2,
+      32,
+      64
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      131,
+      8704
+     ],
+     [
+      131,
+      2176
+     ],
+     [
+      2,
+      4096
+     ],
+     [
+      2
+     ],
+     [
+      1
+     ],
+     [
+      2,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0,
+    "unmarked, all rows of Q read first": 0,
+    "unmarked, all rows of Q, scales and weights read first": 0,
+    "unmarked, all rows of Q read first as uint4": 0,
+    "unmarked, all rows of Q as uint4, scales and weights read first": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 14.56,
+      "with_us": 14.654,
+      "launches": 8,
+      "faster_pct": -0.69,
+      "spread_pct": [
+       -1.28,
+       -0.11
+      ]
+     },
+     "warm": {
+      "plain_us": 5.609,
+      "with_us": 5.639,
+      "launches": 7,
+      "faster_pct": 0.14,
+      "spread_pct": [
+       -1.3,
+       0.75
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 14.514,
+      "with_us": 14.612,
+      "launches": 8,
+      "faster_pct": -0.72,
+      "spread_pct": [
+       -1.42,
+       -0.13
+      ]
+     },
+     "warm": {
+      "plain_us": 5.669,
+      "with_us": 5.78,
+      "launches": 7,
+      "faster_pct": -0.04,
+      "spread_pct": [
+       -21.46,
+       5.14
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first": {
+     "cold": {
+      "plain_us": 14.534,
+      "with_us": 14.555,
+      "launches": 8,
+      "faster_pct": -0.15,
+      "spread_pct": [
+       -0.85,
+       0.55
+      ]
+     },
+     "warm": {
+      "plain_us": 5.606,
+      "with_us": 5.615,
+      "launches": 7,
+      "faster_pct": 0.03,
+      "spread_pct": [
+       -0.84,
+       0.88
+      ]
+     }
+    },
+    "unmarked, all rows of Q, scales and weights read first": {
+     "cold": {
+      "plain_us": 14.519,
+      "with_us": 14.404,
+      "launches": 8,
+      "faster_pct": 0.72,
+      "spread_pct": [
+       0.01,
+       2.07
+      ]
+     },
+     "warm": {
+      "plain_us": 5.622,
+      "with_us": 5.626,
+      "launches": 7,
+      "faster_pct": 0.4,
+      "spread_pct": [
+       -0.53,
+       1.25
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first as uint4": {
+     "cold": {
+      "plain_us": 14.546,
+      "with_us": 14.553,
+      "launches": 8,
+      "faster_pct": -0.03,
+      "spread_pct": [
+       -0.9,
+       0.69
+      ]
+     },
+     "warm": {
+      "plain_us": 5.704,
+      "with_us": 5.722,
+      "launches": 7,
+      "faster_pct": 0.0,
+      "spread_pct": [
+       -6.73,
+       3.1
+      ]
+     }
+    },
+    "unmarked, all rows of Q as uint4, scales and weights read first": {
+     "cold": {
+      "plain_us": 14.517,
+      "with_us": 14.228,
+      "launches": 8,
+      "faster_pct": 2.16,
+      "spread_pct": [
+       1.63,
+       2.54
+      ]
+     },
+     "warm": {
+      "plain_us": 5.622,
+      "with_us": 5.473,
+      "launches": 7,
+      "faster_pct": 3.34,
+      "spread_pct": [
+       1.62,
+       5.32
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      2,
+      32,
+      64
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      515,
+      8704
+     ],
+     [
+      515,
+      2176
+     ],
+     [
+      2,
+      4096
+     ],
+     [
+      2
+     ],
+     [
+      1
+     ],
+     [
+      2,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0,
+    "unmarked, all rows of Q read first": 0,
+    "unmarked, all rows of Q, scales and weights read first": 0,
+    "unmarked, all rows of Q read first as uint4": 0,
+    "unmarked, all rows of Q as uint4, scales and weights read first": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 40.43,
+      "with_us": 40.528,
+      "launches": 3,
+      "faster_pct": -0.33,
+      "spread_pct": [
+       -1.09,
+       0.71
+      ]
+     },
+     "warm": {
+      "plain_us": 15.162,
+      "with_us": 14.848,
+      "launches": 3,
+      "faster_pct": 0.46,
+      "spread_pct": [
+       -0.85,
+       9.74
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 42.054,
+      "with_us": 42.117,
+      "launches": 4,
+      "faster_pct": -0.11,
+      "spread_pct": [
+       -0.82,
+       0.7
+      ]
+     },
+     "warm": {
+      "plain_us": 14.811,
+      "with_us": 14.727,
+      "launches": 3,
+      "faster_pct": 0.43,
+      "spread_pct": [
+       -1.11,
+       3.19
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first": {
+     "cold": {
+      "plain_us": 48.268,
+      "with_us": 48.411,
+      "launches": 4,
+      "faster_pct": -1.7,
+      "spread_pct": [
+       -12.11,
+       24.32
+      ]
+     },
+     "warm": {
+      "plain_us": 14.825,
+      "with_us": 14.694,
+      "launches": 3,
+      "faster_pct": 1.04,
+      "spread_pct": [
+       -0.81,
+       3.1
+      ]
+     }
+    },
+    "unmarked, all rows of Q, scales and weights read first": {
+     "cold": {
+      "plain_us": 44.746,
+      "with_us": 44.564,
+      "launches": 3,
+      "faster_pct": 0.69,
+      "spread_pct": [
+       -3.09,
+       1.67
+      ]
+     },
+     "warm": {
+      "plain_us": 14.844,
+      "with_us": 14.627,
+      "launches": 3,
+      "faster_pct": 1.59,
+      "spread_pct": [
+       0.1,
+       4.17
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first as uint4": {
+     "cold": {
+      "plain_us": 44.629,
+      "with_us": 44.821,
+      "launches": 3,
+      "faster_pct": -0.16,
+      "spread_pct": [
+       -1.58,
+       0.64
+      ]
+     },
+     "warm": {
+      "plain_us": 14.94,
+      "with_us": 15.001,
+      "launches": 3,
+      "faster_pct": -0.34,
+      "spread_pct": [
+       -6.26,
+       0.76
+      ]
+     }
+    },
+    "unmarked, all rows of Q as uint4, scales and weights read first": {
+     "cold": {
+      "plain_us": 42.964,
+      "with_us": 42.631,
+      "launches": 4,
+      "faster_pct": 0.81,
+      "spread_pct": [
+       -0.3,
+       1.7
+      ]
+     },
+     "warm": {
+      "plain_us": 14.85,
+      "with_us": 14.642,
+      "launches": 3,
+      "faster_pct": 1.53,
+      "spread_pct": [
+       -0.2,
+       3.16
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      2,
+      32,
+      64
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      1027,
+      8704
+     ],
+     [
+      1027,
+      2176
+     ],
+     [
+      2,
+      4096
+     ],
+     [
+      2
+     ],
+     [
+      1
+     ],
+     [
+      2,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0,
+    "unmarked, all rows of Q read first": 0,
+    "unmarked, all rows of Q, scales and weights read first": 0,
+    "unmarked, all rows of Q read first as uint4": 0,
+    "unmarked, all rows of Q as uint4, scales and weights read first": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 71.964,
+      "with_us": 72.176,
+      "launches": 3,
+      "faster_pct": -0.15,
+      "spread_pct": [
+       -1.1,
+       0.39
+      ]
+     },
+     "warm": {
+      "plain_us": 30.368,
+      "with_us": 30.408,
+      "launches": 1,
+      "faster_pct": -0.03,
+      "spread_pct": [
+       -0.18,
+       0.53
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 79.534,
+      "with_us": 79.783,
+      "launches": 2,
+      "faster_pct": -0.06,
+      "spread_pct": [
+       -2.0,
+       0.76
+      ]
+     },
+     "warm": {
+      "plain_us": 30.496,
+      "with_us": 30.392,
+      "launches": 1,
+      "faster_pct": 0.03,
+      "spread_pct": [
+       -0.21,
+       0.14
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first": {
+     "cold": {
+      "plain_us": 79.598,
+      "with_us": 79.502,
+      "launches": 2,
+      "faster_pct": -0.09,
+      "spread_pct": [
+       -0.74,
+       1.19
+      ]
+     },
+     "warm": {
+      "plain_us": 30.379,
+      "with_us": 30.421,
+      "launches": 1,
+      "faster_pct": -0.02,
+      "spread_pct": [
+       -0.09,
+       0.99
+      ]
+     }
+    },
+    "unmarked, all rows of Q, scales and weights read first": {
+     "cold": {
+      "plain_us": 79.568,
+      "with_us": 79.646,
+      "launches": 2,
+      "faster_pct": -0.16,
+      "spread_pct": [
+       -0.84,
+       0.75
+      ]
+     },
+     "warm": {
+      "plain_us": 30.334,
+      "with_us": 30.54,
+      "launches": 1,
+      "faster_pct": -0.05,
+      "spread_pct": [
+       -2.35,
+       0.07
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first as uint4": {
+     "cold": {
+      "plain_us": 79.45,
+      "with_us": 79.616,
+      "launches": 2,
+      "faster_pct": -0.3,
+      "spread_pct": [
+       -0.88,
+       0.89
+      ]
+     },
+     "warm": {
+      "plain_us": 30.372,
+      "with_us": 30.384,
+      "launches": 1,
+      "faster_pct": 0.06,
+      "spread_pct": [
+       -0.16,
+       1.08
+      ]
+     }
+    },
+    "unmarked, all rows of Q as uint4, scales and weights read first": {
+     "cold": {
+      "plain_us": 79.419,
+      "with_us": 79.337,
+      "launches": 2,
+      "faster_pct": 0.31,
+      "spread_pct": [
+       -1.36,
+       0.78
+      ]
+     },
+     "warm": {
+      "plain_us": 30.362,
+      "with_us": 30.281,
+      "launches": 1,
+      "faster_pct": 0.02,
+      "spread_pct": [
+       -0.21,
+       1.88
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      6,
+      32,
+      64
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      19,
+      8704
+     ],
+     [
+      19,
+      2176
+     ],
+     [
+      6,
+      4096
+     ],
+     [
+      6
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0,
+    "unmarked, all rows of Q read first": 0,
+    "unmarked, all rows of Q, scales and weights read first": 0,
+    "unmarked, all rows of Q read first as uint4": 0,
+    "unmarked, all rows of Q as uint4, scales and weights read first": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 6.067,
+      "with_us": 6.922,
+      "launches": 16,
+      "faster_pct": -12.32,
+      "spread_pct": [
+       -12.83,
+       -11.7
+      ]
+     },
+     "warm": {
+      "plain_us": 4.309,
+      "with_us": 4.33,
+      "launches": 7,
+      "faster_pct": -0.04,
+      "spread_pct": [
+       -2.18,
+       2.13
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 6.072,
+      "with_us": 6.929,
+      "launches": 16,
+      "faster_pct": -12.29,
+      "spread_pct": [
+       -12.79,
+       -11.83
+      ]
+     },
+     "warm": {
+      "plain_us": 4.207,
+      "with_us": 4.24,
+      "launches": 8,
+      "faster_pct": -0.79,
+      "spread_pct": [
+       -1.95,
+       0.44
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first": {
+     "cold": {
+      "plain_us": 6.065,
+      "with_us": 6.227,
+      "launches": 16,
+      "faster_pct": -2.68,
+      "spread_pct": [
+       -3.56,
+       -1.45
+      ]
+     },
+     "warm": {
+      "plain_us": 4.305,
+      "with_us": 4.391,
+      "launches": 7,
+      "faster_pct": -1.1,
+      "spread_pct": [
+       -3.43,
+       0.0
+      ]
+     }
+    },
+    "unmarked, all rows of Q, scales and weights read first": {
+     "cold": {
+      "plain_us": 6.078,
+      "with_us": 6.681,
+      "launches": 16,
+      "faster_pct": -8.93,
+      "spread_pct": [
+       -9.72,
+       -8.24
+      ]
+     },
+     "warm": {
+      "plain_us": 4.295,
+      "with_us": 4.341,
+      "launches": 7,
+      "faster_pct": -0.58,
+      "spread_pct": [
+       -2.26,
+       0.09
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first as uint4": {
+     "cold": {
+      "plain_us": 7.03,
+      "with_us": 7.051,
+      "launches": 16,
+      "faster_pct": -0.43,
+      "spread_pct": [
+       -18.19,
+       18.72
+      ]
+     },
+     "warm": {
+      "plain_us": 4.288,
+      "with_us": 4.351,
+      "launches": 7,
+      "faster_pct": -1.04,
+      "spread_pct": [
+       -2.15,
+       1.03
+      ]
+     }
+    },
+    "unmarked, all rows of Q as uint4, scales and weights read first": {
+     "cold": {
+      "plain_us": 6.078,
+      "with_us": 5.874,
+      "launches": 16,
+      "faster_pct": 3.27,
+      "spread_pct": [
+       2.56,
+       4.72
+      ]
+     },
+     "warm": {
+      "plain_us": 4.262,
+      "with_us": 4.204,
+      "launches": 7,
+      "faster_pct": 2.82,
+      "spread_pct": [
+       -2.11,
+       4.84
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      6,
+      32,
+      64
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      131,
+      8704
+     ],
+     [
+      131,
+      2176
+     ],
+     [
+      6,
+      4096
+     ],
+     [
+      6
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0,
+    "unmarked, all rows of Q read first": 0,
+    "unmarked, all rows of Q, scales and weights read first": 0,
+    "unmarked, all rows of Q read first as uint4": 0,
+    "unmarked, all rows of Q as uint4, scales and weights read first": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 18.034,
+      "with_us": 18.817,
+      "launches": 7,
+      "faster_pct": -5.25,
+      "spread_pct": [
+       -5.83,
+       7.5
+      ]
+     },
+     "warm": {
+      "plain_us": 9.967,
+      "with_us": 10.225,
+      "launches": 5,
+      "faster_pct": -2.35,
+      "spread_pct": [
+       -7.25,
+       3.21
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 17.782,
+      "with_us": 18.783,
+      "launches": 7,
+      "faster_pct": -5.39,
+      "spread_pct": [
+       -6.19,
+       -4.44
+      ]
+     },
+     "warm": {
+      "plain_us": 9.888,
+      "with_us": 10.108,
+      "launches": 5,
+      "faster_pct": -1.53,
+      "spread_pct": [
+       -2.72,
+       -0.69
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first": {
+     "cold": {
+      "plain_us": 17.922,
+      "with_us": 18.009,
+      "launches": 7,
+      "faster_pct": -0.94,
+      "spread_pct": [
+       -1.62,
+       0.41
+      ]
+     },
+     "warm": {
+      "plain_us": 9.889,
+      "with_us": 9.951,
+      "launches": 5,
+      "faster_pct": -0.56,
+      "spread_pct": [
+       -1.87,
+       0.02
+      ]
+     }
+    },
+    "unmarked, all rows of Q, scales and weights read first": {
+     "cold": {
+      "plain_us": 17.78,
+      "with_us": 19.384,
+      "launches": 7,
+      "faster_pct": -8.25,
+      "spread_pct": [
+       -8.65,
+       -7.57
+      ]
+     },
+     "warm": {
+      "plain_us": 9.87,
+      "with_us": 10.444,
+      "launches": 5,
+      "faster_pct": -4.97,
+      "spread_pct": [
+       -6.56,
+       -3.95
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first as uint4": {
+     "cold": {
+      "plain_us": 17.806,
+      "with_us": 17.85,
+      "launches": 7,
+      "faster_pct": -0.26,
+      "spread_pct": [
+       -0.85,
+       0.57
+      ]
+     },
+     "warm": {
+      "plain_us": 9.86,
+      "with_us": 9.829,
+      "launches": 5,
+      "faster_pct": 0.01,
+      "spread_pct": [
+       -1.2,
+       1.99
+      ]
+     }
+    },
+    "unmarked, all rows of Q as uint4, scales and weights read first": {
+     "cold": {
+      "plain_us": 17.82,
+      "with_us": 17.309,
+      "launches": 7,
+      "faster_pct": 2.89,
+      "spread_pct": [
+       2.27,
+       3.7
+      ]
+     },
+     "warm": {
+      "plain_us": 9.856,
+      "with_us": 9.563,
+      "launches": 5,
+      "faster_pct": 3.62,
+      "spread_pct": [
+       1.61,
+       4.24
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      6,
+      32,
+      64
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      515,
+      8704
+     ],
+     [
+      515,
+      2176
+     ],
+     [
+      6,
+      4096
+     ],
+     [
+      6
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0,
+    "unmarked, all rows of Q read first": 0,
+    "unmarked, all rows of Q, scales and weights read first": 0,
+    "unmarked, all rows of Q read first as uint4": 0,
+    "unmarked, all rows of Q as uint4, scales and weights read first": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 48.121,
+      "with_us": 49.027,
+      "launches": 3,
+      "faster_pct": -1.69,
+      "spread_pct": [
+       -3.11,
+       -0.7
+      ]
+     },
+     "warm": {
+      "plain_us": 23.388,
+      "with_us": 23.519,
+      "launches": 2,
+      "faster_pct": -0.06,
+      "spread_pct": [
+       -0.77,
+       0.05
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 48.22,
+      "with_us": 49.115,
+      "launches": 3,
+      "faster_pct": -1.92,
+      "spread_pct": [
+       -3.34,
+       -0.72
+      ]
+     },
+     "warm": {
+      "plain_us": 23.387,
+      "with_us": 23.484,
+      "launches": 2,
+      "faster_pct": -0.03,
+      "spread_pct": [
+       -0.79,
+       0.03
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first": {
+     "cold": {
+      "plain_us": 47.971,
+      "with_us": 48.123,
+      "launches": 3,
+      "faster_pct": -0.34,
+      "spread_pct": [
+       -2.19,
+       0.83
+      ]
+     },
+     "warm": {
+      "plain_us": 23.634,
+      "with_us": 23.679,
+      "launches": 2,
+      "faster_pct": -0.01,
+      "spread_pct": [
+       -9.93,
+       3.85
+      ]
+     }
+    },
+    "unmarked, all rows of Q, scales and weights read first": {
+     "cold": {
+      "plain_us": 48.259,
+      "with_us": 50.398,
+      "launches": 3,
+      "faster_pct": -4.1,
+      "spread_pct": [
+       -5.26,
+       -3.61
+      ]
+     },
+     "warm": {
+      "plain_us": 25.351,
+      "with_us": 27.475,
+      "launches": 2,
+      "faster_pct": -8.1,
+      "spread_pct": [
+       -20.62,
+       -2.59
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first as uint4": {
+     "cold": {
+      "plain_us": 51.815,
+      "with_us": 51.567,
+      "launches": 3,
+      "faster_pct": 0.3,
+      "spread_pct": [
+       -12.73,
+       12.5
+      ]
+     },
+     "warm": {
+      "plain_us": 24.082,
+      "with_us": 23.422,
+      "launches": 2,
+      "faster_pct": 0.07,
+      "spread_pct": [
+       -0.1,
+       12.81
+      ]
+     }
+    },
+    "unmarked, all rows of Q as uint4, scales and weights read first": {
+     "cold": {
+      "plain_us": 48.158,
+      "with_us": 47.869,
+      "launches": 3,
+      "faster_pct": 0.52,
+      "spread_pct": [
+       -0.25,
+       1.79
+      ]
+     },
+     "warm": {
+      "plain_us": 23.406,
+      "with_us": 23.402,
+      "launches": 2,
+      "faster_pct": 0.01,
+      "spread_pct": [
+       -0.14,
+       0.16
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      6,
+      32,
+      64
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      1027,
+      8704
+     ],
+     [
+      1027,
+      2176
+     ],
+     [
+      6,
+      4096
+     ],
+     [
+      6
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0,
+    "unmarked, all rows of Q read first": 0,
+    "unmarked, all rows of Q, scales and weights read first": 0,
+    "unmarked, all rows of Q read first as uint4": 0,
+    "unmarked, all rows of Q as uint4, scales and weights read first": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 88.695,
+      "with_us": 89.803,
+      "launches": 2,
+      "faster_pct": -1.23,
+      "spread_pct": [
+       -2.06,
+       -0.11
+      ]
+     },
+     "warm": {
+      "plain_us": 42.876,
+      "with_us": 43.07,
+      "launches": 1,
+      "faster_pct": -0.04,
+      "spread_pct": [
+       -8.05,
+       0.04
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 88.565,
+      "with_us": 89.609,
+      "launches": 2,
+      "faster_pct": -1.19,
+      "spread_pct": [
+       -2.95,
+       1.34
+      ]
+     },
+     "warm": {
+      "plain_us": 42.687,
+      "with_us": 42.819,
+      "launches": 1,
+      "faster_pct": -0.05,
+      "spread_pct": [
+       -0.74,
+       0.05
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first": {
+     "cold": {
+      "plain_us": 88.51,
+      "with_us": 88.897,
+      "launches": 2,
+      "faster_pct": -0.24,
+      "spread_pct": [
+       -1.98,
+       0.77
+      ]
+     },
+     "warm": {
+      "plain_us": 42.685,
+      "with_us": 42.693,
+      "launches": 1,
+      "faster_pct": -0.01,
+      "spread_pct": [
+       -0.14,
+       0.05
+      ]
+     }
+    },
+    "unmarked, all rows of Q, scales and weights read first": {
+     "cold": {
+      "plain_us": 88.63,
+      "with_us": 91.499,
+      "launches": 2,
+      "faster_pct": -2.83,
+      "spread_pct": [
+       -4.07,
+       -2.42
+      ]
+     },
+     "warm": {
+      "plain_us": 42.688,
+      "with_us": 46.795,
+      "launches": 1,
+      "faster_pct": -8.78,
+      "spread_pct": [
+       -8.84,
+       -8.66
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first as uint4": {
+     "cold": {
+      "plain_us": 88.76,
+      "with_us": 88.588,
+      "launches": 2,
+      "faster_pct": -0.02,
+      "spread_pct": [
+       -0.89,
+       1.62
+      ]
+     },
+     "warm": {
+      "plain_us": 42.68,
+      "with_us": 42.683,
+      "launches": 1,
+      "faster_pct": -0.01,
+      "spread_pct": [
+       -0.07,
+       0.07
+      ]
+     }
+    },
+    "unmarked, all rows of Q as uint4, scales and weights read first": {
+     "cold": {
+      "plain_us": 88.87,
+      "with_us": 88.23,
+      "launches": 2,
+      "faster_pct": 0.67,
+      "spread_pct": [
+       0.26,
+       1.89
+      ]
+     },
+     "warm": {
+      "plain_us": 42.684,
+      "with_us": 42.692,
+      "launches": 1,
+      "faster_pct": -0.01,
+      "spread_pct": [
+       -0.11,
+       0.05
+      ]
+     }
+    }
+   }
+  }
+ ]
+}
