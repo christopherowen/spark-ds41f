@@ -1,7 +1,7 @@
 # One Spark: verify the drafts that are right
 
 - **Date:** 2026-12-28
-- **Status:** open
+- **Status:** the first change (rejected drafts' experts stay) is measured and kept; the price of a draft goes on in `2026-12-28-draft-price`; the recording was not made
 - **Base commit:** `3110838d417` (candidate-91 r10). Shape: `tp1` with 4 KiB pages, one request at a time.
 
 ## Question
@@ -112,8 +112,47 @@ $here/compare.py OUTDIR 1-r10 6-r10 2-keep 5-keep 3-price 4-price
 its state of 18:20 UTC (`8afb8847666`) on `exp/2026-12-28-better-draft-choice-on-guesses` (`9791b86ce39`; the same lines are added and removed as on r10).
 They add up if the build with a change beats guesses by about as much as the change beats r10 (or, for both, as price beats r10).
 
-**Order changed at 19:02 UTC**, with r10 and keep booted once each and price running: keep, r10, then the first change alone on top of the guesses (`5f0283e6fc9`,
-step guesses-keep), then guesses. The first change is to be decided first, by its own two pairs. The second boot of price, and both, wait for another turn on a node.
+**Order changed at 19:02 UTC**, with r10 and keep booted once each and price running: keep, then r10, so that the first change is decided first, by its own two pairs.
+At 19:26 UTC the boots on top of better guesses and the second boot of price were left out as well, because the nodes were given up that evening. `2026-12-28-one-spark-decode`
+measures the first change on top of the guesses.
+
+## Results
+
+spark-0013, five boots in the order 1-r10, 2-keep, 3-price, 5-keep, 6-r10, 44 requests each (`runs/`). The drive's heat counters stood at 0 before and after.
+
+| | r10, two boots | Rejected drafts' experts stay, two boots | | and the price, one boot |
+|---|---:|---:|---:|---:|
+| One request, tok/s | 18.893, 18.847 | 19.370, 19.330 | **+2.5%** | 19.641 |
+| Prose | 17.218, 17.174 | 17.639, 17.621 | +2.5% | 17.886 |
+| Code | 20.930, 20.881 | 21.479, 21.407 | +2.6% | 21.777 |
+| Four requests, tok/s | 26.371, 26.486 | 26.789, 26.506 | +0.8% | 26.893 |
+| Whole answer of 256 tokens, prose | 16.65, 16.69 s | 16.30, 16.31 s | -2.2% | 16.16 s |
+| Whole answer of 256 tokens, code | 13.74, 13.76 s | 13.45, 13.50 s | -2.0% | 13.35 s |
+| First token, short prose prompts | 1.839, 1.836 s | 1.843, 1.841 s | +0.3% | 1.900 s |
+| First token, short code prompts | 1.554, 1.552 s | 1.582, 1.583 s | +1.9% | 1.644 s |
+| First token, 400 to 3,000 tokens | 7.708, 7.722 s | 7.675, 7.726 s | -0.2% | 7.708 s |
+| First token, 28,000 tokens | 14.232, 14.174 s | 14.242, 14.221 s | +0.2% | 14.448 s |
+
+All 44 answers are the same in all five boots.
+
+**The first change is kept.** Both boots beat both of r10 with one request, by about what the replay said (+2.1 and +2.8%), and no part of the rule fails. Two things to know:
+with four requests the gain is small (the nearest boots of the two builds are 0.1% apart), and the first token of short code prompts comes 0.03 s later in both boots, which is more
+than the spread. The rule named only long prompts there.
+
+**The price is not decided.** Its one boot gains 1.5% on the first change's two, the lower end of the replay's further 1.5 to 1.9%, but its first token comes 0.06 s later on short prompts. An answer's first token is sent
+after the next step has checked it, and the lower price verifies more drafts in that step, when memory holds little of what the answer needs. `replay/firsttoken.py` shows more drafts
+in the first steps (2.71 against 2.36 in the first), but only 10 more experts read where the boot read about 45, because its prompts are made from the answers themselves and leave
+memory warmer than real ones. So the reason fits, and is not proven. `2026-12-28-draft-price` has a rule against it, the step log that would show it (`step_log.patch`), and the boots to make.
+
+**Unit tests** (the files for the slot pool and the draft choice, r6 image): r10 992 passed, `a19f111aad0` 991 passed, `5f0283e6fc9` (the same change on the better guesses) 1034 passed, each with the one failure of
+`test_verify_and_finish_shard_greedy_stop_pos_steps_guard`, which reads a source file that `unit.sh` did not mount; with it mounted it passes on r10. The first run of both changes failed ten more tests, all of the
+price: fixed in `6fdd3e2eee1`.
+
+## Not done
+
+- **The recording** of 64 prompts with the drafter's states and the model's certainty. It decides three things: whether they tell right drafts from wrong ones better, when seven drafts pay,
+  and whether the experts of drafts that are not verified can be named well enough to read them a step ahead. About 35 minutes for `record.sh` and 10 for `study.sh`, on one node. Both scripts are written and have never run.
+- **Two and more Sparks.** Only the first change acts there: +1.05% with one request on two Sparks to +0.3% with eight, in the replay only.
 
 ## Recording
 
