@@ -245,11 +245,12 @@ On sp4 in the image `spark-ds41f:exp-candidate-91-r6`, with the branch's package
 | `tests/test_recipe.py` | `1f8d8483` | 68 passed, 2 failed because the image has no `git` |
 | `tests/test_kv_capacity.py`, `test_undefined_globals.py` | `3311ff49d` | 11 passed |
 
-The first runs, at `d6e6210db24`, failed in ten tests. Most were errors of the tests. One was the
-code's: short requests could keep the lent blocks busy after the long one had ended
-(`8a14f8996a0`, and `53102506ad3` since then). At `53102506ad3`, the commit of the timed boot `shared-1`, 40 tests of the shared blocks, 14 of
-the lent ones and 7 of the drive failed because their stand-in for the engine's configuration
-lacked a field. The code under them did not change until `e9eecfcd3da`.
+In the first runs, at `d6e6210db24`, ten tests failed and two could not start. Most were errors of
+the tests. One was the code's: short requests could keep the lent blocks busy after the long one had
+ended (`8a14f8996a0`, and `53102506ad3` since then). At `53102506ad3`, the commit of the timed boot
+`shared-1`, 40 tests of the shared blocks, 14 of the lent ones and 7 of the drive failed because
+their stand-in for the engine's configuration lacked a field. The code under them did not change
+until `e9eecfcd3da`.
 
 ## Conclusion
 
@@ -257,9 +258,12 @@ lacked a field. The code under them did not change until `e9eecfcd3da`.
   finished requests on the drive no conversation that goes on today is lost (simulation), and the
   full context still runs (engine).
 - Decoding is 1.1 to 2.7% faster (0.3 to 1.3% right after the full context), the first token 0.4 to
-  2.7% sooner, and the next turn after a very
-  long prompt starts in 0.6 s instead of 4.5 s. This is one pair of boots, so it needs a second.
-- Nothing got slower. Each finished request writes its ends, about 7 MB, to the drive.
+  2.7% sooner, and the next turn after a very long prompt starts in 0.6 s instead of 4.5 s. This is one pair of boots, so it needs a second.
+- Slower: the 64 tokens of the `back` turns decode at 20.6 instead of 21.2 tok/s, and at 20.4
+  instead of 21.4 for the short questions. After the long prompt base has just computed 189 to 377
+  tokens and with them read experts that the answer uses. The whole turn is still 4 seconds shorter.
+  The first token of two short questions took 1.526 instead of 1.514 s, within the spread.
+- Each finished request writes its ends, about 7 MB, to the drive.
 - Step 4 would give 52 more slots (140 in all) while no request needs more than about 1,000 blocks.
   It is off unless `kv_memory_kept_bytes` is set.
 
