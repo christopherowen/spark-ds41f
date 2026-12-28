@@ -1,0 +1,50 @@
+== summary.txt
+start exit 0 after 148.480142036 s
+2026-12-28T03:56:26.298163482Z (EngineCore pid=82) INFO 12-28 03:56:26 [prepared.py:161] Prepared expert files of 40 layers are good (160 experts compared with the checkpoint): 92160 expert tensors stay unread
+2026-12-28T03:56:27.806777168Z (EngineCore pid=82) INFO 12-28 03:56:27 [direct_loader.py:1549] Loading weights took 13.19 seconds
+2026-12-28T03:56:32.172883926Z (EngineCore pid=82) INFO 12-28 03:56:32 [model.py:3268] DS4.1 expert disk cache stats: {'background_writes_queued': 0, 'background_writes_completed': 0, 'background_writes_skipped_low_disk': 0, 'background_write_errors': 0, 'cached_starts': 40, 'spot_checks_passed': 40, 'spot_checks_failed': 0, 'rebuilds': 0, 'stale_tmp_cleaned': 0, 'prepared_experts_total': 160}
+2026-12-28T03:56:32.508123787Z (EngineCore pid=82) INFO 12-28 03:56:32 [direct_loader.py:1421] Direct loader: weights loaded, 13.83 GB of checkpoint payload in 13.19 s (1.05 GB/s); 13.86 GB read from disk, 0.00 GB BF16 expanded in the ring, 0.00 GB converted in the GPU scratch, 0.00 GB copied by Torch
+2026-12-28T03:56:34.832998423Z (EngineCore pid=82) INFO 12-28 03:56:34 [prepared.py:161] Prepared expert files of 3 layers are good (12 experts compared with the checkpoint): 2304 expert tensors stay unread
+2026-12-28T03:56:34.979951513Z (EngineCore pid=82) INFO 12-28 03:56:34 [direct_loader.py:1549] Loading weights took 1.06 seconds
+2026-12-28T03:56:49.521296844Z (EngineCore pid=82) INFO 12-28 03:56:49 [direct_loader.py:1421] Direct loader: weights loaded, 0.94 GB of checkpoint payload in 1.06 s (0.89 GB/s); 0.94 GB read from disk, 0.00 GB BF16 expanded in the ring, 0.00 GB converted in the GPU scratch, 0.00 GB copied by Torch
+2026-12-28T03:57:43.240352842Z (EngineCore pid=82) INFO 12-28 03:57:43 [cache.py:3754] [live_after] torch 15058.1 MiB live, 15158.0 reserved, 12.47 GiB available
+2026-12-28T03:57:45.275836488Z (EngineCore pid=82) INFO 12-28 03:57:45 [prompt_memory.py:134] [prompt_memory] 2 workspaces of 671.4 MiB give their memory back between long prompts
+2026-12-28T03:57:45.432278662Z (EngineCore pid=82) INFO 12-28 03:57:45 [prompt_memory.py:59] [prompt_memory] small steps use 71.0 MiB of a workspace
+2026-12-28T03:57:50.866882801Z (EngineCore pid=82) INFO 12-28 03:57:50 [prompt_memory.py:59] [prompt_memory] small steps use 23.5 MiB of a workspace
+2026-12-28T03:57:53.060517686Z (EngineCore pid=82) INFO 12-28 03:57:53 [mixin.py:391] [memory_breakdown] rank=0 weights=11.34 GiB kv_cache=2.56 GiB workspace=0.66 GiB other_torch_allocated=0.0 GiB torch_allocated=14.06 GiB torch_reserved=14.21 GiB torch_allocator_slack=0.15 GiB peak_activation=0.0 GiB cudagraph=1.67 GiB non_torch_cuda=104.14 GiB free_memory=4.83 GiB
+2026-12-28T03:57:53.061600971Z (EngineCore pid=82) INFO 12-28 03:57:53 [core.py:460] init engine (profile, create kv cache, warmup model) took 62.59 s
+2026-12-28T03:57:54.286864480Z INFO:     Application startup complete.
+2026-12-28T04:01:09.312756568Z (EngineCore pid=82) INFO 12-28 04:01:09 [cache.py:3754] [live_after] torch 14400.6 MiB live, 19604.0 reserved, 6.10 GiB available
+2026-12-28T04:01:09.312782553Z (EngineCore pid=82) INFO 12-28 04:01:09 [cache.py:3761] [live_after]    -671.4 MiB | worker/workspace.py:574(_ensure_workspace_size) < worker/workspace.py:286(get_simultaneous) < fused_moe/modular_kernel.py:1395(_allocate_buffers) < runner/moe_runner.py:718(reserve_profile_scratch) < runner/mixin.py:1440(_reserve_profile_scratch)
+2026-12-28T04:01:09.312784489Z (EngineCore pid=82) INFO 12-28 04:01:09 [cache.py:3761] [live_after]      +3.0 MiB | runner/prompt_rows.py:57(__init__) < runner/mixin.py:462(_spark_keep_prompt_rows) < runner/mixin.py:238(_wrapped_execute_model) < worker/gpu_worker.py:1788(_run_forward_and_send) < worker/gpu_worker.py:1830(execute_model)
+2026-12-28T04:01:09.312785977Z (EngineCore pid=82) INFO 12-28 04:01:09 [cache.py:3761] [live_after]      +2.5 MiB | runner/prompt_rows.py:52(__init__) < runner/mixin.py:462(_spark_keep_prompt_rows) < runner/mixin.py:238(_wrapped_execute_model) < worker/gpu_worker.py:1788(_run_forward_and_send) < worker/gpu_worker.py:1830(execute_model)
+2026-12-28T04:01:09.312787417Z (EngineCore pid=82) INFO 12-28 04:01:09 [cache.py:3761] [live_after]      +2.0 MiB | ops/topk_topp_triton.py:310(allocate) < ops/topk_topp_triton.py:288(buffers) < ops/topk_topp_triton.py:145(reserve_workspace) < ops/topk_topp_sampler.py:47(maybe_reserve_topk_topp_workspace) < gpu/model_runner.py:1347(_dummy_sampler_run)
+2026-12-28T04:01:09.312788873Z (EngineCore pid=82) INFO 12-28 04:01:09 [cache.py:3761] [live_after]      +2.0 MiB | ops/topk_topp_triton.py:304(allocate) < ops/topk_topp_triton.py:288(buffers) < ops/topk_topp_triton.py:145(reserve_workspace) < ops/topk_topp_sampler.py:47(maybe_reserve_topk_topp_workspace) < gpu/model_runner.py:1347(_dummy_sampler_run)
+2026-12-28T04:01:09.312790393Z (EngineCore pid=82) INFO 12-28 04:01:09 [cache.py:3761] [live_after]      +1.7 MiB | model/dspark.py:267(__init__) < model/dspark.py:1193(capture_context_preparation) < spec_decode/dflash.py:318(capture) < gpu/model_runner.py:1546(capture_model) < runner/mixin.py:149(_wrapped_capture_model)
+2026-12-28T04:01:09.312792473Z (EngineCore pid=82) INFO 12-28 04:01:09 [cache.py:3761] [live_after]      +1.0 MiB | ops/topk_topp_triton.py:311(allocate) < ops/topk_topp_triton.py:288(buffers) < ops/topk_topp_triton.py:145(reserve_workspace) < ops/topk_topp_sampler.py:47(maybe_reserve_topk_topp_workspace) < gpu/model_runner.py:1347(_dummy_sampler_run)
+2026-12-28T04:01:57.081951339Z (EngineCore pid=82) INFO 12-28 04:01:57 [cache.py:3754] [live_after] torch 15075.2 MiB live, 21564.0 reserved, 3.94 GiB available
+2026-12-28T04:01:57.082052811Z (EngineCore pid=82) INFO 12-28 04:01:57 [cache.py:3761] [live_after]    +352.0 MiB | tilelang/moe.py:9515(_ensure_l2_ticket_buffers) < tilelang/moe.py:9614(run_l2_ticket_direct) < expert_slots/cache.py:5603(_run_single_wave_prefill) < expert_slots/cache.py:5709(_run_prefill) < expert_slots/cache.py:5460(run)
+2026-12-28T04:01:57.082061483Z (EngineCore pid=82) INFO 12-28 04:01:57 [cache.py:3761] [live_after]    +320.6 MiB | model/model.py:981(_dummy_segment_output) < model/model.py:2504(forward) < model/model.py:3505(forward) < model/vl_model.py:494(forward) < gpu/model_runner.py:3085(execute_model)
+2026-12-28T04:01:57.082064827Z (EngineCore pid=82) INFO 12-28 04:01:57 [cache.py:3761] [live_after]      +1.4 MiB | tilelang/moe.py:9518(_ensure_l2_ticket_buffers) < tilelang/moe.py:9614(run_l2_ticket_direct) < expert_slots/cache.py:5603(_run_single_wave_prefill) < expert_slots/cache.py:5709(_run_prefill) < expert_slots/cache.py:5460(run)
+2026-12-28T04:02:15.667725902Z (EngineCore pid=82) INFO 12-28 04:02:15 [cache.py:3754] [live_after] torch 15075.2 MiB live, 19300.0 reserved, 6.18 GiB available
+2026-12-28T04:03:00.672797047Z (EngineCore pid=82) INFO 12-28 04:03:00 [cache.py:3754] [live_after] torch 15107.4 MiB live, 20562.0 reserved, 4.94 GiB available
+2026-12-28T04:03:00.672831224Z (EngineCore pid=82) INFO 12-28 04:03:00 [cache.py:3761] [live_after]     +32.0 MiB | tilelang/moe.py:9515(_ensure_l2_ticket_buffers) < tilelang/moe.py:9614(run_l2_ticket_direct) < expert_slots/cache.py:5603(_run_single_wave_prefill) < expert_slots/cache.py:5709(_run_prefill) < expert_slots/cache.py:5460(run)
+2026-12-28T03:55:56.611940547Z
+== client.txt
+03:58:10 warm ttft [1.09] decode 14.03 prompt [11] out [192] sha ['53d0aa120fee'] GB 116.1 low GiB 4.66 errors []
+03:58:22 warm ttft [1.65] decode 18.77 prompt [15] out [192] sha ['e4ac424339d3'] GB 118.8 low GiB 4.73 errors []
+03:58:36 warm ttft [1.24] decode 15.69 prompt [11] out [192] sha ['9777450d621b'] GB 119.0 low GiB 4.77 errors []
+03:58:46 warm ttft [1.35] decode 21.77 prompt [15] out [192] sha ['cf268a7eccb3'] GB 107.9 low GiB 4.77 errors []
+03:59:03 prose-c1 ttft [2.1] decode 17.79 prompt [23] out [256] sha ['f4bef952c90c'] GB 129.8 low GiB 4.75 errors []
+03:59:17 code-c1 ttft [1.76] decode 20.12 prompt [26] out [256] sha ['1239721d69ed'] GB 147.1 low GiB 4.77 errors []
+03:59:35 prose-c1 ttft [1.91] decode 16.25 prompt [19] out [256] sha ['ec2536a0d50c'] GB 143.3 low GiB 4.77 errors []
+03:59:50 code-c1 ttft [1.72] decode 20.74 prompt [25] out [256] sha ['a59015b7b049'] GB 129.6 low GiB 4.78 errors []
+04:00:05 prose-c1 ttft [1.45] decode 18.67 prompt [19] out [256] sha ['2196c22e43f9'] GB 123.2 low GiB 4.77 errors []
+04:00:19 code-c1 ttft [1.59] decode 22.26 prompt [26] out [256] sha ['05f0a35249fd'] GB 127.5 low GiB 4.77 errors []
+04:00:37 prose-c1 ttft [1.71] decode 15.5 prompt [18] out [256] sha ['a0e118b91123'] GB 135.7 low GiB 4.77 errors []
+04:00:51 code-c1 ttft [1.55] decode 21.28 prompt [21] out [256] sha ['0a4fa96ea906'] GB 126.1 low GiB 4.79 errors []
+04:01:12 prompt-30k ttft [16.81] decode 12.02 prompt [29108] out [48] sha ['486c68fa716b'] GB 198.1 low GiB 4.82 errors []
+04:01:59 prompt-120k ttft [43.59] decode 13.67 prompt [113627] out [48] sha ['fff022001b62'] GB 356.2 low GiB 3.88 errors []
+04:02:18 prompt-30k ttft [15.26] decode 16.46 prompt [24445] out [48] sha ['a124352d0727'] GB 174.5 low GiB 4.07 errors []
+04:03:03 prompt-120k ttft [41.72] decode 17.06 prompt [104404] out [48] sha ['a124352d0727'] GB 341.8 low GiB 4.08 errors []
+done 04:03:03
