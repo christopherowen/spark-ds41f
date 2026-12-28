@@ -5,7 +5,7 @@
 # run.sh scorers OUTDIR                  the same for the index scorer
 # run.sh pairs OUTDIR TEST...            the same on the launches of kernel tests
 # run.sh test OUTDIR TEST...             kernel tests with the launch-order check, own cache
-# On a node held for it. The image is candidate-91 r7 with this checkout's package mounted. pairs.py and scorers.py come from exp/2026-12-28-compiler-pragmas.
+# On a node held for it, whose own CUDA has the disassembler that the image lacks (CUDA_TOOLS). The image is candidate-91 r7 (r6 with IMAGE=) with this checkout's package mounted. pairs.py and scorers.py come from exp/2026-12-28-compiler-pragmas.
 set -uo pipefail
 mode=$1 out=$(realpath -m "$2"); shift 2
 cd "$(git rev-parse --show-toplevel)"
@@ -14,12 +14,12 @@ work=$HOME/early-constant-reads; mkdir -p "$out" "$work/tilelang" "$work/earlier
 for f in pairs.py scorers.py; do git show "$earlier:experiments/2026-12-28-compiler-pragmas/tools/$f" > "$work/earlier/$f" || exit 1; done
 box=(docker run --rm --name "early-reads-$mode" --gpus all --network none --ipc host --ulimit memlock=-1:-1 --security-opt seccomp=unconfined --memory 100g
     -v "$PWD:/w:ro" -v "$PWD/packages/spark_ds41/spark_ds41:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro" -v "$PWD/$here:/h:ro" -v "$work/earlier:/e:ro" -v "$out:/out"
-    -e PYTHONDONTWRITEBYTECODE=1 -e HF_HUB_OFFLINE=1 -w /w/packages/spark_ds41 -e PYTHONPATH=/h/tools:/e:/opt/spark-ds41f/candidate/vllm)
+    -v "${CUDA_TOOLS:-/usr/local/cuda-13.0}:/cuda:ro" -e NVDISASM=/cuda/bin/nvdisasm -e PYTHONDONTWRITEBYTECODE=1 -e HF_HUB_OFFLINE=1 -w /w/packages/spark_ds41 -e PYTHONPATH=/h/tools:/e:/opt/spark-ds41f/candidate/vllm)
 timing=(-v "$work/tilelang:/c" -e TILELANG_CACHE_DIR=/c -e PAIRS_SETTINGS=/h/settings.json -e PAIRS_OUT=/out -e PAIRS_SHAPES="${PAIRS_SHAPES:-28}"
     -e PAIRS_TIME="$([[ -n ${COMPARE_ONLY:-} ]] && echo 0 || echo 1)" -e HEADS_COLUMNS="${HEADS_COLUMNS:-32320,129280}" -e HEADS_PARTS="${HEADS_PARTS:-greedy,sampled,drafter,screened}")
 case $mode in
 early) "${box[@]}" -v "${CACHE:-$HOME/projects/spark-ds41f/cache/spark-ds41f/jit/tilelang}:/c:ro" --entrypoint python3 "$image" /h/tools/early_reads.py /c /out/early.json 14 "$@";;
-probe) "${box[@]}" --entrypoint bash "$image" -c 'nvcc -O3 -std=c++17 -gencode arch=compute_121a,code=sm_121a /h/tools/probe.cu -o /tmp/probe && cuobjdump -sass /tmp/probe > /out/probe.sass; /tmp/probe "$@"' _ "$@";;
+probe) "${box[@]}" --entrypoint bash "$image" -c 'cd /tmp; o="-O3 -std=c++17 -gencode arch=compute_121a,code=sm_121a"; nvcc $o /h/tools/probe.cu -o probe && nvcc -cubin $o /h/tools/probe.cu -o probe.cubin && $NVDISASM -c probe.cubin > /out/probe.sass; ./probe "$@"' _ "$@";;
 heads) "${box[@]}" "${timing[@]}" --entrypoint python3 "$image" -m heads;;
 scorers) "${box[@]}" "${timing[@]}" --entrypoint python3 "$image" -c 'import plain, scorers';;
 pairs) "${box[@]}" "${timing[@]}" --entrypoint python3 "$image" -m pytest -q --maxfail=20 -p plain -p no:cacheprovider "$@";;

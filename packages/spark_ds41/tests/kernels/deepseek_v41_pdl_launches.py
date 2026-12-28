@@ -9,10 +9,11 @@ the compiler may place it before the wait, and it may return what a cache held b
 That is right for weights and wrong for a buffer the kernel before writes.
 
 ``Launches`` records the launches of TileLang kernels: for each kernel that waits, the
-inputs that the kernel before it on the stream writes, or the last kernel of a stream
-joined since. A kernel launches the next one only after its own wait, so nothing older
-is still running. ``constant_reads`` compiles the recorded kernels to PTX and names
-every such input behind an ``ld.global.nc``.
+buffers it shares with the kernel before it on the stream, or with the last kernel of a
+stream joined since. A kernel launches the next one only after its own wait, so nothing
+older is still running. ``findings`` compiles those kernels to PTX and keeps the buffers
+that the kernel before stores to, with whether the waiting one reads them through
+``ld.global.nc``.
 
 A torch kernel between two TileLang kernels is not seen; the check then asks for more
 than it must.
@@ -39,52 +40,54 @@ def _closing(text: str, start: int, open_: str, close: str) -> int:
 
 
 def entries(source: str):
-    """``(name, [(parameter, is a pointer, is const)], waits)`` of each kernel."""
+    """``(name, pointer parameter names, parameter names, waits)`` of each kernel."""
     out = []
     for match in _ENTRY.finditer(source):
         end = _closing(source, match.end(), "(", ")")
-        params = [
-            (re.findall(r"\w+", p)[-1], "*" in p, "const" in p.split("*")[0])
-            for p in source[match.end() : end - 1].split(",")
-            if p.strip()
-        ]
+        if source[end:].lstrip().startswith(";"):  # its declaration
+            continue
+        params = [p for p in source[match.end() : end - 1].split(",") if p.strip()]
+        names = [re.findall(r"\w+", p)[-1] for p in params]
+        pointers = [n for n, p in zip(names, params) if "*" in p]
         body = source.index("{", end) + 1
         waits = WAIT in source[body : _closing(source, body, "{", "}")]
-        out.append((match[1], params, waits))
+        out.append((match[1], pointers, names, waits))
     return out
 
 
-def constant_parameters(ptx: str, name: str, params: list[str]) -> set[str]:
-    """The parameters of kernel ``name`` that an ``ld.global.nc`` address is made
-    from; ``"?"`` for an address that leads to none."""
+def constant_and_written(ptx: str, name: str, params: list[str]):
+    """The parameters of kernel ``name`` whose addresses an ``ld.global.nc`` reads, and
+    those a store or an atomic writes; ``"?"`` for an address that leads to none."""
     start = ptx.index(f".entry {name}(")
     stop = ptx.find(".entry ", start + 8)
-    code, made_from, constant = [], {}, set()
+    code, made_from, constant, written = [], {}, set(), set()
     for line in ptx[start : stop if stop > 0 else None].splitlines():
-        words = re.findall(r"[%\w.]+", line.split("//")[0])
-        if words and re.match(r"%p\d", words[0]):  # a predicate
-            words = words[1:]
+        line = re.sub(r"^\s*(@!?%p\d+)?\s*", "", line.split("//")[0])
+        words = re.findall(r"[%\w.:]+", line)
         if len(words) > 1:
-            code.append(words)
-    for words in code:
+            code.append((words, re.search(r"\[(%rd\d+)", line)))
+    for words, _ in code:
         found = re.search(r"_param_(\d+)$", words[2]) if len(words) > 2 else None
         if words[0].startswith("ld.param") and found:
             made_from[words[1]] = {params[int(found[1])]}
     grew = True
     while grew:
         grew = False
-        for words in code:
+        for words, _ in code:
             if re.match(r"(add|sub|cvta|mov|mad|selp|shl|or)\.\S*(64|wide)", words[0]):
                 new = set().union(*(made_from.get(w, set()) for w in words[2:]))
                 new -= made_from.get(words[1], set())
                 if new:
                     made_from.setdefault(words[1], set()).update(new)
                     grew = True
-    for words in code:
+    for words, address in code:
+        if address is None:
+            continue
         if words[0].startswith("ld.global.nc"):
-            address = [w for w in words[2:] if w.startswith("%rd")]
-            constant |= set().union(*(made_from.get(w, {"?"}) for w in address))
-    return constant
+            constant |= made_from.get(address[1], {"?"})
+        elif re.match(r"(st|atom|red)\.(?!shared|local)|cp\.\S*global\.shared", words[0]):
+            written |= made_from.get(address[1], {"?"})
+    return constant, written
 
 
 def _extent(tensor: torch.Tensor) -> tuple[int, int]:
@@ -96,18 +99,18 @@ def _extent(tensor: torch.Tensor) -> tuple[int, int]:
 
 class Launches:
     def __init__(self):
-        # stream -> what kernels that may still run write: (kernel, buffer, extent)
+        # stream -> the kernels that may still run: (kernel, name, {buffer: extent})
         self.running: dict[int, list] = {}
         self.recorded: dict[int, list] = {}  # event -> the same, when recorded
-        # kernel object -> (kernel object, entries, {(input, writer, its buffer)})
-        self.shared: dict[int, tuple] = {}
+        self.kernels: dict[int, tuple] = {}  # id -> (kernel, entries)
+        # ((reader, its name, input), (writer, its name, buffer)), kernels by id
+        self.shared: set[tuple] = set()
         self.unnamed: set[str] = set()
-        self._entries: dict[int, list] = {}
 
     def launched(self, kernel, args: tuple, result) -> None:
-        found = self._entries.get(id(kernel))
-        if found is None:
-            found = self._entries[id(kernel)] = entries(kernel.get_kernel_source())
+        if id(kernel) not in self.kernels:
+            self.kernels[id(kernel)] = kernel, entries(kernel.get_kernel_source())
+        found = self.kernels[id(kernel)][1]
         stream = torch.cuda.current_stream().cuda_stream
         params = getattr(kernel.prim_func, "params", None)
         if not params:
@@ -124,47 +127,48 @@ class Launches:
             for n, t in given.items()
             if isinstance(t, torch.Tensor) and t.is_cuda and t.numel()
         }
-        for name, pointers, waits in found:  # a module's kernels, in launch order
-            before = self.running.get(stream, []) if waits else []
-            for param, pointer, _ in pointers:
-                if not pointer or param not in extents:
-                    continue
-                start, end = extents[param]
-                for writer, buffer, (first, last) in before:
-                    if start < last and first < end:
-                        self.shared.setdefault(id(kernel), (kernel, found, set()))[
-                            2
-                        ].add((name, param, writer, buffer))
-            self.running[stream] = [
-                (name, param, extents[param])
-                for param, pointer, const in pointers
-                if pointer and not const and param in extents
-            ]
+        for name, pointers, _, waits in found:  # a module's kernels, in launch order
+            own = {p: extents[p] for p in pointers if p in extents}
+            for writer, its_name, buffers in self.running.get(stream, []) if waits else ():
+                for param, (start, end) in own.items():
+                    for buffer, (first, last) in buffers.items():
+                        if start < last and first < end:
+                            self.shared.add(
+                                ((id(kernel), name, param), (writer, its_name, buffer))
+                            )
+            self.running[stream] = [(id(kernel), name, own)]
 
-    def constant_reads(self) -> tuple[list[str], int]:
-        """What is read as constant memory though it may still be written, and how
-        many ``(kernel, input)`` pairs share a buffer with a kernel that may still run."""
+    def findings(self) -> list[tuple[str, str, str, str, bool]]:
+        """``(reader, input, writer, its buffer, read as constant memory)`` for every
+        buffer of a waiting kernel that a kernel which may still run stores to."""
 
-        def check(item):
-            kernel, found, shared = item
-            ptx, out = kernel._get_ptx(verbose=False), []
-            for name, pointers, _ in found:
-                inputs = {s[1:] for s in shared if s[0] == name}
-                if not inputs:
-                    continue
-                constant = constant_parameters(ptx, name, [p for p, _, _ in pointers])
-                out += [
-                    f"{name}: reads {param} as constant memory, but {writer}, launched"
-                    f" just before, writes it ({buffer})"
-                    for param, writer, buffer in sorted(inputs)
-                    if param in constant or "?" in constant
-                ]
-            return out
+        def compiled(key):
+            kernel, found = self.kernels[key]
+            ptx = kernel._get_ptx(verbose=False)
+            return {
+                name: constant_and_written(ptx, name, names)
+                for name, _, names, _ in found
+            }
 
-        pairs = {s[:2] for _, _, shared in self.shared.values() for s in shared}
+        used = sorted({side[0] for pair in self.shared for side in pair})
         with ThreadPoolExecutor(8) as pool:
-            found = {line for out in pool.map(check, self.shared.values()) for line in out}
-        return sorted(found), len(pairs)
+            known = dict(zip(used, pool.map(compiled, used)))
+        out = set()
+        for (reader, name, param), (writer, its_name, buffer) in self.shared:
+            constant, _ = known[reader][name]
+            _, written = known[writer][its_name]
+            if written & {buffer, "?"}:
+                out.add((name, param, its_name, buffer, bool(constant & {param, "?"})))
+        return sorted(out)
+
+
+def problems(findings) -> list[str]:
+    return [
+        f"{name}: reads {param} as constant memory, but {writer}, launched just before,"
+        f" writes it ({buffer})"
+        for name, param, writer, buffer, constant in findings
+        if constant
+    ]
 
 
 @contextlib.contextmanager

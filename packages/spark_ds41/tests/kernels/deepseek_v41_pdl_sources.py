@@ -24,7 +24,11 @@ readers.
 
 import re
 
-from tests.kernels.deepseek_v41_pdl_launches import Launches, recording
+from tests.kernels.deepseek_v41_pdl_launches import (
+    Launches,
+    problems as constant_reads,
+    recording,
+)
 
 CHAIN = {
     "zero_packs",
@@ -250,12 +254,12 @@ def pytest_sessionfinish(session, exitstatus):
         checked += 1
         waiting += WAIT in source
         problems.extend(violations(source, warp_specialized))
-    constant, shared = _launches.constant_reads()
-    problems.extend(line for line in constant if not line.startswith(tuple(EXEMPT)))
+    fresh = [f for f in _launches.findings() if not f[0].startswith(tuple(EXEMPT))]
+    problems.extend(constant_reads(fresh))
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     lines = [
         f"PDL sources: {checked} kernels launched, {waiting} with PDL, "
-        f"{shared} inputs written by the kernel launched just before, "
+        f"{len({f[:2] for f in fresh})} inputs written by the kernel launched just before, "
         f"{len(problems)} violations"
     ] + [f"  {problem}" for problem in sorted(set(problems))]
     for line in lines:

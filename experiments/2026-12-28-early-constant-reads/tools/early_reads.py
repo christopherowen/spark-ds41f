@@ -1,6 +1,6 @@
 """Which global memory does the machine code of a waiting kernel read before its wait, and which reads are marked constant?
 
-early_reads.py CACHE OUT.json [WORKERS] [NAME_PATTERN]    (inside the image; no GPU needed)
+early_reads.py CACHE OUT.json [WORKERS] [NAME_PATTERN]    (inside the image; no GPU needed; NVDISASM names the disassembler)
 
 For every distinct `device_kernel.cu` of a TileLang cache with a `cudaGridDependencySynchronize()`:
 
@@ -11,16 +11,16 @@ For every distinct `device_kernel.cu` of a TileLang cache with a `cudaGridDepend
 
 A parameter is found by following registers from the constant bank (or from `ld.param`), so an address made from two parameters names both.
 """
-import collections, hashlib, json, re, subprocess, sys, tempfile
+import collections, hashlib, json, os, re, struct, subprocess, sys, tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ENTRY = re.compile(r"__global__\s+void\s+(?:__launch_bounds__\([^)]*\)\s*)?(\w+)\s*\(")
 SYNC = "cudaGridDependencySynchronize()"
-SIZES = {"int64_t": 8, "uint64_t": 8, "double": 8, "size_t": 8, "long": 8, "int32_t": 4, "uint32_t": 4, "int": 4, "float": 4, "unsigned": 4, "bool": 1,
+SIZES = {"int64_t": 8, "uint64_t": 8, "double": 8, "size_t": 8, "long": 8, "int32_t": 4, "uint32_t": 4, "int": 4, "float": 4, "unsigned": 4, "uint": 4, "ulong": 8, "half": 2, "short": 2, "bfloat16_t": 2, "bool": 1, "char": 1,
          "int8_t": 1, "uint8_t": 1, "int16_t": 2, "uint16_t": 2, "CUtensorMap": 128}
 READS = re.compile(r"^(LDG|LD|ATOMG|ATOM|TMA\w*|UTMA\w*|CCTL|SULD|TLD|TEX)\b")
-WAIT = re.compile(r"^(ACQBULK|\w*PDL\w*WAIT|GRIDDEPWAIT)\b")
+WAIT = re.compile(r"^ACQBULK\b")  # PREEXIT is the launch of the next kernel
 PARAMS_AT = 0x380  # start of the parameters in constant bank 0
 
 
@@ -41,7 +41,7 @@ def functions(source):
             pointer = "*" in text
             words = [w for w in re.findall(r"\w+", text[:text.rindex(name)]) if w not in ("const", "__restrict__", "signed", "struct", "__grid_constant__")]
             size = 8 if pointer else SIZES[words[0]]
-            align = 64 if words and words[0] == "CUtensorMap" and not pointer else size
+            align = 128 if words and words[0] == "CUtensorMap" and not pointer else size
             offset = -(-offset // align) * align
             params.append({"name": name, "at": offset, "size": size, "pointer": pointer, "const": pointer and "const" in text.split("*")[0]})
             offset += size
@@ -54,18 +54,38 @@ def functions(source):
     return out
 
 
-def disassembled(library):
-    """entry name -> [(address, guard, instruction)]"""
-    text = subprocess.run(["cuobjdump", "-sass", library], capture_output=True, text=True).stdout
-    out, code = {}, None
-    for line in text.splitlines():
-        start = re.match(r"\s*Function : (\S+)", line)
-        if start:
-            code = out.setdefault(start[1], [])
-            continue
-        found = re.match(r"\s*/\*([0-9a-f]{4,})\*/\s+(?:(@!?U?P\w+)\s+)?(.*?)\s*;", line)
-        if found and code is not None:
-            code.append((int(found[1], 16), found[2], found[3]))
+def images(library):
+    """The CUDA ELF images inside a host library (e_machine 190)."""
+    data, at = Path(library).read_bytes(), 0
+    while (at := data.find(b"\x7fELF", at)) >= 0:
+        if struct.unpack_from("<H", data, at + 18)[0] == 190:
+            programs, sections = struct.unpack_from("<QQ", data, at + 0x20)
+            program, count, section, number = struct.unpack_from("<HHHH", data, at + 0x36)
+            yield data[at : at + max(programs + program * count, sections + section * number)]
+        at += 4
+
+
+def disassembled(library, folder):
+    """entry name -> [(address, guard, instruction)]; a branch names its target's address"""
+    out = {}
+    for image in images(library):
+        Path(folder, "image").write_bytes(image)
+        text = subprocess.run([os.environ.get("NVDISASM", "nvdisasm"), "-c", f"{folder}/image"], capture_output=True, text=True, check=True).stdout
+        code, labels, waiting = None, {}, []
+        for line in text.splitlines():
+            start = re.match(r"\.text\.(\w+):", line)
+            if start:
+                code = out.setdefault(start[1], [])
+            label = re.match(r"(\.L_\w+):", line)
+            if label:
+                waiting.append(label[1])
+            found = re.match(r"\s*/\*([0-9a-f]{4,})\*/\s+(?:@(!?U?P\w+)\s+)?(.*?)\s*;", line)
+            if found and code is not None:
+                labels.update(dict.fromkeys(waiting, int(found[1], 16)))
+                waiting = []
+                code.append((int(found[1], 16), found[2], found[3]))
+        for name, lines in out.items():
+            out[name] = [(at, guard, re.sub(r"`\((\.L_\w+)\)", lambda m: hex(labels.get(m[1], 0)), body)) for at, guard, body in lines]
     return out
 
 
@@ -85,7 +105,7 @@ def before_wait(code):
             target = re.search(r"\b(0x[0-9a-f]+)\s*$", text) if word in ("BRA", "JMP", "CALL", "BSSY", "SSY") else None
             if target and int(target[1], 16) in index and word in ("BRA", "JMP", "BSSY"):
                 work.append(index[int(target[1], 16)])
-            if word in ("EXIT", "RET", "BRX", "JMX") and not guard or word in ("BRA", "JMP") and not guard:
+            if word in ("EXIT", "RET", "BRX", "JMX", "BRA", "JMP") and not guard:
                 break
             i += 1
     return sorted(seen), sorted(waits)
@@ -121,7 +141,7 @@ def reads_before_wait(code, params):
                         origin |= named(int(bank, 16) + 4)
                 for r in registers(o):
                     origin |= behind[r]
-            if READS.match(word) and not re.match(r"CCTL\.(IVALL|D)", word):
+            if READS.match(word) and not re.match(r"CCTL\.(IVALL|D)|UTMACCTL\.PF", word):  # not data: cache control, prefetch of a TMA descriptor
                 every = set(origin)
                 for r in registers(operands[0]) if word.startswith(("CCTL", "TMA", "UTMA")) else ():
                     every |= behind[r]
@@ -167,6 +187,13 @@ def constant_in_ptx(ptx, name, params):
 
 
 def look(path):
+    try:
+        return examined(path)
+    except Exception as error:
+        return {"path": str(path.parent.name), "error": f"{type(error).__name__}: {error}", "kernels": {}, "library": ""}
+
+
+def examined(path):
     from tilelang.contrib import nvcc
     source = path.read_text(errors="replace")
     entries = {n: p for n, (p, waits) in functions(source).items() if waits}
@@ -177,10 +204,10 @@ def look(path):
         subprocess.run(["nvcc", "--ptx", *options, "-o", f"{folder}/k.ptx", f"{folder}/k.cu"], check=True, capture_output=True)
         library = next((p for p in sorted(path.parent.glob("*.so"))), None)
         out["library"] = library.name if library else None
-        code = disassembled(str(library)) if library else {}
+        code = disassembled(library, folder) if library else {}
         if not all(code.get(n) for n in entries):
             subprocess.run(["nvcc", "-cubin", *options, "-o", f"{folder}/k.cubin", f"{folder}/k.cu"], check=True, capture_output=True)
-            code, out["library"] = disassembled(f"{folder}/k.cubin"), None
+            code, out["library"] = disassembled(f"{folder}/k.cubin", folder), None
         ptx = Path(folder, "k.ptx").read_text()
     for name, params in entries.items():
         early, waits = reads_before_wait(code[name], params)
@@ -204,6 +231,9 @@ def main():
     kernels = [(n, k) for row in rows for n, k in row["kernels"].items()]
     print(len(rows), "distinct sources,", len(kernels), "kernels wait,", sum(not k["waits"] for _, k in kernels), "without a wait found in the machine code,",
           sum(bool(k["constant"]) for _, k in kernels), "with constant reads,", sum(row["library"] is None for row in rows), "compiled here")
+    for row in rows:
+        if "error" in row:
+            print("NOT CHECKED", row["path"], row["error"][:200])
     grouped = collections.defaultdict(list)
     for name, k in kernels:
         grouped[re.sub(r"_kernel(_\d+)?$", "", name)].append(k)

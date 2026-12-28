@@ -19,7 +19,7 @@ tilelang = pytest.importorskip("tilelang")
 import tilelang.language as T  # noqa: E402
 
 from spark_ds41.tilelang import pdl, vocab  # noqa: E402
-from tests.kernels.deepseek_v41_pdl_launches import recording  # noqa: E402
+from tests.kernels.deepseek_v41_pdl_launches import problems, recording  # noqa: E402
 
 DEVICE = "cuda"
 THREADS = 128
@@ -70,7 +70,7 @@ def _found(launch):
         launch()
         torch.cuda.synchronize()
     assert not launches.unnamed, launches.unnamed
-    return launches.constant_reads()
+    return launches.findings()
 
 
 def test_a_constant_read_of_the_kernel_before_is_found(n=4 * THREADS):
@@ -85,14 +85,15 @@ def test_a_constant_read_of_the_kernel_before_is_found(n=4 * THREADS):
         torch.cuda.current_stream().wait_stream(side)
         constant(b, c)
 
-    problems, pairs = _found(lambda: (plain(a, b), constant(b, c)))
-    assert len(problems) == pairs == 1, problems
-    assert problems[0].startswith("pdl_constant_reader"), problems
-    assert "reads src as constant memory" in problems[0], problems
-    assert _found(joined)[0] == problems
-    assert _found(lambda: (plain(a, b), plain(b, c))) == ([], 1)
+    source, other = "pdl_plain_reader_kernel", "pdl_constant_reader_kernel"
+    wrong = [(other, "src", source, "dst", True)]
+    assert _found(lambda: (plain(a, b), constant(b, c))) == wrong
+    assert _found(joined) == wrong
+    assert "reads src as constant memory" in problems(wrong)[0]
+    right = _found(lambda: (plain(a, b), plain(b, c)))
+    assert right == [(source, "src", source, "dst", False)] and not problems(right)
     # One kernel later the writer has finished.
-    assert _found(lambda: (plain(a, b), plain(a, d), constant(b, c))) == ([], 0)
+    assert _found(lambda: (plain(a, b), plain(a, d), constant(b, c))) == []
 
 
 def _heads(n=1000, k=512, rank=256):
@@ -275,11 +276,7 @@ def test_no_constant_read_of_what_the_kernel_before_writes(chain):
     with recording() as launches:
         chain()
         torch.cuda.synchronize()
-    problems, _ = launches.constant_reads()
-    readers = {
-        name.removesuffix("_kernel")
-        for _, _, shared in launches.shared.values()
-        for name, *_ in shared
-    }
+    found = launches.findings()
+    readers = {name.removesuffix("_kernel") for name, *_ in found}
     assert CHAINS[chain] <= readers, sorted(readers)
-    assert not problems, "\n".join(problems)
+    assert not problems(found), "\n".join(problems(found))
