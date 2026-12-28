@@ -106,16 +106,19 @@ stays: without it one and two requests lose 0.4 and 0.7%.
 
 **Copies need no price of their own.** With the experts held, a copied token misses 19.4 to 20.0 experts in steps of 24 to 64 rows. A row that is right brings its reads
 forward and adds none, so more rows cost only their computing, 3 to 4 ms each, 0.06 of a step's fixed time. A price in two parts, one for every row and one for a wrong
-one, says that in one formula and would tell copies from guesses by itself. It was tried in 16 settings for one, two, four and eight requests, copies and mixtures of both:
-the best are within 0.6% of the plain 0.2 everywhere but in one place (two copies, +1.3%, where the replay's formula for a step's time changes between 24 and 28 rows). So
-the plain price stays. The copies lost with it because of the eviction, not because of the price:
+one, says that in one formula and would tell copies from guesses by itself. It was tried in 16 settings for one, two, four and eight requests, copies and mixtures of both.
+If steps of all widths choose by the decode rule, the best settings are within 0.6% of the plain 0.2 everywhere but in one place (two copies, +1.3%, where the replay's
+formula for a step's time changes between 24 and 28 rows). So the plain price stays. The copies lost with it because of the eviction, not because of the price:
 
-| Requests, against the repaired fit | 0.2 as in `with` | 0.2 and held |
-| --- | ---: | ---: |
-| four copies | -0.3% | +5.6% |
-| two copies | -3.1% | +9.0% |
-| copies and ordinary requests, four at once | -1.7% | +2.8% |
-| eight ordinary requests | -0.2% | +2.5% |
+| Requests, against the repaired fit | 0.2 as in `with` | 0.2 as in `held` | 0.2, held, and wide steps of answers by the decode rule (not built) |
+| --- | ---: | ---: | ---: |
+| four copies | -0.2% | +1.6% | +5.9% |
+| two copies | -3.3% | +8.6% | +8.6% |
+| copies and ordinary requests, four at once | -1.7% | +2.8% | +2.8% |
+| eight ordinary requests | -0.2% | +2.4% | +2.4% |
+
+**Corrected before the boots.** The first version of this page gave four copies +5.6%, and +6.1% against `with`. Those replays let every step choose by the decode rule. The
+engine, and `held` with it, takes a step of more than 32 rows for a prompt's, and the four copies make many of those. With that limit it is the middle column.
 
 These replays, unlike those above, count pairs of experts by row, as the stack does. `held` against `with`, which is what the boots should show:
 
@@ -124,7 +127,7 @@ These replays, unlike those above, count pairs of experts by row, as the stack d
 | one, two, four ordinary ones | 0.0% (the same experts leave) |
 | eight ordinary ones | +2.6 ±0.2% |
 | copies and ordinary requests, four at once | +4.6 ±0.3% |
-| four copies / two copies | +6.1 ±0.9% / +12.4 ±1.1% |
+| four copies / two copies | +1.8 ±0.6% / +12.4 ±1.1% |
 
 ## Rules, set before the boots
 
@@ -137,7 +140,8 @@ against `without-1` shows how large it is.
    wrong replay. Recorded boots reach 28.3 to 30.7, and more drafts add 5% at best, so 32 is the most to expect.
 4. The first token is not later: one request, four, four copies.
 5. All answers at temperature 0 are the same in all boots.
-6. `held` is faster than `with`, both boots against both, for two copies, four copies, the mixture and eight requests.
+6. `held` is faster than `with`, both boots against both, for two copies, four copies, the mixture and eight requests. (Four copies may miss this by chance:
+   the rule was set when their prediction was +6.1%.)
 7. `held` is not slower than the slower `with` for one and four ordinary requests and one copy.
 8. `held` does not send the first token later.
 

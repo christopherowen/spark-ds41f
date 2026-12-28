@@ -486,7 +486,7 @@ shipped fit                           27.49 tok/s  +0.00 ±0.00%  prose  +nan co
       8      1202              17.1 / 34.1      0%        17.1 / 34.1      0%        17.1 / 34.1      0%        16.9 / 34.4      0%        17.1 / 34.1      0%
      16      1950              17.0 / 35.5      0%        17.0 / 35.5      0%        16.5 / 36.3      0%        16.7 / 36.0      0%        16.8 / 35.8      0%
 
-### the draft budget; "a + b wrong": a for every row, b more for a wrong one
+### the draft budget; "a + b wrong": a for every row, b more for a wrong one; with "hold" steps of all widths choose by the decode rule
 text 1 at once
 repaired fit, now                     20.16 tok/s  -2.07 ±0.08%  prose -1.90 code -2.28 copy  +nan drafts  1.83 right 0.80 price 0.404 ±0.105 cutoff 0.418 fir
 0.2, now                              20.59 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  2.30 right 0.73 price 0.203 ±0.026 cutoff 0.293 fir
@@ -647,3 +647,77 @@ repaired fit, now                     22.59 tok/s  -1.35 ±0.16%  prose -0.40 co
 0.14 + 0.2 wrong, hold                22.77 tok/s  -0.57 ±0.14%  prose -0.76 code -0.85 copy +0.46 drafts  4.93 right 0.95 price 0.145 ±0.041 cutoff 0.586 fir
 0.14 + 0.3 wrong, hold                22.65 tok/s  -1.08 ±0.18%  prose -0.95 code -2.82 copy +0.16 drafts  4.63 right 0.96 price 0.145 ±0.040 cutoff 0.630 fir
 0.14 + 0.45 wrong, hold               22.31 tok/s  -2.57 ±0.25%  prose -0.62 code -6.00 copy -3.24 drafts  4.18 right 0.97 price 0.145 ±0.039 cutoff 0.679 fir
+
+### as the engine runs it: a step of more than 32 rows chooses by the rule of prompts
+pure 4 at once
+repaired fit, as in r14               31.68 tok/s  +0.18 ±0.34%  prose  +nan code  +nan copy +0.18 drafts 28.71 right 1.00 price 0.380 ±0.000 cutoff 0.858 fir
+0.2, without the hold (with)          31.62 tok/s  +0.00 ±0.00%  prose  +nan code  +nan copy +0.00 drafts 44.71 right 1.00 price 0.206 ±0.037 cutoff 0.727 fir
+0.2, hold (held)                      32.20 tok/s  +1.82 ±0.59%  prose  +nan code  +nan copy +1.82 drafts 44.71 right 1.00 price 0.206 ±0.037 cutoff 0.727 fir
+0.2, hold, wide steps by the decode rule  33.55 tok/s  +6.11 ±0.87%  prose  +nan code  +nan copy +6.11 drafts 44.71 right 1.00 price 0.206 ±0.037 cutoff 0.727
+0.2, the same, window below 0.25      33.56 tok/s  +6.11 ±0.88%  prose  +nan code  +nan copy +6.11 drafts 44.71 right 1.00 price 0.206 ±0.037 cutoff 0.727 fir
+0.03 + 0.1 wrong, hold                31.76 tok/s  +0.43 ±0.61%  prose  +nan code  +nan copy +0.43 drafts 43.18 right 1.00 price 0.039 ±0.062 cutoff 0.764 fir
+0.03 + 0.2 wrong, hold                31.29 tok/s  -1.06 ±0.72%  prose  +nan code  +nan copy -1.06 drafts 37.80 right 1.00 price 0.038 ±0.059 cutoff 0.822 fir
+0.03 + 0.3 wrong, hold                31.04 tok/s  -1.83 ±0.66%  prose  +nan code  +nan copy -1.83 drafts 31.75 right 1.00 price 0.037 ±0.054 cutoff 0.849 fir
+0.03 + 0.45 wrong, hold               33.28 tok/s  +5.23 ±1.25%  prose  +nan code  +nan copy +5.23 drafts 24.63 right 1.00 price 0.036 ±0.048 cutoff 0.873 fir
+0.06 + 0.1 wrong, hold                31.69 tok/s  +0.20 ±0.60%  prose  +nan code  +nan copy +0.20 drafts 41.48 right 1.00 price 0.068 ±0.057 cutoff 0.787 fir
+0.06 + 0.2 wrong, hold                30.88 tok/s  -2.35 ±0.65%  prose  +nan code  +nan copy -2.35 drafts 34.77 right 1.00 price 0.067 ±0.052 cutoff 0.831 fir
+0.06 + 0.3 wrong, hold                30.55 tok/s  -3.39 ±0.58%  prose  +nan code  +nan copy -3.39 drafts 28.69 right 1.00 price 0.066 ±0.048 cutoff 0.855 fir
+0.06 + 0.45 wrong, hold               33.28 tok/s  +5.23 ±1.25%  prose  +nan code  +nan copy +5.23 drafts 24.63 right 1.00 price 0.065 ±0.045 cutoff 0.876 fir
+0.1 + 0.1 wrong, hold                 31.29 tok/s  -1.06 ±0.72%  prose  +nan code  +nan copy -1.06 drafts 37.80 right 1.00 price 0.107 ±0.049 cutoff 0.810 fir
+0.1 + 0.2 wrong, hold                 31.04 tok/s  -1.83 ±0.66%  prose  +nan code  +nan copy -1.83 drafts 31.75 right 1.00 price 0.106 ±0.045 cutoff 0.842 fir
+0.1 + 0.3 wrong, hold                 30.83 tok/s  -2.52 ±0.62%  prose  +nan code  +nan copy -2.52 drafts 27.72 right 1.00 price 0.105 ±0.042 cutoff 0.861 fir
+0.1 + 0.45 wrong, hold                33.28 tok/s  +5.23 ±1.25%  prose  +nan code  +nan copy +5.23 drafts 24.63 right 1.00 price 0.105 ±0.040 cutoff 0.881 fir
+pure 2 at once
+repaired fit, as in r14               30.88 tok/s  +3.38 ±0.40%  prose  +nan code  +nan copy +3.38 drafts 24.00 right 1.00 price 0.380 ±0.000 cutoff 0.831 fir
+0.2, without the hold (with)          29.88 tok/s  +0.00 ±0.00%  prose  +nan code  +nan copy +0.00 drafts 29.81 right 1.00 price 0.206 ±0.038 cutoff 0.776 fir
+0.2, hold (held)                      33.54 tok/s +12.39 ±1.14%  prose  +nan code  +nan copy +12.39 drafts 29.81 right 1.00 price 0.206 ±0.038 cutoff 0.776 fi
+0.2, hold, wide steps by the decode rule  33.54 tok/s +12.39 ±1.14%  prose  +nan code  +nan copy +12.39 drafts 29.81 right 1.00 price 0.206 ±0.038 cutoff 0.77
+0.2, the same, window below 0.25      33.55 tok/s +12.41 ±1.14%  prose  +nan code  +nan copy +12.41 drafts 29.81 right 1.00 price 0.206 ±0.038 cutoff 0.776 fi
+0.03 + 0.1 wrong, hold                33.54 tok/s +12.39 ±1.14%  prose  +nan code  +nan copy +12.39 drafts 29.81 right 1.00 price 0.040 ±0.063 cutoff 0.724 fi
+0.03 + 0.2 wrong, hold                33.54 tok/s +12.39 ±1.14%  prose  +nan code  +nan copy +12.39 drafts 29.81 right 1.00 price 0.040 ±0.063 cutoff 0.789 fi
+0.03 + 0.3 wrong, hold                33.31 tok/s +11.60 ±0.99%  prose  +nan code  +nan copy +11.60 drafts 25.92 right 1.00 price 0.039 ±0.059 cutoff 0.820 fi
+0.03 + 0.45 wrong, hold               33.39 tok/s +11.86 ±0.99%  prose  +nan code  +nan copy +11.86 drafts 20.03 right 1.00 price 0.037 ±0.052 cutoff 0.848 fi
+0.06 + 0.1 wrong, hold                33.54 tok/s +12.39 ±1.14%  prose  +nan code  +nan copy +12.39 drafts 29.81 right 1.00 price 0.069 ±0.059 cutoff 0.751 fi
+0.06 + 0.2 wrong, hold                33.18 tok/s +11.16 ±1.06%  prose  +nan code  +nan copy +11.16 drafts 27.87 right 1.00 price 0.068 ±0.057 cutoff 0.800 fi
+0.06 + 0.3 wrong, hold                32.85 tok/s +10.05 ±0.96%  prose  +nan code  +nan copy +10.05 drafts 23.96 right 1.00 price 0.067 ±0.053 cutoff 0.827 fi
+0.06 + 0.45 wrong, hold               33.39 tok/s +11.86 ±0.99%  prose  +nan code  +nan copy +11.86 drafts 20.03 right 1.00 price 0.066 ±0.049 cutoff 0.852 fi
+0.1 + 0.1 wrong, hold                 33.54 tok/s +12.39 ±1.14%  prose  +nan code  +nan copy +12.39 drafts 29.81 right 1.00 price 0.108 ±0.053 cutoff 0.776 fi
+0.1 + 0.2 wrong, hold                 33.31 tok/s +11.60 ±0.99%  prose  +nan code  +nan copy +11.60 drafts 25.92 right 1.00 price 0.107 ±0.049 cutoff 0.812 fi
+0.1 + 0.3 wrong, hold                 33.97 tok/s +13.80 ±0.99%  prose  +nan code  +nan copy +13.80 drafts 22.00 right 1.00 price 0.106 ±0.046 cutoff 0.835 fi
+0.1 + 0.45 wrong, hold                33.39 tok/s +11.86 ±0.99%  prose  +nan code  +nan copy +11.86 drafts 20.03 right 1.00 price 0.106 ±0.044 cutoff 0.857 fi
+mix 4 at once
+repaired fit, as in r14               20.84 tok/s  +1.74 ±0.25%  prose +3.90 code -1.32 copy -0.49 drafts  7.78 right 0.97 price 0.413 ±0.094 cutoff 0.710 fir
+0.2, without the hold (with)          20.48 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy +0.00 drafts  8.94 right 0.96 price 0.207 ±0.040 cutoff 0.610 fir
+0.2, hold (held)                      21.43 tok/s  +4.63 ±0.31%  prose +4.62 code +3.02 copy +7.42 drafts  8.94 right 0.96 price 0.207 ±0.040 cutoff 0.610 fir
+0.2, hold, wide steps by the decode rule  21.43 tok/s  +4.63 ±0.31%  prose +4.62 code +3.02 copy +7.42 drafts  8.94 right 0.96 price 0.207 ±0.040 cutoff 0.610
+0.2, the same, window below 0.25      21.53 tok/s  +5.12 ±0.31%  prose +5.12 code +3.43 copy +8.03 drafts  8.94 right 0.96 price 0.207 ±0.040 cutoff 0.610 fir
+0.03 + 0.1 wrong, hold                21.38 tok/s  +4.40 ±0.31%  prose +4.32 code +2.79 copy +7.23 drafts  9.51 right 0.95 price 0.041 ±0.068 cutoff 0.532 fir
+0.03 + 0.2 wrong, hold                21.40 tok/s  +4.51 ±0.36%  prose +4.74 code +2.64 copy +6.57 drafts  8.68 right 0.96 price 0.041 ±0.067 cutoff 0.631 fir
+0.03 + 0.3 wrong, hold                21.38 tok/s  +4.39 ±0.36%  prose +5.66 code +0.78 copy +6.38 drafts  8.16 right 0.97 price 0.041 ±0.066 cutoff 0.687 fir
+0.03 + 0.45 wrong, hold               20.82 tok/s  +1.66 ±0.35%  prose +5.83 code -3.57 copy -3.19 drafts  7.30 right 0.98 price 0.040 ±0.064 cutoff 0.745 fir
+0.06 + 0.1 wrong, hold                21.40 tok/s  +4.50 ±0.24%  prose +4.32 code +3.39 copy +6.70 drafts  9.23 right 0.95 price 0.071 ±0.063 cutoff 0.570 fir
+0.06 + 0.2 wrong, hold                21.46 tok/s  +4.79 ±0.32%  prose +5.45 code +1.91 copy +7.50 drafts  8.47 right 0.97 price 0.070 ±0.062 cutoff 0.649 fir
+0.06 + 0.3 wrong, hold                21.27 tok/s  +3.84 ±0.36%  prose +4.79 code +1.51 copy +4.41 drafts  7.91 right 0.97 price 0.069 ±0.060 cutoff 0.698 fir
+0.06 + 0.45 wrong, hold               20.81 tok/s  +1.58 ±0.41%  prose +5.57 code -3.05 copy -3.78 drafts  7.23 right 0.98 price 0.069 ±0.059 cutoff 0.755 fir
+0.1 + 0.1 wrong, hold                 21.43 tok/s  +4.63 ±0.31%  prose +4.62 code +3.02 copy +7.42 drafts  8.94 right 0.96 price 0.109 ±0.056 cutoff 0.610 fir
+0.1 + 0.2 wrong, hold                 21.42 tok/s  +4.57 ±0.33%  prose +5.14 code +1.87 copy +7.12 drafts  8.24 right 0.97 price 0.109 ±0.055 cutoff 0.671 fir
+0.1 + 0.3 wrong, hold                 21.15 tok/s  +3.27 ±0.34%  prose +5.31 code -0.00 copy +1.73 drafts  7.76 right 0.98 price 0.108 ±0.053 cutoff 0.719 fir
+0.1 + 0.45 wrong, hold                20.64 tok/s  +0.75 ±0.35%  prose +5.39 code -4.06 copy -6.08 drafts  7.07 right 0.98 price 0.108 ±0.052 cutoff 0.765 fir
+text 8 at once
+repaired fit, as in r14               21.88 tok/s  +0.20 ±0.62%  prose +2.28 code -2.94 copy  +nan drafts  5.05 right 0.96 price 0.407 ±0.095 cutoff 0.761 fir
+0.2, without the hold (with)          21.84 tok/s  +0.00 ±0.00%  prose +0.00 code +0.00 copy  +nan drafts  6.75 right 0.94 price 0.210 ±0.048 cutoff 0.674 fir
+0.2, hold (held)                      22.41 tok/s  +2.61 ±0.23%  prose +2.48 code +2.83 copy  +nan drafts  6.75 right 0.94 price 0.210 ±0.048 cutoff 0.674 fir
+0.2, hold, wide steps by the decode rule  22.41 tok/s  +2.61 ±0.23%  prose +2.48 code +2.83 copy  +nan drafts  6.75 right 0.94 price 0.210 ±0.048 cutoff 0.674
+0.2, the same, window below 0.25      22.72 tok/s  +4.04 ±0.19%  prose +3.93 code +4.23 copy  +nan drafts  6.75 right 0.94 price 0.210 ±0.048 cutoff 0.674 fir
+0.03 + 0.1 wrong, hold                22.44 tok/s  +2.78 ±0.42%  prose +1.81 code +4.55 copy  +nan drafts  7.84 right 0.92 price 0.048 ±0.085 cutoff 0.600 fir
+0.03 + 0.2 wrong, hold                22.43 tok/s  +2.75 ±0.58%  prose +2.34 code +3.52 copy  +nan drafts  6.46 right 0.95 price 0.046 ±0.082 cutoff 0.695 fir
+0.03 + 0.3 wrong, hold                22.23 tok/s  +1.82 ±0.62%  prose +2.44 code +0.76 copy  +nan drafts  5.53 right 0.96 price 0.046 ±0.079 cutoff 0.746 fir
+0.03 + 0.45 wrong, hold               22.03 tok/s  +0.88 ±0.66%  prose +2.71 code -2.12 copy  +nan drafts  4.79 right 0.97 price 0.045 ±0.077 cutoff 0.794 fir
+0.06 + 0.1 wrong, hold                22.41 tok/s  +2.63 ±0.59%  prose +2.13 code +3.54 copy  +nan drafts  7.30 right 0.93 price 0.076 ±0.077 cutoff 0.636 fir
+0.06 + 0.2 wrong, hold                22.28 tok/s  +2.04 ±0.64%  prose +2.22 code +1.74 copy  +nan drafts  6.08 right 0.95 price 0.075 ±0.075 cutoff 0.714 fir
+0.06 + 0.3 wrong, hold                22.18 tok/s  +1.56 ±0.47%  prose +2.14 code +0.60 copy  +nan drafts  5.52 right 0.96 price 0.074 ±0.073 cutoff 0.760 fir
+0.06 + 0.45 wrong, hold               22.06 tok/s  +1.04 ±0.84%  prose +3.13 code -2.40 copy  +nan drafts  4.65 right 0.97 price 0.073 ±0.071 cutoff 0.803 fir
+0.1 + 0.1 wrong, hold                 22.39 tok/s  +2.55 ±0.31%  prose +2.39 code +2.85 copy  +nan drafts  6.75 right 0.94 price 0.114 ±0.068 cutoff 0.674 fir
+0.1 + 0.2 wrong, hold                 22.21 tok/s  +1.70 ±0.42%  prose +1.95 code +1.30 copy  +nan drafts  5.87 right 0.96 price 0.114 ±0.067 cutoff 0.733 fir
+0.1 + 0.3 wrong, hold                 22.09 tok/s  +1.19 ±0.87%  prose +2.18 code -0.51 copy  +nan drafts  5.23 right 0.96 price 0.113 ±0.065 cutoff 0.773 fir
+0.1 + 0.45 wrong, hold                21.82 tok/s  -0.06 ±0.92%  prose +2.68 code -4.16 copy  +nan drafts  4.29 right 0.97 price 0.112 ±0.063 cutoff 0.803 fir
