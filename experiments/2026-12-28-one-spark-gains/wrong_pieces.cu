@@ -51,13 +51,16 @@ __global__ void check_words(const word *memory, word pages, word round, int pass
         for (word at = (word)blockIdx.x * blockDim.x + threadIdx.x; at < pages * per_page; at += threads) {
             const word page = at / per_page, place = at % per_page, got = *(const volatile word *)(memory + at);
             if (got == name(round, page, place)) continue;
-            const word now = __nvvm_read_ptx_sreg_globaltimer_ns();
+            word now, core;
+            unsigned sm;
+            asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(now));
+            asm volatile("mov.u32 %0, %%smid; cvt.u64.u32 %1, %0;" : "=&r"(sm), "=l"(core));
             Page &p = page_info[page];
             atomicAdd(total, 1ull);
             atomicAdd(&p.wrong[place / piece_words], 1u);
             if (got >> 16 == name(round, page, 0) >> 16 && (got & 511) == (place & 511)) atomicAdd(&p.instead[(got & 0xFFFF) / piece_words], 1u);
             else atomicAdd(&p.other, 1u);
-            atomicOr(&p.cores, 1ull << (__nvvm_read_ptx_sreg_smid() & 63));
+            atomicOr(&p.cores, 1ull << (core & 63));
             atomicMin(&p.begin, now); atomicMax(&p.end, now);
         }
 }
