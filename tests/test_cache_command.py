@@ -605,11 +605,232 @@ class ParserTest(unittest.TestCase):
         named = spark.parser().parse_args(["cache", "clear", "--only", "tilelang", "nv-compute", "--only", "vllm",
                                            "--apply"])
         self.assertEqual((named.apply, named.only), (True, ["tilelang", "nv-compute", "vllm"]))
+        prune = spark.parser().parse_args(["--cluster-config", "x.json", "cache", "prune", "--apply"])
+        self.assertEqual((prune.func.__name__, prune.apply, prune.cluster_config), ("command_cache_prune", True, "x.json"))
 
     def test_only_takes_cache_names(self) -> None:
         for name in ("xdg", "huggingface", "/cache"):
             with self.subTest(name=name), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
                 spark.parser().parse_args(["cache", "clear", "--only", name])
+
+
+ACTIVE_SNAP = "8108c1f477ea07125394e8be834696f6f9b13cfe"
+RETIRED_SNAP = "1bae0e1088993b9b82de08f59de5be5a34e42170"
+
+
+def prune_profile(mount_source: str = "{checkout}/cache") -> dict:
+    prof = cluster(mounts=[["{home}/hub", "/hub", "ro"], [mount_source, "/cache", "rw"]])
+    prof["serve_args"] = [f"/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/{ACTIVE_SNAP}"]
+    return prof
+
+
+class PruneOnDiskTest(unittest.TestCase):
+    """Real-filesystem tests for stale-cache discovery and `cache_prune_script`."""
+
+    def setUp(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.write_command("docker", "#!/bin/sh\nexit 0\n")
+        self.write_command("sudo", f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{self.root}/sudo-calls'\nexit 1\n")
+        self.mount = self.root / "mount"
+        self.mount.mkdir()
+        self.outside = self.root / "outside"
+        self.outside.mkdir()
+        (self.outside / "secret").write_text("keep")
+
+    def write_command(self, name: str, text: str) -> None:
+        path = self.bin / name
+        path.write_text(text)
+        path.chmod(0o755)
+
+    def shell(self, script: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            ["bash", "-c", script],
+            cwd=self.outside,
+            text=True,
+            capture_output=True,
+            check=False,
+            env={"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.outside)},
+        )
+
+    def test_survey_and_prune_remove_only_stale_artifacts_without_rm_or_sudo(self) -> None:
+        profile = prune_profile(str(self.mount))
+        paths, refused = spark.profile_model_cache_paths(profile)
+        self.assertEqual(refused, [])
+        assert paths is not None
+        self.assertEqual(paths["active_tags"], [ACTIVE_SNAP])
+
+        # Active expert slots + hotlists + calibration JSONs (must ALL remain untouched)
+        active_bin = self.mount / "ds41_expert_slots" / ACTIVE_SNAP / "tp1-rank0" / "layer_000.bin"
+        active_bin.parent.mkdir(parents=True)
+        active_bin.write_bytes(b"a" * 64)
+        hotlist = self.mount / "ds41_expert_slots" / "hotlist-tp1" / "weights.json"
+        hotlist.parent.mkdir(parents=True)
+        hotlist.write_text("{}")
+        calib = self.mount / "ds41_expert_slots" / "calib_multidomain_raw.json"
+        calib.write_text("{}")
+
+        # Retired 40-hex expert slots + non-hex model tag containing tp*-rank* (both stale)
+        retired_bin = self.mount / "ds41_expert_slots" / RETIRED_SNAP / "tp1-rank0" / "layer_000.bin"
+        retired_bin.parent.mkdir(parents=True)
+        retired_bin.write_bytes(b"r" * 128)
+        named_old = self.mount / "ds41_expert_slots" / "old-checkpoint" / "tp2-rank1" / "layer_001.bin"
+        named_old.parent.mkdir(parents=True)
+        named_old.write_bytes(b"o" * 32)
+
+        # Engram packed tables: legacy unhashed, .tmp.*, older duplicate hash, and newest hashes across tp1/tp4
+        engram_dir = self.mount / "spark-ds41f" / "engram-264-v1"
+        engram_dir.mkdir(parents=True)
+        legacy_eng = engram_dir / "engram-layer1-tp1-rank0.packed"
+        legacy_eng.write_bytes(b"l" * 40)
+        tmp_eng = engram_dir / "engram-layer1-tp1-rank0-d61d238430f39675.packed.tmp.999"
+        tmp_eng.write_bytes(b"t" * 16)
+        old_dup = engram_dir / "engram-layer1-tp1-rank0-0000111122223333.packed"
+        old_dup.write_bytes(b"d" * 48)
+        os.utime(old_dup, (1700000000, 1700000000))
+        keep_tp1 = engram_dir / "engram-layer1-tp1-rank0-d61d238430f39675.packed"
+        keep_tp1.write_bytes(b"k" * 48)
+        os.utime(keep_tp1, (1790000000, 1790000000))
+        keep_tp4 = engram_dir / "engram-layer14-tp4-rank0-751181503fab8335.packed"
+        keep_tp4.write_bytes(b"q" * 24)
+
+        # Active KV ring (keep) vs disposable test KV ring (stale)
+        active_kv = self.mount / "ds41_kv_nvme" / "ring.dat"
+        active_kv.parent.mkdir(parents=True)
+        active_kv.write_bytes(b"v" * 50)
+        test_kv = self.mount / "ds41_kv_nvme_e2e_test" / "ring.dat"
+        test_kv.parent.mkdir(parents=True)
+        test_kv.write_bytes(b"z" * 80)
+
+        survey_res = self.shell(spark.stale_cache_survey_script(profile, paths, containers=True))
+        self.assertEqual(survey_res.returncode, 0, survey_res.stderr)
+        parsed = spark.parse_stale_cache_survey(survey_res.stdout)
+        self.assertEqual(parsed["running"], [])
+        self.assertFalse(parsed["unreadable"])
+        self.assertIsInstance(parsed["free_bytes"], int)
+        stale_paths = [item["path"] for item in parsed["items"]]
+        self.assertEqual(
+            stale_paths,
+            [
+                str(self.mount / "ds41_expert_slots" / RETIRED_SNAP),
+                str(self.mount / "ds41_expert_slots" / "old-checkpoint"),
+                str(tmp_eng),
+                str(legacy_eng),
+                str(old_dup),
+                str(self.mount / "ds41_kv_nvme_e2e_test"),
+            ],
+        )
+
+        for item in parsed["items"]:
+            script = spark.cache_prune_script(profile, item)
+            self.assertNotIn("rm ", script)
+            res = self.shell(script)
+            self.assertEqual((res.returncode, res.stderr), (0, ""))
+            self.assertTrue(res.stdout.startswith("removed\t"), res.stdout)
+
+        # Every stale item is gone; every active item, hotlist, and neighbor remains intact.
+        for gone in stale_paths:
+            self.assertFalse(Path(gone).exists(), gone)
+        for kept in (active_bin, hotlist, calib, keep_tp1, keep_tp4, active_kv, self.outside / "secret"):
+            self.assertTrue(kept.exists(), str(kept))
+        self.assertFalse((self.root / "sudo-calls").exists())
+
+    def test_symlink_targets_and_running_containers_are_refused(self) -> None:
+        profile = prune_profile(str(self.mount))
+        slots = self.mount / "ds41_expert_slots"
+        slots.mkdir()
+        link = slots / RETIRED_SNAP
+        link.symlink_to(self.outside)
+        item = {"kind": "expert-slots", "entry_type": "dir", "path": str(link)}
+        res = self.shell(spark.cache_prune_script(profile, item))
+        self.assertEqual(res.returncode, 4)
+        self.assertIn("symbolic link", res.stderr)
+        self.assertEqual((self.outside / "secret").read_text(), "keep")
+
+        link.unlink()
+        real_dir = slots / RETIRED_SNAP
+        real_dir.mkdir()
+        (real_dir / "layer_000.bin").write_bytes(b"x")
+        self.write_command("docker", "#!/bin/sh\necho c=config/cluster.json\n")
+        blocked = self.shell(spark.cache_prune_script(profile, item))
+        self.assertEqual(blocked.returncode, 3)
+        self.assertIn("a serving container is running", blocked.stderr)
+        self.assertTrue((real_dir / "layer_000.bin").exists())
+
+    @unittest.skipIf(os.geteuid() == 0, "root removes files from a read-only directory")
+    def test_root_owned_stale_directory_falls_back_to_sudo(self) -> None:
+        profile = prune_profile(str(self.mount))
+        locked = self.mount / "ds41_expert_slots" / RETIRED_SNAP / "tp1-rank0"
+        locked.mkdir(parents=True)
+        (locked / "layer_000.bin").write_bytes(b"x" * 16)
+        locked.chmod(0o555)
+        self.addCleanup(lambda: locked.exists() and locked.chmod(0o755))
+        item = {"kind": "expert-slots", "entry_type": "dir", "path": str(locked.parent)}
+        failed = self.shell(spark.cache_prune_script(profile, item))
+        self.assertEqual(failed.returncode, 5)
+        self.assertTrue((locked / "layer_000.bin").exists())
+
+        real_parent = locked.parent.resolve()
+        self.write_command("sudo", f"#!/bin/sh\nshift\nchmod -R u+w '{real_parent}'\nexec \"$@\"\n")
+        ok = self.shell(spark.cache_prune_script(profile, item))
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertFalse(locked.parent.exists())
+
+
+class PruneCommandTest(unittest.TestCase):
+    def stale_survey(self, *, running: str = "", items: list[dict] | None = None) -> subprocess.CompletedProcess:
+        import json as _json
+        payload = {"free_bytes": 500 * 2**30, "items": items if items is not None else [
+            {"kind": "expert-slots", "entry_type": "dir",
+             "path": f"/h/r/cache/ds41_expert_slots/{RETIRED_SNAP}", "files": 48, "bytes": 392 * 2**30},
+            {"kind": "engram", "entry_type": "file",
+             "path": "/h/r/cache/spark-ds41f/engram-264-v1/engram-layer1-tp1-rank0.packed",
+             "files": 1, "bytes": 98 * 2**30},
+        ], "unreadable": False}
+        return completed(stdout=f"containers\t0\t{running}\nstale\t{_json.dumps(payload)}\n")
+
+    def test_plan_and_apply_across_nodes(self) -> None:
+        profile = prune_profile()
+        surveys = {
+            "dgx1": lambda _s: self.stale_survey(),
+            "dgx2": lambda _s: self.stale_survey(items=[]),
+            "dgx3": lambda _s: self.stale_survey(),
+        }
+        plan = Run(spark.command_cache_prune, apply=False, profile=profile, surveys=surveys)
+        self.assertEqual((plan.code, plan.scripts("clear")), (0, []))
+        self.assertIn(f"dgx1: remove /h/r/cache/ds41_expert_slots/{RETIRED_SNAP} (expert-slots: 392.0 GiB in 48 files)", plan.out)
+        self.assertIn("plan only; pass --apply to prune the stale caches", plan.out)
+
+        applied = Run(
+            spark.command_cache_prune,
+            apply=True,
+            profile=profile,
+            surveys=surveys,
+            clears=dict.fromkeys(("dgx1", "dgx2", "dgx3"), lambda _s: completed(stdout="removed\t48\t420906795008\n")),
+        )
+        self.assertEqual((applied.code, applied.err), (0, ""))
+        self.assertEqual(len(applied.scripts("clear")), 4)
+        self.assertEqual(applied.out.count("removed 48 files, 392.0 GiB"), 4)
+
+    def test_nothing_to_prune_and_running_engine_refusal(self) -> None:
+        profile = prune_profile()
+        empty = dict.fromkeys(("dgx1", "dgx2", "dgx3"), lambda _s: self.stale_survey(items=[]))
+        clean = Run(spark.command_cache_prune, apply=True, profile=profile, surveys=empty)
+        self.assertEqual((clean.code, clean.scripts("clear")), (0, []))
+        self.assertIn("nothing to prune: no stale model caches under /h/r/cache", clean.out)
+
+        busy = {
+            "dgx1": lambda _s: self.stale_survey(),
+            "dgx2": lambda _s: self.stale_survey(running="c=config/cluster.json "),
+            "dgx3": lambda _s: self.stale_survey(items=[]),
+        }
+        refused = Run(spark.command_cache_prune, apply=True, profile=profile, surveys=busy)
+        self.assertEqual((refused.code, refused.scripts("clear")), (1, []))
+        self.assertIn("ERROR: c is running on dgx2", refused.err)
+        self.assertIn("nothing was pruned on any node", refused.err)
 
 
 if __name__ == "__main__":

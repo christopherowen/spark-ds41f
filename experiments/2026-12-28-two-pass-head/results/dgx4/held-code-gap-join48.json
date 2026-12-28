@@ -1,0 +1,108 @@
+{
+ "options": {
+  "out": "/t/here/held-code-gap-join48.json",
+  "first": [],
+  "second": [],
+  "refine_grid": null,
+  "rows": "1-127",
+  "timed": 30,
+  "repeats": 5,
+  "parts": false,
+  "check": false,
+  "one_pass": "never",
+  "join": 48,
+  "gap": 0.75,
+  "directions": "code"
+ },
+ "cases": [
+  {
+   "kind": "greedy",
+   "best": 1,
+   "rows": [
+    33,
+    64
+   ],
+   "steps": 44,
+   "timed": 30,
+   "old_us": 3138.9,
+   "new_us": 2842.7,
+   "saved_us": 296.2,
+   "saved_p10_p90": [
+    106.4,
+    547.8
+   ],
+   "slower": 1,
+   "full_old": 61.0,
+   "after_first": 24343.8,
+   "after_first_p90": 36780,
+   "full_new": 154.6
+  },
+  {
+   "kind": "greedy",
+   "best": 4,
+   "rows": [
+    33,
+    64
+   ],
+   "steps": 44,
+   "timed": 30,
+   "old_us": 3177.6,
+   "new_us": 2976.9,
+   "saved_us": 200.7,
+   "saved_p10_p90": [
+    -19.5,
+    472.1
+   ],
+   "slower": 4,
+   "full_old": 216.1,
+   "after_first": 30206.1,
+   "after_first_p90": 43251,
+   "full_new": 266.1
+  },
+  {
+   "kind": "sampled",
+   "best": 1,
+   "rows": [
+    33,
+    64
+   ],
+   "steps": 29,
+   "timed": 29,
+   "old_us": 3175.9,
+   "new_us": 2856.1,
+   "saved_us": 319.8,
+   "saved_p10_p90": [
+    39.9,
+    615.3
+   ],
+   "slower": 2,
+   "full_old": 58.3,
+   "after_first": 17714.8,
+   "after_first_p90": 31535,
+   "full_new": 122.6
+  },
+  {
+   "kind": "sampled",
+   "best": 4,
+   "rows": [
+    33,
+    64
+   ],
+   "steps": 29,
+   "timed": 29,
+   "old_us": 3227.3,
+   "new_us": 4294.8,
+   "saved_us": -1067.5,
+   "saved_p10_p90": [
+    -1388.8,
+    -482.1
+   ],
+   "slower": 29,
+   "full_old": 249.1,
+   "after_first": 103288.5,
+   "after_first_p90": 123860,
+   "full_new": 809.3
+  }
+ ],
+ "differ": 0
+}

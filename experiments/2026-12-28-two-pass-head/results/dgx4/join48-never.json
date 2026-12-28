@@ -1,0 +1,129 @@
+{
+ "options": {
+  "out": "/t/here/join48-never.json",
+  "first": [],
+  "second": [],
+  "refine_grid": null,
+  "rows": "1-127",
+  "timed": 30,
+  "repeats": 5,
+  "parts": true,
+  "check": false,
+  "one_pass": "never",
+  "join": 48,
+  "directions": null
+ },
+ "cases": [
+  {
+   "kind": "greedy",
+   "best": 1,
+   "rows": [
+    33,
+    64
+   ],
+   "steps": 165,
+   "timed": 30,
+   "old_us": 3181.4,
+   "new_us": 2732.7,
+   "saved_us": 448.7,
+   "saved_p10_p90": [
+    72.7,
+    758.7
+   ],
+   "slower": 1,
+   "full_old": 63.6,
+   "after_first": 18843.6,
+   "after_first_p90": 41582,
+   "full_new": 146.8,
+   "parts_us": {
+    "norm": 9.6,
+    "products": 40.4,
+    "norms": 5.2,
+    "first": 2009.8,
+    "cut": 14.7,
+    "compact": 185.1,
+    "second": 415.0,
+    "full": 64.8,
+    "finish": 5.0
+   }
+  },
+  {
+   "kind": "greedy",
+   "best": 4,
+   "rows": [
+    33,
+    64
+   ],
+   "steps": 165,
+   "timed": 30,
+   "old_us": 3221.1,
+   "new_us": 3601.6,
+   "saved_us": -380.6,
+   "saved_p10_p90": [
+    -1008.7,
+    272.4
+   ],
+   "slower": 22,
+   "full_old": 218.4,
+   "after_first": 67188.3,
+   "after_first_p90": 107582,
+   "full_new": 569.1,
+   "parts_us": {
+    "norm": 9.6,
+    "products": 40.4,
+    "norms": 5.2,
+    "first": 2024.9,
+    "cut": 30.3,
+    "compact": 197.2,
+    "second": 1254.9,
+    "full": 72.3,
+    "finish": 7.2
+   }
+  },
+  {
+   "kind": "sampled",
+   "best": 1,
+   "rows": [
+    33,
+    64
+   ],
+   "steps": 101,
+   "timed": 30,
+   "old_us": 3231.4,
+   "new_us": 2797.9,
+   "saved_us": 433.5,
+   "saved_p10_p90": [
+    103.4,
+    772.1
+   ],
+   "slower": 2,
+   "full_old": 64.2,
+   "after_first": 15768.1,
+   "after_first_p90": 36916,
+   "full_new": 127.6
+  },
+  {
+   "kind": "sampled",
+   "best": 4,
+   "rows": [
+    33,
+    64
+   ],
+   "steps": 101,
+   "timed": 30,
+   "old_us": 3278.2,
+   "new_us": 3837.7,
+   "saved_us": -559.5,
+   "saved_p10_p90": [
+    -1090.6,
+    180.2
+   ],
+   "slower": 25,
+   "full_old": 264.1,
+   "after_first": 73714.6,
+   "after_first_p90": 110256,
+   "full_new": 646.6
+  }
+ ],
+ "differ": 0
+}

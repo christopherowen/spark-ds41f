@@ -1980,12 +1980,6 @@ class SparkModelRunnerMixin:
         if self.rejection_sampler is not None and self._greedy_verification_available():
             assert head is not None and processor is not None
             shard = head.shard_indices
-            sink_obj = getattr(self, "sink", None)
-            greedy_num_alts = (
-                int(sink_obj.num_alternates)
-                if sink_obj is not None
-                else 0
-            )
             greedy_step_widths = tuple(
                 dict.fromkeys(
                     (
@@ -2011,7 +2005,6 @@ class SparkModelRunnerMixin:
                 tp_size=get_tensor_model_parallel_world_size(),
                 num_speculative_steps=self.rejection_sampler.num_speculative_steps,
                 step_widths=greedy_step_widths,
-                num_alternates=greedy_num_alts,
                 draft_dtypes=draft_dtypes,
             )
             from spark_ds41.lite import get_lite_config
@@ -2025,33 +2018,18 @@ class SparkModelRunnerMixin:
                     declare_lite_greedy_kernels,
                 )
 
-                lite_top_k = max(
-                    int(tcfg.speculative.relax_top_k),
-                    int(sink_obj.num_candidates)
-                    if sink_obj is not None
-                    else 2,
-                )
+                lite_top_k = max(int(tcfg.speculative.relax_top_k), 2)
                 declare_lite_greedy_kernels(
                     step_widths=greedy_step_widths,
                     tp_size=get_tensor_model_parallel_world_size(),
                     k=lite_top_k,
-                    num_alternates=greedy_num_alts,
                     draft_dtypes=draft_dtypes,
                     idx_dtypes=idx_dtypes,
                 )
             if self._coupled_verification_available():
                 coupled_top_ks: list[int] = [1]
-                if sink_obj is not None:
-                    coupled_top_ks.append(int(sink_obj.num_candidates))
                 if tcfg.enabled:
-                    coupled_top_ks.append(
-                        max(
-                            int(tcfg.speculative.relax_top_k),
-                            int(sink_obj.num_candidates)
-                            if sink_obj is not None
-                            else 2,
-                        )
-                    )
+                    coupled_top_ks.append(max(int(tcfg.speculative.relax_top_k), 2))
                 register_coupled_verification_warmups(
                     logits_dtype=(processor.head_dtype or head.weight.dtype),
                     tp_size=get_tensor_model_parallel_world_size(),
@@ -2428,17 +2406,13 @@ class SparkModelRunnerMixin:
             and not masked
             and hasattr(head, "tilelang_vocab_greedy")
             and hasattr(head, "packed_bf16_exponent_base")
-            and (not rejection or self.sink.num_candidates <= 16)
         )
         row_topk: torch.Tensor | None = None
         pairs: torch.Tensor | None = None
         lite_top_k: int = 0
         if has_lite_relax:
             assert tcfg is not None
-            lite_top_k = max(
-                int(tcfg.speculative.relax_top_k),
-                int(self.sink.num_candidates) if rejection and self.sink is not None else 2,
-            )
+            lite_top_k = max(int(tcfg.speculative.relax_top_k), 2)
             if rejection:
                 assert self.sink is not None and sink_flags is not None
             row_topk = vocab_parallel_topk_from_head(
@@ -2448,41 +2422,21 @@ class SparkModelRunnerMixin:
                 shard.org_vocab_start_index,
                 tp_size,
                 top_k=lite_top_k,
+                # Relaxed acceptance takes a token at most this far below the best and counts only those above it.
+                gap=max(tcfg.speculative.relax_max_gap, tcfg.speculative.think_relax_max_gap),
             )
         elif (
             not has_min_tokens
             and not masked
             and hasattr(head, "tilelang_vocab_greedy")
-            and (
-                not rejection
-                or (
-                    hasattr(head, "packed_bf16_exponent_base")
-                    and self.sink.num_candidates <= 16
-                )
-            )
         ):
-            if rejection:
-                assert self.sink is not None and sink_flags is not None
-                logger.info_once(
-                    "Using certified W_q screened greedy verification under sink rejection (top_k=%d)",
-                    self.sink.num_candidates,
-                )
-                row_topk = vocab_parallel_topk_from_head(
-                    head,
-                    sample_hidden_states,
-                    shard.num_org_elements,
-                    shard.org_vocab_start_index,
-                    tp_size,
-                    top_k=self.sink.num_candidates,
-                )
-            else:
-                pairs = vocab_parallel_pairs_from_head(
-                    head,
-                    sample_hidden_states,
-                    shard.num_org_elements,
-                    shard.org_vocab_start_index,
-                    tp_size,
-                )
+            pairs = vocab_parallel_pairs_from_head(
+                head,
+                sample_hidden_states,
+                shard.num_org_elements,
+                shard.org_vocab_start_index,
+                tp_size,
+            )
         else:
             if local_logits is None:
                 local_logits = self.model.compute_logits_local(sample_hidden_states)
@@ -2514,7 +2468,6 @@ class SparkModelRunnerMixin:
             self.rejection_sampler.num_speculative_steps,
         )
         dead_row_cut = getattr(self, "_dead_row_cut", None)
-        fused_alts: torch.Tensor | None = None
         if has_lite_relax and row_topk is not None:
             from spark_ds41.sampling.lite_greedy import (
                 lite_greedy_rejection_sample_fused,
@@ -2522,7 +2475,7 @@ class SparkModelRunnerMixin:
 
             assert tcfg is not None and lite_reqs_buf is not None
             ts_id, te_id, dsml_id, eos_id, sp_floor = self._lite_special_token_ids()
-            sampled, num_sampled, num_rejected, fused_alts = (
+            sampled, num_sampled, num_rejected, _ = (
                 lite_greedy_rejection_sample_fused(
                     row_topk,
                     drafts,
@@ -2545,29 +2498,6 @@ class SparkModelRunnerMixin:
                     eos_token_id=eos_id,
                     special_id_floor=sp_floor,
                     dead_row_cut=dead_row_cut,
-                    num_alternates=(
-                        int(self.sink.num_alternates)
-                        if rejection and self.sink is not None
-                        else 0
-                    ),
-                )
-            )
-        elif row_topk is not None:
-            assert self.sink is not None
-            sampled, num_sampled, num_rejected, fused_alts = (
-                greedy_rejection_sample_fused(
-                    row_topk,
-                    drafts,
-                    input_batch.cu_num_logits,
-                    greedy_steps,
-                    input_batch.seq_lens,
-                    input_batch.idx_mapping,
-                    self.sampler.req_states.prefill_len.gpu,
-                    dead_row_cut=dead_row_cut,
-                    pair_width=2 * self.sink.num_candidates,
-                    idx_offset=self.sink.num_candidates,
-                    k=self.sink.num_candidates,
-                    num_alternates=self.sink.num_alternates,
                 )
             )
         else:
@@ -2591,26 +2521,8 @@ class SparkModelRunnerMixin:
         )
         if rejection:
             assert self.sink is not None
-            if self.sink.num_alternates == 0:
-                output.sink_alternates = SinkAlternates(
-                    torch.empty(
-                        (input_batch.num_reqs, 0),
-                        dtype=torch.int64,
-                        device=sample_hidden_states.device,
-                    )
-                )
-            elif fused_alts is not None:
-                output.sink_alternates = SinkAlternates(fused_alts)
-            elif row_topk is not None:
-                output.sink_alternates = SinkAlternates(
-                    self.sink.alternates_of_greedy_top_candidates(
-                        row_topk,
-                        input_batch.cu_num_logits,
-                        num_sampled,
-                        sampled,
-                        tp_size,
-                    )
-                )
+            if local_logits is None:
+                output.sink_alternates = self.sink.unread_alternates(input_batch.num_reqs)
             else:
                 assert local_logits is not None
                 output.sink_alternates = SinkAlternates(
@@ -2764,7 +2676,6 @@ class SparkModelRunnerMixin:
             and not has_min_tokens
             and not masked
             and hasattr(head, "packed_bf16_exponent_base")
-            and (not rejection or self.sink.num_candidates <= 16)
         ):
             has_lite_greedy_relax, coupled_lite_mask_gpu = (
                 self._coupled_lite_greedy_mask(
@@ -2777,12 +2688,7 @@ class SparkModelRunnerMixin:
 
         if has_lite_greedy_relax:
             assert tcfg is not None
-            top_k = max(
-                int(tcfg.speculative.relax_top_k),
-                int(self.sink.num_candidates) if rejection and self.sink is not None else 2,
-            )
-        elif rejection and self.sink is not None:
-            top_k = int(self.sink.num_candidates)
+            top_k = max(int(tcfg.speculative.relax_top_k), 2)
         else:
             top_k = 1
 
@@ -2860,7 +2766,6 @@ class SparkModelRunnerMixin:
             verify_steps = self.rejection_sampler.num_speculative_steps
 
         dead_row_cut = getattr(self, "_dead_row_cut", None)
-        fused_alts: torch.Tensor | None = None
         if has_lite_greedy_relax:
             from spark_ds41.sampling.lite_greedy import (
                 lite_greedy_rejection_sample_fused,
@@ -2874,7 +2779,7 @@ class SparkModelRunnerMixin:
             think_start, think_end, dsml_id, eos_id, special_floor = (
                 self._lite_special_token_ids()
             )
-            sampled, num_sampled, num_rejected, fused_alts = (
+            sampled, num_sampled, num_rejected, _ = (
                 lite_greedy_rejection_sample_fused(
                     row_topk,
                     drafts,
@@ -2897,33 +2802,6 @@ class SparkModelRunnerMixin:
                     eos_token_id=eos_id,
                     special_id_floor=special_floor,
                     dead_row_cut=dead_row_cut,
-                    num_alternates=(
-                        int(self.sink.num_alternates)
-                        if rejection and self.sink is not None
-                        else 0
-                    ),
-                )
-            )
-        elif (
-            rejection
-            and self.sink is not None
-            and row_topk is not None
-            and self.sink.num_alternates > 0
-        ):
-            sampled, num_sampled, num_rejected, fused_alts = (
-                greedy_rejection_sample_fused(
-                    row_topk,
-                    drafts,
-                    input_batch.cu_num_logits,
-                    verify_steps,
-                    input_batch.seq_lens,
-                    input_batch.idx_mapping,
-                    self.sampler.req_states.prefill_len.gpu,
-                    dead_row_cut=dead_row_cut,
-                    pair_width=2 * self.sink.num_candidates,
-                    idx_offset=self.sink.num_candidates,
-                    k=self.sink.num_candidates,
-                    num_alternates=self.sink.num_alternates,
                 )
             )
         else:
@@ -2947,34 +2825,7 @@ class SparkModelRunnerMixin:
         )
         if rejection:
             assert self.sink is not None
-            if self.sink.num_alternates == 0:
-                output.sink_alternates = SinkAlternates(
-                    torch.empty(
-                        (input_batch.num_reqs, 0),
-                        dtype=torch.int64,
-                        device=sample_hidden_states.device,
-                    )
-                )
-            elif fused_alts is not None:
-                output.sink_alternates = SinkAlternates(fused_alts)
-            elif row_topk is not None:
-                output.sink_alternates = SinkAlternates(
-                    self.sink.alternates_of_greedy_top_candidates(
-                        row_topk,
-                        input_batch.cu_num_logits,
-                        num_sampled,
-                        sampled,
-                        tp_size,
-                    )
-                )
-            else:
-                output.sink_alternates = SinkAlternates(
-                    torch.empty(
-                        (input_batch.num_reqs, 0),
-                        dtype=torch.int64,
-                        device=sample_hidden_states.device,
-                    )
-                )
+            output.sink_alternates = self.sink.unread_alternates(input_batch.num_reqs)
         return output
 
     def _sink_alternates_from_shards(
@@ -3760,34 +3611,6 @@ class SparkModelRunnerMixin:
                     shard.org_vocab_start_index,
                     tp_size,
                 )
-                if (
-                    self.sink is not None
-                    and hasattr(head, "packed_bf16_exponent_base")
-                    and self.sink.num_candidates <= 16
-                ):
-                    dummy_drafts = self.input_buffers.input_ids[:num_reqs]
-                    dummy_topk = vocab_parallel_topk_from_head(
-                        head,
-                        hidden_states,
-                        shard.num_org_elements,
-                        shard.org_vocab_start_index,
-                        tp_size,
-                        top_k=self.sink.num_candidates,
-                    )
-                    if self.sampler is not None:
-                        greedy_rejection_sample_fused(
-                            dummy_topk,
-                            dummy_drafts,
-                            dummy_input_batch.cu_num_logits,
-                            self.rejection_sampler.num_speculative_steps,
-                            dummy_input_batch.seq_lens,
-                            dummy_input_batch.idx_mapping,
-                            self.sampler.req_states.prefill_len.gpu,
-                            pair_width=2 * self.sink.num_candidates,
-                            idx_offset=self.sink.num_candidates,
-                            k=self.sink.num_candidates,
-                            num_alternates=self.sink.num_alternates,
-                        )
             num_draft_steps = getattr(
                 self, "num_draft_steps", self.rejection_sampler.num_speculative_steps
             )
@@ -3823,21 +3646,12 @@ class SparkModelRunnerMixin:
                 and lite_buf_warm is not None
                 and hasattr(head, "tilelang_vocab_greedy")
                 and hasattr(head, "packed_bf16_exponent_base")
-                and (
-                    self.sink is None
-                    or self.sink.num_candidates <= 16
-                )
             ):
                 from spark_ds41.sampling.lite_greedy import (
                     lite_greedy_rejection_sample_fused,
                 )
 
-                warm_top_k = max(
-                    int(tcfg_warm.speculative.relax_top_k),
-                    int(self.sink.num_candidates)
-                    if self.sink is not None
-                    else 2,
-                )
+                warm_top_k = max(int(tcfg_warm.speculative.relax_top_k), 2)
                 warm_topk = vocab_parallel_topk_from_head(
                     head,
                     hidden_states,
@@ -3845,11 +3659,6 @@ class SparkModelRunnerMixin:
                     shard.org_vocab_start_index,
                     tp_size,
                     top_k=warm_top_k,
-                )
-                warm_alts = (
-                    int(self.sink.num_alternates)
-                    if self.sink is not None
-                    else 0
                 )
                 for steps in dict.fromkeys(
                     (num_draft_steps, self.rejection_sampler.num_speculative_steps)
@@ -3872,7 +3681,6 @@ class SparkModelRunnerMixin:
                         relax_max_gap=tcfg_warm.speculative.relax_max_gap,
                         think_relax_max_gap=tcfg_warm.speculative.think_relax_max_gap,
                         anti_repeat_window=tcfg_warm.speculative.anti_repeat_window,
-                        num_alternates=warm_alts,
                     )
             if self._coupled_verification_available() and self.sampler is not None:
                 from spark_ds41.tilelang.vocab import (
@@ -3884,17 +3692,8 @@ class SparkModelRunnerMixin:
                 _, c_pos = logits_rows(dummy_input_batch)
                 c_logits = self.model.compute_logits_local(hidden_states)
                 c_top_ks: list[int] = [1]
-                if self.sink is not None:
-                    c_top_ks.append(int(self.sink.num_candidates))
                 if tcfg_warm.enabled:
-                    c_top_ks.append(
-                        max(
-                            int(tcfg_warm.speculative.relax_top_k),
-                            int(self.sink.num_candidates)
-                            if self.sink is not None
-                            else 2,
-                        )
-                    )
+                    c_top_ks.append(max(int(tcfg_warm.speculative.relax_top_k), 2))
                 for c_tk in dict.fromkeys(c_top_ks):
                     vocab_parallel_coupled_pairs(
                         c_logits,

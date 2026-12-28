@@ -35,8 +35,9 @@ from vllm.v1.worker.workspace import (
     retain_cuda_graph_capture_resource,
 )
 
-from . import pdl, prepare
+from . import pdl, prepare, vocab_halves
 from .gemm import bf16_gemm, bf16_gemm_decode
+from .throughput import MMA_THROUGHPUT_HEADER, mma_throughput
 
 
 # At 64 rows the greedy 8-bit first pass takes 0.81 ms. Reading the full head takes about 1 ms
@@ -763,11 +764,11 @@ def tile_config(block_M: int, k: int) -> dict:
     return config
 
 
-def screen_tile_config(block_M: int, k: int) -> dict:
-    """The token tile's configuration for 8-bit vocabulary screening."""
+def screen_tile_config(block_M: int, k: int, configs: dict = SCREEN_TILE_CONFIGS) -> dict:
+    """The token tile's configuration for 8-bit vocabulary screening (or another table's ``configs``)."""
     if k <= 2 * GROUP:
         return dict(block_N=32, threads=128, step_groups=1, num_stages=1)
-    config = dict(SCREEN_TILE_CONFIGS[block_M])
+    config = dict(configs[block_M])
     while config["step_groups"] > 1 and k % (GROUP * config["step_groups"]):
         config["step_groups"] //= 2
     if k // (GROUP * config["step_groups"]) < config["num_stages"]:
@@ -1070,8 +1071,8 @@ __device__ __forceinline__ void vllm_vocab_tile_argmax(
 }
 
 __device__ __forceinline__ void vllm_vocab_partials_top2_reduce(
-    const float* __restrict__ partial_vals,
-    const int* __restrict__ partial_idxs,
+    const float* partial_vals,
+    const int* partial_idxs,
     float* __restrict__ smem_v,
     int* __restrict__ smem_i,
     float* __restrict__ smem_v2,
@@ -1262,8 +1263,8 @@ __device__ __forceinline__ void vllm_vocab_tile_second_from_clocal(
 
 template <int THREADS, int PAIR_WIDTH>
 __device__ __forceinline__ void vllm_vocab_finish_argmax(
-    const float* __restrict__ partial_vals,
-    const int* __restrict__ partial_idxs,
+    const float* partial_vals,
+    const int* partial_idxs,
     float* __restrict__ pairs,
     int row, int num_tiles, int vocab_start, int tx,
     float* __restrict__ smem_v, int* __restrict__ smem_i) {
@@ -1318,8 +1319,8 @@ __device__ __forceinline__ void vllm_vocab_finish_argmax(
 // the PART-column part ``skip_part`` (-1: none), in every thread.
 template <int THREADS, int PART>
 __device__ __forceinline__ void vllm_vocab_block_first_argmax(
-    const float* __restrict__ vals,
-    const int* __restrict__ idxs,
+    const float* vals,
+    const int* idxs,
     int count, int skip_part, int tx,
     float* __restrict__ smem_v, int* __restrict__ smem_i,
     float& out_v, int& out_i) {
@@ -1371,8 +1372,8 @@ __device__ __forceinline__ void vllm_vocab_block_first_argmax(
 // 3 (index 2**30 when the shard has no other part).
 template <int THREADS, int PAIR_WIDTH, int PART>
 __device__ __forceinline__ void vllm_vocab_finish_argmax_top2(
-    const float* __restrict__ partial_vals,
-    const int* __restrict__ partial_idxs,
+    const float* partial_vals,
+    const int* partial_idxs,
     float* __restrict__ pairs,
     int row, int num_tiles, int vocab_start, int tx,
     float* __restrict__ smem_v, int* __restrict__ smem_i) {
@@ -1399,9 +1400,9 @@ __device__ __forceinline__ void vllm_vocab_finish_argmax_top2(
 
 template <int THREADS, int PAIR_WIDTH, bool TOP2_PAIRS = false>
 __device__ __forceinline__ void vllm_vocab_finish_active_argmax(
-    const float* __restrict__ partial_vals,
-    const int* __restrict__ partial_idxs,
-    const float* __restrict__ refined_vals,
+    const float* partial_vals,
+    const int* partial_idxs,
+    const float* refined_vals,
     const int* __restrict__ active_cols,
     const int* __restrict__ active_count,
     int block_N, int N, int top_k,
@@ -1622,13 +1623,13 @@ __device__ __forceinline__ void vllm_vocab_compute_x_norm(
   }
 }
 
-template <int BM, int BN, int THREADS, int OUT_BF16>
+template <int BM, int BN, int THREADS, int OUT_BF16, class RB = float, class XN = float>
 __device__ __forceinline__ void vllm_vocab_screen_tile_epilogue(
     const float* __restrict__ c_frag,
     const float* __restrict__ row_scale,
-    const float* __restrict__ row_bound,
-    const float* __restrict__ x_norm,
-    const int* __restrict__ cut_cols,
+    const RB* __restrict__ row_bound,
+    const XN* x_norm,
+    const int* cut_cols,
     float* __restrict__ u_buf,
     float* __restrict__ smem_v,
     int* __restrict__ smem_i,
@@ -1656,7 +1657,7 @@ __device__ __forceinline__ void vllm_vocab_screen_tile_epilogue(
     for (int r_half = 0; r_half < 2; ++r_half) {
       const int r = warp_m * (MMA_M * 16) + m_tile * 16 + r_half * 8 + lane_row;
       const int row = by * BM + r;
-      const float xn = (row < M) ? x_norm[row] : 0.0f;
+      const XN xn = (row < M) ? x_norm[row] : XN();
       const int cut_col = (row < M) ? cut_cols[row] : -1;
       float best_v = -CUDART_INF_F;
       int best_i = 2147483647;
@@ -1669,7 +1670,7 @@ __device__ __forceinline__ void vllm_vocab_screen_tile_epilogue(
           float u0 = -CUDART_INF_F;
           if (col0 != cut_col) {
             const float v0 = c_frag[idx0] * row_scale[col0];
-            const float rb0 = row_bound[col0];
+            const RB rb0 = row_bound[col0];
             u0 = v0 + xn * rb0;
             if (OUT_BF16 && rb0 < CUDART_INF_F) {
               u0 = __bfloat162float(__float2bfloat16_rn(u0));
@@ -1687,7 +1688,7 @@ __device__ __forceinline__ void vllm_vocab_screen_tile_epilogue(
           float u1 = -CUDART_INF_F;
           if (col1 != cut_col) {
             const float v1 = c_frag[idx0 + 1] * row_scale[col1];
-            const float rb1 = row_bound[col1];
+            const RB rb1 = row_bound[col1];
             u1 = v1 + xn * rb1;
             if (OUT_BF16 && rb1 < CUDART_INF_F) {
               u1 = __bfloat162float(__float2bfloat16_rn(u1));
@@ -1919,16 +1920,16 @@ __device__ __forceinline__ void vllm_vocab_row_thresholds(
     const int* __restrict__ row_offsets,
     const float* __restrict__ x_norm,
     const float* __restrict__ row_mma_tol,
-    const float* __restrict__ partial_vals,
-    const int* __restrict__ partial_idxs,
+    const float* partial_vals,
+    const int* partial_idxs,
     float* __restrict__ tile_max_u,
     float* __restrict__ u_buf,
     float* __restrict__ row_thresh,
     float* __restrict__ smem_v,
     int* __restrict__ smem_i,
     int* __restrict__ smem_chosen,
-    int m, int N, int vocab, int num_tiles, int E, int top_k, int tx,
-    const float* __restrict__ bias_buf = nullptr) {
+    int m, int N, int vocab, int num_tiles, int E, int top_k, float gap, int tx,
+    const float* bias_buf = nullptr) {
   constexpr int WARPS = THREADS >> 5;
   const int warp_id = tx >> 5;
   const int lane = tx & 31;
@@ -1937,7 +1938,7 @@ __device__ __forceinline__ void vllm_vocab_row_thresholds(
     return;
   }
   const int n_sel = (top_k < 1) ? 1 : top_k;
-  float min_t_val = -CUDART_INF_F;
+  float min_t_val = -CUDART_INF_F, max_t_val = -CUDART_INF_F;
   const int base = m * num_tiles;
   constexpr int ROW_BYTES = K + K / 2;
   constexpr int GROUPS = K / 128;
@@ -2076,6 +2077,7 @@ __device__ __forceinline__ void vllm_vocab_row_thresholds(
           t_val = -CUDART_INF_F;
         }
         min_t_val = (k_idx == 0) ? t_val : fminf(min_t_val, t_val);
+        max_t_val = fmaxf(max_t_val, t_val);
         u_buf[(size_t)m * N + v_hat] = CUDART_INF_F;
         tile_max_u[m * num_tiles + (v_hat / BN)] = CUDART_INF_F;
       }
@@ -2083,15 +2085,16 @@ __device__ __forceinline__ void vllm_vocab_row_thresholds(
     __syncthreads();
   }
   if (tx == 0) {
-    row_thresh[m] = min_t_val;
+    // A column further than ``gap`` below the row's best may be left out (gap = inf: none is).
+    row_thresh[m] = fmaxf(min_t_val, max_t_val - gap);
   }
 }
 
 template <int GRID_BLOCKS, int THREADS, int BN, int MAX_ROWS>
 __device__ __forceinline__ void vllm_vocab_compact_tiles(
-    const float* __restrict__ row_thresh,
-    const float* __restrict__ tile_max_u,
-    const float* __restrict__ u_buf,
+    const float* row_thresh,
+    const float* tile_max_u,
+    const float* u_buf,
     int* __restrict__ active_cols,
     int* __restrict__ active_count,
     float* __restrict__ T_smem,
@@ -3521,7 +3524,7 @@ def row_thresholds_kernel(
     E = T.dynamic("E")
 
     @T.macro
-    def _body(A, W, exception_entries, row_offsets, x_norm, row_mma_tol, partial_vals, partial_idxs, tile_max_u, u_buf, row_thresh, vocab, top_k, bias_buf=None):
+    def _body(A, W, exception_entries, row_offsets, x_norm, row_mma_tol, partial_vals, partial_idxs, tile_max_u, u_buf, row_thresh, vocab, top_k, gap, bias_buf=None):
         with T.Kernel(M, threads=threads) as (m,):
             pdl.chain()
             T.import_source(_GREEDY_HEADER)
@@ -3553,6 +3556,7 @@ def row_thresholds_kernel(
                     num_tiles,
                     E,
                     top_k,
+                    gap,
                     tx,
                     T.address_of(bias_buf[0, 0]),
                 )
@@ -3580,6 +3584,7 @@ def row_thresholds_kernel(
                     num_tiles,
                     E,
                     top_k,
+                    gap,
                     tx,
                 )
 
@@ -3601,7 +3606,7 @@ def row_thresholds_kernel(
             vocab: T.int32,
             top_k: T.int32,
         ):
-            _body(A, W, exception_entries, row_offsets, x_norm, row_mma_tol, partial_vals, partial_idxs, tile_max_u, u_buf, row_thresh, vocab, top_k, bias_buf)
+            _body(A, W, exception_entries, row_offsets, x_norm, row_mma_tol, partial_vals, partial_idxs, tile_max_u, u_buf, row_thresh, vocab, top_k, T.infinity(T.float32), bias_buf)
 
         return vocab_markov_row_thresholds
 
@@ -3620,8 +3625,9 @@ def row_thresholds_kernel(
         row_thresh: T.Tensor((M,), T.float32),
         vocab: T.int32,
         top_k: T.int32,
+        gap: T.float32,
     ):
-        _body(A, W, exception_entries, row_offsets, x_norm, row_mma_tol, partial_vals, partial_idxs, tile_max_u, u_buf, row_thresh, vocab, top_k)
+        _body(A, W, exception_entries, row_offsets, x_norm, row_mma_tol, partial_vals, partial_idxs, tile_max_u, u_buf, row_thresh, vocab, top_k, gap)
 
     return vocab_row_thresholds
 
@@ -4587,18 +4593,11 @@ def build_screen_weights(
     return W_q, row_scale, row_bound, row_mma_tol
 
 
-def _ensure_screen_weights(
-    layer: nn.Module,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    screen = getattr(layer, "_tilelang_vocab_screen", None)
-    if screen is not None and screen[0].device == layer.weight.device:
-        return screen
-    exceptions = getattr(
-        layer,
-        "packed_bf16_exceptions",
-        int(layer.weight_row_offsets[-1].item()),
-    )
-    packed = PackedBf16Weight(
+def _packed_weight(layer: nn.Module) -> PackedBf16Weight:
+    exceptions = getattr(layer, "packed_bf16_exceptions", None)
+    if exceptions is None:
+        exceptions = int(layer.weight_row_offsets[-1].item())
+    return PackedBf16Weight(
         layer.weight,
         layer.packed_bf16_exponent_base,
         layer.weight_exception_rows,
@@ -4606,10 +4605,18 @@ def _ensure_screen_weights(
         layer.weight_row_offsets,
         exceptions,
     )
+
+
+def _ensure_screen_weights(
+    layer: nn.Module,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    screen = getattr(layer, "_tilelang_vocab_screen", None)
+    if screen is not None and screen[0].device == layer.weight.device:
+        return screen
     carveout_wq = getattr(layer, "_carveout_screen_wq", None)
     if carveout_wq is not None and carveout_wq.device != layer.weight.device:
         carveout_wq = None
-    screen = build_screen_weights(packed, wq_out=carveout_wq)
+    screen = build_screen_weights(_packed_weight(layer), wq_out=carveout_wq)
     layer._tilelang_vocab_screen = screen
     return screen
 
@@ -4740,14 +4747,17 @@ def _packed_head_greedy_kernels(layer: nn.Module, out_dtype: torch.dtype) -> dic
         r_bn, r_th, r_sg = _refine_tile_config(n, k, block_M, config)
         r_grid_x = 40 if (r_bn == 8 and n >= 1024) else 0
         r_nt = (n + r_bn - 1) // r_bn
-        screens[block_M] = prepare.call(
-            screen_vocab_greedy_partials,
-            n,
-            k,
-            block_M=block_M,
-            out_dtype=_OUT[out_dtype],
-            **config,
-        )
+        if vocab_halves.reads_halves(layer):
+            screens[block_M] = vocab_halves.first_call(n, k, block_M)
+        else:
+            screens[block_M] = prepare.call(
+                screen_vocab_greedy_partials,
+                n,
+                k,
+                block_M=block_M,
+                out_dtype=_OUT[out_dtype],
+                **config,
+            )
         refines[block_M] = prepare.call(
             refine_vocab_greedy_partials,
             n,
@@ -4999,7 +5009,16 @@ def prepare_packed_head(
     every token tile, writing ``out_dtype`` logits (BF16, or FP32 as DeepSeek's
     reference head computes them). The head must be packed: the kernels depend on
     its exponent base."""
-    _ensure_screen_weights(layer)
+    halves_calls = {}
+    if vocab_halves.reads_halves(layer):
+        if out_dtype != torch.float32:
+            raise ValueError("the two halves of the screening copy need FP32 logits")
+        vocab_halves.ensure(layer)
+        halves_calls = vocab_halves.other_calls(
+            layer.weight.shape[0], layer.weight.shape[1] * 2 // 3, _head_row_tiles(layer)
+        )
+    else:
+        _ensure_screen_weights(layer)
     wide_kernels = _packed_head_wide_kernels(layer, out_dtype)
     _declare_head(
         layer,
@@ -5050,6 +5069,10 @@ def prepare_packed_head(
             for block_M, (scr_fn, scr_args, scr_kw) in screens.items()
         }
         layer._tilelang_vocab_refine_num_tiles = dict(refine_num_tiles_map)
+        layer._tilelang_vocab_halves_kernels = {
+            name: function(*args, **kwargs)
+            for name, (function, args, kwargs) in halves_calls.items()
+        }
         if logits_greedy_call is not None:
             lg_fn, lg_args, lg_kw = logits_greedy_call
             layer.tilelang_vocab_logits_greedy = lg_fn(*lg_args, **lg_kw)
@@ -5058,6 +5081,7 @@ def prepare_packed_head(
         lambda: [xnorm_call, thresh_call, compact_call]
         + list(finishes.values())
         + list(screens.values())
+        + list(halves_calls.values())
         + list(refines.values())
         + ([logits_greedy_call] if logits_greedy_call is not None else []),
         bind=bind_greedy,
@@ -5483,6 +5507,7 @@ def project_head_greedy_pairs(
     scratch_pairs: bool = False,
     cut_cols: torch.Tensor | None = None,
     top_k: int = 1,
+    gap: float = float("inf"),
 ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
     """Each row's ``(max, global index)`` pair of ``x[rows, K]`` through a prepared
     packed head over its ``vocab`` real columns starting at ``vocab_start``, written
@@ -5490,7 +5515,8 @@ def project_head_greedy_pairs(
     (``rows >= _WIDE_GREEDY_MIN_ROWS``) on heads with TMA single-read wide kernels,
     projects with ``project_head`` and reduces in one vectorized pass (0-ULP
     bit-identical). When ``top_k > 1``, also returns ``[rows, 2 * top_k]`` FP32
-    per-row top candidates (``values`` then ``global_indices``)."""
+    per-row top candidates (``values`` then ``global_indices``). With ``gap``, a candidate whose value is more than ``gap``
+    below its row's best may be replaced by any other such column; everything within the gap is exact and in order."""
     if not x.is_contiguous():
         x = x.contiguous()
     rows = x.shape[0]
@@ -5550,7 +5576,11 @@ def project_head_greedy_pairs(
         finish_kernel,
         num_tiles,
     ) = layer.tilelang_vocab_greedy[rt]
-    W_q, row_scale, row_bound, row_mma_tol = _ensure_screen_weights(layer)
+    in_halves = vocab_halves.reads_halves(layer)
+    if in_halves:
+        row_mma_tol = vocab_halves.ensure(layer).row_mma_tol
+    else:
+        W_q, row_scale, row_bound, row_mma_tol = _ensure_screen_weights(layer)
     refine_num_tiles = getattr(layer, "_tilelang_vocab_refine_num_tiles", {}).get(
         rt, num_tiles
     )
@@ -5594,19 +5624,26 @@ def project_head_greedy_pairs(
     else:
         row_topk = None
     xnorm_kernel(x, x_norm, active_count, default_cut_cols)
-    screen_kernel(
-        x,
-        W_q,
-        row_scale,
-        row_bound,
-        x_norm,
-        cut_tensor,
-        partial_vals,
-        partial_idxs,
-        tile_max_u,
-        u_buf,
-        vocab,
-    )
+    if not in_halves:
+        screen_kernel(
+            x,
+            W_q,
+            row_scale,
+            row_bound,
+            x_norm,
+            cut_tensor,
+            partial_vals,
+            partial_idxs,
+            tile_max_u,
+            u_buf,
+            vocab,
+        )
+    else:
+        both = rt if vocab_halves.in_one_pass(rows, top_k, gap < float("inf")) else None
+        vocab_halves.first_pass(
+            layer, screen_kernel, x, x_norm, cut_tensor, partial_vals, partial_idxs,
+            tile_max_u, u_buf, vocab, vocab_start, both=both,
+        )
     thresh_kernel(
         x,
         layer.weight,
@@ -5621,6 +5658,7 @@ def project_head_greedy_pairs(
         row_thresh,
         vocab,
         top_k,
+        gap + 1e-3,  # over the rounding of the caller's own ``best - value <= gap``
     )
     compact_kernel(
         row_thresh,
@@ -5630,6 +5668,10 @@ def project_head_greedy_pairs(
         active_count,
         vocab,
     )
+    if in_halves and both is None:
+        active_cols, active_count = vocab_halves.second_pass(
+            layer, rt, x, row_thresh, u_buf, active_cols, active_count
+        )
     refine_kernel(
         x,
         layer.weight,
@@ -6797,11 +6839,11 @@ _DRAFTER_IN_CTA_CAST_HEADER = r"""
 
 template <int BM, int K, int THREADS>
 __device__ __forceinline__ void vllm_drafter_cast_bf16_to_mxfp8_lin(
-    const void* __restrict__ A_gmem_raw,
+    const void* A_gmem_raw,
     void* __restrict__ A_lin_raw,
     unsigned int* __restrict__ A_sf_sh,
     int row_start, int M, int tx) {
-  const __nv_bfloat16* __restrict__ A_gmem = reinterpret_cast<const __nv_bfloat16*>(A_gmem_raw);
+  const __nv_bfloat16* A_gmem = reinterpret_cast<const __nv_bfloat16*>(A_gmem_raw);
   __nv_fp8_e4m3* __restrict__ A_lin = reinterpret_cast<__nv_fp8_e4m3*>(A_lin_raw);
   constexpr int NB = K / 32;
   constexpr int TOTAL_BLOCKS = BM * NB;
@@ -6901,8 +6943,8 @@ __device__ __forceinline__ float vllm_drafter_warp_dot_12b(
 
 template <int TOPK>
 __device__ __forceinline__ void vllm_drafter_select_top16(
-    const float* __restrict__ part_val,
-    const int* __restrict__ part_idx,
+    const float* part_val,
+    const int* part_idx,
     int* __restrict__ cand_idx_out,
     int row, int S, int tx,
     float* __restrict__ s_pool_v,
@@ -6923,8 +6965,8 @@ __device__ __forceinline__ void vllm_drafter_select_top16(
     float v1 = -INFINITY, v2 = -INFINITY;
     int i1 = -1, i2 = -1;
     for (int idx = warp + lane * WARPS; idx < S; idx += THREADS) {
-      const float v = __ldg(part_val + p_off + idx);
-      const int ci = __ldg(part_idx + p_off + idx);
+      const float v = (*(part_val + p_off + idx));
+      const int ci = (*(part_idx + p_off + idx));
       if (ci >= 0 && ci < 2147483647) {
         if (v > v1 || (v == v1 && (i1 < 0 || ci < i1))) {
           v2 = v1; i2 = i1; v1 = v; i1 = ci;
@@ -6989,7 +7031,7 @@ __device__ __forceinline__ void vllm_drafter_rescore_1cand(
     const unsigned char* __restrict__ W_mw,
     const int* __restrict__ exc_mw,
     const int* __restrict__ off_mw,
-    const int* __restrict__ cand_idx_buf,
+    const int* cand_idx_buf,
     float* __restrict__ exact_score_buf,
     const int* __restrict__ idx_map, int64_t idx_stride,
     const int64_t* __restrict__ sample_pos, int64_t pos_stride,
@@ -6997,7 +7039,7 @@ __device__ __forceinline__ void vllm_drafter_rescore_1cand(
     const int64_t* __restrict__ seeds,
     int vocab_start,
     int row, int k, int lane) {
-  const int col = __ldg(cand_idx_buf + (long long)row * TOPK + k);
+  const int col = (*(cand_idx_buf + (long long)row * TOPK + k));
   float total = -INFINITY;
   if (col >= 0) {
     const __nv_bfloat16* x_ptr =
@@ -7032,7 +7074,7 @@ __device__ __forceinline__ void vllm_drafter_rescore_1cand(
 template <int TOPK>
 __device__ __forceinline__ void vllm_drafter_pick_top2(
     const int* __restrict__ cand_idx_buf,
-    const float* __restrict__ exact_score_buf,
+    const float* exact_score_buf,
     float* __restrict__ pairs,
     int row, int vocab_start, long long pair_stride, int write_top2, int lane) {
   const long long base = (long long)row * TOPK;
@@ -7179,6 +7221,8 @@ def drafter_mxfp4_lm_head_kernel(
             if e < a_segments:
                 r = e // (block_K // 16)
                 g = e % (block_K // 16)
+                # Rows past M are zeros without a read. Reading the last row for each of
+                # them puts all SMs on one L2 line.
                 T.ptx_cp_async(
                     T.access_ptr(A_sh[s, r, g * 16], "w", 16),
                     T.access_ptr(
@@ -7187,6 +7231,7 @@ def drafter_mxfp4_lm_head_kernel(
                         16,
                     ),
                     16,
+                    predicate=by * block_M + r < M,
                 )
         for c in T.unroll(sfa_copies):
             i = c * threads + tx
@@ -7195,6 +7240,7 @@ def drafter_mxfp4_lm_head_kernel(
                     T.access_ptr(SFA_sh[s, i, 0], "w", 1),
                     T.access_ptr(SFA[T.min(by * block_M + i, M - 1), ko], "r", 1),
                     1,
+                    predicate=by * block_M + i < M,
                 )
         for c in T.unroll(sfb_copies):
             v = c * threads + tx
@@ -7292,6 +7338,7 @@ def drafter_mxfp4_lm_head_pp256_kernel(
 
     @T.macro
     def load_a(A, SFA, A_sh, SFA_sh, row0, ko, buf, tx):
+        # Rows past M are zeros without a read, as in drafter_mxfp4_lm_head_kernel.
         for c in T.unroll(a_copies):
             e = c * threads + tx
             if e < a_segments:
@@ -7301,12 +7348,14 @@ def drafter_mxfp4_lm_head_pp256_kernel(
                     T.access_ptr(A_sh[buf, r, g * 16], "w", 16),
                     T.access_ptr(A[T.min(row0 + r, M - 1), ko * block_K + g * 16], "r", 16),
                     16,
+                    predicate=row0 + r < M,
                 )
         if tx < sub_M:
             T.ptx_cp_async(
                 T.access_ptr(SFA_sh[buf, tx, 0], "w", 1),
                 T.access_ptr(SFA[T.min(row0 + tx, M - 1), ko], "r", 1),
                 1,
+                predicate=row0 + tx < M,
             )
         T.ptx_commit_group()
 
@@ -7509,6 +7558,10 @@ def drafter_mxfp8_markov_partials_kernel(
     base_stride = T.dynamic("base_stride", "int64")
     idx_stride, pos_stride = T.dynamic("idx_stride, pos_stride", "int64")
     gumbel_header = _drafter_gumbel_header()
+    # Half a vocabulary in 32-row tiles gains from the directive while its
+    # weights are in the L2 cache, but loses 3 to 9% when they are not.
+    throughput = (N_pad, block_M) != (64640, 32)
+    throughput_header = MMA_THROUGHPUT_HEADER if throughput else ""
 
     @T.prim_func
     def vocab_drafter_mxfp8_markov_partials(
@@ -7528,9 +7581,16 @@ def drafter_mxfp8_markov_partials_kernel(
     ):
         with T.Kernel(grid_x, T.ceildiv(M, block_M), threads=threads) as (gx_raw, by):
             pdl.chain()
+            if throughput:
+                mma_throughput()
             gx = T.if_then_else(reverse != 0, grid_x - 1 - gx_raw, gx_raw)
             T.import_source(
-                gumbel_header + "\n" + _GREEDY_HEADER + "\n" + _DRAFTER_IN_CTA_CAST_HEADER
+                gumbel_header
+                + "\n"
+                + _GREEDY_HEADER
+                + "\n"
+                + _DRAFTER_IN_CTA_CAST_HEADER
+                + throughput_header
             )
             A_lin = T.alloc_shared((block_M, K), T.float8_e4m3fn)
             SFA_all = T.alloc_shared((block_M, sf_words), T.uint32)
@@ -7787,7 +7847,9 @@ def prepare_drafter_accelerated_heads(
     weights and pure-TileLang Dual-Exact Top-16 rescore kernels.
 
     Target ``lm_head`` weights and kernels are never mutated; all drafter-only
-    quantized weights and compiled kernels are stored on ``markov_w2``.
+    quantized weights and compiled kernels are stored on ``markov_w2``. A head
+    whose screening copy is two halves (``vocab_halves``) lends the drafter its
+    upper halves, so there is no MXFP4 copy.
     """
     if hasattr(markov_w2, "tilelang_drafter_mxfp4_lm"):
         return True
@@ -7818,9 +7880,10 @@ def prepare_drafter_accelerated_heads(
     base_lm = int(lm_head.packed_bf16_exponent_base)
     base_mw = int(markov_w2.packed_bf16_exponent_base)
 
+    shares_halves = vocab_halves.reads_halves(lm_head)
     conv_lm_call = prepare.call(packed_bf16_to_mxfp4_kernel, n, n_pad, k_lm, base_lm)
     conv_mw_call = prepare.call(packed_bf16_to_mxfp8_kernel, n, n_pad, k_mw, base_mw)
-    lm_calls = {
+    lm_calls = vocab_halves.score_calls(n, k_lm) if shares_halves else {
         16: prepare.call(drafter_mxfp4_lm_head_kernel, n_pad, k_lm, block_M=16, block_N=64, block_K=128, stages=4, threads=128),
         32: prepare.call(drafter_mxfp4_lm_head_kernel, n_pad, k_lm, block_M=32, block_N=64, block_K=128, stages=4, threads=128),
         64: prepare.call(drafter_mxfp4_lm_head_kernel, n_pad, k_lm, block_M=64, block_N=64, block_K=128, stages=4, threads=128),
@@ -7846,38 +7909,42 @@ def prepare_drafter_accelerated_heads(
 
     def bind() -> None:
         device = lm_head.weight.device
-        conv_lm = conv_lm_call[0](*conv_lm_call[1], **conv_lm_call[2])
         conv_mw = conv_mw_call[0](*conv_mw_call[1], **conv_mw_call[2])
         from spark_ds41.worker import display_carveout
 
-        w_lm_q = display_carveout.allocate(
-            (n_pad, k_lm // 2), torch.uint8, device, optional=True, cacheable=True
-        )
-        if w_lm_q is None:
-            w_lm_q = torch.empty((n_pad, k_lm // 2), dtype=torch.uint8, device=device)
-        w_lm_sf_u8 = torch.empty(
-            (n_pad, k_lm // _DRAFTER_SF_BLOCK), dtype=torch.uint8, device=device
-        )
-        conv_lm(
-            lm_head.weight,
-            _nonempty_exc_entries(lm_head),
-            lm_head.weight_row_offsets,
-            w_lm_q,
-            w_lm_sf_u8,
-        )
-        w_lm_sf_t = (
-            w_lm_sf_u8.view(torch.uint32)
-            .view(num_tiles, 64, k_lm // 128)
-            .permute(0, 2, 1)
-        )
-        w_lm_sf = display_carveout.allocate(
-            tuple(w_lm_sf_t.shape), torch.uint32, device, optional=True, cacheable=True
-        )
-        if w_lm_sf is None:
-            w_lm_sf = w_lm_sf_t.contiguous()
+        if not shares_halves:
+            conv_lm = conv_lm_call[0](*conv_lm_call[1], **conv_lm_call[2])
+            w_lm_q = display_carveout.allocate(
+                (n_pad, k_lm // 2), torch.uint8, device, optional=True, cacheable=True
+            )
+            if w_lm_q is None:
+                w_lm_q = torch.empty((n_pad, k_lm // 2), dtype=torch.uint8, device=device)
+            w_lm_sf_u8 = torch.empty(
+                (n_pad, k_lm // _DRAFTER_SF_BLOCK), dtype=torch.uint8, device=device
+            )
+            conv_lm(
+                lm_head.weight,
+                _nonempty_exc_entries(lm_head),
+                lm_head.weight_row_offsets,
+                w_lm_q,
+                w_lm_sf_u8,
+            )
+            w_lm_sf_t = (
+                w_lm_sf_u8.view(torch.uint32)
+                .view(num_tiles, 64, k_lm // 128)
+                .permute(0, 2, 1)
+            )
+            w_lm_sf = display_carveout.allocate(
+                tuple(w_lm_sf_t.shape), torch.uint32, device, optional=True, cacheable=True
+            )
+            if w_lm_sf is None:
+                w_lm_sf = w_lm_sf_t.contiguous()
+            else:
+                w_lm_sf.copy_(w_lm_sf_t)
+            del w_lm_sf_t, w_lm_sf_u8
+            markov_w2._drafter_mxfp4_lm_weights = (w_lm_q, w_lm_sf, n, k_lm)
         else:
-            w_lm_sf.copy_(w_lm_sf_t)
-        del w_lm_sf_t, w_lm_sf_u8
+            markov_w2._drafter_shared_halves = vocab_halves.ensure(lm_head)
 
         w_mw_q = display_carveout.allocate(
             (n_pad, k_mw), torch.float8_e4m3fn, device, optional=True, cacheable=True
@@ -7902,7 +7969,6 @@ def prepare_drafter_accelerated_heads(
         )
         del w_mw_sf_u8
 
-        markov_w2._drafter_mxfp4_lm_weights = (w_lm_q, w_lm_sf, n, k_lm)
         markov_w2._drafter_mxfp8_mw_weights = (w_mw_q, w_mw_sf, num_tiles)
         markov_w2.tilelang_drafter_mxfp4_lm = {
             bm: fn(*a, **kw) for bm, (fn, a, kw) in lm_calls.items()
@@ -7924,7 +7990,8 @@ def prepare_drafter_accelerated_heads(
     lm_head._tilelang_drafter_accel_declared = True
     markov_w2._tilelang_drafter_accel_declared = True
     all_calls = (
-        [conv_lm_call, conv_mw_call, select_call, rescore_cand_call, pick_call]
+        ([] if shares_halves else [conv_lm_call])
+        + [conv_mw_call, select_call, rescore_cand_call, pick_call]
         + list(lm_calls.values())
         + list(mw_calls.values())
     )
@@ -7938,9 +8005,15 @@ def drafter_mxfp4_project_base(
     *,
     out: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Drafter-only approximate base logits via TMA MXFP4 ``lm_head``."""
+    """Drafter-only approximate base logits via TMA MXFP4 ``lm_head``, or via
+    the upper halves of the target head's screening copy where it has them."""
     if not x_normed.is_contiguous():
         x_normed = x_normed.contiguous()
+    halves = getattr(markov_w2, "_drafter_shared_halves", None)
+    if halves is not None:
+        return vocab_halves.approximate_scores(
+            halves, markov_w2.tilelang_drafter_mxfp4_lm, x_normed, out
+        )
     w_lm_q, w_lm_sf, n, k_lm = markov_w2._drafter_mxfp4_lm_weights
     rows = x_normed.shape[0]
     device = x_normed.device
@@ -8117,11 +8190,11 @@ __device__ __forceinline__ void vllm_vocab_coupled_x_norm(
   }
 }
 
-template <int OUT_BF16>
+template <int OUT_BF16, class RB = float, class XN = float>
 __device__ __forceinline__ float vllm_vocab_coupled_upper_bound(
     float v0,
-    float rb0,
-    float xn,
+    RB rb0,
+    XN xn,
     float temp,
     unsigned int word_seed,
     int gcol,
@@ -8158,15 +8231,15 @@ __device__ __forceinline__ float vllm_vocab_coupled_upper_bound(
   }
 }
 
-template <int BM, int BN, int THREADS, int OUT_BF16>
+template <int BM, int BN, int THREADS, int OUT_BF16, class RB = float, class XN = float>
 __device__ __forceinline__ void vllm_vocab_coupled_screen_tile_epilogue(
     const float* __restrict__ c_frag,
     const float* __restrict__ row_scale,
-    const float* __restrict__ row_bound,
-    const float* __restrict__ x_norm,
-    const float* __restrict__ row_temp,
-    const unsigned int* __restrict__ row_word_seed,
-    const int* __restrict__ cut_cols,
+    const RB* __restrict__ row_bound,
+    const XN* x_norm,
+    const float* row_temp,
+    const unsigned int* row_word_seed,
+    const int* cut_cols,
     float* __restrict__ u_buf,
     float* __restrict__ smem_v,
     int* __restrict__ smem_i,
@@ -8194,7 +8267,7 @@ __device__ __forceinline__ void vllm_vocab_coupled_screen_tile_epilogue(
     for (int r_half = 0; r_half < 2; ++r_half) {
       const int r = warp_m * (MMA_M * 16) + m_tile * 16 + r_half * 8 + lane_row;
       const int row = by * BM + r;
-      const float xn = (row < M) ? x_norm[row] : 0.0f;
+      const XN xn = (row < M) ? x_norm[row] : XN();
       const float temp = (row < M) ? row_temp[row] : 0.0f;
       const unsigned int wseed = (row < M) ? row_word_seed[row] : 0u;
       const int cut_col = (row < M) ? cut_cols[row] : -1;
@@ -8209,7 +8282,7 @@ __device__ __forceinline__ void vllm_vocab_coupled_screen_tile_epilogue(
           float u0 = -CUDART_INF_F;
           if (col0 != cut_col) {
             const float v0 = c_frag[idx0] * row_scale[col0];
-            const float rb0 = row_bound[col0];
+            const RB rb0 = row_bound[col0];
             float v_est0 = -CUDART_INF_F;
             u0 = vllm_vocab_coupled_upper_bound<OUT_BF16>(
                 v0, rb0, xn, temp, wseed, vocab_start + col0, v_est0);
@@ -8226,7 +8299,7 @@ __device__ __forceinline__ void vllm_vocab_coupled_screen_tile_epilogue(
           float u1 = -CUDART_INF_F;
           if (col1 != cut_col) {
             const float v1 = c_frag[idx0 + 1] * row_scale[col1];
-            const float rb1 = row_bound[col1];
+            const RB rb1 = row_bound[col1];
             float v_est1 = -CUDART_INF_F;
             u1 = vllm_vocab_coupled_upper_bound<OUT_BF16>(
                 v1, rb1, xn, temp, wseed, vocab_start + col1, v_est1);
@@ -8306,8 +8379,8 @@ __device__ __forceinline__ void vllm_vocab_coupled_row_thresholds(
     const float* __restrict__ row_mma_tol,
     const float* __restrict__ row_temp,
     const unsigned int* __restrict__ row_word_seed,
-    const float* __restrict__ partial_vals,
-    const int* __restrict__ partial_idxs,
+    const float* partial_vals,
+    const int* partial_idxs,
     float* __restrict__ local_top_lo,
     float* __restrict__ smem_v,
     int* __restrict__ smem_i,
@@ -8662,9 +8735,9 @@ __device__ __forceinline__ void vllm_vocab_coupled_refine_tile_argmax(
 
 template <int THREADS, int PAIR_WIDTH>
 __device__ __forceinline__ void vllm_vocab_finish_active_coupled_argmax(
-    const float* __restrict__ partial_vals,
-    const int* __restrict__ partial_idxs,
-    const float* __restrict__ refined_vals,
+    const float* partial_vals,
+    const int* partial_idxs,
+    const float* refined_vals,
     const int* __restrict__ active_cols,
     const int* __restrict__ active_count,
     int block_N, int N, int top_k,
@@ -9369,14 +9442,17 @@ def _packed_head_coupled_kernels(layer: nn.Module, out_dtype: torch.dtype) -> di
     refine_num_tiles_map = {}
     for block_M in tiles:
         cfg = screen_tile_config(block_M, k)
-        screens[block_M] = prepare.call(
-            screen_vocab_coupled_partials,
-            n,
-            k,
-            block_M=block_M,
-            out_dtype=out,
-            **cfg,
-        )
+        if vocab_halves.reads_halves(layer):
+            screens[block_M] = vocab_halves.first_call(n, k, block_M, coupled=True)
+        else:
+            screens[block_M] = prepare.call(
+                screen_vocab_coupled_partials,
+                n,
+                k,
+                block_M=block_M,
+                out_dtype=out,
+                **cfg,
+            )
         r_bn, r_th, r_sg = _refine_tile_config(n, k, block_M, cfg)
         r_grid_x = 40 if (r_bn == 8 and n >= 1024) else 0
         r_nt = (n + r_bn - 1) // r_bn
@@ -9516,7 +9592,11 @@ def project_head_coupled_pairs(
         finish_kernel,
         num_tiles,
     ) = coupled_map[rt]
-    W_q, row_scale, row_bound, row_mma_tol = _ensure_screen_weights(layer)
+    in_halves = vocab_halves.reads_halves(layer)
+    if in_halves:
+        row_mma_tol = vocab_halves.ensure(layer).row_mma_tol
+    else:
+        W_q, row_scale, row_bound, row_mma_tol = _ensure_screen_weights(layer)
     refine_num_tiles = getattr(
         layer, "_tilelang_vocab_coupled_refine_num_tiles", {}
     ).get(rt, num_tiles)
@@ -9624,22 +9704,29 @@ def project_head_coupled_pairs(
         active_count,
         default_cut_cols,
     )
-    screen_kernel(
-        x,
-        W_q,
-        row_scale,
-        row_bound,
-        x_norm,
-        row_temp,
-        row_word_seed,
-        cut_tensor,
-        partial_vals,
-        partial_idxs,
-        tile_max_u,
-        u_buf,
-        vocab,
-        vocab_start,
-    )
+    if not in_halves:
+        screen_kernel(
+            x,
+            W_q,
+            row_scale,
+            row_bound,
+            x_norm,
+            row_temp,
+            row_word_seed,
+            cut_tensor,
+            partial_vals,
+            partial_idxs,
+            tile_max_u,
+            u_buf,
+            vocab,
+            vocab_start,
+        )
+    else:
+        both = rt if vocab_halves.in_one_pass(rows, top_k) else None
+        vocab_halves.first_pass(
+            layer, screen_kernel, x, x_norm, cut_tensor, partial_vals, partial_idxs,
+            tile_max_u, u_buf, vocab, vocab_start, row_temp, row_word_seed, both,
+        )
     thresh_kernel(
         x,
         layer.weight,
@@ -9674,6 +9761,10 @@ def project_head_coupled_pairs(
         active_count,
         vocab,
     )
+    if in_halves and both is None:
+        active_cols, active_count = vocab_halves.second_pass(
+            layer, rt, x, row_thresh, u_buf, active_cols, active_count, row_temp
+        )
     refine_kernel(
         x,
         layer.weight,

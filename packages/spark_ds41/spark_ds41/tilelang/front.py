@@ -510,7 +510,11 @@ def _context_kv_front_body(
     words,
     slots,
 ):
-    """Shared TileLang KV-norm + RoPE + E4M3 SWA cache-writer CTA body."""
+    """Shared TileLang KV-norm + RoPE + E4M3 SWA cache-writer CTA body.
+
+    Everything is read into registers first, in one go. Read where it is used, each input waits
+    for the one before it: the compiler does not move a load over a barrier, nor over a store
+    that might be to the same address."""
     group_lanes = 32 // _VEC
     out_scale = 1.0
     k = _row_split(KV_LATENT)
@@ -540,14 +544,19 @@ def _context_kv_front_body(
     k_y = T.alloc_local((k["num_thread_vec"], _VEC), T.bfloat16)
     y_fp32_local = T.alloc_local((_VEC,), T.float32)
     sum_local = T.alloc_local((2,), T.float32)
-    weight_local = T.alloc_local((_VEC,), T.bfloat16)
+    k_w = T.alloc_local((k["num_thread_vec"], _VEC), T.bfloat16)
     cs = T.alloc_local((_VEC,), T.float32)
     values = T.alloc_local((_VEC,), T.float32)
 
     row_id = tid // kt
     lane = tid % kt
     token_id = pid * kb + row_id
-    T.clear(sum_local)
+    rotates = (last * kt + lane >= rope_vec) & (token_id < M)
+    position = T.alloc_var(T.int64, init=0)
+    slot = T.alloc_var(T.int64, init=-1)
+    if token_id < M:
+        position = positions[token_id]
+        slot = T.cast(slots[token_id], T.int64)
     for vi in T.unroll(k["num_thread_vec"]):
         token_offset = (vi * kt + lane) * _VEC
         if token_id < M:
@@ -555,6 +564,18 @@ def _context_kv_front_body(
                 k_x[vi, j] = kv_raw[token_id, token_offset + j]
         else:
             T.clear(k_x[vi, :])
+        for j in T.vectorized(_VEC):
+            k_w[vi, j] = kv_weight[token_offset + j]
+    if rotates:
+        rope_lane = last * kt + lane - rope_vec
+        for i in T.vectorized(_VEC // 2):
+            cs[i] = cos_sin[position, rope_lane * (_VEC // 2) + i]
+        for i in T.vectorized(_VEC // 2):
+            cs[_VEC // 2 + i] = cos_sin[
+                position, half + rope_lane * (_VEC // 2) + i
+            ]
+    T.clear(sum_local)
+    for vi in T.unroll(k["num_thread_vec"]):
         for j in T.vectorized(_VEC):
             sum_local[j % 2] += T.float32(k_x[vi, j]) * T.float32(k_x[vi, j])
     k_sum_partial[row_id, lane] = sum_local[0] + sum_local[1]
@@ -577,26 +598,15 @@ def _context_kv_front_body(
         init=T.rsqrt(k_sum_fragment[row_id, lane] / KV_LATENT + eps),
     )
     for vi in T.unroll(k["num_thread_vec"]):
-        token_offset = (vi * kt + lane) * _VEC
-        for j in T.vectorized(_VEC):
-            weight_local[j] = kv_weight[token_offset + j]
         for j in T.vectorized(_VEC):
             y_fp32_local[j] = (
                 T.float32(k_x[vi, j])
                 * rstd_value
-                * (T.float32(weight_local[j]) * out_scale)
+                * (T.float32(k_w[vi, j]) * out_scale)
             )
         for j in T.vectorized(_VEC):
             k_y[vi, j] = y_fp32_local[j]
-    if (last * kt + lane >= rope_vec) & (token_id < M):
-        rope_lane = last * kt + lane - rope_vec
-        position = positions[token_id]
-        for i in T.vectorized(_VEC // 2):
-            cs[i] = cos_sin[position, rope_lane * (_VEC // 2) + i]
-        for i in T.vectorized(_VEC // 2):
-            cs[_VEC // 2 + i] = cos_sin[
-                position, half + rope_lane * (_VEC // 2) + i
-            ]
+    if rotates:
         for j in T.unroll(_VEC // 2):
             first = T.cast(k_y[last, 2 * j], T.float32)
             second = T.cast(k_y[last, 2 * j + 1], T.float32)
@@ -617,7 +627,6 @@ def _context_kv_front_body(
         amax = T.max(amax, T.shfl_xor(amax, 1))
         amax = T.max(amax, T.shfl_xor(amax, 2))
         if token_id < M:
-            slot = T.cast(slots[token_id], T.int64)
             page = slot // page_size
             if (slot >= 0) & (page < pages):
                 base = (slot % page_size) * record

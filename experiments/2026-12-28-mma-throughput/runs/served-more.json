@@ -1,0 +1,37 @@
+[
+{
+"config": "8f4a0e5e3b1a",
+"name": "moe_grouped_fp8_fp4_gemm_kernel",
+"call": "_grouped_fp8_fp4_gemm((5120, 768, 1, False, 96), [('block_N', 256), ('coded_scales', True), ('eviction_policy', 'evict_first'), ('narrow_codes', True), ('num_stages', 2), ('route_output', True), ('slot_map', False), ('strip_N', 1280), ('swizzle_panel', 4), ('threads', 256), ('trigger_after_loop', True)])"
+},
+{
+"config": "0d8f2bc853c1",
+"name": "moe_grouped_fp8_fp4_gemm_kernel",
+"call": "_grouped_fp8_fp4_gemm((5120, 1152, 1, False, 96), [('block_N', 256), ('coded_scales', True), ('eviction_policy', 'evict_first'), ('narrow_codes', True), ('num_stages', 2), ('route_output', True), ('slot_map', True), ('strip_N', 2560), ('swizzle_panel', 4), ('threads', 256), ('trigger_after_loop', True)])"
+},
+{
+"config": "f0aa7d4541d6",
+"name": "moe_grouped_fp8_fp4_gemm_kernel",
+"call": "_grouped_fp8_fp4_gemm((5120, 2304, 1, False, 96), [('block_N', 256), ('coded_scales', True), ('eviction_policy', 'evict_first'), ('narrow_codes', True), ('num_stages', 2), ('route_output', True), ('slot_map', True), ('strip_N', 2560), ('swizzle_panel', 4), ('threads', 256), ('trigger_after_loop', True)])"
+},
+{
+"config": "a406f49acde0",
+"name": "vocab_drafter_mxfp8_markov_partials_kernel",
+"call": "drafter_mxfp8_markov_partials_kernel((64640, 256), [('block_K', 128), ('block_M', 32), ('block_N', 64), ('threads', 128), ('tiles_per_cta', 4)])"
+},
+{
+"config": "5109a5d053e0",
+"name": "vocab_drafter_mxfp8_markov_partials_kernel",
+"call": "drafter_mxfp8_markov_partials_kernel((64640, 256), [('block_K', 128), ('block_M', 16), ('block_N', 64), ('threads', 128), ('tiles_per_cta', 4)])"
+},
+{
+"config": "57b14817138a",
+"name": "vocab_drafter_mxfp8_markov_partials_kernel",
+"call": "drafter_mxfp8_markov_partials_kernel((43136, 256), [('block_K', 128), ('block_M', 32), ('block_N', 64), ('threads', 128), ('tiles_per_cta', 4)])"
+},
+{
+"config": "2914cbb4232c",
+"name": "vocab_drafter_mxfp8_markov_partials_kernel",
+"call": "drafter_mxfp8_markov_partials_kernel((43136, 256), [('block_K', 128), ('block_M', 16), ('block_N', 64), ('threads', 128), ('tiles_per_cta', 4)])"
+}
+]

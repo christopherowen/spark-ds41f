@@ -621,6 +621,7 @@ def _apply(
     case: PolicyCase,
     logprobs: bool = False,
     values: list[float] | None = None,
+    quarantine: bool = False,
 ):
     num_reqs = len(case.rows)
     width = sink.num_speculative_steps + 1
@@ -661,6 +662,12 @@ def _apply(
         total_len,
         bin_counts,
         None if values is None else torch.tensor(values, device=DEVICE),
+        # The launch the runner makes, which also looks for corrupt rows.
+        sample_hidden_states=(
+            torch.zeros((sum(case.rows), 16), dtype=torch.bfloat16, device=DEVICE)
+            if quarantine
+            else None
+        ),
     )
     return SimpleNamespace(
         out=out,
@@ -758,6 +765,58 @@ def test_policy_redoes_a_row_once():
     assert _host_tokens(r) == [[40, 41]]
     assert r.out.events[0].tolist()[:4] == [SinkOutcome.FALLTHROUGH, 0, 0, -1]
     assert sink.tries[4].item() == 0
+
+
+@pytest.mark.parametrize("quarantine", [False, True])
+@pytest.mark.parametrize("logprobs", [False, True])
+def test_no_decision_reads_the_alternates_tokens(quarantine: bool, logprobs: bool):
+    """A sunk draft zero (tried and not), a sunk accepted draft, a clean request, a
+    sunk prompt row and a prefill chunk: tokens, counts, events and request state are
+    the same with the draw's alternates, with none, and with other tokens in both the
+    step's and the kept ones. So a step may leave them out."""
+
+    def run(new, kept):
+        seen = []
+        for flags, tries, decoding, num_sampled in (
+            ([0, 0, 0, 1, 0, 0, 0, 0, 0], 0, [1, 1, 1], [3, 2, 1]),
+            ([0, 0, 0, 1, 0, 0, 0, 0, 0], 1, [1, 1, 1], [3, 2, 1]),
+            ([0, 1, 0, 0, 0, 0, 1, 1, 0], 0, [1, 1, 1], [3, 2, 1]),
+            ([0, 0, 0, 1, 0, 0, 0, 0, 0], 0, [1, 0, 1], [3, 1, 0]),
+        ):
+            sink = _sink()
+            case = PolicyCase(
+                sampled=[[31, 32, 33], [41, 42], [51]],
+                num_sampled=num_sampled,
+                rows=[3, 3, 3],
+                decoding=decoding,
+                flags=flags,
+                drafts=[30, 31, 32, 40, 41, 49, 50, 58, 59],
+                new_alternates=[new] * 3,
+                state={0: (kept, tries), 4: (kept, 0), 6: (kept, 0)},
+            )
+            r = _apply(sink, case, logprobs, quarantine=quarantine)
+            seen.append(
+                (
+                    _host_tokens(r),
+                    r.out.events.tolist(),
+                    r.num_sampled.tolist(),
+                    r.num_rejected.tolist(),
+                    [t[:n] for t, n in zip(r.sampled.tolist(), r.num_sampled.tolist())],
+                    r.total_len.tolist(),
+                    r.bin_counts.tolist(),
+                    sink.tries.tolist(),
+                    sink.counts.tolist(),
+                    r.out.recovered_logprobs.tolist() if logprobs else None,
+                    r.out.recovered_ranks.tolist() if logprobs else None,
+                )
+            )
+        return seen
+
+    expected = run([1, 2, 3], [60, 61, 62])
+    # The first case does its row again, the second lets it stand.
+    assert expected[0][0][1] == [40] and expected[1][0][1] == [40, 41, 42]
+    assert run([-1, -1, -1], [-1, -1, -1]) == expected
+    assert run([9, 8, 7], [63, 5, 6]) == expected
 
 
 def test_policy_drafter_cut_prompt_row_and_prefill_chunk():
@@ -1054,8 +1113,11 @@ class MiniRunner:
         requests: dict[str, tuple[int, float]],
         drafter_errors: dict[tuple[str, int], int] | None = None,
         k: int = 2,
+        alternates: bool = True,
     ):
         self.k = k
+        # Off: every step hands the policy none, as one verified from the head does.
+        self.with_alternates = alternates
         self.req_ids = list(requests)
         self.prompt_end = {r: end for r, (end, _) in requests.items()}
         self.states = RequestState(8, 128, 64, k, VOCAB, DEVICE)
@@ -1168,7 +1230,9 @@ class MiniRunner:
             self.decoding[: batch.num_reqs],
             flags,
             batch.input_ids,
-            output.sink_alternates,
+            output.sink_alternates
+            if self.with_alternates
+            else self.sink.unread_alternates(batch.num_reqs),
             self.states.total_len.gpu,
             self.sampler.penalties_state.output_bin_counts,
         )
@@ -1247,6 +1311,26 @@ def test_collapse_sequence_drafter_cut(temperature: float):
     assert runner.committed["a"][: len(REPLY)] == REPLY
     events = [e["a"] for e in runner.events if "a" in e]
     assert [(e.outcome, e.cut_row) for e in events] == [(SinkOutcome.NONE, 1)]
+
+
+@pytest.mark.parametrize("temperature", [0.0, 1.0])
+@pytest.mark.parametrize("errors", [None, {("a", HOW): 999}])
+def test_a_collapse_ends_the_same_without_alternates(temperature: float, errors):
+    """A row collapses, as draft zero and as an accepted draft, and goes through again:
+    the same tokens, events and request state whether the steps rank alternates or not."""
+
+    def run(alternates: bool):
+        runner = MiniRunner(
+            {"a": (SAY_HI_END, temperature), "b": (600, temperature)},
+            drafter_errors=errors,
+            alternates=alternates,
+        )
+        runner.run(_table(), steps=6)
+        assert any("a" in e for e in runner.events), "no row collapsed"
+        assert runner.committed["a"][: len(REPLY)] == REPLY
+        return runner.committed, runner.held, runner.events, [runner.state_of(r) for r in "ab"]
+
+    assert run(False) == run(True)
 
 
 def test_rejection_leaves_the_batch_neighbours_unchanged():

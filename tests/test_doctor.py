@@ -1795,6 +1795,56 @@ class NewUserOnboardingTest(unittest.TestCase):
         self.assertIn("findmnt", query)
         self.assertEqual(subprocess.run(["bash", "-n", "-c", query]).returncode, 0)
 
+    def test_cache_disk_warnings_report_low_free_space_and_group_stale_caches(self) -> None:
+        import json as _json
+        cluster = spark.read_cluster(FIXTURE, "tp4-ring")
+        query = spark.cache_disk_facts_query(cluster)
+        self.assertIn("cache_disk=", query)
+        self.assertNotIn("-delete", query)
+        self.assertNotIn("rm ", query)
+        self.assertEqual(subprocess.run(["bash", "-n", "-c", query]).returncode, 0)
+
+        healthy = facts(cache_disk=_json.dumps({"free_bytes": 600 * 2**30, "items": [], "unreadable": False}))
+        self.assertEqual(spark.cache_disk_warnings("dgx1", cluster, healthy), [])
+
+        low_and_stale = facts(cache_disk=_json.dumps({
+            "free_bytes": 110 * 2**30,
+            "items": [
+                {"kind": "expert-slots", "entry_type": "dir",
+                 "path": "/home/swank/projects/spark-ds41f/cache/ds41_expert_slots/1bae0e1088993b9b82de08f59de5be5a34e42170",
+                 "files": 48, "bytes": 392 * 2**30},
+                {"kind": "engram", "entry_type": "file",
+                 "path": "/home/swank/projects/spark-ds41f/cache/spark-ds41f/engram-264-v1/engram-layer1-tp1-rank0.packed",
+                 "files": 1, "bytes": 98 * 2**30},
+            ],
+            "unreadable": False,
+        }))
+        w_dgx1 = spark.cache_disk_warnings("dgx1", cluster, low_and_stale)
+        self.assertEqual(len(w_dgx1), 2)
+        self.assertTrue(all(isinstance(w, spark.Warn) for w in w_dgx1))
+        self.assertIn("has only 110.0 GiB free (< 200 GiB recommended", w_dgx1[0])
+        self.assertIn("490.0 GiB in 2 stale model cache entries", w_dgx1[1])
+
+        stale_only = facts(cache_disk=_json.dumps({
+            "free_bytes": 550 * 2**30,
+            "items": [{
+                "kind": "engram", "entry_type": "file",
+                "path": "/home/swank/projects/spark-ds41f/cache/spark-ds41f/engram-264-v1/engram-layer14-tp1-rank0.packed",
+                "files": 1, "bytes": 98 * 2**30,
+            }],
+            "unreadable": False,
+        }))
+        w_dgx3 = spark.cache_disk_warnings("dgx3", cluster, stale_only)
+        summary = spark.summarize_live_warnings([*w_dgx1, *w_dgx3], "config/cluster.json")
+        self.assertEqual(len(summary), 2)
+        self.assertIn(
+            "recommend: prune stale model caches (dgx1, dgx3) -> run: "
+            "bin/spark --cluster-config config/cluster.json cache prune --apply",
+            summary[0],
+        )
+        self.assertIn("dgx1: ", summary[1])
+        self.assertIn("has only 110.0 GiB free", summary[1])
+
 
 class IdentifierAlignmentTest(unittest.TestCase):
     def test_arm_notes_and_lock_identifiers_are_checked_and_synced(self) -> None:

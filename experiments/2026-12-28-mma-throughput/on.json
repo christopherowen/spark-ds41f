@@ -1,0 +1,43 @@
+{
+  "notes": "off.json with this branch's package: the directive in the kernels that passed the rule.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-mma.local.json",
+    "container": {
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/mma-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{home}/mma-throughput/tilelang-on",
+          "/cache/spark-ds41f/jit/tilelang",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    },
+    "environment": {},
+    "host": {
+      "fan_control": false
+    },
+    "deployment": {
+      "path": "{home}/mma-throughput/repo"
+    },
+    "kv_offload": {
+      "capacity_gb": 16
+    }
+  }
+}
