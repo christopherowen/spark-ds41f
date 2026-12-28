@@ -1,6 +1,6 @@
 """Where the directions of the bound's groups may come from, and what one uncertain row costs a step (PyTorch only).
 
-    directions.py OUT.json
+    directions.py OUT.json [--save]
 
 Every source gives 256 orthonormal directions in an order; the bound has the built groups (16, 64, 256, everything else). Sources:
 - served: principal directions of all captured inputs (what the package ships);
@@ -97,6 +97,12 @@ def main():
     for kind in kinds:
         sources[f"without {kind}"] = principal(torch.cat([x for other, x in inputs.items() if other != kind]))
         sources[f"only {kind}"] = principal(inputs[kind])
+    if "--save" in sys.argv:  # for bench.py --directions KIND, rounded as the shipped ones are; ends here
+        os.makedirs("/cache/directions", exist_ok=True)
+        for kind in kinds:
+            u = sources[f"without {kind}"][:, :256]
+            torch.save(torch.round(u / u.abs().amax(0) * 127).to(torch.int8).cpu(), f"/cache/directions/without-{kind}.pt")
+        print("saved", kinds); return
     at = [0, 15, 63, 255, 1023]
     energy = {name: {kind: [round(v, 3) for v in ((x @ u[:, :1024]) ** 2).mean(0).cumsum(0)[at].tolist()] for kind, x in inputs.items()} for name, u in sources.items()}
     print("energy of the inputs in the first 1, 16, 64, 256, 1024 directions")

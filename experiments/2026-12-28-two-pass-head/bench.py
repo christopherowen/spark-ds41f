@@ -22,7 +22,11 @@ ask.add_argument("out"); ask.add_argument("--first", action="append", default=[]
 ask.add_argument("--refine-grid", type=int); ask.add_argument("--rows", default="1-127"); ask.add_argument("--timed", type=int, default=30)
 ask.add_argument("--repeats", type=int, default=5); ask.add_argument("--parts", action="store_true"); ask.add_argument("--check", action="store_true")
 ask.add_argument("--one-pass", choices=("served", "never", "always"), default="served"); ask.add_argument("--join", type=int, default=0)
+ask.add_argument("--directions", help="KIND: time only this kind of text, with directions fitted on the other kinds (directions.py --save writes them)")
 opt = ask.parse_args()
+if opt.directions:
+    _held_out = torch.load(f"/cache/directions/without-{opt.directions}.pt", weights_only=True)
+    H._orthonormal = lambda k, device: torch.linalg.qr(_held_out.to(device).double()).Q
 if opt.one_pass != "served":
     H.in_one_pass = lambda rows, top_k: opt.one_pass == "always"
 for table, given in ((H.FIRST_CONFIGS, opt.first), (H.SECOND_CONFIGS, opt.second)):
@@ -120,6 +124,8 @@ def main():
     torch.cuda.set_per_process_memory_fraction(0.5)
     lo, hi = map(int, opt.rows.split("-"))
     steps = [s for p in sorted(Path("/head-inputs").glob("steps-*.pt")) for s in torch.load(p, weights_only=True)]
+    if opt.directions:
+        steps = [s for s in steps if s["label"].startswith(opt.directions)]
     steps = joined(steps, opt.join) if opt.join else [s for s in steps if lo <= len(s["x"]) <= hi]
     for s in steps:
         for key in ("expanded_idx_mapping", "pos"):
