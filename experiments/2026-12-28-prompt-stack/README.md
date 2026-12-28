@@ -1,0 +1,30 @@
+# One Spark: the prompt changes of 2026-12-28 side by side
+
+Base: 3110838d417 (candidate-91 r10). Branch: `exp/2026-12-28-prompt-stack`, which holds all three changes. Each is also on a branch of its own:
+
+| Arm | Branch | What it changes |
+|---|---|---|
+| `base` | 3110838d417 | |
+| `tall` | `exp/2026-12-28-tall-prompt-kernels` | the 96-row prompt kernels, which one and two Sparks had lost |
+| `drive` | `exp/2026-12-28-copies-during-prompts` | `tall`, and 256 slots that the drive writes, with more read ahead |
+| `chunks` | `exp/2026-12-28-two-chunks-a-layer` | `tall`, and chunks of 61,440 tokens while a prompt is alone |
+| `both` | this one | all of it |
+
+`tall` is compared with `base`. `drive` and `chunks` are compared with `tall`, and `both` with each of the two.
+
+## Rule, written before any run
+
+A change is kept if in both of its boots prompts of some length start sooner than in both boots of the arm it is compared with, and nothing else is worse beyond the spread of
+that arm's two boots: other prompt lengths, the tokens after a prompt, decode with one and four requests, a request that arrives during a long prompt, the lowest memory
+available. All answers at temperature 0 must be the same. There is no smallest gain.
+
+## Running it
+
+```bash
+SONAR=... experiments/2026-12-28-prompt-stack/run.sh ~/prompt-stack-runs     # ten boots, base tall drive chunks both and back again
+experiments/2026-12-28-prompt-stack/compare.py ~/prompt-stack-runs base-1,base-2 tall-1,tall-2
+```
+
+`unit.sh OUTFILE` runs the unit tests of the checked-out code. `MARKS=PATCH arm.sh …` counts, for each chunk, how many of the experts read ahead the layer then used (`right=`).
+
+**Status: nothing run yet.**

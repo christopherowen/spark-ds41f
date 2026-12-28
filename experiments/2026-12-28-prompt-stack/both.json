@@ -1,0 +1,17 @@
+{
+  "notes": "Both changes together.",
+  "extends": {
+    "config": "experiments/2026-12-28-prompt-stack/engine.json"
+  },
+  "set": {
+    "expert_offload": {
+      "global_slots": 5451,
+      "long_chunk_memory_slots": 1205,
+      "drive_slots": 256
+    }
+  },
+  "serve_options": {
+    "--max-num-batched-tokens": "61488",
+    "--long-prefill-token-threshold": "32768"
+  }
+}
