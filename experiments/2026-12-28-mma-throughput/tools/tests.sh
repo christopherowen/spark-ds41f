@@ -7,7 +7,7 @@ set -uo pipefail
 export MMA_COMPARE=${MMA_COMPARE:-12} MMA_SHAPES=${MMA_SHAPES:-8}
 out=$(realpath -m "$1") mode=$2; shift 2
 cd "$(git rev-parse --show-toplevel)"
-image=${IMAGE:-spark-ds41f:exp-candidate-91-r7}
+image=${IMAGE:-$(jq -r .set.container.image experiments/2026-12-27-candidate-91/tp1.json)}
 cache=$HOME/mma-throughput/tilelang; mkdir -p "$out" "$cache"
 run() {  # NAME FILE...
     local name; name=$(basename "$1" | sed 's/\.py//; s/[^A-Za-z0-9_.-]/-/g'); shift

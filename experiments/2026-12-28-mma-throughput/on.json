@@ -1,12 +1,11 @@
 {
   "notes": "off.json with this branch's package: the directive in the kernels that passed the rule.",
   "extends": {
-    "config": "experiments/2026-12-27-candidate-91/tp1-4k.json"
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
   },
   "set": {
     "nodes_config": "config/nodes-mma.local.json",
     "container": {
-      "image": "spark-ds41f:exp-candidate-91-r7",
       "mounts": [
         [
           "{home}/projects/spark-ds41f/cache",
@@ -28,10 +27,7 @@
           "/usr/local/lib/python3.14/dist-packages/spark_ds41",
           "ro"
         ]
-      ],
-      "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "11b62fa30e655ee2eaef24d87cd46249204f3d78c315e13872b30abe2eb37457"
-      }
+      ]
     },
     "environment": {},
     "host": {
@@ -39,6 +35,9 @@
     },
     "deployment": {
       "path": "{home}/mma-throughput/repo"
+    },
+    "kv_offload": {
+      "capacity_gb": 16
     }
   }
 }

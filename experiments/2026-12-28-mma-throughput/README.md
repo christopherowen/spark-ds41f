@@ -175,6 +175,9 @@ mean over its row counts and runs, the brackets the lowest and highest block of 
 base commit, `runs/served-tp*.json.gz` the served kernels with their configurations, `runs/trace-one-spark-*.txt` the GPU time by kernel of two one-Spark
 traces, `runs/node-logs.tar.gz` all logs. The traces themselves (28 MB) and the disassembled indexer kernels are kept outside the repository.
 
+The rest runs on a node with 64 KiB pages: `tools/prepare_node.sh BASE` sets it up, then `tools/rest.sh` and `tools/boots.sh`. The profiles take the image and
+expert slots of `tp1.json` and keep the KV file at 16 GB, in the boots with and without the directive alike, because not every node has room for 128 GB.
+
 @@RESULTS@@
 
 ## Why the indexer's scores get slower

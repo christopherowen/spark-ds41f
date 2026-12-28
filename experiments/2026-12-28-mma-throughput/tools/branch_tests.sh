@@ -4,7 +4,7 @@
 # so nothing may be timed meanwhile. A file that fails runs again with the base commit's package: does it fail there too?
 set -uo pipefail
 out=$(realpath -m "$1"); mkdir -p "$out" ~/mma-throughput/tilelang-tests; cd "$(git rev-parse --show-toplevel)"
-image=${IMAGE:-spark-ds41f:exp-candidate-91-r7}
+image=${IMAGE:-$(jq -r .set.container.image experiments/2026-12-27-candidate-91/tp1.json)}
 files=(tests/kernels/attention/test_deepseek_v41_{tilelang,candidate_blocks,ced_replay}.py
     tests/kernels/quantization/test_deepseek_v41_{tilelang_vocab,tilelang_linear,tilelang_wo,block_scale_words}.py
     tests/kernels/test_deepseek_v41_{tilelang_pdl,tilelang_iket,tilelang_metadata,tilelang_ced,tilelang_cache_writer,postload_startup}.py
