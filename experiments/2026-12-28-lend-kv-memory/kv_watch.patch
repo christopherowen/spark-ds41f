@@ -1,0 +1,76 @@
+diff --git a/packages/spark_ds41/spark_ds41/scheduler/kv_watch.py b/packages/spark_ds41/spark_ds41/scheduler/kv_watch.py
+new file mode 100644
+--- /dev/null
++++ b/packages/spark_ds41/spark_ds41/scheduler/kv_watch.py
+@@ -0,0 +1,58 @@
++"""Survey only: which blocks of the KV pool are in use or hold a cached conversation."""
++import json
++import time
++from collections import Counter
++
++OUT = "/cache/ds41_kv_nvme/kv-watch.jsonl"
++state = dict(step=0, last_rows=0, file=None)
++
++
++def drive_table(connector):
++    for sub in getattr(connector, "_connectors", None) or (connector,):
++        manager = getattr(getattr(sub, "connector_scheduler", None), "manager", None)
++        if getattr(manager, "_table", None) is not None:
++            return manager._table
++    return None
++
++
++def step(scheduler, output):
++    state["step"] += 1
++    rows = output.total_num_scheduled_tokens
++    big = max(rows, state["last_rows"]) >= 512
++    state["last_rows"] = rows
++    if not (big or output.finished_req_ids or state["step"] % 64 == 0):
++        return
++    pool = scheduler.kv_cache_manager.block_pool
++    table = drive_table(scheduler.connector)
++    used = used_max = cached = cached_max = tails = on_drive = above = 0
++    groups, off_drive = Counter(), Counter()
++    for block in pool.blocks[1:]:
++        i = block.block_id
++        if block.ref_cnt > 0:
++            used += 1
++            used_max = i
++        elif block.block_hash is not None or i in pool._reuse_watchers:
++            cached += 1
++            cached_max = i
++            above += i >= 4400
++            if block.block_hash is None:
++                tails += 1
++                continue
++            group = int.from_bytes(block.block_hash[-4:], "big")
++            groups[group] += 1
++            slot = table.find_slot(block.block_hash) if table is not None else -1
++            if slot >= 0 and table.is_ready(slot):
++                on_drive += 1
++            else:
++                off_drive[group] += 1
++    new = output.new_block_ids_to_zero or ()
++    line = dict(
++        t=round(time.time(), 2), step=state["step"], rows=rows, new=len(new), new_max=max(new, default=0),
++        used=used, used_max=used_max, cached=cached, cached_max=cached_max, cached_from_4400=above,
++        tails=tails, on_drive=on_drive, groups=dict(groups), off_drive=dict(off_drive),
++        finished=len(output.finished_req_ids),
++    )
++    if state["file"] is None:
++        state["file"] = open(OUT, "w")
++    state["file"].write(json.dumps(line) + "\n")
++    state["file"].flush()
+diff --git a/packages/spark_ds41/spark_ds41/scheduler/mixin.py b/packages/spark_ds41/spark_ds41/scheduler/mixin.py
+--- a/packages/spark_ds41/spark_ds41/scheduler/mixin.py
++++ b/packages/spark_ds41/spark_ds41/scheduler/mixin.py
+@@ -1334,6 +1334,9 @@
+             self._spark_batch_ended_at = None
+ 
+     def _spark_after_schedule(self, scheduler_output: SchedulerOutput) -> None:
++        from spark_ds41.scheduler import kv_watch
++
++        kv_watch.step(self, scheduler_output)
+         self._spark_end_long_prefill_wait(scheduler_output)
+         if self._saved_ends is not None:
+             self._saved_ends.after_schedule(scheduler_output, self.requests)
