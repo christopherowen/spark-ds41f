@@ -199,7 +199,7 @@ def replay(s, c, policy):
         for T, e, p in policy["guess"](s, l, bool(waiting), len(d.queue)):
             if (T, e) not in have:
                 number += 1; g = [T, e, 0, 0.0, 0.0, False, p, number, []]; have[T, e] = g; d.queue.append(g)
-        end = t + c["res_layer"][l] + c["res_row"] * n + c["res_mean_miss"] + policy.get("gpu", 0.0)
+        end = t + c["res_layer"][l] + c["res_row"] * n + c["res_mean_miss"]
         a13 = a2 = cpu
         if waiting:
             a13, a2 = max(f13), max(f2); w13, w2, k = c["after13"], c["after2"], waiting
@@ -207,7 +207,8 @@ def replay(s, c, policy):
             x2 = w2[0] + w2[1] * n + w2[2] * k + w2[3] * c["res_layer"][l]
             if policy.get("each"):  # all but the last expert's own work is done by the time the last one is there
                 x13 -= c["own13"] * (k - 1); x2 -= c["own2"] * (k - 1)
-            end = max(end, a13 + x13, a2 + x2) + c["over"] + policy.get("gpu", 0.0)
+            end = max(end, a13 + x13, a2 + x2) + c["over"]
+        end += policy.get("gpu", 0.0)
         if d.always:
             d.pump(cpu, end)
         else:
