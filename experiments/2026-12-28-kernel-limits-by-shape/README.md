@@ -1,7 +1,7 @@
 # Why a kernel setting wins only at certain row counts
 
 - **Date:** 2026-12-28
-- **Status:** kernels timed on one GB10 (sp2, 4 KiB pages, driver 580.196.07). No engine run. Unit tests: see "Tests".
+- **Status:** kernels timed on one GB10 (sp2, 4 KiB pages, driver 580.196.07). No engine run.
 - **Base commit:** `3110838d417` (candidate-91 r10). Image `spark-ds41f:exp-candidate-91-r7` with this checkout's `spark_ds41` mounted.
 - **One variable a timing:** one change to one kernel, or to the choice between two kernels that write the same bytes.
 
@@ -54,6 +54,23 @@ Expert kernels must be timed with the checkpoint's scales, or with drawn ones th
 
 A fix that is no gain is in commit `4d7918870` and not on the branch's tip: where a Spark holds only its own rows of the shared expert, the column strips read past them. Nothing in the repository turns that mode on.
 
+## Tests
+
+On sp2, `runs/last/test-*.txt`. At `c8d9b82ad2d`: `test_deepseek_v41_tilelang_moe.py` 155 passed, `attention/test_deepseek_v41_tilelang.py` with `test_deepseek_v41_candidate_blocks.py` 88 passed, 1 skipped.
+After that only the fix for a Spark's own shared rows and its test were taken out. At the tip's code
+(`d5fbdad4bdb`; later commits touch this folder only): the tile heights and slot tests of the expert file 3 passed; `test_deepseek_v41_expert_slots.py`, `test_expert_pool_prefill_plan.py`,
+`test_tilelang_moe_column_strips.py` 76 passed, 1 skipped; `test_deepseek_v41_tilelang_pdl.py` 15 passed; the drafter's tests of `test_deepseek_v41_tilelang_vocab.py` 2 passed.
+The drafter's test runs 20 rows. Its 128-row and 256-row heads are covered only by the timing tool's comparison of all output bytes, at 80 to 256 rows.
+The other files passed at `3479150dc` (`runs/tests-session.log`); the kernels they cover are as they were there, or as on the base commit.
+
+## Merging
+
+- `2026-12-28-two-chunks-a-layer` (96-row expert tiles from 2,048 rows): merges cleanly, and the two belong together, this one below 2,048 rows and that one above. Its test table then has to say 1,023 rows: 32,
+  1,024 and 1,535 rows: 64 for one and two Sparks. The two have not been timed together.
+- `2026-12-28-start-kernels-before-reads` and `2026-12-28-missing-experts-sooner`: one conflict in `moe.py`. They moved the condition for the one-bit kernels into a function; there `DECODE_1BIT_MAX_ROWS` has to become `self.decode_1bit_max_rows`.
+- `2026-12-28-mma-throughput`: merges cleanly. The two were not timed together.
+- No new captured graph. Decode compiles the same number of kernels or fewer; the expert tiles compile the same ones with other row limits in their dispatch kernels.
+
 ## Not done, worth trying
 
 1. **Index route by rows.** With the 1M plan, two and more requests get block maxima. The scorer of all positions is faster for them at every text length up to 48 rows: 12 rows at 128K 185 > 102 us against the new
@@ -85,7 +102,7 @@ requests, reported apart; answers at temperature 0 equal. The first five sizes d
 
 ## Runs
 
-`runs/first/`: all kernels but the experts, commit `3479150dc`. `runs/last/`: the last session, 19:30 to 20:20 UTC, with every run, also those that were stopped or failed (`session.log`). Times of a line with
+`runs/first/`: all kernels but the experts, commit `3479150dc`. `runs/tests/`: its unit tests. `runs/sessions/`: the scripts that ran them. `runs/last/`: the last session, 19:30 to 20:20 UTC, with every run, also those that were stopped or failed (`session.log`). Times of a line with
 `control` are the base against itself. Not complete: `gemm-four` (stopped after two shapes, as its source file was replaced under it), `plan-1m-b` (time limit, 6 and 12 rows only), `plan-1m`, `tiers-1`,
 `dense` (arms with the same source), `attention-16.txt`'s first try. The GPU was checked during the session: 2,190 MHz, 94 TFLOPS of bfloat16 products, no slowdown but the power limit under full load (`clock.txt`).
 
