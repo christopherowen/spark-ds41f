@@ -32,6 +32,7 @@ from vllm.v1.kv_offload.base import (
 )
 from vllm.v1.request import RequestStatus
 
+from . import test_shared_window as shared_window
 from .test_saved_ends import BLOCK, NS, Engine, words
 from .test_shared_window import SerialEngine
 
@@ -344,6 +345,42 @@ def test_random_conversations_read_only_their_own_history(make):
         flushed += engine.drive.flushed
         assert all(b.ref_cnt == 0 for b in engine.pool.blocks if not b.is_null)
     assert loads > 15 and flushed > 3 and better > 40, (loads, flushed, better)
+
+
+# The rows of a prompt chunk and the prefix cache's retention interval on each number of
+# Sparks.
+SHAPES = {
+    "one": (32816, 1024),
+    "two": (16448, 1024),
+    "three": (15456, 512),
+    "four": (18816, 8192),
+}
+
+
+@pytest.mark.parametrize("chunk, interval", SHAPES.values(), ids=SHAPES)
+def test_a_full_context_fits_and_every_conversation_goes_on(monkeypatch, chunk, interval):
+    """In a pool with no block more than one request at the full context needs."""
+    kinds = ("dense", *["encoder"] * 7, *["decoder"] * 8, "ring")
+    monkeypatch.setattr(shared_window, "KINDS", kinds)
+    monkeypatch.setattr(shared_window, "ENCODERS", list(range(1, 8)))
+    needed = shared_window.blocks_for_one_request(1 << 20, chunk, interval=interval)
+    engine = SharedDriveEngine(
+        num_blocks=needed + 1, chunk=chunk, interval=interval, contents=False
+    )
+    answer = words(60, 2)
+    talks = [words(length, length) for length in (90, 3000, 6000, 40000)]
+    for talk in talks:
+        engine.run(engine.request(talk, answer))
+    full = words(1_047_000, 3)
+    assert engine.run(engine.request(full, answer)) == [0]
+    assert engine.peak <= needed < 5040
+    [start] = engine.run(engine.request(full + answer + words(30, 4), words(8, 5)))
+    assert start >= len(full + answer) - 3
+    assert engine.drive.loads == 0
+    for talk in talks:
+        [start] = engine.run(engine.request(talk + answer + words(30, 6), words(8, 7)))
+        assert start >= len(talk + answer) - 3
+    assert engine.drive.loads == len(talks)
 
 
 # -- the drive itself --------------------------------------------------------------
