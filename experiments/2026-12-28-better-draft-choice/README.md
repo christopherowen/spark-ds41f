@@ -81,6 +81,11 @@ partly wrong at random it loses, so it needs a guesser that is measured, not ass
 **Longer blocks.** The drafter makes seven drafts only after two steps that accepted all five. With drafts 6 and 7 simulated (`replay/depth.py`: right as often as the
 40 recorded ones) seven at every step give +0.7% on fit and +0.3% on test, +1.4% in code and -0.2% in prose. The new recording has them.
 
+**Several requests in groups that take turns** (`replay/groups.py`, not built, a lead). At 5,212 slots the experts of eight answers do not fit
+together: eight at once give 23.0 tok/s in all, fewer than four at once (25.0). Two groups of four that take turns read fewer experts, and the
+longer a turn the fewer: 20.5 tok/s with turns of one step, 21.5 with 8, 23.9 with 32 and 24.5 (+6%) with 64. An answer then stands still for the
+64 steps of the other group. With four requests, two groups of two lose (21.4 against 25.0), and at 10,240 slots every grouping loses (at best 52.8 against 63.1).
+
 ## Changes on this branch
 
 1. `a19f111aad0` The experts of rejected drafts stay in memory. It removes the rollback and its journal (300 lines).
