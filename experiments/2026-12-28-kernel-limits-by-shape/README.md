@@ -1,9 +1,93 @@
 # Why a kernel setting wins only at certain row counts
 
 - **Date:** 2026-12-28
-- **Status:** causes and row limits read from the code, traces and earlier recorded timings; fixes written, not yet compiled or timed (waiting for a node)
-- **Base commit:** `3110838d417` (candidate-91 r10). Image `spark-ds41f:exp-candidate-91-r7` (or r6) with this checkout's `spark_ds41` mounted.
+- **Status:** kernels timed on one GB10 (sp2, 4 KiB pages, driver 580.196.07). No engine run. Unit tests: see "Tests".
+- **Base commit:** `3110838d417` (candidate-91 r10). Image `spark-ds41f:exp-candidate-91-r7` with this checkout's `spark_ds41` mounted.
 - **One variable a timing:** one change to one kernel, or to the choice between two kernels that write the same bytes.
+
+## Answer
+
+A setting wins only at some row counts because the kernel, or the kernel chosen there, has a fault of its own at those counts. Where the fault could be fixed the setting is not needed.
+All outputs below are the same bytes as the base commit's.
+
+| What stays on this branch | Why only there | Gain (base > new) |
+|---|---|---|
+| **Expert tiles on one and two Sparks:** 32 rows from 256 (one Spark) or 512 (two), 64 rows from 1,024 | A 16-row tile reads an expert again for every 16 routes to it, and with a slot table those tiles ran up to 1,023 rows | One layer, uneven routes, one Spark: 384 rows 27.2 > 25.2 ms, 512 31.2 > 27.0, 768 37.8 > 29.2, 1,023 43.8 > 29.7, 1,280 31.3 > 29.4. Two Sparks: 512 14.7 > 14.1, 768 16.8 > 15.1, 1,023 18.5 > 15.5 |
+| **Attention:** the decode kernel up to 6, 12, 24 and 24 launched rows on one, two, three and four Sparks | The other kernels give a row one or two blocks, so 6 to 24 rows leave most SMs idle; the limit counted rows and not blocks with work | One layer of 38, 1 to 3 live rows a request, after the kernel before it: one Spark 6 rows 36.7 > 17.5 to 20.9 us; two Sparks 12 rows 37 > 17 to 21; three Sparks 12 to 24 rows 46 > 17 to 37; four Sparks 18 to 24 rows 39 > 24 to 27 |
+| **Index scorer with block maxima** | Three faults, see causes 1 | One selection at 4K text, two requests: 136 > 23 us; 64K 160 > 111; copied text of 16 rows 137 > 22. Prompt chunk of 256 rows at 4K 218 > 85 |
+| **Drafter's head, 80 to 200 rows** (four Sparks, 16 and more requests) | Padding rows were loaded as copies of the last row: every SM asks for the same L2 lines | 80 rows 579 > 514 us, 130 1,533 > 893, 160 1,393 > 910, 200 1,168 > 953; 240 and 256 level |
+| **Norm with its cast** (86 launches a step), **drafter's context front**, **`mhc_finalize`** (48 a step), **`router_lookahead_topk`** (39), **`copy_valid_routes`** (45), **router's packed projection** (40) | Reads one after another with stores between them; a few rows have nothing else to wait for, many rows wait for memory | At 6 rows, cold: 3.5 > 1.8, 3.7 > 2.7, 5.7 > 3.8, 5.9 > 4.9, 3.2 > 2.3 us; the packed projection 2 to 4% of 18 us |
+
+By share, as estimates from kernel times and launch counts, not measured in an engine:
+
+- **Decode, one Spark, one request:** attention 0.6 ms and the small kernels 0.2 to 0.3 ms of a step of about 114 ms, together under 1%.
+- **Decode, three and four Sparks, three or four requests:** attention 0.4 to 1 ms a step.
+- **Prompts on one Spark:** 40 expert layers save about 0.08 s at 384 rows, 0.17 s at 512, 0.34 s at 768 and 0.56 s at 1,023, if the layers' experts are in memory. Where they come from
+  the drive, part of that is hidden behind the reads. This is the change to try in an engine first. It acts on short prompts, new turns and last chunks of 256 to 1,535 tokens.
+
+## A wrong result, and how it was found
+
+Most expert timings made before 19:47 UTC are **void**: `runs/last/expert-reads-1`, `expert-routes-1`, `-1b`, `-2`, `-3`, `-4`, `expert-tiers-1`, `-1b`. They show other expert kernels 40 to 97% faster than the served ones
+at every row count, and a served read rate of 105 GB/s. That is not so. Their weights had scales drawn evenly from four values. A one-bit code holds two, so about half of all scales were exceptions. In the checkpoint
+it is 0.12% and 0.07% (`runs/last/expert-routes-real-1.txt`). The kernels spent their time on the exceptions, and any arm with more blocks on an SM won.
+
+What gave it away: the 40 to 97% did not depend on the row count, `e61188a9191` had measured the opposite for the pipeline depth, and `2026-12-28-layer-experts-in-one-half` has the same kernels at 243 GB/s. With the
+checkpoint's experts (`MODEL_DIR=... run.sh`) the served kernels read at 240 to 265 GB/s, and:
+
+- the fused kernel with 72 to 144 blocks, packed weights, and two pipeline stages in both kernels are **level to 4.4% slower** at 6 to 256 rows on one Spark, and level to 2% slower on four;
+- one exception: four Sparks, 6 launched rows of which 1 is live: two stages 148.6 > 136.1 us a layer (+9 to +10%), the fused kernel +5%. With 3 or 6 live rows they are level or slower, so nothing was changed;
+- at 768 rows on one Spark all of them are 1 to 4% faster than the served kernels, which the taller tiles beat by far.
+
+Expert kernels must be timed with the checkpoint's scales, or with drawn ones that have as few exceptions.
+
+## Tried and taken out again
+
+| Change | Result |
+|---|---|
+| 8-bit projections: padding rows as zeros instead of copies of the last row, as in the drafter's head | **Slower:** one Spark 2 to 4% on `32768 x 1280` and `5120 x 8192`, 9% cold on `5120 x 2304`, 3 to 8% cold on the grouped cast; four Sparks 8 to 10% cold on `8192 x 1280`. These kernels are 28% of the GPU time of a one-Spark step. The L2 serves the shared lines well here, and the test costs time |
+| Query projection with rotation: positions and sines read before the wait; blocks of 256 columns with 2, 3, 4 stages | 1 to 3% slower (32.4 > 33.4 us at 6 rows); wide blocks level to 17% slower. The base's reads were already hidden behind the product |
+| `mhc_finalize_prefill`: all reads first, then products in place to free registers | Cold and served -6 to +4%, warm 4 to 13% slower from 128 rows, as more registers leave room for fewer blocks. In place did not cure it |
+| `engram_post_gate_blocked`: reads first | No difference at any row count |
+| Drafter's 256-row head: also skip the products of empty quarters | 6 to 8% slower at 240 and 256 rows (`runs/last/head-tall-arms.txt`: the reads alone gain, the tests around the products cost) |
+| Split steps of 410 to 768 rows on three and four Sparks get the one-bit experts | -1.3 to +1.8% at 412 and 512 rows, level to 11% **slower** at 640 and 768 (arm `split_before` against the base in `tile-starts-4.txt`). The first version of this record called the missing one-bit kernels a fault, from a comment in the code. It is not one |
+| Index scorer: longer chunks with many rows | Timed with one and two requests only, so left out (commit `40fe06c6219`) |
+
+A fix that is no gain is in commit `4d7918870` and not on the branch's tip: where a Spark holds only its own rows of the shared expert, the column strips read past them. Nothing in the repository turns that mode on.
+
+## Not done, worth trying
+
+1. **Index route by rows.** With the 1M plan, two and more requests get block maxima. The scorer of all positions is faster for them at every text length up to 48 rows: 12 rows at 128K 185 > 102 us against the new
+   block maxima, 48 rows 433 > 302. Copied text (16 and 31 rows) from 16K, and 128 and more rows, need block maxima. `_should_use_blockmax` would choose by rows; `peak_scratch_specs` then has to look for the largest
+   row count of either route. Two to three layers a step, so 0.05 to 0.3 ms.
+2. **One-bit experts at 640 to 768 rows on three and four Sparks:** 32-row tiles are 8% faster with uneven routes (8.4 > 7.7 ms at 640) and 2 to 4% with even ones. `DECODE_1BIT_MAX_ROWS` was set by an engine run, so an engine should decide.
+   Few steps are concerned: from about 410 rows most are split and do not use them.
+3. **Attention at 12 rows on one Spark:** the decode kernel wins with 1 to 3 live rows a request (37 > 19 to 34 us) and loses with 6 (40 > 60). The limit is 6 rows because the choice is made by launched rows.
+4. **Attention at 48 rows with one or two live rows a request** has the same shape on every number of Sparks.
+5. **How uneven real routes are.** The gain of the taller expert tiles from 256 to 512 rows depends on it. With even routes they are 0.4 to 1.3% slower at 256 to 384 rows on one Spark and 1% at 512 on two; the rest gains either way.
+
+## How to repeat it, and on the dgx machines
+
+`tools/run.sh OUT.jsonl TOOL.py ARGS` on a node held for it. All timings here were made on 4 KiB pages; a dgx node has 64 KiB pages and its numbers do not compare with these.
+
+    export MODEL_DIR=<the checkpoint's snapshot folder in the Hub cache>
+    run.sh OUT/tile-starts-1.jsonl expert_tiers.py 1 128 192 256 320 384 512 768 1023 1024 1280 1535    # 2 min; the same with 2
+    run.sh OUT/tile-starts-4.jsonl expert_tiers.py 4 205 412 512 640 768                              # 1 min
+    run.sh OUT/expert-routes-1.jsonl expert_routes.py 1 fused72 fused96 packed144 both2 both2packed    # 2 min
+    unset MODEL_DIR
+    run.sh OUT/attention.jsonl mla_rows.py 64 32 24 16                                                 # 8 min
+    run.sh OUT/plan.jsonl scorer_rows.py plan 524288                                                   # 5 min
+    run.sh OUT/head.jsonl head_rows.py                                                                 # 3 min
+
+Engine check, one Spark, profile `tp1`: two boots with the branch and two without, at most 30 minutes an arm. New prompts of 300, 500, 750, 1,000 and 1,400 tokens (time to first token), then decode with one and four
+requests, reported apart; answers at temperature 0 equal. The first five sizes decide on the expert tiles.
+
+`expert_routes.py`'s arms `fused*` and `packed*` set `mega_max_rows`, which only commits `61a3d9bec5e` to `81a411315` know; later the arms run the served kernels from 3 rows on.
+
+## Runs
+
+`runs/first/`: all kernels but the experts, commit `3479150dc`. `runs/last/`: the last session, 19:30 to 20:20 UTC, with every run, also those that were stopped or failed (`session.log`). Times of a line with
+`control` are the base against itself. Not complete: `gemm-four` (stopped after two shapes, as its source file was replaced under it), `plan-1m-b` (time limit, 6 and 12 rows only), `plan-1m`, `tiers-1`,
+`dense` (arms with the same source), `attention-16.txt`'s first try. The GPU was checked during the session: 2,190 MHz, 94 TFLOPS of bfloat16 products, no slowdown but the power limit under full load (`clock.txt`).
 
 ## The question
 
@@ -41,9 +125,9 @@ The fixes are timed alone first, then with `exp/2026-12-28-mma-throughput` at `4
 machine code that was timed. This branch contains none of it. Later commits there also change the projection tiles in `gemm.py`, as the padding fix here does, so those two have to be
 timed together before both go in. Kernels are told apart by their source text, not by TileLang's cache key: two sparse attention kernels have more than one text under one key, also at the base commit.
 
-## Causes, from the code (before any run of this record)
+## Causes, from the code (written before any run; the tables above say which of them held)
 
-Every kernel below has a fault of its own at the row counts where a setting won. The setting only covered it.
+What reading the code suggested. Numbers 4 (its prefill form), 6 and the last sentence of 2 did not hold when timed.
 
 1. **Index scorer with block maxima: three faults.** (a) A block takes 32 tiles of 64 positions whatever the text's length, so with 4K tokens one block of 48 does all
    the work of its rows. (b) Whether rows share one read of their keys is decided for the whole 32-tile piece, and the piece with the text's end never may: up to 4K tokens that
@@ -83,17 +167,10 @@ is for `tools/tiers.py` and `tools/expert_tiers.py` to say. Known before and fix
 1. **Prefill tiles of the big projections.** The tuned table (`PREFILL_FP8_CONFIGS`) has the sizes of three and more Sparks only in part and none of one Spark's: above 64 to 128 rows the
    query (one to three Sparks), the attention output (one and three), the shared gate/up (one and two) and the shared down (one and two) run on the general tile.
 2. **Few rows, sizes without an entry:** the shared down projection of two Sparks at every row count; the drafter's main projection and the engram projection of one and two Sparks.
-3. **Experts, short prompts on several Sparks.** Up to 768 rows the one-bit kernels are meant to run, and `moe_experts.py` turns the banded route off for them. But a step that is split
-   over the Sparks (from about 410 tokens) asks for its result later, and `run` takes the one-bit kernels only when it is handed an output. So steps of about 410 to 768 tokens get neither:
-   32-row tiles, from 512 rows 96-row tiles. Every Spark runs its share of each expert over all rows of the step, so these are whole prompts, last chunks and new turns of that length.
-   (An earlier version of this list gave 412 to 3,072 tokens, from dividing the rows by four; that was wrong.) The comment at
-   `DECODE_1BIT_MAX_ROWS` records what the one-bit kernels gained where they ran: 5.7 ms over 40 layers at 512 rows, 28.3 ms on a 568-row prompt. Fix: `run` gives them `defer_out`, and
-   the exchange copies its rows from there. Two Sparks keep their experts in slots, where such a step ran on the older 16-row kernels; `expert_slots/cache.py` now passes `defer_out` on, for
-   every length, so a long prompt there also no longer allocates a second output beside the runner's. Found on the way: where a Spark holds only its own rows of the shared expert, the column
-   strips read past them (wrong rows and NaN on the base commit; right on this branch), as `run` looked for that case behind them. Nothing in this repository turns that mode on. Fixed as well. Not a gain.
-   `expert_tiers.py`, arms `split_before` and `split_after`; test `test_a_split_step_gets_the_one_bit_kernels`.
+3. **Experts, short prompts on several Sparks.** Up to 768 rows the one-bit kernels run, but not in a step that is split over the Sparks (from about 410 tokens), as that asks for its result later. Such steps get 32-row
+   tiles, from 512 rows 96-row tiles. Timed with real weights, that is the better choice from 640 rows on and about level below.
 4. **Experts on one and two Sparks:** 16-row tiles up to 1,023 rows, as the slot table moves the start of the 32-row ones from 86 to 1,024 rows. With 384 experts and 6 routes a row
-   that is up to 16 routes an expert, so many experts are read twice.
+   that is up to 16 routes an expert, so many experts are read twice. This is the largest fault found; fixed.
 5. **Attention** counts launched rows, and work is in the live ones. The split kernel of one Spark serves up to 4 rows, and the smallest decode launch has 6: decode never uses it. Four Sparks
    go to one block a row from 13 rows, 18 to 48 blocks for three to eight requests, about half of them without work.
 6. **The index scorer** counts rows times the plan's width, and the plan is as wide as the longest context allowed: with 1M that is block maxima from two requests, however short the text.
