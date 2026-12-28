@@ -1,7 +1,8 @@
 // When do expert copies on a stream of their own finish while another stream has kernels queued?
 //
 // The compute stream gets KERNELS kernels, about 200 ms of work. In the middle of that queue there may be one more
-// operation (the "blocker"): a copy or a memset as PyTorch issues it for copy_(), clone(), cpu() or zero_(). Then the
+// operation (the "blocker"): a copy or a memset as PyTorch issues it for copy_(), clone(), cpu() or zero_(), or copies on
+// a third stream that waits for the middle of the compute stream, as the KV cache's store to the drive does. Then the
 // copy stream gets PIECES copies of 1 MiB from pinned to GPU memory. Printed: when the compute stream reached the
 // middle, when it ended, and when the first and the last piece were there, in ms after the pieces were issued.
 //
@@ -13,7 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <vector>
-#define CK(x) do { cudaError_t e = (x); if (e) { printf("%s: %s\n", #x, cudaGetErrorString(e)); exit(1); } } while (0)
+#define CK(x) do { cudaError_t ck_error = (x); if (ck_error != cudaSuccess) { printf("%s: %s\n", #x, cudaGetErrorString(ck_error)); exit(1); } } while (0)
 constexpr size_t MiB = 1 << 20, PIECE = MiB;
 constexpr int PIECES = 96, KERNELS = 100;
 
@@ -22,11 +23,13 @@ static double now() {
 }
 
 // Reads memory like the engine's kernels, on every SM.
-__global__ void work(const uint4* p, size_t bytes, uint32_t* sink) {
+__global__ void work(const uint4* p, size_t bytes, int turns, uint32_t* sink) {
   size_t per = bytes / gridDim.x / 16;
-  const uint4* q = p + blockIdx.x * per;
   uint32_t a = 0;
-  for (size_t o = threadIdx.x; o < per; o += blockDim.x) { uint4 v = q[o]; a ^= v.x ^ v.y ^ v.z ^ v.w; }
+  for (int turn = 0; turn < turns; turn++) {
+    const uint4* q = p + (blockIdx.x + turn * 37) % gridDim.x * per;
+    for (size_t o = threadIdx.x; o < per; o += blockDim.x) { uint4 v = q[o]; a ^= v.x ^ v.y ^ v.z ^ v.w; }
+  }
   if (a == 0x12345678u) *sink = a;
 }
 
@@ -41,30 +44,32 @@ int main() {
   CK(cudaMalloc(&gpu, big)); CK(cudaMalloc(&slots, 256 * MiB)); CK(cudaMalloc(&other, 256 * MiB)); CK(cudaMalloc(&sink, 4));
   CK(cudaHostAlloc(&pinned, 256 * MiB, 0)); CK(cudaHostAlloc(&pinned2, 256 * MiB, 0));
   CK(cudaMemset(gpu, 1, big)); memset(pinned, 2, 256 * MiB); memset(pinned2, 3, 256 * MiB);
-  cudaStream_t compute, copies;
+  cudaStream_t compute, copies, third;
+  CK(cudaStreamCreateWithFlags(&third, cudaStreamNonBlocking));
   CK(cudaStreamCreateWithFlags(&compute, cudaStreamNonBlocking));
   CK(cudaStreamCreateWithFlags(&copies, cudaStreamNonBlocking));
-  cudaEvent_t begin, middle, end, first, last;
-  for (cudaEvent_t* e : {&begin, &middle, &end, &first, &last}) CK(cudaEventCreateWithFlags(e, cudaEventDisableTiming));
+  cudaEvent_t middle, end, first, last;
+  CK(cudaEventCreateWithFlags(&middle, cudaEventDisableTiming));
+  CK(cudaEventCreateWithFlags(&end, cudaEventDisableTiming));
+  CK(cudaEventCreateWithFlags(&first, cudaEventDisableTiming));
+  CK(cudaEventCreateWithFlags(&last, cudaEventDisableTiming));
 
   const char* blockers[] = {"nothing", "pinned to GPU 4 KiB", "pinned to GPU 1 MiB", "GPU to pinned 4 KiB",
-                            "GPU to pinned 1 MiB", "GPU to GPU 4 KiB", "GPU to GPU 1 MiB", "GPU to GPU 64 MiB", "memset 64 MiB"};
+                            "GPU to pinned 1 MiB", "GPU to GPU 4 KiB", "GPU to GPU 1 MiB", "GPU to GPU 64 MiB", "memset 64 MiB",
+                            "3rd stream to pinned", "3rd stream to GPU"};
   const char* ways[] = {"copy", "copy, overlap flag", "batch, overlap flag", "kernel"};
   for (int big_kernels = 0; big_kernels < 2; big_kernels++) {
     // The same work as 100 kernels of 2 ms or as 4 of 50 ms: a kernel cannot be interrupted by another.
     const int kernels = big_kernels ? 4 : KERNELS;
     const int turns = big_kernels ? KERNELS / 4 : 1;
     auto run_work = [&](int count) {
-      for (int i = 0; i < count; i++) {
-        if (turns == 1) work<<<96, 256, 0, compute>>>((const uint4*)gpu, big, sink);
-        else work<<<96 * turns, 256, 0, compute>>>((const uint4*)gpu, big, sink);
-      }
+      for (int i = 0; i < count; i++) work<<<96, 256, 0, compute>>>((const uint4*)gpu, big, turns, sink);
     };
     printf("\n%d kernels\n%-22s %-20s %8s %8s %8s %8s\n", kernels, "in the queue", "experts by", "middle", "end", "first", "last");
-    for (int b = 0; b < (big_kernels ? 1 : 9); b++) {
+    for (int b = 0; b < (big_kernels ? 1 : 11); b++) {
       for (int w = 0; w < 4; w++) {
         std::vector<std::vector<double>> seen(4);
-        for (int round = 0; round < 5; round++) {
+        for (int round = 0; round < 4; round++) {
           CK(cudaDeviceSynchronize());
           run_work(kernels / 2);
           switch (b) {
@@ -78,6 +83,14 @@ int main() {
             case 8: CK(cudaMemsetAsync(other, 0, 64 * MiB, compute)); break;
           }
           CK(cudaEventRecord(middle, compute));
+          if (b >= 9) {
+            // Like the store of the KV cache to the drive: a stream that waits for the compute stream, then copies.
+            CK(cudaStreamWaitEvent(third, middle, 0));
+            for (int i = 0; i < 8; i++) {
+              if (b == 9) CK(cudaMemcpyAsync(pinned2 + i * 224 * 1024, other + i * 224 * 1024, 224 * 1024, cudaMemcpyDeviceToHost, third));
+              else CK(cudaMemcpyAsync(other + i * 224 * 1024, pinned2 + i * 224 * 1024, 224 * 1024, cudaMemcpyHostToDevice, third));
+            }
+          }
           run_work(kernels - kernels / 2);
           CK(cudaEventRecord(end, compute));
           double start = now();
