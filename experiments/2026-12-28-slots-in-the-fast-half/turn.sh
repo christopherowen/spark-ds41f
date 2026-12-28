@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # turn.sh OUTDIR HOLDER [NAME=COMMIT ...]: one turn on a node with 64 KiB pages: telling the halves, checked against physical
-# addresses, the the unit tests, then the boots, by default without, with, with, without. HOLDER is the exact `holder` of
+# addresses, the unit tests, then the boots, by default without, with, with, without. HOLDER is the exact `holder` of
 # ~/spark-hold.json under which this turn may run; nothing starts without it, nor while a container runs. Stops at the first
 # thing that is wrong. With QUICK=1 it goes to the boots at once: about 11 minutes each.
 set -uo pipefail
