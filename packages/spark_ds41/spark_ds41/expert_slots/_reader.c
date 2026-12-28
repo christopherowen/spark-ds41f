@@ -1433,7 +1433,7 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
             }
         }
     }
-    if (err == 0) err = let_role_run(r, ROLE_W13, err_buf, sizeof(err_buf));
+    if (err == 0 && role != ROLE_W2) err = let_role_run(r, ROLE_W13, err_buf, sizeof(err_buf));
     if (err == 0 && role != ROLE_W13) err = let_role_run(r, ROLE_W2, err_buf, sizeof(err_buf));
     if (err == 0) {
         err = order_after_copies(r, (void *)(uintptr_t)stream_ptr, err_buf, sizeof(err_buf));
