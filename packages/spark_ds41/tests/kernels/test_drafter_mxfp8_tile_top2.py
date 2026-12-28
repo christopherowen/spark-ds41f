@@ -7,14 +7,22 @@ from __future__ import annotations
 import pytest
 import torch
 
-pytestmark = pytest.mark.skipif(
-    not torch.cuda.is_available(), reason="CUDA required for TileLang kernel tests"
-)
+from vllm.platforms import current_platform
+
+if not (
+    current_platform.is_cuda() and current_platform.is_device_capability_family(120)
+):
+    pytest.skip(
+        "TileLang block-scaled MMA kernels target SM120/SM121",
+        allow_module_level=True,
+    )
+
+pytest.importorskip("tilelang")
 
 
 @pytest.mark.parametrize("block_M", [16, 32])
 @pytest.mark.parametrize("reverse", [0, 1])
-@pytest.mark.parametrize("vocab", [129, 165, 256])
+@pytest.mark.parametrize("vocab", [129, 165, 256, 1200])
 def test_drafter_mxfp8_partials_top2_per_tile_exact(block_M, reverse, vocab):
     """Verify drafter_mxfp8_markov_partials_kernel(top2_per_tile=True) + select_top16
     finds exact top-2 across same-tile adjacent cols, cross-warp cols, ties, and partial tail."""
@@ -52,6 +60,14 @@ def test_drafter_mxfp8_partials_top2_per_tile_exact(block_M, reverse, vocab):
     if vocab > 129:
         base[4, 128] = 20.0
         base[4, vocab - 1] = 19.0  # partial last tile
+    if num_tiles >= 2:
+        penult_t = num_tiles - 2
+        base[rows - 1, penult_t * 64 + 3] = 18.0
+        base[rows - 1, penult_t * 64 + 4] = 17.5  # same-tile top-2 in final row group
+    if vocab > 1024:
+        # High tile (tile 17) exercises warp-partitioned select_top16 (S > 32).
+        base[rows - 2, 1100] = 14.0
+        base[rows - 2, 1101] = 13.5
 
     base_f32 = base.float()
     partial_vals = torch.empty((rows, 2 * num_tiles), dtype=torch.float32, device=device)
@@ -94,7 +110,7 @@ def test_drafter_mxfp8_partials_top2_per_tile_exact(block_M, reverse, vocab):
     pv_cpu = partial_vals.cpu()
     pi_cpu = partial_idxs.cpu()
     cand_cpu = cand_idx.cpu()
-    for r in range(min(rows, 5)):
+    for r in range(rows):
         _, top_idxs = torch.topk(base_f32[r], k=2)
         cands = set(cand_cpu[r].tolist())
         assert int(top_idxs[0]) in cands, (
@@ -115,6 +131,12 @@ def test_drafter_mxfp8_partials_top2_per_tile_exact(block_M, reverse, vocab):
             assert pi_cpu[r, 1].item() == 11
             assert pv_cpu[r, 0].item() == 15.0
             assert pv_cpu[r, 1].item() == 15.0
+        elif r == rows - 1 and num_tiles >= 2:
+            penult_t = num_tiles - 2
+            assert pi_cpu[r, 2 * penult_t].item() == penult_t * 64 + 3
+            assert pi_cpu[r, 2 * penult_t + 1].item() == penult_t * 64 + 4
+            assert pv_cpu[r, 2 * penult_t].item() == 18.0
+            assert pv_cpu[r, 2 * penult_t + 1].item() == 17.5
         last_t = num_tiles - 1
         if vocab - last_t * 64 == 1:
             assert pi_cpu[r, 2 * last_t].item() == last_t * 64
