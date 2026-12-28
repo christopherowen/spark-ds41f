@@ -1,7 +1,7 @@
 """Small kernels by rows: the base commit's against the ones that read their inputs before the first store. `small_rows.py`"""
 import torch
 
-from ab import compare
+from ab import bytes_in, compare, copies
 from base import load, sources
 from spark_ds41.tilelang import engram as new_engram, expert_offload as new_offload, mhc as new_mhc, norm as new_norm
 from vllm.config import VllmConfig, set_current_vllm_config
@@ -40,10 +40,12 @@ def norms_and_copies(gen):
                     args = args or own
                 if rows == 1:
                     print("norm", hidden, with_bf16, sources(kernels), flush=True)
-                keep, outs = x.clone(), [a for i, a in enumerate(args) if i in (1, 2, 3, 6) and a is not None]
-                run = lambda kernel: lambda i: kernel(*args)
-                compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: outs, count=1, served=lambda i: x.copy_(keep),
-                        note=dict(kernel="norm_cast", hidden=hidden, bf16=with_bf16, rows=rows))
+                read = next(i for i, a in enumerate(args) if isinstance(a, torch.Tensor) and a.data_ptr() == x.data_ptr())
+                written = [i for i in (1, 2, 3, 6) if args[i] is not None and i != read]
+                sets = copies(args)
+                run = lambda kernel: lambda i: kernel(*sets[i])
+                compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: [sets[i][w] for w in written], count=len(sets), each=bytes_in(args),
+                        served=lambda i: sets[i][read].copy_(args[read]), note=dict(kernel="norm_cast", hidden=hidden, bf16=with_bf16, rows=rows))
     kernels = {"base": old_offload.copy_valid_routes_kernel("bfloat16"), "new": new_offload.copy_valid_routes_kernel("bfloat16")}
     print("copy_valid_routes", sources(kernels), flush=True)
     for routes in (6, 36, 72, 288):
@@ -51,9 +53,9 @@ def norms_and_copies(gen):
             src, out = f32(routes, H).bfloat16(), torch.empty((routes, H), dtype=torch.bfloat16, device=DEVICE)
             pos = torch.where(torch.rand(routes, generator=gen, device=DEVICE) < valid, torch.randperm(routes, generator=gen, device=DEVICE), -1).to(torch.int32)
             out.zero_()  # rows without a source stay as they are
-            keep = src.clone()
-            run = lambda kernel: lambda i: kernel(src, pos, out, 1)
-            compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: [out], count=1, served=lambda i: src.copy_(keep),
+            sets = copies([src, pos, out])
+            run = lambda kernel: lambda i: kernel(*sets[i], 1)
+            compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: [sets[i][2]], count=len(sets), each=bytes_in(sets[0]), served=lambda i: sets[i][0].copy_(src),
                     note=dict(kernel="copy_valid_routes", routes=routes, valid=valid))
 
 
@@ -74,10 +76,10 @@ def main():
                 outs = [empty(torch.float32, rows, mult), empty(torch.float32, rows, mult, mult), empty(torch.float32, rows, mult), empty(torch.bfloat16, rows, H),
                         empty(torch.float8_e4m3fn, rows, H), empty(torch.uint8, rows, 4 * new_mhc.scale_words(H))]
                 args = [f32(rows, splits, mixes), f32(rows, splits).abs(), bf16(rows, H), f32(rows, splits).abs() * 100, f32(3), f32(mixes), bf16(H)]
-                keep = [a.clone() for a in args[:4]]
-                run = lambda kernel: lambda i: kernel(*args, *outs)
-                compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: [o for o in outs if write or o is not outs[3]], count=1,
-                        served=lambda i: [a.copy_(k) for a, k in zip(args, keep)], note=dict(kernel="finalize_prefill", bf16=write, rows=rows))
+                sets = copies([*args, *outs])
+                run = lambda kernel: lambda i: kernel(*sets[i])
+                compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: [o for j, o in enumerate(sets[i][len(args):]) if write or j != 3], count=len(sets), each=bytes_in(sets[0]),
+                        served=lambda i: [a.copy_(k) for a, k in zip(sets[i], args[:4])], note=dict(kernel="finalize_prefill", bf16=write, rows=rows))
         make = lambda module: module.finalize(H, H * mult, 1e-6, 1e-6, 3, 1e-6)
         kernels = {"base": make(old_mhc), "new": make(new_mhc)}
         print("finalize", sources(kernels), flush=True)
@@ -85,10 +87,10 @@ def main():
             outs = [empty(torch.float32, rows, mult), empty(torch.float32, rows, mult, mult), empty(torch.float32, rows, mult), empty(torch.bfloat16, rows, H),
                     empty(torch.float8_e4m3fn, rows, H), empty(torch.uint8, rows, 4 * new_mhc.scale_words(H))]
             args = [f32(splits, rows, 1, mixes), f32(splits, rows, 1).abs(), bf16(rows, H), f32(splits, rows).abs() * 100, f32(3), f32(mixes), bf16(H)]
-            keep = [a.clone() for a in args[:4]]
-            run = lambda kernel: lambda i: kernel(*args, *outs)
-            compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: outs, count=1,
-                    served=lambda i: [a.copy_(k) for a, k in zip(args, keep)], note=dict(kernel="finalize", rows=rows))
+            sets = copies([*args, *outs])
+            run = lambda kernel: lambda i: kernel(*sets[i])
+            compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: sets[i][len(args):], count=len(sets), each=bytes_in(sets[0]),
+                    served=lambda i: [a.copy_(k) for a, k in zip(sets[i], args[:4])], note=dict(kernel="finalize", rows=rows))
         for world in (1, 2, 4):
             columns = (mult + 1) * H // 8
             extra = {"world": world} if world > 1 else {}
@@ -99,10 +101,10 @@ def main():
                 out = empty(torch.bfloat16, rows, mult, H)
                 args = [bf16(rows, H) if world == 1 else bf16(world, rows, H), bf16(rows, mult, H), f32(rows, mult), f32(rows, mult, mult), bf16(8, rows, columns),
                         f32(mult, H), torch.arange(rows, device=DEVICE)]
-                keep = [a.clone() for a in args[:5]]
-                run = lambda kernel: lambda i: kernel(*args, out)
-                compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: [out], count=1,
-                        served=lambda i: [a.copy_(k) for a, k in zip(args, keep)], note=dict(kernel="engram_post_gate", ranks=world, rows=rows))
+                sets = copies([*args, out])
+                run = lambda kernel: lambda i: kernel(*sets[i])
+                compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: [sets[i][-1]], count=len(sets), each=bytes_in(sets[0]),
+                        served=lambda i: [a.copy_(k) for a, k in zip(sets[i], args[:5])], note=dict(kernel="engram_post_gate", ranks=world, rows=rows))
 
 
 main()

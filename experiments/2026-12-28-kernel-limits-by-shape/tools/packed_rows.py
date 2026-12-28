@@ -5,7 +5,7 @@
 """
 import torch
 
-from ab import compare
+from ab import bytes_in, compare, copies
 from base import load, sources
 from spark_ds41.tilelang import gemm as new
 from spark_ds41.tilelang.vocab import pack_bf16_weight
@@ -30,11 +30,11 @@ def main():
                 for rows in row_counts:
                     x, out = torch.randn((rows, K), generator=gen, device=DEVICE).bfloat16(), torch.empty((shards, rows, N), device=DEVICE)
                     entries = packed.exception_entries if packed.exceptions else packed.exception_entries[:0]
-                    keep = x.clone()
                     if not entries.numel():
                         entries = torch.zeros(1, dtype=torch.int32, device=DEVICE)
-                    run = lambda kernel: lambda i: kernel(x, packed.values, entries, packed.row_offsets, out)
-                    compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: [out], count=1, served=lambda i: x.copy_(keep),
+                    sets = copies([x, packed.values, entries, packed.row_offsets, out], most=16)  # each launch on weights of its own, as each layer has
+                    run = lambda kernel: lambda i: kernel(*sets[i])
+                    compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: [sets[i][4]], count=len(sets), each=bytes_in(sets[0]), served=lambda i: sets[i][0].copy_(x),
                             note=dict(kernel="packed_partials", outside=outside, tile=tile, rows=rows))
 
 

@@ -42,7 +42,8 @@ def main():
             tiled = {"tile_contiguous": True} if (n, k) in gemm.TILE_CONTIGUOUS_FP8 else {}
             layout = (n * k // 128, 128) if tiled else (n, k)
             words = -(-k // 128)
-            weights = [(fp8(*layout), scales(n // 32, words)) for _ in range(2)]
+            many = max(2, min(8, (400 << 20) // (n * k)))
+            weights = [(fp8(*layout), scales(n // 32, words)) for _ in range(many)]
             kernels = {f"tile{h}": make(c) for h, c in table["decode"].items()}
             repeated = {f"tile{h}": make(c) for h, c in table["decode_repeated"].items()}
             prefill = {"prefill": make(table["prefill"])}
@@ -57,8 +58,8 @@ def main():
                                                                                                 swap_grid=swap) for m, bn in ((256, 128), (128, 256)) for swap in (False, True)}
             for rows in dict.fromkeys(FEW + MANY):
                 pad = -(-rows // 384) * 384 if rows <= 384 else rows
-                x = [(fp8(pad, k), scales(pad, words)) for _ in range(2)]
-                out = [torch.empty((rows, n), dtype=torch.bfloat16, device=DEVICE) for _ in range(2)]
+                x = [(fp8(pad, k), scales(pad, words)) for _ in range(many)]
+                out = [torch.empty((rows, n), dtype=torch.bfloat16, device=DEVICE) for _ in range(many)]
                 arms = {}
                 if rows <= 128:
                     for label, kernel in kernels.items():
@@ -72,7 +73,7 @@ def main():
                         arms[label] = lambda i, kernel=kernel: kernel(x[i][0][:rows], weights[i][0], x[i][1][:rows], weights[i][1], out[i])
                 chosen = "prefill" if rows > decode_rows else f"tile{gemm.decode_tile_rows(rows, wide)}"
                 ab.BLOCKS, ab.PAIRS = (6, 4) if rows <= 200 else (4, 2)
-                compare(arms, chosen, lambda i: [out[i]], count=2, note=dict(projection=name, sparks=sparks, size=f"{n}x{k}", rows=rows, chosen=chosen))
+                compare(arms, chosen, lambda i: [out[i]], count=many, note=dict(projection=name, sparks=sparks, size=f"{n}x{k}", rows=rows, chosen=chosen))
             del weights, kernels, repeated, prefill, more, x, out, arms
             torch.cuda.empty_cache()
 

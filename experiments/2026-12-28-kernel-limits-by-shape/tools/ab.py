@@ -7,8 +7,8 @@ of up to `count` copies (cold, served) or a train of launches of copy 0 (warm), 
 host queues the launches. `served(i)` puts back into the cache what the kernel before writes: the state in which decode launches it.
 
 The GPU timer moves in steps of 1.024 us (found in 2026-12-28-mma-throughput), so a warm train lasts 500 us, a cold sample shorter than 250 us is taken four
-times as often, and samples are averaged without the lowest and the highest eighth instead of taking a median. Single launches kept the timer's phase (runs/one-launch: all
-values under 10 us lie 2 us apart), so a wait of random length goes before them; `timer.py` checks the result against trains of many launches. Ten blocks of eight pairs. The base is also
+times as often, and samples are averaged without the lowest and the highest eighth instead of taking a median. A single launch is reported in steps of about 2 us, whenever it
+starts (`timer.py`), so short kernels need a train in every state: `copies` makes the separate arguments that keep it cold. Ten blocks of eight pairs. The base is also
 timed against itself (`control`): a difference counts only outside what the control shows. One JSON line a case goes to AB_OUT.
 """
 import json, math, os, random, statistics, sys, time
@@ -22,6 +22,19 @@ OUT = os.environ.get("AB_OUT")
 buffers = []
 
 
+L2 = 12 << 20  # what a cold train may put back into the cache for the `served` state: half of it
+
+
+def copies(tensors, most=32, room=2 << 30):
+    """Separate copies of a kernel's arguments: up to `most` within `room` bytes. What is no tensor is shared."""
+    size = sum(t.numel() * t.element_size() for t in tensors if isinstance(t, torch.Tensor))
+    return [[t.clone() if isinstance(t, torch.Tensor) else t for t in tensors] for _ in range(max(1, min(most, room // max(size, 1))))]
+
+
+def bytes_in(tensors):
+    return sum(t.numel() * t.element_size() for t in tensors if isinstance(t, torch.Tensor))
+
+
 def timed(launch, count, state, served):
     for _ in range(1 + count * HOST_US // FLUSH_US):  # the GPU must be busy until the host has queued the whole train
         buffers[0].zero_()
@@ -30,7 +43,7 @@ def timed(launch, count, state, served):
     elif state == "served":
         for i in range(count):
             served(i)
-    if count * 8 < TRAIN_US:  # a wait of random length, so that a short sample starts anywhere between two steps of the timer
+    if count * 8 < TRAIN_US:  # a wait of random length: a short sample starts anywhere between two steps of the timer
         buffers[1][: random.randrange(1, buffers[1].numel())].zero_()
     begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
     begin.record()
@@ -46,7 +59,8 @@ def middle(values):
     return statistics.fmean(values[cut: len(values) - cut])
 
 
-def pair(base, other, count, state, served):
+def pair(base, other, count, state, served, fits):
+    count = min(count, fits) if state == "served" else count
     one = max(statistics.fmean(timed(base, 1, state, served) for _ in range(4)), 1)
     launches = min(math.ceil(TRAIN_US / one), 128 if state == "warm" else count)
     pairs = PAIRS if one * launches > TRAIN_US / 2 else 4 * PAIRS
@@ -68,7 +82,9 @@ def bytes_of(tensors):
     return [t.contiguous().reshape(-1).view(torch.uint8).clone() for t in tensors]
 
 
-def compare(arms, base, outputs, count=8, served=None, states=None, note=None, same=None):
+def compare(arms, base, outputs, count=8, served=None, states=None, note=None, same=None, each=0):
+    """`each`: the bytes one launch reads and writes; a `served` train is kept short enough for the cache."""
+    fits = max(1, L2 // each) if each else count
     if not buffers:
         buffers.extend(torch.empty(size, dtype=torch.uint8, device="cuda") for size in (FLUSH, 1 << 20))
     written = {}
@@ -89,7 +105,7 @@ def compare(arms, base, outputs, count=8, served=None, states=None, note=None, s
         if name == base:
             continue
         equal = all(torch.equal(a, b) for a, b in zip(written[base], written[name]))
-        row["arms"][name] = {"same_bytes": equal, **{s: pair(arms[base], launch, count, s, served)
+        row["arms"][name] = {"same_bytes": equal, **{s: pair(arms[base], launch, count, s, served, fits)
                                                      for s in states or (("cold", "served", "warm") if served else ("cold", "warm"))}}
     if OUT:
         with open(OUT, "a") as f:

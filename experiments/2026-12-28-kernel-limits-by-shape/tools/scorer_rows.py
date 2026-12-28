@@ -10,7 +10,7 @@ import sys
 
 import torch
 
-from ab import compare
+from ab import compare, copies
 from base import load, sources
 from spark_ds41.tilelang import indexer as new
 from vllm.config import VllmConfig, set_current_vllm_config
@@ -74,23 +74,24 @@ def main():
             for context in CONTEXTS:
                 args = inputs(context, requests, rows, live, width, gen)
                 note = dict(width=width, rows=total, live=live * requests, context=context)
-                count = 1 if context > 65536 or total > 100 else 4
                 if mode == "score":
                     scores = torch.empty((total, width), dtype=torch.bfloat16, device=DEVICE)
                     maxima = torch.empty((total, width // 32), dtype=torch.bfloat16, device=DEVICE)
                     size = new.page_bytes(PAGE)
                     plain = (args[0].view(torch.int8), args[1].view(torch.uint32).reshape(total, -1), args[2], args[3].view(torch.int8)[:, :size],
                              args[3].view(torch.uint32)[:, : size // 4], *args[4:], scores, maxima)
-                    run = lambda kernel: lambda i: kernel(*plain)
-                    compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: [scores, maxima], count=1, note=note,
+                    sets = copies(plain, most=16, room=4 << 30)
+                    run = lambda kernel: lambda i: kernel(*sets[i])
+                    compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: sets[i][-2:], count=len(sets), note=note,
                             same=live_only(args[5], width // 32))
                 else:
                     picked = torch.empty((total, new.INDEX_TOPK), dtype=torch.int32, device=DEVICE)
                     plans = {"base": base, "new": plan, "blocks": by_blocks, "all": by_all}
                     scratch = {k: [torch.empty(s, dtype=t, device=DEVICE) for s, t in p.scratch_specs(total)] for k, p in plans.items()}
-                    run = lambda k: lambda i: plans[k].run(*args, out=picked, scratch=scratch[k])
+                    sets = copies([*args, picked], most=16, room=4 << 30)
+                    run = lambda k: lambda i: plans[k].run(*sets[i][:-1], out=sets[i][-1], scratch=scratch[k])
                     note["route"] = "blocks" if base._should_use_blockmax(total) else "all"
-                    compare({k: run(k) for k in plans}, "base", lambda i: [picked], count=1, note=note, same=live_only(args[5]))
+                    compare({k: run(k) for k in plans}, "base", lambda i: [sets[i][-1]], count=len(sets), note=note, same=live_only(args[5]))
 
 
 main()

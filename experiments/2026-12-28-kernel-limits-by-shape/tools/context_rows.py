@@ -54,6 +54,11 @@ def main():
             slots = (torch.randperm(PAGES, generator=gen, device=DEVICE)[: rows // PAGE + 1, None] * PAGE + torch.arange(PAGE, device=DEVICE)).reshape(-1)[:rows]
             positions = torch.arange(rows, device=DEVICE)
             front = lambda module: module.context_kv_front_3layer(x.split(latent, dim=1), weights, 1e-6, positions, table, caches, [slots] * 3, PAGE)
+            many = 1 if rows > 96 else 24  # trains of launches: rows and slots of their own
+            xs = [x.clone() for _ in range(many)]
+            places = [torch.roll(slots, 0) if i == 0 else (torch.randperm(PAGES, generator=gen, device=DEVICE)[:1, None] * PAGE + torch.arange(PAGE, device=DEVICE)).reshape(-1)[:rows]
+                      for i in range(many)]
+            each = lambda module: lambda i: module.context_kv_front_3layer(xs[i].split(latent, dim=1), weights, 1e-6, positions, table, caches, [places[i]] * 3, PAGE)
             for module, name in ((old, "base"), (new, "new")):
                 want = []
                 for s in source:
@@ -69,8 +74,8 @@ def main():
                     torch.cuda.synchronize()
                     stale += not all(torch.equal(a, b) for a, b in zip(caches, want[i % 4]))
                 print(f"rows={rows} {name}: {stale} chained launches wrote other records", flush=True)
-            compare({"base": lambda i: front(old), "new": lambda i: front(new)}, "base", lambda i: caches, count=1,
-                    served=lambda i: x.copy_(source[0]), note=dict(kernel="context_front", rows=rows))
+            compare({"base": each(old), "new": each(new)}, "base", lambda i: caches, count=many,
+                    served=lambda i: xs[i].copy_(source[0]), note=dict(kernel="context_front", rows=rows))
             both = lambda module: lambda i: (quick(source[0], x), front(module))
             compare({"base": both(old), "new": both(new)}, "base", lambda i: caches, count=1, states=("warm",), note=dict(kernel="writer+front", rows=rows))
 

@@ -4,7 +4,7 @@ Half of the cases have logits rounded to quarters, so that many scores are equal
 """
 import torch
 
-from ab import compare
+from ab import bytes_in, compare, copies
 from base import load, sources
 from spark_ds41.tilelang import expert_offload as new
 from vllm.config import VllmConfig, set_current_vllm_config
@@ -24,9 +24,9 @@ def main():
                     logits = torch.randn((rows, EXPERTS), generator=gen, device=DEVICE) * 3
                     logits = ((logits * 4).round() / 4 if ties else logits).bfloat16()
                     bias = torch.zeros(EXPERTS, device=DEVICE) if ties else torch.randn(EXPERTS, generator=gen, device=DEVICE) / 10
-                    out, keep = torch.empty((rows, top_k), dtype=torch.int32, device=DEVICE), logits.clone()
-                    run = lambda kernel: lambda i: kernel(logits, bias, out, 1)
-                    compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: [out], count=1, served=lambda i: logits.copy_(keep),
+                    sets = copies([logits, bias, torch.empty((rows, top_k), dtype=torch.int32, device=DEVICE)])
+                    run = lambda kernel: lambda i: kernel(*sets[i], 1)
+                    compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: [sets[i][2]], count=len(sets), each=bytes_in(sets[0]), served=lambda i: sets[i][0].copy_(logits),
                             note=dict(kernel="router_lookahead_topk", top_k=top_k, rows=rows, ties=ties))
 
 

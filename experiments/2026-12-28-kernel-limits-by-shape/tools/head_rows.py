@@ -4,7 +4,7 @@
 """
 import torch
 
-from ab import compare
+from ab import compare, copies
 from base import load, sources
 from spark_ds41.tilelang import vocab as new
 from vllm.config import VllmConfig, set_current_vllm_config
@@ -30,11 +30,11 @@ def main():
             kernels = {"base": make(old), "new": make(new)}
             if 32 < rows <= 48:  # seven to nine requests: a tile between 32 and 64 rows, which the engine does not build
                 kernels["tile48"] = new.drafter_mxfp4_lm_head_kernel(pad, K, block_M=48)
-            run = lambda kernel: lambda i: kernel(x, x_scales, weight, scales, out)
-            keep = x.clone(), x_scales.clone()
-            compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: [out], count=1,
-                    served=lambda i: (x.copy_(keep[0]), x_scales.copy_(keep[1])), note=dict(vocabulary=n, rows=rows, tile=height, sources=sources({k: v for k, v in kernels.items() if k != "tile48"})))
-            del weight, scales, out
+            sets = copies([x, x_scales, weight, scales, out], most=4)
+            run = lambda kernel: lambda i: kernel(*sets[i])
+            compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: [sets[i][4]], count=len(sets),
+                    served=lambda i: (sets[i][0].copy_(x), sets[i][1].copy_(x_scales)), note=dict(vocabulary=n, rows=rows, tile=height, sources=sources({k: v for k, v in kernels.items() if k != "tile48"})))
+            del weight, scales, out, sets
             torch.cuda.empty_cache()
 
 
