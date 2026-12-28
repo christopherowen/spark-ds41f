@@ -11,6 +11,7 @@ import os
 import random
 import sys
 import time
+import zlib
 
 import torch
 
@@ -134,3 +135,27 @@ for n in (80, 4096, 0):
         out, us = lookup(ids, table)
         print(f"  {n or 'all'} rows, {state}: {(t[1] - t[0]) * 1e3:.1f} + {(t[2] - t[1]) * 1e3:.1f} ms, lookup of"
               f" {len(ids)} rows after it {us:.0f} us, bits equal:", right(out, ids), "cached", round(cached_mib()), "MiB", flush=True)
+
+print("fetched ahead: MADV_WILLNEED for every row, then a checksum by the CPU, which marks the pages as used:", flush=True)
+whole = memoryview(view)
+for n in (5, 80, 4096, 0):
+    for state in ("not in the page cache", "in it"):
+        if state != "in it":
+            drop()
+            ids = [rng.randrange(rows) for _ in range(n or 4096)]
+        spans = [(source.offset - start + i * row_bytes) for i in ids]
+        spans = [(a, a + row_bytes) for a in spans] if n else [(a, min(a + (8 << 20), length)) for a in range(0, length, 8 << 20)]
+        t = [time.perf_counter()]
+        for a, b in spans:
+            page = a // 4096 * 4096
+            if n:
+                view.madvise(mmap.MADV_WILLNEED, page, b - page)
+            else:
+                os.posix_fadvise(fd, start + a, b - a, os.POSIX_FADV_WILLNEED)
+        t.append(time.perf_counter())
+        for a, b in spans:
+            zlib.crc32(whole[a:b])
+        t.append(time.perf_counter())
+        out, us = lookup(ids, table)
+        print(f"  {n or 'all'} rows, {state}: {(t[1] - t[0]) * 1e3:.1f} + {(t[2] - t[1]) * 1e3:.1f} ms, lookup of"
+              f" {len(ids)} rows after it {us:.0f} us, bits equal:", right(out, ids), flush=True)
