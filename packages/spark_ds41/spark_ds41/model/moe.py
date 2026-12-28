@@ -107,6 +107,11 @@ def provided_local_sp_shared(module: nn.Module) -> _LocalSPShared | None:
     return None
 
 
+def local_sp_shared_active() -> bool:
+    """Whether the shared expert's output holds this rank's rows only, for some module."""
+    return bool(_LOCAL_SP_SHARED)
+
+
 def provided_local_sp_shared_span(tensor: torch.Tensor) -> tuple[int, int] | None:
     for entry in reversed(_LOCAL_SP_SHARED):
         if entry.tensor is tensor:

@@ -4522,14 +4522,6 @@ __device__ __forceinline__ uint32_t tl_atomic_add_acq_rel_u32(uint32_t* p, uint3
   return old;
 }
 
-// The row of the shared expert's output that belongs to row ``tok``, -1 without one.
-// ``has_shared``: 0 no rows, 1 every row, else rows start..stop as stop << 16 | start.
-__device__ __forceinline__ int tl_w2_shared_row(int has_shared, int tok) {
-  if (has_shared <= 1) return has_shared ? tok : -1;
-  const int start = has_shared & 0xffff;
-  return (tok >= start && tok < (has_shared >> 16)) ? tok - start : -1;
-}
-
 template <int TOPK>
 __device__ __forceinline__ int tl_w2_write_dead_rows(
     const int* __restrict__ route_pos,
@@ -4570,9 +4562,8 @@ __device__ __forceinline__ int tl_w2_write_dead_rows(
     total_dead += n_dead;
     for (int i = 0; i < n_dead; ++i) {
       const int dtok = sm_buf[1 + i];
-      const int srow = tl_w2_shared_row(has_shared, dtok);
-      if (srow >= 0) {
-        const uint16_t sbits = sh[(size_t)srow * hidden + col];
+      if (has_shared) {
+        const uint16_t sbits = sh[(size_t)dtok * hidden + col];
         const float sf = __fadd_rn(
             0.0f, __bfloat162float(*reinterpret_cast<const __nv_bfloat16*>(&sbits)));
         const __nv_bfloat16 ob = __float2bfloat16_rn(sf);
@@ -4682,9 +4673,8 @@ __device__ __forceinline__ int tl_w2_fused_combine_epilogue(
       const float vf = __bfloat162float(*reinterpret_cast<const __nv_bfloat16*>(&bits));
       acc = __fadd_rn(acc, vf);
     }
-    const int srow = tl_w2_shared_row(has_shared, tok);
-    if (srow >= 0) {
-      const uint16_t sbits = sh[(size_t)srow * hidden + col];
+    if (has_shared) {
+      const uint16_t sbits = sh[(size_t)tok * hidden + col];
       const float sf = __bfloat162float(*reinterpret_cast<const __nv_bfloat16*>(&sbits));
       acc = __fadd_rn(acc, sf);
     }
@@ -5329,7 +5319,6 @@ def _w2_fused_combine_1bit_impl(
 
     M, tiles, num_experts, num_exc = T.dynamic("M, tiles, num_experts, num_exc")
     n_counters = T.dynamic("n_counters") if use_roce else None
-    shared_rows = T.dynamic("shared_rows")
     b_shape = (num_experts * n_slabs * k_full, slab_N, block_K)
     bt_shape = (num_experts * n_slabs, slab_N, tail // 2)
     total_k_tiles = num_experts * n_slabs * k_blocks
@@ -5937,7 +5926,7 @@ def _w2_fused_combine_1bit_impl(
             RoutePos: T.Tensor((M, topk), T.int32),
             Scratch: T.Tensor((M, topk, N), T.bfloat16),
             DoneCnt: T.Tensor((M, n_slabs), T.uint32),
-            Shared: T.Tensor((shared_rows, N), T.bfloat16),
+            Shared: T.Tensor((M, N), T.bfloat16),
             Out: T.Tensor((M, N), T.bfloat16),
             has_shared: T.int32,
         ):
@@ -5984,7 +5973,7 @@ def _w2_fused_combine_1bit_impl(
             RoutePos: T.Tensor((M, topk), T.int32),
             Scratch: T.Tensor((M, topk, N), T.bfloat16),
             DoneCnt: T.Tensor((M, n_slabs), T.uint32),
-            Shared: T.Tensor((shared_rows, N), T.bfloat16),
+            Shared: T.Tensor((M, N), T.bfloat16),
             Out: T.Tensor((M, N), T.bfloat16),
             has_shared: T.int32,
         ):
@@ -9099,8 +9088,13 @@ class MoeExpertsV41Plan:
                     sc2 = (c2, c2_2, n2, b2)
         rows = topk_ids.shape[0]
         # A step split over the Sparks asks for its rows later (``out`` None): these
-        # kernels then write ``defer_out``, and the combine copies from it.
-        target = defer_out if out is None else out
+        # kernels then write ``defer_out``, and the combine copies from it. They add the
+        # shared expert to every row, so not where a Spark holds its own rows of it only.
+        target = out
+        if out is None and shared_span is None:
+            from spark_ds41.model.moe import local_sp_shared_active
+
+            target = None if local_sp_shared_active() else defer_out
         if (
             self.has_decode_1bit
             and target is not None
@@ -9118,7 +9112,7 @@ class MoeExpertsV41Plan:
                 raise AssertionError(
                     "only a shared input folds a wider combine into BF16"
                 )
-            self._run_decode_1bit(
+            done = self._run_decode_1bit(
                 x,
                 topk_ids,
                 topk_weights,
@@ -9129,11 +9123,9 @@ class MoeExpertsV41Plan:
                 shared=None if skip_shared else shared,
                 direct_roce=None if skip_shared or out is None else direct_roce,
                 expert_to_slot=expert_to_slot,
-                local_shared=out is None,
-                shared_span=shared_span,
             )
             if out is not None:
-                return out
+                return done
 
             def combine(start, stop, rows_out):
                 rows_out.copy_(target[start:stop])
@@ -9245,13 +9237,7 @@ class MoeExpertsV41Plan:
         shared=None,
         direct_roce=None,
         expert_to_slot=None,
-        local_shared=False,
-        shared_span=None,
     ):
-        """``run`` with the one-bit kernels, into ``out``. With ``local_shared`` (a step
-        split over the Sparks) ``shared`` may hold this Spark's rows only, which are
-        ``shared_span`` or as ``provide_local_sp_shared`` says, and the second half of the
-        shared expert may still run on another stream."""
         rows = topk_ids.shape[0]
         if rows == 0:
             if callable(shared):
@@ -9315,7 +9301,6 @@ class MoeExpertsV41Plan:
 
         if (
             rows == 2
-            and not local_shared
             and self.has_mega_decode_1bit
             and hasattr(self, "decode_mega_1bit")
         ):
@@ -9440,18 +9425,6 @@ class MoeExpertsV41Plan:
             shared = shared()
         has_sh = 1 if shared is not None else 0
         sh_buf = shared[:rows] if shared is not None else out[:rows]
-        if local_shared and shared is not None:
-            from spark_ds41.model.kernels import current_ab_ffn_state
-            from spark_ds41.model.moe import provided_local_sp_shared_span
-
-            wait_second_half = current_ab_ffn_state()[1]
-            if wait_second_half is not None:
-                wait_second_half()
-            span = shared_span or provided_local_sp_shared_span(shared)
-            if span is not None:
-                start, stop = span
-                has_sh = stop << 16 | start if stop > start else 0
-                sh_buf = shared[: stop - start] if stop > start else out[:rows]
         w2_tail_args = (bt2,) if bt2 is not None else ()
         if direct_roce is not None:
             from .roce_direct import staging_spec
@@ -9831,6 +9804,10 @@ class MoeExpertsV41Plan:
             )
             if strip_idx == 0 and callable(shared):
                 shared = shared()
+            if strip_idx == 0 and shared_span is None and isinstance(shared, torch.Tensor):
+                from spark_ds41.model.moe import provided_local_sp_shared_span
+
+                shared_span = provided_local_sp_shared_span(shared)
             if skip_shared:
                 dispatch.combine(
                     y,

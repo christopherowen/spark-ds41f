@@ -1406,10 +1406,9 @@ def test_decode_1bit_parity_deadrows_and_cudagraph_replay(hidden: int, intermedi
 @pytest.mark.parametrize("intermediate, sparks", [(1152, 2), (768, 3), (576, 4)])
 def test_a_split_step_gets_the_one_bit_kernels(monkeypatch, intermediate, sparks, rows):
     """A step split over the Sparks takes the one-bit kernels up to their row limit, with
-    the bits of the combine that the exchange launches itself: with every shared row, of
-    which the second half is there only once somebody waits for it, with this Spark's
-    shared rows only, and with none."""
-    from spark_ds41.model import kernels
+    the bits of the combine that the exchange launches itself, with the shared expert's rows
+    and without. Where a Spark holds its own shared rows only, the other kernels run, and
+    add them to those rows alone."""
     from spark_ds41.model.moe import provide_local_sp_shared
 
     num_experts, topk, hidden = 32, 6, 5120
@@ -1449,35 +1448,21 @@ def test_a_split_step_gets_the_one_bit_kernels(monkeypatch, intermediate, sparks
     whole = lambda: torch.full(
         (rows, hidden), float("nan"), dtype=torch.bfloat16, device=DEVICE
     )
-    want = pieces(run(shared))
+    full, bare = pieces(run(shared)), pieces(run(None, skip_shared=True))
     assert calls == []
-
-    late, waits = shared.clone(), []
-    late[rows // 2 :] = float("nan")
-
-    def wait():
-        if not waits:
-            late[rows // 2 :].copy_(shared[rows // 2 :])
-        waits.append(1)
-
-    state = kernels._AB_FFN_STATE.set((rows // sparks // 2, wait))
-    try:
-        got = pieces(run(late, defer_out=whole()))
-    finally:
-        kernels._AB_FFN_STATE.reset(state)
-    assert waits and torch.equal(got, want)
-
-    for rank in range(sparks):
-        start, stop = cuts[rank], cuts[rank + 1]
-        local = shared[start:stop].clone()
-        with provide_local_sp_shared(None, local, start, stop):
-            want = pieces(run(local))
-            got = pieces(run(local, defer_out=whole()))
-        assert torch.equal(got, want)
-    want = pieces(run(None, skip_shared=True))
-    assert torch.equal(pieces(run(None, skip_shared=True, defer_out=whole())), want)
-    assert len(calls) == sparks + 2
+    assert torch.equal(pieces(run(shared, defer_out=whole())), full)
+    assert torch.equal(pieces(run(lambda: shared, defer_out=whole())), full)
+    assert torch.equal(pieces(run(None, skip_shared=True, defer_out=whole())), bare)
+    assert len(calls) == 3
     assert int(plan._decode_done_cnt.sum().item()) == 0
+    for start, stop in zip(cuts, cuts[1:]):
+        local = shared[start:stop].clone()
+        want = bare.clone()
+        want[start:stop] = full[start:stop]
+        for options in ({}, {"defer_out": whole()}):
+            with provide_local_sp_shared(None, local, start, stop):
+                assert torch.equal(pieces(run(local, **options)), want), (start, options.keys())
+    assert len(calls) == 3
 
 
 @pytest.mark.parametrize("intermediate, world_size", [(2304, 1), (1152, 2)])
