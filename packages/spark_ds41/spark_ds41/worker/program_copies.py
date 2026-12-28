@@ -2,8 +2,9 @@
 """Moves the host's copies of loaded GPU programs out of memory.
 
 Torch, cuBLAS and TileLang load GPU programs (ELF files for CUDA) whole, and the loader and
-the CUDA driver each keep a copy of every one in ordinary memory: 0.9 GiB in an engine that
-is ready to serve. They are read again only when a kernel starts for the first time. Here
+the CUDA driver each keep a copy of every one in ordinary memory, and the driver also the
+image it made of it for the GPU: 1.1 GiB in an engine that is ready to serve. They are read
+again only when a kernel starts for the first time. Here
 their pages become a private mapping of an unlinked file with the same bytes, which the
 kernel can drop and read again. A reader sees no difference, and a writer gets a page of its
 own, as it would have. Nothing writes to a program once it is loaded, so call this when no
@@ -25,6 +26,7 @@ _PAGE = mmap.PAGESIZE
 _MAGIC = np.frombuffer(b"\x7fELF\x02\x01\x01\x41", dtype=np.uint64)[0]  # an ELF file for CUDA
 _MACHINE_CUDA = 190
 _PIECE = 64 << 20
+_MIN_IMAGE = 1 << 20
 _MADV_PAGEOUT = 21
 _MAP_FIXED = 0x10
 
@@ -73,6 +75,61 @@ def find_programs(memory: int) -> list[tuple[int, int]]:
                         past = past_it
     finally:
         os.close(pagemap)
+    return found
+
+
+def _large_allocations(memory: int) -> list[tuple[int, int]]:
+    """(start, end) of malloc's mappings of a single large allocation: a page that starts
+    with no previous size and a size of whole pages with the flag for "mapped"."""
+    found = []
+    with open("/proc/self/maps") as f:
+        maps = f.read()
+    pagemap = os.open("/proc/self/pagemap", os.O_RDONLY)
+    try:
+        for start, end in _anonymous_runs(maps, pagemap):
+            for at in range(start, end, _PIECE):
+                try:
+                    data = os.pread(memory, min(_PIECE, end - at), at)
+                except OSError:
+                    break
+                words = np.frombuffer(data, dtype=np.uint64).reshape(-1, _PAGE // 8)
+                size = words[:, 1]
+                whole = (words[:, 0] == 0) & (size % _PAGE == 2) & (size >= _MIN_IMAGE)
+                for page in np.flatnonzero(whole & (size < 1 << 30)):
+                    first = at + int(page) * _PAGE
+                    found.append((first, first + int(size[page]) - 2))
+    finally:
+        os.close(pagemap)
+    return found
+
+
+def find_images(programs: list[tuple[int, int]], memory: int) -> list[tuple[int, int]]:
+    """(start, end) of the driver's images of the large ``programs``: allocations a little
+    larger than a program, with the program's bytes at other places."""
+    large = {}  # one copy of each
+    for start, end in programs:
+        if end - start >= _MIN_IMAGE:
+            large[end - start, os.pread(memory, 4096, (start + end) // 2)] = start
+    found = []
+    for start, end in _large_allocations(memory):
+        try:
+            data = os.pread(memory, end - start, start)
+        except OSError:  # not an allocation, or freed since
+            continue
+        if len(data) != end - start or data[16:23] == b"\x7fELF\x02\x01\x01":
+            continue
+        step = len(data) // 9 // 16 * 16
+        samples = [data[at : at + 64] for at in range(step, 9 * step, step)]
+        samples = [sample for sample in samples if any(sample)]
+        if len(samples) < 6:
+            continue
+        for (size, _), program_start in large.items():
+            if not 0.8 * len(data) <= size <= len(data):
+                continue
+            program = os.pread(memory, size, program_start)
+            if sum(sample in program for sample in samples) >= len(samples) - 1:
+                found.append((start, end))
+                break
     return found
 
 
@@ -132,11 +189,12 @@ def move_to_file(spans: list[tuple[int, int]], directory: str, memory: int) -> i
 
 
 def move_program_copies_to_file(directory: str) -> tuple[int, int]:
-    """Move every GPU program's host copies to a file in ``directory``.
+    """Move every GPU program's host copies and images to a file in ``directory``.
     Returns how many there were and their bytes."""
     memory = os.open("/proc/self/mem", os.O_RDONLY)
     try:
         spans = find_programs(memory)
+        spans += find_images(spans, memory)
         return len(spans), move_to_file(spans, directory, memory)
     finally:
         os.close(memory)
