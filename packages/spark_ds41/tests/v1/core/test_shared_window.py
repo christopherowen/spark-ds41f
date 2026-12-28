@@ -101,7 +101,12 @@ class SerialEngine(ends.Engine):
         self.manager = make_manager(num_blocks, size)
         scheduler = NS(
             kv_cache_manager=self.manager, connector=None,
-            vllm_config=NS(model_config=NS(), speculative_config=NS(method="dspark")),
+            vllm_config=NS(
+                max_in_flight_tokens=2 * chunk,
+                scheduler_config=NS(max_num_batched_tokens=chunk),
+                model_config=NS(max_model_len=1 << 20),
+                speculative_config=NS(method="dspark"),
+            ),
         )
         if share:
             install_shared_windows(scheduler)
@@ -358,6 +363,19 @@ def test_the_sizing_covers_the_peak(size, chunk):
         engine = SerialEngine(num_blocks=needed + 1, size=size, chunk=chunk)
         engine.run(engine.request(words(length), words(30, 2)))
         assert engine.peak <= needed
+
+
+def test_admission_asks_for_no_more_than_the_pool_was_sized_for():
+    engine = SerialEngine(num_blocks=20)
+    managers = engine.manager.coordinator.single_type_managers
+    config = NS(
+        max_in_flight_tokens=2 * CHUNK,
+        scheduler_config=NS(max_num_batched_tokens=CHUNK),
+        model_config=NS(max_model_len=1 << 20),
+    )
+    for m in managers[1:-1]:
+        sized = m.max_allocated_blocks_per_request(m.manager_config, WINDOW, False, config)
+        assert m.max_admission_blocks_per_request == sized
 
 
 def test_what_allocation_takes_is_what_was_counted():

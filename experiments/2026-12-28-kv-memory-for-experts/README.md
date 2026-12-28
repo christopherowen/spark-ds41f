@@ -109,3 +109,31 @@ Each step is a separate change with its own runs.
 
 `tests/v1/core/test_lent_blocks.py` runs the real KV manager against workers that empty the lent
 blocks in every step for which the scheduler does not ask for them.
+
+## What the smaller pool holds
+
+While a long prompt is being filled, today's pool has 12,076 - 7,680 = 4,396 blocks for text. The
+shared one has 5,040 - 883 = 4,157, and the full context needs 4,096 of them, in both cases for one
+such request. What the smaller pool holds less of is ended conversations between long prompts,
+and those are what step 3 keeps on the drive. `scripts/kv_capacity.py --shared-windows` computes
+these figures for any recipe. (Arithmetic. The surveys below ran the full context.)
+
+The change is not only for one Spark: every shape sizes its pool for two chunks in flight. For the
+shapes of `config/cluster.json` the window blocks for the prompt being filled go from 4,320 to 352
+on `tp4-ring` (0.84 GiB on each node), from 3,840 to 531 on `tp2-direct` (0.70 GiB) and from 3,600
+to 719 on `tp3-triangle` (0.61 GiB). Nothing was run on those shapes.
+
+## Commands
+
+On the node, in the checkout, with the node held (`~/spark-hold.json`):
+
+```bash
+X=experiments/2026-12-28-kv-memory-for-experts
+bash $X/arm.sh NAME PROFILE GROUPS OUTDIR            # one boot
+WATCH=1 bash $X/arm.sh survey-full shared full ~/kvm-runs/1
+bash $X/arms.sh OUTDIR GROUPS base shared shared base # several, one after the other
+```
+
+`keep.py` runs in the image, with the package's folder on `PYTHONPATH`. The profiles `base`,
+`shared` and `lent` are for 4 KiB pages (`tp1-4k`), `tp1-base`, `tp1-shared` and `tp1-lent` for
+64 KiB pages. They need `config/nodes-tp1.local.json` on the node.
