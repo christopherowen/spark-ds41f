@@ -1,0 +1,10 @@
+profile: experiments/2026-12-28-prompt-gaps/tp1.local.json on dgx4
+live:    stopped: 1 nodes, TP1, context 1,048,576, KV 2.6 GiB, image spark-ds41f:exp-candidate-91-r12, started from experiments/2026-12-28-prompt-gaps/tp1.local.json
+plan:    1 nodes, TP1, context 1,048,576, KV 2.6 GiB, image spark-ds41f:exp-candidate-91-r12
+shape:   unchanged
+start plan (fail-closed startup memory guards):
+  every node: drop clean caches, compact memory and put it in order by DRAM half (host.defragment_before_start)
+  dgx4: pre-arm startup memguard, launch rank 0
+  API key: none, any is accepted (set.server.api_key of config/site.json)
+  wait for API/JIT readiness, then switch every node to steady memguard
+  conversations saved on NVMe: kept if this image, model and settings wrote them

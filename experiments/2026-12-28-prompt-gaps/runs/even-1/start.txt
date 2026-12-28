@@ -12,3 +12,8 @@ dgx4: MemAvailable 117.6 GiB after the old engine stopped
 dgx4: startup memguard active for prompt-gaps (threshold 3 GiB, interval 0.25s, no warn line, mode prelaunch)
 dgx4: launched 02a8784d21f018b7df0ef0a153faeff436fc4437f653a1b87d77d742048f247b (+7.8s)
 waiting up to 3600s for dgx4 API readiness. A first start compiles every kernel into the JIT cache and can take 45 minutes; later starts take about two minutes. Leave it running: a second `cluster start` does not speed it up
+still starting after 1m00s; dgx4 (MemAvailable 13.2 GiB): 2026-12-28 22:29:09  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, 
+API ready; JIT/autotuning startup has completed
+API ready at +105.6s
+dgx4: steady memguard active for prompt-gaps (threshold 2 GiB, interval 2s, no warn line, mode running)
+cluster ready; memory guards are active on all nodes (+105.9s)
