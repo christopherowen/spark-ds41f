@@ -11,12 +11,12 @@
       "revision": "770a0d5eab903ce8c34f7fd24334cb190dabae94",
       "revision_url": "https://github.com/vllm-project/vllm/commit/770a0d5eab903ce8c34f7fd24334cb190dabae94",
       "role": "serving source: canonical vllm-project/vllm v0.36.0 (770a0d5eab90) on CUDA 13.5 base with thin integration seam patches; Spark runtime code lives in packages/spark_ds41",
-      "patch_series": "experiments/2026-12-27-candidate-91/vllm-r11/series",
+      "patch_series": "experiments/2026-12-28-retire-nccl/vllm/series",
       "prebuilt_native": true,
       "patch_count": 58,
-      "patchset_sha256": "4b18e6a2b43df4e9118d8eab291919e887562b90b4c6786c67f47407eeba6ab7",
-      "patch_head": "4d506b050df6298cfa18c2cdfd43a744ae8f64aa",
-      "expected_tree": "92ceaa8738717fadbe818f5b49401f728adf84ff"
+      "patchset_sha256": "f8a5f449763c5006d2adc52080f056c3193a7fb170c1415263085040e2e4b4bb",
+      "patch_head": "48d38ecac759aaf3cd8103475bb567fb878f186c",
+      "expected_tree": "7be04c02548fa50ffa4a848d0d4cde4a39c616d2"
     },
     "vllm_base_image": {
       "kind": "oci",
@@ -69,10 +69,10 @@
       "version": "0.9.4",
       "role": "sparknet 0.9.4 + 14 patches (DirectMesh variable-split alltoallv across direct/switched/chain3/ring4, 3-slot pipelined RoCE collectives, sparknet.distributed PyTorch ProcessGroup backend, NCCL-free topology rendering, capture-invariant direct RDMA handle, sliced two-step exchange, and chain3 middle rank-0 head relay)",
       "patch_series": "experiments/2026-12-28-retire-nccl/sparknet/series",
-      "expected_tree": "94106fa04656738fa994eb1c7effddcc53bde848",
-      "patch_head": "2684302aa4037b33dd504e0796932e8277c85c92",
+      "expected_tree": "6e791039927ab10b2f17a238665729b730eda423",
+      "patch_head": "db60e0e1fd488fd8af7e5f89595f99373455f036",
       "patch_count": 14,
-      "patchset_sha256": "c36b7a71654df54fe0061d7d76866c75d756c7539858e03dae43f82f056d2006"
+      "patchset_sha256": "4e42bdef3c82b5e21d79bb2625711737dedf605adede6a4686df38fe9e9797d0"
     }
   },
   "references": {

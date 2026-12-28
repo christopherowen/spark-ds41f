@@ -1,0 +1,94 @@
+From f6d40c448ec745972fa97775a1a108a0a375b74c Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 16:04:48 +0000
+Subject: [PATCH] Use Gloo process groups without ProcessGroupNCCL under
+ VLLM_DISABLE_PYNCCL
+
+Upstream base: 770a0d5eab903ce8c34f7fd24334cb190dabae94 (v0.36.0) plus 0001-0059.
+Rationale:
+When VLLM_DISABLE_PYNCCL=1 is active (SparkNet RoCE-only serving and collective
+probing), every GPU TP/PP collective executes over SparkNet one-shot RoCE and
+DirectMesh while control collectives execute on cpu_group (Gloo). Previously,
+init_distributed_environment still defaulted backend="nccl" for world_size > 1
+and invoked split_group with cuda:nccl, eagerly calling ncclGetUniqueId and
+ncclCommInitRank on ProcessGroupNCCL at startup. Switch backend="nccl" to
+"gloo" under VLLM_DISABLE_PYNCCL=1, bypass NCCL-only split_group, and alias
+device_group to cpu_group so zero NCCL communicators, sockets, threads, or GPU
+buffers are ever created.
+Quality: bit-identical serving and collective semantics; eliminates unused
+ProcessGroupNCCL memory and background threads.
+Tests: 4-node probe_collectives.py --benchmark and 2-boot serving under
+LD_PRELOAD zero-NCCL symbol trap.
+Upstream status: SparkNet RoCE-only policy follow-up to 0025.
+---
+ vllm/distributed/parallel_state.py | 25 +++++++++++++++----------
+ 1 file changed, 15 insertions(+), 10 deletions(-)
+
+diff --git a/vllm/distributed/parallel_state.py b/vllm/distributed/parallel_state.py
+index 522c22f70..280dad6db 100644
+--- a/vllm/distributed/parallel_state.py
++++ b/vllm/distributed/parallel_state.py
+@@ -526,7 +526,10 @@ class GroupCoordinator:
+ 
+         # VLLM_DISTRIBUTED_USE_SPLIT_GROUP gates the new ``split_group``
+         # codepath. Default (False) preserves the legacy ``new_group`` path.
+-        if envs.VLLM_DISTRIBUTED_USE_SPLIT_GROUP:
++        if (
++            envs.VLLM_DISTRIBUTED_USE_SPLIT_GROUP
++            and str(torch_distributed_backend) != "gloo"
++        ):
+             self_device_group, self_cpu_group = _create_subgroups_split_group(
+                 group_ranks, group_name, torch_distributed_backend
+             )
+@@ -546,7 +549,9 @@ class GroupCoordinator:
+                     cpu_group = torch.distributed.new_group(
+                         ranks, backend="gloo", timeout=self.cpu_timeout
+                     )
+-                if len(ranks) == 1 and torch_distributed_backend == "nccl":
++                if (
++                    len(ranks) == 1 and torch_distributed_backend == "nccl"
++                ) or str(torch_distributed_backend) == "gloo":
+                     # Avoid PyTorch 2.16 / NCCL 2.32+ allocating ~390 MiB per
+                     # singleton subgroup whose collectives all short-circuit.
+                     device_group = cpu_group
+@@ -2067,13 +2072,13 @@ def init_distributed_environment(
+                 rank,
+                 distributed_init_method,
+             )
++    if (
++        (world_size == 1 or envs.VLLM_DISABLE_PYNCCL)
++        and backend == "nccl"
++        and torch.distributed.is_gloo_available()
++    ):
++        backend = "gloo"
+     if not torch.distributed.is_initialized():
+-        if (
+-            world_size == 1
+-            and backend == "nccl"
+-            and torch.distributed.is_gloo_available()
+-        ):
+-            backend = "gloo"
+         logger.info(
+             "world_size=%d rank=%d local_rank=%d distributed_init_method=%s backend=%s",
+             world_size,
+@@ -2100,7 +2105,7 @@ def init_distributed_environment(
+             store = torch.distributed.FileStore(
+                 distributed_init_method.removeprefix("file://"), world_size
+             )
+-        if envs.VLLM_DISTRIBUTED_USE_SPLIT_GROUP:
++        if envs.VLLM_DISTRIBUTED_USE_SPLIT_GROUP and backend != "gloo":
+             # split_group needs local_rank early to compute device_id for
+             # the eager init. local_rank is not available in torch
+             # ProcessGroup, see https://github.com/pytorch/pytorch/issues/122816
+@@ -2141,7 +2146,7 @@ def init_distributed_environment(
+                     "Elastic EP is not yet supported with multi-node TP/PP"
+                 )
+ 
+-    if envs.VLLM_DISTRIBUTED_USE_SPLIT_GROUP and torch.accelerator.is_available():
++    if envs.VLLM_DISTRIBUTED_USE_SPLIT_GROUP and backend != "gloo" and torch.accelerator.is_available():
+         _validate_default_pg_for_split_group()
+ 
+     # set the local rank
+-- 
+2.43.0
+
