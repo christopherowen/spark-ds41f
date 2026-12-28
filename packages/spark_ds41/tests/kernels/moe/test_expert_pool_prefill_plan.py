@@ -160,7 +160,8 @@ def test_memory_goes_and_comes_back():
 
 def test_the_kv_cache_takes_the_last_slots_and_a_prompt_the_ones_before(monkeypatch):
     pool = _bare_pool()
-    pool.memory_slots, pool.kv_slots, pool.mapped_slots, pool._allocated = 4, 2, 10, True
+    pool.memory_slots, pool.mapped_slots, pool._allocated = 4, 9, True
+    pool.kv_steps, pool.kv_slots = (0, 2, 3), 3
     moves = []
 
     def move(to: int) -> bool:
@@ -176,27 +177,32 @@ def test_the_kv_cache_takes_the_last_slots_and_a_prompt_the_ones_before(monkeypa
             pool.prepare_memory(rows, prompt_under_way=False)
         return list(moves)
 
-    monkeypatch.setattr(kv_memory, "wanted", True)
-    assert steps(1, 9) == [(10, 14)]
-    monkeypatch.setattr(kv_memory, "wanted", False)
+    monkeypatch.setattr(kv_memory, "wanted", 1 << 30)
+    assert steps(1, 9) == [(9, 13)]
+    monkeypatch.setattr(kv_memory, "wanted", 1)
+    assert steps(1, 9) == [(13, 14)]
+    monkeypatch.setattr(kv_memory, "wanted", 0)
     assert steps(1, 9) == [(14, 16)]
-    assert steps(8192) == [(16, 10)]
-    assert steps(1) == [(10, 16)]
+    assert steps(8192) == [(16, 9)]
+    assert steps(1) == [(9, 16)]
     moves.clear()
-    pool.release_kv_memory()
-    pool.release_kv_memory()
+    pool.release_kv_memory(1)
+    pool.release_kv_memory(1)
     assert moves == [(16, 14)]
-    monkeypatch.setattr(kv_memory, "wanted", True)
+    monkeypatch.setattr(kv_memory, "wanted", 1)
     assert steps(1, 9) == []
-    assert steps(8192) == [(14, 10)]
     moves.clear()
-    pool.release_kv_memory()  # they gave it up for the prompt already
+    pool.release_kv_memory(2)
+    assert moves == [(14, 13)]
+    assert steps(8192) == [(13, 9)]
+    moves.clear()
+    pool.release_kv_memory(2)  # they gave it up for the prompt already
     assert moves == []
 
 
 @pytest.mark.parametrize(
     "option",
-    [{"prefill_scratch_in_slots": True}, {"prefill_memory_slots": 4}, {"kv_memory_slots": 4}],
+    [{"prefill_scratch_in_slots": True}, {"prefill_memory_slots": 4}, {"kv_memory_slots": [4]}],
 )
 def test_only_gpu_memory_is_lent(option: dict):
     with pytest.raises(ValueError, match="slot_memory"):
@@ -252,7 +258,9 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
     shared = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
 
     away = 32 if lend else 0  # slots whose memory the prompt takes
-    for_kv = 8 if lend else 0  # and those whose memory a long context's KV blocks take
+    # and those whose memory a long context's KV blocks take, one, two or three parts of them
+    for_kv = [3, 5, 8] if lend else []
+    kv = for_kv[-1] if lend else 0
 
     def serve(on: bool) -> tuple[int, int]:
         pool = GlobalExpertSlotPool(
@@ -260,7 +268,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
             prefill_next_use=on, prefill_scratch_in_slots=lend,
             prefill_memory_slots=away, kv_memory_slots=for_kv,
         )
-        monkeypatch.setattr(kv_memory, "wanted", False)
+        monkeypatch.setattr(kv_memory, "wanted", 0)
         try:
             views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
 
@@ -292,7 +300,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
 
             for left, chunk in reversed(list(enumerate(reversed(chunks[:-1])))):
                 pool.prepare_memory(4096, prompt_under_way=True)
-                assert pool.mapped_slots == slots - away - for_kv
+                assert pool.mapped_slots == slots - away - kv
                 pool.plan_prefill("a", planned, 4096 * left + 200, alone=True)
                 assert (pool.prefill_layers == planned) == on
                 for lid in range(planned):
@@ -304,21 +312,22 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                 assert int((pool.slot_owner_layer < planned).sum()) == slots
             for _ in range(8):  # a decode step between two chunks takes nothing back
                 pool.prepare_memory(1, prompt_under_way=True)
-            assert pool.mapped_slots == slots - away - for_kv
+            assert pool.mapped_slots == slots - away - kv
             pool.plan_prefill(None, 0, 0, alone=True)
             for lid in range(layers):
                 step(lid, chunks[-1][lid])
-            for wanted in (True, False):  # the KV cache keeps its part a while longer
+            for wanted in (3, 1, 0):  # the KV cache keeps its parts a while longer
                 monkeypatch.setattr(kv_memory, "wanted", wanted)
                 for _ in range(4):
                     pool.prepare_memory(1, prompt_under_way=False)
-                assert pool.mapped_slots == slots - for_kv * wanted
+                assert pool.mapped_slots == slots - ([0, *for_kv][wanted] if lend else 0)
                 for lid in range(layers):
                     step(lid, decode[lid])
-            pool.release_kv_memory()
-            assert pool.mapped_slots == slots - for_kv
-            for lid in range(layers):
-                step(lid, decode[lid])
+            for wanted in (1, 2, 3):
+                pool.release_kv_memory(wanted)
+                assert pool.mapped_slots == slots - ([0, *for_kv][wanted] if lend else 0)
+                for lid in range(layers):
+                    step(lid, decode[lid])
             for _ in range(4):
                 pool.prepare_memory(1, prompt_under_way=False)
             assert pool.mapped_slots == slots

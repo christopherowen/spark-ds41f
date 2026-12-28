@@ -57,9 +57,8 @@ class QuickDrive(WithDrive, Quick):
         if kept:
             blocks = self.pool.num_gpu_blocks
             self.lent = install_lent_blocks(
-                NS(kv_cache_manager=self.manager, connector=NS(lend_blocks=lambda lent: None),
-                   cache_config=NS(kv_cache_memory_bytes=blocks * 1000),
-                   scheduler_config=NS(max_num_batched_tokens=CHUNK)), kept * 1000)
+                NS(kv_cache_manager=self.manager, connector=NS(lend_blocks=lambda lent: None)),
+                [*range(kept, blocks, 589), blocks])
             plain = self.drive.take
             self.drive.take = lambda: (self.lent.step(), plain())[1]
 
@@ -72,7 +71,7 @@ ARMS = {
     "shared, 64 rows, 5,312": lambda: Quick(5_312, chunk=CHUNK, size=64),
     "shared, 32 rows, 5,792": lambda: Quick(5_792, chunk=CHUNK, size=32),
     "shared + drive, 5,040": lambda: QuickDrive(5_040, chunk=CHUNK),
-    "shared + drive + lent, 1,500 of 5,040": lambda: QuickDrive(5_040, chunk=CHUNK, kept=1_500),
+    "shared + drive + lent, 1,000 of 5,040": lambda: QuickDrive(5_040, chunk=CHUNK, kept=1_000),
 }
 
 

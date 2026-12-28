@@ -167,8 +167,10 @@ class SparkSchedulerMixin:
         configure_cluster_features(getattr(self, "vllm_config", None))
         install_sparse_grammar_output_wire()
         install_shared_windows(self)
-        if (kept := kv_memory.kept_bytes()) > 0:
-            install_lent_blocks(self, kept)
+        cache_config = getattr(self, "cache_config", None)
+        install_lent_blocks(
+            self, kv_memory.ends(getattr(cache_config, "kv_cache_memory_bytes", None))
+        )
         install_prefix_restore(self)
         spec_cfg = getattr(self.vllm_config, "speculative_config", None)
         self.sink_config = SinkConfig.for_model(self.vllm_config)

@@ -447,16 +447,18 @@ MAP_GRANULE = 2 << 20
 class _MappedDeviceArray:
     """GPU memory at one address whose end, from byte ``body``, can come and go.
 
-    ``map_tail`` and ``unmap_tail`` allocate and free it, or with ``cut`` only what lies
-    before or after that byte. Nothing may use the tail while it is unmapped, and the GPU must
-    be idle when it goes.
+    ``map_tail`` and ``unmap_tail`` allocate and free it. ``cuts`` divide it into parts, of
+    which the first ones may have memory without the rest. Nothing may use a part while it is
+    unmapped, and the GPU must be idle when it goes.
     """
 
-    def __init__(self, nbytes: int, body: int, device_id: int, cut: int | None = None) -> None:
+    def __init__(
+        self, nbytes: int, body: int, device_id: int, cuts: Sequence[int] = ()
+    ) -> None:
         self._cuda = ctypes.CDLL("libcuda.so.1")
         self.size = _align_up(max(1, nbytes), MAP_GRANULE)
         self.body = min(self.size, _align_up(body, MAP_GRANULE))
-        self.cut = self.size if cut is None else min(self.size, _align_up(cut, MAP_GRANULE))
+        self.cuts = [min(self.size, _align_up(cut, MAP_GRANULE)) for cut in cuts]
         self.device_id = int(device_id)
         self._handles: dict[int, tuple[ctypes.c_uint64, int]] = {}
         self._base = ctypes.c_uint64()
@@ -512,31 +514,32 @@ class _MappedDeviceArray:
     def tail_mapped(self) -> bool:
         return self.body in self._handles
 
-    def _pieces(self) -> list[tuple[int, int]]:
-        return [
-            (start, end)
-            for start, end in ((self.body, self.cut), (max(self.body, self.cut), self.size))
-            if start < end
-        ]
+    def _parts(self) -> list[tuple[int, int]]:
+        """Where each part starts and ends. One smaller than a granule may be empty."""
+        ends = [max(self.body, end) for end in (*self.cuts, self.size)]
+        return list(zip([self.body, *ends], ends))
 
-    def missing_bytes(self, whole: bool = True) -> int:
+    def missing_bytes(self, parts: int | None = None) -> int:
         """What ``map_tail`` would allocate."""
         return sum(
             end - start
-            for start, end in self._pieces()
-            if start not in self._handles and (whole or start < self.cut)
+            for start, end in self._parts()[:parts]
+            if start not in self._handles
         )
 
-    def map_tail(self, whole: bool = True) -> None:
-        """All of the tail, or only what lies before the cut."""
-        for start, end in self._pieces():
-            if whole or start < self.cut:
-                self._map(start, end - start)
+    def mapped_bytes(self, keep: int = 0) -> int:
+        """What ``unmap_tail`` would free."""
+        return sum(end - start for start, end in self._parts()[keep:] if start in self._handles)
 
-    def unmap_tail(self, whole: bool = True) -> None:
-        """All of the tail, or only what lies after the cut."""
-        for start, _ in self._pieces():
-            if whole or start >= self.cut:
+    def map_tail(self, parts: int | None = None) -> None:
+        """All of the tail, or its first ``parts`` parts."""
+        for start, end in self._parts()[:parts]:
+            self._map(start, end - start)
+
+    def unmap_tail(self, keep: int = 0) -> None:
+        """All of the tail, or what lies after its first ``keep`` parts."""
+        for start, end in self._parts()[keep:]:
+            if start < end:
                 self._unmap(start)
 
     def grow_body(self, nbytes: int) -> None:
@@ -2527,7 +2530,7 @@ class GlobalExpertSlotPool:
         prefill_next_use: bool = False,
         prefill_scratch_in_slots: bool = False,
         prefill_memory_slots: int = 0,
-        kv_memory_slots: int = 0,
+        kv_memory_slots: Sequence[int] = (),
     ) -> None:
         if total_slots <= 0:
             raise ValueError(f"total_slots ({total_slots}) must be >= 1")
@@ -2544,12 +2547,14 @@ class GlobalExpertSlotPool:
         self.lent_slots: int = 0
         self.meta = meta_template
         self.total_slots = int(total_slots)
-        # The last ``kv_slots`` slots have memory only while the KV cache does not need it, and
-        # the ``memory_slots`` before them only between long prompts, which need it for their
-        # other buffers. The slots before ``mapped_slots`` have memory now. See
+        # The last ``kv_slots`` slots have memory only while the KV cache does not need it:
+        # ``kv_steps[n]`` of them give it up for the first n parts of ``kv_memory``. The
+        # ``memory_slots`` before them have it only between long prompts, which need it for
+        # their other buffers. The slots before ``mapped_slots`` have memory now. See
         # ``prepare_memory``.
         self.memory_slots = int(prefill_memory_slots)
-        self.kv_slots = int(kv_memory_slots)
+        self.kv_steps = (0, *map(int, kv_memory_slots))
+        self.kv_slots = self.kv_steps[-1]
         for name, count in (("prefill_memory_slots", self.memory_slots),
                             ("kv_memory_slots", self.kv_slots)):
             if count and (slot_memory != "device" or not 0 < count <= self.total_slots // 2):
@@ -3024,7 +3029,7 @@ class GlobalExpertSlotPool:
                     nbytes,
                     nbytes // S * self.mapped_slots,
                     self.device.index or 0,
-                    cut=nbytes // S * (S - self.kv_slots),
+                    cuts=[nbytes // S * (S - n) for n in reversed(self.kv_steps[1:])],
                 )
                 self._mapped_arrays.append(array)
                 raw = torch.as_tensor(array, device=self.device)
@@ -4068,15 +4073,23 @@ class GlobalExpertSlotPool:
         if rows >= BORROW_MIN_ROWS and self.mapped_slots > during_prompt:
             # What PyTorch cached for steps of other sizes would add up beside all the slots.
             torch.cuda.empty_cache()
-        most = self.total_slots - (self.kv_slots if kv_memory.wanted else 0)
+        most = self.total_slots - self._kv_slots_for(kv_memory.wanted)
         if self.mapped_slots < most and not prompt_under_way:
             self._small_steps += 1
             if self._small_steps >= MEMORY_BACK_STEPS and not self._take_memory_back(most):
                 self._small_steps = MEMORY_BACK_STEPS - MEMORY_BACK_RETRY_STEPS
 
-    def release_kv_memory(self) -> None:
-        """Free the memory that the KV cache needs now for the end of its pool."""
-        first = self.total_slots - self.kv_slots
+    def _kv_slots_for(self, parts: int) -> int:
+        """How many slots give their memory to the first ``parts`` parts of the KV cache."""
+        return self.kv_steps[min(parts, len(self.kv_steps) - 1)]
+
+    def _array_parts(self, slots: int) -> int:
+        """How many parts of the slot arrays' tails hold the slots before ``slots``."""
+        return sum(slots >= self.total_slots - n for n in self.kv_steps)
+
+    def release_kv_memory(self, parts: int) -> None:
+        """Free the memory that the KV cache needs now for the first ``parts`` parts."""
+        first = self.total_slots - self._kv_slots_for(parts)
         if self._allocated and self.mapped_slots > first:
             self.pause_first_fill()
             self._small_steps = 0
@@ -4089,10 +4102,10 @@ class GlobalExpertSlotPool:
             self.return_scratch()
         self._empty_slots(first, self.mapped_slots)
         torch.cuda.synchronize(self.device)
-        for_prompt = first < self.total_slots - self.kv_slots
+        keep = self._array_parts(first)
         for array in self._mapped_arrays:
-            array.unmap_tail(whole=for_prompt)
-        if for_prompt:
+            array.unmap_tail(keep)
+        if keep == 0:  # for a prompt
             prompt_memory.map_tails()
         self.mapped_slots = first
 
@@ -4103,11 +4116,9 @@ class GlobalExpertSlotPool:
             self.return_scratch()
         prompt_memory.back_workspaces()
         torch.cuda.empty_cache()
-        whole = most == self.total_slots
-        need = sum(array.missing_bytes(whole) for array in self._mapped_arrays)
-        need -= prompt_memory.mapped_tail_bytes()
-        if whole:
-            need -= kv_memory.mapped_tail_bytes()
+        parts = self._array_parts(most)
+        need = sum(array.missing_bytes(parts) for array in self._mapped_arrays)
+        need -= prompt_memory.mapped_tail_bytes() + kv_memory.idle_bytes()
         available = _mem_available_bytes()
         if available - need < MEMORY_BACK_MIN_AVAILABLE:
             logger.warning(
@@ -4116,10 +4127,9 @@ class GlobalExpertSlotPool:
             )
             return False
         prompt_memory.unmap_tails()
-        if whole:
-            kv_memory.unmap_tail()
+        kv_memory.unmap_idle()
         for array in self._mapped_arrays:
-            array.map_tail(whole)
+            array.map_tail(parts)
         self._open_slots(self.mapped_slots, most)
         self.mapped_slots = most
         return True

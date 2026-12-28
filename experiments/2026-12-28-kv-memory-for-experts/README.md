@@ -97,13 +97,13 @@ Each step is a separate change with its own runs.
 ### Step 4: the blocks that only a long context needs are lent
 
 - Question: after step 1 the pool has 5,040 blocks, and only a context near a million tokens, or
-  several long ones, use more than a third of them. With `kv_memory_kept_bytes` the first 1,500
-  keep their memory, and the memory of the other 3,540 (0.75 GiB) belongs to 45 more expert slots.
-  The scheduler hands the lent blocks out before a request that needs more than half of the 1,500,
-  or when an allocation would fail. The workers then move the memory before the step runs, as
-  they already do for the buffers of long prompts. 64 steps after the last request that held a
-  lent block it goes back.
-- One variable against steps 1 and 3: `kv_memory_kept_bytes` with the 45 slots (`lent.json`).
+  several long ones, use more than a fifth of them. With `kv_memory_kept_bytes` the first 1,000
+  keep their memory, and the memory of the other 4,040 (0.86 GiB) belongs to 52 more expert slots.
+  It is lent in seven parts of 128 MiB, about eight slots each. The scheduler takes the next part
+  when an allocation would fail without it, so a context of 400,000 tokens costs 15 slots and not
+  all 52. The workers move the memory before the step runs, as they already do for the buffers of
+  long prompts. 16 steps after the last request that held a block of a part it goes back.
+- One variable against steps 1 and 3: `kv_memory_kept_bytes` with the 52 slots (`lent.json`).
 - Gain: faster decoding between long requests; no later first token for a long prompt, and none
   of the long conversations lost (their blocks are on the drive by then).
 

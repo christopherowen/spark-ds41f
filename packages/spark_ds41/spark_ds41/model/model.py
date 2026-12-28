@@ -61,6 +61,7 @@ from spark_ds41.tilelang.router import REDO_ROW_ID
 from vllm.v1.worker.ubatching import dbo_current_ubatch_id
 from vllm.v1.worker.workspace import current_workspace_manager
 
+from spark_ds41 import kv_memory
 from spark_ds41.model import kernels, l2_prefetch, lora as lora_mod, sp_prefill
 from spark_ds41.tilelang.roce_direct import (
     DIRECT_ROCE_MAX_ROWS,
@@ -3135,17 +3136,13 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         dspark_reserve = (
             min(pool_total_slots // 6, 3 * eo.dspark_slots) if eo.offload_dspark else 0
         )
-        kv_slots = 0
-        if eo.kv_memory_kept_bytes > 0:
-            kv_bytes = vllm_config.cache_config.kv_cache_memory_bytes or 0
-            lent_bytes = max(0, kv_bytes - eo.kv_memory_kept_bytes)
-            kv_slots = -(-lent_bytes // meta_template.slot_bytes)
+        kv_slots = kv_memory.slots(
+            vllm_config.cache_config.kv_cache_memory_bytes, meta_template.slot_bytes
+        )
+        away = eo.prefill_memory_slots + max(kv_slots, default=0)
         budgets = plan_layer_slot_budgets(
             layer_biases,
-            max(
-                len(moe_entries),
-                pool_total_slots - dspark_reserve - eo.prefill_memory_slots - kv_slots,
-            ),
+            max(len(moe_entries), pool_total_slots - dspark_reserve - away),
             min_slots_per_layer=min(32, num_experts),
             max_slots_per_layer=num_experts,
             dynamic_slots_per_layer=dynamic_req,

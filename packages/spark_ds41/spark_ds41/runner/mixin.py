@@ -598,7 +598,7 @@ class SparkModelRunnerMixin:
         filled the same context on a server idle since). The answer repeats
         ``real_rows`` for each shape that ran so.
         """
-        kv_memory.need(True)  # the dummy steps use any block
+        kv_memory.need(1 << 30)  # the dummy steps use any block
         shapes = spec["shapes"]
         replays = int(spec.get("replays", 30))
         warmup = int(spec.get("warmup", 2))

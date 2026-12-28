@@ -23,6 +23,7 @@ last chunk of its prompt is done.
 from __future__ import annotations
 
 from collections.abc import Sequence
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from math import ceil
 from typing import Any
@@ -31,6 +32,8 @@ from vllm.utils.math_utils import cdiv
 from vllm.v1.core.kv_cache_utils import KVCacheBlock
 from vllm.v1.core.single_type_kv_cache_manager import SlidingWindowManager
 from vllm.v1.kv_cache_interface import ManagerConfig
+
+from spark_ds41.model.lent_blocks import LentBlocks
 
 # How far below a prompt's or an answer's end a request may still continue from it
 # (``saved_ends``).
@@ -121,7 +124,9 @@ class SharedBlocks:
         if held is None:
             held = self._held[request_id] = _Held([])
         if (short := count - len(held.blocks)) > 0:
-            held.blocks += self.pool.get_new_blocks(short)
+            lent = LentBlocks.of(self.pool)
+            with nullcontext() if lent is None else lent.first():
+                held.blocks += self.pool.get_new_blocks(short)
         chunk = self.chunk
         assert chunk is not None
         held.until, held.is_last = chunk.end, chunk.is_last
@@ -406,6 +411,11 @@ def install_shared_windows(scheduler: Any) -> None:
     if not windows or len({m.block_size for m in windows}) != 1:
         return
     shared = windows[0].shared
+    if (config := getattr(scheduler, "vllm_config", None)) is not None:
+        for m in windows:  # as the pool is sized, which knows how long a chunk is
+            m.max_admission_blocks_per_request = m.max_allocated_blocks_per_request(
+                m.manager_config, m.block_size, False, config
+            )
     allocate = manager.allocate_slots
 
     def allocate_slots(request, num_new_tokens, *args, **kwargs):

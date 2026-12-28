@@ -110,7 +110,7 @@ class SparkNVMeKVConnector(OffloadingConnector):
         return self._ends
 
     def lend_blocks(self, lent: LentBlocks) -> None:
-        """Tell the workers with every step whether it may use the blocks of ``lent``."""
+        """Tell the workers with every step how many parts of ``lent`` it may use."""
         self._lent = lent
 
     def get_num_new_matched_tokens(
@@ -123,7 +123,7 @@ class SparkNVMeKVConnector(OffloadingConnector):
     def build_connector_meta(self, scheduler_output: Any) -> KVConnectorMetadata:
         meta = super().build_connector_meta(scheduler_output)
         if self._lent is not None:  # may stop a save of an end, so before those
-            meta.all_blocks = self._lent.step()
+            meta.kv_parts = self._lent.step()
         if self._ends is not None:
             meta.ends = self._ends.take()
         return meta
@@ -182,7 +182,7 @@ class SparkNVMeKVConnector(OffloadingConnector):
     def handle_preemptions(self, kv_connector_metadata: KVConnectorMetadata) -> None:
         super().handle_preemptions(kv_connector_metadata)
         self._unsaved_metadata = kv_connector_metadata
-        kv_memory.need(getattr(kv_connector_metadata, "all_blocks", True))
+        kv_memory.need(getattr(kv_connector_metadata, "kv_parts", 1 << 30))
         ends = getattr(kv_connector_metadata, "ends", None)
         if ends:
             # Nothing of this step has written a block yet, and the blocks of the ends
