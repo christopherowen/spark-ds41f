@@ -6304,6 +6304,10 @@ class PooledLayerSlotView:
             assert last_dispatch is not None and last_layout is not None
             if callable(shared):
                 shared = shared()
+            if out is not None and shared is not None:
+                from spark_ds41.model.kernels import wait_shared_rows
+
+                wait_shared_rows()
             combine_layout = {
                 "route_pos": combine_route_pos,
                 "layout_weights": last_layout["layout_weights"],

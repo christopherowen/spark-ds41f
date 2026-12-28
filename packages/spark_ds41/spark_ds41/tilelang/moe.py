@@ -9168,6 +9168,10 @@ class MoeExpertsV41Plan:
             return combine
         if callable(shared):
             shared = shared()
+        if out is not None and shared is not None:
+            from spark_ds41.model.kernels import wait_shared_rows
+
+            wait_shared_rows()
         if direct_roce is not None and out is not None:
             return dispatch.combine(
                 y, layout, out, shared=shared, direct_roce=direct_roce
@@ -9797,7 +9801,7 @@ class MoeExpertsV41Plan:
             if strip_idx == 0:
                 if callable(shared):
                     shared = shared()
-                if shared is not None:
+                if not skip_shared and shared is not None:
                     from spark_ds41.model.kernels import wait_shared_rows
 
                     wait_shared_rows()  # this combine is not deferred to the exchange
