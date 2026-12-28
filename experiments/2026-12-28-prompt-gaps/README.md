@@ -35,7 +35,7 @@ Outputs do not change: which path a layer takes has always depended on what is i
 
 ## Runs
 
-`node.sh` does all of it on one dgx node with 64 KiB pages (`tp1.json`: image r12 with each version's `spark_ds41` mounted, the same number of slots for all): the tests, then boots in the order
+`node.sh` does all of it on one dgx node with 64 KiB pages (`tp1.json`: image r12 with each version's `spark_ds41` mounted, 5,836 slots for all): the tests, then boots in the order
 
 `base-1 even-1 gaps-1 gaps-2 even-2 base-2`, and last three short ones with marks: `marks-flat marks-base marks-gaps`.
 

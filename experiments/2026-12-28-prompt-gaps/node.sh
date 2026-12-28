@@ -6,7 +6,7 @@
 #     && git show FETCH_HEAD:experiments/2026-12-28-prompt-gaps/node.sh > ~/prompt-gaps/node.sh \
 #     && setsid -f bash ~/prompt-gaps/node.sh > ~/prompt-gaps/node.txt 2>&1 < /dev/null
 #
-# SLOTS="5898 563": the expert slots, and how many of them have memory between long prompts only. All versions run with the same.
+# SLOTS="5836 563" (the default, sized on dgx3 for the base): the expert slots, and how many of them have memory between long prompts only. All versions run with the same.
 #
 #   base   everything of 2026-12-28 for one Spark: exp/2026-12-28-one-spark-gains, 2c5b6873489
 #   even   and a long prompt's missing experts spread over the layers: exp/2026-12-28-even-misses
@@ -29,7 +29,7 @@ for layer in 1 14; do ls $main/cache/spark-ds41f/engram-*/engram-layer$layer-tp1
 cd $work/repo
 git fetch -q origin exp/2026-12-28-prompt-gaps && gaps=$(git rev-parse FETCH_HEAD) && git fetch -q origin "$branch" && git checkout -q --detach FETCH_HEAD || exit 1
 printf '{\n  "schema_version": 1,\n  "ssh_user": "%s",\n  "nodes": [\n    {"name": "%s", "rank": 0, "management_ip": "127.0.0.1", "head": true}\n  ]\n}\n' "$USER" "$(hostname)" > config/nodes-tp1.local.json
-read -r slots between <<< "${SLOTS:-5640 526}"
+read -r slots between <<< "${SLOTS:-5836 563}"
 jq --argjson slots "$slots" --argjson between "$between" '.set.expert_offload = {global_slots: $slots, prefill_memory_slots: $between}' $here/tp1.json > $here/tp1.local.json || exit 1
 export SONAR=$(ls -d $main/.work/sonar/"$(jq -r .revision config/sonar.json)") || exit 1
 declare -A version=([base]=2c5b6873489 [even]=beee0ef7bce [gaps]=$gaps [flat]=2c5b6873489 [drive]=$(git rev-parse HEAD))
