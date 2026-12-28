@@ -62,6 +62,31 @@ Parts looked at, in the order they are tried:
 - `heap.py PID [MIN_MIB]`: what the heap and the large anonymous areas of a live process
   hold (root, on the node).
 
+- `tensor_list.py` (with `tensor_list.pth`): the engine's GPU tensors by what holds them.
+- `unit.sh`: unit tests or a script in the image with the checked-out package.
+- `gpu_programs.py`, `head_planes.py`, `mapped_table.py`, `position_rows.py`, `gather_rows.py`:
+  measurements for single parts, see below.
+
+## The parts
+
+Each is a commit, or a few, that merges alone. "For good" is memory that is free at all times;
+"between long prompts" is memory that a prompt chunk of 4,096 tokens or more still needs.
+
+| part | shapes | freed | how measured |
+|---|---|---:|---|
+| ends of the packed vocabulary tables | tables in ordinary memory | 0.62 GiB | arithmetic (2 x 316 MiB), in the weights' sum |
+| one set of secondary graphs, 28 captures for 52 | one Spark | 0.21 GiB | capture memory 1.80 to 1.59 GiB |
+| token rows from the checkpoint file | one Spark | 0.92 GiB | the packed table's size (947 MiB) |
+| the row reader's large cache rows wait in its early buffers | all | 0.37 GiB, before the first long prompt | two 192 MiB buffers gone from the lists |
+| host copies of GPU programs in a file | one Spark | 0.83 GiB | the engine's own count, 1,186 programs |
+| the row reader's rings share their buffers | all | 0.07 GiB | the engine's ordinary memory |
+| the readers share the early buffers for large steps | all | 0.19 GiB, after the first long prompt | size of the second buffer |
+| 16 KiB a read, not 64 | all | 0.05 GiB | the engine's ordinary memory, 1.85 to 1.80 GiB |
+| the drafter's token table in the display memory | profiles with `display_carveout_weights` off | 0.03 GiB | net of the table it displaces |
+| one vocabulary for the API server's tokenizers | all (a vLLM patch) | 0.16 GiB in a process of its own, 0.04 in the server | see below |
+| rotary position tables in files | one Spark | 0.44 GiB | 512 MiB less the 64 locked |
+| the row readers' host memory lent | one Spark | 0.62 GiB between long prompts | sizes, not yet in a boot |
+
 ## Runs
 
 All on spark-0014, in the image `spark-ds41f:exp-candidate-91-r6`.
@@ -72,6 +97,20 @@ Boots for the memory lists, with 5,100 slots so that the lists themselves have m
 |---|---|---:|---:|---:|
 | `heap-base` | r10's package | 10.18 GiB | 52 | 1.80 GiB |
 | `heap-change` | `c0f577cb541` | 12.85 GiB | 28 | 1.59 GiB |
+
+| `heap-programs` | + program copies | 13.60 GiB | 28 | 1.55 GiB |
+| `images` | + the driver's images of the programs | 13.49 GiB | 28 | 1.55 GiB |
+| `shared-buffers` | + a new search for the programs, shared ring buffers | 13.62 GiB | 28 | 1.55 GiB |
+| `sharing` | + shared early buffers, display memory, tokenizers | 13.61 GiB | 28 | 1.55 GiB |
+| `tensors` | the same | 13.73 GiB | 28 | 1.55 GiB |
+| `reads` | + 16 KiB reads | 13.73 GiB | 28 | 1.55 GiB |
+| `tensors-2`, `owners` | the same, short requests only | 14.22 GiB (`owners`) | 28 | 1.55 GiB |
+
+The column is what `client.py` saw; the lists read after it take up to 1.4 GiB more for
+themselves. MemAvailable varies by about 0.1 GiB between boots of one build, so small parts are
+sized by the process's own memory. `sharing` ran two prompts of about 120,000 tokens besides, as
+did `images`; the others did not. `tensors` and `reads` tried to list the GPU tensors and got
+nothing: the engine freezes its objects, and a test of their types woke a lazy module.
 
 `base-0` (r10, 5,472 slots, `a20a9c5180e`) was stopped by the memory guard after six timed
 requests: `heap.py` held a copy of the heap while the engine served. Its numbers do not
@@ -89,3 +128,36 @@ Reading token rows from a mapping of the checkpoint file (`mapped_table.py`): as
 GPU memory once the rows are in the page table and marked as used (5 rows 20 us, 4,096
 rows 0.6 ms). A row that is not there costs the GPU 0.3 to 1 ms. `MADV_POPULATE_READ`
 alone does not avoid that (4,096 rows: 355 ms after it); loads by the CPU do.
+
+The engine's GPU tensors (`tensors-2`) add up to what PyTorch has allocated: nothing is held
+twice. Two things there were not needed in GPU memory: the rotary position tables (2 x 256 MiB
+for a million positions) and, in host memory, the rows of the largest prompt chunk (2 x 198 MiB).
+
+- Rotary kernel with its table in a file (`position_rows.py`): the same time as in GPU memory
+  within 1%, for 1 to 32,768 rows, with a warm and a cold L2.
+- Gather of Engram rows from ordinary memory instead of page-locked (`gather_rows.py`): the same
+  within 1% for 1 to 24 and for 32,768 tokens, 4 to 6% slower for 4,096 (0.02 ms). The CPU
+  zeroes the 192 MiB in 4 ms with huge pages and in 27 ms without.
+
+API server: a tokenizer renderer took 53.5 MiB and now 34.3, the first prompt 204 MiB and now
+57. The whole process went from 1,083 to 917 MiB when measured alone, but from 0.98 to only 0.94
+GiB in the engine's boots.
+
+## Looked at and left
+
+- **The exact output head** (947 MiB beside its 8-bit copy, 631). Using the head's own upper
+  8 bits for the first pass instead of the copy loses 3.03 times as much a row (`head_planes.py`;
+  118,170 of 129,280 rows reach the window's highest exponent, so scaling by row does not help).
+  The rows left to refine would cost 0.4 to 0.5 ms a step for 37 slots, which give about as much.
+  Exact rows from the drive would make log-probabilities and unscreened sampling wait 0.1 s.
+- **The image encoder** (926 MiB) is already off the GPU until an image comes.
+- **Prompt-chunk buffers and vLLM's scratch**: already lent between long prompts in the base.
+- **A second copy of the routers** (146 MiB), scaled, for the read-ahead of the next layer. A
+  separate scaling step would cost more than its 8 slots give. Branch
+  `exp/2026-12-28-send-guesses-well` changes that code.
+- **The API server's imports** (about 300 MiB for the configuration): they come with vLLM's own
+  configuration, not with this package.
+- **Unused network ports** hold about 1.8 GiB on a node (receive pages 310 MiB and firmware pages
+  145 MiB a port). Fewer receive queues (`ethtool -L PORT combined 1`) should free about 1.2 GiB.
+  Not tried: it is a setting of the node, for the owner to decide.
+
