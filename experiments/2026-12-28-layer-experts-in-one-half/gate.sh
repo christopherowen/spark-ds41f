@@ -18,7 +18,7 @@ docker run --rm --name expert-halves --gpus all --network none --ipc host --cap-
     --security-opt label=disable --memory 114g --memory-swap 114g -v "$PWD/packages/spark_ds41/spark_ds41:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro" \
     -v "$PWD/$here:/b:ro" -v "$out:/out" -v "$experts:/experts:ro" -v "$cache:/cache" -e PYTHONDONTWRITEBYTECODE=1 -e HF_HUB_OFFLINE=1 -e VLLM_PLUGINS= \
     -e PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True,garbage_collection_threshold:0.6 -e TILELANG_CACHE_DIR=/cache/spark-ds41f/jit/tilelang \
-    -e CUDA_CACHE_PATH=/cache/spark-ds41f/jit/nv-compute -e OMP_NUM_THREADS=8 --entrypoint python3 "$image" /b/expert_halves.py /experts /out > "$out/log.txt" 2>&1 & run=$!
+    -e CUDA_CACHE_PATH=/cache/spark-ds41f/jit/nv-compute -e OMP_NUM_THREADS=8 -e CHECK=${CHECK:-} --entrypoint python3 "$image" /b/expert_halves.py /experts /out > "$out/log.txt" 2>&1 & run=$!
 while kill -0 $run 2>/dev/null; do
     if [[ -e $out/magic ]]; then
         magic=$(cat "$out/magic"); rm -f "$out/magic"

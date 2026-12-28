@@ -2,7 +2,7 @@
 
     expert_halves.py EXPERTS OUT      EXPERTS: directory of layer_NNN.bin; OUT: directory shared with gate.sh, which looks up addresses
 """
-import json, math, sys, time
+import json, math, os, sys, time
 from pathlib import Path
 
 import numpy as np
@@ -181,6 +181,31 @@ def sweep(run, ids, maps):
     return begin.elapsed_time(end), host * 1e3
 
 
+def check(ids, maps, experts, slots, live):
+    """Where the outputs of the arms differ: in the slots' bytes, or in how the kernels follow each other."""
+    for tiles, size, name in ((pool.w13_tiles, meta.w13_tiles_slot_bytes, "W1/W3"), (pool.w2_tiles, meta.w2_tiles_slot_bytes, "W2")):
+        words = tiles.reshape(-1).view(torch.int64)[: MAPPED * size // 8].view(MAPPED, -1)
+        for arm in ARMS[1:]:
+            bad = [(layer, i) for layer in range(LAYERS) for i in range(MOST)
+                   if not torch.equal(words[int(slots["any"][layer, i])], words[int(slots[arm][layer, i])])]
+            if bad:
+                say(f"live {live}: {name} tiles of `{arm}` differ from `any` for (layer, expert) {bad[:8]}, {len(bad)} in all")
+    for path, (run, _, _) in PATHS.items():
+        def outputs(arm, wait):
+            for layer in range(LAYERS):
+                run(layer, ids, maps[arm])
+                if wait:
+                    torch.cuda.synchronize()
+            torch.cuda.synchronize()
+            return out[:, :live].clone()
+        reference = outputs("any", True)
+        for wait in (True, False):
+            for arm in ARMS:
+                wrong = [sorted(torch.nonzero((outputs(arm, wait) != reference).flatten(1).any(1)).flatten().tolist()) for _ in range(6)]
+                if any(wrong):
+                    say(f"live {live}, {path}, {'waiting' if wait else 'not waiting'} after each layer, `{arm}`: layers that differ in 6 tries {wrong}")
+
+
 # ---- rounds ---------------------------------------------------------------------------------------------------------
 
 results = {}  # (path, live rows, part) -> one {arm: median ms} a round
@@ -206,6 +231,9 @@ for number in range(ROUNDS):
         missing = place >= 6 + 3 * (live - 1) - MISSES
         ids = {"all": on_gpu(named), "hits": on_gpu(np.where(missing, -1, named)), "misses": on_gpu(np.where(missing, named, -1)),
                "places": on_gpu(np.where(place >= 0, np.arange(ROWS * TOPK).reshape(ROWS, TOPK), -1), torch.int32)}
+        if os.environ.get("CHECK"):
+            check(ids, maps, experts, slots, live)
+            continue
         for path, (run, w13, w2) in PATHS.items():
             for part, off in (("both", ()), ("W1/W3", w2), ("W2", w13)) if live == 3 else (("both", ()),):
                 kept = {k: getattr(plan, k) for k in off if hasattr(plan, k)}
@@ -221,12 +249,19 @@ for number in range(ROUNDS):
                         elif not off:
                             seen[arm] = out[:, :live].clone()
                 if seen:
-                    differ += sum(not torch.equal(seen["any"], seen[arm]) for arm in ARMS)
+                    wrong = [arm for arm in ARMS if not torch.equal(seen["any"], seen[arm])]
+                    differ += len(wrong)
+                    if wrong:
+                        say(f"round {number + 1}, {path}, {live} live rows: outputs differ from `any` for {wrong}")
                     assert seen["any"].float().abs().sum() > 0
                 for k, kernel in kept.items():
                     setattr(plan, k, kernel)
                 results.setdefault((path, live, part), []).append({arm: float(np.median(v)) for arm, v in ms.items()})
 
+
+if os.environ.get("CHECK"):
+    say("checked")
+    raise SystemExit
 
 # ---- table ----------------------------------------------------------------------------------------------------------
 
