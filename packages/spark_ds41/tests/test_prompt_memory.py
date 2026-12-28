@@ -1,5 +1,6 @@
 """Buffers whose rows past the first ``BODY_ROWS`` have memory only during long prompts."""
 
+import ctypes
 import os
 import time
 
@@ -122,7 +123,7 @@ def test_long_prompts_leave_no_memory_on_other_cpus():
 def _another_cpu_if_allowed() -> None:
     """What the scheduler may do to a thread at any time."""
     allowed = os.sched_getaffinity(0)
-    others = sorted(allowed - {cache._libc.sched_getcpu()})
+    others = sorted(allowed - {ctypes.CDLL(None).sched_getcpu()})
     if others:
         os.sched_setaffinity(0, {others[-1]})
         os.sched_setaffinity(0, allowed)
