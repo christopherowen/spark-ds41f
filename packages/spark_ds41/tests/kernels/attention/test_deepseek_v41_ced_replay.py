@@ -140,6 +140,58 @@ def model_state_stager(prefix, *, original_prompt_end=None, prefill_end=None):
     return stage
 
 
+def next_turn_stager(start, prompt_end, cached_from):
+    """Stages a next turn that continues at ``start`` from decoder rows computed from
+    ``cached_from`` on, admitted as the scheduler's local lookup sends it."""
+    from spark_ds41.model.model_state import DeepseekV41ModelState
+    from vllm.sampling_params import SamplingParams
+    from vllm.v1.core.sched.output import NewRequestData
+
+    state = DeepseekV41ModelState.__new__(DeepseekV41ModelState)
+    state.ced_state = CEDState(4, 8192, (128, 256, 384, 512, 8192), DEVICE)
+    state._ced_prompt_logprobs, state._ced_prefix_start = set(), {}
+    state._ced_recovery_prompt_end = {}
+    state._ced_streaming_prefix_start = None
+    state.rope_state = state.prompt_embeds_state = None
+    state.steering = state.steered_requests = None
+    state.lite_requests = None
+    state.disk_engram_models, state._prefill_tokens = (), {}
+    state.model_config = SimpleNamespace(
+        hf_config=SimpleNamespace(sliding_window=ATTENTION_WINDOW)
+    )
+    new = NewRequestData(
+        req_id="prompt",
+        prompt_token_ids=list(range(prompt_end)),
+        mm_features=[],
+        sampling_params=SamplingParams(temperature=0),
+        pooling_params=None,
+        block_ids=(),
+        num_computed_tokens=start,
+        lora_request=None,
+        prefill_token_ids=list(range(prompt_end)),
+        replay_start=start,
+    )
+    new.decoder_rows_from = cached_from
+    state.add_request(0, new)
+
+    def stage(first, rows, end, starts, seq):
+        assert end == prompt_end
+        state._stage_ced(
+            SimpleNamespace(
+                num_reqs=1,
+                req_ids=["prompt"],
+                query_start_loc=starts,
+                seq_lens=seq,
+                num_scheduled_tokens=np.array([rows]),
+                num_computed_prefill_tokens_np=np.array([first]),
+                prefill_len_np=np.array([prompt_end]),
+            )
+        )
+        return state.ced_state
+
+    return stage
+
+
 def finite_cone_stager(prefix, original_prompt_end, prefill_end, horizon):
     """Test-only recovery policy, using the real CED staging kernels.
 
@@ -163,6 +215,15 @@ def finite_cone_stager(prefix, original_prompt_end, prefill_end, horizon):
     return stage
 
 
+def empty_records(prompt_end):
+    """The layers' caches, every byte 0xFF: an unwritten row reads as NaN."""
+    rows = (prompt_end // PAGE + 3) * PAGE
+    return [
+        torch.full((rows, RECORD), 0xFF, dtype=torch.uint8, device=DEVICE)
+        for _ in range(LAYERS)
+    ]
+
+
 def decoder_stack(
     prompt_end,
     chunks,
@@ -172,9 +233,11 @@ def decoder_stack(
     *,
     capture_state=False,
     query_mode="self",
+    records=None,
 ):
     """The stack's last-layer rows for the kept positions of every step, in
-    ``{position: row}``, the last step's kept row winning.
+    ``{position: row}``, the last step's kept row winning. ``records``: the layers'
+    caches of an earlier run of as many positions, which this one goes on with.
 
     With ``capture_state``, also expose the last 128 KV inputs and actual packed
     cache bytes of every layer. These are the live state needed by subsequent
@@ -190,10 +253,8 @@ def decoder_stack(
     pages = prompt_end // PAGE + 2
     # Logical page j is physical page j + 1 (page 0 is the null page).
     table = (torch.arange(pages, dtype=torch.int32, device=DEVICE) + 1)[None]
-    records = [
-        torch.full(((pages + 1) * PAGE, RECORD), 0xFF, dtype=torch.uint8, device=DEVICE)
-        for _ in range(LAYERS)
-    ]
+    if records is None:
+        records = empty_records(prompt_end)
     tail_start = prompt_end - ATTENTION_WINDOW
     inputs = (
         [
@@ -344,6 +405,52 @@ def test_preempted_decode_rebuilds_original_decoder_history(
     actual = resumed[total - 1]
     assert torch.isfinite(actual).all()
     torch.testing.assert_close(actual, expected, atol=0, rtol=0)
+
+
+@pytest.mark.parametrize("answer_rows", [1, 40, 300])
+@pytest.mark.parametrize("new_rows", [2, 15, 80])
+def test_next_turn_rows_are_the_decoded_rows(answer_rows, new_rows):
+    """A next turn gives a token the row that decoding gives it, wherever in the
+    cached rows of the turn before it starts.
+
+    One prompt, its answer and the next turn's new tokens, all computed one row at a
+    time after the prompt, are the reference. The next turn then continues from the
+    answer's end, two rows and up to a block before it, over the cached rows, and
+    computes the rest as a prompt. With the window cut at the next turn's own replay
+    floor, the rows computed twice came out different and so did every row above them.
+    """
+    first_end = 1024
+    cached_from = first_end - REPLAY_TOKENS
+    answer_end = first_end + answer_rows
+    total = answer_end + new_rows
+    positions = torch.arange(total, device=DEVICE, dtype=torch.float32)[:, None]
+    columns = torch.arange(HEAD_DIM, device=DEVICE, dtype=torch.float32)[None, :]
+    encoder = ((positions % 17) - 8) / 512 + ((columns % 11) - 5) / 1024
+    records = empty_records(total)
+    decoded = decoder_stack(
+        total,
+        [(0, first_end), *((p, 1) for p in range(first_end, total))],
+        model_state_stager(0, original_prompt_end=first_end, prefill_end=first_end),
+        encoder=encoder,
+        records=records,
+    )
+    for back in (0, 2, 16, 46):
+        start = answer_end - back
+        if start <= total - REPLAY_TOKENS:
+            continue
+        cached = [record.clone() for record in records]
+        for record in cached:
+            record[start + PAGE :] = 0xFF
+        turn = decoder_stack(
+            total,
+            [(start, total - start)],
+            next_turn_stager(start, total, cached_from),
+            encoder=encoder,
+            records=cached,
+        )
+        expected = replayed(decoded, start, total)
+        assert torch.isfinite(expected).all()
+        assert torch.equal(replayed(turn, start, total), expected), back
 
 
 @pytest.fixture(scope="module")
