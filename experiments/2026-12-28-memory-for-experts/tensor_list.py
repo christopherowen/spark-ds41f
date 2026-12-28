@@ -25,6 +25,7 @@ def _list(path):
             for key, item in list(value.items())[:200]:
                 add(item, f"{name}[{str(key)[:30]}]", depth + 1)
 
+    gc.unfreeze()  # the engine freezes what it started with, which hides it from the list
     for thing in gc.get_objects():
         try:
             if isinstance(thing, torch.Tensor):
