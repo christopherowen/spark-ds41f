@@ -6,7 +6,7 @@ git cat-file -e df4128d1feb^{commit} 2>/dev/null || git fetch -q --depth 1 origi
 python3 - "$HOME/projects/spark-ds41f/config" <<'P'
 import glob, json, subprocess, sys
 mine = subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split()
-for path in sorted(glob.glob(sys.argv[1] + "/nodes*.json")):
+for path in sorted(glob.glob(sys.argv[1] + "/nodes*.json"), key=lambda path: ("nodes-tp1." not in path, path)):
     nodes = json.load(open(path))
     for node in nodes.get("nodes", []):
         if node.get("management_ip") in mine:
