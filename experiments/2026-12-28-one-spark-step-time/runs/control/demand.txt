@@ -1,12 +1,24 @@
-HELD
-{
-  "holder": "mma-throughput (exp/2026-12-28-mma-throughput)",
-  "token": "mma-throughput-sp7",
-  "since": "2026-12-28T13:59:12Z",
-  "expected_end": null,
-  "heartbeat": "2026-12-28T13:59:13Z",
-  "nodes": [
-    "spark-0015"
-  ],
-  "rule": "paired kernel timing on spark-0015 only; no other work on this node; ask in ~/spark-request.json"
-}
+submit_pool_reads in both answers of the control run, 276 steps, from layers.jsonl. "+": some of the layer's missing experts were already on their way.
+ms a step inside the calls: demand 5.82, split 0.04; waiting for reads (wait_role) 28.58
+
+experts asked      calls   mean ms
+ 0  +               1320   0.012
+ 1                  2174   0.232
+ 1  +                785   0.245
+ 2                   630   0.465
+ 2  +                355   0.489
+ 3                   189   0.728
+ 3  +                126   0.755
+ 4                    59   1.007
+ 4  +                 57   1.067
+ 5                    23   1.356
+ 5  +                 16   0.977
+ 6                     4   1.268
+ 6  +                  5   0.965
+ 7                     5   1.143
+ 7  +                  3   1.121
+ 8                     2   1.332
+ 9                     1   1.492
+10                     1   1.833
+10  +                  1   1.206
+11                     1   1.663
