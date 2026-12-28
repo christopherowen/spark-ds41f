@@ -1,0 +1,36 @@
+{
+  "notes": "record.json for a node with 64 KiB pages: candidate 91 r10's tp1 profile and image, from a checkout of its own beside the main one (setup.sh of 2026-12-28-draft-price). For recordings, not for timing.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/better-drafts-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/better-drafts/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ],
+        [
+          "{checkout}/cache/route-log",
+          "/cache/route-log",
+          "rw"
+        ]
+      ]
+    },
+    "nodes_config": "config/nodes-tp1.local.json",
+    "deployment": {
+      "path": "{home}/draft-price/repo"
+    }
+  }
+}

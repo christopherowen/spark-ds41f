@@ -152,6 +152,15 @@ price: fixed in `6fdd3e2eee1`.
 
 - **The recording** of 64 prompts with the drafter's states and the model's certainty. It decides three things: whether they tell right drafts from wrong ones better, when seven drafts pay,
   and whether the experts of drafts that are not verified can be named well enough to read them a step ahead. About 35 minutes for `record.sh` and 10 for `study.sh`, on one node. Both scripts are written and have never run.
+  On a node with 64 KiB pages, from a copy of `setup.sh` of `2026-12-28-draft-price`:
+
+  ```bash
+  setup.sh COMMIT exp/2026-12-28-better-draft-choice experiments/2026-12-28-better-draft-choice/record-64k.json
+  cd ~/draft-price/repo; E=experiments/2026-12-28-better-draft-choice
+  PROFILE=$E/record-64k.json $E/record.sh all-1 all OUTDIR
+  IMAGE=spark-ds41f:exp-candidate-91-r10 $E/study.sh all-1 OUTDIR
+  ```
+
 - **Two and more Sparks.** Only the first change acts there: +1.05% with one request on two Sparks to +0.3% with eight, in the replay only.
 
 ## Recording
