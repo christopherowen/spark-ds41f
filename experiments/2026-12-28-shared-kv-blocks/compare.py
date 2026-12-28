@@ -71,5 +71,11 @@ for arm in arms:
     pairs = list(zip(groups[arm].get("same-memory", ()), groups[arm].get("same-fresh", ())))
     if pairs:
         print(f"{arm}, from memory and without a cache: {sum(a['requests'][0]['sha'] == b['requests'][0]['sha'] for a, b in pairs)} of {len(pairs)} the same")
+for arm, run in runs.items():
+    if run.get("again"):
+        rows = run["again"]
+        print(f"{arm}, next turns sent again: {sum(r['same'] for r in rows)} of {len(rows)} the same; from the same number of cached tokens "
+              f"{sum(r['same'] for r in rows if r['cached'][0] == r['cached'][1])} of {sum(r['cached'][0] == r['cached'][1] for r in rows)}; "
+              f"with 5 MB or more read for conversations and experts {sum(r['same'] for r in rows if r['gb'] >= 0.005)} of {sum(r['gb'] >= 0.005 for r in rows)}")
 print("\nwritten to the drive, GB:", {arm: run.get("written_gb") for arm, run in runs.items()}, " left out for lack of time:",
       {arm: run["skipped"] for arm, run in runs.items() if run.get("skipped")})

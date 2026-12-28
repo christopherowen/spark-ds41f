@@ -87,6 +87,8 @@ In a third boot (`results/sp4/same-1`) the same next turn gave the same answer f
 - All four: one and four requests, chats, short questions, prompts of 30,000 and 100,000 tokens, next turns.
 - `base-1` and `shared-1` also run the prompt of 1,047,000 tokens with the next turns after it. `base-2` and `shared-2` run the same next turns without it. So the answers of `base-1` and `base-2`
   show whether an answer depends on where the engine starts without any part of this change.
+- At the end of all four a new prompt of 100,000 tokens takes the blocks in memory, and every next turn of a chat is sent once more as it was. Its answer must be the same as the first time; each is
+  counted. On this kernel the GPU may read wrong words from memory that CUDA did not allocate, and conversations travel to the drive and back through such memory.
 - `base-2` also runs seven next turns from memory and once more without a cache: the check of `same-1` on the engine without the change.
 - Two of the short questions go on for the first time after the long prompt, from about 80 tokens. That is the read of an end that spares 16 tokens or more.
 - `compare.py` gives each group's boots side by side and every returning turn as a whole.

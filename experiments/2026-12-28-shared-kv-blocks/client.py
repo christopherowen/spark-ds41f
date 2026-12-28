@@ -1,9 +1,10 @@
-"""usage: client.py URL OUT.json GROUPS [UNTIL]   (GROUPS: comma-separated of c1, c4, chats, short, long, huge, full, back, once, nocache)
+"""usage: client.py URL OUT.json GROUPS [UNTIL]   (GROUPS: comma-separated of c1, c4, chats, short, long, huge, full, back, once, again, nocache)
 
 Temperature 0. c1: prose and code, one request at a time. c4: four at once. chats: four chats of four turns that start
 with about 6,000 tokens. short: two short questions, and two more that go on only in `once`. long and huge: a prompt of
 about 30K (100K) tokens and a short request right after it. full: a prompt of nearly the full context, and its next turn.
-back: every chat and the first two short questions go on. once: the other two go on for the first time. nocache: the
+back: every chat and the first two short questions go on. once: the other two go on for the first time. again: every next turn of a chat so far
+and of `back` is sent once more, as it was, after a new prompt of about 100K tokens has taken memory's blocks; its answer must be the same. nocache: the
 same next turn of seven conversations from memory and without any cache. No group begins after UNTIL (seconds since 1970).
 Each group records its first-token time, token rate, what the drive read and wrote and the memory available, each request
 its cached tokens and a hash of its answer. Runs on the serving node, in the checkout (its texts are old READMEs)."""
@@ -125,12 +126,15 @@ threading.Thread(target=watch, daemon=True).start()
 talks = [[dict(role="user", content=ASK + TEXT[i * 40_000:][:24_000])] for i in range(4)]
 talks += [[dict(role="user", content=q)] for q in (PROSE[6], CODE[6], PROSE[7], CODE[7])]
 salts = [uuid.uuid4().hex for _ in talks]
+sent = []  # next turns, as sent, for `again`
 
 
 def turn(i, name, question=None):
     if question:
         talks[i].append(dict(role="user", content=question))
     answer, = group(name, [talks[i]], 64, [salts[i]])
+    if question and not name.endswith("short"):
+        sent.append((name, list(talks[i]), salts[i], answer, result["groups"][-1]["requests"][0]["cached"]))
     talks[i].append(dict(role="assistant", content=answer))
 
 
@@ -180,7 +184,17 @@ for name in GROUPS:
     elif name == "once":
         for i in range(6, 8):
             turn(i, "once", TURNS[2])
-    elif name == "nocache":
+    elif name == "again":
+        group("evict", [ASK + TEXT[1_000_000:][:400_000]], 8)
+        for first, messages, salt, answer, cached in sent:
+            text, = group("again", [messages], 64, [salt])
+            g = result["groups"][-1]
+            result.setdefault("again", []).append(dict(first=first, cached=[cached, g["requests"][0]["cached"]], gb=g["gb"], same=text == answer))
+            if text != answer:
+                print("DIFFERENT the second time:", first, repr(answer[:300]), repr(text[:300]), flush=True)
+        same = [a["same"] for a in result["again"]]
+        print(f"sent again: {sum(same)} of {len(same)} answers the same", flush=True)
+        json.dump(result, open(OUT, "w"), indent=1)
         for i, n in enumerate((3_000, 5_000, 7_000, 9_000, 12_000, 15_000, 20_000)):
             talk, kept = [dict(role="user", content=ASK + TEXT[2_000_000 + i * 30_000:][:n])], uuid.uuid4().hex
             answer, = group("same-first", [talk], 48, [kept])
