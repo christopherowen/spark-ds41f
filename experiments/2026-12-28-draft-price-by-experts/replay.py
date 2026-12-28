@@ -23,6 +23,7 @@ _wanted = [n for n in _source.body if getattr(n, "name", "") == "OnlineStepCostM
 exec(compile(ast.Module(_wanted, []), "adaptive_verification.py", "exec"))
 
 E, LAYERS, FIT = 384, 40, 6  # FIT: the first prompts of each kind fit, the others test
+EARLY = 10  # layers after which the rule "partway" may drop a draft
 RUNS, OUT = Path(sys.argv[1]), sys.argv[2]
 COST = float(sys.argv[3]) if len(sys.argv) > 3 else 1.0
 
@@ -113,10 +114,11 @@ def prompt(pool, used):
                                 is_prefill=True, stream_synced=True, tick=tick)
 
 
-def step(pool, routes):
-    """One decode step of routes [layer, row, 6]. Returns the missing experts of each layer."""
+def step(pool, routes, start=0, end=LAYERS):
+    """The layers ``start`` to ``end`` of a decode step of routes [layer, row, 6]; -1 is a dead row. Returns the missing
+    experts of each layer."""
     missed = np.zeros(LAYERS, int)
-    for view, ids in zip(pool.views, routes):
+    for view, ids in zip(pool.views[start:end], routes[start:end]):
         ids = np.ascontiguousarray(ids, dtype=np.int32)
         tick = pool.step_tick()
         if len(ids) > 1:
@@ -135,15 +137,14 @@ def step(pool, routes):
     return missed
 
 
-def added(pool, routes, have=None):
-    """The experts each row of ``routes`` [layer, row, 6] adds that are not in memory and that no earlier row uses."""
-    where = np.stack([v.expert_to_slot_np[:E] for v in pool.views]) < 0
-    if have is not None:
-        where &= ~have
+def added(pool, routes, start=0, end=LAYERS):
+    """The experts each row of ``routes`` [layer, row, 6] adds, from layer ``start`` to ``end``, that are not in memory
+    and that no earlier row uses."""
+    where = np.stack([v.expert_to_slot_np[:E] for v in pool.views[start:end]]) < 0
     out = np.zeros(routes.shape[1], int)
-    lay = np.arange(LAYERS)[:, None]
+    lay = np.arange(end - start)[:, None]
     for r in range(routes.shape[1]):
-        ids = routes[:, r]
+        ids = routes[start:end, r]
         out[r] = int(where[lay, ids].sum())
         where[lay, ids] = False
     return out
@@ -259,6 +260,7 @@ def walk(answers, slots, w, fits, rule, collect=None, prices=None):
     """Every answer under ``rule``. Returns, for each, its tokens, steps, drafts, accepted drafts, missing experts and ms."""
     pool, memory, online, now, out = new_pool(slots), Memory(), OnlineStepCostModel(0.38), 0.0, []
     kind, *arg = rule
+    dropped = 0
     for a in answers:
         prompt(pool, a["prefill"])
         if a["prompt"] is not None:
@@ -282,6 +284,8 @@ def walk(answers, slots, w, fits, rule, collect=None, prices=None):
                     prices.append((price, rate * price))
             elif kind == "flat":
                 k = int((surv >= arg[0]).sum())
+            elif kind == "partway":  # verify down to a low cutoff, and look again once EARLY layers have shown their experts
+                k = int((surv >= arg[2]).sum())
             elif kind == "accepted":
                 k = s["accepted"]  # for scale: a drafter that knows which of its drafts are right
             elif n == 0:
@@ -297,17 +301,32 @@ def walk(answers, slots, w, fits, rule, collect=None, prices=None):
                 k = int(np.argmax(np.concatenate([[0], value])))
             if collect is not None and n:
                 reads = added(pool, s["routes"][:, : n + 1])
-                for f, r in zip(features(pool, memory, s, surv), reads[1:]):
-                    collect.append((f, int(r), int(reads[0]), f["j"] < s["accepted"]))
+                early = added(pool, s["routes"][:, : n + 1], 0, EARLY)[1:]
+                for f, r, e in zip(features(pool, memory, s, surv), reads[1:], early):
+                    collect.append((dict(f, early=int(e)), int(r), int(reads[0]), f["j"] < s["accepted"]))
+            routes, rows = s["routes"][:, : k + 1], float(k + 1)
+            if kind == "partway" and k:
+                early = added(pool, routes, 0, EARLY)[1:]
+                missed = step(pool, routes, 0, EARLY)
+                left, rest = arg[3], 1 - EARLY / LAYERS
+                reads = np.maximum(0, left[np.minimum(np.arange(k), 4)] + left[5] * early)
+                value = np.cumsum(surv[:k] * (arg[0] + arg[1] * w[2] * reads) - rest * w[1] - w[2] * reads)
+                stay = int(np.argmax(np.concatenate([[0], value])))
+                routes = routes.copy()
+                routes[EARLY:, stay + 1:] = -1
+                missed += step(pool, routes, EARLY)
+                rows, dropped = (k + 1) * (1 - rest) + (stay + 1) * rest, dropped + k - stay
+                laid, k = k, stay
+            else:
+                missed, laid = step(pool, routes), k
             good = min(k, s["accepted"])
-            missed = step(pool, s["routes"][:, : k + 1])
             memory.learn(before, s["ids"][: k + 1], s["routes"], int(missed.sum()))
             before = int(s["ids"][good])
-            ms = w[0] + w[1] * (k + 1) + w[2] * missed.sum()
+            ms = w[0] + w[1] * rows + w[2] * missed.sum()
             online.observe(now_s=now, num_reqs=1, rows=k + 1, pure_decode=True)
             now += ms / 1e3
             total += (1 + good, 1, k, good, missed.sum(), ms)
-            last, stale, i = (k + 1, good + 1), surv, i + 1 + good
+            last, stale, i = (laid + 1, good + 1), surv, i + 1 + good
         online._last_t = None
         out.append(total)
     pool.close()
@@ -332,6 +351,13 @@ def job(args):
 if __name__ == "__main__":
     natural, every = load("natural"), load("all")
     report = {}
+    # Does a layer without a missing expert cost anything of its own?
+    rows = step_times(load("natural"))
+    x = np.array([[1.0, l, m.sum(), (m == 0).sum()] for l, m, _ in rows]); y = np.array([ms for *_, ms in rows])
+    ok = y < 600
+    four = np.linalg.lstsq(x[ok], y[ok], rcond=None)[0]
+    print(f"step time with a fourth term: {four[0]:.1f} ms + {four[1]:.2f} per row + {four[2]:.3f} per missing expert + {four[3]:.3f} per layer without one, "
+          f"R2 {1 - np.var(y[ok] - x[ok] @ four) / np.var(y[ok]):.3f}")
     same = sum(a["sha"] == b["sha"] for a, b in zip(natural, every))
     print(f"answers with the same text in both recordings: {same} of {len(natural)}")
     times, times_all = step_times(natural), step_times(every)
@@ -421,6 +447,13 @@ if __name__ == "__main__":
     # "today" fits the price as the engine does; "engine" holds it at the mean the engine really had; "price" tries others.
     jobs = [("today",), ("engine", PRICE)] + [("price", p) for p in np.round(np.arange(0.05, 0.81, 0.05), 2)] + [("flat", c) for c in np.round(np.arange(0.10, 0.86, 0.05), 2)]
     grid = [(g, r) for g in (25.0, 32.0, 40.0, 50.0, 62.0, 78.0, 98.0) for r in (0.0, 0.5, 1.0)]
+    # What the layers after EARLY will miss, from what the first ones did: a mean per position and one slope.
+    early = lambda rows: (np.array([[f["j"] == j for j in range(5)] + [f["early"]] for f, *_ in rows], float), np.array([r - f["early"] for f, r, *_ in rows], float))
+    x, y = early(fit_rows)
+    LEFT = np.linalg.lstsq(x, y, rcond=None)[0]
+    x, y = early(test_rows)
+    print(f"  after {EARLY} layers, the rest: R2 {1 - np.var(y - x @ LEFT) / np.var(y):.3f}, correlation {np.corrcoef(x[:, 5], y)[0, 1]:.2f}, {LEFT[5]:.2f} more for each so far")
+    jobs += [("partway", g, r, c, LEFT) for g in (40.0, 50.0, 60.0, 70.0) for r in (0.5, 1.0) for c in (0.25, 0.3, 0.35, 0.4, 0.45)]
     jobs += [("accepted",)] + [("true", g, r) for g in np.arange(30.0, 100.0, 5.0) for r in (0.0, 0.5, 0.75, 1.0, 1.25)]
     jobs += [(kind, g, r, models[kind]) for kind in FEATURES for g, r in grid]
     with get_context("fork").Pool(16) as workers:
@@ -443,7 +476,7 @@ if __name__ == "__main__":
         e, b = 1 / np.array(t["each"]), 1 / np.array(base_test["each"])
         draws = rng.integers(0, len(e), (4000, len(e)))
         lo, hi = np.percentile(100 * (b[draws].sum(1) / e[draws].sum(1) - 1), [5, 95])
-        setting = " ".join(str(v) for v in args[1:3])
+        setting = " ".join(str(v) for v in args[1:4 if kind == "partway" else 3])
         print(f"{kind:10s} {setting:>14s} {f['both']:7.2f} {t['both']:7.2f} {100 * (t['both'] / base_test['both'] - 1):+13.1f}% {lo:+7.1f} to {hi:+5.1f} {100 * (t['both'] / flat['both'] - 1):+11.1f}% "
               f"{100 * (t['prose'] / base_test['prose'] - 1):+6.1f}% {100 * (t['code'] / base_test['code'] - 1):+6.1f}% {t['tokens_per_step']:8.2f} {t['drafts']:6.2f} {t['accepted']:5.2f} {t['missing_per_token']:10.1f}")
     print("the most any setting reaches on the test prompts, against now:", ", ".join(f"{k} {100 * (v / base_test['both'] - 1):+.1f}%" for k, v in most.items()))
