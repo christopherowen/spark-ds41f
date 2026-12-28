@@ -1,4 +1,4 @@
-"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of c1, c4, copy, prefill, long)
+"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of c1, c4, copy, short, prefill, long, again)
 
 Decode of prose and code, copied text, and prompts of ordinary source text, at temperature 0.
 Each group records its token rate, the drive's reads, the engine's draft counters and a hash of
@@ -97,8 +97,8 @@ def copy_job(seed, tokens):
 
 
 def prompt_job(tokens, seed):
-    text = source_text(tokens, seed) + "\n\nReply with the word ok."
-    return lambda: ask("/v1/completions", dict(prompt=text, max_tokens=1))
+    text = source_text(tokens, seed) + "\n\nName three functions from the text above and say what each one does."
+    return lambda: chat(text, 48, ignore_eos=True)
 
 
 for text in WARM:
@@ -113,9 +113,15 @@ if "c1" in GROUPS:
 if "c4" in GROUPS:
     for name, texts in (("prose-c4", PROSE), ("code-c4", CODE)):
         group(name, [lambda t=t: chat(t, 256, ignore_eos=True) for t in texts])
+if "short" in GROUPS:  # what a short prompt alone reads
+    for text in PROSE + CODE:
+        group("short-1", [lambda: chat(text, 1)])
 if "prefill" in GROUPS:
     for seed in (31, 32):
         group("prompt-30k", [prompt_job(30000, seed)]); group("prompt-120k", [prompt_job(120000, seed)])
 if "long" in GROUPS:
     group("prompt-120k", [prompt_job(120000, 33)]); group("prompt-400k", [prompt_job(400000, 34)])
+if "again" in GROUPS:  # one stream after the long prompts
+    for a, b in zip(PROSE, CODE):
+        group("prose-again", [lambda: chat(a, 256, ignore_eos=True)]); group("code-again", [lambda: chat(b, 256, ignore_eos=True)])
 print("done", time.strftime("%T"))

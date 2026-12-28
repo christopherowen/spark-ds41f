@@ -1,0 +1,16 @@
+{
+  "notes": "One prompt chunk of 65,536 tokens instead of 32,768, so that twice the tokens share one read of each layer's missing experts. The KV cache must hold the longer chunk (1.4 GiB more), and 800 slots instead of 400 lend their memory to it. A first try at the sizes.",
+  "extends": {
+    "config": "experiments/2026-12-27-one-spark-limits/base.json"
+  },
+  "set": {
+    "sizing": {
+      "max_num_batched_tokens": 65584,
+      "kv_cache_memory_bytes": 4227858432
+    },
+    "expert_offload": {
+      "global_slots": 5220,
+      "prefill_memory_slots": 800
+    }
+  }
+}

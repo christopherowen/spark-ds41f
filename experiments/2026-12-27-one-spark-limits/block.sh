@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
-# Every boot of the experiment, one after the other: block.sh OUTDIR
+# Boots of the experiment, one after the other: block.sh OUTDIR [LIST]   (LIST: ideas or chunks)
 cd "$(dirname "$0")" || exit 1
-while read -r name arm groups; do
+while read -r list name arm groups; do
+    [[ $list == "${2:-ideas}" ]] || continue
     ./arm.sh "$name" "$arm" "$groups" "$1" < /dev/null
 done <<'BOOTS'
-base-1 base copy,c1,c4
-skip-1 skip c1,c4
-kv-to-slots-1 kv-to-slots c1,c4
-copy30-1 copy30 copy,c1,c4
-copy30-2 copy30 copy,c1,c4
-kv-to-slots-2 kv-to-slots c1,c4
-skip-2 skip c1,c4
-base-2 base copy,c1,c4
-gpu-marks-1 gpu-marks long
+ideas base-1 base copy,c1,c4
+ideas skip-1 skip c1,c4
+ideas kv-to-slots-1 kv-to-slots c1,c4
+ideas copy30-1 copy30 copy,c1,c4
+ideas copy30-2 copy30 copy,c1,c4
+ideas kv-to-slots-2 kv-to-slots c1,c4
+ideas skip-2 skip c1,c4
+ideas base-2 base copy,c1,c4
+ideas gpu-marks-1 gpu-marks long
+ideas kv-to-slots-3 kv-to-slots c1,c4
+chunks chunk-64k-1 chunk-64k short,c1,prefill,long,again
+chunks base-3 base short,c1,prefill,long,again
+chunks chunk-64k-2 chunk-64k short,c1,prefill,long,again
+chunks base-4 base short,c1,prefill,long,again
 BOOTS
