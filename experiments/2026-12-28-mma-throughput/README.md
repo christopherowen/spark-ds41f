@@ -68,6 +68,14 @@ It runs in two places:
 - **The one-Spark engine** (`tools/eager.sh`, `eager.json`), on real prompts, weights and row counts. CUDA graphs are off there, so that single
   launches can be seen, and 4,300 expert slots leave room for the copies.
 
+### The prompt's expert kernels on one and two Sparks
+
+At the base commit a plan with a slot table never builds the 96-row expert kernels. Its 32-row tiles start at 1,024 rows, and the 96-row ones are only
+built if they would start later than that, but their start is 512 rows. Long prompts therefore run with 64-row tiles there. This is being fixed on
+another branch; from about 2,048 rows up the 96-row kernels will then be served. So the first runs' 64-row prompt kernels of one Spark (level, 0.0 to
+-0.8%) say nothing about what will be served, and `tools/test_tall_experts.py` times the 96-row ones with a slot table, at the sizes of one and of two
+Sparks. No expert kernel has the directive so far. Three and four Sparks already use 96 rows.
+
 Skipped: kernels that wait for the host or the network (`engram_rows_*`, `*roce*`, `oneshot*`), because a second launch would wait for something that comes once.
 
 ### The timer's step
