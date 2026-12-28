@@ -734,11 +734,6 @@ def context_kv_front_3layer_kernel(eps: float, page_size: int, slot_dtype: str =
     ):
         with T.Kernel(T.ceildiv(M, kb), 3, threads=_THREADS) as (pid, lid):
             T.import_source(_CVT_HEADER)
-            # The page pools never overlap these: the compiler may move loads past stores
-            # (experiments/2026-12-28-compiler-pragmas).
-            T.annotate_restrict_buffers(
-                kv0, kv1, kv2, w0, w1, w2, positions, cos_sin, s0, s1, s2
-            )
             T.assume(kv_stride % 16 == 0)
             pdl.chain()
             if lid == 0:

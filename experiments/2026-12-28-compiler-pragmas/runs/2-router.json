@@ -1,0 +1,494 @@
+{
+ "configs": {
+  "2f7f73f47e8b": {
+   "name": "router_partials_kernel",
+   "call": "route_partials(3, 128, 20, False, False, image_ids=None, image_lo=0, image_count=0, padding=False, redo_id=None)",
+   "writes": [
+    "topk_idx",
+    "topk_weights"
+   ],
+   "missing": [],
+   "settings": {
+    "plain 1": "688 to 592 instructions",
+    "bounds none": "688 to 688 instructions"
+   },
+   "timed": 5
+  },
+  "3960a043b350": {
+   "name": "gemm_bf16_kernel",
+   "call": "_bf16_gemm(384, 5120, out_dtype='float32', shards=8)",
+   "writes": [
+    "C"
+   ],
+   "missing": [],
+   "settings": {
+    "min 2": "same machine code"
+   },
+   "timed": 0
+  },
+  "cbd0d51ed5cb": {
+   "name": "gemm_bf16_kernel",
+   "call": "_bf16_gemm(128, 5120, out_dtype='float32', shards=20)",
+   "writes": [
+    "C"
+   ],
+   "missing": [],
+   "settings": {
+    "min 2": "same machine code"
+   },
+   "timed": 0
+  }
+ },
+ "cases": [
+  {
+   "case": [
+    "router_partials_kernel",
+    "2f7f73f47e8b",
+    [
+     [
+      20,
+      1,
+      128
+     ],
+     [
+      128
+     ],
+     [
+      128
+     ],
+     [
+      1
+     ],
+     [
+      128
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      3
+     ],
+     [
+      1,
+      3
+     ],
+     "float"
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "plain 1": 0,
+    "bounds none": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "plain 1": {
+     "cold": {
+      "plain_us": 2.533,
+      "with_us": 10.69,
+      "launches": 16,
+      "faster_pct": -76.61,
+      "spread_pct": [
+       -77.7,
+       -75.8
+      ]
+     },
+     "warm": {
+      "plain_us": 2.249,
+      "with_us": 5.085,
+      "launches": 8,
+      "faster_pct": -55.73,
+      "spread_pct": [
+       -56.77,
+       -54.84
+      ]
+     }
+    },
+    "bounds none": {
+     "cold": {
+      "plain_us": 2.488,
+      "with_us": 2.892,
+      "launches": 16,
+      "faster_pct": -14.17,
+      "spread_pct": [
+       -14.99,
+       -13.36
+      ]
+     },
+     "warm": {
+      "plain_us": 2.24,
+      "with_us": 2.305,
+      "launches": 8,
+      "faster_pct": -1.88,
+      "spread_pct": [
+       -5.93,
+       0.06
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "router_partials_kernel",
+    "2f7f73f47e8b",
+    [
+     [
+      20,
+      6,
+      128
+     ],
+     [
+      128
+     ],
+     [
+      128
+     ],
+     [
+      6
+     ],
+     [
+      128
+     ],
+     [
+      6
+     ],
+     [
+      6,
+      3
+     ],
+     [
+      6,
+      3
+     ],
+     "float"
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "plain 1": 0,
+    "bounds none": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "plain 1": {
+     "cold": {
+      "plain_us": 2.834,
+      "with_us": 10.616,
+      "launches": 16,
+      "faster_pct": -73.18,
+      "spread_pct": [
+       -73.53,
+       -73.04
+      ]
+     },
+     "warm": {
+      "plain_us": 2.234,
+      "with_us": 4.973,
+      "launches": 8,
+      "faster_pct": -55.09,
+      "spread_pct": [
+       -56.91,
+       -53.84
+      ]
+     }
+    },
+    "bounds none": {
+     "cold": {
+      "plain_us": 2.835,
+      "with_us": 3.118,
+      "launches": 16,
+      "faster_pct": -8.75,
+      "spread_pct": [
+       -10.23,
+       -7.98
+      ]
+     },
+     "warm": {
+      "plain_us": 2.237,
+      "with_us": 2.411,
+      "launches": 8,
+      "faster_pct": -7.12,
+      "spread_pct": [
+       -9.76,
+       -4.16
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "router_partials_kernel",
+    "2f7f73f47e8b",
+    [
+     [
+      20,
+      17,
+      128
+     ],
+     [
+      128
+     ],
+     [
+      128
+     ],
+     [
+      17
+     ],
+     [
+      128
+     ],
+     [
+      17
+     ],
+     [
+      17,
+      3
+     ],
+     [
+      17,
+      3
+     ],
+     "float"
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "plain 1": 0,
+    "bounds none": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "plain 1": {
+     "cold": {
+      "plain_us": 3.697,
+      "with_us": 10.643,
+      "launches": 16,
+      "faster_pct": -65.24,
+      "spread_pct": [
+       -65.63,
+       -64.95
+      ]
+     },
+     "warm": {
+      "plain_us": 2.183,
+      "with_us": 4.911,
+      "launches": 8,
+      "faster_pct": -55.9,
+      "spread_pct": [
+       -56.7,
+       -54.58
+      ]
+     }
+    },
+    "bounds none": {
+     "cold": {
+      "plain_us": 3.729,
+      "with_us": 3.925,
+      "launches": 16,
+      "faster_pct": -4.91,
+      "spread_pct": [
+       -7.24,
+       -3.86
+      ]
+     },
+     "warm": {
+      "plain_us": 2.213,
+      "with_us": 2.394,
+      "launches": 8,
+      "faster_pct": -7.55,
+      "spread_pct": [
+       -10.91,
+       -3.59
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "router_partials_kernel",
+    "2f7f73f47e8b",
+    [
+     [
+      20,
+      64,
+      128
+     ],
+     [
+      128
+     ],
+     [
+      128
+     ],
+     [
+      64
+     ],
+     [
+      128
+     ],
+     [
+      64
+     ],
+     [
+      64,
+      3
+     ],
+     [
+      64,
+      3
+     ],
+     "float"
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "plain 1": 0,
+    "bounds none": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "plain 1": {
+     "cold": {
+      "plain_us": 7.605,
+      "with_us": 11.376,
+      "launches": 14,
+      "faster_pct": -33.15,
+      "spread_pct": [
+       -33.63,
+       -32.72
+      ]
+     },
+     "warm": {
+      "plain_us": 2.55,
+      "with_us": 5.113,
+      "launches": 8,
+      "faster_pct": -49.09,
+      "spread_pct": [
+       -53.98,
+       -48.55
+      ]
+     }
+    },
+    "bounds none": {
+     "cold": {
+      "plain_us": 7.763,
+      "with_us": 7.787,
+      "launches": 13,
+      "faster_pct": 0.17,
+      "spread_pct": [
+       -5.45,
+       1.52
+      ]
+     },
+     "warm": {
+      "plain_us": 2.593,
+      "with_us": 2.605,
+      "launches": 8,
+      "faster_pct": -0.07,
+      "spread_pct": [
+       -14.8,
+       0.96
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "router_partials_kernel",
+    "2f7f73f47e8b",
+    [
+     [
+      20,
+      65,
+      128
+     ],
+     [
+      128
+     ],
+     [
+      128
+     ],
+     [
+      65
+     ],
+     [
+      128
+     ],
+     [
+      65
+     ],
+     [
+      65,
+      3
+     ],
+     [
+      65,
+      3
+     ],
+     "float"
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "plain 1": 0,
+    "bounds none": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "plain 1": {
+     "cold": {
+      "plain_us": 7.881,
+      "with_us": 11.46,
+      "launches": 13,
+      "faster_pct": -31.04,
+      "spread_pct": [
+       -31.59,
+       -30.78
+      ]
+     },
+     "warm": {
+      "plain_us": 2.52,
+      "with_us": 4.975,
+      "launches": 8,
+      "faster_pct": -49.15,
+      "spread_pct": [
+       -49.61,
+       -49.06
+      ]
+     }
+    },
+    "bounds none": {
+     "cold": {
+      "plain_us": 7.838,
+      "with_us": 7.828,
+      "launches": 14,
+      "faster_pct": 0.3,
+      "spread_pct": [
+       -0.42,
+       0.67
+      ]
+     },
+     "warm": {
+      "plain_us": 2.52,
+      "with_us": 2.52,
+      "launches": 8,
+      "faster_pct": -0.04,
+      "spread_pct": [
+       -0.18,
+       1.04
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

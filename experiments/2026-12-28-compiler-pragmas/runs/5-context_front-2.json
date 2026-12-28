@@ -1,0 +1,1112 @@
+{
+ "configs": {
+  "ac33833bcb7e": {
+   "name": "attention_front_kernel",
+   "call": "context_kv_front_3layer_kernel(1e-06, 128, 'int64')",
+   "writes": [
+    "c0",
+    "c1",
+    "c2",
+    "u0",
+    "u1",
+    "u2"
+   ],
+   "missing": [],
+   "settings": {
+    "restrict inputs": "2464 to 2152 instructions"
+   },
+   "timed": 11
+  }
+ },
+ "cases": [
+  {
+   "case": [
+    "attention_front_kernel",
+    "ac33833bcb7e",
+    [
+     [
+      1,
+      512
+     ],
+     [
+      1,
+      512
+     ],
+     [
+      1,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      1
+     ],
+     [
+      65536,
+      64
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      1
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      1
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      1
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict inputs": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict inputs": {
+     "cold": {
+      "plain_us": 4.855,
+      "with_us": 4.408,
+      "launches": 4,
+      "faster_pct": 12.39,
+      "spread_pct": [
+       -13.79,
+       17.1
+      ]
+     },
+     "warm": {
+      "plain_us": 3.141,
+      "with_us": 2.69,
+      "launches": 8,
+      "faster_pct": 17.51,
+      "spread_pct": [
+       15.53,
+       19.42
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "ac33833bcb7e",
+    [
+     [
+      2,
+      512
+     ],
+     [
+      2,
+      512
+     ],
+     [
+      2,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      2
+     ],
+     [
+      65536,
+      64
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      2
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      2
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      2
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict inputs": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict inputs": {
+     "cold": {
+      "plain_us": 4.789,
+      "with_us": 4.27,
+      "launches": 4,
+      "faster_pct": 12.11,
+      "spread_pct": [
+       11.75,
+       12.25
+      ]
+     },
+     "warm": {
+      "plain_us": 3.139,
+      "with_us": 2.646,
+      "launches": 8,
+      "faster_pct": 18.83,
+      "spread_pct": [
+       16.84,
+       20.95
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "ac33833bcb7e",
+    [
+     [
+      3,
+      512
+     ],
+     [
+      3,
+      512
+     ],
+     [
+      3,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      3
+     ],
+     [
+      65536,
+      64
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      3
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      3
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      3
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict inputs": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict inputs": {
+     "cold": {
+      "plain_us": 4.925,
+      "with_us": 4.262,
+      "launches": 4,
+      "faster_pct": 14.49,
+      "spread_pct": [
+       12.57,
+       20.2
+      ]
+     },
+     "warm": {
+      "plain_us": 3.14,
+      "with_us": 2.676,
+      "launches": 8,
+      "faster_pct": 18.48,
+      "spread_pct": [
+       17.33,
+       19.44
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "ac33833bcb7e",
+    [
+     [
+      6,
+      512
+     ],
+     [
+      6,
+      512
+     ],
+     [
+      6,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      6
+     ],
+     [
+      65536,
+      64
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      6
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      6
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      6
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict inputs": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict inputs": {
+     "cold": {
+      "plain_us": 5.206,
+      "with_us": 4.271,
+      "launches": 4,
+      "faster_pct": 22.64,
+      "spread_pct": [
+       21.15,
+       24.12
+      ]
+     },
+     "warm": {
+      "plain_us": 3.193,
+      "with_us": 2.73,
+      "launches": 8,
+      "faster_pct": 16.48,
+      "spread_pct": [
+       14.61,
+       19.35
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "ac33833bcb7e",
+    [
+     [
+      16,
+      512
+     ],
+     [
+      16,
+      512
+     ],
+     [
+      16,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      16
+     ],
+     [
+      65536,
+      64
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      16
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      16
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      16
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict inputs": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict inputs": {
+     "cold": {
+      "plain_us": 5.297,
+      "with_us": 4.657,
+      "launches": 4,
+      "faster_pct": 12.8,
+      "spread_pct": [
+       10.52,
+       16.47
+      ]
+     },
+     "warm": {
+      "plain_us": 3.19,
+      "with_us": 2.896,
+      "launches": 8,
+      "faster_pct": 9.17,
+      "spread_pct": [
+       9.06,
+       10.11
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "ac33833bcb7e",
+    [
+     [
+      48,
+      512
+     ],
+     [
+      48,
+      512
+     ],
+     [
+      48,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      48
+     ],
+     [
+      65536,
+      64
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      48
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      48
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      48
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict inputs": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict inputs": {
+     "cold": {
+      "plain_us": 8.571,
+      "with_us": 7.128,
+      "launches": 4,
+      "faster_pct": 12.61,
+      "spread_pct": [
+       1.84,
+       57.32
+      ]
+     },
+     "warm": {
+      "plain_us": 4.138,
+      "with_us": 3.537,
+      "launches": 8,
+      "faster_pct": 10.14,
+      "spread_pct": [
+       -6.01,
+       45.3
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "ac33833bcb7e",
+    [
+     [
+      96,
+      512
+     ],
+     [
+      96,
+      512
+     ],
+     [
+      96,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      96
+     ],
+     [
+      65536,
+      64
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      96
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      96
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      96
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict inputs": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict inputs": {
+     "cold": {
+      "plain_us": 8.392,
+      "with_us": 7.73,
+      "launches": 4,
+      "faster_pct": 8.01,
+      "spread_pct": [
+       6.5,
+       9.55
+      ]
+     },
+     "warm": {
+      "plain_us": 3.344,
+      "with_us": 2.934,
+      "launches": 8,
+      "faster_pct": 14.53,
+      "spread_pct": [
+       9.29,
+       17.58
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "ac33833bcb7e",
+    [
+     [
+      192,
+      512
+     ],
+     [
+      192,
+      512
+     ],
+     [
+      192,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      192
+     ],
+     [
+      65536,
+      64
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      192
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      192
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      192
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict inputs": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict inputs": {
+     "cold": {
+      "plain_us": 12.217,
+      "with_us": 11.266,
+      "launches": 4,
+      "faster_pct": 8.84,
+      "spread_pct": [
+       7.35,
+       16.05
+      ]
+     },
+     "warm": {
+      "plain_us": 3.784,
+      "with_us": 3.357,
+      "launches": 8,
+      "faster_pct": 12.55,
+      "spread_pct": [
+       10.05,
+       14.06
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "ac33833bcb7e",
+    [
+     [
+      512,
+      512
+     ],
+     [
+      512,
+      512
+     ],
+     [
+      512,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      65536,
+      64
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      512
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      512
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      512
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict inputs": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict inputs": {
+     "cold": {
+      "plain_us": 21.824,
+      "with_us": 21.432,
+      "launches": 4,
+      "faster_pct": 1.82,
+      "spread_pct": [
+       0.78,
+       2.65
+      ]
+     },
+     "warm": {
+      "plain_us": 6.294,
+      "with_us": 5.032,
+      "launches": 5,
+      "faster_pct": 26.0,
+      "spread_pct": [
+       21.73,
+       28.61
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "ac33833bcb7e",
+    [
+     [
+      4608,
+      512
+     ],
+     [
+      4608,
+      512
+     ],
+     [
+      4608,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      4608
+     ],
+     [
+      65536,
+      64
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      4608
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      4608
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      4608
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict inputs": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict inputs": {
+     "cold": {
+      "plain_us": 126.133,
+      "with_us": 125.978,
+      "launches": 2,
+      "faster_pct": 0.05,
+      "spread_pct": [
+       -0.2,
+       0.61
+      ]
+     },
+     "warm": {
+      "plain_us": 63.245,
+      "with_us": 62.968,
+      "launches": 1,
+      "faster_pct": 0.06,
+      "spread_pct": [
+       -0.31,
+       1.46
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "attention_front_kernel",
+    "ac33833bcb7e",
+    [
+     [
+      18432,
+      512
+     ],
+     [
+      18432,
+      512
+     ],
+     [
+      18432,
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      512
+     ],
+     [
+      18432
+     ],
+     [
+      65536,
+      64
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      18432
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      18432
+     ],
+     [
+      1024,
+      67584
+     ],
+     [
+      1024,
+      16896
+     ],
+     [
+      18432
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "restrict inputs": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "restrict inputs": {
+     "cold": {
+      "plain_us": 492.639,
+      "with_us": 491.53,
+      "launches": 1,
+      "faster_pct": -0.06,
+      "spread_pct": [
+       -0.24,
+       4.36
+      ]
+     },
+     "warm": {
+      "plain_us": 459.307,
+      "with_us": 458.89,
+      "launches": 1,
+      "faster_pct": 0.1,
+      "spread_pct": [
+       -0.28,
+       0.41
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

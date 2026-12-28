@@ -1,0 +1,195 @@
+{
+ "configs": {
+  "bb9d2d21ef72": {
+   "name": "vocab_drafter_mxfp4_lm_pp256_kernel",
+   "call": "drafter_mxfp4_lm_head_pp256_kernel(32320, 5120, block_N=64, block_K=128, threads=256)",
+   "writes": [
+    "C"
+   ],
+   "missing": [],
+   "settings": {
+    "min 2": "1280 to 1272 instructions"
+   },
+   "timed": 3
+  }
+ },
+ "cases": [
+  {
+   "case": [
+    "vocab_drafter_mxfp4_lm_pp256_kernel",
+    "bb9d2d21ef72",
+    [
+     [
+      240,
+      5120
+     ],
+     [
+      240,
+      40
+     ],
+     [
+      32320,
+      2560
+     ],
+     [
+      505,
+      40,
+      64
+     ],
+     [
+      240,
+      32320
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "min 2": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 2": {
+     "cold": {
+      "plain_us": 989.035,
+      "with_us": 883.371,
+      "launches": 1,
+      "faster_pct": 12.35,
+      "spread_pct": [
+       12.18,
+       14.2
+      ]
+     },
+     "warm": {
+      "plain_us": 896.193,
+      "with_us": 774.702,
+      "launches": 1,
+      "faster_pct": 14.88,
+      "spread_pct": [
+       13.14,
+       20.68
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "vocab_drafter_mxfp4_lm_pp256_kernel",
+    "bb9d2d21ef72",
+    [
+     [
+      256,
+      5120
+     ],
+     [
+      256,
+      40
+     ],
+     [
+      32320,
+      2560
+     ],
+     [
+      505,
+      40,
+      64
+     ],
+     [
+      256,
+      32320
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "min 2": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 2": {
+     "cold": {
+      "plain_us": 990.589,
+      "with_us": 859.945,
+      "launches": 1,
+      "faster_pct": 15.49,
+      "spread_pct": [
+       14.17,
+       15.62
+      ]
+     },
+     "warm": {
+      "plain_us": 914.354,
+      "with_us": 783.102,
+      "launches": 1,
+      "faster_pct": 15.79,
+      "spread_pct": [
+       15.14,
+       22.19
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "vocab_drafter_mxfp4_lm_pp256_kernel",
+    "bb9d2d21ef72",
+    [
+     [
+      480,
+      5120
+     ],
+     [
+      480,
+      40
+     ],
+     [
+      32320,
+      2560
+     ],
+     [
+      505,
+      40,
+      64
+     ],
+     [
+      480,
+      32320
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "min 2": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 2": {
+     "cold": {
+      "plain_us": 1900.392,
+      "with_us": 1614.301,
+      "launches": 1,
+      "faster_pct": 16.44,
+      "spread_pct": [
+       15.39,
+       26.45
+      ]
+     },
+     "warm": {
+      "plain_us": 1803.808,
+      "with_us": 1541.243,
+      "launches": 1,
+      "faster_pct": 16.98,
+      "spread_pct": [
+       16.58,
+       18.18
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

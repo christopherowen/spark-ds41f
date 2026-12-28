@@ -1,0 +1,425 @@
+{
+ "configs": {
+  "f60e55712b91": {
+   "name": "vocab_drafter_mxfp8_markov_partials_kernel",
+   "call": "drafter_mxfp8_markov_partials_kernel(1024, 256, block_M=16, block_N=64, block_K=128, threads=128, tiles_per_cta=4)",
+   "writes": [
+    "A_bf16",
+    "partial_idxs",
+    "partial_vals"
+   ],
+   "missing": [],
+   "settings": {
+    "min 5": "2072 to 2080 instructions",
+    "bounds none": "2072 to 2112 instructions"
+   },
+   "timed": 4
+  }
+ },
+ "cases": [
+  {
+   "case": [
+    "vocab_drafter_mxfp8_markov_partials_kernel",
+    "f60e55712b91",
+    [
+     [
+      4,
+      256
+     ],
+     [
+      1024,
+      256
+     ],
+     [
+      16,
+      2,
+      64
+     ],
+     [
+      4,
+      1000
+     ],
+     [
+      4,
+      16
+     ],
+     [
+      4,
+      16
+     ],
+     [
+      4
+     ],
+     [
+      4
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     983,
+     32320,
+     0
+    ]
+   ],
+   "launches": 12,
+   "compared": 6,
+   "differs": {
+    "min 5": 0,
+    "bounds none": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 5": {
+     "cold": {
+      "plain_us": 25.317,
+      "with_us": 25.468,
+      "launches": 6,
+      "faster_pct": 0.13,
+      "spread_pct": [
+       -7.18,
+       0.56
+      ]
+     },
+     "warm": {
+      "plain_us": 16.402,
+      "with_us": 16.297,
+      "launches": 3,
+      "faster_pct": 0.01,
+      "spread_pct": [
+       -0.02,
+       7.74
+      ]
+     }
+    },
+    "bounds none": {
+     "cold": {
+      "plain_us": 25.115,
+      "with_us": 28.709,
+      "launches": 6,
+      "faster_pct": -12.7,
+      "spread_pct": [
+       -12.97,
+       -12.24
+      ]
+     },
+     "warm": {
+      "plain_us": 16.629,
+      "with_us": 17.667,
+      "launches": 3,
+      "faster_pct": -7.73,
+      "spread_pct": [
+       -7.78,
+       15.79
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "vocab_drafter_mxfp8_markov_partials_kernel",
+    "f60e55712b91",
+    [
+     [
+      4,
+      256
+     ],
+     [
+      1024,
+      256
+     ],
+     [
+      16,
+      2,
+      64
+     ],
+     [
+      4,
+      1000
+     ],
+     [
+      4,
+      16
+     ],
+     [
+      4,
+      16
+     ],
+     [
+      4
+     ],
+     [
+      4
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     983,
+     32320,
+     1
+    ]
+   ],
+   "launches": 8,
+   "compared": 6,
+   "differs": {
+    "min 5": 0,
+    "bounds none": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 5": {
+     "cold": {
+      "plain_us": 24.391,
+      "with_us": 24.372,
+      "launches": 6,
+      "faster_pct": 0.01,
+      "spread_pct": [
+       -0.13,
+       0.35
+      ]
+     },
+     "warm": {
+      "plain_us": 15.658,
+      "with_us": 16.126,
+      "launches": 3,
+      "faster_pct": -0.02,
+      "spread_pct": [
+       -26.8,
+       0.07
+      ]
+     }
+    },
+    "bounds none": {
+     "cold": {
+      "plain_us": 24.361,
+      "with_us": 27.897,
+      "launches": 6,
+      "faster_pct": -12.66,
+      "spread_pct": [
+       -12.86,
+       -12.33
+      ]
+     },
+     "warm": {
+      "plain_us": 15.598,
+      "with_us": 17.069,
+      "launches": 3,
+      "faster_pct": -8.11,
+      "spread_pct": [
+       -9.29,
+       -8.03
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "vocab_drafter_mxfp8_markov_partials_kernel",
+    "f60e55712b91",
+    [
+     [
+      4,
+      256
+     ],
+     [
+      1024,
+      256
+     ],
+     [
+      16,
+      2,
+      64
+     ],
+     [
+      4,
+      1000
+     ],
+     [
+      4,
+      16
+     ],
+     [
+      4,
+      16
+     ],
+     [
+      4
+     ],
+     [
+      4
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     983,
+     96960,
+     0
+    ]
+   ],
+   "launches": 12,
+   "compared": 6,
+   "differs": {
+    "min 5": 0,
+    "bounds none": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 5": {
+     "cold": {
+      "plain_us": 25.138,
+      "with_us": 25.106,
+      "launches": 6,
+      "faster_pct": 0.06,
+      "spread_pct": [
+       -0.32,
+       0.67
+      ]
+     },
+     "warm": {
+      "plain_us": 16.272,
+      "with_us": 16.273,
+      "launches": 3,
+      "faster_pct": 0.01,
+      "spread_pct": [
+       -0.07,
+       0.04
+      ]
+     }
+    },
+    "bounds none": {
+     "cold": {
+      "plain_us": 25.102,
+      "with_us": 28.72,
+      "launches": 6,
+      "faster_pct": -12.68,
+      "spread_pct": [
+       -12.93,
+       -12.47
+      ]
+     },
+     "warm": {
+      "plain_us": 16.273,
+      "with_us": 17.635,
+      "launches": 3,
+      "faster_pct": -7.74,
+      "spread_pct": [
+       -7.79,
+       -7.65
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "vocab_drafter_mxfp8_markov_partials_kernel",
+    "f60e55712b91",
+    [
+     [
+      4,
+      256
+     ],
+     [
+      1024,
+      256
+     ],
+     [
+      16,
+      2,
+      64
+     ],
+     [
+      4,
+      1000
+     ],
+     [
+      4,
+      16
+     ],
+     [
+      4,
+      16
+     ],
+     [
+      4
+     ],
+     [
+      4
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     983,
+     96960,
+     1
+    ]
+   ],
+   "launches": 10,
+   "compared": 6,
+   "differs": {
+    "min 5": 0,
+    "bounds none": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 5": {
+     "cold": {
+      "plain_us": 24.372,
+      "with_us": 24.441,
+      "launches": 6,
+      "faster_pct": 0.13,
+      "spread_pct": [
+       -0.24,
+       0.34
+      ]
+     },
+     "warm": {
+      "plain_us": 15.602,
+      "with_us": 15.592,
+      "launches": 3,
+      "faster_pct": 0.01,
+      "spread_pct": [
+       -0.05,
+       0.05
+      ]
+     }
+    },
+    "bounds none": {
+     "cold": {
+      "plain_us": 24.353,
+      "with_us": 27.918,
+      "launches": 6,
+      "faster_pct": -12.74,
+      "spread_pct": [
+       -13.19,
+       -12.45
+      ]
+     },
+     "warm": {
+      "plain_us": 15.594,
+      "with_us": 17.043,
+      "launches": 3,
+      "faster_pct": -8.09,
+      "spread_pct": [
+       -8.64,
+       -8.02
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

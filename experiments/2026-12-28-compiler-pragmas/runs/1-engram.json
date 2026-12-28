@@ -1,0 +1,802 @@
+{
+ "configs": {
+  "9895ffdb1da5": {
+   "name": "engram_post_gate_blocked_kernel",
+   "call": "engram_post_gate_blocked_kernel(4, 5120, 1e-06, 'int32', 3, 8544)",
+   "writes": [
+    "out"
+   ],
+   "missing": [],
+   "settings": {
+    "min 3": "1120 to 1120 instructions"
+   },
+   "timed": 2
+  },
+  "c2ab9436dd2a": {
+   "name": "engram_post_gate_blocked_kernel",
+   "call": "engram_post_gate_blocked_kernel(4, 5120, 1e-06, 'int32', 4, 6400)",
+   "writes": [
+    "out"
+   ],
+   "missing": [],
+   "settings": {
+    "min 3": "1128 to 1128 instructions"
+   },
+   "timed": 2
+  },
+  "ee3398153046": {
+   "name": "engram_post_gate_blocked_kernel",
+   "call": "engram_post_gate_blocked_kernel(4, 5120, 1e-06, 'int32', 2, 12800, world=2)",
+   "writes": [
+    "out"
+   ],
+   "missing": [],
+   "settings": {
+    "min 3": "1176 to 1168 instructions"
+   },
+   "timed": 2
+  },
+  "82339609ba18": {
+   "name": "engram_post_gate_blocked_kernel",
+   "call": "engram_post_gate_blocked_kernel(4, 5120, 1e-06, 'int32', 3, 8544, world=3)",
+   "writes": [
+    "out"
+   ],
+   "missing": [],
+   "settings": {
+    "min 3": "1272 to 1272 instructions"
+   },
+   "timed": 2
+  },
+  "683c21c24063": {
+   "name": "engram_post_gate_blocked_kernel",
+   "call": "engram_post_gate_blocked_kernel(4, 5120, 1e-06, 'int32', 4, 6400, world=4)",
+   "writes": [
+    "out"
+   ],
+   "missing": [],
+   "settings": {
+    "min 3": "1352 to 1352 instructions"
+   },
+   "timed": 2
+  }
+ },
+ "cases": [
+  {
+   "case": [
+    "engram_post_gate_blocked_kernel",
+    "9895ffdb1da5",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      6,
+      4,
+      5120
+     ],
+     [
+      6,
+      4
+     ],
+     [
+      6,
+      4,
+      4
+     ],
+     [
+      3,
+      9,
+      8544
+     ],
+     [
+      4,
+      5120
+     ],
+     [
+      6
+     ],
+     [
+      6,
+      4,
+      5120
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "min 3": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 3": {
+     "cold": {
+      "plain_us": 10.204,
+      "with_us": 10.185,
+      "launches": 11,
+      "faster_pct": 0.07,
+      "spread_pct": [
+       -0.44,
+       0.79
+      ]
+     },
+     "warm": {
+      "plain_us": 4.906,
+      "with_us": 4.922,
+      "launches": 7,
+      "faster_pct": -0.2,
+      "spread_pct": [
+       -3.01,
+       0.9
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "engram_post_gate_blocked_kernel",
+    "c2ab9436dd2a",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      6,
+      4,
+      5120
+     ],
+     [
+      6,
+      4
+     ],
+     [
+      6,
+      4,
+      4
+     ],
+     [
+      4,
+      9,
+      6400
+     ],
+     [
+      4,
+      5120
+     ],
+     [
+      6
+     ],
+     [
+      6,
+      4,
+      5120
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "min 3": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 3": {
+     "cold": {
+      "plain_us": 10.037,
+      "with_us": 10.006,
+      "launches": 11,
+      "faster_pct": -0.0,
+      "spread_pct": [
+       -0.25,
+       4.39
+      ]
+     },
+     "warm": {
+      "plain_us": 4.762,
+      "with_us": 4.81,
+      "launches": 7,
+      "faster_pct": 0.02,
+      "spread_pct": [
+       -3.95,
+       0.47
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "engram_post_gate_blocked_kernel",
+    "9895ffdb1da5",
+    [
+     [
+      300,
+      5120
+     ],
+     [
+      300,
+      4,
+      5120
+     ],
+     [
+      300,
+      4
+     ],
+     [
+      300,
+      4,
+      4
+     ],
+     [
+      3,
+      303,
+      8544
+     ],
+     [
+      4,
+      5120
+     ],
+     [
+      300
+     ],
+     [
+      300,
+      4,
+      5120
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "min 3": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 3": {
+     "cold": {
+      "plain_us": 226.505,
+      "with_us": 226.26,
+      "launches": 1,
+      "faster_pct": 0.08,
+      "spread_pct": [
+       -0.3,
+       0.39
+      ]
+     },
+     "warm": {
+      "plain_us": 195.421,
+      "with_us": 195.19,
+      "launches": 1,
+      "faster_pct": 0.14,
+      "spread_pct": [
+       -0.2,
+       0.41
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "engram_post_gate_blocked_kernel",
+    "c2ab9436dd2a",
+    [
+     [
+      300,
+      5120
+     ],
+     [
+      300,
+      4,
+      5120
+     ],
+     [
+      300,
+      4
+     ],
+     [
+      300,
+      4,
+      4
+     ],
+     [
+      4,
+      303,
+      6400
+     ],
+     [
+      4,
+      5120
+     ],
+     [
+      300
+     ],
+     [
+      300,
+      4,
+      5120
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "min 3": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 3": {
+     "cold": {
+      "plain_us": 224.587,
+      "with_us": 225.295,
+      "launches": 1,
+      "faster_pct": -0.25,
+      "spread_pct": [
+       -1.77,
+       0.26
+      ]
+     },
+     "warm": {
+      "plain_us": 196.105,
+      "with_us": 195.375,
+      "launches": 1,
+      "faster_pct": -0.01,
+      "spread_pct": [
+       -0.32,
+       1.53
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "engram_post_gate_blocked_kernel",
+    "ee3398153046",
+    [
+     [
+      2,
+      6,
+      5120
+     ],
+     [
+      6,
+      4,
+      5120
+     ],
+     [
+      6,
+      4
+     ],
+     [
+      6,
+      4,
+      4
+     ],
+     [
+      2,
+      9,
+      12800
+     ],
+     [
+      4,
+      5120
+     ],
+     [
+      6
+     ],
+     [
+      6,
+      4,
+      5120
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "min 3": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 3": {
+     "cold": {
+      "plain_us": 11.024,
+      "with_us": 11.11,
+      "launches": 10,
+      "faster_pct": 0.63,
+      "spread_pct": [
+       -3.88,
+       10.46
+      ]
+     },
+     "warm": {
+      "plain_us": 5.236,
+      "with_us": 5.072,
+      "launches": 7,
+      "faster_pct": 1.87,
+      "spread_pct": [
+       1.45,
+       19.97
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "engram_post_gate_blocked_kernel",
+    "82339609ba18",
+    [
+     [
+      3,
+      6,
+      5120
+     ],
+     [
+      6,
+      4,
+      5120
+     ],
+     [
+      6,
+      4
+     ],
+     [
+      6,
+      4,
+      4
+     ],
+     [
+      3,
+      9,
+      8544
+     ],
+     [
+      4,
+      5120
+     ],
+     [
+      6
+     ],
+     [
+      6,
+      4,
+      5120
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "min 3": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 3": {
+     "cold": {
+      "plain_us": 11.211,
+      "with_us": 11.989,
+      "launches": 10,
+      "faster_pct": -2.09,
+      "spread_pct": [
+       -23.04,
+       -1.42
+      ]
+     },
+     "warm": {
+      "plain_us": 5.448,
+      "with_us": 5.526,
+      "launches": 7,
+      "faster_pct": -0.96,
+      "spread_pct": [
+       -8.03,
+       1.17
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "engram_post_gate_blocked_kernel",
+    "683c21c24063",
+    [
+     [
+      4,
+      6,
+      5120
+     ],
+     [
+      6,
+      4,
+      5120
+     ],
+     [
+      6,
+      4
+     ],
+     [
+      6,
+      4,
+      4
+     ],
+     [
+      4,
+      9,
+      6400
+     ],
+     [
+      4,
+      5120
+     ],
+     [
+      6
+     ],
+     [
+      6,
+      4,
+      5120
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "min 3": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 3": {
+     "cold": {
+      "plain_us": 11.426,
+      "with_us": 12.569,
+      "launches": 10,
+      "faster_pct": -3.94,
+      "spread_pct": [
+       -37.0,
+       -3.3
+      ]
+     },
+     "warm": {
+      "plain_us": 5.156,
+      "with_us": 5.465,
+      "launches": 7,
+      "faster_pct": -5.43,
+      "spread_pct": [
+       -5.88,
+       -4.63
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "engram_post_gate_blocked_kernel",
+    "ee3398153046",
+    [
+     [
+      2,
+      97,
+      5120
+     ],
+     [
+      97,
+      4,
+      5120
+     ],
+     [
+      97,
+      4
+     ],
+     [
+      97,
+      4,
+      4
+     ],
+     [
+      2,
+      100,
+      12800
+     ],
+     [
+      4,
+      5120
+     ],
+     [
+      97
+     ],
+     [
+      97,
+      4,
+      5120
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "min 3": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 3": {
+     "cold": {
+      "plain_us": 88.264,
+      "with_us": 86.918,
+      "launches": 2,
+      "faster_pct": 1.38,
+      "spread_pct": [
+       0.78,
+       3.72
+      ]
+     },
+     "warm": {
+      "plain_us": 34.288,
+      "with_us": 31.466,
+      "launches": 1,
+      "faster_pct": 9.65,
+      "spread_pct": [
+       6.31,
+       10.99
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "engram_post_gate_blocked_kernel",
+    "82339609ba18",
+    [
+     [
+      3,
+      97,
+      5120
+     ],
+     [
+      97,
+      4,
+      5120
+     ],
+     [
+      97,
+      4
+     ],
+     [
+      97,
+      4,
+      4
+     ],
+     [
+      3,
+      100,
+      8544
+     ],
+     [
+      4,
+      5120
+     ],
+     [
+      97
+     ],
+     [
+      97,
+      4,
+      5120
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "min 3": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 3": {
+     "cold": {
+      "plain_us": 92.488,
+      "with_us": 92.08,
+      "launches": 2,
+      "faster_pct": 0.29,
+      "spread_pct": [
+       -0.43,
+       1.68
+      ]
+     },
+     "warm": {
+      "plain_us": 40.245,
+      "with_us": 35.519,
+      "launches": 1,
+      "faster_pct": 14.26,
+      "spread_pct": [
+       11.18,
+       16.4
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "engram_post_gate_blocked_kernel",
+    "683c21c24063",
+    [
+     [
+      4,
+      97,
+      5120
+     ],
+     [
+      97,
+      4,
+      5120
+     ],
+     [
+      97,
+      4
+     ],
+     [
+      97,
+      4,
+      4
+     ],
+     [
+      4,
+      100,
+      6400
+     ],
+     [
+      4,
+      5120
+     ],
+     [
+      97
+     ],
+     [
+      97,
+      4,
+      5120
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "min 3": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 3": {
+     "cold": {
+      "plain_us": 96.955,
+      "with_us": 96.537,
+      "launches": 2,
+      "faster_pct": 0.67,
+      "spread_pct": [
+       -2.09,
+       1.45
+      ]
+     },
+     "warm": {
+      "plain_us": 38.636,
+      "with_us": 36.574,
+      "launches": 1,
+      "faster_pct": 5.62,
+      "spread_pct": [
+       5.48,
+       5.76
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

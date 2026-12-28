@@ -1,0 +1,313 @@
+{
+ "configs": {
+  "bb9d2d21ef72": {
+   "name": "vocab_drafter_mxfp4_lm_pp256_kernel",
+   "call": "drafter_mxfp4_lm_head_pp256_kernel(32320, 5120, block_N=64, block_K=128, threads=256)",
+   "writes": [
+    "C"
+   ],
+   "missing": [],
+   "settings": {
+    "min 2": "1280 to 1272 instructions"
+   },
+   "timed": 5
+  }
+ },
+ "cases": [
+  {
+   "case": [
+    "vocab_drafter_mxfp4_lm_pp256_kernel",
+    "bb9d2d21ef72",
+    [
+     [
+      130,
+      5120
+     ],
+     [
+      130,
+      40
+     ],
+     [
+      32320,
+      2560
+     ],
+     [
+      505,
+      40,
+      64
+     ],
+     [
+      130,
+      32320
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "min 2": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 2": {
+     "cold": {
+      "plain_us": 1404.553,
+      "with_us": 1341.991,
+      "launches": 1,
+      "faster_pct": 4.96,
+      "spread_pct": [
+       1.32,
+       7.36
+      ]
+     },
+     "warm": {
+      "plain_us": 1257.884,
+      "with_us": 1242.843,
+      "launches": 1,
+      "faster_pct": 1.71,
+      "spread_pct": [
+       0.31,
+       3.13
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "vocab_drafter_mxfp4_lm_pp256_kernel",
+    "bb9d2d21ef72",
+    [
+     [
+      160,
+      5120
+     ],
+     [
+      160,
+      40
+     ],
+     [
+      32320,
+      2560
+     ],
+     [
+      505,
+      40,
+      64
+     ],
+     [
+      160,
+      32320
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "min 2": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 2": {
+     "cold": {
+      "plain_us": 1280.443,
+      "with_us": 1279.371,
+      "launches": 1,
+      "faster_pct": 0.7,
+      "spread_pct": [
+       -1.35,
+       1.27
+      ]
+     },
+     "warm": {
+      "plain_us": 1109.244,
+      "with_us": 1128.752,
+      "launches": 1,
+      "faster_pct": -1.77,
+      "spread_pct": [
+       -3.26,
+       0.21
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "vocab_drafter_mxfp4_lm_pp256_kernel",
+    "bb9d2d21ef72",
+    [
+     [
+      240,
+      5120
+     ],
+     [
+      240,
+      40
+     ],
+     [
+      32320,
+      2560
+     ],
+     [
+      505,
+      40,
+      64
+     ],
+     [
+      240,
+      32320
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "min 2": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 2": {
+     "cold": {
+      "plain_us": 984.122,
+      "with_us": 879.224,
+      "launches": 1,
+      "faster_pct": 11.5,
+      "spread_pct": [
+       10.89,
+       15.48
+      ]
+     },
+     "warm": {
+      "plain_us": 886.032,
+      "with_us": 780.615,
+      "launches": 1,
+      "faster_pct": 14.23,
+      "spread_pct": [
+       8.69,
+       15.32
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "vocab_drafter_mxfp4_lm_pp256_kernel",
+    "bb9d2d21ef72",
+    [
+     [
+      256,
+      5120
+     ],
+     [
+      256,
+      40
+     ],
+     [
+      32320,
+      2560
+     ],
+     [
+      505,
+      40,
+      64
+     ],
+     [
+      256,
+      32320
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "min 2": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 2": {
+     "cold": {
+      "plain_us": 1110.071,
+      "with_us": 912.72,
+      "launches": 1,
+      "faster_pct": 16.73,
+      "spread_pct": [
+       15.04,
+       33.16
+      ]
+     },
+     "warm": {
+      "plain_us": 908.224,
+      "with_us": 787.52,
+      "launches": 1,
+      "faster_pct": 15.75,
+      "spread_pct": [
+       8.98,
+       16.37
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "vocab_drafter_mxfp4_lm_pp256_kernel",
+    "bb9d2d21ef72",
+    [
+     [
+      480,
+      5120
+     ],
+     [
+      480,
+      40
+     ],
+     [
+      32320,
+      2560
+     ],
+     [
+      505,
+      40,
+      64
+     ],
+     [
+      480,
+      32320
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "min 2": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "min 2": {
+     "cold": {
+      "plain_us": 1860.776,
+      "with_us": 1596.398,
+      "launches": 1,
+      "faster_pct": 15.41,
+      "spread_pct": [
+       15.18,
+       20.63
+      ]
+     },
+     "warm": {
+      "plain_us": 1829.945,
+      "with_us": 1592.347,
+      "launches": 1,
+      "faster_pct": 15.27,
+      "spread_pct": [
+       9.07,
+       16.41
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

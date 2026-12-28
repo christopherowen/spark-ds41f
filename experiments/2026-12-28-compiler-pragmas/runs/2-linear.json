@@ -1,0 +1,125 @@
+{
+ "configs": {
+  "54f0c8cc2ff9": {
+   "name": "gemm_bf16_kernel",
+   "call": "_bf16_gemm(32, 4096, out_dtype='bfloat16', shards=32)",
+   "writes": [
+    "C"
+   ],
+   "missing": [],
+   "settings": {
+    "min 2": "same machine code"
+   },
+   "timed": 0
+  },
+  "978c1baf08cc": {
+   "name": "gemm_bf16_kernel",
+   "call": "_bf16_gemm(32, 4096, out_dtype='float32', shards=32)",
+   "writes": [
+    "C"
+   ],
+   "missing": [],
+   "settings": {
+    "min 2": "same machine code"
+   },
+   "timed": 0
+  },
+  "050a753efa8d": {
+   "name": "gemm_bf16_kernel",
+   "call": "_bf16_gemm(384, 512, out_dtype='bfloat16', shards=4)",
+   "writes": [
+    "C"
+   ],
+   "missing": [],
+   "settings": {
+    "min 2": "same machine code"
+   },
+   "timed": 0
+  },
+  "b4ab3b87f643": {
+   "name": "gemm_bf16_kernel",
+   "call": "_bf16_gemm(384, 512, out_dtype='float32', shards=4)",
+   "writes": [
+    "C"
+   ],
+   "missing": [],
+   "settings": {
+    "min 2": "same machine code"
+   },
+   "timed": 0
+  },
+  "e13a9e12ee9d": {
+   "name": "gemm_bf16_kernel",
+   "call": "_bf16_gemm(384, 5120, out_dtype='bfloat16', shards=8)",
+   "writes": [
+    "C"
+   ],
+   "missing": [],
+   "settings": {
+    "min 2": "same machine code"
+   },
+   "timed": 0
+  },
+  "3960a043b350": {
+   "name": "gemm_bf16_kernel",
+   "call": "_bf16_gemm(384, 5120, out_dtype='float32', shards=8)",
+   "writes": [
+    "C"
+   ],
+   "missing": [],
+   "settings": {
+    "min 2": "same machine code"
+   },
+   "timed": 0
+  },
+  "124cafbf2e2b": {
+   "name": "gemm_bf16_kernel",
+   "call": "_bf16_gemm(100, 200, out_dtype='bfloat16', shards=1)",
+   "writes": [
+    "C"
+   ],
+   "missing": [],
+   "settings": {
+    "min 2": "same machine code"
+   },
+   "timed": 0
+  },
+  "7137e71b89c1": {
+   "name": "gemm_bf16_kernel",
+   "call": "_bf16_gemm(100, 200, out_dtype='float32', shards=1)",
+   "writes": [
+    "C"
+   ],
+   "missing": [],
+   "settings": {
+    "min 2": "same machine code"
+   },
+   "timed": 0
+  },
+  "a6993a78efce": {
+   "name": "gemm_bf16_kernel",
+   "call": "_bf16_gemm(4096, 1280)",
+   "writes": [
+    "C"
+   ],
+   "missing": [],
+   "settings": {
+    "min 2": "same machine code"
+   },
+   "timed": 0
+  },
+  "2bc843bb1304": {
+   "name": "gemm_bf16_kernel",
+   "call": "_bf16_gemm(512, 1280)",
+   "writes": [
+    "C"
+   ],
+   "missing": [],
+   "settings": {
+    "min 2": "same machine code"
+   },
+   "timed": 0
+  }
+ },
+ "cases": []
+}
