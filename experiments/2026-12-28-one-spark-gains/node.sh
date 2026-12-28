@@ -4,7 +4,7 @@
 #   node.sh boot NAME COMMIT SLOTS PROMPT_SLOTS GROUPS       one more boot with the spark_ds41 of COMMIT
 #   SET=COMMIT node.sh first SLOTS PROMPT_SLOTS             three short boots of the checked-out COMMIT: the first requests after a start, each time
 #                                                           without the checkpoint's pages in the page cache; the third with long prompts too
-#   SET=.. BASE=.. OUT=DIR node.sh pair SLOTS PROMPT_SLOTS GROUPS  one build against another: short boots of both with a prompt of nearly the whole context, then without, with, with, without;
+#   SET=.. BASE=.. OUT=DIR node.sh pair SLOTS PROMPT_SLOTS GROUPS  one build against another: short boots of both with the prompts that leave the least memory, then without, with, with, without;
 #                                                           without has 5,640 slots, 526 of them for prompts
 # TRACE=DIR in the environment loads DIR/host_copies.so into the engine (trace.sh). How to start it: README.md. Needs the r12 image, the packed Engram files for one Spark and 60 GiB of free disk. Runs only while the holder in
 # ~/spark-hold.json names "memory for experts"; it writes neither the hold nor its heartbeat, uses a container name of its own (spark-ds41f-gains) and never
@@ -119,7 +119,7 @@ boot() {  # boot NAME COMMIT SLOTS PROMPT_SLOTS GROUPS
 setup
 if [[ ${1:-} == pair ]]; then
     # Short boots first: they compile what is new, and show the memory left before the timed ones.
-    boot base-0 $BASE 5640 526 warm,longer,full; boot set-0 $SET "$2" "$3" warm,longer,full
+    boot base-0 $BASE 5640 526 warm,longer,edge; boot set-0 $SET "$2" "$3" warm,longer,edge
     boot base-1 $BASE 5640 526 "$4"; boot set-1 $SET "$2" "$3" "$4"; boot set-2 $SET "$2" "$3" "$4"; boot base-2 $BASE 5640 526 "$4"
     say "PAIR DONE"; exit
 fi

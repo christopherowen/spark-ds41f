@@ -1,11 +1,11 @@
-"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of straight, four, mid, long, longer, full, lite)
+"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of straight, four, mid, long, longer, edge, lite)
 
 Prose and code at temperature 0: one request at a time (straight), four at once with a pause before
 (four), prompts of 400 to 3,500 tokens after a pause (mid), of about 30,000 (long) and of about
-120,000 (longer), of about 1,047,000 with a short request after it (full), and one request at a time to the low-latency name (lite). Each group records its
+120,000 (longer), of 2,000 to 4,050 after one of 30,000 (edge), and one request at a time to the low-latency name (lite). Each group records its
 first-token time, token rate and the drive's reads before the first token, after it and while
 nothing ran, the lowest MemAvailable and a hash of every answer. Runs on the serving node."""
-import glob, hashlib, json, pathlib, re, sys, threading, time, urllib.request, uuid
+import glob, hashlib, json, re, sys, threading, time, urllib.request, uuid
 
 URL, OUT, GROUPS = sys.argv[1].rstrip("/"), sys.argv[2], sys.argv[3].split(",")
 PROSE = ["Explain how tides form and why some coasts have two high tides a day while others have one.",
@@ -142,16 +142,21 @@ for name, size in (("long", 120000), ("longer", 480000)):
         source = "".join(open(p).read() for p in sorted(glob.glob("docs/*.md")))
         for i in range(2):
             group(name, [f"Part {i}. Say in a few sentences what this text is about.\n\n{source[i * 1000:][:size]}"], 4, tokens=128)
-if "full" in GROUPS:  # nearly the whole context, from the old READMEs of this checkout
-    source = "".join(p.read_text(errors="replace") for p in sorted(pathlib.Path(__file__).resolve().parents[1].glob("2026-1[01]*/README.md"))) * 3
-    head, text = "Say in a few sentences what this text is about.\n\n", source[:3_400_000]
-    for _ in range(4):
-        body = json.dumps(dict(model=MODEL, prompt=head + text, add_special_tokens=False)).encode()
-        count = json.loads(urllib.request.urlopen(urllib.request.Request(URL + "/tokenize", body, {"Content-Type": "application/json"}), timeout=600).read())["count"]
-        if 1_046_700 <= count <= 1_047_000:
-            break
-        text = source[:int(len(text) * 1_046_900 / count)]
-    group("full", [head + text], 0, tokens=64)
-    group("after-full", [PROSE[7]], 4)
+if "edge" in GROUPS:  # below 4,096 tokens the slots keep their memory beside the step's buffers
+    source = "".join(open(p).read() for p in sorted(glob.glob("docs/*.md")))
+    head = "Say in a few sentences what this text is about.\n\n"
+    group("edge-long", [head + source[5000:][:120000]], 0, tokens=16)
+    for i, size in enumerate((2000, 3500, 4050, 4050)):
+        part = source[200_000 + i * 20_000:]
+        text = part[:size * 4]
+        for _ in range(6):
+            body = json.dumps(dict(model=MODEL, prompt=head + text, add_special_tokens=False)).encode()
+            count = json.loads(urllib.request.urlopen(urllib.request.Request(URL + "/tokenize", body, {"Content-Type": "application/json"}), timeout=60).read())["count"]
+            if abs(count - (size - 8)) <= 4:
+                break
+            text = part[:int(len(text) * (size - 8) / count)]
+        group("edge", [head + text], 0, tokens=16)
+        g = result["groups"][-1]
+        print(f"  {g['requests'][0]['prompt']} tokens, lowest {g['available_gib']} GiB", flush=True)
 print("lowest MemAvailable GiB", min(g["available_gib"] for g in result["groups"]))
 print("ok")
