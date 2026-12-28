@@ -2,7 +2,7 @@
 
 Loaded through PYTHONPATH by boot.json in every arm. Puts a CUDA event before and after each call of the target's certified
 head and of the drafter's approximate one, and appends sums by call, best asked for and row count to times.jsonl. From the
-boot base-3 on it also marks the borders of every step (``_Steps``).
+boot head-1 on it also marks the borders of every step (``_Steps``).
 """
 
 import atexit
@@ -127,7 +127,8 @@ def _wrap_drafter(module):
 
 
 def _wrap_runner(module):
-    _around(module.SparkModelRunnerMixin, "sample_tokens", steps.begin, steps.end)
+    # The runner's own sample_tokens calls this one, not the mixin's sample_tokens.
+    _around(module.SparkModelRunnerMixin, "_run_spark_sample_tokens", steps.begin, steps.end)
 
 
 TARGETS = {TARGET: _wrap, "spark_ds41.spec_decode.dspark": _wrap_drafter, "spark_ds41.runner.mixin": _wrap_runner}
