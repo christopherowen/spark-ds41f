@@ -1,0 +1,63 @@
+# Two Sparks: taller expert tiles from fewer rows
+
+**Status: kernels timed and tested on one node on 28 December 2026; no engine yet.**
+
+**One variable:** from how many rows a step on two Sparks uses the 32-, 64- and 96-row expert tiles: 205, 768 and 1,280 instead of 512, 1,024 and 2,048.
+Base: `exp/2026-12-29-expert-tiles-one-spark` (`bad3672fa96`), whose limits by rows this change also uses.
+
+## Why
+
+A 16-row tile reads an expert again for every 16 routes to it. Text routes unevenly: at 256 rows recorded text needs 166 experts in 214 tiles of 16 rows, 183 of 32 or 171 of
+64. From 205 rows on the output is split over the two Sparks (2 MiB, `sp_prefill.resolve_min_rows`). Such a step cannot use the one-bit kernels, which are the faster choice
+below, so 205 is where taller tiles start.
+
+## Results
+
+One layer's kernels of a split step on dgx1, image `spark-ds41f:exp-candidate-91-r12`, all experts in memory, routes of two recorded texts, cold, same bytes. Per cent against the
+served tiles, and what 40 layers save:
+
+| Rows | 32-row tiles | 64-row tiles | 96-row tiles | Saved by the new limits |
+|---:|---:|---:|---:|---:|
+| 205 | +3.5, +4.4 | +4.4, +4.5 | | 9 of 239 ms |
+| 256 | +4.9, +4.7 | +4.6, +6.9 | | 13 of 263 ms |
+| 320 | +6.2, +5.3 | +3.7, +7.5 | | 18 of 322 ms |
+| 384 | +6.6, +8.6 | +7.5, +9.1 | | 25 of 351 ms |
+| 448 | +10.9, +10.2 | +13.0, +12.8 | | 37 of 381 ms |
+| 511 | +14.6, +10.8 | +13.4, +13.0 | | 46 of 405 ms |
+| 512 | served | +1.1, +2.3 | | |
+| 640 | served | +0.1, +1.3 | | |
+| 768 | served | +3.3, +5.8 | | 19 of 434 ms |
+| 1,023 | served | +4.3, +5.8 | | 23 of 483 ms |
+| 1,280 | -3.6, -6.2 | served | 0.0, +0.5 | 1 of 482 ms |
+| 1,535 | -6.7, -7.6 | served | +3.9, +5.5 | 23 of 507 ms |
+| 2,047 | | served | +2.5, +2.8 | 14 of 555 ms |
+
+- Decode steps stay as they are: two Sparks' decode steps have fewer than 205 rows.
+- **Not measured:** steps that read experts from the drive, and the exchange between the two Sparks, which this change does not touch.
+
+## 64-row tiles earlier?
+
+Below 512 rows 32-row and 64-row tiles are close, but each was timed against the 16-row ones. A direct comparison, with these limits as the base, is the next run.
+Rule, written before it: the 64-row tiles start at the lowest timed row count from which on they are faster than the 32-row ones on both texts in both runs.
+
+DIRECT
+
+## Commands
+
+The timing tool is on `exp/2026-12-28-kernel-limits-next`; the table ran at `ebe4dc34684`, on a node held for it:
+
+    experiments/2026-12-28-kernel-limits-next/run.sh OUT.jsonl deferred.py 2
+
+## Tests
+
+TESTS
+
+## Cluster shapes
+
+| Shape | Acts | Measured | Left to test |
+|---|---|---|---|
+| One Spark | no, it has limits of its own on the branch below this one | - | nothing |
+| Two | yes, steps of 205 to 2,047 rows | kernels only | a boot: first token at 256, 512, 1,000 and 2,000 tokens, second turns, answers compared |
+| Three and more | no, no slots there | - | nothing |
+
+A shape that gets expert slots later and has experts less than 2,048 wide takes these limits. They must be timed again if its output is split from another row count on.

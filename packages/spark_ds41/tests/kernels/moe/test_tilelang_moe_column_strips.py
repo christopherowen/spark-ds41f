@@ -1057,7 +1057,7 @@ def test_multi_wave_run_stripped_scatter_no_overwrite_and_tall_512_agreement():
     "intermediate, world_size, slots, heights",
     [
         (2304, 1, 5472, {95: 16, 96: 32, 191: 32, 192: 64, 1279: 64, 1280: 96, 2048: 96}),
-        (1152, 2, 10240, {511: 16, 512: 32, 1023: 32, 1024: 64, 1535: 64, 2047: 64, 2048: 96}),
+        (1152, 2, 10240, {204: 16, 205: 32, 767: 32, 768: 64, 1279: 64, 1280: 96, 2048: 96}),
         (768, 3, None, {85: 16, 86: 32, 511: 32, 512: 96, 1536: 96, 2048: 96}),
         (576, 4, None, {85: 16, 86: 32, 511: 32, 512: 96, 1536: 96, 2048: 96}),
     ],
@@ -1100,7 +1100,7 @@ def test_tall_tiles_give_the_same_bits_from_slots(monkeypatch):
     waves = [torch.where((ids < 24) == first, ids, -1) for first in (True, False)]
 
     def outputs(start: int, height: int):
-        monkeypatch.setattr(moe, "TALL_SLOT_WIDE_PREFILL_ROWS", start)
+        monkeypatch.setattr(moe, "TALL_SLOT_PREFILL_ROWS", start)
         plan = _bound_plan(
             num_experts, topk, hidden, intermediate, swiglu_limit=LIMIT,
             out_dtype=torch.bfloat16, idx_dtypes=(torch.int64,), num_slots=num_experts,
