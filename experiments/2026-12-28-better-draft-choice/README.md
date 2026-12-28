@@ -62,14 +62,20 @@ a fixed setting, because the ranks must agree on it.
 
 | Idea | Result |
 |---|---|
-| More signals for a draft's chance: the confidences before and after it, the last steps' results, whether the recent text or the last step's unverified drafts agree, prose or code | none lowers the error of the confidence on held-back drafts by more than 0.5% (AUC 0.889 to 0.890) |
+| More signals for a draft's chance: the confidences before and after it, the last steps' results, whether the recent text or the last step's unverified drafts agree, prose or code | none tells right from wrong held-back drafts better: AUC 0.889 with the confidence alone, 0.887 to 0.890 with any or all of them |
 | A perfect correction of the confidence for each answer | -0.4%: the learned correction has nothing left |
 | The recent text's token in place of the draft where the two differ | right in 0 to 7% of the places |
 | Other half-lives and recency windows of the pool, with the rollback gone | 128 steps and one half are still best, within 0.15% |
 | Rejected drafts' experts get part of the score | the same as the whole score, so the simplest is built: every row counts the same |
 
+| Another rule for what leaves memory: a linear one or trees over nine signs of reuse (uses at five half-lives, age, the prompt, the start list, the experts it goes with), fitted offline on half the prompts | 57 missing experts a step, as the pool's own rule. Knowing the future would leave 32 (`replay/belady.py`), so what is left needs the coming tokens, not better counts of the past ones |
+
 A better estimate of a draft's chance would pay (+0.5% for 0.01 of AUC, +1.9% for 0.02, +6% for 0.05). What the drafter's own states and the model's last state add
 needs the new recording.
+
+**Reading ahead for drafts that are not verified**, on top of the two changes (`replay/ahead2.py`): with the exact experts of the next three drafts +10% if a read in the
+drive's idle time costs nothing, +6% at 0.15 ms of the step for each and +4% at 0.25 ms. A quarter of the experts read are used in the next step. With names that are
+partly wrong at random it loses, so it needs a guesser that is measured, not assumed: `fit_experts.py` on the new recording.
 
 **Longer blocks.** The drafter makes seven drafts only after two steps that accepted all five. With drafts 6 and 7 simulated (`replay/depth.py`: right as often as the
 40 recorded ones) seven at every step give +0.7% on fit and +0.3% on test, +1.4% in code and -0.2% in prose. The new recording has them.
