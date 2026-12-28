@@ -4,18 +4,55 @@
 The 96-row tiles with a slot table (one and two Sparks) belong to 2026-12-28-two-chunks-a-layer and are only timed where the engine's plan builds them.
 Routes are drawn evenly over the experts and, as real text does, unevenly.
 """
-import sys
+import json, os, pathlib, sys
 
 import torch
+from safetensors import safe_open
 
 import ab
 from ab import compare
 from spark_ds41.tilelang import moe
 from spark_ds41.tilelang.linear import cast_mxfp8
+from spark_ds41.tilelang.scale_codes import encode_scale_codes_1bit
 from vllm.config import VllmConfig, set_current_vllm_config
 
 EXPERTS, TOPK, HIDDEN, DEVICE = 384, 6, 5120, "cuda"
 ROWS = (48, 64, 86, 128, 192, 256, 384, 512, 640, 768, 896, 1023, 1024, 1280, 1535, 1536, 2048, 4096)
+
+
+def real_experts(inter, layer=int(os.environ.get("EXPERT_LAYER", "20"))):
+    """One layer's experts from the checkpoint in MODEL_DIR, the first Spark's share: ``(w13, scale, w2, scale)``."""
+    folder = pathlib.Path(os.environ["MODEL_DIR"])
+    names = json.loads((folder / "model.safetensors.index.json").read_text())["weight_map"]
+    prefix = f"layers.{layer}.ffn.experts."
+    made = [torch.empty(shape, dtype=torch.uint8, device=DEVICE) for shape in (
+        (EXPERTS, 2 * inter, HIDDEN // 2), (EXPERTS, 2 * inter, HIDDEN // 32), (EXPERTS, HIDDEN, inter // 2), (EXPERTS, HIDDEN, inter // 32))]
+    for shard in sorted({f for n, f in names.items() if n.startswith(prefix)}):
+        with safe_open(folder / shard, "pt") as f:
+            for name in f.keys():
+                if not name.startswith(prefix):
+                    continue
+                expert, which, kind = name[len(prefix):].split(".")
+                t, scale = f.get_tensor(name).view(torch.uint8), kind == "scale"
+                if which == "w2":
+                    made[2 + scale][int(expert)] = t[:, : inter // (32 if scale else 2)].to(DEVICE)
+                else:
+                    start = inter if which == "w3" else 0
+                    made[scale][int(expert), start: start + inter] = t[:inter].to(DEVICE)
+    return made
+
+
+def exceptions(scales):
+    """How many of the scales a one-bit code cannot hold, as the package encodes them."""
+    data = encode_scale_codes_1bit(scales)[2]
+    return f"{data.numel()} of {scales.numel()} scales are exceptions ({data.numel() / scales.numel():.2%}), {data.numel() / len(scales):.0f} an expert"
+
+
+def weights_of(inter, gen):
+    """The checkpoint's experts with MODEL_DIR, else drawn ones."""
+    made = real_experts(inter) if "MODEL_DIR" in os.environ else [*experts(2 * inter, HIDDEN, gen), *experts(HIDDEN, inter, gen)]
+    print("real" if "MODEL_DIR" in os.environ else "drawn", "experts: gate/up", exceptions(made[1]), "- down", exceptions(made[3]), flush=True)
+    return made
 
 
 def experts(n, k, gen):
@@ -40,7 +77,7 @@ def main():
             plan.declare_kernels()
         base = plans["base"]
         print(sparks, "tiers start at routes", base.mid_min_routes, base.prefill_min_routes, "96-row tiles", bool(base.tall_dispatch), flush=True)
-        weights = base.prepare_weights(*experts(2 * inter, HIDDEN, gen), *experts(HIDDEN, inter, gen))
+        weights = base.prepare_weights(*weights_of(inter, gen))
         torch.cuda.empty_cache()
         popular = torch.randn(EXPERTS, generator=gen, device=DEVICE)
         for rows in ROWS:

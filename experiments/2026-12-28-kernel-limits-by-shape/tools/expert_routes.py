@@ -11,7 +11,7 @@ import torch
 
 import ab
 from ab import compare
-from expert_tiers import DEVICE, EXPERTS, HIDDEN, TOPK, experts
+from expert_tiers import DEVICE, EXPERTS, HIDDEN, TOPK, weights_of
 from spark_ds41.tilelang import moe
 from spark_ds41.tilelang.linear import cast_mxfp8
 from vllm.config import VllmConfig, set_current_vllm_config
@@ -54,7 +54,7 @@ def main():
                 print(name, type(error).__name__, str(error)[:200], flush=True)
                 continue
             plans[name] = plan
-        weights = plans["base"].prepare_weights(*experts(2 * inter, HIDDEN, gen), *experts(HIDDEN, inter, gen))
+        weights = plans["base"].prepare_weights(*weights_of(inter, gen))
         torch.cuda.empty_cache()
         for rows, live in CASES:
             sets = []
