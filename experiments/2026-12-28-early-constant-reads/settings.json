@@ -75,6 +75,44 @@
      "        __syncthreads();\n"
     ]
    ]
+  },
+  {
+   "name": "unmarked, all rows of Q read first as uint4",
+   "replace": [
+    [
+     "const fp4_e2_t* __restrict__ Q,",
+     "const fp4_e2_t* Q,"
+    ],
+    [
+     "const uint* __restrict__ QScale,",
+     "const uint* QScale,"
+    ],
+    [
+     "    #pragma unroll\n    for (int r = 0; r < R; ++r) {\n        int row = row0 + r;\n        if (row < rows) {\n            *(fp4_e2_32_t*)(((fp4_e2_t*)Q_shared) + smem_q_off) = *(const fp4_e2_32_t*)(Q + (int64_t)row * 2048 + tx * 16);\n        }\n",
+     "    // The kernel launched just before writes Q and QScale, so neither is marked __restrict__: that would allow\n    // reading them before this kernel's wait. Every row's reads go out here, before the first barrier, and overlap.\n    uint4 q_words[R];\n    #pragma unroll\n    for (int r = 0; r < R; ++r) {\n        int row = row0 + r;\n        if (row < rows) {\n            q_words[r] = *(const uint4*)(Q + (int64_t)row * 2048 + tx * 16);\n        }\n    }\n\n    #pragma unroll\n    for (int r = 0; r < R; ++r) {\n        int row = row0 + r;\n        if (row < rows) {\n            *(uint4*)(((fp4_e2_t*)Q_shared) + smem_q_off) = q_words[r];\n        }\n"
+    ]
+   ]
+  },
+  {
+   "name": "unmarked, all rows of Q as uint4, scales and weights read first",
+   "replace": [
+    [
+     "const fp4_e2_t* __restrict__ Q,",
+     "const fp4_e2_t* Q,"
+    ],
+    [
+     "const uint* __restrict__ QScale,",
+     "const uint* QScale,"
+    ],
+    [
+     "    #pragma unroll\n    for (int r = 0; r < R; ++r) {\n        int row = row0 + r;\n        if (row < rows) {\n            *(fp4_e2_32_t*)(((fp4_e2_t*)Q_shared) + smem_q_off) = *(const fp4_e2_32_t*)(Q + (int64_t)row * 2048 + tx * 16);\n        }\n",
+     "    // The kernel launched just before writes Q and QScale, so neither is marked __restrict__: that would allow\n    // reading them before this kernel's wait. Every row's reads go out here, before the first barrier, and overlap.\n    uint4 q_words[R];\n    #pragma unroll\n    for (int r = 0; r < R; ++r) {\n        int row = row0 + r;\n        if (row < rows) {\n            q_words[r] = *(const uint4*)(Q + (int64_t)row * 2048 + tx * 16);\n            const uint* qsc = QScale + (int64_t)row * 32;\n            sfq_reg[r][0] = qsc[sfq_idx0];\n            sfq_reg[r][1] = qsc[sfq_idx0 + 8];\n            const bfloat16_t* wptr = Weights + (int64_t)row * 32;\n            #pragma unroll\n            for (int w_i = 0; w_i < 2; ++w_i) {\n                int h0 = ((tx >> 6) * 16) + (w_i * 8) + ((tx & 3) * 2);\n                w2_reg[r][w_i] = *reinterpret_cast<const __nv_bfloat162*>(wptr + h0);\n            }\n        } else {\n            sfq_reg[r][0] = 0;\n            sfq_reg[r][1] = 0;\n            w2_reg[r][0] = __float2bfloat162_rn(0.0f);\n            w2_reg[r][1] = __float2bfloat162_rn(0.0f);\n        }\n    }\n\n    #pragma unroll\n    for (int r = 0; r < R; ++r) {\n        int row = row0 + r;\n        if (row < rows) {\n            *(uint4*)(((fp4_e2_t*)Q_shared) + smem_q_off) = q_words[r];\n        }\n"
+    ],
+    [
+     "        if (row < rows) {\n            const uint* qsc = QScale + (int64_t)row * 32;\n            sfq_reg[r][0] = qsc[sfq_idx0];\n            sfq_reg[r][1] = qsc[sfq_idx0 + 8];\n            const bfloat16_t* wptr = Weights + (int64_t)row * 32;\n            #pragma unroll\n            for (int w_i = 0; w_i < 2; ++w_i) {\n                int h0 = ((tx >> 6) * 16) + (w_i * 8) + ((tx & 3) * 2);\n                w2_reg[r][w_i] = *reinterpret_cast<const __nv_bfloat162*>(wptr + h0);\n            }\n        } else {\n            sfq_reg[r][0] = 0;\n            sfq_reg[r][1] = 0;\n            w2_reg[r][0] = __float2bfloat162_rn(0.0f);\n            w2_reg[r][1] = __float2bfloat162_rn(0.0f);\n        }\n        __syncthreads();\n",
+     "        __syncthreads();\n"
+    ]
+   ]
   }
  ],
  "moe_grouped_fp8_fp4_gemm_kernel": [
