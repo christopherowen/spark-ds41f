@@ -8,7 +8,8 @@ image=${IMAGE:-spark-ds41f:exp-candidate-91-r6} site=/usr/local/lib/python3.14/d
 mkdir -p cache/weights-in-the-l2/tilelang
 over=(); if [[ ${OLD_FILL:-} ]]; then
     git show 3110838d417:packages/spark_ds41/spark_ds41/tilelang/l2_prefetch_kernel.py > cache/weights-in-the-l2/l2_prefetch_kernel_before.py || exit 1
-    over=(-v "$PWD/cache/weights-in-the-l2/l2_prefetch_kernel_before.py:$site/tilelang/l2_prefetch_kernel.py:ro")
+    # pytest runs in /src and imports the package from there.
+    for at in "$site" /src/spark_ds41; do over+=(-v "$PWD/cache/weights-in-the-l2/l2_prefetch_kernel_before.py:$at/tilelang/l2_prefetch_kernel.py:ro"); done
 fi
 docker run --rm --name l2-tests --gpus all --network none --ipc host --ulimit memlock=-1:-1 --security-opt seccomp=unconfined --memory 60g \
     -v "$PWD/packages/spark_ds41:/src:ro" -v "$PWD/packages/spark_ds41/spark_ds41:$site:ro" "${over[@]}" -v "$PWD/cache/weights-in-the-l2:/w" \
