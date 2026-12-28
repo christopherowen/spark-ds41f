@@ -207,13 +207,17 @@ static inline int ple_plan_init(ple_plan_t *reader, int64_t shard_rows,
     return 0;
 }
 
-/* Where the next read stages its ``count`` rows for the cache. Returns whether that is
- * in ``weights`` and ``scales``, buffers of max_owned_lookups rows. */
-static inline bool ple_stage_misses(ple_plan_t *reader, size_t count, char *weights, char *scales) {
-    bool lent = count > reader->small_miss_rows;
+/* Whether a read of ``count`` rows stages those for the cache in the caller's buffers. */
+static inline bool ple_stages_apart(const ple_plan_t *reader, size_t count) {
+    return count > reader->small_miss_rows;
+}
+
+/* Where the next read stages its ``count`` rows for the cache: ``weights`` and ``scales``
+ * are buffers of max_owned_lookups rows, used if ple_stages_apart. */
+static inline void ple_stage_misses(ple_plan_t *reader, size_t count, char *weights, char *scales) {
+    bool lent = ple_stages_apart(reader, count);
     reader->miss_weights = lent ? weights : reader->small_miss_weights;
     reader->miss_scales = lent ? scales : reader->small_miss_scales;
-    return lent;
 }
 
 static inline int64_t ple_packed_span_bytes(int64_t rows) {
