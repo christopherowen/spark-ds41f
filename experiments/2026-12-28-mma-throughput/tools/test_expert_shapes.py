@@ -22,7 +22,8 @@ def experts(n, k, gen):
     return packed, torch.where(other, torch.randint(115, 132, scales.shape, dtype=torch.uint8, generator=gen, device="cuda"), scales)
 
 
-@pytest.mark.parametrize("sparks,topk,counts", [(1, 6, DECODE + PROMPT), (4, 6, DECODE + PROMPT), (2, 6, DECODE + PROMPT), (3, 6, DECODE + PROMPT), (1, 3, DECODE), (4, 3, DECODE)])
+@pytest.mark.parametrize("sparks,topk,counts", [(1, 6, DECODE + PROMPT), (4, 6, DECODE + PROMPT), (2, 6, DECODE + PROMPT), (3, 6, DECODE + PROMPT), (1, 3, DECODE), (4, 3, DECODE)],
+                         ids=lambda v: str(v) if isinstance(v, int) else "counts0")
 def test_experts(sparks, topk, counts, monkeypatch):
     table = sparks < 3
     if table:

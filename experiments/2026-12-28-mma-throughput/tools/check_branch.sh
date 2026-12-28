@@ -2,7 +2,7 @@
 # check_branch.py in the image, with this checkout's package: check_branch.sh OUTDIR
 set -euo pipefail
 out=$(realpath -m "$1"); mkdir -p "$out"; cd "$(git rev-parse --show-toplevel)"
-kernels=$(ls -d ~/projects/spark-ds41f/cache/spark-ds41f/jit/tilelang/0.1.16*/linux-aarch64/kernels | head -1)
+kernels=$HOME/mma-throughput/old-kernels  # the changed kernels' sources without the directive, from runs/changed-kernel-sources.tar.gz
 docker run --rm --name mma-check-$(basename "$out") --gpus all --ipc host --network none --memory 100g -w /b \
     -v "${PACKAGE:-$PWD/packages/spark_ds41/spark_ds41}:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro" -v "$PWD/experiments/2026-12-28-mma-throughput/tools:/b:ro" \
     -v "$HOME/mma-throughput:/mma:ro" -v "$kernels:/kernels:ro" -v "$out:/out" -e JOBS -e PYTHONPATH=/b:/opt/spark-ds41f/candidate/vllm -e PYTHONDONTWRITEBYTECODE=1 \

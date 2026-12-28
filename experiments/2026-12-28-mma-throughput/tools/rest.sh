@@ -5,10 +5,11 @@
 set -uo pipefail
 root=$(realpath -m "$1"); shift; cd "$(git rev-parse --show-toplevel)"
 here=experiments/2026-12-28-mma-throughput; mkdir -p "$root"
+experts=(4-6-counts0 1-6-counts0 4-3-counts0 1-3-counts0 2-6-counts0 3-6-counts0)  # Sparks, experts a token (3: the drafter)
 attention=tests/kernels/attention/test_deepseek_v41_tilelang.py
 export PACKAGE=$HOME/mma-throughput/base/packages/spark_ds41/spark_ds41
 for job in "$@"; do
-    if ! jq -r .holder ~/spark-hold.json 2>/dev/null | grep -q "^mma-throughput"; then echo "$(date -u +%T) the hold is not mine, stopped before $job"; exit 3; fi
+    if ! jq -r .holder ~/spark-hold.json 2>/dev/null | grep -q "mma-throughput"; then echo "$(date -u +%T) the hold is not mine, stopped before $job"; exit 3; fi
     asked=$(jq -r .requester ~/spark-request.json 2>/dev/null)
     if [[ -n $asked && $asked != mma-throughput* && $asked != "${AGREED:-none}"* ]]; then echo "$(date -u +%T) $asked asks for the node, stopped before $job"; exit 3; fi
     if (( SECONDS > ${MINUTES:-600} * 60 )); then echo "$(date -u +%T) time is up, stopped before $job"; exit 4; fi
@@ -23,7 +24,12 @@ for job in "$@"; do
         indexer*) MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" time $attention::test_candidate_chain_matches_the_release_positions \
                      $attention::test_indexer_publishes_candidates $attention::test_indexer_scores_ignore_rows_past_the_extent
                  MMA_FIT=3 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job-three-blocks" time $attention::test_candidate_chain_matches_the_release_positions ;;
-        experts*) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" time /w/$here/tools/test_expert_shapes.py ;;
+        warm*)  # fills the compile cache four at a time and compares outputs; the compile check beside it. Nothing is timed.
+            mapfile -t cases < <(for c in "${experts[@]}"; do echo "/w/$here/tools/test_expert_shapes.py::test_experts[$c]"; done)
+            PACKAGE= bash $here/tools/check_branch.sh "$root/branch" > /dev/null &
+            MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" compare "${cases[@]}" /w/$here/tools/test_attention_widths.py /w/$here/tools/test_vocab_widths.py \
+                $attention::test_candidate_chain_matches_the_release_positions $attention::test_indexer_publishes_candidates $attention::test_indexer_scores_ignore_rows_past_the_extent; wait ;;
+        experts-*) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/experts" time "/w/$here/tools/test_expert_shapes.py::test_experts[${job#experts-}]" ;;
         tests*) bash $here/tools/branch_tests.sh "$root/$job" ;;
         eager) bash $here/tools/eager.sh "$root/eager" ;;
         *) echo "unknown job $job" ;;
