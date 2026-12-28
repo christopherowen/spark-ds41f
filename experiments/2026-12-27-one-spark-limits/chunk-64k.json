@@ -1,5 +1,5 @@
 {
-  "notes": "One prompt chunk of 65,536 tokens instead of 32,768, so that twice the tokens share one read of each layer's missing experts. The KV cache must hold the longer chunk (1.6 GiB more: 4.14 GiB is the least that fits 1M tokens), 800 slots instead of 400 lend their memory to it, and 200 slots fewer pay for the KV cache and the buffers sized by the chunk. With 5,206 slots the start went 1.5 MiB below the 3 GiB that must stay available.",
+  "notes": "One prompt chunk of 65,536 tokens instead of 32,768, so that twice the tokens share one read of each layer's missing experts. The KV cache must hold the longer chunk (1.6 GiB more: 4.14 GiB is the least that fits 1M tokens) and the engine's fixed buffers for the largest chunk take about 4.6 GiB more, so it holds 446 slots fewer, and 900 of them instead of 400 lend their memory to a prompt. With 5,206 and 5,146 slots the start went below the 3 GiB that must stay available. For measuring the prompt only: decode pays for the missing slots.",
   "extends": {
     "config": "experiments/2026-12-27-one-spark-limits/base.json"
   },
@@ -9,8 +9,8 @@
       "kv_cache_memory_bytes": 4466933760
     },
     "expert_offload": {
-      "global_slots": 5146,
-      "prefill_memory_slots": 800
+      "global_slots": 4900,
+      "prefill_memory_slots": 900
     }
   }
 }
