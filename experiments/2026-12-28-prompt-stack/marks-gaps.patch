@@ -140,7 +140,17 @@
              if (
                  out is None
                  and allow_banded
-@@ -6505,6 +6595,8 @@
+@@ -6471,6 +6561,9 @@
+                 kernels_first = total_cold <= KERNELS_BEFORE_READS
+                 if not kernels_first:
+                     _read_first_wave()
++                if rows >= 1024:
++                    p.gpu_mark("hits")
++                    p.host_mark("before_hits")
+                 mask_np = self._prefill_masks_host[ping].numpy()
+                 mask_np[:] = False
+                 mask_np[resident_exps] = True
+@@ -6505,6 +6598,8 @@
                      )
                  if callable(shared):
                      shared = shared()
@@ -149,7 +159,7 @@
                  if kernels_first:
                      _read_first_wave()
                  if self._prefill_events is not None:
-@@ -6570,10 +6662,14 @@
+@@ -6570,10 +6665,14 @@
                      if wait_done[0]:
                          return
                      wait_done[0] = True
@@ -164,13 +174,10 @@
                      if next_start < total_cold:
                          if prev_ev_box[0] is not None:
                              prev_ev_box[0].synchronize()
-@@ -6630,6 +6726,11 @@
+@@ -6630,6 +6729,8 @@
                              rows=rows,
                          )
  
-+                if rows >= 1024:
-+                    p.gpu_mark("hits")
-+                    p.host_mark("before_hits")
 +                if rows >= 1024:
 +                    p.gpu_mark("wave")
                  mask_np = self._prefill_masks_host[ping].numpy()
