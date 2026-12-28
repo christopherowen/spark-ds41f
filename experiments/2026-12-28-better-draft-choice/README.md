@@ -70,6 +70,8 @@ a fixed setting, because the ranks must agree on it.
 | Rejected drafts' experts get part of the score | the same as the whole score, so the simplest is built: every row counts the same |
 
 | Another rule for what leaves memory: a linear one or trees over nine signs of reuse (uses at five half-lives, age, the prompt, the start list, the experts it goes with), fitted offline on half the prompts | 57 missing experts a step, as the pool's own rule. Knowing the future would leave 32 (`replay/belady.py`), so what is left needs the coming tokens, not better counts of the past ones |
+| The drafter's pass (6.3 ms, 5.5% of a step) skipped when the old block goes on: all verified drafts right and the next token the first draft that was not verified (`replay/tail.py`) | possible in 20% of the steps. Always: -1.6% prose, -2.9% code, for a fresh block is worth more. Only with a confident rest: at best +0.06% |
+| The pass skipped where no draft would be verified (`replay/wasted.py`) | 22% of the steps in prose, 3% in code: at most +1.2% and +0.2% if known before drafting. Earlier steps do not tell (AUC 0.50 to 0.61); the new recording can show whether the model's certainty does |
 
 A better estimate of a draft's chance would pay (+0.5% for 0.01 of AUC, +1.9% for 0.02, +6% for 0.05). What the drafter's own states and the model's last state add
 needs the new recording.
