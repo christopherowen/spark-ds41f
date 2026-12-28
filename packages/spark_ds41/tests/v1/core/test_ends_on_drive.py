@@ -389,27 +389,34 @@ BLOCKS, PAYLOAD = 24, 8192
 
 
 class Connector:
-    """The connector's parts around ``EndsOnDrive``: one worker that owns ``memory``."""
+    """The connector's parts around ``EndsOnDrive``: the first worker owns ``memory``."""
 
-    def __init__(self, path, slots=16):
-        self.memory = torch.zeros((BLOCKS, PAYLOAD), dtype=torch.uint8)
-        for block in range(BLOCKS):
-            self.memory[block] = block + 1
+    def __init__(self, path, slots=16, workers=1):
+        self.memories = [
+            (torch.arange(BLOCKS, dtype=torch.uint8) + 1 + 50 * n)[:, None].repeat(1, PAYLOAD)
+            for n in range(workers)
+        ]
+        self.memory = self.memories[0]
         self.manager = SparkNVMeOffloadingManager(
             num_slots=slots, slab_bytes=PAYLOAD + 4096, boot_epoch=7,
             min_offload_tokens=MIN_PROMPT, ring_dir=str(path),
         )
-        self.worker = SparkNVMeOffloadingWorker(
-            CanonicalKVCaches(
-                tensors=[CanonicalKVCacheTensor(self.memory, PAYLOAD)],
-                group_data_refs=[[CanonicalKVCacheRef(0, PAYLOAD)]],
-            ),
-            str(path / "ring.bin"), slots, 7, use_native=False,
-            expert_io_busy_fn=lambda: False,
-        )
+        self.workers = [
+            SparkNVMeOffloadingWorker(
+                CanonicalKVCaches(
+                    tensors=[CanonicalKVCacheTensor(memory, PAYLOAD)],
+                    group_data_refs=[[CanonicalKVCacheRef(0, PAYLOAD)]],
+                ),
+                str(path / f"ring{n}.bin"), slots, 7, use_native=False,
+                expert_io_busy_fn=lambda: False,
+            )
+            for n, memory in enumerate(self.memories)
+        ]
+        self.worker = self.workers[0]
         self.results = []
         self.ends = EndsOnDrive(SimpleNamespace(
-            manager=self.manager, _step_region=None, config=SimpleNamespace(num_workers=1),
+            manager=self.manager, _step_region=None,
+            config=SimpleNamespace(num_workers=workers),
             _manager_results=SimpleNamespace(add=self.results.append),
             _current_batch_write_candidate_block_ids=set(),
         ))
@@ -417,19 +424,33 @@ class Connector:
     def step(self):
         ends = self.ends.take()
         if ends:
-            self.worker.begin_end_transfers(ends)
+            for worker in self.workers:
+                worker.begin_end_transfers(ends)
         while self.ends._jobs:
-            assert not self.worker.get_finished(), "an end's job reached the connector"
-            done = self.worker.take_end_results()
-            meta = WorkerMetadata.of(None, {job: (1, ok) for job, ok in done.items()})
-            self.ends.answers(meta.ends)
+            self.answer(self.workers)
+
+    def answer(self, workers):
+        """One step's answers of ``workers``, as the executor adds them up."""
+        answers = WorkerMetadata.of(None, {})
+        for worker in workers:
+            assert not worker.get_finished(), "an end's job reached the connector"
+            done = worker.take_end_results()
+            answers = answers.aggregate(
+                WorkerMetadata.of(None, {job: (1, ok) for job, ok in done.items()})
+            )
+        self.ends.answers(answers.ends)
+        return answers.ends
+
+    def shutdown(self):
+        for worker in self.workers:
+            worker.shutdown()
 
 
 @pytest.fixture
 def connector(tmp_path):
     made = Connector(tmp_path)
     yield made
-    made.worker.shutdown()
+    made.shutdown()
 
 
 def test_blocks_come_back_as_they_were(connector):
@@ -472,7 +493,31 @@ def test_too_few_slots_save_nothing(tmp_path):
     )
     assert connector.ends.store("a", keys[:3], [1, 2, 3], lambda ok: None) is not None
     connector.step()
-    connector.worker.shutdown()
+    connector.shutdown()
+
+
+def test_four_sparks_save_and_load_their_own_blocks(tmp_path):
+    connector = Connector(tmp_path, workers=4)
+    keys, seen = [end_key(1, 0, index) for index in range(3)], []
+    connector.ends.store("a", keys, [2, 5, 9], seen.append)
+    transfers = connector.ends.take()
+    for worker in connector.workers[:3]:
+        worker.begin_end_transfers(transfers)
+    answered = 0
+    while answered < 3:
+        answered += sum(count for count, _ in connector.answer(connector.workers[:3]).values())
+    # The last one's part is not there yet, so nothing may be read.
+    assert not seen and not connector.ends.holds(keys)
+    connector.workers[3].begin_end_transfers(transfers)
+    while not seen:
+        connector.answer(connector.workers[3:])
+    assert seen == [True] and connector.ends.holds(keys)
+    connector.ends.load("b", keys, [20, 21, 22], seen.append)
+    connector.step()
+    assert seen == [True, True]
+    for n, memory in enumerate(connector.memories):
+        assert memory[20:23, 0].tolist() == [3 + 50 * n, 6 + 50 * n, 10 + 50 * n]
+    connector.shutdown()
 
 
 def test_a_reset_gives_up_what_is_under_way(connector):
