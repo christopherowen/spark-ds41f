@@ -74,11 +74,28 @@ the program.
 **The guard must not simply count the lists.** When an allocation fails, Linux first tries to free other memory and empties the lists only if that brought
 something (`__alloc_pages_direct_reclaim`). If nothing else can be freed it goes on to kill a process, with the lists still full.
 
-**Old numbers.** The slot count of one Spark with 64 KiB pages (5,640) was chosen by such a reading. Counts for 4 KiB pages are not affected.
+## Beside an engine
+
+`watch.py` ran for 30 minutes on `dgx4` beside three boots of one Spark (64 KiB pages, 5,640 slots, prompts of 2K to 350K tokens, one and four requests), one reading a second:
+`runs/dgx4-engine/lists.jsonl.gz`. "Limited" adds what lay above 8.2 MiB on each CPU's list to `MemAvailable`, as the limit of change 2 would.
+
+| boot | UTC | lists, MiB: median | 95% below | highest | lowest `MemAvailable`, MiB | the same, limited |
+|---|---|---:|---:|---:|---:|---:|
+| 1, serving | 22:16:14 to 22:27:57 | 130 | 273 | 408 | 3,431 | 3,431 |
+| 2, start | 22:28:01 to 22:29:50 | 676 | 1,501 | 1,931 | 5,308 | 6,154 |
+| 2, serving | 22:30:20 to 22:41:29 | 162 | 198 | 516 | 3,645 | 3,679 |
+| 3, start | 22:41:33 to 22:43:30 | 714 | 1,208 | 1,740 | 3,668 | 4,480 |
+| 3, serving, first 2 min | 22:43:50 to 22:45:40 | 249 | 690 | 764 | 3,552 | 3,688 |
+
+- While the engine serves, no CPU held 300 MiB for 5 seconds or longer. The case in which a move leaves memory behind did not happen in these 25 minutes.
+- At the lowest points of serving the limit would show 0 to 136 MiB more. That is less than 9 slots of 16.8 MiB, so it makes no room for more slots.
+- While the engine starts, up to 1.9 GiB lie on the lists, and the lowest reading of a start is 0.8 GiB too low.
+
+**Old numbers.** The slot count of one Spark with 64 KiB pages (5,640) was chosen by the lowest `MemAvailable`. By these readings that number was right to within 136 MiB. Counts for 4 KiB pages are not affected.
 
 ## Change 1: the engine and its tests
 
-Branch `exp/2026-12-28-memory-on-cpu-lists`, two commits on the base:
+Branch `exp/2026-12-28-memory-on-cpu-lists`, two commits on the base (on candidate-91 r14: `exp/2026-12-28-fix-memory-count`):
 
 - `738fd74789b`: the tests count the lists as free.
 - `40fcae348ac`: the thread stays on the CPU it is on while memory moves between the slots and the prompt, and gets exactly its own CPUs back, also after an error. The
@@ -102,7 +119,7 @@ Not covered: PyTorch takes its part of a long prompt's memory after the thread i
 
 ## Change 2: a limit for the lists
 
-Branch `exp/2026-12-28-cpu-list-limit`, one commit on the base, `4bd9acbf7fd`: the memory service of the 64 KiB kernel sets `vm.percpu_pagelist_high_fraction=768`
+Branch `exp/2026-12-28-cpu-list-limit`, one commit on the base, `4bd9acbf7fd` (the same change on candidate-91 r14: `exp/2026-12-28-fix-cpu-list-limit`, `fa8bc0e2d73`): the memory service of the 64 KiB kernel sets `vm.percpu_pagelist_high_fraction=768`
 at boot, and the doctor checks it (`tests/test_kernel_readiness.py`: 34 pass). It is set on no node. By calculation from the source:
 
 | value | most per CPU | most on 20 CPUs | can stay for good | trips to the shared lists: free 8.7 GiB | take 8.7 GiB |
@@ -145,7 +162,6 @@ differ. Writing 0 to the setting undoes it at once.
 
 ## Open
 
-- How much lies on the lists while an engine serves (`watch.py` beside a boot).
 - A boot of the engine with the limit.
 - With the limit on every node, holding the thread on one CPU is no longer needed there and could be removed.
 - What fills the page cache on `dgx4` at 36 MiB/s.
