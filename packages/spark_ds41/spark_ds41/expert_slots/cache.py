@@ -3367,8 +3367,8 @@ class GlobalExpertSlotPool:
         return self.call_counter
 
     def decode_reads(self) -> tuple[int, float]:
-        """The experts read for decode rows since the start, and the share of recent ones
-        that left memory before another row used them."""
+        """The experts read since the start, and the share of decode rows' recent reads that
+        left memory before another row used them."""
         reads = sum(int(v.misses) for v in self.views if not v.nowait_decode)
         return reads, self._reads_lost / self._reads_gone
 

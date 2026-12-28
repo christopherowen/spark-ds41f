@@ -117,7 +117,8 @@ class OnlineStepCostModel:
     But a read is only lost if the expert leaves memory before another row uses it: a draft
     that is right needs its experts in the next step anyway, and many experts of a wrong one
     are needed soon after. So the price is ``(b + lost * c * reads per row) / a``, where
-    ``lost`` comes from the share of reads that the pool saw lost.
+    ``lost`` comes from the share of reads that the pool saw lost. In a step that a first
+    token waits for every read counts, needed later or not.
 
     Two pseudo-steps to either side of the mean, at typical costs, hold the fit until rows
     and reads have varied enough.
@@ -154,8 +155,8 @@ class OnlineStepCostModel:
         reads: int,
         lost: float,
     ) -> None:
-        """A step of ``rows`` begins. ``reads`` counts the experts read for decode rows since
-        the start, and ``lost`` is the share of them that nothing used again."""
+        """A step of ``rows`` begins. ``reads`` counts the experts read since the start, and
+        ``lost`` is the share of decode rows' reads that nothing used again."""
         if (
             self._last_t is not None
             and self._last_pure_decode
@@ -174,7 +175,7 @@ class OnlineStepCostModel:
         self._last_rows = int(rows)
         self._last_pure_decode = bool(pure_decode)
 
-    def row_cost(self, num_reqs: int) -> float:
+    def row_cost(self, num_reqs: int, *, every_read: bool = False) -> float:
         n = max(1, int(num_reqs))
         stats = self._stats.get(n)
         if stats is None:
@@ -194,7 +195,8 @@ class OnlineStepCostModel:
         fixed_s = step_s - row_s * rows - read_s * reads
         if fixed_s <= 0.005:
             return self.prior_row_cost
-        price = (row_s + self._lost * read_s * reads / rows) / fixed_s
+        lost = 1.0 if every_read else self._lost
+        price = (row_s + lost * read_s * reads / rows) / fixed_s
         return max(self.min_row_cost, min(self.max_row_cost, float(price)))
 
 
@@ -262,6 +264,8 @@ class AdaptiveVerificationManager:
     _stops: StagedWriteTensor | None = None
     # Tokens per unit of step cost, averaged over one-stream steps since a request joined.
     _one_stream_rate: float | None = None
+    # Whether an answer's first token waits for this step, which checks it before it is sent.
+    _first_token_waits: bool = False
 
     def __init__(
         self,
@@ -659,7 +663,9 @@ class AdaptiveVerificationManager:
         if not (self.row_cost > 0.0 and self._is_calibrated()):
             return self.row_cost
         if self._online_cost is not None:
-            return self._online_cost.row_cost(max(1, int(num_reqs)))
+            return self._online_cost.row_cost(
+                max(1, int(num_reqs)), every_read=self._first_token_waits
+            )
         if num_reqs <= 1:
             return self.row_cost * self.single_req_calibrated_row_cost_scale
         if num_reqs < SMALL_BATCH_COALESCE_REQS:
@@ -844,6 +850,15 @@ class AdaptiveVerificationManager:
             >= self.req_states.prefill_len.np[slots]
         )
         verifying_mask = scheduled_drafts > 0
+        self._first_token_waits = bool(
+            np.any(
+                verifying_mask
+                & (
+                    self.req_states.num_computed_tokens_np[slots]
+                    == self.req_states.prefill_len.np[slots]
+                )
+            )
+        )
         num_verification_reqs = int(np.count_nonzero(verifying_mask))
         lite_ids = getattr(self, "_lite_req_ids", None)
         lite_tau = float(self.lite_dead_rows_tau or 0.0)
