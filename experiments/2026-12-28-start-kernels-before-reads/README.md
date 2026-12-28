@@ -1,7 +1,7 @@
 # One Spark: do not hold up the GPU while reads are handed to the drive
 
 - **Date:** 2026-12-28
-- **Status:** open
+- **Status:** the first step meets its rule; the second is open
 - **Base commit:** `3110838d417` (candidate-91 r10)
 - **One variable:** `spark_ds41` with and without the change (`change.json`, `base.json`).
 
@@ -94,14 +94,107 @@ gives a cap that the reads exceed; prompts give none, or 960 MiB for their reads
 New reads for later layers belong in step 7 or 8, or after the launch in a layer without a miss: starting one takes 0.2 ms of
 the thread that also launches kernels. Before step 5 they would delay the reads the layer waits for.
 
+## Result
+
+**The rule is met.** With one request the engine decodes 1.3% faster. Prompts, four requests, memory and answers stay as they were.
+
+`spark-0013`, 4 KiB pages, 5,472 slots, driver 580.196.07, in the order base-1, change-1, change-2, base-2 (`runs/boots.txt`).
+
+| | base-1 | base-2 | change-1 | change-2 | mean |
+| --- | --- | --- | --- | --- | --- |
+| decode, one request (tok/s) | 18.889 | 18.931 | 19.173 | 19.155 | **+1.3%** |
+| prose | 17.206 | 17.286 | 17.530 | 17.466 | +1.5% |
+| code | 20.937 | 20.921 | 21.155 | 21.205 | +1.2% |
+| decode, four requests | 26.798 | 26.627 | 26.923 | 26.659 | +0.3%, within the spread |
+| decode after a prompt of middle length | 17.577 | 17.450 | 17.690 | 17.905 | +1.6% |
+| decode after the long prompt | 15.090 | 15.291 | 15.142 | 15.092 | -0.5%, within the spread |
+| first token, one request (s) | 1.696 | 1.694 | 1.691 | 1.693 | -0.2% |
+| first token, four requests | 3.394 | 3.370 | 3.383 | 3.403 | +0.3%, within the spread |
+| first token, middle length | 7.729 | 7.724 | 7.719 | 7.714 | -0.1% |
+| first token, long prompt | 14.201 | 14.229 | 14.180 | 14.178 | -0.3% |
+| lowest free memory (GiB) | 3.86 | 3.91 | 3.93 | 3.84 | |
+| read while decoding one request (GB) | 1,739.8 | 1,742.1 | 1,739.4 | 1,738.5 | |
+
+All 44 answers are the same in the four boots.
+
+### Idle time in a trace
+
+One boot each under the tracer, 4,800 slots, two prose answers, 45 whole steps each (`runs/trace-base`, `runs/trace-change`). Milliseconds a step:
+
+| the GPU has nothing to do | before | after |
+| --- | --- | --- |
+| between router and first expert kernel, layers with a miss | 12.71 | 8.88 |
+| the same, layers without a miss | 4.14 | 2.29 |
+| inside the experts, waiting for the drive | 19.42 | 24.34 |
+| in all | 37.87 | 37.02 |
+
+So 5.7 of the 16.9 ms before the first expert kernel are gone, but 4.9 of them came back as a longer wait for the drive.
+
+By missing experts (`runs/by-missing.txt`), router to the first expert kernel and to the end of the layer, in ms:
+
+| missing in the layer | layers a step | first kernel, before | after | end of the layer, before | after |
+| --- | --- | --- | --- | --- | --- |
+| 0 | 17.6 / 16.9 | 0.235 | 0.135 | 0.992 (median 0.898) | 0.903 (0.702) |
+| 1 | 10.7 / 10.8 | 0.400 | 0.339 | 1.601 (1.711) | 1.604 (1.708) |
+| 2 | 6.4 / 6.8 | 0.543 | 0.407 | 2.397 (2.100) | 2.413 (2.097) |
+| 3 | 3.1 / 3.2 | 0.770 | 0.436 | 3.698 (3.411) | 3.732 (3.448) |
+| 4 and more | 2.2 / 2.3 | 1.169 | 0.464 | 5.900 (5.743) | 5.925 (5.757) |
+
+- **The whole gain is in layers without a miss**, 0.09 ms in each, 1.6 ms a step. That is the 1.3% of the timed boots.
+- **A layer with a miss is not shorter at all**, not even with one missing expert. Its end is set by the drive, and the reads leave at the same
+  moment as before.
+- Of the layers without a miss 16% still start later than 0.25 ms, before 40%. Most of them were launched in time, but a guess that has
+  just arrived is still being copied to its slot, and the stream waits for that copy (2.0 layers a step, 0.28 ms each).
+
+### Tests
+
+On `spark-0013` at `36ea7f81485`: `tests/kernels/moe` and `tests/test_native_reader_failures.py` of the package 458 passed, 1 skipped; the repository's own tests 1,373
+passed, 2 skipped. The new tests of the order and of refused reads fail against the reader of the base commit.
+
+## Second step: the first read right after the routes
+
+A layer with a missing expert lasts until the drive has delivered it, so what counts there is how soon the first read leaves. After the
+first step the thread still does its bookkeeping between the routes and that read.
+
+**Base commit:** `36ea7f81485` (the first step). **One variable:** `spark_ds41` with and without the second step.
+
+### Rule, written before any boot
+
+Four boots on one node, in the order without, with, with, without. Keep it if
+
+- both boots with it beat both without it in decode with one request,
+- the first token of a long prompt and decode with four requests are not slower by more than the spread of the two boots without it,
+- every answer at temperature 0 is the same in all four boots,
+- and `host_path.py` chooses the same slots, for reads and for guesses, in every layer of the recording.
+
+### Where the time goes
+
+`host_path.py` runs the real pool, reader and decode path over the recorded steps of `2026-12-28-draft-price-by-experts`, with tiny experts and
+without kernels. From the routes to the first read, in a layer with one missing expert, median: 82 us. Of these the choice of the victims takes 34, the
+state of the experts before the step (for drafts that are rejected later) 11, the pair weights 3.5, and the rest is Python: counters, the outcome of the
+guesses, sets of slots, views of tensors.
+
+Two more pieces are not in that number. Guesses that have arrived are copied to their slots right after the routes, 19 copies of 2.5 us each per expert, and
+the first layer of a step takes back the counts of rejected drafts.
+
 ## Commands
 
 ```bash
-# What a submission costs, on an idle node, in the image
+# What a submission costs, on an idle node, in the image. OLD holds _reader.c of the base commit, PACKS the expert packs.
 docker run --rm --gpus all --security-opt seccomp=unconfined --ulimit memlock=-1 --cpuset-cpus 0-9,15-19 \
-  -v $PWD/experiments/2026-12-28-start-kernels-before-reads:/e -v PACKS:/packs:ro \
-  --entrypoint python3 spark-ds41f:exp-candidate-91-r6 /e/submit_cost/bench.py /packs /e/submit_cost/RESULT.json
+  -v $PWD/experiments/2026-12-28-start-kernels-before-reads:/e:ro -v OLD:/old:ro -e BASE_READER=/old/_reader.c -v PACKS:/packs:ro -v OUT:/out \
+  -v $PWD/packages/spark_ds41/spark_ds41:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro \
+  --entrypoint python3 spark-ds41f:exp-candidate-91-r6 /e/submit_cost/bench.py /packs /out/RESULT.json ROUNDS 150
 
 # One boot
 experiments/2026-12-28-start-kernels-before-reads/arm.sh NAME base|change straight,four,mid,long OUTDIR
+experiments/2026-12-28-start-kernels-before-reads/compare.py RUNS base-1 change-1 change-2 base-2
+
+# One trace of each, then the layers by missing experts (needs steps.py of 2026-12-28-one-spark-step-time beside it)
+experiments/2026-12-28-start-kernels-before-reads/trace.sh base|change OUTDIR
+by_missing.py base=base-1.sqlite,base-2.sqlite change=change-1.sqlite,change-2.sqlite
+
+# Second step: the host's part alone, with each version of spark_ds41 mounted in the image (RECORDING is `natural.pkl`), and a boot without the step
+host_path.py RECORDING OUT.json
+BASE=36ea7f81485 experiments/2026-12-28-start-kernels-before-reads/arm.sh NAME base straight,four,mid,long OUTDIR
 ```
