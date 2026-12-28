@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One boot on this node: arm.sh NAME PROFILE GROUPS OUTDIR   (PROFILE: base, change, slots)
+# One boot on this node: arm.sh NAME PROFILE GROUPS OUTDIR   (PROFILE: base, change, slots, heap)
 # Starts the engine, records its memory by owner, runs client.py, records the memory again,
 # keeps the log and stops the engine. With HEAP=1 it also lists what the large areas hold.
 set -uo pipefail
@@ -15,19 +15,23 @@ git archive "$BASE:packages/spark_ds41/spark_ds41" | tar -x -C cache/memory/base
 until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done
 { date -u +%FT%TZ; git rev-parse HEAD; echo "profile $2"; grep MemAvailable /proc/meminfo; } > "$out/summary.txt"
 started=$(date +%s)
+( while sleep 0.5; do echo "$(date +%s) $(awk '/MemAvailable/{print $2}' /proc/meminfo)"; done > "$out/available.txt" ) & sampler=$!
+trap 'kill $sampler 2>/dev/null' EXIT
 bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --unqualified-shape > "$out/start.txt" 2>&1
 code=$?
-echo "start exit $code after $(( $(date +%s) - started )) s" | tee -a "$out/summary.txt"
+ready=$(date +%s)
+echo "start exit $code after $(( ready - started )) s" | tee -a "$out/summary.txt"
 if [[ $code == 0 ]]; then
     sudo -n python3 "$here/breakdown.py" > "$out/memory-start.txt" 2>&1
     python3 "$here/client.py" http://127.0.0.1:8000 "$out/client.json" "$groups" 2>&1 | tee "$out/client.txt"
     sudo -n python3 "$here/breakdown.py" > "$out/memory-end.txt" 2>&1
     if [[ ${HEAP:-0} == 1 ]]; then
         for process in VLLM::EngineCore "vllm serve"; do
-            sudo -n python3 "$here/heap.py" "$(pgrep -of "$process")" > "$out/heap-${process//[^A-Za-z]/}.txt" 2>&1
+            sudo -n python3 "$here/heap.py" "$(pgrep -of "$process")" 20 > "$out/heap-${process//[^A-Za-z]/}.txt" 2>&1
         done
     fi
 fi
+awk -v r="$ready" '{ k = $1 < r ? "starting" : "serving"; if (!(k in m) || $2 < m[k]) m[k] = $2 } END { for (k in m) printf "lowest MemAvailable while %s: %.2f GiB\n", k, m[k] / 1048576 }' "$out/available.txt" | tee -a "$out/summary.txt"
 docker logs --timestamps spark-ds41f > "$out/engine.log" 2>&1
 grep -E "Graph capturing|init engine|startup complete|memory_breakdown|global_slots" "$out/engine.log" | cut -c1-600 | tail -12 >> "$out/summary.txt"
 bin/spark --cluster-config "$profile" cluster stop --apply > "$out/stop.txt" 2>&1

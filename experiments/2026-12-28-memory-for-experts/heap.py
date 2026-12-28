@@ -2,7 +2,8 @@
 heap.py PID [MIN_MIB]
 
 Walks glibc's chunks in the main heap and in every other arena, groups them by size and by what their first word
-points to (a C++ object's vtable names its class), and prints samples of text. Reads /proc/PID only."""
+points to (a C++ object's vtable names its class), and prints samples of text. Reads /proc/PID only.
+It holds a copy of the heap while it reads it, so give the engine fewer expert slots (heap.json)."""
 import bisect, collections, os, re, struct, subprocess, sys
 
 pid = sys.argv[1]
@@ -21,16 +22,27 @@ def area(p):
     return maps[i] if i >= 0 and p < maps[i][1] else None
 
 
+pages = open(f"/proc/{pid}/pagemap", "rb", 0)
+
+
 def read(s, e):
-    out = bytearray()
-    while s < e:
-        n = min(e - s, 64 << 20)
-        try:
-            mem.seek(s); b = mem.read(n)
-        except OSError:
-            b = bytes(n)
-        out += b; s += len(b)
-    return bytes(out)
+    """The bytes from s to e, zeros where nothing is resident."""
+    out = bytearray(e - s)
+    view = memoryview(out)
+    for a in range(s, e, 1 << 20):
+        n = min(e - a, 1 << 20)
+        pages.seek(a // 4096 * 8)
+        if any(pages.read(n // 4096 * 8)[7::8]):
+            mem.seek(a); got = 0
+            while got < n:
+                try:
+                    k = mem.readinto(view[a - s + got: a - s + n])
+                except OSError:
+                    break
+                if not k:
+                    break
+                got += k
+    return out
 
 
 symbols = {}
@@ -94,13 +106,17 @@ def walk(name, base, data, at):
                     for o in (8, 16, 24):
                         if len(body) >= o + 8 and (s := symbol(struct.unpack_from("<Q", body, o)[0])):
                             k = f"+{o} {s}"; break
+            if size >= 4096 and k == "other" and first < 1 << 20 and 3 <= body[8] <= 26 and body[8] <= body[9] <= body[8] + 3:
+                k = "Python dict's table"
+            elif size >= 4096:
+                k += f" (4K+: <={1 << (size - 1).bit_length()})" if k in ("other", "zeros", "text") or k.startswith("pointer") else ""
             kinds[k] += size; count[k] += 1
             sizes[1 << (size - 1).bit_length()] += size
-            if len(samples[k]) < 400 and (k in ("text", "other") or k.startswith("pointer")):
+            if len(samples[k]) < 400 and k.startswith(("text", "other", "pointer")):
                 samples[k].append((size, data[at + 16: at + 16 + min(size - 16, 160)]))
         at += size
     print(f"{name}: {n / 2**20:.0f} MiB mapped, used {used / 2**20:.0f}, free inside {free / 2**20:.0f}, walked to {at / 2**20:.0f}")
-    for k, v in kinds.most_common(28):
+    for k, v in kinds.most_common(45):
         if v > 1 << 20:
             print(f"    {v / 2**20:7.1f} MiB {count[k]:8d}  {k}")
     print("    by size:", ", ".join(f"<={k}: {v / 2**20:.0f}" for k, v in sorted(sizes.items()) if v > 2 << 20))
@@ -141,17 +157,27 @@ for s, e, perm, off, name in maps:
                 walk(f"arena at {s:x} rss {rss[s] / 2**20:.0f}", s, data, at)
             continue
     if rss[s] > floor * 2**20:
-        data = read(s, e)
-        pages = len(data) // 4096
-        zero = sum(1 for i in range(pages) if not any(data[i * 4096: i * 4096 + 4096: 64]) and data[i * 4096: i * 4096 + 4096] == bytes(4096))
-        words = collections.Counter()
-        for i in range(0, len(data) - 8, 4096 * max(1, pages // 20000)):
-            if any(data[i: i + 64]):
-                words[symbol(struct.unpack_from("<Q", data, i)[0]) or "other"] += 1
-        print(f"area {s:x}-{e:x} {perm} {len(data) / 2**20:.0f} MiB, rss {rss[s] / 2**20:.0f}, {zero / max(pages, 1):.0%} of its pages zero or untouched; first words of pages: {words.most_common(5)}")
-        shown = 0
-        for i in range(0, pages, max(1, pages // 60)):
-            b = data[i * 4096: i * 4096 + 48]
-            if any(b) and shown < 6:
-                shown += 1; print("      page", i, b.hex(" ", 8))
+        zero = resident = 0
+        words, shown = collections.Counter(), []
+        for a in range(s, e, 16 << 20):
+            n = min(e - a, 16 << 20)
+            pages.seek(a // 4096 * 8)
+            flags = pages.read(n // 4096 * 8)[7::8]
+            if not any(flags):
+                continue
+            data = read(a, a + n)
+            for i, flag in enumerate(flags):
+                if not flag & 0xC0:
+                    continue
+                resident += 1
+                page = data[i * 4096: i * 4096 + 4096]
+                if page.count(0) == 4096:
+                    zero += 1
+                    continue
+                words[symbol(struct.unpack_from("<Q", page)[0]) or "other"] += 1
+                if resident % 997 == 1 or len(shown) < 3:
+                    shown.append((a + i * 4096 - s, bytes(page[:48])))
+        print(f"area {s:x}-{e:x} {perm} {(e - s) / 2**20:.0f} MiB, rss {rss[s] / 2**20:.0f}, {zero / max(resident, 1):.0%} of its resident pages are zeros; first words of the others: {words.most_common(5)}", flush=True)
+        for at, b in shown[:: max(1, len(shown) // 8)]:
+            print("      at", hex(at), b.hex(" ", 8), bytes(c if 32 <= c < 127 else 46 for c in b).decode())
 print(f"other arenas together: {total / 2**20:.0f} MiB rss")
