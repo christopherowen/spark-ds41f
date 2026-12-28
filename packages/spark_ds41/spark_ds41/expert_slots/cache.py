@@ -4763,6 +4763,8 @@ class PooledLayerSlotView:
         self.device = pool.device
         self.nowait_decode = bool(nowait_decode)
         self._disk_ready_event = disk_ready_event
+        # Loads the weights that the next layer reads first into the L2 (``build_l2_prefetch``).
+        self.prefetch_next_layer: Callable[[int], None] | None = None
         self.file_idx: int = -1
         self._deferred_open_file: bool = False
         self._deferred_preload_experts: list[int] | None = None
@@ -6460,6 +6462,14 @@ class PooledLayerSlotView:
             if p._mod is not None and hasattr(p._mod, "set_prefill_demand_depth"):
                 p._mod.set_prefill_demand_depth(int(p._prefill_demand_depth))
 
+    def _prefetch_while_the_drive_reads(self, rows: int) -> None:
+        """After the kernels that need no missing expert, the GPU is idle until the drive
+        delivers. Its memory is free then, and only the missing experts run between this and
+        the next layer, so its first weights are loaded here. The window before the all-reduce
+        comes too late for them on one node, where nothing separates it from their readers."""
+        if self.prefetch_next_layer is not None and self.pool._w2_pending:
+            self.prefetch_next_layer(rows)
+
     def _run_resident_first_decode_fast(
         self,
         plan,
@@ -6777,6 +6787,7 @@ class PooledLayerSlotView:
                 )
             if callable(shared):
                 shared = shared()
+            self._prefetch_while_the_drive_reads(rows)
 
             prot_all0 = set(miss_slots0) | {s for _, s in bg_wait_0}
             if next_lookahead is not None and p.lookahead_cap > 0:
@@ -6970,6 +6981,7 @@ class PooledLayerSlotView:
             y_all = y0.index_select(0, safe_src0)
         if callable(shared):
             shared = shared()
+        self._prefetch_while_the_drive_reads(rows)
 
         prot_all = (
             set(hit_slots_list)

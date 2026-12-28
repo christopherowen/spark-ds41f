@@ -376,11 +376,13 @@ class DeepseekV4DecoderLayer(nn.Module):
             )
         hooked = plan_engram if plan_engram is not None else plan_next
         if hooked is not None:
-            object.__setattr__(
-                self.ffn.experts,
-                "_l2_prefetch_pre_reduce_hook",
-                lambda n, p=hooked: l2_prefetch.issue(p, n),
-            )
+            hook = lambda n, p=hooked: l2_prefetch.issue(p, n)
+            object.__setattr__(self.ffn.experts, "_l2_prefetch_pre_reduce_hook", hook)
+            routed = getattr(self.ffn.experts, "routed_experts", None)
+            kernel = getattr(getattr(routed, "quant_method", None), "moe_kernel", None)
+            slots = getattr(getattr(kernel, "fused_experts", None), "_slot_cache", None)
+            if slots is not None:
+                slots.prefetch_next_layer = hook
         return " | ".join(
             f"{label} {plan.describe() if plan else '-'}"
             for label, plan in (
