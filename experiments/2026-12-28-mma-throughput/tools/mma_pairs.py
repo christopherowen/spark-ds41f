@@ -360,7 +360,9 @@ def on_launch(kernel, args, kwargs):
     numbers = [i for i in entry["writes"] if i < len(args) and isinstance(args[i], torch.Tensor)]
     outputs = [args[i] for i in numbers]
     size = sum(t.numel() * t.element_size() for t in outputs)
-    free = torch.cuda.mem_get_info()[0]
+    with open("/proc/meminfo") as f:  # shared with the CPU: what the file cache or torch's own cache could give up counts as free
+        available = next(int(line.split()[1]) << 10 for line in f if line.startswith("MemAvailable"))
+    free = max(torch.cuda.mem_get_info()[0], available - (8 << 30)) + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
     if size * 4 > free:
         case["note"] = f"not compared: writes {size >> 20} MiB with {free >> 20} MiB free"
         return
