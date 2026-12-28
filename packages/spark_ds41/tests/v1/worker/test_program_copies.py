@@ -37,7 +37,8 @@ def _child() -> None:
     count, moved = move_program_copies_to_file(DIRECTORY)
     freed = before - _anonymous_mib()
     assert count > 4 and moved > 100 << 20, (count, moved)
-    assert freed > (moved >> 20) * 0.9, (freed, moved >> 20)
+    # An image's allocation has pages that were never written.
+    assert freed > (moved >> 20) * 0.8, (freed, moved >> 20)
     # Nothing is left to move, and the copies still read as programs.
     assert not [1 for a, b in find_programs(memory) if b - a > 1 << 20]
     # The same kernels, others of the moved programs, and programs not loaded before.
