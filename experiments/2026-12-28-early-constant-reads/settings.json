@@ -1,0 +1,315 @@
+{
+ "finish_packed_markov_top2_exact_kernel_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "partial_vals",
+    "partial_idxs",
+    "vals",
+    "idxs"
+   ]
+  }
+ ],
+ "indexer_score_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "Q",
+    "QScale"
+   ]
+  },
+  {
+   "name": "all but weights",
+   "plain": [
+    "Q",
+    "QScale",
+    "Lengths",
+    "Active"
+   ]
+  }
+ ],
+ "moe_grouped_fp8_fp4_gemm_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "Weights"
+   ]
+  }
+ ],
+ "moe_mega_decode_1bit_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "Weights"
+   ]
+  }
+ ],
+ "moe_mega_decode_1bit_roce_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "Weights"
+   ]
+  }
+ ],
+ "moe_w13_fused_swiglu_1bit_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "Weights"
+   ]
+  }
+ ],
+ "vocab_active_coupled_finish_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "partial_vals",
+    "partial_idxs",
+    "vals",
+    "idxs",
+    "refined_vals"
+   ]
+  },
+  {
+   "name": "all but weights",
+   "plain": [
+    "partial_vals",
+    "partial_idxs",
+    "vals",
+    "idxs",
+    "refined_vals",
+    "active_cols",
+    "active_count"
+   ]
+  }
+ ],
+ "vocab_active_greedy_finish_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "partial_vals",
+    "partial_idxs",
+    "vals",
+    "idxs",
+    "refined_vals"
+   ]
+  },
+  {
+   "name": "all but weights",
+   "plain": [
+    "partial_vals",
+    "partial_idxs",
+    "vals",
+    "idxs",
+    "refined_vals",
+    "active_cols",
+    "active_count"
+   ]
+  }
+ ],
+ "vocab_compact_tiles_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "row_thresh",
+    "tile_max_u",
+    "u_buf"
+   ]
+  }
+ ],
+ "vocab_coupled_row_thresholds_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "partial_vals",
+    "partial_idxs"
+   ]
+  },
+  {
+   "name": "all but weights",
+   "plain": [
+    "partial_vals",
+    "partial_idxs",
+    "x_norm",
+    "row_temp",
+    "row_word_seed"
+   ]
+  }
+ ],
+ "vocab_coupled_x_norm_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "idx_mapping",
+    "temperature",
+    "seeds",
+    "pos"
+   ]
+  }
+ ],
+ "vocab_drafter_mxfp8_markov_partials_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "A_gmem_raw",
+    "A_gmem"
+   ]
+  }
+ ],
+ "vocab_drafter_pick_top2_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "exact_score_buf"
+   ]
+  },
+  {
+   "name": "all but weights",
+   "plain": [
+    "exact_score_buf",
+    "cand_idx_buf"
+   ]
+  }
+ ],
+ "vocab_drafter_rescore_cand_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "cand_idx_buf"
+   ]
+  },
+  {
+   "name": "all but weights",
+   "plain": [
+    "cand_idx_buf",
+    "vec",
+    "X_step_raw",
+    "M_emb_raw",
+    "idx_map",
+    "sample_pos",
+    "temperature",
+    "seeds"
+   ]
+  }
+ ],
+ "vocab_drafter_select_top16_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "part_val",
+    "part_idx"
+   ]
+  }
+ ],
+ "vocab_greedy_finish_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "partial_vals",
+    "partial_idxs",
+    "vals",
+    "idxs"
+   ]
+  }
+ ],
+ "vocab_logits_greedy_pairs_kernel": [
+  {
+   "name": "all but weights",
+   "plain": [
+    "cut_cols"
+   ]
+  }
+ ],
+ "vocab_markov_row_thresholds_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "partial_vals",
+    "partial_idxs",
+    "bias_buf"
+   ]
+  },
+  {
+   "name": "all but weights",
+   "plain": [
+    "partial_vals",
+    "partial_idxs",
+    "bias_buf",
+    "x_norm"
+   ]
+  }
+ ],
+ "vocab_packed_coupled_refine_partials_kernel": [
+  {
+   "name": "all but weights",
+   "plain": [
+    "cut_cols",
+    "row_temp",
+    "row_word_seed"
+   ]
+  }
+ ],
+ "vocab_packed_markov_refine_partials_kernel": [
+  {
+   "name": "all but weights",
+   "plain": [
+    "cut_cols",
+    "bias_buf"
+   ]
+  }
+ ],
+ "vocab_packed_markov_screen_partials_kernel": [
+  {
+   "name": "all but weights",
+   "plain": [
+    "x_norm"
+   ]
+  }
+ ],
+ "vocab_packed_refine_partials_kernel": [
+  {
+   "name": "all but weights",
+   "plain": [
+    "cut_cols"
+   ]
+  }
+ ],
+ "vocab_row_thresholds_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "partial_vals",
+    "partial_idxs"
+   ]
+  },
+  {
+   "name": "all but weights",
+   "plain": [
+    "partial_vals",
+    "partial_idxs",
+    "x_norm"
+   ]
+  }
+ ],
+ "vocab_screen_coupled_partials_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "x_norm",
+    "cut_cols",
+    "row_temp",
+    "row_word_seed"
+   ]
+  }
+ ],
+ "vocab_screen_greedy_partials_kernel": [
+  {
+   "name": "written just before",
+   "plain": [
+    "x_norm",
+    "cut_cols"
+   ]
+  }
+ ]
+}

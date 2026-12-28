@@ -6,6 +6,7 @@
 //   nvcc -O3 -std=c++17 -gencode arch=compute_121a,code=sm_121a probe.cu -o probe && ./probe [ROUNDS]
 #include <cstdio>
 #include <cstdlib>
+#include <type_traits>
 #include <cuda_runtime.h>
 
 #define OK(x) do { cudaError_t e = (x); if (e != cudaSuccess) { printf("%s: %s\n", #x, cudaGetErrorString(e)); exit(1); } } while (0)
