@@ -3718,7 +3718,11 @@ class GlobalExpertSlotPool:
             self._small_steps = 0
             if self.mapped_slots == self.total_slots:
                 self._release_memory()
-        elif self.mapped_slots < self.total_slots and not prompt_under_way:
+            return
+        if rows >= BORROW_MIN_ROWS and self.mapped_slots == self.total_slots:
+            # What PyTorch cached for steps of other sizes would add up beside all the slots.
+            torch.cuda.empty_cache()
+        if self.mapped_slots < self.total_slots and not prompt_under_way:
             self._small_steps += 1
             if self._small_steps >= MEMORY_BACK_STEPS and not self._take_memory_back():
                 self._small_steps = MEMORY_BACK_STEPS - MEMORY_BACK_RETRY_STEPS
