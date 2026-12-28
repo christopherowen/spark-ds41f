@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# The second timing, job after job: rest.sh OUTDIR JOB...   (on the node, with its hold). Stops before a job when someone asks for the node.
+# The second timing, job after job: rest.sh OUTDIR JOB...   (on the node, with its hold). Stops before a job when the hold is not
+# mine, when someone asks for the node, or after MINUTES. AGREED: a requester whose turn is already settled in the order all sessions agreed on.
 # A job's name can end in -N for another run. Jobs: branch null sweep fine-N (the configurations of ~/mma-throughput/candidates.txt) vocab attention indexer eager
 set -uo pipefail
 root=$(realpath -m "$1"); shift; cd "$(git rev-parse --show-toplevel)"
@@ -7,10 +8,13 @@ here=experiments/2026-12-28-mma-throughput; mkdir -p "$root"
 attention=tests/kernels/attention/test_deepseek_v41_tilelang.py
 export PACKAGE=$HOME/mma-throughput/base/packages/spark_ds41/spark_ds41
 for job in "$@"; do
-    if [[ -e ~/spark-request.json && -z ${IGNORE_REQUEST:-} ]] && ! jq -r .requester ~/spark-request.json | grep -q "^mma-throughput"; then echo "$(date -u +%T) asked for the node, stopped before $job"; exit 3; fi
+    if ! jq -r .holder ~/spark-hold.json 2>/dev/null | grep -q "^mma-throughput"; then echo "$(date -u +%T) the hold is not mine, stopped before $job"; exit 3; fi
+    asked=$(jq -r .requester ~/spark-request.json 2>/dev/null)
+    if [[ -n $asked && $asked != mma-throughput* && $asked != "${AGREED:-none}"* ]]; then echo "$(date -u +%T) $asked asks for the node, stopped before $job"; exit 3; fi
+    if (( SECONDS > ${MINUTES:-600} * 60 )); then echo "$(date -u +%T) time is up, stopped before $job"; exit 4; fi
     touch ~/mma-throughput/working; echo "$(date -u +%T) $job"
     case $job in
-        branch) PACKAGE= bash $here/tools/check_branch.sh "$root/branch" > /dev/null & bash $here/tools/check_branch.sh "$root/branch-base" > /dev/null; wait ;;  # base: a control
+        branch*) PACKAGE= bash $here/tools/check_branch.sh "$root/$job" > /dev/null & bash $here/tools/check_branch.sh "$root/$job-base" > /dev/null; wait ;;  # base: a control
         null) MMA_NULL=1 bash $here/tools/sweep.sh "$root/null" ;;
         sweep*) bash $here/tools/sweep.sh "$root/$job" ;;
         fine-*) SWEEP_ONLY=$(cat ~/mma-throughput/candidates.txt) bash $here/tools/sweep.sh "$root/$job" ;;
