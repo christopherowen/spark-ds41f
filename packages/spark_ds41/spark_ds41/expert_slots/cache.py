@@ -6752,7 +6752,7 @@ class PooledLayerSlotView:
                         la_r, la_g, actual_set, live_row_mask=int(live_row_mask)
                     )
 
-        if started is not None:
+        if started is not None and n_hits + n_misses > 0:
             slots = set(np.frombuffer(hit_bytes, dtype=np.int32).tolist())
             if n_misses > 0:
                 slots |= miss_slots

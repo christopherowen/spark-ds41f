@@ -1760,7 +1760,7 @@ def test_a_layer_starts_before_its_routes_are_known(tmp_path: Path, monkeypatch)
             got, ref = (torch.empty_like(shared) for _ in range(2))
             order.clear()
             view.run(plan, x, ids, share, got, shared=lambda: shared)
-            assert order == want
+            assert want is None or order == want
             ref_plan.run(x, ids, share, ref_weights, ref, shared=shared)
             torch.cuda.synchronize()
             assert torch.equal(got, ref)
@@ -1773,9 +1773,12 @@ def test_a_layer_starts_before_its_routes_are_known(tmp_path: Path, monkeypatch)
         check([[0, 8], [1, 2], [3, 4]], ahead * 2)
         check([[8, 0], [2, 1], [4, 3]], ahead)
         check([[9, 10], [10, 9], [9, 10]], ahead * 2)
-        for rows in (1, 2, 5):
-            view.preload_experts_from_disk(range(8))
-            check([[r, 11 - r % 2] for r in range(rows)], ahead * 2)
+        for rows in (1, 2, 5):  # with a row that only pads, before and behind the others
+            here = np.flatnonzero(view.expert_to_slot_np >= 0).tolist()
+            gone = np.flatnonzero(view.expert_to_slot_np < 0).tolist()
+            routes = [[here[r], gone[r % 2]] for r in range(rows)]
+            check([[-1, -1], *routes, [-1, -1]] if rows == 5 else routes, ahead * 2)
+        check([[-1, -1], [-1, -1], [-1, -1]], None)
 
         # A guess that lands behind the launch: in memory for the thread, not for the kernels.
         check([[9, 10]], ahead if view.expert_to_slot_np[[9, 10]].min() >= 0 else ahead * 2)
