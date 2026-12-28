@@ -442,9 +442,13 @@ class _CUmemAccess(ctypes.Structure):
 
 
 MAP_GRANULE = 2 << 20
-# Where arrays with a head go: far below what the process and CUDA use by themselves, and below
-# 2**47, past which CUDA picks its own addresses instead of the ones it is asked for.
+# Where arrays with a head are asked to go: far below what the process and CUDA use by
+# themselves, and below 2**47, past which CUDA picks its own addresses.
 FIRST_ADDRESS, ADDRESS_STEP = 1 << 42, 512 << 20
+
+
+class _AddressTakenError(RuntimeError):
+    """The process has something at an address already."""
 
 
 class _HugePages:
@@ -474,7 +478,7 @@ class _HugePages:
             if got is not None and got != ctypes.c_void_p(-1).value:
                 libc.munmap(got, nbytes)
             self.address = 0
-            raise RuntimeError(f"no huge pages at {address:#x}: {error}")
+            raise _AddressTakenError(f"no huge pages at {address:#x}: {error}")
         libc.madvise(address, nbytes, hugepage)
         if libc.madvise(address, nbytes, populate_write) != 0:
             raise RuntimeError(f"{nbytes} bytes of huge pages: {os.strerror(ctypes.get_errno())}")
@@ -536,33 +540,44 @@ class _MappedDeviceArray:
         """Addresses for the whole array, with its head in place."""
         behind = self.size - self.head
         if self.head == 0:
-            return self._ask(0, behind)
+            self._reserved = self._ask(0, behind)
+            return int(self._reserved.value)
+        refused: list[ctypes.c_uint64] = []
         error: RuntimeError | None = None
-        for _ in range(64):
-            border = _align_up(_MappedDeviceArray._next_address + self.head, ADDRESS_STEP)
-            _MappedDeviceArray._next_address = _align_up(border + behind, ADDRESS_STEP)
-            try:
-                got = self._ask(border, behind) if behind > 0 else border
-                if got != border:
-                    raise RuntimeError(f"CUDA gave {got:#x} for {border:#x}")
-                self._pages = _HugePages(border - self.head, self.head)
-                return border - self.head
-            except RuntimeError as failed:
-                error = failed
-                self._free_addresses()
+        try:
+            for _ in range(32):
+                border = _align_up(_MappedDeviceArray._next_address + self.head, ADDRESS_STEP)
+                _MappedDeviceArray._next_address = _align_up(border + behind, ADDRESS_STEP)
+                if behind > 0:
+                    # CUDA does not always grant the wish. Its own choice will do if the pages
+                    # fit right before it; if not, it is kept until the end so that the next
+                    # one is another.
+                    self._reserved = self._ask(border, behind)
+                    border = int(self._reserved.value)
+                try:
+                    self._pages = _HugePages(border - self.head, self.head)
+                    return border - self.head
+                except _AddressTakenError as failed:
+                    error = failed
+                    refused.append(self._reserved)
+                    self._reserved = ctypes.c_uint64()
+        finally:
+            for reserved in refused:
+                self._free_addresses(reserved)
         raise RuntimeError("no address range for slots that the drive can write") from error
 
-    def _ask(self, address: int, nbytes: int) -> int:
+    def _ask(self, address: int, nbytes: int) -> ctypes.c_uint64:
+        got = ctypes.c_uint64()
         self._call(
-            "cuMemAddressReserve", ctypes.byref(self._reserved), ctypes.c_size_t(nbytes),
+            "cuMemAddressReserve", ctypes.byref(got), ctypes.c_size_t(nbytes),
             ctypes.c_size_t(MAP_GRANULE), ctypes.c_uint64(address), ctypes.c_uint64(0),
         )
-        return int(self._reserved.value)
+        return got
 
-    def _free_addresses(self) -> None:
-        if self._reserved.value:
-            self._cuda.cuMemAddressFree(self._reserved, ctypes.c_size_t(self.size - self.head))
-            self._reserved.value = 0
+    def _free_addresses(self, reserved: ctypes.c_uint64) -> None:
+        if reserved.value:
+            self._cuda.cuMemAddressFree(reserved, ctypes.c_size_t(self.size - self.head))
+            reserved.value = 0
 
     def _call(self, name: str, *args: Any) -> None:
         err = getattr(self._cuda, name)(*args)
@@ -624,7 +639,7 @@ class _MappedDeviceArray:
         with contextlib.suppress(Exception):
             for start in list(self._handles):
                 self._unmap(start)
-            self._free_addresses()
+            self._free_addresses(self._reserved)
             self._pages = None
 
 

@@ -1,0 +1,23 @@
+== prompt_weights.py
+an expert: 17.8 MB; a tile: 64 rows
+routes an expert: median 324 | a wave's routes and the times its weights are read: most used 122728 / 20.5, random 41979 / 7.4, least used 9358 / 2.1, all 196608 / 8.5
+wave         memory        W1/W3, ms   W2, ms     both  outputs
+most used    host node        108.09    67.33   175.42  same
+most used    huge pages        56.30    40.24    96.54  same
+most used    device            52.64    40.16    92.80  same
+most used    pinned           108.44    69.26   177.70  same
+random       host node         38.56    24.78    63.34  same
+random       huge pages        22.72    15.69    38.41  same
+random       device            19.79    15.47    35.26  same
+random       pinned            38.74    25.64    64.38  same
+least used   host node         10.88     7.77    18.65  same
+least used   huge pages         9.76     5.83    15.59  same
+least used   device             7.26     5.46    12.73  same
+least used   pinned            10.68     8.14    18.82  same
+all          host node        176.18   109.75   285.93  same
+all          huge pages        99.87    65.80   165.67  same
+all          device            87.99    66.51   154.49  same
+all          pinned           174.75   112.01   286.76  same
+copying 96 experts by a kernel: 16.06 ms
+prompt_weights.py: exit 0
+exit 0

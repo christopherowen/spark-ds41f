@@ -1,0 +1,58 @@
+== copy_rate
+load               kernels  copies by                      GB/s  kernels, ms
+none               -        no copies                       0.0        100.0
+none               -        copy engine                    47.9        100.0
+none               -        copy engine, 2 streams         47.8        100.0
+none               -        kernel                        100.4        100.0
+none               -        kernel, urgent stream         100.2        100.0
+none               -        kernel, 4 MiB                 109.6        100.0
+compute only       short    no copies                       0.0        177.2
+compute only       short    copy engine                    49.4        177.2
+compute only       short    copy engine, 2 streams         48.6        177.2
+compute only       short    kernel                         75.5        208.0
+compute only       short    kernel, urgent stream          73.4        215.2
+compute only       short    kernel, 4 MiB                  63.9        279.9
+compute only       long     no copies                       0.0        177.1
+compute only       long     copy engine                    48.4        177.1
+compute only       long     copy engine, 2 streams         46.7        177.1
+compute only       long     kernel                         73.3        188.9
+compute only       long     kernel, urgent stream          58.8        207.9
+compute only       long     kernel, 4 MiB                  58.3        236.8
+register reads     short    no copies                       0.0        212.7
+register reads     short    copy engine                    11.5        238.5
+register reads     short    copy engine, 2 streams         11.2        242.2
+register reads     short    kernel                         27.0        287.6
+register reads     short    kernel, urgent stream          26.3        285.7
+register reads     short    kernel, 4 MiB                  42.9        361.1
+register reads     long     no copies                       0.0        214.4
+register reads     long     copy engine                    11.0        238.3
+register reads     long     copy engine, 2 streams         10.8        238.0
+register reads     long     kernel                         26.3        286.9
+register reads     long     kernel, urgent stream          26.1        286.3
+register reads     long     kernel, 4 MiB                  41.8        362.2
+bulk reads         short    no copies                       0.0        211.3
+bulk reads         short    copy engine                    10.1        233.1
+bulk reads         short    copy engine, 2 streams          9.8        232.8
+bulk reads         short    kernel                         26.1        281.3
+bulk reads         short    kernel, urgent stream          26.0        282.1
+bulk reads         short    kernel, 4 MiB                  43.2        359.0
+bulk reads         long     no copies                       0.0        211.3
+bulk reads         long     copy engine                     9.7        232.3
+bulk reads         long     copy engine, 2 streams          9.5        232.0
+bulk reads         long     kernel                         26.8        273.2
+bulk reads         long     kernel, urgent stream          26.9        269.4
+bulk reads         long     kernel, 4 MiB                  43.9        349.5
+reads and writes   short    no copies                       0.0        462.1
+reads and writes   short    copy engine                    11.6        516.3
+reads and writes   short    copy engine, 2 streams         11.5        514.9
+reads and writes   short    kernel                         24.0        593.7
+reads and writes   short    kernel, urgent stream          23.7        591.9
+reads and writes   short    kernel, 4 MiB                  38.8        721.8
+reads and writes   long     no copies                       0.0        464.0
+reads and writes   long     copy engine                    11.2        519.3
+reads and writes   long     copy engine, 2 streams         11.1        515.1
+reads and writes   long     kernel                         27.0        515.9
+reads and writes   long     kernel, urgent stream          26.5        522.9
+reads and writes   long     kernel, 4 MiB                  39.7        700.7
+copy_rate: exit 0
+exit 0
