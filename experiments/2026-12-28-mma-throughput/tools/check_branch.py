@@ -82,7 +82,7 @@ if __name__ == "__main__":
     for path in sys.argv[3:]:
         served |= {r["config"]: r for r in json.load(open(path))}
     only = os.environ.get("ONLY", "").split()  # these configurations alone
-    jobs = [(c, known[c]["key"], r["name"], r["call"]) for c, r in served.items() if not only or c in only]
+    jobs = [(c, known.get(c, {"key": "none"})["key"], r["name"], r["call"]) for c, r in served.items() if not only or c in only]
     with concurrent.futures.ProcessPoolExecutor(int(os.environ.get("JOBS", "12")), initializer=start) as pool:
         rows = list(pool.map(check, jobs, chunksize=4))
     json.dump(rows, open("/out/check-branch.json", "w"), indent=0)
