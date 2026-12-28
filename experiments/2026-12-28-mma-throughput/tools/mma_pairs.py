@@ -181,7 +181,10 @@ def same_bytes(a, b):
 
 
 def raw(t):
-    return t.reshape(-1).view(__import__("torch").uint8) if t.is_contiguous() else None
+    """The bytes from the first to the last element of `t`, with what lies between its rows if it is strided."""
+    import torch
+    span = (sum((n - 1) * s for n, s in zip(t.shape, t.stride())) + 1) * t.element_size()
+    return torch.empty(0, dtype=torch.uint8, device=t.device).set_(t.untyped_storage(), t.storage_offset() * t.element_size(), (span,))
 
 
 def mapped(start, end):
@@ -201,21 +204,20 @@ def mapped(start, end):
 def snapshot(t):
     """A copy of `t`: whole when one mapping holds it, else each mapped piece."""
     import torch
-    start = t.data_ptr()
-    span = sum((n - 1) * s for n, s in zip(t.shape, t.stride())) * t.element_size() + t.element_size() if t.numel() else 0
-    parts = list(mapped(start, start + span))
-    if parts == [(start, start + span)] or not span:
+    if not t.numel():
+        return t.clone()
+    data, start = raw(t), t.data_ptr()
+    parts = list(mapped(start, start + data.numel()))
+    if parts == [(start, start + data.numel())]:
         return t.clone(memory_format=torch.contiguous_format)
-    data = raw(t)
-    if data is None:
-        raise RuntimeError(f"a strided output over {len(parts)} mappings")
     return [(a - start, b - start, data[a - start:b - start].clone()) for a, b in parts]
 
 
 def restore(t, copy):
     if isinstance(copy, list):
+        data = raw(t)
         for at, to, piece in copy:
-            raw(t)[at:to].copy_(piece)
+            data[at:to].copy_(piece)
     else:
         t.copy_(copy)
 
@@ -297,6 +299,7 @@ def on_launch(kernel, args, kwargs):
     if "skip" in entry or (case["compared"] >= COMPARE and not time_it):
         return
     if OUT:  # names the kernel if the process dies in the next lines
+        os.makedirs(OUT, exist_ok=True)
         with open(f"{OUT}/last-{os.getpid()}.txt", "w") as f:
             f.write(key)
     outputs = [args[i] for i in entry["writes"] if i < len(args) and isinstance(args[i], torch.Tensor)]
