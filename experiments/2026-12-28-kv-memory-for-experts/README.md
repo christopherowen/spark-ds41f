@@ -137,3 +137,32 @@ bash $X/arms.sh OUTDIR GROUPS base shared shared base # several, one after the o
 `keep.py` runs in the image, with the package's folder on `PYTHONPATH`. The profiles `base`,
 `shared` and `lent` are for 4 KiB pages (`tp1-4k`), `tp1-base`, `tp1-shared` and `tp1-lent` for
 64 KiB pages. They need `config/nodes-tp1.local.json` on the node.
+
+## Simulation: which conversations each pool can continue
+
+`keep.py`, the real KV cache manager without an engine. Of 60 next turns, how many go on from
+memory / from the drive / must be computed again:
+
+| Others in between | 20 | 60 | 120 | 250 |
+|---|---|---|---|---|
+| today, 12,076 blocks | 60/0/0 | 46/0/14 | 0/0/60 | 0/0/60 |
+| shared, 5,040 | 60/0/0 | 0/0/60 | 0/0/60 | 0/0/60 |
+| shared, 64-row blocks, 5,312 | 60/0/0 | 0/0/60 | 0/0/60 | 0/0/60 |
+| shared, 32-row blocks, 5,792 | 60/0/0 | 4/0/56 | 0/0/60 | 0/0/60 |
+| shared and ends on the drive, 5,040 | 60/0/0 | 0/46/14 | 0/6/54 | 0/0/60 |
+
+| With a prompt of 100,000 tokens right before the next turn, others in between | 20 | 60 |
+|---|---|---|
+| today, 12,076 blocks | 2/0/58 | 0/0/60 |
+| shared, 5,040 | 2/0/58 | 0/0/60 |
+| shared and ends on the drive, 5,040 | 2/58/0 | 0/27/33 |
+
+So the smaller pool alone would lose conversations (0 instead of 46 of 60). With the ends on the
+drive none that goes on today is lost, and after a long prompt 58 of 60 go on that today are
+computed again. What is still computed again has left the table of ends, which holds
+`MAX_ENDS` entries.
+
+Step 2 is closed without a boot. With 64 or 32 rows a block belongs to 6 or 12 layers, so the
+blocks that layers share are larger and the full context needs 5,312 or 5,792 blocks instead of
+5,040. They keep hardly more conversations. It would come back if the ends could not go to the
+drive.
