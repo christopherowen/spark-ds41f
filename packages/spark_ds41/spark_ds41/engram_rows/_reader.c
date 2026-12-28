@@ -107,9 +107,12 @@ typedef struct {
     /* Mapped host buffers, owned by the Python wrapper for the reader's lifetime. */
     const char *ids;
     char *weights, *scales;
-    char *early_weights, *early_scales;
+    char *early_weights, *early_scales; /* rows ahead of their step: see take_early */
+    char *small_early_weights, *small_early_scales;
+    size_t small_early_rows;
     int64_t *prefetched_early;
     uint32_t prefetched_count;
+    char *prefetched_weights, *prefetched_scales; /* where the prefetched rows lie */
     char *active_weights, *active_scales;
     uint32_t *control;
     int64_t *late; /* the GPU's IDs of a step's lookups the host did not know, -1 elsewhere */
@@ -799,11 +802,52 @@ static failure_t read_rows_into(reader_t *reader, const char *ids, uint32_t coun
     return reader->plan.failure;
 }
 
+/* The early buffers of large steps, 192 MiB for a 32K prompt chunk on one Spark. The readers
+ * share them, since the worker serves one step at a time and only a prefetch leaves rows in
+ * them for later. The worker alone allocates and fills them; the mutex guards holder, whose
+ * prefetched rows they may hold, against that reader's release. */
+static struct {
+    pthread_mutex_t mutex;
+    char *weights, *scales;
+    size_t rows;
+    reader_t *holder;
+} large_early = {.mutex = PTHREAD_MUTEX_INITIALIZER};
+
+/* Point early_weights and early_scales at buffers for a step of ``count`` lookups: the
+ * reader's own for a small step, else the shared ones. Rows prefetched into them are gone:
+ * their step then reads them itself. */
+static bool take_early(reader_t *reader, uint32_t count) {
+    if (count <= reader->small_early_rows) {
+        reader->early_weights = reader->small_early_weights;
+        reader->early_scales = reader->small_early_scales;
+        if (reader->prefetched_weights == reader->early_weights) reader->prefetched_count = 0;
+        return true;
+    }
+    size_t rows = reader->plan.max_owned_lookups;
+    pthread_mutex_lock(&large_early.mutex);
+    if (large_early.holder) large_early.holder->prefetched_count = 0;
+    large_early.holder = reader;
+    pthread_mutex_unlock(&large_early.mutex);
+    if (large_early.rows < rows) {
+        free(large_early.weights);
+        free(large_early.scales);
+        large_early.weights = malloc(rows * 256u);
+        large_early.scales = malloc(rows * 8u);
+        large_early.rows = large_early.weights && large_early.scales ? rows : 0;
+    }
+    reader->early_weights = large_early.weights;
+    reader->early_scales = large_early.scales;
+    if (large_early.rows) return true;
+    snprintf(reader->plan.failure.message, sizeof(reader->plan.failure.message),
+             "no memory for the rows of %zu Engram lookups", rows);
+    return false;
+}
+
 static failure_t read_rows(reader_t *reader, const char *ids, uint32_t count, bool ids_compact) {
-    /* A large step's rows for the cache wait in the early buffers, which nothing else needs
-     * now, except a prefetched step's rows: that step then reads its rows itself. */
-    if (ple_stage_misses(&reader->plan, count, reader->early_weights, reader->early_scales))
-        reader->prefetched_count = 0;
+    /* A large step's rows for the cache wait in the early buffers. */
+    if (ple_stages_apart(&reader->plan, count) && !take_early(reader, count))
+        return reader->plan.failure;
+    ple_stage_misses(&reader->plan, count, reader->early_weights, reader->early_scales);
     return read_rows_into(reader, ids, count, ids_compact, reader->weights, reader->scales, false);
 }
 
@@ -927,9 +971,9 @@ static bool read_early(reader_t *reader, step_t step, failure_t *failure, double
                 continue;
             if (reader->plan.cache_sets) reader->plan.cache_hits++;
             memcpy(reader->weights + dst_slot * 256u,
-                   reader->early_weights + dst_slot * 256u, 256u);
+                   reader->prefetched_weights + dst_slot * 256u, 256u);
             memcpy(reader->scales + dst_slot * 8u,
-                   reader->early_scales + dst_slot * 8u, 8u);
+                   reader->prefetched_scales + dst_slot * 8u, 8u);
         }
         for (uint32_t i = copy_count; i < step.count; i++) {
             if (step.early[i] != UNKNOWN_ID) (*early_count)++;
@@ -937,7 +981,9 @@ static bool read_early(reader_t *reader, step_t step, failure_t *failure, double
         *early_read = (double)(now_ns() - copy_start) * 1e-9;
         return true;
     }
-    reader->prefetched_count = 0;
+    /* Decode steps run between the parts of a prompt chunk: keep the rows prefetched for a
+     * later part while the steps before it leave their buffers alone. */
+    if (step.count > reader->small_early_rows) reader->prefetched_count = 0;
     if (reached(__atomic_load_n(&reader->control[CTRL_CONSUMED_SEQ], __ATOMIC_ACQUIRE), previous)) {
         *consumed_wait = 0.0;
         uint64_t read_start = now_ns();
@@ -952,6 +998,10 @@ static bool read_early(reader_t *reader, step_t step, failure_t *failure, double
     uint64_t read_start = now_ns();
     pause_for_delay(reader);
     control_store(reader, CTRL_PHASE, PHASE_READING);
+    if (!take_early(reader, step.count)) {
+        *failure = reader->plan.failure;
+        return false;
+    }
     *failure = read_rows_into(reader, (const char *)step.early, step.count, false,
                               reader->early_weights, reader->early_scales, true);
     uint64_t read_done = now_ns();
@@ -1091,7 +1141,8 @@ static void serve(reader_t *reader, step_t step) {
     failure_t failure = {{0}};
     if (step.is_prefetch) {
         reader->prefetched_count = 0;
-        if (step.early && reader->plan.cache_sets && reader->prefetched_early) {
+        if (step.early && reader->plan.cache_sets && reader->prefetched_early &&
+            take_early(reader, step.count)) {
             reader->plan.is_prefetch = true;
             failure = read_rows_into(reader, (const char *)step.early, step.count, false,
                                      reader->early_weights, reader->early_scales, true);
@@ -1106,6 +1157,8 @@ static void serve(reader_t *reader, step_t step) {
                     if (reader->plan.col_to_slot[c] < 0) continue;
                     reader->prefetched_early[slot++] = step.early[i];
                 }
+                reader->prefetched_weights = reader->early_weights;
+                reader->prefetched_scales = reader->early_scales;
                 reader->prefetched_count = step.count;
             }
             (void)drop_plan_page_cache(reader);
@@ -1354,8 +1407,11 @@ static void release(reader_t *reader) {
     if (reader->ring_ready) io_uring_queue_exit(&reader->ring);
     free(reader->iovecs);
     free(reader->late);
-    free(reader->early_weights);
-    free(reader->early_scales);
+    pthread_mutex_lock(&large_early.mutex);
+    if (large_early.holder == reader) large_early.holder = NULL;
+    pthread_mutex_unlock(&large_early.mutex);
+    free(reader->small_early_weights);
+    free(reader->small_early_scales);
     free(reader->prefetched_early);
     free(reader->free_slots);
     free(reader->registered_fds);
@@ -1426,10 +1482,12 @@ static PyObject *py_reader(PyObject *self, PyObject *args) {
     reader->check_early = check_early != 0;
     size_t max_owned = reader->plan.max_owned_lookups;
     reader->late = malloc(max_owned * sizeof(*reader->late));
-    reader->early_weights = malloc(max_owned * 256u);
-    reader->early_scales = malloc(max_owned * 8u);
+    reader->small_early_rows = max_owned < PLE_CACHE_MAX_LOOKUPS ? max_owned : PLE_CACHE_MAX_LOOKUPS;
+    reader->small_early_weights = malloc(reader->small_early_rows * 256u);
+    reader->small_early_scales = malloc(reader->small_early_rows * 8u);
     reader->prefetched_early = malloc(max_owned * sizeof(*reader->prefetched_early));
-    if (!reader->late || !reader->early_weights || !reader->early_scales || !reader->prefetched_early) {
+    if (!reader->late || !reader->small_early_weights || !reader->small_early_scales ||
+        !reader->prefetched_early) {
         release(reader);
         return PyErr_NoMemory();
     }
