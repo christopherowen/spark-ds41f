@@ -2595,7 +2595,7 @@ class SparseMlaV41Plan:
             # measured 0-ULP crossover schedules keep c1/c2 decode (M=6..16 on
             # TP4/TP3) on split-K decode across topk=512..4096 while handing wide
             # ranks (TP1 64H, TP2 32H) off to single-wave compact 16H extend.
-            # Up to five segments the 24-, 32- and 64-head limits come from the rows a
+            # Up to five segments the limits come from the rows a
             # decode step launches, 6 a request, of which 1 to 6 are live: each is the
             # highest count where decode wins or ties at every number of live rows
             # (experiments/2026-12-28-kernel-limits-by-shape).
@@ -2603,7 +2603,7 @@ class SparseMlaV41Plan:
                 decode_max_rows = 0
             elif heads in (8, 16) and head_blocks == 1:
                 # Eight heads run padded in the same 16-head block.
-                base = 12 if segments <= 9 else (16 if segments <= 24 else 20)
+                base = 24 if segments <= 5 else 12 if segments <= 9 else 16 if segments <= 24 else 20
                 decode_max_rows = max(1, round(base * sms / 48))
             elif heads == 24 and head_blocks == 1:
                 base = 24 if segments <= 5 else 12
