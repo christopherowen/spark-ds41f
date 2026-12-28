@@ -158,12 +158,19 @@ def test_the_thread_gets_its_cpus_back_even_if_a_move_fails(monkeypatch):
     def cpus_of_all_threads():
         return {int(tid): os.sched_getaffinity(int(tid)) for tid in os.listdir("/proc/self/task")}
 
+    def left_on_one_cpu(before):
+        return {t for t, cpus in cpus_of_all_threads().items() if cpus != before.get(t, some)}
+
     allowed = os.sched_getaffinity(0)
     some = set(sorted(allowed)[-3:])  # not all: exactly these have to come back
     os.sched_setaffinity(0, some)
     try:
         pool = _pool_with_a_tail(64 << 20)
         before, seen = cpus_of_all_threads(), []
+        monkeypatch.setattr(cache, "MEMORY_BACK_MIN_AVAILABLE", 0)
+        pool._release_memory()
+        assert pool._take_memory_back()
+        assert not left_on_one_cpu(before)  # nor a thread that started meanwhile
 
         def fails():
             seen.append(os.sched_getaffinity(0))
@@ -171,12 +178,11 @@ def test_the_thread_gets_its_cpus_back_even_if_a_move_fails(monkeypatch):
 
         monkeypatch.setattr(prompt_memory, "map_tails", fails)
         monkeypatch.setattr(prompt_memory, "unmap_tails", fails)
-        monkeypatch.setattr(cache, "MEMORY_BACK_MIN_AVAILABLE", 0)
         for move in (pool._release_memory, pool._take_memory_back):
             with pytest.raises(RuntimeError, match="no memory"):
                 move()
             assert len(seen.pop()) == 1 and os.sched_getaffinity(0) == some
-        assert cpus_of_all_threads() == before  # and no thread was left on the one CPU
+        assert not left_on_one_cpu(before)
     finally:
         os.sched_setaffinity(0, allowed)
 
