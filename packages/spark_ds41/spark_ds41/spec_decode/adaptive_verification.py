@@ -88,6 +88,9 @@ _ONLINE_COST_MAX_RC = 0.50
 _ONLINE_COST_ROW_S = 0.0075
 _ONLINE_COST_READ_S = 0.0010
 _ONLINE_COST_READS_PER_ROW = 15
+# A wrong draft stands where a like token comes next, so its reads are lost less often than
+# reads are in general: 0.74 to 0.85 times as often at one to eight requests (same record).
+_ONLINE_COST_WRONG_DRAFT_LOSS = 0.77
 
 
 def stop_token_row(sampling_params: Any) -> list[int]:
@@ -113,8 +116,8 @@ class OnlineStepCostModel:
     for each number of requests. A draft costs its row, ``b``, and the reads its row adds.
     But a read is only lost if the expert leaves memory before another row uses it: a draft
     that is right needs its experts in the next step anyway, and many experts of a wrong one
-    are needed soon after. So the price is ``(b + lost * c * reads per row) / a``, with the
-    share of reads that the pool saw lost.
+    are needed soon after. So the price is ``(b + lost * c * reads per row) / a``, where
+    ``lost`` comes from the share of reads that the pool saw lost.
 
     Two pseudo-steps to either side of the mean, at typical costs, hold the fit until rows
     and reads have varied enough.
@@ -164,7 +167,7 @@ class OnlineStepCostModel:
                 step = np.array([1.0, self._last_rows, reads - self._reads, dt])
                 stats = self._stats.get(self._last_reqs, 0.0)
                 self._stats[self._last_reqs] = self.decay * stats + np.outer(step, step)
-        self._lost = float(lost)
+        self._lost = _ONLINE_COST_WRONG_DRAFT_LOSS * float(lost)
         self._reads = int(reads)
         self._last_t = float(now_s)
         self._last_reqs = int(num_reqs)
