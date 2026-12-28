@@ -8,7 +8,7 @@ or taken for a cached one shows up as a row of another layer, request or positio
 """
 
 import random
-from collections import deque
+from collections import defaultdict, deque
 
 import pytest
 import torch
@@ -97,8 +97,13 @@ def make_manager(num_blocks, size=WINDOW, interval=INTERVAL):
 class SerialEngine(ends.Engine):
     """``Engine`` with several groups of window layers, run one after the other."""
 
-    def __init__(self, num_blocks=2000, seed=0, share=True, size=WINDOW, chunk=CHUNK):
-        self.manager = make_manager(num_blocks, size)
+    def __init__(
+        self, num_blocks=2000, seed=0, share=True, size=WINDOW, chunk=CHUNK,
+        interval=INTERVAL, contents=True,
+    ):
+        self.manager = make_manager(num_blocks, size, interval)
+        # Without contents only the blocks count: a full context has too many rows.
+        self.contents = contents
         scheduler = NS(
             kv_cache_manager=self.manager, connector=None,
             vllm_config=NS(
@@ -117,7 +122,7 @@ class SerialEngine(ends.Engine):
         self.pool = self.manager.block_pool
         self.random = random.Random(seed)
         # What each row of each block holds: the layer group and the history.
-        self.pages: dict[int, dict[int, tuple]] = {}
+        self.pages: dict[int, dict[int, tuple]] = {} if contents else defaultdict(dict)
         self.queue, self.deferred = deque(), []
         self.step = self.done = self.count = self.peak = 0
         self.running, self.starts, self.live = [], {}, {}
@@ -221,7 +226,7 @@ class SerialEngine(ends.Engine):
             plans.append((request, count, drafts, tables, state, start, end, right))
         # The decoder runs only the rows from its floor on, or a chunk's last one.
         for gid, kind in enumerate(KINDS):
-            if kind == "ring" or restored is not None:
+            if kind == "ring" or restored is not None or not self.contents:
                 continue
             size = BLOCK if kind == "dense" else self.size
             for request, _, _, tables, state, start, end, right in plans:
@@ -346,19 +351,24 @@ def test_a_long_prompt_needs_few_blocks():
     assert peaks[True] - dense <= expected + 9 * len(WINDOWS)
 
 
-@pytest.mark.parametrize("size", [128, 64, 32])
-@pytest.mark.parametrize("chunk", [CHUNK, 5000])
-def test_the_sizing_covers_the_peak(size, chunk):
+def blocks_for_one_request(context, chunk, size=WINDOW, interval=INTERVAL):
+    """What the engine asks of a pool at its start."""
     config = NS(
         max_in_flight_tokens=2 * chunk,
         scheduler_config=NS(max_num_batched_tokens=chunk),
-        model_config=NS(max_model_len=60000),
+        model_config=NS(max_model_len=context),
         parallel_config=NS(decode_context_parallel_size=1),
     )
-    needed = sum(
+    return sum(
         KVCacheGroup.from_layers({"layer": layer}).max_allocated_blocks_per_request(config)
-        for layer in layer_configs(size)
+        for layer in layer_configs(size, interval)
     )
+
+
+@pytest.mark.parametrize("size", [128, 64, 32])
+@pytest.mark.parametrize("chunk", [CHUNK, 5000])
+def test_the_sizing_covers_the_peak(size, chunk):
+    needed = blocks_for_one_request(60000, chunk, size)
     for length in (59000, 40960, 33333):
         engine = SerialEngine(num_blocks=needed + 1, size=size, chunk=chunk)
         engine.run(engine.request(words(length), words(30, 2)))
@@ -487,3 +497,28 @@ def test_ends_keep_the_rows_below_them():
             ])
         assert starts[0] == starts[1]
         assert min(starts[1][:3]) >= [length - 4]
+
+
+# The rows of a prompt chunk and the prefix cache's retention interval on each number of
+# Sparks.
+SHAPES = {
+    "one": (32816, 1024),
+    "two": (16448, 1024),
+    "three": (15456, 512),
+    "four": (18816, 8192),
+}
+
+
+@pytest.mark.parametrize("chunk, interval", SHAPES.values(), ids=SHAPES)
+def test_a_full_context_fits_and_goes_on(monkeypatch, chunk, interval):
+    """In a pool with no block more than one request at the full context needs."""
+    kinds = ("dense", *["encoder"] * 7, *["decoder"] * 8, "ring")
+    monkeypatch.setitem(globals(), "KINDS", kinds)
+    monkeypatch.setitem(globals(), "ENCODERS", list(range(1, 8)))
+    needed = blocks_for_one_request(1 << 20, chunk, interval=interval)
+    engine = SerialEngine(num_blocks=needed + 1, chunk=chunk, interval=interval, contents=False)
+    full, answer = words(1_047_000, 3), words(60, 2)
+    assert engine.run(engine.request(full, answer)) == [0]
+    assert engine.peak <= needed < 5040
+    [start] = engine.run(engine.request(full + answer + words(30, 4), words(8, 5)))
+    assert start >= len(full + answer) - 4
