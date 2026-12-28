@@ -118,9 +118,7 @@ def test_sides_lie_apart_and_the_rest_is_freed(monkeypatch):
     assert sorted(freed) == sorted(set(made) - {h.value for h, _ in front + back})
     array = _MappedDeviceArray(8 * LARGE, 6 * LARGE + 3 * MAP_GRANULE, 0, front)
     x = torch.as_tensor(array, device="cuda:0").view(torch.int64)
-    tail = _SortedMemory([(array.tail_bytes, 0)], 0, most=0, keep=0)
-    array.map_tail(tail.take(array.tail_bytes, 0))
-    tail.release()
+    array.map_tail()
     assert array.tail_mapped
     x.copy_(torch.arange(x.numel(), device="cuda"))
     # Copies from the host that cross from one piece to the next, as the reader makes them.
@@ -138,31 +136,6 @@ def test_sides_lie_apart_and_the_rest_is_freed(monkeypatch):
     del x, body, array
     for handle, _ in back:
         memory._cuda.cuMemRelease(handle)
-
-
-@needs_gpu
-def test_it_goes_on_until_it_has_enough_of_each_half(monkeypatch):
-    """The first pieces all lie in one half."""
-    made = []
-
-    def create(cuda, nbytes, device_id):
-        made.append(nbytes)
-        return _create_memory(cuda, nbytes, device_id)
-
-    looks = []
-
-    def compare(at, known, *, sweeps, device):
-        looks.append(at.size)
-        return np.full(at.size, 0.04 if len(looks) < 3 else -0.04)
-
-    monkeypatch.setattr(cache, "_create_memory", create)
-    monkeypatch.setattr(halves, "compare", compare)
-    torch.cuda.init()
-    memory = _SortedMemory([(2 * LARGE, 0), (LARGE, 1)], 0, most=0, keep=0, known=((), ()))
-    more = _SortedMemory.MORE // LARGE
-    assert made == [LARGE] * (3 + 2 * more) and looks == [8 * 3, 8 * more, 8 * more]
-    assert list(memory._score[LARGE]) == [0.04] * (3 + more) + [-0.04] * more
-    memory.release()
 
 
 @needs_gpu
@@ -195,67 +168,31 @@ def test_it_stops_before_the_node_runs_out(monkeypatch):
 
 
 @needs_gpu
-def test_without_room_the_prompt_buffers_keep_their_memory(monkeypatch):
-    pool = _pool(total=64, tail=8)
-    pool._ensure_allocated()
-    calls = []
-
-    def no_room():
-        raise MemoryError("no room")
-
-    monkeypatch.setattr(pool, "_map_tails", no_room)
-    monkeypatch.setattr(cache, "_mem_available_bytes", lambda: 100 << 30)
-    monkeypatch.setattr(cache.prompt_memory, "back_workspaces", lambda: None)
-    monkeypatch.setattr(cache.prompt_memory, "unmap_tails", lambda: calls.append("unmap"))
-    monkeypatch.setattr(cache.prompt_memory, "map_tails", lambda: calls.append("map"))
-    assert pool._take_memory_back() is False
-    assert calls == ["unmap", "map"] and pool.mapped_slots == 56
-
-
-@needs_gpu
 def test_a_small_pool_takes_its_memory_as_it_comes():
     pool = _pool(total=64, tail=8)
-    pool.reserve_memory()
-    assert all(not pieces for pieces in pool._reserved) and pool._reserved
+    assert not any(pool._sorted_pieces())
     pool._ensure_allocated()
-    pool._map_tails()
-    assert all(array.tail_mapped or not array.tail_bytes for array in pool._mapped_arrays)
-    assert not pool._sorted
+    assert all(array.body for array in pool._mapped_arrays)
 
 
 @needs_gpu
-def test_a_pool_has_its_tiles_apart_and_keeps_that_after_a_prompt(monkeypatch):
+def test_a_pool_has_its_tiles_apart(monkeypatch):
     """The real thing on a part of this node's memory, with enough slots to tell the halves."""
     available = cache._mem_available_bytes()
-    monkeypatch.setattr(cache, "RESERVE_KEEP_AVAILABLE", max(12 << 30, available - (80 << 30)))
-    monkeypatch.setattr(cache, "MEMORY_BACK_MIN_AVAILABLE", max(12 << 30, available - (90 << 30)))
+    monkeypatch.setattr(cache, "SORT_KEEP_AVAILABLE", max(12 << 30, available - (80 << 30)))
     pool = _pool(total=1200, tail=100)
-    pool.reserve_memory()
-    reserved = sum(size for pieces in pool._reserved for _, size in pieces)
-    assert reserved >= sum(n for n, _ in pool._array_slot_bytes()) * 1100
-    assert pool.estimated_allocation_bytes() < 1 << 30
     pool._ensure_allocated()
-    if not pool._sorted:
-        pytest.skip("this node's memory shows no two halves")
     sides = [side for _, side in pool._array_slot_bytes()]
+    assert len(pool._mapped_arrays) == len(sides)
+    if any(len(array._handles) == 1 for array in pool._mapped_arrays if array.body > LARGE):
+        pytest.skip("this node's memory was not sorted")
     first = 8 * np.arange(128, dtype=np.int64) << 20
     known = tuple(pool._mapped_arrays[sides.index(k)].address + first for k in (0, 1))
-
-    def right(where) -> list[float]:
-        out = []
-        for array, side in zip(pool._mapped_arrays, sides, strict=True):
-            at = array.address + np.arange(*where(array), 4 << 20, dtype=np.int64)
-            if at.size >= 64:
-                score = halves.compare(at, known, sweeps=6, device=pool.device)
-                out.append(float(((score > 0) == (side == 0)).mean()))
-        return out
-
-    assert min(right(lambda a: (0, a.body))) > 0.97
-    for _ in range(2):  # as after a long prompt
-        pool._map_tails()
-        assert min(right(lambda a: (a.body, a.size))) > 0.9
-        for array in pool._mapped_arrays:
-            array.unmap_tail()
+    for array, side in zip(pool._mapped_arrays, sides, strict=True):
+        at = array.address + np.arange(0, array.body, 4 << 20, dtype=np.int64)
+        if at.size >= 64:
+            score = halves.compare(at, known, sweeps=6, device=pool.device)
+            assert ((score > 0) == (side == 0)).mean() > 0.97
 
 
 @needs_gpu
