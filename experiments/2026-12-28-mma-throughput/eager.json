@@ -5,16 +5,39 @@
   },
   "set": {
     "nodes_config": "config/nodes-mma.local.json",
-    "cudagraph_mode": "NONE",
     "container": {
       "image": "spark-ds41f:exp-candidate-91-r7",
       "mounts": [
-        ["{home}/projects/spark-ds41f/cache", "/cache", "rw"],
-        ["{checkout}/cache/mma-kv", "/cache/ds41_kv_nvme", "rw"],
-        ["{checkout}/packages/spark_ds41/spark_ds41", "/usr/local/lib/python3.14/dist-packages/spark_ds41", "ro"],
-        ["{checkout}/experiments/2026-12-28-mma-throughput/tools", "/b", "ro"],
-        ["{checkout}/experiments/2026-12-28-mma-throughput/tools/mma_pairs.pth", "/usr/local/lib/python3.14/dist-packages/mma_pairs.pth", "ro"],
-        ["{home}/mma-throughput", "/mma", "rw"]
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/mma-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-28-mma-throughput/tools",
+          "/b",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-28-mma-throughput/tools/mma_pairs.pth",
+          "/usr/local/lib/python3.14/dist-packages/mma_pairs.pth",
+          "ro"
+        ],
+        [
+          "{home}/mma-throughput",
+          "/mma",
+          "rw"
+        ]
       ],
       "expected_labels": {
         "local.spark-ds41f.spark_ds41.tree": "11b62fa30e655ee2eaef24d87cd46249204f3d78c315e13872b30abe2eb37457"
@@ -26,7 +49,8 @@
       "MMA_TIME": "1",
       "MMA_COMPARE": "6",
       "TILELANG_CACHE_DIR": "/mma/tilelang",
-      "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS": "3600"
+      "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS": "3600",
+      "MMA_KNOWN": "/mma/check.json"
     },
     "host": {
       "fan_control": false
@@ -37,5 +61,8 @@
     "deployment": {
       "path": "{home}/mma-throughput/repo"
     }
+  },
+  "serve_options": {
+    "--compilation-config": "{\"cudagraph_mode\":\"NONE\",\"custom_ops\":[\"all\"]}"
   }
 }
