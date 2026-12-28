@@ -1,7 +1,8 @@
 # One Spark: the whole set of 2026-12-28 against candidate-91 r13
 
 - **Date:** 2026-12-28
-- **Status:** open. The set is faster and gives the same answers, but one of its boots hung for 19 s; that is explained below, and the part that caused it is taken out
+- **Status:** open. The set is faster and gives the same answers, but one of its boots hung for 19 s. Its cause can also give wrong words; both are explained below. The parts that caused it are
+  taken out or repaired, and the repaired set is not timed yet
 - **Base commit:** `c08cf507ade` (candidate-91 r13), shape `tp1` with 64 KiB pages, 5,640 expert slots
 - **One variable:** the set `2c5b6873489` (`exp/2026-12-28-one-spark-gains`): its `packages/spark_ds41`, the vLLM patch for the tokenizers and the slots that its freed memory gives
 
@@ -54,6 +55,60 @@ of the low-latency name differ between the two boots without the set as well. Th
 These numbers are for 5,836 slots, 55 of which the token table paid for.
 
 Tests: 4,519 passed, 5 skipped. Two files fail with r13's package in the same way: `test_prefill_memory_decoupling.py` (its path to the repository's root) and three tests of `test_prompt_memory.py`.
+
+## Host memory that kernels read: a hang and wrong words
+
+All of this was found and measured on dgx3: kernel 7.0.0-1027-nvidia-64k (64 KiB pages), driver 580.196.07, on 2026-12-28 between 22:00 and midnight UTC.
+The GPU of GB10 reads memory that CUDA did not allocate, and memory that is only registered with `cudaHostRegister`, through the page table of the process.
+
+**The hang.** The first request of slots-1 stood still for 19 s: the GPU read rows of the token table in a mapped file (493b8aaeda6) that were not mapped yet.
+`unmapped_page_loop.cu` shows it with one page and none of our code. A kernel reads a page of a file or of shared memory whose entry is missing; the driver maps it, all 192 entries looked at during
+a hang were valid and marked as used, and the GPU faults on, about 65,000 times a second for one page, until something flushes the translations of the process. One `fork()` did with 1 and 32 pages,
+memory compaction ended the traced one. Private memory does not hang (at most 21 ms, also after paging out). Registering does not protect a file or shared memory from it.
+
+**The wrong words.** A kernel that reads private memory while the kernel pages it out, or has cleared the entries' used marks, sometimes gets a word from the first 4 KiB of the same 64 KiB page, at
+the same offset within 4 KiB. The CPU sees the right word. `wrong_words.cu`, 256 MiB, four reads of every word a round:
+
+| Memory | Left alone | Marks cleared (`MADV_COLD`) | Ageing by the kernel, container with swap | The same, without swap |
+|---|---:|---:|---:|---:|
+| private | 0 of 605 | 20 of 399 | 17 of 1,444 | |
+| private, `cudaHostRegister` flag 2, as SparkNet takes it | 0 of 756 | 34 of 200 | 66 of 7,215 | 0 of 8,313 (control beside it: 7 of 8,290) |
+| private, `mlock`, then registered | | refused by `madvise` | **0 of 6,194** | |
+| private, `mlock` alone | | refused by `madvise` | 0 of 2,092 | |
+| `cudaHostAlloc` | 0 of 669 | 0 of 835 | 0 of 2,380 | |
+
+In one pair, locked and registered memory gave 0 of 4,110 and registered memory 52 of 3,994, at the same time in the same container. While memory was short, looks at `smaps` every 0.1 s found
+unmarked pages in the registered range (180 of 1,010) and never in the locked one (0 of 1,306). Pages paged out by `madvise` gave 19 wrong rounds of 831 in private memory.
+
+**Most likely cause of both.** `uvm_ats_faults.c`, line 564 of the driver: after a read fault the GPU's translations are flushed only where the host has 4 KiB pages. The comment above it says that the
+GPU fetches an invalid entry again where pages are larger. `migrate_pageable_vma` in `uvm_migrate_pageable.c` returns early for memory that is not anonymous; the other path flushes.
+
+- What fits: the endless faults with a valid entry, their end with a flush, no hang in private memory; that wrong words always come from piece 0 of the same page (`wrong_pieces.cu`), as from a
+  translation of 4 KiB; that they come in whole requests of 256 bytes, seen by few cores for at most 17 us in the cases printed; and that more cores on a page at once give more of them.
+- What does not decide: the piece touched first. After a first touch of piece 5 or 11 other pieces went wrong. Nothing here looks into the GPU, so the 4 KiB translation is inferred.
+- The final proof would be a driver with the flush. CVE-2026-43486 is fixed in this kernel and is not the cause.
+
+**Settings.** `uvm_ats_mode=0` for `nvidia_uvm`: no CUDA program starts ("initialization error" from the first call). `lru_gen/enabled` 1: 25 of 3,692 rounds wrong. `vm.swappiness` 0: not decided, its
+control stayed at 0 too. A container that may not swap (`--memory-swap` equal to `--memory`, as `bin/spark` starts the engine) is not aged and stayed right.
+
+**Speed** (`host_read_speed.cu`, GB/s, medians of 25):
+
+| | 8 MiB first | 8 MiB again | 8 MiB scattered | 256 MiB first | 256 MiB again | 256 MiB scattered |
+|---|---:|---:|---:|---:|---:|---:|
+| registered | 149 | 1,990 | 225 | 166 | 167 | 166 |
+| locked and registered | 200 | 1,970 | 224 | 166 | 170 | 167 |
+| `cudaHostAlloc` | 215 | 254 | 179 | 261 | 263 | 245 |
+
+**The rule.** A kernel may read host memory from `cudaHostAlloc`, or private memory that is locked and then registered (`lock_for_kernels` in `worker/mem_utils.py`). Never a mapped file, shared memory
+or private memory that is only registered.
+
+**In the set:**
+
+| Part | What the GPU read | Now |
+|---|---|---|
+| 493b8aaeda6, token rows | a mapped file | taken out (84e637e5e11); in memory it saves nothing. It paid for 55 slots |
+| ca44cd5547e, position tables | a mapped file, later locked | private memory for the rows in use, filled from the file by the CPU, locked and registered (885e56d5ffc); the same memory |
+| 569d197ceb2, rows of the Engram readers | private memory, partly locked | locked and registered, also the part that comes and goes with long prompts (885e56d5ffc) |
 
 ## Tries without a result
 
