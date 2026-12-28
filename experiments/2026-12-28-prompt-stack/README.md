@@ -25,6 +25,6 @@ SONAR=... experiments/2026-12-28-prompt-stack/run.sh ~/prompt-stack-runs     # t
 experiments/2026-12-28-prompt-stack/compare.py ~/prompt-stack-runs base-1,base-2 tall-1,tall-2
 ```
 
-`unit.sh OUTFILE` runs the unit tests of the checked-out code. `MARKS=PATCH arm.sh …` counts, for each chunk, how many of the experts read ahead the layer then used (`right=`).
+`unit.sh OUTFILE` runs the unit tests of the checked-out code. `MARKS=1 arm.sh …` counts, for each layer of a chunk, the experts read ahead, how many of them the layer then used, and what it missed besides, and times the CPU between a layer's routes and its kernels.
 
 **Status: nothing run yet.**
