@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Tests for the zero-copy ``pin_memory`` + ``io_uring`` (``READ_FIXED``) MoE expert slot cache."""
 
+import gc
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -95,6 +96,31 @@ def test_zero_copy_pinned_allocation_and_alignment():
     host.fill_(0x1234)
     doubled = (cuda.to(torch.int32) * 2).cpu()
     assert torch.all(doubled == 0x2468)
+
+
+@pytest.mark.parametrize("huge", [True, False])
+def test_staging_is_in_huge_pages_or_else_pinned(monkeypatch, huge):
+    from spark_ds41.expert_slots import cache
+
+    if not huge:
+        def refuse(nbytes):
+            raise RuntimeError("none left")
+
+        monkeypatch.setattr(cache, "_HugeStaging", refuse)
+    nbytes = (5 << 20) + 12345
+    staging = cache.alloc_staging(nbytes, device=torch.device("cuda", 0))
+    assert staging.numel() == nbytes and staging.is_pinned()
+    if huge:
+        assert staging.data_ptr() % (2 << 20) == 0
+    expected = torch.randint(0, 256, (nbytes,), dtype=torch.uint8)
+    staging.copy_(expected)
+    gc.collect()  # the memory lives as long as a tensor that views it
+    part = staging[1 << 20 :]
+    del staging
+    gc.collect()
+    on_gpu = part.to("cuda", non_blocking=True)
+    torch.cuda.synchronize()
+    assert torch.equal(on_gpu.cpu(), expected[1 << 20 :])
 
 
 def test_tilelang_experts_layer_integration_with_slot_cache(tmp_path: Path):

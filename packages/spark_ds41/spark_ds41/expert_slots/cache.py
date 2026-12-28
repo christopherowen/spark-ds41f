@@ -87,6 +87,7 @@ IDLE_KEEP_SHARE = 0.25  # and never in place of one that this share used
 # much: the wait for the rest, after the launch, starts them in time.
 READS_BEFORE_LAUNCH_BYTES = 8 * 1024 * 1024
 DEFAULT_PIN_ALIGN = 65536
+MAP_GRANULE = 2 << 20  # a huge page
 # Tile staging of the reader, in pieces of 1 MiB (PIECE_BYTES in _reader.c). The reader's
 # queue limits keep at most about 135 MiB of reads in flight; the rest covers copies.
 STAGING_PIECE_BYTES = 1 << 20
@@ -374,6 +375,67 @@ def alloc_pinned_aligned(
     return host_tensor, cuda_tensor
 
 
+class _HugeStaging:
+    """Memory of the process in huge pages, registered with CUDA, freed with the last tensor
+    that views it. The drive, the CPU and the GPU's copies use it like ``cudaHostAlloc``'s, but
+    a read of 1 MiB is one or two pieces of memory for the kernel instead of hundreds, so the
+    CPU starts it in half the time."""
+
+    def __init__(self, nbytes: int) -> None:
+        self._mapped, self._address = 0, 0
+        self._size = _align_up(max(1, nbytes), MAP_GRANULE)
+        cudart = _get_cudart()
+        if cudart is None:
+            raise RuntimeError("libcudart is unavailable for cudaHostRegister")
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.mmap.restype = ctypes.c_void_p
+        libc.mmap.argtypes = [
+            ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long,
+        ]
+        libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+        self._libc, self._cudart = libc, cudart
+        mapped = libc.mmap(
+            None, self._size + MAP_GRANULE, mmap.PROT_READ | mmap.PROT_WRITE,
+            mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS, -1, 0,
+        )
+        if mapped is None or mapped == ctypes.c_void_p(-1).value:
+            raise RuntimeError(f"mmap of {nbytes} bytes: {os.strerror(ctypes.get_errno())}")
+        self._mapped = mapped
+        address = _align_up(mapped, MAP_GRANULE)
+        hugepage, populate_write = 14, 23
+        libc.madvise(address, self._size, hugepage)
+        if libc.madvise(address, self._size, populate_write) != 0:
+            raise RuntimeError(f"{nbytes} bytes of memory: {os.strerror(ctypes.get_errno())}")
+        as_mapped = 2  # cudaHostRegisterMapped
+        err = cudart.cudaHostRegister(
+            ctypes.c_void_p(address), ctypes.c_size_t(self._size), ctypes.c_uint(as_mapped)
+        )
+        if err != 0:
+            raise RuntimeError(f"cudaHostRegister failed with CUDA error {err}")
+        self._address = address
+        self.__array_interface__ = {
+            "shape": (nbytes,), "typestr": "|u1", "data": (address, False), "version": 3,
+        }
+
+    def __del__(self) -> None:
+        with contextlib.suppress(Exception):
+            if self._address:
+                self._cudart.cudaHostUnregister(ctypes.c_void_p(self._address))
+            if self._mapped:
+                self._libc.munmap(self._mapped, self._size + MAP_GRANULE)
+
+
+def alloc_staging(nbytes: int, *, device: torch.device) -> torch.Tensor:
+    """Bytes that the drive writes and that are then copied to the slots."""
+    try:
+        with torch.cuda.device(device):
+            return torch.from_numpy(np.asarray(_HugeStaging(nbytes)))
+    except (RuntimeError, AttributeError) as error:
+        logger.warning("Expert staging without huge pages, starting reads takes longer: %s", error)
+        return alloc_pinned_aligned((nbytes,), torch.uint8, device=device)[0]
+
+
 class _CudaDeviceArray:
     """Exact-size ``cudaMalloc`` buffer, freed with the last tensor that views it."""
 
@@ -445,7 +507,6 @@ class _CUmemAccess(ctypes.Structure):
     ]
 
 
-MAP_GRANULE = 2 << 20
 
 
 class _MappedDeviceArray:
@@ -3070,8 +3131,8 @@ class GlobalExpertSlotPool:
         )
         tile_pieces = self._staging_pieces()
         if tile_pieces > 0:
-            self._tile_staging_host, _ = alloc_pinned_aligned(
-                (tile_pieces * STAGING_PIECE_BYTES,), torch.uint8, device=self.device
+            self._tile_staging_host = alloc_staging(
+                tile_pieces * STAGING_PIECE_BYTES, device=self.device
             )
             self._copy_stream = torch.cuda.Stream(self.device)
         self._slot_ready_t = torch.ones((S,), dtype=torch.uint8)
