@@ -37,10 +37,12 @@ tests() {
     return 0
 }
 boots() {
-    (( $(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) > 160 )) || { echo "the conversation store needs up to 128 GB; less than 160 GB are free"; exit 1; }
+    trap 'kill $beat 2> /dev/null; sudo -n rm -f ~/two-pass-head/kv/kv_ring_r0.bin' EXIT  # the engine's 128 GiB of saved conversations
     git fetch -q --depth 1 origin $base
     for arm in base-1:$base change-1:$change base-2:$base change-2:$change; do
         ours || { echo "the hold has changed hands; stopping before ${arm%%:*}"; exit 1; }
+        need=40; [[ -e ~/two-pass-head/kv/kv_ring_r0.bin ]] || need=168
+        (( $(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) >= need )) || { echo "less than $need GiB free; stopping before ${arm%%:*}"; exit 1; }
         $here/boot.sh ${arm%%:*} ${arm##*:} boot straight,four,kinds,sampled $out
     done
     python3 $here/compare.py $out base-1 change-1 base-2 change-2 | tee $out/compare.txt

@@ -5,8 +5,9 @@ set -uo pipefail
 name=$1 commit=$2 groups=$4 out=$5/$1
 cd "$(git rev-parse --show-toplevel)"
 here=experiments/2026-12-28-two-pass-head profile=$here/$3.json
+# The engine reserves 128 GiB for saved conversations in kv/kv_ring_r0.bin and uses the file again; node.sh deletes it after the last boot.
 rm -rf "$out"; mkdir -p "$out" ~/two-pass-head/kv ~/two-pass-head/times
-sudo -n rm -f ~/two-pass-head/kv/kv_slots.bin ~/two-pass-head/times/*
+sudo -n rm -f ~/two-pass-head/times/*
 git cat-file -e "$commit" 2> /dev/null || git fetch -q --depth 1 origin "$commit" || exit 1
 rm -rf ~/two-pass-head/arm && mkdir -p ~/two-pass-head/arm && git archive "$commit:packages/spark_ds41" spark_ds41 | tar -x -C ~/two-pass-head/arm || exit 1
 ip=$(jq -r --arg n "$(hostname)" '.nodes[] | select(.name == $n) | .management_ip' ~/projects/spark-ds41f/config/nodes.json)
@@ -24,5 +25,4 @@ docker logs --timestamps spark-ds41f > "$out/engine.log" 2>&1
 grep -E "expert_pool_timing|init engine|startup complete|memory_breakdown|global_slots|carve-?out" "$out/engine.log" | cut -c1-420 | tail -30 >> "$out/summary.txt"
 bin/spark --cluster-config "$profile" cluster stop --apply > "$out/stop.txt" 2>&1
 cp ~/two-pass-head/times/times.jsonl "$out/head-times.jsonl"
-sudo -n rm -f ~/two-pass-head/kv/kv_slots.bin
 echo "boot $name done $(date -u +%T), client $(tail -1 "$out/client.txt" 2>/dev/null)"
