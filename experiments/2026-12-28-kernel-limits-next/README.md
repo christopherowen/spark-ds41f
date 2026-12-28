@@ -36,7 +36,7 @@ Experts and tiles a layer:
 | 768 | 272 | 456 | 337 | 292 |
 | 1,023 | 293 | 558 | 391 | 323 |
 
-At 256 rows the 16-row tiles read an expert again in 29% of the cases, against 4% in the assumed spread. So taller tiles may win earlier than the limits now say.
+At 256 rows the 16-row tiles read experts 29% more often than there are experts, against 4% in the assumed spread. So taller tiles may win earlier than the limits now say.
 `tools/tile_heights.py` times the engine's own kernels at other starts with these routes and the checkpoint's experts, for one to four Sparks. For three and four
 Sparks the arms `32` and `96` replace the one-bit experts, which `DECODE_1BIT_MAX_ROWS` keeps up to 768 rows. No limit is changed before the timing.
 
