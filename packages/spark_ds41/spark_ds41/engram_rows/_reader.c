@@ -96,7 +96,8 @@ typedef struct {
     bool poisoned;
     unsigned slots_count;
     slot_t *slots;
-    char *buffers;
+    char *buffers; /* the shared ones, or own_buffers */
+    char *own_buffers;
     struct io_uring ring;
     bool ring_ready;
     bool files_registered;
@@ -353,12 +354,29 @@ static void ple_uring_run_single(reader_t *reader) {
 #define PLE_PAR_HELPERS (PLE_PAR_LANES - 1u)
 #define PLE_PAR_QD 256u
 #define PLE_PAR_MIN_JOBS 64u
+#define PLE_SHARED_SLOTS (PLE_PAR_LANES * PLE_PAR_QD)
+
+/* The buffers every ring of the process reads into. One worker thread runs one read at a
+ * time, on a reader's own ring or on the lanes', and has taken what it needs from the
+ * buffers (ple_cache_commit) before the next, so the rings can share them. Never freed. */
+static char *shared_buffers;
+
+static void allocate_shared_buffers(void) {
+    void *buffers = NULL;
+    if (posix_memalign(&buffers, PLE_BLOCK, (size_t)PLE_SHARED_SLOTS * PLE_READ_MAX) == 0)
+        shared_buffers = buffers;
+}
+
+static char *get_shared_buffers(void) {
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, allocate_shared_buffers);
+    return shared_buffers;
+}
 
 typedef struct {
     struct io_uring ring;
     bool ring_ready;
     bool failed_init;
-    char *buffers;
     slot_t slots[PLE_PAR_QD];
     struct iovec iovecs[PLE_PAR_QD];
     unsigned free_slots[PLE_PAR_QD];
@@ -392,13 +410,14 @@ static void pin_worker_to_max_l2_cpus(void);
 static bool ple_lane_init(ple_lane_t *lane) {
     if (lane->ring_ready) return true;
     if (lane->failed_init) return false;
-    if (posix_memalign((void **)&lane->buffers, PLE_BLOCK,
-                       (size_t)PLE_PAR_QD * PLE_READ_MAX) != 0) {
+    char *buffers = get_shared_buffers();
+    if (!buffers) {
         lane->failed_init = true;
         return false;
     }
+    buffers += (size_t)(lane - ple_par.lanes) * PLE_PAR_QD * PLE_READ_MAX;
     for (unsigned i = 0; i < PLE_PAR_QD; i++) {
-        lane->slots[i].buffer = lane->buffers + (size_t)i * PLE_READ_MAX;
+        lane->slots[i].buffer = buffers + (size_t)i * PLE_READ_MAX;
         lane->iovecs[i].iov_base = lane->slots[i].buffer;
         lane->iovecs[i].iov_len = PLE_READ_MAX;
     }
@@ -420,15 +439,11 @@ static bool ple_lane_init(ple_lane_t *lane) {
         if (err == 0) break;
     }
     if (err < 0) {
-        free(lane->buffers);
-        lane->buffers = NULL;
         lane->failed_init = true;
         return false;
     }
     if (io_uring_register_buffers(&lane->ring, lane->iovecs, PLE_PAR_QD) < 0) {
         io_uring_queue_exit(&lane->ring);
-        free(lane->buffers);
-        lane->buffers = NULL;
         lane->failed_init = true;
         return false;
     }
@@ -1345,7 +1360,7 @@ static void release(reader_t *reader) {
     free(reader->free_slots);
     free(reader->registered_fds);
     ple_plan_release(&reader->plan);
-    free(reader->buffers);
+    free(reader->own_buffers);
     free(reader->slots);
     pthread_mutex_destroy(&reader->mutex);
     free(reader);
@@ -1420,7 +1435,12 @@ static PyObject *py_reader(PyObject *self, PyObject *args) {
     }
     reader->slots_count = (unsigned)depth;
     reader->slots = calloc(reader->slots_count, sizeof(*reader->slots));
-    error = posix_memalign((void **)&reader->buffers, PLE_BLOCK, (size_t)reader->slots_count * PLE_READ_MAX);
+    reader->buffers = reader->slots_count <= PLE_SHARED_SLOTS ? get_shared_buffers() : NULL;
+    if (!reader->buffers) {
+        error = posix_memalign((void **)&reader->own_buffers, PLE_BLOCK,
+                               (size_t)reader->slots_count * PLE_READ_MAX);
+        reader->buffers = reader->own_buffers;
+    }
     if (!reader->slots || error) {
         release(reader);
         return PyErr_NoMemory();
