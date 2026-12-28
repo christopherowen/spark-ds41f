@@ -41,3 +41,13 @@ with torch.cuda.graph(graph):
     for i in range(LAYERS):
         preds[i].enqueue_captured_gpu(x)
 print(f"  guess in a graph {timed(lambda i: graph.replay() if i == 0 else None):.3f}")
+if hasattr(preds[0], "learn_captured_gpu"):  # the guess in parts
+    from spark_ds41.tilelang import expert_offload
+    logits = torch.nn.functional.linear(x, gates[0]); p = preds[0]
+    for name, f in (("  router", lambda i: torch.nn.functional.linear(x, gates[i])),
+                    ("  choice", lambda i: expert_offload.router_lookahead_topk(logits, p._bias_f32_1d, p.shift, p.raw, p._pinned_topk_gpu, p._pinned_score_gpu, p._capture_k))):
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            for i in range(LAYERS):
+                f(i)
+        print(f"{name} in a graph {timed(lambda i: graph.replay() if i == 0 else None):.3f}")
