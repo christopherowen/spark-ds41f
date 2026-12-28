@@ -12,3 +12,7 @@ dgx4: MemAvailable 117.8 GiB after the old engine stopped
 dgx4: startup memguard active for prompt-gaps (threshold 3 GiB, interval 0.25s, no warn line, mode prelaunch)
 dgx4: launched f1246ad78a147eabd85868ec55e3e34978dfd9857a7afd21835015ed9c021e1f (+8.0s)
 waiting up to 3600s for dgx4 API readiness. A first start compiles every kernel into the JIT cache and can take 45 minutes; later starts take about two minutes. Leave it running: a second `cluster start` does not speed it up
+API ready; JIT/autotuning startup has completed
+API ready at +60.6s
+dgx4: steady memguard active for prompt-gaps (threshold 2 GiB, interval 2s, no warn line, mode running)
+cluster ready; memory guards are active on all nodes (+60.8s)
