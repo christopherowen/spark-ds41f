@@ -1,0 +1,28 @@
+== prompt_weights.py
+[17:57:57] /workspace/tilelang/src/transform/verify_buffer_init.cc:394: Warning: Buffer read before initialization: 3 buffer(s) read before anything writes them
+  [1] `sfa_r` is read before anything writes it
+  [2] `slab_tile_base` is read before anything writes it
+  [3] `exc_tile_base` is read before anything writes it
+Initialize the buffer before its first read (for example with `T.clear`, `T.fill`, or a `T.copy` into it). If you believe this is a false positive, disable the check by setting `PassConfigKey.TL_DISABLE_BUFFER_INIT_CHECK` in the pass config.
+an expert: 17.8 MB; a tile: 96 rows
+routes an expert: median 324 | a wave's routes and the times its weights are read: most used 122728 / 13.8, random 41979 / 5.1, least used 9358 / 1.5, all 196608 / 5.8
+wave         memory        W1/W3, ms   W2, ms     both  outputs
+most used    host node         71.79    51.83   123.62  same
+most used    huge pages        45.13    34.85    79.98  same
+most used    device            44.96    34.70    79.65  same
+most used    pinned            71.38    52.73   124.11  same
+random       host node         26.56    19.32    45.88  same
+random       huge pages        18.01    13.58    31.59  same
+random       device            16.68    13.54    30.22  same
+random       pinned            26.49    19.80    46.29  same
+least used   host node          8.06     5.96    14.02  same
+least used   huge pages        10.32     5.34    15.66  same
+least used   device             6.45     4.93    11.38  same
+least used   pinned             8.19     6.47    14.66  same
+all          host node        118.50    85.27   203.77  same
+all          huge pages        78.09    59.38   137.47  same
+all          device            73.86    58.52   132.37  same
+all          pinned           118.57    86.13   204.70  same
+copying 96 experts by a kernel: 16.45 ms
+prompt_weights.py: exit 0
+exit 0

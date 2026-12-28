@@ -1,0 +1,52 @@
+2512-     */
+2513:    cudaMemcpyFlagPreferOverlapWithCompute = 0x1
+2514-};
+2515-
+2516-enum __device_builtin__ cudaMemcpySrcAccessOrder {
+
+100 kernels
+in the queue           experts by             middle      end    first     last
+nothing                copy                    107.1    213.3      0.2     10.3
+nothing                copy, overlap flag      107.0    213.2      0.2     10.4
+nothing                batch, overlap flag     106.9    213.2      9.0      9.0
+nothing                kernel                  107.0    213.2      0.2      5.2
+pinned to GPU 4 KiB    copy                    107.0    213.2      0.2     10.3
+pinned to GPU 4 KiB    copy, overlap flag      107.5    219.5      0.2     10.3
+pinned to GPU 4 KiB    batch, overlap flag     107.1    213.6      9.0      9.0
+pinned to GPU 4 KiB    kernel                  107.1    213.4      0.2      5.2
+pinned to GPU 1 MiB    copy                    107.0    213.2      0.2     10.3
+pinned to GPU 1 MiB    copy, overlap flag      107.1    213.3      0.2     10.3
+pinned to GPU 1 MiB    batch, overlap flag     110.2    217.7      9.7      9.7
+pinned to GPU 1 MiB    kernel                  107.1    213.3      0.2      5.3
+GPU to pinned 4 KiB    copy                    107.1    213.2      0.2     10.3
+GPU to pinned 4 KiB    copy, overlap flag      107.1    213.3      0.2     10.3
+GPU to pinned 4 KiB    batch, overlap flag     107.1    213.3      9.0      9.0
+GPU to pinned 4 KiB    kernel                  107.1    213.3      0.2      5.3
+GPU to pinned 1 MiB    copy                    107.0    213.2      0.2     10.3
+GPU to pinned 1 MiB    copy, overlap flag      107.1    213.4      0.2     10.3
+GPU to pinned 1 MiB    batch, overlap flag     107.1    213.4      9.0      9.0
+GPU to pinned 1 MiB    kernel                  107.7    219.1      0.2      5.3
+GPU to GPU 4 KiB       copy                    106.9    213.2      0.2     10.3
+GPU to GPU 4 KiB       copy, overlap flag      107.0    214.0      0.2     10.3
+GPU to GPU 4 KiB       batch, overlap flag     107.0    213.2      9.0      9.0
+GPU to GPU 4 KiB       kernel                  107.0    213.2      0.2      5.2
+GPU to GPU 1 MiB       copy                    107.4    214.0      0.2     10.3
+GPU to GPU 1 MiB       copy, overlap flag      107.0    213.2      0.2     10.3
+GPU to GPU 1 MiB       batch, overlap flag     107.0    213.2      9.0      9.0
+GPU to GPU 1 MiB       kernel                  107.0    213.3      0.2      5.3
+GPU to GPU 64 MiB      copy                    107.8    214.9      0.2     10.4
+GPU to GPU 64 MiB      copy, overlap flag      107.9    215.0      0.2     10.3
+GPU to GPU 64 MiB      batch, overlap flag     108.1    215.1      9.0      9.0
+GPU to GPU 64 MiB      kernel                  107.6    213.9      0.2      5.2
+memset 64 MiB          copy                    107.3    213.5      0.2     10.3
+memset 64 MiB          copy, overlap flag      108.5    219.6      0.2     10.4
+memset 64 MiB          batch, overlap flag     107.2    213.6      9.0      9.0
+memset 64 MiB          kernel                  107.3    213.6      0.2      5.3
+
+4 kernels
+in the queue           experts by             middle      end    first     last
+nothing                copy                      5.0     10.1      0.2     10.1
+nothing                copy, overlap flag        5.0     10.1      0.2     10.1
+nothing                batch, overlap flag       5.1     10.1      8.8      8.8
+nothing                kernel                    4.6      9.2      2.3     10.1
+exit 0

@@ -10,6 +10,7 @@ import torch
 
 from spark_ds41.expert_slots import cache
 from spark_ds41.expert_slots.cache import (
+    READ_AHEAD_MAX,
     ExpertPackMeta,
     GlobalExpertSlotPool,
     pack_layer_experts,
@@ -117,6 +118,11 @@ def test_the_layers_share_the_slots_of_a_prompt_that_does_not_fit():
     assert lost(4 + 4 + 13, own) == [3, 14, 0, 0, 4]
     pool._next_view = 0  # the chunk is over: now layer 3 has the most to give
     assert lost(4 + 1 + 4) == [0, 1, 0, 4, 4]
+    # With slots for what is read ahead, the others are shared alike, and those by who ran last.
+    pool.drive_slots = 16  # all of layer 0
+    assert lost(4 + 1 + 4, range(16)) == [0, 1, 0, 4, 4]
+    pool._next_view = 1
+    assert np.bincount(pool.slot_owner_layer[pool._next_use_victims(3, [], end=20)]).tolist() == [3]
 
 
 def test_use_is_an_average_over_chunks():
@@ -183,15 +189,17 @@ def test_memory_goes_and_comes_back():
     pool.memory_slots, pool.mapped_slots, pool._allocated = 4, slots - 4, True
     answer = [False, True]
 
-    def back() -> bool:
+    def back(mapped: int) -> bool:
+        assert mapped == slots
         calls.append("back")
         ok = answer.pop(0)
         pool.mapped_slots = slots if ok else slots - 4
         return ok
 
-    def release() -> None:
+    def release(mapped: int, rows: int) -> None:
+        assert (mapped, rows) == (slots - 4, 4096)
         calls.append("release")
-        pool.mapped_slots = slots - 4
+        pool.mapped_slots = mapped
 
     pool._take_memory_back, pool._release_memory = back, release
     pool.prepare_memory(16384, prompt_under_way=True)
@@ -211,8 +219,84 @@ def test_memory_goes_and_comes_back():
     assert calls == ["back", "back", "release"]
 
 
-@pytest.mark.parametrize("option", [{"prefill_scratch_in_slots": True}, {"prefill_memory_slots": 4}])
-def test_only_gpu_memory_is_lent(option: dict):
+def test_a_long_chunk_takes_more_memory_than_a_usual_one():
+    """And while one is paused, a usual chunk beside it leaves its memory alone."""
+    pool = GlobalExpertSlotPool(
+        SimpleNamespace(num_experts=EXPERTS), total_slots=32, device="cpu", allocate_on_init=False,
+        defer_allocation=True, slot_memory="device", prefill_memory_slots=4,
+        long_chunk_memory_slots=10, usual_chunk_rows=32816,
+    )
+    assert pool.mapped_slots == 22  # the start has the memory of the longest step
+    pool._allocated = True
+    moves = []
+
+    def move(mapped: int, rows: int = 0) -> bool:
+        moves.append((mapped, rows))
+        pool.mapped_slots = mapped
+        return True
+
+    pool._take_memory_back = pool._release_memory = move
+    pool.prepare_memory(32816, prompt_under_way=True)
+    pool.prepare_memory(20000, prompt_under_way=True)
+    assert moves == [(28, 32816)]
+    pool.prepare_memory(61440, prompt_under_way=True)
+    pool.prepare_memory(40000, prompt_under_way=True)
+    assert moves[1:] == [(22, 61440)]
+    pool.prepare_memory(2, prompt_under_way=True, paused_rows=40000)
+    pool.prepare_memory(9000, prompt_under_way=True, paused_rows=40000)
+    assert len(moves) == 2
+    pool.prepare_memory(9000, prompt_under_way=True)
+    assert moves[2:] == [(28, 9000)]
+    for _ in range(4):
+        pool.prepare_memory(1, prompt_under_way=False)
+    assert moves[3:] == [(32, 0)]
+
+
+def test_the_last_layers_of_a_long_chunk_have_more_slots(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda *a: None)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    pool = GlobalExpertSlotPool(
+        SimpleNamespace(num_experts=EXPERTS), total_slots=32, device="cpu", allocate_on_init=False,
+        defer_allocation=True, slot_memory="device", prefill_memory_slots=4,
+        long_chunk_memory_slots=10, usual_chunk_rows=32816,
+    )
+    ends = []
+    pool._mapped_arrays = [SimpleNamespace(nbytes=3200, map_to=ends.append)]
+    pool.slot_ready_np = np.ones(32, dtype=np.uint8)
+    pool.slot_ready_np[22:] = 0
+    pool._free_slots = []
+    pool.end_long_chunk(32816)  # a usual chunk leaves its memory alone
+    assert pool.mapped_slots == 22 and ends == []
+    pool.end_long_chunk(40000)
+    assert pool.mapped_slots == 28 and ends == [2800]
+    assert sorted(pool._free_slots) == list(range(22, 28))
+    assert pool.slot_ready_np[:28].all() and not pool.slot_ready_np[28:].any()
+    pool.end_long_chunk(40000)
+    assert pool.mapped_slots == 28 and ends == [2800]
+    # The next chunk is a usual one: the buffers give up the rows it does not need.
+    kept = []
+    monkeypatch.setattr("spark_ds41.prompt_memory.unmap_tails", kept.append)
+    pool._allocated = True
+    pool.prepare_memory(20000, prompt_under_way=True)
+    pool.prepare_memory(20000, prompt_under_way=True)
+    assert kept == [20000]
+
+
+@pytest.mark.parametrize("slots", [{"long_chunk_memory_slots": 0}, {"long_chunk_memory_slots": 3},
+                                   {"long_chunk_memory_slots": 17}])
+def test_long_chunks_need_their_share_of_the_slots(slots: dict):
+    with pytest.raises(ValueError, match="long_chunk_memory_slots"):
+        GlobalExpertSlotPool(
+            SimpleNamespace(num_experts=EXPERTS), total_slots=32, allocate_on_init=False,
+            defer_allocation=True, slot_memory="device", prefill_memory_slots=4,
+            usual_chunk_rows=32816, **slots,
+        )
+
+
+@pytest.mark.parametrize(
+    "option", [{"prefill_scratch_in_slots": True}, {"prefill_memory_slots": 4}, {"drive_slots": 4}]
+)
+def test_some_options_need_slots_in_gpu_memory(option: dict):
     with pytest.raises(ValueError, match="slot_memory"):
         GlobalExpertSlotPool(
             SimpleNamespace(num_experts=EXPERTS), total_slots=16, allocate_on_init=False, defer_allocation=True,
@@ -221,16 +305,17 @@ def test_only_gpu_memory_is_lent(option: dict):
 
 
 @pytest.mark.parametrize("split", [False, True], ids=["at-once", "split"])
-@pytest.mark.parametrize("lend", [False, True])
+@pytest.mark.parametrize("lend, drive", [(False, 0), (True, 0), (False, 48), (True, 48)])
 @pytest.mark.usefixtures("slot_memory")
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 def test_a_planned_prompt_reads_less_and_computes_the_same(
-    tmp_path: Path, lend: bool, split: bool, request: pytest.FixtureRequest, monkeypatch
+    tmp_path: Path, lend: bool, drive: int, split: bool, request: pytest.FixtureRequest,
+    monkeypatch,
 ):
     from spark_ds41.tilelang import linear, moe
 
-    if lend and request.getfixturevalue("slot_memory") != "device":
-        pytest.skip("only GPU memory is lent")
+    if (lend or drive) and request.getfixturevalue("slot_memory") != "device":
+        pytest.skip("only GPU memory is lent, or has a part that the drive can write")
     layers, planned, slots, topk, hidden, inter, rows = 16, 8, 256, 4, 256, 128, 1024
     if split:  # a layer that misses any expert starts with those it has
         monkeypatch.setattr(cache, "SPLIT_MIN_ROWS", rows)
@@ -275,8 +360,16 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
         pool = GlobalExpertSlotPool(
             meta, total_slots=slots, half_life_steps=32.0, prefill_protect_rows=8,
             prefill_next_use=on, prefill_scratch_in_slots=lend,
-            prefill_memory_slots=away,
+            prefill_memory_slots=away, drive_slots=drive,
         )
+        chosen: list[int] = []  # the slots that read_ahead chose
+        allocate = pool.allocate_slots
+
+        def allocate_slots(*args, **kwargs):
+            chosen.extend(kwargs.get("victims") or ())
+            return allocate(*args, **kwargs)
+
+        pool.allocate_slots = allocate_slots
         try:
             views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
 
@@ -316,6 +409,8 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
             reads += sum(v.misses for v in views) + pool.ahead_reads
             ahead = pool.ahead_reads
             assert (pool.lent_slots > 0) == lend
+            assert bool(chosen) == (on and drive > 0)
+            assert max(chosen, default=0) <= drive
             if on and split:
                 assert sum(v.prefill_windows for v in views[:planned]) >= 2 * planned
             if on:
@@ -345,6 +440,101 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
     with_plan, ahead = serve(True)
     assert ahead > 0
     assert with_plan < 0.9 * without, (with_plan, without)
+
+
+def _reading_pool(rows: int = 1000):
+    """A pool of four layers without a GPU that notes its reads. Chunks of ``rows`` used the even
+    experts of layer 1 a lot and the odd ones never, and expert 0 is in slot 0."""
+    pool = _bare_pool(slots=64)
+    pool.views = [
+        SimpleNamespace(
+            view_id=v, num_experts=EXPERTS, expert_to_slot_np=np.full(EXPERTS, -1), nowait_decode=False,
+            meta=SimpleNamespace(expert_stride=100), _ensure_file_registered=lambda v=v: v,
+        )
+        for v in range(4)
+    ]
+    pool.views[1].expert_to_slot_np[0] = 0
+    pool.count_prefill_use(1, 8 * (np.arange(EXPERTS) % 2 == 0), rows)
+    pool._prefill_rows[1] = rows
+    pool.meta.expert_stride = 100
+    read, done = [], [0]
+    pool._reader = object()
+    pool._mod = SimpleNamespace(
+        stats=lambda _: {"total_bytes_read": done[0]},
+        submit_pool_reads=lambda _r, _f, experts, slots, *_: read.append(
+            (np.frombuffer(experts, np.int32).tolist(), np.frombuffer(slots, np.int32).tolist())
+        ),
+    )
+    pool.allocate_slots = lambda _v, experts, **_: (list(experts), [s + 4 for s in range(len(experts))])
+    pool.wait_all_pending = lambda: setattr(pool, "_w2_pending", False)
+    return pool, read, done
+
+
+def test_a_prompt_without_a_plan_reads_ahead_what_such_prompts_use():
+    pool, read, _ = _reading_pool()
+    likely = [e for e in range(2, EXPERTS, 2)]
+    ahead = lambda rows: pool.prefetch_next_target_hotlist_for_prefill(0, rows=rows)
+    pool._ahead_budget = 100
+    pool.prompt_layers = 1
+    pool._w2_pending = True  # what follows layer 0 does not run every row: the old way, which waits
+    assert ahead(2000) == 0 and read == []
+    pool._w2_pending, pool.prompt_layers = False, 2
+    assert ahead(2000) == len(likely)
+    experts, slots = read.pop()
+    assert sorted(experts) == likely
+    assert pool.slot_probationary[slots].all() and pool._ahead_slots == set(slots)
+    pool.finish_read_ahead()
+    # The same routes from forty times the rows: a small step hardly uses any of them.
+    pool._prefill_rows[1] = 80000
+    assert ahead(2000) == 0 and read == []
+
+
+def test_read_ahead_goes_to_the_slots_the_drive_can_write():
+    pool, read, _ = _reading_pool()
+    pool.allocate_slots = lambda _v, experts, victims, **_: (list(experts), victims)
+    pool.drive_slots, pool.prompt_layers, pool._ahead_budget = 24, 2, 10
+    pool.slot_probationary[[1, 20, 40]] = True  # what was read ahead for the layer before
+    pool.slot_score[:] = 5.0
+    pool.slot_score[2:8] = 1.0
+    pool.prefetch_next_target_hotlist_for_prefill(0, rows=1024, protected_slots={3, 50})
+    experts, slots = read.pop()
+    assert len(experts) == len(slots) == 10
+    assert {1, 20, 2, 4, 5, 6, 7} < set(slots) < set(range(24)) - {3}
+    # No more than there are slots.
+    pool._w2_pending, pool._ahead_budget = False, 100
+    pool.prefetch_next_target_hotlist_for_prefill(0, rows=1024, protected_slots={3, 50})
+    assert set(read.pop()[1]) == set(range(24)) - {3}
+
+
+def test_slots_the_caller_chose_are_no_longer_free():
+    pool = _bare_pool()
+    pool.views = [
+        SimpleNamespace(
+            expert_to_slot_np=np.full(EXPERTS, -1), expert_scores=np.zeros(EXPERTS), nowait_decode=False
+        )
+        for _ in range(4)
+    ]
+    pool.slot_owner_layer[2] = pool.slot_owner_expert[2] = -1
+    pool._free_slots = [9, 2]
+    experts, slots = pool.allocate_slots(
+        1, [30, 20], is_prefill=True, stream_synced=True, tick=3, victims=[2, 5]
+    )
+    assert (experts, slots) == ([20, 30], [2, 5]) and pool._free_slots == [9]
+    assert pool.slot_owner_expert[[2, 5]].tolist() == [20, 30]
+
+
+def test_read_ahead_follows_what_the_drive_gets_done():
+    pool, _, done = _reading_pool()
+    pool.prompt_layers = 2
+    pool._ahead_budget, budgets = 40, []
+    for left in (0, 0, 3, 20, 500, 0):
+        pool._ahead_view, pool._ahead_end = 1, 100 * left
+        pool.finish_read_ahead()
+        budgets.append(pool._ahead_budget)
+    assert budgets == [50, 62, 62, 42, 8, 12]
+    pool._ahead_budget, pool._ahead_view, pool._ahead_end = 150, 1, 0
+    pool.finish_read_ahead()
+    assert pool._ahead_budget == READ_AHEAD_MAX
 
 
 @pytest.mark.parametrize("kept", [EXPERTS, EXPERTS - 16, 8])

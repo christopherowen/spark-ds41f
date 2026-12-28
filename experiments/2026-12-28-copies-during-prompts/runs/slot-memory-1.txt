@@ -1,0 +1,13 @@
+== slot_memory
+mapped: reserve 0, GPU memory 0, the host node's memory 0
+  access for the CPU as HOST: 0
+  access for the CPU as HOST_NUMA: 0
+  access for the CPU as HOST_NUMA_CURRENT: 1
+mapped, one range 0x340000000, border at 0x360000000
+  GPU sum across the border right
+  GPU reads: GPU part 218 GB/s once, 697 four times; other part 212 once, 237 four times
+  the CPU can read it: yes
+  io_uring registers it: yes
+  O_DIRECT reads into it: yes, 0 of 20 sums wrong, 8.2 GB/s one after the other
+slot_memory: exit 0
+exit 0

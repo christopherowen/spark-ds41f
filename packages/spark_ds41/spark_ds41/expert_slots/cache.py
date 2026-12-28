@@ -451,33 +451,149 @@ class _CUmemAccess(ctypes.Structure):
 
 
 MAP_GRANULE = 2 << 20
+# Where arrays with a head are asked to go: far below what the process and CUDA use by
+# themselves, and below 2**47, past which CUDA picks its own addresses.
+FIRST_ADDRESS, ADDRESS_STEP = 1 << 42, 512 << 20
+
+
+class _AddressTakenError(RuntimeError):
+    """The process has something at an address already."""
+
+
+class _HugePages:
+    """Memory of the process in huge pages at ``address``, registered with CUDA.
+
+    The drive and the CPU can write it, and the GPU's L2 keeps it, as it does not keep what
+    ``cudaHostAlloc`` or CUDA's own memory of the host's node gives.
+    """
+
+    def __init__(self, address: int, nbytes: int) -> None:
+        self.address, self.nbytes, self._registered = address, nbytes, False
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.mmap.restype = ctypes.c_void_p
+        libc.mmap.argtypes = [
+            ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long,
+        ]
+        libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        libc.madvise.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int]
+        self._libc = libc
+        fixed_noreplace, hugepage, populate_write, collapse = 0x100000, 14, 23, 25
+        got = libc.mmap(
+            address, nbytes, mmap.PROT_READ | mmap.PROT_WRITE,
+            mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | fixed_noreplace, -1, 0,
+        )
+        if got != address:
+            error = os.strerror(ctypes.get_errno())
+            if got is not None and got != ctypes.c_void_p(-1).value:
+                libc.munmap(got, nbytes)
+            self.address = 0
+            raise _AddressTakenError(f"no huge pages at {address:#x}: {error}")
+        libc.madvise(address, nbytes, hugepage)
+        if libc.madvise(address, nbytes, populate_write) != 0:
+            raise RuntimeError(f"{nbytes} bytes of huge pages: {os.strerror(ctypes.get_errno())}")
+        libc.madvise(address, nbytes, collapse)  # what came in small pages, if it can
+        self._cudart = _get_cudart()
+        mapped = 2  # cudaHostRegisterMapped
+        err = self._cudart.cudaHostRegister(
+            ctypes.c_void_p(address), ctypes.c_size_t(nbytes), ctypes.c_uint(mapped)
+        )
+        if err != 0:
+            raise RuntimeError(f"cudaHostRegister failed with CUDA error {err}")
+        self._registered = True
+
+    def __del__(self) -> None:
+        with contextlib.suppress(Exception):
+            if self._registered:
+                self._cudart.cudaHostUnregister(ctypes.c_void_p(self.address))
+                self._registered = False
+            if self.address:
+                self._libc.munmap(self.address, self.nbytes)
+                self.address = 0
 
 
 class _MappedDeviceArray:
-    """GPU memory at one address whose end, from byte ``body``, can come and go.
+    """GPU memory at one address whose end can come and go.
 
-    ``map_tail`` and ``unmap_tail`` allocate and free it. Nothing may use the tail while it
-    is unmapped, and the GPU must be idle when it goes.
+    ``marks`` are the places, in bytes, where the memory may end before ``nbytes``. It never
+    ends before the first one, the ``body``. ``map_to`` moves the end. Nothing may use what
+    lies past it, and the GPU must be idle when it moves down.
+
+    The first ``head`` bytes are huge pages of the process instead, right before the GPU's
+    memory: the drive and the CPU can write them.
     """
 
-    def __init__(self, nbytes: int, body: int, device_id: int) -> None:
+    _next_address = FIRST_ADDRESS
+
+    def __init__(
+        self, nbytes: int, marks: Sequence[int], device_id: int, head: int = 0
+    ) -> None:
         self._cuda = ctypes.CDLL("libcuda.so.1")
-        self.size = _align_up(max(1, nbytes), MAP_GRANULE)
-        self.body = min(self.size, _align_up(body, MAP_GRANULE))
+        # The array starts so far into its first granule that the head ends with one. ``head``,
+        # ``size``, ``marks`` and ``end`` count from that granule.
+        self._start = -head % MAP_GRANULE
+        if self._start % 128:
+            raise ValueError(f"a head of {head} bytes leaves the array unaligned")
+        self.nbytes = int(nbytes)
+        self.head = self._start + head
+        self.size = _align_up(max(1, self._start + nbytes), MAP_GRANULE)
+        ends = {_align_up(self._start + max(1, m), MAP_GRANULE) for m in marks}
+        self.marks = sorted({min(self.size, max(self.head, e)) for e in ends} | {self.size})
+        self.end = self.marks[0]
         self.device_id = int(device_id)
         self._handles: dict[int, tuple[ctypes.c_uint64, int]] = {}
-        self._base = ctypes.c_uint64()
-        self._call(
-            "cuMemAddressReserve", ctypes.byref(self._base), ctypes.c_size_t(self.size),
-            ctypes.c_size_t(MAP_GRANULE), ctypes.c_uint64(0), ctypes.c_uint64(0),
-        )
-        self._map(0, self.body)
+        self._reserved = ctypes.c_uint64()
+        self._pages: _HugePages | None = None
+        self._base = self._reserve()
+        self._map(self.head, self.end - self.head)
         self.__cuda_array_interface__ = {
             "shape": (nbytes,),
             "typestr": "|u1",
-            "data": (int(self._base.value), False),
+            "data": (self._base + self._start, False),
             "version": 3,
         }
+
+    def _reserve(self) -> int:
+        """Addresses for the whole array, with its head in place."""
+        behind = self.size - self.head
+        if self.head == 0:
+            self._reserved = self._ask(0, behind)
+            return int(self._reserved.value)
+        refused: list[ctypes.c_uint64] = []
+        error: RuntimeError | None = None
+        try:
+            for _ in range(32):
+                border = _align_up(_MappedDeviceArray._next_address + self.head, ADDRESS_STEP)
+                _MappedDeviceArray._next_address = _align_up(border + behind, ADDRESS_STEP)
+                if behind > 0:
+                    # CUDA does not always grant the wish. Its own choice will do if the pages
+                    # fit right before it; if not, it is kept until the end so that the next
+                    # one is another.
+                    self._reserved = self._ask(border, behind)
+                    border = int(self._reserved.value)
+                try:
+                    self._pages = _HugePages(border - self.head, self.head)
+                    return border - self.head
+                except _AddressTakenError as failed:
+                    error = failed
+                    refused.append(self._reserved)
+                    self._reserved = ctypes.c_uint64()
+        finally:
+            for reserved in refused:
+                self._free_addresses(reserved)
+        raise RuntimeError("no address range for slots that the drive can write") from error
+
+    def _ask(self, address: int, nbytes: int) -> ctypes.c_uint64:
+        got = ctypes.c_uint64()
+        self._call(
+            "cuMemAddressReserve", ctypes.byref(got), ctypes.c_size_t(nbytes),
+            ctypes.c_size_t(MAP_GRANULE), ctypes.c_uint64(address), ctypes.c_uint64(0),
+        )
+        return got
+
+    def _free_addresses(self, reserved: ctypes.c_uint64) -> None:
+        if reserved.value:
+            self._cuda.cuMemAddressFree(reserved, ctypes.c_size_t(self.size - self.head))
+            reserved.value = 0
 
     def _call(self, name: str, *args: Any) -> None:
         err = getattr(self._cuda, name)(*args)
@@ -488,9 +604,8 @@ class _MappedDeviceArray:
         if nbytes <= 0 or start in self._handles:
             return
         prop = _CUmemProp(type=1, location_type=1, location_id=self.device_id)
-        access = _CUmemAccess(1, self.device_id, 3)
         handle, size = ctypes.c_uint64(), ctypes.c_size_t(nbytes)
-        address = ctypes.c_uint64(self._base.value + start)
+        address = ctypes.c_uint64(self._base + start)
         self._call(
             "cuMemCreate", ctypes.byref(handle), size, ctypes.byref(prop), ctypes.c_uint64(0)
         )
@@ -502,46 +617,52 @@ class _MappedDeviceArray:
             self._cuda.cuMemRelease(handle)
             raise
         self._handles[start] = (handle, nbytes)
+        access = _CUmemAccess(1, self.device_id, 3)
         self._call("cuMemSetAccess", address, size, ctypes.byref(access), ctypes.c_size_t(1))
 
     def _unmap(self, start: int) -> None:
         if start in self._handles:
             handle, nbytes = self._handles.pop(start)
-            address = ctypes.c_uint64(self._base.value + start)
+            address = ctypes.c_uint64(self._base + start)
             self._call("cuMemUnmap", address, ctypes.c_size_t(nbytes))
             self._call("cuMemRelease", handle)
 
     @property
-    def tail_bytes(self) -> int:
-        return self.size - self.body
+    def body(self) -> int:
+        return self.marks[0]
 
-    @property
-    def tail_mapped(self) -> bool:
-        return self.body in self._handles
+    def end_for(self, nbytes: int) -> int:
+        """Where the memory ends if it is to hold the first ``nbytes``."""
+        return next(mark for mark in self.marks if mark >= min(self._start + nbytes, self.size))
 
-    def map_tail(self) -> None:
-        self._map(self.body, self.tail_bytes)
-
-    def unmap_tail(self) -> None:
-        if self.tail_bytes > 0:
-            self._unmap(self.body)
+    def map_to(self, nbytes: int) -> None:
+        """End the memory at the first mark that leaves ``nbytes`` of it."""
+        target = self.end_for(nbytes)
+        while self.end < target:
+            mark = next(m for m in self.marks if m > self.end)
+            self._map(self.end, mark - self.end)
+            self.end = mark
+        while self.end > target:
+            mark = max(m for m in self.marks if m < self.end)
+            self._unmap(mark)
+            self.end = mark
 
     def grow_body(self, nbytes: int) -> None:
-        """Keep the first ``nbytes`` from now on. The tail must be unmapped."""
-        nbytes = min(self.size, _align_up(nbytes, MAP_GRANULE))
+        """Keep the first ``nbytes`` from now on. Only the body may have memory."""
+        nbytes = min(self.size, _align_up(self._start + nbytes, MAP_GRANULE))
         if nbytes > self.body:
-            if self.tail_mapped:
+            if self.end != self.body:
                 raise RuntimeError("the body grows only while the tail is unmapped")
             self._map(self.body, nbytes - self.body)
-            self.body = nbytes
+            self.marks = [nbytes, *(mark for mark in self.marks if mark > nbytes)]
+            self.end = nbytes
 
     def __del__(self) -> None:
         with contextlib.suppress(Exception):
             for start in list(self._handles):
                 self._unmap(start)
-            if self._base.value:
-                self._cuda.cuMemAddressFree(self._base, ctypes.c_size_t(self.size))
-                self._base.value = 0
+            self._free_addresses(self._reserved)
+            self._pages = None
 
 
 @dataclass(frozen=True)
@@ -2506,6 +2627,10 @@ class ExpertDiskCache:
 READ_AHEAD_CAP_BYTES = 960 * 1024 * 1024
 # A layer's experts are read ahead when this chance or more says the next chunk uses them.
 READ_AHEAD_MIN_CHANCE = 0.6
+# At most this many experts are read ahead for a layer, about 3 GB: 0.25 s for the drive.
+READ_AHEAD_MAX = 160
+# Prompt steps of fewer rows do not read ahead: the drive has no time between their layers.
+READ_AHEAD_MIN_ROWS = 1024
 # In a chunk of ``SPLIT_MIN_ROWS`` and more, a layer that misses more than ``WAIT_FOR_EXPERTS``
 # starts with the experts it has. One read takes 0.9 ms until the first kernel can use it.
 SPLIT_MIN_ROWS = 16384
@@ -2581,6 +2706,9 @@ class GlobalExpertSlotPool:
         prefill_next_use: bool = False,
         prefill_scratch_in_slots: bool = False,
         prefill_memory_slots: int = 0,
+        drive_slots: int = 0,
+        long_chunk_memory_slots: int = 0,
+        usual_chunk_rows: int = 0,
     ) -> None:
         if total_slots <= 0:
             raise ValueError(f"total_slots ({total_slots}) must be >= 1")
@@ -2598,18 +2726,37 @@ class GlobalExpertSlotPool:
         self.meta = meta_template
         self.total_slots = int(total_slots)
         # The last ``memory_slots`` slots have memory only between long prompts, which need it
-        # for their other buffers. The slots before ``mapped_slots`` have memory now. See
-        # ``prepare_memory``.
+        # for their other buffers. Steps of more than ``usual_chunk_rows`` rows, if there are
+        # any, need that of the last ``long_chunk_memory_slots``. The slots before
+        # ``mapped_slots`` have memory now. See ``prepare_memory``.
         self.memory_slots = int(prefill_memory_slots)
-        if self.memory_slots and (
-            slot_memory != "device" or not 0 < self.memory_slots <= self.total_slots // 2
+        self.usual_chunk_rows = int(usual_chunk_rows)
+        self.long_chunk_memory_slots = (
+            int(long_chunk_memory_slots) if self.usual_chunk_rows else self.memory_slots
+        )
+        if max(self.memory_slots, self.long_chunk_memory_slots) and (
+            slot_memory != "device"
+            or not 0 < self.memory_slots <= self.long_chunk_memory_slots <= self.total_slots // 2
         ):
             raise ValueError(
-                f"prefill_memory_slots ({prefill_memory_slots}) needs slot_memory 'device' and "
-                f"at most half of the {total_slots} slots"
+                f"prefill_memory_slots ({prefill_memory_slots}) and long_chunk_memory_slots "
+                f"({long_chunk_memory_slots}) need slot_memory 'device', the second no less than "
+                f"the first, and at most half of the {total_slots} slots"
             )
-        self.mapped_slots = self.total_slots - self.memory_slots
+        self.mapped_slots = self.total_slots - self.long_chunk_memory_slots
+        # The first ``drive_slots`` slots are memory that the drive can write, for what
+        # ``read_ahead`` reads: that needs no staging, whose copies finish late while a prompt
+        # runs.
+        self.drive_slots = int(drive_slots)
+        if self.drive_slots and (
+            slot_memory != "device" or not 0 < self.drive_slots <= self.mapped_slots // 2
+        ):
+            raise ValueError(
+                f"drive_slots ({drive_slots}) needs slot_memory 'device' and at most half of "
+                f"the {self.mapped_slots} slots"
+            )
         self._mapped_arrays: list[_MappedDeviceArray] = []
+        self._spare_buffer_rows = False  # the buffers still have a long chunk's rows
         self._small_steps: int = 0
         self.half_life_steps = float(half_life_steps)
         self._decay = (
@@ -2689,6 +2836,11 @@ class GlobalExpertSlotPool:
         self._next_view: int = 0
         self._ahead_view: int = -1
         self._ahead_budget: int = 32
+        self._ahead_slots: set[int] = set()  # read ahead without a plan: see ``read_ahead``
+        # The rows behind ``prefill_use``, averaged the same way.
+        self._prefill_rows = np.zeros(self.layer_slot_count.size, dtype=np.float32)
+        # How many of the first layers run every row of a prompt; set by the model.
+        self.prompt_layers: int = 0
         self._ahead_end: int = 0
         self.ahead_reads: int = 0
         self.ahead_wait_ns: int = 0
@@ -3074,10 +3226,16 @@ class GlobalExpertSlotPool:
         def slots(role: str, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
             if self.slot_memory == "pinned":
                 writable, held = alloc_pinned_aligned(shape, dtype, device=self.device)
-            elif self.memory_slots > 0:
+            elif self.memory_slots > 0 or self.drive_slots > 0:
                 nbytes = math.prod(shape) * dtype.itemsize
                 array = _MappedDeviceArray(
-                    nbytes, nbytes // S * self.mapped_slots, self.device.index or 0
+                    nbytes,
+                    [
+                        nbytes // S * (S - away)
+                        for away in (self.memory_slots, self.long_chunk_memory_slots)
+                    ],
+                    self.device.index or 0,
+                    head=nbytes // S * self.drive_slots,
                 )
                 self._mapped_arrays.append(array)
                 raw = torch.as_tensor(array, device=self.device)
@@ -3215,6 +3373,7 @@ class GlobalExpertSlotPool:
             self._tile_staging_host.data_ptr() if self._tile_staging_host is not None else 0,
             self._staging_pieces(),
             int(self._copy_stream.cuda_stream) if self._copy_stream is not None else 0,
+            self.drive_slots,
         )
 
     @property
@@ -3268,6 +3427,9 @@ class GlobalExpertSlotPool:
             use = np.zeros((new_cap, self.prefill_use.shape[1]), dtype=np.float32)
             use[: self.prefill_use.shape[0]] = self.prefill_use
             self.prefill_use = use
+            rows = np.zeros(new_cap, dtype=np.float32)
+            rows[: self._prefill_rows.size] = self._prefill_rows
+            self._prefill_rows = rows
         for attr in ("_prompt_use", "_prompt_steps"):
             old = getattr(self, attr)
             arr = np.zeros((new_cap, *old.shape[1:]), dtype=old.dtype)
@@ -3803,18 +3965,21 @@ class GlobalExpertSlotPool:
         else:
             self.prefill_layers, self._plan_request = 0, None
 
-    def count_prefill_use(self, view_id: int, routes: np.ndarray) -> None:
-        """Count a chunk's routes (``routes``, how many name each expert) for the layer."""
+    def count_prefill_use(self, view_id: int, routes: np.ndarray, rows: int = 0) -> None:
+        """Count the routes (``routes``, how many name each expert) of a chunk of ``rows`` for
+        the layer."""
         if self.prefill_use is not None:
             row = self.prefill_use[view_id]
             row *= 0.5
             used = routes[: row.size]
             row[: used.size] += 0.5 * used
+            self._prefill_rows[view_id] = 0.5 * (self._prefill_rows[view_id] + rows)
 
     def _next_use_victims(
-        self, count: int, protected: Iterable[int]
+        self, count: int, protected: Iterable[int], end: int | None = None
     ) -> list[int] | None:
-        """The ``count`` slots whose experts the rest of a planned prompt misses least.
+        """The ``count`` slots, of those before ``end``, whose experts the rest of a planned
+        prompt misses least.
 
         Free and probationary slots go first, then the experts of layers the plan does not
         run, the least used in decode first, then the experts least likely to be used by the
@@ -3826,7 +3991,7 @@ class GlobalExpertSlotPool:
         """
         ready = self.slot_ready_np != 0
         ready[np.fromiter(protected, dtype=np.intp)] = False
-        cand = np.flatnonzero(ready)
+        cand = np.flatnonzero(ready[:end])
         if cand.size < count:
             return None
         order = self._next_use_order(cand)
@@ -3846,8 +4011,12 @@ class GlobalExpertSlotPool:
             own, exp = owner[planned], expert[planned]
             chance = 1.0 - np.exp(-self.prefill_use[own, exp].astype(np.float64))
             first = ((own - self._next_view) % n) / (64.0 * n)
-            level = self._fill_levels(own, chance)
-            over = level * n > int(self.layer_slot_count[:n].sum())
+            held = self.layer_slot_count
+            if self.drive_slots > 0:  # what was read ahead there makes room by itself
+                ahead = self.slot_owner_layer[: self.drive_slots]
+                held = held - np.bincount(ahead[ahead >= 0], minlength=held.size)
+            level = self._fill_levels(own, chance, held)
+            over = (level * n > int(held[:n].sum())) & (cand[planned] >= self.drive_slots)
             if self._next_view > 0:
                 over &= own < self._next_view
             first[over] = 1.0 / 64.0 + level[over] / (128.0 * self.prefill_use.shape[1])
@@ -3858,15 +4027,17 @@ class GlobalExpertSlotPool:
         order[owner < 0] = -5.0
         return order
 
-    def _fill_levels(self, layer: np.ndarray, chance: np.ndarray) -> np.ndarray:
-        """For experts in slots, how many their layer holds once the less likely ones of
-        ``layer`` are gone."""
+    def _fill_levels(
+        self, layer: np.ndarray, chance: np.ndarray, held: np.ndarray
+    ) -> np.ndarray:
+        """For experts in slots, how many their layer (of the ``held`` ones) holds once the
+        less likely ones of ``layer`` are gone."""
         by_layer = np.lexsort((chance, layer))
-        before = np.bincount(layer, minlength=self.layer_slot_count.size).cumsum()
+        before = np.bincount(layer, minlength=held.size).cumsum()
         rank = np.empty(layer.size, dtype=np.int64)
         rank[by_layer] = np.arange(layer.size)
         rank -= np.concatenate(([0], before[:-1]))[layer]
-        return self.layer_slot_count[layer] - rank
+        return held[layer] - rank
 
     def lends_scratch(self, rows: int) -> bool:
         return self.prefill_scratch_in_slots and rows >= BORROW_MIN_ROWS
@@ -3941,81 +4112,139 @@ class GlobalExpertSlotPool:
         self.slot_ready_np[first:end] = 1
         self._free_slots[:0] = range(end - 1, first - 1, -1)
 
-    def prepare_memory(self, rows: int, *, prompt_under_way: bool) -> None:
+    def prepare_memory(
+        self, rows: int, *, prompt_under_way: bool, paused_rows: int = 0
+    ) -> None:
         """Before a step of ``rows`` tokens: move the memory of the last slots to where the
-        step needs it.
+        step needs it. ``paused_rows`` tokens of another step wait between two layers; a long
+        chunk that waits holds a fraction of its memory, and leaves enough for a usual one.
 
         A large prompt step needs it for the buffers of ``prompt_memory`` and for its hidden
-        states, which PyTorch allocates once the slots have freed it. The slots get it back
-        after some small steps.
+        states, which PyTorch allocates once the slots have freed it. A usual chunk takes part
+        of what a long one takes. The slots get it back after some small steps.
         """
         if self.memory_slots == 0 or not self._allocated:
             return
         self.pause_first_fill()
         if rows >= prompt_memory.BODY_ROWS:
             self._small_steps = 0
-            if self.mapped_slots == self.total_slots:
-                self._release_memory()
+            rows = max(rows, paused_rows)
+            long = 0 < self.usual_chunk_rows < rows
+            mapped = self.total_slots - (
+                self.long_chunk_memory_slots if long else self.memory_slots
+            )
+            if self.mapped_slots > mapped:
+                self._release_memory(mapped, rows)
+            elif self.mapped_slots < mapped:
+                self._take_memory_back(mapped, rows)
+            elif self._spare_buffer_rows:
+                torch.cuda.synchronize(self.device)
+                prompt_memory.unmap_tails(rows)
+            self._spare_buffer_rows = False
             return
         if rows >= BORROW_MIN_ROWS and self.mapped_slots == self.total_slots:
             # What PyTorch cached for steps of other sizes would add up beside all the slots.
             torch.cuda.empty_cache()
         if self.mapped_slots < self.total_slots and not prompt_under_way:
             self._small_steps += 1
-            if self._small_steps >= MEMORY_BACK_STEPS and not self._take_memory_back():
+            if self._small_steps >= MEMORY_BACK_STEPS and not self._take_memory_back(
+                self.total_slots
+            ):
                 self._small_steps = MEMORY_BACK_STEPS - MEMORY_BACK_RETRY_STEPS
 
-    def _release_memory(self) -> None:
+    def end_long_chunk(self, rows: int) -> None:
+        """In the middle of a step of ``rows`` tokens, when only a few of them go on: the
+        hidden states of a long chunk are gone, so the slots get back what a usual chunk
+        leaves them. The layers to come then need not evict as many experts. The buffers keep
+        their rows until the step is over."""
+        mapped = self.total_slots - self.memory_slots
+        if not 0 < self.usual_chunk_rows < rows or not 0 < self.mapped_slots < mapped:
+            return
+        torch.cuda.synchronize(self.device)
+        if self.lent_slots > 0:
+            self.return_scratch()
+        torch.cuda.empty_cache()
+        for array in self._mapped_arrays:
+            array.map_to(array.nbytes // self.total_slots * mapped)
+        self._open_slots(self.mapped_slots, mapped)
+        self.mapped_slots = mapped
+        self._spare_buffer_rows = True
+
+    def _release_memory(self, mapped: int, rows: int) -> None:
+        """Leave memory to the first ``mapped`` slots, for a step of ``rows`` tokens."""
         torch.cuda.synchronize(self.device)  # no kernel may read the slots, or their scratch
         if self.lent_slots > 0:
             self.return_scratch()
-        first = self.total_slots - self.memory_slots
-        self._empty_slots(first, self.total_slots)
+        if self.mapped_slots < self.total_slots:
+            torch.cuda.empty_cache()  # what a usual chunk left does not fit a long one
+        self._empty_slots(mapped, self.mapped_slots)
         torch.cuda.synchronize(self.device)
         for array in self._mapped_arrays:
-            array.unmap_tail()
-        prompt_memory.map_tails()
-        self.mapped_slots = first
+            array.map_to(array.nbytes // self.total_slots * mapped)
+        prompt_memory.map_tails(rows)
+        self.mapped_slots = mapped
 
-    def _take_memory_back(self) -> bool:
+    def _take_memory_back(self, mapped: int, rows: int = 0) -> bool:
+        """Give the first ``mapped`` slots memory, before a step of ``rows`` tokens if that is
+        a usual chunk. False if all slots would leave too little available."""
         torch.cuda.synchronize(self.device)
         if self.lent_slots > 0:
             self.return_scratch()
         prompt_memory.back_workspaces()
         torch.cuda.empty_cache()
-        need = (
-            sum(array.tail_bytes for array in self._mapped_arrays)
-            - prompt_memory.mapped_tail_bytes()
-        )
-        available = _mem_available_bytes()
-        if available - need < MEMORY_BACK_MIN_AVAILABLE:
-            logger.warning(
-                "%d expert slots stay without memory: %.2f GiB is available and they need %.2f",
-                self.memory_slots, available / (1 << 30), need / (1 << 30),
+        if mapped == self.total_slots:
+            need = (
+                sum(array.size - array.end for array in self._mapped_arrays)
+                - prompt_memory.mapped_tail_bytes()
             )
-            return False
-        prompt_memory.unmap_tails()
+            available = _mem_available_bytes()
+            if available - need < MEMORY_BACK_MIN_AVAILABLE:
+                logger.warning(
+                    "%d expert slots stay without memory: %.2f GiB is available and they "
+                    "need %.2f",
+                    mapped - self.mapped_slots, available / (1 << 30), need / (1 << 30),
+                )
+                return False
+        prompt_memory.unmap_tails(rows)
         for array in self._mapped_arrays:
-            array.map_tail()
-        self._open_slots(self.mapped_slots, self.total_slots)
-        self.mapped_slots = self.total_slots
+            array.map_to(array.nbytes // self.total_slots * mapped)
+        self._open_slots(self.mapped_slots, mapped)
+        self.mapped_slots = mapped
         return True
 
-    def read_ahead(self, view_id: int, *, protected_slots: set[int] | None = None) -> int:
+    def read_ahead(
+        self, view_id: int, *, protected_slots: set[int] | None = None, rows: int = 0
+    ) -> int:
         """Start reading the experts that the layer after ``view_id`` will probably miss.
 
         Called when the layer's own reads are done; the drive would idle until the next
         layer's routes are known. ``finish_read_ahead`` waits for the rest there.
+
+        ``rows`` is the size of a prompt step without a plan. Decode may follow it, so the
+        slots of such reads are the first to go once the layer has run, like those of the
+        layer's own later waves.
+
+        With ``drive_slots`` the experts go into those, and take the place of what was read
+        ahead for the layers before: they are needed last. The layers' other reads leave these
+        slots alone.
         """
         if self._reader is None or self._w2_pending or self.prefill_use is None:
             return 0
         view = self.views[self._next_view]
         use = self.prefill_use[view.view_id, : view.num_experts]
+        if rows > 0:
+            use = use * (rows / max(1.0, float(self._prefill_rows[view.view_id])))
         cold = np.flatnonzero(
             (view.expert_to_slot_np < 0) & (use >= -np.log(1.0 - READ_AHEAD_MIN_CHANCE))
         )
         cold = cold[np.argsort(-use[cold], kind="stable")][: self._ahead_budget]
         experts = [int(e) for e in cold if (view.view_id, int(e)) not in self.bg_inflight_map]
+        victims = None
+        if self.drive_slots > 0:
+            protected = [s for s in protected_slots or () if s < self.drive_slots]
+            usable = int(np.count_nonzero(self.slot_ready_np[: self.drive_slots])) - len(protected)
+            experts = experts[: max(0, usable)]
+            victims = self._next_use_victims(len(experts), protected, end=self.drive_slots)
         if not experts:
             return 0
         file_idx = view._ensure_file_registered()
@@ -4026,6 +4255,7 @@ class GlobalExpertSlotPool:
             is_prefill=True,
             stream_synced=True,
             tick=self.call_counter,
+            victims=victims,
         )
         if not experts:
             return 0
@@ -4045,6 +4275,10 @@ class GlobalExpertSlotPool:
         self._w2_pending = True
         self._ahead_view = view.view_id
         self.ahead_reads += len(experts)
+        if rows > 0:
+            self.slot_probationary[slots] = True
+            self.slot_score[slots] = 0.0
+            self._ahead_slots = set(slots)
         return len(experts)
 
     def read_ahead_until(self, tensor: torch.Tensor) -> None:
@@ -4075,7 +4309,9 @@ class GlobalExpertSlotPool:
         self.wait_all_pending()
         self.ahead_wait_ns += time.perf_counter_ns() - start
         if left == 0:
-            self._ahead_budget = min(self._meta_staging_slots, self._ahead_budget + 4)
+            self._ahead_budget = min(
+                READ_AHEAD_MAX, self._ahead_budget + max(4, self._ahead_budget // 4)
+            )
         elif left > 4:
             self._ahead_budget = max(8, self._ahead_budget - left)
 
@@ -4084,13 +4320,24 @@ class GlobalExpertSlotPool:
         cur_view_id: int,
         *,
         protected_slots: set[int] | None = None,
+        rows: int = 0,
     ) -> int:
         """Pre-stage top cold topic/hotlist experts for the next target MoE view
         during long-context prefill attention/indexer compute using ONLY free or
         already-probationary overflow slots (zero eviction of active decode/tail slots).
-        With a plan for the prompt, read ahead by the plan instead."""
+        With a plan for the prompt, read ahead by the plan instead, and in a step of
+        ``rows`` prompt tokens by how often such steps used each expert."""
         if self.prefill_layers > 0:
             return self.read_ahead(cur_view_id, protected_slots=protected_slots)
+        following = int(cur_view_id) + 1
+        if (
+            self.prefill_use is not None
+            and rows >= READ_AHEAD_MIN_ROWS
+            and following < self.prompt_layers
+            and self._prefill_rows[following] > 0
+        ):
+            self._next_view = following
+            return self.read_ahead(cur_view_id, protected_slots=protected_slots, rows=rows)
         if self._reader is None or self._mod is None or self._w2_pending:
             return 0
         next_v: PooledLayerSlotView | None = None
@@ -4371,7 +4618,10 @@ class GlobalExpertSlotPool:
         tick: int,
         candidate_probs: dict[int, float] | None = None,
         prefill_init_score: float = 0.20,
+        victims: list[int] | None = None,
     ) -> tuple[list[int], list[int]]:
+        """Slots for ``experts``: the experts, sorted, and the slot of each. ``victims`` are the
+        slots to use, if the caller has chosen them."""
         k = len(experts)
         if k == 0:
             return [], []
@@ -4381,10 +4631,16 @@ class GlobalExpertSlotPool:
         exps_sorted = sorted(int(e) for e in experts)
         chosen: list[int] = []
         picked_victims: list[int] = []
-        while self._free_slots and len(chosen) < k:
+        if victims is not None:
+            picked_victims = [int(s) for s in victims]
+            if len(picked_victims) != k:
+                raise ValueError(f"{len(picked_victims)} slots for {k} experts")
+            taken = set(picked_victims)
+            self._free_slots = [s for s in self._free_slots if s not in taken]
+        while victims is None and self._free_slots and len(chosen) < k:
             chosen.append(self._free_slots.pop())
 
-        rem = k - len(chosen)
+        rem = k - len(chosen) - len(picked_victims)
         if rem > 0:
             if not stream_synced and torch.cuda.is_available():
                 torch.cuda.current_stream(self.device).synchronize()
@@ -5754,12 +6010,13 @@ class PooledLayerSlotView:
     ):
         p = self.pool
         p.wait_all_pending()
+        ahead_slots, p._ahead_slots = p._ahead_slots, set()
         open_slots = p.mapped_slots - p.lent_slots
         planned = p.prefill_layers > 0 and self.view_id < p.prefill_layers
         if planned:
             p._next_view = (self.view_id + 1) % p.prefill_layers
         if routes is not None and topk_ids.shape[0] >= 1024 and not self.nowait_decode:
-            p.count_prefill_use(self.view_id, routes)
+            p.count_prefill_use(self.view_id, routes, topk_ids.shape[0])
         if p.bg_inflight_map and p._reader is not None:
             waited_bg = False
             for ei in uniq.tolist():
@@ -5771,6 +6028,12 @@ class PooledLayerSlotView:
             if waited_bg:
                 p.poll_completed_bg()
         rows, topk = topk_ids.shape
+        # The slots of ``read_ahead``, which no read of this layer may take.
+        drive_slots = (
+            set(range(p.drive_slots))
+            if rows >= READ_AHEAD_MIN_ROWS and not self.nowait_decode
+            else set()
+        )
         # Identify experts routed by the last ~64 prompt tokens (ordered from the
         # final prompt token backwards so decode-adjacent tokens have top priority).
         tail_exps_ordered: list[int] = []
@@ -5884,6 +6147,7 @@ class PooledLayerSlotView:
                 p.prefetch_next_target_hotlist_for_prefill(
                     self.view_id,
                     protected_slots=set(int(s) for s in slots.tolist() if int(s) >= 0),
+                    rows=rows,
                 )
             return res0
 
@@ -5950,6 +6214,7 @@ class PooledLayerSlotView:
                         p.prefetch_next_target_hotlist_for_prefill(
                             self.view_id,
                             protected_slots=active_prot,
+                            rows=rows,
                         )
 
                     return _run_single_wave_prefill(_wait_w2_and_hotlist)
@@ -6078,6 +6343,11 @@ class PooledLayerSlotView:
                         p.slot_probationary[s] = True
                         p.slot_score[s] = 0.0
 
+            # What was read ahead goes first, so it takes no share of what the layer keeps.
+            kept_before = int(resident_exps.size) - sum(
+                1 for s in slots[slots >= 0].tolist() if s in ahead_slots
+            )
+
             ping = 0
             prev_gpu_event: torch.cuda.Event | None = None
             prefetched_next: tuple[np.ndarray, list[int]] | None = None
@@ -6104,7 +6374,7 @@ class PooledLayerSlotView:
                         alloc0_exps, wave0_slots = p.allocate_slots(
                             self.view_id,
                             batch0.tolist(),
-                            protected_slots=set(hit_slots.tolist()),
+                            protected_slots=drive_slots.union(hit_slots.tolist()),
                             is_prefill=True,
                             probationary=False,
                             stream_synced=True,
@@ -6199,7 +6469,7 @@ class PooledLayerSlotView:
                     alloc_exps, cur_wave_slots = p.allocate_slots(
                         self.view_id,
                         batch_arr.tolist(),
-                        protected_slots=tail_prot if tail_prot else None,
+                        protected_slots=(tail_prot | drive_slots) or None,
                         is_prefill=True,
                         probationary=False,
                         stream_synced=True,
@@ -6257,7 +6527,7 @@ class PooledLayerSlotView:
                             alloc_next_exps, next_wave_slots = p.allocate_slots(
                                 self.view_id,
                                 next_batch.tolist(),
-                                protected_slots=prot_next,
+                                protected_slots=prot_next | drive_slots,
                                 is_prefill=True,
                                 probationary=False,
                                 stream_synced=True,
@@ -6289,6 +6559,7 @@ class PooledLayerSlotView:
                         p.prefetch_next_target_hotlist_for_prefill(
                             self.view_id,
                             protected_slots=set(cur_wave_slots),
+                            rows=rows,
                         )
 
                 mask_np = self._prefill_masks_host[ping].numpy()
@@ -6327,7 +6598,7 @@ class PooledLayerSlotView:
                 is_final_wave = next_start >= total_cold
                 _demote_excess_wave_slots(
                     cur_wave_slots,
-                    int(resident_exps.size) + batch_start,
+                    kept_before + batch_start,
                     is_final_wave=is_final_wave,
                 )
                 prefetched_next = next_prefetched_box[0]

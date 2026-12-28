@@ -1,0 +1,22 @@
+== slot_memory
+mapped: reserve 0, GPU memory 0, the host node's memory 0
+  access for the CPU as HOST: 0
+  access for the CPU as HOST_NUMA: 0
+  access for the CPU as HOST_NUMA_CURRENT: 1
+mapped, GPU memory 0x340000000, the other part 0x360000000
+  GPU sum across the border right
+  GPU reads: GPU part 217 GB/s once, 695 four times; other part 207 once, 236 four times
+  the CPU can read it: yes
+  io_uring registers it: yes
+  O_DIRECT reads into it: yes, 0 of 20 sums wrong, 8.2 GB/s one after the other
+placed: CUDA's own choice 0x340000000; asked for and got: 0xe8e4d7c00000 elsewhere (used) 0x200000000 elsewhere 0x400000000 yes 0x800000000 yes 0x1000000000 yes 0x2000000000 yes 0x4000000000 yes 0x8000000000 yes 0x10000000000 yes 0x20000000000 yes 0x40000000000 yes 0x80000000000 yes 0x100000000000 yes 0x200000000000 yes 0x400000000000 yes 0x800000000000 yes
+  huge pages before the range 0xe8e4e0000000: yes, GPU memory 0
+  registered with CUDA: no error
+placed, GPU memory 0xe8e4e0000000, the other part 0xe8e4c0000000
+  GPU sum across the border right
+  GPU reads: GPU part 217 GB/s once, 695 four times; other part 159 once, 429 four times
+  the CPU can read it: yes
+  io_uring registers it: yes
+  O_DIRECT reads into it: yes, 0 of 20 sums wrong, 8.4 GB/s one after the other
+slot_memory: exit 0
+exit 0

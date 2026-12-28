@@ -22,6 +22,7 @@ _FALSY = frozenset({"0", "false", "no", "off"})
 
 _ACTIVE_ADDITIONAL_CONFIG: dict[str, Any] | None = None
 _CONFIGURED_EXPERT_OFFLOAD: ExpertOffloadConfig | None = None
+_CONFIGURED_CHUNK_SIZES: ChunkSizes | None = None
 
 
 def _parse_bool(value: Any, default: bool = False) -> bool:
@@ -164,6 +165,45 @@ class PrefillLayerSegmentsConfig:
     # The longest chunk that pauses, and the longest beside decodes: a paused chunk holds
     # about 0.2 MiB of GPU memory per token. 0: every chunk may.
     max_tokens: int = 0
+
+
+# Long chunks end at multiples of this many tokens, or at the prompt's end.
+LONG_CHUNK_GRID = 4096
+
+
+@dataclass(frozen=True, slots=True)
+class ChunkSizes:
+    """How many tokens of a prompt one step takes.
+
+    A usual chunk is as long as ``long_prefill_token_threshold``. Where the step budget
+    (``max_num_batched_tokens``) has room for more, a prompt that is alone in the engine takes
+    long chunks: each layer's experts are then read, and its weights passed over, once for the
+    tokens of two usual chunks."""
+
+    usual: int = 0
+    long: int = 0  # 0: every chunk is a usual one
+    usual_rows: int = 0  # the largest step but for long chunks: a chunk and the decodes beside it
+    most_rows: int = 0
+
+
+def get_chunk_sizes(vllm_config: Any = None) -> ChunkSizes:
+    config = vllm_config if vllm_config is not None else _current_vllm_config_or_none()
+    scheduler = getattr(config, "scheduler_config", None)
+    if scheduler is None:
+        return _CONFIGURED_CHUNK_SIZES or ChunkSizes()
+    most = int(getattr(scheduler, "max_num_batched_tokens", 0) or 0)
+    usual = int(getattr(scheduler, "long_prefill_token_threshold", 0) or 0)
+    decodes = getattr(config, "max_decode_rows", None)
+    if (
+        usual <= 0
+        or not isinstance(decodes, int)
+        or getattr(scheduler, "align_prefill_chunks", False) is not True
+    ):
+        return ChunkSizes(usual_rows=most, most_rows=most)
+    long = (most - decodes) // LONG_CHUNK_GRID * LONG_CHUNK_GRID
+    if long < usual + LONG_CHUNK_GRID:
+        return ChunkSizes(usual=usual, usual_rows=most, most_rows=most)
+    return ChunkSizes(usual=usual, long=long, usual_rows=usual + decodes, most_rows=most)
 
 
 _PREFILL_LAYER_SEGMENTS_KEYS = frozenset(
@@ -412,6 +452,11 @@ class ExpertOffloadConfig:
     # their hidden states and for the buffers of ``prompt_memory``. Needs ``slot_memory``
     # ``"device"``.
     prefill_memory_slots: int = 0
+    # How many of ``global_slots`` are memory that the drive can write. A long prompt's experts
+    # are read ahead into them. Needs ``slot_memory`` ``"device"``.
+    drive_slots: int = 0
+    # The same during a chunk that is longer than the usual ones (``ChunkSizes``).
+    long_chunk_memory_slots: int = 0
 
     @property
     def enabled(self) -> bool:
@@ -434,6 +479,8 @@ def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
         prefill_next_use=_parse_bool(cfg.get("prefill_next_use"), False),
         prefill_scratch_in_slots=_parse_bool(cfg.get("prefill_scratch_in_slots"), False),
         prefill_memory_slots=int(cfg.get("prefill_memory_slots", 0) or 0),
+        drive_slots=int(cfg.get("drive_slots", 0) or 0),
+        long_chunk_memory_slots=int(cfg.get("long_chunk_memory_slots", 0) or 0),
     )
 
 
@@ -459,9 +506,10 @@ def configure_expert_offload(vllm_config: Any) -> ExpertOffloadConfig:
 
 def configure_cluster_features(vllm_config: Any) -> None:
     """Apply all structured ``vllm_config.additional_config`` settings for this process."""
-    global _ACTIVE_ADDITIONAL_CONFIG
+    global _ACTIVE_ADDITIONAL_CONFIG, _CONFIGURED_CHUNK_SIZES
     if vllm_config is None:
         return
+    _CONFIGURED_CHUNK_SIZES = get_chunk_sizes(vllm_config)
     raw = getattr(vllm_config, "additional_config", None)
     add_cfg = dict(raw) if isinstance(raw, Mapping) else {}
     _ACTIVE_ADDITIONAL_CONFIG = add_cfg
