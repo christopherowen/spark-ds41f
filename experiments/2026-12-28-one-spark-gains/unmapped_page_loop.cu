@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //
-// The GPU reads pages of ordinary process memory that are in memory and mapped, but whose "accessed" flag is clear, as the
-// kernel leaves them when it ages memory. On GB10 with a 64 KiB kernel the read does not end by itself for some kinds of
-// memory: the driver services the same fault again and again, until something flushes the process's address translations.
+// The GPU reads ordinary process memory whose pages are in memory but not in the process's page table at that moment. With
+// 64 KiB pages on GB10 the read does not end by itself where the memory belongs to a file or is shared: the driver services the
+// same fault again and again, although the page table has been right since the first time, until something flushes the
+// process's address translations. Private anonymous memory is not affected: the driver takes another way there, which flushes.
 //
-//   nvcc -O2 -o unused_page_loop unused_page_loop.cu && ./unused_page_loop DIR      (DIR: on a local drive, for a temporary file)
+//   nvcc -O2 -std=c++17 -o unmapped_page_loop unmapped_page_loop.cu && ./unmapped_page_loop DIR [HELP]
 //
-// One line a case: how long the GPU took to read one word of every page, the page faults of the whole node meanwhile, and
-// what ended it: the read itself, or the flush (mprotect to read-only) that a second thread makes after 4 s. After 2 s that
-// thread reads every page with the CPU, which shows that a use by the CPU does not end it.
+// DIR is a folder on a local drive, for a temporary file. One line a case: how long the GPU took to read one word of every page,
+// the page faults of the whole node meanwhile, and whether the read ended before a second thread helped it, 4 s after its start:
+//   HELP=flush    (default) mprotect of the range to read-only, which flushes its translations
+//   HELP=touch    the CPU reads every page
+//   HELP=other    mprotect of another range of the process
+// If the first help does not end the read, the flush follows 4 s later.
 #include <cuda_runtime.h>
 #include <cstdio>
 #include <cstdlib>
@@ -24,6 +28,9 @@
 
 #ifndef MADV_COLD
 #define MADV_COLD 20
+#endif
+#ifndef MADV_PAGEOUT
+#define MADV_PAGEOUT 21
 #endif
 #ifndef MADV_POPULATE_READ
 #define MADV_POPULATE_READ 22
@@ -51,16 +58,16 @@ static long long node_faults() {
 int main(int argc, char **argv) {
     const size_t page = sysconf(_SC_PAGESIZE), size = 64 << 20;
     const int pages = size / page;
-    const std::string dir = argc > 1 ? argv[1] : ".";
+    const std::string dir = argc > 1 ? argv[1] : ".", help = argc > 2 ? argv[2] : "flush";
     word *out;
     check(cudaMalloc(&out, pages * sizeof(word)), "cudaMalloc");
     word *there;  // the first launch loads the kernel: not in a timed case
     check(cudaMalloc(&there, pages * sizeof(word)), "cudaMalloc");
     read_pages<<<1, 256>>>(there, 1, out, pages);
     check(cudaDeviceSynchronize(), "the first launch");
-    printf("page size %zu, %d pages\n%-10s %-34s %10s %12s  %s\n", page, pages, "memory", "before the read", "ms", "page faults", "ended by");
+    printf("page size %zu, %d pages\n%-8s %-31s %9s %10s %12s  %s\n", page, pages, "memory", "before the read", "in memory", "ms", "page faults", "ended by");
     for (const char *kind : {"file", "shared", "private"}) {
-        for (const char *how : {"used by the CPU", "never mapped", "MADV_POPULATE_READ", "MADV_COLD", "mlock, MADV_COLD", "cudaHostRegister, MADV_COLD"}) {
+        for (const char *how : {"used by the CPU", "not mapped", "MADV_POPULATE_READ", "MADV_COLD", "MADV_PAGEOUT", "mlock, MADV_PAGEOUT", "cudaHostRegister, MADV_PAGEOUT"}) {
             int fd = -1, flags = MAP_PRIVATE | MAP_ANONYMOUS;
             if (!strcmp(kind, "shared")) flags = MAP_SHARED | MAP_ANONYMOUS;
             if (!strcmp(kind, "file")) {
@@ -72,9 +79,9 @@ int main(int argc, char **argv) {
             if (memory == MAP_FAILED) { perror("mmap"); return 1; }
             for (int i = 0; i < pages; i++) *(word *)(memory + i * page) = 1000 + i;
             if (fd >= 0) fsync(fd);
-            const bool fresh = !strcmp(how, "never mapped") || !strcmp(how, "MADV_POPULATE_READ");
-            if (fresh && !strcmp(kind, "private")) { munmap(memory, size); continue; }  // would drop what was written
-            if (fresh) madvise(memory, size, MADV_DONTNEED);  // unmaps the pages; the file or shared memory keeps them
+            const bool fresh = !strcmp(how, "not mapped") || !strcmp(how, "MADV_POPULATE_READ");
+            if (fresh) madvise(memory, size, MADV_DONTNEED);  // unmaps the pages; a file or shared memory keeps them, private memory is zero then
+            const word first = fresh && !strcmp(kind, "private") ? 0 : 1000;
             if (!strcmp(how, "MADV_POPULATE_READ") && madvise(memory, size, MADV_POPULATE_READ)) perror("MADV_POPULATE_READ");
             const bool registered = !strncmp(how, "cudaHost", 8);
             const word *seen_by_gpu = (word *)memory;
@@ -85,14 +92,31 @@ int main(int argc, char **argv) {
             if (!strncmp(how, "mlock", 5) && mlock(memory, size)) perror("mlock");
             std::string note;
             if (strstr(how, "COLD") && madvise(memory, size, MADV_COLD)) note = std::string(" (MADV_COLD: ") + strerror(errno) + ")";
-            std::atomic<int> state{0};  // 1: the read has ended; 2: flushed before that
+            if (strstr(how, "PAGEOUT") && madvise(memory, size, MADV_PAGEOUT)) note = std::string(" (MADV_PAGEOUT: ") + strerror(errno) + ")";
+            unsigned char there[4096];
+            mincore(memory, size, there);
+            int in_memory = 0;
+            for (int i = 0; i < pages; i++) in_memory += there[i] & 1;
+            char *other = (char *)mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            memset(other, 1, size);
+            std::atomic<bool> ended{false};
+            const char *ended_by = "itself";
+            auto wait = [&](int ms) {
+                for (; ms > 0 && !ended; ms -= 5) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                return !ended;
+            };
             std::thread helper([&] {
-                for (int ms = 0; ms < 4000 && !state; ms += 5) {
-                    if (ms == 2000) for (int i = 0; i < pages; i++) (void)*(volatile word *)(memory + i * page);
-                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                if (!wait(4000)) return;
+                if (help == "touch") {
+                    ended_by = "the CPU's reads after 4 s";
+                    for (int i = 0; i < pages; i++) (void)*(volatile word *)(memory + i * page);
+                } else if (help == "other") {
+                    ended_by = "a flush elsewhere after 4 s";
+                    mprotect(other, size, PROT_READ);
                 }
-                int running = 0;
-                if (state.compare_exchange_strong(running, 2)) mprotect(memory, size, PROT_READ);
+                if (help != "flush" && !wait(4000)) return;
+                ended_by = help == "flush" ? "the flush after 4 s" : "the flush after 8 s";
+                mprotect(memory, size, PROT_READ);
             });
             const long long faults = node_faults();
             const auto t = std::chrono::steady_clock::now();
@@ -100,15 +124,15 @@ int main(int argc, char **argv) {
             check(cudaDeviceSynchronize(), "the read");
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
             const long long taken = node_faults() - faults;
-            int running = 0;
-            const bool by_itself = state.compare_exchange_strong(running, 1);
+            ended = true;
             helper.join();
+            munmap(other, size);
             word *got = (word *)malloc(pages * sizeof(word));
             check(cudaMemcpy(got, out, pages * sizeof(word), cudaMemcpyDeviceToHost), "cudaMemcpy");
             int wrong = 0;
-            for (int i = 0; i < pages; i++) wrong += got[i] != (word)(1000 + i);
+            for (int i = 0; i < pages; i++) wrong += got[i] != (first ? first + i : 0);
             free(got);
-            printf("%-10s %-34s %10.2f %12lld  %s%s%s\n", kind, how, ms, taken, by_itself ? "itself" : "the flush after 4 s", wrong ? ", WRONG WORDS" : "", note.c_str());
+            printf("%-8s %-31s %9d %10.2f %12lld  %s%s%s\n", kind, how, in_memory, ms, taken, ended_by, wrong ? ", WRONG WORDS" : "", note.c_str());
             fflush(stdout);
             if (registered) check(cudaHostUnregister(memory), "cudaHostUnregister");
             munmap(memory, size);

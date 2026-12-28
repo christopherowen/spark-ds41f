@@ -1,7 +1,7 @@
 # One Spark: the whole set of 2026-12-28 against candidate-91 r13
 
 - **Date:** 2026-12-28
-- **Status:** open; the boots are under way
+- **Status:** open. The set is faster and gives the same answers, but one of its boots hung for 19 s; that is explained below, and the part that caused it is taken out
 - **Base commit:** `c08cf507ade` (candidate-91 r13), shape `tp1` with 64 KiB pages, 5,640 expert slots
 - **One variable:** the set `2c5b6873489` (`exp/2026-12-28-one-spark-gains`): its `packages/spark_ds41`, the vLLM patch for the tokenizers and the slots that its freed memory gives
 
@@ -31,6 +31,29 @@ Everything stops at a test that fails only with the set, at a boot that fails, a
 Then boots with parts left out find the cause, the freed memory first (`f952a8872d0` is the set without it).
 A group counts as faster or slower only if both boots with the set are on the same side of both without.
 A start that fails once is tried once more and named: the first start of new kernels compiles them beside the loaded model.
+
+## Results: four boots
+
+Tokens a second from the first token on, mean over each group (`compare.py`):
+
+| | without 1 | without 2 | with 1 | with 2 | change |
+|---|---:|---:|---:|---:|---:|
+| one request, prose | 18.45 | 18.52 | 19.47 | 19.47 | +5.3% |
+| one request, code | 22.47 | 22.55 | 24.08 | 24.02 | +6.8% |
+| one request, low-latency name | 30.11 | 30.41 | 32.22 | 31.96 | +6.0% |
+| four requests, prose | 28.44 | 28.43 | 30.06 | 30.00 | +5.6% |
+| four requests, code | 28.54 | 28.70 | 30.80 | 30.49 | +7.1% |
+| after prompts of 400 to 3,500 tokens | 18.58 | 18.57 | 19.87 | 20.46 | +8.5% |
+| after prompts of about 30,000 | 18.90 | 18.71 | 19.81 | 19.77 | +5.3% |
+| after prompts of about 120,000 | 18.42 | 18.11 | 19.34 | 19.66 | +6.8% |
+| the first four requests after the start | 19.35 | 19.63 | **15.01** | 20.84 | |
+| the same without the very first | 20.82 | 21.00 | 22.31 | 22.36 | +6.8% |
+
+The first token comes 2 to 5% sooner in every group. The set reads 6 to 11% less from the drive after the first token. The 46 answers of the usual name are identical in all four boots; those
+of the low-latency name differ between the two boots without the set as well. The lowest MemAvailable while serving is 3.48 and 3.72 GiB without, 4.05 and 3.97 with.
+These numbers are for 5,836 slots, 55 of which the token table paid for.
+
+Tests: 4,519 passed, 5 skipped. Two files fail with r13's package in the same way: `test_prefill_memory_decoupling.py` (its path to the repository's root) and three tests of `test_prompt_memory.py`.
 
 ## Tries without a result
 
