@@ -597,7 +597,9 @@ class DeepseekV41ModelState(DefaultModelState):
         ends = starts + rows
         live = self.__dict__.get("_live_requests", ())
         served = all(req_id in live for req_id in batch.req_ids[:n])  # else the warm-up's
-        pool.set_step_requests(batch.req_ids[:n] if served else (), rows if served else rows[:0])
+        # ``num_scheduled_tokens`` still has the drafts that the step's budget left out.
+        run = np.diff(np.asarray(batch.query_start_loc_np[: n + 1], dtype=np.int64))
+        pool.set_step_requests(batch.req_ids[:n] if served else (), run if served else run[:0])
         pool.counts_prompt = bool(
             n > 0
             and rows.sum() <= IDLE_PROMPT_ROWS
