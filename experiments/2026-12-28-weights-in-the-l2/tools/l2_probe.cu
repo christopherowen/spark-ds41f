@@ -203,11 +203,9 @@ int l2_prefetch(u64 base, u64 bytes, int kind, int delay_ns, cudaStream_t stream
 int l2_prefetch_even(u64 base, u64 bytes, int kind, int blocks, int chunk, int cycles, cudaStream_t stream) { BY_CLASS(prefetch_even, blocks, 32, base, bytes, chunk, cycles) }
 int l2_fill(u64 base, u64 bytes, int kind, int blocks, int chunk, int depth, cudaStream_t stream) {
     const int room = 128 + chunk * depth;
-    switch (kind) {
-        case 1: fill_range<1><<<blocks, 32, room, stream>>>(base, bytes, chunk, depth); break;
-        case 2: fill_range<2><<<blocks, 32, room, stream>>>(base, bytes, chunk, depth); break;
-        default: fill_range<3><<<blocks, 32, room, stream>>>(base, bytes, chunk, depth);
-    }
+    void (*fill)(u64, u64, int, int) = kind == 1 ? fill_range<1> : kind == 2 ? fill_range<2> : fill_range<3>;
+    if (auto code = cudaFuncSetAttribute(fill, cudaFuncAttributeMaxDynamicSharedMemorySize, room)) return (int)code;  // more than 48 KiB must be asked for
+    fill<<<blocks, 32, room, stream>>>(base, bytes, chunk, depth);
     return (int)cudaGetLastError();
 }
 int l2_spin(int cycles, cudaStream_t stream) { spin<<<1, 32, 0, stream>>>(cycles); return (int)cudaGetLastError(); }
