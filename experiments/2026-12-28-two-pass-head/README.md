@@ -170,6 +170,20 @@ there and deleted at the end.
    needs is 331 MB, about 19 expert slots.
 11. **Sweep of settings**: stopped with an error, one setting needs more shared memory than a block may have. Not repeated yet.
 
+## The directions are fitted offline, and change speed only
+
+The package ships a file, `head_directions.bin`: 256 directions in the space of the head's inputs, along which the bound is split. It is **fitted
+offline, once, on recorded inputs of the head**, not derived from the checkpoint and not learned while serving. What was recorded:
+
+- the model's own answers to twelve short prompts written for this purpose (`capture_client.py`): four of prose (tides, a short story, the printing
+  press, central banks), four of code (Python, Go, Rust, SQL) and four in other languages (Chinese, German, Japanese, Portuguese);
+- one and four requests at a time, at temperature 0 and sampled, three of them with thinking on; 2,048 steps in all. No user's text is in it.
+
+The directions **change speed only, never a token**. The bound holds for any set of orthonormal directions, and rounding them is
+allowed for; every vocabulary row that could still win is read in full, whatever the directions are. Poor directions leave more rows to read. How much that
+costs on text unlike the recorded one is the "held out" column: each kind of text timed with directions fitted on the other two.
+The prompts of the engine boots are none of the twelve.
+
 ## Which kernel reads which step
 
 Chosen in the code by what the step holds (`vocab_halves.in_one_pass`), from the held-out timings of run 8:

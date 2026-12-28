@@ -22,6 +22,8 @@ run() { name=$1; shift; TAIL=3 $here/run.sh $out/$name.txt "$@"; code=$?; mv $he
 tests() {
     # Without captures the comparison would cover no step and pass.
     (( $(ls ~/two-pass-head/inputs/steps-*.pt 2> /dev/null | wc -l) == 32 )) || { echo "~/two-pass-head/inputs does not hold the 32 captures"; exit 1; }
+    # The one-pass kernel adds the halves before it multiplies; this version is new. Its time decides nothing here.
+    run one-pass-9-16 bench.py /t/here/one-pass-9-16.json --rows 9-16 --one-pass always --parts --check
     run unit-halves -m pytest -q $tests/test_deepseek_v41_tilelang_head_halves.py -p no:cacheprovider || exit 1
     run unit-drafter -m pytest -q $tests/test_deepseek_v41_tilelang_vocab.py -k drafter -p no:cacheprovider || exit 1
     run bench-served bench.py /t/here/bench-served.json --parts --check || exit 1
