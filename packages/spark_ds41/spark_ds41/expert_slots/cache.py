@@ -442,8 +442,9 @@ class _CUmemAccess(ctypes.Structure):
 
 
 MAP_GRANULE = 2 << 20
-# CUDA reserves the addresses it is asked for when they are a multiple of this.
-ADDRESS_STEP = 512 << 20
+# Where arrays with a head go: far below what the process and CUDA use by themselves, and below
+# 2**47, past which CUDA picks its own addresses instead of the ones it is asked for.
+FIRST_ADDRESS, ADDRESS_STEP = 1 << 42, 512 << 20
 
 
 class _HugePages:
@@ -507,6 +508,8 @@ class _MappedDeviceArray:
     memory: the drive and the CPU can write them.
     """
 
+    _next_address = FIRST_ADDRESS
+
     def __init__(self, nbytes: int, body: int, device_id: int, head: int = 0) -> None:
         self._cuda = ctypes.CDLL("libcuda.so.1")
         # The array starts so far into its first granule that the head ends with one.
@@ -531,36 +534,30 @@ class _MappedDeviceArray:
 
     def _reserve(self) -> int:
         """Addresses for the whole array, with its head in place."""
-        behind = ctypes.c_size_t(self.size - self.head)
-
-        def ask(address: int) -> int:
-            if behind.value > 0:
-                self._call(
-                    "cuMemAddressReserve", ctypes.byref(self._reserved), behind,
-                    ctypes.c_size_t(MAP_GRANULE), ctypes.c_uint64(address), ctypes.c_uint64(0),
-                )
-            return int(self._reserved.value) if behind.value > 0 else address
-
+        behind = self.size - self.head
         if self.head == 0:
-            return ask(0)
-        error: Exception | None = None
-        for _ in range(8):
-            # A free place of the process, with the border where CUDA takes a wish as it is.
-            flags = mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS | mmap.MAP_NORESERVE
-            with mmap.mmap(-1, self.size + ADDRESS_STEP, flags=flags, prot=mmap.PROT_READ) as place:
-                raw = np.frombuffer(place, dtype=np.uint8)
-                start = int(raw.ctypes.data)
-                del raw
-            border = _align_up(start + self.head, ADDRESS_STEP)
+            return self._ask(0, behind)
+        error: RuntimeError | None = None
+        for _ in range(64):
+            border = _align_up(_MappedDeviceArray._next_address + self.head, ADDRESS_STEP)
+            _MappedDeviceArray._next_address = _align_up(border + behind, ADDRESS_STEP)
             try:
-                if ask(border) != border:
-                    raise RuntimeError(f"CUDA gave {self._reserved.value:#x} for {border:#x}")
+                got = self._ask(border, behind) if behind > 0 else border
+                if got != border:
+                    raise RuntimeError(f"CUDA gave {got:#x} for {border:#x}")
                 self._pages = _HugePages(border - self.head, self.head)
                 return border - self.head
             except RuntimeError as failed:
                 error = failed
                 self._free_addresses()
         raise RuntimeError("no address range for slots that the drive can write") from error
+
+    def _ask(self, address: int, nbytes: int) -> int:
+        self._call(
+            "cuMemAddressReserve", ctypes.byref(self._reserved), ctypes.c_size_t(nbytes),
+            ctypes.c_size_t(MAP_GRANULE), ctypes.c_uint64(address), ctypes.c_uint64(0),
+        )
+        return int(self._reserved.value)
 
     def _free_addresses(self) -> None:
         if self._reserved.value:

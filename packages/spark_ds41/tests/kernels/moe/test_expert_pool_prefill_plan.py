@@ -354,13 +354,13 @@ def test_read_ahead_goes_to_the_slots_the_drive_can_write():
     pool.slot_probationary[[1, 20, 40]] = True  # what was read ahead for the layer before
     pool.slot_score[:] = 5.0
     pool.slot_score[2:8] = 1.0
-    pool.prefetch_next_target_hotlist_for_prefill(0, rows=1000, protected_slots={3, 50})
+    pool.prefetch_next_target_hotlist_for_prefill(0, rows=1024, protected_slots={3, 50})
     experts, slots = read.pop()
     assert len(experts) == len(slots) == 10
     assert {1, 20, 2, 4, 5, 6, 7} < set(slots) < set(range(24)) - {3}
     # No more than there are slots.
     pool._w2_pending, pool._ahead_budget = False, 100
-    pool.prefetch_next_target_hotlist_for_prefill(0, rows=1000, protected_slots={3, 50})
+    pool.prefetch_next_target_hotlist_for_prefill(0, rows=1024, protected_slots={3, 50})
     assert set(read.pop()[1]) == set(range(24)) - {3}
 
 

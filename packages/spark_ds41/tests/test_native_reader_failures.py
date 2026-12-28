@@ -252,19 +252,22 @@ def test_expert_slots_hold_their_last_expert_however_late_the_copies(
 
 
 def test_direct_slots_need_neither_copies_nor_staging(monkeypatch, disk):
-    """All staging waits for copies that never run by themselves; the direct slots fill anyway."""
+    """All staging waits for copies that run only when the kernels' stream needs them; the
+    direct slots fill anyway."""
     from spark_ds41.expert_slots import _native
 
     never = LATE_COPIES.replace("->queries < 3", "->queries < 1000000000")
+    never = never.replace("late_sync(event) : 1;", "late_sync(event) : 0;")
+    other_stream = 24  # its waits do not run the copies
     reader = _load(_native, monkeypatch, disk, never)
     pool = _Pool(reader, disk, 40, 40, 4, 40, KERNEL_STREAM, direct=30)
     staged, direct = np.arange(30, 32), np.arange(30)
     pool.read(staged, staged)
     while reader.stats(pool.capsule)["total_bytes_read"] < 2 * pool.pack.shape[1]:
-        reader.drain_ready_cqes(pool.capsule, COPY_STREAM + 100)  # no stream may wait yet
+        reader.drain_ready_cqes(pool.capsule, other_stream)
     pool.read(direct, direct)
     while reader.stats(pool.capsule)["total_bytes_read"] < 32 * pool.pack.shape[1]:
-        reader.drain_ready_cqes(pool.capsule, COPY_STREAM + 100)
+        reader.drain_ready_cqes(pool.capsule, other_stream)
     pool.check(direct, direct)
     assert not pool.held["w13_tiles"][staged].any()
     reader.wait_role(pool.capsule, reader.ROLE_ALL, pool.stream)
