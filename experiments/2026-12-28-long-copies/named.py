@@ -22,7 +22,7 @@ at = 0
 tokens = drafts = chosen = None  # after the last step: the request's tokens, the drafts, the copy's source
 prompt = {}
 views = {}
-pending = None  # the prompt's layers, until its tokens are known
+pending = {}  # the prompt's layers, until its tokens are known
 
 
 def note(l, ids, toks):
@@ -42,7 +42,8 @@ for r in records(run / "steps.pkl"):
         _, _, slots, chosen, drafts, toks = r
         if tokens is None:  # the prompt has run: its rows are the first ones
             for l, ids in (pending or {}).items():
-                rows = np.arange(len(toks[0]) - 1)[-len(ids):] if len(ids) < len(toks[0]) - 1 else np.arange(len(ids))
+                ids = ids[: len(toks[0]) - 1]  # a short prompt's first step may be followed by one more
+                rows = np.arange(len(toks[0]) - 1)[-len(ids):]
                 prompt[l] = (rows[0], ids)
                 note(l, ids, toks[0][rows])
             pending = {}
@@ -55,6 +56,7 @@ for r in records(run / "steps.pkl"):
         if tokens is None:
             pending[l] = ids if l not in pending else np.concatenate([pending[l], ids])
             continue
+        ids = ids[: 1 + len(drafts)]  # without the padding
         live = np.flatnonzero(ids[:, 0] >= 0)
         row_tokens = np.concatenate([tokens[-1:], drafts])[: len(ids)]
         used = np.unique(ids[live])

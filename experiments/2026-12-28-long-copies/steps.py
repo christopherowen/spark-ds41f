@@ -37,7 +37,7 @@ def load(run):
             step = dict(zip(("t", "slots", "drafts", "others", "budget", "cutoff", "pure", "price", "sums"), r[1:]), layers=[], dt=None)
             if r[1] >= min(q["t0"] for q in groups[at]["requests"]):
                 out[at][1].append(step)
-        elif step is not None:
+        elif r[0] == "layer" and step is not None:
             step["layers"].append(r[2:])
     return out
 
