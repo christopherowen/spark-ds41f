@@ -31,3 +31,4 @@ grep -E "expert_pool_timing|init engine|startup complete|memory_breakdown|global
 grep MemAvailable /proc/meminfo >> "$out/summary.txt"
 bin/spark --cluster-config "$here/tp1.json" cluster stop --apply > "$out/stop.txt" 2>&1
 echo "arm $name done, client $(tail -1 "$out/client.txt" 2>/dev/null)"
+exit $code

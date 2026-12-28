@@ -36,6 +36,12 @@ Boots on one node in the order first, keep, r10, keep, first; 44 requests each a
   that drive counts 14 times that it slowed itself down because of heat, 270 seconds in all, and those of spark-0013 and spark-0015 none.
   A boot in which the counter moves is kept, named and repeated.
 
+## Tries without a result
+
+- 19:10 UTC: all tests before the boots, stopped at 12% (above).
+- 19:16 UTC: tests of the changed files passed (`first` 102, `keep` 101). No boot started, r10's included, because the profile named no node map: "distributed.master_addr must
+  match the API head's management_ip". The profile names it now, and the script stops at a boot that does not start.
+
 ## Commands
 
     bash experiments/2026-12-28-one-spark-decode/window.sh OUTDIR "NEXT HOLDER" "first-1 first" "keep-1 keep" "r10-1 r10" "keep-2 keep" "first-2 first"

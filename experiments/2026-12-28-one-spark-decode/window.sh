@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # window.sh OUTDIR NEXT "NAME STEP"...   Waits until this node's hold names this experiment, keeps the hold fresh, runs the unit
-# tests of the steps `first` and `keep`, then the boots, and hands the node to NEXT. A step whose tests fail is not booted.
+# tests of the steps `first` and `keep`, then the boots, and hands the node to NEXT. A step whose tests fail is not booted. If a boot does not start, everything stops and the node is kept.
 set -uo pipefail
 R=$1 next=$2; shift 2
 H=~/spark-hold.json; ME="one-spark-decode (exp/2026-12-28-one-spark-decode)"; since=
@@ -17,6 +17,7 @@ for arm in "$@"; do
     read -r name step <<< "$arm"
     [[ $failed == *" $step "* ]] && { echo "$name not booted: the tests of $step failed"; continue; }
     mine || { echo "the node names somebody else"; break; }
-    bash experiments/2026-12-28-one-spark-decode/arm.sh "$name" "$step" straight,four,mid,long "$R"
+    bash experiments/2026-12-28-one-spark-decode/arm.sh "$name" "$step" straight,four,mid,long "$R" ||
+        { kill $heart; echo "STOPPED: $name did not start; the hold stays. $(tail -n 3 "$R/$name/start.txt" | cut -c1-300)"; exit 1; }
 done
 kill $heart; mine && write "$next"; echo "WINDOW DONE $(date -u +%FT%TZ)"
