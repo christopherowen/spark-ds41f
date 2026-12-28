@@ -30,7 +30,8 @@ Boots on one node in the order first, keep, r10, keep, first; 44 requests each a
 
 - `first` goes out if both boots beat r10 with one request and with four, no first token is slower beyond the spread between equal boots, and all answers are r10's.
 - `keep` goes out on top if both its boots beat both of `first` with one request and are not slower with four.
-- The unit tests of a step pass before it is booted.
+- The unit tests of the files that a step changes pass before it is booted, and all of `tests/kernels/moe` and `tests/v1/spec_decode` before it goes out.
+  (First written as all of them before a boot; the first try was stopped at 12% after five minutes, because no test kernel was compiled on that node.)
 - The drive's heat counters are kept with each boot. In one boot of `2026-12-28-send-guesses-well` the drive of spark-0016 fell to half its speed for two groups;
   that drive counts 14 times that it slowed itself down because of heat, 270 seconds in all, and those of spark-0013 and spark-0015 none.
   A boot in which the counter moves is kept, named and repeated.
