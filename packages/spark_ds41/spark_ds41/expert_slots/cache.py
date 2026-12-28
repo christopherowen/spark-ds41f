@@ -30,7 +30,7 @@ cold experts into the pool before layer L's MoE GEMMs begin.
 from __future__ import annotations
 
 import collections
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 import contextlib
 import ctypes
 from dataclasses import dataclass
@@ -2551,6 +2551,7 @@ class GlobalExpertSlotPool:
         self._allocated = False
         self._tile_staging_host: torch.Tensor | None = None
         self._copy_stream: torch.cuda.Stream | None = None
+        self._role_words_host: torch.Tensor | None = None
         self._reader = None
         self._mod = None
         # Reads the first experts beside everything else. See ``_start_first_fill``.
@@ -3072,6 +3073,7 @@ class GlobalExpertSlotPool:
                 (tile_pieces * STAGING_PIECE_BYTES,), torch.uint8, device=self.device
             )
             self._copy_stream = torch.cuda.Stream(self.device)
+            self._role_words_host = torch.zeros(2, dtype=torch.int32, pin_memory=True)
         self._slot_ready_t = torch.ones((S,), dtype=torch.uint8)
         self.slot_ready_np = self._slot_ready_t.numpy()
         self.slot_ready_np[self.mapped_slots :] = 0  # never a victim
@@ -3133,6 +3135,7 @@ class GlobalExpertSlotPool:
             self._tile_staging_host.data_ptr() if self._tile_staging_host is not None else 0,
             self._staging_pieces(),
             int(self._copy_stream.cuda_stream) if self._copy_stream is not None else 0,
+            self._role_words_host.data_ptr() if self._role_words_host is not None else 0,
         )
 
     @property
@@ -4293,15 +4296,35 @@ class GlobalExpertSlotPool:
 
     def role_waits(self) -> tuple[Callable[[], None] | None, Callable[[], None] | None]:
         """``wait_w13`` and ``wait_w2`` for the kernels of this layer's missing experts, or
-        ``None`` twice when it waits for no read."""
+        ``None`` twice when it waits for no read.
+
+        With slots in GPU memory the kernels up to SwiGLU are launched before W1 and W3 are
+        there: the GPU waits for them, and the CPU does before it launches the last kernel."""
         if not self._w2_pending:
             return None, None
+        mod = self._mod
+
+        def queue_w13() -> None:
+            mod.queue_role_wait(self._reader, mod.ROLE_W13, self._consumer_stream())
 
         def wait_w2() -> None:
-            self.wait_role(self._mod.ROLE_W2)
+            if self._copy_stream is not None:
+                self.wait_role(mod.ROLE_W13)
+            self.wait_role(mod.ROLE_W2)
             self._w2_pending = False
 
-        return lambda: self.wait_role(self._mod.ROLE_W13), wait_w2
+        if self._copy_stream is not None:
+            return queue_w13, wait_w2
+        return lambda: self.wait_role(mod.ROLE_W13), wait_w2
+
+    @contextlib.contextmanager
+    def launching(self) -> Iterator[None]:
+        """Around the launch of kernels with ``role_waits``: an error lets those run that wait."""
+        try:
+            yield
+        except BaseException:
+            self._mod.let_all_run(self._reader)
+            raise
 
     def wait_slot_ready(self, slot: int) -> None:
         self._mod.wait_slot_ready(self._reader, int(slot), self._consumer_stream())
@@ -4750,6 +4773,7 @@ class GlobalExpertSlotPool:
             self._reader = None
         self._meta_staging_host = None
         self._tile_staging_host = None
+        self._role_words_host = None
         if GlobalExpertSlotPool._active_pool is self:
             GlobalExpertSlotPool._active_pool = None
 
@@ -6818,19 +6842,20 @@ class PooledLayerSlotView:
             p.host_route_evict_ns += max(
                 0, (time.perf_counter_ns() - t_host0) - io_wait_ns
             )
-            res = plan.run(
-                x,
-                topk_ids,
-                topk_weights,
-                self.weights,
-                out,
-                workspace=workspace,
-                shared=shared,
-                expert_to_slot=self.expert_to_slot_gpu,
-                wait_w13=wait_w13,
-                wait_w2=wait_w2,
-                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
-            )
+            with p.launching():
+                res = plan.run(
+                    x,
+                    topk_ids,
+                    topk_weights,
+                    self.weights,
+                    out,
+                    workspace=workspace,
+                    shared=shared,
+                    expert_to_slot=self.expert_to_slot_gpu,
+                    wait_w13=wait_w13,
+                    wait_w2=wait_w2,
+                    **({"direct_roce": direct_roce} if direct_roce is not None else {}),
+                )
             p.poll_completed_bg()  # starts the background reads that are still queued
             if p.priority_io and next_lookahead is None and not p._w2_pending:
                 p.drain_deferred_nowait_if_idle(
@@ -7003,16 +7028,17 @@ class PooledLayerSlotView:
             0, (time.perf_counter_ns() - t_host0) - io_wait_ns
         )
 
-        dispatch1, layout1, y1 = plan.run_routed(
-            x,
-            miss_ids,
-            topk_weights,
-            self.weights,
-            workspace=workspace,
-            expert_to_slot=self.expert_to_slot_gpu,
-            wait_w13=wait_w13,
-            wait_w2=wait_w2,
-        )
+        with p.launching():
+            dispatch1, layout1, y1 = plan.run_routed(
+                x,
+                miss_ids,
+                topk_weights,
+                self.weights,
+                workspace=workspace,
+                expert_to_slot=self.expert_to_slot_gpu,
+                wait_w13=wait_w13,
+                wait_w2=wait_w2,
+            )
         if use_tilelang_routes:
             _tilelang_offload.copy_valid_routes(
                 y1,

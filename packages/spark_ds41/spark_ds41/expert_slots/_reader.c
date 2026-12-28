@@ -23,11 +23,17 @@
  * pump_dspark_window) make the caller's stream wait for the copies on the GPU, so the CPU
  * need not. A role's metadata passes through staging of its own in both cases.
  *
+ * The kernels of a layer's missing experts are launched before the experts are there.
+ * queue_role_wait() makes their stream wait on the GPU, between the kernels, for a word in
+ * pinned memory; wait_role() starts the reads, copies what arrives and lets the stream go on
+ * when the role is in its slots. A failed read lets it go on too and is an error of the wait,
+ * so the stream never waits for a read that will not come.
+ *
  * On a slot miss (or cross-layer router lookahead prefetch), submit_pool_reads()
  * queues all w13 SQEs ahead of all w2 SQEs in one io_uring_submit() call.
- * wait_role(ROLE_W13) reaps until all w13 reads finish so the GPU can launch
- * gate_up_proj and SwiGLU immediately while the NVMe link transfers w2 in parallel;
- * wait_role(ROLE_W2) reaps the remaining w2 CQEs before down_proj launches.
+ * wait_role(ROLE_W13) reaps until all w13 reads finish so the GPU can run gate_up_proj
+ * and SwiGLU immediately while the NVMe link transfers w2 in parallel; wait_role(ROLE_W2)
+ * reaps the remaining w2 CQEs before down_proj runs.
  */
 #define _GNU_SOURCE
 #define PY_SSIZE_T_CLEAN
@@ -47,7 +53,7 @@
 #include <unistd.h>
 
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 9
+#define ABI_VERSION 10
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
@@ -77,6 +83,7 @@ typedef int (*cuda_event_destroy_fn)(void *);
 typedef int (*cuda_stream_sync_fn)(void *);
 typedef int (*cuda_stream_wait_event_fn)(void *, void *, unsigned int);
 typedef int (*cuda_stream_is_capturing_fn)(void *, int *);
+typedef int (*cuda_stream_value_fn)(void *, unsigned long long, uint32_t, unsigned int);
 
 typedef struct {
     cuda_memcpy_async_fn memcpy_async;
@@ -88,6 +95,8 @@ typedef struct {
     cuda_stream_sync_fn stream_sync;
     cuda_stream_wait_event_fn stream_wait_event;
     cuda_stream_is_capturing_fn stream_is_capturing;
+    cuda_stream_value_fn stream_wait_value;
+    cuda_stream_value_fn stream_write_value;
 } cuda_api_t;
 
 #define CUDA_EVENT_DISABLE_TIMING 2u
@@ -110,10 +119,18 @@ static bool load_cuda_api(cuda_api_t *c) {
     c->stream_wait_event = (cuda_stream_wait_event_fn)(uintptr_t)dlsym(dl, "cudaStreamWaitEvent");
     c->stream_is_capturing =
         (cuda_stream_is_capturing_fn)(uintptr_t)dlsym(dl, "cudaStreamIsCapturing");
+    /* The runtime has no waits on a value; its streams are the driver's. */
+    void *driver = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_NOLOAD);
+    if (driver == NULL) driver = dl;
+    c->stream_wait_value =
+        (cuda_stream_value_fn)(uintptr_t)dlsym(driver, "cuStreamWaitValue32_v2");
+    c->stream_write_value =
+        (cuda_stream_value_fn)(uintptr_t)dlsym(driver, "cuStreamWriteValue32_v2");
     return c->memcpy_async != NULL && c->ev_create != NULL && c->ev_record != NULL &&
            c->ev_query != NULL && c->ev_sync != NULL && c->ev_destroy != NULL &&
            c->stream_sync != NULL && c->stream_wait_event != NULL &&
-           c->stream_is_capturing != NULL;
+           c->stream_is_capturing != NULL && c->stream_wait_value != NULL &&
+           c->stream_write_value != NULL;
 }
 
 enum {
@@ -228,6 +245,12 @@ typedef struct {
     /* The last copy that fenced_stream already waits for. */
     void *fenced_stream;
     uint64_t fenced_upto;
+
+    /* Kernels launched before their experts are there: per role, a word in pinned memory that
+     * their stream waits for, the last value waited for and the last one written. */
+    uint32_t *role_words;
+    uint32_t role_waited[2];
+    uint32_t role_written[2];
 
     unsigned pending_w13;
     unsigned pending_w2;
@@ -437,6 +460,36 @@ static int order_after_copies(expert_slot_reader_t *r, void *stream, char *err_b
 failed:
     snprintf(err_buf, err_cap, "ordering the GPU after expert copies failed");
     return -1;
+}
+
+/* Let the kernels that wait for role run: on the GPU, once the copies issued so far are done. */
+static int let_role_run(expert_slot_reader_t *r, int role, char *err_buf, size_t err_cap) {
+    uint32_t value = r->role_waited[role];
+    if (value == r->role_written[role]) return 0;
+    if (r->copy_stream == NULL) {
+        __atomic_store_n(&r->role_words[role], value, __ATOMIC_RELEASE);
+    } else if (r->cuda.stream_write_value(
+                   r->copy_stream, (unsigned long long)(uintptr_t)&r->role_words[role], value, 0u
+               ) != 0) {
+        snprintf(err_buf, err_cap, "letting the kernels of missing experts run failed");
+        return -1;
+    }
+    r->role_written[role] = value;
+    return 0;
+}
+
+/* After an error: let every waiting kernel run, whatever its expert's slot holds. The caller
+ * raises the error, so nothing uses what they compute. */
+static void let_all_run(expert_slot_reader_t *r) {
+    bool waiting = false;
+    for (int role = 0; role < 2; role++) waiting |= r->role_waited[role] != r->role_written[role];
+    if (!waiting) return;
+    /* A value still to be written by the copy stream must not follow ours. */
+    if (r->copy_stream != NULL) (void)r->cuda.stream_sync(r->copy_stream);
+    for (int role = 0; role < 2; role++) {
+        __atomic_store_n(&r->role_words[role], r->role_waited[role], __ATOMIC_RELEASE);
+        r->role_written[role] = r->role_waited[role];
+    }
 }
 
 static int copy_to_slot(expert_slot_reader_t *r, char *dst, const char *src, size_t nbytes) {
@@ -1091,6 +1144,7 @@ static void reader_close(expert_slot_reader_t *r) {
     if (r == NULL) {
         return;
     }
+    let_all_run(r);
     r->bg_queue_active = 0;
     r->demand_w13_head = 0;
     r->demand_w13_tail = 0;
@@ -1205,6 +1259,51 @@ static int pump_demand_queues(
     size_t err_cap
 );
 
+/* queue_role_wait(reader, role, stream): what is launched on stream from now on waits on the GPU
+ * for the role's reads. The caller has to call wait_role for the role, or let_all_run, before it
+ * waits for the stream in any way or queues a copy on it. */
+static PyObject *py_queue_role_wait(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    int role = 0;
+    unsigned long long stream_ptr = 0;
+    if (!PyArg_ParseTuple(args, "OiK", &capsule, &role, &stream_ptr)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+    if ((role != ROLE_W13 && role != ROLE_W2) || r->role_words == NULL || r->copy_stream == NULL) {
+        PyErr_SetString(PyExc_ValueError, "no stream can wait for this role");
+        return NULL;
+    }
+    uint32_t value = r->role_waited[role] + 1u;
+    if (r->cuda.stream_wait_value(
+            (void *)(uintptr_t)stream_ptr,
+            (unsigned long long)(uintptr_t)&r->role_words[role], value, 0u /* until word >= value */
+        ) != 0) {
+        PyErr_SetString(PyExc_RuntimeError, "queueing a wait for missing experts failed");
+        return NULL;
+    }
+    r->role_waited[role] = value;
+    Py_RETURN_NONE;
+}
+
+static PyObject *py_let_all_run(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    if (!PyArg_ParseTuple(args, "O", &capsule)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+    let_all_run(r);
+    Py_RETURN_NONE;
+}
+
 static PyObject *py_wait_role(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
@@ -1259,7 +1358,9 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
             }
         }
         if (err == 0 && r->pending_w13 == 0 && demand_w13_queued(r) == 0) {
-            if (demand_w2_queued(r) > 0) {
+            /* Before the W2 reads that are still to start. */
+            err = let_role_run(r, ROLE_W13, err_buf, sizeof(err_buf));
+            if (err == 0 && demand_w2_queued(r) > 0) {
                 if (pump_demand_queues(r, true, true, true, err_buf, sizeof(err_buf)) < 0) {
                     err = -1;
                 }
@@ -1332,9 +1433,12 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
             }
         }
     }
+    if (err == 0) err = let_role_run(r, ROLE_W13, err_buf, sizeof(err_buf));
+    if (err == 0 && role != ROLE_W13) err = let_role_run(r, ROLE_W2, err_buf, sizeof(err_buf));
     if (err == 0) {
         err = order_after_copies(r, (void *)(uintptr_t)stream_ptr, err_buf, sizeof(err_buf));
     }
+    if (err < 0) let_all_run(r);
     sync_expert_demand_flag(r);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     Py_END_ALLOW_THREADS
@@ -1459,10 +1563,11 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
     unsigned long long tile_staging_ptr = 0;
     unsigned tile_pieces = 0;
     unsigned long long copy_stream_ptr = 0;
+    unsigned long long role_words_ptr = 0; /* two words of pinned memory, both 0 */
 
     if (!PyArg_ParseTuple(
             args,
-            "IKnKnKnKnnKnKnKnKnnKKIKIK",
+            "IKnKnKnKnnKnKnKnKnnKKIKIK|K",
             &total_slots,
             &w13_tiles_ptr,
             &w13_tiles_slot_bytes,
@@ -1487,7 +1592,8 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
             &meta_staging_slots,
             &tile_staging_ptr,
             &tile_pieces,
-            &copy_stream_ptr
+            &copy_stream_ptr,
+            &role_words_ptr
         )) {
         return NULL;
     }
@@ -1541,6 +1647,7 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
 
     r->meta_staging = (char *)(uintptr_t)meta_staging_ptr;
     r->slot_ready = slot_ready_ptr ? (uint8_t *)(uintptr_t)slot_ready_ptr : NULL;
+    r->role_words = (uint32_t *)(uintptr_t)role_words_ptr;
     r->piece_bytes = PIECE_BYTES;
     r->knee_bytes = KNEE_BYTES;
     r->pred_cap_bytes = PRED_CAP_BYTES;
@@ -3956,6 +4063,8 @@ static PyMethodDef methods[] = {
     {"drain_ready_cqes", py_drain_ready_cqes, METH_VARARGS, "Non-blockingly reap any completed CQEs on the ring."},
     {"pump_dspark_window", py_pump_dspark_window, METH_VARARGS, "Reap completed CQEs and pump background queue with a temporary draft-window low-tier cap."},
     {"wait_slot_ready", py_wait_slot_ready, METH_VARARGS, "Wait until an in-flight background slot finishes reading."},
+    {"queue_role_wait", py_queue_role_wait, METH_VARARGS, "Make a stream wait on the GPU until wait_role has a role's reads in their slots."},
+    {"let_all_run", py_let_all_run, METH_VARARGS, "After an error: let every kernel run that waits for a role."},
     {"wait_role", py_wait_role, METH_VARARGS, "Wait for w13 (0), w2 (1), or all (2) pending reads."},
     {"decode_split_routes", py_decode_split_routes, METH_VARARGS, "Split decode routes into hit/miss views and touch resident hit slots."},
     {"update_pair_gain", py_update_pair_gain, METH_VARARGS, "Weigh a layer's experts by how often they were used together with this step's experts, then count the step."},

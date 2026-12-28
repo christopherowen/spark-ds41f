@@ -2,9 +2,13 @@
 """The kernels of missing experts read each half of an expert's weights only after its wait."""
 from __future__ import annotations
 
+import os
+import time
+
 import pytest
 import torch
 
+from spark_ds41.expert_slots.cache import ExpertPackMeta, GlobalExpertSlotPool, pack_layer_experts
 from spark_ds41.tilelang import linear
 from spark_ds41.tilelang.moe import MoeExpertsV41Plan
 
@@ -77,3 +81,43 @@ def test_kernels_read_each_half_only_after_its_wait(layer, late):
         )
         assert asked == ["w13", "w2"]
         assert torch.equal(got, want)
+
+
+@pytest.mark.usefixtures("slot_memory")
+@pytest.mark.parametrize("half", ["w13", "w2"])
+def test_a_failed_read_is_an_error_and_leaves_no_kernel_waiting(tmp_path, half):
+    """The pack ends early: the layer raises, and the GPU does not wait for what never came."""
+    hidden, intermediate, experts = 256, 128, 16
+    plan = MoeExpertsV41Plan(
+        experts, TOPK, hidden, intermediate, swiglu_limit=7.0, out_dtype=torch.bfloat16,
+        num_slots=10, narrow_codes=False, slot_map=True,
+    )
+    plan.declare_kernels()
+    meta = ExpertPackMeta.from_plan(plan)
+    weights = plan.prepare_weights(*_make_random_weights(experts, hidden, intermediate, seed=3))
+    path = pack_layer_experts(tmp_path / "layer.bin", meta, *weights)
+    pool = GlobalExpertSlotPool(meta, total_slots=10, half_life_steps=16.0, prefill_protect_rows=8)
+    try:
+        view = pool.register_layer(meta=meta, pack_path=path, nowait_decode=False)
+        view.preload_experts_from_disk([0, 1, 2, 3, 4])
+        x = linear.cast_mxfp8(torch.randn(2, hidden, dtype=torch.bfloat16, device="cuda"))
+        topk_weights = torch.full((2, TOPK), 0.25, device="cuda")
+        out = torch.empty(2, hidden, dtype=torch.bfloat16, device="cuda")
+
+        def run(*ids):
+            view.run(plan, x, torch.tensor(ids, device="cuda"), topk_weights, out)
+
+        run([0, 1, 2, 5], [3, 4, 6, 0])
+        torch.cuda.synchronize()
+        lost = meta.w2_role_bytes if half == "w2" else meta.w2_role_bytes + meta.w13_role_bytes
+        os.truncate(path, os.path.getsize(path) - lost)
+        with pytest.raises(RuntimeError, match="short"):
+            run([0, 1, 2, 15], [3, 4, 14, 0])
+        done = torch.cuda.current_stream().record_event()
+        for _ in range(500):
+            if done.query():
+                break
+            time.sleep(0.01)
+        assert done.query(), "kernels still wait for the failed read"
+    finally:
+        pool.close()

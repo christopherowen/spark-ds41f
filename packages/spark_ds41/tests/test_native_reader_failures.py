@@ -106,6 +106,16 @@ static int late_wait(void *stream, void *event, unsigned flags) {
     return stream == (void *)16 ? late_sync(event) : 1;
 }
 static int late_capturing(void *stream, int *status) { (void)stream; *status = 0; return 0; }
+static unsigned late_values[65536];
+static int late_write_value(void *stream, unsigned long long word, unsigned value, unsigned flags) {
+    (void)flags;
+    late_values[late_issued % 65536u] = value;
+    return late_memcpy((void *)word, &late_values[late_issued % 65536u], 4, 1, stream);
+}
+static int late_wait_value(void *stream, unsigned long long word, unsigned value, unsigned flags) {
+    (void)value;
+    return stream != (void *)16 || word == 0 || flags != 0;
+}
 static void *late_dlsym(void *library, const char *name) {
     (void)library;
     if (!strcmp(name, "cudaMemcpyAsync")) return (void *)late_memcpy;
@@ -116,6 +126,8 @@ static void *late_dlsym(void *library, const char *name) {
     if (!strcmp(name, "cudaEventDestroy")) return (void *)late_destroy;
     if (!strcmp(name, "cudaStreamSynchronize")) return (void *)late_stream_sync;
     if (!strcmp(name, "cudaStreamWaitEvent")) return (void *)late_wait;
+    if (!strcmp(name, "cuStreamWriteValue32_v2")) return (void *)late_write_value;
+    if (!strcmp(name, "cuStreamWaitValue32_v2")) return (void *)late_wait_value;
     return (void *)late_capturing;
 }
 #define dlsym late_dlsym
@@ -180,10 +192,11 @@ class _Pool:
         }
         self.ready = np.ones(slots, dtype=np.uint8)
         self.staging = _aligned(metas * 2 * self.meta), _aligned(pieces << 20)
+        self.words = _aligned(8).view(np.uint32)  # what kernels launched early wait for
         self.capsule = reader.open_pool_reader(
             slots, *self._role("w13"), *self._role("w2"), self.staging[0].ctypes.data,
             self.ready.ctypes.data, metas, self.staging[1].ctypes.data if pieces else 0, pieces,
-            COPY_STREAM if stream else 0,
+            COPY_STREAM if stream else 0, self.words.ctypes.data,
         )
         self.layer = reader.register_pool_file(self.capsule, str(path), experts)
 
@@ -198,6 +211,13 @@ class _Pool:
         self.reader.submit_pool_reads(
             self.capsule, layers.tobytes(), experts.tobytes(), slots.tobytes(), background, b"", first
         )
+
+    def launch(self):
+        """Two kernels, the first waiting for W13 and the second for W2: the values that let them run."""
+        for role in (self.reader.ROLE_W13, self.reader.ROLE_W2):
+            self.reader.queue_role_wait(self.capsule, role, self.stream)
+        self.launches = getattr(self, "launches", 0) + 1
+        return self.launches
 
     def check(self, experts, slots, roles=("w13", "w2")):
         for role in roles:
@@ -256,10 +276,14 @@ def test_expert_slots_hold_their_last_expert_however_late_the_copies(monkeypatch
         reader.cancel_stale_bg(capsule, pool.layer, 1 << 40)
         pool.read(wanted[6:11], background, background=True)
         pool.read(wanted[:6], demand, first=turn % 3)
+        launch = pool.launch() if stream else 0
+        assert list(pool.words) == [max(launch - 1, 0)] * 2
         reader.wait_role(capsule, reader.ROLE_W13, stream)
         pool.check(wanted[:6], demand, ["w13"])
+        assert list(pool.words) == [launch, max(launch - 1, 0)]
         reader.wait_role(capsule, reader.ROLE_W2, stream)
         pool.check(wanted[:6], demand)
+        assert list(pool.words) == [launch, launch]
         if turn % 2:
             for slot in background:
                 reader.wait_slot_ready(capsule, int(slot), stream)
@@ -400,3 +424,32 @@ def test_failed_engram_prefetch_is_a_miss_and_a_failed_step_is_an_error(monkeypa
     assert control[native.CTRL_ROWS_SEQ] == 1
     with pytest.raises(RuntimeError, match="short Engram row read"):
         native.prefetch(reader, others, 5.0)
+
+
+@pytest.mark.parametrize("fault", ["refused", "short", "close"])
+@pytest.mark.parametrize("role", ["w13", "w2"])
+def test_kernels_that_wait_for_a_failed_read_are_let_go(monkeypatch, disk, fault, role):
+    """The GPU waits for reads: whatever becomes of them, it must not wait forever."""
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, LATE_COPIES + NOTED_SUBMIT)
+    pool, submits = _Pool(reader, disk, 60, 8, 64, 64, stream=KERNEL_STREAM), _Submits.of(reader)
+    if fault == "short":  # the pack ends before the last expert's metadata of that half
+        os.truncate(disk / "layer.pack", 4096 + pool.pack.size - (4 if role == "w13" else 1) * 4096)
+    pool.read(np.arange(52, 60), np.arange(8), first=1)
+    launch = pool.launch()
+    if fault == "refused":  # each half is two reads
+        submits.limit = 2 if role == "w13" else 8 * 2
+    if fault == "close":
+        if role == "w2":
+            reader.wait_role(pool.capsule, reader.ROLE_W13, pool.stream)
+        reader.close_reader(pool.capsule)
+    else:
+        with pytest.raises(RuntimeError):
+            reader.wait_role(pool.capsule, reader.ROLE_W13, pool.stream)
+            assert role == "w2"
+            reader.wait_role(pool.capsule, reader.ROLE_W2, pool.stream)
+    assert list(pool.words) == [launch, launch]
+    if fault != "close":
+        submits.limit = 4096
+        reader.close_reader(pool.capsule)
