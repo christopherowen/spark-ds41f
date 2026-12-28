@@ -12,6 +12,11 @@ sudo -n rm -f cache/memory-kv/kv_slots.bin
 BASE=3110838d417  # candidate-91 r10, without the change
 rm -rf cache/memory && mkdir -p cache/memory/base
 git archive "$BASE:packages/spark_ds41/spark_ds41" | tar -x -C cache/memory/base || exit 1
+# The image's vLLM files that the change patches.
+mkdir -p cache/memory/vllm
+docker run --rm --network none --entrypoint tar spark-ds41f:exp-candidate-91-r6 -C /opt/spark-ds41f/candidate/vllm \
+    -c vllm/tokenizers tests/tokenizers_ | tar -x -C cache/memory/vllm || exit 1
+for change in "$here"/vllm/*.patch; do patch -s -p1 -d cache/memory/vllm < "$change" || exit 1; done
 until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done
 { date -u +%FT%TZ; git rev-parse HEAD; echo "profile $2"; grep MemAvailable /proc/meminfo; } > "$out/summary.txt"
 started=$(date +%s)
