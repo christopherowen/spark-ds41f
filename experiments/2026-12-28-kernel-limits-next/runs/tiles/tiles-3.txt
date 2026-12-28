@@ -1,0 +1,107 @@
+[22:26:58] /workspace/tilelang/src/transform/verify_buffer_init.cc:394: Warning: Buffer read before initialization: 2 buffer(s) read before anything writes them
+  [1] `sfa_r` is read before anything writes it
+  [2] `slab_tile_base` is read before anything writes it
+Initialize the buffer before its first read (for example with `T.clear`, `T.fill`, or a `T.copy` into it). If you believe this is a false positive, disable the check by setting `PassConfigKey.TL_DISABLE_BUFFER_INIT_CHECK` in the pass config.
+[22:26:58] /workspace/tilelang/src/transform/verify_buffer_init.cc:394: Warning: Buffer read before initialization: 2 buffer(s) read before anything writes them
+  [1] `sfa_r` is read before anything writes it
+  [2] `slab_tile_base` is read before anything writes it
+Initialize the buffer before its first read (for example with `T.clear`, `T.fill`, or a `T.copy` into it). If you believe this is a false positive, disable the check by setting `PassConfigKey.TL_DISABLE_BUFFER_INIT_CHECK` in the pass config.
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `ws_gate_up_96` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `ws_gate_up_96` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_swiglu_cast_kernel` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_grouped_fp8_fp4_gemm` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `w2_l2_ticket_band` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `w2_l2_ticket_band` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `w2_l2_ticket_band` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_w13_fused_swiglu_1bit` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `w2_l2_ticket_band` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_w13_fused_swiglu_1bit` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_w2_fused_combine_1bit` with `out_idx=None`
+2026-12-28 22:26:57  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `moe_mega_decode_1bit` with `out_idx=None`
+2026-12-28 22:26:59  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_swiglu_cast_kernel`
+2026-12-28 22:26:59  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+2026-12-28 22:26:59  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_dispatch' in memory cache. For better performance, consider using `@tilelang.jit` instead of direct kernel caching.
+2026-12-28 22:26:59  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_w2_fused_combine_1bit`
+2026-12-28 22:26:59  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `w2_l2_ticket_band`
+2026-12-28 22:26:59  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `w2_l2_ticket_band`
+2026-12-28 22:26:59  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_w13_fused_swiglu_1bit`
+2026-12-28 22:26:59  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 22:26:59  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_w13_fused_swiglu_1bit`
+2026-12-28 22:26:59  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 22:27:00  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `w2_l2_ticket_band`
+2026-12-28 22:27:00  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 22:27:00  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `w2_l2_ticket_band`
+2026-12-28 22:27:00  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 22:27:00  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 22:27:00  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 22:27:00  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 22:27:00  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 22:27:00  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_grouped_fp8_fp4_gemm`
+2026-12-28 22:27:00  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `moe_mega_decode_1bit`
+2026-12-28 22:27:00  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `ws_gate_up_96`
+2026-12-28 22:27:04  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `ws_gate_up_96`
+real experts: gate/up 111735 of 94371840 scales are exceptions (0.12%), 291 an expert - down 34482 of 47185920 scales are exceptions (0.07%), 90 an expert
+sparks=3 rows=48 kind=text turn=0 height=16 experts=78 tiles={16: 79, 32: 78, 64: 78, 96: 78} control          same  cold  2012.58 >  2025.56 us   -0.3% [-5.7, +2.3]
+sparks=3 rows=48 kind=text turn=1 height=16 experts=80 tiles={16: 81, 32: 80, 64: 80, 96: 80} control          same  cold  2054.13 >  2053.20 us   +0.1% [-0.3, +0.6]
+sparks=3 rows=48 kind=requests turn=0 height=16 experts=82 tiles={16: 82, 32: 82, 64: 82, 96: 82} control          same  cold  2088.54 >  2088.13 us   +0.1% [-0.2, +0.2]
+sparks=3 rows=85 kind=text turn=0 height=16 experts=109 tiles={16: 115, 32: 111, 64: 109, 96: 109} control          same  cold  2818.54 >  2818.12 us   -0.0% [-0.5, +0.2]
+sparks=3 rows=85 kind=text turn=1 height=16 experts=110 tiles={16: 118, 32: 113, 64: 110, 96: 110} control          same  cold  2845.37 >  2841.89 us   +0.1% [-1.9, +0.8]
+sparks=3 rows=96 kind=text turn=0 height=32 experts=113 tiles={16: 121, 32: 116, 64: 113, 96: 113} control          same  cold  2934.38 >  2935.21 us   +0.0% [-0.2, +3.0]
+sparks=3 rows=96 kind=text turn=0 height=32 experts=113 tiles={16: 121, 32: 116, 64: 113, 96: 113} 32               same  cold  2989.60 >  3060.89 us   -2.6% [-4.0, -0.5]
+sparks=3 rows=96 kind=text turn=1 height=32 experts=115 tiles={16: 127, 32: 119, 64: 115, 96: 115} control          same  cold  2996.84 >  2999.27 us   -0.1% [-0.3, +0.1]
+sparks=3 rows=96 kind=text turn=1 height=32 experts=115 tiles={16: 127, 32: 119, 64: 115, 96: 115} 32               same  cold  3038.88 >  3073.11 us   -0.7% [-2.5, +2.1]
+sparks=3 rows=96 kind=requests turn=0 height=32 experts=124 tiles={16: 124, 32: 124, 64: 124, 96: 124} control          same  cold  3138.77 >  3141.00 us   +0.1% [-0.4, +2.9]
+sparks=3 rows=96 kind=requests turn=0 height=32 experts=124 tiles={16: 124, 32: 124, 64: 124, 96: 124} 32               same  cold  3161.18 >  3261.02 us   -2.9% [-3.9, -1.3]
+sparks=3 rows=128 kind=text turn=0 height=32 experts=124 tiles={16: 138, 32: 128, 64: 125, 96: 124} control          same  cold  3242.06 >  3240.83 us   -0.0% [-0.2, +0.2]
+sparks=3 rows=128 kind=text turn=0 height=32 experts=124 tiles={16: 138, 32: 128, 64: 125, 96: 124} 32               same  cold  3255.08 >  3335.74 us   -3.0% [-4.0, -1.1]
+sparks=3 rows=128 kind=text turn=0 height=32 experts=124 tiles={16: 138, 32: 128, 64: 125, 96: 124} 96               same  cold  3272.46 >  3252.50 us   +0.7% [-1.8, +3.7]
+sparks=3 rows=128 kind=text turn=1 height=32 experts=125 tiles={16: 141, 32: 130, 64: 126, 96: 125} control          same  cold  3286.12 >  3284.39 us   +0.2% [-0.1, +2.5]
+sparks=3 rows=128 kind=text turn=1 height=32 experts=125 tiles={16: 141, 32: 130, 64: 126, 96: 125} 32               same  cold  3307.45 >  3365.17 us   -1.7% [-2.9, -1.1]
+sparks=3 rows=128 kind=text turn=1 height=32 experts=125 tiles={16: 141, 32: 130, 64: 126, 96: 125} 96               same  cold  3364.84 >  3291.93 us   +1.8% [-0.1, +4.8]
+sparks=3 rows=192 kind=text turn=0 height=32 experts=150 tiles={16: 182, 32: 159, 64: 153, 96: 150} control          same  cold  4001.36 >  4001.57 us   -0.2% [-0.8, +0.5]
+sparks=3 rows=192 kind=text turn=0 height=32 experts=150 tiles={16: 182, 32: 159, 64: 153, 96: 150} 32               same  cold  4031.49 >  4011.95 us   -0.2% [-0.3, +4.2]
+sparks=3 rows=192 kind=text turn=0 height=32 experts=150 tiles={16: 182, 32: 159, 64: 153, 96: 150} 96               same  cold  4049.75 >  3874.99 us   +5.2% [+3.1, +7.2]
+sparks=3 rows=192 kind=text turn=1 height=32 experts=150 tiles={16: 182, 32: 161, 64: 153, 96: 151} control          same  cold  4043.65 >  4047.56 us   -0.1% [-1.2, -0.0]
+sparks=3 rows=192 kind=text turn=1 height=32 experts=150 tiles={16: 182, 32: 161, 64: 153, 96: 151} 32               same  cold  4174.25 >  4028.49 us   +2.2% [+0.5, +7.7]
+sparks=3 rows=192 kind=text turn=1 height=32 experts=150 tiles={16: 182, 32: 161, 64: 153, 96: 151} 96               same  cold  4074.99 >  3877.38 us   +5.2% [+4.6, +6.2]
+sparks=3 rows=192 kind=requests turn=0 height=32 experts=174 tiles={16: 176, 32: 174, 64: 174, 96: 174} control          same  cold  4368.55 >  4393.90 us   -0.1% [-4.4, +0.0]
+sparks=3 rows=192 kind=requests turn=0 height=32 experts=174 tiles={16: 176, 32: 174, 64: 174, 96: 174} 32               same  cold  4373.72 >  4506.32 us   -2.9% [-3.1, +0.3]
+sparks=3 rows=192 kind=requests turn=0 height=32 experts=174 tiles={16: 176, 32: 174, 64: 174, 96: 174} 96               same  cold  4645.33 >  4602.88 us   +1.0% [-6.3, +8.0]
+sparks=3 rows=256 kind=text turn=0 height=32 experts=163 tiles={16: 205, 32: 175, 64: 167, 96: 165} control          same  cold  4398.90 >  4402.26 us   -0.1% [-3.4, +0.2]
+sparks=3 rows=256 kind=text turn=0 height=32 experts=163 tiles={16: 205, 32: 175, 64: 167, 96: 165} 32               same  cold  4407.17 >  4502.93 us   -1.7% [-4.7, -0.2]
+sparks=3 rows=256 kind=text turn=0 height=32 experts=163 tiles={16: 205, 32: 175, 64: 167, 96: 165} 96               same  cold  4530.60 >  4320.14 us   +5.3% [-0.1, +8.8]
+sparks=3 rows=256 kind=text turn=1 height=32 experts=168 tiles={16: 217, 32: 187, 64: 173, 96: 169} control          same  cold  4553.32 >  4560.08 us   -0.1% [-0.6, -0.1]
+sparks=3 rows=256 kind=text turn=1 height=32 experts=168 tiles={16: 217, 32: 187, 64: 173, 96: 169} 32               same  cold  4587.21 >  4560.45 us   +1.0% [-0.2, +2.2]
+sparks=3 rows=256 kind=text turn=1 height=32 experts=168 tiles={16: 217, 32: 187, 64: 173, 96: 169} 96               same  cold  4561.19 >  4341.53 us   +4.6% [+2.9, +6.0]
+sparks=3 rows=320 kind=text turn=0 height=32 experts=198 tiles={16: 251, 32: 214, 64: 202, 96: 200} control          same  cold  5355.20 >  5354.19 us   +0.0% [-0.1, +0.1]
+sparks=3 rows=320 kind=text turn=0 height=32 experts=198 tiles={16: 251, 32: 214, 64: 202, 96: 200} 32               same  cold  5346.72 >  5332.67 us   +0.9% [-3.2, +3.4]
+sparks=3 rows=320 kind=text turn=0 height=32 experts=198 tiles={16: 251, 32: 214, 64: 202, 96: 200} 96               same  cold  5418.76 >  5104.20 us   +6.1% [+4.3, +7.2]
+sparks=3 rows=320 kind=text turn=1 height=32 experts=201 tiles={16: 258, 32: 221, 64: 206, 96: 202} control          same  cold  5517.90 >  5517.38 us   -0.1% [-0.1, +0.4]
+sparks=3 rows=320 kind=text turn=1 height=32 experts=201 tiles={16: 258, 32: 221, 64: 206, 96: 202} 32               same  cold  5579.51 >  5427.95 us   +2.6% [+1.8, +5.5]
+sparks=3 rows=320 kind=text turn=1 height=32 experts=201 tiles={16: 258, 32: 221, 64: 206, 96: 202} 96               same  cold  5632.65 >  5212.06 us   +8.1% [+4.1, +12.2]
+sparks=3 rows=384 kind=text turn=0 height=32 experts=214 tiles={16: 279, 32: 232, 64: 219, 96: 216} control          same  cold  5894.06 >  5895.34 us   -0.1% [-0.7, -0.0]
+sparks=3 rows=384 kind=text turn=0 height=32 experts=214 tiles={16: 279, 32: 232, 64: 219, 96: 216} 32               same  cold  5903.65 >  5804.00 us   +2.2% [-0.4, +3.1]
+sparks=3 rows=384 kind=text turn=0 height=32 experts=214 tiles={16: 279, 32: 232, 64: 219, 96: 216} 96               same  cold  5940.00 >  5518.93 us   +7.2% [+7.0, +9.2]
+sparks=3 rows=384 kind=text turn=1 height=32 experts=210 tiles={16: 285, 32: 234, 64: 216, 96: 213} control          same  cold  5784.85 >  5781.79 us   +0.2% [-0.3, +1.9]
+sparks=3 rows=384 kind=text turn=1 height=32 experts=210 tiles={16: 285, 32: 234, 64: 216, 96: 213} 32               same  cold  5903.06 >  5695.91 us   +3.7% [+1.6, +5.0]
+sparks=3 rows=384 kind=text turn=1 height=32 experts=210 tiles={16: 285, 32: 234, 64: 216, 96: 213} 96               same  cold  5897.44 >  5613.69 us   +5.1% [+3.1, +7.6]
+sparks=3 rows=512 kind=text turn=0 height=96 experts=230 tiles={16: 333, 32: 263, 64: 240, 96: 234} control          same  cold  6763.01 >  6772.84 us   -0.1% [-0.2, -0.1]
+sparks=3 rows=512 kind=text turn=0 height=96 experts=230 tiles={16: 333, 32: 263, 64: 240, 96: 234} 96               same  cold  6941.95 >  6125.23 us  +13.5% [+11.7, +15.3]
+sparks=3 rows=512 kind=text turn=1 height=96 experts=225 tiles={16: 337, 32: 261, 64: 235, 96: 229} control          same  cold  6583.49 >  6582.14 us   -0.1% [-3.7, +1.8]
+sparks=3 rows=512 kind=text turn=1 height=96 experts=225 tiles={16: 337, 32: 261, 64: 235, 96: 229} 96               same  cold  6715.56 >  5871.59 us  +13.4% [+11.9, +18.5]
+sparks=3 rows=640 kind=text turn=0 height=96 experts=253 tiles={16: 393, 32: 300, 64: 266, 96: 260} control          same  cold  7750.64 >  7783.00 us   -0.5% [-2.5, -0.2]
+sparks=3 rows=640 kind=text turn=0 height=96 experts=253 tiles={16: 393, 32: 300, 64: 266, 96: 260} 96               same  cold  7936.47 >  6842.48 us  +16.4% [+12.9, +18.7]
+sparks=3 rows=640 kind=text turn=1 height=96 experts=239 tiles={16: 385, 32: 288, 64: 252, 96: 244} control          same  cold  7405.84 >  7387.83 us   +0.2% [+0.2, +0.3]
+sparks=3 rows=640 kind=text turn=1 height=96 experts=239 tiles={16: 385, 32: 288, 64: 252, 96: 244} 96               same  cold  7555.89 >  6483.03 us  +16.9% [+13.3, +20.9]
+sparks=3 rows=768 kind=text turn=0 height=96 experts=261 tiles={16: 443, 32: 326, 64: 280, 96: 270} control          same  cold  8383.59 >  8393.93 us   -0.2% [-0.6, +0.3]
+sparks=3 rows=768 kind=text turn=0 height=96 experts=261 tiles={16: 443, 32: 326, 64: 280, 96: 270} 96               same  cold  8671.45 >  7017.77 us  +22.6% [+20.3, +27.3]
+sparks=3 rows=768 kind=text turn=1 height=96 experts=248 tiles={16: 438, 32: 316, 64: 269, 96: 256} control          same  cold  8181.01 >  8181.45 us   +0.0% [-0.3, +0.2]
+sparks=3 rows=768 kind=text turn=1 height=96 experts=248 tiles={16: 438, 32: 316, 64: 269, 96: 256} 96               same  cold  8441.07 >  6817.99 us  +22.4% [+21.4, +29.6]

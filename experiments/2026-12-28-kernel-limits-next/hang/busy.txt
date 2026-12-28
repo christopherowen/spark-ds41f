@@ -1,0 +1,94 @@
+== 2041275 python3
+[<0>] 0xffff0001d25dfe00
+== 2041538 UVM GPU1 BH
+[<0>] _main_loop+0xbc/0x1a0 [nvidia_uvm]
+[<0>] kthread+0x114/0x130
+[<0>] ret_from_fork+0x10/0x20
+== 1729419 du
+[<0>] rpc_wake_up_first_on_wq+0xc0/0xd0 [sunrpc]
+[<0>] 0x440000
+== 1733036 du
+[<0>] rpc_wait_bit_killable+0x24/0xb0 [sunrpc]
+[<0>] __rpc_execute+0x10c/0x578 [sunrpc]
+[<0>] rpc_execute+0x84/0xc0 [sunrpc]
+[<0>] rpc_run_task+0x11c/0x208 [sunrpc]
+[<0>] _nfs4_proc_getattr+0x1f8/0x370 [nfsv4]
+[<0>] nfs4_proc_getattr+0xb4/0x220 [nfsv4]
+[<0>] __nfs_revalidate_inode+0x114/0x578 [nfs]
+[<0>] nfs_getattr+0x1d4/0x660 [nfs]
+[<0>] vfs_getattr_nosec+0xb8/0x170
+[<0>] vfs_statx+0xb8/0x180
+[<0>] vfs_fstatat+0x5c/0xd0
+[<0>] __do_sys_newfstatat+0x60/0xd0
+== 2381 dockerd
+[<0>] futex_do_wait+0xcc/0xd8
+[<0>] __futex_wait+0xdc/0x1a0
+[<0>] futex_wait+0x94/0x148
+[<0>] do_futex+0x188/0x268
+[<0>] __arm64_sys_futex+0xf8/0x1c0
+[<0>] invoke_syscall.constprop.0+0xac/0x100
+[<0>] do_el0_svc+0x4c/0x100
+[<0>] el0_svc+0x48/0x238
+[<0>] el0t_64_sync_handler+0xc0/0x108
+[<0>] el0t_64_sync+0x1b8/0x1c0
+== 2368 containerd
+[<0>] futex_do_wait+0xcc/0xd8
+[<0>] __futex_wait+0xdc/0x1a0
+[<0>] futex_wait+0x94/0x148
+[<0>] do_futex+0x188/0x268
+[<0>] __arm64_sys_futex+0xf8/0x1c0
+[<0>] invoke_syscall.constprop.0+0xac/0x100
+[<0>] do_el0_svc+0x4c/0x100
+[<0>] el0_svc+0x48/0x238
+[<0>] el0t_64_sync_handler+0xc0/0x108
+[<0>] el0t_64_sync+0x1b8/0x1c0
+== 2002027 kworker/u82:11-xprtiod
+[<0>] worker_thread+0xdc/0x350
+[<0>] kthread+0x114/0x130
+[<0>] ret_from_fork+0x10/0x20
+== 149 kcompactd0
+[<0>] kcompactd+0x330/0x5b8
+[<0>] kthread+0x114/0x130
+[<0>] ret_from_fork+0x10/0x20
+== 2038042 kworker/u82:3-xprtiod
+[<0>] worker_thread+0xdc/0x350
+[<0>] kthread+0x114/0x130
+[<0>] ret_from_fork+0x10/0x20
+== 2038043 kworker/u82:4-xprtiod
+[<0>] worker_thread+0xdc/0x350
+[<0>] kthread+0x114/0x130
+[<0>] ret_from_fork+0x10/0x20
+== 2109 node
+[<0>] ep_poll+0x4e8/0x588
+[<0>] do_epoll_wait+0xac/0x178
+[<0>] do_epoll_pwait.part.0+0x20/0xf8
+[<0>] __arm64_sys_epoll_pwait+0x84/0x148
+[<0>] invoke_syscall.constprop.0+0xac/0x100
+[<0>] do_el0_svc+0x4c/0x100
+[<0>] el0_svc+0x48/0x238
+[<0>] el0t_64_sync_handler+0xc0/0x108
+[<0>] el0t_64_sync+0x1b8/0x1c0
+== 1727 tailscaled
+[<0>] ep_poll+0x4e8/0x588
+[<0>] do_epoll_wait+0xac/0x178
+[<0>] do_epoll_pwait.part.0+0x20/0xf8
+[<0>] __arm64_sys_epoll_pwait+0x84/0x148
+[<0>] invoke_syscall.constprop.0+0xac/0x100
+[<0>] do_el0_svc+0x4c/0x100
+[<0>] el0_svc+0x48/0x238
+[<0>] el0t_64_sync_handler+0xc0/0x108
+[<0>] el0t_64_sync+0x1b8/0x1c0
+    PID %CPU STAT WCHAN                        COMMAND
+2041275  102 Rsl  -                            python3
+2041538  7.0 S    -                            UVM GPU1 BH
+1729419  4.1 D    rpc_wait_bit_killable        du
+1733036  2.8 D    rpc_wait_bit_killable        du
+   2381  1.9 Ssl  -                            dockerd
+   2368  1.8 Ssl  -                            containerd
+2002027  1.3 I    -                            kworker/u82:11-xprtiod
+    149  1.1 S    -                            kcompactd0
+2038042  1.1 I    -                            kworker/u82:3-xprtiod
+2038043  0.9 I    -                            kworker/u82:4-xprtiod
+   2109  0.1 Sl   ep_poll                      node
+2048599  0.1 Ss   do_wait                      bash
+   1727  0.1 Ssl  -                            tailscaled

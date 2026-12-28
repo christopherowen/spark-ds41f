@@ -1,0 +1,70 @@
+    27.73%  swapper          [kernel.kallsyms]     [k] cpuidle_enter_state
+            |
+            ---cpuidle_enter_state
+               cpuidle_enter
+               cpuidle_idle_call
+               do_idle
+               cpu_startup_entry
+               |          
+               |--24.03%--secondary_start_kernel
+               |          __secondary_switched
+               |          
+                --3.70%--rest_init
+                          start_kernel
+                          __primary_switched
+    15.42%  swapper          [kernel.kallsyms]     [k] handle_softirqs
+            |
+            ---handle_softirqs
+               __do_softirq
+               ____do_softirq
+               call_on_irq_stack
+               do_softirq_own_stack
+               __irq_exit_rcu
+               irq_exit_rcu
+               el1_interrupt
+               el1h_64_irq_handler
+               el1h_64_irq
+               |          
+                --15.29%--cpuidle_enter_state
+                          cpuidle_enter
+                          cpuidle_idle_call
+                          do_idle
+    11.44%  irq/431-nvidia   [kernel.kallsyms]     [k] gpuSanityCheckRegRead_IMPL
+            |
+            ---gpuSanityCheckRegRead_IMPL
+               |          
+                --11.43%--_regRead
+                          |          
+                          |--6.27%--intrGetLeafStatus_TU102
+                          |          intrGetPendingStallEngines_TU102
+                          |          intrGetPendingStall_GM107
+                          |          intrServiceStall_IMPL
+                          |          RmIsrBottomHalf
+                          |          nvidia_isr_msix_kthread_bh
+                          |          irq_thread_fn
+                          |          irq_thread
+                          |          kthread
+                          |          ret_from_fork
+                          |          
+                          |--3.39%--kflcnRiscvReadIntrStatus_GA102
+                          |          |          
+                          |          |--1.81%--intrServiceInterruptRecords_IMPL
+                          |          |          _intrServiceStallExactList
+                          |          |          intrServiceStall_IMPL
+                          |          |          RmIsrBottomHalf
+                          |          |          nvidia_isr_msix_kthread_bh
+                          |          |          irq_thread_fn
+                          |          |          irq_thread
+                          |          |          kthread
+                          |          |          ret_from_fork
+                          |          |          
+                          |           --1.58%--kgspService_TU102
+                          |                     intrServiceInterruptRecords_IMPL
+                          |                     _intrServiceStallExactList
+                          |                     intrServiceStall_IMPL
+                          |                     RmIsrBottomHalf
+                          |                     nvidia_isr_msix_kthread_bh
+                          |                     irq_thread_fn
+                          |                     irq_thread
+                          |                     kthread
+                          |                     ret_from_fork
