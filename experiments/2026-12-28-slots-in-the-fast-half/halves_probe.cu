@@ -184,14 +184,13 @@ static void classify(uint32_t pieces, const std::vector<int>& truth) {
     for (int k : {0, 1}) { int up = 0, known = 0; for (uint32_t p : ref[k]) if (truth[p] >= 0) { up += truth[p]; ++known; } std::printf("; kind %d: %d of %d in the upper half", k, up, known); }
     std::printf("\n"); if (std::min(ref[0].size(), ref[1].size()) < 32) return;
     std::vector<double> score(pieces, 0.0); int up = 0, known = 0; for (uint32_t p : ref[1]) if (truth[p] >= 0) { up += truth[p]; ++known; } const bool one_is_upper = 2 * up > known;
-    for (int s = 1; s <= 8; ++s) {
-        const double t1 = seconds(); std::shuffle(all.begin(), all.end(), rng); List pairs(size_t(pieces) * 4); const int first = rng() & 1;
-        for (uint32_t i = 0; i < pieces; ++i) for (int k = 0; k < 2; ++k) { const auto& r = ref[k ^ first]; pairs[4 * i + 2 * k] = all[i]; pairs[4 * i + 2 * k + 1] = r[i % r.size()]; }
-        const auto us = pair_times(pairs); std::vector<float> diff(pieces);
-        for (uint32_t i = 0; i < pieces; ++i) diff[i] = (first ? -1 : 1) * (us[2 * i] - us[2 * i + 1]) / (us[2 * i] + us[2 * i + 1]);
-        for (uint32_t i = 0; i < pieces; ++i) score[all[i]] += std::max(-0.1f, std::min(0.1f, diff[i]));
-        if (s == 1 || s == 2 || s == 4 || s == 8) { size_t right = 0, of = 0; for (uint32_t p = 0; p < pieces; ++p) if (truth[p] >= 0) { ++of; right += (score[p] > 0) == (truth[p] == (one_is_upper ? 1 : 0)); }
-            std::printf("  %d sweeps: %.3f%% of %zu pieces right, last sweep %.2f s\n", s, 100.0 * right / of, of, seconds() - t1); }
+    for (int s = 0; s < 8; ++s) {  // against one kind at a time: read twice in a row a piece would come from the L2
+        const double t1 = seconds(); std::shuffle(all.begin(), all.end(), rng); List pairs(size_t(pieces) * 2); const int k = s & 1;
+        for (uint32_t i = 0; i < pieces; ++i) { pairs[2 * i] = all[i]; pairs[2 * i + 1] = ref[k][i % ref[k].size()]; }
+        const auto us = pair_times(pairs); auto sorted = us; std::sort(sorted.begin(), sorted.end()); const float middle = 0.5f * (sorted[pieces / 10] + sorted[pieces * 9 / 10]);
+        for (uint32_t i = 0; i < pieces; ++i) score[all[i]] += (k ? 1 : -1) * std::max(-0.1f, std::min(0.1f, 1 - us[i] / middle));
+        size_t right = 0, of = 0; for (uint32_t p = 0; p < pieces; ++p) if (truth[p] >= 0) { ++of; right += (score[p] > 0) == (truth[p] == (one_is_upper ? 1 : 0)); }
+        std::printf("  %d sweeps: %.3f%% of %zu pieces right, last sweep %.2f s, us per pair p10 %.2f p50 %.2f p90 %.2f\n", s + 1, 100.0 * right / of, of, seconds() - t1, sorted[pieces / 10], sorted[pieces / 2], sorted[pieces * 9 / 10]);
     }
 }
 
@@ -218,6 +217,7 @@ int main(int argc, char** argv) {
     std::string line; for (uint32_t w = 0; w + 256 <= pieces; w += 256) { int up = 0; for (uint32_t i = w; i < w + 256; ++i) up += truth[i] == 1; line += up == 0 ? 'L' : up == 256 ? 'U' : char('0' + up * 10 / 257); } std::printf("  by 512 MiB in the order of allocation: %s\n", line.c_str());
     if (std::min(whole[0].size(), whole[1].size()) < 2048) return std::printf("too little whole memory of one half\n"), 0;
     const auto mix = [&](double upper) { return [&, upper] { const uint32_t n = std::lround(kSet * upper); List v = n ? sample(whole[1], n) : List(), w = n < kSet ? sample(whole[0], kSet - n) : List(); v.insert(v.end(), w.begin(), w.end()); std::shuffle(v.begin(), v.end(), rng); return v; }; };
+    if (std::getenv("SORT_ONLY")) return classify(pieces, truth), 0;
     std::vector<Way> ways; for (double u : {0.0, 0.0625, 0.125, 0.25, 0.5, 0.75, 0.875, 0.9375, 1.0}) { char name[64]; std::snprintf(name, sizeof name, "%.1f%% in the upper half", 100 * u); ways.push_back({name, mix(u), nullptr, 0}); }
     for (int k : {0, 1}) if (small[k].size() > 512) ways.push_back({k ? "small pieces, upper half" : "small pieces, lower half", [&, k] { return sample(small[k], kSet); }, nullptr, 0});
     compare("reads alone", ways, 300);
