@@ -80,7 +80,7 @@ The other files passed at `3479150dc` (`runs/tests-session.log`); the kernels th
    Few steps are concerned: from about 410 rows most are split and do not use them.
 3. **Attention at 12 rows on one Spark:** the decode kernel wins with 1 to 3 live rows a request (37 > 19 to 34 us) and loses with 6 (40 > 60). The limit is 6 rows because the choice is made by launched rows.
 4. **Attention at 48 rows with one or two live rows a request** has the same shape on every number of Sparks.
-5. **How uneven real routes are.** The gain of the taller expert tiles from 256 to 512 rows depends on it. With even routes they are 0.4 to 1.3% slower at 256 to 384 rows on one Spark and 1% at 512 on two; the rest gains either way.
+5. **How uneven real routes are.** The gain of the taller expert tiles from 256 to 512 rows depends on it. With even routes they are 0.4 to 1.3% slower at 256 to 384 rows on one Spark and 1% at 512 on two; the rest gains either way. Counted afterwards in 26 recorded answers (`2026-12-28-kernel-limits-next`): text is much more uneven than the spread used here. 256 rows go to 166 experts, not 318, and 16-row tiles read 29% more often than there are experts, not 4%. So the gains above are probably too small, and taller tiles may win from fewer rows; not timed yet.
 
 ## How to repeat it, and on the dgx machines
 
