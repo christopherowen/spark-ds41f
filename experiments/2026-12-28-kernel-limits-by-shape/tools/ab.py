@@ -91,7 +91,7 @@ def compare(arms, base, outputs, count=8, served=None, states=None, note=None, s
     if OUT:
         with open(OUT, "a") as f:
             f.write(json.dumps(row) + "\n")
-    text = " ".join(f"{k}={v}" for k, v in (note or {}).items())
+    text = " ".join(f"{k}={v}" for k, v in (note or {}).items() if k != "sources")
     for name, r in row["arms"].items():
         print(f"{text:58s} {name:16s} {'same' if r['same_bytes'] else 'DIFFERENT'}  "
               + "  ".join(f"{s} {v['base_us']:8.2f} > {v['with_us']:8.2f} us {v['faster_pct']:+6.1f}% [{v['spread_pct'][0]:+.1f}, {v['spread_pct'][1]:+.1f}]"

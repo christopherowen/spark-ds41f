@@ -11,7 +11,7 @@ import sys
 import torch
 
 from ab import compare
-from base import load
+from base import load, sources
 from spark_ds41.tilelang import indexer as new
 from vllm.config import VllmConfig, set_current_vllm_config
 
@@ -70,6 +70,7 @@ def main():
                            "chunk4": make(new, row_group=group, min_chunk_t=4), "fit3": make(new, row_group=group, min_blocks=3),
                            "fit4" if group == 4 else "fit5": make(new, row_group=group, min_blocks=4 if group == 4 else 5),
                            "rows6" if group == 4 else "rows4": make(new, row_group=10 - group)}
+                print(total, sources(kernels), flush=True)
             for context in CONTEXTS:
                 args = inputs(context, requests, rows, live, width, gen)
                 note = dict(width=width, rows=total, live=live * requests, context=context)

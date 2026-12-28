@@ -2,7 +2,7 @@
 import torch
 
 from ab import compare
-from base import load
+from base import load, sources
 from spark_ds41.tilelang import engram as new_engram, mhc as new_mhc
 from vllm.config import VllmConfig, set_current_vllm_config
 
@@ -20,6 +20,7 @@ def main():
         for write in (True, False):
             make = lambda module: module.finalize_prefill(H, H * mult, 1e-6, 1e-6, 3, 1e-6, write_bf16=write)
             kernels = {"base": make(old_mhc), "new": make(new_mhc)}
+            print("finalize_prefill", write, sources(kernels), flush=True)
             for rows in (32, 128, 200, 256, 300, 342, 512, 1024):
                 outs = [empty(torch.float32, rows, mult), empty(torch.float32, rows, mult, mult), empty(torch.float32, rows, mult), empty(torch.bfloat16, rows, H),
                         empty(torch.float8_e4m3fn, rows, H), empty(torch.uint8, rows, 4 * new_mhc.scale_words(H))]
@@ -33,6 +34,7 @@ def main():
             extra = {"world": world} if world > 1 else {}
             make = lambda module: module.engram_post_gate_blocked_kernel(mult, H, 1e-6, "int64", 8, columns, **extra)
             kernels = {"base": make(old_engram), "new": make(new_engram)}
+            print("engram_post_gate", world, sources(kernels), flush=True)
             for rows in (1, 6, 12, 24, 48, 97, 200, 300):
                 out = empty(torch.bfloat16, rows, mult, H)
                 args = [bf16(rows, H) if world == 1 else bf16(world, rows, H), bf16(rows, mult, H), f32(rows, mult), f32(rows, mult, mult), bf16(8, rows, columns),

@@ -5,7 +5,7 @@
 import torch
 
 from ab import compare
-from base import load
+from base import load, sources
 from spark_ds41.tilelang import vocab as new
 from vllm.config import VllmConfig, set_current_vllm_config
 
@@ -31,7 +31,7 @@ def main():
             run = lambda kernel: lambda i: kernel(x, x_scales, weight, scales, out)
             keep = x.clone(), x_scales.clone()
             compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: [out], count=1,
-                    served=lambda i: (x.copy_(keep[0]), x_scales.copy_(keep[1])), note=dict(vocabulary=n, rows=rows, tile=height))
+                    served=lambda i: (x.copy_(keep[0]), x_scales.copy_(keep[1])), note=dict(vocabulary=n, rows=rows, tile=height, sources=sources(kernels)))
             del weight, scales, out
             torch.cuda.empty_cache()
 

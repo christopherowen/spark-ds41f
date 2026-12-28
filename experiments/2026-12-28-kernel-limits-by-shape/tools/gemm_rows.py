@@ -5,7 +5,7 @@ import sys
 import torch
 
 from ab import compare
-from base import load
+from base import load, sources
 from spark_ds41.tilelang import gemm as new
 from vllm.config import VllmConfig, set_current_vllm_config
 
@@ -58,6 +58,7 @@ def main():
             groups = rest[0] if function == "_mxfp8_grouped_cast_decode" else 1
             words = -(-k // 128)
             kernels = {"base": getattr(old, function)(*args, **options), "new": getattr(new, function)(*args, **options)}
+            print(function, args, sources(kernels), flush=True)
             size = groups * n * k
             count = max(1, min(8, (400 << 20) // size))
             shape = (size // 128, 128) if options.get("tile_contiguous") else (groups * n, k)

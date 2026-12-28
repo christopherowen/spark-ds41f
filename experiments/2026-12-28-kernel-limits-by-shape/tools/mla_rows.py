@@ -8,6 +8,7 @@ import sys
 import torch
 
 from ab import compare
+from base import sources
 from spark_ds41.tilelang.sparse_mla import HEAD_DIM, SparseMlaV41Plan
 from tests.kernels.attention.test_deepseek_v41_tilelang import _gen, _pack_idx, _pack_swa, _paged
 from tests.kernels.deepseek_v41_contracts import rope_table
@@ -45,7 +46,8 @@ def main():
         if "extend_compact" not in served.kernels:
             plans["extend_compact"] = SparseMlaV41Plan(heads, 128, 512, 128, decode_max_rows=1, split_max_rows=1, **options)
         plans = {route: plan for route, plan in plans.items() if route in plan.kernels}
-        print(heads, "heads: split to", served.split_max_rows, "decode to", served.decode_max_rows, "compact to", served.extend_compact_max_rows, flush=True)
+        print(heads, "heads: split to", served.split_max_rows, "decode to", served.decode_max_rows, "compact to", served.extend_compact_max_rows,
+              sources({route: plan.kernels[route] for route, plan in plans.items()}), flush=True)
         for rows, lives in LIVE.items():
             for live in lives:
                 for indexed in (512, 100):
