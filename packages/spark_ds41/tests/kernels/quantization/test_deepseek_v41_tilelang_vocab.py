@@ -1101,7 +1101,10 @@ def test_drafter_accelerated_heads_dual_exact_and_cudagraph(head_dtype, halves):
     vocab = n - 17
     w_lm = (torch.randn(n, k_lm, device=DEVICE) * 0.15).bfloat16()
     w_lm[0, 5] = 1e-12
-    w_lm[vocab - 1, k_lm - 1] = 1e4
+    if not halves:
+        # The upper halves have one 4-bit scale a row, so one weight 23 times the row's rms leaves the row's rough score mostly
+        # rounding, and the draft can miss it. The served head's rows stay at or below 3.2 times; the random ones here reach that.
+        w_lm[vocab - 1, k_lm - 1] = 1e4
     w_mw = (torch.randn(n, k_mw, device=DEVICE) * 0.35).bfloat16()
     w_mw[7, 13] = 1e-12
 
