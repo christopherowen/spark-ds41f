@@ -78,7 +78,7 @@ def install(cache):
     def loaded():
         module = load()
         if not getattr(module, "_noted", False):
-            for name in ("decode_split_routes", "submit_pool_reads", "pool_select_victims"):
+            for name in ("decode_split_routes", "start_expert_read", "submit_pool_reads", "pool_select_victims"):
                 noted(module, name)
             module._noted = True
         return module
