@@ -642,6 +642,13 @@ class ExpertPackMeta:
         )
 
 
+def _to_host(x: torch.Tensor) -> torch.Tensor:
+    """``x`` in CPU memory. A GPU copy into memory that no one has touched yet takes about
+    8 ms per MiB on GB10, into touched memory 0.02 ms, so the CPU writes it first."""
+    out = torch.zeros(x.shape, dtype=x.dtype)
+    return out.copy_(x.detach())
+
+
 def pack_expert_chunk_bytes(
     meta: ExpertPackMeta,
     gate_up_prepared: tuple[torch.Tensor | None, ...],
@@ -657,20 +664,20 @@ def pack_expert_chunk_bytes(
     if K <= 0:
         return b""
 
-    t13_np = t13.detach().cpu().view(torch.uint8).reshape(K, meta.w13_tiles_slot_bytes).numpy()
-    c13_np = codes13.detach().cpu().view(torch.uint8).reshape(K, meta.w13_codes_slot_bytes).numpy()
-    b13_np = base13.detach().cpu().view(torch.uint8).reshape(K, meta.w13_base_slot_bytes).numpy()
+    t13_np = _to_host(t13).view(torch.uint8).reshape(K, meta.w13_tiles_slot_bytes).numpy()
+    c13_np = _to_host(codes13).view(torch.uint8).reshape(K, meta.w13_codes_slot_bytes).numpy()
+    b13_np = _to_host(base13).view(torch.uint8).reshape(K, meta.w13_base_slot_bytes).numpy()
     tail13_np = (
-        tail13.detach().cpu().view(torch.uint8).reshape(K, meta.w13_tails_slot_bytes).numpy()
+        _to_host(tail13).view(torch.uint8).reshape(K, meta.w13_tails_slot_bytes).numpy()
         if tail13 is not None and meta.w13_tails_slot_bytes > 0
         else None
     )
 
-    t2_np = t2.detach().cpu().view(torch.uint8).reshape(K, meta.w2_tiles_slot_bytes).numpy()
-    c2_np = codes2.detach().cpu().view(torch.uint8).reshape(K, meta.w2_codes_slot_bytes).numpy()
-    b2_np = base2.detach().cpu().view(torch.uint8).reshape(K, meta.w2_base_slot_bytes).numpy()
+    t2_np = _to_host(t2).view(torch.uint8).reshape(K, meta.w2_tiles_slot_bytes).numpy()
+    c2_np = _to_host(codes2).view(torch.uint8).reshape(K, meta.w2_codes_slot_bytes).numpy()
+    b2_np = _to_host(base2).view(torch.uint8).reshape(K, meta.w2_base_slot_bytes).numpy()
     tail2_np = (
-        tail2.detach().cpu().view(torch.uint8).reshape(K, meta.w2_tails_slot_bytes).numpy()
+        _to_host(tail2).view(torch.uint8).reshape(K, meta.w2_tails_slot_bytes).numpy()
         if tail2 is not None and meta.w2_tails_slot_bytes > 0
         else None
     )
