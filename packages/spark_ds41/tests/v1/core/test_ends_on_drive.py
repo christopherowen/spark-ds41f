@@ -151,8 +151,8 @@ class WithDrive:
 
     def save_long_prompts(self):
         """The connector's part: whole dense blocks of prompts that are not short."""
-        for state in self.live.values():
-            request = state.request
+        done = [name for name, state in self.live.items() if state.request.is_finished()]
+        for request in [self.live.pop(name).request for name in done]:
             if request.num_prompt_tokens < MIN_PROMPT:
                 continue
             for gid, _, block_hash, key in self.ends._dense_keys(
@@ -161,17 +161,16 @@ class WithDrive:
                 cached = self.pool.get_cached_block(block_hash, [gid])
                 if cached and key not in self.drive.slabs:
                     self.drive.slabs[key] = dict(self.pages[cached[0].block_id])
-        self.live.clear()
 
     def forget_memory(self):
         """Every block is used for something else."""
         blocks = self.pool.get_new_blocks(self.pool.get_num_free_blocks())
-        for block in blocks:
-            self.pages[block.block_id] = {}
         self.transfers.append(self.drive.take())
         self.queue.append(([], [], NS()))
         self.step += 1
         self.execute()
+        for block in blocks:
+            self.pages[block.block_id] = {}
         self.pool.free_blocks(blocks)
 
 

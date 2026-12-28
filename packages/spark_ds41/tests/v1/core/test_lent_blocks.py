@@ -34,9 +34,8 @@ class LentEngine(WithDrive, SerialEngine):
         take, plain = self.lent.take, self.drive.take
 
         def counted():
-            done = take()
-            self.taken += done
-            return done
+            self.taken += not self.lent.in_use
+            take()
 
         def tell():
             self.flags.append(self.lent.step())
@@ -103,6 +102,18 @@ def test_a_long_answer_takes_them():
     engine = LentEngine(kept=60)
     engine.run(engine.request(words(200), words(14_000, 2)))
     assert engine.taken == 1
+
+
+def test_short_requests_beside_a_long_one_leave_them_to_it():
+    engine = LentEngine()
+    long = engine.request(words(70_000), words(2_000, 2))
+    engine.run(long, *[engine.request(words(900, 5 + i), words(400, 6)) for i in range(3)])
+    assert engine.lent.in_use
+    held = {b.block_id for b in engine.pool.blocks[engine.kept :] if b.block_hash}
+    assert held
+    for turn in range(12):  # they run while the long one's blocks are still cached
+        engine.run(engine.request(words(900, 20 + turn), words(30, 6)))
+    assert not engine.lent.in_use
 
 
 def test_the_cache_can_be_reset_with_and_without_them():

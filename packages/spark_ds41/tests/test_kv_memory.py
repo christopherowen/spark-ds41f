@@ -21,6 +21,7 @@ def cache(monkeypatch):
     monkeypatch.setattr(kv_memory, "kept_bytes", lambda: 64 * MIB)
     monkeypatch.setattr(kv_memory, "_array", lambda: None)
     monkeypatch.setattr(kv_memory, "wanted", True)
+    torch.zeros(1, device="cuda")  # CUDA is up before the KV cache
     with kv_memory.allocation():
         yield utils._allocate_kv_cache_buffer(256 * MIB, torch.device("cuda:0"))
 

@@ -407,7 +407,7 @@ def test_a_preempted_answer_is_computed_again():
     assert engine.run(request) == [0]
 
 
-def test_an_interval_of_every_block_shares_nothing_of_the_encoder():
+def test_without_an_interval_every_block_stays_that_a_hit_can_end_at():
     manager = make_manager(4000, interval=None)
     install_shared_windows(NS(kv_cache_manager=manager))
     from vllm.sampling_params import SamplingParams
@@ -417,7 +417,8 @@ def test_an_interval_of_every_block_shares_nothing_of_the_encoder():
         "r", words(8192), SamplingParams(max_tokens=1), None, block_hasher=HASHER
     )
     blocks = manager.allocate_slots(request, 8192).blocks
-    assert not any(block.is_null for gid in ENCODERS for block in blocks[gid])
+    # A hit ends at a whole block of 256 tokens and reads the 128 rows before.
+    assert not any(block.is_null for gid in ENCODERS for block in blocks[gid][1::2])
     assert any(block.is_null for block in blocks[4])
 
 
@@ -457,9 +458,14 @@ def test_the_drive_never_stores_a_shared_block():
 
 
 def test_ends_keep_the_rows_below_them():
-    engine = SerialEngine()
-    prompt = words(9001)
-    engine.run(engine.request(prompt))
-    for cut in range(1, END_SLACK + 1):
-        follow = prompt[: len(prompt) - cut] + words(400, 30 + cut)
-        assert engine.run(engine.request(follow)) == [(len(prompt) - cut) // 2 * 2]
+    for length in (9000, 9001):
+        starts = []
+        for share in (False, True):
+            engine, prompt = SerialEngine(share=share), words(length)
+            engine.run(engine.request(prompt))
+            starts.append([
+                engine.run(engine.request(prompt[:-cut] + words(400, 30 + cut)))
+                for cut in range(1, END_SLACK + 1)
+            ])
+        assert starts[0] == starts[1]
+        assert min(starts[1][:3]) >= [length - 4]

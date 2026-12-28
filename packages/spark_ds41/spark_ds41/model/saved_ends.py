@@ -35,6 +35,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from collections.abc import Iterable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from itertools import zip_longest
 from typing import Any
@@ -539,14 +540,12 @@ class SavedEnds:
         # The blocks that are there must not be handed out for those that are not.
         pool.touch(present)
         count = len(missing) + len(tail_keys)
-        if count + SPARE_BLOCKS > pool.get_num_free_blocks():
-            lent = LentBlocks.of(pool)
-            if lent is not None:
-                lent.take()
-        if count + SPARE_BLOCKS > pool.get_num_free_blocks():
-            pool.free_blocks(present[::-1])
-            return
-        blocks = pool.get_new_blocks(count)
+        lent = LentBlocks.of(pool)
+        with nullcontext() if lent is None else lent.serving(request):
+            if count + SPARE_BLOCKS > pool.get_num_free_blocks():
+                pool.free_blocks(present[::-1])
+                return
+            blocks = pool.get_new_blocks(count)
         dense, tail = blocks[: len(missing)], blocks[len(missing) :]
 
         def done(ok: bool) -> None:
