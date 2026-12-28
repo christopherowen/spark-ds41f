@@ -8,6 +8,7 @@ The sparse MLA stores WO-A's input: its output rotated back and through
 ``act_quant`` (``wo_input``), checked bit for bit on its own.
 """
 
+import math
 import os
 import shutil
 import subprocess
@@ -667,6 +668,59 @@ def test_indexer_publishes_candidates(page_size=64, rows=2, context=20000):
     blocks, block_counts = _ref_topk(scores, extent, CANDIDATE_BLOCKS, CANDIDATE_BLOCK)
     assert torch.equal(candidate_out, blocks)
     assert torch.equal(counts, block_counts)
+
+
+@pytest.mark.parametrize("candidate_blocks", [False, True])
+def test_indexer_routes_agree_on_whole_requests(
+    monkeypatch, candidate_blocks, requests=2, page_size=128, context=20000
+):
+    """One request's six rows take the scorer of all positions, larger steps block maxima.
+    Two requests of six rows, each with its own pages and with dead rows after its kept
+    drafts, select the same positions by either."""
+    rows, width = 6 * requests, 524_288
+    inp = _index_inputs(rows, context, page_size)
+    first = torch.arange(rows, device=DEVICE) // 6 * 6
+    inp["page_table"] = inp["page_table"][first].contiguous()
+    kept = torch.arange(rows, device=DEVICE) % 6 < 3
+    inp["lengths"] = torch.where(kept, inp["lengths"][first], 0).to(torch.int32)
+    wide = IndexerV41Plan(2 * width, page_size, candidate_blocks=candidate_blocks)
+    plan = IndexerV41Plan(width, page_size, candidate_blocks=candidate_blocks)
+    assert not plan._should_use_blockmax(6) and not wide._should_use_blockmax(6)
+    assert wide._should_use_blockmax(7)
+    assert all(plan._should_use_blockmax(n) for n in (12, 16, 24, 48, 60, 96, 128))
+    keys = ("q_packed", "q_scales", "weights", "pool", "page_table", "lengths", "active")
+    outs = []
+    for blockmax in (False, True):
+        monkeypatch.setattr(
+            IndexerV41Plan, "_should_use_blockmax", lambda _plan, _rows, b=blockmax: b
+        )
+        extra = {}
+        if candidate_blocks:
+            extra = dict(
+                candidate_out=torch.zeros(
+                    (rows, CANDIDATE_BLOCKS), dtype=torch.int32, device=DEVICE
+                ),
+                candidate_out_lengths=torch.zeros(
+                    (rows,), dtype=torch.int32, device=DEVICE
+                ),
+            )
+        out, _ = plan.run(*(inp[k] for k in keys), **extra)
+        outs.append([out[kept]] + [value[kept] for value in extra.values()])
+    for dense, pruned in zip(*outs):
+        assert torch.equal(dense, pruned)
+
+
+def test_indexer_peak_scratch_covers_every_smaller_launch(page_size=128):
+    """What is reserved for the largest launch holds each smaller one, by either route."""
+
+    def size(specs):
+        return sum(math.prod(shape) * dtype.itemsize for shape, dtype in specs)
+
+    for candidate_blocks in (False, True):
+        plan = IndexerV41Plan(524_288, page_size, candidate_blocks=candidate_blocks)
+        for most in (6, 16, 31, 48, 96, 97, 128, 256):
+            peak = max(size(specs) for specs in plan.peak_scratch_specs(most))
+            assert all(size(plan.scratch_specs(n)) <= peak for n in range(1, most + 1))
 
 
 def _poison_past_live(page_table, lengths, page_size, seed=11):
