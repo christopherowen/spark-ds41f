@@ -2696,11 +2696,9 @@ class GlobalExpertSlotPool:
             left = dict(v.expert_slot_pairs(before))
             ranked = [e for e in dict.fromkeys(int(e) for e in init_exps) if e in left]
             reads += [(rank, v.view_id, e, left[e]) for rank, e in enumerate(ranked)]
-        self._start_first_fill([read[1:] for read in sorted(reads)])
+        self._start_first_fill([read[1:] for read in sorted(reads)], FIRST_FILL_BATCH)
 
-    def _start_first_fill(
-        self, reads: list[tuple[int, int, int]], batch: int = FIRST_FILL_BATCH
-    ) -> None:
+    def _start_first_fill(self, reads: list[tuple[int, int, int]], batch: int) -> None:
         """Read ``(layer, expert, slot)`` in this order, in a thread of its own, ``batch``
         experts at a time.
 
@@ -2818,7 +2816,8 @@ class GlobalExpertSlotPool:
                 tick=self.step_tick(is_prefill=True),
             )
         self._start_first_fill(
-            [(vid, e, int(self.views[vid].expert_to_slot_np[e])) for vid, e in rest]
+            [(vid, e, int(self.views[vid].expert_to_slot_np[e])) for vid, e in rest],
+            FIRST_FILL_BATCH,
         )
 
     @contextlib.contextmanager
@@ -2906,10 +2905,7 @@ class GlobalExpertSlotPool:
             kept[slots[(slots >= 0) & (shares >= IDLE_KEEP_SHARE)]] = True
             cold = np.flatnonzero((slots < 0) & (shares >= IDLE_READ_SHARE))
             cold = cold[np.argsort(-shares[cold], kind="stable")][:IDLE_PER_LAYER]
-            wanted += [
-                (-float(shares[e]), vid, int(e))
-                for e in cold
-            ]
+            wanted += [(-float(shares[e]), vid, int(e)) for e in cold]
         if not wanted:
             return []
         torch.cuda.synchronize(self.device)  # the last step's kernels may still read slots
