@@ -1,0 +1,51 @@
+--- a/expert_slots/prepared.py	2026-12-28 02:03:31
++++ b/expert_slots/prepared.py	2026-12-28 02:03:31
+@@ -20,6 +20,23 @@
+ 
+ logger = logging.getLogger("vllm." + __name__)
+ 
++LOAD_PROFILE = None  # measurement only: from the first check to the end of the load
++
++
++def report_load_profile() -> None:
++    global LOAD_PROFILE
++    if LOAD_PROFILE is None:
++        return
++    import io
++    import pstats
++
++    LOAD_PROFILE.disable()
++    for order in ("tottime", "cumulative"):
++        text = io.StringIO()
++        pstats.Stats(LOAD_PROFILE, stream=text).sort_stats(order).print_stats(45)
++        logger.info("[load_profile] %s\n%s", order, text.getvalue())
++    LOAD_PROFILE = None
++
+ _PARAMS = {
+     ("w1", "weight"): "w13_weight",
+     ("w3", "weight"): "w13_weight",
+@@ -48,6 +65,12 @@
+     whose file is not good registers only when its last expert has been read. Then, and
+     without files, the load goes on as if this had not been called.
+     """
++    global LOAD_PROFILE
++    if LOAD_PROFILE is None:
++        import cProfile
++
++        LOAD_PROFILE = cProfile.Profile()
++        LOAD_PROFILE.enable()
+     from spark_ds41.direct_io.weight_transfer import flush_weight_transfers
+     from spark_ds41.tilelang.moe_experts import experts_plan
+     from vllm.model_executor.model_loader.reload.layerwise import (
+--- a/model/model_state.py	2026-12-28 02:03:31
++++ b/model/model_state.py	2026-12-28 02:03:31
+@@ -61,6 +61,9 @@
+         encoder_cache: EncoderCache | None,
+         device: torch.device,
+     ):
++        from spark_ds41.expert_slots.prepared import report_load_profile
++
++        report_load_profile()
+         super().__init__(vllm_config, model, encoder_cache, device)
+         self.ced_state: CEDState | None = None
+         self._ced_prompt_logprobs: set[str] = set()

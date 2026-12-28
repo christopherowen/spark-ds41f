@@ -18,6 +18,7 @@ ideas kv-to-slots-3 kv-to-slots c1,c4
 repeats kv-to-slots-4 kv-to-slots c1,c4
 repeats copy30-3 copy30 c1,c4
 repeats base-5 base copy,c1,c4
+repeats start-marks-1 start-marks none
 repeats chunk-64k-3 chunk-64k short,c1,prefill,long,again
 chunks chunk-64k-1 chunk-64k short,c1,prefill,long,again
 chunks base-3 base short,c1,prefill,long,again

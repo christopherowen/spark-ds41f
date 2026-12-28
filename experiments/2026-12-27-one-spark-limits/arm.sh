@@ -15,6 +15,9 @@ for copy in base marks; do
     git archive "$BASE:packages/spark_ds41/spark_ds41" | tar -x -C "$copies/$copy" || exit 1
 done
 patch -s "$copies/marks/expert_slots/cache.py" "$here/gpu-marks.patch" || exit 1
+mkdir -p "$copies/start-marks"
+git archive HEAD:packages/spark_ds41/spark_ds41 | tar -x -C "$copies/start-marks" || exit 1
+patch -s -p1 -d "$copies/start-marks" < "$here/start-marks.patch" || exit 1
 t0=$(date +%s.%N)
 bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --unqualified-shape > "$out/start.txt" 2>&1
 code=$?
