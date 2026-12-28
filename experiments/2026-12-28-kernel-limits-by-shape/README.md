@@ -59,6 +59,8 @@ Every kernel below has a fault of its own at the row counts where a setting won.
    is also half of what the other decode tiles read at a time; a wider one is timed beside it.
 7. **The guess of the next layer's experts** (`router_lookahead_topk`, 39 launches a step of 8 us, one and two Sparks) finds each of its 6 or 8 picks in eight stages with a barrier at each.
    Five of them stay inside a warp and need none.
+8. **The norm with its cast** (`norm_forward_and_per_token_cast`, 86 launches a step of 2.3 to 2.6 us on every number of Sparks) reads its weight in three to five steps after a barrier, with
+   stores between them; `copy_valid_routes` (45 a step, one and two Sparks) copies a row in three such steps. Both now read first and store after.
 
 `tools/chained.py` lists every loop of the package that reads an input tensor and stores to an output tensor in turn, the pattern of 3 and 4.
 

@@ -55,9 +55,25 @@ def copy_valid_routes_kernel(dtype: str = "bfloat16"):
             pos = route_pos[r]
             if pos >= 0:
                 if aligned != 0:
-                    for col in T.serial(tx * vec, hidden, 256 * vec):
-                        piece = T.ldg128(y_src[pos, col])
-                        T.stg128(y_dst[r, col], piece)
+                    # Four vectors are read before the first is stored: a load after a store
+                    # waits for L2 behind the load before that store.
+                    step = 256 * vec
+                    for col in T.serial(tx * vec, hidden, 4 * step):
+                        piece0 = T.ldg128(y_src[pos, col])
+                        piece1 = T.ldg128(y_src[pos, col + step], pred=col + step < hidden)
+                        piece2 = T.ldg128(
+                            y_src[pos, col + 2 * step], pred=col + 2 * step < hidden
+                        )
+                        piece3 = T.ldg128(
+                            y_src[pos, col + 3 * step], pred=col + 3 * step < hidden
+                        )
+                        T.stg128(y_dst[r, col], piece0)
+                        if col + step < hidden:
+                            T.stg128(y_dst[r, col + step], piece1)
+                        if col + 2 * step < hidden:
+                            T.stg128(y_dst[r, col + 2 * step], piece2)
+                        if col + 3 * step < hidden:
+                            T.stg128(y_dst[r, col + 3 * step], piece3)
                 else:
                     for col in T.serial(tx, hidden, 256):
                         y_dst[r, col] = y_src[pos, col]

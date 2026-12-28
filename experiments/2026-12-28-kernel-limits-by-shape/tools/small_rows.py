@@ -3,10 +3,58 @@ import torch
 
 from ab import compare
 from base import load, sources
-from spark_ds41.tilelang import engram as new_engram, mhc as new_mhc
+from spark_ds41.tilelang import engram as new_engram, expert_offload as new_offload, mhc as new_mhc, norm as new_norm
 from vllm.config import VllmConfig, set_current_vllm_config
 
 H, DEVICE = 5120, "cuda"
+
+
+def norm_call(module, *args, **options):
+    """The kernel and the arguments that the module's own function launches."""
+    seen, name = {}, "get_norm_forward_and_per_token_cast_kernel_cuda"
+    make = getattr(module, name)
+
+    def record(**config):
+        seen["kernel"] = make(**config)
+        return lambda *a: seen.update(args=a)
+
+    setattr(module, name, record)
+    try:
+        module.norm_forward_and_per_token_cast_impl(*args, **options)
+    finally:
+        setattr(module, name, make)
+    return seen["kernel"], seen["args"]
+
+
+def norms_and_copies(gen):
+    f32 = lambda *shape: torch.randn(shape, generator=gen, device=DEVICE)
+    old_norm, old_offload = load("norm"), load("expert_offload")
+    for hidden in (512, 1280, 5120):  # the attention front's values, its queries, a whole state
+        for with_bf16 in (True, False):
+            for rows in (1, 6, 12, 24, 48, 128, 1024, 8192):
+                x, weight = f32(rows, hidden).bfloat16(), f32(hidden).bfloat16()
+                options = dict(round_sf=True, use_packed_ue8m0=True, with_out_bf16=with_bf16, use_pdl=True)
+                kernels, args = {}, None
+                for name, module in (("base", old_norm), ("new", new_norm)):
+                    kernels[name], own = norm_call(module, x, weight, 1e-6, "e4m3", 32, **options)
+                    args = args or own
+                if rows == 1:
+                    print("norm", hidden, with_bf16, sources(kernels), flush=True)
+                keep, outs = x.clone(), [a for i, a in enumerate(args) if i in (1, 2, 3, 6) and a is not None]
+                run = lambda kernel: lambda i: kernel(*args)
+                compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: outs, count=1, served=lambda i: x.copy_(keep),
+                        note=dict(kernel="norm_cast", hidden=hidden, bf16=with_bf16, rows=rows))
+    kernels = {"base": old_offload.copy_valid_routes_kernel("bfloat16"), "new": new_offload.copy_valid_routes_kernel("bfloat16")}
+    print("copy_valid_routes", sources(kernels), flush=True)
+    for routes in (6, 36, 72, 288):
+        for valid in (0.3, 1.0):
+            src, out = f32(routes, H).bfloat16(), torch.empty((routes, H), dtype=torch.bfloat16, device=DEVICE)
+            pos = torch.where(torch.rand(routes, generator=gen, device=DEVICE) < valid, torch.randperm(routes, generator=gen, device=DEVICE), -1).to(torch.int32)
+            out.zero_()  # rows without a source stay as they are
+            keep = src.clone()
+            run = lambda kernel: lambda i: kernel(src, pos, out, 1)
+            compare({k: run(v) for k, v in kernels.items()}, "base", lambda i: [out], count=1, served=lambda i: src.copy_(keep),
+                    note=dict(kernel="copy_valid_routes", routes=routes, valid=valid))
 
 
 def main():
@@ -16,6 +64,7 @@ def main():
     empty = lambda dtype, *shape: torch.empty(shape, dtype=dtype, device=DEVICE)
     old_mhc, old_engram = load("mhc"), load("engram")
     with set_current_vllm_config(VllmConfig()):
+        norms_and_copies(gen)
         mixes, mult, splits = new_mhc.MIXES, new_mhc.MULT, H // new_mhc.BLOCK_H
         for write in (True, False):
             make = lambda module: module.finalize_prefill(H, H * mult, 1e-6, 1e-6, 3, 1e-6, write_bf16=write)
