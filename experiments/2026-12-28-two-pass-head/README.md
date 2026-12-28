@@ -204,7 +204,8 @@ part of the vocabulary weights lies in the display's memory, so how much of it b
 
 ## Still to run
 
-On one dgx node with 64 KiB pages (at least 160 GB free, so not dgx1), captures in `~/two-pass-head/inputs`, the node's hold naming this work:
+On one dgx node with 64 KiB pages (dgx4; at least 160 GB free, so not dgx1), this branch checked out in `~/two-pass-head/repo`, captures in
+`~/two-pass-head/inputs`, the node's hold naming this work and no engine running:
 `node.sh tests` (about 20 minutes: unit tests, both ways of reading on the captured steps, steps joined to 24, 48 and 100 rows, the drafter, a
 sweep of settings), then `node.sh boots` (about 80 minutes: r10 without and with the change in turn, two boots each, 5,640 slots in all). The prompts of
 the boots are not those of the capture. Numbers from there are not compared with those above.

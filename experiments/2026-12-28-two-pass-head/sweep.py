@@ -76,6 +76,13 @@ def main():
         layer.tilelang_vocab_greedy[tile] = tuple(kernels)
         layer._tilelang_vocab_halves_kernels[tile] = two
 
+    for name in list(ready):  # a setting that needs more shared memory than a block may have fails only when it is launched
+        try:
+            use(*name)
+            bench.head(layer, steps[0])
+        except Exception as error:
+            print(*name, "does not run:", str(error).splitlines()[-1][:150], flush=True)
+            del ready[name]
     whole, parts, wrong = defaultdict(list), defaultdict(list), defaultdict(int)
     for s in steps:
         use("served", None)
