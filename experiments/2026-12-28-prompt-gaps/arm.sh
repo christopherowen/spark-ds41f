@@ -15,9 +15,6 @@ fi
 rm -rf cache/engine && mkdir -p "$out" cache/engine cache/kv
 sudo -n rm -f cache/kv/kv_slots.bin # each boot starts without saved prompts
 git archive "$version:packages/spark_ds41/spark_ds41" | tar -x -C cache/engine || exit 1
-rm -rf cache/vllm && mkdir -p cache/vllm # the image's files that the shared vocabulary patches
-docker run --rm --network none --entrypoint tar "$(jq -r .set.container.image $profile)" -C /opt/spark-ds41f/candidate/vllm -c vllm/tokenizers tests/tokenizers_ | tar -x -C cache/vllm || exit 1
-for change in experiments/2026-12-28-memory-for-experts/vllm/*.patch; do patch -s -p1 -d cache/vllm < "$change" || exit 1; done
 if [[ -n ${MARKS:-} ]]; then  # the second patch fits versions with this change
     marks=marks.patch; grep -q SPLIT_MIN_ROWS cache/engine/expert_slots/cache.py && marks=marks-gaps.patch
     patch -s -p1 -d cache/engine < "$here/$marks" || exit 1
@@ -27,7 +24,8 @@ until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do 
 health() {  # the drive slows itself down when it gets hot
     echo "$1: $(sudo -n nvme smart-log /dev/nvme0n1 | awk -F: '/^temperature|Trans Count|Total Time/{gsub(/[ \t]+/, " "); printf "%s;", $0}') gpu $(nvidia-smi --query-gpu=temperature.gpu,clocks.sm --format=csv,noheader)"
 }
-{ date -u +%FT%TZ; health before; hostname; git rev-parse HEAD "$version"; echo "marks ${MARKS:-no} flat ${FLAT:-no} $(jq -c .set.expert_offload $profile)"; } > "$out/summary.txt"
+others() { echo "$1: $(ps -eo pid,etimes,pcpu,args | awk '$4 == "du" {print}' | xargs -d '\n' echo "du:") $(awk '/^(MemFree|Cached|MemAvailable)/{printf "%s %.1f GiB ", $1, $2 / 1048576}' /proc/meminfo)"; }
+{ date -u +%FT%TZ; health before; others before; hostname; git rev-parse HEAD "$version"; echo "marks ${MARKS:-no} flat ${FLAT:-no} $(jq -c .set.expert_offload $profile)"; } > "$out/summary.txt"
 bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape > "$out/start.txt" 2>&1
 code=$?
 echo "start exit $code" | tee -a "$out/summary.txt"
@@ -40,7 +38,7 @@ fi
 if [[ $code == 0 ]]; then
     PYTHONPATH=${SONAR:?} timeout 1500 python3 "$here/client.py" http://127.0.0.1:8000 "$out/client.json" "$groups" 2>&1 | tee "$out/client.txt"
 fi
-health after >> "$out/summary.txt"
+{ health after; others after; } >> "$out/summary.txt"
 docker logs --timestamps $engine > "$out/engine.log" 2>&1
 grep -E "\[prompt_(gpu|mem)\]" "$out/engine.log" | cut -c1-1600 > "$out/marks.txt"; [[ -s $out/marks.txt ]] || rm "$out/marks.txt"
 grep -E "init engine|startup complete|memory_breakdown|global_slots|prompt_memory\]|stay without memory|KV cache size" "$out/engine.log" | cut -c1-420 | tail -16 >> "$out/summary.txt"
