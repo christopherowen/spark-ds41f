@@ -122,7 +122,7 @@ EARLY_PARAMETERS: dict[str, set[str]] = {
     "compress_gather_partial_state": {"counts", "positions", "starts", "table"},
     "indexer_mxfp4_quantize": {"CosSin", "Positions", "Slots", "Weight"},
     "mhc_finalize": {"base", "scale", "weight"},
-    "moe_combine": {"RoutePos", "Shared", "Weights"},
+    "moe_combine": {"RoutePos", "Weights"},
     "moe_grouped_fp8_fp4_gemm": {
         "B",
         "BT",
