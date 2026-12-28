@@ -1,0 +1,98 @@
+{
+  "status": "measured",
+  "runs": {
+    "tp1": {
+      "trace": [
+        "runs/trace-1-steps.jsonl.gz",
+        "runs/trace-2-steps.jsonl.gz (final code)"
+      ],
+      "paired": [
+        "runs/ab-1.json.gz"
+      ],
+      "by_list": [
+        "runs/ab-2.json.gz",
+        "runs/ab-3.json.gz",
+        "runs/ab-4.json.gz"
+      ],
+      "traps": [
+        "runs/traps-1.json",
+        "runs/traps-final-tp1.json"
+      ]
+    },
+    "tp2-switched": {
+      "by_list": [
+        "runs/tp2-1.json.gz",
+        "runs/tp2-2.json.gz"
+      ],
+      "traps": [
+        "runs/traps-tp2.json",
+        "runs/traps-final-tp2.json"
+      ],
+      "gates": [
+        "runs/check-base-tp2.txt",
+        "runs/check-base-tp2-again.txt",
+        "runs/check-final-tp2.txt",
+        "runs/check-final-tp2-again.txt",
+        "runs/check-final-tp2-fresh.txt",
+        "runs/batch-final-tp2.txt"
+      ]
+    },
+    "tp3": "not measured",
+    "tp4": "not measured"
+  },
+  "summary": {
+    "kept_arm": 3,
+    "tp1_single_answer_seconds": {
+      "before": 5.57,
+      "change": -0.107,
+      "ci95": 0.074,
+      "without_first_pass": {
+        "change": -0.16,
+        "ci95": 0.073
+      }
+    },
+    "tp1_next_turn_first_token_seconds": {
+      "before": 0.83,
+      "change": -0.001,
+      "ci95": 0.025
+    },
+    "tp1_last_step_ms": {
+      "before": 259,
+      "after": 138,
+      "ci95": 24
+    },
+    "tp1_step_after_the_end_ms": {
+      "before": 160,
+      "after": 152,
+      "ci95": 23
+    },
+    "tp2_single_answer_seconds": {
+      "before": 1.62,
+      "change": -0.026,
+      "ci95": 0.009
+    },
+    "tp2_next_turn_first_token_seconds": {
+      "before": 0.219,
+      "change": -0.001,
+      "ci95": 0.006
+    },
+    "minimum_host_mem_available_gib": "not recorded",
+    "request_failures": 0,
+    "quality_gate": {
+      "same_answers": "49 of 49 prompts on tp1, 45 of 45 on tp2",
+      "batch_invariance_tp2": "pass",
+      "saved_ends_tp2_wrong": {
+        "before": [
+          2,
+          9
+        ],
+        "after": [
+          10,
+          10,
+          6
+        ]
+      },
+      "saved_ends_tp1": "not run"
+    }
+  }
+}

@@ -409,7 +409,8 @@ class ExpertOffloadConfig:
     # otherwise. Needs ``slot_memory`` ``"device"``.
     prefill_scratch_in_slots: bool = False
     # How many of ``global_slots`` have memory only between long prompts, which need it for
-    # their hidden states. Needs ``slot_memory`` ``"device"``.
+    # their hidden states and for the buffers of ``prompt_memory``. Needs ``slot_memory``
+    # ``"device"``.
     prefill_memory_slots: int = 0
 
     @property

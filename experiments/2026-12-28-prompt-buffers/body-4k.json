@@ -1,0 +1,12 @@
+{
+  "notes": "buffers with 4,096 rows of each buffer always in memory, so that prompts below that drop no experts; 41 fewer experts pay for the rows and for the room such a prompt step needs. The code change is in the commit.",
+  "extends": {
+    "config": "experiments/2026-12-28-prompt-buffers/buffers.json"
+  },
+  "set": {
+    "expert_offload": {
+      "global_slots": 5472,
+      "prefill_memory_slots": 526
+    }
+  }
+}

@@ -7,7 +7,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from spark_ds41 import lite
+from spark_ds41 import lite, prompt_memory
 from spark_ds41.direct_io import lora_endpoint, weightless
 from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
 from vllm.config import VllmConfig, get_layers_from_vllm_config
@@ -62,6 +62,12 @@ class DeepseekV41ModelState(DefaultModelState):
         device: torch.device,
     ):
         super().__init__(vllm_config, model, encoder_cache, device)
+        runner = getattr(self, "encoder_runner", None)
+        embeds = getattr(runner, "inputs_embeds", None)
+        if embeds is not None and prompt_memory.enabled():
+            shape, dtype = embeds.shape, embeds.dtype
+            runner.inputs_embeds = embeds = None  # two of them would not fit side by side
+            runner.inputs_embeds = prompt_memory.chunk_buffer(*shape, dtype=dtype, device=device)
         self.ced_state: CEDState | None = None
         self._ced_prompt_logprobs: set[str] = set()
         self._ced_prefix_start: dict[str, int] = {}

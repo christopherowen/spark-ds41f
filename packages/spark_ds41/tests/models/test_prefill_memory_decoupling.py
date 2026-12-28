@@ -457,7 +457,7 @@ class TestHostPrefillMemoryDecoupling(unittest.TestCase):
                 if (
                     "self.hidden_states.shape" in seg
                     and "torch.empty(0" in seg
-                    and "torch.zeros(" in seg
+                    and "chunk_buffer(" in seg
                 ):
                     guarded = True
                     break

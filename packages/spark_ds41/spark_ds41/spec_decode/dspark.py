@@ -37,6 +37,7 @@ from vllm.distributed import (
 )
 from vllm.logger import init_logger
 from spark_ds41.lite import COUPLED_DRAFT_DIVISOR, get_lite_config
+from spark_ds41.prompt_memory import chunk_buffer
 from spark_ds41.sampling import tilelang_inputs
 from spark_ds41.sampling.gumbel import gumbel_sample
 from spark_ds41.scheduler.draft_depth import MAX_LONG_REQUESTS, short_block
@@ -297,6 +298,10 @@ class DSparkSpeculator(DFlashSpeculator):
 
     def add_request(self, req_index: int, new_req_data: Any) -> None:
         super().add_request(req_index, new_req_data)
+        if self.set_stop_tokens is not None:
+            self.set_stop_tokens(
+                req_index, getattr(new_req_data, "sampling_params", None)
+            )
         if hasattr(self, "_lite_slot_mask"):
             from spark_ds41 import lite
 
@@ -352,7 +357,7 @@ class DSparkSpeculator(DFlashSpeculator):
             or self.hidden_states.dtype != self.dtype
         ):
             self.hidden_states = torch.empty(0, dtype=self.dtype, device=device)
-            self.hidden_states = torch.zeros(
+            self.hidden_states = chunk_buffer(
                 self.max_num_tokens, draft_hidden, dtype=self.dtype, device=device
             )
 

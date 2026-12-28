@@ -1,0 +1,25 @@
+{
+  "notes": "release 1221 (the r13z12 image has its source trees) on tp2-switched, with a line that prints the drafter's mask embedding on each node.",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp2-switched-dev.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{home}/spark-lab/agents/temp0-repeatability/pkg/r1221mask/dspark.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/model/dspark.py",
+          "ro"
+        ]
+      ]
+    },
+    "deployment": {
+      "path": "{home}/spark-lab/agents/temp0-repeatability/repo"
+    }
+  }
+}

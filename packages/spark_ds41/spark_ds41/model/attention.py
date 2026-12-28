@@ -48,6 +48,7 @@ from spark_ds41.model.sparse_mla import (
     DeepseekV41Metadata,
     tilelang_builder_kernels,
 )
+from spark_ds41.prompt_memory import chunk_buffer
 from spark_ds41.scheduler.draft_depth import TRAINED_BLOCK
 from spark_ds41.tilelang import prepare
 from spark_ds41.tilelang.gemm import DECODE_ROWS
@@ -1205,7 +1206,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         for name, shape, dtype in self._staging_specs:
             tensor = getattr(self, name, None)
             if tensor is None or tuple(tensor.shape) != shape or tensor.dtype != dtype:
-                setattr(self, name, torch.empty(shape, dtype=dtype, device=device))
+                if shape[0] == self.capacity:  # a row for each of the step's
+                    tensor = chunk_buffer(*shape, dtype=dtype, device=device, fill=None)
+                else:
+                    tensor = torch.empty(shape, dtype=dtype, device=device)
+                setattr(self, name, tensor)
         if self.indexer is not None:
             self._active.fill_(self._index_width * self._index_page)
         if torch.device(device).type == "cuda":

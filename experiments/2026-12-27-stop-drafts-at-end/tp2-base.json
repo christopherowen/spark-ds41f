@@ -1,0 +1,22 @@
+{
+  "notes": "tp2-dev with the base commit's spark_ds41 (01a738b523c) mounted instead of the checkout's: the engine before the change, for the gates.",
+  "extends": {
+    "config": "experiments/2026-12-27-stop-drafts-at-end/tp2-dev.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{home}/spark-lab/agents/stop-drafts-at-end/base/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    }
+  }
+}

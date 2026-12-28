@@ -15,6 +15,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from spark_ds41 import prompt_memory
 from spark_ds41.runner.prompt_rows import PromptRow, PromptRows
 from spark_ds41.runner.step_kernels import (
     declare_block_table_kernels,
@@ -147,6 +148,8 @@ class SparkModelRunnerMixin:
                 pool = GlobalExpertSlotPool.get_active_pool()
                 if pool is not None:
                     pool.pause_first_fill()  # no other thread may use CUDA during a capture
+                if not profile_only:
+                    prompt_memory.back_workspaces()
                 if orig_needs is not None and orig_needs(self):
                     return orig_capture(self, profile_only=profile_only)
                 if not SparkModelRunnerMixin._speculator_needs_cudagraph_capture(self):
@@ -1590,6 +1593,7 @@ class SparkModelRunnerMixin:
             av._lite_req_ids = ms._lite_req_ids
         if spec is not None and hasattr(spec, "confidence_correction"):
             spec.confidence_correction = av.correct_confidences
+            spec.set_stop_tokens = av.set_stop_tokens
         cg_mgr = getattr(self, "cudagraph_manager", None)
         if (
             cg_mgr is not None

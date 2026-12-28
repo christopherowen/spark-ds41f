@@ -12,6 +12,7 @@ from vllm.model_executor.layers import linear as linear_layers
 from vllm.model_executor.layers.attention_layer_base import AttentionLayerBase
 from vllm.model_executor.layers.linear import MergedColumnParallelLinear
 from spark_ds41.model.sparse_mla import SLOT_DTYPE, DeepseekV41Backend
+from spark_ds41.prompt_memory import chunk_buffer
 from vllm.v1.attention.backend import MultipleOf
 from vllm.v1.kv_cache_interface import AttentionSpec
 
@@ -116,7 +117,7 @@ class _SharedCompressorBuffers:
         self, device: torch.device, t: int, r: int, ratio: int, tp_size: int = 1
     ) -> None:
         def alloc(shape, dtype):
-            return torch.empty(shape, dtype=dtype, device=device)
+            return chunk_buffer(*shape, dtype=dtype, device=device, fill=None)
 
         val_dtype = torch.float32 if ratio == 2 else torch.bfloat16
         part_cols = _compressor_part_cols(tp_size)

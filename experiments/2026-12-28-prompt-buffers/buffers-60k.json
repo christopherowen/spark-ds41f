@@ -1,0 +1,16 @@
+{
+  "notes": "buffers with chunks of 61,440 tokens. The chunk's own buffers hold experts between long prompts; the larger KV cache does not. During long prompts 4,150 experts keep their memory.",
+  "extends": {
+    "config": "experiments/2026-12-28-prompt-buffers/buffers.json"
+  },
+  "set": {
+    "sizing": {
+      "max_num_batched_tokens": 61488,
+      "kv_cache_memory_bytes": 4466933760
+    },
+    "expert_offload": {
+      "global_slots": 5366,
+      "prefill_memory_slots": 1216
+    }
+  }
+}

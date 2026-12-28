@@ -1,0 +1,51 @@
+== summary.txt
+start exit 0 after 94.802343521 s
+2026-12-28T03:25:03.218586268Z (EngineCore pid=83) INFO 12-28 03:25:03 [prepared.py:161] Prepared expert files of 40 layers are good (160 experts compared with the checkpoint): 92160 expert tensors stay unread
+2026-12-28T03:25:04.720539562Z (EngineCore pid=83) INFO 12-28 03:25:04 [direct_loader.py:1549] Loading weights took 13.61 seconds
+2026-12-28T03:25:05.131657486Z (EngineCore pid=83) INFO 12-28 03:25:05 [model.py:3263] DS4.1 expert disk cache stats: {'background_writes_queued': 0, 'background_writes_completed': 0, 'background_writes_skipped_low_disk': 0, 'background_write_errors': 0, 'cached_starts': 40, 'spot_checks_passed': 40, 'spot_checks_failed': 0, 'rebuilds': 0, 'stale_tmp_cleaned': 0, 'prepared_experts_total': 160}
+2026-12-28T03:25:05.470268354Z (EngineCore pid=83) INFO 12-28 03:25:05 [direct_loader.py:1421] Direct loader: weights loaded, 13.83 GB of checkpoint payload in 13.61 s (1.02 GB/s); 13.86 GB read from disk, 0.00 GB BF16 expanded in the ring, 0.00 GB converted in the GPU scratch, 0.00 GB copied by Torch
+2026-12-28T03:25:07.942707074Z (EngineCore pid=83) INFO 12-28 03:25:07 [prepared.py:161] Prepared expert files of 3 layers are good (12 experts compared with the checkpoint): 2304 expert tensors stay unread
+2026-12-28T03:25:08.095716950Z (EngineCore pid=83) INFO 12-28 03:25:08 [direct_loader.py:1549] Loading weights took 1.23 seconds
+2026-12-28T03:25:18.723309470Z (EngineCore pid=83) INFO 12-28 03:25:18 [direct_loader.py:1421] Direct loader: weights loaded, 0.94 GB of checkpoint payload in 1.23 s (0.76 GB/s); 0.94 GB read from disk, 0.00 GB BF16 expanded in the ring, 0.00 GB converted in the GPU scratch, 0.00 GB copied by Torch
+2026-12-28T03:25:36.892655951Z (EngineCore pid=83) INFO 12-28 03:25:36 [mixin.py:391] [memory_breakdown] rank=0 weights=11.78 GiB kv_cache=2.56 GiB workspace=0.66 GiB other_torch_allocated=1.31 GiB torch_allocated=16.31 GiB torch_reserved=16.44 GiB torch_allocator_slack=0.13 GiB peak_activation=0.0 GiB cudagraph=1.65 GiB non_torch_cuda=101.98 GiB free_memory=4.77 GiB
+2026-12-28T03:25:36.893547802Z (EngineCore pid=83) INFO 12-28 03:25:36 [core.py:460] init engine (profile, create kv cache, warmup model) took 17.27 s
+2026-12-28T03:25:38.118273871Z INFO:     Application startup complete.
+2026-12-28T03:24:33.492561575Z
+== client.txt
+03:25:54 warm ttft [1.11] decode 13.89 prompt [11] out [192] sha ['53d0aa120fee'] GB 118.6 low GiB 4.64 errors []
+03:26:06 warm ttft [1.67] decode 18.74 prompt [15] out [192] sha ['e4ac424339d3'] GB 120.0 low GiB 4.71 errors []
+03:26:20 warm ttft [1.26] decode 15.67 prompt [11] out [192] sha ['9777450d621b'] GB 120.3 low GiB 4.76 errors []
+03:26:30 warm ttft [1.37] decode 21.61 prompt [15] out [192] sha ['cf268a7eccb3'] GB 109.6 low GiB 4.79 errors []
+03:26:47 prose-c1 ttft [2.15] decode 17.73 prompt [23] out [256] sha ['f4bef952c90c'] GB 132.2 low GiB 4.75 errors []
+03:27:02 code-c1 ttft [1.81] decode 19.99 prompt [26] out [256] sha ['1239721d69ed'] GB 149.8 low GiB 4.77 errors []
+03:27:20 prose-c1 ttft [1.94] decode 16.29 prompt [19] out [256] sha ['ec2536a0d50c'] GB 145.2 low GiB 4.77 errors []
+03:27:35 code-c1 ttft [1.76] decode 20.58 prompt [25] out [256] sha ['a59015b7b049'] GB 132.7 low GiB 4.77 errors []
+03:27:50 prose-c1 ttft [1.49] decode 18.57 prompt [19] out [256] sha ['2196c22e43f9'] GB 125.6 low GiB 4.79 errors []
+03:28:04 code-c1 ttft [1.63] decode 22.02 prompt [26] out [256] sha ['05f0a35249fd'] GB 129.9 low GiB 4.79 errors []
+03:28:22 prose-c1 ttft [1.75] decode 15.42 prompt [18] out [256] sha ['a0e118b91123'] GB 138.5 low GiB 4.79 errors []
+03:28:36 code-c1 ttft [1.59] decode 21.19 prompt [21] out [256] sha ['0a4fa96ea906'] GB 128.7 low GiB 4.8 errors []
+03:29:21 prose-c4 ttft [4.74, 4.74, 4.74, 4.74] decode 25.79 prompt [23, 19, 19, 18] out [256, 256, 256, 256] sha ['f4bef952c90c', 'ec2536a0d50c', '2196c22e43f9', 'a0e118b91123'] GB 458.9 low GiB 4.74 errors []
+03:30:01 code-c4 ttft [4.38, 4.38, 4.38, 4.38] decode 28.24 prompt [26, 25, 26, 21] out [256, 256, 256, 256] sha ['1239721d69ed', 'a59015b7b049', '05f0a35249fd', '0a4fa96ea906'] GB 464.4 low GiB 4.76 errors []
+03:30:03 short-1 ttft [1.99] decode None prompt [23] out [1] sha ['334359b90efe'] GB 24.6 low GiB 4.77 errors []
+03:30:05 short-1 ttft [1.02] decode None prompt [19] out [1] sha ['b344d80e24a3'] GB 12.5 low GiB 4.77 errors []
+03:30:06 short-1 ttft [0.66] decode None prompt [19] out [1] sha ['334359b90efe'] GB 8.1 low GiB 4.77 errors []
+03:30:07 short-1 ttft [0.55] decode None prompt [18] out [1] sha ['334359b90efe'] GB 6.6 low GiB 4.77 errors []
+03:30:08 short-1 ttft [0.96] decode None prompt [26] out [1] sha ['334359b90efe'] GB 11.7 low GiB 4.76 errors []
+03:30:09 short-1 ttft [0.63] decode None prompt [25] out [1] sha ['334359b90efe'] GB 7.6 low GiB 4.76 errors []
+03:30:10 short-1 ttft [0.63] decode None prompt [26] out [1] sha ['334359b90efe'] GB 7.5 low GiB 4.75 errors []
+03:30:11 short-1 ttft [0.42] decode None prompt [21] out [1] sha ['334359b90efe'] GB 4.8 low GiB 4.76 errors []
+03:30:32 prompt-30k ttft [16.6] decode 11.42 prompt [29108] out [48] sha ['486c68fa716b'] GB 199.0 low GiB 4.53 errors []
+03:31:19 prompt-120k ttft [43.6] decode 13.64 prompt [113627] out [48] sha ['fff022001b62'] GB 356.0 low GiB 3.52 errors []
+03:31:37 prompt-30k ttft [15.02] decode 16.43 prompt [24445] out [48] sha ['a124352d0727'] GB 174.1 low GiB 3.48 errors []
+03:32:22 prompt-120k ttft [41.57] decode 15.65 prompt [104404] out [48] sha ['a124352d0727'] GB 346.4 low GiB 3.44 errors []
+03:33:09 prompt-120k ttft [43.43] decode 14.43 prompt [109669] out [48] sha ['fea945c89ef3'] GB 360.0 low GiB 3.42 errors []
+03:35:20 prompt-400k ttft [128.23] decode 14.07 prompt [381671] out [48] sha ['5bf8a35c4a14'] GB 827.5 low GiB 3.41 errors []
+03:35:35 prose-again ttft [1.54] decode 19.21 prompt [23] out [256] sha ['f4bef952c90c'] GB 101.5 low GiB 3.36 errors []
+03:35:49 code-again ttft [1.87] decode 22.64 prompt [26] out [256] sha ['1239721d69ed'] GB 130.6 low GiB 3.34 errors []
+03:36:06 prose-again ttft [2.06] decode 17.28 prompt [19] out [256] sha ['ec2536a0d50c'] GB 132.1 low GiB 3.35 errors []
+03:36:20 code-again ttft [1.85] decode 22.11 prompt [25] out [256] sha ['a59015b7b049'] GB 120.9 low GiB 3.37 errors []
+03:36:34 prose-again ttft [1.67] decode 19.92 prompt [19] out [256] sha ['2196c22e43f9'] GB 115.2 low GiB 3.36 errors []
+03:36:47 code-again ttft [1.73] decode 23.28 prompt [26] out [256] sha ['05f0a35249fd'] GB 121.2 low GiB 3.36 errors []
+03:37:05 prose-again ttft [1.92] decode 15.91 prompt [18] out [256] sha ['a0e118b91123'] GB 132.6 low GiB 3.38 errors []
+03:37:19 code-again ttft [1.74] decode 22.02 prompt [21] out [256] sha ['0a4fa96ea906'] GB 121.3 low GiB 3.35 errors []
+done 03:37:19

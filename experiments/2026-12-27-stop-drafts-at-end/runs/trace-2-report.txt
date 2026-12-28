@@ -1,0 +1,16 @@
+
+== one stream
+answers that ended: 50 | end token was drafted: 45 | came out of a draft row: 0
+live rows from the end token on, last step: n 50, mean 0.00, median 0.00, max 0
+rows from the end token on, dead ones too:  n 50, mean 3.40, median 4.00, max 7
+steps with a drafted end token that was refused: 32 | live rows from it on: n 32, mean 0.00, median 0.00, max 0
+steps after the end: 50 | live rows: n 50, mean 1.00, median 1.00, max 1 | ms: n 50, mean 151.61, median 155.70, max 276.0 | MiB: n 50, mean 1481.48, median 1628.50, max 3185
+
+== several streams
+answers that ended: 9 | end token was drafted: 8 | came out of a draft row: 0
+live rows from the end token on, last step: n 9, mean 0.00, median 0.00, max 0
+rows from the end token on, dead ones too:  n 9, mean 1.44, median 1.00, max 4
+steps with a drafted end token that was refused: 0 | live rows from it on: none
+steps after the end: 9 | live rows: n 9, mean 1.00, median 1.00, max 1 | ms: n 9, mean 362.81, median 407.20, max 568.8 | MiB: n 9, mean 4124.33, median 4718.00, max 6645
+
+one-stream decode steps: 2741 ms: 67.3 + 25.1 per live row | MiB: 190.9 + 337.5 per live row

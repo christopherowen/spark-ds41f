@@ -1,0 +1,49 @@
+one word is one token: True | an answer of 2
+turn at 256-4: tokens at the end 252 | the turn's answer is the one without a cache: True
+turn at 256-3: tokens at the end 253 | the turn's answer is the one without a cache: True
+turn at 256-2: tokens at the end 254 | the turn's answer is the one without a cache: False
+turn at 256-1: tokens at the end 255 | the turn's answer is the one without a cache: True
+turn at 256+0: tokens at the end 256 | the turn's answer is the one without a cache: True
+turn at 256+1: tokens at the end 257 | the turn's answer is the one without a cache: True
+turn at 256+2: tokens at the end 258 | the turn's answer is the one without a cache: True
+turn at 256+3: tokens at the end 259 | the turn's answer is the one without a cache: True
+turn at 256+4: tokens at the end 260 | the turn's answer is the one without a cache: True
+turn at 512-4: tokens at the end 508 | the turn's answer is the one without a cache: True
+turn at 512-3: tokens at the end 509 | the turn's answer is the one without a cache: False
+turn at 512-2: tokens at the end 510 | the turn's answer is the one without a cache: True
+turn at 512-1: tokens at the end 511 | the turn's answer is the one without a cache: True
+turn at 512+0: tokens at the end 512 | the turn's answer is the one without a cache: True
+turn at 512+1: tokens at the end 513 | the turn's answer is the one without a cache: True
+turn at 512+2: tokens at the end 514 | the turn's answer is the one without a cache: False
+turn at 512+3: tokens at the end 515 | the turn's answer is the one without a cache: True
+turn at 512+4: tokens at the end 516 | the turn's answer is the one without a cache: False
+SAME    plain | arms [3]: [[41, "stop", null, 0, "1348c7a87d3a"]]
+SAME    ignore_eos | arms [3]: [[120, "length", null, 0, "cc440f8cd339"]]
+SAME    ignore_eos and a stop id | arms [3]: [[2, "stop", 1, 0, "2689367b205c"]]
+SAME    min_tokens | arms [3]: [[120, "length", null, 0, "eb20048db34c"]]
+SAME    stop ids | arms [3]: [[11, "stop", 14, 0, "a9188ed911a8"]]
+SAME    twelve stop ids | arms [3]: [[20, "stop", 16, 0, "bec638a4522e"]]
+SAME    stop string | arms [3]: [[2, "stop", "river", 0, "103c5169871d"]]
+SAME    stop string and ignore_eos | arms [3]: [[60, "length", null, 0, "a14a6ce4faec"]]
+SAME    sampled | arms [3]: [[37, "stop", null, 0, "15797c56e3e2"]]
+SAME    sampled again | arms [3]: [[19, "stop", null, 0, "da8777afac9d"]]
+SAME    a batch of them | arms [3]: [[120, "length", null, 0, "cc440f8cd339"], [41, "stop", null, 0, "1348c7a87d3a"], [120, "length", null, 0, "eb20048db34c"], [11, "stop", 14, 0, "a9188
+SAME    turn at 256-4 | arms [3]: [[2, "stop", null, 0, "2689367b205c"], [12, "stop", null, 250, "4b8b376d1ee6"]]
+SAME    turn at 256-3 | arms [3]: [[2, "stop", null, 0, "2689367b205c"], [12, "stop", null, 252, "4b8b376d1ee6"]]
+SAME    turn at 256-2 | arms [3]: [[2, "stop", null, 0, "2689367b205c"], [19, "stop", null, 252, "774627c8138b"]]
+SAME    turn at 256-1 | arms [3]: [[2, "stop", null, 0, "2689367b205c"], [12, "stop", null, 254, "4b8b376d1ee6"]]
+SAME    turn at 256+0 | arms [3]: [[2, "stop", null, 0, "2689367b205c"], [12, "stop", null, 254, "4b8b376d1ee6"]]
+SAME    turn at 256+1 | arms [3]: [[2, "stop", null, 0, "2689367b205c"], [12, "stop", null, 256, "4b8b376d1ee6"]]
+SAME    turn at 256+2 | arms [3]: [[2, "stop", null, 0, "2689367b205c"], [12, "stop", null, 256, "4b8b376d1ee6"]]
+SAME    turn at 256+3 | arms [3]: [[2, "stop", null, 0, "2689367b205c"], [19, "stop", null, 258, "774627c8138b"]]
+SAME    turn at 256+4 | arms [3]: [[2, "stop", null, 0, "2689367b205c"], [12, "stop", null, 258, "4b8b376d1ee6"]]
+SAME    turn at 512-4 | arms [3]: [[2, "stop", null, 0, "2689367b205c"], [12, "stop", null, 506, "4b8b376d1ee6"]]
+SAME    turn at 512-3 | arms [3]: [[2, "stop", null, 0, "2689367b205c"], [19, "stop", null, 508, "774627c8138b"]]
+SAME    turn at 512-2 | arms [3]: [[2, "stop", null, 0, "2689367b205c"], [19, "stop", null, 508, "774627c8138b"]]
+SAME    turn at 512-1 | arms [3]: [[2, "stop", null, 0, "2689367b205c"], [18, "stop", null, 510, "8d4c622db512"]]
+SAME    turn at 512+0 | arms [3]: [[2, "stop", null, 0, "2689367b205c"], [19, "stop", null, 510, "774627c8138b"]]
+SAME    turn at 512+1 | arms [3]: [[2, "stop", null, 0, "2689367b205c"], [12, "stop", null, 512, "4b8b376d1ee6"]]
+SAME    turn at 512+2 | arms [3]: [[2, "stop", null, 0, "2689367b205c"], [18, "stop", null, 512, "8d4c622db512"]]
+SAME    turn at 512+3 | arms [3]: [[2, "stop", null, 0, "2689367b205c"], [19, "stop", null, 514, "774627c8138b"]]
+SAME    turn at 512+4 | arms [3]: [[2, "stop", null, 0, "2689367b205c"], [18, "stop", null, 514, "8d4c622db512"]]
+done 20:40:02

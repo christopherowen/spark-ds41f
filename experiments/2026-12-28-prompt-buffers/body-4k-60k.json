@@ -1,0 +1,12 @@
+{
+  "notes": "buffers-60k with 4,096 rows of each buffer always in memory, for the memory of 11 experts. Prompts below that drop no experts. The code change is in the commit.",
+  "extends": {
+    "config": "experiments/2026-12-28-prompt-buffers/buffers-60k.json"
+  },
+  "set": {
+    "expert_offload": {
+      "global_slots": 5355,
+      "prefill_memory_slots": 1205
+    }
+  }
+}

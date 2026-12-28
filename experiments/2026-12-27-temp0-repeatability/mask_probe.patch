@@ -1,0 +1,13 @@
+--- a/packages/spark_ds41/spark_ds41/model/dspark.py	2026-12-28 01:55:37
++++ b/packages/spark_ds41/spark_ds41/model/dspark.py	2026-12-28 01:55:37
+@@ -1160,6 +1160,10 @@
+ 
+     def cache_mask_embed(self, token_id: int | None = None) -> None:
+         self.model.cache_mask_embed(token_id)
++        cached = getattr(self.model, "_cached_mask_embed", None)
++        if cached is not None:
++            row = cached.float().flatten()
++            print(f"MASKPROBE sum={float(row.abs().sum()):.6f} zeros={int((row == 0).sum())} of {row.numel()}", flush=True)
+ 
+     def refresh_derived_weights(self) -> None:
+         self.model.cache_mask_embed()

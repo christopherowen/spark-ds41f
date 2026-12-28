@@ -7845,6 +7845,28 @@ def workspace_bytes(specs) -> int:
     return _spans(specs)[1]
 
 
+_pool_ticket_buffers: tuple[torch.Tensor, torch.Tensor] | None = None
+
+
+def _slot_pool_ticket_buffers(
+    rows: int, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """The L2-ticket kernel's scratch, one for all layers whose experts share a slot pool.
+
+    Those layers run one after the other, and the kernel leaves every ticket at zero.
+    """
+    from spark_ds41.prompt_memory import chunk_buffer
+
+    global _pool_ticket_buffers
+    kept = _pool_ticket_buffers
+    if kept is None or kept[0].shape[0] < rows or kept[0].device != device:
+        kept = _pool_ticket_buffers = (
+            chunk_buffer(rows, 256, dtype=torch.float32, device=device, fill=None),
+            torch.zeros((rows,), dtype=torch.uint32, device=device),
+        )
+    return kept
+
+
 class MoeExpertsV41Plan:
     """Routed MXFP4 experts, MXFP8 activations: dispatch, two grouped GEMMs, combine.
 
@@ -9506,18 +9528,24 @@ class MoeExpertsV41Plan:
     def _ensure_l2_ticket_buffers(
         self, rows: int, sub_bands: int, device: torch.device
     ):
-        if (
-            self._l2_band_fp32 is None
-            or self._l2_band_fp32.shape[0] < rows
-            or self._l2_band_fp32.device != device
-        ):
-            cap = max(rows, 12288)
-            self._l2_band_fp32 = torch.empty(
-                (cap, 256), dtype=torch.float32, device=device
+        if self.slot_map:
+            band_fp32, tickets = _slot_pool_ticket_buffers(
+                max(rows, self.max_rows or 0), device
             )
-            self._l2_tickets = torch.zeros(
-                (cap,), dtype=torch.uint32, device=device
-            )
+        else:
+            if (
+                self._l2_band_fp32 is None
+                or self._l2_band_fp32.shape[0] < rows
+                or self._l2_band_fp32.device != device
+            ):
+                cap = max(rows, 12288)
+                self._l2_band_fp32 = torch.empty(
+                    (cap, 256), dtype=torch.float32, device=device
+                )
+                self._l2_tickets = torch.zeros(
+                    (cap,), dtype=torch.uint32, device=device
+                )
+            band_fp32, tickets = self._l2_band_fp32, self._l2_tickets
         if (
             self._l2_work_ctrs is None
             or self._l2_work_ctrs.shape[0] < sub_bands
@@ -9527,8 +9555,8 @@ class MoeExpertsV41Plan:
                 (sub_bands,), dtype=torch.uint32, device=device
             )
         return (
-            self._l2_band_fp32[:rows],
-            self._l2_tickets[:rows],
+            band_fp32[:rows],
+            tickets[:rows],
             self._l2_work_ctrs[:sub_bands],
         )
 

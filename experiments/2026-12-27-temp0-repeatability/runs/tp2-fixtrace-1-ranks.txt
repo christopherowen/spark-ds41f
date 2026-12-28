@@ -1,0 +1,26 @@
+step 2477 bd209e11 batch 6 spec 6 [5, 7] cut 4 4 n (3, 4) ['number committed', 'ids']
+     pos 155 ids [12334, 98742, 94614, 98742, 94614] commit [98742, 94614, 12334]
+     pos 155 ids [12334, 98742, 94614, 12334, -1] commit [98742, 94614, 12334, 271]
+step 2478 bd209e11 batch 6 spec 6 [5, 7] cut 3 3 n (3, 3) ['ids', 'positions']
+     pos 158 ids [12334, 98742, 94614, 98742] commit [98742, 94614, 12334]
+     pos 159 ids [271, 98742, 94614, 98742] commit [98742, 94614, 12334]
+step 2479 bd209e11 batch 6 spec 6 [5, 7] cut 4 4 n (3, 3) ['positions']
+     pos 161 ids [12334, 98742, 94614, 98742, 94614] commit [98742, 94614, 12334]
+     pos 162 ids [12334, 98742, 94614, 98742, 94614] commit [98742, 94614, 12334]
+step 2480 bd209e11 batch 6 spec 6 [5, 7] cut 4 4 n (3, 3) ['positions']
+     pos 164 ids [12334, 98742, 94614, 98742, 94614] commit [98742, 94614, 12334]
+     pos 165 ids [12334, 98742, 94614, 98742, 94614] commit [98742, 94614, 12334]
+step 2481 bd209e11 batch 6 spec 3 [5, 7] cut 2 2 n (3, 3) ['positions']
+     pos 167 ids [12334, 98742, 94614] commit [98742, 94614, 12334]
+     pos 168 ids [12334, 98742, 94614] commit [98742, 94614, 12334]
+step 2500 859502c9 batch 6 spec 6 [5, 7] cut 2 2 n (2, 3) ['number committed', 'ids']
+     pos 248 ids [80005, 98742, 98742] commit [98742, 80005]
+     pos 248 ids [80005, 98742, 80005] commit [98742, 80005, 98742]
+{
+ "steps": 3086,
+ "request steps": 9506,
+ "request steps with a difference": 26,
+ "differs: number committed": 5,
+ "differs: ids": 8,
+ "differs: positions": 22
+}

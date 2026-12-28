@@ -1,0 +1,95 @@
+Package tests of the final code (packages/ of 08090aa256b), r6 image, no network. sp3: every directory but tests/kernels and tests/v1/worker.
+
+== t-a
+rootdir: /w/spark-ds41f/packages/spark_ds41
+===== 79 failed, 3089 passed, 1 skipped, 95 warnings in 130.59s (0:02:10) ======
+
+== t-a2
+rootdir: /w/spark-ds41f/packages/spark_ds41
+================ 1586 passed, 1 skipped, 94 warnings in 23.94s =================
+
+== t-c
+rootdir: /w/spark-ds41f/packages/spark_ds41
+= 63 failed, 1806 passed, 2 skipped, 90 warnings, 36 subtests passed in 546.90s (0:09:06) =
+
+== t-base-c
+rootdir: /w/spark-ds41f/packages/spark_ds41
+================= 63 failed, 78 passed, 14 warnings in 30.86s ==================
+
+t-a: its 79 failures want small hub models; t-a2 runs those files with scripts/release_tests/deepseek_models.py. t-base-c: the files that fail in t-c, on the base commit.
+
+== failing in t-c and, the same 63, in t-base-c (io_uring is not permitted in the container)
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_batch_rejects_overlaps_before_writing_any_destination
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_batch_reorders_disjoint_destinations_and_retains_views_until_completion
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_bf16_expands_in_ring_without_extra_transform_scratch[1]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_bf16_expands_in_ring_without_extra_transform_scratch[48]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_bf16_expands_in_ring_without_extra_transform_scratch[65536]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_bf16_expands_in_ring_without_extra_transform_scratch[8388610]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_bounce_ring_recycles_slots_without_changing_final_weights[16]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_bounce_ring_recycles_slots_without_changing_final_weights[1]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_bounce_ring_recycles_slots_without_changing_final_weights[8]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_cpu_scale_descriptors_keep_sources_alive_and_write_in_one_batch
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_descriptor_views_read_the_selected_source_into_fused_parameters
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_dtype_conversion_reuses_bounded_gpu_scratch[dtype0]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_dtype_conversion_reuses_bounded_gpu_scratch[dtype1]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_expandable_weights_span_cuda_mappings_and_reject_unmapped_tail
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_external_dmabuf_carveout_loads_and_rejects_out_of_bounds
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_failed_batch_drains_workers_and_allows_an_independent_next_batch
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_file_backed_tables_stay_descriptors_beside_routed_weights
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_loaded_weights_equal_a_torch_copy
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_mxfp4_tp_shards_preserve_packed_bytes_and_exponents[dtype0-2]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_mxfp4_tp_shards_preserve_packed_bytes_and_exponents[dtype0-4]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_mxfp4_tp_shards_preserve_packed_bytes_and_exponents[dtype1-2]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_mxfp4_tp_shards_preserve_packed_bytes_and_exponents[dtype1-4]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_padded_2d_destinations_batch_strided_rows_and_detect_overlaps
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_preexisting_cuda_storage_survives_session_and_orders_loading_stream
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_ring_reads_exact_bytes_with_large_file_offsets[0]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_ring_reads_exact_bytes_with_large_file_offsets[4103]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_ring_reads_exact_bytes_with_large_file_offsets[4294971399]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_tp_column_slices_preserve_padding_and_expand_bf16[dtype0-False-0]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_tp_column_slices_preserve_padding_and_expand_bf16[dtype0-False-1]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_tp_column_slices_preserve_padding_and_expand_bf16[dtype0-True-0]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_tp_column_slices_preserve_padding_and_expand_bf16[dtype0-True-1]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_tp_column_slices_preserve_padding_and_expand_bf16[dtype1-False-0]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_tp_column_slices_preserve_padding_and_expand_bf16[dtype1-False-1]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_tp_column_slices_preserve_padding_and_expand_bf16[dtype1-True-0]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_tp_column_slices_preserve_padding_and_expand_bf16[dtype1-True-1]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_transform_materialization_owns_values_after_session_close
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_truncated_direct_input_fails_without_buffered_retry
+FAILED tests/models/test_deepseek_v4_1_engram.py::test_disk_engram_preparation_refreshes_graph_and_rejects_stale_rows
+FAILED tests/models/test_deepseek_v4_1_engram.py::test_disk_engram_rows_the_host_hashed_equal_the_gpu_rows
+FAILED tests/models/test_deepseek_v4_1_engram.py::test_disk_rows_pack_and_read_rank_compacted_files
+FAILED tests/models/test_deepseek_v4_1_engram.py::test_disk_rows_read_whole_table_sources[0]
+FAILED tests/models/test_deepseek_v4_1_engram.py::test_disk_rows_read_whole_table_sources[3]
+FAILED tests/models/test_deepseek_v4_1_engram.py::test_engram_descriptor_loading_preserves_ordinary_weights[disk-fastsafetensors]
+FAILED tests/models/test_deepseek_v4_1_engram.py::test_engram_descriptor_loading_preserves_ordinary_weights[disk-instanttensor]
+FAILED tests/models/test_deepseek_v4_1_engram.py::test_engram_descriptor_loading_preserves_ordinary_weights[disk-safetensors]
+FAILED tests/models/test_engram_vision_timeout.py::test_engram_reader_suspend_timeout_survives_vision_pause_and_fails_closed_on_hang
+FAILED tests/test_native_reader_failures.py::test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue[full-host-slots-ample-staging]
+FAILED tests/test_native_reader_failures.py::test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue[full-host-slots-short-staging]
+FAILED tests/test_native_reader_failures.py::test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue[full-into-slots-short-metadata]
+FAILED tests/test_native_reader_failures.py::test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue[full-into-slots]
+FAILED tests/test_native_reader_failures.py::test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue[full-late-copies-ample-staging]
+FAILED tests/test_native_reader_failures.py::test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue[full-late-copies-short-staging]
+FAILED tests/test_native_reader_failures.py::test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue[short-submit-host-slots-ample-staging]
+FAILED tests/test_native_reader_failures.py::test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue[short-submit-host-slots-short-staging]
+FAILED tests/test_native_reader_failures.py::test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue[short-submit-into-slots-short-metadata]
+FAILED tests/test_native_reader_failures.py::test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue[short-submit-into-slots]
+FAILED tests/test_native_reader_failures.py::test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue[short-submit-late-copies-ample-staging]
+FAILED tests/test_native_reader_failures.py::test_expert_slots_complete_when_the_kernel_takes_part_of_the_queue[short-submit-late-copies-short-staging]
+FAILED tests/test_native_reader_failures.py::test_expert_slots_hold_their_last_expert_however_late_the_copies[ample-staging]
+FAILED tests/test_native_reader_failures.py::test_expert_slots_hold_their_last_expert_however_late_the_copies[into-slots]
+FAILED tests/test_native_reader_failures.py::test_expert_slots_hold_their_last_expert_however_late_the_copies[short-staging]
+FAILED tests/test_native_reader_failures.py::test_failed_engram_prefetch_is_a_miss_and_a_failed_step_is_an_error[one-ring]
+FAILED tests/test_native_reader_failures.py::test_failed_engram_prefetch_is_a_miss_and_a_failed_step_is_an_error[parallel-rings]
+
+== sp4: t-b, tests/v1/worker
+========== 3466 passed, 4 skipped, 270 warnings in 1166.33s (0:19:26) ==========
+
+== sp4: the repository unit tests (python -m unittest discover -s tests)
+Ran 1353 tests in 61.067s
+
+OK (skipped=2)
+
+== sp4: t-io2, the four files that failed in t-c, with io_uring allowed (--security-opt seccomp=unconfined --ulimit memlock=-1)
+====================== 141 passed, 14 warnings in 46.49s =======================

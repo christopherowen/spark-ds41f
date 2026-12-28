@@ -55,6 +55,7 @@ from vllm.models.deepseek_v41.nvidia.model import (
 )
 from vllm.utils.gpu_sync_debug import gpu_sync_allowed
 from vllm.v1.attention.backends.registry import AttentionBackendEnum
+from spark_ds41.prompt_memory import chunk_buffer
 from spark_ds41.sampling.sink import SinkConfig
 from spark_ds41.tilelang.router import REDO_ROW_ID
 from vllm.v1.worker.ubatching import dbo_current_ubatch_id
@@ -977,10 +978,8 @@ def _dummy_segment_output(
             full_num_tokens,
             getattr(model, "_max_num_batched_tokens", full_num_tokens),
         )
-        zeros = torch.zeros(
-            (cap, model.config.hidden_size),
-            dtype=dtype,
-            device=device,
+        zeros = chunk_buffer(
+            cap, model.config.hidden_size, dtype=dtype, device=device
         )
         model._encoder_only_zeros = zeros
     out_hidden = zeros[:full_num_tokens]
@@ -1037,10 +1036,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         aux_stream_list = None
 
         # Reserved topk indices buffer for all Indexer layers to reuse.
-        self.topk_indices_buffer = torch.empty(
+        self.topk_indices_buffer = chunk_buffer(
             vllm_config.scheduler_config.max_num_batched_tokens,
             config.index_topk,
             dtype=torch.int32,
+            fill=None,
         )
 
         # Two-level candidate filtering needs no buffer here: the attention of
@@ -2206,13 +2206,14 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             if l2_prefetch.ENABLED and not self._l2pf_ready:
                 self._build_l2_prefetch()
             route_ids = input_ids
+            sink_redo_rows = getattr(self, "_sink_redo_rows", None)
             if (
-                self._sink_redo_rows is not None
+                sink_redo_rows is not None
                 and input_ids is not None
                 and not decoder_compacted
             ):
                 route_ids = torch.where(
-                    self._sink_redo_rows[: input_ids.shape[0]], REDO_ROW_ID, input_ids
+                    sink_redo_rows[: input_ids.shape[0]], REDO_ROW_ID, input_ids
                 )
             first_layer = (
                 self.layers[loop_start] if loop_start < loop_end else None

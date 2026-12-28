@@ -1,0 +1,33 @@
+F.                                                                       [100%]
+=================================== FAILURES ===================================
+__________________ test_qsl_range_never_smaller_than_cu_range __________________
+
+    def test_qsl_range_never_smaller_than_cu_range():
+        for capacities, non_draft, bonus in CASES:
+            cu, qsl = _offsets(capacities, non_draft, bonus)
+            for r in range(len(capacities)):
+                cu_range = cu[r + 1] - cu[r]
+                qsl_range = qsl[r + 1] - qsl[r]
+>               assert qsl_range >= cu_range, (
+                    f"caps={capacities} non_draft={non_draft} bonus={bonus} req={r}: "
+                    f"cu_range={cu_range} > qsl_range={qsl_range} (cu={cu} qsl={qsl})"
+                )
+E               AssertionError: caps=[3, 5] non_draft=[0, 0] bonus=1 req=0: cu_range=4 > qsl_range=3 (cu=[0, 4, 10] qsl=[0, 3, 8])
+E               assert 3 >= 4
+
+test_adaptive_offsets_invariant.py:60: AssertionError
+----------------------------- Captured stdout call -----------------------------
+2026-12-27 22:31:47  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:142): TileLang begins to compile kernel `adaptive_offsets` with `out_idx=None`
+2026-12-27 22:31:49  [TileLang:tilelang.jit.kernel:INFO] (kernel.py:150): TileLang completes to compile kernel `adaptive_offsets`
+------------------------------ Captured log call -------------------------------
+INFO     tilelang.jit.kernel:kernel.py:142 TileLang begins to compile kernel `adaptive_offsets` with `out_idx=None`
+INFO     tilelang.jit.kernel:kernel.py:150 TileLang completes to compile kernel `adaptive_offsets`
+=============================== warnings summary ===============================
+../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED test_adaptive_offsets_invariant.py::test_qsl_range_never_smaller_than_cu_range
+1 failed, 1 passed, 14 warnings in 6.24s
