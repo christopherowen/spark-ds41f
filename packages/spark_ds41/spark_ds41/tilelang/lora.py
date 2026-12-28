@@ -18,6 +18,7 @@ import tilelang
 import tilelang.language as T
 import torch
 
+from spark_ds41.prompt_memory import chunk_buffer
 from spark_ds41.tilelang import prepare
 
 BLOCK_M = 16
@@ -251,9 +252,9 @@ def reserve_lora_workspace(
     if dev is not None and dev.type == "cuda":
         cur = _LORA_PART_BUFFERS.get(dev)
         if cur is None or cur.numel() < req_bytes:
-            _LORA_PART_BUFFERS[dev] = torch.empty(
-                (req_bytes,), dtype=torch.uint8, device=dev
-            )
+            _LORA_PART_BUFFERS[dev] = chunk_buffer(
+                max_num_tokens, req_bytes // max_num_tokens, dtype=torch.uint8, device=dev, fill=None
+            ).view(-1)
     return req_bytes
 
 

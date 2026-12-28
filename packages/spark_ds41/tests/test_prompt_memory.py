@@ -1,0 +1,106 @@
+"""Buffers whose rows past the first 1,024 have memory only during long prompts."""
+
+import pytest
+import torch
+
+from spark_ds41 import prompt_memory
+from spark_ds41.prompt_memory import BODY_ROWS
+
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
+
+
+@pytest.fixture(autouse=True)
+def on(monkeypatch):
+    monkeypatch.setattr(prompt_memory, "enabled", lambda: True)
+    monkeypatch.setattr(prompt_memory, "_buffers", [])
+
+
+def free() -> int:
+    torch.cuda.synchronize()
+    return torch.cuda.mem_get_info()[0]
+
+
+def test_rows_past_the_body_come_and_go():
+    x = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.bfloat16, device="cuda")
+    address = x.data_ptr()
+    assert x.shape == (32816, 5120) and not x.any()
+    x.fill_(3)
+    tail = prompt_memory.mapped_tail_bytes()
+    assert tail > 300 << 20
+    before = free()
+    prompt_memory.unmap_tails()
+    assert free() - before > tail * 0.9 and prompt_memory.mapped_tail_bytes() == 0
+    assert (x[:BODY_ROWS] == 3).all()  # small steps keep their rows
+    x[:BODY_ROWS].fill_(4)
+    prompt_memory.map_tails()
+    prompt_memory.map_tails()
+    assert x.data_ptr() == address
+    assert (x[:BODY_ROWS] == 4).all()
+    # The first map granule after the body's last row may keep its old values.
+    assert not x[BODY_ROWS + 256 :].any()
+
+
+def test_a_captured_graph_keeps_working_on_the_first_rows():
+    x = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
+    y = torch.zeros(5120, device="cuda")
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        y.copy_(x[:256].sum(0))
+    for value in (1.0, 2.0):
+        prompt_memory.unmap_tails()
+        x[:256].fill_(value)
+        graph.replay()
+        torch.cuda.synchronize()
+        assert (y == 256 * value).all()
+        prompt_memory.map_tails()
+        graph.replay()
+        torch.cuda.synchronize()
+        assert (y == 256 * value).all()
+
+
+def test_small_buffers_and_other_shapes_stay_ordinary(monkeypatch):
+    assert not prompt_memory.chunk_buffer(32816, dtype=torch.int32, device="cuda").any()
+    monkeypatch.setattr(prompt_memory, "enabled", lambda: False)
+    x = prompt_memory.chunk_buffer(32816, 512, dtype=torch.int32, device="cuda", fill=7)
+    assert (x == 7).all() and not prompt_memory._buffers
+
+
+def test_a_dropped_buffer_frees_its_memory():
+    before = free()
+    x = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
+    assert before - free() > 600 << 20
+    del x
+    assert before - free() < 16 << 20
+    prompt_memory.map_tails()
+    assert not prompt_memory._buffers
+
+
+def test_a_workspace_keeps_what_small_steps_and_graphs_ask_for():
+    from vllm.v1.worker.workspace import WorkspaceManager
+
+    manager = WorkspaceManager(torch.device("cuda:0"))
+    (big,) = manager.get_simultaneous(((300 << 20,), torch.uint8))
+    del big
+    prompt_memory.back_workspaces(manager)
+    manager.lock()
+    graph = torch.cuda.CUDAGraph()
+    out = torch.zeros(1, device="cuda")
+    with torch.cuda.graph(graph):
+        (a,) = manager.get_simultaneous(((5 << 20,), torch.float32))
+        a.fill_(1)
+        out.copy_(a.sum())
+    before = free()
+    prompt_memory.unmap_tails()
+    assert free() - before > 250 << 20
+    graph.replay()
+    torch.cuda.synchronize()
+    assert out.item() == 5 << 20
+    (b,) = manager.get_simultaneous(((40 << 20,), torch.uint8))  # a larger small step
+    b.fill_(9)
+    assert (b == 9).all()
+    prompt_memory.map_tails()
+    (c,) = manager.get_simultaneous(((300 << 20,), torch.uint8))
+    c.fill_(2)
+    assert (c == 2).all()
+    with pytest.raises(AssertionError):
+        manager.get_simultaneous(((400 << 20,), torch.uint8))

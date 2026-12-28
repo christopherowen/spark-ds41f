@@ -29,6 +29,7 @@ from spark_ds41.engram_rows import (
     pack_engram_columns,
     packed_table_bytes,
 )
+from spark_ds41.prompt_memory import chunk_buffer
 from spark_ds41.tilelang import engram_hash as native
 from vllm.v1.worker.workspace import retain_cuda_graph_capture_resource
 
@@ -1202,10 +1203,8 @@ class Engram(nn.Module):
             or shared_staged_rows.shape != staged_rows_shape
             or shared_staged_rows.device != torch.device(caps.device)
         ):
-            shared_staged_rows = torch.zeros(
-                *staged_rows_shape,
-                dtype=torch.bfloat16,
-                device=caps.device,
+            shared_staged_rows = chunk_buffer(
+                *staged_rows_shape, dtype=torch.bfloat16, device=caps.device
             )
             if layout.table_memory == "disk":
                 layout._shared_disk_staged_rows = shared_staged_rows

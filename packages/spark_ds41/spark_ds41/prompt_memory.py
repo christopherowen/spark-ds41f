@@ -1,0 +1,163 @@
+# SPDX-License-Identifier: Apache-2.0
+"""GPU buffers with a row for every token of the largest prompt chunk.
+
+A decode step uses the first few rows of such a buffer. On one Spark the rest is worth more as
+expert slots, so with ``expert_offload.prefill_memory_slots`` only the first ``BODY_ROWS`` rows
+keep their memory between long prompts. ``GlobalExpertSlotPool.prepare_memory`` gives the other
+rows memory before a prompt step of that many rows, and takes it back for the slots afterwards.
+The buffer's address stays the same, so captured graphs that use its first rows stay valid.
+"""
+
+from __future__ import annotations
+
+import math
+import weakref
+from typing import Any
+
+import torch
+
+# Steps of fewer rows than this never touch the rest of a buffer.
+BODY_ROWS = 1024
+# Smaller tails are not worth their mapping calls.
+MIN_TAIL_BYTES = 8 << 20
+
+_buffers: list[_ChunkBuffer] = []
+
+
+class _ChunkBuffer:
+    """The memory behind one ``chunk_buffer`` or workspace; the tensor owns it."""
+
+    def __init__(self, array: Any, dtype: torch.dtype, fill: float | None) -> None:
+        self.array = weakref.ref(array)
+        self.dtype = dtype
+        self.fill = fill
+        self.body = array.body  # what ``unmap_tail`` leaves
+
+    def map_tail(self) -> None:
+        array = self.array()
+        if array is None or array.tail_mapped:
+            return
+        array.map_tail()
+        if self.fill is not None:
+            torch.as_tensor(array, device=f"cuda:{array.device_id}")[array.body :].view(
+                self.dtype
+            ).fill_(self.fill)
+
+
+    def unmap_tail(self) -> None:
+        array = self.array()
+        if array is not None:
+            array.unmap_tail()
+            array.grow_body(self.body)
+
+    def keep(self, nbytes: int) -> None:
+        """A small step uses the first ``nbytes``: keep their memory between long prompts."""
+        if nbytes > self.body:
+            self.body = nbytes
+            array = self.array()
+            if array is not None and not array.tail_mapped:
+                array.grow_body(nbytes)
+
+
+def enabled() -> bool:
+    from spark_ds41.cluster_features import get_expert_offload_config
+
+    eo = get_expert_offload_config()
+    return eo.enabled and eo.prefill_memory_slots > 0
+
+
+def chunk_buffer(
+    rows: int,
+    *row_shape: int,
+    dtype: torch.dtype,
+    device: torch.device | str | None = None,
+    fill: float | None = 0,
+) -> torch.Tensor:
+    """A ``[rows, *row_shape]`` tensor of ``fill`` (``None``: any values).
+
+    Its rows from ``BODY_ROWS`` on are ``fill`` again at the start of every long prompt.
+    """
+    dev = torch.get_default_device() if device is None else torch.device(device)
+    row_bytes = math.prod(row_shape) * dtype.itemsize
+    if (
+        dev.type != "cuda"
+        or (rows - BODY_ROWS) * row_bytes < MIN_TAIL_BYTES
+        or not enabled()
+    ):
+        if fill is None:
+            return torch.empty((rows, *row_shape), dtype=dtype, device=dev)
+        return torch.full((rows, *row_shape), fill, dtype=dtype, device=dev)
+    from spark_ds41.expert_slots.cache import _MappedDeviceArray
+
+    index = torch.cuda.current_device() if dev.index is None else dev.index
+    array = _MappedDeviceArray(rows * row_bytes, BODY_ROWS * row_bytes, index)
+    array.map_tail()
+    out = torch.as_tensor(array, device=f"cuda:{index}").view(dtype).view(rows, *row_shape)
+    if fill is not None:
+        out.fill_(fill)
+    _buffers.append(_ChunkBuffer(array, dtype, fill))
+    return out
+
+
+def back_workspaces(manager: Any) -> None:
+    """Back vLLM's scratch workspaces the same way, once they have their final size and before
+    any graph uses them.
+
+    What a small step takes of a workspace does not go by its rows. So each keeps what the
+    captured graphs and the small steps have asked for.
+    """
+    if not enabled() or getattr(manager, "_prompt_memory", None) is not None:
+        return
+    from spark_ds41.expert_slots.cache import _MappedDeviceArray
+
+    backed: dict[int, tuple[torch.Tensor, _ChunkBuffer]] = {}
+    for i, workspace in enumerate(manager._current_workspaces):
+        if workspace is None or workspace.device.type != "cuda":
+            continue
+        nbytes, index = workspace.numel(), workspace.device.index
+        if nbytes < MIN_TAIL_BYTES:
+            continue
+        torch.cuda.synchronize(index)
+        manager._current_workspaces[i] = workspace = None
+        torch.cuda.empty_cache()
+        array = _MappedDeviceArray(nbytes, 1, index)
+        array.map_tail()
+        out = torch.as_tensor(array, device=f"cuda:{index}")
+        manager._current_workspaces[i] = out
+        buffer = _ChunkBuffer(array, torch.uint8, None)
+        _buffers.append(buffer)
+        backed[i] = (out, buffer)
+    ensure = manager._ensure_workspace_size
+
+    def ensure_and_keep(required_bytes: int, workspace_id: int | None = None) -> torch.Tensor:
+        workspace = ensure(required_bytes, workspace_id)
+        for out, buffer in backed.values():
+            if out is workspace:
+                array = buffer.array()
+                if array is not None and (
+                    not array.tail_mapped or torch.cuda.is_current_stream_capturing()
+                ):
+                    buffer.keep(required_bytes)
+        return workspace
+
+    manager._ensure_workspace_size = ensure_and_keep
+    manager._prompt_memory = backed
+
+
+def mapped_tail_bytes() -> int:
+    """The memory that ``unmap_tails`` would free."""
+    arrays = [(b.array(), b.body) for b in _buffers]
+    return sum(a.size - max(a.body, body) for a, body in arrays if a and a.tail_mapped)
+
+
+def map_tails() -> None:
+    """Give every buffer all of its rows."""
+    _buffers[:] = [b for b in _buffers if b.array() is not None]
+    for buffer in _buffers:
+        buffer.map_tail()
+
+
+def unmap_tails() -> None:
+    """Leave every buffer its first ``BODY_ROWS`` rows. The GPU must be idle."""
+    for buffer in _buffers:
+        buffer.unmap_tail()

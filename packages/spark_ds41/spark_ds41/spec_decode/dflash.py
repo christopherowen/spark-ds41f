@@ -23,6 +23,7 @@ from vllm.v1.worker.gpu.dp_utils import DPSyncState, dispatch_cg_and_sync_dp
 from vllm.v1.worker.gpu.input_batch import InputBatch, InputBuffers
 from vllm.v1.worker.gpu.model_states.interface import ModelState
 from spark_ds41.cluster_features import get_expert_offload_config
+from spark_ds41.prompt_memory import chunk_buffer
 from spark_ds41.spec_decode.dflash_cudagraph import DFlashCudaGraphManager
 from vllm.v1.worker.gpu.spec_decode.dflash.utils import load_dflash_model
 from vllm.v1.worker.gpu.spec_decode.speculator import DraftModelSpeculator
@@ -87,7 +88,7 @@ class DFlashSpeculator(DraftModelSpeculator):
             )
         super().__init__(vllm_config, device)
 
-        self.hidden_states = torch.zeros(
+        self.hidden_states = chunk_buffer(
             self.max_num_tokens, self.hidden_size, dtype=self.dtype, device=device
         )
         # Rows that pad the query batch, as the MoE routers read them from the

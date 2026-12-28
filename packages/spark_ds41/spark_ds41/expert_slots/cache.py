@@ -54,6 +54,8 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from spark_ds41 import prompt_memory
+
 from . import _native
 
 try:
@@ -495,12 +497,25 @@ class _MappedDeviceArray:
     def tail_bytes(self) -> int:
         return self.size - self.body
 
+    @property
+    def tail_mapped(self) -> bool:
+        return self.body in self._handles
+
     def map_tail(self) -> None:
         self._map(self.body, self.tail_bytes)
 
     def unmap_tail(self) -> None:
         if self.tail_bytes > 0:
             self._unmap(self.body)
+
+    def grow_body(self, nbytes: int) -> None:
+        """Keep the first ``nbytes`` from now on. The tail must be unmapped."""
+        nbytes = min(self.size, _align_up(nbytes, MAP_GRANULE))
+        if nbytes > self.body:
+            if self.tail_mapped:
+                raise RuntimeError("the body grows only while the tail is unmapped")
+            self._map(self.body, nbytes - self.body)
+            self.body = nbytes
 
     def __del__(self) -> None:
         with contextlib.suppress(Exception):
@@ -2396,7 +2411,7 @@ READ_AHEAD_MIN_CHANCE = 0.6
 PLAN_MIN_TOKENS_LEFT = 4096
 # Prompt steps of this many rows or more borrow their scratch from the slots, with
 # ``prefill_scratch_in_slots``.
-BORROW_MIN_ROWS = 1024
+BORROW_MIN_ROWS = prompt_memory.BODY_ROWS
 # ``prefill_memory_slots`` get their memory back after this many small steps without a prompt
 # under way, if this much stays available. After a refusal they ask again that many steps later.
 MEMORY_BACK_STEPS = 4
@@ -3693,8 +3708,9 @@ class GlobalExpertSlotPool:
         """Before a step of ``rows`` tokens: move the memory of the last slots to where the
         step needs it.
 
-        A large prompt step needs it for its hidden states and other buffers, which PyTorch
-        allocates once the slots have freed it. The slots get it back after some small steps.
+        A large prompt step needs it for the buffers of ``prompt_memory`` and for its hidden
+        states, which PyTorch allocates once the slots have freed it. The slots get it back
+        after some small steps.
         """
         if self.memory_slots == 0 or not self._allocated:
             return
@@ -3716,6 +3732,7 @@ class GlobalExpertSlotPool:
         torch.cuda.synchronize(self.device)
         for array in self._mapped_arrays:
             array.unmap_tail()
+        prompt_memory.map_tails()
         self.mapped_slots = first
 
     def _take_memory_back(self) -> bool:
@@ -3723,7 +3740,10 @@ class GlobalExpertSlotPool:
         if self.lent_slots > 0:
             self.return_scratch()
         torch.cuda.empty_cache()
-        need = sum(array.tail_bytes for array in self._mapped_arrays)
+        need = (
+            sum(array.tail_bytes for array in self._mapped_arrays)
+            - prompt_memory.mapped_tail_bytes()
+        )
         available = _mem_available_bytes()
         if available - need < MEMORY_BACK_MIN_AVAILABLE:
             logger.warning(
@@ -3731,6 +3751,7 @@ class GlobalExpertSlotPool:
                 self.memory_slots, available / (1 << 30), need / (1 << 30),
             )
             return False
+        prompt_memory.unmap_tails()
         for array in self._mapped_arrays:
             array.map_tail()
         self._open_slots(self.mapped_slots, self.total_slots)

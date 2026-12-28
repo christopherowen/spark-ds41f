@@ -15,6 +15,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
+from spark_ds41 import prompt_memory
 from spark_ds41.runner.prompt_rows import PromptRow, PromptRows
 from spark_ds41.runner.step_kernels import (
     declare_block_table_kernels,
@@ -1571,6 +1572,8 @@ class SparkModelRunnerMixin:
 
     @torch.inference_mode()
     def capture_model(self, *, profile_only: bool = False) -> int:
+        if not profile_only:
+            prompt_memory.back_workspaces(current_workspace_manager())
         if super().needs_cudagraph_capture() or not self._speculator_needs_cudagraph_capture():
             return super().capture_model(profile_only=profile_only)
         return self._capture_speculator_only(profile_only=profile_only)

@@ -55,6 +55,7 @@ from vllm.models.deepseek_v41.nvidia.model import (
 )
 from vllm.utils.gpu_sync_debug import gpu_sync_allowed
 from vllm.v1.attention.backends.registry import AttentionBackendEnum
+from spark_ds41.prompt_memory import chunk_buffer
 from spark_ds41.sampling.sink import SinkConfig
 from spark_ds41.tilelang.router import REDO_ROW_ID
 from vllm.v1.worker.ubatching import dbo_current_ubatch_id
@@ -1037,10 +1038,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         aux_stream_list = None
 
         # Reserved topk indices buffer for all Indexer layers to reuse.
-        self.topk_indices_buffer = torch.empty(
+        self.topk_indices_buffer = chunk_buffer(
             vllm_config.scheduler_config.max_num_batched_tokens,
             config.index_topk,
             dtype=torch.int32,
+            fill=None,
         )
 
         # Two-level candidate filtering needs no buffer here: the attention of
