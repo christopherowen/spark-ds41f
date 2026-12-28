@@ -71,8 +71,8 @@ ROW_PAIR = 2
 # A step's layer slice when it runs none of them.
 NO_LAYERS = (1 << 20, 1 << 20)
 # Rows a read from the drive must spare the prompt beyond what memory has of it. A read
-# holds the prompt back for a step or two.
-WORTH_A_READ = 128
+# holds the prompt back for a step or two; 82 rows took one Spark three seconds after a long prompt.
+WORTH_A_READ = 16
 # Free blocks that a read leaves for the requests that run.
 SPARE_BLOCKS = 64
 # Where an image that is not there begins: past every position.
