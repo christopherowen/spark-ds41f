@@ -1,0 +1,47 @@
+============================= test session starts ==============================
+platform linux -- Python 3.14.11, pytest-9.2.0, pluggy-1.7.0
+rootdir: /t
+plugins: anyio-4.16.0
+collected 296 items
+
+tests/test_native_reader_failures.py ............................        [  9%]
+tests/test_expert_guess.py ..............                                [ 14%]
+tests/kernels/moe/test_expert_first_fill.py ............                 [ 18%]
+tests/kernels/moe/test_expert_idle_reads.py ..............               [ 22%]
+tests/kernels/moe/test_expert_pool_fast_decode.py ..................     [ 29%]
+tests/kernels/moe/test_expert_pool_optimizations.py .................... [ 35%]
+........                                                                 [ 38%]
+tests/kernels/moe/test_expert_pool_prefill_plan.py ........s..           [ 42%]
+tests/kernels/moe/test_expert_start_without_reading.py ......            [ 44%]
+tests/kernels/moe/test_deepseek_v41_expert_slots.py .................... [ 51%]
+..............                                                           [ 55%]
+tests/kernels/moe/test_moe_output_outlives_workspace.py ....             [ 57%]
+tests/kernels/moe/test_deepseek_v41_tilelang_router.py ................. [ 62%]
+........................................................................ [ 87%]
+...................................                                      [ 98%]
+tests/models/deepseek_v4_1/test_expert_hotlist_and_fast_lookahead.py ... [100%]
+
+=============================== warnings summary ===============================
+../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/kernels/moe/test_expert_first_fill.py: 3 warnings
+tests/kernels/moe/test_expert_pool_prefill_plan.py: 3 warnings
+tests/kernels/moe/test_deepseek_v41_expert_slots.py: 3 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+tests/kernels/moe/test_deepseek_v41_tilelang_router.py::test_matches_the_triton_router_it_replaces
+  /usr/local/lib/python3.14/dist-packages/triton/knobs.py:504: UserWarning: TRITON_DEFAULT_FP_FUSION is unset: defaulting to FP fusion ENABLED for backward compatibility in Triton 3.9. The default will change to DISABLED in Triton 3.10; set TRITON_DEFAULT_FP_FUSION=1 to keep fusion enabled or =0 to adopt the new default early and silence this warning.
+    warn_once(FP_FUSION_DEFAULT_WARNING)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 8 durations ==============================
+15.69s call     tests/kernels/moe/test_expert_pool_prefill_plan.py::test_a_planned_prompt_reads_less_and_computes_the_same[device-True]
+14.39s call     tests/kernels/moe/test_deepseek_v41_expert_slots.py::test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact[pinned-2304-1]
+11.58s call     tests/kernels/moe/test_expert_pool_fast_decode.py::test_piece_striped_bg_queue_zero_dup_promotion_and_stale_cancellation[pinned]
+9.50s call     tests/kernels/moe/test_deepseek_v41_expert_slots.py::test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact[pinned-1152-2]
+7.63s call     tests/kernels/moe/test_deepseek_v41_expert_slots.py::test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact[device-2304-1]
+7.33s setup    tests/kernels/moe/test_expert_first_fill.py::test_a_step_after_the_fill_has_the_first_experts[pinned]
+5.43s call     tests/kernels/moe/test_deepseek_v41_tilelang_router.py::test_gate_router_matches_the_gate_then_the_router[1-384-6]
+5.14s call     tests/kernels/moe/test_deepseek_v41_tilelang_router.py::test_gate_router_matches_the_gate_then_the_router[1-128-3]
+=========== 295 passed, 1 skipped, 24 warnings in 164.78s (0:02:44) ============
+exit 0

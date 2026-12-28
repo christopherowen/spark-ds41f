@@ -1,0 +1,715 @@
+From 1a9a108136240c4c8707bd4eb8971988201f97f9 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 13:00:00 +0100
+Subject: [PATCH 4/4] fabric: run CUDA collectives over SparkNet RoCE without
+ NCCL
+
+Upstream-base: aa2cbb507367bfeaf562d6ccd365de5d3d789206
+
+CUDA distributed training previously opened an NCCL process group and needed a
+separate neighbour-send schedule on four-node switchless rings. Initialize CUDA
+ranks with SparkNet's DirectMesh RoCE backend (cpu:gloo,cuda:sparknet) so every
+device collective (all_reduce, all_gather_into_tensor, reduce_scatter_tensor,
+broadcast, reduce and variable-split all_to_all_single) executes directly over
+ConnectX-7 RoCE across direct, switched, chain3 and ring4 fabrics with zero
+NCCL communicators.
+
+Pass the known global peer-split bound from the EP token-count matrix and SWA
+halo shift directly into exchange_rows so variable-split exchanges avoid extra
+host collectives, and gather sequence-parallel tokens directly into a single
+contiguous tensor on CUDA.
+
+Quality: unchanged; rank-order FP32 reductions and exact row routing are
+preserved across all shapes.
+Tests: tests/test_sparknet_fabric.py (SparkNet CUDA process-group registration,
+four-rank asymmetric variable-split exchange_rows, and differentiable SWA halo
+forward/backward adjoint parity).
+Upstream status: not submitted.
+---
+ dsv41_train/fabric.py         |  30 ++++---
+ dsv41_train/ops/attention.py  |  85 +++++++++++++-------
+ dsv41_train/ops/engram.py     |   4 +-
+ dsv41_train/ops/exchange.py   |  35 +++++++++
+ dsv41_train/ops/moe.py        | 107 +++++++++++++++++++------
+ tests/test_sparknet_fabric.py | 144 ++++++++++++++++++++++++++++++++++
+ 6 files changed, 341 insertions(+), 64 deletions(-)
+ create mode 100644 dsv41_train/ops/exchange.py
+ create mode 100644 tests/test_sparknet_fabric.py
+
+diff --git a/dsv41_train/fabric.py b/dsv41_train/fabric.py
+index 0b0acc3..9473d3b 100644
+--- a/dsv41_train/fabric.py
++++ b/dsv41_train/fabric.py
+@@ -3,12 +3,13 @@
+ from __future__ import annotations
+ 
+ import datetime
+-import inspect
+ import os
+ import time
+ from dataclasses import dataclass
+ from typing import Any
+ 
++from .ops.exchange import exchange_rows
++
+ 
+ @dataclass(frozen=True)
+ class DistContext:
+@@ -20,43 +21,50 @@ class DistContext:
+ 
+ 
+ def init_distributed(device: str = "cuda", *, timeout_s: int = 300) -> DistContext:
+-    """Initialize torch.distributed from torchrun env vars (or single-rank fallback)."""
++    """Initialize torch.distributed over SparkNet RoCE on CUDA (`cpu:gloo,cuda:sparknet`) or Gloo on CPU."""
+     import torch
+     import torch.distributed as dist
+ 
+     if device == "cuda" or device.startswith("cuda:"):
++        from sparknet.distributed import get_sparknet_backend, register_sparknet_backend
++
+         if not torch.cuda.is_available():
+             raise RuntimeError("CUDA requested but torch.cuda.is_available() is False")
+         local_rank = int(device.split(":", 1)[1]) if ":" in device else int(os.environ.get("LOCAL_RANK", "0"))
+         torch.cuda.set_device(local_rank)
+-        backend = "nccl"
++        pg_backend = register_sparknet_backend()
++        backend = "sparknet"
+         resolved_device = f"cuda:{local_rank}"
+     elif device == "cpu":
+         local_rank = int(os.environ.get("LOCAL_RANK", "0"))
++        pg_backend = "gloo"
+         backend = "gloo"
+         resolved_device = "cpu"
+     else:
+         raise ValueError(f"unsupported device {device!r}; expected 'cuda', 'cuda:<idx>', or 'cpu'")
+ 
+     if dist.is_initialized():
++        active_backend = str(dist.get_backend())
++        if resolved_device.startswith("cuda"):
++            from sparknet.distributed import get_sparknet_backend
++
++            if get_sparknet_backend(device=torch.device(resolved_device)) is not None:
++                active_backend = "sparknet"
+         return DistContext(
+             rank=dist.get_rank(),
+             local_rank=local_rank,
+             world_size=dist.get_world_size(),
+-            backend=dist.get_backend(),
++            backend=active_backend,
+             device=resolved_device,
+         )
+ 
+     rank = int(os.environ.get("RANK", "0"))
+     world_size = int(os.environ.get("WORLD_SIZE", "1"))
+     if world_size > 1:
+-        kwargs: dict[str, Any] = {
+-            "backend": backend,
+-            "timeout": datetime.timedelta(seconds=timeout_s),
+-        }
+-        if backend == "nccl" and "device_id" in inspect.signature(dist.init_process_group).parameters:
+-            kwargs["device_id"] = torch.device(resolved_device)
+-        dist.init_process_group(**kwargs)
++        dist.init_process_group(
++            backend=pg_backend,
++            timeout=datetime.timedelta(seconds=timeout_s),
++        )
+     return DistContext(
+         rank=rank,
+         local_rank=local_rank,
+diff --git a/dsv41_train/ops/attention.py b/dsv41_train/ops/attention.py
+index 8020380..6e548a4 100644
+--- a/dsv41_train/ops/attention.py
++++ b/dsv41_train/ops/attention.py
+@@ -20,6 +20,7 @@ from typing import Any
+ from ..config import DeepSeekV41Config
+ from ..kernels.sparse_mla_bwd import sparse_mla_backward_chunked
+ from ..quant import bmm_f32, linear_grouped_quant_or_bf16, linear_quant_or_bf16, mm_f32, rmsnorm
++from .exchange import exchange_rows
+ from .rope import apply_rope_tail_interleaved, build_cos_sin
+ 
+ 
+@@ -65,6 +66,14 @@ def _get_sp_all_gather_fn():
+             ctx.t_local = x_local.shape[0]
+             if world_size <= 1 or not dist.is_initialized():
+                 return x_local[:full_len].clone()
++            if x_local.is_cuda:
++                gathered = torch.empty(
++                    (world_size * x_local.shape[0], *x_local.shape[1:]),
++                    dtype=x_local.dtype,
++                    device=x_local.device,
++                )
++                dist.all_gather_into_tensor(gathered, x_local.detach().contiguous())
++                return gathered[:full_len]
+             parts = [torch.empty_like(x_local) for _ in range(world_size)]
+             dist.all_gather(parts, x_local.detach().contiguous())
+             return torch.cat(parts, dim=0)[:full_len]
+@@ -129,9 +138,17 @@ def _get_exchange_swa_halo_fn():
+ 
+             if t_local < halo:
+                 ctx.small_seq = True
+-                parts = [torch.empty_like(kv_local) for _ in range(world_size)]
+-                dist.all_gather(parts, kv_local.detach().contiguous())
+-                full = torch.cat(parts, dim=0)
++                if kv_local.is_cuda:
++                    full = torch.empty(
++                        (world_size * t_local, *kv_local.shape[1:]),
++                        dtype=kv_local.dtype,
++                        device=kv_local.device,
++                    )
++                    dist.all_gather_into_tensor(full, kv_local.detach().contiguous())
++                else:
++                    parts = [torch.empty_like(kv_local) for _ in range(world_size)]
++                    dist.all_gather(parts, kv_local.detach().contiguous())
++                    full = torch.cat(parts, dim=0)
+                 start = rank * t_local
+                 left_start = max(0, start - halo)
+                 prefix = full[left_start:start]
+@@ -141,16 +158,25 @@ def _get_exchange_swa_halo_fn():
+                 return torch.cat((prefix, kv_local.detach()), dim=0)
+ 
+             ctx.small_seq = False
+-            send_tail = kv_local.detach()[-halo:].contiguous()
+-            recv_halo = torch.empty_like(send_tail)
+-            ops = []
+-            if rank < world_size - 1:
+-                ops.append(dist.P2POp(dist.isend, send_tail, rank + 1))
+-            if rank > 0:
+-                ops.append(dist.P2POp(dist.irecv, recv_halo, rank - 1))
+-            if ops:
+-                for req in dist.batch_isend_irecv(ops):
+-                    req.wait()
++            in_splits = [halo if dst == rank + 1 else 0 for dst in range(world_size)]
++            out_splits = [halo if src == rank - 1 else 0 for src in range(world_size)]
++            send_tail = (
++                kv_local.detach()[-halo:].contiguous()
++                if rank < world_size - 1
++                else kv_local.detach()[:0].contiguous()
++            )
++            recv_halo = torch.empty(
++                (halo if rank > 0 else 0, *kv_local.shape[1:]),
++                dtype=kv_local.dtype,
++                device=kv_local.device,
++            )
++            exchange_rows(
++                recv_halo,
++                send_tail,
++                output_split_sizes=out_splits,
++                input_split_sizes=in_splits,
++                global_max_split=halo,
++            )
+             if rank == 0:
+                 ctx.halo_len = 0
+                 return kv_local.detach().clone()
+@@ -176,21 +202,26 @@ def _get_exchange_swa_halo_fn():
+             # Standard case (t_local >= halo): rank > 0 sends grad_out[:halo] back to rank - 1.
+             halo = ctx.halo
+             grad_local = g[ctx.halo_len :].float().clone()
+-            send_halo_grad = g[:halo].float().contiguous() if ctx.rank > 0 else None
+-            recv_tail_grad = (
+-                torch.empty((halo, *g.shape[1:]), dtype=torch.float32, device=g.device)
+-                if ctx.rank < ctx.world_size - 1
+-                else None
++            in_splits = [halo if dst == ctx.rank - 1 else 0 for dst in range(ctx.world_size)]
++            out_splits = [halo if src == ctx.rank + 1 else 0 for src in range(ctx.world_size)]
++            send_halo_grad = (
++                g[:halo].float().contiguous()
++                if ctx.rank > 0
++                else g[:0].float().contiguous()
++            )
++            recv_tail_grad = torch.empty(
++                (halo if ctx.rank < ctx.world_size - 1 else 0, *g.shape[1:]),
++                dtype=torch.float32,
++                device=g.device,
++            )
++            exchange_rows(
++                recv_tail_grad,
++                send_halo_grad,
++                output_split_sizes=out_splits,
++                input_split_sizes=in_splits,
++                global_max_split=halo,
+             )
+-            ops = []
+-            if ctx.rank > 0 and send_halo_grad is not None:
+-                ops.append(dist.P2POp(dist.isend, send_halo_grad, ctx.rank - 1))
+-            if ctx.rank < ctx.world_size - 1 and recv_tail_grad is not None:
+-                ops.append(dist.P2POp(dist.irecv, recv_tail_grad, ctx.rank + 1))
+-            if ops:
+-                for req in dist.batch_isend_irecv(ops):
+-                    req.wait()
+-            if recv_tail_grad is not None:
++            if ctx.rank < ctx.world_size - 1:
+                 grad_local[-halo:] += recv_tail_grad
+             return grad_local.to(g.dtype), None, None, None
+ 
+diff --git a/dsv41_train/ops/engram.py b/dsv41_train/ops/engram.py
+index ca1bd3d..4edccb5 100644
+--- a/dsv41_train/ops/engram.py
++++ b/dsv41_train/ops/engram.py
+@@ -244,7 +244,7 @@ def lookup_sharded_engram_rows_sp(
+ 
+     hashes_by_rank = hashes_padded.view(world_size, t_local, num_slots)
+     out = torch.empty((t_local, num_slots * dim), dtype=torch.bfloat16, device=device)
+-    use_nccl = dist.get_backend() == "nccl"
++    use_reduce_scatter = device.type == "cuda"
+ 
+     for c_start in range(0, t_local, chunk_local):
+         c_end = min(t_local, c_start + chunk_local)
+@@ -258,7 +258,7 @@ def lookup_sharded_engram_rows_sp(
+             shard_end=shard_end,
+         ).reshape(world_size, c_len, num_slots * dim).contiguous()
+ 
+-        if use_nccl:
++        if use_reduce_scatter:
+             out_chunk = torch.empty((c_len, num_slots * dim), dtype=torch.bfloat16, device=device)
+             dist.reduce_scatter_tensor(out_chunk, partial, op=dist.ReduceOp.SUM)
+             out[c_start:c_end] = out_chunk
+diff --git a/dsv41_train/ops/exchange.py b/dsv41_train/ops/exchange.py
+new file mode 100644
+index 0000000..1f21557
+--- /dev/null
++++ b/dsv41_train/ops/exchange.py
+@@ -0,0 +1,35 @@
++"""Row exchange between ranks over SparkNet RoCE (`DirectMesh`) on CUDA or `torch.distributed` on CPU."""
++
++from __future__ import annotations
++
++from typing import Any
++
++
++def exchange_rows(
++    output: Any,
++    input: Any,
++    output_split_sizes: list[int] | None = None,
++    input_split_sizes: list[int] | None = None,
++    *,
++    global_max_split: int | None = None,
++) -> None:
++    """Stream-ordered uniform or variable-split `all_to_all_single` across ranks."""
++    import torch.distributed as dist
++
++    if output.is_cuda:
++        from sparknet.distributed import exchange_rows as sparknet_exchange_rows
++
++        sparknet_exchange_rows(
++            output,
++            input,
++            output_split_sizes=output_split_sizes,
++            input_split_sizes=input_split_sizes,
++            global_max_split=global_max_split,
++        )
++        return
++    dist.all_to_all_single(
++        output,
++        input,
++        output_split_sizes=output_split_sizes,
++        input_split_sizes=input_split_sizes,
++    )
+diff --git a/dsv41_train/ops/moe.py b/dsv41_train/ops/moe.py
+index f154248..8a0d7be 100644
+--- a/dsv41_train/ops/moe.py
++++ b/dsv41_train/ops/moe.py
+@@ -16,6 +16,7 @@ from ..kernels.moe_mxfp4_grouped import (
+     triton_swiglu_weighted_fwd,
+ )
+ from ..quant import dequant_mxfp4_packed, dequant_mxfp4_packed_bf16, linear_quant_or_bf16, swiglu_clamped
++from .exchange import exchange_rows
+ 
+ 
+ @lru_cache(maxsize=1)
+@@ -96,12 +97,12 @@ def _validate_expert_ids(flat_e: Any, n_routed_experts: int) -> None:
+ 
+ def _exchange_ep_counts(
+     send_counts: Any, rank: int, world_size: int
+-) -> tuple[list[int], list[int], int, int]:
++) -> tuple[list[int], list[int], int, int, int]:
+     """Exchange `[W, W]` EP token counts in one 512-byte collective and compute global `max_recv`."""
+     import torch
+     import torch.distributed as dist
+ 
+-    if dist.get_backend() == "nccl":
++    if send_counts.is_cuda:
+         all_counts = torch.empty((world_size, world_size), dtype=torch.int64, device=send_counts.device)
+         dist.all_gather_into_tensor(all_counts, send_counts.contiguous())
+         counts_mat = all_counts.cpu().tolist()
+@@ -114,7 +115,11 @@ def _exchange_ep_counts(
+     out_splits = [int(counts_mat[s][rank]) for s in range(world_size)]
+     total_recv = sum(out_splits)
+     max_recv = max(sum(int(counts_mat[s][d]) for s in range(world_size)) for d in range(world_size))
+-    return in_splits, out_splits, total_recv, max_recv
++    max_peer_split = max(
++        (int(counts_mat[s][d]) for s in range(world_size) for d in range(world_size) if s != d),
++        default=0,
++    )
++    return in_splits, out_splits, total_recv, max_recv, max_peer_split
+ 
+ 
+ def _pack_ew_meta(send_e: Any, send_w: Any) -> Any:
+@@ -492,7 +497,7 @@ def _get_ep_routed_experts_fn():
+                     send_w = flat_w[perm].contiguous()
+ 
+                     send_counts = torch.bincount(dst_rank, minlength=world_size).to(torch.int64)
+-                    in_splits, out_splits, total_recv, max_recv = _exchange_ep_counts(
++                    in_splits, out_splits, total_recv, max_recv, max_peer_split = _exchange_ep_counts(
+                         send_counts, rank, world_size
+                     )
+                     max_recv_budget = max(1, chunk_tokens * topk)
+@@ -506,9 +511,17 @@ def _get_ep_routed_experts_fn():
+ 
+                         recv_x = torch.empty((total_recv, hidden), dtype=xd.dtype, device=device)
+                         recv_ew = torch.empty((total_recv, 2), dtype=torch.int32, device=device)
+-                        dist.all_to_all_single(recv_x, send_x, output_split_sizes=out_splits, input_split_sizes=in_splits)
++                        exchange_rows(
++                            recv_x, send_x,
++                            output_split_sizes=out_splits, input_split_sizes=in_splits,
++                            global_max_split=max_peer_split,
++                        )
+                         del send_x
+-                        dist.all_to_all_single(recv_ew, send_ew, output_split_sizes=out_splits, input_split_sizes=in_splits)
++                        exchange_rows(
++                            recv_ew, send_ew,
++                            output_split_sizes=out_splits, input_split_sizes=in_splits,
++                            global_max_split=max_peer_split,
++                        )
+                         del send_ew
+                         recv_e, recv_w = _unpack_ew_meta(recv_ew)
+                         del recv_ew
+@@ -528,25 +541,38 @@ def _get_ep_routed_experts_fn():
+                         del recv_x, recv_e, recv_w
+ 
+                         y_send_back = torch.empty(send_x_shape, dtype=send_x_dtype, device=device)
+-                        dist.all_to_all_single(
++                        exchange_rows(
+                             y_send_back,
+                             y_recv.contiguous(),
+                             output_split_sizes=in_splits,
+                             input_split_sizes=out_splits,
++                            global_max_split=max_peer_split,
+                         )
+                         del y_recv
+                     else:
+                         y_send_back = torch.empty((perm.numel(), hidden), dtype=xd.dtype, device=device)
+-                        for w_in, w_out, wave_idx in _build_ep_waves(in_splits, out_splits, num_waves, device):
++                        base_peer, rem_peer = divmod(max_peer_split, num_waves)
++                        for w_idx, (w_in, w_out, wave_idx) in enumerate(
++                            _build_ep_waves(in_splits, out_splits, num_waves, device)
++                        ):
++                            w_max_peer = base_peer + (1 if w_idx < rem_peer else 0)
+                             w_recv = sum(w_out)
+                             send_x_w = x_c[tok_perm[wave_idx]].contiguous()
+                             send_ew_w = _pack_ew_meta(send_e[wave_idx], send_w[wave_idx])
+                             recv_x_w = torch.empty((w_recv, hidden), dtype=xd.dtype, device=device)
+                             recv_ew_w = torch.empty((w_recv, 2), dtype=torch.int32, device=device)
+ 
+-                            dist.all_to_all_single(recv_x_w, send_x_w, output_split_sizes=w_out, input_split_sizes=w_in)
++                            exchange_rows(
++                                recv_x_w, send_x_w,
++                                output_split_sizes=w_out, input_split_sizes=w_in,
++                                global_max_split=w_max_peer,
++                            )
+                             del send_x_w
+-                            dist.all_to_all_single(recv_ew_w, send_ew_w, output_split_sizes=w_out, input_split_sizes=w_in)
++                            exchange_rows(
++                                recv_ew_w, send_ew_w,
++                                output_split_sizes=w_out, input_split_sizes=w_in,
++                                global_max_split=w_max_peer,
++                            )
+                             del send_ew_w
+                             recv_e_w, recv_w_w = _unpack_ew_meta(recv_ew_w)
+                             del recv_ew_w
+@@ -566,11 +592,12 @@ def _get_ep_routed_experts_fn():
+                             del recv_x_w, recv_e_w, recv_w_w
+ 
+                             y_back_w = torch.empty((sum(w_in), hidden), dtype=xd.dtype, device=device)
+-                            dist.all_to_all_single(
++                            exchange_rows(
+                                 y_back_w,
+                                 y_recv_w.contiguous(),
+                                 output_split_sizes=w_in,
+                                 input_split_sizes=w_out,
++                                global_max_split=w_max_peer,
+                             )
+                             del y_recv_w
+                             y_send_back[wave_idx] = y_back_w
+@@ -673,7 +700,7 @@ def _get_ep_routed_experts_fn():
+                 send_w_shape, send_w_dtype = send_w.shape, send_w.dtype
+ 
+                 send_counts = torch.bincount(dst_rank, minlength=ctx.world_size).to(torch.int64)
+-                in_splits, out_splits, total_recv, max_recv = _exchange_ep_counts(
++                in_splits, out_splits, total_recv, max_recv, max_peer_split = _exchange_ep_counts(
+                     send_counts, ctx.rank, ctx.world_size
+                 )
+                 max_recv_budget = max(1, ctx.chunk_tokens * topk)
+@@ -684,18 +711,30 @@ def _get_ep_routed_experts_fn():
+                     send_x = x_c[tok_perm].contiguous()
+                     send_x_shape, send_x_dtype = send_x.shape, send_x.dtype
+                     recv_x = torch.empty((total_recv, hidden), dtype=xd.dtype, device=device)
+-                    dist.all_to_all_single(recv_x, send_x, output_split_sizes=out_splits, input_split_sizes=in_splits)
++                    exchange_rows(
++                        recv_x, send_x,
++                        output_split_sizes=out_splits, input_split_sizes=in_splits,
++                        global_max_split=max_peer_split,
++                    )
+                     del send_x
+ 
+                     send_dy = dy_c[tok_perm].contiguous()
+                     recv_dy = torch.empty((total_recv, hidden), dtype=gd.dtype, device=device)
+-                    dist.all_to_all_single(recv_dy, send_dy, output_split_sizes=out_splits, input_split_sizes=in_splits)
++                    exchange_rows(
++                        recv_dy, send_dy,
++                        output_split_sizes=out_splits, input_split_sizes=in_splits,
++                        global_max_split=max_peer_split,
++                    )
+                     del send_dy, tok_perm
+ 
+                     send_ew = _pack_ew_meta(send_e, send_w)
+                     del send_e, send_w
+                     recv_ew = torch.empty((total_recv, 2), dtype=torch.int32, device=device)
+-                    dist.all_to_all_single(recv_ew, send_ew, output_split_sizes=out_splits, input_split_sizes=in_splits)
++                    exchange_rows(
++                        recv_ew, send_ew,
++                        output_split_sizes=out_splits, input_split_sizes=in_splits,
++                        global_max_split=max_peer_split,
++                    )
+                     del send_ew
+                     recv_e, recv_w = _unpack_ew_meta(recv_ew)
+                     del recv_ew
+@@ -717,35 +756,53 @@ def _get_ep_routed_experts_fn():
+ 
+                     dx_send_back = torch.empty(send_x_shape, dtype=send_x_dtype, device=device)
+                     dw_send_back = torch.empty(send_w_shape, dtype=send_w_dtype, device=device)
+-                    dist.all_to_all_single(
++                    exchange_rows(
+                         dx_send_back, dx_recv.contiguous(),
+                         output_split_sizes=in_splits, input_split_sizes=out_splits,
++                        global_max_split=max_peer_split,
+                     )
+-                    dist.all_to_all_single(
++                    exchange_rows(
+                         dw_send_back, dw_recv.contiguous(),
+                         output_split_sizes=in_splits, input_split_sizes=out_splits,
++                        global_max_split=max_peer_split,
+                     )
+                     del dx_recv, dw_recv
+                 else:
+                     dx_send_back = torch.empty((perm.numel(), hidden), dtype=xd.dtype, device=device)
+                     dw_send_back = torch.empty(send_w_shape, dtype=send_w_dtype, device=device)
+-                    for w_in, w_out, wave_idx in _build_ep_waves(in_splits, out_splits, num_waves, device):
++                    base_peer, rem_peer = divmod(max_peer_split, num_waves)
++                    for w_idx, (w_in, w_out, wave_idx) in enumerate(
++                        _build_ep_waves(in_splits, out_splits, num_waves, device)
++                    ):
++                        w_max_peer = base_peer + (1 if w_idx < rem_peer else 0)
+                         w_recv = sum(w_out)
+                         w_send = sum(w_in)
+                         tok_w = tok_perm[wave_idx]
+                         send_x_w = x_c[tok_w].contiguous()
+                         recv_x_w = torch.empty((w_recv, hidden), dtype=xd.dtype, device=device)
+-                        dist.all_to_all_single(recv_x_w, send_x_w, output_split_sizes=w_out, input_split_sizes=w_in)
++                        exchange_rows(
++                            recv_x_w, send_x_w,
++                            output_split_sizes=w_out, input_split_sizes=w_in,
++                            global_max_split=w_max_peer,
++                        )
+                         del send_x_w
+ 
+                         send_dy_w = dy_c[tok_w].contiguous()
+                         recv_dy_w = torch.empty((w_recv, hidden), dtype=gd.dtype, device=device)
+-                        dist.all_to_all_single(recv_dy_w, send_dy_w, output_split_sizes=w_out, input_split_sizes=w_in)
++                        exchange_rows(
++                            recv_dy_w, send_dy_w,
++                            output_split_sizes=w_out, input_split_sizes=w_in,
++                            global_max_split=w_max_peer,
++                        )
+                         del send_dy_w, tok_w
+ 
+                         send_ew_w = _pack_ew_meta(send_e[wave_idx], send_w[wave_idx])
+                         recv_ew_w = torch.empty((w_recv, 2), dtype=torch.int32, device=device)
+-                        dist.all_to_all_single(recv_ew_w, send_ew_w, output_split_sizes=w_out, input_split_sizes=w_in)
++                        exchange_rows(
++                            recv_ew_w, send_ew_w,
++                            output_split_sizes=w_out, input_split_sizes=w_in,
++                            global_max_split=w_max_peer,
++                        )
+                         del send_ew_w
+                         recv_e_w, recv_w_w = _unpack_ew_meta(recv_ew_w)
+                         del recv_ew_w
+@@ -767,13 +824,15 @@ def _get_ep_routed_experts_fn():
+ 
+                         dx_back_w = torch.empty((w_send, hidden), dtype=xd.dtype, device=device)
+                         dw_back_w = torch.empty((w_send,), dtype=send_w_dtype, device=device)
+-                        dist.all_to_all_single(
++                        exchange_rows(
+                             dx_back_w, dx_recv_w.contiguous(),
+                             output_split_sizes=w_in, input_split_sizes=w_out,
++                            global_max_split=w_max_peer,
+                         )
+-                        dist.all_to_all_single(
++                        exchange_rows(
+                             dw_back_w, dw_recv_w.contiguous(),
+                             output_split_sizes=w_in, input_split_sizes=w_out,
++                            global_max_split=w_max_peer,
+                         )
+                         del dx_recv_w, dw_recv_w
+                         dx_send_back[wave_idx] = dx_back_w
+@@ -828,7 +887,7 @@ def ep_routed_experts_forward(
+     known_valid: bool = False,
+     cached_out: Any | None = None,
+ ) -> Any:
+-    """Differentiable chunked EP=world_size routed MoE via NCCL `all_to_all_single`."""
++    """Differentiable chunked EP=world_size routed MoE via `exchange_rows`."""
+     if world_size < 1 or cfg.n_routed_experts % world_size != 0:
+         raise ValueError(
+             f"n_routed_experts={cfg.n_routed_experts} must be divisible by world_size={world_size}"
+diff --git a/tests/test_sparknet_fabric.py b/tests/test_sparknet_fabric.py
+new file mode 100644
+index 0000000..9439a27
+--- /dev/null
++++ b/tests/test_sparknet_fabric.py
+@@ -0,0 +1,144 @@
++"""Tests for NCCL-free SparkNet RoCE distributed initialization, row exchange, and SWA halo shift."""
++
++from __future__ import annotations
++
++import os
++from pathlib import Path
++from unittest import mock
++
++import pytest
++import torch
++import torch.distributed as dist
++import torch.multiprocessing as mp
++
++
++def test_init_distributed_cuda_uses_sparknet_without_nccl(monkeypatch: pytest.MonkeyPatch) -> None:
++    from dsv41_train import fabric
++
++    called: dict[str, object] = {}
++
++    def fake_register() -> str:
++        called["registered"] = True
++        return "cpu:gloo,cuda:sparknet"
++
++    def fake_init_pg(**kwargs: object) -> None:
++        called["kwargs"] = kwargs
++
++    fake_sn = type(
++        "FakeSparkNetDist",
++        (),
++        {
++            "register_sparknet_backend": staticmethod(fake_register),
++            "get_sparknet_backend": staticmethod(lambda *a, **k: None),
++        },
++    )()
++
++    monkeypatch.setenv("RANK", "1")
++    monkeypatch.setenv("LOCAL_RANK", "0")
++    monkeypatch.setenv("WORLD_SIZE", "4")
++    with mock.patch.dict("sys.modules", {"sparknet.distributed": fake_sn}),             mock.patch.object(torch.cuda, "is_available", return_value=True),             mock.patch.object(torch.cuda, "set_device"),             mock.patch.object(dist, "is_initialized", return_value=False),             mock.patch.object(dist, "init_process_group", side_effect=fake_init_pg):
++        ctx = fabric.init_distributed("cuda", timeout_s=120)
++
++    assert ctx.backend == "sparknet"
++    assert ctx.rank == 1
++    assert ctx.world_size == 4
++    assert called.get("registered") is True
++    assert called["kwargs"] == {
++        "backend": "cpu:gloo,cuda:sparknet",
++        "timeout": fabric.datetime.timedelta(seconds=120),
++    }
++
++
++def _exchange_and_halo_worker(rank: int, world_size: int, init_file: str) -> None:
++    from dsv41_train.ops.attention import exchange_swa_halo
++    from dsv41_train.ops.exchange import exchange_rows
++
++    dist.init_process_group(
++        "gloo",
++        init_method=f"file://{init_file}",
++        rank=rank,
++        world_size=world_size,
++    )
++    try:
++        # 1. Asymmetric variable-split exchange_rows (including 0-row splits).
++        counts = [
++            [2, 0, 3, 1],
++            [1, 4, 0, 2],
++            [0, 3, 1, 5],
++            [4, 2, 2, 0],
++        ]
++        in_s = counts[rank]
++        out_s = [counts[s][rank] for s in range(world_size)]
++        max_peer = max(counts[s][d] for s in range(world_size) for d in range(world_size) if s != d)
++        parts = []
++        for dst, n in enumerate(in_s):
++            if n > 0:
++                rows = torch.arange(n, dtype=torch.float32).unsqueeze(1) + float(rank * 100 + dst * 10)
++                parts.append(rows.expand(n, 6).clone())
++        send = torch.cat(parts, dim=0) if parts else torch.empty((0, 6), dtype=torch.float32)
++        recv = torch.empty((sum(out_s), 6), dtype=torch.float32)
++        exchange_rows(
++            recv,
++            send,
++            output_split_sizes=out_s,
++            input_split_sizes=in_s,
++            global_max_split=max_peer,
++        )
++        at = 0
++        for src, n in enumerate(out_s):
++            if n > 0:
++                want = (torch.arange(n, dtype=torch.float32).unsqueeze(1) + float(src * 100 + rank * 10)).expand(n, 6)
++                assert torch.equal(recv[at : at + n], want)
++                at += n
++
++        # 2. Differentiable SWA halo shift (t_local >= halo) forward + backward adjoint check.
++        torch.manual_seed(42)
++        t_local, dim, window = 8, 5, 4  # halo = 3
++        full_kv = torch.randn(world_size * t_local, dim, dtype=torch.float32)
++        full_grad_weights = torch.randn(world_size * t_local, dim, dtype=torch.float32)
++
++        kv_local = full_kv[rank * t_local : (rank + 1) * t_local].clone().requires_grad_(True)
++        kv_halo, halo_len = exchange_swa_halo(kv_local, window, rank=rank, world_size=world_size)
++        expected_halo = 0 if rank == 0 else (window - 1)
++        assert halo_len == expected_halo
++        start = rank * t_local - expected_halo
++        end = (rank + 1) * t_local
++        assert torch.allclose(kv_halo.detach(), full_kv[start:end])
++
++        # Sum_{rank} <kv_halo_rank, w_rank> against single-rank reference autograd.
++        w_slice = torch.cat(
++            (
++                full_grad_weights[start : rank * t_local] * 0.5,
++                full_grad_weights[rank * t_local : end],
++            ),
++            dim=0,
++        )
++        loss = (kv_halo * w_slice).sum()
++        loss.backward()
++
++        ref_full = full_kv.clone().requires_grad_(True)
++        ref_terms = []
++        for r in range(world_size):
++            eh = 0 if r == 0 else (window - 1)
++            s0, e0 = r * t_local - eh, (r + 1) * t_local
++            ws = torch.cat(
++                (full_grad_weights[s0 : r * t_local] * 0.5, full_grad_weights[r * t_local : e0]),
++                dim=0,
++            )
++            ref_terms.append((ref_full[s0:e0] * ws).sum())
++        sum(ref_terms).backward()
++        assert kv_local.grad is not None and ref_full.grad is not None
++        assert torch.allclose(
++            kv_local.grad,
++            ref_full.grad[rank * t_local : (rank + 1) * t_local],
++            atol=1e-6,
++        )
++    finally:
++        dist.destroy_process_group()
++
++
++def test_four_rank_exchange_rows_and_swa_halo(tmp_path: Path) -> None:
++    init_file = str(tmp_path / "pg_init")
++    if os.path.exists(init_file):
++        os.unlink(init_file)
++    mp.spawn(_exchange_and_halo_worker, args=(4, init_file), nprocs=4)
+-- 
+2.43.0
+

@@ -1,7 +1,7 @@
-From f935612202977a96ae2d051ecc8e263efd47e6b9 Mon Sep 17 00:00:00 2001
+From a65a84f745910ba55901f1e713e884bf984927f8 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 21:32:53 +0100
-Subject: [PATCH 3/4] sharding: split the output head over a node count that
+Subject: [PATCH 2/4] sharding: split the output head over a node count that
  does not divide it
 
 Upstream-base: aa2cbb507367bfeaf562d6ccd365de5d3d789206
@@ -442,3 +442,6 @@ index 0000000..fbd6165
 +    want, got = _adapter(runs / "three"), _adapter(runs / "resumed")
 +    assert want.keys() == got.keys()
 +    assert all(torch.equal(want[key], got[key]) for key in want)
+-- 
+2.43.0
+

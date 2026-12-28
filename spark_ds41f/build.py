@@ -271,20 +271,20 @@ def patchset_sha256(source: dict) -> str:
 BUILD_ROOT = ROOT / ".work/build"
 # Bump when the directory layout or context export changes, so older
 # directories are re-prepared.
-BUILD_LAYOUT = 2
-BUILD_PROJECTS = ("vllm", "nccl")
+BUILD_LAYOUT = 3
+BUILD_PROJECTS = ("vllm",)
 # Built only when the lock lists it (the TileLang kernel backend); it adds its
-# own <name>-source context. A lock written before TileKernels left the build
-# may still list `tile_kernels`: that entry records what its image contains and
-# is not built (kernel_backend.RETIRED_SOURCES).
+# own <name>-source context. A lock written before TileKernels or custom NCCL
+# left the build may still list `tile_kernels` or `nccl`: those entries record
+# what their historical images contain and are not built (kernel_backend.RETIRED_SOURCES).
 OPTIONAL_BUILD_PROJECTS = ("tilelang",)
 # Built when the lock lists it, independently: sparknet's one-shot RoCE
 # collectives, installed on the TileLang runtime.
 INDEPENDENT_BUILD_PROJECTS = ("sparknet",)
 # The vLLM capability of images whose TileLang family runs sparknet's collectives.
 SPARKNET_CAPABILITY = "tilelang-sparknet-collectives"
-BUILD_PARTS = ("vllm", "nccl", "cutlass", "wheels")
-BUILD_CONTEXTS = ("vllm-source", "nccl-source", "cutlass-source", "cutlass-dsl-wheels", "vllm-deletions")
+BUILD_PARTS = ("vllm", "cutlass", "wheels")
+BUILD_CONTEXTS = ("vllm-source", "cutlass-source", "cutlass-dsl-wheels", "vllm-deletions")
 # A lock may list sources.cuda_toolkit: Debian packages of a newer CUDA toolkit for the
 # base image's Ubuntu, each locked by file, size and SHA-256. Each supported version
 # names the Dockerfile stage that installs it (CUDA_STAGE, which the builder stages and
@@ -310,9 +310,6 @@ TORCH_LINE = re.compile(
     r"^(?P<filename>[A-Za-z0-9_.+-]+\.whl)\s+(?P<size>[0-9]+)\s+sha256:(?P<sha256>[0-9a-f]{64})\s+"
     r"(?P<url>https://\S+)$"
 )
-# The Dockerfile's default: NCCL 2.30.7, which the base image's torch was compiled against.
-NCCL_VERSION_CODE = 23007
-NCCL_TAG = re.compile(r"^refs/tags/v(?P<major>[0-9]+)\.(?P<minor>[0-9]+)\.(?P<patch>[0-9]+)-[0-9]+$")
 # The projects a lock may list or leave out, each with a <name>-source context.
 LISTED_BUILD_PROJECTS = (*OPTIONAL_BUILD_PROJECTS, *INDEPENDENT_BUILD_PROJECTS)
 # git am with a fixed committer and committer date reproduces the recorded
@@ -325,8 +322,6 @@ BUILD_MEMORY_PER_JOB_GIB = 8
 BUILD_NVCC_THREADS = 2
 BUILD_CPU_RESERVE = 4
 BUILD_MAX_JOBS = 10
-# docker/Dockerfile's unchanged default when no explicit cap is requested.
-BUILD_NCCL_JOBS = 4
 SMOKE_MEMORY_GIB = 16
 BUILD_LOCK = Path("/tmp/spark-build.lock")
 SMOKE_SCRIPT = """\
@@ -364,9 +359,11 @@ def build_projects(sources: dict) -> tuple[str, ...]:
 
 def build_contexts(inputs: dict) -> tuple[str, ...]:
     if "spark_ds41" in inputs and inputs.get("vllm", {}).get("prebuilt_native"):
-        base: tuple[str, ...] = ("vllm-source", "nccl-source", "vllm-deletions", "spark_ds41-source")
+        base: tuple[str, ...] = ("vllm-source", "vllm-deletions", "spark_ds41-source")
     else:
-        base = BUILD_CONTEXTS + (("spark_ds41-source",) if "spark_ds41" in inputs else ())
+        base = BUILD_CONTEXTS + (
+            ("spark_ds41-source",) if "spark_ds41" in inputs else ()
+        )
     contexts = base + tuple(f"{name}-source" for name in LISTED_BUILD_PROJECTS if name in inputs)
     contexts += (CUDA_TOOLKIT_CONTEXT,) if "cuda_toolkit" in inputs else ()
     return contexts + ((TORCH_CONTEXT,) if "torch" in inputs else ())
@@ -505,15 +502,6 @@ def cuda_stages(inputs: dict) -> tuple[str, str] | None:
     return None if toolkit is None else CUDA_TOOLKIT_STAGES[toolkit["version"]]
 
 
-def nccl_version_code(inputs: dict) -> int:
-    """NCCL_VERSION_CODE of the NCCL tag a lock tracks (2.32.3 is 23203), which the image build
-    checks the installed library against; the Dockerfile's default for any other ref."""
-    match = NCCL_TAG.match(inputs["nccl"].get("tracking_ref", ""))
-    if match is None:
-        return NCCL_VERSION_CODE
-    return int(match["major"]) * 10000 + int(match["minor"]) * 100 + int(match["patch"])
-
-
 def runtime_stage(inputs: dict) -> str:
     """The Dockerfile stage the image ends with."""
     if "tilelang" not in inputs:
@@ -608,6 +596,10 @@ def smoke_script(upstreams: dict) -> str:
                 f'assert importlib.metadata.version("dgx-spark-networking") == {snet_ver!r}\n'
                 'print("sparknet proxy ABI", load().roce_abi_version())\n'
                 'print("sparknet import smoke passed")\n'
+                'if importlib.util.find_spec("sparknet.distributed") is not None:\n'
+                "    from sparknet.distributed import register_sparknet_backend\n"
+                '    assert register_sparknet_backend() == "cpu:gloo,cuda:sparknet"\n'
+                '    print("sparknet torch.distributed backend smoke passed")\n'
             )
         return script
     script = SMOKE_SCRIPT
@@ -873,6 +865,12 @@ def sync_lock_and_arms(
             if spark_ds41_tree and source_labels.get(labels, "spark_ds41.tree") not in (None, spark_ds41_tree):
                 labels[source_labels.key(labels, "spark_ds41.tree")] = spark_ds41_tree
                 arm_changed = True
+            for retired in kernel_backend.RETIRED_SOURCES:
+                if retired not in upstreams.get("sources", {}):
+                    retired_key = source_labels.key(labels, f"{retired}.tree")
+                    if retired_key in labels:
+                        labels.pop(retired_key, None)
+                        arm_changed = True
         if isinstance(arm.get("notes"), str):
             new_notes = sync_arm_notes(arm["notes"], upstreams, manifest)
             if new_notes != arm["notes"]:
@@ -1662,11 +1660,6 @@ def command_build_image(args: argparse.Namespace) -> int:
             "VLLM_COMPILE_JOBS": str(jobs),
             "VLLM_NVCC_THREADS": str(BUILD_NVCC_THREADS),
         }
-        if max_jobs is not None:
-            nccl_jobs = min(BUILD_NCCL_JOBS, max_jobs)
-            if isinstance(jobs, int):
-                nccl_jobs = min(nccl_jobs, jobs)
-            build_args["NCCL_COMPILE_JOBS"] = str(nccl_jobs)
         for name in build_projects(inputs):
             record = inputs[name]
             prefix = name.upper()
@@ -1685,8 +1678,6 @@ def command_build_image(args: argparse.Namespace) -> int:
         toolkit_stages = cuda_stages(inputs)
         if toolkit_stages is not None:
             build_args.update(CUDA_STAGE=toolkit_stages[0], RUNTIME_CORE_STAGE=toolkit_stages[1])
-        if nccl_version_code(inputs) != NCCL_VERSION_CODE:
-            build_args["NCCL_VERSION_CODE"] = str(nccl_version_code(inputs))
         stage = final_stage(cluster, runtime_stage(inputs))
         if stage is not None:
             build_args.update(RUNTIME_STAGE=stage, TILELANG_COMPILE_JOBS=str(jobs),
@@ -1732,6 +1723,11 @@ def command_build_image(args: argparse.Namespace) -> int:
         label = source_labels.get(image["labels"], "spark_ds41.tree")
         if label != inputs["spark_ds41"]["expected_tree"]:
             raise SystemExit(f"{tag}: label {source_labels.key(image['labels'], 'spark_ds41.tree')} is {label!r}")
+    for retired in kernel_backend.RETIRED_SOURCES:
+        if source_labels.get(image["labels"], f"{retired}.tree") is not None:
+            raise SystemExit(
+                f"{tag}: unexpected retired label {source_labels.key(image['labels'], f'{retired}.tree')}"
+            )
     toolkit_label = source_labels.get(image["labels"], "cuda.version")
     if toolkit_label != inputs.get("cuda_toolkit", {}).get("version"):
         raise SystemExit(f"{tag}: label {source_labels.PREFIX}cuda.version is {toolkit_label!r}")
@@ -1752,7 +1748,6 @@ def command_build_image(args: argparse.Namespace) -> int:
         "deployment_commit": deployment_commit,
         "compile_jobs": jobs,
         "max_compile_jobs": max_jobs,
-        "nccl_compile_jobs": min(BUILD_NCCL_JOBS, jobs) if max_jobs is not None else BUILD_NCCL_JOBS,
         "smoke_cpu_limit": smoke_cpus,
         "elapsed_seconds": round(elapsed),
         "min_available_gib": round(minimum, 1),

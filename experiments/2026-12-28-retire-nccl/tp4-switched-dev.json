@@ -1,0 +1,11 @@
+{
+  "notes": "retire-nccl dev-mode (VLLM_SERVER_DEV_MODE=1) overlay extending tp4-switched.json.",
+  "extends": {
+    "config": "experiments/2026-12-28-retire-nccl/tp4-switched.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}

@@ -1,7 +1,7 @@
-From 5ed033ce275a3e14addb108e436bebd472fa982b Mon Sep 17 00:00:00 2001
+From 5776478c6d9dd3946461dc540af9c69e2f656516 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Tue, 22 Dec 2026 16:07:08 +0100
-Subject: [PATCH 2/2] engram: read table rows from disk instead of holding a
+Subject: [PATCH 1/4] engram: read table rows from disk instead of holding a
  shard
 
 Upstream-base: aa2cbb507367bfeaf562d6ccd365de5d3d789206
@@ -353,3 +353,6 @@ index 0000000..11a70b4
 +    assert held.total_gib - read.total_gib == pytest.approx(held.engram_gib - read.engram_gib)
 +    monkeypatch.setenv("DSV41_ENGRAM_ON_DISK", "1")
 +    assert TrainConfig().engram_on_disk
+-- 
+2.43.0
+
