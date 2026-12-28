@@ -73,10 +73,8 @@ LATE_COPIES = """
 static struct { void *dst; const void *src; size_t n; } late_copy[65536];
 static unsigned late_issued, late_done;
 typedef struct { unsigned upto, queries; } late_event_t;
-static unsigned late_values[65536];
-static void late_run(unsigned upto) { /* and the values to be written right after */
-    for (; late_done < upto || (late_done < late_issued &&
-           late_copy[late_done % 65536u].src == &late_values[late_done % 65536u]); late_done++)
+static void late_run(unsigned upto) {
+    for (; late_done < upto; late_done++)
         memcpy(late_copy[late_done % 65536u].dst, late_copy[late_done % 65536u].src,
                late_copy[late_done % 65536u].n);
 }
@@ -108,17 +106,6 @@ static int late_wait(void *stream, void *event, unsigned flags) {
     return stream == (void *)16 ? late_sync(event) : 1;
 }
 static int late_capturing(void *stream, int *status) { (void)stream; *status = 0; return 0; }
-static int late_write_value(void *stream, unsigned long long word, unsigned value, unsigned flags) {
-    (void)flags;
-    late_values[late_issued % 65536u] = value;
-    if (late_memcpy((void *)word, &late_values[late_issued % 65536u], 4, 1, stream) != 0) return 1;
-    late_run(late_done);
-    return 0;
-}
-static int late_wait_value(void *stream, unsigned long long word, unsigned value, unsigned flags) {
-    (void)value;
-    return stream != (void *)16 || word == 0 || flags != 0;
-}
 static void *late_dlsym(void *library, const char *name) {
     (void)library;
     if (!strcmp(name, "cudaMemcpyAsync")) return (void *)late_memcpy;
@@ -129,8 +116,6 @@ static void *late_dlsym(void *library, const char *name) {
     if (!strcmp(name, "cudaEventDestroy")) return (void *)late_destroy;
     if (!strcmp(name, "cudaStreamSynchronize")) return (void *)late_stream_sync;
     if (!strcmp(name, "cudaStreamWaitEvent")) return (void *)late_wait;
-    if (!strcmp(name, "cuStreamWriteValue32_v2")) return (void *)late_write_value;
-    if (!strcmp(name, "cuStreamWaitValue32_v2")) return (void *)late_wait_value;
     return (void *)late_capturing;
 }
 #define dlsym late_dlsym
@@ -180,7 +165,7 @@ class _Pool:
 
     tiles, codes, base, meta = 8192, 512, 256, 4096
 
-    def __init__(self, reader, disk, experts, slots, pieces, metas, stream, frames=0):
+    def __init__(self, reader, disk, experts, slots, pieces, metas, stream):
         self.reader, self.experts, self.slots, self.stream = reader, experts, slots, stream
         self.rng = np.random.default_rng(1)
         self.pack = self.rng.integers(
@@ -195,52 +180,31 @@ class _Pool:
         }
         self.ready = np.ones(slots, dtype=np.uint8)
         self.staging = _aligned(metas * 2 * self.meta), _aligned(pieces << 20)
-        self.words = _aligned(8).view(np.uint32)  # what kernels launched early wait for
         self.capsule = reader.open_pool_reader(
             slots, *self._role("w13"), *self._role("w2"), self.staging[0].ctypes.data,
             self.ready.ctypes.data, metas, self.staging[1].ctypes.data if pieces else 0, pieces,
-            COPY_STREAM if stream else 0, self.words.ctypes.data,
+            COPY_STREAM if stream else 0,
         )
         self.layer = reader.register_pool_file(self.capsule, str(path), experts)
-        self.frame_of = np.full(experts, -1, dtype=np.int32)
-        if frames:
-            self.frames = {
-                name: _aligned(frames * held.shape[1]).reshape(frames, -1)
-                for name, held in self.held.items()
-            }
-            at = lambda name: self.frames[name].ctypes.data
-            reader.add_frames(
-                self.capsule, frames, at("w13_tiles"), at("w13_codes"), 0, at("w13_base"),
-                at("w2_tiles"), at("w2_codes"), 0, at("w2_base"),
-            )
 
     def _role(self, role):
         held = self.held
         return (held[role + "_tiles"].ctypes.data, self.tiles, held[role + "_codes"].ctypes.data,
                 self.codes, 0, 0, held[role + "_base"].ctypes.data, self.base, self.meta)
 
-    def read(self, experts, slots, background=False, first=0, framed=False):
+    def read(self, experts, slots, background=False, first=0):
         experts, slots = (np.asarray(ids, dtype=np.int32) for ids in (experts, slots))
         layers = np.full(experts.size, self.layer, dtype=np.int32)
-        return self.reader.submit_pool_reads(
-            self.capsule, layers.tobytes(), experts.tobytes(), slots.tobytes(), background, b"", first,
-            self.frame_of.ctypes.data if framed else 0,
+        self.reader.submit_pool_reads(
+            self.capsule, layers.tobytes(), experts.tobytes(), slots.tobytes(), background, b"", first
         )
 
-    def launch(self):
-        """Two kernels, the first waiting for W13 and the second for W2: the values that let them run."""
-        for role in (self.reader.ROLE_W13, self.reader.ROLE_W2):
-            self.reader.queue_role_wait(self.capsule, role, self.stream)
-        self.launches = getattr(self, "launches", 0) + 1
-        return self.launches
-
-    def check(self, experts, slots, roles=("w13", "w2"), held=None):
-        held = self.held if held is None else held
+    def check(self, experts, slots, roles=("w13", "w2")):
         for role in roles:
             want = self.pack[experts, 0 if role == "w13" else self.tiles + self.meta :]
             for name, start, size in (("_tiles", 0, self.tiles), ("_codes", self.tiles, self.codes),
                                       ("_base", self.tiles + self.codes, self.base)):
-                assert np.array_equal(held[role + name][slots], want[:, start : start + size])
+                assert np.array_equal(self.held[role + name][slots], want[:, start : start + size])
 
 
 @pytest.mark.parametrize(
@@ -292,14 +256,10 @@ def test_expert_slots_hold_their_last_expert_however_late_the_copies(monkeypatch
         reader.cancel_stale_bg(capsule, pool.layer, 1 << 40)
         pool.read(wanted[6:11], background, background=True)
         pool.read(wanted[:6], demand, first=turn % 3)
-        launch = pool.launch() if stream else 0
-        assert list(pool.words) == [max(launch - 1, 0)] * 2
         reader.wait_role(capsule, reader.ROLE_W13, stream)
         pool.check(wanted[:6], demand, ["w13"])
-        assert list(pool.words) == [launch, max(launch - 1, 0)]
         reader.wait_role(capsule, reader.ROLE_W2, stream)
         pool.check(wanted[:6], demand)
-        assert list(pool.words) == [launch, launch]
         if turn % 2:
             for slot in background:
                 reader.wait_slot_ready(capsule, int(slot), stream)
@@ -440,96 +400,3 @@ def test_failed_engram_prefetch_is_a_miss_and_a_failed_step_is_an_error(monkeypa
     assert control[native.CTRL_ROWS_SEQ] == 1
     with pytest.raises(RuntimeError, match="short Engram row read"):
         native.prefetch(reader, others, 5.0)
-
-
-@pytest.mark.parametrize("fault", ["refused", "short", "close"])
-@pytest.mark.parametrize("role", ["w13", "w2"])
-def test_kernels_that_wait_for_a_failed_read_are_let_go(monkeypatch, disk, fault, role):
-    """The GPU waits for reads: whatever becomes of them, it must not wait forever."""
-    from spark_ds41.expert_slots import _native
-
-    reader = _load(_native, monkeypatch, disk, LATE_COPIES + NOTED_SUBMIT)
-    pool, submits = _Pool(reader, disk, 60, 8, 64, 64, stream=KERNEL_STREAM), _Submits.of(reader)
-    if fault == "short":  # the pack ends before the last expert's metadata of that half
-        os.truncate(disk / "layer.pack", 4096 + pool.pack.size - (4 if role == "w13" else 1) * 4096)
-    pool.read(np.arange(52, 60), np.arange(8), first=1)
-    launch = pool.launch()
-    if fault == "refused":  # each half is two reads
-        submits.limit = 2 if role == "w13" else 8 * 2
-    if fault == "close":
-        if role == "w2":
-            reader.wait_role(pool.capsule, reader.ROLE_W13, pool.stream)
-        reader.close_reader(pool.capsule)
-    else:
-        with pytest.raises(RuntimeError):
-            reader.wait_role(pool.capsule, reader.ROLE_W13, pool.stream)
-            assert role == "w2"
-            reader.wait_role(pool.capsule, reader.ROLE_W2, pool.stream)
-    assert list(pool.words) == [launch, launch]
-    if fault != "close":
-        submits.limit = 4096
-        reader.close_reader(pool.capsule)
-
-
-def test_frames_hold_the_experts_before_their_slots_do(monkeypatch, disk):
-    """Kernels read missing experts in frames while the copies to the slots are still to run. A
-    frame is taken again only when its copies are done, a slot that changes its expert while a copy
-    into it is under way ends with the last one, and without enough frames the slots are read."""
-    from spark_ds41.expert_slots import _native
-
-    reader = _load(_native, monkeypatch, disk, LATE_COPIES)
-    pool = _Pool(reader, disk, 200, 16, 64, 64, stream=KERNEL_STREAM, frames=8)
-    capsule, stream = pool.capsule, pool.stream
-    in_frames = {True: 0, False: 0}
-    late = 0
-    for turn in range(200):
-        slots = pool.rng.permutation(16)
-        count = int(pool.rng.integers(1, 11))
-        wanted = pool.rng.choice(200, 16, replace=False)
-        demand, guessed = slots[:count], slots[count : count + 3]
-        framed = pool.read(wanted[:count], demand, first=turn % 3, framed=True)
-        in_frames[framed] += 1
-        assert not framed or count <= 8
-        if turn % 2:
-            pool.read(wanted[count : count + 3], guessed, background=True)
-        launch = pool.launch()
-        for role, name in ((reader.ROLE_W13, "w13"), (reader.ROLE_W2, "w2")):
-            reader.wait_role(capsule, role, stream)
-            assert pool.words[role] == launch
-            if framed:
-                places = pool.frame_of[wanted[:count]]
-                assert len(set(places)) == count
-                pool.check(wanted[:count], places, [name], pool.frames)
-                late += not np.array_equal(
-                    pool.held[name + "_tiles"][demand], pool.frames[name + "_tiles"][places]
-                )
-            else:
-                pool.check(wanted[:count], demand, [name])
-        reader.drain_ready_cqes(capsule, stream, False)
-        if turn % 3 == 0:  # the next layer: its kernels are ordered after the copies
-            for slot in guessed if turn % 2 else ():
-                reader.wait_slot_ready(capsule, int(slot), stream)
-            reader.drain_ready_cqes(capsule, stream)
-            pool.check(wanted[:count], demand)
-        else:
-            for slot in guessed if turn % 2 else ():
-                reader.wait_slot_ready(capsule, int(slot), stream)
-    assert min(in_frames.values()) > 20 and late > 20
-    assert reader.stats(capsule)["inflight_bytes"] == 0
-    reader.close_reader(capsule)
-
-
-@pytest.mark.parametrize("role", ["w13", "w2"])
-def test_a_failed_read_into_a_frame_lets_its_kernels_go(monkeypatch, disk, role):
-    from spark_ds41.expert_slots import _native
-
-    reader = _load(_native, monkeypatch, disk, LATE_COPIES)
-    pool = _Pool(reader, disk, 60, 8, 64, 64, stream=KERNEL_STREAM, frames=8)
-    os.truncate(disk / "layer.pack", 4096 + pool.pack.size - (4 if role == "w13" else 1) * 4096)
-    assert pool.read(np.arange(52, 60), np.arange(8), first=1, framed=True)
-    launch = pool.launch()
-    with pytest.raises(RuntimeError, match="short"):
-        reader.wait_role(pool.capsule, reader.ROLE_W13, pool.stream)
-        reader.wait_role(pool.capsule, reader.ROLE_W2, pool.stream)
-    assert list(pool.words) == [launch, launch]
-    reader.close_reader(pool.capsule)

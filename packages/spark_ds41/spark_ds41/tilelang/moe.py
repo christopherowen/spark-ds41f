@@ -9046,7 +9046,6 @@ class MoeExpertsV41Plan:
         shared=None,
         *,
         expert_to_slot=None,
-        wait_w13=None,
         wait_w2=None,
         shared_span: tuple[int, int] | None = None,
         skip_shared: bool = False,
@@ -9070,8 +9069,6 @@ class MoeExpertsV41Plan:
         launch, the same bits however the rows are split. When ``skip_shared`` is
         True, the combine skips adding ``shared`` and rounds routed outputs straight
         to BF16 so routed and shared partials reduce symmetrically.
-
-        ``wait_w13`` and ``wait_w2``: see ``run_routed``.
         """
         if scale_codes_1bit is not None:
             sc13, sc2 = scale_codes_1bit
@@ -9094,7 +9091,6 @@ class MoeExpertsV41Plan:
             self.has_decode_1bit
             and out is not None
             and out.dtype == torch.bfloat16
-            and wait_w13 is None
             and wait_w2 is None
             and sc13 is not None
             and sc2 is not None
@@ -9121,8 +9117,6 @@ class MoeExpertsV41Plan:
                 expert_to_slot=expert_to_slot,
             )
         if self._uses_column_strips(rows):
-            if wait_w13 is not None:
-                wait_w13()
             return self._run_stripped(
                 x,
                 topk_ids,
@@ -9144,7 +9138,6 @@ class MoeExpertsV41Plan:
             weights,
             workspace=workspace,
             expert_to_slot=expert_to_slot,
-            wait_w13=wait_w13,
             wait_w2=wait_w2,
             rank_by_expert=not self._dispatch_for(rows, topk_ids.dtype).sort_descending,
         )
@@ -10072,14 +10065,10 @@ class MoeExpertsV41Plan:
         workspace=None,
         *,
         expert_to_slot=None,
-        wait_w13=None,
         wait_w2=None,
         rank_by_expert: bool = False,
     ):
         """Run dispatch, gate_up/swiglu, and down without combining routes.
-
-        ``wait_w13`` and ``wait_w2`` are called just before the first kernel that reads
-        those weights is launched, with everything else for it prepared.
 
         Returns ``(dispatch, layout, y)`` where ``y`` holds the BF16 per-route
         down-projection rows addressed by ``layout["route_pos"]``.
@@ -10128,8 +10117,6 @@ class MoeExpertsV41Plan:
         y_rows = rows * self.topk if dispatch.route_output else layout_rows
         if swiglu_kernel is None:
             y = y_buf[:y_rows]
-            if wait_w13 is not None:
-                wait_w13()
             gate_up_kernel(
                 x.values,
                 x_words,
@@ -10146,8 +10133,6 @@ class MoeExpertsV41Plan:
                 layout_rows, 2 * self.intermediate
             )
             y = flat_hy[: y_rows * self.hidden].view(y_rows, self.hidden)
-            if wait_w13 is not None:
-                wait_w13()
             gate_up_kernel(x.values, x_words, *gu_args, order, tile_expert, h)
             swiglu_kernel(h, hq, h_sf, order, layout["layout_weights"], tile_expert)
         if wait_w2 is not None:

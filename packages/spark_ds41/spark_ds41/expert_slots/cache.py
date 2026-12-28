@@ -30,7 +30,7 @@ cold experts into the pool before layer L's MoE GEMMs begin.
 from __future__ import annotations
 
 import collections
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Sequence
 import contextlib
 import ctypes
 from dataclasses import dataclass
@@ -91,9 +91,6 @@ DEFAULT_PIN_ALIGN = 65536
 # queue limits keep at most about 135 MiB of reads in flight; the rest covers copies.
 STAGING_PIECE_BYTES = 1 << 20
 MAX_STAGING_PIECES = 192
-# Whole experts of a decode layer that its kernels can read before they are in their slots. One
-# layer in thirteen misses more than four, and the copies of the layer before may be under way.
-FRAMES = 8
 
 _TYPESTR = {
     torch.uint8: "|u1",
@@ -240,15 +237,6 @@ class _ZeroCopyCudaArray:
             "typestr": _TYPESTR[host_tensor.dtype],
             "data": (host_tensor.data_ptr(), False),
             "version": 3,
-        }
-
-
-class _AddressArray:
-    """Bytes at an address of the GPU, for ``torch.as_tensor``. The caller keeps them alive."""
-
-    def __init__(self, address: int, nbytes: int) -> None:
-        self.__cuda_array_interface__ = {
-            "shape": (nbytes,), "typestr": "|u1", "data": (address, False), "version": 3,
         }
 
 
@@ -2451,42 +2439,6 @@ MEMORY_BACK_MIN_AVAILABLE = 3 << 30
 MEMORY_BACK_RETRY_STEPS = 256
 
 
-class _Frames:
-    """Pinned memory for whole experts, laid out like the slots of ``pool``, where the kernels of
-    a decode layer read its missing experts while they are still to be copied to their slots.
-
-    ``weights`` has the shapes of the slots, which the kernels were compiled for, but only the
-    first ``FRAMES`` experts of it are there. ``frame_of`` says which one holds an expert."""
-
-    def __init__(self, pool: GlobalExpertSlotPool) -> None:
-        self._held: list[torch.Tensor] = []
-
-        def like(slots: torch.Tensor | None) -> tuple[int, torch.Tensor | None]:
-            if slots is None:
-                return 0, None
-            shape = (slots.shape[0] // pool.total_slots * FRAMES, *slots.shape[1:])
-            host, gpu = alloc_pinned_aligned(shape, slots.dtype, device=pool.device)
-            self._held += [host, gpu]
-            array = _AddressArray(gpu.data_ptr(), slots.nbytes)
-            whole = torch.as_tensor(array, device=pool.device).view(slots.dtype).view(slots.shape)
-            return host.data_ptr(), whole
-
-        self._addresses: list[int] = []
-        self.weights = []
-        for tiles, tails, codes, _, _, base in pool.weights:
-            frames = [like(slots) for slots in (tiles, codes, tails, base)]
-            self._addresses += [address for address, _ in frames]
-            tiles, codes, tails, base = (whole for _, whole in frames)
-            self.weights.append((tiles, tails, codes, None, None, base))
-        self.frame_of_host, self.frame_of = alloc_pinned_aligned(
-            (pool.meta.num_experts,), torch.int32, device=pool.device
-        )
-        self.frame_of_host.fill_(-1)
-
-    def give_to(self, module: Any, reader: Any) -> None:
-        module.add_frames(reader, FRAMES, *self._addresses)
-
-
 class GlobalExpertSlotPool:
     """Shared MoE expert slot pool across all target (and optional DSpark draft) layers
     on unified-memory SM121 (GB10). ``slot_memory`` is ``"device"`` or ``"pinned"``: see
@@ -2599,8 +2551,6 @@ class GlobalExpertSlotPool:
         self._allocated = False
         self._tile_staging_host: torch.Tensor | None = None
         self._copy_stream: torch.cuda.Stream | None = None
-        self._role_words_host: torch.Tensor | None = None
-        self._frames: _Frames | None = None
         self._reader = None
         self._mod = None
         # Reads the first experts beside everything else. See ``_start_first_fill``.
@@ -3122,7 +3072,6 @@ class GlobalExpertSlotPool:
                 (tile_pieces * STAGING_PIECE_BYTES,), torch.uint8, device=self.device
             )
             self._copy_stream = torch.cuda.Stream(self.device)
-            self._role_words_host = torch.zeros(2, dtype=torch.int32, pin_memory=True)
         self._slot_ready_t = torch.ones((S,), dtype=torch.uint8)
         self.slot_ready_np = self._slot_ready_t.numpy()
         self.slot_ready_np[self.mapped_slots :] = 0  # never a victim
@@ -3153,9 +3102,6 @@ class GlobalExpertSlotPool:
 
         self._mod = _native.load()
         self._reader = self._open_reader()
-        if self._copy_stream is not None:
-            self._frames = _Frames(self)
-            self._frames.give_to(self._mod, self._reader)
         self._allocated = True
 
     def _open_reader(self) -> Any:
@@ -3187,7 +3133,6 @@ class GlobalExpertSlotPool:
             self._tile_staging_host.data_ptr() if self._tile_staging_host is not None else 0,
             self._staging_pieces(),
             int(self._copy_stream.cuda_stream) if self._copy_stream is not None else 0,
-            self._role_words_host.data_ptr() if self._role_words_host is not None else 0,
         )
 
     @property
@@ -3890,12 +3835,6 @@ class GlobalExpertSlotPool:
                 landed += 1
         return landed
 
-    def start_queued_reads(self) -> None:
-        """Start reads that are still queued. Nothing is launched on slots before the next
-        ``poll_completed_bg``, so the kernels under way need not wait for copies."""
-        if self._reader is not None:
-            self._mod.drain_ready_cqes(self._reader, self._consumer_stream(), False)
-
     def poll_completed_bg(self) -> int:
         if self._reader is None:
             return 0
@@ -4352,48 +4291,6 @@ class GlobalExpertSlotPool:
     def wait_role(self, role: int) -> None:
         self._mod.wait_role(self._reader, role, self._consumer_stream())
 
-    def role_waits(
-        self, *, queue_w2: bool = True
-    ) -> tuple[Callable[[], None] | None, Callable[[], None] | None]:
-        """``wait_w13`` and ``wait_w2`` for the kernels of this layer's missing experts, or
-        ``None`` twice when it waits for no read.
-
-        With slots in GPU memory the kernels are launched before their weights are there and
-        the GPU waits for them; ``finish_role_waits`` then waits for the reads and lets them
-        run. Until then this thread must do nothing that waits for the GPU, such as freeing
-        memory. Without ``queue_w2`` the CPU waits before it launches the last kernel."""
-        if not self._w2_pending:
-            return None, None
-        mod = self._mod
-
-        def on_gpu(role: int) -> None:
-            mod.queue_role_wait(self._reader, role, self._consumer_stream())
-
-        if self._copy_stream is None:
-            return lambda: self.wait_role(mod.ROLE_W13), self.finish_role_waits
-        return (
-            lambda: on_gpu(mod.ROLE_W13),
-            (lambda: on_gpu(mod.ROLE_W2)) if queue_w2 else self.finish_role_waits,
-        )
-
-    def finish_role_waits(self) -> None:
-        """Wait for the reads of this layer's missing experts, if that is still to do."""
-        if self._w2_pending:
-            self.wait_role(self._mod.ROLE_W13)
-            self.wait_role(self._mod.ROLE_W2)
-            self._w2_pending = False
-
-    @contextlib.contextmanager
-    def launching(self) -> Iterator[None]:
-        """Around the launch of kernels with ``role_waits``: waits for their experts at the end.
-        After an error the kernels that wait run too."""
-        try:
-            yield
-            self.finish_role_waits()
-        except BaseException:
-            self._mod.let_all_run(self._reader)
-            raise
-
     def wait_slot_ready(self, slot: int) -> None:
         self._mod.wait_slot_ready(self._reader, int(slot), self._consumer_stream())
 
@@ -4841,8 +4738,6 @@ class GlobalExpertSlotPool:
             self._reader = None
         self._meta_staging_host = None
         self._tile_staging_host = None
-        self._role_words_host = None
-        self._frames = None
         if GlobalExpertSlotPool._active_pool is self:
             GlobalExpertSlotPool._active_pool = None
 
@@ -6568,36 +6463,6 @@ class PooledLayerSlotView:
             if p._mod is not None and hasattr(p._mod, "set_prefill_demand_depth"):
                 p._mod.set_prefill_demand_depth(int(p._prefill_demand_depth))
 
-    def _read_missing(
-        self, experts: Sequence[int], slots: Sequence[int], promoted: bytes, *, synced: bool
-    ) -> tuple[Any, torch.Tensor]:
-        """Read ``experts`` into ``slots``, and the rest of the guesses in the slots
-        ``promoted``. Returns the arrays that the layer's kernels find them in and each
-        expert's place there. ``synced``: the kernels of the layers before are done."""
-        p = self.pool
-        if not experts and not promoted:
-            return self.weights, self.expert_to_slot_gpu
-        layer = np.full(len(experts), self._ensure_file_registered(), dtype=np.int32)
-        frames = p._frames if synced and self.num_experts <= p.meta.num_experts else None
-        framed = p._mod.submit_pool_reads(
-            p._reader,
-            layer.tobytes(),
-            np.asarray(experts, dtype=np.int32).tobytes(),
-            np.asarray(slots, dtype=np.int32).tobytes(),
-            False,
-            promoted,
-            READS_BEFORE_LAUNCH_BYTES,
-            frames.frame_of_host.data_ptr() if frames is not None else 0,
-        )
-        p._w2_pending = True
-        if not framed:
-            return self.weights, self.expert_to_slot_gpu
-        weights = tuple(
-            (*held[:3], *mine[3:5], held[5])
-            for held, mine in zip(frames.weights, self.weights)
-        )
-        return weights, frames.frame_of
-
     def _run_resident_first_decode_fast(
         self,
         plan,
@@ -6860,6 +6725,7 @@ class PooledLayerSlotView:
 
             miss_slots0: list[int] = []
             if raw_misses_0:
+                fidx = self._ensure_file_registered()
                 protected0 = {s for _, s in bg_wait_0}
                 alloc_exps0, miss_slots0 = p.allocate_slots(
                     self.view_id,
@@ -6874,11 +6740,25 @@ class PooledLayerSlotView:
                     raise RuntimeError(
                         f"GlobalExpertSlotPool had only {len(alloc_exps0)}/{len(raw_misses_0)} slots available"
                     )
-            else:
-                alloc_exps0 = []
-            miss_weights, miss_places = self._read_missing(
-                alloc_exps0, miss_slots0, prom_bytes_0, synced=topk_ids.is_cuda
-            )
+                f_arr0 = np.full(len(alloc_exps0), fidx, dtype=np.int32)
+                e_arr0 = np.asarray(alloc_exps0, dtype=np.int32)
+                s_arr0 = np.asarray(miss_slots0, dtype=np.int32)
+                p._mod.submit_pool_reads(
+                    p._reader,
+                    f_arr0.tobytes(),
+                    e_arr0.tobytes(),
+                    s_arr0.tobytes(),
+                    False,
+                    prom_bytes_0,
+                    READS_BEFORE_LAUNCH_BYTES,
+                )
+                p._w2_pending = True
+            elif prom_bytes_0:
+                self._ensure_file_registered()
+                p._mod.submit_pool_reads(
+                    p._reader, b"", b"", b"", False, prom_bytes_0, READS_BEFORE_LAUNCH_BYTES
+                )
+                p._w2_pending = True
 
             if self.file_idx >= 0:
                 p.cancel_stale_bg_for_view(self.file_idx, tick)
@@ -6922,25 +6802,35 @@ class PooledLayerSlotView:
                         max_bg_inflight=_la_inf,
                     )
 
-            wait_w13, wait_w2 = p.role_waits(queue_w2=direct_roce is None)
+            wait_w2_0: Callable[[], None] | None = None
+            if p._w2_pending:
+                tw0 = time.perf_counter_ns()
+                p.wait_role(p._mod.ROLE_W13)
+                io_wait_ns += time.perf_counter_ns() - tw0
+
+                def _wait_w2_only() -> None:
+                    if p._w2_pending:
+                        p.wait_role(p._mod.ROLE_W2)
+                        p._w2_pending = False
+
+                wait_w2_0 = _wait_w2_only
+
             p.host_route_evict_ns += max(
                 0, (time.perf_counter_ns() - t_host0) - io_wait_ns
             )
-            with p.launching():
-                res = plan.run(
-                    x,
-                    topk_ids,
-                    topk_weights,
-                    miss_weights,
-                    out,
-                    workspace=workspace,
-                    shared=shared,
-                    expert_to_slot=miss_places,
-                    wait_w13=wait_w13,
-                    wait_w2=wait_w2,
-                    **({"direct_roce": direct_roce} if direct_roce is not None else {}),
-                )
-            p.start_queued_reads()
+            res = plan.run(
+                x,
+                topk_ids,
+                topk_weights,
+                self.weights,
+                out,
+                workspace=workspace,
+                shared=shared,
+                expert_to_slot=self.expert_to_slot_gpu,
+                wait_w2=wait_w2_0,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
+            )
+            p.poll_completed_bg()  # starts the background reads that are still queued
             if p.priority_io and next_lookahead is None and not p._w2_pending:
                 p.drain_deferred_nowait_if_idle(
                     max_inflight=2,
@@ -7000,6 +6890,7 @@ class PooledLayerSlotView:
 
         miss_slots_allocated: list[int] = []
         if raw_misses:
+            fidx = self._ensure_file_registered()
             protected = set(hit_slots_list) | {s for _, s in bg_wait_slots}
             alloc_exps, miss_slots_allocated = p.allocate_slots(
                 self.view_id,
@@ -7014,11 +6905,25 @@ class PooledLayerSlotView:
                 raise RuntimeError(
                     f"GlobalExpertSlotPool had only {len(alloc_exps)}/{len(raw_misses)} slots available"
                 )
-        else:
-            alloc_exps = []
-        miss_weights, miss_places = self._read_missing(
-            alloc_exps, miss_slots_allocated, prom_bytes, synced=topk_ids.is_cuda
-        )
+            f_arr = np.full(len(alloc_exps), fidx, dtype=np.int32)
+            e_arr = np.asarray(alloc_exps, dtype=np.int32)
+            s_arr = np.asarray(miss_slots_allocated, dtype=np.int32)
+            p._mod.submit_pool_reads(
+                p._reader,
+                f_arr.tobytes(),
+                e_arr.tobytes(),
+                s_arr.tobytes(),
+                False,
+                prom_bytes,
+                READS_BEFORE_LAUNCH_BYTES,
+            )
+            p._w2_pending = True
+        elif prom_bytes:
+            self._ensure_file_registered()
+            p._mod.submit_pool_reads(
+                p._reader, b"", b"", b"", False, prom_bytes, READS_BEFORE_LAUNCH_BYTES
+            )
+            p._w2_pending = True
 
         if self.file_idx >= 0:
             p.cancel_stale_bg_for_view(self.file_idx, tick)
@@ -7092,36 +6997,45 @@ class PooledLayerSlotView:
                     max_bg_inflight=4,
                 )
 
-        # Index operations allocate, and the allocator may have to free memory.
-        wait_w13, wait_w2 = p.role_waits(queue_w2=use_tilelang_routes)
+        wait_w2: Callable[[], None] | None = None
+        if p._w2_pending:
+            tw0 = time.perf_counter_ns()
+            p.wait_role(p._mod.ROLE_W13)
+            io_wait_ns += time.perf_counter_ns() - tw0
+
+            def _wait_w2() -> None:
+                if p._w2_pending:
+                    p.wait_role(p._mod.ROLE_W2)
+                    p._w2_pending = False
+
+            wait_w2 = _wait_w2
+
         p.host_route_evict_ns += max(
             0, (time.perf_counter_ns() - t_host0) - io_wait_ns
         )
 
-        with p.launching():
-            dispatch1, layout1, y1 = plan.run_routed(
-                x,
-                miss_ids,
-                topk_weights,
-                miss_weights,
-                workspace=workspace,
-                expert_to_slot=miss_places,
-                wait_w13=wait_w13,
-                wait_w2=wait_w2,
+        dispatch1, layout1, y1 = plan.run_routed(
+            x,
+            miss_ids,
+            topk_weights,
+            self.weights,
+            workspace=workspace,
+            expert_to_slot=self.expert_to_slot_gpu,
+            wait_w2=wait_w2,
+        )
+        if use_tilelang_routes:
+            _tilelang_offload.copy_valid_routes(
+                y1,
+                layout1["route_pos"],
+                y_all,
+                plan.hidden,
             )
-            if use_tilelang_routes:
-                _tilelang_offload.copy_valid_routes(
-                    y1,
-                    layout1["route_pos"],
-                    y_all,
-                    plan.hidden,
-                )
-            else:
-                flat_pos1 = layout1["route_pos"].reshape(-1)
-                safe_src1 = flat_pos1.clamp(min=0).to(torch.long)
-                y_all = torch.where(
-                    (flat_pos1 >= 0).unsqueeze(1), y1.index_select(0, safe_src1), y_all
-                )
+        else:
+            flat_pos1 = layout1["route_pos"].reshape(-1)
+            safe_src1 = flat_pos1.clamp(min=0).to(torch.long)
+            y_all = torch.where(
+                (flat_pos1 >= 0).unsqueeze(1), y1.index_select(0, safe_src1), y_all
+            )
 
         combine_layout = {
             "route_pos": combine_route_pos,
@@ -7135,7 +7049,7 @@ class PooledLayerSlotView:
                 shared=shared,
                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
-            p.start_queued_reads()
+            p.poll_completed_bg()  # starts the background reads that are still queued
             if p.priority_io and next_lookahead is None and not p._w2_pending:
                 p.drain_deferred_nowait_if_idle(
                     max_inflight=2,
