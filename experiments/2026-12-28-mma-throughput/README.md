@@ -1,9 +1,10 @@
 # Matrix-multiply kernels compiled for throughput
 
 - **Date:** 2026-12-28
-- **Status:** in progress. Outputs compared. Projections timed again with the corrected harness; drafter, row thresholds, indexer and the one-Spark engine
-  still to be timed again. The directive is in the code for sparse attention, prefill's candidate scores, the drafter's Markov partials (compiled
-  and checked) and 17 projection tiles (not compiled yet). Kernel tests and boots are still to come.
+- **Status:** in progress. Outputs compared and projections timed on one Spaceport node, which is no longer available. The directive is in the code for
+  sparse attention, prefill's candidate scores, the drafter's Markov partials (compiled and checked) and 17 projection tiles (not compiled yet).
+  Open, to be done on another node: compile those tiles, run the kernel tests on the branch, time drafter, row thresholds, indexer and one-Spark engine
+  again, time the served kernels no run covered, and the boots. Timings of two nodes are not mixed: every pair holds its own run without the directive.
 - **Base commit:** `3110838d417` (`exp/2026-12-27-candidate-91`, r10).
 - **One variable:** the PTX directive `.pragma "mma_throughput";` in the entry function of a TileLang kernel, chosen kernel by kernel.
 
@@ -167,6 +168,12 @@ mean over its row counts and runs, the brackets the lowest and highest block of 
 - **Mixed, off:** they gain at some row counts and lose at others. `dd7e7a3548f8` also serves 65 to 128 rows, which these runs did not time.
 - **None meets the rule written first.** Seven of the 17 gain at least 1% in the state they are served in, but no tile has every block above
   zero: single blocks of kernels this short scatter by 10% and more. The evidence is the mean over blocks and runs, against the harness's own noise.
+
+## Files from the node
+
+`runs/first/` and `runs/second/` hold every timed and compared launch. `runs/second/branch-check*.json.gz` is the compile check of `49228d18a18` and of the
+base commit, `runs/served-tp*.json.gz` the served kernels with their configurations, `runs/trace-one-spark-*.txt` the GPU time by kernel of two one-Spark
+traces, `runs/node-logs.tar.gz` all logs. The traces themselves (28 MB) and the disassembled indexer kernels are kept outside the repository.
 
 @@RESULTS@@
 
