@@ -63,15 +63,13 @@ class DSparkMarkovHead(nn.Module):
         else:
             from spark_ds41.worker import display_carveout
 
-            data = (
-                display_carveout.allocate(
-                    (vocab_size, markov_rank),
-                    torch.get_default_dtype(),
-                    torch.get_default_device(),
-                    optional=True,
-                )
-                if display_carveout.required()
-                else None
+            # Where the display reserve is small (432 MiB usable), this table and the drafter's
+            # 4-bit head fill it best.
+            data = display_carveout.allocate(
+                (vocab_size, markov_rank),
+                torch.get_default_dtype(),
+                torch.get_default_device(),
+                optional=True,
             )
             self.markov_w1 = nn.Embedding(
                 vocab_size,

@@ -153,6 +153,26 @@ def reclaim_uma_memory(
     release_memory_to_os(device=device, synchronize=synchronize, empty_cache=True)
 
 
+def fit_storage(packed: torch.Tensor, unpacked_nbytes: int) -> torch.Tensor:
+    """``packed`` in a storage of its own size.
+
+    Packing in place leaves ``packed`` at the front of the unpacked tensor's
+    storage of ``unpacked_nbytes``. A copy lets that storage go once its last
+    view does. A tensor in the display carve-out or in a storage it shares (the
+    weight arena) stays where it is.
+    """
+    from spark_ds41.worker import display_carveout
+
+    storage_nbytes = packed.untyped_storage().nbytes()
+    if (
+        display_carveout.holds(packed)
+        or storage_nbytes != unpacked_nbytes
+        or packed.nbytes >= storage_nbytes
+    ):
+        return packed
+    return packed.clone()
+
+
 _mlock_state_lock = threading.Lock()
 
 
