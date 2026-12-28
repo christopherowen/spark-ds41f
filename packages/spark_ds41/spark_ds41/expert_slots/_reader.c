@@ -68,6 +68,11 @@
 /* Guesses with the drive at a time: what is there goes before the next layer's own reads.
  * It is enough, because every wait of the CPU sends the next piece (send_while_waiting). */
 #define PRED_CAP_BYTES (8ull * 1024ull * 1024ull)
+/* What is still being read when the next layer's routes arrive holds up that layer's own
+ * reads. The drive needs this long for PRED_CAP_BYTES, so a guess that starts later than that
+ * before the routes must be more likely right than wrong. */
+#define LATE_GUESS_NS 700000ull
+#define LATE_GUESS_CHANCE 0.5f
 #define LOW_BG_CAP_BYTES (4ull * 1024ull * 1024ull)
 #define COPY_MARKS 64u
 
@@ -219,6 +224,12 @@ typedef struct {
     cuda_api_t cuda;
     bool cuda_loaded;
     void *stream_event; /* of wait_stream */
+    /* When the GPU last got work that waits for nothing, whether that was after a wait for a
+     * layer's own experts, and how long the GPU then takes until the next routes (the middle
+     * of what was seen, for both cases). */
+    uint64_t launch_ns;
+    bool launch_waited;
+    double until_routes_ns[2];
     void *copy_stream;
     uint32_t *copy_fifo;
     unsigned copy_fifo_cap;
@@ -890,7 +901,8 @@ static int pump_bg_pieces(
     expert_slot_reader_t *r,
     bool do_submit,
     bool force_for_wait,
-    unsigned most, /* start at most so many reads now */
+    unsigned most,      /* start at most so many reads now */
+    float least_chance, /* of guesses */
     char *err_buf,
     size_t err_cap
 ) {
@@ -923,6 +935,7 @@ static int pump_bg_pieces(
             const bg_req_t *q = &r->bg_queue[i];
             if (!q->active) continue;
             if (behind_w2 && q->tier != BG_TIER_PRED) continue;
+            if (q->tier == BG_TIER_PRED && q->prob < least_chance) continue;
             /* Skip a request whose next piece has no staging. */
             bool have_staging = (q->w13_off < r->w13_tiles_slot_bytes) ? have_tile
                                 : !q->w13_meta_sent                    ? have_w13_meta
@@ -1069,7 +1082,7 @@ static int pump_bg_pieces(
 static int pump_bg_queue(
     expert_slot_reader_t *r, bool do_submit, bool force_for_wait, char *err_buf, size_t err_cap
 ) {
-    return pump_bg_pieces(r, do_submit, force_for_wait, UINT_MAX, err_buf, err_cap);
+    return pump_bg_pieces(r, do_submit, force_for_wait, UINT_MAX, 0.0f, err_buf, err_cap);
 }
 
 static void finalize_promoted_slots(expert_slot_reader_t *r) {
@@ -1249,7 +1262,10 @@ static PyObject *py_wait_stream(PyObject *self, PyObject *args) {
     Py_BEGIN_ALLOW_THREADS
     unsigned arrived = 0;
     int state;
+    bool waited = false;
+    double *until_routes = &r->until_routes_ns[r->launch_waited ? 1 : 0];
     while ((state = r->cuda.ev_query(r->stream_event)) == CUDA_ERROR_NOT_READY && err == 0) {
+        waited = true;
         if (r->kernel_inflight == 0u && r->bg_queue_active == 0u) {
             state = r->cuda.ev_sync(r->stream_event); /* the drive has nothing to do */
             break;
@@ -1263,9 +1279,26 @@ static PyObject *py_wait_stream(PyObject *self, PyObject *args) {
         }
         /* One read a turn: starting one takes 12 us and copying one to its slot about as much,
          * and the caller has a layer to launch as soon as the GPU is done. */
-        if (err == 0) err = pump_bg_pieces(r, true, false, 1u, err_buf, sizeof(err_buf));
+        if (err == 0) {
+            double gone = (double)(monotonic_ns() - r->launch_ns);
+            bool late = *until_routes > 0.0 && gone + (double)LATE_GUESS_NS > *until_routes;
+            err = pump_bg_pieces(
+                r, true, false, 1u, late ? LATE_GUESS_CHANCE : 0.0f, err_buf, sizeof(err_buf)
+            );
+        }
     }
     if (err < 0) state = r->cuda.ev_sync(r->stream_event);
+    uint64_t now = monotonic_ns();
+    if (r->launch_ns != 0u) {
+        /* A step of 2% towards each new time ends at their middle; the few long ones (the
+         * drafter between two steps, a prompt) do not move it. */
+        bool longer = (double)(now - r->launch_ns) > *until_routes;
+        if (*until_routes == 0.0) *until_routes = 1e6;
+        else if (!longer) *until_routes *= 0.98;
+        else if (waited) *until_routes *= 1.02;
+    }
+    r->launch_ns = now;
+    r->launch_waited = false;
     if (err == 0 && state != 0) {
         snprintf(err_buf, sizeof(err_buf), "waiting for the stream failed: CUDA error %d", state);
         err = -1;
@@ -1361,7 +1394,7 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
                 break;
             }
             /* Guesses follow what is needed while the CPU waits for it. */
-            if (pump_bg_pieces(r, true, false, first_turn ? UINT_MAX : 1u, err_buf, sizeof(err_buf)) < 0) {
+            if (pump_bg_pieces(r, true, false, first_turn ? UINT_MAX : 1u, 0.0f, err_buf, sizeof(err_buf)) < 0) {
                 err = -1;
                 break;
             }
@@ -1371,7 +1404,9 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
                 break;
             }
         }
-        r->w2_wait_ns += monotonic_ns() - t0;
+        r->launch_ns = monotonic_ns();
+        r->launch_waited = true;
+        r->w2_wait_ns += r->launch_ns - t0;
         if (err == 0 && r->pending_w13 == 0 && r->pending_w2 == 0 &&
             demand_w13_queued(r) == 0 && demand_w2_queued(r) == 0) {
             finalize_promoted_slots(r); /* and kernels to launch again: see above */

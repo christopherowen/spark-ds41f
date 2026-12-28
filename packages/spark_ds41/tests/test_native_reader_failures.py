@@ -203,6 +203,13 @@ class _Pool:
             self.capsule, layers.tobytes(), experts.tobytes(), slots.tobytes(), background, b"", first
         )
 
+    def guess(self, experts, slots, chance):
+        experts, slots = (np.asarray(ids, dtype=np.int32) for ids in (experts, slots))
+        layers = np.full(experts.size, self.layer, dtype=np.int32)
+        steps, chances = np.ones(experts.size, np.int64), np.full(experts.size, chance, np.float32)
+        arrays = (layers, experts, slots, steps, chances)
+        self.reader.enqueue_pool_bg_reads(self.capsule, *(a.tobytes() for a in arrays))
+
     def check(self, experts, slots, roles=("w13", "w2")):
         for role in roles:
             want = self.pack[experts, 0 if role == "w13" else self.tiles + self.meta :]
@@ -340,7 +347,7 @@ def test_guesses_are_sent_while_the_cpu_waits_for_the_gpu(monkeypatch, disk, sta
     reader.set_queue_limits(pool.capsule, 4096, 8192, 8192)  # two pieces of a guess at a time
     guessed = np.arange(12)
     reader.wait_stream(pool.capsule, KERNEL_STREAM)  # nothing to do, and the GPU is done
-    pool.read(guessed, guessed, background=True)
+    pool.guess(guessed, guessed, 0.9)
     assert submits.count <= 2 and reader.guesses_waiting(pool.capsule) == 12
     reader.wait_stream(pool.capsule, KERNEL_STREAM)
     assert submits.count <= 2  # the GPU was done at once: no time to send
@@ -355,6 +362,26 @@ def test_guesses_are_sent_while_the_cpu_waits_for_the_gpu(monkeypatch, disk, sta
     pool.read([50], [1], background=True)
     with pytest.raises(RuntimeError, match="short io_uring read"):
         reader.wait_stream(pool.capsule, KERNEL_STREAM)
+    reader.close_reader(pool.capsule)
+
+
+def test_unlikely_guesses_do_not_start_shortly_before_the_routes(monkeypatch, disk):
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, NOTED_SUBMIT + LATE_COPIES)
+    pool, submits = _Pool(reader, disk, 60, 12, 600, 300, stream=KERNEL_STREAM), _Submits.of(reader)
+    busy = ctypes.c_uint.in_dll(ctypes.CDLL(reader.__file__), "late_busy")
+    reader.set_queue_limits(pool.capsule, 4096, 8192, 8192)  # two pieces of a guess at a time
+    for _ in range(3):  # the GPU takes 1 ms at most from one wait to the next
+        reader.wait_stream(pool.capsule, KERNEL_STREAM)
+    pool.guess(np.arange(6), np.arange(6), 0.3)
+    pool.guess(np.arange(6, 12), np.arange(6, 12), 0.7)
+    time.sleep(0.005)  # the routes are due
+    busy.value = 1_000_000
+    reader.wait_stream(pool.capsule, KERNEL_STREAM)
+    reader.drain_ready_cqes(pool.capsule, pool.stream, False)
+    assert pool.ready[6:12].all() and not pool.ready[1:6].any()
+    assert reader.guesses_waiting(pool.capsule) in (5, 6)  # one had begun when it was queued
     reader.close_reader(pool.capsule)
 
 
