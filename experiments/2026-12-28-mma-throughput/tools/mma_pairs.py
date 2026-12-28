@@ -135,6 +135,7 @@ def pair(kernel):
         return builds[key]
     source = kernel.kernel_source
     entry = {"kernel": kernel, "name": next(entries(source))[0] if ENTRY.search(source) else "?", "config": hashlib.sha256(source.encode()).hexdigest()[:12], "mma": has_mma(source)}
+    entry["atomics"] = bool(re.search(r"\batomic[A-Z]\w+\(", source))
     if entry["name"] == "?":
         entry["skip"] = "no entry function found"
     elif "roce" in entry["name"] or "oneshot" in entry["name"] or '"trap' in source:  # a second launch would wait for what comes once
@@ -262,11 +263,13 @@ def measure(torch, entry, args, kwargs, saved, outputs):
     until = time.time() + 0.05  # clocks up, both builds loaded
     while time.time() < until:
         for arm in arms:
+            for t, copy in zip(outputs, saved):
+                restore(t, copy)
             timed(torch, arm, args, kwargs, False, 1)
     out = {}
     for cold in (False, True):
         one = timed(torch, arms[0], args, kwargs, False, 1)
-        repeats = 1 if cold else max(1, min(8, int(60 / max(one, 1))))
+        repeats = 1 if cold or entry.get("atomics") else max(1, min(8, int(60 / max(one, 1))))
         samples, blocks = ([], []), []
         for _ in range(BLOCKS):
             for t, copy in zip(outputs, saved):
@@ -274,6 +277,9 @@ def measure(torch, entry, args, kwargs, saved, outputs):
             block = ([], [])
             for p in range(PAIRS):
                 for arm in ((0, 1) if p % 2 else (1, 0)):
+                    if entry.get("atomics"):  # it adds to what it finds: the counters must start over
+                        for t, copy in zip(outputs, saved):
+                            restore(t, copy)
                     block[arm].append(timed(torch, arms[arm], args, kwargs, cold, repeats))
             blocks.append(statistics.median(block[0]) / statistics.median(block[1]) - 1)
             for arm in (0, 1):

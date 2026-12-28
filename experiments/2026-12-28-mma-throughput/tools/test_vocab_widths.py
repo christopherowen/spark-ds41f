@@ -1,6 +1,6 @@
 """The drafter's Markov partials and the head's row thresholds at the vocabulary rows a node holds: four Sparks, three, two and one.
 
-Random weights with the checkpoint's shapes, no exceptions. Run with tests.sh under mma_pairs.py."""
+Random weights with the checkpoint's shapes. Run with tests.sh under mma_pairs.py."""
 import pytest
 import torch
 from spark_ds41.tilelang import vocab
@@ -37,5 +37,7 @@ def test_row_thresholds(n, out, rows):
     best = randn(rows, tiles)
     places = torch.arange(tiles, dtype=torch.int32, device="cuda").mul(32).repeat(rows, 1)
     limit = torch.empty(rows, device="cuda")
-    kernel(randn(rows, 5120, dtype=torch.bfloat16), packed, torch.zeros(1, dtype=torch.int32, device="cuda"), torch.zeros(n + 1, dtype=torch.int32, device="cuda"),
-           torch.ones(rows, device="cuda"), torch.ones(n, device="cuda") * 1e-3, best, places, best + 1, randn(rows, n), limit, n, 1)
+    entries = int(0.814 * n)  # the checkpoint's share of values outside the packed window, spread evenly
+    offsets = (torch.arange(n + 1, device="cuda") * entries // n).to(torch.int32)
+    kernel(randn(rows, 5120, dtype=torch.bfloat16), packed, torch.randint(0, 5120, (entries,), dtype=torch.int32, generator=gen, device="cuda"), offsets,
+           torch.ones(rows, device="cuda"), torch.ones(n, device="cuda") * 1e-3, best, places, best + 1, randn(rows, n), limit, n, 4)

@@ -48,6 +48,7 @@ import torch
 
 from . import pdl, prepare
 from .gemm import SF_BLOCK, _E2M1_HEADER
+from .throughput import mma_throughput
 
 INDEX_HEADS = 32
 INDEX_DIM = 128
@@ -1846,6 +1847,8 @@ def indexer_score_v41(
                 T.import_source(_BF16X2_EPILOGUE_HEADER)
                 T.annotate_min_blocks_per_sm(15)
                 pdl.chain()
+                if max_ctas == _PREFILL_CAND_MAX_CTAS:  # decode's scores gain nothing
+                    mma_throughput()
                 lane = T.get_thread_binding()
                 t_in_q = lane & 3
                 gid = lane >> 2

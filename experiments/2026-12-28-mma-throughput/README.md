@@ -67,3 +67,24 @@ Skipped: kernels that wait for the host or the network (`engram_rows_*`, `*roce*
 Among the 774, registers let fewer blocks run on an SM in 62 kernels and more in 63, and 32 spill registers to a stack or spill more (`tools/blocks.py`).
 
 @@RESULTS@@
+
+## Why the indexer's scores get slower
+
+`indexer_score_kernel` in decode (128 threads, tile of 4 rows) loses 13 to 24% warm, 2 to 2.5 us of 6.5 to 11.
+
+| Build of `044b8f8fcfa3` (launch of the kernel tests) | Registers | Blocks an SM | Warm, us | Against no directive |
+| --- | --- | --- | --- | --- |
+| No directive | 164 | 3 | 10.88 | |
+| Directive | 178 | 2 | 12.95 | -16.0% [-16.2, -15.6] |
+| Directive, launch bounds that ask for three blocks | 168 | 3 | 11.55 | -5.7% [-6.5, -2.1] |
+
+An SM has 65,536 registers, given out eight a thread. At 128 threads three blocks fit up to 168 registers a thread. The directive asks for 178, so
+only two fit, and a third of the blocks wait for a second wave. That is two thirds of the loss. Asking the assembler for three blocks brings the third
+one back and leaves 5.7%, which is the code itself: the tile of 3 rows stays at three blocks with the directive (146 to 157 registers) and also loses
+5 to 6%. Its instruction count and its scheduled stall cycles are no worse (`tools/stalls.py`: 1,736 against 1,728 instructions, 4,649 against 4,460
+cycles), so the rest is waiting inside the kernel that a static count does not show. I did not trace it further.
+
+The kernel runs one row tile after another with synchronisation in between, and does little arithmetic for each load. It needs many blocks at once more
+than it needs a better order inside one. Cold, when it waits for memory, the loss mostly disappears.
+
+`--maxrregcount=168` did not test this: the launch bounds in the source win over the flag, and the registers stayed at 178 (`runs/indexer-capped`).
