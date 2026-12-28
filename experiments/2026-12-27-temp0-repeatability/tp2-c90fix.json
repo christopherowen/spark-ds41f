@@ -1,0 +1,25 @@
+{
+  "notes": "candidate 90 r10k with pull request 1506's adaptive_offsets_kernel on tp2-switched: the build the fault was reported on.",
+  "extends": {
+    "config": "experiments/2026-12-24-candidate-90/tp2-switched-dev.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{home}/spark-lab/agents/temp0-repeatability/pkg/c90fix/tilelang_inputs.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/sampling/tilelang_inputs.py",
+          "ro"
+        ]
+      ]
+    },
+    "deployment": {
+      "path": "{home}/spark-lab/agents/temp0-repeatability/repo"
+    }
+  }
+}

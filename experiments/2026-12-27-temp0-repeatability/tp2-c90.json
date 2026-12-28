@@ -1,0 +1,20 @@
+{
+  "notes": "candidate 90 r10k as built on tp2-switched: the build the fault was reported on.",
+  "extends": {
+    "config": "experiments/2026-12-24-candidate-90/tp2-switched-dev.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ]
+      ]
+    },
+    "deployment": {
+      "path": "{home}/spark-lab/agents/temp0-repeatability/repo"
+    }
+  }
+}
