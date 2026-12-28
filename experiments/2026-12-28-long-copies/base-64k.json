@@ -1,0 +1,16 @@
+{
+  "notes": "base.json for a Spark with 64 KiB pages: candidate-91's tp1 profile, its own image, with the spark_ds41 that arm.sh unpacks. PROFILE=base-64k.json ./arm.sh ...",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        ["{checkout}/cache", "/cache", "rw"],
+        ["{checkout}/cache/long-copies-kv", "/cache/ds41_kv_nvme", "rw"],
+        ["{checkout}/cache/long-copies/spark_ds41", "/usr/local/lib/python3.14/dist-packages/spark_ds41", "ro"],
+        ["{checkout}/cache/step-log", "/cache/step-log", "rw"]
+      ]
+    }
+  }
+}

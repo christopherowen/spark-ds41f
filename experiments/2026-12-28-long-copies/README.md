@@ -25,7 +25,8 @@ apart. Each part is one variable and one commit:
 - B. how steps with copied rows enter the fit of the price of a row (`spec_decode/adaptive_verification.py`);
 - C. the number of copied drafts a step: 15, 20, 24, 30 (`copy_drafts_max_drafts`);
 - D. the experts of copied text are named from the routes it had where it was first, read ahead and kept
-  (`expert_slots/copied_text.py`).
+  (`expert_slots/copied_text.py`). Moved to `exp/2026-12-28-copied-text-ahead` before it was measured, see "Not measured";
+- E. the experts of rejected drafts are no longer taken back (`expert_slots`, `runner`). Added after the first recording.
 
 ## What outlives a request
 
@@ -116,11 +117,74 @@ ahead), names always right unless given. The prompt has routes for the first 20 
 
 How often the routes of the source are those of the copy is not known yet: the first boot records it (`named.py`).
 
+## What the first two recordings show
+
+`rec-base` is the base, `rec-a2` the commit with A and A2 only (`b27d633fff2`). Both ran with the recorder, so their times
+are compared with each other only. All files but the 60 MB of routes are in `runs/`.
+
+**The cause has two parts, as the runs of 2026-12-27 suggested.**
+
+1. *The price of a row (B).* Copying steps have 16 rows and their neighbours share experts, so a row more costs 9% of the
+   step's fixed part. In other steps it costs 30 to 40%. The fit draws one line through both. Around the copying the price
+   for four code requests went from 0.25 to 0.45; without the copying steps in the fit it would have been 0.38. The drafts
+   fell from 2.3 to 2.1 a request and step, and the speed from 29.1 to 27.0 tok/s. The same error the other way round holds
+   back four requests that copy: the price of other steps (0.44) let them have 8 of the 15 drafts they offered. With a fit
+   of its own a copying step would have been priced at 0.06 to 0.26. Steps above 1.5 s, which four copies reach, were left
+   out of the fit as pauses; the limit now grows with the rows.
+2. *The pair counts (A).* With one request the new counts were faster in all eight first answers (+2 to +5%), in the three
+   questions about a passage (+1 to +4%) and in the three copies (+1, +6, +11%).
+
+**The first token** took 0.2 to 0.35 s longer in the first eight answers of `rec-a2`, because their prompts found 150 to 290
+fewer of their 1,000 to 1,300 experts in the slots. In the later answers both boots miss the same: today's counts get there
+too, only later. The slots then hold what the last text needs and less of what any text needs.
+
+**An error in `rec-a2`.** Its four-request groups read up to twice as much and are not valid: the batch's
+`num_scheduled_tokens` still has the drafts that the step's budget left out, so the pool was told of more rows than ran, took
+the layer for a part of a prompt and kept old weights. The replay had used the rows that ran. Fixed in `437a4c190de`, with a
+test.
+
+**Rejected drafts (E).** After each step the pool took back what rejected drafts had done: their experts lost the use count,
+and those just read for them were the first to be evicted. That was never measured, and the recording says the opposite is
+right: an expert that only a rejected row used is used again in the next step more often (48%) than one of an accepted row
+(41%), because the next step runs the same positions again. With several requests the ranges were also wrong (the true start
+of each request, but its length before the budget), so the rows of other requests were taken back. Replays of 24 answers,
+missing experts a step, prose / code:
+
+| | today's counts | new counts |
+| --- | --- | --- |
+| taken back, as today | 43.6 / 78.4 | 40.1 / 77.5 |
+| only the use count taken back | 40.3 / 73.8 | 37.1 / 73.0 |
+| only the place in the slots taken back | 43.5 / 78.3 | 40.1 / 77.5 |
+| kept (**chosen**) | 40.2 / 73.8 | 37.1 / 73.1 |
+
+With four and eight requests keeping them is 0 to 7% better than taking back the true rows, and 1 to 4% better than taking
+back the wrong ones; only eight requests with the new counts lose by it (605 to 612, 800 to 803). The change removes the bookkeeping, a loop
+over every routed expert in every layer before its reads go out.
+
+**The whole recorded boot replayed in its order**, prompts and steps (`rec-base`, all missing experts but the warm-up's):
+
+| | prompts | steps | together |
+| --- | --- | --- | --- |
+| recorded | 71,378 | 431,171 | 502,549 |
+| today | 75,684 | 439,502 | 515,186 |
+| today, rejected kept | 75,670 | 433,198 | 508,868 |
+| new counts | 75,766 | 401,263 | 477,029 |
+| new counts, rejected kept | 75,702 | 395,023 | 470,725 (-8.6%) |
+| the same, weights at most 2, 4, 16, 256 | 74,313 to 75,706 | 452,688, 432,643, 409,236, 396,543 | 527,001 to 472,249 |
+| the same, half-life of the use counts 64, 256, 512 steps | 75,956, 75,163, 75,047 | 395,406, 394,293, 396,954 | 471,362, 469,456, 472,001 |
+
+Weaker weights would save the prompts 1 to 2% and cost the steps much more.
+
 ## Runs
 
 `client.py` has the requests, `arm.sh` one boot. Every boot asks for the same groups in the same order:
 
     one,four,ask1,copy1,copy4,four,one,eight,ask4
 
-    ./arm.sh rec-base 3110838d417 15 one,four,ask1,copy1,copy4,four,one,eight,ask4 runs record
+    ./boots.sh OUT one,four,ask1,copy1,copy4,four,one,eight,ask4 rec-base:3110838d417:15:record rec-a2:b27d633fff2:15:record
 
+The timed pair has fewer groups, because the node had to be given back at 20:30 UTC:
+
+    ./boots.sh OUT four,copy1,four,one pair-1-without:3110838d417:15 pair-2-with:933baa606a0:15 \
+        pair-3-with:933baa606a0:15 pair-4-without:3110838d417:15
+    ./compare.py OUT pair-1-without pair-2-with pair-3-with pair-4-without

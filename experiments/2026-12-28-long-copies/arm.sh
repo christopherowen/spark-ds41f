@@ -6,7 +6,7 @@ set -uo pipefail
 name=$1 commit=$2 drafts=$3 groups=$4 out=$5/$1 mode=${6:+$1}
 cd "$(git rev-parse --show-toplevel)"
 here=experiments/2026-12-28-long-copies
-profile=$here/base.json
+profile=$here/${PROFILE:-base.json}
 [[ $drafts == 15 ]] || profile=$here/copy$drafts.json
 mkdir -p "$out" cache/long-copies-kv cache/step-log
 sudo -n rm -f cache/long-copies-kv/kv_slots.bin
