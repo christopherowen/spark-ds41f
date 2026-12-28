@@ -3,7 +3,7 @@
 //
 //   halves_probe <GiB> <handle MiB>      needs ./find_markers and sudo for the addresses
 //
-// Memory is looked at in pieces of 2 MiB. "Whole": one aligned 2 MiB block of the DRAM. "Small": in one half, but put together from smaller blocks.
+// Memory is looked at in pieces of 2 MiB. "Whole": 2 MiB in one stretch of the DRAM. "Small": in one half, but put together from smaller blocks.
 #include <cuda.h>
 #include <cuda_runtime.h>
 #include <unistd.h>
@@ -211,9 +211,8 @@ int main(int argc, char** argv) {
         t = seconds(); List o(handles); std::iota(o.begin(), o.end(), 0u); std::shuffle(o.begin(), o.end(), rng); for (uint32_t i = 0; i < handles; ++i) CHECK(cuMemMap(vb + i * handle, handle, 0, h[o[i]], 0)); CHECK(cuMemSetAccess(vb, bytes, &a, 1)); const double again = seconds() - t; t = seconds();
         CHECK(cudaDeviceSynchronize()); CHECK(cuMemUnmap(vb, bytes)); std::printf("map them once more in another order %.2f s, unmap %.2f s\n", again, seconds() - t); }
     const auto chunk = locate(d, pieces); std::vector<int> truth(pieces, -1); List whole[2], small[2]; uint32_t both = 0;
-    for (uint32_t i = 0; i < pieces; ++i) { int up = 0, found = 0; bool one = chunk[i * 32ull] % kPiece == 0; for (int k = 0; k < 32; ++k) { const uint64_t at = chunk[i * 32ull + k]; found += at != 0; up += at >= kBorder; one = one && at == chunk[i * 32ull] + k * 65536ull; }
+    for (uint32_t i = 0; i < pieces; ++i) { int up = 0, found = 0; bool one = true; for (int k = 0; k < 32; ++k) { const uint64_t at = chunk[i * 32ull + k]; found += at != 0; up += at >= kBorder; one = one && at == chunk[i * 32ull] + k * 65536ull; }
         if (found != 32) continue; if (up != 0 && up != 32) { ++both; continue; } truth[i] = up == 32; (one ? whole : small)[truth[i]].push_back(i); }
-    for (uint32_t i : {1000u, 10000u, 20000u, 30000u}) { std::printf("  chunks of piece %u at %llx:", i, (unsigned long long)chunk[i * 32ull]); for (int k = 0; k < 32; ++k) std::printf(" %lld", ((long long)chunk[i * 32ull + k] - (long long)chunk[i * 32ull]) / 65536); std::printf("\n"); }
     std::printf("GiB: whole pieces lower %.1f upper %.1f; small ones lower %.1f upper %.1f; from both halves %.1f\n", whole[0].size() / 512.0, whole[1].size() / 512.0, small[0].size() / 512.0, small[1].size() / 512.0, both / 512.0);
     for (size_t unit : {size_t(1), handle / kPiece, size_t(8), size_t(16), size_t(32), size_t(256)}) { uint32_t pure = 0, of = 0; for (uint32_t i = 0; i + unit <= pieces; i += unit) { int lo = 0, up = 0; for (size_t k = 0; k < unit; ++k) { lo += truth[i + k] == 0; up += truth[i + k] == 1; } ++of; pure += lo == int(unit) || up == int(unit); } std::printf("  stretches of %zu MiB in one half: %.1f%%\n", unit * 2, 100.0 * pure / of); }
     std::string line; for (uint32_t w = 0; w + 256 <= pieces; w += 256) { int up = 0; for (uint32_t i = w; i < w + 256; ++i) up += truth[i] == 1; line += up == 0 ? 'L' : up == 256 ? 'U' : char('0' + up * 10 / 257); } std::printf("  by 512 MiB in the order of allocation: %s\n", line.c_str());

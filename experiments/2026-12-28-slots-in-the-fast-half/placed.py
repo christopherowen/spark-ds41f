@@ -1,6 +1,6 @@
 """GPU memory whose half of the DRAM is known, put behind any address. For the timing scripts of this folder.
 
-Takes memory in handles of 2 MiB, lets kernels.sh look up where each lies, and hands them out by kind: "U" and "L" are aligned 2 MiB blocks of
+Takes memory in handles of 2 MiB, lets kernels.sh look up where each lies, and hands them out by kind: "U" and "L" are 2 MiB in one stretch of
 the upper and the lower half, "s" pieces put together from smaller blocks.
 """
 import ctypes, time
@@ -39,7 +39,7 @@ class Memory:
         (out / "marks").unlink()
         at = at.reshape(n, -1)
         found, upper = (at > 0).all(1), at >= BORDER
-        whole = found & (at[:, 0] % GRANULE == 0) & (at == at[:, :1] + np.arange(at.shape[1]) * CHUNK).all(1)
+        whole = found & (at == at[:, :1] + np.arange(at.shape[1]) * CHUNK).all(1)
         self.free = {"U": np.flatnonzero(whole & upper.all(1)), "L": np.flatnonzero(whole & ~upper.any(1)), "s": np.flatnonzero(found & ~whole)}
         for kind in "UL":
             self.free[kind] = self.free[kind][np.argsort(at[self.free[kind], 0])]
