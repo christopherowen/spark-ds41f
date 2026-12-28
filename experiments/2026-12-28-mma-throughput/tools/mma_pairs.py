@@ -4,7 +4,7 @@ At a kernel's first launch it is built twice from the same source: as it is, and
 `.pragma "mma_throughput";` as the first statement of each entry function. The launch then
 
 - runs both builds on the same input bytes and compares every byte they write (first MMA_COMPARE launches of a case), and
-- with MMA_TIME=1 times them in turn (once a case), then goes on with the plain build.
+- with MMA_TIME=1 times them in turn (once a case; warm as trains of launches, cold one by one after 64 MiB of other writes), then goes on with the plain build.
 
 A case is a kernel configuration with the shapes and integers of one launch. Kernels whose machine code does not change are only counted.
 Use as a pytest plugin (`-p mma_pairs`) or in every process through a .pth line (`import mma_pairs`).
@@ -14,10 +14,11 @@ on made-up inputs). MMA_COMPARE: launches compared for each case (default 12). M
 MMA_SHAPES: timed shapes for each configuration (default 8). MMA_KNOWN: output of code_check.py; kernels it found unchanged are not built again.
 MMA_SERVED: a file of configurations (one a line); only these are timed. MMA_DONE: the same; these are left alone.
 MMA_FIT: blocks an SM the build with the directive must allow (launch bounds), to tell a lost block from other changes.
+MMA_NULL=1: times the plain build against itself, to see what the timing alone produces.
 MMA_ALL: a directory. Instead of all that, every kernel this process compiles gets the directive, with a line for each in compiled-PID.txt there.
 Needs a TILELANG_CACHE_DIR of its own: the kernel cache cannot see the difference.
 """
-import atexit, ctypes, hashlib, importlib.abc, importlib.util, json, os, re, statistics, struct, sys, threading, time
+import atexit, ctypes, hashlib, importlib.abc, importlib.util, json, math, os, re, statistics, struct, sys, threading, time
 
 OUT = os.environ.get("MMA_OUT")
 GATE = os.environ.get("MMA_GATE")
@@ -31,6 +32,8 @@ SERVED = set(open(os.environ["MMA_SERVED"]).read().split()) if os.environ.get("M
 DONE = set(open(os.environ["MMA_DONE"]).read().split()) if os.environ.get("MMA_DONE") else set()
 FIT = os.environ.get("MMA_FIT")
 FLUSH, PAGE = 64 << 20, 2 << 20
+NULL = os.environ.get("MMA_NULL") == "1"
+TRAIN_US = 500  # a warm sample's launches add up to this: the timer ticks every 1.024 us
 
 DIRECTIVE = 'asm volatile(".pragma \\"mma_throughput\\";");'
 ENTRY = re.compile(r"__global__\s+void\s+(?:__launch_bounds__\([^)]*\)\s+)?(\w+)\s*\(")
@@ -255,11 +258,17 @@ def timed(torch, build_, args, kwargs, cold, repeats):
     return begin.elapsed_time(end) * 1e3 / repeats
 
 
+def middle(values):
+    """Mean without the lowest and highest eighth. A median of times on the timer's 1.024 us ticks would jump by whole ticks."""
+    values, cut = sorted(values), len(values) // 8
+    return statistics.fmean(values[cut: len(values) - cut])
+
+
 def measure(torch, entry, args, kwargs, saved, outputs):
     global flush_buffer
     if flush_buffer is None:
         flush_buffer = torch.empty(FLUSH, dtype=torch.uint8, device="cuda")
-    arms = (entry["plain"], entry["fast"])
+    arms = (entry["plain"], entry["plain"] if NULL else entry["fast"])
     until = time.time() + 0.05  # clocks up, both builds loaded
     while time.time() < until:
         for arm in arms:
@@ -269,25 +278,26 @@ def measure(torch, entry, args, kwargs, saved, outputs):
     out = {}
     for cold in (False, True):
         one = timed(torch, arms[0], args, kwargs, False, 1)
-        repeats = 1 if cold or entry.get("atomics") else max(1, min(8, int(60 / max(one, 1))))
+        repeats = 1 if cold or entry.get("atomics") else max(1, min(64, math.ceil(TRAIN_US / max(one, 1))))
+        pairs = PAIRS if one * repeats > TRAIN_US / 2 else 4 * PAIRS  # single short launches: only their mean resolves less than a tick
         samples, blocks = ([], []), []
         for _ in range(BLOCKS):
             for t, copy in zip(outputs, saved):
                 restore(t, copy)
             block = ([], [])
-            for p in range(PAIRS):
+            for p in range(pairs):
                 for arm in ((0, 1) if p % 2 else (1, 0)):
                     if entry.get("atomics"):  # it adds to what it finds: the counters must start over
                         for t, copy in zip(outputs, saved):
                             restore(t, copy)
                     block[arm].append(timed(torch, arms[arm], args, kwargs, cold, repeats))
-            blocks.append(statistics.median(block[0]) / statistics.median(block[1]) - 1)
+            blocks.append(middle(block[0]) / middle(block[1]) - 1)
             for arm in (0, 1):
                 samples[arm].extend(block[arm])
         out["cold" if cold else "warm"] = {
-            "without_us": round(statistics.median(samples[0]), 3), "with_us": round(statistics.median(samples[1]), 3),
+            "without_us": round(middle(samples[0]), 3), "with_us": round(middle(samples[1]), 3),
             "faster_pct": round(100 * statistics.median(blocks), 2),
-            "spread_pct": [round(100 * min(blocks), 2), round(100 * max(blocks), 2)], "repeats": repeats}
+            "spread_pct": [round(100 * min(blocks), 2), round(100 * max(blocks), 2)], "repeats": repeats, "pairs": pairs}
     return out
 
 

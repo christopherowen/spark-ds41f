@@ -1,7 +1,7 @@
 # Matrix-multiply kernels compiled for throughput
 
 - **Date:** 2026-12-28
-- **Status:** rule written, nothing timed yet.
+- **Status:** in progress. Outputs compared, first timing done, short kernels to be timed again (see "The timer's step"). Directive in three kernels, not tested yet.
 - **Base commit:** `3110838d417` (`exp/2026-12-27-candidate-91`, r10).
 - **One variable:** the PTX directive `.pragma "mma_throughput";` in the entry function of a TileLang kernel, chosen kernel by kernel.
 
@@ -53,6 +53,24 @@ It runs in two places:
   launches can be seen, and 4,300 expert slots leave room for the copies.
 
 Skipped: kernels that wait for the host or the network (`engram_rows_*`, `*roce*`, `oneshot*`), because a second launch would wait for something that comes once.
+
+### The timer's step
+
+CUDA's event times move in steps of 1.024 us here: 840 cold times of the first runs sit on that period. The first harness took medians of single
+launches (cold) or of about 60 us of launches (warm), and a median of stepped values jumps by whole steps. So in the first runs a difference under
+about 2% is not resolved for any launch shorter than 60 us, a real gain of 1% can read as level, and one step can read as 5% on a single launch of
+20 us. Launches of more than 100 us are not affected in a way that matters.
+
+The harness now times warm launches in trains of 500 us, takes four times as many pairs for short cold launches, and uses the mean without the lowest
+and highest eighth instead of the median. `MMA_NULL=1` times a build against itself and shows what the method alone produces. **`runs/shapes.tsv` holds
+the first runs: use it for launches above 100 us, and for shorter ones only as a hint until the second table replaces it.**
+
+### The cache key
+
+Nothing about TileLang's cache key changes. `spark_ds41/tilelang/throughput.py` writes the directive through `import_source` and `call_extern`, so it is
+part of the kernel's IR, which the key hashes: a kernel with it gets another key than one without. That holds for any PTX directive that can be written
+as a statement in the kernel's body. It would not hold for a change of the compile command or of the source after code generation (what the harness
+itself does), because the key does not see those: `tools/mma_pairs.py` therefore needs a cache of its own. `tools/check_branch.py` checks the keys.
 
 ## Code check
 
