@@ -39,4 +39,31 @@ without: decode and prefill apart, and every answer compared.
 ## Which kernels
 
 Those that take the most GPU time in decode and prefill, on one Spark and on four, from existing traces and from the launch counts of the run.
-Kernels without a matrix-multiply instruction are left out.
+The first plan left out kernels without a matrix-multiply instruction. The code check showed that the directive changes some of those too, so
+every cached kernel is checked, and every one that changes is compared and timed where a launch of it can be had.
+
+## How it is measured
+
+`tools/mma_pairs.py` sits between the process and TileLang. At a kernel's first launch it builds the kernel twice from one source, then runs both
+builds on that launch's own arguments: first to compare every byte they write, then to time them in turn. The process goes on with the plain build.
+It runs in two places:
+
+- **Kernel tests** (`tools/tests.sh`), which hold the edge cases and the configurations of the other shapes.
+- **The one-Spark engine** (`tools/eager.sh`, `eager.json`), on real prompts, weights and row counts. CUDA graphs are off there, so that single
+  launches can be seen, and 4,300 expert slots leave room for the copies.
+
+Skipped: kernels that wait for the host or the network (`engram_rows_*`, `*roce*`, `oneshot*`), because a second launch would wait for something that comes once.
+
+## Code check
+
+`tools/code_check.py` compiles every source of a node's TileLang cache both ways (image `spark-ds41f:exp-candidate-91-r7`): 1,798 sources, no error.
+
+| | Sources | Machine code changes |
+| --- | --- | --- |
+| All cached | 1,798 | 774 |
+| Served on one Spark | 617 | 247 |
+| Served on four Sparks | 704 | 280 |
+
+Among the 774, registers let fewer blocks run on an SM in 62 kernels and more in 63, and 32 spill registers to a stack or spill more (`tools/blocks.py`).
+
+@@RESULTS@@
