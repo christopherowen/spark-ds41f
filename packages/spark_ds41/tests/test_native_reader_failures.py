@@ -365,6 +365,34 @@ def test_guesses_are_sent_while_the_cpu_waits_for_the_gpu(monkeypatch, disk, sta
     reader.close_reader(pool.capsule)
 
 
+def test_a_marked_wait_leaves_out_what_the_stream_got_later(monkeypatch, disk):
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, NOTED_SUBMIT + LATE_COPIES)
+    pool = _Pool(reader, disk, 60, 12, 64, 64, stream=KERNEL_STREAM)
+    busy = ctypes.c_uint.in_dll(ctypes.CDLL(reader.__file__), "late_busy")
+    with pytest.raises(ValueError, match="no mark"):
+        reader.wait_stream(pool.capsule, KERNEL_STREAM, True)
+    # What the stream holds at the mark is waited for, although the caller waits later.
+    guessed = np.arange(12)
+    reader.set_queue_limits(pool.capsule, 4096, 8192, 8192)
+    pool.guess(guessed, guessed, 0.9)
+    busy.value = 1_000_000
+    reader.mark_stream(pool.capsule, KERNEL_STREAM)
+    busy.value = 0
+    reader.wait_stream(pool.capsule, KERNEL_STREAM, True)
+    assert reader.guesses_waiting(pool.capsule) == 0  # there was time to send them
+    reader.drain_ready_cqes(pool.capsule, pool.stream, False)
+    pool.check(guessed, guessed)
+    # What it gets after the mark is not.
+    reader.mark_stream(pool.capsule, KERNEL_STREAM)
+    busy.value = 1_000_000
+    pool.guess(guessed[:6] + 20, guessed[:6], 0.9)
+    reader.wait_stream(pool.capsule, KERNEL_STREAM, True)
+    assert reader.guesses_waiting(pool.capsule) >= 5  # the GPU was done at once: no time to send
+    reader.close_reader(pool.capsule)
+
+
 def test_unlikely_guesses_do_not_start_shortly_before_the_routes(monkeypatch, disk):
     from spark_ds41.expert_slots import _native
 
