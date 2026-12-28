@@ -1,8 +1,9 @@
 # Two prompt chunks read a layer's experts once
 
 - **Date:** 2026-12-28
-- **Status:** rule and design written, code and tests written; nothing run yet.
-- **Base commit:** `3110838d417` (candidate-91 r10). Shape: `tp1`.
+- **Status:** code written, its unit tests passed on sp6 (110 passed, 2 skipped, [runs](runs)); no engine has run it. It waits for the boots of `exp/2026-12-28-even-misses` and
+  `exp/2026-12-28-prompt-gaps`, which take away part of the same wait without more memory. It is built only if a wait for the drive is left after them.
+- **Base commit:** `3110838d417` (candidate-91 r10) with `exp/2026-12-28-tall-prompt-kernels` merged. Shape: `tp1`.
 - **One variable:** how many tokens of a long prompt pass through a layer before the next layer starts, while no
   other request is there: 61,440 instead of 32,768.
 
