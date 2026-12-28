@@ -62,7 +62,8 @@ def test_names_the_experts_of_this_step_and_the_next():
 def test_names_that_are_seldom_right_are_left_out():
     """In layer 1 only the experts that two rows name come back."""
     text, prompt = CopiedText(LAYERS), _routes(400)
-    prompt[1, :, 0] = np.arange(400) // 2 % 300  # two rows in a row
+    prompt[1, :, 0] = np.arange(400) // 2 % 300  # two rows in a row, the others one each
+    prompt[1, :, 1:] = 300 + (np.arange(400) % 16)[:, None] * 5 + np.arange(5)
     _step(text, [("a", 400, 0)], prompt, prompt=True)
     for at in range(0, 320, 16):
         _note(text, 0, 401, at + 1, 15)
@@ -76,8 +77,7 @@ def test_names_that_are_seldom_right_are_left_out():
         for layer in range(LAYERS):
             text.learn(layer, used[layer])
     assert set(text.named(0, 1)) == set(prompt[0, 320:336].ravel())
-    twice, rows = np.unique(prompt[1, 320:336], return_counts=True)
-    assert set(text.named(1, 1)) <= set(twice[rows > 1]) and text.named(1, 1).size >= 8
+    assert sorted(text.named(1, 1)) == list(range(160, 168))
 
 
 def test_short_steps_drafted_steps_and_unknown_text_are_not_followed():
