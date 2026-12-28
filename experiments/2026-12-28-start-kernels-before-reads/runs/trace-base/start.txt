@@ -1,0 +1,18 @@
+profile: experiments/2026-12-28-start-kernels-before-reads/trace-base.json on spark-0013
+live:    no engine container on the head node
+plan:    1 nodes, TP1, context 1,048,576, KV 2.6 GiB, image spark-ds41f:exp-candidate-91-r6
+shape:   new engine
+start plan (fail-closed startup memory guards):
+  every node: drop clean caches, compact memory and put it in order by DRAM half (host.defragment_before_start)
+  spark-0013: pre-arm startup memguard, launch rank 0
+  API key: none, any is accepted (set.server.api_key of config/site.json)
+  wait for API/JIT readiness, then switch every node to steady memguard
+  conversations saved on NVMe: kept if this image, model and settings wrote them
+spark-0013: startup memguard active for spark-ds41f (threshold 3 GiB, interval 0.25s, no warn line, mode prelaunch)
+spark-0013: launched c48a3fa5188e46a4904ec5133a15e521ed0d3471627d8b1b57b61acb0dcd49e9 (+3.1s)
+waiting up to 3600s for spark-0013 API readiness. A first start compiles every kernel into the JIT cache and can take 45 minutes; later starts take about two minutes. Leave it running: a second `cluster start` does not speed it up
+still starting after 1m00s; spark-0013 (MemAvailable 27.6 GiB): (EngineCore pid=115) INFO 12-28 14:47:26 [model.py:682] [l2_prefetch] layer 39 WO 1 segs 15.0 MB: wo_a.weight[head]:15.0MB [17-32 rows: 12.0 MB] | COMP - | FFN 
+API ready; JIT/autotuning startup has completed
+API ready at +87.4s
+spark-0013: steady memguard active for spark-ds41f (threshold 2 GiB, interval 2s, no warn line, mode running)
+cluster ready; memory guards are active on all nodes (+87.6s)
