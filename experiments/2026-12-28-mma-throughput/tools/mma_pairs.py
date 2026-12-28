@@ -106,7 +106,7 @@ def build(kernel, throughput):
     from tilelang.jit.kernel import JITKernel
     state.throughput, state.binary = throughput, None
     try:
-        fresh = JITKernel(func=kernel.prim_func, out_idx=getattr(kernel, "_mma_out_idx", None), execution_backend=kernel.execution_backend,
+        fresh = JITKernel(func=kernel._mma_func, out_idx=getattr(kernel, "_mma_out_idx", None), execution_backend=kernel.execution_backend,
                           target=kernel.target, target_host=kernel.target_host, pass_configs=kernel.pass_configs,
                           compile_flags=kernel.compile_flags)
         return fresh, state.binary
@@ -140,7 +140,7 @@ def pair(kernel):
                 entry["text_bytes"] = [sum(map(len, a.values())), sum(map(len, b.values()))]
                 entry["registers_stack"] = [usage(code), usage(fast_code)]
                 entry["skip" if a == b else "changed"] = "same machine code" if a == b else True
-            names = [str(p.name).removesuffix("_handle") for p in kernel.prim_func.params]
+            names = [str(p.name).removesuffix("_handle") for p in kernel._mma_func.params]
             entry.update(plain=plain, fast=fast, writes=[i for i, n in enumerate(names) if n in written(source)], params=names)
             missing = written(source) - set(names)
             if missing and "skip" not in entry:
@@ -293,7 +293,7 @@ def install():
     init, launch, make = kernel_module.JITKernel.__init__, kernel_module.JITKernel.__call__, jit_module.JITImpl.__call__
 
     def remember(self, func=None, out_idx=None, *args, **kwargs):
-        self._mma_out_idx = out_idx
+        self._mma_out_idx, self._mma_func = out_idx, func  # the engine drops prim_func after its start
         return init(self, func, out_idx, *args, **kwargs)
 
     def made(self, *args, **kwargs):
