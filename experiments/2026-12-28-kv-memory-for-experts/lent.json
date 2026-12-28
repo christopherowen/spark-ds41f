@@ -1,0 +1,12 @@
+{
+  "notes": "On top of shared: 1,500 of the 5,040 KV blocks always have memory. The other 3,540 are the memory of 45 more expert slots while no request needs them.",
+  "extends": {
+    "config": "experiments/2026-12-28-kv-memory-for-experts/shared.json"
+  },
+  "set": {
+    "expert_offload": {
+      "global_slots": 5605,
+      "kv_memory_kept_bytes": 341760000
+    }
+  }
+}

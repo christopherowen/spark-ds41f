@@ -1788,6 +1788,13 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
             self._index_engine.wait(idx_wait)
         self._drain_engine_completions()
 
+    def finish_stores(self) -> None:
+        """Wait until no save reads the pool any more."""
+        self._flush_deferred_stores()
+        self._drain_engine_completions()
+        if self._inflight_store_d2h:
+            self.wait(set(self._inflight_store_d2h))
+
     def make_compute_wait(self, job_ids: set[int]) -> None:
         self.wait(job_ids)
 

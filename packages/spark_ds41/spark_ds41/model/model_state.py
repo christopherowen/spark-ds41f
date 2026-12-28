@@ -600,7 +600,7 @@ class DeepseekV41ModelState(DefaultModelState):
             and rows.sum() <= IDLE_PROMPT_ROWS
             and (starts < np.asarray(batch.prefill_len_np[:n])).all()
         )
-        if pool.memory_slots == 0:
+        if pool.memory_slots + pool.kv_slots == 0:
             return
         paused = getattr(self.model, "has_paused_prefill", None)
         pool.prepare_memory(

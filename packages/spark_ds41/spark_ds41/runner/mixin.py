@@ -16,7 +16,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from spark_ds41 import prompt_memory
+from spark_ds41 import kv_memory, prompt_memory
 from spark_ds41.runner.prompt_rows import PromptRow, PromptRows
 from spark_ds41.runner.step_kernels import (
     declare_block_table_kernels,
@@ -169,6 +169,16 @@ class SparkModelRunnerMixin:
 
             _wrapped_capture_model._spark_wrapped = True  # type: ignore[attr-defined]
             cls.capture_model = _wrapped_capture_model  # type: ignore[assignment]
+
+        orig_init_kv = cls.__dict__.get("initialize_kv_cache")
+        if callable(orig_init_kv) and not getattr(orig_init_kv, "_spark_wrapped", False):
+
+            def _wrapped_initialize_kv_cache(self, *args: Any, **kwargs: Any) -> None:
+                with kv_memory.allocation():
+                    return orig_init_kv(self, *args, **kwargs)
+
+            _wrapped_initialize_kv_cache._spark_wrapped = True  # type: ignore[attr-defined]
+            cls.initialize_kv_cache = _wrapped_initialize_kv_cache  # type: ignore[assignment]
 
         orig_profile_av = cls.__dict__.get("profile_adaptive_verification")
         if callable(orig_profile_av) and not getattr(
@@ -588,6 +598,7 @@ class SparkModelRunnerMixin:
         filled the same context on a server idle since). The answer repeats
         ``real_rows`` for each shape that ran so.
         """
+        kv_memory.need(True)  # the dummy steps use any block
         shapes = spec["shapes"]
         replays = int(spec.get("replays", 30))
         warmup = int(spec.get("warmup", 2))

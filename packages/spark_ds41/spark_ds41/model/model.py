@@ -3135,11 +3135,16 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         dspark_reserve = (
             min(pool_total_slots // 6, 3 * eo.dspark_slots) if eo.offload_dspark else 0
         )
+        kv_slots = 0
+        if eo.kv_memory_kept_bytes > 0:
+            kv_bytes = vllm_config.cache_config.kv_cache_memory_bytes or 0
+            lent_bytes = max(0, kv_bytes - eo.kv_memory_kept_bytes)
+            kv_slots = -(-lent_bytes // meta_template.slot_bytes)
         budgets = plan_layer_slot_budgets(
             layer_biases,
             max(
                 len(moe_entries),
-                pool_total_slots - dspark_reserve - eo.prefill_memory_slots,
+                pool_total_slots - dspark_reserve - eo.prefill_memory_slots - kv_slots,
             ),
             min_slots_per_layer=min(32, num_experts),
             max_slots_per_layer=num_experts,
@@ -3163,6 +3168,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             prefill_next_use=eo.prefill_next_use,
             prefill_scratch_in_slots=eo.prefill_scratch_in_slots,
             prefill_memory_slots=eo.prefill_memory_slots,
+            kv_memory_slots=kv_slots,
         )
         GlobalExpertSlotPool.set_active_pool(pool)
 

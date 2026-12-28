@@ -93,3 +93,19 @@ Each step is a separate change with its own runs.
   the read and passes the request over until the blocks are there.
 - Gain: a returning conversation whose end was evicted starts sooner than today, and nothing else
   gets slower. The time that the read adds is reported next to the time from memory.
+
+### Step 4: the blocks that only a long context needs are lent
+
+- Question: after step 1 the pool has 5,040 blocks, and only a context near a million tokens, or
+  several long ones, use more than a third of them. With `kv_memory_kept_bytes` the first 1,500
+  keep their memory, and the memory of the other 3,540 (0.75 GiB) belongs to 45 more expert slots.
+  The scheduler hands the lent blocks out before a request that needs more than half of the 1,500,
+  or when an allocation would fail. The workers then move the memory before the step runs, as
+  they already do for the buffers of long prompts. 64 steps after the last request that held a
+  lent block it goes back.
+- One variable against steps 1 and 3: `kv_memory_kept_bytes` with the 45 slots (`lent.json`).
+- Gain: faster decoding between long requests; no later first token for a long prompt, and none
+  of the long conversations lost (their blocks are on the drive by then).
+
+`tests/v1/core/test_lent_blocks.py` runs the real KV manager against workers that empty the lent
+blocks in every step for which the scheduler does not ask for them.

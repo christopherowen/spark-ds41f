@@ -412,6 +412,10 @@ class ExpertOffloadConfig:
     # their hidden states and for the buffers of ``prompt_memory``. Needs ``slot_memory``
     # ``"device"``.
     prefill_memory_slots: int = 0
+    # The KV cache bytes that always have memory. The rest is the last slots' as long as no
+    # request needs it (``kv_memory``). 0: the KV cache keeps all of it. Needs ``slot_memory``
+    # ``"device"``.
+    kv_memory_kept_bytes: int = 0
 
     @property
     def enabled(self) -> bool:
@@ -434,6 +438,7 @@ def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
         prefill_next_use=_parse_bool(cfg.get("prefill_next_use"), False),
         prefill_scratch_in_slots=_parse_bool(cfg.get("prefill_scratch_in_slots"), False),
         prefill_memory_slots=int(cfg.get("prefill_memory_slots", 0) or 0),
+        kv_memory_kept_bytes=int(cfg.get("kv_memory_kept_bytes", 0) or 0),
     )
 
 

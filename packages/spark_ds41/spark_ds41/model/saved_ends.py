@@ -40,6 +40,7 @@ from itertools import zip_longest
 from typing import Any
 
 from spark_ds41.kv_offload.end_transfers import end_key
+from spark_ds41.model.lent_blocks import LentBlocks
 from spark_ds41.model.shared_window import END_SLACK
 from spark_ds41.runner.prompt_rows import MAX_ENDS, PromptRow
 from vllm.logger import init_logger
@@ -538,6 +539,10 @@ class SavedEnds:
         # The blocks that are there must not be handed out for those that are not.
         pool.touch(present)
         count = len(missing) + len(tail_keys)
+        if count + SPARE_BLOCKS > pool.get_num_free_blocks():
+            lent = LentBlocks.of(pool)
+            if lent is not None:
+                lent.take()
         if count + SPARE_BLOCKS > pool.get_num_free_blocks():
             pool.free_blocks(present[::-1])
             return
