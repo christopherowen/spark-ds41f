@@ -23,8 +23,8 @@ The directive is on for 38 kernel configurations (`runs/winners.json`) and nowhe
 
 **What it is worth in the engine is not measured.** By the shares of the one-Spark trace the gains there add up to under 0.3% of the GPU time, less than a
 boot resolves. For four Sparks, where the larger gains are, there is no trace to weigh them by. With the
-one-Spark trace's launches a step (44 of a projection or attention kernel, 5 of the drafter's partials) the kernel times give roughly 15 to 30 us a step with one
-stream, and 60 to 110 us more in steps of 49 to 96 rows, from the grouped projection. The large groups are level: steps' expert kernels (39% of the time with the prompts') and the head's screening pass.
+one-Spark trace's launches a step (44 of a projection or attention kernel, 5 of the drafter's partials) the kernel times give roughly 13 to 27 us a step with one
+stream, and 58 to 106 us more in steps of 49 to 96 rows, from the grouped projection. The large groups are level: steps' expert kernels (39% of the time with the prompts') and the head's screening pass.
 
 **For the integration agent:** take the package changes of `exp/2026-12-28-mma-throughput` against `df4128d1feb` (six files in
 `packages/spark_ds41/spark_ds41/tilelang/`: `throughput.py` is new, `gemm.py`, `indexer.py`, `moe.py`, `sparse_mla.py`, `vocab.py`); the cache keys of the 38 kernels
