@@ -1,0 +1,22 @@
+{
+  "notes": "candidate-91's one-Spark profile for 64 KiB pages, as it is (r12 where this runs), with a prompt cache of its own.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/memory-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ]
+      ]
+    }
+  }
+}
