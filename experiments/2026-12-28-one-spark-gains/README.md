@@ -110,6 +110,11 @@ control stayed at 0 too. A container that may not swap (`--memory-swap` equal to
 **The rule.** A kernel may read host memory from `cudaHostAlloc`, or private memory that is locked and then registered (`lock_for_kernels` in `worker/mem_utils.py`). Never a mapped file, shared memory
 or private memory that is only registered.
 
+**On a group of Sparks.** `trace-node.sh OUTDIR SECONDS` records the same on one node beside an engine that somebody else starts and stops. Start it on every node of the group before the engine; `touch OUTDIR/stop`
+ends it. It needs no change of the engine, its profile or its container, only sudo on the node and driver 580.196.07. It also lists what the driver pins for the GPU, so SparkNet's exchange region shows by its
+address and size as "locked" or "NOT LOCKED". `summary.txt` ends with the number to look at: faults of kernels on memory that is not locked. Tried on dgx3 with `wrong_words`: 2,620 such lines for registered memory
+with its marks cleared. Not run beside an engine yet.
+
 **Who registers memory also takes the registration back before the memory goes.** CUDA keeps a registration after `munmap`. The next registration that touches the same addresses fails with
 `cudaErrorHostMemoryAlreadyRegistered` (712). The unit tests found it: a second position table got the addresses of the first one. `PositionTable` now unregisters and unlocks what it registered when the table is
 dropped, before its mapping goes; `HostRows` does so in `unmap_tail` and `close`.

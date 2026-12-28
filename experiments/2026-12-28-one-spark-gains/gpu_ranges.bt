@@ -2,7 +2,8 @@
 /* Every time the GPU driver (580.196.07, 64 KiB pages) services faults of the GPU on ordinary memory of a process: one line for each 2 MiB.
    time, process, start and end of the range, address of the 2 MiB, pages (one bit each) faulted by prefetch, read and write, and who asked:
    kernel (GPC) or copy (HUB: copy engines and the like). At most 300 lines a second; the rest is counted. The offsets are those of
-   uvm_ats_fault_context_t in uvm_gpu.h: six masks of 8 bytes, then the client type. */
+   uvm_ats_fault_context_t in uvm_gpu.h: six masks of 8 bytes, then the client type. "pinned" lines: host memory of 1 MiB and more that the driver
+   takes for the GPU (time, process, address, pages): cudaHostRegister with the program's own address, cudaHostAlloc with one of CUDA's below 2^40. */
 kprobe:uvm_ats_service_faults {
   @n = @n + 1;
   if (@n <= 300) {
@@ -14,3 +15,4 @@ kprobe:uvm_ats_service_faults {
   }
 }
 interval:s:1 { if (@n > 300) { printf("%s ... %d in this second\n", strftime("%H:%M:%S", nsecs), @n); } @n = 0; }
+kprobe:os_lock_user_pages /arg1 >= 16/ { printf("%s pinned %d %lx %ld\n", strftime("%H:%M:%S", nsecs), pid, arg0, arg1); }
