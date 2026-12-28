@@ -248,7 +248,7 @@ def vector(kind, f):
 
 # ---- the walk -----------------------------------------------------------------------------------------------------
 
-def walk(answers, slots, w, fits, rule, collect=None):
+def walk(answers, slots, w, fits, rule, collect=None, prices=None):
     """Every answer under ``rule``. Returns, for each, its tokens, steps, drafts, accepted drafts, missing experts and ms."""
     pool, memory, online, now, out = new_pool(slots), Memory(), OnlineStepCostModel(0.38), 0.0, []
     kind, *arg = rule
@@ -265,12 +265,14 @@ def walk(answers, slots, w, fits, rule, collect=None):
             if last is not None:  # the pool's own rollback of the rejected rows of the step before
                 pool._apply_rejected_counts_spans(np.array([last[0] - last[1]]), [(0, last[0])])
             n = s["drafts"]
-            if kind == "today":  # get_num_tokens and _break_even_cutoff for one stream
-                price = online.row_cost(1)
+            if kind in ("today", "engine", "price"):  # get_num_tokens and _break_even_cutoff for one stream
+                price = arg[0] if arg else online.row_cost(1)
                 seen = stale if stale is not None else np.cumprod([0.68, 0.55, 0.5, 0.48, 0.46])
                 use = np.max((1 + np.concatenate([[0], np.cumsum(seen)])) / (1 + price * (1 + np.arange(len(seen) + 1))))
                 rate = use if rate is None else rate + ONE_STREAM_RATE_ALPHA * (use - rate)
                 k = int((surv >= rate * price).sum())
+                if prices is not None:
+                    prices.append((price, rate * price))
             elif kind == "flat":
                 k = int((surv >= arg[0]).sum())
             elif kind == "recorded":
@@ -363,8 +365,14 @@ if __name__ == "__main__":
     nat = np.array([[sum(s["at"] is not None for s in a["steps"]), sum(s["live"] - 1 for s in a["steps"]), sum(s["missing"].sum() for s in a["steps"])] for a in natural], float)
     real = np.arange(len(names))[[n != "warm" for n in names]]
     tokens = 255.0 * len(real)
-    collect = []
-    today = walk(ANSWERS, SLOTS, W, FITS, ("today",), collect)
+    collect, prices = [], []
+    today = walk(ANSWERS, SLOTS, W, FITS, ("today",), collect, prices)
+    engine = np.array([(s["plan"]["price"], s["plan"]["cutoff"]) for a in natural if a["name"] != "warm" for s in a["steps"] if s["plan"].get("one_stream")])
+    x = np.array([[1.0, l] for l, *_ in times]); y = np.array([ms for *_, ms in times])
+    line = np.linalg.lstsq(x, y, rcond=None)[0]
+    print(f"price of a row, engine: mean {engine[:, 0].mean():.3f}, quartiles {np.percentile(engine[:, 0], [25, 50, 75]).round(3)}, cutoff mean {engine[:, 1].mean():.3f}; "
+          f"replay: price {np.mean([p for p, _ in prices]):.3f}, cutoff {np.mean([c for _, c in prices]):.3f}; from all natural steps at once: {line[1]:.1f} ms a row over {line[0]:.1f} ms = {line[1] / line[0]:.3f}")
+    PRICE = float(np.mean(engine[:, 0]))
     o = today[real].sum(0)
     print(f"tokens per step: engine {tokens / nat[real, 0].sum():.3f}, replay {o[0] / o[1]:.3f}; drafts per step: {nat[real, 1].sum() / nat[real, 0].sum():.3f}, {o[2] / o[1]:.3f}; "
           f"missing per step: {nat[real, 2].sum() / nat[real, 0].sum():.1f}, {o[4] / o[1]:.1f}; tok/s: engine {np.mean([natural[i]['tps'] for i in real]):.2f}, replay {1e3 * o[0] / o[5]:.2f}")
@@ -390,7 +398,8 @@ if __name__ == "__main__":
         x = np.stack([vector(kind, f) for f, *_ in test_rows]); y = np.array([r for _, r, *_ in test_rows], float)
         print(f"  {kind:10s} {1 - np.var(y - x @ models[kind]) / np.var(y):.3f}")
 
-    jobs = [("today",)] + [("flat", c) for c in np.round(np.arange(0.10, 0.86, 0.05), 2)]
+    # "today" fits the price as the engine does; "engine" holds it at the mean the engine really had; "price" tries others.
+    jobs = [("today",), ("engine", PRICE)] + [("price", p) for p in np.round(np.arange(0.05, 0.81, 0.05), 2)] + [("flat", c) for c in np.round(np.arange(0.10, 0.86, 0.05), 2)]
     grid = [(g, r) for g in (25.0, 32.0, 40.0, 50.0, 62.0, 78.0, 98.0) for r in (0.0, 0.5, 1.0)]
     jobs += [("true", g, r) for g, r in grid]
     jobs += [(kind, g, r, models[kind]) for kind in FEATURES for g, r in grid]
@@ -401,11 +410,14 @@ if __name__ == "__main__":
         f, t = score(out, names, "fit"), score(out, names, "test")
         if args[0] not in best or f["both"] > best[args[0]][1]["both"]:
             best[args[0]] = (args, f, t)
-    base_fit, base_test = best["today"][1], best["today"][2]
-    flat = best["flat"][2]
+    for name in ("today", "engine"):
+        o = next(out for a, out in done if a[0] == name)[real].sum(0)
+        print(f"{name}: tokens per step {o[0] / o[1]:.3f}, drafts {o[2] / o[1]:.3f}, missing {o[4] / o[1]:.1f}")
+    base_test = best["engine"][2]  # what the engine does, with its own mean price
+    flat = max((best["flat"], best["price"]), key=lambda b: b[1]["both"])[2]
     rng = np.random.default_rng(1)
     print("\ntok/s of the best setting on the prompts that fit, then of the same setting on those that test")
-    print(f"{'rule':10s} {'setting':>14s} {'fit':>7s} {'test':>7s} {'against today':>14s} {'90% range':>16s} {'against flat':>12s} {'prose':>7s} {'code':>7s} {'tok/step':>8s} {'drafts':>6s} {'kept':>5s} {'miss/token':>10s}")
+    print(f"{'rule':10s} {'setting':>14s} {'fit':>7s} {'test':>7s} {'against now':>14s} {'90% range':>16s} {'against flat':>12s} {'prose':>7s} {'code':>7s} {'tok/step':>8s} {'drafts':>6s} {'kept':>5s} {'miss/token':>10s}")
     for kind, (args, f, t) in best.items():
         e, b = 1 / np.array(t["each"]), 1 / np.array(base_test["each"])
         draws = rng.integers(0, len(e), (4000, len(e)))
@@ -414,6 +426,8 @@ if __name__ == "__main__":
         print(f"{kind:10s} {setting:>14s} {f['both']:7.2f} {t['both']:7.2f} {100 * (t['both'] / base_test['both'] - 1):+13.1f}% {lo:+7.1f} to {hi:+5.1f} {100 * (t['both'] / flat['both'] - 1):+11.1f}% "
               f"{100 * (t['prose'] / base_test['prose'] - 1):+6.1f}% {100 * (t['code'] / base_test['code'] - 1):+6.1f}% {t['tokens_per_step']:8.2f} {t['drafts']:6.2f} {t['accepted']:5.2f} {t['missing_per_token']:10.1f}")
     report["best"] = {k: dict(setting=[float(v) for v in a[1:3]], fit=f, test=t) for k, (a, f, t) in best.items()}
+    report["price"] = [dict(price=float(a[1]), fit=score(o, names, "fit")["both"], test=score(o, names, "test")["both"]) for a, o in done if a[0] == "price"]
+    print("\nflat prices, tok/s fit and test:", ", ".join(f"{r['price']:.2f} {r['fit']:.2f} {r['test']:.2f}" for r in report["price"]))
     report["flat"] = [dict(cutoff=float(a[1]), fit=score(o, names, "fit")["both"], test=score(o, names, "test")["both"]) for a, o in done if a[0] == "flat"]
     print("\nflat cutoffs, tok/s fit and test:", ", ".join(f"{r['cutoff']:.2f} {r['fit']:.2f} {r['test']:.2f}" for r in report["flat"]))
     json.dump(report, open(OUT, "w"), indent=1)
