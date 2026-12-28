@@ -51,8 +51,15 @@ def main():
                 routed = (torch.rand((rows, TOPK), generator=gen, device=DEVICE) + 0.1).contiguous()
                 shared, out = torch.randn((rows, HIDDEN), generator=gen, device=DEVICE).bfloat16(), torch.empty((rows, HIDDEN), dtype=torch.bfloat16, device=DEVICE)
                 run = lambda plan: lambda i: plan.run(tokens, ids, routed, weights, out, shared=shared, **slots)
+                whole, cuts = torch.empty_like(out), [rows * r // sparks for r in range(sparks + 1)]
+
+                def deferred(i):  # a prompt split over Sparks: no output yet, the exchange asks for each Spark's rows (no one-bit kernels on this path)
+                    combine = base.run(tokens, ids, routed, weights, None, shared=shared, defer_out=whole, **slots)
+                    for start, stop in zip(cuts, cuts[1:]):
+                        combine(start, stop, out[start:stop])
+
                 ab.BLOCKS, ab.PAIRS = 4, 3
-                compare({name: run(plan) for name, plan in plans.items()}, "base", lambda i: [out], count=1, states=("cold",),
+                compare({name: run(plan) for name, plan in plans.items()} | ({"deferred": deferred} if sparks > 1 else {}), "base", lambda i: [out], count=1, states=("cold",),
                         note=dict(experts=inter, sparks=sparks, rows=rows, uneven=uneven, height=base.tile_height(rows)))
 
 

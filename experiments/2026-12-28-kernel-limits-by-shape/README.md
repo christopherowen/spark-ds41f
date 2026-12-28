@@ -1,7 +1,7 @@
 # Why a kernel setting wins only at certain row counts
 
 - **Date:** 2026-12-28
-- **Status:** causes read from the code, traces and earlier recorded timings; fixes written, not yet compiled or timed
+- **Status:** causes and row limits read from the code, traces and earlier recorded timings; fixes written, not yet compiled or timed (waiting for a node)
 - **Base commit:** `3110838d417` (candidate-91 r10). Image `spark-ds41f:exp-candidate-91-r7` (or r6) with this checkout's `spark_ds41` mounted.
 - **One variable a timing:** one change to one kernel, or to the choice between two kernels that write the same bytes.
 
@@ -74,6 +74,24 @@ Every kernel below has a fault of its own at the row counts where a setting won.
    another kernel, which is how a step launches them; a single launch shows nothing. How many weights lie outside the window is counted first (`tools/exceptions.py`).
 
 `tools/chained.py` lists every loop of the package that reads an input tensor and stores to an output tensor in turn, the pattern of 3 and 4.
+
+## Which kernel each row count gets, on one to four Sparks
+
+Read from the package's own tables and choice functions (`tools/which_tile.py`, `tools/which_route.py`; `runs/which-tile.txt`, `runs/which-route.txt`). Whether the choice is the fastest
+is for `tools/tiers.py` and `tools/expert_tiers.py` to say. Known before and fixed elsewhere (`2026-12-28-two-chunks-a-layer`): the 96-row expert tiles are never built on one and two Sparks.
+
+1. **Prefill tiles of the big projections.** The tuned table (`PREFILL_FP8_CONFIGS`) has the sizes of three and more Sparks only in part and none of one Spark's: above 64 to 128 rows the
+   query (one to three Sparks), the attention output (one and three), the shared gate/up (one and two) and the shared down (one and two) run on the general tile.
+2. **Few rows, sizes without an entry:** the shared down projection of two Sparks at every row count; the drafter's main projection and the engram projection of one and two Sparks.
+3. **Experts, short prompts on several Sparks.** Up to 768 rows the one-bit kernels are meant to run, and the engine turns the banded route off for them. But a prompt that is split over the
+   Sparks (from about 410 tokens) asks for its result later, and `run` takes the one-bit kernels only when it is handed an output. So prompts of about 412 to 3,072 tokens on four Sparks
+   (103 to 768 rows each) get neither: 32-row tiles, from 512 rows 96-row tiles.
+4. **Experts on one and two Sparks:** 16-row tiles up to 1,023 rows, as the slot table moves the start of the 32-row ones from 86 to 1,024 rows. With 384 experts and 6 routes a row
+   that is up to 16 routes an expert, so many experts are read twice.
+5. **Attention** counts launched rows, and work is in the live ones. The split kernel of one Spark serves up to 4 rows, and the smallest decode launch has 6: decode never uses it. Four Sparks
+   go to one block a row from 13 rows, 18 to 48 blocks for three to eight requests, about half of them without work.
+6. **The index scorer** counts rows times the plan's width, and the plan is as wide as the longest context allowed: with 1M that is block maxima from two requests, however short the text.
+7. **Tile heights:** the projections have a 48-row tile for six to eight requests; the attention output's first half, the head and the drafter's head go from 32 to 64.
 
 ## Before any run: what a trace of real decode steps shows
 
