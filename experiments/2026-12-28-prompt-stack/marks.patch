@@ -1,6 +1,6 @@
 --- a/expert_slots/cache.py
 +++ b/expert_slots/cache.py
-@@ -2635,6 +2635,14 @@
+@@ -2635,6 +2635,15 @@
          self.decode_steps: int = 0
          self.host_sync_ns: int = 0
          self.host_route_evict_ns: int = 0
@@ -10,20 +10,22 @@
 +        self.ahead_right = self._gpu_right = 0
 +        self._ahead_by_layer: list[str] = []  # layer:read ahead/used/missed besides
 +        self._host_ms: dict[str, float] = {}  # the CPU between a layer's routes and its kernels
-+        self._host_at = 0
++        self._host_at = self._host_bytes = 0
++        self._host_gb: dict[str, float] = {}  # and what the drive delivered meanwhile
 +        self.draft_wait_ns: int = 0
          self._last_timing_snap: dict[str, int] | None = None
          self._deferred_nowait_queue: collections.deque[tuple[int, int]] = (
              collections.deque()
-@@ -4117,6 +4125,7 @@
+@@ -4117,6 +4126,8 @@
          )
          self._w2_pending = True
          self._ahead_view = view.view_id
 +        self._ahead_list = list(experts)
++        self.host_mark("")
          self.ahead_reads += len(experts)
          return len(experts)
  
-@@ -4133,7 +4142,52 @@
+@@ -4133,7 +4144,54 @@
          while not ready.query():
              self._mod.drain_ready_cqes(self._reader, self._consumer_stream())
              time.sleep(50e-6)
@@ -62,21 +64,23 @@
 +        )
 +        torch.cuda.reset_peak_memory_stats()
 +        logger.info("[prompt_gpu] host ms: %s | layer:ahead/used/missed %s",
-+                    " ".join(f"{k}={v:.1f}" for k, v in self._host_ms.items()),
++                    " ".join(f"{k}={v:.1f}/{self._host_gb[k]:.1f}GB" for k, v in self._host_ms.items()),
 +                    " ".join(self._ahead_by_layer))
-+        self._ahead_by_layer, self._host_ms = [], {}
++        self._ahead_by_layer, self._host_ms, self._host_gb = [], {}, {}
  
 +    def host_mark(self, label: str) -> None:
 +        """Measurement only: the CPU's time since the last mark."""
 +        now = time.perf_counter_ns()
++        read = int(self._mod.stats(self._reader)["total_bytes_read"])
 +        if label:
 +            self._host_ms[label] = self._host_ms.get(label, 0.0) + (now - self._host_at) / 1e6
-+        self._host_at = now
++            self._host_gb[label] = self._host_gb.get(label, 0.0) + (read - self._host_bytes) / 1e9
++        self._host_at, self._host_bytes = now, read
 +
      def finish_read_ahead(self) -> None:
          """Wait for ``read_ahead``'s reads, and read as much ahead next time as fits before
          the wait."""
-@@ -5666,13 +5720,34 @@
+@@ -5666,13 +5724,38 @@
                  **({"direct_roce": direct_roce} if direct_roce is not None else {}),
              )
  
@@ -90,7 +94,11 @@
 +                p._gpu_rows, p._gpu_ahead, p._gpu_right = rows, p.ahead_reads, p.ahead_right
 +                p._gpu_bytes = int(p._mod.stats(p._reader)["total_bytes_read"])
          t_sync0 = time.perf_counter_ns()
++        if marked and p._ahead_view == self.view_id:
++            p.host_mark("launching")
          p.read_ahead_until(topk_ids)
++        if marked and p._ahead_view == self.view_id:
++            p.host_mark("looking_after")
          topk_np = topk_ids.detach().cpu().numpy()
 +        if marked and p._ahead_view == self.view_id:
 +            p.ahead_right += int(np.isin(p._ahead_list, topk_np).sum())
@@ -111,7 +119,7 @@
          if p.counts_prompt and not self.nowait_decode:
              p.count_prompt_experts(self.view_id, topk_np)
          if is_prefill and not self.nowait_decode and p.lends_scratch(rows):
-@@ -5696,6 +5771,8 @@
+@@ -5696,6 +5779,8 @@
                  **({"direct_roce": direct_roce} if direct_roce is not None else {}),
              )
          uniq = np.unique(valid_flat)
@@ -120,7 +128,7 @@
  
          # Non-blocking draft-head path: never block on NVMe for draft proposals;
          # moe_dispatch_v41 natively sets RoutePos = -1 for any ExpertToSlot[e] < 0,
-@@ -5861,11 +5938,16 @@
+@@ -5861,11 +5946,16 @@
          slots = self.expert_to_slot_np[uniq]
          resident_exps = uniq[slots >= 0]
          cold_exps = uniq[slots < 0]
@@ -137,7 +145,7 @@
              if (
                  out is None
                  and allow_banded
-@@ -6180,6 +6262,9 @@
+@@ -6180,6 +6270,9 @@
                      p._w2_pending = True
                      prefetched_next = (batch0, wave0_slots)
  
@@ -147,7 +155,7 @@
                  mask_np = self._prefill_masks_host[ping].numpy()
                  mask_np[:] = False
                  mask_np[resident_exps] = True
-@@ -6214,6 +6299,8 @@
+@@ -6214,6 +6307,8 @@
                      )
                  if callable(shared):
                      shared = shared()
@@ -156,7 +164,7 @@
                  if self._prefill_events is not None:
                      ev0 = self._prefill_events[ping]
                      ev0.record()
-@@ -6277,10 +6364,14 @@
+@@ -6277,10 +6372,14 @@
                      if wait_done[0]:
                          return
                      wait_done[0] = True
@@ -171,7 +179,7 @@
                      if next_start < total_cold:
                          if prev_ev_box[0] is not None:
                              prev_ev_box[0].synchronize()
-@@ -6336,6 +6427,8 @@
+@@ -6336,6 +6435,8 @@
                              protected_slots=set(cur_wave_slots),
                          )
  
@@ -180,7 +188,7 @@
                  mask_np = self._prefill_masks_host[ping].numpy()
                  mask_np[:] = False
                  mask_np[batch_arr] = True
-@@ -6369,6 +6462,8 @@
+@@ -6369,6 +6470,8 @@
                          y, last_layout["route_pos"], y_all, plan.hidden
                      )
                  _wait_w2_and_prefetch_next()
@@ -189,7 +197,7 @@
                  is_final_wave = next_start >= total_cold
                  _demote_excess_wave_slots(
                      cur_wave_slots,
-@@ -6515,6 +6610,8 @@
+@@ -6515,6 +6618,8 @@
          if p.lent_slots > 0:
              p.return_scratch()
  

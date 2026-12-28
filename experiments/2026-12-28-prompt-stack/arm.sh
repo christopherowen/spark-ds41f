@@ -10,7 +10,10 @@ here=experiments/2026-12-28-prompt-stack profile=$here/${PROFILE:-engine.json}
 rm -rf cache/stack/engine && mkdir -p "$out" cache/stack/engine cache/stack-kv
 sudo -n rm -f cache/stack-kv/kv_slots.bin
 git archive "$version:packages/spark_ds41/spark_ds41" | tar -x -C cache/stack/engine || exit 1
-if [[ -n ${MARKS:-} ]]; then patch -s -p1 -d cache/stack/engine < "$here/marks.patch" || exit 1; fi
+if [[ -n ${MARKS:-} ]]; then  # the second patch fits versions with 2026-12-28-prompt-gaps
+    patch -s -p1 -d cache/stack/engine < "$here/marks.patch" --dry-run > /dev/null && marks=marks.patch || marks=marks-gaps.patch
+    patch -s -p1 -d cache/stack/engine < "$here/$marks" || exit 1
+fi
 until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done
 { date -u +%FT%TZ; hostname; git rev-parse HEAD "$version"; echo "profile $profile marks ${MARKS:-no}"; } > "$out/summary.txt"
 bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --unqualified-shape > "$out/start.txt" 2>&1
