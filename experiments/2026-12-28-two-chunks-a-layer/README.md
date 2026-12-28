@@ -63,9 +63,12 @@ memory that it held when no such chunk ran. That can be avoided:
 (The first version of point 4 cut the chunk when somebody came and did the other rows again later. Pausing needs no change
 in the model and does no work twice. Changed before any run.)
 
-What to look at when it runs: a prompt's last chunk may now be a long one, and then the first tokens after it find fewer
-experts in memory; the wait between two long chunks, since the second is scheduled only when the first is back; and the
-time to move about 11 GiB more between the slots and the chunk's buffers.
+5. **A long last chunk gives most of its memory back early.** After layer 20 only the prompt's last few tokens go on. The
+   slots then get back all but what a usual chunk takes, so that layers 21 to 39 and the first tokens after the prompt
+   find more experts in memory.
+
+What to look at when it runs: the first tokens after a long prompt; the wait between two long chunks, since the second is
+scheduled only when the first is back; and the time to move about 11 GiB more between the slots and the chunk's buffers.
 
 ## Rule, written before any run
 

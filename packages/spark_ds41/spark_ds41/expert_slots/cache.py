@@ -4075,6 +4075,23 @@ class GlobalExpertSlotPool:
             ):
                 self._small_steps = MEMORY_BACK_STEPS - MEMORY_BACK_RETRY_STEPS
 
+    def end_long_chunk(self, rows: int) -> None:
+        """In the middle of a step of ``rows`` tokens, when only a few of them go on: the
+        hidden states of a long chunk are gone, so the slots get back what a usual chunk
+        leaves them. The layers to come then need not evict as many experts. The buffers keep
+        their rows until the step is over."""
+        mapped = self.total_slots - self.memory_slots
+        if not 0 < self.usual_chunk_rows < rows or not 0 < self.mapped_slots < mapped:
+            return
+        torch.cuda.synchronize(self.device)
+        if self.lent_slots > 0:
+            self.return_scratch()
+        torch.cuda.empty_cache()
+        for array in self._mapped_arrays:
+            array.map_to(array.nbytes // self.total_slots * mapped)
+        self._open_slots(self.mapped_slots, mapped)
+        self.mapped_slots = mapped
+
     def _release_memory(self, mapped: int, rows: int) -> None:
         """Leave memory to the first ``mapped`` slots, for a step of ``rows`` tokens."""
         torch.cuda.synchronize(self.device)  # no kernel may read the slots, or their scratch

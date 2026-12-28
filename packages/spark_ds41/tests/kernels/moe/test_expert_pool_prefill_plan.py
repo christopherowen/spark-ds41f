@@ -192,6 +192,29 @@ def test_a_long_chunk_takes_more_memory_than_a_usual_one():
     assert moves[3:] == [(32, 0)]
 
 
+def test_the_last_layers_of_a_long_chunk_have_more_slots(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda *a: None)
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: None)
+    pool = GlobalExpertSlotPool(
+        SimpleNamespace(num_experts=EXPERTS), total_slots=32, device="cpu", allocate_on_init=False,
+        defer_allocation=True, slot_memory="device", prefill_memory_slots=4,
+        long_chunk_memory_slots=10, usual_chunk_rows=32816,
+    )
+    ends = []
+    pool._mapped_arrays = [SimpleNamespace(nbytes=3200, map_to=ends.append)]
+    pool.slot_ready_np = np.ones(32, dtype=np.uint8)
+    pool.slot_ready_np[22:] = 0
+    pool._free_slots = []
+    pool.end_long_chunk(32816)  # a usual chunk leaves its memory alone
+    assert pool.mapped_slots == 22 and ends == []
+    pool.end_long_chunk(40000)
+    assert pool.mapped_slots == 28 and ends == [2800]
+    assert sorted(pool._free_slots) == list(range(22, 28))
+    assert pool.slot_ready_np[:28].all() and not pool.slot_ready_np[28:].any()
+    pool.end_long_chunk(40000)
+    assert pool.mapped_slots == 28 and ends == [2800]
+
+
 @pytest.mark.parametrize("slots", [{"long_chunk_memory_slots": 0}, {"long_chunk_memory_slots": 3},
                                    {"long_chunk_memory_slots": 17}])
 def test_long_chunks_need_their_share_of_the_slots(slots: dict):

@@ -1398,6 +1398,15 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             return True
         return False
 
+    @staticmethod
+    def _end_long_chunk_memory(rows: int) -> None:
+        """The layers from here on run a few rows of the chunk's ``rows``."""
+        from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+
+        pool = GlobalExpertSlotPool.get_active_pool()
+        if pool is not None and not torch.cuda.is_current_stream_capturing():
+            pool.end_long_chunk(rows)
+
     def has_paused_prefill(self) -> bool:
         """Return whether an unfolded paused-prefill carry is currently held."""
         return getattr(self, "_paused_prefill_carry", None) is not None
@@ -1992,6 +2001,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             engram.prepare_embeddings(
                                 engram_hashes[:, engram.layer_hash_index]
                             )
+                del carry  # or its rows would stay allocated until the last layer
             else:
                 if active_segment is not None:
                     self._paused_prefill_carry = None
@@ -2513,6 +2523,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         positions = ced_positions
                         input_ids = route_ids = ced_input_ids
                         decoder_compacted = True
+                        self._end_long_chunk_memory(full_num_tokens)
                         lite_moe = getattr(self, "lite_moe", None)
                         if lite_moe is not None and lite_moe.should_launch():
                             lite_moe.set_active_rows(
