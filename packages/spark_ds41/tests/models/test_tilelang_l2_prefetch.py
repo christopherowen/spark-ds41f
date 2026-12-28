@@ -90,6 +90,17 @@ __device__ __forceinline__ uint32_t line_load(const uint8_t* at, unsigned long l
     return x;
 }
 
+// Fills the L2 with ordinary lines of a range. Lines left by a write would go back to memory while
+// a window comes in, and take the room its requests need.
+__device__ void read_range(const uint8_t* base, int64_t bytes, int32_t* sink) {
+    unsigned long long policy;
+    asm("createpolicy.fractional.L2::evict_normal.b64 %0, 1.0;" : "=l"(policy));
+    uint32_t x = 0;
+    for (int64_t at = ((int64_t)blockIdx.x * blockDim.x + threadIdx.x) * 128; at < bytes; at += (int64_t)gridDim.x * blockDim.x * 128)
+        x ^= line_load(base + at, policy);
+    if (x == 0x9E3779B9u) sink[0] = x;
+}
+
 // The cycles of one load from each line, one load at a time on an SM. The line 2 KiB away is
 // loaded first, for the page's translation. evict_unchanged leaves the L2 as it was found.
 __device__ void line_cycles(const uint8_t* base, const int64_t* lines, int32_t* cycles, int count) {
@@ -108,8 +119,9 @@ __device__ void line_cycles(const uint8_t* base, const int64_t* lines, int32_t* 
 """
 
 
-def _line_cycles():
-    """``cycles(tensor)``: how long a load takes from lines spread at random over a tensor."""
+def _l2_probe():
+    """``read(tensor)`` loads a tensor into the L2 as ordinary lines, and ``cycles(tensor)``
+    says how long a load takes from lines spread at random over a tensor."""
     import tilelang
     import tilelang.language as T
 
@@ -131,7 +143,19 @@ def _line_cycles():
 
         return sample
 
-    kernel = line_cycles_kernel()
+    @tilelang.jit(target="cuda")
+    def read_range_kernel():
+        nbytes = T.dynamic("nbytes")
+
+        @T.prim_func
+        def read(data: T.Tensor((nbytes,), T.uint8), sink: T.Tensor((count,), T.int32)):
+            with T.Kernel(192, threads=256) as _bx:
+                T.import_source(_LINE_CYCLES)
+                T.call_extern("read_range", data, nbytes, sink, dtype="handle")
+
+        return read
+
+    kernel, reader = line_cycles_kernel(), read_range_kernel()
     out = torch.empty(count, dtype=torch.int32, device="cuda")
 
     def cycles(tensor):
@@ -141,7 +165,7 @@ def _line_cycles():
         kernel(tensor[: pages * 4096], lines, out)
         return out.cpu().float()
 
-    return cycles
+    return (lambda tensor: reader(tensor, out)), cycles
 
 
 def test_a_decode_window_arrives_in_the_l2():
@@ -153,9 +177,9 @@ def test_a_decode_window_arrives_in_the_l2():
 
     if not l2pf.ENABLED:
         pytest.skip("decode windows are sized for GB10's L2")
-    cycles = _line_cycles()
-    other = torch.empty(96_000_000, dtype=torch.uint8, device="cuda")
-    near = torch.empty(4_000_000, dtype=torch.uint8, device="cuda")
+    read, cycles = _l2_probe()
+    other = torch.ones(96_000_000, dtype=torch.uint8, device="cuda")
+    near = torch.ones(4_096_000, dtype=torch.uint8, device="cuda")
     # A window as large as WO's, over two weights.
     weights = [
         torch.randint(0, 255, (size,), dtype=torch.uint8, device="cuda")
@@ -168,11 +192,11 @@ def test_a_decode_window_arrives_in_the_l2():
     def empty_l2():
         torch.cuda.synchronize()
         assert reset_persisting_l2()
-        other.fill_(1)
+        read(other)
 
     cycles(near)  # the first call allocates
     empty_l2()
-    near.fill_(1)
+    read(near)
     hit = cycles(near).median()
     empty_l2()
     miss = cycles(near).median()
