@@ -9,11 +9,11 @@ for arm in before after; do
     rm -rf "$out/$arm"; mkdir -p "$out/$arm"; git -C "$repo" archive "${!arm}:packages/spark_ds41" | tar -x -C "$out/$arm"
     git -C "$repo" show "$after:packages/spark_ds41/tests/v1/worker/test_drive_save_imports.py" > "$out/$arm/tests/v1/worker/test_drive_save_imports.py"
 done
-git -C "$repo" show "$after:$here/spin.py" > "$out/spin.py"
+[[ -s $repo/$here/spin.py && -s $repo/$here/native.py ]] || { echo "this checkout has no spin.py or native.py"; exit 1; }
 box() {  # box ARM NAME COMMAND...
     local arm=$1 name=$2; shift 2
     docker run --rm --name "spark-ds41f-save-$arm-$name" --network none --ulimit core=0 --memory 16g -e HF_HUB_OFFLINE=1 -e PYTHONDONTWRITEBYTECODE=1 -e TILELANG_CACHE_DIR=/tmp/tilelang \
-        -e PYTHONPATH=/b:/opt/spark-ds41f/candidate/vllm -v "$repo/scripts/release_tests:/b:ro" -v "$out/spin.py:/spin.py:ro" \
+        -e PYTHONPATH=/b:/opt/spark-ds41f/candidate/vllm -v "$repo/scripts/release_tests:/b:ro" -v "$repo/$here/spin.py:/spin.py:ro" \
         -v "$out/$arm/spark_ds41:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro" -v "$out/$arm:/opt/spark-ds41f/candidate/spark_ds41:ro" -w /opt/spark-ds41f/candidate/spark_ds41 \
         --entrypoint "$1" "$image" "${@:2}" > "$out/$arm-$name.txt" 2>&1
     echo "exit $?" >> "$out/$arm-$name.txt"
