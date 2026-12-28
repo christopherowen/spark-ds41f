@@ -34,6 +34,7 @@ def fit(kernels):
         used = [int(n) for n in re.findall(r"Used (\d+) registers", told.stdout + told.stderr)]
         threads = [int(n) for n in re.findall(r"__launch_bounds__\((\d+)", source)] or [int(n) for n in re.findall(r"threads\s*=\s*(\d+)", source)]
         shared = [int(n) for n in re.findall(r"(\d+) bytes smem", told.stdout + told.stderr)]
-        out[name] = [dict(registers=r, by_threads=2048 // t if t else 0, by_registers=65536 // (t * (-(-r // 8) * 8)) if t and r else 0, shared=m)
-                     for r, m, t in zip(used, shared or [0] * len(used), threads or [0] * len(used))] or told.stderr[-300:]
+        spilled = [int(n) for n in re.findall(r"(\d+) bytes lmem", told.stdout + told.stderr)]
+        out[name] = [dict(registers=r, by_threads=2048 // t if t else 0, by_registers=65536 // (t * (-(-r // 8) * 8)) if t and r else 0, shared=m, stack=k)
+                     for r, m, t, k in zip(used, shared or [0] * len(used), threads or [0] * len(used), spilled or [0] * len(used))] or told.stderr[-300:]
     return out

@@ -2258,7 +2258,7 @@ def indexer_score_blockmax_v41(
     chunk_b = chunk_t * 2
     chunk_w = chunk_t * 4
     R = row_group
-    min_blocks = min_blocks or (5 if R <= 4 else 4)
+    min_blocks = min_blocks or 4
     stream_scores = width > _LONG_SEGMENT_ENTRIES
 
     rows, table_width, pool_pages, pool_stride, scale_stride = T.dynamic(
@@ -2516,12 +2516,24 @@ def indexer_score_blockmax_v41(
 
             total_tiles = T.alloc_var(T.int32, init=(max_ext + 63) >> 6)
             # Tiles a chunk: as few as spread this group's text over all its blocks. A fixed chunk leaves
-            # most blocks without work until the text is ctas * chunk_t tiles long.
+            # most blocks without work until the text is ctas * chunk_t tiles long. With many groups one tile
+            # a block is more blocks than an SM holds, and each reads its queries again: up to four then.
             rounds = T.max(T.ceildiv(total_tiles, ctas * chunk_t), 1)
             chunk_n = T.alloc_var(
                 T.int32,
                 init=T.min(
-                    T.max(T.ceildiv(total_tiles, ctas * rounds), min_chunk_t), chunk_t
+                    T.max(
+                        T.ceildiv(total_tiles, ctas * rounds),
+                        T.max(
+                            min_chunk_t,
+                            T.if_then_else(
+                                row_blocks >= 16,
+                                T.min(total_tiles * row_blocks // 160, 4),
+                                1,
+                            ),
+                        ),
+                    ),
+                    chunk_t,
                 ),
             )
             total_chunks = T.alloc_var(
