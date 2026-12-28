@@ -4118,8 +4118,12 @@ class GlobalExpertSlotPool:
             own, exp = owner[planned], expert[planned]
             chance = 1.0 - np.exp(-self.prefill_use[own, exp].astype(np.float64))
             first = ((own - self._next_view) % n) / (64.0 * n)
-            level = self._fill_levels(own, chance)
-            over = level * n > int(self.layer_slot_count[:n].sum())
+            held = self.layer_slot_count
+            if self.drive_slots > 0:  # what was read ahead there makes room by itself
+                ahead = self.slot_owner_layer[: self.drive_slots]
+                held = held - np.bincount(ahead[ahead >= 0], minlength=held.size)
+            level = self._fill_levels(own, chance, held)
+            over = (level * n > int(held[:n].sum())) & (cand[planned] >= self.drive_slots)
             if self._next_view > 0:
                 over &= own < self._next_view
             first[over] = 1.0 / 64.0 + level[over] / (128.0 * self.prefill_use.shape[1])
@@ -4130,15 +4134,17 @@ class GlobalExpertSlotPool:
         order[owner < 0] = -5.0
         return order
 
-    def _fill_levels(self, layer: np.ndarray, chance: np.ndarray) -> np.ndarray:
-        """For experts in slots, how many their layer holds once the less likely ones of
-        ``layer`` are gone."""
+    def _fill_levels(
+        self, layer: np.ndarray, chance: np.ndarray, held: np.ndarray
+    ) -> np.ndarray:
+        """For experts in slots, how many their layer (of the ``held`` ones) holds once the
+        less likely ones of ``layer`` are gone."""
         by_layer = np.lexsort((chance, layer))
-        before = np.bincount(layer, minlength=self.layer_slot_count.size).cumsum()
+        before = np.bincount(layer, minlength=held.size).cumsum()
         rank = np.empty(layer.size, dtype=np.int64)
         rank[by_layer] = np.arange(layer.size)
         rank -= np.concatenate(([0], before[:-1]))[layer]
-        return self.layer_slot_count[layer] - rank
+        return held[layer] - rank
 
     def lends_scratch(self, rows: int) -> bool:
         return self.prefill_scratch_in_slots and rows >= BORROW_MIN_ROWS

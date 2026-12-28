@@ -118,6 +118,11 @@ def test_the_layers_share_the_slots_of_a_prompt_that_does_not_fit():
     assert lost(4 + 4 + 13, own) == [3, 14, 0, 0, 4]
     pool._next_view = 0  # the chunk is over: now layer 3 has the most to give
     assert lost(4 + 1 + 4) == [0, 1, 0, 4, 4]
+    # With slots for what is read ahead, the others are shared alike, and those by who ran last.
+    pool.drive_slots = 16  # all of layer 0
+    assert lost(4 + 1 + 4, range(16)) == [0, 1, 0, 4, 4]
+    pool._next_view = 1
+    assert np.bincount(pool.slot_owner_layer[pool._next_use_victims(3, [], end=20)]).tolist() == [3]
 
 
 def test_use_is_an_average_over_chunks():
