@@ -113,11 +113,18 @@ def router_lookahead_topk_kernel(logits_dtype: str, top_k: int):
                     if (cand_v > best_v) | ((cand_v == best_v) & (cand_i < best_i)):
                         best_v = cand_v
                         best_i = cand_i
+                # Within a warp the best goes through registers, without a barrier a stage.
+                for stride in (16, 8, 4, 2, 1):
+                    lane_v = T.shfl_xor(best_v, stride)
+                    lane_i = T.shfl_xor(best_i, stride)
+                    if (lane_v > best_v) | ((lane_v == best_v) & (lane_i < best_i)):
+                        best_v = lane_v
+                        best_i = lane_i
                 s_val[tx] = best_v
                 s_idx[tx] = best_i
                 T.sync_threads()
 
-                for stride in (128, 64, 32, 16, 8, 4, 2, 1):
+                for stride in (128, 64, 32):
                     if tx < stride:
                         ov = s_val[tx + stride]
                         oi = s_idx[tx + stride]
