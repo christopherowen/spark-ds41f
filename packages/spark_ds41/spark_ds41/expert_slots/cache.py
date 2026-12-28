@@ -473,7 +473,7 @@ class _MappedDeviceArray:
 
     ``map_tail`` and ``unmap_tail`` allocate and free it. Nothing may use the tail while it
     is unmapped, and the GPU must be idle when it goes. ``pieces``, (handle, bytes) each, are
-    the memory of the body if the caller brings it, as those of ``map_tail`` are the tail's.
+    the memory of the body if the caller brings it.
     """
 
     def __init__(self, nbytes: int, body: int, device_id: int, pieces: _Pieces = ()) -> None:
@@ -557,12 +557,12 @@ class _MappedDeviceArray:
     def tail_mapped(self) -> bool:
         return self.body in self._handles
 
-    def map_tail(self, pieces: _Pieces = ()) -> None:
-        self._map(self.body, self.tail_bytes, pieces)
+    def map_tail(self) -> None:
+        self._map(self.body, self.tail_bytes)
 
     def unmap_tail(self) -> None:
-        for start in [start for start in self._handles if start >= self.body]:
-            self._unmap(start)
+        if self.tail_bytes > 0:
+            self._unmap(self.body)
 
     def grow_body(self, nbytes: int) -> None:
         """Keep the first ``nbytes`` from now on. The tail must be unmapped."""
@@ -589,14 +589,11 @@ class _SortedMemory:
     A process gets memory from either half and is not told from which. So this takes more than
     it needs, up to ``most`` bytes and while the node has ``keep`` bytes available, finds
     out where each piece lies, and frees the rest. ``MemoryError`` if the node has too little.
-    Pieces that mix both halves are used last. Side 0 gets the half with more memory, or that
-    of ``known[0]``: addresses of pieces of either half, if they are known already. Then it
-    goes on past ``most`` until it has enough of each.
+    Pieces that mix both halves are used last. Side 0 gets the half with more memory.
     """
 
     LARGE = 64 << 20  # smaller handles cost more of the node's memory
     SMALL = MAP_GRANULE  # for what is left of a size
-    MORE = 256 << 20
     # Twice this is the difference in time between a piece of one half and one of the other.
     CLEAR = 0.02
 
@@ -607,12 +604,10 @@ class _SortedMemory:
         *,
         most: int,
         keep: int,
-        known: tuple | None = None,
     ) -> None:
         self._cuda = ctypes.CDLL("libcuda.so.1")
         self._device = torch.device("cuda", device_id)
         self._keep = keep
-        self.known = known
         start = time.perf_counter()
         wanted = {self.LARGE: [0, 0], self.SMALL: [0, 0]}
         for nbytes, side in needs:
@@ -621,25 +616,21 @@ class _SortedMemory:
             wanted[self.SMALL][side] += nbytes % self.LARGE // self.SMALL
         self._need = sum(size * sum(counts) for size, counts in wanted.items())
         self._free: dict[int, list[ctypes.c_uint64]] = {self.LARGE: [], self.SMALL: []}
-        self._score = {size: np.zeros(0) for size in self._free}
         try:
             large, small = sum(wanted[self.LARGE]), sum(wanted[self.SMALL])
             self._create(self.LARGE, large, max(0, most - self._need) // self.LARGE)
             self._create(self.SMALL, small, small)
-            told = self._tell()
-            for size, counts in wanted.items() if told and known is not None else ():
-                while self._lacks(size, counts) and self._create(size, 0, self.MORE // size):
-                    self._tell()
+            scores = self._scores()
         except BaseException:
             self.release()
             raise
-        if not told:
+        if scores is None:
             logger.info("The memory for the expert slots shows no two halves and stays as it came")
             return
-        if known is None and sum(size * np.sign(own).sum() for size, own in self._score.items()) < 0:
-            self._score = {size: -own for size, own in self._score.items()}
+        if sum(size * np.sign(own).sum() for size, own in scores.items()) < 0:
+            scores = {size: -own for size, own in scores.items()}
         gib = np.zeros(3)
-        for size, own in self._score.items():
+        for size, own in scores.items():
             self._free[size] = [self._free[size][i] for i in np.argsort(-own, kind="stable")]
             one, other = np.count_nonzero(own > self.CLEAR), np.count_nonzero(own < -self.CLEAR)
             gib += np.array([one, other, own.size - one - other]) * size / 2**30
@@ -656,38 +647,26 @@ class _SortedMemory:
             gib[2],
         )
 
-    def _create(self, size: int, count: int, extra: int) -> int:
+    def _create(self, size: int, count: int, extra: int) -> None:
         """Take ``count`` pieces, and up to ``extra`` while the node has memory to spare."""
         for i in range(count + extra):
             # The node goes down if the GPU takes all of its memory: look before each step.
             if i * size % self.LARGE == 0:
                 available = _mem_available_bytes() - self.LARGE
                 if i >= count and available < self._keep:
-                    return i
+                    return
                 if available < self._keep - KEEP_TOLERANCE:
                     raise MemoryError(
                         f"{self._need / 2**30:.1f} GiB for expert slots would leave the node "
                         f"less than {(self._keep - KEEP_TOLERANCE) / 2**30:.1f} GiB"
                     )
             self._free[size].append(_create_memory(self._cuda, size, self._device.index))
-        return count + extra
 
-    def _lacks(self, size: int, counts: list[int]) -> bool:
-        score = self._score[size]
-        return bool(
-            np.count_nonzero(score > self.CLEAR) < counts[0]
-            or np.count_nonzero(score < -self.CLEAR) < counts[1]
-        )
-
-    def _tell(self) -> bool:
-        """Find out where the new pieces lie: ``_score``, above zero for one half."""
+    def _scores(self) -> dict[int, np.ndarray] | None:
+        """For each size where its pieces lie: above zero for one half, below for the other."""
         from . import halves
 
-        pieces = [
-            (handle, size)
-            for size, free in self._free.items()
-            for handle in free[self._score[size].size :]
-        ]
+        pieces = [(handle, size) for size, free in self._free.items() for handle in free]
         total = sum(size for _, size in pieces)
         scratch = _MappedDeviceArray(total, total, self._device.index, pieces)
         try:
@@ -700,19 +679,16 @@ class _SortedMemory:
                 at += [base + k * step for k in range(looks)]
                 base += size
             places = np.asarray(at, dtype=np.int64)
-            if self.known is None:
-                self.known = halves.two_kinds(places, device=self._device)
-            if self.known is None:
-                return False
-            each = halves.compare(places, self.known, sweeps=2, device=self._device)
+            known = halves.two_kinds(places, device=self._device)
+            if known is None:
+                return None
+            each = halves.compare(places, known, sweeps=2, device=self._device)
             score = np.bincount(of, each) / np.bincount(of)
         finally:
             torch.cuda.synchronize(self._device)
             scratch.let_go()
         sizes = np.array([size for _, size in pieces])
-        for size in self._score:
-            self._score[size] = np.concatenate([self._score[size], score[sizes == size]])
-        return True
+        return {size: score[sizes == size] for size in self._free}
 
     def take(self, nbytes: int, side: int) -> list[tuple[ctypes.c_uint64, int]]:
         nbytes = _align_up(nbytes, MAP_GRANULE)
@@ -2695,15 +2671,13 @@ BORROW_MIN_ROWS = 1024
 # under way, if this much stays available. After a refusal they ask again that many steps later.
 MEMORY_BACK_STEPS = 4
 MEMORY_BACK_MIN_AVAILABLE = 3 << 30
-# What the memory for the slots may cost beyond its own size (page tables and bookkeeping).
-KEEP_TOLERANCE = 512 << 20
-# What is taken at first beyond the last slots' need, to choose from, and given back at once.
-TAIL_SPARE = 1 << 30
+MEMORY_BACK_RETRY_STEPS = 256
 # Slots with less memory than this are not worth sorting it.
 SORT_MIN_BYTES = 8 << 30
-# What the node keeps while ``reserve_memory`` chooses from all of its memory.
-RESERVE_KEEP_AVAILABLE = 8 << 30
-MEMORY_BACK_RETRY_STEPS = 256
+# What the node keeps while the slots choose from all of its memory, and by how much less it
+# may be if they need it: memory costs a little more than its size.
+SORT_KEEP_AVAILABLE = 8 << 30
+KEEP_TOLERANCE = 512 << 20
 
 
 class GlobalExpertSlotPool:
@@ -2791,10 +2765,6 @@ class GlobalExpertSlotPool:
             )
         self.mapped_slots = self.total_slots - self.memory_slots
         self._mapped_arrays: list[_MappedDeviceArray] = []
-        # The memory of these arrays until they exist, and whether it is sorted by the halves
-        # of the DRAM. See ``reserve_memory``.
-        self._reserved: list[_Pieces] = []
-        self._sorted = False
         self._small_steps: int = 0
         self.half_life_steps = float(half_life_steps)
         self._decay = (
@@ -3235,9 +3205,7 @@ class GlobalExpertSlotPool:
         meta_slots = max(1, min(S, self._requested_meta_staging_slots))
         meta_bytes = _align_up(max(PAGE_BYTES, meta_slots * meta_stride), PAGE_BYTES)
         tile_staging_bytes = self._staging_pieces() * STAGING_PIECE_BYTES
-        reserved = sum(size for pieces in self._reserved for _, size in pieces)
-        slots_bytes = max(0, self.mapped_slots * slot_bytes - reserved)
-        return int(slots_bytes + meta_bytes + tile_staging_bytes)
+        return int(self.mapped_slots * slot_bytes + meta_bytes + tile_staging_bytes)
 
     def _staging_pieces(self) -> int:
         """Pieces of tile staging: enough for every slot at once in a small pool, and none
@@ -3268,39 +3236,25 @@ class GlobalExpertSlotPool:
         )
         return [(n, side) for side, sizes in enumerate((w13, w2)) for n in sizes if n > 0]
 
-    def _sorted_pieces(self, sizes: list[tuple[int, int]], **limits: Any) -> list[_Pieces]:
-        """Memory for each of ``sizes``, (bytes, side), with the sides in different halves."""
-        memory = _SortedMemory(sizes, self.device.index or 0, **limits)
-        self._sorted = memory.known is not None
+    def _sorted_pieces(self) -> list[_Pieces]:
+        """Memory for the arrays of ``_ensure_allocated``: W1/W3 of all slots in one half of the
+        DRAM and W2 in the other, so that every expert lies so, whichever slot it gets.
+
+        The model's other weights already have theirs: they get the first of the memory that
+        ``cluster start`` put in order, which is all in one half.
+        """
+        sizes = [(n * self.mapped_slots, side) for n, side in self._array_slot_bytes()]
         pieces: list[_Pieces] = [()] * len(sizes)
+        if self.memory_slots == 0 or sum(n for n, _ in sizes) < SORT_MIN_BYTES:
+            return pieces
+        memory = _SortedMemory(
+            sizes, self.device.index or 0, most=_mem_available_bytes(), keep=SORT_KEEP_AVAILABLE
+        )
         # If a half is too small, the largest arrays get some of the other.
         for i in sorted(range(len(sizes)), key=lambda i: sizes[i][0]):
             pieces[i] = memory.take(*sizes[i])
         memory.release()
         return pieces
-
-    def reserve_memory(self) -> None:
-        """Take the slots' memory: W1/W3 of all slots in one half of the DRAM and W2 in the
-        other, so that every expert lies so, whichever slot it gets.
-
-        The model's other weights already have theirs: they get the first of the memory that
-        ``cluster start`` put in order, which is all in one half.
-        """
-        if self.memory_slots == 0 or self._allocated or self._reserved:
-            return
-        sizes = [(n * self.mapped_slots, side) for n, side in self._array_slot_bytes()]
-        if sum(n for n, _ in sizes) < SORT_MIN_BYTES:
-            self._reserved = [()] * len(sizes)
-            return
-        self._reserved = self._sorted_pieces(
-            sizes, most=_mem_available_bytes(), keep=RESERVE_KEEP_AVAILABLE
-        )
-
-    def _map_tails(self) -> None:
-        """Give the last ``memory_slots`` slots memory. It is not sorted: after a long prompt
-        little is left to choose from, and the time counts."""
-        for array in self._mapped_arrays:
-            array.map_tail()
 
     def _ensure_allocated(self) -> None:
         if self._allocated:
@@ -3315,7 +3269,7 @@ class GlobalExpertSlotPool:
         # Each role's slots in the order of its pack record, as the CPU can write them.
         self._slot_writes: dict[str, list[torch.Tensor]] = {"w13": [], "w2": []}
 
-        self.reserve_memory()
+        pieces = self._sorted_pieces()
 
         def slots(role: str, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
             if self.slot_memory == "pinned":
@@ -3323,8 +3277,8 @@ class GlobalExpertSlotPool:
             elif self.memory_slots > 0:
                 nbytes = math.prod(shape) * dtype.itemsize
                 body = nbytes // S * self.mapped_slots
-                pieces = self._reserved[len(self._mapped_arrays)]
-                array = _MappedDeviceArray(nbytes, body, self.device.index or 0, pieces)
+                own = pieces[len(self._mapped_arrays)]
+                array = _MappedDeviceArray(nbytes, body, self.device.index or 0, own)
                 self._mapped_arrays.append(array)
                 raw = torch.as_tensor(array, device=self.device)
                 writable = held = raw.view(dtype).view(shape)
@@ -3386,8 +3340,6 @@ class GlobalExpertSlotPool:
             (S, m.hidden),
             torch.uint8,
         )
-
-        self._reserved = []
 
         meta_stride = m.w13_meta_aligned_bytes + m.w2_meta_aligned_bytes
         meta_slots = max(1, min(S, self._requested_meta_staging_slots))
@@ -4419,12 +4371,8 @@ class GlobalExpertSlotPool:
             )
             return False
         prompt_memory.unmap_tails()
-        try:
-            self._map_tails()
-        except MemoryError as error:
-            prompt_memory.map_tails()
-            logger.warning("%d expert slots stay without memory: %s", self.memory_slots, error)
-            return False
+        for array in self._mapped_arrays:
+            array.map_tail()
         self._open_slots(self.mapped_slots, self.total_slots)
         self.mapped_slots = self.total_slots
         return True
