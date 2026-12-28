@@ -14,7 +14,7 @@ from tests.kernels.attention.test_deepseek_v41_tilelang import _gen, _pack_idx, 
 from tests.kernels.deepseek_v41_contracts import rope_table
 
 DEVICE, COPIES = "cuda", 8
-LIVE = {6: (1, 2, 3, 6), 12: (1, 2, 3, 6), 18: (2, 3), 24: (1, 2, 3, 6), 48: (1, 2, 3, 6), 96: (2, 3)}
+LIVE = {6: (1, 2, 3, 6), 12: (2, 3, 6), 18: (3, 6), 24: (2, 3, 6), 36: (2, 3, 6), 48: (2, 3, 6), 96: (2, 3)}
 
 
 def case(heads, rows, live, indexed, gen):
@@ -46,6 +46,8 @@ def main():
         if "extend_compact" not in served.kernels:
             plans["extend_compact"] = SparseMlaV41Plan(heads, 128, 512, 128, decode_max_rows=1, split_max_rows=1, **options)
         plans = {route: plan for route, plan in plans.items() if route in plan.kernels}
+        if heads <= 16:  # one block of 16 heads either way: the same kernel
+            del plans["split"]
         print(heads, "heads: split to", served.split_max_rows, "decode to", served.decode_max_rows, "compact to", served.extend_compact_max_rows,
               sources({route: plan.kernels[route] for route, plan in plans.items()}), flush=True)
         for rows, lives in LIVE.items():
