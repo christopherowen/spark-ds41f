@@ -43,9 +43,21 @@ for (pid, start, end), c in sorted(faults.items(), key=lambda kv: -sum(kv[1][w] 
           f"{'not seen in smaps' if not maps else f'{locked:.0%} locked'}, {taken / 2**20:.0f} MiB registered; "
           + ", ".join(f"{n} {k}" for k, n in sorted(c.items()) if k != "file" and n))
 print(f"{sum(c['kernel'] + c['copy'] for c in faults.values())} fault lines, {dropped} more not listed; kernels' on memory that is not locked: {bad}")
+looks = collections.defaultdict(collections.Counter)
+if (here / "locked.txt").exists():
+    for line in (here / "locked.txt").open():
+        _, pid, place, resident, locked = line.split()
+        looks[int(pid)][place, "locked" if int(locked) >= int(resident) else "not locked"] += 1
 for pid, ranges in pinned.items():
     maps = memory(pid)
     for a, n in sorted(ranges.items()):
         if n >= 16 << 20 and a >= 1 << 40:
             m = next((m for m in maps if m[0] <= a < m[1]), None)
-            print(f"registered, {name.get(str(pid), str(pid))[:40]}: {a:x}, {n / 2**20:.0f} MiB, {'gone at the end' if m is None else 'locked' if 'lo' in m[2] else 'NOT LOCKED'} {m[3] if m else ''}")
+            seen = collections.Counter()
+            for (place, how), times in looks[pid].items():
+                start, end = (int(x, 16) for x in place.split("-"))
+                if start < a + n and end > a:
+                    seen[how] += times
+            now = "gone at the end" if m is None else "locked" if "lo" in m[2] else "not locked at the end"
+            print(f"registered at some time, {name.get(str(pid), str(pid))[:40]}: {a:x}, {n / 2**20:.0f} MiB, {now} {m[3] if m else ''}; with memory in it: "
+                  f"{seen['locked']} looks locked, {seen['not locked']} NOT LOCKED")

@@ -129,6 +129,29 @@ Raw output: `results/host-memory/`.
 | ca44cd5547e, position tables | a mapped file, later locked | private memory for the rows in use, filled from the file by the CPU, locked and registered (885e56d5ffc); the same memory |
 | 569d197ceb2, rows of the Engram readers | private memory, partly locked | locked and registered, also the part that comes and goes with long prompts (885e56d5ffc) |
 
+## Cluster shapes
+
+The 11 parts that are in the set, each in commits of its own on this branch. **Acts on** is what the code does now. Every part was measured on one Spark only. Sizes marked * are arithmetic, not a measurement.
+
+| part | commits | acts on | freed on one Spark, 64 KiB pages | two, three and four Sparks: what to expect, what to test |
+|---|---|---|---|---|
+| the row reader's large cache rows wait in its early buffers | `33b759ab50a` | all | 384 MiB until the first long prompt | its buffers hold a chunk's rows of the Spark's own columns: 28 MiB* each on four Sparks, not 192 |
+| the row reader's rings share their buffers | `2693e80fe69` | all | 0.07 GiB | the same size |
+| the readers share the early buffers for large steps | `24d48b5f7b5`, needs `33b759ab50a` | all | 192 MiB after the first long prompt | 28 MiB* on four Sparks |
+| 16 KiB a read, not 64 | `2e60a375081` | all | 48 MiB | the same size; test the first token of long prompts, more reads are sent |
+| one vocabulary for the API server's tokenizers | `60d6fab3aa6` (a vLLM patch) | all | 0.20 GiB in the server's processes | the same on the first Spark, nothing on the others |
+| ends of the packed vocabulary tables | `3326464c1ab` | profiles with `display_carveout_weights` off: `tp4-ring`, the switched shapes from four Sparks | none: the tables lie in the display memory (0.62 GiB with 4 KiB pages) | **four Sparks: 395 MiB\*** on each, 316 of the token table, which every Spark holds whole, and 79 of its quarter of the head. Test a start: the tables are copied once while loading |
+| the drafter's token table in the display memory | `2056028d769` | the same profiles | none | 0.03 GiB* |
+| one set of secondary graphs | `95149fb7766` | one Spark | 0.21 GiB | needs its condition changed. Test the low-latency name and LoRA: their first step picks another graph |
+| host copies of GPU programs in a file | `91605afb339` | one Spark with a slot folder | 0.83 GiB | **about as much on every Spark**, since each loads its own programs. Needs a folder on the drive and its condition changed. Test that the GPU reads no file: `trace-node.sh`, 0 of 344 faults on one Spark |
+| rotary position tables: memory only for the rows in use | `ca44cd5547e`, `d745fdb0a51`, `885e56d5ffc`, `5f0cf60cd6d` | one Spark with a slot folder | 448 MiB | **the same 448 MiB on every Spark** that serves 1,048,576 tokens. Needs its condition changed. Test the time of a decode step: kernels read these rows from locked host memory then |
+| the row readers' host memory lent | `569d197ceb2`, `885e56d5ffc` | profiles with `prefill_memory_slots`: one Spark | 0.62 GiB between long prompts | nothing: no other shape lends memory |
+
+- **Where the memory goes on two to four Sparks:** into the KV cache by `kv_cache_memory_bytes`, a fixed number in every profile. Until that is raised, the parts only leave more memory free. On four Sparks the parts that act now
+  give about 0.5 to 0.6 GiB* a Spark; with the program copies and the position tables it would be about 1.8 GiB*, a tenth of the 16.5 GiB there.
+- **How to test a shape:** one boot without and one with the parts; `breakdown.py` and the lowest `MemAvailable` while starting, after a long prompt and at prompts just under 4,096 tokens. Then two boots each with the larger cache.
+- **Taken out:** token rows from the checkpoint file (`493b8aaeda6`, out by `84e637e5e11`). Kernels read a mapped file there, which can hang with 64 KiB pages.
+
 ## Tries without a result
 
 - 21:03 UTC: a boot with 5,706 slots, stopped after two minutes. `size_slots.py` had taken the launcher's own use of nearly all free memory, before the engine exists, for the lowest point of the start.
