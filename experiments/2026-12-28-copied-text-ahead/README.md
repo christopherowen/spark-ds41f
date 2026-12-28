@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-28
 - **Status:** open; no engine has run with it
-- **Base commit:** `f929ebe81e6` (`exp/2026-12-28-pair-counts-on-decode`)
+- **Base commit:** `51e9076626d` (`exp/2026-12-28-pair-counts-on-decode`)
 - **Change:** `6bd9c48b8fd`: `expert_slots/copied_text.py`, its calls in `expert_slots/cache.py`, and one note each in `model/model_state.py`
   and `sampling/copy_drafts.py`.
 
@@ -25,6 +25,6 @@ names and about 10% with only the names that are right at least half of the time
 
 ## What counts as a gain
 
-Written before the first boot. Boots with it, on the node and with the requests of `2026-12-28-pair-counts-by-row`, against that experiment's
-boots of `f929ebe81e6`. It stays if both are faster than all of those while one request copies, and slower nowhere beyond the spread between
+Written before the first boot. Boots with it, with the requests of `2026-12-28-pair-counts-by-row`, against boots of its base on the same node.
+That experiment's own boots ran `f929ebe81e6`, whose floor for the experts of most prompts was lower, so they do not serve as the comparison. It stays if both are faster than all of those while one request copies, and slower nowhere beyond the spread between
 equal boots, with the same answers at temperature 0.

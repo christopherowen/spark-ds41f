@@ -50,6 +50,8 @@ table("first token, s", first, ".3f")
 table("whole group, s", whole, ".1f")
 table("GB, first token", lambda gs: sum(g["gb_first"] for g in gs), ".1f")
 table("GB, decode", lambda gs: sum(g["gb_decode"] for g in gs), ".1f")
+EXPERT_MB = 17.846272  # on the drive; its few other reads count in
+table("experts read, /1000", lambda gs: 1e6 * sum(g["gb_decode"] for g in gs) / EXPERT_MB / sum(r["out"] - 1 for g in gs for r in g["requests"]), ".0f")
 table("request-steps", lambda gs: count(gs, "drafts"), ".0f")
 table("drafts a step", lambda gs: count(gs, "draft_tokens") / max(1, count(gs, "drafts")), ".3f")
 table("accepted a step", lambda gs: count(gs, "accepted_tokens") / max(1, count(gs, "drafts")), ".3f")
