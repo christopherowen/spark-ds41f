@@ -4,6 +4,7 @@ import pytest
 import torch
 
 from spark_ds41 import prompt_memory
+from spark_ds41.expert_slots import cache
 from spark_ds41.prompt_memory import BODY_ROWS
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
@@ -16,8 +17,10 @@ def on(monkeypatch):
 
 
 def free() -> int:
+    """Free memory with what Linux holds back for its CPUs: with 64 KiB pages that is up to 0.8
+    GiB a CPU of what the driver has just freed, and the driver's own number leaves it out."""
     torch.cuda.synchronize()
-    return torch.cuda.mem_get_info()[0]
+    return torch.cuda.mem_get_info()[0] + cache._cpu_list_bytes()
 
 
 def test_rows_past_the_body_come_and_go():
