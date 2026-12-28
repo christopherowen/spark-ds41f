@@ -64,6 +64,33 @@ __global__ void read_set(uint8_t* base, const uint32_t* piece, const uint32_t* o
     if (x == 0x9E3779B9u) sink[lane] = x;
 }
 
+// As prompts use memory: many short stretches. Reads all pieces in stretches of 512 bytes in random order.
+__global__ void read_lines(uint8_t* base, const uint32_t* piece, const uint32_t*, int, uint32_t* sink) {
+    const uint32_t lane = threadIdx.x & 31u, warp = blockIdx.x * (blockDim.x / 32u) + threadIdx.x / 32u, warps = gridDim.x * (blockDim.x / 32u);
+    const uint32_t total = kSet * (kPiece / 512u), share = total / warps; uint32_t x = 0;
+    for (uint32_t k = 0; k < share; k += 4) {
+#pragma unroll
+        for (uint32_t j = 0; j < 4; ++j) {
+            const uint32_t i = ((k + j) * warps + warp) * 0x9E3779B1u & (total - 1u);
+            const uint4 v = reinterpret_cast<const uint4*>(base + static_cast<size_t>(piece[i / (kPiece / 512u)]) * kPiece + static_cast<size_t>(i % (kPiece / 512u)) * 512u)[lane];
+            x ^= v.x ^ v.y ^ v.z ^ v.w;
+        }
+    }
+    if (x == 0x9E3779B9u) sink[lane] = x;
+}
+
+// Copies the first half of the pieces to the second half, in rows, spread.
+__global__ void copy_half(uint8_t* base, const uint32_t* piece, const uint32_t*, int, uint32_t* sink) {
+    const uint32_t lane = threadIdx.x & 31u, warp = blockIdx.x * (blockDim.x / 32u) + threadIdx.x / 32u, warps = gridDim.x * (blockDim.x / 32u);
+    const uint32_t total = kSet / 2u * kRows, share = total / warps;
+    for (uint32_t k = 0; k < share; ++k) {
+        const uint32_t i = ((k * warps + warp) * 0x9E3779B1u) & (total - 1u), p = i / kRows; const size_t in = static_cast<size_t>(i % kRows) * kRow;
+        const uint4* from = reinterpret_cast<const uint4*>(base + static_cast<size_t>(piece[p]) * kPiece + in) + lane; uint4* to = reinterpret_cast<uint4*>(base + static_cast<size_t>(piece[p + kSet / 2u]) * kPiece + in) + lane;
+#pragma unroll
+        for (int u = 0; u < 4; ++u) to[32 * u] = from[32 * u];
+    }
+}
+
 // piece[2 t], piece[2 t + 1]: the pair of test t. began[t]: when its first row was taken; began[tests]: the end.
 __global__ void read_pairs(const uint8_t* base, const uint32_t* piece, uint32_t tests, uint32_t* next, unsigned long long* began, uint32_t* sink) {
     const uint32_t lane = threadIdx.x & 31u, total = tests * 2u * kRows; uint32_t x = 0;
@@ -106,14 +133,16 @@ static std::vector<uint64_t> locate(uint8_t* base, uint32_t pieces) {  // of eve
 struct Way { std::string name; std::function<List()> pick; std::function<List()> others; int other; };
 static uint8_t* d; static uint32_t *list, *list2, *sink; static int sms;
 
-static void compare(const char* title, const std::vector<Way>& ways, int rounds, size_t against = 0) {
+enum What { kRead, kLines, kCopy };
+static void compare(const char* title, const std::vector<Way>& ways, int rounds, What what = kRead) {
+    const size_t against = 0; void (*kernel)(uint8_t*, const uint32_t*, const uint32_t*, int, uint32_t*) = what == kRead ? read_set : what == kLines ? read_lines : copy_half;
     std::vector<std::vector<double>> g(ways.size()); cudaEvent_t from, to; CHECK(cudaEventCreate(&from)); CHECK(cudaEventCreate(&to));
     List o(ways.size()); std::iota(o.begin(), o.end(), 0u);
     for (int r = -2; r < rounds; ++r) { std::shuffle(o.begin(), o.end(), rng);
         for (uint32_t w : o) {
             const List v = ways[w].pick(); CHECK(cudaMemcpy(list, v.data(), kSet * 4, cudaMemcpyHostToDevice));
             if (ways[w].other) { const List u = ways[w].others(); CHECK(cudaMemcpy(list2, u.data(), kOther * 4, cudaMemcpyHostToDevice)); }
-            CHECK(cudaEventRecord(from)); read_set<<<sms, 256>>>(d, list, list2, ways[w].other, sink); CHECK(cudaEventRecord(to)); CHECK(cudaEventSynchronize(to));
+            CHECK(cudaEventRecord(from)); kernel<<<sms, 256>>>(d, list, list2, ways[w].other, sink); CHECK(cudaEventRecord(to)); CHECK(cudaEventSynchronize(to));
             float ms = 0; CHECK(cudaEventElapsedTime(&ms, from, to)); if (r >= 0) g[w].push_back(double(kSet) * kPiece / ms * 1e-6);
         } }
     std::printf("== %s (%d rounds; GB/s, median [10%% 90%%]; difference to `%s`, 95%%)\n", title, rounds, ways[against].name.c_str());
@@ -195,5 +224,10 @@ int main(int argc, char** argv) {
     ways.clear(); for (int k : {0, 1}) for (int other : {0, 1, 2}) for (int half : {0, 1}) { if (!other && half) continue;
         ways.push_back({std::string("read ") + (k ? "upper" : "lower") + (other ? other == 1 ? ", 3% other reads in " : ", 3% writes in " : ", nothing else") + (other ? half ? "upper" : "lower" : ""), mix(k), [&, half] { return sample(whole[half], kOther); }, other}); }
     compare("with other traffic", ways, 300);
+    ways.clear(); for (double u : {0.5, 0.0, 1.0}) { char name[64]; std::snprintf(name, sizeof name, "%.0f%% in the upper half", 100 * u); ways.push_back({name, mix(u), nullptr, 0}); }
+    compare("stretches of 512 bytes in random order", ways, 300, kLines);
+    const auto copy = [&](double from, double to) { return [&, from, to] { List v = mix(from)(); if (from != to) { const List w = mix(to)(); std::copy(w.begin(), w.begin() + kSet / 2, v.begin() + kSet / 2); } return v; }; };
+    ways = {{"both halves to both halves", copy(0.5, 0.5), nullptr, 0}, {"lower to lower", copy(0, 0), nullptr, 0}, {"upper to upper", copy(1, 1), nullptr, 0}, {"lower to upper", copy(0, 1), nullptr, 0}, {"upper to lower", copy(1, 0), nullptr, 0}};
+    compare("copies", ways, 300, kCopy);
     classify(pieces, truth);
 }
