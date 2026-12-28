@@ -2354,7 +2354,15 @@ def checkout_commit() -> str:
                           capture_output=True, text=True).stdout.strip()
 
 
-COMMIT_AT_START = checkout_commit()
+def loaded_commit() -> str:
+    """The commit this code was loaded from; empty where git is missing, as in the image, which runs no queue."""
+    try:
+        return checkout_commit()
+    except FileNotFoundError:
+        return ""
+
+
+COMMIT_AT_START = loaded_commit()
 
 
 def execute(spec: dict, dry: bool, keep_open: bool, close_on_failure: bool = True) -> int:
