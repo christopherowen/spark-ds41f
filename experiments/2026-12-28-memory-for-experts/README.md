@@ -160,4 +160,3 @@ GiB in the engine's boots.
 - **Unused network ports** hold about 1.8 GiB on a node (receive pages 310 MiB and firmware pages
   145 MiB a port). Fewer receive queues (`ethtool -L PORT combined 1`) should free about 1.2 GiB.
   Not tried: it is a setting of the node, for the owner to decide.
-
