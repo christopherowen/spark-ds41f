@@ -113,7 +113,7 @@ its state of 18:20 UTC (`8afb8847666`) on `exp/2026-12-28-better-draft-choice-on
 They add up if the build with a change beats guesses by about as much as the change beats r10 (or, for both, as price beats r10).
 
 **Order changed at 19:02 UTC**, with r10 and keep booted once each and price running: keep, r10, then the first change alone on top of the guesses (`5f0283e6fc9`,
-step guesses-keep), guesses, and only then price again and both. The first change is to be decided first, by its own two pairs.
+step guesses-keep), then guesses. The first change is to be decided first, by its own two pairs. The second boot of price, and both, wait for another turn on a node.
 
 ## Recording
 
