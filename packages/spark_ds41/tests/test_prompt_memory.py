@@ -116,11 +116,15 @@ def test_a_workspace_keeps_what_small_steps_and_graphs_ask_for(monkeypatch):
 def test_the_runner_backs_the_workspaces_before_it_captures(monkeypatch):
     """vLLM's runner has its own capture_model, which hides the mixin's."""
     from spark_ds41.runner import mixin
+    from spark_ds41.worker import mixin as worker
 
     calls = []
     monkeypatch.setattr(prompt_memory, "back_workspaces", lambda: calls.append("back"))
+    monkeypatch.setattr(worker, "move_program_copies", lambda config: calls.append(config))
 
     class Runner(mixin.SparkModelRunnerMixin):
+        vllm_config = "config"
+
         def needs_cudagraph_capture(self):
             return True
 
@@ -131,7 +135,7 @@ def test_the_runner_backs_the_workspaces_before_it_captures(monkeypatch):
     Runner().capture_model(profile_only=True)
     assert calls == ["capture"]
     Runner().capture_model()
-    assert calls == ["capture", "back", "capture"]
+    assert calls == ["capture", "config", "back", "capture"]
 
 
 def test_layers_of_a_slot_pool_share_the_ticket_scratch(monkeypatch):
