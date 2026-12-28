@@ -56,7 +56,7 @@ with open(REC, "rb") as f:
             break
         q = int(np.searchsorted(starts, r[1], "right")) - 1
         if r[0] == "prompt":
-            prompts[r[2]].append((r[5], r[6], q)); continue
+            prompts[r[2]].append((r[5], r[4], r[3], q)); continue
         s = r[2]
         if q < 0 or len(s["layers"]) != nL:
             skipped["incomplete"] += 1; continue
@@ -96,22 +96,30 @@ fit_rows = np.flatnonzero(~row_test)
 fits = np.unique(row_step[fit_rows]); cut = fits[int(len(fits) * 0.85)]  # the last fit steps choose the penalty
 choose = fit_rows[row_step[fit_rows] >= cut]; learn = fit_rows[row_step[fit_rows] < cut]
 fix, lam_used = {}, {}
-def prompt_rows(l):
-    return bf(np.concatenate([p[0] for p in prompts[main[l]]])) if prompts else torch.zeros((0, 5120), device=DEV)
+def prompt_rows(l, other):
+    """Prompt rows of layer l whose state layer ``other`` has too: the last layers see only the end of a prompt."""
+    a, b = prompts[main[l]], prompts[main[other]]
+    keep = [x[0] for x, y in zip(a, b) if x[2] == y[2] and np.array_equal(x[1], y[1])] if len(a) == len(b) else []
+    return bf(np.concatenate(keep)) if keep else torch.zeros((0, 5120), device=DEV)
 for L in range(nL - 1):
-    x = bf(state[L]); px = prompt_rows(L); xl = torch.cat([x[learn], px]); mean_sq = xl.pow(2).mean()
-    gram = (xl.T @ xl).double(); eye = torch.eye(xl.shape[1], device=DEV, dtype=torch.float64)
-    ds = [d for d in (1, 2, 3) if L + d < nL]
-    err, sw = {}, {}
+    x = bf(state[L]); ds = [d for d in (1, 2, 3) if L + d < nL]
+    eye = torch.eye(x.shape[1], device=DEV, dtype=torch.float64)
+    err, sw, gram, scale, size = {}, {}, {}, {}, {}
     for d in ds:
-        sw[d] = scaled_gate(L, d)
-        want = torch.cat([bf(state[L + d])[learn], prompt_rows(L + d)]) @ gate[L + d].T
+        sw[d] = scaled_gate(L, d); xl = torch.cat([x[learn], prompt_rows(L, L + d)]); size[d] = xl.shape[0]
+        if d > 1 and size[d] == size[1]:
+            gram[d], scale[d] = gram[1], scale[1]
+        else:
+            gram[d] = (xl.T @ xl).double(); scale[d] = float(xl.pow(2).mean() * size[d]) / 100
+        want = torch.cat([bf(state[L + d])[learn], prompt_rows(L + d, L)]) @ gate[L + d].T
         err[d] = (xl.T @ (want - xl @ sw[d].T)).double()
     best = {}
-    for lam in (0.03, 0.1, 0.3, 1.0, 3.0):
-        chol = torch.linalg.cholesky(gram + eye * float(lam * mean_sq * xl.shape[0]) / 100)
+    for lam in (1.0, 3.0, 10.0, 30.0, 100.0, 300.0):
+        chol = {}
         for d in ds:
-            b = torch.cholesky_solve(err[d], chol).float()
+            if size[d] not in chol:
+                chol[size[d]] = torch.linalg.cholesky(gram[d] + eye * lam * scale[d])
+            b = torch.cholesky_solve(err[d], chol[size[d]]).float()
             top = score(x[choose] @ (sw[d].T + b), L + d).topk(K).indices
             hit = (top[:, :, None] == torch.from_numpy(routes[L + d][choose].astype(np.int64)).to(DEV)[:, None, :]).any(-1).float().mean().item()
             if d not in best or hit > best[d][0]:
@@ -119,7 +127,7 @@ for L in range(nL - 1):
     for d in ds:
         fix[L, d] = best[d][2]; lam_used[f"{L},{d}"] = best[d][1]
     if L % 13 == 0:
-        say("ridge", L, {d: (round(best[d][0], 3), best[d][1]) for d in ds}, "rows", xl.shape[0])
+        say("ridge", L, {d: (round(best[d][0], 3), best[d][1]) for d in ds}, "rows", size)
 
 # --- scores of every live row, for each guesser: logits first, then the moving average in serving order
 RATES = (0.03, 0.1, 0.3)
