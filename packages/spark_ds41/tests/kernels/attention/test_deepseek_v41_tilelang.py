@@ -675,9 +675,9 @@ def test_indexer_publishes_candidates(page_size=64, rows=2, context=20000):
 def test_indexer_routes_agree_on_whole_requests(
     monkeypatch, candidate_blocks, requests=2, page_size=128, context=20000
 ):
-    """Rows of whole requests take the scorer of all positions, copied text and prompt
-    chunks block maxima. Two requests of six rows, each with its own pages and with dead
-    rows after its kept drafts, select the same positions by either."""
+    """One request's six rows take the scorer of all positions, larger steps block maxima.
+    Two requests of six rows, each with its own pages and with dead rows after its kept
+    drafts, select the same positions by either."""
     rows, width = 6 * requests, 524_288
     inp = _index_inputs(rows, context, page_size)
     first = torch.arange(rows, device=DEVICE) // 6 * 6
@@ -685,8 +685,8 @@ def test_indexer_routes_agree_on_whole_requests(
     kept = torch.arange(rows, device=DEVICE) % 6 < 3
     inp["lengths"] = torch.where(kept, inp["lengths"][first], 0).to(torch.int32)
     plan = IndexerV41Plan(width, page_size, candidate_blocks=candidate_blocks)
-    assert [plan._should_use_blockmax(n) for n in (6, 12, 24, 48, 60)] == [False] * 5
-    assert [plan._should_use_blockmax(n) for n in (16, 31, 64, 96, 128)] == [True] * 5
+    assert not plan._should_use_blockmax(6)
+    assert all(plan._should_use_blockmax(n) for n in (12, 16, 24, 48, 60, 96, 128))
     keys = ("q_packed", "q_scales", "weights", "pool", "page_table", "lengths", "active")
     outs = []
     for blockmax in (False, True):

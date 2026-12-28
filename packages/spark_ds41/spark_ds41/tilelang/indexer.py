@@ -250,10 +250,8 @@ def _make(kernel_call):
 
 _DECODE_SCORE_MAX_ROWS = 96
 _BLOCKMAX_MIN_ROWS = _DECODE_SCORE_MAX_ROWS + 1  # keep short-context <=96 decode on R=3/4
-_BLOCKMAX_DECODE_MIN_ROWS = 6
-_BLOCKMAX_DECODE_MIN_CELLS = 4_194_304  # >=4M cells (e.g. M>=16@262K, M>=8@524K, M>=6@1M)
-_REQUEST_ROWS = 6  # a decode step launches the next token and five drafts of every request
-_REQUESTS_MAX_ROWS = 60  # whole requests: from here on block maxima win on short texts
+_BLOCKMAX_DECODE_MIN_ROWS = 7  # one request's step of six rows is faster over all positions
+_BLOCKMAX_DECODE_MIN_CELLS = 4_194_304  # >=4M cells (e.g. M>=16@262K, M>=8@524K, M>=7@1M)
 _DECODE_SCORE_ROW_GROUP = 3
 _DECODE_SCORE_ROW_GROUP_ALT = 4
 _PREFILL_SCORE_ROW_GROUP = 4
@@ -5394,15 +5392,14 @@ class IndexerV41Plan:
         return calls
 
     def _should_use_blockmax(self, rows: int) -> bool:
-        """Block maxima for prompt chunks and for one request's copied text, all positions for
-        a decode step of whole requests. A group of rows shares its reads of the text. The
-        block-maxima scorer groups four rows, so with six rows a request some of its groups
-        read two texts; the scorer of all positions groups three."""
+        """Block maxima for prompt chunks and for decode steps above one request's six rows.
+        From 12 rows on the faster route depends on how many of the rows are live, which a
+        captured graph does not know: scoring all positions wins with half of them live and
+        loses with all (experiments/2026-12-28-kernel-limits-next)."""
         return self._blockmax and (
             rows >= _BLOCKMAX_MIN_ROWS
             or (
-                (rows % _REQUEST_ROWS != 0 or rows > _REQUESTS_MAX_ROWS)
-                and rows >= _BLOCKMAX_DECODE_MIN_ROWS
+                rows >= _BLOCKMAX_DECODE_MIN_ROWS
                 and rows * self.width >= _BLOCKMAX_DECODE_MIN_CELLS
             )
         )
