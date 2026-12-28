@@ -300,6 +300,31 @@ def test_a_call_starts_the_first_reads_and_the_waits_the_rest(monkeypatch, disk)
     reader.close_reader(pool.capsule)
 
 
+def test_collecting_what_has_arrived_starts_no_guess_unless_told_to(monkeypatch, disk):
+    """A layer looks at what is there, asks for what it needs, and only then sends guesses."""
+    from spark_ds41.expert_slots import _native
+
+    reader = _load(_native, monkeypatch, disk, NOTED_SUBMIT)
+    pool, submits = _Pool(reader, disk, 60, 12, 300, 64, stream=0), _Submits.of(reader)
+    reader.set_queue_limits(pool.capsule, 4096, 8192, 8192)  # two pieces of a guess at a time
+    needed, guessed = np.arange(4), np.arange(4, 12)
+    pool.read(guessed, guessed, background=True)
+    sent = submits.count
+    assert sent == 2
+    for _ in range(100):
+        reader.drain_ready_cqes(pool.capsule, 0, False)
+        time.sleep(1e-4)
+    assert submits.count == sent and reader.stats(pool.capsule)["pending_bg"] == 0
+    pool.read(needed, needed)
+    assert all(kind <= 4 for kind in submits.kind[sent : submits.count])
+    reader.wait_role(pool.capsule, reader.ROLE_ALL, 0)
+    pool.check(needed, needed)
+    while not pool.ready[guessed].all():
+        reader.drain_ready_cqes(pool.capsule, 0)
+    pool.check(guessed, guessed)
+    reader.close_reader(pool.capsule)
+
+
 @pytest.mark.parametrize(
     ("first", "taken"), [(0, 0), (0, 9), (1, 2), (1, 9)],
     ids=["none", "some", "none-of-the-rest", "some-of-the-rest"],
