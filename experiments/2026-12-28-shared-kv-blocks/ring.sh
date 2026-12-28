@@ -8,7 +8,7 @@
 # afterwards back to what it found, uses a container name of its own, and deletes that container and its folder for saved conversations.
 # Results: ~/shared-kv-blocks/ring. The last line of result.txt is `ok` or says what is wrong.
 set -uo pipefail
-shape=${1:-} branch=exp/2026-12-28-shared-kv-blocks here=experiments/2026-12-28-shared-kv-blocks name=spark-ds41f-kv-blocks
+shape=${1:-} branch=${BRANCH:-exp/2026-12-28-shared-kv-blocks-no-memory} here=experiments/2026-12-28-shared-kv-blocks name=spark-ds41f-kv-blocks
 work=~/shared-kv-blocks out=~/shared-kv-blocks/ring/$shape-$(date -u +%H%M)
 say() { echo "$(date -u +%T) $*" | tee -a "$out/ring.log"; }
 cd ~/projects/spark-ds41f || exit 1
