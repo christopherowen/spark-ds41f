@@ -7853,7 +7853,7 @@ def prepare_drafter_accelerated_heads(
     base_lm = int(lm_head.packed_bf16_exponent_base)
     base_mw = int(markov_w2.packed_bf16_exponent_base)
 
-    shares_halves = vocab_halves.reads_halves(lm_head)
+    shares_halves = False  # this branch: the drafter keeps its own 4-bit copy, to time the head alone
     conv_lm_call = prepare.call(packed_bf16_to_mxfp4_kernel, n, n_pad, k_lm, base_lm)
     conv_mw_call = prepare.call(packed_bf16_to_mxfp8_kernel, n, n_pad, k_mw, base_mw)
     lm_calls = vocab_halves.score_calls(n, k_lm) if shares_halves else {
