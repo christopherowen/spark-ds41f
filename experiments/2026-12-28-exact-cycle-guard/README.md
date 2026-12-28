@@ -33,7 +33,7 @@ runs to the request's `max_tokens` or the context limit.
 python check_rows.py runaway_guard.py tokenizer.json
 ```
 
-`rows-before.txt` is the base commit and `rows-after.txt` this change. `test_runaway_guard.py` passes (55) with this branch's package over the vLLM of
+`rows-before.txt` is the base commit and `rows-after.txt` this change. `test_runaway_guard.py` passes (57) with this branch's package over the vLLM of
 `spark-ds41f-1221`; it has not run against the vLLM series of `main`.
 
 A second rule, stopping a request once the same 3,072 tokens had appeared eight times, was tried and dropped: it cut off two of this

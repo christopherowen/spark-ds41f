@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+from array import array
 import json
+import random
 from types import SimpleNamespace
 
 import pytest
@@ -16,6 +18,7 @@ from spark_ds41.scheduler.runaway_guard import (
     RUNAWAY_TEXT_LOOP_TOKENS,
     RUNAWAY_TOOL_LOOP_TOKENS,
     RunawayGuard,
+    _is_exact_cycle,
     is_structured_tool_output_request,
 )
 from vllm.sampling_params import StructuredOutputsParams
@@ -788,13 +791,41 @@ def test_a_loop_that_counts_is_not_told_apart_from_a_numbered_list():
     assert _stop_at(_rows(5000, width=20)) is None
 
 
+def test_a_block_that_ends_in_its_own_repetition_is_found():
+    block = list(range(3000)) + [77777] * 6000
+    newest_first = array("i", reversed(block * 3)).tobytes()
+    assert _is_exact_cycle(newest_first, RUNAWAY_TOOL_LOOP_TOKENS)
+    assert not _is_exact_cycle(newest_first[:-4], RUNAWAY_TOOL_LOOP_TOKENS)
+
+
+def test_the_cycle_search_agrees_with_trying_every_block_length():
+    rnd = random.Random(1525)
+    found = 0
+    for _ in range(4000):
+        block = [rnd.choice((0, 0, 0, 1, 65537)) for _ in range(rnd.randint(1, 14))]
+        block += [rnd.randrange(2)] * rnd.randint(0, 9)
+        ids = [rnd.randrange(2) for _ in range(rnd.randint(0, 6))] + block * rnd.randint(1, 5)
+        ids = ids[: len(ids) - rnd.randint(0, 3)]
+        last = ids[::-1]
+        for span in (6, 13, 24):
+            expected = len(last) >= span and any(
+                max(span, 3 * p) <= len(last)
+                and all(last[i] == last[i + p] for i in range(max(span, 3 * p) - p))
+                for p in range(1, len(last) // 3 + 1)
+            )
+            found += expected
+            assert _is_exact_cycle(array("i", last).tobytes(), span) == expected, (ids, span)
+    assert 1000 < found < 11000
+
+
 def test_the_history_survives_a_preemption():
     guard = RunawayGuard()
     pattern = list(range(100, 116))
-    request = SimpleNamespace(
-        output_token_ids=[DEEPSEEK_V41_DSML_ATOM_TOKEN_ID]
-        + pattern * (RUNAWAY_TOOL_NGRAM_MAX_REPEATS - 1)
+    before = [DEEPSEEK_V41_DSML_ATOM_TOKEN_ID] + pattern * (
+        RUNAWAY_TOOL_NGRAM_MAX_REPEATS - 1
     )
+    request = SimpleNamespace(output_token_ids=list(before))
+    assert guard.observe_output_tokens("r", before, request=request) is None
     guard.forget("r")
     request.output_token_ids.extend(pattern)
     assert (

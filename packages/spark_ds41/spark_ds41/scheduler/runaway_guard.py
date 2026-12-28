@@ -192,6 +192,16 @@ def is_structured_tool_output_request(request: Any) -> bool:
     return is_structured_tool_output_params(getattr(structured_req, "params", None))
 
 
+def _match_length(data: bytes, shift: int) -> int:
+    """Bytes, in whole tokens, over which ``data`` equals itself ``shift`` later."""
+    at, end, step = 0, len(data) - shift, 4096
+    while at < end and data[at : at + step] == data[at + shift : at + shift + step]:
+        at += step
+    while at < end and data[at : at + _TOKEN_BYTES] == data[at + shift : at + shift + _TOKEN_BYTES]:
+        at += _TOKEN_BYTES
+    return min(at, end)
+
+
 def _is_exact_cycle(newest_first: bytes, span: int) -> bool:
     """Whether the output ends in one block repeated over ``span`` tokens.
 
@@ -203,19 +213,24 @@ def _is_exact_cycle(newest_first: bytes, span: int) -> bool:
     if size < span:
         return False
     # Any qualifying cycle repeats at least this much of its end one block back.
-    needle = newest_first[: span - span // RUNAWAY_MIN_CYCLES // _TOKEN_BYTES * _TOKEN_BYTES]
-    shift = 0
-    # A nearer match can be a repetition inside the block, so try a few.
-    for _ in range(16):
-        shift = newest_first.find(needle, shift + 1)
-        while shift % _TOKEN_BYTES and shift > 0:
-            shift = newest_first.find(needle, shift + 1)
-        need = max(span, RUNAWAY_MIN_CYCLES * shift)
-        if shift < 0 or need > size:
+    known = span - span // RUNAWAY_MIN_CYCLES // _TOKEN_BYTES * _TOKEN_BYTES
+    start = _TOKEN_BYTES
+    while True:
+        shift = newest_first.find(newest_first[:known], start)
+        if shift < 0 or max(span, RUNAWAY_MIN_CYCLES * shift) > size:
             return False
-        if newest_first[: need - shift] == newest_first[shift:need]:
+        if shift % _TOKEN_BYTES:
+            start = shift + 1
+            continue
+        match = _match_length(newest_first, shift)
+        if shift + match >= max(span, RUNAWAY_MIN_CYCLES * shift):
             return True
-    return False
+        # This was a repetition inside the block, and it breaks after ``match``.
+        # A block no longer than ``match`` would have been found at a nearer
+        # shift, and a longer one repeats the break too. Both bounds at least
+        # double every two rounds, so few rounds are needed.
+        start = max(shift, match) + _TOKEN_BYTES
+        known = max(known, shift + match + _TOKEN_BYTES)
 
 
 class _RequestRunawayState:

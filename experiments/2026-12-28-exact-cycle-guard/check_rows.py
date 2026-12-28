@@ -35,7 +35,7 @@ def run(name, text):
         request.output_token_ids.extend(ids[at : at + 7])
         reason = guard.observe_output_tokens("r", ids[at : at + 7], request=request)
         if reason:
-            print(f"{name:34} {len(ids):7} tokens -> stopped at {at + 7} ({reason})")
+            print(f"{name:34} {len(ids):7} tokens -> stopped at {min(at + 7, len(ids))} ({reason})")
             return
     print(f"{name:34} {len(ids):7} tokens -> finishes")
 
