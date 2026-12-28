@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The repository's own tests on this branch's package, without the timing harness: branch_tests.sh OUTDIR
 # Covers every test that names a kernel maker with the directive, the kernel start-up and cache tests, and the PDL checks. Four files at once,
-# so nothing may be timed meanwhile. A file that fails runs again with the base commit's package: does it fail there too?
+# so nothing may be timed meanwhile. FILES="tests/... tests/..." runs those instead. A file that fails runs again with the base commit's package: does it fail there too?
 set -uo pipefail
 out=$(realpath -m "$1"); mkdir -p "$out" ~/mma-throughput/tilelang-tests; cd "$(git rev-parse --show-toplevel)"
 image=${IMAGE:-$(jq -r .set.container.image experiments/2026-12-27-candidate-91/tp1.json)}
@@ -13,8 +13,9 @@ files=(tests/kernels/moe/test_{deepseek_v41_tilelang_moe,tilelang_moe_column_str
     tests/kernels/test_prepare_memory_awareness.py tests/test_lite.py tests/models/test_deepseek_v4_1_compressor.py
     tests/model_executor/test_custom_op_boundary.py tests/v1/spec_decode/test_dspark_v41_gathered_markov.py
     tests/v1/worker/test_{dspark_greedy_markov,prepare_kernels,display_carveout,blast_radius}.py)
+[[ -n ${FILES:-} ]] && read -ra files <<< "$FILES"
 run() {  # NAME PACKAGE FILE
-    docker run --rm --name "mma-tests-$1" --gpus all --ipc host --network none --ulimit memlock=-1:-1 --security-opt seccomp=unconfined \
+    docker run --rm --name "mma-$(basename "$out")-$1" --gpus all --ipc host --network none --ulimit memlock=-1:-1 --security-opt seccomp=unconfined \
         --memory 60g -w /w/packages/spark_ds41 -v "$PWD:/w:ro" -v "$2:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro" \
         -v "$2:/w/packages/spark_ds41/spark_ds41:ro" -v "$HOME/mma-throughput/tilelang-tests:/c/tilelang" -e TILELANG_CACHE_DIR=/c/tilelang \
         -e PYTHONPATH=/opt/spark-ds41f/candidate/vllm -e PYTHONDONTWRITEBYTECODE=1 -e HF_HUB_OFFLINE=1 \
