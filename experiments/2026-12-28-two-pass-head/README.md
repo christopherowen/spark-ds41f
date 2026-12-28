@@ -19,7 +19,13 @@ rows and 69% at 5 to 16. One Spark always knows that score. `experiments/2026-12
 greedy steps asked for the best four rows (the sink check) on every rank. The one-Spark profile has `"sink": null`, so its greedy
 steps ask for the best row only; the best four are counted here as well, for the cases that still ask for more than one.
 
-## Rule, written before any measurement
+## Rule
+
+Changed before any measurement: there is no minimum gain. The way that is faster at a row count is kept for that row count, and
+where the two halves lose, the reason is looked for (blocks that fit an SM, waves of blocks, memory rate reached) and variants
+are tried before anything is closed. Tokens and scores must still have the same bits everywhere, and the change stays separate
+so that it can be stacked with others. The first version of the rule, which this replaces in points 1, 2 and 4:
+
 
 1. **Survivors.** On about 2,000 captured steps of one Spark's whole head: stop if the two halves and the full rows together
    leave more than 65% of today's bytes at 1 to 8 rows.

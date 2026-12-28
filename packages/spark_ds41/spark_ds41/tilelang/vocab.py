@@ -377,6 +377,114 @@ __device__ __forceinline__ void vllm_packed_bf16_build_screen_row(
     row_mma_tol[row] = w_norm * 5e-4f + 1e-6f;
   }
 }
+
+// One row of the two halves: codes n in 0..15 for (2n - 15) / 32 of a scale, first of the weights, then of what they leave
+// over. Each scale is the one of least residual norm among kHalvesClips of the largest value.
+template <int K, int GROUP>
+__device__ __forceinline__ float vllm_halves_residual(
+    const float* __restrict__ s_vals, float scale, int tx, float* __restrict__ s_red) {
+  float sum_sq = 0.0f;
+  for (int col = tx; col < K; col += GROUP) {
+    float n = rintf((s_vals[col] / scale * 32.0f + 15.0f) * 0.5f);
+    n = fminf(fmaxf(n, 0.0f), 15.0f);
+    const float diff = s_vals[col] - (2.0f * n - 15.0f) * (1.0f / 32.0f) * scale;
+    sum_sq += diff * diff;
+  }
+  return sqrtf(vllm_block_reduce_sum4(sum_sq, tx, s_red));
+}
+
+template <int K, int GROUP>
+__device__ __forceinline__ void vllm_halves_encode(
+    float* __restrict__ s_vals, unsigned char* __restrict__ s_codes, unsigned char* __restrict__ out,
+    int tx, float* __restrict__ s_red, float& scale, float& residual) {
+  constexpr float kClips[16] = {1.0f, 0.9f, 0.8f, 0.7f, 0.6f, 0.5f, 0.45f, 0.4f, 0.35f, 0.3f, 0.25f, 0.2f, 0.17f, 0.14f, 0.12f, 0.1f};
+  float amax = 0.0f;
+  for (int col = tx; col < K; col += GROUP) amax = fmaxf(amax, fabsf(s_vals[col]));
+  amax = fmaxf(vllm_block_reduce_max4(amax, tx, s_red), 1e-20f);
+  residual = CUDART_INF_F;
+  scale = amax * (32.0f / 15.0f);
+  for (int i = 0; i < 16; ++i) {
+    const float cand = amax * kClips[i] * (32.0f / 15.0f);
+    const float r = vllm_halves_residual<K, GROUP>(s_vals, cand, tx, s_red);
+    if (r < residual) { residual = r; scale = cand; }
+  }
+  for (int col = tx; col < K; col += GROUP) {
+    float n = rintf((s_vals[col] / scale * 32.0f + 15.0f) * 0.5f);
+    n = fminf(fmaxf(n, 0.0f), 15.0f);
+    s_codes[col] = (unsigned char)(int)n;
+    s_vals[col] -= (2.0f * n - 15.0f) * (1.0f / 32.0f) * scale;
+  }
+  __syncthreads();
+  constexpr int HALF = GROUP / 2;
+  if (tx < HALF) {
+    for (int g = 0; g < K / GROUP; ++g) {
+      out[g * HALF + tx] = s_codes[g * GROUP + tx] | (unsigned char)(s_codes[g * GROUP + HALF + tx] << 4);
+    }
+  }
+  __syncthreads();
+}
+
+// Both halves of a row with their certified bounds: |x . w - x . hi| <= |x| * bound, and drop less once lo is added. A row
+// with an infinity or a NaN keeps an infinite bound, so it is always read in full.
+template <int K, int GROUP>
+__device__ __forceinline__ void vllm_packed_bf16_build_halves_row(
+    const unsigned char* __restrict__ values,
+    const int* __restrict__ exception_entries,
+    const int* __restrict__ row_offsets,
+    unsigned char* __restrict__ w_hi,
+    unsigned char* __restrict__ w_lo,
+    float* __restrict__ scale_hi,
+    float* __restrict__ scale_lo,
+    float* __restrict__ row_bound,
+    float* __restrict__ row_drop,
+    float* __restrict__ row_mma_tol,
+    int row,
+    int base,
+    int tx,
+    float* __restrict__ s_vals,
+    unsigned char* __restrict__ s_codes,
+    float* __restrict__ s_red,
+    int* __restrict__ s_flag) {
+  constexpr int HALF = GROUP / 2;
+  const unsigned char* row_vals = values + (long long)row * (K + K / 2);
+  const bool hi_half = tx >= HALF;
+  if (tx == 0) s_flag[0] = 0;
+  __syncthreads();
+  for (int g = 0; g < K / GROUP; ++g) {
+    const int col = g * GROUP + tx;
+    const int cbyte = row_vals[K + g * HALF + (tx & (HALF - 1))];
+    const int code = hi_half ? (cbyte >> 4) : (cbyte & 0xF);
+    const int low = row_vals[col];
+    const int exp = (code == 0) ? 0 : (code + base - 1);
+    s_vals[col] = __bfloat162float(__ushort_as_bfloat16(
+        (unsigned short)(((low & 0x80) << 8) | (exp << 7) | (low & 0x7F))));
+  }
+  __syncthreads();
+  for (int e = row_offsets[row] + tx; e < row_offsets[row + 1]; e += GROUP) {
+    const int entry = exception_entries[e];
+    const float v = __bfloat162float(__ushort_as_bfloat16((unsigned short)(entry & 0xFFFF)));
+    if (!isfinite(v)) atomicOr(&s_flag[0], 1);
+    s_vals[(entry >> 16) & 0xFFFF] = isfinite(v) ? v : 0.0f;
+  }
+  __syncthreads();
+  float norm_sq = 0.0f;
+  for (int col = tx; col < K; col += GROUP) norm_sq += s_vals[col] * s_vals[col];
+  const float norm = sqrtf(vllm_block_reduce_sum4(norm_sq, tx, s_red));
+  float s_h, s_l, r_h, r_l;
+  vllm_halves_encode<K, GROUP>(s_vals, s_codes, w_hi + (long long)row * (K / 2), tx, s_red, s_h, r_h);
+  vllm_halves_encode<K, GROUP>(s_vals, s_codes, w_lo + (long long)row * (K / 2), tx, s_red, s_l, r_l);
+  if (tx == 0) {
+    const float slack = norm * 5e-4f + 1e-7f;
+    const float one = r_h * 1.0005f + slack;
+    const float two = r_l * 1.0005f + slack;
+    const bool finite_row = s_flag[0] == 0 && isfinite(one);
+    scale_hi[row] = s_h;
+    scale_lo[row] = s_l;
+    row_bound[row] = finite_row ? one : __int_as_float(0x7f800000);
+    row_drop[row] = finite_row ? fmaxf(one - two, 0.0f) * 0.99999f : 0.0f;
+    row_mma_tol[row] = norm * 5e-4f + 1e-6f;
+  }
+}
 """
 
 
@@ -553,6 +661,66 @@ def packed_bf16_build_screen_weights(K: int):
             )
 
     return vocab_packed_build_screen
+
+
+@functools.lru_cache(maxsize=None)
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+    }
+)
+def packed_bf16_build_halves(K: int):
+    """Build the two 4-bit halves of the screening copy and their certified bounds in one pass."""
+    assert K > 0 and K % GROUP == 0 and K <= _MAX_FAST_SCREEN_K
+    row_bytes = K + K // 2
+    M = T.dynamic("M")
+    O = T.dynamic("O")
+    E = T.dynamic("E")
+
+    @T.prim_func
+    def vocab_packed_build_halves(
+        values: T.Tensor((M, row_bytes), T.uint8),
+        exception_entries: T.Tensor((E,), T.int32),
+        row_offsets: T.Tensor((O,), T.int32),
+        w_hi: T.Tensor((M, K // 2), T.uint8),
+        w_lo: T.Tensor((M, K // 2), T.uint8),
+        scale_hi: T.Tensor((M,), T.float32),
+        scale_lo: T.Tensor((M,), T.float32),
+        row_bound: T.Tensor((M,), T.float32),
+        row_drop: T.Tensor((M,), T.float32),
+        row_mma_tol: T.Tensor((M,), T.float32),
+        base: T.int32,
+    ):
+        with T.Kernel(M, threads=GROUP) as (row,):
+            T.import_source(_PACK_HEADER)
+            s_vals = T.alloc_shared((K,), T.float32)
+            s_codes = T.alloc_shared((K,), T.uint8)
+            s_red = T.alloc_shared((4,), T.float32)
+            s_flag = T.alloc_shared((1,), T.int32)
+            tx = T.get_thread_binding()
+            T.call_extern(
+                "handle",
+                f"vllm_packed_bf16_build_halves_row<{K}, {GROUP}>",
+                T.address_of(values[0, 0]),
+                T.address_of(exception_entries[0]),
+                T.address_of(row_offsets[0]),
+                T.address_of(w_hi[0, 0]),
+                T.address_of(w_lo[0, 0]),
+                T.address_of(scale_hi[0]),
+                T.address_of(scale_lo[0]),
+                T.address_of(row_bound[0]),
+                T.address_of(row_drop[0]),
+                T.address_of(row_mma_tol[0]),
+                row,
+                base,
+                tx,
+                T.address_of(s_vals[0]),
+                T.address_of(s_codes[0]),
+                T.address_of(s_red[0]),
+                T.address_of(s_flag[0]),
+            )
+
+    return vocab_packed_build_halves
 
 
 def _prepare_pack_kernels(K: int, *, include_screen: bool = False) -> None:
@@ -737,6 +905,15 @@ SCREEN_TILE_CONFIGS = {
     32: dict(block_N=32, threads=128, step_groups=2, num_stages=4, act_stages=2),
     64: dict(block_N=32, threads=256, step_groups=1, num_stages=4),
     128: dict(block_N=32, threads=256, step_groups=1, num_stages=2),
+}
+
+
+# The second pass over the lower halves of the columns that are left (second_half_columns).
+SECOND_HALF_CONFIGS = {
+    16: dict(block_N=8, threads=32, step_groups=2, grid_x=384),
+    32: dict(block_N=32, threads=128, step_groups=1, grid_x=192),
+    64: dict(block_N=32, threads=256, step_groups=1, grid_x=192),
+    128: dict(block_N=32, threads=256, step_groups=1, grid_x=192),
 }
 
 
@@ -4587,18 +4764,11 @@ def build_screen_weights(
     return W_q, row_scale, row_bound, row_mma_tol
 
 
-def _ensure_screen_weights(
-    layer: nn.Module,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    screen = getattr(layer, "_tilelang_vocab_screen", None)
-    if screen is not None and screen[0].device == layer.weight.device:
-        return screen
-    exceptions = getattr(
-        layer,
-        "packed_bf16_exceptions",
-        int(layer.weight_row_offsets[-1].item()),
-    )
-    packed = PackedBf16Weight(
+def _packed_weight(layer: nn.Module) -> PackedBf16Weight:
+    exceptions = getattr(layer, "packed_bf16_exceptions", None)
+    if exceptions is None:
+        exceptions = int(layer.weight_row_offsets[-1].item())
+    return PackedBf16Weight(
         layer.weight,
         layer.packed_bf16_exponent_base,
         layer.weight_exception_rows,
@@ -4606,12 +4776,93 @@ def _ensure_screen_weights(
         layer.weight_row_offsets,
         exceptions,
     )
+
+
+def _ensure_screen_weights(
+    layer: nn.Module,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    screen = getattr(layer, "_tilelang_vocab_screen", None)
+    if screen is not None and screen[0].device == layer.weight.device:
+        return screen
     carveout_wq = getattr(layer, "_carveout_screen_wq", None)
     if carveout_wq is not None and carveout_wq.device != layer.weight.device:
         carveout_wq = None
-    screen = build_screen_weights(packed, wq_out=carveout_wq)
+    screen = build_screen_weights(_packed_weight(layer), wq_out=carveout_wq)
     layer._tilelang_vocab_screen = screen
     return screen
+
+
+@dataclass(frozen=True)
+class HeadHalves:
+    """The screening copy of a whole head as two tables of 4 bits a weight (``_HALVES_HEADER``)."""
+
+    hi: torch.Tensor
+    lo: torch.Tensor
+    scale_hi: torch.Tensor
+    scale_lo: torch.Tensor
+    row_bound: torch.Tensor
+    row_drop: torch.Tensor
+    row_mma_tol: torch.Tensor
+
+
+def build_halves(packed: PackedBf16Weight, *, out: torch.Tensor | None = None) -> HeadHalves:
+    """Build both halves and their certified bounds; ``out`` ([N, K] bytes) holds the two tables."""
+    count, width = packed.values.shape
+    k = width * 2 // 3
+    device = packed.values.device
+    if out is None:
+        out = torch.empty((count, k), dtype=torch.uint8, device=device)
+    hi, lo = out.view(2, count, k // 2)
+    per_row = [torch.empty((count,), dtype=torch.float32, device=device) for _ in range(5)]
+    entries = packed.exception_entries[: max(packed.exceptions, 1)]
+    if entries.numel() == 0:
+        entries = torch.zeros(1, dtype=torch.int32, device=device)
+    packed_bf16_build_halves(k)(
+        packed.values.contiguous(),
+        entries.contiguous(),
+        packed.row_offsets.contiguous(),
+        hi,
+        lo,
+        *per_row,
+        int(packed.exponent_base),
+    )
+    return HeadHalves(hi, lo, *per_row)
+
+
+def reads_halves(layer: nn.Module) -> bool:
+    """Whether the head's screening copy is two halves: one rank holds the whole head and
+    writes FP32 logits (``worker/packed_bf16.py`` decides it when the head is packed)."""
+    return getattr(layer, "tilelang_head_halves", False)
+
+
+def _ensure_halves(layer: nn.Module) -> HeadHalves:
+    halves = getattr(layer, "_tilelang_vocab_halves", None)
+    if halves is not None and halves.hi.device == layer.weight.device:
+        return halves
+    out = getattr(layer, "_carveout_screen_wq", None)
+    if out is not None and out.device != layer.weight.device:
+        out = None
+    halves = build_halves(_packed_weight(layer), out=out)
+    layer._tilelang_vocab_halves = halves
+    return halves
+
+
+def _halves_buffers(
+    layer: nn.Module, rows: int, n: int, device: torch.device
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """The second pass's columns and their count, and a greedy step's temperatures and seeds (all 0)."""
+    scratch = getattr(layer, "_tilelang_vocab_halves_scratch", None)
+    if scratch is None or scratch[0].device != device or scratch[2].numel() < rows:
+        cap = max(rows, ROW_TILES[-1])
+        scratch = (
+            torch.empty(n, dtype=torch.int32, device=device),
+            torch.zeros(1, dtype=torch.int32, device=device),
+            torch.zeros(cap, dtype=torch.float32, device=device),
+            torch.zeros(cap, dtype=torch.uint32, device=device),
+        )
+        layer._tilelang_vocab_halves_scratch = scratch
+    retain_cuda_graph_capture_resource(scratch)
+    return scratch[0], scratch[1], scratch[2][:rows], scratch[3][:rows]
 
 
 _OUT = {torch.bfloat16: T.bfloat16, torch.float32: T.float32}
@@ -4732,6 +4983,7 @@ def _packed_head_greedy_kernels(layer: nn.Module, out_dtype: torch.dtype) -> dic
     )
     compact = prepare.call(compact_tiles_kernel, n, block_N=bn)
     screens = {}
+    seconds = {}
     refines = {}
     finishes = {}
     refine_num_tiles_map = {}
@@ -4740,14 +4992,22 @@ def _packed_head_greedy_kernels(layer: nn.Module, out_dtype: torch.dtype) -> dic
         r_bn, r_th, r_sg = _refine_tile_config(n, k, block_M, config)
         r_grid_x = 40 if (r_bn == 8 and n >= 1024) else 0
         r_nt = (n + r_bn - 1) // r_bn
-        screens[block_M] = prepare.call(
-            screen_vocab_greedy_partials,
-            n,
-            k,
-            block_M=block_M,
-            out_dtype=_OUT[out_dtype],
-            **config,
-        )
+        if reads_halves(layer):
+            screens[block_M] = prepare.call(
+                first_half_partials, n, k, block_M=block_M, **config
+            )
+            seconds[block_M] = prepare.call(
+                second_half_columns, n, k, block_M=block_M, **SECOND_HALF_CONFIGS[block_M]
+            )
+        else:
+            screens[block_M] = prepare.call(
+                screen_vocab_greedy_partials,
+                n,
+                k,
+                block_M=block_M,
+                out_dtype=_OUT[out_dtype],
+                **config,
+            )
         refines[block_M] = prepare.call(
             refine_vocab_greedy_partials,
             n,
@@ -4771,6 +5031,7 @@ def _packed_head_greedy_kernels(layer: nn.Module, out_dtype: torch.dtype) -> dic
         "compact": compact,
         "finishes": finishes,
         "screens": screens,
+        "seconds": seconds,
         "refines": refines,
         "num_tiles": num_tiles,
         "refine_num_tiles_map": refine_num_tiles_map,
@@ -4999,7 +5260,12 @@ def prepare_packed_head(
     every token tile, writing ``out_dtype`` logits (BF16, or FP32 as DeepSeek's
     reference head computes them). The head must be packed: the kernels depend on
     its exponent base."""
-    _ensure_screen_weights(layer)
+    if reads_halves(layer):
+        if out_dtype != torch.float32:
+            raise ValueError("the two halves of the screening copy need FP32 logits")
+        _ensure_halves(layer)
+    else:
+        _ensure_screen_weights(layer)
     wide_kernels = _packed_head_wide_kernels(layer, out_dtype)
     _declare_head(
         layer,
@@ -5022,6 +5288,7 @@ def prepare_packed_head(
     compact_call = greedy["compact"]
     finishes = greedy["finishes"]
     screens = greedy["screens"]
+    seconds = greedy["seconds"]
     refines = greedy["refines"]
     num_tiles = greedy["num_tiles"]
     refine_num_tiles_map = greedy["refine_num_tiles_map"]
@@ -5050,6 +5317,10 @@ def prepare_packed_head(
             for block_M, (scr_fn, scr_args, scr_kw) in screens.items()
         }
         layer._tilelang_vocab_refine_num_tiles = dict(refine_num_tiles_map)
+        layer._tilelang_vocab_second = {
+            block_M: function(*args, **kwargs)
+            for block_M, (function, args, kwargs) in seconds.items()
+        }
         if logits_greedy_call is not None:
             lg_fn, lg_args, lg_kw = logits_greedy_call
             layer.tilelang_vocab_logits_greedy = lg_fn(*lg_args, **lg_kw)
@@ -5058,6 +5329,7 @@ def prepare_packed_head(
         lambda: [xnorm_call, thresh_call, compact_call]
         + list(finishes.values())
         + list(screens.values())
+        + list(seconds.values())
         + list(refines.values())
         + ([logits_greedy_call] if logits_greedy_call is not None else []),
         bind=bind_greedy,
@@ -5550,7 +5822,11 @@ def project_head_greedy_pairs(
         finish_kernel,
         num_tiles,
     ) = layer.tilelang_vocab_greedy[rt]
-    W_q, row_scale, row_bound, row_mma_tol = _ensure_screen_weights(layer)
+    halves = _ensure_halves(layer) if reads_halves(layer) else None
+    if halves is None:
+        W_q, row_scale, row_bound, row_mma_tol = _ensure_screen_weights(layer)
+    else:
+        row_mma_tol = halves.row_mma_tol
     refine_num_tiles = getattr(layer, "_tilelang_vocab_refine_num_tiles", {}).get(
         rt, num_tiles
     )
@@ -5594,19 +5870,41 @@ def project_head_greedy_pairs(
     else:
         row_topk = None
     xnorm_kernel(x, x_norm, active_count, default_cut_cols)
-    screen_kernel(
-        x,
-        W_q,
-        row_scale,
-        row_bound,
-        x_norm,
-        cut_tensor,
-        partial_vals,
-        partial_idxs,
-        tile_max_u,
-        u_buf,
-        vocab,
-    )
+    if halves is None:
+        screen_kernel(
+            x,
+            W_q,
+            row_scale,
+            row_bound,
+            x_norm,
+            cut_tensor,
+            partial_vals,
+            partial_idxs,
+            tile_max_u,
+            u_buf,
+            vocab,
+        )
+    else:
+        next_cols, next_count, row_temp, row_word_seed = _halves_buffers(
+            layer, rows, n, x.device
+        )
+        screen_kernel(
+            x,
+            halves.hi,
+            halves.scale_hi,
+            halves.row_bound,
+            x_norm,
+            row_temp,
+            row_word_seed,
+            cut_tensor,
+            partial_vals,
+            partial_idxs,
+            tile_max_u,
+            u_buf,
+            next_count,
+            vocab,
+            vocab_start,
+        )
     thresh_kernel(
         x,
         layer.weight,
@@ -5630,6 +5928,22 @@ def project_head_greedy_pairs(
         active_count,
         vocab,
     )
+    if halves is not None:
+        layer._tilelang_vocab_second[rt](
+            x,
+            halves.lo,
+            halves.scale_lo,
+            halves.row_drop,
+            x_norm,
+            row_temp,
+            row_thresh,
+            u_buf,
+            active_cols,
+            active_count,
+            next_cols,
+            next_count,
+        )
+        active_cols, active_count = next_cols, next_count
     refine_kernel(
         x,
         layer.weight,
@@ -8058,6 +8372,304 @@ def drafter_mxfp8_markov_rescore_greedy_pairs(
     return pairs
 
 
+# --- One Spark: the screening copy as two halves of 4 bits ---
+#
+# One rank that holds the whole head knows the best score of every row, so the first pass can
+# read 4 bits a weight: ``hi`` of every vocabulary row, with the norm of what it leaves over as
+# the bound. ``lo`` codes that rest in 4 more bits and is read only for the columns that can
+# still win; what is left after both is read at full precision, as with the 8-bit copy. A code n
+# stands for (2n - 15) / 32 of its row's scale, which BF16 holds exactly. Byte c of a
+# 128-column group's 64 bytes carries column c in its low nibble and column c + 64 in its high.
+
+_HALVES_HEADER = r"""
+__device__ __forceinline__ void vllm_vocab_decode_q4_vec32(
+    const void* __restrict__ codes_ptr,
+    void* __restrict__ out_a_ptr,
+    void* __restrict__ out_b_ptr) {
+  const uint4 codes4 = *reinterpret_cast<const uint4*>(codes_ptr);
+  const unsigned int* codes = reinterpret_cast<const unsigned int*>(&codes4);
+  __nv_bfloat162* oa = reinterpret_cast<__nv_bfloat162*>(out_a_ptr);
+  __nv_bfloat162* ob = reinterpret_cast<__nv_bfloat162*>(out_b_ptr);
+  // 0x3F80 | (n << 3) is 1 + n / 16; subtracting 1.46875 leaves (2n - 15) / 32 exactly.
+  const unsigned int offset = 0x3FBC3FBCu;
+  const __nv_bfloat162 off = *reinterpret_cast<const __nv_bfloat162*>(&offset);
+  #pragma unroll
+  for (int w = 0; w < 4; ++w) {
+    const unsigned int lo = codes[w] & 0x0F0F0F0Fu;
+    const unsigned int hi = (codes[w] >> 4) & 0x0F0F0F0Fu;
+    const unsigned int a01 = (__byte_perm(lo, 0u, 0x4140u) << 3) | 0x3F803F80u;
+    const unsigned int a23 = (__byte_perm(lo, 0u, 0x4342u) << 3) | 0x3F803F80u;
+    const unsigned int b01 = (__byte_perm(hi, 0u, 0x4140u) << 3) | 0x3F803F80u;
+    const unsigned int b23 = (__byte_perm(hi, 0u, 0x4342u) << 3) | 0x3F803F80u;
+    oa[2 * w + 0] = __hsub2(*reinterpret_cast<const __nv_bfloat162*>(&a01), off);
+    oa[2 * w + 1] = __hsub2(*reinterpret_cast<const __nv_bfloat162*>(&a23), off);
+    ob[2 * w + 0] = __hsub2(*reinterpret_cast<const __nv_bfloat162*>(&b01), off);
+    ob[2 * w + 1] = __hsub2(*reinterpret_cast<const __nv_bfloat162*>(&b23), off);
+  }
+}
+
+// The second pass's tile: tightens the first pass's bounds of BN surviving columns and
+// appends those that some row can still pick to next_cols.
+template <int BM, int BN, int THREADS>
+__device__ __forceinline__ void vllm_vocab_lower_half_epilogue(
+    const float* __restrict__ c_frag,
+    const float* __restrict__ scale_lo,
+    const float* __restrict__ drop,
+    const float* __restrict__ x_norm,
+    const float* __restrict__ row_temp,
+    const float* __restrict__ row_thresh,
+    const float* __restrict__ u_buf,
+    const int* __restrict__ cols_shared,
+    int* __restrict__ s_mask,
+    int* __restrict__ next_cols,
+    int* __restrict__ next_count,
+    int by, int bx, int M, int N, int num_active, int tx) {
+  constexpr int WARPS = THREADS >> 5;
+  constexpr int WARPS_M = (BM == 16) ? 1 : 2;
+  constexpr int WARPS_N = WARPS / WARPS_M;
+  constexpr int MMA_M = BM / (WARPS_M * 16);
+  constexpr int MMA_N = BN / (WARPS_N * 8);
+  const int warp_id = tx >> 5;
+  const int lane = tx & 31;
+  const int warp_m = (BM == 16) ? 0 : (warp_id & 1);
+  const int warp_n = (BM == 16) ? warp_id : (warp_id >> 1);
+  const int lane_row = lane >> 2;
+  const int base_j = warp_n * (MMA_N * 8) + (lane & 3) * 2;
+  if (tx == 0) { s_mask[0] = 0; s_mask[1] = 0; }
+  __syncthreads();
+  unsigned int mask = 0u;
+  #pragma unroll
+  for (int m_tile = 0; m_tile < MMA_M; ++m_tile) {
+    #pragma unroll
+    for (int r_half = 0; r_half < 2; ++r_half) {
+      const int row = by * BM + warp_m * (MMA_M * 16) + m_tile * 16 + r_half * 8 + lane_row;
+      if (row >= M) continue;
+      const float xn = x_norm[row];
+      const float cut = row_thresh[row];
+      const float temp = row_temp[row];
+      #pragma unroll
+      for (int n_tile = 0; n_tile < MMA_N; ++n_tile) {
+        const int idx = ((m_tile * MMA_N + n_tile) * 2 + r_half) * 2;
+        #pragma unroll
+        for (int h = 0; h < 2; ++h) {
+          const int j = base_j + n_tile * 8 + h;
+          if (bx * BN + j >= num_active) continue;
+          const int col = cols_shared[j];
+          const float u1 = u_buf[(size_t)row * N + col];
+          if (u1 < cut) continue;
+          float less = c_frag[idx + h] * scale_lo[col] - xn * drop[col];
+          if (temp > 0.0f) less /= temp;
+          const float u2 = u1 + less + 4.8e-7f * (fabsf(u1) + fabsf(less)) + 1e-7f;
+          if (!(u2 < cut)) mask |= 1u << j;
+        }
+      }
+    }
+  }
+  mask = __reduce_or_sync(0xffffffffu, mask);
+  if (lane == 0 && mask != 0u) atomicOr(&s_mask[0], (int)mask);
+  __syncthreads();
+  const unsigned int alive = (unsigned int)s_mask[0];
+  if (alive != 0u) {
+    if (tx == 0) s_mask[1] = atomicAdd(next_count, __popc(alive));
+    __syncthreads();
+    if (tx < BN && ((alive >> tx) & 1u)) {
+      next_cols[s_mask[1] + __popc(alive & ((1u << tx) - 1u))] = cols_shared[tx];
+    }
+  }
+  __syncthreads();
+}
+#define vllm_vocab_lower_half_epilogue_clocal(BM, BN, THREADS, slo, drop, xnorm, rtemp, rthresh, ubuf, cols_sh, s_mask, ncols, ncnt, by, bx, M, N, num_active, tx) \
+  vllm_vocab_lower_half_epilogue<BM, BN, THREADS>(C_local, slo, drop, xnorm, rtemp, rthresh, ubuf, cols_sh, s_mask, ncols, ncnt, by, bx, M, N, num_active, tx)
+"""
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+    }
+)
+def first_half_partials(
+    N: int, K: int, block_M: int = 16, block_N: int = 32, num_stages: int = 4, threads: int = 128, step_groups: int = 2,
+    act_stages: int | None = None, coupled: bool = False,
+):
+    """``screen_vocab_greedy_partials`` (``coupled``: ``screen_vocab_coupled_partials``) for FP32 heads on the upper halves."""
+    STEP, HSTEP = GROUP * step_groups, HALF * step_groups
+    steps = K // STEP
+    slices = HALF // VEC
+    items = block_N * step_groups * slices
+    num_tiles = (N + block_N - 1) // block_N
+    warps_n = (threads // 32) // (1 if block_M == 16 else 2)
+    M = T.dynamic("M")
+    source = (_coupled_full_header() if coupled else _GREEDY_HEADER) + _HALVES_HEADER
+    if block_M == 16 and N * K > _SINGLE_TILE_EVICT_MIN_ELEMS:
+        source += _EVICT_FIRST_16B_HEADER
+
+    @T.prim_func
+    def vocab_first_half_partials(
+        A: T.Tensor((M, K), T.bfloat16),
+        W_hi: T.Tensor((N, K // 2), T.uint8),
+        row_scale: T.Tensor((N,), T.float32),
+        row_bound: T.Tensor((N,), T.float32),
+        x_norm: T.Tensor((M,), T.float32),
+        row_temp: T.Tensor((M,), T.float32),
+        row_word_seed: T.Tensor((M,), T.uint32),
+        cut_cols: T.Tensor((M,), T.int32),
+        partial_vals: T.Tensor((M, num_tiles), T.float32),
+        partial_idxs: T.Tensor((M, num_tiles), T.int32),
+        tile_max_u: T.Tensor((M, num_tiles), T.float32),
+        u_buf: T.Tensor((M, N), T.float32),
+        next_count: T.Tensor((1,), T.int32),
+        vocab: T.int32,
+        vocab_start: T.int32,
+    ):
+        with T.Kernel(num_tiles, T.ceildiv(M, block_M), threads=threads) as (bx, by):
+            pdl.chain()
+            T.import_source(source)
+            A_shared = T.alloc_shared((block_M, STEP), T.bfloat16)
+            q_shared = T.alloc_shared((block_N, HSTEP), T.uint8)
+            B_shared = T.alloc_shared((block_N, STEP), T.bfloat16)
+            smem_v = T.alloc_shared((block_M * warps_n,), T.float32)
+            smem_i = T.alloc_shared((block_M * warps_n,), T.int32)
+            smem_u = T.alloc_shared((block_M * warps_n,), T.float32)
+            C_local = T.alloc_fragment((block_M, block_N), T.float32)
+            codes = T.alloc_local((VEC,), T.uint8)
+            out_a = T.alloc_local((VEC,), T.bfloat16)
+            out_b = T.alloc_local((VEC,), T.bfloat16)
+            tx = T.get_thread_binding()
+            if bx == 0 and by == 0 and tx == 0:
+                next_count[0] = 0
+            T.clear(C_local)
+            last = num_stages - 1
+            act_stage = 0 if act_stages is None else last - act_stages + 1
+            for s in (
+                T.serial(steps) if num_stages <= 1
+                else T.Pipelined(steps, order=[0, 1, 2, 3], stage=[act_stage, 0, last, last])
+            ):
+                T.copy(A[by * block_M, s * STEP], A_shared)
+                T.copy(W_hi[bx * block_N, s * HSTEP], q_shared)
+                for step in T.serial(T.ceildiv(items, threads)):
+                    item = step * threads + tx
+                    if items % threads == 0 or item < items:
+                        j = item // (step_groups * slices)
+                        g = item // slices % step_groups
+                        c = item % slices * VEC
+                        for v in T.vectorized(VEC):
+                            codes[v] = q_shared[j, g * HALF + c + v]
+                        T.call_extern("handle", "vllm_vocab_decode_q4_vec32", T.address_of(codes[0]),
+                                      T.address_of(out_a[0]), T.address_of(out_b[0]))
+                        for v in T.vectorized(VEC):
+                            B_shared[j, g * GROUP + c + v] = out_a[v]
+                        for v in T.vectorized(VEC):
+                            B_shared[j, g * GROUP + HALF + c + v] = out_b[v]
+                T.gemm(A_shared, B_shared, C_local, transpose_B=True)
+            if coupled:
+                T.call_extern(
+                    "handle", "vllm_vocab_coupled_screen_epilogue_clocal", block_M, block_N, threads, 0,
+                    T.address_of(row_scale[0]), T.address_of(row_bound[0]), T.address_of(x_norm[0]), T.address_of(row_temp[0]),
+                    T.address_of(row_word_seed[0]), T.address_of(cut_cols[0]), T.address_of(u_buf[0, 0]), T.address_of(smem_v[0]),
+                    T.address_of(smem_i[0]), T.address_of(smem_u[0]), T.address_of(partial_vals[0, 0]),
+                    T.address_of(partial_idxs[0, 0]), T.address_of(tile_max_u[0, 0]), by, bx, M, N, vocab, vocab_start, num_tiles, tx)
+            else:
+                T.call_extern(
+                    "handle", "vllm_vocab_screen_epilogue_clocal", block_M, block_N, threads, 0,
+                    T.address_of(row_scale[0]), T.address_of(row_bound[0]), T.address_of(x_norm[0]), T.address_of(cut_cols[0]),
+                    T.address_of(u_buf[0, 0]), T.address_of(smem_v[0]), T.address_of(smem_i[0]), T.address_of(smem_u[0]),
+                    T.address_of(partial_vals[0, 0]), T.address_of(partial_idxs[0, 0]), T.address_of(tile_max_u[0, 0]),
+                    by, bx, M, N, vocab, num_tiles, tx)
+
+    return vocab_first_half_partials
+
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+    }
+)
+def second_half_columns(N: int, K: int, block_M: int = 16, block_N: int = 8, threads: int = 32, step_groups: int = 2, grid_x: int = 384):
+    """The lower halves of ``active_cols`` against every token row: the columns that some row can still pick, compacted."""
+    STEP = GROUP * step_groups
+    steps = K // STEP
+    slices = HALF // VEC
+    items = block_N * step_groups * slices
+    assert block_N <= 32 and steps % 2 == 0 and items % threads == 0
+    loads = items // threads
+    launch_x = min(grid_x, (N + block_N - 1) // block_N)
+    M = T.dynamic("M")
+
+    @T.prim_func
+    def vocab_second_half_columns(
+        A: T.Tensor((M, K), T.bfloat16),
+        W_lo: T.Tensor((N, K // 2), T.uint8),
+        scale_lo: T.Tensor((N,), T.float32),
+        drop: T.Tensor((N,), T.float32),
+        x_norm: T.Tensor((M,), T.float32),
+        row_temp: T.Tensor((M,), T.float32),
+        row_thresh: T.Tensor((M,), T.float32),
+        u_buf: T.Tensor((M, N), T.float32),
+        active_cols: T.Tensor((N,), T.int32),
+        active_count: T.Tensor((1,), T.int32),
+        next_cols: T.Tensor((N,), T.int32),
+        next_count: T.Tensor((1,), T.int32),
+    ):
+        with T.Kernel(launch_x, T.ceildiv(M, block_M), threads=threads) as (bx_grid, by):
+            pdl.chain()
+            T.import_source(_GREEDY_HEADER + _HALVES_HEADER)
+            A_shared = T.alloc_shared((block_M, STEP), T.bfloat16)
+            B_shared = T.alloc_shared((block_N, STEP), T.bfloat16)
+            cols_shared = T.alloc_shared((block_N,), T.int32)
+            s_mask = T.alloc_shared((2,), T.int32)
+            C_local = T.alloc_fragment((block_M, block_N), T.float32)
+            now = T.alloc_local((loads, VEC), T.uint8)
+            ahead = T.alloc_local((loads, VEC), T.uint8)
+            out_a = T.alloc_local((VEC,), T.bfloat16)
+            out_b = T.alloc_local((VEC,), T.bfloat16)
+            tx = T.get_thread_binding()
+            num_active = T.alloc_var(T.int32, init=active_count[0])
+            for tile_it in T.serial(T.ceildiv(T.max(T.ceildiv(num_active, block_N) - bx_grid, 0), launch_x)):
+                bx = bx_grid + tile_it * launch_x
+                for j_init in T.serial(T.ceildiv(block_N, threads)):
+                    if j_init * threads + tx < block_N:
+                        cols_shared[j_init * threads + tx] = active_cols[T.min(bx * block_N + j_init * threads + tx, num_active - 1)]
+                T.clear(C_local)
+                T.sync_threads()
+                for i in range(loads):
+                    item = i * threads + tx
+                    for v in T.vectorized(VEC):
+                        now[i, v] = W_lo[cols_shared[item // (step_groups * slices)], item // slices % step_groups * HALF + item % slices * VEC + v]
+                for half in T.serial(steps // 2):
+                    for odd in range(2):
+                        s = half * 2 + odd
+                        src, dst = (now, ahead) if odd == 0 else (ahead, now)
+                        T.copy(A[by * block_M, s * STEP], A_shared)
+                        if s + 1 < steps:
+                            for i in range(loads):
+                                item = i * threads + tx
+                                for v in T.vectorized(VEC):
+                                    dst[i, v] = W_lo[cols_shared[item // (step_groups * slices)],
+                                                     (s + 1) * (STEP // 2) + item // slices % step_groups * HALF + item % slices * VEC + v]
+                        for i in range(loads):
+                            item = i * threads + tx
+                            j = item // (step_groups * slices)
+                            at = item // slices % step_groups * GROUP + item % slices * VEC
+                            T.call_extern("handle", "vllm_vocab_decode_q4_vec32", T.address_of(src[i, 0]),
+                                          T.address_of(out_a[0]), T.address_of(out_b[0]))
+                            for v in T.vectorized(VEC):
+                                B_shared[j, at + v] = out_a[v]
+                            for v in T.vectorized(VEC):
+                                B_shared[j, at + HALF + v] = out_b[v]
+                        T.sync_threads()
+                        T.gemm(A_shared, B_shared, C_local, transpose_B=True)
+                        T.sync_threads()
+                T.call_extern(
+                    "handle", "vllm_vocab_lower_half_epilogue_clocal", block_M, block_N, threads,
+                    T.address_of(scale_lo[0]), T.address_of(drop[0]), T.address_of(x_norm[0]), T.address_of(row_temp[0]),
+                    T.address_of(row_thresh[0]), T.address_of(u_buf[0, 0]), T.address_of(cols_shared[0]), T.address_of(s_mask[0]),
+                    T.address_of(next_cols[0]), T.address_of(next_count[0]), by, bx, M, N, num_active, tx)
+
+    return vocab_second_half_columns
+
+
 # --- CERT=2: Certified Cauchy-Schwarz W_q screening for Coupled Gumbel-Max ---
 
 
@@ -9369,14 +9981,19 @@ def _packed_head_coupled_kernels(layer: nn.Module, out_dtype: torch.dtype) -> di
     refine_num_tiles_map = {}
     for block_M in tiles:
         cfg = screen_tile_config(block_M, k)
-        screens[block_M] = prepare.call(
-            screen_vocab_coupled_partials,
-            n,
-            k,
-            block_M=block_M,
-            out_dtype=out,
-            **cfg,
-        )
+        if reads_halves(layer):
+            screens[block_M] = prepare.call(
+                first_half_partials, n, k, block_M=block_M, coupled=True, **cfg
+            )
+        else:
+            screens[block_M] = prepare.call(
+                screen_vocab_coupled_partials,
+                n,
+                k,
+                block_M=block_M,
+                out_dtype=out,
+                **cfg,
+            )
         r_bn, r_th, r_sg = _refine_tile_config(n, k, block_M, cfg)
         r_grid_x = 40 if (r_bn == 8 and n >= 1024) else 0
         r_nt = (n + r_bn - 1) // r_bn
@@ -9516,7 +10133,11 @@ def project_head_coupled_pairs(
         finish_kernel,
         num_tiles,
     ) = coupled_map[rt]
-    W_q, row_scale, row_bound, row_mma_tol = _ensure_screen_weights(layer)
+    halves = _ensure_halves(layer) if reads_halves(layer) else None
+    if halves is None:
+        W_q, row_scale, row_bound, row_mma_tol = _ensure_screen_weights(layer)
+    else:
+        row_mma_tol = halves.row_mma_tol
     refine_num_tiles = getattr(
         layer, "_tilelang_vocab_coupled_refine_num_tiles", {}
     ).get(rt, num_tiles)
@@ -9624,22 +10245,42 @@ def project_head_coupled_pairs(
         active_count,
         default_cut_cols,
     )
-    screen_kernel(
-        x,
-        W_q,
-        row_scale,
-        row_bound,
-        x_norm,
-        row_temp,
-        row_word_seed,
-        cut_tensor,
-        partial_vals,
-        partial_idxs,
-        tile_max_u,
-        u_buf,
-        vocab,
-        vocab_start,
-    )
+    if halves is None:
+        screen_kernel(
+            x,
+            W_q,
+            row_scale,
+            row_bound,
+            x_norm,
+            row_temp,
+            row_word_seed,
+            cut_tensor,
+            partial_vals,
+            partial_idxs,
+            tile_max_u,
+            u_buf,
+            vocab,
+            vocab_start,
+        )
+    else:
+        next_cols, next_count, _, _ = _halves_buffers(layer, rows, n, x.device)
+        screen_kernel(
+            x,
+            halves.hi,
+            halves.scale_hi,
+            halves.row_bound,
+            x_norm,
+            row_temp,
+            row_word_seed,
+            cut_tensor,
+            partial_vals,
+            partial_idxs,
+            tile_max_u,
+            u_buf,
+            next_count,
+            vocab,
+            vocab_start,
+        )
     thresh_kernel(
         x,
         layer.weight,
@@ -9674,6 +10315,22 @@ def project_head_coupled_pairs(
         active_count,
         vocab,
     )
+    if halves is not None:
+        layer._tilelang_vocab_second[rt](
+            x,
+            halves.lo,
+            halves.scale_lo,
+            halves.row_drop,
+            x_norm,
+            row_temp,
+            row_thresh,
+            u_buf,
+            active_cols,
+            active_count,
+            next_cols,
+            next_count,
+        )
+        active_cols, active_count = next_cols, next_count
     refine_kernel(
         x,
         layer.weight,
