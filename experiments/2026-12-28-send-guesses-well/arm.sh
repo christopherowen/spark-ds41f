@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One boot on this node: arm.sh NAME r10|1|12|123|all GROUPS OUTDIR
+# One boot on this node: arm.sh NAME STEP[:CONSTANT=VALUE...] GROUPS OUTDIR   (STEP: see steps.txt)
 # Unpacks the step's spark_ds41, starts the engine, runs the client, keeps the log and stops the engine.
 set -uo pipefail
 name=$1 step=$2 groups=$3 out=$4/$1
@@ -7,11 +7,17 @@ cd "$(git rev-parse --show-toplevel)"
 here=experiments/2026-12-28-send-guesses-well
 client=experiments/2026-12-28-start-kernels-before-reads/client.py
 declare -A commit; while read -r key value _; do commit[$key]=$value; done < $here/steps.txt
-source=${commit[$step]:?unknown step $step}
+IFS=: read -r -a parts <<< "$step"
+source=${commit[${parts[0]}]:?unknown step $step}
 mkdir -p "$out" cache/send-guesses-kv
 sudo -n rm -f cache/send-guesses-kv/kv_slots.bin
 rm -rf cache/send-guesses && mkdir -p cache/send-guesses/spark_ds41
 git archive "$source:packages/spark_ds41/spark_ds41" | tar -x -C cache/send-guesses/spark_ds41 || exit 1
+for change in "${parts[@]:1}"; do # a constant of the pool or of the reader, for screening
+    constant=${change%%=*} value=${change#*=}
+    sed -i -E "s/^( *)$constant = [^ #]+/\1$constant = $value/; s/^#define $constant .*/#define $constant $value/" cache/send-guesses/spark_ds41/expert_slots/{cache.py,_reader.c}
+    grep -hE "^ *$constant = |^#define $constant " cache/send-guesses/spark_ds41/expert_slots/{cache.py,_reader.c} || { echo "no constant $constant"; exit 1; }
+done
 while docker ps --format '{{.Names}}' | grep -q .; do echo "waiting for: $(docker ps --format '{{.Names}}' | xargs)"; sleep 10; done
 if docker container inspect spark-ds41f > /dev/null 2>&1; then docker logs --timestamps spark-ds41f > "$out/replaced-container.log" 2>&1; fi
 until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done
