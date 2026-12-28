@@ -171,7 +171,8 @@ def launch_key(entry, args):
 
 def same_bytes(a, b):
     import torch
-    return a.shape == b.shape and torch.equal(a.reshape(-1).contiguous().view(torch.uint8), b.reshape(-1).contiguous().view(torch.uint8))
+    raw = lambda x: x.reshape(-1).clone(memory_format=torch.contiguous_format).view(torch.uint8)
+    return a.shape == b.shape and torch.equal(raw(a), raw(b))
 
 
 def tensors(result):
