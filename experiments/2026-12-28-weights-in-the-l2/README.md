@@ -50,6 +50,19 @@ that one row again and again from the same few cache lines. In the kernel tests,
 About 0.5 us for each repeated row. So the 45 us of a 64-row tile with 6 rows in that table come from there and not from the cache. With the weight in memory
 the difference is hidden (68 to 72 us in all). It matters where a weight was prefetched. `tools/cache_states.py` times every row count from 1 to 16.
 
+### On the way: the shared expert can fill the wait for the routes (one and two Sparks)
+
+Written before any run. The recorded traces of one Spark show the GPU idle between the router and a layer's first expert kernel: 0.117 ms (median) in the
+17.6 layers a step without a missing expert, 0.45 ms in the others. The shared expert takes 0.133 ms a layer and does not need the routes, but it is
+launched after the host has read them, because the host waits for the whole stream. With an event behind the router the shared expert can be launched first and
+the host waits for the event only. The kernels, their inputs and so the answers are the same.
+
+- Expected: in layers without a miss up to 0.117 ms each, 2.0 of 113 ms a step. In layers with a miss nothing, because there the shared expert already
+  runs while the drive reads.
+- It also reads its prefetched weights right after the FFN window instead of behind 17 to 100 MB of experts.
+- It is a commit of its own, only in `expert_slots/cache.py`, and is timed by itself. `start-kernels-before-reads` records the same event in its second step; there
+  the change is the two lines that call `shared()` before the wait.
+
 ## Questions, in order
 
 1. Is it the state of the cache and not the weight? The same kernel over the weights of 40 layers, in a clean cache and in one with old lines.
