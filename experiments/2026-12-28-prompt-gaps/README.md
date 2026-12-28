@@ -2,7 +2,8 @@
 
 - **Date:** 2026-12-28
 - **Status:** written, not run yet
-- **Base commit:** `exp/2026-12-28-even-misses` (candidate-91 r10 with the 96-row prompt kernels and a long prompt's missing experts spread over the layers), merged in
+- **Base commit:** `exp/2026-12-28-even-misses`, which is 2c5b6873489 of `exp/2026-12-28-one-spark-gains` (candidate-91 r13 with that day's decode changes, the 96-row prompt
+  kernels and expert slots from freed memory) with a long prompt's missing experts spread over the layers
 - **One variable:** what the CPU does between a layer's routes and its expert kernels in a prompt chunk. Three steps.
 
 ## Question
@@ -32,12 +33,28 @@ Outputs do not change: which path a layer takes has always depended on what is i
 - All steps are measured in the engine against `exp/2026-12-28-even-misses`, two boots with and two without, alternating. They stay if prompts of some length start
   sooner in both boots with them, nothing else is slower beyond the spread of the boots without, and all answers at temperature 0 are the same. There is no smallest gain.
 
-## Commands
+## Runs
+
+`node.sh` does all of it on one dgx node with 64 KiB pages (`tp1.json`: image r12 with each version's `spark_ds41` mounted, the same number of slots for all): the tests, then boots in the order
+
+`base-1 even-1 gaps-1 gaps-2 even-2 base-2`, and last three short ones with marks: `marks-flat marks-base marks-gaps`.
+
+| Version | What it is |
+|---|---|
+| base | 2c5b6873489 |
+| even | and `exp/2026-12-28-even-misses` |
+| gaps | and this change |
+| flat | base without the 96-row prompt kernels (`no-tall.patch`, reversed), only with marks |
+
+`flat` against `base` shows where the time went that the 96-row kernels saved: on sp3 a 349K prompt gained half of what the kernels alone promised, and the guess is that the GPU waits for the drive instead.
+
+Each boot answers ten prompts of 2K to 380K tokens, three of 40K and four of 10K at once, and decodes prose and code with one and four requests, about 13 minutes. Even is compared with base, gaps with even.
+Numbers of a boot with marks are not used as timings.
 
 ```bash
 D=experiments/2026-12-28-prompt-gaps
-$D/unit.sh ~/gaps-runs/unit.txt
-SCRIPT=/e/host_routes.py $D/unit.sh ~/gaps-runs/host-routes.txt 2048 8192 32768 61440
+$D/compare.py ~/prompt-gaps/runs base-1,base-2 even-1,even-2
+$D/compare.py ~/prompt-gaps/runs even-1,even-2 gaps-1,gaps-2
 ```
 
-The arms are in `2026-12-28-prompt-stack` (branch `exp/2026-12-28-prompt-stack`).
+How to start `node.sh` is in its first lines.

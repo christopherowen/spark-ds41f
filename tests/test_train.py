@@ -326,9 +326,11 @@ class RunTest(Folder):
         command = train.trainer_command(ring_profile(), RING, RING["nodes"][2], train_pin, ["gate0"])
         settings = dict(command[i + 1].split("=", 1) for i, word in enumerate(command) if word == "--env")
         self.assertEqual((settings["RANK"], settings["WORLD_SIZE"]), ("2", "4"))
-        self.assertEqual((settings["DSV41_RING_EXCHANGE"], settings["DSV41_ENGRAM_ON_DISK"]), ("1", "1"))
-        self.assertEqual(settings["NCCL_ALGO"], "Ring")
-        self.assertEqual([key for key in settings if key.startswith(("VLLM_", "SPARKNET_"))], [])
+        self.assertEqual(settings["DSV41_ENGRAM_ON_DISK"], "1")
+        self.assertNotIn("DSV41_RING_EXCHANGE", settings)
+        self.assertEqual(settings["SPARKNET_ROCE_TOPOLOGY"], "ring4")
+        self.assertIn("SPARKNET_ROCE_PEER_HCAS", settings)
+        self.assertEqual([key for key in settings if key.startswith(("VLLM_", "NCCL_", "TORCH_NCCL_"))], [])
 
 
 class StepTest(Folder):

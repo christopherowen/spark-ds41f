@@ -3306,6 +3306,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
 
         protect_rows = eo.prefill_protect_rows
         linked = 0
+        raw = None  # the guessed logits of one layer at a time, shared by all predictors
         for (_, prev_layer, prev_routed, prev_qm), (
             _,
             next_layer,
@@ -3356,7 +3357,12 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 bias,
                 top_k=EXPERT_LOOKAHEAD_TOP_K,
                 max_rows=max(int(protect_rows), 128),
+                raw=raw,
             )
+            raw = predictor.raw
+            router = getattr(next_gate, "tilelang_router", None)
+            if router is not None:
+                router.guesser = predictor
             prev_fused._next_lookahead = (predictor, next_cache)
             linked += 1
 
@@ -3447,6 +3453,9 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
         self.extract_moe_parameters(example_moe)
 
     def checkpoint_file_weight_filter(self, name: str) -> bool:
+        if name == "embed.weight":
+            method = self.model.embed_tokens.quant_method
+            return getattr(method, "reads_rows_from_file", False)
         return (
             self.model.file_backed_engram
             and re.fullmatch(r"layers\.\d+\.engram\.embed\.(?:weight|scale)", name)

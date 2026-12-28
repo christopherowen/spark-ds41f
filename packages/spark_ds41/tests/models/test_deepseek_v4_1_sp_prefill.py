@@ -252,19 +252,19 @@ def test_activate_scopes_the_rows():
     assert sp_prefill.current() is None
 
 
-def test_gather_many_groups_pynccl_or_falls_back(monkeypatch):
+def test_gather_many_uses_direct_mesh_or_tp_all_gather(monkeypatch):
     layout = sp_prefill.SPRows(10, 3, 2)  # padded=12, local=4, real=2
     assert layout.gather_many() == ()
 
     a = torch.arange(8, dtype=torch.float32).reshape(4, 2)
     b = torch.arange(12, dtype=torch.int64).reshape(4, 3)
 
-    # Fallback path when pynccl is disabled or absent.
+    # TP all-gather path when DirectMesh is absent or declines.
     monkeypatch.setattr(
         sp_prefill,
         "get_tp_group",
         lambda: SimpleNamespace(
-            device_communicator=SimpleNamespace(pynccl_comm=None)
+            device_communicator=SimpleNamespace(roce_ar_comm=None, pynccl_comm=None)
         ),
     )
     monkeypatch.setattr(
@@ -277,41 +277,6 @@ def test_gather_many_groups_pynccl_or_falls_back(monkeypatch):
     torch.testing.assert_close(out_a[:10], a.repeat(3, 1)[:10], rtol=0, atol=0)
     assert out_b.shape == (10, 3)
     torch.testing.assert_close(out_b, b.repeat(3, 1)[:10], rtol=0, atol=0)
-
-    # Grouped PyNCCL path.
-    events = []
-
-    class _Comm:
-        disabled = False
-
-        def group_start(self):
-            events.append("group_start")
-
-        def all_gather(self, full, local):
-            events.append(("all_gather", tuple(full.shape), tuple(local.shape)))
-            full.copy_(local.repeat(3, *([1] * (local.ndim - 1))))
-
-        def group_end(self):
-            events.append("group_end")
-
-    monkeypatch.setattr(sp_prefill, "model_parallel_is_initialized", lambda: True)
-    monkeypatch.setattr(
-        sp_prefill,
-        "get_tp_group",
-        lambda: SimpleNamespace(
-            device_communicator=SimpleNamespace(pynccl_comm=_Comm())
-        ),
-    )
-    out_a2, out_b2 = layout.gather_many(a, b, padded_rows=(64,))
-    assert events == [
-        "group_start",
-        ("all_gather", (12, 2), (4, 2)),
-        ("all_gather", (12, 3), (4, 3)),
-        "group_end",
-    ]
-    assert out_a2.shape == (64, 2)
-    torch.testing.assert_close(out_a2[:10], out_a[:10], rtol=0, atol=0)
-    torch.testing.assert_close(out_b2, out_b, rtol=0, atol=0)
     with pytest.raises(ValueError):
         layout.gather_many(torch.zeros(3, 2))
 
@@ -1180,80 +1145,40 @@ def test_engram_slices():
 
 
 class _RowExchangeFabric:
-    """Lockstep multi-rank PyNcclCommunicator harness for CPU threads."""
+    """Lockstep multi-rank RoCE row-exchange harness for CPU threads."""
 
     def __init__(self, world: int):
-        import collections
-
         self.world = world
         self.barrier = threading.Barrier(world, timeout=30)
-        self.ops: list[list] = [[] for _ in range(world)]
-        self.pairs: set[frozenset] = set()
-        self._collections = collections
+        self.inputs: list[torch.Tensor | None] = [None] * world
 
-    def comm(self, rank: int, events: list | None = None):
-        from vllm.distributed.device_communicators.pynccl import PyNcclCommunicator
-
-        comm = PyNcclCommunicator.__new__(PyNcclCommunicator)
-        comm.disabled, comm.world_size, comm.rank = False, self.world, rank
-        comm.group_start = lambda: None
-        comm.send = lambda t, peer, stream: self.ops[rank].append(("send", peer, t))
-        comm.recv = lambda t, peer, stream: self.ops[rank].append(("recv", peer, t))
-        comm.group_end = lambda: self._end(rank)
-        orig_a2a = comm.all_to_all_rows
-
-        def tracked_a2a(output, input_, rows, stream=None, *, copy_self=True):
-            assert not copy_self, "project_exchange_rows must pass copy_self=False"
-            lo = output.storage_offset() // output.stride(1)
-            hi = lo + output.shape[1]
-            if events is not None:
-                events.append(("exchange", lo, hi))
-            return orig_a2a(output, input_, rows, stream=stream or object(), copy_self=copy_self)
-
-        comm.all_to_all_rows = tracked_a2a
-        return comm
-
-    def _end(self, rank: int) -> None:
+    def all_to_all_rows(
+        self, rank: int, local_tensor: torch.Tensor, local_rows: int, events: list | None = None
+    ) -> torch.Tensor:
+        if events is not None:
+            events.append(("exchange", 0, local_rows))
+        self.inputs[rank] = local_tensor.clone()
         self.barrier.wait()
-        if rank == 0:
-            sends = self._collections.defaultdict(self._collections.deque)
-            for source, ops in enumerate(self.ops):
-                for kind, peer, tensor in ops:
-                    if kind == "send":
-                        sends[(source, peer)].append(tensor.clone())
-            for destination, ops in enumerate(self.ops):
-                for kind, peer, tensor in ops:
-                    if kind == "recv":
-                        sent = sends[(peer, destination)].popleft()
-                        assert sent.shape == tensor.shape, (peer, destination)
-                        tensor.copy_(sent)
-                        self.pairs.add(frozenset((peer, destination)))
-            assert not any(sends.values()), "a send nobody received"
-            self.ops = [[] for _ in range(self.world)]
+        total = int(local_tensor.shape[0])
+        real = max(0, min(local_rows, total - rank * local_rows))
+        out = local_tensor.new_zeros((self.world, local_rows, *local_tensor.shape[1:]))
+        for src in range(self.world):
+            src_t = self.inputs[src]
+            assert src_t is not None
+            if real:
+                out[src, :real].copy_(src_t[rank * local_rows : rank * local_rows + real])
         self.barrier.wait()
+        return out
 
 
-@pytest.mark.parametrize("topology", [None, "direct"])
 @pytest.mark.parametrize("world", [3, 4])
 @pytest.mark.parametrize("short", [0, 3, 9, 10, 25])
-@pytest.mark.parametrize("slices", [1, 2, 3])
-def test_project_exchange_rows_bit_identical_and_overlapped(
-    monkeypatch, topology, world, short, slices
+@pytest.mark.parametrize("slices", [1, 2])
+def test_project_exchange_rows_bit_identical(
+    monkeypatch, world, short, slices
 ):
-    """``SPRows.project_exchange_rows`` projects only real rows, exchanges each slice's
-    peer blocks before projecting this rank's own block directly into ``out[rank]``
-    with ``copy_self=False``, runs ``then()`` after the last projection, and yields
-    bit-identical BF16 blocks to a full-row projection + ``all_to_all_rows`` across
-    TP3 and TP4 (both ring4 relay and direct topologies, including padded/empty tail
-    blocks)."""
-    from vllm.distributed.device_communicators.pynccl import ring4_relay
-
-    if topology is None:
-        monkeypatch.delenv("SPARKNET_ROCE_TOPOLOGY", raising=False)
-    else:
-        monkeypatch.setenv("SPARKNET_ROCE_TOPOLOGY", topology)
-    ring4_relay.cache_clear()
-
+    """``SPRows.project_exchange_rows`` projects full rows, runs ``then()``, and
+    exchanges via ``tensor_model_parallel_all_to_all_rows`` across TP3 and TP4."""
     rows_per_rank = 10
     total = max(1, world * rows_per_rank - short)
     block_cols = 6
@@ -1263,14 +1188,12 @@ def test_project_exchange_rows_bit_identical_and_overlapped(
         for _ in range(world)
     ]
     fabric = _RowExchangeFabric(world)
-    local_comm = threading.local()
+    local_rank = threading.local()
     monkeypatch.setattr(
         sp_prefill,
-        "get_tp_group",
-        lambda: SimpleNamespace(
-            device_communicator=SimpleNamespace(
-                pynccl_comm=local_comm.comm, roce_ar_comm=None
-            )
+        "tensor_model_parallel_all_to_all_rows",
+        lambda x, l_rows: fabric.all_to_all_rows(
+            local_rank.rank, x, l_rows, local_rank.events
         ),
     )
 
@@ -1282,7 +1205,8 @@ def test_project_exchange_rows_bit_identical_and_overlapped(
     def run(rank: int) -> None:
         try:
             events = events_by_rank[rank]
-            local_comm.comm = fabric.comm(rank, events)
+            local_rank.rank = rank
+            local_rank.events = events
             sp = sp_prefill.SPRows(num_tokens=total, world_size=world, rank=rank)
 
             def project(start: int, stop: int, out: torch.Tensor) -> None:
@@ -1306,7 +1230,6 @@ def test_project_exchange_rows_bit_identical_and_overlapped(
         t.start()
     for t in threads:
         t.join()
-    ring4_relay.cache_clear()
     assert not errors, errors
 
     for me in range(world):
@@ -1320,20 +1243,8 @@ def test_project_exchange_rows_bit_identical_and_overlapped(
             expected = inputs[source][me * local : me * local + real]
             assert torch.equal(got[source, :real].view(torch.int16), expected.view(torch.int16))
         events = events_by_rank[me]
-        calls = [(s, e) for kind, s, e in events if kind == "project"]
-        projected = sorted(i for s, e in calls for i in range(s, e))
-        assert projected == list(range(total))
-        assert then_at[me] == len(events)
-        for kind, lo, hi in events:
-            if kind != "exchange":
-                continue
-            at = events.index((kind, lo, hi))
-            for owner in range(world):
-                start = owner * local + lo
-                stop = min(owner * local + hi, total)
-                if stop > start:
-                    idx = events.index(("project", start, stop))
-                    assert (idx > at) == (owner == me), (me, owner, lo, hi)
+        assert events == [("project", 0, total), ("exchange", 0, local)]
+        assert then_at[me] == 1
 
 
 @pytest.mark.parametrize("world", [3, 4])
@@ -1527,15 +1438,11 @@ def test_engram_sp_forward_bit_identical_blocked_and_replicated(
 
     # Blocked column-parallel mode across lockstep ranks.
     fabric = _RowExchangeFabric(world)
-    local_comm = threading.local()
+    local_rank = threading.local()
     monkeypatch.setattr(
         sp_prefill,
-        "get_tp_group",
-        lambda: SimpleNamespace(
-            device_communicator=SimpleNamespace(
-                pynccl_comm=local_comm.comm, roce_ar_comm=None
-            )
-        ),
+        "tensor_model_parallel_all_to_all_rows",
+        lambda x, l_rows: fabric.all_to_all_rows(local_rank.rank, x, l_rows),
     )
 
     class _FakeBlockedWKV(engram_ops._PaddedColumnParallelLinear):
@@ -1565,7 +1472,7 @@ def test_engram_sp_forward_bit_identical_blocked_and_replicated(
 
     def run_blocked(rank: int) -> None:
         try:
-            local_comm.comm = fabric.comm(rank)
+            local_rank.rank = rank
             layout = sp_prefill.SPRows(tokens, world, rank)
             wkv = _FakeBlockedWKV(rank)
             engram = SimpleNamespace(
@@ -1683,7 +1590,6 @@ def test_engram_takes_the_bands_before_its_collectives_reuse_their_memory(
 
     mesh = SimpleNamespace(exchange_arena_base=4096, exchange_async=exchange_async)
     monkeypatch.setattr(sp_prefill, "_tp_direct_mesh", lambda: mesh)
-    monkeypatch.setattr(sp_prefill, "_tp_pynccl_comm", lambda: None)
     monkeypatch.setattr(sp_prefill, "_tp_roce_comm", lambda: None)
     monkeypatch.setattr(
         engram_ops,
@@ -2179,76 +2085,9 @@ def test_tilelang_linear_apply_shards_single_cast_and_bit_exact(
     )
 
 
-def test_gather_many_keeps_grouped_pynccl_beside_roce(monkeypatch):
-    """With ``roce_ar_comm`` active and accepting every tensor, ``gather_many``
-    still gathers them in one grouped ``pynccl_comm`` collective: the one-shot
-    all-gather is not faster for these gathers."""
-    layout = sp_prefill.SPRows(10, 3, 2)  # padded=12, local=4, real=2
-    vals = torch.arange(4 * 1024, dtype=torch.uint8).reshape(4, 1024)
-    scales = torch.arange(4 * 32, dtype=torch.uint8).reshape(4, 32)
-    weights = torch.arange(4 * 6, dtype=torch.float32).reshape(4, 6)
-    ids = torch.arange(4 * 6, dtype=torch.int32).reshape(4, 6)
-    calls = []
-
-    class _Roce:
-        disabled = False
-        _runtime = SimpleNamespace(topology="ring4")
-
-        def should_all_gather(self, inp, dim=0):
-            return True
-
-        def all_gather(self, inp, dim=0):
-            raise AssertionError("gather_many took the one-shot all-gather")
-
-    class _PyNccl:
-        disabled = False
-
-        def group_start(self):
-            calls.append("group_start")
-
-        def all_gather(self, full, local):
-            calls.append(("all_gather", tuple(full.shape), tuple(local.shape)))
-            full.copy_(local.repeat(3, *([1] * (local.ndim - 1))))
-
-        def group_end(self):
-            calls.append("group_end")
-
-    monkeypatch.setattr(sp_prefill, "model_parallel_is_initialized", lambda: True)
-    monkeypatch.setattr(
-        sp_prefill,
-        "get_tp_group",
-        lambda: SimpleNamespace(
-            device_communicator=SimpleNamespace(
-                roce_ar_comm=_Roce(), pynccl_comm=_PyNccl()
-            )
-        ),
-    )
-    out_v, out_s, out_w, out_i = layout.gather_many(
-        vals, scales, weights, ids, padded_rows=(64, 64)
-    )
-    assert calls == [
-        "group_start",
-        ("all_gather", (12, 1024), (4, 1024)),
-        ("all_gather", (12, 32), (4, 32)),
-        ("all_gather", (12, 6), (4, 6)),
-        ("all_gather", (12, 6), (4, 6)),
-        "group_end",
-    ]
-    assert out_v.shape == (64, 1024) and out_s.shape == (64, 32)
-    torch.testing.assert_close(out_v[:12], vals.repeat(3, 1), rtol=0, atol=0)
-    torch.testing.assert_close(out_s[:12], scales.repeat(3, 1), rtol=0, atol=0)
-    torch.testing.assert_close(out_w, weights.repeat(3, 1)[:10], rtol=0, atol=0)
-    torch.testing.assert_close(out_i, ids.repeat(3, 1)[:10], rtol=0, atol=0)
-
-
-def test_project_exchange_rows_roce_and_pynccl_coexistence(monkeypatch):
-    """When ``roce_ar_comm`` is present alongside ``pynccl_comm``:
-    - ``_tp_pynccl_comm()`` remains available for multi-slice exchanges;
-    - at ``slices == 1``, ``project_exchange_rows`` projects all rows in one call,
-      runs ``then()`` and then the TP group's row exchange (``exchange_rows``, here
-      ``roce_ar_comm.all_to_all_rows``, whose ``should_all_to_all_rows`` is True);
-    - at ``slices == 2`` (``T >= ENGRAM_SLICE_TOKENS``), ``project_exchange_rows`` uses
-      the sliced ``copy_self=False`` exchange via ``pynccl_comm``."""
+def test_project_exchange_rows_uses_roce_comm(monkeypatch):
+    """``project_exchange_rows`` projects all rows in one call, runs ``then()``,
+    and delegates to the TP group's SparkNet RoCE row exchange."""
     world, total, block_cols = 3, 10, 4
     gen = torch.Generator().manual_seed(42)
     inputs = [
@@ -2256,7 +2095,6 @@ def test_project_exchange_rows_roce_and_pynccl_coexistence(monkeypatch):
         for _ in range(world)
     ]
 
-    # Case 1: slices == 1 is one projection call, then(), then the row exchange.
     proj_calls = [[] for _ in range(world)]
     roce_a2a_calls = [0] * world
 
@@ -2281,7 +2119,7 @@ def test_project_exchange_rows_roce_and_pynccl_coexistence(monkeypatch):
         roce = _RoceComm()
         steps = []
 
-        def all_to_all_rows(x, n, rc=roce, steps=steps):  # the TP group's exchange
+        def all_to_all_rows(x, n, rc=roce, steps=steps):
             steps.append("exchange")
             assert rc.should_all_to_all_rows(x, n)
             return rc.all_to_all_rows(x, n)
@@ -2291,14 +2129,13 @@ def test_project_exchange_rows_roce_and_pynccl_coexistence(monkeypatch):
             "get_tp_group",
             lambda rc=roce: SimpleNamespace(
                 device_communicator=SimpleNamespace(
-                    roce_ar_comm=rc, pynccl_comm=SimpleNamespace(disabled=False)
+                    roce_ar_comm=rc, pynccl_comm=None
                 )
             ),
         )
         monkeypatch.setattr(
             sp_prefill, "tensor_model_parallel_all_to_all_rows", all_to_all_rows
         )
-        assert sp_prefill._tp_pynccl_comm() is not None
         assert sp_prefill._tp_roce_comm() is not None
         got = sp.project_exchange_rows(
             lambda start, stop, dst, r=rank: (
@@ -2308,7 +2145,7 @@ def test_project_exchange_rows_roce_and_pynccl_coexistence(monkeypatch):
             (block_cols,),
             torch.bfloat16,
             torch.device("cpu"),
-            slices=1,
+            slices=2,
             then=lambda steps=steps: steps.append("then"),
         )
         assert proj_calls[rank] == [(0, total)]
@@ -2318,60 +2155,6 @@ def test_project_exchange_rows_roce_and_pynccl_coexistence(monkeypatch):
             assert torch.equal(
                 got[s, :real].view(torch.int16),
                 inputs[s][rank * local : rank * local + real].view(torch.int16),
-            )
-
-    # Case 2: slices == 2 with active roce_ar_comm still routes sliced copy_self=False via pynccl_comm.
-    fabric = _RowExchangeFabric(world)
-    local_comm = threading.local()
-
-    class _RoceNoA2A:
-        disabled = False
-
-        def should_all_to_all_rows(self, x, l_rows):
-            return False
-
-        def all_to_all_rows(self, x, l_rows):
-            raise AssertionError("should not call roce all_to_all_rows when False")
-
-    monkeypatch.setattr(
-        sp_prefill,
-        "get_tp_group",
-        lambda: SimpleNamespace(
-            device_communicator=SimpleNamespace(
-                pynccl_comm=local_comm.comm, roce_ar_comm=_RoceNoA2A()
-            )
-        ),
-    )
-    outputs: list[torch.Tensor | None] = [None] * world
-    errors = []
-
-    def run(rank: int) -> None:
-        try:
-            local_comm.comm = fabric.comm(rank)
-            sp = sp_prefill.SPRows(num_tokens=total, world_size=world, rank=rank)
-            outputs[rank] = sp.project_exchange_rows(
-                lambda start, stop, dst: dst.copy_(inputs[rank][start:stop]),
-                (block_cols,),
-                torch.bfloat16,
-                torch.device("cpu"),
-                slices=2,
-            )
-        except BaseException as exc:
-            errors.append((rank, exc))
-            fabric.barrier.abort()
-
-    threads = [threading.Thread(target=run, args=(r,)) for r in range(world)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert not errors, errors
-    for me in range(world):
-        sp = sp_prefill.SPRows(num_tokens=total, world_size=world, rank=me)
-        for s in range(world):
-            assert torch.equal(
-                outputs[me][s, : sp.real_rows].view(torch.int16),
-                inputs[s][sp.start : sp.start + sp.real_rows].view(torch.int16),
             )
 
 
@@ -2884,38 +2667,6 @@ def test_banded_moe_down_and_combine_matches_full_width():
         banded_out[:, b * band_h : (b + 1) * band_h].copy_(part)
 
     assert torch.equal(banded_out.view(torch.int16), ref.view(torch.int16))
-
-
-@pytest.mark.parametrize("world", [2, 3, 6, 8])
-def test_exchange_many_ring4_phased_returns_none_for_non_tp4(world):
-    """Non-TP4 shapes (TP2/TP3/TP6/TP8) safely fall back from ring4 phased exchange."""
-    sp = sp_prefill.SPRows(num_tokens=1024, world_size=world, rank=0)
-    send = torch.zeros((world, 16, 4), dtype=torch.bfloat16)
-    recv = torch.zeros_like(send)
-    assert sp.exchange_many_ring4_phased(None, (send, recv)) is None
-
-def test_exchange_many_ring4_phased_returns_none_when_pynccl_disabled(monkeypatch):
-    """Under RoCE-only (pynccl disabled), TP4 safely returns None."""
-    from spark_ds41.tilelang import collectives
-
-    class _DisabledComm:
-        disabled = True
-
-    class _DevComm:
-        pynccl_comm = _DisabledComm()
-
-    class _Group:
-        device_communicator = _DevComm()
-
-    monkeypatch.setattr(sp_prefill, "model_parallel_is_initialized", lambda: True)
-    monkeypatch.setattr(sp_prefill, "get_tp_group", lambda: _Group())
-    monkeypatch.setattr(sp_prefill, "_tp_roce_comm", lambda: None)
-    monkeypatch.setattr(collectives, "ring4_relay", lambda: True)
-
-    sp = sp_prefill.SPRows(num_tokens=1024, world_size=4, rank=0)
-    send = torch.zeros((4, 16, 4), dtype=torch.bfloat16)
-    recv = torch.zeros_like(send)
-    assert sp.exchange_many_ring4_phased(None, (send, recv)) is None
 
 
 def test_unbanded_moe_slices_use_the_active_profile(monkeypatch):

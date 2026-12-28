@@ -12,12 +12,16 @@ The buffer's address stays the same, so captured graphs that use its first rows 
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import math
 import weakref
+from collections.abc import Callable
 from typing import Any
 
 import torch
+
+from spark_ds41.worker.mem_utils import mlock_memory, munlock_memory
 
 logger = logging.getLogger("vllm." + __name__)
 
@@ -28,6 +32,8 @@ BODY_ROWS = 4096
 MIN_TAIL_BYTES = 8 << 20
 
 _buffers: list[_ChunkBuffer] = []
+# Called once small steps follow a long prompt, to give back other memory it used.
+_trimmers: list[weakref.WeakMethod] = []
 
 
 class _ChunkBuffer:
@@ -126,6 +132,89 @@ def chunk_buffer(
         out.fill_(fill)
     _buffers.append(_ChunkBuffer(array, dtype, fill, row_bytes))
     return out
+
+
+class HostRows:
+    """Ordinary host memory ``[rows, row_bytes]`` that the GPU reads in place, as fast as
+    page-locked memory on GB10. Its bytes from ``body`` on have memory only while a long prompt
+    runs, like the rest of a ``chunk_buffer``."""
+
+    _HUGE = 2 << 20
+
+    def __init__(self, rows: int, row_bytes: int, body: int, device: torch.device) -> None:
+        import mmap
+
+        import numpy as np
+
+        self.device = device
+        self.nbytes = rows * row_bytes
+        self.size = -(-self.nbytes // self._HUGE) * self._HUGE
+        self.body = min(self.size, -(-body // self._HUGE) * self._HUGE)
+        self.tail_mapped = False
+        # Zeroing 192 MiB takes 4 ms with huge pages and 27 ms without.
+        self._map = mmap.mmap(-1, self.size + self._HUGE, mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+        self._map.madvise(mmap.MADV_HUGEPAGE)
+        start = np.frombuffer(self._map, dtype=np.uint8).ctypes.data
+        self.pointer = -(-start // self._HUGE) * self._HUGE
+        self._offset = self.pointer - start
+        self._populate(0, self.body)
+        mlock_memory(self.pointer, self.body)
+        self.host, self.device_view = (
+            torch.empty(0, dtype=torch.uint8, device=where).set_(
+                torch._C._construct_storage_from_data_pointer(self.pointer, where, self.nbytes),
+                0, (rows, row_bytes), (row_bytes, 1),
+            )
+            for where in (torch.device("cpu"), device)
+        )
+        _buffers.append(_ChunkBuffer(self, torch.uint8, None))
+
+    def _populate(self, begin: int, end: int) -> None:
+        populate_write = 23  # MADV_POPULATE_WRITE, since Linux 5.14
+        if begin < end:
+            with contextlib.suppress(OSError):  # then its pages come when they are written
+                self._map.madvise(populate_write, self._offset + begin, end - begin)
+
+    def map_tail(self) -> None:
+        self._populate(self.body, self.size)
+        self.tail_mapped = True
+
+    def unmap_tail(self) -> None:
+        import mmap
+
+        if self.body < self.size:
+            self._map.madvise(mmap.MADV_DONTNEED, self._offset + self.body, self.size - self.body)
+        self.tail_mapped = False
+
+    def grow_body(self, nbytes: int) -> None:
+        """The body never grows: small steps use no more than ``BODY_ROWS`` rows."""
+
+    def close(self) -> None:
+        """Free the memory; the GPU must be done with it."""
+        if self.pointer:
+            munlock_memory(self.pointer, self.body)
+            self.unmap_tail()
+            self.pointer = 0
+
+
+def host_rows(rows: int, row_bytes: int, per_token: int, device: torch.device) -> HostRows | None:
+    """Host memory for ``per_token`` rows of every token of the largest prompt chunk, or None
+    where nothing is lent between long prompts."""
+    body = BODY_ROWS * per_token * row_bytes
+    if rows * row_bytes - body < MIN_TAIL_BYTES or not enabled():
+        return None
+    return HostRows(rows, row_bytes, body, device)
+
+
+def trim_after_prompts(trim: Callable[[], None]) -> None:
+    """Have the bound method ``trim`` called when small steps follow a long prompt."""
+    if enabled():
+        _trimmers.append(weakref.WeakMethod(trim))
+
+
+def trim() -> None:
+    for trimmer in _trimmers:
+        if (call := trimmer()) is not None:
+            call()
 
 
 def back_workspaces() -> None:

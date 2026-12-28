@@ -265,11 +265,39 @@ def test_packed_embedding_bit_identical_to_the_cuda_kernel(tp, rank, tokens, id_
     method.process_weights_after_loading(layer)
     assert layer.weight.dtype == torch.uint8
     assert layer.weight.shape == (rows, HIDDEN + HIDDEN // 2)
+    assert layer.weight.untyped_storage().nbytes() == layer.weight.nbytes
     assert layer.packed_bf16_exceptions > 0
 
     got = method.parallel_embedding(layer, ids)
     assert got.dtype == want.dtype and got.shape == want.shape
     assert torch.equal(_bits(got), _bits(want))
+
+
+def test_packing_leaves_a_shared_storage_in_place():
+    """A table inside a larger storage (the weight arena) is packed where it lies: a
+    copy would free nothing."""
+    shard, rows = _shard_indices(2048, 2048, 0, 1)
+    original = _embedding_table_with_exceptions(rows, 256, seed=56)
+    arena = torch.zeros((rows + 8, 256), dtype=torch.bfloat16, device="cuda")
+    arena[:rows].copy_(original)
+    layer = torch.nn.Module()
+    layer.register_parameter("weight", torch.nn.Parameter(arena[:rows], requires_grad=False))
+    layer.shard_indices = shard
+    method = embedding.TileLangEmbeddingMethod()
+    method.process_weights_after_loading(layer)
+    assert layer.weight.data_ptr() == arena.data_ptr()
+    ids = torch.arange(rows, dtype=torch.int32, device="cuda")
+    assert torch.equal(_bits(method.embedding(layer, ids)), _bits(original))
+
+
+@pytest.mark.parametrize("width,marked", [(256, True), (200, False)])
+def test_a_table_that_is_packed_asks_for_its_own_storage(width, marked):
+    layer = torch.nn.Module()
+    with torch.device("cuda"):
+        embedding.TileLangEmbeddingMethod().create_weights(
+            layer, width, [64], width, 64, torch.bfloat16
+        )
+    assert getattr(layer.weight, "_direct_own_storage", False) is marked
 
 
 def test_packed_embedding_declaration_and_tp1_embedding():

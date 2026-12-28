@@ -826,7 +826,7 @@ bin/spark build prepare
 bin/spark --cluster-config config/cluster.json build image --apply
 ```
 
-`build prepare` fetches the pinned canonical `vllm-project/vllm`, `NCCL`,
+`build prepare` fetches the pinned canonical `vllm-project/vllm`,
 `TileLang` (with its submodules) and `sparknet` sources, stages
 the in-repository `packages/spark_ds41` runtime package, applies each patch
 series, and checks every result against the recorded trees over the official
