@@ -19,6 +19,7 @@ from spark_ds41.kv_offload.end_transfers import END_JOBS, end_key, is_end_key
 from spark_ds41.kv_offload.ends import EndsOnDrive, WorkerMetadata
 from spark_ds41.kv_offload.manager import SparkNVMeOffloadingManager
 from spark_ds41.kv_offload.worker import SparkNVMeOffloadingWorker
+from spark_ds41.model.saved_ends import WORTH_A_READ
 from vllm.distributed.kv_transfer.kv_connector.v1.offloading.common import (
     OffloadingWorkerMetadata,
 )
@@ -198,11 +199,10 @@ def test_the_next_turn_continues_from_the_drive_as_from_memory(make, length):
             engine.forget_memory()
         turn = prompt + answer + words(30, 3)
         starts += engine.run(engine.request(turn, words(12, 4)))
-        away = forget and starts[0] >= 128
+        away = forget and starts[0] >= WORTH_A_READ
         assert engine.drive.loads == int(away)
     assert starts[0] >= length - 2
-    if length >= 300:
-        assert starts[0] == starts[1]
+    assert starts[0] == starts[1]
 
 
 @pytest.mark.parametrize("make", [DriveEngine, SharedDriveEngine])
@@ -308,7 +308,7 @@ def test_a_request_that_leaves_while_its_end_is_read():
 def test_no_read_for_what_memory_almost_has():
     """The whole blocks are there, and the end would spare a few rows only."""
     engine = DriveEngine(num_blocks=900)
-    prompt, answer = words(BLOCK * 4 + 20), words(10, 2)
+    prompt, answer = words(BLOCK * 4 + 3), words(6, 2)
     engine.run(engine.request(prompt, answer))
     for saved in list(engine.ends._ends.values()):
         engine.ends._on_reuse(next(iter(saved.tails.values()))[1][0])
