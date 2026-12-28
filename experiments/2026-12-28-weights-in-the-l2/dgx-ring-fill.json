@@ -1,5 +1,5 @@
 {
-  "notes": "candidate-91 r12 on the ring of four, and the two prefetch files of this checkout over the image's. The arm without them is candidate-91's tp4-dev.json itself.",
+  "notes": "dgx-ring-before.json, and the two prefetch files of this checkout over the image's.",
   "extends": {
     "config": "experiments/2026-12-27-candidate-91/tp4-dev.json"
   },
@@ -9,6 +9,11 @@
         [
           "{checkout}/cache",
           "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/weights-in-the-l2/kv",
+          "/cache/ds41_kv_nvme",
           "rw"
         ],
         [
@@ -22,6 +27,9 @@
           "ro"
         ]
       ]
+    },
+    "kv_offload": {
+      "capacity_gb": 16
     }
   }
 }

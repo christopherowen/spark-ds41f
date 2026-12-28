@@ -175,9 +175,14 @@ the running container which kernel an arm has. Order: before, fill, fill, before
 
 1. `tools/dgx.sh kernel OUT`, one node, no engine, about 10 minutes: the test of the arriving lines (new fill passes, old fill fails), the pace bench on 64 KiB pages, the window bench for 1 to 4 Sparks.
    If 220 GB/s is not at least as good as its neighbours there, the rate is changed before any boot.
-2. `tools/dgx.sh one OUT`, the same node, about 50 minutes: `dgx-one-fill.json` against `experiments/2026-12-27-candidate-91/tp1.json` with the client of `2026-12-28-start-kernels-before-reads`.
-3. `tools/dgx.sh ring OUT` on the head, all four nodes, about 70 minutes: `dgx-ring-fill.json` against `tp4-dev.json` with `ring-suite.json` (steps of `screen` and `single-stream`: answers,
+2. `tools/dgx.sh one OUT`, the same node, about 50 minutes: `dgx-one-fill.json` against `dgx-one-before.json` with the client of `2026-12-28-start-kernels-before-reads`.
+3. `tools/dgx.sh ring OUT` on the head, all four nodes, about 70 minutes: `dgx-ring-fill.json` against `dgx-ring-before.json` with `ring-suite.json` (steps of `screen` and `single-stream`: answers,
    the engine grid, one stream, prefill at 32K).
+
+`tools/node.sh` runs 1 and 2 on one node, `tools/node.sh ring` runs 3 from the head; its first lines hold the command. It needs a hold that names `weights-in-the-l2` on every node it uses and
+no running container, keeps the heartbeats, puts the checkouts on this branch and afterwards back, and removes its own folder for saved prompts. Those of the served release are not touched.
+The answers and speeds of the boots on one Spark: `tools/compare.py RUNS before-1 fill-1 fill-2 before-2`.
+`dgx.sh`, `node.sh`, `window_bench.py` and `ring-suite.json` have not been run yet; the four profiles were rendered and pass `bin/spark doctor`.
 
 A gain: both `fill` boots beat both `before` boots in decode, the answers at temperature 0 are the same bytes, and neither the first token nor prefill gets slower than the `before` boots differ.
 On the ring the grid's shapes are read by rows, because `wo_bands` was tuned with the fill that lost half of its lines. The window sizes (15, 12, 12 or 15 MB) were too; they are the next variable, not part of this one.
@@ -187,6 +192,14 @@ On the ring the grid's shapes are read by rows, because `wo_bands` was tuned wit
 `exp/2026-12-28-shared-expert-before-routes` (`5e473454b79`) works on r10 and passed its tests, but was never timed. r12 waits for the routes in its native reader and uses that wait to send guesses, so the
 change needs an event there, in C. Bound: 0.117 ms in each of 17.6 layers, 2.0 ms of a step on one Spark at r10. `exp/2026-12-28-weights-in-the-l2` holds a second change, the next layer's weights
 loaded while a layer waits for the drive (`be5109df3e4`). Not timed either; it is worth a look only once a fill delivers its lines.
+
+### For whoever merges the fill (`f673afb8e80`)
+
+- It is the only commit to take: two files of the package and one test. No setting, no switch, no new kernel shape.
+- `l2_prefetch.grid` still sets the number of blocks, but not the rate any more. It can go in a later clean-up.
+- `TODO.md` explains the slow one-block fill as deliberate throttling. The rate is what matters, not the number of blocks: that passage is out of date once this is merged.
+- Window sizes and `wo_bands` were tuned with a fill that lost half of its lines. Tune them again afterwards.
+- With an L2 full of written lines 0.61 of the window arrives instead of 0.23, not all of it.
 
 ## Questions, in order
 
