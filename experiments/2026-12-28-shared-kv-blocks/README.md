@@ -72,7 +72,7 @@ The whole returning turn, first token + the other 63 tokens:
 | Two short questions, everything in memory | 0.92 + 4.33 = 5.25 s | 0.86 + 3.91 = 4.78 s | -9% |
 | The same after the long prompt | 4.93 + 1.55 = 6.47 s | 0.99 + 2.26 = 3.26 s | -50% |
 
-After the long prompt the tokens behind the first one take 0.3 s longer (0.7 s for the short questions): without the change the engine has just computed 189 to 377 tokens again and with them
+Slower: after the long prompt the tokens behind the first one take 0.31 s longer, 12% (0.71 s, 46%, for the short questions). Without the change the engine has just computed 189 to 377 tokens again and with them
 read experts that the answer uses.
 
 76 of the 78 answers are the same. The two others are next turns after the long prompt, where the engine goes on from 189 and 377 tokens before the end without the change and from 13 with it.
@@ -81,7 +81,8 @@ In a third boot (`results/sp4/same-1`) the same next turn gave the same answer f
 ## Runs with 64 KiB pages, written before the first one
 
 `node.sh` on dgx2, image of candidate-91 r12 with each arm's `spark_ds41` mounted over it. Four boots in the order without, with, with, without (`base-1`, `shared-1`, `shared-2`, `base-2`), at most
-80 minutes with the unit tests. The slots without the change are those that `exp/2026-12-28-one-spark-gains-64k` finds for the build; the change has 88 more and a pool of 5,040 blocks.
+80 minutes with the unit tests. The slots without the change are those that `exp/2026-12-28-one-spark-gains-64k` finds for the build (`~/one-spark-gains/out/slots` on dgx3), or 5,640 if it has not found them when the window
+opens; the change has 88 more and a pool of 5,040 blocks.
 
 - All four: one and four requests, chats, short questions, prompts of 30,000 and 100,000 tokens, next turns.
 - `base-1` and `shared-1` also run the prompt of 1,047,000 tokens with the next turns after it. `base-2` and `shared-2` run the same next turns without it. So the answers of `base-1` and `base-2`
