@@ -908,6 +908,17 @@ def test_runner_up_shadow_heat_and_experts_of_every_row_stay(tmp_path: Path):
         assert float(v0.expert_scores[7]) == pytest.approx(1.0, abs=1e-4)
         assert int(pool.slot_last_call[s7]) == int(pool.slot_last_call[s3])
         assert bool(pool.slot_probationary[s7]) is False
+
+        # Reads are lost when an expert goes before a later row used it.
+        _, before = pool.decode_reads()
+        gone = pool._reads_gone
+        pool._count_lost_reads([s7])
+        assert (pool._reads_gone, pool.decode_reads()[1] > before) == (gone + 1, True)
+        pool.slot_last_call[s7] += 1
+        _, before = pool.decode_reads()
+        pool._count_lost_reads([s7, s0])  # expert 0 came from the first fill, not from a read
+        assert (pool._reads_gone, pool.decode_reads()[1] < before) == (gone + 2, True)
+        assert pool.decode_reads()[0] == v0.misses
     finally:
         pool.close()
 
