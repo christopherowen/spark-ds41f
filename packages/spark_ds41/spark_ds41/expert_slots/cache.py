@@ -2540,6 +2540,7 @@ class GlobalExpertSlotPool:
             )
         self.mapped_slots = self.total_slots - self.long_chunk_memory_slots
         self._mapped_arrays: list[_MappedDeviceArray] = []
+        self._spare_buffer_rows = False  # the buffers still have a long chunk's rows
         self._small_steps: int = 0
         self.half_life_steps = float(half_life_steps)
         self._decay = (
@@ -4064,6 +4065,10 @@ class GlobalExpertSlotPool:
                 self._release_memory(mapped, rows)
             elif self.mapped_slots < mapped:
                 self._take_memory_back(mapped, rows)
+            elif self._spare_buffer_rows:
+                torch.cuda.synchronize(self.device)
+                prompt_memory.unmap_tails(rows)
+            self._spare_buffer_rows = False
             return
         if rows >= BORROW_MIN_ROWS and self.mapped_slots == self.total_slots:
             # What PyTorch cached for steps of other sizes would add up beside all the slots.
@@ -4091,6 +4096,7 @@ class GlobalExpertSlotPool:
             array.map_to(array.nbytes // self.total_slots * mapped)
         self._open_slots(self.mapped_slots, mapped)
         self.mapped_slots = mapped
+        self._spare_buffer_rows = True
 
     def _release_memory(self, mapped: int, rows: int) -> None:
         """Leave memory to the first ``mapped`` slots, for a step of ``rows`` tokens."""

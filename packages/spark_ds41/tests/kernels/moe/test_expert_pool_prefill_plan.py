@@ -213,6 +213,13 @@ def test_the_last_layers_of_a_long_chunk_have_more_slots(monkeypatch):
     assert pool.slot_ready_np[:28].all() and not pool.slot_ready_np[28:].any()
     pool.end_long_chunk(40000)
     assert pool.mapped_slots == 28 and ends == [2800]
+    # The next chunk is a usual one: the buffers give up the rows it does not need.
+    kept = []
+    monkeypatch.setattr("spark_ds41.prompt_memory.unmap_tails", kept.append)
+    pool._allocated = True
+    pool.prepare_memory(20000, prompt_under_way=True)
+    pool.prepare_memory(20000, prompt_under_way=True)
+    assert kept == [20000]
 
 
 @pytest.mark.parametrize("slots", [{"long_chunk_memory_slots": 0}, {"long_chunk_memory_slots": 3},
