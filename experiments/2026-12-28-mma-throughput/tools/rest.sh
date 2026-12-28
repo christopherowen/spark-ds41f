@@ -31,6 +31,7 @@ for job in "$@"; do
             MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" compare "${cases[@]}" /w/$here/tools/test_attention_widths.py /w/$here/tools/test_vocab_widths.py /w/$here/tools/test_head_widths.py \
                 $attention::test_candidate_chain_matches_the_release_positions $attention::test_indexer_publishes_candidates $attention::test_indexer_scores_ignore_rows_past_the_extent; wait ;;
         experts-*) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/experts" time "/w/$here/tools/test_expert_shapes.py::test_experts[${job#experts-}]" ;;
+        again-*) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/experts-2" time "/w/$here/tools/test_expert_shapes.py::test_experts[${job#again-}]" ;;  # the second run
         tests*) bash $here/tools/branch_tests.sh "$root/$job" ;;
         eager) bash $here/tools/eager.sh "$root/eager" ;;
         *) echo "unknown job $job" ;;
