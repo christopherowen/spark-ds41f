@@ -108,6 +108,10 @@ n=0; for step in r10 keep price price keep r10; do n=$((n+1)); $here/arm.sh $n-$
 $here/compare.py OUTDIR 1-r10 6-r10 2-keep 5-keep 3-price 4-price
 ```
 
+**On top of better guesses.** `2026-12-28-send-guesses-well` changes the reads of a step as well, so the two gains may not add up. Both changes were put on
+its state of 18:20 UTC (`8afb8847666`) on `exp/2026-12-28-better-draft-choice-on-guesses` (`9791b86ce39`; the same lines are added and removed as on r10).
+After the six boots, in the order guesses, both, both, guesses, as far as the time on the node goes. They add up if both beats guesses by about as much as price beats r10.
+
 ## Recording
 
 `record.sh` with `route_log.patch` (measurement only, not applied on this branch) keeps one token of each step, so every position of a text shows the drafts the
