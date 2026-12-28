@@ -1,0 +1,12 @@
+{
+  "notes": "lent for 64 KiB pages: 1,000 KV blocks always have memory, and 140 more expert slots than the base.",
+  "extends": {
+    "config": "experiments/2026-12-28-kv-memory-for-experts/tp1-shared.json"
+  },
+  "set": {
+    "expert_offload": {
+      "global_slots": 5780,
+      "kv_memory_kept_bytes": 227840000
+    }
+  }
+}

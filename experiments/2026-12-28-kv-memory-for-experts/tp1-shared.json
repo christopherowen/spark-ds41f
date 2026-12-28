@@ -1,0 +1,33 @@
+{
+  "notes": "shared for 64 KiB pages: 5,040 KV blocks, and 88 more expert slots.",
+  "extends": {
+    "config": "experiments/2026-12-28-kv-memory-for-experts/tp1-base.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/kv-memory-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/kv-memory/change",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    },
+    "sizing": {
+      "kv_cache_memory_bytes": 1148313600
+    },
+    "expert_offload": {
+      "global_slots": 5728
+    }
+  }
+}
