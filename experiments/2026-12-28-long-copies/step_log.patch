@@ -65,14 +65,14 @@ diff -ruN a/packages/spark_ds41/spark_ds41/spec_decode/adaptive_verification.py 
                  num_reqs=num_reqs,
 diff -ruN a/packages/spark_ds41/spark_ds41/step_log.py b/packages/spark_ds41/spark_ds41/step_log.py
 --- a/packages/spark_ds41/spark_ds41/step_log.py	1970-01-01 01:00:00
-+++ b/packages/spark_ds41/spark_ds41/step_log.py	2026-12-28 17:59:39
++++ b/packages/spark_ds41/spark_ds41/step_log.py	2026-12-28 18:08:50
 @@ -0,0 +1,52 @@
 +"""Measurement only: the rows, drafts and price of every step, and every main layer's routes.
 +
 +/cache/step-log/mode names the recording. Records are pickles, one after the other, in /cache/step-log/<mode>.pkl:
 +    ("plan", time, requests' slots, scheduled drafts, other rows, draft budget, cutoff, pure decode, fitted price, the fit's sums)
 +    ("source", time, requests' slots, [where the copy starts, drafts offered, drafts after that], drafts, tokens of each)
-+    ("layer", time, view, "decode" or "prompt", routes [rows, 6] or for more than ROWS rows the experts used, how many are missing)
++    ("layer", time, view, "decode" or "prompt", routes [rows, 6] or for more than ROWS rows the experts used, the missing ones)
 +"""
 +import pickle
 +import time
@@ -118,4 +118,4 @@ diff -ruN a/packages/spark_ds41/spark_ds41/step_log.py b/packages/spark_ds41/spa
 +    used = np.unique(routes[(routes >= 0) & (routes < view.num_experts)])
 +    kept = routes if len(routes) <= ROWS else used
 +    _write(("layer", time.perf_counter(), view.view_id, kind, np.array(kept, dtype=np.int16),
-+            int((view.expert_to_slot_np[used] < 0).sum())))
++            used[view.expert_to_slot_np[used] < 0].astype(np.int16)))

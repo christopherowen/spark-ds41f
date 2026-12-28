@@ -84,7 +84,7 @@ if __name__ == "__main__":
             main = [l for l in s["layers"] if l[1] == "decode" or len(l[2]) <= 256]
             live = max((int((l[2][:, 0] >= 0).sum()) for l in main if l[2].ndim == 2), default=0)
             if s["pure"]:
-                rows_.append((live, copied, s["dt"] or np.nan, sum(l[3] for l in s["layers"]), s["price"]))
+                rows_.append((live, copied, s["dt"] or np.nan, sum(len(l[3]) for l in s["layers"]), s["price"]))
                 table.append([f.price(RULES[k](n, copied) or (n, 0), n) for k, f in fits.items()])
                 if s["dt"] and 0.005 <= s["dt"] <= 1.5:
                     for k, f in fits.items():
