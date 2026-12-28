@@ -84,6 +84,49 @@ def test_victims_are_the_slots_the_prompt_misses_least():
     assert 8 not in pool._next_use_victims(15, [])
 
 
+def test_the_last_chunk_gives_the_slots_back_layer_by_layer():
+    pool = _bare_pool()
+    pool.views = [
+        SimpleNamespace(
+            expert_scores=np.zeros(EXPERTS, dtype=np.float32),
+            expert_to_slot_np=np.full(EXPERTS, -1),
+        )
+        for _ in range(4)
+    ]
+    for slot in range(16):
+        pool.views[slot % 4].expert_to_slot_np[slot // 4] = slot
+    pool.plan_prefill("a", 2, 40000, alone=True)
+    pool.plan_prefill("a", 0, 0, alone=True)
+    assert (pool.prefill_layers, pool.closing_layers) == (0, 2)
+    pool.slot_score[:] = 1.0
+    pool.slot_score[0], pool.slot_score[2] = 9.0, 0.0
+
+    pool._next_view = 2  # layer 1 runs: layer 0 is done, its most used expert goes last
+    assert set(pool._next_use_victims(3, [])) == {4, 8, 12}
+    assert set(pool._next_use_victims(4, [])) == {0, 4, 8, 12}
+    assert set(pool._next_use_victims(5, [])) == {0, 4, 8, 12, 2}
+    pool._next_view = 3  # layer 2 runs: layers 0 and 1 are done
+    assert {s % 4 for s in pool._next_use_victims(8, [])} == {0, 1}
+
+    pool.views[2].expert_scores[[1, 20, 21]] = 5.0, 3.0, 1.0  # expert 1 is in memory
+    pool.views[3].expert_scores[[30, 31]] = 4.0, 2.0
+    assert pool._experts_to_read_back(0, set()) == {}  # nothing is done yet
+    assert pool._experts_to_read_back(1, set()) == {3: [30, 31], 2: [20, 21]}
+    assert pool._experts_to_read_back(1, {0, 4}) == {3: [30], 2: [20]}  # two slots are spare
+    assert pool._experts_to_read_back(2, set()) == {3: [30, 31]}  # layer 2 runs already
+    assert pool._experts_to_read_back(3, set()) == {}
+
+    pool.plan_prefill(None, 0, 0, alone=True)
+    assert pool.closing_layers == 0
+    pool.plan_prefill("a", 2, 40000, alone=True)
+    pool.plan_prefill("b", 0, 0, alone=True)  # another prompt's
+    assert pool.closing_layers == 0
+    pool.plan_prefill("a", 2, 40000, alone=True)
+    pool.decode_steps += 1
+    pool.plan_prefill("a", 0, 0, alone=False)  # somebody decodes
+    assert pool.closing_layers == 0
+
+
 def test_use_is_an_average_over_chunks():
     pool = _bare_pool()
     pool.count_prefill_use(1, np.array([3, 3, 3, 3, 5]))
@@ -213,7 +256,7 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
 
     away = 32 if lend else 0  # slots whose memory the prompt takes
 
-    def serve(on: bool) -> tuple[int, int]:
+    def serve(on: bool, last: str | None = "a") -> tuple[int, int, int]:
         pool = GlobalExpertSlotPool(
             meta, total_slots=slots, half_life_steps=32.0, prefill_protect_rows=8,
             prefill_next_use=on, prefill_scratch_in_slots=lend,
@@ -263,9 +306,12 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
             for _ in range(8):  # a decode step between two chunks takes nothing back
                 pool.prepare_memory(1, prompt_under_way=True)
             assert pool.mapped_slots == slots - away
-            pool.plan_prefill(None, 0, 0, alone=True)
+            pool.plan_prefill(last, 0, 0, alone=True)
+            waited = -sum(v.misses for v in views)
             for lid in range(layers):
                 step(lid, chunks[-1][lid])
+            waited += sum(v.misses for v in views)
+            pool.plan_prefill(None, 0, 0, alone=True)
             for _ in range(4):
                 pool.prepare_memory(1, prompt_under_way=False)
             assert pool.mapped_slots == slots
@@ -277,14 +323,16 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
                 where = view.expert_to_slot_np[held]
                 assert (pool.slot_owner_layer[where] == lid).all()
                 assert (pool.slot_owner_expert[where] == held).all()
-            return reads, ahead
+            return reads, ahead, waited
         finally:
             pool.close()
 
-    without, _ = serve(False)
-    with_plan, ahead = serve(True)
+    without, _, _ = serve(False)
+    with_plan, ahead, waited = serve(True)
     assert ahead > 0
     assert with_plan < 0.9 * without, (with_plan, without)
+    # The last chunk reads the later layers' experts back before they are needed.
+    assert waited < serve(True, None)[2]
 
 
 @pytest.mark.parametrize("kept", [EXPERTS, EXPERTS - 16, 8])
