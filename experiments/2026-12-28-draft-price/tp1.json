@@ -1,0 +1,31 @@
+{
+  "notes": "Candidate 91 r12's one-Spark profile for 64 KiB pages, with the spark_ds41 that arm.sh unpacks for a step. The node map is the node's own; the boots run from a checkout of their own.",
+  "extends": {
+    "config": "experiments/2026-12-27-candidate-91/tp1.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-tp1.local.json",
+    "container": {
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/draft-price-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/draft-price/spark_ds41",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    },
+    "deployment": {
+      "path": "{home}/draft-price/repo"
+    }
+  }
+}
