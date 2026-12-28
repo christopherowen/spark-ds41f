@@ -51,7 +51,7 @@ then eight more questions and eight prompts of text and source for fitting.
 | `log-1` | recording on | 44 requests, 3,601 steps used; of the 28 requests both runs made, 28 gave the same answer, on average 0.9% slower (-0.8 to 2.0%) |
 | `off-2` | recording off | stopped by hand during the start, before any request, to free the node |
 
-The recording (5.9 GB) stays on sp6 as `~/read-ahead-runs/log-1.pkl`, sha256
+The recording (9.1 GB) stays on sp6 as `~/read-ahead-runs/log-1.pkl`, sha256
 `c88d32aec9e82c24e0489b50b3e607004e627c64eb2eaa524132632f5866939f`. Memory available at the end of a run was 4.3 to
 4.4 GiB. The recorded states are what they should be: a layer's own router gives the recorded routes for every row, and
 the scaled router gives 99.8% of the engine's own guesses.
