@@ -1386,7 +1386,7 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
     r24 = SparseMlaV41Plan.routes(24, 128, 512, 128, swa_page_size=128, max_rows=2048)
     assert r24.segments == 5
     assert r24.split_max_rows == 0
-    assert r24.decode_max_rows == 9
+    assert r24.decode_max_rows == 24
     assert "split" not in r24.kernels
     assert r24.kernels["extend"][2]["block_H"] == 32
     assert r24.kernels["extend"][2]["threads"] == 256
@@ -1415,6 +1415,12 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
     assert swa24.split_max_rows == 0
     assert swa24.decode_max_rows == 0
     assert list(swa24.kernels) == ["extend"]
+
+    # TP1 (64 heads) and TP2 (32 heads) at the served 512 indexed keys, five segments.
+    for heads, decode, compact in ((64, 6, 12), (32, 12, 24)):
+        routes = SparseMlaV41Plan.routes(heads, 128, 512, 128, swa_page_size=128, max_rows=2048)
+        assert routes.segments == 5
+        assert (routes.split_max_rows, routes.decode_max_rows, routes.extend_compact_max_rows) == (4, decode, compact)
 
     # TP1 (64 heads) and TP2 (32 heads) on full 17-segment layers (swa=128, idx=2048).
     r64 = SparseMlaV41Plan.routes(64, 128, 2048, 64, swa_page_size=1, max_rows=2048)
@@ -1497,7 +1503,7 @@ def test_sparse_mla_tp3_default_cutoff_matches_forced_routes():
     """Default 24-head TP3 plan caps decode at 2 waves without split, and matches
     forced extend bit-for-bit on both sides of the decode_max_rows cutoff."""
     sms = torch.cuda.get_device_properties(DEVICE).multi_processor_count
-    expected_cutoff = max(1, round(9 * sms / 48))
+    expected_cutoff = max(1, round(24 * sms / 48))
     if expected_cutoff < 1:
         pytest.skip(f"needs at least 3 SMs, got {sms}")
 

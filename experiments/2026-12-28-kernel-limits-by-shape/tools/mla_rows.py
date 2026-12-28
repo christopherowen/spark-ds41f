@@ -63,7 +63,7 @@ def main():
                                              idx_lengths=c["idx_len"], idx_page_table=c["table"], kernel=route, scratch=scratch)
                         return launch
 
-                    compare({route: arm(route) for route in plans}, served.kernel_for(rows), lambda i: copies[i]["out"], count=COPIES,
+                    compare({route: arm(route) for route in plans}, served.kernel_for(rows) if served.kernel_for(rows) in plans else "decode", lambda i: copies[i]["out"], count=COPIES,
                             served=lambda i: copies[i]["q"].copy_(copies[i]["q_source"]), note=dict(heads=heads, rows=rows, live=live, indexed=indexed, route=served.kernel_for(rows)))
 
 

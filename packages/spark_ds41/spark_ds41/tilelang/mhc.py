@@ -714,7 +714,6 @@ def finalize_prefill(
             tx = T.get_thread_binding()
             xv = T.alloc_local((VEC,), T.bfloat16)
             wv = T.alloc_local((steps * VEC,), T.bfloat16)
-            cv = T.alloc_local((steps * VEC,), T.bfloat16)
             xq = T.alloc_local((VEC,), T.float8_e4m3fn)
             total = T.alloc_local((1,), T.float32)
             s_val = T.alloc_local((1,), T.float32)
@@ -735,10 +734,6 @@ def finalize_prefill(
                     if chunk < chunks:
                         for v in T.vectorized(VEC):
                             wv[step * VEC + v] = weight[chunk * VEC + v]
-                        # Read before the first store: read step by step, every step waits for L2,
-                        # as no load moves over a store that might be to the same address.
-                        for v in T.vectorized(VEC):
-                            cv[step * VEC + v] = C[pid, chunk * VEC + v]
 
             if tx < 32:
                 rms_l = T.alloc_local((1,), T.float32)
@@ -807,19 +802,15 @@ def finalize_prefill(
                 for step in T.unroll(steps):
                     chunk = step * workers + worker
                     if chunk < chunks:
-                        # In place: the weights' registers are free again before the casts.
+                        for v in T.vectorized(VEC):
+                            xv[v] = C[pid, chunk * VEC + v]
                         for v in T.unroll(VEC):
-                            cv[step * VEC + v] = T.Cast(
+                            xv[v] = T.Cast(
                                 T.bfloat16,
-                                T.Cast(T.float32, cv[step * VEC + v])
+                                T.Cast(T.float32, xv[v])
                                 * total[0]
                                 * T.Cast(T.float32, wv[step * VEC + v]),
                             )
-                for step in T.unroll(steps):
-                    chunk = step * workers + worker
-                    if chunk < chunks:
-                        for v in T.unroll(VEC):
-                            xv[v] = cv[step * VEC + v]
                         if write_bf16:
                             for v in T.vectorized(VEC):
                                 y[pid, chunk * VEC + v] = xv[v]
