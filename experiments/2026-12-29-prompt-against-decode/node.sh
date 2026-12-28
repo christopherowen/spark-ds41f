@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The repair of the window of continued turns, on one node without another engine.
 #   node.sh tests                       the unit tests, with the GPU: the new tests on BASE's code, where they must fail, then all of them on this commit. About 3 minutes
-#   node.sh boots SLOTS PROMPT_SLOTS    one Spark's engine with BASE's code, then with this commit's; turns.py asks both, nearer.py compares. About 30 minutes
+#   node.sh boots SLOTS PROMPT_SLOTS    one Spark's engine with BASE's code, then with this commit's; turns.py asks both, nearer.py compares. About 35 minutes
 # Needs the r12 image, and for the boots the packed Engram files for one Spark and 58 GiB of free disk. Runs only while the holder in ~/spark-hold.json names
-# "prompt-against-decode"; it writes neither the hold nor its heartbeat and touches no container but its own (spark-ds41f-turns). Results: ~/prompt-against-decode/out.
+# "prompt-against-decode"; with sonar-turns.patch applied to a copy of Sonar in ~/prompt-against-decode/sonar it runs that too. It writes neither the hold nor its heartbeat and touches no container but its own (spark-ds41f-turns). Results: ~/prompt-against-decode/out.
 set -uo pipefail
 BASE=${BASE:-1a83e62e2bf} KV=2751463424 IMAGE=spark-ds41f:exp-candidate-91-r12 name=spark-ds41f-turns
 main=~/projects/spark-ds41f work=~/prompt-against-decode repo=~/prompt-against-decode/repo out=~/prompt-against-decode/out
@@ -42,14 +42,17 @@ boot() {  # boot NAME COMMIT
     bin/spark --cluster-config $here/boot.local.json cluster start --apply --replace --change-shape --unqualified-shape > "$dir/start.txt" 2>&1 || { docker logs $name > "$dir/engine.log" 2>&1; stop "$1 did not start, see $1/"; }
     timeout 1200 python3 $here/turns.py http://127.0.0.1:8000 "$dir/turns.json" > "$dir/turns.txt" 2>&1
     say "$1, spark_ds41 of $(git log -1 --format=%h "$2"): exit $?, $(tail -1 "$dir/turns.txt")"
+    [[ -d $work/sonar ]] && (cd $work/sonar && timeout 400 python3 -c 'import json; from sonar import determinism as d
+rows = d.next_turns(d.Client("http://127.0.0.1:8000", extra_body={"chat_template_kwargs": {"enable_thinking": False}}), d.PROMPTS[:2])
+print(json.dumps(rows, indent=1)); print("sonar-turns.patch,", len(rows), "next turns:", d._diffs(rows))' > "$dir/sonar.txt" 2>&1; say "$1, $(tail -1 "$dir/sonar.txt")")
     docker logs --timestamps $name > "$dir/engine.log" 2>&1
     bin/spark --cluster-config $here/boot.local.json cluster stop --apply > "$dir/stop.txt" 2>&1
 }
 
 case ${1:-} in
 tests)
+    [[ -d $work/sonar ]] && (cd $work/sonar && python3 -m unittest tests.test_probes > "$out/sonar-test.txt" 2>&1; say "sonar-turns.patch: $(tail -1 "$out/sonar-test.txt")")
     core=tests/v1/core replay=tests/kernels/attention/test_deepseek_v41_ced_replay.py
-    # on the old code: the new kernel test, and the same stand-in engine without what it cannot import
     tests before "$BASE" $replay -k "next_turn or chunkings"
     tests after HEAD $replay tests/v1/attention/test_deepseek_v41_ced_metadata.py $core/test_ced_prefix_window.py $core/test_ced_prefix_restore.py $core/test_saved_ends.py \
         $core/test_decoder_rows_reach_every_node.py $core/test_mid_size_prompts_pass.py tests/v1/worker/test_prompt_rows.py tests/models/test_deepseek_v4_1_ced_model.py \

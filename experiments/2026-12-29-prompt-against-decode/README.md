@@ -1,6 +1,7 @@
 # Does a word's row depend on whether it was decoded or part of the prompt?
 
-**Status: cause found in the source, repair and tests written, nothing run yet.**
+**Status: cause found in the source, repair, tests and scripts written, nothing run yet.** `exp/2026-12-29-fix-continued-turns` has the
+same repair and tests on candidate-91's fixes (`8090b70965a`).
 
 Base: `1a83e62e2bf` (one Spark's build). The code concerned is the same for every shape.
 
@@ -63,12 +64,48 @@ further back than the cached rows go. The workers no longer guess from two token
 - `test_next_turn_rows_are_the_decoded_rows` (`packages/spark_ds41/tests/kernels/attention/test_deepseek_v41_ced_replay.py`):
   three decoder layers on the real kernels. A next turn that starts at the answer's end, or 2, 16 or 46 rows before it, must
   give every token the row that decoding gave it, bit for bit.
+- `test_decoder_rows_reach_every_node.py`: the new field goes through the engine's own message queue to a reader on the same
+  node (shared memory) and to one on another node (socket), for a short prompt and for one that travels packed. If one node had
+  it and another had not, their windows would differ.
+- `test_saved_ends.py`: its stand-in engine had the same wrong rule written into it, so it could not see the fault. It now uses the real
+  `replay_rows` and what the scheduler tells the workers, and every decoder row records from where on it saw its window. All its
+  conversations check that, the random ones too. New: four turns in a row keep the start of the first one's replay; a turn
+  with more than 128 new tokens and a turn that was preempted get no start and rebuild their own replay.
 - `test_a_continued_request_sees_its_whole_window` and an addition to `test_multiturn_post_decode_prefix_extension`: the
-  bounds, and what the scheduler tells the workers. Neither needs a GPU.
-- `turns.py URL OUT.json`: the same question to a running engine. One conversation is continued from six starting points and
-  computed cold twice. All six must agree to the last bit of every word's probability. The different answers are then read back
-  with `prompt_logprobs`, which computes every row through every layer as the checkpoint's own code does. That tells which side
-  is nearer to it.
+  bounds, and what the scheduler says about a request with and without cached decoder rows.
+
+## Three questions to the source
+
+1. **Does the field reach the other nodes?** `NewRequestData` is sent with `pickle`, and its `__getstate__` copies the whole
+   `__dict__`, so a field set at run time goes along. The queue test settles it.
+2. **Is the start right for a preempted, a loaded and a twice continued request?** A preempted one loses it when its blocks are
+   freed, and the lookup afterwards refuses every request that was preempted. One that takes blocks from the drive loses it in
+   `allocate_slots`, because those blocks bring no decoder rows. A continued one saves its end with the start it inherited, not with its own.
+3. **More than 128 new tokens?** Then the turn starts at or before its own replay start, gets no cached decoder rows and no start. Its last 128
+   rows are computed from nothing, each with the window back to the replay start: DeepSeek's bounded replay, as in a cold prompt.
+   The stand-in engine asserts for every request that it has a start exactly when it begins after its own replay start.
+
+The drafter's window does not change. Its own rows start after the prompt, 128 tokens past the bound, and the prompt's rows
+only write its cache.
+
+## Which side is nearer to DeepSeek's arithmetic
+
+`turns.py URL OUT.json` asks a running engine, `nearer.py BEFORE.json AFTER.json` compares two builds (`node.sh boots`, one Spark).
+
+- **The same to the last bit?** Four conversations go on from six starting points each. All six must give the same words with the same
+  probabilities.
+- **Nearer or farther?** 24 conversations with next turns of 15 to 110 tokens. The answers of both builds are read back with
+  `prompt_logprobs`, which computes every row through every layer, as the checkpoint's own `inference/model.py` does. The
+  distance at a word is half the sum of the differences between the probabilities of the most likely words. It is taken at the first word of
+  the answer and as the mean up to the word where the two builds part.
+
+If the repair is not clearly nearer, it is not taken (decided before the runs).
+
+## Sonar
+
+No scenario continues a conversation after its answer, so none could see this. `sonar-turns.patch` adds one
+(`determinism --turns`, for `c9874c1`, not sent anywhere): the first turn is asked with 0, 1, 2, 8, 31 and 63 tokens less, the same next turn
+follows, and all answers must be equal in tokens and log probabilities. It is off by default, so recorded suites keep their meaning.
 
 ## What stays different
 
