@@ -1577,6 +1577,53 @@ def test_online_step_cost_model_converges_and_ignores_outliers():
     assert 0.04 <= model.row_cost(8) <= 0.07
 
 
+def test_online_row_cost_keeps_steps_with_long_copies_apart():
+    """A copy's 16 rows share experts: 0.2 s + 0.015 s a row. Other steps: 0.06 s + 0.024 s."""
+    model = adaptive_module.OnlineStepCostModel(prior_row_cost=0.38)
+    t = 0.0
+
+    def run(steps, reqs, copying, base, row, rows_of):
+        nonlocal t
+        for step in range(steps):
+            rows = rows_of(step)
+            model.copying = copying
+            model.observe(now_s=t, num_reqs=reqs, rows=rows, pure_decode=True)
+            t += base + row * rows
+
+    run(40, 1, False, 0.06, 0.024, lambda i: 1 + i % 6)
+    model.copying = False
+    before = model.row_cost(1)
+    assert before == pytest.approx(0.4, abs=0.03)
+    run(60, 1, True, 0.2, 0.015, lambda i: 12 + i % 5)
+    # The copy's last step is filed by the first step after it, under the copies.
+    run(1, 1, False, 0.06, 0.024, lambda i: 4)
+    assert model.row_cost(1) == pytest.approx(before, abs=1e-3)
+    model.copying = True
+    assert model.row_cost(1) < 0.15
+    # Four long copies take over 1.5 s a step; a pause of that length is still no step.
+    run(30, 4, True, 0.1, 0.032, lambda i: 40 + 8 * (i % 4))
+    assert model.row_cost(4) == pytest.approx(0.32, abs=0.04)
+    weight = model._stats[1][0]
+    model.copying = False
+    model.observe(now_s=t, num_reqs=1, rows=4, pure_decode=True)
+    model.observe(now_s=t + 2.0, num_reqs=1, rows=4, pure_decode=True)
+    assert model._stats[1][0] == weight
+
+
+def test_a_step_is_priced_as_a_copying_one_when_a_request_copies_a_long_passage():
+    confs = np.full((2, 15), 0.95, dtype=np.float32)
+    mgr = make_manager(confs, row_cost=0.38, online_row_cost=True)
+    mgr.calibrated_confidence = True
+    mgr.num_draft_steps = 5
+    mgr.req_states.req_id_to_index = {"r0": 0, "r1": 1}
+    for drafts, copying in ((5, False), (15, True), (6, True), (3, False)):
+        mgr.get_num_tokens(
+            {"r0": 1 + drafts, "r1": 6},
+            {"r0": list(range(drafts)), "r1": [1, 2, 3, 4, 5]},
+        )
+        assert mgr._online_cost.copying is copying
+
+
 def test_online_row_cost_observes_the_rows_the_device_kept():
     """The fit's row count for a one-stream step is its live rows, not those laid out."""
     confs = np.array([[0.15, 0.15, 0.15, 0.15, 0.15]], dtype=np.float32)
