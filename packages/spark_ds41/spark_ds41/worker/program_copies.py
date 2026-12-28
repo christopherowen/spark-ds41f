@@ -2,9 +2,8 @@
 """Moves the host's copies of loaded GPU programs out of memory.
 
 Torch, cuBLAS and TileLang load GPU programs (ELF files for CUDA) whole, and the loader and
-the CUDA driver each keep a copy of every one in ordinary memory, and the driver also the
-image it made of it for the GPU: 1.1 GiB in an engine that is ready to serve. They are read
-again only when a kernel starts for the first time. Here
+the CUDA driver each keep a copy of every one in ordinary memory: 0.9 GiB in an engine that
+is ready to serve. They are read again only when a kernel starts for the first time. Here
 their pages become a private mapping of an unlinked file with the same bytes, which the
 kernel can drop and read again. A reader sees no difference, and a writer gets a page of its
 own, as it would have. Nothing writes to a program once it is loaded, so call this when no
@@ -17,7 +16,6 @@ import ctypes
 import mmap
 import os
 import re
-import struct
 from collections.abc import Iterator
 
 import numpy as np
@@ -26,9 +24,8 @@ _PAGE = mmap.PAGESIZE
 _MAGIC = np.frombuffer(b"\x7fELF\x02\x01\x01\x41", dtype=np.uint64)[0]  # an ELF file for CUDA
 _MACHINE_CUDA = 190
 _PIECE = 64 << 20
-_MIN_IMAGE = 1 << 20
 _MADV_PAGEOUT = 21
-_MAP_FIXED = 0x10
+_MREMAP_TO = 1 | 2  # MREMAP_MAYMOVE | MREMAP_FIXED
 
 
 def _anonymous_runs(maps: str, pagemap: int) -> Iterator[tuple[int, int]]:
@@ -44,92 +41,59 @@ def _anonymous_runs(maps: str, pagemap: int) -> Iterator[tuple[int, int]]:
             yield start + int(first) * _PAGE, start + int(last) * _PAGE
 
 
-def find_programs(memory: int) -> list[tuple[int, int]]:
-    """(start, end) of every GPU program in this process's anonymous memory, given its
-    open ``/proc/self/mem``."""
-    found = []
+def find_programs() -> list[tuple[int, int]]:
+    """(start, end) of every GPU program in this process's anonymous memory. For the
+    driver's image of a large program, a large allocation with some tables before the
+    program, these are the allocation's."""
+    found: list[tuple[int, int]] = []
     with open("/proc/self/maps") as f:
         maps = f.read()
+    memory = os.open("/proc/self/mem", os.O_RDONLY)
     pagemap = os.open("/proc/self/pagemap", os.O_RDONLY)
+    # Not from malloc, whose freed pieces would keep what they held.
+    piece = mmap.mmap(-1, _PIECE)
+    words = held = sizes = np.frombuffer(piece, dtype=np.uint64)
     try:
         for start, end in _anonymous_runs(maps, pagemap):
             past = start  # the end of the last program: another may lie inside one
+            allocation = (0, 0)
             for at in range(start, end, _PIECE):
+                size = min(_PIECE, end - at)
                 try:
-                    words = np.frombuffer(
-                        os.pread(memory, min(_PIECE, end - at), at), dtype=np.uint64
-                    )
+                    if os.preadv(memory, [memoryview(piece)[:size]], at) != size:
+                        break
                 except OSError:  # freed since
                     break
-                for index in np.flatnonzero(words == _MAGIC):
-                    program = at + int(index) * 8
+                held = words[: size // 8]
+                # malloc gives a large allocation pages of its own: no previous size, then
+                # its size with the flag for that.
+                sizes = held[1 :: _PAGE // 8]
+                own = np.flatnonzero((held[:: _PAGE // 8] == 0) & (sizes % _PAGE == 2))
+                own = [(at + int(i) * _PAGE, at + int(i) * _PAGE + int(sizes[i]) - 2) for i in own]
+                for index in np.flatnonzero(held == _MAGIC).tolist():
+                    program = at + index * 8
                     if program < past or program + 64 > end:
                         continue
                     header = os.pread(memory, 64, program)
-                    (machine,) = struct.unpack_from("<H", header, 18)
-                    (sections,) = struct.unpack_from("<Q", header, 40)
-                    entry, count = struct.unpack_from("<HH", header, 58)
-                    past_it = program + sections + entry * count
-                    if machine == _MACHINE_CUDA and entry == 64 and past_it <= end:
-                        found.append((program, past_it))
-                        past = past_it
+                    machine = int.from_bytes(header[18:20], "little")
+                    sections = int.from_bytes(header[40:48], "little")
+                    entry = int.from_bytes(header[58:60], "little")
+                    count = int.from_bytes(header[60:62], "little")
+                    program_end = program + sections + entry * count
+                    if machine != _MACHINE_CUDA or entry != 64 or program_end > end:
+                        continue
+                    while own and own[0][0] < program:
+                        allocation = own.pop(0)
+                    first, last = allocation
+                    if last < program_end or last - first > 1.25 * (program_end - program):
+                        first, last = program, program_end
+                    found.append((first, last))
+                    past = last
     finally:
+        del words, held, sizes
+        piece.close()
         os.close(pagemap)
-    return found
-
-
-def _large_allocations(memory: int) -> list[tuple[int, int]]:
-    """(start, end) of malloc's mappings of a single large allocation: a page that starts
-    with no previous size and a size of whole pages with the flag for "mapped"."""
-    found = []
-    with open("/proc/self/maps") as f:
-        maps = f.read()
-    pagemap = os.open("/proc/self/pagemap", os.O_RDONLY)
-    try:
-        for start, end in _anonymous_runs(maps, pagemap):
-            for at in range(start, end, _PIECE):
-                try:
-                    data = os.pread(memory, min(_PIECE, end - at), at)
-                except OSError:
-                    break
-                words = np.frombuffer(data, dtype=np.uint64).reshape(-1, _PAGE // 8)
-                size = words[:, 1]
-                whole = (words[:, 0] == 0) & (size % _PAGE == 2) & (size >= _MIN_IMAGE)
-                for page in np.flatnonzero(whole & (size < 1 << 30)):
-                    first = at + int(page) * _PAGE
-                    found.append((first, first + int(size[page]) - 2))
-    finally:
-        os.close(pagemap)
-    return found
-
-
-def find_images(programs: list[tuple[int, int]], memory: int) -> list[tuple[int, int]]:
-    """(start, end) of the driver's images of the large ``programs``: allocations a little
-    larger than a program, with the program's bytes at other places."""
-    large = {}  # one copy of each
-    for start, end in programs:
-        if end - start >= _MIN_IMAGE:
-            large[end - start, os.pread(memory, 4096, (start + end) // 2)] = start
-    found = []
-    for start, end in _large_allocations(memory):
-        try:
-            data = os.pread(memory, end - start, start)
-        except OSError:  # not an allocation, or freed since
-            continue
-        if len(data) != end - start or data[16:23] == b"\x7fELF\x02\x01\x01":
-            continue
-        step = len(data) // 9 // 16 * 16
-        samples = [data[at : at + 64] for at in range(step, 9 * step, step)]
-        samples = [sample for sample in samples if any(sample)]
-        if len(samples) < 6:
-            continue
-        for (size, _), program_start in large.items():
-            if not 0.8 * len(data) <= size <= len(data):
-                continue
-            program = os.pread(memory, size, program_start)
-            if sum(sample in program for sample in samples) >= len(samples) - 1:
-                found.append((start, end))
-                break
+        os.close(memory)
     return found
 
 
@@ -147,54 +111,49 @@ def _batches(spans: list[tuple[int, int]]) -> Iterator[list[tuple[int, int]]]:
         yield batch
 
 
-def move_to_file(spans: list[tuple[int, int]], directory: str, memory: int) -> int:
-    """Give the whole pages of ``spans`` a file in ``directory`` instead of memory.
-    Returns their bytes."""
+def _libc() -> ctypes.CDLL:
     libc = ctypes.CDLL(None, use_errno=True)
-    libc.mmap.restype = ctypes.c_void_p
-    libc.mmap.argtypes = (
-        ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long,
-    )
-    libc.madvise.argtypes = (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int)
-    moved = 0
+    pointer, size, number = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int
+    libc.mmap.restype = libc.mremap.restype = pointer
+    libc.mmap.argtypes = (pointer, size, number, number, number, ctypes.c_long)
+    libc.mremap.argtypes = (pointer, size, size, number, pointer)
+    libc.munmap.argtypes = (pointer, size)
+    libc.madvise.argtypes = (pointer, size, number)
+    libc.memcmp.argtypes = (pointer, pointer, size)
+    return libc
+
+
+def move_programs_to_file(directory: str) -> tuple[int, int]:
+    """Give the whole pages of every GPU program in this process's memory a file in
+    ``directory`` instead. Returns the number of programs and the bytes moved."""
+    programs = find_programs()
+    libc = _libc()
+    moved = offset = 0
     fd = os.open(directory, os.O_TMPFILE | os.O_RDWR | os.O_CLOEXEC, 0o600)
     try:
-        for batch in _batches(spans):
-            held = []
-            offset = moved
+        for batch in _batches(programs):
+            begin = offset
             for address, size in batch:
-                data = os.pread(memory, size, address)
-                if len(data) != size or os.pwrite(fd, data, offset) != size:
+                if os.pwrite(fd, (ctypes.c_char * size).from_address(address), offset) != size:
                     raise OSError(f"cannot write {size} bytes of GPU programs to {directory}")
-                held.append((address, size, offset, data))
                 offset += size
             os.fdatasync(fd)  # a clean page can be dropped
-            for address, size, offset, data in held:
-                if os.pread(memory, size, address) != data:
-                    continue  # still being written
-                if (
-                    libc.mmap(
-                        address, size, mmap.PROT_READ | mmap.PROT_WRITE,
-                        mmap.MAP_PRIVATE | _MAP_FIXED, fd, offset,
-                    )
-                    != address
-                ):
+            at = begin
+            for address, size in batch:
+                file = libc.mmap(
+                    None, size, mmap.PROT_READ | mmap.PROT_WRITE, mmap.MAP_PRIVATE, fd, at
+                )
+                if file == ctypes.c_void_p(-1).value:
+                    raise OSError(ctypes.get_errno(), "cannot map the GPU programs' file")
+                at += size
+                if libc.memcmp(file, address, size) != 0:  # written to since
+                    libc.munmap(file, size)
+                    continue
+                if libc.mremap(file, size, size, _MREMAP_TO, address) != address:
                     raise OSError(ctypes.get_errno(), "cannot map the GPU programs' file")
                 libc.madvise(address, size, _MADV_PAGEOUT)
-            moved = offset + size
-            os.posix_fadvise(fd, 0, moved, os.POSIX_FADV_DONTNEED)
+                moved += size
+            os.posix_fadvise(fd, begin, offset - begin, os.POSIX_FADV_DONTNEED)
     finally:
         os.close(fd)
-    return moved
-
-
-def move_program_copies_to_file(directory: str) -> tuple[int, int]:
-    """Move every GPU program's host copies and images to a file in ``directory``.
-    Returns how many there were and their bytes."""
-    memory = os.open("/proc/self/mem", os.O_RDONLY)
-    try:
-        spans = find_programs(memory)
-        spans += find_images(spans, memory)
-        return len(spans), move_to_file(spans, directory, memory)
-    finally:
-        os.close(memory)
+    return len(programs), moved

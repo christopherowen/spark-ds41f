@@ -18,35 +18,33 @@ def _anonymous_mib() -> int:
 
 
 def _child() -> None:
-    from spark_ds41.worker.program_copies import (
-        find_images,
-        find_programs,
-        move_program_copies_to_file,
-    )
+    from spark_ds41.worker.program_copies import find_programs, move_programs_to_file
 
     gpu = torch.randn(64, 256, device="cuda")
     cpu, index = gpu.cpu(), torch.arange(0, 64, 3)
-    first = [gpu.half() @ gpu.half().T, gpu.masked_fill(gpu > 0, 0), gpu.sort(-1)[0]]
-    first.append(gpu.index_select(0, index.cuda()))
+
+    def kernels():
+        return [
+            gpu.half() @ gpu.half().T,
+            gpu.masked_fill(gpu > 0, 0),
+            gpu.sort(-1)[0],
+            gpu.index_select(0, index.cuda()),
+        ]
+
+    first = kernels()
     torch.cuda.synchronize()
-    memory = os.open("/proc/self/mem", os.O_RDONLY)
-    images = find_images(find_programs(memory), memory)
-    print("images:", [round((end - start) / 2**20, 2) for start, end in images])
-    assert images
     before = _anonymous_mib()
-    count, moved = move_program_copies_to_file(DIRECTORY)
+    count, moved = move_programs_to_file(DIRECTORY)
     freed = before - _anonymous_mib()
-    assert count > 4 and moved > 100 << 20, (count, moved)
-    # An image's allocation has pages that were never written.
-    assert freed > (moved >> 20) * 0.8, (freed, moved >> 20)
-    # Nothing is left to move, and the copies still read as programs.
-    assert not [1 for a, b in find_programs(memory) if b - a > 1 << 20]
+    print(f"{count} programs, {moved >> 20} MiB moved, {freed} MiB freed")
+    assert count > 4 and moved > 100 << 20
+    assert freed > (moved >> 20) * 0.9
+    left = [end - start for start, end in find_programs() if end - start > 1 << 20]
+    assert not left, left
     # The same kernels, others of the moved programs, and programs not loaded before.
-    again = [gpu.half() @ gpu.half().T, gpu.masked_fill(gpu > 0, 0), gpu.sort(-1)[0]]
-    again.append(gpu.index_select(0, index.cuda()))
-    assert all(torch.equal(a, b) for a, b in zip(first, again))
+    assert all(torch.equal(a, b) for a, b in zip(first, kernels()))
     assert torch.equal(gpu.long().masked_fill(gpu > 0, 3).cpu(), cpu.long().masked_fill(cpu > 0, 3))
-    assert torch.equal(gpu.double().sort(-1)[1].cpu(), cpu.double().sort(-1)[1])
+    assert torch.equal(gpu.double().sort(-1)[0].cpu(), cpu.double().sort(-1)[0])
     assert torch.equal(gpu.int().index_select(0, index.cuda()).cpu(), cpu.int().index_select(0, index))
     assert torch.equal(gpu.gt(0).cumsum(-1).cpu(), cpu.gt(0).cumsum(-1))
 

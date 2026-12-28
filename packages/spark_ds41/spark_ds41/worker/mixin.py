@@ -327,7 +327,7 @@ def _move_program_copies(worker: Any) -> None:
     """On one Spark, where every GiB holds 60 more experts, keep the host's copies of the
     loaded GPU programs in a file. No other thread uses CUDA yet."""
     from spark_ds41.cluster_features import get_expert_offload_config
-    from spark_ds41.worker.program_copies import move_program_copies_to_file
+    from spark_ds41.worker.program_copies import move_programs_to_file
 
     config = get_expert_offload_config(worker.vllm_config)
     if (
@@ -338,7 +338,7 @@ def _move_program_copies(worker: Any) -> None:
         return
     started = time.perf_counter()
     try:
-        count, moved = move_program_copies_to_file(config.cache_dir)
+        count, moved = move_programs_to_file(config.cache_dir)
     except OSError as error:
         logger.warning("The host's copies of the GPU programs stay in memory: %s", error)
         return
