@@ -1,0 +1,632 @@
+diff --git a/sparknet/oneshot/host_memory.py b/sparknet/oneshot/host_memory.py
+new file mode 100644
+index 0000000..47cdf7b
+--- /dev/null
++++ b/sparknet/oneshot/host_memory.py
+@@ -0,0 +1,133 @@
++"""The one place that takes host memory for kernels to read: fast and never aged.
++
++Do not remove the lock: registering alone gave kernels wrong words. On GB10 a kernel
++reads registered host memory through the host's page tables, which is what lets the GPU's
++L2 cache it. ``cudaHostRegister`` keeps the pages in place but leaves them in Linux's
++ageing, which clears their accessed bits, and the GPU's next read of such a page is a
++fault. The likely cause of the wrong words is NVIDIA's driver: after a read fault it
++flushes the GPU's TLB only on hosts with 4 KiB pages (``uvm_ats_faults.c``, 580 series),
++and ours have 64 KiB pages. Linux does not age locked memory, nor anonymous memory where
++no swap is allowed, but that depends on how the container was started. Both calls are
++needed: the registration keeps the page where it is, the lock keeps its accessed bit.
++"""
++
++from __future__ import annotations
++
++import ctypes
++import mmap
++import os
++import resource
++from pathlib import Path
++
++_libc: ctypes.CDLL | None = None
++_cudart: ctypes.CDLL | None = None
++
++
++def _load_libc() -> ctypes.CDLL:
++    global _libc
++    if _libc is None:
++        libc = ctypes.CDLL(None, use_errno=True)
++        libc.mlock.restype = ctypes.c_int
++        libc.mlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
++        _libc = libc
++    return _libc
++
++
++def _load_cudart() -> ctypes.CDLL:
++    global _cudart
++    if _cudart is None:
++        cudart = ctypes.CDLL("libcudart.so")
++        cudart.cudaHostRegister.restype = ctypes.c_int
++        cudart.cudaHostRegister.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_uint]
++        cudart.cudaHostUnregister.restype = ctypes.c_int
++        cudart.cudaHostUnregister.argtypes = [ctypes.c_void_p]
++        cudart.cudaHostGetDevicePointer.restype = ctypes.c_int
++        cudart.cudaHostGetDevicePointer.argtypes = [
++            ctypes.POINTER(ctypes.c_uint64), ctypes.c_void_p, ctypes.c_uint,
++        ]
++        _cudart = cudart
++    return _cudart
++
++
++def is_locked(address: int, nbytes: int) -> bool:
++    """Whether locked mappings cover the whole range, by ``/proc/self/smaps``."""
++    end = address + nbytes
++    covered = address
++    start = stop = 0
++    with Path("/proc/self/smaps").open() as smaps:
++        for line in smaps:
++            head, _, rest = line.partition(" ")
++            if not head.endswith(":"):
++                start, stop = (int(part, 16) for part in head.split("-"))
++            elif head == "VmFlags:" and start <= covered < stop:
++                if "lo" not in rest.split():
++                    return False
++                covered = stop
++                if covered >= end:
++                    return True
++    return False
++
++
++def lock(address: int, nbytes: int, purpose: str) -> None:
++    """Lock a range in memory and check that the lock holds, or raise."""
++    if _load_libc().mlock(address, nbytes) == 0:
++        if is_locked(address, nbytes):
++            return
++        reason = "the kernel does not list the range as locked"
++    else:
++        reason = os.strerror(ctypes.get_errno())
++    soft, _ = resource.getrlimit(resource.RLIMIT_MEMLOCK)
++    limit = "none" if soft == resource.RLIM_INFINITY else f"{soft} bytes"
++    raise RuntimeError(
++        f"cannot lock {nbytes} bytes of host memory for {purpose}: {reason} (limit on "
++        f"locked memory: {limit}). Kernels read this memory, and unlocked it can give "
++        "them wrong data. A container needs --ulimit=memlock=-1:-1"
++    )
++
++
++class LockedHostMemory:
++    """Locked host memory registered with CUDA: zeroed private memory of ``nbytes``, or
++    a ``mapping`` that the caller made and closes. ``address`` is the processor's and
++    the network card's, ``device_address`` the GPU's."""
++
++    def __init__(self, nbytes: int, purpose: str, *, mapping: mmap.mmap | None = None) -> None:
++        self.nbytes = int(nbytes)
++        self.address = self.device_address = 0
++        self._own = mapping is None
++        self._map = mapping
++        if mapping is None:
++            self._map = mmap.mmap(
++                -1, self.nbytes, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS
++            )
++        self._anchor = (ctypes.c_char * self.nbytes).from_buffer(self._map)
++        address = ctypes.addressof(self._anchor)
++        try:
++            if self._own:
++                ctypes.memset(address, 0, self.nbytes)
++            lock(address, self.nbytes, purpose)
++            cudart = _load_cudart()
++            # cudaHostRegisterMapped = 2
++            err = cudart.cudaHostRegister(address, self.nbytes, 2)
++            if err != 0:
++                raise RuntimeError(
++                    f"cudaHostRegister of {self.nbytes} bytes for {purpose} failed: {err}"
++                )
++            self.address = address
++            device = ctypes.c_uint64(0)
++            err = cudart.cudaHostGetDevicePointer(ctypes.byref(device), address, 0)
++            if err != 0:
++                raise RuntimeError(f"cudaHostGetDevicePointer for {purpose} failed: {err}")
++            self.device_address = int(device.value)
++        except BaseException:
++            self.close()
++            raise
++
++    def close(self) -> None:
++        """Unregister, and unmap memory of our own. Unmapping ends the lock."""
++        if self.address:
++            _load_cudart().cudaHostUnregister(self.address)
++            self.address = self.device_address = 0
++        self._anchor = None
++        if self._own and self._map is not None:
++            self._map.close()
++        self._map = None
+diff --git a/sparknet/oneshot/mesh.py b/sparknet/oneshot/mesh.py
+index 98107f0..88b97dd 100644
+--- a/sparknet/oneshot/mesh.py
++++ b/sparknet/oneshot/mesh.py
+@@ -1,6 +1,6 @@
+ """Zero-SM Direct-MR 4-node RoCE mesh collectives (``DirectMesh``).
+ 
+-Allocates a single GPU-visible mapped UMA slab (``cudaHostAllocMapped``),
++Allocates a single GPU-visible UMA slab (``host_memory.LockedHostMemory``),
+ registers it directly with ConnectX-7 HCAs via ``roce_mesh_t``, and drives
+ large all-gather and all-to-all collectives from a dedicated C worker thread
+ synchronized with CUDA streams via ``cuStreamWriteValue64_v2`` and
+@@ -19,6 +19,7 @@ import torch.distributed as dist
+ from torch.distributed import ProcessGroup
+ 
+ from ._proxy import _traffic_class, load as _load_proxy_library
++from .host_memory import LockedHostMemory
+ from .runtime import (
+     _gid_networks,
+     _resolve_hca_topology,
+@@ -53,8 +54,6 @@ class _CudaArrayView:
+ 
+ _BOUND = False
+ _LIBCUDA: ctypes.CDLL | None = None
+-_LIBCUDART: ctypes.CDLL | None = None
+-_LIBC: ctypes.CDLL | None = None
+ 
+ 
+ def _bind_mesh_symbols(lib: ctypes.CDLL) -> None:
+@@ -142,8 +141,8 @@ def _bind_mesh_symbols(lib: ctypes.CDLL) -> None:
+     _BOUND = True
+ 
+ 
+-def _load_cuda_libs() -> tuple[ctypes.CDLL, ctypes.CDLL]:
+-    global _LIBCUDA, _LIBCUDART
++def _load_libcuda() -> ctypes.CDLL:
++    global _LIBCUDA
+     if _LIBCUDA is None:
+         libcuda = ctypes.CDLL("libcuda.so.1")
+         libcuda.cuStreamWriteValue64_v2.restype = ctypes.c_int
+@@ -161,56 +160,7 @@ def _load_cuda_libs() -> tuple[ctypes.CDLL, ctypes.CDLL]:
+             ctypes.c_uint,
+         ]
+         _LIBCUDA = libcuda
+-    if _LIBCUDART is None:
+-        libcudart = ctypes.CDLL("libcudart.so")
+-        libcudart.cudaHostAlloc.restype = ctypes.c_int
+-        libcudart.cudaHostAlloc.argtypes = [
+-            ctypes.POINTER(ctypes.c_void_p),
+-            ctypes.c_size_t,
+-            ctypes.c_uint,
+-        ]
+-        libcudart.cudaHostGetDevicePointer.restype = ctypes.c_int
+-        libcudart.cudaHostGetDevicePointer.argtypes = [
+-            ctypes.POINTER(ctypes.c_uint64),
+-            ctypes.c_void_p,
+-            ctypes.c_uint,
+-        ]
+-        libcudart.cudaFreeHost.restype = ctypes.c_int
+-        libcudart.cudaFreeHost.argtypes = [ctypes.c_void_p]
+-        libcudart.cudaHostRegister.restype = ctypes.c_int
+-        libcudart.cudaHostRegister.argtypes = [
+-            ctypes.c_void_p,
+-            ctypes.c_size_t,
+-            ctypes.c_uint,
+-        ]
+-        libcudart.cudaHostUnregister.restype = ctypes.c_int
+-        libcudart.cudaHostUnregister.argtypes = [ctypes.c_void_p]
+-        _LIBCUDART = libcudart
+-    return _LIBCUDA, _LIBCUDART
+-
+-
+-def _load_libc() -> ctypes.CDLL | None:
+-    global _LIBC
+-    if _LIBC is None:
+-        try:
+-            libc = ctypes.CDLL("libc.so.6")
+-            libc.mmap.restype = ctypes.c_void_p
+-            libc.mmap.argtypes = [
+-                ctypes.c_void_p,
+-                ctypes.c_size_t,
+-                ctypes.c_int,
+-                ctypes.c_int,
+-                ctypes.c_int,
+-                ctypes.c_long,
+-            ]
+-            libc.munmap.restype = ctypes.c_int
+-            libc.munmap.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+-            libc.memset.restype = ctypes.c_void_p
+-            libc.memset.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t]
+-            _LIBC = libc
+-        except OSError:
+-            return None
+-    return _LIBC
++    return _LIBCUDA
+ 
+ 
+ class DirectMesh:
+@@ -233,7 +183,7 @@ class DirectMesh:
+ 
+         self._lib = _load_proxy_library()
+         _bind_mesh_symbols(self._lib)
+-        self._libcuda, self._libcudart = _load_cuda_libs()
++        self._libcuda = _load_libcuda()
+ 
+         self.device = device or torch.device("cuda", torch.cuda.current_device())
+         ctrl_bytes = int(self._lib.roce_mesh_worker_ctrl_bytes())
+@@ -243,10 +193,8 @@ class DirectMesh:
+         self._ctrl_off = self.usable_bytes
+         self._timeout_ms = int(timeout_ms)
+         self._mesh = None
+-        self._host_ptr = ctypes.c_void_p(0)
+-        self._dev_ptr = ctypes.c_uint64(0)
+-        self._mmap_bytes = 0
+-        self._libc = _load_libc()
++        self._memory: LockedHostMemory | None = None
++        self._closed = False
+ 
+         # Resolve fabric configuration identically to RoceAllReduce.
+         topo = os.environ.get("SPARKNET_ROCE_TOPOLOGY", "").strip().lower()
+@@ -281,50 +229,12 @@ class DirectMesh:
+         self.ring4 = bool(ring4)
+         self.n_stripes = n_stripes
+ 
+-        # Allocate GPU-visible mapped UMA slab. Prefer anonymous mmap +
+-        # cudaHostRegister(cudaHostRegisterMapped): on coherent UMA platforms
+-        # (GB10 NVLink-C2C), cudaHostAllocMapped bypasses GPU L2 cache (2-3.5x
+-        # slower compute reads), whereas mmap + cudaHostRegister preserves full
+-        # GPU L2 caching while remaining hardware-coherent with ConnectX-7 RDMA.
++        # The GPU's L2 caches registered memory, which it does not do for cudaHostAlloc
++        # memory (2-3.5x slower compute reads), and the NIC can register it too.
+         with torch.cuda.device(self.device):
+-            registered = False
+-            if self._libc is not None:
+-                # PROT_READ | PROT_WRITE = 3, MAP_PRIVATE | MAP_ANONYMOUS = 0x22
+-                addr = self._libc.mmap(None, total_bytes, 3, 0x22, -1, 0)
+-                if addr and addr != ctypes.c_void_p(-1).value:
+-                    self._libc.memset(ctypes.c_void_p(addr), 0, total_bytes)
+-                    rc = self._libcudart.cudaHostRegister(
+-                        ctypes.c_void_p(addr),
+-                        ctypes.c_size_t(total_bytes),
+-                        ctypes.c_uint(2),
+-                    )
+-                    if rc == 0:
+-                        self._host_ptr = ctypes.c_void_p(addr)
+-                        self._mmap_bytes = total_bytes
+-                        registered = True
+-                    else:
+-                        self._libc.munmap(ctypes.c_void_p(addr), total_bytes)
+-            if not registered:
+-                rc = self._libcudart.cudaHostAlloc(
+-                    ctypes.byref(self._host_ptr),
+-                    ctypes.c_size_t(total_bytes),
+-                    ctypes.c_uint(2),
+-                )
+-                if rc != 0:
+-                    raise RuntimeError(f"cudaHostAlloc({total_bytes} B) failed: {rc}")
+-            rc = self._libcudart.cudaHostGetDevicePointer(
+-                ctypes.byref(self._dev_ptr), self._host_ptr, ctypes.c_uint(0)
+-            )
+-            if rc != 0:
+-                if self._mmap_bytes:
+-                    self._libcudart.cudaHostUnregister(self._host_ptr)
+-                    assert self._libc is not None
+-                    self._libc.munmap(self._host_ptr, self._mmap_bytes)
+-                    self._mmap_bytes = 0
+-                else:
+-                    self._libcudart.cudaFreeHost(self._host_ptr)
+-                self._host_ptr = ctypes.c_void_p(0)
+-                raise RuntimeError(f"cudaHostGetDevicePointer failed: {rc}")
++            self._memory = LockedHostMemory(total_bytes, "DirectMesh's slab")
++            self._host_ptr = ctypes.c_void_p(self._memory.address)
++            self._dev_ptr = ctypes.c_uint64(self._memory.device_address)
+             self.slab_tensor = torch.as_tensor(
+                 _CudaArrayView(self._dev_ptr.value, self.usable_bytes),
+                 device=self.device,
+@@ -411,7 +321,6 @@ class DirectMesh:
+         self._ex_base = self._ag_end
+         self._ex_bytes = self.usable_bytes - self._ex_base
+         self._ex_parity = 0
+-        self._closed = False
+ 
+     def view(
+         self, offset: int, shape: tuple[int, ...], dtype: torch.dtype
+@@ -927,15 +836,9 @@ class DirectMesh:
+         if self._mesh:
+             self._lib.roce_mesh_destroy(self._mesh)
+             self._mesh = None
+-        if self._host_ptr and self._host_ptr.value:
+-            if getattr(self, "_mmap_bytes", 0):
+-                self._libcudart.cudaHostUnregister(self._host_ptr)
+-                if self._libc is not None:
+-                    self._libc.munmap(self._host_ptr, self._mmap_bytes)
+-                self._mmap_bytes = 0
+-            else:
+-                self._libcudart.cudaFreeHost(self._host_ptr)
+-            self._host_ptr = ctypes.c_void_p(0)
++        if self._memory is not None:
++            self._memory.close()
++            self._memory = None
+ 
+     def __del__(self) -> None:
+         try:
+diff --git a/sparknet/oneshot/runtime.py b/sparknet/oneshot/runtime.py
+index b13d92f..20a999d 100644
+--- a/sparknet/oneshot/runtime.py
++++ b/sparknet/oneshot/runtime.py
+@@ -514,7 +514,7 @@ class RoceOneshotAllReduce:
+         # kernel and a shared file the proxy thread also writes. Off unless asked for.
+         self._trace_path: Optional[str] = None
+         self._trace_map: Any = None
+-        self._trace_anchor: Any = None
++        self._trace_memory: Any = None
+         self._trace_base = 0
+         self.hca_names, self.peer_hca_names, self.stripe_count = _resolve_hca_topology(
+             world_size=self.world_size,
+@@ -687,14 +687,12 @@ class RoceOneshotAllReduce:
+ 
+     def _open_trace(self) -> None:
+         """Create, pin and head this runtime's trace file in /dev/shm (see ``sparknet.oneshot.trace``)."""
+-        import ctypes
+         import mmap
+         import time as _time
+         import uuid
+ 
+-        from cuda.bindings import runtime as cudart
+-
+         from ._trace_clock import calibrate
++        from .host_memory import LockedHostMemory
+ 
+         path = f"/dev/shm/sparknet-trace-r{self.rank}-p{os.getpid()}-{uuid.uuid4().hex[:8]}.bin"
+         size = _trace.file_bytes()
+@@ -704,19 +702,16 @@ class RoceOneshotAllReduce:
+             mapping = mmap.mmap(fd, size)
+         finally:
+             os.close(fd)
+-        anchor = ctypes.c_char.from_buffer(mapping)
+-        address = ctypes.addressof(anchor)
+-        (err,) = cudart.cudaHostRegister(address, size, cudart.cudaHostRegisterPortable)
+-        if err != cudart.cudaError_t.cudaSuccess:
+-            raise RuntimeError(f"cudaHostRegister of the trace file failed: {err}")
+-        if self._device_pointer(address) != address:
++        memory = LockedHostMemory(size, "the trace file", mapping=mapping)
++        if memory.device_address != memory.address:
+             raise RuntimeError("the trace file is not directly device accessible")
+         offset, halfwidth = calibrate(self.device)
+         lanes = self.stripe_count * (2 if self.topology == "ring4" else 1)
+         mapping[: _trace.HEADER_BYTES] = _trace.pack_header(
+             world=self.world_size, rank=self.rank, lanes=lanes, topology=self.topology,
+             clock_offset_ns=offset, clock_halfwidth_ns=halfwidth, created_ns=_time.time_ns())
+-        self._trace_path, self._trace_map, self._trace_anchor, self._trace_base = path, mapping, anchor, address
++        self._trace_path, self._trace_map, self._trace_memory = path, mapping, memory
++        self._trace_base = memory.address
+         logger.info("one-shot trace %s (clock offset %d ns +- %d ns)", path, offset, halfwidth)
+ 
+     @staticmethod
+@@ -1836,11 +1831,9 @@ class RoceOneshotAllReduce:
+                 self._proxy = None
+             if self._trace_map is not None:
+                 # The file stays in /dev/shm for collection; only the mapping goes.
+-                from cuda.bindings import runtime as cudart
+-
+                 with contextlib.suppress(Exception):
+-                    cudart.cudaHostUnregister(self._trace_base)
+-                self._trace_anchor = None
++                    self._trace_memory.close()
++                self._trace_memory = None
+                 with contextlib.suppress(Exception):
+                     self._trace_map.close()
+                 self._trace_map = None
+diff --git a/tests/gpu/test_host_memory_speed.py b/tests/gpu/test_host_memory_speed.py
+new file mode 100644
+index 0000000..9089468
+--- /dev/null
++++ b/tests/gpu/test_host_memory_speed.py
+@@ -0,0 +1,91 @@
++"""Read speed of locked host memory against registered memory without the lock.
++
++    python tests/gpu/test_host_memory_speed.py
++
++Three kinds of reads, each in alternating blocks: one pass over 512 MiB, repeated passes
++over 4 MiB (fits the L2), and scattered 4 KiB rows. Prints the rate of each block and the
++ratio of the medians; cudaMalloc memory is shown for comparison.
++"""
++
++from __future__ import annotations
++
++import ctypes
++import mmap
++import statistics
++
++import torch
++
++from sparknet.oneshot import host_memory
++from sparknet.oneshot.mesh import _CudaArrayView
++
++NBYTES = 512 << 20
++BLOCKS = 8
++
++
++def _registered_only():
++    """Today's memory without the lock: mapped, zeroed and registered."""
++    mapping = mmap.mmap(-1, NBYTES, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
++    anchor = (ctypes.c_char * NBYTES).from_buffer(mapping)
++    address = ctypes.addressof(anchor)
++    ctypes.memset(address, 0, NBYTES)
++    err = host_memory._load_cudart().cudaHostRegister(address, NBYTES, 2)
++    assert err == 0, err
++    return address, (mapping, anchor)
++
++
++def _rate(run, nbytes: int, repeats: int) -> float:
++    start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
++    start.record()
++    for _ in range(repeats):
++        run()
++    end.record()
++    end.synchronize()
++    return nbytes * repeats / (start.elapsed_time(end) * 1e6)
++
++
++def main() -> None:
++    torch.cuda.init()
++    locked = host_memory.LockedHostMemory(NBYTES, "the speed test")
++    assert host_memory.is_locked(locked.address, NBYTES)
++    plain, _owner = _registered_only()
++    assert not host_memory.is_locked(plain, NBYTES)
++    memories = {
++        "registered": torch.as_tensor(_CudaArrayView(plain, NBYTES), device="cuda"),
++        "locked": torch.as_tensor(_CudaArrayView(locked.device_address, NBYTES), device="cuda"),
++        "cudaMalloc": torch.empty(NBYTES, dtype=torch.uint8, device="cuda"),
++    }
++    rows = NBYTES // 4096
++    pick = torch.randperm(rows, device="cuda")[: rows // 2]
++    out = torch.empty((rows // 2, 1024), device="cuda")
++    generator = torch.Generator("cuda").manual_seed(1)
++    values = torch.rand(NBYTES // 4, device="cuda", generator=generator)
++    for memory in memories.values():
++        memory.view(torch.float32).copy_(values)
++    kinds = {
++        "one pass": (lambda m: m.sum(), NBYTES, 4),
++        "4 MiB repeated": (lambda m: m[: 1 << 20].sum(), 4 << 20, 400),
++        "scattered rows": (
++            lambda m: torch.index_select(m.view(rows, 1024), 0, pick, out=out),
++            NBYTES // 2,
++            4,
++        ),
++    }
++    for kind, (read, nbytes, repeats) in kinds.items():
++        rates: dict[str, list[float]] = {name: [] for name in memories}
++        for block in range(BLOCKS + 1):
++            order = list(memories) if block % 2 else list(memories)[::-1]
++            for name in order:
++                view = memories[name].view(torch.float32)
++                rate = _rate(lambda: read(view), nbytes, repeats)
++                if block:  # the first block warms up
++                    rates[name].append(rate)
++        ratio = statistics.median(rates["locked"]) / statistics.median(rates["registered"])
++        for name, values_ in rates.items():
++            print(f"{kind:15} {name:11}", " ".join(f"{v:7.1f}" for v in values_), "GB/s")
++        print(f"{kind:15} locked / registered = {ratio:.4f}")
++    for memory in memories.values():
++        assert torch.equal(memory.view(torch.float32), values)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tests/test_host_memory.py b/tests/test_host_memory.py
+new file mode 100644
+index 0000000..087719d
+--- /dev/null
++++ b/tests/test_host_memory.py
+@@ -0,0 +1,120 @@
++"""CPU tests for the locked host memory that kernels read."""
++
++from __future__ import annotations
++
++import ctypes
++import mmap
++import re
++import sys
++import tempfile
++import unittest
++from pathlib import Path
++from unittest import mock
++
++from sparknet.oneshot import host_memory
++
++NBYTES = 4 << 20
++
++
++class _Cudart:
++    """Stands in for libcudart and notes whether a range is locked when registered."""
++
++    def __init__(self, register: int = 0) -> None:
++        self.register = register
++        self.locked: list[bool] = []
++        self.registered: set[int] = set()
++
++    def cudaHostRegister(self, address, nbytes, flags) -> int:  # noqa: N802
++        self.locked.append(host_memory.is_locked(address, nbytes))
++        if self.register == 0:
++            self.registered.add(address)
++        return self.register
++
++    def cudaHostUnregister(self, address) -> int:  # noqa: N802
++        self.registered.remove(address)
++        return 0
++
++    def cudaHostGetDevicePointer(self, out, address, flags) -> int:  # noqa: N802
++        out._obj.value = address
++        return 0
++
++
++class OneAllocatorTest(unittest.TestCase):
++    def test_only_the_allocator_registers_memory(self) -> None:
++        package = Path(host_memory.__file__).resolve().parents[1]
++        call = re.compile(r"HostRegister\s*\(")
++        found = {
++            path.relative_to(package).as_posix()
++            for path in package.rglob("*")
++            if path.suffix in {".py", ".c", ".h"} and call.search(path.read_text())
++        }
++        self.assertEqual(found, {"oneshot/host_memory.py"})
++
++
++@unittest.skipUnless(sys.platform == "linux", "reads /proc/self/smaps")
++class LockedHostMemoryTest(unittest.TestCase):
++    def _take(self, cudart: _Cudart, **kwargs) -> host_memory.LockedHostMemory:
++        patch = mock.patch.object(host_memory, "_load_cudart", lambda: cudart)
++        patch.start()
++        self.addCleanup(patch.stop)
++        return host_memory.LockedHostMemory(NBYTES, "a test", **kwargs)
++
++    def test_memory_is_locked_before_it_is_registered(self) -> None:
++        cudart = _Cudart()
++        memory = self._take(cudart)
++        address = memory.address
++        self.assertEqual(cudart.locked, [True])
++        self.assertTrue(host_memory.is_locked(address, NBYTES))
++        self.assertEqual(ctypes.string_at(address, NBYTES), bytes(NBYTES))
++        memory.close()
++        self.assertEqual(cudart.registered, set())
++        self.assertFalse(host_memory.is_locked(address, NBYTES))
++
++    def test_a_shared_file_is_locked_and_stays_open(self) -> None:
++        with tempfile.TemporaryFile(dir="/dev/shm") as file:
++            file.truncate(NBYTES)
++            mapping = mmap.mmap(file.fileno(), NBYTES)
++            cudart = _Cudart()
++            memory = self._take(cudart, mapping=mapping)
++            self.assertEqual(cudart.locked, [True])
++            memory.close()
++            mapping[:4] = b"text"
++            mapping.close()
++
++    def test_a_range_that_is_only_partly_locked_is_not_locked(self) -> None:
++        mapping = mmap.mmap(-1, NBYTES, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
++        anchor = ctypes.c_char.from_buffer(mapping)
++        address = ctypes.addressof(anchor)
++        self.assertFalse(host_memory.is_locked(address, NBYTES))
++        host_memory.lock(address, NBYTES // 2, "a test")
++        self.assertTrue(host_memory.is_locked(address, NBYTES // 2))
++        self.assertFalse(host_memory.is_locked(address, NBYTES))
++        del anchor
++        mapping.close()
++
++    def test_without_the_lock_nothing_is_registered(self) -> None:
++        cudart = _Cudart()
++        with mock.patch.object(host_memory, "is_locked", lambda *_: False):
++            with self.assertRaisesRegex(RuntimeError, "cannot lock .* for a test"):
++                self._take(cudart)
++        self.assertEqual(cudart.locked, [])
++
++        class Refuses:
++            def mlock(self, address, nbytes) -> int:
++                ctypes.set_errno(12)
++                return -1
++
++        with mock.patch.object(host_memory, "_load_libc", Refuses):
++            with self.assertRaisesRegex(RuntimeError, "Cannot allocate memory"):
++                host_memory.LockedHostMemory(NBYTES, "a test")
++        self.assertEqual(cudart.locked, [])
++
++    def test_a_failed_registration_raises(self) -> None:
++        cudart = _Cudart(register=1)
++        with self.assertRaisesRegex(RuntimeError, "cudaHostRegister .* failed: 1"):
++            self._take(cudart)
++        self.assertEqual(cudart.registered, set())
++
++
++if __name__ == "__main__":
++    unittest.main()
