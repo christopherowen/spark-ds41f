@@ -1,7 +1,8 @@
 # Two prompt chunks read a layer's experts once
 
 - **Date:** 2026-12-28
-- **Status:** code written, its unit tests passed on sp6 (110 passed, 2 skipped, [runs](runs)); no engine has run it. It waits for the boots of `exp/2026-12-28-even-misses` and
+- **Status:** code written, its unit tests passed on sp6 (110 passed, 2 skipped, [unit-4](runs/unit-4-sp6.txt)); no engine has run it. Three earlier tries stopped at 20 failures each: 19 tests of the first wanted models from the Hub (left out since),
+  and in the second and third one test freed memory that the GPU still used, which failed all tests after it (17f6ca4d443). It waits for the boots of `exp/2026-12-28-even-misses` and
   `exp/2026-12-28-prompt-gaps`, which take away part of the same wait without more memory. It is built only if a wait for the drive is left after them.
 - **Base commit:** `3110838d417` (candidate-91 r10) with `exp/2026-12-28-tall-prompt-kernels` merged. Shape: `tp1`.
 - **One variable:** how many tokens of a long prompt pass through a layer before the next layer starts, while no
