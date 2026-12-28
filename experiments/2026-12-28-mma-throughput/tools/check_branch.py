@@ -59,23 +59,28 @@ def check(job):
         sources = [maker(*args, **dict(kw)).kernel_source for maker in makers]
         if any(hashlib.sha256(s.encode()).hexdigest()[:12] == config for s in sources):
             return row | {"state": "unchanged"}
+        olds = []
         if os.path.exists(f"{old_kernels}/{old_key}/device_kernel.cu"):
-            old = open(f"{old_kernels}/{old_key}/device_kernel.cu").read()
+            olds.append((False, open(f"{old_kernels}/{old_key}/device_kernel.cu").read()))
         elif not any("mma_throughput" in s for s in sources):  # its text can differ from build to build; without a directive it is as before
             return row | {"state": "other text, no directive"}
-        else:  # no old source at hand: the new one with the directive taken out again. The harness puts it back in its own way.
-            old = without_directive(next(s for s in sources if "mma_throughput" in s))
-            row |= {"old_from_new": True, "old_config": hashlib.sha256(old.encode()).hexdigest()[:12]}
+        # The new source with the directive taken out again: TileLang can swap the names of two scratch buffers from build to build, and then the
+        # stored source's machine code differs with or without the directive. The harness puts the directive back in its own way.
+        olds += [(True, without_directive(s)) for s in sources if "mma_throughput" in s]
         target = determine_target("auto", return_object=True)
-        timed = pairs.text_sections(compile_cuda(pairs.with_directive(old), target))
-        plain = pairs.text_sections(compile_cuda(old, target))
-        for source in sources:
-            new = pairs.text_sections(compile_cuda(source, target))
-            keys = [pathlib.Path(p).parent.name for p in glob.glob(os.environ["TILELANG_CACHE_DIR"] + "/**/device_kernel.cu", recursive=True) if open(p).read() == source]
-            row |= {"new_config": hashlib.sha256(source.encode()).hexdigest()[:12], "directive": "mma_throughput" in source, "timed_code": new == timed, "plain_code": new == plain,
-                    "code_bytes": [sum(map(len, c.values())) for c in (plain, timed, new)], "old_key": old_key[:16], "new_keys": [k[:16] for k in keys], "key_differs": bool(keys) and old_key not in keys}
-            if new == timed:
-                break
+        tries = []
+        for from_new, old in olds:
+            timed = pairs.text_sections(compile_cuda(pairs.with_directive(old), target))
+            plain = pairs.text_sections(compile_cuda(old, target))
+            for source in sources:
+                new = pairs.text_sections(compile_cuda(source, target))
+                keys = [pathlib.Path(p).parent.name for p in glob.glob(os.environ["TILELANG_CACHE_DIR"] + "/**/device_kernel.cu", recursive=True) if open(p).read() == source]
+                tries.append({"old_from_new": from_new, "old_config": hashlib.sha256(old.encode()).hexdigest()[:12],
+                    "new_config": hashlib.sha256(source.encode()).hexdigest()[:12], "directive": "mma_throughput" in source, "timed_code": new == timed, "plain_code": new == plain,
+                    "code_bytes": [sum(map(len, c.values())) for c in (plain, timed, new)], "old_key": old_key[:16], "new_keys": [k[:16] for k in keys], "key_differs": bool(keys) and old_key not in keys})
+        row |= next((found for found in tries if found["timed_code"]), tries[0])
+        if not row["directive"]:
+            return row | {"state": "other text, no directive"}
         return row | {"state": "changed"}
     except Exception as error:
         return row | {"state": "error", "error": f"{type(error).__name__}: {str(error)[-200:]}"}
