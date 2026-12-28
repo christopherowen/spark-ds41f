@@ -278,7 +278,7 @@ what is left in it depends on which ends last. The build without the directive d
 base commit, `runs/served-tp*.json.gz` the served kernels with their configurations, `runs/trace-one-spark-*.txt` the GPU time by kernel of two one-Spark
 traces, `runs/node-logs.tar.gz` all logs. The traces themselves (28 MB) and the disassembled indexer kernels are kept outside the repository.
 
-`runs/third/` holds the runs on dgx1, in the order of their numbers. `tools/prepare_node.sh BASE` sets a node up; the jobs were
+`runs/third/` holds the runs on dgx1, in the order of their numbers. The kernel lists that `MMA_SERVED` names are in `runs/lists/`. `tools/prepare_node.sh BASE` sets a node up; the jobs were
 
     tools/rest.sh OUT experts-4-6-counts0 experts-1-6-counts0 attention head vocab indexer
     tools/rest.sh OUT attention-2 attention-3 again-4-6-counts0
