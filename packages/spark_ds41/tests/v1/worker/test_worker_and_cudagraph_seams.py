@@ -2348,6 +2348,7 @@ def test_breakable_slot_cache_completes_direct_roce_during_capture(monkeypatch):
     monkeypatch.setattr(roce_direct, "DirectRocePending", FakePending)
 
     dev = "cuda" if torch.cuda.is_available() else "cpu"
+    rows_t = torch.zeros((3, 16), dtype=torch.bfloat16, device=dev)
     vals = torch.zeros((3, 16), dtype=torch.uint8, device=dev)
     scales = torch.zeros((3, 1), dtype=torch.uint8, device=dev)
     topk_ids = torch.zeros((3, 2), dtype=torch.int32, device=dev)
@@ -2367,7 +2368,7 @@ def test_breakable_slot_cache_completes_direct_roce_during_capture(monkeypatch):
             moe_experts._run_breakable_slot_cache(
                 slot_cache,
                 plan,
-                (3, vals, scales),
+                (rows_t, vals, scales),
                 topk_ids,
                 topk_w,
                 out,
@@ -2399,7 +2400,7 @@ def test_breakable_slot_cache_completes_direct_roce_during_capture(monkeypatch):
             classmethod(lambda cls: True),
         )
         raw_fn(
-            slot_cache, plan, (3, vals, scales), topk_ids, topk_w, out, ws,
+            slot_cache, plan, (rows_t, vals, scales), topk_ids, topk_w, out, ws,
             None, None, None, la_h, 0, 0, handle,
         )
         assert state == {"in_flight": 0, "prepared": 1, "materialized": 1}
@@ -2409,7 +2410,7 @@ def test_breakable_slot_cache_completes_direct_roce_during_capture(monkeypatch):
             classmethod(lambda cls: False),
         )
         raw_fn(
-            slot_cache, plan, (3, vals, scales), topk_ids, topk_w, out, ws,
+            slot_cache, plan, (rows_t, vals, scales), topk_ids, topk_w, out, ws,
             None, None, None, la_h, 0, 0, handle,
         )
         assert state == {"in_flight": 1, "prepared": 1, "materialized": 1}

@@ -114,6 +114,8 @@ HISTORICAL_PROFILES = {
     "experiments/2026-12-27-one-spark-limits/live-blocks.json",
     "experiments/2026-12-27-one-spark-limits/skip.json",
     "experiments/2026-12-27-one-spark-limits/start-marks.json",
+    "experiments/2026-12-28-idle-expert-loads/base.json",
+    "experiments/2026-12-28-idle-expert-loads/idle.json",
 }
 
 # Experiments whose locks pointed at a mutable series before per-experiment or later edits.

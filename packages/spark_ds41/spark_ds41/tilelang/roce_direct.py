@@ -845,6 +845,11 @@ def one_step_spec(spec: DirectRoceSpec) -> DirectRoceSpec:
     return replace(spec, row_tiles=0, part_tiles=0, sliced=False)
 
 
+def bind_one_step(spec: DirectRoceSpec) -> None:
+    """Store the one-step wait-reduce kernel ``DirectRocePending`` launches itself."""
+    _wait_reduce_bf16(spec)
+
+
 def bind_two_step(spec: DirectRoceSpec) -> None:
     """Store the kernels ``DirectRocePending`` launches itself, once prepared."""
     if spec.ring4:
@@ -1033,6 +1038,7 @@ __all__ = [
     "DirectRoceSpec",
     "TwoStepHandle",
     "allow_direct_roce",
+    "bind_one_step",
     "bind_two_step",
     "configure_direct_roce",
     "direct_spec_from_handle",

@@ -70,6 +70,7 @@ from spark_ds41.tilelang.roce_direct import (
     TILE_COLS,
     DirectRocePending,
     DirectRoceSpec,
+    bind_one_step,
     bind_two_step,
     direct_spec_from_handle,
     one_step_spec,
@@ -4790,6 +4791,7 @@ class TileLangMHC(nn.Module):
             # The forward's cached kernels, as its lookups name them.
             device = torch.device("cuda", torch.cuda.current_device())
             if roce_spec is not None:
+                bind_one_step(roce_spec)
                 if roce_spec.ring4:
                     _roce_wait_only(roce_spec)
                 _project_roce(hidden, roce_spec, False, roce_spec.ring4)
