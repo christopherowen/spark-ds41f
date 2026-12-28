@@ -4,7 +4,7 @@
 #   node.sh boot NAME COMMIT SLOTS PROMPT_SLOTS GROUPS       one more boot with the spark_ds41 of COMMIT
 #   SET=COMMIT node.sh first SLOTS PROMPT_SLOTS             three short boots of the checked-out COMMIT: the first requests after a start, each time
 #                                                           without the checkpoint's pages in the page cache; the third with long prompts too
-# How to start it: README.md. Needs the r12 image, the packed Engram files for one Spark and 60 GiB of free disk. Runs only while the holder in
+# TRACE=DIR in the environment loads DIR/host_copies.so into the engine (trace.sh). How to start it: README.md. Needs the r12 image, the packed Engram files for one Spark and 60 GiB of free disk. Runs only while the holder in
 # ~/spark-hold.json names "memory for experts"; it writes neither the hold nor its heartbeat, uses a container name of its own (spark-ds41f-gains) and never
 # touches another container. Stops at the first test that fails only with the set, the first boot that fails, the first answer of the normal model that
 # differs, and before a boot that finds less than 40 GiB of free disk. The same command goes on after a stop: a boot that ended well is not repeated.
@@ -62,7 +62,9 @@ unpack() {  # unpack COMMIT: what the boot's containers mount
 }
 
 profile() {  # profile SLOTS PROMPT_SLOTS
-    jq --argjson s "$1" --argjson p "$2" '.set.expert_offload = {global_slots: $s, prefill_memory_slots: $p}' $here/boot.json > $here/boot.local.json
+    jq --argjson s "$1" --argjson p "$2" '.set.expert_offload = {global_slots: $s, prefill_memory_slots: $p}
+        | if env.TRACE then .set.container.mounts += [[env.TRACE, "/trace", "rw"]]
+            | .set.environment = {LD_PRELOAD: "/trace/host_copies.so", HOST_COPIES_OUT: "/trace/host_copies"} else . end' $here/boot.json > $here/boot.local.json
 }
 
 start() { bin/spark --cluster-config $here/boot.local.json cluster start --apply --replace --change-shape --unqualified-shape > "$1" 2>&1; }
