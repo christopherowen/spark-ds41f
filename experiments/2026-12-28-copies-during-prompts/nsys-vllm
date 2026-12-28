@@ -1,4 +1,0 @@
-#!/bin/sh
-# In place of the image's vllm: the same command, ready for `nsys start` from outside.
-exec /nsys/target-linux-sbsa-armv8/nsys launch --session-new=step --trace=cuda --cuda-graph-trace=node --wait=primary \
-    python3 -c 'import sys; from vllm.entrypoints.cli.main import main; sys.argv[0] = "vllm"; sys.exit(main())' "$@"
