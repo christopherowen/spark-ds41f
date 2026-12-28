@@ -97,6 +97,27 @@ def test_zero_copy_pinned_allocation_and_alignment():
     assert torch.all(doubled == 0x2468)
 
 
+@pytest.mark.parametrize("huge", [True, False])
+def test_staging_is_in_huge_pages_or_else_pinned(monkeypatch, huge):
+    from spark_ds41.expert_slots import cache
+
+    if not huge:
+        def refuse(nbytes):
+            raise RuntimeError("none left")
+
+        monkeypatch.setattr(cache, "_HugePages", refuse)
+    nbytes = (5 << 20) + 12345
+    staging = cache.alloc_staging(nbytes, device=torch.device("cuda", 0))
+    assert staging.numel() == nbytes and staging.is_pinned()
+    if huge:
+        assert staging.data_ptr() % (2 << 20) == 0
+    staging.copy_(torch.randint(0, 256, (nbytes,), dtype=torch.uint8))
+    on_gpu = staging.to("cuda", non_blocking=True)
+    torch.cuda.synchronize()
+    assert torch.equal(on_gpu.cpu(), staging)
+    del staging  # gives the memory back
+
+
 def test_tilelang_experts_layer_integration_with_slot_cache(tmp_path: Path):
     from spark_ds41.tilelang import moe_experts as tl_moe
     from vllm.model_executor.layers.fused_moe.activation import MoEActivation
