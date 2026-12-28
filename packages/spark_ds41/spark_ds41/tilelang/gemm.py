@@ -1355,6 +1355,33 @@ def _mxfp8_gemm_rope_mxfp4_decode(
                 T.use_swizzle(panel_size=swizzle_panel)
             pdl.chain()
             tx = T.get_thread_binding()
+            col_pair = tx % pairs_per_row
+            row_in_iter = tx // pairs_per_row
+            g = col_pair // half
+            p = tx % half
+            col0 = bx * block_N + g * SF_BLOCK
+            in_head = col0 % head_dim
+            c0 = 2 * col_pair
+
+            # The rotations do not depend on the product: read now, they arrive with the
+            # first weights. Read in the loop below, each pair of rows waits twice for L2.
+            pos_v = T.alloc_local((iters,), T.int64)
+            cos_v = T.alloc_local((iters,), T.float32)
+            sin_v = T.alloc_local((iters,), T.float32)
+            if in_head >= rope_start:
+                pair_base = (in_head - rope_start) // 2
+                for it in T.unroll(iters):
+                    m = by * block_M + it * rows_per_iter + row_in_iter
+                    if m < M:
+                        pos_v[it] = (
+                            Positions[m] // ratio * ratio
+                            if ratio > 1
+                            else Positions[m]
+                        )
+                for it in T.unroll(iters):
+                    if by * block_M + it * rows_per_iter + row_in_iter < M:
+                        cos_v[it] = CosSin[pos_v[it], pair_base + p]
+                        sin_v[it] = CosSin[pos_v[it], rope_half + pair_base + p]
             A_shared = T.alloc_shared((block_M, block_K), in_dtype)
             B_shared = T.alloc_shared((block_N, block_K), in_dtype)
             SFA_shared = T.alloc_shared((block_M, block_words), T.uint32)
@@ -1425,17 +1452,9 @@ def _mxfp8_gemm_rope_mxfp4_decode(
 
             T.sync_threads()
             T.copy(C_local, C_shared)
-            col_pair = tx % pairs_per_row
-            row_in_iter = tx // pairs_per_row
-            g = col_pair // half
-            p = tx % half
-            col0 = bx * block_N + g * SF_BLOCK
-            in_head = col0 % head_dim
-            c0 = 2 * col_pair
 
             v0 = T.alloc_var(T.float32)
             v1 = T.alloc_var(T.float32)
-            pos = T.alloc_var(T.int64)
             cosine = T.alloc_var(T.float32)
             sine = T.alloc_var(T.float32)
             amax = T.alloc_var(T.float32)
@@ -1456,14 +1475,8 @@ def _mxfp8_gemm_rope_mxfp4_decode(
                     v0 = T.cast(C_shared[row_local, c0], T.float32)
                     v1 = T.cast(C_shared[row_local, c0 + 1], T.float32)
                     if in_head >= rope_start:
-                        pos = (
-                            Positions[m] // ratio * ratio
-                            if ratio > 1
-                            else Positions[m]
-                        )
-                        pair_base = (in_head - rope_start) // 2
-                        cosine = CosSin[pos, pair_base + p]
-                        sine = CosSin[pos, rope_half + pair_base + p]
+                        cosine = cos_v[it]
+                        sine = sin_v[it]
                         r0 = T.cast(T.ieee_fmaf(v0, cosine, -(v1 * sine)), T.bfloat16)
                         r1 = T.cast(T.ieee_fmaf(v0, sine, v1 * cosine), T.bfloat16)
                         v0 = T.cast(r0, T.float32)

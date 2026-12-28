@@ -7,6 +7,7 @@ import torch
 from ab import compare
 from base import load, sources
 from spark_ds41.tilelang import gemm as new
+from tests.kernels.deepseek_v41_contracts import rope_table
 from vllm.config import VllmConfig, set_current_vllm_config
 
 DEVICE = "cuda"
@@ -14,6 +15,8 @@ tile = lambda n, k, m, **kw: ("_mxfp8_gemm_decode", (n, k), dict(block_M=m, thre
 cast = lambda groups, m, **kw: ("_mxfp8_grouped_cast_decode", (1024, 4096, groups), dict(shards=4, tile_contiguous=True, threads=128, block_M=m) | kw)
 part = lambda m, **kw: ("_mxfp8_gemm_partials", (1536, 5120, 5), dict(block_M=m, threads=128) | kw)
 C = dict(groups=1, tile_contiguous=True)
+ROPE = "_mxfp8_gemm_rope_mxfp4_decode"
+rope = lambda n, **kw: (ROPE, (n, 1280), dict(block_M=16, threads=128, padded_rows=True, block_N=32) | kw)
 CASES = {
     "one": [
         (tile(32768, 1280, 16, block_N=32, block_K=256, num_stages=4, **C), (2, 6, 12, 16)),
@@ -24,6 +27,7 @@ CASES = {
         (tile(5120, 2304, 32, block_N=32, block_K=256, num_stages=3, **C), (18, 24, 32)),
         (cast(8, 16, block_N=32, num_stages=5, block_K=256, fast_epilogue=True), (2, 6, 12, 16)),
         (cast(8, 32, block_N=32, num_stages=4, block_K=256, fast_epilogue=True), (18, 24, 32)),
+        (rope(4096, block_K=256, num_stages=4), (2, 6, 12, 16, 48)),
         (tile(25600, 6144, 16, block_N=64, block_K=128, num_stages=3, groups=1), (6,)),
         (tile(5120, 15360, 16, block_N=64, block_K=128, num_stages=3, groups=1), (6,)),
     ],
@@ -41,6 +45,7 @@ CASES = {
         (cast(2, 16, block_N=32, num_stages=5, block_K=256, fast_epilogue=True), (1, 6, 12, 16)),
         (cast(2, 32, block_N=32, num_stages=4, block_K=256, fast_epilogue=True), (18, 24, 32)),
         (cast(2, 64, block_N=64, num_stages=2, block_K=128), (36, 48, 64)),
+        (rope(1024, block_K=256, num_stages=4), (1, 6, 12, 16, 48)),
         (part(16, block_N=32, block_K=256, num_stages=3), (5, 6, 16)),
         (part(32, block_N=32, block_K=256, num_stages=2), (18, 24, 32)),
     ],
@@ -51,7 +56,7 @@ def main():
     gen = torch.Generator(device=DEVICE).manual_seed(28)
     fp8 = lambda *shape: torch.randn(shape, generator=gen, device=DEVICE).to(torch.float8_e4m3fn)
     scales = lambda *shape: torch.randint(0x7C, 0x80, (*shape, 4), dtype=torch.uint8, generator=gen, device=DEVICE).view(torch.uint32).squeeze(-1)
-    old = load("gemm")
+    old, table = load("gemm"), rope_table()
     with set_current_vllm_config(VllmConfig()):
         for (function, args, options), row_counts in CASES[sys.argv[1]]:
             n, k, *rest = args
@@ -71,6 +76,10 @@ def main():
                     out = [(torch.empty((rows, groups * n), dtype=torch.float8_e4m3fn, device=DEVICE),
                             torch.empty((rows, groups * n // 32), dtype=torch.uint8, device=DEVICE)) for _ in range(count)]
                     call = lambda kernel, i: kernel(x[i][0][:rows], x[i][1][:rows], *weights[i], *out[i])
+                elif function == ROPE:
+                    out = [(torch.empty((rows, n // 2), dtype=torch.uint8, device=DEVICE), torch.empty((rows, n // 32), dtype=torch.uint8, device=DEVICE)) for _ in range(count)]
+                    positions = [torch.randint(0, 4096, (rows,), generator=gen, device=DEVICE) for _ in range(count)]
+                    call = lambda kernel, i: kernel(x[i][0], weights[i][0], x[i][1], weights[i][1], positions[i], table, *out[i])
                 else:
                     first = (rest[0],) if function == "_mxfp8_gemm_partials" else ()
                     out = [(torch.empty((*first, rows, n), dtype=torch.float32 if first else torch.bfloat16, device=DEVICE),) for _ in range(count)]
