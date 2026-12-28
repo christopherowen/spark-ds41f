@@ -1,0 +1,33 @@
+--- a/spark_ds41/expert_slots/cache.py
++++ b/spark_ds41/expert_slots/cache.py
+@@ -2489,6 +2489,21 @@
+                 "stale_tmp_cleaned": self.stale_tmp_cleaned,
+                 "prepared_experts_total": self.prepared_experts_total,
+             }
++
++
++_ROUTES_ON = False
++
++
++def _record_routes(view: int, ids: np.ndarray, slots: np.ndarray) -> None:
++    """For the measurement: append a prompt layer's routes while the file record-routes exists."""
++    global _ROUTES_ON
++    if view == 0:
++        _ROUTES_ON = os.path.exists("/cache/ds41_kv_nvme/record-routes")
++    if _ROUTES_ON:
++        missing = int((slots[np.unique(ids[ids >= 0])] < 0).sum())
++        with open("/cache/ds41_kv_nvme/routes.bin", "ab") as f:
++            f.write(np.array([view, *ids.shape, missing], np.int32).tobytes())
++            f.write(ids.astype(np.int16).tobytes())
+ 
+ 
+ # Reads of one batch may fill the whole ring when they are for the next layer: nothing
+@@ -5582,6 +5597,8 @@
+         t_sync0 = time.perf_counter_ns()
+         p.read_ahead_until(topk_ids)
+         topk_np = topk_ids.detach().cpu().numpy()
++        if is_prefill and not self.nowait_decode:
++            _record_routes(self.view_id, topk_np, self.expert_to_slot_np)
+         if not is_prefill and not self.nowait_decode:
+             p.host_sync_ns += time.perf_counter_ns() - t_sync0
+         t_host0 = time.perf_counter_ns()
