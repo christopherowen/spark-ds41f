@@ -9,20 +9,17 @@ of enough pairs tell which pieces belong together.
 """
 
 # No `from __future__ import annotations`: TileLang reads the prim_func annotations eagerly.
-import logging
+import functools
 
 import numpy as np
 import tilelang
 import tilelang.language as T
 import torch
 
-logger = logging.getLogger("vllm." + __name__)
-
 # The GPU's page, and what is told apart. The border between the halves is on a 512 MiB boundary.
 PIECE = 2 << 20
 _GRID, _BLOCK = 48, 128
 _SAMPLE, _SAMPLE_SWEEPS = 256, 64
-_SWEEPS = 6
 # Pairs of one half are 5 to 9% faster. Below this the memory has no halves that matter.
 _MIN_GAIN = 0.02
 
@@ -79,12 +76,17 @@ def time_pairs_kernel(grid: int, block: int):
     return time_pairs
 
 
+@functools.cache  # so that later calls, with TileLang's cache frozen, find it
+def _kernel():
+    return time_pairs_kernel(_GRID, _BLOCK)
+
+
 def pair_times(addresses: np.ndarray, device: torch.device) -> np.ndarray:
     """Nanoseconds of every pair ``(addresses[2 p], addresses[2 p + 1])`` of pieces."""
     pieces = torch.from_numpy(np.ascontiguousarray(addresses, dtype=np.int64)).to(device)
     began = torch.zeros(pieces.numel() // 2 + 1, dtype=torch.int64, device=device)
     small = torch.zeros(33, dtype=torch.int32, device=device)
-    time_pairs_kernel(_GRID, _BLOCK)(pieces, small[:1], began, small[1:])
+    _kernel()(pieces, small[:1], began, small[1:])
     return np.diff(began.cpu().numpy())
 
 
@@ -102,16 +104,15 @@ def _two_kinds(n: int, a: np.ndarray, b: np.ndarray, gain: np.ndarray, rng) -> n
     return best
 
 
-def tell_halves(addresses: np.ndarray, times=pair_times, *, device=None) -> np.ndarray | None:
-    """One number a piece: its sign says the half, its size how sure that is.
+def two_kinds(addresses: np.ndarray, times=pair_times, *, device=None) -> tuple | None:
+    """Addresses of some pieces of each half, or ``None`` if the times show no two halves.
 
-    Which sign is which half stays unknown. ``None``: the times show no two halves.
+    Which of the two is which half stays unknown.
     """
     n = len(addresses)
     rng = np.random.default_rng(0)
     if n < 2 * _SAMPLE:
         return None
-    # Some pieces against each other, until they fall into two kinds.
     few = rng.choice(n, _SAMPLE, replace=False)
     pairs = np.concatenate([rng.permutation(_SAMPLE) for _ in range(_SAMPLE_SWEEPS)])
     a, b = pairs[0::2], pairs[1::2]
@@ -121,21 +122,32 @@ def tell_halves(addresses: np.ndarray, times=pair_times, *, device=None) -> np.n
     a, b, gain = a[kept], b[kept], gain[kept] - gain[kept].mean()
     x = _two_kinds(_SAMPLE, a, b, gain, rng)
     same = x[a] * x[b]
-    known = [few[x > 0.9], few[x < -0.9]]
+    known = tuple(addresses[few[kind]] for kind in (x > 0.9, x < -0.9))
     if min(len(k) for k in known) < _SAMPLE // 16:
         return None
     if gain[same > 0.8].mean() - gain[same < -0.8].mean() < _MIN_GAIN:
         return None
-    # Then every piece against pieces of both kinds.
+    return known
+
+
+def compare(
+    addresses: np.ndarray, known: tuple, times=pair_times, *, sweeps: int, device=None
+) -> np.ndarray:
+    """One number a piece, above zero if it lies in the half of ``known[0]``.
+
+    Each sweep reads every piece beside one of either kind. The two reads are far apart: the
+    second would otherwise find the piece in the L2.
+    """
+    n = len(addresses)
+    rng = np.random.default_rng(1)
     score = np.zeros(n)
-    for sweep in range(_SWEEPS):
-        order = rng.permutation(n)
-        first = sweep % 2
-        tests = np.empty((n, 4), np.int64)
-        tests[:, 0] = tests[:, 2] = order
+    for _ in range(sweeps):
+        took = np.empty((2, n))
         for k in (0, 1):
-            tests[:, 2 * k + 1] = np.resize(rng.permutation(known[k ^ first]), n)
-        took = times(addresses[tests.ravel()], device).astype(np.float64).reshape(n, 2)
-        faster = (took[:, 1] - took[:, 0]) / took.sum(1)  # with the first kind than with the second
-        score[order] += np.clip(faster if first == 0 else -faster, -0.1, 0.1)
-    return score / _SWEEPS
+            order = rng.permutation(n)
+            tests = np.empty((n, 2), np.int64)
+            tests[:, 0] = addresses[order]
+            tests[:, 1] = np.resize(rng.permutation(known[k]), n)
+            took[k, order] = times(tests.ravel(), device)
+        score += np.clip((took[1] - took[0]) / took.sum(0), -0.1, 0.1)
+    return score / sweeps

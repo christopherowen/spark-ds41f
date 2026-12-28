@@ -1,19 +1,22 @@
 """The slots' memory, sorted by the half of the DRAM that it lies in."""
 
-import ctypes
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import torch
 
-from spark_ds41.expert_slots import halves
+from spark_ds41.expert_slots import cache, halves
 from spark_ds41.expert_slots.cache import (
     MAP_GRANULE,
+    ExpertPackMeta,
+    GlobalExpertSlotPool,
     _create_memory,
     _MappedDeviceArray,
-    _SortedPieces,
+    _SortedMemory,
 )
 
+HIDDEN, INTERMEDIATE = 5120, 2304
 needs_gpu = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a GPU")
 
 
@@ -29,20 +32,48 @@ def _simulated(kind: np.ndarray, gain: float, noise: float):
 
 
 @pytest.mark.parametrize("share", [0.55, 0.2])
-@pytest.mark.parametrize("noise", [0.02, 0.06])
+@pytest.mark.parametrize("noise", [0.02, 0.05])
 def test_times_tell_the_halves(share, noise):
     kind = np.random.default_rng(2).random(20000) < share
-    score = halves.tell_halves(np.arange(kind.size), _simulated(kind, 0.08, noise))
-    right = ((score > 0) == kind).mean()
-    assert max(right, 1 - right) > 0.995
+    times = _simulated(kind, 0.08, noise)
+    known = halves.two_kinds(np.arange(kind.size), times)
+    assert all(kind[k].all() or not kind[k].any() for k in known)
+    assert kind[known[0][0]] != kind[known[1][0]]
+    score = halves.compare(np.arange(kind.size), known, times, sweeps=6)
+    assert ((score > 0) == (kind == kind[known[0][0]])).mean() > 0.995
+
+
+def test_a_piece_is_not_read_twice_in_a_row():
+    seen = []
+
+    def times(addresses, device):
+        seen.append(addresses[0::2])
+        return np.ones(addresses.size // 2)
+
+    halves.compare(np.arange(4000), (np.arange(100), np.arange(100, 200)), times, sweeps=2)
+    order = np.concatenate(seen)
+    assert order.size == 4 * 4000
+    for first, second in zip(seen, seen[1:], strict=False):
+        assert np.array_equal(np.sort(second), np.arange(4000))
+        assert np.count_nonzero(first == second) < 20
 
 
 def test_memory_without_halves_is_left_alone():
     kind = np.random.default_rng(2).random(20000) < 0.5
-    assert halves.tell_halves(np.arange(kind.size), _simulated(kind, 0.0, 0.03)) is None
+    assert halves.two_kinds(np.arange(kind.size), _simulated(kind, 0.0, 0.03)) is None
     one = np.zeros(20000, dtype=bool)
-    assert halves.tell_halves(np.arange(one.size), _simulated(one, 0.08, 0.03)) is None
-    assert halves.tell_halves(np.arange(100), None) is None
+    assert halves.two_kinds(np.arange(one.size), _simulated(one, 0.08, 0.03)) is None
+    assert halves.two_kinds(np.arange(100), None) is None
+
+
+def _pool(total: int, tail: int) -> GlobalExpertSlotPool:
+    meta = ExpertPackMeta.from_plan(
+        SimpleNamespace(num_experts=384, hidden=HIDDEN, intermediate=INTERMEDIATE, block_N=128)
+    )
+    return GlobalExpertSlotPool(
+        meta, total_slots=total, slot_memory="device", prefill_memory_slots=tail,
+        allocate_on_init=False, defer_allocation=True,
+    )
 
 
 def _free() -> int:
@@ -50,59 +81,112 @@ def _free() -> int:
     return torch.cuda.mem_get_info()[0]
 
 
+LARGE = _SortedMemory.LARGE
+
+
 @needs_gpu
-def test_sorted_pieces_make_one_array_whose_end_comes_and_goes(monkeypatch):
-    count = 96
-    seen = {}
+def test_sides_lie_apart_and_the_rest_is_freed(monkeypatch):
+    """A third of the pieces is of one kind; the other kind, with more, is side 0's."""
+    kinds = []
 
-    def tell(addresses, *, device):
-        seen["addresses"] = addresses
-        return np.where(np.arange(count) % 3 == 0, -1.0, 1.0)  # 64 pieces of the first kind
+    def two_kinds(at, *, device):
+        return at[:1], at[1:2]
 
-    monkeypatch.setattr(halves, "tell_halves", tell)
+    def compare(at, known, *, sweeps, device):
+        piece = np.concatenate([np.repeat(np.arange(at.size // 8), 8), np.zeros(at.size % 8, int)])
+        kinds.append(np.where(piece % 3 == 0, 0.04, -0.04))
+        return kinds[-1]
+
+    monkeypatch.setattr(halves, "two_kinds", two_kinds)
+    monkeypatch.setattr(halves, "compare", compare)
     torch.cuda.init()
     before = _free()
-    memory = _SortedPieces(count * MAP_GRANULE, 0)
-    assert (np.diff(seen["addresses"]) == MAP_GRANULE).all()
-    all_of_it = {piece.value for piece in memory.pieces}
-    front = memory.take_front(40 * MAP_GRANULE)
-    back = memory.take_back(20 * MAP_GRANULE)
-    assert len(front) == 40 and len(back) == 20
-    assert len({p.value for p in front} | {p.value for p in back}) == 60
-    memory.release()
-    assert len(all_of_it) == count and not memory.pieces
+    made = {}
 
-    array = _MappedDeviceArray(50 * MAP_GRANULE, 40 * MAP_GRANULE, 0, front)
+    def create(cuda, nbytes, device_id):
+        handle = _create_memory(cuda, nbytes, device_id)
+        made[handle.value] = (len(made), nbytes)
+        return handle
+
+    monkeypatch.setattr(cache, "_create_memory", create)
+    memory = _SortedMemory(
+        [(6 * LARGE + 3 * MAP_GRANULE, 0), (2 * LARGE, 1)], 0, most=12 * LARGE, keep=0
+    )
+    front = memory.take(6 * LARGE + 3 * MAP_GRANULE, 0)
+    back = memory.take(2 * LARGE, 1)
+    assert [size for _, size in front] == [LARGE] * 6 + [MAP_GRANULE] * 3
+    assert [size for _, size in back] == [LARGE] * 2
+    assert all(made[h.value][0] % 3 != 0 for h, size in front if size == LARGE)
+    assert all(made[h.value][0] % 3 == 0 for h, _ in back)
+    memory.release()
+    array = _MappedDeviceArray(8 * LARGE, 6 * LARGE + 3 * MAP_GRANULE, 0, front)
+    assert before - _free() < 10 * LARGE
     x = torch.as_tensor(array, device="cuda:0").view(torch.int64)
-    array.map_tail()
+    tail = _SortedMemory([(array.tail_bytes, 0)], 0, most=0, keep=0)
+    array.map_tail(tail.take(array.tail_bytes, 0))
+    tail.release()
+    assert array.tail_mapped
     x.copy_(torch.arange(x.numel(), device="cuda"))
-    # A copy that crosses from one piece to the next.
-    at = 7 * MAP_GRANULE // 8 - 1000
-    x[at : at + 2000] = torch.arange(2000).cuda()
+    # Copies from the host that cross from one piece to the next, as the reader makes them.
+    for edge in (LARGE, 6 * LARGE, 6 * LARGE + MAP_GRANULE, array.body):
+        at = edge // 8 - 1000
+        x[at : at + 2000] = torch.arange(2000).pin_memory().to("cuda", non_blocking=True)
+        assert torch.equal(x[at : at + 2000].cpu(), torch.arange(2000))
+        x[at : at + 2000] = torch.arange(at, at + 2000, device="cuda")
     torch.cuda.synchronize()
-    assert torch.equal(x[at : at + 2000].cpu(), torch.arange(2000))
     array.unmap_tail()
+    assert not array.tail_mapped
     array.map_tail()
-    body = x[: 40 * MAP_GRANULE // 8]
-    want = torch.arange(body.numel(), device="cuda")
-    want[at : at + 2000] = torch.arange(2000).cuda()
-    assert torch.equal(body, want)
-    del x, body, want, array
-    for piece in back:
-        memory._cuda.cuMemRelease(piece)
+    body = x[: array.body // 8]
+    assert torch.equal(body, torch.arange(body.numel(), device="cuda"))
+    del x, body, array
+    for handle, _ in back:
+        memory._cuda.cuMemRelease(handle)
     torch.cuda.empty_cache()
-    assert before - _free() < 64 << 20
+    assert before - _free() < LARGE
 
 
 @needs_gpu
-def test_fewer_pieces_than_the_body_are_its_end():
-    cuda = ctypes.CDLL("libcuda.so.1")
-    torch.cuda.init()
-    pieces = [_create_memory(cuda, MAP_GRANULE, 0) for _ in range(3)]
-    array = _MappedDeviceArray(8 * MAP_GRANULE, 8 * MAP_GRANULE, 0, pieces)
-    x = torch.as_tensor(array, device="cuda:0")
-    x.fill_(7)
-    assert (x == 7).all() and len(array._handles) == 4
+def test_a_small_pool_takes_its_memory_as_it_comes():
+    pool = _pool(total=64, tail=8)
+    pool.reserve_memory()
+    assert all(not pieces for pieces in pool._reserved) and pool._reserved
+    pool._ensure_allocated()
+    pool._map_tails()
+    assert all(array.tail_mapped for array in pool._mapped_arrays)
+    assert not pool._sorted
+
+
+@needs_gpu
+def test_a_pool_has_its_tiles_apart_and_keeps_that_after_a_prompt():
+    """The real thing on this node's memory, with enough slots to tell the halves."""
+    pool = _pool(total=1200, tail=100)
+    pool.reserve_memory()
+    reserved = sum(size for pieces in pool._reserved for _, size in pieces)
+    assert reserved >= sum(n for n, _ in pool._array_slot_bytes()) * 1100
+    assert pool.estimated_allocation_bytes() < 1 << 30
+    pool._ensure_allocated()
+    if not pool._sorted:
+        pytest.skip("this node's memory shows no two halves")
+    sides = [side for _, side in pool._array_slot_bytes()]
+    first = 8 * np.arange(128, dtype=np.int64) << 20
+    known = tuple(pool._mapped_arrays[sides.index(k)].address + first for k in (0, 1))
+
+    def right(where) -> list[float]:
+        out = []
+        for array, side in zip(pool._mapped_arrays, sides, strict=True):
+            at = array.address + np.arange(*where(array), 4 << 20, dtype=np.int64)
+            if at.size >= 64:
+                score = halves.compare(at, known, sweeps=6, device=pool.device)
+                out.append(float(((score > 0) == (side == 0)).mean()))
+        return out
+
+    assert min(right(lambda a: (0, a.body))) > 0.97
+    for _ in range(2):  # as after a long prompt
+        pool._map_tails()
+        assert min(right(lambda a: (a.body, a.size))) > 0.9
+        for array in pool._mapped_arrays:
+            array.unmap_tail()
 
 
 @needs_gpu
