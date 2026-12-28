@@ -26,11 +26,13 @@ text is the same every time.
   each chunk before it hashes. Its hash therefore depends on where the chunks end, and that depends on how many drafts
   each step accepted.
 - `tp1` prices a draft row by measured step times (`online_row_cost` in `adaptive_verification.py`, one rank with expert
-  slots only), so its chunks end elsewhere on every run.
+  slots only), so its chunks end elsewhere on every run. On `tp2-switched` they also vary, less often.
 - `bench_hash.py` sends the benchmark's own request and hashes it both ways. On candidate 90 on `tp1`: 4 different
   hashes for 4 requests by the benchmark's way, 1 by the text (`runs/tp1-c90-1-hash.txt`).
 - In the recorded runs (`experiments/2026-12-26-resident-experts-gpu-memory/runs/`) all "different" answers have the
-  same length: 2,754 and 2,216 characters on `tp1`, 2,688 and 2,272 on `tp2-switched`. Their text was not kept.
+  same length: 2,754 and 2,216 characters on `tp1`, 2,688 and 2,272 on `tp2-switched`. Their text was not kept, but
+  candidate 91 on `tp2-switched` gives answers of the same two lengths, one text each, and two of its hashes
+  (`2608d3a1`, `6c325d70`) are among those recorded as different (`runs/tp2-base-1-hash.txt`).
 
 `bin/spark bench` reads the same hash (`batch_invariance_problems` in `spark_ds41f/bench.py`), so its "not repeatable"
 says nothing about the engine until Sonar hashes one field.
