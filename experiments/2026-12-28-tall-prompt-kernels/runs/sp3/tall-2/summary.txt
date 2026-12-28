@@ -1,0 +1,22 @@
+2026-12-28T19:34:02Z
+before: temperature : 62 °C (335 K);Thermal Management T1 Trans Count : 0;Thermal Management T2 Trans Count : 0;Thermal Management T1 Total Time : 0;Thermal Management T2 Total Time : 0; gpu 54, 208 MHz
+spark-0011
+8bb24be626e9f249f58cc47ea639a490b3a0f718
+86cd7bbeeaa90a0b411b9887bf5af1a1eca7eaa9
+profile experiments/2026-12-28-prompt-stack/engine.json marks no
+start exit 0
+after: temperature : 67 °C (340 K);Thermal Management T1 Trans Count : 0;Thermal Management T2 Trans Count : 0;Thermal Management T1 Total Time : 0;Thermal Management T2 Total Time : 0; gpu 55, 2190 MHz
+2026-12-28T19:34:25.614042791Z (APIServer pid=1) INFO 12-28 19:34:25 [startup.py:96] non-default args: {'model_tag': '/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/8108c1f477ea07125394e8be834696f6f9b13cfe', 'enable_auto_tool_choice': True, 'tool_call_parser': 'deepseek_v41', 'enable_prompt_tokens_details': True, 'enable_per_request_metrics': True, 'host': '0.0.0.0', 'model': '/hub/models--deepseek-ai--
+2026-12-28T19:35:01.489200282Z (EngineCore pid=83) INFO 12-28 19:35:01 [kv_cache_utils.py:1242] GPU KV cache size: 1,108,769 tokens, Maximum concurrency for 1,048,576 tokens per request: 1.06x
+2026-12-28T19:35:06.621650873Z (EngineCore pid=83) INFO 12-28 19:35:06 [prompt_memory.py:140] [prompt_memory] 2 workspaces of 671.4 MiB give their memory back between long prompts
+2026-12-28T19:35:06.925144621Z (EngineCore pid=83) INFO 12-28 19:35:06 [prompt_memory.py:60] [prompt_memory] small steps use 2.3 MiB of a workspace
+2026-12-28T19:35:07.009223901Z (EngineCore pid=83) INFO 12-28 19:35:07 [prompt_memory.py:60] [prompt_memory] small steps use 4.2 MiB of a workspace
+2026-12-28T19:35:07.071578710Z (EngineCore pid=83) INFO 12-28 19:35:07 [prompt_memory.py:60] [prompt_memory] small steps use 8.2 MiB of a workspace
+2026-12-28T19:35:07.082095288Z (EngineCore pid=83) INFO 12-28 19:35:07 [prompt_memory.py:60] [prompt_memory] small steps use 18.7 MiB of a workspace
+2026-12-28T19:35:07.215123110Z (EngineCore pid=83) INFO 12-28 19:35:07 [prompt_memory.py:60] [prompt_memory] small steps use 33.8 MiB of a workspace
+2026-12-28T19:35:07.430056412Z (EngineCore pid=83) INFO 12-28 19:35:07 [prompt_memory.py:60] [prompt_memory] small steps use 88.5 MiB of a workspace
+2026-12-28T19:35:07.555757282Z (EngineCore pid=83) INFO 12-28 19:35:07 [prompt_memory.py:60] [prompt_memory] small steps use 287.5 MiB of a workspace
+2026-12-28T19:35:07.697911277Z (EngineCore pid=83) INFO 12-28 19:35:07 [prompt_memory.py:60] [prompt_memory] small steps use 23.5 MiB of a workspace
+2026-12-28T19:35:15.951598684Z (EngineCore pid=83) INFO 12-28 19:35:15 [mixin.py:391] [memory_breakdown] rank=0 weights=11.4 GiB kv_cache=2.56 GiB workspace=0.66 GiB other_torch_allocated=0.0 GiB torch_allocated=14.09 GiB torch_reserved=14.23 GiB torch_allocator_slack=0.14 GiB peak_activation=0.0 GiB cudagraph=1.48 GiB non_torch_cuda=104.56 GiB free_memory=4.4 GiB
+2026-12-28T19:35:15.952048142Z (EngineCore pid=83) INFO 12-28 19:35:15 [core.py:460] init engine (profile, create kv cache, warmup model) took 19.58 s
+2026-12-28T19:35:17.111035149Z INFO:     Application startup complete.
