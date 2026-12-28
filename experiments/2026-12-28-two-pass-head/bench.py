@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import torch
 from safetensors import safe_open
 
-from spark_ds41.tilelang import vocab as V
+from spark_ds41.tilelang import vocab as V, vocab_halves as H
 
 BANDS = ((1, 1), (2, 2), (3, 4), (5, 8), (9, 16), (17, 32), (33, 64), (65, 127))
 D = "cuda"
@@ -21,7 +21,7 @@ ask.add_argument("out"); ask.add_argument("--first", action="append", default=[]
 ask.add_argument("--refine-grid", type=int); ask.add_argument("--rows", default="1-127"); ask.add_argument("--timed", type=int, default=30)
 ask.add_argument("--repeats", type=int, default=5); ask.add_argument("--parts", action="store_true"); ask.add_argument("--check", action="store_true")
 opt = ask.parse_args()
-for table, given in ((V.FIRST_HALF_CONFIGS, opt.first), (V.SECOND_HALF_CONFIGS, opt.second)):
+for table, given in ((H.FIRST_CONFIGS, opt.first), (H.SECOND_CONFIGS, opt.second)):
     for text in given:
         tile, _, config = text.partition(":")
         table[int(tile)] = json.loads(config)
@@ -63,7 +63,7 @@ def head(layer, step, top_k=1):
 def left(layer):
     """Columns after the first pass and columns read in full, of the layer's last call."""
     count = int(layer._tilelang_vocab_greedy_scratch[8].item())
-    return (count, int(layer._tilelang_vocab_halves_scratch[1].item())) if layer.tilelang_head_halves else (count, count)
+    return (count, int(layer._tilelang_vocab_halves_scratch.next_count.item())) if layer.tilelang_head_halves else (count, count)
 
 
 flush = []
@@ -112,7 +112,8 @@ def main():
         for tile, kernels in list(new.tilelang_vocab_greedy.items()):
             names = ("norm", "first", "cut", "compact", "full", "finish")
             new.tilelang_vocab_greedy[tile] = tuple(clock.wrap(n, k) for n, k in zip(names, kernels)) + kernels[6:]
-            new._tilelang_vocab_second[tile] = clock.wrap("second", new._tilelang_vocab_second[tile])
+        new._tilelang_vocab_halves_kernels = {
+            name: clock.wrap("second" if isinstance(name, int) else name, k) for name, k in new._tilelang_vocab_halves_kernels.items()}
     groups = defaultdict(list)
     for s in steps:
         groups[s["kind"], next(b for b in BANDS if len(s["x"]) <= b[1])].append(s)

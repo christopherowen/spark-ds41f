@@ -18,9 +18,10 @@ pytest.importorskip("tilelang")
 
 from spark_ds41.sampling.tilelang_sampling import coupled_shard_pair_and_topk  # noqa: E402
 from spark_ds41.tilelang import vocab as V  # noqa: E402
+from spark_ds41.tilelang import vocab_halves as H  # noqa: E402
 
 DEVICE = "cuda"
-GROUP, HALF = V.GROUP, V.HALF
+HALF = H.HALF
 ROWS = (1, 2, 6, 16, 17, 32, 33, 48, 64, 65, 100, 127)
 
 
@@ -75,26 +76,54 @@ def _dense(layer, x, vocab, vocab_start, top_k, cut=None):
     return order.values[:, :top_k].float(), (order.indices[:, :top_k] + vocab_start).float()
 
 
-def test_both_bounds_hold_for_every_row():
-    n, k = 1000, 5120
+def _within(rest, halves):
+    """Every row's true norms in the bound's groups, from exactly orthonormal directions."""
+    basis = H._orthonormal(rest.shape[1], rest.device)
+    inside = (rest @ basis).square()
+    parts = [inside[:, a:z].sum(1) for a, z in zip((0, *H.GROUP_ENDS), H.GROUP_ENDS)]
+    parts.append((rest.square().sum(1) - inside.sum(1)).clamp_min(0))
+    return torch.stack(parts, dim=1).sqrt()
+
+
+@pytest.mark.parametrize("k", [512, 5120])
+def test_both_bounds_hold_for_every_row(k):
+    n = 1000
     weight = _head(n, k, seed=1)
     weight[11, 0] = float("inf")
     weight[12, 0] = float("nan")
     layer = _layer(weight)
-    halves = V._ensure_halves(layer)
+    halves = H.ensure(layer)
     whole = weight.double()
     fine = torch.isfinite(whole).all(dim=1)
-    hi, lo = _values(halves.hi, halves.scale_hi), _values(halves.lo, halves.scale_lo)
-    first = torch.linalg.vector_norm(whole - hi, dim=1)
-    second = torch.linalg.vector_norm(whole - hi - lo, dim=1)
-    assert (first <= halves.row_bound.double())[fine].all()
-    assert (second <= (halves.row_bound - halves.row_drop).double())[fine].all()
+    first = whole - _values(halves.hi, halves.scale_hi)
+    second = first - _values(halves.lo, halves.scale_lo)
+    assert (_within(first, halves) <= halves.row_bound.double())[fine].all()
+    assert (_within(second, halves) <= halves.row_bound.double() - halves.row_drop.double())[fine].all()
     assert torch.isinf(halves.row_bound[~fine]).all() and int((~fine).sum()) == 2
+    # As tight as on the real head (0.109 and 0.027 of a row's norm): a loose table would still be exact, but useless.
     norm = torch.linalg.vector_norm(whole, dim=1)
     usual = fine & (weight.float().abs().amax(1) < 1) & (norm > 0)
-    # As tight as on the real head (0.109 and 0.027 of a row's norm): a loose table would still be exact, but useless.
-    tight = [(rest / norm)[usual].mean().item() for rest in (first, second)]
+    tight = [(torch.linalg.vector_norm(rest, dim=1) / norm)[usual].mean().item() for rest in (first, second)]
     assert tight[0] < 0.13 and tight[1] < 0.04, tight
+
+
+def test_the_inputs_norms_are_upper_bounds():
+    layer = _layer(_head(256, 5120, seed=2))
+    halves = H.ensure(layer)
+    basis = H._orthonormal(5120, halves.hi.device)
+    assert torch.linalg.matrix_norm(basis.T @ basis - torch.eye(H.DIRECTIONS, dtype=torch.float64, device=DEVICE), ord=2) < 1e-10
+    generator = torch.Generator(device=DEVICE).manual_seed(3)
+    x = torch.randn(100, 5120, generator=generator, device=DEVICE)
+    x[:40] = x[:40] @ basis[:, :64].float() @ basis[:, :64].float().T  # nothing outside the directions
+    x[40:50] -= x[40:50] @ basis.float() @ basis.float().T  # nothing inside
+    x[50] = 0.0
+    x = x.bfloat16()
+    V.project_head_greedy_pairs(layer, x)
+    true = _within(x.double(), halves)
+    bound = layer._tilelang_vocab_halves_scratch.x_norms[: len(x)].double()
+    assert (true <= bound).all()
+    size = torch.linalg.vector_norm(x.double(), dim=1, keepdim=True)
+    assert ((bound - true) <= 0.1 * size + 1e-9).all() and ((bound - true)[50:] <= 0.004 * size[50:] + 1e-9).all()
 
 
 @pytest.mark.parametrize("n,k", [(1000, 512), (4096, 5120), (129280, 5120)])
@@ -141,7 +170,7 @@ def test_rows_that_sit_right_at_the_bound(which):
     coarse table shows in full comes within a hair of it, just below or just above."""
     n, k, rows = 2048, 5120, 16
     weight = _head(n, k, seed=9)
-    halves = V._ensure_halves(_layer(weight))
+    halves = H.ensure(_layer(weight))
     picks = torch.arange(400, 400 + rows, device=DEVICE)
     rest = weight.double() - _values(halves.hi, halves.scale_hi)
     if which == "second":
@@ -156,13 +185,12 @@ def test_rows_that_sit_right_at_the_bound(which):
             factor = score * (1 + hair if above else 1 - hair) / size
             trial[picks + 600] = (x.double() * factor[:, None]).bfloat16()
             layer = _layer(trial)
-            table = V._ensure_halves(layer)
-            xn = torch.linalg.vector_norm(x.double(), dim=1)
+            table = H.ensure(layer)
             coarse, bound = _values(table.hi, table.scale_hi)[picks], table.row_bound[picks].double()
             if which == "second":
                 coarse = coarse + _values(table.lo, table.scale_lo)[picks]
                 bound = bound - table.row_drop[picks].double()
-            tight = (score - (x.double() * coarse).sum(1)) / (xn * bound)
+            tight = (score - (x.double() * coarse).sum(1)) / (_within(x.double(), table) * bound).sum(1)
             assert (tight > (0.99 if which == "first" else 0.8)).all(), tight.min()
             for width in (1, 6, rows):
                 part = x[:width].contiguous()

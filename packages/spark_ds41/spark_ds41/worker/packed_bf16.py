@@ -145,7 +145,8 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
         layer.packed_bf16_exceptions = exceptions
         layer._already_called_process_weights_after_loading = True
         if self.tilelang:
-            from spark_ds41.tilelang.vocab import _ensure_halves, _ensure_screen_weights
+            from spark_ds41.tilelang import vocab_halves
+            from spark_ds41.tilelang.vocab import _ensure_screen_weights
 
             # The model's head dtype: FP32 logits as DeepSeek's reference head, or
             # the model dtype. The projection is declared with it when the worker
@@ -172,7 +173,7 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
                 if wq is not None:
                     layer._carveout_screen_wq = wq
             if layer.tilelang_head_halves:
-                _ensure_halves(layer)
+                vocab_halves.ensure(layer)
             else:
                 _ensure_screen_weights(layer)
         logger.info_once(
