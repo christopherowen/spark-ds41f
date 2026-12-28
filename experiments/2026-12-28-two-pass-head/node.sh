@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Everything this change still needs, on one node: node.sh tests|boots|all|more|arms NAME:COMMIT...
+# Everything this change still needs, on one node: node.sh tests|boots|all|more|arms NAME:COMMIT...|checked NAME:COMMIT...
 #   tests  unit tests, then the kernels on the captured inputs in ~/two-pass-head/inputs; no engine; about 20 minutes
 #   boots  four boots of the one-Spark engine, without and with the change in turn; about 80 minutes
 #   all    boots after the tests, only if none failed
 #   more   unit tests, then the kernels with the best four certified only within 0.75 of the best, with the shipped directions and with
 #          directions fitted on other text, and steps joined to 24, 48 and 100 rows; about 12 minutes
 #   arms   more boots of any commits, about 9 minutes each. Uses the engine file the other boots left, and leaves it
+#   checked  unit tests and the kernels as they are chosen in the engine, about 5 minutes, then arms, only if none failed
 # Runs only while the holder in ~/spark-hold.json is "one-spark work: two-pass-head" (or "... output head"), keeps its heartbeat while it
 # runs, and stops at the first failed test. It never stops an engine it did not start. Results: ~/two-pass-head/out.
 set -uo pipefail
@@ -62,7 +63,7 @@ more() {
     done
     run join100-served bench.py /t/here/join100-served.json --join 100 --check
 }
-arms() {  # arms NAME:COMMIT...: more boots, one request and four at a time only (the first 24 groups of the others), with every step's borders marked
+arms() {  # arms NAME:COMMIT...: more boots, one request and four at a time only (the first 20 groups of the others), with every step's borders marked
     local arm
     for arm in "$@"; do
         ours || { echo "the hold has changed hands; stopping before ${arm%%:*}"; exit 1; }
@@ -70,11 +71,17 @@ arms() {  # arms NAME:COMMIT...: more boots, one request and four at a time only
         $here/boot.sh ${arm%%:*} ${arm##*:} boot straight,four $out
     done
 }
+checked() {
+    run unit-halves-3 -m pytest -q $tests/test_deepseek_v41_tilelang_head_halves.py -p no:cacheprovider || exit 1
+    run gap-served bench.py /t/here/gap-served.json --gap 0.75 --check || exit 1
+    arms "$@"
+}
 case ${1:-} in
 tests) tests ;;
 boots) boots ;;
 all) tests && boots ;;
 more) more ;;
 arms) shift; arms "$@" ;;
-*) sed -n 2,12p "$0"; exit 2 ;;
+checked) shift; checked "$@" ;;
+*) sed -n 2,13p "$0"; exit 2 ;;
 esac
