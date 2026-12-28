@@ -157,6 +157,16 @@ def test_fast_host_route_and_victim_select_bit_exact_with_python_path(
             if live.any():
                 assert torch.equal(out_ref1[live], out_fast1[live])
 
+        # Held is what was used since the layer that ran last, the second, had run before,
+        # whatever else has ticked in between, like the drafter's layers.
+        runs = [v0.last_run, v1.last_run]
+        assert runs == [pool.call_counter - 1, pool.call_counter]
+        assert pool.held_since == runs[1] - 2
+        for _ in range(3):
+            pool.step_tick(is_nowait=True)
+        v0.run(pool_plan, x_q, ids, tw, out_fast, shared=shared_t)
+        assert (pool.held_since, v0.last_run) == (runs[0], runs[1] + 4)
+
         summary = pool.timing_summary()
         assert summary["decode_steps"] == len(batches)
         assert summary["host_sync_ns"] > 0

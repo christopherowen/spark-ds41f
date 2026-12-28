@@ -2690,6 +2690,10 @@ class GlobalExpertSlotPool:
         self.has_nowait_views: bool = False
         self._pending_nowait_live_rows: int = 0
         self._n_target_views: int = 0
+        # The tick at which the layer that runs now ran before. What has been used since is
+        # one step's experts, and is evicted last: their layers come before this one's next
+        # turn. The drafter's layers tick as well, so a number of ticks would not do.
+        self.held_since: int = 0
         self.fast_host_route: bool = True
         self.priority_io: bool = True
         self._log_timing_steps: int = 256
@@ -4627,7 +4631,7 @@ class GlobalExpertSlotPool:
                     prot_bytes,
                     1 if is_prefill else 0,
                     int(n_target),
-                    int(tick),
+                    int(self.held_since),
                     float(self.lru_window_frac),
                     int(self.slot_owner_layer.ctypes.data),
                     int(self.slot_score.ctypes.data),
@@ -4651,7 +4655,7 @@ class GlobalExpertSlotPool:
                         prot_bytes,
                         1 if is_prefill else 0,
                         int(n_target),
-                        int(tick),
+                        int(self.held_since),
                         float(self.lru_window_frac),
                         int(self.slot_owner_layer.ctypes.data),
                         int(self.slot_score.ctypes.data),
@@ -4747,22 +4751,12 @@ class GlobalExpertSlotPool:
                             )
                             in_mru = self.slot_last_call[cand_idx] > lc_cut
                             base_prio = np.where(in_mru, base_prio + 1e3, base_prio)
+                used = self.slot_last_call[cand_idx]
+                in_last_step = (used > 0) & (used > self.held_since)
                 if is_prefill:
-                    n_target = max(
-                        1, sum(1 for vw in self.views if not vw.nowait_decode)
-                    )
-                    in_current_prefill = (
-                        self.slot_last_call[cand_idx] > 0
-                    ) & ((tick - self.slot_last_call[cand_idx]) < n_target)
-                    base_prio = np.where(
-                        in_current_prefill,
-                        base_prio + 2e3,
-                        np.where(
-                            self.slot_score[cand_idx] >= 1.0,
-                            base_prio + 1e3,
-                            base_prio,
-                        ),
-                    )
+                    warm = ~in_last_step & (self.slot_score[cand_idx] >= 1.0)
+                    base_prio = np.where(warm, base_prio + 1e3, base_prio)
+                base_prio = np.where(in_last_step, base_prio + 2e3, base_prio)
                 base_prio = np.where(below_floor, base_prio + 1e4, base_prio)
                 prio = np.where(
                     owners < 0,
@@ -4905,6 +4899,7 @@ class PooledLayerSlotView:
         self.num_slots = int(pool.total_slots)
         self.device = pool.device
         self.nowait_decode = bool(nowait_decode)
+        self.last_run = 0  # the pool's tick then
         self._disk_ready_event = disk_ready_event
         self.file_idx: int = -1
         self._deferred_open_file: bool = False
@@ -5787,6 +5782,8 @@ class PooledLayerSlotView:
         n_elem = rows * topk
         is_prefill = rows > p.prefill_protect_rows
         tick = p.step_tick(is_prefill=is_prefill, is_nowait=self.nowait_decode)
+        if not self.nowait_decode:
+            p.held_since, self.last_run = self.last_run, tick
         if not is_prefill:
             p.finish_read_ahead()
         if runner_up_ids is not None and not is_prefill and not self.nowait_decode:

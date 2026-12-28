@@ -225,6 +225,7 @@ def test_short_single_pass_prefill_init_score_and_pump_dspark_window():
     pool.half_life_steps = 32.0
     pool.lru_window_frac = 0.5
     pool._n_target_views = 1
+    pool.held_since = 0
     pool.decode_steps = 0
 
     fake_view = SimpleNamespace(
@@ -473,6 +474,7 @@ def _pair_pool(native=None) -> GlobalExpertSlotPool:
     pool.max_score = 32.0
     pool.lru_window_frac = 0.5
     pool._n_target_views = 2
+    pool.held_since = 0
     pool.pair_gain = np.ones((2, 32), dtype=np.float32)
     pool.views = [
         SimpleNamespace(
@@ -528,6 +530,38 @@ def _load_native():
         pytest.skip(str(exc))
 
 
+def _open_reader(pool: GlobalExpertSlotPool) -> None:
+    """Let the reader in C choose the victims of a ``_pair_pool``."""
+    role = np.zeros((3, 16 * 4096), dtype=np.uint8)
+    piece = np.zeros(1 << 20, dtype=np.uint8)
+    pool._reader_memory = (role, piece)
+    tiles, codes, base = (int(row.ctypes.data) for row in role)
+    fields = (tiles, 4096, codes, 0, 0, 0, base, 4096, 4096)
+    pool._reader = pool._mod.open_pool_reader(
+        16, *fields, *fields, int(role.ctypes.data), int(pool.slot_ready_np.ctypes.data),
+        16, int(piece.ctypes.data), 1, 0,  # meta staging slots; tile staging, no copy stream
+    )
+
+
+@pytest.mark.parametrize("is_prefill", [False, True])
+@pytest.mark.parametrize("in_c", [False, True])
+def test_a_wide_step_keeps_the_experts_of_the_step_before(in_c: bool, is_prefill: bool):
+    """The step before used 12 of the 16 slots, more than the window of half of them. The
+    4 others go first, however often they were used, and only then the least used of the 12."""
+    pool = _pair_pool(_load_native() if in_c else None)
+    if in_c:
+        _open_reader(pool)
+    pool.held_since = 50
+    pool.slot_last_call[:] = [*range(30, 34), *range(51, 63)]
+    pool.slot_score[:4], pool.slot_score[4:] = 9.0, np.linspace(0.1, 0.9, 12)
+    # 60 is far more than one tick a layer: the drafter's layers tick as well.
+    kept = dict(is_prefill=is_prefill, stream_synced=True, tick=110)
+    assert sorted(pool.allocate_slots(1, range(4), **kept)[1]) == [0, 1, 2, 3]
+    pool.slot_probationary[:] = False
+    pool.slot_last_call[:4], pool.slot_score[:4] = 110, 9.0
+    assert sorted(pool.allocate_slots(1, range(4, 6), **kept)[1]) == [4, 5]
+
+
 @pytest.mark.parametrize("in_c", [False, True])
 def test_eviction_when_a_layer_is_wider_than_the_weights(in_c: bool):
     """Layer 0 has more experts than the table of weights is wide. The ones outside it go
@@ -542,14 +576,7 @@ def test_eviction_when_a_layer_is_wider_than_the_weights(in_c: bool):
     pool.slot_score[:8], pool.slot_score[8:] = 5.0, 1.0
     pool.pair_gain[1] = 100.0
     if in_c:
-        role = np.zeros((3, 16 * 4096), dtype=np.uint8)
-        piece = np.zeros(1 << 20, dtype=np.uint8)
-        tiles, codes, base = (int(row.ctypes.data) for row in role)
-        fields = (tiles, 4096, codes, 0, 0, 0, base, 4096, 4096)
-        pool._reader = pool._mod.open_pool_reader(
-            16, *fields, *fields, int(role.ctypes.data), int(pool.slot_ready_np.ctypes.data),
-            16, int(piece.ctypes.data), 1, 0,  # meta staging slots; tile staging, no copy stream
-        )
+        _open_reader(pool)
 
     pool.update_pair_gain(0, np.array([[30, 39]]))
     assert wide.pair_counts is None and (pool.pair_gain[0] == 1.0).all()
