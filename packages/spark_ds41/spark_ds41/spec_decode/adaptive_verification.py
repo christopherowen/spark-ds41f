@@ -83,6 +83,9 @@ _CALIBRATED_INIT_PROBS: tuple[float, ...] = (0.68, 0.55, 0.50, 0.48, 0.46)
 _ONLINE_COST_DECAY = 0.97
 _ONLINE_COST_MIN_RC = 0.02
 _ONLINE_COST_MAX_RC = 0.50
+# A longer time between two steps is a pause, not a step, unless the step had many rows.
+_ONLINE_COST_MAX_STEP_S = 1.5
+_ONLINE_COST_MAX_ROW_S = 0.1
 
 
 def stop_token_row(sampling_params: Any) -> list[int]:
@@ -110,6 +113,10 @@ class OnlineStepCostModel:
     ``prior_row_cost`` keeps the fit well-conditioned before 2+
     distinct row counts arrive without introducing off-center leverage or
     fixed-intercept distortion at multi-request concurrencies (c2..c16).
+
+    Steps with long copies have a fit of their own (``copying``): their many rows share
+    experts, so a row costs a quarter of what it does in other steps, and one line
+    through both misprices the drafts of either, during a copy and long after it.
     """
 
     def __init__(
@@ -127,7 +134,10 @@ class OnlineStepCostModel:
         self.min_row_cost = float(min_row_cost)
         self.max_row_cost = float(max_row_cost)
         # Per-concurrency running sufficient statistics: [w, wx, wxx, wy, wxy].
+        # Steps with long copies are filed under minus the number of requests.
         self._stats: dict[int, list[float]] = {}
+        self.copying = False  # the step being planned
+        self._last_copying = False
         self._last_t: float | None = None
         self._last_reqs: int = 0
         self._last_rows: int = 0
@@ -148,11 +158,12 @@ class OnlineStepCostModel:
             and self._last_rows > 0
         ):
             dt = float(now_s - self._last_t)
-            if 0.005 <= dt <= 1.5:
-                st = self._stats.get(self._last_reqs)
-                if st is None:
-                    st = [0.0, 0.0, 0.0, 0.0, 0.0]
-                    self._stats[self._last_reqs] = st
+            longest = max(
+                _ONLINE_COST_MAX_STEP_S, _ONLINE_COST_MAX_ROW_S * self._last_rows
+            )
+            if 0.005 <= dt <= longest:
+                key = -self._last_reqs if self._last_copying else self._last_reqs
+                st = self._stats.setdefault(key, [0.0, 0.0, 0.0, 0.0, 0.0])
                 g = self.decay
                 x = float(self._last_rows)
                 st[0] = st[0] * g + 1.0
@@ -164,10 +175,11 @@ class OnlineStepCostModel:
         self._last_reqs = int(num_reqs)
         self._last_rows = int(rows)
         self._last_pure_decode = bool(pure_decode)
+        self._last_copying = self.copying
 
     def row_cost(self, num_reqs: int) -> float:
         n = max(1, int(num_reqs))
-        st = self._stats.get(n)
+        st = self._stats.get(-n if self.copying else n)
         if st is None or st[0] < 1.0:
             return self.prior_row_cost
         w = st[0]
@@ -815,6 +827,8 @@ class AdaptiveVerificationManager:
             step_steps = num_draft_steps
         else:
             step_steps = self.num_speculative_steps
+        if self._online_cost is not None:
+            self._online_cost.copying = max_scheduled_drafts > num_draft_steps
         max_draft_budget = min(
             int(scheduled_drafts.sum()),
             max(0, self._max_total_logits - num_reqs * self.num_bonus_tokens),
