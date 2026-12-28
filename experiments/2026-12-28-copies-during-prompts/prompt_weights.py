@@ -79,7 +79,7 @@ for kind, make in makers.items():
         continue
     finally:
         cache.alloc_device_aligned = usual
-    arrays = [t for role in weights[kind] for t in role if t is not None]
+    arrays = [t for role in weights[kind] for t in role[:3] + role[5:] if t is not None]
     if first is None:
         for t in arrays:
             raw = t.reshape(-1).view(torch.uint8)
@@ -128,7 +128,8 @@ for (name, kind), rows in spent.items():
     up, down = (st.median(r[i] for r in rows) for i in (0, 1))
     print(f"{name:12s} {kind:12s} {up:10.2f} {down:8.2f} {up + down:8.2f}  {'same' if sums[name, kind] == sums[name, 'device'] else 'DIFFERENT'}")
 if "pinned" in weights:
-    pairs = [(d, s) for a, b in zip(weights["device"], weights["pinned"]) for d, s in zip(a, b) if d is not None]
+    pairs = [(d, s) for a, b in zip(weights["device"], weights["pinned"])
+             for d, s in zip(a[:3] + a[5:], b[:3] + b[5:]) if d is not None]
     took = []
     for _ in range(6):
         a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
