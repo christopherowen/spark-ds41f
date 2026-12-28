@@ -147,4 +147,5 @@ def test_layers_of_a_slot_pool_share_the_ticket_scratch(monkeypatch):
     assert band.shape == (600, 256) and not tickets.view(torch.int32).any()
     assert (band.data_ptr(), tickets.data_ptr()) == (band2.data_ptr(), tickets2.data_ptr())
     assert prompt_memory.mapped_tail_bytes() > 28 << 20
-    assert layer(False)[0].data_ptr() != layer(False)[0].data_ptr()
+    (own, _, _), (own2, _, _) = layer(False), layer(False)
+    assert own.data_ptr() != own2.data_ptr()
