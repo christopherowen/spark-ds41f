@@ -1,0 +1,6588 @@
+{
+ "configs": {
+  "6da518fcfec9": {
+   "name": "vocab_screen_greedy_partials_kernel",
+   "call": "screen_vocab_greedy_partials(32320, 5120, block_M=16, out_dtype=dtype('bfloat16'), block_N=32, threads=128, step_groups=4, num_stages=3, act_stages=1)",
+   "writes": [
+    "cut_cols",
+    "partial_idxs",
+    "partial_vals",
+    "row_bound",
+    "row_scale",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "same machine code"
+   },
+   "timed": 0
+  },
+  "fd6f9ee89c21": {
+   "name": "vocab_row_thresholds_kernel",
+   "call": "row_thresholds_kernel(32320, 5120, 109, block_N=32, out_dtype=dtype('bfloat16'))",
+   "writes": [
+    "A",
+    "W",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "row_mma_tol",
+    "row_offsets",
+    "row_thresh",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['partial_vals', 'partial_idxs'] is marked constant",
+    "all but weights": "952 to 952 instructions"
+   },
+   "timed": 0
+  },
+  "47c11469b044": {
+   "name": "vocab_compact_tiles_kernel",
+   "call": "compact_tiles_kernel(32320, block_N=32)",
+   "writes": [
+    "active_cols",
+    "active_count",
+    "row_thresh",
+    "tile_max_u",
+    "u_buf"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['row_thresh', 'tile_max_u', 'u_buf'] is marked constant"
+   },
+   "timed": 0
+  },
+  "b0ee3e77c3d6": {
+   "name": "vocab_packed_refine_partials_kernel",
+   "call": "refine_vocab_greedy_partials(32320, 5120, 109, block_M=16, block_N=8, threads=32, step_groups=2, out_dtype=dtype('bfloat16'), grid_x=40)",
+   "writes": [
+    "A",
+    "cut_cols",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_offsets"
+   ],
+   "missing": [],
+   "settings": {
+    "all but weights": "2520 to 2520 instructions"
+   },
+   "timed": 0
+  },
+  "5905a3a7dc0a": {
+   "name": "vocab_active_greedy_finish_kernel",
+   "call": "finish_active_vocab_greedy_pairs(32320, 4040, block_N=8)",
+   "writes": [
+    "active_cols",
+    "active_count",
+    "pairs",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_topk"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['partial_vals', 'partial_idxs', 'vals', 'idxs', 'refined_vals'] is marked constant",
+    "all but weights": "880 to 880 instructions"
+   },
+   "timed": 0
+  },
+  "f3c065cf2ec5": {
+   "name": "vocab_coupled_x_norm_kernel",
+   "call": "coupled_x_norm_kernel(5120, 'int64')",
+   "writes": [
+    "A",
+    "active_count",
+    "default_cut_cols",
+    "idx_mapping",
+    "pos",
+    "row_temp",
+    "row_word_seed",
+    "seeds",
+    "temperature",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "224 to 224 instructions"
+   },
+   "timed": 0
+  },
+  "3b3f571c6469": {
+   "name": "vocab_screen_coupled_partials_kernel",
+   "call": "screen_vocab_coupled_partials(32320, 5120, block_M=16, out_dtype=dtype('bfloat16'), block_N=32, threads=128, step_groups=4, num_stages=3, act_stages=1)",
+   "writes": [
+    "cut_cols",
+    "partial_idxs",
+    "partial_vals",
+    "row_bound",
+    "row_scale",
+    "row_temp",
+    "row_word_seed",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "same machine code"
+   },
+   "timed": 0
+  },
+  "5b11c2ec0c16": {
+   "name": "vocab_coupled_row_thresholds_kernel",
+   "call": "coupled_row_thresholds_kernel(32320, 5120, 109, block_N=32, out_dtype=dtype('bfloat16'))",
+   "writes": [
+    "A",
+    "W",
+    "exception_entries",
+    "local_top_lo",
+    "partial_idxs",
+    "partial_vals",
+    "row_mma_tol",
+    "row_offsets",
+    "row_temp",
+    "row_word_seed",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['partial_vals', 'partial_idxs'] is marked constant",
+    "all but weights": "1104 to 1104 instructions"
+   },
+   "timed": 0
+  },
+  "4335cc147748": {
+   "name": "vocab_packed_coupled_refine_partials_kernel",
+   "call": "refine_vocab_coupled_partials(32320, 5120, 109, block_M=16, block_N=8, threads=32, step_groups=2, out_dtype=dtype('bfloat16'), grid_x=40)",
+   "writes": [
+    "A",
+    "cut_cols",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_offsets",
+    "row_temp",
+    "row_word_seed"
+   ],
+   "missing": [],
+   "settings": {
+    "all but weights": "2272 to 2280 instructions"
+   },
+   "timed": 0
+  },
+  "3e2c70ac3836": {
+   "name": "vocab_active_coupled_finish_kernel",
+   "call": "finish_active_vocab_coupled_pairs(32320, 4040, block_N=8)",
+   "writes": [
+    "active_cols",
+    "active_count",
+    "pairs",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_topk"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['partial_vals', 'partial_idxs', 'vals', 'idxs', 'refined_vals'] is marked constant",
+    "all but weights": "856 to 856 instructions"
+   },
+   "timed": 0
+  },
+  "efb419e72bec": {
+   "name": "vocab_screen_greedy_partials_kernel",
+   "call": "screen_vocab_greedy_partials(32320, 5120, block_M=32, out_dtype=dtype('bfloat16'), block_N=32, threads=128, step_groups=2, num_stages=4, act_stages=2)",
+   "writes": [
+    "cut_cols",
+    "partial_idxs",
+    "partial_vals",
+    "row_bound",
+    "row_scale",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "same machine code"
+   },
+   "timed": 0
+  },
+  "b56f811f9e06": {
+   "name": "vocab_packed_refine_partials_kernel",
+   "call": "refine_vocab_greedy_partials(32320, 5120, 109, block_M=32, block_N=32, threads=128, step_groups=2, out_dtype=dtype('bfloat16'), grid_x=0)",
+   "writes": [
+    "A",
+    "cut_cols",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_offsets"
+   ],
+   "missing": [],
+   "settings": {
+    "all but weights": "3808 to 3808 instructions"
+   },
+   "timed": 0
+  },
+  "3d1861330fb4": {
+   "name": "vocab_active_greedy_finish_kernel",
+   "call": "finish_active_vocab_greedy_pairs(32320, 1010, block_N=32)",
+   "writes": [
+    "active_cols",
+    "active_count",
+    "pairs",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_topk"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['partial_vals', 'partial_idxs', 'vals', 'idxs', 'refined_vals'] is marked constant",
+    "all but weights": "880 to 880 instructions"
+   },
+   "timed": 0
+  },
+  "6044070fc1b3": {
+   "name": "vocab_screen_coupled_partials_kernel",
+   "call": "screen_vocab_coupled_partials(32320, 5120, block_M=32, out_dtype=dtype('bfloat16'), block_N=32, threads=128, step_groups=2, num_stages=4, act_stages=2)",
+   "writes": [
+    "cut_cols",
+    "partial_idxs",
+    "partial_vals",
+    "row_bound",
+    "row_scale",
+    "row_temp",
+    "row_word_seed",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "same machine code"
+   },
+   "timed": 0
+  },
+  "9e39aa49d63e": {
+   "name": "vocab_packed_coupled_refine_partials_kernel",
+   "call": "refine_vocab_coupled_partials(32320, 5120, 109, block_M=32, block_N=32, threads=128, step_groups=2, out_dtype=dtype('bfloat16'), grid_x=0)",
+   "writes": [
+    "A",
+    "cut_cols",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_offsets",
+    "row_temp",
+    "row_word_seed"
+   ],
+   "missing": [],
+   "settings": {
+    "all but weights": "3920 to 3920 instructions"
+   },
+   "timed": 0
+  },
+  "6851b78741e5": {
+   "name": "vocab_active_coupled_finish_kernel",
+   "call": "finish_active_vocab_coupled_pairs(32320, 1010, block_N=32)",
+   "writes": [
+    "active_cols",
+    "active_count",
+    "pairs",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_topk"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['partial_vals', 'partial_idxs', 'vals', 'idxs', 'refined_vals'] is marked constant",
+    "all but weights": "856 to 856 instructions"
+   },
+   "timed": 0
+  },
+  "3567d4884622": {
+   "name": "vocab_screen_greedy_partials_kernel",
+   "call": "screen_vocab_greedy_partials(32320, 5120, block_M=64, out_dtype=dtype('bfloat16'), block_N=32, threads=256, step_groups=1, num_stages=4)",
+   "writes": [
+    "cut_cols",
+    "partial_idxs",
+    "partial_vals",
+    "row_bound",
+    "row_scale",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "same machine code"
+   },
+   "timed": 0
+  },
+  "adcd07206059": {
+   "name": "vocab_packed_refine_partials_kernel",
+   "call": "refine_vocab_greedy_partials(32320, 5120, 109, block_M=64, block_N=32, threads=256, step_groups=1, out_dtype=dtype('bfloat16'), grid_x=0)",
+   "writes": [
+    "A",
+    "cut_cols",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_offsets"
+   ],
+   "missing": [],
+   "settings": {
+    "all but weights": "3280 to 3280 instructions"
+   },
+   "timed": 0
+  },
+  "a836b9fcf874": {
+   "name": "vocab_screen_coupled_partials_kernel",
+   "call": "screen_vocab_coupled_partials(32320, 5120, block_M=64, out_dtype=dtype('bfloat16'), block_N=32, threads=256, step_groups=1, num_stages=4)",
+   "writes": [
+    "cut_cols",
+    "partial_idxs",
+    "partial_vals",
+    "row_bound",
+    "row_scale",
+    "row_temp",
+    "row_word_seed",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "same machine code"
+   },
+   "timed": 0
+  },
+  "a9a93cfdf5d1": {
+   "name": "vocab_packed_coupled_refine_partials_kernel",
+   "call": "refine_vocab_coupled_partials(32320, 5120, 109, block_M=64, block_N=32, threads=256, step_groups=1, out_dtype=dtype('bfloat16'), grid_x=0)",
+   "writes": [
+    "A",
+    "cut_cols",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_offsets",
+    "row_temp",
+    "row_word_seed"
+   ],
+   "missing": [],
+   "settings": {
+    "all but weights": "3920 to 3920 instructions"
+   },
+   "timed": 0
+  },
+  "8ac2abd85dcb": {
+   "name": "vocab_screen_greedy_partials_kernel",
+   "call": "screen_vocab_greedy_partials(32320, 5120, block_M=128, out_dtype=dtype('bfloat16'), block_N=32, threads=256, step_groups=1, num_stages=2)",
+   "writes": [
+    "cut_cols",
+    "partial_idxs",
+    "partial_vals",
+    "row_bound",
+    "row_scale",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "same machine code"
+   },
+   "timed": 0
+  },
+  "7925e0d0821a": {
+   "name": "vocab_packed_refine_partials_kernel",
+   "call": "refine_vocab_greedy_partials(32320, 5120, 109, block_M=128, block_N=32, threads=256, step_groups=1, out_dtype=dtype('bfloat16'), grid_x=0)",
+   "writes": [
+    "A",
+    "cut_cols",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_offsets"
+   ],
+   "missing": [],
+   "settings": {
+    "all but weights": "6088 to 6088 instructions"
+   },
+   "timed": 0
+  },
+  "188e1c245585": {
+   "name": "vocab_drafter_mxfp8_markov_partials_kernel",
+   "call": "drafter_mxfp8_markov_partials_kernel(32320, 256, block_M=16, block_N=64, block_K=128, threads=128, tiles_per_cta=4)",
+   "writes": [
+    "A_bf16",
+    "partial_idxs",
+    "partial_vals"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['A_gmem_raw', 'A_gmem'] is marked constant"
+   },
+   "timed": 0
+  },
+  "cac7b262e100": {
+   "name": "vocab_drafter_select_top16_kernel",
+   "call": "drafter_dual_exact_select_top16_kernel(505, topk=16)",
+   "writes": [
+    "cand_idx",
+    "part_idx",
+    "part_val"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['part_val', 'part_idx'] is marked constant"
+   },
+   "timed": 0
+  },
+  "14c3fcc115c1": {
+   "name": "vocab_drafter_rescore_cand_kernel",
+   "call": "drafter_dual_exact_rescore_cand_kernel(129280, 5120, 256, 109, 113, topk=16, round_bf16=True)",
+   "writes": [
+    "M_emb",
+    "W_lm",
+    "W_mw",
+    "X_step",
+    "cand_idx",
+    "exact_score",
+    "exc_lm",
+    "exc_mw",
+    "idx_map",
+    "off_lm",
+    "off_mw",
+    "sample_pos",
+    "seeds",
+    "temperature"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "same machine code",
+    "all but weights": "1152 to 1152 instructions"
+   },
+   "timed": 0
+  },
+  "ae8b310a9a1d": {
+   "name": "vocab_drafter_pick_top2_kernel",
+   "call": "drafter_dual_exact_pick_top2_kernel(topk=16)",
+   "writes": [
+    "cand_idx",
+    "exact_score",
+    "pairs"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['exact_score_buf'] is marked constant",
+    "all but weights": "184 to 184 instructions"
+   },
+   "timed": 0
+  },
+  "511d54c2b9d1": {
+   "name": "vocab_packed_markov_screen_partials_kernel",
+   "call": "packed_vocab_markov_screen_partials(32320, 256, 113, block_M=16, out_dtype=dtype('bfloat16'), block_N=32, threads=128, step_groups=1, num_stages=1)",
+   "writes": [
+    "A",
+    "U_base",
+    "active_count",
+    "bias_buf",
+    "cut_cols",
+    "exception_entries",
+    "exception_rows",
+    "partial_idxs",
+    "partial_vals",
+    "row_bound",
+    "row_offsets",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "all but weights": "952 to 952 instructions"
+   },
+   "timed": 0
+  },
+  "01f79bd5dc62": {
+   "name": "vocab_markov_row_thresholds_kernel",
+   "call": "row_thresholds_kernel(32320, 5120, 109, block_N=32, out_dtype=dtype('bfloat16'), has_bias=True)",
+   "writes": [
+    "A",
+    "W",
+    "bias_buf",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "row_mma_tol",
+    "row_offsets",
+    "row_thresh",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "same machine code",
+    "all but weights": "960 to 960 instructions"
+   },
+   "timed": 0
+  },
+  "3c50a352317b": {
+   "name": "vocab_packed_markov_refine_partials_kernel",
+   "call": "refine_vocab_greedy_partials(32320, 5120, 109, block_M=16, block_N=8, threads=32, step_groups=2, out_dtype=dtype('bfloat16'), has_bias=True, grid_x=40)",
+   "writes": [
+    "A",
+    "bias_buf",
+    "cut_cols",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_offsets"
+   ],
+   "missing": [],
+   "settings": {
+    "all but weights": "2560 to 2560 instructions"
+   },
+   "timed": 0
+  },
+  "a3e70099c48e": {
+   "name": "vocab_active_greedy_finish_kernel",
+   "call": "finish_active_vocab_greedy_pairs(32320, 4040, block_N=8, top2_pairs=True)",
+   "writes": [
+    "active_cols",
+    "active_count",
+    "pairs",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_topk"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['partial_vals', 'partial_idxs', 'vals', 'idxs', 'refined_vals'] is marked constant",
+    "all but weights": "872 to 872 instructions"
+   },
+   "timed": 0
+  },
+  "8786c0b9fe2c": {
+   "name": "finish_packed_markov_top2_exact_kernel_kernel",
+   "call": "finish_packed_markov_top2_exact(32320, 256, 113, 1010, 32, step_groups=1, out_dtype=dtype('bfloat16'))",
+   "writes": [
+    "A",
+    "exception_entries",
+    "exception_rows",
+    "pairs",
+    "partial_idxs",
+    "partial_vals",
+    "row_offsets"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['partial_vals', 'partial_idxs', 'vals', 'idxs'] is marked constant"
+   },
+   "timed": 0
+  },
+  "e4f66b3dd165": {
+   "name": "vocab_screen_greedy_partials_kernel",
+   "call": "screen_vocab_greedy_partials(129280, 5120, block_M=16, out_dtype=dtype('bfloat16'), block_N=32, threads=128, step_groups=4, num_stages=3, act_stages=1)",
+   "writes": [
+    "cut_cols",
+    "partial_idxs",
+    "partial_vals",
+    "row_bound",
+    "row_scale",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "same machine code"
+   },
+   "timed": 0
+  },
+  "1be63af07b5c": {
+   "name": "vocab_row_thresholds_kernel",
+   "call": "row_thresholds_kernel(129280, 5120, 109, block_N=32, out_dtype=dtype('bfloat16'))",
+   "writes": [
+    "A",
+    "W",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "row_mma_tol",
+    "row_offsets",
+    "row_thresh",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['partial_vals', 'partial_idxs'] is marked constant",
+    "all but weights": "1136 to 1136 instructions"
+   },
+   "timed": 0
+  },
+  "3738f52f9450": {
+   "name": "vocab_compact_tiles_kernel",
+   "call": "compact_tiles_kernel(129280, block_N=32)",
+   "writes": [
+    "active_cols",
+    "active_count",
+    "row_thresh",
+    "tile_max_u",
+    "u_buf"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['row_thresh', 'tile_max_u', 'u_buf'] is marked constant"
+   },
+   "timed": 0
+  },
+  "4d15ccde4741": {
+   "name": "vocab_packed_refine_partials_kernel",
+   "call": "refine_vocab_greedy_partials(129280, 5120, 109, block_M=16, block_N=8, threads=32, step_groups=2, out_dtype=dtype('bfloat16'), grid_x=40)",
+   "writes": [
+    "A",
+    "cut_cols",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_offsets"
+   ],
+   "missing": [],
+   "settings": {
+    "all but weights": "2520 to 2520 instructions"
+   },
+   "timed": 0
+  },
+  "e23ff705018e": {
+   "name": "vocab_active_greedy_finish_kernel",
+   "call": "finish_active_vocab_greedy_pairs(129280, 16160, block_N=8)",
+   "writes": [
+    "active_cols",
+    "active_count",
+    "pairs",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_topk"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['partial_vals', 'partial_idxs', 'vals', 'idxs', 'refined_vals'] is marked constant",
+    "all but weights": "880 to 880 instructions"
+   },
+   "timed": 0
+  },
+  "2131bdbf58cb": {
+   "name": "vocab_screen_coupled_partials_kernel",
+   "call": "screen_vocab_coupled_partials(129280, 5120, block_M=16, out_dtype=dtype('bfloat16'), block_N=32, threads=128, step_groups=4, num_stages=3, act_stages=1)",
+   "writes": [
+    "cut_cols",
+    "partial_idxs",
+    "partial_vals",
+    "row_bound",
+    "row_scale",
+    "row_temp",
+    "row_word_seed",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "same machine code"
+   },
+   "timed": 0
+  },
+  "3d1c505a035b": {
+   "name": "vocab_coupled_row_thresholds_kernel",
+   "call": "coupled_row_thresholds_kernel(129280, 5120, 109, block_N=32, out_dtype=dtype('bfloat16'))",
+   "writes": [
+    "A",
+    "W",
+    "exception_entries",
+    "local_top_lo",
+    "partial_idxs",
+    "partial_vals",
+    "row_mma_tol",
+    "row_offsets",
+    "row_temp",
+    "row_word_seed",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['partial_vals', 'partial_idxs'] is marked constant",
+    "all but weights": "1104 to 1104 instructions"
+   },
+   "timed": 0
+  },
+  "4a8a3a094bd5": {
+   "name": "vocab_packed_coupled_refine_partials_kernel",
+   "call": "refine_vocab_coupled_partials(129280, 5120, 109, block_M=16, block_N=8, threads=32, step_groups=2, out_dtype=dtype('bfloat16'), grid_x=40)",
+   "writes": [
+    "A",
+    "cut_cols",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_offsets",
+    "row_temp",
+    "row_word_seed"
+   ],
+   "missing": [],
+   "settings": {
+    "all but weights": "2272 to 2280 instructions"
+   },
+   "timed": 0
+  },
+  "15bce90132f3": {
+   "name": "vocab_active_coupled_finish_kernel",
+   "call": "finish_active_vocab_coupled_pairs(129280, 16160, block_N=8)",
+   "writes": [
+    "active_cols",
+    "active_count",
+    "pairs",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_topk"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['partial_vals', 'partial_idxs', 'vals', 'idxs', 'refined_vals'] is marked constant",
+    "all but weights": "992 to 992 instructions"
+   },
+   "timed": 0
+  },
+  "3feb4d8cc9f4": {
+   "name": "vocab_screen_greedy_partials_kernel",
+   "call": "screen_vocab_greedy_partials(129280, 5120, block_M=32, out_dtype=dtype('bfloat16'), block_N=32, threads=128, step_groups=2, num_stages=4, act_stages=2)",
+   "writes": [
+    "cut_cols",
+    "partial_idxs",
+    "partial_vals",
+    "row_bound",
+    "row_scale",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "same machine code"
+   },
+   "timed": 0
+  },
+  "0beef265fc12": {
+   "name": "vocab_packed_refine_partials_kernel",
+   "call": "refine_vocab_greedy_partials(129280, 5120, 109, block_M=32, block_N=32, threads=128, step_groups=2, out_dtype=dtype('bfloat16'), grid_x=0)",
+   "writes": [
+    "A",
+    "cut_cols",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_offsets"
+   ],
+   "missing": [],
+   "settings": {
+    "all but weights": "3808 to 3808 instructions"
+   },
+   "timed": 0
+  },
+  "68941d80d014": {
+   "name": "vocab_active_greedy_finish_kernel",
+   "call": "finish_active_vocab_greedy_pairs(129280, 4040, block_N=32)",
+   "writes": [
+    "active_cols",
+    "active_count",
+    "pairs",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_topk"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['partial_vals', 'partial_idxs', 'vals', 'idxs', 'refined_vals'] is marked constant",
+    "all but weights": "880 to 880 instructions"
+   },
+   "timed": 0
+  },
+  "4e350c591010": {
+   "name": "vocab_screen_coupled_partials_kernel",
+   "call": "screen_vocab_coupled_partials(129280, 5120, block_M=32, out_dtype=dtype('bfloat16'), block_N=32, threads=128, step_groups=2, num_stages=4, act_stages=2)",
+   "writes": [
+    "cut_cols",
+    "partial_idxs",
+    "partial_vals",
+    "row_bound",
+    "row_scale",
+    "row_temp",
+    "row_word_seed",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "same machine code"
+   },
+   "timed": 0
+  },
+  "2a6df7a65596": {
+   "name": "vocab_packed_coupled_refine_partials_kernel",
+   "call": "refine_vocab_coupled_partials(129280, 5120, 109, block_M=32, block_N=32, threads=128, step_groups=2, out_dtype=dtype('bfloat16'), grid_x=0)",
+   "writes": [
+    "A",
+    "cut_cols",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_offsets",
+    "row_temp",
+    "row_word_seed"
+   ],
+   "missing": [],
+   "settings": {
+    "all but weights": "3920 to 3920 instructions"
+   },
+   "timed": 0
+  },
+  "25c948bae3ea": {
+   "name": "vocab_active_coupled_finish_kernel",
+   "call": "finish_active_vocab_coupled_pairs(129280, 4040, block_N=32)",
+   "writes": [
+    "active_cols",
+    "active_count",
+    "pairs",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_topk"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['partial_vals', 'partial_idxs', 'vals', 'idxs', 'refined_vals'] is marked constant",
+    "all but weights": "864 to 864 instructions"
+   },
+   "timed": 0
+  },
+  "8f86f24775fa": {
+   "name": "vocab_screen_greedy_partials_kernel",
+   "call": "screen_vocab_greedy_partials(129280, 5120, block_M=64, out_dtype=dtype('bfloat16'), block_N=32, threads=256, step_groups=1, num_stages=4)",
+   "writes": [
+    "cut_cols",
+    "partial_idxs",
+    "partial_vals",
+    "row_bound",
+    "row_scale",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "same machine code"
+   },
+   "timed": 0
+  },
+  "bcae666ac135": {
+   "name": "vocab_packed_refine_partials_kernel",
+   "call": "refine_vocab_greedy_partials(129280, 5120, 109, block_M=64, block_N=32, threads=256, step_groups=1, out_dtype=dtype('bfloat16'), grid_x=0)",
+   "writes": [
+    "A",
+    "cut_cols",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_offsets"
+   ],
+   "missing": [],
+   "settings": {
+    "all but weights": "3280 to 3280 instructions"
+   },
+   "timed": 0
+  },
+  "24ec2f7eaa0e": {
+   "name": "vocab_screen_coupled_partials_kernel",
+   "call": "screen_vocab_coupled_partials(129280, 5120, block_M=64, out_dtype=dtype('bfloat16'), block_N=32, threads=256, step_groups=1, num_stages=4)",
+   "writes": [
+    "cut_cols",
+    "partial_idxs",
+    "partial_vals",
+    "row_bound",
+    "row_scale",
+    "row_temp",
+    "row_word_seed",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "same machine code"
+   },
+   "timed": 0
+  },
+  "70079b82e9cc": {
+   "name": "vocab_packed_coupled_refine_partials_kernel",
+   "call": "refine_vocab_coupled_partials(129280, 5120, 109, block_M=64, block_N=32, threads=256, step_groups=1, out_dtype=dtype('bfloat16'), grid_x=0)",
+   "writes": [
+    "A",
+    "cut_cols",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_offsets",
+    "row_temp",
+    "row_word_seed"
+   ],
+   "missing": [],
+   "settings": {
+    "all but weights": "3920 to 3920 instructions"
+   },
+   "timed": 0
+  },
+  "098b8c7727de": {
+   "name": "vocab_screen_greedy_partials_kernel",
+   "call": "screen_vocab_greedy_partials(129280, 5120, block_M=128, out_dtype=dtype('bfloat16'), block_N=32, threads=256, step_groups=1, num_stages=2)",
+   "writes": [
+    "cut_cols",
+    "partial_idxs",
+    "partial_vals",
+    "row_bound",
+    "row_scale",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "same machine code"
+   },
+   "timed": 0
+  },
+  "7801c3a4995c": {
+   "name": "vocab_packed_refine_partials_kernel",
+   "call": "refine_vocab_greedy_partials(129280, 5120, 109, block_M=128, block_N=32, threads=256, step_groups=1, out_dtype=dtype('bfloat16'), grid_x=0)",
+   "writes": [
+    "A",
+    "cut_cols",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_offsets"
+   ],
+   "missing": [],
+   "settings": {
+    "all but weights": "6088 to 6088 instructions"
+   },
+   "timed": 0
+  },
+  "25b6c3961856": {
+   "name": "vocab_drafter_mxfp8_markov_partials_kernel",
+   "call": "drafter_mxfp8_markov_partials_kernel(129280, 256, block_M=16, block_N=64, block_K=128, threads=128, tiles_per_cta=4)",
+   "writes": [
+    "A_bf16",
+    "partial_idxs",
+    "partial_vals"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['A_gmem_raw', 'A_gmem'] is marked constant"
+   },
+   "timed": 0
+  },
+  "4a255390e9ad": {
+   "name": "vocab_drafter_select_top16_kernel",
+   "call": "drafter_dual_exact_select_top16_kernel(2020, topk=16)",
+   "writes": [
+    "cand_idx",
+    "part_idx",
+    "part_val"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['part_val', 'part_idx'] is marked constant"
+   },
+   "timed": 0
+  },
+  "66b1ac693e95": {
+   "name": "vocab_packed_markov_screen_partials_kernel",
+   "call": "packed_vocab_markov_screen_partials(129280, 256, 113, block_M=16, out_dtype=dtype('bfloat16'), block_N=32, threads=128, step_groups=1, num_stages=1)",
+   "writes": [
+    "A",
+    "U_base",
+    "active_count",
+    "bias_buf",
+    "cut_cols",
+    "exception_entries",
+    "exception_rows",
+    "partial_idxs",
+    "partial_vals",
+    "row_bound",
+    "row_offsets",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "all but weights": "952 to 952 instructions"
+   },
+   "timed": 0
+  },
+  "4bbf88a4addf": {
+   "name": "vocab_markov_row_thresholds_kernel",
+   "call": "row_thresholds_kernel(129280, 5120, 109, block_N=32, out_dtype=dtype('bfloat16'), has_bias=True)",
+   "writes": [
+    "A",
+    "W",
+    "bias_buf",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "row_mma_tol",
+    "row_offsets",
+    "row_thresh",
+    "tile_max_u",
+    "u_buf",
+    "x_norm"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "same machine code",
+    "all but weights": "1144 to 1144 instructions"
+   },
+   "timed": 0
+  },
+  "6ebe27656ed8": {
+   "name": "vocab_packed_markov_refine_partials_kernel",
+   "call": "refine_vocab_greedy_partials(129280, 5120, 109, block_M=16, block_N=8, threads=32, step_groups=2, out_dtype=dtype('bfloat16'), has_bias=True, grid_x=40)",
+   "writes": [
+    "A",
+    "bias_buf",
+    "cut_cols",
+    "exception_entries",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_offsets"
+   ],
+   "missing": [],
+   "settings": {
+    "all but weights": "2560 to 2560 instructions"
+   },
+   "timed": 0
+  },
+  "fae1d50eaa7c": {
+   "name": "vocab_active_greedy_finish_kernel",
+   "call": "finish_active_vocab_greedy_pairs(129280, 16160, block_N=8, top2_pairs=True)",
+   "writes": [
+    "active_cols",
+    "active_count",
+    "pairs",
+    "partial_idxs",
+    "partial_vals",
+    "refined_vals",
+    "row_topk"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['partial_vals', 'partial_idxs', 'vals', 'idxs', 'refined_vals'] is marked constant",
+    "all but weights": "872 to 872 instructions"
+   },
+   "timed": 0
+  },
+  "1cb33a7f566c": {
+   "name": "finish_packed_markov_top2_exact_kernel_kernel",
+   "call": "finish_packed_markov_top2_exact(129280, 256, 113, 4040, 32, step_groups=1, out_dtype=dtype('bfloat16'))",
+   "writes": [
+    "A",
+    "exception_entries",
+    "exception_rows",
+    "pairs",
+    "partial_idxs",
+    "partial_vals",
+    "row_offsets"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "ValueError: none of ['partial_vals', 'partial_idxs', 'vals', 'idxs'] is marked constant"
+   },
+   "timed": 0
+  }
+ },
+ "cases": [
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "fd6f9ee89c21",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      1
+     ],
+     [
+      32320
+     ],
+     [
+      1,
+      1010
+     ],
+     [
+      1,
+      1010
+     ],
+     [
+      1,
+      1010
+     ],
+     [
+      1,
+      32320
+     ],
+     [
+      1
+     ],
+     32283,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_refine_partials_kernel",
+    "b0ee3e77c3d6",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      32320
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      4040
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "5905a3a7dc0a",
+    [
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      32320
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      4
+     ],
+     [
+      4
+     ],
+     32320,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "fd6f9ee89c21",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      1
+     ],
+     [
+      32320
+     ],
+     [
+      1,
+      1010
+     ],
+     [
+      1,
+      1010
+     ],
+     [
+      1,
+      1010
+     ],
+     [
+      1,
+      32320
+     ],
+     [
+      1
+     ],
+     32283,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "5905a3a7dc0a",
+    [
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      32320
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      4
+     ],
+     [
+      8
+     ],
+     32320,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_coupled_x_norm_kernel",
+    "f3c065cf2ec5",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_coupled_row_thresholds_kernel",
+    "5b11c2ec0c16",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      1
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      1010
+     ],
+     [
+      1,
+      1010
+     ],
+     [
+      1,
+      4
+     ],
+     32283,
+     32320,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_coupled_refine_partials_kernel",
+    "4335cc147748",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      32320
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      4040
+     ],
+     32320
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_coupled_finish_kernel",
+    "3e2c70ac3836",
+    [
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      32320
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      4
+     ],
+     [
+      4
+     ],
+     32320,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "fd6f9ee89c21",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      6
+     ],
+     [
+      32320
+     ],
+     [
+      6,
+      1010
+     ],
+     [
+      6,
+      1010
+     ],
+     [
+      6,
+      1010
+     ],
+     [
+      6,
+      32320
+     ],
+     [
+      6
+     ],
+     32283,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_refine_partials_kernel",
+    "b0ee3e77c3d6",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      6
+     ],
+     [
+      6,
+      32320
+     ],
+     [
+      6,
+      4040
+     ],
+     [
+      6,
+      4040
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "5905a3a7dc0a",
+    [
+     [
+      6,
+      4040
+     ],
+     [
+      6,
+      4040
+     ],
+     [
+      6,
+      32320
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      4
+     ],
+     [
+      24
+     ],
+     32320,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "fd6f9ee89c21",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      6
+     ],
+     [
+      32320
+     ],
+     [
+      6,
+      1010
+     ],
+     [
+      6,
+      1010
+     ],
+     [
+      6,
+      1010
+     ],
+     [
+      6,
+      32320
+     ],
+     [
+      6
+     ],
+     32283,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "5905a3a7dc0a",
+    [
+     [
+      6,
+      4040
+     ],
+     [
+      6,
+      4040
+     ],
+     [
+      6,
+      32320
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      4
+     ],
+     [
+      48
+     ],
+     32320,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_coupled_x_norm_kernel",
+    "f3c065cf2ec5",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      6
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      6
+     ],
+     [
+      6
+     ],
+     [
+      6
+     ],
+     [
+      6
+     ],
+     [
+      1
+     ],
+     [
+      6
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_coupled_row_thresholds_kernel",
+    "5b11c2ec0c16",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      6
+     ],
+     [
+      32320
+     ],
+     [
+      6
+     ],
+     [
+      6
+     ],
+     [
+      6,
+      1010
+     ],
+     [
+      6,
+      1010
+     ],
+     [
+      6,
+      4
+     ],
+     32283,
+     32320,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_coupled_refine_partials_kernel",
+    "4335cc147748",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      6
+     ],
+     [
+      6
+     ],
+     [
+      6
+     ],
+     [
+      6,
+      32320
+     ],
+     [
+      6,
+      4040
+     ],
+     [
+      6,
+      4040
+     ],
+     32320
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_coupled_finish_kernel",
+    "3e2c70ac3836",
+    [
+     [
+      6,
+      4040
+     ],
+     [
+      6,
+      4040
+     ],
+     [
+      6,
+      32320
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      4
+     ],
+     [
+      24
+     ],
+     32320,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "fd6f9ee89c21",
+    [
+     [
+      24,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      24
+     ],
+     [
+      32320
+     ],
+     [
+      24,
+      1010
+     ],
+     [
+      24,
+      1010
+     ],
+     [
+      24,
+      1010
+     ],
+     [
+      24,
+      32320
+     ],
+     [
+      24
+     ],
+     32283,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_refine_partials_kernel",
+    "b56f811f9e06",
+    [
+     [
+      24,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      24
+     ],
+     [
+      24,
+      32320
+     ],
+     [
+      24,
+      1010
+     ],
+     [
+      24,
+      1010
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "3d1861330fb4",
+    [
+     [
+      24,
+      1010
+     ],
+     [
+      24,
+      1010
+     ],
+     [
+      24,
+      32320
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      24,
+      4
+     ],
+     [
+      96
+     ],
+     32320,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "fd6f9ee89c21",
+    [
+     [
+      24,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      24
+     ],
+     [
+      32320
+     ],
+     [
+      24,
+      1010
+     ],
+     [
+      24,
+      1010
+     ],
+     [
+      24,
+      1010
+     ],
+     [
+      24,
+      32320
+     ],
+     [
+      24
+     ],
+     32283,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "3d1861330fb4",
+    [
+     [
+      24,
+      1010
+     ],
+     [
+      24,
+      1010
+     ],
+     [
+      24,
+      32320
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      24,
+      4
+     ],
+     [
+      192
+     ],
+     32320,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_coupled_x_norm_kernel",
+    "f3c065cf2ec5",
+    [
+     [
+      24,
+      5120
+     ],
+     [
+      24
+     ],
+     [
+      4
+     ],
+     [
+      4
+     ],
+     [
+      24
+     ],
+     [
+      24
+     ],
+     [
+      24
+     ],
+     [
+      24
+     ],
+     [
+      1
+     ],
+     [
+      24
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_coupled_row_thresholds_kernel",
+    "5b11c2ec0c16",
+    [
+     [
+      24,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      24
+     ],
+     [
+      32320
+     ],
+     [
+      24
+     ],
+     [
+      24
+     ],
+     [
+      24,
+      1010
+     ],
+     [
+      24,
+      1010
+     ],
+     [
+      24,
+      4
+     ],
+     32283,
+     32320,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_coupled_refine_partials_kernel",
+    "9e39aa49d63e",
+    [
+     [
+      24,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      24
+     ],
+     [
+      24
+     ],
+     [
+      24
+     ],
+     [
+      24,
+      32320
+     ],
+     [
+      24,
+      1010
+     ],
+     [
+      24,
+      1010
+     ],
+     32320
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_coupled_finish_kernel",
+    "6851b78741e5",
+    [
+     [
+      24,
+      1010
+     ],
+     [
+      24,
+      1010
+     ],
+     [
+      24,
+      32320
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      24,
+      4
+     ],
+     [
+      96
+     ],
+     32320,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "fd6f9ee89c21",
+    [
+     [
+      48,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      48
+     ],
+     [
+      32320
+     ],
+     [
+      48,
+      1010
+     ],
+     [
+      48,
+      1010
+     ],
+     [
+      48,
+      1010
+     ],
+     [
+      48,
+      32320
+     ],
+     [
+      48
+     ],
+     32283,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_refine_partials_kernel",
+    "adcd07206059",
+    [
+     [
+      48,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      48
+     ],
+     [
+      48,
+      32320
+     ],
+     [
+      48,
+      1010
+     ],
+     [
+      48,
+      1010
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "3d1861330fb4",
+    [
+     [
+      48,
+      1010
+     ],
+     [
+      48,
+      1010
+     ],
+     [
+      48,
+      32320
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      48,
+      4
+     ],
+     [
+      192
+     ],
+     32320,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "fd6f9ee89c21",
+    [
+     [
+      48,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      48
+     ],
+     [
+      32320
+     ],
+     [
+      48,
+      1010
+     ],
+     [
+      48,
+      1010
+     ],
+     [
+      48,
+      1010
+     ],
+     [
+      48,
+      32320
+     ],
+     [
+      48
+     ],
+     32283,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "3d1861330fb4",
+    [
+     [
+      48,
+      1010
+     ],
+     [
+      48,
+      1010
+     ],
+     [
+      48,
+      32320
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      48,
+      4
+     ],
+     [
+      384
+     ],
+     32320,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_coupled_x_norm_kernel",
+    "f3c065cf2ec5",
+    [
+     [
+      48,
+      5120
+     ],
+     [
+      48
+     ],
+     [
+      8
+     ],
+     [
+      8
+     ],
+     [
+      48
+     ],
+     [
+      48
+     ],
+     [
+      48
+     ],
+     [
+      48
+     ],
+     [
+      1
+     ],
+     [
+      48
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_coupled_row_thresholds_kernel",
+    "5b11c2ec0c16",
+    [
+     [
+      48,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      48
+     ],
+     [
+      32320
+     ],
+     [
+      48
+     ],
+     [
+      48
+     ],
+     [
+      48,
+      1010
+     ],
+     [
+      48,
+      1010
+     ],
+     [
+      48,
+      4
+     ],
+     32283,
+     32320,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_coupled_refine_partials_kernel",
+    "a9a93cfdf5d1",
+    [
+     [
+      48,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      48
+     ],
+     [
+      48
+     ],
+     [
+      48
+     ],
+     [
+      48,
+      32320
+     ],
+     [
+      48,
+      1010
+     ],
+     [
+      48,
+      1010
+     ],
+     32320
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_coupled_finish_kernel",
+    "6851b78741e5",
+    [
+     [
+      48,
+      1010
+     ],
+     [
+      48,
+      1010
+     ],
+     [
+      48,
+      32320
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      48,
+      4
+     ],
+     [
+      192
+     ],
+     32320,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "fd6f9ee89c21",
+    [
+     [
+      96,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      96
+     ],
+     [
+      32320
+     ],
+     [
+      96,
+      1010
+     ],
+     [
+      96,
+      1010
+     ],
+     [
+      96,
+      1010
+     ],
+     [
+      96,
+      32320
+     ],
+     [
+      96
+     ],
+     32283,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_refine_partials_kernel",
+    "7925e0d0821a",
+    [
+     [
+      96,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      96
+     ],
+     [
+      96,
+      32320
+     ],
+     [
+      96,
+      1010
+     ],
+     [
+      96,
+      1010
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "3d1861330fb4",
+    [
+     [
+      96,
+      1010
+     ],
+     [
+      96,
+      1010
+     ],
+     [
+      96,
+      32320
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      96,
+      4
+     ],
+     [
+      384
+     ],
+     32320,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "fd6f9ee89c21",
+    [
+     [
+      96,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      96
+     ],
+     [
+      32320
+     ],
+     [
+      96,
+      1010
+     ],
+     [
+      96,
+      1010
+     ],
+     [
+      96,
+      1010
+     ],
+     [
+      96,
+      32320
+     ],
+     [
+      96
+     ],
+     32283,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "3d1861330fb4",
+    [
+     [
+      96,
+      1010
+     ],
+     [
+      96,
+      1010
+     ],
+     [
+      96,
+      32320
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      96,
+      4
+     ],
+     [
+      768
+     ],
+     32320,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_coupled_x_norm_kernel",
+    "f3c065cf2ec5",
+    [
+     [
+      96,
+      5120
+     ],
+     [
+      96
+     ],
+     [
+      16
+     ],
+     [
+      16
+     ],
+     [
+      96
+     ],
+     [
+      96
+     ],
+     [
+      96
+     ],
+     [
+      96
+     ],
+     [
+      1
+     ],
+     [
+      96
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "written just before": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_coupled_row_thresholds_kernel",
+    "5b11c2ec0c16",
+    [
+     [
+      96,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      96
+     ],
+     [
+      32320
+     ],
+     [
+      96
+     ],
+     [
+      96
+     ],
+     [
+      96,
+      1010
+     ],
+     [
+      96,
+      1010
+     ],
+     [
+      96,
+      4
+     ],
+     32283,
+     32320,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_coupled_refine_partials_kernel",
+    "a9a93cfdf5d1",
+    [
+     [
+      96,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      96
+     ],
+     [
+      96
+     ],
+     [
+      96
+     ],
+     [
+      96,
+      32320
+     ],
+     [
+      96,
+      1010
+     ],
+     [
+      96,
+      1010
+     ],
+     32320
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_coupled_finish_kernel",
+    "6851b78741e5",
+    [
+     [
+      96,
+      1010
+     ],
+     [
+      96,
+      1010
+     ],
+     [
+      96,
+      32320
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      96,
+      4
+     ],
+     [
+      384
+     ],
+     32320,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_drafter_rescore_cand_kernel",
+    "14c3fcc115c1",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      1,
+      256
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      32320,
+      384
+     ],
+     [
+      1198
+     ],
+     [
+      32321
+     ],
+     [
+      1,
+      16
+     ],
+     [
+      1,
+      16
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     32320
+    ]
+   ],
+   "launches": 5,
+   "compared": 5,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_drafter_pick_top2_kernel",
+    "ae8b310a9a1d",
+    [
+     [
+      1,
+      16
+     ],
+     [
+      1,
+      16
+     ],
+     [
+      1,
+      4
+     ],
+     32320,
+     1
+    ]
+   ],
+   "launches": 5,
+   "compared": 5,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_markov_screen_partials_kernel",
+    "511d54c2b9d1",
+    [
+     [
+      1,
+      256
+     ],
+     [
+      32320,
+      384
+     ],
+     [
+      1198
+     ],
+     [
+      1198
+     ],
+     [
+      32321
+     ],
+     [
+      1,
+      32320
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      32320
+     ],
+     [
+      1,
+      32320
+     ],
+     [
+      1,
+      1010
+     ],
+     [
+      1,
+      1010
+     ],
+     [
+      1,
+      1010
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     32283,
+     0
+    ]
+   ],
+   "launches": 4,
+   "compared": 4,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_markov_row_thresholds_kernel",
+    "01f79bd5dc62",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      1
+     ],
+     [
+      32320
+     ],
+     [
+      1,
+      1010
+     ],
+     [
+      1,
+      1010
+     ],
+     [
+      1,
+      1010
+     ],
+     [
+      1,
+      32320
+     ],
+     [
+      1,
+      32320
+     ],
+     [
+      1
+     ],
+     32283,
+     2
+    ]
+   ],
+   "launches": 4,
+   "compared": 4,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_markov_refine_partials_kernel",
+    "3c50a352317b",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      32320
+     ],
+     [
+      1,
+      32320
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      4040
+     ]
+    ]
+   ],
+   "launches": 4,
+   "compared": 4,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "a3e70099c48e",
+    [
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      32320
+     ],
+     [
+      32320
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      4
+     ],
+     [
+      4
+     ],
+     32320,
+     2
+    ]
+   ],
+   "launches": 4,
+   "compared": 4,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_drafter_rescore_cand_kernel",
+    "14c3fcc115c1",
+    [
+     [
+      4,
+      5120
+     ],
+     [
+      4,
+      256
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      32320,
+      384
+     ],
+     [
+      1198
+     ],
+     [
+      32321
+     ],
+     [
+      4,
+      16
+     ],
+     [
+      4,
+      16
+     ],
+     [
+      4
+     ],
+     [
+      4
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     32320
+    ]
+   ],
+   "launches": 5,
+   "compared": 5,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_drafter_pick_top2_kernel",
+    "ae8b310a9a1d",
+    [
+     [
+      4,
+      16
+     ],
+     [
+      4,
+      16
+     ],
+     [
+      4,
+      4
+     ],
+     32320,
+     1
+    ]
+   ],
+   "launches": 5,
+   "compared": 5,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_drafter_rescore_cand_kernel",
+    "14c3fcc115c1",
+    [
+     [
+      8,
+      5120
+     ],
+     [
+      8,
+      256
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      32320,
+      384
+     ],
+     [
+      1198
+     ],
+     [
+      32321
+     ],
+     [
+      8,
+      16
+     ],
+     [
+      8,
+      16
+     ],
+     [
+      8
+     ],
+     [
+      8
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     32320
+    ]
+   ],
+   "launches": 5,
+   "compared": 5,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_drafter_pick_top2_kernel",
+    "ae8b310a9a1d",
+    [
+     [
+      8,
+      16
+     ],
+     [
+      8,
+      16
+     ],
+     [
+      8,
+      4
+     ],
+     32320,
+     1
+    ]
+   ],
+   "launches": 5,
+   "compared": 5,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_drafter_rescore_cand_kernel",
+    "14c3fcc115c1",
+    [
+     [
+      16,
+      5120
+     ],
+     [
+      16,
+      256
+     ],
+     [
+      32320,
+      7680
+     ],
+     [
+      25034
+     ],
+     [
+      32321
+     ],
+     [
+      32320,
+      384
+     ],
+     [
+      1198
+     ],
+     [
+      32321
+     ],
+     [
+      16,
+      16
+     ],
+     [
+      16,
+      16
+     ],
+     [
+      16
+     ],
+     [
+      16
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     32320
+    ]
+   ],
+   "launches": 5,
+   "compared": 5,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_drafter_pick_top2_kernel",
+    "ae8b310a9a1d",
+    [
+     [
+      16,
+      16
+     ],
+     [
+      16,
+      16
+     ],
+     [
+      16,
+      4
+     ],
+     32320,
+     1
+    ]
+   ],
+   "launches": 5,
+   "compared": 5,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "1be63af07b5c",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      1
+     ],
+     [
+      129280
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      129280
+     ],
+     [
+      1
+     ],
+     129243,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_refine_partials_kernel",
+    "4d15ccde4741",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      129280
+     ],
+     [
+      1,
+      16160
+     ],
+     [
+      1,
+      16160
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "e23ff705018e",
+    [
+     [
+      1,
+      16160
+     ],
+     [
+      1,
+      16160
+     ],
+     [
+      1,
+      129280
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      4
+     ],
+     [
+      4
+     ],
+     0,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "1be63af07b5c",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      1
+     ],
+     [
+      129280
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      129280
+     ],
+     [
+      1
+     ],
+     129243,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "e23ff705018e",
+    [
+     [
+      1,
+      16160
+     ],
+     [
+      1,
+      16160
+     ],
+     [
+      1,
+      129280
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      4
+     ],
+     [
+      8
+     ],
+     0,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_coupled_row_thresholds_kernel",
+    "3d1c505a035b",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      1
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      4
+     ],
+     129243,
+     0,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_coupled_refine_partials_kernel",
+    "4a8a3a094bd5",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      129280
+     ],
+     [
+      1,
+      16160
+     ],
+     [
+      1,
+      16160
+     ],
+     0
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_coupled_finish_kernel",
+    "15bce90132f3",
+    [
+     [
+      1,
+      16160
+     ],
+     [
+      1,
+      16160
+     ],
+     [
+      1,
+      129280
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      4
+     ],
+     [
+      4
+     ],
+     0,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "1be63af07b5c",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      6
+     ],
+     [
+      129280
+     ],
+     [
+      6,
+      4040
+     ],
+     [
+      6,
+      4040
+     ],
+     [
+      6,
+      4040
+     ],
+     [
+      6,
+      129280
+     ],
+     [
+      6
+     ],
+     129243,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_refine_partials_kernel",
+    "4d15ccde4741",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      6
+     ],
+     [
+      6,
+      129280
+     ],
+     [
+      6,
+      16160
+     ],
+     [
+      6,
+      16160
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "e23ff705018e",
+    [
+     [
+      6,
+      16160
+     ],
+     [
+      6,
+      16160
+     ],
+     [
+      6,
+      129280
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      4
+     ],
+     [
+      24
+     ],
+     0,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "1be63af07b5c",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      6
+     ],
+     [
+      129280
+     ],
+     [
+      6,
+      4040
+     ],
+     [
+      6,
+      4040
+     ],
+     [
+      6,
+      4040
+     ],
+     [
+      6,
+      129280
+     ],
+     [
+      6
+     ],
+     129243,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "e23ff705018e",
+    [
+     [
+      6,
+      16160
+     ],
+     [
+      6,
+      16160
+     ],
+     [
+      6,
+      129280
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      4
+     ],
+     [
+      48
+     ],
+     0,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_coupled_row_thresholds_kernel",
+    "3d1c505a035b",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      6
+     ],
+     [
+      129280
+     ],
+     [
+      6
+     ],
+     [
+      6
+     ],
+     [
+      6,
+      4040
+     ],
+     [
+      6,
+      4040
+     ],
+     [
+      6,
+      4
+     ],
+     129243,
+     0,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_coupled_refine_partials_kernel",
+    "4a8a3a094bd5",
+    [
+     [
+      6,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      6
+     ],
+     [
+      6
+     ],
+     [
+      6
+     ],
+     [
+      6,
+      129280
+     ],
+     [
+      6,
+      16160
+     ],
+     [
+      6,
+      16160
+     ],
+     0
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_coupled_finish_kernel",
+    "15bce90132f3",
+    [
+     [
+      6,
+      16160
+     ],
+     [
+      6,
+      16160
+     ],
+     [
+      6,
+      129280
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      4
+     ],
+     [
+      24
+     ],
+     0,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "1be63af07b5c",
+    [
+     [
+      24,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      24
+     ],
+     [
+      129280
+     ],
+     [
+      24,
+      4040
+     ],
+     [
+      24,
+      4040
+     ],
+     [
+      24,
+      4040
+     ],
+     [
+      24,
+      129280
+     ],
+     [
+      24
+     ],
+     129243,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_refine_partials_kernel",
+    "0beef265fc12",
+    [
+     [
+      24,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      24
+     ],
+     [
+      24,
+      129280
+     ],
+     [
+      24,
+      4040
+     ],
+     [
+      24,
+      4040
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "68941d80d014",
+    [
+     [
+      24,
+      4040
+     ],
+     [
+      24,
+      4040
+     ],
+     [
+      24,
+      129280
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      24,
+      4
+     ],
+     [
+      96
+     ],
+     0,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "1be63af07b5c",
+    [
+     [
+      24,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      24
+     ],
+     [
+      129280
+     ],
+     [
+      24,
+      4040
+     ],
+     [
+      24,
+      4040
+     ],
+     [
+      24,
+      4040
+     ],
+     [
+      24,
+      129280
+     ],
+     [
+      24
+     ],
+     129243,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "68941d80d014",
+    [
+     [
+      24,
+      4040
+     ],
+     [
+      24,
+      4040
+     ],
+     [
+      24,
+      129280
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      24,
+      4
+     ],
+     [
+      192
+     ],
+     0,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_coupled_row_thresholds_kernel",
+    "3d1c505a035b",
+    [
+     [
+      24,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      24
+     ],
+     [
+      129280
+     ],
+     [
+      24
+     ],
+     [
+      24
+     ],
+     [
+      24,
+      4040
+     ],
+     [
+      24,
+      4040
+     ],
+     [
+      24,
+      4
+     ],
+     129243,
+     0,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_coupled_refine_partials_kernel",
+    "2a6df7a65596",
+    [
+     [
+      24,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      24
+     ],
+     [
+      24
+     ],
+     [
+      24
+     ],
+     [
+      24,
+      129280
+     ],
+     [
+      24,
+      4040
+     ],
+     [
+      24,
+      4040
+     ],
+     0
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_coupled_finish_kernel",
+    "25c948bae3ea",
+    [
+     [
+      24,
+      4040
+     ],
+     [
+      24,
+      4040
+     ],
+     [
+      24,
+      129280
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      24,
+      4
+     ],
+     [
+      96
+     ],
+     0,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "1be63af07b5c",
+    [
+     [
+      48,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      48
+     ],
+     [
+      129280
+     ],
+     [
+      48,
+      4040
+     ],
+     [
+      48,
+      4040
+     ],
+     [
+      48,
+      4040
+     ],
+     [
+      48,
+      129280
+     ],
+     [
+      48
+     ],
+     129243,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_refine_partials_kernel",
+    "bcae666ac135",
+    [
+     [
+      48,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      48
+     ],
+     [
+      48,
+      129280
+     ],
+     [
+      48,
+      4040
+     ],
+     [
+      48,
+      4040
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "68941d80d014",
+    [
+     [
+      48,
+      4040
+     ],
+     [
+      48,
+      4040
+     ],
+     [
+      48,
+      129280
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      48,
+      4
+     ],
+     [
+      192
+     ],
+     0,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "1be63af07b5c",
+    [
+     [
+      48,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      48
+     ],
+     [
+      129280
+     ],
+     [
+      48,
+      4040
+     ],
+     [
+      48,
+      4040
+     ],
+     [
+      48,
+      4040
+     ],
+     [
+      48,
+      129280
+     ],
+     [
+      48
+     ],
+     129243,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "68941d80d014",
+    [
+     [
+      48,
+      4040
+     ],
+     [
+      48,
+      4040
+     ],
+     [
+      48,
+      129280
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      48,
+      4
+     ],
+     [
+      384
+     ],
+     0,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_coupled_row_thresholds_kernel",
+    "3d1c505a035b",
+    [
+     [
+      48,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      48
+     ],
+     [
+      129280
+     ],
+     [
+      48
+     ],
+     [
+      48
+     ],
+     [
+      48,
+      4040
+     ],
+     [
+      48,
+      4040
+     ],
+     [
+      48,
+      4
+     ],
+     129243,
+     0,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_coupled_refine_partials_kernel",
+    "70079b82e9cc",
+    [
+     [
+      48,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      48
+     ],
+     [
+      48
+     ],
+     [
+      48
+     ],
+     [
+      48,
+      129280
+     ],
+     [
+      48,
+      4040
+     ],
+     [
+      48,
+      4040
+     ],
+     0
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_coupled_finish_kernel",
+    "25c948bae3ea",
+    [
+     [
+      48,
+      4040
+     ],
+     [
+      48,
+      4040
+     ],
+     [
+      48,
+      129280
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      48,
+      4
+     ],
+     [
+      192
+     ],
+     0,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "1be63af07b5c",
+    [
+     [
+      96,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      96
+     ],
+     [
+      129280
+     ],
+     [
+      96,
+      4040
+     ],
+     [
+      96,
+      4040
+     ],
+     [
+      96,
+      4040
+     ],
+     [
+      96,
+      129280
+     ],
+     [
+      96
+     ],
+     129243,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_refine_partials_kernel",
+    "7801c3a4995c",
+    [
+     [
+      96,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      96
+     ],
+     [
+      96,
+      129280
+     ],
+     [
+      96,
+      4040
+     ],
+     [
+      96,
+      4040
+     ]
+    ]
+   ],
+   "launches": 2,
+   "compared": 2,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "68941d80d014",
+    [
+     [
+      96,
+      4040
+     ],
+     [
+      96,
+      4040
+     ],
+     [
+      96,
+      129280
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      96,
+      4
+     ],
+     [
+      384
+     ],
+     0,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_row_thresholds_kernel",
+    "1be63af07b5c",
+    [
+     [
+      96,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      96
+     ],
+     [
+      129280
+     ],
+     [
+      96,
+      4040
+     ],
+     [
+      96,
+      4040
+     ],
+     [
+      96,
+      4040
+     ],
+     [
+      96,
+      129280
+     ],
+     [
+      96
+     ],
+     129243,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "68941d80d014",
+    [
+     [
+      96,
+      4040
+     ],
+     [
+      96,
+      4040
+     ],
+     [
+      96,
+      129280
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      96,
+      4
+     ],
+     [
+      768
+     ],
+     0,
+     4
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_coupled_row_thresholds_kernel",
+    "3d1c505a035b",
+    [
+     [
+      96,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      96
+     ],
+     [
+      129280
+     ],
+     [
+      96
+     ],
+     [
+      96
+     ],
+     [
+      96,
+      4040
+     ],
+     [
+      96,
+      4040
+     ],
+     [
+      96,
+      4
+     ],
+     129243,
+     0,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_coupled_refine_partials_kernel",
+    "70079b82e9cc",
+    [
+     [
+      96,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      96
+     ],
+     [
+      96
+     ],
+     [
+      96
+     ],
+     [
+      96,
+      129280
+     ],
+     [
+      96,
+      4040
+     ],
+     [
+      96,
+      4040
+     ],
+     0
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_coupled_finish_kernel",
+    "25c948bae3ea",
+    [
+     [
+      96,
+      4040
+     ],
+     [
+      96,
+      4040
+     ],
+     [
+      96,
+      129280
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      96,
+      4
+     ],
+     [
+      384
+     ],
+     0,
+     1
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_drafter_rescore_cand_kernel",
+    "14c3fcc115c1",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      1,
+      256
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      129280,
+      384
+     ],
+     [
+      4601
+     ],
+     [
+      129281
+     ],
+     [
+      1,
+      16
+     ],
+     [
+      1,
+      16
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     0
+    ]
+   ],
+   "launches": 5,
+   "compared": 5,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_drafter_pick_top2_kernel",
+    "ae8b310a9a1d",
+    [
+     [
+      1,
+      16
+     ],
+     [
+      1,
+      16
+     ],
+     [
+      1,
+      4
+     ],
+     0,
+     1
+    ]
+   ],
+   "launches": 5,
+   "compared": 5,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_markov_screen_partials_kernel",
+    "66b1ac693e95",
+    [
+     [
+      1,
+      256
+     ],
+     [
+      129280,
+      384
+     ],
+     [
+      4601
+     ],
+     [
+      4601
+     ],
+     [
+      129281
+     ],
+     [
+      1,
+      129280
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      129280
+     ],
+     [
+      1,
+      129280
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     129243,
+     0
+    ]
+   ],
+   "launches": 4,
+   "compared": 4,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_markov_row_thresholds_kernel",
+    "4bbf88a4addf",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      1
+     ],
+     [
+      129280
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      4040
+     ],
+     [
+      1,
+      129280
+     ],
+     [
+      1,
+      129280
+     ],
+     [
+      1
+     ],
+     129243,
+     2
+    ]
+   ],
+   "launches": 4,
+   "compared": 4,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_packed_markov_refine_partials_kernel",
+    "6ebe27656ed8",
+    [
+     [
+      1,
+      5120
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      129280
+     ],
+     [
+      1,
+      129280
+     ],
+     [
+      1,
+      16160
+     ],
+     [
+      1,
+      16160
+     ]
+    ]
+   ],
+   "launches": 4,
+   "compared": 4,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_active_greedy_finish_kernel",
+    "fae1d50eaa7c",
+    [
+     [
+      1,
+      16160
+     ],
+     [
+      1,
+      16160
+     ],
+     [
+      1,
+      129280
+     ],
+     [
+      129280
+     ],
+     [
+      1
+     ],
+     [
+      1,
+      4
+     ],
+     [
+      4
+     ],
+     0,
+     2
+    ]
+   ],
+   "launches": 4,
+   "compared": 4,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_drafter_rescore_cand_kernel",
+    "14c3fcc115c1",
+    [
+     [
+      4,
+      5120
+     ],
+     [
+      4,
+      256
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      129280,
+      384
+     ],
+     [
+      4601
+     ],
+     [
+      129281
+     ],
+     [
+      4,
+      16
+     ],
+     [
+      4,
+      16
+     ],
+     [
+      4
+     ],
+     [
+      4
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     0
+    ]
+   ],
+   "launches": 5,
+   "compared": 5,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_drafter_pick_top2_kernel",
+    "ae8b310a9a1d",
+    [
+     [
+      4,
+      16
+     ],
+     [
+      4,
+      16
+     ],
+     [
+      4,
+      4
+     ],
+     0,
+     1
+    ]
+   ],
+   "launches": 5,
+   "compared": 5,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_drafter_rescore_cand_kernel",
+    "14c3fcc115c1",
+    [
+     [
+      8,
+      5120
+     ],
+     [
+      8,
+      256
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      129280,
+      384
+     ],
+     [
+      4601
+     ],
+     [
+      129281
+     ],
+     [
+      8,
+      16
+     ],
+     [
+      8,
+      16
+     ],
+     [
+      8
+     ],
+     [
+      8
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     0
+    ]
+   ],
+   "launches": 5,
+   "compared": 5,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_drafter_pick_top2_kernel",
+    "ae8b310a9a1d",
+    [
+     [
+      8,
+      16
+     ],
+     [
+      8,
+      16
+     ],
+     [
+      8,
+      4
+     ],
+     0,
+     1
+    ]
+   ],
+   "launches": 5,
+   "compared": 5,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_drafter_rescore_cand_kernel",
+    "14c3fcc115c1",
+    [
+     [
+      16,
+      5120
+     ],
+     [
+      16,
+      256
+     ],
+     [
+      129280,
+      7680
+     ],
+     [
+      100756
+     ],
+     [
+      129281
+     ],
+     [
+      129280,
+      384
+     ],
+     [
+      4601
+     ],
+     [
+      129281
+     ],
+     [
+      16,
+      16
+     ],
+     [
+      16,
+      16
+     ],
+     [
+      16
+     ],
+     [
+      16
+     ],
+     [
+      1
+     ],
+     [
+      1
+     ],
+     0
+    ]
+   ],
+   "launches": 5,
+   "compared": 5,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  },
+  {
+   "case": [
+    "vocab_drafter_pick_top2_kernel",
+    "ae8b310a9a1d",
+    [
+     [
+      16,
+      16
+     ],
+     [
+      16,
+      16
+     ],
+     [
+      16,
+      4
+     ],
+     0,
+     1
+    ]
+   ],
+   "launches": 5,
+   "compared": 5,
+   "differs": {
+    "all but weights": 0
+   },
+   "plain_differs": 0,
+   "time": {}
+  }
+ ]
+}

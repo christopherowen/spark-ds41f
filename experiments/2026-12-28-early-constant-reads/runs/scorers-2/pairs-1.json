@@ -1,0 +1,1165 @@
+{
+ "configs": {
+  "846cbd1ee697": {
+   "name": "indexer_score_kernel",
+   "call": "indexer_score_v41(524288, 128, False, max_ctas=144, row_group=3)",
+   "writes": [
+    "Active",
+    "KPool",
+    "KScale",
+    "Lengths",
+    "PageTable",
+    "Q",
+    "QScale",
+    "Scores",
+    "Weights"
+   ],
+   "missing": [],
+   "settings": {
+    "written just before": "1456 to 1456 instructions",
+    "all but weights": "1456 to 1456 instructions",
+    "unmarked, all rows of Q read first": "1456 to 1592 instructions",
+    "unmarked, all rows of Q, scales and weights read first": "1456 to 1600 instructions"
+   },
+   "timed": 8
+  }
+ },
+ "cases": [
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      2,
+      32,
+      64
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      19,
+      8704
+     ],
+     [
+      19,
+      2176
+     ],
+     [
+      2,
+      4096
+     ],
+     [
+      2
+     ],
+     [
+      1
+     ],
+     [
+      2,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0,
+    "unmarked, all rows of Q read first": 0,
+    "unmarked, all rows of Q, scales and weights read first": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 5.61,
+      "with_us": 5.956,
+      "launches": 16,
+      "faster_pct": -6.96,
+      "spread_pct": [
+       -7.38,
+       12.2
+      ]
+     },
+     "warm": {
+      "plain_us": 3.699,
+      "with_us": 3.553,
+      "launches": 8,
+      "faster_pct": 1.81,
+      "spread_pct": [
+       -6.01,
+       3.73
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 5.541,
+      "with_us": 5.942,
+      "launches": 16,
+      "faster_pct": -6.85,
+      "spread_pct": [
+       -7.94,
+       -6.16
+      ]
+     },
+     "warm": {
+      "plain_us": 4.843,
+      "with_us": 4.737,
+      "launches": 8,
+      "faster_pct": 1.53,
+      "spread_pct": [
+       -13.42,
+       17.12
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first": {
+     "cold": {
+      "plain_us": 5.702,
+      "with_us": 5.834,
+      "launches": 15,
+      "faster_pct": -2.35,
+      "spread_pct": [
+       -2.85,
+       -1.75
+      ]
+     },
+     "warm": {
+      "plain_us": 3.499,
+      "with_us": 3.617,
+      "launches": 8,
+      "faster_pct": -3.22,
+      "spread_pct": [
+       -5.77,
+       -2.05
+      ]
+     }
+    },
+    "unmarked, all rows of Q, scales and weights read first": {
+     "cold": {
+      "plain_us": 5.694,
+      "with_us": 5.864,
+      "launches": 16,
+      "faster_pct": -2.98,
+      "spread_pct": [
+       -3.26,
+       -2.38
+      ]
+     },
+     "warm": {
+      "plain_us": 3.516,
+      "with_us": 3.496,
+      "launches": 8,
+      "faster_pct": 0.87,
+      "spread_pct": [
+       -2.09,
+       3.53
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      2,
+      32,
+      64
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      131,
+      8704
+     ],
+     [
+      131,
+      2176
+     ],
+     [
+      2,
+      4096
+     ],
+     [
+      2
+     ],
+     [
+      1
+     ],
+     [
+      2,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0,
+    "unmarked, all rows of Q read first": 0,
+    "unmarked, all rows of Q, scales and weights read first": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 14.763,
+      "with_us": 14.953,
+      "launches": 8,
+      "faster_pct": -1.29,
+      "spread_pct": [
+       -1.7,
+       -0.53
+      ]
+     },
+     "warm": {
+      "plain_us": 5.673,
+      "with_us": 5.727,
+      "launches": 7,
+      "faster_pct": -0.8,
+      "spread_pct": [
+       -1.7,
+       0.38
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 15.258,
+      "with_us": 15.471,
+      "launches": 9,
+      "faster_pct": -1.4,
+      "spread_pct": [
+       -1.98,
+       -0.88
+      ]
+     },
+     "warm": {
+      "plain_us": 5.696,
+      "with_us": 5.736,
+      "launches": 7,
+      "faster_pct": -0.24,
+      "spread_pct": [
+       -2.33,
+       0.48
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first": {
+     "cold": {
+      "plain_us": 15.404,
+      "with_us": 15.397,
+      "launches": 8,
+      "faster_pct": -0.07,
+      "spread_pct": [
+       -0.55,
+       0.97
+      ]
+     },
+     "warm": {
+      "plain_us": 5.672,
+      "with_us": 5.679,
+      "launches": 7,
+      "faster_pct": -0.02,
+      "spread_pct": [
+       -1.03,
+       0.42
+      ]
+     }
+    },
+    "unmarked, all rows of Q, scales and weights read first": {
+     "cold": {
+      "plain_us": 15.418,
+      "with_us": 15.342,
+      "launches": 8,
+      "faster_pct": 0.48,
+      "spread_pct": [
+       -0.16,
+       1.09
+      ]
+     },
+     "warm": {
+      "plain_us": 5.672,
+      "with_us": 5.711,
+      "launches": 7,
+      "faster_pct": -0.48,
+      "spread_pct": [
+       -1.73,
+       0.9
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      2,
+      32,
+      64
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      515,
+      8704
+     ],
+     [
+      515,
+      2176
+     ],
+     [
+      2,
+      4096
+     ],
+     [
+      2
+     ],
+     [
+      1
+     ],
+     [
+      2,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0,
+    "unmarked, all rows of Q read first": 0,
+    "unmarked, all rows of Q, scales and weights read first": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 43.044,
+      "with_us": 43.377,
+      "launches": 3,
+      "faster_pct": -0.71,
+      "spread_pct": [
+       -1.19,
+       -0.37
+      ]
+     },
+     "warm": {
+      "plain_us": 14.894,
+      "with_us": 15.283,
+      "launches": 3,
+      "faster_pct": 0.05,
+      "spread_pct": [
+       -12.38,
+       1.16
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 41.272,
+      "with_us": 41.494,
+      "launches": 4,
+      "faster_pct": -0.35,
+      "spread_pct": [
+       -1.53,
+       0.72
+      ]
+     },
+     "warm": {
+      "plain_us": 14.872,
+      "with_us": 15.207,
+      "launches": 3,
+      "faster_pct": -0.02,
+      "spread_pct": [
+       -12.34,
+       0.72
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first": {
+     "cold": {
+      "plain_us": 45.821,
+      "with_us": 45.664,
+      "launches": 3,
+      "faster_pct": 0.18,
+      "spread_pct": [
+       -0.87,
+       2.19
+      ]
+     },
+     "warm": {
+      "plain_us": 14.844,
+      "with_us": 14.753,
+      "launches": 3,
+      "faster_pct": 0.06,
+      "spread_pct": [
+       -0.4,
+       2.97
+      ]
+     }
+    },
+    "unmarked, all rows of Q, scales and weights read first": {
+     "cold": {
+      "plain_us": 41.326,
+      "with_us": 41.078,
+      "launches": 4,
+      "faster_pct": 0.62,
+      "spread_pct": [
+       -0.1,
+       2.31
+      ]
+     },
+     "warm": {
+      "plain_us": 14.841,
+      "with_us": 14.714,
+      "launches": 3,
+      "faster_pct": 0.81,
+      "spread_pct": [
+       -0.42,
+       1.56
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      2,
+      32,
+      64
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      2,
+      32
+     ],
+     [
+      1027,
+      8704
+     ],
+     [
+      1027,
+      2176
+     ],
+     [
+      2,
+      4096
+     ],
+     [
+      2
+     ],
+     [
+      1
+     ],
+     [
+      2,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0,
+    "unmarked, all rows of Q read first": 0,
+    "unmarked, all rows of Q, scales and weights read first": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 79.583,
+      "with_us": 79.866,
+      "launches": 2,
+      "faster_pct": -0.2,
+      "spread_pct": [
+       -1.18,
+       0.73
+      ]
+     },
+     "warm": {
+      "plain_us": 29.234,
+      "with_us": 29.447,
+      "launches": 1,
+      "faster_pct": -1.08,
+      "spread_pct": [
+       -4.42,
+       2.19
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 79.442,
+      "with_us": 79.89,
+      "launches": 2,
+      "faster_pct": -0.43,
+      "spread_pct": [
+       -1.7,
+       -0.07
+      ]
+     },
+     "warm": {
+      "plain_us": 29.317,
+      "with_us": 29.848,
+      "launches": 1,
+      "faster_pct": -3.12,
+      "spread_pct": [
+       -5.37,
+       1.3
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first": {
+     "cold": {
+      "plain_us": 79.556,
+      "with_us": 79.251,
+      "launches": 2,
+      "faster_pct": 0.26,
+      "spread_pct": [
+       -0.39,
+       1.41
+      ]
+     },
+     "warm": {
+      "plain_us": 29.283,
+      "with_us": 29.276,
+      "launches": 1,
+      "faster_pct": 0.43,
+      "spread_pct": [
+       -4.47,
+       2.28
+      ]
+     }
+    },
+    "unmarked, all rows of Q, scales and weights read first": {
+     "cold": {
+      "plain_us": 79.545,
+      "with_us": 79.661,
+      "launches": 2,
+      "faster_pct": 0.03,
+      "spread_pct": [
+       -1.68,
+       0.89
+      ]
+     },
+     "warm": {
+      "plain_us": 29.18,
+      "with_us": 29.597,
+      "launches": 1,
+      "faster_pct": -1.6,
+      "spread_pct": [
+       -6.65,
+       2.26
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      6,
+      32,
+      64
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      19,
+      8704
+     ],
+     [
+      19,
+      2176
+     ],
+     [
+      6,
+      4096
+     ],
+     [
+      6
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0,
+    "unmarked, all rows of Q read first": 0,
+    "unmarked, all rows of Q, scales and weights read first": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 6.141,
+      "with_us": 6.964,
+      "launches": 16,
+      "faster_pct": -11.76,
+      "spread_pct": [
+       -12.53,
+       -11.26
+      ]
+     },
+     "warm": {
+      "plain_us": 4.188,
+      "with_us": 4.217,
+      "launches": 8,
+      "faster_pct": -0.98,
+      "spread_pct": [
+       -2.95,
+       1.57
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 6.129,
+      "with_us": 6.977,
+      "launches": 16,
+      "faster_pct": -12.06,
+      "spread_pct": [
+       -12.91,
+       -11.64
+      ]
+     },
+     "warm": {
+      "plain_us": 4.178,
+      "with_us": 4.215,
+      "launches": 8,
+      "faster_pct": -1.02,
+      "spread_pct": [
+       -2.32,
+       0.86
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first": {
+     "cold": {
+      "plain_us": 6.128,
+      "with_us": 6.292,
+      "launches": 16,
+      "faster_pct": -2.36,
+      "spread_pct": [
+       -3.68,
+       -1.4
+      ]
+     },
+     "warm": {
+      "plain_us": 4.176,
+      "with_us": 4.335,
+      "launches": 8,
+      "faster_pct": -3.73,
+      "spread_pct": [
+       -5.35,
+       -1.46
+      ]
+     }
+    },
+    "unmarked, all rows of Q, scales and weights read first": {
+     "cold": {
+      "plain_us": 6.127,
+      "with_us": 6.757,
+      "launches": 16,
+      "faster_pct": -9.34,
+      "spread_pct": [
+       -9.76,
+       -8.69
+      ]
+     },
+     "warm": {
+      "plain_us": 4.224,
+      "with_us": 4.34,
+      "launches": 7,
+      "faster_pct": -2.18,
+      "spread_pct": [
+       -5.49,
+       -0.25
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      6,
+      32,
+      64
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      131,
+      8704
+     ],
+     [
+      131,
+      2176
+     ],
+     [
+      6,
+      4096
+     ],
+     [
+      6
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0,
+    "unmarked, all rows of Q read first": 0,
+    "unmarked, all rows of Q, scales and weights read first": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 17.732,
+      "with_us": 18.727,
+      "launches": 7,
+      "faster_pct": -5.19,
+      "spread_pct": [
+       -5.98,
+       -4.43
+      ]
+     },
+     "warm": {
+      "plain_us": 9.986,
+      "with_us": 10.443,
+      "launches": 5,
+      "faster_pct": -3.94,
+      "spread_pct": [
+       -8.51,
+       -2.04
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 17.802,
+      "with_us": 18.959,
+      "launches": 7,
+      "faster_pct": -5.49,
+      "spread_pct": [
+       -13.81,
+       -4.67
+      ]
+     },
+     "warm": {
+      "plain_us": 9.969,
+      "with_us": 10.252,
+      "launches": 5,
+      "faster_pct": -2.99,
+      "spread_pct": [
+       -3.93,
+       -2.14
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first": {
+     "cold": {
+      "plain_us": 17.709,
+      "with_us": 17.88,
+      "launches": 7,
+      "faster_pct": -0.78,
+      "spread_pct": [
+       -1.86,
+       -0.1
+      ]
+     },
+     "warm": {
+      "plain_us": 9.959,
+      "with_us": 9.967,
+      "launches": 5,
+      "faster_pct": -0.01,
+      "spread_pct": [
+       -0.1,
+       0.03
+      ]
+     }
+    },
+    "unmarked, all rows of Q, scales and weights read first": {
+     "cold": {
+      "plain_us": 17.737,
+      "with_us": 19.36,
+      "launches": 7,
+      "faster_pct": -8.36,
+      "spread_pct": [
+       -8.83,
+       -8.14
+      ]
+     },
+     "warm": {
+      "plain_us": 9.97,
+      "with_us": 10.541,
+      "launches": 5,
+      "faster_pct": -4.59,
+      "spread_pct": [
+       -9.91,
+       -3.98
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      6,
+      32,
+      64
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      515,
+      8704
+     ],
+     [
+      515,
+      2176
+     ],
+     [
+      6,
+      4096
+     ],
+     [
+      6
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0,
+    "unmarked, all rows of Q read first": 0,
+    "unmarked, all rows of Q, scales and weights read first": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 48.999,
+      "with_us": 50.117,
+      "launches": 3,
+      "faster_pct": -2.33,
+      "spread_pct": [
+       -3.15,
+       -1.16
+      ]
+     },
+     "warm": {
+      "plain_us": 23.44,
+      "with_us": 23.669,
+      "launches": 2,
+      "faster_pct": -0.39,
+      "spread_pct": [
+       -4.55,
+       -0.01
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 49.197,
+      "with_us": 50.159,
+      "launches": 3,
+      "faster_pct": -2.09,
+      "spread_pct": [
+       -2.72,
+       -1.14
+      ]
+     },
+     "warm": {
+      "plain_us": 23.566,
+      "with_us": 23.612,
+      "launches": 2,
+      "faster_pct": -0.04,
+      "spread_pct": [
+       -1.4,
+       1.72
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first": {
+     "cold": {
+      "plain_us": 49.186,
+      "with_us": 49.34,
+      "launches": 3,
+      "faster_pct": -0.34,
+      "spread_pct": [
+       -1.21,
+       0.13
+      ]
+     },
+     "warm": {
+      "plain_us": 23.389,
+      "with_us": 23.394,
+      "launches": 2,
+      "faster_pct": -0.0,
+      "spread_pct": [
+       -0.09,
+       0.07
+      ]
+     }
+    },
+    "unmarked, all rows of Q, scales and weights read first": {
+     "cold": {
+      "plain_us": 49.355,
+      "with_us": 51.421,
+      "launches": 3,
+      "faster_pct": -3.89,
+      "spread_pct": [
+       -5.53,
+       -3.23
+      ]
+     },
+     "warm": {
+      "plain_us": 28.112,
+      "with_us": 29.882,
+      "launches": 2,
+      "faster_pct": -8.04,
+      "spread_pct": [
+       -29.61,
+       4.91
+      ]
+     }
+    }
+   }
+  },
+  {
+   "case": [
+    "indexer_score_kernel",
+    "846cbd1ee697",
+    [
+     [
+      6,
+      32,
+      64
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      6,
+      32
+     ],
+     [
+      1027,
+      8704
+     ],
+     [
+      1027,
+      2176
+     ],
+     [
+      6,
+      4096
+     ],
+     [
+      6
+     ],
+     [
+      1
+     ],
+     [
+      6,
+      524288
+     ]
+    ]
+   ],
+   "launches": 1,
+   "compared": 1,
+   "differs": {
+    "written just before": 0,
+    "all but weights": 0,
+    "unmarked, all rows of Q read first": 0,
+    "unmarked, all rows of Q, scales and weights read first": 0
+   },
+   "plain_differs": 0,
+   "time": {
+    "written just before": {
+     "cold": {
+      "plain_us": 89.224,
+      "with_us": 88.874,
+      "launches": 2,
+      "faster_pct": -0.77,
+      "spread_pct": [
+       -1.75,
+       1.74
+      ]
+     },
+     "warm": {
+      "plain_us": 42.756,
+      "with_us": 42.85,
+      "launches": 1,
+      "faster_pct": -0.05,
+      "spread_pct": [
+       -2.47,
+       0.15
+      ]
+     }
+    },
+    "all but weights": {
+     "cold": {
+      "plain_us": 86.468,
+      "with_us": 87.55,
+      "launches": 2,
+      "faster_pct": -1.25,
+      "spread_pct": [
+       -2.39,
+       0.29
+      ]
+     },
+     "warm": {
+      "plain_us": 42.756,
+      "with_us": 42.837,
+      "launches": 1,
+      "faster_pct": -0.04,
+      "spread_pct": [
+       -0.71,
+       0.11
+      ]
+     }
+    },
+    "unmarked, all rows of Q read first": {
+     "cold": {
+      "plain_us": 86.235,
+      "with_us": 86.709,
+      "launches": 2,
+      "faster_pct": -0.54,
+      "spread_pct": [
+       -1.68,
+       0.11
+      ]
+     },
+     "warm": {
+      "plain_us": 42.69,
+      "with_us": 42.722,
+      "launches": 1,
+      "faster_pct": -0.02,
+      "spread_pct": [
+       -0.07,
+       0.04
+      ]
+     }
+    },
+    "unmarked, all rows of Q, scales and weights read first": {
+     "cold": {
+      "plain_us": 86.71,
+      "with_us": 90.521,
+      "launches": 2,
+      "faster_pct": -4.47,
+      "spread_pct": [
+       -5.19,
+       -0.86
+      ]
+     },
+     "warm": {
+      "plain_us": 42.676,
+      "with_us": 47.365,
+      "launches": 1,
+      "faster_pct": -9.48,
+      "spread_pct": [
+       -11.42,
+       -8.77
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,43 @@
+1842 distinct sources, 1856 kernels wait, 0 without a wait found in the machine code, 978 with constant reads, 0 compiled here
+attention_front: 7 kernels; before the wait: cos_sin (ordinary, 3), kv_weight (ordinary, 3), positions (ordinary, 3), q_weight (ordinary, 3), slots (ordinary, 2); constant: none
+compress: 2 kernels; before the wait: counts (ordinary, 2), positions (ordinary, 2), slots (ordinary, 2), starts (ordinary, 2), state_slots (ordinary, 1), weight (ordinary, 2); constant: none
+compress_gather_partial_state: 1 kernels; before the wait: counts (ordinary, 1), positions (ordinary, 1), starts (ordinary, 1), table (ordinary, 1); constant: none
+finish_bf16_markov_top2_exact_kernel: 12 kernels; before the wait: nothing; constant: partial_idxs (6), partial_vals (6)
+finish_packed_markov_top2_exact_kernel: 28 kernels; before the wait: nothing; constant: exception_entries (28), partial_idxs (10), partial_vals (10), row_offsets (28)
+indexer_mxfp4_quantize: 11 kernels; before the wait: CosSin (ordinary, 8), Positions (ordinary, 11), Slots (ordinary, 5), Weight (ordinary, 8); constant: none
+indexer_score: 28 kernels; before the wait: nothing; constant: Lengths (24), Q (5)
+mhc_finalize: 1 kernels; before the wait: base (ordinary, 1), scale (ordinary, 1), weight (ordinary, 1); constant: none
+moe_combine: 44 kernels; before the wait: RoutePos (ordinary, 44); constant: none
+moe_combine_banded: 2 kernels; before the wait: RoutePos (ordinary, 2); constant: none
+moe_grouped_fp8_fp4_gemm: 252 kernels; before the wait: ? (constant, 14), ? (ordinary, 171), BT (constant, 1), C (constant, 1), C (ordinary, 12), Narrow (constant, 30), Narrow (ordinary, 108), Order (constant, 11), Order (ordinary, 173), SFB (constant, 10), SFB (ordinary, 24), SFB8 (constant, 4), SFB8 (ordinary, 161), SFBase (constant, 65), SFBase (ordinary, 20), TileExpert (constant, 13), TileExpert (ordinary, 172); constant: SFBase (220), Weights (15)
+moe_mega_decode_1bit: 18 kernels; before the wait: nothing; constant: Weights (8)
+moe_swiglu_cast_kernel: 27 kernels; before the wait: Order (ordinary, 27), TileExpert (ordinary, 27), Weights (ordinary, 27); constant: none
+moe_w13_fused_swiglu_1bit: 46 kernels; before the wait: nothing; constant: Weights (18)
+moe_w2_fused_combine_1bit: 16 kernels; before the wait: ? (ordinary, 16), ExcData (ordinary, 29), ExcPtr (ordinary, 16), Order (ordinary, 17), SFB1 (ordinary, 7), SFBase (ordinary, 27), TileExpert (ordinary, 21); constant: none
+pdl_constant_reader: 1 kernels; before the wait: nothing; constant: src (1)
+pdl_early_reader: 1 kernels; before the wait: dst (ordinary, 1); constant: none
+rope: 4 kernels; before the wait: cos_sin (ordinary, 4), positions (ordinary, 4); constant: none
+sparse_mla: 39 kernels; before the wait: CosSin (ordinary, 25), Positions (ordinary, 25), Sinks (ordinary, 25); constant: none
+vocab_active_coupled_finish: 14 kernels; before the wait: nothing; constant: active_cols (14), partial_idxs (5), partial_vals (5), refined_vals (5)
+vocab_active_greedy_finish: 25 kernels; before the wait: nothing; constant: active_cols (25), partial_idxs (9), partial_vals (9), refined_vals (9)
+vocab_bf16_markov_screen_partials: 12 kernels; before the wait: nothing; constant: x_norm (12)
+vocab_compact_tiles: 12 kernels; before the wait: nothing; constant: tile_max_u (4), u_buf (4)
+vocab_coupled_row_thresholds: 17 kernels; before the wait: nothing; constant: W (17), exception_entries (17), partial_idxs (5), partial_vals (5), row_mma_tol (17), row_offsets (17), row_temp (17), row_word_seed (17), x_norm (17)
+vocab_coupled_x_norm: 14 kernels; before the wait: nothing; constant: idx_mapping (14), pos (14), seeds (14), temperature (14)
+vocab_drafter_mxfp8_markov_partials: 12 kernels; before the wait: nothing; constant: A_bf16 (6)
+vocab_drafter_pick_top2: 2 kernels; before the wait: nothing; constant: cand_idx (2), exact_score (1)
+vocab_drafter_rescore_cand: 6 kernels; before the wait: nothing; constant: M_emb (6), W_lm (6), W_mw (6), X_step (6), cand_idx (2), exc_lm (6), exc_mw (6), idx_map (6), off_lm (6), off_mw (6), sample_pos (6), seeds (6), temperature (6)
+vocab_drafter_select_top16: 6 kernels; before the wait: nothing; constant: part_idx (3), part_val (3)
+vocab_greedy_finish: 14 kernels; before the wait: nothing; constant: partial_idxs (7), partial_vals (7)
+vocab_logits_greedy_pairs: 10 kernels; before the wait: nothing; constant: cut_cols (10)
+vocab_markov_row_thresholds: 17 kernels; before the wait: nothing; constant: W (17), bias_buf (5), exception_entries (17), partial_idxs (5), partial_vals (5), row_mma_tol (17), row_offsets (17), x_norm (17)
+vocab_packed_coupled_refine_partials: 51 kernels; before the wait: nothing; constant: cut_cols (51), row_temp (51), row_word_seed (51)
+vocab_packed_markov_greedy_partials: 96 kernels; before the wait: nothing; constant: exception_entries (96), row_offsets (96)
+vocab_packed_markov_refine_partials: 19 kernels; before the wait: nothing; constant: cut_cols (19)
+vocab_packed_markov_screen_partials: 28 kernels; before the wait: nothing; constant: exception_entries (28), row_offsets (28), x_norm (28)
+vocab_packed_projection_tma_hn: 12 kernels; before the wait: nothing; constant: exception_entries (12), row_offsets (12)
+vocab_packed_projection_tma_pp: 24 kernels; before the wait: nothing; constant: exception_entries (24), row_offsets (24)
+vocab_packed_refine_partials: 158 kernels; before the wait: nothing; constant: cut_cols (158)
+vocab_row_thresholds: 43 kernels; before the wait: nothing; constant: W (43), exception_entries (43), partial_idxs (14), partial_vals (14), row_mma_tol (43), row_offsets (43), x_norm (43)
+vocab_screen_coupled_partials: 45 kernels; before the wait: nothing; constant: cut_cols (15), row_bound (20), row_scale (20), row_temp (15), row_word_seed (15), x_norm (15)
+vocab_screen_greedy_partials: 105 kernels; before the wait: nothing; constant: cut_cols (41), row_bound (57), row_scale (57), x_norm (41)

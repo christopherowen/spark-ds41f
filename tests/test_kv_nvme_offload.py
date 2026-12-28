@@ -79,17 +79,17 @@ def _install_vllm_stubs() -> None:
         ON_COMPUTE = "on_compute"
         ON_HANDOFF = "on_handoff"
 
-    @dataclass
+    @dataclass(frozen=True, slots=True)
     class ReqContext:
         req_id: str
-
-        @property
-        def num_prompt_tokens(self) -> int | None:
-            return None
-
-        @property
-        def num_tokens(self) -> int | None:
-            return None
+        kv_transfer_params: dict | None = None
+        kv_hints: object | None = None
+        session_id: str | None = field(default=None, kw_only=True)
+        load_tier_filter: object | None = None
+        num_computed_tokens: int | None = None
+        num_in_flight_tokens: int | None = None
+        num_prompt_tokens: int | None = None
+        num_tokens: int | None = None
 
         def get_offload_key_position(self, key: object) -> int | None:
             del key
@@ -326,26 +326,15 @@ DS41_BLOCK_BYTES = 227840
 DS41_SLAB_BYTES = align_up(DS41_BLOCK_BYTES, 4096)  # 229,376 B (224.00 KiB)
 
 
-class _TestReqContext(ReqContext):
-    """ReqContext subclass exposing live token counts on both real vLLM and stubs."""
-
-    def __init__(
-        self,
-        req_id: str,
-        num_prompt_tokens: int | None = None,
-        num_tokens: int | None = None,
-    ) -> None:
-        super().__init__(req_id=req_id)
-        self._test_num_prompt_tokens = num_prompt_tokens
-        self._test_num_tokens = num_tokens
-
-    @property
-    def num_prompt_tokens(self) -> int | None:
-        return self._test_num_prompt_tokens
-
-    @property
-    def num_tokens(self) -> int | None:
-        return self._test_num_tokens
+def _TestReqContext(
+    req_id: str,
+    num_prompt_tokens: int | None = None,
+    num_tokens: int | None = None,
+) -> ReqContext:
+    """The context vLLM's scheduler makes for a request; its own class, so a change of it shows here."""
+    return ReqContext(
+        req_id=req_id, num_prompt_tokens=num_prompt_tokens, num_tokens=num_tokens
+    )
 
 
 class _FakeTensor:
