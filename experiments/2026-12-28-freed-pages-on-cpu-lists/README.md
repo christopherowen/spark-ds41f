@@ -1,6 +1,6 @@
 # Freed GPU memory that `MemAvailable` does not show
 
-**Status: cause found, no memory is lost. Fix and limit written, @@STATUS@@.** With 64 KiB pages, Linux keeps up to 788 MiB
+**Status: cause found, no memory is lost. Two changes are tested and ready: one for the engine and its tests, one for the nodes (`vm.percpu_pagelist_high_fraction=768`), which is set on no node yet.** With 64 KiB pages, Linux keeps up to 788 MiB
 of freed GPU memory on a list of the CPU that freed it. `MemFree`, `MemAvailable` and CUDA's own free number leave these lists out. The memory
 is free and the next allocation on that CPU takes it. Base commit: `f952a8872d0`.
 
@@ -60,6 +60,9 @@ before and 122,870 after (`control.txt`).
 scheduler moved it once in 20 prompts between freeing and taking. 0.67 GiB stayed on the old CPU's list, and 17 prompts later 0.44 GiB was still there.
 `prompts` had no such case in 20.
 
+**The worst case** (`dgx2`, `runs/dgx2/`, the thread frees where it took the memory and takes on another CPU, every time): after 10 prompts 13.7 GiB were on the lists and
+`MemAvailable` read 13.7 GiB too low. Over 80 simulated prompts there, `MemFree` and the lists together never missed more than 18 MiB.
+
 ## What this means for the engine
 
 One Spark gives the memory of its last 526 expert slots to a long prompt and takes it back after it. Before that it checks `MemAvailable`, which has to stay above
@@ -78,10 +81,21 @@ something (`__alloc_pages_direct_reclaim`). If nothing else can be freed it goes
 Branch `exp/2026-12-28-memory-on-cpu-lists`, two commits on the base:
 
 - `738fd74789b`: the tests count the lists as free.
-- `6eb2002558c`: the thread stays on the CPU it is on while memory moves between the slots and the prompt, and gets exactly its own CPUs back, also after an error. The
+- `40fcae348ac`: the thread stays on the CPU it is on while memory moves between the slots and the prompt, and gets exactly its own CPUs back, also after an error. The
   check counts the list of that CPU, because the slots get those pages first. The refusal's log line says how much waits on other CPUs.
 
-@@UNITS@@
+`test_prompt_memory.py`:
+
+| code | tests | node | result |
+|---|---|---|---|
+| base | its own | `dgx4` | 3 fail, 4 pass |
+| `738fd74789b` | its own | `dgx2` | 7 pass |
+| `738fd74789b` | those of the fix | `dgx2` | the 4 new ones fail, 7 pass |
+| first form of the fix | its own | `dgx2`, and three times `dgx1` | 1 fails each time, 10 pass |
+| `40fcae348ac` | its own | `dgx1`, five times | 11 pass each time |
+
+The failure in between was in the test: its reading before the moves left out what PyTorch still held from earlier tests, and the first move gives that back. The test now
+empties PyTorch's cache first. Two earlier forms of the change, which passed on `dgx4`, are in the history of this branch (`b45bd65e9fc`, `4919afb64c4`).
 
 Not covered: PyTorch takes its part of a long prompt's memory after the thread is free again, and `prepare_memory` empties PyTorch's cache before steps of 1,024 to
 4,095 rows. If the thread changes CPUs there, a list can still hide up to 788 MiB. That is what change 2 is for.
@@ -89,7 +103,7 @@ Not covered: PyTorch takes its part of a long prompt's memory after the thread i
 ## Change 2: a limit for the lists
 
 Branch `exp/2026-12-28-cpu-list-limit`, one commit on the base, `4bd9acbf7fd`: the memory service of the 64 KiB kernel sets `vm.percpu_pagelist_high_fraction=768`
-at boot, and the doctor checks it. **Not run and set on no node.** By calculation from the source:
+at boot, and the doctor checks it (`tests/test_kernel_readiness.py`: 34 pass). It is set on no node. By calculation from the source:
 
 | value | most per CPU | most on 20 CPUs | can stay for good | trips to the shared lists: free 8.7 GiB | take 8.7 GiB |
 |---:|---:|---:|---:|---:|---:|
@@ -102,15 +116,36 @@ at boot, and the doctor checks it. **Not run and set on no node.** By calculatio
 A fixed value switches the slow shrinking off (`high_min` equals `high_max`), so pages below the limit can stay for good. That speaks against 128. From about
 1,000 on the kernel can no longer take 96 pages at a time.
 
-`limits.sh` measures both settings: the time of every step, what `MemAvailable` misses, the same beside 8 busy processes, and what is left after a minute. It changes the
-setting of the node and needs the owner's yes. It puts the old value back at the end.
+**Measured on `dgx1`** (`runs/dgx1/`), without an engine, each value twice, in the order 0, 128, 768, 768, 128, 0. The owner agreed to this test on this node, and the setting was 0 again at
+the end.
+
+| | 0 | 128 | 768 |
+|---|---:|---:|---:|
+| worst case, 20 prompts: `MemAvailable` too low by at most, MiB | 8,836 / 14,065 | 419 / 736 | -3 / 9 |
+| on all lists after every CPU freed 1 GiB, MiB | 14,906 / 14,765 | 926 / 932 | 119 / 98 |
+| 60 s later | 10,429 / 9,776 | 880 / 864 | 118 / 109 |
+| all four moves of a long prompt, one CPU, ms | 532 / 504 | 518 / 516 | 535 / 514 |
+| all four moves, the thread changes CPUs, ms | 562 / 565 | 563 / 562 | 562 / 561 |
+| all four moves beside 8 busy processes, ms | 518 / 517 | 538 / 541 | 540 / 543 |
+| the 8 processes alone, GiB/s | 73.6 / 75.5 | 74.1 / 74.2 | 73.9 / 74.4 |
+| the 8 processes beside the moves, GiB/s | 73.0 / 75.4 | 74.0 / 73.9 | 73.9 / 74.0 |
+
+The four moves are: the slots free 8.7 GiB, the prompt takes 7.7, frees it, and the slots take theirs (sums of the medians). With one busy thread the setting costs nothing that shows.
+Beside eight processes that do nothing but take and free memory, a long prompt loses about 24 ms with either limit. One Spark needs more than 10 s for such a prompt.
+
+In `limit.py` the row "another CPU" is not the worst case: there the thread frees on CPUs that never took memory, and their lists stay short. `PART=worst` measures it.
 
 ```bash
-NODE_OWNER_AGREED=yes ./limits.sh OUTDIR HOLDER 0 128 768 768 128 0   # about 12 minutes, no engine
+NODE_OWNER_AGREED=yes ./limits.sh OUTDIR HOLDER 0 128 768 768 128 0              # about 10 minutes, changes the setting and puts it back
+PART=worst NODE_OWNER_AGREED=yes ./limits.sh OUTDIR HOLDER 0 128 768 768 128 0   # about 90 seconds
 ```
+
+**To set it for good**, on every node: `sudo scripts/configure-swap`, then restart `spark-ds41f-kernel-memory.service` or reboot. The doctor warns where it is missing and reports nodes that
+differ. Writing 0 to the setting undoes it at once.
 
 ## Open
 
 - How much lies on the lists while an engine serves (`watch.py` beside a boot).
-- The measurement of the limit.
+- A boot of the engine with the limit.
+- With the limit on every node, holding the thread on one CPU is no longer needed there and could be removed.
 - What fills the page cache on `dgx4` at 36 MiB/s.

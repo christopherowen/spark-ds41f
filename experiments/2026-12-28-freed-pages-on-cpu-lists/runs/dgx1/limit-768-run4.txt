@@ -1,0 +1,7 @@
+fraction 768: a list rests at 8.2 MiB or less and may grow to 8.2
+               medians     slots_free_ms    prompt_take_ms    prompt_free_ms     slots_take_ms        hidden_mib  unseen_after_mib   lists_after_mib   worst unseen_after_mib
+               one CPU              54.5             198.3              53.2             208.0              32.1              21.1              31.2   27
+           another CPU              60.5             215.5              54.7             230.4             -26.1             -36.5             -27.6   -12
+      beside 8 workers              51.8             209.9              56.1             225.3               2.1             113.7               3.4   432
+workers: 74.4 GiB/s alone, 74.0 beside the moves
+on all lists: 98 MiB after 0 s, 112 MiB after 10 s, 114 MiB after 30 s, 109 MiB after 60 s

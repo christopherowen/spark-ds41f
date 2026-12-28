@@ -1,0 +1,42 @@
+....F......                                                              [100%]
+=================================== FAILURES ===================================
+_______________ test_long_prompts_leave_no_memory_on_other_cpus ________________
+
+    def test_long_prompts_leave_no_memory_on_other_cpus():
+        """The thread may run on any CPU when a prompt starts and on another when it ends."""
+        allowed = os.sched_getaffinity(0)
+        pool = _pool_with_a_tail(2 << 30)
+        buffers = [
+            prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
+            for _ in range(3)
+        ]
+        prompt_memory.unmap_tails()
+        time.sleep(1.5)
+        before, on_lists = free(), cache._cpu_list_bytes()
+        cpus = sorted(allowed)
+        try:
+            for i, cpu in enumerate(cpus):
+                os.sched_setaffinity(0, {cpu})
+                pool._release_memory()
+                assert prompt_memory.mapped_tail_bytes() > 1600 << 20
+                os.sched_setaffinity(0, {cpus[(i + 7) % len(cpus)]})
+                assert pool._take_memory_back()
+                assert os.sched_getaffinity(0) == {cpus[(i + 7) % len(cpus)]}
+        finally:
+            os.sched_setaffinity(0, allowed)
+        assert cache._cpu_list_bytes() - on_lists < 128 << 20
+>       assert abs(free() - before) < 64 << 20  # nothing is lost
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError
+
+tests/test_prompt_memory.py:119: AssertionError
+=============================== warnings summary ===============================
+../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_prompt_memory.py::test_long_prompts_leave_no_memory_on_other_cpus
+1 failed, 10 passed, 14 warnings in 11.97s
+commit 5c6445503f6, exit 1
