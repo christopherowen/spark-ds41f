@@ -128,6 +128,46 @@ itself does), because the key does not see those: `tools/mma_pairs.py` therefore
 
 Among the 774, registers let fewer blocks run on an SM in 62 kernels and more in 63, and 32 spill registers to a stack or spill more (`tools/blocks.py`).
 
+## Projections
+
+83 tiles, each at up to seven row counts: one sweep over all, two more over the candidates. 648 launches compared, none different. All 83 are in
+`runs/projections.md`, the gain at each row count in `runs/projections-verdict.txt`. Times are those of the slowest row count of a tile; a gain is the
+mean over its row counts and runs, the brackets the lowest and highest block of any of them.
+
+| Kernel | Tile | Config | Warm without, us | with, us | Warm faster, % | Cold without, us | with, us | Cold faster, % | Compared | Verdict |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `_mxfp8_grouped_cast_decode` 1024, 4096, 2 | 96 rows | 6f33f2ed6c55 | 24.43 | 23.70 | +9.78 [-2.1, +23.6] | 84.66 | 85.68 | -0.22 [-7.0, +2.7] | 17, 0 different | yes |
+| `_mxfp8_grouped_cast_decode` 1024, 4096, 2 | 64 rows | a090203d7bc6 | 16.98 | 16.32 | +7.71 [-5.3, +18.7] | 81.70 | 81.53 | +0.16 [-2.5, +2.1] | 17, 0 different | yes |
+| `_mxfp8_gemm_decode` 448, 5120 | 64 rows | a4d5ab917127 | 11.31 | 10.69 | +5.30 [-12.0, +22.6] | 30.89 | 30.83 | +0.18 [-2.2, +10.2] | 17, 0 different | yes |
+| `mxfp8_gemm_prefill_wide` 32768, 1280 | 128 rows | b0a5fbb99c8e | 2731.92 | 2628.30 | +3.36 [-4.4, +12.9] | 2751.35 | 2645.72 | +3.08 [-4.6, +8.2] | 14, 0 different | yes |
+| `_mxfp8_gemm_decode` 448, 5120 | 48 rows | ad7e19418d08 | 11.63 | 11.29 | +2.70 [-11.1, +20.5] | 29.60 | 29.55 | +0.07 [-7.9, +10.7] | 17, 0 different | yes |
+| `_mxfp8_gemm_decode` 448, 5120 | 32 rows | de388f54e4f5 | 8.12 | 8.00 | +1.23 [-17.3, +26.9] | 28.42 | 28.41 | +0.18 [-7.4, +9.5] | 17, 0 different | yes |
+| `_mxfp8_gemm_decode` 8192, 1280 | 64 rows | 3a1efa357f33 | 48.50 | 47.80 | +1.18 [-9.9, +16.8] | 81.63 | 81.38 | +0.18 [-3.7, +9.9] | 17, 0 different | yes |
+| `_mxfp8_gemm_decode` 1152, 5120 | 48 rows | b30ff12ce6fa | 26.13 | 26.04 | +0.81 [-5.4, +9.8] | 52.57 | 52.56 | +0.23 [-1.2, +1.6] | 17, 0 different | yes |
+| `_mxfp8_grouped_cast_decode` 1024, 4096, 8 | 96 rows | c7e54253a92b | 167.09 | 166.25 | +0.70 [-6.6, +7.8] | 232.37 | 231.67 | +0.27 [-9.9, +6.2] | 17, 0 different | yes |
+| `_mxfp8_gemm_decode` 5120, 2048 | 128 rows | e6fbcc97f11e | 51.59 | 51.36 | +0.69 [-11.0, +14.8] | 83.53 | 83.43 | +0.01 [-1.3, +1.4] | 17, 0 different | yes |
+| `_mxfp8_gemm_decode` 448, 5120 | 16 rows | 592c3da88404 | 7.19 | 7.17 | +0.57 [-14.4, +27.1] | 27.87 | 27.85 | +0.08 [-1.7, +11.7] | 17, 0 different | yes |
+| `_mxfp8_gemm_decode` 1792, 5120 | 16 rows | 0b567ada11b4 | 41.27 | 41.22 | +0.46 [-4.0, +6.3] | 70.70 | 70.71 | +0.01 [-3.9, +8.6] | 17, 0 different | yes |
+| `_mxfp8_gemm_decode` 5120, 2048 | 96 rows | 6faeb0425ce3 | 48.48 | 48.30 | +0.43 [-6.5, +7.2] | 82.22 | 82.29 | +0.04 [-1.8, +1.4] | 17, 0 different | yes |
+| `_mxfp8_gemm_partials` 1536, 5120, 5 | 16 rows | bb6322187ce8 | 19.35 | 19.32 | +0.39 [-7.9, +13.8] | 76.31 | 75.93 | -0.01 [-1.8, +2.5] | 17, 0 different | yes |
+| `_mxfp8_gemm_decode` 1792, 5120 | 48 rows | 24968a332472 | 43.56 | 43.20 | +0.38 [-5.6, +8.8] | 72.50 | 72.50 | -0.05 [-0.8, +1.4] | 17, 0 different | yes |
+| `_mxfp8_gemm_decode` 1792, 5120 | 64 rows | 2f4281b8664d | 44.01 | 43.93 | +0.37 [-14.2, +16.5] | 73.16 | 73.32 | -0.02 [-3.5, +3.4] | 17, 0 different | yes |
+| `_mxfp8_gemm_decode` 1792, 5120 | 32 rows | e60f0665f1c7 | 43.88 | 44.98 | +0.27 [-13.0, +7.3] | 71.62 | 71.68 | -0.02 [-1.4, +2.1] | 17, 0 different | yes |
+| `_mxfp8_gemm_decode` 5120, 2304 | 48 rows | 9079177c71be | 56.85 | 55.96 | +0.20 [-6.2, +12.3] | 85.34 | 85.34 | +0.06 [-2.9, +7.7] | 17, 0 different | yes |
+| `_mxfp8_grouped_cast_decode` 1024, 4096, 2 | 128 rows | 24f5a1964f27 | 33.49 | 32.78 | +1.48 [-9.5, +13.2] | 88.39 | 88.11 | +0.07 [-6.5, +5.8] | 17, 0 different | mixed |
+| `_mxfp8_gemm_decode` 1152, 5120 | 64 rows, keeps weights | dd7e7a3548f8 | 19.32 | 19.42 | +1.46 [-5.3, +9.6] | 59.53 | 59.43 | +0.15 [-1.8, +1.6] | 17, 0 different | mixed |
+| `_mxfp8_grouped_cast` 1024, 4096, 8 | 64 rows | 08d96d2b75f3 | 2292.81 | 2225.82 | +1.43 [-8.6, +12.9] | 2318.83 | 2253.11 | +1.18 [-5.1, +11.0] | 14, 0 different | mixed |
+| `_mxfp8_gemm_partials` 384, 5120, 5 | 48 rows | ead258702b14 | 7.20 | 7.25 | +0.91 [-13.6, +24.8] | 30.59 | 30.74 | -0.50 [-3.4, +1.6] | 17, 0 different | mixed |
+| `_mxfp8_gemm_partials` 1536, 5120, 5 | 64 rows | 580bff48fe44 | 18.14 | 18.39 | +0.74 [-9.5, +8.1] | 90.55 | 90.37 | +0.01 [-1.8, +4.4] | 17, 0 different | mixed |
+
+- **On:** the first 18 but `9079177c71be`, whose gain of 0.2% is no more than the noise. 16 of the 17 are decode tiles, which gain warm
+  and are level cold. The wide prefill tile gains cold, from 512 rows up (+3.6 to +5.6%).
+- **Largest:** four Sparks' grouped projection at 65 to 96 rows (+3 to +17%) and 49 to 64 rows (+2 to +12%), and the 448 x 5120 tiles (+0.6 to +5.3%).
+- **Where:** 16 of the 17 are served on four Sparks. One Spark serves six of them, and none of those gains more than 0.7%.
+- **Mixed, off:** they gain at some row counts and lose at others. `dd7e7a3548f8` also serves 65 to 128 rows, which these runs did not time.
+- **None meets the rule written first.** Seven of the 17 gain at least 1% in the state they are served in, but no tile has every block above
+  zero: single blocks of kernels this short scatter by 10% and more. The evidence is the mean over blocks and runs, against the harness's own noise.
+
 @@RESULTS@@
 
 ## Why the indexer's scores get slower
