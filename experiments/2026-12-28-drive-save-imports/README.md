@@ -1,7 +1,7 @@
 # A save of the Python drive engine imports packages on its own thread
 
 - **Date:** 2026-12-28
-- **Status:** cause read from the code, fix and test written, nothing has run yet
+- **Status:** cause proven and fixed; unit tests and the native engine alone, no server was started
 - **Base commit:** `9f61dd05632` (`exp/2026-12-27-candidate-91`, r14)
 - **One variable:** `_default_expert_io_busy` and `_default_cotenant_active` (`kv_offload/worker.py`) look at the two packages only if something has imported them
 
@@ -16,13 +16,13 @@ it would have ended by itself. `sar -B` shows no flood of page faults on the nod
 The Python engine (`_PortableRingEngine`) writes a save on a pool thread. Before each write it asks whether experts or Engram rows are being read, and both questions began with an import of
 `spark_ds41.expert_slots.cache` and `spark_ds41.engram_rows.rows`. If nothing had imported them yet, the whole import ran on the pool thread. An import gives up the interpreter's lock at every file it touches. A
 main thread that polls without a pause gives the lock back only when it is asked to, after a switch interval of 5 ms. So the import takes about 5 ms for each of its file calls: 236 s would be about
-47,000 of them. This is a guess until `spin.py` has run.
+47,000 of them. `spin.py` counted 66,851 waits of 4.03 ms (below).
 
 In the other groups of tests something else had imported the packages first. The drive tests ran in a process of their own for the first time.
 
 ## Can a server meet it?
 
-Read, not run:
+Read from the code; the native engine's part also by a run (below):
 
 - A server's KV pool is on the GPU, and then the engine is always the native one (`_kv_uring.c`); a native engine that cannot be built is an error, not a reason to take the Python one.
 - The native engine's thread is C and never takes the interpreter's lock. The two questions are asked on the caller's thread when the engine is made and before each save, and the engine's thread reads two flags instead.
@@ -60,3 +60,39 @@ The native engine (`native.py`, code before the fix): every save and load ends a
 the flag set all the time a save has to give way for at most 50 ms before each block it writes, so at most 32 x 50 ms = 1.6 s.
 
 If `plain` is fast, or `short` is as slow as `plain`, the cause is another one.
+
+## What came out
+
+dgx2 (`7.0.0-1027-nvidia-64k`), 2026-12-28 22:29 to 22:35 UTC, image `exp-candidate-91-r12` with the `spark_ds41` of each commit over it. `results/dgx2/`.
+
+| Case, code before the fix | Save done after | Waits of the save's thread | Modules it imported |
+|---|---:|---:|---:|
+| `plain` | 269.1 s | 66,851 of 4.03 ms | 902 |
+| `again` | 271.6 s | 63,947 of 4.25 ms | 902 |
+| `short` | 15.9 s | 31,973 of 0.50 ms | 902 |
+| `imported` | 0.161 s | 41 of 3.94 ms | 1 |
+| `paused` | 0.383 s | 168 of 2.28 ms | 902 |
+| **the fix**, `plain` | **0.016 s** | 6 of 2.68 ms | 0 |
+
+- Both long runs ended by themselves. In all 107 samples of their stacks the save's thread stands inside an import.
+- The new test fails before the fix and passes with it.
+- `test_blocks_come_back_as_they_were` took 224 s again on dgx2, in a process that nothing was attached to, with the code before the fix. So the debug script on dgx1 had not ended the first run.
+- `short` took a seventeenth, not a tenth: the thread also waited half as often. The other cases came out as written before.
+
+The six cases ran beside each other and beside the unit tests, so their times are not exact. In the first run `spin.py` was an empty file, because `run.sh` took it from the commit of the fix, which is older;
+the six cases ran a second time with the file of the checkout, and `run.sh` now does the same. `run.sh` itself has not run again since.
+
+**The native engine** (code before the fix, no other work on the node, both packages imported by the engine itself when it is made, in 0.4 s): 96 rounds of 32 blocks, none came back wrong, all ended.
+
+| Reads of another process | Save, median and longest | Load, median and longest |
+|---|---:|---:|
+| none | 0.8 and 2.5 ms | 0.7 and 1.0 ms |
+| 11.4 GiB/s, the flag for them going on and off | 1.2 and 2.4 ms | 0.9 and 1.2 ms |
+| 7.6 GiB/s, the flag always on | 1,604 and 1,608 ms | 1.0 and 1.2 ms |
+
+The flag and the reads are simulated; no expert pool ran.
+
+## Conclusion
+
+The fault was in the code before the ends of conversations were kept on the drive: a question about reads that imported 902 modules on a thread that has to share the interpreter's lock. It costs minutes in
+tests that use the Python engine in a fresh process. A server uses the native engine and does not meet it.
