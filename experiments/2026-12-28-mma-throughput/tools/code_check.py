@@ -11,7 +11,7 @@ CACHE, OUT = pathlib.Path(sys.argv[1]), sys.argv[2]
 
 def check(path):
     from tilelang.cuda.backend import tilelang_callback_cuda_compile as compile_cuda
-    from tilelang.utils.target import determine_target
+    from tilelang.backend.target import determine_target
     source = path.read_text()
     row = {"config": hashlib.sha256(source.encode()).hexdigest()[:12], "name": next(pairs.entries(source))[0], "key": path.parent.name, "mma": pairs.has_mma(source)}
     try:
