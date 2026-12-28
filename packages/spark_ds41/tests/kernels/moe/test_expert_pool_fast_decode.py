@@ -482,6 +482,8 @@ def test_the_routes_are_read_while_the_shared_expert_runs(
             still_running.append(not done.query())
             return split(*args)
 
+        windows = []
+        view.prefetch_next_layer = lambda n: windows.append((n, len(still_running)))
         monkeypatch.setattr(pool._mod, "decode_split_routes", split_routes)
         out_ref = torch.empty(2, hidden, dtype=torch.bfloat16, device="cuda")
         out = torch.empty(2, hidden, dtype=torch.bfloat16, device="cuda")
@@ -492,6 +494,8 @@ def test_the_routes_are_read_while_the_shared_expert_runs(
         torch.cuda.synchronize()
         assert still_running == [True]
         assert torch.equal(out_ref, out)
+        # The next layer's weights are loaded only while the drive reads, once the routes are known.
+        assert windows == ([] if missing == "none" else [(2, 1)])
     finally:
         pool.close()
 
