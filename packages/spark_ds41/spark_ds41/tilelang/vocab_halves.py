@@ -102,7 +102,7 @@ __device__ __forceinline__ void vllm_vocab_decode_q4_vec32(
 __device__ __forceinline__ void vllm_vocab_decode_q4_sum_vec32(
     const void* __restrict__ hi_ptr,
     const void* __restrict__ lo_ptr,
-    __nv_bfloat16 ratio,
+    const void* ratio_ptr,
     void* __restrict__ out_a_ptr,
     void* __restrict__ out_b_ptr) {
   __nv_bfloat162 lo_a[8], lo_b[8];
@@ -110,6 +110,7 @@ __device__ __forceinline__ void vllm_vocab_decode_q4_sum_vec32(
   vllm_vocab_decode_q4_vec32(lo_ptr, lo_a, lo_b);
   __nv_bfloat162* oa = reinterpret_cast<__nv_bfloat162*>(out_a_ptr);
   __nv_bfloat162* ob = reinterpret_cast<__nv_bfloat162*>(out_b_ptr);
+  const __nv_bfloat16 ratio = *reinterpret_cast<const __nv_bfloat16*>(ratio_ptr);
   const __nv_bfloat162 r = __halves2bfloat162(ratio, ratio);
   #pragma unroll
   for (int w = 0; w < 8; ++w) {
@@ -621,7 +622,7 @@ def both_halves_partials(
                         for v in T.vectorized(VEC):
                             codes_lo[v] = lo_shared[j, g * HALF + c + v]
                         T.call_extern("handle", "vllm_vocab_decode_q4_sum_vec32", T.address_of(codes[0]), T.address_of(codes_lo[0]),
-                                      ratio_shared[j], T.address_of(out_a[0]), T.address_of(out_b[0]))
+                                      T.address_of(ratio_shared[j]), T.address_of(out_a[0]), T.address_of(out_b[0]))
                         for v in T.vectorized(VEC):
                             B_shared[j, g * GROUP + c + v] = out_a[v]
                         for v in T.vectorized(VEC):
