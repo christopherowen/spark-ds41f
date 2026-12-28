@@ -804,18 +804,12 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
             ):
                 from spark_ds41.model import sp_prefill
 
-                from spark_ds41.tilelang.moe import DECODE_1BIT_MAX_ROWS
-
+                # The one-bit kernels write the combined rows, so a deferred combine never
+                # runs them: there is nothing to prefer over the bands at any row count.
                 rows = int(topk_ids.shape[0])
                 hidden = int(output.shape[-1])
-                prefer_1bit = (
-                    bool(getattr(self._plan, "has_decode_1bit", False))
-                    and rows <= DECODE_1BIT_MAX_ROWS
-                    and hasattr(self._plan, "decode_w13_1bit")
-                )
                 use_banded = (
-                    not prefer_1bit
-                    and sp_prefill.can_project_exchange_banded_current(
+                    sp_prefill.can_project_exchange_banded_current(
                         bands, hidden, output.dtype
                     )
                     and bool(

@@ -9533,7 +9533,7 @@ class MoeExpertsV41Plan:
         return _present(w_tuple)
 
     def _l2_ticket_kernel_for(self, rows: int):
-        if not self._has_l2_ticket_w2 or rows < TALL_PREFILL_ROWS:
+        if not self._has_l2_ticket_w2:
             return None
         # Keep A (hq) L2-resident while expected hq + BandFP32 fits GB10's
         # 24 MiB L2 (~23 MiB budget: rows <= 5383 on TP4 I=576, <= 4282 on

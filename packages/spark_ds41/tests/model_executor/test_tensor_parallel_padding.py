@@ -932,9 +932,10 @@ def test_only_tp7_leaves_a_rank_without_experts() -> None:
     assert empty == [7]
 
 
+@pytest.mark.parametrize("rows", [205, 409, 768, 1024])
 @pytest.mark.parametrize("some_rank_is_empty", [False, True])
 def test_banded_exchange_is_off_on_every_rank_when_one_has_no_experts(
-    monkeypatch: pytest.MonkeyPatch, some_rank_is_empty: bool
+    monkeypatch: pytest.MonkeyPatch, some_rank_is_empty: bool, rows: int
 ) -> None:
     """The rank without experts exchanges slice by slice. If the others ran the banded
     exchange, the ranks would wait for different collectives."""
@@ -958,11 +959,13 @@ def test_banded_exchange_is_off_on_every_rank_when_one_has_no_experts(
     experts.defer_combine = experts.fold_shared = True
     experts.combine_addend = torch.zeros(1)
     experts._plan = SimpleNamespace(
+        has_decode_1bit=True,  # never a reason against the bands: it needs the whole output
+        decode_w13_1bit=object(),
         can_run_banded=lambda rows, bands: True,
         run_banded=lambda *args, **kwargs: ran.append("banded"),
         run=lambda *args, **kwargs: ran.append("slices"),
     )
-    rows, hidden, topk = 1024, 256, 8
+    hidden, topk = 256, 8
     output = torch.zeros(rows, hidden, dtype=torch.bfloat16)
     experts.apply(
         output=output,
