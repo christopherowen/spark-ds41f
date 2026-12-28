@@ -94,7 +94,7 @@ In a third boot (`results/sp4/same-1`) the same next turn gave the same answer f
 - `compare.py` gives each group's boots side by side and every returning turn as a whole.
 - All four start with `PYTHONPROFILEIMPORTTIME=1`, which logs every import, to see what the first requests import (`exp/2026-12-28-drive-save-imports`).
 
-### Written after `base-1` and before the results of `shared-1` (dgx2, 23:00 UTC)
+### Written after `base-1` and before the results of `shared-1` (dgx2, 22:58 UTC)
 
 In `base-1`, without the change, 10 of 22 next turns differ the second time. All 10 are turns of chats that came back from the drive in the meantime: the drive had their blocks only up to a multiple
 of 256 tokens, and up to 322 tokens after that, which decoding had computed the first time, were computed again as a prompt. Of 16 such turns 6 have the same answer. The other 6 of the 22 used the same blocks both times, and all 6 have
