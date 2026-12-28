@@ -1,0 +1,35 @@
+15:06:06 kernels ready: gate_up down swiglu late_gate_up late_down decode_down_l2_ticket decode_w13_1bit decode_w13_1bit_m1 decode_w2_1bit decode_mega_1bit
+15:06:07 sponge 10.9 GiB, dense 11 GiB
+15:06:10 pool: 4946 slots with memory, 81.5 GiB of tiles
+15:06:11 found 1335415 of 1335420 chunks
+15:06:11 slots by half of W1/W3 and of W2 (U upper, L lower): {'LL': 962, 'LU': 1340, 'UL': 1833, 'UU': 50} in pieces 761
+15:06:15 round 1: 3000 experts read in 4.3 s; layers by half {'same': {'LL': 40}, 'cross': {'UL': 36, 'LU': 4}}
+15:06:47 round 2: 3000 experts read in 4.3 s; layers by half {'same': {'LL': 40}, 'cross': {'UL': 36, 'LU': 4}}
+15:07:19 round 3: 3000 experts read in 4.3 s; layers by half {'same': {'LL': 40}, 'cross': {'UL': 36, 'LU': 4}}
+15:07:50 round 4: 3000 experts read in 4.3 s; layers by half {'same': {'LL': 40}, 'cross': {'UL': 36, 'LU': 4}}
+15:08:22 round 5: 3000 experts read in 4.3 s; layers by half {'same': {'LL': 40}, 'cross': {'UL': 36, 'LU': 4}}
+15:08:54 round 6: 3000 experts read in 4.3 s; layers by half {'same': {'LL': 40}, 'cross': {'UL': 36, 'LU': 4}}
+| path | live rows | part | any | mixed 1 | mixed 2 | same | cross | `same` saves | `cross` saves | `mixed 1` - `mixed 2` |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| no miss | 2 | both | 26.55 | 26.38 | 26.36 | 26.01 | 25.73 | +0.36 ± 0.01 | +0.64 ± 0.03 | +0.01 ± 0.05 |
+| misses | 2 | both | 27.43 | 27.26 | 27.26 | 26.85 | 26.54 | +0.41 ± 0.02 | +0.72 ± 0.04 | -0.00 ± 0.05 |
+| no miss | 3 | both | 35.16 | 34.92 | 34.93 | 34.42 | 34.01 | +0.50 ± 0.02 | +0.92 ± 0.02 | -0.02 ± 0.04 |
+| no miss | 3 | W1/W3 | 23.38 | 23.14 | 23.16 | 22.70 | 22.28 | +0.45 ± 0.01 | +0.87 ± 0.03 | -0.03 ± 0.03 |
+| no miss | 3 | W2 | 11.97 | 11.96 | 11.96 | 11.89 | 11.88 | +0.07 ± 0.02 | +0.08 ± 0.01 | -0.00 ± 0.02 |
+| misses | 3 | both | 35.92 | 35.70 | 35.70 | 35.16 | 34.75 | +0.54 ± 0.02 | +0.95 ± 0.02 | +0.00 ± 0.03 |
+| misses | 3 | W1/W3 | 24.10 | 23.88 | 23.88 | 23.47 | 23.05 | +0.41 ± 0.02 | +0.83 ± 0.02 | -0.00 ± 0.03 |
+| misses | 3 | W2 | 12.32 | 12.30 | 12.31 | 12.17 | 12.16 | +0.14 ± 0.01 | +0.14 ± 0.01 | -0.01 ± 0.02 |
+| no miss | 4 | both | 43.77 | 43.50 | 43.49 | 42.88 | 42.33 | +0.62 ± 0.02 | +1.16 ± 0.03 | +0.00 ± 0.03 |
+| misses | 4 | both | 44.46 | 44.18 | 44.18 | 43.48 | 42.96 | +0.70 ± 0.02 | +1.22 ± 0.02 | +0.01 ± 0.04 |
+
+step with 2 live rows, 15.3 layers without a miss and 24.7 with: `same` saves +0.39 ± 0.02 ms
+step with 3 live rows, 15.3 layers without a miss and 24.7 with: `same` saves +0.52 ± 0.01 ms
+step with 4 live rows, 15.3 layers without a miss and 24.7 with: `same` saves +0.67 ± 0.02 ms
+step with 2 live rows, 15.3 layers without a miss and 24.7 with: `cross` saves +0.69 ± 0.04 ms
+step with 3 live rows, 15.3 layers without a miss and 24.7 with: `cross` saves +0.93 ± 0.02 ms
+step with 4 live rows, 15.3 layers without a miss and 24.7 with: `cross` saves +1.20 ± 0.02 ms
+outputs that differ between arms: 18
+handing over took longer than the GPU's work in 0 of 4800 sweeps (median 3.5 ms)
+exit 0
+lowest memory available: 21.3 GiB
+2184 MHz, 62, 0x0000000000000000

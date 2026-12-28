@@ -1,0 +1,8 @@
+changes of half: 3312; windows of 512 MiB are 94.5% one half on average
+== 64 GiB from malloc, handles of 0 MiB, after a soak of 40.0 GiB
+spread   4 warps/SM:  as allocated 245.1 [241.7 246.2]  half and half 223.3 [222.7 224.4]  one kind 240.1 [233.3 241.7] GB/s
+slices   4 warps/SM:  as allocated 239.3 [237.3 242.4]  half and half 229.7 [228.6 230.8]  one kind 217.2 [213.9 245.5] GB/s
+in order 4 warps/SM:  as allocated 235.8 [233.7 246.5]  half and half 210.0 [208.5 212.2]  one kind 217.8 [214.5 221.6] GB/s
+spread   8 warps/SM:  as allocated 251.8 [249.8 253.6]  half and half 227.7 [227.0 228.4]  one kind 246.8 [238.7 248.1] GB/s
+slices   8 warps/SM:  as allocated 254.9 [252.4 255.6]  half and half 231.0 [230.1 231.8]  one kind 250.0 [235.6 251.2] GB/s
+in order 8 warps/SM:  as allocated 247.0 [242.2 250.9]  half and half 220.8 [218.6 222.1]  one kind 225.1 [222.4 227.7] GB/s
