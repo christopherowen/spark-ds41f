@@ -141,7 +141,7 @@ def test_the_inputs_norms_are_upper_bounds():
 @pytest.fixture(params=["two passes", "one pass", "as served"])
 def way(request, monkeypatch):
     if request.param != "as served":
-        monkeypatch.setattr(H, "in_one_pass", lambda rows, top_k: request.param == "one pass")
+        monkeypatch.setattr(H, "in_one_pass", lambda rows, top_k, near=False: request.param == "one pass")
 
 
 @pytest.mark.parametrize("n,k", [(1000, 512), (4096, 5120), (129280, 5120)])

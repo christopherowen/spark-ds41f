@@ -5638,7 +5638,7 @@ def project_head_greedy_pairs(
             vocab,
         )
     else:
-        both = rt if vocab_halves.in_one_pass(rows, top_k) else None
+        both = rt if vocab_halves.in_one_pass(rows, top_k, gap < float("inf")) else None
         vocab_halves.first_pass(
             layer, screen_kernel, x, x_norm, cut_tensor, partial_vals, partial_idxs,
             tile_max_u, u_buf, vocab, vocab_start, both=both,

@@ -253,11 +253,11 @@ class HeadHalves:
     eps: float  # how far products with the stored directions may be off, of the input's norm
 
 
-def in_one_pass(rows: int, top_k: int) -> bool:
+def in_one_pass(rows: int, top_k: int, near: bool = False) -> bool:
     """Whether a step reads both halves of every row at once, as the 8-bit copy was read, instead of ``lo`` for the rows that can
-    still win. For each row's best token two passes are faster up to 64 rows. The second pass reads a vocabulary row when any
-    row of the step needs it, so wide steps, and the best few of more than 8 rows, leave it too many, and one pass is faster."""
-    return rows > 64 or (top_k > 1 and rows > 8)
+    still win. ``near``: only what lies close to a row's best is asked for. The second pass reads a vocabulary row when any row of
+    the step needs it: up to 32 rows that is few enough on text of every kind, unless the best few are wanted however far down."""
+    return rows > 32 or (top_k > 1 and rows > 8 and not near)
 
 
 def reads_halves(layer: nn.Module) -> bool:

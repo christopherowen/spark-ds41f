@@ -29,7 +29,7 @@ if opt.directions:
     _held_out = torch.load(f"/cache/directions/without-{opt.directions}.pt", weights_only=True)
     H._orthonormal = lambda k, device: torch.linalg.qr(_held_out.to(device).double()).Q
 if opt.one_pass != "served":
-    H.in_one_pass = lambda rows, top_k: opt.one_pass == "always"
+    H.in_one_pass = lambda rows, top_k, near=False: opt.one_pass == "always"
 for table, given in ((H.FIRST_CONFIGS, opt.first), (H.SECOND_CONFIGS, opt.second)):
     for text in given:
         tile, _, config = text.partition(":")
@@ -74,7 +74,7 @@ def head(layer, step, top_k=1):
 def left(layer, step, top_k):
     """Columns after the first pass and columns read in full, of the layer's last call."""
     count = int(layer._tilelang_vocab_greedy_scratch[8].item())
-    two = layer.tilelang_head_halves and not H.in_one_pass(len(step["x"]), top_k)
+    two = layer.tilelang_head_halves and not H.in_one_pass(len(step["x"]), top_k, bool(opt.gap) and top_k > 1 and step["kind"] == "greedy")
     return (count, int(layer._tilelang_vocab_halves_scratch.next_count.item())) if two else (count, count)
 
 

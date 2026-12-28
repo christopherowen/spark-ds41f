@@ -62,7 +62,7 @@ def main():
 
     def use(kind, setting):
         kernels, two, one = list(served), second_served, both_served
-        H.in_one_pass = lambda rows, top_k: kind == "both"
+        H.in_one_pass = lambda rows, top_k, near=False: kind == "both"
         if kind == "first":
             kernels[1] = ready[kind, setting]
         elif kind == "second":
