@@ -1,0 +1,12 @@
+start exit 0 after 140.920671035 s
+2026-12-28T03:01:42.728089541Z (EngineCore pid=84) INFO 12-28 03:01:42 [prepared.py:161] Prepared expert files of 40 layers are good (160 experts compared with the checkpoint): 92160 expert tensors stay unread
+2026-12-28T03:01:44.205881250Z (EngineCore pid=84) INFO 12-28 03:01:44 [direct_loader.py:1549] Loading weights took 5.68 seconds
+2026-12-28T03:01:48.459001685Z (EngineCore pid=84) INFO 12-28 03:01:48 [model.py:3263] DS4.1 expert disk cache stats: {'background_writes_queued': 0, 'background_writes_completed': 0, 'background_writes_skipped_low_disk': 0, 'background_write_errors': 0, 'cached_starts': 40, 'spot_checks_passed': 40, 'spot_checks_failed': 0, 'rebuilds': 0, 'stale_tmp_cleaned': 0, 'prepared_experts_total': 160}
+2026-12-28T03:01:48.763418129Z (EngineCore pid=84) INFO 12-28 03:01:48 [direct_loader.py:1421] Direct loader: weights loaded, 13.83 GB of checkpoint payload in 5.68 s (2.43 GB/s); 13.86 GB read from disk, 0.00 GB BF16 expanded in the ring, 0.00 GB converted in the GPU scratch, 0.00 GB copied by Torch
+2026-12-28T03:01:50.594794442Z (EngineCore pid=84) INFO 12-28 03:01:50 [prepared.py:161] Prepared expert files of 3 layers are good (12 experts compared with the checkpoint): 2304 expert tensors stay unread
+2026-12-28T03:01:50.747901076Z (EngineCore pid=84) INFO 12-28 03:01:50 [direct_loader.py:1549] Loading weights took 0.53 seconds
+2026-12-28T03:02:05.415692538Z (EngineCore pid=84) INFO 12-28 03:02:05 [direct_loader.py:1421] Direct loader: weights loaded, 0.94 GB of checkpoint payload in 0.53 s (1.76 GB/s); 0.94 GB read from disk, 0.00 GB BF16 expanded in the ring, 0.00 GB converted in the GPU scratch, 0.00 GB copied by Torch
+2026-12-28T03:03:09.776473041Z (EngineCore pid=84) INFO 12-28 03:03:09 [mixin.py:391] [memory_breakdown] rank=0 weights=11.78 GiB kv_cache=2.56 GiB workspace=0.66 GiB other_torch_allocated=1.31 GiB torch_allocated=16.31 GiB torch_reserved=16.44 GiB torch_allocator_slack=0.13 GiB peak_activation=0.0 GiB cudagraph=1.35 GiB non_torch_cuda=102.51 GiB free_memory=4.24 GiB
+2026-12-28T03:03:09.776762085Z (EngineCore pid=84) INFO 12-28 03:03:09 [core.py:460] init engine (profile, create kv cache, warmup model) took 63.42 s
+2026-12-28T03:03:10.989788746Z INFO:     Application startup complete.
+2026-12-28T03:01:20.265049390Z 
