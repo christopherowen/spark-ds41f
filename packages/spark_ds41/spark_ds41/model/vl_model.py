@@ -503,6 +503,9 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
     def checkpoint_file_weight_filter(self, name: str) -> bool:
         return self.language_model.checkpoint_file_weight_filter(name)
 
+    def adopt_prepared_experts(self, weight_map, read) -> frozenset[str]:
+        return self.language_model.adopt_prepared_experts(weight_map, read)
+
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         if (
             getattr(

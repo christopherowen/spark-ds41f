@@ -117,6 +117,42 @@ def _output_dtype() -> torch.dtype:
     return moe_output_dtype()
 
 
+def experts_plan(layer, topk, *, swiglu_limit, out_dtype, global_pool=None):
+    """The plan for the experts of ``layer``, whose parameters give the sizes and may
+    be on the meta device. With ``global_pool`` its experts live in the pool's slots."""
+    w13, w2 = layer.w13_weight, layer.w2_weight  # [E, 2I, H/2], [E, H, I/2]
+    router = getattr(layer, "router", None) or getattr(layer, "_router_ref", None)
+    idx_dtype = getattr(router, "indices_dtype", None)
+    if idx_dtype is None:
+        idx_dtype = getattr(layer, "_router_indices_dtype", None)
+    max_rows = getattr(router, "max_rows", None)
+    if max_rows is None:
+        max_rows = getattr(layer, "_router_max_rows", None)
+    try:
+        from vllm.distributed import get_tensor_model_parallel_world_size
+
+        tp_world_size = int(get_tensor_model_parallel_world_size())
+    except Exception:
+        tp_world_size = None
+    slots = (
+        {"num_slots": int(global_pool.total_slots), "slot_map": True}
+        if global_pool is not None
+        else {}
+    )
+    return _kernels().MoeExpertsV41Plan(
+        w13.shape[0],
+        topk,
+        w2.shape[1],
+        w2.shape[2] * 2,
+        swiglu_limit=swiglu_limit,
+        out_dtype=out_dtype,
+        idx_dtypes=(idx_dtype,) if idx_dtype is not None else (torch.int32, torch.int64),
+        max_rows=max_rows,
+        world_size=tp_world_size,
+        **slots,
+    )
+
+
 class TileLangExperts(mk.FusedMoEExpertsModular):
     """MXFP4 experts with MXFP8 activations, in TileLang."""
 
@@ -283,7 +319,6 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
     def process_weights_after_loading(self, layer: torch.nn.Module) -> None:
         if layer.apply_router_weight_on_input:
             raise ValueError("TileLang MoE applies route weights inside the experts")
-        moe = _kernels()
         w13, w2 = layer.w13_weight, layer.w2_weight  # [E, 2I, H/2], [E, H, I/2]
         slot_cfg = getattr(layer, "slot_cache_config", None)
         self._some_rank_has_no_experts = bool(
@@ -370,43 +405,15 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                 if w13.is_cuda and torch.cuda.is_available():
                     torch.cuda.empty_cache()
         limit = self.quant_config.gemm1_clamp_limit
-        router = getattr(layer, "router", None) or getattr(layer, "_router_ref", None)
-        idx_dtype = getattr(router, "indices_dtype", None)
-        if idx_dtype is None:
-            idx_dtype = getattr(layer, "_router_indices_dtype", None)
-        max_rows = getattr(router, "max_rows", None)
-        if max_rows is None:
-            max_rows = getattr(layer, "_router_max_rows", None)
         global_pool = slot_cfg["global_pool"] if slot_cfg is not None else None
-        try:
-            from vllm.distributed import get_tensor_model_parallel_world_size
-
-            tp_world_size = int(get_tensor_model_parallel_world_size())
-        except Exception:
-            tp_world_size = None
-        plan_kw = (
-            {
-                "num_slots": int(global_pool.total_slots),
-                "slot_map": True,
-            }
-            if slot_cfg is not None
-            else {}
-        )
         # The plan's geometry; its kernels are declared when the worker prepares
         # kernels (``declare_kernels``).
-        self._plan = moe.MoeExpertsV41Plan(
-            w13.shape[0],
+        self._plan = experts_plan(
+            layer,
             self.moe_config.experts_per_token,
-            w2.shape[1],
-            w2.shape[2] * 2,
             swiglu_limit=self.moe_config.swiglu_limit if limit is None else limit,
             out_dtype=self.output_dtype,
-            idx_dtypes=(idx_dtype,)
-            if idx_dtype is not None
-            else (torch.int32, torch.int64),
-            max_rows=max_rows,
-            world_size=tp_world_size,
-            **plan_kw,
+            global_pool=global_pool,
         )
         if slot_cfg is not None:
             from spark_ds41.expert_slots import (
@@ -447,6 +454,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                 nowait_decode=bool(slot_cfg.get("nowait_decode", False)),
                 checkpoint_key=str(slot_cfg.get("checkpoint_key", "")),
                 spot_check_seed=slot_cfg.get("spot_check_seed"),
+                checked_experts=slot_cfg.get("checked_experts"),
                 background_write=bool(
                     slot_cfg.get("background_write", not own_disk_cache)
                 ),

@@ -21,6 +21,7 @@ test_direct_loader_cuda.py, which needs a GPU.
 import ctypes
 import json
 import os
+from types import SimpleNamespace
 import typing
 
 import numpy as np
@@ -473,8 +474,6 @@ def _no_session(*args, **kwargs):
 
 
 def test_devices_without_host_page_tables_are_refused(monkeypatch):
-    from types import SimpleNamespace
-
     monkeypatch.setattr(direct_loader, "DirectWeightSession", _no_session)
     monkeypatch.setattr(
         direct_loader, "capabilities", lambda device: {"host_page_tables": 0}
@@ -921,3 +920,35 @@ def test_bind_weight_arena_allocates_moe_before_dense_arena(monkeypatch):
     assert alloc_sizes == [4096, 1024]
     assert model.dense.rebound[-1][0] == arena.untyped_storage().data_ptr()
     assert model.experts.w13.rebound[-1][0] != arena.untyped_storage().data_ptr()
+
+
+def test_a_model_with_prepared_experts_leaves_their_tensors_unread(tmp_path, session):
+    tensors = {
+        "layers.0.attn.wq.weight": torch.zeros(4, dtype=torch.bfloat16),
+        "layers.0.ffn.experts.0.w1.weight": torch.ones(4, dtype=torch.uint8),
+        "layers.0.ffn.experts.1.w1.weight": torch.ones(4, dtype=torch.uint8),
+    }
+    _checkpoint(tmp_path, tensors)
+    (tmp_path / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": dict.fromkeys(tensors, "model.safetensors")})
+    )
+    loader = direct_loader.DirectModelLoader(LoadConfig(load_format="direct"))
+    loader._session = session
+    config = SimpleNamespace(model=str(tmp_path), revision=None)
+    asked = []
+
+    class Model:
+        def adopt_prepared_experts(self, weight_map, read):
+            assert weight_map.keys() == tensors.keys()
+            asked.extend(name for name, _ in read({"layers.0.ffn.experts.1.w1.weight"}))
+            return frozenset(name for name in weight_map if ".experts." in name)
+
+    source = DefaultModelLoader.Source(str(tmp_path), revision=None)
+    loader._unread_weights = loader._adopt_prepared_experts(Model(), config)
+    assert asked == ["layers.0.ffn.experts.1.w1.weight"]
+    assert [name for name, _ in loader._get_weights_iterator(source)] == [
+        "layers.0.attn.wq.weight"
+    ]
+    # Another model is asked nothing and gets every tensor.
+    loader._unread_weights = loader._adopt_prepared_experts(object(), config)
+    assert [name for name, _ in loader._get_weights_iterator(source)] == list(tensors)

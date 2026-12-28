@@ -3507,6 +3507,22 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
         )
         return hidden_states
 
+    def adopt_prepared_experts(self, weight_map, read) -> frozenset[str]:
+        """Called by the direct loader before it reads the checkpoint: the names of the
+        expert tensors it can leave out (``expert_slots.prepared``)."""
+        if getattr(self.model, "_expert_disk_cache", None) is None:
+            return frozenset()
+        from spark_ds41.expert_slots.prepared import adopt_prepared_layers
+
+        return adopt_prepared_layers(
+            [
+                (f"layers.{idx}.ffn.experts", routed)
+                for idx, _, routed, _ in self.model._iter_slot_cached_moe_layers()
+            ],
+            weight_map,
+            read,
+        )
+
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         if (
             getattr(self.model, "_expert_disk_cache", None) is not None

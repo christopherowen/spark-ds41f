@@ -1664,6 +1664,23 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
 
     # --- Weight loading ----------------------------------------------------
 
+    def adopt_prepared_experts(self, weight_map, read) -> frozenset[str]:
+        """The names of the draft layers' expert tensors that the direct loader can
+        leave out (``expert_slots.prepared``)."""
+        from spark_ds41.expert_slots.prepared import adopt_prepared_layers
+
+        routed = [
+            getattr(layer.ffn.experts, "routed_experts", None)
+            for layer in self.model.layers
+        ]
+        if any(getattr(r, "slot_cache_config", None) is None for r in routed):
+            return frozenset()
+        return adopt_prepared_layers(
+            [(f"mtp.{i}.ffn.experts", r) for i, r in enumerate(routed)],
+            weight_map,
+            read,
+        )
+
     def load_weights(self, weights: Iterable[tuple[str, torch.Tensor]]) -> set[str]:
         """Load the ``mtp.{0,1,2}.*`` draft weights from the target checkpoint.
 
