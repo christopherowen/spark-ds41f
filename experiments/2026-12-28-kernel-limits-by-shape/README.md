@@ -35,6 +35,12 @@ The first timings of `2026-12-28-compiler-pragmas` averaged trains of up to 150 
 | `mhc_finalize_prefill`, `mhc_post_collapse_norm`, `engram_post_gate_blocked`, warm | 2 to 4% (up to 7%) | only differences of two steps or more; timed again here |
 | drafter's context front, warm | 3 to 12% | the direction; timed again here |
 
+## Together with the `mma_throughput` directive
+
+The fixes are timed alone first, then with `exp/2026-12-28-mma-throughput` at `49228d18a18` merged in a separate checkout: the last commit there whose kernels are compiled and have the
+machine code that was timed. This branch contains none of it. Later commits there also change the projection tiles in `gemm.py`, as the padding fix here does, so those two have to be
+timed together before both go in. Kernels are told apart by their source text, not by TileLang's cache key: two sparse attention kernels have more than one text under one key, also at the base commit.
+
 ## Causes, from the code (before any run of this record)
 
 Every kernel below has a fault of its own at the row counts where a setting won. The setting only covered it.
