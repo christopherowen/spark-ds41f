@@ -22,6 +22,10 @@ Two boots with the change and two without, alternating, on one node with the sam
 - nothing else (four requests, time to first token, a prompt of 30,000 tokens) is slower by more than the spread of the two boots without it,
 - every answer at temperature 0 is the same in all boots.
 
+There is no smallest gain: a change that gains in both boots and costs nothing elsewhere stays, however little it gives. Each change is a commit of its own
+that can be merged without the others. A mixed result is a question, not an answer: at how many missing experts or rows does the change win, what makes it
+lose, and can the code act only where it wins?
+
 Each step on the way is measured alone with `layer_bench.py`, which runs one expert layer with real reads.
 
 ## Commands
