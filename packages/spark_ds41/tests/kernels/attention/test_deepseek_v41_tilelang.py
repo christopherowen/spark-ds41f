@@ -685,8 +685,8 @@ def test_indexer_routes_agree_on_whole_requests(
     kept = torch.arange(rows, device=DEVICE) % 6 < 3
     inp["lengths"] = torch.where(kept, inp["lengths"][first], 0).to(torch.int32)
     plan = IndexerV41Plan(width, page_size, candidate_blocks=candidate_blocks)
-    assert [plan._should_use_blockmax(n) for n in (6, 12, 24, 48, 96)] == [False] * 5
-    assert [plan._should_use_blockmax(n) for n in (16, 31, 97, 128)] == [True] * 4
+    assert [plan._should_use_blockmax(n) for n in (6, 12, 24, 48, 60)] == [False] * 5
+    assert [plan._should_use_blockmax(n) for n in (16, 31, 64, 96, 128)] == [True] * 5
     keys = ("q_packed", "q_scales", "weights", "pool", "page_table", "lengths", "active")
     outs = []
     for blockmax in (False, True):

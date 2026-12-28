@@ -253,6 +253,7 @@ _BLOCKMAX_MIN_ROWS = _DECODE_SCORE_MAX_ROWS + 1  # keep short-context <=96 decod
 _BLOCKMAX_DECODE_MIN_ROWS = 6
 _BLOCKMAX_DECODE_MIN_CELLS = 4_194_304  # >=4M cells (e.g. M>=16@262K, M>=8@524K, M>=6@1M)
 _REQUEST_ROWS = 6  # a decode step launches the next token and five drafts of every request
+_REQUESTS_MAX_ROWS = 60  # whole requests: from here on block maxima win on short texts
 _DECODE_SCORE_ROW_GROUP = 3
 _DECODE_SCORE_ROW_GROUP_ALT = 4
 _PREFILL_SCORE_ROW_GROUP = 4
@@ -5400,7 +5401,7 @@ class IndexerV41Plan:
         return self._blockmax and (
             rows >= _BLOCKMAX_MIN_ROWS
             or (
-                rows % _REQUEST_ROWS != 0
+                (rows % _REQUEST_ROWS != 0 or rows > _REQUESTS_MAX_ROWS)
                 and rows >= _BLOCKMAX_DECODE_MIN_ROWS
                 and rows * self.width >= _BLOCKMAX_DECODE_MIN_CELLS
             )
