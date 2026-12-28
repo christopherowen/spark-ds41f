@@ -1,5 +1,5 @@
 --- a/_reader.c	2026-12-28 15:04:29
-+++ b/_reader.c	2026-12-28 15:04:29
++++ b/_reader.c	2026-12-28 15:07:20
 @@ -42,6 +42,7 @@
  #include <stdlib.h>
  #include <string.h>
@@ -68,7 +68,7 @@
  #ifdef IORING_SETUP_SINGLE_ISSUER
      flags |= IORING_SETUP_SINGLE_ISSUER;
  #endif
-@@ -1604,6 +1643,18 @@
+@@ -1604,6 +1643,19 @@
          return PyErr_SetFromErrno(PyExc_OSError);
      }
      r->ring_ready = true;
@@ -77,17 +77,18 @@
 +        unsigned workers[2] = {SUBMIT_WORKERS, SUBMIT_WORKERS};
 +        cpu_set_t cpus;
 +        CPU_ZERO(&cpus);
-+        for (unsigned c = 0; c < SUBMIT_WORKERS; c++) CPU_SET(SUBMIT_CPU + c, &cpus);
-+        if (io_uring_register_iowq_max_workers(&r->ring, workers) < 0 ||
-+            io_uring_register_iowq_aff(&r->ring, sizeof(cpus), &cpus) < 0) {
-+            fprintf(stderr, "io-wq limits refused\n");
++        for (unsigned c = 0; c < 20u; c++) if (SUBMIT_CPUS >> c & 1u) CPU_SET(c, &cpus);
++        int limit = io_uring_register_iowq_max_workers(&r->ring, workers);
++        int place = SUBMIT_CPUS ? io_uring_register_iowq_aff(&r->ring, sizeof(cpus), &cpus) : 0;
++        if (limit < 0 || place < 0) {
++            fprintf(stderr, "io-wq settings refused: %d %d\n", limit, place);
 +        }
 +    }
 +#endif
  
      if (io_uring_register_files_sparse(&r->ring, MAX_POOL_FILES) == 0) {
          r->files_registered = true;
-@@ -3930,9 +3981,17 @@
+@@ -3930,9 +3982,17 @@
      __atomic_store_n(&g_prefill_demand_depth, 0u, __ATOMIC_RELAXED);
      sync_expert_demand_flag(NULL);
      Py_RETURN_NONE;

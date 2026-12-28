@@ -16,12 +16,15 @@ import torch
 from spark_ds41.expert_slots import _native, cache
 
 PACKS, OUT, ROUNDS = Path(sys.argv[1]), sys.argv[2], int(sys.argv[3]) if len(sys.argv) > 3 else 40
+# Fast cores are 5-9 and 15-19; the engine's thread sits on 19 and the API process on 18.
 WAYS = {
     "today": "-DSUBMIT_BY=0",
     "poll-thread": "-DSUBMIT_BY=1 -DSUBMIT_CPU=16",
-    "workers-1": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=1 -DSUBMIT_CPU=16",
-    "workers-2": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=2 -DSUBMIT_CPU=16",
-    "workers-4": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=4 -DSUBMIT_CPU=15",
+    "workers-1": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=1 -DSUBMIT_CPUS=0x18000u",
+    "workers-2": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=2 -DSUBMIT_CPUS=0x18000u",
+    "workers-4": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=4 -DSUBMIT_CPUS=0x183e0u",
+    "workers-2-slow": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=2 -DSUBMIT_CPUS=0x1fu",
+    "workers-2-any": "-DSUBMIT_BY=2 -DSUBMIT_WORKERS=2 -DSUBMIT_CPUS=0u",
 }
 SLOTS, PIECES, METAS = 96, 512, 64
 CASES = [(1, 0), (2, 0), (3, 0), (5, 0), (1, 2), (2, 2), (0, 1), (0, 2)]
@@ -66,10 +69,12 @@ def role(name):
     return (*out, head[f"{name}_meta_aligned_bytes"])
 
 
+built = {way: load(flags) for way, flags in WAYS.items()}
+os.sched_setaffinity(0, {19})
 readers = {}
-for way, flags in WAYS.items():
+for way in WAYS:
+    module = built[way]
     try:
-        module = load(flags)
         ready = np.ones(SLOTS, dtype=np.uint8)
         capsule = module.open_pool_reader(SLOTS, *role("w13"), *role("w2"), meta_stage.data_ptr(), ready.ctypes.data, METAS,
                                           tile_stage.data_ptr(), PIECES, int(stream.cuda_stream))
