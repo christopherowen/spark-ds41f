@@ -126,14 +126,13 @@ def test_partition_gb10_multi_node_default_isolates_cluster1_l3(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     _populate_gb10_sysfs(tmp_path, with_l3=True)
-    monkeypatch.setenv("NCCL_PROXY_CPUSET", "0-4")
-    monkeypatch.setenv("NCCL_IB_DISABLE", "0")
+    monkeypatch.setenv("SPARKNET_ROCE_TOPOLOGY", "ring4")
 
     # 1. Production multi-node container cpuset = 0-9,15-19:
     # - Cluster 1 (16 MiB L3): proxy=(19,), worker_main=(18,), engine_core=(17,);
-    #   15..16 completely unused (parked in C-state).
-    # - Cluster 0 (8 MiB L3): engram=(5,), api_server=(6, 7, 8, 9) (4 pure X925 cores),
-    #   nccl_proxy=(0..4), worker_aux=(0..4).
+    #   mesh_worker=(16,), mesh_relay/ipc=(15,).
+    # - Cluster 0 (8 MiB L3): engram=(5, 6), api_server=(7, 8, 9),
+    #   worker_aux=(0..4).
     plan = cpu_affinity.partition_cpu_affinity(
         allowed={0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 18, 19},
         sysfs_root=tmp_path,
@@ -145,7 +144,6 @@ def test_partition_gb10_multi_node_default_isolates_cluster1_l3(
     assert plan.ipc_cpus == (15,)
     assert plan.engram_cpus == (5, 6)
     assert plan.api_server_cpus == (7, 8, 9)
-    assert plan.nccl_proxy_cpus == (0, 1, 2, 3, 4)
     assert plan.worker_aux_cpus == (0, 1, 2, 3, 4)
     assert plan.compile_cpus == (5, 6, 7, 8, 9, 15, 16, 18)
 
@@ -205,8 +203,8 @@ def test_tp1_local_uniproc_claims_prime_core_19_and_isolates_16mb_l3(
     _populate_gb10_sysfs(sysfs, with_l3=True)
 
     monkeypatch.delenv(cpu_affinity.ENV_SPARKNET_PROXY_CPU, raising=False)
-    monkeypatch.delenv("NCCL_PROXY_CPUSET", raising=False)
-    monkeypatch.setenv("NCCL_IB_DISABLE", "1")
+    monkeypatch.delenv("SPARKNET_ROCE_TOPOLOGY", raising=False)
+    monkeypatch.delenv("WORLD_SIZE", raising=False)
 
     plan = cpu_affinity.partition_cpu_affinity(
         allowed={5, 6, 7, 8, 9, 15, 16, 17, 18, 19},
@@ -221,23 +219,19 @@ def test_tp1_local_uniproc_claims_prime_core_19_and_isolates_16mb_l3(
     assert plan.compile_cpus == (5, 6, 7, 8, 9, 15, 16, 17, 19)
 
 
-def test_nccl_free_tp1_and_multi_node_partition_without_nccl_env(
+def test_tp1_and_multi_node_partition_from_sparknet_topology(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
-    sysfs = tmp_path / "sysfs_nccl_free"
+    sysfs = tmp_path / "sysfs_sparknet_only"
     _populate_gb10_sysfs(sysfs, with_l3=True)
 
     for key in (
         cpu_affinity.ENV_SPARKNET_PROXY_CPU,
         "SPARKNET_ROCE_TOPOLOGY",
-        "NCCL_PROXY_CPUSET",
-        "NCCL_IB_DISABLE",
+        "WORLD_SIZE",
     ):
         monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("VLLM_DISABLE_PYNCCL", "1")
 
-    # Single-node tp1 (`VLLM_DISABLE_PYNCCL=1`, no `SPARKNET_ROCE_*`, no `NCCL_*`)
-    # claims prime CPU 19 for worker_main without wasting a proxy slot.
     tp1_plan = cpu_affinity.partition_cpu_affinity(
         allowed={5, 6, 7, 8, 9, 15, 16, 17, 18, 19},
         sysfs_root=sysfs,
@@ -246,8 +240,6 @@ def test_nccl_free_tp1_and_multi_node_partition_without_nccl_env(
     assert tp1_plan.worker_main_cpus == (19,)
     assert tp1_plan.engine_core_cpus == (18,)
 
-    # Multi-node NCCL-free serving (`VLLM_DISABLE_PYNCCL=1`, `SPARKNET_ROCE_PROXY_CPU=big`,
-    # no `NCCL_PROXY_CPUSET`) keeps Cluster 1 isolated and places worker_aux on 0..4.
     monkeypatch.setenv(cpu_affinity.ENV_SPARKNET_PROXY_CPU, "big")
     monkeypatch.setenv("SPARKNET_ROCE_TOPOLOGY", "ring4")
     tp4_plan = cpu_affinity.partition_cpu_affinity(
@@ -261,7 +253,6 @@ def test_nccl_free_tp1_and_multi_node_partition_without_nccl_env(
     assert tp4_plan.mesh_relay_cpus == (15,)
     assert tp4_plan.engram_cpus == (5, 6)
     assert tp4_plan.api_server_cpus == (7, 8, 9)
-    assert tp4_plan.nccl_proxy_cpus == ()
     assert tp4_plan.worker_aux_cpus == (0, 1, 2, 3, 4)
 
 
@@ -294,8 +285,7 @@ def test_startup_to_serving_lifecycle_torch_threads_and_helpers(
     monkeypatch.delenv(cpu_affinity.ENV_CONTAINER_CPUSET, raising=False)
     monkeypatch.delenv(cpu_affinity.ENV_ENGRAM_CPU_AFFINITY, raising=False)
     monkeypatch.setenv(cpu_affinity.ENV_SPARKNET_PROXY_CPU, "big")
-    monkeypatch.setenv("NCCL_PROXY_CPUSET", "0-4")
-    monkeypatch.setenv("NCCL_IB_DISABLE", "0")
+    monkeypatch.setenv("SPARKNET_ROCE_TOPOLOGY", "ring4")
 
     # Phase 1: distributed init masks process to worker_aux_cpus (0..4).
     plan = cpu_affinity.configure_worker_cpu_affinity(0, sysfs_root=sysfs)
@@ -442,8 +432,7 @@ def test_asymmetric_l3_inverted_clusters_select_largest_l3(
             "0-9\n" if cpu < 10 else "10-19\n", encoding="utf-8"
         )
 
-    monkeypatch.delenv("NCCL_PROXY_CPUSET", raising=False)
-    monkeypatch.setenv("NCCL_IB_DISABLE", "0")
+    monkeypatch.setenv("SPARKNET_ROCE_TOPOLOGY", "ring4")
 
     plan_inv = cpu_affinity.partition_cpu_affinity(
         allowed=set(range(20)), sysfs_root=inv, proxy_cpu_spec="big"
@@ -476,8 +465,7 @@ def test_openmp_wait_policy_and_thread_counts_are_right_sized(
         raising=False,
     )
     monkeypatch.setenv(cpu_affinity.ENV_SPARKNET_PROXY_CPU, "big")
-    monkeypatch.setenv("NCCL_PROXY_CPUSET", "0-4")
-    monkeypatch.setenv("NCCL_IB_DISABLE", "0")
+    monkeypatch.setenv("SPARKNET_ROCE_TOPOLOGY", "ring4")
 
     # 1. Container inherits OMP_NUM_THREADS=8 and no OMP_WAIT_POLICY:
     monkeypatch.delenv("OMP_WAIT_POLICY", raising=False)

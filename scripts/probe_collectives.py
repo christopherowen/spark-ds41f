@@ -2,7 +2,7 @@
 """Model-free qualification of the actual vLLM TP communicator and CUDA graphs.
 
 Run one rank per node using commands rendered by `spark topology probe`.
-The surrounding container supplies a 600-second timeout and a 12 GiB limit (two NCCL groups plus compilation).
+The surrounding container supplies a 600-second timeout and a 12 GiB limit (SparkNet RoCE runtime plus compilation).
 This checks uniform TP collectives, not EP all-to-all or arbitrary send/recv.
 Inputs are contiguous [rows, width] with whole 16-byte rows, like the model's
 [tokens, hidden] activations: the TileLang rank-order fallback pads rows to the
@@ -51,13 +51,15 @@ def port_counters():
 def transport_identity(env) -> str:
     """Keep physical switched identity distinct from sparknet's direct kernel mode."""
     topology = env.get('SPARKNET_ROCE_TOPOLOGY')
+    if not topology:
+        raise ValueError('SPARKNET_ROCE_TOPOLOGY is required; retired NCCL transports are not supported')
     identity = env.get('SPARK_DEPLOYMENT_TRANSPORT')
     if identity is not None:
-        expected = {'oneshot-switched': 'direct', 'nccl-switched': None}
+        expected = {'oneshot-switched': 'direct'}
         if identity not in expected or topology != expected[identity]:
             raise ValueError('deployment transport identity disagrees with one-shot topology')
         return identity
-    return f'oneshot-{topology}' if topology else 'nccl-ring'
+    return f'oneshot-{topology}'
 
 
 def packed_shape(elements: int, itemsize: int) -> tuple[int, int]:
@@ -131,11 +133,9 @@ def main() -> None:
     deployment_transport = transport_identity(os.environ)
     torch.cuda.set_device(0)
     device = torch.device("cuda:0")
-    # sparknet's one-shot transports (oneshot-*) are named SPARKNET_ROCE_*; the
-    # renderer sets SPARKNET_ROCE_TOPOLOGY for them and not for nccl-ring.
-    roce_topology = os.environ.get("SPARKNET_ROCE_TOPOLOGY")
-    roce_enabled = roce_topology is not None
-    set_custom_all_reduce(roce_enabled)
+    # sparknet's one-shot and DirectMesh transports are configured via SPARKNET_ROCE_*.
+    roce_topology = os.environ["SPARKNET_ROCE_TOPOLOGY"]
+    set_custom_all_reduce(True)
     init_distributed_environment(
         world_size=args.world_size, rank=args.rank, local_rank=0,
         distributed_init_method=f"tcp://{args.master_addr}:{args.master_port}",
@@ -148,49 +148,34 @@ def main() -> None:
     group = get_tp_group()
     communicator = group.device_communicator
     adapter = getattr(communicator, "roce_ar_comm", None)
-    if not roce_enabled and adapter is not None:
-        raise RuntimeError("nccl-ring probe unexpectedly initialized a one-shot communicator")
-    if roce_enabled and (adapter is None or adapter.disabled):
+    if adapter is None or adapter.disabled:
         raise RuntimeError("oneshot collectives requested but unavailable; refusing a fallback-only pass")
-    if roce_topology not in (None, "direct") and getattr(adapter._runtime, "topology", None) != roce_topology:
+    if roce_topology != "direct" and getattr(adapter._runtime, "topology", None) != roce_topology:
         raise RuntimeError(f"the image does not contain the requested {roce_topology} transport")
-    pynccl_disabled = os.environ.get("VLLM_DISABLE_PYNCCL", "0").strip() == "1"
-    nccl = communicator.pynccl_comm
-    if pynccl_disabled:
-        if nccl is not None and not getattr(nccl, "disabled", False):
-            raise RuntimeError("PyNCCL communicator was unexpectedly initialized under VLLM_DISABLE_PYNCCL=1")
-    elif nccl is None or nccl.disabled:
-        raise RuntimeError("PyNCCL communicator is unavailable")
+    nccl = getattr(communicator, "pynccl_comm", None)
+    if nccl is not None and not getattr(nccl, "disabled", False):
+        raise RuntimeError("PyNCCL communicator was unexpectedly initialized; SparkNet RoCE-only mode is required")
 
     def wake_transport() -> None:
-        if roce_enabled:
-            from sparknet.oneshot import wake_proxies
+        from sparknet.oneshot import wake_proxies
 
-            wake_proxies()
+        wake_proxies()
 
     def synchronize() -> None:
         wake_transport()
         torch.cuda.synchronize()
 
     dispatch_setting = os.environ.get('SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES')
-    if dispatch_setting is not None and (adapter is None or
+    if dispatch_setting is not None and (
             adapter._runtime.stats().get('dispatch_max_bytes') != int(dispatch_setting)):
         raise RuntimeError('image did not apply the requested independent dispatch limit')
-    # Exercise the control/TP collective paths without waking PyTorch's lazy
-    # ProcessGroupNCCL when PyNCCL is disabled (RoCE-only policy).
+    # Exercise the control collective paths on the CPU group without ever touching ProcessGroupNCCL.
     total = args.world_size * (args.world_size + 1) // 2
-    if pynccl_disabled:
-        cpu_control = torch.tensor([args.rank + 1], device="cpu", dtype=torch.float32)
-        dist.all_reduce(cpu_control, group=group.cpu_group)
-        torch.testing.assert_close(cpu_control, torch.full_like(cpu_control, total), rtol=0, atol=0)
-        dist.broadcast(cpu_control, src=0, group=group.cpu_group)
-        torch.testing.assert_close(cpu_control, torch.full_like(cpu_control, total), rtol=0, atol=0)
-    else:
-        control = torch.tensor([args.rank + 1], device=device, dtype=torch.float32)
-        dist.all_reduce(control)
-        torch.testing.assert_close(control, torch.full_like(control, total), rtol=0, atol=0)
-        dist.broadcast(control, src=0)
-        torch.testing.assert_close(control, torch.full_like(control, total), rtol=0, atol=0)
+    cpu_control = torch.tensor([args.rank + 1], device="cpu", dtype=torch.float32)
+    dist.all_reduce(cpu_control, group=group.cpu_group)
+    torch.testing.assert_close(cpu_control, torch.full_like(cpu_control, total), rtol=0, atol=0)
+    dist.broadcast(cpu_control, src=0, group=group.cpu_group)
+    torch.testing.assert_close(cpu_control, torch.full_like(cpu_control, total), rtol=0, atol=0)
 
     checks = []
     before = adapter._runtime.stats()["ops_posted"] if adapter else 0
@@ -332,11 +317,7 @@ def main() -> None:
                     if proxy_before is not None:
                         expected_custom = (name == 'all_reduce' and adapter.should_custom_ar(local)) or (
                             name == 'all_gather' and adapter.should_all_gather(local, 0))
-                        row['expected_backend'] = (
-                            'oneshot'
-                            if expected_custom
-                            else ('direct_mesh' if pynccl_disabled else 'nccl')
-                        )
+                        row['expected_backend'] = 'oneshot' if expected_custom else 'direct_mesh'
                         proxy_after = adapter._runtime.stats()
                         row['proxy_sequence_window'] = {
                             'before': proxy_before['last_seq'], 'after': proxy_after['last_seq']}

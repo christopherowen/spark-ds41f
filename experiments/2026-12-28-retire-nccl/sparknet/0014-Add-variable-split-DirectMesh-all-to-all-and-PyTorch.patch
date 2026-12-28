@@ -1,4 +1,4 @@
-From 23e00d00db317e5a92a3d8dcfbc5184bfc0ed8bb Mon Sep 17 00:00:00 2001
+From 8793ae5823f083952e7c0b1e1a175ba99a7a04c7 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 28 Dec 2026 14:14:45 +0000
 Subject: [PATCH] Add variable-split DirectMesh all-to-all and PyTorch CUDA
@@ -35,15 +35,15 @@ training and serving qualification.
 ---
  include/sparknet_roce_mesh.h          |  24 +
  sparknet/distributed/__init__.py      |  19 +
- sparknet/distributed/torch_backend.py | 422 +++++++++++++++++
+ sparknet/distributed/torch_backend.py | 425 +++++++++++++++++
  sparknet/oneshot/_roce_proxy.c        | 296 ++++++++++++
- sparknet/oneshot/mesh.py              | 621 +++++++++++++++++++++++---
+ sparknet/oneshot/mesh.py              | 643 +++++++++++++++++++++++---
  sparknet/topology/render.py           |  52 ++-
- tests/oneshot_sim/simulate.c          | 229 +++++++++-
+ tests/oneshot_sim/simulate.c          | 229 ++++++++-
  tests/test_direct_mesh.py             |  30 ++
  tests/test_oneshot_cpu.py             |   3 +-
  tests/test_topology.py                |  24 +
- 10 files changed, 1638 insertions(+), 82 deletions(-)
+ 10 files changed, 1662 insertions(+), 83 deletions(-)
  create mode 100644 sparknet/distributed/__init__.py
  create mode 100644 sparknet/distributed/torch_backend.py
 
@@ -123,10 +123,10 @@ index 0000000..1a80bb2
 +]
 diff --git a/sparknet/distributed/torch_backend.py b/sparknet/distributed/torch_backend.py
 new file mode 100644
-index 0000000..8558580
+index 0000000..972e1f8
 --- /dev/null
 +++ b/sparknet/distributed/torch_backend.py
-@@ -0,0 +1,422 @@
+@@ -0,0 +1,425 @@
 +"""Zero-NCCL PyTorch ``c10d.Backend`` backed by ``DirectMesh`` over ConnectX-7 RoCE.
 +
 +When registered via :func:`register_sparknet_backend` and initialized with
@@ -222,8 +222,11 @@ index 0000000..8558580
 +        self._mesh: DirectMesh | None = None
 +        self._p2p_seq = 0
 +
-+        raw_mb = os.environ.get("SPARKNET_ROCE_DIRECT_MESH_MB", "").strip()
-+        mesh_mb = int(raw_mb) if raw_mb.isdigit() and int(raw_mb) > 0 else 256
++        raw_mb = (
++            os.environ.get("SPARKNET_ROCE_TORCH_MESH_MB", "").strip()
++            or os.environ.get("SPARKNET_ROCE_DIRECT_MESH_MB", "").strip()
++        )
++        mesh_mb = int(raw_mb) if raw_mb.isdigit() and int(raw_mb) > 0 else 384
 +        self._slab_bytes = mesh_mb * 1024 * 1024
 +
 +        if self.size() >= 2:
@@ -885,7 +888,7 @@ index a297124..380172c 100644
  
  void roce_mesh_destroy(roce_mesh_t *m) {
 diff --git a/sparknet/oneshot/mesh.py b/sparknet/oneshot/mesh.py
-index 8a38c51..eed9930 100644
+index 8a38c51..3c4dfaf 100644
 --- a/sparknet/oneshot/mesh.py
 +++ b/sparknet/oneshot/mesh.py
 @@ -32,6 +32,7 @@ from .runtime import (
@@ -1183,7 +1186,7 @@ index 8a38c51..eed9930 100644
              with torch.cuda.stream(st):
                  dst.copy_(dst_m.movedim(0, d), non_blocking=True)
              return
-@@ -710,44 +882,45 @@ class DirectMesh:
+@@ -710,44 +882,46 @@ class DirectMesh:
              )
          per_rank_elems = total_elems // self.world_size
          elem_size = src_c.element_size()
@@ -1216,12 +1219,7 @@ index 8a38c51..eed9930 100644
 -                        r_view[self.rank].copy_(send_2d[p, off : off + c], non_blocking=True)
 -                    else:
 -                        s_view[p].copy_(send_2d[p, off : off + c], non_blocking=True)
-+                r_view[self.rank].copy_(send_2d[self.rank, off : off + c], non_blocking=True)
-+                if self.rank > 0:
-+                    s_view[: self.rank].copy_(send_2d[: self.rank, off : off + c], non_blocking=True)
-+                if self.rank + 1 < self.world_size:
-+                    s_view[self.rank + 1 :].copy_(send_2d[self.rank + 1 :, off : off + c], non_blocking=True)
-             wait = self.exchange_async(s_off, r_off, cbytes, cbytes, stream=st)
+-            wait = self.exchange_async(s_off, r_off, cbytes, cbytes, stream=st)
 -            wait(st)
 -            with torch.cuda.stream(st):
 -                if is_float and src_c.dtype != torch.float64:
@@ -1229,11 +1227,17 @@ index 8a38c51..eed9930 100644
 -                    for p in range(1, self.world_size):
 -                        acc.add_(r_view[p].to(torch.float32))
 -                    dst_1d[off : off + c].copy_(acc.to(dst_buf.dtype), non_blocking=True)
--                else:
++                if c == per_rank_elems:
++                    s_view.copy_(send_2d, non_blocking=True)
++                    r_view[self.rank].copy_(send_2d[self.rank], non_blocking=True)
+                 else:
 -                    acc = r_view[0].clone()
 -                    for p in range(1, self.world_size):
 -                        acc.add_(r_view[p])
 -                    dst_1d[off : off + c].copy_(acc, non_blocking=True)
++                    s_view.copy_(send_2d[:, off : off + c], non_blocking=True)
++                    r_view[self.rank].copy_(send_2d[self.rank, off : off + c], non_blocking=True)
++            wait = self.exchange_async(s_off, r_off, cbytes, cbytes, stream=st)
 +            if pending is not None:
 +                p_off, p_c, p_rview, p_wait = pending
 +                p_wait(st)
@@ -1251,7 +1255,7 @@ index 8a38c51..eed9930 100644
          if not dst_is_contig:
              with torch.cuda.stream(st):
                  dst.copy_(dst_buf, non_blocking=True)
-@@ -756,8 +929,10 @@ class DirectMesh:
+@@ -756,37 +930,152 @@ class DirectMesh:
          self,
          tensor: torch.Tensor,
          stream: torch.cuda.Stream | None = None,
@@ -1263,9 +1267,31 @@ index 8a38c51..eed9930 100644
          st = stream if stream is not None else torch.cuda.current_stream(self.device)
          numel = tensor.numel()
          if numel == 0:
-@@ -767,26 +942,120 @@ class DirectMesh:
+             return
+-        nbytes = numel * tensor.element_size()
++        elem_size = tensor.element_size()
++        nbytes = numel * elem_size
+         if numel % self.world_size == 0 and nbytes >= 65536:
              per_rank = numel // self.world_size
++            per_rank_bytes = per_rank * elem_size
              t_c = tensor if tensor.is_contiguous() else tensor.contiguous()
++            if (self.world_size * per_rank_bytes) <= (self._ag_end // 2):
++                ag_off = self._alloc_ag_block(self.world_size * per_rank_bytes)
++                ag_view = self.view(ag_off, (self.world_size, per_rank), t_c.dtype)
++                self.reduce_scatter_into(
++                    ag_view[self.rank],
++                    t_c.reshape(self.world_size, per_rank),
++                    dim=0,
++                    op=op,
++                    stream=st,
++                )
++                wait = self.allgather_async(
++                    ((ag_off, ag_off, per_rank_bytes, per_rank_bytes),), stream=st
++                )
++                wait(st)
++                with torch.cuda.stream(st):
++                    tensor.copy_(ag_view.reshape(tensor.shape), non_blocking=True)
++                return
              reduced = torch.empty((per_rank,), dtype=t_c.dtype, device=t_c.device)
 -            self.reduce_scatter_into(reduced, t_c.reshape(self.world_size, per_rank), dim=0, stream=st)
 +            self.reduce_scatter_into(
@@ -1394,7 +1420,7 @@ index 8a38c51..eed9930 100644
  
      def broadcast_into(
          self,
-@@ -803,6 +1072,8 @@ class DirectMesh:
+@@ -803,6 +1092,8 @@ class DirectMesh:
          t_is_contig = tensor.is_contiguous()
          t_buf = tensor if t_is_contig else tensor.contiguous()
          t_u8 = t_buf.view(torch.uint8).reshape(-1)
@@ -1403,7 +1429,7 @@ index 8a38c51..eed9930 100644
          off = 0
          while off < nbytes:
              cbytes = min(max_chunk, nbytes - off)
-@@ -812,11 +1083,22 @@ class DirectMesh:
+@@ -812,11 +1103,22 @@ class DirectMesh:
                  with torch.cuda.stream(st):
                      slab_u8[self.rank].copy_(t_u8[off : off + cbytes], non_blocking=True)
              wait = self.allgather_async(((slab_off, slab_off, cbytes, cbytes),), stream=st)
@@ -1429,7 +1455,7 @@ index 8a38c51..eed9930 100644
          if not t_is_contig and self.rank != src:
              with torch.cuda.stream(st):
                  tensor.copy_(t_buf, non_blocking=True)
-@@ -861,38 +1143,253 @@ class DirectMesh:
+@@ -861,38 +1163,253 @@ class DirectMesh:
                          if copy_self or p != self.rank:
                              recv[p].copy_(recv_buf[p], non_blocking=True)
              return

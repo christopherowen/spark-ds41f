@@ -6,8 +6,9 @@ is a LoRA adapter: a small file of changes. The checkpoint itself never changes.
 
 The trainer is Exploit Intel's [dsv41-train](https://github.com/exploitintel/dsv41-train) (MIT). Its
 revision is pinned in [config/trainer.json](../config/trainer.json) and its training method is
-unchanged. [patches/dsv41-train](../patches/dsv41-train/README.md) adds what it needs to run on three
-and four nodes.
+unchanged. [patches/dsv41-train](../patches/dsv41-train/README.md) runs its CUDA collectives directly
+over `sparknet` ConnectX-7 RoCE (`cpu:gloo,cuda:sparknet`, without NCCL) and adds what it needs to run
+on three and four nodes.
 
 > **Status:** the [end-to-end test](#test-the-whole-path) has passed on `tp4-switched`, but no shape
 > has run its memory qualification gate yet. Every shape refuses to train until its
@@ -120,7 +121,7 @@ example that passed and `evidence` to that record in `config/trainer.json`.
 
 | Shape | Settings | |
 | --- | --- | --- |
-| `tp3-triangle`, `tp3-triangle-4k`, `tp3-switched` | `DSV41_ENGRAM_ON_DISK`, `memory_options` | not qualified |
+| `tp3-triangle`, `tp3-triangle-4k`, `tp3-chain`, `tp3-switched` | `DSV41_ENGRAM_ON_DISK`, `memory_options` | not qualified |
 | `tp4-ring` | `DSV41_ENGRAM_ON_DISK` | not qualified |
 | `tp4-switched` | `DSV41_ENGRAM_ON_DISK` | not qualified |
 | `tp8-switched` | none: the trainer as published | not qualified |

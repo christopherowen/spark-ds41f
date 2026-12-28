@@ -256,15 +256,11 @@ def _apply_switched_direct_env(target: dict, explicit_env: dict, unset: list[str
     for key in SWITCHED_STRIP_RING_KEYS:
         if key not in explicit_env:
             env.pop(key, None)
-    transport = target.get("fabric", {}).get("transport")
     nccl_retired = (
-        transport != "nccl-switched"
-        and str(env.get("VLLM_DISABLE_PYNCCL", "")) == "1"
+        str(env.get("VLLM_DISABLE_PYNCCL", "")) == "1"
         and not any(k.startswith("NCCL_") for k in env)
     )
     for key, value in SWITCHED_DIRECT_ENV.items():
-        if key.startswith("SPARKNET_") and transport == "nccl-switched":
-            continue
         if key.startswith("NCCL_") and nccl_retired:
             continue
         if key not in explicit_env and key not in unset_env:
@@ -355,8 +351,6 @@ def _roce_capture_problems(
     if not isinstance(env, dict):
         return [], []
     if str(env.get("VLLM_DISABLE_PYNCCL", "0")).strip() != "1":
-        return [], []
-    if str(env.get("NCCL_IB_DISABLE", "0")).strip() == "1":
         return [], []
     mesh_raw = str(env.get("SPARKNET_ROCE_DIRECT_MESH_MB", "0")).strip()
     if not mesh_raw.isdigit() or int(mesh_raw) <= 0:
@@ -2754,15 +2748,6 @@ def overlay(arm: dict, base: dict) -> dict:
     if cluster.get("fabric", {}).get("transport") == "oneshot-chain3":
         if "NCCL_SWITCHLESS_BIDIRECTIONAL" not in sets.get("environment", {}):
             cluster.get("environment", {}).pop("NCCL_SWITCHLESS_BIDIRECTIONAL", None)
-    if cluster.get("fabric", {}).get("transport") == "nccl-socket":
-        env = cluster.get("environment", {})
-        for key in list(env):
-            if key.startswith(("SPARKNET_ROCE_", "NCCL_IB_")) or key in SWITCHED_STRIP_RING_KEYS:
-                env.pop(key, None)
-        env["NCCL_IB_DISABLE"] = "1"
-        env["NCCL_NET"] = "Socket"
-        if "--disable-custom-all-reduce" not in cluster["serve_args"]:
-            cluster["serve_args"] = [*cluster["serve_args"], "--disable-custom-all-reduce"]
     # Strip previous rendered model aliases and mounts first, then render the
     # active blocks in canonical order: [stock, (glp), (lite), (lora/ultra)].
     if base.get("glp"):

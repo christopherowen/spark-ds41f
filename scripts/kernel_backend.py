@@ -33,7 +33,7 @@ CACHE_ENVIRONMENT = "TILELANG_CACHE_DIR"
 SOURCES = ("tilelang",)
 # Sources the build no longer installs. A lock written before their removal may
 # list one: its image carries the source, so the image tree is still checked.
-RETIRED_SOURCES = ("tile_kernels",)
+RETIRED_SOURCES = ("tile_kernels", "nccl")
 CAPABILITY = "tilelang-kernels"
 # A vLLM series whose DS4.1 model has no kernel-family switch: TileLang is its only
 # family and VLLM_DS41_KERNEL_BACKEND is gone.
@@ -140,9 +140,4 @@ def source_problems(cluster: dict, upstreams: dict, manifest: dict) -> list[str]
                 f"{source_labels.key(labels, f'{name}.tree')} to match its source manifest tree "
                 f"({manifest_name}: expected {tree!r}, profile has {actual!r}){upstreams_hint}"
             )
-    if "nccl" not in upstreams.get("sources", {}) and source_labels.get(labels, "nccl.tree") is not None:
-        errors.append(
-            f"upstreams lock omits source nccl; remove {source_labels.key(labels, 'nccl.tree')} "
-            "from container.expected_labels"
-        )
     return errors

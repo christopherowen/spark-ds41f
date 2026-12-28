@@ -25,14 +25,10 @@ docker.io/vllm/vllm-openai:cu135-nightly (canonical ARM64 CUDA 13.5 / PyTorch 2.
 tile-ai/tilelang v0.1.16
         + patches (SM120/SM121 block-scaled MMA: MXFP8, FP8 x FP4, MXFP4,
           warp-specialized mbarrier fix, frozen kernel cache / prepare)
-christopherowen/dgx-spark-networking (sparknet v0.6.0 + event-driven futex proxy:
-        one-shot RoCE collectives, one-shot PP P2P, proxy ABI 10)
+christopherowen/dgx-spark-networking (sparknet v0.9.4 + event-driven futex proxy:
+        one-shot RoCE collectives, DirectMesh RoCE collectives & PyTorch distributed
+        backend, one-shot PP P2P, proxy ABI 10)
                      ---- spark-ds41f:<release>
-                    /
-NVIDIA/nccl v2.32.3-1
-        + its series (IB send-path fence, bidirectional switchless
-          rings, balanced channels), replacing the base
-          image's nvidia-nccl-cu13 libnccl.so.2
 
 deepseek-ai/DeepSeek-V4.1-Flash-1017 (the recipe's model; unchanged native
         FP8/FP4/BF16 weights; uneven TP shard padding is in serving source)
@@ -58,7 +54,7 @@ earlier) remain reproducible from their frozen `releases/` manifests.
 | `tilelang` | `tile-ai/tilelang` (`v0.1.16` / `main`) | `christopherowen/tilelang` | the kernel compiler, with SM120/SM121 patches |
 | `tile_kernels` | `deepseek-ai/TileKernels` (`2.0.0`, locks up to `1209` only) | not applicable | installed in those images and imported by no serving module; not built since `candidate-82` |
 | `sparknet` | `christopherowen/dgx-spark-networking` (`v0.9.4` / `main`) | not applicable | one-shot RoCE collectives, DirectMesh RoCE collectives & `torch.distributed` backend, one-shot PP P2P, and event-driven proxy (ABI 10) |
-| `nccl` | `NVIDIA/nccl` (`v2.32.3-1`; `v2.30.7-1` on `<= 1126`; optional when retired in favour of `sparknet`) | not created yet | rebuilt for SM121 with switchless-ring patches in locks that list `sources.nccl` |
+| `nccl` | `NVIDIA/nccl` (`v2.32.3-1`; `v2.30.7-1` on `<= 1126`, locks up to `1221` only) | not applicable | rebuilt in pre-removal images; removed in favour of `sparknet` ConnectX-7 RoCE for both serving and training |
 | `cutlass` | `NVIDIA/cutlass` (`v4.7.1`, historical locks only) | not created yet | SM121 stable-extension headers for historical `runtime-core` builds |
 | `cutlass_dsl` | NVIDIA packages on PyPI | not applicable | SHA-256-locked ARM64 CuTe DSL wheel set (historical locks; native in `cu135-nightly`) |
 | `torch` | PyTorch's wheel index (`download.pytorch.org/whl/nightly/cu135`) | not applicable | optional wheel lock for non-`cu135-nightly` bases |

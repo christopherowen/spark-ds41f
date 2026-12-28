@@ -336,13 +336,13 @@ def _cluster_shape(cluster: dict) -> str | None:
         return "tp1-4k" if page_size == 4096 else "tp1"
     if topo == "switched" or (isinstance(transport, str) and transport.endswith("-switched")):
         return f"tp{tp}-switched"
-    if tp == 4 and transport in ("oneshot-ring4", "nccl-ring"):
+    if tp == 4 and transport == "oneshot-ring4":
         return "tp4-ring"
-    if tp == 2 and transport in ("oneshot-direct", "nccl-direct"):
+    if tp == 2 and transport == "oneshot-direct":
         return "tp2-direct"
     if tp == 3 and transport == topology.CHAIN3:
         return "tp3-chain"
-    if tp == 3 and transport in ("oneshot-direct", "nccl-direct"):
+    if tp == 3 and transport == "oneshot-direct":
         max_len = topology.argument(cluster, "--max-model-len")
         return "tp3-triangle-4k" if str(max_len) == "262144" else "tp3-triangle"
     return None
@@ -730,9 +730,6 @@ def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
             problems.append(f"{name}: package version is not recorded in the lock")
     # sparknet's transports run only on an image built with sparknet's collectives.
     sparknet_image = SPARKNET_CAPABILITY in source_manifest.get("vllm", {}).get("capabilities", [])
-    if topology.transport(cluster) == 'nccl-switched' and sparknet_image:
-        problems.append('nccl-switched has no runtime support: this image replaces NCCL with '
-                        'sparknet, and a switch-aware NCCL build is separate work')
     if topology.is_sparknet(topology.transport(cluster)):
         if not sparknet_image or "sparknet" not in upstreams["sources"] or "sparknet" not in source_manifest:
             problems.append(f"{topology.transport(cluster)} requires an image with {SPARKNET_CAPABILITY} and the lock's sparknet source")
@@ -2286,7 +2283,7 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
                 nodes, node, "sh", "-c", "grep -H . /sys/devices/system/cpu/cpu[0-9]*/cpu_capacity").stdout)
             env_map = cluster.get("environment", {})
             aux_cpuset = str(env_map.get("NCCL_PROXY_CPUSET") or "").strip() or None
-            if aux_cpuset is None and str(env_map.get("VLLM_DISABLE_PYNCCL", "")).strip() == "1":
+            if aux_cpuset is None:
                 conf_cpus = cpu_list(configured_cpuset(cluster))
                 fast = fast_cpus(capacities)
                 if fast and conf_cpus == (fast | set(range(5))) and not (set(range(5)) & fast):
@@ -3195,8 +3192,6 @@ def command_topology_create(args: argparse.Namespace) -> int:
 
 def collective_probe_command(cluster: dict, nodes: dict, node: dict, port: int) -> list[str]:
     env = expected_environment(cluster, node)
-    if str(env.get("VLLM_DISABLE_PYNCCL", "0")).strip() != "1":
-        env.update(NCCL_DEBUG="INFO", NCCL_DEBUG_SUBSYS="INIT,GRAPH,NET")
     command = ["docker", "run", "--rm", "--name=spark-collective-probe",
                "--network=host", "--gpus=all", "--memory=12g", "--memory-swap=12g",
                "--device=/dev/infiniband:/dev/infiniband:rwm", "--cap-add=IPC_LOCK",

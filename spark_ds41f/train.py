@@ -55,10 +55,20 @@ GATE_SECONDS = 5400
 LOOK_SECONDS = 30
 LOST_LOOKS = 6  # consecutive failed looks at a node before the session gives up
 STOP_PATIENCE = 2700  # seconds a stop waits for the next checkpoint when no step has been timed
-# The serving environment a trainer container keeps: SparkNet RoCE transport, Gloo rendezvous,
-# kernel caches, allocator and offline settings. Everything vLLM or retired NCCL reads stays out.
+# The serving environment a trainer container keeps: SparkNet RoCE fabric/topology/proxy, Gloo
+# rendezvous, kernel caches, allocator and offline settings. Serving-only vLLM caps and retired
+# NCCL settings stay out.
 KEPT_ENVIRONMENT = ("SPARKNET_", "CUDA_", "GLOO_", "HF_", "MALLOC_", "OMP_", "TILELANG_", "TRITON_",
                     "TRANSFORMERS_", "XDG_", "DO_NOT_TRACK", "MAX_JOBS")
+SERVING_ONLY_ENVIRONMENT = (
+    "SPARKNET_ROCE_DIRECT_MESH_MB",
+    "SPARKNET_ROCE_ALLREDUCE_",
+    "SPARKNET_ROCE_ALLGATHER_",
+    "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES",
+    "SPARKNET_ROCE_PREFILL_POLL_BUSY",
+    "SPARKNET_ROCE_HOST_WAKE",
+    "SPARKNET_ROCE_IDLE_SPIN_MS",
+)
 MEMORY_OPTIONS = {"available-gib", "moe-chunk-tokens", "ce-chunk-tokens"}  # taken by train and gate3
 DEFAULTS = {"lora_rank": 32, "batch_size": 4, "epochs": 2, "learning_rate": 1e-4, "eval_every": 20,
             "seed": 0}
@@ -311,7 +321,7 @@ def offline_command(cluster: dict, script: str, binds: list[str], arguments: lis
 
 def trainer_environment(cluster: dict, nodes: dict, node: dict, entry: dict) -> dict[str, str]:
     kept = {key: value for key, value in spark.expected_environment(cluster, node).items()
-            if key.startswith(KEPT_ENVIRONMENT)}
+            if key.startswith(KEPT_ENVIRONMENT) and not key.startswith(SERVING_ONLY_ENVIRONMENT)}
     return {
         **kept,
         "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True,garbage_collection_threshold:0.6",

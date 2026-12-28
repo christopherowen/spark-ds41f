@@ -1,9 +1,9 @@
 """Serving rules for one GPU per Spark, over a fabric sparknet renders.
 
-Three nodes use sparknet's direct-peer one-shot collectives
-(``oneshot-direct``). Four nodes use NCCL's neighbour ring (``nccl-ring``), or
-sparknet's one-shot collectives over that ring (``oneshot-ring4``) with NCCL
-for larger operations. A switch carries ``oneshot-switched`` or ``nccl-switched``.
+Two or three directly cabled nodes use sparknet's direct-peer collectives
+(``oneshot-direct``); three adjacent nodes of a four-node loop use
+``oneshot-chain3``; four nodes in a loop use ``oneshot-ring4``; and a switch
+carries ``oneshot-switched`` (2 to 8 nodes). Single-node serving uses ``local``.
 
 The node map, each rank's fabric environment and the live GID check come from
 ``sparknet.topology`` at the revision the cluster's upstream lock pins
@@ -46,7 +46,6 @@ def transport(cluster: dict) -> str | None:
 # sparknet's one-shot transports and their one-shot topology. They are always
 # on (no enable switch).
 LOCAL = "local"
-SOCKET = "nccl-socket"
 CHAIN3 = "oneshot-chain3"
 ONE_SHOT = {
     "oneshot-direct": "direct",
@@ -54,10 +53,10 @@ ONE_SHOT = {
     "oneshot-ring4": "ring4",
     "oneshot-switched": "direct",
 }
-TRANSPORTS = (*ONE_SHOT, "nccl-ring", "nccl-switched", SOCKET, LOCAL)
+TRANSPORTS = (*ONE_SHOT, LOCAL)
 
 def switched(mode: str | None) -> bool:
-    return mode in ("oneshot-switched", "nccl-switched")
+    return mode == "oneshot-switched"
 
 
 def chain3(mode: str | None) -> bool:
@@ -71,7 +70,7 @@ def one_shot_topology(mode: str | None) -> str | None:
 
 def neighbour_ring(mode: str | None) -> bool:
     """The four-node cable loop: each rank reaches only its two neighbours."""
-    return mode == "nccl-ring" or one_shot_topology(mode) == "ring4"
+    return one_shot_topology(mode) == "ring4"
 
 
 def is_sparknet(mode: str | None) -> bool:
@@ -118,19 +117,7 @@ def fabric_map(nodes: dict, *, strip_gid_index: bool = False) -> dict:
 def node_environment(cluster: dict, node: dict) -> dict[str, str]:
     base = {key: str(value) for key, value in cluster["environment"].items()}
     mode = transport(cluster)
-    if mode == SOCKET:
-        env = {
-            k: v
-            for k, v in base.items()
-            if not k.startswith(("SPARKNET_ROCE_", "NCCL_IB_"))
-            and k != "NCCL_SWITCHLESS_BIDIRECTIONAL"
-        }
-        env["NCCL_IB_DISABLE"] = "1"
-        env["NCCL_NET"] = "Socket"
-        iface = node.get("management_interface")
-        if iface:
-            env.update(NCCL_SOCKET_IFNAME=iface, GLOO_SOCKET_IFNAME=iface, TP_SOCKET_IFNAME=iface)
-    elif mode in TRANSPORTS and mode != LOCAL:
+    if mode in TRANSPORTS and mode != LOCAL:
         sparknet = fabric(cluster)
         pinned = gid_pinned(cluster)
         clean_node = fabric_node(node, strip_gid_index=True)
@@ -143,7 +130,8 @@ def node_environment(cluster: dict, node: dict) -> dict[str, str]:
                 if key in base:
                     env[key] = base[key]
             if "roce_gid_index" in node:
-                env["NCCL_IB_GID_INDEX"] = str(node["roce_gid_index"])
+                if "NCCL_IB_GID_INDEX" in base:
+                    env["NCCL_IB_GID_INDEX"] = str(node["roce_gid_index"])
                 if is_sparknet(mode):
                     env["SPARKNET_ROCE_GID_INDEX"] = str(node["roce_gid_index"])
             elif not is_sparknet(mode):
@@ -171,7 +159,7 @@ def control_ip(node: dict) -> str:
 def hcas(cluster: dict, node: dict) -> list[str]:
     """The node's RDMA devices for the configured transport."""
     mode = transport(cluster)
-    if mode in (LOCAL, SOCKET):
+    if mode == LOCAL:
         return []
     return fabric(cluster).nodes.nccl_hcas(fabric_node(node), mode)
 
@@ -187,11 +175,11 @@ def problems(cluster: dict, nodes: dict) -> list[str]:
                 f"{node.get('name')}: ssh_host is no longer used because name is now the SSH "
                 "target; either rename the node to its SSH target or add an SSH Host alias"
             )
-        if "roce_gid_index" in node and mode not in (LOCAL, SOCKET):
+        if "roce_gid_index" in node and mode != LOCAL:
             if not pinned:
                 errors.append(
                     f"{node.get('name')}: roce_gid_index is not read by a configuration that finds GIDs by "
-                    "address (NCCL and sparknet take each HCA's IPv4 RoCE v2 GID in its roce_subnets network); "
+                    "address (sparknet takes each HCA's IPv4 RoCE v2 GID in its roce_subnets network); "
                     "delete the field"
                 )
             elif type(node["roce_gid_index"]) is not int or node["roce_gid_index"] < 0:
@@ -200,7 +188,7 @@ def problems(cluster: dict, nodes: dict) -> list[str]:
     if mode == LOCAL:
         if count != 1:
             errors.append(f"local deployment requires 1 node, got {count}")
-    elif switched(mode) or mode == SOCKET:
+    elif switched(mode):
         if not 2 <= count <= 8:
             errors.append(f"{mode} deployment requires 2 to 8 nodes, got {count}")
     elif count not in (2, 3, 4):
@@ -220,15 +208,6 @@ def problems(cluster: dict, nodes: dict) -> list[str]:
                 errors.append("single-node deployment requires rank=0")
             if not head_node.get("name") or not head_node.get("management_ip"):
                 errors.append("single-node deployment requires name and management_ip")
-    elif mode == SOCKET:
-        ranks = [node.get("rank") for node in entries]
-        if sorted(r for r in ranks if isinstance(r, int)) != list(range(count)):
-            errors.append(f"{SOCKET} requires ranks 0..{count - 1}")
-        for node in entries:
-            if not node.get("name") or not node.get("management_ip"):
-                errors.append(f"{SOCKET} requires name and management_ip on every node")
-        if "--disable-custom-all-reduce" not in cluster.get("serve_args", []):
-            errors.append(f"{SOCKET} runs plain NCCL over Ethernet; it requires --disable-custom-all-reduce")
     else:
         sparknet = fabric(cluster)
         errors.extend(sparknet.nodes.problems(fabric_map(nodes, strip_gid_index=True), mode))
@@ -251,10 +230,8 @@ def problems(cluster: dict, nodes: dict) -> list[str]:
             if key in settings:
                 errors.append(f"{mode} must omit stale ring/topology control {key}")
         disabled = "--disable-custom-all-reduce" in cluster.get("serve_args", [])
-        if mode == "oneshot-switched" and disabled:
+        if disabled:
             errors.append(f"{mode} requires custom all-reduce enabled")
-        if mode == "nccl-switched" and not disabled:
-            errors.append("nccl-switched runs plain NCCL; it requires --disable-custom-all-reduce")
     elif cluster.get("fabric", {}).get("topology") == "switched":
         errors.append("fabric.topology=switched requires an explicit switched transport")
     else:
@@ -294,9 +271,7 @@ def problems(cluster: dict, nodes: dict) -> list[str]:
             if str(actual) != value:
                 errors.append(f"{mode} requires {key}={value}")
         disabled = "--disable-custom-all-reduce" in cluster.get("serve_args", [])
-        if mode == "nccl-ring" and not disabled:
-            errors.append("nccl-ring requires --disable-custom-all-reduce")
-        if is_sparknet(mode) and disabled:
+        if disabled:
             errors.append(f"{mode} requires custom all-reduce enabled")
         if "--enable-expert-parallel" in cluster.get("serve_args", []):
             errors.append(f"{mode} does not support expert-parallel all-to-all")
@@ -473,6 +448,7 @@ def candidate(base: dict, nodes: dict, nodes_path: str) -> dict:
         spec["draft_tensor_parallel_size"] = count
         set_argument(result, "--speculative-config", json.dumps(spec, separators=(",", ":")))
     switched_map = any("roce_hcas" in n and "roce_peer_hcas" not in n for n in nodes.get("nodes", []))
+    legacy_ring_env = dict(fabric(result).render.RING_ENV)
     if switched_map and not switched(transport(result)):
         result["fabric"] = {"transport": "oneshot-switched", "topology": "switched"}
         result.pop("benchmark_reference", None)
@@ -484,12 +460,13 @@ def candidate(base: dict, nodes: dict, nodes_path: str) -> dict:
                     "NCCL_IB_SUBNET_PREFIX_LEN", "NCCL_MNNVL_ENABLE", "NCCL_PAT_ENABLE",
                     "NCCL_RMA_DISABLE", "NCCL_RUNTIME_CONNECT"):
             result["environment"].pop(key, None)
-        result["environment"].update({
-            "NCCL_BUFFSIZE": "1048576",
-            "NCCL_CUMEM_ENABLE": "0",
-            "NCCL_MAX_NCHANNELS": "8",
-            "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
-        })
+        if legacy_ring_env:
+            result["environment"].update({
+                "NCCL_BUFFSIZE": "1048576",
+                "NCCL_CUMEM_ENABLE": "0",
+                "NCCL_MAX_NCHANNELS": "8",
+            })
+        result["environment"]["SPARKNET_ROCE_ALLGATHER_MAX_BYTES"] = "4194304"
         if "--disable-custom-all-reduce" in result["serve_args"]:
             result["serve_args"].remove("--disable-custom-all-reduce")
     elif count == 3 and _is_chain3_map(nodes) and not switched(transport(result)):
@@ -497,23 +474,34 @@ def candidate(base: dict, nodes: dict, nodes_path: str) -> dict:
         result.pop("benchmark_reference", None)
         result["environment"].pop("NCCL_SWITCHLESS_BIDIRECTIONAL", None)
         result["environment"].update({
-            **fabric(result).render.RING_ENV,
+            **legacy_ring_env,
             "VLLM_DISABLE_PYNCCL": "1",
             "VLLM_ENABLE_PCIE_ALLREDUCE": "0",
-            "NCCL_MIN_NCHANNELS": "4",
-            "NCCL_MAX_NCHANNELS": "4",
         })
+        if legacy_ring_env:
+            result["environment"].update({
+                "NCCL_MIN_NCHANNELS": "4",
+                "NCCL_MAX_NCHANNELS": "4",
+            })
         if "--disable-custom-all-reduce" in result["serve_args"]:
             result["serve_args"].remove("--disable-custom-all-reduce")
     elif count == 4 and not switched(transport(result)):
-        result["fabric"] = {"transport": "nccl-ring"}
-        result["environment"].update({**fabric(result).render.RING_ENV, **VLLM_RING_ENV,
-                                      "NCCL_MIN_NCHANNELS": "1", "NCCL_MAX_NCHANNELS": "1"})
-        # The NCCL ring runs no one-shot collectives: the base's sparknet settings go.
-        for key in [k for k in result["environment"] if k.startswith("SPARKNET_ROCE_")]:
-            del result["environment"][key]
-        if "--disable-custom-all-reduce" not in result["serve_args"]:
-            result["serve_args"].append("--disable-custom-all-reduce")
+        result["fabric"] = {"transport": "oneshot-ring4"}
+        result.pop("benchmark_reference", None)
+        result["environment"].update({
+            **legacy_ring_env,
+            "VLLM_DISABLE_PYNCCL": "1",
+            "VLLM_ENABLE_PCIE_ALLREDUCE": "0",
+        })
+        result["environment"].setdefault("SPARKNET_ROCE_DIRECT_MESH_MB", "16")
+        if legacy_ring_env:
+            result["environment"].update({
+                "NCCL_MIN_NCHANNELS": "4",
+                "NCCL_MAX_NCHANNELS": "4",
+                "NCCL_SWITCHLESS_BIDIRECTIONAL": "2",
+            })
+        if "--disable-custom-all-reduce" in result["serve_args"]:
+            result["serve_args"].remove("--disable-custom-all-reduce")
     errors = problems(result, nodes)
     if errors:
         raise ValueError("\n".join(errors))

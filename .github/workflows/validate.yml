@@ -93,7 +93,7 @@ jobs:
           EVENT: ${{ github.event_name }}
         run: |
           if [ "$EVENT" != pull_request ] || git diff --name-only HEAD^1 HEAD | grep -qE \
-              '^(patches/|upstreams\.lock\.json$|bin/spark$|experiments/[^/]+/(vllm|nccl[^/]*|tilelang|sparknet)/|experiments/2026-10-03-balanced-policy/)'; then
+              '^(patches/|upstreams\.lock\.json$|bin/spark$|experiments/[^/]+/(vllm|tilelang|sparknet)/)'; then
             echo patches=true >> "$GITHUB_OUTPUT"
           else
             echo patches=false >> "$GITHUB_OUTPUT"
@@ -105,25 +105,10 @@ jobs:
     runs-on: ubuntu-24.04
     strategy:
       matrix:
-        source: [vllm, nccl, tilelang, sparknet]
+        source: [vllm, tilelang, sparknet]
     steps:
       - uses: actions/checkout@v5
       - name: Use the example site
         run: scripts/example_site.py
       - name: Apply the local series and check the recorded patch head and tree
         run: bin/spark build prepare --only "${{ matrix.source }}"
-
-  # Production applies this experiment's adaptive NCCL series.
-  nccl-adaptive-plans:
-    needs: changes
-    if: needs.changes.outputs.patches == 'true'
-    runs-on: ubuntu-24.04
-    env:
-      BALANCED_TEST_PROFILE: experiments/2026-10-03-balanced-policy/adaptive.json
-    steps:
-      - uses: actions/checkout@v5
-      - run: scripts/example_site.py
-      - run: bin/spark --cluster-config experiments/2026-10-03-balanced-policy/adaptive.json build prepare --only nccl
-      - run: python3 experiments/2026-10-03-balanced-policy/test-policy.py
-      - run: python3 experiments/2026-10-03-balanced-policy/test-allocation.py
-      - run: python3 experiments/2026-10-03-balanced-policy/test-threads.py

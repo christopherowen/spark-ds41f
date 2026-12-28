@@ -72,16 +72,14 @@ class TopologyTest(unittest.TestCase):
         self.assertFalse(self.ring["deployment"]["launch_enabled"])
         self.assertNotIn("branch", self.ring["deployment"])
 
-    def test_fourth_node_is_rendered_headless_without_sparknet_settings(self):
+    def test_fourth_node_is_rendered_headless_with_oneshot_ring4_settings(self):
         node = self.four["nodes"][3]
         command = spark.rendered_docker_command(self.ring, node)
         self.assertIn("--headless", command)
         self.assertEqual(command[command.index("--node-rank") + 1], "3")
         env = spark.expected_environment(self.ring, node)
-        # The NCCL ring runs no one-shot collectives.
-        for key in ("SPARKNET_ROCE_PEER_HCAS", "SPARKNET_ROCE_HCA", "SPARKNET_ROCE_TOPOLOGY"):
-            self.assertNotIn(key, env)
-        self.assertTrue(env["NCCL_IB_HCA"].startswith("="))
+        self.assertEqual(env["SPARKNET_ROCE_TOPOLOGY"], "ring4")
+        self.assertEqual(set(json.loads(env["SPARKNET_ROCE_PEER_HCAS"])), {"2", "0"})
 
     def test_cli_accepts_a_fourth_node_and_validates_against_selected_map(self):
         args = spark.parser().parse_args(["--cluster-config", "ring4.json", "render", "dgx4"])
@@ -103,9 +101,10 @@ class TopologyTest(unittest.TestCase):
         self.assertTrue(any("four nodes without a switch use nccl-ring, oneshot-ring4" in p for p in topology.problems(self.ring, self.four)))
 
     def test_retired_and_missing_transports_are_refused(self):
-        # RoCEnante's transports are retired; a configuration recorded without a
-        # transport ran rocenante-direct.
-        for mode in ("rocenante-direct", "rocenante-ring4", "rocenante-mesh4"):
+        # RoCEnante's and plain-NCCL transports are retired; a configuration recorded
+        # without a transport ran rocenante-direct.
+        for mode in ("rocenante-direct", "rocenante-ring4", "rocenante-mesh4",
+                     "nccl-ring", "nccl-switched", "nccl-socket"):
             changed = copy.deepcopy(self.base)
             changed["fabric"]["transport"] = mode
             self.assertIn(f"unknown fabric transport {mode!r}", topology.problems(changed, self.three))
@@ -115,7 +114,8 @@ class TopologyTest(unittest.TestCase):
         self.assertTrue(any("fabric.transport is required" in p for p in topology.problems(recorded, self.three)))
 
     def test_ring_policy_rejects_each_unsafe_override(self):
-        for key in {**topology.fabric(self.ring).render.RING_ENV, **topology.VLLM_RING_ENV}:
+        keys = {**topology.fabric(self.ring).render.RING_ENV, "VLLM_ENABLE_PCIE_ALLREDUCE": "0"}
+        for key in keys:
             with self.subTest(key=key):
                 candidate = copy.deepcopy(self.ring)
                 candidate["environment"][key] = "invalid"
@@ -198,14 +198,14 @@ class TopologyTest(unittest.TestCase):
         # that pins a slot (here NCCL's, moved per node) must also find the GID there.
         self.assertFalse(topology.gid_pinned(self.ring))
         pinned = copy.deepcopy(self.ring)
-        pinned["environment"]["NCCL_IB_GID_INDEX"] = "3"
+        pinned["environment"]["SPARKNET_ROCE_GID_INDEX"] = "3"
         node["roce_gid_index"] = 4
         self.assertTrue(topology.gid_pinned(pinned))
-        self.assertEqual(spark.roce_gid_pins(pinned, node), {4: ["NCCL_IB_GID_INDEX"]})
+        self.assertEqual(spark.roce_gid_pins(pinned, node), {4: ["SPARKNET_ROCE_GID_INDEX"]})
         self.assertEqual(spark.roce_gid_findings(pinned, node, output), [])
         moved = spark.roce_gid_findings(pinned, node, output.replace(" 4 RoCEv2", " 5 RoCEv2"))
         self.assertEqual(len(moved), len(node["roce_subnets"]))
-        self.assertIn("dgx1: rocep1s0f0 GID index 4 (fixed by NCCL_IB_GID_INDEX) is empty; its IPv4 RoCE v2 GID is "
+        self.assertIn("dgx1: rocep1s0f0 GID index 4 (fixed by SPARKNET_ROCE_GID_INDEX) is empty; its IPv4 RoCE v2 GID is "
                       "at index 5; re-activate en0 with nmcli while nothing uses RDMA", moved)
         missing = spark.roce_gid_findings(pinned, node, "rocep1s0f0 missing\n" + "\n".join(lines[1:]))
         self.assertEqual(missing, ["dgx1: RDMA device rocep1s0f0 is missing"])
@@ -238,16 +238,15 @@ class TopologyTest(unittest.TestCase):
         cluster, _ = self.sparknet()
         self.four["nodes"][0]["roce_peer_hcas"]["1"].reverse()
         self.assertTrue(any("same stripe position" in p for p in topology.problems(cluster, self.four)))
-        # NCCL selects by subnet rather than route-list position.
-        self.assertEqual(topology.problems(self.ring, self.four), [])
+        self.assertTrue(any("same stripe position" in p for p in topology.problems(self.ring, self.four)))
 
-    def test_ring4_base_can_generate_nccl_control(self):
+    def test_ring4_candidate_generates_oneshot_ring4(self):
         cluster, _ = self.sparknet()
-        control = topology.candidate(cluster, self.four, "config/examples/nodes-ring4.json")
-        self.assertEqual(topology.problems(control, self.four), [])
-        self.assertEqual(control["container"], cluster["container"])
-        self.assertEqual(topology.transport(control), "nccl-ring")
-        self.assertFalse([key for key in control["environment"] if key.startswith("SPARKNET_ROCE_")])
+        generated = topology.candidate(cluster, self.four, "config/examples/nodes-ring4.json")
+        self.assertEqual(topology.problems(generated, self.four), [])
+        self.assertEqual(generated["container"], cluster["container"])
+        self.assertEqual(topology.transport(generated), "oneshot-ring4")
+        self.assertEqual(generated["environment"].get("VLLM_DISABLE_PYNCCL"), "1")
 
     def sparknet(self):
         """The sparknet candidate on the example ring map, with its lock."""
@@ -311,8 +310,10 @@ class TopologyTest(unittest.TestCase):
         changed = copy.deepcopy(cluster)
         changed["serve_args"].append("--disable-custom-all-reduce")
         self.assertTrue(any("custom all-reduce enabled" in p for p in topology.problems(changed, self.four)))
-        self.ring["environment"]["SPARKNET_ROCE_SPIN_LIMIT"] = "1"
-        self.assertTrue(any("does not run sparknet" in p for p in topology.problems(self.ring, self.four)))
+        local_only = copy.deepcopy(self.base)
+        local_only["fabric"] = {"transport": "local"}
+        local_only["environment"]["SPARKNET_ROCE_SPIN_LIMIT"] = "1"
+        self.assertTrue(any("does not run sparknet" in p for p in topology.problems(local_only, {"nodes": [self.three["nodes"][0]]})))
         # oneshot-* needs an image with sparknet's collectives.
         older = spark.read_json("experiments/2026-10-04-streamed-embeddings/upstreams.lock.json")
         self.assertTrue(any("requires an image with" in str(p) for p in spark.local_doctor(cluster, self.four, older)))
