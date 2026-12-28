@@ -96,7 +96,7 @@ PAIR_TOPK_MAX = 16
 # An answer also pushes out what only another kind of prompt uses, and holding that as well costs
 # the later steps more than it saves. So what all prompts share is held firmly enough to make up for it.
 PROMPT_HELD_SHARE = 0.75
-PROMPT_HELD_WEIGHT = 1 / 12
+PROMPT_HELD_WEIGHT = 1 / 6
 
 # Bytes of missing experts a decode layer asks the drive for before it launches the experts it
 # has. Starting a read takes the CPU 0.2 ms an expert, and the drive needs 0.6 ms for this
