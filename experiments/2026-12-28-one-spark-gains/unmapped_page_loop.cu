@@ -8,11 +8,11 @@
 //   nvcc -O2 -std=c++17 -o unmapped_page_loop unmapped_page_loop.cu && ./unmapped_page_loop DIR [HELP]
 //
 // DIR is a folder on a local drive, for a temporary file. One line a case: how long the GPU took to read one word of every page,
-// the page faults of the whole node meanwhile, and whether the read ended before a second thread helped it, 4 s after its start:
-//   HELP=flush    (default) MADV_COLD on the range: clears the accessed flags, which flushes the translations of its pages
+// the page faults of the whole node meanwhile, and what ended the read. If it has not ended after 2 s, a second thread helps:
+//   HELP=flush    (default) fork(), which flushes every translation of the process and changes no page of the range
 //   HELP=touch    the CPU reads every page
-//   HELP=other    the same MADV_COLD on another range of the process
-// If the first help does not end the read, the flush follows 4 s later.
+//   HELP=cold     MADV_COLD on the range: flushes its translations, but takes every entry out of the table for a moment
+// If that does not end the read within 2 s, fork() follows, every second.
 #include <cuda_runtime.h>
 #include <cstdio>
 #include <cstdlib>
@@ -24,6 +24,7 @@
 #include <thread>
 #include <fcntl.h>
 #include <sys/mman.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #ifndef MADV_COLD
@@ -66,7 +67,7 @@ int main(int argc, char **argv) {
     read_pages<<<1, 256>>>(there, 1, out, pages);
     check(cudaDeviceSynchronize(), "the first launch");
     printf("page size %zu, %d pages\n%-8s %-31s %9s %10s %12s  %s\n", page, pages, "memory", "before the read", "in memory", "ms", "page faults", "ended by");
-    for (const char *kind : {"file", "shared", "private"}) {
+    for (const char *kind : {"private", "shared", "file"}) {
         for (const char *how : {"used by the CPU", "not mapped", "MADV_POPULATE_READ", "MADV_COLD", "MADV_PAGEOUT", "mlock, MADV_PAGEOUT", "cudaHostRegister, MADV_PAGEOUT"}) {
             int fd = -1, flags = MAP_PRIVATE | MAP_ANONYMOUS;
             if (!strcmp(kind, "shared")) flags = MAP_SHARED | MAP_ANONYMOUS;
@@ -97,8 +98,6 @@ int main(int argc, char **argv) {
             mincore(memory, size, there);
             int in_memory = 0;
             for (int i = 0; i < pages; i++) in_memory += there[i] & 1;
-            char *other = (char *)mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-            memset(other, 1, size);
             std::atomic<bool> ended{false};
             const char *ended_by = "itself";
             auto wait = [&](int ms) {
@@ -106,17 +105,27 @@ int main(int argc, char **argv) {
                 return !ended;
             };
             std::thread helper([&] {
-                if (!wait(4000)) return;
+                static char text[64];
+                const auto flush = [] {
+                    if (const pid_t child = fork()) waitpid(child, nullptr, 0); else _exit(0);
+                };
+                if (!wait(2000)) return;
                 if (help == "touch") {
-                    ended_by = "the CPU's reads after 4 s";
+                    ended_by = "the CPU's reads after 2 s";
                     for (int i = 0; i < pages; i++) (void)*(volatile word *)(memory + i * page);
-                } else if (help == "other") {
-                    ended_by = "a flush elsewhere after 4 s";
-                    madvise(other, size, MADV_COLD);
+                } else if (help == "cold") {
+                    ended_by = "MADV_COLD after 2 s";
+                    madvise(memory, size, MADV_COLD);
                 }
-                if (help != "flush" && !wait(4000)) return;
-                ended_by = help == "flush" ? "the flush after 4 s" : "the flush after 8 s";
-                madvise(memory, size, MADV_COLD);
+                if (help != "flush" && !wait(2000)) return;
+                for (int n = 1; n <= 30; n++) {
+                    snprintf(text, sizeof text, "flush %d, after %d s", n, (help == "flush" ? 1 : 3) + n);
+                    ended_by = text;
+                    flush();
+                    if (!wait(1000)) return;
+                }
+                printf("%s, %s: not ended after 30 flushes\n", kind, how);
+                _exit(1);
             });
             const long long faults = node_faults();
             const auto t = std::chrono::steady_clock::now();
@@ -126,7 +135,6 @@ int main(int argc, char **argv) {
             const long long taken = node_faults() - faults;
             ended = true;
             helper.join();
-            munmap(other, size);
             word *got = (word *)malloc(pages * sizeof(word));
             check(cudaMemcpy(got, out, pages * sizeof(word), cudaMemcpyDeviceToHost), "cudaMemcpy");
             int wrong = 0;
