@@ -1,5 +1,5 @@
 {
-  "notes": "candidate-91 r10 on one Spark, saving the output head's inputs (capture/sitecustomize.py). Not a timing arm. The image is r6's, which differs from r10 only in spark_ds41.",
+  "notes": "candidate-91 r10 on one Spark, saving the output head's inputs (capture/sitecustomize.py). capture.sh unpacks its spark_ds41. Not a timing arm. The image is r6's, which differs from r10 only in spark_ds41.",
   "extends": {
     "config": "experiments/2026-12-27-candidate-91/tp1-4k.json"
   },
@@ -10,7 +10,7 @@
       "mounts": [
         ["{home}/projects/spark-ds41f/cache", "/cache", "rw"],
         ["{home}/two-pass-head/kv", "/cache/ds41_kv_nvme", "rw"],
-        ["{checkout}/packages/spark_ds41/spark_ds41", "/usr/local/lib/python3.14/dist-packages/spark_ds41", "ro"],
+        ["{home}/two-pass-head/base/spark_ds41", "/usr/local/lib/python3.14/dist-packages/spark_ds41", "ro"],
         ["{checkout}/experiments/2026-12-28-two-pass-head/capture", "/opt/head-capture", "ro"],
         ["{home}/two-pass-head/inputs", "/head-inputs", "rw"]
       ],
