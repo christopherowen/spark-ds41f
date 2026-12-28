@@ -2,12 +2,13 @@
 //
 // Which 4 KiB pieces of a 64 KiB page does the GPU read wrongly, and does the piece that it touches first decide?
 //
-//   nvcc -O2 -std=c++17 -o wrong_pieces wrong_pieces.cu && ./wrong_pieces KIND EVENT FIRST SECONDS [SHOW]
+//   nvcc -O2 -std=c++17 -o wrong_pieces wrong_pieces.cu && ./wrong_pieces KIND EVENT FIRST SECONDS [SHOW [BLOCKS]]
 //
 // KIND   private | registered (cudaHostRegister, flag 2) | locked (mlock, then registered)
 // EVENT  before (MADV_COLD on all pages, finished before the GPU reads) | during (MADV_COLD on random parts while it reads)
 // FIRST  0..15: a first kernel reads one 128-byte line of only this piece of every page, then a second one reads everything | all: only
 //        the second kernel
+// BLOCKS 1..32: so many thread blocks of 256 read each page at once (default: all blocks together, page after page)
 //
 // Words are named as in wrong_words.cu. For each page with wrong words: the pieces with the number of wrong reads, the pieces whose
 // words came instead, the GPU cores (SM) that saw them, and the time from the first to the last wrong read.
@@ -45,10 +46,11 @@ __global__ void touch_piece(const word *memory, word pages, word piece, word *ou
     if (sum == 1) *out = sum;
 }
 
-__global__ void check_words(const word *memory, word pages, word round, int passes, Page *page_info, word *total) {
-    const word threads = (word)gridDim.x * blockDim.x;
+__global__ void check_words(const word *memory, word pages, word round, int passes, int blocks, Page *page_info, word *total) {
+    const word threads = (word)gridDim.x * blockDim.x, groups = blocks ? gridDim.x / blocks : 0;
     for (int pass = 0; pass < passes; pass++)
-        for (word at = (word)blockIdx.x * blockDim.x + threadIdx.x; at < pages * per_page; at += threads) {
+        for (word at = blocks ? blockIdx.x / blocks * per_page + blockIdx.x % blocks * 256 + threadIdx.x : (word)blockIdx.x * blockDim.x + threadIdx.x;
+             at < pages * per_page; at += !blocks ? threads : (at + blocks * 256) / per_page == at / per_page ? blocks * 256 : (groups - 1) * per_page + blocks * 256) {
             const word page = at / per_page, place = at % per_page, got = *(const volatile word *)(memory + at);
             if (got == name(round, page, place)) continue;
             word now, core;
@@ -73,7 +75,7 @@ int main(int argc, char **argv) {
     if (argc < 5) { printf("usage: wrong_pieces KIND EVENT FIRST SECONDS [SHOW]\n"); return 2; }
     const std::string kind = argv[1], event = argv[2], first = argv[3];
     const double seconds = atof(argv[4]);
-    const int show = argc > 5 ? atoi(argv[5]) : 6;
+    const int show = argc > 5 ? atoi(argv[5]) : 6, blocks = argc > 6 ? atoi(argv[6]) : 0;
     const size_t size = 256 << 20, page = per_page * 8;
     if ((size_t)sysconf(_SC_PAGESIZE) != page) { printf("needs 64 KiB pages\n"); return 2; }
     const word pages = size / page;
@@ -106,7 +108,15 @@ int main(int argc, char **argv) {
         }
     });
     std::map<int, long long> wrong_pieces, sources, pieces_a_page;
-    long long rounds = 0, bad_rounds = 0, bad_pages = 0, others = 0, shown = 0;
+    auto faults_now = [] {
+        char line[256]; long long v = 0;
+        FILE *f = fopen("/proc/vmstat", "r");
+        while (fgets(line, sizeof line, f)) if (sscanf(line, "pgfault %lld", &v) == 1) break;
+        fclose(f);
+        return v;
+    };
+    const long long faults = faults_now();
+    long long wrong_words = 0, rounds = 0, bad_rounds = 0, bad_pages = 0, others = 0, shown = 0;
     const long long began = now();
     while (now() - began < seconds * 1e6) {
         const word round = ++rounds;
@@ -120,11 +130,11 @@ int main(int argc, char **argv) {
         if (event == "before") madvise(memory, size, MADV_COLD);
         reading_since = now();
         if (first != "all") { touch_piece<<<256, 256>>>((const word *)memory, pages, atoi(first.c_str()), out); check(cudaDeviceSynchronize(), "touch"); }
-        check_words<<<4096, 256>>>((const word *)memory, pages, round, 4, info, total);
+        check_words<<<4096, 256>>>((const word *)memory, pages, round, 4, blocks, info, total);
         check(cudaDeviceSynchronize(), "the read");
         reading_since = 0;
         if (!*total) continue;
-        bad_rounds++;
+        bad_rounds++; wrong_words += *total;
         check(cudaMemcpy(seen.data(), info, pages * sizeof(Page), cudaMemcpyDeviceToHost), "copy");
         for (word p = 0; p < pages; p++) {
             const Page &s = seen[p];
@@ -143,9 +153,9 @@ int main(int argc, char **argv) {
     stop = true;
     eventer.join(); flusher.join();
     auto list = [](const std::map<int, long long> &m) { std::string t; for (auto &[k, v] : m) t += " " + std::to_string(k) + ":" + std::to_string(v); return t.empty() ? std::string(" none") : t; };
-    printf("RESULT %s %s first=%s: %lld rounds, %lld wrong, %lld pages; wrong pieces%s; words came from pieces%s; other %lld; pieces a page%s; %lld flushes\n",
+    printf("RESULT %s %s first=%s: %lld rounds, %lld wrong, %lld pages; wrong pieces%s; words came from pieces%s; other %lld; pieces a page%s; %lld flushes; blocks a page %d; %lld wrong words, %lld page faults\n",
            kind.c_str(), event.c_str(), first.c_str(), rounds, bad_rounds, bad_pages, list(wrong_pieces).c_str(), list(sources).c_str(), others,
-           list(pieces_a_page).c_str(), (long long)flushes);
+           list(pieces_a_page).c_str(), (long long)flushes, blocks, wrong_words, faults_now() - faults);
     fflush(stdout);
     _exit(bad_rounds != 0);
 }
