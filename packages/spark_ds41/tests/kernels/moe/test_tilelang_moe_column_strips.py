@@ -1134,7 +1134,7 @@ def test_tall_tiles_give_the_same_bits_from_slots(monkeypatch):
 
 @pytest.mark.parametrize(
     "intermediate, world_size, rows, height",
-    [(768, 3, 205, 32), (768, 3, 511, 32), (576, 4, 409, 32), (576, 4, 768, 96)],
+    [(768, 3, 205, 32), (768, 3, 511, 64), (576, 4, 255, 32), (576, 4, 409, 64), (576, 4, 768, 96)],
 )
 def test_split_steps_give_the_same_bits_in_bands(
     intermediate: int, world_size: int, rows: int, height: int
