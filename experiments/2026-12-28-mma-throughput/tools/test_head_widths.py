@@ -35,7 +35,7 @@ def test_greedy_head(n, k, base):
         tokens = torch.randint(0, n, (rows,), generator=gen, device="cuda")
         x = torch.randn((rows, k), generator=gen, device="cuda") * 0.5
         x = (x + weight[tokens].float() * (30 * 0.02 / weight[tokens].float().clamp(-1, 1).std())).bfloat16()
-        pairs, _ = vocab.project_head_greedy_pairs(layer, x, vocab=n, vocab_start=0, pair_width=2, scratch_pairs=False, top_k=4)
+        pairs, _ = vocab.project_head_greedy_pairs(layer, x, vocab=n, vocab_start=0, pair_width=4, scratch_pairs=False, top_k=4)
         assert torch.isfinite(pairs[:, 0]).all()
 
 
