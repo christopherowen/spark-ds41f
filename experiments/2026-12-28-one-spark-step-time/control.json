@@ -1,5 +1,5 @@
 {
-  "notes": "candidate-91 r10 on one Spark: the r7 image with spark_ds41 of this checkout. arm.sh does the clean-up of cluster start itself, with or without the sort.",
+  "notes": "trace.json without nsys, with layer_log.py in spark_ds41 (control.sh adds it): when a layer has its routes, asks the drive, waits and launches.",
   "extends": {
     "config": "experiments/2026-12-27-candidate-91/tp1-4k.json"
   },
@@ -19,9 +19,14 @@
           "rw"
         ],
         [
-          "{checkout}/packages/spark_ds41/spark_ds41",
+          "{checkout}/cache/step-time/spark_ds41",
           "/usr/local/lib/python3.14/dist-packages/spark_ds41",
           "ro"
+        ],
+        [
+          "{checkout}/cache/step-time-trace",
+          "/trace",
+          "rw"
         ]
       ],
       "expected_labels": {
@@ -29,8 +34,10 @@
       }
     },
     "host": {
-      "defragment_before_start": false,
       "fan_control": false
+    },
+    "expert_offload": {
+      "global_slots": 4800
     },
     "deployment": {
       "path": "{home}/step-time/repo"
