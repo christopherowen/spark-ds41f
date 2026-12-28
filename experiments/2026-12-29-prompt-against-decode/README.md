@@ -41,9 +41,11 @@ So the same token got another row the second time, and all later rows build on i
   `pos`): all but the last one of the prompt;
 - the table that says from where on cached decoder rows were computed was wrong for the turns after it.
 
-**Since when.** `7df11eb437f` (2026-12-13) let an equal prompt use the cached rows. There the cut is right, because both prompts
-have the same replay start. `e2a1b6857f5` (candidate-82 r22, the same day) let longer prompts use them too and carried the start of the cached
-rows along in the scheduler, but not to the workers. The option was made the only path on 2026-12-23 (`909f290552c`).
+**Since when.** `7df11eb437f` (2026-12-13) let an equal prompt use the cached rows. There the cut is right, because both
+prompts have the same replay start. `e2a1b6857f5` (the same day) added the option `prefix_extend`, which lets longer prompts
+use them too. It carried the start of the cached rows along in the scheduler, but not to the workers. The option was off in
+release 1214 and on in the promoted settings of 1221, and it is the only path since `909f290552c` (2026-12-23). So release 1214 does not
+have the fault, 1221 and every candidate since have it, on every shape.
 
 ## The repair
 
