@@ -1,0 +1,48 @@
+answers with the same text in both recordings: 28 of 28
+step time from 2662 natural steps: 60.5 ms + 7.21 per row + 1.030 per missing expert, R2 0.99, 4 outliers; on `all`: measured 175.6, predicted 177.7 ms
+  from both recordings, 9610 steps: 62.3 + 7.12 + 0.987, R2 0.97
+experts held by the main layers: median 5212; positions per answer 91 to 255
+natural steps that show the same drafts as `all` at their position: 2650 of 2669; experts of an accepted draft that its token has again as a first row: 100.0%
+confidence fit (shift, slope) by position: [[0.15, 1.05], [0.5, 1.12], [1.11, 1.2], [1.2, 1.2], [1.2, 1.25]]
+answers `natural` holds whole: 22 of 24
+price of a row, engine: mean 0.381, quartiles [0.317 0.402 0.459], cutoff mean 0.407; replay: price 0.437, cutoff 0.441; from all natural steps at once: 26.5 ms a row over 57.7 ms = 0.459
+tokens per step: engine 2.529, replay 2.519; drafts per step: 1.923, 1.917; missing per step: 50.3, 61.4; tok/s: engine 18.99, replay 17.40
+experts per step that the engine had guessed and read ahead, which the replay counts as missing: 17.6; so 67.9 against 61.4
+a missing expert in the replay then costs 0.833 ms, with 4800 experts held
+with that: tokens per step 2.543, drafts 1.955, missing 62.0, tok/s 19.06
+
+missing experts a draft adds, by position: drafts, mean, standard deviation, 10th, 50th, 90th percentile; the first row
+  first row   2708   22.1   17.6  [ 7. 18. 41.]
+  draft 1     2708   20.4   15.6  [ 7. 16. 38.]  accepted  20.0, rejected  21.4
+  draft 2     2700   20.0   14.7  [ 6. 16. 39.]  accepted  19.6, rejected  20.4
+  draft 3     2683   20.4   14.4  [ 6.2 17.  40. ]  accepted  19.3, rejected  21.0
+  draft 4     2673   21.6   14.7  [ 7. 18. 42.]  accepted  19.4, rejected  22.3
+  draft 5     2664   22.0   14.3  [ 7. 19. 42.]  accepted  19.0, rejected  22.6
+
+predicting them (R2 on the prompts that test):
+  position   0.000
+  last step  0.241
+  token      0.139
+  pair       0.134
+  all        0.332
+today: tokens per step 2.543, drafts 1.955, missing 62.0
+engine: tokens per step 2.560, drafts 1.982, missing 62.4
+
+tok/s of the best setting on the prompts that fit, then of the same setting on those that test
+rule              setting     fit    test    against now        90% range against flat   prose    code tok/step drafts  kept miss/token
+today                       18.96   19.02          -0.4%    -0.8 to  +0.0        +0.0%   -0.3%   -0.5%     2.49   1.89  0.79       24.0
+engine     0.3807249998741695   19.03   19.09          +0.0%    +0.0 to  +0.0        +0.4%   +0.0%   +0.0%     2.52   1.93  0.79       24.0
+price                 0.4   19.03   19.08          -0.0%    -0.2 to  +0.2        +0.4%   -0.1%   +0.0%     2.51   1.90  0.79       23.9
+flat                 0.45   19.11   19.01          -0.4%    -0.7 to  +0.0        +0.0%   -0.7%   +0.1%     2.45   1.80  0.81       23.6
+accepted                    21.87   22.02         +15.4%   +12.8 to +16.8       +15.8%  +17.4%  +12.7%     2.93   1.93  1.00       21.0
+true             40.0 1.0   19.25   19.30          +1.1%    +0.3 to  +2.1        +1.5%   +1.4%   +0.7%     2.54   1.96  0.78       23.5
+position         40.0 1.0   19.06   19.03          -0.3%    -0.7 to  +0.1        +0.1%   -0.4%   -0.1%     2.48   1.85  0.80       23.8
+last step        50.0 0.5   19.09   19.17          +0.4%    -0.2 to  +1.1        +0.8%   +0.3%   +0.6%     2.51   1.90  0.79       23.6
+token            62.0 0.0   19.10   19.14          +0.3%    -0.7 to  +1.4        +0.7%   +0.8%   -0.5%     2.51   1.93  0.78       23.8
+pair             50.0 0.5   19.06   19.10          +0.1%    -0.6 to  +1.0        +0.5%   +0.3%   -0.2%     2.48   1.85  0.80       23.6
+all              40.0 1.0   19.09   19.13          +0.2%    -0.5 to  +1.0        +0.6%   +0.3%   +0.1%     2.49   1.87  0.80       23.6
+the most any setting reaches on the test prompts, against now: today -0.4%, engine +0.0%, price -0.0%, flat +0.1%, accepted +15.4%, true +1.6%, position +0.2%, last step +0.5%, token +0.3%, pair +0.2%, all +0.7%
+
+flat prices, tok/s fit and test: 0.05 17.81 18.08, 0.10 18.31 18.59, 0.15 18.66 18.86, 0.20 18.96 18.98, 0.25 18.94 18.99, 0.30 18.98 19.05, 0.35 18.97 19.05, 0.40 19.03 19.08, 0.45 19.02 19.05, 0.50 19.02 18.99, 0.55 19.02 19.01, 0.60 18.92 18.92, 0.65 18.88 18.81, 0.70 18.87 18.85, 0.75 18.90 18.79, 0.80 18.90 18.75
+
+flat cutoffs, tok/s fit and test: 0.10 17.75 18.02, 0.15 18.20 18.43, 0.20 18.49 18.73, 0.25 18.69 18.92, 0.30 18.89 19.11, 0.35 18.93 19.00, 0.40 18.94 19.05, 0.45 19.11 19.01, 0.50 18.98 18.94, 0.55 18.92 18.75, 0.60 18.84 18.59, 0.65 18.64 18.41, 0.70 18.45 18.24, 0.75 18.10 18.03, 0.80 17.70 17.80, 0.85 17.30 17.33

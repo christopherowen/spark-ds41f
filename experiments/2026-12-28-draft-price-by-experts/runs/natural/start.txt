@@ -1,0 +1,19 @@
+1798462091.682 profile: experiments/2026-12-28-draft-price-by-experts/record.json on spark-0013
+1798462091.683 live:    stopped: 1 nodes, TP1, context 1,048,576, KV 2.6 GiB, image spark-ds41f:exp-candidate-91-r6, started from experiments/2026-12-28-lend-kv-memory/base.json
+1798462091.686 plan:    1 nodes, TP1, context 1,048,576, KV 2.6 GiB, image spark-ds41f:exp-candidate-91-r6
+1798462091.687 shape:   unchanged
+1798462091.688 start plan (fail-closed startup memory guards):
+1798462091.690   every node: drop clean caches, compact memory and put it in order by DRAM half (host.defragment_before_start)
+1798462091.692   spark-0013: pre-arm startup memguard, launch rank 0
+1798462091.693   API key: none, any is accepted (set.server.api_key of config/site.json)
+1798462091.695   wait for API/JIT readiness, then switch every node to steady memguard
+1798462091.697   conversations saved on NVMe: kept if this image, model and settings wrote them
+1798462108.862 spark-0013: MemAvailable 117.9 GiB after the old engine stopped
+1798462111.680 spark-0013: startup memguard active for spark-ds41f (threshold 3 GiB, interval 0.25s, no warn line, mode prelaunch)
+1798462112.129 spark-0013: launched 24f6370003f15a5b2368a16601f6ee2296458bcda5718080037636193261327f (+8.4s)
+1798462112.131 waiting up to 3600s for spark-0013 API readiness. A first start compiles every kernel into the JIT cache and can take 45 minutes; later starts take about two minutes. Leave it running: a second `cluster start` does not speed it up
+1798462172.407 still starting after 1m00s; spark-0013 (MemAvailable 14.6 GiB): 2026-12-28 12:49:26  [TileLang:tilelang.cache.kernel_cache:WARNING] (kernel_cache.py:536): Found kernel 'moe_combine' in memory cache. For better performance, c
+1798462222.370 API ready; JIT/autotuning startup has completed
+1798462222.375 API ready at +118.6s
+1798462222.563 spark-0013: steady memguard active for spark-ds41f (threshold 2 GiB, interval 2s, no warn line, mode running)
+1798462222.670 cluster ready; memory guards are active on all nodes (+118.9s)
