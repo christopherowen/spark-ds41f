@@ -26,7 +26,7 @@ GRANULE = 2 * MIB
 PAGE = os.sysconf("SC_PAGE_SIZE")
 CPUS = sorted(os.sched_getaffinity(0))
 # About what one Spark moves between its last 526 expert slots and the buffers of a long prompt.
-SLOT_TAILS = [int(5.8 * 1024) * MIB, int(2.9 * 1024) * MIB]
+SLOT_TAILS = [5940 * MIB, 2970 * MIB]
 PROMPT_TAILS = [282 * MIB, 562 * MIB, 336 * MIB, 336 * MIB] + [640 * MIB] * 10
 
 
