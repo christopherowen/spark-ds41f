@@ -85,6 +85,7 @@ CHAIN = {
     "mhc_project_streams",
     "mhc_project_streams_chunk",
     "moe_combine",
+    "moe_combine_banded",
     "moe_dispatch",
     "moe_grouped_fp8_fp4_gemm",
     "moe_mega_decode_1bit",
@@ -123,6 +124,7 @@ EARLY_PARAMETERS: dict[str, set[str]] = {
     "indexer_mxfp4_quantize": {"CosSin", "Positions", "Slots", "Weight"},
     "mhc_finalize": {"base", "scale", "weight"},
     "moe_combine": {"RoutePos", "Weights"},
+    "moe_combine_banded": {"RoutePos", "Weights"},
     "moe_grouped_fp8_fp4_gemm": {
         "B",
         "BT",
