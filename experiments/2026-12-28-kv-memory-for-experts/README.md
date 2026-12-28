@@ -1,6 +1,7 @@
 # KV memory for experts
 
-Status: started 2026-12-28. Nothing measured yet.
+Status: steps 1 and 3 measured with one boot each on 2026-12-28 (profile `shared`), step 2 closed by
+simulation, step 4 written and unit tested but never run in an engine. See Conclusion.
 
 - Base commit: `3110838d417` (candidate-91 r10), profile
   `experiments/2026-12-27-candidate-91/tp1-4k.json`, one Spark.
@@ -201,4 +202,71 @@ the second pair, so there is no confidence interval yet. The figures are in `res
 - The survey boot stopped early in its last group: the prompt was longer than the context (error of
   the client, corrected).
 - A second boot without the change was stopped while it started, to use its time for the comparison
-  below.
+  below. The first try of that one ended at once, because the stopped start still held the lock.
+- 76 of the 78 answers are the same in both boots. The two others are next turns after the long
+  prompt, where base goes on from 189 and 377 tokens before the end and the change from 13.
+
+### The same next turn from memory, from the drive and without a cache
+
+`same-1` (one boot of `shared`, group `same`): nine conversations, each opened twice with the same
+answer under two cache salts. The next turn ran from memory for one, then three prompts of about
+200,000 tokens took the pool, then it ran from the drive for the other, then a third time without any
+cache.
+
+| | first token | same answer as from memory (96 tokens) |
+|---|---|---|
+| From memory, seven of 850 to 5,800 tokens | 0.83 s | |
+| From the drive | 0.74 s | 7 of 7 |
+| Without a cache | 9.57 s | 4 of 7 |
+| Two short questions (82 and 84 tokens), from memory | 0.89 s | |
+| after the long prompts, computed again | 3.49 s | 2 of 2 |
+
+- The rows that come back from the drive give the same answers as those in memory. An answer that
+  is computed from another start can differ: 3 of 7 do without a cache. So the two
+  answers above differ because base had to start elsewhere. That the base engine alone shows the
+  same dependence on the start was not run.
+- The two short questions were not read from the drive, for a read had to spare 128 tokens. Computing
+  their 82 tokens again took 2.6 s longer than from memory. The limit is 16 tokens since
+  `e9eecfcd3da`; that commit passed the unit tests and was not run in an engine.
+
+## Unit tests
+
+On sp4 in the image `spark-ds41f:exp-candidate-91-r6`, with the branch's package:
+
+| Tests | Commit | Result |
+|---|---|---|
+| shared window blocks | `e9eecfcd3da` | 42 passed |
+| saved ends, prefix restore and hits | `e9eecfcd3da` | 71 passed |
+| ends on the drive | `e9eecfcd3da` | 28 passed |
+| lent blocks, KV memory, prompt memory | `bfa1287b` | 24 passed (at `e9eecfcd3da` two failed on wrong expectations of the tests) |
+| KV cache, offload, block zeroing | `53102506ad3` | 1,771 passed, 1 skipped |
+| rest of the scheduler tests | `53102506ad3` | 1,934 passed |
+| expert pool, cluster features | `53102506ad3` | 64 passed, 1 skipped |
+| `tests/test_recipe.py` | `1f8d8483` | 68 passed, 2 failed because the image has no `git` |
+| `tests/test_kv_capacity.py`, `test_undefined_globals.py` | `3311ff49d` | 11 passed |
+
+The first runs, at `d6e6210db24`, failed in ten tests. Most were errors of the tests. One was the
+code's: short requests could keep the lent blocks busy after the long one had ended
+(`8a14f8996a0`, and `53102506ad3` since then). At `53102506ad3`, the commit of the timed boot `shared-1`, 40 tests of the shared blocks, 14 of
+the lent ones and 7 of the drive failed because their stand-in for the engine's configuration
+lacked a field. The code under them did not change until `e9eecfcd3da`.
+
+## Conclusion
+
+- The KV pool gives up 7,036 of its 12,076 blocks for good, 88 expert slots. With the ends of
+  finished requests on the drive no conversation that goes on today is lost (simulation), and the
+  full context still runs (engine).
+- Decoding is 1.1 to 2.7% faster (0.3 to 1.3% right after the full context), the first token 0.4 to
+  2.7% sooner, and the next turn after a very
+  long prompt starts in 0.6 s instead of 4.5 s. This is one pair of boots, so it needs a second.
+- Nothing got slower. Each finished request writes its ends, about 7 MB, to the drive.
+- Step 4 would give 52 more slots (140 in all) while no request needs more than about 1,000 blocks.
+  It is off unless `kv_memory_kept_bytes` is set.
+
+## Next
+
+1. The second pair, `tp1-base` and `tp1-shared`, on a Spark with 64 KiB pages, 25 minutes a boot.
+2. The first boot of `tp1-lent`, with the group `full`, to see the parts go and come back.
+3. A larger table of ends. It holds `MAX_ENDS` entries, and that is why the simulation still computes
+   14 of 60 next turns again after 60 others, and 54 after 120, although the drive has the room.
+4. The same shared blocks on the other shapes, where they free 0.6 to 0.8 GiB on each node.
