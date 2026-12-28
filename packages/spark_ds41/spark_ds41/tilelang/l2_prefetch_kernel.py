@@ -22,7 +22,7 @@ import tilelang.language as T
 import torch
 
 _BULK_CHUNK_BYTES = 65536
-_FILL_GB_S = 240  # the rate at which all CTAs together ask for bytes
+_FILL_GB_S = 220  # the rate at which all CTAs together ask for bytes; at 260 the kernels beside a fill wait
 
 # createpolicy has no side effects (the compiler may hoist it); the prefetch does.
 _HEADER = r"""
