@@ -1542,6 +1542,8 @@ class TileLangGateRouter(TileLangRouter):
         gate = self.gate
         guesser = self.guesser
         guessed_rows = 0 if guesser is None else guesser.take_guessed_rows()
+        if sp_rows is not None:
+            guessed_rows = 0
         x = router_logits.reshape(-1, _bf16_shape(gate)[1])
         post_gate = getattr(self, "_post_gate_hook", None)
         if post_gate is not None:
