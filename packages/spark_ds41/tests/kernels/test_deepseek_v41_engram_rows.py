@@ -1105,6 +1105,33 @@ def test_user_space_row_cache_hits_above_64_tokens():
         rows.close()
 
 
+def test_a_large_step_between_a_prefetch_and_its_step_leaves_both_right():
+    """A large step's rows wait for the cache in the prefetched rows' buffers. The
+    prefetched step then reads its rows again; a small step in between leaves them alone."""
+    codes, scales, paths = _write_table(_table_dir(), seed=52)
+    rows = _rows(paths, tokens=128, cache_rows=256)
+    gen = torch.Generator().manual_seed(53)
+    try:
+        for step, between in enumerate((128, 4, 128)):
+            ids, other = torch.randint(0, TABLE_ROWS, (2, 128, HEADS), generator=gen)
+            rows.prefetch(ids.numpy())
+            deadline = time.monotonic() + 10.0
+            while rows.stats()["prefetch_steps"] <= step and time.monotonic() < deadline:
+                time.sleep(0.001)
+            before = rows.stats()["early_prefetched_steps"]
+            for early in (None, other[:between].numpy()) if between == 128 else (None,):
+                out, _ = _step(rows, other[:between].cuda(), between, early=early)
+                expected = _reference(codes, scales, other[:between], between, 0, TABLE_ROWS)
+                torch.testing.assert_close(out.cpu(), expected, rtol=0, atol=0, equal_nan=True)
+            out, _ = _step(rows, ids.cuda(), 128, early=ids.numpy())
+            expected = _reference(codes, scales, ids, 128, 0, TABLE_ROWS)
+            torch.testing.assert_close(out.cpu(), expected, rtol=0, atol=0, equal_nan=True)
+            if between == 4:
+                assert rows.stats()["early_prefetched_steps"] == before + 1
+    finally:
+        rows.close()
+
+
 @pytest.mark.parametrize(
     "columns,out_cols",
     [
