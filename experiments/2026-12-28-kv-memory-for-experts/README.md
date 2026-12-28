@@ -72,3 +72,24 @@ lending at all. (Arithmetic, not a measurement.)
 4. Lend the part of the pool that only a very long context needs, and take it back when one comes.
 
 Each step is a separate change with its own runs.
+
+### Step 2: smaller window blocks
+
+- Question: a window block of 128 rows is kept whole for a tail of 127 rows that starts anywhere, so
+  most tails take two blocks. With 64 or 32 rows a block holds 6 or 12 layers and a tail takes three
+  or five, but there are fewer groups. Does the pool keep more ended conversations, or can it be
+  smaller for the same number?
+- One variable against step 1: `--swa-block-size`. Profiles `shared-64.json` and `shared-32.json`.
+- Gain: more slots, or more conversations kept, with the same answers and no slower prompt.
+
+### Step 3: ends of finished requests on the drive
+
+- Question: a smaller pool evicts the ends of finished conversations sooner. An end is about 31
+  blocks (7 MB). When a request finishes, its prompt's end and its answer's end are written to the
+  drive through the KV offload that already stores whole blocks. How long does the first token of a
+  returning conversation take from memory, from the drive with its exact end, and from the drive as
+  today (from the last boundary of 1,024 tokens)?
+- One variable against step 1: `SavedEnds` gets the drive as a second home. The scheduler asks for
+  the read and passes the request over until the blocks are there.
+- Gain: a returning conversation whose end was evicted starts sooner than today, and nothing else
+  gets slower. The time that the read adds is reported next to the time from memory.
