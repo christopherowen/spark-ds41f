@@ -301,6 +301,24 @@ def measure(torch, entry, args, kwargs, saved, outputs):
     return out
 
 
+def origin(args):
+    """Where the timed launch's arguments are, and who launched it: {"addresses": [[address, bytes], ...], "layer": ..., "callers": [...]}."""
+    import torch
+    found = {"addresses": [[hex(a.data_ptr()), a.numel() * a.element_size()] if isinstance(a, torch.Tensor) else None for a in args], "layer": None, "callers": []}
+    frame = sys._getframe(1)
+    while frame is not None and len(found["callers"]) < 12:
+        code = frame.f_code
+        if code.co_filename != __file__:
+            found["callers"].append(f"{os.path.basename(code.co_filename)}:{frame.f_lineno} {code.co_name}")
+        for holder in (frame.f_locals.get("self"), frame.f_locals.get("layer")):
+            for name in ("layer_idx", "layer_id", "layer_index", "layer_name", "prefix"):
+                value = getattr(holder, "__dict__", {}).get(name)
+                if found["layer"] is None and isinstance(value, (int, str)):
+                    found["layer"] = f"{type(holder).__name__}.{name}={value}"
+        frame = frame.f_back
+    return found
+
+
 def on_launch(kernel, args, kwargs):
     """Compare and time this launch. The caller then launches the original build."""
     import torch
@@ -340,6 +358,7 @@ def on_launch(kernel, args, kwargs):
         shapes = configs[entry["config"]].setdefault("timed", 0)
         if shapes < SHAPES:
             configs[entry["config"]]["timed"] += 1
+            case |= origin(args)
             case["time"] = measure(torch, entry, args, kwargs, saved, outputs)
         else:
             case["time"] = None

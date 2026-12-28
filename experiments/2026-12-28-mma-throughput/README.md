@@ -63,7 +63,8 @@ about 2% is not resolved for any launch shorter than 60 us, a real gain of 1% ca
 
 The harness now times warm launches in trains of 500 us, takes four times as many pairs for short cold launches, and uses the mean without the lowest
 and highest eighth instead of the median. `MMA_NULL=1` times a build against itself and shows what the method alone produces. **`runs/shapes.tsv` holds
-the first runs: use it for launches above 100 us, and for shorter ones only as a hint until the second table replaces it.**
+the first runs: use it for launches above 100 us, and for shorter ones only as a hint until the second table replaces it.** Their raw files are in
+`runs/first/`. From the second timing on, each timed case also names its arguments' addresses, the calling layer and the callers.
 
 ### The cache key
 
