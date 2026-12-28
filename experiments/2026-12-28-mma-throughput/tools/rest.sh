@@ -12,7 +12,7 @@ for job in "$@"; do
     case $job in
         branch) PACKAGE= bash $here/tools/check_branch.sh "$root/branch" > /dev/null & bash $here/tools/check_branch.sh "$root/branch-base" > /dev/null; wait ;;  # base: a control
         null) MMA_NULL=1 bash $here/tools/sweep.sh "$root/null" ;;
-        sweep) bash $here/tools/sweep.sh "$root/sweep" ;;
+        sweep*) bash $here/tools/sweep.sh "$root/$job" ;;
         fine-*) SWEEP_ONLY=$(cat ~/mma-throughput/candidates.txt) bash $here/tools/sweep.sh "$root/$job" ;;
         vocab*) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" time /w/$here/tools/test_vocab_widths.py ;;
         attention*) MMA_SHAPES=99 MMA_COMPARE=2 bash $here/tools/tests.sh "$root/$job" time /w/$here/tools/test_attention_widths.py ;;

@@ -1,8 +1,8 @@
 """usage: sweep.py SERVED.json...   The changed projection kernels of served shapes at several row counts of their tile.
 
 SERVED.json holds the configurations of a shape with their compile calls (served.py). Each kernel is made by that call and launched on random
-activations and weights of its shapes: decode tiles with one row more than the next smaller tile serves, in the middle and full; prefill
-tiles with 1,024 and 4,096 rows. Runs under mma_pairs.py, which times and compares both builds: see sweep.sh."""
+activations and weights of its shapes: decode tiles with one row more than the next smaller tile serves, in the middle and full; tiles that
+serve taller calls (evict_first=False) with 65 to 128 rows; prefill tiles with 1,024 and 4,096 rows. Runs under mma_pairs.py, which times and compares both builds: see sweep.sh."""
 import hashlib, inspect, json, os, sys
 
 import mma_pairs  # noqa: F401
@@ -86,7 +86,9 @@ for config, row in sorted(served.items(), key=lambda x: x[1]["call"]):
         tile = signature.arguments["block_M"]
         decode = "decode" in function or "partials" in function or function == "bf16_gemm_two"
         grid = [BELOW[tile] + 1, (BELOW[tile] + tile) // 2, tile] if decode and tile in BELOW else [1024, 4096]
-        if ONLY and len(grid) == 3:
+        if signature.arguments.get("evict_first") is False and tile == 64:  # serves the rows above its own height (repeated_tiles)
+            grid = [65, 72, 80, 96, 112, 128]
+        elif ONLY and len(grid) == 3:
             grid = sorted({1, 2, 4, 6, 8, 12, 16} if tile == 16 else {BELOW[tile] + 1, *(tile - step * (tile - BELOW[tile]) // 6 for step in range(6))})
         elif ONLY:
             grid = [64, 128, 512, 1024, 2048, 4096]

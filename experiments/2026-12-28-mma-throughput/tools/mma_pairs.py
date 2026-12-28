@@ -246,20 +246,29 @@ def once(torch, build_, args, kwargs, saved, outputs):
     return [snapshot(t) for t in outputs] + result
 
 
-def timed(torch, build_, args, kwargs, cold, repeats):
+def timed(torch, build_, args, kwargs, cold, repeats, reset=()):
+    """Microseconds a launch. `reset`: (tensor, copy) pairs put back before each launch of a train, inside the time (`build_` None: only that)."""
     if cold:
         flush_buffer.zero_()
     begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
     begin.record()
     for _ in range(repeats):
-        build_.torch_function(*args, **kwargs)
+        for t, copy in reset:
+            restore(t, copy)
+        if build_:
+            build_.torch_function(*args, **kwargs)
     end.record()
     end.synchronize()
     return begin.elapsed_time(end) * 1e3 / repeats
 
 
-def middle(values):
-    """Mean without the lowest and highest eighth. A median of times on the timer's 1.024 us ticks would jump by whole ticks."""
+def middle(values, single=False):
+    """Mean without the lowest and highest eighth. A median of times on the timer's 1.024 us ticks would jump by whole ticks.
+    Short single launches: mean of all within two ticks (or a tenth) of the median. Most of them read the same tick, so cutting the ends
+    would throw away the few that read another, and with them the difference."""
+    if single:
+        near = statistics.median(values)
+        return statistics.fmean(v for v in values if abs(v - near) <= max(2.1, near / 10))
     values, cut = sorted(values), len(values) // 8
     return statistics.fmean(values[cut: len(values) - cut])
 
@@ -278,7 +287,12 @@ def measure(torch, entry, args, kwargs, saved, outputs):
     out = {}
     for cold in (False, True):
         one = timed(torch, arms[0], args, kwargs, False, 1)
-        repeats = 1 if cold or entry.get("atomics") else max(1, min(64, math.ceil(TRAIN_US / max(one, 1))))
+        repeats = 1 if cold else max(1, min(64, math.ceil(TRAIN_US / max(one, 1))))
+        # A kernel with atomics adds to what it finds, so its counters start over before every launch. In a train that is part of the time:
+        # the same for both builds, and measured alone and taken off.
+        reset = list(zip(outputs, saved)) if entry.get("atomics") and repeats > 1 else ()
+        extra = middle([timed(torch, None, args, kwargs, False, repeats, reset) for _ in range(32)]) if reset else 0
+        single = repeats == 1 and one < 100
         pairs = PAIRS if one * repeats > TRAIN_US / 2 else 4 * PAIRS  # single short launches: only their mean resolves less than a tick
         samples, blocks = ([], []), []
         for _ in range(BLOCKS):
@@ -287,15 +301,15 @@ def measure(torch, entry, args, kwargs, saved, outputs):
             block = ([], [])
             for p in range(pairs):
                 for arm in ((0, 1) if p % 2 else (1, 0)):
-                    if entry.get("atomics"):  # it adds to what it finds: the counters must start over
+                    if entry.get("atomics") and not reset:
                         for t, copy in zip(outputs, saved):
                             restore(t, copy)
-                    block[arm].append(timed(torch, arms[arm], args, kwargs, cold, repeats))
-            blocks.append(middle(block[0]) / middle(block[1]) - 1)
+                    block[arm].append(timed(torch, arms[arm], args, kwargs, cold, repeats, reset) - extra)
+            blocks.append(middle(block[0], single) / middle(block[1], single) - 1)
             for arm in (0, 1):
                 samples[arm].extend(block[arm])
         out["cold" if cold else "warm"] = {
-            "without_us": round(middle(samples[0]), 3), "with_us": round(middle(samples[1]), 3),
+            "without_us": round(middle(samples[0], single), 3), "with_us": round(middle(samples[1], single), 3), "reset_us": round(extra, 3),
             "faster_pct": round(100 * statistics.median(blocks), 2),
             "spread_pct": [round(100 * min(blocks), 2), round(100 * max(blocks), 2)], "repeats": repeats, "pairs": pairs}
     return out
