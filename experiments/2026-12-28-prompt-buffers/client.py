@@ -1,4 +1,4 @@
-"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of c1, c4, copy, short, prefill, long, again)
+"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of c1, c4, copy, short, prefill, long, again, mid)
 
 Decode of prose and code, copied text, and prompts of ordinary source text, at temperature 0.
 Each group records its token rate, the drive's reads, the engine's draft counters and a hash of
@@ -124,4 +124,16 @@ if "long" in GROUPS:
 if "again" in GROUPS:  # one stream after the long prompts
     for a, b in zip(PROSE, CODE):
         group("prose-again", [lambda: chat(a, 256, ignore_eos=True)]); group("code-again", [lambda: chat(b, 256, ignore_eos=True)])
+if "mid" in GROUPS:  # around the 1,024 rows that the buffers always keep, before and after a long prompt
+    def mid_job(tokens, seed):
+        text = source_text(tokens, seed) + "\n\nWhat does the text above do?"
+        return lambda: chat(text, 64, ignore_eos=True)
+
+    for turn in ("before", "after"):
+        for i, tokens in enumerate((400, 600, 800, 950, 1000, 1050, 1200, 1600, 2400, 3600)):
+            group(f"mid-{turn}", [mid_job(tokens, 50 + i)])
+        for i in range(2):
+            group(f"mid-c4-{turn}", [mid_job(tokens, 70 + 4 * i + j) for j, tokens in enumerate((300, 900, 1500, 2600))])
+        if turn == "before":
+            group("prompt-30k", [prompt_job(30000, 31)])
 print("done", time.strftime("%T"))
