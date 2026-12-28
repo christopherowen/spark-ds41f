@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""Server-side runaway generation guard tests (copy-draft lock-in & tool-arg n-grams)."""
+"""Server-side runaway generation guard tests (exact output loops)."""
 
 from __future__ import annotations
 
@@ -13,9 +13,8 @@ from spark_ds41.scheduler.mixin import SparkSchedulerMixin
 from spark_ds41.scheduler.runaway_guard import (
     DEEPSEEK_V41_DSML_ATOM_TOKEN_ID,
     RUNAWAY_COPY_DRAFT_MAX_CONSECUTIVE_STEPS,
-    RUNAWAY_TOOL_NGRAM_MAX_REPEATS,
-    RUNAWAY_TOOL_NGRAM_SIZE,
-    RUNAWAY_TOOL_NGRAM_WINDOW_TOKENS,
+    RUNAWAY_TEXT_LOOP_TOKENS,
+    RUNAWAY_TOOL_LOOP_TOKENS,
     RunawayGuard,
     is_structured_tool_output_request,
 )
@@ -26,6 +25,10 @@ from vllm.v1.request import RequestStatus
 from vllm.v1.structured_output.request import StructuredOutputRequest
 
 pytestmark = pytest.mark.cpu_test
+
+# The tests below repeat a 16-token pattern; this many make a tool-call loop.
+RUNAWAY_TOOL_NGRAM_SIZE = 16
+RUNAWAY_TOOL_NGRAM_MAX_REPEATS = RUNAWAY_TOOL_LOOP_TOKENS // 16
 
 
 class _FakeRequest:
@@ -125,12 +128,8 @@ class _HarnessScheduler(SparkSchedulerMixin):
 
 def test_named_threshold_constants_are_sensible():
     assert RUNAWAY_COPY_DRAFT_MAX_CONSECUTIVE_STEPS == 100
-    assert RUNAWAY_TOOL_NGRAM_SIZE == 16
-    assert RUNAWAY_TOOL_NGRAM_MAX_REPEATS == 64
-    assert (
-        RUNAWAY_TOOL_NGRAM_WINDOW_TOKENS
-        >= RUNAWAY_TOOL_NGRAM_SIZE * RUNAWAY_TOOL_NGRAM_MAX_REPEATS
-    )
+    assert RUNAWAY_TOOL_LOOP_TOKENS == 8192
+    assert RUNAWAY_TEXT_LOOP_TOKENS == 16384
     assert DEEPSEEK_V41_DSML_ATOM_TOKEN_ID == 128825
 
 
@@ -279,7 +278,7 @@ def test_repeated_ngrams_outside_tool_args_do_not_trigger_tool_ngram_guard():
     assert guard.tripped_reason("req-1") is None
 
 
-def test_scheduler_mixin_terminates_copy_lock_in_with_length_and_spares_peer():
+def test_scheduler_mixin_terminates_copied_loop_with_length_and_spares_peer():
     sched = _HarnessScheduler(
         copy_drafts=True,
         num_spec_tokens=5,
@@ -291,8 +290,16 @@ def test_scheduler_mixin_terminates_copy_lock_in_with_length_and_spares_peer():
     sched.requests["loop"] = loop_req
     sched.requests["healthy"] = healthy_req
 
+    # The first check at or past the limit; checks are 512 tokens apart or more.
+    last_step = 0
+    size, next_check = 0, RUNAWAY_TOOL_LOOP_TOKENS
+    while size < RUNAWAY_TEXT_LOOP_TOKENS or size < next_check:
+        size += 31
+        last_step += 1
+        if size >= next_check and size < RUNAWAY_TEXT_LOOP_TOKENS:
+            next_check = size + 512
     last_reasons: dict[str, FinishReason | None] = {}
-    for step in range(1, RUNAWAY_COPY_DRAFT_MAX_CONSECUTIVE_STEPS + 1):
+    for step in range(1, last_step + 1):
         # With sink_rejection=True, 30 copy drafts + 1 draft_zero = 31 spec
         # tokens, and 30/30 acceptance returns 32 sampled tokens (31 committed +
         # 1 provisional held token).
@@ -313,7 +320,7 @@ def test_scheduler_mixin_terminates_copy_lock_in_with_length_and_spares_peer():
             sink_events=None,
         )
         last_reasons = sched.update_from_output(sched_out, runner_out)
-        if step < RUNAWAY_COPY_DRAFT_MAX_CONSECUTIVE_STEPS:
+        if step < last_step:
             assert last_reasons["loop"] is None
             assert loop_req.status == RequestStatus.RUNNING
 
@@ -666,7 +673,8 @@ def _full_copy(
 
 
 @pytest.mark.parametrize("sink", [False, True])
-def test_prompt_copy_across_windows_then_self_replay_stops(sink):
+def test_copied_text_is_stopped_only_as_an_exact_loop(sink):
+    # Was: the second copy of a prompt span is stopped at once.
     sched = _HarnessScheduler(sink_rejection=sink)
     req = _FakeRequest("file")
     sched.requests["file"] = req
@@ -674,13 +682,14 @@ def test_prompt_copy_across_windows_then_self_replay_stops(sink):
     req.prompt_token_ids = [44, 45] + body + [99] * 4000
     req.output_token_ids.extend([DEEPSEEK_V41_DSML_ATOM_TOKEN_ID, 100, 101])
     assert _full_copy(sched, req, body) is None
-    assert req.output_token_ids[3:] == body
-    assert _full_copy(sched, req, body[:3100]) == FinishReason.LENGTH
-    assert req.num_output_tokens == 3 + 9300
+    assert _full_copy(sched, req, body) is None
+    # The third copy completes the cycle; the check due may fall in the fourth.
+    assert _full_copy(sched, req, body + body[:1240]) == FinishReason.LENGTH
     assert "file" not in sched._runaway_guard._states
 
 
-def test_prompt_position_survives_edit_but_not_request_reuse():
+def test_the_same_span_can_be_copied_again_after_an_edit():
+    # Was: stopped, because a prompt span could be copied only once.
     sched = _HarnessScheduler()
     req = _FakeRequest("file")
     sched.requests["file"] = req
@@ -690,15 +699,12 @@ def test_prompt_position_survives_edit_but_not_request_reuse():
     assert _run_repeated_pattern(sched, req, [777], 1) is None
     assert _full_copy(sched, req, b) is None
     assert _run_repeated_pattern(sched, req, [888], 1) is None
-    assert _full_copy(sched, req, a) == FinishReason.LENGTH
-    fresh = _FakeRequest("file")
-    fresh.prompt_token_ids = a
-    sched.requests["file"] = fresh
-    assert _full_copy(sched, fresh, a) is None
+    assert _full_copy(sched, req, a) is None
 
 
 @pytest.mark.parametrize("case", ["missing", "wrong", "splice", "period", "self"])
-def test_only_a_contiguous_noncycling_prompt_window_is_exempt(case):
+def test_a_full_copy_window_without_a_loop_is_not_stopped(case):
+    # Was: every one of these is stopped at 3,100 tokens.
     sched = _HarnessScheduler()
     req = _FakeRequest("bad")
     sched.requests["bad"] = req
@@ -714,18 +720,99 @@ def test_only_a_contiguous_noncycling_prompt_window_is_exempt(case):
     elif case == "self":
         req.output_token_ids.extend(ids)
         req.prompt_token_ids = ids.copy()
-    assert _full_copy(sched, req, ids) == FinishReason.LENGTH
+    assert _full_copy(sched, req, ids) is None
 
 
-def test_prompt_match_never_bypasses_dsml_ngram_on_same_step():
-    guard = RunawayGuard(
-        max_consecutive_copy_steps=2, tool_ngram_size=16, max_tool_ngram_repeats=2
-    )
-    sched = _HarnessScheduler(guard=guard)
+def test_rows_sharing_sixteen_tokens_are_not_a_loop():
+    # Was: two rows with 16 tokens in common are stopped (issue 1525).
+    sched = _HarnessScheduler(guard=RunawayGuard(tool_loop_tokens=48, text_loop_tokens=48))
     req = _FakeRequest("tool")
     sched.requests["tool"] = req
     common = list(range(16))
     ids = common + list(range(101, 126)) + common + list(range(200, 205))
     req.prompt_token_ids = ids
     _run_repeated_pattern(sched, req, [DEEPSEEK_V41_DSML_ATOM_TOKEN_ID], 1)
-    assert _full_copy(sched, req, ids) == FinishReason.LENGTH
+    assert _full_copy(sched, req, ids) is None
+    assert _full_copy(sched, req, common * 62) == FinishReason.LENGTH
+
+
+def _rows(count: int, *, width: int = 29) -> list[int]:
+    """Rows that share every token but the two of their number, as in issue 1525."""
+    head, tail = list(range(3000, 3014)), list(range(4000, 4000 + width - 16))
+    out: list[int] = []
+    for i in range(count):
+        out += [*head, 1000 + i % 1000, 1000 + i // 1000, *tail]
+    return out
+
+
+def _stop_at(ids: list[int], *, tool: bool = True, step: int = 7) -> int | None:
+    guard = RunawayGuard()
+    request = SimpleNamespace(
+        output_token_ids=[DEEPSEEK_V41_DSML_ATOM_TOKEN_ID if tool else 5]
+    )
+    for i in range(0, len(ids), step):
+        request.output_token_ids.extend(ids[i : i + step])
+        if guard.observe_output_tokens("r", ids[i : i + step], request=request):
+            return i + step
+    return None
+
+
+@pytest.mark.parametrize("tool", [True, False])
+@pytest.mark.parametrize("count,width", [(150, 29), (20000, 29), (30, 5000)])
+def test_rows_that_differ_are_never_stopped(count, width, tool):
+    assert _stop_at(_rows(count, width=width), tool=tool) is None
+
+
+def test_the_same_text_written_twice_is_not_a_loop():
+    text = _rows(500)
+    assert _stop_at(text + text) is None
+
+
+@pytest.mark.parametrize("step", [1, 31])
+@pytest.mark.parametrize("tool", [True, False])
+@pytest.mark.parametrize("period", [1, 19, 700, 9000])
+def test_exact_loop_of_any_length_is_stopped_after_other_output(period, tool, step):
+    limit = RUNAWAY_TOOL_LOOP_TOKENS if tool else RUNAWAY_TEXT_LOOP_TOKENS
+    need = max(limit, 3 * period)
+    preface = _rows(200)
+    block = _rows(period // 29 + 1)[:period]
+    ids = preface + block * (2 * need // period)
+    at = _stop_at(ids, tool=tool, step=step)
+    assert at is not None
+    # The block may match the end of the rows before it, and checks are spaced out.
+    assert need - period <= at - len(preface) <= need + 512 + at // 32 + step
+
+
+def test_a_loop_that_counts_is_not_told_apart_from_a_numbered_list():
+    # A known limit: these tokens are the ones of test_rows_that_differ.
+    assert _stop_at(_rows(5000, width=20)) is None
+
+
+def test_the_history_survives_a_preemption():
+    guard = RunawayGuard()
+    pattern = list(range(100, 116))
+    request = SimpleNamespace(
+        output_token_ids=[DEEPSEEK_V41_DSML_ATOM_TOKEN_ID]
+        + pattern * (RUNAWAY_TOOL_NGRAM_MAX_REPEATS - 1)
+    )
+    guard.forget("r")
+    request.output_token_ids.extend(pattern)
+    assert (
+        guard.observe_output_tokens("r", pattern, request=request)
+        == "tool_arg_ngram_repetition"
+    )
+
+
+def test_reads_the_output_types_vllm_uses():
+    from vllm.v1.token_buffer import TokenBuffer
+    from vllm.v1.utils import ConstantList
+
+    pattern = list(range(100, 116))
+    for store in ([], TokenBuffer()):
+        guard = RunawayGuard()
+        request = SimpleNamespace(output_token_ids=ConstantList(store))
+        store.append(DEEPSEEK_V41_DSML_ATOM_TOKEN_ID)
+        for turn in range(1, RUNAWAY_TOOL_NGRAM_MAX_REPEATS + 1):
+            store.extend(pattern)
+            reason = guard.observe_output_tokens("r", pattern, request=request)
+            assert (reason is not None) == (turn == RUNAWAY_TOOL_NGRAM_MAX_REPEATS)
