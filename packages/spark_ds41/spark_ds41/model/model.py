@@ -3165,7 +3165,6 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             prefill_memory_slots=eo.prefill_memory_slots,
         )
         GlobalExpertSlotPool.set_active_pool(pool)
-        pool.reserve_memory()
 
         from vllm.compilation.breakable_cudagraph import (
             is_breakable_cudagraph_enabled,

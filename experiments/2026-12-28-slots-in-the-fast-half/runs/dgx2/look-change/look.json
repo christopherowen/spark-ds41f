@@ -1,0 +1,202 @@
+{
+ "slots": [
+  {
+   "bytes_a_slot": 10696590,
+   "gib": 56.19,
+   "share_a": 0.8597,
+   "map": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA0BB00BBBBBBBBBB1"
+  },
+  {
+   "bytes_a_slot": 83662,
+   "gib": 0.44,
+   "share_a": 1.0,
+   "map": "A"
+  },
+  {
+   "bytes_a_slot": 4462,
+   "gib": 0.02,
+   "share_a": 1.0,
+   "map": "A"
+  },
+  {
+   "bytes_a_slot": 5348481,
+   "gib": 28.09,
+   "share_a": 0.0011,
+   "map": "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB0"
+  },
+  {
+   "bytes_a_slot": 42017,
+   "gib": 0.22,
+   "share_a": 0.1504,
+   "map": "1"
+  },
+  {
+   "bytes_a_slot": 4833,
+   "gib": 0.03,
+   "share_a": 1.0,
+   "map": "A"
+  }
+ ],
+ "others": [
+  {
+   "name": "_PaddedColumnParallelLinear.tilelang_weight",
+   "tensors": 1,
+   "gib": 6.705,
+   "share_a": 0.387,
+   "purity": 0.613
+  },
+  {
+   "name": "_Cache.kv_cache",
+   "tensors": 1,
+   "gib": 2.562,
+   "share_a": 0.225,
+   "purity": 0.775
+  },
+  {
+   "name": "(129280, 5120) torch.uint8",
+   "tensors": 1,
+   "gib": 0.616,
+   "share_a": 0.041,
+   "purity": 0.959
+  },
+  {
+   "name": "TileLangRMSNorm.weight",
+   "tensors": 1,
+   "gib": 0.541,
+   "share_a": 0.17,
+   "purity": 0.83
+  },
+  {
+   "name": "DeepseekV4ScalingRotaryEmbedding.cos_sin_cache",
+   "tensors": 2,
+   "gib": 0.5,
+   "share_a": 1.0,
+   "purity": 1.0
+  },
+  {
+   "name": "(129280, 2560) torch.uint8",
+   "tensors": 1,
+   "gib": 0.308,
+   "share_a": 0.102,
+   "purity": 0.898
+  },
+  {
+   "name": "ParallelLMHead.weight",
+   "tensors": 1,
+   "gib": 0.062,
+   "share_a": 0.0,
+   "purity": 1.0
+  },
+  {
+   "name": "DeepseekV41TileLangAttention._index_pages",
+   "tensors": 8,
+   "gib": 0.031,
+   "share_a": 0.062,
+   "purity": 0.938
+  },
+  {
+   "name": "(129280, 256) torch.uint8",
+   "tensors": 1,
+   "gib": 0.031,
+   "share_a": 0.0,
+   "purity": 1.0
+  },
+  {
+   "name": "(129280, 256) torch.float8_e4m3fn",
+   "tensors": 1,
+   "gib": 0.031,
+   "share_a": 1.0,
+   "purity": 1.0
+  },
+  {
+   "name": "(48, 129280) torch.float32",
+   "tensors": 1,
+   "gib": 0.023,
+   "share_a": 0.091,
+   "purity": 0.909
+  },
+  {
+   "name": "(6184257,) torch.uint32",
+   "tensors": 1,
+   "gib": 0.023,
+   "share_a": 0.182,
+   "purity": 0.818
+  },
+  {
+   "name": "(2020, 40, 64) torch.uint32",
+   "tensors": 1,
+   "gib": 0.019,
+   "share_a": 0.444,
+   "purity": 0.556
+  },
+  {
+   "name": "ParallelEngramEmbedding.hashes",
+   "tensors": 1,
+   "gib": 0.012,
+   "share_a": 1.0,
+   "purity": 1.0
+  },
+  {
+   "name": "(1024, 5120) torch.bfloat16",
+   "tensors": 1,
+   "gib": 0.01,
+   "share_a": 0.0,
+   "purity": 1.0
+  },
+  {
+   "name": "(2037343,) torch.uint32",
+   "tensors": 1,
+   "gib": 0.008,
+   "share_a": 0.333,
+   "purity": 0.667
+  },
+  {
+   "name": "(1536, 5120) torch.float8_e4m3fn",
+   "tensors": 1,
+   "gib": 0.007,
+   "share_a": 0.0,
+   "purity": 1.0
+  },
+  {
+   "name": "(7372800,) torch.uint8",
+   "tensors": 1,
+   "gib": 0.007,
+   "share_a": 0.667,
+   "purity": 0.667
+  },
+  {
+   "name": "(19, 32826) torch.int64",
+   "tensors": 1,
+   "gib": 0.005,
+   "share_a": 0.0,
+   "purity": 1.0
+  },
+  {
+   "name": "(1177051,) torch.uint32",
+   "tensors": 1,
+   "gib": 0.004,
+   "share_a": 0.0,
+   "purity": 1.0
+  },
+  {
+   "name": "(8, 131072) torch.int32",
+   "tensors": 1,
+   "gib": 0.004,
+   "share_a": 0.0,
+   "purity": 1.0
+  }
+ ],
+ "unsure": 0.00564845932704377,
+ "w13_w2_of_slots": {
+  "AB": 4830,
+  "mB": 19,
+  "BB": 784,
+  "mm": 1,
+  "AA": 6
+ },
+ "all_others": {
+  "gib": 11.51,
+  "share_a": 0.337,
+  "purity": 0.71
+ }
+}

@@ -3283,8 +3283,8 @@ class GlobalExpertSlotPool:
         """Take the slots' memory: W1/W3 of all slots in one half of the DRAM and W2 in the
         other, so that every expert lies so, whichever slot it gets.
 
-        Before the model's other weights are allocated there is enough of either half. They
-        then get the half that has more left.
+        The model's other weights already have theirs: they get the first of the memory that
+        ``cluster start`` put in order, which is all in one half.
         """
         if self.memory_slots == 0 or self._allocated or self._reserved:
             return
@@ -3297,27 +3297,10 @@ class GlobalExpertSlotPool:
         )
 
     def _map_tails(self) -> None:
-        """Give the last ``memory_slots`` slots memory, in the same halves as the others'."""
-        if not self._sorted:
-            for array in self._mapped_arrays:
-                array.map_tail()
-            return
-        sides = [side for _, side in self._array_slot_bytes()]
-        # The tiles' first pieces are the clearest ones of their half.
-        first = 8 * np.arange(128, dtype=np.int64) << 20
-        known = tuple(self._mapped_arrays[sides.index(side)].address + first for side in (0, 1))
-        sizes = [
-            (array.tail_bytes, side)
-            for array, side in zip(self._mapped_arrays, sides, strict=True)
-        ]
-        pieces = self._sorted_pieces(
-            sizes,
-            most=sum(n for n, _ in sizes) + TAIL_SPARE,
-            keep=MEMORY_BACK_MIN_AVAILABLE,
-            known=known,
-        )
-        for array, own in zip(self._mapped_arrays, pieces, strict=True):
-            array.map_tail(own)
+        """Give the last ``memory_slots`` slots memory. It is not sorted: after a long prompt
+        little is left to choose from, and the time counts."""
+        for array in self._mapped_arrays:
+            array.map_tail()
 
     def _ensure_allocated(self) -> None:
         if self._allocated:
