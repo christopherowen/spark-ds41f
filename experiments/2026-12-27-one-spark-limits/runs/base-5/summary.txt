@@ -1,0 +1,10 @@
+start exit 0 after 139.787964892 s
+2026-12-28T02:02:09.609514973Z (EngineCore pid=82) INFO 12-28 02:02:09 [direct_loader.py:1510] Loading weights took 56.15 seconds
+2026-12-28T02:02:10.053023379Z (EngineCore pid=82) INFO 12-28 02:02:10 [model.py:3246] DS4.1 expert disk cache stats: {'background_writes_queued': 0, 'background_writes_completed': 0, 'background_writes_skipped_low_disk': 0, 'background_write_errors': 0, 'cached_starts': 40, 'spot_checks_passed': 40, 'spot_checks_failed': 0, 'rebuilds': 0, 'stale_tmp_cleaned': 0, 'prepared_experts_total': 160}
+2026-12-28T02:02:10.481471202Z (EngineCore pid=82) INFO 12-28 02:02:10 [direct_loader.py:1386] Direct loader: weights loaded, 299.60 GB of checkpoint payload in 56.15 s (5.34 GB/s); 299.99 GB read from disk, 0.00 GB BF16 expanded in the ring, 0.00 GB converted in the GPU scratch, 0.00 GB copied by Torch
+2026-12-28T02:02:14.237162672Z (EngineCore pid=82) INFO 12-28 02:02:14 [direct_loader.py:1510] Loading weights took 2.22 seconds
+2026-12-28T02:02:24.844405434Z (EngineCore pid=82) INFO 12-28 02:02:24 [direct_loader.py:1386] Direct loader: weights loaded, 7.93 GB of checkpoint payload in 2.22 s (3.57 GB/s); 7.94 GB read from disk, 0.00 GB BF16 expanded in the ring, 0.00 GB converted in the GPU scratch, 0.00 GB copied by Torch
+2026-12-28T02:02:43.338081316Z (EngineCore pid=82) INFO 12-28 02:02:43 [mixin.py:391] [memory_breakdown] rank=0 weights=11.78 GiB kv_cache=2.56 GiB workspace=0.66 GiB other_torch_allocated=1.31 GiB torch_allocated=16.31 GiB torch_reserved=16.44 GiB torch_allocator_slack=0.13 GiB peak_activation=0.0 GiB cudagraph=1.64 GiB non_torch_cuda=101.9 GiB free_memory=4.84 GiB
+2026-12-28T02:02:43.338148932Z (EngineCore pid=82) INFO 12-28 02:02:43 [core.py:460] init engine (profile, create kv cache, warmup model) took 17.55 s
+2026-12-28T02:02:44.550701418Z INFO:     Application startup complete.
+2026-12-28T02:00:55.032731607Z 

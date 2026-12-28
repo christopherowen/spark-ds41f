@@ -1,0 +1,11 @@
+start exit 0 after 94.252853693 s
+2026-12-28T00:34:54.176647179Z (EngineCore pid=83) INFO 12-28 00:34:54 [prepared.py:161] Prepared expert files of 40 layers are good (160 experts compared with the checkpoint): 92160 expert tensors stay unread
+2026-12-28T00:34:55.645733451Z (EngineCore pid=83) INFO 12-28 00:34:55 [direct_loader.py:1549] Loading weights took 12.63 seconds
+2026-12-28T00:34:56.063430655Z (EngineCore pid=83) INFO 12-28 00:34:56 [model.py:3246] DS4.1 expert disk cache stats: {'background_writes_queued': 0, 'background_writes_completed': 0, 'background_writes_skipped_low_disk': 0, 'background_write_errors': 0, 'cached_starts': 40, 'spot_checks_passed': 40, 'spot_checks_failed': 0, 'rebuilds': 0, 'stale_tmp_cleaned': 0, 'prepared_experts_total': 160}
+2026-12-28T00:34:56.348828840Z (EngineCore pid=83) INFO 12-28 00:34:56 [direct_loader.py:1421] Direct loader: weights loaded, 13.83 GB of checkpoint payload in 12.63 s (1.09 GB/s); 13.86 GB read from disk, 0.00 GB BF16 expanded in the ring, 0.00 GB converted in the GPU scratch, 0.00 GB copied by Torch
+2026-12-28T00:34:58.664949446Z (EngineCore pid=83) INFO 12-28 00:34:58 [prepared.py:161] Prepared expert files of 3 layers are good (12 experts compared with the checkpoint): 2304 expert tensors stay unread
+2026-12-28T00:34:58.811798102Z (EngineCore pid=83) INFO 12-28 00:34:58 [direct_loader.py:1549] Loading weights took 1.04 seconds
+2026-12-28T00:35:09.390184600Z (EngineCore pid=83) INFO 12-28 00:35:09 [direct_loader.py:1421] Direct loader: weights loaded, 0.94 GB of checkpoint payload in 1.04 s (0.90 GB/s); 0.94 GB read from disk, 0.00 GB BF16 expanded in the ring, 0.00 GB converted in the GPU scratch, 0.00 GB copied by Torch
+2026-12-28T00:35:27.535687031Z (EngineCore pid=83) INFO 12-28 00:35:27 [core.py:460] init engine (profile, create kv cache, warmup model) took 17.21 s
+2026-12-28T00:35:28.745631001Z INFO:     Application startup complete.
+2026-12-28T00:34:25.209389344Z 

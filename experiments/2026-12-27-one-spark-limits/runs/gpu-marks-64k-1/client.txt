@@ -1,0 +1,15 @@
+02:18:29 warm ttft [1.47] decode 13.67 prompt [11] out [192] sha ['53d0aa120fee'] GB 129.7 low GiB 7.32 errors []
+02:18:42 warm ttft [1.97] decode 18.16 prompt [15] out [192] sha ['e4ac424339d3'] GB 129.2 low GiB 7.44 errors []
+02:18:56 warm ttft [1.64] decode 15.67 prompt [11] out [192] sha ['9777450d621b'] GB 128.4 low GiB 7.48 errors []
+02:19:07 warm ttft [1.67] decode 21.25 prompt [15] out [192] sha ['cf268a7eccb3'] GB 113.1 low GiB 7.52 errors []
+Traceback (most recent call last):
+  File "/home/admin/projects/spark-ds41f/experiments/2026-12-27-one-spark-limits/client.py", line 123, in <module>
+    group("prompt-120k", [prompt_job(120000, 33)]); group("prompt-400k", [prompt_job(400000, 34)])
+    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/admin/projects/spark-ds41f/experiments/2026-12-27-one-spark-limits/client.py", line 86, in group
+    tokens, span = sum(o["out"] - 1 for o in ok), max(o["last"] for o in ok) - min(o["first"] for o in ok)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/admin/projects/spark-ds41f/experiments/2026-12-27-one-spark-limits/client.py", line 86, in <genexpr>
+    tokens, span = sum(o["out"] - 1 for o in ok), max(o["last"] for o in ok) - min(o["first"] for o in ok)
+                       ~~~~~~~~~^~~
+TypeError: unsupported operand type(s) for -: 'NoneType' and 'int'

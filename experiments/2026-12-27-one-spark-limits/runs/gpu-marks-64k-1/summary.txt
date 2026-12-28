@@ -1,0 +1,11 @@
+start exit 0 after 169.800549592 s
+2026-12-28T02:17:08.492018070Z (EngineCore pid=82) INFO 12-28 02:17:08 [direct_loader.py:1510] Loading weights took 56.23 seconds
+2026-12-28T02:17:12.913794717Z (EngineCore pid=82) INFO 12-28 02:17:12 [model.py:3246] DS4.1 expert disk cache stats: {'background_writes_queued': 0, 'background_writes_completed': 0, 'background_writes_skipped_low_disk': 0, 'background_write_errors': 0, 'cached_starts': 40, 'spot_checks_passed': 40, 'spot_checks_failed': 0, 'rebuilds': 0, 'stale_tmp_cleaned': 0, 'prepared_experts_total': 160}
+2026-12-28T02:17:13.306085331Z (EngineCore pid=82) INFO 12-28 02:17:13 [direct_loader.py:1386] Direct loader: weights loaded, 299.60 GB of checkpoint payload in 56.23 s (5.33 GB/s); 299.99 GB read from disk, 0.00 GB BF16 expanded in the ring, 0.00 GB converted in the GPU scratch, 0.00 GB copied by Torch
+2026-12-28T02:17:17.018262719Z (EngineCore pid=82) INFO 12-28 02:17:17 [direct_loader.py:1510] Loading weights took 2.09 seconds
+2026-12-28T02:17:29.956454018Z (EngineCore pid=82) INFO 12-28 02:17:29 [direct_loader.py:1386] Direct loader: weights loaded, 7.93 GB of checkpoint payload in 2.09 s (3.79 GB/s); 7.94 GB read from disk, 0.00 GB BF16 expanded in the ring, 0.00 GB converted in the GPU scratch, 0.00 GB copied by Torch
+2026-12-28T02:18:11.857534214Z (EngineCore pid=82) INFO 12-28 02:18:11 [mixin.py:391] [memory_breakdown] rank=0 weights=12.23 GiB kv_cache=4.16 GiB workspace=1.28 GiB other_torch_allocated=2.5 GiB torch_allocated=20.17 GiB torch_reserved=20.29 GiB torch_allocator_slack=0.12 GiB peak_activation=0.0 GiB cudagraph=1.59 GiB non_torch_cuda=95.42 GiB free_memory=7.48 GiB
+2026-12-28T02:18:11.858181433Z (EngineCore pid=82) INFO 12-28 02:18:11 [core.py:460] init engine (profile, create kv cache, warmup model) took 40.97 s
+2026-12-28T02:18:13.066929350Z INFO:     Application startup complete.
+2026-12-28T02:19:07.953378949Z (EngineCore pid=82) INFO 12-28 02:19:07 [model_state.py:613] [prompt_memory] rows=65536 allocated=20.17 peak=20.23 reserved=20.31 peak_reserved=20.37 gpu_free=20.80 available=22.18 lent_slots=0 GiB
+2026-12-28T02:15:53.714353267Z 
