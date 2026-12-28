@@ -74,6 +74,10 @@ PACK_MAGIC = b"DS41EXPK"
 PACK_VERSION = 2
 MIN_FREE_DISK_BYTES = 8 * (1 << 30)
 FIRST_FILL_BATCH = 64  # experts, about 1 GB: a request waits for one batch at most
+# A decode step evicts from the older ``lru_window_frac`` of the slots only while a step uses
+# less than this share of them. After a wider step the newer slots hold little more than that
+# step's experts, which are evicted last anyway, and the use counts choose better among the rest.
+WINDOW_STEP_SHARE = 0.25
 # Experts read while nothing runs (``GlobalExpertSlotPool.read_while_idle``).
 IDLE_SECONDS = 1.0  # without a step before the reads start
 IDLE_BATCH = 16  # experts, about 0.3 GB: a request waits for one batch at most
@@ -4689,9 +4693,17 @@ class GlobalExpertSlotPool:
                     100.0 / (d_norm + (1.0 / p_vals))
                     + self.slot_last_call[cand_idx].astype(np.float64) * 1e-12
                 )
+                used = self.slot_last_call[cand_idx]
+                in_last_step = (used > 0) & (used > self.held_since)
+                recent = (self.slot_last_call > 0) & (self.slot_last_call > self.held_since)
+                recent &= (self.slot_ready_np != 0) & ~self.slot_probationary
+                own = [*(protected_slots or ()), *chosen]
+                recent[np.asarray(own, dtype=np.intp)] = False
+                n_used = len(own) + int(np.count_nonzero(recent))
                 if (
                     not is_prefill
                     and 0.0 < self.lru_window_frac < 1.0
+                    and n_used < WINDOW_STEP_SHARE * self.total_slots
                     and cand_idx.size > max(take * 2, 16)
                 ):
                     pool_mask = (~self.slot_probationary[cand_idx]) & (~below_floor)
@@ -4705,8 +4717,6 @@ class GlobalExpertSlotPool:
                             )
                             in_mru = self.slot_last_call[cand_idx] > lc_cut
                             base_prio = np.where(in_mru, base_prio + 1e3, base_prio)
-                used = self.slot_last_call[cand_idx]
-                in_last_step = (used > 0) & (used > self.held_since)
                 if is_prefill:
                     warm = ~in_last_step & (self.slot_score[cand_idx] >= 1.0)
                     base_prio = np.where(warm, base_prio + 1e3, base_prio)
