@@ -168,14 +168,23 @@ mean over its row counts and runs, the brackets the lowest and highest block of 
 - **None meets the rule written first.** Seven of the 17 gain at least 1% in the state they are served in, but no tile has every block above
   zero: single blocks of kernels this short scatter by 10% and more. The evidence is the mean over blocks and runs, against the harness's own noise.
 
-## Expert kernels: left as they are
+## Expert kernels: only the strips of long prompts
 
 Timed on dgx1 (64 KiB pages, driver 580.196.07, image r12) with 384 experts at the sizes of one and four Sparks, from one row to 16,384, both builds on that
 node (`runs/third/experts-*.json.gz`, table by `tools/experts_table.py`). Steps are read warm, prompts cold.
 
 @@EXPERTS@@
 
-They are the largest group of kernels, 39% of the GPU time in the one-Spark trace, and the directive does nothing for them. I did not look into why.
+They are the largest group of kernels, 39% of the GPU time in the one-Spark trace. At this precision only one of them moves: the down projection of long
+prompts in strips of 96-row tiles. The first two runs left it open (+0.1 to +0.5% at 16,384 rows on four Sparks), so it was timed again with 48
+pairs a block instead of 8, and beside it the same build against itself (`runs/third/long-*.json.gz`, `longnull-1`), prompts' state (cold):
+
+@@LONG@@
+
+With that many pairs a build against itself reads within 0.05% on these launches, so gains of 0.1% count. The rule's noise of 0.25% is that of short
+kernels. The gate and up projection of long prompts is level in the same runs (-0.12 to +0.06%), and its +0.25 and +0.55% at 16,384 rows in the first
+two runs were noise. The strips have the directive on every shape that builds them (`strip_N` with 96-row tiles in `_grouped_fp8_fp4_gemm`).
+
 The outputs are identical but for one scratch buffer of the ticket kernel (`BandFP32`): two halves of a band share it, so
 what is left in it depends on which ends last. The build without the directive differs from itself there too.
 

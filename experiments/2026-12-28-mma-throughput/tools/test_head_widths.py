@@ -31,7 +31,7 @@ def test_greedy_head(n, k, base):
     layer, weight = layer_of(n, k, base)
     vocab.prepare_packed_head(layer, torch.float32)
     gen = torch.Generator("cuda").manual_seed(1)
-    for rows in (16, 32, 64, 128):  # 1 to 12 are in runs/third
+    for rows in (8, 16, 32, 64, 128):  # 1 to 12 are in runs/third/head-1
         tokens = torch.randint(0, n, (rows,), generator=gen, device="cuda")
         x = torch.randn((rows, k), generator=gen, device="cuda") * 0.5
         x = (x + weight[tokens].float() * (30 * 0.02 / weight[tokens].float().clamp(-1, 1).std())).bfloat16()
