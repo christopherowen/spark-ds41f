@@ -48,6 +48,7 @@ def test_rows_past_a_usual_chunk_have_memory_only_for_a_long_one(monkeypatch):
     x = prompt_memory.chunk_buffer(61488, 5120, dtype=torch.bfloat16, device="cuda", fill=7)
     address, (buffer,) = x.data_ptr(), prompt_memory._buffers
     everything = buffer.array().end
+    torch.cuda.synchronize()
     prompt_memory.unmap_tails(32816)
     usual = buffer.array().end
     assert 32816 * 10240 <= usual < everything - (250 << 20)
