@@ -2,13 +2,15 @@
 # The whole set of one-Spark gains against candidate-91 r13, with 64 KiB pages, on one node.
 #   node.sh all                                             tests, then boots: without, a short one that sizes the slots, with, with, without
 #   node.sh boot NAME COMMIT SLOTS PROMPT_SLOTS GROUPS       one more boot with the spark_ds41 of COMMIT
+#   SET=COMMIT node.sh first SLOTS PROMPT_SLOTS             three short boots of the checked-out COMMIT: the first requests after a start, each time
+#                                                           without the checkpoint's pages in the page cache; the third with long prompts too
 # How to start it: README.md. Needs the r12 image, the packed Engram files for one Spark and 60 GiB of free disk. Runs only while the holder in
 # ~/spark-hold.json names "memory for experts"; it writes neither the hold nor its heartbeat, uses a container name of its own (spark-ds41f-gains) and never
 # touches another container. Stops at the first test that fails only with the set, the first boot that fails, the first answer of the normal model that
 # differs, and before a boot that finds less than 40 GiB of free disk. The same command goes on after a stop: a boot that ended well is not repeated.
 # Results: ~/one-spark-gains/out. The engine's 16 GB for saved conversations are deleted whenever the script ends.
 set -uo pipefail
-SET=2c5b6873489 BASE=c08cf507ade PROMPTS=917ff6c7bd0  # the set; r13; the documents whose text the long prompts of 2026-12-28 on sp6 took
+SET=${SET:-2c5b6873489} BASE=c08cf507ade PROMPTS=917ff6c7bd0  # the set; r13; the documents whose text the long prompts of 2026-12-28 on sp6 took
 export IMAGE=spark-ds41f:exp-candidate-91-r12
 main=~/projects/spark-ds41f work=~/one-spark-gains repo=~/one-spark-gains/repo out=~/one-spark-gains/out name=spark-ds41f-gains
 here=experiments/2026-12-28-one-spark-gains tools=experiments/2026-12-28-memory-for-experts
@@ -45,6 +47,13 @@ setup() {
     say "$(hostname), $(uname -r), $(git log -1 --format='%h %s')"
 }
 
+drop_checkpoint() {
+    python3 -c 'import os, sys
+for path in sys.argv[1:]:
+    fd = os.open(path, os.O_RDONLY); os.posix_fadvise(fd, 0, 0, os.POSIX_FADV_DONTNEED); os.close(fd)' \
+        ~/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/*/*.safetensors
+}
+
 unpack() {  # unpack COMMIT: what the boot's containers mount
     rm -rf $work/arm; mkdir -p $work/arm
     git archive "$1:packages/spark_ds41" spark_ds41 | tar -x -C $work/arm || stop "unpacking $1"
@@ -69,7 +78,7 @@ boot() {  # boot NAME COMMIT SLOTS PROMPT_SLOTS GROUPS
     unpack "$2"; profile "$3" "$4"; until_free
     { date -u +%FT%TZ; echo "spark_ds41 of $2, $3 slots, $4 of them for prompts"; drive before; } > "$dir/summary.txt"
     began=$(date +%s)
-    ( while sleep 0.5; do echo "$(date +%s) $(awk '/MemAvailable/{print $2}' /proc/meminfo)"; done > "$dir/available.txt" ) & sampler=$!
+    ( while sleep 0.5; do echo "$(date +%s) $(awk '/MemAvailable/{print $2}' /proc/meminfo) $(awk '/^pgfault/{print $2}' /proc/vmstat)"; done > "$dir/available.txt" ) & sampler=$!
     start "$dir/start.txt"; code=$?
     if [[ $code != 0 ]]; then  # the first start of new kernels compiles them beside the loaded model, and the memory guard may stop it
         docker logs --timestamps $name > "$dir/engine-first-start.log" 2>&1
@@ -104,7 +113,16 @@ boot() {  # boot NAME COMMIT SLOTS PROMPT_SLOTS GROUPS
 
 setup
 if [[ ${1:-} == boot ]]; then shift; boot "$@"; exit; fi
-[[ ${1:-} == all ]] || { sed -n 2,10p "$0"; exit 2; }
+if [[ ${1:-} == first ]]; then
+    for n in 1 2 3; do
+        until_free; drop_checkpoint
+        boot "first-$n" "$SET" "$2" "$3" "$( (( n == 3 )) && echo warm,mid,longer || echo warm)"
+        # The first request of slots-1 stopped for 19 s: tell the longest stretch of page faults and each first request's speed.
+        say "first-$n: $(python3 $here/first.py "$out/first-$n")"
+    done
+    say "FIRST DONE"; exit
+fi
+[[ ${1:-} == all ]] || { sed -n 2,12p "$0"; exit 2; }
 
 if [[ ! -e $out/tests-passed ]]; then
     profile 5640 526; unpack $SET

@@ -9,7 +9,7 @@ Every wait over 5 ms is printed with the number of page faults of the whole node
   tokens-short      token table; a thread takes and gives back memory up to the container's limit, so the
                     kernel drops pages of the file while the GPU reads random rows
   positions-drop, positions-short    the same for a position table, rows past the locked ones
-  positions-locked  its locked rows, with memory short
+  positions-locked  its locked rows, with memory short; where rows are locked on demand, all of them
 """
 import ctypes
 import json
@@ -67,9 +67,14 @@ else:
     fd = start = None
     length = len(table._map)
 
+    if how == "locked" and hasattr(table, "lock"):
+        for end in range(table.locked_rows, table.rows + 1, position_table.AHEAD_ROWS):
+            assert table.lock(end)
+
     def read_all():
         for first in range(table.locked_rows, table.rows, position_table.AHEAD_ROWS):
-            table.read(first, first + position_table.AHEAD_ROWS)
+            if hasattr(table, "read"):
+                table.read(first, first + position_table.AHEAD_ROWS)
 base = np.frombuffer(table._map, dtype=np.uint8).ctypes.data
 rows = table.locked_rows if how == "locked" else table.rows
 width = tensor.shape[1]
