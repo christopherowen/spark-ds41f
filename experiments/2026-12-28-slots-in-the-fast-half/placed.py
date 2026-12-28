@@ -37,7 +37,8 @@ class Memory:
         at = np.zeros(chunks, np.int64)
         for line in open(out / "marks"):
             chunk, address = line.split()
-            at[int(chunk)] = int(address, 16)
+            if int(chunk) < chunks:  # other memory may hold the mark by chance
+                at[int(chunk)] = int(address, 16)
         (out / "marks").unlink()
         at = at.reshape(n, -1)
         found, upper = (at > 0).all(1), at >= BORDER
