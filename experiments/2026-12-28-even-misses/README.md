@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-28
 - **Status:** written, not run yet
-- **Base commit:** `exp/2026-12-28-tall-prompt-kernels` at `86cd7bbeeaa` (candidate-91 r10 with the 96-row prompt kernels)
+- **Base commit:** 46ee1b2cb28 of `exp/2026-12-28-one-spark-decode` (candidate-91 r12 with that day's decode changes and the 96-row prompt kernels)
 - **One variable:** which experts give up their slots while a long prompt runs.
 
 ## Question
@@ -43,8 +43,7 @@ that can gain, one of 380K tokens ten.
   are answered with 192 tokens.
 - **Prompts of one chunk** (up to 32K tokens) have no plan, so nothing changes. From 37K tokens on, the first chunk has a plan. Its last layers already take their slots from the full
   first layers, so the change acts from the second chunk on.
-- **Several prompts at once:** a plan runs only for a prompt that is alone, while nobody decodes. Three prompts of 40K and four of 10K at once are measured, and a question that arrives
-  during a prompt of 110K.
+- **Several prompts at once:** a plan runs only for a prompt that is alone, while nobody decodes. Three prompts of 40K and four of 10K at once are measured.
 
 ## Two Sparks
 
@@ -53,7 +52,7 @@ no layer loses an expert the next chunk needs, and there is nothing to spread (`
 
 ## Rule, written before any run
 
-Two boots with the change and two without, alternating, on one node, with the requests of `2026-12-28-prompt-stack` (branch `exp/2026-12-28-prompt-stack`). It stays if prompts of some length start sooner
+Two boots with the change and two without, alternating, on one node, with the requests of `2026-12-28-prompt-gaps` (`node.sh`, branch `exp/2026-12-28-prompt-gaps`). It stays if prompts of some length start sooner
 in both boots with it than in both without, nothing else is slower beyond the spread of the boots without (other lengths, the tokens after a prompt, decode with one and four requests),
 and all answers at temperature 0 are the same. There is no smallest gain.
 
