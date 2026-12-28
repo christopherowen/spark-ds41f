@@ -87,6 +87,7 @@ def _pool_with_a_tail(nbytes: int):
     pool = object.__new__(cache.GlobalExpertSlotPool)
     pool.device = torch.device("cuda:0")
     pool.lent_slots, pool.memory_slots, pool.total_slots, pool.mapped_slots = 0, 1, 2, 2
+    pool._memory_was_short = False
     pool._empty_slots = pool._open_slots = lambda first, end: None
     pool._mapped_arrays = [cache._MappedDeviceArray(nbytes + cache.MAP_GRANULE, 1, 0)]
     pool._mapped_arrays[0].map_tail()
@@ -203,6 +204,69 @@ def test_the_slots_count_what_waits_for_their_cpu(monkeypatch):
     assert not pool._take_memory_back() and not pool._mapped_arrays[0].tail_mapped
     waits["bytes"] = 150 << 20
     assert pool._take_memory_back() and pool._mapped_arrays[0].tail_mapped
+
+
+def test_as_many_slots_as_fit_get_their_memory_back(monkeypatch):
+    """Once 526 slots stayed without 6.66 GiB of memory because 0.03 GiB was missing."""
+    slot, slots, lent = 15 << 20, 100, 40
+    pool = object.__new__(cache.GlobalExpertSlotPool)
+    pool.device, pool._allocated, pool.pause_first_fill = torch.device("cuda:0"), True, lambda: None
+    pool.total_slots = pool.mapped_slots = slots
+    pool.lent_slots, pool.memory_slots, pool._small_steps, pool._memory_was_short = 0, lent, 0, False
+    opened, emptied = [], []
+    pool._open_slots = lambda first, end: opened.append((first, end))
+    pool._empty_slots = lambda first, end: emptied.append((first, end))
+    first = slots - lent
+    pool._mapped_arrays = [
+        cache._MappedDeviceArray(slots * size, first * size, 0) for size in (slot - (1 << 20), 1 << 20)
+    ]
+    for array in pool._mapped_arrays:
+        array.map_tail()
+    memory = [torch.as_tensor(array, device="cuda") for array in pool._mapped_arrays]
+    buffer = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
+    prompt_memory.unmap_tails()
+
+    def small_steps(n):
+        for _ in range(n):
+            pool.prepare_memory(1, prompt_under_way=False)
+
+    room = {"available": 0}
+    monkeypatch.setattr(
+        cache, "_mem_available_bytes", lambda: cache.MEMORY_BACK_MIN_AVAILABLE + room["available"]
+    )
+    monkeypatch.setattr(cache, "_cpu_list_bytes", lambda cpu=None: 0)
+    before = free()
+    for _ in range(2):  # the second long prompt starts while some slots are without memory
+        pool.prepare_memory(20000, prompt_under_way=True)
+        assert pool.mapped_slots == first and emptied[-1][0] == first
+        lends = prompt_memory.mapped_tail_bytes()
+        assert lends > 500 << 20 and free() - before < lent * slot
+        # All but 5 slots fit, with what the prompt's buffers give back.
+        room["available"] = (lent - 5) * slot + (4 << 20) - lends
+        small_steps(cache.MEMORY_BACK_STEPS)
+        back = pool.mapped_slots
+        assert slots - 6 <= back <= slots - 5 and opened[-1] == (first, back)
+        assert prompt_memory.mapped_tail_bytes() == 0
+        for array, held in zip(pool._mapped_arrays, memory):
+            held[: array.nbytes // slots * back].fill_(1)  # an address without memory fails here
+        torch.cuda.synchronize()
+        # Nothing moves, and the GPU does not stop, until enough of the others fit.
+        room["available"] = 2 << 20
+        with monkeypatch.context() as patch:
+            patch.setattr(torch.cuda, "synchronize", lambda *a: pytest.fail("stopped the GPU"))
+            small_steps(3 * cache.MEMORY_BACK_RETRY_STEPS)
+        assert pool.mapped_slots == back
+    emptied.clear()
+    pool.prepare_memory(4096, prompt_under_way=False)
+    assert emptied == [(first, back)]  # the slots after these hold nothing
+    small_steps(cache.MEMORY_BACK_STEPS)
+    assert pool.mapped_slots > first
+    room["available"] = lent * slot
+    small_steps(cache.MEMORY_BACK_RETRY_STEPS)
+    assert pool.mapped_slots == slots and opened[-1][1] == slots
+    assert all(array.missing_bytes(array.size) == 0 for array in pool._mapped_arrays)
+    assert abs(free() - before) < 64 << 20
+    del buffer, memory
 
 
 def test_a_workspace_keeps_what_small_steps_and_graphs_ask_for(monkeypatch):

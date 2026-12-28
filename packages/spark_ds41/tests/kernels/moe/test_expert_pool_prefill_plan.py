@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 import torch
 
+from spark_ds41.expert_slots import cache
 from spark_ds41.expert_slots.cache import (
     ExpertPackMeta,
     GlobalExpertSlotPool,
@@ -145,7 +146,7 @@ def test_memory_goes_and_comes_back():
     for _ in range(10):
         pool.prepare_memory(1, prompt_under_way=True)
     assert calls == []
-    for _ in range(4 + 255):
+    for _ in range(4 + cache.MEMORY_BACK_RETRY_STEPS - 1):
         pool.prepare_memory(1, prompt_under_way=False)
     assert calls == ["back"]
     pool.prepare_memory(1, prompt_under_way=False)
@@ -266,7 +267,27 @@ def test_a_planned_prompt_reads_less_and_computes_the_same(
             pool.plan_prefill(None, 0, 0, alone=True)
             for lid in range(layers):
                 step(lid, chunks[-1][lid])
-            for _ in range(4):
+            if lend:  # first there is memory for half of the slots
+                half = sum(
+                    a.missing_bytes(a.nbytes // slots * (slots - away // 2))
+                    for a in pool._mapped_arrays
+                )
+                with request.getfixturevalue("monkeypatch").context() as patch:
+                    patch.setattr(cache, "_cpu_list_bytes", lambda cpu=None: 0)
+                    patch.setattr(
+                        cache, "_mem_available_bytes", lambda: cache.MEMORY_BACK_MIN_AVAILABLE + half
+                    )
+                    patch.setattr(cache.prompt_memory, "mapped_tail_bytes", lambda: 0)
+                    for _ in range(4):
+                        pool.prepare_memory(1, prompt_under_way=False)
+                assert slots - away // 2 <= pool.mapped_slots < slots
+                for n in (rows, 1, rows // 2):  # with scratch in the slots, and without
+                    for lid in range(layers):
+                        step(lid, before[lid][:n])
+                assert pool.lent_slots == 0
+                assert pool.slot_owner_layer[slots - away : pool.mapped_slots].max() >= 0
+                assert (pool.slot_owner_layer[pool.mapped_slots :] == -1).all()
+            for _ in range(cache.MEMORY_BACK_RETRY_STEPS):
                 pool.prepare_memory(1, prompt_under_way=False)
             assert pool.mapped_slots == slots
             for lid in range(layers):
