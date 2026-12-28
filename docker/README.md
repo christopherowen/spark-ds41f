@@ -3,14 +3,16 @@
 `docker/Dockerfile` builds the serving image from the pinned sources in the
 selected `upstreams.lock.json` and patch series:
 
-- **Canonical builds (`candidate-78` onward, `runtime-core-canonical`):** starts
+- **Canonical builds (`candidate-78` onward, `runtime-core-canonical` / `runtime-core-canonical-sparknet`):** starts
   from `docker.io/vllm/vllm-openai:cu135-nightly` (native CUDA 13.5, PyTorch 2.16,
   Python 3.14, FlashInfer), overlays canonical `vllm-project/vllm` with thin seam
   patches, installs the in-repo `packages/spark_ds41` wheel, rebuilds NCCL
-  `v2.32.3-1` with switchless-ring patches, and layers TileLang `v0.1.16` and
-  `sparknet` (`runtime-tilelang-sparknet`). Images up to `candidate-82-r21` and
-  `spark-ds41f-1209` also installed DeepSeek's TileKernels, which no serving
-  module imported.
+  `v2.32.3-1` with switchless-ring patches when `sources.nccl` is present in the lock
+  (or uses `runtime-core-canonical-sparknet` without `nccl-builder` when `sources.nccl`
+  is omitted, running both serving and training over `sparknet` ConnectX-7 RoCE), and
+  layers TileLang `v0.1.16` and `sparknet` (`runtime-tilelang-sparknet`). Images up to
+  `candidate-82-r21` and `spark-ds41f-1209` also installed DeepSeek's TileKernels, which
+  no serving module imported.
 - **Historical release builds (`spark-ds41f-1126` and earlier):** start from the
   `af1c0149` nightly base image (`runtime-core` / `runtime-core-cuda-13-5`),
   rebuild vLLM's `_C_stable_libtorch` and `_moe_C_stable_libtorch` extensions for

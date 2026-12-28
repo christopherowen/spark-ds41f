@@ -221,6 +221,50 @@ def test_tp1_local_uniproc_claims_prime_core_19_and_isolates_16mb_l3(
     assert plan.compile_cpus == (5, 6, 7, 8, 9, 15, 16, 17, 19)
 
 
+def test_nccl_free_tp1_and_multi_node_partition_without_nccl_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    sysfs = tmp_path / "sysfs_nccl_free"
+    _populate_gb10_sysfs(sysfs, with_l3=True)
+
+    for key in (
+        cpu_affinity.ENV_SPARKNET_PROXY_CPU,
+        "SPARKNET_ROCE_TOPOLOGY",
+        "NCCL_PROXY_CPUSET",
+        "NCCL_IB_DISABLE",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("VLLM_DISABLE_PYNCCL", "1")
+
+    # Single-node tp1 (`VLLM_DISABLE_PYNCCL=1`, no `SPARKNET_ROCE_*`, no `NCCL_*`)
+    # claims prime CPU 19 for worker_main without wasting a proxy slot.
+    tp1_plan = cpu_affinity.partition_cpu_affinity(
+        allowed={5, 6, 7, 8, 9, 15, 16, 17, 18, 19},
+        sysfs_root=sysfs,
+    )
+    assert tp1_plan.proxy_cpus == ()
+    assert tp1_plan.worker_main_cpus == (19,)
+    assert tp1_plan.engine_core_cpus == (18,)
+
+    # Multi-node NCCL-free serving (`VLLM_DISABLE_PYNCCL=1`, `SPARKNET_ROCE_PROXY_CPU=big`,
+    # no `NCCL_PROXY_CPUSET`) keeps Cluster 1 isolated and places worker_aux on 0..4.
+    monkeypatch.setenv(cpu_affinity.ENV_SPARKNET_PROXY_CPU, "big")
+    monkeypatch.setenv("SPARKNET_ROCE_TOPOLOGY", "ring4")
+    tp4_plan = cpu_affinity.partition_cpu_affinity(
+        allowed={0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 18, 19},
+        sysfs_root=sysfs,
+    )
+    assert tp4_plan.proxy_cpus == (19,)
+    assert tp4_plan.worker_main_cpus == (18,)
+    assert tp4_plan.engine_core_cpus == (17,)
+    assert tp4_plan.mesh_worker_cpus == (16,)
+    assert tp4_plan.mesh_relay_cpus == (15,)
+    assert tp4_plan.engram_cpus == (5, 6)
+    assert tp4_plan.api_server_cpus == (7, 8, 9)
+    assert tp4_plan.nccl_proxy_cpus == ()
+    assert tp4_plan.worker_aux_cpus == (0, 1, 2, 3, 4)
+
+
 def test_startup_to_serving_lifecycle_torch_threads_and_helpers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):

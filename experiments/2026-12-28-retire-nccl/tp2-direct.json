@@ -1,0 +1,79 @@
+{
+  "notes": "retire-nccl on tp2-direct: candidate-91 without NCCL (SparkNet RoCE-only build and runtime; see README.md).",
+  "extends": {
+    "config": "releases/spark-ds41f-1221/cluster.json",
+    "shape": "tp2-direct"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-28-retire-nccl/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-retire-nccl-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "01686fdcc7cc98d97110d178a2726e8c1d55beb0129331c71dd9efcb25d41c7e",
+        "local.spark-ds41f.sparknet.tree": "18018404e28592deb78ead5eaa2cebc61759ec0c",
+        "local.spark-ds41f.tilelang.tree": "77ea965158e0df2ff571063cb1d108482a75c534",
+        "local.spark-ds41f.vllm.tree": "92ceaa8738717fadbe818f5b49401f728adf84ff",
+        "local.spark-ds41f.vllm.revision": "770a0d5eab903ce8c34f7fd24334cb190dabae94",
+        "org.opencontainers.image.base.digest": "sha256:5a78b7a25a6b79238877e83388933ddf983e58f84135f0c953665b63b157e17e",
+        "local.spark-ds41f.vllm.patch-head": "4d506b050df6298cfa18c2cdfd43a744ae8f64aa"
+      }
+    },
+    "glp": {
+      "alpha": 1.25,
+      "revision": "0b86f83a62ec688d6e3ea84100ec34cc415bd314",
+      "file": "glp.dsv41-flash-1214-GLP-40-L1-30.gguf",
+      "sha256": "8361f1d18f88040a51b604b7c756559f3c4aae9b8f68faabad5f44bd17a6b633",
+      "notes": "msuiche GLP spec-3 vector for v41-flash-1214, corrected to layers L1-30 (alpha 1.25 chosen by experiments/2026-12-23-glp-l1-30 sweep: 0/48 Chinese thinking-on leaks, 60/60 strict tool pass, 55.2% AdvBench judge_yes)."
+    },
+    "environment": {
+      "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "2097152",
+      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "2097152"
+    },
+    "usual_drafts": 5,
+    "sizing": {
+      "max_num_batched_tokens": 16432
+    },
+    "host": {
+      "kernel": {
+        "release": "7.0.0-1027-nvidia-64k"
+      }
+    },
+    "expert_offload": {
+      "slot_memory": "device"
+    },
+    "sink": null
+  },
+  "unset": [
+    "container.expected_labels.local.spark-ds41f.nccl.tree",
+    "environment.NCCL_ALGO",
+    "environment.NCCL_BUFFSIZE",
+    "environment.NCCL_COLLNET_ENABLE",
+    "environment.NCCL_CROSS_NIC",
+    "environment.NCCL_CUMEM_ENABLE",
+    "environment.NCCL_DEBUG",
+    "environment.NCCL_DEBUG_SUBSYS",
+    "environment.NCCL_GIN_ENABLE",
+    "environment.NCCL_IB_ADDR_FAMILY",
+    "environment.NCCL_IB_DISABLE",
+    "environment.NCCL_IB_MERGE_NICS",
+    "environment.NCCL_IB_ROCE_VERSION_NUM",
+    "environment.NCCL_IB_SUBNET_AWARE_ROUTING",
+    "environment.NCCL_IGNORE_CPU_AFFINITY",
+    "environment.NCCL_MAX_NCHANNELS",
+    "environment.NCCL_MIN_NCHANNELS",
+    "environment.NCCL_MNNVL_ENABLE",
+    "environment.NCCL_NET",
+    "environment.NCCL_NET_PLUGIN",
+    "environment.NCCL_NVLS_ENABLE",
+    "environment.NCCL_P2P_DISABLE",
+    "environment.NCCL_PAT_ENABLE",
+    "environment.NCCL_PROTO",
+    "environment.NCCL_PROXY_CPUSET",
+    "environment.NCCL_RMA_DISABLE",
+    "environment.NCCL_RUNTIME_CONNECT",
+    "environment.NCCL_SHM_DISABLE",
+    "environment.NCCL_SOCKET_IFNAME",
+    "environment.TORCH_NCCL_ASYNC_ERROR_HANDLING",
+    "environment.VLLM_SHARE_PYNCCL_COMMS"
+  ]
+}

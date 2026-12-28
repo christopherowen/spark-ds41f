@@ -364,12 +364,16 @@ def partition_cpu_affinity(
         proxy_spec_explicit = True
         proxy_spec = proxy_cpu_spec.strip()
 
-    # Single-node local mode (`tp1`: `NCCL_IB_DISABLE=1` and `SPARKNET_ROCE_PROXY_CPU`
-    # stripped, or explicit `SPARKNET_ROCE_PROXY_CPU=none`): no RoCE proxy exists,
-    # so do not waste prime CPU 19 on an empty `proxy_cpus` slot.
+    # Single-node local mode (`tp1`: `VLLM_DISABLE_PYNCCL=1` without a multi-node
+    # `SPARKNET_ROCE_TOPOLOGY`, legacy `NCCL_IB_DISABLE=1` without an explicit
+    # `SPARKNET_ROCE_PROXY_CPU`, or explicit `SPARKNET_ROCE_PROXY_CPU=none`):
+    # no RoCE proxy exists, so do not waste prime CPU 19 on an empty `proxy_cpus` slot.
     ib_disabled = os.environ.get("NCCL_IB_DISABLE", "").strip() == "1"
+    pynccl_disabled = os.environ.get("VLLM_DISABLE_PYNCCL", "").strip() == "1"
+    has_roce_topology = bool(os.environ.get("SPARKNET_ROCE_TOPOLOGY", "").strip())
     no_tp_proxy = proxy_spec.lower() == "none" or (
-        not proxy_spec_explicit and ib_disabled
+        not proxy_spec_explicit
+        and (ib_disabled or (pynccl_disabled and not has_roce_topology))
     )
 
     if no_tp_proxy:

@@ -1,0 +1,2143 @@
+From 23e00d00db317e5a92a3d8dcfbc5184bfc0ed8bb Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Mon, 28 Dec 2026 14:14:45 +0000
+Subject: [PATCH] Add variable-split DirectMesh all-to-all and PyTorch CUDA
+ distributed backend
+
+Upstream base: 6838c9b796f3ad38044fdf71eb7baf6b8021b04f (v0.9.4) plus 0001-0013.
+Rationale:
+Allow distributed PyTorch training and evaluation to run every CUDA collective
+directly over SparkNet ConnectX-7 RoCE without initializing or linking NCCL:
+- DirectMesh C proxy (_roce_proxy.c, sparknet_roce_mesh.h): add per-peer
+  variable-byte all-to-all exchange (ROCE_MESH_OP_ALLTOALLV = 3,
+  roce_mesh_exchange_alltoallv, roce_mesh_worker_enqueue_alltoallv) across
+  direct/switched cliques, chain3 middle rank-0 relay, and bidirectional
+  dual-rail 2-hop ring4 relay, including zero-length peer splits that still
+  publish completion flags.
+- DirectMesh Python runtime (sparknet/oneshot/mesh.py): add store-backed TCP
+  bootstrap, stream-ordered multi-slot pipelined all_reduce (sum/min/max/avg),
+  all_gather_into_tensor, reduce_scatter_tensor, reduce, broadcast, and
+  uniform or variable-split all_to_all_single over UMA slabs with zero host
+  copies.
+- PyTorch ProcessGroup backend (sparknet/distributed): register the "sparknet"
+  CUDA distributed backend (cpu:gloo,cuda:sparknet) and provide stream-ordered
+  exchange_rows with caller-supplied global_max_split so MoE expert-parallel
+  dispatch/combine and sliding-window halo shifts execute with zero host
+  collective round-trips.
+- Topology renderer (sparknet/topology/render.py): omit NCCL_* variables when
+  rendering NCCL-free oneshot/DirectMesh profiles (VLLM_DISABLE_PYNCCL=1).
+Quality: bit-identical rank-order FP32 reductions and exact byte-preserving
+all-gather, broadcast, and variable-split all-to-all across all topologies.
+Tests: make test-c, ASan/UBSan simulate.c (including mesh_alltoallv_test across
+switched4, ring4, and chain3), test_direct_mesh.py, and test_topology.py.
+Upstream status: candidate for upstream dgx-spark-networking after multi-node
+training and serving qualification.
+---
+ include/sparknet_roce_mesh.h          |  24 +
+ sparknet/distributed/__init__.py      |  19 +
+ sparknet/distributed/torch_backend.py | 422 +++++++++++++++++
+ sparknet/oneshot/_roce_proxy.c        | 296 ++++++++++++
+ sparknet/oneshot/mesh.py              | 621 +++++++++++++++++++++++---
+ sparknet/topology/render.py           |  52 ++-
+ tests/oneshot_sim/simulate.c          | 229 +++++++++-
+ tests/test_direct_mesh.py             |  30 ++
+ tests/test_oneshot_cpu.py             |   3 +-
+ tests/test_topology.py                |  24 +
+ 10 files changed, 1638 insertions(+), 82 deletions(-)
+ create mode 100644 sparknet/distributed/__init__.py
+ create mode 100644 sparknet/distributed/torch_backend.py
+
+diff --git a/include/sparknet_roce_mesh.h b/include/sparknet_roce_mesh.h
+index a9cebc1..d1966ec 100644
+--- a/include/sparknet_roce_mesh.h
++++ b/include/sparknet_roce_mesh.h
+@@ -39,6 +39,7 @@ typedef enum sparknet_roce_mesh_op_kind_e {
+     ROCE_MESH_OP_NONE = 0,
+     ROCE_MESH_OP_ALLTOALL = 1,
+     ROCE_MESH_OP_ALLGATHER_RING = 2,
++    ROCE_MESH_OP_ALLTOALLV = 3,
+ } roce_mesh_op_kind_t;
+ 
+ typedef enum sparknet_roce_mesh_stat_e {
+@@ -185,6 +186,18 @@ int roce_mesh_exchange_alltoall(
+     int timeout_ms
+ );
+ 
++int roce_mesh_exchange_alltoallv(
++    roce_mesh_t *m,
++    size_t send_off,
++    size_t recv_off,
++    size_t peer_stride,
++    const uint64_t *send_bytes,
++    const uint64_t *recv_bytes,
++    size_t flag_off,
++    uint64_t seq,
++    int timeout_ms
++);
++
+ int roce_mesh_allgather_ring(
+     roce_mesh_t *m,
+     const roce_mesh_seg_t *segs,
+@@ -213,6 +226,17 @@ int roce_mesh_worker_enqueue(
+     uint64_t *out_seq
+ );
+ 
++int roce_mesh_worker_enqueue_alltoallv(
++    roce_mesh_t *m,
++    size_t send_off,
++    size_t recv_off,
++    size_t peer_stride,
++    const uint64_t *send_bytes,
++    const uint64_t *recv_bytes,
++    uint32_t *out_slot,
++    uint64_t *out_seq
++);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/sparknet/distributed/__init__.py b/sparknet/distributed/__init__.py
+new file mode 100644
+index 0000000..1a80bb2
+--- /dev/null
++++ b/sparknet/distributed/__init__.py
+@@ -0,0 +1,19 @@
++"""PyTorch ``torch.distributed`` ProcessGroup backend over SparkNet ConnectX-7 RoCE."""
++
++from __future__ import annotations
++
++from .torch_backend import (
++    SPARKNET_TORCH_BACKEND,
++    SparkNetProcessGroupBackend,
++    exchange_rows,
++    get_sparknet_backend,
++    register_sparknet_backend,
++)
++
++__all__ = [
++    "SPARKNET_TORCH_BACKEND",
++    "SparkNetProcessGroupBackend",
++    "exchange_rows",
++    "get_sparknet_backend",
++    "register_sparknet_backend",
++]
+diff --git a/sparknet/distributed/torch_backend.py b/sparknet/distributed/torch_backend.py
+new file mode 100644
+index 0000000..8558580
+--- /dev/null
++++ b/sparknet/distributed/torch_backend.py
+@@ -0,0 +1,422 @@
++"""Zero-NCCL PyTorch ``c10d.Backend`` backed by ``DirectMesh`` over ConnectX-7 RoCE.
++
++When registered via :func:`register_sparknet_backend` and initialized with
++``torch.distributed.init_process_group(backend="cpu:gloo,cuda:sparknet")``:
++- Every CUDA tensor collective (``all_reduce``, ``all_gather``, ``all_gather_into_tensor``,
++  ``reduce_scatter_tensor``, ``all_to_all_single``, ``broadcast``, ``reduce``) executes
++  directly on the active CUDA stream via SparkNet's Zero-SM ``DirectMesh`` UMA RDMA slab
++  across ``direct``, ``switched``, ``chain3``, and ``ring4`` topologies;
++- Every CPU / object / control collective (``barrier``, ``broadcast_object_list``,
++  ``all_gather_object``) dispatches natively to ``ProcessGroupGloo``;
++- Zero ``libnccl`` communicators (``ncclCommInit*``) are ever created or invoked.
++"""
++
++from __future__ import annotations
++
++import os
++from collections.abc import Sequence
++
++import torch
++import torch.distributed as dist
++
++from ..oneshot.mesh import DirectMesh
++
++c10d = torch._C._distributed_c10d
++
++SPARKNET_TORCH_BACKEND = "cpu:gloo,cuda:sparknet"
++_REGISTERED = False
++
++
++def _resolve_reduce_op(reduce_op: object) -> tuple[str, bool]:
++    op_type = getattr(reduce_op, "op", reduce_op)
++    red_enum = dist.ReduceOp.RedOpType
++    if op_type == red_enum.SUM:
++        return "sum", False
++    if op_type == red_enum.AVG:
++        return "sum", True
++    if op_type == red_enum.MAX:
++        return "max", False
++    if op_type == red_enum.MIN:
++        return "min", False
++    raise ValueError(f"SparkNet backend does not support ReduceOp {reduce_op!r}")
++
++
++class _SparkNetStreamWork(c10d.Work):
++    """CUDA-stream-ordered ``c10d.Work`` completion handle."""
++
++    def __init__(
++        self,
++        tensors: list[torch.Tensor] | None = None,
++        event: torch.cuda.Event | None = None,
++    ) -> None:
++        super().__init__()
++        self._tensors = tensors or []
++        self._event = event
++
++    def is_completed(self) -> bool:
++        return True if self._event is None else bool(self._event.query())
++
++    def is_success(self) -> bool:
++        return True
++
++    def wait(self, timeout: object = None) -> bool:
++        if self._event is not None:
++            torch.cuda.current_stream().wait_event(self._event)
++        return True
++
++    def synchronize(self) -> None:
++        if self._event is not None:
++            self._event.synchronize()
++
++    def result(self) -> list[torch.Tensor]:
++        return self._tensors
++
++
++class SparkNetProcessGroupBackend(c10d.Backend):
++    """Custom PyTorch CUDA ``c10d.Backend`` driving ``DirectMesh`` over ConnectX-7 RoCE."""
++
++    def __init__(
++        self,
++        store: object,
++        rank: int,
++        world_size: int,
++        *,
++        group_id: str = "default",
++        timeout_ms: int | None = None,
++        process_group: dist.ProcessGroup | None = None,
++    ) -> None:
++        super().__init__(int(rank), int(world_size))
++        self._store = store
++        self._group_id = group_id
++        self._timeout_ms = timeout_ms
++        self._pg = process_group
++        self._mesh: DirectMesh | None = None
++        self._p2p_seq = 0
++
++        raw_mb = os.environ.get("SPARKNET_ROCE_DIRECT_MESH_MB", "").strip()
++        mesh_mb = int(raw_mb) if raw_mb.isdigit() and int(raw_mb) > 0 else 256
++        self._slab_bytes = mesh_mb * 1024 * 1024
++
++        if self.size() >= 2:
++            self._mesh = DirectMesh(
++                store=store,
++                rank=self.rank(),
++                world_size=self.size(),
++                store_prefix=f"sparknet_pg/{group_id}",
++                slab_bytes=self._slab_bytes,
++                timeout_ms=timeout_ms,
++            )
++
++    def getBackendName(self) -> str:
++        return "sparknet"
++
++    @property
++    def direct_mesh(self) -> DirectMesh | None:
++        return self._mesh
++
++    def _finish_work(
++        self, tensors: list[torch.Tensor], st: torch.cuda.Stream
++    ) -> _SparkNetStreamWork:
++        if self._mesh is not None and self._mesh.failed:
++            raise RuntimeError(f"SparkNet DirectMesh failure: {self._mesh.error()}")
++        ev = torch.cuda.Event()
++        ev.record(st)
++        return _SparkNetStreamWork(tensors, ev)
++
++    def _host_allreduce_max_bytes(self, local_max_bytes: int) -> int:
++        if self.size() <= 1:
++            return local_max_bytes
++        if self._pg is not None:
++            t = torch.tensor([int(local_max_bytes)], dtype=torch.int64, device="cpu")
++            dist.all_reduce(t, op=dist.ReduceOp.MAX, group=self._pg)
++            return int(t.item())
++        self._p2p_seq += 1
++        key_prefix = f"sparknet_a2av_max/{self._group_id}/{self._p2p_seq}"
++        self._store.set(f"{key_prefix}/{self.rank()}", str(int(local_max_bytes)).encode())  # type: ignore[attr-defined]
++        return max(
++            int(self._store.get(f"{key_prefix}/{r}").decode())  # type: ignore[attr-defined]
++            for r in range(self.size())
++        )
++
++    def allreduce(self, tensors: Sequence[torch.Tensor], opts: object = None) -> _SparkNetStreamWork:
++        st = torch.cuda.current_stream()
++        if self.size() <= 1:
++            return self._finish_work(list(tensors), st)
++        assert self._mesh is not None
++        op_name, is_avg = _resolve_reduce_op(getattr(opts, "reduceOp", dist.ReduceOp.SUM))
++        for t in tensors:
++            self._mesh.all_reduce_into(t, stream=st, op=op_name)
++            if is_avg:
++                with torch.cuda.stream(st):
++                    t.div_(self.size())
++        return self._finish_work(list(tensors), st)
++
++    def allreduce_coalesced(
++        self, tensors: Sequence[torch.Tensor], opts: object = None
++    ) -> _SparkNetStreamWork:
++        return self.allreduce(tensors, opts)
++
++    def _allgather_base(
++        self, output: torch.Tensor, input: torch.Tensor, opts: object = None
++    ) -> _SparkNetStreamWork:
++        st = torch.cuda.current_stream()
++        if self.size() <= 1:
++            with torch.cuda.stream(st):
++                output.reshape(-1).copy_(input.reshape(-1), non_blocking=True)
++            return self._finish_work([output], st)
++        assert self._mesh is not None
++        self._mesh.all_gather_into(output, input, stream=st)
++        return self._finish_work([output], st)
++
++    def all_gather_single(
++        self, output: torch.Tensor, input: torch.Tensor, opts: object = None
++    ) -> _SparkNetStreamWork:
++        return self._allgather_base(output, input, opts)
++
++    def allgather(
++        self,
++        output_tensors_list: Sequence[Sequence[torch.Tensor]],
++        input_tensors: Sequence[torch.Tensor],
++        opts: object = None,
++    ) -> _SparkNetStreamWork:
++        st = torch.cuda.current_stream()
++        flat_outs: list[torch.Tensor] = []
++        if self.size() <= 1:
++            with torch.cuda.stream(st):
++                for outs, inp in zip(output_tensors_list, input_tensors):
++                    outs[0].copy_(inp, non_blocking=True)
++                    flat_outs.extend(outs)
++            return self._finish_work(flat_outs, st)
++        assert self._mesh is not None
++        for outs, inp in zip(output_tensors_list, input_tensors):
++            stacked = torch.empty((self.size(), *inp.shape), dtype=inp.dtype, device=inp.device)
++            self._mesh.all_gather_into(stacked, inp, stream=st)
++            with torch.cuda.stream(st):
++                for r, o in enumerate(outs):
++                    o.copy_(stacked[r], non_blocking=True)
++            flat_outs.extend(outs)
++        return self._finish_work(flat_outs, st)
++
++    def _reduce_scatter_base(
++        self, output: torch.Tensor, input: torch.Tensor, opts: object = None
++    ) -> _SparkNetStreamWork:
++        st = torch.cuda.current_stream()
++        if self.size() <= 1:
++            with torch.cuda.stream(st):
++                output.reshape(-1).copy_(input.reshape(-1), non_blocking=True)
++            return self._finish_work([output], st)
++        assert self._mesh is not None
++        op_name, is_avg = _resolve_reduce_op(getattr(opts, "reduceOp", dist.ReduceOp.SUM))
++        self._mesh.reduce_scatter_into(output, input, dim=0, op=op_name, stream=st)
++        if is_avg:
++            with torch.cuda.stream(st):
++                output.div_(self.size())
++        return self._finish_work([output], st)
++
++    def reduce_scatter_single(
++        self, output: torch.Tensor, input: torch.Tensor, opts: object = None
++    ) -> _SparkNetStreamWork:
++        return self._reduce_scatter_base(output, input, opts)
++
++    def reduce_scatter(
++        self,
++        output_tensors: Sequence[torch.Tensor],
++        input_tensors_list: Sequence[Sequence[torch.Tensor]],
++        opts: object = None,
++    ) -> _SparkNetStreamWork:
++        st = torch.cuda.current_stream()
++        for out, inps in zip(output_tensors, input_tensors_list):
++            stacked = torch.stack(list(inps), dim=0)
++            self._reduce_scatter_base(out, stacked, opts)
++        return self._finish_work(list(output_tensors), st)
++
++    def broadcast(
++        self, tensors: Sequence[torch.Tensor], opts: object = None
++    ) -> _SparkNetStreamWork:
++        st = torch.cuda.current_stream()
++        if self.size() <= 1:
++            return self._finish_work(list(tensors), st)
++        assert self._mesh is not None
++        root = int(getattr(opts, "rootRank", 0))
++        for t in tensors:
++            self._mesh.broadcast_into(t, src=root, stream=st)
++        return self._finish_work(list(tensors), st)
++
++    def reduce(
++        self, tensors: Sequence[torch.Tensor], opts: object = None
++    ) -> _SparkNetStreamWork:
++        st = torch.cuda.current_stream()
++        if self.size() <= 1:
++            return self._finish_work(list(tensors), st)
++        assert self._mesh is not None
++        root = int(getattr(opts, "rootRank", 0))
++        op_name, is_avg = _resolve_reduce_op(getattr(opts, "reduceOp", dist.ReduceOp.SUM))
++        for t in tensors:
++            self._mesh.reduce_into(t, dst=root, op=op_name, stream=st)
++            if is_avg and self.rank() == root:
++                with torch.cuda.stream(st):
++                    t.div_(self.size())
++        return self._finish_work(list(tensors), st)
++
++    def all_to_all_single(
++        self,
++        output: torch.Tensor,
++        input: torch.Tensor,
++        output_split_sizes: Sequence[int] | None = None,
++        input_split_sizes: Sequence[int] | None = None,
++        opts: object = None,
++        *,
++        global_max_split: int | None = None,
++    ) -> _SparkNetStreamWork:
++        st = torch.cuda.current_stream()
++        if self.size() <= 1:
++            with torch.cuda.stream(st):
++                output.copy_(input, non_blocking=True)
++            return self._finish_work([output], st)
++        assert self._mesh is not None
++        out_s = list(output_split_sizes) if output_split_sizes else None
++        in_s = list(input_split_sizes) if input_split_sizes else None
++        self._mesh.all_to_all_single(
++            output,
++            input,
++            output_split_sizes=out_s,
++            input_split_sizes=in_s,
++            global_max_split=global_max_split,
++            max_bytes_fn=self._host_allreduce_max_bytes,
++            stream=st,
++        )
++        return self._finish_work([output], st)
++
++    def alltoall_base(
++        self,
++        output: torch.Tensor,
++        input: torch.Tensor,
++        output_split_sizes: Sequence[int] | None = None,
++        input_split_sizes: Sequence[int] | None = None,
++        opts: object = None,
++    ) -> _SparkNetStreamWork:
++        return self.all_to_all_single(output, input, output_split_sizes, input_split_sizes, opts)
++
++    def send(
++        self, tensors: Sequence[torch.Tensor], dst_rank: int, tag: int = 0
++    ) -> _SparkNetStreamWork:
++        st = torch.cuda.current_stream()
++        for t in tensors:
++            cpu_buf = t.detach().cpu().contiguous()
++            dist.send(cpu_buf, dst=int(dst_rank), group=self._pg, tag=int(tag))
++        return self._finish_work(list(tensors), st)
++
++    def recv(
++        self, tensors: Sequence[torch.Tensor], src_rank: int, tag: int = 0
++    ) -> _SparkNetStreamWork:
++        st = torch.cuda.current_stream()
++        for t in tensors:
++            cpu_buf = torch.empty(t.shape, dtype=t.dtype, device="cpu")
++            dist.recv(cpu_buf, src=int(src_rank), group=self._pg, tag=int(tag))
++            with torch.cuda.stream(st):
++                t.copy_(cpu_buf, non_blocking=True)
++        return self._finish_work(list(tensors), st)
++
++    def barrier(self, opts: object = None) -> _SparkNetStreamWork:
++        st = torch.cuda.current_stream()
++        if self.size() > 1 and self._mesh is not None:
++            scratch = torch.zeros((1,), dtype=torch.int32, device=self._mesh.device)
++            self._mesh.all_reduce_into(scratch, stream=st, op="sum")
++        return self._finish_work([], st)
++
++    def shutdown(self) -> None:
++        if self._mesh is not None:
++            self._mesh.close()
++            self._mesh = None
++
++    def __del__(self) -> None:
++        try:
++            self.shutdown()
++        except Exception:
++            pass
++
++
++def _create_sparknet_backend(dist_opts: object, pg_opts: object = None) -> SparkNetProcessGroupBackend:
++    del pg_opts
++    timeout_td = getattr(dist_opts, "timeout", None)
++    timeout_ms = (
++        max(1000, int(timeout_td.total_seconds() * 1000))
++        if timeout_td is not None and timeout_td.total_seconds() > 0
++        else None
++    )
++    return SparkNetProcessGroupBackend(
++        store=getattr(dist_opts, "store"),
++        rank=int(getattr(dist_opts, "group_rank")),
++        world_size=int(getattr(dist_opts, "group_size")),
++        group_id=str(getattr(dist_opts, "group_id", "default") or "default"),
++        timeout_ms=timeout_ms,
++        process_group=getattr(dist_opts, "process_group", None),
++    )
++
++
++def register_sparknet_backend() -> str:
++    """Idempotently register the ``sparknet`` CUDA backend with ``torch.distributed``
++    and return ``"cpu:gloo,cuda:sparknet"``."""
++    global _REGISTERED
++    if not _REGISTERED:
++        dist.Backend.register_backend(
++            "sparknet",
++            _create_sparknet_backend,
++            extended_api=True,
++            devices=["cuda"],
++        )
++        _REGISTERED = True
++    return SPARKNET_TORCH_BACKEND
++
++
++def get_sparknet_backend(
++    group: dist.ProcessGroup | None = None,
++    device: torch.device | None = None,
++) -> SparkNetProcessGroupBackend | None:
++    """Return the ``SparkNetProcessGroupBackend`` attached to ``group`` for ``device``, or None."""
++    if not dist.is_initialized():
++        return None
++    pg = group if group is not None else dist.group.WORLD
++    if pg is None:
++        return None
++    dev = device if device is not None else torch.device("cuda", torch.cuda.current_device())
++    try:
++        backend = pg._get_backend(dev)
++    except Exception:
++        return None
++    return backend if isinstance(backend, SparkNetProcessGroupBackend) else None
++
++
++def exchange_rows(
++    output: torch.Tensor,
++    input: torch.Tensor,
++    output_split_sizes: Sequence[int] | None = None,
++    input_split_sizes: Sequence[int] | None = None,
++    *,
++    global_max_split: int | None = None,
++    group: dist.ProcessGroup | None = None,
++) -> None:
++    """Fast CUDA-stream-ordered variable-split or uniform ``all_to_all_single``.
++
++    When ``group`` uses ``SparkNetProcessGroupBackend`` and the caller already knows
++    ``global_max_split`` (such as MoE EP after ``_exchange_ep_counts`` or SWA halo shift),
++    bypasses any host max-split collective and launches directly on ``DirectMesh``.
++    """
++    if output.is_cuda:
++        sn = get_sparknet_backend(group, output.device)
++        if sn is not None and sn.direct_mesh is not None:
++            sn.all_to_all_single(
++                output,
++                input,
++                output_split_sizes=output_split_sizes,
++                input_split_sizes=input_split_sizes,
++                global_max_split=global_max_split,
++            )
++            return
++    dist.all_to_all_single(
++        output,
++        input,
++        output_split_sizes=list(output_split_sizes) if output_split_sizes is not None else None,
++        input_split_sizes=list(input_split_sizes) if input_split_sizes is not None else None,
++        group=group,
++    )
+diff --git a/sparknet/oneshot/_roce_proxy.c b/sparknet/oneshot/_roce_proxy.c
+index a297124..380172c 100644
+--- a/sparknet/oneshot/_roce_proxy.c
++++ b/sparknet/oneshot/_roce_proxy.c
+@@ -3783,6 +3783,7 @@ typedef enum sparknet_roce_mesh_op_kind_e {
+     ROCE_MESH_OP_NONE = 0,
+     ROCE_MESH_OP_ALLTOALL = 1,
+     ROCE_MESH_OP_ALLGATHER_RING = 2,
++    ROCE_MESH_OP_ALLTOALLV = 3,
+ } roce_mesh_op_kind_t;
+ 
+ typedef struct {
+@@ -3790,6 +3791,8 @@ typedef struct {
+     int n_segs;
+     uint64_t seq;
+     roce_mesh_seg_t segs[ROCE_MESH_MAX_SEGS];
++    uint64_t send_bytes[ROCE_MESH_MAX_WORLD];
++    uint64_t recv_bytes[ROCE_MESH_MAX_WORLD];
+ } roce_mesh_op_t;
+ 
+ typedef struct {
+@@ -5616,6 +5619,235 @@ int roce_mesh_exchange_alltoall(
+     return 0;
+ }
+ 
++static inline int mesh_peer_rails(const roce_mesh_t *m, size_t nb) {
++    return (m->n_stripes >= 2 && nb >= 256u) ? 2 : 1;
++}
++
++static inline void mesh_split_rails(size_t nb, int nr, size_t r_off[2], size_t r_len[2]) {
++    size_t h0 = (nr == 2) ? mesh_align64(nb / 2u) : nb;
++    if (h0 > nb) h0 = nb;
++    r_off[0] = 0u;
++    r_off[1] = h0;
++    r_len[0] = h0;
++    r_len[1] = nb - h0;
++}
++
++int roce_mesh_exchange_alltoallv(
++    roce_mesh_t *m,
++    size_t send_off,
++    size_t recv_off,
++    size_t peer_stride,
++    const uint64_t *send_bytes,
++    const uint64_t *recv_bytes,
++    size_t flag_off,
++    uint64_t seq,
++    int timeout_ms
++) {
++    if (!m || !send_bytes || !recv_bytes ||
++        atomic_load_explicit(&m->failed, memory_order_acquire) ||
++        send_off + (size_t)m->world * peer_stride > m->slab_bytes ||
++        recv_off + (size_t)m->world * peer_stride > m->slab_bytes ||
++        flag_off + ROCE_MESH_OP_FLAG_STRIDE > m->slab_bytes) {
++        if (m) snprintf(m->err, sizeof(m->err), "roce_mesh_exchange_alltoallv invalid bounds");
++        return -1;
++    }
++    for (int p = 0; p < m->world; p++) {
++        if (p == m->rank) continue;
++        if ((size_t)send_bytes[p] > peer_stride || (size_t)recv_bytes[p] > peer_stride) {
++            snprintf(m->err, sizeof(m->err), "roce_mesh_exchange_alltoallv split exceeds peer_stride");
++            return -1;
++        }
++    }
++
++    size_t wait_offs[ROCE_MESH_MAX_WORLD * 2];
++    int n_wait = 0;
++
++    if (m->ring4 == 1) {
++        mesh_wake(m);
++        int cw = m->dir_peer[0];
++        int ccw = m->dir_peer[1];
++        int opp = m->rank ^ 2;
++        int dirs[2] = {cw, ccw};
++        int cq_posted[2][2] = {{0, 0}, {0, 0}};
++
++        for (int d = 0; d < 2; d++) {
++            int p = dirs[d];
++            size_t nb = (size_t)send_bytes[p];
++            int nr = mesh_peer_rails(m, nb);
++            size_t roff[2], rlen[2];
++            mesh_split_rails(nb, nr, roff, rlen);
++            for (int r = 0; r < nr; r++) {
++                size_t lo = send_off + (size_t)p * peer_stride + roff[r];
++                size_t ro = recv_off + (size_t)m->rank * peer_stride + roff[r];
++                size_t fo = flag_off + (size_t)m->rank * 16u + (size_t)r * 8u;
++                if (mesh_post_direct_raw(m, p, (uint32_t)r, lo, ro, rlen[r], 1, fo, seq, 1, seq) != 0) {
++                    return -1;
++                }
++                cq_posted[d][r]++;
++            }
++        }
++
++        size_t opp_nb = (size_t)send_bytes[opp];
++        int opp_nr = mesh_peer_rails(m, opp_nb);
++        size_t opp_roff[2], opp_rlen[2];
++        mesh_split_rails(opp_nb, opp_nr, opp_roff, opp_rlen);
++        size_t opp_lo[2] = {0u, 0u}, opp_ro[2] = {0u, 0u}, opp_len[2] = {0u, 0u}, opp_fo[2] = {0u, 0u};
++        for (int r = 0; r < opp_nr; r++) {
++            opp_lo[r] = send_off + (size_t)opp * peer_stride + opp_roff[r];
++            opp_ro[r] = recv_off + (size_t)m->rank * peer_stride + opp_roff[r];
++            opp_len[r] = opp_rlen[r];
++            opp_fo[r] = flag_off + (size_t)m->rank * 16u + (size_t)r * 8u;
++        }
++        if (mesh_post_opp_dual_rail(m, opp_nr, opp_lo, opp_ro, opp_len, opp_fo, seq, timeout_ms) != 0) {
++            return -1;
++        }
++
++        for (int p = 0; p < m->world; p++) {
++            if (p == m->rank) continue;
++            int rx_nr = mesh_peer_rails(m, (size_t)recv_bytes[p]);
++            for (int r = 0; r < rx_nr; r++) {
++                wait_offs[n_wait++] = flag_off + (size_t)p * 16u + (size_t)r * 8u;
++            }
++        }
++        if (mesh_wait_flags_eq(m, wait_offs, n_wait, seq, timeout_ms) != 0) return -1;
++        for (int d = 0; d < 2; d++) {
++            for (int r = 0; r < 2; r++) {
++                if (cq_posted[d][r] > 0) {
++                    if (mesh_drain_direct_cq_exact(m, dirs[d], (uint32_t)r, cq_posted[d][r], timeout_ms) != 0) {
++                        return -1;
++                    }
++                }
++            }
++        }
++        return 0;
++    }
++
++    if (m->ring4 == 3) {
++        mesh_wake(m);
++        int far_peer = (m->rank == 1) ? 2 : (m->rank == 2 ? 1 : -1);
++        int cq_posted[2][2] = {{0, 0}, {0, 0}};
++        for (int d = 0; d < 2; d++) {
++            int p = m->dir_peer[d];
++            if (p < 0) continue;
++            size_t nb = (size_t)send_bytes[p];
++            int nr = mesh_peer_rails(m, nb);
++            size_t roff[2], rlen[2];
++            mesh_split_rails(nb, nr, roff, rlen);
++            for (int r = 0; r < nr; r++) {
++                size_t lo = send_off + (size_t)p * peer_stride + roff[r];
++                size_t ro = recv_off + (size_t)m->rank * peer_stride + roff[r];
++                size_t fo = flag_off + (size_t)m->rank * 16u + (size_t)r * 8u;
++                if (mesh_post_direct_raw(m, p, (uint32_t)r, lo, ro, rlen[r], 1, fo, seq, 1, seq) != 0) {
++                    return -1;
++                }
++                cq_posted[d][r]++;
++            }
++        }
++        if (far_peer >= 0) {
++            size_t lo = send_off + (size_t)far_peer * peer_stride;
++            size_t ro = recv_off + (size_t)m->rank * peer_stride;
++            size_t fo = flag_off + (size_t)m->rank * 16u;
++            if (roce_mesh_post_direct_write(
++                    m, far_peer, 0u, lo, ro, (size_t)send_bytes[far_peer], fo, seq, seq) != 0) {
++                return -1;
++            }
++        }
++        for (int p = 0; p < m->world; p++) {
++            if (p == m->rank) continue;
++            if (p == far_peer) {
++                wait_offs[n_wait++] = flag_off + (size_t)p * 16u;
++            } else {
++                int rx_nr = mesh_peer_rails(m, (size_t)recv_bytes[p]);
++                for (int r = 0; r < rx_nr; r++) {
++                    wait_offs[n_wait++] = flag_off + (size_t)p * 16u + (size_t)r * 8u;
++                }
++            }
++        }
++        if (mesh_wait_flags_eq(m, wait_offs, n_wait, seq, timeout_ms) != 0) return -1;
++        if (far_peer >= 0) {
++            int ack_d = (m->dir_peer[0] == 0) ? 0 : 1;
++            size_t ack_off = flag_off + 64u + (size_t)m->rank * 8u;
++            if (mesh_post_direct_raw(m, 0, 0u, 0u, 0u, 0u, 1, ack_off, seq, 1, seq) != 0) {
++                return -1;
++            }
++            cq_posted[ack_d][0]++;
++        }
++        for (int d = 0; d < 2; d++) {
++            int p = m->dir_peer[d];
++            if (p < 0) continue;
++            for (int r = 0; r < 2; r++) {
++                if (cq_posted[d][r] > 0) {
++                    if (mesh_drain_direct_cq_exact(m, p, (uint32_t)r, cq_posted[d][r], timeout_ms) != 0) {
++                        return -1;
++                    }
++                }
++            }
++        }
++        if (m->rank == 0) {
++            size_t ack_offs[2] = {flag_off + 64u + 8u, flag_off + 64u + 16u};
++            if (mesh_wait_flags_eq(m, ack_offs, 2, seq, timeout_ms) != 0) return -1;
++        }
++        if (far_peer >= 0) {
++            uint64_t deadline = (timeout_ms > 0)
++                ? (idle_now_ns() + (uint64_t)timeout_ms * 1000000ull)
++                : 0u;
++            int got = 0;
++            uint32_t spins = 0u;
++            while (got < 1) {
++                uint64_t ids[16];
++                int n = roce_mesh_poll_direct_send_cq(m, far_peer, 0u, ids, 16);
++                if (n < 0) return -1;
++                got += n;
++                if (got < 1 && (++spins & 4095u) == 0u) {
++                    if (atomic_load_explicit(&m->failed, memory_order_acquire)) return -1;
++                    if (deadline && idle_now_ns() > deadline) {
++                        snprintf(m->err, sizeof(m->err), "chain3 alltoallv hop1 CQ timeout seq=%llu",
++                                 (unsigned long long)seq);
++                        atomic_store_explicit(&m->failed, 1, memory_order_release);
++                        return -1;
++                    }
++                }
++            }
++        }
++        return 0;
++    }
++
++    int cq_posted[ROCE_MESH_MAX_WORLD][2];
++    memset(cq_posted, 0, sizeof(cq_posted));
++    for (int step = 1; step < m->world; step++) {
++        int p = (m->rank + step) % m->world;
++        size_t nb = (size_t)send_bytes[p];
++        int nr = mesh_peer_rails(m, nb);
++        size_t roff[2], rlen[2];
++        mesh_split_rails(nb, nr, roff, rlen);
++        for (int r = 0; r < nr; r++) {
++            size_t lo = send_off + (size_t)p * peer_stride + roff[r];
++            size_t ro = recv_off + (size_t)m->rank * peer_stride + roff[r];
++            size_t fo = flag_off + (size_t)m->rank * 16u + (size_t)r * 8u;
++            if (mesh_post_direct_raw(m, p, (uint32_t)r, lo, ro, rlen[r], 1, fo, seq, 1, seq) != 0) {
++                return -1;
++            }
++            cq_posted[p][r]++;
++        }
++        int rx_nr = mesh_peer_rails(m, (size_t)recv_bytes[p]);
++        for (int r = 0; r < rx_nr; r++) {
++            wait_offs[n_wait++] = flag_off + (size_t)p * 16u + (size_t)r * 8u;
++        }
++    }
++    if (mesh_wait_flags_eq(m, wait_offs, n_wait, seq, timeout_ms) != 0) return -1;
++    for (int p = 0; p < m->world; p++) {
++        if (p == m->rank) continue;
++        for (int r = 0; r < 2; r++) {
++            if (cq_posted[p][r] > 0) {
++                if (mesh_drain_direct_cq_exact(m, p, (uint32_t)r, cq_posted[p][r], timeout_ms) != 0) {
++                    return -1;
++                }
++            }
++        }
++    }
++    return 0;
++}
++
+ #define ROCE_MESH_AG_WAVE_BYTES (2u * 1024u * 1024u)
+ #define ROCE_MESH_PREFILL_SPIN_NS (60ull * 1000000ull)
+ 
+@@ -6169,6 +6401,19 @@ static void *mesh_worker_main(void *arg) {
+                     next_seq,
+                     m->worker_timeout_ms
+                 );
++            } else if (op.op_kind == ROCE_MESH_OP_ALLTOALLV) {
++                if (mesh_uses_dir(m)) mesh_wake(m);
++                rc = roce_mesh_exchange_alltoallv(
++                    m,
++                    (size_t)op.segs[0].send_off,
++                    (size_t)op.segs[0].recv_off,
++                    (size_t)op.segs[0].stride,
++                    op.send_bytes,
++                    op.recv_bytes,
++                    flag_off,
++                    next_seq,
++                    m->worker_timeout_ms
++                );
+             }
+             if (rc != 0) {
+                 fprintf(stderr, "[sparknet-mesh rank=%d] op=%d seq=%llu failed: %s\n",
+@@ -6329,6 +6574,57 @@ int roce_mesh_worker_enqueue(
+     return 0;
+ }
+ 
++int roce_mesh_worker_enqueue_alltoallv(
++    roce_mesh_t *m,
++    size_t send_off,
++    size_t recv_off,
++    size_t peer_stride,
++    const uint64_t *send_bytes,
++    const uint64_t *recv_bytes,
++    uint32_t *out_slot,
++    uint64_t *out_seq
++) {
++    if (!m || !send_bytes || !recv_bytes || !out_slot || !out_seq ||
++        !atomic_load_explicit(&m->worker_running, memory_order_acquire) ||
++        atomic_load_explicit(&m->failed, memory_order_acquire)) {
++        return -1;
++    }
++    uint64_t next_seq = atomic_load_explicit(&m->worker_enq_seq, memory_order_relaxed) + 1u;
++    uint64_t deadline = idle_now_ns() + (uint64_t)m->worker_timeout_ms * 1000000ull;
++    while (next_seq - atomic_load_explicit(&m->worker_done_seq, memory_order_acquire) >
++           ROCE_MESH_OP_RING_CAP) {
++        if (atomic_load_explicit(&m->failed, memory_order_acquire)) return -1;
++        if (idle_now_ns() > deadline) {
++            snprintf(m->err, sizeof(m->err), "roce_mesh_worker ring full timeout");
++            atomic_store_explicit(&m->failed, 1, memory_order_release);
++            return -1;
++        }
++    }
++    uint32_t slot = (uint32_t)((next_seq - 1u) & (ROCE_MESH_OP_RING_CAP - 1u));
++    roce_mesh_op_t *op = &m->worker_ops[slot];
++    op->op_kind = ROCE_MESH_OP_ALLTOALLV;
++    op->n_segs = 1;
++    op->seq = next_seq;
++    op->segs[0].send_off = send_off;
++    op->segs[0].recv_off = recv_off;
++    op->segs[0].nbytes = 0;
++    op->segs[0].stride = peer_stride;
++    for (int p = 0; p < m->world; p++) {
++        op->send_bytes[p] = send_bytes[p];
++        op->recv_bytes[p] = recv_bytes[p];
++    }
++    for (int p = m->world; p < ROCE_MESH_MAX_WORLD; p++) {
++        op->send_bytes[p] = 0u;
++        op->recv_bytes[p] = 0u;
++    }
++    atomic_thread_fence(memory_order_release);
++    atomic_store_explicit(&m->worker_enq_seq, next_seq, memory_order_release);
++    *out_slot = slot;
++    *out_seq = next_seq;
++    mesh_wake(m);
++    return 0;
++}
++
+ void roce_mesh_worker_stop(roce_mesh_t *m);
+ 
+ void roce_mesh_destroy(roce_mesh_t *m) {
+diff --git a/sparknet/oneshot/mesh.py b/sparknet/oneshot/mesh.py
+index 8a38c51..eed9930 100644
+--- a/sparknet/oneshot/mesh.py
++++ b/sparknet/oneshot/mesh.py
+@@ -32,6 +32,7 @@ from .runtime import (
+ ROCE_MESH_MAX_SEGS = 4
+ ROCE_MESH_OP_ALLTOALL = 1
+ ROCE_MESH_OP_ALLGATHER_RING = 2
++ROCE_MESH_OP_ALLTOALLV = 3
+ 
+ 
+ class _RoceMeshSeg(ctypes.Structure):
+@@ -112,6 +113,18 @@ def _bind_mesh_symbols(lib: ctypes.CDLL) -> None:
+ 
+     lib.roce_mesh_exchange_alltoall.restype = i32
+     lib.roce_mesh_exchange_alltoall.argtypes = [p, sz, sz, sz, sz, sz, u64, i32]
++    lib.roce_mesh_exchange_alltoallv.restype = i32
++    lib.roce_mesh_exchange_alltoallv.argtypes = [
++        p,
++        sz,
++        sz,
++        sz,
++        ctypes.POINTER(u64),
++        ctypes.POINTER(u64),
++        sz,
++        u64,
++        i32,
++    ]
+     lib.roce_mesh_allgather_ring.restype = i32
+     lib.roce_mesh_allgather_ring.argtypes = [
+         p,
+@@ -143,6 +156,17 @@ def _bind_mesh_symbols(lib: ctypes.CDLL) -> None:
+         ctypes.POINTER(u32),
+         ctypes.POINTER(u64),
+     ]
++    lib.roce_mesh_worker_enqueue_alltoallv.restype = i32
++    lib.roce_mesh_worker_enqueue_alltoallv.argtypes = [
++        p,
++        sz,
++        sz,
++        sz,
++        ctypes.POINTER(u64),
++        ctypes.POINTER(u64),
++        ctypes.POINTER(u32),
++        ctypes.POINTER(u64),
++    ]
+     _BOUND = True
+ 
+ 
+@@ -229,14 +253,26 @@ class DirectMesh:
+ 
+     def __init__(
+         self,
+-        group: ProcessGroup,
++        group: ProcessGroup | None = None,
+         *,
++        store: object | None = None,
++        rank: int | None = None,
++        world_size: int | None = None,
++        store_prefix: str = "sparknet_mesh",
+         slab_bytes: int = 256 * 1024 * 1024,
+         timeout_ms: int | None = None,
+         device: torch.device | None = None,
+     ) -> None:
+-        self.world_size = dist.get_world_size(group)
+-        self.rank = dist.get_rank(group)
++        if store is not None:
++            if rank is None or world_size is None:
++                raise ValueError("DirectMesh(store=...) requires explicit rank and world_size")
++            self.world_size = int(world_size)
++            self.rank = int(rank)
++        else:
++            if group is None:
++                raise ValueError("DirectMesh requires either group or (store, rank, world_size)")
++            self.world_size = dist.get_world_size(group)
++            self.rank = dist.get_rank(group)
+         if not 2 <= self.world_size <= 8:
+             raise ValueError(
+                 f"DirectMesh requires 2 <= world_size <= 8, got {self.world_size}"
+@@ -375,9 +411,17 @@ class DirectMesh:
+             raise RuntimeError(f"roce_mesh_create failed: {err.value.decode()}")
+         self._mesh = mesh
+ 
+-        all_blobs: list[bytes | None] = [None] * self.world_size
+-        dist.all_gather_object(all_blobs, local_blob.raw, group=group)
+-        packed = b"".join(b for b in all_blobs if b is not None)
++        if store is not None:
++            store.set(f"{store_prefix}/blob/{self.rank}", bytes(local_blob.raw))  # type: ignore[attr-defined]
++            all_blobs_bytes = [
++                bytes(store.get(f"{store_prefix}/blob/{r}"))  # type: ignore[attr-defined]
++                for r in range(self.world_size)
++            ]
++            packed = b"".join(all_blobs_bytes)
++        else:
++            all_blobs: list[bytes | None] = [None] * self.world_size
++            dist.all_gather_object(all_blobs, local_blob.raw, group=group)
++            packed = b"".join(b for b in all_blobs if b is not None)
+         packed_buf = ctypes.create_string_buffer(packed, len(packed))
+         if self._lib.roce_mesh_connect(mesh, packed_buf, ctypes.c_size_t(len(packed))) != 0:
+             msg = self._lib.roce_mesh_error(mesh).decode()
+@@ -398,7 +442,12 @@ class DirectMesh:
+             raise RuntimeError(f"roce_mesh_worker_start failed: {msg}")
+         # Ensure every rank has zeroed its worker control region before any rank
+         # can post seq=1 RDMA flags into a peer's control region.
+-        dist.barrier(group=group)
++        if store is not None:
++            store.set(f"{store_prefix}/ready/{self.rank}", b"1")  # type: ignore[attr-defined]
++            for r in range(self.world_size):
++                store.get(f"{store_prefix}/ready/{r}")  # type: ignore[attr-defined]
++        else:
++            dist.barrier(group=group)
+ 
+         # Precompute per-slot device pointers for cuStreamWriteValue64 / WaitValue64.
+         self._db_dev = [
+@@ -423,6 +472,7 @@ class DirectMesh:
+         self._ex_base = self._ag_end
+         self._ex_bytes = self.usable_bytes - self._ex_base
+         self._ex_parity = 0
++        self._ex_slot = 0
+         self._closed = False
+ 
+     def view(
+@@ -529,6 +579,70 @@ class DirectMesh:
+             stream,
+         )
+ 
++    def alltoallv_async(
++        self,
++        send_off: int,
++        recv_off: int,
++        peer_stride: int,
++        send_bytes: Sequence[int],
++        recv_bytes: Sequence[int],
++        stream: torch.cuda.Stream | None = None,
++    ) -> Callable[[torch.cuda.Stream | None], None]:
++        """Launch a Zero-SM variable-split AllToAllv exchange on ``stream``."""
++        c_send = (ctypes.c_uint64 * self.world_size)(*[int(x) for x in send_bytes])
++        c_recv = (ctypes.c_uint64 * self.world_size)(*[int(x) for x in recv_bytes])
++        slot = ctypes.c_uint32(0)
++        seq = ctypes.c_uint64(0)
++        rc = self._lib.roce_mesh_worker_enqueue_alltoallv(
++            self._mesh,
++            ctypes.c_size_t(int(send_off)),
++            ctypes.c_size_t(int(recv_off)),
++            ctypes.c_size_t(int(peer_stride)),
++            c_send,
++            c_recv,
++            ctypes.byref(slot),
++            ctypes.byref(seq),
++        )
++        if rc != 0:
++            raise RuntimeError(
++                f"roce_mesh_worker_enqueue_alltoallv failed: {self._lib.roce_mesh_error(self._mesh).decode()}"
++            )
++        st = stream if stream is not None else torch.cuda.current_stream(self.device)
++        db_ptr = self._db_dev[slot.value]
++        done_ptr = self._done_dev[slot.value]
++        seq_val = seq.value
++        rc_w = self._libcuda.cuStreamWriteValue64_v2(
++            ctypes.c_void_p(st.cuda_stream),
++            ctypes.c_uint64(db_ptr),
++            ctypes.c_uint64(seq_val),
++            ctypes.c_uint(0),
++        )
++        if rc_w != 0:
++            raise RuntimeError(f"cuStreamWriteValue64_v2 failed: {rc_w}")
++
++        waited = False
++
++        def wait(wait_stream: torch.cuda.Stream | None = None) -> None:
++            nonlocal waited
++            if waited:
++                return
++            waited = True
++            wst = (
++                wait_stream
++                if wait_stream is not None
++                else torch.cuda.current_stream(self.device)
++            )
++            rc_r = self._libcuda.cuStreamWaitValue64_v2(
++                ctypes.c_void_p(wst.cuda_stream),
++                ctypes.c_uint64(done_ptr),
++                ctypes.c_uint64(seq_val),
++                ctypes.c_uint(0),
++            )
++            if rc_r != 0:
++                raise RuntimeError(f"cuStreamWaitValue64_v2 failed: {rc_r}")
++
++        return wait
++
+     @property
+     def allgather_arena_bytes(self) -> int:
+         return self._ag_end
+@@ -634,6 +748,51 @@ class DirectMesh:
+         wait = self.allgather_async(segs, stream=st)
+         return tuple(outs), wait
+ 
++    def _next_ex_slot_base(self, slot_bytes: int) -> int:
++        base = self._ex_base + self._ex_slot * slot_bytes
++        self._ex_slot = (self._ex_slot + 1) % 3
++        return base
++
++    def _reduce_stack_into(
++        self,
++        stacked: torch.Tensor,
++        dst: torch.Tensor,
++        op: str,
++    ) -> None:
++        if op == "sum":
++            if stacked.dtype == torch.bool:
++                dst.copy_(torch.sum(stacked.to(torch.int32), dim=0) != 0, non_blocking=True)
++            elif stacked.is_floating_point() and stacked.dtype != torch.float64:
++                if self.world_size <= 4 or stacked.dtype == torch.bfloat16:
++                    if dst.dtype == torch.float32 and dst.is_contiguous():
++                        torch.sum(stacked, dim=0, dtype=torch.float32, out=dst)
++                    else:
++                        dst.copy_(
++                            torch.sum(stacked, dim=0, dtype=torch.float32).to(dst.dtype),
++                            non_blocking=True,
++                        )
++                else:
++                    acc = stacked[0].to(torch.float32)
++                    for p in range(1, self.world_size):
++                        acc.add_(stacked[p].to(torch.float32))
++                    dst.copy_(acc.to(dst.dtype), non_blocking=True)
++            elif dst.is_contiguous() and dst.dtype == stacked.dtype:
++                torch.sum(stacked, dim=0, dtype=dst.dtype, out=dst)
++            else:
++                dst.copy_(torch.sum(stacked, dim=0).to(dst.dtype), non_blocking=True)
++        elif op == "max":
++            if dst.is_contiguous() and dst.dtype == stacked.dtype:
++                torch.amax(stacked, dim=0, out=dst)
++            else:
++                dst.copy_(torch.amax(stacked, dim=0).to(dst.dtype), non_blocking=True)
++        elif op == "min":
++            if dst.is_contiguous() and dst.dtype == stacked.dtype:
++                torch.amin(stacked, dim=0, out=dst)
++            else:
++                dst.copy_(torch.amin(stacked, dim=0).to(dst.dtype), non_blocking=True)
++        else:
++            raise ValueError(f"DirectMesh unsupported reduction op {op!r}")
++
+     def all_gather_into(
+         self,
+         dst: torch.Tensor,
+@@ -651,6 +810,8 @@ class DirectMesh:
+         dst_is_contig = dst.is_contiguous()
+         dst_buf = dst if dst_is_contig else torch.empty_like(dst, memory_format=torch.contiguous_format)
+         dst_u8 = dst_buf.view(torch.uint8).reshape(self.world_size, local_bytes)
++
++        pending: tuple[int, int, torch.Tensor, Callable[[torch.cuda.Stream | None], None]] | None = None
+         off = 0
+         while off < local_bytes:
+             cbytes = min(max_chunk, local_bytes - off)
+@@ -659,10 +820,20 @@ class DirectMesh:
+             with torch.cuda.stream(st):
+                 slab_u8[self.rank].copy_(src_u8[off : off + cbytes], non_blocking=True)
+             wait = self.allgather_async(((slab_off, slab_off, cbytes, cbytes),), stream=st)
+-            wait(st)
+-            with torch.cuda.stream(st):
+-                dst_u8[:, off : off + cbytes].copy_(slab_u8, non_blocking=True)
++            if pending is not None:
++                p_off, p_cbytes, p_slab, p_wait = pending
++                p_wait(st)
++                with torch.cuda.stream(st):
++                    dst_u8[:, p_off : p_off + p_cbytes].copy_(p_slab, non_blocking=True)
++            pending = (off, cbytes, slab_u8, wait)
+             off += cbytes
++
++        if pending is not None:
++            p_off, p_cbytes, p_slab, p_wait = pending
++            p_wait(st)
++            with torch.cuda.stream(st):
++                dst_u8[:, p_off : p_off + p_cbytes].copy_(p_slab, non_blocking=True)
++
+         if not dst_is_contig:
+             with torch.cuda.stream(st):
+                 dst.copy_(dst_buf, non_blocking=True)
+@@ -683,9 +854,10 @@ class DirectMesh:
+         src: torch.Tensor,
+         *,
+         dim: int = 0,
++        op: str = "sum",
+         stream: torch.cuda.Stream | None = None,
+     ) -> None:
+-        """Rank-order FP32-accumulated Zero-SM ReduceScatter from ``src`` into ``dst``."""
++        """Zero-SM ReduceScatter (``op`` in ``sum``, ``max``, ``min``) from ``src`` into ``dst``."""
+         st = stream if stream is not None else torch.cuda.current_stream(self.device)
+         ndim = src.ndim
+         d = dim if dim >= 0 else ndim + dim
+@@ -696,7 +868,7 @@ class DirectMesh:
+                 dtype=dst.dtype,
+                 device=dst.device,
+             )
+-            self.reduce_scatter_into(dst_m, src_m, dim=0, stream=st)
++            self.reduce_scatter_into(dst_m, src_m, dim=0, op=op, stream=st)
+             with torch.cuda.stream(st):
+                 dst.copy_(dst_m.movedim(0, d), non_blocking=True)
+             return
+@@ -710,44 +882,45 @@ class DirectMesh:
+             )
+         per_rank_elems = total_elems // self.world_size
+         elem_size = src_c.element_size()
+-        half_bytes = (self._ex_bytes // 2) & ~4095
+-        max_chunk_bytes = (half_bytes // (2 * self.world_size)) & ~4095
++        slot_bytes = (self._ex_bytes // 3) & ~4095
++        max_chunk_bytes = (slot_bytes // (2 * self.world_size)) & ~4095
+         max_chunk_elems = max(1, max_chunk_bytes // elem_size)
+         send_2d = src_c.reshape(self.world_size, per_rank_elems)
+         dst_is_contig = dst.is_contiguous()
+         dst_buf = dst if dst_is_contig else torch.empty_like(dst, memory_format=torch.contiguous_format)
+         dst_1d = dst_buf.reshape(per_rank_elems)
+-        is_float = src_c.is_floating_point()
++
++        pending: tuple[int, int, torch.Tensor, Callable[[torch.cuda.Stream | None], None]] | None = None
+         off = 0
+         while off < per_rank_elems:
+             c = min(max_chunk_elems, per_rank_elems - off)
+             cbytes = c * elem_size
+-            slot_base = self._ex_base + self._ex_parity * half_bytes
+-            self._ex_parity ^= 1
++            slot_base = self._next_ex_slot_base(slot_bytes)
+             s_off = slot_base
+             r_off = slot_base + ((self.world_size * cbytes + 4095) & ~4095)
+             s_view = self.view(s_off, (self.world_size, c), src_c.dtype)
+             r_view = self.view(r_off, (self.world_size, c), src_c.dtype)
+             with torch.cuda.stream(st):
+-                for p in range(self.world_size):
+-                    if p == self.rank:
+-                        r_view[self.rank].copy_(send_2d[p, off : off + c], non_blocking=True)
+-                    else:
+-                        s_view[p].copy_(send_2d[p, off : off + c], non_blocking=True)
++                r_view[self.rank].copy_(send_2d[self.rank, off : off + c], non_blocking=True)
++                if self.rank > 0:
++                    s_view[: self.rank].copy_(send_2d[: self.rank, off : off + c], non_blocking=True)
++                if self.rank + 1 < self.world_size:
++                    s_view[self.rank + 1 :].copy_(send_2d[self.rank + 1 :, off : off + c], non_blocking=True)
+             wait = self.exchange_async(s_off, r_off, cbytes, cbytes, stream=st)
+-            wait(st)
+-            with torch.cuda.stream(st):
+-                if is_float and src_c.dtype != torch.float64:
+-                    acc = r_view[0].to(torch.float32)
+-                    for p in range(1, self.world_size):
+-                        acc.add_(r_view[p].to(torch.float32))
+-                    dst_1d[off : off + c].copy_(acc.to(dst_buf.dtype), non_blocking=True)
+-                else:
+-                    acc = r_view[0].clone()
+-                    for p in range(1, self.world_size):
+-                        acc.add_(r_view[p])
+-                    dst_1d[off : off + c].copy_(acc, non_blocking=True)
++            if pending is not None:
++                p_off, p_c, p_rview, p_wait = pending
++                p_wait(st)
++                with torch.cuda.stream(st):
++                    self._reduce_stack_into(p_rview, dst_1d[p_off : p_off + p_c], op)
++            pending = (off, c, r_view, wait)
+             off += c
++
++        if pending is not None:
++            p_off, p_c, p_rview, p_wait = pending
++            p_wait(st)
++            with torch.cuda.stream(st):
++                self._reduce_stack_into(p_rview, dst_1d[p_off : p_off + p_c], op)
++
+         if not dst_is_contig:
+             with torch.cuda.stream(st):
+                 dst.copy_(dst_buf, non_blocking=True)
+@@ -756,8 +929,10 @@ class DirectMesh:
+         self,
+         tensor: torch.Tensor,
+         stream: torch.cuda.Stream | None = None,
++        *,
++        op: str = "sum",
+     ) -> None:
+-        """In-place rank-order FP32-accumulated Zero-SM AllReduce on ``tensor``."""
++        """In-place Zero-SM AllReduce (``op`` in ``sum``, ``max``, ``min``) on ``tensor``."""
+         st = stream if stream is not None else torch.cuda.current_stream(self.device)
+         numel = tensor.numel()
+         if numel == 0:
+@@ -767,26 +942,120 @@ class DirectMesh:
+             per_rank = numel // self.world_size
+             t_c = tensor if tensor.is_contiguous() else tensor.contiguous()
+             reduced = torch.empty((per_rank,), dtype=t_c.dtype, device=t_c.device)
+-            self.reduce_scatter_into(reduced, t_c.reshape(self.world_size, per_rank), dim=0, stream=st)
++            self.reduce_scatter_into(
++                reduced, t_c.reshape(self.world_size, per_rank), dim=0, op=op, stream=st
++            )
+             self.all_gather_into(t_c.reshape(self.world_size, per_rank), reduced, stream=st)
+             if not tensor.is_contiguous():
+                 with torch.cuda.stream(st):
+                     tensor.copy_(t_c, non_blocking=True)
+             return
++
++        # Small or non-divisible fast path: gather directly inside the UMA slab
++        # with zero intermediate HBM allocation when World * nbytes fits _gather_chunk_bytes.
+         t_c = tensor if tensor.is_contiguous() else tensor.contiguous()
++        if nbytes <= self._gather_chunk_bytes():
++            slab_off = self._alloc_ag_block(self.world_size * nbytes)
++            slab_view = self.view(slab_off, (self.world_size, *t_c.shape), t_c.dtype)
++            with torch.cuda.stream(st):
++                slab_view[self.rank].copy_(t_c, non_blocking=True)
++            wait = self.allgather_async(((slab_off, slab_off, nbytes, nbytes),), stream=st)
++            wait(st)
++            with torch.cuda.stream(st):
++                self._reduce_stack_into(slab_view, tensor, op)
++            return
++
+         gathered = torch.empty((self.world_size, *t_c.shape), dtype=t_c.dtype, device=t_c.device)
+         self.all_gather_into(gathered, t_c, stream=st)
+         with torch.cuda.stream(st):
+-            if t_c.is_floating_point() and t_c.dtype != torch.float64:
+-                acc = gathered[0].to(torch.float32)
+-                for p in range(1, self.world_size):
+-                    acc.add_(gathered[p].to(torch.float32))
+-                tensor.copy_(acc.to(tensor.dtype), non_blocking=True)
++            self._reduce_stack_into(gathered, tensor, op)
++
++    def reduce_into(
++        self,
++        tensor: torch.Tensor,
++        dst: int = 0,
++        *,
++        op: str = "sum",
++        stream: torch.cuda.Stream | None = None,
++    ) -> None:
++        """In-place Zero-SM root Reduce onto ``dst`` rank (leaves non-``dst`` ranks valid)."""
++        if not 0 <= dst < self.world_size:
++            raise ValueError(f"DirectMesh reduce_into invalid dst={dst} for world_size={self.world_size}")
++        st = stream if stream is not None else torch.cuda.current_stream(self.device)
++        numel = tensor.numel()
++        if numel == 0:
++            return
++        elem_size = tensor.element_size()
++        nbytes = numel * elem_size
++        t_c = tensor if tensor.is_contiguous() else tensor.contiguous()
++        if nbytes < 65536 and nbytes <= self._gather_chunk_bytes():
++            slab_off = self._alloc_ag_block(self.world_size * nbytes)
++            slab_view = self.view(slab_off, (self.world_size, *t_c.shape), t_c.dtype)
++            with torch.cuda.stream(st):
++                slab_view[self.rank].copy_(t_c, non_blocking=True)
++            wait = self.allgather_async(((slab_off, slab_off, nbytes, nbytes),), stream=st)
++            wait(st)
++            if self.rank == dst:
++                with torch.cuda.stream(st):
++                    self._reduce_stack_into(slab_view, tensor, op)
++            return
++
++        # Bandwidth-optimal targeted N-to-1 gather to `dst` over ALLTOALLV (zero AllGather phase!).
++        slot_bytes = (self._ex_bytes // 3) & ~4095
++        max_chunk_bytes = (slot_bytes // (2 * self.world_size)) & ~4095
++        max_chunk_elems = max(1, max_chunk_bytes // elem_size)
++        t_1d = t_c.reshape(numel)
++        dst_buf = (
++            tensor
++            if (self.rank == dst and tensor.is_contiguous())
++            else (torch.empty_like(t_c) if self.rank == dst else None)
++        )
++        dst_1d = dst_buf.reshape(numel) if dst_buf is not None else None
++
++        pending: tuple[int, int, torch.Tensor | None, Callable[[torch.cuda.Stream | None], None]] | None = None
++        off = 0
++        while off < numel:
++            c = min(max_chunk_elems, numel - off)
++            cbytes = c * elem_size
++            peer_stride = (cbytes + 4095) & ~4095
++            slot_base = self._next_ex_slot_base(slot_bytes)
++            s_off = slot_base
++            r_off = slot_base + self.world_size * peer_stride
++            send_b = [0] * self.world_size
++            recv_b = [0] * self.world_size
++            r_view: torch.Tensor | None = None
++            if self.rank == dst:
++                for p in range(self.world_size):
++                    if p != dst:
++                        recv_b[p] = cbytes
++                r_view = self.view(r_off, (self.world_size, peer_stride // elem_size), t_c.dtype)[:, :c]
++                with torch.cuda.stream(st):
++                    r_view[dst].copy_(t_1d[off : off + c], non_blocking=True)
+             else:
+-                acc = gathered[0].clone()
+-                for p in range(1, self.world_size):
+-                    acc.add_(gathered[p])
+-                tensor.copy_(acc, non_blocking=True)
++                send_b[dst] = cbytes
++                s_peer = self.view(s_off + dst * peer_stride, (c,), t_c.dtype)
++                with torch.cuda.stream(st):
++                    s_peer.copy_(t_1d[off : off + c], non_blocking=True)
++            wait = self.alltoallv_async(s_off, r_off, peer_stride, send_b, recv_b, stream=st)
++            if pending is not None:
++                p_off, p_c, p_rview, p_wait = pending
++                p_wait(st)
++                if self.rank == dst and p_rview is not None and dst_1d is not None:
++                    with torch.cuda.stream(st):
++                        self._reduce_stack_into(p_rview, dst_1d[p_off : p_off + p_c], op)
++            pending = (off, c, r_view, wait)
++            off += c
++
++        if pending is not None:
++            p_off, p_c, p_rview, p_wait = pending
++            p_wait(st)
++            if self.rank == dst and p_rview is not None and dst_1d is not None:
++                with torch.cuda.stream(st):
++                    self._reduce_stack_into(p_rview, dst_1d[p_off : p_off + p_c], op)
++
++        if self.rank == dst and dst_buf is not None and dst_buf.data_ptr() != tensor.data_ptr():
++            with torch.cuda.stream(st):
++                tensor.copy_(dst_buf, non_blocking=True)
+ 
+     def broadcast_into(
+         self,
+@@ -803,6 +1072,8 @@ class DirectMesh:
+         t_is_contig = tensor.is_contiguous()
+         t_buf = tensor if t_is_contig else tensor.contiguous()
+         t_u8 = t_buf.view(torch.uint8).reshape(-1)
++
++        pending: tuple[int, int, torch.Tensor, Callable[[torch.cuda.Stream | None], None]] | None = None
+         off = 0
+         while off < nbytes:
+             cbytes = min(max_chunk, nbytes - off)
+@@ -812,11 +1083,22 @@ class DirectMesh:
+                 with torch.cuda.stream(st):
+                     slab_u8[self.rank].copy_(t_u8[off : off + cbytes], non_blocking=True)
+             wait = self.allgather_async(((slab_off, slab_off, cbytes, cbytes),), stream=st)
+-            wait(st)
++            if pending is not None:
++                p_off, p_cbytes, p_slab, p_wait = pending
++                p_wait(st)
++                if self.rank != src:
++                    with torch.cuda.stream(st):
++                        t_u8[p_off : p_off + p_cbytes].copy_(p_slab[src], non_blocking=True)
++            pending = (off, cbytes, slab_u8, wait)
++            off += cbytes
++
++        if pending is not None:
++            p_off, p_cbytes, p_slab, p_wait = pending
++            p_wait(st)
+             if self.rank != src:
+                 with torch.cuda.stream(st):
+-                    t_u8[off : off + cbytes].copy_(slab_u8[src], non_blocking=True)
+-            off += cbytes
++                    t_u8[p_off : p_off + p_cbytes].copy_(p_slab[src], non_blocking=True)
++
+         if not t_is_contig and self.rank != src:
+             with torch.cuda.stream(st):
+                 tensor.copy_(t_buf, non_blocking=True)
+@@ -861,38 +1143,253 @@ class DirectMesh:
+                         if copy_self or p != self.rank:
+                             recv[p].copy_(recv_buf[p], non_blocking=True)
+             return
+-        # Chunked path for arbitrary device tensors; ping-pong halves so a peer
+-        # cannot overwrite the previous chunk's receive buffer mid-copy.
+-        half_bytes = (self._ex_bytes // 2) & ~4095
+-        max_peer = (half_bytes // (2 * self.world_size)) & ~4095
++        # 3-slot pipelined path for arbitrary device tensors.
++        slot_bytes = (self._ex_bytes // 3) & ~4095
++        max_peer = (slot_bytes // (2 * self.world_size)) & ~4095
+         if max_peer < 4096:
+             raise ValueError("DirectMesh exchange arena too small")
++        pending: tuple[int, int, torch.Tensor, Callable[[torch.cuda.Stream | None], None]] | None = None
+         off = 0
+         while off < peer_bytes:
+             cbytes = min(max_peer, peer_bytes - off)
+-            slot_base = self._ex_base + self._ex_parity * half_bytes
+-            self._ex_parity ^= 1
++            slot_base = self._next_ex_slot_base(slot_bytes)
+             s_slab_off = slot_base
+             r_slab_off = slot_base + ((self.world_size * cbytes + 4095) & ~4095)
+             s_view = self.view(s_slab_off, (self.world_size, cbytes), torch.uint8)
+             r_view = self.view(r_slab_off, (self.world_size, cbytes), torch.uint8)
+             with torch.cuda.stream(st):
+-                for p in range(self.world_size):
+-                    if p != self.rank:
+-                        s_view[p].copy_(send_u8[p, off : off + cbytes], non_blocking=True)
++                if self.rank > 0:
++                    s_view[: self.rank].copy_(send_u8[: self.rank, off : off + cbytes], non_blocking=True)
++                if self.rank + 1 < self.world_size:
++                    s_view[self.rank + 1 :].copy_(
++                        send_u8[self.rank + 1 :, off : off + cbytes], non_blocking=True
++                    )
+             wait = self.exchange_async(s_slab_off, r_slab_off, cbytes, cbytes, stream=st)
+-            wait(st)
+-            with torch.cuda.stream(st):
+-                for p in range(self.world_size):
+-                    if p != self.rank:
+-                        recv_u8[p, off : off + cbytes].copy_(r_view[p], non_blocking=True)
++            if pending is not None:
++                p_off, p_cbytes, p_rview, p_wait = pending
++                p_wait(st)
++                with torch.cuda.stream(st):
++                    if self.rank > 0:
++                        recv_u8[: self.rank, p_off : p_off + p_cbytes].copy_(
++                            p_rview[: self.rank], non_blocking=True
++                        )
++                    if self.rank + 1 < self.world_size:
++                        recv_u8[self.rank + 1 :, p_off : p_off + p_cbytes].copy_(
++                            p_rview[self.rank + 1 :], non_blocking=True
++                        )
++            pending = (off, cbytes, r_view, wait)
+             off += cbytes
++
++        if pending is not None:
++            p_off, p_cbytes, p_rview, p_wait = pending
++            p_wait(st)
++            with torch.cuda.stream(st):
++                if self.rank > 0:
++                    recv_u8[: self.rank, p_off : p_off + p_cbytes].copy_(
++                        p_rview[: self.rank], non_blocking=True
++                    )
++                if self.rank + 1 < self.world_size:
++                    recv_u8[self.rank + 1 :, p_off : p_off + p_cbytes].copy_(
++                        p_rview[self.rank + 1 :], non_blocking=True
++                    )
++
+         if not recv_is_contig:
+             with torch.cuda.stream(st):
+                 for p in range(self.world_size):
+                     if copy_self or p != self.rank:
+                         recv[p].copy_(recv_buf[p], non_blocking=True)
+ 
++    def all_to_all_single(
++        self,
++        output: torch.Tensor,
++        input: torch.Tensor,
++        output_split_sizes: Sequence[int] | None = None,
++        input_split_sizes: Sequence[int] | None = None,
++        *,
++        global_max_split: int | None = None,
++        max_bytes_fn: Callable[[int], int] | None = None,
++        stream: torch.cuda.Stream | None = None,
++    ) -> None:
++        """Zero-SM variable-split ``all_to_all_single`` over ``DirectMesh`` across
++        ``direct``, ``switched``, ``chain3``, and ``ring4`` fabrics."""
++        st = stream if stream is not None else torch.cuda.current_stream(self.device)
++        if output_split_sizes is None and input_split_sizes is None:
++            if input.numel() == 0 and output.numel() == 0:
++                return
++            if input.shape[0] % self.world_size != 0 or output.shape[0] % self.world_size != 0:
++                raise ValueError(
++                    "DirectMesh uniform all_to_all_single requires dim 0 divisible by world_size"
++                )
++            in_per = input.shape[0] // self.world_size
++            out_per = output.shape[0] // self.world_size
++            if in_per != out_per:
++                raise ValueError("DirectMesh uniform all_to_all_single input/output size mismatch")
++            tail = input.shape[1:]
++            out_is_contig = output.is_contiguous()
++            out_buf = output if out_is_contig else torch.empty_like(output, memory_format=torch.contiguous_format)
++            self.exchange_into(
++                input.contiguous().reshape(self.world_size, in_per, *tail),
++                out_buf.reshape(self.world_size, out_per, *tail),
++                copy_self=True,
++                stream=st,
++            )
++            if not out_is_contig:
++                with torch.cuda.stream(st):
++                    output.copy_(out_buf, non_blocking=True)
++            return
++
++        in_rows = int(input.shape[0]) if input.ndim > 0 else 0
++        out_rows = int(output.shape[0]) if output.ndim > 0 else 0
++        in_splits = (
++            [int(x) for x in input_split_sizes]
++            if input_split_sizes is not None and len(input_split_sizes) > 0
++            else [in_rows // self.world_size] * self.world_size
++        )
++        out_splits = (
++            [int(x) for x in output_split_sizes]
++            if output_split_sizes is not None and len(output_split_sizes) > 0
++            else [out_rows // self.world_size] * self.world_size
++        )
++        if len(in_splits) != self.world_size or len(out_splits) != self.world_size:
++            raise ValueError(
++                f"DirectMesh all_to_all_single expected {self.world_size} splits, "
++                f"got in={len(in_splits)} out={len(out_splits)}"
++            )
++        if sum(in_splits) != in_rows or sum(out_splits) != out_rows:
++            raise ValueError(
++                f"DirectMesh all_to_all_single split sum mismatch: "
++                f"sum(in)={sum(in_splits)} vs {in_rows}, sum(out)={sum(out_splits)} vs {out_rows}"
++            )
++        if in_splits[self.rank] != out_splits[self.rank]:
++            raise ValueError(
++                f"DirectMesh all_to_all_single self-split mismatch on rank {self.rank}: "
++                f"{in_splits[self.rank]} vs {out_splits[self.rank]}"
++            )
++
++        row_elems = 1
++        for d in input.shape[1:]:
++            row_elems *= int(d)
++        row_bytes = row_elems * input.element_size()
++        if row_bytes == 0:
++            return
++
++        in_bytes = [s * row_bytes for s in in_splits]
++        out_bytes = [s * row_bytes for s in out_splits]
++        in_displ = [0] * self.world_size
++        out_displ = [0] * self.world_size
++        acc_in = 0
++        acc_out = 0
++        for p in range(self.world_size):
++            in_displ[p] = acc_in
++            out_displ[p] = acc_out
++            acc_in += in_bytes[p]
++            acc_out += out_bytes[p]
++
++        in_c = input.contiguous()
++        out_is_contig = output.is_contiguous()
++        out_buf = (
++            output
++            if out_is_contig
++            else torch.empty_like(output, memory_format=torch.contiguous_format)
++        )
++        in_u8 = in_c.view(torch.uint8).reshape(-1)
++        out_u8 = out_buf.view(torch.uint8).reshape(-1)
++
++        self_bytes = in_bytes[self.rank]
++        if self_bytes > 0:
++            with torch.cuda.stream(st):
++                out_u8[out_displ[self.rank] : out_displ[self.rank] + self_bytes].copy_(
++                    in_u8[in_displ[self.rank] : in_displ[self.rank] + self_bytes],
++                    non_blocking=True,
++                )
++
++        local_max_bytes = 0
++        for p in range(self.world_size):
++            if p == self.rank:
++                continue
++            if in_bytes[p] > local_max_bytes:
++                local_max_bytes = in_bytes[p]
++            if out_bytes[p] > local_max_bytes:
++                local_max_bytes = out_bytes[p]
++
++        if global_max_split is not None:
++            global_max_bytes = int(global_max_split) * row_bytes
++        elif self.world_size <= 2:
++            global_max_bytes = local_max_bytes
++        elif max_bytes_fn is not None:
++            global_max_bytes = int(max_bytes_fn(local_max_bytes))
++        else:
++            raise ValueError(
++                "DirectMesh variable-split all_to_all_single on world_size >= 3 requires "
++                "global_max_split or max_bytes_fn"
++            )
++
++        if global_max_bytes == 0:
++            if not out_is_contig and out_rows > 0:
++                with torch.cuda.stream(st):
++                    output.copy_(out_buf, non_blocking=True)
++            return
++
++        slot_bytes = (self._ex_bytes // 3) & ~4095
++        max_peer = (slot_bytes // (2 * self.world_size)) & ~4095
++        if max_peer < 4096:
++            raise ValueError("DirectMesh exchange arena too small")
++        n_waves = (global_max_bytes + max_peer - 1) // max_peer
++        peer_stride = (min(global_max_bytes, max_peer) + 4095) & ~4095
++
++        pending: tuple[int, int, list[int], Callable[[torch.cuda.Stream | None], None]] | None = None
++        for w in range(n_waves):
++            wave_off = w * max_peer
++            slot_base = self._next_ex_slot_base(slot_bytes)
++            s_slab_off = slot_base
++            r_slab_off = slot_base + self.world_size * peer_stride
++            w_send = [0] * self.world_size
++            w_recv = [0] * self.world_size
++            with torch.cuda.stream(st):
++                for p in range(self.world_size):
++                    if p == self.rank:
++                        continue
++                    rem_s = in_bytes[p] - wave_off
++                    if rem_s > 0:
++                        cs = max_peer if rem_s > max_peer else rem_s
++                        w_send[p] = cs
++                        s_peer = self.view(s_slab_off + p * peer_stride, (cs,), torch.uint8)
++                        src_start = in_displ[p] + wave_off
++                        s_peer.copy_(in_u8[src_start : src_start + cs], non_blocking=True)
++                    rem_r = out_bytes[p] - wave_off
++                    if rem_r > 0:
++                        w_recv[p] = max_peer if rem_r > max_peer else rem_r
++
++            wait = self.alltoallv_async(
++                s_slab_off, r_slab_off, peer_stride, w_send, w_recv, stream=st
++            )
++            if pending is not None:
++                p_wave_off, p_r_slab_off, p_w_recv, p_wait = pending
++                p_wait(st)
++                with torch.cuda.stream(st):
++                    for p in range(self.world_size):
++                        cr = p_w_recv[p]
++                        if cr > 0:
++                            r_peer = self.view(p_r_slab_off + p * peer_stride, (cr,), torch.uint8)
++                            dst_start = out_displ[p] + p_wave_off
++                            out_u8[dst_start : dst_start + cr].copy_(r_peer, non_blocking=True)
++            pending = (wave_off, r_slab_off, w_recv, wait)
++
++        if pending is not None:
++            p_wave_off, p_r_slab_off, p_w_recv, p_wait = pending
++            p_wait(st)
++            with torch.cuda.stream(st):
++                for p in range(self.world_size):
++                    cr = p_w_recv[p]
++                    if cr > 0:
++                        r_peer = self.view(p_r_slab_off + p * peer_stride, (cr,), torch.uint8)
++                        dst_start = out_displ[p] + p_wave_off
++                        out_u8[dst_start : dst_start + cr].copy_(r_peer, non_blocking=True)
++
++        if not out_is_contig and out_rows > 0:
++            with torch.cuda.stream(st):
++                output.copy_(out_buf, non_blocking=True)
++
+     def can_banded_exchange(
+         self,
+         bands: int,
+diff --git a/sparknet/topology/render.py b/sparknet/topology/render.py
+index bbc1028..6076ba1 100644
+--- a/sparknet/topology/render.py
++++ b/sparknet/topology/render.py
+@@ -90,23 +90,33 @@ def node_environment(
+             subnets = {hca: declared[hca] for hca in node_hcas(node, transport) if hca in declared}
+             if subnets:
+                 put("SUBNETS", json.dumps(subnets, separators=(",", ":")))
+-    if transport in RING_TRANSPORTS or transport in CHAIN_TRANSPORTS:
+-        env.update(RING_ENV)
+-    # '=' makes NCCL match device names exactly rather than by prefix.
+-    env["NCCL_IB_HCA"] = "=" + ",".join(nccl_hcas(node, transport))
+-    if "roce_gid_index" in node and base and base.get("NCCL_IB_GID_INDEX"):
+-        env["NCCL_IB_GID_INDEX"] = str(node["roce_gid_index"])
+-        if uses_oneshot(transport):
+-            put("GID_INDEX", str(node["roce_gid_index"]))
++    nccl_retired = (
++        uses_oneshot(transport)
++        and str((base or {}).get("VLLM_DISABLE_PYNCCL", "")) == "1"
++        and not any(k.startswith("NCCL_") for k in (base or {}))
++    )
++    if not nccl_retired:
++        if transport in RING_TRANSPORTS or transport in CHAIN_TRANSPORTS:
++            env.update(RING_ENV)
++        # '=' makes NCCL match device names exactly rather than by prefix.
++        env["NCCL_IB_HCA"] = "=" + ",".join(nccl_hcas(node, transport))
++        if "roce_gid_index" in node and base and base.get("NCCL_IB_GID_INDEX"):
++            env["NCCL_IB_GID_INDEX"] = str(node["roce_gid_index"])
++            if uses_oneshot(transport):
++                put("GID_INDEX", str(node["roce_gid_index"]))
+     marking = traffic_class(transport)
+     if marking is not None:
+-        env["NCCL_IB_TC"] = str(marking)
++        if not nccl_retired:
++            env["NCCL_IB_TC"] = str(marking)
+         if uses_oneshot(transport):
+             put("TRAFFIC_CLASS", str(marking))
+     iface = node.get("management_interface")
+     if iface:
+-        # '=' makes NCCL match the interface name exactly rather than by prefix.
+-        env.update(NCCL_SOCKET_IFNAME="=" + iface, GLOO_SOCKET_IFNAME=iface, TP_SOCKET_IFNAME=iface)
++        if nccl_retired:
++            env.update(GLOO_SOCKET_IFNAME=iface, TP_SOCKET_IFNAME=iface)
++        else:
++            # '=' makes NCCL match the interface name exactly rather than by prefix.
++            env.update(NCCL_SOCKET_IFNAME="=" + iface, GLOO_SOCKET_IFNAME=iface, TP_SOCKET_IFNAME=iface)
+     return env
+ 
+ 
+@@ -133,14 +143,20 @@ def gid_setting_problems(env: dict[str, str]) -> list[str]:
+ def environment_problems(env: dict[str, str], transport: str, node_count: int) -> list[str]:
+     """Settings in ``env`` that contradict the transport's fabric policy."""
+     errors = gid_setting_problems(env)
++    nccl_retired = (
++        uses_oneshot(transport)
++        and str(env.get("VLLM_DISABLE_PYNCCL", "")) == "1"
++        and not any(k.startswith("NCCL_") for k in env)
++    )
+     if transport in RING_TRANSPORTS or transport in CHAIN_TRANSPORTS:
+-        for key, value in RING_ENV.items():
+-            if str(env.get(key)) != value:
+-                errors.append(f"{transport} requires {key}={value}")
+-        channels = [str(env.get(k)) for k in ("NCCL_MIN_NCHANNELS", "NCCL_MAX_NCHANNELS")]
+-        allowed = ("1", "2", "4", "8") if node_count in (3, 4) else ("1",)
+-        if channels[0] not in allowed or channels[0] != channels[1]:
+-            errors.append(f"{transport} requires matching NCCL_MIN_NCHANNELS and NCCL_MAX_NCHANNELS in {', '.join(allowed)}")
++        if not nccl_retired:
++            for key, value in RING_ENV.items():
++                if str(env.get(key)) != value:
++                    errors.append(f"{transport} requires {key}={value}")
++            channels = [str(env.get(k)) for k in ("NCCL_MIN_NCHANNELS", "NCCL_MAX_NCHANNELS")]
++            allowed = ("1", "2", "4", "8") if node_count in (3, 4) else ("1",)
++            if channels[0] not in allowed or channels[0] != channels[1]:
++                errors.append(f"{transport} requires matching NCCL_MIN_NCHANNELS and NCCL_MAX_NCHANNELS in {', '.join(allowed)}")
+         for key in FORBIDDEN_RING_KEYS:
+             if env.get(key):
+                 errors.append(f"{transport} cannot override topology/algorithm through {key}")
+diff --git a/tests/oneshot_sim/simulate.c b/tests/oneshot_sim/simulate.c
+index 5a7bb5f..c1e6264 100644
+--- a/tests/oneshot_sim/simulate.c
++++ b/tests/oneshot_sim/simulate.c
+@@ -921,6 +921,7 @@ static void host_op_ring4_test(void) {
+     }
+     while (atomic_load(&host_op_done) < world) {
+         progress();
++        usleep(10);
+     }
+     for (int r = 0; r < world; r++) pthread_join(th[r], NULL);
+     for (int i = 0; i < 1000; i++) progress();
+@@ -1016,6 +1017,7 @@ static void cutthrough_ring4_test(uint32_t seed) {
+     }
+     while (atomic_load(&cutthrough_done) < world) {
+         progress();
++        usleep(10);
+     }
+     for (int r = 0; r < world; r++) pthread_join(th[r], NULL);
+     for (int i = 0; i < 4000; i++) progress();
+@@ -1042,6 +1044,7 @@ static void host_op_chain3_test(void) {
+     }
+     while (atomic_load(&host_op_done) < world) {
+         progress();
++        usleep(10);
+     }
+     for (int r = 0; r < world; r++) pthread_join(th[r], NULL);
+     for (int i = 0; i < 1000; i++) progress();
+@@ -1980,6 +1983,227 @@ static void mesh_chain3_test(void) {
+     mesh_mode = 0;
+ }
+ 
++
++struct mesh_a2av_arg {
++    int rank;
++    int world;
++    size_t send_off;
++    size_t recv_off;
++    size_t stride;
++    uint64_t send_b[4];
++    uint64_t recv_b[4];
++    size_t ctrl_off;
++};
++
++static void *mesh_a2av_rank_thread(void *arg) {
++    struct mesh_a2av_arg *a = (struct mesh_a2av_arg *)arg;
++    roce_mesh_t *m = mesh_ranks[a->rank];
++    uint8_t *slab = (uint8_t *)m->slab_ptr;
++    uint32_t slot = 0;
++    uint64_t seq = 0;
++    assert(roce_mesh_worker_enqueue_alltoallv(
++        m, a->send_off, a->recv_off, a->stride, a->send_b, a->recv_b, &slot, &seq) == 0);
++    uint64_t *db = (uint64_t *)(slab + roce_mesh_worker_doorbell_off(a->ctrl_off, slot));
++    uint64_t *dn = (uint64_t *)(slab + roce_mesh_worker_done_off(a->ctrl_off, slot));
++    __atomic_store_n(db, seq, __ATOMIC_RELEASE);
++    while (__atomic_load_n(dn, __ATOMIC_ACQUIRE) < seq) {
++        assert(!roce_mesh_failed(m));
++        usleep(50);
++    }
++    return NULL;
++}
++
++static void mesh_alltoallv_test(int mode) {
++    /* mode: 0 = switched4, 1 = ring4 (2-hop relay), 3 = chain3 (middle rank-0 relay) */
++    mesh_mode = 1;
++    const int nw = (mode == 3) ? 3 : 4;
++    const size_t ctrl_bytes = roce_mesh_worker_ctrl_bytes();
++    const size_t usable_sz = 16u * 1024u * 1024u;
++    const size_t slab_sz = usable_sz + ctrl_bytes;
++    uint8_t *slabs[4] = {NULL, NULL, NULL, NULL};
++    roce_mesh_blob_t blobs[4];
++    for (int r = 0; r < nw; r++) {
++        assert(posix_memalign((void **)&slabs[r], 4096, slab_sz) == 0);
++        memset(slabs[r], 0, slab_sz);
++        roce_mesh_t *m = mesh_ranks[r] = calloc(1, sizeof(*m));
++        m->rank = r;
++        m->world = nw;
++        m->ring4 = mode;
++        m->n_hca = (mode == 1) ? 4 : ((mode == 3 && r == 0) ? 4 : 2);
++        m->n_stripes = 2;
++        m->slab_ptr = slabs[r];
++        m->slab_bytes = slab_sz;
++        if (mode == 1) {
++            m->dir_peer[0] = (r + 1) & 3;
++            m->dir_peer[1] = (r + 3) & 3;
++        } else if (mode == 3) {
++            m->dir_peer[0] = (r == 1) ? 0 : (r == 0 ? 2 : -1);
++            m->dir_peer[1] = (r == 2) ? 0 : (r == 0 ? 1 : -1);
++        }
++        m->ctrl_rx_off = 0u;
++        m->ctrl_tx_off = m->ctrl_rx_off + (size_t)ROCE_MESH_CTRL_SLOTS * ROCE_MESH_CTRL_SLOT_BYTES;
++        m->ctrl_fwd_off = m->ctrl_tx_off + (size_t)ROCE_MESH_MAX_WORLD * ROCE_MESH_CTRL_SLOT_BYTES;
++        size_t off = m->ctrl_fwd_off + (size_t)ROCE_MESH_CTRL_SLOTS * ROCE_MESH_CTRL_SLOT_BYTES;
++        if (mode == 1 || mode == 3) {
++            size_t desc_bytes = (2u * (size_t)ROCE_MESH_RELAY_SLOTS * sizeof(roce_mesh_relay_desc_t) + 4095u) & ~(size_t)4095u;
++            m->relay_desc_off = off; off += desc_bytes;
++            m->relay_credit_off = off; off += 4096u;
++            m->relay_data_off = off;
++            off += 2u * (size_t)ROCE_MESH_RELAY_SLOTS * ROCE_MESH_RELAY_CHUNK;
++        }
++        m->aux_bytes = off;
++        assert(posix_memalign((void **)&m->aux_buf, 4096, m->aux_bytes) == 0);
++        memset(m->aux_buf, 0, m->aux_bytes);
++
++        memset(&blobs[r], 0, sizeof(blobs[r]));
++        blobs[r].abi = ROCE_MESH_ABI_VERSION;
++        blobs[r].world = (uint32_t)nw;
++        blobs[r].rank = (uint32_t)r;
++        blobs[r].ring4 = (uint32_t)mode;
++        blobs[r].slab_addr = (uint64_t)(uintptr_t)m->slab_ptr;
++        blobs[r].slab_bytes = m->slab_bytes;
++        blobs[r].aux_addr = (uint64_t)(uintptr_t)m->aux_buf;
++        blobs[r].aux_bytes = m->aux_bytes;
++        blobs[r].n_hca = (uint8_t)m->n_hca;
++        blobs[r].n_stripes = (uint8_t)m->n_stripes;
++        for (int h = 0; h < m->n_hca; h++) {
++            m->hca[h].slab_mr = calloc(1, sizeof(struct ibv_mr));
++            m->hca[h].aux_mr = calloc(1, sizeof(struct ibv_mr));
++            m->hca[h].slab_mr->lkey = m->hca[h].slab_mr->rkey = (uint32_t)(500 + r * 8 + h);
++            m->hca[h].aux_mr->lkey = m->hca[h].aux_mr->rkey = (uint32_t)(700 + r * 8 + h);
++            m->hca[h].gid_index = 3 + h;
++            m->hca[h].mtu = IBV_MTU_4096;
++            m->hca[h].max_inline_data = ROCE_MAX_INLINE_DATA;
++            blobs[r].slab_rkey[h] = m->hca[h].slab_mr->rkey;
++            blobs[r].aux_rkey[h] = m->hca[h].aux_mr->rkey;
++            blobs[r].mtu[h] = IBV_MTU_4096;
++        }
++        uint32_t qpn = (uint32_t)(3000 + r * 64);
++        if (mode == 1 || mode == 3) {
++            int edge = 0;
++            for (int dir = 0; dir < 2; dir++) {
++                int nb = m->dir_peer[dir];
++                if (nb < 0) continue;
++                for (int rl = 0; rl < 2; rl++) {
++                    int h = edge * 2 + rl;
++                    m->dir_hca[dir][rl] = h;
++                    blobs[r].dir_hca[dir][rl] = (uint8_t)h;
++                    m->dir_direct_cq[dir][rl] = calloc(1, sizeof(struct ibv_cq));
++                    struct ibv_qp *q = m->dir_direct_qp[dir][rl] = calloc(1, sizeof(*q));
++                    q->source = r; q->dest = nb; q->hca = h; q->cq = m->dir_direct_cq[dir][rl]; q->qp_num = qpn++;
++                    blobs[r].dir_direct_qpn[dir][rl] = q->qp_num;
++                }
++                int h0 = m->dir_hca[dir][0];
++                int h1 = m->dir_hca[dir][1];
++                m->dir_relay_hop1_cq[dir] = calloc(1, sizeof(struct ibv_cq));
++                struct ibv_qp *q1 = m->dir_relay_hop1_qp[dir] = calloc(1, sizeof(*q1));
++                q1->source = r; q1->dest = nb; q1->hca = h0; q1->cq = m->dir_relay_hop1_cq[dir]; q1->qp_num = qpn++;
++                blobs[r].dir_relay_hop1_qpn[dir] = q1->qp_num;
++
++                m->dir_relay_hop2_cq[dir] = calloc(1, sizeof(struct ibv_cq));
++                struct ibv_qp *q2 = m->dir_relay_hop2_qp[dir] = calloc(1, sizeof(*q2));
++                q2->source = r; q2->dest = nb; q2->hca = h1; q2->cq = m->dir_relay_hop2_cq[dir]; q2->qp_num = qpn++;
++                blobs[r].dir_relay_hop2_qpn[dir] = q2->qp_num;
++
++                m->dir_ctrl_cq[dir] = calloc(1, sizeof(struct ibv_cq));
++                struct ibv_qp *qc = m->dir_ctrl_qp[dir] = calloc(1, sizeof(*qc));
++                qc->source = r; qc->dest = nb; qc->hca = h0; qc->cq = m->dir_ctrl_cq[dir]; qc->qp_num = qpn++;
++                blobs[r].dir_ctrl_qpn[dir] = qc->qp_num;
++                edge++;
++            }
++        } else {
++            for (int p = 0; p < nw; p++) {
++                if (p == r) continue;
++                for (int rl = 0; rl < 2; rl++) {
++                    m->sw_hca[p][rl] = rl;
++                    blobs[r].sw_hca[p][rl] = (uint8_t)rl;
++                    m->sw_direct_cq[p][rl] = calloc(1, sizeof(struct ibv_cq));
++                    struct ibv_qp *q = m->sw_direct_qp[p][rl] = calloc(1, sizeof(*q));
++                    q->source = r; q->dest = p; q->hca = rl; q->cq = m->sw_direct_cq[p][rl]; q->qp_num = qpn++;
++                    blobs[r].sw_direct_qpn[p][rl] = q->qp_num;
++                }
++                m->sw_ctrl_cq[p] = calloc(1, sizeof(struct ibv_cq));
++                struct ibv_qp *qc = m->sw_ctrl_qp[p] = calloc(1, sizeof(*qc));
++                qc->source = r; qc->dest = p; qc->hca = 0; qc->cq = m->sw_ctrl_cq[p]; qc->qp_num = qpn++;
++                blobs[r].sw_ctrl_qpn[p] = qc->qp_num;
++            }
++        }
++    }
++    for (int r = 0; r < nw; r++) {
++        assert(roce_mesh_connect(mesh_ranks[r], blobs, (size_t)nw * sizeof(blobs[0])) == 0);
++        assert(roce_mesh_start(mesh_ranks[r]) == 0);
++        assert(roce_mesh_worker_start(mesh_ranks[r], usable_sz, 10000) == 0);
++    }
++
++    mesh_prog_ring4 = mode;
++    atomic_store_explicit(&mesh_prog_stop, 0, memory_order_release);
++    pthread_t pth;
++    assert(pthread_create(&pth, NULL, mesh_progress_thread, NULL) == 0);
++
++    const uint64_t matrix_pool[6] = {0u, 96u, 256u, 1000u, 65536u, 1600u * 1024u};
++    const size_t stride = 2u * 1024u * 1024u;
++    const size_t send_off = 0u;
++    const size_t recv_off = 8u * 1024u * 1024u;
++
++    for (int round = 0; round < 3; round++) {
++        uint64_t mat[4][4] = {{0}};
++        for (int s = 0; s < nw; s++) {
++            for (int d = 0; d < nw; d++) {
++                if (s == d) continue;
++                mat[s][d] = matrix_pool[(s * 5 + d * 3 + round * 2) % 6];
++                uint8_t *tx = slabs[s] + send_off + (size_t)d * stride;
++                for (size_t j = 0; j < (size_t)mat[s][d]; j++) {
++                    tx[j] = (uint8_t)((s * 41u + d * 17u + round * 7u + j) & 0xFFu);
++                }
++            }
++            memset(slabs[s] + recv_off, 0xA5, (size_t)nw * stride);
++        }
++        pthread_t rth[4];
++        struct mesh_a2av_arg args[4];
++        for (int r = 0; r < nw; r++) {
++            memset(&args[r], 0, sizeof(args[r]));
++            args[r].rank = r;
++            args[r].world = nw;
++            args[r].send_off = send_off;
++            args[r].recv_off = recv_off;
++            args[r].stride = stride;
++            args[r].ctrl_off = usable_sz;
++            for (int p = 0; p < nw; p++) {
++                args[r].send_b[p] = mat[r][p];
++                args[r].recv_b[p] = mat[p][r];
++            }
++            assert(pthread_create(&rth[r], NULL, mesh_a2av_rank_thread, &args[r]) == 0);
++        }
++        for (int r = 0; r < nw; r++) pthread_join(rth[r], NULL);
++        for (int d = 0; d < nw; d++) {
++            for (int s = 0; s < nw; s++) {
++                if (s == d) continue;
++                uint8_t *rx = slabs[d] + recv_off + (size_t)s * stride;
++                for (size_t j = 0; j < (size_t)mat[s][d]; j++) {
++                    uint8_t exp = (uint8_t)((s * 41u + d * 17u + round * 7u + j) & 0xFFu);
++                    assert(rx[j] == exp);
++                }
++            }
++        }
++    }
++
++    atomic_store_explicit(&mesh_prog_stop, 1, memory_order_release);
++    pthread_join(pth, NULL);
++
++    for (int r = 0; r < nw; r++) {
++        assert(!roce_mesh_failed(mesh_ranks[r]));
++        roce_mesh_worker_stop(mesh_ranks[r]);
++        roce_mesh_stop(mesh_ranks[r]);
++    }
++    for (int k = 0; k < 256; k++) mesh_progress(mode);
++    for (int r = 0; r < nw; r++) {
++        roce_mesh_destroy(mesh_ranks[r]);
++        mesh_ranks[r] = NULL;
++        free(slabs[r]);
++    }
++    mesh_mode = 0;
++}
++
+ int main(void) {
+     for(stripes=1;stripes<=2;stripes++) {
+         world=3;ring4=0;run(1000,0);
+@@ -2019,10 +2243,13 @@ int main(void) {
+     mesh_idle_relay_cpu_test(1);
+     mesh_idle_relay_cpu_test(0);
+     mesh_worker_failure_test();
++    mesh_alltoallv_test(0);
++    mesh_alltoallv_test(1);
++    mesh_alltoallv_test(3);
+     placement();
+     gid_selection();
+     assert(inline_payloads > 0);
+-    printf("PASS: direct3/chain3/ring4/mesh4, 1/2/4 paths, single-lane+inline(%llu), cutthrough(%llu/%llu), host-op+futex, broadcast+exchange, sliced exchange(%llu), p2p credit ring, mesh worker failure, bidirectional byte balance, independent directions, no duplicate packs, wrap, delayed DMA, stop/errors, thread placement, GID selection by address (%llu writes)\n", (unsigned long long)inline_payloads, (unsigned long long)cutthrough_progress_writes, (unsigned long long)cutthrough_relay_chunks, (unsigned long long)sliced_chunks, (unsigned long long)messages);
++    printf("PASS: direct3/chain3/ring4/mesh4, 1/2/4 paths, single-lane+inline(%llu), cutthrough(%llu/%llu), host-op+futex, broadcast+exchange, sliced exchange(%llu), p2p credit ring, mesh worker failure, mesh alltoallv, bidirectional byte balance, independent directions, no duplicate packs, wrap, delayed DMA, stop/errors, thread placement, GID selection by address (%llu writes)\n", (unsigned long long)inline_payloads, (unsigned long long)cutthrough_progress_writes, (unsigned long long)cutthrough_relay_chunks, (unsigned long long)sliced_chunks, (unsigned long long)messages);
+ }
+ 
+ /* Setup/teardown stubs. Contexts are supplied by setup; no fake successful NIC discovery. */
+diff --git a/tests/test_direct_mesh.py b/tests/test_direct_mesh.py
+index 1f47ab9..7628c78 100644
+--- a/tests/test_direct_mesh.py
++++ b/tests/test_direct_mesh.py
+@@ -144,5 +144,35 @@ class DirectMeshExportTest(unittest.TestCase):
+         self.assertEqual(src.count("max_chunk = self._gather_chunk_bytes()"), 2)
+ 
+ 
++    def test_roce_mesh_header_declares_alltoallv_collectives(self) -> None:
++        hdr = (
++            Path(__file__).resolve().parents[1]
++            / "include"
++            / "sparknet_roce_mesh.h"
++        ).read_text()
++        for sym in (
++            "ROCE_MESH_OP_ALLTOALLV = 3",
++            "roce_mesh_exchange_alltoallv",
++            "roce_mesh_worker_enqueue_alltoallv",
++        ):
++            self.assertIn(sym, hdr)
++
++    @unittest.skipUnless(_HAS_TORCH, "torch not installed")
++    def test_sparknet_distributed_exports_torch_backend(self) -> None:
++        import sparknet.distributed as sn_dist
++
++        self.assertEqual(sn_dist.SPARKNET_TORCH_BACKEND, "cpu:gloo,cuda:sparknet")
++        for sym in (
++            "SPARKNET_TORCH_BACKEND",
++            "SparkNetProcessGroupBackend",
++            "exchange_rows",
++            "get_sparknet_backend",
++            "register_sparknet_backend",
++        ):
++            self.assertIn(sym, sn_dist.__all__)
++            self.assertTrue(hasattr(sn_dist, sym))
++        self.assertEqual(sn_dist.register_sparknet_backend(), "cpu:gloo,cuda:sparknet")
++
++
+ if __name__ == "__main__":
+     unittest.main()
+diff --git a/tests/test_oneshot_cpu.py b/tests/test_oneshot_cpu.py
+index fea093c..9cceeaf 100644
+--- a/tests/test_oneshot_cpu.py
++++ b/tests/test_oneshot_cpu.py
+@@ -42,12 +42,13 @@ class ProxySimulatorTest(unittest.TestCase):
+                                     str(SIM / "simulate.c"), str(ROCE / "_roce_config.c"),
+                                     "-o", binary], capture_output=True, text=True, timeout=120)
+             self.assertEqual(build.returncode, 0, build.stderr)
+-            run = subprocess.run([binary], capture_output=True, text=True, timeout=300)
++            run = subprocess.run([binary], capture_output=True, text=True, timeout=600)
+             self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+             self.assertIn("PASS: direct3/chain3/ring4/mesh4", run.stdout)
+             self.assertIn("sliced exchange(", run.stdout)
+             self.assertIn("p2p credit ring", run.stdout)
+             self.assertIn("mesh worker failure", run.stdout)
++            self.assertIn("mesh alltoallv", run.stdout)
+             self.assertIn("thread placement", run.stdout)
+             self.assertIn("GID selection by address", run.stdout)
+ 
+diff --git a/tests/test_topology.py b/tests/test_topology.py
+index 7a0d40e..0b8672b 100644
+--- a/tests/test_topology.py
++++ b/tests/test_topology.py
+@@ -496,5 +496,29 @@ class GidTableTest(unittest.TestCase):
+         self.assertIs(discover.gid_ipv4, gids.gid_ipv4)
+ 
+ 
++
++class NcclRetiredRenderTest(unittest.TestCase):
++    def test_oneshot_profiles_without_nccl_base_emit_zero_nccl_variables(self) -> None:
++        from sparknet.topology import render
++
++        for name, transport in (
++            ("tp4-ring", "oneshot-ring4"),
++            ("tp3-chain", "oneshot-chain3"),
++            ("tp3-triangle", "oneshot-direct"),
++            ("switched", "oneshot-switched"),
++        ):
++            doc = example(name)
++            base = {"VLLM_DISABLE_PYNCCL": "1"}
++            for node in doc["nodes"]:
++                env = render.node_environment(doc, node, transport=transport, base=base)
++                nccl_keys = [k for k in env if k.startswith("NCCL_")]
++                self.assertEqual(nccl_keys, [], f"{name} emitted {nccl_keys}")
++                self.assertTrue(any(k.startswith("SPARKNET_ROCE_") for k in env))
++                self.assertEqual(
++                    render.environment_problems({**base, **env}, transport, len(doc["nodes"])),
++                    [],
++                )
++
++
+ if __name__ == "__main__":
+     unittest.main()
+-- 
+2.43.0
+

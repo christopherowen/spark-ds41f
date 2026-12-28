@@ -154,8 +154,12 @@ def main() -> None:
         raise RuntimeError("oneshot collectives requested but unavailable; refusing a fallback-only pass")
     if roce_topology not in (None, "direct") and getattr(adapter._runtime, "topology", None) != roce_topology:
         raise RuntimeError(f"the image does not contain the requested {roce_topology} transport")
+    pynccl_disabled = os.environ.get("VLLM_DISABLE_PYNCCL", "0").strip() == "1"
     nccl = communicator.pynccl_comm
-    if nccl is None or nccl.disabled:
+    if pynccl_disabled:
+        if nccl is not None and not getattr(nccl, "disabled", False):
+            raise RuntimeError("PyNCCL communicator was unexpectedly initialized under VLLM_DISABLE_PYNCCL=1")
+    elif nccl is None or nccl.disabled:
         raise RuntimeError("PyNCCL communicator is unavailable")
 
     def wake_transport() -> None:
@@ -172,13 +176,21 @@ def main() -> None:
     if dispatch_setting is not None and (adapter is None or
             adapter._runtime.stats().get('dispatch_max_bytes') != int(dispatch_setting)):
         raise RuntimeError('image did not apply the requested independent dispatch limit')
-    # Exercise the torch NCCL group as well as vLLM's separate PyNCCL group.
+    # Exercise the control/TP collective paths without waking PyTorch's lazy
+    # ProcessGroupNCCL when PyNCCL is disabled (RoCE-only policy).
     total = args.world_size * (args.world_size + 1) // 2
-    control = torch.tensor([args.rank + 1], device=device, dtype=torch.float32)
-    dist.all_reduce(control)
-    torch.testing.assert_close(control, torch.full_like(control, total), rtol=0, atol=0)
-    dist.broadcast(control, src=0)
-    torch.testing.assert_close(control, torch.full_like(control, total), rtol=0, atol=0)
+    if pynccl_disabled:
+        cpu_control = torch.tensor([args.rank + 1], device="cpu", dtype=torch.float32)
+        dist.all_reduce(cpu_control, group=group.cpu_group)
+        torch.testing.assert_close(cpu_control, torch.full_like(cpu_control, total), rtol=0, atol=0)
+        dist.broadcast(cpu_control, src=0, group=group.cpu_group)
+        torch.testing.assert_close(cpu_control, torch.full_like(cpu_control, total), rtol=0, atol=0)
+    else:
+        control = torch.tensor([args.rank + 1], device=device, dtype=torch.float32)
+        dist.all_reduce(control)
+        torch.testing.assert_close(control, torch.full_like(control, total), rtol=0, atol=0)
+        dist.broadcast(control, src=0)
+        torch.testing.assert_close(control, torch.full_like(control, total), rtol=0, atol=0)
 
     checks = []
     before = adapter._runtime.stats()["ops_posted"] if adapter else 0
@@ -320,7 +332,11 @@ def main() -> None:
                     if proxy_before is not None:
                         expected_custom = (name == 'all_reduce' and adapter.should_custom_ar(local)) or (
                             name == 'all_gather' and adapter.should_all_gather(local, 0))
-                        row['expected_backend'] = 'oneshot' if expected_custom else 'nccl'
+                        row['expected_backend'] = (
+                            'oneshot'
+                            if expected_custom
+                            else ('direct_mesh' if pynccl_disabled else 'nccl')
+                        )
                         proxy_after = adapter._runtime.stats()
                         row['proxy_sequence_window'] = {
                             'before': proxy_before['last_seq'], 'after': proxy_after['last_seq']}

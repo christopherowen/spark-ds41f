@@ -358,15 +358,19 @@ print(f"the {len(names)} DS4.1 modules import cleanly")
 
 
 def build_projects(sources: dict) -> tuple[str, ...]:
-    """The required projects, then each listed optional project (TileLang, sparknet)."""
-    return BUILD_PROJECTS + tuple(name for name in LISTED_BUILD_PROJECTS if name in sources)
+    """The required projects (plus NCCL when listed), then each listed optional project (TileLang, sparknet)."""
+    required = ("vllm", *(("nccl",) if "nccl" in sources else ()))
+    return required + tuple(name for name in LISTED_BUILD_PROJECTS if name in sources)
 
 
 def build_contexts(inputs: dict) -> tuple[str, ...]:
+    nccl_context: tuple[str, ...] = ("nccl-source",) if "nccl" in inputs else ()
     if "spark_ds41" in inputs and inputs.get("vllm", {}).get("prebuilt_native"):
-        base: tuple[str, ...] = ("vllm-source", "nccl-source", "vllm-deletions", "spark_ds41-source")
+        base: tuple[str, ...] = ("vllm-source", *nccl_context, "vllm-deletions", "spark_ds41-source")
     else:
-        base = BUILD_CONTEXTS + (("spark_ds41-source",) if "spark_ds41" in inputs else ())
+        base = ("vllm-source", *nccl_context, "cutlass-source", "cutlass-dsl-wheels", "vllm-deletions") + (
+            ("spark_ds41-source",) if "spark_ds41" in inputs else ()
+        )
     contexts = base + tuple(f"{name}-source" for name in LISTED_BUILD_PROJECTS if name in inputs)
     contexts += (CUDA_TOOLKIT_CONTEXT,) if "cuda_toolkit" in inputs else ()
     return contexts + ((TORCH_CONTEXT,) if "torch" in inputs else ())
@@ -538,10 +542,11 @@ def final_stage(cluster: dict, stage: str | None) -> str | None:
 
 def tilelang_base_stage(inputs: dict) -> str:
     """The Dockerfile stage the TileLang runtime builds on: runtime-core-canonical
-    when the lock uses spark_ds41 on a native CUDA/prebuilt vLLM base, else
-    runtime-core (re-wired for the lock's CUDA toolkit when it lists one)."""
+    (or runtime-core-canonical-sparknet when sources.nccl is omitted) when the lock
+    uses spark_ds41 on a native CUDA/prebuilt vLLM base, else runtime-core (re-wired
+    for the lock's CUDA toolkit when it lists one)."""
     if "spark_ds41" in inputs and inputs.get("vllm", {}).get("prebuilt_native"):
-        return "runtime-core-canonical"
+        return "runtime-core-canonical" if "nccl" in inputs else "runtime-core-canonical-sparknet"
     stages = cuda_stages(inputs)
     return "runtime-core" if stages is None else stages[1]
 
@@ -609,6 +614,12 @@ def smoke_script(upstreams: dict) -> str:
                 'print("sparknet proxy ABI", load().roce_abi_version())\n'
                 'print("sparknet import smoke passed")\n'
             )
+            if "nccl" not in upstreams["sources"]:
+                script += (
+                    "from sparknet.distributed import register_sparknet_backend\n\n"
+                    'assert register_sparknet_backend() == "cpu:gloo,cuda:sparknet"\n'
+                    'print("sparknet torch.distributed backend smoke passed")\n'
+                )
         return script
     script = SMOKE_SCRIPT
     script += (
@@ -873,6 +884,11 @@ def sync_lock_and_arms(
             if spark_ds41_tree and source_labels.get(labels, "spark_ds41.tree") not in (None, spark_ds41_tree):
                 labels[source_labels.key(labels, "spark_ds41.tree")] = spark_ds41_tree
                 arm_changed = True
+            if "nccl" not in upstreams.get("sources", {}):
+                nccl_key = source_labels.key(labels, "nccl.tree")
+                if nccl_key in labels:
+                    labels.pop(nccl_key, None)
+                    arm_changed = True
         if isinstance(arm.get("notes"), str):
             new_notes = sync_arm_notes(arm["notes"], upstreams, manifest)
             if new_notes != arm["notes"]:
@@ -1409,7 +1425,7 @@ def command_build_prepare(args: argparse.Namespace) -> int:
     cluster, _, upstreams = configuration(args)
     parts = args.only.split(",") if args.only else None
     if parts:
-        optional = (*LISTED_BUILD_PROJECTS, "cuda_toolkit", "torch")
+        optional = ("nccl", *LISTED_BUILD_PROJECTS, "cuda_toolkit", "torch")
         unknown = sorted(set(parts) - set(BUILD_PARTS) - set(optional))
         if unknown:
             raise SystemExit(f"unknown build parts: {', '.join(unknown)}")
@@ -1431,7 +1447,8 @@ def command_build_prepare(args: argparse.Namespace) -> int:
     toolkit_part = tuple(part for part in ("cuda_toolkit", "torch") if part in inputs)
     default_parts = tuple(
         part for part in BUILD_PARTS
-        if (part != "cutlass" or "cutlass" in inputs)
+        if (part != "nccl" or "nccl" in inputs)
+        and (part != "cutlass" or "cutlass" in inputs)
         and (part != "wheels" or "cutlass_dsl_wheels" in inputs)
     )
     parts = parts or [*default_parts, *build_projects(inputs), *toolkit_part]
@@ -1662,7 +1679,7 @@ def command_build_image(args: argparse.Namespace) -> int:
             "VLLM_COMPILE_JOBS": str(jobs),
             "VLLM_NVCC_THREADS": str(BUILD_NVCC_THREADS),
         }
-        if max_jobs is not None:
+        if "nccl" in inputs and max_jobs is not None:
             nccl_jobs = min(BUILD_NCCL_JOBS, max_jobs)
             if isinstance(jobs, int):
                 nccl_jobs = min(nccl_jobs, jobs)
@@ -1685,7 +1702,7 @@ def command_build_image(args: argparse.Namespace) -> int:
         toolkit_stages = cuda_stages(inputs)
         if toolkit_stages is not None:
             build_args.update(CUDA_STAGE=toolkit_stages[0], RUNTIME_CORE_STAGE=toolkit_stages[1])
-        if nccl_version_code(inputs) != NCCL_VERSION_CODE:
+        if "nccl" in inputs and nccl_version_code(inputs) != NCCL_VERSION_CODE:
             build_args["NCCL_VERSION_CODE"] = str(nccl_version_code(inputs))
         stage = final_stage(cluster, runtime_stage(inputs))
         if stage is not None:
@@ -1732,6 +1749,8 @@ def command_build_image(args: argparse.Namespace) -> int:
         label = source_labels.get(image["labels"], "spark_ds41.tree")
         if label != inputs["spark_ds41"]["expected_tree"]:
             raise SystemExit(f"{tag}: label {source_labels.key(image['labels'], 'spark_ds41.tree')} is {label!r}")
+    if "nccl" not in inputs and source_labels.get(image["labels"], "nccl.tree") is not None:
+        raise SystemExit(f"{tag}: unexpected label {source_labels.key(image['labels'], 'nccl.tree')} on NCCL-free build")
     toolkit_label = source_labels.get(image["labels"], "cuda.version")
     if toolkit_label != inputs.get("cuda_toolkit", {}).get("version"):
         raise SystemExit(f"{tag}: label {source_labels.PREFIX}cuda.version is {toolkit_label!r}")
@@ -1752,7 +1771,11 @@ def command_build_image(args: argparse.Namespace) -> int:
         "deployment_commit": deployment_commit,
         "compile_jobs": jobs,
         "max_compile_jobs": max_jobs,
-        "nccl_compile_jobs": min(BUILD_NCCL_JOBS, jobs) if max_jobs is not None else BUILD_NCCL_JOBS,
+        "nccl_compile_jobs": (
+            0
+            if "nccl" not in inputs
+            else (min(BUILD_NCCL_JOBS, jobs) if max_jobs is not None else BUILD_NCCL_JOBS)
+        ),
         "smoke_cpu_limit": smoke_cpus,
         "elapsed_seconds": round(elapsed),
         "min_available_gib": round(minimum, 1),

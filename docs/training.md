@@ -121,7 +121,7 @@ example that passed and `evidence` to that record in `config/trainer.json`.
 | Shape | Settings | |
 | --- | --- | --- |
 | `tp3-triangle`, `tp3-triangle-4k`, `tp3-switched` | `DSV41_ENGRAM_ON_DISK`, `memory_options` | not qualified |
-| `tp4-ring` | `DSV41_ENGRAM_ON_DISK`, `DSV41_RING_EXCHANGE` | not qualified |
+| `tp4-ring` | `DSV41_ENGRAM_ON_DISK` | not qualified |
 | `tp4-switched` | `DSV41_ENGRAM_ON_DISK` | not qualified |
 | `tp8-switched` | none: the trainer as published | not qualified |
 

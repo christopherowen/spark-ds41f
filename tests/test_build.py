@@ -87,7 +87,7 @@ class TileLangCoreBuildTest(unittest.TestCase):
     def setUp(self) -> None:
         self.lock = spark.read_json("upstreams.lock.json")
 
-    def plan(self, lock: dict, max_compile_jobs=None) -> str:
+    def plan(self, lock: dict, max_compile_jobs=None, *, drop_nccl_label: bool = False) -> str:
         import argparse
         import contextlib
         import io
@@ -95,6 +95,8 @@ class TileLangCoreBuildTest(unittest.TestCase):
 
         output = io.StringIO()
         cluster = spark.read_cluster("config/cluster.json", "tp4-ring")
+        if drop_nccl_label:
+            cluster["container"]["expected_labels"].pop("local.spark-ds41f.nccl.tree", None)
         with mock.patch.object(spark, "configuration", return_value=(cluster, None, lock)), \
                 mock.patch.object(spark, "build_problems", return_value=[]), \
                 mock.patch.object(spark, "repository_dirty", return_value=""), \
@@ -131,6 +133,31 @@ class TileLangCoreBuildTest(unittest.TestCase):
         self.assertIn("VLLM_COMPILE_JOBS=", capped)
         self.assertIn("TILELANG_COMPILE_JOBS=", capped)
         self.assertIn("at most 2; sized from MemAvailable", capped)
+
+    def test_lock_without_nccl_skips_nccl_context_builder_and_labels(self) -> None:
+        import copy
+
+        no_nccl = copy.deepcopy(self.lock)
+        no_nccl["sources"].pop("nccl")
+        inputs = spark.build_inputs(no_nccl)
+        self.assertEqual(spark.build_projects(inputs), ("vllm", "tilelang", "sparknet"))
+        self.assertNotIn("nccl-source", spark.build_contexts(inputs))
+        self.assertEqual(spark.tilelang_base_stage(inputs), "runtime-core-canonical-sparknet")
+        self.assertIn("remove local.spark-ds41f.nccl.tree", self.plan(no_nccl, 2))
+        rendered = self.plan(no_nccl, 2, drop_nccl_label=True)
+        self.assertIn("TILELANG_BASE_STAGE=runtime-core-canonical-sparknet", rendered)
+        self.assertNotIn("nccl-source=", rendered)
+        self.assertNotIn("NCCL_SOURCE_REVISION=", rendered)
+        self.assertNotIn("NCCL_COMPILE_JOBS=", rendered)
+        self.assertNotIn("NCCL_VERSION_CODE=", rendered)
+        stages = {}
+        for block in (ROOT / "docker/Dockerfile").read_text().split("\nFROM ")[1:]:
+            header = block.splitlines()[0]
+            code = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("#"))
+            stages[header.split(" AS ")[-1] if " AS " in header else "final"] = code
+        self.assertIn("runtime-core-canonical-sparknet", stages)
+        self.assertNotIn("nccl-builder", stages["runtime-core-canonical-sparknet"])
+        self.assertNotIn("local.spark-ds41f.nccl.", stages["runtime-core-canonical-sparknet"])
 
     def test_smoke_imports_ds41_modules_cleanly(self) -> None:
         script = spark.smoke_script(self.lock)

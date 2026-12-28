@@ -257,8 +257,15 @@ def _apply_switched_direct_env(target: dict, explicit_env: dict, unset: list[str
         if key not in explicit_env:
             env.pop(key, None)
     transport = target.get("fabric", {}).get("transport")
+    nccl_retired = (
+        transport != "nccl-switched"
+        and str(env.get("VLLM_DISABLE_PYNCCL", "")) == "1"
+        and not any(k.startswith("NCCL_") for k in env)
+    )
     for key, value in SWITCHED_DIRECT_ENV.items():
         if key.startswith("SPARKNET_") and transport == "nccl-switched":
+            continue
+        if key.startswith("NCCL_") and nccl_retired:
             continue
         if key not in explicit_env and key not in unset_env:
             env[key] = value

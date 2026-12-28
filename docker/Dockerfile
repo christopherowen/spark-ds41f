@@ -585,6 +585,131 @@ for pattern in ("b12x*", "flashinfer/experimental/b12x*"):
         shutil.rmtree(entry, ignore_errors=True)
 PY
 
+# Canonical vLLM nightly base without NCCL compilation (`TILELANG_BASE_STAGE=runtime-core-canonical-sparknet`,
+# selected when `sources.nccl` is omitted from the lock). SparkNet carries every multi-node
+# serving and training collective over ConnectX-7 RoCE; the base image's stock nvidia-nccl-cu13
+# shared library stays untouched on disk solely to satisfy libtorch_cuda.so's DT_NEEDED linkage.
+FROM ${CUDA_STAGE} AS runtime-core-canonical-sparknet
+
+ENV VLLM_NO_USAGE_STATS=1 DO_NOT_TRACK=1
+
+ARG BASE_IMAGE_NAME=unrecorded
+ARG BASE_IMAGE_DIGEST=unrecorded
+ARG VLLM_UPSTREAM=unrecorded
+ARG VLLM_REF=unrecorded
+ARG VLLM_REVISION=unrecorded
+ARG VLLM_PATCH_HEAD=unrecorded
+ARG VLLM_TREE=unrecorded
+ARG SPARK_DS41_TREE=unrecorded
+ARG SPARK_DS41_VERSION=unrecorded
+ARG DEPLOYMENT_COMMIT=uncommitted
+
+LABEL org.opencontainers.image.source="https://github.com/christopherowen/spark-ds41f" \
+      org.opencontainers.image.revision="${DEPLOYMENT_COMMIT}" \
+      org.opencontainers.image.base.name="${BASE_IMAGE_NAME}" \
+      org.opencontainers.image.base.digest="${BASE_IMAGE_DIGEST}" \
+      local.spark-ds41f.vllm.upstream="${VLLM_UPSTREAM}" \
+      local.spark-ds41f.vllm.ref="${VLLM_REF}" \
+      local.spark-ds41f.vllm.revision="${VLLM_REVISION}" \
+      local.spark-ds41f.vllm.patch-head="${VLLM_PATCH_HEAD}" \
+      local.spark-ds41f.vllm.tree="${VLLM_TREE}" \
+      local.spark-ds41f.spark_ds41.tree="${SPARK_DS41_TREE}" \
+      local.spark-ds41f.spark_ds41.version="${SPARK_DS41_VERSION}"
+
+USER root
+
+COPY --from=vllm-source . /opt/spark-ds41f/candidate/vllm/
+COPY --from=spark_ds41-source . /opt/spark-ds41f/candidate/spark_ds41/
+
+RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      liburing-dev liburing2 pkg-config \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY --from=vllm-deletions deleted.txt /tmp/vllm-deleted.txt
+RUN set -eux; \
+    installed=$(python3 -c \
+      'from pathlib import Path; import vllm; print(Path(vllm.__file__).parent)'); \
+    cp -a --no-clobber "$installed"/. /opt/spark-ds41f/candidate/vllm/vllm/; \
+    while read -r relative; do \
+      [ -n "$relative" ] || continue; \
+      rm -f "/opt/spark-ds41f/candidate/vllm/vllm/$relative"; \
+      echo "kept deletion: $relative"; \
+    done < /tmp/vllm-deleted.txt; \
+    rm -f /tmp/vllm-deleted.txt
+
+RUN --mount=type=bind,from=spark-ds41-builder,source=/opt/spark_ds41,target=/tmp/spark-ds41-wheels \
+    python3 -m pip install --no-cache-dir --no-deps --force-reinstall \
+      /tmp/spark-ds41-wheels/spark_ds41-*.whl
+
+ENV PYTHONPATH=/opt/spark-ds41f/candidate/vllm
+ENV VLLM_NATIVE_CACHE_DIR=/opt/spark-ds41f/native
+
+RUN LIBRARY_PATH=/usr/local/cuda/lib64/stubs \
+    SPARK_DS41_VERSION=${SPARK_DS41_VERSION} \
+    python3 - <<'PY'
+import importlib.metadata as metadata
+import os
+import subprocess
+from pathlib import Path
+
+import torch  # noqa: F401
+from packaging.requirements import Requirement
+
+SHARED = ("nvidia-cutlass-dsl", "quack-kernels")
+for consumer in ("vllm", "quack-kernels", "flashinfer-python", "nvidia-cudnn-frontend", "tokenspeed-mla"):
+    try:
+        requirements = metadata.requires(consumer) or ()
+    except metadata.PackageNotFoundError:
+        continue
+    for raw_requirement in requirements:
+        requirement = Requirement(raw_requirement)
+        if not requirement.name.startswith(SHARED):
+            continue
+        if requirement.marker and not requirement.marker.evaluate({"extra": ""}):
+            continue
+        installed = metadata.version(requirement.name)
+        if requirement.specifier and installed not in requirement.specifier:
+            raise RuntimeError(f"{consumer} requires {requirement}, but {installed} is installed")
+
+import cutlass.base_dsl.enums  # noqa: F401
+import quack.compile_utils  # noqa: F401
+
+assert metadata.version("spark-ds41") == os.environ["SPARK_DS41_VERSION"]
+assert not Path("/opt/spark-ds41f/nccl").exists()
+for name in ("_C_stable_libtorch", "_moe_C_stable_libtorch"):
+    with open(f"/opt/spark-ds41f/candidate/vllm/vllm/{name}.abi3.so", "rb") as handle:
+        assert handle.read(4) == b"\x7fELF"
+
+from spark_ds41.direct_io import _native as direct_native
+from spark_ds41.engram_rows import _native as engram_native
+from spark_ds41.expert_slots import _native as expert_slots_native
+from spark_ds41.kv_offload import _native as kv_offload_native
+
+for label, mod in (
+    ("direct_io", direct_native),
+    ("engram_rows", engram_native),
+    ("expert_slots", expert_slots_native),
+    ("kv_offload", kv_offload_native),
+):
+    builder = getattr(mod, "prebuild", mod._build)
+    native_path = builder()
+    linked = subprocess.check_output(["ldd", str(native_path)], text=True)
+    assert "liburing.so" in linked, f"{label} was built without io_uring"
+print("canonical SparkNet NCCL-free runtime build checks passed")
+PY
+
+RUN python3 - <<'PY'
+import glob
+import shutil
+import sysconfig
+
+pure = sysconfig.get_paths()["purelib"]
+for pattern in ("b12x*", "flashinfer/experimental/b12x*"):
+    for entry in glob.glob(f"{pure}/{pattern}"):
+        shutil.rmtree(entry, ignore_errors=True)
+PY
+
 # The TileLang kernel backend: the patched TileLang replaces the base image's
 # tilelang 0.1.12 (vLLM's pin), without dependencies. The kernels themselves
 # are spark_ds41's. Every requirement must already hold; no shared package moves

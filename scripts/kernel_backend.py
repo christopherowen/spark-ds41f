@@ -140,4 +140,9 @@ def source_problems(cluster: dict, upstreams: dict, manifest: dict) -> list[str]
                 f"{source_labels.key(labels, f'{name}.tree')} to match its source manifest tree "
                 f"({manifest_name}: expected {tree!r}, profile has {actual!r}){upstreams_hint}"
             )
+    if "nccl" not in upstreams.get("sources", {}) and source_labels.get(labels, "nccl.tree") is not None:
+        errors.append(
+            f"upstreams lock omits source nccl; remove {source_labels.key(labels, 'nccl.tree')} "
+            "from container.expected_labels"
+        )
     return errors

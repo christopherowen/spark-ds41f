@@ -31,8 +31,13 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from vllm.distributed.device_communicators.pynccl import ring4_relay
 from spark_ds41.tilelang import pdl, prepare
+
+
+def ring4_relay() -> bool:
+    """Whether a four-rank exchange relays the opposite rank's rows through a
+    neighbour (`SPARKNET_ROCE_TOPOLOGY != "direct"`)."""
+    return os.environ.get("SPARKNET_ROCE_TOPOLOGY") != "direct"
 
 
 def chain3_relay() -> bool:

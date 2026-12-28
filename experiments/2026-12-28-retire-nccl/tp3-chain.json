@@ -1,0 +1,17 @@
+{
+  "notes": "retire-nccl on tp3-chain (three adjacent nodes of a four-node switchless ring, 1-0-2, zero recabling, with the middle node always as rank 0 and head=true): SPARKNET_ROCE_TOPOLOGY=chain3 with middle rank-0 host relay and fail-closed SparkNet RoCE-only DirectMesh collectives (VLLM_DISABLE_PYNCCL=1) over tp3-triangle's 1M/16-stream sizing.",
+  "extends": {
+    "config": "experiments/2026-12-28-retire-nccl/tp3-triangle.json"
+  },
+  "set": {
+    "nodes_config": "config/nodes-chain3.local.json",
+    "fabric": {
+      "transport": "oneshot-chain3"
+    },
+    "environment": {
+      "VLLM_DISABLE_PYNCCL": "1",
+      "VLLM_ENABLE_PCIE_ALLREDUCE": "0"
+    },
+    "sink": null
+  }
+}

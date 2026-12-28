@@ -2284,10 +2284,16 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         if configured_cpuset(cluster) is not None:
             capacities = cpu_capacities(run_ssh(
                 nodes, node, "sh", "-c", "grep -H . /sys/devices/system/cpu/cpu[0-9]*/cpu_capacity").stdout)
-            nccl_proxy_cpuset = str(cluster.get("environment", {}).get("NCCL_PROXY_CPUSET") or "").strip() or None
+            env_map = cluster.get("environment", {})
+            aux_cpuset = str(env_map.get("NCCL_PROXY_CPUSET") or "").strip() or None
+            if aux_cpuset is None and str(env_map.get("VLLM_DISABLE_PYNCCL", "")).strip() == "1":
+                conf_cpus = cpu_list(configured_cpuset(cluster))
+                fast = fast_cpus(capacities)
+                if fast and conf_cpus == (fast | set(range(5))) and not (set(range(5)) & fast):
+                    aux_cpuset = "0-4"
             problems.extend(cpuset_problems(node["name"], configured_cpuset(cluster),
                                             inspection["HostConfig"].get("CpusetCpus") or "", capacities,
-                                            extra_cpus=nccl_proxy_cpuset))
+                                            extra_cpus=aux_cpuset))
     problems.extend(running_image_problems(cluster, running_images))
     problems.extend(serving_problems(cluster, nodes, launches))
     if trial:
@@ -3189,7 +3195,8 @@ def command_topology_create(args: argparse.Namespace) -> int:
 
 def collective_probe_command(cluster: dict, nodes: dict, node: dict, port: int) -> list[str]:
     env = expected_environment(cluster, node)
-    env.update(NCCL_DEBUG="INFO", NCCL_DEBUG_SUBSYS="INIT,GRAPH,NET")
+    if str(env.get("VLLM_DISABLE_PYNCCL", "0")).strip() != "1":
+        env.update(NCCL_DEBUG="INFO", NCCL_DEBUG_SUBSYS="INIT,GRAPH,NET")
     command = ["docker", "run", "--rm", "--name=spark-collective-probe",
                "--network=host", "--gpus=all", "--memory=12g", "--memory-swap=12g",
                "--device=/dev/infiniband:/dev/infiniband:rwm", "--cap-add=IPC_LOCK",
