@@ -2,8 +2,8 @@
 
 - **Date:** 2026-12-28
 - **Status:** written, not run yet
-- **Base commit:** `exp/2026-12-28-even-misses`, which is 46ee1b2cb28 of `exp/2026-12-28-one-spark-decode` (candidate-91 r12 with that day's decode changes and the 96-row prompt
-  kernels) with a long prompt's missing experts spread over the layers
+- **Base commit:** `exp/2026-12-28-even-misses`, which is 2c5b6873489 of `exp/2026-12-28-one-spark-gains` (candidate-91 r13 with that day's decode changes, the 96-row prompt
+  kernels and expert slots from freed memory) with a long prompt's missing experts spread over the layers
 - **One variable:** what the CPU does between a layer's routes and its expert kernels in a prompt chunk. Three steps.
 
 ## Question
@@ -35,13 +35,13 @@ Outputs do not change: which path a layer takes has always depended on what is i
 
 ## Runs
 
-`node.sh` does all of it on one dgx node with 64 KiB pages (profile `tp1`, 5,640 slots, image r12 with each version's `spark_ds41` mounted): the tests, then boots in the order
+`node.sh` does all of it on one dgx node with 64 KiB pages (`tp1.json`: image r10 with each version's `spark_ds41` mounted, the same number of slots for all): the tests, then boots in the order
 
 `base-1 even-1 gaps-1 gaps-2 even-2 base-2`, and last three short ones with marks: `marks-flat marks-base marks-gaps`.
 
 | Version | What it is |
 |---|---|
-| base | 46ee1b2cb28 |
+| base | 2c5b6873489 |
 | even | and `exp/2026-12-28-even-misses` |
 | gaps | and this change |
 | flat | base without the 96-row prompt kernels (`no-tall.patch`, reversed), only with marks |

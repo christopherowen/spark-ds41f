@@ -1,5 +1,5 @@
 {
-  "notes": "candidate-91 r12's one-Spark profile for 64 KiB pages, with the spark_ds41 that arm.sh unpacks. Its own checkout, container and folder for saved prompts, so that those of the served release stay as they are.",
+  "notes": "candidate-91 r13's one-Spark profile for 64 KiB pages in the image of r10, with the spark_ds41 that arm.sh unpacks and the shared vocabulary of 2026-12-28-memory-for-experts. Its own checkout, container and folder for saved prompts, so that those of the served release stay as they are. node.sh makes tp1.local.json from it, with the number of slots.",
   "extends": {
     "config": "experiments/2026-12-27-candidate-91/tp1.json"
   },
@@ -21,14 +21,35 @@
           "{checkout}/cache/engine",
           "/usr/local/lib/python3.14/dist-packages/spark_ds41",
           "ro"
+        ],
+        [
+          "{checkout}/cache/vllm/vllm/tokenizers/hf.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/tokenizers/hf.py",
+          "ro"
+        ],
+        [
+          "{checkout}/cache/vllm/vllm/tokenizers/deepseek_v41.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/tokenizers/deepseek_v41.py",
+          "ro"
         ]
-      ]
+      ],
+      "image": "spark-ds41f:exp-candidate-91-r10",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "35c6b5a0532713da0fbe6252dddcfd1463931d7386e2da8459446f1bd73cc05e",
+        "local.spark-ds41f.sparknet.tree": "70ad65b64ee3dfa7e7ae177f954e1d81f001e79b",
+        "local.spark-ds41f.vllm.tree": "92ceaa8738717fadbe818f5b49401f728adf84ff",
+        "local.spark-ds41f.vllm.patch-head": "4d506b050df6298cfa18c2cdfd43a744ae8f64aa"
+      }
     },
     "kv_offload": {
-      "capacity_gb": 32
+      "capacity_gb": 16
     },
     "deployment": {
       "path": "{home}/prompt-gaps/repo"
+    },
+    "expert_offload": {
+      "global_slots": 5640,
+      "prefill_memory_slots": 526
     }
   }
 }

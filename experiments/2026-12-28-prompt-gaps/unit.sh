@@ -14,5 +14,5 @@ docker run --rm --name prompt-gaps-unit --gpus all --network none --ipc host --c
     -v "$tree/packages/spark_ds41/spark_ds41:/t/spark_ds41:ro" -v "$tree/packages/spark_ds41/tests:/t/tests:ro" \
     -v "$PWD/cache/unit-jit:/cache" -v "$PWD/experiments/2026-12-28-prompt-gaps:/e:ro" -w /t \
     -e PYTHONDONTWRITEBYTECODE=1 -e HF_HUB_OFFLINE=1 -e TILELANG_CACHE_DIR=/cache/tilelang -e CUDA_CACHE_PATH=/cache/nv-compute -e OMP_NUM_THREADS=8 \
-    --entrypoint python3 "${IMAGE:-spark-ds41f:exp-candidate-91-r12}" ${SCRIPT:--m pytest -p no:cacheprovider -q --maxfail=20} "$@" > "$out" 2>&1
+    --entrypoint python3 "${IMAGE:-spark-ds41f:exp-candidate-91-r10}" ${SCRIPT:--m pytest -p no:cacheprovider -q --maxfail=20} "$@" > "$out" 2>&1
 code=$?; echo "exit $code" >> "$out"; echo "$(date -u +%T) $(basename "$out"): $(tail -2 "$out" | xargs)"; exit $code

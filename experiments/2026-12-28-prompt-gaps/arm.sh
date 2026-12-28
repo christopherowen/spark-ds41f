@@ -6,11 +6,14 @@
 set -uo pipefail
 name=$1 version=$2 groups=$3; out=$(realpath -m "$4")/$1
 cd "$(git rev-parse --show-toplevel)"
-here=experiments/2026-12-28-prompt-gaps profile=$here/tp1.json engine=prompt-gaps
+here=experiments/2026-12-28-prompt-gaps profile=$here/tp1.local.json engine=prompt-gaps
 [[ -z $(docker ps -q) ]] || { echo "a container runs on this node"; exit 1; }
 rm -rf cache/engine && mkdir -p "$out" cache/engine cache/kv
 sudo -n rm -f cache/kv/kv_slots.bin # each boot starts without saved prompts
 git archive "$version:packages/spark_ds41/spark_ds41" | tar -x -C cache/engine || exit 1
+rm -rf cache/vllm && mkdir -p cache/vllm # the image's files that the shared vocabulary patches
+docker run --rm --network none --entrypoint tar "$(jq -r .set.container.image $profile)" -C /opt/spark-ds41f/candidate/vllm -c vllm/tokenizers tests/tokenizers_ | tar -x -C cache/vllm || exit 1
+for change in experiments/2026-12-28-memory-for-experts/vllm/*.patch; do patch -s -p1 -d cache/vllm < "$change" || exit 1; done
 if [[ -n ${MARKS:-} ]]; then  # the second patch fits versions with this change
     marks=marks.patch; grep -q SPLIT_MIN_ROWS cache/engine/expert_slots/cache.py && marks=marks-gaps.patch
     patch -s -p1 -d cache/engine < "$here/$marks" || exit 1
@@ -20,7 +23,7 @@ until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do 
 health() {  # the drive slows itself down when it gets hot
     echo "$1: $(sudo -n nvme smart-log /dev/nvme0n1 | awk -F: '/^temperature|Trans Count|Total Time/{gsub(/[ \t]+/, " "); printf "%s;", $0}') gpu $(nvidia-smi --query-gpu=temperature.gpu,clocks.sm --format=csv,noheader)"
 }
-{ date -u +%FT%TZ; health before; hostname; git rev-parse HEAD "$version"; echo "marks ${MARKS:-no} flat ${FLAT:-no}"; } > "$out/summary.txt"
+{ date -u +%FT%TZ; health before; hostname; git rev-parse HEAD "$version"; echo "marks ${MARKS:-no} flat ${FLAT:-no} $(jq -c .set.expert_offload $profile)"; } > "$out/summary.txt"
 bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape > "$out/start.txt" 2>&1
 code=$?
 echo "start exit $code" | tee -a "$out/summary.txt"
