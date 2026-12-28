@@ -19,6 +19,11 @@ until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do 
 echo "$(date -u +%FT%TZ) $name $commit $3" > "$out/summary.txt"
 bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --unqualified-shape > "$out/start.txt" 2>&1
 code=$?; echo "start exit $code" | tee -a "$out/summary.txt"
+if [[ $code != 0 ]]; then  # the first start of new kernels compiles them beside the loaded model, and the memory guard may stop it
+    until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done
+    bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --unqualified-shape > "$out/start-2.txt" 2>&1
+    code=$?; echo "second start exit $code" | tee -a "$out/summary.txt"
+fi
 if [[ $code == 0 ]]; then
     python3 $here/client.py http://127.0.0.1:8000 "$out/client.json" "$groups" 2>&1 | tee "$out/client.txt"
 fi

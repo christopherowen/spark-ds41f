@@ -5,7 +5,7 @@
 #   all    boots after the tests, only if none failed
 #   more   unit tests, then the kernels with the best four certified only within 0.75 of the best, with the shipped directions and with
 #          directions fitted on other text, and steps joined to 24, 48 and 100 rows; about 12 minutes
-#   gap    two boots with that; about 22 minutes. Uses the engine file the other boots left, and leaves it
+#   gap    a third boot of the change as it was and two with that; about 35 minutes. Uses the engine file the other boots left, and leaves it
 # Runs only while the holder in ~/spark-hold.json is "one-spark work: two-pass-head" (or "... output head"), keeps its heartbeat while it
 # runs, and stops at the first failed test. It never stops an engine it did not start. Results: ~/two-pass-head/out.
 set -uo pipefail
@@ -62,13 +62,15 @@ more() {
     done
     run join100-served bench.py /t/here/join100-served.json --join 100 --check
 }
-gap() {  # two boots more, with the best four certified only as far as relaxed acceptance looks
-    for name in gap-1 gap-2; do
+gap() {  # change-3 stands in for a boot whose start failed; then two with the best four certified only as far as relaxed acceptance looks
+    local before=d7bb5d70cd97e24453429bff83e44016c27713fb
+    for arm in change-3:$before gap-1:$change gap-2:$change; do
+        name=${arm%%:*}
         ours || { echo "the hold has changed hands; stopping before $name"; exit 1; }
         (( $(df --output=avail -BG ~ | tail -1 | tr -dc 0-9) >= 40 )) || { echo "less than 40 GiB free; stopping before $name"; exit 1; }
-        $here/boot.sh $name $change boot straight,four,kinds,sampled $out
+        $here/boot.sh $name ${arm##*:} boot straight,four,kinds,sampled $out
     done
-    python3 $here/compare.py $out base-1 change-1 base-2 change-2 gap-1 gap-2 | tee $out/compare-gap.txt
+    python3 $here/compare.py $out base-1 base-2 change-2 change-3 gap-1 gap-2 | tee $out/compare-gap.txt
 }
 case ${1:-} in
 tests) tests ;;
