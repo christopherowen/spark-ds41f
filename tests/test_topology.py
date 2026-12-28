@@ -400,11 +400,12 @@ class TopologyTest(unittest.TestCase):
         for node in chain_example["nodes"]:
             env = topology.node_environment(cluster, node)
             self.assertEqual(env["SPARKNET_ROCE_TOPOLOGY"], "chain3")
-            self.assertEqual(env["NCCL_RUNTIME_CONNECT"], "1")
+            self.assertEqual([k for k in env if k.startswith(("NCCL_", "TORCH_NCCL_"))], [])
+            peer_hcas = json.loads(env["SPARKNET_ROCE_PEER_HCAS"])
             expected_peers = {"1", "2"} if node["rank"] == 0 else {"0"}
-            self.assertEqual(set(json.loads(env["SPARKNET_ROCE_PEER_HCAS"])), expected_peers)
+            self.assertEqual(set(peer_hcas), expected_peers)
             expected_hca_count = 4 if node["rank"] == 0 else 2
-            self.assertEqual(len(env["NCCL_IB_HCA"].lstrip("=").split(",")), expected_hca_count)
+            self.assertEqual(sum(len(hcas) for hcas in peer_hcas.values()), expected_hca_count)
 
         cand_base = copy.deepcopy(self.base)
         cand_base["upstreams_config"] = cluster["upstreams_config"]
