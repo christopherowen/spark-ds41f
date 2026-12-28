@@ -1,0 +1,27 @@
+== before-plain
+already imported: []
+plain: saved after 269.088 s, 602741526 polls; the save's thread waited 66851 times, 4.03 ms each; it imported 902 modules: {'tvm': 532, 'tilelang': 334, 'z3': 10, 'spark_ds41.expert_slots': 4, 'vllm': 3, 'spark_ds41.engram_rows': 3, 'spark_ds41.tilelang': 3, 'cuda': 3, 'spark_ds41.worker': 2, 'statistics': 1, 'tilelang_cython_wrapper': 1, '_engram_rows_reader': 1}
+exit 0
+== before-again
+already imported: []
+plain: saved after 271.644 s, 610305454 polls; the save's thread waited 63947 times, 4.25 ms each; it imported 902 modules: {'tvm': 532, 'tilelang': 334, 'z3': 10, 'spark_ds41.expert_slots': 4, 'vllm': 3, 'spark_ds41.engram_rows': 3, 'cuda': 3, 'spark_ds41.tilelang': 3, 'spark_ds41.worker': 2, '_ast_unparse': 1, 'tilelang_cython_wrapper': 1, 'statistics': 1}
+exit 0
+== before-short
+already imported: []
+interval=0.0005: saved after 15.902 s, 33712965 polls; the save's thread waited 31973 times, 0.50 ms each; it imported 902 modules: {'tvm': 532, 'tilelang': 334, 'z3': 10, 'spark_ds41.expert_slots': 4, 'cuda': 3, 'spark_ds41.engram_rows': 3, 'spark_ds41.tilelang': 3, 'vllm': 3, 'spark_ds41.worker': 2, 'statistics': 1, '_engram_rows_reader': 1, '_ast_unparse': 1}
+exit 0
+== before-imported
+already imported: ['spark_ds41.engram_rows.rows', 'spark_ds41.expert_slots.cache']
+imported: saved after 0.161 s, 357818 polls; the save's thread waited 41 times, 3.94 ms each; it imported 1 modules: {'_engram_rows_reader': 1}
+exit 0
+== before-paused
+already imported: []
+paused: saved after 0.383 s, 226 polls; the save's thread waited 168 times, 2.28 ms each; it imported 902 modules: {'tvm': 532, 'tilelang': 334, 'z3': 10, 'spark_ds41.expert_slots': 4, 'spark_ds41.engram_rows': 3, 'spark_ds41.tilelang': 3, 'cuda': 3, 'vllm': 3, 'spark_ds41.worker': 2, 'statistics': 1, '_engram_rows_reader': 1, 'spark_ds41.prompt_memory': 1}
+exit 0
+== after-plain
+already imported: []
+plain: saved after 0.016 s, 35078 polls; the save's thread waited 6 times, 2.68 ms each; it imported 0 modules: {}
+exit 0
+== the new test
+before: 1 failed, 1 passed, 14 warnings in 3.62s
+after: 2 passed, 14 warnings in 2.96s
