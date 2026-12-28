@@ -1,6 +1,6 @@
 # Freed GPU memory that `MemAvailable` does not show
 
-**Status: cause found, no memory is lost. Two changes are tested and ready: one for the engine and its tests, one for the nodes (`vm.percpu_pagelist_high_fraction=768`), which is set on no node yet.** With 64 KiB pages, Linux keeps up to 788 MiB
+**Status: cause found, no memory is lost. Change 1, for the engine and its tests, is tested and taken. Change 2, a kernel setting for the nodes, works but is not taken: the owner decided on 2026-12-29 that a change in code goes before extra Linux tuning. It is set on no node.** With 64 KiB pages, Linux keeps up to 788 MiB
 of freed GPU memory on a list of the CPU that freed it. `MemFree`, `MemAvailable` and CUDA's own free number leave these lists out. The memory
 is free and the next allocation on that CPU takes it. Base commit: `f952a8872d0`.
 
@@ -115,9 +115,12 @@ The failure in between was in the test: its reading before the moves left out wh
 empties PyTorch's cache first. Two earlier forms of the change, which passed on `dgx4`, are in the history of this branch (`b45bd65e9fc`, `4919afb64c4`).
 
 Not covered: PyTorch takes its part of a long prompt's memory after the thread is free again, and `prepare_memory` empties PyTorch's cache before steps of 1,024 to
-4,095 rows. If the thread changes CPUs there, a list can still hide up to 788 MiB. That is what change 2 is for.
+4,095 rows. If the thread changes CPUs there, a list can still hide up to 788 MiB. `exp/2026-12-29-memory-on-one-cpu` closes this in code.
 
-## Change 2: a limit for the lists
+## Change 2: a limit for the lists (not taken)
+
+**Decision of the owner, 2026-12-29:** where a change in code is possible, it is taken instead of extra Linux tuning. `vm.percpu_pagelist_high_fraction` stays at its default on every node, and
+neither branch below is merged. They stay as a record. What change 1 leaves open is closed in code instead, on `exp/2026-12-29-memory-on-one-cpu`.
 
 Branch `exp/2026-12-28-cpu-list-limit`, one commit on the base, `4bd9acbf7fd` (the same change on candidate-91 r14: `exp/2026-12-28-fix-cpu-list-limit`, `fa8bc0e2d73`): the memory service of the 64 KiB kernel sets `vm.percpu_pagelist_high_fraction=768`
 at boot, and the doctor checks it (`tests/test_kernel_readiness.py`: 34 pass). It is set on no node. By calculation from the source:
@@ -157,11 +160,10 @@ NODE_OWNER_AGREED=yes ./limits.sh OUTDIR HOLDER 0 128 768 768 128 0             
 PART=worst NODE_OWNER_AGREED=yes ./limits.sh OUTDIR HOLDER 0 128 768 768 128 0   # about 90 seconds
 ```
 
-**To set it for good**, on every node: `sudo scripts/configure-swap`, then restart `spark-ds41f-kernel-memory.service` or reboot. The doctor warns where it is missing and reports nodes that
+**How it would be set for good** (not done, see the decision above), on every node: `sudo scripts/configure-swap`, then restart `spark-ds41f-kernel-memory.service` or reboot. The doctor warns where it is missing and reports nodes that
 differ. Writing 0 to the setting undoes it at once.
 
 ## Open
 
-- A boot of the engine with the limit.
-- With the limit on every node, holding the thread on one CPU is no longer needed there and could be removed.
+- The moments that change 1 does not cover: `exp/2026-12-29-memory-on-one-cpu`.
 - What fills the page cache on `dgx4` at 36 MiB/s.
