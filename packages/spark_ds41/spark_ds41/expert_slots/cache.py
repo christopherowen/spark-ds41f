@@ -453,14 +453,30 @@ class _CUmemAccess(ctypes.Structure):
 MAP_GRANULE = 2 << 20
 
 
+def _create_memory(cuda: Any, nbytes: int, device_id: int) -> ctypes.c_uint64:
+    """GPU memory that is not mapped yet."""
+    handle = ctypes.c_uint64()
+    prop = _CUmemProp(type=1, location_type=1, location_id=device_id)
+    err = cuda.cuMemCreate(
+        ctypes.byref(handle), ctypes.c_size_t(nbytes), ctypes.byref(prop), ctypes.c_uint64(0)
+    )
+    if err != 0:
+        raise RuntimeError(f"cuMemCreate of {nbytes} bytes failed with CUDA error {err}")
+    return handle
+
+
+_Pieces = Sequence[tuple[ctypes.c_uint64, int]]
+
+
 class _MappedDeviceArray:
     """GPU memory at one address whose end, from byte ``body``, can come and go.
 
     ``map_tail`` and ``unmap_tail`` allocate and free it. Nothing may use the tail while it
-    is unmapped, and the GPU must be idle when it goes.
+    is unmapped, and the GPU must be idle when it goes. ``pieces``, (handle, bytes) each, are
+    the memory of the body if the caller brings it.
     """
 
-    def __init__(self, nbytes: int, body: int, device_id: int) -> None:
+    def __init__(self, nbytes: int, body: int, device_id: int, pieces: _Pieces = ()) -> None:
         self._cuda = ctypes.CDLL("libcuda.so.1")
         self.size = _align_up(max(1, nbytes), MAP_GRANULE)
         self.body = min(self.size, _align_up(body, MAP_GRANULE))
@@ -471,7 +487,7 @@ class _MappedDeviceArray:
             "cuMemAddressReserve", ctypes.byref(self._base), ctypes.c_size_t(self.size),
             ctypes.c_size_t(MAP_GRANULE), ctypes.c_uint64(0), ctypes.c_uint64(0),
         )
-        self._map(0, self.body)
+        self._map(0, self.body, pieces)
         self.__cuda_array_interface__ = {
             "shape": (nbytes,),
             "typestr": "|u1",
@@ -484,25 +500,35 @@ class _MappedDeviceArray:
         if err != 0:
             raise RuntimeError(f"{name} failed with CUDA error {err}")
 
-    def _map(self, start: int, nbytes: int) -> None:
+    def _map(self, start: int, nbytes: int, pieces: _Pieces = ()) -> None:
         if nbytes <= 0 or start in self._handles:
             return
-        prop = _CUmemProp(type=1, location_type=1, location_id=self.device_id)
-        access = _CUmemAccess(1, self.device_id, 3)
-        handle, size = ctypes.c_uint64(), ctypes.c_size_t(nbytes)
-        address = ctypes.c_uint64(self._base.value + start)
-        self._call(
-            "cuMemCreate", ctypes.byref(handle), size, ctypes.byref(prop), ctypes.c_uint64(0)
-        )
+        at = start
+        for handle, size in pieces or (
+            (_create_memory(self._cuda, nbytes, self.device_id), nbytes),
+        ):
+            self._map_handle(at, size, handle)
+            at += size
+        self._set_access(start, nbytes)
+
+    def _map_handle(self, start: int, nbytes: int, handle: ctypes.c_uint64) -> None:
         try:
             self._call(
-                "cuMemMap", address, size, ctypes.c_size_t(0), handle, ctypes.c_uint64(0)
+                "cuMemMap", ctypes.c_uint64(self._base.value + start), ctypes.c_size_t(nbytes),
+                ctypes.c_size_t(0), handle, ctypes.c_uint64(0),
             )
         except RuntimeError:
             self._cuda.cuMemRelease(handle)
             raise
         self._handles[start] = (handle, nbytes)
-        self._call("cuMemSetAccess", address, size, ctypes.byref(access), ctypes.c_size_t(1))
+
+    def _set_access(self, start: int, nbytes: int) -> None:
+        if nbytes > 0:
+            access = _CUmemAccess(1, self.device_id, 3)
+            self._call(
+                "cuMemSetAccess", ctypes.c_uint64(self._base.value + start),
+                ctypes.c_size_t(nbytes), ctypes.byref(access), ctypes.c_size_t(1),
+            )
 
     def _unmap(self, start: int) -> None:
         if start in self._handles:
@@ -510,6 +536,18 @@ class _MappedDeviceArray:
             address = ctypes.c_uint64(self._base.value + start)
             self._call("cuMemUnmap", address, ctypes.c_size_t(nbytes))
             self._call("cuMemRelease", handle)
+
+    def let_go(self) -> None:
+        """Unmap everything and leave the memory to whoever has the handles."""
+        for start, (_, nbytes) in self._handles.items():
+            self._call(
+                "cuMemUnmap", ctypes.c_uint64(self._base.value + start), ctypes.c_size_t(nbytes)
+            )
+        self._handles.clear()
+
+    @property
+    def address(self) -> int:
+        return int(self._base.value)
 
     @property
     def tail_bytes(self) -> int:
@@ -542,6 +580,133 @@ class _MappedDeviceArray:
             if self._base.value:
                 self._cuda.cuMemAddressFree(self._base, ctypes.c_size_t(self.size))
                 self._base.value = 0
+
+
+class _SortedMemory:
+    """GPU memory for ``needs``, (bytes, side) each, with the two sides in different halves
+    of the DRAM. See ``halves``.
+
+    A process gets memory from either half and is not told from which. So this takes more than
+    it needs, up to ``most`` bytes and while the node has ``keep`` bytes available, finds
+    out where each piece lies, and frees the rest. ``MemoryError`` if the node has too little.
+    Pieces that mix both halves are used last. Side 0 gets the half with more memory.
+    """
+
+    LARGE = 64 << 20  # smaller handles cost more of the node's memory
+    SMALL = MAP_GRANULE  # for what is left of a size
+    # Twice this is the difference in time between a piece of one half and one of the other.
+    CLEAR = 0.02
+
+    def __init__(
+        self,
+        needs: Sequence[tuple[int, int]],
+        device_id: int,
+        *,
+        most: int,
+        keep: int,
+    ) -> None:
+        self._cuda = ctypes.CDLL("libcuda.so.1")
+        self._device = torch.device("cuda", device_id)
+        self._keep = keep
+        start = time.perf_counter()
+        wanted = {self.LARGE: [0, 0], self.SMALL: [0, 0]}
+        for nbytes, side in needs:
+            nbytes = _align_up(nbytes, MAP_GRANULE)
+            wanted[self.LARGE][side] += nbytes // self.LARGE
+            wanted[self.SMALL][side] += nbytes % self.LARGE // self.SMALL
+        self._need = sum(size * sum(counts) for size, counts in wanted.items())
+        self._free: dict[int, list[ctypes.c_uint64]] = {self.LARGE: [], self.SMALL: []}
+        try:
+            large, small = sum(wanted[self.LARGE]), sum(wanted[self.SMALL])
+            self._create(self.LARGE, large, max(0, most - self._need) // self.LARGE)
+            self._create(self.SMALL, small, small)
+            scores = self._scores()
+        except BaseException:
+            self.release()
+            raise
+        if scores is None:
+            logger.info("The memory for the expert slots shows no two halves and stays as it came")
+            return
+        if sum(size * np.sign(own).sum() for size, own in scores.items()) < 0:
+            scores = {size: -own for size, own in scores.items()}
+        gib = np.zeros(3)
+        for size, own in scores.items():
+            self._free[size] = [self._free[size][i] for i in np.argsort(-own, kind="stable")]
+            one, other = np.count_nonzero(own > self.CLEAR), np.count_nonzero(own < -self.CLEAR)
+            gib += np.array([one, other, own.size - one - other]) * size / 2**30
+        logger.info(
+            "Sorted %.1f GiB for %.1f GiB of expert slots by the half of the DRAM in %.2f s: "
+            "%.2f GiB in one for %.2f, %.2f in the other for %.2f, %.2f in both",
+            gib.sum(),
+            self._need / 2**30,
+            time.perf_counter() - start,
+            gib[0],
+            sum(size * counts[0] for size, counts in wanted.items()) / 2**30,
+            gib[1],
+            sum(size * counts[1] for size, counts in wanted.items()) / 2**30,
+            gib[2],
+        )
+
+    def _create(self, size: int, count: int, extra: int) -> None:
+        """Take ``count`` pieces, and up to ``extra`` while the node has memory to spare."""
+        for i in range(count + extra):
+            # The node goes down if the GPU takes all of its memory: look before each step.
+            if i * size % self.LARGE == 0:
+                available = _mem_available_bytes() - self.LARGE
+                if i >= count and available < self._keep:
+                    return
+                if available < self._keep - KEEP_TOLERANCE:
+                    raise MemoryError(
+                        f"{self._need / 2**30:.1f} GiB for expert slots would leave the node "
+                        f"less than {(self._keep - KEEP_TOLERANCE) / 2**30:.1f} GiB"
+                    )
+            self._free[size].append(_create_memory(self._cuda, size, self._device.index))
+
+    def _scores(self) -> dict[int, np.ndarray] | None:
+        """For each size where its pieces lie: above zero for one half, below for the other."""
+        from . import halves
+
+        pieces = [(handle, size) for size, free in self._free.items() for handle in free]
+        total = sum(size for _, size in pieces)
+        scratch = _MappedDeviceArray(total, total, self._device.index, pieces)
+        try:
+            # Look at eight places of a large piece, and three times at a small one.
+            base, of, at = scratch.address, [], []
+            for i, (_, size) in enumerate(pieces):
+                looks = 8 if size == self.LARGE else 3
+                step = size // looks if size == self.LARGE else 0
+                of += [i] * looks
+                at += [base + k * step for k in range(looks)]
+                base += size
+            places = np.asarray(at, dtype=np.int64)
+            known = halves.two_kinds(places, device=self._device)
+            if known is None:
+                return None
+            each = halves.compare(places, known, sweeps=2, device=self._device)
+            score = np.bincount(of, each) / np.bincount(of)
+        finally:
+            torch.cuda.synchronize(self._device)
+            scratch.let_go()
+        sizes = np.array([size for _, size in pieces])
+        return {size: score[sizes == size] for size in self._free}
+
+    def take(self, nbytes: int, side: int) -> list[tuple[ctypes.c_uint64, int]]:
+        nbytes = _align_up(nbytes, MAP_GRANULE)
+        taken = []
+        for size, count in (
+            (self.LARGE, nbytes // self.LARGE),
+            (self.SMALL, nbytes % self.LARGE // self.SMALL),
+        ):
+            free = self._free[size]
+            taken += [(free.pop(0 if side == 0 else -1), size) for _ in range(count)]
+        return taken
+
+    def release(self) -> None:
+        """Free what nobody took. The kernel hands out next what was freed last: side 1's."""
+        for free in self._free.values():
+            for handle in free:
+                self._cuda.cuMemRelease(handle)
+            free.clear()
 
 
 @dataclass(frozen=True)
@@ -2507,6 +2672,12 @@ BORROW_MIN_ROWS = 1024
 MEMORY_BACK_STEPS = 4
 MEMORY_BACK_MIN_AVAILABLE = 3 << 30
 MEMORY_BACK_RETRY_STEPS = 256
+# Slots with less memory than this are not worth sorting it.
+SORT_MIN_BYTES = 8 << 30
+# What the node keeps while the slots choose from all of its memory, and by how much less it
+# may be if they need it: memory costs a little more than its size.
+SORT_KEEP_AVAILABLE = 8 << 30
+KEEP_TOLERANCE = 512 << 20
 
 
 class GlobalExpertSlotPool:
@@ -3042,6 +3213,44 @@ class GlobalExpertSlotPool:
         )
         return min(MAX_STAGING_PIECES, max(1, self.total_slots * per_slot))
 
+    def _array_slot_bytes(self) -> list[tuple[int, int]]:
+        """(bytes a slot, side) of the arrays of ``_ensure_allocated``, in its order. A kernel
+        reads the tiles and the scale codes of a role together, so they are on one side."""
+        m = self.meta
+        w13 = (
+            m.w13_tiles_slot_bytes,
+            m.w13_codes_slot_bytes,
+            m.w13_tails_slot_bytes if m.tail_13 > 0 else 0,
+            m.w13_base_slot_bytes,
+        )
+        w2 = (
+            m.w2_tiles_slot_bytes,
+            m.w2_codes_slot_bytes,
+            m.w2_tails_slot_bytes if m.tail_2 > 0 else 0,
+            m.w2_base_slot_bytes,
+        )
+        return [(n, side) for side, sizes in enumerate((w13, w2)) for n in sizes if n > 0]
+
+    def _sorted_pieces(self) -> list[_Pieces]:
+        """Memory for the arrays of ``_ensure_allocated``: W1/W3 of all slots in one half of the
+        DRAM and W2 in the other, so that every expert lies so, whichever slot it gets.
+
+        The model's other weights already have theirs: they get the first of the memory that
+        ``cluster start`` put in order, which is all in one half.
+        """
+        sizes = [(n * self.mapped_slots, side) for n, side in self._array_slot_bytes()]
+        pieces: list[_Pieces] = [()] * len(sizes)
+        if self.memory_slots == 0 or sum(n for n, _ in sizes) < SORT_MIN_BYTES:
+            return pieces
+        memory = _SortedMemory(
+            sizes, self.device.index or 0, most=_mem_available_bytes(), keep=SORT_KEEP_AVAILABLE
+        )
+        # If a half is too small, the largest arrays get some of the other.
+        for i in sorted(range(len(sizes)), key=lambda i: sizes[i][0]):
+            pieces[i] = memory.take(*sizes[i])
+        memory.release()
+        return pieces
+
     def _ensure_allocated(self) -> None:
         if self._allocated:
             return
@@ -3055,14 +3264,16 @@ class GlobalExpertSlotPool:
         # Each role's slots in the order of its pack record, as the CPU can write them.
         self._slot_writes: dict[str, list[torch.Tensor]] = {"w13": [], "w2": []}
 
+        pieces = self._sorted_pieces()
+
         def slots(role: str, shape: tuple[int, ...], dtype: torch.dtype) -> torch.Tensor:
             if self.slot_memory == "pinned":
                 writable, held = alloc_pinned_aligned(shape, dtype, device=self.device)
             elif self.memory_slots > 0:
                 nbytes = math.prod(shape) * dtype.itemsize
-                array = _MappedDeviceArray(
-                    nbytes, nbytes // S * self.mapped_slots, self.device.index or 0
-                )
+                body = nbytes // S * self.mapped_slots
+                own = pieces[len(self._mapped_arrays)]
+                array = _MappedDeviceArray(nbytes, body, self.device.index or 0, own)
                 self._mapped_arrays.append(array)
                 raw = torch.as_tensor(array, device=self.device)
                 writable = held = raw.view(dtype).view(shape)
