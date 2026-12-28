@@ -2070,57 +2070,6 @@ static int enqueue_one_bg_req(
     return 0;
 }
 
-static int submit_pool_w13_meta(
-    expert_slot_reader_t *r,
-    unsigned f,
-    unsigned e,
-    unsigned d,
-    unsigned *sqes_added,
-    char *err_buf,
-    size_t err_cap
-) {
-    off_t base_off = (off_t)(r->pool_header_bytes[f] + (size_t)e * r->expert_stride);
-    while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
-           !staging_ready(r, &r->w13_meta_free_top, 1u, true)) {
-        if (*sqes_added > 0u) {
-            int sret_bp = submit_queued(r);
-            if (sret_bp < 0) {
-                snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
-                return -1;
-            }
-            r->submissions++;
-            *sqes_added = 0;
-        }
-        if (reap_cqe_batch(r, 32u, err_buf, err_cap) < 0) {
-            return -1;
-        }
-    }
-    unsigned mslot = r->w13_meta_free[--r->w13_meta_free_top];
-    unsigned meta_bidx = r->tile_buffers + mslot / r->meta_spc;
-    struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
-    if (sqe_meta == NULL) {
-        sqe_meta = next_sqe(r, err_buf, err_cap);
-        if (sqe_meta == NULL) {
-            return -1;
-        }
-        r->submissions++;
-        *sqes_added = 0;
-    }
-    prep_pool_sqe(
-        r,
-        sqe_meta,
-        f,
-        r->meta_staging + (size_t)mslot * r->meta_slot_stride,
-        r->w13_meta_aligned_bytes,
-        base_off + (off_t)r->w13_tiles_slot_bytes,
-        meta_bidx,
-        make_sqe_tag(d, KIND_W13_META, mslot, r->w13_meta_aligned_bytes)
-    );
-    r->pending_w13++;
-    (*sqes_added)++;
-    return 0;
-}
-
 static int submit_pool_w13_range(
     expert_slot_reader_t *r,
     unsigned f,
@@ -2134,10 +2083,6 @@ static int submit_pool_w13_range(
 ) {
     size_t step_sz = r->piece_bytes;
     off_t base_off = (off_t)(r->pool_header_bytes[f] + (size_t)e * r->expert_stride);
-
-    /* Kernels need the metadata in the frame, which takes the CPU a moment: read it first. */
-    bool meta_first = need_meta && has_frame(r, d);
-    if (meta_first && submit_pool_w13_meta(r, f, e, d, sqes_added, err_buf, err_cap) < 0) return -1;
 
     for (size_t off = start_off; off < r->w13_tiles_slot_bytes; ) {
         size_t chunk = r->w13_tiles_slot_bytes - off;
@@ -2182,59 +2127,46 @@ static int submit_pool_w13_range(
         off += chunk;
     }
 
-    if (need_meta && !meta_first && submit_pool_w13_meta(r, f, e, d, sqes_added, err_buf, err_cap) < 0) return -1;
-    return 0;
-}
-
-static int submit_pool_w2_meta(
-    expert_slot_reader_t *r,
-    unsigned f,
-    unsigned e,
-    unsigned d,
-    unsigned *sqes_added,
-    char *err_buf,
-    size_t err_cap
-) {
-    off_t w2_base_off =
-        (off_t)(r->pool_header_bytes[f] + (size_t)e * r->expert_stride + r->w13_role_bytes);
-    while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
-           !staging_ready(r, &r->w2_meta_free_top, 1u, true)) {
-        if (*sqes_added > 0u) {
-            int sret_bp = submit_queued(r);
-            if (sret_bp < 0) {
-                snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
+    if (need_meta) {
+        while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
+               !staging_ready(r, &r->w13_meta_free_top, 1u, true)) {
+            if (*sqes_added > 0u) {
+                int sret_bp = submit_queued(r);
+                if (sret_bp < 0) {
+                    snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
+                    return -1;
+                }
+                r->submissions++;
+                *sqes_added = 0;
+            }
+            if (reap_cqe_batch(r, 32u, err_buf, err_cap) < 0) {
+                return -1;
+            }
+        }
+        unsigned mslot = r->w13_meta_free[--r->w13_meta_free_top];
+        unsigned meta_bidx = r->tile_buffers + mslot / r->meta_spc;
+        struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
+        if (sqe_meta == NULL) {
+            sqe_meta = next_sqe(r, err_buf, err_cap);
+            if (sqe_meta == NULL) {
                 return -1;
             }
             r->submissions++;
             *sqes_added = 0;
         }
-        if (reap_cqe_batch(r, 32u, err_buf, err_cap) < 0) {
-            return -1;
-        }
+        prep_pool_sqe(
+            r,
+            sqe_meta,
+            f,
+            r->meta_staging + (size_t)mslot * r->meta_slot_stride,
+            r->w13_meta_aligned_bytes,
+            base_off + (off_t)r->w13_tiles_slot_bytes,
+            meta_bidx,
+            make_sqe_tag(d, KIND_W13_META, mslot, r->w13_meta_aligned_bytes)
+        );
+        r->pending_w13++;
+        (*sqes_added)++;
     }
-    unsigned mslot = r->w2_meta_free[--r->w2_meta_free_top];
-    unsigned meta_bidx = r->tile_buffers + mslot / r->meta_spc;
-    struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
-    if (sqe_meta == NULL) {
-        sqe_meta = next_sqe(r, err_buf, err_cap);
-        if (sqe_meta == NULL) {
-            return -1;
-        }
-        r->submissions++;
-        *sqes_added = 0;
-    }
-    prep_pool_sqe(
-        r,
-        sqe_meta,
-        f,
-        r->meta_staging + (size_t)mslot * r->meta_slot_stride + r->w13_meta_aligned_bytes,
-        r->w2_meta_aligned_bytes,
-        w2_base_off + (off_t)r->w2_tiles_slot_bytes,
-        meta_bidx,
-        make_sqe_tag(d, KIND_W2_META, mslot, r->w2_meta_aligned_bytes)
-    );
-    r->pending_w2++;
-    (*sqes_added)++;
     return 0;
 }
 
@@ -2252,10 +2184,6 @@ static int submit_pool_w2_range(
     size_t step_sz = r->piece_bytes;
     off_t w2_base_off =
         (off_t)(r->pool_header_bytes[f] + (size_t)e * r->expert_stride + r->w13_role_bytes);
-
-    /* Kernels need the metadata in the frame, which takes the CPU a moment: read it first. */
-    bool meta_first = need_meta && has_frame(r, d);
-    if (meta_first && submit_pool_w2_meta(r, f, e, d, sqes_added, err_buf, err_cap) < 0) return -1;
 
     for (size_t off = start_off; off < r->w2_tiles_slot_bytes; ) {
         size_t chunk = r->w2_tiles_slot_bytes - off;
@@ -2300,7 +2228,46 @@ static int submit_pool_w2_range(
         off += chunk;
     }
 
-    if (need_meta && !meta_first && submit_pool_w2_meta(r, f, e, d, sqes_added, err_buf, err_cap) < 0) return -1;
+    if (need_meta) {
+        while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
+               !staging_ready(r, &r->w2_meta_free_top, 1u, true)) {
+            if (*sqes_added > 0u) {
+                int sret_bp = submit_queued(r);
+                if (sret_bp < 0) {
+                    snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
+                    return -1;
+                }
+                r->submissions++;
+                *sqes_added = 0;
+            }
+            if (reap_cqe_batch(r, 32u, err_buf, err_cap) < 0) {
+                return -1;
+            }
+        }
+        unsigned mslot = r->w2_meta_free[--r->w2_meta_free_top];
+        unsigned meta_bidx = r->tile_buffers + mslot / r->meta_spc;
+        struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
+        if (sqe_meta == NULL) {
+            sqe_meta = next_sqe(r, err_buf, err_cap);
+            if (sqe_meta == NULL) {
+                return -1;
+            }
+            r->submissions++;
+            *sqes_added = 0;
+        }
+        prep_pool_sqe(
+            r,
+            sqe_meta,
+            f,
+            r->meta_staging + (size_t)mslot * r->meta_slot_stride + r->w13_meta_aligned_bytes,
+            r->w2_meta_aligned_bytes,
+            w2_base_off + (off_t)r->w2_tiles_slot_bytes,
+            meta_bidx,
+            make_sqe_tag(d, KIND_W2_META, mslot, r->w2_meta_aligned_bytes)
+        );
+        r->pending_w2++;
+        (*sqes_added)++;
+    }
     return 0;
 }
 
