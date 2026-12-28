@@ -29,3 +29,23 @@ one of each step between. Keep it if
 
 The boots between only show where a loss comes from. If the final state fails, a step that passes by itself needs its own
 two boots before it is kept.
+
+## Commands
+
+On the node, with its checkout detached at this branch's published commit and the hold file taken:
+
+```bash
+experiments/2026-12-28-send-guesses-well/unit.sh /tmp/unit.txt
+```
+
+```bash
+R=experiments/2026-12-28-send-guesses-well; for a in "base-1 base" "12-1 12" "123-1 123" "all-1 all" "all-2 all" "base-2 base"; do $R/arm.sh $a straight,four,mid,long $R/runs; done
+```
+
+```bash
+R=experiments/2026-12-28-send-guesses-well; python3 $R/compare.py $R/runs base-1 base-2 12-1 123-1 all-1 all-2
+```
+
+`steps.txt` names the commit whose `spark_ds41` each step runs. The client is that of `2026-12-28-start-kernels-before-reads`:
+four requests to warm up, then 16 prompts one at a time with 256 tokens each (8 prose, 8 code), the same 16 four at a time,
+six prompts of 400 to 3,500 tokens and two of about 30,000, all at temperature 0.
