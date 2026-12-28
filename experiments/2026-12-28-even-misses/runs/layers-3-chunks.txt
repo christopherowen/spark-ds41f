@@ -1,0 +1,20 @@
+
+today: 33.9 s for 3 chunks
+  chunk 0: 14.38 s, 5.35 of them waiting; 7361 read; not there when a layer needs them: 361 355 354 361 348 348 358 351 360 351 358 350 362 351 348 350 355 354 354 352
+  chunk 1:  9.78 s, 0.75 of them waiting; 2459 read; not there when a layer needs them: 48 60 57 67 71 62 58 68 66 60 53 59 68 56 60 68 270 353 351 224
+  chunk 2:  9.77 s, 0.73 of them waiting; 2489 read; not there when a layer needs them: 65 58 64 68 73 64 61 68 71 56 50 67 71 60 65 93 348 358 270 193
+
+misses spread evenly: 32.6 s for 3 chunks
+  chunk 0: 14.38 s, 5.35 of them waiting; 7361 read; not there when a layer needs them: 361 355 354 361 348 348 358 351 360 351 358 350 362 351 348 350 355 354 354 352
+  chunk 1:  9.09 s, 0.06 of them waiting; 2507 read; not there when a layer needs them: 99 107 107 110 105 104 105 108 108 106 113 100 112 106 96 111 109 106 104 211
+  chunk 2:  9.10 s, 0.06 of them waiting; 2520 read; not there when a layer needs them: 104 105 107 107 107 106 108 108 113 102 110 108 115 110 101 111 105 111 105 211
+
+more read ahead: 29.0 s for 3 chunks
+  chunk 0: 10.68 s, 1.65 of them waiting; 7413 read; not there when a layer needs them: 361 217 224 230 216 218 228 219 230 219 228 218 232 219 218 220 225 223 223 221
+  chunk 1:  9.17 s, 0.14 of them waiting; 2518 read; not there when a layer needs them: 1 6 4 5 5 3 2 7 2 6 5 1 4 4 3 9 173 215 221 49
+  chunk 2:  9.11 s, 0.07 of them waiting; 2502 read; not there when a layer needs them: 4 4 3 1 6 6 3 6 6 4 2 8 3 3 8 89 161 209 173 3
+
+both: 28.8 s for 3 chunks
+  chunk 0: 10.68 s, 1.65 of them waiting; 7464 read; not there when a layer needs them: 361 217 224 230 216 218 228 219 230 219 228 218 232 219 218 220 225 223 223 221
+  chunk 1:  9.03 s, -0.00 of them waiting; 2573 read; not there when a layer needs them: 1 6 4 5 5 3 2 7 2 6 5 1 4 4 3 9 8 2 5 73
+  chunk 2:  9.05 s, -0.00 of them waiting; 2528 read; not there when a layer needs them: 4 4 3 1 6 6 3 6 6 4 2 8 3 3 8 6 4 5 63 33
