@@ -1,10 +1,10 @@
 """The time of a prompt layer's expert kernels by the kind of memory that holds the experts.
 
-    prompt_weights.py ROUNDS [ROWS] [HEIGHT]      in the engine's image, no engine running
+    prompt_weights.py ROUNDS [ROWS] [HEIGHT] [KINDS]      in the engine's image, no engine running
 
 The plan is the one-Spark engine's (384 experts, six a row). Its kernels take 64 rows of an expert at a time: the 96-row ones exist only
 where a step of 512 rows has more routes than the 32-row ones start at, which with a table of slots is not so. HEIGHT 96 moves that start
-to 8,192 rows, and the plan then has them. Experts hold random
+to ROWS or 8,192 rows, and the plan then has them. KINDS: device,pinned,... (all four). Experts hold random
 bytes, the same in each kind of memory. Routes: some experts are popular and some are not (log-normal, sigma 1), as in prompts. A wave is
 96 experts: the most used, the least used or a random draw; "all" is the whole layer at once. Copies: 96 experts from pinned to GPU memory by a kernel on
 the same stream, the cost of moving them there instead."""
@@ -18,9 +18,10 @@ from spark_ds41.expert_slots.cache import ExpertPackMeta, GlobalExpertSlotPool, 
 from spark_ds41.tilelang import linear, moe
 from spark_ds41.tilelang.moe import MoeExpertsV41Plan, workspace_bytes
 
-ROUNDS, ROWS, HEIGHT = (int(a) for a in (sys.argv[1:] + ["32768", "64"][len(sys.argv) - 2:])[:3])
+ROUNDS, ROWS, HEIGHT = (int(a) for a in (sys.argv[1:4] + ["32768", "64"][len(sys.argv[:4]) - 2:])[:3])
+KINDS = sys.argv[4].split(",") if len(sys.argv) > 4 else ["device", "pinned", "host-node", "huge-pages"]
 if HEIGHT == 96:
-    moe.TALL_PREFILL_ROWS = 8192
+    moe.TALL_PREFILL_ROWS = min(ROWS, 8192)
 E, TOPK, HIDDEN, INTER, WAVE = 384, 6, 5120, 2304, 96
 device = torch.device("cuda", 0)
 torch.cuda.init()
@@ -63,12 +64,13 @@ def held_by(make):
     return alloc
 
 
-makers = {"device": None, "pinned": None, "host node": held_by(lambda n: cache._MappedDeviceArray(n, n, 0, n)), "huge pages": held_by(HugePages)}
+makers = {"device": None, "pinned": None, "host-node": held_by(lambda n: cache._MappedDeviceArray(n, n, 0, n)), "huge-pages": held_by(HugePages)}
 # Scale codes outside an expert's two values, a table for each layer in GPU memory: none here.
 no_exceptions = [(torch.zeros(E * n * k + 1, dtype=torch.int32, device=device), torch.zeros(1, dtype=torch.uint32, device=device))
                  for n, k in ((meta.n_blocks_13, meta.k_blocks_13), (meta.n_blocks_2, meta.k_blocks_2))]
 usual, weights, first = cache.alloc_device_aligned, {}, None
-for kind, make in makers.items():
+for kind in KINDS:
+    make = makers[kind]
     cache.alloc_device_aligned = make or usual
     try:
         pool = GlobalExpertSlotPool(meta, total_slots=E, slot_memory="pinned" if kind == "pinned" else "device", device=device)
