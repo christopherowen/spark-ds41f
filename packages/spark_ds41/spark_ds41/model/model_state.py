@@ -62,6 +62,11 @@ class DeepseekV41ModelState(DefaultModelState):
         device: torch.device,
     ):
         super().__init__(vllm_config, model, encoder_cache, device)
+        # One Spark reads most experts from the drive: the memory of the graphs that
+        # hold one kind of secondary kernels only is worth more there as expert slots.
+        self._one_secondary_graph: bool = (
+            vllm_config.parallel_config.tensor_parallel_size == 1
+        )
         runner = getattr(self, "encoder_runner", None)
         embeds = getattr(runner, "inputs_embeds", None)
         if embeds is not None and prompt_memory.enabled():
@@ -1305,10 +1310,14 @@ class DeepseekV41ModelState(DefaultModelState):
     @property
     def cudagraph_capture_cases(self) -> list[int]:
         """Capture pure-stock (0) and isolated secondary CUDA graphs for local
-        GLP/lite and/or TileLang LoRA combinations on this rank."""
+        GLP/lite and/or TileLang LoRA combinations on this rank. On one Spark every
+        secondary batch runs the graphs that hold both kinds (3): the kernels of the
+        other kind find no marked row and change nothing."""
         has_st = self._has_local_steering() or self._has_local_lite_moe()
         has_lora = self._has_local_lora()
         if has_st and has_lora:
+            if getattr(self, "_one_secondary_graph", False):
+                return [0, 3]
             return [0, 1, 2, 3]
         if has_st or has_lora:
             return [0, 1]
@@ -1389,6 +1398,8 @@ class DeepseekV41ModelState(DefaultModelState):
             if lora_ids and not lora_ids.isdisjoint(req_ids):
                 lora_active = True
         if has_st and has_lora:
+            if getattr(self, "_one_secondary_graph", False):
+                return 3 if st_active or lora_active else 0
             return int(st_active) | (int(lora_active) << 1)
         if has_st:
             return int(st_active)
