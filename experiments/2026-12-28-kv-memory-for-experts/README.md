@@ -166,3 +166,39 @@ Step 2 is closed without a boot. With 64 or 32 rows a block belongs to 6 or 12 l
 blocks that layers share are larger and the full context needs 5,312 or 5,792 blocks instead of
 5,040. They keep hardly more conversations. It would come back if the ends could not go to the
 drive.
+
+## Runs of 2026-12-28 on sp4 (4 KiB pages, kernel 7.0.0-1027)
+
+One boot with the change and one without, one after the other. The access to the node ended before
+the second pair, so there is no confidence interval yet. The figures are in `results/`.
+
+| | base (12,076 blocks, 5,472 slots) | shared (5,040 blocks, 5,560 slots) | |
+|---|---|---|---|
+| Decode, 1 request, prose | 17.35 tok/s | 17.54 | +1.1% |
+| Decode, 1 request, code | 20.91 | 21.26 | +1.7% |
+| Decode, 4 requests, prose | 26.16 | 26.65 | +1.9% |
+| Decode, 4 requests, code | 26.57 | 27.30 | +2.7% |
+| First token, 1 request, prose / code | 1.860 / 1.619 s | 1.826 / 1.576 s | -1.8 / -2.7% |
+| First token, 4 requests, prose / code | 4.033 / 4.159 s | 3.968 / 4.052 s | -1.6 / -2.6% |
+| First token, 6,000 tokens | 11.14 s | 11.09 s | -0.4% |
+| First token, 35,000 to 38,000 tokens | 21.46 s | 21.31 s | -0.7% |
+| First token, 100,000 tokens and more | 45.80 s | 45.55 s | -0.5% |
+| First token, 1,047,000 tokens | 358.1 s | 355.8 s | -0.6% |
+| Next turn from memory, first token | 0.71 s | 0.67 s | -5% |
+| Next turn after the 1,047,000 tokens, four conversations of 6,000 tokens | 4.50 s | 0.59 s | -87% |
+| Next turn after them, two short questions | 4.93 s | 1.00 s | -80% |
+| Decode after them, 1 request, prose / code | 18.15 / 22.55 | 18.39 / 22.62 | +1.3 / +0.3% |
+| Lowest available memory | 2.95 GiB | 3.03 GiB | |
+
+- `survey-shared`, an earlier boot of the change with the recorder of `kv_watch.patch` on: 17.43 and
+  21.16 tok/s with one request, first token 1.822 and 1.576 s. So the gain with one request shows in
+  both boots with the change, against one without.
+- `survey-full`: a prompt of 1,047,000 tokens used 4,894 of the 5,039 blocks at most, no request was
+  preempted, and its next turn came from memory (1,047,004 cached tokens, first token 1.22 s).
+- Today a long prompt drops the ends of all other conversations. The next turn then goes on from
+  the last whole block that the drive has, and the 189 to 377 tokens after it take 4 to 5 seconds here. A
+  short question starts afresh. With the ends on the drive both go on from where they were.
+- The survey boot stopped early in its last group: the prompt was longer than the context (error of
+  the client, corrected).
+- A second boot without the change was stopped while it started, to use its time for the comparison
+  below.
