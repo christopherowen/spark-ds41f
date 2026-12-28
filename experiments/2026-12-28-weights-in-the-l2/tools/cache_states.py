@@ -72,6 +72,17 @@ for how, after in itertools.product(("prefetch evict_last", "prefetch evict_norm
     rows.append({"12 MB by": how, "then 96 MB of": NAMES[after], "held before": before, "held after": left})
 table("left after other reads", rows)
 
+# 2b. How much of a window outlasts the expert reads of a layer (17 MiB an expert, evict_first), by the window's size and the bytes read since.
+rows = []
+for size, stream in itertools.product((8, 12, 16, 18, 20, 22), (0, 50, 150, 300)):
+    def once():
+        clean(); prefetch(A, LAST, size * MB)
+        for part in range(0, stream, 50):
+            copy(other, FIRST, 50 * MB, start=(part // 50 % 2) * 44 * MB // 4096 * 4096)
+        return held(A, bytes=size * MB)
+    rows.append({"window mb": size, "expert mb read since": stream, "held": mean_of(3, once)})
+table("a window beside expert reads", rows)
+
 # 3. Does a reader release a line that was prefetched with evict_last?
 rows = []
 for setting in (None, 0, 12 << 20):
