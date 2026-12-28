@@ -76,6 +76,18 @@ if calls:
     pool._mod = calls
 host_table = {}
 
+# Ways to wait that were tried (VARIANT), without a version of the engine for each.
+variant, waits = os.environ.get("VARIANT", ""), getattr(pool, "role_waits", None)
+if variant == "cpu":  # the CPU waits before each kernel that needs a read
+    pool.role_waits = lambda queue_w2=True: (lambda: pool.wait_role(pool._mod.ROLE_W13), pool.finish_role_waits) if pool._w2_pending else (None, None)
+elif variant == "start":  # the GPU waits, and all reads start before the kernels are launched
+    def role_waits(queue_w2=True):
+        pool.start_queued_reads()
+        return waits(queue_w2=queue_w2)
+    pool.role_waits = role_waits
+elif variant:
+    sys.exit(f"no variant {variant}")
+
 
 def routes(layer, missing):
     """Six rows of six experts: six new ones, then three known and three new a live row; the dead rows name none."""
