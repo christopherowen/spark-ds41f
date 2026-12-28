@@ -89,7 +89,8 @@ is for `tools/tiers.py` and `tools/expert_tiers.py` to say. Known before and fix
    (An earlier version of this list gave 412 to 3,072 tokens, from dividing the rows by four; that was wrong.) The comment at
    `DECODE_1BIT_MAX_ROWS` records what the one-bit kernels gained where they ran: 5.7 ms over 40 layers at 512 rows, 28.3 ms on a 568-row prompt. Fix, written and not yet run: `run` gives them
    `defer_out`, and the exchange copies its rows from there; the kernel's sum can now add the shared expert to a part of the rows (a Spark may hold its own only), and `run` waits for the second
-   half of the shared expert first. `expert_tiers.py`, arms `split_before` and `split_after`; test `test_a_split_step_gets_the_one_bit_kernels`.
+   half of the shared expert first. Two Sparks keep their experts in slots, where such a step ran on the older 16-row kernels; `expert_slots/cache.py` now passes `defer_out` on, for every
+   length, so a long prompt there also no longer allocates a second output beside the runner's. `expert_tiers.py`, arms `split_before` and `split_after`; test `test_a_split_step_gets_the_one_bit_kernels`.
 4. **Experts on one and two Sparks:** 16-row tiles up to 1,023 rows, as the slot table moves the start of the 32-row ones from 86 to 1,024 rows. With 384 experts and 6 routes a row
    that is up to 16 routes an expert, so many experts are read twice.
 5. **Attention** counts launched rows, and work is in the live ones. The split kernel of one Spark serves up to 4 rows, and the smallest decode launch has 6: decode never uses it. Four Sparks

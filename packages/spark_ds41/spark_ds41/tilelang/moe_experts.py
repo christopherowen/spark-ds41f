@@ -791,6 +791,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     next_lookahead=getattr(self, "_next_lookahead", None),
                     lookahead_hidden=hidden_states,
                     allow_banded=False,
+                    **({"defer_out": output} if self.defer_combine else {}),
                     **({"direct_roce": direct_handle} if use_direct_roce else {}),
                 )
                 if use_direct_roce:

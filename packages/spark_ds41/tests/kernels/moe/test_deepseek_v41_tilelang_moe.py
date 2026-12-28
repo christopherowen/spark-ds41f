@@ -1415,9 +1415,12 @@ def test_a_split_step_gets_the_one_bit_kernels(monkeypatch, intermediate, sparks
     num_experts, topk, hidden = 32, 6, 5120
     w13_packed, w13_sf, _ = _experts(num_experts, 2 * intermediate, hidden, 211)
     w2_packed, w2_sf, _ = _experts(num_experts, hidden, intermediate, 212)
+    slots = {}
+    if sparks == 2:  # experts in slots, as two Sparks serve them
+        slots["expert_to_slot"] = torch.arange(num_experts, dtype=torch.int32, device=DEVICE)
     plan = _plan(
         num_experts, topk, hidden, intermediate, swiglu_limit=LIMIT,
-        out_dtype=torch.float32,
+        out_dtype=torch.float32, slot_map=bool(slots), world_size=sparks,
     )  # fmt: skip
     weights = plan.prepare_weights(w13_packed, w13_sf, w2_packed, w2_sf)
     x = (torch.randn((rows, hidden), generator=_gen(3), device=DEVICE) * 0.5).bfloat16()
@@ -1440,7 +1443,7 @@ def test_a_split_step_gets_the_one_bit_kernels(monkeypatch, intermediate, sparks
 
     def run(addend, **options):
         return plan.run(
-            tokens, ids, route_weights, weights, None, shared=addend, **options
+            tokens, ids, route_weights, weights, None, shared=addend, **slots, **options
         )
 
     whole = lambda: torch.full(
