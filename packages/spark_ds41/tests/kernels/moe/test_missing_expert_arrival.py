@@ -2,7 +2,9 @@
 """The kernels of missing experts read each half of an expert's weights only after its wait."""
 from __future__ import annotations
 
+import ctypes
 import os
+import threading
 import time
 
 import pytest
@@ -10,7 +12,7 @@ import torch
 
 from spark_ds41.expert_slots.cache import ExpertPackMeta, GlobalExpertSlotPool, pack_layer_experts
 from spark_ds41.tilelang import linear
-from spark_ds41.tilelang.moe import MoeExpertsV41Plan
+from spark_ds41.tilelang.moe import MoeExpertsV41Plan, workspace_bytes
 
 from .test_expert_pool_fast_decode import _make_random_weights
 
@@ -81,6 +83,78 @@ def test_kernels_read_each_half_only_after_its_wait(layer, late):
         )
         assert asked == ["w13", "w2"]
         assert torch.equal(got, want)
+
+
+class _Gates:
+    """Waits on the GPU of the current stream, each opened from here."""
+
+    def __init__(self, count):
+        self.words = torch.zeros(count, dtype=torch.int32, pin_memory=True)
+        self.wait = ctypes.CDLL("libcuda.so.1").cuStreamWaitValue32_v2
+        self.wait.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint32, ctypes.c_uint]
+        self.stream = torch.cuda.current_stream().cuda_stream
+
+    def close(self, gate):
+        assert self.wait(self.stream, self.words.data_ptr() + 4 * gate, 1, 0) == 0
+
+    def open(self, gate):
+        self.words[gate] = 1
+
+
+def test_kernels_launched_early_read_nothing_before_it_is_there(layer):
+    """All kernels are launched while the GPU still waits, first for the routes, then for W1 and
+    W3, then for W2. A kernel that reads its tile list or its weights before its turn, as one
+    chained to the kernel ahead may, reads those of the call before or wrong weights."""
+    plan, weights, x = layer
+    generator = torch.Generator().manual_seed(9)
+    topk_weights = torch.softmax(torch.randn(ROWS, TOPK, device="cuda"), -1)
+    held = [[part.clone() for part in _parts(role)] for role in weights]
+    side = torch.cuda.Stream()
+    workspace = torch.zeros(
+        workspace_bytes(plan.workspace_specs(ROWS, torch.int64)), dtype=torch.uint8, device="cuda"
+    )
+
+    def outputs(ids, slots, **waits):
+        _, layout, y = plan.run_routed(
+            x, ids, topk_weights, weights, workspace, expert_to_slot=slots, **waits
+        )
+        return layout, y
+
+    def kept(layout, y):
+        return y[layout["route_pos"][:4].reshape(-1).long()].clone()
+
+    def arrive(role):
+        with torch.cuda.stream(side):
+            for part, right in zip(_parts(weights[role]), held[role]):
+                part.copy_(right)
+        side.synchronize()
+
+    for turn in range(8):
+        before, now = _routes(generator), _routes(generator)
+        want = kept(*outputs(*now))
+        outputs(*before)  # leaves its own tile list and rows in the workspace
+        for role in range(2):
+            for part in _parts(weights[role]):
+                part.copy_(part.roll(1, 0))
+        torch.cuda.synchronize()
+        gates = _Gates(3)
+        rescue = threading.Timer(15.0, lambda: gates.words.fill_(1))
+        rescue.start()
+        gates.close(0)
+        layout, y = outputs(
+            *now, wait_w13=lambda: gates.close(1), wait_w2=lambda: gates.close(2)
+        )
+        last = torch.cuda.current_stream().record_event()
+        for gate in range(3):
+            time.sleep(0.002 * (turn % 3))
+            assert not last.query()
+            if gate:
+                arrive(gate - 1)
+            gates.open(gate)
+        last.synchronize()
+        assert rescue.is_alive(), "the GPU waited for something that had to come after it"
+        rescue.cancel()
+        assert torch.equal(kept(layout, y), want)
 
 
 @pytest.mark.usefixtures("slot_memory")

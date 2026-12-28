@@ -20,7 +20,7 @@ for ((turn = 1; turn <= turns; turn++)); do
             --security-opt seccomp=unconfined --security-opt label=disable --memory 60g --memory-swap 60g \
             -v "$PWD/cache/sooner-arms/$name:/usr/local/lib/python3.14/dist-packages/spark_ds41:ro" -v "$PWD/$here:/b:ro" -v "$out:/out" \
             -v "$experts:/experts:ro" -v "$PWD/cache/sooner-jit:/cache" -e PYTHONDONTWRITEBYTECODE=1 -e HF_HUB_OFFLINE=1 -e VLLM_PLUGINS= \
-            -e XDG_CACHE_HOME=/cache/xdg -e TILELANG_CACHE_DIR=/cache/tilelang -e CUDA_CACHE_PATH=/cache/nv-compute -e OMP_NUM_THREADS=8 \
+            -e XDG_CACHE_HOME=/cache/xdg -e CUDA_DEVICE_MAX_CONNECTIONS=32 -e TILELANG_CACHE_DIR=/cache/tilelang -e CUDA_CACHE_PATH=/cache/nv-compute -e OMP_NUM_THREADS=8 \
             -e SLOT_MEMORY="${SLOT_MEMORY:-device}" ${EXTRA:-} \
             --entrypoint python3 "${IMAGE:-spark-ds41f:exp-candidate-91-r6}" /b/layer_bench.py /experts "/out/$name-$turn.json" "$rounds" > "$out/$name-$turn.txt" 2>&1
         echo "$name turn $turn: exit $?"; grep -E "^missing|outputs|Error" "$out/$name-$turn.txt"
