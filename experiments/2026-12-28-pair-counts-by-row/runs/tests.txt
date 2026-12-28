@@ -1,0 +1,64 @@
+== tests
+commit d8121053
+fast exit 0 94 passed, 17 warnings in 105.80s (0:01:45)
+pool exit 0 64 passed, 1 skipped, 23 warnings in 112.49s (0:01:52)
+memory exit 0 59 passed, 26 warnings, 36 subtests passed in 264.29s (0:04:24)
+-- fast.txt
+........................................................................ [ 76%]
+......................                                                   [100%]
+=============================== warnings summary ===============================
+../../../../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/kernels/moe/test_expert_pool_fast_decode.py: 3 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+94 passed, 17 warnings in 105.80s (0:01:45)
+-- memory.txt
+...........................................................                                                  [100%]
+=============================== warnings summary ===============================
+../../../../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/kernels/moe/test_tp12_vision_and_mem.py: 6 warnings
+tests/kernels/moe/test_deepseek_v41_expert_slots.py: 6 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+59 passed, 26 warnings, 36 subtests passed in 264.29s (0:04:24)
+-- pool.txt
+........................................................s........        [100%]
+=============================== warnings summary ===============================
+../../../../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/kernels/moe/test_expert_pool_optimizations.py: 3 warnings
+tests/kernels/moe/test_expert_pool_prefill_plan.py: 6 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+64 passed, 1 skipped, 23 warnings in 112.49s (0:01:52)
+== tests-twelfth
+commit 51e90766
+fast exit 0 94 passed, 17 warnings in 98.21s (0:01:38)
+pool exit 0 64 passed, 1 skipped, 23 warnings in 101.41s (0:01:41)
+-- fast.txt
+........................................................................ [ 76%]
+......................                                                   [100%]
+=============================== warnings summary ===============================
+../../../../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/kernels/moe/test_expert_pool_fast_decode.py: 3 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+94 passed, 17 warnings in 98.21s (0:01:38)
+-- pool.txt
+........................................................s........        [100%]
+=============================== warnings summary ===============================
+../../../../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+tests/kernels/moe/test_expert_pool_optimizations.py: 3 warnings
+tests/kernels/moe/test_expert_pool_prefill_plan.py: 6 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+64 passed, 1 skipped, 23 warnings in 101.41s (0:01:41)

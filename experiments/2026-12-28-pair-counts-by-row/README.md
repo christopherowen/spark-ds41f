@@ -1,12 +1,15 @@
 # One Spark: pair counts by row and request
 
 - **Date:** 2026-12-28
-- **Status:** open, waiting for a node
+- **Status:** four boots done with `f929ebe81e6`. Faster in nine of eleven groups; slower in the first token of code requests and with four
+  requests that copy. The first has a fix here (`51e9076626d`, replays and unit tests only, no boot yet), the second is an older fault in the
+  price of a draft, which is being fixed on its own.
 - **Base commit:** `46ee1b2cb28` (`exp/2026-12-28-one-spark-decode`: candidate-91 r12, better guesses, the earlier first read, the experts of
   rejected drafts kept, the fix of the 96-row kernels)
 - **Change:** `f929ebe81e6`, in `expert_slots` and one place in `model/model_state.py`. The reader's ABI goes from 13 to 14.
   1. `514f47bb1f7` and the two commits before it: the pairs are counted by row and request.
-  2. `f929ebe81e6`: some weight stays on the experts that most prompts use.
+  2. `f929ebe81e6`: some weight stays on the experts that most prompts use, 1/32. **This is what the boots ran.**
+  3. `51e9076626d`: that weight is 1/12.
 
 ## Question
 
@@ -46,6 +49,100 @@ Written before the first boot. Boots on one node (64 KiB pages, 5,640 slots) in 
 the 44 requests of the `2026-12-28-one-spark-decode` runs, then a file copied by one request (twice) and by four at once, then the first eight
 prompts in fours again. It stays if it is faster in both boots in some group and slower nowhere beyond the spread between equal
 boots, with the same answers at temperature 0. The first token and decode are reported apart.
+
+## Results
+
+One node with 64 KiB pages, 5,640 slots, the image of candidate-91 r12, about 17 minutes a boot, in the order without-1, with-1, with-2, without-2. The
+drive read 12.56 to 12.61 GB/s before every boot. All 58 answers are the same in all four boots. `runs/compare.txt` has the full tables.
+
+Decode in tok/s, and experts read per 1,000 tokens:
+
+| | without | with | change | experts read | change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| warm-up | 20.45, 20.44 | 21.09, 20.91 | +2.7% | 24,814 to 23,852 | -3.9% |
+| one request, prose | 19.26, 19.31 | 19.77, 19.83 | +2.6% | 21,066 to 19,715 | -6.4% |
+| one request, code | 23.59, 23.57 | 24.09, 24.15 | +2.3% | 22,421 to 21,600 | -3.7% |
+| four, prose | 29.48, 28.97 | 30.48, 30.42 | +4.2% | 19,365 to 17,768 | -8.2% |
+| four, code | 29.41, 28.95 | 31.92, 32.24 | +9.9% | 21,896 to 19,538 | -10.8% |
+| prompts of 370 to 3,000 tokens | 19.36, 19.35 | 19.56, 19.53 | +1.0% | 24,855 to 23,795 | -4.3% |
+| prompts of 28,000 tokens | 18.02, 18.01 | 18.23, 18.44 | +1.8% | 24,320 to 23,546 | -3.2% |
+| one copies a file | 31.21, 31.24 | 35.77, 35.73 | +14.5% | 21,417 to 18,651 | -12.9% |
+| **four copy a file** | 30.67, 30.60 | 29.06, 29.05 | **-5.2%** | 20,648 to 21,378 | +3.5% |
+| four, prose, after copying | 29.17, 29.76 | 28.67, 29.17 | -1.8% | 19,204 to 19,959 | +3.9% |
+| four, code, after copying | 28.93, 29.35 | 30.98, 31.27 | +6.8% | 21,373 to 19,751 | -7.6% |
+
+First token in seconds:
+
+| | without | with | change |
+| --- | ---: | ---: | ---: |
+| warm-up | 1.296, 1.295 | 1.154, 1.162 | -10.6% |
+| one request, prose | 1.793, 1.796 | 1.762, 1.763 | -1.8% |
+| **one request, code** | 1.523, 1.522 | 1.646, 1.643 | **+8.0%** |
+| four, prose | 3.302, 3.266 | 3.159, 3.142 | -4.1% |
+| four, code | 3.295, 3.356 | 3.194, 3.227 | -3.5% |
+| prompts of 370 to 3,000 tokens | 7.703, 7.633 | 7.659, 7.611 | -0.4% |
+| prompts of 28,000 tokens | 13.368, 13.364 | 13.345, 13.351 | -0.1% |
+| one copies a file | 9.222, 9.301 | 9.118, 9.103 | -1.6% |
+| **four copy a file** | 13.448, 13.464 | 13.953, 14.154 | **+4.4%** |
+| four, prose, after copying | 4.621, 3.920 | 3.677, 3.637 | -14.4% |
+| four, code, after copying | 3.349, 3.345 | 3.287, 3.383 | -0.4% |
+
+All groups together took 842.2 and 842.4 s without the change, 820.1 and 818.7 s with it: -2.7%. Equal boots differ by at most 2% in decode; two
+other equal boots on this node differed by 1.4% that evening. The reads differ by 2% at most and say the same.
+
+**By the rule above `f929ebe81e6` alone does not pass**, because two groups are slower in both boots.
+
+## Why the first token of code requests came later
+
+The boots do not record single experts, so this comes from replays (simulations) of the two recorded boots with 5,640 slots, put in the order of these boots:
+the warm-up, then sixteen single requests, prose and code in turn (`runs/replays-code.txt`). There the last four code requests miss 851 experts in
+their first step with the old counts and 932 with the change, +9.5%; the boots read 12.6% more there.
+
+- **What is missing:** at the start of such a prompt the old counts hold 92 experts that only code prompts use and the new ones do not; the other way
+  round it is 10. The prompt needs 74 of the 92.
+- **Where:** in layers 20 to 39. Of the needed experts, 111 are there only with the old counts and 29 only with the new. In layers 0 to 19 it is even
+  (56 and 58).
+- **What took their places:** experts that prompts of neither kind use, 298 against 166. A quarter of them worked in the prose answer just before, a
+  quarter in the code answer before that, half in neither.
+- **Why the held weight did not help:** it goes to experts that 75% of the recent prompts used. Prose and code in turn use the code experts in half of them.
+- **Why prose is spared:** a code answer uses much of what prose prompts need, a prose answer little of what only code prompts need. For prose the same count
+  is 36 against 55, in favour of the change.
+
+**Tried in the replays:** holding what 40% or 30% of the prompts used as well. That brings the code experts back, but costs the later steps more than
+the first step saves. Holding the common experts more firmly is cheaper, because every prompt needs them. First step / later step:
+
+| recording 1 (2) | prose | code | prose, 2nd half | code, 2nd half | all missing |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| old counts | 1,009 / 35.4 | 934 / 58.9 | 934 / 31.0 | 851 / 53.6 | 103,077 (102,958) |
+| 1/32, as booted | 897 / 33.0 | 925 / 56.8 | 947 / 28.0 | 932 / 50.2 | 97,736 (97,361) |
+| 1/16 | 817 / 33.5 | 836 / 57.7 | 833 / 28.5 | 824 / 51.4 | 97,364 (97,001) |
+| **1/12, `51e9076626d`** | 797 / 33.6 | 815 / 58.0 | 800 / 28.7 | 804 / 51.6 | 97,240 (96,885) |
+| 1/8 | 794 / 33.6 | 806 / 58.1 | 776 / 28.8 | 796 / 51.7 | 97,223 (96,817) |
+| 1/16, and 1/64 from 40% on | 796 / 33.9 | 791 / 58.3 | 820 / 29.0 | 752 / 52.2 | 97,626 (97,371) |
+
+In the whole recordings, with the copying and the four requests, 1/12 misses 0.1% more in all than 1/32. It is the largest of these weights at which none of
+the groups in `runs/replays-code.txt` has more misses than with the old counts, in the first step or later; at 1/8 the later steps after the copying have. **It is a
+trade:** single requests then keep a little less of their gain in decode, 2 to 3% more reads a step than at 1/32.
+
+## Why four copying requests were slower
+
+Not the choice of slots, but the number of drafts (`runs/copy-four.txt`). Nearly all copied drafts are right. Both boots without the change went on to 13.5
+drafts a request and step, 34 to 35 tok/s; both with it stayed at 9.25, 28.7 tok/s. The price of a draft is fitted to the times of the steps before. The fit
+leaves out steps above 1.5 s and, when all steps have the same number of rows, falls back to a price from other steps that is far too high for copied rows.
+`experiments/2026-12-28-copy-price` on `exp/2026-12-28-copy-price-on-decode` has the cause and a simulation of it. At the same number of drafts the replays
+miss 4% fewer experts with the change while requests copy (one and four together).
+
+**Not explained:** the first token of these four requests came 0.5 to 0.7 s later (their prompts read 4.6% more). The replays show 0.4%.
+
+## Unit tests
+
+In the r12 image, with the packages of `f929ebe81e6`: 217 passed, 1 skipped. With `51e9076626d` the two groups beside the change: 158 passed, 1 skipped. The whole of
+`tests/kernels/moe` and `tests/v1/spec_decode` has not run on either.
+
+## What is still open
+
+- A boot with `51e9076626d`: the first token of code requests should be back at 1.52 s or below.
+- The same with the fix of the draft price: four copying requests should then be faster than without the change.
 
 ## Commands
 
