@@ -9,6 +9,10 @@ for marks in sorted(out.glob("*-marks*.txt")):
     run = dict(label=tag, marks=f"runs/{marks.name}", steps={})
     stopped = [line for line in text if "stopped by hand" in line]
     if stopped: run["stopped"] = stopped[0]
+    hashed = out / f"{tag}-hash.txt"
+    if hashed.exists():
+        found = re.findall(r"^(\w+) different by the benchmark's hash: (\d+) by the text: (\d+)", hashed.read_text(), re.M)
+        run["benchmark_hash"] = dict(file=f"runs/{hashed.name}", **{q: dict(different_by_hash=int(h), different_by_text=int(t)) for q, h, t in found})
     for step in ("solo1", "fresh", "mixed1", "solo2", "served", "mixed2", "check"):
         file = out / f"{tag}-{step}.txt"
         if not file.exists(): continue

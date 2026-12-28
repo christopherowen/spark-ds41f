@@ -17,18 +17,23 @@ commit reads the wrong row. The change counts at most `non_draft` bonus rows: fi
 
 ## The report on `tp1` was the benchmark's hash, not the engine
 
-Candidate 90 was reported to give 8 different answers in 8 samples on `tp1` and 4 in 4 on `tp2-switched`. The text was
-the same every time. In the recorded runs (`experiments/2026-12-26-resident-experts-gpu-memory/runs/`) all "different"
-answers have the same length: 2,754 and 2,216 characters on `tp1`, 2,688 and 2,272 on `tp2-switched`.
+Candidate 90 was reported to give 8 different answers in 8 samples on `tp1` and 4 in 4 on `tp2-switched`. On `tp1` the
+text is the same every time.
 
 - Since candidate 90 (`0059-Preserve-reasoning_content-and-tolerate-length-trunc.patch`) the server sends the
   reasoning twice in every chunk, as `reasoning_content` and as `reasoning`.
-- Sonar's `stream_request` (`sonar/matrix.py`) joins both fields of each chunk before it hashes. Its hash therefore
-  depends on where the chunks end, and that depends on how many drafts each step accepted.
-- `tp1` and `tp2` price a draft row by measured step times, so their chunks end elsewhere on every run. `tp4` does not,
-  so its hash stayed the same.
+- Sonar's `stream_request` (`sonar/matrix.py`, pinned `d430736e`, and its `main` on 2026-12-28) joins both fields of
+  each chunk before it hashes. Its hash therefore depends on where the chunks end, and that depends on how many drafts
+  each step accepted.
+- `tp1` prices a draft row by measured step times (`online_row_cost` in `adaptive_verification.py`, one rank with expert
+  slots only), so its chunks end elsewhere on every run.
 - `bench_hash.py` sends the benchmark's own request and hashes it both ways. On candidate 90 on `tp1`: 4 different
   hashes for 4 requests by the benchmark's way, 1 by the text (`runs/tp1-c90-1-hash.txt`).
+- In the recorded runs (`experiments/2026-12-26-resident-experts-gpu-memory/runs/`) all "different" answers have the
+  same length: 2,754 and 2,216 characters on `tp1`, 2,688 and 2,272 on `tp2-switched`. Their text was not kept.
+
+`bin/spark bench` reads the same hash (`batch_invariance_problems` in `spark_ds41f/bench.py`), so its "not repeatable"
+says nothing about the engine until Sonar hashes one field.
 
 ## The cause on two Sparks
 
@@ -62,3 +67,44 @@ splits the same table but has no expert slots. `tp4` and larger hold the whole t
 
 `capture_sum.patch`, applied to the package on this branch: `DFlashSpeculator.capture()` first runs one small sum whose
 result nobody uses. It takes the left-over part, and the mask embedding is then right on both nodes.
+
+`test_drafter_capture_takes_the_exchange_the_target_left_open` (`test_worker_and_cudagraph_seams.py`) runs the capture
+with one and with two ranks. Without the cure the two-rank case fails on the value of the mask embedding.
+
+## Arms
+
+All arms run the r6 image with a `spark_ds41` built by `setup.sh` from `89b80720d91` and the patches here, mounted over the
+image's. `-trace` arms add `trace.patch`, which writes each step's rows, drafts and logits while `trace/on` exists.
+
+| Arm | Package |
+|---|---|
+| `base` | candidate 91 r2 |
+| `fix` | with `pr1506.patch` |
+| `cure` | with `capture_sum.patch` |
+| `c90` | none: `spark-ds41f:exp-candidate-90-r10k` as built |
+
+## Commands
+
+```bash
+setup.sh COMMIT                       # on each node: checkout and packages
+boot.sh tp2-base                      # bin/spark cluster start --replace --change-shape --unqualified-shape --empty-kv-cache --apply
+run.sh tp2-base-1 [check|short|mid]   # one boot's requests, always in this order
+chain.sh AFTER TAG[:MODE] ...         # boots one after another
+trace_ranks.py R0 R1                  # request steps in which the two nodes hold different values
+trace_same.py STEPS                   # committed rows seen again: their logits must be equal
+collect.py out results.json
+```
+
+## What each run asks
+
+1. `bench_hash.py`: the benchmark's request, hashed three ways.
+2. `solo.py`: the benchmark's prose and code questions at one and four streams, 40 answers, on the fresh engine.
+3. `mixed.py`: 40 prompts four times under load, 160 answers.
+4. `solo.py`, `repeat.py` (76 answers) and `mixed.py` again, on the engine that has served.
+5. `check.py` (`experiments/2026-12-24-saved-prompt-end/`), 24 prompt lengths, on the second boot of each `tp2` arm.
+
+Two counts matter:
+
+- **unlike**: an answer that differs from the other answers to the same prompt. This is the fault.
+- **wrong**: an answer whose token is not the best one when the whole text is judged by one prefill. It also counts steady
+  near ties, where decode and prefill rank two tokens differently by under 1 logit but every answer is the same.
