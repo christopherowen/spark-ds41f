@@ -1,0 +1,78 @@
+
+----------------------------- live log collection ------------------------------
+WARNING  vllm.platforms.interface:interface.py:1516 Current platform cuda does not have '_mock_name' attribute.
+
+tests/test_memory_halves.py::test_times_tell_the_halves[0.02-0.55] PASSED [  7%]
+tests/test_memory_halves.py::test_times_tell_the_halves[0.02-0.2] PASSED [ 15%]
+tests/test_memory_halves.py::test_times_tell_the_halves[0.05-0.55] PASSED [ 23%]
+tests/test_memory_halves.py::test_times_tell_the_halves[0.05-0.2] PASSED [ 30%]
+tests/test_memory_halves.py::test_a_piece_is_not_read_twice_in_a_row PASSED [ 38%]
+tests/test_memory_halves.py::test_memory_without_halves_is_left_alone PASSED [ 46%]
+tests/test_memory_halves.py::test_sides_lie_apart_and_the_rest_is_freed 
+-------------------------------- live log call ---------------------------------
+INFO     spark_ds41.expert_slots.cache:cache.py:646 Sorted 0.7 GiB for 0.5 GiB of expert slots by the half of the DRAM in 0.18 s: 0.44 GiB in one for 0.38, 0.26 in the other for 0.12, 0.00 in both
+INFO     spark_ds41.expert_slots.cache:cache.py:646 Sorted 0.2 GiB for 0.1 GiB of expert slots by the half of the DRAM in 0.01 s: 0.09 GiB in one for 0.12, 0.07 in the other for 0.00, 0.01 in both
+PASSED                                                                   [ 53%]
+tests/test_memory_halves.py::test_it_goes_on_until_it_has_enough_of_each_half 
+-------------------------------- live log call ---------------------------------
+INFO     spark_ds41.expert_slots.cache:cache.py:646 Sorted 0.7 GiB for 0.2 GiB of expert slots by the half of the DRAM in 0.02 s: 0.44 GiB in one for 0.12, 0.25 in the other for 0.06, 0.00 in both
+PASSED                                                                   [ 61%]
+tests/test_memory_halves.py::test_it_stops_before_the_node_runs_out 
+-------------------------------- live log call ---------------------------------
+INFO     spark_ds41.expert_slots.cache:cache.py:637 The memory for the expert slots shows no two halves and stays as it came
+PASSED                                                                   [ 69%]
+tests/test_memory_halves.py::test_without_room_the_prompt_buffers_keep_their_memory 
+-------------------------------- live log call ---------------------------------
+WARNING  spark_ds41.expert_slots.cache:cache.py:4443 8 expert slots stay without memory: no room
+PASSED                                                                   [ 76%]
+tests/test_memory_halves.py::test_a_small_pool_takes_its_memory_as_it_comes PASSED [ 84%]
+tests/test_memory_halves.py::test_a_pool_has_its_tiles_apart_and_keeps_that_after_a_prompt 
+-------------------------------- live log call ---------------------------------
+INFO     spark_ds41.expert_slots.cache:cache.py:646 Sorted 80.2 GiB for 18.3 GiB of expert slots by the half of the DRAM in 3.31 s: 50.06 GiB in one for 12.19, 24.25 in the other for 6.10, 5.94 in both
+INFO     spark_ds41.expert_slots.cache:cache.py:646 Sorted 5.0 GiB for 1.7 GiB of expert slots by the half of the DRAM in 0.25 s: 1.45 GiB in one for 1.11, 1.89 in the other for 0.55, 1.66 in both
+INFO     spark_ds41.expert_slots.cache:cache.py:646 Sorted 5.3 GiB for 1.7 GiB of expert slots by the half of the DRAM in 0.26 s: 1.31 GiB in one for 1.11, 1.98 in the other for 0.55, 1.96 in both
+PASSED                                                                   [ 92%]
+tests/test_memory_halves.py::test_the_kernel_times_every_pair PASSED     [100%]
+
+=============================== warnings summary ===============================
+../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: 14 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+==================================== PASSES ====================================
+__________________ test_sides_lie_apart_and_the_rest_is_freed __________________
+------------------------------ Captured log call -------------------------------
+INFO     spark_ds41.expert_slots.cache:cache.py:646 Sorted 0.7 GiB for 0.5 GiB of expert slots by the half of the DRAM in 0.18 s: 0.44 GiB in one for 0.38, 0.26 in the other for 0.12, 0.00 in both
+INFO     spark_ds41.expert_slots.cache:cache.py:646 Sorted 0.2 GiB for 0.1 GiB of expert slots by the half of the DRAM in 0.01 s: 0.09 GiB in one for 0.12, 0.07 in the other for 0.00, 0.01 in both
+_______________ test_it_goes_on_until_it_has_enough_of_each_half _______________
+------------------------------ Captured log call -------------------------------
+INFO     spark_ds41.expert_slots.cache:cache.py:646 Sorted 0.7 GiB for 0.2 GiB of expert slots by the half of the DRAM in 0.02 s: 0.44 GiB in one for 0.12, 0.25 in the other for 0.06, 0.00 in both
+____________________ test_it_stops_before_the_node_runs_out ____________________
+------------------------------ Captured log call -------------------------------
+INFO     spark_ds41.expert_slots.cache:cache.py:637 The memory for the expert slots shows no two halves and stays as it came
+____________ test_without_room_the_prompt_buffers_keep_their_memory ____________
+------------------------------ Captured log call -------------------------------
+WARNING  spark_ds41.expert_slots.cache:cache.py:4443 8 expert slots stay without memory: no room
+________ test_a_pool_has_its_tiles_apart_and_keeps_that_after_a_prompt _________
+------------------------------ Captured log call -------------------------------
+INFO     spark_ds41.expert_slots.cache:cache.py:646 Sorted 80.2 GiB for 18.3 GiB of expert slots by the half of the DRAM in 3.31 s: 50.06 GiB in one for 12.19, 24.25 in the other for 6.10, 5.94 in both
+INFO     spark_ds41.expert_slots.cache:cache.py:646 Sorted 5.0 GiB for 1.7 GiB of expert slots by the half of the DRAM in 0.25 s: 1.45 GiB in one for 1.11, 1.89 in the other for 0.55, 1.66 in both
+INFO     spark_ds41.expert_slots.cache:cache.py:646 Sorted 5.3 GiB for 1.7 GiB of expert slots by the half of the DRAM in 0.26 s: 1.31 GiB in one for 1.11, 1.98 in the other for 0.55, 1.96 in both
+=========================== short test summary info ============================
+PASSED tests/test_memory_halves.py::test_times_tell_the_halves[0.02-0.55]
+PASSED tests/test_memory_halves.py::test_times_tell_the_halves[0.02-0.2]
+PASSED tests/test_memory_halves.py::test_times_tell_the_halves[0.05-0.55]
+PASSED tests/test_memory_halves.py::test_times_tell_the_halves[0.05-0.2]
+PASSED tests/test_memory_halves.py::test_a_piece_is_not_read_twice_in_a_row
+PASSED tests/test_memory_halves.py::test_memory_without_halves_is_left_alone
+PASSED tests/test_memory_halves.py::test_sides_lie_apart_and_the_rest_is_freed
+PASSED tests/test_memory_halves.py::test_it_goes_on_until_it_has_enough_of_each_half
+PASSED tests/test_memory_halves.py::test_it_stops_before_the_node_runs_out
+PASSED tests/test_memory_halves.py::test_without_room_the_prompt_buffers_keep_their_memory
+PASSED tests/test_memory_halves.py::test_a_small_pool_takes_its_memory_as_it_comes
+PASSED tests/test_memory_halves.py::test_a_pool_has_its_tiles_apart_and_keeps_that_after_a_prompt
+PASSED tests/test_memory_halves.py::test_the_kernel_times_every_pair
+======================= 13 passed, 14 warnings in 8.29s ========================
+guard: lowest 35.2 GiB available
+exit 0
