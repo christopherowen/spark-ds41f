@@ -20,7 +20,7 @@ part() {
 }
 git log -1 --format="commit %h" > "$out/summary.txt"
 M=tests/kernels/moe
-part pool $M/test_expert_pool_optimizations.py &
+part pool $M/test_expert_pool_optimizations.py $M/test_copied_text.py &
 part fast $M/test_expert_pool_fast_decode.py $M/test_expert_idle_reads.py $M/test_expert_first_fill.py tests/test_native_reader_failures.py &
 part price tests/v1/spec_decode/test_adaptive_verification.py tests/v1/core/test_copy_drafts_scheduler.py &
 wait
