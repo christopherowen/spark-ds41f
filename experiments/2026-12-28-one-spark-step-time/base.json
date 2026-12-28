@@ -9,7 +9,7 @@
       "image": "spark-ds41f:exp-candidate-91-r7",
       "mounts": [
         [
-          "{checkout}/cache",
+          "{home}/projects/spark-ds41f/cache",
           "/cache",
           "rw"
         ],
@@ -29,7 +29,11 @@
       }
     },
     "host": {
-      "defragment_before_start": false
+      "defragment_before_start": false,
+      "fan_control": false
+    },
+    "deployment": {
+      "path": "{home}/step-time/repo"
     }
   }
 }

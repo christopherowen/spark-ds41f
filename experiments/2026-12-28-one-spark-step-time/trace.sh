@@ -4,8 +4,9 @@ set -uo pipefail
 out=$1; cd "$(git rev-parse --show-toplevel)"
 here=experiments/2026-12-28-one-spark-step-time profile=$here/trace.json
 mkdir -p "$out" cache/step-time-kv cache/step-time-trace
+sudo -n rm -f cache/step-time-kv/kv_slots.bin
 until (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )); do sleep 2; done
-bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --unqualified-shape --empty-kv-cache > "$out/start.txt" 2>&1
+bin/spark --cluster-config "$profile" cluster start --apply --replace --change-shape --unqualified-shape > "$out/start.txt" 2>&1
 code=$?; echo "start exit $code"
 N="docker exec spark-ds41f /nsys/target-linux-sbsa-armv8/nsys"
 if [[ $code == 0 ]]; then
