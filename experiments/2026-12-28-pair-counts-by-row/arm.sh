@@ -16,6 +16,7 @@ for i in {1..300}; do (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 *
 (( $(awk '/MemAvailable/{print $2}' /proc/meminfo) > 110 * 1048576 )) || { echo "less than 110 GiB available: nothing started"; exit 1; }
 drive() { sudo -n nvme smart-log /dev/nvme0 2>/dev/null | grep -iE "^temperature|Thermal Management" | tr -s ' \t' ' ' | tr '\n' ';'; echo; }  # it slows down when hot
 { date -u +%FT%TZ; hostname; echo "scripts $(git rev-parse HEAD), engine $commit"; drive; } > "$out/summary.txt"
+python3 $here/drive.py "$(ls ~/projects/spark-ds41f/cache/spark-ds41f/engram-264-v1/engram-layer14-tp1-rank0-*.packed | head -1)" | tee -a "$out/summary.txt"
 sudo -n python3 $here/guard.py --container $own 2.5 40 > "$out/guard.txt" 2>&1 &
 guard=$!
 bin/spark --cluster-config "$profile" cluster start --apply --change-shape --unqualified-shape > "$out/start.txt" 2>&1
