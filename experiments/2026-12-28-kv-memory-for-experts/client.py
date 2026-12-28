@@ -1,10 +1,10 @@
-"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of c1, c4, chats, long, huge, full, two, back, after)
+"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of c1, c4, chats, short, long, huge, full, two, back, after)
 
 Temperature 0. c1: prose and code, one request at a time. c4: four at once. chats: four chats of
-four turns that start with about 6,000 tokens. long and huge: a prompt of about 30K (100K) tokens
+four turns that start with about 6,000 tokens. short: two short questions. long and huge: a prompt of about 30K (100K) tokens
 and a short request right after it. full: a prompt of nearly the full context, and its next turn.
 two: two prompts of about 60K tokens at once, beside a short question that is being answered.
-back: every chat goes on, so its earlier turns must still be cached. after: c1 again. Each group records its first-token time, token rate, the drive's reads
+back: every chat and short question goes on. after: c1 again. Each group records its first-token time, token rate, the drive's reads
 and the memory available, each request its cached tokens and a hash of its answer. Runs on the
 serving node."""
 import glob, hashlib, json, sys, threading, time, urllib.request, uuid
@@ -124,6 +124,7 @@ def singles(name):
 START = time.perf_counter()
 threading.Thread(target=watch, daemon=True).start()
 talks = [[dict(role="user", content=ASK + TEXT[i * 40_000:][:24_000])] for i in range(4)]
+talks += [[dict(role="user", content=PROSE[6])], [dict(role="user", content=CODE[6])]]
 salts = [uuid.uuid4().hex for _ in talks]
 
 
@@ -151,6 +152,9 @@ for name in GROUPS:
         for question in TURNS[:3]:
             for i in range(4):
                 turn(i, "chat-next", question)
+    elif name == "short":
+        for i in range(4, 6):
+            turn(i, "short")
     elif name == "long":
         for i in range(2):
             group("long", [ASK + TEXT[200_000 + i * 130_000:][:120_000]], 64)
@@ -168,4 +172,6 @@ for name in GROUPS:
     elif name == "back":
         for i in range(4):
             turn(i, "back", TURNS[3])
+        for i in range(4, 6):
+            turn(i, "back-short", TURNS[2])
 print("ok")
