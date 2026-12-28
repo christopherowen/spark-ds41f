@@ -16,8 +16,10 @@ Can it take about 1 ms less without changing a token?
 `experiments/2026-12-22-head-screen-4bit` measured the split for four Sparks and dropped it: a rank compares with its own best
 row there, and 89 to 114% of the bytes were left. With the best score of the whole head known the same data gave 55% at 1 to 4
 rows and 69% at 5 to 16. One Spark always knows that score. `experiments/2026-12-24-six-bit-head-screen` was dropped because
-greedy steps asked for the best four rows (the sink check) on every rank. The one-Spark profile has `"sink": null`, so its greedy
-steps ask for the best row only; the best four are counted here as well, for the cases that still ask for more than one.
+greedy steps asked for the best four rows (the sink check) on every rank. The one-Spark profile has `"sink": null`, but **its greedy steps ask for the
+best four all the same**: relaxed acceptance is on by default and looks at them. The first boots showed it (2,724 of 2,727 greedy calls with up to
+8 rows). An earlier version of this page said that they ask for the best row only. That was wrong, and the "best four" lines of the tables below are the
+ones that count for ordinary requests.
 
 ## Rule
 
@@ -170,6 +172,7 @@ there and deleted at the end.
    needs is 331 MB, about 19 expert slots.
 11. **Sweep of settings**: stopped with an error, one setting needs more shared memory than a block may have. Not repeated yet.
 
+@@RUNS@@
 ## The directions are fitted offline, and change speed only
 
 The package ships a file, `head_directions.bin`: 256 directions in the space of the head's inputs, along which the bound is split. It is **fitted
@@ -184,42 +187,29 @@ allowed for; every vocabulary row that could still win is read in full, whatever
 costs on text unlike the recorded one is the "held out" column: each kind of text timed with directions fitted on the other two.
 The prompts of the engine boots are none of the twelve.
 
+## Why the best four need only a certificate near the best
+
+Relaxed acceptance takes a draft that is not the best token only if its score is at most `relax_max_gap` (0.75) below the best, or 0.35 while the model
+thinks, and its rank counts only tokens that score higher. A row further than 0.75 below the best changes no decision. So the threshold of a greedy
+step is the higher of two: the fourth best certified score, and the best one less 0.75 (and 0.001 for rounding). All rows within that distance are
+still read in full, and the pairs there have the same bits as today's. The code does this only where nothing else reads the four pairs: sampled steps with
+rejection and the sink check still get the full best four (`a2f46a34cb8`).
+
 ## Which kernel reads which step
 
-Chosen in the code by what the step holds (`vocab_halves.in_one_pass`), from the held-out timings of run 8:
+Chosen in the code by what the step holds (`vocab_halves.in_one_pass`), from the held-out timings of runs 8 and 14:
 
-| Step | Way | Head in ms, held out (shipped directions) | Today |
-| --- | --- | ---: | ---: |
-| each row's best token, 2 to 32 rows | two passes | 1.89 (1.70) | 2.85 |
-| best four, up to 8 rows | two passes | 2.48 at 5 to 8 rows (1.98) | 2.87 |
-| best four, more than 8 rows | one pass | see below | 2.88 at 9 to 16 rows |
+| Step | Way |
+| --- | --- |
+| up to 32 rows, each row's best token | two passes |
+| up to 32 rows, best four within a distance of the best (ordinary greedy requests) | two passes |
+| up to 8 rows, best four however far down (sampled steps with rejection) | two passes |
+| 9 to 32 rows, best four however far down | both halves at once |
+| more than 32 rows | both halves at once |
 
-Two passes win for the best token at every width captured, 17 to 32 rows included (one greedy and nine sampled steps only). For the best
-four of 9 to 16 rows they take 3.26 ms held out against 2.88 and lose on 41 of 59 greedy steps. The 8-bit copy is not kept beside the
-halves for them: it would take 662 MB, about 38 expert slots. One pass reads both halves instead. The version timed in run 8 multiplied each half on its own
-and took 3.12 ms, 0.24 more than today. The version here (`ade798ecaec`) adds both halves in the decoder and multiplies once, so it reads the bytes and
-does the products of today's kernel; **it has not been compiled or timed**. The profile of one Spark has no sink check, so its ordinary
-requests never ask for more than the best token; relaxed acceptance does.
+Two passes lose at more rows because a vocabulary row is read again when any row of the step needs it. The first pass costs the same at every width
+(1.45 ms here); what it leaves grows with the rows: at 48 rows a step 30,000 to 64,000 of 129,280. One pass over both halves is 0.02 to 0.18 ms slower than
+today's kernel at these widths, for it decodes two buffers instead of one. The 8-bit copy is not kept beside the halves for them: that would take 662 MB, about 38
+expert slots. Steps of more than 16 rows were 5 of about 3,000 in a boot.
 
-## What a step gains
-
-Mean over the 2,048 captured steps, best token, weighted as they came:
-
-| | Today | Held-out directions | Shipped directions |
-| --- | ---: | ---: | ---: |
-| head, ms a step | 2.85 | 1.89 | 1.70 |
-| gain, ms a step | | 0.96 (code 1.10, prose 0.92, other languages 0.90) | 1.15 |
-| vocabulary rows read in full | 12 | 43 | 27 |
-
-Text unlike the captured one gets the held-out column. Of a step of 114 to 127 ms that is about 0.8%. The drafter's scores take 0.21 ms less a call
-(run 10), one call a step. Both are sums of kernel timings; no engine has run with either change yet.
-Memory: the two halves take the 662 MB of the 8-bit copy, the bounds 6 MB more, the directions 3 MB; the drafter's own copy, 331 MB, is gone. With 64 KiB pages a
-part of the vocabulary weights lies in the display's memory, so how much of it becomes room for expert slots has to be read from the engine's log there.
-
-## Still to run
-
-On one dgx node with 64 KiB pages (dgx4; at least 160 GB free, so not dgx1), this branch checked out in `~/two-pass-head/repo`, captures in
-`~/two-pass-head/inputs`, the node's hold naming this work and no engine running:
-`node.sh tests` (about 20 minutes: unit tests, both ways of reading on the captured steps, steps joined to 24, 48 and 100 rows, the drafter, a
-sweep of settings), then `node.sh boots` (about 80 minutes: r10 without and with the change in turn, two boots each, 5,640 slots in all). The prompts of
-the boots are not those of the capture. Numbers from there are not compared with those above.
+@@TAIL@@

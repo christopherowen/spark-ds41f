@@ -1,0 +1,108 @@
+{
+ "options": {
+  "out": "/t/here/join100-served.json",
+  "first": [],
+  "second": [],
+  "refine_grid": null,
+  "rows": "1-127",
+  "timed": 30,
+  "repeats": 5,
+  "parts": false,
+  "check": true,
+  "one_pass": "served",
+  "join": 100,
+  "gap": 0.0,
+  "directions": null
+ },
+ "cases": [
+  {
+   "kind": "greedy",
+   "best": 1,
+   "rows": [
+    65,
+    127
+   ],
+   "steps": 76,
+   "timed": 30,
+   "old_us": 3879.8,
+   "new_us": 4213.7,
+   "saved_us": -333.8,
+   "saved_p10_p90": [
+    -386.1,
+    -309.2
+   ],
+   "slower": 28,
+   "full_old": 109.9,
+   "after_first": 233.5,
+   "after_first_p90": 449,
+   "full_new": 233.5
+  },
+  {
+   "kind": "greedy",
+   "best": 4,
+   "rows": [
+    65,
+    127
+   ],
+   "steps": 76,
+   "timed": 30,
+   "old_us": 3933.9,
+   "new_us": 4320.7,
+   "saved_us": -386.8,
+   "saved_p10_p90": [
+    -430.1,
+    -325.7
+   ],
+   "slower": 30,
+   "full_old": 402.2,
+   "after_first": 996.7,
+   "after_first_p90": 1624,
+   "full_new": 996.7
+  },
+  {
+   "kind": "sampled",
+   "best": 1,
+   "rows": [
+    65,
+    127
+   ],
+   "steps": 46,
+   "timed": 30,
+   "old_us": 6212.8,
+   "new_us": 6271.4,
+   "saved_us": -58.6,
+   "saved_p10_p90": [
+    -116.8,
+    27.6
+   ],
+   "slower": 27,
+   "full_old": 119.6,
+   "after_first": 234.2,
+   "after_first_p90": 362,
+   "full_new": 234.2
+  },
+  {
+   "kind": "sampled",
+   "best": 4,
+   "rows": [
+    65,
+    127
+   ],
+   "steps": 46,
+   "timed": 30,
+   "old_us": 6290.8,
+   "new_us": 6450.1,
+   "saved_us": -159.3,
+   "saved_p10_p90": [
+    -191.5,
+    -97.3
+   ],
+   "slower": 30,
+   "full_old": 483.2,
+   "after_first": 1112.8,
+   "after_first_p90": 1532,
+   "full_new": 1112.8
+  }
+ ],
+ "differ": 0
+}
