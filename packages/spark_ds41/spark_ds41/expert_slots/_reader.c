@@ -1209,10 +1209,12 @@ static int pump_demand_queues(
     size_t err_cap
 );
 
-/* Collect the reads that have arrived without waiting for any. */
-static int collect_arrived(expert_slot_reader_t *r, unsigned *count, char *err_buf, size_t err_cap) {
+/* Collect up to ``most`` of the reads that have arrived, without waiting for any. */
+static int collect_arrived(
+    expert_slot_reader_t *r, unsigned most, unsigned *count, char *err_buf, size_t err_cap
+) {
     struct io_uring_cqe *cqe = NULL;
-    while (io_uring_peek_cqe(&r->ring, &cqe) == 0 && cqe != NULL) {
+    while (most-- > 0u && io_uring_peek_cqe(&r->ring, &cqe) == 0 && cqe != NULL) {
         if (consume_cqe(r, cqe, err_buf, err_cap) < 0) return -1;
         (*count)++;
         cqe = NULL;
@@ -1255,12 +1257,12 @@ static PyObject *py_wait_stream(PyObject *self, PyObject *args) {
         /* With IORING_SETUP_COOP_TASKRUN a finished read shows up only once this thread has
          * been in the kernel. */
         if (r->kernel_inflight > 0u) (void)io_uring_get_events(&r->ring);
-        err = collect_arrived(r, &arrived, err_buf, sizeof(err_buf));
+        err = collect_arrived(r, 1u, &arrived, err_buf, sizeof(err_buf));
         if (err == 0 && (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u)) {
             err = pump_demand_queues(r, true, r->pending_w13 == 0u, false, err_buf, sizeof(err_buf));
         }
-        /* One read a turn: starting one takes 12 us, and the caller has a layer to launch as
-         * soon as the GPU is done. */
+        /* One read a turn: starting one takes 12 us and copying one to its slot about as much,
+         * and the caller has a layer to launch as soon as the GPU is done. */
         if (err == 0) err = pump_bg_pieces(r, true, false, 1u, err_buf, sizeof(err_buf));
     }
     if (err < 0) state = r->cuda.ev_sync(r->stream_event);
@@ -2885,7 +2887,7 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
     }
     char err_buf[256] = {0};
     unsigned reaped = 0;
-    int err = collect_arrived(r, &reaped, err_buf, sizeof(err_buf));
+    int err = collect_arrived(r, UINT_MAX, &reaped, err_buf, sizeof(err_buf));
     if (err == 0 && (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u)) {
         if (pump_demand_queues(r, true, (r->pending_w13 == 0u), false, err_buf, sizeof(err_buf)) < 0) {
             err = -1;
@@ -2925,7 +2927,7 @@ static PyObject *py_pump_dspark_window(PyObject *self, PyObject *args) {
     }
     char err_buf[256] = {0};
     unsigned reaped = 0;
-    int err = collect_arrived(r, &reaped, err_buf, sizeof(err_buf));
+    int err = collect_arrived(r, UINT_MAX, &reaped, err_buf, sizeof(err_buf));
     if (err == 0 && (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u)) {
         if (pump_demand_queues(r, true, (r->pending_w13 == 0u), true, err_buf, sizeof(err_buf)) < 0) {
             err = -1;
