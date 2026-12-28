@@ -82,7 +82,7 @@ boot() {  # boot NAME COMMIT SLOTS PROMPT_SLOTS GROUPS
     unpack "$2"; profile "$3" "$4"; until_free
     { date -u +%FT%TZ; echo "spark_ds41 of $2, $3 slots, $4 of them for prompts"; drive before; } > "$dir/summary.txt"
     began=$(date +%s)
-    ( while sleep 0.5; do echo "$(date +%s) $(awk '/MemAvailable/{print $2}' /proc/meminfo) $(awk '/^pgfault/{print $2}' /proc/vmstat)"; done > "$dir/available.txt" ) & sampler=$!
+    ( while sleep 0.5; do echo "$(date +%s) $(awk '/MemAvailable/{print $2}' /proc/meminfo) $(awk '/^pgfault/{print $2}' /proc/vmstat) $(awk '/^ +count:/{n += $2} END {print n * '$(( $(getconf PAGESIZE) / 1024 ))'}' /proc/zoneinfo)"; done > "$dir/available.txt" ) & sampler=$!
     start "$dir/start.txt"; code=$?
     if [[ $code != 0 ]]; then  # the first start of new kernels compiles them beside the loaded model, and the memory guard may stop it
         docker logs --timestamps $name > "$dir/engine-first-start.log" 2>&1
@@ -101,8 +101,8 @@ boot() {  # boot NAME COMMIT SLOTS PROMPT_SLOTS GROUPS
     docker logs --timestamps $name > "$dir/engine.log" 2>&1
     # Before the engine's first line the launcher takes nearly all free memory for a moment to join small free pieces.
     began=$(date -d "$(head -1 "$dir/engine.log" | cut -d' ' -f1)" +%s)
-    awk -v b="$began" -v r="$ready_at" '$1 >= b { k = $1 < r ? "starting" : "serving"; if (!(k in m) || $2 < m[k]) m[k] = $2 }
-        END { for (k in m) printf "lowest MemAvailable while %s: %.2f GiB\n", k, m[k] / 1048576 }' "$dir/available.txt" >> "$dir/summary.txt"
+    awk -v b="$began" -v r="$ready_at" '$1 >= b { k = $1 < r ? "starting" : "serving"; if (!(k in m) || $2 < m[k]) { m[k] = $2; c[k] = $4 } if (!(k in t) || $2 + $4 < t[k]) t[k] = $2 + $4 }
+        END { for (k in m) printf "lowest MemAvailable while %s: %.2f GiB, on the CPUs\047 lists then %.2f, lowest sum %.2f\n", k, m[k] / 1048576, c[k] / 1048576, t[k] / 1048576 }' "$dir/available.txt" >> "$dir/summary.txt"
     drive after >> "$dir/summary.txt"
     grep -E "Graph capturing|init engine|startup complete|memory_breakdown|global_slots|carve-?out" "$dir/engine.log" | cut -c1-600 | tail -16 >> "$dir/summary.txt"
     bin/spark --cluster-config $here/boot.local.json cluster stop --apply > "$dir/stop.txt" 2>&1

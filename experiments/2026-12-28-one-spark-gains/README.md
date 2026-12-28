@@ -110,6 +110,10 @@ control stayed at 0 too. A container that may not swap (`--memory-swap` equal to
 **The rule.** A kernel may read host memory from `cudaHostAlloc`, or private memory that is locked and then registered (`lock_for_kernels` in `worker/mem_utils.py`). Never a mapped file, shared memory
 or private memory that is only registered.
 
+**Who registers memory also takes the registration back before the memory goes.** CUDA keeps a registration after `munmap`. The next registration that touches the same addresses fails with
+`cudaErrorHostMemoryAlreadyRegistered` (712). The unit tests found it: a second position table got the addresses of the first one. `PositionTable` now unregisters and unlocks what it registered when the table is
+dropped, before its mapping goes; `HostRows` does so in `unmap_tail` and `close`.
+
 Raw output: `results/host-memory/`.
 
 **In the set:**
