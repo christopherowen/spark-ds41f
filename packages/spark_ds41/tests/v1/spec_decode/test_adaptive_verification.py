@@ -1610,6 +1610,21 @@ def test_online_row_cost_keeps_steps_with_long_copies_apart():
     assert model._stats[1][0] == weight
 
 
+@pytest.mark.parametrize("rows", [41, 64])
+def test_long_copies_of_one_size_do_not_drift_to_the_price_of_other_steps(rows):
+    """Four requests copy, 1.4 or 1.9 s a step, and offer the same drafts in every step."""
+    model = adaptive_module.OnlineStepCostModel(prior_row_cost=0.38)
+    t = 0.0
+    for step in range(60):  # other steps first: 0.27 s + 0.019 s a row
+        model.observe(now_s=t, num_reqs=4, rows=6 + step % 9, pure_decode=True)
+        t += 0.27 + 0.019 * (6 + step % 9)
+    model.copying = True
+    for _ in range(200):
+        assert model.row_cost(4) == pytest.approx(0.09, abs=0.01)
+        model.observe(now_s=t, num_reqs=4, rows=rows, pure_decode=True)
+        t += 0.33 + 0.025 * rows
+
+
 def test_a_step_is_priced_as_a_copying_one_when_a_request_copies_a_long_passage():
     confs = np.full((2, 15), 0.95, dtype=np.float32)
     mgr = make_manager(confs, row_cost=0.38, online_row_cost=True)

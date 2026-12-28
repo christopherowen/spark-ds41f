@@ -86,6 +86,9 @@ _ONLINE_COST_MAX_RC = 0.50
 # A longer time between two steps is a pause, not a step, unless the step had many rows.
 _ONLINE_COST_MAX_STEP_S = 1.5
 _ONLINE_COST_MAX_ROW_S = 0.1
+# A row's price in steps with long copies until their own times say more. Copies offer the
+# same number of drafts step after step, and steps of one size tell nothing about a row.
+_ONLINE_COST_COPY_RC = 0.09
 
 
 def stop_token_row(sampling_params: Any) -> list[int]:
@@ -116,7 +119,8 @@ class OnlineStepCostModel:
 
     Steps with long copies have a fit of their own (``copying``): their many rows share
     experts, so a row costs a quarter of what it does in other steps, and one line
-    through both misprices the drafts of either, during a copy and long after it.
+    through both misprices the drafts of either, during a copy and long after it. They
+    have a prior of their own as well (``_ONLINE_COST_COPY_RC``).
     """
 
     def __init__(
@@ -180,24 +184,24 @@ class OnlineStepCostModel:
     def row_cost(self, num_reqs: int) -> float:
         n = max(1, int(num_reqs))
         st = self._stats.get(-n if self.copying else n)
+        rc_init = _ONLINE_COST_COPY_RC if self.copying else self.prior_row_cost
         if st is None or st[0] < 1.0:
-            return self.prior_row_cost
+            return rc_init
         w = st[0]
         x_bar = st[1] / w
         y_bar = st[3] / w
         s_xx = max(0.0, st[2] - w * x_bar * x_bar)
         s_xy = st[4] - w * x_bar * y_bar
-        rc_init = self.prior_row_cost
         a0 = y_bar / (1.0 + rc_init * x_bar) if y_bar > 0.0 else self.prior_base_s
         s0 = a0 * rc_init
         p_xx = 2.0 * (float(n) ** 2)
         denom = s_xx + p_xx
         if denom <= 1e-9:
-            return self.prior_row_cost
+            return rc_init
         s = (s_xy + p_xx * s0) / denom
         a = y_bar - s * x_bar
         if a <= 0.005 or s <= 0.0:
-            return self.min_row_cost if s <= 0.0 else self.prior_row_cost
+            return self.min_row_cost if s <= 0.0 else rc_init
         rc = s / a
         return max(self.min_row_cost, min(self.max_row_cost, float(rc)))
 
