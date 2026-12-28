@@ -35,7 +35,7 @@ slots). Missing experts of a request's first step / of a later step; "after" is 
 - **Chosen:** an expert that at least 75% of the recent prompt steps used has a weight of at least 1/32, from the second prompt on, and the
   weights of ended texts are dropped when a step has only new requests. The pool knows these shares already, for the reads of an idle engine.
   The warm-up's prompts no longer count in them.
-- **It is a trade:** in one request's answers a step misses 0.4 to 1.8 experts more than without it, and the first step 66 to 198 fewer.
+- **It is a trade:** in one request's answers a step misses 0.4 to 1.8 experts more than without it, and the first step 65 to 198 fewer.
   A larger weight (1/16 to 1) or a smaller share (25 to 60%) moves it further towards the first token; the sum is flat from 1/64 to 1/16.
 - **Tried, worse in both:** halving the counts when a new prompt starts (504,731 in the first recording) or dividing them by eight (514,302).
   A prompt's own rows count from its first chunk on already.
