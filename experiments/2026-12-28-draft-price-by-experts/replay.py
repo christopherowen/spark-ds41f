@@ -1,8 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 """What a draft rule is worth on one Spark, replayed over recorded answers. No engine, no reads, no GPU.
 
-    PYTHONPATH=packages/spark_ds41 python3 experiments/2026-12-28-draft-price-by-experts/replay.py RUNS OUT.json
+    PYTHONPATH=packages/spark_ds41 python3 experiments/2026-12-28-draft-price-by-experts/replay.py RUNS OUT.json [COST [SLOTS]]
 
+COST multiplies the time of a missing expert and SLOTS replaces the experts held, to see what the answer depends on.
 RUNS holds, for each of `natural` and `all`, the client.json and the recording MODE.pkl of arm.sh.
 """
 import ast, json, pickle, sys
@@ -23,6 +24,7 @@ exec(compile(ast.Module(_wanted, []), "adaptive_verification.py", "exec"))
 
 E, LAYERS, FIT = 384, 40, 6  # FIT: the first prompts of each kind fit, the others test
 RUNS, OUT = Path(sys.argv[1]), sys.argv[2]
+COST = float(sys.argv[3]) if len(sys.argv) > 3 else 1.0
 
 
 def ordinary_memory(shape, dtype=torch.uint8, *, align=0, device=None):
@@ -280,8 +282,8 @@ def walk(answers, slots, w, fits, rule, collect=None, prices=None):
                     prices.append((price, rate * price))
             elif kind == "flat":
                 k = int((surv >= arg[0]).sum())
-            elif kind == "recorded":
-                k = min(n, s["live"] - 1)
+            elif kind == "accepted":
+                k = s["accepted"]  # for scale: a drafter that knows which of its drafts are right
             elif n == 0:
                 k = 0
             else:  # a draft is worth its chance times a token's time, and its reads are only lost if it is rejected
@@ -343,7 +345,7 @@ if __name__ == "__main__":
     report["time"] = dict(natural=W.tolist(), r2=r2, both=W2.tolist(), r2_both=r22)
     W = W2 if W[1] < 0 else W
     held = np.median([s["held"] for a in natural for s in a["steps"]])
-    SLOTS = int(held)
+    SLOTS = int(sys.argv[4]) if len(sys.argv) > 4 else int(held)
     ANSWERS = [by_position(a) for a in every]
     names = [a["name"] for a in ANSWERS]
     print(f"experts held by the main layers: median {held:.0f}; positions per answer {min(len(a['steps']) for a in ANSWERS)} to {max(len(a['steps']) for a in ANSWERS)}")
@@ -388,7 +390,8 @@ if __name__ == "__main__":
     print(f"experts per step that the engine had guessed and read ahead, which the replay counts as missing: {ahead:.1f}; so {nat[real, 2].sum() / nat[real, 0].sum() + ahead:.1f} against {o[4] / o[1]:.1f}")
     # A guessed expert costs less, so the replay's missing experts cost less each: as much as makes its answers take the engine's time.
     W = np.array([W[0], W[1], W[2] * (nat[real, 4].sum() / nat[real, 3].sum() * o[0] - W[0] * o[1] - W[1] * (o[1] + o[2])) / (W[2] * o[4])])
-    print(f"a missing expert in the replay then costs {W[2]:.3f} ms")
+    W[2] *= COST
+    print(f"a missing expert in the replay then costs {W[2]:.3f} ms, with {SLOTS} experts held")
     collect = []
     today = walk(ANSWERS, SLOTS, W, FITS, ("today",), collect)
     o = today[real].sum(0)
@@ -418,13 +421,14 @@ if __name__ == "__main__":
     # "today" fits the price as the engine does; "engine" holds it at the mean the engine really had; "price" tries others.
     jobs = [("today",), ("engine", PRICE)] + [("price", p) for p in np.round(np.arange(0.05, 0.81, 0.05), 2)] + [("flat", c) for c in np.round(np.arange(0.10, 0.86, 0.05), 2)]
     grid = [(g, r) for g in (25.0, 32.0, 40.0, 50.0, 62.0, 78.0, 98.0) for r in (0.0, 0.5, 1.0)]
-    jobs += [("true", g, r) for g, r in grid]
+    jobs += [("accepted",)] + [("true", g, r) for g in np.arange(30.0, 100.0, 5.0) for r in (0.0, 0.5, 0.75, 1.0, 1.25)]
     jobs += [(kind, g, r, models[kind]) for kind in FEATURES for g, r in grid]
     with get_context("fork").Pool(16) as workers:
         done = workers.map(job, jobs, chunksize=1)
-    best = {}
+    best, most = {}, {}
     for args, out in done:
         f, t = score(out, names, "fit"), score(out, names, "test")
+        most[args[0]] = max(most.get(args[0], 0), t["both"])
         if args[0] not in best or f["both"] > best[args[0]][1]["both"]:
             best[args[0]] = (args, f, t)
     for name in ("today", "engine"):
@@ -442,6 +446,8 @@ if __name__ == "__main__":
         setting = " ".join(str(v) for v in args[1:3])
         print(f"{kind:10s} {setting:>14s} {f['both']:7.2f} {t['both']:7.2f} {100 * (t['both'] / base_test['both'] - 1):+13.1f}% {lo:+7.1f} to {hi:+5.1f} {100 * (t['both'] / flat['both'] - 1):+11.1f}% "
               f"{100 * (t['prose'] / base_test['prose'] - 1):+6.1f}% {100 * (t['code'] / base_test['code'] - 1):+6.1f}% {t['tokens_per_step']:8.2f} {t['drafts']:6.2f} {t['accepted']:5.2f} {t['missing_per_token']:10.1f}")
+    print("the most any setting reaches on the test prompts, against now:", ", ".join(f"{k} {100 * (v / base_test['both'] - 1):+.1f}%" for k, v in most.items()))
+    report["most"] = most
     report["best"] = {k: dict(setting=[float(v) for v in a[1:3]], fit=f, test=t) for k, (a, f, t) in best.items()}
     report["price"] = [dict(price=float(a[1]), fit=score(o, names, "fit")["both"], test=score(o, names, "test")["both"]) for a, o in done if a[0] == "price"]
     print("\nflat prices, tok/s fit and test:", ", ".join(f"{r['price']:.2f} {r['fit']:.2f} {r['test']:.2f}" for r in report["price"]))
