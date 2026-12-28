@@ -1,4 +1,4 @@
-"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of small, prompts, long, c1, c4, arrive)
+"""usage: client.py URL OUT.json GROUPS   (GROUPS: comma-separated of small, prompts, long, c1, c4, arrive, nowarm)
 
 Prompts of ordinary source text and decode of prose and code, at temperature 0. Each group records
 its first-token time, token rate, the drive's reads (all, and up to the first token), the lowest
@@ -126,7 +126,7 @@ def chat_job(text, out=256, wait=0.0):
     return job
 
 
-for text in WARM:
+for text in WARM if "nowarm" not in GROUPS else ():
     group("warm", [chat_job(text, 192)])
 if "small" in GROUPS:
     for i, tokens in enumerate((900, 1800, 3600, 7000, 14000)):
