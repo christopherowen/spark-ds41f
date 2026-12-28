@@ -4333,7 +4333,9 @@ class GlobalExpertSlotPool:
             ends, seats = np.array([n_rows], np.int32), np.zeros(1, np.int32)
         else:
             if n_rows < self.pair_ends[-1:].sum() and self.pair_ends.size > 1:
-                return  # a layer that runs some of the prompts' rows: whose is not known
+                # A layer that runs some of the prompts' rows: whose is not known.
+                self.pair_gain[view_id].fill(1.0)  # no old weights
+                return
             # Rows past the last request's are padding.
             ends, seats = np.minimum(self.pair_ends, n_rows), self.pair_seats
         gain = self.pair_gain[view_id]
