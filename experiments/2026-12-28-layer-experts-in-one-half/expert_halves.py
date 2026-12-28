@@ -191,19 +191,32 @@ def check(ids, maps, experts, slots, live):
             if bad:
                 say(f"live {live}: {name} tiles of `{arm}` differ from `any` for (layer, expert) {bad[:8]}, {len(bad)} in all")
     for path, (run, _, _) in PATHS.items():
-        def outputs(arm, wait):
+        def outputs(arm, wait, cold):
+            if cold:
+                flush.sum()
             for layer in range(LAYERS):
                 run(layer, ids, maps[arm])
                 if wait:
                     torch.cuda.synchronize()
             torch.cuda.synchronize()
             return out[:, :live].clone()
-        reference = outputs("any", True)
-        for wait in (True, False):
-            for arm in ARMS:
-                wrong = [sorted(torch.nonzero((outputs(arm, wait) != reference).flatten(1).any(1)).flatten().tolist()) for _ in range(6)]
-                if any(wrong):
-                    say(f"live {live}, {path}, {'waiting' if wait else 'not waiting'} after each layer, `{arm}`: layers that differ in 6 tries {wrong}")
+        reference = outputs("any", True, False)
+        for cold in (False, True):
+            for wait in (True, False):
+                wrong = 0
+                for arm in ARMS * 8:
+                    got = outputs(arm, wait, cold)
+                    if torch.equal(got, reference):
+                        continue
+                    wrong += 1
+                    if wrong > 4:
+                        continue
+                    for layer in torch.nonzero((got != reference).flatten(1).any(1)).flatten().tolist():
+                        rows, cols = torch.nonzero(got[layer] != reference[layer], as_tuple=True)
+                        gap = (got[layer].float() - reference[layer].float()).abs().max().item()
+                        say(f"  `{arm}` layer {layer}: rows {sorted(set(rows.tolist()))}, {len(cols)} values in columns {cols.min()}..{cols.max()} "
+                            f"(blocks of 128: {sorted(set((cols // 128).tolist()))[:12]}), off by {gap:.3g} at most, values up to {reference[layer].float().abs().max():.3g}")
+                say(f"live {live}, {path}, {'cold' if cold else 'warm'} cache, {'waiting' if wait else 'not waiting'} after each layer: {wrong} of {8 * len(ARMS)} sweeps differ")
 
 
 # ---- rounds ---------------------------------------------------------------------------------------------------------
