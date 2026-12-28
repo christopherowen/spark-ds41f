@@ -35,7 +35,7 @@ of 3% is gone. Each step is judged by itself against the step before it, and is 
 in decode with one request, however little, and nothing else gets slower beyond the spread. For that, steps 1+2 and 1+2+3 get
 a second boot after the eight.
 
-## Results so far (17:55 UTC; second boots still to come)
+## Results so far (17:53 UTC; second boots still to come)
 
 Each step against the step before it, spark-0016, one boot each except step 1 with two. Step 1's two boots differ by 0.03% with one
 request and 0.17% with four.
