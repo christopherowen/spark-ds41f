@@ -32,6 +32,9 @@ for job in "$@"; do
                 $attention::test_candidate_chain_matches_the_release_positions $attention::test_indexer_publishes_candidates $attention::test_indexer_scores_ignore_rows_past_the_extent; wait ;;
         experts-*) MMA_SHAPES=99 MMA_COMPARE=${MMA_COMPARE:-2} bash $here/tools/tests.sh "$root/experts" time "/w/$here/tools/test_expert_shapes.py::test_experts[${job#experts-}]" ;;
         again-*) MMA_SHAPES=99 MMA_COMPARE=${MMA_COMPARE:-2} bash $here/tools/tests.sh "$root/experts-2" time "/w/$here/tools/test_expert_shapes.py::test_experts[${job#again-}]" ;;  # the second run
+        long-*|longnull-*)  # prompts' kernels alone, at long prompts with six times the pairs; longnull: against itself
+            MMA_NULL=$([[ $job == longnull-* ]] && echo 1 || echo 0) MMA_SERVED=prompts.txt ROWS="8192 16384 32768" MMA_PAIRS=48 MMA_SHAPES=99 MMA_COMPARE=1 \
+                bash $here/tools/tests.sh "$root/${job%%-*}${RUN:+-$RUN}" time "/w/$here/tools/test_expert_shapes.py::test_experts[${job#*-}]" ;;
         tests*) bash $here/tools/branch_tests.sh "$root/$job" ;;
         eager) bash $here/tools/eager.sh "$root/eager" ;;
         *) echo "unknown job $job" ;;

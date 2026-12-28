@@ -3,6 +3,8 @@
 The repository's tests use smaller sizes, which are other kernels. At the base commit a plan with a slot table never builds the 96-row prompt
 kernels: its 32-row tiles start at 1,024 rows, and the 96-row ones are only built if they start above that (TALL_PREFILL_ROWS is 512). This is
 being fixed on another branch, so here they start at 2,048 rows for those shapes. Run under mma_pairs.py (tests.sh)."""
+import os
+
 import pytest
 import torch
 from spark_ds41.tilelang import moe
@@ -35,7 +37,7 @@ def test_experts(sparks, topk, counts, monkeypatch):
     weights = plan.prepare_weights(*experts(2 * inter, HIDDEN, gen), *experts(HIDDEN, inter, gen))
     torch.cuda.empty_cache()
     slots = dict(expert_to_slot=torch.arange(EXPERTS, dtype=torch.int32, device="cuda")) if table else {}
-    for rows in counts:
+    for rows in map(int, os.environ["ROWS"].split()) if os.environ.get("ROWS") else counts:
         tokens = cast_mxfp8((torch.randn((rows, HIDDEN), generator=gen, device="cuda") * 0.5).bfloat16())
         ids = torch.rand((rows, EXPERTS), generator=gen, device="cuda").topk(topk, dim=-1).indices.int().contiguous()
         route_weights = torch.softmax(torch.randn((rows, topk), generator=gen, device="cuda"), dim=-1).contiguous()

@@ -1,11 +1,10 @@
 # Matrix-multiply kernels compiled for throughput
 
 - **Date:** 2026-12-28
-- **Status:** in progress. Outputs compared and projections timed on one Spaceport node, which is no longer available. The directive is in the code for
-  sparse attention, prefill's candidate scores, the drafter's Markov partials (compiled and checked) and 17 projection tiles (not compiled yet).
-  Open, to be done on another node: compile those tiles, run the kernel tests on the branch, time drafter, row thresholds, indexer and one-Spark engine
-  again, time the served kernels no run covered, and the boots. Timings of two nodes are not mixed: every pair holds its own run without the directive.
-- **Base commit:** `3110838d417` (`exp/2026-12-27-candidate-91`, r10).
+- **Status:** kernels timed, compared and chosen; the directive is on for the winners. Not done: the engine with it (see "Boots").
+- **Base commit:** `df4128d1feb` (`exp/2026-12-27-candidate-91`, r12). The first and second runs used `3110838d417` (r10) and r7's image.
+- **Nodes:** the projections and the first runs on a Spaceport node (4 KiB pages), the rest on dgx1 (64 KiB pages, driver 580.196.07, 2,411 MHz). Every
+  pair holds its own run without the directive on the same node, so no timing of one node is compared with one of the other.
 - **One variable:** the PTX directive `.pragma "mma_throughput";` in the entry function of a TileLang kernel, chosen kernel by kernel.
 
 ## Why
@@ -189,7 +188,26 @@ traces, `runs/node-logs.tar.gz` all logs. The traces themselves (28 MB) and the 
 The rest runs on a node with 64 KiB pages: `tools/prepare_node.sh BASE` sets it up, then `tools/rest.sh` and `tools/boots.sh`. The profiles take the image and
 expert slots of `tp1.json` and keep the KV file at 16 GB, in the boots with and without the directive alike, because not every node has room for 128 GB.
 
-@@RESULTS@@
+## Sparse attention
+
+Every served kernel at the row counts it serves, three runs on dgx1 (`runs/third/attention-*.json.gz`; the table is
+`tools/verdict_cases.py --table sparse_mla` over them). Up to 64 rows the verdict is read warm, from 128 rows cold.
+
+@@ATTENTION@@
+
+- **Gain:** the kernels with the four-word Q/K path (index 512, `extend`, 32 x 256), +1.8 to +2.1% in both states; and most of those without an index
+  part, +1.0 to +2.8%. The first group had the directive since the first runs; the eight others are new in `THROUGHPUT_SPARSE_MLA`.
+- **Lose:** kernels with an index part and without the four-word path: level to -2.7%. They stay without it.
+- `0c5d81368c85` passes the rule by its letter, but +0.24% is no more than the harness's noise, so it stays off, like the projection `9079177c71be`.
+- The outputs were identical in every launch compared.
+- Sparse attention is 3.4% of the GPU time of the one-Spark trace, so even +2% on all of it would be under 0.1% of a step.
+
+The first of the three runs lacks the 16-head kernels with an index part: the harness stopped on times that fell in two groups.
+
+## Output head, vocabulary, drafter, indexer
+
+@@HEAD@@
+
 
 ## Why the indexer's scores get slower
 
