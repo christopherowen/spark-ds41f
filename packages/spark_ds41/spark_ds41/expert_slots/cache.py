@@ -452,6 +452,24 @@ def _cpu_list_bytes(cpu: int | None = None) -> int:
     return pages * os.sysconf("SC_PAGE_SIZE")
 
 
+@contextlib.contextmanager
+def _on_one_cpu():
+    """Keep this thread, and no other, on the CPU it is on, and yield that CPU.
+
+    Memory that is freed and taken again on one CPU leaves its list (``_cpu_list_bytes``) as it
+    was. If the thread changes CPUs in between, up to 0.8 GiB stays on the first one's list for
+    minutes, and the memory guard sees that much less. The driver frees and allocates in the
+    calling thread. A thread that starts in here would keep the one CPU: start none.
+    """
+    allowed = os.sched_getaffinity(0)
+    cpu = _libc.sched_getcpu()
+    os.sched_setaffinity(0, {cpu})
+    try:
+        yield cpu
+    finally:
+        os.sched_setaffinity(0, allowed)
+
+
 class _CUmemProp(ctypes.Structure):
     _fields_ = [
         ("type", ctypes.c_int),
@@ -3960,9 +3978,10 @@ class GlobalExpertSlotPool:
         first = self.total_slots - self.memory_slots
         self._empty_slots(first, self.total_slots)
         torch.cuda.synchronize(self.device)
-        for array in self._mapped_arrays:
-            array.unmap_tail()
-        prompt_memory.map_tails()
+        with _on_one_cpu():
+            for array in self._mapped_arrays:
+                array.unmap_tail()
+            prompt_memory.map_tails()
         self.mapped_slots = first
 
     def _take_memory_back(self) -> bool:
@@ -3970,23 +3989,26 @@ class GlobalExpertSlotPool:
         if self.lent_slots > 0:
             self.return_scratch()
         prompt_memory.back_workspaces()
-        torch.cuda.empty_cache()
-        need = (
-            sum(array.tail_bytes for array in self._mapped_arrays)
-            - prompt_memory.mapped_tail_bytes()
-        )
-        # What was just freed waits for this CPU, and the slots take it first. The other CPUs'
-        # lists would not help at once, and the memory guard does not count them.
-        available = _mem_available_bytes() + _cpu_list_bytes(_libc.sched_getcpu())
-        if available - need < MEMORY_BACK_MIN_AVAILABLE:
-            logger.warning(
-                "%d expert slots stay without memory: %.2f GiB is available and they need %.2f",
-                self.memory_slots, available / (1 << 30), need / (1 << 30),
+        with _on_one_cpu() as cpu:
+            torch.cuda.empty_cache()
+            need = (
+                sum(array.tail_bytes for array in self._mapped_arrays)
+                - prompt_memory.mapped_tail_bytes()
             )
-            return False
-        prompt_memory.unmap_tails()
-        for array in self._mapped_arrays:
-            array.map_tail()
+            # What was just freed waits for this CPU, and the slots take it first. The other
+            # CPUs' lists would not help at once, and the memory guard does not count them.
+            available = _mem_available_bytes() + _cpu_list_bytes(cpu)
+            if available - need < MEMORY_BACK_MIN_AVAILABLE:
+                logger.warning(
+                    "%d expert slots stay without memory: %.2f GiB is available and they need %.2f "
+                    "(%.2f more waits on the lists of other CPUs)",
+                    self.memory_slots, available / (1 << 30), need / (1 << 30),
+                    (_cpu_list_bytes() - _cpu_list_bytes(cpu)) / (1 << 30),
+                )
+                return False
+            prompt_memory.unmap_tails()
+            for array in self._mapped_arrays:
+                array.map_tail()
         self._open_slots(self.mapped_slots, self.total_slots)
         self.mapped_slots = self.total_slots
         return True

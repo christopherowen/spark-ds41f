@@ -228,7 +228,7 @@ def decay(out, seconds=100):
 def prompts(out, cycles=len(CPUS)):
     """Long prompts, one after another: the last slots give their memory to the prompt's buffers and get it back."""
     total = sum(SLOT_TAILS)
-    for where in ("one CPU", "another CPU each time", "where the scheduler puts it"):
+    for where in ("one CPU", "another CPU each time", "where the scheduler puts it", "another CPU between free and take"):
         c = Child()
         c.do("cpu", {CPUS[-5]} if where == "one CPU" else set(CPUS))
         for i, n in enumerate(SLOT_TAILS):
@@ -237,20 +237,24 @@ def prompts(out, cycles=len(CPUS)):
         start = now()
         print(f"\n{cycles} long prompts, {where}. GiB against the state before them; all memory is back in the slots each time")
         for k in range(1, cycles + 1):
-            if where.startswith("another"):
+            if where.endswith("each time"):
                 c.do("cpu", {CPUS[k % len(CPUS)]})
             for i in range(len(SLOT_TAILS)):
                 c.do("give", f"slots{i}")
+            if where.endswith("free and take"):
+                c.do("cpu", {CPUS[(2 * k) % len(CPUS)]})
             for i, n in enumerate(PROMPT_TAILS):
                 c.do("take", f"prompt{i}", n, "map")
             during = now()
             if not where.startswith("one"):
                 c.do("spin", 0.3)
-            if where.startswith("another"):  # the memory comes back four steps later, wherever the thread is then
+            if where.endswith("each time"):  # the memory comes back four steps later, wherever the thread is then
                 c.do("cpu", {CPUS[(k + 7) % len(CPUS)]})
             for i in range(len(PROMPT_TAILS)):
                 c.do("give", f"prompt{i}")
             between = now()  # the engine's check reads MemAvailable about here
+            if where.endswith("free and take"):
+                c.do("cpu", {CPUS[(2 * k + 1) % len(CPUS)]})
             for i, n in enumerate(SLOT_TAILS):
                 c.do("take", f"slots{i}", n, "map")
             after = now()

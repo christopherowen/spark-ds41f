@@ -1,0 +1,71 @@
+F..FF..                                                                  [100%]
+=================================== FAILURES ===================================
+_____________________ test_rows_past_the_body_come_and_go ______________________
+
+    def test_rows_past_the_body_come_and_go():
+        x = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.bfloat16, device="cuda")
+        address = x.data_ptr()
+        assert x.shape == (32816, 5120) and not x.any()
+        x.fill_(3)
+        tail = prompt_memory.mapped_tail_bytes()
+        assert tail > 270 << 20
+        before = free()
+        prompt_memory.unmap_tails()
+>       assert free() - before > tail * 0.9 and prompt_memory.mapped_tail_bytes() == 0
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError
+
+tests/test_prompt_memory.py:32: AssertionError
+____________________ test_a_dropped_buffer_frees_its_memory ____________________
+
+    def test_a_dropped_buffer_frees_its_memory():
+        before = free()
+        x = prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
+>       assert before - free() > 600 << 20
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError
+
+tests/test_prompt_memory.py:71: AssertionError
+__________ test_a_workspace_keeps_what_small_steps_and_graphs_ask_for __________
+
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xe119001c2ad0>
+
+    def test_a_workspace_keeps_what_small_steps_and_graphs_ask_for(monkeypatch):
+        from vllm.v1.worker import workspace
+    
+        manager = workspace.WorkspaceManager(torch.device("cuda:0"))
+        monkeypatch.setattr(workspace, "_manager", manager)
+        (big,) = manager.get_simultaneous(((300 << 20,), torch.uint8))
+        del big
+        prompt_memory.back_workspaces()
+        prompt_memory.unmap_tails()  # the slots take their memory before the capture
+        backed = manager._current_workspaces[0].data_ptr()
+        prompt_memory.back_workspaces()
+        assert manager._current_workspaces[0].data_ptr() == backed
+        manager.lock()
+        graph = torch.cuda.CUDAGraph()
+        out = torch.zeros(1, device="cuda")
+        with torch.cuda.graph(graph):
+            (a,) = manager.get_simultaneous(((5 << 20,), torch.float32))
+            a.fill_(1)
+            out.copy_(a.sum())
+        prompt_memory.map_tails()
+        before = free()
+        prompt_memory.unmap_tails()
+>       assert free() - before > 250 << 20
+               ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E       AssertionError
+
+tests/test_prompt_memory.py:100: AssertionError
+=============================== warnings summary ===============================
+tests/test_prompt_memory.py: 14 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1155: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/test_prompt_memory.py::test_rows_past_the_body_come_and_go - Ass...
+FAILED tests/test_prompt_memory.py::test_a_dropped_buffer_frees_its_memory - ...
+FAILED tests/test_prompt_memory.py::test_a_workspace_keeps_what_small_steps_and_graphs_ask_for
+3 failed, 4 passed, 14 warnings in 8.52s
+commit f952a8872d0, exit 1

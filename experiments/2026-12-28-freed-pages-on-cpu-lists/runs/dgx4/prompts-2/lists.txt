@@ -1,0 +1,63 @@
+{
+ "node": "5d02ac1f7082",
+ "kernel": "7.0.0-1027-nvidia-64k",
+ "page_kib": 64,
+ "cpus": 20,
+ "driver": "580.196.07",
+ "driver_pools": [
+  "MemoryPoolSize: 0"
+ ],
+ "settings": {
+  "min_free_kbytes": "45166",
+  "watermark_scale_factor": "10",
+  "watermark_boost_factor": "0",
+  "percpu_pagelist_high_fraction": "0",
+  "stat_interval": "1"
+ },
+ "zones": [
+  {
+   "zone": "DMA",
+   "managed_gib": 0.7,
+   "batch_pages": 1,
+   "least_mib": 0.2,
+   "most_mib": 4.2
+  },
+  {
+   "zone": "Normal",
+   "managed_gib": 123.1,
+   "batch_pages": 3,
+   "least_mib": 8.4,
+   "most_mib": 787.9
+  }
+ ]
+}
+
+20 long prompts, one CPU. GiB against the state before them; all memory is back in the slots each time
+   1  after it: MemAvailable -0.00, on lists +0.00, lost +0.029 | slots free: MemAvailable +8.00 of 8.70, on lists +0.76
+   2  after it: MemAvailable -0.00, on lists +0.00, lost +0.055 | slots free: MemAvailable +8.00 of 8.70, on lists +0.76
+   3  after it: MemAvailable +0.01, on lists -0.00, lost +0.073 | slots free: MemAvailable +8.01 of 8.70, on lists +0.76
+   5  after it: MemAvailable +0.01, on lists -0.01, lost +0.123 | slots free: MemAvailable +8.01 of 8.70, on lists +0.75
+  10  after it: MemAvailable +0.03, on lists -0.03, lost +0.232 | slots free: MemAvailable +8.02 of 8.70, on lists +0.73
+  15  after it: MemAvailable +0.06, on lists -0.06, lost +0.369 | slots free: MemAvailable +8.05 of 8.70, on lists +0.70
+  20  after it: MemAvailable +0.16, on lists -0.16, lost +0.499 | slots free: MemAvailable +8.15 of 8.70, on lists +0.61
+      process ended: +7.70 GiB MemFree, +0.78 on lists, of 8.70 it had
+
+20 long prompts, another CPU each time. GiB against the state before them; all memory is back in the slots each time
+   1  after it: MemAvailable +0.01, on lists -0.01, lost +0.048 | slots free: MemAvailable +8.50 of 8.70, on lists +0.26
+   2  after it: MemAvailable +0.01, on lists -0.02, lost +0.115 | slots free: MemAvailable +8.70 of 8.70, on lists +0.05
+   3  after it: MemAvailable +0.08, on lists -0.09, lost +0.160 | slots free: MemAvailable +8.82 of 8.70, on lists -0.07
+   5  after it: MemAvailable +0.29, on lists -0.30, lost +0.241 | slots free: MemAvailable +8.94 of 8.70, on lists -0.18
+  10  after it: MemAvailable +0.42, on lists -0.42, lost +0.353 | slots free: MemAvailable +8.86 of 8.70, on lists -0.11
+  15  after it: MemAvailable +0.44, on lists -0.45, lost +0.584 | slots free: MemAvailable +8.90 of 8.70, on lists -0.15
+  20  after it: MemAvailable +0.46, on lists -0.46, lost +0.796 | slots free: MemAvailable +8.71 of 8.70, on lists +0.04
+      process ended: +7.57 GiB MemFree, +0.60 on lists, of 8.70 it had
+
+20 long prompts, where the scheduler puts it. GiB against the state before them; all memory is back in the slots each time
+   1  after it: MemAvailable -0.00, on lists -0.00, lost +0.018 | slots free: MemAvailable +8.00 of 8.70, on lists +0.75
+   2  after it: MemAvailable +0.08, on lists -0.08, lost +0.045 | slots free: MemAvailable +8.41 of 8.70, on lists +0.34
+   3  after it: MemAvailable -0.67, on lists +0.67, lost +0.088 | slots free: MemAvailable +8.08 of 8.70, on lists +0.67
+   5  after it: MemAvailable -0.64, on lists +0.63, lost +0.176 | slots free: MemAvailable +7.36 of 8.70, on lists +1.39
+  10  after it: MemAvailable -0.57, on lists +0.56, lost +0.383 | slots free: MemAvailable +7.52 of 8.70, on lists +1.23
+  15  after it: MemAvailable -0.52, on lists +0.51, lost +0.622 | slots free: MemAvailable +7.58 of 8.70, on lists +1.17
+  20  after it: MemAvailable -0.45, on lists +0.44, lost +0.871 | slots free: MemAvailable +7.54 of 8.70, on lists +1.20
+      process ended: +7.66 GiB MemFree, +0.46 on lists, of 8.70 it had

@@ -119,6 +119,67 @@ def test_long_prompts_leave_no_memory_on_other_cpus():
     del buffers
 
 
+def _another_cpu_if_allowed() -> None:
+    """What the scheduler may do to a thread at any time."""
+    allowed = os.sched_getaffinity(0)
+    others = sorted(allowed - {cache._libc.sched_getcpu()})
+    if others:
+        os.sched_setaffinity(0, {others[-1]})
+        os.sched_setaffinity(0, allowed)
+
+
+def test_the_slots_get_their_memory_back_if_the_scheduler_moves_the_thread(monkeypatch):
+    """With 64 KiB pages, 0.7 GiB used to stay behind and the slots were refused their memory."""
+    pool = _pool_with_a_tail(2 << 30)
+    buffers = [
+        prompt_memory.chunk_buffer(32816, 5120, dtype=torch.float32, device="cuda")
+        for _ in range(3)
+    ]
+    prompt_memory.unmap_tails()
+    pool._mapped_arrays[0].unmap_tail()
+    pool._mapped_arrays[0].map_tail()
+    # All but 0.3 GiB of what is available now has to stay available.
+    room = cache._mem_available_bytes() - (300 << 20)
+    monkeypatch.setattr(cache, "MEMORY_BACK_MIN_AVAILABLE", room)
+    map_tails = prompt_memory.map_tails
+
+    def moved_before_the_buffers_take_their_memory():
+        _another_cpu_if_allowed()
+        map_tails()
+
+    monkeypatch.setattr(prompt_memory, "map_tails", moved_before_the_buffers_take_their_memory)
+    pool._release_memory()
+    assert pool._take_memory_back()
+    del buffers
+
+
+def test_the_thread_gets_its_cpus_back_even_if_a_move_fails(monkeypatch):
+    def cpus_of_all_threads():
+        return {int(tid): os.sched_getaffinity(int(tid)) for tid in os.listdir("/proc/self/task")}
+
+    allowed = os.sched_getaffinity(0)
+    some = set(sorted(allowed)[-3:])  # not all: exactly these have to come back
+    os.sched_setaffinity(0, some)
+    try:
+        pool = _pool_with_a_tail(64 << 20)
+        before, seen = cpus_of_all_threads(), []
+
+        def fails():
+            seen.append(os.sched_getaffinity(0))
+            raise RuntimeError("no memory")
+
+        monkeypatch.setattr(prompt_memory, "map_tails", fails)
+        monkeypatch.setattr(prompt_memory, "unmap_tails", fails)
+        monkeypatch.setattr(cache, "MEMORY_BACK_MIN_AVAILABLE", 0)
+        for move in (pool._release_memory, pool._take_memory_back):
+            with pytest.raises(RuntimeError, match="no memory"):
+                move()
+            assert len(seen.pop()) == 1 and os.sched_getaffinity(0) == some
+        assert cpus_of_all_threads() == before  # and no thread was left on the one CPU
+    finally:
+        os.sched_setaffinity(0, allowed)
+
+
 def test_the_slots_count_what_waits_for_their_cpu(monkeypatch):
     pool = _pool_with_a_tail(1 << 30)
     pool._release_memory()

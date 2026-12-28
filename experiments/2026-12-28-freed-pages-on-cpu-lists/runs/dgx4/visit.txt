@@ -1,0 +1,76 @@
+22:01:37
+{
+ "node": "01c5ba708b32",
+ "kernel": "7.0.0-1027-nvidia-64k",
+ "page_kib": 64,
+ "cpus": 20,
+ "driver": "580.196.07",
+ "driver_pools": [
+  "MemoryPoolSize: 0"
+ ],
+ "settings": {
+  "min_free_kbytes": "45166",
+  "watermark_scale_factor": "10",
+  "watermark_boost_factor": "0",
+  "percpu_pagelist_high_fraction": "0",
+  "stat_interval": "1"
+ },
+ "zones": [
+  {
+   "zone": "DMA",
+   "managed_gib": 0.7,
+   "batch_pages": 1,
+   "least_mib": 0.2,
+   "most_mib": 4.2
+  },
+  {
+   "zone": "Normal",
+   "managed_gib": 123.1,
+   "batch_pages": 3,
+   "least_mib": 8.4,
+   "most_mib": 787.9
+  }
+ ]
+}
+
+What a free returns, MiB. 'after 1.5 s' is read once the kernel has added up its counters
+   call    size |  MemFree   lists  missing MemAvail CUDA free | after 1.5 s:  MemFree   lists | pages   given  MemFree   lists  missing
+    map       2 |      0.0     1.9      0.1      0.0       0.0 |                -104.6    33.4 |            32    -1674     535     1171
+    map      16 |      0.0    15.9      0.1      0.0       1.3 |                 -77.4    10.9 |           256    -1238     174     1320
+    map      64 |      0.0    64.9     -0.9      0.0       0.0 |                 -71.6    59.6 |          1024    -1145     953     1216
+    map     282 |    111.4   172.4     -1.8    111.4     111.4 |                  80.9   170.9 |          4512     1294    2734      484
+    map     640 |    107.6   534.3     -1.9    107.6     107.6 |                  39.4   532.2 |         10240      630    8515     1095
+    map    2048 |   1381.1   673.6     -6.6   1381.1    1381.1 |                1309.5   664.4 |         32768    20952   10631     1185
+    map    8192 |   7525.4   717.8    -51.1   7527.2    7525.4 |                7480.8   701.2 |        131072   119692   11220      160
+    map     640 |     90.0   554.7     -4.7     90.0      90.0 |                  10.8   546.8 |         10240      172    8748     1320
+    map     282 |     78.0   205.7     -1.7     78.0      78.0 |                   4.5   205.6 |          4512       72    3290     1150
+ malloc     640 |    144.1   500.5     -4.6    144.1     144.1 |                 103.4   486.7 |         10240     1654    7787      799
+ malloc    8192 |   7558.0   686.4    -52.4   7558.0    7558.0 |                7521.2   678.2 |        131072   120339   10852     -119
+
+Seconds after the free, MiB on the CPU's lists: idle (cpu 18), busy (cpu 17), ended (cpu 16)
+    0 s  idle   786.2  busy   787.9  ended   789.9  all  3124.3  MemFree against the start  -2958.9
+    1 s  idle   780.2  busy   781.6  ended   783.7  all  3105.1  MemFree against the start  -3005.6
+    2 s  idle   773.8  busy   775.2  ended   780.3  all  3078.1  MemFree against the start  -3037.3
+    5 s  idle   760.8  busy   756.2  ended   760.2  all  3039.3  MemFree against the start  -3091.7
+   10 s  idle   748.2  busy   725.2  ended   740.8  all  2963.5  MemFree against the start  -3186.6
+   20 s  idle   716.4  busy   664.4  ended   684.8  all  2768.9  MemFree against the start  -3352.7
+   30 s  idle   679.4  busy   604.3  ended   629.5  all  2601.6  MemFree against the start  -3535.3
+   45 s  idle   577.0  busy   514.3  ended   552.4  all  2262.6  MemFree against the start  -3764.2
+   60 s  idle   509.2  busy   424.3  ended   480.4  all  1956.5  MemFree against the start  -4058.9
+   80 s  idle   396.4  busy   304.3  ended   438.1  all  1609.2  MemFree against the start  -4623.1
+  100 s  idle   322.4  busy   184.3  ended   379.8  all  1314.2  MemFree against the start  -5243.4
+Traceback (most recent call last):
+  File "/exp/lists.py", line 303, in <module>
+    {"sizes": sizes, "decay": decay, "prompts": prompts}[name](result[name])
+    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^
+  File "/exp/lists.py", line 235, in prompts
+    c.do("take", f"slots{i}", n, "map")
+    ~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/exp/lists.py", line 159, in do
+    return self.wait()
+           ~~~~~~~~~^^
+  File "/exp/lists.py", line 154, in wait
+    raise RuntimeError(answer)
+RuntimeError: RuntimeError('cuMemAddressReserve: CUDA error 1')
+exit 1
+exit 1
