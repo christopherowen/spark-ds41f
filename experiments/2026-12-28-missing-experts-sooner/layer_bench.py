@@ -49,6 +49,34 @@ other = torch.ones(1 << 23, dtype=torch.int64, device=device)
 os.sched_setaffinity(0, {19})
 
 
+class Calls:
+    """The reader's functions, with the times at which they are called and return (HOST=1)."""
+
+    def __init__(self, module):
+        self.module, self.t0, self.log = module, 0, []
+
+    def __getattr__(self, name):
+        f = getattr(self.module, name)
+        if not callable(f):
+            return f
+
+        def call(*args):
+            a = now()
+            try:
+                return f(*args)
+            finally:
+                self.log.append((name, a, now()))
+
+        self.__dict__[name] = call
+        return call
+
+
+calls = Calls(pool._mod) if os.environ.get("HOST") else None
+if calls:
+    pool._mod = calls
+host_table = {}
+
+
 def routes(layer, missing):
     """Six rows of six experts: six new ones, then three known and three new a live row; the dead rows name none."""
     held = views[layer].resident_experts()
@@ -71,6 +99,8 @@ for turn in range(ROUNDS + 3):
         other.sum()
         torch.cuda.synchronize()
         time.sleep(0.0005)
+        if calls:
+            calls.log.clear()
         t0 = now()
         done = torch.cuda.Event()
         views[layer].run(plan, x[layer], ids, weight, out, workspace, shared)
@@ -78,6 +108,9 @@ for turn in range(ROUNDS + 3):
         host = now() - t0
         done.synchronize()
         total = now() - t0
+        for name, a, b in (calls.log if calls and turn >= 3 else ()):
+            seen = sum(1 for n, x0, _ in calls.log if n == name and x0 < a)
+            host_table.setdefault((int(missing), name, seen), []).append(((a - t0) / 1e3, (b - t0) / 1e3))
         after = pool._mod.stats(pool._reader)
         if turn >= 3:
             rows.append(dict(missing=int(missing), layer=layer, total=total / 1e3, host=host / 1e3,
@@ -90,4 +123,10 @@ for n in sorted(set(MISSING)):
     group = [r for r in rows if r["missing"] == n]
     print(f"missing {n}: {len(group):4d} layers, median {st.median(r['total'] for r in group):7.0f} us, mean {st.mean(r['total'] for r in group):7.0f}, "
           f"host {st.median(r['host'] for r in group):7.0f}, waits {st.median(r['w13'] for r in group):6.0f} and {st.median(r['w2'] for r in group):6.0f}")
+for n in sorted({k[0] for k in host_table}):
+    print(f"calls into the reader, {n} missing, us from the start of the layer")
+    for (m, name, seen), times in sorted(host_table.items(), key=lambda kv: st.median(t[0] for t in kv[1])):
+        if m == n and 2 * len(times) > sum(r["missing"] == n for r in rows):
+            a, b = (st.median(t[k] for t in times) for k in (0, 1))
+            print(f"  {a:8.1f} {b - a:7.1f}  {name} {seen + 1}")
 pool.close()
