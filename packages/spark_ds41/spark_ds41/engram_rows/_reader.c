@@ -785,6 +785,10 @@ static failure_t read_rows_into(reader_t *reader, const char *ids, uint32_t coun
 }
 
 static failure_t read_rows(reader_t *reader, const char *ids, uint32_t count, bool ids_compact) {
+    /* A large step's rows for the cache wait in the early buffers, which nothing else needs
+     * now, except a prefetched step's rows: that step then reads its rows itself. */
+    if (ple_stage_misses(&reader->plan, count, reader->early_weights, reader->early_scales))
+        reader->prefetched_count = 0;
     return read_rows_into(reader, ids, count, ids_compact, reader->weights, reader->scales, false);
 }
 
