@@ -33,7 +33,7 @@ def real_experts(inter, layer=int(os.environ.get("EXPERT_LAYER", "20"))):
                 if not name.startswith(prefix):
                     continue
                 expert, which, kind = name[len(prefix):].split(".")
-                t, scale = f.get_tensor(name).view(torch.uint8), kind == "scale"
+                t, scale = f.get_tensor(name).view(torch.uint8).clone(), kind == "scale"  # the GPU must not read the mapped file: a copy from it never ended once
                 if which == "w2":
                     made[2 + scale][int(expert)] = t[:, : inter // (32 if scale else 2)].to(DEVICE)
                 else:
