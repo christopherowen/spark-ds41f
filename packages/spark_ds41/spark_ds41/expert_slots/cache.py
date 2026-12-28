@@ -92,7 +92,7 @@ PAIR_TOPK_MAX = 16
 # An expert that at least this share of the recent prompt steps used has no smaller weight than
 # this in an answer: another text's experts go first, but the next prompt still finds most of its own.
 PROMPT_HELD_SHARE = 0.75
-PROMPT_HELD_WEIGHT = 1 / 16
+PROMPT_HELD_WEIGHT = 1 / 32
 
 # Bytes of missing experts a decode layer asks the drive for before it launches the experts it
 # has. Starting a read takes the CPU 0.2 ms an expert, and the drive needs 0.6 ms for this
