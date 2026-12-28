@@ -8603,7 +8603,7 @@ def second_half_columns(N: int, K: int, block_M: int = 16, block_N: int = 8, thr
     steps = K // STEP
     slices = HALF // VEC
     items = block_N * step_groups * slices
-    assert block_N <= 32 and steps % 2 == 0 and items % threads == 0
+    assert block_N <= 32 and items % threads == 0
     loads = items // threads
     launch_x = min(grid_x, (N + block_N - 1) // block_N)
     M = T.dynamic("M")
@@ -8632,7 +8632,6 @@ def second_half_columns(N: int, K: int, block_M: int = 16, block_N: int = 8, thr
             s_mask = T.alloc_shared((2,), T.int32)
             C_local = T.alloc_fragment((block_M, block_N), T.float32)
             now = T.alloc_local((loads, VEC), T.uint8)
-            ahead = T.alloc_local((loads, VEC), T.uint8)
             out_a = T.alloc_local((VEC,), T.bfloat16)
             out_b = T.alloc_local((VEC,), T.bfloat16)
             tx = T.get_thread_binding()
@@ -8648,30 +8647,28 @@ def second_half_columns(N: int, K: int, block_M: int = 16, block_N: int = 8, thr
                     item = i * threads + tx
                     for v in T.vectorized(VEC):
                         now[i, v] = W_lo[cols_shared[item // (step_groups * slices)], item // slices % step_groups * HALF + item % slices * VEC + v]
-                for half in T.serial(steps // 2):
-                    for odd in range(2):
-                        s = half * 2 + odd
-                        src, dst = (now, ahead) if odd == 0 else (ahead, now)
-                        T.copy(A[by * block_M, s * STEP], A_shared)
-                        if s + 1 < steps:
-                            for i in range(loads):
-                                item = i * threads + tx
-                                for v in T.vectorized(VEC):
-                                    dst[i, v] = W_lo[cols_shared[item // (step_groups * slices)],
-                                                     (s + 1) * (STEP // 2) + item // slices % step_groups * HALF + item % slices * VEC + v]
+                for s in T.serial(steps):
+                    for i in range(loads):
+                        item = i * threads + tx
+                        j = item // (step_groups * slices)
+                        at = item // slices % step_groups * GROUP + item % slices * VEC
+                        T.call_extern("handle", "vllm_vocab_decode_q4_vec32", T.address_of(now[i, 0]),
+                                      T.address_of(out_a[0]), T.address_of(out_b[0]))
+                        for v in T.vectorized(VEC):
+                            B_shared[j, at + v] = out_a[v]
+                        for v in T.vectorized(VEC):
+                            B_shared[j, at + HALF + v] = out_b[v]
+                    # The next step's bytes travel while this one multiplies.
+                    if s + 1 < steps:
                         for i in range(loads):
                             item = i * threads + tx
-                            j = item // (step_groups * slices)
-                            at = item // slices % step_groups * GROUP + item % slices * VEC
-                            T.call_extern("handle", "vllm_vocab_decode_q4_vec32", T.address_of(src[i, 0]),
-                                          T.address_of(out_a[0]), T.address_of(out_b[0]))
                             for v in T.vectorized(VEC):
-                                B_shared[j, at + v] = out_a[v]
-                            for v in T.vectorized(VEC):
-                                B_shared[j, at + HALF + v] = out_b[v]
-                        T.sync_threads()
-                        T.gemm(A_shared, B_shared, C_local, transpose_B=True)
-                        T.sync_threads()
+                                now[i, v] = W_lo[cols_shared[item // (step_groups * slices)],
+                                                 (s + 1) * (STEP // 2) + item // slices % step_groups * HALF + item % slices * VEC + v]
+                    T.copy(A[by * block_M, s * STEP], A_shared)
+                    T.sync_threads()
+                    T.gemm(A_shared, B_shared, C_local, transpose_B=True)
+                    T.sync_threads()
                 T.call_extern(
                     "handle", "vllm_vocab_lower_half_epilogue_clocal", block_M, block_N, threads,
                     T.address_of(scale_lo[0]), T.address_of(drop[0]), T.address_of(x_norm[0]), T.address_of(row_temp[0]),
