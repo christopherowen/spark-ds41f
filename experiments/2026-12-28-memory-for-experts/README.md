@@ -115,12 +115,19 @@ Boots for the memory lists, with 5,100 slots so that the lists themselves have m
 | `tensors` | the same | 13.73 GiB | 28 | 1.55 GiB |
 | `reads` | + 16 KiB reads | 13.73 GiB | 28 | 1.55 GiB |
 | `tensors-2`, `owners` | the same, short requests only | 14.22 GiB (`owners`) | 28 | 1.55 GiB |
+| `all-parts` | `b732f09efa0`, every part; two prompts of 120,000 tokens besides | 14.48 GiB | 28 | 0.97 GiB |
 
 The column is what `client.py` saw; the lists read after it take up to 1.4 GiB more for
 themselves. MemAvailable varies by about 0.1 GiB between boots of one build, so small parts are
 sized by the process's own memory. `sharing` ran two prompts of about 120,000 tokens besides, as
 did `images`; the others did not. `tensors` and `reads` tried to list the GPU tensors and got
 nothing: the engine freezes its objects, and a test of their types woke a lazy module.
+
+The number of slots for the timed boots, from `all-parts` before any of them ran: on the prompts
+of 400 to 3,500 tokens it leaves 14.67 GiB at the lowest against 10.18 for `heap-base`, and while
+starting 14.17 against 10.71. The base serves 5,472 slots, so about 4.0 GiB would be its lowest.
+5,730 slots leave about 4.2, and about 3.7 while starting, where the guard stops at 3. That is
+258 more slots than the base. 563 of them, not 526, have memory between long prompts only.
 
 `base-0` (r10, 5,472 slots, `a20a9c5180e`) was stopped by the memory guard after six timed
 requests: `heap.py` held a copy of the heap while the engine served. Its numbers do not

@@ -1,5 +1,5 @@
 {
-  "notes": "The change with the freed memory as expert slots: 240 for good, and 37 that have memory between long prompts only.",
+  "notes": "The change with the freed memory as expert slots: 5,730 for 5,472, of which 563 for 526 have memory between long prompts only.",
   "extends": {
     "config": "experiments/2026-12-27-candidate-91/tp1-4k.json"
   },
@@ -38,7 +38,7 @@
       }
     },
     "expert_offload": {
-      "global_slots": 5749,
+      "global_slots": 5730,
       "prefill_memory_slots": 563
     }
   }
