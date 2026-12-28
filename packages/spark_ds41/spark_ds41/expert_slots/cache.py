@@ -878,15 +878,25 @@ def load_layer_csr_from_pack(
     return _csr_to_device((p13, d13, p2, d2), device)
 
 
+def _count_routes(topk_np: np.ndarray, num_experts: int) -> np.ndarray:
+    """How many routes name each expert. The first entry counts those that name none."""
+    routes = np.maximum(topk_np.reshape(-1), -1).astype(np.intp) + 1
+    return np.bincount(routes, minlength=num_experts + 1)
+
+
 def _topk_valid_distinct(topk_np: np.ndarray | None) -> bool:
+    """Whether every route names an expert, and no row the same one twice."""
     if topk_np is None or topk_np.ndim != 2 or topk_np.size == 0:
         return False
-    if bool((topk_np < 0).any()):
+    if int(topk_np.min()) < 0:
         return False
-    if topk_np.shape[1] <= 1:
-        return True
-    s = np.sort(topk_np, axis=1)
-    return bool((s[:, 1:] > s[:, :-1]).all())
+    # Whole columns against each other: sorting each short row takes ten times as long.
+    columns = np.ascontiguousarray(topk_np.T)
+    return not any(
+        bool((columns[i] == columns[j]).any())
+        for j in range(1, len(columns))
+        for i in range(j)
+    )
 
 
 def build_pack_header(
@@ -2422,6 +2432,12 @@ class ExpertDiskCache:
 READ_AHEAD_CAP_BYTES = 960 * 1024 * 1024
 # A layer's experts are read ahead when this chance or more says the next chunk uses them.
 READ_AHEAD_MIN_CHANCE = 0.6
+# In a chunk of ``SPLIT_MIN_ROWS`` and more, a layer that misses more than ``WAIT_FOR_EXPERTS``
+# starts with the experts it has. One read takes 0.9 ms until the first kernel can use it.
+SPLIT_MIN_ROWS = 16384
+WAIT_FOR_EXPERTS = 8
+# With this many missing experts or fewer, the kernels of the others start before the reads.
+KERNELS_BEFORE_READS = 64
 # A prompt gets a plan if at least this much of it follows the chunk: fewer tokens use too
 # few of a layer's experts to pay for reading the later layers' again.
 PLAN_MIN_TOKENS_LEFT = 4096
@@ -3894,12 +3910,13 @@ class GlobalExpertSlotPool:
         else:
             self.prefill_layers, self._plan_request = 0, None
 
-    def count_prefill_use(self, view_id: int, experts: np.ndarray) -> None:
-        """Count a chunk's routes (``experts``, one entry per route) for the layer."""
+    def count_prefill_use(self, view_id: int, routes: np.ndarray) -> None:
+        """Count a chunk's routes (``routes``, how many name each expert) for the layer."""
         if self.prefill_use is not None:
             row = self.prefill_use[view_id]
             row *= 0.5
-            row += 0.5 * np.bincount(experts, minlength=row.size)[: row.size]
+            used = routes[: row.size]
+            row[: used.size] += 0.5 * used
 
     def _next_use_victims(
         self, count: int, protected: Iterable[int]
@@ -5673,16 +5690,17 @@ class PooledLayerSlotView:
             p.host_sync_ns += time.perf_counter_ns() - t_sync0
         t_host0 = time.perf_counter_ns()
         p.finish_read_ahead()
+        routes = _count_routes(topk_np, self.num_experts)[1:]
+        uniq = np.flatnonzero(routes).astype(topk_np.dtype)
         if p.counts_prompt and not self.nowait_decode:
-            p.count_prompt_experts(self.view_id, topk_np)
+            p.count_prompt_experts(self.view_id, uniq)
         if is_prefill and not self.nowait_decode and p.lends_scratch(rows):
             workspace = p.borrow_scratch(prefill_scratch_bytes(plan, rows, topk))
         elif p.lent_slots > 0:
             p.return_scratch()
         if not self.nowait_decode and p._pending_nowait_live_rows > 0:
             p.drain_captured_nowait_views(stream_synced=True, tick=tick)
-        valid_flat = topk_np[topk_np >= 0]
-        if valid_flat.size == 0:
+        if uniq.size == 0:
             return plan.run(
                 x,
                 topk_ids,
@@ -5695,7 +5713,6 @@ class PooledLayerSlotView:
                 wait_w2=None,
                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
-        uniq = np.unique(valid_flat)
 
         # Non-blocking draft-head path: never block on NVMe for draft proposals;
         # moe_dispatch_v41 natively sets RoutePos = -1 for any ExpertToSlot[e] < 0,
@@ -5768,6 +5785,7 @@ class PooledLayerSlotView:
                 shared,
                 tick,
                 topk_np=topk_np,
+                routes=routes,
                 allow_banded=allow_banded,
                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
@@ -5804,6 +5822,7 @@ class PooledLayerSlotView:
         tick: int,
         *,
         topk_np: np.ndarray | None = None,
+        routes: np.ndarray | None = None,
         allow_banded: bool = False,
         direct_roce=None,
     ):
@@ -5813,8 +5832,8 @@ class PooledLayerSlotView:
         planned = p.prefill_layers > 0 and self.view_id < p.prefill_layers
         if planned:
             p._next_view = (self.view_id + 1) % p.prefill_layers
-        if topk_np is not None and topk_ids.shape[0] >= 1024 and not self.nowait_decode:
-            p.count_prefill_use(self.view_id, topk_np[topk_np >= 0])
+        if routes is not None and topk_ids.shape[0] >= 1024 and not self.nowait_decode:
+            p.count_prefill_use(self.view_id, routes)
         if p.bg_inflight_map and p._reader is not None:
             waited_bg = False
             for ei in uniq.tolist():
@@ -5968,10 +5987,11 @@ class PooledLayerSlotView:
         if p._mod is not None and hasattr(p._mod, "set_prefill_demand_depth"):
             p._mod.set_prefill_demand_depth(int(p._prefill_demand_depth))
         try:
-            if (
-                int(cold_exps.size) <= prefill_wave
-                and int(uniq.size) <= open_slots
-            ):
+            # Launching a layer in two parts costs less than a wait for more than a few experts.
+            at_once = prefill_wave
+            if planned and rows >= SPLIT_MIN_ROWS and resident_exps.size > 0:
+                at_once = min(prefill_wave, WAIT_FOR_EXPERTS)
+            if int(cold_exps.size) <= at_once and int(uniq.size) <= open_slots:
                 init_score = 0.50 if rows <= 128 else 0.20
 
                 def _launch_shared_before_w13() -> None:
@@ -6148,38 +6168,45 @@ class PooledLayerSlotView:
                 )
                 self.hits += int(resident_exps.size)
 
-                avail_unprotected = max(0, open_slots - int(resident_exps.size))
-                wave0_len = min(prefill_wave, total_cold, avail_unprotected)
-                if wave0_len > 0:
-                    batch0 = cold_exps[:wave0_len]
-                    fidx = self._ensure_file_registered()
-                    alloc0_exps, wave0_slots = p.allocate_slots(
-                        self.view_id,
-                        batch0.tolist(),
-                        protected_slots=set(hit_slots.tolist()),
-                        is_prefill=True,
-                        probationary=False,
-                        stream_synced=True,
-                        tick=tick,
-                    )
-                    if len(alloc0_exps) < wave0_len:
-                        raise RuntimeError(
-                            f"GlobalExpertSlotPool had only {len(alloc0_exps)}/{wave0_len} slots available"
+                def _read_first_wave() -> None:
+                    nonlocal prefetched_next
+                    avail_unprotected = max(0, open_slots - int(resident_exps.size))
+                    wave0_len = min(prefill_wave, total_cold, avail_unprotected)
+                    if wave0_len > 0:
+                        batch0 = cold_exps[:wave0_len]
+                        fidx = self._ensure_file_registered()
+                        alloc0_exps, wave0_slots = p.allocate_slots(
+                            self.view_id,
+                            batch0.tolist(),
+                            protected_slots=set(hit_slots.tolist()),
+                            is_prefill=True,
+                            probationary=False,
+                            stream_synced=True,
+                            tick=tick,
                         )
-                    self.misses += len(alloc0_exps)
-                    f_arr0 = np.full(len(alloc0_exps), fidx, dtype=np.int32)
-                    e_arr0 = np.asarray(alloc0_exps, dtype=np.int32)
-                    s_arr0 = np.asarray(wave0_slots, dtype=np.int32)
-                    p._mod.submit_pool_reads(
-                        p._reader,
-                        f_arr0.tobytes(),
-                        e_arr0.tobytes(),
-                        s_arr0.tobytes(),
-                        False,
-                    )
-                    p._w2_pending = True
-                    prefetched_next = (batch0, wave0_slots)
+                        if len(alloc0_exps) < wave0_len:
+                            raise RuntimeError(
+                                f"GlobalExpertSlotPool had only {len(alloc0_exps)}/{wave0_len} slots available"
+                            )
+                        self.misses += len(alloc0_exps)
+                        f_arr0 = np.full(len(alloc0_exps), fidx, dtype=np.int32)
+                        e_arr0 = np.asarray(alloc0_exps, dtype=np.int32)
+                        s_arr0 = np.asarray(wave0_slots, dtype=np.int32)
+                        p._mod.submit_pool_reads(
+                            p._reader,
+                            f_arr0.tobytes(),
+                            e_arr0.tobytes(),
+                            s_arr0.tobytes(),
+                            False,
+                        )
+                        p._w2_pending = True
+                        prefetched_next = (batch0, wave0_slots)
 
+                # The GPU waits for this launch, and the drive for these reads. The drive is
+                # done before the kernels if it has few to read.
+                kernels_first = total_cold <= KERNELS_BEFORE_READS
+                if not kernels_first:
+                    _read_first_wave()
                 mask_np = self._prefill_masks_host[ping].numpy()
                 mask_np[:] = False
                 mask_np[resident_exps] = True
@@ -6214,6 +6241,8 @@ class PooledLayerSlotView:
                     )
                 if callable(shared):
                     shared = shared()
+                if kernels_first:
+                    _read_first_wave()
                 if self._prefill_events is not None:
                     ev0 = self._prefill_events[ping]
                     ev0.record()
