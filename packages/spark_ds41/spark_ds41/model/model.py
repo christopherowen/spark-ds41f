@@ -2206,13 +2206,14 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             if l2_prefetch.ENABLED and not self._l2pf_ready:
                 self._build_l2_prefetch()
             route_ids = input_ids
+            sink_redo_rows = getattr(self, "_sink_redo_rows", None)
             if (
-                self._sink_redo_rows is not None
+                sink_redo_rows is not None
                 and input_ids is not None
                 and not decoder_compacted
             ):
                 route_ids = torch.where(
-                    self._sink_redo_rows[: input_ids.shape[0]], REDO_ROW_ID, input_ids
+                    sink_redo_rows[: input_ids.shape[0]], REDO_ROW_ID, input_ids
                 )
             first_layer = (
                 self.layers[loop_start] if loop_start < loop_end else None
