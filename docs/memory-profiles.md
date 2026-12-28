@@ -91,10 +91,10 @@ tokens; startup line 4,009,281 tokens, 3.82x). The budgets served through spark-
 | `tp4-ring` | 8,192 | 11 (11.49) | 16 x 749,568 tokens | 8,580,566 tokens (8.18x) |
 | `tp3-triangle` | 4,096 | 5 (5.35) | 8 x 697,600 tokens | 4,765,898 tokens (4.55x) |
 
-After `spark-ds41f-1226` the window groups take turns with one set of blocks for the chunk
-that is being read: a row of a window cache is read by its own layer while the chunk runs
+In a build with `spark_ds41/model/shared_window.py` the window groups take turns with one
+set of blocks for the chunk that is being read: a row of a window cache is read by its own layer while the chunk runs
 through it, and later only near the chunk's end, the prompt's end and the prefix cache's
-retention points (`spark_ds41/model/shared_window.py`). The prompt being filled then holds
+retention points. The prompt being filled then holds
 352 window blocks for 4,320 on `tp4-ring`, 719 for 3,600 on `tp3-triangle` and 531 for 3,840
 on `tp2-direct`, and one Spark runs the full context in 5,040 blocks for 12,076.
 `scripts/kv_capacity.py --shared-windows` prints the figures for any recipe. A pool that
