@@ -82,6 +82,13 @@ IDLE_PROMPT_ROWS = 4096  # a longer prompt step uses nearly every expert, which 
 IDLE_PROMPT_STEPS = 8  # a prompt step's weight in the shares is one in this many
 IDLE_READ_SHARE = 0.5  # read an expert that at least this share of the prompt steps used
 IDLE_KEEP_SHARE = 0.25  # and never in place of one that this share used
+
+# Pair counts (``update_pair_gain``): the requests whose latest rows are kept, and the two
+# limits that _reader.c has under the same names.
+PAIR_SEATS = 64
+PAIR_ROWS_BACK = 12
+PAIR_TOPK_MAX = 16
+
 # Bytes of missing experts a decode layer asks the drive for before it launches the experts it
 # has. Starting a read takes the CPU 0.2 ms an expert, and the drive needs 0.6 ms for this
 # much: the wait for the rest, after the launch, starts them in time.
@@ -2518,6 +2525,10 @@ class GlobalExpertSlotPool:
     # [layer, expert] weight on the use count when a decode step picks victims, or
     # ``None`` to go by the use count alone. See ``update_pair_gain``.
     pair_gain: np.ndarray | None = None
+    # The step's requests: where each one's rows end, and its seat in every layer's
+    # ``pair_past``. ``None`` before the first step: all rows are one request's.
+    pair_ends: np.ndarray | None = None
+    pair_seats: np.ndarray | None = None
     # [layer, expert] uses per chunk of a long prompt, or ``None`` without
     # ``prefill_next_use``. See ``plan_prefill``.
     prefill_use: np.ndarray | None = None
@@ -2654,6 +2665,7 @@ class GlobalExpertSlotPool:
             self.pair_gain = np.ones(
                 (self.layer_slot_count.size, pair_width), dtype=np.float32
             )
+        self._pair_seat_of: dict[str, int] = {}  # by request, the latest used last
         # Long prompts (plan_prefill): how often each layer's experts were used per chunk,
         # and the layers that the prompt's remaining chunks run (0: no plan).
         self.prefill_use: np.ndarray | None = (
@@ -4243,35 +4255,73 @@ class GlobalExpertSlotPool:
                 self.slot_score[slots], v.expert_scores[exps]
             )
 
+    def set_step_requests(self, req_ids: Sequence[str], rows: np.ndarray) -> None:
+        """Name the requests of the coming step in the order of their rows, for the pair
+        counts. ``rows`` is each one's number of rows as the CPU knows it: a batch whose
+        drafts the GPU hands out may end a request a row or two earlier or later, which
+        made no difference to the misses in a replay. No requests: the step's rows are
+        not counted, as in the warm-up."""
+        if self.pair_gain is None:
+            return
+        seat_of = self._pair_seat_of
+        seats = np.empty(len(req_ids), dtype=np.int32)
+        for i, req_id in enumerate(req_ids):
+            seat = seat_of.pop(req_id, None)
+            if seat is None:
+                if len(seat_of) < PAIR_SEATS:
+                    seat = min(set(range(PAIR_SEATS)) - set(seat_of.values()))
+                else:
+                    seat = seat_of.pop(next(iter(seat_of)))
+                for v in self.views:
+                    if v.pair_past is not None:
+                        v.pair_past[seat] = -1
+            seat_of[req_id] = seats[i] = seat
+        self.pair_seats = seats
+        self.pair_ends = np.cumsum(rows, dtype=np.int32)
+
     def update_pair_gain(self, view_id: int, ids: np.ndarray) -> None:
         """Weigh a layer's experts by how often they were used together with the
-        experts ``ids`` of this decode step, then count the step.
+        experts ``ids`` ([rows, top-k], -1 for a dead row) of this decode step, then
+        count the step's rows.
 
         The victim choice multiplies an expert's use count by this weight. An expert
         of another text then goes before one that is as warm and usually runs
-        together with the current experts. Rows of rejected drafts count too: the
-        same text routed them."""
+        together with the current experts. Each row is counted with the rows shortly
+        before it in its request, whatever the step's size, and a step's requests are
+        weighed one by one. Rows of rejected drafts count too: the same text routed
+        them."""
         if self.pair_gain is None:
             return
         v = self.views[view_id]
         width = int(self.pair_gain.shape[1])
-        if v.num_experts > width:
+        n_rows, topk = ids.shape
+        if v.num_experts > width or topk > PAIR_TOPK_MAX:
             return
         if v.pair_counts is None:
             v.pair_counts = np.zeros((width, width), dtype=np.uint16)
             v.pair_uses = np.zeros(width, dtype=np.int32)
-            v.pair_prev = np.zeros(width, dtype=np.uint16)
+            v.pair_past = np.full((PAIR_SEATS, PAIR_ROWS_BACK, topk), -1, dtype=np.int16)
             v.pair_ptrs = tuple(
-                int(a.ctypes.data) for a in (v.pair_counts, v.pair_uses, v.pair_prev)
+                int(a.ctypes.data) for a in (v.pair_counts, v.pair_uses, v.pair_past)
             )
+        if self.pair_ends is None:
+            ends, seats = np.array([n_rows], np.int32), np.zeros(1, np.int32)
+        else:
+            # Rows past the last request's are padding.
+            ends, seats = np.minimum(self.pair_ends, n_rows), self.pair_seats
         gain = self.pair_gain[view_id]
         if self.fast_host_route and self._mod is not None:
             dtype = np.int64 if ids.dtype == np.int64 else np.int32
             ids = np.ascontiguousarray(ids, dtype=dtype)
             v.pair_steps = self._mod.update_pair_gain(
                 int(ids.ctypes.data),
-                int(ids.size),
+                n_rows,
+                topk,
                 1 if ids.dtype == np.int64 else 0,
+                int(ends.ctypes.data),
+                int(seats.ctypes.data),
+                int(ends.size),
+                PAIR_SEATS,
                 int(v.num_experts),
                 width,
                 *v.pair_ptrs,
@@ -4280,26 +4330,48 @@ class GlobalExpertSlotPool:
             )
             return
         # The same arithmetic as update_pair_gain in _reader.c, which explains it.
-        cur = np.unique(ids[(ids >= 0) & (ids < v.num_experts)])
-        if cur.size == 0:
-            return
         f32 = np.float32
+        ids = np.where((ids >= 0) & (ids < v.num_experts), ids, -1)
         lift = f32(16 * (v.pair_steps + 1)) / (v.pair_uses + 1).astype(f32)
-        seen = v.pair_counts[cur].astype(f32) * lift + f32(256)
-        expected = v.pair_uses[cur].astype(f32) * f32(32) + f32(256)
-        diff = seen.view(np.int32) - expected.view(np.int32)[:, None]
-        log2_gain = np.clip((diff >> 10).sum(axis=0) >> 2, -20 * 8192, 20 * 8192)
-        gain[:] = (0x3F800000 + log2_gain * 1024).astype(np.int32).view(f32)
-        v.pair_counts[np.ix_(cur, cur)] += 1
-        v.pair_counts[np.ix_(np.flatnonzero(v.pair_prev), cur)] += 1
-        v.pair_uses[cur] += 1
-        v.pair_prev[:] = 0
-        v.pair_prev[cur] = 1
-        v.pair_steps += 1
-        if v.pair_steps >= 8192:
-            v.pair_steps //= 2
-            v.pair_uses //= 2
-            v.pair_counts //= 2
+        total, weighed, start = np.zeros(width, dtype=f32), 0, 0
+        for end in ends:
+            cur = np.unique(ids[start:end])
+            cur, start = cur[cur >= 0], end
+            if cur.size == 0:
+                continue
+            weighed += 1
+            seen = v.pair_counts[cur].astype(f32) * lift + f32(128)
+            chance = f32(16 * (PAIR_ROWS_BACK + 1))
+            expected = v.pair_uses[cur].astype(f32) * chance + f32(128)
+            diff = seen.view(np.int32) - expected.view(np.int32)[:, None]
+            share = 12 * 1024 // max(cur.size, 12)
+            log2_gain = (diff >> 10).sum(axis=0, dtype=np.int64) * share >> 12
+            log2_gain = np.clip(log2_gain, -20 * 8192, 20 * 8192)
+            total += (0x3F800000 + log2_gain * 1024).astype(np.int32).view(f32)
+        if weighed == 0:
+            return
+        gain[:] = total * (f32(1) / f32(weighed))
+        start = 0
+        for end, seat in zip(ends, seats):
+            for row in ids[start:end]:
+                cur = row[row >= 0]
+                cur = cur[np.sort(np.unique(cur, return_index=True)[1])]
+                if cur.size == 0:
+                    continue
+                past = v.pair_past[seat]
+                v.pair_counts[np.ix_(cur, cur)] += 1
+                for before in past:
+                    v.pair_counts[np.ix_(before[before >= 0], cur)] += 1
+                v.pair_uses[cur] += 1
+                past[:-1] = past[1:].copy()
+                past[-1] = -1
+                past[-1, : cur.size] = cur
+                v.pair_steps += 1
+                if v.pair_steps >= 4096:
+                    v.pair_steps //= 2
+                    v.pair_uses //= 2
+                    v.pair_counts //= 2
+            start = end
 
     def _pair_args(self, is_prefill: bool) -> tuple[int, ...]:
         """The last arguments of ``pool_select_victims``. Taken anew for every call,
@@ -4686,7 +4758,7 @@ class PooledLayerSlotView:
         # Which experts of this layer are used together (``pool.update_pair_gain``).
         self.pair_counts: np.ndarray | None = None
         self.pair_uses: np.ndarray | None = None
-        self.pair_prev: np.ndarray | None = None
+        self.pair_past: np.ndarray | None = None
         self.pair_ptrs: tuple[int, ...] = ()  # the addresses of these three
         self.pair_steps: int = 0
 
@@ -5682,7 +5754,7 @@ class PooledLayerSlotView:
                 allow_banded=allow_banded,
                 **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
-        p.update_pair_gain(self.view_id, uniq)
+        p.update_pair_gain(self.view_id, topk_np)
         return self._run_resident_first_decode(
             plan,
             x,
@@ -6574,7 +6646,7 @@ class PooledLayerSlotView:
         if n_misses > 0:
             self._start_first_read(miss_bytes)
         if p.pair_gain is not None:
-            p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem])
+            p.update_pair_gain(self.view_id, stage_host.numpy()[:n_elem].reshape(rows, topk))
         if n_misses > 0:
             raw_misses, miss_slots = self._read_missing(miss_bytes, hit_bytes, tick)
 
