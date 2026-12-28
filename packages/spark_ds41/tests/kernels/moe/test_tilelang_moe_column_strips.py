@@ -1051,3 +1051,82 @@ def test_multi_wave_run_stripped_scatter_no_overwrite_and_tall_512_agreement():
             col_offset=strip_idx * plan.strip_cols,
         )
     assert torch.equal(out_waves.view(torch.int16), out_ref.view(torch.int16))
+
+
+@pytest.mark.parametrize(
+    "intermediate, world_size, slots, heights",
+    [
+        (2304, 1, 5472, {1023: 16, 1024: 32, 1535: 32, 1536: 64, 2047: 64, 2048: 96}),
+        (1152, 2, 10240, {1023: 16, 1024: 32, 1535: 32, 1536: 64, 2047: 64, 2048: 96}),
+        (768, 3, None, {85: 16, 86: 32, 511: 32, 512: 96, 1536: 96, 2048: 96}),
+        (576, 4, None, {85: 16, 86: 32, 511: 32, 512: 96, 1536: 96, 2048: 96}),
+    ],
+    ids=["one-spark", "two-sparks", "three-sparks", "four-sparks"],
+)
+def test_long_prompts_take_the_tall_tiles_on_every_shape(
+    intermediate: int, world_size: int, slots: int | None, heights: dict[int, int]
+):
+    """The 96-row kernels exist only where they start after the 32-row ones, which start
+    later where the experts live in slots."""
+    held = {} if slots is None else {"num_slots": slots, "slot_map": True}
+    plan = MoeExpertsV41Plan(
+        384, 6, 5120, intermediate, swiglu_limit=LIMIT, idx_dtypes=(torch.int64,),
+        world_size=world_size, **held,
+    )
+    heights = heights | {8192: 96, 16384: 96, 32768: 96}
+    assert {rows: plan.tile_height(rows) for rows in heights} == heights
+    assert {"tall_gate_up", "tall_down"} <= plan.kernels().keys()
+    sizes = [
+        workspace_bytes(plan.workspace_specs(rows, torch.int64))
+        for rows in (1535, 1536, 2047, 2048, 3000, 4096, 8192, 16384, 32768)
+    ]
+    assert sizes == sorted(sizes)
+
+
+def test_tall_tiles_give_the_same_bits_from_slots(monkeypatch):
+    """A prompt step from slots at 96 rows a tile against the 64 rows of before, on the path of
+    a layer that reads experts, in two waves, and on that of a layer that has them all."""
+    _require_sm120()
+    from spark_ds41.tilelang import moe
+
+    num_experts, topk, hidden, intermediate, rows = 64, 6, 5120, 2304, 3072
+    w13_packed, w13_sf = _experts(num_experts, 2 * intermediate, hidden, 81)
+    w2_packed, w2_sf = _experts(num_experts, hidden, intermediate, 82)
+    gen = torch.Generator("cuda").manual_seed(83)
+    x = (torch.randn((rows, hidden), generator=gen, device="cuda") * 0.5).bfloat16()
+    shared = torch.randn((rows, hidden), generator=gen, device="cuda").bfloat16()
+    ids, route_weights = _routes(rows, num_experts, topk, 84, torch.int64)
+    tokens = cast_mxfp8(x)
+    waves = [torch.where((ids < 24) == first, ids, -1) for first in (True, False)]
+
+    def outputs(start: int, height: int):
+        monkeypatch.setattr(moe, "TALL_SLOT_PREFILL_ROWS", start)
+        plan = _bound_plan(
+            num_experts, topk, hidden, intermediate, swiglu_limit=LIMIT,
+            out_dtype=torch.bfloat16, idx_dtypes=(torch.int64,), num_slots=num_experts,
+            slot_map=True, world_size=1,
+        )
+        assert plan.tile_height(rows) == height
+        weights = plan.prepare_weights(w13_packed, w13_sf, w2_packed, w2_sf)
+        slot_of = torch.arange(num_experts, dtype=torch.int32, device="cuda")
+        strips = torch.zeros(
+            (plan.num_strips, rows * topk, plan.strip_cols), dtype=torch.bfloat16, device="cuda"
+        )
+        from spark_ds41.expert_slots.cache import _scatter_valid_routes_bf16
+
+        for wave in waves:
+            plan.run_stripped_scatter(
+                tokens, wave, route_weights, weights, strips, _scatter_valid_routes_bf16,
+                expert_to_slot=slot_of,
+            )
+        whole = torch.empty((rows, hidden), dtype=torch.bfloat16, device="cuda")
+        assert plan.can_run_l2_ticket_direct(rows)
+        plan.run_l2_ticket_direct(
+            tokens, ids, route_weights, weights, whole, shared=shared, expert_to_slot=slot_of
+        )
+        return strips, whole
+
+    # A start of one row lies before that of the 32-row tiles, and there are no tall ones.
+    for got, want in zip(outputs(2048, 96), outputs(1, 64)):
+        assert want.any()
+        assert torch.equal(got.view(torch.int16), want.view(torch.int16))
