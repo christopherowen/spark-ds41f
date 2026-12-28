@@ -1,5 +1,5 @@
 {
-  "notes": "candidate-91 r10 on tp2-switched, for two nodes with 4 KiB pages, with this commit's spark_ds41 and without the plan. The image is r6's, which differs from r10 only in spark_ds41. Checkout, container and saved conversations are this experiment's own; kernels and expert files are the nodes' shared ones.",
+  "notes": "candidate-91 r10 on tp2-switched, for two nodes with 4 KiB pages, with the wait for the shared expert's rows and without the plan. The image is r6's, which differs from r10 only in spark_ds41; setup.sh puts the package in place. Checkout, container and saved conversations are this experiment's own; kernels and expert files are the nodes' shared ones.",
   "extends": {
     "config": "experiments/2026-12-27-candidate-91/tp2-switched.json"
   },
@@ -23,7 +23,7 @@
           "rw"
         ],
         [
-          "{checkout}/packages/spark_ds41/spark_ds41",
+          "{home}/spark-lab/agents/two-spark-prompt-plan/pkg/plan",
           "/usr/local/lib/python3.14/dist-packages/spark_ds41",
           "ro"
         ]

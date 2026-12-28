@@ -1,0 +1,27 @@
+{
+  "notes": "The plan, and a last chunk that gives the slots back layer by layer.",
+  "extends": {
+    "config": "experiments/2026-12-28-two-spark-prompt-plan/on.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{home}/projects/spark-ds41f/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/cache/prompt-plan-kv",
+          "/cache/ds41_kv_nvme",
+          "rw"
+        ],
+        [
+          "{home}/spark-lab/agents/two-spark-prompt-plan/pkg/last",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41",
+          "ro"
+        ]
+      ]
+    }
+  }
+}

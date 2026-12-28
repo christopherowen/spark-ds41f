@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# One boot of both nodes, started on the head node: arm.sh NAME off|on GROUPS OUTDIR
+# One boot of both nodes, started on the head node after setup.sh on both: arm.sh NAME off|on|last GROUPS OUTDIR
 set -uo pipefail
 name=$1 profile=experiments/2026-12-28-two-spark-prompt-plan/$2.json groups=$3
 cd "$(git rev-parse --show-toplevel)"

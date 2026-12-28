@@ -66,6 +66,20 @@ plan starts today when 4,096 tokens follow the chunk (`PLAN_MIN_TOKENS_LEFT`), w
 
 Steps 2 and 3 are changes of their own, each with its own two boots.
 
+### The last chunk (step 3), written before the first run
+
+Two nodes are free together only for one window, so this change was written before step 1 was measured, as a commit of its own, and
+gets its own arm (`last.json`) in the same window.
+
+- **What the source shows.** r10 spares every expert that the prompt used within the last 40 layer calls when it looks for a slot. In the last chunk
+  those are the experts of layers 0 to 19, which are done by then. So the misses of layers 20 to 39 take their slots from the layers right
+  after them, and a prompt that ran with the plan reads far more than the 2,560 experts it gave up.
+- **The change.** In the last chunk of a planned prompt the layers that are done give up their slots first, the experts least used in decode before the
+  others. And while layers 0 to 19 of that chunk run, the drive reads the experts of layers 20 to 39 that decode used most.
+- **A small model** with made-up routes (about 380 of a layer's experts used in a whole chunk, 200 to 230 in the last 128 rows) gives the experts
+  that layers 20 to 39 wait for: 1,000 to 1,800 as r10 is, 3,100 to 3,800 with the plan alone, 1,900 to 2,500 when finished
+  layers go first, and 700 to 1,700 with 60 to 120 experts a layer read back meanwhile.
+
 ## Rule, written before any run
 
 Source text, one prompt at a time from an empty KV cache, of about 8K, 30K, 60K, 120K and 260K tokens. After the 120K prompt, 256 tokens
@@ -101,3 +115,13 @@ Two at a time already save more than 30% of the reads from 512K tokens on. Bands
 **In time it is worth far less.** In a steady chunk of 9.7 to 10.1 s the GPU waits 1.1 to 1.3 s, about 12% (`2026-12-27-one-spark-limits`). That
 is the most that any saving of reads can give. In the same record a 60K chunk read 24% less a token and was 8% faster. It
 is built in groups of two on `exp/2026-12-28-two-chunks-a-layer`.
+
+## How to run
+
+On each node: `setup.sh COMMIT HEAD PEER [FIX...]`, from a copy of the script. Then, in the checkout on the head node:
+
+```
+PKG=last experiments/2026-12-28-two-spark-prompt-plan/unit.sh OUT/unit.txt tests/kernels/moe/test_expert_pool_prefill_plan.py
+experiments/2026-12-28-two-spark-prompt-plan/arm.sh off-1 off decode,prompts,beside OUT     # then on-1, last-1, last-2, on-2, off-2
+experiments/2026-12-28-two-spark-prompt-plan/compare.py OUT off-1 off-2 on-1 on-2 last-1 last-2
+```
