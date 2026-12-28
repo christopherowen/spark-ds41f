@@ -20,12 +20,13 @@ pool = GlobalExpertSlotPool(meta, total_slots=700, slot_memory="device", device=
 view = pool.register_layer(meta=meta, pack_path=sorted(PACKS.glob("layer_*.bin"))[0])
 rng, now = np.random.default_rng(1), time.perf_counter_ns
 file, mod, reader, stream = view._ensure_file_registered(), pool._mod, pool._reader, pool._consumer_stream()
-print("buffers registered:", mod.stats(reader).get("buffers_registered"), "frames:", pool._frames is not None)
+frames = getattr(pool, "_frames", None)
+print("buffers registered:", mod.stats(reader).get("buffers_registered"), "frames:", frames is not None)
 os.sched_setaffinity(0, {19})
 times = {}
 for turn in range(ROUNDS + 5):
     for count in (1, 2, 5):
-        for framed in rng.permutation([False, True]):
+        for framed in rng.permutation([False, True] if frames else [False]):
             experts = rng.choice(384, count, replace=False).astype(np.int32)
             slots = rng.choice(700, count, replace=False).astype(np.int32)
             torch.cuda.synchronize()
@@ -33,9 +34,9 @@ for turn in range(ROUNDS + 5):
             mod.drain_ready_cqes(reader, stream)
             t0 = now()
             used = mod.submit_pool_reads(reader, np.full(count, file, np.int32).tobytes(), experts.tobytes(), slots.tobytes(), False, b"",
-                                         READS_BEFORE_LAUNCH_BYTES, pool._frames.frame_of_host.data_ptr() if framed else 0)
+                                         READS_BEFORE_LAUNCH_BYTES, *([frames.frame_of_host.data_ptr()] if framed else []))
             t1 = now()
-            assert used == framed
+            assert bool(used) == framed
             mod.wait_role(reader, mod.ROLE_W13, stream)
             t2 = now()
             mod.wait_role(reader, mod.ROLE_W2, stream)
