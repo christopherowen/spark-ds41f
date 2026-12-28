@@ -9,8 +9,8 @@ At a launch of a named kernel, the plain source and each setting are built. Then
 - every byte written is compared on the same input bytes, PAIRS_COMPARE times (default 6), and
 - with PAIRS_TIME=1 the plain build and each setting are timed in alternating pairs: 10 blocks of 8 pairs, cold L2 (64 MiB written first) and warm.
 
-Settings: `min N` and `bounds none` change the launch bounds; `plain N` writes `#pragma unroll N` before every loop without a pragma; `restrict`;
-`expect` wraps no code but is a list of replacements given as {"name": ..., "replace": [[old, new], ...]}: each old text must occur.
+Settings: `min N` and `bounds none` change the launch bounds; `plain N` writes `#pragma unroll N` before every loop without a pragma; `restrict` marks
+every pointer parameter; `nounroll` puts the module-wide pragma into the PTX. {"name": ..., "replace": [[old, new], ...]} edits the source by text.
 PAIRS_OUT: directory for one JSON file a process. PAIRS_GATE: a file; nothing happens until it exists. PAIRS_SHAPES: timed cases a configuration (8).
 """
 import atexit, hashlib, importlib, importlib.abc, importlib.util, json, os, re, statistics, struct, sys, threading, time
@@ -58,6 +58,21 @@ def edited(source, setting):
             before = line if line.strip() else before
         return "\n".join(lines) + "\n"
     raise ValueError(setting)
+
+
+def without_unrolling(source):
+    """A cubin of `source` with .pragma "nounroll" for the whole module."""
+    import subprocess, tempfile
+    from tilelang.contrib import nvcc
+    with tempfile.TemporaryDirectory() as folder:
+        base = f"{folder}/k"
+        open(base + ".cu", "w").write(source)
+        subprocess.run(["nvcc", "--ptx", "-O3", "-lineinfo", "-gencode", "arch=compute_121a,code=sm_121a", *nvcc.default_compile_options(),
+                        "-o", base + ".ptx", base + ".cu"], check=True, capture_output=True)
+        text = open(base + ".ptx").read().replace(".address_size 64\n", '.address_size 64\n.pragma "nounroll";\n', 1)
+        open(base + ".ptx", "w").write(text)
+        subprocess.run(["ptxas", "-O3", "-arch=sm_121a", "-m64", base + ".ptx", "-o", base + ".cubin"], check=True, capture_output=True)
+        return open(base + ".cubin", "rb").read()
 
 
 def label(setting):
@@ -207,7 +222,10 @@ def install():
 
     def compile_cuda(code, target, pass_config=None):
         setting = getattr(state, "setting", None)
-        binary = compile_(edited(code, setting) if setting else code, target, pass_config)
+        if setting == "nounroll":
+            binary = without_unrolling(code)
+        else:
+            binary = compile_(edited(code, setting) if setting else code, target, pass_config)
         if setting is not None:
             state.binary = bytes(binary)
         return binary

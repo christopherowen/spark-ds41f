@@ -12,7 +12,7 @@ box=(docker run --rm --name "pragmas-$mode" --gpus all --network none --ipc host
     -e PYTHONDONTWRITEBYTECODE=1 -e HF_HUB_OFFLINE=1 --entrypoint python3)
 case $mode in
 survey)
-    "${box[@]}" -v "${CACHE:-$HOME/projects/spark-ds41f/cache/tilelang}:/c:ro" "$image" /b/survey.py /c /out/survey.json 14 "$@" 2>&1 | tee "$out/survey.log";;
+    "${box[@]}" -v "${CACHE:-$HOME/projects/spark-ds41f/cache/spark-ds41f/jit/tilelang}:/c:ro" "$image" /b/survey.py /c /out/survey.json 14 "$@" 2>&1 | tee "$out/survey.log";;
 compare|time)
     settings=$1; shift
     "${box[@]}" -w /w/packages/spark_ds41 -v "$work/tilelang:/c" -v "$(realpath "$settings"):/settings.json:ro" \

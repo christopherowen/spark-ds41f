@@ -2,7 +2,7 @@
 
 survey.py CACHE OUT.json [WORKERS] [NAME_PATTERN]    (inside the image, one GPU visible)
 
-A family is a set of entry function names; the source of median length stands for it. Every setting is one change to that source or to its PTX:
+A family is a set of entry function names; its newest source stands for it. Families whose name is no longer in the package are left out. Every setting is one change to that source or to its PTX:
 
   none, 2, 3, 4, 6, 8   minimum blocks per SM in the launch bounds (every TileLang kernel is built with 1); `none` leaves it out
   nounroll              module-wide .pragma "nounroll"
@@ -14,7 +14,7 @@ A family is a set of entry function names; the source of median length stands fo
 
 Blocks per SM come from the driver (cuOccupancyMaxActiveBlocksPerMultiprocessor) with the shared memory of the kernel's launch.
 """
-import collections, ctypes, glob, hashlib, json, os, re, struct, subprocess, sys, tempfile, time
+import collections, ctypes, glob, hashlib, importlib.util, json, os, re, struct, subprocess, sys, tempfile, time
 from concurrent.futures import ThreadPoolExecutor
 
 import tilelang.contrib.nvcc as nvcc
@@ -22,6 +22,7 @@ import tilelang.contrib.nvcc as nvcc
 ENTRY = re.compile(r"__global__\s+void\s+(?:__launch_bounds__\([^)]*\)\s*)?(\w+)\s*\(")
 MMA = re.compile(r"mma_sync|warp_gemm|mma_nv|mma_mx")
 UNROLL = re.compile(r"^[ \t]*#pragma unroll[ \t]*(\S*)[ \t]*$", re.M)
+MAX_DYNAMIC_SHARED = 8  # CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES
 OPTIONS = nvcc.default_compile_options()
 
 
@@ -43,14 +44,19 @@ def loops(text):
     return dict(out)
 
 
-def shared_bytes(folder, names):
-    """Dynamic shared memory of each launch, from the host source."""
-    try:
-        host = open(os.path.join(folder, "host_kernel.cu"), errors="replace").read()
-    except OSError:
-        return {}
-    sizes = [int(x) for x in re.findall(r"MaxDynamicSharedMemorySize,\s*(\d+)", host)]
-    return dict(zip(names, sizes if len(sizes) == len(names) else [max(sizes, default=0)] * len(names)))
+def launches(folder, source):
+    """Grid, threads and dynamic shared memory of each kernel launch, from the arguments the host source packs before the call."""
+    host, out, values = open(os.path.join(folder, "host_kernel.cu"), errors="replace").read(), {}, {}
+    for line in host.splitlines():
+        value = re.search(r"\[(\d+)\]\.v_int64\) = \(\(int64_t\)(.*)\);$", line)
+        if value:
+            values[int(value[1])] = value[2]
+        call = re.search(r"TVMFFIFunctionCall\((\w+)_packed, \(TVMFFIAny\*\) stack_ffi_any, (\d+),", line)
+        if call and call[1] in ENTRY.findall(source):
+            packed = [values.get(i, "?") for i in range(int(call[2]))]
+            shared = packed.pop() if packed[-1] != "1" else "0"  # the threads' second and third extents are 1
+            out.setdefault(call[1], {"grid": packed[-6:-3], "shared": int(shared) if shared.isdigit() else 0})
+    return out
 
 
 def ptx_edit(ptx, name):
@@ -130,6 +136,8 @@ class Driver:
             for key, attribute in (("shared", 1), ("local", 3), ("registers", 4)):
                 self.ok(self.cuda.cuFuncGetAttribute(ctypes.byref(value), attribute, function))
                 facts[key] = value.value
+            if shared.get(name):  # more than 48 KiB has to be asked for
+                self.ok(self.cuda.cuFuncSetAttribute(function, MAX_DYNAMIC_SHARED, shared[name]))
             blocks = lambda size: (self.ok(self.cuda.cuOccupancyMaxActiveBlocksPerMultiprocessor(
                 ctypes.byref(value), function, threads.get(name, 1), ctypes.c_size_t(size))), value.value)[1]
             facts["blocks"], facts["blocks_registers"] = blocks(shared.get(name) or 0), blocks(0)
@@ -151,7 +159,8 @@ def assemble(path):
     return {"sha": hashlib.sha1(b"".join(text[k] for k in sorted(text))).hexdigest()[:12],
             "instructions": {k: len(v) // 16 for k, v in text.items()},
             "spills": sum(int(x) for x in re.findall(r"(\d+) bytes spill stores", log)),
-            "messages": [m for m in re.findall(r"(?:warning|error|info)\s*:[^;]{0,200}", log) if "registers" not in m][:3]}
+            "stack": sum(int(x) for x in re.findall(r"(\d+) bytes stack frame", log)),
+            "warnings": re.findall(r"warning : .{0,160}", log)[:3]}
 
 
 def compile_family(job):
@@ -187,24 +196,26 @@ def main():
     workers = int(sys.argv[3]) if len(sys.argv) > 3 else 12
     wanted = re.compile(sys.argv[4]) if len(sys.argv) > 4 else None
     families, began = {}, time.time()
+    package = os.path.dirname(importlib.util.find_spec("spark_ds41").origin)
+    known = "".join(open(p, errors="replace").read() for p in glob.glob(f"{package}/**/*.py", recursive=True))
     for path in sorted(glob.glob(f"{cache}/**/device_kernel.cu", recursive=True)):
         source = open(path, errors="replace").read()
         names = tuple(dict.fromkeys(ENTRY.findall(source)))
-        if names and (wanted is None or any(wanted.search(n) for n in names)):
-            families.setdefault(names, []).append((len(source), path))
+        if names and re.sub(r"_kernel(_\d+)?$", "", names[0]) in known and (wanted is None or any(wanted.search(n) for n in names)):
+            families.setdefault(names, []).append((os.path.getmtime(path), path))
     work = tempfile.mkdtemp()
-    jobs = [(i, names, sorted(found)[len(found) // 2][1], work) for i, (names, found) in enumerate(sorted(families.items()))]
+    jobs = [(i, names, max(found)[1], work) for i, (names, found) in enumerate(sorted(families.items()))]
     with ThreadPoolExecutor(workers) as pool:
         rows = list(pool.map(compile_family, jobs))
     driver = Driver()
     for (index, names, path, _), row in zip(jobs, rows):
         row["variants"] = len(families[names])
-        row["shared_bytes"] = shared_bytes(os.path.dirname(path), names)
+        row["launches"] = launches(os.path.dirname(path), open(path, errors="replace").read())
         threads = dict(zip(names, [int(t) for t, _ in row["bounds"]]))
         for name, facts in row["settings"].items():
             if "error" not in facts:
                 file = os.path.join(work, str(index) + ("" if name == "base" else f"-{name}") + ".cubin")
-                facts["functions"] = driver.functions(file, row["shared_bytes"], threads)
+                facts["functions"] = driver.functions(file, {k: v["shared"] for k, v in row["launches"].items()}, threads)
     with open(target, "w") as f:
         json.dump(rows, f, indent=1)
     print(len(rows), "families,", sum("error" not in r for r in rows), "compiled,", round(time.time() - began), "s")

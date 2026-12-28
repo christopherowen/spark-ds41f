@@ -1,0 +1,12 @@
+{
+  "attention_front_kernel": ["restrict"],
+  "router_partials_kernel": ["plain 1", "bounds none"],
+  "mhc_finalize_prefill_kernel": ["min 6", "min 8", "bounds none"],
+  "mhc_post_collapse_norm_kernel": ["min 4", "bounds none"],
+  "engram_post_gate_blocked_kernel": ["min 3"],
+  "vocab_drafter_mxfp8_markov_partials_kernel": ["min 5", "bounds none"],
+  "vocab_drafter_mxfp4_lm_pp256_kernel": ["min 2"],
+  "gemm_bf16_kernel": ["min 2"],
+  "w2_l2_ticket_band_kernel": ["nounroll"],
+  "vision_attention_kernel": ["min 2"]
+}
